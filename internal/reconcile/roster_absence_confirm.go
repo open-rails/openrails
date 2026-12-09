@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/reconcile/recommend"
 )
 
 // confirmRosterAbsences re-judges each subscription the NMI roster omitted
@@ -79,13 +80,32 @@ func confirmRosterAbsencesMirror(ctx context.Context, logger *slog.Logger, datab
 // FindingProviderRecordAbsent is a subscription whose provider answers that
 // it holds no such record under the PSP's credentials: no evidence of its
 // state, so nothing is decided from the read.
-const FindingProviderRecordAbsent = "pull.subscription.provider_absent"
+const FindingProviderRecordAbsent = incidents.DriftProviderEnded
 
 // recordProviderRecordAbsent tells the merchant its provider does not know
 // the subscription under this PSP's credentials.
 func recordProviderRecordAbsent(ctx context.Context, q *gen.Queries, sub *models.Subscription) error {
-	evidence, err := json.Marshal(map[string]any{"subscription_id": billing.SubscriptionID(sub.ID).String(), "psp_id": billing.PSPID(sub.PspID).String(),
-		"rail": string(sub.Rail), "rail_subscription_id": sub.RailSubscriptionID})
+	subStatus := ""
+	if sub.SubStatus != nil {
+		subStatus = string(*sub.SubStatus)
+	}
+	ev := map[string]any{
+		"drift_class":          string(DriftClassProviderEnded),
+		"subscription_id":      billing.SubscriptionID(sub.ID).String(),
+		"psp_id":               billing.PSPID(sub.PspID).String(),
+		"rail":                 string(sub.Rail),
+		"rail_subscription_id": sub.RailSubscriptionID,
+		"reason":               "provider_record_absent",
+		"local_subscription": LocalSubscriptionSnapshot{
+			SubscriptionID: billing.SubscriptionID(sub.ID),
+			Status:         string(sub.Status),
+			SubStatus:      subStatus,
+		}.EvidenceMap(),
+	}
+	recommend.Single(recommend.ActionAdoptOrRevive, recommend.AdoptOrReviveParams(
+		billing.SubscriptionID(sub.ID), billing.PSPID(sub.PspID), sub.RailSubscriptionID,
+	)).Apply(ev)
+	evidence, err := json.Marshal(ev)
 	if err != nil {
 		return err
 	}

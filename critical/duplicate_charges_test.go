@@ -80,7 +80,7 @@ func (w *chargedTwice) payment(t *testing.T, sale nmimock.Sale) billing.PaymentI
 // record is the open incident and its one item, the extra charge's.
 func (w *chargedTwice) record(t *testing.T) (billing.Incident, billing.IncidentItem) {
 	t.Helper()
-	found := incidentsOf(t, w.a.alpha, incidents.BillingDuplicate, duplicateCharges, "")
+	found := incidentsOf(t, w.a.alpha, incidents.DriftDuplicateBilling, duplicateCharges, "")
 	require.Len(t, found, 1, "one incident for the PSP")
 	items, err := invoke[*billing.ListPage[billing.IncidentItem]](t.Context(), w.a.alpha, "ListIncidentItems", found[0].ID, billing.IncidentItemListParams{})
 	require.NoError(t, err)
@@ -90,9 +90,9 @@ func (w *chargedTwice) record(t *testing.T) (billing.Incident, billing.IncidentI
 	local := items.Items[0].Body["local"].(map[string]any)
 	require.Equal(t, w.payment(t, w.second).String(), local["kept"].(map[string]any)["payment_id"])
 	require.Equal(t, "10000000", local["refund_amount"])
-	rec := local["recommendation"].(map[string]any)
-	require.Equal(t, "refund_charge", rec["action"], "a refund: the subscription stays")
-	require.Equal(t, map[string]any{"refund_payment_id": extra.String(), "refund_reason": "duplicate"}, rec["params"])
+	require.Equal(t, "refund_charge", local["recommended_action"], "a refund: the subscription stays")
+	actions := local["actions"].(map[string]any)
+	require.Equal(t, map[string]any{"refund_payment_id": extra.String(), "refund_reason": "duplicate"}, actions["refund_charge"])
 	return found[0], items.Items[0]
 }
 
@@ -114,7 +114,7 @@ func TestDuplicateCharges(t *testing.T) {
 		require.Equal(t, string(billing.SubscriptionActive), w.stored(t, w.m).Status)
 
 		w.converge(t)
-		require.Empty(t, incidentsOf(t, w.a.alpha, incidents.BillingDuplicate, duplicateCharges, ""), "refunded, the period is charged once")
+		require.Empty(t, incidentsOf(t, w.a.alpha, incidents.DriftDuplicateBilling, duplicateCharges, ""), "refunded, the period is charged once")
 	})
 
 	t.Run("OR-J15-S304/an-approved-refund-its-psps-hold-parks-waits-through-a-converge-and-resolves-as-its-approvers", func(t *testing.T) {
@@ -166,9 +166,9 @@ func TestDuplicateCharges(t *testing.T) {
 			return slicesEqual(refundedCents(w.p.core, []nmimock.Sale{w.first, w.second, w.extra}), []int64{0, 0, 1000})
 		}, time.Minute, 200*time.Millisecond, "NMI refunds the extra charge alone")
 		eventually(t, func() bool {
-			return len(incidentsOf(t, w.a.alpha, incidents.BillingDuplicate, duplicateCharges, "")) == 0
+			return len(incidentsOf(t, w.a.alpha, incidents.DriftDuplicateBilling, duplicateCharges, "")) == 0
 		}, time.Minute, 200*time.Millisecond, "its refund ran: the record clears and its incident resolves")
-		resolved := incidentsOf(t, w.a.alpha, incidents.BillingDuplicate, duplicateCharges, billing.IncidentResolved)
+		resolved := incidentsOf(t, w.a.alpha, incidents.DriftDuplicateBilling, duplicateCharges, billing.IncidentResolved)
 		require.Len(t, resolved, 1)
 		require.Equal(t, found.Episode, resolved[0].Episode)
 		require.NotNil(t, resolved[0].ResolvedBy, "as its approver's")
@@ -243,9 +243,9 @@ func TestDuplicateCharges(t *testing.T) {
 			return slicesEqual(refundedCents(w.p.core, []nmimock.Sale{w.first, w.second, w.extra}), []int64{0, 0, 1000})
 		}, time.Minute, 200*time.Millisecond, "NMI refunds the extra charge alone")
 		eventually(t, func() bool {
-			return len(incidentsOf(t, w.a.alpha, incidents.BillingDuplicate, duplicateCharges, "")) == 0
+			return len(incidentsOf(t, w.a.alpha, incidents.DriftDuplicateBilling, duplicateCharges, "")) == 0
 		}, time.Minute, 200*time.Millisecond, "its refund ran: the record clears and its incident resolves")
-		resolved := incidentsOf(t, w.a.alpha, incidents.BillingDuplicate, duplicateCharges, billing.IncidentResolved)
+		resolved := incidentsOf(t, w.a.alpha, incidents.DriftDuplicateBilling, duplicateCharges, billing.IncidentResolved)
 		require.Len(t, resolved, 1)
 		require.Equal(t, found.Episode, resolved[0].Episode)
 		require.NotNil(t, resolved[0].ResolvedBy, "as its approver's")
@@ -288,11 +288,11 @@ func TestDuplicateCharges(t *testing.T) {
 			return slicesEqual(refundedCents(w.p.core, []nmimock.Sale{w.first, w.second, w.extra}), []int64{0, 0, 1000})
 		}, time.Minute, 200*time.Millisecond, "NMI refunds the extra charge alone")
 		eventually(t, func() bool {
-			return len(incidentsOf(t, w.a.alpha, incidents.BillingDuplicate, duplicateCharges, "")) == 0
+			return len(incidentsOf(t, w.a.alpha, incidents.DriftDuplicateBilling, duplicateCharges, "")) == 0
 		}, time.Minute, 200*time.Millisecond, "its refund ran: the item clears and its incident resolves")
 		w.converge(t)
-		require.Empty(t, incidentsOf(t, w.a.alpha, incidents.BillingDuplicate, duplicateCharges, ""), "refunded, the period is charged once")
-		resolved := incidentsOf(t, w.a.alpha, incidents.BillingDuplicate, duplicateCharges, billing.IncidentResolved)
+		require.Empty(t, incidentsOf(t, w.a.alpha, incidents.DriftDuplicateBilling, duplicateCharges, ""), "refunded, the period is charged once")
+		resolved := incidentsOf(t, w.a.alpha, incidents.DriftDuplicateBilling, duplicateCharges, billing.IncidentResolved)
 		require.Len(t, resolved, 1)
 		require.Equal(t, found.Episode, resolved[0].Episode, "no episode opens again")
 	})

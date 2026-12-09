@@ -43,31 +43,45 @@ func (b MerchantFetcherBuilder) ReadCharge(ctx context.Context, mid billing.Merc
 	return cr.ReadCharge(ctx, armed, transactionID, paidAt)
 }
 
+// ProbeSchedule re-reads one provider schedule at psp now and returns its live
+// RemoteSubscription snapshot (nil when absent/deleted at the provider) plus
+// the resolved Provider rail. Returns ErrUnreadable if the rail has no prober
+// or ErrNoStatus if the provider states no status.
+func (b MerchantFetcherBuilder) ProbeSchedule(ctx context.Context, mid billing.MerchantID, pspID, localSubID uuid.UUID, railSubID string) (*RemoteSubscription, Provider, error) {
+	armed, provider, arming := b.ArmPSP(ctx, mid, pspID)
+	if arming != PSPArmed {
+		return nil, provider, fmt.Errorf("read schedule %s: its PSP is not armed", railSubID)
+	}
+	prober := armed.Probers[provider]
+	if prober == nil {
+		return nil, provider, ErrUnreadable
+	}
+	snap, err := prober.ProbeSubscription(ctx, ProbeSubject{LocalID: localSubID, RailSubscriptionID: railSubID})
+	if err != nil {
+		return nil, provider, err
+	}
+	for i := range snap.Subscriptions {
+		r := &snap.Subscriptions[i]
+		if r.RailSubscriptionID != railSubID {
+			continue
+		}
+		if r.Status == SubscriptionStatusUnknown {
+			return nil, provider, ErrNoStatus
+		}
+		cp := *r
+		return &cp, provider, nil
+	}
+	return nil, provider, nil
+}
+
 // ScheduleLive reports whether sub's provider still bills its schedule: the
 // subscription it reads back is active or past due. Stripe answers a canceled
 // one and CCBill one that no longer rebills by status, NMI by deleting it;
 // one with no status it states is ErrNoStatus.
 func (b MerchantFetcherBuilder) ScheduleLive(ctx context.Context, mid billing.MerchantID, sub *models.Subscription) (bool, error) {
-	armed, provider, arming := b.ArmPSP(ctx, mid, sub.PspID)
-	if arming != PSPArmed {
-		return false, fmt.Errorf("read schedule %s: its PSP is not armed", sub.RailSubscriptionID)
-	}
-	prober := armed.Probers[provider]
-	if prober == nil {
-		return false, ErrUnreadable
-	}
-	snap, err := prober.ProbeSubscription(ctx, ProbeSubject{LocalID: sub.ID, RailSubscriptionID: sub.RailSubscriptionID})
-	if err != nil {
+	r, _, err := b.ProbeSchedule(ctx, mid, sub.PspID, sub.ID, sub.RailSubscriptionID)
+	if err != nil || r == nil {
 		return false, err
 	}
-	for _, r := range snap.Subscriptions {
-		if r.RailSubscriptionID != sub.RailSubscriptionID {
-			continue
-		}
-		if r.Status == SubscriptionStatusUnknown {
-			return false, ErrNoStatus
-		}
-		return remoteLive(r.Status), nil
-	}
-	return false, nil
+	return remoteLive(r.Status), nil
 }

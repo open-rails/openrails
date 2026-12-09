@@ -1,168 +1,351 @@
-// Package recommend is what an incident item's action acts on: the
-// incident action it is for and that action's params, carried in the item's
-// body (or the incident's evidence) under EvidenceKey. Approving the action
-// (POST /v1/incidents/{id}/actions/{action}) reads them. A leaf
-// package (no cycles).
+// Package recommend carries the operator actions offered on an incident item:
+// an actions map (keyed by incidents.Action name -> parameter object) plus an
+// optional recommended_action hint. Approving an action
+// (POST /v1/incidents/{id}/actions/{action}) reads the named action's params
+// from the item's body (or the incident's evidence). A leaf package (no cycles).
 package recommend
 
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"strconv"
 
 	"github.com/open-rails/openrails/billing"
 )
 
-// The incident actions a recommendation names (incidents.Action). Params are
-// plain JSON objects; ids travel in their typed wire spelling (sub_, pay_,
-// prod_; access windows and customers as plain UUIDs).
+// The incident actions offered in an item's actions map (incidents.Action).
+// Params are plain JSON objects; ids travel in their typed wire spelling
+// (sub_, pay_, prod_, psp_, pr_; access windows and customers as plain UUIDs).
 const (
-	// ActionRefundCharge refunds one payment.
-	// Params: refund_payment_id (pay_<uuid>); amount (decimal string in the
-	// payment currency's native unit, optional, default the whole charge);
-	// refund_reason (billing.RefundReason, optional); kept_access_id (uuid,
-	// optional: a duplicate purchase's kept one, which must still stand).
-	ActionRefundCharge = "refund_charge"
-	// ActionCancelAndRefund cancels a duplicate of kept_subscription_id (its
-	// provider stop goes through the intents ledger) and refunds what the
-	// duplicate charged since the kept one began — or, when refund_scope is
-	// "latest" / refund_payment_id is named, at most that single most recent
-	// duplicate charge.
-	// Params: subscription_id (sub_<uuid>); kept_subscription_id (sub_<uuid>);
-	// refund_scope ("latest", optional); refund_payment_id (pay_<uuid>, optional).
+	// ActionAdoptOrRevive matches local state to what the provider reports:
+	// revives a locally ended still-billing subscription, adopts an unlinked
+	// provider schedule, ends a subscription the provider ended/paused/omitted,
+	// or accepts the provider schedule's recurring terms.
+	ActionAdoptOrRevive = "adopt_or_revive"
+	// ActionCancelProviderSchedule stops the provider schedule without issuing
+	// any refund (and cancels a live local duplicate subscription locally).
+	ActionCancelProviderSchedule = "cancel_provider_schedule"
+	// ActionCancelAndRefund stops a duplicate or still-billing schedule at its
+	// provider and refunds the targeted charges.
 	ActionCancelAndRefund = "cancel_and_refund"
+	// ActionRefundCharge refunds one payment.
+	ActionRefundCharge = "refund_charge"
 	// ActionRevokeAccess revokes one product-access window as of a time, or
 	// what a subscription grants.
-	// Params: access_id (uuid) and as_of (RFC3339, optional = now); or
-	// subscription_id (sub_<uuid>) and customer_id (plain UUID).
 	ActionRevokeAccess = "revoke_access"
 	// ActionGrantAccess grants a product free (makes freeloader access
-	// legitimate).
-	// Params: customer_id (plain UUID); product_id (prod_<uuid>); reason
-	// (optional, recorded as the grant note).
+	// legitimate or restores access for a paid period).
 	ActionGrantAccess = "grant_access"
 )
 
-// EvidenceKey is where a Recommendation lives in an item's body or an
-// incident's evidence: top-level, or under "local" where a pass nests its
-// evidence (FromEvidence checks both).
-const EvidenceKey = "recommendation"
+const (
+	// ActionsKey is where the per-action parameter map lives in an item's body
+	// or an incident's evidence: top-level, or under "local" where a pass nests
+	// its evidence (FromEvidence checks both).
+	ActionsKey = "actions"
+	// RecommendedActionKey is the optional UI highlight hint naming the primary
+	// action key inside ActionsKey.
+	RecommendedActionKey = "recommended_action"
+)
 
-// Recommendation is the action an item is for and what it acts on.
-type Recommendation struct {
-	Action string         `json:"action"`
-	Params map[string]any `json:"params,omitempty"`
+// ActionOffer is the parameter object for one offered action.
+type ActionOffer map[string]any
+
+// Offers is the complete set of operator actions offered on an incident item
+// and an optional primary recommended action hint.
+type Offers struct {
+	Actions           map[string]ActionOffer `json:"actions,omitempty"`
+	RecommendedAction string                 `json:"recommended_action,omitempty"`
 }
 
-// Keeping is the recommendation for a duplicate purchase that keeps access,
-// the earlier purchase: its action is refused once that one has ended or
-// was refunded.
-func (r Recommendation) Keeping(access string) Recommendation {
-	params := make(map[string]any, len(r.Params)+1)
-	for k, v := range r.Params {
-		params[k] = v
+// NewOffers constructs a multi-action Offers set with an optional recommended
+// action hint.
+func NewOffers(recommended string, actions map[string]ActionOffer) Offers {
+	cloned := make(map[string]ActionOffer, len(actions))
+	for k, v := range actions {
+		if k == "" {
+			continue
+		}
+		if v == nil {
+			cloned[k] = ActionOffer{}
+		} else {
+			cloned[k] = maps.Clone(v)
+		}
 	}
-	params["kept_access_id"] = access
-	r.Params = params
-	return r
+	return Offers{Actions: cloned, RecommendedAction: recommended}
 }
 
-// Map renders the recommendation as a plain map for an evidence map.
-func (r Recommendation) Map() map[string]any {
-	out := map[string]any{"action": r.Action}
-	if len(r.Params) > 0 {
-		out["params"] = r.Params
+// Single constructs an Offers carrying one primary action.
+func Single(action string, params ActionOffer) Offers {
+	if action == "" {
+		return Offers{}
+	}
+	return NewOffers(action, map[string]ActionOffer{action: params})
+}
+
+// With returns a copy of o with action set to params.
+func (o Offers) With(action string, params ActionOffer) Offers {
+	if action == "" {
+		return o
+	}
+	out := NewOffers(o.RecommendedAction, o.Actions)
+	if params == nil {
+		out.Actions[action] = ActionOffer{}
+	} else {
+		out.Actions[action] = maps.Clone(params)
 	}
 	return out
 }
 
-// FromEvidence extracts the recommendation from decoded evidence; false when
-// none is present or it names no action.
-func FromEvidence(evidence map[string]any) (Recommendation, bool) {
-	if len(evidence) == 0 {
-		return Recommendation{}, false
+// Keeping attaches kept_access_id to the refund_charge offer of a duplicate
+// purchase: its action is refused once the kept purchase has ended or been
+// refunded.
+func (o Offers) Keeping(access string) Offers {
+	out := NewOffers(o.RecommendedAction, o.Actions)
+	if p, ok := out.Actions[ActionRefundCharge]; ok {
+		p["kept_access_id"] = access
 	}
-	raw, found := evidence[EvidenceKey]
+	return out
+}
+
+// Params returns the parameter map for action if offered.
+func (o Offers) Params(action string) (map[string]any, bool) {
+	if len(o.Actions) == 0 {
+		return nil, false
+	}
+	p, ok := o.Actions[action]
+	if !ok {
+		return nil, false
+	}
+	if p == nil {
+		return map[string]any{}, true
+	}
+	return map[string]any(p), true
+}
+
+// Apply writes the offers' actions map and optional recommended_action hint
+// into ev.
+func (o Offers) Apply(ev map[string]any) {
+	if ev == nil || len(o.Actions) == 0 {
+		return
+	}
+	raw := make(map[string]any, len(o.Actions))
+	for k, v := range o.Actions {
+		if v == nil {
+			raw[k] = map[string]any{}
+		} else {
+			raw[k] = map[string]any(maps.Clone(v))
+		}
+	}
+	ev[ActionsKey] = raw
+	if o.RecommendedAction != "" {
+		ev[RecommendedActionKey] = o.RecommendedAction
+	}
+}
+
+// Map renders the offers as a plain map containing actions (and optional
+// recommended_action) for callers constructing an item body directly.
+func (o Offers) Map() map[string]any {
+	out := map[string]any{}
+	o.Apply(out)
+	return out
+}
+
+// FromEvidence extracts the multi-action Offers from decoded evidence; false
+// when no actions map is present or it is empty. Checks top-level first, then
+// nested evidence["local"].
+func FromEvidence(evidence map[string]any) (Offers, bool) {
+	if len(evidence) == 0 {
+		return Offers{}, false
+	}
+	src := evidence
+	raw, found := evidence[ActionsKey]
 	if !found {
 		if local, isMap := evidence["local"].(map[string]any); isMap {
-			raw, found = local[EvidenceKey]
+			if localRaw, ok := local[ActionsKey]; ok {
+				src = local
+				raw = localRaw
+				found = true
+			}
 		}
 	}
 	if !found || raw == nil {
-		return Recommendation{}, false
+		return Offers{}, false
 	}
 	b, err := json.Marshal(raw)
 	if err != nil {
-		return Recommendation{}, false
+		return Offers{}, false
 	}
 	// UseNumber, so a JSON amount literal arrives as an exact json.Number,
 	// not a float64 an executor would truncate.
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.UseNumber()
-	var rec Recommendation
-	if err := dec.Decode(&rec); err != nil || rec.Action == "" {
-		return Recommendation{}, false
+	var decoded map[string]ActionOffer
+	if err := dec.Decode(&decoded); err != nil || len(decoded) == 0 {
+		return Offers{}, false
 	}
-	return rec, true
+	actions := make(map[string]ActionOffer, len(decoded))
+	for k, v := range decoded {
+		if k == "" {
+			continue
+		}
+		if v == nil {
+			actions[k] = ActionOffer{}
+		} else {
+			actions[k] = v
+		}
+	}
+	if len(actions) == 0 {
+		return Offers{}, false
+	}
+	rec, _ := src[RecommendedActionKey].(string)
+	return Offers{Actions: actions, RecommendedAction: rec}, true
 }
 
-// RefundChargeRec refunds payment for why: amount of it (native units), or
-// all of it when amount is zero.
-func RefundChargeRec(payment billing.PaymentID, amount int64, why billing.RefundReason) Recommendation {
-	params := map[string]any{"refund_payment_id": payment.String(), "refund_reason": string(why)}
+// RefundChargeParams builds refund_charge params for payment: amount of it
+// (native units), or all of it when amount is zero.
+func RefundChargeParams(payment billing.PaymentID, amount int64, why billing.RefundReason) ActionOffer {
+	params := ActionOffer{"refund_payment_id": payment.String(), "refund_reason": string(why)}
 	if amount > 0 {
 		params["amount"] = strconv.FormatInt(amount, 10)
 	}
-	return Recommendation{Action: ActionRefundCharge, Params: params}
+	return params
 }
 
-// CancelDuplicateRec cancels duplicate, which bills a customer a second time
-// beside kept, and refunds what it charged since kept began.
-func CancelDuplicateRec(duplicate, kept billing.SubscriptionID) Recommendation {
-	return Recommendation{Action: ActionCancelAndRefund, Params: map[string]any{
-		"subscription_id": duplicate.String(), "kept_subscription_id": kept.String()}}
+// RefundChargeOffer builds a single-action Offers for refund_charge.
+func RefundChargeOffer(payment billing.PaymentID, amount int64, why billing.RefundReason) Offers {
+	return Single(ActionRefundCharge, RefundChargeParams(payment, amount, why))
 }
 
-// CancelDuplicateLatestRec cancels duplicate beside kept and refunds only the
-// single most recent refundable duplicate charge (latestPayment, when non-zero),
-// never older historical cycles.
-func CancelDuplicateLatestRec(duplicate, kept billing.SubscriptionID, latestPayment billing.PaymentID) Recommendation {
-	params := map[string]any{
+// CancelDuplicateParams builds duplicate-subscription cancel params (used by
+// both cancel_and_refund and cancel_provider_schedule).
+func CancelDuplicateParams(duplicate, kept billing.SubscriptionID) ActionOffer {
+	return ActionOffer{
 		"subscription_id":      duplicate.String(),
 		"kept_subscription_id": kept.String(),
-		"refund_scope":         "latest",
 	}
+}
+
+// CancelDuplicateLatestParams builds duplicate-subscription cancel_and_refund
+// params scoped to the single most recent refundable duplicate charge.
+func CancelDuplicateLatestParams(duplicate, kept billing.SubscriptionID, latestPayment billing.PaymentID) ActionOffer {
+	params := CancelDuplicateParams(duplicate, kept)
+	params["refund_scope"] = "latest"
 	if !latestPayment.IsZero() {
 		params["refund_payment_id"] = latestPayment.String()
 	}
-	return Recommendation{Action: ActionCancelAndRefund, Params: params}
+	return params
 }
 
-// RevokeAccessRec revokes one product-access window as of asOf (empty: now
-// at approval).
-func RevokeAccessRec(accessID, asOf string) Recommendation {
-	params := map[string]any{"access_id": accessID}
+// CancelProviderScheduleParams builds cancel_provider_schedule params for a
+// linked or unlinked provider schedule.
+func CancelProviderScheduleParams(pspID billing.PSPID, railSubID string, subID billing.SubscriptionID) ActionOffer {
+	params := ActionOffer{}
+	if !pspID.IsZero() {
+		params["psp_id"] = pspID.String()
+	}
+	if railSubID != "" {
+		params["rail_subscription_id"] = railSubID
+	}
+	if !subID.IsZero() {
+		params["subscription_id"] = subID.String()
+	}
+	return params
+}
+
+// CancelAndRefundScheduleParams builds cancel_and_refund params for a solo
+// still-billing or unlinked provider schedule with targeted payment ids.
+func CancelAndRefundScheduleParams(pspID billing.PSPID, railSubID string, subID billing.SubscriptionID, paymentIDs []billing.PaymentID) ActionOffer {
+	params := CancelProviderScheduleParams(pspID, railSubID, subID)
+	if len(paymentIDs) > 0 {
+		ids := make([]string, 0, len(paymentIDs))
+		for _, id := range paymentIDs {
+			if !id.IsZero() {
+				ids = append(ids, id.String())
+			}
+		}
+		if len(ids) > 0 {
+			params["payment_ids"] = ids
+		}
+	}
+	return params
+}
+
+// AdoptOrReviveParams builds adopt_or_revive params for a provider schedule
+// and optional linked local subscription.
+func AdoptOrReviveParams(subID billing.SubscriptionID, pspID billing.PSPID, railSubID string) ActionOffer {
+	params := ActionOffer{}
+	if !subID.IsZero() {
+		params["subscription_id"] = subID.String()
+	}
+	if !pspID.IsZero() {
+		params["psp_id"] = pspID.String()
+	}
+	if railSubID != "" {
+		params["rail_subscription_id"] = railSubID
+	}
+	return params
+}
+
+// DuplicateSubscriptionOffers builds symmetric cancel_and_refund and
+// cancel_provider_schedule offers for a duplicate subscription item.
+func DuplicateSubscriptionOffers(duplicate, kept billing.SubscriptionID, pspID billing.PSPID, railSubID string, latestOnly bool, latestPayment billing.PaymentID, recommended string) Offers {
+	cancelOnly := CancelDuplicateParams(duplicate, kept)
+	if !pspID.IsZero() {
+		cancelOnly["psp_id"] = pspID.String()
+	}
+	if railSubID != "" {
+		cancelOnly["rail_subscription_id"] = railSubID
+	}
+	var cancelRefund ActionOffer
+	if latestOnly {
+		cancelRefund = CancelDuplicateLatestParams(duplicate, kept, latestPayment)
+	} else {
+		cancelRefund = CancelDuplicateParams(duplicate, kept)
+	}
+	if !pspID.IsZero() {
+		cancelRefund["psp_id"] = pspID.String()
+	}
+	if railSubID != "" {
+		cancelRefund["rail_subscription_id"] = railSubID
+	}
+	if recommended == "" {
+		recommended = ActionCancelAndRefund
+	}
+	return NewOffers(recommended, map[string]ActionOffer{
+		ActionCancelAndRefund:        cancelRefund,
+		ActionCancelProviderSchedule: cancelOnly,
+	})
+}
+
+// RevokeAccessOffer builds a single-action Offers revoking one product-access
+// window as of asOf (empty: now at approval).
+func RevokeAccessOffer(accessID, asOf string) Offers {
+	params := ActionOffer{"access_id": accessID}
 	if asOf != "" {
 		params["as_of"] = asOf
 	}
-	return Recommendation{Action: ActionRevokeAccess, Params: params}
+	return Single(ActionRevokeAccess, params)
 }
 
-// RevokeSubscriptionAccessRec revokes what subscription grants customer.
-func RevokeSubscriptionAccessRec(subscription billing.SubscriptionID, customer billing.CustomerID) Recommendation {
-	return Recommendation{Action: ActionRevokeAccess, Params: map[string]any{
-		"subscription_id": subscription.String(), "customer_id": customer.UUID().String()}}
+// RevokeSubscriptionAccessOffer builds a single-action Offers revoking what
+// subscription grants customer.
+func RevokeSubscriptionAccessOffer(subscription billing.SubscriptionID, customer billing.CustomerID) Offers {
+	return Single(ActionRevokeAccess, ActionOffer{
+		"subscription_id": subscription.String(),
+		"customer_id":     customer.UUID().String(),
+	})
 }
 
-// GrantAccessRec legitimizes access with a free product grant. productID may
-// be zero when the source is gone.
-func GrantAccessRec(customerID billing.CustomerID, productID billing.ProductID, reason string) Recommendation {
-	params := map[string]any{"customer_id": customerID.String()}
+// GrantAccessOffer builds a single-action Offers granting a product free.
+func GrantAccessOffer(customerID billing.CustomerID, productID billing.ProductID, reason string) Offers {
+	params := ActionOffer{"customer_id": customerID.String()}
 	if !productID.IsZero() {
 		params["product_id"] = productID.String()
 	}
 	if reason != "" {
 		params["reason"] = reason
 	}
-	return Recommendation{Action: ActionGrantAccess, Params: params}
+	return Single(ActionGrantAccess, params)
 }

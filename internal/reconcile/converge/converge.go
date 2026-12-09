@@ -49,10 +49,11 @@ var (
 	KindAccessMissing             = Kind{"grant.missing", incidents.AccessMissing, ""}
 	KindGrantExcess               = Kind{"grant.excess", incidents.AccessUnjustified, "excess"}
 	KindSourceGone                = Kind{"source_reference", incidents.AccessUnjustified, "source_gone"}
-	KindDuplicateOwner            = Kind{"duplicate.ownership", incidents.BillingDuplicate, "ownership"}
-	KindDuplicateCharge           = Kind{"duplicate.provider_charge", incidents.BillingDuplicate, "charge"}
-	KindDuplicateSub              = Kind{"subscription.duplicate", incidents.BillingDuplicate, "subscription"}
-	KindStillBillingDuplicate     = Kind{"subscription.still_billing_canceled", incidents.BillingDuplicate, "still_billing_canceled"}
+	KindDuplicateOwner            = Kind{"duplicate.ownership", incidents.DriftDuplicateBilling, "ownership"}
+	KindDuplicateCharge           = Kind{"duplicate.provider_charge", incidents.DriftDuplicateBilling, "charge"}
+	KindDuplicateSub              = Kind{"subscription.duplicate", incidents.DriftDuplicateBilling, "subscription"}
+	KindStillBillingDuplicate     = Kind{"subscription.still_billing_canceled", incidents.DriftDuplicateBilling, "still_billing_canceled"}
+	KindStillBillingCanceled      = Kind{"still_billing_canceled.solo", incidents.DriftStillBillingCanceled, "still_billing_canceled"}
 	KindStillBillingAccessMissing = Kind{"still_billing_canceled.access_missing", incidents.AccessMissing, "still_billing_canceled"}
 	KindRenewalHeld               = Kind{"renewal.held", incidents.RenewalStalled, incidents.RenewalHeld}
 	KindUnverified                = Kind{"unverified.unresolved", incidents.SubscriptionTerms, "unverified"}
@@ -99,7 +100,7 @@ type Scope struct {
 // ConvergeFinding is one divergence emitted by a plane pass. Repair, when set,
 // is the idempotent local write that fixes an AUTO finding; nil means
 // surface-only. RecommendedAction is the operator prose for ADMIN findings;
-// the machine-executable shape rides in Evidence under recommend.EvidenceKey.
+// the machine-executable shape rides in Evidence under recommend.ActionsKey.
 type ConvergeFinding struct {
 	Kind Kind
 	// Detail follows the kind's subject: one incident each.
@@ -231,7 +232,7 @@ func (e *ConvergeEngine) ObserveStillBilling(ctx context.Context, merchantID bil
 	cp := &conPass{e: e}
 	return e.run(ctx, scope, func(ctx context.Context) ([]ConvergeFinding, error) {
 		return cp.driftStillBillingFindings(ctx, scope, e.Now())
-	}, nil, []Kind{KindStillBillingDuplicate, KindStillBillingAccessMissing})
+	}, nil, []Kind{KindStillBillingDuplicate, KindStillBillingCanceled, KindStillBillingAccessMissing})
 }
 
 // run persists and remediates what collect reports, then what notify finds

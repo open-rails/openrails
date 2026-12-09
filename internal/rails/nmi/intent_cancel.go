@@ -55,6 +55,24 @@ func (h *NMICancelAdapter) now() time.Time { return timeutil.FirstClock(h.Clock)
 // authoritative resume guard: a missed advisory supersede cannot cause an
 // erroneous delete.
 func (h *NMICancelAdapter) CheckRelevance(ctx context.Context, intent gen.BillingAction) (intents.Relevance, error) {
+	if intent.SubscriptionID == nil {
+		target, err := intents.AcceptedNMIDeleteTarget(intent)
+		if err != nil {
+			return intents.SupersededBy(err.Error()), nil
+		}
+		if h.DB != nil {
+			sub, err := h.DB.Gen(ctx).GetSubscriptionByPSPSubID(ctx, gen.GetSubscriptionByPSPSubIDParams{
+				MerchantID: intent.MerchantID, PspID: *intent.PspID, Rail: string(models.RailNMI), RailSubscriptionID: target.RailSubscriptionID,
+			})
+			if err == nil && models.SubscriptionStatus(sub.Status).Live() {
+				return intents.SupersededBy("unlinked schedule was adopted as a live local subscription"), nil
+			}
+			if err != nil && !db.IsNotFound(err) {
+				return intents.Relevance{}, err
+			}
+		}
+		return intents.StillRelevant(), nil
+	}
 	sub, err := h.loadSubscription(ctx, intent)
 	if err != nil {
 		if db.IsNotFound(err) {
@@ -69,7 +87,8 @@ func (h *NMICancelAdapter) CheckRelevance(ctx context.Context, intent gen.Billin
 }
 
 func (h *NMICancelAdapter) Execute(ctx context.Context, intent gen.BillingAction) intents.Outcome {
-	if _, err := intents.AcceptedNMIDeleteTarget(intent); err != nil {
+	target, err := intents.AcceptedNMIDeleteTarget(intent)
+	if err != nil {
 		return intents.ParkedBeforeEffect(err.Error())
 	}
 	client, ok, err := resolveIntentClient(ctx, h.Resolver, intent)
@@ -83,19 +102,22 @@ func (h *NMICancelAdapter) Execute(ctx context.Context, intent gen.BillingAction
 		return intents.ParkedBeforeEffect("nmi client is read-only (readonly write posture)")
 	}
 
-	sub, err := h.loadSubscription(ctx, intent)
-	if err != nil {
-		if errors.Is(err, intents.ErrNMIDeleteTargetChanged) {
-			return intents.ParkedBeforeEffect(err.Error())
+	psid := strings.TrimSpace(target.RailSubscriptionID)
+	if intent.SubscriptionID != nil {
+		sub, err := h.loadSubscription(ctx, intent)
+		if err != nil {
+			if errors.Is(err, intents.ErrNMIDeleteTargetChanged) {
+				return intents.ParkedBeforeEffect(err.Error())
+			}
+			// intents.Relevance passed moments ago; treat a read failure here as a clean
+			// (no provider write attempted) retryable failure.
+			return intents.Retryable("load subscription: " + err.Error())
 		}
-		// intents.Relevance passed moments ago; treat a read failure here as a clean
-		// (no provider write attempted) retryable failure.
-		return intents.Retryable("load subscription: " + err.Error())
+		if (sub.Status != models.StatusEnded && !sub.CancelAtPeriodEnd) || sub.DeletionScheduledAt == nil {
+			return intents.ParkedBeforeEffect("subscription is no longer awaiting this deletion")
+		}
+		psid = strings.TrimSpace(sub.RailSubscriptionID)
 	}
-	if (sub.Status != models.StatusEnded && !sub.CancelAtPeriodEnd) || sub.DeletionScheduledAt == nil {
-		return intents.ParkedBeforeEffect("subscription is no longer awaiting this deletion")
-	}
-	psid := strings.TrimSpace(sub.RailSubscriptionID)
 	// Verify-then-execute: absent = success.
 	present, err := h.subscriptionPresent(ctx, client, psid)
 	if err != nil {
@@ -119,20 +141,22 @@ func (h *NMICancelAdapter) Execute(ctx context.Context, intent gen.BillingAction
 	// target, under the subscription lock a resume takes: a resume committed
 	// first parks this delete, and one after it sees the delete underway
 	// (this claim) and refuses.
-	if err := h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		current, err := subscriptions.NewSubscriptionRepo(h.DB.NewWithPgxTx(tx)).GetByIDForUpdate(ctx, *intent.SubscriptionID)
-		if err != nil {
-			return err
+	if intent.SubscriptionID != nil {
+		if err := h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			current, err := subscriptions.NewSubscriptionRepo(h.DB.NewWithPgxTx(tx)).GetByIDForUpdate(ctx, *intent.SubscriptionID)
+			if err != nil {
+				return err
+			}
+			if current.MerchantID != intent.MerchantID || current.PspID != *intent.PspID || current.RailSubscriptionID != psid {
+				return intents.ErrNMIDeleteTargetChanged
+			}
+			if (current.Status != models.StatusEnded && !current.CancelAtPeriodEnd) || current.DeletionScheduledAt == nil {
+				return errors.New("subscription is no longer awaiting this deletion")
+			}
+			return nil
+		}); err != nil {
+			return intents.ParkedBeforeEffect(err.Error())
 		}
-		if current.MerchantID != intent.MerchantID || current.PspID != *intent.PspID || current.RailSubscriptionID != psid {
-			return intents.ErrNMIDeleteTargetChanged
-		}
-		if (current.Status != models.StatusEnded && !current.CancelAtPeriodEnd) || current.DeletionScheduledAt == nil {
-			return errors.New("subscription is no longer awaiting this deletion")
-		}
-		return nil
-	}); err != nil {
-		return intents.ParkedBeforeEffect(err.Error())
 	}
 	ctx, err = intents.StartProtectedEffect(ctx, h.DB, intent, h.Clock)
 	if err != nil {
@@ -182,15 +206,22 @@ func (h *NMICancelAdapter) Execute(ctx context.Context, intent gen.BillingAction
 // the delete (whenever it happened) is done; present means it definitely has
 // not happened and the executor may retry.
 func (h *NMICancelAdapter) Verify(ctx context.Context, intent gen.BillingAction) intents.Outcome {
-	sub, err := h.loadSubscription(ctx, intent)
+	target, err := intents.AcceptedNMIDeleteTarget(intent)
 	if err != nil {
-		return intents.Ambiguous("load subscription: " + err.Error())
+		return intents.Ambiguous("decode target: " + err.Error())
+	}
+	psid := strings.TrimSpace(target.RailSubscriptionID)
+	if intent.SubscriptionID != nil {
+		sub, err := h.loadSubscription(ctx, intent)
+		if err != nil {
+			return intents.Ambiguous("load subscription: " + err.Error())
+		}
+		psid = strings.TrimSpace(sub.RailSubscriptionID)
 	}
 	client, ok, err := resolveIntentClient(ctx, h.Resolver, intent)
 	if err != nil || !ok || client == nil {
 		return intents.Ambiguous(fmt.Sprintf("nmi rail not armed for provider %q; cannot verify", intent.Rail))
 	}
-	psid := strings.TrimSpace(sub.RailSubscriptionID)
 	present, err := h.subscriptionPresent(ctx, client, psid)
 	if err != nil {
 		return intents.Ambiguous("provider read failed: " + err.Error())
@@ -234,8 +265,10 @@ func (h *NMICancelAdapter) finalize(ctx context.Context, intent gen.BillingActio
 	// It must not clear a replacement account/reference on the same local row or
 	// replay billing fields read before a concurrent renewal/card/quote change.
 	now := h.now()
-	if err := intents.ClearDeletionMarker(ctx, h.DB.Gen(ctx), gen.ClearSubscriptionDeletionMarkerParams{MerchantID: intent.MerchantID, ID: *intent.SubscriptionID, PspID: *intent.PspID, RailSubscriptionID: target.RailSubscriptionID, Now: now}); err != nil {
-		return err
+	if intent.SubscriptionID != nil {
+		if err := intents.ClearDeletionMarker(ctx, h.DB.Gen(ctx), gen.ClearSubscriptionDeletionMarkerParams{MerchantID: intent.MerchantID, ID: *intent.SubscriptionID, PspID: *intent.PspID, RailSubscriptionID: target.RailSubscriptionID, Now: now}); err != nil {
+			return err
+		}
 	}
 	return reconcile.MarkProviderScheduleCanceled(ctx, h.DB.Gen(ctx), intent.MerchantID, *intent.PspID, models.RailNMI, target.RailSubscriptionID, "deleted", &now, nil, now, reconcile.ObservationSourceAction)
 }

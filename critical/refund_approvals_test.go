@@ -140,7 +140,7 @@ func refundsRun(t *testing.T, a *authorityWorld, p *nmiJournal, cents int64) {
 func TestFindingTenancy(t *testing.T) {
 	t.Run("OR-J01-S62/another-merchants-staff-reach-no-incident-or-action-and-refund-nothing", func(t *testing.T) {
 		a, p, refund, payment := refundIncident(t)
-		issue := raiseRecommendation(t, a, "ownership:refund", recommend.RefundChargeRec(payment.ID, 0, billing.RefundDuplicate))
+		issue := raiseRecommendation(t, a, "ownership:refund", recommend.RefundChargeOffer(payment.ID, 0, billing.RefundDuplicate))
 		ids := []billing.IncidentID{refund, issue}
 		everything := []billing.Permission{billing.MerchantConfigRead, billing.MerchantConfigManage, billing.MerchantPendingActionsRead,
 			billing.MerchantPendingActionsManage, billing.MerchantCustomerRead, billing.MerchantCustomerManage}
@@ -383,8 +383,8 @@ func TestRefundApprovals(t *testing.T) {
 		// Customer A's item recommends cancel_and_refund, customer B's,
 		// raised after it, refund_charge: the incident's evidence is B's.
 		itemA, itemB := "ownership:"+subA.CustomerID.String()+":a", "ownership:"+subB.CustomerID.String()+":b"
-		incident := raiseRecommendation(t, a, itemA, recommend.CancelDuplicateRec(subA.ID, subB.ID))
-		require.Equal(t, incident, raiseRecommendation(t, a, itemB, recommend.RefundChargeRec(customerPayment(t, a, subB.CustomerID).ID, 0, billing.RefundDuplicate)))
+		incident := raiseRecommendation(t, a, itemA, recommend.Single(recommend.ActionCancelAndRefund, recommend.CancelDuplicateParams(subA.ID, subB.ID)))
+		require.Equal(t, incident, raiseRecommendation(t, a, itemB, recommend.RefundChargeOffer(customerPayment(t, a, subB.CustomerID).ID, 0, billing.RefundDuplicate)))
 		person := consoleStaff(t, a, "refunding-person", billing.MerchantConfigManage, billing.MerchantCustomerManage)
 
 		// A refund_charge naming A finds no refund A recommends: refused,
@@ -411,7 +411,7 @@ func TestRefundApprovals(t *testing.T) {
 		kept := buyNMIEngine(t, a, p, a.aliceToken, "owned-kept", "1111")
 		dup := buyNMIEngine(t, a, p, a.aliceToken, "owned-again", "1111")
 		item := "ownership:" + dup.CustomerID.String() + ":owned"
-		incident := raiseRecommendation(t, a, item, recommend.RefundChargeRec(subscriptionPayment(t, a, dup).ID, 0, billing.RefundDuplicate).Keeping(subscriptionAccess(t, a, kept).UUID().String()))
+		incident := raiseRecommendation(t, a, item, recommend.RefundChargeOffer(subscriptionPayment(t, a, dup).ID, 0, billing.RefundDuplicate).Keeping(subscriptionAccess(t, a, kept).UUID().String()))
 		// The purchase the item keeps ends with its access before anyone acts.
 		status, raw := a.request(t, http.MethodPost, "/v1/subscriptions/"+kept.ID.String()+"/cancel", a.alphaKey.Secret, map[string]any{"reason": "Customer left", "revoke_access": true})
 		require.Equal(t, http.StatusOK, status, string(raw))
@@ -435,8 +435,8 @@ func TestRefundApprovals(t *testing.T) {
 		subB := buyNMIEngine(t, a, p, a.bobToken, "batch-b", "2222")
 		payA, payB := subscriptionPayment(t, a, subA), subscriptionPayment(t, a, subB)
 		itemA, itemB := "ownership:"+subA.CustomerID.String()+":a", "ownership:"+subB.CustomerID.String()+":b"
-		incident := raiseRecommendation(t, a, itemA, recommend.RefundChargeRec(payA.ID, 0, billing.RefundDuplicate))
-		require.Equal(t, incident, raiseRecommendation(t, a, itemB, recommend.RefundChargeRec(payB.ID, 0, billing.RefundDuplicate)))
+		incident := raiseRecommendation(t, a, itemA, recommend.RefundChargeOffer(payA.ID, 0, billing.RefundDuplicate))
+		require.Equal(t, incident, raiseRecommendation(t, a, itemB, recommend.RefundChargeOffer(payB.ID, 0, billing.RefundDuplicate)))
 		// B is refunded in NMI's dashboard first.
 		refundedAtNMI(t, p, payB.TransactionID)
 		person := consoleStaff(t, a, "refunding-person", billing.MerchantConfigManage, billing.MerchantCustomerManage)
@@ -522,7 +522,7 @@ func TestRefundApprovals(t *testing.T) {
 
 		t.Run("recommendation-twice-at-once", func(t *testing.T) {
 			a, p, _, payment := refundIncident(t)
-			issue := raiseRecommendation(t, a, "ownership:refund", recommend.RefundChargeRec(payment.ID, 0, billing.RefundDuplicate))
+			issue := raiseRecommendation(t, a, "ownership:refund", recommend.RefundChargeOffer(payment.ID, 0, billing.RefundDuplicate))
 			twice(t, a, func(person string) (int, []byte, error) {
 				return a.do(t.Context(), http.MethodPost, "/v1/incidents/"+issue.String()+"/actions/refund_charge", person,
 					billing.IncidentActionParams{Items: []string{"ownership:refund"}, Reason: "charged twice"}, nil)

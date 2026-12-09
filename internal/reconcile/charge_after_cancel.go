@@ -78,13 +78,23 @@ func raiseRefundAfterCancel(ctx context.Context, database *db.DB, sub *models.Su
 	if sub.RailSubscriptionID != "" {
 		remote["rail_subscription_id"] = sub.RailSubscriptionID
 	}
+	blast := BuildBlastRadius([]BlastRadiusInput{{
+		ID:            payment.ID,
+		Amount:        payment.Amount,
+		Returned:      refunded,
+		Currency:      payment.Currency,
+		OccurredAt:    payment.OccurredAt.UTC(),
+		Rail:          string(sub.Rail),
+		TransactionID: transactionID,
+	}}, sub.Rail == models.RailCCBill, false)
 	local := map[string]any{
-		"customer_id":         billing.CustomerID(sub.CustomerID).String(),
-		"subscription_id":     billing.SubscriptionID(sub.ID).String(),
-		"payment_id":          billing.PaymentID(payment.ID).String(),
-		"cancel_type":         cancelType,
-		recommend.EvidenceKey: recommend.RefundChargeRec(billing.PaymentID(payment.ID), 0, billing.RefundChargedAfterCancel).Map(),
+		"customer_id":     billing.CustomerID(sub.CustomerID).String(),
+		"subscription_id": billing.SubscriptionID(sub.ID).String(),
+		"payment_id":      billing.PaymentID(payment.ID).String(),
+		"cancel_type":     cancelType,
+		"blast_radius":    blast.EvidenceMap(),
 	}
+	recommend.RefundChargeOffer(billing.PaymentID(payment.ID), 0, billing.RefundChargedAfterCancel).Apply(local)
 	if payment.InvoiceID != nil {
 		local["invoice_id"] = billing.InvoiceID(*payment.InvoiceID).String()
 	}
@@ -161,10 +171,30 @@ func StopMemberCanceled(ctx context.Context, database *db.DB, sub *models.Subscr
 // raiseScheduleStop raises the stop of a member's canceled schedule as a
 // person's, when it cannot be queued at once.
 func raiseScheduleStop(ctx context.Context, q *gen.Queries, sub *models.Subscription) error {
+	subID := billing.SubscriptionID(sub.ID)
+	pspID := billing.PSPID(sub.PspID)
+	subStatus := ""
+	if sub.SubStatus != nil {
+		subStatus = string(*sub.SubStatus)
+	}
+	localEv := map[string]any{
+		"drift_class":     string(DriftClassStillBillingCanceledSolo),
+		"subscription_id": subID.String(),
+		"local_subscription": LocalSubscriptionSnapshot{
+			SubscriptionID: subID,
+			Status:         string(sub.Status),
+			SubStatus:      subStatus,
+			EndedAt:        sub.EndedAt,
+		}.EvidenceMap(),
+	}
+	recommend.NewOffers(recommend.ActionCancelProviderSchedule, map[string]recommend.ActionOffer{
+		recommend.ActionCancelProviderSchedule: recommend.CancelProviderScheduleParams(pspID, sub.RailSubscriptionID, subID),
+		recommend.ActionAdoptOrRevive:          recommend.AdoptOrReviveParams(subID, pspID, sub.RailSubscriptionID),
+	}).Apply(localEv)
 	f := Finding{Provider: Provider(sub.Rail), PSPID: sub.PspID, Type: FindingOrphanedSchedule, SubjectKey: sub.ID.String(),
 		Severity: SeverityHigh, Status: FindingStatusAdminRequired, RequiresAdmin: true,
 		RemoteEvidence:    map[string]any{"rail_subscription_id": sub.RailSubscriptionID},
-		LocalEvidence:     map[string]any{"subscription_id": billing.SubscriptionID(sub.ID).String()},
-		RecommendedAction: "the member canceled this subscription and its provider charged it since; cancel_provider_schedule stops the schedule at the provider."}
+		LocalEvidence:     localEv,
+		RecommendedAction: "the member canceled this subscription and its provider charged it since; cancel_provider_schedule stops the schedule at the provider or adopt_or_revive revives it locally."}
 	return raiseFinding(ctx, q, sub.MerchantID, f)
 }

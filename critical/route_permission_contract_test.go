@@ -266,7 +266,7 @@ func TestRoutePermissions(t *testing.T) {
 	})
 	t.Run("OR-J01-S21/a-config-only-credential-cannot-approve-a-refund", func(t *testing.T) {
 		a := newAuthorityWorld(t)
-		refund := raiseRecommendation(t, a, "ownership:refund", recommend.RefundChargeRec(billing.PaymentID(uuid.New()), 0, billing.RefundDuplicate))
+		refund := raiseRecommendation(t, a, "ownership:refund", recommend.RefundChargeOffer(billing.PaymentID(uuid.New()), 0, billing.RefundDuplicate))
 		before, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", refund)
 		require.NoError(t, err)
 
@@ -279,7 +279,7 @@ func TestRoutePermissions(t *testing.T) {
 		require.Equal(t, before.Status, after.Status, "a refused action leaves the incident as it was")
 		require.Equal(t, before.OpenItems, after.OpenItems)
 		// A resolution that touches no customer stays the configuration's.
-		raiseRecommendation(t, a, "ownership:acknowledge", recommend.Recommendation{})
+		raiseRecommendation(t, a, "ownership:acknowledge", recommend.Offers{})
 		status, raw = a.request(t, "POST", "/v1/incidents/"+refund.String()+"/resolve", config, billing.ResolveIncidentParams{Item: "ownership:acknowledge", Reason: "acknowledged"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 
@@ -306,7 +306,7 @@ func TestRoutePermissions(t *testing.T) {
 		require.NotEqual(t, http.StatusTooManyRequests, status, string(raw))
 		// Approving a grant grants a product too, so it spends the same limit
 		// and is refused.
-		grant := raiseRecommendationOn(t, a, incidents.AccessUnjustified, "ownership:grant", recommend.GrantAccessRec(customer, product.ID, "legitimize"))
+		grant := raiseRecommendationOn(t, a, incidents.AccessUnjustified, "ownership:grant", recommend.GrantAccessOffer(customer, product.ID, "legitimize"))
 		status, raw = actOn(t, a, person, grant, incidents.ActionGrantAccess, billing.IncidentActionParams{Reason: "legitimize"})
 		require.Equal(t, http.StatusTooManyRequests, status, string(raw))
 		require.Contains(t, string(raw), `"code":"rate_limit_exceeded"`)
@@ -354,9 +354,9 @@ func TestRoutePermissions(t *testing.T) {
 		status, raw := a.request(t, "POST", "/v1/entitlement-grants/batch", person, billing.CreateEntitlementGrantBatchParams{Items: items}, map[string]string{"Idempotency-Key": uuid.NewString()})
 		require.NotEqual(t, http.StatusTooManyRequests, status, string(raw))
 		// One approval granting two products spends the two left.
-		two := raiseRecommendationsOn(t, a, incidents.AccessUnjustified, "ownership:grants", map[string]recommend.Recommendation{
-			"ownership:grant-1": recommend.GrantAccessRec(customer, product("first"), "legitimize"),
-			"ownership:grant-2": recommend.GrantAccessRec(customer, product("second"), "legitimize"),
+		two := raiseRecommendationsOn(t, a, incidents.AccessUnjustified, "ownership:grants", map[string]recommend.Offers{
+			"ownership:grant-1": recommend.GrantAccessOffer(customer, product("first"), "legitimize"),
+			"ownership:grant-2": recommend.GrantAccessOffer(customer, product("second"), "legitimize"),
 		})
 		status, _, raw = approve(two, "ownership:grant-1", "ownership:grant-2")
 		require.Equal(t, http.StatusOK, status, string(raw))
@@ -365,7 +365,7 @@ func TestRoutePermissions(t *testing.T) {
 		require.Len(t, granted.Done, 2)
 		// So the minute's next approval is refused, and the person told when
 		// to come back.
-		one := raiseRecommendationOn(t, a, incidents.AccessUnjustified, "ownership:grant-3", recommend.GrantAccessRec(customer, product("third"), "legitimize"))
+		one := raiseRecommendationOn(t, a, incidents.AccessUnjustified, "ownership:grant-3", recommend.GrantAccessOffer(customer, product("third"), "legitimize"))
 		status, retry, raw := approve(one, "ownership:grant-3")
 		require.Equal(t, http.StatusTooManyRequests, status, string(raw))
 		require.Contains(t, string(raw), `"code":"rate_limit_exceeded"`)
@@ -378,7 +378,7 @@ func TestRoutePermissions(t *testing.T) {
 	})
 	t.Run("OR-J01-S66/an-incident-action-needs-its-own-permission-pair-and-a-person", func(t *testing.T) {
 		a := newAuthorityWorld(t)
-		refund := raiseRecommendation(t, a, "ownership:refund", recommend.RefundChargeRec(billing.PaymentID(uuid.New()), 0, billing.RefundDuplicate))
+		refund := raiseRecommendation(t, a, "ownership:refund", recommend.RefundChargeOffer(billing.PaymentID(uuid.New()), 0, billing.RefundDuplicate))
 		hold := openControlsHold(t, a)
 		params := billing.IncidentActionParams{Reason: "decided"}
 		// Releasing what a hold holds is the pending actions' manage
@@ -721,11 +721,11 @@ func keptCustomer(t *testing.T, a *authorityWorld, name string) billing.Customer
 // raiseRecommendation records item on alpha's duplicate-ownership incident,
 // as a converge pass does, recommending rec; the items share the one
 // incident, each approved by its key.
-func raiseRecommendation(t *testing.T, a *authorityWorld, item string, rec recommend.Recommendation) billing.IncidentID {
+func raiseRecommendation(t *testing.T, a *authorityWorld, item string, offers recommend.Offers) billing.IncidentID {
 	t.Helper()
 	database, err := producerDB(a.pool, a.schema)
 	require.NoError(t, err)
-	body, err := json.Marshal(map[string]any{recommend.EvidenceKey: rec.Map()})
+	body, err := json.Marshal(offers.Map())
 	require.NoError(t, err)
 	var row gen.BillingIncident
 	require.NoError(t, database.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
@@ -737,12 +737,12 @@ func raiseRecommendation(t *testing.T, a *authorityWorld, item string, rec recom
 }
 
 // raiseRecommendationOn records item on alpha's incident of typ, as its
-// raiser does, recommending rec.
-func raiseRecommendationOn(t *testing.T, a *authorityWorld, typ, item string, rec recommend.Recommendation) billing.IncidentID {
+// raiser does, carrying offers.
+func raiseRecommendationOn(t *testing.T, a *authorityWorld, typ, item string, offers recommend.Offers) billing.IncidentID {
 	t.Helper()
 	database, err := producerDB(a.pool, a.schema)
 	require.NoError(t, err)
-	body, err := json.Marshal(map[string]any{recommend.EvidenceKey: rec.Map()})
+	body, err := json.Marshal(offers.Map())
 	require.NoError(t, err)
 	var row gen.BillingIncident
 	require.NoError(t, database.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
@@ -761,14 +761,14 @@ func ownerRemote(t *testing.T, a *authorityWorld) *openrails.Client {
 }
 
 // raiseRecommendationsOn records items on one alpha incident of typ about
-// subject, each recommending its own.
-func raiseRecommendationsOn(t *testing.T, a *authorityWorld, typ, subject string, recs map[string]recommend.Recommendation) billing.IncidentID {
+// subject, each carrying its own offers.
+func raiseRecommendationsOn(t *testing.T, a *authorityWorld, typ, subject string, recs map[string]recommend.Offers) billing.IncidentID {
 	t.Helper()
 	database, err := producerDB(a.pool, a.schema)
 	require.NoError(t, err)
 	items := make([]incidents.Item, 0, len(recs))
-	for key, rec := range recs {
-		body, err := json.Marshal(map[string]any{recommend.EvidenceKey: rec.Map()})
+	for key, offers := range recs {
+		body, err := json.Marshal(offers.Map())
 		require.NoError(t, err)
 		items = append(items, incidents.Item{Key: key, Body: body})
 	}

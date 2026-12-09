@@ -630,7 +630,7 @@ func duplicateOwnershipFinding(d *gen.ConDuplicateOwnershipGrantsRow) (ConvergeF
 	}
 	// Its refund stands only while the earliest purchase, the one kept, does.
 	if !refundPay.IsZero() {
-		ev[recommend.EvidenceKey] = recommend.RefundChargeRec(refundPay, 0, billing.RefundDuplicate).Keeping(purchases[0].AccessID).Map()
+		recommend.RefundChargeOffer(refundPay, 0, billing.RefundDuplicate).Keeping(purchases[0].AccessID).Apply(ev)
 	}
 	return ConvergeFinding{
 		Kind:              KindDuplicateOwner,
@@ -710,7 +710,7 @@ func HealthTypes() []string {
 func (*notifyPass) Standing() []Kind { return nil }
 
 func (*conPass) Standing() []Kind {
-	return []Kind{KindSourceGone, KindDuplicateCharge, KindDuplicateOwner, KindDuplicateSub, KindStillBillingDuplicate, KindStillBillingAccessMissing}
+	return []Kind{KindSourceGone, KindDuplicateCharge, KindDuplicateOwner, KindDuplicateSub, KindStillBillingDuplicate, KindStillBillingCanceled, KindStillBillingAccessMissing}
 }
 
 // heldRenewals is held renewals' record under the finding of the control

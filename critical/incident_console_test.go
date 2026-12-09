@@ -146,7 +146,9 @@ func newOrphanedSchedule(t *testing.T, canceled bool) *orphanedSchedule {
 	}
 	require.True(t, p.core.ScheduleLive(o.schedule))
 	psp := o.sub.PSPID.UUID()
-	o.incident = raised(t, a, incidents.Incident{Type: incidents.PullOrphanedSchedule, PSP: &psp, Subject: o.sub.ID.UUID().String()})
+	body, err := json.Marshal(recommend.Single(recommend.ActionCancelProviderSchedule, recommend.CancelProviderScheduleParams(o.sub.PSPID, o.schedule, o.sub.ID)).Map())
+	require.NoError(t, err)
+	o.incident = raised(t, a, incidents.Incident{Type: incidents.DriftStillBillingCanceled, PSP: &psp, Subject: o.sub.ID.UUID().String(), Evidence: body})
 	return o
 }
 
@@ -261,7 +263,7 @@ func TestIncidentItemActions(t *testing.T) {
 		require.Empty(t, done.Actions)
 		require.False(t, done.ActionFailed)
 		// A dismissed incident offers nothing on a record it holds open.
-		other := raiseRecommendation(t, a, "ownership:refund", recommend.RefundChargeRec(payment.ID, 0, billing.RefundDuplicate))
+		other := raiseRecommendation(t, a, "ownership:refund", recommend.RefundChargeOffer(payment.ID, 0, billing.RefundDuplicate))
 		require.Equal(t, refund, itemOf(t, a, a.aliceToken, other).Actions)
 		status, raw = a.request(t, http.MethodPost, "/v1/incidents/"+other.String()+"/dismiss", a.aliceToken,
 			billing.DismissIncidentParams{Reason: "settled with the customer"})
@@ -345,7 +347,9 @@ func TestIncidentItemActions(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, string(raw))
 		accounts.accounts["sk_test_old"].core.CancelSubscription(remote)
 		psp := sub.PSPID.UUID()
-		incident := raised(t, a, incidents.Incident{Type: incidents.PullOrphanedSchedule, PSP: &psp, Subject: sub.ID.UUID().String()})
+		body, err := json.Marshal(recommend.Single(recommend.ActionCancelProviderSchedule, recommend.CancelProviderScheduleParams(sub.PSPID, remote, sub.ID)).Map())
+		require.NoError(t, err)
+		incident := raised(t, a, incidents.Incident{Type: incidents.DriftStillBillingCanceled, PSP: &psp, Subject: sub.ID.UUID().String(), Evidence: body})
 
 		status, raw = actOn(t, a, a.aliceToken, incident, incidents.ActionCancelProviderSchedule, billing.IncidentActionParams{Reason: "it still bills"})
 		require.Equal(t, http.StatusConflict, status, string(raw))
@@ -381,7 +385,7 @@ func TestIncidentItemActions(t *testing.T) {
 		}))
 		waits("a read that no longer sees it")
 		require.NoError(t, database.RunInMerchantConn(ctx, func(ctx context.Context) error {
-			_, err := incidents.Resolve(ctx, database.Gen(ctx), mid, incidents.PullOrphanedSchedule, &psp, o.sub.ID.UUID().String())
+			_, err := incidents.Resolve(ctx, database.Gen(ctx), mid, incidents.DriftStillBillingCanceled, &psp, o.sub.ID.UUID().String())
 			return err
 		}))
 		waits("a cause that no longer holds")
@@ -403,7 +407,7 @@ func TestIncidentItemActions(t *testing.T) {
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "regranted", DisplayName: "Regranted"})
 		require.NoError(t, err)
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
-		rec := recommend.GrantAccessRec(customer, product.ID, "legitimize")
+		rec := recommend.GrantAccessOffer(customer, product.ID, "legitimize")
 		live := func() []billing.EntitlementGrant {
 			t.Helper()
 			page, err := invoke[*billing.ListPage[billing.EntitlementGrant]](t.Context(), a.alpha, "ListEntitlementGrants",

@@ -300,15 +300,21 @@ func driftComponents(items []driftScheduleCandidate) [][]driftScheduleCandidate 
 //
 //   - Duplicate billing (with live peer on same product/tier/entitlement):
 //     selects the lowest-priced / oldest schedule as kept and raises one
-//     critical billing.duplicate incident per duplicate schedule carrying both
-//     PSP mirror evidence and upfront blast-radius facts, recommending
-//     cancel_and_refund for ONLY the single most recent refundable charge.
+//     critical drift.duplicate_billing incident per duplicate schedule carrying
+//     both PSP mirror evidence, local_subscription snapshot, and upfront
+//     blast-radius facts, offering cancel_and_refund (scoped to the single most
+//     recent refundable charge) and cancel_provider_schedule.
 //     Detection never auto-cancels or auto-refunds.
-//   - Solo schedule (no live peer): queues a provider verification read in
-//     billing.psp_reads (once per charge) when writable so the read can verify
-//     and revive it, and raises a critical access.missing incident when the
-//     customer holds no active product_access despite the recent confirmed
-//     payment.
+//   - Solo schedule (no live peer):
+//   - If the provider schedule is live (active/past_due) or unverified with a
+//     recent charge, raises critical drift.still_billing_canceled carrying
+//     provider_schedule, local_subscription, upfront blast_radius, and
+//     symmetric Match-PSP (adopt_or_revive) vs Match-Local
+//     (cancel_provider_schedule, cancel_and_refund) actions. Also queues a
+//     provider verification read once when writable to refresh the PSP mirror.
+//   - If the provider schedule is already confirmed canceled/absent and the
+//     customer paid recently with zero active access, raises critical
+//     access.missing offering grant_access.
 func (p *conPass) driftStillBillingFindings(ctx context.Context, scope Scope, now time.Time) ([]ConvergeFinding, error) {
 	q := p.e.DB.Gen(ctx)
 	mid := scope.Merchant.UUID()
@@ -328,7 +334,7 @@ func (p *conPass) driftStillBillingFindings(ctx context.Context, scope Scope, no
 	if err != nil {
 		return nil, fmt.Errorf("con: scan provider-vs-local still-billing drift: %w", err)
 	}
-	markTruncated(ctx, len(endedRows), KindStillBillingDuplicate, KindStillBillingAccessMissing, KindAccessMissing)
+	markTruncated(ctx, len(endedRows), KindStillBillingDuplicate, KindStillBillingCanceled, KindStillBillingAccessMissing, KindAccessMissing)
 	if len(endedRows) == 0 {
 		return nil, nil
 	}
@@ -374,10 +380,13 @@ func (p *conPass) driftStillBillingFindings(ctx context.Context, scope Scope, no
 				continue
 			}
 			if len(comp) == 1 {
-				if !comp[0].HasRecentCharge {
+				solo := comp[0]
+				mirrorLive := solo.Provider.Status == string(reconcile.ProviderScheduleActive) ||
+					solo.Provider.Status == string(reconcile.ProviderSchedulePastDue)
+				if !solo.HasRecentCharge && !mirrorLive {
 					continue
 				}
-				f, err := p.handleSoloStillBillingDrift(ctx, scope, comp[0], now, readOnly)
+				f, err := p.handleSoloStillBillingDrift(ctx, q, scope, solo, now, refundSince, readOnly)
 				if err != nil {
 					return nil, err
 				}
@@ -416,12 +425,19 @@ func (p *conPass) driftStillBillingFindings(ctx context.Context, scope Scope, no
 	return out, nil
 }
 
-func (p *conPass) handleSoloStillBillingDrift(ctx context.Context, scope Scope, solo driftScheduleCandidate, now time.Time, readOnly bool) (*ConvergeFinding, error) {
+func (p *conPass) handleSoloStillBillingDrift(
+	ctx context.Context,
+	q *gen.Queries,
+	scope Scope,
+	solo driftScheduleCandidate,
+	now, refundSince time.Time,
+	readOnly bool,
+) (*ConvergeFinding, error) {
 	verificationQueued := solo.ReadQueued
 	needsRead := !readOnly &&
 		solo.RailSubscriptionID != "" &&
 		!solo.ReadQueued &&
-		(solo.ProviderReadAt == nil || solo.ProviderReadAt.Before(solo.LatestChargedAt))
+		(solo.ProviderReadAt == nil || (solo.HasRecentCharge && solo.ProviderReadAt.Before(solo.LatestChargedAt)))
 	if needsRead {
 		err := p.e.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			txdb := p.e.DB.NewWithPgxTx(tx)
@@ -435,13 +451,103 @@ func (p *conPass) handleSoloStillBillingDrift(ctx context.Context, scope Scope, 
 		}
 		verificationQueued = true
 	}
-	if solo.HasActiveAccess {
-		return nil, nil
-	}
+
 	subID := billing.SubscriptionID(solo.ID)
 	prodID := billing.ProductID(solo.ProductID)
-	payID := billing.PaymentID(solo.LatestPaymentID)
+	pspID := billing.PSPID(solo.PspID)
 	psp := solo.PspID
+	var localAmount *int64
+	if solo.Amount > 0 {
+		amt := solo.Amount
+		localAmount = &amt
+	}
+	localSnap := reconcile.LocalSubscriptionSnapshot{
+		SubscriptionID: subID,
+		Status:         solo.Status,
+		CancelType:     solo.CancelType,
+		EndedAt:        solo.EndedAt,
+		Amount:         localAmount,
+		Currency:       solo.Currency,
+	}
+
+	// If the PSP schedule is already confirmed canceled or absent, it is no
+	// longer billing — surface access.missing only when the customer paid
+	// recently and holds no active access.
+	providerDead := solo.Provider.Status == string(reconcile.ProviderScheduleCanceled) ||
+		solo.Provider.Status == string(reconcile.ProviderScheduleAbsent)
+	if providerDead {
+		if !solo.HasRecentCharge || solo.HasActiveAccess {
+			return nil, nil
+		}
+		payID := billing.PaymentID(solo.LatestPaymentID)
+		ev := map[string]any{
+			"drift_class":          string(reconcile.DriftClassStillBillingCanceledSolo),
+			"customer_id":          solo.CustomerID.String(),
+			"subscription_id":      subID.String(),
+			"product_id":           prodID.String(),
+			"product_key":          solo.ProductKey,
+			"rail":                 solo.Rail,
+			"rail_subscription_id": solo.RailSubscriptionID,
+			"cancel_type":          solo.CancelType,
+			"latest_payment_id":    payID.String(),
+			"amount":               strconv.FormatInt(solo.LatestAmount, 10),
+			"currency":             solo.LatestCurrency,
+			"charged_at":           solo.LatestChargedAt.UTC().Format(time.RFC3339),
+			"recent_charge_count":  solo.RecentChargeCount,
+			"verification_queued":  verificationQueued,
+			"cause":                "still_billing_canceled_without_access",
+			"local_subscription":   localSnap.EvidenceMap(),
+		}
+		recommend.GrantAccessOffer(
+			billing.CustomerID(solo.CustomerID),
+			prodID,
+			fmt.Sprintf("confirmed %s charge on canceled/%s schedule %s", moneyutil.FormatAmount(solo.LatestAmount, solo.LatestCurrency), solo.CancelType, solo.RailSubscriptionID),
+		).Apply(ev)
+		if psEv := solo.Provider.EvidenceMap(); psEv != nil {
+			ev["provider_schedule"] = psEv
+		}
+		if solo.EndedAt != nil {
+			ev["ended_at"] = solo.EndedAt.UTC().Format(time.RFC3339)
+		}
+		action := fmt.Sprintf("Canceled (%s) %s schedule %s (%s) charged %s on %s with no active access for %q; approve grant_access to restore access now.",
+			nonEmptyOr(solo.CancelType, "unknown"), solo.Rail, nonEmptyOr(solo.RailSubscriptionID, subID.String()), subID,
+			moneyutil.FormatAmount(solo.LatestAmount, solo.LatestCurrency), solo.LatestChargedAt.UTC().Format(time.DateOnly), solo.ProductKey)
+		return &ConvergeFinding{
+			Kind:              KindStillBillingAccessMissing,
+			Detail:            ":" + solo.ID.String(),
+			Shape:             ShapeMissing,
+			Class:             ClassAdmin,
+			Severity:          SeverityCritical,
+			SubjectKey:        "subscription:" + solo.ID.String(),
+			Provider:          "self",
+			PSPID:             &psp,
+			Evidence:          ev,
+			RecommendedAction: action,
+		}, nil
+	}
+
+	// Schedule is live (or unverified with recent post-cancel charge): surface
+	// unified drift.still_billing_canceled with upfront blast radius and
+	// symmetric Match-PSP (adopt_or_revive) vs Match-Local (cancel_provider_schedule,
+	// cancel_and_refund) operator actions.
+	blast, err := reconcile.LoadBlastRadius(
+		ctx, q, scope.Merchant.UUID(), solo.ID, solo.Rail, solo.RailSubscriptionID,
+		refundSince, solo.EndedAt, false,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("con: solo still-billing %s blast radius: %w", solo.ID, err)
+	}
+	targetedPayments := blast.TargetedPaymentIDs()
+	offersMap := map[string]recommend.ActionOffer{
+		recommend.ActionAdoptOrRevive:          recommend.AdoptOrReviveParams(subID, pspID, solo.RailSubscriptionID),
+		recommend.ActionCancelProviderSchedule: recommend.CancelProviderScheduleParams(pspID, solo.RailSubscriptionID, subID),
+	}
+	recommendedAction := recommend.ActionCancelProviderSchedule
+	if len(targetedPayments) > 0 {
+		offersMap[recommend.ActionCancelAndRefund] = recommend.CancelAndRefundScheduleParams(pspID, solo.RailSubscriptionID, subID, targetedPayments)
+		recommendedAction = recommend.ActionCancelAndRefund
+	}
+
 	ev := map[string]any{
 		"drift_class":          string(reconcile.DriftClassStillBillingCanceledSolo),
 		"customer_id":          solo.CustomerID.String(),
@@ -451,39 +557,38 @@ func (p *conPass) handleSoloStillBillingDrift(ctx context.Context, scope Scope, 
 		"rail":                 solo.Rail,
 		"rail_subscription_id": solo.RailSubscriptionID,
 		"cancel_type":          solo.CancelType,
-		"latest_payment_id":    payID.String(),
-		"amount":               strconv.FormatInt(solo.LatestAmount, 10),
-		"currency":             solo.LatestCurrency,
-		"charged_at":           solo.LatestChargedAt.UTC().Format(time.RFC3339),
 		"recent_charge_count":  solo.RecentChargeCount,
 		"verification_queued":  verificationQueued,
-		"cause":                "still_billing_canceled_without_access",
-		recommend.EvidenceKey: recommend.GrantAccessRec(
-			billing.CustomerID(solo.CustomerID),
-			prodID,
-			fmt.Sprintf("confirmed %s charge on canceled/%s schedule %s", moneyutil.FormatAmount(solo.LatestAmount, solo.LatestCurrency), solo.CancelType, solo.RailSubscriptionID),
-		).Map(),
+		"has_active_access":    solo.HasActiveAccess,
+		"local_subscription":   localSnap.EvidenceMap(),
+		"blast_radius":         blast.EvidenceMap(),
 	}
+	recommend.NewOffers(recommendedAction, offersMap).Apply(ev)
 	if psEv := solo.Provider.EvidenceMap(); psEv != nil {
 		ev["provider_schedule"] = psEv
 	}
 	if solo.EndedAt != nil {
 		ev["ended_at"] = solo.EndedAt.UTC().Format(time.RFC3339)
 	}
-	tail := "approve grant_access to restore access now."
-	switch {
-	case verificationQueued:
-		tail = "provider verification was queued to revive it, or approve grant_access to restore access now."
-	case readOnly:
-		tail = "writes are read-only so automatic revival is paused; approve grant_access to restore access now, or enable writes to verify and revive it."
+	if solo.HasRecentCharge && solo.LatestPaymentID != uuid.Nil {
+		ev["latest_payment_id"] = billing.PaymentID(solo.LatestPaymentID).String()
+		ev["amount"] = strconv.FormatInt(solo.LatestAmount, 10)
+		ev["currency"] = solo.LatestCurrency
+		ev["charged_at"] = solo.LatestChargedAt.UTC().Format(time.RFC3339)
 	}
-	action := fmt.Sprintf("Canceled (%s) %s schedule %s (%s) charged %s on %s with no active access for %q; %s",
-		nonEmptyOr(solo.CancelType, "unknown"), solo.Rail, nonEmptyOr(solo.RailSubscriptionID, subID.String()), subID,
-		moneyutil.FormatAmount(solo.LatestAmount, solo.LatestCurrency), solo.LatestChargedAt.UTC().Format(time.DateOnly), solo.ProductKey, tail)
+	var action string
+	if solo.HasRecentCharge {
+		action = fmt.Sprintf("Canceled (%s) %s schedule %s (%s) is still billing for %q (charged %s on %s): approve adopt_or_revive to revive locally and restore access, cancel_and_refund to stop the schedule and refund post-cancel charges, cancel_provider_schedule to stop without refunding, or dismiss.",
+			nonEmptyOr(solo.CancelType, "unknown"), solo.Rail, nonEmptyOr(solo.RailSubscriptionID, subID.String()), subID,
+			solo.ProductKey, moneyutil.FormatAmount(solo.LatestAmount, solo.LatestCurrency), solo.LatestChargedAt.UTC().Format(time.DateOnly))
+	} else {
+		action = fmt.Sprintf("Canceled (%s) %s schedule %s (%s) is still live at the provider for %q: approve adopt_or_revive to revive locally and restore access, cancel_provider_schedule to stop it at the provider, or dismiss.",
+			nonEmptyOr(solo.CancelType, "unknown"), solo.Rail, nonEmptyOr(solo.RailSubscriptionID, subID.String()), subID, solo.ProductKey)
+	}
 	return &ConvergeFinding{
-		Kind:              KindStillBillingAccessMissing,
+		Kind:              KindStillBillingCanceled,
 		Detail:            ":" + solo.ID.String(),
-		Shape:             ShapeMissing,
+		Shape:             ShapeMismatch,
 		Class:             ClassAdmin,
 		Severity:          SeverityCritical,
 		SubjectKey:        "subscription:" + solo.ID.String(),
@@ -532,6 +637,15 @@ func driftDuplicateFinding(
 		latestChargedAt = blast.Charges[0].OccurredAt
 	}
 
+	var dupLocalAmount *int64
+	if dup.Amount > 0 {
+		amt := dup.Amount
+		dupLocalAmount = &amt
+	}
+	recommendedAction := recommend.ActionCancelAndRefund
+	if blast.RefundableCount == 0 {
+		recommendedAction = recommend.ActionCancelProviderSchedule
+	}
 	ev := map[string]any{
 		"drift_class":               string(reconcile.DriftClassDuplicateBilling),
 		"customer_id":               dup.CustomerID.String(),
@@ -547,15 +661,26 @@ func driftDuplicateFinding(
 		"recent_charge_count":       blast.ChargeCount,
 		"duplicate":                 driftLeg(dup),
 		"kept":                      driftLeg(kept),
-		"blast_radius":              blast.EvidenceMap(),
-		"charges":                   blast.LegacyChargeList(),
-		"charge_count":              blast.ChargeCount,
-		"totals":                    amounts(blast.Totals),
-		"refund_scope":              "latest",
-		"refundable_count":          blast.RefundableCount,
-		"refundable_totals":         amounts(blast.RefundableTotals),
-		recommend.EvidenceKey:       recommend.CancelDuplicateLatestRec(dupID, keptID, latestRefundableID).Map(),
+		"local_subscription": reconcile.LocalSubscriptionSnapshot{
+			SubscriptionID: dupID,
+			Status:         dup.Status,
+			CancelType:     dup.CancelType,
+			EndedAt:        dup.EndedAt,
+			Amount:         dupLocalAmount,
+			Currency:       dup.Currency,
+		}.EvidenceMap(),
+		"blast_radius":      blast.EvidenceMap(),
+		"charges":           blast.LegacyChargeList(),
+		"charge_count":      blast.ChargeCount,
+		"totals":            amounts(blast.Totals),
+		"refund_scope":      "latest",
+		"refundable_count":  blast.RefundableCount,
+		"refundable_totals": amounts(blast.RefundableTotals),
 	}
+	recommend.DuplicateSubscriptionOffers(
+		dupID, keptID, billing.PSPID(dup.PspID), dup.RailSubscriptionID,
+		true, latestRefundableID, recommendedAction,
+	).Apply(ev)
 	if psEv := dup.Provider.EvidenceMap(); psEv != nil {
 		ev["provider_schedule"] = psEv
 	}

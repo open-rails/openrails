@@ -113,7 +113,7 @@ const listActionablePullIncidents = `-- name: ListActionablePullIncidents :many
 
 SELECT id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, expires_at, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, import_id, created_at, updated_at FROM billing.incidents
 WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
-  AND type LIKE 'pull.%' AND state <> 'resolved'
+  AND (type LIKE 'pull.%' OR type LIKE 'drift.%') AND state <> 'resolved'
 ORDER BY type, subject
 `
 
@@ -1903,6 +1903,7 @@ FROM (
       AND f.state <> 'resolved'
       AND f.last_seen_run IS DISTINCT FROM $3
       AND f.type = ANY ($4::text[])
+      AND COALESCE(f.evidence->'local'->>'class', '') = ''
       AND NOT EXISTS (
           SELECT 1 FROM billing.incident_items i
           WHERE i.incident_id = f.id AND i.cleared_at IS NULL AND i.acted_by IS NOT NULL

@@ -81,7 +81,7 @@ func TestPublicEntitlements(t *testing.T) {
 			t.Helper()
 			_, err := converge.NewConvergeEngine(database, a.clock).Converge(ctx, converge.Scope{Merchant: a.alpha.MerchantID(), Customer: &customer})
 			require.NoError(t, err)
-			return incidentsOf(t, a.alpha, incidents.BillingDuplicate, "ownership", "")
+			return incidentsOf(t, a.alpha, incidents.DriftDuplicateBilling, "ownership", "")
 		}
 		require.Empty(t, convergeCustomer())
 		windows, err := invoke[*billing.ListPage[billing.EntitlementGrant]](t.Context(), a.alpha, "ListEntitlementGrants", billing.EntitlementGrantListParams{CustomerIDs: []billing.CustomerID{owned.CustomerID}, ProductIDs: []billing.ProductID{consumable.ID}, LiveOnly: true})
@@ -147,8 +147,8 @@ func TestPublicEntitlements(t *testing.T) {
 		require.NoError(t, err)
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 		asOf := second.StartsAt.Add(30 * time.Minute).UTC().Truncate(time.Second)
-		rec := recommend.RevokeAccessRec(second.ID.UUID().String(), asOf.Format(time.RFC3339))
-		evidence, err := json.Marshal(map[string]any{recommend.EvidenceKey: rec.Map()})
+		offers := recommend.RevokeAccessOffer(second.ID.UUID().String(), asOf.Format(time.RFC3339))
+		evidence, err := json.Marshal(offers.Map())
 		require.NoError(t, err)
 		var incident gen.BillingIncident
 		require.NoError(t, database.RunInMerchantConn(ctx, func(ctx context.Context) error {

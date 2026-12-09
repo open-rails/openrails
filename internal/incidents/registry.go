@@ -112,6 +112,11 @@ const (
 type Action string
 
 const (
+	// ActionAdoptOrRevive matches local state to what the provider reports:
+	// revives a locally ended still-billing subscription, adopts an unlinked
+	// provider schedule, ends a subscription the provider ended/paused/omitted,
+	// or accepts the provider schedule's recurring terms.
+	ActionAdoptOrRevive Action = "adopt_or_revive"
 	// ActionRefundCharge refunds an item's charge: its payment, the amount
 	// the item names or the whole charge.
 	ActionRefundCharge Action = "refund_charge"
@@ -158,6 +163,7 @@ type ActionSpec struct {
 }
 
 var actionSpecs = map[Action]ActionSpec{
+	ActionAdoptOrRevive:          {billing.MerchantCustomerManage, billing.RootCustomerManage, OnItems},
 	ActionRefundCharge:           {billing.MerchantCustomerManage, billing.RootCustomerManage, OnItems},
 	ActionCancelAndRefund:        {billing.MerchantCustomerManage, billing.RootCustomerManage, OnItems},
 	ActionCancelProviderSchedule: {billing.MerchantCustomerManage, billing.RootCustomerManage, OnItems},

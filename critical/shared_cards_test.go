@@ -180,6 +180,6 @@ func TestSharedCards(t *testing.T) {
 		require.Empty(t, w.sharedCards(t, billing.SharedCardListParams{CustomerID: w.eve.customer}))
 
 		// A discovery view, not an incident: nothing is raised for it.
-		require.Empty(t, incidentsOf(t, w.a.alpha, incidents.BillingDuplicate, duplicateSubscriptions, ""), "separate accounts sharing a card are no duplicate")
+		require.Empty(t, incidentsOf(t, w.a.alpha, incidents.DriftDuplicateBilling, duplicateSubscriptions, ""), "separate accounts sharing a card are no duplicate")
 	})
 }

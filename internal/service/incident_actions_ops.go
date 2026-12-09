@@ -220,13 +220,16 @@ type duplicatePlan struct {
 	stopPending bool
 }
 
-// cancelAndRefund cancels a duplicate of the kept subscription its params
-// name and refunds its charges since that began (or only the single most recent
-// duplicate charge when refund_scope is "latest" / refund_payment_id is named),
-// each re-read at its PSP first and what the duplicate keeps re-checked
-// (checkDuplicate). A retry keys its refunds and its provider stop to the
-// attempt.
+// cancelAndRefund cancels a duplicate or still-billing/unlinked schedule at its
+// provider and refunds its targeted charges, each re-read at its PSP first.
+// A retry keys its refunds and its provider stop to the attempt.
 func (s *Service) cancelAndRefund(ctx context.Context, row gen.BillingIncident, item gen.BillingIncidentItem, params map[string]any, reason string) (itemWork, error) {
+	switch row.Type {
+	case incidents.DriftStillBillingCanceled:
+		return s.cancelAndRefundSolo(ctx, row, item, params, reason)
+	case incidents.DriftUnlinkedSchedule:
+		return s.cancelAndRefundUnlinked(ctx, row, item, params, reason)
+	}
 	plan, err := s.checkDuplicate(ctx, row, item, params, incidents.ActionCancelAndRefund, true)
 	if err != nil {
 		return nil, err
@@ -603,12 +606,15 @@ func (s *Service) queuedDuplicate(ctx context.Context, row gen.BillingIncident, 
 }
 
 // cancelProviderSchedule stops an item's provider schedule without issuing any
-// refund: on billing.duplicate it cancels the duplicate subscription (locally
-// if still active, and at its provider) beside its kept subscription; on
-// pull.subscription.orphaned_schedule it re-reads the ended subscription's
-// schedule at its provider and queues its stop there.
+// refund: on drift.duplicate_billing it cancels the duplicate subscription
+// (locally if still active, and at its provider) beside its kept subscription;
+// on drift.unlinked_schedule it queues an unlinked provider stop; on
+// drift.terms_mismatch it cancels the live subscription and stops its provider
+// schedule; on drift.still_billing_canceled it re-reads the ended
+// subscription's schedule at its provider and queues its stop there.
 func (s *Service) cancelProviderSchedule(ctx context.Context, row gen.BillingIncident, item gen.BillingIncidentItem, params map[string]any, reason string) (itemWork, error) {
-	if row.Type == incidents.BillingDuplicate {
+	switch row.Type {
+	case incidents.DriftDuplicateBilling:
 		plan, err := s.checkDuplicate(ctx, row, item, params, incidents.ActionCancelProviderSchedule, false)
 		if err != nil {
 			return nil, err
@@ -618,6 +624,10 @@ func (s *Service) cancelProviderSchedule(ctx context.Context, row gen.BillingInc
 			err := s.executeCancelDuplicate(workCtx, row, plan, reason, false, result)
 			return actionDone{execution: result, intents: s.queuedDuplicate(workCtx, row, plan.attempt, result)}, err
 		}, nil
+	case incidents.DriftUnlinkedSchedule:
+		return s.cancelUnlinkedSchedule(ctx, row, item, params, reason)
+	case incidents.DriftTermsMismatch:
+		return s.cancelLiveSchedule(ctx, row, item, params, reason)
 	}
 	mid, err := merchant.Require(ctx)
 	if err != nil {

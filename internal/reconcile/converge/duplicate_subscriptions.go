@@ -97,15 +97,28 @@ func duplicateSubscriptionFinding(ctx context.Context, q *gen.Queries, merchantI
 	}
 	blast := reconcile.BuildBlastRadius(inputs, ccbillOne, false)
 	dupID, keptID := billing.SubscriptionID(dup.ID), billing.SubscriptionID(kept.ID)
+	recommendedAction := recommend.ActionCancelAndRefund
+	if blast.RefundableCount == 0 {
+		recommendedAction = recommend.ActionCancelProviderSchedule
+	}
 	ev := map[string]any{
 		"drift_class": string(reconcile.DriftClassDuplicateBilling),
 		"customer_id": dup.CustomerID.String(), "product_key": dup.ProductKey, "match": match,
 		"duplicate": duplicateLeg(dup), "kept": duplicateLeg(kept),
+		"local_subscription": reconcile.LocalSubscriptionSnapshot{
+			SubscriptionID: dupID,
+			Status:         dup.Status,
+			Amount:         dup.ProviderAmount,
+			Currency:       models.DerefStr(dup.ProviderCurrency),
+		}.EvidenceMap(),
 		"blast_radius": blast.EvidenceMap(),
 		"charges":      blast.LegacyChargeList(), "charge_count": blast.ChargeCount, "totals": amounts(blast.Totals),
 		"refundable_count": blast.RefundableCount, "refundable_totals": amounts(blast.RefundableTotals),
-		recommend.EvidenceKey: recommend.CancelDuplicateRec(dupID, keptID).Map(),
 	}
+	recommend.DuplicateSubscriptionOffers(
+		dupID, keptID, billing.PSPID(dup.PspID), strings.TrimSpace(models.DerefStr(dup.RailSubscriptionID)),
+		false, billing.PaymentID{}, recommendedAction,
+	).Apply(ev)
 	if psEv := duplicateProviderSnapshot(dup).EvidenceMap(); psEv != nil {
 		ev["provider_schedule"] = psEv
 	}

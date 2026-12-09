@@ -541,7 +541,7 @@ WHERE m.status = 'active'
           SELECT 1
           FROM billing.incidents f
           WHERE f.merchant_id = m.id
-            AND f.type IN ('billing.duplicate', 'access.missing')
+            AND f.type IN ('drift.duplicate_billing', 'drift.still_billing_canceled', 'access.missing')
             AND f.state = 'open'
             AND left(f.subject, 23) = 'still_billing_canceled:'
       )

@@ -613,7 +613,7 @@ func alphaEstate(t *testing.T) (*authorityWorld, party) {
 	a.setLimits(func(*destructive.Limits) {})
 	p.add("IncidentID", onlyTrip(t, a.alpha).ID.String())
 
-	p.add("IncidentID", raiseRecommendation(t, a, "isolation:refund", recommend.RefundChargeRec(billing.PaymentID(uuid.New()), 0, billing.RefundDuplicate)).String())
+	p.add("IncidentID", raiseRecommendation(t, a, "isolation:refund", recommend.RefundChargeOffer(billing.PaymentID(uuid.New()), 0, billing.RefundDuplicate)).String())
 	p.add("action", string(incidents.ActionRefundCharge))
 	imported, err := invoke[*billing.PSPImport](ctx, a.alpha, "CreatePSPImport", billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "stripe"}})
 	require.NoError(t, err)

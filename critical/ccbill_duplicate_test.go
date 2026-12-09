@@ -58,7 +58,7 @@ func TestCCBillSaleBesideHeldMembership(t *testing.T) {
 		_, err = fleet.Insert(t.Context(), jobargs.CustomerConvergeArgs{MerchantID: a.alpha.MerchantID().UUID(), CustomerID: alice.UUID()}, nil)
 		require.NoError(t, err)
 		settle(t, fleet, "openrails.customer_converge")
-		found := incidentsOf(t, a.alpha, incidents.BillingDuplicate, "subscription", "")
+		found := incidentsOf(t, a.alpha, incidents.DriftDuplicateBilling, "subscription", "")
 		require.Len(t, found, 1, "an ordinary duplicate item")
 		items, err := invoke[*billing.ListPage[billing.IncidentItem]](t.Context(), a.alpha, "ListIncidentItems", found[0].ID, billing.IncidentItemListParams{})
 		require.NoError(t, err)

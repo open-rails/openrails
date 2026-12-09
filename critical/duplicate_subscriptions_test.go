@@ -142,7 +142,7 @@ func duplicatePair(a, b billing.SubscriptionID) string {
 // and the items of the one there may be.
 func (w *dupWorld) duplicates(t *testing.T, state billing.IncidentStatus) ([]billing.Incident, []billing.IncidentItem) {
 	t.Helper()
-	found := incidentsOf(t, w.a.alpha, incidents.BillingDuplicate, duplicateSubscriptions, state)
+	found := incidentsOf(t, w.a.alpha, incidents.DriftDuplicateBilling, duplicateSubscriptions, state)
 	if len(found) != 1 {
 		return found, nil
 	}
@@ -197,9 +197,16 @@ func TestDuplicateSubscriptions(t *testing.T) {
 			require.Equal(t, true, c.(map[string]any)["refundable"])
 		}
 		require.Equal(t, map[string]any{"USD": "20000000"}, local["refundable_totals"])
-		rec := local["recommendation"].(map[string]any)
-		require.Equal(t, "cancel_and_refund", rec["action"], "a duplicate subscription is canceled and refunded")
-		require.Equal(t, map[string]any{"subscription_id": w.dupSub.String(), "kept_subscription_id": w.keptSub.String()}, rec["params"])
+		require.Equal(t, "cancel_and_refund", local["recommended_action"], "a duplicate subscription is canceled and refunded")
+		actions := local["actions"].(map[string]any)
+		cancelRefund := actions["cancel_and_refund"].(map[string]any)
+		require.Equal(t, w.dupSub.String(), cancelRefund["subscription_id"])
+		require.Equal(t, w.keptSub.String(), cancelRefund["kept_subscription_id"])
+		cancelOnly := actions["cancel_provider_schedule"].(map[string]any)
+		require.Equal(t, w.dupSub.String(), cancelOnly["subscription_id"])
+		require.Equal(t, w.keptSub.String(), cancelOnly["kept_subscription_id"])
+		require.Contains(t, local, "blast_radius")
+		require.Contains(t, local, "local_subscription")
 
 		// A read that finds the duplicate ended raises nothing more; its end
 		// is a cancellation, which waits for arming.
@@ -383,8 +390,8 @@ func TestDuplicateSubscriptions(t *testing.T) {
 
 		dupSub := subIDBySchedule(t, c, dupSched)
 		goneSub := subIDBySchedule(t, c, goneSched)
-		dupInc := incidentsOf(t, c.a.alpha, incidents.BillingDuplicate, stillBillingSubjectPrefix+dupSub.UUID().String(), "")
-		goneInc := incidentsOf(t, c.a.alpha, incidents.BillingDuplicate, stillBillingSubjectPrefix+goneSub.UUID().String(), "")
+		dupInc := incidentsOf(t, c.a.alpha, incidents.DriftDuplicateBilling, stillBillingSubjectPrefix+dupSub.UUID().String(), "")
+		goneInc := incidentsOf(t, c.a.alpha, incidents.DriftDuplicateBilling, stillBillingSubjectPrefix+goneSub.UUID().String(), "")
 		require.Len(t, dupInc, 1)
 		require.Len(t, goneInc, 1)
 
@@ -429,12 +436,12 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		require.True(t, customerEntitled(t, c, customer), "customer stays entitled")
 
 		eventually(t, func() bool {
-			return len(incidentsOf(t, c.a.alpha, incidents.BillingDuplicate, stillBillingSubjectPrefix+dupSub.UUID().String(), "")) == 0
+			return len(incidentsOf(t, c.a.alpha, incidents.DriftDuplicateBilling, stillBillingSubjectPrefix+dupSub.UUID().String(), "")) == 0
 		}, time.Minute, 200*time.Millisecond, "incident auto-resolves once provider_cancel succeeds")
 		_, err = fleet.Insert(t.Context(), jobargs.CustomerConvergeArgs{MerchantID: c.a.alpha.MerchantID().UUID(), CustomerID: customer.UUID()}, nil)
 		require.NoError(t, err)
 		settle(t, fleet, "openrails.customer_converge")
-		require.Empty(t, incidentsOf(t, c.a.alpha, incidents.BillingDuplicate, stillBillingSubjectPrefix+dupSub.UUID().String(), ""), "re-converge does not reopen after provider_cancel succeeded")
+		require.Empty(t, incidentsOf(t, c.a.alpha, incidents.DriftDuplicateBilling, stillBillingSubjectPrefix+dupSub.UUID().String(), ""), "re-converge does not reopen after provider_cancel succeeded")
 	})
 
 	t.Run("OR-J15-S24/a-read-only-merchant-records-the-approval-and-holds-the-writes", func(t *testing.T) {

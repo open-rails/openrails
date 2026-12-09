@@ -193,11 +193,15 @@ func chargeAfterCancelNeedsEnrich(ev map[string]any, action *string, sub gen.Bil
 	if incidents.ValidCanceledAt(sub.StartedAt, sub.CanceledAt) == nil && evidenceString(ev, "canceled_at") != "" {
 		return true
 	}
-	rec, ok := recommend.FromEvidence(ev)
-	if !ok || rec.Action != recommend.ActionRefundCharge {
+	offers, ok := recommend.FromEvidence(ev)
+	if !ok {
 		return true
 	}
-	if id, _ := rec.Params["refund_payment_id"].(string); strings.TrimSpace(id) == "" {
+	params, ok := offers.Params(recommend.ActionRefundCharge)
+	if !ok {
+		return true
+	}
+	if id, _ := params["refund_payment_id"].(string); strings.TrimSpace(id) == "" {
 		return true
 	}
 	return false
@@ -205,22 +209,33 @@ func chargeAfterCancelNeedsEnrich(ev map[string]any, action *string, sub gen.Bil
 
 func buildChargeAfterCancelEnrichment(ev map[string]any, sub gen.BillingSubscription, pay gen.BillingPayment, canceled *time.Time) ([]byte, string, error) {
 	cancelType := models.DerefStr(sub.CancelType)
-	recMap := recommend.RefundChargeRec(billing.PaymentID(pay.ID), 0, billing.RefundChargedAfterCancel).Map()
-	if existing, ok := recommend.FromEvidence(ev); ok && existing.Action == recommend.ActionRefundCharge {
-		if id, _ := existing.Params["refund_payment_id"].(string); strings.TrimSpace(id) != "" {
-			recMap = existing.Map()
+	offers := recommend.RefundChargeOffer(billing.PaymentID(pay.ID), 0, billing.RefundChargedAfterCancel)
+	if existing, ok := recommend.FromEvidence(ev); ok {
+		if params, has := existing.Params(recommend.ActionRefundCharge); has {
+			if id, _ := params["refund_payment_id"].(string); strings.TrimSpace(id) != "" {
+				offers = existing
+			}
 		}
 	}
+	blast := BuildBlastRadius([]BlastRadiusInput{{
+		ID:            pay.ID,
+		Amount:        pay.Amount,
+		Currency:      pay.Currency,
+		OccurredAt:    pay.OccurredAt.UTC(),
+		Rail:          models.DerefStr(pay.Rail),
+		TransactionID: pay.TransactionID,
+	}}, models.DerefStr(pay.Rail) == string(models.RailCCBill), false)
 	out := map[string]any{
-		"customer_id":         billing.CustomerID(pay.CustomerID).String(),
-		"subscription_id":     billing.SubscriptionID(sub.ID).String(),
-		"payment_id":          billing.PaymentID(pay.ID).String(),
-		"amount":              strconv.FormatInt(pay.Amount, 10),
-		"currency":            pay.Currency,
-		"charged_at":          pay.OccurredAt.UTC().Format(time.RFC3339),
-		"cancel_type":         cancelType,
-		recommend.EvidenceKey: recMap,
+		"customer_id":     billing.CustomerID(pay.CustomerID).String(),
+		"subscription_id": billing.SubscriptionID(sub.ID).String(),
+		"payment_id":      billing.PaymentID(pay.ID).String(),
+		"amount":          strconv.FormatInt(pay.Amount, 10),
+		"currency":        pay.Currency,
+		"charged_at":      pay.OccurredAt.UTC().Format(time.RFC3339),
+		"cancel_type":     cancelType,
+		"blast_radius":    blast.EvidenceMap(),
 	}
+	offers.Apply(out)
 	if pay.InvoiceID != nil {
 		out["invoice_id"] = billing.InvoiceID(*pay.InvoiceID).String()
 	}

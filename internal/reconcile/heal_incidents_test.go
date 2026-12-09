@@ -112,12 +112,12 @@ func TestChargeAfterCancelEnrichmentIdempotent(t *testing.T) {
 
 	// Sparse legacy evidence with dirty canceled_at and no amount/charged_at/customer_id.
 	sparse := map[string]any{
-		"subscription_id":     billing.SubscriptionID(subID).String(),
-		"payment_id":          billing.PaymentID(payID).String(),
-		"canceled_at":         dirtyCanceled.Format(time.RFC3339),
-		"schedule_active":     true,
-		recommend.EvidenceKey: recommend.RefundChargeRec(billing.PaymentID(payID), 0, billing.RefundChargedAfterCancel).Map(),
+		"subscription_id": billing.SubscriptionID(subID).String(),
+		"payment_id":      billing.PaymentID(payID).String(),
+		"canceled_at":     dirtyCanceled.Format(time.RFC3339),
+		"schedule_active": true,
 	}
+	recommend.RefundChargeOffer(billing.PaymentID(payID), 0, billing.RefundChargedAfterCancel).Apply(sparse)
 	oldAction := "provider charged canceled subscription"
 	require.True(t, chargeAfterCancelNeedsEnrich(sparse, &oldAction, sub))
 
@@ -141,10 +141,13 @@ func TestChargeAfterCancelEnrichmentIdempotent(t *testing.T) {
 	require.Equal(t, true, enriched["schedule_active"])
 	require.NotContains(t, enriched, "canceled_at", "dirty pre-start canceled_at must be stripped")
 
-	rec, ok := recommend.FromEvidence(enriched)
+	offers, ok := recommend.FromEvidence(enriched)
 	require.True(t, ok)
-	require.Equal(t, recommend.ActionRefundCharge, rec.Action)
-	require.Equal(t, billing.PaymentID(payID).String(), rec.Params["refund_payment_id"])
+	require.Equal(t, recommend.ActionRefundCharge, offers.RecommendedAction)
+	params, ok := offers.Params(recommend.ActionRefundCharge)
+	require.True(t, ok)
+	require.Equal(t, billing.PaymentID(payID).String(), params["refund_payment_id"])
+	require.Contains(t, enriched, "blast_radius")
 
 	// Second pass must see no missing fields and do nothing.
 	require.False(t, chargeAfterCancelNeedsEnrich(enriched, &action, sub))

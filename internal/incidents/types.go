@@ -96,9 +96,21 @@ const (
 	// payment page took other than its total, or a customer paid after their
 	// checkout or invoice closed.
 	ChargeUnexpected = "charge.unexpected"
-	// BillingDuplicate: a customer holds or pays for one product twice, or a
-	// bill was charged more than its total.
-	BillingDuplicate = "billing.duplicate"
+	// DriftDuplicateBilling: a customer (or accounts sharing an email) holds
+	// overlapping live schedules or duplicate charges/purchases for one product.
+	DriftDuplicateBilling = "drift.duplicate_billing"
+	// DriftStillBillingCanceled: a locally ended subscription still has a live
+	// schedule or recent charges at its provider with no peer live subscription.
+	DriftStillBillingCanceled = "drift.still_billing_canceled"
+	// DriftUnlinkedSchedule: a live provider schedule has no matching local
+	// subscription row.
+	DriftUnlinkedSchedule = "drift.unlinked_schedule"
+	// DriftProviderEnded: a locally live subscription is ended, paused, or
+	// absent at its provider.
+	DriftProviderEnded = "drift.provider_ended"
+	// DriftTermsMismatch: both local subscription and provider schedule are
+	// live, but recurring amount, currency, cadence, or status disagree.
+	DriftTermsMismatch = "drift.terms_mismatch"
 	// AccessMissing: a customer paid and holds no access.
 	AccessMissing = "access.missing"
 	// AccessUnjustified: access whose paid source is gone, refunded or out of
@@ -163,14 +175,7 @@ const (
 	PullPaymentMethodMismatch = "pull.payment_method.mismatch"
 	PullRefundMissing         = "pull.refund.missing"
 	PullReversalUnlinked      = "pull.reversal.unlinked"
-	PullSubscriptionDead      = "pull.subscription.dead"
-	PullSubscriptionDrift     = "pull.subscription.drift"
-	PullSubscriptionDuplicate = "pull.subscription.duplicate"
 	PullSubscriptionStale     = "pull.subscription.evidence_stale"
-	PullSubscriptionMismatch  = "pull.subscription.mismatch"
-	PullSubscriptionMissing   = "pull.subscription.missing"
-	PullOrphanedSchedule      = "pull.subscription.orphaned_schedule"
-	PullProviderAbsent        = "pull.subscription.provider_absent"
 )
 
 const (
@@ -239,9 +244,21 @@ var registry = []Type{
 	{Name: ChargeUnexpected, Label: "Customer charged other than owed", Severity: High, Audience: AudienceMerchant, Resolver: ByPerson,
 		Fix:     operator + "refund the charge (refund_charge), or keep it on the customer's balance and dismiss the item saying why.",
 		Actions: []Action{ActionRefundCharge}},
-	{Name: BillingDuplicate, Label: "Customer billed twice", Severity: Critical, Audience: AudienceMerchant, Resolver: ByCondition,
+	{Name: DriftDuplicateBilling, Label: "Customer billed twice", Severity: Critical, Audience: AudienceMerchant, Resolver: ByCondition,
 		Fix:     operator + "cancel the duplicate and refund it (cancel_and_refund), cancel only the duplicate schedule without refunding (cancel_provider_schedule), refund an extra charge (refund_charge), or dismiss the item saying why.",
 		Actions: []Action{ActionCancelAndRefund, ActionCancelProviderSchedule, ActionRefundCharge}},
+	{Name: DriftStillBillingCanceled, Label: "Canceled subscription still billing at provider", Severity: Critical, Audience: AudienceMerchant, Resolver: ByCondition,
+		Fix:     operator + "revive the local subscription to match the provider (adopt_or_revive), stop the provider schedule without refunding (cancel_provider_schedule), stop and refund recent post-cancel charges (cancel_and_refund), or dismiss the item saying why.",
+		Actions: []Action{ActionAdoptOrRevive, ActionCancelProviderSchedule, ActionCancelAndRefund}},
+	{Name: DriftUnlinkedSchedule, Label: "Provider bills an unlinked subscription", Severity: Critical, Audience: AudienceMerchant, Resolver: ByCondition,
+		Fix:     operator + "adopt the provider schedule into the local book (adopt_or_revive), stop it at the provider without refunding (cancel_provider_schedule), stop and refund it (cancel_and_refund), or dismiss the item saying why.",
+		Actions: []Action{ActionAdoptOrRevive, ActionCancelProviderSchedule, ActionCancelAndRefund}},
+	{Name: DriftProviderEnded, Label: "Subscription ended, paused, or absent at provider", Severity: High, Audience: AudienceMerchant, Resolver: ByCondition,
+		Fix:     operator + "apply the provider's ended state locally (adopt_or_revive), or dismiss the item saying why.",
+		Actions: []Action{ActionAdoptOrRevive}},
+	{Name: DriftTermsMismatch, Label: "Provider schedule differs from local terms", Severity: High, Audience: AudienceMerchant, Resolver: ByCondition,
+		Fix:     operator + "adopt the provider schedule's recurring terms locally (adopt_or_revive), stop the provider schedule (cancel_provider_schedule), or dismiss the item saying why.",
+		Actions: []Action{ActionAdoptOrRevive, ActionCancelProviderSchedule}},
 	{Name: AccessMissing, Label: "Paid without access", Severity: Critical, Audience: AudienceMerchant, Resolver: ByCondition,
 		Fix:     operator + "grant the access paid for (grant_access); OpenRails repairs what it can prove and leaves the rest here.",
 		Actions: []Action{ActionGrantAccess}},
@@ -290,23 +307,8 @@ var registry = []Type{
 		Fix: operator + "fix what stops OpenRails recording the refund (the incident names it); a read then records it."},
 	{Name: PullReversalUnlinked, Label: "Reversal of an unknown sale", Severity: High, Audience: AudienceMerchant, Resolver: ByCondition,
 		Fix: operator + "find the sale it reverses at the provider, then dismiss it saying why."},
-	{Name: PullSubscriptionDead, Label: "Subscription ended at the provider", Severity: High, Audience: AudienceMerchant, Resolver: ByCondition,
-		Fix: operator + "check the subscription at the provider; a read that can end it here does."},
-	{Name: PullSubscriptionDrift, Label: "Provider schedule bills other terms", Severity: High, Audience: AudienceMerchant, Resolver: ByCondition,
-		Fix: operator + "correct the provider's schedule or the price, then dismiss it."},
-	{Name: PullSubscriptionDuplicate, Label: "Customer billed twice at the provider", Severity: High, Audience: AudienceMerchant, Resolver: ByCondition,
-		Fix: operator + "cancel and refund the duplicate at the provider, then dismiss it."},
 	{Name: PullSubscriptionStale, Label: "Cancellation withheld on old evidence", Severity: High, Audience: AudienceMerchant, Resolver: ByPerson,
 		Fix: operator + "check the subscription at the provider: a read with fresh evidence ends it, or dismiss it saying why."},
-	{Name: PullSubscriptionMismatch, Label: "Subscription status differs at the provider", Severity: Medium, Audience: AudienceMerchant, Resolver: ByCondition,
-		Fix: operator + "cancel at the provider what the incident names, or check its status there; a read that can adopt it does."},
-	{Name: PullSubscriptionMissing, Label: "Provider bills an unknown subscription", Severity: Critical, Audience: AudienceMerchant, Resolver: ByCondition,
-		Fix: operator + "give the provider subscription a customer and price OpenRails can place, or end it at the provider; a read then records it."},
-	{Name: PullOrphanedSchedule, Label: "Provider schedule outlives its subscription", Severity: Medium, Audience: AudienceMerchant, Resolver: ByCondition,
-		Fix:     operator + "stop the provider's schedule (cancel_provider_schedule), or dismiss it saying why.",
-		Actions: []Action{ActionCancelProviderSchedule}},
-	{Name: PullProviderAbsent, Label: "Provider has no such subscription", Severity: High, Audience: AudienceMerchant, Resolver: ByPerson,
-		Fix: operator + "check the subscription at the provider: end it here by hand, or dismiss it saying why."},
 }
 
 // The controls a hold.controls incident is about, its subject.

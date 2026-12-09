@@ -1,17 +1,20 @@
 package reconcile
 
-import "fmt"
+import (
+	"fmt"
 
-// The pull.* types a verification raises outside a pull pass.
+	"github.com/open-rails/openrails/internal/incidents"
+)
+
+// The pull/drift types a verification raises outside a pull pass.
 const (
 	// FindingChargeAfterCancel: a provider charge landed after OpenRails
 	// canceled its subscription for good; a person refunds it
 	// (refund_charge) or dismisses it.
 	FindingChargeAfterCancel FindingType = "pull.charge.after_cancel"
-	// FindingOrphanedSchedule: an OpenRails-owned provider schedule still
-	// bills a subscription that ended; a person stops it at the provider
-	// (cancel_provider_schedule) or dismisses it.
-	FindingOrphanedSchedule FindingType = "pull.subscription.orphaned_schedule"
+	// FindingOrphanedSchedule: a locally ended subscription whose provider
+	// schedule still bills; an operator adopts/revives or stops it.
+	FindingOrphanedSchedule FindingType = incidents.DriftStillBillingCanceled
 )
 
 // MarshalText spells a transition by name, so a recorded decision survives a

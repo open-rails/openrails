@@ -127,8 +127,8 @@ func raisePageMismatch(ctx context.Context, q *gen.Queries, merchantID uuid.UUID
 		"stripe_checkout_session_id": sessionID, "transaction_id": payment.TransactionID,
 		"amount": strconv.FormatInt(payment.Amount, 10), "currency": payment.Currency,
 		"expected_amount": strconv.FormatInt(attempt.Amount, 10), "expected_currency": attempt.Currency,
-		recommend.EvidenceKey: recommend.RefundChargeRec(pay, 0, billing.RefundOther).Map(),
 	}
+	recommend.RefundChargeOffer(pay, 0, billing.RefundOther).Apply(evidence)
 	raw, err := json.Marshal(evidence)
 	if err != nil {
 		return err

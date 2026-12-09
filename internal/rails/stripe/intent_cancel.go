@@ -63,6 +63,24 @@ var _ intents.ProviderCancelAdapter = (*StripeCancelAdapter)(nil)
 func (*StripeCancelAdapter) Rail() string { return string(models.RailStripe) }
 
 func (h *StripeCancelAdapter) CheckRelevance(ctx context.Context, intent gen.BillingAction) (intents.Relevance, error) {
+	if intent.SubscriptionID == nil {
+		psid, err := unlinkedStripeCancelTarget(intent)
+		if err != nil {
+			return intents.SupersededBy(err.Error()), nil
+		}
+		if h.DB != nil && intent.PspID != nil {
+			sub, err := h.DB.Gen(ctx).GetSubscriptionByPSPSubID(ctx, gen.GetSubscriptionByPSPSubIDParams{
+				MerchantID: intent.MerchantID, PspID: *intent.PspID, Rail: string(models.RailStripe), RailSubscriptionID: psid,
+			})
+			if err == nil && models.SubscriptionStatus(sub.Status).Live() {
+				return intents.SupersededBy("unlinked schedule was adopted as a live local subscription"), nil
+			}
+			if err != nil && !db.IsNotFound(err) {
+				return intents.Relevance{}, err
+			}
+		}
+		return intents.StillRelevant(), nil
+	}
 	sub, err := h.loadSubscription(ctx, intent)
 	if err != nil {
 		if db.IsNotFound(err) {
@@ -81,11 +99,20 @@ func (h *StripeCancelAdapter) Execute(ctx context.Context, intent gen.BillingAct
 	if err != nil {
 		return intents.ParkedBeforeEffect("stripe not configured: " + err.Error())
 	}
-	sub, err := h.loadSubscription(ctx, intent)
-	if err != nil {
-		return intents.Retryable("load subscription: " + err.Error())
+	var sub *models.Subscription
+	var psid string
+	if intent.SubscriptionID == nil {
+		psid, err = unlinkedStripeCancelTarget(intent)
+		if err != nil {
+			return intents.ParkedBeforeEffect(err.Error())
+		}
+	} else {
+		sub, err = h.loadSubscription(ctx, intent)
+		if err != nil {
+			return intents.Retryable("load subscription: " + err.Error())
+		}
+		psid = strings.TrimSpace(sub.RailSubscriptionID)
 	}
-	psid := strings.TrimSpace(sub.RailSubscriptionID)
 	if psid == "" {
 		return intents.Succeeded(map[string]any{"no_rail_subscription_id": true})
 	}
@@ -104,20 +131,22 @@ func (h *StripeCancelAdapter) Execute(ctx context.Context, intent gen.BillingAct
 	}
 
 	method, form, op := http.MethodDelete, url.Values(nil), "end"
-	switch {
-	case sub.ProviderEndedAt == nil && (rec.Status == "active" || rec.Status == "trialing"):
-		method, form, op = http.MethodPost, url.Values{"cancel_at_period_end": {"true"}}, "cancel_at_period_end"
-	case sub.ProviderEndedAt == nil:
-		ended, err := subscriptionlog.Write(ctx, h.DB.Gen(ctx), sub.MerchantID, []uuid.UUID{sub.ID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-			return q.MarkSubscriptionProviderEnded(ctx, gen.MarkSubscriptionProviderEndedParams{
-				At: timeutil.FirstClock(h.Clock).Now(), ID: sub.ID, MerchantID: sub.MerchantID,
+	if sub != nil {
+		switch {
+		case sub.ProviderEndedAt == nil && (rec.Status == "active" || rec.Status == "trialing"):
+			method, form, op = http.MethodPost, url.Values{"cancel_at_period_end": {"true"}}, "cancel_at_period_end"
+		case sub.ProviderEndedAt == nil:
+			ended, err := subscriptionlog.Write(ctx, h.DB.Gen(ctx), sub.MerchantID, []uuid.UUID{sub.ID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+				return q.MarkSubscriptionProviderEnded(ctx, gen.MarkSubscriptionProviderEndedParams{
+					At: timeutil.FirstClock(h.Clock).Now(), ID: sub.ID, MerchantID: sub.MerchantID,
+				})
 			})
-		})
-		if err != nil {
-			return intents.Retryable("make the cancel final before Stripe ends it: " + err.Error())
-		}
-		if len(ended) == 0 {
-			return intents.Retryable("the subscription is no longer canceled; Stripe is not told to end it")
+			if err != nil {
+				return intents.Retryable("make the cancel final before Stripe ends it: " + err.Error())
+			}
+			if len(ended) == 0 {
+				return intents.Retryable("the subscription is no longer canceled; Stripe is not told to end it")
+			}
 		}
 	}
 	ctx, err = intents.StartProtectedEffect(ctx, h.DB, intent, h.Clock)
@@ -174,11 +203,19 @@ func (h *StripeCancelAdapter) Verify(ctx context.Context, intent gen.BillingActi
 	if err != nil {
 		return intents.Ambiguous("stripe not configured; cannot verify: " + err.Error())
 	}
-	sub, err := h.loadSubscription(ctx, intent)
-	if err != nil {
-		return intents.Ambiguous("load subscription: " + err.Error())
+	var psid string
+	if intent.SubscriptionID == nil {
+		psid, err = unlinkedStripeCancelTarget(intent)
+		if err != nil {
+			return intents.Ambiguous("decode target: " + err.Error())
+		}
+	} else {
+		sub, err := h.loadSubscription(ctx, intent)
+		if err != nil {
+			return intents.Ambiguous("load subscription: " + err.Error())
+		}
+		psid = strings.TrimSpace(sub.RailSubscriptionID)
 	}
-	psid := strings.TrimSpace(sub.RailSubscriptionID)
 	if psid == "" {
 		return intents.Succeeded(map[string]any{"no_rail_subscription_id": true})
 	}
@@ -276,6 +313,18 @@ func (c *stripeSubClient) write(ctx context.Context, key, method, psid string, f
 	}
 	_ = json.Unmarshal(raw, &envelope)
 	return resp.StatusCode, envelope.Error.Code, ParseStripeAPIError(raw), nil
+}
+
+func unlinkedStripeCancelTarget(intent gen.BillingAction) (string, error) {
+	var payload intents.StripeCancelPayload
+	if err := json.Unmarshal(intent.Payload, &payload); err != nil {
+		return "", fmt.Errorf("decode stripe cancel payload: %w", err)
+	}
+	psid := strings.TrimSpace(payload.RailSubscriptionID)
+	if psid == "" {
+		return "", fmt.Errorf("stripe cancel intent has no rail_subscription_id")
+	}
+	return psid, nil
 }
 
 func (c *stripeSubClient) loadSubscription(ctx context.Context, intent gen.BillingAction) (*models.Subscription, error) {

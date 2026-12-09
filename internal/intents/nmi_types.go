@@ -44,10 +44,12 @@ func NMIDeleteIdempotencyKey(subscriptionID, pspID uuid.UUID, reference string) 
 }
 
 // AcceptedNMIDeleteTarget decodes and validates an NMI provider_cancel payload.
+// SubscriptionID may be nil for an operator-approved stop of an unlinked
+// provider schedule (drift.unlinked_schedule).
 func AcceptedNMIDeleteTarget(in gen.BillingAction) (NMIDeletePayload, error) {
 	var target NMIDeletePayload
-	if in.SubscriptionID == nil || in.PspID == nil || *in.PspID == uuid.Nil {
-		return target, fmt.Errorf("NMI delete has no accepted subscription/provider address")
+	if in.PspID == nil || *in.PspID == uuid.Nil {
+		return target, fmt.Errorf("NMI delete has no accepted provider address")
 	}
 	if err := json.Unmarshal(in.Payload, &target); err != nil {
 		return target, fmt.Errorf("decode accepted NMI delete target: %w", err)

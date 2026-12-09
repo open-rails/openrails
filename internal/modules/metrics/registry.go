@@ -1121,7 +1121,7 @@ const rebillNumberJoin = `LEFT JOIN LATERAL (
 // incidentGroup sorts open incidents into what they mean for the merchant.
 var incidentGroup = `CASE WHEN f.type IN (` + quoted([]string{incidents.AccessMissing}) + `) THEN 'orphaned'
 	WHEN f.type IN (` + quoted([]string{incidents.AccessUnjustified}) + `) THEN 'freeloader'
-	WHEN f.type IN (` + quoted([]string{incidents.BillingDuplicate, incidents.PullSubscriptionDuplicate}) + `) THEN 'duplicate_coverage'
+	WHEN f.type IN (` + quoted([]string{incidents.DriftDuplicateBilling}) + `) THEN 'duplicate_coverage'
 	ELSE 'other' END`
 
 // merchantIncidentOpsExclusion returns the SQL predicate excluding

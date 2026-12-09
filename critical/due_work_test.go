@@ -469,8 +469,8 @@ func TestDueWork(t *testing.T) {
 		ctx := merchant.WithID(t.Context(), w.alpha.MerchantID())
 		approve := func(accessID billing.EntitlementGrantID, asOf time.Time) {
 			t.Helper()
-			rec := recommend.RevokeAccessRec(accessID.UUID().String(), asOf.UTC().Format(time.RFC3339))
-			evidence, err := json.Marshal(map[string]any{recommend.EvidenceKey: rec.Map()})
+			offers := recommend.RevokeAccessOffer(accessID.UUID().String(), asOf.UTC().Format(time.RFC3339))
+			evidence, err := json.Marshal(offers.Map())
 			require.NoError(t, err)
 			var incident gen.BillingIncident
 			require.NoError(t, database.RunInMerchantConn(ctx, func(ctx context.Context) error {

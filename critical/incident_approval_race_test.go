@@ -39,12 +39,9 @@ func TestIncidentApprovalRace(t *testing.T) {
 		database, err := producerDB(a.pool, a.schema)
 		require.NoError(t, err)
 		itemKey := "payment:" + uuid.NewString()
-		body, err := json.Marshal(map[string]any{
-			"local": map[string]any{
-				"customer_id":         customer.String(),
-				recommend.EvidenceKey: recommend.GrantAccessRec(customer, product.ID, "legitimize").Map(),
-			},
-		})
+		localEv := map[string]any{"customer_id": customer.String()}
+		recommend.GrantAccessOffer(customer, product.ID, "legitimize").Apply(localEv)
+		body, err := json.Marshal(map[string]any{"local": localEv})
 		require.NoError(t, err)
 		var row gen.BillingIncident
 		require.NoError(t, database.RunInMerchantConn(merchant.WithID(t.Context(), mid), func(ctx context.Context) error {
@@ -133,12 +130,9 @@ func TestIncidentApprovalRace(t *testing.T) {
 		database, err := producerDB(a.pool, a.schema)
 		require.NoError(t, err)
 		itemKey := "product_access:" + accessID.String()
-		body, err := json.Marshal(map[string]any{
-			"local": map[string]any{
-				"customer_id":         customer.String(),
-				recommend.EvidenceKey: recommend.RevokeAccessRec(accessID.String(), "").Map(),
-			},
-		})
+		localEv := map[string]any{"customer_id": customer.String()}
+		recommend.RevokeAccessOffer(accessID.String(), "").Apply(localEv)
+		body, err := json.Marshal(map[string]any{"local": localEv})
 		require.NoError(t, err)
 		var row gen.BillingIncident
 		require.NoError(t, database.RunInMerchantConn(merchant.WithID(t.Context(), mid), func(ctx context.Context) error {
@@ -324,7 +318,7 @@ func TestIncidentApprovalRace(t *testing.T) {
 		runConverge()
 		duplicates := func(state billing.IncidentStatus) ([]billing.Incident, []billing.IncidentItem) {
 			t.Helper()
-			found := incidentsOf(t, a.alpha, incidents.BillingDuplicate, duplicateSubscriptions, state)
+			found := incidentsOf(t, a.alpha, incidents.DriftDuplicateBilling, duplicateSubscriptions, state)
 			if len(found) != 1 {
 				return found, nil
 			}
@@ -434,7 +428,7 @@ func TestIncidentApprovalRace(t *testing.T) {
 		database, err := producerDB(a.pool, a.schema)
 		require.NoError(t, err)
 		subject := "subscription:" + sub.ID.UUID().String()
-		body, err := json.Marshal(map[string]any{recommend.EvidenceKey: recommend.RevokeSubscriptionAccessRec(sub.ID, sub.CustomerID).Map()})
+		body, err := json.Marshal(recommend.RevokeSubscriptionAccessOffer(sub.ID, sub.CustomerID).Map())
 		require.NoError(t, err)
 		var row gen.BillingIncident
 		require.NoError(t, database.RunInMerchantConn(merchant.WithID(t.Context(), mid), func(ctx context.Context) error {

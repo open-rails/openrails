@@ -12,13 +12,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/modules/collection"
+	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -116,6 +116,47 @@ func (p ProviderScheduleSnapshot) EvidenceMap() map[string]any {
 	return ev
 }
 
+// LocalSubscriptionSnapshot carries the local merchant intent fields from
+// billing.subscriptions attached side-by-side with provider_schedule in drift
+// evidence (money in int64 native units per CLAUDE.md).
+type LocalSubscriptionSnapshot struct {
+	SubscriptionID billing.SubscriptionID
+	Status         string
+	SubStatus      string
+	CancelType     string
+	EndedAt        *time.Time
+	Amount         *int64
+	Currency       string
+}
+
+// EvidenceMap renders the local subscription intent snapshot for incident
+// evidence.
+func (l LocalSubscriptionSnapshot) EvidenceMap() map[string]any {
+	if l.SubscriptionID.IsZero() {
+		return nil
+	}
+	ev := map[string]any{
+		"subscription_id": l.SubscriptionID.String(),
+		"status":          l.Status,
+	}
+	if l.SubStatus != "" {
+		ev["sub_status"] = l.SubStatus
+	}
+	if l.CancelType != "" {
+		ev["cancel_type"] = l.CancelType
+	}
+	if l.EndedAt != nil {
+		ev["ended_at"] = l.EndedAt.UTC().Format(time.RFC3339)
+	}
+	if l.Amount != nil && *l.Amount > 0 {
+		ev["amount"] = *l.Amount
+	}
+	if l.Currency != "" {
+		ev["currency"] = l.Currency
+	}
+	return ev
+}
+
 // BlastRadiusCharge is one concrete provider charge contributing to a drift
 // item's financial blast radius.
 type BlastRadiusCharge struct {
@@ -170,6 +211,18 @@ func (b BlastRadius) EvidenceMap() map[string]any {
 		ev["currency"] = b.Currency
 	}
 	return ev
+}
+
+// TargetedPaymentIDs returns the payment ids of charges marked Targeted
+// (eligible and selected for refund).
+func (b BlastRadius) TargetedPaymentIDs() []billing.PaymentID {
+	out := make([]billing.PaymentID, 0, b.RefundableCount)
+	for _, c := range b.Charges {
+		if c.Targeted {
+			out = append(out, c.PaymentID)
+		}
+	}
+	return out
 }
 
 // LegacyChargeList renders the per-charge evidence array expected by existing
@@ -806,93 +859,87 @@ func stillBillingPeriod(
 	return start, start.Add(stillBillingFallbackCycle), nil
 }
 
-// maybeReviveSoloCanceledOnRead revives a solo still-billing non-terminal
-// canceled subscription when a provider read confirms the mirrored provider
-// schedule is live, a confirmed unrefunded recent rail payment landed after
-// ended_at, and the customer holds NO other live subscription on the same
-// product/tier group or overlapping entitlement. Subscriptions with a live
-// peer are NEVER auto-revived here — they remain for operator-approved
-// duplicate resolution.
-func maybeReviveSoloCanceledOnRead(
+// ReviveDriftSubscription executes an operator-approved Match-PSP revival
+// (adopt_or_revive) for a locally ended subscription whose provider schedule
+// was just verified live at its PSP. Unlike ReviveStillBillingSubscription,
+// this reinstates any locally ended subscription (including user/merchant
+// cancels), updates billing.provider_schedules from remote, recomputes derived
+// customer access via RecomputeCustomerAccessAt, restates MRR, and records
+// incident approval atomically in the same transaction.
+func ReviveDriftSubscription(
 	ctx context.Context,
-	d *db.DB,
+	database *db.DB,
 	lc *subscriptions.SubscriptionLifecycleService,
-	w *PGLocalWriter,
-	sub *models.Subscription,
-	read *PSPRead,
+	subID uuid.UUID,
+	chargeAt time.Time,
+	invoiceID *uuid.UUID,
+	remote *RemoteSubscription,
 	now time.Time,
-) (*models.Subscription, bool, error) {
-	if !IsNonTerminalCanceled(sub) || read == nil || read.Err != nil || read.Unheld || read.Terms == nil {
-		return sub, false, nil
+) (bool, error) {
+	if database == nil || lc == nil {
+		return false, errors.New("revive drift subscription: db and lifecycle are required")
 	}
-	if !remoteLive(read.Terms.Status) || read.Terms.Paused {
-		return sub, false, nil
+	now = now.UTC()
+	var providerNextBilling *time.Time
+	if remote != nil && remote.NextBillingAt != nil {
+		t := remote.NextBillingAt.UTC()
+		providerNextBilling = &t
 	}
-	// A readonly merchant is observed, never mutated locally.
-	if (controls.View{DB: d}).Posture(ctx, sub.MerchantID).ReadOnly() {
-		return sub, false, nil
-	}
-	end := CanceledEndBoundary(sub)
-	if end == nil {
-		return sub, false, nil
-	}
-	q := d.Gen(ctx)
-	latest, err := q.GetLatestDriftStillBillingCharge(ctx, gen.GetLatestDriftStillBillingChargeParams{
-		MerchantID:     sub.MerchantID,
-		SubscriptionID: sub.ID,
-		AfterAt:        end.UTC(),
-		Since:          now.UTC().Add(-StillBillingActiveWindow),
+	revived := false
+	err := database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		txdb := database.NewWithPgxTx(tx)
+		q := txdb.Gen(ctx)
+		repo := subscriptions.NewSubscriptionRepo(txdb)
+		cur, err := repo.GetByIDForUpdate(ctx, subID)
+		if err != nil {
+			return fmt.Errorf("lock subscription %s: %w", subID, err)
+		}
+		if cur.Status.Live() {
+			return nil
+		}
+		anchor := chargeAt
+		if anchor.IsZero() && remote != nil && remote.LastBilledAt != nil {
+			anchor = remote.LastBilledAt.UTC()
+		}
+		if anchor.IsZero() {
+			anchor = now
+		}
+		periodStart, periodEnd, err := stillBillingPeriod(ctx, q, cur, anchor, invoiceID, providerNextBilling)
+		if err != nil {
+			return err
+		}
+		effects, err := subscriptions.Transition(cur, lifecycle.Reinstate{PeriodStart: periodStart, PeriodEnd: periodEnd}, now)
+		if err != nil {
+			return fmt.Errorf("reinstate subscription %s: %w", cur.ID, err)
+		}
+		if _, err := lc.ApplyEffects(ctx, txdb, cur, effects, now, subscriptions.EffectOptions{}); err != nil {
+			return fmt.Errorf("apply reinstate effects %s: %w", cur.ID, err)
+		}
+		cur.ProviderReadAt = &now
+		if err := repo.UpdateAt(ctx, cur, now); err != nil {
+			return fmt.Errorf("save reinstated subscription %s: %w", cur.ID, err)
+		}
+		if remote != nil && strings.TrimSpace(cur.RailSubscriptionID) != "" {
+			if err := MirrorProviderSchedule(ctx, q, cur.MerchantID, cur.PspID, Provider(cur.Rail), *remote, now, ObservationSourceProbe, nil); err != nil {
+				return fmt.Errorf("mirror revived schedule %s: %w", cur.ID, err)
+			}
+		}
+		if err := entitlements.NewEntitlementService(txdb).RecomputeCustomerAccessAt(ctx, cur.CustomerID, now); err != nil {
+			return fmt.Errorf("recompute access for revived subscription %s: %w", cur.ID, err)
+		}
+		if err := mrrhistory.Restate(ctx, q, cur.MerchantID, []uuid.UUID{cur.ID}, now); err != nil {
+			return fmt.Errorf("restate mrr for revived subscription %s: %w", cur.ID, err)
+		}
+		if strings.TrimSpace(cur.RailSubscriptionID) != "" {
+			if err := QueuePSPReads(ctx, txdb, cur.MerchantID, PSPReadRequested, []uuid.UUID{cur.ID}, now); err != nil && !errors.Is(err, db.ErrNoRiverProducer) {
+				return fmt.Errorf("queue provider read for revived subscription %s: %w", cur.ID, err)
+			}
+		}
+		if err := incidents.Applied(ctx, q, cur.MerchantID); err != nil {
+			return fmt.Errorf("record revive approval: %w", err)
+		}
+		revived = true
+		return nil
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return sub, false, nil
-	}
-	if err != nil {
-		return sub, false, fmt.Errorf("read latest still-billing charge %s: %w", sub.ID, err)
-	}
-	if sub.ProviderEndedAt != nil && !sub.ProviderEndedAt.Before(latest.OccurredAt) {
-		return sub, false, nil
-	}
-	stopped, err := q.HasProviderCancelSucceededSince(ctx, gen.HasProviderCancelSucceededSinceParams{
-		MerchantID:     sub.MerchantID,
-		SubscriptionID: sub.ID,
-		Since:          latest.OccurredAt,
-	})
-	if err != nil {
-		return sub, false, fmt.Errorf("check provider cancel %s: %w", sub.ID, err)
-	}
-	if stopped {
-		return sub, false, nil
-	}
-	prod, err := q.GetProductByID(ctx, gen.GetProductByIDParams{ID: sub.ProductID, MerchantID: sub.MerchantID})
-	if err != nil {
-		return sub, false, fmt.Errorf("load product %s: %w", sub.ProductID, err)
-	}
-	entitlements := prod.Entitlements
-	if entitlements == nil {
-		entitlements = []string{}
-	}
-	hasPeer, err := q.HasOtherLivePeerSubscription(ctx, gen.HasOtherLivePeerSubscriptionParams{
-		MerchantID:   sub.MerchantID,
-		CustomerID:   sub.CustomerID,
-		ExcludeID:    sub.ID,
-		ProductID:    sub.ProductID,
-		TierGroup:    prod.TierGroup,
-		Entitlements: entitlements,
-	})
-	if err != nil {
-		return sub, false, fmt.Errorf("check live peer subscriptions for %s: %w", sub.ID, err)
-	}
-	if hasPeer {
-		return sub, false, nil
-	}
-	revived, err := ReviveStillBillingSubscription(ctx, d, lc, sub.ID, latest.OccurredAt, latest.InvoiceID, read.Terms.NextBillingAt, now, false)
-	if err != nil || !revived {
-		return sub, false, err
-	}
-	repo := subscriptions.NewSubscriptionRepo(d)
-	updated, err := acceptReadTerms(ctx, w, repo, sub, read.Terms)
-	if err != nil {
-		return sub, true, err
-	}
-	return updated, true, nil
+	return revived, err
 }

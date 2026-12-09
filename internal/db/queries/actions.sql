@@ -1129,6 +1129,16 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(s
 ORDER BY id DESC
 LIMIT 1;
 
+-- name: PendingUnlinkedProviderStop :one
+-- The unlinked provider schedule's newest provider stop that may still run.
+SELECT id FROM billing.actions
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid
+  AND intent_type = 'provider_cancel'
+  AND payload->>'rail_subscription_id' = sqlc.arg(rail_subscription_id)::text
+  AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
+ORDER BY id DESC
+LIMIT 1;
+
 -- Discards unsubmitted actions permanently: unlike superseded, a discarded
 -- action is never revived by re-enqueuing the same idempotency_key. Unsubmitted
 -- staged charges (sent_attempt IS NULL and no active payment_collections lock)

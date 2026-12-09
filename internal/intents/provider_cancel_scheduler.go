@@ -155,6 +155,55 @@ func ProviderCancelKey(ctx context.Context, sub *models.Subscription) (string, b
 	}
 }
 
+// UnlinkedProviderCancelKey is the idempotency key for stopping an unlinked
+// provider schedule (no local billing.subscriptions row).
+func UnlinkedProviderCancelKey(ctx context.Context, pspID uuid.UUID, rail models.Rail, railSubscriptionID string) string {
+	base := fmt.Sprintf("unlinked_provider_cancel:%s:%s:%s", rail, pspID, strings.TrimSpace(railSubscriptionID))
+	return cancelActionKey(ctx, base)
+}
+
+// ScheduleUnlinkedProviderCancel enqueues a provider_cancel intent for a live
+// provider schedule that has no local billing.subscriptions row.
+func (s *ProviderCancelScheduler) ScheduleUnlinkedProviderCancel(ctx context.Context, pspID uuid.UUID, rail models.Rail, railSubscriptionID string, now time.Time) (uuid.UUID, error) {
+	if s == nil || s.db == nil {
+		return uuid.Nil, fmt.Errorf("intent ledger unavailable for unlinked provider cancel")
+	}
+	railSubscriptionID = strings.TrimSpace(railSubscriptionID)
+	if pspID == uuid.Nil || railSubscriptionID == "" {
+		return uuid.Nil, fmt.Errorf("unlinked provider cancel requires psp_id and rail_subscription_id")
+	}
+	scope, err := merchant.Require(ctx)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	var payload any
+	switch rail {
+	case models.RailNMI:
+		payload = NMIDeletePayload{RailSubscriptionID: railSubscriptionID}
+	case models.RailStripe:
+		payload = StripeCancelPayload{RailSubscriptionID: railSubscriptionID}
+	case models.RailCCBill:
+		payload = CCBillCancelPayload{RailSubscriptionID: railSubscriptionID}
+	default:
+		return uuid.Nil, fmt.Errorf("rail %q does not support provider schedule cancellation", rail)
+	}
+	row, err := s.store.Enqueue(ctx, EnqueueParams{
+		MerchantID:     scope.UUID(),
+		Provider:       strings.ToLower(string(rail)),
+		IntentType:     TypeProviderCancel,
+		PspID:          pspID,
+		Payload:        payload,
+		IdempotencyKey: UnlinkedProviderCancelKey(ctx, pspID, rail, railSubscriptionID),
+		NextAttemptAt:  now.UTC(),
+		Origin:         s.origin,
+		OriginReason:   s.reason,
+	})
+	if err != nil {
+		return uuid.Nil, err
+	}
+	return row.ID, nil
+}
+
 // enqueue writes one remote-cancel intent, addressed to the PSP account that
 // holds the subscription.
 func (s *ProviderCancelScheduler) enqueue(ctx context.Context, sub *models.Subscription, intentType, key string, payload any, due time.Time) error {
