@@ -2108,10 +2108,10 @@ export const billingAdminMessages = {
   Retiring: "Retiring",
   "Expires ": "Expires ",
   "Revoking…": "Revoking…",
-  "Copy this complete Webhook URL into CCBill Admin now. For security, the full token will not be shown again after you close this dialog.":
-    "Copy this complete Webhook URL into CCBill Admin now. For security, the full token will not be shown again after you close this dialog.",
-  "In CCBill Admin, configure this Webhook URL with your active webhook token. Rotate the token below to generate a new complete Webhook URL.":
-    "In CCBill Admin, configure this Webhook URL with your active webhook token. Rotate the token below to generate a new complete Webhook URL.",
+  "Action required: paste this new Webhook URL into CCBill Admin › Account Info › Sub Account Admin › select subaccount › Webhooks › Webhook URL (format: JSON, then click Update) within 24 hours, or webhooks will stop being accepted once the previous token expires. For security, the full token will not be shown again after you close this dialog.":
+    "Action required: paste this new Webhook URL into CCBill Admin › Account Info › Sub Account Admin › select subaccount › Webhooks › Webhook URL (format: JSON, then click Update) within 24 hours, or webhooks will stop being accepted once the previous token expires. For security, the full token will not be shown again after you close this dialog.",
+  "In CCBill Admin (Account Info › Sub Account Admin › select subaccount › Webhooks › Webhook URL, format: JSON), configure this URL with your active webhook token. Rotate the token below to generate a new complete Webhook URL.":
+    "In CCBill Admin (Account Info › Sub Account Admin › select subaccount › Webhooks › Webhook URL, format: JSON), configure this URL with your active webhook token. Rotate the token below to generate a new complete Webhook URL.",
   "Generate a webhook token below to get a complete copyable Webhook URL for CCBill Admin. Saved tokens are write-only and never shown again.":
     "Generate a webhook token below to get a complete copyable Webhook URL for CCBill Admin. Saved tokens are write-only and never shown again.",
   "1 retiring webhook token accepted until ":
@@ -2126,12 +2126,14 @@ export const billingAdminMessages = {
   "Generating…": "Generating…",
   "Rotate webhook token": "Rotate webhook token",
   "Rotating…": "Rotating…",
-  "Rotating generates a new token and keeps previous tokens accepted for 24 hours.":
-    "Rotating generates a new token and keeps previous tokens accepted for 24 hours.",
+  "Rotating generates a new token and keeps previous tokens accepted for 24 hours. You must update the Webhook URL in CCBill Admin before the old token expires, or webhooks will be rejected.":
+    "Rotating generates a new token and keeps previous tokens accepted for 24 hours. You must update the Webhook URL in CCBill Admin before the old token expires, or webhooks will be rejected.",
   "Replacing this token automatically keeps the previous one accepted for 24 hours.":
     "Replacing this token automatically keeps the previous one accepted for 24 hours.",
   "Replacing this secret automatically keeps the previous one accepted for 24 hours.":
     "Replacing this secret automatically keeps the previous one accepted for 24 hours.",
+  "CCBill Sub Account Admin": "CCBill Sub Account Admin",
+  "Open CCBill Sub Account Admin": "Open CCBill Sub Account Admin",
   "Webhook token generated": "Webhook token generated",
   "Webhook token rotated": "Webhook token rotated",
   "Retiring webhook token revoked": "Retiring webhook token revoked",

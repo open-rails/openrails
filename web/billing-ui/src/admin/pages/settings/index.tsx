@@ -109,6 +109,7 @@ import { CustodySettings, cardVaultSupportsRail } from "./custody"
 import { UsageBillingTab, useUsageBillingShown } from "./usage-billing"
 import { ControlsCard } from "./controls"
 import {
+  CCBILL_SUB_ACCOUNT_ADMIN_URL,
   CCBillDataLinkSetup,
   PSPWebhookSetup,
   generateWebhookToken,
@@ -1250,7 +1251,7 @@ export function CCBillWebhookTokenControl({
             <p className="text-xs text-muted-foreground">
               <AdminMessage
                 id={
-                  "Rotating generates a new token and keeps previous tokens accepted for 24 hours."
+                  "Rotating generates a new token and keeps previous tokens accepted for 24 hours. You must update the Webhook URL in CCBill Admin before the old token expires, or webhooks will be rejected."
                 }
               />
             </p>
@@ -1333,6 +1334,17 @@ export function PSPCredentialInputs({
               info={infoText ? <p>{text(infoText)}</p> : undefined}
               id={`${idPrefix}-${name}`}
             >
+              {name === "salt" && (
+                <a
+                  href={CCBILL_SUB_ACCOUNT_ADMIN_URL}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="w-fit text-xs font-medium underline underline-offset-4 hover:text-foreground"
+                  data-testid="ccbill-salt-subaccount-admin-link"
+                >
+                  <AdminMessage id={"Open CCBill Sub Account Admin"} />
+                </a>
+              )}
               {existing && (
                 <p className="text-xs text-muted-foreground">
                   {text(
