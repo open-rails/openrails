@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
 
 import { DataTable } from "#orba/components/data-table"
+import { SecretInput } from "#orba/components/secret-input"
 import { StatusBadge } from "#orba/components/status-badge"
 import { Badge } from "#orba/components/ui/badge"
 import { Button } from "#orba/components/ui/button"
@@ -1051,8 +1052,11 @@ export function TaxProviderForm({
             </Label>
             <Input
               id={adminId("tp-account-id")}
-              type="password"
-              autoComplete="new-password"
+              type="text"
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
               value={accountId}
               onChange={(e) => setAccountId(e.target.value)}
               required={!isEdit}
@@ -1068,10 +1072,8 @@ export function TaxProviderForm({
             <Label htmlFor={adminId("tp-license-key")}>
               <AdminMessage id="License key (write-only)" />
             </Label>
-            <Input
+            <SecretInput
               id={adminId("tp-license-key")}
-              type="password"
-              autoComplete="new-password"
               value={licenseKey}
               onChange={(e) => setLicenseKey(e.target.value)}
               required={!isEdit}
@@ -1235,10 +1237,8 @@ export function TaxProviderForm({
             <Label htmlFor={adminId("tp-api-key")}>
               <AdminMessage id="API key (write-only)" />
             </Label>
-            <Input
+            <SecretInput
               id={adminId("tp-api-key")}
-              type="password"
-              autoComplete="new-password"
               value={apiKey}
               onChange={(e) => setApiKey(e.target.value)}
               required={!isEdit}

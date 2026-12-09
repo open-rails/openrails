@@ -540,6 +540,45 @@ select {
   opacity: 0.6;
   cursor: not-allowed;
 }
+.deploy-secret-input {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+.deploy-secret-input input {
+  width: 100%;
+  box-sizing: border-box;
+  padding-right: 2.25rem;
+}
+.deploy-secret-input-toggle {
+  position: absolute;
+  inset: 1px 1px 1px auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.125rem;
+  padding: 0;
+  border: 0;
+  border-radius: 0 calc(0.5rem - 1px) calc(0.5rem - 1px) 0;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+.deploy-secret-input-toggle:hover:not(:disabled) {
+  color: var(--foreground);
+}
+.deploy-secret-input-toggle:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.deploy-secret-input-toggle:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+[data-secret-input="masked"] {
+  -webkit-text-security: disc;
+}
 .deploy-checkbox {
   display: inline-flex;
   align-items: flex-start;
