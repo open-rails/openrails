@@ -247,7 +247,6 @@ func SubscriptionFromGen(s gen.BillingSubscription) (*Subscription, error) {
 		DeletionScheduledAt:   s.DeletionScheduledAt,
 		ProviderEndedAt:       s.ProviderEndedAt,
 		ProviderReadAt:        s.ProviderReadAt,
-		ProviderOrderRef:      DerefStr(s.ProviderOrderRef),
 		CreatedAt:             s.CreatedAt,
 		UpdatedAt:             s.UpdatedAt,
 		RowVersion:            s.RowVersion,

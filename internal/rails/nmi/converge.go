@@ -222,8 +222,7 @@ func (s *NMIConvergeService) convergeUnheld(ctx context.Context, rail, reference
 }
 
 // resolveNMISubscriptionByReference resolves an NMI event reference to the
-// local subscription: rail subscription id first, then the order reference
-// its enrollment sale carried. Unresolved is a db.IsNotFound error.
+// local subscription by rail subscription id. Unresolved is a db.IsNotFound error.
 func resolveNMISubscriptionByReference(ctx context.Context, rail string, subRepo *subscriptions.SubscriptionRepo, reference string) (*models.Subscription, error) {
 	if subRepo == nil {
 		return nil, fmt.Errorf("subscription service is required")
@@ -234,15 +233,8 @@ func resolveNMISubscriptionByReference(ctx context.Context, rail string, subRepo
 	}
 
 	subscription, err := subRepo.GetByPSPSubscriptionID(ctx, rail, ref)
-	if err == nil {
-		return subscription, nil
-	} else if !db.IsNotFound(err) {
-		return nil, fmt.Errorf("load subscription by rail subscription ID: %w", err)
-	}
-
-	subscription, err = subRepo.GetByProviderOrderRef(ctx, ref)
 	if err != nil && !db.IsNotFound(err) {
-		return nil, fmt.Errorf("load subscription by NMI order reference: %w", err)
+		return nil, fmt.Errorf("load subscription by rail subscription ID: %w", err)
 	}
 	return subscription, err
 }

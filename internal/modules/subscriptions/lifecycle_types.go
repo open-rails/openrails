@@ -31,10 +31,6 @@ type CreateMembershipParams struct {
 	// PaymentCustodian is the frozen credential custody of the accepted payment.
 	PaymentCustodian string
 	// Prepared is supplied by a qualified durable initial-enrollment operation.
-	// CanonicalPriceID is the provider-price projection of an accepted native
-	// NMI enrollment after its catalog migration. Its qualified intent validates
-	// that projection; Prepared.PriceID still owns the original financial facts.
-	CanonicalPriceID      *uuid.UUID
 	Prepared              *InitialMembershipTerms
 	UserID                string
 	PriceID               uuid.UUID
@@ -57,8 +53,6 @@ type CreateMembershipParams struct {
 	// records now() (no provider timestamp).
 	PurchasedAt     *time.Time
 	PaymentMetadata map[string]any
-	// ProviderOrderRef is the NMI order an enrollment sale carried.
-	ProviderOrderRef string
 	// Paid is what an invoice's charge took for this membership, for its
 	// subscription_started receipt only: the invoice records the payment.
 	Paid *Paid

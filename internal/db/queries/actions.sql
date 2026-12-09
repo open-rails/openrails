@@ -197,12 +197,10 @@ UPDATE billing.actions
 SET status = 'succeeded',
     executed_at = sqlc.arg(now)::timestamptz,
     result_evidence = CASE
-        WHEN result_evidence ?| ARRAY['qualified_receipt', 'qualified_enrollment', 'account_requalifications']
+        WHEN result_evidence ?| ARRAY['qualified_receipt', 'account_requalifications']
         THEN COALESCE(sqlc.narg(result_evidence)::jsonb, '{}'::jsonb)
           || CASE WHEN result_evidence ? 'qualified_receipt'
                   THEN jsonb_build_object('qualified_receipt', result_evidence->'qualified_receipt') ELSE '{}'::jsonb END
-          || CASE WHEN result_evidence ? 'qualified_enrollment'
-                  THEN jsonb_build_object('qualified_enrollment', result_evidence->'qualified_enrollment') ELSE '{}'::jsonb END
           || CASE WHEN result_evidence ? 'account_requalifications'
                   THEN jsonb_build_object('account_requalifications', result_evidence->'account_requalifications') ELSE '{}'::jsonb END
         ELSE sqlc.narg(result_evidence)::jsonb
@@ -248,12 +246,10 @@ UPDATE billing.actions
 SET status = 'failed_terminal',
     last_failure_reason = sqlc.arg(reason),
     result_evidence = CASE
-        WHEN result_evidence ?| ARRAY['qualified_receipt', 'qualified_enrollment', 'account_requalifications']
+        WHEN result_evidence ?| ARRAY['qualified_receipt', 'account_requalifications']
         THEN COALESCE(sqlc.narg(result_evidence)::jsonb, '{}'::jsonb)
           || CASE WHEN result_evidence ? 'qualified_receipt'
                   THEN jsonb_build_object('qualified_receipt', result_evidence->'qualified_receipt') ELSE '{}'::jsonb END
-          || CASE WHEN result_evidence ? 'qualified_enrollment'
-                  THEN jsonb_build_object('qualified_enrollment', result_evidence->'qualified_enrollment') ELSE '{}'::jsonb END
           || CASE WHEN result_evidence ? 'account_requalifications'
                   THEN jsonb_build_object('account_requalifications', result_evidence->'account_requalifications') ELSE '{}'::jsonb END
         ELSE sqlc.narg(result_evidence)::jsonb
@@ -513,10 +509,8 @@ WHERE id = sqlc.arg(id)::uuid
   AND payload = sqlc.arg(payload)::jsonb
   AND ((sqlc.arg(evidence_key)::text = 'qualified_receipt' AND (intent_type IN ('invoice_collection','manual_rebill','card_sale','initial_membership', 'subscription_collection') OR (intent_type = 'tier_change' AND rail = 'nmi'))
            AND NOT (COALESCE(result_evidence, '{}'::jsonb) ?| ARRAY['rebill_decline','stripe_recurring_decline','qualified_collection_nonexecution','qualified_initial_refusal']))
-       OR (sqlc.arg(evidence_key)::text = 'qualified_enrollment' AND (intent_type = 'initial_membership' OR (intent_type = 'tier_change' AND rail = 'nmi'))
-           AND NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'qualified_initial_refusal'))
        OR (sqlc.arg(evidence_key)::text='qualified_initial_refusal' AND intent_type='initial_membership'
-           AND NOT (coalesce(result_evidence,'{}'::jsonb) ?| ARRAY['qualified_receipt','qualified_enrollment'])
+           AND NOT (coalesce(result_evidence,'{}'::jsonb) ? 'qualified_receipt')
            AND ((sqlc.arg(receipt)::jsonb->>'kind'='not_submitted' AND NOT (coalesce(result_evidence,'{}'::jsonb) ? 'initial_submitted'))
              OR (sqlc.arg(receipt)::jsonb->>'kind' IN ('provider_declined','stripe_canceled','not_dispatched') AND result_evidence->>'initial_submitted'='true')
              OR (sqlc.arg(receipt)::jsonb->>'kind'='stripe_unconfirmed' AND rail='stripe' AND result_evidence->>'initial_submitted'='true' AND NOT (coalesce(result_evidence,'{}'::jsonb) ? 'stripe_payment_intent_id'))))
@@ -806,14 +800,13 @@ SET next_attempt_at = LEAST(next_attempt_at, sqlc.arg(now)::timestamptz), update
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND status = 'unknown_needs_verify';
 
--- Succeeded-intent slimming (PruneSucceeded). Qualified receipts/enrollments
--- and collections keep their payload and evidence.
+-- Succeeded-intent slimming (PruneSucceeded). Qualified receipts and
+-- collections keep their payload and evidence.
 -- name: PruneSucceededActionPayload :exec
 UPDATE billing.actions
 SET payload = CASE WHEN result_evidence ? 'qualified_receipt' THEN payload ELSE NULL END, updated_at = now()
 WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid AND status = 'succeeded'
-  AND intent_type <> 'subscription_collection'
-  AND NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'qualified_enrollment');
+  AND intent_type <> 'subscription_collection';
 
 -- name: PruneSucceededActionEvidence :exec
 UPDATE billing.actions
@@ -822,8 +815,7 @@ SET result_evidence = CASE WHEN result_evidence ? 'qualified_receipt'
         ELSE sqlc.narg(evidence)::jsonb END,
     updated_at = now()
 WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid AND status = 'succeeded'
-  AND intent_type <> 'subscription_collection'
-  AND NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'qualified_enrollment');
+  AND intent_type <> 'subscription_collection';
 
 -- name: PruneSucceededAction :exec
 UPDATE billing.actions
@@ -833,15 +825,13 @@ SET payload = CASE WHEN result_evidence ? 'qualified_receipt' THEN payload ELSE 
         ELSE sqlc.narg(evidence)::jsonb END,
     updated_at = now()
 WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid AND status = 'succeeded'
-  AND intent_type <> 'subscription_collection'
-  AND NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'qualified_enrollment');
+  AND intent_type <> 'subscription_collection';
 
 -- name: PruneTerminalActionPayload :exec
 UPDATE billing.actions
 SET payload = CASE WHEN result_evidence ? 'qualified_receipt' THEN payload ELSE NULL END, updated_at = now()
 WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid AND status = 'failed_terminal'
-  AND intent_type <> 'subscription_collection'
-  AND NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'qualified_enrollment');
+  AND intent_type <> 'subscription_collection';
 
 -- Only the claim holding the operation writes progress; 0 rows = claim lost.
 -- name: RecordActionProgress :execrows

@@ -6,9 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"math"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/internal/custodians"
@@ -20,29 +18,13 @@ import (
 
 const TypeInitialMembership = "initial_membership"
 
-// NMIInitialCardholder retains the exact historical acceptance shape. It
-// carries no card number and grants no ability to start a provider schedule.
-type NMIInitialCardholder struct {
-	FirstName, LastName, Address1, City, State, Zip, Country string
-}
-
-type NMIInitialScheduleTerms struct {
-	PlanID       string               `json:"plan_id"`
-	StartDate    string               `json:"start_date"`
-	DayFrequency int                  `json:"day_frequency"`
-	PlanPayments int                  `json:"plan_payments"`
-	Card         NMIInitialCardholder `json:"card"`
-}
-
-// InitialMembershipPayload is one accepted operation with mutually exclusive
-// native-schedule and engine-custody legs. Terms and Instrument own payment and
-// access authority.
+// InitialMembershipPayload is one accepted engine-custody operation. Terms and
+// Instrument own payment and access authority.
 type InitialMembershipPayload struct {
 	Terms                  InitialMembershipTerms    `json:"terms"`
 	Instrument             payments.FrozenInstrument `json:"instrument"`
 	RequestFingerprint     string                    `json:"request_fingerprint"`
 	PurchaseIdempotencyKey string                    `json:"purchase_idempotency_key"`
-	NativeSchedule         *NMIInitialScheduleTerms  `json:"native_schedule,omitempty"`
 	CustodianBinding       custodians.FrozenBinding  `json:"custodian_binding,omitempty"`
 	PSP                    string                    `json:"psp"`
 	Email                  string                    `json:"email,omitempty"`
@@ -135,25 +117,11 @@ func DecodeInitialMembershipPayload(in gen.BillingAction) (InitialMembershipPayl
 	if p.Staff != nil && (!p.Staff.valid() || !change || p.Terms.CollectionPolicy != models.CollectionPolicyEngine || p.Instrument.Mandate == nil || in.Origin != "admin") {
 		return p, errors.New("staff change requires its staff member, reason and the card's recurring agreement")
 	}
-	if p.Terms.CollectionPolicy == models.CollectionPolicyEngine {
-		if p.NativeSchedule != nil || in.CardVaultID != nil || p.Terms.Amount <= 0 || (p.Terms.Amount != p.Terms.RecurringAmount && !change) || !p.Terms.PeriodStart.Equal(p.Terms.AcceptedAt) {
-			return p, errors.New("engine initial membership requires its positive customer charge and permanent custody, without a native schedule")
-		}
-		return p, payments.ValidateEngineInstrument(in.Rail, p.Instrument, p.CustodianBinding)
+	if p.Terms.CollectionPolicy != models.CollectionPolicyEngine {
+		return p, errors.New("initial membership requires engine collection policy")
 	}
-	schedule := p.NativeSchedule
-	if in.Rail != "nmi" || schedule == nil || !custodians.BindingEmpty(p.CustodianBinding) || in.CardVaultID != nil || p.Instrument.Proxied() || p.Instrument.RailCustomerRef == "" || strings.TrimSpace(schedule.PlanID) == "" || schedule.DayFrequency <= 0 || schedule.PlanPayments < 0 {
-		return p, errors.New("native initial membership requires its accepted provider schedule and instrument")
+	if in.CardVaultID != nil || p.Terms.Amount <= 0 || (p.Terms.Amount != p.Terms.RecurringAmount && !change) || !p.Terms.PeriodStart.Equal(p.Terms.AcceptedAt) {
+		return p, errors.New("engine initial membership requires its positive customer charge and permanent custody")
 	}
-	if int64(schedule.DayFrequency) > math.MaxInt64/int64(24*time.Hour) || p.Terms.PeriodEnd.Sub(p.Terms.PeriodStart) != time.Duration(schedule.DayFrequency)*24*time.Hour || p.Terms.Amount != p.Terms.RecurringAmount || !p.Terms.PeriodStart.Equal(p.Terms.AcceptedAt) {
-		return p, errors.New("initial period or amount contradicts accepted recurring schedule")
-	}
-	start, err := time.Parse("20060102", schedule.StartDate)
-	if err != nil || !start.After(p.Terms.AcceptedAt) {
-		return p, errors.New("native initial membership has no exact future recurring date")
-	}
-	if start.Format("20060102") != p.Terms.PeriodEnd.UTC().Format("20060102") {
-		return p, errors.New("native first recurring date contradicts accepted initial period")
-	}
-	return p, nil
+	return p, payments.ValidateEngineInstrument(in.Rail, p.Instrument, p.CustodianBinding)
 }

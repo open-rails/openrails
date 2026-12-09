@@ -9,7 +9,7 @@ INSERT INTO billing.subscriptions (
     access_duration_hours_snapshot, provider_access_default_snapshot, status, sub_status, sync_status, cancel_at_period_end, started_at,
     ended_at, current_period_starts_at, current_period_ends_at, rail,
     rail_subscription_id, payment_method_id,
-    cancel_type, canceled_at, deletion_scheduled_at, provider_order_ref,
+    cancel_type, canceled_at, deletion_scheduled_at,
     created_at, updated_at, psp_id, collection_policy, card_subscription, quantity,
     tier_group, calendar_anchor_at
 ) SELECT
@@ -24,7 +24,7 @@ INSERT INTO billing.subscriptions (
     sqlc.arg(rail), NULLIF(sqlc.arg(rail_subscription_id)::text, ''),
     sqlc.narg(payment_method_id),
     sqlc.narg(cancel_type), sqlc.narg(canceled_at),
-    sqlc.narg(deletion_scheduled_at), sqlc.narg(provider_order_ref)::text,
+    sqlc.narg(deletion_scheduled_at),
     sqlc.arg(created_at)::timestamptz, sqlc.arg(updated_at)::timestamptz,
     sqlc.arg(psp_id)::uuid,
     COALESCE(NULLIF(sqlc.arg(collection_policy)::text, ''), 'provider'), sqlc.arg(card_subscription)::boolean,
@@ -152,12 +152,6 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
   AND rail_subscription_key = billing.rail_subscription_key(rail, sqlc.arg(rail_subscription_id)::text)
   AND rail_subscription_id <> sqlc.arg(rail_subscription_id)::text
 RETURNING *;
-
--- name: GetSubscriptionByProviderOrderRef :one
-SELECT * FROM billing.subscriptions sub
-WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND sub.psp_id = sqlc.arg(psp_id)::uuid
-  AND sub.provider_order_ref = sqlc.arg(provider_order_ref)::text AND sub.deleted_at IS NULL
-LIMIT 1;
 
 -- name: ListStripeSubscriptionIDsByRef :many
 -- The live subscriptions a Stripe subscription id names on one PSP.

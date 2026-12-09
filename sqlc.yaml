@@ -18,6 +18,7 @@ sql:
       - "internal/migrate/postgres/0013_payment_method_network_transaction_id.up.sql"
       - "internal/migrate/postgres/0014_solana_lazy_plans.up.sql"
       - "internal/migrate/postgres/0015_card_retention_erasure.up.sql"
+      - "internal/migrate/postgres/0016_drop_subscription_provider_order_ref_contract.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:

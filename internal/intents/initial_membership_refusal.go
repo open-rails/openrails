@@ -52,9 +52,6 @@ func (r InitialMembershipRefusal) Validate(in gen.BillingAction) error {
 	if _, ok := evidence[qualifiedReceiptKey]; ok {
 		return errors.New("initial refusal contradicts retained money")
 	}
-	if _, ok := evidence[qualifiedEnrollmentKey]; ok {
-		return errors.New("initial refusal contradicts retained schedule")
-	}
 	switch r.data.Kind {
 	case "stripe_canceled":
 		if in.Rail != "stripe" || string(evidence["initial_submitted"]) != "true" || r.data.StripePaymentIntentID == "" || r.data.StripeFailureCode != "canceled" || r.data.ResponseCode != 0 {

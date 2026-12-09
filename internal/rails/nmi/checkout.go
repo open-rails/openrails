@@ -234,62 +234,6 @@ func readNMIIssuerAnswer(ctx context.Context, logger *slog.Logger, client *nmiin
 	return issuer
 }
 
-// ReadEnrollmentReceipt reads qualified NMI schedule enrollment evidence.
-func (r *Rail) ReadEnrollmentReceipt(ctx context.Context, target rails.PSPTarget, reference string, requireSingleBilling bool, customerRef, methodRef string) (rails.EnrollmentEvidence, bool, error) {
-	client, err := r.receiptClient(ctx, target)
-	if err != nil {
-		return rails.EnrollmentEvidence{}, false, err
-	}
-	facts, found, err := client.ReadEnrollmentEvidence(ctx, reference)
-	if err != nil || !found {
-		return rails.EnrollmentEvidence{}, false, err
-	}
-	if requireSingleBilling {
-		facts.VaultBillingID, err = client.ReadSingleCardVaultBilling(ctx, customerRef, methodRef)
-		if err != nil {
-			return rails.EnrollmentEvidence{}, false, err
-		}
-	}
-	return facts.ToRails(), true, nil
-}
-
-// ScanRemoteSubscriptions scans NMI's v5 subscription roster for live schedules
-// matching customerRef and planID.
-func (r *Rail) ScanRemoteSubscriptions(ctx context.Context, target rails.PSPTarget, customerRef, planID string) ([]rails.RemoteSubscriptionMatch, error) {
-	client, err := r.nmiClientForTarget(ctx, target)
-	if err != nil {
-		return nil, err
-	}
-	return scanRemoteSubscriptions(ctx, client, customerRef, planID)
-}
-
-func scanRemoteSubscriptions(ctx context.Context, client *nmiint.NMIClient, customerRef, planID string) ([]rails.RemoteSubscriptionMatch, error) {
-	var out []rails.RemoteSubscriptionMatch
-	if err := client.PageSubscriptions(nmiint.Bulk(ctx), func(page []nmiint.V5Subscription) error {
-		for _, s := range page {
-			if strings.TrimSpace(s.CustomerVaultID) != customerRef {
-				continue
-			}
-			pid := ""
-			if s.Plan != nil {
-				pid = strings.TrimSpace(s.Plan.ID)
-			}
-			if planID != "" && pid != planID {
-				continue
-			}
-			out = append(out, rails.RemoteSubscriptionMatch{
-				ID:              strings.TrimSpace(s.ID),
-				CustomerVaultID: strings.TrimSpace(s.CustomerVaultID),
-				PlanID:          pid,
-			})
-		}
-		return nil
-	}); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
 // ValidateNativeDecline verifies that refusal matches a parsed NMI sale decline
 // for the frozen amount and currency.
 func (r *Rail) ValidateNativeDecline(refusal *rails.CardRefusal, amountMinor moneyutil.Cents, currency string) (*rails.CardRefusal, error) {

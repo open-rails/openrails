@@ -225,9 +225,6 @@ type Subscription struct {
 	// Product relation for description
 	Product *Product `json:"product,omitempty"`
 
-	// ProviderOrderRef is the order the first sale of an NMI schedule
-	// OpenRails enrolled carried; "" for any other subscription.
-	ProviderOrderRef string `json:"-"`
 	// TierChangeReceipt is the confirmed Solana plan change that replaced it,
 	// answered again to a retried confirmation; nil otherwise.
 	TierChangeReceipt *SolanaTierChangeReceipt `json:"-"`

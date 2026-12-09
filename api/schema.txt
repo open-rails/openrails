@@ -16,6 +16,7 @@ migration 0012_merchant_environments.up.sql sha256:77a24d8532b30d612aa0262911914
 migration 0013_payment_method_network_transaction_id.up.sql sha256:144c5456630a116264ee112ac9b609748acdd60abea4548d718a0ccace8e3879
 migration 0014_solana_lazy_plans.up.sql sha256:86c359acbb404387ce4323a388fc56283a7b3a3cc9fb2326f71c800afd9e7f3d
 migration 0015_card_retention_erasure.up.sql sha256:588e8b09d8dc8531028a4d643dbe6e70a73c65c44176639425684ee57194f419
+migration 0016_drop_subscription_provider_order_ref_contract.up.sql sha256:32d79478e4f3a690e0bc1f8385a3ff55989064aaa5511c326c7ddca058daf948
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -3177,7 +3178,6 @@ table billing.subscriptions
   column ended_at timestamp with time zone
   column canceled_at timestamp with time zone
   column cancel_type text
-  column provider_order_ref text
   column created_at timestamp with time zone NOT NULL DEFAULT now()
   column updated_at timestamp with time zone NOT NULL DEFAULT now()
   column tier_group text
@@ -3239,7 +3239,6 @@ table billing.subscriptions
   constraint subscriptions_product_id_fkey FOREIGN KEY (merchant_id, product_id) REFERENCES billing.products(merchant_id, id)
   constraint subscriptions_provider_access_choice_check CHECK (((NOT provider_access_default_snapshot) OR (access_duration_hours_snapshot IS NULL)))
   constraint subscriptions_provider_ended_canceled_check CHECK (((status = 'ended'::text) OR cancel_at_period_end OR (provider_ended_at IS NULL)))
-  constraint subscriptions_provider_order_ref_check CHECK ((provider_order_ref <> ''::text))
   constraint subscriptions_psp_id_rail_fkey FOREIGN KEY (merchant_id, psp_id, rail) REFERENCES billing.psps(merchant_id, id, rail) ON DELETE RESTRICT
   constraint subscriptions_quantity_check CHECK (((quantity IS NULL) OR ((quantity >= 1) AND (collection_policy = 'engine'::text) AND (rail = ANY (ARRAY['nmi'::text, 'stripe'::text])))))
   constraint subscriptions_quantity_max_check CHECK ((quantity <= 10000))
@@ -3279,7 +3278,6 @@ table billing.subscriptions
   index CREATE INDEX subscriptions_price_id_idx ON billing.subscriptions USING btree (merchant_id, price_id, id)
   index CREATE INDEX subscriptions_price_id_period_end_idx ON billing.subscriptions USING btree (merchant_id, price_id, current_period_ends_at) WHERE (collection_policy <> 'engine'::text)
   index CREATE INDEX subscriptions_product_id_idx ON billing.subscriptions USING btree (merchant_id, product_id)
-  index CREATE INDEX subscriptions_provider_order_ref_idx ON billing.subscriptions USING btree (merchant_id, psp_id, provider_order_ref) WHERE (provider_order_ref IS NOT NULL)
   index CREATE INDEX subscriptions_provider_past_due_idx ON billing.subscriptions USING btree (current_period_ends_at, merchant_id) WHERE ((status = 'past_due'::text) AND (collection_policy = 'provider'::text) AND (deleted_at IS NULL))
   index CREATE INDEX subscriptions_psp_id_idx ON billing.subscriptions USING btree (merchant_id, psp_id)
   index CREATE UNIQUE INDEX subscriptions_psp_id_rail_subscription_key_key ON billing.subscriptions USING btree (merchant_id, psp_id, rail_subscription_key) WHERE ((rail_subscription_key IS NOT NULL) AND (deleted_at IS NULL))
