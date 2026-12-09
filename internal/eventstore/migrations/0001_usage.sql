@@ -67,31 +67,35 @@ CREATE TABLE IF NOT EXISTS {database}.usage_events (
     version UInt64 MATERIALIZED 18446744073709551615 - toUInt64(toUnixTimestamp64Micro(ingested_at)),
     erased UInt8 DEFAULT 0,
     INDEX by_ingest ingested_at TYPE minmax GRANULARITY 1,
-    INDEX by_event event_id TYPE bloom_filter(0.001) GRANULARITY 1
+    INDEX by_event event_id TYPE bloom_filter(0.001) GRANULARITY 1,
+    INDEX by_occurred occurred_at TYPE minmax GRANULARITY 1,
+    INDEX by_event_type event_type TYPE set(1000) GRANULARITY 1
 ) ENGINE = ReplacingMergeTree(version)
 PARTITION BY toDate(ingested_at)
 ORDER BY (merchant_id, customer_id, event_id)
 TTL toDateTime(ingested_at) + INTERVAL 7 DAY
 SETTINGS ttl_only_drop_parts = 1;
 
--- Lookup index on usage_events by (merchant_id, event_id), kept at least as
--- long as raw_usage_events (30 days by default; Open aligns both tables to
--- max(EventsKeptDays, 30)) so StoredSince, dedupedEvents, QueryMeter
+-- Lookup and merchant-wide deduplication index on usage_events by
+-- (merchant_id, event_id), kept 40 days (>=35-day ingest window and >=30-day
+-- raw_usage_events TTL; Open aligns to max(EventsKeptDays, 40)) carrying each
+-- event's outcome and refusal code so StoredSince, dedupedEvents, QueryMeter
 -- anti-joins, and asynchronous rating deduplication resolve lookups by primary
--- key and never resurrect or double-bill events whose raw_usage_events copy
--- outlives usage_events. Uses a plain MergeTree and materialized view rather
--- than a projection, which ClickHouse checks against built-in merge pool
--- thresholds that reject small deployments.
+-- key even after usage_events drops its 7-day raw partitions. Uses a plain
+-- MergeTree and materialized view rather than a projection, which ClickHouse
+-- checks against built-in merge pool thresholds that reject small deployments.
 CREATE TABLE IF NOT EXISTS {database}.usage_events_by_id (
     merchant_id UUID,
     event_id UUID,
     customer_id UUID,
     ingested_at DateTime64(6, 'UTC'),
+    outcome Enum8('succeeded' = 1, 'refused' = 3) DEFAULT 'succeeded',
+    refusal LowCardinality(String) DEFAULT '',
     INDEX by_ingest ingested_at TYPE minmax GRANULARITY 1
 ) ENGINE = MergeTree
 PARTITION BY toDate(ingested_at)
 ORDER BY (merchant_id, event_id)
-TTL toDateTime(ingested_at) + INTERVAL 30 DAY
+TTL toDateTime(ingested_at) + INTERVAL 40 DAY
 SETTINGS ttl_only_drop_parts = 1, index_granularity = 256;
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS {database}.usage_events_by_id_mv TO {database}.usage_events_by_id AS
@@ -99,7 +103,9 @@ SELECT
     merchant_id,
     event_id,
     customer_id,
-    ingested_at
+    ingested_at,
+    outcome,
+    refusal
 FROM {database}.usage_events
 WHERE erased = 0;
 
@@ -125,12 +131,14 @@ CREATE TABLE IF NOT EXISTS {database}.raw_usage_events (
     erased UInt8 DEFAULT 0,
     version UInt64 MATERIALIZED 18446744073709551615 - toUInt64(toUnixTimestamp64Micro(ingested_at)),
     INDEX by_ingest ingested_at TYPE minmax GRANULARITY 4,
-    INDEX by_event event_id TYPE bloom_filter(0.01) GRANULARITY 4
+    INDEX by_event event_id TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX by_customer_id customer_id TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX by_customer_key customer_key TYPE bloom_filter(0.01) GRANULARITY 4
 ) ENGINE = ReplacingMergeTree(version)
 PARTITION BY toDate(ingested_at)
 ORDER BY (merchant_id, event_type, occurred_at, event_id)
 TTL toDateTime(ingested_at) + INTERVAL 30 DAY
-SETTINGS index_granularity = 8192;
+SETTINGS index_granularity = 8192, ttl_only_drop_parts = 1;
 
 -- Every rollup holds three kinds of row, by ingest_window (minutes since the
 -- epoch). Window 0 is the running total every read sums. A window's own rows
@@ -181,9 +189,10 @@ CREATE TABLE IF NOT EXISTS {database}.usage_periods_tail (
     stated SimpleAggregateFunction(sum, Int128),
     requests SimpleAggregateFunction(sum, Int64)
 ) ENGINE = AggregatingMergeTree
+PARTITION BY toDate(toDateTime(toUInt64(ingest_window) * 60, 'UTC'))
 ORDER BY (ingest_window, merchant_id, customer_id, currency, period_starts_at, meter, cell, price_id)
 TTL toDateTime(toUInt64(ingest_window) * 60) + INTERVAL 7 DAY DELETE
-SETTINGS index_granularity = 1024;
+SETTINGS ttl_only_drop_parts = 1, index_granularity = 1024;
 
 -- Keep usage_periods_tail_mv request counts signed so compensating -1 rows
 -- cancel prior requests as well as quantities and stated amounts.
@@ -228,7 +237,9 @@ CREATE TABLE IF NOT EXISTS {database}.usage_history (
     quantity SimpleAggregateFunction(sum, Int128),
     stated SimpleAggregateFunction(sum, Int128),
     rolled_through SimpleAggregateFunction(max, UInt32),
-    checked_through SimpleAggregateFunction(max, UInt32)
+    checked_through SimpleAggregateFunction(max, UInt32),
+    INDEX by_bucket bucket_at TYPE minmax GRANULARITY 1,
+    INDEX by_event_type event_type TYPE set(1000) GRANULARITY 1
 ) ENGINE = AggregatingMergeTree
 ORDER BY (ingest_window, merchant_id, customer_id, toDate(bucket_at), currency, event_type, meter, cell, price_id, period_starts_at, bucket_at)
 TTL toDateTime(toUInt64(ingest_window) * 60) + INTERVAL 2 DAY DELETE WHERE ingest_window != 0
@@ -278,9 +289,10 @@ CREATE TABLE IF NOT EXISTS {database}.limit_usage_tail (
     window_ends_at SimpleAggregateFunction(anyLast, Nullable(DateTime64(6, 'UTC'))),
     units SimpleAggregateFunction(sum, Int128)
 ) ENGINE = AggregatingMergeTree
+PARTITION BY toDate(toDateTime(toUInt64(ingest_window) * 60, 'UTC'))
 ORDER BY (ingest_window, merchant_id, customer_id, limit_key, window_starts_at)
 TTL toDateTime(toUInt64(ingest_window) * 60) + INTERVAL 7 DAY DELETE
-SETTINGS index_granularity = 1024;
+SETTINGS ttl_only_drop_parts = 1, index_granularity = 1024;
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS {database}.limit_usage_tail_mv TO {database}.limit_usage_tail AS
 SELECT
