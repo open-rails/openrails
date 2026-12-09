@@ -40468,6 +40468,9 @@
               }
             ]
           },
+          "provider_schedule": {
+            "$ref": "#/components/schemas/SubscriptionProviderSchedule"
+          },
           "psp_id": {
             "type": "string"
           },
@@ -41673,6 +41676,33 @@
           "amount",
           "currency",
           "scheduled"
+        ]
+      },
+      "SubscriptionProviderSchedule": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "sync_status": {
+            "type": "string",
+            "enum": [
+              "unconfirmed",
+              "unverified",
+              "verified"
+            ]
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "next_billing_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "sync_status"
         ]
       },
       "SubscriptionRetryNowResult": {

@@ -217,3 +217,39 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND collection_policy <> 'engine'
   AND rail_subscription_id IS NOT NULL
   AND status IN ('active', 'past_due');
+
+-- ---------------------------------------------------------------------------
+-- Subscription provider-schedule sync status read model (batched by ids)
+-- ---------------------------------------------------------------------------
+
+-- name: ListSubscriptionProviderSyncState :many
+-- Batched read-time inputs for deriving each subscription's provider-schedule
+-- sync standing (verified, unverified, unconfirmed). Skips engine-only
+-- subscriptions that have no mirrored provider schedule.
+SELECT
+    s.id AS subscription_id,
+    s.collection_policy,
+    s.status AS subscription_status,
+    s.provider_read_at,
+    s.current_period_ends_at,
+    ps.status AS schedule_status,
+    ps.observed_at AS schedule_observed_at,
+    ps.observation_source AS schedule_observation_source,
+    ps.next_billing_at AS schedule_next_billing_at,
+    r.reasons AS read_reasons,
+    (st.stale_since IS NOT NULL)::boolean AS psp_stale
+FROM billing.subscriptions s
+LEFT JOIN billing.provider_schedules ps
+    ON ps.merchant_id = s.merchant_id
+   AND ps.psp_id = s.psp_id
+   AND ps.rail_subscription_key = s.rail_subscription_key
+LEFT JOIN billing.psp_reads r
+    ON r.merchant_id = s.merchant_id
+   AND r.subscription_id = s.id
+LEFT JOIN billing.psp_sync_state st
+    ON st.merchant_id = s.merchant_id
+   AND st.psp_id = s.psp_id
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND s.id = ANY(sqlc.arg(ids)::uuid[])
+  AND s.deleted_at IS NULL
+  AND (s.collection_policy <> 'engine' OR ps.rail_subscription_key IS NOT NULL);

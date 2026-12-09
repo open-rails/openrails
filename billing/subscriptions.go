@@ -173,8 +173,13 @@ type Subscription struct {
 	MRR *SubscriptionMRR `json:"mrr"`
 	// MRRRisk is why the subscription's MRR is at risk, or null; the
 	// merchant routes fill it.
-	MRRRisk            *MRRRisk               `json:"mrr_risk"`
-	PSPID              PSPID                  `json:"psp_id"`
+	MRRRisk *MRRRisk `json:"mrr_risk"`
+	// ProviderSchedule is the read-time view of the mirrored provider schedule
+	// and its derived sync standing; merchant routes fill it for provider-backed
+	// subscriptions, while customer self routes and engine-only subscriptions
+	// leave it omitted.
+	ProviderSchedule   *SubscriptionProviderSchedule `json:"provider_schedule,omitempty"`
+	PSPID              PSPID                         `json:"psp_id"`
 	Rail               Rail                   `json:"rail"`
 	RailSubscriptionID *string                `json:"rail_subscription_id"`
 	Status             SubscriptionStatus     `json:"status"`
@@ -432,6 +437,45 @@ type MRRRisk struct {
 	Reasons     []MRRRiskReason `json:"reasons"`
 	EntryReason MRRRiskReason   `json:"entry_reason"`
 	Since       time.Time       `json:"since"`
+}
+
+// ProviderScheduleSyncStatus is the derived freshness and confirmation state
+// of a subscription's mirrored provider schedule.
+type ProviderScheduleSyncStatus string
+
+const (
+	// ProviderScheduleSyncVerified means the provider schedule has a fresh
+	// observation with no stale PSP episode, pending read, or overdue renewal.
+	ProviderScheduleSyncVerified ProviderScheduleSyncStatus = "verified"
+	// ProviderScheduleSyncUnverified means the schedule has been observed from
+	// a roster/import or queued for verification, without a completed individual
+	// provider read.
+	ProviderScheduleSyncUnverified ProviderScheduleSyncStatus = "unverified"
+	// ProviderScheduleSyncUnconfirmed means provider state cannot be relied on:
+	// the PSP has an active stale episode, a preparatory read is pending, the
+	// schedule has never been observed, or a live renewal boundary passed
+	// without observation.
+	ProviderScheduleSyncUnconfirmed ProviderScheduleSyncStatus = "unconfirmed"
+)
+
+// ProviderScheduleSyncStatuses is every ProviderScheduleSyncStatus.
+func ProviderScheduleSyncStatuses() []ProviderScheduleSyncStatus {
+	return []ProviderScheduleSyncStatus{
+		ProviderScheduleSyncVerified,
+		ProviderScheduleSyncUnverified,
+		ProviderScheduleSyncUnconfirmed,
+	}
+}
+
+// SubscriptionProviderSchedule is the read-time view of a subscription's
+// mirrored provider schedule and derived sync standing. Merchant routes fill
+// it for provider-backed subscriptions; customer /v1/me routes and engine-only
+// subscriptions with no provider schedule leave it omitted.
+type SubscriptionProviderSchedule struct {
+	Status        string                     `json:"status,omitempty"`
+	SyncStatus    ProviderScheduleSyncStatus `json:"sync_status"`
+	ObservedAt    *time.Time                 `json:"observed_at,omitempty"`
+	NextBillingAt *time.Time                 `json:"next_billing_at,omitempty"`
 }
 
 // SubscriptionDunning is a declined renewal's collection. Attempts counts

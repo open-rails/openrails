@@ -3701,6 +3701,7 @@ export type Subscription = {
   items?: SubscriptionItem[]
   mrr: SubscriptionMRR | null
   mrr_risk: MRRRisk | null
+  provider_schedule?: SubscriptionProviderSchedule
   psp_id: string
   rail: "ccbill" | "nmi" | "solana" | "stripe"
   rail_subscription_id: string | null
@@ -3923,6 +3924,13 @@ export type SubscriptionMRR = {
   amount: string
   currency: string
   scheduled: ScheduledMRR | null
+}
+
+export type SubscriptionProviderSchedule = {
+  status?: string
+  sync_status: "unconfirmed" | "unverified" | "verified"
+  observed_at?: string
+  next_billing_at?: string
 }
 
 export type SubscriptionRetryNowResult = {

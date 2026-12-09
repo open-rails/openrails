@@ -160,6 +160,9 @@ func (s *Service) MerchantSubscriptionViews(ctx context.Context, subs []billing.
 		view := mrr[subs[i].ID.UUID()]
 		subs[i].MRR, subs[i].MRRRisk = view.MRR, view.Risk
 	}
+	if err := s.SubscriptionProviderSchedules(ctx, subs); err != nil {
+		return err
+	}
 	return s.SubscriptionMandates(ctx, subs)
 }
 

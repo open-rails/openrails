@@ -35,6 +35,7 @@ import {
 } from "#orba/lib/format"
 
 import {
+  ProviderSyncBadge,
   STATUS_TABS,
   SubscriptionStatus,
   endReason,
@@ -204,6 +205,15 @@ export function SubscriptionsPage() {
           </span>
         )
       },
+    },
+    {
+      header: "Sync",
+      cell: ({ row }) =>
+        row.original.provider_schedule ? (
+          <ProviderSyncBadge schedule={row.original.provider_schedule} compact />
+        ) : (
+          <span className="text-muted-foreground">—</span>
+        ),
     },
   ]
 

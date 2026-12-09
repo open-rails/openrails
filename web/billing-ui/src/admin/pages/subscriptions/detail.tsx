@@ -72,6 +72,7 @@ import {
 } from "#orba/lib/capabilities"
 import { SubscriptionHistory, SubscriptionRenewals } from "./history"
 import {
+  ProviderSyncBadge,
   SubscriptionStatus,
   endSeen,
   statusLabel as subscriptionStatusLabel,
@@ -283,6 +284,31 @@ export function SubscriptionDetailPage() {
                 .join(", ")
             : adminText("No")}
         </Fact>
+        {sub.provider_schedule && (
+          <Fact label={adminText("Provider sync")}>
+            <span className="flex flex-col gap-1" data-provider-sync-detail="">
+              <span className="flex flex-wrap items-center gap-1.5">
+                <ProviderSyncBadge schedule={sub.provider_schedule} />
+                {sub.provider_schedule.status && (
+                  <span className="text-xs text-muted-foreground">
+                    {adminText(statusLabel(sub.provider_schedule.status))}
+                  </span>
+                )}
+              </span>
+              <span className="text-xs text-muted-foreground">
+                {sub.provider_schedule.observed_at
+                  ? `${adminText("Observed")} ${formatDate(sub.provider_schedule.observed_at)}`
+                  : adminText("Not yet observed at provider")}
+              </span>
+              {sub.provider_schedule.next_billing_at && (
+                <span className="text-xs text-muted-foreground">
+                  {adminText("Next billing")}{" "}
+                  {formatDay(sub.provider_schedule.next_billing_at)}
+                </span>
+              )}
+            </span>
+          </Fact>
+        )}
         {sub.quantity !== null && (
           <Fact label={adminText("Seats")}>
             {sub.quantity}

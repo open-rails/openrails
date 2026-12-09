@@ -1,6 +1,6 @@
 import { Badge } from "#orba/components/ui/badge"
 import { useAdminUI } from "#orba/ui-context"
-import { formatDay, railLabel } from "#orba/lib/format"
+import { formatDate, formatDay, railLabel, timeAgo } from "#orba/lib/format"
 import type { Subscription } from "#orck/wire"
 
 import { dunningSummary } from "./dunning"
@@ -176,6 +176,62 @@ export function SubscriptionStatus({
       {dunning && sub.dunning && (
         <span className="text-xs text-muted-foreground" data-dunning="">
           {dunningSummary(sub.dunning)}
+        </span>
+      )}
+    </span>
+  )
+}
+
+export type ProviderScheduleSyncLike = {
+  status?: string
+  sync_status: "verified" | "unverified" | "unconfirmed"
+  observed_at?: string
+  next_billing_at?: string
+}
+
+const syncTones: Record<ProviderScheduleSyncLike["sync_status"], string> = {
+  verified: "bg-settled-surface text-settled",
+  unverified: "bg-held-surface text-held",
+  unconfirmed: "bg-failed-surface text-failed",
+}
+
+const syncLabels: Record<ProviderScheduleSyncLike["sync_status"], string> = {
+  verified: "Verified",
+  unverified: "Unverified",
+  unconfirmed: "Unconfirmed",
+}
+
+// ProviderSyncBadge shows the derived provider-schedule sync state and, when
+// compact is set, a muted observation subtext beneath it.
+export function ProviderSyncBadge({
+  schedule,
+  compact = false,
+}: {
+  schedule: ProviderScheduleSyncLike
+  compact?: boolean
+}) {
+  const { text } = useAdminUI()
+  const observedTitle = schedule.observed_at
+    ? `${text("Last observed")}: ${formatDate(schedule.observed_at)}`
+    : text("Not yet observed at provider")
+  const observedShort = schedule.observed_at
+    ? timeAgo(schedule.observed_at)
+    : null
+  return (
+    <span
+      className="flex flex-col items-start gap-0.5"
+      data-provider-sync={schedule.sync_status}
+      title={observedTitle}
+    >
+      <Badge
+        variant="secondary"
+        className={syncTones[schedule.sync_status] ?? syncTones.unconfirmed}
+      >
+        {text(syncLabels[schedule.sync_status] ?? "Unconfirmed")}
+      </Badge>
+      {compact && (
+        <span className="text-xs text-muted-foreground tabular-nums">
+          {observedShort ?? text("Never observed")}
         </span>
       )}
     </span>

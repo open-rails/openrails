@@ -985,6 +985,9 @@ pkg openrails/billing, const ProviderOperationUnknown ProviderOperationStatus = 
 pkg openrails/billing, const ProviderRefundKeep ProviderRefundAccess = "keep"
 pkg openrails/billing, const ProviderRefundRevokeOnAny ProviderRefundAccess = "revoke_on_any"
 pkg openrails/billing, const ProviderRefundRevokeOnFull ProviderRefundAccess = "revoke_on_full"
+pkg openrails/billing, const ProviderScheduleSyncUnconfirmed ProviderScheduleSyncStatus = "unconfirmed"
+pkg openrails/billing, const ProviderScheduleSyncUnverified ProviderScheduleSyncStatus = "unverified"
+pkg openrails/billing, const ProviderScheduleSyncVerified ProviderScheduleSyncStatus = "verified"
 pkg openrails/billing, const PublicPriceOneTime PublicPriceType = "one_time"
 pkg openrails/billing, const PublicPriceRecurring PublicPriceType = "recurring"
 pkg openrails/billing, const RailCCBill Rail = "ccbill"
@@ -1213,6 +1216,7 @@ pkg openrails/billing, func ParseUsageSessionID(string) (UsageSessionID, error)
 pkg openrails/billing, func PaymentFailureFrom(error) (*PaymentFailure, bool)
 pkg openrails/billing, func PendingActionCategories() []PendingActionCategory
 pkg openrails/billing, func Permissions() []Permission
+pkg openrails/billing, func ProviderScheduleSyncStatuses() []ProviderScheduleSyncStatus
 pkg openrails/billing, func RecordSyncStatuses() []RecordSyncStatus
 pkg openrails/billing, func ReservedMerchantSlugs() []string
 pkg openrails/billing, func SignStandardWebhook(string, time.Time, []byte, ...string) string
@@ -4460,6 +4464,7 @@ pkg openrails/billing, type ProviderReadRequest struct, From *time.Time `json:"f
 pkg openrails/billing, type ProviderReadRequest struct, Subscriptions int `json:"subscriptions"`
 pkg openrails/billing, type ProviderReadRequest struct, To *time.Time `json:"to"`
 pkg openrails/billing, type ProviderRefundAccess string
+pkg openrails/billing, type ProviderScheduleSyncStatus string
 pkg openrails/billing, type ProvisionMerchantParams struct
 pkg openrails/billing, type ProvisionMerchantParams struct, DisplayName string
 pkg openrails/billing, type ProvisionMerchantParams struct, Environment MerchantEnvironment
@@ -4996,6 +5001,7 @@ pkg openrails/billing, type Subscription struct, Price *Price `json:"price,omite
 pkg openrails/billing, type Subscription struct, PriceID *PriceID `json:"price_id"`
 pkg openrails/billing, type Subscription struct, Product *ProductSummary `json:"product,omitempty"`
 pkg openrails/billing, type Subscription struct, ProductID ProductID `json:"product_id"`
+pkg openrails/billing, type Subscription struct, ProviderSchedule *SubscriptionProviderSchedule `json:"provider_schedule,omitempty"`
 pkg openrails/billing, type Subscription struct, Quantity *int `json:"quantity"`
 pkg openrails/billing, type Subscription struct, Rail Rail `json:"rail"`
 pkg openrails/billing, type Subscription struct, RailSubscriptionID *string `json:"rail_subscription_id"`
@@ -5224,6 +5230,11 @@ pkg openrails/billing, type SubscriptionMRR struct
 pkg openrails/billing, type SubscriptionMRR struct, Amount catalog.Decimal `json:"amount"`
 pkg openrails/billing, type SubscriptionMRR struct, Currency catalog.Currency `json:"currency"`
 pkg openrails/billing, type SubscriptionMRR struct, Scheduled *ScheduledMRR `json:"scheduled"`
+pkg openrails/billing, type SubscriptionProviderSchedule struct
+pkg openrails/billing, type SubscriptionProviderSchedule struct, NextBillingAt *time.Time `json:"next_billing_at,omitempty"`
+pkg openrails/billing, type SubscriptionProviderSchedule struct, ObservedAt *time.Time `json:"observed_at,omitempty"`
+pkg openrails/billing, type SubscriptionProviderSchedule struct, Status string `json:"status,omitempty"`
+pkg openrails/billing, type SubscriptionProviderSchedule struct, SyncStatus ProviderScheduleSyncStatus `json:"sync_status"`
 pkg openrails/billing, type SubscriptionRetryNowResult struct
 pkg openrails/billing, type SubscriptionRetryNowResult struct, Replayed bool `json:"replayed"`
 pkg openrails/billing, type SubscriptionRetryNowResult struct, Status string `json:"status"`
