@@ -847,3 +847,293 @@ func TestTestPSPFreshnessGating(t *testing.T) {
 		require.Nil(t, kOnlyLiveUnpriced.knownThrough(mrrPlan))
 	})
 }
+
+func TestFromLiveRiskClassification(t *testing.T) {
+	for _, name := range []string{"mrr_at_risk", "net_new_mrr_at_risk"} {
+		m := measureByName[name]
+		require.NotNil(t, m, "measure %s must exist", name)
+		require.True(t, fromLiveRisk(m), "measure %s must be classified as live risk", name)
+		require.True(t, fromLiveMoney(m), "measure %s must remain live-money", name)
+		require.False(t, fromBookMRR(m), "measure %s must NOT use bookThrough when a priced PSP is undated", name)
+	}
+	for _, name := range []string{"mrr", "cash", "payments", "cohort_retention", "unconfirmed_mrr", "attempts"} {
+		m := measureByName[name]
+		require.NotNil(t, m, "measure %s must exist", name)
+		require.False(t, fromLiveRisk(m), "measure %s must NOT be classified as live risk", name)
+	}
+}
+
+func TestUnpricedLivePSPDoesNotBlankAtRiskOrCohort(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	bookAsOf := time.Date(2026, 12, 5, 20, 34, 33, 0, time.UTC)
+	mobiusID := billing.PSPID(uuid.New())
+	ccbillID := billing.PSPID(uuid.New())
+
+	mobiusCurrent := billing.PSPKnownThrough{
+		PSPID: mobiusID,
+		Key:   "mobius",
+		Rail:  billing.RailNMI,
+		PSPFreshness: billing.PSPFreshness{
+			Current:      true,
+			KnownThrough: &now,
+			Source:       billing.KnownThroughNow,
+			HasData:      true,
+		},
+	}
+	ccbillUnpriced := billing.PSPKnownThrough{
+		PSPID: ccbillID,
+		Key:   "ccbill",
+		Rail:  billing.RailCCBill,
+		PSPFreshness: billing.PSPFreshness{
+			Current:      false,
+			KnownThrough: nil,
+			Source:       billing.KnownThroughNone,
+			Cause:        billing.PSPNotConfigured,
+			HasData:      true,
+		},
+	}
+
+	kLiveAndUnpriced := &known{
+		list:           []billing.PSPKnownThrough{mobiusCurrent, ccbillUnpriced},
+		held:           []billing.PSPKnownThrough{ccbillUnpriced},
+		bookUnpriced:   map[billing.PSPID]time.Time{ccbillID: bookAsOf},
+		bookAsOf:       map[billing.PSPID]time.Time{ccbillID: bookAsOf},
+		bookIncomplete: map[billing.PSPID]bool{ccbillID: true},
+	}
+
+	kOnlyUnpriced := &known{
+		list:           []billing.PSPKnownThrough{ccbillUnpriced},
+		held:           []billing.PSPKnownThrough{ccbillUnpriced},
+		bookUnpriced:   map[billing.PSPID]time.Time{ccbillID: bookAsOf},
+		bookAsOf:       map[billing.PSPID]time.Time{ccbillID: bookAsOf},
+		bookIncomplete: map[billing.PSPID]bool{ccbillID: true},
+	}
+
+	d4 := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC).Format(time.RFC3339)
+	d6 := time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC).Format(time.RFC3339)
+	d8 := time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC).Format(time.RFC3339)
+
+	var svc Service
+
+	t.Run("unpriced live PSP does not blank or rewind live mrr_at_risk and net_new_mrr_at_risk", func(t *testing.T) {
+		figPlan, verr := ValidateAt(&Query{
+			Measures: []string{"mrr_at_risk", "net_new_mrr_at_risk"},
+			Range:    &QueryRange{Last: "30d"},
+		}, now)
+		require.Nil(t, verr)
+		require.False(t, needsFreshnessCut(figPlan, kLiveAndUnpriced))
+		require.Empty(t, plannedCutPlans(figPlan, kLiveAndUnpriced))
+
+		res := &Result{
+			Columns: columns(figPlan),
+			Rows:    [][]any{{"USD", MoneyCell{Amount: 9597000000}, MoneyCell{Amount: 500000000}}},
+		}
+		out, err := svc.lastKnownWith(t.Context(), figPlan, kLiveAndUnpriced, res, func(context.Context, *Plan) (*Result, error) {
+			t.Fatal("unpriced zero-MRR PSP must not trigger cutAt for live mrr_at_risk")
+			return nil, nil
+		})
+		require.NoError(t, err)
+		require.Equal(t, MoneyCell{Amount: 9597000000}, out.Rows[0][1])
+		require.Equal(t, MoneyCell{Amount: 500000000}, out.Rows[0][2])
+		require.Nil(t, kLiveAndUnpriced.knownThrough(figPlan))
+
+		seriesPlan, verr := ValidateAt(&Query{
+			Measures: []string{"mrr_at_risk"},
+			By:       []string{"time", "currency"},
+			Grain:    "day",
+			Range:    &QueryRange{Last: "7d"},
+		}, now)
+		require.Nil(t, verr)
+		seriesRows := [][]any{
+			{d4, "USD", MoneyCell{Amount: 9000000000}},
+			{d6, "USD", MoneyCell{Amount: 9200000000}},
+			{d8, "USD", MoneyCell{Amount: 9597000000}},
+		}
+		kLiveAndUnpriced.markSeries(seriesPlan, seriesRows)
+		require.Equal(t, MoneyCell{Amount: 9000000000}, seriesRows[0][2])
+		require.Equal(t, MoneyCell{Amount: 9200000000}, seriesRows[1][2])
+		require.Equal(t, MoneyCell{Amount: 9597000000}, seriesRows[2][2])
+		require.Nil(t, kLiveAndUnpriced.knownThrough(seriesPlan))
+	})
+
+	t.Run("unpriced live PSP alone still returns nil for mrr_at_risk and net_new_mrr_at_risk", func(t *testing.T) {
+		figPlan, verr := ValidateAt(&Query{
+			Measures: []string{"mrr_at_risk", "net_new_mrr_at_risk"},
+			Range:    &QueryRange{Last: "30d"},
+		}, now)
+		require.Nil(t, verr)
+		res := &Result{
+			Columns: columns(figPlan),
+			Rows:    [][]any{{"USD", MoneyCell{Amount: 0}, MoneyCell{Amount: 0}}},
+		}
+		out, err := svc.lastKnownWith(t.Context(), figPlan, kOnlyUnpriced, res, func(context.Context, *Plan) (*Result, error) {
+			t.Fatal("undated unpriced PSP alone must not issue cutAt")
+			return nil, nil
+		})
+		require.NoError(t, err)
+		require.Nil(t, out.Rows[0][1])
+		require.Nil(t, out.Rows[0][2])
+		require.Nil(t, kOnlyUnpriced.knownThrough(figPlan))
+	})
+
+	t.Run("stale priced PSP still gates mrr_at_risk by provider freshness", func(t *testing.T) {
+		// Undated priced PSP with bookThrough must still null mrr_at_risk.
+		mobiusUndated := billing.PSPKnownThrough{
+			PSPID: mobiusID,
+			Key:   "mobius",
+			Rail:  billing.RailNMI,
+			PSPFreshness: billing.PSPFreshness{
+				Current:      false,
+				KnownThrough: nil,
+				Source:       billing.KnownThroughNone,
+				Cause:        billing.PSPNotConfigured,
+				HasData:      true,
+			},
+		}
+		kUndatedPriced := &known{
+			list:         []billing.PSPKnownThrough{mobiusUndated, ccbillUnpriced},
+			held:         []billing.PSPKnownThrough{mobiusUndated, ccbillUnpriced},
+			bookThrough:  map[billing.PSPID]time.Time{mobiusID: bookAsOf},
+			bookUnpriced: map[billing.PSPID]time.Time{ccbillID: bookAsOf},
+		}
+		figPlan, verr := ValidateAt(&Query{
+			Measures: []string{"mrr_at_risk"},
+			Range:    &QueryRange{Last: "30d"},
+		}, now)
+		require.Nil(t, verr)
+		res := &Result{
+			Columns: columns(figPlan),
+			Rows:    [][]any{{"USD", MoneyCell{Amount: 9597000000}}},
+		}
+		out, err := svc.lastKnownWith(t.Context(), figPlan, kUndatedPriced, res, func(context.Context, *Plan) (*Result, error) {
+			t.Fatal("undated priced PSP must not issue cutAt for mrr_at_risk")
+			return nil, nil
+		})
+		require.NoError(t, err)
+		require.Nil(t, out.Rows[0][1])
+		require.Nil(t, kUndatedPriced.knownThrough(figPlan))
+
+		// Dated stale priced PSP cuts mrr_at_risk at its provider KnownThrough (dec6), not ccbill's bookAsOf (dec5).
+		dec6 := time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC)
+		mobiusDated := mobiusUndated
+		mobiusDated.KnownThrough = &dec6
+		mobiusDated.Source = billing.KnownThroughRead
+		mobiusDated.Cause = billing.PSPUnreachable
+		kDatedPriced := &known{
+			list:         []billing.PSPKnownThrough{mobiusDated, ccbillUnpriced},
+			held:         []billing.PSPKnownThrough{mobiusDated, ccbillUnpriced},
+			bookUnpriced: map[billing.PSPID]time.Time{ccbillID: bookAsOf},
+		}
+		cuts := plannedCutPlans(figPlan, kDatedPriced)
+		require.Len(t, cuts, 1)
+		require.True(t, cuts[0].To.Equal(dec6))
+		kt := kDatedPriced.knownThrough(figPlan)
+		require.NotNil(t, kt)
+		require.True(t, kt.Equal(dec6))
+	})
+
+	t.Run("unpriced live PSP does not blank cohort_retention when another live PSP has MRR", func(t *testing.T) {
+		cohortPlan, verr := ValidateAt(&Query{
+			Measures: []string{"cohort_retention"},
+			By:       []string{"cohort", "months_since_start", "basis"},
+			Range:    &QueryRange{Last: "12m"},
+		}, now)
+		require.Nil(t, verr)
+
+		cuts := plannedCutPlans(cohortPlan, kLiveAndUnpriced)
+		require.Len(t, cuts, 1)
+		require.True(t, cuts[0].To.Equal(bookAsOf))
+
+		res := &Result{
+			Columns: columns(cohortPlan),
+			Rows: [][]any{
+				{"2026-09", "0", "subscribers", "USD", 1.0},
+				{"2026-09", "1", "subscribers", "USD", 0.85},
+				{"2026-12", "0", "subscribers", "USD", 1.0},
+			},
+		}
+		var cutTo time.Time
+		out, err := svc.lastKnownWith(t.Context(), cohortPlan, kLiveAndUnpriced, res, func(_ context.Context, cutPlan *Plan) (*Result, error) {
+			cutTo = cutPlan.To
+			return &Result{
+				Columns: columns(cutPlan),
+				Rows: [][]any{
+					{"2026-09", "0", "subscribers", "USD", 1.0},
+					{"2026-09", "1", "subscribers", "USD", 0.85},
+				},
+			}, nil
+		})
+		require.NoError(t, err)
+		require.True(t, cutTo.Equal(bookAsOf))
+		require.Len(t, out.Rows, 2)
+		require.Equal(t, 0.85, out.Rows[1][4])
+		kt := kLiveAndUnpriced.knownThrough(cohortPlan)
+		require.NotNil(t, kt)
+		require.True(t, kt.Equal(bookAsOf))
+	})
+
+	t.Run("unpriced live PSP alone still nulls cohort_retention and priced bookIncomplete still blocks cohort_retention", func(t *testing.T) {
+		cohortPlan, verr := ValidateAt(&Query{
+			Measures: []string{"cohort_retention"},
+			By:       []string{"cohort", "months_since_start", "basis"},
+			Range:    &QueryRange{Last: "12m"},
+		}, now)
+		require.Nil(t, verr)
+
+		res := &Result{
+			Columns: columns(cohortPlan),
+			Rows:    [][]any{{"2026-09", "0", "subscribers", "USD", 1.0}},
+		}
+		out, err := svc.lastKnownWith(t.Context(), cohortPlan, kOnlyUnpriced, res, func(context.Context, *Plan) (*Result, error) {
+			t.Fatal("unpriced PSP alone must not issue cohort cut query")
+			return nil, nil
+		})
+		require.NoError(t, err)
+		require.Nil(t, out.Rows[0][4])
+		require.Nil(t, kOnlyUnpriced.knownThrough(cohortPlan))
+
+		// Priced PSP with bookIncomplete still blocks cohort_retention even when another live PSP is current.
+		stripeID := billing.PSPID(uuid.New())
+		stripeIncomplete := billing.PSPKnownThrough{
+			PSPID: stripeID,
+			Key:   "stripe-legacy",
+			Rail:  billing.RailStripe,
+			PSPFreshness: billing.PSPFreshness{
+				Current:      false,
+				KnownThrough: nil,
+				Source:       billing.KnownThroughNone,
+				Cause:        billing.PSPCatchingUp,
+				HasData:      true,
+			},
+		}
+		kPricedIncomplete := &known{
+			list:           []billing.PSPKnownThrough{mobiusCurrent, stripeIncomplete, ccbillUnpriced},
+			held:           []billing.PSPKnownThrough{stripeIncomplete, ccbillUnpriced},
+			bookThrough:    map[billing.PSPID]time.Time{stripeID: bookAsOf},
+			bookUnpriced:   map[billing.PSPID]time.Time{ccbillID: bookAsOf},
+			bookIncomplete: map[billing.PSPID]bool{stripeID: true, ccbillID: true},
+		}
+		res2 := &Result{
+			Columns: columns(cohortPlan),
+			Rows:    [][]any{{"2026-09", "0", "subscribers", "USD", 1.0}},
+		}
+		out2, err := svc.lastKnownWith(t.Context(), cohortPlan, kPricedIncomplete, res2, func(context.Context, *Plan) (*Result, error) {
+			t.Fatal("priced bookIncomplete PSP must still block cohort_retention")
+			return nil, nil
+		})
+		require.NoError(t, err)
+		require.Nil(t, out2.Rows[0][4])
+		require.Nil(t, kPricedIncomplete.knownThrough(cohortPlan))
+	})
+
+	t.Run("mixed mrr and mrr_at_risk query reports earliest knownThrough across active modes", func(t *testing.T) {
+		mixedPlan, verr := ValidateAt(&Query{
+			Measures: []string{"mrr", "mrr_at_risk"},
+			Range:    &QueryRange{Last: "30d"},
+		}, now)
+		require.Nil(t, verr)
+		kt := kLiveAndUnpriced.knownThrough(mixedPlan)
+		require.NotNil(t, kt)
+		require.True(t, kt.Equal(bookAsOf), "mixed mrr + mrr_at_risk keeps mrr's bookAsOf knownThrough")
+	})
+}

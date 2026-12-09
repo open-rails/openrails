@@ -692,3 +692,275 @@ func TestFreshnessNonLivePSPDoesNotGateLiveMoney(t *testing.T) {
 	require.NotNil(t, membersRes.KnownThrough, "members counts product_access from non-live PSP and exposes bookAsOf for projected band")
 	require.True(t, membersRes.KnownThrough.Equal(bookAsOf))
 }
+
+type testMerchantConfig struct{}
+
+func (testMerchantConfig) MerchantSettings(context.Context, billing.MerchantID) (string, billing.MerchantSettings, error) {
+	return "test", billing.MerchantSettings{}, nil
+}
+
+func (testMerchantConfig) MerchantMessages(context.Context, billing.MerchantID) (billing.MessageSettings, error) {
+	return billing.MessageSettings{}, nil
+}
+
+func (testMerchantConfig) StoredCurrencies(context.Context, billing.MerchantID) ([]billing.PricingUnit, error) {
+	return nil, nil
+}
+
+func (testMerchantConfig) MerchantNotifications(context.Context, billing.MerchantID) (*billing.NotificationsConfig, error) {
+	return nil, nil
+}
+
+func (testMerchantConfig) MerchantEventNotices(context.Context, billing.MerchantID) (*billing.EventNoticesConfig, error) {
+	return nil, nil
+}
+
+func (testMerchantConfig) LoadMerchantConfig(context.Context, billing.MerchantID) error {
+	return nil
+}
+
+func TestFreshnessUnpricedLivePSPDoesNotBlankAtRiskOrCohort(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("OPENRAILS_CRITICAL_DSN"))
+	if dsn == "" {
+		t.Skip("OPENRAILS_CRITICAL_DSN is not set")
+	}
+	ctx := t.Context()
+	rawPool, err := pgxpool.New(ctx, dsn)
+	require.NoError(t, err)
+	t.Cleanup(rawPool.Close)
+
+	schema := "metrics_unpriced_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	require.NoError(t, migrate.Apply(ctx, rawPool, migrate.Options{Schema: schema, Logger: logger}))
+	t.Cleanup(func() {
+		_, _ = rawPool.Exec(context.Background(), fmt.Sprintf("DROP SCHEMA IF EXISTS %s CASCADE", pgx.Identifier{schema}.Sanitize()))
+	})
+
+	database, err := db.NewWithPGXPool(logger, rawPool, schema)
+	require.NoError(t, err)
+	database.SetMerchantConfig(testMerchantConfig{})
+
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	bookAsOf := time.Date(2026, 12, 5, 20, 34, 33, 0, time.UTC)
+	riskRecordedAt := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
+
+	svc := NewService(database)
+
+	t.Run("live current NMI plus live unconfigured unpriced CCBill renders at-risk MRR and cohort retention", func(t *testing.T) {
+		mid := billing.MerchantID(uuid.New())
+		pspNMI := uuid.New()
+		pspCCBill := uuid.New()
+		prodID := uuid.New()
+		priceHealthy := uuid.New()
+		pricePastDue := uuid.New()
+		custHealthy := uuid.New()
+		custPastDue := uuid.New()
+		custCCBill := uuid.New()
+		subHealthy := uuid.New()
+		subPastDue := uuid.New()
+		subCCBill := uuid.New()
+		itemHealthy := uuid.New()
+		itemPastDue := uuid.New()
+
+		_, err := database.DataPool().Exec(ctx, `INSERT INTO billing.merchants (id, slug, status) VALUES ($1, $2, 'active')`, mid.UUID(), "munp-"+uuid.NewString()[:8])
+		require.NoError(t, err)
+
+		mctx := merchant.WithID(ctx, mid)
+		require.NoError(t, database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
+			// Both PSPs are live (so CCBill is NOT testExcluded).
+			_, err := tx.Exec(ctx, `INSERT INTO `+schema+`.psps (merchant_id, id, key, rail, environment, account_id)
+				VALUES ($1, $2, 'mobius', 'nmi', 'live', 'acct_mobius'),
+				       ($1, $3, 'ccbill', 'ccbill', 'live', 'acct_ccbill')`, mid.UUID(), pspNMI, pspCCBill)
+			require.NoError(t, err)
+			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.psp_sync_state (merchant_id, psp_id, stale_since, read_at, caught_up_at, catch_up, failing_since, failed_at, failure)
+				VALUES ($1, $2, NULL, $4, $4, '{}'::jsonb, NULL, NULL, NULL),
+				       ($1, $3, $5, NULL, NULL, NULL, $5, $5, 'not_configured')`, mid.UUID(), pspNMI, pspCCBill, now, bookAsOf)
+			require.NoError(t, err)
+			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.customers (merchant_id, id) VALUES ($1, $2), ($1, $3), ($1, $4)`,
+				mid.UUID(), custHealthy, custPastDue, custCCBill)
+			require.NoError(t, err)
+			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.products (merchant_id, id, key, display_name, entitlements, tier_rank, archived)
+				VALUES ($1, $2, 'pro', 'Pro', ARRAY['premium'], 0, false)`, mid.UUID(), prodID)
+			require.NoError(t, err)
+			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.prices (merchant_id, id, product_id, key, public_id, kind, amount, currency, billing_interval_hours, archived, revision, edits)
+				VALUES ($1, $2, $4, 'pro-20', 'price_pro_20', 'fixed', 2000, 'USD', 720, false, 1, 0),
+				       ($1, $3, $4, 'pro-30', 'price_pro_30', 'fixed', 3000, 'USD', 720, false, 1, 0)`,
+				mid.UUID(), priceHealthy, pricePastDue, prodID)
+			require.NoError(t, err)
+			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.imports (merchant_id, id, kind, status, as_of, imported, updated, skipped, blocked)
+				VALUES ($1, $2, 'book', 'landed', $3, 3, 0, 0, 0)`, mid.UUID(), uuid.New(), bookAsOf)
+			require.NoError(t, err)
+
+			cohortStart := time.Date(2026, 9, 8, 12, 0, 0, 0, time.UTC)
+
+			// Healthy active live NMI subscription.
+			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.subscriptions (
+				merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription,
+				status, started_at, current_period_starts_at, current_period_ends_at, provider_read_at)
+				VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', true, 'active', $7, $8, $9, $10)`,
+				mid.UUID(), subHealthy, custHealthy, prodID, priceHealthy, pspNMI,
+				cohortStart, now.AddDate(0, 0, -2), now.AddDate(0, 0, 28), now)
+			require.NoError(t, err)
+			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.subscription_items (merchant_id, id, subscription_id, customer_id, product_id, price_id, quantity, is_primary)
+				VALUES ($1, $2, $3, $4, $5, $6, NULL, true)`, mid.UUID(), itemHealthy, subHealthy, custHealthy, prodID, priceHealthy)
+			require.NoError(t, err)
+			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.mrr_log (
+				merchant_id, subscription_id, subscription_item_id, customer_id, product_id, price_id,
+				change_id, currency, kind, cause, mrr_before, mrr, occurred_at, imported, returned)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, 'USD', 'level', 'subscribed', 0, 2000, $8, false, false)`,
+				mid.UUID(), subHealthy, itemHealthy, custHealthy, prodID, priceHealthy, uuid.New(), cohortStart)
+			require.NoError(t, err)
+
+			// Past-due live NMI subscription whose risk row landed after bookAsOf (as during post-book catch-up/live dunning).
+			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.subscriptions (
+				merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription,
+				status, started_at, current_period_starts_at, current_period_ends_at, provider_read_at)
+				VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', true, 'past_due', $7, $8, $9, $10)`,
+				mid.UUID(), subPastDue, custPastDue, prodID, pricePastDue, pspNMI,
+				cohortStart, now.AddDate(0, -1, 0), now.AddDate(0, 0, -1), now)
+			require.NoError(t, err)
+			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.subscription_items (merchant_id, id, subscription_id, customer_id, product_id, price_id, quantity, is_primary)
+				VALUES ($1, $2, $3, $4, $5, $6, NULL, true)`, mid.UUID(), itemPastDue, subPastDue, custPastDue, prodID, pricePastDue)
+			require.NoError(t, err)
+			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.mrr_log (
+				merchant_id, subscription_id, subscription_item_id, customer_id, product_id, price_id,
+				change_id, currency, kind, cause, mrr_before, mrr, occurred_at, imported, returned)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, 'USD', 'level', 'subscribed', 0, 3000, $8, false, false)`,
+				mid.UUID(), subPastDue, itemPastDue, custPastDue, prodID, pricePastDue, uuid.New(), cohortStart)
+			require.NoError(t, err)
+			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.mrr_log (
+				merchant_id, subscription_id, customer_id, change_id, kind, risk_reason, occurred_at)
+				VALUES ($1, $2, $3, $4, 'risk', 'past_due', $5)`,
+				mid.UUID(), subPastDue, custPastDue, uuid.New(), riskRecordedAt)
+			require.NoError(t, err)
+
+			// Unconfigured live CCBill subscription with price_id = NULL and zero MRR rows.
+			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.subscriptions (
+				merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription,
+				status, sync_status, started_at, provider_read_at)
+				VALUES ($1, $2, $3, $4, NULL, $5, 'ccbill', 'provider', true, 'active', 'unverified', $6, NULL)`,
+				mid.UUID(), subCCBill, custCCBill, prodID, pspCCBill, bookAsOf.AddDate(0, -1, 0))
+			return err
+		}))
+
+		// Verify freshness state: CCBill is live (not testExcluded), unpriced, and bookIncomplete.
+		riskPlan, verr := ValidateAt(&Query{
+			Measures: []string{"mrr_at_risk"},
+			Filters:  map[string][]string{"risk_reason": {"past_due", "needs_payment_method", "card_expiring", "delinquent"}},
+			Range:    &QueryRange{Last: "30d"},
+		}, now)
+		require.Nil(t, verr)
+
+		k, err := svc.knownAt(mctx, riskPlan)
+		require.NoError(t, err)
+		require.False(t, k.testExcluded[billing.PSPID(pspCCBill)], "live CCBill must not be testExcluded")
+		require.Contains(t, k.bookUnpriced, billing.PSPID(pspCCBill))
+		require.True(t, k.bookUnpriced[billing.PSPID(pspCCBill)].Equal(bookAsOf))
+		require.True(t, k.bookIncomplete[billing.PSPID(pspCCBill)])
+
+		// At-risk MRR returns mobius's live $30/mo at-risk MRR (not nil, not rewound to $0 at bookAsOf).
+		riskRes, err := svc.Execute(mctx, riskPlan)
+		require.NoError(t, err)
+		require.Nil(t, riskRes.KnownThrough)
+		require.Len(t, riskRes.Rows, 1)
+		require.Equal(t, MoneyCell{Amount: 3000, Scale: 6}, riskRes.Rows[0][1])
+
+		riskMovePlan, verr := ValidateAt(&Query{
+			Measures: []string{"net_new_mrr_at_risk"},
+			Range:    &QueryRange{Last: "30d"},
+		}, now)
+		require.Nil(t, verr)
+		riskMoveRes, err := svc.Execute(mctx, riskMovePlan)
+		require.NoError(t, err)
+		require.Nil(t, riskMoveRes.KnownThrough)
+		require.Len(t, riskMoveRes.Rows, 1)
+		require.Equal(t, MoneyCell{Amount: 3000, Scale: 6}, riskMoveRes.Rows[0][1])
+
+		// Retention by cohort returns mobius's completed historical cohorts with KnownThrough = bookAsOf.
+		cohortPlan, verr := ValidateAt(&Query{
+			Measures: []string{"cohort_retention"},
+			By:       []string{"cohort", "months_since_start", "basis"},
+			Range:    &QueryRange{Last: "12m"},
+		}, now)
+		require.Nil(t, verr)
+		cohortRes, err := svc.Execute(mctx, cohortPlan)
+		require.NoError(t, err)
+		require.NotNil(t, cohortRes.KnownThrough)
+		require.True(t, cohortRes.KnownThrough.Equal(bookAsOf))
+		require.NotEmpty(t, cohortRes.Rows)
+		sawSepSubscribers := false
+		sawSepMRR := false
+		for _, row := range cohortRes.Rows {
+			require.NotNil(t, row[4], "cohort_retention cell must not be nulled by unpriced CCBill")
+			if row[0] == "2026-09" && row[1] == "2" {
+				if row[2] == "subscribers" {
+					sawSepSubscribers = true
+					require.Equal(t, 1.0, row[4])
+				}
+				if row[2] == "mrr" {
+					sawSepMRR = true
+					require.Equal(t, 1.0, row[4])
+				}
+			}
+		}
+		require.True(t, sawSepSubscribers, "must include completed Sep 2026 +2 subscribers retention")
+		require.True(t, sawSepMRR, "must include completed Sep 2026 +2 MRR retention")
+	})
+
+	t.Run("unpriced unconfigured live CCBill alone still returns nil for mrr_at_risk and cohort_retention", func(t *testing.T) {
+		mid := billing.MerchantID(uuid.New())
+		pspCCBill := uuid.New()
+		prodID := uuid.New()
+		custCCBill := uuid.New()
+		subCCBill := uuid.New()
+
+		_, err := database.DataPool().Exec(ctx, `INSERT INTO billing.merchants (id, slug, status) VALUES ($1, $2, 'active')`, mid.UUID(), "munp-only-"+uuid.NewString()[:8])
+		require.NoError(t, err)
+
+		mctx := merchant.WithID(ctx, mid)
+		require.NoError(t, database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `INSERT INTO `+schema+`.psps (merchant_id, id, key, rail, environment, account_id)
+				VALUES ($1, $2, 'ccbill', 'ccbill', 'live', 'acct_ccbill_only')`, mid.UUID(), pspCCBill)
+			require.NoError(t, err)
+			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.psp_sync_state (merchant_id, psp_id, stale_since, read_at, failing_since, failed_at, failure)
+				VALUES ($1, $2, $3, NULL, $3, $3, 'not_configured')`, mid.UUID(), pspCCBill, bookAsOf)
+			require.NoError(t, err)
+			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.customers (merchant_id, id) VALUES ($1, $2)`, mid.UUID(), custCCBill)
+			require.NoError(t, err)
+			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.products (merchant_id, id, key, display_name, entitlements, tier_rank, archived)
+				VALUES ($1, $2, 'pro', 'Pro', ARRAY['premium'], 0, false)`, mid.UUID(), prodID)
+			require.NoError(t, err)
+			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.imports (merchant_id, id, kind, status, as_of, imported, updated, skipped, blocked)
+				VALUES ($1, $2, 'book', 'landed', $3, 1, 0, 0, 0)`, mid.UUID(), uuid.New(), bookAsOf)
+			require.NoError(t, err)
+			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.subscriptions (
+				merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription,
+				status, sync_status, started_at, provider_read_at)
+				VALUES ($1, $2, $3, $4, NULL, $5, 'ccbill', 'provider', true, 'active', 'unverified', $6, NULL)`,
+				mid.UUID(), subCCBill, custCCBill, prodID, pspCCBill, bookAsOf.AddDate(0, -1, 0))
+			return err
+		}))
+
+		riskPlan, verr := ValidateAt(&Query{Measures: []string{"mrr_at_risk"}, Range: &QueryRange{Last: "30d"}}, now)
+		require.Nil(t, verr)
+		riskRes, err := svc.Execute(mctx, riskPlan)
+		require.NoError(t, err)
+		require.Nil(t, riskRes.KnownThrough)
+		for _, row := range riskRes.Rows {
+			require.Nil(t, row[len(row)-1], "mrr_at_risk must stay nil when only an unpriced PSP exists")
+		}
+
+		cohortPlan, verr := ValidateAt(&Query{
+			Measures: []string{"cohort_retention"},
+			By:       []string{"cohort", "months_since_start", "basis"},
+			Range:    &QueryRange{Last: "12m"},
+		}, now)
+		require.Nil(t, verr)
+		cohortRes, err := svc.Execute(mctx, cohortPlan)
+		require.NoError(t, err)
+		require.Nil(t, cohortRes.KnownThrough)
+		for _, row := range cohortRes.Rows {
+			require.Nil(t, row[len(row)-1], "cohort_retention must stay nil when only an unpriced PSP exists")
+		}
+	})
+}

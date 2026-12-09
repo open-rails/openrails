@@ -69,6 +69,8 @@ const MEASURE_INFO: Record<string, string> = {
     "Share of starting subscriptions on each plan that switched plans.",
   plan_moves: "Existing subscriptions that switched plans in the window.",
   nrr: "Share of starting recurring revenue retained from existing customers.",
+  cohort_retention:
+    "Groups customers by the month they first started paying and shows what percentage remain active 1, 2, 3+ months later. Customers measures the share of original subscribers still paying; MRR measures the share of their original monthly recurring revenue still retained (which can exceed 100% when customers upgrade to higher tiers).",
   recognized_revenue: "Revenue earned during the window.",
   cash: "Net cash collected after refunds and chargebacks.",
   members:
