@@ -68,9 +68,6 @@ let PSPSettingsPage
 let PSPsTab
 let PSPRow
 let buildUnarchivePSPRequest
-let configuredClearableCredentialKeys
-let buildClearPSPCredentialsRequest
-let ClearPSPCredentialsDescription
 let EditPSPDialogFooter
 let KpiChange
 let kpiBetter
@@ -171,9 +168,6 @@ before(async () => {
     PSPsTab,
     PSPRow,
     buildUnarchivePSPRequest,
-    configuredClearableCredentialKeys,
-    buildClearPSPCredentialsRequest,
-    ClearPSPCredentialsDescription,
     EditPSPDialogFooter,
     railSupportsCardVaultSelection,
     editPSPCardVaultOptions,
@@ -2285,7 +2279,7 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     )
     assert.ok(
       ccbillEditWithoutIPs.includes(
-        "Allowlist this server&#x27;s outbound IP address in CCBill&#x27;s DataLink Services Suite."
+        "Allowlist this server&#x27;s outbound IP address in CCBill&#x27;s DataLink Services Suite (or configure outbound_ips in Deployment Settings to display it here)."
       )
     )
     assert.equal(
@@ -2514,15 +2508,9 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     }
   })
 
-  it("builds guarded clear_credentials confirmation, renders credential labels, hides on archived/credential-less PSPs, and sends PATCH payload", async () => {
+  it("omits Clear credentials from EditPSPDialogFooter, leaves datalink_username unmasked, and adds eye reveal toggle to SecretInput", async () => {
     const { billingAdminMessages } = await ssr.ssrLoadModule("/src/admin/messages.ts")
-    for (const key of [
-      "Clear credentials",
-      "Clearing…",
-      "PSP credentials cleared",
-      "Credentials to clear: ",
-      "Removes the stored Vault credentials for this PSP. Reads, writes, and new payments pause until new credentials are saved, and the PSP stays unarchived.",
-    ]) {
+    for (const key of ["Show value", "Hide value"]) {
       assert.equal(
         billingAdminMessages[key],
         key,
@@ -2530,194 +2518,60 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
       )
     }
 
-    const nmiPSP = {
-      id: "psp_nmi_clr_1",
-      key: "nmi-main",
-      rail: "nmi",
-      environment: "test",
-      archived: false,
-      revision: 11,
-      credentials: {
-        security_key: { configured: true, required: true, validated_at: null },
-        webhook_signing_secret: {
-          configured: true,
-          required: true,
-          validated_at: null,
-        },
-      },
-    }
-
-    assert.deepEqual(configuredClearableCredentialKeys(nmiPSP), [
-      "security_key",
-      "webhook_signing_secret",
-    ])
-
-    const req = buildClearPSPCredentialsRequest(nmiPSP, [
-      "security_key",
-      "webhook_signing_secret",
-    ])
-    assert.ok(req)
-    assert.equal(req.confirm.title, "Clear credentials for nmi-main?")
-    assert.equal(req.confirm.confirmLabel, "Clear credentials")
-    assert.equal(req.confirm.tone, "destructive")
-    assert.deepEqual(req.confirm.credentialLabels, [
-      "Security key",
-      "Webhook signing secret",
-    ])
-    assert.ok(req.confirm.description.includes("Vault credentials"))
-    assert.ok(req.confirm.description.includes("new payments pause"))
-    assert.ok(req.confirm.description.includes("unarchived"))
-    assert.deepEqual(req.mutation, {
-      id: "psp_nmi_clr_1",
-      psp: {
-        expected_revision: 11,
-        clear_credentials: ["security_key", "webhook_signing_secret"],
-      },
-    })
-
-    // Returns null for archived PSPs and PSPs with no configured merchant-writable credentials.
-    const archivedReq = buildClearPSPCredentialsRequest({
-      ...nmiPSP,
-      archived: true,
-    })
-    assert.equal(archivedReq, null)
-
-    const emptyCredsReq = buildClearPSPCredentialsRequest({
-      ...nmiPSP,
-      credentials: {
-        security_key: {
-          configured: false,
-          required: true,
-          validated_at: null,
-        },
-        webhook_signing_secret: {
-          configured: false,
-          required: true,
-          validated_at: null,
-        },
-      },
-    })
-    assert.equal(emptyCredsReq, null)
-
-    const solanaReq = buildClearPSPCredentialsRequest({
-      id: "psp_sol_1",
-      key: "solana-dev",
-      archived: false,
-      revision: 3,
-      credentials: {},
-    })
-    assert.equal(solanaReq, null)
-
-    // Render confirmation description and verify exact credential labels are shown.
-    const confirmDescHtml = renderWithServices(
-      React.createElement(ClearPSPCredentialsDescription, {
-        confirm: req.confirm,
-      })
-    )
-    assert.ok(
-      confirmDescHtml.includes(
-        "Credentials to clear: Security key, Webhook signing secret."
-      ),
-      `expected credential labels in confirmation copy, got: ${confirmDescHtml}`
-    )
-    assert.ok(confirmDescHtml.includes("new payments pause"))
-
-    // Render dialog footer: visible when clearRequest is present, hidden for archived/credential-less PSPs.
-    const activeFooterHtml = renderWithServices(
+    const footerHtml = renderWithServices(
       React.createElement(EditPSPDialogFooter, {
-        showClearCredentials: req !== null,
-        clearDisabled: false,
-        onClearCredentials: () => {},
-        saveDisabled: true,
+        saveDisabled: false,
         saving: false,
         hasEditableCredentials: true,
       })
     )
-    assert.ok(activeFooterHtml.includes('data-testid="psp-clear-credentials"'))
-    assert.ok(activeFooterHtml.includes("Clear credentials"))
+    assert.ok(footerHtml.includes("Save"))
+    assert.equal(
+      footerHtml.includes('data-testid="psp-clear-credentials"'),
+      false,
+      "EditPSPDialogFooter must not render Clear credentials"
+    )
+    assert.equal(footerHtml.includes("Clear credentials"), false)
 
-    for (const hiddenReq of [archivedReq, emptyCredsReq, solanaReq]) {
-      const hiddenFooterHtml = renderWithServices(
-        React.createElement(EditPSPDialogFooter, {
-          showClearCredentials: hiddenReq !== null,
-          clearDisabled: false,
-          onClearCredentials: () => {},
-          saveDisabled: true,
-          saving: false,
-          hasEditableCredentials: false,
-        })
-      )
-      assert.equal(
-        hiddenFooterHtml.includes('data-testid="psp-clear-credentials"'),
-        false
-      )
-      assert.equal(hiddenFooterHtml.includes("Clear credentials"), false)
-    }
-
-    // Verify PATCH /v1/psps/{id} wire payload sent by updatePSP mutation.
-    const requests = []
-    const merchant = { id: "m_1", slug: "acme", display_name: "Acme" }
-    const services = createAdminServices({
-      namespace: "unit-test",
-      isCurrent: () => true,
-      baseUrl: "https://example.test/v1",
-      auth: {
-        authFetch: async (url, init = {}) => {
-          requests.push({
-            url: String(url),
-            method: init.method ?? "GET",
-            body: init.body ? JSON.parse(String(init.body)) : undefined,
-          })
-          return new Response(
-            JSON.stringify({
-              ...nmiPSP,
-              revision: 12,
-              status: "not_configured",
-              status_reason: "security_key",
-              armed: false,
-              archived: false,
-              takes_new_payments: false,
-              credentials: {
-                security_key: {
-                  configured: false,
-                  required: true,
-                  validated_at: null,
-                },
-                webhook_signing_secret: {
-                  configured: false,
-                  required: true,
-                  validated_at: null,
-                },
-              },
-            }),
-            {
-              status: 200,
-              headers: { "Content-Type": "application/json" },
-            }
-          )
+    const ccbillInputsHtml = renderWithServices(
+      React.createElement(PSPCredentialInputs, {
+        idPrefix: "edit-ccbill",
+        rail: "ccbill",
+        credentialKeys: ["salt", "datalink_username", "datalink_password"],
+        values: {
+          salt: "",
+          datalink_username: "dl_user",
+          datalink_password: "",
         },
-      },
-      merchant,
-    })
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { gcTime: 0, retry: false } },
-    })
-    try {
-      const mutation = services.adminMutations.updatePSP(queryClient)
-      await mutation.mutationFn(req.mutation)
-      assert.equal(requests.length, 1)
-      assert.equal(requests[0].method, "PATCH")
-      assert.equal(
-        requests[0].url,
-        "https://example.test/v1/psps/psp_nmi_clr_1"
-      )
-      assert.deepEqual(requests[0].body, {
-        expected_revision: 11,
-        clear_credentials: ["security_key", "webhook_signing_secret"],
+        onChange: () => {},
       })
-    } finally {
-      queryClient.clear()
-    }
+    )
+    // datalink_username renders as an unmasked text input (no data-secret-input).
+    const usernameMatch = ccbillInputsHtml.match(
+      /<input[^>]*name="datalink_username"[^>]*>/
+    )
+    assert.ok(usernameMatch, "expected datalink_username input")
+    assert.equal(
+      usernameMatch[0].includes("data-secret-input"),
+      false,
+      "datalink_username must not be masked with data-secret-input"
+    )
+
+    // salt and datalink_password render SecretInput with masked state and eye toggle button.
+    const secretInputs = ccbillInputsHtml.match(/data-secret-input="masked"/g) ?? []
+    assert.equal(
+      secretInputs.length,
+      2,
+      "expected exactly 2 masked SecretInput fields (salt and datalink_password)"
+    )
+    const eyeToggles =
+      ccbillInputsHtml.match(/data-testid="secret-input-toggle"/g) ?? []
+    assert.equal(
+      eyeToggles.length,
+      2,
+      "expected eye reveal toggle on each SecretInput"
+    )
+    assert.ok(ccbillInputsHtml.includes('aria-label="Show value"'))
   })
 
   it("renders archived PSPs with open obligations or catching_up freshness as Archived, never Catching up or Draining", () => {
