@@ -12,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/internal/shared/calendarutil"
-	"github.com/open-rails/openrails/internal/shared/livemoney"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 type horizonDaySlot struct {
@@ -203,7 +203,7 @@ func (s *Service) runNewSalesForecast(ctx context.Context, tx pgx.Tx, plan *Plan
 		"p.deleted_at IS NULL",
 		"p.reversal_kind IS NULL",
 		"p.amount > 0",
-		"NOT " + livemoney.Test("p.merchant_id", "p.psp_id"),
+		"NOT " + moneyutil.ExcludedTestPSP("p.merchant_id", "p.psp_id"),
 		"(p.psp_id IS NULL OR NOT " + pastKnownThrough("p.merchant_id", "p.psp_id", "p.occurred_at") + ")",
 		billKindSQL("p", "paid_invoice") + " = 'initial'",
 		"p.occurred_at >= " + arg(fitStart.UTC()),
@@ -319,7 +319,7 @@ func hasEarlierInitialSale(ctx context.Context, tx pgx.Tx, merchantID uuid.UUID,
 		"p.deleted_at IS NULL",
 		"p.reversal_kind IS NULL",
 		"p.amount > 0",
-		"NOT " + livemoney.Test("p.merchant_id", "p.psp_id"),
+		"NOT " + moneyutil.ExcludedTestPSP("p.merchant_id", "p.psp_id"),
 		"(p.psp_id IS NULL OR NOT " + pastKnownThrough("p.merchant_id", "p.psp_id", "p.occurred_at") + ")",
 		billKindSQL("p", "paid_invoice") + " = 'initial'",
 		"p.occurred_at < " + arg(fitStart),

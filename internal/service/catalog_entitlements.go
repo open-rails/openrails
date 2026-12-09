@@ -9,9 +9,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
 	"github.com/open-rails/openrails/billing"
 	catalogwire "github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/catalogrev"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/hostevents"
@@ -57,7 +57,7 @@ func (s *Service) replaceEntitlements(ctx context.Context, pairs []catalogwire.E
 			return err
 		}
 		if len(rows) > 0 {
-			if err := catalogrev.Authored(ctx, q, mid.UUID()); err != nil {
+			if err := catalog.Authored(ctx, q, mid.UUID()); err != nil {
 				return err
 			}
 		}

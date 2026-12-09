@@ -12,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/open-rails/openrails/internal/shared/livemoney"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // Every MRR figure is computed from the log when read. A statement reads a
@@ -67,7 +67,7 @@ const mrrRowsCols = `r.merchant_id, r.subscription_id, r.subscription_item_id, r
 
 // notTest leaves out the rows of a subscription on a test PSP of a merchant
 // that has a live one: its MRR counts nowhere (livemoney).
-var notTest = " AND NOT " + livemoney.TestSubscription("r.merchant_id", "r.subscription_id")
+var notTest = " AND NOT " + moneyutil.ExcludedTestSubscription("r.merchant_id", "r.subscription_id")
 
 // Rows is the CTE mrr_rows: merchant's rows by asOf, read once.
 func Rows(merchant, asOf string) string {

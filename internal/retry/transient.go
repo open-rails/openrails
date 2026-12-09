@@ -1,7 +1,4 @@
-// Package transient tells failures a later attempt can outlive (a peer that
-// did not answer, answered busy or failed, a lost database connection) from
-// those it cannot.
-package transient
+package retry
 
 import (
 	"context"
@@ -17,11 +14,13 @@ import (
 // busy or failing (429, 5xx).
 var ErrUnavailable = errors.New("the service is unavailable")
 
-// Status reports whether an HTTP status is the peer busy or failing.
-func Status(code int) bool { return code == 429 || code >= 500 }
+// IsTransientStatus reports whether an HTTP status is the peer busy or failing.
+func IsTransientStatus(code int) bool { return code == 429 || code >= 500 }
 
-// Is reports whether a later attempt may succeed where err failed.
-func Is(err error) bool {
+// IsTransient reports whether a later attempt may succeed where err failed
+// (a peer that did not answer, answered busy or failed, or a lost database
+// connection).
+func IsTransient(err error) bool {
 	if err == nil {
 		return false
 	}

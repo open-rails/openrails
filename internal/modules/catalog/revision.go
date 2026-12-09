@@ -1,8 +1,4 @@
-// Package catalogrev writes what a catalog write changes beside its rows: the
-// merchant's catalog revision, once per transaction, a new price version's
-// identity, and a product's tier group on its subscriptions. Every writer of
-// the catalog tables calls it in its transaction.
-package catalogrev
+package catalog
 
 import (
 	"context"

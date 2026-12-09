@@ -8,11 +8,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/authkit/auth"
+
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/config"
-	"github.com/open-rails/openrails/internal/customerscope"
 	"github.com/open-rails/openrails/internal/db/gen"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/http/router"
@@ -101,7 +101,7 @@ func (e *Env) mappedCustomerCheck(route Route, a auth.Authenticator) router.Midd
 			ctx = billingauth.BindIdentity(r.Request.Context(), identity)
 			// The original Verified/Identity remain intact. The trusted mapping
 			// separately proves that this person acts as the billing customer.
-			r.Request = r.Request.WithContext(customerscope.Bind(ctx, binding.MerchantID, binding.CustomerID, binding.CustomerID.String(), true, r.ClientIP()))
+			r.Request = r.Request.WithContext(httprequest.BindCustomerScope(ctx, binding.MerchantID, binding.CustomerID, binding.CustomerID.String(), true, r.ClientIP()))
 			next(r)
 		}
 	}

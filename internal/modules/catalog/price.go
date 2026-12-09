@@ -7,9 +7,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/catalogrev"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -90,7 +90,7 @@ func (s *PriceService) createRow(ctx context.Context, price *models.Price) error
 	q := s.db.Gen(ctx)
 	var row gen.BillingPrice
 	err = db.Atomic(ctx, q, func(q *gen.Queries) error {
-		revision, publicID, ok, err := catalogrev.PriceIdentity(ctx, q, price.MerchantID, price.ProductID, price.Key)
+		revision, publicID, ok, err := PriceIdentity(ctx, q, price.MerchantID, price.ProductID, price.Key)
 		if err != nil {
 			return err
 		}
@@ -123,7 +123,7 @@ func (s *PriceService) createRow(ctx context.Context, price *models.Price) error
 		if err != nil {
 			return err
 		}
-		return catalogrev.Authored(ctx, q, row.MerchantID)
+		return Authored(ctx, q, row.MerchantID)
 	})
 	if err != nil {
 		return err
@@ -441,7 +441,7 @@ func (s *PriceService) SetSellVia(ctx context.Context, id uuid.UUID, methods []c
 		if n == 0 {
 			return pgx.ErrNoRows
 		}
-		return catalogrev.Authored(ctx, q, mid.UUID())
+		return Authored(ctx, q, mid.UUID())
 	})
 }
 
@@ -459,7 +459,7 @@ func (s *PriceService) SetArchived(ctx context.Context, id uuid.UUID, archived b
 		if n == 0 {
 			return pgx.ErrNoRows
 		}
-		return catalogrev.Authored(ctx, q, queryMerchant.UUID())
+		return Authored(ctx, q, queryMerchant.UUID())
 	})
 }
 

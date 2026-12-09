@@ -17,17 +17,18 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/require"
+
 	"github.com/open-rails/openrails"
 	openrailshttp "github.com/open-rails/openrails/adapters/http"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/embedded"
-	"github.com/open-rails/openrails/internal/catalogrev"
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
+	catalogmod "github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/stripemock"
-	"github.com/stretchr/testify/require"
 )
 
 func publicSale(t *testing.T, a *authorityWorld, key string, amount int64, hours *int) (*billing.Product, *billing.Price) {
@@ -305,7 +306,7 @@ products:
 				id       billing.ProductID
 				name     string
 			}{{a.alpha.MerchantID().UUID(), product.ID, "First"}, {a.beta.MerchantID().UUID(), other.ID, "Other changed"}, {a.alpha.MerchantID().UUID(), product.ID, "Second"}} {
-				if _, err := catalogrev.Write(ctx, q, edit.merchant, func(*gen.Queries) (int64, error) {
+				if _, err := catalogmod.Write(ctx, q, edit.merchant, func(*gen.Queries) (int64, error) {
 					tag, err := tx.Exec(ctx, "UPDATE "+table("products")+" SET display_name=$1 WHERE merchant_id=$2 AND id=$3", edit.name, edit.merchant, edit.id.UUID())
 					return tag.RowsAffected(), err
 				}); err != nil {

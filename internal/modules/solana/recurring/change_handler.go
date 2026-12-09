@@ -1,9 +1,4 @@
-// Package change records Solana plan changes from the chain. Preparing one
-// stores its agreement as a tier_change (rail = "solana") operation before the
-// wallet is handed the transaction; the operation then reads the chain for a
-// transaction naming its reference, qualifies it against that agreement and
-// settles the change. The wallet's confirm only makes it look sooner.
-package change
+package recurring
 
 import (
 	"context"
@@ -22,55 +17,59 @@ import (
 	"github.com/open-rails/openrails/internal/incidents"
 	solanaint "github.com/open-rails/openrails/internal/integrations/solana"
 	"github.com/open-rails/openrails/internal/intents"
-	"github.com/open-rails/openrails/internal/modules/solana/recurring"
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 const (
-	// firstLook is how long after preparing the chain is first read; lookFloor
-	// and lookCeiling bound the wait between later reads, half the change's age.
-	firstLook   = 5 * time.Second
-	lookFloor   = 5 * time.Second
-	lookCeiling = time.Minute
+	// changeFirstLook is how long after preparing the chain is first read;
+	// changeLookFloor and changeLookCeiling bound the wait between later reads,
+	// half the change's age.
+	changeFirstLook   = 5 * time.Second
+	changeLookFloor   = 5 * time.Second
+	changeLookCeiling = time.Minute
 )
 
 // ErrNoPendingChange: no prepared change of the subscription takes the
 // signature.
 var ErrNoPendingChange = errors.New("solana: no pending plan change takes this transaction")
 
-// Chain reads the chain for one merchant, with a reference's finalized
+// ChangeChain reads the chain for one merchant, with a reference's finalized
 // history (satisfied by *solana.MerchantChainReader).
-type Chain interface {
+type ChangeChain interface {
 	solanaint.ChainReader
 	ReferenceHistory(ctx context.Context, reference string, terminal solanaint.ChainTerminal) ([]solanaint.SignatureInfo, bool, error)
 }
 
-// Handler is the Solana adapter for the tier_change operation and the surface
-// the change route records and hints through. A nil Chain or Lifecycle parks
-// every look.
-type Handler struct {
+// ChangeHandler records Solana plan changes from the chain: the Solana adapter
+// for the tier_change operation and the surface the change route records and
+// hints through. Preparing one stores its agreement as a tier_change (rail =
+// "solana") operation before the wallet is handed the transaction; the
+// operation then reads the chain for a transaction naming its reference,
+// qualifies it against that agreement and settles the change. The wallet's
+// confirm only makes it look sooner. A nil Chain or Lifecycle parks every look.
+type ChangeHandler struct {
 	DB        *db.DB
 	Clock     clockwork.Clock
-	Chain     Chain
+	Chain     ChangeChain
 	Lifecycle *subscriptions.SubscriptionLifecycleService
-	Tokens    recurring.Tokens
+	Tokens    Tokens
 	Store     *intents.Store
 	Log       *slog.Logger
 }
 
-var _ intents.TierChangeAdapter = (*Handler)(nil)
+var _ intents.TierChangeAdapter = (*ChangeHandler)(nil)
 
-func (h *Handler) now() time.Time { return timeutil.FirstClock(h.Clock).Now() }
+func (h *ChangeHandler) now() time.Time { return timeutil.FirstClock(h.Clock).Now() }
 
-func (*Handler) Rail() string                 { return string(models.RailSolana) }
-func (*Handler) CommitsTerminalOutcome() bool { return false }
-func (*Handler) PrunePolicy() (bool, bool)    { return false, false }
+func (*ChangeHandler) Rail() string                 { return string(models.RailSolana) }
+func (*ChangeHandler) CommitsTerminalOutcome() bool { return false }
+func (*ChangeHandler) PrunePolicy() (bool, bool)    { return false, false }
 
 // A plan change sends nothing: a read that failed is simply made again.
-func (h *Handler) Backoff(attempts int32) time.Duration {
-	return min(time.Duration(max(attempts, 1))*lookFloor, lookCeiling)
+func (h *ChangeHandler) Backoff(attempts int32) time.Duration {
+	return min(time.Duration(max(attempts, 1))*changeLookFloor, changeLookCeiling)
 }
 
 // Record stores a prepared change before its transaction reaches the wallet,
@@ -78,7 +77,7 @@ func (h *Handler) Backoff(attempts int32) time.Duration {
 // signed and unresolved, or another change is pending (solanasubs.ChangeAdmissible).
 // The pull checks for a pending change under the same lock, so only one of
 // them takes money for a period.
-func (h *Handler) Record(ctx context.Context, merchantID, pspID uuid.UUID, c solanasubs.Change) error {
+func (h *ChangeHandler) Record(ctx context.Context, merchantID, pspID uuid.UUID, c solanasubs.Change) error {
 	if h.Store == nil {
 		return errors.New("solana plan change: no operation store")
 	}
@@ -93,7 +92,7 @@ func (h *Handler) Record(ctx context.Context, merchantID, pspID uuid.UUID, c sol
 		_, err := intents.NewStore(d).Enqueue(ctx, intents.EnqueueParams{
 			MerchantID: merchantID, Provider: string(models.RailSolana), IntentType: solanasubs.ChangeType,
 			SubscriptionID: &c.OldSubscriptionID, PriceID: &c.PriceID, PspID: pspID, Payload: c,
-			IdempotencyKey: solanasubs.ChangeKey(c.Reference), NextAttemptAt: c.PreparedAt.Add(firstLook),
+			IdempotencyKey: solanasubs.ChangeKey(c.Reference), NextAttemptAt: c.PreparedAt.Add(changeFirstLook),
 			Origin: intents.OriginUser, OriginReason: "solana plan change",
 		})
 		return err
@@ -103,7 +102,7 @@ func (h *Handler) Record(ctx context.Context, merchantID, pspID uuid.UUID, c sol
 // Hint settles the subscription's pending change to priceID that signature
 // lands, now rather than at its next look. The signature only names a
 // transaction to read: the change is qualified from the chain all the same.
-func (h *Handler) Hint(ctx context.Context, subscriptionID, priceID uuid.UUID, signature string) (*recurring.ConfirmTierChangeResult, error) {
+func (h *ChangeHandler) Hint(ctx context.Context, subscriptionID, priceID uuid.UUID, signature string) (*ConfirmTierChangeResult, error) {
 	pending, err := solanasubs.PendingChanges(ctx, h.DB, subscriptionID)
 	if err != nil {
 		return nil, err
@@ -114,8 +113,8 @@ func (h *Handler) Hint(ctx context.Context, subscriptionID, priceID uuid.UUID, s
 		if err != nil || c.PriceID != priceID {
 			continue
 		}
-		result, err := h.settle(db.WithPSPID(ctx, pspOf(row)), c, signature)
-		if !errors.Is(err, recurring.ErrPaymentUnverified) {
+		result, err := h.settle(db.WithPSPID(ctx, changePSPOf(row)), c, signature)
+		if !errors.Is(err, ErrPaymentUnverified) {
 			return result, err
 		}
 		refused = err
@@ -123,7 +122,7 @@ func (h *Handler) Hint(ctx context.Context, subscriptionID, priceID uuid.UUID, s
 	return nil, refused
 }
 
-func pspOf(row gen.BillingAction) uuid.UUID {
+func changePSPOf(row gen.BillingAction) uuid.UUID {
 	if row.PspID == nil {
 		return uuid.Nil
 	}
@@ -132,12 +131,12 @@ func pspOf(row gen.BillingAction) uuid.UUID {
 
 // settle qualifies signature against the frozen agreement and records the
 // change with its bill, payment and access period in one transaction.
-func (h *Handler) settle(ctx context.Context, c solanasubs.Change, signature string) (*recurring.ConfirmTierChangeResult, error) {
+func (h *ChangeHandler) settle(ctx context.Context, c solanasubs.Change, signature string) (*ConfirmTierChangeResult, error) {
 	if h.Chain == nil || h.Lifecycle == nil {
 		return nil, errors.New("solana plan change: chain reader or lifecycle not wired")
 	}
-	svc := recurring.NewConfirmTierChangeService(h.Log, h.Chain, h.Lifecycle, solanasubs.NewSolanaSubscriptionRepo(h.DB), subscriptions.NewSubscriptionRepo(h.DB), h.DB, h.Tokens)
-	return svc.Confirm(ctx, recurring.ConfirmTierChangeInput{
+	svc := NewConfirmTierChangeService(h.Log, h.Chain, h.Lifecycle, solanasubs.NewSolanaSubscriptionRepo(h.DB), subscriptions.NewSubscriptionRepo(h.DB), h.DB, h.Tokens)
+	return svc.Confirm(ctx, ConfirmTierChangeInput{
 		Signature: signature, Reference: c.Reference,
 		OldSubscriptionID: c.OldSubscriptionID, UserID: c.CustomerID.String(),
 		NewPriceID: c.PriceID, NewProductID: c.ProductID, NewSubscriptionPDA: c.NewSubscriptionPDA,
@@ -150,7 +149,7 @@ func (h *Handler) settle(ctx context.Context, c solanasubs.Change, signature str
 }
 
 // CheckRelevance ends a change whose transaction was proven never to land.
-func (h *Handler) CheckRelevance(_ context.Context, intent gen.BillingAction) (intents.Relevance, error) {
+func (h *ChangeHandler) CheckRelevance(_ context.Context, intent gen.BillingAction) (intents.Relevance, error) {
 	if _, err := solanasubs.DecodeChange(intent); err != nil {
 		return intents.SupersededBy("unusable Solana plan change: " + err.Error()), nil
 	}
@@ -163,7 +162,7 @@ func (h *Handler) CheckRelevance(_ context.Context, intent gen.BillingAction) (i
 // Execute reads the chain for the change's transaction. Found and qualified,
 // the change is settled; proven never to have landed, it is released; anything
 // else waits for the next look.
-func (h *Handler) Execute(ctx context.Context, intent gen.BillingAction) intents.Outcome {
+func (h *ChangeHandler) Execute(ctx context.Context, intent gen.BillingAction) intents.Outcome {
 	if h.Chain == nil || h.Lifecycle == nil || h.Store == nil {
 		return intents.Parked("solana plan change not fully wired (no chain reader/lifecycle)")
 	}
@@ -185,11 +184,11 @@ func (h *Handler) Execute(ctx context.Context, intent gen.BillingAction) intents
 		switch {
 		case err == nil:
 			return intents.Succeeded(map[string]any{"transaction_id": signature})
-		case errors.Is(err, recurring.ErrPaymentUnverified):
+		case errors.Is(err, ErrPaymentUnverified):
 			// Anyone may name the reference: not this change's transaction.
-		case errors.Is(err, recurring.ErrPaymentNotLanded):
-			return intents.Deferred("the change's transaction is not readable yet", h.now().Add(lookFloor))
-		case errors.Is(err, recurring.ErrTierChangeConflict):
+		case errors.Is(err, ErrPaymentNotLanded):
+			return intents.Deferred("the change's transaction is not readable yet", h.now().Add(changeLookFloor))
+		case errors.Is(err, ErrTierChangeConflict):
 			if rerr := h.review(ctx, c, signature, err); rerr != nil {
 				return intents.Retryable("record the unsettled plan change: " + rerr.Error())
 			}
@@ -207,12 +206,12 @@ func (h *Handler) Execute(ctx context.Context, intent gen.BillingAction) intents
 		return intents.Deferred("the prepared transaction expired without landing", h.now())
 	}
 	now := h.now()
-	return intents.Deferred("awaiting the wallet's transaction", now.Add(min(max(now.Sub(c.PreparedAt)/2, lookFloor), lookCeiling)))
+	return intents.Deferred("awaiting the wallet's transaction", now.Add(min(max(now.Sub(c.PreparedAt)/2, changeLookFloor), changeLookCeiling)))
 }
 
 // Verify is the same read: a change sends nothing, so there is nothing to
 // resolve before looking again.
-func (h *Handler) Verify(ctx context.Context, intent gen.BillingAction) intents.Outcome {
+func (h *ChangeHandler) Verify(ctx context.Context, intent gen.BillingAction) intents.Outcome {
 	outcome := h.Execute(ctx, intent)
 	if outcome.Class == intents.OutcomeParked {
 		return intents.Retryable(outcome.Reason)
@@ -222,7 +221,7 @@ func (h *Handler) Verify(ctx context.Context, intent gen.BillingAction) intents.
 
 // review surfaces a change that landed and could not be recorded: the wallet
 // canceled, subscribed and (an upgrade) paid on chain.
-func (h *Handler) review(ctx context.Context, c solanasubs.Change, signature string, cause error) error {
+func (h *ChangeHandler) review(ctx context.Context, c solanasubs.Change, signature string, cause error) error {
 	kind := "downgrade"
 	if c.Upgrade {
 		kind = "upgrade"

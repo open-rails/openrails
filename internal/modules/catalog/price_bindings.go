@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/internal/blocks"
-	"github.com/open-rails/openrails/internal/catalogrev"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -116,7 +115,7 @@ func (s *PriceService) UpdatePSPLinks(ctx context.Context, priceID uuid.UUID, li
 			if err := q.CountPriceEdit(ctx, gen.CountPriceEditParams{MerchantID: mid.UUID(), PriceID: priceID}); err != nil {
 				return err
 			}
-			if err := catalogrev.Authored(ctx, q, mid.UUID()); err != nil {
+			if err := Authored(ctx, q, mid.UUID()); err != nil {
 				return err
 			}
 		}

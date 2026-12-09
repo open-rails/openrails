@@ -19,7 +19,6 @@ import (
 	"github.com/open-rails/openrails/internal/http/middleware"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/requestauth"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -46,7 +45,7 @@ func (HostAuth) Authenticate(r *http.Request) (billingauth.Verified, error) {
 	if r == nil {
 		return nil, billingauth.ErrUnauthenticated
 	}
-	hp, ok := requestauth.HostPrincipalFromContext(r.Context())
+	hp, ok := billingauth.HostPrincipalFromContext(r.Context())
 	if !ok {
 		return nil, billingauth.ErrUnauthenticated
 	}
@@ -152,7 +151,7 @@ func (g *HostGate) Admit(ctx context.Context, key string, mid billing.MerchantID
 	if err != nil {
 		return ctx, route, gateError(stepAuthenticate, err)
 	}
-	ctx = requestauth.WithHostPrincipal(ctx, &requestauth.HostPrincipal{MerchantID: mid, Invoker: invoker})
+	ctx = billingauth.WithHostPrincipal(ctx, &billingauth.HostPrincipal{MerchantID: mid, Invoker: invoker})
 	c, err := identify(v)
 	if err != nil {
 		return ctx, route, gateError(stepAuthenticate, err)

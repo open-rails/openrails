@@ -23,7 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/rails"
-	"github.com/open-rails/openrails/internal/shared/transient"
+	"github.com/open-rails/openrails/internal/retry"
 )
 
 const (
@@ -587,8 +587,8 @@ func (c *NMIClient) queryOnce(ctx context.Context, pace *pacer, body string) (_ 
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		return "", nil, fmt.Errorf("unexpected status code: %d: %w", resp.StatusCode, ErrCredentialsRejected)
 	}
-	if transient.Status(resp.StatusCode) {
-		return "", nil, fmt.Errorf("unexpected status code: %d: %w", resp.StatusCode, transient.ErrUnavailable)
+	if retry.IsTransientStatus(resp.StatusCode) {
+		return "", nil, fmt.Errorf("unexpected status code: %d: %w", resp.StatusCode, retry.ErrUnavailable)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return "", nil, &queryHTTPStatusError{Status: resp.StatusCode}

@@ -28,9 +28,9 @@ import (
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
+	"github.com/open-rails/openrails/internal/retry"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
-	"github.com/open-rails/openrails/internal/shared/transient"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -87,7 +87,7 @@ const JobQueue = "psp_import"
 // Transient reports whether a later attempt of a step can outlive err: a
 // provider, Vault or the database that did not answer.
 func Transient(err error) bool {
-	return transient.Is(err) || errors.Is(err, merchantdocs.ErrUnavailable)
+	return retry.IsTransient(err) || errors.Is(err, merchantdocs.ErrUnavailable)
 }
 
 // Paced reports how long a step waits for its PSP's next request slot (a live

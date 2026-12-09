@@ -16,7 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/messages"
 	"github.com/open-rails/openrails/internal/notice"
 	"github.com/open-rails/openrails/internal/notificationinbox"
-	"github.com/open-rails/openrails/internal/shared/transient"
+	"github.com/open-rails/openrails/internal/retry"
 )
 
 // CustomerNoticeWorker tells one fact through its merchant's notice
@@ -106,5 +106,5 @@ func isCustomerNoticeHeldOrTransient(err error) bool {
 		errors.Is(err, messages.ErrDirectory) ||
 		errors.Is(err, messages.ErrNoContact) ||
 		errors.Is(err, merchantdocs.ErrUnavailable) ||
-		transient.Is(err)
+		retry.IsTransient(err)
 }

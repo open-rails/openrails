@@ -1,4 +1,4 @@
-package customersession
+package customersessions
 
 import (
 	"crypto/sha256"

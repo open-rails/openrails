@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/open-rails/openrails/internal/catalogrev"
 	"github.com/open-rails/openrails/internal/catalogrules"
+	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 )
 
@@ -27,7 +27,7 @@ func (s *Service) ensureUsageMeter(ctx context.Context, spec catalogrules.Meter,
 	if s == nil || s.rt == nil {
 		return fmt.Errorf("service not initialized")
 	}
-	return ledger.NewService(s.catalogDatabase(), s.collector().CanCollectUsage).EnsureUsageMeter(ctx, spec, checkPrice, catalogrev.Write)
+	return ledger.NewService(s.catalogDatabase(), s.collector().CanCollectUsage).EnsureUsageMeter(ctx, spec, checkPrice, catalog.Write)
 }
 
 // SetUsageMeter declares a meter at its expected definition revision.

@@ -13,7 +13,7 @@ import (
 	unit "github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/shared/calendarutil"
-	"github.com/open-rails/openrails/internal/shared/livemoney"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // Revenue, deferred revenue and credit balances are computed on read from
@@ -82,10 +82,10 @@ const revenueScope = `WITH scope AS (
 // (livemoney): by its own payment, or, given back, by the grant it first
 // came from (grantOrigin's).
 func testCredit(g string) string {
-	return "(" + livemoney.TestGrant(g+".merchant_id", g+".payment_id") + `
+	return "(" + moneyutil.ExcludedTestGrant(g+".merchant_id", g+".payment_id") + `
 		OR EXISTS (SELECT 1 FROM billing.credit_grants tc_o WHERE tc_o.merchant_id = ` + g + `.merchant_id AND tc_o.source <> 'usage_reversal'
 		AND tc_o.id = CASE WHEN ` + g + `.source = 'usage_reversal' THEN COALESCE(NULLIF(split_part(` + g + `.source_id, ':', 3), ''), NULLIF(split_part(` + g + `.source_id, ':', 2), ''))::uuid END
-		AND ` + livemoney.TestGrant("tc_o.merchant_id", "tc_o.payment_id") + "))"
+		AND ` + moneyutil.ExcludedTestGrant("tc_o.merchant_id", "tc_o.payment_id") + "))"
 }
 
 // revenueLinesSQL: each bill's lines in position order, with what they
@@ -114,7 +114,7 @@ var (
        COALESCE(p.metadata ->> 'reverses_payment_id', ''),
        (p.amount > 0 AND p.reversal_kind IS NULL),
        (p.refunded_payment_id IS NOT NULL AND p.reversal_kind IS NOT NULL AND p.status = 'succeeded' AND p.amount <> 0),
-       ` + livemoney.Test("p.merchant_id", "p.psp_id") + `
+       ` + moneyutil.ExcludedTestPSP("p.merchant_id", "p.psp_id") + `
 FROM billing.payments p
 WHERE p.merchant_id = $1 AND p.invoice_id = ANY($2::uuid[]) AND p.deleted_at IS NULL
 ORDER BY p.occurred_at, p.id`
@@ -232,7 +232,7 @@ FROM billing.usage_line_postings p
 JOIN billing.invoice_lines l ON l.merchant_id = p.merchant_id AND l.id = p.line_id
 JOIN billing.invoices i ON i.merchant_id = l.merchant_id AND i.id = l.invoice_id AND i.origin = 'usage'
 WHERE p.merchant_id = $1 AND p.posted_at >= $2 AND l.source IS DISTINCT FROM 'chargeback' AND COALESCE(l.source, '') NOT LIKE 'units:%'
-  AND l.source IS DISTINCT FROM 'price_drop' AND p.amount <> 0 AND NOT ` + livemoney.Test("i.merchant_id", "i.psp_id") + `
+  AND l.source IS DISTINCT FROM 'price_drop' AND p.amount <> 0 AND NOT ` + moneyutil.ExcludedTestPSP("i.merchant_id", "i.psp_id") + `
   AND ` + usageLineAt + ` >= $2 AND ` + usageLineAt + ` < $3`
 
 	// revenueUsageVoidsSQL: what the usage invoices voided in [$2, $3) still
@@ -241,7 +241,7 @@ WHERE p.merchant_id = $1 AND p.posted_at >= $2 AND l.source IS DISTINCT FROM 'ch
 	revenueUsageVoidsSQL = `SELECT i.currency, i.total - i.amount_paid - i.credited_amount, i.voided_at
 FROM billing.invoices i
 WHERE i.merchant_id = $1 AND i.origin = 'usage' AND i.status = 'void' AND i.total > i.amount_paid + i.credited_amount
-  AND i.voided_at >= $2 AND i.voided_at < $3 AND NOT ` + livemoney.Test("i.merchant_id", "i.psp_id") + `
+  AND i.voided_at >= $2 AND i.voided_at < $3 AND NOT ` + moneyutil.ExcludedTestPSP("i.merchant_id", "i.psp_id") + `
   AND NOT EXISTS (SELECT 1 FROM billing.payments d WHERE d.merchant_id = i.merchant_id AND d.reversal_kind = 'dispute_reversal'
     AND d.receivable_change < 0 AND d.receivable_change_at = i.voided_at AND d.metadata ->> 'reverses_payment_id' = i.reopens_payment_id::text)`
 
@@ -280,7 +280,7 @@ SELECT r.refunded_payment_id, r.id, r.currency, r.reversal_kind, r.amount, ` + r
        ELSE 0 END::bigint
 FROM hit JOIN billing.payments r ON r.merchant_id = $1 AND r.refunded_payment_id = hit.id
 WHERE r.reversal_kind IS NOT NULL AND r.status = 'succeeded' AND r.deleted_at IS NULL AND r.amount <> 0
-  AND (r.reversal_kind <> 'dispute_reversal' OR r.receivable_change IS NOT NULL) AND NOT ` + livemoney.Test("r.merchant_id", "r.psp_id") + `
+  AND (r.reversal_kind <> 'dispute_reversal' OR r.receivable_change IS NOT NULL) AND NOT ` + moneyutil.ExcludedTestPSP("r.merchant_id", "r.psp_id") + `
 ORDER BY r.refunded_payment_id, r.created_at, r.reversal_kind = 'dispute_reversal', r.id`
 
 	// revenueGrantsSQL: the grants with money (bought, or usage given back in
@@ -340,28 +340,28 @@ FROM grid g`
     FROM billing.usage_line_postings p
     JOIN billing.invoice_lines l ON l.merchant_id = p.merchant_id AND l.id = p.line_id
     JOIN billing.invoices i ON i.merchant_id = l.merchant_id AND i.id = l.invoice_id AND i.origin = 'usage'
-    WHERE p.merchant_id = $1 AND p.posted_at >= $3 AND l.source IS DISTINCT FROM 'chargeback' AND NOT ` + livemoney.Test("i.merchant_id", "i.psp_id") + `
+    WHERE p.merchant_id = $1 AND p.posted_at >= $3 AND l.source IS DISTINCT FROM 'chargeback' AND NOT ` + moneyutil.ExcludedTestPSP("i.merchant_id", "i.psp_id") + `
     UNION ALL
     SELECT x.currency, x.amount, x.occurred_at FROM billing.credit_transactions x
     JOIN billing.invoices i ON i.merchant_id = x.merchant_id AND i.id = x.invoice_id AND i.origin = 'usage'
-    WHERE x.merchant_id = $1 AND x.occurred_at >= $3 AND x.type = 'spend' AND NOT ` + livemoney.Test("i.merchant_id", "i.psp_id") + `
+    WHERE x.merchant_id = $1 AND x.occurred_at >= $3 AND x.type = 'spend' AND NOT ` + moneyutil.ExcludedTestPSP("i.merchant_id", "i.psp_id") + `
     UNION ALL
     SELECT r.currency, r.receivable_change, ` + reversalAt + ` FROM billing.payments r
-    WHERE r.merchant_id = $1 AND r.occurred_at >= $3 AND r.receivable_change IS NOT NULL AND r.receivable_change <> 0 AND NOT ` + livemoney.Test("r.merchant_id", "r.psp_id") + `
+    WHERE r.merchant_id = $1 AND r.occurred_at >= $3 AND r.receivable_change IS NOT NULL AND r.receivable_change <> 0 AND NOT ` + moneyutil.ExcludedTestPSP("r.merchant_id", "r.psp_id") + `
     UNION ALL
     SELECT r.currency, r.receivable_change, r.receivable_change_at FROM billing.payments r
     WHERE r.merchant_id = $1 AND r.reversal_kind = 'dispute_reversal' AND r.occurred_at < $3 AND r.receivable_change_at >= $3
-      AND r.receivable_change IS NOT NULL AND r.receivable_change <> 0 AND NOT ` + livemoney.Test("r.merchant_id", "r.psp_id") + `
+      AND r.receivable_change IS NOT NULL AND r.receivable_change <> 0 AND NOT ` + moneyutil.ExcludedTestPSP("r.merchant_id", "r.psp_id") + `
     UNION ALL
     SELECT i.currency, -(i.total - i.amount_paid - i.credited_amount), i.voided_at FROM billing.invoices i
     WHERE i.merchant_id = $1 AND i.voided_at >= $3 AND i.origin = 'usage' AND i.status = 'void' AND i.total > i.amount_paid + i.credited_amount
-    AND NOT ` + livemoney.Test("i.merchant_id", "i.psp_id") + `
+    AND NOT ` + moneyutil.ExcludedTestPSP("i.merchant_id", "i.psp_id") + `
     AND NOT EXISTS (SELECT 1 FROM billing.payments d WHERE d.merchant_id = i.merchant_id AND d.reversal_kind = 'dispute_reversal'
         AND d.receivable_change < 0 AND d.receivable_change_at = i.voided_at AND d.metadata ->> 'reverses_payment_id' = i.reopens_payment_id::text)
     UNION ALL
     SELECT cn.currency, -cn.applied_to_invoice_amount, cn.issued_at FROM billing.credit_notes cn
     JOIN billing.invoices i ON i.merchant_id = cn.merchant_id AND i.id = cn.invoice_id AND i.origin = 'usage'
-    WHERE cn.merchant_id = $1 AND cn.issued_at >= $3 AND cn.applied_to_invoice_amount > 0 AND NOT ` + livemoney.Test("i.merchant_id", "i.psp_id") + `
+    WHERE cn.merchant_id = $1 AND cn.issued_at >= $3 AND cn.applied_to_invoice_amount > 0 AND NOT ` + moneyutil.ExcludedTestPSP("i.merchant_id", "i.psp_id") + `
 ), move_buckets AS (
     SELECT m.currency,
            width_bucket(m.at, $2::timestamptz[]) AS k,
@@ -372,7 +372,7 @@ FROM grid g`
 ), bal AS (
     SELECT rc.currency, (sum(rc.amount_due) - COALESCE((SELECT sum(i.total - i.amount_paid - i.credited_amount) FROM billing.invoices i
         WHERE i.merchant_id = $1 AND i.currency = rc.currency AND i.origin = 'usage' AND i.status IN ('open', 'uncollectible')
-          AND i.total > i.amount_paid + i.credited_amount AND ` + livemoney.Test("i.merchant_id", "i.psp_id") + `), 0))::bigint AS due
+          AND i.total > i.amount_paid + i.credited_amount AND ` + moneyutil.ExcludedTestPSP("i.merchant_id", "i.psp_id") + `), 0))::bigint AS due
     FROM billing.receivables rc
     WHERE rc.merchant_id = $1
     GROUP BY rc.currency

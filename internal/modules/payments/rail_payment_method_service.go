@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jonboulle/clockwork"
+
 	"github.com/open-rails/openrails/internal/cardguard"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/controls"
@@ -27,7 +28,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/apperr"
-	"github.com/open-rails/openrails/internal/shared/cardholdername"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
@@ -231,7 +231,7 @@ func (s *RailPaymentMethodService) CreatePaymentMethod(ctx context.Context, user
 	}
 
 	firstName, lastName := nmiNameParts(req.FirstName, req.LastName, req.NameOnCard)
-	canonicalName := cardholdername.Canonical(req.NameOnCard, req.FirstName, req.LastName)
+	canonicalName := cardguard.CanonicalCardholderName(req.NameOnCard, req.FirstName, req.LastName)
 	details := models.MergeBillingDetails(req.BillingDetails, nil)
 	if canonicalName != "" {
 		details = models.MergeBillingDetails(details, &billing.BillingDetails{Name: &canonicalName})
@@ -478,7 +478,7 @@ func (s *RailPaymentMethodService) resolveCardVaultForPSP(ctx context.Context, p
 }
 
 func nmiNameParts(firstName, lastName, nameOnCard string) (string, string) {
-	return cardholdername.Parts(nameOnCard, firstName, lastName)
+	return cardguard.CardholderNameParts(nameOnCard, firstName, lastName)
 }
 
 func mergeEnteredCard(reported models.Card, entered *cardguard.Card) models.Card {

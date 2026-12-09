@@ -26,7 +26,7 @@ import (
 	"github.com/open-rails/openrails/internal/pspimport"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
-	"github.com/open-rails/openrails/internal/shared/transient"
+	"github.com/open-rails/openrails/internal/retry"
 )
 
 type recordedRequest struct {
@@ -1288,8 +1288,8 @@ func TestFetcherAbortsOnTransientOrAuthInvoiceErrors(t *testing.T) {
 		status int
 		want   error
 	}{
-		{name: "transient_503", status: http.StatusServiceUnavailable, want: transient.ErrUnavailable},
-		{name: "timeout_408", status: http.StatusRequestTimeout, want: transient.ErrUnavailable},
+		{name: "transient_503", status: http.StatusServiceUnavailable, want: retry.ErrUnavailable},
+		{name: "timeout_408", status: http.StatusRequestTimeout, want: retry.ErrUnavailable},
 		{name: "auth_401", status: http.StatusUnauthorized, want: rails.ErrKeyRefused},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

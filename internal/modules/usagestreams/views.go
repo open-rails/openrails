@@ -19,7 +19,6 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/logx"
-	"github.com/open-rails/openrails/internal/modules/admission"
 	"github.com/open-rails/openrails/internal/modules/allowances"
 	"github.com/open-rails/openrails/internal/modules/delinquency"
 	"github.com/open-rails/openrails/internal/modules/ledger"
@@ -428,7 +427,7 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 	}
 	// Spent for sure is what the balance has not taken (and, prepaid, what
 	// is owed); held is what other live streams' usage holds claim of it.
-	available, _, _ := admission.Balance(capacity)
+	available, _, _ := admissionBalance(capacity)
 	held := v.usage.BalanceHeld(k.customer, k.currency)
 	w := moneyutil.Wire{Reg: r.reg}
 	b := &viewBuild{key: k, cap: capacity, lines: map[string]bool{}, none: map[string]bool{}, spendRates: map[string]float64{}, view: billing.View{CustomerID: billing.CustomerID(k.customer),
@@ -571,7 +570,7 @@ func (v *viewing) allowanceSet(b *viewBuild, vp billing.ViewParams, eventType st
 		}
 	}
 	var creditLine int64
-	_, creditLine, out.BalanceDenyCode = admission.Balance(b.cap)
+	_, creditLine, out.BalanceDenyCode = admissionBalance(b.cap)
 	var err error
 	if out.CreditLine, err = moneyutil.FormatWire(v.run.reg, creditLine, b.key.currency); err != nil {
 		return out, err
@@ -645,4 +644,18 @@ func (v *viewing) pricing(prices *ledger.PricesInForce, k pricingKey) (billing.V
 			ValueProperty: m.ValueProperty, Aggregation: m.Aggregation})
 	}
 	return out, nil
+}
+
+// admissionBalance gives a view's available funds, remaining credit line and
+// the corresponding refusal code if a request cannot afford its estimated cost.
+func admissionBalance(c ledger.AdmissionCapacity) (available, creditLine int64, deny billing.DenyCode) {
+	creditLine = c.CreditLine()
+	available = c.Standing() - creditLine - c.Pending
+	deny = billing.DenyInsufficientBalance
+	if creditLine > 0 {
+		deny = billing.DenyInsufficientCredit
+	} else if available <= 0 && c.OutstandingOwed > 0 {
+		deny = billing.DenyOutstandingCapReached
+	}
+	return available, creditLine, deny
 }

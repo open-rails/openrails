@@ -13,7 +13,7 @@ import (
 
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/rails"
-	"github.com/open-rails/openrails/internal/shared/transient"
+	"github.com/open-rails/openrails/internal/retry"
 )
 
 // StripeBill is one finalized provider invoice, separate from the monetary
@@ -635,8 +635,8 @@ func (p *HTTPStripeLivenessProber) billGetWithLimit(ctx context.Context, path st
 		}
 		return nil, fmt.Errorf("read Stripe billing response: %w", &billTransportError{err: err})
 	}
-	if resp.StatusCode == http.StatusRequestTimeout || transient.Status(resp.StatusCode) {
-		return nil, fmt.Errorf("read Stripe billing evidence: HTTP %d: %w", resp.StatusCode, transient.ErrUnavailable)
+	if resp.StatusCode == http.StatusRequestTimeout || retry.IsTransientStatus(resp.StatusCode) {
+		return nil, fmt.Errorf("read Stripe billing evidence: HTTP %d: %w", resp.StatusCode, retry.ErrUnavailable)
 	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		return nil, fmt.Errorf("read Stripe billing evidence: HTTP %d: %w: %s", resp.StatusCode, rails.ErrKeyRefused, ParseStripeAPIError(body))

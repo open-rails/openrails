@@ -14,13 +14,13 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	catalogwire "github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/catalogrev"
 	"github.com/open-rails/openrails/internal/catalogrules"
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/allowances"
+	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -579,14 +579,14 @@ func stepUnmovedRevisions(ctx context.Context, q *gen.Queries, merchantID uuid.U
 		out[obj] = a.revision + 1
 	}
 	if len(products) > 0 {
-		if _, err := catalogrev.Write(ctx, q, merchantID, func(q *gen.Queries) (int64, error) {
+		if _, err := catalog.Write(ctx, q, merchantID, func(q *gen.Queries) (int64, error) {
 			return q.StepProductRevisions(ctx, gen.StepProductRevisionsParams{MerchantID: merchantID, ProductIds: products})
 		}); err != nil {
 			return nil, err
 		}
 	}
 	if len(meters) > 0 {
-		if _, err := catalogrev.Write(ctx, q, merchantID, func(q *gen.Queries) (int64, error) {
+		if _, err := catalog.Write(ctx, q, merchantID, func(q *gen.Queries) (int64, error) {
 			return q.StepMeterRevisions(ctx, gen.StepMeterRevisionsParams{MerchantID: merchantID, Keys: meters})
 		}); err != nil {
 			return nil, err

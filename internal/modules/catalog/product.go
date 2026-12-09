@@ -11,9 +11,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/open-rails/openrails/billing"
 	catalogwire "github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/catalogrev"
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -154,7 +154,7 @@ func (s *ProductService) Create(ctx context.Context, product *models.Product) er
 	if rows < 1 {
 		return errors.New("no rows affected")
 	}
-	return catalogrev.Authored(ctx, s.db.Gen(ctx), product.MerchantID)
+	return Authored(ctx, s.db.Gen(ctx), product.MerchantID)
 }
 
 func (s *ProductService) GetByID(ctx context.Context, id uuid.UUID) (*models.Product, error) {
@@ -351,17 +351,17 @@ func (s *ProductService) UpdateDefinition(ctx context.Context, id uuid.UUID, par
 		}); err != nil {
 			return err
 		}
-		if err := catalogrev.Authored(ctx, q, queryMerchant.UUID()); err != nil {
+		if err := Authored(ctx, q, queryMerchant.UUID()); err != nil {
 			return err
 		}
 		// The product's row is held by the patch: its subscriptions follow a
 		// moved tier group, unless a plan change of one is in flight.
 		if params.SetTierGroup && models.DerefStr(before.TierGroup) != models.DerefStr(row.TierGroup) {
-			return catalogrev.TierGroupMoved(ctx, q, queryMerchant.UUID(), id, row.TierGroup)
+			return TierGroupMoved(ctx, q, queryMerchant.UUID(), id, row.TierGroup)
 		}
 		return nil
 	})
-	if errors.Is(err, catalogrev.ErrTierGroupInFlight) {
+	if errors.Is(err, ErrTierGroupInFlight) {
 		return nil, change, ErrProductTierGroupInUse
 	}
 	if errors.Is(err, pgx.ErrNoRows) {

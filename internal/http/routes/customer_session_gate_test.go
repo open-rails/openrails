@@ -15,31 +15,30 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/billingauth"
-	"github.com/open-rails/openrails/internal/customerscope"
-	"github.com/open-rails/openrails/internal/customersession"
 	"github.com/open-rails/openrails/internal/db/gen"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/customersessions"
 )
 
 func TestEveryCustomerCatalogRouteIsCoveredByDefaultScopes(t *testing.T) {
 	defaults := []string{"portal", "checkout"}
 	for _, r := range Catalog() {
 		if r.Group != Customer {
-			require.False(t, customersession.AllowsRoute(defaults, r.Method, r.Path), "non-customer route %s must never be allowed", r.Key())
+			require.False(t, customersessions.AllowsRoute(defaults, r.Method, r.Path), "non-customer route %s must never be allowed", r.Key())
 			continue
 		}
-		require.True(t, customersession.AllowsRoute(defaults, r.Method, r.Path), "customer route %s must be covered by default [portal, checkout] scopes", r.Key())
+		require.True(t, customersessions.AllowsRoute(defaults, r.Method, r.Path), "customer route %s must be covered by default [portal, checkout] scopes", r.Key())
 		if r.Method == GET {
-			require.True(t, customersession.AllowsRoute([]string{"read_only"}, r.Method, r.Path), "GET customer route %s must be allowed by read_only", r.Key())
+			require.True(t, customersessions.AllowsRoute([]string{"read_only"}, r.Method, r.Path), "GET customer route %s must be allowed by read_only", r.Key())
 		} else {
-			require.False(t, customersession.AllowsRoute([]string{"read_only"}, r.Method, r.Path), "non-GET customer route %s must be denied by read_only", r.Key())
+			require.False(t, customersessions.AllowsRoute([]string{"read_only"}, r.Method, r.Path), "non-GET customer route %s must be denied by read_only", r.Key())
 		}
 	}
 }
 
 func TestCustomerSessionGate(t *testing.T) {
-	secret, hash, err := customersession.NewSecret()
+	secret, hash, err := customersessions.NewSecret()
 	require.NoError(t, err)
 
 	mid := billing.MerchantID(uuid.New())
@@ -86,7 +85,7 @@ func TestCustomerSessionGate(t *testing.T) {
 		admitted := false
 		handler := recheck(route, func(r *httprequest.Request) {
 			admitted = true
-			if sc, ok := customerscope.From(r.Request.Context()); ok {
+			if sc, ok := httprequest.CustomerScopeFrom(r.Request.Context()); ok {
 				gotMid = sc.Merchant()
 				gotCid = sc.Customer()
 			}
@@ -140,7 +139,7 @@ func TestCustomerSessionGate(t *testing.T) {
 	})
 
 	t.Run("unknown valid-shape csess rejected", func(t *testing.T) {
-		otherSecret, _, err := customersession.NewSecret()
+		otherSecret, _, err := customersessions.NewSecret()
 		require.NoError(t, err)
 		row := makeRow([]string{"portal"}, baseTime.Add(30*time.Minute), nil)
 		status, code, admitted, _, _ := run(getMe, otherSecret, nil, &row, baseTime, true)

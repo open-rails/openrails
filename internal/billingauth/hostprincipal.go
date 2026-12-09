@@ -1,12 +1,9 @@
-// Package requestauth carries the in-process host principal: a context value
-// the Go client attaches, never a header.
-package requestauth
+package billingauth
 
 import (
 	"context"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/billingauth"
 )
 
 // HostPrincipal is the identity the in-process transport attaches when an
@@ -17,7 +14,7 @@ import (
 // work.
 type HostPrincipal struct {
 	MerchantID billing.MerchantID
-	Invoker    *billingauth.Invoker
+	Invoker    *Invoker
 }
 
 type hostPrincipalCtxKey struct{}

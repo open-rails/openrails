@@ -33,7 +33,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/apperr"
-	"github.com/open-rails/openrails/internal/shared/cardholdername"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
@@ -1031,7 +1030,7 @@ func newCardBilling(d *billing.BillingDetails, user *CustomerIdentity) *payments
 		return strings.TrimSpace(*v)
 	}
 	if d != nil {
-		out.FirstName, out.LastName = cardholdername.Parts(text(d.Name), "", "")
+		out.FirstName, out.LastName = cardguard.CardholderNameParts(text(d.Name), "", "")
 		out.Email, out.Phone = text(d.Email), text(d.Phone)
 		if a := d.Address; a != nil {
 			out.Address1, out.Address2, out.City = text(a.Line1), text(a.Line2), text(a.City)
@@ -1443,7 +1442,7 @@ func (h *CardSaleIntentHandler) newCardMethod(ctx context.Context, in gen.Billin
 		}
 	}
 	if b := p.Billing; b != nil {
-		if name := cardholdername.Canonical("", b.FirstName, b.LastName); name != "" {
+		if name := cardguard.CanonicalCardholderName("", b.FirstName, b.LastName); name != "" {
 			method.BillingDetails = &billing.BillingDetails{Name: &name}
 		}
 	}

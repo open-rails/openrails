@@ -16,7 +16,7 @@ import (
 
 	"github.com/open-rails/openrails/internal/gatewaybackoff"
 	"github.com/open-rails/openrails/internal/providerposture"
-	"github.com/open-rails/openrails/internal/shared/transient"
+	"github.com/open-rails/openrails/internal/retry"
 )
 
 // Stripe rate-limits per account (typically 100 req/s live, 25 req/s test)
@@ -57,8 +57,8 @@ const (
 )
 
 // ErrRateLimited marks a Stripe request refused for rate limiting or held back
-// by the account's backoff window. It wraps transient.ErrUnavailable.
-var ErrRateLimited = fmt.Errorf("stripe: rate limit: %w", transient.ErrUnavailable)
+// by the account's backoff window. It wraps retry.ErrUnavailable.
+var ErrRateLimited = fmt.Errorf("stripe: rate limit: %w", retry.ErrUnavailable)
 
 // Backoff is returned when an account's rate-limit backoff extends past the
 // request's wait budget or context deadline, or when a read exhausts its 429
@@ -70,7 +70,7 @@ type Backoff struct {
 
 func (b *Backoff) Error() string { return "stripe: rate limit: " + b.Cause }
 
-// Unwrap makes Backoff match ErrRateLimited and transient.ErrUnavailable.
+// Unwrap makes Backoff match ErrRateLimited and retry.ErrUnavailable.
 func (b *Backoff) Unwrap() error { return ErrRateLimited }
 
 // BackoffUntil reports when the account's backoff window expires.

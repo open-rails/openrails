@@ -15,13 +15,13 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	catalogwire "github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/catalogrev"
 	"github.com/open-rails/openrails/internal/catalogrules"
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/allowances"
+	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/shared/apperr"
@@ -237,7 +237,7 @@ func (s *Service) writeAllowance(ctx context.Context, q *gen.Queries, merchantID
 		kind := string(p.Kind)
 		params.UsagePeriodInterval, params.UsagePeriodKind = &p.Interval, &kind
 	}
-	_, err = catalogrev.Write(ctx, q, merchantID, func(q *gen.Queries) (int64, error) { return q.UpsertCatalogAllowance(ctx, params) })
+	_, err = catalog.Write(ctx, q, merchantID, func(q *gen.Queries) (int64, error) { return q.UpsertCatalogAllowance(ctx, params) })
 	return err
 }
 
@@ -320,7 +320,7 @@ func (s *Service) applyCatalogGrants(ctx context.Context, doc catalogwire.Applic
 		if err := refuseAllowanceKeys(ctx, q, mid.UUID(), keys); err != nil {
 			return err
 		}
-		_, err = catalogrev.Write(ctx, q, mid.UUID(), func(q *gen.Queries) (int64, error) {
+		_, err = catalog.Write(ctx, q, mid.UUID(), func(q *gen.Queries) (int64, error) {
 			return q.UpsertCatalogGrant(ctx, gen.UpsertCatalogGrantParams{MerchantID: mid.UUID(), Entitlements: append([]string{}, keys...), EffectiveFrom: s.now()})
 		})
 		return err
