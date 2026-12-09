@@ -8,6 +8,34 @@ export const STATES: [Incident["status"], string][] = [
   ["dismissed", "Dismissed"],
 ]
 
+export const DRIFT_TYPES = [
+  "drift.duplicate_billing",
+  "drift.still_billing_canceled",
+  "drift.unlinked_schedule",
+  "drift.provider_ended",
+  "drift.terms_mismatch",
+] as const
+
+export type DriftType = (typeof DRIFT_TYPES)[number]
+
+export const DRIFT_TYPE_LABELS: Record<DriftType, string> = {
+  "drift.duplicate_billing": "Duplicate billing",
+  "drift.still_billing_canceled": "Still billing canceled",
+  "drift.unlinked_schedule": "Unlinked schedule",
+  "drift.provider_ended": "Ended at provider",
+  "drift.terms_mismatch": "Terms mismatch",
+}
+
+export const isDriftType = (type: string): type is DriftType =>
+  type.startsWith("drift.")
+
+export const driftBadgeLabel = (type: string): string | null =>
+  Object.hasOwn(DRIFT_TYPE_LABELS, type)
+    ? DRIFT_TYPE_LABELS[type as DriftType]
+    : isDriftType(type)
+      ? "Drift"
+      : null
+
 export const severityTone: Record<string, string> = {
   critical: "bg-failed-surface text-failed",
   high: "bg-held-surface text-held",
@@ -29,20 +57,65 @@ export const personReset = (i: Incident) =>
   i.type === "hold.breaker" || i.type === "hold.erasures"
 
 // The permission an action needs beside configuration's manage: a hold's
-// release or a waiting operation's cancel is the pending actions'; a usage
-// envelope's the configuration's alone; every other refunds, cancels or
-// changes access, customer support's.
-export type ActionGrant = "pending" | "config" | "customer"
+// release or a waiting operation's cancel is the pending actions'; every other
+// adopts, revives, refunds, cancels or changes access, customer support's.
+export type ActionGrant = "pending" | "customer"
 export function actionGrant(action: string): ActionGrant {
   if (["release_held", "discard_held", "cancel_operation"].includes(action))
     return "pending"
-  if (action === "deliver_envelope" || action === "discard_envelope")
-    return "config"
   return "customer"
 }
 
+// actionWritesProvider reports whether approving action queues or releases
+// outbound provider operations (which pause while merchant writes are read-only).
+export function actionWritesProvider(action: string): boolean {
+  return [
+    "refund_charge",
+    "cancel_and_refund",
+    "cancel_provider_schedule",
+    "release_held",
+    "discard_held",
+  ].includes(action)
+}
+
+export type ActionSide = "match_psp" | "match_local" | "other"
+
+export function actionSide(action: string): ActionSide {
+  if (action === "adopt_or_revive") return "match_psp"
+  if (
+    action === "cancel_provider_schedule" ||
+    action === "cancel_and_refund" ||
+    action === "refund_charge"
+  ) {
+    return "match_local"
+  }
+  return "other"
+}
+
+export function actionButtonVariant(
+  action: string,
+  availableActions: string[]
+): "default" | "outline" | "destructive" {
+  if (actionSide(action) === "match_psp" || action === "grant_access") {
+    return "default"
+  }
+  if (
+    action === "cancel_provider_schedule" &&
+    availableActions.includes("cancel_and_refund")
+  ) {
+    return "outline"
+  }
+  return "destructive"
+}
+
+export type ActionMeta = { label: string; does: string }
+
 // ACTIONS name each action and say what approving it does.
-export const ACTIONS: Record<string, { label: string; does: string }> = {
+export const ACTIONS: Record<string, ActionMeta> = {
+  adopt_or_revive: {
+    label: "Adopt / Revive",
+    does: "Updates the local subscription in OpenRails to match what the payment provider reports, and recomputes customer access.",
+  },
   refund_charge: {
     label: "Refund the charge",
     does: "Re-reads the charge at its PSP, then refunds it. Nothing is sent if it was refunded, voided or charged back there.",
@@ -52,8 +125,8 @@ export const ACTIONS: Record<string, { label: string; does: string }> = {
     does: "Cancels this duplicate subscription, at its provider and in OpenRails, and refunds what it charged since the kept one began, after re-reading each charge.",
   },
   cancel_provider_schedule: {
-    label: "Stop the provider's schedule",
-    does: "Re-reads the schedule at its provider, then stops it.",
+    label: "Cancel at PSP (no refund)",
+    does: "Re-reads the schedule at its provider, then stops it at the provider without issuing any refund.",
   },
   revoke_access: {
     label: "Revoke access",
@@ -75,24 +148,55 @@ export const ACTIONS: Record<string, { label: string; does: string }> = {
     label: "Discard what it holds",
     does: "Cancels every operation this hold holds that never reached its provider; a renewal or a bill's payment is owed and stays. Nothing is discarded if it holds another number by then.",
   },
-  deliver_envelope: { label: "Deliver", does: "Delivers the parked usage." },
-  discard_envelope: { label: "Discard", does: "Discards the parked usage." },
 }
 
-const DUPLICATE_SCHEDULE_CANCEL = {
-  label: "Cancel duplicate schedule (no refund)",
-  does: "Re-reads the duplicate schedule at its provider, then cancels it at its provider and in OpenRails without issuing any refund.",
+const ACTION_OVERRIDES: Record<string, Record<string, ActionMeta>> = {
+  adopt_or_revive: {
+    "drift.still_billing_canceled": {
+      label: "Revive local subscription",
+      does: "Reinstates the locally canceled subscription to match the live provider schedule, adopts provider terms, and restores customer access.",
+    },
+    "drift.unlinked_schedule": {
+      label: "Adopt into local book",
+      does: "Creates a local subscription linked to this live provider schedule, adopts its terms, and recomputes customer access.",
+    },
+    "drift.provider_ended": {
+      label: "Accept provider end",
+      does: "Ends the local subscription to match the provider's ended, paused, or absent schedule, and recomputes customer access.",
+    },
+    "drift.terms_mismatch": {
+      label: "Adopt provider terms",
+      does: "Accepts the provider schedule's recurring amount and cadence locally and restates MRR.",
+    },
+  },
+  cancel_provider_schedule: {
+    "drift.duplicate_billing": {
+      label: "Cancel at PSP (no refund)",
+      does: "Re-reads the duplicate schedule at its provider, then cancels it at its provider and in OpenRails without issuing any refund.",
+    },
+    "drift.terms_mismatch": {
+      label: "Cancel at PSP (no refund)",
+      does: "Re-reads the schedule at its provider, then cancels it at its provider and in OpenRails without issuing any refund.",
+    },
+  },
+  cancel_and_refund: {
+    "drift.still_billing_canceled": {
+      label: "Cancel and refund",
+      does: "Re-reads the schedule and post-cancel charges at the provider, stops the provider schedule, and refunds what it charged since cancellation.",
+    },
+    "drift.unlinked_schedule": {
+      label: "Cancel and refund",
+      does: "Re-reads the unlinked schedule and charges at the provider, stops the provider schedule, and refunds what it charged.",
+    },
+  },
 }
 
 export function actionMeta(
   action: string,
   incidentType?: string
-): { label: string; does: string } | undefined {
-  if (
-    action === "cancel_provider_schedule" &&
-    incidentType === "billing.duplicate"
-  ) {
-    return DUPLICATE_SCHEDULE_CANCEL
+): ActionMeta | undefined {
+  if (incidentType && ACTION_OVERRIDES[action]?.[incidentType]) {
+    return ACTION_OVERRIDES[action][incidentType]
   }
   return ACTIONS[action]
 }
@@ -102,6 +206,59 @@ export const actionLabel = (action: string, incidentType?: string) =>
 
 export const actionDoes = (action: string, incidentType?: string) =>
   actionMeta(action, incidentType)?.does ?? ""
+
+export type ActionOfferParams = Record<string, unknown>
+
+export interface ActionOffers {
+  actions: Record<string, ActionOfferParams>
+  recommendedAction?: string
+}
+
+function asPlainRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null
+}
+
+// parseActionOffers extracts the multi-action `actions` map and optional
+// `recommended_action` hint from an incident item's body or incident evidence,
+// checking top-level first and then nested `local` (matching
+// internal/reconcile/recommend.FromEvidence).
+export function parseActionOffers(
+  ...records: (Record<string, unknown> | null | undefined)[]
+): ActionOffers | null {
+  for (const raw of records) {
+    const rec = asPlainRecord(raw)
+    if (!rec) continue
+    let source: Record<string, unknown> = rec
+    let rawActions = asPlainRecord(rec.actions)
+    if (!rawActions) {
+      const local = asPlainRecord(rec.local)
+      if (local) {
+        const localActions = asPlainRecord(local.actions)
+        if (localActions) {
+          source = local
+          rawActions = localActions
+        }
+      }
+    }
+    if (!rawActions) continue
+    const actions: Record<string, ActionOfferParams> = {}
+    for (const [key, val] of Object.entries(rawActions)) {
+      const name = key.trim()
+      if (!name) continue
+      actions[name] = asPlainRecord(val) ?? {}
+    }
+    if (Object.keys(actions).length === 0) continue
+    const recommendedAction =
+      typeof source.recommended_action === "string" &&
+      source.recommended_action.trim() !== ""
+        ? source.recommended_action.trim()
+        : undefined
+    return { actions, recommendedAction }
+  }
+  return null
+}
 
 // incidentBulkActions are the item actions a single-item open merchant incident
 // offers from the incidents list bulk toolbar.
@@ -114,7 +271,11 @@ export function incidentBulkActions(incident: Incident): string[] {
     return []
   }
   const itemActions = incident.actions.filter((a) => !holdAction(a))
-  if (incident.type === "billing.duplicate") {
+  const offers = parseActionOffers(incident.evidence)
+  if (offers) {
+    return itemActions.filter((a) => Object.hasOwn(offers.actions, a))
+  }
+  if (incident.type === "drift.duplicate_billing") {
     const subject = incident.subject ?? ""
     if (
       subject === "charge" ||
@@ -126,6 +287,7 @@ export function incidentBulkActions(incident: Incident): string[] {
     }
     if (
       subject === "subscription" ||
+      subject.startsWith("duplicate:") ||
       subject.startsWith("still_billing_canceled")
     ) {
       return itemActions.filter(

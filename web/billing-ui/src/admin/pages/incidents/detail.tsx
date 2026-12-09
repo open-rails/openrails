@@ -38,24 +38,26 @@ import {
   formatDate,
   formatDay,
   formatStoredAmount,
+  railLabel,
   shortId,
 } from "#orba/lib/format"
 import { Link, useParams } from "#orba/router"
 import { AdminMessage, useAdminUI } from "#orba/ui-context"
-import type {
-  Incident,
-  IncidentActionDone,
-  IncidentItem,
-} from "#orck/wire"
+import type { Incident, IncidentActionDone, IncidentItem } from "#orck/wire"
 
 import { IncidentBadges } from "./badges"
 import {
+  actionButtonVariant,
   actionDoes,
   actionGrant,
   actionLabel,
+  actionSide,
+  actionWritesProvider,
   holdAction,
   holdActions,
+  isDriftType,
   kept,
+  parseActionOffers,
   personReset,
   recordPath,
   severityTone,
@@ -63,17 +65,25 @@ import {
   type ActionGrant,
 } from "./model"
 import {
+  aggregateBlastRadius,
   evidenceMatches,
   extractFactsFromBody,
   extractIncidentFacts,
   formatAfterCancelGap,
+  formatBigIntTotals,
+  formatBlastRefundAmount,
+  formatCadence,
   formatCancelType,
   formatHydratedCustomer,
   formatRefundableTotals,
   formatStoredAmountWithCode,
+  formatZeroAmount,
+  hasDriftComparison,
   hasTicketSummary,
   isDuplicateRecord,
+  parsePositiveNativeBigInt,
   sanitizedRecord,
+  type BlastRadiusFacts,
   type IncidentFacts,
 } from "./summary"
 
@@ -131,8 +141,8 @@ function IncidentDetail({ incident }: { incident: Incident }) {
   const sanitizedEvidence = sanitizedRecord(incident.evidence)
   const evidenceDuplicated = Boolean(
     singleItem &&
-      sanitizedEvidence &&
-      evidenceMatches(incident.evidence, singleItem.body)
+    sanitizedEvidence &&
+    evidenceMatches(incident.evidence, singleItem.body)
   )
 
   const metadataFacts: [string, React.ReactNode][] = [
@@ -235,8 +245,9 @@ function IncidentDetail({ incident }: { incident: Incident }) {
             </div>
           ))}
         </dl>
-        {sanitizedEvidence && !evidenceDuplicated && (
-          showSummary ? (
+        {sanitizedEvidence &&
+          !evidenceDuplicated &&
+          (showSummary ? (
             <TechnicalDetails value={sanitizedEvidence} />
           ) : (
             <section className="grid gap-2" data-testid="incident-evidence">
@@ -245,8 +256,7 @@ function IncidentDetail({ incident }: { incident: Incident }) {
               </h2>
               <Body value={sanitizedEvidence} />
             </section>
-          )
-        )}
+          ))}
         <IncidentItems
           incident={incident}
           rows={rows}
@@ -305,7 +315,8 @@ function IncidentSummaryCard({
     facts.amount && facts.currency
       ? formatStoredAmountWithCode(facts.amount, facts.currency)
       : null
-  const refundableSummary = formatRefundableTotals(facts.refundableTotals)
+  const refundableSummary = formatBlastRefundAmount(facts)
+  const railName = facts.rail ? railLabel(facts.rail) : null
 
   const chips: { label: string; to: string; value: string; testId: string }[] =
     []
@@ -313,7 +324,10 @@ function IncidentSummaryCard({
     chips.push({
       label: text("Customer"),
       to: `/customers/${encodeURIComponent(customerId)}`,
-      value: customerDisplay !== customerId ? customerDisplay : shortId(customerId, 12),
+      value:
+        customerDisplay !== customerId
+          ? customerDisplay
+          : shortId(customerId, 12),
       testId: "chip-customer",
     })
   }
@@ -367,11 +381,7 @@ function IncidentSummaryCard({
           <p className="leading-relaxed">
             {customerNode}
             {" was charged "}
-            {formattedAmount ? (
-              <strong>{formattedAmount}</strong>
-            ) : (
-              "again"
-            )}
+            {formattedAmount ? <strong>{formattedAmount}</strong> : "again"}
             {facts.chargedAt ? (
               <>
                 {" on "}
@@ -432,6 +442,75 @@ function IncidentSummaryCard({
           ) : null}
           {"."}
         </p>
+      ) : incident.type === "drift.still_billing_canceled" ? (
+        <p className="leading-relaxed">
+          {customerNode}
+          {" has a locally canceled subscription"}
+          {facts.productKey ? (
+            <>
+              {" for "}
+              <strong>{facts.productKey}</strong>
+            </>
+          ) : null}
+          {" that is still live"}
+          {railName ? (
+            <>
+              {" at "}
+              <strong>{railName}</strong>
+            </>
+          ) : (
+            " at the provider"
+          )}
+          {refundableSummary ? (
+            <>
+              {" — "}
+              <strong>{refundableSummary}</strong>
+              {" refundable"}
+            </>
+          ) : null}
+          {"."}
+        </p>
+      ) : incident.type === "drift.unlinked_schedule" ? (
+        <p className="leading-relaxed">
+          <AdminMessage id={"Unlinked provider schedule"} />
+          {railName ? ` (${railName})` : ""}
+          {facts.railSubscriptionId ? (
+            <>
+              {" "}
+              <span className="font-mono font-medium">
+                {facts.railSubscriptionId}
+              </span>
+            </>
+          ) : null}
+          {" is billing at the provider with no matching local subscription."}
+        </p>
+      ) : incident.type === "drift.provider_ended" ? (
+        <p className="leading-relaxed">
+          {customerNode}
+          {" has a locally live subscription that is "}
+          <strong>{facts.providerSchedule?.status ?? "ended"}</strong>
+          {railName ? (
+            <>
+              {" at "}
+              <strong>{railName}</strong>
+            </>
+          ) : (
+            " at the provider"
+          )}
+          {"."}
+        </p>
+      ) : incident.type === "drift.terms_mismatch" ? (
+        <p className="leading-relaxed">
+          {customerNode}
+          {" has recurring schedule terms"}
+          {railName ? (
+            <>
+              {" at "}
+              <strong>{railName}</strong>
+            </>
+          ) : null}
+          {" that differ from the local subscription."}
+        </p>
       ) : customerId ? (
         <p className="leading-relaxed">
           <AdminMessage id={"Customer"} />
@@ -458,10 +537,26 @@ function IncidentSummaryCard({
   )
 }
 
-// DuplicateItemSummary presents one billing.duplicate record cleanly with live
-// customer hydration and clickable entity links while preserving structured
-// data-field attributes for assertions.
-function DuplicateItemSummary({
+function scheduleStatusTone(status?: string): string {
+  switch (status) {
+    case "active":
+      return "bg-settled-surface text-settled"
+    case "past_due":
+    case "paused":
+      return "bg-held-surface text-held"
+    case "canceled":
+    case "ended":
+    case "absent":
+      return "bg-failed-surface text-failed"
+    default:
+      return "bg-inactive-surface text-inactive"
+  }
+}
+
+// DriftItemCard renders side-by-side Provider Schedule (PSP Truth) vs Local
+// Subscription (Merchant Intent), optional kept duplicate peer, and upfront
+// Blast Radius with an expandable list of refundable charges.
+function DriftItemCard({
   facts,
   deployment,
 }: {
@@ -478,97 +573,499 @@ function DuplicateItemSummary({
     retry: false,
   })
   const customerDisplay = formatHydratedCustomer(customer, customerId)
-  const refundableText = formatRefundableTotals(facts.refundableTotals)
+  const ps = facts.providerSchedule
+  const ls = facts.localSubscription
+  const br = facts.blastRadius
+  const isDuplicate = isDuplicateRecord(facts)
+  const refundableFallback = formatRefundableTotals(facts.refundableTotals)
+  const psCadence = ps
+    ? formatCadence(ps.intervalMonths, ps.intervalDays)
+    : null
+  const lsCadence = ls
+    ? formatCadence(ls.intervalMonths, undefined, ls.intervalHours)
+    : null
+  const psAmountFormatted =
+    ps?.amount && ps?.currency
+      ? formatStoredAmount(ps.amount, ps.currency)
+      : ps?.rawAmount
+        ? ps.currency
+          ? `${ps.rawAmount} ${ps.currency}`
+          : ps.rawAmount
+        : null
+  const lsAmountFormatted =
+    ls?.amount && ls?.currency
+      ? formatStoredAmount(ls.amount, ls.currency)
+      : null
+  const cancelTypeLabel = formatCancelType(ls?.cancelType)
+
+  return (
+    <div className="grid gap-3 text-xs" data-testid="drift-item-card">
+      {(customerId || facts.productKey || facts.rail) && (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-md bg-muted/30 px-3 py-2">
+          {customerId && (
+            <div className="flex items-center gap-1.5">
+              <span className="text-muted-foreground">{text("Customer")}:</span>
+              <Link
+                to={`/customers/${encodeURIComponent(customerId)}`}
+                className="font-medium [overflow-wrap:anywhere] underline-offset-2 hover:underline"
+              >
+                {customerDisplay}
+              </Link>
+            </div>
+          )}
+          {facts.productKey && (
+            <div className="flex items-center gap-1.5">
+              <span className="text-muted-foreground">{text("Product")}:</span>
+              <span className="font-mono font-medium">{facts.productKey}</span>
+            </div>
+          )}
+          {facts.rail && (
+            <div className="flex items-center gap-1.5">
+              <span className="text-muted-foreground">{text("Rail")}:</span>
+              <span className="font-medium">{railLabel(facts.rail)}</span>
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="grid gap-3 md:grid-cols-2" data-testid="drift-comparison">
+        <div
+          className="grid content-start gap-2 rounded-md border bg-muted/20 p-3"
+          data-testid="drift-provider-schedule"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-xs font-semibold tracking-tight">
+              <AdminMessage id={"Provider Schedule (PSP Truth)"} />
+            </h3>
+            {ps?.status && (
+              <Badge
+                variant="secondary"
+                className={scheduleStatusTone(ps.status)}
+              >
+                {ps.status}
+              </Badge>
+            )}
+          </div>
+          {ps ? (
+            <dl className="grid grid-cols-[minmax(5.5rem,auto)_1fr] gap-x-3 gap-y-1">
+              {ps.rail && (
+                <>
+                  <dt className="text-muted-foreground">{text("Rail")}</dt>
+                  <dd className="font-medium">{railLabel(ps.rail)}</dd>
+                </>
+              )}
+              {ps.railSubscriptionId && (
+                <>
+                  <dt className="text-muted-foreground">
+                    {text("Schedule ID")}
+                  </dt>
+                  <dd className="font-mono [overflow-wrap:anywhere]">
+                    {ps.railSubscriptionId}
+                  </dd>
+                </>
+              )}
+              {ps.rawStatus && ps.rawStatus !== ps.status && (
+                <>
+                  <dt className="text-muted-foreground">
+                    {text("Provider status")}
+                  </dt>
+                  <dd className="font-mono">{ps.rawStatus}</dd>
+                </>
+              )}
+              {psAmountFormatted && (
+                <>
+                  <dt className="text-muted-foreground">{text("Amount")}</dt>
+                  <dd className="font-medium">{psAmountFormatted}</dd>
+                </>
+              )}
+              {psCadence && (
+                <>
+                  <dt className="text-muted-foreground">{text("Cadence")}</dt>
+                  <dd>{psCadence}</dd>
+                </>
+              )}
+              {ps.nextBillingAt && (
+                <>
+                  <dt className="text-muted-foreground">
+                    {text("Next billing")}
+                  </dt>
+                  <dd>{formatDate(ps.nextBillingAt)}</dd>
+                </>
+              )}
+              {ps.lastPaidAt && (
+                <>
+                  <dt className="text-muted-foreground">{text("Last paid")}</dt>
+                  <dd>{formatDate(ps.lastPaidAt)}</dd>
+                </>
+              )}
+              {ps.remotePlanId && (
+                <>
+                  <dt className="text-muted-foreground">
+                    {text("Provider plan")}
+                  </dt>
+                  <dd className="font-mono [overflow-wrap:anywhere]">
+                    {ps.remotePlanId}
+                  </dd>
+                </>
+              )}
+              {ps.remoteCustomerRef && (
+                <>
+                  <dt className="text-muted-foreground">
+                    {text("Provider customer")}
+                  </dt>
+                  <dd className="font-mono [overflow-wrap:anywhere]">
+                    {ps.remoteCustomerRef}
+                  </dd>
+                </>
+              )}
+              {ps.observedAt && (
+                <>
+                  <dt className="text-muted-foreground">{text("Observed")}</dt>
+                  <dd>
+                    {formatDate(ps.observedAt)}
+                    {ps.observationSource ? ` · ${ps.observationSource}` : ""}
+                  </dd>
+                </>
+              )}
+            </dl>
+          ) : (
+            <p className="text-muted-foreground">
+              <AdminMessage id={"No provider schedule snapshot recorded."} />
+            </p>
+          )}
+        </div>
+
+        <div
+          className="grid content-start gap-2 rounded-md border bg-muted/20 p-3"
+          data-testid="drift-local-subscription"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-xs font-semibold tracking-tight">
+              <AdminMessage id={"Local Subscription (Merchant Intent)"} />
+            </h3>
+            {ls?.status && (
+              <Badge
+                variant="secondary"
+                className={scheduleStatusTone(ls.status)}
+              >
+                {ls.status}
+              </Badge>
+            )}
+          </div>
+          {ls ? (
+            <dl
+              className="grid grid-cols-[minmax(5.5rem,auto)_1fr] gap-x-3 gap-y-1"
+              data-field={isDuplicate ? "duplicate" : undefined}
+            >
+              {ls.subscriptionId && (
+                <>
+                  <dt className="text-muted-foreground">
+                    {text(
+                      isDuplicate ? "Duplicate subscription" : "Subscription"
+                    )}
+                  </dt>
+                  <dd className="min-w-0 [overflow-wrap:anywhere]">
+                    <Link
+                      to={`/subscriptions/${encodeURIComponent(ls.subscriptionId)}`}
+                      className="font-mono underline-offset-2 hover:underline"
+                    >
+                      {ls.subscriptionId}
+                    </Link>
+                  </dd>
+                </>
+              )}
+              {ls.subStatus && (
+                <>
+                  <dt className="text-muted-foreground">
+                    {text("Sub-status")}
+                  </dt>
+                  <dd className="font-mono">{ls.subStatus}</dd>
+                </>
+              )}
+              {cancelTypeLabel && (
+                <>
+                  <dt className="text-muted-foreground">
+                    {text("Cancel type")}
+                  </dt>
+                  <dd>{cancelTypeLabel}</dd>
+                </>
+              )}
+              {ls.endedAt && (
+                <>
+                  <dt className="text-muted-foreground">{text("Ended")}</dt>
+                  <dd>{formatDate(ls.endedAt)}</dd>
+                </>
+              )}
+              {lsAmountFormatted && (
+                <>
+                  <dt className="text-muted-foreground">{text("Amount")}</dt>
+                  <dd className="font-medium" data-field="amount">
+                    {lsAmountFormatted}
+                  </dd>
+                </>
+              )}
+              {lsCadence && (
+                <>
+                  <dt className="text-muted-foreground">{text("Cadence")}</dt>
+                  <dd>{lsCadence}</dd>
+                </>
+              )}
+              {ls.currentPeriodEndsAt && (
+                <>
+                  <dt className="text-muted-foreground">
+                    {text("Period ends")}
+                  </dt>
+                  <dd>{formatDate(ls.currentPeriodEndsAt)}</dd>
+                </>
+              )}
+            </dl>
+          ) : (
+            <p className="text-muted-foreground">
+              <AdminMessage id={"No local subscription linked."} />
+            </p>
+          )}
+          {facts.kept && (
+            <div
+              className="mt-1 grid gap-1 rounded border bg-background/60 p-2"
+              data-field="kept"
+              data-testid="drift-kept-subscription"
+            >
+              <span className="font-medium text-muted-foreground">
+                <AdminMessage id={"Kept subscription"} />
+              </span>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                {facts.kept.subscriptionId && (
+                  <Link
+                    to={`/subscriptions/${encodeURIComponent(facts.kept.subscriptionId)}`}
+                    className="font-mono underline-offset-2 hover:underline"
+                  >
+                    {facts.kept.subscriptionId}
+                  </Link>
+                )}
+                {facts.kept.amount && facts.kept.currency && (
+                  <span className="font-medium" data-field="amount">
+                    {formatStoredAmount(facts.kept.amount, facts.kept.currency)}
+                  </span>
+                )}
+                {facts.kept.rail && (
+                  <span className="text-muted-foreground">
+                    {railLabel(facts.kept.rail)}
+                  </span>
+                )}
+                {facts.kept.status && (
+                  <Badge
+                    variant="secondary"
+                    className={scheduleStatusTone(facts.kept.status)}
+                  >
+                    {facts.kept.status}
+                  </Badge>
+                )}
+                {facts.kept.startedAt && (
+                  <span className="text-muted-foreground">
+                    {text("since ")}
+                    {formatDay(facts.kept.startedAt)}
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {(br || refundableFallback) && (
+        <BlastRadiusPanel
+          blastRadius={br}
+          fallbackRefundable={refundableFallback}
+          fallbackCurrency={facts.currency}
+          latestPaymentId={facts.paymentId}
+        />
+      )}
+    </div>
+  )
+}
+
+function BlastRadiusPanel({
+  blastRadius: br,
+  fallbackRefundable,
+  fallbackCurrency,
+  latestPaymentId,
+}: {
+  blastRadius?: BlastRadiusFacts
+  fallbackRefundable: string | null
+  fallbackCurrency?: string
+  latestPaymentId?: string
+}) {
+  const { text } = useAdminUI()
+  const currency = br?.currency ?? fallbackCurrency
+  const totalBilledDisplay =
+    br && currency
+      ? formatStoredAmount(br.totalBilled, currency)
+      : br
+        ? br.totalBilled
+        : null
+  const refundNative = br
+    ? parsePositiveNativeBigInt(br.recommendedRefundAmount)
+    : 0n
+  const refundDisplay =
+    br && currency
+      ? formatStoredAmount(refundNative.toString(), currency)
+      : (fallbackRefundable ?? formatZeroAmount(currency))
+  const zeroDisplay = formatZeroAmount(currency)
+  const charges = br?.refundableCharges ?? []
+  const targetedCount = charges.filter((c) => c.refundable).length
 
   return (
     <div
-      className="grid gap-2 rounded-md bg-muted/30 p-3 text-xs sm:grid-cols-2 lg:grid-cols-4"
-      data-testid="duplicate-item-summary"
+      className="grid gap-2 rounded-md border bg-muted/20 p-3"
+      data-testid="drift-blast-radius"
     >
-      {customerId && (
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-xs font-semibold tracking-tight">
+          <AdminMessage id={"Blast radius"} />
+        </h3>
+        {latestPaymentId && charges.length === 0 && (
+          <div className="flex items-center gap-1.5">
+            <span className="text-muted-foreground">
+              {text("Latest payment")}:
+            </span>
+            <Link
+              to={`/payments/${encodeURIComponent(latestPaymentId)}`}
+              className="font-mono underline-offset-2 hover:underline"
+            >
+              {shortId(latestPaymentId, 16)}
+            </Link>
+          </div>
+        )}
+      </div>
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        {br && (
+          <div className="grid gap-0.5">
+            <span className="text-muted-foreground">
+              {text("Months billed")}
+            </span>
+            <span
+              className="font-medium tabular-nums"
+              data-testid="blast-months-billed"
+            >
+              {br.monthsBilled}
+            </span>
+          </div>
+        )}
+        {totalBilledDisplay && (
+          <div className="grid gap-0.5">
+            <span className="text-muted-foreground">
+              {text("Total billed")}
+            </span>
+            <span
+              className="font-medium tabular-nums"
+              data-testid="blast-total-billed"
+            >
+              {totalBilledDisplay}
+            </span>
+          </div>
+        )}
         <div className="grid gap-0.5">
-          <span className="text-muted-foreground">{text("Customer")}</span>
-          <Link
-            to={`/customers/${encodeURIComponent(customerId)}`}
-            className="font-medium [overflow-wrap:anywhere] underline-offset-2 hover:underline"
+          <span className="text-muted-foreground">
+            {text("Cancel and refund issues")}
+          </span>
+          <span
+            className="font-medium tabular-nums"
+            data-field="refundable_totals"
+            data-testid="blast-refund-amount"
           >
-            {customerDisplay}
-          </Link>
-        </div>
-      )}
-      {facts.duplicate && (
-        <div className="grid gap-0.5" data-field="duplicate">
-          <span className="text-muted-foreground">
-            {text("Duplicate subscription")}
+            {refundDisplay}
           </span>
-          <div className="flex flex-wrap items-center gap-1.5">
-            {facts.duplicate.subscriptionId && (
-              <Link
-                to={`/subscriptions/${encodeURIComponent(facts.duplicate.subscriptionId)}`}
-                className="font-mono underline-offset-2 hover:underline"
-              >
-                {facts.duplicate.subscriptionId}
-              </Link>
-            )}
-            {facts.duplicate.amount && facts.duplicate.currency && (
-              <span className="font-medium" data-field="amount">
-                {formatStoredAmount(
-                  facts.duplicate.amount,
-                  facts.duplicate.currency
-                )}
-              </span>
-            )}
-          </div>
         </div>
-      )}
-      {facts.kept && (
-        <div className="grid gap-0.5" data-field="kept">
+        <div className="grid gap-0.5">
           <span className="text-muted-foreground">
-            {text("Kept subscription")}
+            {text("Cancel at PSP / Adopt issues")}
           </span>
-          <div className="flex flex-wrap items-center gap-1.5">
-            {facts.kept.subscriptionId && (
-              <Link
-                to={`/subscriptions/${encodeURIComponent(facts.kept.subscriptionId)}`}
-                className="font-mono underline-offset-2 hover:underline"
-              >
-                {facts.kept.subscriptionId}
-              </Link>
-            )}
-            {facts.kept.amount && facts.kept.currency && (
-              <span className="font-medium" data-field="amount">
-                {formatStoredAmount(facts.kept.amount, facts.kept.currency)}
-              </span>
-            )}
+          <span
+            className="font-medium text-muted-foreground tabular-nums"
+            data-testid="blast-zero-refund"
+          >
+            {zeroDisplay} ({text("no refund")})
+          </span>
+        </div>
+      </div>
+      {charges.length > 0 && (
+        <details
+          className="rounded border bg-background/60 px-2.5 py-1.5"
+          data-testid="blast-refundable-charges"
+        >
+          <summary className="cursor-pointer font-medium text-muted-foreground select-none hover:text-foreground">
+            {text("Refundable charges")} ({targetedCount} / {charges.length})
+          </summary>
+          <div className="mt-2 overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b text-muted-foreground">
+                  <th className="py-1 pr-3 font-medium">{text("Date")}</th>
+                  <th className="py-1 pr-3 font-medium">{text("Payment")}</th>
+                  <th className="py-1 pr-3 font-medium">
+                    {text("Transaction")}
+                  </th>
+                  <th className="py-1 pr-3 text-right font-medium">
+                    {text("Charged")}
+                  </th>
+                  <th className="py-1 pr-3 text-right font-medium">
+                    {text("Refundable")}
+                  </th>
+                  <th className="py-1 font-medium">{text("Status")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {charges.map((charge) => (
+                  <tr key={charge.paymentId} className="border-b last:border-0">
+                    <td className="py-1 pr-3 whitespace-nowrap">
+                      {formatDate(charge.occurredAt)}
+                    </td>
+                    <td className="py-1 pr-3 font-mono whitespace-nowrap">
+                      <Link
+                        to={`/payments/${encodeURIComponent(charge.paymentId)}`}
+                        className="underline-offset-2 hover:underline"
+                      >
+                        {shortId(charge.paymentId, 16)}
+                      </Link>
+                    </td>
+                    <td className="py-1 pr-3 font-mono whitespace-nowrap">
+                      {charge.transactionId ?? "—"}
+                    </td>
+                    <td className="py-1 pr-3 text-right whitespace-nowrap tabular-nums">
+                      {charge.currency
+                        ? formatStoredAmount(charge.amount, charge.currency)
+                        : charge.amount}
+                    </td>
+                    <td className="py-1 pr-3 text-right whitespace-nowrap tabular-nums">
+                      {charge.currency
+                        ? formatStoredAmount(
+                            charge.refundableAmount,
+                            charge.currency
+                          )
+                        : charge.refundableAmount}
+                    </td>
+                    <td className="py-1 whitespace-nowrap">
+                      <Badge
+                        variant="secondary"
+                        className={
+                          charge.refundable
+                            ? "bg-held-surface text-held"
+                            : "bg-inactive-surface text-inactive"
+                        }
+                      >
+                        {text(
+                          charge.refundable
+                            ? "Included in refund"
+                            : "Not refundable"
+                        )}
+                      </Badge>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
-        </div>
-      )}
-      {(refundableText || facts.paymentId) && (
-        <div className="grid gap-1">
-          {refundableText && (
-            <div className="grid gap-0.5">
-              <span className="text-muted-foreground">
-                {text("Refundable total")}
-              </span>
-              <span className="font-medium" data-field="refundable_totals">
-                {refundableText}
-              </span>
-            </div>
-          )}
-          {facts.paymentId && (
-            <div className="grid gap-0.5">
-              <span className="text-muted-foreground">
-                {text("Latest payment")}
-              </span>
-              <Link
-                to={`/payments/${encodeURIComponent(facts.paymentId)}`}
-                className="font-mono underline-offset-2 hover:underline"
-              >
-                {shortId(facts.paymentId, 16)}
-              </Link>
-            </div>
-          )}
-        </div>
+        </details>
       )}
     </div>
   )
@@ -629,7 +1126,6 @@ function useIncidentUpdates(incident: Incident): boolean {
 function useActionGrant(): (action: string) => boolean {
   const config = useMerchantConfigUpdates()
   const grants: Record<ActionGrant, boolean> = {
-    config,
     customer: useAdminUpdates(),
     pending: usePendingActionsUpdates(),
   }
@@ -815,6 +1311,19 @@ function IncidentControls({ incident: f }: { incident: Incident }) {
   )
 }
 
+function itemActionDisplayLabel(
+  action: string,
+  incidentType: string,
+  refundAmount: string | null,
+  text: (message: string) => string
+): string {
+  const base = text(actionLabel(action, incidentType))
+  if (action === "cancel_and_refund" && refundAmount) {
+    return `${base} (${refundAmount})`
+  }
+  return base
+}
+
 // IncidentItems pages the records the incident is about: the open ones while
 // it is open, every one once it closed. Each open record offers the actions
 // it takes now (its actions: none while approved work runs, again once it
@@ -848,8 +1357,7 @@ function IncidentItems({
   const actionableRows = rows.filter(
     (item) => !item.cleared_at && item.actions.filter(may).length > 0
   )
-  const showSelect =
-    open && !incident.deployment && actionableRows.length > 1
+  const showSelect = open && !incident.deployment && actionableRows.length > 1
   const selectedItems = actionableRows.filter((item) =>
     selectedKeys.has(item.key)
   )
@@ -885,11 +1393,7 @@ function IncidentItems({
         </h2>
         {showSelect && (
           <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground select-none">
-            <input
-              type="checkbox"
-              checked={allSelected}
-              onChange={toggleAll}
-            />
+            <input type="checkbox" checked={allSelected} onChange={toggleAll} />
             <AdminMessage id={"Select all"} />
           </label>
         )}
@@ -914,9 +1418,6 @@ function IncidentItems({
           <div className="flex flex-wrap items-center gap-1.5">
             {sharedBulkActions.map((action) => {
               const does = actionDoes(action, incident.type)
-              const secondary =
-                action === "cancel_provider_schedule" &&
-                sharedBulkActions.includes("cancel_and_refund")
               return (
                 <ActionButtonWithTooltip
                   key={action}
@@ -924,7 +1425,7 @@ function IncidentItems({
                   button={
                     <Button
                       size="sm"
-                      variant={secondary ? "outline" : "destructive"}
+                      variant={actionButtonVariant(action, sharedBulkActions)}
                       onClick={() =>
                         setAsked({
                           kind: "action",
@@ -954,15 +1455,66 @@ function IncidentItems({
       ) : (
         rows.map((item) => {
           const actions = item.actions.filter(may)
+          const offers = parseActionOffers(item.body, incident.evidence)
+          const recommendedAction = offers?.recommendedAction
           const sanitizedBody = sanitizedRecord(item.body)
           const itemFacts = extractFactsFromBody(sanitizedBody)
-          const duplicateSummary = isDuplicateRecord(itemFacts)
-          const selectable = showSelect && !item.cleared_at && actions.length > 0
+          const driftCard = hasDriftComparison(incident.type, itemFacts)
+          const refundAmount = formatBlastRefundAmount(itemFacts)
+          const selectable =
+            showSelect && !item.cleared_at && actions.length > 0
+          const matchPspActions = actions.filter(
+            (a) => actionSide(a) === "match_psp"
+          )
+          const matchLocalActions = actions.filter(
+            (a) => actionSide(a) === "match_local"
+          )
+          const otherActions = actions.filter((a) => actionSide(a) === "other")
+          const symmetricDriftBar =
+            isDriftType(incident.type) &&
+            (matchPspActions.length > 0 || matchLocalActions.length > 0)
+
+          const renderActionButton = (action: string) => {
+            const does = actionDoes(action, incident.type)
+            const isRecommended = recommendedAction === action
+            const displayLabel = itemActionDisplayLabel(
+              action,
+              incident.type,
+              refundAmount,
+              text
+            )
+            return (
+              <ActionButtonWithTooltip
+                key={action}
+                hint={does ? text(does) : undefined}
+                button={
+                  <Button
+                    size="sm"
+                    variant={actionButtonVariant(action, actions)}
+                    data-action={action}
+                    data-recommended={isRecommended ? "true" : undefined}
+                    onClick={() => setAsked({ kind: "action", action, item })}
+                  >
+                    <span>{displayLabel}</span>
+                    {isRecommended && (
+                      <span
+                        className="ml-1.5 rounded bg-background/20 px-1 py-0.5 text-[10px] font-medium"
+                        data-testid="recommended-badge"
+                      >
+                        {text("Recommended")}
+                      </span>
+                    )}
+                  </Button>
+                }
+              />
+            )
+          }
+
           return (
             <div
               key={item.key}
               data-item={item.key}
-              className="grid gap-2 rounded-md border p-3"
+              className="grid gap-3 rounded-md border p-3"
             >
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div className="flex min-w-0 items-start gap-2">
@@ -988,31 +1540,74 @@ function IncidentItems({
                     <ItemState item={item} incidentType={incident.type} />
                   </div>
                 </div>
-                {!item.cleared_at && (actions.length > 0 || dismissible) && (
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {actions.map((action) => {
-                      const does = actionDoes(action, incident.type)
-                      const secondary =
-                        action === "cancel_provider_schedule" &&
-                        actions.includes("cancel_and_refund")
-                      return (
+                {!item.cleared_at &&
+                  !symmetricDriftBar &&
+                  (actions.length > 0 || dismissible) && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {actions.map(renderActionButton)}
+                      {dismissible && (
                         <ActionButtonWithTooltip
-                          key={action}
-                          hint={does ? text(does) : undefined}
+                          hint={text(
+                            "Not an issue / false positive — suppresses future alerts for this item"
+                          )}
                           button={
                             <Button
                               size="sm"
-                              variant={secondary ? "outline" : "destructive"}
+                              variant="ghost"
                               onClick={() =>
-                                setAsked({ kind: "action", action, item })
+                                setAsked({ kind: "dismiss", item })
                               }
                             >
-                              {text(actionLabel(action, incident.type))}
+                              <AdminMessage id={"Dismiss"} />
                             </Button>
                           }
                         />
-                      )
-                    })}
+                      )}
+                    </div>
+                  )}
+              </div>
+              {driftCard && (
+                <DriftItemCard
+                  facts={itemFacts}
+                  deployment={incident.deployment}
+                />
+              )}
+              {!item.cleared_at &&
+                symmetricDriftBar &&
+                (actions.length > 0 || dismissible) && (
+                  <div
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-md border bg-muted/20 px-3 py-2"
+                    data-testid="drift-action-bar"
+                  >
+                    <div className="flex flex-wrap items-center gap-3">
+                      {matchPspActions.length > 0 && (
+                        <div
+                          className="flex flex-wrap items-center gap-1.5"
+                          data-action-group="match_psp"
+                        >
+                          <span className="text-[11px] font-medium text-muted-foreground uppercase">
+                            <AdminMessage id={"Match PSP"} />
+                          </span>
+                          {matchPspActions.map(renderActionButton)}
+                        </div>
+                      )}
+                      {matchLocalActions.length > 0 && (
+                        <div
+                          className="flex flex-wrap items-center gap-1.5"
+                          data-action-group="match_local"
+                        >
+                          <span className="text-[11px] font-medium text-muted-foreground uppercase">
+                            <AdminMessage id={"Match Local"} />
+                          </span>
+                          {matchLocalActions.map(renderActionButton)}
+                        </div>
+                      )}
+                      {otherActions.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {otherActions.map(renderActionButton)}
+                        </div>
+                      )}
+                    </div>
                     {dismissible && (
                       <ActionButtonWithTooltip
                         hint={text(
@@ -1031,15 +1626,8 @@ function IncidentItems({
                     )}
                   </div>
                 )}
-              </div>
-              {duplicateSummary && (
-                <DuplicateItemSummary
-                  facts={itemFacts}
-                  deployment={incident.deployment}
-                />
-              )}
               {sanitizedBody &&
-                (duplicateSummary || collapseBody ? (
+                (driftCard || collapseBody ? (
                   <TechnicalDetails value={sanitizedBody} />
                 ) : (
                   <Body value={sanitizedBody} />
@@ -1131,8 +1719,8 @@ const REASON_BYTES = 1024
 
 // AskedDialog asks a person why before they approve an action, dismiss the
 // incident or a record of it, or resolve it; an action first says what it
-// does and shows the record it acts on, a hold's release or discard how many
-// operations it holds.
+// does and shows the record (and blast radius) it acts on, a hold's release or
+// discard how many operations it holds.
 function AskedDialog({
   incident: f,
   asked,
@@ -1151,8 +1739,7 @@ function AskedDialog({
   const acting = useMutation(adminMutations.actOnIncident(queryClient))
   const dismissal = useMutation(adminMutations.dismissIncident(queryClient))
   const resolution = useMutation(adminMutations.resolveIncident(queryClient))
-  const provider =
-    asked.kind === "action" && actionGrant(asked.action) !== "config"
+  const provider = asked.kind === "action" && actionWritesProvider(asked.action)
   const { data: controls } = useQuery({
     ...adminQueries.merchantControls(),
     enabled: provider,
@@ -1169,6 +1756,20 @@ function AskedDialog({
     asked.kind === "action" && bulkItems.length === 0
       ? sanitizedRecord(asked.item?.body)
       : null
+  const singleFacts = actionRecordBody
+    ? extractFactsFromBody(actionRecordBody)
+    : null
+  const singleRefund = singleFacts ? formatBlastRefundAmount(singleFacts) : null
+  const bulkBlast =
+    bulkItems.length > 0
+      ? aggregateBlastRadius(bulkItems.map((item) => item.body))
+      : null
+  const bulkTotalBilled = bulkBlast
+    ? formatBigIntTotals(bulkBlast.totalBilledByCurrency)
+    : null
+  const bulkRefund = bulkBlast
+    ? formatBigIntTotals(bulkBlast.recommendedRefundByCurrency)
+    : null
 
   const { title, description, confirm } =
     asked.kind === "action"
@@ -1244,6 +1845,14 @@ function AskedDialog({
     }
   }
 
+  const confirmVariant =
+    asked.kind === "action"
+      ? actionSide(asked.action) === "match_psp" ||
+        asked.action === "grant_access"
+        ? "default"
+        : "destructive"
+      : "default"
+
   return (
     <Dialog open onOpenChange={(o) => !o && !busy && onClose()}>
       <DialogContent className={DIALOG_FORM}>
@@ -1269,6 +1878,81 @@ function AskedDialog({
               )}
             </p>
           )}
+          {asked.kind === "action" && bulkBlast && bulkBlast.itemCount > 0 && (
+            <div
+              className="grid gap-1 rounded-md border bg-muted/30 p-2.5 text-xs"
+              data-testid="bulk-blast-radius"
+            >
+              {bulkTotalBilled && (
+                <p>
+                  <span className="text-muted-foreground">
+                    {text("Total billed")}:{" "}
+                  </span>
+                  <span className="font-medium">{bulkTotalBilled}</span>
+                </p>
+              )}
+              {asked.action === "cancel_and_refund" ? (
+                <p>
+                  <span className="text-muted-foreground">
+                    {text("Estimated refund")}:{" "}
+                  </span>
+                  <span className="font-medium">
+                    {bulkRefund ?? formatZeroAmount()}
+                    {bulkBlast.refundableChargeCount > 0
+                      ? ` (${bulkBlast.refundableChargeCount})`
+                      : ""}
+                  </span>
+                </p>
+              ) : asked.action === "cancel_provider_schedule" ||
+                asked.action === "adopt_or_revive" ? (
+                <p>
+                  <span className="text-muted-foreground">
+                    {text("Refund issued")}:{" "}
+                  </span>
+                  <span className="font-medium">
+                    {formatZeroAmount()} ({text("no refund")})
+                  </span>
+                </p>
+              ) : null}
+            </div>
+          )}
+          {asked.kind === "action" &&
+            singleFacts &&
+            (singleFacts.blastRadius || singleRefund) && (
+              <div
+                className="rounded-md border bg-muted/30 px-2.5 py-2 text-xs"
+                data-testid="action-blast-summary"
+              >
+                {asked.action === "cancel_and_refund" ? (
+                  <p>
+                    <span className="text-muted-foreground">
+                      {text("Refund to issue")}:{" "}
+                    </span>
+                    <span className="font-medium">
+                      {singleRefund ??
+                        formatZeroAmount(
+                          singleFacts.blastRadius?.currency ??
+                            singleFacts.currency
+                        )}
+                    </span>
+                  </p>
+                ) : asked.action === "cancel_provider_schedule" ||
+                  asked.action === "adopt_or_revive" ? (
+                  <p>
+                    <span className="text-muted-foreground">
+                      {text("Refund issued")}:{" "}
+                    </span>
+                    <span className="font-medium">
+                      {formatZeroAmount(
+                        singleFacts.blastRadius?.currency ??
+                          singleFacts.currency
+                      )}{" "}
+                      ({text("no refund")})
+                    </span>
+                  </p>
+                ) : null}
+              </div>
+            )}
           {holding && (
             <p className="font-medium" data-testid="held-count">
               {text("It holds ")}
@@ -1313,7 +1997,7 @@ function AskedDialog({
             <AdminMessage id={"Cancel"} />
           </Button>
           <Button
-            variant={asked.kind === "action" ? "destructive" : "default"}
+            variant={confirmVariant}
             disabled={busy || (required && !trimmed)}
             onClick={() => void submit()}
           >
@@ -1349,7 +2033,7 @@ function outcomeText(done: IncidentActionDone[]) {
 // beside it, else its object's currency, else the nearest enclosing one), a
 // total by currency as money, an instant as a date, and a customer's,
 // subscription's, payment's or invoice's id as a link to its page. Internal
-// recommendation payloads are omitted.
+// action-offer payloads are omitted.
 function Body({
   value,
   inherited = "",
@@ -1362,7 +2046,11 @@ function Body({
   const own = typeof value.currency === "string" ? value.currency : inherited
   const fields = Object.entries(value).filter(
     ([k, v]) =>
-      k !== "recommendation" && v !== null && v !== "" && v !== undefined
+      k !== "actions" &&
+      k !== "recommended_action" &&
+      v !== null &&
+      v !== "" &&
+      v !== undefined
   )
   return (
     <dl className="grid grid-cols-[minmax(6rem,auto)_1fr] gap-x-3 gap-y-0.5 text-xs">

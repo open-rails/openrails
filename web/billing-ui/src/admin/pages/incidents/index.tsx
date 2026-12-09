@@ -52,17 +52,28 @@ import type { Incident } from "#orck/wire"
 
 import { IncidentBadges } from "./badges"
 import {
+  actionButtonVariant,
   actionDoes,
   actionGrant,
   actionLabel,
+  actionSide,
+  actionWritesProvider,
+  DRIFT_TYPE_LABELS,
+  DRIFT_TYPES,
   incidentBulkActions,
   incidentPath,
+  isDriftType,
   SEVERITIES,
   severityTone,
   STATES,
   type ActionGrant,
 } from "./model"
-import { incidentListSubtitle } from "./summary"
+import {
+  aggregateBlastRadius,
+  formatBigIntTotals,
+  formatZeroAmount,
+  incidentListSubtitle,
+} from "./summary"
 
 export function IncidentsPage() {
   return useMerchantConfig() ? <Incidents /> : null
@@ -83,7 +94,6 @@ function Incidents() {
   const pendingUpdates = usePendingActionsUpdates()
   const may = (action: string) => {
     const grants: Record<ActionGrant, boolean> = {
-      config: configUpdates,
       customer: customerUpdates,
       pending: pendingUpdates,
     }
@@ -99,6 +109,7 @@ function Incidents() {
     "open") as Incident["status"]
   const severity = params.get("severity") ?? ""
   const type = params.get("type") ?? ""
+  const driftFilterActive = type === "drift.*" || isDriftType(type)
   const needsPerson = params.get("needs_person") === "1"
   const unacknowledged = params.get("acknowledged") === "0"
   const snoozed = status === "open" && params.get("snoozed") === "1"
@@ -242,6 +253,17 @@ function Incidents() {
           </select>
         </div>
         <TypeFilter key={type} type={type} onChange={(t) => set("type", t)} />
+        {!deployment && (
+          <Button
+            size="sm"
+            variant={driftFilterActive ? "default" : "outline"}
+            aria-pressed={driftFilterActive}
+            data-testid="filter-drift"
+            onClick={() => set("type", driftFilterActive ? "" : "drift.*")}
+          >
+            <AdminMessage id={"Drift"} />
+          </Button>
+        )}
         <Button
           size="sm"
           variant={needsPerson ? "default" : "outline"}
@@ -269,6 +291,34 @@ function Incidents() {
           </Button>
         )}
       </div>
+      {!deployment && driftFilterActive && (
+        <div
+          className="flex flex-wrap items-center gap-1.5"
+          role="group"
+          aria-label={text("Drift type")}
+          data-testid="drift-type-filters"
+        >
+          <Button
+            size="sm"
+            variant={type === "drift.*" ? "default" : "outline"}
+            aria-pressed={type === "drift.*"}
+            onClick={() => set("type", "drift.*")}
+          >
+            <AdminMessage id={"All drift"} />
+          </Button>
+          {DRIFT_TYPES.map((dt) => (
+            <Button
+              key={dt}
+              size="sm"
+              variant={type === dt ? "default" : "outline"}
+              aria-pressed={type === dt}
+              onClick={() => set("type", dt)}
+            >
+              {text(DRIFT_TYPE_LABELS[dt])}
+            </Button>
+          ))}
+        </div>
+      )}
       {error ? (
         <p role="alert" className="text-sm text-destructive">
           {text(errorText(error).text)}
@@ -307,22 +357,17 @@ function Incidents() {
                 </Button>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
-                {sharedBulkActions.map((action) => {
-                  const secondary =
-                    action === "cancel_provider_schedule" &&
-                    sharedBulkActions.includes("cancel_and_refund")
-                  return (
-                    <Button
-                      key={action}
-                      size="sm"
-                      variant={secondary ? "outline" : "destructive"}
-                      onClick={() => setBulkAction(action)}
-                    >
-                      {text(actionLabel(action, sharedType))} (
-                      {selectedIncidents.length})
-                    </Button>
-                  )
-                })}
+                {sharedBulkActions.map((action) => (
+                  <Button
+                    key={action}
+                    size="sm"
+                    variant={actionButtonVariant(action, sharedBulkActions)}
+                    onClick={() => setBulkAction(action)}
+                  >
+                    {text(actionLabel(action, sharedType))} (
+                    {selectedIncidents.length})
+                  </Button>
+                ))}
               </div>
             </div>
           )}
@@ -463,7 +508,7 @@ function TypeFilter({
         id={adminId("incident-type")}
         className="h-8 w-56"
         value={typed}
-        placeholder={text("Any type, or a prefix like pull.*")}
+        placeholder={text("Any type, or a prefix like drift.*")}
         onChange={(event) => setTyped(event.target.value)}
         onBlur={apply}
       />
@@ -490,7 +535,7 @@ function BulkIncidentsDialog({
   const { adminMutations, adminQueries, toast } = useAdminServices()
   const queryClient = useQueryClient()
   const acting = useMutation(adminMutations.actOnIncident(queryClient))
-  const provider = actionGrant(action) !== "config"
+  const provider = actionWritesProvider(action)
   const { data: controls } = useQuery({
     ...adminQueries.merchantControls(),
     enabled: provider,
@@ -500,6 +545,13 @@ function BulkIncidentsDialog({
   const trimmed = reason.trim()
   const label = text(actionLabel(action, incidentType))
   const description = text(actionDoes(action, incidentType))
+  const bulkBlast = aggregateBlastRadius(incidents.map((inc) => inc.evidence))
+  const bulkTotalBilled = formatBigIntTotals(bulkBlast.totalBilledByCurrency)
+  const bulkRefund = formatBigIntTotals(bulkBlast.recommendedRefundByCurrency)
+  const confirmVariant =
+    actionSide(action) === "match_psp" || action === "grant_access"
+      ? "default"
+      : "destructive"
 
   const submit = async () => {
     setBusy(true)
@@ -562,6 +614,44 @@ function BulkIncidentsDialog({
         </DialogHeader>
         <div className="grid gap-2 text-sm">
           <p>{description}</p>
+          {bulkBlast.itemCount > 0 && (
+            <div
+              className="grid gap-1 rounded-md border bg-muted/30 p-2.5 text-xs"
+              data-testid="bulk-blast-radius"
+            >
+              {bulkTotalBilled && (
+                <p>
+                  <span className="text-muted-foreground">
+                    {text("Total billed")}:{" "}
+                  </span>
+                  <span className="font-medium">{bulkTotalBilled}</span>
+                </p>
+              )}
+              {action === "cancel_and_refund" ? (
+                <p>
+                  <span className="text-muted-foreground">
+                    {text("Estimated refund")}:{" "}
+                  </span>
+                  <span className="font-medium">
+                    {bulkRefund ?? formatZeroAmount()}
+                    {bulkBlast.refundableChargeCount > 0
+                      ? ` (${bulkBlast.refundableChargeCount})`
+                      : ""}
+                  </span>
+                </p>
+              ) : action === "cancel_provider_schedule" ||
+                action === "adopt_or_revive" ? (
+                <p>
+                  <span className="text-muted-foreground">
+                    {text("Refund issued")}:{" "}
+                  </span>
+                  <span className="font-medium">
+                    {formatZeroAmount()} ({text("no refund")})
+                  </span>
+                </p>
+              ) : null}
+            </div>
+          )}
           {provider && controls?.writes === "readonly" && (
             <p className="font-medium" data-testid="writes-note">
               <AdminMessage
@@ -591,7 +681,7 @@ function BulkIncidentsDialog({
             <AdminMessage id={"Cancel"} />
           </Button>
           <Button
-            variant="destructive"
+            variant={confirmVariant}
             disabled={busy || !trimmed}
             onClick={() => void submit()}
           >
