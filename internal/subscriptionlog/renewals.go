@@ -9,9 +9,44 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/hostevents"
+	"github.com/open-rails/openrails/internal/incidents"
 )
+
+// raiseRenewalAfterRefund raises renewal.after_refund when the write renews
+// s on a charge (its latest on a bill ending past the old paid-through)
+// whose previous charge was fully refunded at or before it.
+func raiseRenewalAfterRefund(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, decision string) error {
+	if !renewed(old, s, decision) {
+		return nil
+	}
+	payment, err := q.GetRenewalAfterRefund(ctx, gen.GetRenewalAfterRefundParams{
+		MerchantID:           s.MerchantID,
+		SubscriptionID:       s.ID,
+		PreviousPeriodEndsAt: *old.CurrentPeriodEndsAt,
+	})
+	if db.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("check the renewal's previous charge for a full refund: %w", err)
+	}
+	key := billing.PaymentID(payment.ID).String()
+	evidence, _ := json.Marshal(map[string]any{
+		"subscription_id":     billing.SubscriptionID(s.ID).String(),
+		"customer_id":         billing.CustomerID(s.CustomerID).String(),
+		"payment_id":          key,
+		"amount":              payment.Amount,
+		"currency":            payment.Currency,
+		"refunded_payment_id": billing.PaymentID(payment.RefundedPaymentID).String(),
+	})
+	_, err = incidents.Raise(ctx, q, incidents.Incident{
+		Merchant: s.MerchantID, PSP: payment.PspID, Type: incidents.RenewalAfterRefund, Subject: key, Evidence: evidence,
+	})
+	return err
+}
 
 // voidEndedRenewals voids a canceled or deleted subscription's open renewal
 // invoices the engine collects, each told to the host once (invoice.voided).

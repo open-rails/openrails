@@ -165,6 +165,9 @@ func Changed(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscriptio
 	if err := recordHostEvents(ctx, q, old, s, by.Decision); err != nil {
 		return err
 	}
+	if err := raiseRenewalAfterRefund(ctx, q, old, s, by.Decision); err != nil {
+		return err
+	}
 	if old == nil {
 		return nil
 	}

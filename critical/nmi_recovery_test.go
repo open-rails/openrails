@@ -836,6 +836,35 @@ func TestRecordedRenewals(t *testing.T) {
 		require.Empty(t, p.charges(), "nothing is charged")
 	})
 
+	t.Run("OR-J60-S54/an-nmi-rebill-a-read-repairs-after-a-full-refund-is-raised-for-review", func(t *testing.T) {
+		for _, refund := range []string{refundedBeforeRenewal, notRefunded, refundedAfterRenewal} {
+			t.Run(refund, func(t *testing.T) {
+				a, p, sub := nmiMembership(t)
+				armDestructive(t, a, true)
+				first := onlyCharge(t, a, sub)
+				due := *sub.CurrentPeriodEndsAt
+				if refund == refundedBeforeRenewal {
+					a.clock.Advance(time.Hour)
+					refundInFull(t, a, first)
+				}
+				// NMI rebills at the period's end; its callback never arrives.
+				p.core.AddScheduleSale(*sub.RailSubscriptionID, due)
+				p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
+				require.NoError(t, p.persist(t.Context()))
+				a.clock.advanceTo(due.Add(25 * time.Hour))
+				if refund == refundedAfterRenewal {
+					refundInFull(t, a, first)
+				}
+				runRegistered(t, startFleet(t, a.world), "openrails.billing_pass", 2)
+				eventually(t, func() bool {
+					current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+					return err == nil && current.CurrentPeriodStartsAt.Equal(due)
+				}, 20*time.Second, 20*time.Millisecond, "a read accepts NMI's rebill")
+				requireRenewalAfterRefund(t, a, sub, first, refund == refundedBeforeRenewal)
+			})
+		}
+	})
+
 	t.Run("OR-J15-S122/a-payment-recorded-since-the-period-end-is-no-renewal-the-due-pass-asks-nmi", func(t *testing.T) {
 		a, p, sub := nmiMembership(t)
 		schedule, started, due := *sub.RailSubscriptionID, sub.CurrentPeriodStartsAt.UTC(), sub.CurrentPeriodEndsAt.UTC()
