@@ -5589,13 +5589,13 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
         cancel_type: "user",
         canceled_at: "2026-10-01T13:12:00Z",
         schedule_active: true,
-        recommendation: {
-          action: "refund_charge",
-          params: {
+        actions: {
+          refund_charge: {
             refund_payment_id: payId,
             refund_reason: "charged_after_cancel",
           },
         },
+        recommended_action: "refund_charge",
       },
       remote: {
         transaction_id: "txn_999",
@@ -5770,15 +5770,35 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     assert.ok(ackHtml.includes(customerId))
   })
 
-  it("renders billing.duplicate incident detail with hydrated customer, structured duplicate/kept links, and hidden recommendation.params", () => {
+  it("renders drift.duplicate_billing incident detail with side-by-side PSP vs Local comparison, upfront blast radius, hydrated customer, and hidden internal action params", () => {
     const customerId = "019d0000-0000-7000-8000-000000000555"
     const dupSubId = "sub_019d0000-0000-7000-8000-000000000666"
     const keptSubId = "sub_019d0000-0000-7000-8000-000000000777"
     const payId = "pay_019d0000-0000-7000-8000-000000000888"
     const dupBody = {
+      drift_class: "duplicate_billing",
       customer_id: customerId,
       product_key: "pro",
-      match: "customer_id",
+      match: "customer",
+      provider_schedule: {
+        psp_id: "psp_1",
+        rail: "nmi",
+        rail_subscription_id: "nmi-dup-99",
+        status: "active",
+        raw_status: "active",
+        amount: 10000000,
+        currency: "USD",
+        interval_months: 1,
+        next_billing_at: "2026-11-01T10:00:00Z",
+        observed_at: "2026-10-01T12:00:00Z",
+        observation_source: "roster",
+      },
+      local_subscription: {
+        subscription_id: dupSubId,
+        status: "active",
+        amount: 10000000,
+        currency: "USD",
+      },
       duplicate: {
         subscription_id: dupSubId,
         amount: "10000000",
@@ -5790,126 +5810,181 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
         amount: "10000000",
         currency: "USD",
         rail: "stripe",
+        status: "active",
+        started_at: "2026-08-01T10:00:00Z",
       },
-      charges: [
-        {
-          payment_id: payId,
-          amount: "10000000",
-          currency: "USD",
-          purchased_at: "2026-10-01T10:00:00Z",
-        },
-      ],
+      blast_radius: {
+        currency: "USD",
+        months_billed: 2,
+        total_billed: 20000000,
+        recommended_refund_amount: 20000000,
+        refundable_charges: [
+          {
+            payment_id: payId,
+            transaction_id: "txn_dup_1",
+            occurred_at: "2026-10-01T10:00:00Z",
+            amount: 10000000,
+            refunded_amount: 0,
+            refundable_amount: 10000000,
+            currency: "USD",
+            refundable: true,
+          },
+        ],
+      },
       refundable_totals: { USD: "20000000" },
-      recommendation: {
-        action: "cancel_and_refund",
-        params: {
+      actions: {
+        cancel_and_refund: {
+          subscription_id: dupSubId,
+          kept_subscription_id: keptSubId,
+        },
+        cancel_provider_schedule: {
           subscription_id: dupSubId,
           kept_subscription_id: keptSubId,
         },
       },
+      recommended_action: "cancel_and_refund",
+    }
+    const seedDup = (qc, services) => {
+      qc.setQueryData(
+        services.adminQueries.incident("inc_dup_1").queryKey,
+        {
+          id: "inc_dup_1",
+          deployment: false,
+          type: "drift.duplicate_billing",
+          label: "Customer billed twice",
+          severity: "critical",
+          status: "open",
+          needs_person: true,
+          subject: "subscription",
+          provider: "self",
+          psp_id: "psp_1",
+          open_items: 1,
+          items_dropped: 0,
+          episode: 1,
+          opened_at: "2026-10-01T12:00:00Z",
+          last_seen_at: "2026-10-01T12:00:00Z",
+          acknowledged_at: null,
+          acknowledged_by: null,
+          snoozed_until: null,
+          resolved_at: null,
+          resolved_by: null,
+          reason: null,
+          hold: null,
+          expires_at: null,
+          fix: "Cancel and refund the duplicate subscription.",
+          action: null,
+          evidence: null,
+          actions: ["cancel_and_refund", "cancel_provider_schedule"],
+        }
+      )
+      qc.setQueryData(
+        services.adminQueries.incidentItems(
+          "inc_dup_1",
+          { limit: 25, cursor: "" },
+          false
+        ).queryKey,
+        {
+          data: [
+            {
+              key: "dup:1",
+              body: dupBody,
+              first_seen_at: "2026-10-01T12:00:00Z",
+              last_seen_at: "2026-10-01T12:00:00Z",
+              cleared_at: null,
+              dismissed_at: null,
+              dismissed_by: null,
+              action: null,
+              acted_by: null,
+              acted_at: null,
+              action_failed: false,
+              failed_operation_ids: [],
+              actions: ["cancel_and_refund", "cancel_provider_schedule"],
+            },
+          ],
+          next_cursor: "",
+        }
+      )
+      qc.setQueryData(
+        services.adminQueries.customer(customerId).queryKey,
+        {
+          id: customerId,
+          key: null,
+          contact: {
+            name: "Sam Member",
+            email: "sam@example.com",
+            username: null,
+          },
+          created_at: "2026-01-01T00:00:00Z",
+          settings: {},
+          credit_balances: [],
+          default_payment_method_id: null,
+          default_address_id: null,
+          payment_summaries: [],
+          tax_address: null,
+          tax_id: null,
+          tax_exempt: "none",
+        }
+      )
     }
     const html = renderWithServices(React.createElement(IncidentDetailPage), {
       pathname: "/admin/billing/ops/incidents/inc_dup_1",
       params: { id: "inc_dup_1" },
       access: { admin: "update", merchant_config: "update" },
-      seed: (qc, services) => {
-        qc.setQueryData(
-          services.adminQueries.incident("inc_dup_1").queryKey,
-          {
-            id: "inc_dup_1",
-            deployment: false,
-            type: "billing.duplicate",
-            label: "Customer billed twice",
-            severity: "high",
-            status: "open",
-            needs_person: true,
-            subject: "subscription",
-            provider: null,
-            psp_id: null,
-            open_items: 1,
-            items_dropped: 0,
-            episode: 1,
-            opened_at: "2026-10-01T12:00:00Z",
-            last_seen_at: "2026-10-01T12:00:00Z",
-            acknowledged_at: null,
-            acknowledged_by: null,
-            snoozed_until: null,
-            resolved_at: null,
-            resolved_by: null,
-            reason: null,
-            hold: null,
-            expires_at: null,
-            fix: "Cancel and refund the duplicate subscription.",
-            action: null,
-            evidence: null,
-            actions: ["cancel_and_refund"],
-          }
-        )
-        qc.setQueryData(
-          services.adminQueries.incidentItems(
-            "inc_dup_1",
-            { limit: 25, cursor: "" },
-            false
-          ).queryKey,
-          {
-            data: [
-              {
-                key: "dup:1",
-                body: dupBody,
-                first_seen_at: "2026-10-01T12:00:00Z",
-                last_seen_at: "2026-10-01T12:00:00Z",
-                cleared_at: null,
-                dismissed_at: null,
-                dismissed_by: null,
-                action: null,
-                acted_by: null,
-                acted_at: null,
-                action_failed: false,
-                failed_operation_ids: [],
-                actions: ["cancel_and_refund"],
-              },
-            ],
-            next_cursor: "",
-          }
-        )
-        qc.setQueryData(
-          services.adminQueries.customer(customerId).queryKey,
-          {
-            id: customerId,
-            key: null,
-            contact: {
-              name: "Sam Member",
-              email: "sam@example.com",
-              username: null,
-            },
-            created_at: "2026-01-01T00:00:00Z",
-            settings: {},
-            credit_balances: [],
-            default_payment_method_id: null,
-            default_address_id: null,
-            payment_summaries: [],
-            tax_address: null,
-            tax_id: null,
-            tax_exempt: "none",
-          }
-        )
-      },
+      seed: seedDup,
     })
 
     assert.ok(html.includes("Sam Member (sam@example.com)"))
-    assert.ok(html.includes('data-testid="duplicate-item-summary"'))
+    assert.ok(html.includes('data-testid="incident-drift-badge"'))
+    assert.ok(html.includes("Duplicate billing"))
+    assert.ok(html.includes('data-testid="drift-item-card"'))
+    assert.ok(html.includes('data-testid="drift-provider-schedule"'))
+    assert.ok(html.includes('data-testid="drift-local-subscription"'))
+    assert.ok(html.includes('data-testid="drift-kept-subscription"'))
+    assert.ok(html.includes('data-testid="drift-blast-radius"'))
+    assert.ok(html.includes('data-testid="blast-refundable-charges"'))
+    assert.ok(html.includes("Provider Schedule (PSP Truth)"))
+    assert.ok(html.includes("Local Subscription (Merchant Intent)"))
+    assert.ok(html.includes("nmi-dup-99"))
+    assert.ok(html.includes("Every month"))
     assert.ok(html.includes(`/subscriptions/${dupSubId}`))
     assert.ok(html.includes(`/subscriptions/${keptSubId}`))
     assert.ok(html.includes(`/payments/${payId}`))
+    assert.ok(html.includes("txn_dup_1"))
     assert.ok(html.includes('data-field="refundable_totals"'))
     assert.ok(html.includes("$20.00"))
-    assert.ok(html.includes("Cancel and refund"))
+    assert.ok(html.includes("$0.00 (no refund)"))
+    assert.ok(html.includes("Cancel and refund ($20.00)"))
+    assert.ok(html.includes("Cancel at PSP (no refund)"))
+    assert.ok(html.includes('data-testid="recommended-badge"'))
     assert.equal(html.includes("kept_subscription_id"), false)
     assert.ok(html.includes('data-testid="technical-details"'))
+
+    // Read-only staff sees the full comparison and expandable charges with zero <button> elements inside the item card.
+    const readOnlyHtml = renderWithServices(
+      React.createElement(IncidentDetailPage),
+      {
+        pathname: "/admin/billing/ops/incidents/inc_dup_1",
+        params: { id: "inc_dup_1" },
+        access: { admin: "read", merchant_config: "read" },
+        seed: seedDup,
+      }
+    )
+    const itemIdx = readOnlyHtml.indexOf('data-item="dup:1"')
+    assert.ok(itemIdx > 0)
+    const itemFragment = readOnlyHtml.slice(itemIdx)
+    assert.equal(
+      itemFragment.includes("<button"),
+      false,
+      "read-only drift item must contain zero button elements"
+    )
+    assert.ok(itemFragment.includes('data-testid="blast-refundable-charges"'))
   })
 
-  it("renders cancel_provider_schedule alongside cancel_and_refund on billing.duplicate detail and list bulk selection", async () => {
+  it("supports unified drift.* labels, multi-action parsing, symmetric Match PSP vs Match Local actions, blast radius aggregation, drift filtering, and bulk triage", async () => {
     const model = await ssr.ssrLoadModule("/src/admin/pages/incidents/model.ts")
+    const summaryMod = await ssr.ssrLoadModule(
+      "/src/admin/pages/incidents/summary.ts"
+    )
     const { IncidentsPage } = await ssr.ssrLoadModule(
       "/src/admin/pages/incidents/index.tsx"
     )
@@ -5917,34 +5992,106 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
       "/src/admin/messages.ts"
     )
 
-    // Incident-type-aware copy distinguishes billing.duplicate cancel-only from orphaned schedule stop.
+    // Dead envelope actions are removed cleanly.
+    assert.equal("deliver_envelope" in model.ACTIONS, false)
+    assert.equal("discard_envelope" in model.ACTIONS, false)
+
+    // Canonical drift.* badge labels.
     assert.equal(
-      model.actionLabel("cancel_provider_schedule", "billing.duplicate"),
-      "Cancel duplicate schedule (no refund)"
+      model.driftBadgeLabel("drift.duplicate_billing"),
+      "Duplicate billing"
     )
     assert.equal(
-      model.actionLabel(
-        "cancel_provider_schedule",
-        "pull.subscription.orphaned_schedule"
-      ),
-      "Stop the provider's schedule"
+      model.driftBadgeLabel("drift.still_billing_canceled"),
+      "Still billing canceled"
+    )
+    assert.equal(
+      model.driftBadgeLabel("drift.unlinked_schedule"),
+      "Unlinked schedule"
+    )
+    assert.equal(
+      model.driftBadgeLabel("drift.provider_ended"),
+      "Ended at provider"
+    )
+    assert.equal(
+      model.driftBadgeLabel("drift.terms_mismatch"),
+      "Terms mismatch"
+    )
+    assert.equal(model.driftBadgeLabel("pull.charge.after_cancel"), null)
+
+    // Contextual adopt_or_revive and cancel_provider_schedule labels & descriptions.
+    assert.equal(
+      model.actionLabel("adopt_or_revive", "drift.still_billing_canceled"),
+      "Revive local subscription"
+    )
+    assert.equal(
+      model.actionLabel("adopt_or_revive", "drift.unlinked_schedule"),
+      "Adopt into local book"
+    )
+    assert.equal(
+      model.actionLabel("adopt_or_revive", "drift.provider_ended"),
+      "Accept provider end"
+    )
+    assert.equal(
+      model.actionLabel("adopt_or_revive", "drift.terms_mismatch"),
+      "Adopt provider terms"
+    )
+    assert.equal(
+      model.actionLabel("cancel_provider_schedule", "drift.duplicate_billing"),
+      "Cancel at PSP (no refund)"
     )
     assert.ok(
       model
-        .actionDoes("cancel_provider_schedule", "billing.duplicate")
+        .actionDoes("cancel_provider_schedule", "drift.duplicate_billing")
         .includes("without issuing any refund")
     )
+    assert.equal(model.actionSide("adopt_or_revive"), "match_psp")
+    assert.equal(model.actionSide("cancel_provider_schedule"), "match_local")
+    assert.equal(model.actionSide("cancel_and_refund"), "match_local")
+    assert.equal(model.actionWritesProvider("adopt_or_revive"), false)
+    assert.equal(model.actionWritesProvider("cancel_provider_schedule"), true)
+    assert.equal(model.actionWritesProvider("cancel_and_refund"), true)
 
-    // incidentBulkActions scopes billing.duplicate actions by subject.
-    const baseInc = {
+    // Multi-action offers parsing (both top-level and nested under local).
+    const topOffers = model.parseActionOffers({
+      actions: {
+        adopt_or_revive: { subscription_id: "sub_1" },
+        cancel_provider_schedule: { rail_subscription_id: "123" },
+        cancel_and_refund: { payment_ids: ["pay_1"] },
+      },
+      recommended_action: "cancel_and_refund",
+    })
+    assert.equal(topOffers?.recommendedAction, "cancel_and_refund")
+    assert.deepEqual(Object.keys(topOffers?.actions ?? {}).sort(), [
+      "adopt_or_revive",
+      "cancel_and_refund",
+      "cancel_provider_schedule",
+    ])
+    const nestedOffers = model.parseActionOffers({
+      local: {
+        actions: {
+          adopt_or_revive: { rail_subscription_id: "r_1" },
+          cancel_provider_schedule: { rail_subscription_id: "r_1" },
+        },
+        recommended_action: "adopt_or_revive",
+      },
+    })
+    assert.equal(nestedOffers?.recommendedAction, "adopt_or_revive")
+    assert.deepEqual(Object.keys(nestedOffers?.actions ?? {}).sort(), [
+      "adopt_or_revive",
+      "cancel_provider_schedule",
+    ])
+
+    // incidentBulkActions supports drift.* actions and scopes by evidence offers or subject.
+    const baseDupInc = {
       id: "inc_dup_sb_1",
       deployment: false,
-      type: "billing.duplicate",
+      type: "drift.duplicate_billing",
       label: "Customer billed twice",
       severity: "critical",
       status: "open",
       needs_person: true,
-      subject: "still_billing_canceled:sub-1",
+      subject: "duplicate:sub-1:sub-2",
       provider: "self",
       psp_id: null,
       open_items: 1,
@@ -5969,26 +6116,144 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
         "refund_charge",
       ],
     }
-    assert.deepEqual(model.incidentBulkActions(baseInc), [
+    assert.deepEqual(model.incidentBulkActions(baseDupInc), [
       "cancel_and_refund",
       "cancel_provider_schedule",
     ])
     assert.deepEqual(
-      model.incidentBulkActions({ ...baseInc, subject: "charge" }),
+      model.incidentBulkActions({ ...baseDupInc, subject: "charge" }),
       ["refund_charge"]
     )
     assert.deepEqual(
-      model.incidentBulkActions({ ...baseInc, open_items: 2 }),
+      model.incidentBulkActions({ ...baseDupInc, open_items: 2 }),
       []
     )
+    const stillBillingInc = {
+      ...baseDupInc,
+      id: "inc_sb_1",
+      type: "drift.still_billing_canceled",
+      label: "Canceled subscription still billing at provider",
+      subject: "subscription:sub-solo-1",
+      actions: [
+        "adopt_or_revive",
+        "cancel_provider_schedule",
+        "cancel_and_refund",
+      ],
+      evidence: {
+        product_key: "pro_monthly",
+        rail: "nmi",
+        blast_radius: {
+          currency: "USD",
+          months_billed: 3,
+          total_billed: 29970000,
+          recommended_refund_amount: 29970000,
+          refundable_charges: [],
+        },
+        actions: {
+          adopt_or_revive: { subscription_id: "sub_solo_1" },
+          cancel_provider_schedule: { subscription_id: "sub_solo_1" },
+          cancel_and_refund: { subscription_id: "sub_solo_1" },
+        },
+        recommended_action: "cancel_and_refund",
+      },
+    }
+    assert.deepEqual(model.incidentBulkActions(stillBillingInc), [
+      "adopt_or_revive",
+      "cancel_provider_schedule",
+      "cancel_and_refund",
+    ])
+    const sbSubtitle = summaryMod.incidentListSubtitle(stillBillingInc)
+    assert.ok(sbSubtitle.includes("pro_monthly"))
+    assert.ok(sbSubtitle.includes("NMI"))
+    assert.ok(sbSubtitle.includes("3 months billed"))
+    assert.ok(sbSubtitle.includes("$29.97 billed"))
+    assert.ok(sbSubtitle.includes("$29.97 refundable"))
 
-    // Detail page with 2 duplicate items renders both buttons and multi-item selection.
-    const dupItem = (key) => ({
+    // Aggregate blast radius across multiple items sums per currency cleanly.
+    const agg = summaryMod.aggregateBlastRadius([
+      stillBillingInc.evidence,
+      {
+        blast_radius: {
+          currency: "USD",
+          months_billed: 1,
+          total_billed: 9990000,
+          recommended_refund_amount: 9990000,
+          refundable_charges: [
+            {
+              payment_id: "pay_a",
+              amount: 9990000,
+              refunded_amount: 0,
+              refundable_amount: 9990000,
+              currency: "USD",
+              refundable: true,
+            },
+          ],
+        },
+      },
+    ])
+    assert.equal(agg.itemCount, 2)
+    assert.equal(agg.refundableChargeCount, 1)
+    assert.equal(
+      summaryMod.formatBigIntTotals(agg.totalBilledByCurrency),
+      "$39.96"
+    )
+    assert.equal(
+      summaryMod.formatBigIntTotals(agg.recommendedRefundByCurrency),
+      "$39.96"
+    )
+
+    // Detail page for drift.still_billing_canceled renders symmetric Match PSP vs Match Local bars,
+    // side-by-side provider_schedule vs local_subscription, blast_radius, and multi-item selection.
+    const stillBillingItem = (key, subId) => ({
       key,
       body: {
+        drift_class: "still_billing_canceled_solo",
         customer_id: "019d0000-0000-7000-8000-000000000555",
-        duplicate: { subscription_id: `sub_${key}` },
-        kept: { subscription_id: "sub_kept_1" },
+        product_key: "pro_monthly",
+        provider_schedule: {
+          psp_id: "psp_1",
+          rail: "nmi",
+          rail_subscription_id: `nmi-${key}`,
+          status: "active",
+          amount: 9990000,
+          currency: "USD",
+          interval_months: 1,
+          next_billing_at: "2026-12-15T00:00:00Z",
+          observed_at: "2026-12-09T06:00:00Z",
+        },
+        local_subscription: {
+          subscription_id: subId,
+          status: "ended",
+          sub_status: "user_cancel",
+          cancel_type: "user",
+          ended_at: "2026-09-01T00:00:00Z",
+          amount: 9990000,
+          currency: "USD",
+        },
+        blast_radius: {
+          currency: "USD",
+          months_billed: 3,
+          total_billed: 29970000,
+          recommended_refund_amount: 29970000,
+          refundable_charges: [
+            {
+              payment_id: `pay_${key}_1`,
+              transaction_id: `txn_${key}_1`,
+              occurred_at: "2026-11-15T00:00:00Z",
+              amount: 9990000,
+              refunded_amount: 0,
+              refundable_amount: 9990000,
+              currency: "USD",
+              refundable: true,
+            },
+          ],
+        },
+        actions: {
+          adopt_or_revive: { subscription_id: subId },
+          cancel_provider_schedule: { subscription_id: subId },
+          cancel_and_refund: { subscription_id: subId },
+        },
+        recommended_action: "cancel_and_refund",
       },
       first_seen_at: "2026-10-01T12:00:00Z",
       last_seen_at: "2026-10-01T12:00:00Z",
@@ -6000,41 +6265,59 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
       acted_at: null,
       action_failed: false,
       failed_operation_ids: [],
-      actions: ["cancel_and_refund", "cancel_provider_schedule"],
+      actions: [
+        "adopt_or_revive",
+        "cancel_provider_schedule",
+        "cancel_and_refund",
+      ],
     })
-    const detailHtml = renderWithServices(
+    const sbDetailHtml = renderWithServices(
       React.createElement(IncidentDetailPage),
       {
-        pathname: "/admin/billing/ops/incidents/inc_dup_multi",
-        params: { id: "inc_dup_multi" },
+        pathname: "/admin/billing/ops/incidents/inc_sb_multi",
+        params: { id: "inc_sb_multi" },
         access: { admin: "update", merchant_config: "update" },
         seed: (qc, services) => {
           qc.setQueryData(
-            services.adminQueries.incident("inc_dup_multi").queryKey,
-            { ...baseInc, id: "inc_dup_multi", subject: "subscription", open_items: 2 }
+            services.adminQueries.incident("inc_sb_multi").queryKey,
+            { ...stillBillingInc, id: "inc_sb_multi", open_items: 2 }
           )
           qc.setQueryData(
             services.adminQueries.incidentItems(
-              "inc_dup_multi",
+              "inc_sb_multi",
               { limit: 25, cursor: "" },
               false
             ).queryKey,
             {
-              data: [dupItem("dup:1"), dupItem("dup:2")],
+              data: [
+                stillBillingItem("sub:1", "sub_1"),
+                stillBillingItem("sub:2", "sub_2"),
+              ],
               next_cursor: "",
             }
           )
         },
       }
     )
-    assert.ok(detailHtml.includes("Cancel and refund"))
-    assert.ok(detailHtml.includes("Cancel duplicate schedule (no refund)"))
-    assert.ok(detailHtml.includes("Select all"))
-    assert.ok(detailHtml.includes('aria-label="Select record"'))
+    assert.ok(sbDetailHtml.includes('data-testid="drift-action-bar"'))
+    assert.ok(sbDetailHtml.includes('data-action-group="match_psp"'))
+    assert.ok(sbDetailHtml.includes('data-action-group="match_local"'))
+    assert.ok(sbDetailHtml.includes("Match PSP"))
+    assert.ok(sbDetailHtml.includes("Match Local"))
+    assert.ok(sbDetailHtml.includes("Revive local subscription"))
+    assert.ok(sbDetailHtml.includes("Cancel at PSP (no refund)"))
+    assert.ok(sbDetailHtml.includes("Cancel and refund ($29.97)"))
+    assert.ok(sbDetailHtml.includes('data-testid="blast-months-billed">3<'))
+    assert.ok(sbDetailHtml.includes('data-testid="blast-total-billed">$29.97<'))
+    assert.ok(sbDetailHtml.includes("user_cancel"))
+    assert.ok(sbDetailHtml.includes("Select all"))
+    assert.ok(sbDetailHtml.includes('aria-label="Select record"'))
 
-    // Incidents list page renders selection checkboxes for single-item open duplicates.
+    // Incidents list page renders Drift quick filter, drift sub-type filter bar when active,
+    // drift badges, and selection checkboxes for single-item drift incidents.
     const listHtml = renderWithServices(React.createElement(IncidentsPage), {
       pathname: "/admin/billing/ops/incidents",
+      search: "?type=drift.*",
       access: { admin: "update", merchant_config: "update" },
       seed: (qc, services) => {
         qc.setQueryData(
@@ -6043,23 +6326,62 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
               scope: undefined,
               status: "open",
               severity: undefined,
-              type: undefined,
+              type: "drift.*",
               needs_person: undefined,
               acknowledged: undefined,
               include_snoozed: undefined,
             },
             { limit: 25, cursor: "" }
           ).queryKey,
-          { data: [baseInc], next_cursor: "" }
+          { data: [baseDupInc, stillBillingInc], next_cursor: "" }
         )
       },
     })
+    assert.ok(listHtml.includes('data-testid="filter-drift"'))
+    assert.ok(listHtml.includes('data-testid="drift-type-filters"'))
+    assert.ok(listHtml.includes("All drift"))
+    assert.ok(listHtml.includes("Still billing canceled"))
+    assert.ok(listHtml.includes("Unlinked schedule"))
+    assert.ok(listHtml.includes("Ended at provider"))
+    assert.ok(listHtml.includes("Terms mismatch"))
     assert.ok(listHtml.includes('aria-label="Select incident"'))
     assert.ok(listHtml.includes('aria-label="Select all"'))
 
     for (const key of [
-      "Cancel duplicate schedule (no refund)",
+      "Drift",
+      "All drift",
+      "Drift type",
+      "Duplicate billing",
+      "Still billing canceled",
+      "Unlinked schedule",
+      "Ended at provider",
+      "Terms mismatch",
+      "Any type, or a prefix like drift.*",
+      "Adopt / Revive",
+      "Revive local subscription",
+      "Adopt into local book",
+      "Accept provider end",
+      "Adopt provider terms",
+      "Cancel at PSP (no refund)",
       "Re-reads the duplicate schedule at its provider, then cancels it at its provider and in OpenRails without issuing any refund.",
+      "Match PSP",
+      "Match Local",
+      "Recommended",
+      "Provider Schedule (PSP Truth)",
+      "Local Subscription (Merchant Intent)",
+      "No provider schedule snapshot recorded.",
+      "No local subscription linked.",
+      "Blast radius",
+      "Months billed",
+      "Total billed",
+      "Cancel and refund issues",
+      "Cancel at PSP / Adopt issues",
+      "Refundable charges",
+      "Included in refund",
+      "Not refundable",
+      "Estimated refund",
+      "Refund issued",
+      "Refund to issue",
       "Select all",
       "Select incident",
       "Select record",

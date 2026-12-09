@@ -1,15 +1,82 @@
-import { formatDay, formatStoredAmount } from "#orba/lib/format"
+import {
+  cycleLabel,
+  formatDay,
+  formatStoredAmount,
+  railLabel,
+} from "#orba/lib/format"
 import type { Customer, Incident } from "#orck/wire"
+
+import { isDriftType } from "./model"
 
 export interface DuplicateLegFacts {
   subscriptionId?: string
   amount?: string
   currency?: string
   rail?: string
+  railSubscriptionId?: string
+  status?: string
+  cancelType?: string
+  endedAt?: string
+  startedAt?: string
+  lastChargeAt?: string
+}
+
+export interface ProviderScheduleFacts {
+  pspId?: string
+  rail?: string
+  railSubscriptionId?: string
+  status?: string
+  rawStatus?: string
+  amount?: string
+  rawAmount?: string
+  currency?: string
+  intervalDays?: number
+  intervalMonths?: number
+  nextBillingAt?: string
+  lastPaidAt?: string
+  observedAt?: string
+  observationSource?: string
+  remotePlanId?: string
+  remoteCustomerRef?: string
+}
+
+export interface LocalSubscriptionFacts {
+  subscriptionId?: string
+  status?: string
+  subStatus?: string
+  cancelType?: string
+  endedAt?: string
+  amount?: string
+  currency?: string
+  currentPeriodEndsAt?: string
+  intervalMonths?: number
+  intervalHours?: number
+  rail?: string
   startedAt?: string
 }
 
+export interface BlastRadiusChargeFacts {
+  paymentId: string
+  transactionId?: string
+  occurredAt?: string
+  amount: string
+  refundedAmount: string
+  refundableAmount: string
+  currency: string
+  refundable: boolean
+}
+
+export interface BlastRadiusFacts {
+  currency?: string
+  monthsBilled: number
+  totalBilled: string
+  recommendedRefundAmount: string
+  refundableCharges: BlastRadiusChargeFacts[]
+}
+
 export interface IncidentFacts {
+  driftClass?: string
+  rail?: string
   customerId?: string
   subscriptionId?: string
   duplicateSubscriptionId?: string
@@ -29,6 +96,9 @@ export interface IncidentFacts {
   duplicate?: DuplicateLegFacts
   kept?: DuplicateLegFacts
   refundableTotals?: Record<string, string>
+  providerSchedule?: ProviderScheduleFacts
+  localSubscription?: LocalSubscriptionFacts
+  blastRadius?: BlastRadiusFacts
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -39,6 +109,34 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 
 function nonEmptyString(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() !== "" ? value : undefined
+}
+
+function numericString(value: unknown): string | undefined {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return String(Math.trunc(value))
+  }
+  return nonEmptyString(value)
+}
+
+function positiveInt(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+    return Math.trunc(value)
+  }
+  if (typeof value === "string" && /^\d+$/.test(value.trim())) {
+    const parsed = Number.parseInt(value.trim(), 10)
+    return parsed > 0 ? parsed : undefined
+  }
+  return undefined
+}
+
+function nonNegativeInt(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+    return Math.trunc(value)
+  }
+  if (typeof value === "string" && /^\d+$/.test(value.trim())) {
+    return Number.parseInt(value.trim(), 10)
+  }
+  return undefined
 }
 
 function pickString(
@@ -85,20 +183,222 @@ function extractDuplicateLeg(raw: unknown): DuplicateLegFacts | undefined {
   if (!rec) return undefined
   const leg: DuplicateLegFacts = {
     subscriptionId: nonEmptyString(rec.subscription_id),
-    amount:
-      typeof rec.amount === "number"
-        ? String(rec.amount)
-        : nonEmptyString(rec.amount),
+    amount: numericString(rec.amount),
     currency: nonEmptyString(rec.currency),
     rail: nonEmptyString(rec.rail),
+    railSubscriptionId: nonEmptyString(rec.rail_subscription_id),
+    status: nonEmptyString(rec.status),
+    cancelType: nonEmptyString(rec.cancel_type),
+    endedAt: nonEmptyString(rec.ended_at),
     startedAt: nonEmptyString(rec.started_at),
+    lastChargeAt: nonEmptyString(rec.last_charge_at),
   }
   return leg.subscriptionId || leg.amount ? leg : undefined
 }
 
-function extractLatestChargePaymentId(
+function extractProviderSchedule(
+  body: Record<string, unknown> | null,
   sources: Record<string, unknown>[]
+): ProviderScheduleFacts | undefined {
+  const fallbackRail = pickString(sources, "rail")
+  const fallbackLastPaid = pickString(
+    sources,
+    "last_billed_at",
+    "last_paid_at",
+    "charged_at"
+  )
+  const fromSnapshot = (
+    rec: Record<string, unknown>
+  ): ProviderScheduleFacts | undefined => {
+    const status =
+      nonEmptyString(rec.status) ??
+      (rec.absent_from_recurring_report === true || rec.found === false
+        ? "absent"
+        : undefined)
+    const railSubscriptionId = nonEmptyString(rec.rail_subscription_id)
+    const amount = numericString(rec.amount)
+    const rawAmount = nonEmptyString(rec.raw_amount)
+    if (!status && !railSubscriptionId && !amount && !rawAmount) {
+      return undefined
+    }
+    return {
+      pspId: nonEmptyString(rec.psp_id),
+      rail: nonEmptyString(rec.rail) ?? fallbackRail,
+      railSubscriptionId,
+      status,
+      rawStatus: nonEmptyString(rec.raw_status),
+      amount,
+      rawAmount,
+      currency: nonEmptyString(rec.currency),
+      intervalDays: positiveInt(rec.interval_days),
+      intervalMonths: positiveInt(rec.interval_months),
+      nextBillingAt:
+        nonEmptyString(rec.next_billing_at) ?? nonEmptyString(rec.next_bill_at),
+      lastPaidAt:
+        nonEmptyString(rec.last_billed_at) ??
+        nonEmptyString(rec.last_paid_at) ??
+        nonEmptyString(rec.last_charge_at) ??
+        fallbackLastPaid,
+      observedAt: nonEmptyString(rec.observed_at),
+      observationSource: nonEmptyString(rec.observation_source),
+      remotePlanId:
+        nonEmptyString(rec.remote_plan_id) ?? nonEmptyString(rec.plan_id),
+      remoteCustomerRef:
+        nonEmptyString(rec.remote_customer_ref) ??
+        nonEmptyString(rec.customer_id) ??
+        nonEmptyString(rec.email),
+    }
+  }
+
+  for (const src of sources) {
+    const explicit = asRecord(src.provider_schedule)
+    if (explicit) {
+      const parsed = fromSnapshot(explicit)
+      if (parsed) return parsed
+    }
+  }
+  if (body) {
+    const dup = asRecord(body.duplicate)
+    const dupPs = dup ? asRecord(dup.provider_schedule) : null
+    if (dupPs) {
+      const parsed = fromSnapshot(dupPs)
+      if (parsed) return parsed
+    }
+    const remote = asRecord(body.remote)
+    if (remote) {
+      const parsed = fromSnapshot(remote)
+      if (parsed) return parsed
+    }
+  }
+  return undefined
+}
+
+function extractLocalSubscription(
+  body: Record<string, unknown> | null,
+  sources: Record<string, unknown>[],
+  duplicate?: DuplicateLegFacts
+): LocalSubscriptionFacts | undefined {
+  const fromRecord = (
+    rec: Record<string, unknown>
+  ): LocalSubscriptionFacts | undefined => {
+    const subscriptionId = nonEmptyString(rec.subscription_id)
+    const status = nonEmptyString(rec.status)
+    if (!subscriptionId && !status) return undefined
+    return {
+      subscriptionId,
+      status,
+      subStatus: nonEmptyString(rec.sub_status),
+      cancelType: nonEmptyString(rec.cancel_type),
+      endedAt: nonEmptyString(rec.ended_at),
+      amount: numericString(rec.amount),
+      currency: nonEmptyString(rec.currency),
+      currentPeriodEndsAt: nonEmptyString(rec.current_period_ends_at),
+      intervalMonths:
+        positiveInt(rec.interval_months) ?? positiveInt(rec.cadence_months),
+      intervalHours:
+        positiveInt(rec.interval_hours) ?? positiveInt(rec.cadence_hours),
+      rail: nonEmptyString(rec.rail),
+      startedAt: nonEmptyString(rec.started_at),
+    }
+  }
+
+  for (const src of sources) {
+    const explicit = asRecord(src.local_subscription)
+    if (explicit) {
+      const parsed = fromRecord(explicit)
+      if (parsed) {
+        return {
+          ...parsed,
+          amount: parsed.amount ?? duplicate?.amount,
+          currency: parsed.currency ?? duplicate?.currency,
+          rail: parsed.rail ?? duplicate?.rail ?? pickString(sources, "rail"),
+          startedAt: parsed.startedAt ?? duplicate?.startedAt,
+          currentPeriodEndsAt:
+            parsed.currentPeriodEndsAt ??
+            pickString(sources, "current_period_ends_at"),
+        }
+      }
+    }
+  }
+  if (body) {
+    const local = asRecord(body.local)
+    if (local) {
+      const parsed = fromRecord(local)
+      if (parsed) return parsed
+    }
+  }
+  if (duplicate?.subscriptionId) {
+    return {
+      subscriptionId: duplicate.subscriptionId,
+      status: duplicate.status,
+      cancelType: duplicate.cancelType,
+      endedAt: duplicate.endedAt,
+      amount: duplicate.amount,
+      currency: duplicate.currency,
+      rail: duplicate.rail,
+      startedAt: duplicate.startedAt,
+    }
+  }
+  return undefined
+}
+
+function extractBlastRadius(
+  sources: Record<string, unknown>[]
+): BlastRadiusFacts | undefined {
+  for (const src of sources) {
+    const raw = asRecord(src.blast_radius)
+    if (!raw) continue
+    const rawCharges = Array.isArray(raw.refundable_charges)
+      ? raw.refundable_charges
+      : []
+    const refundableCharges: BlastRadiusChargeFacts[] = []
+    for (const entry of rawCharges) {
+      const c = asRecord(entry)
+      if (!c) continue
+      const paymentId = nonEmptyString(c.payment_id)
+      const amount = numericString(c.amount)
+      const currency =
+        nonEmptyString(c.currency) ?? nonEmptyString(raw.currency) ?? ""
+      if (!paymentId || !amount) continue
+      refundableCharges.push({
+        paymentId,
+        transactionId: nonEmptyString(c.transaction_id),
+        occurredAt:
+          nonEmptyString(c.occurred_at) ??
+          nonEmptyString(c.purchased_at) ??
+          nonEmptyString(c.charged_at),
+        amount,
+        refundedAmount: numericString(c.refunded_amount) ?? "0",
+        refundableAmount: numericString(c.refundable_amount) ?? amount,
+        currency,
+        refundable: Boolean(c.refundable),
+      })
+    }
+    const monthsBilled = nonNegativeInt(raw.months_billed) ?? 0
+    const totalBilled = numericString(raw.total_billed) ?? "0"
+    const recommendedRefundAmount =
+      numericString(raw.recommended_refund_amount) ?? "0"
+    const currency =
+      nonEmptyString(raw.currency) ?? refundableCharges[0]?.currency
+    return {
+      currency,
+      monthsBilled,
+      totalBilled,
+      recommendedRefundAmount,
+      refundableCharges,
+    }
+  }
+  return undefined
+}
+
+function extractLatestChargePaymentId(
+  sources: Record<string, unknown>[],
+  blastRadius?: BlastRadiusFacts
 ): string | undefined {
+  if (blastRadius && blastRadius.refundableCharges.length > 0) {
+    const targeted = blastRadius.refundableCharges.find((c) => c.refundable)
+    return (targeted ?? blastRadius.refundableCharges[0]).paymentId
+  }
   for (const src of sources) {
     if (!Array.isArray(src.charges) || src.charges.length === 0) continue
     let bestId: string | undefined
@@ -108,7 +408,10 @@ function extractLatestChargePaymentId(
       if (!charge) continue
       const payId = nonEmptyString(charge.payment_id)
       if (!payId) continue
-      const ts = nonEmptyString(charge.purchased_at) ?? nonEmptyString(charge.charged_at)
+      const ts =
+        nonEmptyString(charge.purchased_at) ??
+        nonEmptyString(charge.occurred_at) ??
+        nonEmptyString(charge.charged_at)
       const ms = ts ? Date.parse(ts) : NaN
       if (!bestId || (!Number.isNaN(ms) && ms >= bestMs)) {
         bestId = payId
@@ -128,8 +431,7 @@ function extractRefundableTotals(
     if (!raw) continue
     const totals: Record<string, string> = {}
     for (const [currency, amount] of Object.entries(raw)) {
-      const val =
-        typeof amount === "number" ? String(amount) : nonEmptyString(amount)
+      const val = numericString(amount)
       if (val) totals[currency] = val
     }
     if (Object.keys(totals).length > 0) return totals
@@ -137,9 +439,15 @@ function extractRefundableTotals(
   return undefined
 }
 
-// stripRecommendation removes internal recommendation payloads (including
-// recommendation.params such as refund_payment_id) recursively so they never
-// render as user-facing evidence fields or raw JSON dumps.
+// INTERNAL_ACTION_KEYS are machine action-offer keys embedded in incident
+// evidence/item bodies by internal/reconcile/recommend; they drive operator
+// buttons and must never render as raw evidence fields.
+const INTERNAL_ACTION_KEYS = new Set(["actions", "recommended_action"])
+
+// stripRecommendation removes internal action-offer payloads (`actions` and
+// `recommended_action`) recursively so internal execution parameters (such as
+// `refund_payment_id` or `kept_subscription_id`) never render as user-facing
+// evidence fields or raw JSON dumps.
 export function stripRecommendation<T>(value: T): T {
   if (Array.isArray(value)) {
     return value.map((entry) => stripRecommendation(entry)) as T
@@ -148,9 +456,9 @@ export function stripRecommendation<T>(value: T): T {
   if (!rec) return value
   const out: Record<string, unknown> = {}
   for (const [k, v] of Object.entries(rec)) {
-    if (k === "recommendation") continue
+    if (INTERNAL_ACTION_KEYS.has(k)) continue
     const cleaned = stripRecommendation(v)
-    // Drop a nested object if stripping recommendation left it empty.
+    // Drop a nested object if stripping action keys left it empty.
     if (
       asRecord(v) &&
       Object.keys(v as Record<string, unknown>).length > 0 &&
@@ -187,7 +495,7 @@ function stableStringify(value: unknown): string {
 }
 
 // evidenceMatches reports whether two evidence/body records are identical once
-// internal recommendation metadata is excluded.
+// internal action-offer metadata is excluded.
 export function evidenceMatches(
   a?: Record<string, unknown> | null,
   b?: Record<string, unknown> | null
@@ -201,7 +509,8 @@ export function evidenceMatches(
 export function extractFactsFromBody(
   body?: Record<string, unknown> | null
 ): IncidentFacts {
-  const sources = collectLayers(body)
+  const root = asRecord(body)
+  const sources = collectLayers(root)
   const duplicate = (() => {
     for (const src of sources) {
       const leg = extractDuplicateLeg(src.duplicate)
@@ -211,42 +520,64 @@ export function extractFactsFromBody(
   })()
   const kept = (() => {
     for (const src of sources) {
-      const leg = extractDuplicateLeg(src.kept)
+      const leg =
+        extractDuplicateLeg(src.kept) ??
+        extractDuplicateLeg(src.kept_subscription)
       if (leg) return leg
     }
     return undefined
   })()
+  const providerSchedule = extractProviderSchedule(root, sources)
+  const localSubscription = extractLocalSubscription(root, sources, duplicate)
+  const blastRadius = extractBlastRadius(sources)
   const rawAmount = (() => {
     for (const src of sources) {
-      const val = src.amount
-      if (typeof val === "number") return String(val)
-      const str = nonEmptyString(val)
-      if (str) return str
+      const val = numericString(src.amount)
+      if (val) return val
     }
     return undefined
   })()
 
   return {
+    driftClass: pickString(sources, "drift_class"),
+    rail:
+      providerSchedule?.rail ??
+      localSubscription?.rail ??
+      pickString(sources, "rail"),
     customerId: pickString(sources, "customer_id"),
-    subscriptionId: pickString(sources, "subscription_id"),
+    subscriptionId:
+      localSubscription?.subscriptionId ??
+      pickString(sources, "subscription_id"),
     duplicateSubscriptionId: duplicate?.subscriptionId,
-    keptSubscriptionId: kept?.subscriptionId,
+    keptSubscriptionId:
+      kept?.subscriptionId ?? pickString(sources, "kept_subscription_id"),
     paymentId:
-      pickString(sources, "payment_id") ?? extractLatestChargePaymentId(sources),
+      pickString(sources, "payment_id", "latest_payment_id") ??
+      extractLatestChargePaymentId(sources, blastRadius),
     invoiceId: pickString(sources, "invoice_id"),
     amount: rawAmount,
-    currency: pickString(sources, "currency"),
+    currency:
+      pickString(sources, "currency") ??
+      blastRadius?.currency ??
+      providerSchedule?.currency ??
+      localSubscription?.currency,
     chargedAt: pickString(sources, "charged_at", "paid_at", "purchased_at"),
     canceledAt: pickString(sources, "canceled_at"),
-    endedAt: pickString(sources, "ended_at"),
-    cancelType: pickString(sources, "cancel_type"),
-    railSubscriptionId: pickString(sources, "rail_subscription_id"),
+    endedAt: localSubscription?.endedAt ?? pickString(sources, "ended_at"),
+    cancelType:
+      localSubscription?.cancelType ?? pickString(sources, "cancel_type"),
+    railSubscriptionId:
+      providerSchedule?.railSubscriptionId ??
+      pickString(sources, "rail_subscription_id"),
     transactionId: pickString(sources, "transaction_id"),
     scheduleActive: pickBoolean(sources, "schedule_active"),
     productKey: pickString(sources, "product_key"),
     duplicate,
     kept,
     refundableTotals: extractRefundableTotals(sources),
+    providerSchedule,
+    localSubscription,
+    blastRadius,
   }
 }
 
@@ -258,6 +589,8 @@ export function extractIncidentFacts(
   if (!singleItemBody) return fromEvidence
   const fromItem = extractFactsFromBody(singleItemBody)
   return {
+    driftClass: fromEvidence.driftClass ?? fromItem.driftClass,
+    rail: fromEvidence.rail ?? fromItem.rail,
     customerId: fromEvidence.customerId ?? fromItem.customerId,
     subscriptionId: fromEvidence.subscriptionId ?? fromItem.subscriptionId,
     duplicateSubscriptionId:
@@ -281,7 +614,33 @@ export function extractIncidentFacts(
     kept: fromEvidence.kept ?? fromItem.kept,
     refundableTotals:
       fromEvidence.refundableTotals ?? fromItem.refundableTotals,
+    providerSchedule:
+      fromEvidence.providerSchedule ?? fromItem.providerSchedule,
+    localSubscription:
+      fromEvidence.localSubscription ?? fromItem.localSubscription,
+    blastRadius: fromEvidence.blastRadius ?? fromItem.blastRadius,
   }
+}
+
+export function hasDriftComparison(
+  incidentType: string,
+  facts: IncidentFacts
+): boolean {
+  if (facts.duplicate && facts.kept) return true
+  if (
+    isDriftType(incidentType) &&
+    Boolean(
+      facts.providerSchedule ||
+      facts.localSubscription ||
+      facts.blastRadius ||
+      facts.railSubscriptionId
+    )
+  ) {
+    return true
+  }
+  return Boolean(
+    facts.providerSchedule && (facts.localSubscription || facts.blastRadius)
+  )
 }
 
 export function hasTicketSummary(
@@ -289,7 +648,7 @@ export function hasTicketSummary(
   facts: IncidentFacts
 ): boolean {
   if (incident.type === "pull.charge.after_cancel") return true
-  if (facts.duplicate && facts.kept) return true
+  if (hasDriftComparison(incident.type, facts)) return true
   if (facts.customerId) return true
   if (facts.subscriptionId && facts.paymentId) return true
   return false
@@ -325,6 +684,39 @@ export function formatStoredAmountWithCode(
   return `${formatted} ${code}`
 }
 
+export function formatCadence(
+  months?: number,
+  days?: number,
+  hours?: number
+): string | null {
+  if (!months && !days && !hours) return null
+  const totalHours = days ? days * 24 : (hours ?? null)
+  return `Every ${cycleLabel(months ?? null, totalHours)}`
+}
+
+export function formatZeroAmount(currency?: string): string {
+  if (currency) return formatStoredAmount("0", currency)
+  return "$0.00"
+}
+
+export function parsePositiveNativeBigInt(value?: string): bigint {
+  if (!value || !/^-?\d+$/.test(value.trim())) return 0n
+  const parsed = BigInt(value.trim())
+  return parsed > 0n ? parsed : 0n
+}
+
+export function formatBlastRefundAmount(facts: IncidentFacts): string | null {
+  const br = facts.blastRadius
+  if (br) {
+    const amount = parsePositiveNativeBigInt(br.recommendedRefundAmount)
+    const currency = br.currency ?? facts.currency
+    if (amount > 0n && currency) {
+      return formatStoredAmount(amount.toString(), currency)
+    }
+  }
+  return formatRefundableTotals(facts.refundableTotals)
+}
+
 export function formatAfterCancelGap(
   chargedAt?: string,
   canceledAt?: string
@@ -344,9 +736,7 @@ export function formatAfterCancelGap(
   const hours = diffMs / 3_600_000
   if (hours < 48) {
     const tenths = Math.round(hours * 10) / 10
-    const label = Number.isInteger(tenths)
-      ? String(tenths)
-      : tenths.toFixed(1)
+    const label = Number.isInteger(tenths) ? String(tenths) : tenths.toFixed(1)
     return label === "1" ? "1 hour" : `${label} hours`
   }
   const days = Math.round(hours / 24)
@@ -372,20 +762,95 @@ export function formatRefundableTotals(
   totals?: Record<string, string>
 ): string | null {
   if (!totals) return null
-  const parts = Object.entries(totals).map(([currency, amount]) =>
-    formatStoredAmount(amount, currency)
-  )
+  const parts = Object.entries(totals)
+    .filter(([, amount]) => parsePositiveNativeBigInt(amount) > 0n)
+    .map(([currency, amount]) => formatStoredAmount(amount, currency))
+  return parts.length > 0 ? parts.join(" + ") : null
+}
+
+export interface AggregateBlastRadius {
+  itemCount: number
+  totalBilledByCurrency: Record<string, bigint>
+  recommendedRefundByCurrency: Record<string, bigint>
+  refundableChargeCount: number
+}
+
+function addCurrencyBigInt(
+  target: Record<string, bigint>,
+  currency: string,
+  delta: bigint
+) {
+  if (!currency || delta <= 0n) return
+  const code = currency.trim().toUpperCase()
+  target[code] = (target[code] ?? 0n) + delta
+}
+
+export function aggregateBlastRadius(
+  records: (Record<string, unknown> | null | undefined)[]
+): AggregateBlastRadius {
+  const totalBilledByCurrency: Record<string, bigint> = {}
+  const recommendedRefundByCurrency: Record<string, bigint> = {}
+  let itemCount = 0
+  let refundableChargeCount = 0
+
+  for (const record of records) {
+    if (!record) continue
+    const facts = extractFactsFromBody(record)
+    if (facts.blastRadius) {
+      itemCount += 1
+      const currency = facts.blastRadius.currency ?? facts.currency ?? ""
+      addCurrencyBigInt(
+        totalBilledByCurrency,
+        currency,
+        parsePositiveNativeBigInt(facts.blastRadius.totalBilled)
+      )
+      addCurrencyBigInt(
+        recommendedRefundByCurrency,
+        currency,
+        parsePositiveNativeBigInt(facts.blastRadius.recommendedRefundAmount)
+      )
+      refundableChargeCount += facts.blastRadius.refundableCharges.filter(
+        (c) => c.refundable
+      ).length
+    } else if (facts.refundableTotals) {
+      itemCount += 1
+      for (const [currency, amount] of Object.entries(facts.refundableTotals)) {
+        addCurrencyBigInt(
+          recommendedRefundByCurrency,
+          currency,
+          parsePositiveNativeBigInt(amount)
+        )
+      }
+    }
+  }
+
+  return {
+    itemCount,
+    totalBilledByCurrency,
+    recommendedRefundByCurrency,
+    refundableChargeCount,
+  }
+}
+
+export function formatBigIntTotals(
+  totals: Record<string, bigint>
+): string | null {
+  const parts = Object.entries(totals)
+    .filter(([, amount]) => amount > 0n)
+    .map(([currency, amount]) =>
+      formatStoredAmount(amount.toString(), currency)
+    )
   return parts.length > 0 ? parts.join(" + ") : null
 }
 
 // incidentListSubtitle returns a concise human-readable subtitle for incident
 // list rows when structured evidence is available, avoiding cryptic raw
-// payment:<uuid> subjects on pull.charge.after_cancel rows.
+// payment:<uuid> or subscription:<uuid> subjects.
 export function incidentListSubtitle(
   incident: Pick<Incident, "type" | "subject" | "evidence">
 ): string {
+  const facts = extractFactsFromBody(incident.evidence)
   if (incident.type === "pull.charge.after_cancel") {
-    const facts = extractFactsFromBody(incident.evidence)
     const parts: string[] = []
     if (facts.amount && facts.currency) {
       parts.push(formatStoredAmountWithCode(facts.amount, facts.currency))
@@ -404,6 +869,52 @@ export function incidentListSubtitle(
       parts.push("schedule active")
     } else if (facts.scheduleActive === false) {
       parts.push("schedule stopped")
+    }
+    if (parts.length > 0) return parts.join(" · ")
+  }
+  if (isDriftType(incident.type)) {
+    const parts: string[] = []
+    if (facts.productKey) parts.push(facts.productKey)
+    if (facts.rail) parts.push(railLabel(facts.rail))
+    if (
+      incident.type === "drift.unlinked_schedule" &&
+      facts.railSubscriptionId
+    ) {
+      parts.push(facts.railSubscriptionId)
+    }
+    if (
+      incident.type === "drift.provider_ended" &&
+      facts.providerSchedule?.status
+    ) {
+      parts.push(`PSP ${facts.providerSchedule.status}`)
+      if (facts.localSubscription?.status) {
+        parts.push(`local ${facts.localSubscription.status}`)
+      }
+    }
+    if (facts.blastRadius) {
+      const currency = facts.blastRadius.currency ?? facts.currency
+      const total = parsePositiveNativeBigInt(facts.blastRadius.totalBilled)
+      const refund = parsePositiveNativeBigInt(
+        facts.blastRadius.recommendedRefundAmount
+      )
+      if (facts.blastRadius.monthsBilled > 0) {
+        parts.push(
+          facts.blastRadius.monthsBilled === 1
+            ? "1 month billed"
+            : `${facts.blastRadius.monthsBilled} months billed`
+        )
+      }
+      if (total > 0n && currency) {
+        parts.push(`${formatStoredAmount(total.toString(), currency)} billed`)
+      }
+      if (refund > 0n && currency) {
+        parts.push(
+          `${formatStoredAmount(refund.toString(), currency)} refundable`
+        )
+      }
+    } else {
+      const refundable = formatRefundableTotals(facts.refundableTotals)
+      if (refundable) parts.push(`${refundable} refundable`)
     }
     if (parts.length > 0) return parts.join(" · ")
   }

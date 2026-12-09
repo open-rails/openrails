@@ -1798,20 +1798,80 @@ export const billingAdminMessages = {
   "Unspent credit": "Unspent credit",
   "Credits sold": "Credits sold",
   "All severities": "All severities",
-  "Any type, or a prefix like pull.*": "Any type, or a prefix like pull.*",
+  "Any type, or a prefix like drift.*": "Any type, or a prefix like drift.*",
+  Drift: "Drift",
+  "All drift": "All drift",
+  "Drift type": "Drift type",
+  "Duplicate billing": "Duplicate billing",
+  "Still billing canceled": "Still billing canceled",
+  "Unlinked schedule": "Unlinked schedule",
+  "Ended at provider": "Ended at provider",
+  "Terms mismatch": "Terms mismatch",
+  "Adopt / Revive": "Adopt / Revive",
+  "Updates the local subscription in OpenRails to match what the payment provider reports, and recomputes customer access.":
+    "Updates the local subscription in OpenRails to match what the payment provider reports, and recomputes customer access.",
+  "Revive local subscription": "Revive local subscription",
+  "Reinstates the locally canceled subscription to match the live provider schedule, adopts provider terms, and restores customer access.":
+    "Reinstates the locally canceled subscription to match the live provider schedule, adopts provider terms, and restores customer access.",
+  "Adopt into local book": "Adopt into local book",
+  "Creates a local subscription linked to this live provider schedule, adopts its terms, and recomputes customer access.":
+    "Creates a local subscription linked to this live provider schedule, adopts its terms, and recomputes customer access.",
+  "Accept provider end": "Accept provider end",
+  "Ends the local subscription to match the provider's ended, paused, or absent schedule, and recomputes customer access.":
+    "Ends the local subscription to match the provider's ended, paused, or absent schedule, and recomputes customer access.",
+  "Adopt provider terms": "Adopt provider terms",
+  "Accepts the provider schedule's recurring amount and cadence locally and restates MRR.":
+    "Accepts the provider schedule's recurring amount and cadence locally and restates MRR.",
   "Refund the charge": "Refund the charge",
   "Re-reads the charge at its PSP, then refunds it. Nothing is sent if it was refunded, voided or charged back there.":
     "Re-reads the charge at its PSP, then refunds it. Nothing is sent if it was refunded, voided or charged back there.",
   "Cancel and refund": "Cancel and refund",
-  "Cancels the subscription this record names, at its provider and in OpenRails, and refunds the charges it names, after re-reading them.":
-    "Cancels the subscription this record names, at its provider and in OpenRails, and refunds the charges it names, after re-reading them.",
-  "Cancel duplicate schedule (no refund)":
-    "Cancel duplicate schedule (no refund)",
+  "Cancels this duplicate subscription, at its provider and in OpenRails, and refunds what it charged since the kept one began, after re-reading each charge.":
+    "Cancels this duplicate subscription, at its provider and in OpenRails, and refunds what it charged since the kept one began, after re-reading each charge.",
+  "Re-reads the schedule and post-cancel charges at the provider, stops the provider schedule, and refunds what it charged since cancellation.":
+    "Re-reads the schedule and post-cancel charges at the provider, stops the provider schedule, and refunds what it charged since cancellation.",
+  "Re-reads the unlinked schedule and charges at the provider, stops the provider schedule, and refunds what it charged.":
+    "Re-reads the unlinked schedule and charges at the provider, stops the provider schedule, and refunds what it charged.",
+  "Cancel at PSP (no refund)": "Cancel at PSP (no refund)",
+  "Re-reads the schedule at its provider, then stops it at the provider without issuing any refund.":
+    "Re-reads the schedule at its provider, then stops it at the provider without issuing any refund.",
   "Re-reads the duplicate schedule at its provider, then cancels it at its provider and in OpenRails without issuing any refund.":
     "Re-reads the duplicate schedule at its provider, then cancels it at its provider and in OpenRails without issuing any refund.",
-  "Stop the provider's schedule": "Stop the provider's schedule",
-  "Re-reads the schedule at its provider, then stops it.":
-    "Re-reads the schedule at its provider, then stops it.",
+  "Re-reads the schedule at its provider, then cancels it at its provider and in OpenRails without issuing any refund.":
+    "Re-reads the schedule at its provider, then cancels it at its provider and in OpenRails without issuing any refund.",
+  "Match PSP": "Match PSP",
+  "Match Local": "Match Local",
+  Recommended: "Recommended",
+  "Provider Schedule (PSP Truth)": "Provider Schedule (PSP Truth)",
+  "Local Subscription (Merchant Intent)":
+    "Local Subscription (Merchant Intent)",
+  "No provider schedule snapshot recorded.":
+    "No provider schedule snapshot recorded.",
+  "No local subscription linked.": "No local subscription linked.",
+  "Unlinked provider schedule": "Unlinked provider schedule",
+  "Schedule ID": "Schedule ID",
+  "Provider status": "Provider status",
+  Cadence: "Cadence",
+  "Next billing": "Next billing",
+  "Provider plan": "Provider plan",
+  "Provider customer": "Provider customer",
+  Observed: "Observed",
+  "Sub-status": "Sub-status",
+  "Cancel type": "Cancel type",
+  "Blast radius": "Blast radius",
+  "Months billed": "Months billed",
+  "Total billed": "Total billed",
+  "Cancel and refund issues": "Cancel and refund issues",
+  "Cancel at PSP / Adopt issues": "Cancel at PSP / Adopt issues",
+  "no refund": "no refund",
+  "Refundable charges": "Refundable charges",
+  Charged: "Charged",
+  Refundable: "Refundable",
+  "Included in refund": "Included in refund",
+  "Not refundable": "Not refundable",
+  "Estimated refund": "Estimated refund",
+  "Refund issued": "Refund issued",
+  "Refund to issue": "Refund to issue",
   "Select all": "Select all",
   "Select incident": "Select incident",
   "Select record": "Select record",
@@ -1831,10 +1891,6 @@ export const billingAdminMessages = {
   "Release what it holds": "Release what it holds",
   "Releases every operation this hold holds: each runs as your request. Nothing is released if it holds another number by then.":
     "Releases every operation this hold holds: each runs as your request. Nothing is released if it holds another number by then.",
-  Deliver: "Deliver",
-  "Delivers the parked usage.": "Delivers the parked usage.",
-  Discard: "Discard",
-  "Discards the parked usage.": "Discards the parked usage.",
   Scope: "Scope",
   "This merchant": "This merchant",
   Deployment: "Deployment",
