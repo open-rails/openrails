@@ -1,6 +1,6 @@
 module github.com/open-rails/openrails
 
-go 1.27.4
+go 1.27.5
 
 // Frontend dependencies can contain Go files; they are not Go packages.
 ignore ./web/billing-ui/node_modules

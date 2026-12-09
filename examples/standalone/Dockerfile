@@ -11,7 +11,7 @@ WORKDIR /src/examples/standalone/web
 COPY examples/standalone/web/ ./
 RUN pnpm install --frozen-lockfile --ignore-scripts && pnpm --config.verify-deps-before-run=false run build
 
-FROM --platform=$BUILDPLATFORM public.ecr.aws/docker/library/golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS server
+FROM --platform=$BUILDPLATFORM public.ecr.aws/docker/library/golang:1.27.5-alpine@sha256:373193bcdbf03ded14f4fce730caddd5fd877bebf719d7829c50a75589e45c8d AS server
 WORKDIR /src/examples
 COPY go.mod go.sum /src/
 COPY examples/go.mod examples/go.sum ./
