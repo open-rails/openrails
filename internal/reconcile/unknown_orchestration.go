@@ -19,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/modules/ledger"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/retention"
 )
@@ -130,8 +131,12 @@ func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *mod
 				return err
 			}
 			if t.Success {
-				bill.Payment = &models.Payment{CustomerID: sub.CustomerID, SubscriptionID: &sub.ID, PspID: &sub.PspID, Rail: sub.Rail,
-					TransactionID: t.TransactionID, Amount: amount, Currency: currency, OccurredAt: t.OccurredAt, CreatedAt: now, Metadata: t.PaymentMetadata}
+				meta, err := models.ToJSONB(t.PaymentMetadata)
+				if err != nil {
+					return err
+				}
+				bill.Payment = &gen.BillingPayment{CustomerID: sub.CustomerID, SubscriptionID: &sub.ID, PspID: &sub.PspID, Rail: payments.RailPtr(sub.Rail),
+					TransactionID: t.TransactionID, Amount: amount, Currency: currency, OccurredAt: t.OccurredAt, CreatedAt: now, Metadata: meta}
 				// The sale names its vault: the customer's one card in it is
 				// the card charged.
 				if t.CustomerRef != "" {

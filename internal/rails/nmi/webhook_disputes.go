@@ -19,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/disputes"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -58,8 +59,8 @@ func (r *Rail) AttachChargeback(ctx context.Context, dispatcher any, disputeID u
 	if err != nil {
 		return fmt.Errorf("load payment: %w", err)
 	}
-	if payment.PspID == nil || *payment.PspID != dispute.PspID || payment.Rail != models.RailNMI ||
-		payment.Amount <= 0 || !payment.IsCharge() {
+	if payment.PspID == nil || *payment.PspID != dispute.PspID || payments.RailOf(payment) != models.RailNMI ||
+		payment.Amount <= 0 || !payments.IsCharge(payment) {
 		return errors.New("payment must be an NMI charge on the dispute's PSP")
 	}
 	// A resumed attach reads the record its first run cleared.

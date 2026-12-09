@@ -433,17 +433,21 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 		if params.PurchasedAt != nil && !params.PurchasedAt.IsZero() {
 			purchasedAt = params.PurchasedAt.UTC()
 		}
-		payment := &models.Payment{
+		meta, err := models.ToJSONB(params.PaymentMetadata)
+		if err != nil {
+			return nil, nil, err
+		}
+		payment := &gen.BillingPayment{
 			ID:             uuidutil.NewV7(),
 			CustomerID:     subscription.CustomerID,
 			SubscriptionID: &subscription.ID,
-			Rail:           params.Rail,
+			Rail:           payments.RailPtr(params.Rail),
 			// The charge belongs to the account that took it: the subscription's.
 			PspID:         pspIDOf(subscription),
 			TransactionID: params.TransactionID,
 			Amount:        amount,
 			Currency:      currency,
-			Metadata:      params.PaymentMetadata,
+			Metadata:      meta,
 			OccurredAt:    purchasedAt,
 			CreatedAt:     now,
 		}

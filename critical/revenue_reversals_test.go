@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -121,7 +122,7 @@ func TestRevenueReversals(t *testing.T) {
 		bill := func(transaction string) observed.Bill {
 			return observed.Bill{PSPID: psp, CustomerID: customer, Owner: observed.OwnerProvider, Kind: "purchase", SourceKind: "provider_purchase", SourceKey: "twice-paid",
 				Currency: "USD", Total: 10_000_000, Lines: []observed.Line{{PriceID: &price, ProductID: &product, Description: "Sale", Quantity: ptr(1), UnitAmount: 10_000_000, Amount: 10_000_000}},
-				Payment: &models.Payment{CustomerID: customer, Rail: models.RailStripe, TransactionID: transaction, Amount: 10_000_000, Currency: "USD",
+				Payment: &gen.BillingPayment{CustomerID: customer, Rail: new(string(models.RailStripe)), TransactionID: transaction, Amount: 10_000_000, Currency: "USD",
 					OccurredAt: now},
 				Settled: true, SettlementSource: "cash"}
 		}
@@ -335,7 +336,7 @@ func TestRevenueReversals(t *testing.T) {
 		now := a.clock.Now().UTC().Truncate(time.Microsecond)
 		paid := recordBill(t, a.world, observed.Bill{PSPID: psp, CustomerID: customer, Owner: observed.OwnerProvider, Kind: "purchase", SourceKind: "provider_purchase", SourceKey: "refunded-pass",
 			Currency: "USD", Total: 9_000_000, Lines: []observed.Line{{PriceID: &pass, ProductID: &product, Description: "Pass", Quantity: ptr(1), UnitAmount: 9_000_000, Amount: 9_000_000, AccessDurationHours: ptr(720)}},
-			Payment: &models.Payment{CustomerID: customer, Rail: models.RailStripe, TransactionID: "ch_refunded_pass", Amount: 9_000_000, Currency: "USD",
+			Payment: &gen.BillingPayment{CustomerID: customer, Rail: new(string(models.RailStripe)), TransactionID: "ch_refunded_pass", Amount: 9_000_000, Currency: "USD",
 				OccurredAt: now},
 			Settled: true, SettlementSource: "cash"}, now)
 		require.True(t, paid.Completed)
@@ -491,10 +492,10 @@ func TestRevenueReversals(t *testing.T) {
 		require.NoError(t, err)
 		kind := payments.ReversalDisputeReversal
 		recovery := uuid.New()
-		require.NoError(t, service.Create(ctx, &models.Payment{
+		require.NoError(t, service.Create(ctx, &gen.BillingPayment{
 			ID: recovery, CustomerID: original.CustomerID, InvoiceID: original.InvoiceID, RefundedPaymentID: &original.ID, Rail: original.Rail, PspID: original.PspID,
 			TransactionID: "won-unnamed", Amount: 5_000_000, Currency: original.Currency, ReversalKind: &kind,
-			Status: payments.PaymentStatusSucceededValue, OccurredAt: a.clock.Now(), CreatedAt: a.clock.Now(),
+			Status: new(payments.PaymentStatusSucceededValue), OccurredAt: a.clock.Now(), CreatedAt: a.clock.Now(),
 		}))
 		walletBalance(t, a.alpha, m.customer, 0, 0, 0)
 		require.Equal(t, map[string]int64{"one_time_revenue": 90_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"), "the chargebacks took the credit line, never revenue")
@@ -526,7 +527,7 @@ func TestRevenueReversals(t *testing.T) {
 				{PriceID: &itemPrice, ProductID: ptr(item.ID.UUID()), Description: "Item", Quantity: ptr(1), UnitAmount: 90_000_000, Amount: 90_000_000},
 				{PriceID: &packPrice, ProductID: ptr(pack.ID.UUID()), Description: "Pack", Quantity: ptr(1), UnitAmount: 10_000_000, Amount: 10_000_000},
 				{Source: "provider_adjustment", Description: "Stripe invoice discount", Amount: -10_000_000}},
-			Payment: &models.Payment{CustomerID: customer, Rail: models.RailStripe, TransactionID: "ch_discounted_mix", Amount: 90_000_000, Currency: "USD",
+			Payment: &gen.BillingPayment{CustomerID: customer, Rail: new(string(models.RailStripe)), TransactionID: "ch_discounted_mix", Amount: 90_000_000, Currency: "USD",
 				OccurredAt: now},
 			Settled: true, SettlementSource: "cash"}, now)
 		require.True(t, paid.Completed)
@@ -563,7 +564,7 @@ func applyGrantReversal(t *testing.T, w *world, payment, reversal uuid.UUID) {
 	if row.PspID != nil {
 		ctx = db.WithPSPID(ctx, *row.PspID)
 	}
-	replayed, err := service.RecordObservedRefund(ctx, payment, row.TransactionID, -row.Amount, *row.ReversalKind, row.OccurredAt, row.Metadata)
+	replayed, err := service.RecordObservedRefund(ctx, payment, row.TransactionID, -row.Amount, *row.ReversalKind, row.OccurredAt, payments.MetadataOf(row))
 	require.NoError(t, err)
 	require.Equal(t, reversal, replayed.ID)
 }

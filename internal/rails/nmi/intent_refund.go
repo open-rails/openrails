@@ -177,7 +177,7 @@ func (a *refundAdapter) Resolve(ctx context.Context, intent gen.BillingAction, p
 			lookup = db.WithPSPID(ctx, *original.PspID)
 		}
 		for _, id := range ids {
-			if _, err := a.Payments().GetByPSPTransactionID(lookup, original.Rail, id); db.IsNotFound(err) {
+			if _, err := a.Payments().GetByPSPTransactionID(lookup, models.Rail(models.DerefStr(original.Rail)), id); db.IsNotFound(err) {
 				return intents.Outcome{}, intents.RejectResolution("NMI shows refund %s of this sale that OpenRails has not recorded; if it is this refund, resolve with --receipt %s", id, id)
 			} else if err != nil {
 				return intents.Outcome{}, intents.RejectResolution("look up NMI refund %s: %v", id, err)

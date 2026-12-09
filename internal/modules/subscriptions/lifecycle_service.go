@@ -14,6 +14,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
@@ -167,11 +168,11 @@ func samePeriodEnd(belief, current *time.Time) bool {
 	return current != nil && current.Equal(*belief)
 }
 
-func validateCompletedPayment(payment *models.Payment, expectedAmount int64, expectedCurrency string) error {
+func validateCompletedPayment(payment *gen.BillingPayment, expectedAmount int64, expectedCurrency string) error {
 	if payment == nil {
 		return errors.New("payment is required")
 	}
-	if !payment.IsCharge() {
+	if !payments.IsCharge(payment) {
 		return fmt.Errorf("payment transaction is not a charge")
 	}
 	if expectedAmount > 0 && payment.Amount != expectedAmount {

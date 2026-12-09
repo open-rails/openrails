@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -118,20 +119,24 @@ func LoadSubscriptionItems(ctx context.Context, d *db.DB, subs []*models.Subscri
 		}
 	}
 
-	bySub := make(map[uuid.UUID][]models.SubscriptionItem, len(subIDs))
+	bySub := make(map[uuid.UUID][]billing.SubscriptionItem, len(subIDs))
 	for _, row := range rows {
-		item := models.SubscriptionItemFromGen(row)
-		if item.PriceID != nil {
-			item.Price = prices[*item.PriceID]
+		var price, scheduledPrice *models.Price
+		var scheduledProduct *models.Product
+		if row.PriceID != nil {
+			price = prices[*row.PriceID]
 		}
-		item.Product = products[item.ProductID]
-		if item.PendingPriceID != nil {
-			if p := prices[*item.PendingPriceID]; p != nil {
-				item.ScheduledPrice = p
-				item.ScheduledProduct = products[p.ProductID]
+		if row.PendingPriceID != nil {
+			if p := prices[*row.PendingPriceID]; p != nil {
+				scheduledPrice = p
+				scheduledProduct = products[p.ProductID]
 			}
 		}
-		bySub[item.SubscriptionID] = append(bySub[item.SubscriptionID], item)
+		iv, err := subscriptionItemView(row, price, products[row.ProductID], scheduledPrice, scheduledProduct)
+		if err != nil {
+			return err
+		}
+		bySub[row.SubscriptionID] = append(bySub[row.SubscriptionID], iv)
 	}
 	for _, sub := range subs {
 		if sub != nil {

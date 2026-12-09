@@ -417,7 +417,7 @@ func (s *CustomerSubscriptionService) admitCancel(ctx context.Context, tx pgx.Tx
 // applySubscriptionAccess projects live access windows, never billing status
 // or a price snapshot. A canceled membership may retain bought access; a live
 // membership may have no access between its independently scheduled grants.
-func applySubscriptionAccess(responses []*CustomerSubscriptionResponse, active []*models.ProductAccess) {
+func applySubscriptionAccess(responses []*CustomerSubscriptionResponse, active []gen.BillingProductAccess) {
 	bySource := make(map[[2]string]*billing.SubscriptionAccess)
 	for _, window := range active {
 		grant := windowAccess(window)
@@ -437,10 +437,10 @@ func applySubscriptionAccess(responses []*CustomerSubscriptionResponse, active [
 	}
 }
 
-func windowAccess(window *models.ProductAccess) *billing.SubscriptionAccess {
-	grant := &billing.SubscriptionAccess{Kind: "product", ProductID: billing.ProductID(window.ProductID), SourceType: string(window.SourceType),
-		SourceID: catalogrules.SourceRef(string(window.SourceType), window.SourceID, window.PaymentID), StartsAt: window.StartsAt, EndsAt: window.EndsAt}
-	if window.SourceType == models.AccessSourceSubscription || window.SourceType == models.AccessSourceGrace {
+func windowAccess(window gen.BillingProductAccess) *billing.SubscriptionAccess {
+	grant := &billing.SubscriptionAccess{Kind: "product", ProductID: billing.ProductID(window.ProductID), SourceType: window.SourceType,
+		SourceID: catalogrules.SourceRef(window.SourceType, window.SourceID, window.PaymentID), StartsAt: window.StartsAt, EndsAt: window.EndsAt}
+	if window.SourceType == string(models.AccessSourceSubscription) || window.SourceType == string(models.AccessSourceGrace) {
 		if id, err := uuid.Parse(window.SourceID); err == nil {
 			grant.SubscriptionID = billing.SubscriptionID(id)
 		}

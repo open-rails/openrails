@@ -29,7 +29,7 @@ func verifyExecution(ctx context.Context, q *gen.Queries, mid uuid.UUID, b Bill)
 	if e == nil {
 		return nil
 	}
-	if b.Owner != OwnerEngine || b.SourceKind != "solana_pull" || b.SourceKey != e.IntentID.String() || b.Payment == nil || b.Payment.Rail != models.RailSolana || b.Payment.Amount != b.Total || e.IntentID == uuid.Nil || e.ClaimAttempt <= 0 || e.SubmittedAt.IsZero() || e.Signature != b.Payment.TransactionID || !b.Settled || b.SettlementSource != "cash" {
+	if b.Owner != OwnerEngine || b.SourceKind != "solana_pull" || b.SourceKey != e.IntentID.String() || b.Payment == nil || models.Rail(models.DerefStr(b.Payment.Rail)) != models.RailSolana || b.Payment.Amount != b.Total || e.IntentID == uuid.Nil || e.ClaimAttempt <= 0 || e.SubmittedAt.IsZero() || e.Signature != b.Payment.TransactionID || !b.Settled || b.SettlementSource != "cash" {
 		return ErrConflict
 	}
 	in, err := q.GetAction(ctx, gen.GetActionParams{MerchantID: mid, ID: e.IntentID})

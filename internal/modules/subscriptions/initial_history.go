@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/modules/payments"
 )
 
 // validateSolanaEnrollmentInvoice proves the first wallet payment from the
@@ -57,8 +58,8 @@ func (t InitialMembershipTerms) ValidateSubscriptionIdentity(sub *models.Subscri
 
 // ValidateInitialMembershipPayment checks original paid facts, not a current
 // catalog projection. Later membership changes cannot change this payment.
-func ValidateInitialMembershipPayment(t InitialMembershipTerms, p *models.Payment, rail models.Rail, transaction string) error {
-	if p == nil || p.ID != t.PaymentID || p.CustomerID != t.CustomerID || p.PspID == nil || *p.PspID != t.PSPID || p.SubscriptionID == nil || *p.SubscriptionID != t.SubscriptionID || p.Rail != rail || p.TransactionID != transaction || p.Amount != t.Amount || p.Currency != t.Currency || !p.IsCharge() {
+func ValidateInitialMembershipPayment(t InitialMembershipTerms, p *gen.BillingPayment, rail models.Rail, transaction string) error {
+	if p == nil || p.ID != t.PaymentID || p.CustomerID != t.CustomerID || p.PspID == nil || *p.PspID != t.PSPID || p.SubscriptionID == nil || *p.SubscriptionID != t.SubscriptionID || payments.RailOf(p) != rail || p.TransactionID != transaction || p.Amount != t.Amount || p.Currency != t.Currency || !payments.IsCharge(p) {
 		return errors.New("existing initial payment contradicts accepted enrollment")
 	}
 	return nil

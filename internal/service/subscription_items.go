@@ -79,15 +79,11 @@ func (s *Service) listSubscriptionItems(ctx context.Context, customerID *uuid.UU
 	if err := subscriptions.LoadSubscriptionItems(ctx, s.rt.DB, []*models.Subscription{sub}); err != nil {
 		return out, err
 	}
-	items := make([]billing.SubscriptionItem, 0, len(sub.Items))
-	for i := range sub.Items {
-		iv, err := subscriptions.SubscriptionItemView(&sub.Items[i])
-		if err != nil {
-			return out, err
-		}
-		items = append(items, iv)
+	if sub.Items == nil {
+		out.Items = []billing.SubscriptionItem{}
+	} else {
+		out.Items = sub.Items
 	}
-	out.Items = items
 	return out, nil
 }
 

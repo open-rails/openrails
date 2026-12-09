@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/checkout"
@@ -580,10 +581,12 @@ func win(t *testing.T, w *world, service *payments.PaymentService, payment billi
 	id[0], id[1] = 0, 0
 	require.Less(t, id.String(), chargeback.String())
 	kind := payments.ReversalDisputeReversal
-	require.NoError(t, service.Create(ctx, &models.Payment{
+	meta, err := models.ToJSONB(map[string]any{"reverses_payment_id": chargeback.String()})
+	require.NoError(t, err)
+	require.NoError(t, service.Create(ctx, &gen.BillingPayment{
 		ID: id, CustomerID: original.CustomerID, InvoiceID: original.InvoiceID, RefundedPaymentID: &original.ID, Rail: original.Rail, PspID: original.PspID,
-		TransactionID: key, Metadata: map[string]any{"reverses_payment_id": chargeback.String()}, Amount: amount,
-		Currency: original.Currency, ReversalKind: &kind, Status: payments.PaymentStatusSucceededValue,
+		TransactionID: key, Metadata: meta, Amount: amount,
+		Currency: original.Currency, ReversalKind: &kind, Status: new(payments.PaymentStatusSucceededValue),
 		OccurredAt: reversal.OccurredAt, CreatedAt: reversal.CreatedAt,
 	}))
 	return id

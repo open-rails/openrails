@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
@@ -664,7 +665,7 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 			SourceKind: observed.SourceHistory, SourceKey: "txn-dirty-pre-end", ProviderReference: "nmi-dirty-1", Currency: "USD", Total: 23_000_000,
 			PeriodStart: dirtyChargeAt, PeriodEnd: dirtyChargeAt.Add(30 * claimDay), DueAt: dirtyChargeAt,
 			Lines: []observed.Line{{PriceID: &priceID, ProductID: &productID, Description: "Plan", Quantity: ptr(1), UnitAmount: 23_000_000, Amount: 23_000_000, BillingIntervalHours: ptr(720)}},
-			Payment: &models.Payment{CustomerID: dirtyCust, SubscriptionID: &dirtySub, Rail: models.RailNMI, TransactionID: "txn-dirty-pre-end",
+			Payment: &gen.BillingPayment{CustomerID: dirtyCust, SubscriptionID: &dirtySub, Rail: new(string(models.RailNMI)), TransactionID: "txn-dirty-pre-end",
 				Amount: 23_000_000, Currency: "USD", OccurredAt: dirtyChargeAt},
 			Settled: true, SettlementSource: "cash",
 		}, now)
@@ -674,7 +675,7 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 			SourceKind: observed.SourceHistory, SourceKey: "txn-ancient-200d", ProviderReference: "nmi-ancient-1", Currency: "USD", Total: 23_000_000,
 			PeriodStart: ancientChargeAt, PeriodEnd: ancientChargeAt.Add(30 * claimDay), DueAt: ancientChargeAt,
 			Lines: []observed.Line{{PriceID: &priceID, ProductID: &productID, Description: "Plan", Quantity: ptr(1), UnitAmount: 23_000_000, Amount: 23_000_000, BillingIntervalHours: ptr(720)}},
-			Payment: &models.Payment{CustomerID: ancientCust, SubscriptionID: &ancientSub, Rail: models.RailNMI, TransactionID: "txn-ancient-200d",
+			Payment: &gen.BillingPayment{CustomerID: ancientCust, SubscriptionID: &ancientSub, Rail: new(string(models.RailNMI)), TransactionID: "txn-ancient-200d",
 				Amount: 23_000_000, Currency: "USD", OccurredAt: ancientChargeAt},
 			Settled: true, SettlementSource: "cash",
 		}, now)
@@ -684,7 +685,7 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 			SourceKind: observed.SourceHistory, SourceKey: "txn-genuine-5d", ProviderReference: "nmi-genuine-1", Currency: "USD", Total: 23_000_000,
 			PeriodStart: genuineChargeAt, PeriodEnd: genuineChargeAt.Add(30 * claimDay), DueAt: genuineChargeAt,
 			Lines: []observed.Line{{PriceID: &priceID, ProductID: &productID, Description: "Plan", Quantity: ptr(1), UnitAmount: 23_000_000, Amount: 23_000_000, BillingIntervalHours: ptr(720)}},
-			Payment: &models.Payment{CustomerID: genuineCust, SubscriptionID: &genuineSub, Rail: models.RailNMI, TransactionID: "txn-genuine-5d",
+			Payment: &gen.BillingPayment{CustomerID: genuineCust, SubscriptionID: &genuineSub, Rail: new(string(models.RailNMI)), TransactionID: "txn-genuine-5d",
 				Amount: 23_000_000, Currency: "USD", OccurredAt: genuineChargeAt},
 			Settled: true, SettlementSource: "cash",
 		}, now)

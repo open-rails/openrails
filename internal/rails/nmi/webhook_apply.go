@@ -85,7 +85,7 @@ func (s *NMIWebhookService) recordNMIChargeback(ctx context.Context, rail string
 	}
 	report := disputes.Report{PSPID: psp, Rail: models.Rail(rail), ProviderRef: cb.ID.Trimmed(), Kind: billing.DisputeChargeback, Status: billing.DisputeUnreported,
 		ReasonCode: reasonCode, ProviderReason: reasonText}
-	var original *models.Payment
+	var original *gen.BillingPayment
 	if match != nil {
 		if s.PaymentService == nil {
 			return nil, errors.New("payment service unavailable for NMI chargeback")
@@ -399,7 +399,7 @@ type nmiChargebackMatch struct {
 	CardLast4            string
 }
 
-func (s *NMIWebhookService) nmiChargebackMatchFromPayment(ctx context.Context, payment *models.Payment) (*nmiChargebackMatch, error) {
+func (s *NMIWebhookService) nmiChargebackMatchFromPayment(ctx context.Context, payment *gen.BillingPayment) (*nmiChargebackMatch, error) {
 	match := &nmiChargebackMatch{
 		PaymentID: payment.ID, PaymentTransactionID: payment.TransactionID,
 		UserID: payment.CustomerID.String(), Amount: payment.Amount, Currency: payment.Currency, PurchasedAt: payment.OccurredAt,
@@ -1040,7 +1040,7 @@ func (s *NMIWebhookService) handleRefundSuccess(ctx context.Context) error {
 		return s.handleNMIOneOffRefund(ctx, body, txnID)
 	}
 
-	var refunded *models.Payment
+	var refunded *gen.BillingPayment
 
 	// Record the refund as a negative payment linked to the original payment.
 	if s.PaymentService != nil && subscription != nil && txnID != "" {
@@ -1090,7 +1090,7 @@ func (s *NMIWebhookService) handleNMIOneOffRefund(ctx context.Context, body *NMI
 		return webhooks.MarkWebhookErrorNonRetryable(webhooks.NewBillingError(webhooks.ErrorTypeValidation, "Missing refund transaction ID", map[string]interface{}{}, nil))
 	}
 	rail := models.Rail(s.Rail)
-	var original *models.Payment
+	var original *gen.BillingPayment
 	if existing, err := s.PaymentService.GetByPSPTransactionID(ctx, rail, txnID); err == nil && existing != nil {
 		if existing.RefundedPaymentID == nil || webhooks.RefundDecidedByOpenRails(existing) {
 			return nil // not a reversal, or OpenRails already applied its decision
@@ -1118,7 +1118,7 @@ func (s *NMIWebhookService) handleNMIOneOffRefund(ctx context.Context, body *NMI
 // refundAmount reads a refund in the refunded payment's currency. An unreadable
 // amount is a durable alert, never a 0-amount no-op, and terminal: redelivery
 // resends the same bytes.
-func (s *NMIWebhookService) refundAmount(ctx context.Context, body *NMITransactionEventBody, original *models.Payment) (int64, error) {
+func (s *NMIWebhookService) refundAmount(ctx context.Context, body *NMITransactionEventBody, original *gen.BillingPayment) (int64, error) {
 	amount, err := nmiRefundAmount(body, original.Currency)
 	if err == nil {
 		return amount, nil

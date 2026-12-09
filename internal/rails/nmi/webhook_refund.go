@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -19,7 +20,7 @@ var errNMIRefundOriginalNotFound = errors.New("original NMI payment not found")
 
 // recordNMIRefund returns the original payment so the caller can apply its
 // existing access policy. A real NMI refund notice may name only the refund ID.
-func (s *NMIWebhookService) recordNMIRefund(ctx context.Context, body *NMITransactionEventBody, transactionID string) (*models.Payment, error) {
+func (s *NMIWebhookService) recordNMIRefund(ctx context.Context, body *NMITransactionEventBody, transactionID string) (*gen.BillingPayment, error) {
 	originalID := getOriginalTransactionID(body)
 	var report nmiint.TransactionReport
 	var err error
@@ -116,7 +117,7 @@ func nmiRefundOriginalID(report nmiint.TransactionReport, transactionID string) 
 	return originalID, nil
 }
 
-func nmiRefundTime(report nmiint.TransactionReport, original *models.Payment, transactionID string, amount int64, now time.Time) (time.Time, error) {
+func nmiRefundTime(report nmiint.TransactionReport, original *gen.BillingPayment, transactionID string, amount int64, now time.Time) (time.Time, error) {
 	var occurredAt time.Time
 	for _, transaction := range report.Transactions {
 		if strings.TrimSpace(transaction.TransactionID) != transactionID {

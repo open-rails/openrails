@@ -56,13 +56,17 @@ func recordCustomerPayment(ctx context.Context, database *db.DB, merchantID, psp
 		if of != nil {
 			metadata = map[string]any{"subscription_id": billing.SubscriptionID(*of).String(), "unplaced": "no accepted schedule of the subscription holds it"}
 		}
-		_, err := observed.Record(ctx, d, observed.Bill{
+		meta, err := models.ToJSONB(metadata)
+		if err != nil {
+			return err
+		}
+		_, err = observed.Record(ctx, d, observed.Bill{
 			PSPID: psp, CustomerID: customer, Owner: observed.OwnerProvider, Kind: "purchase",
 			SourceKind: customerPaymentSource, SourceKey: transactionID, ProviderReference: transactionID,
 			Currency: currency, Total: amount, DueAt: at,
 			Lines: []observed.Line{{Description: "Historical payment", Source: customerPaymentSource, UnitAmount: amount, Amount: amount}},
-			Payment: &models.Payment{CustomerID: customer, Channel: models.ChannelRail, Rail: models.RailNMI,
-				TransactionID: transactionID, Amount: amount, Currency: currency, OccurredAt: at, CreatedAt: at, Metadata: metadata},
+			Payment: &gen.BillingPayment{CustomerID: customer, Channel: string(models.ChannelRail), Rail: new(string(models.RailNMI)),
+				TransactionID: transactionID, Amount: amount, Currency: currency, OccurredAt: at, CreatedAt: at, Metadata: meta},
 			Settled: true, SettlementSource: "cash",
 		}, now)
 		return err

@@ -1,13 +1,5 @@
 package models
 
-import (
-	"fmt"
-	"strings"
-	"time"
-
-	"github.com/google/uuid"
-)
-
 // PurchaseKind is the offer category used by processor routing policies.
 // Collections themselves pay invoices and checkout sessions and carry no mode.
 type PurchaseKind string
@@ -34,37 +26,6 @@ const (
 	CollectionCCBillFlexForm = "ccbill_flexform"
 	CollectionSolanaPay      = "solana_pay"
 )
-
-// Collection is a provider operation that pays one invoice or checkout
-// session: its payable, terms, status and page or wallet state.
-type Collection struct {
-	ID         uuid.UUID `json:"id"`
-	CustomerID uuid.UUID `json:"customer_id,omitempty"`
-
-	InvoiceID         *uuid.UUID `json:"invoice_id,omitempty"`
-	CheckoutSessionID *uuid.UUID `json:"checkout_session_id,omitempty"`
-
-	IntentType string `json:"intent_type"`
-	Rail       Rail   `json:"rail"`
-	Status     string `json:"status"`
-
-	Amount   *int64  `json:"amount"`
-	Currency *string `json:"currency"`
-
-	ExpiresAt *time.Time `json:"expires_at,omitempty"`
-	Reference *string    `json:"reference,omitempty"`
-
-	TransactionID *string    `json:"transaction_id,omitempty"`
-	PaymentID     *uuid.UUID `json:"payment_id,omitempty"`
-
-	RailState map[string]any `json:"rail_state,omitempty"`
-
-	// PspID is the PSP the collection pays through, so provider pages are
-	// never confused across accounts.
-	PspID     uuid.UUID `json:"psp_id"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
-}
 
 // PSP routing policy sources: the trace names who decided.
 const (
@@ -120,15 +81,3 @@ const (
 	// all (backend error). Fail closed: skip, never guess.
 	PSPRoutingSkipResolveFailed = "resolve_failed"
 )
-
-// ValidateTerms checks the collection's payable and frozen terms.
-func (s *Collection) ValidateTerms() error {
-	if s == nil || (s.InvoiceID == nil) == (s.CheckoutSessionID == nil) ||
-		(s.InvoiceID != nil && *s.InvoiceID == uuid.Nil) || (s.CheckoutSessionID != nil && *s.CheckoutSessionID == uuid.Nil) {
-		return fmt.Errorf("collection needs exactly one payable")
-	}
-	if s.Amount == nil || s.Currency == nil || strings.TrimSpace(*s.Currency) == "" || s.PspID == uuid.Nil || s.CustomerID == uuid.Nil {
-		return fmt.Errorf("collection requires its customer, PSP, amount and currency")
-	}
-	return nil
-}

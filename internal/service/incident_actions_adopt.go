@@ -666,7 +666,7 @@ func (s *Service) selectSoloRefunds(ctx context.Context, mid billing.MerchantID,
 			if err != nil {
 				return fmt.Errorf("read refund total for %s: %w", payID, err)
 			}
-			if err := s.addRefundableCharge(ctx, pay.ID, pay.Amount, returned, string(pay.Rail), plan); err != nil {
+			if err := s.addRefundableCharge(ctx, pay.ID, pay.Amount, returned, models.DerefStr(pay.Rail), plan); err != nil {
 				return err
 			}
 		}

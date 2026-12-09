@@ -266,8 +266,12 @@ func (s *Collector) BuildSolanaPayTransaction(ctx context.Context, sessionID uui
 		return nil, err
 	}
 	// Validate it's a Solana session
-	if session.Rail != models.RailSolana {
+	if session.Rail != string(models.RailSolana) {
 		return nil, ErrCollectionNotSolana
+	}
+	state, err := collectionRailState(session)
+	if err != nil {
+		return nil, err
 	}
 
 	// Check if expired: a one-off quote is offered only until it expires,
@@ -275,7 +279,7 @@ func (s *Collector) BuildSolanaPayTransaction(ctx context.Context, sessionID uui
 	if session.ExpiresAt != nil && s.now().After(*session.ExpiresAt) {
 		return nil, ErrCollectionExpired
 	}
-	if quote, ok := solanaQuoteExpiresAt(session); ok && s.now().After(quote) {
+	if quote, ok := solanaQuoteExpiresAt(state); ok && s.now().After(quote) {
 		return nil, ErrCollectionExpired
 	}
 
@@ -287,9 +291,9 @@ func (s *Collector) BuildSolanaPayTransaction(ctx context.Context, sessionID uui
 	// A subscribe builds the atomic [init?, subscribe, first pull] transaction
 	// for the POSTed account, with the reference injected and put under the
 	// poller's watch.
-	if solanaSubscribes(session) {
+	if solanaSubscribes(state) {
 		ctx = db.WithPSPID(ctx, session.PspID)
-		resp, err := s.buildSolanaSubscribeTransaction(ctx, session, account)
+		resp, err := s.buildSolanaSubscribeTransaction(ctx, session, state, account)
 		if err != nil {
 			return nil, err
 		}
@@ -300,15 +304,15 @@ func (s *Collector) BuildSolanaPayTransaction(ctx context.Context, sessionID uui
 	}
 
 	// Get token symbol from rail state
-	tokenSymbol := getStringField(session.RailState, "token_symbol")
+	tokenSymbol := getStringField(state, "token_symbol")
 	if tokenSymbol == "" {
 		return nil, fmt.Errorf("%w: token_symbol missing from session", ErrCollectionValidation)
 	}
 
-	if session.RailState == nil {
-		session.RailState = map[string]any{}
+	if state == nil {
+		state = map[string]any{}
 	}
-	if existingPayer := strings.TrimSpace(getStringField(session.RailState, "payer")); existingPayer != "" && existingPayer != account {
+	if existingPayer := strings.TrimSpace(getStringField(state, "payer")); existingPayer != "" && existingPayer != account {
 		return nil, fmt.Errorf("%w: solana collection is already bound to a different payer", ErrCollectionConflict)
 	}
 
@@ -320,11 +324,11 @@ func (s *Collector) BuildSolanaPayTransaction(ctx context.Context, sessionID uui
 		}
 		session.Reference = &reference
 	}
-	session.RailState["payer"] = account
+	state["payer"] = account
 	if err := s.bindSolanaTransactionRequest(ctx, session, map[string]any{"payer": account}, s.now()); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrCollectionConflict, err)
 	}
-	buildReq, err := solanaBuildRequestFromSession(session, account, tokenSymbol)
+	buildReq, err := solanaBuildRequestFromSession(session, state, account, tokenSymbol)
 	if err != nil {
 		return nil, err
 	}
@@ -409,7 +413,7 @@ func (s *Collector) solanaWatch(ctx context.Context, collectionID uuid.UUID) (so
 
 // watchSolanaReference puts the session's bound reference under watch from
 // its credit deadline.
-func (s *Collector) watchSolanaReference(ctx context.Context, kind solanamodule.ReferenceKind, session *models.Collection) error {
+func (s *Collector) watchSolanaReference(ctx context.Context, kind solanamodule.ReferenceKind, session *gen.BillingPaymentCollection) error {
 	if s.deps.db == nil || session.Reference == nil || session.ExpiresAt == nil {
 		return fmt.Errorf("%w: solana pay service unavailable", ErrCollectionValidation)
 	}
@@ -419,7 +423,7 @@ func (s *Collector) watchSolanaReference(ctx context.Context, kind solanamodule.
 	return nil
 }
 
-func (s *Collector) getCollectionByID(ctx context.Context, id uuid.UUID) (*models.Collection, error) {
+func (s *Collector) getCollectionByID(ctx context.Context, id uuid.UUID) (*gen.BillingPaymentCollection, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
@@ -428,7 +432,15 @@ func (s *Collector) getCollectionByID(ctx context.Context, id uuid.UUID) (*model
 	if err != nil {
 		return nil, err
 	}
-	return models.CollectionFromGen(row)
+	return &row, nil
+}
+
+func collectionRailState(row *gen.BillingPaymentCollection) (map[string]any, error) {
+	var state map[string]any
+	if err := models.FromJSONB(row.RailState, &state, "payment_collections.rail_state"); err != nil {
+		return nil, err
+	}
+	return state, nil
 }
 
 func (s *Collector) saveSolanaSubscriptionPDA(ctx context.Context, id uuid.UUID, reference, wallet, pda string, now time.Time) error {
@@ -448,7 +460,7 @@ func (s *Collector) saveSolanaSubscriptionPDA(ctx context.Context, id uuid.UUID,
 // bindSolanaTransactionRequest binds the collection's reference and the wallet
 // that asked for its transaction (bound: payer, and a subscribe's
 // subscriber_wallet), leaving the rest of its state as it is.
-func (s *Collector) bindSolanaTransactionRequest(ctx context.Context, session *models.Collection, bound map[string]any, now time.Time) error {
+func (s *Collector) bindSolanaTransactionRequest(ctx context.Context, session *gen.BillingPaymentCollection, bound map[string]any, now time.Time) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
@@ -489,22 +501,22 @@ func (s *Collector) bindSolanaTransactionRequest(ctx context.Context, session *m
 	return nil
 }
 
-func solanaBuildRequestFromSession(session *models.Collection, account, tokenSymbol string) (*solanamodule.PaymentTransactionBuildRequest, error) {
+func solanaBuildRequestFromSession(session *gen.BillingPaymentCollection, state map[string]any, account, tokenSymbol string) (*solanamodule.PaymentTransactionBuildRequest, error) {
 	if session == nil {
 		return nil, fmt.Errorf("%w: session is required", ErrCollectionValidation)
 	}
-	tokenAmount := getUint64Field(session.RailState, "token_amount")
+	tokenAmount := getUint64Field(state, "token_amount")
 	if tokenAmount == 0 {
 		return nil, fmt.Errorf("%w: token_amount missing from session", ErrCollectionValidation)
 	}
-	tokenMint := getStringField(session.RailState, "token_mint")
+	tokenMint := getStringField(state, "token_mint")
 	if tokenMint == "" {
 		return nil, fmt.Errorf("%w: token_mint missing from session", ErrCollectionValidation)
 	}
 	if !strings.EqualFold(tokenSymbol, "SOL") && solanamodule.IsNativeSOLMint(tokenMint) {
 		return nil, fmt.Errorf("%w: non-SOL token cannot use native SOL mint", ErrCollectionValidation)
 	}
-	recipient := getStringField(session.RailState, "recipient")
+	recipient := getStringField(state, "recipient")
 	if recipient == "" {
 		return nil, fmt.Errorf("%w: recipient missing from session", ErrCollectionValidation)
 	}
@@ -517,8 +529,8 @@ func solanaBuildRequestFromSession(session *models.Collection, account, tokenSym
 		TokenAmount: tokenAmount,
 		TokenMint:   tokenMint,
 		Recipient:   recipient,
-		Amount:      *session.Amount,
-		Currency:    *session.Currency,
+		Amount:      session.Amount,
+		Currency:    session.Currency,
 		SessionID:   session.ID, // memo local-id
 	}, nil
 }
@@ -531,17 +543,17 @@ func solanaBuildRequestFromSession(session *models.Collection, account, tokenSym
 // with the reference injected, and tracks the init→subscribe step on
 // RailState so a first-timer's second POST (after init lands) returns the
 // subscribe tx. The poller mirrors the confirmed subscribe via ConfirmEnrollment.
-func (s *Collector) buildSolanaSubscribeTransaction(ctx context.Context, session *models.Collection, account string) (*solanamodule.PayTransactionResponse, error) {
+func (s *Collector) buildSolanaSubscribeTransaction(ctx context.Context, session *gen.BillingPaymentCollection, state map[string]any, account string) (*solanamodule.PayTransactionResponse, error) {
 	if !s.deps.solanaRecurringArmed() {
 		return nil, fmt.Errorf("%w: solana recurring billing is not configured", ErrCollectionValidation)
 	}
-	if session.RailState == nil {
-		session.RailState = map[string]any{}
+	if state == nil {
+		state = map[string]any{}
 	}
 	// The subscribe Solana Pay session is bound to the first wallet that POSTs its
 	// account (it becomes the subscriber + fee payer). A second, different wallet is
 	// rejected so the QR can't be hijacked mid-flow.
-	if existingPayer := strings.TrimSpace(getStringField(session.RailState, "payer")); existingPayer != "" && existingPayer != account {
+	if existingPayer := strings.TrimSpace(getStringField(state, "payer")); existingPayer != "" && existingPayer != account {
 		return nil, fmt.Errorf("%w: solana collection is already bound to a different payer", ErrCollectionConflict)
 	}
 	// Refuse a wallet controlled by the deployment's own plan owners/crankers
@@ -561,8 +573,8 @@ func (s *Collector) buildSolanaSubscribeTransaction(ctx context.Context, session
 		session.Reference = &reference
 	}
 	reference := strings.TrimSpace(*session.Reference)
-	session.RailState["payer"] = account
-	session.RailState["subscriber_wallet"] = account
+	state["payer"] = account
+	state["subscriber_wallet"] = account
 	if err := s.bindSolanaTransactionRequest(ctx, session, map[string]any{"payer": account, "subscriber_wallet": account}, s.now()); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrCollectionConflict, err)
 	}
@@ -573,18 +585,18 @@ func (s *Collector) buildSolanaSubscribeTransaction(ctx context.Context, session
 	}
 
 	terms := solanaPlanTerms{
-		planID:     getUint64Field(session.RailState, "plan_id"),
-		mintSymbol: getStringField(session.RailState, "mint_symbol"),
-		amount:     getUint64Field(session.RailState, "amount_base_units"),
-		period:     getUint64Field(session.RailState, "period_hours"),
-		owner:      getStringField(session.RailState, "plan_owner"),
-		treasury:   getStringField(session.RailState, "treasury"),
+		planID:     getUint64Field(state, "plan_id"),
+		mintSymbol: getStringField(state, "mint_symbol"),
+		amount:     getUint64Field(state, "amount_base_units"),
+		period:     getUint64Field(state, "period_hours"),
+		owner:      getStringField(state, "plan_owner"),
+		treasury:   getStringField(state, "treasury"),
 	}
-	if v := strings.TrimSpace(getStringField(session.RailState, "plan_created_at")); v != "" {
+	if v := strings.TrimSpace(getStringField(state, "plan_created_at")); v != "" {
 		terms.createdAt, _ = strconv.ParseInt(v, 10, 64)
 	}
-	if strings.TrimSpace(getStringField(session.RailState, "plan_pda")) == "" || terms.owner == "" {
-		decimals, _ := strconv.Atoi(getStringField(session.RailState, "token_decimals"))
+	if strings.TrimSpace(getStringField(state, "plan_pda")) == "" || terms.owner == "" {
+		decimals, _ := strconv.Atoi(getStringField(state, "token_decimals"))
 		handle, rerr := s.deps.solanaPlanService.ResolvePlan(ctx, recurring.NewDBPlanStore(s.deps.db), recurring.ResolvePlanInput{
 			MerchantID:       tid,
 			PSPID:            session.PspID,
@@ -612,7 +624,7 @@ func (s *Collector) buildSolanaSubscribeTransaction(ctx context.Context, session
 			"treasury":          handle.Treasury,
 		}
 		for k, v := range planBind {
-			session.RailState[k] = v
+			state[k] = v
 		}
 		if err := s.bindSolanaTransactionRequest(ctx, session, planBind, s.now()); err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrCollectionConflict, err)
@@ -668,13 +680,17 @@ func (s *Collector) ConfirmSolanaSubscribeSession(ctx context.Context, attemptID
 	if attempt.Status == models.OperationSucceeded {
 		return nil
 	}
-	if !solanaSubscribes(attempt) {
+	state, err := collectionRailState(attempt)
+	if err != nil {
+		return err
+	}
+	if !solanaSubscribes(state) {
 		return fmt.Errorf("%w: attempt %s subscribes to nothing", ErrCollectionValidation, attemptID)
 	}
 	if strings.TrimSpace(signature) == "" {
 		return fmt.Errorf("%w: signature is required", ErrCollectionValidation)
 	}
-	return s.enrollSolanaInvoice(ctx, attempt, signature)
+	return s.enrollSolanaInvoice(ctx, attempt, state, signature)
 }
 
 // solanaSettleDeadline: a Solana one-off attempt stays open while its
@@ -685,8 +701,8 @@ func solanaSettleDeadline(quoteExpiresAt time.Time) time.Time {
 }
 
 // solanaQuoteExpiresAt is when the attempt's Solana quote stops being offered.
-func solanaQuoteExpiresAt(session *models.Collection) (time.Time, bool) {
-	raw := getStringField(session.RailState, "quote_expires_at")
+func solanaQuoteExpiresAt(state map[string]any) (time.Time, bool) {
+	raw := getStringField(state, "quote_expires_at")
 	if raw == "" {
 		return time.Time{}, false
 	}

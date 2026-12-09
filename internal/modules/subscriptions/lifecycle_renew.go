@@ -12,6 +12,7 @@ import (
 
 	catalogwire "github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/catalog"
@@ -88,10 +89,14 @@ func (s *SubscriptionLifecycleService) RecordConfirmedChargeWithoutRenewal(ctx c
 			metadata["refund_review"] = "confirmed charge on a canceled subscription"
 		}
 		now := s.now()
-		payment := &models.Payment{
+		rawMeta, err := models.ToJSONB(metadata)
+		if err != nil {
+			return err
+		}
+		payment := &gen.BillingPayment{
 			ID: uuidutil.NewV7(), CustomerID: subscription.CustomerID, SubscriptionID: &subscription.ID,
-			Rail: params.Rail, PspID: new(renewalPaymentPSPID(params, subscription)), TransactionID: params.TransactionID,
-			Amount: amount, Currency: currency, Metadata: metadata, OccurredAt: now, CreatedAt: now,
+			Rail: payments.RailPtr(params.Rail), PspID: new(renewalPaymentPSPID(params, subscription)), TransactionID: params.TransactionID,
+			Amount: amount, Currency: currency, Metadata: rawMeta, OccurredAt: now, CreatedAt: now,
 		}
 		if tt := payments.DefaultTokenType(string(params.Rail), renewalPaymentCustodian(params)); tt != "" {
 			payment.TokenType = &tt
@@ -177,11 +182,16 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 			if terminal && bill.Payment != nil {
 				// A charge on a canceled membership is kept for refund review.
 				reviewed, payment := *bill, *bill.Payment
-				payment.Metadata = make(map[string]any, len(bill.Payment.Metadata)+1)
-				for key, value := range bill.Payment.Metadata {
-					payment.Metadata[key] = value
+				meta := payments.MetadataOf(bill.Payment)
+				if meta == nil {
+					meta = map[string]any{}
 				}
-				payment.Metadata["refund_review"] = "confirmed charge on a canceled subscription"
+				meta["refund_review"] = "confirmed charge on a canceled subscription"
+				rawMeta, err := models.ToJSONB(meta)
+				if err != nil {
+					return err
+				}
+				payment.Metadata = rawMeta
 				reviewed.Payment = &payment
 				copy := *params
 				copy.ProviderBill = &reviewed
@@ -321,16 +331,20 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 			if params.PurchasedAt != nil && !params.PurchasedAt.IsZero() {
 				purchasedAt = params.PurchasedAt.UTC()
 			}
-			payment := &models.Payment{
+			rawMeta, err := models.ToJSONB(params.PaymentMetadata)
+			if err != nil {
+				return err
+			}
+			payment := &gen.BillingPayment{
 				ID:             uuidutil.NewV7(),
 				CustomerID:     subscription.CustomerID,
 				SubscriptionID: &subscription.ID,
-				Rail:           params.Rail,
+				Rail:           payments.RailPtr(params.Rail),
 				PspID:          new(renewalPaymentPSPID(params, subscription)),
 				TransactionID:  params.TransactionID,
 				Amount:         amount,
 				Currency:       currency,
-				Metadata:       params.PaymentMetadata,
+				Metadata:       rawMeta,
 				OccurredAt:     purchasedAt,
 				CreatedAt:      now,
 			}

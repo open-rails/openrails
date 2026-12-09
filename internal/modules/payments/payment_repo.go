@@ -38,40 +38,42 @@ func OccurredAt(at, now time.Time) (time.Time, error) {
 	return at, nil
 }
 
-// paymentInsertParams maps a model onto the insert parameter set shared by
+// paymentInsertParams maps a payment row onto the insert parameter set shared by
 // CreatePayment and CreatePaymentIfNotExists (identical column lists), dated
 // against now.
-func paymentInsertParams(p *models.Payment, now time.Time) (gen.CreatePaymentParams, error) {
+func paymentInsertParams(p *gen.BillingPayment, now time.Time) (gen.CreatePaymentParams, error) {
 	// The one place both inserts build their params, so every payment row
 	// carries the canonical currency whatever rail produced it.
 	currency := moneyutil.NormalizeCurrency(p.Currency)
 	if currency == "" {
 		return gen.CreatePaymentParams{}, fmt.Errorf("payment currency required")
 	}
-	meta, err := models.ToJSONB(p.Metadata)
-	if err != nil {
-		return gen.CreatePaymentParams{}, err
+	var meta []byte
+	if len(p.Metadata) > 0 {
+		meta = p.Metadata
 	}
 	// A charge is written once its money moved and has no status; a
 	// reversal names its own.
 	var status *string
+	statusVal := StatusOf(p)
 	switch {
-	case p.ReversalKind == nil && p.Status != "":
+	case p.ReversalKind == nil && statusVal != "":
 		return gen.CreatePaymentParams{}, fmt.Errorf("a charge has no status: it is recorded once its money moved")
-	case p.ReversalKind != nil && p.Status == "":
+	case p.ReversalKind != nil && statusVal == "":
 		return gen.CreatePaymentParams{}, fmt.Errorf("reversal status required")
 	case p.ReversalKind != nil:
-		status = &p.Status
+		status = &statusVal
 	}
-	channel, rail := p.Channel, (*string)(nil)
+	channel, rail := models.Channel(p.Channel), (*string)(nil)
+	railVal := models.DerefStr(p.Rail)
 	switch channel {
 	case "", models.ChannelRail:
-		if p.Rail == "" {
+		if railVal == "" {
 			return gen.CreatePaymentParams{}, fmt.Errorf("payment rail required")
 		}
-		channel, rail = models.ChannelRail, new(string(p.Rail))
+		channel, rail = models.ChannelRail, &railVal
 	case models.ChannelManual:
-		if p.Rail != "" || p.PspID != nil {
+		if railVal != "" || p.PspID != nil {
 			return gen.CreatePaymentParams{}, fmt.Errorf("a manual payment names no rail or PSP")
 		}
 	default:
@@ -120,7 +122,7 @@ func paymentInsertParams(p *models.Payment, now time.Time) (gen.CreatePaymentPar
 }
 
 // refundReason is a refund row's reason: unknown when its writer named none.
-func refundReason(p *models.Payment) *string {
+func refundReason(p *gen.BillingPayment) *string {
 	if p.ReversalKind == nil || *p.ReversalKind != ReversalRefund {
 		return nil
 	}
@@ -131,7 +133,7 @@ func refundReason(p *models.Payment) *string {
 	return &unknown
 }
 
-func (s *PaymentService) insert(ctx context.Context, payment *models.Payment) error {
+func (s *PaymentService) insert(ctx context.Context, payment *gen.BillingPayment) error {
 	if err := db.EnsureCustomerRow(ctx, s.db.Qx(ctx), uuid.Nil, payment.CustomerID); err != nil {
 		return err
 	}
@@ -148,7 +150,7 @@ func (s *PaymentService) insert(ctx context.Context, payment *models.Payment) er
 	if params.PspID == nil && params.Channel == string(models.ChannelRail) {
 		psp, perr := db.RequirePSPID(ctx)
 		if perr != nil {
-			return fmt.Errorf("create payment %s/%s: %w", payment.Rail, payment.TransactionID, perr)
+			return fmt.Errorf("create payment %s/%s: %w", RailOf(payment), payment.TransactionID, perr)
 		}
 		params.PspID = &psp
 	}
@@ -177,7 +179,7 @@ func (s *PaymentService) queueSaleMonitor(ctx context.Context, p gen.CreatePayme
 	return jobargs.QueueDisputeMonitorIfFlagged(ctx, s.db, p.MerchantID, *p.PspID, p.OccurredAt)
 }
 
-func (s *PaymentService) CreateIfNotExists(ctx context.Context, payment *models.Payment) (bool, error) {
+func (s *PaymentService) CreateIfNotExists(ctx context.Context, payment *gen.BillingPayment) (bool, error) {
 	if err := db.EnsureCustomerRow(ctx, s.db.Qx(ctx), uuid.Nil, payment.CustomerID); err != nil {
 		return false, err
 	}
@@ -194,7 +196,7 @@ func (s *PaymentService) CreateIfNotExists(ctx context.Context, payment *models.
 	if params.PspID == nil && params.Channel == string(models.ChannelRail) {
 		psp, perr := db.RequirePSPID(ctx)
 		if perr != nil {
-			return false, fmt.Errorf("create payment %s/%s: %w", payment.Rail, payment.TransactionID, perr)
+			return false, fmt.Errorf("create payment %s/%s: %w", RailOf(payment), payment.TransactionID, perr)
 		}
 		params.PspID = &psp
 	}
@@ -211,7 +213,7 @@ func (s *PaymentService) CreateIfNotExists(ctx context.Context, payment *models.
 	return true, jobargs.QueueCustomerConverge(ctx, s.db, tid, payment.CustomerID)
 }
 
-func (s *PaymentService) GetByID(ctx context.Context, id uuid.UUID) (*models.Payment, error) {
+func (s *PaymentService) GetByID(ctx context.Context, id uuid.UUID) (*gen.BillingPayment, error) {
 	queryMerchant, queryScopeErr := merchant.Require(ctx)
 	if queryScopeErr != nil {
 		return nil, queryScopeErr
@@ -221,11 +223,11 @@ func (s *PaymentService) GetByID(ctx context.Context, id uuid.UUID) (*models.Pay
 	if err != nil {
 		return nil, err
 	}
-	return models.PaymentFromGen(row)
+	return &row, nil
 }
 
-// GetByIDWithDetails fetches a payment, its subscription and refunds.
-func (s *PaymentService) GetByIDWithDetails(ctx context.Context, id uuid.UUID) (*models.Payment, []*models.Payment, error) {
+// GetByIDWithDetails fetches a payment and its refunds.
+func (s *PaymentService) GetByIDWithDetails(ctx context.Context, id uuid.UUID) (*gen.BillingPayment, []gen.BillingPayment, error) {
 	queryMerchant, queryScopeErr := merchant.Require(ctx)
 	if queryScopeErr != nil {
 		return nil, nil, queryScopeErr
@@ -236,39 +238,18 @@ func (s *PaymentService) GetByIDWithDetails(ctx context.Context, id uuid.UUID) (
 	if err != nil {
 		return nil, nil, err
 	}
-	payment, err := models.PaymentFromGen(row)
+	refunds, err := q.ListRefundsForPayment(ctx, gen.ListRefundsForPaymentParams{MerchantID: queryMerchant.UUID(), RefundedPaymentID: &id})
 	if err != nil {
 		return nil, nil, err
 	}
-	// An invoice's payment names no price.
-	if err := s.attachPaymentRelations(ctx, []*models.Payment{payment}); err != nil {
-		return nil, nil, err
-	}
-
-	refundRows, err := q.ListRefundsForPayment(ctx, gen.ListRefundsForPaymentParams{MerchantID: queryMerchant.UUID(), RefundedPaymentID: &id})
-	if err != nil {
-		return nil, nil, err
-	}
-	refunds, err := models.PaymentsFromGen(refundRows)
-	if err != nil {
-		return nil, nil, err
-	}
-	if err := s.attachPaymentRelations(ctx, refunds); err != nil {
-		return nil, nil, err
-	}
-	return payment, refunds, nil
+	return &row, refunds, nil
 }
 
-// AttachRelations loads each payment's subscription.
-func (s *PaymentService) AttachRelations(ctx context.Context, payments ...*models.Payment) error {
-	return s.attachPaymentRelations(ctx, payments)
-}
-
-func (s *PaymentService) GetByPSPTransactionID(ctx context.Context, rail models.Rail, transactionID string) (*models.Payment, error) {
+func (s *PaymentService) GetByPSPTransactionID(ctx context.Context, rail models.Rail, transactionID string) (*gen.BillingPayment, error) {
 	return s.getByTransactionID(ctx, models.ChannelRail, rail, transactionID)
 }
 
-func (s *PaymentService) getByTransactionID(ctx context.Context, channel models.Channel, rail models.Rail, transactionID string) (*models.Payment, error) {
+func (s *PaymentService) getByTransactionID(ctx context.Context, channel models.Channel, rail models.Rail, transactionID string) (*gen.BillingPayment, error) {
 	transactionID = strings.TrimSpace(transactionID)
 	if transactionID == "" {
 		return nil, errors.New("provider transaction reference is required")
@@ -289,20 +270,16 @@ func (s *PaymentService) getByTransactionID(ctx context.Context, channel models.
 	if err != nil {
 		return nil, err
 	}
-	return models.PaymentFromGen(row)
+	return &row, nil
 }
 
 // ListRefunds returns every reversal row linked to paymentID, pending ones included.
-func (s *PaymentService) ListRefunds(ctx context.Context, paymentID uuid.UUID) ([]*models.Payment, error) {
+func (s *PaymentService) ListRefunds(ctx context.Context, paymentID uuid.UUID) ([]gen.BillingPayment, error) {
 	queryMerchant, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.Gen(ctx).ListRefundsForPayment(ctx, gen.ListRefundsForPaymentParams{MerchantID: queryMerchant.UUID(), RefundedPaymentID: &paymentID})
-	if err != nil {
-		return nil, err
-	}
-	return models.PaymentsFromGen(rows)
+	return s.db.Gen(ctx).ListRefundsForPayment(ctx, gen.ListRefundsForPaymentParams{MerchantID: queryMerchant.UUID(), RefundedPaymentID: &paymentID})
 }
 
 func (s *PaymentService) GetRefundTotalByPaymentID(ctx context.Context, paymentID uuid.UUID) (int64, error) {
@@ -391,7 +368,7 @@ func RefundStatusCountsTowardTotal(status string) bool {
 	}
 }
 
-func (s *PaymentService) GetRefundByAdminIdempotencyKey(ctx context.Context, originalPaymentID uuid.UUID, key string) (*models.Payment, error) {
+func (s *PaymentService) GetRefundByAdminIdempotencyKey(ctx context.Context, originalPaymentID uuid.UUID, key string) (*gen.BillingPayment, error) {
 	queryMerchant, queryScopeErr := merchant.Require(ctx)
 	if queryScopeErr != nil {
 		return nil, queryScopeErr
@@ -404,7 +381,7 @@ func (s *PaymentService) GetRefundByAdminIdempotencyKey(ctx context.Context, ori
 	if err != nil {
 		return nil, err
 	}
-	return models.PaymentFromGen(row)
+	return &row, nil
 }
 
 func (s *PaymentService) completeRefundReservation(ctx context.Context, reservationID uuid.UUID, refundTransactionID string, metadata map[string]any) error {
@@ -451,8 +428,8 @@ func filterPaymentsByCustomer(rows []gen.BillingPayment, customerID billing.Cust
 }
 
 // ListPage is one page of payments, newest first.
-func (s *PaymentService) ListPage(ctx context.Context, p billing.PaymentListParams) (billing.ListPage[*models.Payment], error) {
-	var out billing.ListPage[*models.Payment]
+func (s *PaymentService) ListPage(ctx context.Context, p billing.PaymentListParams) (billing.ListPage[gen.BillingPayment], error) {
+	var out billing.ListPage[gen.BillingPayment]
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return out, err
@@ -462,11 +439,8 @@ func (s *PaymentService) ListPage(ctx context.Context, p billing.PaymentListPara
 		if err != nil {
 			return out, err
 		}
-		rows = filterPaymentsByCustomer(rows, p.CustomerID)
-		if out.Items, err = models.PaymentsFromGen(rows); err != nil {
-			return out, err
-		}
-		return out, s.attachPaymentRelations(ctx, out.Items)
+		out.Items = filterPaymentsByCustomer(rows, p.CustomerID)
+		return out, nil
 	}
 	limit, err := pagination.Limit(p.PageRequest)
 	if err != nil {
@@ -507,58 +481,11 @@ func (s *PaymentService) ListPage(ctx context.Context, p billing.PaymentListPara
 	if err != nil {
 		return out, err
 	}
-	payments, err := models.PaymentsFromGen(rows)
-	if err != nil {
-		return out, err
-	}
-	out = pagination.Cut(payments, limit, func(p *models.Payment) any { return pagination.TimeID{At: p.CreatedAt, ID: p.ID} })
-	return out, s.attachPaymentRelations(ctx, out.Items)
+	out = pagination.Cut(rows, limit, func(p gen.BillingPayment) any { return pagination.TimeID{At: p.CreatedAt, ID: p.ID} })
+	return out, nil
 }
 
-// attachPaymentRelations attaches subscriptions in one batched lookup.
-// Purchased terms belong to invoice lines, not to a payment-wide price.
-func (s *PaymentService) attachPaymentRelations(ctx context.Context, payments []*models.Payment) error {
-	queryMerchant, queryScopeErr := merchant.Require(ctx)
-	if queryScopeErr != nil {
-		return queryScopeErr
-	}
-
-	if len(payments) == 0 {
-		return nil
-	}
-	subIDs := make([]uuid.UUID, 0, len(payments))
-	seenSub := map[uuid.UUID]bool{}
-	for _, p := range payments {
-		if p.SubscriptionID != nil && !seenSub[*p.SubscriptionID] {
-			seenSub[*p.SubscriptionID] = true
-			subIDs = append(subIDs, *p.SubscriptionID)
-		}
-	}
-
-	q := s.db.Gen(ctx)
-	subs := map[uuid.UUID]*models.Subscription{}
-	if len(subIDs) > 0 {
-		rows, err := q.ListSubscriptionsByIDs(ctx, gen.ListSubscriptionsByIDsParams{MerchantID: queryMerchant.UUID(), Ids: subIDs})
-		if err != nil {
-			return err
-		}
-		for _, row := range rows {
-			sub, err := models.SubscriptionFromGen(row)
-			if err != nil {
-				return err
-			}
-			subs[sub.ID] = sub
-		}
-	}
-	for _, p := range payments {
-		if p.SubscriptionID != nil {
-			p.Subscription = subs[*p.SubscriptionID]
-		}
-	}
-	return nil
-}
-
-func (s *PaymentService) GetLatestChargeBySubscriptionID(ctx context.Context, subscriptionID uuid.UUID) (*models.Payment, error) {
+func (s *PaymentService) GetLatestChargeBySubscriptionID(ctx context.Context, subscriptionID uuid.UUID) (*gen.BillingPayment, error) {
 	queryMerchant, queryScopeErr := merchant.Require(ctx)
 	if queryScopeErr != nil {
 		return nil, queryScopeErr
@@ -568,7 +495,7 @@ func (s *PaymentService) GetLatestChargeBySubscriptionID(ctx context.Context, su
 	if err != nil {
 		return nil, err
 	}
-	return models.PaymentFromGen(row)
+	return &row, nil
 }
 
 // GetSolanaPeriodPaidAmount is what Solana transfers paid for the

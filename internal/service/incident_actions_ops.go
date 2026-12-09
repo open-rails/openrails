@@ -22,6 +22,7 @@ import (
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/productaccess"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/modules/tax"
@@ -189,7 +190,7 @@ func (s *Service) keptPurchaseStands(ctx context.Context, params map[string]any)
 		return factsMovedf("the purchase kept, access %s, is gone", id)
 	case err != nil:
 		return fmt.Errorf("re-read the purchase kept, access %s: %w", id, err)
-	case !access.IsActiveAt(s.now()):
+	case !entitlements.AccessIsActiveAt(access, s.now()):
 		return factsMovedf("the purchase kept, access %s, has ended", id)
 	case access.PaymentID == nil:
 		return nil
@@ -550,7 +551,7 @@ func (s *Service) selectLatestDuplicateRefund(ctx context.Context, mid billing.M
 		if err != nil {
 			return fmt.Errorf("read refund total for %s: %w", refundPayID, err)
 		}
-		return s.addRefundableCharge(ctx, pay.ID, pay.Amount, returned, string(pay.Rail), plan)
+		return s.addRefundableCharge(ctx, pay.ID, pay.Amount, returned, models.DerefStr(pay.Rail), plan)
 	}
 	var afterAt *time.Time
 	if plan.dup.Status == models.StatusEnded {

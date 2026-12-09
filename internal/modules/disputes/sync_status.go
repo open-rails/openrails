@@ -8,7 +8,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/db/models"
 )
 
 // MarkDisputeUnverified flags a stored dispute as dirty so the next provider
@@ -55,20 +54,16 @@ func MarkDisputeUnconfirmed(ctx context.Context, q *gen.Queries, merchantID, id 
 
 // ListUnverifiedDisputes returns dirty disputes (unverified or unconfirmed)
 // for a merchant's PSP, oldest first.
-func ListUnverifiedDisputes(ctx context.Context, q *gen.Queries, merchantID, pspID uuid.UUID, limit int32) ([]*models.Dispute, error) {
+func ListUnverifiedDisputes(ctx context.Context, q *gen.Queries, merchantID, pspID uuid.UUID, limit int32) ([]gen.BillingDispute, error) {
 	if merchantID == uuid.Nil || pspID == uuid.Nil {
 		return nil, errors.New("dispute sync status: merchant and psp are required")
 	}
 	if limit <= 0 {
 		limit = 100
 	}
-	rows, err := q.ListUnverifiedDisputes(ctx, gen.ListUnverifiedDisputesParams{
+	return q.ListUnverifiedDisputes(ctx, gen.ListUnverifiedDisputesParams{
 		MerchantID: merchantID,
 		PspID:      pspID,
 		RowLimit:   limit,
 	})
-	if err != nil {
-		return nil, err
-	}
-	return models.DisputesFromGen(rows), nil
 }

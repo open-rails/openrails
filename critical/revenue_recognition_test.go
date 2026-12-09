@@ -200,7 +200,7 @@ func TestRevenueRecognition(t *testing.T) {
 				PSPID: psp, CustomerID: customer, SubscriptionID: &sub, Owner: r.owner, Kind: "renewal",
 				SourceKind: r.rail + "_rebill", SourceKey: transaction, Currency: r.currency, Total: r.total,
 				PeriodStart: start, PeriodEnd: end, DueAt: start, Lines: r.lines,
-				Payment: &models.Payment{CustomerID: customer, SubscriptionID: &sub, Rail: models.Rail(r.rail), TransactionID: transaction,
+				Payment: &gen.BillingPayment{CustomerID: customer, SubscriptionID: &sub, Rail: new(r.rail), TransactionID: transaction,
 					Amount: r.cash, Currency: r.currency, OccurredAt: now},
 				Settled: true, SettlementSource: settlement,
 			}, now)
@@ -270,7 +270,7 @@ func TestRevenueRecognition(t *testing.T) {
 		bill := func(transaction string) observed.Bill {
 			return observed.Bill{PSPID: psp, CustomerID: customer.UUID(), Owner: observed.OwnerProvider, Kind: "purchase", SourceKind: "provider_purchase", SourceKey: "twice-paid",
 				Currency: "USD", Total: 10_000_000, Lines: []observed.Line{{PriceID: &salePrice, ProductID: ptr(sale.ProductID.UUID()), Description: "Sale", Quantity: ptr(1), UnitAmount: 10_000_000, Amount: 10_000_000}},
-				Payment: &models.Payment{CustomerID: customer.UUID(), Rail: models.RailStripe, TransactionID: transaction, Amount: 10_000_000, Currency: "USD",
+				Payment: &gen.BillingPayment{CustomerID: customer.UUID(), Rail: new(string(models.RailStripe)), TransactionID: transaction, Amount: 10_000_000, Currency: "USD",
 					OccurredAt: now},
 				Settled: true, SettlementSource: "cash"}
 		}
@@ -442,7 +442,7 @@ func TestRevenueRecognition(t *testing.T) {
 		paid := recordBill(t, a.world, observed.Bill{PSPID: psp, CustomerID: customer.UUID(), Owner: observed.OwnerProvider, Kind: "purchase", SourceKind: "provider_purchase", SourceKey: "pass-sale",
 			Currency: "USD", Total: 10_000_000, Lines: []observed.Line{{PriceID: &priceID, ProductID: &product, Description: "Pass", Quantity: ptr(1), UnitAmount: 9_000_000, Amount: 9_000_000, AccessDurationHours: ptr(720)},
 				{Source: "provider_adjustment", Description: "Stripe invoice tax", UnitAmount: 1_000_000, Amount: 1_000_000}},
-			Payment: &models.Payment{CustomerID: customer.UUID(), Rail: models.RailStripe, TransactionID: "ch_pass_sale", Amount: 10_000_000, Currency: "USD",
+			Payment: &gen.BillingPayment{CustomerID: customer.UUID(), Rail: new(string(models.RailStripe)), TransactionID: "ch_pass_sale", Amount: 10_000_000, Currency: "USD",
 				OccurredAt: now},
 			Settled: true, SettlementSource: "cash"}, now)
 		require.True(t, paid.Completed)
@@ -495,7 +495,7 @@ func TestRevenueRecognition(t *testing.T) {
 		bill := recordBill(t, w, observed.Bill{PSPID: psp, CustomerID: customer, SubscriptionID: &sub, Owner: observed.OwnerProvider, Kind: "renewal",
 			SourceKind: "ccbill_rebill", SourceKey: "after-cancel", Currency: "USD", Total: 10_000_000, PeriodStart: start, PeriodEnd: end, DueAt: start,
 			Lines: []observed.Line{{PriceID: &priceID, ProductID: &productID, Description: "Plan", Quantity: ptr(1), UnitAmount: 10_000_000, Amount: 10_000_000, BillingIntervalHours: ptr(720)}},
-			Payment: &models.Payment{CustomerID: customer, SubscriptionID: &sub, Rail: models.RailCCBill, TransactionID: "ccbill-after-cancel", Amount: 10_000_000,
+			Payment: &gen.BillingPayment{CustomerID: customer, SubscriptionID: &sub, Rail: new(string(models.RailCCBill)), TransactionID: "ccbill-after-cancel", Amount: 10_000_000,
 				Currency: "USD", OccurredAt: now},
 			Settled: true, SettlementSource: "cash"}, now)
 		require.True(t, bill.Completed)

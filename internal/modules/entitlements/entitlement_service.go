@@ -51,8 +51,13 @@ func (s *EntitlementService) access(q *gen.Queries, merchantID uuid.UUID) *Acces
 	return NewAccess(q, merchantID, func() time.Time { return s.now() })
 }
 
+// AccessIsActiveAt reports whether the window grants access at t.
+func AccessIsActiveAt(a *gen.BillingProductAccess, t time.Time) bool {
+	return a != nil && a.RevokedAt == nil && a.DeletedAt == nil && !a.StartsAt.After(t) && (a.EndsAt == nil || a.EndsAt.After(t))
+}
+
 // GetAccessByID reads one window.
-func (s *EntitlementService) GetAccessByID(ctx context.Context, id uuid.UUID) (*models.ProductAccess, error) {
+func (s *EntitlementService) GetAccessByID(ctx context.Context, id uuid.UUID) (*gen.BillingProductAccess, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
@@ -61,12 +66,12 @@ func (s *EntitlementService) GetAccessByID(ctx context.Context, id uuid.UUID) (*
 	if err != nil {
 		return nil, err
 	}
-	return models.ProductAccessFromGen(row), nil
+	return &row, nil
 }
 
 // ListLiveAccessBySubscriptions returns the live windows the subscriptions
 // give at at, longest first per subscription.
-func (s *EntitlementService) ListLiveAccessBySubscriptions(ctx context.Context, subscriptions []uuid.UUID, at time.Time) ([]*models.ProductAccess, error) {
+func (s *EntitlementService) ListLiveAccessBySubscriptions(ctx context.Context, subscriptions []uuid.UUID, at time.Time) ([]gen.BillingProductAccess, error) {
 	if len(subscriptions) == 0 {
 		return nil, nil
 	}
@@ -78,15 +83,7 @@ func (s *EntitlementService) ListLiveAccessBySubscriptions(ctx context.Context, 
 	for i, id := range subscriptions {
 		ids[i] = id.String()
 	}
-	rows, err := s.db.Gen(ctx).ListLiveAccessBySubscriptions(ctx, gen.ListLiveAccessBySubscriptionsParams{MerchantID: mid.UUID(), SourceIds: ids, AtTime: at})
-	if err != nil {
-		return nil, err
-	}
-	out := make([]*models.ProductAccess, 0, len(rows))
-	for _, r := range rows {
-		out = append(out, models.ProductAccessFromGen(r))
-	}
-	return out, nil
+	return s.db.Gen(ctx).ListLiveAccessBySubscriptions(ctx, gen.ListLiveAccessBySubscriptionsParams{MerchantID: mid.UUID(), SourceIds: ids, AtTime: at})
 }
 
 // AccessExistsBySource reports whether a source already gave the product. A
@@ -160,7 +157,7 @@ func sameSeats(window *int32, seats *int) bool {
 // stack after every live window. Fixed-end and indefinite windows keep their
 // own interval. Replay consults only the same source, so refunding another
 // source cannot erase this one's access.
-func (s *EntitlementService) PushAccess(ctx context.Context, p PushAccessParams) (*models.ProductAccess, error) {
+func (s *EntitlementService) PushAccess(ctx context.Context, p PushAccessParams) (*gen.BillingProductAccess, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("entitlement service not initialized")
 	}
@@ -193,7 +190,7 @@ func (s *EntitlementService) PushAccess(ctx context.Context, p PushAccessParams)
 	if err != nil {
 		return nil, err
 	}
-	var created *models.ProductAccess
+	var created *gen.BillingProductAccess
 	err = s.withTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		requested, err := db.ResolveCustomerID(p.UserID)
 		if err != nil {
@@ -260,7 +257,7 @@ func (s *EntitlementService) PushAccess(ctx context.Context, p PushAccessParams)
 			if err != nil {
 				return err
 			}
-			created = models.ProductAccessFromGen(row)
+			created = &row
 			return nil
 		}
 		previous, err := q.GetLatestProductAccessBySource(ctx, gen.GetLatestProductAccessBySourceParams{
@@ -278,7 +275,7 @@ func (s *EntitlementService) PushAccess(ctx context.Context, p PushAccessParams)
 		}
 		if err == nil && (previous.EndsAt == nil || p.Duration != nil ||
 			(p.EndsAt != nil && !p.EndsAt.After(*previous.EndsAt))) {
-			created = models.ProductAccessFromGen(previous)
+			created = &previous
 			return nil
 		}
 		var tailEnd *time.Time
@@ -328,7 +325,7 @@ func (s *EntitlementService) PushAccess(ctx context.Context, p PushAccessParams)
 				return err
 			}
 		}
-		created = models.ProductAccessFromGen(window)
+		created = &window
 		return nil
 	})
 	if err != nil {

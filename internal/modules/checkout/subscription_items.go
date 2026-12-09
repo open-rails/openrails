@@ -377,11 +377,8 @@ func (s *Collector) loadSingleItemView(ctx context.Context, subID, itemID uuid.U
 		return nil, err
 	}
 	for i := range sub.Items {
-		if sub.Items[i].ID == itemID {
-			v, err := subscriptions.SubscriptionItemView(&sub.Items[i])
-			if err != nil {
-				return nil, err
-			}
+		if sub.Items[i].ID == billing.SubscriptionItemID(itemID) {
+			v := sub.Items[i]
 			return &v, nil
 		}
 	}

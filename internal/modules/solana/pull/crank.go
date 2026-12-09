@@ -356,8 +356,8 @@ func (h *Handler) finalizePull(ctx context.Context, agreement *Agreement, receip
 	if err != nil {
 		return err
 	}
-	payment := &models.Payment{CustomerID: agreement.CustomerID, SubscriptionID: &row.SubscriptionID, PspID: &row.PspID,
-		Rail: models.RailSolana, TransactionID: receipt.Signature, Amount: agreement.Amount,
+	payment := &gen.BillingPayment{CustomerID: agreement.CustomerID, SubscriptionID: &row.SubscriptionID, PspID: &row.PspID,
+		Rail: new(string(models.RailSolana)), TransactionID: receipt.Signature, Amount: agreement.Amount,
 		Currency: agreement.Currency, OccurredAt: receipt.PeriodStart,
 	}
 	subtotal := agreement.subtotal()

@@ -10,7 +10,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/tax"
 )
 
@@ -68,7 +67,7 @@ type Bill struct {
 	ProviderReference             string
 	// Payment is one actual movement; Record supplies its order reference.
 	// Nil records the bill without inventing gateway money.
-	Payment *models.Payment
+	Payment *gen.BillingPayment
 	// Settled is verified provider evidence that the obligation is paid.
 	// SettlementSource is cash, or how a provider settled it without cash
 	// (credit, out_of_band, mixed): its invoice.paid event says so.
@@ -103,6 +102,6 @@ type Line struct {
 // grants another period or emits another completion.
 type Result struct {
 	Invoice                            gen.BillingInvoice
-	Payment                            *models.Payment
+	Payment                            *gen.BillingPayment
 	Created, PaymentCreated, Completed bool
 }

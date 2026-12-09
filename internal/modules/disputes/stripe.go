@@ -48,7 +48,7 @@ func (d StripeDispute) Kind() billing.DisputeKind {
 
 // Report is what the dispute reports of its case on psp; payment is the
 // disputed charge, nil when OpenRails has none.
-func (d StripeDispute) Report(psp uuid.UUID, payment *models.Payment, at time.Time) (Report, error) {
+func (d StripeDispute) Report(psp uuid.UUID, payment *gen.BillingPayment, at time.Time) (Report, error) {
 	id := strings.TrimSpace(d.ID)
 	if id == "" || d.Amount <= 0 {
 		return Report{}, errors.New("stripe dispute missing id or amount")
@@ -73,7 +73,7 @@ func (d StripeDispute) Report(psp uuid.UUID, payment *models.Payment, at time.Ti
 
 // StripeCharge is the charge a Stripe object names, by its charge or its
 // PaymentIntent; nil when OpenRails has no record of either.
-func StripeCharge(ctx context.Context, d *db.DB, charge, intent string) (*models.Payment, error) {
+func StripeCharge(ctx context.Context, d *db.DB, charge, intent string) (*gen.BillingPayment, error) {
 	svc := payments.NewPaymentService(d)
 	for _, ref := range []string{strings.TrimSpace(charge), strings.TrimSpace(intent)} {
 		if ref == "" {
@@ -142,9 +142,9 @@ func (s *Service) VerifyUnverifiedDisputes(ctx context.Context, psp uuid.UUID, p
 	if err != nil {
 		return fmt.Errorf("list unverified disputes: %w", err)
 	}
-	var dirty []*models.Dispute
+	var dirty []gen.BillingDispute
 	for _, row := range rows {
-		if row.SyncStatus == models.SyncStatusUnverified {
+		if models.NormalizeSyncStatus(row.SyncStatus) == models.SyncStatusUnverified {
 			dirty = append(dirty, row)
 		}
 	}
@@ -176,7 +176,8 @@ func (s *Service) VerifyUnverifiedDisputes(ctx context.Context, psp uuid.UUID, p
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			raw, found, err := reader.ReadDisputeByID(ctx, row.Kind, row.ProviderRef)
+			kind := billing.DisputeKind(row.Kind)
+			raw, found, err := reader.ReadDisputeByID(ctx, kind, row.ProviderRef)
 			if err != nil {
 				if ctx.Err() != nil || reconcile.IsCredentialsRefused(err) {
 					return err
@@ -193,7 +194,7 @@ func (s *Service) VerifyUnverifiedDisputes(ctx context.Context, psp uuid.UUID, p
 				}
 				continue
 			}
-			if row.Kind == billing.DisputeFraudWarning {
+			if kind == billing.DisputeFraudWarning {
 				if err := s.verifyStripeFraudWarning(ctx, psp, raw); err != nil {
 					if mErr := markUnconfirmed(row.ID); mErr != nil {
 						errs = append(errs, mErr)
@@ -313,7 +314,7 @@ func (s *Service) RefundAbsorbed(ctx context.Context, d *db.DB, payment uuid.UUI
 
 // AbsorbRefund makes refund the RDR refund of a prevented case that has none
 // booked: the case links it and records its provider id, once.
-func (s *Service) AbsorbRefund(ctx context.Context, d *db.DB, c Case, refund *models.Payment) error {
+func (s *Service) AbsorbRefund(ctx context.Context, d *db.DB, c Case, refund *gen.BillingPayment) error {
 	n, err := d.Gen(ctx).AbsorbDisputeRefund(ctx, gen.AbsorbDisputeRefundParams{MerchantID: c.MerchantID, ID: c.BillingDispute.ID,
 		RefundRef: refund.TransactionID, ReversalPaymentID: &refund.ID})
 	if err != nil {

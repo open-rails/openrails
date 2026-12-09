@@ -30,7 +30,7 @@ import (
 // subscriptions on it wait for another card. Only the card the charge names
 // is blocked; a charge that names none blocks nothing. review, when a
 // chargeback calls for it, tells staff which.
-func (s *Service) BlockCard(ctx context.Context, d *db.DB, payment *models.Payment, review *gen.BillingDispute) error {
+func (s *Service) BlockCard(ctx context.Context, d *db.DB, payment *gen.BillingPayment, review *gen.BillingDispute) error {
 	if payment == nil {
 		return nil
 	}
@@ -42,7 +42,7 @@ func (s *Service) BlockCard(ctx context.Context, d *db.DB, payment *models.Payme
 		txDB := d.NewWithPgxTx(tx)
 		note := "The card the charge was taken from is blocked."
 		switch {
-		case payment.Rail == models.RailCCBill:
+		case payments.RailOf(payment) == models.RailCCBill:
 			note = "CCBill holds the card, so OpenRails blocked none."
 		case payment.PaymentMethodID == nil:
 			note = "No saved card is known to have made the charge, so none was blocked."
@@ -89,7 +89,7 @@ func (s *Service) BlockCard(ctx context.Context, d *db.DB, payment *models.Payme
 
 // providerBilledOnCard are the customer's live subscriptions a provider bills
 // on the charge's card, but for those the charge itself paid for.
-func providerBilledOnCard(ctx context.Context, d *db.DB, payment *models.Payment) ([]uuid.UUID, error) {
+func providerBilledOnCard(ctx context.Context, d *db.DB, payment *gen.BillingPayment) ([]uuid.UUID, error) {
 	if payment == nil || payment.PaymentMethodID == nil {
 		return nil, nil
 	}
@@ -116,7 +116,7 @@ func providerBilledOnCard(ctx context.Context, d *db.DB, payment *models.Payment
 
 // ChargeSubscriptions are the subscriptions a charge paid for: its own and
 // its invoice's.
-func ChargeSubscriptions(ctx context.Context, d *db.DB, payment *models.Payment) ([]uuid.UUID, error) {
+func ChargeSubscriptions(ctx context.Context, d *db.DB, payment *gen.BillingPayment) ([]uuid.UUID, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
@@ -145,7 +145,7 @@ func ChargeSubscriptions(ctx context.Context, d *db.DB, payment *models.Payment)
 // card again. The notice's own cancel usually ended it already; this finds
 // that done. A replay finds the delete queued. notice marks a stop a
 // provider's notice requires, which runs whatever the merchant's arming.
-func stopCharged(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLifecycleService, payment *models.Payment, dispute billing.DisputeID, notice bool) error {
+func stopCharged(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLifecycleService, payment *gen.BillingPayment, dispute billing.DisputeID, notice bool) error {
 	own, err := ChargeSubscriptions(ctx, d, payment)
 	if err != nil {
 		return err

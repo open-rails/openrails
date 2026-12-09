@@ -83,10 +83,7 @@ func validateSubscriptionCollectionReference(ctx context.Context, q *gen.Queries
 	if err != nil {
 		return err
 	}
-	payment, err := models.PaymentFromGen(row)
-	if err != nil {
-		return err
-	}
+	payment := &row
 	if payment.CreatedAt.Before(p.AcceptedAt) {
 		return errors.New("engine payment predates its accepted obligation")
 	}
@@ -106,7 +103,7 @@ func validateSubscriptionCollectionReference(ctx context.Context, q *gen.Queries
 	}
 	// Refund-review payments confer no access. Every accepted paid window is
 	// otherwise retained, even when completion arrives after its expiry.
-	_, moneyOnly := payment.Metadata["refund_review"]
+	_, moneyOnly := payments.MetadataOf(payment)["refund_review"]
 	if moneyOnly {
 		if len(history) != 0 {
 			return errors.New("withheld engine renewal has access grants")

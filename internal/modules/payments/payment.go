@@ -2,6 +2,7 @@ package payments
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -34,16 +35,58 @@ const (
 	PaymentStatusFailedValue    = "failed"
 )
 
+// IsCharge reports whether p is a charge rather than a reversal of one.
+func IsCharge(p *gen.BillingPayment) bool {
+	return p != nil && p.ReversalKind == nil && p.RefundedPaymentID == nil
+}
+
+// RailOf returns p's rail, or empty for a manual payment.
+func RailOf(p *gen.BillingPayment) models.Rail {
+	if p == nil {
+		return ""
+	}
+	return models.Rail(models.DerefStr(p.Rail))
+}
+
+// RailPtr returns a pointer to r's string, or nil when r is empty.
+func RailPtr(r models.Rail) *string {
+	if r == "" {
+		return nil
+	}
+	s := string(r)
+	return &s
+}
+
+// StatusOf returns p's status, or empty on a charge.
+func StatusOf(p *gen.BillingPayment) string {
+	if p == nil {
+		return ""
+	}
+	return models.DerefStr(p.Status)
+}
+
+// MetadataOf decodes a payment's jsonb metadata column.
+func MetadataOf(p *gen.BillingPayment) map[string]any {
+	if p == nil || len(p.Metadata) == 0 {
+		return nil
+	}
+	var m map[string]any
+	if err := json.Unmarshal(p.Metadata, &m); err != nil {
+		return nil
+	}
+	return m
+}
+
 // SetCard stamps p with the brand, in lower case, and last four of the card
 // it charged.
-func SetCard(p *models.Payment, c models.Card) {
+func SetCard(p *gen.BillingPayment, c models.Card) {
 	c.Brand = strings.ToLower(c.Brand)
 	p.CardBrand, p.CardLast4, _, _ = c.Columns()
 }
 
 // SetMethodCard stamps p with the saved method it charged and its card; a
 // method that is gone leaves p as it is.
-func SetMethodCard(ctx context.Context, q *gen.Queries, merchantID, methodID uuid.UUID, p *models.Payment) error {
+func SetMethodCard(ctx context.Context, q *gen.Queries, merchantID, methodID uuid.UUID, p *gen.BillingPayment) error {
 	pm, err := q.GetPaymentMethodByID(ctx, gen.GetPaymentMethodByIDParams{MerchantID: merchantID, ID: methodID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -69,8 +112,8 @@ func (s *PaymentService) Clock() clockwork.Clock {
 	return s.clock
 }
 
-func (s *PaymentService) Create(ctx context.Context, payment *models.Payment) error {
-	if payment != nil && payment.RefundedPaymentID != nil && payment.ReversalKind != nil && *payment.ReversalKind == ReversalDisputeReversal && payment.Amount > 0 && PaymentStatusSucceeded(payment.Status) {
+func (s *PaymentService) Create(ctx context.Context, payment *gen.BillingPayment) error {
+	if payment != nil && payment.RefundedPaymentID != nil && payment.ReversalKind != nil && *payment.ReversalKind == ReversalDisputeReversal && payment.Amount > 0 && PaymentStatusSucceeded(StatusOf(payment)) {
 		return s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			d := s.db.NewWithPgxTx(tx)
 			scoped := NewPaymentService(d, s.clock)
@@ -101,18 +144,18 @@ const (
 // Refund records a reversal as a negative payment entry linked by transaction
 // ID. reversalKind says WHAT the reversal is (refund vs chargeback); the rails
 // handle the actual money movement, this persists the event. amount is micros.
-func (s *PaymentService) Refund(ctx context.Context, originalPaymentID uuid.UUID, refundTransactionID string, amount int64, reversalKind string) (*models.Payment, error) {
+func (s *PaymentService) Refund(ctx context.Context, originalPaymentID uuid.UUID, refundTransactionID string, amount int64, reversalKind string) (*gen.BillingPayment, error) {
 	return s.recordRefund(ctx, originalPaymentID, refundTransactionID, amount, reversalKind, "", time.Time{}, nil, true)
 }
 
 // RefundWithReason records a provider's refund and the reason it gives.
-func (s *PaymentService) RefundWithReason(ctx context.Context, originalPaymentID uuid.UUID, refundTransactionID string, amount int64, reason billing.RefundReason) (*models.Payment, error) {
+func (s *PaymentService) RefundWithReason(ctx context.Context, originalPaymentID uuid.UUID, refundTransactionID string, amount int64, reason billing.RefundReason) (*gen.BillingPayment, error) {
 	return s.recordRefund(ctx, originalPaymentID, refundTransactionID, amount, ReversalRefund, reason, time.Time{}, nil, true)
 }
 
 // RefundObservedWithReason records a provider refund with its reason at the
 // provider's occurrence time.
-func (s *PaymentService) RefundObservedWithReason(ctx context.Context, originalPaymentID uuid.UUID, refundTransactionID string, amount int64, reason billing.RefundReason, occurredAt time.Time) (*models.Payment, error) {
+func (s *PaymentService) RefundObservedWithReason(ctx context.Context, originalPaymentID uuid.UUID, refundTransactionID string, amount int64, reason billing.RefundReason, occurredAt time.Time) (*gen.BillingPayment, error) {
 	if occurredAt.IsZero() {
 		return s.RefundWithReason(ctx, originalPaymentID, refundTransactionID, amount, reason)
 	}
@@ -123,7 +166,7 @@ func (s *PaymentService) RefundObservedWithReason(ctx context.Context, originalP
 // The general ledger dates the reversal's legs at that time, when it settled;
 // access and other local effects use the service clock. A replay returns the
 // first accepted facts without rewriting their metadata.
-func (s *PaymentService) RecordObservedRefund(ctx context.Context, originalPaymentID uuid.UUID, refundTransactionID string, amount int64, reversalKind string, occurredAt time.Time, metadata map[string]any) (*models.Payment, error) {
+func (s *PaymentService) RecordObservedRefund(ctx context.Context, originalPaymentID uuid.UUID, refundTransactionID string, amount int64, reversalKind string, occurredAt time.Time, metadata map[string]any) (*gen.BillingPayment, error) {
 	if occurredAt.IsZero() {
 		return nil, errors.New("observed refund requires its provider occurrence time")
 	}
@@ -133,7 +176,7 @@ func (s *PaymentService) RecordObservedRefund(ctx context.Context, originalPayme
 // RecordImportedRefund is RecordObservedRefund for a refund an import brings
 // in from the merchant's history: the customer was told at the time, so it
 // records no refund receipt.
-func (s *PaymentService) RecordImportedRefund(ctx context.Context, originalPaymentID uuid.UUID, refundTransactionID string, amount int64, occurredAt time.Time) (*models.Payment, error) {
+func (s *PaymentService) RecordImportedRefund(ctx context.Context, originalPaymentID uuid.UUID, refundTransactionID string, amount int64, occurredAt time.Time) (*gen.BillingPayment, error) {
 	if occurredAt.IsZero() {
 		return nil, errors.New("imported refund requires its provider occurrence time")
 	}
@@ -142,12 +185,12 @@ func (s *PaymentService) RecordImportedRefund(ctx context.Context, originalPayme
 
 // recordRefund records the reversal; receipt records a new refund's
 // refund_completed fact with it.
-func (s *PaymentService) recordRefund(ctx context.Context, originalPaymentID uuid.UUID, refundTransactionID string, amount int64, reversalKind string, reason billing.RefundReason, occurredAt time.Time, metadata map[string]any, receipt bool) (*models.Payment, error) {
+func (s *PaymentService) recordRefund(ctx context.Context, originalPaymentID uuid.UUID, refundTransactionID string, amount int64, reversalKind string, reason billing.RefundReason, occurredAt time.Time, metadata map[string]any, receipt bool) (*gen.BillingPayment, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
 	}
-	var refund *models.Payment
+	var refund *gen.BillingPayment
 	err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		// Serialize provider facts against the original charge. Different webhook
 		// event IDs can describe the same refund; validation and replay lookup must
@@ -192,7 +235,7 @@ func (s *PaymentService) recordRefund(ctx context.Context, originalPaymentID uui
 		if err := scoped.syncReversals(ctx, originalPaymentID, refund.ID); err != nil {
 			return err
 		}
-		if reversalKind == ReversalRefund && refund.Metadata["admin_refund_idempotency_key"] == nil {
+		if reversalKind == ReversalRefund && MetadataOf(refund)["admin_refund_idempotency_key"] == nil {
 			return scoped.ApplyRefundAccessPolicy(ctx, originalPaymentID)
 		}
 		return nil
@@ -219,7 +262,7 @@ var ErrRefundReservationPending = errors.New("an OpenRails refund of this paymen
 
 // refundLocked records the reversal unless it is recorded already; created
 // reports a new one.
-func (s *PaymentService) refundLocked(ctx context.Context, originalPaymentID uuid.UUID, refundTransactionID string, amount int64, reversalKind string, reason billing.RefundReason, occurredAt time.Time, metadata map[string]any) (_ *models.Payment, created bool, _ error) {
+func (s *PaymentService) refundLocked(ctx context.Context, originalPaymentID uuid.UUID, refundTransactionID string, amount int64, reversalKind string, reason billing.RefundReason, occurredAt time.Time, metadata map[string]any) (_ *gen.BillingPayment, created bool, _ error) {
 	if reversalKind != ReversalRefund && reversalKind != ReversalChargeback && reversalKind != ReversalDisputeReversal {
 		return nil, false, fmt.Errorf("invalid reversal kind %q", reversalKind)
 	}
@@ -230,9 +273,9 @@ func (s *PaymentService) refundLocked(ctx context.Context, originalPaymentID uui
 	if orig.PspID != nil {
 		ctx = db.WithPSPID(ctx, *orig.PspID)
 	}
-	existing, err := s.GetByPSPTransactionID(ctx, orig.Rail, refundTransactionID)
+	existing, err := s.GetByPSPTransactionID(ctx, RailOf(orig), refundTransactionID)
 	if err == nil {
-		if existing.RefundedPaymentID == nil || *existing.RefundedPaymentID != orig.ID || existing.Amount != -amount || existing.ReversalKind == nil || *existing.ReversalKind != reversalKind || !PaymentStatusSucceeded(existing.Status) {
+		if existing.RefundedPaymentID == nil || *existing.RefundedPaymentID != orig.ID || existing.Amount != -amount || existing.ReversalKind == nil || *existing.ReversalKind != reversalKind || !PaymentStatusSucceeded(StatusOf(existing)) {
 			return nil, false, errors.New("refund transaction id is already bound to different payment facts")
 		}
 		return existing, false, nil
@@ -248,8 +291,8 @@ func (s *PaymentService) refundLocked(ctx context.Context, originalPaymentID uui
 		if err != nil {
 			return nil, false, err
 		}
-		for _, r := range refunds {
-			if r.Amount < 0 && strings.EqualFold(strings.TrimSpace(r.Status), PaymentStatusPendingValue) {
+		for i := range refunds {
+			if refunds[i].Amount < 0 && strings.EqualFold(strings.TrimSpace(StatusOf(&refunds[i])), PaymentStatusPendingValue) {
 				return nil, false, ErrRefundReservationPending
 			}
 		}
@@ -260,12 +303,16 @@ func (s *PaymentService) refundLocked(ctx context.Context, originalPaymentID uui
 	if strings.TrimSpace(refundTransactionID) == "" {
 		return nil, false, errors.New("refund transaction id is required")
 	}
+	meta, err := models.ToJSONB(metadata)
+	if err != nil {
+		return nil, false, err
+	}
 	now := s.now()
 	if occurredAt.IsZero() {
 		occurredAt = now
 	}
 
-	refund := &models.Payment{
+	refund := &gen.BillingPayment{
 		ID:                uuidutil.NewV7(),
 		CustomerID:        orig.CustomerID,
 		SubscriptionID:    orig.SubscriptionID,
@@ -284,12 +331,12 @@ func (s *PaymentService) refundLocked(ctx context.Context, originalPaymentID uui
 		Currency:      orig.Currency,
 		CardBrand:     orig.CardBrand,
 		CardLast4:     orig.CardLast4,
-		Status:        PaymentStatusSucceededValue,
+		Status:        new(PaymentStatusSucceededValue),
 		ReversalKind:  &reversalKind,
 		RefundReason:  refundReasonOf(reversalKind, reason),
 		OccurredAt:    occurredAt,
 		CreatedAt:     now,
-		Metadata:      metadata,
+		Metadata:      meta,
 	}
 	if err := s.Create(ctx, refund); err != nil {
 		return nil, false, err
@@ -297,16 +344,16 @@ func (s *PaymentService) refundLocked(ctx context.Context, originalPaymentID uui
 	return refund, true, nil
 }
 
-func (s *PaymentService) ReserveRefund(ctx context.Context, originalPaymentID uuid.UUID, reservationTransactionID string, amount int64, reason billing.RefundReason, metadata map[string]any) (*models.Payment, error) {
+func (s *PaymentService) ReserveRefund(ctx context.Context, originalPaymentID uuid.UUID, reservationTransactionID string, amount int64, reason billing.RefundReason, metadata map[string]any) (*gen.BillingPayment, error) {
 	return s.ReserveRefundWithTax(ctx, originalPaymentID, reservationTransactionID, amount, reason, metadata, nil)
 }
 
-func (s *PaymentService) ReserveRefundWithTax(ctx context.Context, originalPaymentID uuid.UUID, reservationTransactionID string, amount int64, reason billing.RefundReason, metadata map[string]any, taxReversedAmount *int64) (*models.Payment, error) {
+func (s *PaymentService) ReserveRefundWithTax(ctx context.Context, originalPaymentID uuid.UUID, reservationTransactionID string, amount int64, reason billing.RefundReason, metadata map[string]any, taxReversedAmount *int64) (*gen.BillingPayment, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
 	}
-	var reservation *models.Payment
+	var reservation *gen.BillingPayment
 	err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := s.db.NewWithPgxTx(tx)
 		scoped := NewPaymentService(d, s.clock)
@@ -328,7 +375,7 @@ func (s *PaymentService) ReserveRefundWithTax(ctx context.Context, originalPayme
 	return reservation, err
 }
 
-func (s *PaymentService) reserveRefundLocked(ctx context.Context, originalPaymentID uuid.UUID, reservationTransactionID string, amount int64, reason billing.RefundReason, metadata map[string]any, taxReversedAmount *int64) (*models.Payment, error) {
+func (s *PaymentService) reserveRefundLocked(ctx context.Context, originalPaymentID uuid.UUID, reservationTransactionID string, amount int64, reason billing.RefundReason, metadata map[string]any, taxReversedAmount *int64) (*gen.BillingPayment, error) {
 	orig, err := s.GetByID(ctx, originalPaymentID)
 	if err != nil {
 		return nil, err
@@ -340,10 +387,14 @@ func (s *PaymentService) reserveRefundLocked(ctx context.Context, originalPaymen
 	if reservationTransactionID == "" {
 		return nil, errors.New("refund reservation transaction id is required")
 	}
+	meta, err := models.ToJSONB(metadata)
+	if err != nil {
+		return nil, err
+	}
 
 	now := s.now()
 	kind := ReversalRefund
-	refund := &models.Payment{
+	refund := &gen.BillingPayment{
 		ID:                uuidutil.NewV7(),
 		CustomerID:        orig.CustomerID,
 		SubscriptionID:    orig.SubscriptionID,
@@ -361,11 +412,11 @@ func (s *PaymentService) reserveRefundLocked(ctx context.Context, originalPaymen
 		Currency:          orig.Currency,
 		CardBrand:         orig.CardBrand,
 		CardLast4:         orig.CardLast4,
-		Status:            PaymentStatusPendingValue,
+		Status:            new(PaymentStatusPendingValue),
 		ReversalKind:      &kind,
 		RefundReason:      refundReasonOf(kind, reason),
 		TaxReversedAmount: taxReversedAmount,
-		Metadata:          metadata,
+		Metadata:          meta,
 		OccurredAt:        now,
 		CreatedAt:         now,
 	}
@@ -375,11 +426,11 @@ func (s *PaymentService) reserveRefundLocked(ctx context.Context, originalPaymen
 	return refund, nil
 }
 
-func (s *PaymentService) CompleteRefundReservation(ctx context.Context, reservationID uuid.UUID, refundTransactionID string, metadata map[string]any) (*models.Payment, error) {
+func (s *PaymentService) CompleteRefundReservation(ctx context.Context, reservationID uuid.UUID, refundTransactionID string, metadata map[string]any) (*gen.BillingPayment, error) {
 	if strings.TrimSpace(refundTransactionID) == "" {
 		return nil, errors.New("refund transaction id is required")
 	}
-	var result *models.Payment
+	var result *gen.BillingPayment
 	err := s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := s.db.NewWithPgxTx(tx)
 		scoped := NewPaymentService(d, s.clock)
@@ -425,19 +476,19 @@ func (s *PaymentService) syncReversals(ctx context.Context, paymentID, current u
 	return ledger.SyncUsageReversals(ctx, s.db, mid.UUID(), paymentID, s.clock)
 }
 
-func (s *PaymentService) ValidateRefund(ctx context.Context, orig *models.Payment, amount int64) error {
+func (s *PaymentService) ValidateRefund(ctx context.Context, orig *gen.BillingPayment, amount int64) error {
 	if orig == nil {
 		return errors.New("original payment is required")
 	}
 	if amount <= 0 {
 		return errors.New("refund amount must be > 0")
 	}
-	if !orig.IsCharge() || orig.Amount <= 0 {
+	if !IsCharge(orig) || orig.Amount <= 0 {
 		return errors.New("only a charge can be refunded")
 	}
 	// The rail sends back what it took; money the merchant received by hand
 	// is returned by hand.
-	if orig.Channel == models.ChannelManual {
+	if orig.Channel == string(models.ChannelManual) {
 		return errors.New("a manual payment moved no money at a rail and is not refundable")
 	}
 	refundedTotal, err := s.GetRefundTotalByPaymentID(ctx, orig.ID)
@@ -513,7 +564,7 @@ func (s *PaymentService) MarkRefundFailed(ctx context.Context, id uuid.UUID) err
 		if err != nil {
 			return err
 		}
-		if current.Status != PaymentStatusPendingValue && current.Status != PaymentStatusFailedValue {
+		if status := StatusOf(current); status != PaymentStatusPendingValue && status != PaymentStatusFailedValue {
 			return errors.New("a succeeded refund cannot be released")
 		}
 		return scoped.markRefundFailed(ctx, id)

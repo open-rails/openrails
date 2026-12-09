@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
@@ -29,7 +30,7 @@ const invoiceLatePaymentRefundKey = "order_late_payment"
 // RefundLatePayment queues, in d's transaction, the full refund of a
 // payment that arrived for an invoice that no longer takes it, and records the
 // finding. It acts once per payment.
-func RefundLatePayment(ctx context.Context, d *db.DB, payment *models.Payment, clock clockwork.Clock) error {
+func RefundLatePayment(ctx context.Context, d *db.DB, payment *gen.BillingPayment, clock clockwork.Clock) error {
 	return refundLate(ctx, d, payment, nil, clock)
 }
 
@@ -45,14 +46,14 @@ type OwnedLine struct {
 // RefundOwnedLines queues, in d's transaction, one refund of the owned lines'
 // amounts on the payment that paid them, and records the late-payment finding
 // naming them. It acts once per payment.
-func RefundOwnedLines(ctx context.Context, d *db.DB, payment *models.Payment, lines []OwnedLine, clock clockwork.Clock) error {
+func RefundOwnedLines(ctx context.Context, d *db.DB, payment *gen.BillingPayment, lines []OwnedLine, clock clockwork.Clock) error {
 	if len(lines) == 0 {
 		return errors.New("an owned-lines refund names its lines")
 	}
 	return refundLate(ctx, d, payment, lines, clock)
 }
 
-func refundLate(ctx context.Context, d *db.DB, payment *models.Payment, lines []OwnedLine, clock clockwork.Clock) error {
+func refundLate(ctx context.Context, d *db.DB, payment *gen.BillingPayment, lines []OwnedLine, clock clockwork.Clock) error {
 	if d == nil || d.Pool() != nil || payment == nil || (payment.InvoiceID == nil) == (payment.CheckoutSessionID == nil) {
 		return errors.New("late payment refund requires its payable and the recording transaction")
 	}
@@ -91,9 +92,10 @@ func refundLate(ctx context.Context, d *db.DB, payment *models.Payment, lines []
 	if err != nil {
 		return err
 	}
+	rail := payments.RailOf(payment)
 	evidence := map[string]any{
 		"payment_id": payment.ID.String(), payableType + "_id": payable.String(), "customer_id": payment.CustomerID.String(),
-		"rail": string(payment.Rail), "transaction_id": payment.TransactionID, "amount": strconv.FormatInt(payment.Amount, 10), "currency": payment.Currency,
+		"rail": string(rail), "transaction_id": payment.TransactionID, "amount": strconv.FormatInt(payment.Amount, 10), "currency": payment.Currency,
 		"refund_amount": strconv.FormatInt(amount, 10),
 	}
 	if lines != nil {
@@ -108,7 +110,7 @@ func refundLate(ctx context.Context, d *db.DB, payment *models.Payment, lines []
 		if lines != nil {
 			part = "refund_amount of "
 		}
-		if payment.Rail == models.RailSolana {
+		if rail == models.RailSolana {
 			action += " Refund " + part + "the transfer from the merchant wallet."
 		} else {
 			action += " Refund " + part + "it at the provider."

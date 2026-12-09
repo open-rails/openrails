@@ -61,7 +61,7 @@ type Report struct {
 	Rail        models.Rail
 	ProviderRef string
 	// Payment is the disputed charge; nil when the report matched none.
-	Payment *models.Payment
+	Payment *gen.BillingPayment
 	// Customer is whom a report matching no charge names; nil when it names
 	// none. A charge's own customer wins.
 	Customer *uuid.UUID

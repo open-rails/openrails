@@ -388,17 +388,21 @@ func (s *SubscriptionLifecycleService) ApplyItemMutationTx(ctx context.Context, 
 		if custodian != "" {
 			token = payments.DefaultTokenType(string(rail), custodian)
 		}
-		payment := &models.Payment{
+		meta, err := models.ToJSONB(staff.Metadata(nil))
+		if err != nil {
+			return zero, err
+		}
+		payment := &gen.BillingPayment{
 			ID:             terms.PaymentID,
 			CustomerID:     sub.CustomerID,
 			SubscriptionID: &sub.ID,
-			Rail:           rail,
+			Rail:           payments.RailPtr(rail),
 			PspID:          &terms.PSPID,
 			TransactionID:  transaction,
 			Amount:         terms.Amount,
 			Currency:       terms.Currency,
 			TokenType:      &token,
-			Metadata:       staff.Metadata(nil),
+			Metadata:       meta,
 			OccurredAt:     terms.AcceptedAt,
 			CreatedAt:      now,
 		}

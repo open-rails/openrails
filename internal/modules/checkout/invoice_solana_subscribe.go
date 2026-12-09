@@ -37,8 +37,8 @@ import (
 // solanaSubscribeFlow marks a Solana attempt that subscribes.
 const solanaSubscribeFlow = "subscribe"
 
-func solanaSubscribes(attempt *models.Collection) bool {
-	return getStringField(attempt.RailState, "flow") == solanaSubscribeFlow
+func solanaSubscribes(state map[string]any) bool {
+	return getStringField(state, "flow") == solanaSubscribeFlow
 }
 
 // startSolanaSubscribe opens an attempt for one recurring line at its exact
@@ -129,8 +129,8 @@ func (s *Collector) startSolanaSubscribe(ctx context.Context, target payable, at
 }
 
 // reofferSolanaSubscribe refreshes a quote once its previous wallet can no longer use it.
-func (s *Collector) reofferSolanaSubscribe(ctx context.Context, target payable, expired *models.Collection) error {
-	if getStringField(expired.RailState, "subscriber_wallet") != "" && expired.ExpiresAt != nil && !s.now().After(*expired.ExpiresAt) {
+func (s *Collector) reofferSolanaSubscribe(ctx context.Context, target payable, expired *gen.BillingPaymentCollection, state map[string]any) error {
+	if getStringField(state, "subscriber_wallet") != "" && expired.ExpiresAt != nil && !s.now().After(*expired.ExpiresAt) {
 		return fmt.Errorf("%w: a subscription payment for this invoice may be in flight; try again shortly", ErrCollectionConflict)
 	}
 	var priceID uuid.UUID
@@ -151,7 +151,7 @@ func (s *Collector) reofferSolanaSubscribe(ctx context.Context, target payable, 
 		return err
 	}
 	next := CollectionID(mid.UUID(), target.id, "requote:"+expired.ID.String())
-	err = s.startSolanaSubscribe(ctx, target, next, expired.PspID, getStringField(expired.RailState, "token_symbol"), price, expired.ID)
+	err = s.startSolanaSubscribe(ctx, target, next, expired.PspID, getStringField(state, "token_symbol"), price, expired.ID)
 	if errors.Is(err, invoices.ErrInProgress) {
 		return nil
 	}
@@ -162,7 +162,7 @@ func (s *Collector) reofferSolanaSubscribe(ctx context.Context, target payable, 
 // opened and completes the invoice, in one transaction. A first payment landing
 // late, for an invoice no longer taking it, or for a slot another membership
 // took, is recorded for review.
-func (s *Collector) enrollSolanaInvoice(ctx context.Context, attempt *models.Collection, signature string) error {
+func (s *Collector) enrollSolanaInvoice(ctx context.Context, attempt *gen.BillingPaymentCollection, state map[string]any, signature string) error {
 	if s.deps.solanaEnroll == nil || s.deps.invoices == nil || (attempt.InvoiceID == nil && attempt.CheckoutSessionID == nil) || attempt.Reference == nil {
 		return fmt.Errorf("%w: solana recurring billing is not configured", ErrCollectionValidation)
 	}
@@ -170,25 +170,22 @@ func (s *Collector) enrollSolanaInvoice(ctx context.Context, attempt *models.Col
 	if err != nil {
 		return err
 	}
-	wallet := strings.TrimSpace(getStringField(attempt.RailState, "subscriber_wallet"))
-	planPDA := strings.TrimSpace(getStringField(attempt.RailState, "plan_pda"))
+	wallet := strings.TrimSpace(getStringField(state, "subscriber_wallet"))
+	planPDA := strings.TrimSpace(getStringField(state, "plan_pda"))
 	if wallet == "" || planPDA == "" {
 		// No wallet asked for the transaction yet: nothing can have landed.
 		return solanamodule.ErrSolanaSubscribePending
 	}
-	validUntil, _ := solanaQuoteExpiresAt(attempt)
+	validUntil, _ := solanaQuoteExpiresAt(state)
 	in := recurring.EnrollInput{
 		MerchantID: mid, SubscriberWallet: wallet, Signature: strings.TrimSpace(signature), Reference: *attempt.Reference, ValidUntil: validUntil,
-		PlanID: getUint64Field(attempt.RailState, "plan_id"), MintSymbol: getStringField(attempt.RailState, "mint_symbol"),
-		AmountBaseUnits: getUint64Field(attempt.RailState, "amount_base_units"), PeriodHours: getUint64Field(attempt.RailState, "period_hours"),
-		Owner: getStringField(attempt.RailState, "plan_owner"), Treasury: getStringField(attempt.RailState, "treasury"),
+		PlanID: getUint64Field(state, "plan_id"), MintSymbol: getStringField(state, "mint_symbol"),
+		AmountBaseUnits: getUint64Field(state, "amount_base_units"), PeriodHours: getUint64Field(state, "period_hours"),
+		Owner: getStringField(state, "plan_owner"), Treasury: getStringField(state, "treasury"),
 	}
-	in.PlanCreatedAt, _ = strconv.ParseInt(getStringField(attempt.RailState, "plan_created_at"), 10, 64)
-	review := solanamodule.LateSettlement{UserID: attempt.CustomerID.String(), SessionID: attempt.ID.String(), Currency: models.DerefStr(attempt.Currency),
+	in.PlanCreatedAt, _ = strconv.ParseInt(getStringField(state, "plan_created_at"), 10, 64)
+	review := solanamodule.LateSettlement{UserID: attempt.CustomerID.String(), SessionID: attempt.ID.String(), Amount: attempt.Amount, Currency: attempt.Currency,
 		Token: in.MintSymbol, TokenAmount: in.AmountBaseUnits, ExpiresAt: validUntil}
-	if attempt.Amount != nil {
-		review.Amount = *attempt.Amount
-	}
 	ctx = db.WithPSPID(ctx, attempt.PspID)
 	enrolled, err := s.deps.solanaEnroll.Verify(ctx, in)
 	var late *recurring.LatePaymentError
@@ -238,7 +235,7 @@ func (s *Collector) enrollSolanaInvoice(ctx context.Context, attempt *models.Col
 		sub := enrolled.Subscription
 		payment := uuidutil.NewV7()
 		charge := invoices.Charge{PaymentID: payment, OperationID: attempt.ID, PSPID: attempt.PspID, Rail: string(models.RailSolana),
-			TransactionID: enrolled.Signature, Amount: *attempt.Amount, Currency: *attempt.Currency, PurchasedAt: enrolled.PeriodStart,
+			TransactionID: enrolled.Signature, Amount: attempt.Amount, Currency: attempt.Currency, PurchasedAt: enrolled.PeriodStart,
 			// The enrollment's validation reads the subscription it opened.
 			Metadata: map[string]any{"solana_subscription_pda": sub.SubscriptionPDA},
 			Enrolled: &invoices.Enrolled{RailSubscriptionID: sub.SubscriptionPDA, PeriodStart: enrolled.PeriodStart, PeriodEnd: enrolled.PeriodEnd}}
@@ -279,14 +276,14 @@ func (s *Collector) enrollSolanaInvoice(ctx context.Context, attempt *models.Col
 // subscription's first payment named by signature enrolls at once; anything
 // else is the poller's next read.
 func (s *Collector) confirmInvoiceSolana(ctx context.Context, row gen.BillingPaymentCollection, signature string) error {
-	attempt, err := models.CollectionFromGen(row)
+	state, err := collectionRailState(&row)
 	if err != nil {
 		return err
 	}
-	if signature == "" || !solanaSubscribes(attempt) {
+	if signature == "" || !solanaSubscribes(state) {
 		return s.pollSolanaInvoiceNow(ctx, row)
 	}
-	err = s.enrollSolanaInvoice(ctx, attempt, signature)
+	err = s.enrollSolanaInvoice(ctx, &row, state, signature)
 	var late *recurring.LatePaymentError
 	switch {
 	case err == nil:
