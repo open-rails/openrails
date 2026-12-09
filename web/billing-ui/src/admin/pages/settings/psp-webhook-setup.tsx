@@ -506,13 +506,16 @@ export function formatCCBillDataLinkIP(entry: string): CCBillDataLinkIPDisplay {
 
 export function CCBillDataLinkSetup({
   outboundIPs,
+  outboundIPsSource,
 }: {
   outboundIPs?: string[]
+  outboundIPsSource?: "configured" | "detected"
 }) {
   const { text } = useAdminUI()
   const ips = Array.from(
     new Set((outboundIPs ?? []).map((ip) => ip.trim()).filter(Boolean))
   )
+  const isDetected = outboundIPsSource === "detected" && ips.length > 0
   const [copiedValue, setCopiedValue] = React.useState<string | null>(null)
   const [copyFailedKey, setCopyFailedKey] = React.useState<string | null>(null)
   const resetTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -550,9 +553,20 @@ export function CCBillDataLinkSetup({
       data-testid="ccbill-datalink-setup"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-xs font-medium">
-          <AdminMessage id={"DataLink IP allowlist & setup"} />
-        </span>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-xs font-medium">
+            <AdminMessage id={"DataLink IP allowlist & setup"} />
+          </span>
+          {isDetected && (
+            <Badge
+              variant="secondary"
+              className="text-[10px]"
+              data-testid="ccbill-datalink-outbound-ip-source"
+            >
+              <AdminMessage id={"Detected"} />
+            </Badge>
+          )}
+        </div>
         <a
           href={CCBILL_DATALINK_SUITE_URL}
           target="_blank"
@@ -718,6 +732,18 @@ export function CCBillDataLinkSetup({
             )
           })}
         </ul>
+      )}
+      {isDetected && (
+        <p
+          className="text-xs text-muted-foreground"
+          data-testid="ccbill-datalink-detected-note"
+        >
+          <AdminMessage
+            id={
+              "Detected from this server's current egress. For production, pin static egress IPs in Deployment Settings › Outbound IPs."
+            }
+          />
+        </p>
       )}
       <p className="text-xs text-muted-foreground">
         <AdminMessage

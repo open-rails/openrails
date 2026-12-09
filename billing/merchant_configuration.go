@@ -38,6 +38,19 @@ func (p UpdateMerchantConfigurationParams) MarshalJSON() ([]byte, error) {
 	return json.Marshal(document)
 }
 
+// OutboundIPsSource indicates where MerchantConfigurationState.OutboundIPs
+// originated.
+type OutboundIPsSource string
+
+const (
+	// OutboundIPsSourceConfigured means outbound_ips was explicitly declared on
+	// the deployment (config file, environment, or Vault Deployment Settings).
+	OutboundIPsSourceConfigured OutboundIPsSource = "configured"
+	// OutboundIPsSourceDetected means outbound_ips was inferred automatically
+	// from this server's current public IPv4 egress address.
+	OutboundIPsSourceDetected OutboundIPsSource = "detected"
+)
+
 // MerchantConfigurationState is the merchant's configuration, never its
 // credentials. Revision advances with every change; an update may name it.
 type MerchantConfigurationState struct {
@@ -50,10 +63,15 @@ type MerchantConfigurationState struct {
 	Environment      MerchantEnvironment `json:"environment"`
 	PairedMerchantID *MerchantID         `json:"paired_merchant_id"`
 	DisplayName      string              `json:"display_name"`
-	// OutboundIPs are the deployment's configured static egress IP addresses
-	// or CIDRs for provider IP allowlists (such as CCBill DataLink), or omitted
-	// when unset.
+	// OutboundIPs are the deployment's static egress IP addresses or CIDRs for
+	// provider IP allowlists (such as CCBill DataLink), or this server's
+	// automatically detected public IPv4 egress address when outbound_ips is
+	// unset; omitted when neither is available.
 	OutboundIPs []string `json:"outbound_ips,omitempty"`
+	// OutboundIPsSource reports whether OutboundIPs came from deployment
+	// configuration ("configured") or automatic egress detection ("detected");
+	// omitted when OutboundIPs is empty.
+	OutboundIPsSource OutboundIPsSource `json:"outbound_ips_source,omitempty"`
 	MerchantSettings
 }
 

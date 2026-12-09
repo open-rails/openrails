@@ -2618,6 +2618,73 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
       ipv6Html.includes("CCBill DataLink requires IPv4 addresses or ranges."),
       "IPv6 outbound entries must explain CCBill DataLink requires IPv4"
     )
+
+    // Detected outbound IPv4 shows Detected badge, subtle production pinning note, and copyable IP
+    const detectedHtml = renderToStaticMarkup(
+      React.createElement(PSPCredentialInputs, {
+        idPrefix: "pv-credential-detected",
+        rail: "ccbill",
+        credentialKeys: ["salt", "datalink_username", "datalink_password"],
+        outboundIPs: ["198.51.100.42"],
+        outboundIPsSource: "detected",
+        values: {},
+        onChange: () => {},
+      })
+    )
+    assert.ok(
+      detectedHtml.includes('data-testid="ccbill-datalink-outbound-ip-source"') &&
+        detectedHtml.includes(">Detected<"),
+      "detected outbound IP must display the Detected badge"
+    )
+    assert.ok(
+      detectedHtml.includes('data-testid="ccbill-datalink-detected-note"') &&
+        detectedHtml.includes(
+          "Detected from this server&#x27;s current egress. For production, pin static egress IPs in Deployment Settings › Outbound IPs."
+        ),
+      "detected outbound IP must remind operators to pin static egress IPs for production"
+    )
+    assert.ok(
+      detectedHtml.includes('data-testid="ccbill-datalink-outbound-ip">198.51.100.42</code>') &&
+        detectedHtml.includes("Add under Valid IPs and click Add To Valid IPs.") &&
+        detectedHtml.includes(">Copy</button>"),
+      "detected outbound IP must keep copyable IP box and Valid IPs instruction"
+    )
+
+    // Configured outbound IPv4 must NOT show Detected badge or detected note
+    const configuredHtml = renderToStaticMarkup(
+      React.createElement(CCBillDataLinkSetup, {
+        outboundIPs: ["203.0.113.10"],
+        outboundIPsSource: "configured",
+      })
+    )
+    assert.equal(
+      configuredHtml.includes('data-testid="ccbill-datalink-outbound-ip-source"'),
+      false,
+      "configured outbound IP must not show Detected badge"
+    )
+    assert.equal(
+      configuredHtml.includes('data-testid="ccbill-datalink-detected-note"'),
+      false,
+      "configured outbound IP must not show detected pinning note"
+    )
+
+    // Detected source with empty IPs must not show Detected badge or note
+    const emptyDetectedHtml = renderToStaticMarkup(
+      React.createElement(CCBillDataLinkSetup, {
+        outboundIPs: [],
+        outboundIPsSource: "detected",
+      })
+    )
+    assert.equal(
+      emptyDetectedHtml.includes('data-testid="ccbill-datalink-outbound-ip-source"'),
+      false,
+      "empty outbound IPs must not show Detected badge"
+    )
+    assert.equal(
+      emptyDetectedHtml.includes('data-testid="ccbill-datalink-detected-note"'),
+      false,
+      "empty outbound IPs must not show detected pinning note"
+    )
   })
 
   // Owner decision (2026-12-06): Disabled (archived) PSPs stop all reads and

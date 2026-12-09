@@ -32557,6 +32557,13 @@
               "type": "string"
             }
           },
+          "outbound_ips_source": {
+            "type": "string",
+            "enum": [
+              "configured",
+              "detected"
+            ]
+          },
           "usage_billing": {
             "$ref": "#/components/schemas/UsageBillingSettings"
           },

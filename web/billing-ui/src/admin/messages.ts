@@ -169,6 +169,9 @@ export const billingAdminMessages = {
   "In CCBill Admin: Account Info › Sub Account Admin › select subaccount › Advanced › Upgrade Security Setup Information › Encryption Key.":
     "In CCBill Admin: Account Info › Sub Account Admin › select subaccount › Advanced › Upgrade Security Setup Information › Encryption Key.",
   "DataLink IP allowlist & setup": "DataLink IP allowlist & setup",
+  Detected: "Detected",
+  "Detected from this server's current egress. For production, pin static egress IPs in Deployment Settings › Outbound IPs.":
+    "Detected from this server's current egress. For production, pin static egress IPs in Deployment Settings › Outbound IPs.",
   "CCBill DataLink Services Suite": "CCBill DataLink Services Suite",
   "Create a DataLink user and password in CCBill DataLink Services Suite so OpenRails can access your CCBill data via DataLink.":
     "Create a DataLink user and password in CCBill DataLink Services Suite so OpenRails can access your CCBill data via DataLink.",

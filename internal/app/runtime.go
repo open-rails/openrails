@@ -133,6 +133,9 @@ type Runtime struct {
 	// resolves through this ONE instance instead of reading
 	// RemoteAddr/X-Forwarded-For itself.
 	TrustedProxies *iputil.TrustedProxies
+	// OutboundIPDetector lazily infers this server's public IPv4 egress when
+	// outbound_ips is unset; nil disables external lookups (such as in tests).
+	OutboundIPDetector *iputil.OutboundIPDetector
 
 	Clock clockwork.Clock
 	// riverTime is River's clock beside a host's test clock; nil, River's own.

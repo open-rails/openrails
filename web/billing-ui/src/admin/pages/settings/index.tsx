@@ -565,6 +565,7 @@ export function PSPsTab() {
   const merchantConfig = useQuery(adminQueries.merchantConfiguration())
   const publicUrl = publicConfig.data?.public_url
   const outboundIPs = merchantConfig.data?.outbound_ips
+  const outboundIPsSource = merchantConfig.data?.outbound_ips_source
   const edits = useMerchantConfigEdits()
   const solanaRebillingArmed = useSolanaRebillingArmed()
   const error = psps.error ?? rails.error
@@ -629,6 +630,7 @@ export function PSPsTab() {
               publicUrl={publicUrl}
               publicUrlLoading={publicConfig.isPending}
               outboundIPs={outboundIPs}
+              outboundIPsSource={outboundIPsSource}
             />
           )}
         </div>
@@ -705,6 +707,7 @@ export function PSPsTab() {
                   publicUrl={publicUrl}
                   publicUrlLoading={publicConfig.isPending}
                   outboundIPs={outboundIPs}
+                  outboundIPsSource={outboundIPsSource}
                   solanaRebillingArmed={solanaRebillingArmed}
                 />
               ))}
@@ -757,6 +760,7 @@ export function PSPRow({
   publicUrl,
   publicUrlLoading,
   outboundIPs,
+  outboundIPsSource,
   solanaRebillingArmed,
 }: {
   psp: PSP
@@ -766,6 +770,7 @@ export function PSPRow({
   publicUrl?: string
   publicUrlLoading?: boolean
   outboundIPs?: string[]
+  outboundIPsSource?: "configured" | "detected"
   solanaRebillingArmed: boolean | undefined
 }) {
   const {
@@ -1052,6 +1057,7 @@ export function PSPRow({
                 publicUrl={publicUrl}
                 publicUrlLoading={publicUrlLoading}
                 outboundIPs={outboundIPs}
+                outboundIPsSource={outboundIPsSource}
               />
               <Button
                 variant="outline"
@@ -1298,6 +1304,7 @@ export function PSPCredentialInputs({
   revokingWebhookSecretId = null,
   disableWebhookActions = false,
   outboundIPs,
+  outboundIPsSource,
   values,
   onChange,
   showNeverShownNote = false,
@@ -1311,6 +1318,7 @@ export function PSPCredentialInputs({
   revokingWebhookSecretId?: string | null
   disableWebhookActions?: boolean
   outboundIPs?: string[]
+  outboundIPsSource?: "configured" | "detected"
   values: Record<string, string>
   onChange: (next: Record<string, string>) => void
   showNeverShownNote?: boolean
@@ -1334,7 +1342,10 @@ export function PSPCredentialInputs({
         return (
           <React.Fragment key={name}>
             {showDataLinkSetup && name === firstDataLinkKey && (
-              <CCBillDataLinkSetup outboundIPs={outboundIPs} />
+              <CCBillDataLinkSetup
+                outboundIPs={outboundIPs}
+                outboundIPsSource={outboundIPsSource}
+              />
             )}
             <Field
               label={text(credentialLabel(name))}
@@ -1596,6 +1607,7 @@ export function EditPSPDialog({
   publicUrl,
   publicUrlLoading,
   outboundIPs,
+  outboundIPsSource,
 }: {
   psp: PSP
   vaultKinds: Record<string, string>
@@ -1604,6 +1616,7 @@ export function EditPSPDialog({
   publicUrl?: string
   publicUrlLoading?: boolean
   outboundIPs?: string[]
+  outboundIPsSource?: "configured" | "detected"
 }) {
   const {
     toast,
@@ -2004,6 +2017,7 @@ export function EditPSPDialog({
                   revokingWebhookSecretId={revokingSecretId}
                   disableWebhookActions={rotatingToken || updatePSP.isPending}
                   outboundIPs={outboundIPs}
+                  outboundIPsSource={outboundIPsSource}
                   values={field.state.value}
                   onChange={field.handleChange}
                   showNeverShownNote
@@ -2374,6 +2388,7 @@ export function AddPSPDialog({
   publicUrl,
   publicUrlLoading,
   outboundIPs,
+  outboundIPsSource,
 }: {
   railDefinitions: RailDefinition[]
   cardVaults: CardVault[]
@@ -2382,6 +2397,7 @@ export function AddPSPDialog({
   publicUrl?: string
   publicUrlLoading?: boolean
   outboundIPs?: string[]
+  outboundIPsSource?: "configured" | "detected"
 }) {
   const {
     toast,
@@ -3103,6 +3119,7 @@ export function AddPSPDialog({
                             rail={rail}
                             credentialKeys={setupKeys}
                             outboundIPs={outboundIPs}
+                            outboundIPsSource={outboundIPsSource}
                             values={field.state.value}
                             onChange={field.handleChange}
                           />

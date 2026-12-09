@@ -380,6 +380,7 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 		// One proxy-aware client-IP resolver, built once from config
 		// and Cloudflare's ranges.
 		TrustedProxies:      iputil.ParseTrustedProxies(cfg.TrustedProxies),
+		OutboundIPDetector:  opts.OutboundIPDetector,
 		RailConfigs:         railConfigs,
 		CustodianTransports: custodianTransports,
 		CollectionResolver:  collectionResolver,
