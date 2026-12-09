@@ -50,7 +50,7 @@ import type {
 
 import { IncidentBadges } from "./badges"
 import {
-  ACTIONS,
+  actionDoes,
   actionGrant,
   actionLabel,
   holdAction,
@@ -637,7 +637,12 @@ function useActionGrant(): (action: string) => boolean {
 }
 
 type Asked =
-  | { kind: "action"; action: string; item?: IncidentItem }
+  | {
+      kind: "action"
+      action: string
+      item?: IncidentItem
+      items?: IncidentItem[]
+    }
   | { kind: "dismiss"; item?: IncidentItem }
   | { kind: "resolve" }
 
@@ -751,21 +756,24 @@ function IncidentControls({ incident: f }: { incident: Incident }) {
           <AdminMessage id={"Lifts when its cause clears"} />
         </span>
       )}
-      {held.map((action) => (
-        <ActionButtonWithTooltip
-          key={action}
-          hint={ACTIONS[action]?.does ? text(ACTIONS[action].does) : undefined}
-          button={
-            <Button
-              size="sm"
-              variant={action === "release_held" ? "default" : "outline"}
-              onClick={() => setAsked({ kind: "action", action })}
-            >
-              {text(actionLabel(action))}
-            </Button>
-          }
-        />
-      ))}
+      {held.map((action) => {
+        const does = actionDoes(action, f.type)
+        return (
+          <ActionButtonWithTooltip
+            key={action}
+            hint={does ? text(does) : undefined}
+            button={
+              <Button
+                size="sm"
+                variant={action === "release_held" ? "default" : "outline"}
+                onClick={() => setAsked({ kind: "action", action })}
+              >
+                {text(actionLabel(action, f.type))}
+              </Button>
+            }
+          />
+        )
+      })}
       {dismissible && (
         <ActionButtonWithTooltip
           hint={text(
@@ -833,12 +841,108 @@ function IncidentItems({
   const may = useActionGrant()
   const open = incident.status === "open"
   const [asked, setAsked] = React.useState<Asked | null>(null)
+  const [selectedKeys, setSelectedKeys] = React.useState<Set<string>>(
+    () => new Set()
+  )
   const dismissible = canUpdate && open && !incident.hold
+  const actionableRows = rows.filter(
+    (item) => !item.cleared_at && item.actions.filter(may).length > 0
+  )
+  const showSelect =
+    open && !incident.deployment && actionableRows.length > 1
+  const selectedItems = actionableRows.filter((item) =>
+    selectedKeys.has(item.key)
+  )
+  const sharedBulkActions =
+    selectedItems.length > 0
+      ? selectedItems[0].actions
+          .filter(may)
+          .filter((a) =>
+            selectedItems.every((item) => item.actions.includes(a))
+          )
+      : []
+  const allSelected =
+    actionableRows.length > 0 &&
+    actionableRows.every((item) => selectedKeys.has(item.key))
+  const toggleItem = (key: string) => {
+    setSelectedKeys((prev) => {
+      const next = new Set(prev)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }
+  const toggleAll = () => {
+    if (allSelected) setSelectedKeys(new Set())
+    else setSelectedKeys(new Set(actionableRows.map((item) => item.key)))
+  }
+
   return (
     <section className="grid gap-2" data-testid="incident-items">
-      <h2 className="text-sm font-medium">
-        <AdminMessage id={open ? "Open records" : "Records"} />
-      </h2>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-sm font-medium">
+          <AdminMessage id={open ? "Open records" : "Records"} />
+        </h2>
+        {showSelect && (
+          <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground select-none">
+            <input
+              type="checkbox"
+              checked={allSelected}
+              onChange={toggleAll}
+            />
+            <AdminMessage id={"Select all"} />
+          </label>
+        )}
+      </div>
+      {showSelect && selectedItems.length > 0 && (
+        <div
+          className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/40 px-3 py-2 text-xs"
+          data-testid="incident-items-bulk-bar"
+        >
+          <div className="flex items-center gap-2">
+            <span className="font-medium">
+              {selectedItems.length} {text("selected")}
+            </span>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => setSelectedKeys(new Set())}
+            >
+              <AdminMessage id={"Clear"} />
+            </Button>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {sharedBulkActions.map((action) => {
+              const does = actionDoes(action, incident.type)
+              const secondary =
+                action === "cancel_provider_schedule" &&
+                sharedBulkActions.includes("cancel_and_refund")
+              return (
+                <ActionButtonWithTooltip
+                  key={action}
+                  hint={does ? text(does) : undefined}
+                  button={
+                    <Button
+                      size="sm"
+                      variant={secondary ? "outline" : "destructive"}
+                      onClick={() =>
+                        setAsked({
+                          kind: "action",
+                          action,
+                          items: selectedItems,
+                        })
+                      }
+                    >
+                      {text(actionLabel(action, incident.type))} (
+                      {selectedItems.length})
+                    </Button>
+                  }
+                />
+              )
+            })}
+          </div>
+        </div>
+      )}
       {isPending ? (
         <p className="text-sm text-muted-foreground">
           <AdminMessage id={"Loading…"} />
@@ -853,6 +957,7 @@ function IncidentItems({
           const sanitizedBody = sanitizedRecord(item.body)
           const itemFacts = extractFactsFromBody(sanitizedBody)
           const duplicateSummary = isDuplicateRecord(itemFacts)
+          const selectable = showSelect && !item.cleared_at && actions.length > 0
           return (
             <div
               key={item.key}
@@ -860,41 +965,54 @@ function IncidentItems({
               className="grid gap-2 rounded-md border p-3"
             >
               <div className="flex flex-wrap items-start justify-between gap-2">
-                <div className="grid min-w-0 gap-0.5">
-                  <p className="font-mono text-xs [overflow-wrap:anywhere]">
-                    {item.key}
-                  </p>
-                  <p className="text-xs text-muted-foreground">
-                    {text("First seen ")}
-                    {formatDate(item.first_seen_at)}
-                    {text(" · last seen ")}
-                    {formatDate(item.last_seen_at)}
-                  </p>
-                  <ItemState item={item} />
+                <div className="flex min-w-0 items-start gap-2">
+                  {selectable && (
+                    <input
+                      type="checkbox"
+                      aria-label={text("Select record")}
+                      className="mt-0.5"
+                      checked={selectedKeys.has(item.key)}
+                      onChange={() => toggleItem(item.key)}
+                    />
+                  )}
+                  <div className="grid min-w-0 gap-0.5">
+                    <p className="font-mono text-xs [overflow-wrap:anywhere]">
+                      {item.key}
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      {text("First seen ")}
+                      {formatDate(item.first_seen_at)}
+                      {text(" · last seen ")}
+                      {formatDate(item.last_seen_at)}
+                    </p>
+                    <ItemState item={item} incidentType={incident.type} />
+                  </div>
                 </div>
                 {!item.cleared_at && (actions.length > 0 || dismissible) && (
                   <div className="flex flex-wrap items-center gap-1.5">
-                    {actions.map((action) => (
-                      <ActionButtonWithTooltip
-                        key={action}
-                        hint={
-                          ACTIONS[action]?.does
-                            ? text(ACTIONS[action].does)
-                            : undefined
-                        }
-                        button={
-                          <Button
-                            size="sm"
-                            variant="destructive"
-                            onClick={() =>
-                              setAsked({ kind: "action", action, item })
-                            }
-                          >
-                            {text(actionLabel(action))}
-                          </Button>
-                        }
-                      />
-                    ))}
+                    {actions.map((action) => {
+                      const does = actionDoes(action, incident.type)
+                      const secondary =
+                        action === "cancel_provider_schedule" &&
+                        actions.includes("cancel_and_refund")
+                      return (
+                        <ActionButtonWithTooltip
+                          key={action}
+                          hint={does ? text(does) : undefined}
+                          button={
+                            <Button
+                              size="sm"
+                              variant={secondary ? "outline" : "destructive"}
+                              onClick={() =>
+                                setAsked({ kind: "action", action, item })
+                              }
+                            >
+                              {text(actionLabel(action, incident.type))}
+                            </Button>
+                          }
+                        />
+                      )
+                    })}
                     {dismissible && (
                       <ActionButtonWithTooltip
                         hint={text(
@@ -940,6 +1058,7 @@ function IncidentItems({
         <AskedDialog
           incident={incident}
           asked={asked}
+          onDone={() => setSelectedKeys(new Set())}
           onClose={() => setAsked(null)}
         />
       )}
@@ -950,7 +1069,13 @@ function IncidentItems({
 // ItemState is what became of a record: dismissed, approved and waiting for
 // its operations or failed (naming the operations that did not succeed), or
 // cleared.
-function ItemState({ item }: { item: IncidentItem }) {
+function ItemState({
+  item,
+  incidentType,
+}: {
+  item: IncidentItem
+  incidentType: string
+}) {
   const { text } = useAdminUI()
   if (item.dismissed_at)
     return (
@@ -966,7 +1091,7 @@ function ItemState({ item }: { item: IncidentItem }) {
           className={`text-xs ${item.action_failed ? "text-destructive" : ""}`}
           data-item-state={item.action_failed ? "failed" : "approved"}
         >
-          {text(actionLabel(item.action))}
+          {text(actionLabel(item.action, incidentType))}
           {text(" approved by ")}
           {item.acted_by ?? "—"} · {formatDate(item.acted_at)}
           {!item.cleared_at &&
@@ -1011,10 +1136,12 @@ const REASON_BYTES = 1024
 function AskedDialog({
   incident: f,
   asked,
+  onDone,
   onClose,
 }: {
   incident: Incident
   asked: Asked
+  onDone?: () => void
   onClose: () => void
 }) {
   const { text, id: adminId } = useAdminUI()
@@ -1037,15 +1164,21 @@ function AskedDialog({
   const holding = asked.kind === "action" && holdAction(asked.action)
   const count = Number(f.evidence?.operations ?? 0)
   const required = asked.kind !== "resolve" || Boolean(f.hold)
+  const bulkItems = asked.kind === "action" ? (asked.items ?? []) : []
   const actionRecordBody =
-    asked.kind === "action" ? sanitizedRecord(asked.item?.body) : null
+    asked.kind === "action" && bulkItems.length === 0
+      ? sanitizedRecord(asked.item?.body)
+      : null
 
   const { title, description, confirm } =
     asked.kind === "action"
       ? {
-          title: `${text(actionLabel(asked.action))}?`,
-          description: text(ACTIONS[asked.action]?.does ?? ""),
-          confirm: text(actionLabel(asked.action)),
+          title: `${text(actionLabel(asked.action, f.type))}?`,
+          description: text(actionDoes(asked.action, f.type)),
+          confirm:
+            bulkItems.length > 0
+              ? `${text(actionLabel(asked.action, f.type))} (${bulkItems.length})`
+              : text(actionLabel(asked.action, f.type)),
         }
       : asked.kind === "dismiss"
         ? {
@@ -1070,15 +1203,21 @@ function AskedDialog({
   const submit = async () => {
     try {
       if (asked.kind === "action") {
+        const targetItems =
+          bulkItems.length > 0
+            ? bulkItems.map((i) => i.key)
+            : asked.item
+              ? [asked.item.key]
+              : undefined
         const result = await acting.mutateAsync({
           id: f.id,
           action: asked.action,
           reason: trimmed,
-          items: asked.item ? [asked.item.key] : undefined,
+          items: targetItems,
           expect: holding ? count : undefined,
         })
         const outcome = outcomeText(result.done)
-        const heading = `${text(actionLabel(asked.action))}: ${text(outcome.title)}`
+        const heading = `${text(actionLabel(asked.action, f.type))}: ${text(outcome.title)}`
         if (outcome.skipped)
           toast.warning(heading, { description: outcome.skipped })
         else toast.success(heading)
@@ -1098,6 +1237,7 @@ function AskedDialog({
         })
         toast.success(text("Incident resolved"))
       }
+      onDone?.()
       onClose()
     } catch (err) {
       toastApiError(err, title)
@@ -1118,6 +1258,17 @@ function AskedDialog({
         </DialogHeader>
         <div className="grid gap-2 text-sm">
           <p>{description}</p>
+          {bulkItems.length > 0 && (
+            <p className="font-medium" data-testid="bulk-items-count">
+              {text("Applies to ")}
+              {bulkItems.length}
+              {text(
+                bulkItems.length === 1
+                  ? " selected record."
+                  : " selected records."
+              )}
+            </p>
+          )}
           {holding && (
             <p className="font-medium" data-testid="held-count">
               {text("It holds ")}

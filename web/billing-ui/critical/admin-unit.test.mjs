@@ -5790,6 +5790,174 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     assert.ok(html.includes('data-testid="technical-details"'))
   })
 
+  it("renders cancel_provider_schedule alongside cancel_and_refund on billing.duplicate detail and list bulk selection", async () => {
+    const model = await ssr.ssrLoadModule("/src/admin/pages/incidents/model.ts")
+    const { IncidentsPage } = await ssr.ssrLoadModule(
+      "/src/admin/pages/incidents/index.tsx"
+    )
+    const { billingAdminMessages } = await ssr.ssrLoadModule(
+      "/src/admin/messages.ts"
+    )
+
+    // Incident-type-aware copy distinguishes billing.duplicate cancel-only from orphaned schedule stop.
+    assert.equal(
+      model.actionLabel("cancel_provider_schedule", "billing.duplicate"),
+      "Cancel duplicate schedule (no refund)"
+    )
+    assert.equal(
+      model.actionLabel(
+        "cancel_provider_schedule",
+        "pull.subscription.orphaned_schedule"
+      ),
+      "Stop the provider's schedule"
+    )
+    assert.ok(
+      model
+        .actionDoes("cancel_provider_schedule", "billing.duplicate")
+        .includes("without issuing any refund")
+    )
+
+    // incidentBulkActions scopes billing.duplicate actions by subject.
+    const baseInc = {
+      id: "inc_dup_sb_1",
+      deployment: false,
+      type: "billing.duplicate",
+      label: "Customer billed twice",
+      severity: "critical",
+      status: "open",
+      needs_person: true,
+      subject: "still_billing_canceled:sub-1",
+      provider: "self",
+      psp_id: null,
+      open_items: 1,
+      items_dropped: 0,
+      episode: 1,
+      opened_at: "2026-10-01T12:00:00Z",
+      last_seen_at: "2026-10-01T12:00:00Z",
+      acknowledged_at: null,
+      acknowledged_by: null,
+      snoozed_until: null,
+      resolved_at: null,
+      resolved_by: null,
+      reason: null,
+      hold: null,
+      expires_at: null,
+      fix: "Cancel or refund.",
+      action: null,
+      evidence: null,
+      actions: [
+        "cancel_and_refund",
+        "cancel_provider_schedule",
+        "refund_charge",
+      ],
+    }
+    assert.deepEqual(model.incidentBulkActions(baseInc), [
+      "cancel_and_refund",
+      "cancel_provider_schedule",
+    ])
+    assert.deepEqual(
+      model.incidentBulkActions({ ...baseInc, subject: "charge" }),
+      ["refund_charge"]
+    )
+    assert.deepEqual(
+      model.incidentBulkActions({ ...baseInc, open_items: 2 }),
+      []
+    )
+
+    // Detail page with 2 duplicate items renders both buttons and multi-item selection.
+    const dupItem = (key) => ({
+      key,
+      body: {
+        customer_id: "019d0000-0000-7000-8000-000000000555",
+        duplicate: { subscription_id: `sub_${key}` },
+        kept: { subscription_id: "sub_kept_1" },
+      },
+      first_seen_at: "2026-10-01T12:00:00Z",
+      last_seen_at: "2026-10-01T12:00:00Z",
+      cleared_at: null,
+      dismissed_at: null,
+      dismissed_by: null,
+      action: null,
+      acted_by: null,
+      acted_at: null,
+      action_failed: false,
+      failed_operation_ids: [],
+      actions: ["cancel_and_refund", "cancel_provider_schedule"],
+    })
+    const detailHtml = renderWithServices(
+      React.createElement(IncidentDetailPage),
+      {
+        pathname: "/admin/billing/ops/incidents/inc_dup_multi",
+        params: { id: "inc_dup_multi" },
+        access: { admin: "update", merchant_config: "update" },
+        seed: (qc, services) => {
+          qc.setQueryData(
+            services.adminQueries.incident("inc_dup_multi").queryKey,
+            { ...baseInc, id: "inc_dup_multi", subject: "subscription", open_items: 2 }
+          )
+          qc.setQueryData(
+            services.adminQueries.incidentItems(
+              "inc_dup_multi",
+              { limit: 25, cursor: "" },
+              false
+            ).queryKey,
+            {
+              data: [dupItem("dup:1"), dupItem("dup:2")],
+              next_cursor: "",
+            }
+          )
+        },
+      }
+    )
+    assert.ok(detailHtml.includes("Cancel and refund"))
+    assert.ok(detailHtml.includes("Cancel duplicate schedule (no refund)"))
+    assert.ok(detailHtml.includes("Select all"))
+    assert.ok(detailHtml.includes('aria-label="Select record"'))
+
+    // Incidents list page renders selection checkboxes for single-item open duplicates.
+    const listHtml = renderWithServices(React.createElement(IncidentsPage), {
+      pathname: "/admin/billing/ops/incidents",
+      access: { admin: "update", merchant_config: "update" },
+      seed: (qc, services) => {
+        qc.setQueryData(
+          services.adminQueries.incidents(
+            {
+              scope: undefined,
+              status: "open",
+              severity: undefined,
+              type: undefined,
+              needs_person: undefined,
+              acknowledged: undefined,
+              include_snoozed: undefined,
+            },
+            { limit: 25, cursor: "" }
+          ).queryKey,
+          { data: [baseInc], next_cursor: "" }
+        )
+      },
+    })
+    assert.ok(listHtml.includes('aria-label="Select incident"'))
+    assert.ok(listHtml.includes('aria-label="Select all"'))
+
+    for (const key of [
+      "Cancel duplicate schedule (no refund)",
+      "Re-reads the duplicate schedule at its provider, then cancels it at its provider and in OpenRails without issuing any refund.",
+      "Select all",
+      "Select incident",
+      "Select record",
+      "Applies to ",
+      " selected record.",
+      " selected records.",
+      " selected incident.",
+      " selected incidents.",
+    ]) {
+      assert.ok(
+        Object.prototype.hasOwnProperty.call(billingAdminMessages, key),
+        `expected message key ${JSON.stringify(key)} in messages.ts`
+      )
+    }
+  })
+
   it("renders 3-status subscription model tabs, sub_status labels, sync filter/indicators, and transition history", async () => {
     const statusMod = await ssr.ssrLoadModule(
       "/src/admin/pages/subscriptions/status.tsx"

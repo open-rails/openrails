@@ -120,7 +120,7 @@ const (
 	// subscription kept began.
 	ActionCancelAndRefund Action = "cancel_and_refund"
 	// ActionCancelProviderSchedule stops the provider schedule of an item's
-	// ended subscription.
+	// ended subscription, or cancels a duplicate subscription without refunding.
 	ActionCancelProviderSchedule Action = "cancel_provider_schedule"
 	// ActionRevokeAccess ends the access an item names: a product access
 	// window (as of a time it names), or what its subscription grants.

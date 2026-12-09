@@ -1,5 +1,5 @@
 import * as React from "react"
-import { useQuery } from "@tanstack/react-query"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 
 import { CursorPager } from "#orba/components/cursor-pager"
 import { LinkedTableRow } from "#orba/components/linked-table-row"
@@ -11,7 +11,16 @@ import {
   CardHeader,
   CardTitle,
 } from "#orba/components/ui/card"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "#orba/components/ui/dialog"
 import { Input } from "#orba/components/ui/input"
+import { Label } from "#orba/components/ui/label"
 import {
   Table,
   TableBody,
@@ -20,14 +29,19 @@ import {
   TableHeader,
   TableRow,
 } from "#orba/components/ui/table"
+import { Textarea } from "#orba/components/ui/textarea"
 import { useAdminServices } from "#orba/context"
 import type { IncidentFilter } from "#orba/lib/api/endpoints"
 import {
+  useAdminUpdates,
   useDeploymentIncidents,
   useMerchantConfig,
+  useMerchantConfigUpdates,
   useMetrics,
+  usePendingActionsUpdates,
 } from "#orba/lib/capabilities"
 import { useUrlCursor } from "#orba/lib/cursor-pages"
+import { DIALOG_FORM } from "#orba/lib/dialog-width"
 import { errorText } from "#orba/lib/error-text"
 import { formatDate } from "#orba/lib/format"
 import { STAT_TILES_4 } from "#orba/lib/tile-grids"
@@ -37,7 +51,17 @@ import { AdminMessage, useAdminUI } from "#orba/ui-context"
 import type { Incident } from "#orck/wire"
 
 import { IncidentBadges } from "./badges"
-import { incidentPath, SEVERITIES, severityTone, STATES } from "./model"
+import {
+  actionDoes,
+  actionGrant,
+  actionLabel,
+  incidentBulkActions,
+  incidentPath,
+  SEVERITIES,
+  severityTone,
+  STATES,
+  type ActionGrant,
+} from "./model"
 import { incidentListSubtitle } from "./summary"
 
 export function IncidentsPage() {
@@ -54,7 +78,22 @@ function Incidents() {
   const { adminQueries } = useAdminServices()
   const root = useDeploymentIncidents()
   const metrics = useMetrics()
+  const configUpdates = useMerchantConfigUpdates()
+  const customerUpdates = useAdminUpdates()
+  const pendingUpdates = usePendingActionsUpdates()
+  const may = (action: string) => {
+    const grants: Record<ActionGrant, boolean> = {
+      config: configUpdates,
+      customer: customerUpdates,
+      pending: pendingUpdates,
+    }
+    return configUpdates && grants[actionGrant(action)]
+  }
   const [params, setParams] = useSearchParams()
+  const [selectedIds, setSelectedIds] = React.useState<Set<string>>(
+    () => new Set()
+  )
+  const [bulkAction, setBulkAction] = React.useState<string | null>(null)
   const deployment = root && params.get("scope") === "deployment"
   const status = (STATES.find(([s]) => s === params.get("status"))?.[0] ??
     "open") as Incident["status"]
@@ -90,6 +129,37 @@ function Incidents() {
   const rows = data?.data ?? []
   const filtered =
     severity || type || needsPerson || unacknowledged || status !== "open"
+  const selectableActions = (f: Incident) => incidentBulkActions(f).filter(may)
+  const selectableRows = rows.filter((f) => selectableActions(f).length > 0)
+  const showSelect =
+    !deployment && status === "open" && selectableRows.length > 0
+  const selectedIncidents = selectableRows.filter((f) => selectedIds.has(f.id))
+  const sharedBulkActions =
+    selectedIncidents.length > 0
+      ? selectableActions(selectedIncidents[0]).filter((a) =>
+          selectedIncidents.every((f) => selectableActions(f).includes(a))
+        )
+      : []
+  const sharedType =
+    selectedIncidents.length > 0 &&
+    selectedIncidents.every((f) => f.type === selectedIncidents[0].type)
+      ? selectedIncidents[0].type
+      : undefined
+  const allSelected =
+    selectableRows.length > 0 &&
+    selectableRows.every((f) => selectedIds.has(f.id))
+  const toggleRow = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+  const toggleAll = () => {
+    if (allSelected) setSelectedIds(new Set())
+    else setSelectedIds(new Set(selectableRows.map((f) => f.id)))
+  }
 
   return (
     <div className="flex flex-col gap-4">
@@ -218,62 +288,138 @@ function Incidents() {
           />
         </p>
       ) : (
-        <div className="overflow-x-auto rounded-md border">
-          <Table>
-            <TableHeader>
-              <TableRow className="hover:bg-transparent">
-                {["Severity", "Incident", "Affected", "Status", "Opened"].map(
-                  (h) => (
-                    <TableHead
-                      key={h}
-                      className={`text-muted-foreground ${h === "Affected" ? "text-right" : ""}`}
-                    >
-                      {text(h)}
-                    </TableHead>
-                  )
-                )}
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {rows.map((f) => (
-                <LinkedTableRow
-                  key={f.id}
-                  to={incidentPath(f.id)}
-                  data-incident={f.id}
+        <>
+          {showSelect && selectedIncidents.length > 0 && (
+            <div
+              className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/40 px-3 py-2 text-xs"
+              data-testid="incidents-bulk-bar"
+            >
+              <div className="flex items-center gap-2">
+                <span className="font-medium">
+                  {selectedIncidents.length} {text("selected")}
+                </span>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setSelectedIds(new Set())}
                 >
-                  <TableCell>
-                    <Badge
-                      variant="secondary"
-                      className={severityTone[f.severity] ?? ""}
+                  <AdminMessage id={"Clear"} />
+                </Button>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {sharedBulkActions.map((action) => {
+                  const secondary =
+                    action === "cancel_provider_schedule" &&
+                    sharedBulkActions.includes("cancel_and_refund")
+                  return (
+                    <Button
+                      key={action}
+                      size="sm"
+                      variant={secondary ? "outline" : "destructive"}
+                      onClick={() => setBulkAction(action)}
                     >
-                      {text(f.severity)}
-                    </Badge>
-                  </TableCell>
-                  <TableCell className="min-w-48 whitespace-normal">
-                    <Link
-                      className="text-sm font-medium underline-offset-2 hover:underline"
+                      {text(actionLabel(action, sharedType))} (
+                      {selectedIncidents.length})
+                    </Button>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+          <div className="overflow-x-auto rounded-md border">
+            <Table>
+              <TableHeader>
+                <TableRow className="hover:bg-transparent">
+                  {showSelect && (
+                    <TableHead className="w-8">
+                      <input
+                        type="checkbox"
+                        aria-label={text("Select all")}
+                        checked={allSelected}
+                        onChange={toggleAll}
+                      />
+                    </TableHead>
+                  )}
+                  {["Severity", "Incident", "Affected", "Status", "Opened"].map(
+                    (h) => (
+                      <TableHead
+                        key={h}
+                        className={`text-muted-foreground ${h === "Affected" ? "text-right" : ""}`}
+                      >
+                        {text(h)}
+                      </TableHead>
+                    )
+                  )}
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {rows.map((f) => {
+                  const selectable = selectableActions(f).length > 0
+                  return (
+                    <LinkedTableRow
+                      key={f.id}
                       to={incidentPath(f.id)}
+                      data-incident={f.id}
                     >
-                      {f.label}
-                    </Link>
-                    <p className="text-xs [overflow-wrap:anywhere] text-muted-foreground">
-                      {incidentListSubtitle(f)}
-                    </p>
-                  </TableCell>
-                  <TableCell className="text-right tabular-nums">
-                    {f.open_items}
-                  </TableCell>
-                  <TableCell>
-                    <IncidentBadges incident={f} />
-                  </TableCell>
-                  <TableCell className="min-w-24 whitespace-normal">
-                    {formatDate(f.opened_at)}
-                  </TableCell>
-                </LinkedTableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </div>
+                      {showSelect && (
+                        <TableCell
+                          className="w-8"
+                          onClick={(event) => event.stopPropagation()}
+                        >
+                          {selectable && (
+                            <input
+                              type="checkbox"
+                              aria-label={text("Select incident")}
+                              checked={selectedIds.has(f.id)}
+                              onChange={() => toggleRow(f.id)}
+                            />
+                          )}
+                        </TableCell>
+                      )}
+                      <TableCell>
+                        <Badge
+                          variant="secondary"
+                          className={severityTone[f.severity] ?? ""}
+                        >
+                          {text(f.severity)}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="min-w-48 whitespace-normal">
+                        <Link
+                          className="text-sm font-medium underline-offset-2 hover:underline"
+                          to={incidentPath(f.id)}
+                        >
+                          {f.label}
+                        </Link>
+                        <p className="text-xs [overflow-wrap:anywhere] text-muted-foreground">
+                          {incidentListSubtitle(f)}
+                        </p>
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        {f.open_items}
+                      </TableCell>
+                      <TableCell>
+                        <IncidentBadges incident={f} />
+                      </TableCell>
+                      <TableCell className="min-w-24 whitespace-normal">
+                        {formatDate(f.opened_at)}
+                      </TableCell>
+                    </LinkedTableRow>
+                  )
+                })}
+              </TableBody>
+            </Table>
+          </div>
+          {bulkAction && selectedIncidents.length > 0 && (
+            <BulkIncidentsDialog
+              action={bulkAction}
+              incidentType={sharedType}
+              incidents={selectedIncidents}
+              onDone={(failedIds) => setSelectedIds(new Set(failedIds))}
+              onClose={() => setBulkAction(null)}
+            />
+          )}
+        </>
       )}
       <CursorPager
         pages={pages}
@@ -322,6 +468,138 @@ function TypeFilter({
         onBlur={apply}
       />
     </form>
+  )
+}
+
+const REASON_BYTES = 1024
+
+function BulkIncidentsDialog({
+  action,
+  incidentType,
+  incidents,
+  onDone,
+  onClose,
+}: {
+  action: string
+  incidentType?: string
+  incidents: Incident[]
+  onDone: (failedIds: string[]) => void
+  onClose: () => void
+}) {
+  const { text, id: adminId } = useAdminUI()
+  const { adminMutations, adminQueries, toast } = useAdminServices()
+  const queryClient = useQueryClient()
+  const acting = useMutation(adminMutations.actOnIncident(queryClient))
+  const provider = actionGrant(action) !== "config"
+  const { data: controls } = useQuery({
+    ...adminQueries.merchantControls(),
+    enabled: provider,
+  })
+  const [reason, setReason] = React.useState("")
+  const [busy, setBusy] = React.useState(false)
+  const trimmed = reason.trim()
+  const label = text(actionLabel(action, incidentType))
+  const description = text(actionDoes(action, incidentType))
+
+  const submit = async () => {
+    setBusy(true)
+    let queued = 0
+    let completed = 0
+    let skipped = 0
+    const failedIds: string[] = []
+    const failures: string[] = []
+    try {
+      for (const inc of incidents) {
+        try {
+          const result = await acting.mutateAsync({
+            id: inc.id,
+            action,
+            reason: trimmed,
+          })
+          for (const d of result.done) {
+            if (d.outcome === "queued") queued++
+            else if (d.outcome === "completed") completed++
+            else if (d.outcome === "skipped") skipped++
+          }
+        } catch (err) {
+          failedIds.push(inc.id)
+          failures.push(`${inc.id}: ${text(errorText(err).text)}`)
+        }
+      }
+      const parts = [
+        completed && `${completed} done`,
+        queued && `${queued} queued`,
+        skipped && `${skipped} skipped`,
+        failedIds.length && `${failedIds.length} failed`,
+      ].filter(Boolean)
+      const heading = `${label}: ${parts.join(", ") || "nothing to do"}`
+      if (failedIds.length > 0) {
+        toast.warning(heading, { description: failures.slice(0, 3).join("; ") })
+      } else {
+        toast.success(heading)
+      }
+      onDone(failedIds)
+      onClose()
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={(o) => !o && !busy && onClose()}>
+      <DialogContent className={DIALOG_FORM}>
+        <DialogHeader>
+          <DialogTitle>{label}?</DialogTitle>
+          <DialogDescription>
+            {text("Applies to ")}
+            {incidents.length}
+            {text(
+              incidents.length === 1
+                ? " selected incident."
+                : " selected incidents."
+            )}
+          </DialogDescription>
+        </DialogHeader>
+        <div className="grid gap-2 text-sm">
+          <p>{description}</p>
+          {provider && controls?.writes === "readonly" && (
+            <p className="font-medium" data-testid="writes-note">
+              <AdminMessage
+                id={
+                  "This merchant is read-only: its provider writes wait until writes are turned on."
+                }
+              />
+            </p>
+          )}
+        </div>
+        <div className="grid gap-1.5">
+          <Label htmlFor={adminId("bulk-incident-reason")}>
+            <AdminMessage id={"Reason (required)"} />
+          </Label>
+          <Textarea
+            id={adminId("bulk-incident-reason")}
+            value={reason}
+            onChange={(event) => {
+              const next = event.target.value
+              if (new TextEncoder().encode(next).length <= REASON_BYTES)
+                setReason(next)
+            }}
+          />
+        </div>
+        <DialogFooter>
+          <Button variant="outline" disabled={busy} onClick={onClose}>
+            <AdminMessage id={"Cancel"} />
+          </Button>
+          <Button
+            variant="destructive"
+            disabled={busy || !trimmed}
+            onClick={() => void submit()}
+          >
+            {busy ? text("Working…") : `${label} (${incidents.length})`}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   )
 }
 

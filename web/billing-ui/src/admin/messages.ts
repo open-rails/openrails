@@ -1801,9 +1801,21 @@ export const billingAdminMessages = {
   "Cancel and refund": "Cancel and refund",
   "Cancels the subscription this record names, at its provider and in OpenRails, and refunds the charges it names, after re-reading them.":
     "Cancels the subscription this record names, at its provider and in OpenRails, and refunds the charges it names, after re-reading them.",
+  "Cancel duplicate schedule (no refund)":
+    "Cancel duplicate schedule (no refund)",
+  "Re-reads the duplicate schedule at its provider, then cancels it at its provider and in OpenRails without issuing any refund.":
+    "Re-reads the duplicate schedule at its provider, then cancels it at its provider and in OpenRails without issuing any refund.",
   "Stop the provider's schedule": "Stop the provider's schedule",
   "Re-reads the schedule at its provider, then stops it.":
     "Re-reads the schedule at its provider, then stops it.",
+  "Select all": "Select all",
+  "Select incident": "Select incident",
+  "Select record": "Select record",
+  "Applies to ": "Applies to ",
+  " selected record.": " selected record.",
+  " selected records.": " selected records.",
+  " selected incident.": " selected incident.",
+  " selected incidents.": " selected incidents.",
   "Revoke access": "Revoke access",
   "Ends the access this record names.": "Ends the access this record names.",
   "Grant access": "Grant access",
