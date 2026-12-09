@@ -528,6 +528,7 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 					Ids:        unconfirmed,
 					ReadAt:     now,
 					DueAt:      now.Add(time.Hour),
+					FullRead:   false,
 				}); err != nil {
 					return err
 				}

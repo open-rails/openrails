@@ -59,6 +59,8 @@ var (
 	KindIntentStuck               = Kind{"provider_intent.stuck", incidents.OperationUnsettled, incidents.OperationStuck}
 	KindIntentAbandoned           = Kind{"provider_intent.abandoned", incidents.OperationUnsettled, incidents.OperationAbandoned}
 	// Repairs only.
+	KindSubscriptionGrant = Kind{Name: "subscription.missing"}
+	KindAccessProjection  = Kind{Name: "access.projection"}
 	KindAccessEndedNotice = Kind{Name: "access_ended.missing"}
 )
 

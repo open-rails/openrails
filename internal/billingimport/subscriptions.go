@@ -116,7 +116,7 @@ func (l *landing) subscriptions(ctx context.Context) error {
 				delete(held, key) // pruned meanwhile
 				continue
 			}
-			sub.Status, sub.ProviderReadAt, sub.StartedAt, sub.EndedAt, sub.PriceID, sub.ProductID = c.Status, c.ProviderReadAt, c.StartedAt, c.EndedAt, c.PriceID, c.ProductID
+			sub.Status, sub.ProviderReadAt, sub.CurrentPeriodEndsAt, sub.StartedAt, sub.EndedAt, sub.PriceID, sub.ProductID = c.Status, c.ProviderReadAt, c.CurrentPeriodEndsAt, c.StartedAt, c.EndedAt, c.PriceID, c.ProductID
 			held[key] = sub
 		}
 	}
@@ -235,7 +235,7 @@ func (l *landing) subscriptions(ctx context.Context) error {
 			fresh = append(fresh, row)
 			freshFacts[row.ID] = f
 		case f.d.End == nil:
-			if sub.Status != string(models.StatusEnded) && sub.ProviderReadAt == nil {
+			if sub.Status != string(models.StatusEnded) && sub.ProviderReadAt == nil && sub.CurrentPeriodEndsAt == nil {
 				l.markAccessCustomer(sub.CustomerID)
 			}
 			queuePrice(sub, f.price)
@@ -246,7 +246,7 @@ func (l *landing) subscriptions(ctx context.Context) error {
 			}
 			queueHistory(sub.ID, sub.CustomerID, sub.ProductID, f.d.History)
 			keptHeld = append(keptHeld, heldSub{f: f, sub: sub})
-		case sub.Status != string(models.StatusEnded) && sub.ProviderReadAt == nil:
+		case sub.Status != string(models.StatusEnded) && sub.ProviderReadAt == nil && sub.CurrentPeriodEndsAt == nil:
 			ends = append(ends, newEndRow(sub.ID, f.d.End))
 			endFacts[sub.ID] = f
 			queuePrice(sub, f.price)
