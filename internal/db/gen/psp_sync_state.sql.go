@@ -662,8 +662,7 @@ type MarkSubscriptionsUnconfirmedParams struct {
 
 // A read of the provider that could not tell: the unverified rows it read
 // are unconfirmed, no longer awaiting it. Leaving row_version unchanged
-// matches StampProviderRead so a held reconcile_apply staged in the same read
-// does not self-invalidate on ExpectedRowVersion.
+// matches StampProviderRead.
 func (q *Queries) MarkSubscriptionsUnconfirmed(ctx context.Context, arg MarkSubscriptionsUnconfirmedParams) ([]BillingSubscription, error) {
 	rows, err := q.db.Query(ctx, markSubscriptionsUnconfirmed, arg.ReadAt, arg.MerchantID, arg.Ids)
 	if err != nil {

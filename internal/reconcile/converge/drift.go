@@ -23,30 +23,35 @@ import (
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
-type stillBillingCandidate struct {
-	ID                 uuid.UUID
-	CustomerID         uuid.UUID
-	ProductID          uuid.UUID
-	ProductKey         string
-	TierGroup          *string
-	Entitlements       []string
-	PspID              uuid.UUID
-	Rail               string
-	RailSubscriptionID string
-	Status             string
-	CancelType         string
-	IsCanceled         bool
-	StartedAt          time.Time
-	EndedAt            *time.Time
-	ProviderReadAt     *time.Time
-	HasActiveAccess    bool
-	ReadQueued         bool
+type driftScheduleCandidate struct {
+	ID                    uuid.UUID
+	CustomerID            uuid.UUID
+	ProductID             uuid.UUID
+	ProductKey            string
+	TierGroup             *string
+	Entitlements          []string
+	PspID                 uuid.UUID
+	Rail                  string
+	RailSubscriptionID    string
+	Status                string
+	CancelType            string
+	IsCanceled            bool
+	StartedAt             time.Time
+	EndedAt               *time.Time
+	ProviderReadAt        *time.Time
+	HasActiveAccess       bool
+	ReadQueued            bool
+	HasOpenProviderCancel bool
 
-	// Effective recurring pricing for winner comparison (terms -> price -> latest charge).
+	// Verbatim PSP truth mirror snapshot from billing.provider_schedules (when observed).
+	Provider reconcile.ProviderScheduleSnapshot
+
+	// Effective recurring pricing for winner comparison (provider mirror -> terms -> price -> latest charge).
 	Amount       int64
 	Currency     string
 	CadenceHours int64
 
+	HasRecentCharge   bool
 	LatestPaymentID   uuid.UUID
 	LatestAmount      int64
 	LatestCurrency    string
@@ -54,7 +59,8 @@ type stillBillingCandidate struct {
 	RecentChargeCount int32
 }
 
-func recurringRate(
+func driftRecurringRate(
+	providerAmount *int64, providerCurrency *string, providerDays, providerMonths *int32,
 	termsAmount *int64, termsCurrency *string, termsHours, termsMonths *int32,
 	priceAmount *int64, priceCurrency *string, priceHours, priceMonths *int32,
 	latestAmount int64, latestCurrency string,
@@ -63,12 +69,18 @@ func recurringRate(
 	case termsAmount != nil && *termsAmount > 0:
 		amount = *termsAmount
 		currency = strings.ToUpper(strings.TrimSpace(models.DerefStr(termsCurrency)))
+	case providerAmount != nil && *providerAmount > 0:
+		amount = *providerAmount
+		currency = strings.ToUpper(strings.TrimSpace(models.DerefStr(providerCurrency)))
 	case priceAmount != nil && *priceAmount > 0:
 		amount = *priceAmount
 		currency = strings.ToUpper(strings.TrimSpace(models.DerefStr(priceCurrency)))
 	case latestAmount > 0:
 		amount = latestAmount
 		currency = strings.ToUpper(strings.TrimSpace(latestCurrency))
+	}
+	if currency == "" {
+		currency = strings.ToUpper(strings.TrimSpace(models.DerefStr(providerCurrency)))
 	}
 	if currency == "" {
 		currency = strings.ToUpper(strings.TrimSpace(models.DerefStr(priceCurrency)))
@@ -81,6 +93,10 @@ func recurringRate(
 		cadenceHours = int64(*termsMonths) * 30 * 24
 	case termsHours != nil && *termsHours > 0:
 		cadenceHours = int64(*termsHours)
+	case providerMonths != nil && *providerMonths > 0:
+		cadenceHours = int64(*providerMonths) * 30 * 24
+	case providerDays != nil && *providerDays > 0:
+		cadenceHours = int64(*providerDays) * 24
 	case priceMonths != nil && *priceMonths > 0:
 		cadenceHours = int64(*priceMonths) * 30 * 24
 	case priceHours != nil && *priceHours > 0:
@@ -89,49 +105,88 @@ func recurringRate(
 	return amount, currency, cadenceHours
 }
 
-func stillBillingCandidateFromCanceled(r gen.ConStillBillingCanceledSchedulesRow) stillBillingCandidate {
-	amt, cur, cadence := recurringRate(
+func driftCandidateFromEndedRow(r gen.ListDriftEndedLocalProviderLiveRow) driftScheduleCandidate {
+	amt, cur, cadence := driftRecurringRate(
+		r.ProviderAmount, r.ProviderCurrency, r.ProviderIntervalDays, r.ProviderIntervalMonths,
 		r.TermsAmount, r.TermsCurrency, r.TermsCadenceHours, r.TermsCadenceMonths,
 		r.PriceAmount, r.PriceCurrency, r.PriceCadenceHours, r.PriceCadenceMonths,
 		r.LatestAmount, r.LatestCurrency,
 	)
-	ended := r.EndedAt.UTC()
-	return stillBillingCandidate{
-		ID:                 r.ID,
-		CustomerID:         r.CustomerID,
-		ProductID:          r.ProductID,
-		ProductKey:         r.ProductKey,
-		TierGroup:          r.TierGroup,
-		Entitlements:       r.Entitlements,
-		PspID:              r.PspID,
-		Rail:               r.Rail,
-		RailSubscriptionID: strings.TrimSpace(models.DerefStr(r.RailSubscriptionID)),
-		Status:             string(models.StatusEnded),
-		CancelType:         models.DerefStr(r.CancelType),
-		IsCanceled:         true,
-		StartedAt:          r.StartedAt.UTC(),
-		EndedAt:            &ended,
-		ProviderReadAt:     r.ProviderReadAt,
-		HasActiveAccess:    r.HasActiveAccess,
-		ReadQueued:         r.ReadQueued,
-		Amount:             amt,
-		Currency:           cur,
-		CadenceHours:       cadence,
-		LatestPaymentID:    r.LatestPaymentID,
-		LatestAmount:       r.LatestAmount,
-		LatestCurrency:     r.LatestCurrency,
-		LatestChargedAt:    r.LatestChargedAt.UTC(),
-		RecentChargeCount:  r.RecentChargeCount,
+	var ended *time.Time
+	switch {
+	case r.EndedAt != nil:
+		t := r.EndedAt.UTC()
+		ended = &t
+	case r.CanceledAt != nil:
+		t := r.CanceledAt.UTC()
+		ended = &t
+	}
+	railSubID := strings.TrimSpace(models.DerefStr(r.RailSubscriptionID))
+	var latestPayID uuid.UUID
+	if r.LatestPaymentID != nil {
+		latestPayID = *r.LatestPaymentID
+	}
+	var latestChargedAt time.Time
+	hasRecentCharge := false
+	if r.LatestChargedAt != nil && r.LatestChargedAt.Year() > 1 {
+		latestChargedAt = r.LatestChargedAt.UTC()
+		hasRecentCharge = true
+	}
+	return driftScheduleCandidate{
+		ID:                    r.ID,
+		CustomerID:            r.CustomerID,
+		ProductID:             r.ProductID,
+		ProductKey:            r.ProductKey,
+		TierGroup:             r.TierGroup,
+		Entitlements:          r.Entitlements,
+		PspID:                 r.PspID,
+		Rail:                  r.Rail,
+		RailSubscriptionID:    railSubID,
+		Status:                string(models.StatusEnded),
+		CancelType:            models.DerefStr(r.CancelType),
+		IsCanceled:            true,
+		StartedAt:             r.StartedAt.UTC(),
+		EndedAt:               ended,
+		ProviderReadAt:        r.ProviderReadAt,
+		HasActiveAccess:       r.HasActiveAccess,
+		ReadQueued:            r.ReadQueued,
+		HasOpenProviderCancel: r.HasOpenProviderCancel,
+		Provider: reconcile.ProviderScheduleSnapshot{
+			PSPID:              r.PspID,
+			Rail:               r.Rail,
+			RailSubscriptionID: railSubID,
+			Status:             models.DerefStr(r.ProviderStatus),
+			RawStatus:          models.DerefStr(r.ProviderRawStatus),
+			Amount:             r.ProviderAmount,
+			RawAmount:          models.DerefStr(r.ProviderRawAmount),
+			Currency:           models.DerefStr(r.ProviderCurrency),
+			IntervalDays:       r.ProviderIntervalDays,
+			IntervalMonths:     r.ProviderIntervalMonths,
+			NextBillingAt:      r.ProviderNextBillingAt,
+			ObservedAt:         r.ProviderObservedAt,
+			ObservationSource:  models.DerefStr(r.ProviderObservationSource),
+		},
+		Amount:            amt,
+		Currency:          cur,
+		CadenceHours:      cadence,
+		HasRecentCharge:   hasRecentCharge,
+		LatestPaymentID:   latestPayID,
+		LatestAmount:      r.LatestAmount,
+		LatestCurrency:    r.LatestCurrency,
+		LatestChargedAt:   latestChargedAt,
+		RecentChargeCount: r.RecentChargeCount,
 	}
 }
 
-func stillBillingCandidateFromLive(r gen.ListCustomerPeerLiveSubscriptionsRow) stillBillingCandidate {
-	amt, cur, cadence := recurringRate(
+func driftCandidateFromLiveRow(r gen.ListDriftPeerLiveSubscriptionsRow) driftScheduleCandidate {
+	amt, cur, cadence := driftRecurringRate(
+		r.ProviderAmount, r.ProviderCurrency, r.ProviderIntervalDays, r.ProviderIntervalMonths,
 		r.TermsAmount, r.TermsCurrency, r.TermsCadenceHours, r.TermsCadenceMonths,
 		r.PriceAmount, r.PriceCurrency, r.PriceCadenceHours, r.PriceCadenceMonths,
 		r.LatestAmount, r.LatestCurrency,
 	)
-	return stillBillingCandidate{
+	railSubID := strings.TrimSpace(models.DerefStr(r.RailSubscriptionID))
+	return driftScheduleCandidate{
 		ID:                 r.ID,
 		CustomerID:         r.CustomerID,
 		ProductID:          r.ProductID,
@@ -140,22 +195,37 @@ func stillBillingCandidateFromLive(r gen.ListCustomerPeerLiveSubscriptionsRow) s
 		Entitlements:       r.Entitlements,
 		PspID:              r.PspID,
 		Rail:               r.Rail,
-		RailSubscriptionID: strings.TrimSpace(models.DerefStr(r.RailSubscriptionID)),
+		RailSubscriptionID: railSubID,
 		Status:             r.Status,
 		IsCanceled:         false,
 		StartedAt:          r.StartedAt.UTC(),
-		Amount:             amt,
-		Currency:           cur,
-		CadenceHours:       cadence,
-		LatestPaymentID:    r.LatestPaymentID,
-		LatestAmount:       r.LatestAmount,
-		LatestCurrency:     r.LatestCurrency,
-		LatestChargedAt:    r.LatestChargedAt.UTC(),
-		RecentChargeCount:  r.RecentChargeCount,
+		Provider: reconcile.ProviderScheduleSnapshot{
+			PSPID:              r.PspID,
+			Rail:               r.Rail,
+			RailSubscriptionID: railSubID,
+			Status:             models.DerefStr(r.ProviderStatus),
+			RawStatus:          models.DerefStr(r.ProviderRawStatus),
+			Amount:             r.ProviderAmount,
+			RawAmount:          models.DerefStr(r.ProviderRawAmount),
+			Currency:           models.DerefStr(r.ProviderCurrency),
+			IntervalDays:       r.ProviderIntervalDays,
+			IntervalMonths:     r.ProviderIntervalMonths,
+			NextBillingAt:      r.ProviderNextBillingAt,
+			ObservedAt:         r.ProviderObservedAt,
+		},
+		Amount:            amt,
+		Currency:          cur,
+		CadenceHours:      cadence,
+		HasRecentCharge:   r.LatestChargedAt.Year() > 1,
+		LatestPaymentID:   r.LatestPaymentID,
+		LatestAmount:      r.LatestAmount,
+		LatestCurrency:    r.LatestCurrency,
+		LatestChargedAt:   r.LatestChargedAt.UTC(),
+		RecentChargeCount: r.RecentChargeCount,
 	}
 }
 
-func stillBillingSameGroup(a, b stillBillingCandidate) bool {
+func driftSameProductGroup(a, b driftScheduleCandidate) bool {
 	if a.ProductID == b.ProductID {
 		return true
 	}
@@ -165,14 +235,14 @@ func stillBillingSameGroup(a, b stillBillingCandidate) bool {
 	return slices.ContainsFunc(a.Entitlements, func(e string) bool { return slices.Contains(b.Entitlements, e) })
 }
 
-// stillBillingWinnerLess orders candidates best-to-keep first:
+// driftWinnerLess orders candidates best-to-keep first:
 //  1. Lowest recurring unit rate when currency is comparable and amounts > 0
 //     (exact cross-multiplication over cadence hours when both cadences are
 //     known, else raw recurring amount).
 //  2. Oldest started_at (fallback created_at) breaks ties so grandfathered /
 //     older schedules win even on equal prices.
 //  3. Lowest UUID for deterministic ordering.
-func stillBillingWinnerLess(a, b stillBillingCandidate) bool {
+func driftWinnerLess(a, b driftScheduleCandidate) bool {
 	if a.Amount > 0 && b.Amount > 0 && a.Currency != "" && a.Currency == b.Currency {
 		var cmp int
 		if a.CadenceHours > 0 && b.CadenceHours > 0 {
@@ -197,24 +267,24 @@ func stillBillingWinnerLess(a, b stillBillingCandidate) bool {
 	return a.ID.String() < b.ID.String()
 }
 
-// stillBillingComponents partitions one customer's candidates into connected
+// driftComponents partitions one customer's candidates into connected
 // components by same product, tier group, or overlapping entitlements.
-func stillBillingComponents(items []stillBillingCandidate) [][]stillBillingCandidate {
+func driftComponents(items []driftScheduleCandidate) [][]driftScheduleCandidate {
 	visited := make([]bool, len(items))
-	var groups [][]stillBillingCandidate
+	var groups [][]driftScheduleCandidate
 	for i := range items {
 		if visited[i] {
 			continue
 		}
 		visited[i] = true
 		queue := []int{i}
-		var comp []stillBillingCandidate
+		var comp []driftScheduleCandidate
 		for len(queue) > 0 {
 			cur := queue[0]
 			queue = queue[1:]
 			comp = append(comp, items[cur])
 			for j := range items {
-				if !visited[j] && stillBillingSameGroup(items[cur], items[j]) {
+				if !visited[j] && driftSameProductGroup(items[cur], items[j]) {
 					visited[j] = true
 					queue = append(queue, j)
 				}
@@ -225,78 +295,89 @@ func stillBillingComponents(items []stillBillingCandidate) [][]stillBillingCandi
 	return groups
 }
 
-// stillBillingCanceledFindings detects canceled non-terminal subscriptions that
-// continue receiving confirmed provider rail charges after ended_at:
+// driftStillBillingFindings diffs billing.provider_schedules and recent rail
+// payments against locally ended non-terminal subscriptions:
 //
-//   - Case A (duplicate schedules): when the customer holds at least one other
-//     live or still-billing schedule on the same product/tier group/entitlement,
+//   - Duplicate billing (with live peer on same product/tier/entitlement):
 //     selects the lowest-priced / oldest schedule as kept and raises one
-//     critical billing.duplicate incident per duplicate schedule recommending
+//     critical billing.duplicate incident per duplicate schedule carrying both
+//     PSP mirror evidence and upfront blast-radius facts, recommending
 //     cancel_and_refund for ONLY the single most recent refundable charge.
 //     Detection never auto-cancels or auto-refunds.
-//   - Case B (solo schedule): when no other live schedule exists for the
-//     customer on that product/tier group, queues a provider verification read
-//     in billing.psp_reads (once per charge) so the read can verify and revive
-//     it, and raises a critical access.missing incident when the customer holds
-//     no active product_access despite the recent confirmed payment.
-func (p *conPass) stillBillingCanceledFindings(ctx context.Context, scope Scope, now time.Time) ([]ConvergeFinding, error) {
+//   - Solo schedule (no live peer): queues a provider verification read in
+//     billing.psp_reads (once per charge) when writable so the read can verify
+//     and revive it, and raises a critical access.missing incident when the
+//     customer holds no active product_access despite the recent confirmed
+//     payment.
+func (p *conPass) driftStillBillingFindings(ctx context.Context, scope Scope, now time.Time) ([]ConvergeFinding, error) {
 	q := p.e.DB.Gen(ctx)
 	mid := scope.Merchant.UUID()
 	now = now.UTC()
 	activeSince := now.Add(-reconcile.StillBillingActiveWindow)
 	refundSince := now.Add(-reconcile.StillBillingRefundWindow)
 
-	canceledRows, err := q.ConStillBillingCanceledSchedules(ctx, gen.ConStillBillingCanceledSchedulesParams{
-		MerchantID:  mid,
-		CustomerID:  scope.Customer,
-		ActiveSince: activeSince,
-		RefundSince: refundSince,
-		Now:         now,
-		RowLimit:    convergeScanCap,
+	endedRows, err := q.ListDriftEndedLocalProviderLive(ctx, gen.ListDriftEndedLocalProviderLiveParams{
+		MerchantID:      mid,
+		CustomerID:      scope.Customer,
+		ActiveSince:     activeSince,
+		RefundSince:     refundSince,
+		Now:             now,
+		NonTerminalOnly: true,
+		RowLimit:        convergeScanCap,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("con: scan still-billing canceled schedules: %w", err)
+		return nil, fmt.Errorf("con: scan provider-vs-local still-billing drift: %w", err)
 	}
-	markTruncated(ctx, len(canceledRows), KindStillBillingDuplicate, KindStillBillingAccessMissing, KindAccessMissing)
-	if len(canceledRows) == 0 {
+	markTruncated(ctx, len(endedRows), KindStillBillingDuplicate, KindStillBillingAccessMissing, KindAccessMissing)
+	if len(endedRows) == 0 {
 		return nil, nil
 	}
 
-	byCustomer := make(map[uuid.UUID][]stillBillingCandidate)
+	byCustomer := make(map[uuid.UUID][]driftScheduleCandidate)
 	customerOrder := make([]uuid.UUID, 0)
 	seenCust := make(map[uuid.UUID]bool)
-	for _, r := range canceledRows {
+	for _, r := range endedRows {
+		cand := driftCandidateFromEndedRow(r)
+		if !cand.HasRecentCharge && cand.HasOpenProviderCancel {
+			continue
+		}
 		if !seenCust[r.CustomerID] {
 			seenCust[r.CustomerID] = true
 			customerOrder = append(customerOrder, r.CustomerID)
 		}
-		byCustomer[r.CustomerID] = append(byCustomer[r.CustomerID], stillBillingCandidateFromCanceled(r))
+		byCustomer[r.CustomerID] = append(byCustomer[r.CustomerID], cand)
+	}
+	if len(customerOrder) == 0 {
+		return nil, nil
 	}
 
-	peerRows, err := q.ListCustomerPeerLiveSubscriptions(ctx, gen.ListCustomerPeerLiveSubscriptionsParams{
+	peerRows, err := q.ListDriftPeerLiveSubscriptions(ctx, gen.ListDriftPeerLiveSubscriptionsParams{
 		MerchantID:  mid,
 		CustomerIds: customerOrder,
 		RefundSince: refundSince,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("con: load live peer subscriptions for still-billing canceled schedules: %w", err)
+		return nil, fmt.Errorf("con: load live peer subscriptions for still-billing drift: %w", err)
 	}
 	for _, r := range peerRows {
-		byCustomer[r.CustomerID] = append(byCustomer[r.CustomerID], stillBillingCandidateFromLive(r))
+		byCustomer[r.CustomerID] = append(byCustomer[r.CustomerID], driftCandidateFromLiveRow(r))
 	}
 
 	readOnly := (controls.View{DB: p.e.DB}).Posture(ctx, mid).ReadOnly()
 
 	var out []ConvergeFinding
 	for _, custID := range customerOrder {
-		components := stillBillingComponents(byCustomer[custID])
+		components := driftComponents(byCustomer[custID])
 		for _, comp := range components {
-			hasCanceled := slices.ContainsFunc(comp, func(c stillBillingCandidate) bool { return c.IsCanceled })
+			hasCanceled := slices.ContainsFunc(comp, func(c driftScheduleCandidate) bool { return c.IsCanceled })
 			if !hasCanceled {
 				continue
 			}
 			if len(comp) == 1 {
-				f, err := p.handleSoloStillBilling(ctx, scope, comp[0], now, readOnly)
+				if !comp[0].HasRecentCharge {
+					continue
+				}
+				f, err := p.handleSoloStillBillingDrift(ctx, scope, comp[0], now, readOnly)
 				if err != nil {
 					return nil, err
 				}
@@ -305,11 +386,11 @@ func (p *conPass) stillBillingCanceledFindings(ctx context.Context, scope Scope,
 				}
 				continue
 			}
-			slices.SortFunc(comp, func(a, b stillBillingCandidate) int {
+			slices.SortFunc(comp, func(a, b driftScheduleCandidate) int {
 				switch {
-				case stillBillingWinnerLess(a, b):
+				case driftWinnerLess(a, b):
 					return -1
-				case stillBillingWinnerLess(b, a):
+				case driftWinnerLess(b, a):
 					return 1
 				default:
 					return 0
@@ -324,7 +405,7 @@ func (p *conPass) stillBillingCanceledFindings(ctx context.Context, scope Scope,
 				}
 			}
 			for _, dup := range comp[1:] {
-				f, err := stillBillingDuplicateFinding(ctx, q, mid, dup, kept, activeSubID, refundSince)
+				f, err := driftDuplicateFinding(ctx, q, mid, dup, kept, activeSubID, refundSince)
 				if err != nil {
 					return nil, err
 				}
@@ -335,7 +416,7 @@ func (p *conPass) stillBillingCanceledFindings(ctx context.Context, scope Scope,
 	return out, nil
 }
 
-func (p *conPass) handleSoloStillBilling(ctx context.Context, scope Scope, solo stillBillingCandidate, now time.Time, readOnly bool) (*ConvergeFinding, error) {
+func (p *conPass) handleSoloStillBillingDrift(ctx context.Context, scope Scope, solo driftScheduleCandidate, now time.Time, readOnly bool) (*ConvergeFinding, error) {
 	verificationQueued := solo.ReadQueued
 	needsRead := !readOnly &&
 		solo.RailSubscriptionID != "" &&
@@ -362,6 +443,7 @@ func (p *conPass) handleSoloStillBilling(ctx context.Context, scope Scope, solo 
 	payID := billing.PaymentID(solo.LatestPaymentID)
 	psp := solo.PspID
 	ev := map[string]any{
+		"drift_class":          string(reconcile.DriftClassStillBillingCanceledSolo),
 		"customer_id":          solo.CustomerID.String(),
 		"subscription_id":      subID.String(),
 		"product_id":           prodID.String(),
@@ -381,6 +463,9 @@ func (p *conPass) handleSoloStillBilling(ctx context.Context, scope Scope, solo 
 			prodID,
 			fmt.Sprintf("confirmed %s charge on canceled/%s schedule %s", moneyutil.FormatAmount(solo.LatestAmount, solo.LatestCurrency), solo.CancelType, solo.RailSubscriptionID),
 		).Map(),
+	}
+	if psEv := solo.Provider.EvidenceMap(); psEv != nil {
+		ev["provider_schedule"] = psEv
 	}
 	if solo.EndedAt != nil {
 		ev["ended_at"] = solo.EndedAt.UTC().Format(time.RFC3339)
@@ -409,85 +494,46 @@ func (p *conPass) handleSoloStillBilling(ctx context.Context, scope Scope, solo 
 	}, nil
 }
 
-func stillBillingDuplicateFinding(
+func driftDuplicateFinding(
 	ctx context.Context,
 	q *gen.Queries,
 	merchantID uuid.UUID,
-	dup, kept stillBillingCandidate,
+	dup, kept driftScheduleCandidate,
 	activeSubID uuid.UUID,
 	refundSince time.Time,
 ) (ConvergeFinding, error) {
-	charges, err := q.ListSubscriptionRecentRefundableCharges(ctx, gen.ListSubscriptionRecentRefundableChargesParams{
-		MerchantID:     merchantID,
-		SubscriptionID: dup.ID,
-		Since:          refundSince,
-		AfterAt:        dup.EndedAt,
-	})
+	blast, err := reconcile.LoadBlastRadius(
+		ctx, q, merchantID, dup.ID, dup.Rail, dup.RailSubscriptionID,
+		refundSince, dup.EndedAt, true,
+	)
 	if err != nil {
-		return ConvergeFinding{}, fmt.Errorf("con: still-billing duplicate %s charges: %w", dup.ID, err)
-	}
-	ccbillOne := false
-	if dup.Rail == string(models.RailCCBill) && dup.RailSubscriptionID != "" {
-		n, err := q.CountSubscriptionCharges(ctx, gen.CountSubscriptionChargesParams{MerchantID: merchantID, SubscriptionID: dup.ID})
-		if err != nil {
-			return ConvergeFinding{}, fmt.Errorf("con: still-billing duplicate %s charge count: %w", dup.ID, err)
-		}
-		ccbillOne = n == 1
-	}
-
-	var latestRefundable *gen.ListSubscriptionRecentRefundableChargesRow
-	listed := make([]map[string]any, 0, len(charges))
-	totals := map[string]int64{}
-	refundable := map[string]int64{}
-	for i := range charges {
-		c := &charges[i]
-		left := c.Amount - c.Returned
-		canRefund := left > 0 && (models.DerefStr(c.Rail) != string(models.RailCCBill) || ccbillOne && c.Returned == 0)
-		// Only the single most recent refundable charge is targeted for refund.
-		targeted := false
-		if canRefund && latestRefundable == nil {
-			latestRefundable = c
-			targeted = true
-			refundable[c.Currency] += left
-		}
-		listed = append(listed, map[string]any{
-			"payment_id":     billing.PaymentID(c.ID).String(),
-			"amount":         strconv.FormatInt(c.Amount, 10),
-			"returned":       strconv.FormatInt(c.Returned, 10),
-			"currency":       c.Currency,
-			"purchased_at":   c.OccurredAt.UTC().Format(time.RFC3339),
-			"transaction_id": c.TransactionID,
-			"refundable":     targeted,
-		})
-		totals[c.Currency] += c.Amount
+		return ConvergeFinding{}, fmt.Errorf("con: drift duplicate %s blast radius: %w", dup.ID, err)
 	}
 
 	dupID, keptID := billing.SubscriptionID(dup.ID), billing.SubscriptionID(kept.ID)
 	var latestRefundableID billing.PaymentID
-	refundableCount := 0
-	if latestRefundable != nil {
-		latestRefundableID = billing.PaymentID(latestRefundable.ID)
-		refundableCount = 1
+	if blast.LatestTargeted != nil {
+		latestRefundableID = blast.LatestTargeted.PaymentID
 	}
 
-	// Representative charge details for top-level evidence and operator prose.
 	latestPayID := dup.LatestPaymentID
 	latestAmount := dup.LatestAmount
 	latestCurrency := dup.LatestCurrency
 	latestChargedAt := dup.LatestChargedAt
-	if latestRefundable != nil {
-		latestPayID = latestRefundable.ID
-		latestAmount = latestRefundable.Amount
-		latestCurrency = latestRefundable.Currency
-		latestChargedAt = latestRefundable.OccurredAt.UTC()
-	} else if len(charges) > 0 {
-		latestPayID = charges[0].ID
-		latestAmount = charges[0].Amount
-		latestCurrency = charges[0].Currency
-		latestChargedAt = charges[0].OccurredAt.UTC()
+	if blast.LatestTargeted != nil {
+		latestPayID = blast.LatestTargeted.PaymentID.UUID()
+		latestAmount = blast.LatestTargeted.Amount
+		latestCurrency = blast.LatestTargeted.Currency
+		latestChargedAt = blast.LatestTargeted.OccurredAt
+	} else if len(blast.Charges) > 0 {
+		latestPayID = blast.Charges[0].PaymentID.UUID()
+		latestAmount = blast.Charges[0].Amount
+		latestCurrency = blast.Charges[0].Currency
+		latestChargedAt = blast.Charges[0].OccurredAt
 	}
 
 	ev := map[string]any{
+		"drift_class":               string(reconcile.DriftClassDuplicateBilling),
 		"customer_id":               dup.CustomerID.String(),
 		"subscription_id":           dupID.String(),
 		"kept_subscription_id":      keptID.String(),
@@ -498,16 +544,20 @@ func stillBillingDuplicateFinding(
 		"kept_rail_subscription_id": kept.RailSubscriptionID,
 		"kept_status":               kept.Status,
 		"kept_needs_revival":        kept.IsCanceled,
-		"recent_charge_count":       len(charges),
-		"duplicate":                 stillBillingLeg(dup),
-		"kept":                      stillBillingLeg(kept),
-		"charges":                   listed,
-		"charge_count":              len(charges),
-		"totals":                    amounts(totals),
+		"recent_charge_count":       blast.ChargeCount,
+		"duplicate":                 driftLeg(dup),
+		"kept":                      driftLeg(kept),
+		"blast_radius":              blast.EvidenceMap(),
+		"charges":                   blast.LegacyChargeList(),
+		"charge_count":              blast.ChargeCount,
+		"totals":                    amounts(blast.Totals),
 		"refund_scope":              "latest",
-		"refundable_count":          refundableCount,
-		"refundable_totals":         amounts(refundable),
+		"refundable_count":          blast.RefundableCount,
+		"refundable_totals":         amounts(blast.RefundableTotals),
 		recommend.EvidenceKey:       recommend.CancelDuplicateLatestRec(dupID, keptID, latestRefundableID).Map(),
+	}
+	if psEv := dup.Provider.EvidenceMap(); psEv != nil {
+		ev["provider_schedule"] = psEv
 	}
 	if activeSubID != uuid.Nil {
 		ev["active_subscription_id"] = billing.SubscriptionID(activeSubID).String()
@@ -526,7 +576,7 @@ func stillBillingDuplicateFinding(
 		ev["ended_at"] = kept.EndedAt.UTC().Format(time.RFC3339)
 	}
 
-	action := stillBillingDuplicateAction(dup, kept, dupID, keptID, latestAmount, latestCurrency, latestChargedAt, refundableCount)
+	action := driftDuplicateAction(dup, kept, dupID, keptID, latestAmount, latestCurrency, latestChargedAt, blast.RefundableCount)
 	psp := dup.PspID
 	return ConvergeFinding{
 		Kind:              KindStillBillingDuplicate,
@@ -542,8 +592,8 @@ func stillBillingDuplicateFinding(
 	}, nil
 }
 
-func stillBillingDuplicateAction(
-	dup, kept stillBillingCandidate,
+func driftDuplicateAction(
+	dup, kept driftScheduleCandidate,
 	dupID, keptID billing.SubscriptionID,
 	latestAmount int64, latestCurrency string, latestChargedAt time.Time,
 	refundableCount int,
@@ -573,7 +623,7 @@ func stillBillingDuplicateAction(
 		dup.ProductKey, dup.Rail, nonEmptyOr(dup.RailSubscriptionID, dupID.String()), dupID, dupPrice, chargeClause, keptAction)
 }
 
-func stillBillingLeg(c stillBillingCandidate) map[string]any {
+func driftLeg(c driftScheduleCandidate) map[string]any {
 	leg := map[string]any{
 		"subscription_id":      billing.SubscriptionID(c.ID).String(),
 		"psp_id":               billing.PSPID(c.PspID).String(),
@@ -601,6 +651,9 @@ func stillBillingLeg(c stillBillingCandidate) map[string]any {
 	}
 	if c.Currency != "" {
 		leg["currency"] = c.Currency
+	}
+	if psEv := c.Provider.EvidenceMap(); psEv != nil {
+		leg["provider_schedule"] = psEv
 	}
 	return leg
 }

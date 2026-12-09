@@ -564,8 +564,7 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 
 		// CustomerConverge returns early under readonly, so zero still-billing
 		// incidents exist yet before hold_recheck runs. Also settle staged
-		// provider_operation jobs so held reconcile_apply actions are proved
-		// to remain pending (never self-superseded by MarkSubscriptionsUnconfirmed).
+		// provider_operation jobs before seeding legacy incidents.
 		fleet := quietFleet(t, c.a.world)
 		settle(t, fleet, "openrails.customer_converge")
 		settle(t, fleet, "openrails.provider_operation")

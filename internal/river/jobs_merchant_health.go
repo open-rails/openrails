@@ -101,7 +101,7 @@ func observeStillBilling(ctx context.Context, database *db.DB, clock clockwork.C
 	failed := failures.New("still_billing_merchants")
 	after := uuid.Nil
 	for {
-		page, err := database.GenDirectory().ListStillBillingObserveMerchants(ctx, gen.ListStillBillingObserveMerchantsParams{
+		page, err := database.GenDirectory().ListDriftObserveMerchants(ctx, gen.ListDriftObserveMerchantsParams{
 			AfterMerchantID: after,
 			ActiveSince:     now.Add(-reconcile.StillBillingActiveWindow),
 			MerchantLimit:   healthMerchantPage,

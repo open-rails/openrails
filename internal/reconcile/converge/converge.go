@@ -230,7 +230,7 @@ func (e *ConvergeEngine) ObserveStillBilling(ctx context.Context, merchantID bil
 	scope := Scope{Merchant: merchantID}
 	cp := &conPass{e: e}
 	return e.run(ctx, scope, func(ctx context.Context) ([]ConvergeFinding, error) {
-		return cp.stillBillingCanceledFindings(ctx, scope, e.Now())
+		return cp.driftStillBillingFindings(ctx, scope, e.Now())
 	}, nil, []Kind{KindStillBillingDuplicate, KindStillBillingAccessMissing})
 }
 

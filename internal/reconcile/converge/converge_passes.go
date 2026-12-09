@@ -533,7 +533,7 @@ func (p *conPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, erro
 	}
 	out = append(out, dups...)
 
-	stillBilling, err := p.stillBillingCanceledFindings(ctx, scope, now)
+	stillBilling, err := p.driftStillBillingFindings(ctx, scope, now)
 	if err != nil {
 		return nil, err
 	}

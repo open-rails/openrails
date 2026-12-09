@@ -4424,7 +4424,7 @@ SET next_attempt_at = LEAST(a.next_attempt_at, $1::timestamptz),
 FROM billing.subscriptions s
 WHERE a.merchant_id = $2::uuid
   AND a.rail = 'local'
-  AND a.intent_type IN ('subscription_end', 'reconcile_apply')
+  AND a.intent_type = 'subscription_end'
   AND a.status = 'pending'
   AND a.blocked_by IS NULL
   AND a.next_attempt_at > $1::timestamptz
@@ -4440,8 +4440,8 @@ type WakeDeferredLocalActionsForPSPParams struct {
 	PspID      uuid.UUID
 }
 
-// Wakes pending local subscription_end / reconcile_apply actions deferred
-// waiting on a stale PSP once that PSP's catch-up completes.
+// Wakes pending local subscription_end actions deferred waiting on a stale PSP
+// once that PSP's catch-up completes.
 func (q *Queries) WakeDeferredLocalActionsForPSP(ctx context.Context, arg WakeDeferredLocalActionsForPSPParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, wakeDeferredLocalActionsForPSP, arg.Now, arg.MerchantID, arg.PspID)
 	if err != nil {

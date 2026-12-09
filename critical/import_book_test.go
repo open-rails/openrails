@@ -1037,7 +1037,7 @@ func TestImportBook(t *testing.T) {
 		require.True(t, end.Equal(*s.Ended), "the read's end, its paid-through: got %s, want %s", *s.Ended, end)
 		require.Equal(t, "merchant", s.CancelType, "the book's newest reason")
 		require.Zero(t, c.count(t, "import_records", "object_id = $2 AND pending_end IS NOT NULL", sub.ID.UUID()), "an applied end is no longer pending")
-		require.Zero(t, c.count(t, "actions", "true"), "no local reconcile_apply or external provider_cancel queued for RemoteGone end")
+		require.Zero(t, c.count(t, "actions", "true"), "no local or external provider_cancel action queued for RemoteGone end")
 		require.Empty(t, c.p.core.Calls(), "nothing is written to NMI")
 	})
 
@@ -1096,7 +1096,7 @@ func TestImportBook(t *testing.T) {
 		require.NotNil(t, s.Ended, "the read dates the end")
 		require.True(t, end.Equal(*s.Ended), "the cancel ends at the paid-through instant: got %s, want %s", *s.Ended, end)
 		c.accessUntil(t, m, end)
-		require.Zero(t, c.count(t, "actions", "true"), "no pending reconcile_apply or external provider_cancel queued")
+		require.Zero(t, c.count(t, "actions", "true"), "no pending local or external provider_cancel action queued")
 		require.Empty(t, c.p.core.Calls(), "nothing is written to NMI")
 	})
 

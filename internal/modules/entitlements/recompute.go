@@ -273,6 +273,13 @@ func ComputeCustomerAccess(in RecomputeInput) []ProjectedWindow {
 			if pp.StartsAt != nil && !pp.StartsAt.IsZero() {
 				start = pp.StartsAt.UTC()
 			}
+			// A charge whose service period starts at or after an ended
+			// subscription's ended_at is a post-cancel / still-billing-canceled
+			// charge; never grant access until the subscription is revived or
+			// staff explicitly grants access.
+			if sub.Status == models.StatusEnded && sub.EndedAt != nil && !start.Before(sub.EndedAt.UTC()) {
+				continue
+			}
 			var end *time.Time
 			if pp.EndsAt != nil {
 				e := pp.EndsAt.UTC()

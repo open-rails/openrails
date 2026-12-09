@@ -109,8 +109,6 @@ func destructiveKindForAction(in gen.BillingAction) destructive.Kind {
 		return destructive.Refund
 	case TypeMethodDelete:
 		return destructive.DeletePaymentMethod
-	case TypeReconcileApply:
-		return destructive.RevokeAccess
 	default:
 		return destructive.CancelSubscription
 	}

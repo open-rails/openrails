@@ -225,39 +225,6 @@ func TestStagedActions(t *testing.T) {
 		})
 		require.NoError(t, err)
 
-		// Stage a genuinely drifting local reconcile_apply action (simulating local card metadata convergence).
-		var pmID uuid.UUID
-		require.NoError(t, a.pool.QueryRow(t.Context(),
-			"SELECT id FROM "+pgx.Identifier{a.schema, "payment_methods"}.Sanitize()+
-				" WHERE merchant_id = $1 AND customer_id = $2 LIMIT 1",
-			a.alpha.MerchantID().UUID(), custID).Scan(&pmID))
-		adoptRaw, err := json.Marshal(map[string]any{
-			"PaymentMethodID": pmID,
-			"Card":            map[string]any{"Brand": "visa", "Last4": "9999", "ExpMonth": 12, "ExpYear": 2030},
-		})
-		require.NoError(t, err)
-		_, err = intents.NewStore(internalengine.Graph(a.engine).Runtime.DB).Enqueue(mctx, intents.EnqueueParams{
-			MerchantID:      a.alpha.MerchantID().UUID(),
-			Provider:        intents.RailLocal,
-			IntentType:      intents.TypeReconcileApply,
-			PaymentMethodID: &pmID,
-			CustomerID:      &custID,
-			Payload: intents.ReconcileApplyPayload{
-				Kind:            intents.ReconcileKindAdoptPaymentMethod,
-				SubjectKey:      "payment_method:" + pmID.String(),
-				StateDigest:     intents.ReconcileStateDigest("9999", "12/2030"),
-				Reason:          "local card metadata convergence",
-				PaymentMethodID: &pmID,
-				CustomerID:      &custID,
-				Adopt:           adoptRaw,
-			},
-			IdempotencyKey: intents.ReconcileApplyKey(intents.ReconcileKindAdoptPaymentMethod, "payment_method:"+pmID.String(), "test"),
-			NextAttemptAt:  a.clock.Now(),
-			Origin:         intents.OriginSystem,
-			OriginReason:   "local card metadata convergence",
-		})
-		require.NoError(t, err)
-
 		// Advance past period end for both subscriptions and run billing pass, period_end_cancel, and usage collection workers!
 		a.clock.advanceTo(renewalSub.CurrentPeriodEndsAt.Add(time.Hour))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
@@ -265,7 +232,7 @@ func TestStagedActions(t *testing.T) {
 		settleOperations(t, fleet)
 
 		// ASSERT: ZERO external provider writes under ReadOnly, while local
-		// convergence (period_end_cancel, reconcile_apply) executes immediately!
+		// endings (period_end_cancel) execute immediately!
 		require.Equal(t, baselineSales, len(p.core.Sales()), "ReadOnly must emit zero NMI sales")
 		require.Zero(t, p.core.ScheduleDeletes("sched-readonly-hold"), "ReadOnly must emit zero NMI schedule deletes")
 		endedCancel, err := a.alpha.Subscriptions().Get(t.Context(), cancelSub.ID)
@@ -310,7 +277,6 @@ func TestStagedActions(t *testing.T) {
 		require.Contains(t, kinds, intents.TypeInvoiceCollection)
 		require.Contains(t, kinds, intents.TypeProviderCancel)
 		require.NotContains(t, kinds, intents.TypePeriodEndCancel, "local period_end_cancel must not stay parked in Pending Actions")
-		require.NotContains(t, kinds, intents.TypeReconcileApply, "local reconcile_apply must not stay parked in Pending Actions")
 		require.GreaterOrEqual(t, sources[billing.PendingActionSourceMessage], 1, "held customer notice must appear under ReadOnly")
 
 		// Check direct indexed columns populated on staged charge.
@@ -821,7 +787,6 @@ func TestStagedActions(t *testing.T) {
 		pending := getPendingActionsHTTP(t, n.a, n.a.aliceToken)
 		var cancelItems []billing.PendingActionItem
 		for _, it := range pending.Items {
-			require.NotEqual(t, intents.TypeReconcileApply, it.Kind, "no local reconcile_apply may clutter Pending Actions")
 			require.NotEqual(t, intents.TypeSubscriptionEnd, it.Kind, "no local subscription_end may clutter Pending Actions")
 			if it.Kind == intents.TypeProviderCancel {
 				cancelItems = append(cancelItems, it)

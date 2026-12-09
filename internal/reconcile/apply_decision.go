@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -466,4 +467,36 @@ func customerNotices(effects []lifecycle.Effect, gone bool) []lifecycle.Effect {
 		out = append(out, e)
 	}
 	return out
+}
+
+// cancelHeld guards ApplyDecision against ending a subscription whose PSP
+// sync record has not yet reached it. Verified local endings never wait on
+// writes=readonly or destructive_armed=false; external provider stops are
+// enqueued separately in billing.actions and gated there.
+func cancelHeld(ctx context.Context, database *db.DB, sub *models.Subscription, d Decision, now time.Time) (bool, error) {
+	hold, err := subscriptions.StaleRecord(ctx, database.Gen(ctx), sub, now)
+	if err != nil {
+		return false, err
+	}
+	if hold.Reason != "" {
+		database.Log.Log(ctx, heldLevel(sub.MerchantID, "convergence", hold.Reason), "convergence cancel held; the subscription keeps its access", "subscription_id", sub.ID, "rail", sub.Rail, "reason", d.Reason, "held_by", hold.Reason)
+		return true, nil
+	}
+	heldNoted.Clear(heldNote{sub.MerchantID, "convergence"})
+	return false, nil
+}
+
+// heldNoted deduplicates repeated convergence stale-record warnings per merchant.
+var heldNoted logx.States
+
+type heldNote struct {
+	merchant uuid.UUID
+	gate     string
+}
+
+func heldLevel(merchant uuid.UUID, gate, by string) slog.Level {
+	if heldNoted.Changed(heldNote{merchant, gate}, by) {
+		return slog.LevelWarn
+	}
+	return slog.LevelDebug
 }
