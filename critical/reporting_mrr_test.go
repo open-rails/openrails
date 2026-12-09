@@ -639,7 +639,8 @@ func mrrOnFacts(t *testing.T) {
 	// the attempts in their window, each with the first line of the invoice
 	// or checkout session it tried to pay.
 	// psps: a test PSP's subscription is no MRR once its merchant has a live one.
-	readable := []string{"mrr_log", "psps", "subscriptions", "subscription_items", "customers", "receivables", "payment_methods", "subscription_changes", "price_migrations",
+	// psp_reads: open 'unverified' reads drive unconfirmed/at-risk MRR via PK index lookup.
+	readable := []string{"mrr_log", "psps", "psp_reads", "subscriptions", "subscription_items", "customers", "receivables", "payment_methods", "subscription_changes", "price_migrations",
 		"prices", "products", "actions", "payment_attempts", "invoice_lines", "checkout_session_lines"}
 	names := []string{"mrr", "cmrr", "subscribers", "arpa", "ltv", "mrr_movements", "subscriber_movements", "scheduled_mrr", "cancellations",
 		"subscriber_churn_rate", "expected_cancel_rate", "nrr", "grr", "cohort_retention", "mrr_at_risk",
