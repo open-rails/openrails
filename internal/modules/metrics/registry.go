@@ -328,6 +328,7 @@ var Dimensions = []Dimension{
 	{Name: "recovered_by", Description: "what collected a cycle whose first outcome failed: dunning_retry | customer_retry | updated_card | late_provider_charge (empty otherwise)", Values: []string{"", "dunning_retry", "customer_retry", "updated_card", "late_provider_charge"}},
 	{Name: "recovery_attempt", Description: "the attempt that collected a failed cycle, counting the first: 1 (a missed cycle's first attempt) | 2 | 3 | 4 | 5+ (empty otherwise)", Values: []string{"", "1", "2", "3", "4", "5+"}},
 	{Name: "days_to_recover", Description: "whole days from a cycle's first failure to its collection (empty otherwise)"},
+	{Name: "rebill_number", Description: "which renewal cycle this is for its subscription in due order: 1 (its first renewal) | 2 | 3 | 4 | 5+", Values: []string{"1", "2", "3", "4", "5+"}},
 	// Incidents: problems OpenRails found.
 	{Name: "incident_type", Description: "incident type, e.g. operation.unsettled or pull.subscription.mismatch"},
 	{Name: "incident_group", Description: "orphaned (payment without access) | freeloader (access without payment) | duplicate_coverage (the same coverage paid twice) | other", Values: []string{"orphaned", "freeloader", "duplicate_coverage", "other"}},
@@ -896,6 +897,9 @@ var families = map[Family]familySpec{
 		With:     rebillCyclesWith,
 		From:     rebillCyclesFrom,
 		TimeExpr: `cy.due_at`,
+		DimJoins: map[string]string{
+			"rebill_number": rebillNumberJoin,
+		},
 		DimExprs: map[string]string{
 			"currency":               `cy.currency`,
 			"rail":                   `cy.rail`,
@@ -917,6 +921,7 @@ var families = map[Family]familySpec{
 				WHEN cy.won_ordinal >= 5 THEN '5+' ELSE cy.won_ordinal::text END`,
 			"days_to_recover": `CASE WHEN NOT cy.first_failed OR cy.won_at IS NULL THEN ''
 				ELSE floor(EXTRACT(EPOCH FROM cy.won_at - COALESCE(cy.missed_at, cy.first_at)) / 86400)::bigint::text END`,
+			"rebill_number": `CASE WHEN rnum.rebill_number >= 5 THEN '5+' ELSE rnum.rebill_number::text END`,
 		},
 		DimValues: map[string][]string{"outcome": {"approved", "recovered", "lost", "open"}, "network_transaction_id": {"", "sent", "missing", "none"}},
 	},
@@ -1078,6 +1083,30 @@ const rebillOutcome = `CASE WHEN cy.won_at <= @to AND NOT cy.first_failed THEN '
 	WHEN cy.closed_at <= @to THEN 'lost'
 	ELSE 'open' END`
 
+// rebillNumberJoin computes a renewal's due-order ordinal for its subscription
+// across all earlier distinct dues in payment_attempts and recorded
+// renewal_missed changes, capped at 4 because rebill_number buckets 5 and
+// above as "5+". Joined lazily only when rebill_number is grouped or filtered.
+const rebillNumberJoin = `LEFT JOIN LATERAL (
+	SELECT (1 + count(*))::bigint AS rebill_number
+	FROM (
+		SELECT a.renewal_due_at AS due_at
+		FROM billing.payment_attempts a
+		WHERE a.merchant_id = cy.merchant_id
+			AND a.subscription_id = cy.subscription_id
+			AND a.renewal_due_at IS NOT NULL
+			AND a.renewal_due_at < cy.due_at
+		UNION
+		SELECT c.from_current_period_ends_at AS due_at
+		FROM billing.subscription_changes c
+		WHERE c.merchant_id = cy.merchant_id
+			AND c.subscription_id = cy.subscription_id
+			AND c.kind = 'renewal_missed'
+			AND c.from_current_period_ends_at < cy.due_at
+		LIMIT 4
+	) earlier
+) rnum ON true`
+
 // incidentGroup sorts open incidents into what they mean for the merchant.
 var incidentGroup = `CASE WHEN f.type IN (` + quoted([]string{incidents.AccessMissing}) + `) THEN 'orphaned'
 	WHEN f.type IN (` + quoted([]string{incidents.AccessUnjustified}) + `) THEN 'freeloader'
@@ -1118,7 +1147,7 @@ func quoted(values []string) string {
 // Dimension sets.
 var (
 	attemptDims = []string{"currency", "rail", "psp", "owner", "kind", "card_entry", "source", "observed_via", "decline_cause", "reason", "response_code", "issuer_code", "avs_result", "cvv_result", "card_brand", "card_bin", "token_type", "advice_code", "network_advice_code", "visa_category", "network_transaction_id"}
-	cycleDims   = []string{"currency", "rail", "psp", "owner", "first_outcome", "first_decline_cause", "first_failure_reason", "miss_reason", "recovered_by", "recovery_attempt", "days_to_recover", "card_brand", "card_bin", "token_type", "network_transaction_id", "product_id", "product_group"}
+	cycleDims   = []string{"currency", "rail", "psp", "owner", "first_outcome", "first_decline_cause", "first_failure_reason", "miss_reason", "recovered_by", "recovery_attempt", "days_to_recover", "rebill_number", "card_brand", "card_bin", "token_type", "network_transaction_id", "product_id", "product_group"}
 	cashDims    = append([]string{"currency", "rail", "psp", "account", "product_id", "price_id", "billing_cycle", "card_brand", "network", "kind"}, checkoutFactDims...)
 	disputeDims = []string{"currency", "rail", "psp", "network", "kind", "dispute_kind", "dispute_reason", "outcome"}
 	networkDims = []string{"rail", "psp"}

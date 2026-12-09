@@ -215,6 +215,14 @@ func SchemaFor(includeOps bool) SchemaDoc {
 			},
 		},
 		{
+			Intent: "rebill rate and first-try approval by rebill number (1st, 2nd, 3rd, 4th, 5+ renewal)",
+			Query: Query{
+				Measures: []string{"rebills", "rebill_rate", "first_try_rebill_approval_rate"},
+				By:       []string{"rebill_number"},
+				Range:    &QueryRange{Last: "6m"},
+			},
+		},
+		{
 			Intent: "dunning recovery curve: cycles collected after a failed first rebill, by attempt",
 			Query: Query{
 				Measures: []string{"rebills"},

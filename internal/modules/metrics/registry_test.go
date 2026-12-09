@@ -431,3 +431,77 @@ func TestProcessingErrorAndMerchantRefusalRates(t *testing.T) {
 		t.Fatalf("compile(alert query): got %d stmts, want 1 over %s", len(alertStmts), FamAttempts)
 	}
 }
+
+func TestRebillNumberDimension(t *testing.T) {
+	now := time.Date(2026, time.December, 8, 12, 0, 0, 0, time.UTC)
+
+	wantValues := []string{"1", "2", "3", "4", "5+"}
+	for _, includeOps := range []bool{false, true} {
+		sc := SchemaFor(includeOps)
+		var found bool
+		for _, d := range sc.Dimensions {
+			if d.Name == "rebill_number" {
+				found = true
+				if !slices.Equal(d.Values, wantValues) {
+					t.Errorf("SchemaFor(%v) rebill_number values = %v, want %v", includeOps, d.Values, wantValues)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("SchemaFor(%v) missing rebill_number dimension", includeOps)
+		}
+	}
+
+	for _, name := range []string{"rebills", "rebill_rate", "first_try_rebill_approval_rate", "dunning_recovery_rate"} {
+		m := measureByName[name]
+		if m == nil {
+			t.Fatalf("measure %q missing", name)
+		}
+		if !slices.Contains(m.Dims, "rebill_number") {
+			t.Errorf("measure %q missing rebill_number dimension", name)
+		}
+		plan, verr := ValidateAt(&Query{
+			Measures: []string{name},
+			By:       []string{"rebill_number"},
+			Filters:  map[string][]string{"rebill_number": {"1", "2", "5+"}},
+			Range:    &QueryRange{Last: "90d"},
+		}, now)
+		if verr != nil {
+			t.Fatalf("ValidateAt(%s by/filter rebill_number): %v", name, verr)
+		}
+		stmts, err := compile(plan, uuid.New(), nil, delinquentSet{})
+		if err != nil {
+			t.Fatalf("compile(%s): %v", name, err)
+		}
+		if len(stmts) != 1 || stmts[0].family != FamRebillCycles {
+			t.Fatalf("compile(%s): got %d stmts, want 1 over %s", name, len(stmts), FamRebillCycles)
+		}
+		for n := range stmts[0].args {
+			if !regexp.MustCompile(`\$` + strconv.Itoa(n+1) + `\b`).MatchString(stmts[0].sql) {
+				t.Errorf("compile(%s) binds unused $%d:\n%s", name, n+1, stmts[0].sql)
+			}
+		}
+	}
+
+	// Non-rebill measures reject rebill_number.
+	for _, name := range []string{"cash", "attempts"} {
+		if _, verr := ValidateAt(&Query{
+			Measures: []string{name},
+			By:       []string{"rebill_number"},
+			Range:    &QueryRange{Last: "30d"},
+		}, now); verr == nil {
+			t.Errorf("measure %q accepted rebill_number", name)
+		}
+	}
+
+	// Out-of-vocabulary filter values are rejected.
+	for _, bad := range []string{"0", "6", "first"} {
+		if _, verr := ValidateAt(&Query{
+			Measures: []string{"rebill_rate"},
+			Filters:  map[string][]string{"rebill_number": {bad}},
+			Range:    &QueryRange{Last: "30d"},
+		}, now); verr == nil {
+			t.Errorf("rebill_number filter %q was accepted", bad)
+		}
+	}
+}
