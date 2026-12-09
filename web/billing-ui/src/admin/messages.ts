@@ -170,12 +170,14 @@ export const billingAdminMessages = {
     "In CCBill Admin: Account Info › Sub Account Admin › select subaccount › Advanced › Upgrade Security Setup Information › Encryption Key.",
   "DataLink IP allowlist & setup": "DataLink IP allowlist & setup",
   "CCBill DataLink Services Suite": "CCBill DataLink Services Suite",
-  "DataLink users and IP allowlists are managed in CCBill DataLink Services Suite.":
-    "DataLink users and IP allowlists are managed in CCBill DataLink Services Suite.",
-  "CCBill DataLink only accepts requests from allowlisted IPs. Add these outbound IP addresses in CCBill's DataLink Services Suite.":
-    "CCBill DataLink only accepts requests from allowlisted IPs. Add these outbound IP addresses in CCBill's DataLink Services Suite.",
-  "CCBill DataLink only accepts requests from allowlisted IPs. Allowlist this server's outbound IP address in CCBill's DataLink Services Suite (or configure outbound_ips in Deployment Settings to display it here).":
-    "CCBill DataLink only accepts requests from allowlisted IPs. Allowlist this server's outbound IP address in CCBill's DataLink Services Suite (or configure outbound_ips in Deployment Settings to display it here).",
+  "Create a DataLink user and password in CCBill DataLink Services Suite so OpenRails can access your CCBill data via DataLink.":
+    "Create a DataLink user and password in CCBill DataLink Services Suite so OpenRails can access your CCBill data via DataLink.",
+  "Add the IP address(es) below under Valid IPs (click Enter IP Range for CIDR ranges).":
+    "Add the IP address(es) below under Valid IPs (click Enter IP Range for CIDR ranges).",
+  "Add this server's outbound IP address under Valid IPs (or configure outbound_ips in Deployment Settings to display it here).":
+    "Add this server's outbound IP address under Valid IPs (or configure outbound_ips in Deployment Settings to display it here).",
+  "Under Subsystem, enable Datalink Extract and SMS - viewSubscriptionStatus. Refunding, voiding, and canceling subscriptions via DataLink (SMS - cancelSubscription, SMS - refundTransaction, SMS - voidOrRefundTransaction) are optional, but enable them if you can—if any options are unavailable, ask your CCBill account admin or support to enable them.":
+    "Under Subsystem, enable Datalink Extract and SMS - viewSubscriptionStatus. Refunding, voiding, and canceling subscriptions via DataLink (SMS - cancelSubscription, SMS - refundTransaction, SMS - voidOrRefundTransaction) are optional, but enable them if you can—if any options are unavailable, ask your CCBill account admin or support to enable them.",
   "Could not copy automatically. Select the IP above and copy it manually.":
     "Could not copy automatically. Select the IP above and copy it manually.",
   "Username for CCBill's DataLink reporting service, used by OpenRails to reconcile transactions and subscription status.":
@@ -2131,10 +2133,11 @@ export const billingAdminMessages = {
   "CCBill Sub Account Admin": "CCBill Sub Account Admin",
   "Open CCBill Sub Account Admin": "Open CCBill Sub Account Admin",
   "IPv4 range": "IPv4 range",
+  "Click Enter IP Range in CCBill.": "Click Enter IP Range in CCBill.",
   "Start IP": "Start IP",
   "End IP": "End IP",
-  "Enter for both Start IP and End IP in CCBill.":
-    "Enter for both Start IP and End IP in CCBill.",
+  "Add under Valid IPs and click Add To Valid IPs.":
+    "Add under Valid IPs and click Add To Valid IPs.",
   "CCBill DataLink requires IPv4 addresses or ranges.":
     "CCBill DataLink requires IPv4 addresses or ranges.",
   "Webhook token generated": "Webhook token generated",

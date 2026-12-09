@@ -2464,8 +2464,12 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
       "must expand IPv4 CIDR into explicit Start IP and End IP values for CCBill DataLink"
     )
     assert.ok(
-      ccbillAddWithIPs.includes("Enter for both Start IP and End IP in CCBill."),
-      "must guide single IPv4 entries into both Start IP and End IP fields"
+      ccbillAddWithIPs.includes("Add under Valid IPs and click Add To Valid IPs."),
+      "must guide single IPv4 entries into Valid IPs and Add To Valid IPs"
+    )
+    assert.ok(
+      ccbillAddWithIPs.includes("Click Enter IP Range in CCBill."),
+      "must guide CIDR range entries to click Enter IP Range in CCBill"
     )
     assert.equal(
       (ccbillAddWithIPs.match(/>Copy<\/button>/g) ?? []).length,
@@ -2474,8 +2478,19 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     )
     assert.ok(
       ccbillAddWithIPs.includes(
-        "Add these outbound IP addresses in CCBill&#x27;s DataLink Services Suite."
-      )
+        "Create a DataLink user and password in CCBill DataLink Services Suite so OpenRails can access your CCBill data via DataLink."
+      ) &&
+        ccbillAddWithIPs.includes(
+          "Add the IP address(es) below under Valid IPs (click Enter IP Range for CIDR ranges)."
+        )
+    )
+    assert.ok(
+      ccbillAddWithIPs.includes("Under Subsystem, enable Datalink Extract and SMS - viewSubscriptionStatus.") &&
+        ccbillAddWithIPs.includes("SMS - cancelSubscription") &&
+        ccbillAddWithIPs.includes("SMS - refundTransaction") &&
+        ccbillAddWithIPs.includes("SMS - voidOrRefundTransaction") &&
+        ccbillAddWithIPs.includes("ask your CCBill account admin or support to enable them."),
+      "must explain required and optional CCBill DataLink Subsystem privileges"
     )
 
     // Edit PSP (CCBill) without outbound_ips configured falls back to generic notice
@@ -2522,8 +2537,14 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     )
     assert.ok(
       ccbillEditWithoutIPs.includes(
-        "Allowlist this server&#x27;s outbound IP address in CCBill&#x27;s DataLink Services Suite (or configure outbound_ips in Deployment Settings to display it here)."
-      )
+        "Create a DataLink user and password in CCBill DataLink Services Suite so OpenRails can access your CCBill data via DataLink."
+      ) &&
+        ccbillEditWithoutIPs.includes(
+          "Add this server&#x27;s outbound IP address under Valid IPs (or configure outbound_ips in Deployment Settings to display it here)."
+        ) &&
+        ccbillEditWithoutIPs.includes(
+          "Under Subsystem, enable Datalink Extract and SMS - viewSubscriptionStatus."
+        )
     )
     assert.equal(
       ccbillEditWithoutIPs.includes('data-testid="ccbill-datalink-outbound-ips"'),
