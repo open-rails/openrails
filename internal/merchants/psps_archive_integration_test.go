@@ -17,9 +17,11 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -986,6 +988,11 @@ func TestUpdatePSPUnarchiveMissingCCBillVaultDoc(t *testing.T) {
 		{Subaccount: "0001", Default: true, SaltConfigured: false},
 		{Subaccount: "0002", Default: false, SaltConfigured: false},
 	}, restoredWithSubs.Subaccounts)
+	require.True(t, restoredWithSubs.Credentials["webhook_token"].Configured)
+	require.NotNil(t, restoredWithSubs.WebhookSecretRing)
+	require.NotNil(t, restoredWithSubs.WebhookSecretRing.Current)
+	require.Len(t, restoredWithSubs.WebhookSecretRing.Current.Value, 40)
+	require.NoError(t, validateCredentialValue("ccbill", "webhook_token", restoredWithSubs.WebhookSecretRing.Current.Value))
 
 	// 2. CCBill row with revision == 0 and no recorded subscriptions defaults to ["0000"].
 	pspNoSubs := uuid.New()
@@ -1006,9 +1013,146 @@ func TestUpdatePSPUnarchiveMissingCCBillVaultDoc(t *testing.T) {
 	require.Equal(t, []billing.CCBillSubaccount{
 		{Subaccount: "0000", Default: true, SaltConfigured: false},
 	}, restoredDefault.Subaccounts)
+	require.True(t, restoredDefault.Credentials["webhook_token"].Configured)
+	require.NotNil(t, restoredDefault.WebhookSecretRing)
+	require.NotNil(t, restoredDefault.WebhookSecretRing.Current)
+	require.Len(t, restoredDefault.WebhookSecretRing.Current.Value, 40)
+	require.NoError(t, validateCredentialValue("ccbill", "webhook_token", restoredDefault.WebhookSecretRing.Current.Value))
+	require.NotEqual(t, restoredWithSubs.WebhookSecretRing.Current.Value, restoredDefault.WebhookSecretRing.Current.Value)
 
 	loaded, err := src.Load(ctx, alpha)
 	require.NoError(t, err)
 	require.Contains(t, loaded.PSPs, "ccbill-subs")
 	require.Contains(t, loaded.PSPs, "ccbill-empty")
+	require.Equal(t, restoredWithSubs.WebhookSecretRing.Current.Value, loaded.PSPs["ccbill-subs"].Value.Secrets["webhook_token"])
+	require.Equal(t, restoredDefault.WebhookSecretRing.Current.Value, loaded.PSPs["ccbill-empty"].Value.Secrets["webhook_token"])
+}
+
+func TestCCBillAutoWebhookTokenCreateAndUpdate(t *testing.T) {
+	svc, _, src, alpha, _ := testSolanaPostgres(t)
+	prober := &recordingCCBillProber{StaticRail: rails.StaticRailFor(models.RailCCBill)}
+	svc.WithRails(rails.NewRegistry(prober))
+	ctx := merchantdocs.WithAutonomousWrites(t.Context(), "startup_configuration")
+
+	// 1. CreatePSP for CCBill without webhook_token auto-generates a valid 40-char token
+	//    and seeds both Secrets["webhook_token"] and WebhookSecretRing.Current.
+	salt := "salt-auto-0000"
+	createdAuto, err := svc.CreatePSP(ctx, alpha, billing.CreatePSPParams{
+		Key:         "ccbill-auto",
+		Rail:        billing.RailCCBill,
+		Environment: billing.EnvironmentSandbox,
+		PSPAccount:  billing.PSPAccount{ClientAccnum: "945300"},
+		Subaccounts: []billing.CCBillSubaccountParams{{Subaccount: "0000", Default: true, Salt: &salt}},
+		Credentials: map[string]string{
+			"datalink_username": "dl_user",
+			"datalink_password": "dl_pass",
+		},
+	})
+	require.NoError(t, err)
+	require.True(t, createdAuto.Credentials["webhook_token"].Configured)
+	require.NotNil(t, createdAuto.WebhookSecretRing)
+	require.NotNil(t, createdAuto.WebhookSecretRing.Current)
+	autoToken := createdAuto.WebhookSecretRing.Current.Value
+	require.Len(t, autoToken, 40)
+	require.NoError(t, validateCredentialValue("ccbill", "webhook_token", autoToken))
+
+	// Webhook verification immediately accepts the auto-generated token.
+	tokens, err := svc.LoadCCBillWebhookTokens(ctx, alpha, createdAuto.ID.UUID())
+	require.NoError(t, err)
+	require.True(t, tokens.HasCurrent())
+	_, ok := tokens.Ring.Verify(autoToken, tokens.Now)
+	require.True(t, ok)
+
+	// Repeating the same CreatePSP without webhook_token is idempotent and preserves the token.
+	repeatedAuto, err := svc.CreatePSP(ctx, alpha, billing.CreatePSPParams{
+		Key:         "ccbill-auto",
+		Rail:        billing.RailCCBill,
+		Environment: billing.EnvironmentSandbox,
+		PSPAccount:  billing.PSPAccount{ClientAccnum: "945300"},
+		Subaccounts: []billing.CCBillSubaccountParams{{Subaccount: "0000", Default: true, Salt: &salt}},
+		Credentials: map[string]string{
+			"datalink_username": "dl_user",
+			"datalink_password": "dl_pass",
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, createdAuto.ID, repeatedAuto.ID)
+	require.Equal(t, autoToken, repeatedAuto.WebhookSecretRing.Current.Value)
+
+	// 2. CreatePSP for CCBill WITH an explicit webhook_token preserves the caller's token.
+	const explicitToken = "explicit-caller-ccbill-webhook-token-01234"
+	createdExplicit, err := svc.CreatePSP(ctx, alpha, billing.CreatePSPParams{
+		Key:         "ccbill-explicit",
+		Rail:        billing.RailCCBill,
+		Environment: billing.EnvironmentSandbox,
+		PSPAccount:  billing.PSPAccount{ClientAccnum: "945301"},
+		Subaccounts: []billing.CCBillSubaccountParams{{Subaccount: "0000", Default: true, Salt: &salt}},
+		Credentials: map[string]string{
+			"datalink_username": "dl_user",
+			"datalink_password": "dl_pass",
+			"webhook_token":     explicitToken,
+		},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, createdExplicit.WebhookSecretRing)
+	require.NotNil(t, createdExplicit.WebhookSecretRing.Current)
+	require.Equal(t, explicitToken, createdExplicit.WebhookSecretRing.Current.Value)
+
+	// 3. Explicit ClearCredentials: ["webhook_token"] clears it without re-generating.
+	cleared, err := svc.UpdatePSP(ctx, alpha, createdAuto.ID, billing.UpdatePSPParams{
+		ExpectedRevision: &createdAuto.Revision,
+		ClearCredentials: []string{"webhook_token"},
+	})
+	require.NoError(t, err)
+	require.False(t, cleared.Credentials["webhook_token"].Configured)
+	require.Nil(t, cleared.WebhookSecretRing)
+
+	// 4. Archiving a tokenless CCBill PSP must NOT auto-generate a webhook_token.
+	archivedTokenless, err := svc.UpdatePSP(ctx, alpha, cleared.ID, billing.UpdatePSPParams{
+		ExpectedRevision: &cleared.Revision,
+		Archived:         boolPtr(true),
+	})
+	require.NoError(t, err)
+	require.True(t, archivedTokenless.Archived)
+	require.False(t, archivedTokenless.Credentials["webhook_token"].Configured)
+	require.Nil(t, archivedTokenless.WebhookSecretRing)
+
+	// 5. Unarchiving that tokenless CCBill PSP auto-generates a new webhook_token.
+	restoredToken, err := svc.UpdatePSP(ctx, alpha, archivedTokenless.ID, billing.UpdatePSPParams{
+		ExpectedRevision: &archivedTokenless.Revision,
+		Archived:         boolPtr(false),
+	})
+	require.NoError(t, err)
+	require.False(t, restoredToken.Archived)
+	require.True(t, restoredToken.Credentials["webhook_token"].Configured)
+	require.NotNil(t, restoredToken.WebhookSecretRing)
+	require.NotNil(t, restoredToken.WebhookSecretRing.Current)
+	require.Len(t, restoredToken.WebhookSecretRing.Current.Value, 40)
+	require.NotEqual(t, autoToken, restoredToken.WebhookSecretRing.Current.Value)
+
+	// 6. Clearing webhook_token again and then saving an unrelated edit on the unarchived PSP
+	//    auto-generates a webhook_token and persists it to Vault.
+	clearedAgain, err := svc.UpdatePSP(ctx, alpha, restoredToken.ID, billing.UpdatePSPParams{
+		ExpectedRevision: &restoredToken.Revision,
+		ClearCredentials: []string{"webhook_token"},
+	})
+	require.NoError(t, err)
+	require.False(t, clearedAgain.Credentials["webhook_token"].Configured)
+	require.Nil(t, clearedAgain.WebhookSecretRing)
+
+	savedEdit, err := svc.UpdatePSP(ctx, alpha, clearedAgain.ID, billing.UpdatePSPParams{
+		ExpectedRevision: &clearedAgain.Revision,
+		TakesNewPayments: boolPtr(true),
+	})
+	require.NoError(t, err)
+	require.True(t, savedEdit.TakesNewPayments)
+	require.True(t, savedEdit.Credentials["webhook_token"].Configured)
+	require.NotNil(t, savedEdit.WebhookSecretRing)
+	require.NotNil(t, savedEdit.WebhookSecretRing.Current)
+	require.Len(t, savedEdit.WebhookSecretRing.Current.Value, 40)
+	require.NoError(t, validateCredentialValue("ccbill", "webhook_token", savedEdit.WebhookSecretRing.Current.Value))
+
+	loaded, err := src.Load(ctx, alpha)
+	require.NoError(t, err)
+	require.Equal(t, savedEdit.WebhookSecretRing.Current.Value, loaded.PSPs["ccbill-auto"].Value.Secrets["webhook_token"])
 }

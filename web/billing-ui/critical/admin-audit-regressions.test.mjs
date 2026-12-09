@@ -1517,12 +1517,21 @@ describe("@openrails/billing-ui/admin audit browser component regressions", () =
         createBodies.push(body)
         const id = `psp_${body.rail}_${storedPsps.length + 1}`
         const def = rails.find((r) => r.rail === body.rail)
+        const autoCCBillToken =
+          body.rail === "ccbill"
+            ? body.credentials?.webhook_token ||
+              "0123456789abcdefghijklmnopqrstuvwxyzABCD"
+            : null
         const creds = Object.fromEntries(
           (def?.credential_keys ?? []).map((key) => [
             key,
             {
-              configured: Boolean(body.credentials?.[key]),
-              required: key === "security_key" || key === "secret_key" || key === "salt",
+              configured: Boolean(
+                body.credentials?.[key] ||
+                  (key === "webhook_token" && autoCCBillToken)
+              ),
+              required:
+                key === "security_key" || key === "secret_key" || key === "salt",
               validated_at: null,
             },
           ])
@@ -1557,6 +1566,18 @@ describe("@openrails/billing-ui/admin audit browser component regressions", () =
           card_storage_options:
             body.rail === "nmi" || body.rail === "stripe" ? [""] : [],
           credentials: creds,
+          ...(autoCCBillToken
+            ? {
+                webhook_secret_ring: {
+                  current: {
+                    id: "sec_ccbill_auto_1",
+                    value: autoCCBillToken,
+                    hint: `…${autoCCBillToken.slice(-4)}`,
+                    created_at: "2026-12-07T00:00:00Z",
+                  },
+                },
+              }
+            : {}),
           revision: 1,
           created_at: "2026-12-07T00:00:00Z",
           updated_at: "2026-12-07T00:00:00Z",
@@ -1816,10 +1837,15 @@ describe("@openrails/billing-ui/admin audit browser component regressions", () =
       await dialog.getByRole("heading", { name: "Set up webhooks" }).waitFor()
       assert.equal(
         (await dialog.getByTestId("psp-webhook-url").textContent())?.trim(),
-        "https://billing.example.com/v1/webhooks/ccbill/945280/<webhook-token>"
+        "https://billing.example.com/v1/webhooks/ccbill/945280/0123456789abcdefghijklmnopqrstuvwxyzABCD"
       )
       assert.equal(await dialog.locator('input[name="webhook_token"]').count(), 0)
-      await dialog.getByTestId("ccbill-generate-webhook-token").waitFor()
+      await dialog.getByTestId("ccbill-rotate-webhook-token").waitFor()
+      assert.equal(
+        await dialog.getByTestId("ccbill-generate-webhook-token").count(),
+        0
+      )
+      await dialog.getByRole("button", { name: "Done" }).waitFor()
       await page.keyboard.press("Escape")
       await dialog.waitFor({ state: "hidden" })
 

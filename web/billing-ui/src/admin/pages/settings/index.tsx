@@ -2604,7 +2604,7 @@ export function webhookOnboardingSuffix(rail: string): string {
     case "nmi":
       return " was created. Add this webhook URL in your provider's dashboard, then save the signing secret below — or skip for now and finish later from Edit."
     case "ccbill":
-      return " was created. Generate a webhook token below and copy the complete Webhook URL into CCBill Admin — or skip for now and finish later from Edit."
+      return " was created. Copy this Webhook URL into CCBill Admin for each configured subaccount — or finish later from Edit."
     case "stripe":
       return " was created. If you manage this endpoint manually in Stripe, copy the URL below and save its signing secret — or finish later from Edit."
     default:

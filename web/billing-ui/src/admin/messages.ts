@@ -2138,8 +2138,8 @@ export const billingAdminMessages = {
   "PSP ": "PSP ",
   " was created. Add this webhook URL in your provider's dashboard, then save the signing secret below — or skip for now and finish later from Edit.":
     " was created. Add this webhook URL in your provider's dashboard, then save the signing secret below — or skip for now and finish later from Edit.",
-  " was created. Generate a webhook token below and copy the complete Webhook URL into CCBill Admin — or skip for now and finish later from Edit.":
-    " was created. Generate a webhook token below and copy the complete Webhook URL into CCBill Admin — or skip for now and finish later from Edit.",
+  " was created. Copy this Webhook URL into CCBill Admin for each configured subaccount — or finish later from Edit.":
+    " was created. Copy this Webhook URL into CCBill Admin for each configured subaccount — or finish later from Edit.",
   " was created. If you manage this endpoint manually in Stripe, copy the URL below and save its signing secret — or finish later from Edit.":
     " was created. If you manage this endpoint manually in Stripe, copy the URL below and save its signing secret — or finish later from Edit.",
   " was created. Configure this webhook URL in your provider's dashboard, or finish later from Edit.":
