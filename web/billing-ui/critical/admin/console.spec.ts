@@ -255,6 +255,10 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
     '[data-widget="kpi-expected-renewals"]'
   )
   await expect(forecast.locator("[data-headline]")).toBeVisible()
+  const newSalesForecast = forecastSection.locator(
+    '[data-widget="kpi-expected-new-sales"]'
+  )
+  await expect(newSalesForecast.locator("[data-headline]")).toBeVisible()
   await expect(forecast.locator("[data-figure]")).toHaveCount(0)
   await expect(forecast).not.toContainText("→")
   await expect(forecast).not.toContainText("next 30 days")
@@ -363,7 +367,6 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
   for (const tile of [
     "kpi-mrr",
     "kpi-new-customers",
-    "kpi-recognized-revenue",
     "kpi-voluntary-churn",
     "kpi-involuntary-churn",
     "kpi-nrr",
@@ -372,6 +375,14 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
     const card = page.locator(`[data-widget="${tile}"]`)
     await expect(card).toBeVisible()
     await expect(card.locator("[data-tile-info]")).toBeVisible()
+  }
+  for (const dropped of [
+    "kpi-recognized-revenue",
+    "kpi-renewals-due",
+    "kpi-scheduled-loss",
+    "kpi-scheduled-revenue",
+  ]) {
+    await expect(page.locator(`[data-widget="${dropped}"]`)).toHaveCount(0)
   }
   // Members now is the total; no tile repeats it.
   await expect(page.locator('[data-widget="members-by-state"]')).toHaveCount(0)

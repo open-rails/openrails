@@ -69,6 +69,7 @@ function WidgetVizBody({
           result={result}
           collected={collected}
           currency={currency}
+          psp={query?.filters?.psp?.length === 1 ? query.filters.psp[0] : undefined}
           words={words}
           registry={registry}
         />

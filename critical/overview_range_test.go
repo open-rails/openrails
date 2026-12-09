@@ -237,9 +237,8 @@ func rangeTiles(t *testing.T) {
 	require.NoError(t, err)
 	monthlyMembers, otherMembers := "kpi-members:"+productOf(t, a, plan), "kpi-members:"+productOf(t, a, other)
 	titles := map[string]string{"kpi-mrr": "MRR", monthlyMembers: "Members · range-monthly", otherMembers: "Members · range-other",
-		"kpi-new-customers":      "New customers",
-		"kpi-recognized-revenue": "Recognised revenue",
-		"kpi-voluntary-churn":    "Voluntary churn", "kpi-involuntary-churn": "Involuntary churn", "kpi-nrr": "Net revenue retention", "kpi-at-risk": "At-risk MRR"}
+		"kpi-new-customers":   "New customers",
+		"kpi-voluntary-churn": "Voluntary churn", "kpi-involuntary-churn": "Involuntary churn", "kpi-nrr": "Net revenue retention", "kpi-at-risk": "At-risk MRR"}
 	for id, title := range titles {
 		w := widget(t, board.Widgets, id)
 		require.Equal(t, title, w.Title, "a title names no window: the page's range is the tile's")

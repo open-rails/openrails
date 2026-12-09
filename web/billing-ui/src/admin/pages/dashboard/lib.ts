@@ -385,16 +385,32 @@ export function changeLine(
   return `${changeAmount(change, unit, currency, units)} from ${from}`
 }
 
-// collectedRevenue is the renewal revenue a read collected over its range,
-// null unless its providers' records reach the range's end: a figure
-// known only part way is no comparison.
-export function collectedRevenue(collected: MetricsResult): string | null {
+// collectedRevenue is the revenue a read collected over its range, null unless
+// its providers' records reach the range's end: a figure known only part way
+// or held back by an undated stale PSP is no comparison.
+export function collectedRevenue(
+  collected: MetricsResult,
+  psp?: string
+): string | null {
   if (collected.known_through) return null
+  if (
+    (collected.freshness ?? []).some(
+      (f) =>
+        f.has_data &&
+        !f.current &&
+        !f.known_through &&
+        (!psp || f.psp_id === psp)
+    )
+  )
+    return null
   const idx = indexColumns(collected.columns)
   const measure = idx.measures[0]
   if (!measure) return null
   const row = collected.rows[0]
-  return row ? String(row[measure.index] ?? 0) : "0"
+  if (!row) return "0"
+  const val = row[measure.index]
+  if (val === null || val === undefined) return null
+  return String(val)
 }
 
 // One axis (or donut total) may only combine the same measurement unit and

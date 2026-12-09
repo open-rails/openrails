@@ -639,6 +639,9 @@ func (s *Service) runCutInSession(ctx context.Context, sess *mrrSession, plan *P
 	if err := s.runRevenue(ctx, sess.tx, plan, mid.UUID(), groups); err != nil {
 		return nil, false, fmt.Errorf("metrics revenue: %w", err)
 	}
+	if err := s.runNewSalesForecast(ctx, sess.tx, plan, mid.UUID(), groups); err != nil {
+		return nil, false, fmt.Errorf("metrics new_sales_forecast: %w", err)
+	}
 	zeroFill(plan, groups)
 	reg := sess.reg
 	if !sess.hasReg {
@@ -696,6 +699,9 @@ func (s *Service) runCut(ctx context.Context, plan *Plan) ([][]any, bool, error)
 		}
 		if err := s.runRevenue(ctx, tx, plan, mid.UUID(), groups); err != nil {
 			return fmt.Errorf("metrics revenue: %w", err)
+		}
+		if err := s.runNewSalesForecast(ctx, tx, plan, mid.UUID(), groups); err != nil {
+			return fmt.Errorf("metrics new_sales_forecast: %w", err)
 		}
 		return nil
 	})

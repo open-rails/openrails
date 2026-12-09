@@ -226,14 +226,14 @@ func expectedRenewals(t *testing.T) {
 	require.EqualValues(t, held, whole(t, cells["mrr"]))
 	require.EqualValues(t, held-10_000_000, whole(t, cells["cmrr"]), "Dave's cancel is committed")
 
-	// The overview leads with historical MRR and places the forecast query in
-	// its own Forecast section, read the same.
+	// Forecast leads the dashboard above the historical Overview section.
 	board, err := invoke[*ops.Dashboard](t.Context(), a.alpha, "GetDashboard")
 	require.NoError(t, err)
-	require.Equal(t, "kpi-mrr", board.Widgets[0].ID)
+	require.Equal(t, "section-forecast", board.Widgets[0].ID)
 	forecast := widget(t, board.Widgets, "kpi-expected-renewals")
 	require.Equal(t, "forecast", forecast.Viz)
-	require.Equal(t, "kpi-expected-renewals", sectionWidgets(board, "Forecast")[0])
+	require.Equal(t, []string{"kpi-expected-renewals", "kpi-expected-new-sales", "renewals-due", "scheduled-mrr"}, sectionWidgets(board, "Forecast"))
+	require.Equal(t, "kpi-mrr", sectionWidgets(board, "Overview")[0])
 	answers := overviewAnswers(t, a.alpha, board.Widgets, "USD")
 	require.Equal(t, cells["expected_renewal_revenue"], only(t, answers["kpi-expected-renewals"])["expected_renewal_revenue"])
 	for _, id := range []string{"kpi-voluntary-churn", "kpi-involuntary-churn"} {

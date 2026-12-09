@@ -299,15 +299,16 @@ func membersByState(t *testing.T) {
 	}
 	otherID, weeklyID := productOf(t, a, other), productOf(t, a, plan)
 	otherMembers, weeklyMembers := "kpi-members:"+otherID, "kpi-members:"+weeklyID
-	require.Equal(t, []string{"kpi-mrr", otherMembers, weeklyMembers, "kpi-new-customers", "kpi-recognized-revenue",
-		"kpi-voluntary-churn", "kpi-involuntary-churn", "kpi-nrr", "kpi-at-risk"}, ids[:9])
+	require.Equal(t, []string{"Forecast", "Overview", "Members and revenue", "Retention"}, sections[:4])
+	require.Equal(t, []string{"kpi-expected-renewals", "kpi-expected-new-sales", "renewals-due", "scheduled-mrr"}, sectionWidgets(board, "Forecast"))
+	require.Equal(t, []string{"kpi-mrr", otherMembers, weeklyMembers, "kpi-new-customers",
+		"kpi-voluntary-churn", "kpi-involuntary-churn", "kpi-nrr", "kpi-at-risk"}, sectionWidgets(board, "Overview"))
 	require.Equal(t, "Members · members-other", widget(t, board.Widgets, otherMembers).Title)
 	require.Equal(t, "Members · members-weekly", widget(t, board.Widgets, weeklyMembers).Title)
 	require.NotContains(t, ids, "kpi-unconfirmed-mrr", "unconfirmed MRR is added, not a default")
-	require.Equal(t, []string{"Members and revenue", "Retention"}, sections[:2])
+	require.NotContains(t, ids, "kpi-recognized-revenue", "recognised revenue is not a default tile")
 	require.Equal(t, []string{"members-by-day", "mrr-movements"}, sectionWidgets(board, "Members and revenue"))
 	require.Equal(t, []string{"cohort-retention"}, sectionWidgets(board, "Retention"))
-	require.Equal(t, []string{"kpi-expected-renewals", "kpi-renewals-due", "kpi-scheduled-loss", "kpi-scheduled-revenue", "renewals-due", "scheduled-mrr"}, sectionWidgets(board, "Forecast"))
 	require.NotContains(t, ids, "kpi-subscribers", "Members replaces the subscribers tile")
 	answers := overviewAnswers(t, a.alpha, board.Widgets, "USD")
 	otherCount := whole(t, only(t, answers[otherMembers])["members"])

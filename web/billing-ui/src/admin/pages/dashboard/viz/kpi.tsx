@@ -443,12 +443,14 @@ export function ForecastViz({
   result,
   collected,
   currency: fallback,
+  psp,
   words,
   registry,
 }: {
   result: MetricsResult
   collected?: MetricsResult
   currency?: string
+  psp?: string
   words?: RangeWords
   registry: Registry
 }) {
@@ -465,16 +467,21 @@ export function ForecastViz({
   }
   const value = cell(primary.name)
   const has = (name: string) => idx.measures.some((m) => m.name === name)
+  const isNewSales = primary.name === "expected_new_sales"
   const needs = !row
-    ? "Nothing due"
+    ? isNewSales
+      ? "Needs new-sales history"
+      : "Nothing due"
     : value !== null
       ? null
-      : has("expected_cancel_rate") && cell("expected_cancel_rate") === null
-        ? "Needs subscriber history"
-        : "Needs renewal history"
+      : isNewSales
+        ? "Needs new-sales history"
+        : has("expected_cancel_rate") && cell("expected_cancel_rate") === null
+          ? "Needs subscriber history"
+          : "Needs renewal history"
   const change =
     value !== null && collected
-      ? changeOf(value, collectedRevenue(collected))
+      ? changeOf(value, collectedRevenue(collected, psp))
       : null
   return (
     <div className="flex h-full flex-col gap-1">

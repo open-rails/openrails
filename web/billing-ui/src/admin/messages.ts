@@ -2141,4 +2141,23 @@ export const billingAdminMessages = {
   "Webhook token rotated": "Webhook token rotated",
   "Retiring webhook token revoked": "Retiring webhook token revoked",
   "Retiring webhook secret revoked": "Retiring webhook secret revoked",
+  "Needs new-sales history": "Needs new-sales history",
+  "Projected new sales cash based on recent daily rate and linear trend.":
+    "Projected new sales cash based on recent daily rate and linear trend.",
+  "Current daily new sales run rate fitted over the lookback window.":
+    "Current daily new sales run rate fitted over the lookback window.",
+  "30-day linear trend in daily new sales over the lookback window.":
+    "30-day linear trend in daily new sales over the lookback window.",
+  "projected new sales": "projected new sales",
+  "Daily rate": "Daily rate",
+  "Current daily pace,": "Current daily pace,",
+  Trend: "Trend",
+  "per 30 days": "per 30 days",
+  "Linear trend,": "Linear trend,",
+  "Waiting for provider history.": "Waiting for provider history.",
+  "New sales paid": "New sales paid",
+  "Extrapolates daily initial-sale cash and linear trend from the prior three months, clamped at zero per day.":
+    "Extrapolates daily initial-sale cash and linear trend from the prior three months, clamped at zero per day.",
+  "Needs new-sales history in the prior three months.":
+    "Needs new-sales history in the prior three months.",
 } as const
