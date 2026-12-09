@@ -399,6 +399,34 @@ async function renderWithServicesAsync(
 }
 
 describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
+  it("resolves admin UI messages via optional messages override with identity fallback", async () => {
+    const { AdminMessage } = await ssr.ssrLoadModule("/src/admin/ui-context.tsx")
+    const fallbackHtml = renderToStaticMarkup(
+      React.createElement(
+        AdminUIContext.Provider,
+        { value: { namespace: "test-" } },
+        React.createElement(AdminMessage, { id: "Provider Outbox" })
+      )
+    )
+    assert.equal(fallbackHtml, "Provider Outbox")
+
+    const overrideHtml = renderToStaticMarkup(
+      React.createElement(
+        AdminUIContext.Provider,
+        {
+          value: {
+            namespace: "test-",
+            messages: { "Provider Outbox": "Custom Outbox" },
+          },
+        },
+        React.createElement(AdminMessage, { id: "Provider Outbox" }),
+        " / ",
+        React.createElement(AdminMessage, { id: "Unchanged Key" })
+      )
+    )
+    assert.equal(overrideHtml, "Custom Outbox / Unchanged Key")
+  })
+
   it("maps /data/provider-imports routes to merchant configuration in areaOf", () => {
     assert.deepEqual(areaOf("/data/provider-imports", emptyAccess), {
       name: "merchant configuration",
@@ -2559,20 +2587,6 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     )
     assert.equal(nmiHtml.includes('data-testid="ccbill-datalink-setup"'), false)
 
-    const { billingAdminMessages } = await ssr.ssrLoadModule("/src/admin/messages.ts")
-    for (const key of [
-      "Create one account-level DataLink user and password in CCBill DataLink Services Suite (select All subaccounts) so OpenRails can access your CCBill data across all configured subaccounts.",
-      "Subaccounts",
-      "Add subaccount",
-      "Default",
-    ]) {
-      assert.equal(
-        billingAdminMessages[key],
-        key,
-        `expected message key ${JSON.stringify(key)} in messages.ts`
-      )
-    }
-
     // Direct CCBillDataLinkSetup trims, deduplicates, and skips empty entries
     const directHtml = renderToStaticMarkup(
       React.createElement(CCBillDataLinkSetup, {
@@ -2890,20 +2904,6 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
   })
 
   it("renders Delete instead of Archive for deletable PSPs and calls DELETE /v1/psps/{id}", async () => {
-    const { billingAdminMessages } = await ssr.ssrLoadModule("/src/admin/messages.ts")
-    for (const key of [
-      "Delete",
-      "Delete PSP",
-      "PSP deleted",
-      "This PSP has no subscriptions, payments, or history and will be permanently removed.",
-    ]) {
-      assert.equal(
-        billingAdminMessages[key],
-        key,
-        `expected message key ${key} in messages.ts`
-      )
-    }
-
     const requests = []
     const services = createAdminServices({
       baseUrl: "https://example.test/v1",
@@ -3055,15 +3055,6 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
   })
 
   it("omits Clear credentials from EditPSPDialogFooter, leaves datalink_username unmasked, and adds eye reveal toggle to SecretInput", async () => {
-    const { billingAdminMessages } = await ssr.ssrLoadModule("/src/admin/messages.ts")
-    for (const key of ["Show value", "Hide value"]) {
-      assert.equal(
-        billingAdminMessages[key],
-        key,
-        `expected message key ${key} in messages.ts`
-      )
-    }
-
     const footerHtml = renderWithServices(
       React.createElement(EditPSPDialogFooter, {
         saveDisabled: false,
@@ -4434,28 +4425,10 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
       providerEndpointSummary,
       validateTaxProviderDraft,
     } = await ssr.ssrLoadModule("/src/admin/pages/settings/tax.tsx")
-    const { billingAdminMessages } = await ssr.ssrLoadModule("/src/admin/messages.ts")
 
     assert.equal(normalizeNumeralIPResolution("  LENIENT "), "lenient")
     assert.equal(normalizeNumeralIPResolution("STRICT"), "strict")
     assert.equal(normalizeNumeralIPResolution("unknown"), "off")
-
-    for (const key of [
-      "Numeral",
-      "Sandbox",
-      "IP resolution",
-      "Off (address only)",
-      "Lenient (fallback to IP)",
-      "Strict (IP when incomplete)",
-      "Numeral live environment requires an API key starting with sk_prod_.",
-      "Numeral sandbox environment requires an API key starting with sk_test_.",
-    ]) {
-      assert.equal(
-        billingAdminMessages[key],
-        key,
-        `expected message key ${key} in messages.ts`
-      )
-    }
 
     assert.deepEqual(
       environmentsForTaxProviderKind("numeral").map((o) => o.value),
@@ -4644,7 +4617,7 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     assert.ok(html.includes("Not set"))
   })
 
-  it("supports Avalara AvaTax environments, validation, message keys, and origin_address.line2 preservation", async () => {
+  it("supports Avalara AvaTax environments, validation, and origin_address.line2 preservation", async () => {
     const {
       TaxProviderForm,
       buildTaxProviderRequest,
@@ -4652,32 +4625,6 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
       providerConfiguration,
       validateTaxProviderDraft,
     } = await ssr.ssrLoadModule("/src/admin/pages/settings/tax.tsx")
-    const { billingAdminMessages } = await ssr.ssrLoadModule("/src/admin/messages.ts")
-
-    for (const key of [
-      "Avalara AvaTax",
-      "Company code",
-      "Account ID (write-only)",
-      "License key (write-only)",
-      "Leave blank to keep stored Account ID",
-      "Leave blank to keep stored License key",
-      "Origin address (optional shipFrom)",
-      "Country (ISO-2)",
-      "State / region",
-      "Postal code",
-      "City",
-      "Address line 1",
-      "Address line 2",
-      "Company code is required for Avalara AvaTax.",
-      "Account ID and license key are required when adding Avalara AvaTax.",
-      "Origin country must be a 2-letter ISO code when an origin address is provided.",
-    ]) {
-      assert.equal(
-        billingAdminMessages[key],
-        key,
-        `expected message key ${key} in messages.ts`
-      )
-    }
 
     assert.deepEqual(
       environmentsForTaxProviderKind("avalara").map((o) => o.value),
@@ -4978,30 +4925,6 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
   })
 
   it("keeps Add PSP and Edit PSP setting fields in parity, splits webhook credentials out of Step 1, and renders concrete post-create webhook onboarding", async () => {
-    const { billingAdminMessages } = await ssr.ssrLoadModule(
-      "/src/admin/messages.ts"
-    )
-    for (const key of [
-      "PSP added",
-      "Set up webhooks",
-      "PSP ",
-      webhookOnboardingSuffix("nmi"),
-      webhookOnboardingSuffix("ccbill"),
-      webhookOnboardingSuffix("stripe"),
-      webhookOnboardingSuffix("other"),
-      "Skip for now",
-      "Done",
-      "Save webhook secret",
-      "Webhook secret saved",
-      "Save webhook token",
-      "Webhook token saved",
-    ]) {
-      assert.equal(
-        billingAdminMessages[key],
-        key,
-        `expected message key ${JSON.stringify(key)} in messages.ts`
-      )
-    }
     assert.equal(
       webhookOnboardingSuffix("stripe").includes("Vault mode"),
       false,
@@ -5921,9 +5844,6 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     const { IncidentsPage } = await ssr.ssrLoadModule(
       "/src/admin/pages/incidents/index.tsx"
     )
-    const { billingAdminMessages } = await ssr.ssrLoadModule(
-      "/src/admin/messages.ts"
-    )
 
     // Dead envelope actions are removed cleanly.
     assert.equal("deliver_envelope" in model.ACTIONS, false)
@@ -6294,59 +6214,6 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     assert.ok(listHtml.includes("Terms mismatch"))
     assert.ok(listHtml.includes('aria-label="Select incident"'))
     assert.ok(listHtml.includes('aria-label="Select all"'))
-
-    for (const key of [
-      "Drift",
-      "All drift",
-      "Drift type",
-      "Duplicate billing",
-      "Still billing canceled",
-      "Unlinked schedule",
-      "Ended at provider",
-      "Terms mismatch",
-      "Any type, or a prefix like drift.*",
-      "Adopt / Revive",
-      "Revive local subscription",
-      "Adopt into local book",
-      "Accept provider end",
-      "Adopt provider terms",
-      "Delete provider schedule (no refund)",
-      "Cancel & delete schedule (no refund)",
-      "Delete provider schedule & refund",
-      "Cancel, delete schedule & refund",
-      "Re-reads the duplicate schedule at its provider, deletes the provider schedule, and cancels the duplicate local subscription in OpenRails without issuing any refund.",
-      "Match PSP",
-      "Match Local",
-      "Recommended",
-      "Provider Schedule",
-      "Local Subscription",
-      "No provider schedule snapshot recorded.",
-      "No local subscription linked.",
-      "Blast radius",
-      "Months billed",
-      "Total billed",
-      "Refund action issues",
-      "No-refund actions issue",
-      "Refundable charges",
-      "Included in refund",
-      "Not refundable",
-      "Estimated refund",
-      "Refund issued",
-      "Refund to issue",
-      "Select all",
-      "Select incident",
-      "Select record",
-      "Applies to ",
-      " selected record.",
-      " selected records.",
-      " selected incident.",
-      " selected incidents.",
-    ]) {
-      assert.ok(
-        Object.prototype.hasOwnProperty.call(billingAdminMessages, key),
-        `expected message key ${JSON.stringify(key)} in messages.ts`
-      )
-    }
   })
 
   it("renders 3-status subscription model tabs, sub_status labels, sync filter/indicators, and transition history", async () => {
@@ -6358,9 +6225,6 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     )
     const { SubscriptionHistory } = await ssr.ssrLoadModule(
       "/src/admin/pages/subscriptions/history.tsx"
-    )
-    const { billingAdminMessages } = await ssr.ssrLoadModule(
-      "/src/admin/messages.ts"
     )
 
     assert.deepEqual(
@@ -6570,35 +6434,9 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
         "Past due · Awaiting payment method → Ended · Dunning exhausted"
       )
     )
-
-    for (const key of [
-      "Past Due",
-      "Awaiting payment method",
-      "Retrying",
-      "Resumed backlog",
-      "Issuer deferred",
-      "User canceled",
-      "Merchant canceled",
-      "Dunning exhausted",
-      "Unpaid cutoff",
-      "Provider ended",
-      "Chargeback",
-      "Refund",
-      "Upgrade",
-      "Unknown reason",
-      "Sync",
-      "Verified",
-      "Unverified",
-      "Unconfirmed",
-    ]) {
-      assert.ok(
-        key in billingAdminMessages,
-        `expected message key ${JSON.stringify(key)} in messages.ts`
-      )
-    }
   })
 
-  it("relabels /ops/pending-actions as Provider Outbox with outbound PSP copy, hold link, and message keys", async () => {
+  it("relabels /ops/pending-actions as Provider Outbox with outbound PSP copy and hold link", async () => {
     const { PendingActionsPage } = await ssr.ssrLoadModule(
       "/src/admin/pages/ops/pending-actions.tsx"
     )
@@ -6607,9 +6445,6 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     )
     const { ControlsCard } = await ssr.ssrLoadModule(
       "/src/admin/pages/settings/controls.tsx"
-    )
-    const { billingAdminMessages } = await ssr.ssrLoadModule(
-      "/src/admin/messages.ts"
     )
 
     const nav = billingNav(
@@ -6781,35 +6616,6 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
       ),
       "limited mode with destructive_armed=true must clarify actions are armed but held"
     )
-
-    for (const key of [
-      "Provider Outbox",
-      "Queued outbound PSP writes (charges, provider cancels and deletes, refunds) and held customer notices waiting on writes posture, destructive_armed, or manual approval. Verified local state updates apply automatically; future-day dunning lives under ",
-      "Subscriptions › Dunning",
-      "Review queued writes in Provider Outbox",
-      "Reads the provider read-only. Verified facts and local updates are recorded; any external provider writes wait in Provider Outbox.",
-      "This database is a disarmed copy of the billing book. No outbound write runs until the book is armed.",
-      "No outbound PSP write or customer notice sends under readonly writes. Pre-approvals stay parked until writes are raised to limited or full. Discard works now.",
-      "Every queued outbound write re-checks live provider and billing state before sending and self-cancels if state moved.",
-      "No outbound provider writes or held notices are queued.",
-      "No queued items in this category.",
-      "Nothing here has been sent to a provider. As of ",
-      "Approve outbox actions",
-      "Discard outbox items",
-      "Discarding permanently cancels unsent queued writes or held customer notices and prevents them from re-queuing.",
-      "External provider cancels and deletes run",
-      "External provider cancels and deletes require approval",
-      "External provider cancels and deletes armed (held while read-only)",
-      "External provider cancels and deletes armed (held while limited)",
-      "Require approval for external provider cancels and deletes",
-      "When checked, automated card deletions and non-Stripe provider cancels wait in Provider Outbox for review. Automated card renewals and dunning retries still run under Full writes, and verified local endings and revocations apply automatically.",
-      "Full immediately enables automated card renewals and dunning retries (even while external cancels and deletes require approval), charging real money on a live account. Turn it on only on the one copy of this merchant that stays live.",
-    ]) {
-      assert.ok(
-        key in billingAdminMessages,
-        `expected message key ${JSON.stringify(key)} in messages.ts`
-      )
-    }
   })
 })
 
@@ -7104,23 +6910,6 @@ describe("live and test merchant environment switching and visual indicators", (
     )
     assert.ok(standaloneTestHtml.includes("data-test-mode-banner"))
     assert.ok(standaloneTestHtml.includes("Test mode"))
-
-    const { billingAdminMessages } = await ssr.ssrLoadModule(
-      "/src/admin/messages.ts"
-    )
-    for (const key of [
-      "Environment",
-      "Live",
-      "Test",
-      "Test mode",
-      "Viewing test data. No real money moves in this environment.",
-      "Switch to live",
-    ]) {
-      assert.ok(
-        key in billingAdminMessages,
-        `expected message key ${JSON.stringify(key)} in messages.ts`
-      )
-    }
   })
 
   it("evicts stale React Query cache for the previous merchant and separates paired same-slug books", () => {
@@ -7414,7 +7203,7 @@ describe("Dashboard Forecast separation and forward horizon", () => {
     assert.deepEqual(qCollected.filters?.currency, ["EUR"])
   })
 
-  it("re-anchors forecast coordinates at the top above historical widgets on drag and registers all new messages", async () => {
+  it("re-anchors forecast coordinates at the top above historical widgets on drag", async () => {
     const dashMod = await ssr.ssrLoadModule(
       "/src/admin/pages/dashboard/index.tsx"
     )
@@ -7498,36 +7287,6 @@ describe("Dashboard Forecast separation and forward horizon", () => {
       afterHistMove.find((w) => w.id === "kpi-mrr")?.grid,
       { x: 3, y: 8, w: 6, h: 5 }
     )
-
-    const { billingAdminMessages } = await ssr.ssrLoadModule(
-      "/src/admin/messages.ts"
-    )
-    for (const key of [
-      "Forecast",
-      "Forecast horizon",
-      "Forward projection",
-      "Projects forward from today using scheduled changes and recent rates, independent of the historical date range above.",
-      "Next 30 days",
-      "Next 90 days",
-      "Next 6 months",
-      "Next 12 months",
-      "Follows the forecast horizon picked on the dashboard.",
-      "Follows the range picked on the dashboard.",
-      "Scheduled MRR changes from pending cancellations, downgrades, and upgrades.",
-      "Paid deferred revenue scheduled to be recognised over the window.",
-      "Needs new-sales history",
-      "Projected new sales cash based on recent daily rate and linear trend.",
-      "Daily rate",
-      "Trend",
-      "per 30 days",
-      "Waiting for provider history.",
-      "New sales paid",
-    ]) {
-      assert.ok(
-        key in billingAdminMessages,
-        `expected message key ${JSON.stringify(key)} in messages.ts`
-      )
-    }
 
     const html = renderWithServices(
       React.createElement(dashMod.DashboardPage),
@@ -7690,9 +7449,6 @@ describe("Dashboard Forecast separation and forward horizon", () => {
     )
     const dashMod = await ssr.ssrLoadModule(
       "/src/admin/pages/dashboard/index.tsx"
-    )
-    const { billingAdminMessages } = await ssr.ssrLoadModule(
-      "/src/admin/messages.ts"
     )
     const {
       DEFAULT_FORECAST_COMPARE,
@@ -8059,34 +7815,6 @@ describe("Dashboard Forecast separation and forward horizon", () => {
     )
     assert.equal(newSalesNoneHtml.includes("data-change"), false)
 
-    // Message keys registered in messages.ts.
-    for (const key of [
-      "Forecast comparison",
-      "vs last",
-      "vs last 30 days",
-      "vs last 90 days",
-      "vs last 6 months",
-      "vs last 12 months",
-      "vs same period last year",
-      "No comparison",
-      "in renewals collected",
-      "in new sales collected",
-      "collected",
-      "last",
-      "same period last year",
-      "week",
-      "weeks",
-      "month",
-      "months",
-      "year",
-      "years",
-    ]) {
-      assert.ok(
-        key in billingAdminMessages,
-        `expected message key ${JSON.stringify(key)} in messages.ts`
-      )
-    }
-
     // Dashboard Forecast header renders the Forecast comparison selector synchronized with URL params.
     const forecastWidgets = [
       {
@@ -8177,9 +7905,6 @@ describe("PSP status labels and Takes new payments gate", () => {
       missingPaymentCredentials,
       takesNewPaymentsBlockedReason,
     } = await ssr.ssrLoadModule("/src/admin/lib/psp-words.ts")
-    const { billingAdminMessages } = await ssr.ssrLoadModule(
-      "/src/admin/messages.ts"
-    )
 
     const nowIso = "2026-12-08T12:00:00Z"
     const baseFreshness = {
@@ -8581,24 +8306,6 @@ describe("PSP status labels and Takes new payments gate", () => {
         false,
         "switch must remain enabled to turn OFF even if required credentials are missing"
       )
-
-      // 5. All new UI message keys are registered in messages.ts.
-      for (const key of [
-        "Healthy",
-        "Read-only",
-        "Treasury wallet",
-        "Configure Salt to take new payments.",
-        "Configure Security key to take new payments.",
-        "Configure Secret key to take new payments.",
-        "Configure Treasury wallet to take new payments.",
-        "Update rejected credentials to take new payments.",
-        "Unarchive this PSP to take new payments.",
-      ]) {
-        assert.ok(
-          Object.prototype.hasOwnProperty.call(billingAdminMessages, key),
-          `expected message key ${JSON.stringify(key)} in messages.ts`
-        )
-      }
     } finally {
       queryClient.clear()
     }
