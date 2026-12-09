@@ -104,6 +104,7 @@ import { CustodySettings, cardVaultSupportsRail } from "./custody"
 import { UsageBillingTab, useUsageBillingShown } from "./usage-billing"
 import { ControlsCard } from "./controls"
 import {
+  CCBillDataLinkSetup,
   PSPWebhookSetup,
   pspWebhookAccount,
   railSupportsWebhookSetup,
@@ -563,7 +564,9 @@ export function PSPsTab() {
   const rails = useQuery(adminQueries.rails())
   const vaults = useQuery(adminQueries.cardVaults())
   const publicConfig = useQuery(adminQueries.config())
+  const merchantConfig = useQuery(adminQueries.merchantConfiguration())
   const publicUrl = publicConfig.data?.public_url
+  const outboundIPs = merchantConfig.data?.outbound_ips
   const edits = useMerchantConfigEdits()
   const solanaRebillingArmed = useSolanaRebillingArmed()
   const error = psps.error ?? rails.error
@@ -627,6 +630,7 @@ export function PSPsTab() {
               platformVaultClasses={platformVaultClasses}
               publicUrl={publicUrl}
               publicUrlLoading={publicConfig.isPending}
+              outboundIPs={outboundIPs}
             />
           )}
         </div>
@@ -702,6 +706,7 @@ export function PSPsTab() {
                   edits={edits}
                   publicUrl={publicUrl}
                   publicUrlLoading={publicConfig.isPending}
+                  outboundIPs={outboundIPs}
                   solanaRebillingArmed={solanaRebillingArmed}
                 />
               ))}
@@ -753,6 +758,7 @@ export function PSPRow({
   edits,
   publicUrl,
   publicUrlLoading,
+  outboundIPs,
   solanaRebillingArmed,
 }: {
   psp: PSP
@@ -761,6 +767,7 @@ export function PSPRow({
   edits: boolean
   publicUrl?: string
   publicUrlLoading?: boolean
+  outboundIPs?: string[]
   solanaRebillingArmed: boolean | undefined
 }) {
   const {
@@ -1015,6 +1022,7 @@ export function PSPRow({
                 ).filter((name) => !overlapSlot(name))}
                 publicUrl={publicUrl}
                 publicUrlLoading={publicUrlLoading}
+                outboundIPs={outboundIPs}
               />
               <Button
                 variant="outline"
@@ -1153,13 +1161,17 @@ const CREDENTIAL_INFO: Record<string, string> = {
     "Shared secret used to cryptographically verify that incoming webhook events actually came from this payment provider and were not forged. Updating it automatically keeps the previous secret accepted for 24 hours.",
   webhook_signing_secret_thin:
     "Separate Stripe signing secret used to cryptographically verify incoming Stripe thin webhook events.",
-  salt: "CCBill dynamic pricing and webhook verification salt from your CCBill subaccount settings. Used to sign checkout links and verify CCBill notifications.",
+  salt: "CCBill dynamic pricing and webhook verification salt. In CCBill Admin Portal, go to Account Info › Sub Account Admin › select subaccount › Advanced › Upgrade Security Setup Information › Encryption Key.",
   datalink_username:
     "Username for CCBill's DataLink reporting service, used by OpenRails to reconcile transactions and subscription status.",
   datalink_password:
     "Password for CCBill's DataLink reporting service. Stored write-only and never displayed again.",
   webhook_token:
     "Shared token used to verify that incoming webhook notifications came from this provider. Updating it automatically keeps the previous token accepted for 24 hours.",
+}
+
+const CREDENTIAL_HINT: Record<string, string> = {
+  salt: "In CCBill Admin: Account Info › Sub Account Admin › select subaccount › Advanced › Upgrade Security Setup Information › Encryption Key.",
 }
 
 const ROTATED_WEBHOOK_SLOTS = new Set([
@@ -1169,17 +1181,21 @@ const ROTATED_WEBHOOK_SLOTS = new Set([
 
 export function PSPCredentialInputs({
   idPrefix,
+  rail,
   credentialKeys,
   existing,
   webhookOverlapExpiresAt,
+  outboundIPs,
   values,
   onChange,
   showNeverShownNote = false,
 }: {
   idPrefix: string
+  rail?: string
   credentialKeys: string[]
   existing?: Record<string, PSPCredential>
   webhookOverlapExpiresAt?: string
+  outboundIPs?: string[]
   values: Record<string, string>
   onChange: (next: Record<string, string>) => void
   showNeverShownNote?: boolean
@@ -1190,6 +1206,11 @@ export function PSPCredentialInputs({
   const overlapActive = Boolean(
     webhookOverlapExpiresAt && new Date(webhookOverlapExpiresAt).getTime() > now
   )
+  const firstDataLinkKey = editableKeys.find(
+    (name) => name === "datalink_username" || name === "datalink_password"
+  )
+  const showDataLinkSetup =
+    (rail === undefined || rail === "ccbill") && Boolean(firstDataLinkKey)
   if (editableKeys.length === 0) return null
   return (
     <div className="grid gap-3" data-testid="psp-secrets">
@@ -1197,64 +1218,74 @@ export function PSPCredentialInputs({
         const slot = existing?.[name]
         const set = !!slot?.configured
         const infoText = CREDENTIAL_INFO[name]
+        const hintText = CREDENTIAL_HINT[name]
         const isRotatedWebhookSlot = ROTATED_WEBHOOK_SLOTS.has(name)
         return (
-          <Field
-            key={name}
-            label={text(credentialLabel(name))}
-            info={infoText ? <p>{text(infoText)}</p> : undefined}
-            id={`${idPrefix}-${name}`}
-          >
-            {existing && (
-              <p className="text-xs text-muted-foreground">
-                {text(
-                  set ? "Set" : slot?.required ? "Not set: required" : "Not set"
-                )}
-                {slot?.validated_at &&
-                  `${text("; the provider last accepted it ")}${formatDate(slot.validated_at)}`}
-              </p>
+          <React.Fragment key={name}>
+            {showDataLinkSetup && name === firstDataLinkKey && (
+              <CCBillDataLinkSetup outboundIPs={outboundIPs} />
             )}
-            <SecretInput
-              id={adminId(`${idPrefix}-${name}`)}
-              name={name}
-              placeholder={
-                existing ? text(set ? "Leave blank to keep" : "") : undefined
-              }
-              value={values[name] ?? ""}
-              onChange={(event) =>
-                onChange({
-                  ...values,
-                  [name]: event.target.value,
-                })
-              }
-            />
-            {existing && isRotatedWebhookSlot && set && (
-              <p className="text-xs text-muted-foreground">
-                <AdminMessage
-                  id={
-                    name === "webhook_token"
-                      ? "Replacing this token automatically keeps the previous one accepted for 24 hours."
-                      : "Replacing this secret automatically keeps the previous one accepted for 24 hours."
-                  }
-                />
-              </p>
-            )}
-            {existing && isRotatedWebhookSlot && overlapActive && (
-              <p
-                className="text-xs text-muted-foreground"
-                data-testid="psp-webhook-overlap-status"
-              >
-                <AdminMessage
-                  id={
-                    name === "webhook_token"
-                      ? "The previous webhook token is still accepted until "
-                      : "The previous webhook secret is still accepted until "
-                  }
-                />
-                {formatDate(webhookOverlapExpiresAt)}
-              </p>
-            )}
-          </Field>
+            <Field
+              label={text(credentialLabel(name))}
+              hint={hintText ? text(hintText) : undefined}
+              info={infoText ? <p>{text(infoText)}</p> : undefined}
+              id={`${idPrefix}-${name}`}
+            >
+              {existing && (
+                <p className="text-xs text-muted-foreground">
+                  {text(
+                    set
+                      ? "Set"
+                      : slot?.required
+                        ? "Not set: required"
+                        : "Not set"
+                  )}
+                  {slot?.validated_at &&
+                    `${text("; the provider last accepted it ")}${formatDate(slot.validated_at)}`}
+                </p>
+              )}
+              <SecretInput
+                id={adminId(`${idPrefix}-${name}`)}
+                name={name}
+                placeholder={
+                  existing ? text(set ? "Leave blank to keep" : "") : undefined
+                }
+                value={values[name] ?? ""}
+                onChange={(event) =>
+                  onChange({
+                    ...values,
+                    [name]: event.target.value,
+                  })
+                }
+              />
+              {existing && isRotatedWebhookSlot && set && (
+                <p className="text-xs text-muted-foreground">
+                  <AdminMessage
+                    id={
+                      name === "webhook_token"
+                        ? "Replacing this token automatically keeps the previous one accepted for 24 hours."
+                        : "Replacing this secret automatically keeps the previous one accepted for 24 hours."
+                    }
+                  />
+                </p>
+              )}
+              {existing && isRotatedWebhookSlot && overlapActive && (
+                <p
+                  className="text-xs text-muted-foreground"
+                  data-testid="psp-webhook-overlap-status"
+                >
+                  <AdminMessage
+                    id={
+                      name === "webhook_token"
+                        ? "The previous webhook token is still accepted until "
+                        : "The previous webhook secret is still accepted until "
+                    }
+                  />
+                  {formatDate(webhookOverlapExpiresAt)}
+                </p>
+              )}
+            </Field>
+          </React.Fragment>
         )
       })}
       {showNeverShownNote && (
@@ -1511,6 +1542,7 @@ export function EditPSPDialog({
   credentialKeys,
   publicUrl,
   publicUrlLoading,
+  outboundIPs,
 }: {
   psp: PSP
   vaultKinds: Record<string, string>
@@ -1518,6 +1550,7 @@ export function EditPSPDialog({
   credentialKeys: string[]
   publicUrl?: string
   publicUrlLoading?: boolean
+  outboundIPs?: string[]
 }) {
   const {
     toast,
@@ -1815,9 +1848,11 @@ export function EditPSPDialog({
               {(field) => (
                 <PSPCredentialInputs
                   idPrefix={`edit-${psp.id}`}
+                  rail={psp.rail}
                   credentialKeys={editableCredentialKeys}
                   existing={credentials}
                   webhookOverlapExpiresAt={psp.webhook_overlap_expires_at}
+                  outboundIPs={outboundIPs}
                   values={field.state.value}
                   onChange={field.handleChange}
                   showNeverShownNote
@@ -2170,6 +2205,7 @@ export function AddPSPDialog({
   platformVaultClasses,
   publicUrl,
   publicUrlLoading,
+  outboundIPs,
 }: {
   railDefinitions: RailDefinition[]
   cardVaults: CardVault[]
@@ -2177,6 +2213,7 @@ export function AddPSPDialog({
   platformVaultClasses: Set<"live" | "test">
   publicUrl?: string
   publicUrlLoading?: boolean
+  outboundIPs?: string[]
 }) {
   const {
     toast,
@@ -2769,7 +2806,9 @@ export function AddPSPDialog({
                         {(field) => (
                           <PSPCredentialInputs
                             idPrefix="pv-credential"
+                            rail={rail}
                             credentialKeys={setupKeys}
+                            outboundIPs={outboundIPs}
                             values={field.state.value}
                             onChange={field.handleChange}
                           />

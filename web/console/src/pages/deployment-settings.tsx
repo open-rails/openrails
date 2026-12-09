@@ -16,6 +16,7 @@ import {
   getDeploymentConfiguration,
   listDeploymentConfigurationHistory,
   needsSaqDAttestation,
+  parseOutboundIPsInput,
   RATE_LIMIT_BUCKETS,
   syncSectionDrafts,
   updateDeploymentConfiguration,
@@ -224,6 +225,7 @@ export function DeploymentSettingsPage({
     draftsFromState(initialState)
   )
   const [pciReason, setPciReason] = useState("")
+  const [outboundIPsReason, setOutboundIPsReason] = useState("")
   const [saqDDialogOpen, setSaqDDialogOpen] = useState(false)
   const [saqDAttested, setSaqDAttested] = useState(false)
   const [saqDReason, setSaqDReason] = useState("")
@@ -445,6 +447,23 @@ export function DeploymentSettingsPage({
       setSaqDReason("")
       setPciReason("")
     }
+  }
+
+  const handleSaveOutboundIPs = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!state || !canEdit || anyMutationBusy) return
+    const nextIPs = parseOutboundIPsInput(drafts.outboundIPs)
+    const ok = await runPatch(
+      "outbound_ips",
+      {
+        outbound_ips: nextIPs,
+        reason: outboundIPsReason.trim() || undefined,
+      },
+      nextIPs.length > 0
+        ? "Outbound IPs saved and broadcast to replicas."
+        : "Outbound IPs cleared."
+    )
+    if (ok) setOutboundIPsReason("")
   }
 
   const handleSaveRateLimits = async (event: FormEvent) => {
@@ -846,7 +865,88 @@ export function DeploymentSettingsPage({
             </form>
           </article>
 
-          {/* 2. Rate Limits */}
+          {/* 2. Outbound IPs */}
+          <article
+            className="telemetry-panel deploy-section"
+            data-testid="outbound-ips-section"
+          >
+            <div className="deploy-section-head">
+              <div>
+                <h2>Outbound IPs</h2>
+                <p className="deploy-section-desc">
+                  Static egress IP addresses or CIDRs displayed to operators and
+                  merchants configuring provider IP allowlists (for example,
+                  CCBill DataLink). Enter one IP address or CIDR per line (or
+                  comma-separated).
+                </p>
+              </div>
+              <span
+                className={`deploy-badge ${
+                  (state.effective.outbound_ips?.length ?? 0) > 0
+                    ? "deploy-badge-ok"
+                    : "deploy-badge-muted"
+                }`}
+                data-testid="outbound-ips-status"
+              >
+                {(state.effective.outbound_ips?.length ?? 0) > 0
+                  ? `${state.effective.outbound_ips?.length} configured`
+                  : "Not configured"}
+              </span>
+            </div>
+            <LockIndicator
+              lockKey="outbound_ips"
+              locks={locks}
+              shadowed={shadowed}
+            />
+            <form
+              className="deploy-form"
+              onSubmit={(event) => void handleSaveOutboundIPs(event)}
+            >
+              <label className="deploy-field">
+                <span>Outbound IP addresses / CIDRs</span>
+                <textarea
+                  aria-label="Outbound IPs"
+                  rows={3}
+                  value={drafts.outboundIPs}
+                  disabled={!canEdit || Boolean(locks.outbound_ips)}
+                  placeholder={"203.0.113.10\n198.51.100.0/24"}
+                  onChange={(event) =>
+                    setDrafts((prev) => ({
+                      ...prev,
+                      outboundIPs: event.target.value,
+                    }))
+                  }
+                />
+              </label>
+              <label className="deploy-field">
+                <span>Change reason (optional)</span>
+                <input
+                  type="text"
+                  aria-label="Outbound IPs change reason"
+                  value={outboundIPsReason}
+                  disabled={!canEdit || Boolean(locks.outbound_ips)}
+                  placeholder="e.g. Add NAT gateway static egress IP"
+                  onChange={(event) => setOutboundIPsReason(event.target.value)}
+                />
+              </label>
+              <div className="deploy-form-actions">
+                <button
+                  type="submit"
+                  className="deploy-btn-primary"
+                  data-testid="save-outbound-ips-btn"
+                  disabled={
+                    !canEdit || Boolean(locks.outbound_ips) || anyMutationBusy
+                  }
+                >
+                  {busySection === "outbound_ips"
+                    ? "Saving…"
+                    : "Save outbound IPs"}
+                </button>
+              </div>
+            </form>
+          </article>
+
+          {/* 3. Rate Limits */}
           <article className="telemetry-panel deploy-section">
             <div className="deploy-section-head">
               <div>
@@ -927,7 +1027,7 @@ export function DeploymentSettingsPage({
             </form>
           </article>
 
-          {/* 3. Captcha */}
+          {/* 4. Captcha */}
           <article className="telemetry-panel deploy-section">
             <div className="deploy-section-head">
               <div>
@@ -1077,7 +1177,7 @@ export function DeploymentSettingsPage({
             </form>
           </article>
 
-          {/* 4. Card Vault */}
+          {/* 5. Card Vault */}
           <article className="telemetry-panel deploy-section">
             <div className="deploy-section-head">
               <div>
@@ -1153,7 +1253,7 @@ export function DeploymentSettingsPage({
             </form>
           </article>
 
-          {/* 5. HyperSwitch */}
+          {/* 6. HyperSwitch */}
           <article className="telemetry-panel deploy-section">
             <div className="deploy-section-head">
               <div>
@@ -1232,7 +1332,7 @@ export function DeploymentSettingsPage({
             </form>
           </article>
 
-          {/* 6. Solana Crankers */}
+          {/* 7. Solana Crankers */}
           <article
             className="telemetry-panel deploy-section"
             data-testid="solana-crankers-section"
@@ -1516,7 +1616,7 @@ export function DeploymentSettingsPage({
             )}
           </article>
 
-          {/* 7. Bootstrap-only (read-only) */}
+          {/* 8. Bootstrap-only (read-only) */}
           <article
             className="telemetry-panel deploy-section"
             data-testid="bootstrap-only-section"

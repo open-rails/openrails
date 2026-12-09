@@ -465,6 +465,11 @@ describe("deployment settings UI and API contract", () => {
     // Manual Generate cranker key button — never auto-invoked on render!
     assert.ok(html.includes('data-testid="generate-cranker-btn"'))
     assert.ok(html.includes("Generate cranker key"))
+
+    // Outbound IPs section renders cleanly
+    assert.ok(html.includes('data-testid="outbound-ips-section"'))
+    assert.ok(html.includes('data-testid="save-outbound-ips-btn"'))
+    assert.ok(html.includes("Not configured"))
     assert.equal(
       fetchCalls.length,
       0,
@@ -608,6 +613,41 @@ describe("deployment settings UI and API contract", () => {
       { mode: "vault_transit", key: "openrails-cranker-1" },
       { mode: "local_keypair", public_key: "PubLocal222" },
     ])
+
+    assert.deepEqual(
+      clientMod.parseOutboundIPsInput(
+        " 203.0.113.10 , 198.51.100.0/24\n\n2001:db8::1 "
+      ),
+      ["203.0.113.10", "198.51.100.0/24", "2001:db8::1"]
+    )
+    assert.deepEqual(clientMod.parseOutboundIPsInput("  \n , "), [])
+
+    const withOutbound = {
+      ...baseConfigState,
+      effective: {
+        ...baseConfigState.effective,
+        outbound_ips: ["203.0.113.10", "198.51.100.0/24"],
+      },
+      locks: {
+        ...baseConfigState.locks,
+        outbound_ips: {
+          source: "env",
+          hint: "Unset OUTBOUND_IPS and restart",
+        },
+      },
+    }
+    const outboundHtml = renderToStaticMarkup(
+      React.createElement(DeploymentSettingsPage, {
+        auth: { authFetch: async () => new Response("", { status: 200 }) },
+        apiBaseUrl: "https://example.test/v1",
+        access: "update",
+        initialState: withOutbound,
+      })
+    )
+    assert.ok(outboundHtml.includes('data-testid="lock-badge-outbound_ips"'))
+    assert.ok(outboundHtml.includes("Unset OUTBOUND_IPS and restart"))
+    assert.ok(outboundHtml.includes("2 configured"))
+    assert.ok(outboundHtml.includes("203.0.113.10\n198.51.100.0/24"))
   })
 
   it("calls PR 1 deployment configuration endpoints with exact paths, methods, payloads, and parses 409 lock/CAS errors", async () => {

@@ -18,7 +18,11 @@ func TestWithDefaults(t *testing.T) {
 		RateLimits:    RateLimitsConfig{Payment: &RateLimit{}, Webhook: &RateLimit{RequestsPerMinute: 5}},
 		Vault:         VaultConfig{KVMount: "secret"},
 		PCICompliance: " SAQ_D ",
+		OutboundIPs:   []string{"203.0.113.10"},
 	}.WithDefaults()
+	if len(got.OutboundIPs) != 1 || got.OutboundIPs[0] != "203.0.113.10" {
+		t.Errorf("outbound_ips: %v", got.OutboundIPs)
+	}
 	if got.Database.Schema != "shop" {
 		t.Errorf("database: %+v", got.Database)
 	}

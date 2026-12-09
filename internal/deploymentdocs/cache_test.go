@@ -1153,3 +1153,111 @@ func TestSolanaOwnersLockIndependentOfCrankers(t *testing.T) {
 		t.Fatalf("unexpected ExportYAML:\n%s", string(exported))
 	}
 }
+
+func TestOutboundIPsUpdateValidateLockExportAndHistory(t *testing.T) {
+	base := billing.DefaultConfig()
+	src := &memSource{}
+	cache := NewCache(slog.New(slog.DiscardHandler), base, nil, src)
+	defer cache.Close()
+
+	// Invalid entries fail with ValidationError naming outbound_ips.
+	for _, bad := range [][]string{{"0.0.0.0"}, {"::"}, {"0.0.0.0/0"}, {"not-an-ip"}} {
+		ips := bad
+		_, err := cache.Update(t.Context(), billing.UpdateDeploymentConfigurationParams{
+			OutboundIPs: &ips,
+		}, billing.DeploymentConfigAudit{Actor: "op"})
+		var valErr *ValidationError
+		if !errors.As(err, &valErr) || valErr.Param != "outbound_ips" {
+			t.Fatalf("Update(outbound_ips=%v) = %v, want ValidationError(outbound_ips)", bad, err)
+		}
+	}
+
+	// Valid entries are normalized, deduplicated, served in Effective, exported, and diffed in History.
+	ips := []string{" 203.0.113.10 ", "198.51.100.7/24", "203.0.113.10", "2001:0db8::0001"}
+	st, err := cache.Update(t.Context(), billing.UpdateDeploymentConfigurationParams{
+		OutboundIPs: &ips,
+		Reason:      "Set NAT gateway egress IPs",
+	}, billing.DeploymentConfigAudit{Actor: "op"})
+	if err != nil {
+		t.Fatalf("Update outbound_ips failed: %v", err)
+	}
+	want := []string{"203.0.113.10", "198.51.100.0/24", "2001:db8::1"}
+	if len(st.Effective.OutboundIPs) != len(want) {
+		t.Fatalf("Effective.OutboundIPs = %v, want %v", st.Effective.OutboundIPs, want)
+	}
+	for i := range want {
+		if st.Effective.OutboundIPs[i] != want[i] || cache.Effective().OutboundIPs[i] != want[i] {
+			t.Fatalf("OutboundIPs[%d] = (%q, %q), want %q", i, st.Effective.OutboundIPs[i], cache.Effective().OutboundIPs[i], want[i])
+		}
+	}
+
+	exported, err := cache.ExportYAML(t.Context(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(exported), "outbound_ips: # source: vault") || !strings.Contains(string(exported), "- \"203.0.113.10\"") {
+		t.Fatalf("unexpected ExportYAML:\n%s", string(exported))
+	}
+
+	// Clearing outbound_ips with an empty slice clears the effective list.
+	empty := []string{}
+	st, err = cache.Update(t.Context(), billing.UpdateDeploymentConfigurationParams{
+		ExpectedRevision: &st.Revision,
+		OutboundIPs:      &empty,
+		Reason:           "Clear static egress IPs",
+	}, billing.DeploymentConfigAudit{Actor: "op"})
+	if err != nil {
+		t.Fatalf("Clear outbound_ips failed: %v", err)
+	}
+	if len(st.Effective.OutboundIPs) != 0 {
+		t.Fatalf("expected cleared outbound_ips, got %v", st.Effective.OutboundIPs)
+	}
+
+	hist, err := cache.History(t.Context(), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hist.Revisions) != 2 {
+		t.Fatalf("expected 2 revisions, got %d", len(hist.Revisions))
+	}
+	if len(hist.Revisions[0].Changes) != 1 || hist.Revisions[0].Changes[0].Field != "outbound_ips" || hist.Revisions[0].Changes[0].Status != "cleared" {
+		t.Fatalf("unexpected latest revision changes: %+v", hist.Revisions[0].Changes)
+	}
+	if len(hist.Revisions[1].Changes) != 1 || hist.Revisions[1].Changes[0].Field != "outbound_ips" || hist.Revisions[1].Changes[0].Status != "set" {
+		t.Fatalf("unexpected initial revision changes: %+v", hist.Revisions[1].Changes)
+	}
+
+	// Pinned outbound_ips refuses edits with LockedError and flags vault_shadowed.
+	pinnedBase := billing.DefaultConfig()
+	pinnedBase.OutboundIPs = []string{"203.0.113.99"}
+	pinnedSrc := &memSource{}
+	_, _ = pinnedSrc.Put(t.Context(), Envelope{
+		SchemaVersion: SchemaVersion,
+		Config:        Document{OutboundIPs: &want},
+	}, 0)
+	pinnedCache := NewCache(slog.New(slog.DiscardHandler), pinnedBase, map[string]config.LockSource{
+		config.LockKeyOutboundIPs: config.LockSourceEnv,
+	}, pinnedSrc)
+	defer pinnedCache.Close()
+
+	pinnedState, err := pinnedCache.State(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pinnedState.Effective.OutboundIPs) != 1 || pinnedState.Effective.OutboundIPs[0] != "203.0.113.99" {
+		t.Fatalf("expected pinned base outbound_ips, got %v", pinnedState.Effective.OutboundIPs)
+	}
+	if !pinnedState.VaultShadowed[config.LockKeyOutboundIPs] {
+		t.Fatalf("expected outbound_ips to be marked vault_shadowed, got %+v", pinnedState.VaultShadowed)
+	}
+	if pinnedState.Locks[config.LockKeyOutboundIPs].Source != string(config.LockSourceEnv) {
+		t.Fatalf("expected env lock on outbound_ips, got %+v", pinnedState.Locks)
+	}
+	_, err = pinnedCache.Update(t.Context(), billing.UpdateDeploymentConfigurationParams{
+		OutboundIPs: &want,
+	}, billing.DeploymentConfigAudit{Actor: "op"})
+	var lockErr *LockedError
+	if !errors.As(err, &lockErr) || lockErr.Fields[config.LockKeyOutboundIPs].Source != string(config.LockSourceEnv) {
+		t.Fatalf("expected LockedError for outbound_ips, got %v", err)
+	}
+}

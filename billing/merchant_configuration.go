@@ -50,6 +50,10 @@ type MerchantConfigurationState struct {
 	Environment      MerchantEnvironment `json:"environment"`
 	PairedMerchantID *MerchantID         `json:"paired_merchant_id"`
 	DisplayName      string              `json:"display_name"`
+	// OutboundIPs are the deployment's configured static egress IP addresses
+	// or CIDRs for provider IP allowlists (such as CCBill DataLink), or omitted
+	// when unset.
+	OutboundIPs []string `json:"outbound_ips,omitempty"`
 	MerchantSettings
 }
 

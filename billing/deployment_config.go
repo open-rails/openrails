@@ -83,6 +83,7 @@ type EffectiveSolana struct {
 // currently served by the process, with all secrets redacted.
 type EffectiveDeploymentConfig struct {
 	PCICompliance         PCICompliance        `json:"pci_compliance"`
+	OutboundIPs           []string             `json:"outbound_ips,omitempty"`
 	RateLimits            EffectiveRateLimits  `json:"rate_limits"`
 	Captcha               EffectiveCaptcha     `json:"captcha"`
 	CardVault             EffectiveCardVault   `json:"card_vault"`
@@ -165,6 +166,7 @@ type UpdateDeploymentConfigurationParams struct {
 	// scope.
 	AttestSAQD    bool              `json:"attest_saq_d,omitempty"`
 	PCICompliance *PCICompliance    `json:"pci_compliance,omitempty"`
+	OutboundIPs   *[]string         `json:"outbound_ips,omitempty"`
 	RateLimits    *RateLimitsPatch  `json:"rate_limits,omitempty"`
 	Captcha       *CaptchaPatch     `json:"captcha,omitempty"`
 	CardVault     *CardVaultPatch   `json:"card_vault,omitempty"`

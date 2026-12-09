@@ -124,3 +124,33 @@ solana: {}
 		t.Fatalf("expected card_vault.foo in Ignored, got %+v", loaded.Ignored)
 	}
 }
+
+func TestLoadOutboundIPsEnvAndPinning(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(cfgPath, []byte("public_url: http://localhost:3053\nport: 3053\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("VAULT_SECRETS_PATH", filepath.Join(dir, "empty-secrets"))
+	t.Setenv("OUTBOUND_IPS", " 203.0.113.10 , 198.51.100.5/24, 203.0.113.10 ")
+
+	loaded, err := Load(cfgPath)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	want := []string{"203.0.113.10", "198.51.100.0/24"}
+	if len(loaded.Server.Engine.OutboundIPs) != len(want) || loaded.Server.Engine.OutboundIPs[0] != want[0] || loaded.Server.Engine.OutboundIPs[1] != want[1] {
+		t.Fatalf("OutboundIPs = %v, want %v", loaded.Server.Engine.OutboundIPs, want)
+	}
+	if got := loaded.Pinned[config.LockKeyOutboundIPs]; got != config.LockSourceEnv {
+		t.Fatalf("Pinned[outbound_ips] = %q, want %q", got, config.LockSourceEnv)
+	}
+	if got := loaded.Server.DeploymentConfigPins[config.LockKeyOutboundIPs]; got != string(config.LockSourceEnv) {
+		t.Fatalf("DeploymentConfigPins[outbound_ips] = %q, want %q", got, config.LockSourceEnv)
+	}
+
+	t.Setenv("OUTBOUND_IPS", "0.0.0.0/0")
+	if _, err := Load(cfgPath); err == nil {
+		t.Fatal("expected invalid OUTBOUND_IPS=0.0.0.0/0 to fail Load")
+	}
+}

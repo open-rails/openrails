@@ -13,6 +13,8 @@ func TestCanonicalLockKeyAndPrecedence(t *testing.T) {
 		ok   bool
 	}{
 		{"pci_compliance", LockKeyPCICompliance, true},
+		{"outbound_ips", LockKeyOutboundIPs, true},
+		{"outbound_ips.0", LockKeyOutboundIPs, true},
 		{"rate_limits.purchase.requests_per_minute", LockKeyRateLimitsPurchase, true},
 		{"rate_limits.payment", LockKeyRateLimitsPayment, true},
 		{"rate_limits.subscribe.requests_per_minute", LockKeyRateLimitsSubscribe, true},
@@ -70,6 +72,9 @@ func TestCanonicalLockKeyAndPrecedence(t *testing.T) {
 	RecordPin(pins, "captcha.provider", LockSourceConfigFile)
 	if pins[LockKeyCaptcha] != LockSourceEnv {
 		t.Fatalf("config_file must not downgrade env, got %q", pins[LockKeyCaptcha])
+	}
+	if got := LockHint(LockKeyOutboundIPs, LockSourceEnv); got != "Unset OUTBOUND_IPS and restart" {
+		t.Fatalf("LockHint(outbound_ips, env) = %q", got)
 	}
 }
 

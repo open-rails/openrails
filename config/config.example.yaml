@@ -147,6 +147,13 @@ redis:
 # trusted_proxies:
 #   - 10.0.0.0/8
 
+# Static egress IP addresses or CIDRs shown to operators and merchants
+# configuring provider IP allowlists (for example, CCBill DataLink). Uncomment
+# to pin in config.yaml (otherwise editable in Vault Deployment Settings).
+# Env: OUTBOUND_IPS (comma-separated or JSON array).
+# outbound_ips:
+#   - 203.0.113.10
+
 # Uncomment to pin captcha settings in config.yaml (otherwise editable in Vault).
 # captcha:
 #   provider: turnstile   # turnstile | recaptcha-v3 | hcaptcha

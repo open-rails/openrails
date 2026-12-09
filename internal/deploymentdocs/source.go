@@ -91,6 +91,7 @@ type Envelope struct {
 // in Vault. Only non-nil fields/sections override defaults.
 type Document struct {
 	PCICompliance *billing.PCICompliance `json:"pci_compliance,omitempty"`
+	OutboundIPs   *[]string              `json:"outbound_ips,omitempty"`
 	RateLimits    *RateLimitsDoc         `json:"rate_limits,omitempty"`
 	Captcha       *CaptchaDoc            `json:"captcha,omitempty"`
 	CardVault     *CardVaultDoc          `json:"card_vault,omitempty"`
@@ -144,6 +145,13 @@ func (d Document) Clone() Document {
 	if d.PCICompliance != nil {
 		v := *d.PCICompliance
 		out.PCICompliance = &v
+	}
+	if d.OutboundIPs != nil {
+		v := slices.Clone(*d.OutboundIPs)
+		if v == nil {
+			v = []string{}
+		}
+		out.OutboundIPs = &v
 	}
 	if d.RateLimits != nil {
 		rl := &RateLimitsDoc{}
@@ -369,6 +377,11 @@ func ValidateDocument(base *billing.Config, doc Document) error {
 		}
 		if err := config.ValidatePCICompliance(v); err != nil {
 			return &ValidationError{Param: "pci_compliance", Message: err.Error()}
+		}
+	}
+	if doc.OutboundIPs != nil {
+		if err := config.ValidateOutboundIPs(*doc.OutboundIPs); err != nil {
+			return &ValidationError{Param: "outbound_ips", Message: err.Error()}
 		}
 	}
 	if doc.RateLimits != nil {
