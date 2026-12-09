@@ -83,7 +83,7 @@ func TestAuthorityBoundaries(t *testing.T) {
 		require.Contains(t, string(raw), `"code":"credential_expired"`)
 		_, err := invoke[*billing.ListPage[billing.Product]](t.Context(), a.alphaRemote, "ListProducts", billing.ProductListParams{})
 		require.NoError(t, err, "credential must work before revocation")
-		require.NoError(t, a.auth.RevokeAPIKey(t.Context(), iam.SystemIdentity(), a.alphaGroup, a.alphaKey.APIKey.ID))
+		require.NoError(t, a.auth.APIKeys().Revoke(t.Context(), iam.SystemIdentity(), a.alphaGroup, a.alphaKey.APIKey.ID))
 		_, err = invoke[*billing.Product](t.Context(), a.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "after-revoke", DisplayName: "Refused"})
 		var refusal *billing.StatusError
 		require.ErrorAs(t, err, &refusal)
@@ -180,7 +180,7 @@ func TestAuthorityBoundaries(t *testing.T) {
 		require.NoError(t, err)
 		// A new credential has never been resolved. The earlier valid call is
 		// a positive control for this real issuer and route before its storage fails.
-		cold, err := a.auth.CreateAPIKey(t.Context(), iam.SystemIdentity(), a.alphaGroup, iam.NewAPIKey{Name: "cold-outage-key", Role: a.merchant.Owner})
+		cold, err := a.auth.APIKeys().Create(t.Context(), iam.SystemIdentity(), a.alphaGroup, iam.NewAPIKey{Name: "cold-outage-key", Role: a.merchant.Owner})
 		require.NoError(t, err)
 		// Cut existing and future AuthKit TCP connections. Its owned schema pool
 		// cloned this DSN; closing only the input pool would not create an outage.

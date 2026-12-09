@@ -914,7 +914,7 @@ func TestBillingArchiveMoves(t *testing.T) {
 		// the sale. The page's signature, a SHA-256 digest of the username,
 		// holds a Luhn-valid 13-digit run: an identifier, not a card.
 		a := ccbillWebhookWorld(t, func(w *world) { w.posture = "full" })
-		u, err := a.auth.CreateUser(t.Context(), iam.NewUser{Email: "flexformbuyer411@example.com", Username: "flexformbuyer411", Password: authtest.Password, EmailVerified: true})
+		u, err := a.auth.Users().Create(t.Context(), iam.NewUser{Email: "flexformbuyer411@example.com", Username: "flexformbuyer411", Password: authtest.Password, EmailVerified: true})
 		require.NoError(t, err)
 		buyer := authtest.User{User: u, Email: "flexformbuyer411@example.com", Password: authtest.Password}
 		price := ccbillMemberPrice(t, a.alpha)

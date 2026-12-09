@@ -27,7 +27,7 @@ func TestPersonalAccessTokens(t *testing.T) {
 		invoice, err := a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: customer, Lines: input.Lines}, openrails.WithIdempotencyKey("pat-invoice"))
 		require.NoError(t, err)
 		session, _ := authenticateCustomerProof(t, a.auth, a.auth.Authenticator(), a.aliceToken, nil)
-		pat, err := a.auth.CreatePersonalAccessToken(t.Context(), session.Identity(), iam.NewPersonalAccessToken{
+		pat, err := a.auth.PersonalTokens().Create(t.Context(), session.Identity(), iam.NewPersonalAccessToken{
 			Name: "ci", GroupID: a.alpha.MerchantID().String(),
 			Permissions: []iam.Perm{mustPermission(t, string(billing.MerchantConfigRead)), mustPermission(t, string(billing.MerchantConfigManage)),
 				mustPermission(t, string(billing.MerchantPendingActionsRead)), mustPermission(t, string(billing.MerchantPendingActionsManage))},

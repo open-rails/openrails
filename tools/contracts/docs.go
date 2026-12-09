@@ -131,7 +131,7 @@ func realIndex(ctx context.Context, root string) (*Index, error) {
 	// AuthKit's Go and React names, and billing-ui's exports, are named too.
 	if out, err := exec.CommandContext(ctx, "go", "list", "-m", "-f", "{{.Dir}}", "github.com/open-rails/authkit").Output(); err == nil {
 		ak := strings.TrimSpace(string(out))
-		if err := idx.Go.addGoSource(ak, filepath.Join(ak, "auth"), filepath.Join(ak, "userinfo"), filepath.Join(ak, "internal", "config")); err != nil {
+		if err := idx.Go.addGoSource(ak, filepath.Join(ak, "auth"), filepath.Join(ak, "userinfo"), filepath.Join(ak, "config")); err != nil {
 			return nil, err
 		}
 		idx.Go.addTSExports(readAll(filepath.Join(ak, "auth-ui", "src"), "index.ts")...)

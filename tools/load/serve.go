@@ -124,7 +124,7 @@ func serveCmd(ctx context.Context, args []string) error {
 		if err := declare(ctx, srv.Engine(), created.MerchantID, merchantDocument(slug)); err != nil {
 			return fmt.Errorf("declare %s: %w", slug, err)
 		}
-		apiKey, err := srv.AuthKit().CreateAPIKey(ctx, iam.SystemIdentity(), iam.GroupByID(created.GroupID), iam.NewAPIKey{Name: "load backend", Role: owner})
+		apiKey, err := srv.AuthKit().APIKeys().Create(ctx, iam.SystemIdentity(), iam.GroupByID(created.GroupID), iam.NewAPIKey{Name: "load backend", Role: owner})
 		if err != nil {
 			return fmt.Errorf("api key %s: %w", slug, err)
 		}

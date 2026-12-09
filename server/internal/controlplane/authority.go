@@ -88,7 +88,7 @@ func (c *ControlPlane) OwnedMerchantGroups(ctx context.Context, userID string) (
 func (c *ControlPlane) memberships(ctx context.Context, s iam.Subject) ([]iam.Membership, error) {
 	var out []iam.Membership
 	for m, err := range iam.All(func(p iam.PageRequest) (iam.ListPage[iam.Membership], error) {
-		return c.client.ListMemberships(ctx, s, p)
+		return c.client.Groups().Memberships(ctx, s, p)
 	}) {
 		if err != nil {
 			return nil, err

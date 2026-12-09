@@ -190,8 +190,8 @@ github.com/oasisprotocol/curve25519-voi v0.0.0-20251114093237-2ab5a27a1729 h1:yf
 github.com/oasisprotocol/curve25519-voi v0.0.0-20251114093237-2ab5a27a1729/go.mod h1:hVoHR2EVESiICEMbg137etN/Lx+lSrHPTD39Z/uE+2s=
 github.com/onsi/gomega v1.10.1 h1:o0+MgICZLuZ7xjH7Vx6zS/zcu93/BEp1VwkIW1mEXCE=
 github.com/onsi/gomega v1.10.1/go.mod h1:iN09h71vgCQne3DLsj+A5owkum+a2tYe+TOCB1ybHNo=
-github.com/open-rails/authkit v1.66.0 h1:Q8WHUvZ1yG+B84BJU5LISEDW/MM+qTyM1FWzdjODwt8=
-github.com/open-rails/authkit v1.66.0/go.mod h1:M00L7HQ1zxbPBdTSQN+ssFttrzEWlqgpDrf3iezsuyk=
+github.com/open-rails/authkit v1.67.0 h1:bVGsVigiQFwITl8fH9y7p9tFKCGz7V1kgJe+qRwnW84=
+github.com/open-rails/authkit v1.67.0/go.mod h1:M00L7HQ1zxbPBdTSQN+ssFttrzEWlqgpDrf3iezsuyk=
 github.com/open-rails/helpers v1.28.0 h1:wzwSQU6veopxgXP/j6xxBk61tazdoX96L2BHLU9OGcU=
 github.com/open-rails/helpers v1.28.0/go.mod h1:G61bW1m3jkFdkMFkZJHI5lJtq+35w17J7/6Y+JENylQ=
 github.com/open-rails/migratekit v1.13.0 h1:9IYOZpvbszlWewiXTdD4MjuJ5beDwjdecw72xomUUog=

@@ -33,6 +33,11 @@ var sessionKeys sync.Map
 // fresh key, and returns the bound session's tokens.
 func signIn(t testing.TB, ak *authkit.Client, u authtest.User) iam.TokenSet {
 	t.Helper()
+	return signInOn(t, ak.APIBase(), ak.PublicAPIBase(), ak.Handler(), u)
+}
+
+func signInOn(t testing.TB, apiBase, publicAPIBase string, handler http.Handler, u authtest.User) iam.TokenSet {
+	t.Helper()
 	key := authtest.NewDPoPKey(t)
 	sessionKeys.Store(key.Thumbprint(), key)
 	identifier := u.Email
@@ -41,11 +46,11 @@ func signIn(t testing.TB, ak *authkit.Client, u authtest.User) iam.TokenSet {
 	}
 	body, err := json.Marshal(map[string]string{"identifier": identifier, "password": u.Password})
 	require.NoError(t, err)
-	r := httptest.NewRequest(http.MethodPost, ak.APIBase()+"/password/login", bytes.NewReader(body))
+	r := httptest.NewRequest(http.MethodPost, apiBase+"/password/login", bytes.NewReader(body))
 	r.Header.Set("Content-Type", "application/json")
-	r.Header.Set("DPoP", key.Proof(t, http.MethodPost, ak.PublicAPIBase()+"/password/login", "", ""))
+	r.Header.Set("DPoP", key.Proof(t, http.MethodPost, publicAPIBase+"/password/login", "", ""))
 	w := httptest.NewRecorder()
-	ak.Handler().ServeHTTP(w, r)
+	handler.ServeHTTP(w, r)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	var result struct {
 		Status   string        `json:"status"`

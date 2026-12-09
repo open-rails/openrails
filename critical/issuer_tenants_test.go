@@ -26,11 +26,16 @@ func TestIssuerTenants(t *testing.T) {
 		tokens := map[iam.TenantID]string{a.tenant: a.aliceToken}
 		wholesale, artists, stranger := iam.NewTenantID(), iam.NewTenantID(), iam.NewTenantID()
 		for _, tenant := range []iam.TenantID{wholesale, artists, stranger} {
-			require.NoError(t, a.auth.CreateTenant(t.Context(), iam.Tenant{ID: tenant, Slug: "critical-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]}))
+			slug := "critical-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+			require.NoError(t, a.auth.Tenants().Create(t.Context(), iam.Tenant{ID: tenant, Slug: slug}))
 			view, err := a.auth.ForTenant(t.Context(), tenant)
 			require.NoError(t, err)
-			users[tenant] = authtest.NewUser(t, view)
-			tokens[tenant] = signIn(t, view, users[tenant]).AccessToken
+			name := "user" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
+			email := name + "@example.com"
+			u, err := view.Users().Create(t.Context(), iam.NewUser{Email: email, Username: name, Password: authtest.Password, EmailVerified: true})
+			require.NoError(t, err)
+			users[tenant] = authtest.User{User: u, Email: email, Password: authtest.Password}
+			tokens[tenant] = signInOn(t, a.auth.APIBase(), a.auth.PublicAPIBase(), view.Handler(), users[tenant]).AccessToken
 		}
 		// alpha takes two tenants' users, beta a third's; the fourth is no one's.
 		for slug, tenants := range map[string][]iam.TenantID{"alpha": {a.tenant, wholesale}, "beta": {artists}} {

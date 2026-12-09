@@ -38,21 +38,21 @@ func ProvisionMerchantForRestore(ctx context.Context, cp *controlplane.ControlPl
 		return nil, iam.ErrInsufficientAuthority
 	}
 	core := cp.Core()
-	group, err := core.Group(ctx, iam.GroupByID(groupID))
+	group, err := core.Groups().Get(ctx, iam.GroupByID(groupID))
 	if err != nil {
 		return nil, err
 	}
 	if group.Persona != controlplane.MerchantType || group.DeletedAt != nil {
 		return nil, iam.ErrInsufficientAuthority
 	}
-	roles, err := core.GroupRoles(ctx, iam.GroupByID(group.ID), []iam.Subject{iam.UserSubject(owner)})
+	roles, err := core.Groups().Roles(ctx, iam.GroupByID(group.ID), []iam.Subject{iam.UserSubject(owner)})
 	if err != nil {
 		return nil, err
 	}
 	if roles[iam.UserSubject(owner)] != controlplane.MerchantOwner {
 		return nil, iam.ErrInsufficientAuthority
 	}
-	if u, err := core.User(ctx, iam.UserByID(owner)); errors.Is(err, iam.ErrUserNotFound) || err == nil && u.Ban != nil {
+	if u, err := core.Users().Get(ctx, iam.UserByID(owner)); errors.Is(err, iam.ErrUserNotFound) || err == nil && u.Ban != nil {
 		return nil, iam.ErrInsufficientAuthority
 	} else if err != nil {
 		return nil, err

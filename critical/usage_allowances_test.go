@@ -437,7 +437,7 @@ products:
 			}
 		}
 
-		reader, err := a.auth.CreateAPIKey(t.Context(), iam.SystemIdentity(), a.alphaGroup, iam.NewAPIKey{Name: "customer-reader", Role: a.reader})
+		reader, err := a.auth.APIKeys().Create(t.Context(), iam.SystemIdentity(), a.alphaGroup, iam.NewAPIKey{Name: "customer-reader", Role: a.reader})
 		require.NoError(t, err)
 		list := "/v1/customers/" + alice.String() + "/allowances"
 		for _, check := range []struct {

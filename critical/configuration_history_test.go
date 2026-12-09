@@ -391,7 +391,7 @@ products:
 		requireCode(t, err, billing.CodeInvalidParam)
 		_, err = invoke[*billing.ListPage[billing.LogEntry]](t.Context(), a.alphaRemote, "ListChanges", billing.LogListParams{ObjectType: "subscription"})
 		requireCode(t, err, billing.CodeInvalidParam)
-		reader, err := a.auth.CreateAPIKey(t.Context(), iam.SystemIdentity(), a.alphaGroup, iam.NewAPIKey{Name: "customer-reader", Role: a.reader})
+		reader, err := a.auth.APIKeys().Create(t.Context(), iam.SystemIdentity(), a.alphaGroup, iam.NewAPIKey{Name: "customer-reader", Role: a.reader})
 		require.NoError(t, err)
 		list := "/v1/changes?" + url.Values{"object_type": {"product"}}.Encode()
 		// Alpha declares the issuer both people signed in at, which binds their

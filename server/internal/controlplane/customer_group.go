@@ -27,12 +27,12 @@ func (c *ControlPlane) EnsureCustomerPermissionGroup(ctx context.Context, custom
 		return "", errors.New("controlplane: customer id and owner subject are required")
 	}
 	owner := iam.UserSubject(ownerSubject)
-	group, err := c.client.CreateGroup(ctx, iam.NewGroup{ID: customerID, Persona: CustomerType, Owner: &owner})
+	group, err := c.client.Groups().Create(ctx, iam.NewGroup{ID: customerID, Persona: CustomerType, Owner: &owner})
 	if err != nil {
 		return "", fmt.Errorf("controlplane: create customer group %q: %w", customerID, err)
 	}
 	// An existing group is returned unchanged: the owner may be another one.
-	if _, err := c.client.EnsureUserRole(ctx, CustomerGroup(group.ID), iam.UserByID(ownerSubject), CustomerOwner); err != nil {
+	if _, err := c.client.Groups().EnsureUserRole(ctx, CustomerGroup(group.ID), iam.UserByID(ownerSubject), CustomerOwner); err != nil {
 		return "", fmt.Errorf("controlplane: assign customer owner: %w", err)
 	}
 	return group.ID, nil
