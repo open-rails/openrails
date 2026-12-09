@@ -1613,6 +1613,8 @@ type BillingPaymentCollection struct {
 	ExecutedAt *time.Time
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
+	// Active Solana Pay poller claim lease on the database clock (now()); NULL when unclaimed.
+	LeaseExpiresAt *time.Time
 }
 
 // Customers' saved cards, one row per card, each held by one vault (its custodian), with brand, last four, expiry and status.

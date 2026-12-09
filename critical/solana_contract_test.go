@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/embedded"
+	"github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/integrations/solana/subscriptions"
 	"github.com/open-rails/openrails/internal/solanafake"
 	"github.com/riverqueue/river"
@@ -1145,6 +1146,65 @@ func TestSolanaContracts(t *testing.T) {
 		s.node.AdvanceBlocks(200)
 		fresh := s.walletPayable(t, path)
 		require.NotEqual(t, solanaMemo(t, first), solanaMemo(t, fresh), "a fresh quote is a new collection")
+	})
+	t.Run("OR-J37-S97/a-skewed-replica-never-seizes-another-replicas-live-solana-pay-watch-lease", func(t *testing.T) {
+		s := newSolanaWorld(t, false, solanaFixtureOptions{manualFleet: true})
+		invoice := s.invoice(t, false)
+		memo := solanaMemo(t, s.walletTransaction(t, invoice))
+		reference := invoice.Payment.NextAction.Payload["reference"]
+		id, _ := s.watchOf(t, invoice)
+
+		ahead := newBusinessClock(t, s.clock.Now().Add(3*time.Minute))
+		set := newReplicaSet(t, s.world, 2, func(_ int, _ *embedded.Config, deps *embedded.Deps) { deps.Clock = ahead })
+		pollerA := engine.Graph(set.replicas[0].engine).Runtime.SolanaPayPoller
+		pollerB := engine.Graph(set.replicas[1].engine).Runtime.SolanaPayPoller
+
+		// Replica A claims the watch and stalls mid-read on the RPC boundary.
+		gate := &wireGate{arrived: make(chan struct{}), release: make(chan struct{})}
+		t.Cleanup(gate.unblock)
+		s.wire.mu.Lock()
+		s.wire.historyGate = gate
+		s.wire.mu.Unlock()
+
+		pollADone := make(chan error, 1)
+		go func() { pollADone <- pollerA.PollOnce(t.Context()) }()
+		select {
+		case <-gate.arrived:
+		case <-time.After(10 * time.Second):
+			t.Fatal("replica A never claimed and read the watch")
+		}
+
+		table := pgx.Identifier{s.schema, "payment_collections"}.Sanitize()
+		var leaseA *time.Time
+		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT lease_expires_at FROM "+table+" WHERE id = $1", id).Scan(&leaseA))
+		require.NotNil(t, leaseA, "claimed watch carries a live DB-clock lease")
+
+		// Replica B's clock is three minutes ahead (past the 1m lease duration on
+		// app time): it must not seize Replica A's live DB lease.
+		require.NoError(t, pollerB.PollOnce(t.Context()))
+		require.Equal(t, 1, s.wire.historyReads(reference), "a replica three minutes ahead cannot seize a live watch lease")
+		var leaseAfterB *time.Time
+		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT lease_expires_at FROM "+table+" WHERE id = $1", id).Scan(&leaseAfterB))
+		require.NotNil(t, leaseAfterB)
+		sameInstant(t, *leaseA, *leaseAfterB, "replica A keeps its live lease untouched")
+
+		// Release Replica A: its pass finishes cleanly and drops its lease.
+		s.wire.mu.Lock()
+		s.wire.historyGate = nil
+		s.wire.mu.Unlock()
+		gate.unblock()
+		require.NoError(t, <-pollADone)
+
+		// Once the customer pays and the watch is due, Replica B claims and settles it once.
+		sig := s.payReference(t, invoice, memo, 10_000_000, s.clock.Now())
+		require.NoError(t, pollerB.PollOnce(t.Context()))
+		current, err := s.alpha.Invoices().Get(t.Context(), invoice.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.InvoicePaid, current.Status)
+		require.NotNil(t, current.Payment.PaymentID)
+		payment, err := s.alpha.Payments().Get(t.Context(), *current.Payment.PaymentID)
+		require.NoError(t, err)
+		require.Equal(t, sig, payment.TransactionID)
 	})
 }
 

@@ -14,28 +14,31 @@ import (
 
 const claimDueSolanaPayWatches = `-- name: ClaimDueSolanaPayWatches :many
 UPDATE billing.payment_collections r
-SET next_attempt_at = $1::timestamptz
+SET lease_expires_at = now() + make_interval(secs => $1::float8)
 FROM (
     SELECT d.merchant_id, d.id FROM billing.payment_collections d
-    WHERE d.collection_type = 'solana_pay' AND d.rail_state ? 'watch_ends_at' AND d.next_attempt_at <= $2::timestamptz
+    WHERE d.collection_type = 'solana_pay' AND d.rail_state ? 'watch_ends_at'
+      AND d.next_attempt_at <= $2::timestamptz
+      AND (d.lease_expires_at IS NULL OR d.lease_expires_at <= now())
     ORDER BY d.next_attempt_at
     LIMIT $3::int
     FOR UPDATE SKIP LOCKED
 ) due
 WHERE r.merchant_id = due.merchant_id AND r.id = due.id
-RETURNING r.id, r.merchant_id, r.rail, r.collection_type, r.psp_id, r.customer_id, r.invoice_id, r.checkout_session_id, r.action_id, r.payment_id, r.amount, r.currency, r.reference, r.transaction_id, r.status, r.rail_state, r.last_failure_reason, r.next_attempt_at, r.expires_at, r.bound_at, r.executed_at, r.created_at, r.updated_at
+RETURNING r.id, r.merchant_id, r.rail, r.collection_type, r.psp_id, r.customer_id, r.invoice_id, r.checkout_session_id, r.action_id, r.payment_id, r.amount, r.currency, r.reference, r.transaction_id, r.status, r.rail_state, r.last_failure_reason, r.next_attempt_at, r.expires_at, r.bound_at, r.executed_at, r.created_at, r.updated_at, r.lease_expires_at
 `
 
 type ClaimDueSolanaPayWatchesParams struct {
-	LeaseUntil time.Time
-	Now        time.Time
-	Batch      int32
+	LeaseSeconds float64
+	Now          time.Time
+	Batch        int32
 }
 
-// Cross-merchant poller claim. SKIP LOCKED plus the lease on next_attempt_at
-// hands each due watch to one replica per pass.
+// Cross-merchant poller claim. SKIP LOCKED plus the database-clock lease on
+// lease_expires_at hands each due watch to one replica per pass regardless of
+// clock skew across replicas.
 func (q *Queries) ClaimDueSolanaPayWatches(ctx context.Context, arg ClaimDueSolanaPayWatchesParams) ([]BillingPaymentCollection, error) {
-	rows, err := q.db.Query(ctx, claimDueSolanaPayWatches, arg.LeaseUntil, arg.Now, arg.Batch)
+	rows, err := q.db.Query(ctx, claimDueSolanaPayWatches, arg.LeaseSeconds, arg.Now, arg.Batch)
 	if err != nil {
 		return nil, err
 	}
@@ -67,6 +70,7 @@ func (q *Queries) ClaimDueSolanaPayWatches(ctx context.Context, arg ClaimDueSola
 			&i.ExecutedAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.LeaseExpiresAt,
 		); err != nil {
 			return nil, err
 		}
@@ -81,10 +85,12 @@ func (q *Queries) ClaimDueSolanaPayWatches(ctx context.Context, arg ClaimDueSola
 const endSolanaPayWatch = `-- name: EndSolanaPayWatch :execrows
 UPDATE billing.payment_collections
 SET rail_state = rail_state - ARRAY['watch_ends_at', 'seen_until', 'scan_stack', 'scan_below', 'built_transaction', 'built_valid_height']::text[],
+    lease_expires_at = NULL,
     updated_at = $1::timestamptz
 WHERE merchant_id = $2::uuid AND id = $3::uuid
   AND collection_type = 'solana_pay' AND rail_state ? 'watch_ends_at'
-  AND next_attempt_at = $4::timestamptz
+  AND lease_expires_at = $4::timestamptz
+  AND lease_expires_at > now()
 `
 
 type EndSolanaPayWatchParams struct {
@@ -109,7 +115,7 @@ func (q *Queries) EndSolanaPayWatch(ctx context.Context, arg EndSolanaPayWatchPa
 }
 
 const lockSolanaPayCollection = `-- name: LockSolanaPayCollection :one
-SELECT id, merchant_id, rail, collection_type, psp_id, customer_id, invoice_id, checkout_session_id, action_id, payment_id, amount, currency, reference, transaction_id, status, rail_state, last_failure_reason, next_attempt_at, expires_at, bound_at, executed_at, created_at, updated_at FROM billing.payment_collections
+SELECT id, merchant_id, rail, collection_type, psp_id, customer_id, invoice_id, checkout_session_id, action_id, payment_id, amount, currency, reference, transaction_id, status, rail_state, last_failure_reason, next_attempt_at, expires_at, bound_at, executed_at, created_at, updated_at, lease_expires_at FROM billing.payment_collections
 WHERE merchant_id = $1::uuid AND id = $2::uuid AND collection_type = 'solana_pay'
 FOR UPDATE
 `
@@ -147,23 +153,36 @@ func (q *Queries) LockSolanaPayCollection(ctx context.Context, arg LockSolanaPay
 		&i.ExecutedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.LeaseExpiresAt,
 	)
 	return i, err
 }
 
 const nextSolanaPayWatch = `-- name: NextSolanaPayWatch :one
-SELECT d.next_attempt_at FROM billing.payment_collections d
+SELECT
+    d.next_attempt_at,
+    COALESCE(GREATEST(EXTRACT(EPOCH FROM (d.lease_expires_at - now())), 0), 0)::float8 AS lease_left_seconds
+FROM billing.payment_collections d
 WHERE d.collection_type = 'solana_pay' AND d.rail_state ? 'watch_ends_at'
-ORDER BY d.next_attempt_at
+ORDER BY GREATEST(
+    EXTRACT(EPOCH FROM (d.next_attempt_at - $1::timestamptz)),
+    COALESCE(GREATEST(EXTRACT(EPOCH FROM (d.lease_expires_at - now())), 0), 0)
+)
 LIMIT 1
 `
 
-// When the poller next has a watched reference to read. No row: none.
-func (q *Queries) NextSolanaPayWatch(ctx context.Context) (time.Time, error) {
-	row := q.db.QueryRow(ctx, nextSolanaPayWatch)
-	var next_attempt_at time.Time
-	err := row.Scan(&next_attempt_at)
-	return next_attempt_at, err
+type NextSolanaPayWatchRow struct {
+	NextAttemptAt    time.Time
+	LeaseLeftSeconds float64
+}
+
+// When the poller next has a watched reference to read, comparing next_attempt_at
+// on the business clock and any live lease on the database clock. No row: none.
+func (q *Queries) NextSolanaPayWatch(ctx context.Context, now time.Time) (NextSolanaPayWatchRow, error) {
+	row := q.db.QueryRow(ctx, nextSolanaPayWatch, now)
+	var i NextSolanaPayWatchRow
+	err := row.Scan(&i.NextAttemptAt, &i.LeaseLeftSeconds)
+	return i, err
 }
 
 const saveSolanaPayScan = `-- name: SaveSolanaPayScan :exec
@@ -171,7 +190,8 @@ UPDATE billing.payment_collections
 SET rail_state = (rail_state - ARRAY['seen_until', 'scan_stack', 'scan_below']::text[]) || $1::jsonb
 WHERE merchant_id = $2::uuid AND id = $3::uuid
   AND collection_type = 'solana_pay' AND rail_state ? 'watch_ends_at'
-  AND next_attempt_at = $4::timestamptz
+  AND lease_expires_at = $4::timestamptz
+  AND lease_expires_at > now()
 `
 
 type SaveSolanaPayScanParams struct {
@@ -194,10 +214,13 @@ func (q *Queries) SaveSolanaPayScan(ctx context.Context, arg SaveSolanaPayScanPa
 }
 
 const scheduleSolanaPayWatch = `-- name: ScheduleSolanaPayWatch :exec
-UPDATE billing.payment_collections SET next_attempt_at = $1::timestamptz
+UPDATE billing.payment_collections
+SET next_attempt_at = $1::timestamptz,
+    lease_expires_at = NULL
 WHERE merchant_id = $2::uuid AND id = $3::uuid
   AND collection_type = 'solana_pay' AND rail_state ? 'watch_ends_at'
-  AND next_attempt_at = $4::timestamptz
+  AND lease_expires_at = $4::timestamptz
+  AND lease_expires_at > now()
 `
 
 type ScheduleSolanaPayWatchParams struct {
@@ -273,11 +296,37 @@ func (q *Queries) StoreSolanaPayBuiltTransaction(ctx context.Context, arg StoreS
 	return result.RowsAffected(), nil
 }
 
+const wakeSolanaPayWatch = `-- name: WakeSolanaPayWatch :execrows
+UPDATE billing.payment_collections
+SET next_attempt_at = LEAST(next_attempt_at, $1::timestamptz)
+WHERE merchant_id = $2::uuid AND id = $3::uuid
+  AND collection_type = 'solana_pay' AND rail_state ? 'watch_ends_at'
+  AND next_attempt_at > $1::timestamptz
+`
+
+type WakeSolanaPayWatchParams struct {
+	Now        time.Time
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// Pulls a watched collection's next read forward to now without disturbing any
+// active poller lease.
+func (q *Queries) WakeSolanaPayWatch(ctx context.Context, arg WakeSolanaPayWatchParams) (int64, error) {
+	result, err := q.db.Exec(ctx, wakeSolanaPayWatch, arg.Now, arg.MerchantID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const watchSolanaPayCollection = `-- name: WatchSolanaPayCollection :execrows
 
 UPDATE billing.payment_collections
 SET rail_state = COALESCE(rail_state, '{}'::jsonb) || jsonb_build_object('watch_ends_at', $1::text),
-    next_attempt_at = $2::timestamptz, updated_at = $2::timestamptz
+    next_attempt_at = $2::timestamptz,
+    lease_expires_at = NULL,
+    updated_at = $2::timestamptz
 WHERE merchant_id = $3::uuid AND id = $4::uuid
   AND collection_type = 'solana_pay' AND reference = $5::text
   AND NOT COALESCE(rail_state ? 'watch_ends_at', false)
@@ -293,7 +342,8 @@ type WatchSolanaPayCollectionParams struct {
 
 // A Solana Pay collection's chain watch lives on its collection
 // (payment_collections): its reference, its credit deadline (expires_at), its
-// next read (next_attempt_at) and the signature that settled it
+// next read on the business clock (next_attempt_at), its active poller lease
+// on the database clock (lease_expires_at), and the signature that settled it
 // (transaction_id); rail_state holds the watch's end and scan position.
 // Puts the collection's reference under the poller's watch until
 // watch_ends_at; one already watched keeps its watch.

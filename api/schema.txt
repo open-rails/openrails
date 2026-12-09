@@ -18,6 +18,7 @@ migration 0014_solana_lazy_plans.up.sql sha256:86c359acbb404387ce4323a388fc56283
 migration 0015_card_retention_erasure.up.sql sha256:588e8b09d8dc8531028a4d643dbe6e70a73c65c44176639425684ee57194f419
 migration 0016_drop_subscription_provider_order_ref_contract.up.sql sha256:32d79478e4f3a690e0bc1f8385a3ff55989064aaa5511c326c7ddca058daf948
 migration 0017_backfill_approved_renewal_attempts.up.sql sha256:f75ea5661da10e64af3436cc2743b9c6a9afdcd55334ed9dc6e2bb4937147cd1
+migration 0018_solana_pay_watch_lease.up.sql sha256:5a32201c4cc88293eca2860fcf798bac7085c5a844300000c3dc508617936efa
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -2244,6 +2245,7 @@ table billing.payment_collections
   column executed_at timestamp with time zone
   column created_at timestamp with time zone NOT NULL DEFAULT now()
   column updated_at timestamp with time zone NOT NULL DEFAULT now()
+  column lease_expires_at timestamp with time zone
   constraint payment_collections_action_id_fkey FOREIGN KEY (merchant_id, action_id) REFERENCES billing.actions(merchant_id, id) ON DELETE RESTRICT
   constraint payment_collections_amount_check CHECK ((amount >= 0))
   constraint payment_collections_card_charge_check CHECK (((action_id IS NULL) OR (collection_type = 'card_charge'::text)))

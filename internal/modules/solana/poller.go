@@ -162,7 +162,7 @@ func (p *SolanaPayPoller) Start(ctx context.Context) {
 // untilNext is how long until a watched reference is due; false with none watched.
 func (p *SolanaPayPoller) untilNext(ctx context.Context) (time.Duration, bool) {
 	now := p.clock.Now()
-	next, err := p.db.GenDirectory().NextSolanaPayWatch(ctx)
+	next, err := p.db.GenDirectory().NextSolanaPayWatch(ctx, now)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, false
 	}
@@ -173,7 +173,8 @@ func (p *SolanaPayPoller) untilNext(ctx context.Context) (time.Duration, bool) {
 		return errorRecheck, true
 	}
 	p.noted.Clear(noteNext)
-	return next.Sub(now), true
+	leaseWait := time.Duration(next.LeaseLeftSeconds * float64(time.Second))
+	return max(next.NextAttemptAt.Sub(now), leaseWait), true
 }
 
 // notePoll and noteNext key SolanaPayPoller.noted.
@@ -232,7 +233,7 @@ func (p *SolanaPayPoller) Stop() {
 // error counts the watches whose read failed, by cause.
 func (p *SolanaPayPoller) PollOnce(ctx context.Context) error {
 	now := p.clock.Now()
-	refs, err := ClaimDue(ctx, p.db, now, now.Add(pollLease), pollBatch)
+	refs, err := ClaimDue(ctx, p.db, now, pollLease, pollBatch)
 	if err != nil || len(refs) == 0 {
 		return err
 	}
@@ -272,7 +273,10 @@ func (p *SolanaPayPoller) release(ctx context.Context, rows []gen.BillingPayment
 	now, q := p.clock.Now(), p.db.GenDirectory()
 	held := failures.New("claimed watches")
 	for _, r := range rows {
-		held.Add(r.MerchantID.String()+"/"+r.ID.String(), ScheduleWatch(ctx, q, r.MerchantID, r.ID, r.NextAttemptAt, now))
+		if r.LeaseExpiresAt == nil {
+			continue
+		}
+		held.Add(r.MerchantID.String()+"/"+r.ID.String(), ScheduleWatch(ctx, q, r.MerchantID, r.ID, *r.LeaseExpiresAt, now))
 	}
 	if err := held.Err(); err != nil {
 		p.Log.WarnContext(ctx, "Solana Pay: claimed watches wait out their lease", logx.Err(err))
@@ -299,7 +303,10 @@ func (p *SolanaPayPoller) pollMerchant(ctx context.Context, rows []gen.BillingPa
 		} else if ended {
 			continue
 		}
-		if err := ScheduleWatch(ctx, p.db.Gen(ctx), r.MerchantID, r.ID, r.NextAttemptAt, p.clock.Now().Add(next)); err != nil {
+		if r.LeaseExpiresAt == nil {
+			continue
+		}
+		if err := ScheduleWatch(ctx, p.db.Gen(ctx), r.MerchantID, r.ID, *r.LeaseExpiresAt, p.clock.Now().Add(next)); err != nil {
 			failed.Add(id, fmt.Errorf("reschedule: %w", err))
 		}
 	}
@@ -312,7 +319,10 @@ func (p *SolanaPayPoller) check(ctx context.Context, row gen.BillingPaymentColle
 	if err != nil {
 		return 0, false, err
 	}
-	lease := row.NextAttemptAt
+	if row.LeaseExpiresAt == nil {
+		return 0, false, fmt.Errorf("solana: claimed watch %s carries no lease", row.ID)
+	}
+	lease := *row.LeaseExpiresAt
 	w, err := WatchOf(row)
 	if err != nil {
 		return 0, false, err

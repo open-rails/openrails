@@ -49,7 +49,7 @@ func (w *OperationWakes) Pass(ctx context.Context) error {
 	}()
 	for {
 		overdue, err := w.DB.GenDirectory().ListOverdueProviderOperations(ctx, gen.ListOverdueProviderOperationsParams{
-			Before: before, AfterAt: afterAt, AfterID: afterID, RowLimit: operationWakeBatch,
+			Before: before, LeaseGraceSeconds: OperationWakeGrace.Seconds(), AfterAt: afterAt, AfterID: afterID, RowLimit: operationWakeBatch,
 		})
 		if err != nil {
 			return fmt.Errorf("operation wakes: list overdue: %w", err)
