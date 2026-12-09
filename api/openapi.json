@@ -29895,6 +29895,7 @@
           "source_type": {
             "type": "string",
             "enum": [
+              "book_history",
               "grace",
               "grant",
               "purchase",

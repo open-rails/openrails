@@ -311,7 +311,7 @@ func TestSubscriptionGrantRevocations(t *testing.T) {
 		require.False(t, access.Entitlements["membership:paid"])
 		_, err = converge.NewConvergeEngine(database, a.clock).Converge(ctx, converge.Scope{Merchant: a.alpha.MerchantID()})
 		require.NoError(t, err)
-		require.Empty(t, incidentsOf(t, a.alpha, incidents.AccessUnjustified, converge.KindGrantEffect.Subject, ""))
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.AccessUnjustified, "", ""))
 	}
 	t.Run("OR-J18-S08/upgrade-leaves-ended-paid-periods-unrevoked", func(t *testing.T) { endedPeriodsKept(t, true) })
 	t.Run("OR-J17-S16/admin-revoke-leaves-ended-paid-periods-unrevoked", func(t *testing.T) { endedPeriodsKept(t, false) })

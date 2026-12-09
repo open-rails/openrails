@@ -21,6 +21,7 @@ migration 0017_backfill_approved_renewal_attempts.up.sql sha256:f75ea5661da10e64
 migration 0018_solana_pay_watch_lease.up.sql sha256:5a32201c4cc88293eca2860fcf798bac7085c5a844300000c3dc508617936efa
 migration 0019_drop_merchant_cancel_windows_contract.up.sql sha256:b34693e58825a846f93623c741e5771be49933a86daa532e39a675a991079979
 migration 0020_provider_schedules.up.sql sha256:a07feef6ef5ea0108f3a66264cf00a4931c0ece0fb23573208bb28373e4e1550
+migration 0021_product_access_pure_projection_contract.up.sql sha256:e7cb6cf780b495dc3cb14ea2edf68f379bc14684826c7464379b22154c4f54b6
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -2588,7 +2589,6 @@ table billing.product_access
   column actor text
   column grant_reason text
   column note text
-  column provisional boolean NOT NULL
   constraint product_access_actor_check CHECK (((octet_length(actor) >= 1) AND (octet_length(actor) <= 255)))
   constraint product_access_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers(merchant_id, id)
   constraint product_access_grant_attribution_check CHECK ((((source_type = 'grant'::text) = (grant_reason IS NOT NULL)) AND ((grant_reason IS NULL) OR (actor IS NOT NULL))))
@@ -2599,12 +2599,11 @@ table billing.product_access
   constraint product_access_payment_id_fkey FOREIGN KEY (merchant_id, customer_id, payment_id) REFERENCES billing.payments(merchant_id, customer_id, id)
   constraint product_access_pkey PRIMARY KEY (merchant_id, id)
   constraint product_access_product_id_fkey FOREIGN KEY (merchant_id, product_id) REFERENCES billing.products(merchant_id, id)
-  constraint product_access_provisional_check CHECK (((NOT provisional) OR (source_type = 'grace'::text)))
   constraint product_access_quantity_check CHECK ((quantity >= 1))
   constraint product_access_requested_ends_at_check CHECK (((requested_ends_at IS NULL) OR (source_type = 'grant'::text)))
   constraint product_access_revoke_fields_together_check CHECK (((revoked_at IS NULL) = (revoke_reason IS NULL)))
   constraint product_access_source_id_check CHECK (((octet_length(source_id) >= 1) AND (octet_length(source_id) <= 255)))
-  constraint product_access_source_type_check CHECK ((source_type = ANY (ARRAY['purchase'::text, 'subscription'::text, 'grace'::text, 'grant'::text])))
+  constraint product_access_source_type_check CHECK ((source_type = ANY (ARRAY['purchase'::text, 'subscription'::text, 'grace'::text, 'grant'::text, 'book_history'::text])))
   constraint product_access_valid_time_window_check CHECK (((ends_at IS NULL) OR (starts_at < ends_at)))
   index CREATE INDEX product_access_closed_at_idx ON billing.product_access USING btree (merchant_id, LEAST(COALESCE(ends_at, 'infinity'::timestamp with time zone), COALESCE(revoked_at, 'infinity'::timestamp with time zone))) WHERE (((ends_at IS NOT NULL) OR (revoked_at IS NOT NULL)) AND (deleted_at IS NULL))
   index CREATE INDEX product_access_customer_created_idx ON billing.product_access USING btree (merchant_id, customer_id, id)

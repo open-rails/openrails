@@ -330,10 +330,14 @@ func (w *PGLocalWriter) GrantAccess(ctx context.Context, a GrantAccessAction) (b
 		return false, err
 	}
 	granted := false
+	now := w.now()
 	err = w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		access := entitlements.NewAccess(gen.New(tx), tid.UUID(), w.now)
+		access := entitlements.NewAccess(gen.New(tx), tid.UUID(), func() time.Time { return now })
 		granted, err = access.GrantSubscriptionWindow(ctx, a.CustomerID, a.SubscriptionID, a.ProductID, models.AccessSourceSubscription, a.StartsAt, a.EndsAt, nil)
-		return err
+		if err != nil {
+			return err
+		}
+		return entitlements.NewEntitlementService(w.DB.NewWithPgxTx(tx)).RecomputeCustomerAccessAt(ctx, a.CustomerID, now)
 	})
 	return granted, err
 }
@@ -416,10 +420,13 @@ func (w *PGLocalWriter) MaterializeSubscription(ctx context.Context, a Materiali
 		}
 		start, accessEnd, ok := entitlements.SubscriptionWindow(stated, a.PeriodStartsAt, rows[0].CurrentPeriodEndsAt, rows[0].AccessDurationHoursSnapshot, rows[0].ProviderAccessDefaultSnapshot)
 		if !ok || accessEnd != nil && !accessEnd.After(now) {
-			return nil
+			return entitlements.NewEntitlementService(w.DB.NewWithPgxTx(tx)).RecomputeCustomerAccessAt(ctx, a.CustomerID, now)
 		}
 		res.AccessGranted, err = entitlements.NewAccess(q, tid.UUID(), func() time.Time { return now }).GrantSubscriptionWindow(ctx, a.CustomerID, res.SubscriptionID, rows[0].ProductID, models.AccessSourceSubscription, start, accessEnd, nil)
-		return err
+		if err != nil {
+			return err
+		}
+		return entitlements.NewEntitlementService(w.DB.NewWithPgxTx(tx)).RecomputeCustomerAccessAt(ctx, a.CustomerID, now)
 	})
 	if err != nil {
 		return MaterializeResult{}, err

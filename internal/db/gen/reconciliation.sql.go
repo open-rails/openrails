@@ -200,107 +200,6 @@ func (q *Queries) ListActiveMerchantIDs(ctx context.Context) ([]uuid.UUID, error
 	return items, nil
 }
 
-const listActiveSubsMissingAccessProjection = `-- name: ListActiveSubsMissingAccessProjection :many
-SELECT s.id, s.customer_id, s.product_id, s.status,
-       s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.access_duration_hours_snapshot, s.provider_access_default_snapshot
-FROM billing.subscriptions s
-WHERE s.merchant_id = $1::uuid
-  AND ($2::uuid IS NULL OR s.customer_id = $2::uuid)
-  AND ($3::uuid IS NULL OR s.id = $3::uuid)
-  AND s.deleted_at IS NULL
-  AND s.status = 'active'
-  AND s.sync_status = 'verified'
-  AND (s.provider_access_default_snapshot AND s.current_period_ends_at > $4::timestamptz
-       OR NOT s.provider_access_default_snapshot AND (s.access_duration_hours_snapshot IS NULL OR
-       COALESCE(s.current_period_starts_at + s.access_duration_hours_snapshot * interval '1 hour', s.current_period_ends_at,
-                s.started_at + s.access_duration_hours_snapshot * interval '1 hour') > $4::timestamptz))
-  AND COALESCE(s.current_period_starts_at, s.started_at) <= $4::timestamptz
-  AND EXISTS (
-      SELECT 1 FROM billing.product_access g
-      WHERE g.merchant_id = s.merchant_id
-        AND g.source_type = 'subscription' AND g.source_id = s.id::text
-  )
-  AND NOT EXISTS (
-      SELECT 1 FROM billing.product_access pa
-      WHERE pa.merchant_id = s.merchant_id
-        AND pa.source_type = 'subscription' AND pa.source_id = s.id::text
-        AND pa.product_id = s.product_id
-        AND pa.deleted_at IS NULL
-        AND (s.provider_access_default_snapshot AND pa.starts_at < s.current_period_ends_at
-             OR NOT s.provider_access_default_snapshot AND (s.access_duration_hours_snapshot IS NULL OR
-             pa.starts_at < COALESCE(s.current_period_starts_at + s.access_duration_hours_snapshot * interval '1 hour', s.current_period_ends_at,
-                                     s.started_at + s.access_duration_hours_snapshot * interval '1 hour')))
-        AND (pa.ends_at IS NULL OR pa.ends_at > COALESCE(s.current_period_starts_at,
-             CASE WHEN s.current_period_ends_at IS NOT NULL THEN $4::timestamptz END, s.started_at))
-  )
-ORDER BY s.current_period_ends_at, s.id
-LIMIT $5::int
-`
-
-type ListActiveSubsMissingAccessProjectionParams struct {
-	MerchantID     uuid.UUID
-	CustomerID     *uuid.UUID
-	SubscriptionID *uuid.UUID
-	Now            time.Time
-	RowLimit       int32
-}
-
-type ListActiveSubsMissingAccessProjectionRow struct {
-	ID                            uuid.UUID
-	CustomerID                    uuid.UUID
-	ProductID                     uuid.UUID
-	Status                        string
-	CurrentPeriodStartsAt         *time.Time
-	CurrentPeriodEndsAt           *time.Time
-	StartedAt                     *time.Time
-	EndedAt                       *time.Time
-	AccessDurationHoursSnapshot   *int32
-	ProviderAccessDefaultSnapshot bool
-}
-
-// derive.grant_effect.mismatch (grant direction): an active subscription in a
-// running period with subscription access but no window (live or revoked) of
-// its product overlapping the period; a recorded revoke is never re-granted.
-// Subscriptions without access are derive.subscription.missing's.
-// A period whose start no source recorded is held from now to its end. NULL
-// customer_id = merchant-wide.
-func (q *Queries) ListActiveSubsMissingAccessProjection(ctx context.Context, arg ListActiveSubsMissingAccessProjectionParams) ([]ListActiveSubsMissingAccessProjectionRow, error) {
-	rows, err := q.db.Query(ctx, listActiveSubsMissingAccessProjection,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.SubscriptionID,
-		arg.Now,
-		arg.RowLimit,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListActiveSubsMissingAccessProjectionRow
-	for rows.Next() {
-		var i ListActiveSubsMissingAccessProjectionRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.CustomerID,
-			&i.ProductID,
-			&i.Status,
-			&i.CurrentPeriodStartsAt,
-			&i.CurrentPeriodEndsAt,
-			&i.StartedAt,
-			&i.EndedAt,
-			&i.AccessDurationHoursSnapshot,
-			&i.ProviderAccessDefaultSnapshot,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listClearedItems = `-- name: ListClearedItems :many
 SELECT i.incident_id, i.merchant_id, i.type, i.key, i.body, i.last_seen_at, i.cleared_at, i.dismissed_at, i.dismissed_by, i.action, i.acted_by, i.acted_at, i.intent_ids, i.created_at, i.updated_at FROM billing.incident_items i
 JOIN billing.incidents n ON n.id = i.incident_id
@@ -361,6 +260,84 @@ func (q *Queries) ListClearedItems(ctx context.Context, arg ListClearedItemsPara
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listCustomersWithAccessDrift = `-- name: ListCustomersWithAccessDrift :many
+SELECT DISTINCT s.customer_id
+FROM billing.subscriptions s
+WHERE s.merchant_id = $1::uuid
+  AND s.deleted_at IS NULL
+  AND (
+      -- Dead chargeback subscription still carrying live subscription/grace access.
+      (s.status = 'ended' AND s.cancel_type = 'chargeback' AND EXISTS (
+          SELECT 1 FROM billing.product_access pa
+          WHERE pa.merchant_id = s.merchant_id
+            AND pa.source_type IN ('subscription', 'grace')
+            AND pa.source_id = s.id::text
+            AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
+            AND (pa.ends_at IS NULL OR pa.ends_at > COALESCE(s.canceled_at, $2::timestamptz)
+                 OR pa.starts_at >= COALESCE(s.canceled_at, $2::timestamptz))
+      ))
+      -- Ended or cancel_at_period_end subscription still carrying open-ended grace.
+      OR ((s.status = 'ended' OR s.cancel_at_period_end) AND EXISTS (
+          SELECT 1 FROM billing.product_access pa
+          WHERE pa.merchant_id = s.merchant_id
+            AND pa.source_type = 'grace'
+            AND pa.source_id = s.id::text
+            AND pa.ends_at IS NULL
+            AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
+      ))
+      -- Verified past_due subscription carrying live grace under suspend policy.
+      OR ($3::boolean AND s.status = 'past_due'
+          AND (s.collection_policy = 'engine' OR s.provider_read_at IS NOT NULL)
+          AND EXISTS (
+              SELECT 1 FROM billing.product_access pa
+              WHERE pa.merchant_id = s.merchant_id
+                AND pa.source_type = 'grace'
+                AND pa.source_id = s.id::text
+                AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
+                AND (pa.ends_at IS NULL OR pa.ends_at > $2::timestamptz)
+          ))
+  )
+ORDER BY s.customer_id
+LIMIT $4::int
+`
+
+type ListCustomersWithAccessDriftParams struct {
+	MerchantID           uuid.UUID
+	Now                  time.Time
+	SuspendDuringDunning bool
+	RowLimit             int32
+}
+
+// Customers whose derived product_access rows diverge from current
+// subscription facts (e.g. dead chargeback subs with live access, canceled or
+// suspend-policy past_due subs carrying stale open grace, or active subs
+// missing current-period subscription access). Bounded for merchant-wide
+// converge; each returned customer is healed via RecomputeCustomerAccess.
+func (q *Queries) ListCustomersWithAccessDrift(ctx context.Context, arg ListCustomersWithAccessDriftParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listCustomersWithAccessDrift,
+		arg.MerchantID,
+		arg.Now,
+		arg.SuspendDuringDunning,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var customer_id uuid.UUID
+		if err := rows.Scan(&customer_id); err != nil {
+			return nil, err
+		}
+		items = append(items, customer_id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -652,6 +629,7 @@ WHERE e.merchant_id = $1::uuid
   AND ($2::uuid IS NULL OR e.customer_id = $2::uuid)
   AND e.deleted_at IS NULL
   AND (e.ends_at IS NOT NULL OR e.revoked_at IS NOT NULL)
+  AND e.source_type <> 'book_history'
   AND (e.revoked_at IS NOT NULL OR e.ends_at > e.created_at)
   AND LEAST(COALESCE(e.ends_at, 'infinity'::timestamptz), COALESCE(e.revoked_at, 'infinity'::timestamptz)) > $3::timestamptz
   AND LEAST(COALESCE(e.ends_at, 'infinity'::timestamptz), COALESCE(e.revoked_at, 'infinity'::timestamptz)) <= $4::timestamptz
@@ -913,70 +891,6 @@ func (q *Queries) ListRecoveredStuckIntentItems(ctx context.Context, arg ListRec
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listSettledSubsWithProvisionalBookAccess = `-- name: ListSettledSubsWithProvisionalBookAccess :many
-SELECT DISTINCT s.id, s.customer_id
-FROM billing.product_access pa
-JOIN billing.subscriptions s
-  ON s.merchant_id = pa.merchant_id
- AND pa.source_id = s.id::text
-WHERE pa.merchant_id = $1::uuid
-  AND pa.source_type = 'grace'
-  AND pa.provisional
-  AND pa.revoked_at IS NULL
-  AND pa.deleted_at IS NULL
-  AND s.provider_read_at IS NOT NULL
-  AND s.sync_status = 'verified'
-  AND s.deleted_at IS NULL
-  AND ($2::uuid IS NULL OR s.customer_id = $2::uuid)
-  AND (
-      s.current_period_ends_at IS NOT NULL
-      OR EXISTS (
-          SELECT 1 FROM billing.invoices i
-          WHERE i.merchant_id = s.merchant_id
-            AND i.subscription_id = s.id
-            AND i.status = 'paid'
-            AND i.period_ends_at IS NOT NULL
-      )
-  )
-ORDER BY s.id
-LIMIT $3::int
-`
-
-type ListSettledSubsWithProvisionalBookAccessParams struct {
-	MerchantID uuid.UUID
-	CustomerID *uuid.UUID
-	RowLimit   int32
-}
-
-type ListSettledSubsWithProvisionalBookAccessRow struct {
-	ID         uuid.UUID
-	CustomerID uuid.UUID
-}
-
-// Verified subscriptions that still carry unsettled provisional book grace
-// alongside provider-dated period or paid-bill evidence. Bounded so a
-// merchant-wide converge drains stale provisional rows without scanning
-// settled history.
-func (q *Queries) ListSettledSubsWithProvisionalBookAccess(ctx context.Context, arg ListSettledSubsWithProvisionalBookAccessParams) ([]ListSettledSubsWithProvisionalBookAccessRow, error) {
-	rows, err := q.db.Query(ctx, listSettledSubsWithProvisionalBookAccess, arg.MerchantID, arg.CustomerID, arg.RowLimit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListSettledSubsWithProvisionalBookAccessRow
-	for rows.Next() {
-		var i ListSettledSubsWithProvisionalBookAccessRow
-		if err := rows.Scan(&i.ID, &i.CustomerID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

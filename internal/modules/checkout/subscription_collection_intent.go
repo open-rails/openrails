@@ -627,10 +627,12 @@ func (h *SubscriptionCollectionHandler) completion(ctx context.Context, in gen.B
 		if err != nil {
 			return err
 		}
+		ranApply := false
 		if current.Status != intents.StatusSucceeded && current.Status != intents.StatusFailedTerminal {
 			if err := apply(ctx, d, sub, current); err != nil {
 				return err
 			}
+			ranApply = true
 		}
 		if _, err := incidents.ClearSubject(ctx, d.Gen(ctx), in.MerchantID, incidents.OperationUnsettled, SubmissionUnresolved, in.ID.String()); err != nil {
 			return err
@@ -638,7 +640,17 @@ func (h *SubscriptionCollectionHandler) completion(ctx context.Context, in gen.B
 		if _, err := incidents.ClearSubject(ctx, d.Gen(ctx), in.MerchantID, incidents.CardMissing, RenewalVaultMissing, in.ID.String()); err != nil {
 			return err
 		}
-		return intents.NewStore(d).CompleteSubscriptionCollection(ctx, in, outcome, h.now())
+		if err := intents.NewStore(d).CompleteSubscriptionCollection(ctx, in, outcome, h.now()); err != nil {
+			return err
+		}
+		if ranApply && intents.EvidenceString(current, unresolvedRenewalGraceKey) != "" {
+			// Recompute after CompleteSubscriptionCollection clears the
+			// in-flight action status so bounded held-renewal grace is restored.
+			if err := h.lifecycle(d).EnsureRenewalGrace(ctx, d, sub); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return intents.Ambiguous("engine local completion resumes from retained custody: " + err.Error())

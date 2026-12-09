@@ -432,13 +432,12 @@ func (s *AdminSubscriptionService) cancel(ctx context.Context, subscription *mod
 			// otherwise standing access is bounded to the paid period.
 			entSvc := entitlements.NewEntitlementService(txdb, s.Clock())
 			if revokeAccess {
-				if err := entSvc.RevokeSourcesForSubscription(ctx, subscription.CustomerID.String(), subscription.ID, models.AccessRevokeAdmin, models.AccessSourceSubscription, models.AccessSourceGrace); err != nil {
+				if err := entSvc.RevokeSourcesForSubscription(ctx, subscription.CustomerID.String(), subscription.ID, models.AccessRevokeAdmin, models.AccessSourceSubscription); err != nil {
 					return fmt.Errorf("revoke access: %w", err)
 				}
-			} else {
-				if err := entSvc.RevokeSourcesForSubscription(ctx, subscription.CustomerID.String(), subscription.ID, models.AccessRevokeAdmin, models.AccessSourceGrace); err != nil {
-					return fmt.Errorf("end renewal grace: %w", err)
-				}
+			}
+			if err := entSvc.RecomputeCustomerAccess(ctx, subscription.CustomerID); err != nil {
+				return fmt.Errorf("recompute customer access: %w", err)
 			}
 			noticeType := models.NotificationSubscriptionEnded
 			noticeData := models.NotificationData{Reason: string(endedReason), SubscriptionID: billing.SubscriptionID(subscription.ID), ProductID: billing.ProductID(subscription.ProductID)}

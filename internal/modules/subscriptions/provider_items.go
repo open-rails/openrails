@@ -555,6 +555,9 @@ func SyncProviderItemsTx(
 				return fmt.Errorf("sync provider items: grant access for item %s: %w", item.ID, err)
 			}
 		}
+		if err := ent.RecomputeCustomerAccess(ctx, sub.CustomerID); err != nil {
+			return fmt.Errorf("sync provider items: recompute access: %w", err)
+		}
 	}
 
 	// 6. Record item-level MRR so combined and per-product MRR reflect all items.

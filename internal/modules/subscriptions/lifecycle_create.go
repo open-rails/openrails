@@ -386,14 +386,8 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 					s.Log.DebugContext(ctx, "Granted subscription access", "subscription_id", subscription.ID, "user_id", subscription.CustomerID.String(), "product_id", subscription.ProductID, "window_start", window.StartsAt, "window_end", window.EndsAt)
 				}
 			}
-			var graceErr error
-			if params.Prepared != nil && params.Prepared.AwaitingMethod {
-				graceErr = dunningAccess(ctx, dbb, entitlementService, subscription, now)
-			} else {
-				graceErr = pushRenewalGrace(ctx, dbb, entitlementService, subscription, &periodStartsAt, periodEndsAt)
-			}
-			if graceErr != nil {
-				return nil, nil, graceErr
+			if err := entitlementService.RecomputeCustomerAccess(ctx, subscription.CustomerID); err != nil {
+				return nil, nil, err
 			}
 		}
 	}

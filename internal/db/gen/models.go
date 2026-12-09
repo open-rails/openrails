@@ -1827,8 +1827,6 @@ type BillingProductAccess struct {
 	GrantReason *string
 	// A free grant's free-text note.
 	Note *string
-	// Grace a book supplied a provider-owned subscription, until a read settles it: one that dates the subscription's paid-through ends it there, or for a live subscription where its renewal grace would end (open-ended grace ends nothing); granted_ends_at keeps the book's end.
-	Provisional bool
 }
 
 // Read-only mirror of external recurring schedules observed at PSPs (NMI, Stripe, CCBill); strictly empty for engine-owned subscriptions. Updated only by PSP rosters, probes, webhooks, history reads, and confirmed provider-cancel actions.

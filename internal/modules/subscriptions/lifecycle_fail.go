@@ -22,7 +22,6 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/collection"
-	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/normalize"
@@ -89,6 +88,9 @@ func (s *SubscriptionLifecycleService) CollectSkippedRenewal(ctx context.Context
 		if err := NewSubscriptionRepo(dbb).UpdateAt(ctx, sub, now); err != nil {
 			return err
 		}
+		if err := s.newLifecycleEntitlementService(dbb).RecomputeCustomerAccess(ctx, sub.CustomerID); err != nil {
+			return err
+		}
 		// The skipped cycle's bill carries the case, its first charge due now.
 		c, err := openCase(ctx, dbb, sub, now)
 		if err != nil {
@@ -133,6 +135,9 @@ func (s *SubscriptionLifecycleService) ResumeCollection(ctx context.Context, dbb
 			return fmt.Errorf("resume collection %s: void passed-over renewals: %w", sub.ID, err)
 		}
 		if err := NewSubscriptionRepo(dbb).UpdateAt(ctx, sub, now); err != nil {
+			return err
+		}
+		if err := s.newLifecycleEntitlementService(dbb).RecomputeCustomerAccess(ctx, sub.CustomerID); err != nil {
 			return err
 		}
 		// The resumed cycle's bill carries the case; its window runs from its
@@ -418,12 +423,10 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 				return err
 			}
 		}
-		// Engine access through dunning follows the merchant's policy: by
-		// default the member keeps access until a confirmed outcome (a payment,
-		// a non-recoverable decline, a spent schedule); under "suspend" access
-		// ends with the paid period.
-		if subscription.Status != models.StatusEnded && entSvc != nil {
-			if err := dunningAccess(ctx, db, entSvc, subscription, now); err != nil {
+		// Recompute the customer's derived access windows for the new
+		// subscription status and merchant dunning policy.
+		if entSvc != nil {
+			if err := entSvc.RecomputeCustomerAccess(ctx, subscription.CustomerID); err != nil {
 				return err
 			}
 		}
@@ -444,27 +447,6 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 		}
 		s.Log.InfoContext(ctx, "Updated subscription during failure flow", "subscription_id", subscription.ID, "user_id", subscription.CustomerID.String(), "status", subscription.Status, "invoice_id", c.InvoiceID, "declines", c.Declines, "next_attempt_at", c.NextAttemptAt)
 
-		// A terminal billing failure stops renewal grace; paid access keeps
-		// its own expiry.
-		if subscription.Status == models.StatusEnded && entSvc != nil {
-			graceProducts, err := entSvc.ListLiveProductsBySource(ctx, models.AccessSourceGrace, subscription.ID.String())
-			if err != nil {
-				return fmt.Errorf("list grace access for failed subscription %s: %w", subscription.ID, err)
-			}
-			st := models.AccessSourceGrace
-			sid := subscription.ID.String()
-			for _, product := range graceProducts {
-				if err := entSvc.RevokeAccess(ctx, entitlements.RevokeAccessParams{
-					UserID:     subscription.CustomerID.String(),
-					ProductID:  product,
-					SourceType: &st,
-					SourceID:   &sid,
-					Reason:     models.AccessRevokeDunning,
-				}); err != nil {
-					return fmt.Errorf("revoke grace access to %s for failed subscription %s: %w", product, subscription.ID, err)
-				}
-			}
-		}
 		// The ending is its own fact, naming its cause: failed payments, and
 		// the payment that failed. It is the customer's confirmation.
 		amountDue, currency := renewalAmountDue(ctx, priceService, subscription, params)

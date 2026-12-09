@@ -51,8 +51,6 @@ type GrantInput struct {
 	GrantReason models.GrantReason
 	// Quantity is a per-seat subscription's seats; nil otherwise.
 	Quantity *int
-	// Provisional is grace a book supplied, until a read settles it.
-	Provisional bool
 	// removed records the grant without access: a refunded period.
 	removed bool
 }
@@ -74,9 +72,6 @@ func seats(quantity *int) (*int32, error) {
 func (a *Access) Grant(ctx context.Context, in GrantInput) (row gen.BillingProductAccess, created bool, err error) {
 	if in.Product == uuid.Nil {
 		return row, false, errors.New("access: a grant needs its product")
-	}
-	if in.Provisional && in.Source != models.AccessSourceGrace {
-		return row, false, errors.New("access: only grace is provisional")
 	}
 	starts := in.StartsAt
 	if starts.IsZero() {
@@ -103,7 +98,7 @@ func (a *Access) Grant(ctx context.Context, in GrantInput) (row gen.BillingProdu
 		MerchantID: a.merchant, CustomerID: in.Customer, ProductID: in.Product,
 		SourceType: string(in.Source), SourceID: in.SourceID, PaymentID: in.Payment,
 		StartsAt: starts, EndsAt: in.EndsAt, RequestedEndsAt: in.RequestedEndsAt, Quantity: quantity,
-		Actor: actor, GrantReason: reason, Note: in.Note, DeletedAt: removed, Provisional: in.Provisional,
+		Actor: actor, GrantReason: reason, Note: in.Note, DeletedAt: removed,
 	})
 	if err == nil {
 		return row, true, nil
@@ -265,59 +260,6 @@ func (a *Access) UngrantedGrantablePayments(ctx context.Context, customer *uuid.
 // (`derive.grant.excess`). Surface-only: a goodwill refund may keep access.
 func (a *Access) RefundedSourceAccess(ctx context.Context, customer *uuid.UUID, limit int32) ([]gen.ListLiveAccessWithRefundedPaymentRow, error) {
 	return a.q.ListLiveAccessWithRefundedPayment(ctx, gen.ListLiveAccessWithRefundedPaymentParams{MerchantID: a.merchant, CustomerID: customer, RowLimit: limit})
-}
-
-// UngrantedSubscriptions returns subscriptions in an access-granting state
-// with no subscription access yet (`derive.subscription.missing`). Unknown
-// fails open; chargeback cancels get no runway. scanSince bounds the scan to
-// windows ending on/after it.
-func (a *Access) UngrantedSubscriptions(ctx context.Context, customer *uuid.UUID, scanSince time.Time, limit int32) ([]gen.ListUngrantedSubscriptionsRow, error) {
-	return a.q.ListUngrantedSubscriptions(ctx, gen.ListUngrantedSubscriptionsParams{MerchantID: a.merchant, CustomerID: customer, ScanSince: scanSince, HeldAt: a.now(), RowLimit: limit})
-}
-
-// DeriveSubscriptionGrant grants a subscription that has no access its
-// product for [period start, + accepted access duration), or to the paid
-// period end for a provider default; the detection already gated its state.
-// A subscription with no paid period derives nothing, whatever dates its
-// start: it holds what its landing or its read gave. Re-runnable: once it has
-// access the detection excludes it.
-func (a *Access) DeriveSubscriptionGrant(ctx context.Context, sub gen.ListUngrantedSubscriptionsRow) error {
-	if sub.CurrentPeriodEndsAt == nil {
-		return nil
-	}
-	start, end, ok := SubscriptionWindow(sub.StartedAt, sub.CurrentPeriodStartsAt, sub.CurrentPeriodEndsAt, sub.AccessDurationHoursSnapshot, sub.ProviderAccessDefaultSnapshot)
-	if !ok {
-		return nil
-	}
-	// A canceled subscription holds nothing past its end, whatever its access
-	// duration: a cancel that revoked access ended it then.
-	if sub.Status == string(models.StatusEnded) && sub.EndedAt != nil && (end == nil || sub.EndedAt.Before(*end)) {
-		at := sub.EndedAt.UTC()
-		if start != nil && !at.After(*start) {
-			return nil
-		}
-		end = &at
-	}
-	w := customerWindow{Customer: sub.CustomerID, Product: sub.ProductID, Source: models.AccessSourceSubscription, SourceID: sub.ID.String(), End: end}
-	switch now := a.now(); {
-	case start != nil:
-		w.Start = *start
-	case end == nil || end.After(now):
-		// No source recorded when the period began: held from its record.
-	default:
-		// A period that ended before its record was held only where a paid
-		// bill of it says so, from that bill's start; else it grants nothing.
-		billed, err := a.q.GetSubscriptionPeriodBill(ctx, gen.GetSubscriptionPeriodBillParams{MerchantID: a.merchant, SubscriptionID: sub.ID, PeriodEndsAt: *end})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("access: derive period bill %s: %w", sub.ID, err)
-		}
-		w.Start = billed.UTC()
-	}
-	_, err := a.deriveAccessWindow(ctx, w)
-	return err
 }
 
 // GrantSubscriptionWindow grants a subscription one window of its product,

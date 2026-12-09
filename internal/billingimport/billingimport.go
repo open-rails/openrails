@@ -208,6 +208,19 @@ type landing struct {
 	// conflicts are the rows the book ends while a read holds them live,
 	// each a record of its PSP's conflict finding.
 	conflicts []importConflict
+	// accessCustomers are the customers whose subscription or book_history
+	// changed and whose product_access projection must be recomputed.
+	accessCustomers map[uuid.UUID]struct{}
+}
+
+func (l *landing) markAccessCustomer(id uuid.UUID) {
+	if id == uuid.Nil {
+		return
+	}
+	if l.accessCustomers == nil {
+		l.accessCustomers = map[uuid.UUID]struct{}{}
+	}
+	l.accessCustomers[id] = struct{}{}
 }
 
 // outcome is one source id's record in this run.
@@ -258,10 +271,13 @@ func (l *landing) land(ctx context.Context) error {
 	if err := l.purchases(ctx); err != nil {
 		return err
 	}
-	if err := l.dateCustomers(ctx); err != nil {
+	if err := l.writeRecords(ctx); err != nil {
 		return err
 	}
-	if err := l.writeRecords(ctx); err != nil {
+	if err := l.recomputeAccess(ctx); err != nil {
+		return err
+	}
+	if err := l.dateCustomers(ctx); err != nil {
 		return err
 	}
 	for _, c := range l.conflicts {

@@ -242,10 +242,8 @@ func (s *SubscriptionLifecycleService) ApplyItemMutationTx(ctx context.Context, 
 		if _, err := ent.PushAccess(ctx, paidPeriodItemAccess(sub, saved, terms.PeriodStart, terms.PeriodEnd)); err != nil {
 			return zero, fmt.Errorf("grant added item access %s: %w", saved.ID, err)
 		}
-		if sub.CurrentPeriodStartsAt != nil && sub.CurrentPeriodEndsAt != nil {
-			if err := pushItemRenewalGrace(ctx, txDB, ent, sub, saved, sub.CurrentPeriodStartsAt, *sub.CurrentPeriodEndsAt); err != nil {
-				return zero, err
-			}
+		if err := ent.RecomputeCustomerAccess(ctx, sub.CustomerID); err != nil {
+			return zero, err
 		}
 		subRow, err := q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{MerchantID: sub.MerchantID, ID: sub.ID})
 		if err != nil {
@@ -358,10 +356,8 @@ func (s *SubscriptionLifecycleService) ApplyItemMutationTx(ctx context.Context, 
 		if _, err := ent.PushAccess(ctx, paidPeriodItemAccess(sub, saved, terms.PeriodStart, terms.PeriodEnd)); err != nil {
 			return zero, fmt.Errorf("resize updated item access %s: %w", saved.ID, err)
 		}
-		if sub.CurrentPeriodStartsAt != nil && sub.CurrentPeriodEndsAt != nil {
-			if err := pushItemRenewalGrace(ctx, txDB, ent, sub, saved, sub.CurrentPeriodStartsAt, *sub.CurrentPeriodEndsAt); err != nil {
-				return zero, err
-			}
+		if err := ent.RecomputeCustomerAccess(ctx, sub.CustomerID); err != nil {
+			return zero, err
 		}
 		decision := "item_updated"
 		if err := q.InsertSubscriptionItemChange(ctx, gen.InsertSubscriptionItemChangeParams{
@@ -704,14 +700,10 @@ func revokeItemAccessAsOf(ctx context.Context, ent *entitlements.EntitlementServ
 	if ent == nil || productID == uuid.Nil {
 		return nil
 	}
-	sources := []models.AccessSourceType{models.AccessSourceGrace}
 	if includeSubscription {
-		sources = []models.AccessSourceType{models.AccessSourceSubscription, models.AccessSourceGrace}
-	}
-	subIDStr := sub.ID.String()
-	at := asOf.UTC()
-	for _, src := range sources {
-		st := src
+		st := models.AccessSourceSubscription
+		subIDStr := sub.ID.String()
+		at := asOf.UTC()
 		if err := ent.RevokeAccess(ctx, entitlements.RevokeAccessParams{
 			UserID:     sub.CustomerID.String(),
 			ProductID:  productID,
@@ -723,7 +715,7 @@ func revokeItemAccessAsOf(ctx context.Context, ent *entitlements.EntitlementServ
 			return err
 		}
 	}
-	return nil
+	return ent.RecomputeCustomerAccess(ctx, sub.CustomerID)
 }
 
 func nextItemPosition(live []gen.BillingSubscriptionItem) (int, error) {

@@ -49,17 +49,10 @@ func (s *SubscriptionLifecycleService) ApplyEffects(ctx context.Context, d *db.D
 		switch e := effect.(type) {
 		case lifecycle.GrantPeriod:
 			granted = &e
-			// A paid period replaces every prior renewal allowance, including
-			// benefits removed by a scheduled tier change. Purchased grants keep
-			// their own independent expiry. A period no evidence dates is held
-			// from now.
-			start, from := periodStart(e), now
-			if start != nil {
-				from = *start
-			}
-			if err := ents.RevokeSourcesForSubscriptionAsOf(ctx, sub.CustomerID.String(), sub.ID, from, models.AccessRevokeSuperseded, models.AccessSourceGrace); err != nil {
-				return nil, fmt.Errorf("end superseded renewal grace %s: %w", sub.ID, err)
-			}
+			// Purchased grants keep their own independent expiry. A period no
+			// evidence dates is held from now. Renewal grace is derived after
+			// the subscription row is persisted via RecomputeCustomerAccess.
+			start := periodStart(e)
 			liveItems, err := d.Gen(ctx).ListLiveSubscriptionItems(ctx, gen.ListLiveSubscriptionItemsParams{
 				MerchantID:     sub.MerchantID,
 				SubscriptionID: sub.ID,
@@ -76,35 +69,22 @@ func (s *SubscriptionLifecycleService) ApplyEffects(ctx context.Context, d *db.D
 			} else if _, err := ents.PushAccess(ctx, subscriptionAccessFrom(sub, start, &e.End)); err != nil {
 				return nil, fmt.Errorf("grant period %s: %w", sub.ID, err)
 			}
-			if err := pushRenewalGrace(ctx, d, ents, sub, start, e.End); err != nil {
-				return nil, err
-			}
 
 		case lifecycle.EndAccess:
-			// Canceling recurrence cannot shorten access already purchased.
-			sources := []models.AccessSourceType{models.AccessSourceGrace}
+			// Canceling recurrence cannot shorten access already purchased;
+			// grace removal is handled by RecomputeCustomerAccess after persist.
 			if e.Revoke {
-				sources = append(sources, models.AccessSourceSubscription)
-			}
-			if err := ents.RevokeSourcesForSubscriptionAsOf(ctx, sub.CustomerID.String(), sub.ID, now, revokeReason(sub, opts), sources...); err != nil {
-				return nil, fmt.Errorf("end access %s: %w", sub.ID, err)
+				if err := ents.RevokeSourcesForSubscriptionAsOf(ctx, sub.CustomerID.String(), sub.ID, now, revokeReason(sub, opts), models.AccessSourceSubscription); err != nil {
+					return nil, fmt.Errorf("end access %s: %w", sub.ID, err)
+				}
 			}
 		case lifecycle.QueueProviderCancel:
 			if err := s.queueProviderCancel(ctx, d, sub, now); err != nil {
 				return nil, err
 			}
-		case lifecycle.OpenDunning:
-			if err := dunningAccess(ctx, d, ents, sub, now); err != nil {
-				return nil, err
-			}
-		case lifecycle.ProbeProvider, lifecycle.ReopenAccess:
-			if sub.CurrentPeriodEndsAt != nil {
-				if err := pushRenewalGrace(ctx, d, ents, sub, sub.CurrentPeriodStartsAt, *sub.CurrentPeriodEndsAt); err != nil {
-					return nil, err
-				}
-			}
-		case lifecycle.CloseDunning:
-			// Paid grants retain their own expiry when billing resumes.
+		case lifecycle.OpenDunning, lifecycle.ProbeProvider, lifecycle.ReopenAccess, lifecycle.CloseDunning:
+			// Grace windows are derived deterministically by RecomputeCustomerAccess
+			// once the updated subscription row is persisted.
 
 		case lifecycle.Notify:
 			n, err := s.queueNotice(ctx, d, sub, e.Kind, granted, opts, now)

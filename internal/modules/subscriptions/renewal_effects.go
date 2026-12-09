@@ -60,12 +60,10 @@ func (s *SubscriptionLifecycleService) applyRenewalEffects(ctx context.Context, 
 	}
 	entitlementsService := s.newLifecycleEntitlementService(d)
 	if !effects.PreserveLifecycle {
-		sources := []models.AccessSourceType{models.AccessSourceGrace}
 		if effects.SeatsChanged {
-			sources = append(sources, models.AccessSourceSubscription)
-		}
-		if err := entitlementsService.RevokeSourcesForSubscriptionAsOf(ctx, sub.CustomerID.String(), sub.ID, effects.PeriodStart, models.AccessRevokeSuperseded, sources...); err != nil {
-			return nil, err
+			if err := entitlementsService.RevokeSourcesForSubscriptionAsOf(ctx, sub.CustomerID.String(), sub.ID, effects.PeriodStart, models.AccessRevokeSuperseded, models.AccessSourceSubscription); err != nil {
+				return nil, err
+			}
 		}
 		if !effects.SeatsChanged && len(effects.ResizedProductIDs) > 0 {
 			subSource := models.AccessSourceSubscription
@@ -105,8 +103,8 @@ func (s *SubscriptionLifecycleService) applyRenewalEffects(ctx context.Context, 
 			return nil, fmt.Errorf("grant renewal access %s: %w", sub.ID, err)
 		}
 	}
-	if !effects.PreserveLifecycle && effects.PeriodEnd.After(s.now()) {
-		if err := pushRenewalGrace(ctx, d, entitlementsService, sub, &effects.PeriodStart, effects.PeriodEnd); err != nil {
+	if !effects.PreserveLifecycle {
+		if err := entitlementsService.RecomputeCustomerAccess(ctx, sub.CustomerID); err != nil {
 			return nil, err
 		}
 	}

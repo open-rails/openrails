@@ -144,10 +144,6 @@ type PushAccessParams struct {
 	// Quantity is the seats the window gives: a per-seat subscription's;
 	// nil otherwise.
 	Quantity *int
-
-	// Provisional is grace a book supplied a provider-owned subscription: a
-	// read that dates its paid-through settles it (SettleBookAccess).
-	Provisional bool
 }
 
 // sameSeats compares a window's seats with requested ones.
@@ -317,7 +313,7 @@ func (s *EntitlementService) PushAccess(ctx context.Context, p PushAccessParams)
 			Customer: p.CustomerID, Product: p.ProductID,
 			Source: p.SourceType, SourceID: p.SourceID, Payment: p.PaymentID,
 			StartsAt: start, EndsAt: endAt, Note: p.Note, Actor: p.Actor, GrantReason: p.GrantReason,
-			Quantity: p.Quantity, Provisional: p.Provisional,
+			Quantity: p.Quantity,
 		}
 		if p.SourceType == models.AccessSourceGrant && p.EndsAt != nil {
 			in.RequestedEndsAt = endAt

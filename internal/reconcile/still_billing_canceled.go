@@ -111,6 +111,9 @@ func ReviveStillBillingSubscription(
 		if err := repo.UpdateAt(ctx, cur, now); err != nil {
 			return fmt.Errorf("save reinstated subscription %s: %w", cur.ID, err)
 		}
+		if err := lc.EnsureRenewalGrace(ctx, txdb, cur); err != nil {
+			return fmt.Errorf("recompute access for reinstated subscription %s: %w", cur.ID, err)
+		}
 		if err := mrrhistory.Restate(ctx, q, cur.MerchantID, []uuid.UUID{cur.ID}, now); err != nil {
 			return fmt.Errorf("restate mrr for reinstated subscription %s: %w", cur.ID, err)
 		}

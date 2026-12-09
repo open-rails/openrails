@@ -16,9 +16,17 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/modules/entitlements"
+	"github.com/open-rails/openrails/internal/modules/mrrhistory"
+	"github.com/open-rails/openrails/internal/shared/calendarutil"
 	"github.com/open-rails/openrails/internal/shared/normalize"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
+
+// DecisionProviderPaidThrough names a read's shortening of an ended book
+// subscription's end date in the subscription's change log.
+const DecisionProviderPaidThrough = "provider_paid_through"
 
 // CancelMembership cancels a subscription and revokes associated roles
 func (s *SubscriptionLifecycleService) CancelMembership(ctx context.Context, params *CancelMembershipParams) error {
@@ -320,10 +328,19 @@ func (s *SubscriptionLifecycleService) ApplyLocalCancellation(ctx context.Contex
 	}
 
 	entSvc := s.newLifecycleEntitlementService(dbb)
-	if len(c.RevokeSources) > 0 {
-		if err := entSvc.RevokeSourcesForSubscriptionAsOf(ctx, sub.CustomerID.String(), sub.ID, c.RevokeAsOf, c.RevokeReason, c.RevokeSources...); err != nil {
+	var nonGrace []models.AccessSourceType
+	for _, src := range c.RevokeSources {
+		if src != models.AccessSourceGrace {
+			nonGrace = append(nonGrace, src)
+		}
+	}
+	if len(nonGrace) > 0 {
+		if err := entSvc.RevokeSourcesForSubscriptionAsOf(ctx, sub.CustomerID.String(), sub.ID, c.RevokeAsOf, c.RevokeReason, nonGrace...); err != nil {
 			return fmt.Errorf("apply local cancellation: revoke subscription %s entitlements: %w", sub.ID, err)
 		}
+	}
+	if err := entSvc.RecomputeCustomerAccess(ctx, sub.CustomerID); err != nil {
+		return fmt.Errorf("apply local cancellation: recompute customer access %s: %w", sub.ID, err)
 	}
 
 	return nil
@@ -370,8 +387,8 @@ func (s *SubscriptionLifecycleService) FinalizePeriodEndCancel(ctx context.Conte
 			return fmt.Errorf("finalize period-end cancel: update subscription %s: %w", sub.ID, err)
 		}
 		entSvc := s.newLifecycleEntitlementService(txdb)
-		if err := entSvc.RevokeSourcesForSubscriptionAsOf(ctx, sub.CustomerID.String(), sub.ID, now, models.AccessRevokeSuperseded, models.AccessSourceGrace); err != nil {
-			return fmt.Errorf("finalize period-end cancel: revoke grace %s: %w", sub.ID, err)
+		if err := entSvc.RecomputeCustomerAccess(ctx, sub.CustomerID); err != nil {
+			return fmt.Errorf("finalize period-end cancel: recompute access %s: %w", sub.ID, err)
 		}
 		reason := SubscriptionEndReasonUnknown
 		if sub.CancelType != nil {
@@ -417,4 +434,89 @@ func (s *SubscriptionLifecycleService) FinalizePeriodEndCancel(ctx context.Conte
 		}
 		return nil
 	})
+}
+
+// SettleEndedBookPeriod shortens an ended imported subscription's ended_at to
+// the latest paid-through proven by provider reads (latest paid bill, latest
+// charge + cycle, or provider-stated expiry), logs the shortening, restates
+// MRR history, and recomputes the customer's access projection. Returns the
+// dated paid-through (nil when undated). The caller owns the transaction and
+// the subscription's lock.
+func SettleEndedBookPeriod(ctx context.Context, d *db.DB, sub *models.Subscription, charged, stated *time.Time, now time.Time) (*time.Time, error) {
+	if sub == nil || sub.Status != models.StatusEnded || sub.EndedAt == nil {
+		return nil, nil
+	}
+	var through *time.Time
+	later := func(t *time.Time) {
+		if t != nil && (through == nil || t.After(*through)) {
+			at := t.UTC()
+			through = &at
+		}
+	}
+	bill, err := d.Gen(ctx).GetLatestPaidBill(ctx, gen.GetLatestPaidBillParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID})
+	switch {
+	case err == nil:
+		later(&bill.PeriodEndsAt)
+		later(chargePaysThrough(sub, bill.PeriodStartsAt))
+	case !errors.Is(err, pgx.ErrNoRows):
+		return nil, err
+	}
+	if charged != nil {
+		later(chargePaysThrough(sub, *charged))
+	}
+	later(stated)
+	if sub.ProviderReadAt != nil {
+		later(sub.CurrentPeriodEndsAt)
+	}
+	if through == nil {
+		return nil, nil
+	}
+	later(sub.CurrentPeriodEndsAt)
+
+	oldEnd := sub.EndedAt.UTC()
+	q := d.Gen(ctx)
+	by := subscriptionlog.By(ctx, DecisionProviderPaidThrough)
+	moved, err := subscriptionlog.Write(ctx, q, sub.MerchantID, []uuid.UUID{sub.ID}, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+		return q.SettleBookEnd(ctx, gen.SettleBookEndParams{EndedAt: *through, Now: now.UTC(), MerchantID: sub.MerchantID, ID: sub.ID})
+	})
+	if err != nil {
+		return through, err
+	}
+	if len(moved) > 0 && moved[0].EndedAt != nil {
+		newEnd := moved[0].EndedAt.UTC()
+		if err := subscriptionlog.AccessShortened(ctx, q, sub.MerchantID, sub.ID, &oldEnd, newEnd, now.UTC(), by); err != nil {
+			return through, err
+		}
+		if err := mrrhistory.Restate(ctx, q, sub.MerchantID, []uuid.UUID{sub.ID}, now); err != nil {
+			return through, err
+		}
+	}
+	if err := entitlements.NewEntitlementService(d).RecomputeCustomerAccessAt(ctx, sub.CustomerID, now); err != nil {
+		return through, err
+	}
+	return through, nil
+}
+
+// chargePaysThrough is the latest a charge at start pays access through: a
+// cycle of its price on, or its own access duration when its price states
+// one; nil when neither is known.
+func chargePaysThrough(sub *models.Subscription, start time.Time) *time.Time {
+	var end *time.Time
+	if p := sub.Price; p != nil {
+		months, hours := p.ProviderBillingMonths(), p.ProviderBillingInterval()
+		switch {
+		case months != nil && *months > 0:
+			at := calendarutil.AddMonths(start, *months)
+			end = &at
+		case hours != nil && *hours > 0:
+			at := start.Add(time.Duration(*hours) * time.Hour)
+			end = &at
+		}
+	}
+	if !sub.ProviderAccessDefaultSnapshot {
+		if a := accessEnd(start, sub.AccessDurationHoursSnapshot); a != nil && (end == nil || a.After(*end)) {
+			end = a
+		}
+	}
+	return end
 }

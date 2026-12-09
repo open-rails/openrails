@@ -195,7 +195,7 @@ func (s *SubscriptionLifecycleService) UpgradeEngineInPlaceTx(ctx context.Contex
 		return nil, err
 	}
 	ent := s.newLifecycleEntitlementService(txDB)
-	if err := ent.RevokeSourcesForSubscriptionAsOf(ctx, sub.CustomerID.String(), sub.ID, at, models.AccessRevokeSuperseded, models.AccessSourceSubscription, models.AccessSourceGrace); err != nil {
+	if err := ent.RevokeSourcesForSubscriptionAsOf(ctx, sub.CustomerID.String(), sub.ID, at, models.AccessRevokeSuperseded, models.AccessSourceSubscription); err != nil {
 		return nil, err
 	}
 	liveItems, err := txDB.Gen(ctx).ListLiveSubscriptionItems(ctx, gen.ListLiveSubscriptionItemsParams{
@@ -335,7 +335,7 @@ func (s *SubscriptionLifecycleService) SwitchTierAccess(ctx context.Context, txD
 		return errors.New("a tier change needs its paid period's end")
 	}
 	ent := s.newLifecycleEntitlementService(txDB)
-	if err := ent.RevokeSourcesForSubscriptionAsOf(ctx, sub.CustomerID.String(), sub.ID, at, models.AccessRevokeSuperseded, models.AccessSourceSubscription, models.AccessSourceGrace); err != nil {
+	if err := ent.RevokeSourcesForSubscriptionAsOf(ctx, sub.CustomerID.String(), sub.ID, at, models.AccessRevokeSuperseded, models.AccessSourceSubscription); err != nil {
 		return err
 	}
 	if grant := paidPeriodAccess(sub, at, *sub.CurrentPeriodEndsAt); grant.EndsAt == nil || grant.EndsAt.After(at) {

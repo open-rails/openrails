@@ -78,37 +78,35 @@ func (q *Queries) GetPSPHistoryMark(ctx context.Context, arg GetPSPHistoryMarkPa
 	return watermark_at, err
 }
 
-const listCCBillBookAccessHolders = `-- name: ListCCBillBookAccessHolders :many
+const listCCBillEndedBookSubs = `-- name: ListCCBillEndedBookSubs :many
 SELECT s.id, s.rail_subscription_key FROM billing.subscriptions s
 WHERE s.merchant_id = $1::uuid AND s.psp_id = $2::uuid AND s.rail = 'ccbill'
   AND s.rail_subscription_key = ANY($3::text[]) AND s.deleted_at IS NULL
-  AND EXISTS (SELECT 1 FROM billing.product_access pa
-      WHERE pa.merchant_id = s.merchant_id AND pa.source_type = 'grace' AND pa.source_id = s.id::text
-        AND pa.provisional AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL)
+  AND s.status = 'ended' AND s.ended_at IS NOT NULL
 `
 
-type ListCCBillBookAccessHoldersParams struct {
+type ListCCBillEndedBookSubsParams struct {
 	MerchantID uuid.UUID
 	PspID      uuid.UUID
 	Keys       []string
 }
 
-type ListCCBillBookAccessHoldersRow struct {
+type ListCCBillEndedBookSubsRow struct {
 	ID                  uuid.UUID
 	RailSubscriptionKey *string
 }
 
-// The PSP's CCBill subscriptions among keys (billing.rail_subscription_key)
-// holding live access a book supplied that no read has settled.
-func (q *Queries) ListCCBillBookAccessHolders(ctx context.Context, arg ListCCBillBookAccessHoldersParams) ([]ListCCBillBookAccessHoldersRow, error) {
-	rows, err := q.db.Query(ctx, listCCBillBookAccessHolders, arg.MerchantID, arg.PspID, arg.Keys)
+// The PSP's ended CCBill subscriptions among keys (billing.rail_subscription_key)
+// with an ended_at that DataLink expiry/rebill evidence may shorten to paid-through.
+func (q *Queries) ListCCBillEndedBookSubs(ctx context.Context, arg ListCCBillEndedBookSubsParams) ([]ListCCBillEndedBookSubsRow, error) {
+	rows, err := q.db.Query(ctx, listCCBillEndedBookSubs, arg.MerchantID, arg.PspID, arg.Keys)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListCCBillBookAccessHoldersRow
+	var items []ListCCBillEndedBookSubsRow
 	for rows.Next() {
-		var i ListCCBillBookAccessHoldersRow
+		var i ListCCBillEndedBookSubsRow
 		if err := rows.Scan(&i.ID, &i.RailSubscriptionKey); err != nil {
 			return nil, err
 		}

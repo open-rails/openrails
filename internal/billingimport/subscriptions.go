@@ -13,7 +13,6 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -130,7 +129,6 @@ func (l *landing) subscriptions(ctx context.Context) error {
 	freshFacts := map[uuid.UUID]subFact{}
 	byID := map[uuid.UUID]gen.BillingSubscription{}
 	var retry []uuid.UUID
-	var unread []member
 	var ends, fills []endRow
 	endFacts := map[uuid.UUID]subFact{}
 	var prices []priceRow
@@ -237,8 +235,8 @@ func (l *landing) subscriptions(ctx context.Context) error {
 			fresh = append(fresh, row)
 			freshFacts[row.ID] = f
 		case f.d.End == nil:
-			if sub.SyncStatus != string(models.SyncStatusVerified) && sub.Status != string(models.StatusEnded) && sub.ProviderReadAt == nil && keepsProvisionalAccess(f.d.History, l.accessStart()) {
-				unread = append(unread, member{sub.ID, sub.CustomerID, sub.ProductID, nil})
+			if sub.SyncStatus != string(models.SyncStatusVerified) && sub.Status != string(models.StatusEnded) && sub.ProviderReadAt == nil {
+				l.markAccessCustomer(sub.CustomerID)
 			}
 			queuePrice(sub, f.price)
 			if sub.ProviderReadAt == nil {
@@ -277,9 +275,6 @@ func (l *landing) subscriptions(ctx context.Context) error {
 		return err
 	}
 	history = append(history, freshHistory...)
-	if err := l.keepAccess(ctx, unread); err != nil {
-		return err
-	}
 	if err := l.endUnread(ctx, ends, endFacts, byID); err != nil {
 		return err
 	}
@@ -755,7 +750,6 @@ func (l *landing) landFresh(ctx context.Context, rows []landRow, facts map[uuid.
 		landed[s.ID] = true
 	}
 	var ccbill, pending []uuid.UUID
-	var kept []member
 	var history []historyRow
 	for _, r := range rows {
 		f := facts[r.ID]
@@ -763,6 +757,7 @@ func (l *landing) landFresh(ctx context.Context, rows []landRow, facts map[uuid.
 			l.refuseSubscription(f, billing.ImportReasonScheduleHeld, "another subscription landed its provider schedule meanwhile")
 			continue
 		}
+		l.markAccessCustomer(r.CustomerID)
 		if r.PriceID != nil && r.StartedAt != nil {
 			l.mrrIDs = append(l.mrrIDs, r.ID)
 		}
@@ -774,14 +769,6 @@ func (l *landing) landFresh(ctx context.Context, rows []landRow, facts map[uuid.
 				StartsAt:       w.StartsAt.UTC(),
 				EndsAt:         w.EndsAt.UTC(),
 			})
-		}
-		accessStart := l.accessStart()
-		if r.Status == string(models.StatusEnded) {
-			if f.d.End.At.After(accessStart) {
-				kept = append(kept, member{r.ID, r.CustomerID, r.ProductID, &f.d.End.At})
-			}
-		} else if keepsProvisionalAccess(f.d.History, accessStart) {
-			kept = append(kept, member{r.ID, r.CustomerID, r.ProductID, nil})
 		}
 		if r.RailSubscriptionID == nil {
 			// Named by a charge: it holds its access while a read finds its
@@ -802,9 +789,6 @@ func (l *landing) landFresh(ctx context.Context, rows []landRow, facts map[uuid.
 		l.imported(outcome{kind: recordSubscription, source: f.d.SourceID, recordSource: f.recordSource, psp: f.psp, providerRef: f.d.RailSubscriptionID,
 			customer: r.CustomerID, object: r.ID, state: state, observedAt: &l.book.AsOf})
 	}
-	if err := l.keepAccess(ctx, kept); err != nil {
-		return nil, err
-	}
 	// CCBill's reads state no start or price by id: its DataLink history does.
 	if err := reconcile.QueueCCBillHistory(ctx, l.db, ccbill); err != nil {
 		return nil, err
@@ -816,76 +800,21 @@ func (l *landing) landFresh(ctx context.Context, rows []landRow, facts map[uuid.
 	return history, nil
 }
 
-// member is a subscription's customer and the product it grants.
-type member struct {
-	subscription, customer, product uuid.UUID
-	until                           *time.Time
-}
-
-// accessStart is when provisional grace access begins for imported
-// subscriptions: book.AsOf when the dump predates now, so historical access
-// clamped to as_of hands off cleanly to projected provisional access without
-// an artificial cliff between as_of and now.
-func (l *landing) accessStart() time.Time {
-	if !l.book.AsOf.IsZero() && l.book.AsOf.Before(l.now) {
-		return l.book.AsOf.UTC()
+// recomputeAccess projects derived product_access windows for every customer
+// whose subscriptions or book_history changed during this import.
+func (l *landing) recomputeAccess(ctx context.Context) error {
+	if len(l.accessCustomers) == 0 {
+		return nil
 	}
-	return l.now.UTC()
-}
-
-// keepsProvisionalAccess reports whether a live (non-ended) imported
-// subscription should open provisional grace from accessStart. A book that
-// declares no access history fails open until a provider read decides it; a
-// book that declares access history keeps provisional access only when at least
-// one window reaches accessStart (if every declared window already ended
-// strictly before accessStart, the source itself recorded that the customer had
-// no access at book.AsOf).
-func keepsProvisionalAccess(history []billing.DeclaredAccessWindow, accessStart time.Time) bool {
-	if len(history) == 0 {
-		return true
+	ids := make([]uuid.UUID, 0, len(l.accessCustomers))
+	for id := range l.accessCustomers {
+		ids = append(ids, id)
 	}
-	for _, w := range history {
-		if !w.EndsAt.Before(accessStart) {
-			return true
+	slices.SortFunc(ids, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
+	for _, id := range ids {
+		if err := l.ent.RecomputeCustomerAccessAt(ctx, id, l.now); err != nil {
+			return fmt.Errorf("recompute imported access for customer %s: %w", billing.CustomerID(id), err)
 		}
-	}
-	return false
-}
-
-// keepAccess opens each row's product to its member from book.AsOf (capped at
-// now) as renewal grace: until its book's end, or open-ended until a read of
-// its provider decides it (its paid period supersedes the window from its
-// start; its end revokes it). The window is provisional: the read that dates
-// the row's paid-through ends it there (subscriptions.SettleBookAccess). A row
-// whose window is open keeps it.
-func (l *landing) keepAccess(ctx context.Context, rows []member) error {
-	return l.keepAccessFrom(ctx, rows, l.accessStart())
-}
-
-func (l *landing) keepAccessFrom(ctx context.Context, rows []member, start time.Time) error {
-	at := start.UTC()
-	for _, r := range rows {
-		if _, err := l.ent.PushAccess(ctx, entitlements.PushAccessParams{UserID: r.customer.String(), CustomerID: r.customer, ProductID: r.product,
-			NotBefore: &at, Indefinite: r.until == nil, EndsAt: r.until, SourceType: models.AccessSourceGrace, SourceID: r.subscription.String(),
-			Provisional: true}); err != nil {
-			return fmt.Errorf("keep subscription %s's access: %w", billing.SubscriptionID(r.subscription), err)
-		}
-	}
-	return nil
-}
-
-// endAccess ends, from now, the access an unread row kept: its book ended it.
-// An end still ahead keeps its product until then.
-func (l *landing) endAccess(ctx context.Context, sub gen.BillingSubscription, end *billing.DeclaredEnd) error {
-	reason := models.AccessRevokeAdmin
-	if end.CancelType == billing.CancelTypeChargeback {
-		reason = models.AccessRevokeChargeback
-	}
-	if err := l.ent.RevokeSourcesForSubscriptionAsOf(ctx, sub.CustomerID.String(), sub.ID, l.now, reason, models.AccessSourceGrace); err != nil {
-		return err
-	}
-	if end.At.After(l.now) {
-		return l.keepAccessFrom(ctx, []member{{sub.ID, sub.CustomerID, sub.ProductID, &end.At}}, l.now)
 	}
 	return nil
 }
@@ -923,9 +852,7 @@ func (l *landing) endUnread(ctx context.Context, rows []endRow, facts map[uuid.U
 			if sub.RailSubscriptionID != nil && needsImportRead(sub.Status, sub.EndedAt, sub.StartedAt, sub.PriceID, l.now) {
 				l.reads = append(l.reads, r.ID)
 			}
-			if err := l.endAccess(ctx, sub, f.d.End); err != nil {
-				return err
-			}
+			l.markAccessCustomer(sub.CustomerID)
 			l.updated(l.heldOutcome(f, sub, ""))
 		} else {
 			o := l.heldOutcome(f, held[r.ID], "")
@@ -965,9 +892,7 @@ func (l *landing) applyFillCancels(ctx context.Context, rows []endRow, facts map
 			l.mrrIDs = append(l.mrrIDs, c.ID)
 		}
 		if sub.ProviderReadAt == nil && c.EndedAt != nil && (sub.EndedAt == nil || !sub.EndedAt.Equal(*c.EndedAt)) {
-			if err := l.endAccess(ctx, sub, facts[c.ID].d.End); err != nil {
-				return nil, err
-			}
+			l.markAccessCustomer(sub.CustomerID)
 		}
 	}
 	return filled, nil
@@ -1107,6 +1032,11 @@ func (l *landing) landHistory(ctx context.Context, rows []historyRow) (map[uuid.
 	ids := make(map[uuid.UUID]bool, len(inserted))
 	for _, id := range inserted {
 		ids[id] = true
+	}
+	for _, r := range rows {
+		if ids[r.SubscriptionID] {
+			l.markAccessCustomer(r.CustomerID)
+		}
 	}
 	return ids, nil
 }

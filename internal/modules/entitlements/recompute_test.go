@@ -1,0 +1,568 @@
+package entitlements
+
+import (
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+
+	"github.com/open-rails/openrails/internal/db/models"
+)
+
+func ptrTime(t time.Time) *time.Time                                   { u := t.UTC(); return &u }
+func ptrInt(v int) *int                                                { return &v }
+func ptrCancel(c models.CancelType) *models.CancelType                 { return &c }
+func ptrReason(r models.AccessRevokeReason) *models.AccessRevokeReason { return &r }
+
+func findWindows(ws []ProjectedWindow, source models.AccessSourceType) []ProjectedWindow {
+	var out []ProjectedWindow
+	for _, w := range ws {
+		if w.SourceType == source {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+func TestComputeCustomerAccess_ActivePolicies(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	periodStart := now.Add(-3 * 24 * time.Hour)
+	periodEnd := now.Add(4 * 24 * time.Hour) // 7d period -> RenewalGraceDuration = 16h48m
+	subID := uuid.New()
+	prodID := uuid.New()
+
+	baseSub := func(policy models.CollectionPolicy) SubscriptionFact {
+		return SubscriptionFact{
+			ID:                            subID,
+			ProductID:                     prodID,
+			Status:                        models.StatusActive,
+			CollectionPolicy:              policy,
+			CurrentPeriodStartsAt:         ptrTime(periodStart),
+			CurrentPeriodEndsAt:           ptrTime(periodEnd),
+			ProviderAccessDefaultSnapshot: true,
+			ProviderReadAt:                ptrTime(now.Add(-time.Hour)),
+		}
+	}
+	paidRow := ExistingAccessRow{
+		ID:            uuid.New(),
+		ProductID:     prodID,
+		SourceType:    models.AccessSourceSubscription,
+		SourceID:      subID.String(),
+		StartsAt:      periodStart,
+		EndsAt:        ptrTime(periodEnd),
+		GrantedEndsAt: ptrTime(periodEnd),
+	}
+
+	tests := []struct {
+		name          string
+		collectionPol models.CollectionPolicy
+		inFlight      bool
+		dunningPolicy DunningAccessPolicy
+		wantGrace     bool
+		wantGraceEnd  *time.Time
+	}{
+		{
+			name:          "engine active keep emits open-ended grace",
+			collectionPol: models.CollectionPolicyEngine,
+			dunningPolicy: DunningAccessPolicy{SuspendWhenHeld: false},
+			wantGrace:     true,
+			wantGraceEnd:  nil,
+		},
+		{
+			name:          "engine active suspend emits bounded grace",
+			collectionPol: models.CollectionPolicyEngine,
+			dunningPolicy: DunningAccessPolicy{SuspendWhenHeld: true},
+			wantGrace:     true,
+			wantGraceEnd:  ptrTime(periodEnd.Add(RenewalGraceDuration(7 * 24 * time.Hour))),
+		},
+		{
+			name:          "engine active suspend with in-flight submission keeps open-ended grace",
+			collectionPol: models.CollectionPolicyEngine,
+			inFlight:      true,
+			dunningPolicy: DunningAccessPolicy{SuspendWhenHeld: true},
+			wantGrace:     true,
+			wantGraceEnd:  nil,
+		},
+		{
+			name:          "nmi_schedule active under suspend keeps open-ended grace",
+			collectionPol: models.CollectionPolicyNMISchedule,
+			dunningPolicy: DunningAccessPolicy{SuspendWhenHeld: true},
+			wantGrace:     true,
+			wantGraceEnd:  nil,
+		},
+		{
+			name:          "provider active under suspend keeps open-ended grace",
+			collectionPol: models.CollectionPolicyProvider,
+			dunningPolicy: DunningAccessPolicy{SuspendWhenHeld: true},
+			wantGrace:     true,
+			wantGraceEnd:  nil,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			sub := baseSub(tc.collectionPol)
+			sub.HasInFlightCollection = tc.inFlight
+			got := ComputeCustomerAccess(RecomputeInput{
+				Subscriptions: []SubscriptionFact{sub},
+				Existing:      []ExistingAccessRow{paidRow},
+				Policy:        tc.dunningPolicy,
+				Now:           now,
+			})
+			graces := findWindows(got, models.AccessSourceGrace)
+			if !tc.wantGrace {
+				require.Empty(t, graces)
+				return
+			}
+			require.Len(t, graces, 1)
+			require.True(t, graces[0].StartsAt.Equal(periodEnd))
+			if tc.wantGraceEnd == nil {
+				require.Nil(t, graces[0].EndsAt)
+			} else {
+				require.NotNil(t, graces[0].EndsAt)
+				require.True(t, graces[0].EndsAt.Equal(*tc.wantGraceEnd), "got %s want %s", graces[0].EndsAt, tc.wantGraceEnd)
+			}
+		})
+	}
+}
+
+func TestComputeCustomerAccess_PastDueKeepVsSuspend(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	periodStart := now.Add(-10 * 24 * time.Hour)
+	periodEnd := now.Add(-3 * 24 * time.Hour)
+	subID := uuid.New()
+	prodID := uuid.New()
+	staleGraceID := uuid.New()
+
+	sub := SubscriptionFact{
+		ID:                            subID,
+		ProductID:                     prodID,
+		Status:                        models.StatusPastDue,
+		CollectionPolicy:              models.CollectionPolicyNMISchedule,
+		CurrentPeriodStartsAt:         ptrTime(periodStart),
+		CurrentPeriodEndsAt:           ptrTime(periodEnd),
+		ProviderAccessDefaultSnapshot: true,
+		ProviderReadAt:                ptrTime(now.Add(-time.Hour)),
+	}
+	paidRow := ExistingAccessRow{
+		ID:            uuid.New(),
+		ProductID:     prodID,
+		SourceType:    models.AccessSourceSubscription,
+		SourceID:      subID.String(),
+		StartsAt:      periodStart,
+		EndsAt:        ptrTime(periodEnd),
+		GrantedEndsAt: ptrTime(periodEnd),
+	}
+	staleGrace := ExistingAccessRow{
+		ID:         staleGraceID,
+		ProductID:  prodID,
+		SourceType: models.AccessSourceGrace,
+		SourceID:   subID.String(),
+		StartsAt:   periodEnd,
+		EndsAt:     nil,
+	}
+
+	t.Run("keep retains open-ended grace in place", func(t *testing.T) {
+		got := ComputeCustomerAccess(RecomputeInput{
+			Subscriptions: []SubscriptionFact{sub},
+			Existing:      []ExistingAccessRow{paidRow, staleGrace},
+			Policy:        DunningAccessPolicy{SuspendDuringDunning: false},
+			Now:           now,
+		})
+		diff := PlanAccessDiff([]ExistingAccessRow{paidRow, staleGrace}, got, now)
+		require.Empty(t, diff.Inserts)
+		require.Empty(t, diff.Updates)
+		require.Empty(t, diff.HardDeleteGrace)
+		require.Empty(t, diff.SoftDeletes)
+	})
+
+	t.Run("suspend revokes started stale grace and never resurrects past_due access", func(t *testing.T) {
+		got := ComputeCustomerAccess(RecomputeInput{
+			Subscriptions: []SubscriptionFact{sub},
+			Existing:      []ExistingAccessRow{paidRow, staleGrace},
+			Policy:        DunningAccessPolicy{SuspendDuringDunning: true},
+			Now:           now,
+		})
+		graces := findWindows(got, models.AccessSourceGrace)
+		require.Len(t, graces, 1)
+		require.NotNil(t, graces[0].RevokedAt)
+		require.True(t, graces[0].RevokedAt.Equal(now))
+		require.NotNil(t, graces[0].RevokeReason)
+		require.Equal(t, models.AccessRevokeDunning, *graces[0].RevokeReason)
+
+		diff := PlanAccessDiff([]ExistingAccessRow{paidRow, staleGrace}, got, now)
+		require.Empty(t, diff.Inserts)
+		require.Len(t, diff.Updates, 1)
+		require.Equal(t, staleGraceID, *diff.Updates[0].ExistingID)
+		require.Equal(t, []uuid.UUID{staleGraceID}, diff.EndedIDs)
+	})
+
+	t.Run("suspend with no existing grace emits zero grace", func(t *testing.T) {
+		got := ComputeCustomerAccess(RecomputeInput{
+			Subscriptions: []SubscriptionFact{sub},
+			Existing:      []ExistingAccessRow{paidRow},
+			Policy:        DunningAccessPolicy{SuspendDuringDunning: true},
+			Now:           now,
+		})
+		require.Empty(t, findWindows(got, models.AccessSourceGrace))
+	})
+}
+
+func TestComputeCustomerAccess_DecoupledDurationAndCanceled(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	periodStart := now.Add(-2 * 24 * time.Hour)
+	periodEnd := now.Add(28 * 24 * time.Hour) // 30d billing period
+	subID := uuid.New()
+	prodID := uuid.New()
+
+	t.Run("shorter decoupled access duration emits no grace", func(t *testing.T) {
+		sub := SubscriptionFact{
+			ID:                            subID,
+			ProductID:                     prodID,
+			Status:                        models.StatusActive,
+			CollectionPolicy:              models.CollectionPolicyEngine,
+			CurrentPeriodStartsAt:         ptrTime(periodStart),
+			CurrentPeriodEndsAt:           ptrTime(periodEnd),
+			AccessDurationHoursSnapshot:   ptrInt(24 * 7), // 7d access inside 30d billing
+			ProviderAccessDefaultSnapshot: false,
+		}
+		got := ComputeCustomerAccess(RecomputeInput{
+			Subscriptions: []SubscriptionFact{sub},
+			Now:           now,
+		})
+		require.Empty(t, findWindows(got, models.AccessSourceGrace))
+	})
+
+	t.Run("cancel_at_period_end removes unstarted grace and keeps paid window", func(t *testing.T) {
+		sub := SubscriptionFact{
+			ID:                            subID,
+			ProductID:                     prodID,
+			Status:                        models.StatusActive,
+			CollectionPolicy:              models.CollectionPolicyEngine,
+			CancelAtPeriodEnd:             true,
+			CanceledAt:                    ptrTime(now),
+			CurrentPeriodStartsAt:         ptrTime(periodStart),
+			CurrentPeriodEndsAt:           ptrTime(periodEnd),
+			ProviderAccessDefaultSnapshot: true,
+		}
+		paidRow := ExistingAccessRow{
+			ID:            uuid.New(),
+			ProductID:     prodID,
+			SourceType:    models.AccessSourceSubscription,
+			SourceID:      subID.String(),
+			StartsAt:      periodStart,
+			EndsAt:        ptrTime(periodEnd),
+			GrantedEndsAt: ptrTime(periodEnd),
+		}
+		futureGrace := ExistingAccessRow{
+			ID:         uuid.New(),
+			ProductID:  prodID,
+			SourceType: models.AccessSourceGrace,
+			SourceID:   subID.String(),
+			StartsAt:   periodEnd, // strictly in future
+			EndsAt:     nil,
+		}
+		got := ComputeCustomerAccess(RecomputeInput{
+			Subscriptions: []SubscriptionFact{sub},
+			Existing:      []ExistingAccessRow{paidRow, futureGrace},
+			Now:           now,
+		})
+		require.Len(t, findWindows(got, models.AccessSourceSubscription), 1)
+		require.Empty(t, findWindows(got, models.AccessSourceGrace))
+
+		diff := PlanAccessDiff([]ExistingAccessRow{paidRow, futureGrace}, got, now)
+		require.Equal(t, []uuid.UUID{futureGrace.ID}, diff.HardDeleteGrace)
+		require.Empty(t, diff.SoftDeletes)
+	})
+
+	t.Run("chargeback ended bounds live subscription window at canceled_at", func(t *testing.T) {
+		cbAt := now.Add(-time.Hour)
+		sub := SubscriptionFact{
+			ID:                            subID,
+			ProductID:                     prodID,
+			Status:                        models.StatusEnded,
+			CancelType:                    ptrCancel(models.CancelTypeChargeback),
+			CanceledAt:                    ptrTime(cbAt),
+			EndedAt:                       ptrTime(cbAt),
+			CollectionPolicy:              models.CollectionPolicyNMISchedule,
+			CurrentPeriodStartsAt:         ptrTime(periodStart),
+			CurrentPeriodEndsAt:           ptrTime(periodEnd),
+			ProviderAccessDefaultSnapshot: true,
+		}
+		liveSub := ExistingAccessRow{
+			ID:            uuid.New(),
+			ProductID:     prodID,
+			SourceType:    models.AccessSourceSubscription,
+			SourceID:      subID.String(),
+			StartsAt:      periodStart,
+			EndsAt:        ptrTime(periodEnd),
+			GrantedEndsAt: ptrTime(periodEnd),
+		}
+		got := ComputeCustomerAccess(RecomputeInput{
+			Subscriptions: []SubscriptionFact{sub},
+			Existing:      []ExistingAccessRow{liveSub},
+			Now:           now,
+		})
+		subs := findWindows(got, models.AccessSourceSubscription)
+		require.Len(t, subs, 1)
+		require.NotNil(t, subs[0].EndsAt)
+		require.True(t, subs[0].EndsAt.Equal(cbAt))
+		require.Empty(t, findWindows(got, models.AccessSourceGrace))
+	})
+}
+
+func TestComputeCustomerAccess_RefundAndFKSafety(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	periodStart := now.Add(-2 * 24 * time.Hour)
+	periodEnd := now.Add(28 * 24 * time.Hour)
+	subID := uuid.New()
+	prodID := uuid.New()
+	payID := uuid.New()
+
+	t.Run("refund_access_revoked revokes paid window and suppresses renewal grace", func(t *testing.T) {
+		sub := SubscriptionFact{
+			ID:                            subID,
+			ProductID:                     prodID,
+			Status:                        models.StatusActive,
+			CollectionPolicy:              models.CollectionPolicyEngine,
+			CurrentPeriodStartsAt:         ptrTime(periodStart),
+			CurrentPeriodEndsAt:           ptrTime(periodEnd),
+			ProviderAccessDefaultSnapshot: true,
+		}
+		paidRow := ExistingAccessRow{
+			ID:            uuid.New(),
+			ProductID:     prodID,
+			SourceType:    models.AccessSourceSubscription,
+			SourceID:      subID.String(),
+			PaymentID:     &payID,
+			StartsAt:      periodStart,
+			EndsAt:        ptrTime(periodEnd),
+			GrantedEndsAt: ptrTime(periodEnd),
+		}
+		futureGrace := ExistingAccessRow{
+			ID:         uuid.New(),
+			ProductID:  prodID,
+			SourceType: models.AccessSourceGrace,
+			SourceID:   subID.String(),
+			StartsAt:   periodEnd,
+			EndsAt:     nil,
+		}
+		got := ComputeCustomerAccess(RecomputeInput{
+			Subscriptions: []SubscriptionFact{sub},
+			PaidPeriods: []PaidPeriodFact{{
+				SubscriptionID:      subID,
+				ProductID:           prodID,
+				PaymentID:           &payID,
+				StartsAt:            ptrTime(periodStart),
+				EndsAt:              ptrTime(periodEnd),
+				RefundAccessRevoked: true,
+			}},
+			Existing: []ExistingAccessRow{paidRow, futureGrace},
+			Now:      now,
+		})
+		subs := findWindows(got, models.AccessSourceSubscription)
+		require.Len(t, subs, 1)
+		require.NotNil(t, subs[0].RevokedAt)
+		require.Equal(t, models.AccessRevokeRefund, *subs[0].RevokeReason)
+		require.Empty(t, findWindows(got, models.AccessSourceGrace))
+	})
+
+	t.Run("referenced purchase row retracted via soft-delete never hard-deleted", func(t *testing.T) {
+		purchaseID := uuid.New()
+		futurePurchase := ExistingAccessRow{
+			ID:                      purchaseID,
+			ProductID:               prodID,
+			SourceType:              models.AccessSourcePurchase,
+			SourceID:                payID.String(),
+			PaymentID:               &payID,
+			StartsAt:                now.Add(time.Hour), // future
+			EndsAt:                  ptrTime(now.Add(25 * time.Hour)),
+			GrantedEndsAt:           ptrTime(now.Add(25 * time.Hour)),
+			ReferencedByInvoiceLine: true,
+			PaymentRefundRevoked:    true,
+		}
+		got := ComputeCustomerAccess(RecomputeInput{
+			Existing: []ExistingAccessRow{futurePurchase},
+			Now:      now,
+		})
+		require.Empty(t, got)
+		diff := PlanAccessDiff([]ExistingAccessRow{futurePurchase}, got, now)
+		require.Empty(t, diff.HardDeleteGrace)
+		require.Equal(t, []uuid.UUID{purchaseID}, diff.SoftDeletes)
+	})
+
+	t.Run("FK-referenced grace row is soft-deleted rather than hard-deleted", func(t *testing.T) {
+		graceID := uuid.New()
+		fkGrace := ExistingAccessRow{
+			ID:                      graceID,
+			ProductID:               prodID,
+			SourceType:              models.AccessSourceGrace,
+			SourceID:                subID.String(),
+			StartsAt:                now.Add(time.Hour),
+			EndsAt:                  nil,
+			ReferencedByInvoiceLine: true,
+		}
+		diff := PlanAccessDiff([]ExistingAccessRow{fkGrace}, nil, now)
+		require.Empty(t, diff.HardDeleteGrace)
+		require.Equal(t, []uuid.UUID{graceID}, diff.SoftDeletes)
+	})
+}
+
+func TestComputeCustomerAccess_BookHistoryAndImports(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	asOf := now.Add(-2 * 24 * time.Hour)
+	histStart := asOf.Add(-60 * 24 * time.Hour)
+	subID := uuid.New()
+	prodID := uuid.New()
+
+	unreadActiveSub := SubscriptionFact{
+		ID:                            subID,
+		ProductID:                     prodID,
+		Status:                        models.StatusActive,
+		CollectionPolicy:              models.CollectionPolicyNMISchedule,
+		ProviderAccessDefaultSnapshot: true,
+		BookAsOf:                      ptrTime(asOf),
+	}
+
+	t.Run("history reaching book.AsOf bridges seamlessly with zero valley", func(t *testing.T) {
+		bh := ExistingAccessRow{
+			ID:            uuid.New(),
+			ProductID:     prodID,
+			SourceType:    models.AccessSourceBookHistory,
+			SourceID:      subID.String(),
+			StartsAt:      histStart,
+			EndsAt:        ptrTime(asOf),
+			GrantedEndsAt: ptrTime(asOf),
+		}
+		got := ComputeCustomerAccess(RecomputeInput{
+			Subscriptions: []SubscriptionFact{unreadActiveSub},
+			Existing:      []ExistingAccessRow{bh},
+			Now:           now,
+		})
+		graces := findWindows(got, models.AccessSourceGrace)
+		require.Len(t, graces, 1)
+		require.True(t, graces[0].StartsAt.Equal(asOf), "grace anchors at book.AsOf for zero valley")
+		require.Nil(t, graces[0].EndsAt)
+		require.Len(t, findWindows(got, models.AccessSourceBookHistory), 1)
+	})
+
+	t.Run("history ending strictly before book.AsOf opens NO grace", func(t *testing.T) {
+		expiredEnd := asOf.Add(-5 * 24 * time.Hour)
+		bh := ExistingAccessRow{
+			ID:            uuid.New(),
+			ProductID:     prodID,
+			SourceType:    models.AccessSourceBookHistory,
+			SourceID:      subID.String(),
+			StartsAt:      histStart,
+			EndsAt:        ptrTime(expiredEnd),
+			GrantedEndsAt: ptrTime(expiredEnd),
+		}
+		got := ComputeCustomerAccess(RecomputeInput{
+			Subscriptions: []SubscriptionFact{unreadActiveSub},
+			Existing:      []ExistingAccessRow{bh},
+			Now:           now,
+		})
+		require.Empty(t, findWindows(got, models.AccessSourceGrace))
+		require.Len(t, findWindows(got, models.AccessSourceBookHistory), 1)
+	})
+
+	t.Run("omitted history fails open at book.AsOf", func(t *testing.T) {
+		got := ComputeCustomerAccess(RecomputeInput{
+			Subscriptions: []SubscriptionFact{unreadActiveSub},
+			Now:           now,
+		})
+		graces := findWindows(got, models.AccessSourceGrace)
+		require.Len(t, graces, 1)
+		require.True(t, graces[0].StartsAt.Equal(asOf))
+		require.Nil(t, graces[0].EndsAt)
+	})
+
+	t.Run("book_history clamps before earlier verified subscription window", func(t *testing.T) {
+		verifiedStart := asOf.Add(-10 * 24 * time.Hour)
+		verifiedEnd := asOf.Add(20 * 24 * time.Hour)
+		bh := ExistingAccessRow{
+			ID:            uuid.New(),
+			ProductID:     prodID,
+			SourceType:    models.AccessSourceBookHistory,
+			SourceID:      subID.String(),
+			StartsAt:      histStart,
+			EndsAt:        ptrTime(asOf),
+			GrantedEndsAt: ptrTime(asOf),
+		}
+		verifiedSub := unreadActiveSub
+		verifiedSub.ProviderReadAt = ptrTime(now)
+		verifiedSub.CurrentPeriodStartsAt = ptrTime(verifiedStart)
+		verifiedSub.CurrentPeriodEndsAt = ptrTime(verifiedEnd)
+
+		got := ComputeCustomerAccess(RecomputeInput{
+			Subscriptions: []SubscriptionFact{verifiedSub},
+			Existing:      []ExistingAccessRow{bh},
+			Now:           now,
+		})
+		bhs := findWindows(got, models.AccessSourceBookHistory)
+		require.Len(t, bhs, 1)
+		require.NotNil(t, bhs[0].EndsAt)
+		require.True(t, bhs[0].EndsAt.Equal(verifiedStart), "book_history clamped at verified subscription start")
+		require.True(t, bhs[0].GrantedEndsAt.Equal(asOf), "granted_ends_at preserved")
+	})
+
+	t.Run("ended imported sub shortens grace in place preserving ID and granted_ends_at", func(t *testing.T) {
+		bookEnd := now.Add(300 * 24 * time.Hour)
+		paidEnd := now.Add(5 * 24 * time.Hour)
+		graceID := uuid.New()
+		endedSub := SubscriptionFact{
+			ID:                            subID,
+			ProductID:                     prodID,
+			Status:                        models.StatusEnded,
+			CancelType:                    ptrCancel(models.CancelTypeUser),
+			EndedAt:                       ptrTime(paidEnd),
+			CollectionPolicy:              models.CollectionPolicyProvider,
+			ProviderAccessDefaultSnapshot: true,
+			BookAsOf:                      ptrTime(asOf),
+		}
+		existingGrace := ExistingAccessRow{
+			ID:            graceID,
+			ProductID:     prodID,
+			SourceType:    models.AccessSourceGrace,
+			SourceID:      subID.String(),
+			StartsAt:      asOf,
+			EndsAt:        ptrTime(bookEnd),
+			GrantedEndsAt: ptrTime(bookEnd),
+		}
+		got := ComputeCustomerAccess(RecomputeInput{
+			Subscriptions: []SubscriptionFact{endedSub},
+			Existing:      []ExistingAccessRow{existingGrace},
+			Now:           now,
+		})
+		graces := findWindows(got, models.AccessSourceGrace)
+		require.Len(t, graces, 1)
+		require.NotNil(t, graces[0].ExistingID)
+		require.Equal(t, graceID, *graces[0].ExistingID)
+		require.True(t, graces[0].EndsAt.Equal(paidEnd))
+		require.True(t, graces[0].GrantedEndsAt.Equal(bookEnd))
+	})
+
+	t.Run("manual grants are preserved verbatim untouched", func(t *testing.T) {
+		grantID := uuid.New()
+		grantEnd := now.Add(100 * 24 * time.Hour)
+		manualGrant := ExistingAccessRow{
+			ID:            grantID,
+			ProductID:     prodID,
+			SourceType:    models.AccessSourceGrant,
+			SourceID:      "comp-1",
+			StartsAt:      now.Add(-24 * time.Hour),
+			EndsAt:        ptrTime(grantEnd),
+			GrantedEndsAt: ptrTime(grantEnd),
+		}
+		got := ComputeCustomerAccess(RecomputeInput{
+			Existing: []ExistingAccessRow{manualGrant},
+			Now:      now,
+		})
+		diff := PlanAccessDiff([]ExistingAccessRow{manualGrant}, got, now)
+		require.Empty(t, diff.Inserts)
+		require.Empty(t, diff.Updates)
+		require.Empty(t, diff.HardDeleteGrace)
+		require.Empty(t, diff.SoftDeletes)
+	})
+}
