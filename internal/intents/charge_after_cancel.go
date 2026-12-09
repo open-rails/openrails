@@ -11,6 +11,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/internal/db"
@@ -35,27 +36,39 @@ const chargeAfterCancelRefundKey = "charge_after_cancel"
 const ChargeAfterCancelRefundWindow = 30 * 24 * time.Hour
 
 // RefundChargeAfterCancel records, in d's transaction, that payment was
-// collected on a subscription canceled before it, and queues the payment's
-// full refund. It acts once per payment: a record of it, open or not, means
-// the charge was already handled. A charge no refund is queued
-// for (CCBill, or too old) is critical: a person refunds it.
-func RefundChargeAfterCancel(ctx context.Context, d *db.DB, payment *models.Payment, clock clockwork.Clock) error {
+// collected on a subscription canceled before it, grants it no access, and
+// queues the payment's full refund. It acts once per payment: a record of it,
+// open or not, means the charge was already handled. A charge no refund is
+// queued for (CCBill, or too old) is critical: a person refunds it.
+func RefundChargeAfterCancel(ctx context.Context, d *db.DB, payment *models.Payment, clock clockwork.Clock) (refundQueued bool, err error) {
 	if d == nil || d.Pool() != nil || payment == nil {
-		return errors.New("charge-after-cancel refund requires the recording transaction")
+		return false, errors.New("charge-after-cancel refund requires the recording transaction")
 	}
 	mid, err := merchant.Require(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if recorded, err := d.Gen(ctx).IncidentItemRecorded(ctx, gen.IncidentItemRecordedParams{MerchantID: mid.UUID(), Type: incidents.ChargeUnexpected, Key: chargeAfterCancelSubject(payment.ID)}); err != nil || recorded {
-		return err
+	q := d.Gen(ctx)
+	if err := q.MarkPaymentAccessRevoked(ctx, gen.MarkPaymentAccessRevokedParams{MerchantID: mid.UUID(), PaymentID: payment.ID}); err != nil {
+		return false, err
+	}
+	key := RefundIdempotencyKey(payment.ID, chargeAfterCancelRefundKey)
+	recorded, err := q.IncidentItemRecorded(ctx, gen.IncidentItemRecordedParams{MerchantID: mid.UUID(), Type: incidents.ChargeUnexpected, Key: chargeAfterCancelSubject(payment.ID)})
+	if err != nil {
+		return false, err
+	}
+	if recorded {
+		_, err := q.GetActionByIdempotencyKey(ctx, gen.GetActionByIdempotencyKeyParams{MerchantID: mid.UUID(), IdempotencyKey: key})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		return err == nil, err
 	}
 	clock = timeutil.FirstClock(clock)
 	refund := ""
 	if clock.Now().Sub(payment.OccurredAt) <= ChargeAfterCancelRefundWindow {
-		key := RefundIdempotencyKey(payment.ID, chargeAfterCancelRefundKey)
 		if refund, err = queueChargeAfterCancelRefund(ctx, d, mid.UUID(), payment, key, clock); err != nil {
-			return err
+			return false, err
 		}
 	}
 	evidence := map[string]any{
@@ -75,11 +88,11 @@ func RefundChargeAfterCancel(ctx context.Context, d *db.DB, payment *models.Paym
 	}
 	raw, err := json.Marshal(evidence)
 	if err != nil {
-		return err
+		return false, err
 	}
-	_, err = incidents.Raise(ctx, d.Gen(ctx), incidents.Incident{Merchant: mid.UUID(), PSP: payment.PspID, Type: incidents.ChargeUnexpected, Subject: ChargeAfterCancel,
+	_, err = incidents.Raise(ctx, q, incidents.Incident{Merchant: mid.UUID(), PSP: payment.PspID, Type: incidents.ChargeUnexpected, Subject: ChargeAfterCancel,
 		Severity: severity, Action: action, Evidence: raw}, incidents.Item{Key: chargeAfterCancelSubject(payment.ID), Body: raw})
-	return err
+	return refund != "", err
 }
 
 // chargeAfterCancelSubject is a payment's item under ChargeAfterCancel.

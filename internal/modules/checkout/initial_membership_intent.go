@@ -515,15 +515,21 @@ func (h *InitialMembershipIntentHandler) complete(ctx context.Context, in gen.Bi
 				}
 				attemptPaymentID = &p.Terms.PaymentID
 				if upgraded.Status == models.StatusEnded {
-					evidence["message"] = "Subscription ended before the upgrade settled; the charge is refunded"
+					evidence["message"] = "Subscription ended before the upgrade settled; nothing was charged"
 					if paid {
 						clock := h.Collector.Clock()
 						payment, err := payments.NewPaymentService(d, clock).GetByID(ctx, p.Terms.PaymentID)
 						if err != nil {
 							return err
 						}
-						if err := intents.RefundChargeAfterCancel(ctx, d, payment, clock); err != nil {
+						refundQueued, err := intents.RefundChargeAfterCancel(ctx, d, payment, clock)
+						if err != nil {
 							return err
+						}
+						if refundQueued {
+							evidence["message"] = "Subscription ended before the upgrade settled; this charge is being refunded"
+						} else {
+							evidence["message"] = "Subscription ended before the upgrade settled; the merchant will refund this charge"
 						}
 					}
 				} else if paid && p.Initiator() == charge.InitiatorCustomer {
