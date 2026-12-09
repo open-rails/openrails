@@ -40,9 +40,9 @@ func (s *Server) serveMetrics(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	var runtime *app.Runtime
 	var abuse *abusestate.Store
-	if s != nil {
+	if s != nil && s.runtime != nil {
 		runtime = s.runtime
-		abuse = s.abuseState()
+		abuse = s.runtime.AbuseState
 	}
 	deps, _ := runtime.Ready(ctx)
 	var workers []billing.WorkerHealth

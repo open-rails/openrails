@@ -13,24 +13,20 @@ import (
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/http/router"
-
-	"github.com/open-rails/openrails/internal/abusestate"
 	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/internal/billingauth"
-	"github.com/open-rails/openrails/internal/captcha"
 	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/internal/http/embedhttp"
 	"github.com/open-rails/openrails/internal/http/middleware"
+	"github.com/open-rails/openrails/internal/http/router"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/paymentpage"
-	"github.com/open-rails/openrails/internal/shared/iputil"
 	"github.com/open-rails/openrails/server/internal/controlplane"
 )
 
 type Dependencies struct {
 	CustomerAdmissionPolicy func(context.Context, auth.Verified, config.CustomerBinding) error
-	Config                  *billing.Config
 	Runtime                 *app.Runtime
 	// ControlPlane is the standalone server's control plane over its own
 	// AuthKit, whose Authenticator says who every request is. Required: the
@@ -61,7 +57,6 @@ type Dependencies struct {
 
 type Server struct {
 	customerAdmissionPolicy func(context.Context, auth.Verified, config.CustomerBinding) error
-	cfg                     *billing.Config
 	runtime                 *app.Runtime
 	// starting fails readiness while the process's background work starts
 	// (Starting), and draining while the process stops (Drain).
@@ -76,7 +71,6 @@ type Server struct {
 	consoleDir   consoleDirectory
 	// resource is Dependencies'.
 	resource     string
-	captchaStore *captcha.ChallengeStore
 	adminLimiter *middleware.AdminOperationLimiter
 	// consoleAssets is the host/binary-supplied admin console build.
 	consoleAssets fs.FS
@@ -92,11 +86,9 @@ type Server struct {
 	// (the control plane is mandatory on this surface).
 	merchants *merchants.Service
 
-	// browserTierRoutes tracks which registered patterns get the static
-	// permissive CORS policy: every API route a browser calls with a
-	// bearer credential, the admin API's included. Never nil once New() has
-	// run.
-	browserTierRoutes *middleware.BrowserTierRoutes
+	// routes tracks every registered pattern and which ones belong to the
+	// permissive-CORS browser tier.
+	routes embedhttp.RouteRecorder
 
 	// publicHandler is the single "full surface" HTTP handler: health + user +
 	// self/customer + merchant + control-plane auth + webhook routes AND the
@@ -105,12 +97,7 @@ type Server struct {
 	// (one HTTP stack everywhere).
 	publicHandler http.Handler
 
-	// routeTable records every registered route pattern (ServeMux syntax), the
-	// standalone surface's introspectable route table for the parity test.
-	routeTable      []string
-	nativeRoutes    *router.Table
-	nativeBrowser   map[string]bool
-	sharedRateLimit middleware.HTTPMiddleware
+	nativeRoutes *router.Table
 	// checkoutOrigin, paymentHost and paymentHandler are the checkout origin,
 	// its Host and its surface; the public handler sends its requests there.
 	checkoutOrigin string
@@ -120,34 +107,17 @@ type Server struct {
 }
 
 // recordRoute appends a registered pattern to the server's route table.
-func (s *Server) recordRoute(pattern string) {
-	s.routeTable = append(s.routeTable, pattern)
-}
+func (s *Server) recordRoute(pattern string) { s.routes.Record(pattern) }
 
 // recordBrowserRoute is recordRoute plus browser-tier CORS registration: the
 // API routes browsers call with a bearer credential (configuration,
 // purchase, self-service, staff and programmatic) get PermissiveCORSHTTP's
 // static `*` policy; webhooks, AuthKit's own routes and the console are
-// recorded without it. Lazily initializes browserTierRoutes so hand-built
-// *Server{} unit tests that skip New() still behave correctly.
-func (s *Server) recordBrowserRoute(pattern string) {
-	if s.nativeBrowser == nil {
-		s.nativeBrowser = map[string]bool{}
-	}
-	s.nativeBrowser[pattern] = true
-	s.recordRoute(pattern)
-	if s.browserTierRoutes == nil {
-		s.browserTierRoutes = middleware.NewBrowserTierRoutes()
-	}
-	s.browserTierRoutes.Add(pattern)
-}
+// recorded without it.
+func (s *Server) recordBrowserRoute(pattern string) { s.routes.RecordBrowser(pattern) }
 
 // RouteTable returns the registered route surface (guard tests).
-func (s *Server) RouteTable() []string {
-	out := make([]string, len(s.routeTable))
-	copy(out, s.routeTable)
-	return out
-}
+func (s *Server) RouteTable() []string { return s.routes.Patterns() }
 
 // handle registers a plain net/http handler on the mux and records it.
 func (s *Server) handle(mux router.Registrar, pattern string, h http.Handler) {
@@ -170,19 +140,16 @@ func New(logger *slog.Logger, deps Dependencies) (*Server, error) {
 
 	s := &Server{
 		customerAdmissionPolicy: deps.CustomerAdmissionPolicy,
-		cfg:                     deps.Config,
 		runtime:                 deps.Runtime,
 		auth:                    deps.ControlPlane.Core().Authenticator(),
 		controlPlane:            deps.ControlPlane,
 		resource:                deps.Resource,
-		captchaStore:            deps.Runtime.CaptchaStore,
 		adminLimiter:            middleware.NewAdminOperationLimiter(logger, deps.Runtime.AbuseState),
 		consoleAssets:           deps.ConsoleAssets,
 		consoleOff:              deps.ConsoleDisabled,
 		provision:               deps.ProvisionMerchant,
 		collect:                 deps.Collect,
 		groups:                  deps.RouteGroups,
-		browserTierRoutes:       middleware.NewBrowserTierRoutes(),
 		Log:                     logger,
 	}
 
@@ -235,86 +202,23 @@ func New(logger *slog.Logger, deps Dependencies) (*Server, error) {
 		return nil, err
 	}
 
-	s.sharedRateLimit = middleware.RateLimitHTTPDynamic(logger, s.effectiveConfig, s.abuseState(), s.captchaStore, s.trustedProxies())
+	stack := embedhttp.SurfaceStack{
+		Log:          logger,
+		Runtime:      s.runtime,
+		Auth:         s.auth,
+		RequestLog:   true,
+		SkipLogPaths: []string{"/health/live", "/health/ready"},
+		Credentials:  s.billingCredentialsHTTP,
+	}
+	stack.RateLimit = stack.RateLimiter()
 	if err := s.buildPaymentPage(deps.CheckoutOrigin, deps.CheckoutHandler); err != nil {
 		return nil, err
 	}
-	s.publicHandler = s.dispatchPaymentPage(s.wrapPublicHandler(mux.Handler()))
-	s.nativeRoutes = &router.Table{Log: logger}
-	for _, entry := range mux.Entries {
-		switch entry.Path {
-		case "/{$}", "/health/live", "/health/ready":
-			continue
-		}
-		entry.Browser = s.nativeBrowser[entry.Method+" "+entry.Path]
-		s.nativeRoutes.Entries = append(s.nativeRoutes.Entries, entry)
-	}
-	s.nativeRoutes.Wrap(func(entry router.Entry) http.Handler {
-		return middleware.WithRoutePath(entry.Path)(s.wrapHandler(entry.Handler, func(*http.Request) bool { return entry.Browser }))
-	})
+	s.publicHandler = s.dispatchPaymentPage(stack.WrapHandler(mux.Handler(), s.routes.MatchBrowser))
+	s.nativeRoutes = s.routes.NativeTable(mux, "/{$}", "/health/live", "/health/ready")
+	stack.WrapTable(s.nativeRoutes)
 
 	return s, nil
-}
-
-// effectiveConfig returns the live deployment configuration, falling back to
-// s.cfg for unit tests constructing &Server{} without a Runtime.
-func (s *Server) effectiveConfig() *billing.Config {
-	if s == nil {
-		return nil
-	}
-	if s.runtime != nil {
-		if eff := s.runtime.EffectiveConfig(); eff != nil {
-			return eff
-		}
-	}
-	return s.cfg
-}
-
-// abuseState is the runtime's abuse state, nil-safe like trustedProxies.
-func (s *Server) abuseState() *abusestate.Store {
-	if s == nil || s.runtime == nil {
-		return nil
-	}
-	return s.runtime.AbuseState
-}
-
-// trustedProxies returns the client-IP resolver, nil-safe against a
-// Server built without New() (some unit tests construct &Server{} directly).
-func (s *Server) trustedProxies() *iputil.TrustedProxies {
-	if s == nil || s.runtime == nil {
-		return nil
-	}
-	return s.runtime.TrustedProxies
-}
-
-// wrapPublicHandler applies the global middleware chain — the neutral analogue
-// (and successor) of the old gin engine's global middleware, same order.
-func (s *Server) wrapPublicHandler(mux http.Handler) http.Handler {
-	return s.wrapHandler(mux, s.browserTierRoutes.Match)
-}
-
-func (s *Server) wrapHandler(next http.Handler, browser func(*http.Request) bool) http.Handler {
-	limiter := s.sharedRateLimit
-	if limiter == nil {
-		limiter = middleware.RateLimitHTTPDynamic(s.Log, s.effectiveConfig, s.abuseState(), s.captchaStore, s.trustedProxies())
-	}
-	return middleware.ChainHTTP(next,
-		middleware.RecoverHTTP(s.Log),
-		middleware.RequestLogHTTP(s.Log, s.trustedProxies(), "/health/live", "/health/ready"),
-		middleware.SecurityHeadersHTTP(),
-		// CORS is browser transport policy, not API authorization:
-		// every accepted request carries a bearer credential, never an
-		// ambient cookie, so an origin allow-list protects nothing. The API
-		// routes get a static `*` grant without credentials, with the
-		// headers AuthKit's credentials travel in; webhooks, AuthKit's own
-		// routes and the console get none.
-		middleware.PermissiveCORSHTTP(browser, s.auth),
-		middleware.RequestLimitsHTTP(middleware.DefaultMaxBodyBytes),
-		s.billingCredentialsHTTP,
-		// Nothing names a request's merchant here: each route's gate binds
-		// it from the credential.
-		limiter,
-	)
 }
 
 // Handler returns the full public HTTP surface: health + user + self/customer

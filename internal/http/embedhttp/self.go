@@ -4,18 +4,13 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"net/http"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/abusestate"
 	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/internal/billingauth"
-	"github.com/open-rails/openrails/internal/captcha"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/http/middleware"
 	"github.com/open-rails/openrails/internal/http/router"
 	httproutes "github.com/open-rails/openrails/internal/http/routes"
-	"github.com/open-rails/openrails/internal/shared/iputil"
 )
 
 // wrapCustomerRoutes applies the browser-tier base chain to the customer
@@ -25,33 +20,10 @@ func wrapCustomerRoutes(logger *slog.Logger, rt *app.Runtime, mux *router.Table,
 	// OpenRails-native rate-limiting + captcha, matching the base NewRoutes
 	// chain. IP-keyed: the delegated principal is pinned per-route inside the mux,
 	// after this outer chain — exactly like the standalone self surface.
-	var resolver *iputil.TrustedProxies
-	var store *captcha.ChallengeStore
-	var state *abusestate.Store
-	var cfgFn func() *billing.Config
-	if rt != nil {
-		store = rt.CaptchaStore
-		state = rt.AbuseState
-		resolver = rt.TrustedProxies
-		cfgFn = rt.EffectiveConfig
-	}
 	for i := range mux.Entries {
 		mux.Entries[i].Browser = true
 	}
-	limiter := middleware.RateLimitHTTPDynamic(logger, cfgFn, state, store, resolver)
-	mux.Wrap(func(entry router.Entry) http.Handler {
-		return middleware.ChainHTTP(entry.Handler,
-			middleware.WithRoutePath(entry.Path),
-			middleware.RecoverHTTP(logger),
-			middleware.SecurityHeadersHTTP(),
-			// This handler's entire surface is browser tier — always the
-			// static permissive `*` grant, no per-request source.
-			middleware.PermissiveCORSHTTP(middleware.AllRequests, credentials),
-			middleware.RequestLimitsHTTP(middleware.DefaultMaxBodyBytes),
-			middleware.HTTPMiddleware(billingauth.ExplicitCredentials),
-			limiter,
-		)
-	})
+	SurfaceStack{Log: logger, Runtime: rt, Auth: credentials}.WrapTable(mux)
 	return mux
 }
 

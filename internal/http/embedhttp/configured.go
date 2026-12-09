@@ -35,21 +35,21 @@ func ValidateRoutes(sel config.Routes) error {
 
 // ConfiguredRoutes is the embedded HTTP surface sel selects, at the route
 // catalog's paths; the engine mounts it under sel.Prefix.
-func ConfiguredRoutes(logger *slog.Logger, a *app.App, sel config.Routes) (*router.Table, error) {
-	if a == nil || a.Runtime == nil || a.Config == nil {
+func ConfiguredRoutes(logger *slog.Logger, rt *app.Runtime, sel config.Routes) (*router.Table, error) {
+	if rt == nil || rt.Config == nil {
 		return nil, fmt.Errorf("openrails HTTP: runtime is not initialized")
 	}
 	if err := ValidateRoutes(sel); err != nil {
 		return nil, err
 	}
-	asm := FromApp(logger, a)
+	asm := FromRuntime(logger, rt)
 	asm.Auth = sel.Auth
-	providers, err := mountedProviderRoutes(a)
+	providers, err := mountedProviderRoutes(rt)
 	if err != nil {
 		return nil, err
 	}
 	table := asm.NewRoutes(Options{Groups: sel.RouteGroups, ProviderRoutes: &providers})
-	extra, err := BuildCustomerRoutes(a, sel.Auth)
+	extra, err := BuildCustomerRoutes(rt, sel.Auth)
 	if err != nil {
 		return nil, err
 	}
@@ -58,8 +58,8 @@ func ConfiguredRoutes(logger *slog.Logger, a *app.App, sel config.Routes) (*rout
 }
 
 // mountedProviderRoutes is the provider routes ConfiguredRoutes mounts.
-func mountedProviderRoutes(a *app.App) (httproutes.ProviderRoutes, error) {
-	providers, err := ConfiguredProviderRoutes(context.Background(), a.Runtime)
+func mountedProviderRoutes(rt *app.Runtime) (httproutes.ProviderRoutes, error) {
+	providers, err := ConfiguredProviderRoutes(context.Background(), rt)
 	if err != nil {
 		return providers, err
 	}
@@ -71,13 +71,13 @@ func mountedProviderRoutes(a *app.App) (httproutes.ProviderRoutes, error) {
 
 // ConfiguredPublicConfig is the document GET /v1/config serves on the mount
 // ConfiguredRoutes builds for sel, without a request.
-func ConfiguredPublicConfig(a *app.App, sel config.Routes) (billing.PublicConfig, error) {
-	if a == nil || a.Runtime == nil || a.Config == nil {
+func ConfiguredPublicConfig(rt *app.Runtime, sel config.Routes) (billing.PublicConfig, error) {
+	if rt == nil || rt.Config == nil {
 		return billing.PublicConfig{}, fmt.Errorf("openrails HTTP: runtime is not initialized")
 	}
-	providers, err := mountedProviderRoutes(a)
+	providers, err := mountedProviderRoutes(rt)
 	if err != nil {
 		return billing.PublicConfig{}, err
 	}
-	return handlers.PublicConfigDocument(a.Runtime, CapabilitiesFor(a.Runtime, sel.RouteGroups, providers, nil)), nil
+	return handlers.PublicConfigDocument(rt, CapabilitiesFor(rt, sel.RouteGroups, providers, nil)), nil
 }

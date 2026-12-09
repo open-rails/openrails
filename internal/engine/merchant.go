@@ -14,8 +14,8 @@ import (
 // slug before SyncConfig reconciles their PSPs and custodians, so a merchant's
 // live and test books can claim the same provider account across classes on
 // first boot.
-func prePairDeclared(ctx context.Context, a *app.App, declarations []billing.MerchantDeclaration) {
-	if a == nil || a.Runtime == nil || a.Runtime.DB == nil || a.Runtime.Merchants == nil {
+func prePairDeclared(ctx context.Context, rt *app.Runtime, declarations []billing.MerchantDeclaration) {
+	if rt == nil || rt.DB == nil || rt.Merchants == nil {
 		return
 	}
 	type pair struct{ hasLive, hasTest bool }
@@ -37,34 +37,34 @@ func prePairDeclared(ctx context.Context, a *app.App, declarations []billing.Mer
 		if !p.hasLive || !p.hasTest {
 			continue
 		}
-		liveID, err := db.RegisterUnboundMerchant(ctx, a.Runtime.DB.Qx(ctx), db.RegisterUnboundMerchantOptions{Slug: slug, Environment: billing.MerchantEnvironmentLive})
+		liveID, err := db.RegisterUnboundMerchant(ctx, rt.DB.Qx(ctx), db.RegisterUnboundMerchantOptions{Slug: slug, Environment: billing.MerchantEnvironmentLive})
 		if err != nil {
 			continue
 		}
-		testID, err := db.RegisterUnboundMerchant(ctx, a.Runtime.DB.Qx(ctx), db.RegisterUnboundMerchantOptions{Slug: slug, Environment: billing.MerchantEnvironmentTest})
+		testID, err := db.RegisterUnboundMerchant(ctx, rt.DB.Qx(ctx), db.RegisterUnboundMerchantOptions{Slug: slug, Environment: billing.MerchantEnvironmentTest})
 		if err != nil {
 			continue
 		}
-		_ = a.Runtime.Merchants.Pair(ctx, liveID, testID)
+		_ = rt.Merchants.Pair(ctx, liveID, testID)
 	}
 }
 
 // upsertMerchantConfig provisions one declared merchant before HTTP routes or
 // workers can observe a partially configured runtime. A document it cannot
 // serve is refused alone (the cache reports it).
-func upsertMerchantConfig(ctx context.Context, a *app.App, m billing.MerchantDeclaration) (billing.MerchantID, error) {
-	if a == nil || a.Runtime == nil || a.Runtime.DB == nil {
+func upsertMerchantConfig(ctx context.Context, rt *app.Runtime, m billing.MerchantDeclaration) (billing.MerchantID, error) {
+	if rt == nil || rt.DB == nil {
 		return billing.MerchantID{}, fmt.Errorf("openrails: app database not initialized")
 	}
-	directory := a.Runtime.Merchants
+	directory := rt.Merchants
 	if directory == nil {
 		return billing.MerchantID{}, fmt.Errorf("openrails: merchant configuration is not wired")
 	}
 	// The same provisioning embedded.New and the server use: with a file the
 	// declaration is the configuration; with Vault it seeds Vault once.
 	tn, _, err := boot.ProvisionMerchant(ctx, boot.ProvisionMerchantParams{
-		Config:    a.Config,
-		Database:  a.Runtime.DB,
+		Config:    rt.Config,
+		Database:  rt.DB,
 		Merchants: directory,
 		Slug:      m.Slug,
 		Merchant:  m.MerchantDocument,

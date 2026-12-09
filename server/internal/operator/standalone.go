@@ -39,7 +39,6 @@ type Surface struct {
 func StandaloneServer(a *app.App, cp *controlplane.ControlPlane, s Surface) (*server.Server, error) {
 	return server.New(a.Log, server.Dependencies{
 		CustomerAdmissionPolicy: s.CustomerAdmissionPolicy,
-		Config:                  a.Config,
 		Runtime:                 a.Runtime,
 		ControlPlane:            cp,
 		Resource:                s.Resource,
