@@ -54,15 +54,17 @@ func LockReplacedMembership(ctx context.Context, d *db.DB, terms InitialMembersh
 func qualifyReplacedMembership(ctx context.Context, d *db.DB, sub *models.Subscription, terms InitialMembershipTerms, rail models.Rail, admission bool) error {
 	r := terms.Replaces
 	// Completed, it may have moved to another PSP since: the charge stands where it ran.
-	if sub.CustomerID != terms.CustomerID || admission && sub.PspID != terms.PSPID || sub.Rail != rail || sub.CollectionPolicy != models.CollectionPolicyEngine || sub.PriceID != r.PriceID || sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.Equal(r.PeriodEnd) {
+	if sub.CustomerID != terms.CustomerID || admission && sub.PspID != terms.PSPID || sub.Rail != rail || sub.CollectionPolicy != models.CollectionPolicyEngine {
+		return ErrUpgradeReplacedChanged
+	}
+	if !admission && sub.Status == models.StatusEnded {
+		return nil
+	}
+	if sub.PriceID != r.PriceID || sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.Equal(r.PeriodEnd) {
 		return ErrUpgradeReplacedChanged
 	}
 	if !admission {
-		userCanceled := (sub.Status == models.StatusEnded || sub.CancelAtPeriodEnd) && sub.CancelType != nil && *sub.CancelType == models.CancelTypeUser
-		if (!sub.CancelAtPeriodEnd && sub.Status != models.StatusActive && sub.Status != models.StatusPastDue) && !userCanceled {
-			return ErrUpgradeReplacedChanged
-		}
-		if sub.CancelAtPeriodEnd && !userCanceled {
+		if !sub.CancelAtPeriodEnd && sub.Status != models.StatusActive && sub.Status != models.StatusPastDue {
 			return ErrUpgradeReplacedChanged
 		}
 		return nil
@@ -164,6 +166,10 @@ func (s *SubscriptionLifecycleService) UpgradeEngineInPlaceTx(ctx context.Contex
 		return nil, err
 	}
 	ended := sub.Status == models.StatusEnded
+	if ended && terms.Amount == 0 {
+		// Skip the invoice so entitlement recompute cannot grant the new tier for the quoted period.
+		return sub, nil
+	}
 	// The period starts at its quote; the row changes at completion, which
 	// the customer's authentication may delay.
 	now := s.now()
@@ -188,7 +194,7 @@ func (s *SubscriptionLifecycleService) UpgradeEngineInPlaceTx(ctx context.Contex
 		} else {
 			sub.CalendarAnchorAt = nil
 		}
-		if !sub.CancelAtPeriodEnd || sub.CancelType == nil || *sub.CancelType != models.CancelTypeUser {
+		if !sub.CancelAtPeriodEnd {
 			sub.Status = models.StatusActive
 			sub.CancelAtPeriodEnd = false
 			sub.CancelType = nil

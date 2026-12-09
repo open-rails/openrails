@@ -23,8 +23,10 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/models"
 	internalengine "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantarchive"
+	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/stripemock"
@@ -438,7 +440,8 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		require.Equal(t, sub.PriceID, current.PriceID)
 		require.Equal(t, ptr(billing.CancelTypeUser), current.CancelType)
 		same(t, canceled.CurrentPeriodEndsAt, current.CurrentPeriodEndsAt)
-		require.Equal(t, "Subscription ended before the upgrade settled; the charge is refunded", changed.Message)
+		require.Equal(t, "Subscription ended before the upgrade settled; this charge is being refunded", changed.Message)
+		require.Equal(t, decUSD(15_000_000), changed.AmountDueNow)
 		effects := p.effects(t)
 		require.Len(t, effects, 2)
 		require.ElementsMatch(t, []int64{1000, 1500}, []int64{effects[0].Amount, effects[1].Amount})
@@ -460,11 +463,112 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		require.False(t, access.Entitlements["membership:higher"])
 
 		p.core.SetDecline("4242", "")
-		a.clock.advanceTo(due.Add(25 * time.Hour))
 		require.NoError(t, fleet.Start(t.Context()))
+		settle(t, fleet, "openrails.provider_operation")
+		payment, err := a.alpha.Payments().Get(t.Context(), billing.PaymentID(paymentID))
+		require.NoError(t, err)
+		require.Equal(t, decUSD(refundAmount), payment.AmountRefunded)
+		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
+		ent := entitlements.NewEntitlementService(internalengine.Graph(a.engine).Runtime.DB, a.clock)
+		require.NoError(t, ent.RecomputeCustomerAccess(ctx, sub.CustomerID.UUID()))
+		access, err = a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:higher"}})
+		require.NoError(t, err)
+		require.False(t, access.Entitlements["membership:higher"])
+
+		a.clock.Advance(3 * time.Hour)
+		runRegistered(t, fleet, "openrails.merchant_health", 1)
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		access, err = a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:higher"}})
+		require.NoError(t, err)
+		require.False(t, access.Entitlements["membership:higher"])
+
+		a.clock.advanceTo(due.Add(25 * time.Hour))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		charges := slices.DeleteFunc(p.effects(t), func(effect providerEffect) bool { return effect.Kind != "charge" })
 		require.Equal(t, effects, charges, "the ended subscription does not renew")
+	})
+	t.Run("OR-J18-S13/a-staff-revoke-during-an-unsettled-upgrade-records-and-refunds-its-charge", func(t *testing.T) {
+		a, p, sub := purchasedMembership(t)
+		price := upgradePrice(t, a, sub)
+		a.clock.Advance(12 * time.Hour)
+		path := "/v1/me/subscriptions/" + sub.ID.String()
+		p.core.SetDecline("4242", "auth")
+		status, raw := a.request(t, http.MethodPost, path+"/change", a.aliceToken, map[string]any{"price_id": price.ID}, map[string]string{"Idempotency-Key": "challenged-upgrade"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var waiting billing.SubscriptionChange
+		require.NoError(t, json.Unmarshal(raw, &waiting))
+		require.Equal(t, "requires_action", waiting.Status)
+		require.NotNil(t, waiting.NextAction)
+		intent, _, ok := strings.Cut(waiting.NextAction.Payload["client_secret"], "_secret_")
+		require.True(t, ok)
+		operationID := subscriptionOperation(t, a.world, subscriptions.TypeInitialMembership, sub.ID)
+
+		a.clock.Advance(time.Minute)
+		status, raw = a.request(t, http.MethodPost, "/v1/subscriptions/"+sub.ID.String()+"/cancel", a.alphaKey.Secret,
+			map[string]any{"reason": "Cut access immediately", "revoke_access": true})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		ended, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.SubscriptionEnded, ended.Status)
+
+		require.True(t, p.core.Authenticate(intent))
+		status, raw = a.request(t, http.MethodPost, path+"/confirm", a.aliceToken, map[string]any{})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var changed billing.SubscriptionChange
+		require.NoError(t, json.Unmarshal(raw, &changed))
+		require.Equal(t, "succeeded", changed.Status)
+		require.Equal(t, "Subscription ended before the upgrade settled; this charge is being refunded", changed.Message)
+		require.NotNil(t, changed.TransactionID)
+		mid := a.alpha.MerchantID()
+		var paymentID uuid.UUID
+		var review string
+		var accessRevoked bool
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id, metadata->>'refund_review', (metadata->>'refund_access_revoked')::boolean FROM "+pgx.Identifier{a.schema, "payments"}.Sanitize()+
+			" WHERE merchant_id = $1 AND subscription_id = $2 AND transaction_id = $3", mid.UUID(), sub.ID.UUID(), *changed.TransactionID).Scan(&paymentID, &review, &accessRevoked))
+		require.Equal(t, subscriptions.LateChargeReview, review)
+		require.True(t, accessRevoked)
+		var refundAmount int64
+		var refundReason, refundStatus, operationStatus string
+		actions := pgx.Identifier{a.schema, "actions"}.Sanitize()
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT amount, payload->>'refund_reason', status FROM "+actions+
+			" WHERE merchant_id = $1 AND payment_id = $2 AND intent_type = 'refund'", mid.UUID(), paymentID).Scan(&refundAmount, &refundReason, &refundStatus))
+		require.Equal(t, int64(15_000_000), refundAmount)
+		require.Equal(t, string(billing.RefundChargedAfterCancel), refundReason)
+		require.Equal(t, intents.StatusPending, refundStatus)
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT status FROM "+actions+" WHERE merchant_id = $1 AND id = $2", mid.UUID(), operationID).Scan(&operationStatus))
+		require.Equal(t, intents.StatusSucceeded, operationStatus)
+		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:higher"}})
+		require.NoError(t, err)
+		require.False(t, access.Entitlements["membership:higher"])
+
+		p.core.SetDecline("4242", "")
+		fleet := startFleet(t, a.world)
+		settle(t, fleet, "openrails.provider_operation")
+		payment, err := a.alpha.Payments().Get(t.Context(), billing.PaymentID(paymentID))
+		require.NoError(t, err)
+		require.Equal(t, decUSD(refundAmount), payment.AmountRefunded)
+		ctx := merchant.WithID(t.Context(), mid)
+		ent := entitlements.NewEntitlementService(internalengine.Graph(a.engine).Runtime.DB, a.clock)
+		require.NoError(t, ent.RecomputeCustomerAccess(ctx, sub.CustomerID.UUID()))
+		access, err = a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:higher"}})
+		require.NoError(t, err)
+		require.False(t, access.Entitlements["membership:higher"])
+		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.SubscriptionEnded, current.Status)
+		require.Equal(t, sub.PriceID, current.PriceID)
+		same(t, ended.CurrentPeriodEndsAt, current.CurrentPeriodEndsAt)
+
+		require.NotNil(t, sub.PriceID)
+		token := p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
+		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: *sub.PriceID}}, ExpectedTotal: ptr(decUSD(10_000_000)), Reusable: ptr(true), Payment: &billing.PaymentParams{Token: token}}
+		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "membership-repurchase"})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		invoice := paidCheckoutInvoiceOf(t, a.alpha, raw)
+		require.Equal(t, billing.InvoicePaid, invoice.Status)
+		require.Len(t, invoice.Lines, 1)
+		require.NotNil(t, invoice.Lines[0].SubscriptionID)
+		require.NotEqual(t, sub.ID, *invoice.Lines[0].SubscriptionID)
 	})
 	t.Run("OR-J18-S04/admitted-renewal-fences-concurrent-customer-upgrade", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t)
