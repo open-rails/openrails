@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/internal/controls"
@@ -19,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/providerposture"
 	"github.com/open-rails/openrails/internal/railresolve"
+	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
@@ -161,8 +163,18 @@ func (h *CCBillCancelAdapter) classifyCancelError(ctx context.Context, client *c
 // stopped releases the slot the canceled subscription held while CCBill could
 // still rebill it.
 func (h *CCBillCancelAdapter) stopped(ctx context.Context, intent gen.BillingAction, psid string, evidence map[string]any) intents.Outcome {
-	if err := intents.ReleaseProviderStop(ctx, h.DB, intent, psid, timeutil.FirstClock(h.Clock).Now()); err != nil {
+	now := timeutil.FirstClock(h.Clock).Now()
+	if err := intents.ReleaseProviderStop(ctx, h.DB, intent, psid, now); err != nil {
 		return intents.Ambiguous("ccbill rebilling stopped, but local release failed: " + err.Error())
+	}
+	if h.DB != nil && intent.PspID != nil && *intent.PspID != uuid.Nil && psid != "" {
+		rawStatus, _ := evidence["raw_status"].(string)
+		if strings.TrimSpace(rawStatus) == "" {
+			rawStatus = "canceled"
+		}
+		if err := reconcile.MarkProviderScheduleCanceled(ctx, h.DB.Gen(ctx), intent.MerchantID, *intent.PspID, models.RailCCBill, psid, rawStatus, &now, nil, now, reconcile.ObservationSourceAction); err != nil {
+			return intents.Ambiguous("ccbill rebilling stopped, but mirroring provider schedule failed: " + err.Error())
+		}
 	}
 	return intents.Succeeded(evidence)
 }

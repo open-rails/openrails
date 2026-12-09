@@ -479,6 +479,44 @@ func TestMigration0017SchemaRewrite(t *testing.T) {
 	require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripped)
 }
 
+func TestMigration0020SchemaRewrite(t *testing.T) {
+	upRaw, err := fs.ReadFile(postgresmigrations.FS, "0020_provider_schedules.up.sql")
+	require.NoError(t, err)
+	downRaw, err := os.ReadFile("postgres/0020_provider_schedules.down.sql")
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		isUp bool
+		raw  []byte
+	}{
+		{isUp: true, raw: upRaw},
+		{isUp: false, raw: downRaw},
+	} {
+		relocated, err := sqlschema.Rewrite(string(tc.raw), "tenant_billing")
+		require.NoError(t, err)
+
+		if tc.isUp {
+			for _, want := range []string{
+				"CREATE TABLE tenant_billing.provider_schedules",
+				"REFERENCES tenant_billing.merchants (id) ON DELETE RESTRICT",
+				"tenant_billing.rail_subscription_key(rail, rail_subscription_id)",
+				"REFERENCES tenant_billing.psps (merchant_id, id, rail) ON DELETE RESTRICT",
+				"COMMENT ON TABLE tenant_billing.provider_schedules",
+				"ON tenant_billing.provider_schedules (merchant_id, psp_id, status)",
+				"ON tenant_billing.provider_schedules (merchant_id, psp_id, remote_customer_ref)",
+				"ON tenant_billing.provider_schedules (merchant_id, psp_id, last_roster_seen_at)",
+			} {
+				require.Contains(t, relocated, want)
+			}
+		} else {
+			require.Contains(t, relocated, "DROP TABLE IF EXISTS tenant_billing.provider_schedules;")
+		}
+
+		stripped := stripSQLCommentsAndStrings(relocated)
+		require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripped)
+	}
+}
+
 func stripSQLCommentsAndStrings(sql string) string {
 	var out strings.Builder
 	out.Grow(len(sql))

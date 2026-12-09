@@ -165,6 +165,10 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::u
 DELETE FROM billing.psp_reads
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid;
 
+-- name: DeleteProviderSchedulesForPSP :exec
+DELETE FROM billing.provider_schedules
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid;
+
 -- name: DeletePSPIncidents :exec
 DELETE FROM billing.incidents
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid;

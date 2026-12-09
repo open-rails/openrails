@@ -23,6 +23,8 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/lifecycle"
+	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/catalog/providercatalog"
 	"github.com/open-rails/openrails/internal/modules/payments"
@@ -113,12 +115,16 @@ func (s *StripeConvergeService) Converge(ctx context.Context, railSubID string) 
 		if !db.IsNotFound(err) {
 			return uuid.Nil, fmt.Errorf("stripe converge: load local subscription: %w", err)
 		}
+		if rec.Found {
+			s.mirrorConvergeRecord(ctx, nil, railSubID, rec, now)
+		}
 		if !rec.Found {
 			s.Log.InfoContext(ctx, "stripe converge: subscription unknown locally and gone at Stripe; nothing to do", "rail_subscription_id", railSubID)
 			return uuid.Nil, webhooks.ForgetUnplacedSubscription(ctx, s.DB, string(models.RailStripe), railSubID)
 		}
 		return s.createFromFetchedRecord(ctx, railSubID, rec, reader, now)
 	}
+	s.mirrorConvergeRecord(ctx, sub, railSubID, rec, now)
 
 	if !rec.Found {
 		if err := webhooks.ForgetUnplacedSubscription(ctx, s.DB, string(models.RailStripe), railSubID); err != nil {
@@ -704,6 +710,45 @@ func (s *StripeConvergeService) mirrorPortalCancel(ctx context.Context, txdb *db
 		RevokeAsOf:    now,
 		RevokeSources: []models.AccessSourceType{models.AccessSourceGrace},
 	})
+}
+
+func (s *StripeConvergeService) mirrorConvergeRecord(ctx context.Context, sub *models.Subscription, railSubID string, rec StripeLivenessRecord, now time.Time) {
+	if s.DB == nil {
+		return
+	}
+	if sub != nil && sub.CollectionPolicy == models.CollectionPolicyEngine {
+		return
+	}
+	var merchantID, pspID uuid.UUID
+	if sub != nil {
+		merchantID, pspID = sub.MerchantID, sub.PspID
+	}
+	if merchantID == uuid.Nil {
+		if mid, ok := merchant.FromContext(ctx); ok {
+			merchantID = mid.UUID()
+		}
+	}
+	if pspID == uuid.Nil {
+		pspID = db.PSPIDFromContext(ctx)
+	}
+	if merchantID == uuid.Nil || pspID == uuid.Nil {
+		return
+	}
+	if !rec.Found {
+		if sub == nil {
+			return
+		}
+		if err := reconcile.MarkProviderScheduleAbsent(ctx, s.DB.Gen(ctx), merchantID, pspID, models.RailStripe, railSubID, now, reconcile.ObservationSourceWebhook); err != nil {
+			s.Log.WarnContext(ctx, "stripe converge: mirroring absent schedule failed", "rail_subscription_id", railSubID, logx.Err(err))
+		}
+		return
+	}
+	snap := StripeSnapshotFromLiveness(railSubID, rec, now)
+	for _, rs := range snap.Subscriptions {
+		if err := reconcile.MirrorProviderSchedule(ctx, s.DB.Gen(ctx), merchantID, pspID, reconcile.ProviderStripe, rs, now, reconcile.ObservationSourceWebhook, nil); err != nil {
+			s.Log.WarnContext(ctx, "stripe converge: mirroring provider schedule failed", "rail_subscription_id", railSubID, logx.Err(err))
+		}
+	}
 }
 
 // mirrorPortalResume applies a Stripe portal resume. The machine refuses it

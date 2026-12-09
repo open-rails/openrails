@@ -39,6 +39,10 @@ func (p *SubscriptionProber) ProbeSubscription(ctx context.Context, subj reconci
 	sub := reconcile.RemoteSubscription{
 		RailSubscriptionID: subj.RailSubscriptionID,
 		RawStatus:          res.RawStatus,
+		Raw: reconcile.RawJSON(map[string]any{
+			"source":     "ccbill_status_probe",
+			"raw_status": res.RawStatus,
+		}),
 	}
 	sub.Status = reconcile.SubscriptionStatusUnknown
 	if rebilling, verr := res.Rebilling(); verr == nil {

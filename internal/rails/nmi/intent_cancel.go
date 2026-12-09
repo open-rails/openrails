@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/providerposture"
+	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
@@ -232,7 +233,11 @@ func (h *NMICancelAdapter) finalize(ctx context.Context, intent gen.BillingActio
 	// A historical completion owns only the marker for its frozen provider target.
 	// It must not clear a replacement account/reference on the same local row or
 	// replay billing fields read before a concurrent renewal/card/quote change.
-	return intents.ClearDeletionMarker(ctx, h.DB.Gen(ctx), gen.ClearSubscriptionDeletionMarkerParams{MerchantID: intent.MerchantID, ID: *intent.SubscriptionID, PspID: *intent.PspID, RailSubscriptionID: target.RailSubscriptionID, Now: h.now()})
+	now := h.now()
+	if err := intents.ClearDeletionMarker(ctx, h.DB.Gen(ctx), gen.ClearSubscriptionDeletionMarkerParams{MerchantID: intent.MerchantID, ID: *intent.SubscriptionID, PspID: *intent.PspID, RailSubscriptionID: target.RailSubscriptionID, Now: now}); err != nil {
+		return err
+	}
+	return reconcile.MarkProviderScheduleCanceled(ctx, h.DB.Gen(ctx), intent.MerchantID, *intent.PspID, models.RailNMI, target.RailSubscriptionID, "deleted", &now, nil, now, reconcile.ObservationSourceAction)
 }
 
 // subscriptionPresent reads GET /v5/subscriptions/{id}. NMI drops deleted/

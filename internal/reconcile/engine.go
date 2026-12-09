@@ -14,6 +14,7 @@ import (
 	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -402,10 +403,11 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 		return rep, nil, nil, nil, fmt.Errorf("load local state: %w", err)
 	}
 	rep.LocalSubscriptions = len(local.Subscriptions)
+	passStartedAt := e.now()
 	snap, err := fetcher.Fetch(ctx, FetchParams{
 		Since:            params.Since,
 		Until:            params.Until,
-		ObservedAt:       e.now(),
+		ObservedAt:       passStartedAt,
 		PspID:            binding.ID.String(),
 		Rail:             binding.Rail,
 		AccountID:        binding.AccountID,
@@ -482,6 +484,29 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 		if tripped {
 			rep.Aborted = true
 			return rep, nil, nil, nil, errors.New(reason)
+		}
+	}
+
+	// Mirror verbatim PSP schedule observations into billing.provider_schedules
+	// (strictly skipping engine-only rails and guarding any exhaustive absence
+	// sweep with RosterBreaker).
+	var mirrorDB *db.DB
+	if e.Writer != nil && e.Writer.DB != nil {
+		mirrorDB = e.Writer.DB
+	} else if e.Local != nil && e.Local.DB != nil {
+		mirrorDB = e.Local.DB
+	}
+	if mirrorDB != nil && !params.Reversals && snap.Capabilities.Subscriptions {
+		if mid, ok := merchant.FromContext(ctx); ok {
+			src := ObservationSourceRoster
+			if params.TransactionsOnly {
+				src = ObservationSourceHistory
+			}
+			if _, tripped, mErr := MirrorProviderSnapshot(ctx, mirrorDB, mid.UUID(), binding.ID, snap, passStartedAt, src, localLive, e.rosterBreaker()); mErr != nil {
+				e.Log.WarnContext(ctx, "reconcile: mirroring provider schedules failed; the next pass refreshes them", logx.Err(mErr), "provider", provider, "psp_id", binding.ID)
+			} else if tripped {
+				e.Log.WarnContext(ctx, "reconcile: provider schedule absence sweep skipped by roster breaker", "provider", provider, "psp_id", binding.ID, "local_live", localLive)
+			}
 		}
 	}
 
@@ -567,7 +592,11 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 	findings, deferredCharges := e.deferOperationCharges(ctx, provider, binding.ID, fetcher, snap, findings)
 	e.wakeObservedUnknownOperations(ctx, provider, binding.ID, snap, now)
 	findings = confirmPaymentMethodFindings(ctx, e.Log, provider, fetcher, local, findings)
-	findings = confirmRosterAbsences(ctx, e.Log, provider, fetcher, findings)
+	var mirrorMerchant uuid.UUID
+	if mid, ok := merchant.FromContext(ctx); ok {
+		mirrorMerchant = mid.UUID()
+	}
+	findings = confirmRosterAbsencesMirror(ctx, e.Log, mirrorDB, mirrorMerchant, binding.ID, provider, fetcher, findings, now)
 	bindApplyActions(findings, binding.ID)
 	findings = e.classifyProvenance(ctx, binding.ID, snap, findings)
 

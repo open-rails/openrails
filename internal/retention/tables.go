@@ -112,6 +112,7 @@ var Tables = map[string]Table{
 	"psp_refresh_watermarks":       {Class: State},
 	"psp_sync_state":               {Class: State},
 	"psp_reads":                    {Class: State},
+	"provider_schedules":           {Class: State},
 	// Derived MRR projections, rollups, watermarks, and recompute queue
 	// materialized from permanent mrr_log; rebuilt in place on recompute or
 	// backfill and removed on merchant purge. Kept as State (no Retention:
