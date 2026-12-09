@@ -217,7 +217,7 @@ func TestMerchantEnvironments(t *testing.T) {
 				"stripe-live":    embedded.StripePSP{AccountID: "acct_fw", Environment: billing.EnvironmentLive, SecretKey: "sk_live_fw", WebhookSigningSecret: "whsec_live_fw"}.PSPConfig(),
 				"stripe-test":    embedded.StripePSP{AccountID: "acct_fw_bad", Environment: billing.EnvironmentTest, SecretKey: "sk_test_fw", WebhookSigningSecret: "whsec_test_fw"}.PSPConfig(),
 				"nmi-test":       embedded.NMIPSP{GatewayID: "gw_fw_bad", Environment: billing.EnvironmentTest, SecurityKey: "nmi-test-key", WebhookSigningSecret: "nmi-test-wh"}.PSPConfig(),
-				"ccbill-sandbox": embedded.CCBillPSP{ClientAccnum: "999999", ClientSubacc: "0000", Environment: billing.EnvironmentSandbox, Salt: "critical-salt"}.PSPConfig(),
+				"ccbill-sandbox": embedded.CCBillPSP{ClientAccnum: "999999", Subaccounts: []string{"0000"}, DefaultSubaccount: "0000", Environment: billing.EnvironmentSandbox, Salts: map[string]string{"0000": "critical-salt"}}.PSPConfig(),
 				"solana-mainnet": embedded.SolanaPSP{Environment: billing.EnvironmentMainnet, Treasury: treasuryLive}.PSPConfig(),
 				"solana-devnet":  embedded.SolanaPSP{Environment: billing.EnvironmentDevnet, Treasury: treasuryDev}.PSPConfig(),
 				"solana-testnet": embedded.SolanaPSP{Environment: billing.EnvironmentTestnet, Treasury: treasuryTestnet}.PSPConfig(),
@@ -230,11 +230,11 @@ func TestMerchantEnvironments(t *testing.T) {
 						PSPs: billing.PSPs{
 							"stripe-live":    embedded.StripePSP{AccountID: "acct_fw_bad_live", Environment: billing.EnvironmentLive, SecretKey: "sk_live_bad", WebhookSigningSecret: "whsec_live_bad"}.PSPConfig(),
 							"nmi-live":       embedded.NMIPSP{GatewayID: "gw_fw_bad_live", Environment: billing.EnvironmentLive, SecurityKey: "nmi-live-key", WebhookSigningSecret: "nmi-live-wh"}.PSPConfig(),
-							"ccbill-live":    embedded.CCBillPSP{ClientAccnum: "999998", ClientSubacc: "0000", Environment: billing.EnvironmentLive, Salt: "critical-salt"}.PSPConfig(),
+							"ccbill-live":    embedded.CCBillPSP{ClientAccnum: "999998", Subaccounts: []string{"0000"}, DefaultSubaccount: "0000", Environment: billing.EnvironmentLive, Salts: map[string]string{"0000": "critical-salt"}}.PSPConfig(),
 							"solana-mainnet": embedded.SolanaPSP{Environment: billing.EnvironmentMainnet, Treasury: treasuryLive}.PSPConfig(),
 							"stripe-test":    embedded.StripePSP{AccountID: "acct_fw", Environment: billing.EnvironmentTest, SecretKey: "sk_test_fw", WebhookSigningSecret: "whsec_test_fw"}.PSPConfig(),
 							"nmi-test":       embedded.NMIPSP{GatewayID: "gw_fw_test", Environment: billing.EnvironmentTest, SecurityKey: "nmi-test-key", WebhookSigningSecret: "nmi-test-wh"}.PSPConfig(),
-							"ccbill-sandbox": embedded.CCBillPSP{ClientAccnum: "999999", ClientSubacc: "0000", Environment: billing.EnvironmentSandbox, Salt: "critical-salt"}.PSPConfig(),
+							"ccbill-sandbox": embedded.CCBillPSP{ClientAccnum: "999999", Subaccounts: []string{"0000"}, DefaultSubaccount: "0000", Environment: billing.EnvironmentSandbox, Salts: map[string]string{"0000": "critical-salt"}}.PSPConfig(),
 							"solana-devnet":  embedded.SolanaPSP{Environment: billing.EnvironmentDevnet, Treasury: treasuryDev}.PSPConfig(),
 							"solana-testnet": embedded.SolanaPSP{Environment: billing.EnvironmentTestnet, Treasury: treasuryTestnet}.PSPConfig(),
 						},
@@ -290,7 +290,7 @@ func TestMerchantEnvironments(t *testing.T) {
 				{Key: "stripe-test", Rail: billing.RailStripe, Environment: billing.EnvironmentTest, PSPAccount: billing.PSPAccount{AccountID: "acct_e2e"}, Credentials: map[string]string{"secret_key": "sk_test_critical", "webhook_signing_secret": "whsec_critical"}},
 				{Key: "nmi-test", Rail: billing.RailNMI, Environment: billing.EnvironmentTest, PSPAccount: billing.PSPAccount{GatewayID: "gw-test"}, Credentials: map[string]string{"security_key": "critical-nmi-key", "webhook_signing_secret": "critical-nmi-wh"}},
 				{Key: "nmi-sandbox", Rail: billing.RailNMI, Environment: billing.EnvironmentSandbox, PSPAccount: billing.PSPAccount{GatewayID: "gw-sbx"}, Credentials: map[string]string{"security_key": "critical-nmi-key", "webhook_signing_secret": "critical-nmi-wh"}},
-				{Key: "ccbill-sbx", Rail: billing.RailCCBill, Environment: billing.EnvironmentSandbox, PSPAccount: billing.PSPAccount{ClientAccnum: "999999", ClientSubacc: "0000"}, Credentials: map[string]string{"salt": "critical-salt"}},
+				{Key: "ccbill-sbx", Rail: billing.RailCCBill, Environment: billing.EnvironmentSandbox, PSPAccount: billing.PSPAccount{ClientAccnum: "999999"}, Subaccounts: []billing.CCBillSubaccountParams{{Subaccount: "0000", Default: true, Salt: ptr("critical-salt")}}},
 				{Key: "sol-devnet", Rail: billing.RailSolana, Environment: billing.EnvironmentDevnet, PSPAccount: billing.PSPAccount{Treasury: treasuryDev}},
 				{Key: "sol-testnet", Rail: billing.RailSolana, Environment: billing.EnvironmentTestnet, PSPAccount: billing.PSPAccount{Treasury: treasuryTestnet}},
 			} {
@@ -304,7 +304,7 @@ func TestMerchantEnvironments(t *testing.T) {
 			for _, bad := range []billing.CreatePSPParams{
 				{Key: "stripe-live", Rail: billing.RailStripe, Environment: billing.EnvironmentLive, PSPAccount: billing.PSPAccount{AccountID: "acct_live"}, Credentials: map[string]string{"secret_key": "sk_live_critical", "webhook_signing_secret": "whsec_critical"}},
 				{Key: "nmi-live", Rail: billing.RailNMI, Environment: billing.EnvironmentLive, PSPAccount: billing.PSPAccount{GatewayID: "gw-live"}, Credentials: map[string]string{"security_key": "critical-nmi-key", "webhook_signing_secret": "critical-nmi-wh"}},
-				{Key: "ccbill-live", Rail: billing.RailCCBill, Environment: billing.EnvironmentLive, PSPAccount: billing.PSPAccount{ClientAccnum: "999999", ClientSubacc: "0000"}, Credentials: map[string]string{"salt": "critical-salt"}},
+				{Key: "ccbill-live", Rail: billing.RailCCBill, Environment: billing.EnvironmentLive, PSPAccount: billing.PSPAccount{ClientAccnum: "999999"}, Subaccounts: []billing.CCBillSubaccountParams{{Subaccount: "0000", Default: true, Salt: ptr("critical-salt")}}},
 				{Key: "sol-mainnet", Rail: billing.RailSolana, Environment: billing.EnvironmentMainnet, PSPAccount: billing.PSPAccount{Treasury: treasuryLive}},
 			} {
 				_, err := invoke[*billing.PSP](ctx, testRemote, "CreatePSP", bad)

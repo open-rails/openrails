@@ -21,7 +21,8 @@ func TestArmPullWireClientTypeCheck(t *testing.T) {
 		ID:          uuid.New(),
 		Rail:        "ccbill",
 		Environment: "sandbox",
-		AccountID:   "999999-0000",
+		AccountID:   "999999",
+		Settings:    map[string]any{"subaccounts": []string{"0000"}, "default_subaccount": "0000"},
 	}
 	baseOpts := func(wire any) reconcile.ArmOptions {
 		return reconcile.ArmOptions{

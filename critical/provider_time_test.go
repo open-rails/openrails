@@ -443,10 +443,10 @@ func TestProviderTime(t *testing.T) {
 		require.Len(t, psps.Items, 1)
 		database, err := producerDB(w.pool, w.schema)
 		require.NoError(t, err)
-		dl := ccbill.NewDataLinkClient(slog.Default(), &config.CCBillConfig{ClientAccNum: "945280", ClientSubAcc: "0001", Sandbox: true,
+		dl := ccbill.NewDataLinkClient(slog.Default(), &config.CCBillConfig{ClientAccNum: "945280", Subaccounts: []string{"0000", "0001"}, Sandbox: true,
 			DataLinkUsername: "critical-datalink", DataLinkPassword: "critical-datalink-password"})
 		dl.BaseURL = dataLink.URL()
-		binding := reconcile.PSPBinding{ID: psps.Items[0].ID.UUID(), Rail: "ccbill", AccountID: "945280-0001"}
+		binding := reconcile.PSPBinding{ID: psps.Items[0].ID.UUID(), Rail: "ccbill", AccountID: "945280"}
 
 		runPrune := func(expect *int) reconcile.PruneResult {
 			t.Helper()
@@ -630,7 +630,7 @@ func TestProviderTime(t *testing.T) {
 
 		// Another system's request makes CCBill refuse the next within the
 		// hour: the refresh waits for the hour and reads nothing.
-		other := ccbill.NewDataLinkClient(slog.Default(), &config.CCBillConfig{ClientAccNum: account, ClientSubAcc: "0001", DataLinkUsername: "other", DataLinkPassword: "other"})
+		other := ccbill.NewDataLinkClient(slog.Default(), &config.CCBillConfig{ClientAccNum: account, Subaccounts: []string{"0001"}, DataLinkUsername: "other", DataLinkPassword: "other"})
 		other.BaseURL, other.Pacing = dataLink.URL(), ccbill.Pacing{Slots: abusestate.New(slog.Default(), nil), Now: w.clock.Now}
 		_, err = other.FetchActiveMembers(t.Context())
 		require.NoError(t, err)
@@ -821,8 +821,9 @@ func TestProviderTime(t *testing.T) {
 		dataLink.SetClock(a.clock.Now)
 		create := func(client *openrails.Client, subacc string) error {
 			_, err := invoke[*billing.PSP](t.Context(), client, "CreatePSP", billing.CreatePSPParams{Key: "ccbill", Rail: billing.RailCCBill, Environment: billing.EnvironmentSandbox,
-				PSPAccount:  billing.PSPAccount{ClientAccnum: account, ClientSubacc: subacc},
-				Credentials: map[string]string{"salt": "critical-ccbill-salt", "datalink_username": "critical-datalink", "datalink_password": "critical-datalink-password"}})
+				PSPAccount:  billing.PSPAccount{ClientAccnum: account},
+				Subaccounts: []billing.CCBillSubaccountParams{{Subaccount: subacc, Default: true, Salt: ptr("critical-ccbill-salt")}},
+				Credentials: map[string]string{"datalink_username": "critical-datalink", "datalink_password": "critical-datalink-password"}})
 			return err
 		}
 		require.NoError(t, create(a.alphaRemote, "0001"), "alpha proves the account")
@@ -846,8 +847,9 @@ func TestProviderTime(t *testing.T) {
 		})
 		create := func(client *openrails.Client, subacc, username, password string) error {
 			_, err := invoke[*billing.PSP](t.Context(), client, "CreatePSP", billing.CreatePSPParams{Key: "ccbill", Rail: billing.RailCCBill, Environment: billing.EnvironmentSandbox,
-				PSPAccount:  billing.PSPAccount{ClientAccnum: account, ClientSubacc: subacc},
-				Credentials: map[string]string{"salt": "critical-ccbill-salt", "datalink_username": username, "datalink_password": password}})
+				PSPAccount:  billing.PSPAccount{ClientAccnum: account},
+				Subaccounts: []billing.CCBillSubaccountParams{{Subaccount: subacc, Default: true, Salt: ptr("critical-ccbill-salt")}},
+				Credentials: map[string]string{"datalink_username": username, "datalink_password": password}})
 			return err
 		}
 		// CCBill locks a login after three refused ones in an hour: a
@@ -877,8 +879,9 @@ func TestProviderTime(t *testing.T) {
 		})
 		create := func(password string) error {
 			_, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", billing.CreatePSPParams{Key: "ccbill", Rail: billing.RailCCBill, Environment: billing.EnvironmentSandbox,
-				PSPAccount:  billing.PSPAccount{ClientAccnum: fmt.Sprintf("%06d", 100000+rand.IntN(900000)), ClientSubacc: "0001"},
-				Credentials: map[string]string{"salt": "critical-ccbill-salt", "datalink_username": "critical-datalink", "datalink_password": password}})
+				PSPAccount:  billing.PSPAccount{ClientAccnum: fmt.Sprintf("%06d", 100000+rand.IntN(900000))},
+				Subaccounts: []billing.CCBillSubaccountParams{{Subaccount: "0001", Default: true, Salt: ptr("critical-ccbill-salt")}},
+				Credentials: map[string]string{"datalink_username": "critical-datalink", "datalink_password": password}})
 			return err
 		}
 		// A status read of a subscription no account holds: -1 refuses the
@@ -931,8 +934,9 @@ func TestProviderTime(t *testing.T) {
 				dataLink.SetClock(a.clock.Now)
 				create := func(client *openrails.Client, subacc string) (*billing.PSP, error) {
 					return invoke[*billing.PSP](t.Context(), client, "CreatePSP", billing.CreatePSPParams{Key: "ccbill", Rail: billing.RailCCBill, Environment: billing.EnvironmentSandbox,
-						PSPAccount:  billing.PSPAccount{ClientAccnum: account, ClientSubacc: subacc},
-						Credentials: map[string]string{"salt": "critical-ccbill-salt", "datalink_username": "critical-datalink", "datalink_password": "critical-datalink-password"}})
+						PSPAccount:  billing.PSPAccount{ClientAccnum: account},
+						Subaccounts: []billing.CCBillSubaccountParams{{Subaccount: subacc, Default: true, Salt: ptr("critical-ccbill-salt")}},
+						Credentials: map[string]string{"datalink_username": "critical-datalink", "datalink_password": "critical-datalink-password"}})
 				}
 				psp, err := create(a.alphaRemote, "0001")
 				require.NoError(t, err)

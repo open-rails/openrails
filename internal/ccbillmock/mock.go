@@ -50,9 +50,9 @@ import (
 // Member is one row of the ACTIVEMEMBERS roster. Rebill is the next rebill
 // date; a canceled member with access left has Expiry instead.
 type Member struct {
-	SubscriptionID, Username, Email string
-	Signup                          time.Time
-	Rebill, Expiry                  *time.Time
+	SubscriptionID, Subaccount, Username, Email string
+	Signup                                      time.Time
+	Rebill, Expiry                              *time.Time
 }
 
 // Rebill is one REBILL row: a charge CCBill made, its amount a decimal in
@@ -100,6 +100,7 @@ type Chargeback struct {
 // and Expires are dates (YYYYMMDD), Signup an instant; zero ones are omitted.
 type Status struct {
 	SubscriptionID                       string
+	Subaccount                           string
 	Status                               int
 	Recurring                            bool
 	Signup, Cancel, Expires              time.Time
@@ -358,15 +359,24 @@ func (m *Mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_, _ = io.WriteString(w, "<results>-1</results>")
 			return
 		}
+		usingSubacc := strings.TrimSpace(r.Form.Get("usingSubacc"))
 		switch r.Form.Get("action") {
 		case "viewSubscriptionStatus":
 			if st, ok := m.statuses[id]; ok {
+				if st.Subaccount != "" && usingSubacc != "" && usingSubacc != st.Subaccount {
+					_, _ = io.WriteString(w, "<results>-4</results>")
+					return
+				}
 				_, _ = io.WriteString(w, statusDocument(st))
 				return
 			}
 			mem := m.member(id)
 			if mem == nil && m.cancels[id] == 0 {
 				_, _ = io.WriteString(w, "<results>-3</results>") // no record
+				return
+			}
+			if mem != nil && mem.Subaccount != "" && usingSubacc != "" && usingSubacc != mem.Subaccount {
+				_, _ = io.WriteString(w, "<results>-4</results>")
 				return
 			}
 			status, dates := "2", "" // rebilling
@@ -381,6 +391,10 @@ func (m *Mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			_, _ = io.WriteString(w, "<results><subscriptionStatus>"+status+"</subscriptionStatus>"+dates+"</results>")
 		case "cancelSubscription":
+			if st, ok := m.statuses[id]; ok && st.Subaccount != "" && usingSubacc != "" && usingSubacc != st.Subaccount {
+				_, _ = io.WriteString(w, "<results>-4</results>")
+				return
+			}
 			m.cancels[id]++
 			if st, ok := m.statuses[id]; ok && st.Status == 2 {
 				st.Status, st.Cancel = 1, m.clock().UTC()
@@ -388,6 +402,10 @@ func (m *Mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			_, _ = io.WriteString(w, "<results>1</results>")
 		case "refundTransaction":
+			if st, ok := m.statuses[id]; ok && st.Subaccount != "" && usingSubacc != "" && usingSubacc != st.Subaccount {
+				_, _ = io.WriteString(w, "<results>-4</results>")
+				return
+			}
 			next, injected := m.next["refundTransaction"]
 			delete(m.next, "refundTransaction")
 			code := "1"
@@ -405,9 +423,13 @@ func (m *Mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/data/main.cgi" && r.Form.Get("transactionTypes") == "ACTIVEMEMBERS":
 		var rows []string
 		for _, mem := range m.members {
+			subacc := mem.Subaccount
+			if subacc == "" {
+				subacc = "0000"
+			}
 			// The guide's 26 default fields, after the type and account.
-			rows = append(rows, fmt.Sprintf(`"ACTIVEMEMBERS","999999","0000","%s","%s","","","%s","","","","","","","%s","","Y","","","","","","%s","","","","%s",""`,
-				mem.SubscriptionID, mem.Signup.UTC().Format("20060102150405"), mem.Username, mem.Email, date(mem.Rebill), date(mem.Expiry)))
+			rows = append(rows, fmt.Sprintf(`"ACTIVEMEMBERS","999999","%s","%s","%s","","","%s","","","","","","","%s","","Y","","","","","","%s","","","","%s",""`,
+				subacc, mem.SubscriptionID, mem.Signup.UTC().Format("20060102150405"), mem.Username, mem.Email, date(mem.Rebill), date(mem.Expiry)))
 		}
 		_, _ = io.WriteString(w, strings.Join(rows, "\n"))
 	case r.URL.Path == "/data/main.cgi" && r.Form.Get("transactionTypes") != "":

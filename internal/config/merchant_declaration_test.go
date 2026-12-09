@@ -149,3 +149,102 @@ psps:
 		require.Equal(t, "whsec_old_2", doc.PSPs["stripe"].RetiringWebhookSecrets[1].Value)
 	})
 }
+
+func TestParseMerchantDocumentCCBillAccountConsolidation(t *testing.T) {
+	t.Run("accepts consolidated CCBill declaration with per-subaccount salts and datalink-only", func(t *testing.T) {
+		raw := `
+slug: acme
+display_name: Acme
+psps:
+  ccbill:
+    rail: ccbill
+    client_accnum: "945280"
+    subaccounts: ["0000", "0001"]
+    default_subaccount: "0001"
+    secrets:
+      salt.0001: salt-one
+      datalink_username: all-user
+      datalink_password: secret
+`
+		doc, ignored, err := ParseMerchantDocument([]byte(raw))
+		require.NoError(t, err)
+		require.Empty(t, ignored)
+		require.Equal(t, "945280", doc.PSPs["ccbill"].AccountID)
+		subs, def, err := CCBillSubaccounts(doc.PSPs["ccbill"].Settings)
+		require.NoError(t, err)
+		require.Equal(t, []string{"0000", "0001"}, subs)
+		require.Equal(t, "0001", def)
+	})
+
+	t.Run("loudly refuses retired client_subacc and datalink_account_level keys", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			raw  string
+			want string
+		}{
+			{
+				name: "retired client_subacc",
+				raw: `
+slug: acme
+display_name: Acme
+psps:
+  ccbill:
+    rail: ccbill
+    client_accnum: "945280"
+    client_subacc: "0000"
+`,
+				want: "client_subacc",
+			},
+			{
+				name: "retired datalink_account_level",
+				raw: `
+slug: acme
+display_name: Acme
+psps:
+  ccbill:
+    rail: ccbill
+    client_accnum: "945280"
+    subaccounts: ["0000"]
+    datalink_account_level: true
+`,
+				want: "datalink_account_level",
+			},
+			{
+				name: "bare secrets.salt refused",
+				raw: `
+slug: acme
+display_name: Acme
+psps:
+  ccbill:
+    rail: ccbill
+    client_accnum: "945280"
+    subaccounts: ["0000"]
+    secrets:
+      salt: legacy-salt
+`,
+				want: "salt.<subaccount>",
+			},
+			{
+				name: "orphaned secrets.salt.<subacc> refused",
+				raw: `
+slug: acme
+display_name: Acme
+psps:
+  ccbill:
+    rail: ccbill
+    client_accnum: "945280"
+    subaccounts: ["0000"]
+    secrets:
+      salt.9999: orphan-salt
+`,
+				want: "9999",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				_, _, err := ParseMerchantDocument([]byte(tc.raw))
+				require.Error(t, err)
+				require.Contains(t, err.Error(), tc.want)
+			})
+		}
+	})
+}

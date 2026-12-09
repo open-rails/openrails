@@ -68,8 +68,9 @@ func TestCardVaultStatsAndConnectionActiveSubscriptions(t *testing.T) {
 	_, err = src.PutPSP(ctx, alpha, "ccbill-main", merchantdocs.PSP{
 		Rail:        "ccbill",
 		Environment: "live",
-		AccountID:   "900001-0000",
-		Secrets:     map[string]string{"salt": "salt_val"},
+		AccountID:   "900001",
+		Settings:    map[string]any{"subaccounts": []string{"0000"}, "default_subaccount": "0000"},
+		Secrets:     map[string]string{"salt.0000": "salt_val"},
 	}, 0)
 	require.NoError(t, err)
 	_, err = src.PutPSP(ctx, alpha, "solana-main", merchantdocs.PSP{

@@ -25,10 +25,11 @@ psps:
     rail: ccbill
     environment: sandbox # live | sandbox
     client_accnum: "900000" # quoted: YAML reads 0000 as 0
-    client_subacc: "0000"
+    subaccounts: ["0000"]
+    default_subaccount: "0000"
     secrets:
-      salt: your-flexform-salt
-      datalink_username: your-datalink-user # optional pair: cancels and reads
+      salt.0000: your-flexform-salt # optional per-subaccount salt: salt.<subaccount>
+      datalink_username: your-datalink-user # optional account-level (All) pair: cancels and reads
       datalink_password: your-datalink-password
   solana:
     rail: solana

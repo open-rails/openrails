@@ -207,10 +207,9 @@ func (c *DataLinkClient) FetchTransactionExport(ctx context.Context, start, end 
 			if err != nil {
 				return err
 			}
-			if c.AccountLevel && strings.TrimSpace(c.ClientSubAcc) != "" {
-				wantSubacc := strings.TrimSpace(c.ClientSubAcc)
+			if len(c.Subaccounts) > 0 {
 				for _, row := range parsed {
-					if sub := row.Subaccount(); sub != "" && sub != wantSubacc {
+					if !c.allowsSubaccount(row.Subaccount()) {
 						continue
 					}
 					rows = append(rows, row)

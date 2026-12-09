@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -156,6 +157,14 @@ func applyRows(ctx context.Context, d *db.DB, id uuid.UUID, rows []ccbillint.Dat
 		sub, err := repo.GetByIDForUpdate(ctx, id)
 		if err != nil {
 			return err
+		}
+		if subacc := strings.TrimSpace(row.Subaccount()); subacc != "" && sub.CCBillSubacc() != subacc {
+			_, _ = d.Gen(ctx).SetSubscriptionCCBillSubacc(ctx, gen.SetSubscriptionCCBillSubaccParams{
+				MerchantID: sub.MerchantID,
+				ID:         sub.ID,
+				Subacc:     subacc,
+				Now:        now,
+			})
 		}
 		switch row.TransactionType {
 		case ccbillint.DataLinkTxnNew:

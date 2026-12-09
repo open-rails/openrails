@@ -89,6 +89,12 @@ func ValidatePSPKeys(psp string, p billing.PSPConfig) error {
 	}
 	var unknown []string
 	for _, key := range slices.Sorted(maps.Keys(p.Settings)) {
+		switch key {
+		case "client_subacc":
+			return fmt.Errorf("psps.%s.client_subacc was removed; CCBill PSPs are now one per client_accnum with subaccounts and default_subaccount", psp)
+		case "datalink_account_level":
+			return fmt.Errorf("psps.%s.datalink_account_level was removed; CCBill DataLink now always uses an account-level (All subaccounts) user", psp)
+		}
 		if !slices.Contains(d.SettingKeys, key) {
 			unknown = append(unknown, strconv.Quote(key))
 		}
@@ -106,9 +112,12 @@ func ValidatePSPKeys(psp string, p billing.PSPConfig) error {
 			return fmt.Errorf("psps.%s.settings.%s must be true or false", psp, RequireWebhookTokenKey)
 		}
 	}
-	if raw, ok := p.Settings[DataLinkAccountLevelKey]; ok && raw != "" {
-		if _, isBool := raw.(bool); !isBool {
-			return fmt.Errorf("psps.%s.settings.%s must be true or false", psp, DataLinkAccountLevelKey)
+	var ccbillSubaccounts []string
+	if d.Rail == models.RailCCBill {
+		var err error
+		ccbillSubaccounts, _, err = CCBillSubaccounts(p.Settings)
+		if err != nil {
+			return fmt.Errorf("psps.%s: %w", psp, err)
 		}
 	}
 	for name, value := range p.Secrets {
@@ -117,9 +126,23 @@ func ValidatePSPKeys(psp string, p billing.PSPConfig) error {
 		if key == "webhook_token_previous" || key == "webhook_signing_secret_previous" {
 			return fmt.Errorf("psps.%s.secrets.%s was removed; declare rotated-out secrets under retiring_webhook_secrets", psp, key)
 		}
-		if d.Rail == models.RailCCBill && value != "" && key == "webhook_token" {
-			if err := rails.ValidateCCBillWebhookToken(value); err != nil {
-				return fmt.Errorf("psps.%s.secrets.%s %w", psp, key, err)
+		if d.Rail == models.RailCCBill {
+			if key == "salt" {
+				return fmt.Errorf("psps.%s.secrets.salt was removed; declare per-subaccount salts as secrets.salt.<subaccount>", psp)
+			}
+			if strings.HasPrefix(key, "salt.") {
+				subacc, ok := rails.ParseCCBillSubaccountSaltKey(key)
+				if !ok {
+					return fmt.Errorf("psps.%s.secrets.%s: CCBill subaccount must be digits only", psp, key)
+				}
+				if !slices.Contains(ccbillSubaccounts, subacc) {
+					return fmt.Errorf("psps.%s.secrets.%s names subaccount %q which is not in subaccounts (%s)", psp, key, subacc, strings.Join(ccbillSubaccounts, ", "))
+				}
+			}
+			if value != "" && key == "webhook_token" {
+				if err := rails.ValidateCCBillWebhookToken(value); err != nil {
+					return fmt.Errorf("psps.%s.secrets.%s %w", psp, key, err)
+				}
 			}
 		}
 	}
@@ -148,7 +171,13 @@ func ValidatePSPKeys(psp string, p billing.PSPConfig) error {
 	}
 	unknown = nil
 	for _, key := range slices.Sorted(maps.Keys(p.Secrets)) {
-		if !slices.Contains(secrets, strings.ToLower(strings.TrimSpace(key))) {
+		norm := strings.ToLower(strings.TrimSpace(key))
+		if d.Rail == models.RailCCBill {
+			if _, ok := rails.ParseCCBillSubaccountSaltKey(norm); ok {
+				continue
+			}
+		}
+		if !slices.Contains(secrets, norm) {
 			unknown = append(unknown, strconv.Quote(key))
 		}
 	}
@@ -160,7 +189,11 @@ func ValidatePSPKeys(psp string, p billing.PSPConfig) error {
 		field = "fields"
 	}
 	if len(secrets) > 0 {
-		takes = strings.Join(slices.Sorted(slices.Values(secrets)), ", ")
+		allowed := slices.Sorted(slices.Values(secrets))
+		if d.Rail == models.RailCCBill {
+			allowed = append(allowed, "salt.<subaccount>")
+		}
+		takes = strings.Join(allowed, ", ")
 	}
 	return fmt.Errorf("psps.%s.secrets: unknown %s %s (%s takes %s)", psp, field, strings.Join(unknown, ", "), d.Rail, takes)
 }
@@ -169,10 +202,13 @@ func ValidatePSPKeys(psp string, p billing.PSPConfig) error {
 // a delivery to the tokenless webhook URL; unset or "" is true.
 const RequireWebhookTokenKey = "require_webhook_token"
 
-// DataLinkAccountLevelKey is the CCBill PSP setting selecting an account-level
-// (All subaccounts) DataLink user instead of a subaccount-bound user; unset is
-// false.
-const DataLinkAccountLevelKey = "datalink_account_level"
+// CCBillSubaccountsKey is the CCBill PSP setting listing the subaccount numbers
+// managed under client_accnum.
+const CCBillSubaccountsKey = "subaccounts"
+
+// CCBillDefaultSubaccountKey is the CCBill PSP setting naming the subaccount
+// used for new FlexForm checkouts.
+const CCBillDefaultSubaccountKey = "default_subaccount"
 
 // documentRetired are the keys a merchant document no longer takes, or never
 // held, with what replaced them or where they belong.

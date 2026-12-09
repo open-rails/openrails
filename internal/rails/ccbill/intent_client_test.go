@@ -38,10 +38,12 @@ func TestDataLinkForMerchantWiresPacing(t *testing.T) {
 		proc: &config.ResolvedPSP{
 			Rail:        "ccbill",
 			Environment: config.EnvironmentLive,
-			AccountID:   "945280-0001",
+			AccountID:   "945280",
 			CCBill: &config.CCBillRailConfig{
-				DataLinkUsername: "dl-user",
-				DataLinkPassword: "dl-password",
+				Subaccounts:       []string{"0001"},
+				DefaultSubaccount: "0001",
+				DataLinkUsername:  "dl-user",
+				DataLinkPassword:  "dl-password",
 			},
 		},
 	}

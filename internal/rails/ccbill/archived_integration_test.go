@@ -60,10 +60,11 @@ func TestCCBillRailRefusesArchivedPSP(t *testing.T) {
 				Value: merchantdocs.PSP{
 					Rail:        "ccbill",
 					Environment: "sandbox",
-					AccountID:   "945280-0001",
+					AccountID:   "945280",
 					Archived:    true,
+					Settings:    map[string]any{"subaccounts": []string{"0001"}, "default_subaccount": "0001"},
 					Secrets: map[string]string{
-						"salt":              "test_salt",
+						"salt.0001":         "test_salt",
 						"datalink_username": "dl_user",
 						"datalink_password": "dl_pass",
 					},
@@ -81,7 +82,7 @@ func TestCCBillRailRefusesArchivedPSP(t *testing.T) {
 	_, err = cache.Reload(ctx, mid)
 	require.NoError(t, err)
 
-	pspID := merchants.PspID("ccbill", "sandbox", "945280-0001")
+	pspID := merchants.PspID("ccbill", "sandbox", "945280")
 	r := New(Deps{
 		DB:          database,
 		MerchantsFn: func() *merchants.Service { return svc },
@@ -94,7 +95,7 @@ func TestCCBillRailRefusesArchivedPSP(t *testing.T) {
 	mctx := merchant.WithID(ctx, mid)
 	target := rails.PSPTarget{MerchantID: mid, ID: pspID, Rail: models.RailCCBill}
 
-	_, err = r.pspSecret(mctx, target, "salt")
+	_, err = r.pspSecret(mctx, target, "salt.0001")
 	require.ErrorIs(t, err, railresolve.ErrPSPArchived)
 	require.ErrorIs(t, err, railresolve.ErrRailNotArmed)
 
@@ -102,7 +103,7 @@ func TestCCBillRailRefusesArchivedPSP(t *testing.T) {
 	require.ErrorIs(t, err, railresolve.ErrPSPArchived)
 	require.False(t, armed)
 
-	_, err = r.flexFormClient(mctx, target)
+	_, err = r.flexFormClient(mctx, target, "0001")
 	require.ErrorIs(t, err, railresolve.ErrPSPArchived)
 	require.ErrorIs(t, err, railresolve.ErrRailNotArmed)
 }

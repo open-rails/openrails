@@ -11,6 +11,7 @@ import (
 // the FlexForm sold and the amounts in rail minor units.
 type CCBillSale struct {
 	SubscriptionID           string
+	ClientSubacc             string
 	TransactionID            string
 	Username                 string
 	FlexID                   string

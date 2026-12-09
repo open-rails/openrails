@@ -286,7 +286,7 @@ func TestUpdatePSPSolanaTreasuryEndToEnd(t *testing.T) {
 	}{
 		{key: "nmi", doc: merchantdocs.PSP{Rail: "nmi", Environment: "test", AccountID: "579145", Secrets: map[string]string{"security_key": "nmi-test-key"}}},
 		{key: "stripe", doc: merchantdocs.PSP{Rail: "stripe", Environment: "test", AccountID: "acct_test123", Secrets: map[string]string{"secret_key": "sk_test_123"}}},
-		{key: "ccbill", doc: merchantdocs.PSP{Rail: "ccbill", Environment: "sandbox", AccountID: "999999-0000", Secrets: map[string]string{"salt": "test-salt-value"}}},
+		{key: "ccbill", doc: merchantdocs.PSP{Rail: "ccbill", Environment: "sandbox", AccountID: "999999", Settings: map[string]any{"subaccounts": []string{"0000"}, "default_subaccount": "0000"}, Secrets: map[string]string{"salt.0000": "test-salt-value"}}},
 	} {
 		_, err = src.PutPSP(ctx, alpha, nonSolana.key, nonSolana.doc, 0)
 		require.NoError(t, err)

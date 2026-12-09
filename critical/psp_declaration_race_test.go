@@ -36,14 +36,14 @@ func TestPSPDeclarationRace(t *testing.T) {
 
 func replicasDeclareOnePSP(t *testing.T) {
 	w := newWorld(t)
-	psp := ccbillSandbox("0000")
+	psp := ccbillSandbox("999999")
 	cfg := declaringCCBill(w, psp)
 	id := merchants.PspID(string(psp.Rail), string(psp.Environment), psp.AccountID)
 	// A row of alpha's under the id psp registers as, naming another
 	// account: each registration finds no conflict to update and waits on
 	// the id's unique index.
 	held, release := holdInsert(t, w, "psps", "id, merchant_id, key, rail, environment, account_id",
-		id, w.alpha.MerchantID().UUID(), "~held", string(psp.Rail), string(psp.Environment), "held")
+		id, w.alpha.MerchantID().UUID(), "~held", string(psp.Rail), string(psp.Environment), "000001")
 	engines := startHeld(t, w, cfg, 3, held, release)
 
 	var registered billing.PSPID
@@ -62,10 +62,10 @@ func replicasDeclareOnePSP(t *testing.T) {
 
 func replicaLosesPSPKey(t *testing.T) {
 	w := newWorld(t)
-	declared, other := ccbillSandbox("0000"), ccbillSandbox("0001")
+	declared, other := ccbillSandbox("999999"), ccbillSandbox("999998")
 	id := merchants.PspID(string(other.Rail), string(other.Environment), other.AccountID)
 	held, release := holdInsert(t, w, "psps", "id, merchant_id, key, rail, environment, account_id",
-		id, w.alpha.MerchantID().UUID(), "~held", string(other.Rail), string(other.Environment), "held")
+		id, w.alpha.MerchantID().UUID(), "~held", string(other.Rail), string(other.Environment), "000002")
 	var replica *embedded.Engine
 	var err error
 	started := make(chan struct{})
@@ -140,7 +140,7 @@ func replicasDeclareOneCustodian(t *testing.T) {
 }
 
 func pspKeyMoves(t *testing.T) {
-	first, second := ccbillSandbox("0000"), ccbillSandbox("0001")
+	first, second := ccbillSandbox("999999"), ccbillSandbox("999998")
 	w := newWorld(t, func(w *world) {
 		m := cfgMerchant(w.cfg, "alpha")
 		m.PSPs = billing.PSPs{"ccbill": first}
@@ -169,9 +169,9 @@ func pspKeyMoves(t *testing.T) {
 	}
 }
 
-// ccbillSandbox is a sandbox CCBill account of one client account.
-func ccbillSandbox(subaccount string) billing.PSPConfig {
-	return embedded.CCBillPSP{ClientAccnum: "999999", ClientSubacc: subaccount, Environment: billing.EnvironmentSandbox, Salt: "critical-ccbill-salt"}.PSPConfig()
+// ccbillSandbox is a sandbox CCBill account.
+func ccbillSandbox(accnum string) billing.PSPConfig {
+	return embedded.CCBillPSP{ClientAccnum: accnum, Subaccounts: []string{"0000"}, DefaultSubaccount: "0000", Environment: billing.EnvironmentSandbox, Salts: map[string]string{"0000": "critical-ccbill-salt"}}.PSPConfig()
 }
 
 // declaringCCBill is w's configuration with alpha declaring psp as its

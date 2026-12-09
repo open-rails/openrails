@@ -28,7 +28,7 @@ func (r probePSPReader) Read(ctx context.Context, subs []*models.Subscription, n
 		read := &PSPRead{}
 		out[sub.ID] = read
 		snap, err := r.prober.ProbeSubscription(ctx, ProbeSubject{LocalID: sub.ID, RailSubscriptionID: sub.RailSubscriptionID,
-			PeriodStart: sub.CurrentPeriodStartsAt, PeriodEnd: sub.CurrentPeriodEndsAt, ObservedAt: now})
+			Subaccount: sub.CCBillSubacc(), PeriodStart: sub.CurrentPeriodStartsAt, PeriodEnd: sub.CurrentPeriodEndsAt, ObservedAt: now})
 		if err != nil {
 			read.Err = fmt.Errorf("%s probe: %w", r.provider, err)
 			if _, ok := BackoffUntil(err); ok {

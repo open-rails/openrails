@@ -215,6 +215,44 @@ func (l *lander) land(ctx context.Context, groups []customerGroup) error {
 		return err
 	}
 	q := l.im.DB.Gen(ctx)
+	if l.scope.Rail == string(models.RailCCBill) {
+		for _, g := range groups {
+			for _, r := range g.records {
+				if billing.PSPImportRecordKind(r.Kind) != billing.PSPImportSubscription {
+					continue
+				}
+				if _, isBlocked := blocked[r.ID]; isBlocked {
+					continue
+				}
+				var data SubscriptionData
+				if json.Unmarshal(r.Data, &data) != nil {
+					continue
+				}
+				subacc := strings.TrimSpace(data.Subaccount)
+				if subacc == "" && data.Remote != nil {
+					subacc = strings.TrimSpace(data.Remote.PlanID)
+				}
+				if subacc == "" {
+					continue
+				}
+				row, err := q.GetSubscriptionByPSPSubID(ctx, gen.GetSubscriptionByPSPSubIDParams{
+					MerchantID:         l.row.MerchantID,
+					PspID:              l.scope.ID,
+					Rail:               string(models.RailCCBill),
+					RailSubscriptionID: refOf(r),
+				})
+				if err != nil {
+					continue
+				}
+				_, _ = q.SetSubscriptionCCBillSubacc(ctx, gen.SetSubscriptionCCBillSubaccParams{
+					MerchantID: l.row.MerchantID,
+					ID:         row.ID,
+					Subacc:     subacc,
+					Now:        l.asOf,
+				})
+			}
+		}
+	}
 	if len(customers) > 0 {
 		if err := q.SetPSPImportRecordsLanded(ctx, gen.SetPSPImportRecordsLandedParams{MerchantID: l.row.MerchantID, ImportID: l.row.ID, Ids: customers}); err != nil {
 			return err

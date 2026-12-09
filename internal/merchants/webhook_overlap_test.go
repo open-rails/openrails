@@ -26,7 +26,7 @@ func TestCCBillWebhookTokenRotationRingAndRevoke(t *testing.T) {
 	)
 	clock := clockwork.NewFakeClockAt(time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC))
 	s := (&Service{}).WithClock(clock)
-	p := merchantdocs.PSP{Rail: "ccbill", AccountID: "945280-0000", Secrets: map[string]string{"salt": "s", "webhook_token": tok1}}
+	p := merchantdocs.PSP{Rail: "ccbill", AccountID: "945280", Settings: map[string]any{"subaccounts": []string{"0000"}, "default_subaccount": "0000"}, Secrets: map[string]string{"salt.0000": "s", "webhook_token": tok1}}
 
 	// Rotate tok1 -> tok2
 	rotated, err := s.applyCredentials(&p, map[string]string{"webhook_token": tok2}, "")
@@ -222,8 +222,9 @@ func TestWebhookRingWindowEnforcement(t *testing.T) {
 	}
 	ccbillScope := PSPScope{
 		Rail:              "ccbill",
-		AccountID:         "945280-0000",
+		AccountID:         "945280",
 		Declared:          true,
+		Settings:          map[string]any{"subaccounts": []string{"0000"}, "default_subaccount": "0000"},
 		WebhookSecretRing: makeRing("ccbill-new-webhook-token-012345678901", "ccbill-old-webhook-token-012345678901"),
 		secrets:           map[string]string{"webhook_token": "ccbill-new-webhook-token-012345678901"},
 	}
@@ -335,9 +336,11 @@ func TestPSPViewHistoryAndErrorsNeverEchoSecrets(t *testing.T) {
 	stripeScope, stripeDoc := makeScope("stripe", "acct_999", "stripe-main",
 		map[string]string{"secret_key": "sk_live_super_secret_stripe_key", "webhook_signing_secret": "whsec_super_secret_stripe_current"},
 		"whsec_super_secret_stripe_current", "whsec_super_secret_stripe_previous")
-	ccbillScope, ccbillDoc := makeScope("ccbill", "945280-0000", "ccbill-main",
-		map[string]string{"salt": "super-secret-ccbill-salt", "datalink_password": "super-secret-datalink-password", "webhook_token": ccbillCurToken},
+	ccbillScope, ccbillDoc := makeScope("ccbill", "945280", "ccbill-main",
+		map[string]string{"salt.0000": "super-secret-ccbill-salt", "datalink_password": "super-secret-datalink-password", "webhook_token": ccbillCurToken},
 		ccbillCurToken, ccbillPrevToken)
+	ccbillScope.Settings = map[string]any{"subaccounts": []string{"0000"}, "default_subaccount": "0000"}
+	ccbillDoc.Settings = map[string]any{"subaccounts": []string{"0000"}, "default_subaccount": "0000"}
 
 	writeOnlySecrets := []string{
 		"super-secret-nmi-api-key", "super-secret-nmi-webhook-current", "super-secret-nmi-webhook-previous",
@@ -397,11 +400,12 @@ func TestPSPViewHistoryAndErrorsNeverEchoSecrets(t *testing.T) {
 	ccbillLegacyScope := PSPScope{
 		Rail:        "ccbill",
 		Environment: "live",
-		AccountID:   "945280-0001",
+		AccountID:   "945280",
 		Key:         "ccbill-legacy",
 		CreatedAt:   now.Add(-2 * time.Hour),
 		UpdatedAt:   now.Add(-time.Hour),
-		secrets:     map[string]string{"salt": "super-secret-ccbill-salt", "webhook_token": ccbillCurToken},
+		Settings:    map[string]any{"subaccounts": []string{"0001"}, "default_subaccount": "0001"},
+		secrets:     map[string]string{"salt.0001": "super-secret-ccbill-salt", "webhook_token": ccbillCurToken},
 	}
 	legacyView := pspView(ccbillLegacyScope, 0, now)
 	require.NotNil(t, legacyView.WebhookSecretRing)

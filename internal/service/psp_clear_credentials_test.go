@@ -59,19 +59,44 @@ func TestClearedCredentialsPSPStatusTransitionsToNotConfigured(t *testing.T) {
 		require.Equal(t, "secret_key", *reason)
 	})
 
-	t.Run("missing required CCBill salt reports not_configured", func(t *testing.T) {
+	t.Run("CCBill without default subaccount salt reports not_configured with reason salt (read-only when DataLink configured)", func(t *testing.T) {
 		status, reason := svc.pspStatus(billing.PSP{
 			Rail:     billing.RailCCBill,
 			Archived: false,
 			Armed:    false,
+			PSPFields: billing.PSPFields{
+				Subaccounts: []billing.CCBillSubaccount{
+					{Subaccount: "0000", Default: true, SaltConfigured: false},
+					{Subaccount: "0001", Default: false, SaltConfigured: true},
+				},
+			},
 			Credentials: map[string]billing.PSPCredential{
-				"salt":              {Configured: false, Required: true},
-				"datalink_username": {Configured: false, Required: false},
-				"datalink_password": {Configured: false, Required: false},
+				"datalink_username": {Configured: true, Required: false},
+				"datalink_password": {Configured: true, Required: false},
 			},
 		})
 		require.Equal(t, billing.PSPStatusNotConfigured, status)
 		require.NotNil(t, reason)
 		require.Equal(t, "salt", *reason)
+	})
+
+	t.Run("CCBill with default subaccount salt configured reports active", func(t *testing.T) {
+		status, reason := svc.pspStatus(billing.PSP{
+			Rail:     billing.RailCCBill,
+			Archived: false,
+			Armed:    true,
+			PSPFields: billing.PSPFields{
+				Subaccounts: []billing.CCBillSubaccount{
+					{Subaccount: "0000", Default: true, SaltConfigured: true},
+					{Subaccount: "0001", Default: false, SaltConfigured: false},
+				},
+			},
+			Credentials: map[string]billing.PSPCredential{
+				"datalink_username": {Configured: true, Required: false},
+				"datalink_password": {Configured: true, Required: false},
+			},
+		})
+		require.Equal(t, billing.PSPStatusActive, status)
+		require.Nil(t, reason)
 	})
 }

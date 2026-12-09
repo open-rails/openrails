@@ -10,6 +10,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/controls"
+	"github.com/open-rails/openrails/internal/db/models"
 	ccbillint "github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -24,14 +25,21 @@ func init() {
 // ArmPull builds the read-only CCBill DataLink fetcher and subscription prober
 // for scope.
 func (r *Rail) ArmPull(ctx context.Context, mid billing.MerchantID, scope merchants.PSPScope, opts reconcile.ArmOptions) reconcile.ArmedRail {
-	// CCBill account_id is dash-joined (clientAccnum-clientSubacc, e.g.
-	// 999999-0000). Both parts are numeric, so the first dash splits.
-	acc, sub, cut := strings.Cut(strings.TrimSpace(scope.AccountID), "-")
-	if !cut || strings.TrimSpace(acc) == "" || strings.TrimSpace(sub) == "" {
+	acc := strings.TrimSpace(scope.AccountID)
+	if err := config.ValidateRailAccountID(models.RailCCBill, acc); err != nil {
 		if opts.WarnOnce != nil {
 			opts.WarnOnce(ctx, "ccbill-account", scope.ID.String(), scope.AccountID,
-				"provider pull: rail not armed — CCBill account_id must be clientAccnum-clientSubacc (e.g. 999999-0000)",
+				"provider pull: rail not armed — CCBill account_id must be a digits-only client_accnum",
 				"merchant_id", mid.String(), "rail", "ccbill", "account_id", scope.AccountID)
+		}
+		return reconcile.ArmedRail{}
+	}
+	subaccounts, defaultSubacc, err := config.CCBillSubaccounts(scope.Settings)
+	if err != nil {
+		if opts.WarnOnce != nil {
+			opts.WarnOnce(ctx, "ccbill-account", scope.ID.String(), scope.AccountID,
+				"provider pull: rail not armed — CCBill subaccounts are missing or invalid",
+				"merchant_id", mid.String(), "rail", "ccbill", "account_id", scope.AccountID, "err", err)
 		}
 		return reconcile.ArmedRail{}
 	}
@@ -48,12 +56,12 @@ func (r *Rail) ArmPull(ctx context.Context, mid billing.MerchantID, scope mercha
 		logger = r.deps.Log
 	}
 	dl := ccbillint.NewDataLinkClient(logger, &config.CCBillConfig{
-		ClientAccNum:         strings.TrimSpace(acc),
-		ClientSubAcc:         strings.TrimSpace(sub),
-		DataLinkUsername:     username,
-		DataLinkPassword:     password,
-		DataLinkAccountLevel: scope.BoolSetting(config.DataLinkAccountLevelKey),
-		Sandbox:              scope.Environment == config.EnvironmentSandbox,
+		ClientAccNum:      acc,
+		Subaccounts:       subaccounts,
+		DefaultSubaccount: defaultSubacc,
+		DataLinkUsername:  username,
+		DataLinkPassword:  password,
+		Sandbox:           scope.Environment == config.EnvironmentSandbox,
 	})
 	dl.ReadOnly = (controls.View{DB: opts.DB}).Posture(ctx, mid.UUID()).ReadOnly()
 	dl.Pacing = r.deps.DataLinkPacing
@@ -72,7 +80,7 @@ func (r *Rail) ArmPull(ctx context.Context, mid billing.MerchantID, scope mercha
 	}
 	return reconcile.ArmedRail{
 		Fetcher:       NewFetcher(dl),
-		Prober:        &SubscriptionProber{Client: dl},
+		Prober:        &SubscriptionProber{Client: dl, DB: opts.DB, MerchantID: mid.UUID()},
 		ClearWarnKeys: []string{"ccbill-account"},
 	}
 }

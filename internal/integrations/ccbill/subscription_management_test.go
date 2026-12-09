@@ -28,7 +28,7 @@ func refundDesk(t *testing.T, answer string) (*ccbill.DataLinkClient, *[]url.Val
 		_, _ = io.WriteString(w, answer)
 	}))
 	t.Cleanup(server.Close)
-	c := ccbill.NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{ClientAccNum: "945280", ClientSubAcc: "0001", DataLinkUsername: "u", DataLinkPassword: "p"})
+	c := ccbill.NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{ClientAccNum: "945280", Subaccounts: []string{"0001"}, DataLinkUsername: "u", DataLinkPassword: "p"})
 	c.BaseURL = server.URL
 	return c, &forms
 }
@@ -46,7 +46,7 @@ func TestRefundTransactionWire(t *testing.T) {
 		if err != nil || res.Results != "1" || res.Amount != tc.amount {
 			t.Fatalf("%d %s: %+v, %v", tc.minor, tc.currency, res, err)
 		}
-		want := url.Values{"clientAccnum": {"945280"}, "clientSubacc": {"0001"}, "username": {"u"}, "password": {"p"},
+		want := url.Values{"clientAccnum": {"945280"}, "usingSubacc": {"0001"}, "username": {"u"}, "password": {"p"},
 			"action": {"refundTransaction"}, "subscriptionId": {"0778899001122334455"}, "amount": {tc.amount}, "returnXML": {"1"}}
 		if len(*forms) != 1 || (*forms)[0].Encode() != want.Encode() {
 			t.Fatalf("%d %s sent %v, want %v", tc.minor, tc.currency, *forms, want)
@@ -90,45 +90,190 @@ func TestRefundTransactionAnswers(t *testing.T) {
 	}
 }
 
-func TestSubscriptionManagementAccountLevelUsesUsingSubacc(t *testing.T) {
-	for _, tc := range []struct {
-		name         string
-		accountLevel bool
-		wantKey      string
-		omitKey      string
-	}{
-		{name: "subaccount-bound", accountLevel: false, wantKey: "clientSubacc", omitKey: "usingSubacc"},
-		{name: "account-level", accountLevel: true, wantKey: "usingSubacc", omitKey: "clientSubacc"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var got url.Values
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if err := r.ParseForm(); err != nil {
-					t.Errorf("parse form: %v", err)
-				}
-				got = r.PostForm
-				_, _ = io.WriteString(w, "<?xml version='1.0'?><results><subscriptionStatus>2</subscriptionStatus></results>")
-			}))
-			t.Cleanup(server.Close)
+func TestSubscriptionManagementAlwaysUsesUsingSubacc(t *testing.T) {
+	var got url.Values
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			t.Errorf("parse form: %v", err)
+		}
+		got = r.PostForm
+		_, _ = io.WriteString(w, "<?xml version='1.0'?><results><subscriptionStatus>2</subscriptionStatus></results>")
+	}))
+	t.Cleanup(server.Close)
 
-			c := ccbill.NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
-				ClientAccNum:         "945280",
-				ClientSubAcc:         "0001",
-				DataLinkUsername:     "u",
-				DataLinkPassword:     "p",
-				DataLinkAccountLevel: tc.accountLevel,
-			})
-			c.BaseURL = server.URL
-			if _, err := c.ViewSubscriptionStatus(t.Context(), "0778899001122334455"); err != nil {
-				t.Fatalf("ViewSubscriptionStatus: %v", err)
+	c := ccbill.NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
+		ClientAccNum:     "945280",
+		Subaccounts:      []string{"0001"},
+		DataLinkUsername: "u",
+		DataLinkPassword: "p",
+	})
+	c.BaseURL = server.URL
+	if _, err := c.ViewSubscriptionStatus(t.Context(), "0778899001122334455"); err != nil {
+		t.Fatalf("ViewSubscriptionStatus: %v", err)
+	}
+	if got.Get("usingSubacc") != "0001" {
+		t.Fatalf("usingSubacc = %q, want 0001 (form=%v)", got.Get("usingSubacc"), got)
+	}
+	if got.Has("clientSubacc") {
+		t.Fatalf("unexpected clientSubacc=%q in form %v", got.Get("clientSubacc"), got)
+	}
+}
+
+func TestViewSubscriptionStatusWithSubaccountFallsBackOnMinus4(t *testing.T) {
+	t.Run("advances only on -4 and never trips auth lockout", func(t *testing.T) {
+		var tried []string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = r.ParseForm()
+			sub := r.PostForm.Get("usingSubacc")
+			tried = append(tried, sub)
+			if sub == "0002" {
+				_, _ = io.WriteString(w, "<?xml version='1.0'?><results><subscriptionStatus>2</subscriptionStatus></results>")
+				return
 			}
-			if got.Get(tc.wantKey) != "0001" {
-				t.Fatalf("%s = %q, want 0001 (form=%v)", tc.wantKey, got.Get(tc.wantKey), got)
-			}
-			if got.Has(tc.omitKey) {
-				t.Fatalf("unexpected %s=%q in form %v", tc.omitKey, got.Get(tc.omitKey), got)
-			}
+			_, _ = io.WriteString(w, "<results>-4</results>")
+		}))
+		t.Cleanup(server.Close)
+
+		c := ccbill.NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
+			ClientAccNum:     "945280",
+			Subaccounts:      []string{"0000", "0001", "0002"},
+			DataLinkUsername: "fallback-user",
+			DataLinkPassword: "p",
 		})
+		c.BaseURL = server.URL
+
+		res, resolved, err := c.ViewSubscriptionStatusWithSubaccount(t.Context(), "0778899001122334455", "0001")
+		if err != nil {
+			t.Fatalf("ViewSubscriptionStatusWithSubaccount: %v", err)
+		}
+		if resolved != "0002" || res.RawStatus != "2" {
+			t.Fatalf("got (%+v, %q), want status=2 subaccount=0002", res, resolved)
+		}
+		want := []string{"0001", "0000", "0002"}
+		if len(tried) != len(want) || tried[0] != want[0] || tried[1] != want[1] || tried[2] != want[2] {
+			t.Fatalf("tried order = %v, want %v", tried, want)
+		}
+	})
+
+	t.Run("returns ErrSubscriptionWrongAccount when all subaccounts answer -4", func(t *testing.T) {
+		var tried []string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = r.ParseForm()
+			tried = append(tried, r.PostForm.Get("usingSubacc"))
+			_, _ = io.WriteString(w, "<results>-4</results>")
+		}))
+		t.Cleanup(server.Close)
+
+		c := ccbill.NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
+			ClientAccNum:     "945280",
+			Subaccounts:      []string{"0000", "0001"},
+			DataLinkUsername: "all-minus4-user",
+			DataLinkPassword: "p",
+		})
+		c.BaseURL = server.URL
+
+		_, resolved, err := c.ViewSubscriptionStatusWithSubaccount(t.Context(), "0778899001122334455", "")
+		if !errors.Is(err, ccbill.ErrSubscriptionWrongAccount) || resolved != "" {
+			t.Fatalf("got err=%v resolved=%q, want ErrSubscriptionWrongAccount", err, resolved)
+		}
+		if len(tried) != 2 {
+			t.Fatalf("tried %v, want 2 attempts", tried)
+		}
+	})
+
+	t.Run("stops immediately on non -4 errors", func(t *testing.T) {
+		for _, tc := range []struct {
+			code   string
+			wantIs error
+		}{
+			{"-1", ccbill.ErrDataLinkAuth},
+			{"-3", ccbill.ErrStatusUnanswered},
+			{"-7", ccbill.ErrDataLinkIndeterminate},
+		} {
+			t.Run(tc.code, func(t *testing.T) {
+				var calls int
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					calls++
+					_, _ = io.WriteString(w, "<results>"+tc.code+"</results>")
+				}))
+				t.Cleanup(server.Close)
+
+				c := ccbill.NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
+					ClientAccNum:     "945280",
+					Subaccounts:      []string{"0000", "0001", "0002"},
+					DataLinkUsername: "stop-user-" + tc.code,
+					DataLinkPassword: "p",
+				})
+				c.BaseURL = server.URL
+
+				_, _, err := c.ViewSubscriptionStatusWithSubaccount(t.Context(), "0778899001122334455", "")
+				if !errors.Is(err, tc.wantIs) {
+					t.Fatalf("code %s: err = %v, want %v", tc.code, err, tc.wantIs)
+				}
+				if calls != 1 {
+					t.Fatalf("code %s: made %d calls, want 1 (must stop immediately)", tc.code, calls)
+				}
+			})
+		}
+	})
+}
+
+func TestCancelAndRefundForExplicitSubaccount(t *testing.T) {
+	var seen []url.Values
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		seen = append(seen, r.PostForm)
+		_, _ = io.WriteString(w, "<results>1</results>")
+	}))
+	t.Cleanup(server.Close)
+
+	c := ccbill.NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
+		ClientAccNum:     "945280",
+		Subaccounts:      []string{"0000", "0002"},
+		DataLinkUsername: "u",
+		DataLinkPassword: "p",
+	})
+	c.BaseURL = server.URL
+
+	if _, err := c.CancelSubscriptionForSubaccount(t.Context(), "0778899001122334455", "0002"); err != nil {
+		t.Fatalf("CancelSubscriptionForSubaccount: %v", err)
+	}
+	if _, err := c.RefundTransactionForSubaccount(t.Context(), "0778899001122334455", "0002", 1000, "USD"); err != nil {
+		t.Fatalf("RefundTransactionForSubaccount: %v", err)
+	}
+	if len(seen) != 2 || seen[0].Get("usingSubacc") != "0002" || seen[1].Get("usingSubacc") != "0002" {
+		t.Fatalf("forms = %v, want usingSubacc=0002 on both calls", seen)
+	}
+}
+
+func TestValidateWebhookAuthAndClientForSubaccount(t *testing.T) {
+	cfg := &config.CCBillConfig{
+		ClientAccNum:      "945280",
+		Subaccounts:       []string{"0000", "0001"},
+		DefaultSubaccount: "0000",
+		Salts:             map[string]string{"0000": "salt-zero", "0001": "salt-one"},
+	}
+	rest := ccbill.NewRESTClient(cfg)
+	if err := rest.ValidateWebhookAuth("945280", "0000"); err != nil {
+		t.Fatalf("0000 must pass ValidateWebhookAuth: %v", err)
+	}
+	if err := rest.ValidateWebhookAuth("945280", "0001"); err != nil {
+		t.Fatalf("0001 must pass ValidateWebhookAuth: %v", err)
+	}
+	if rest.ValidateWebhookAuth("945280", "0002") == nil || rest.ValidateWebhookAuth("945280", "") == nil || rest.ValidateWebhookAuth("999999", "0000") == nil {
+		t.Fatal("unconfigured subaccount or wrong accnum must fail ValidateWebhookAuth")
+	}
+	c0, err := ccbill.NewClientForSubaccount(cfg, "")
+	if err != nil || c0.Subaccount() != "0000" {
+		t.Fatalf("default client = %+v, %v", c0, err)
+	}
+	c1, err := ccbill.NewClientForSubaccount(cfg, "0001")
+	if err != nil || c1.Subaccount() != "0001" {
+		t.Fatalf("0001 client = %+v, %v", c1, err)
+	}
+	delete(cfg.Salts, "0001")
+	if _, err := ccbill.NewClientForSubaccount(cfg, "0001"); err == nil {
+		t.Fatal("subaccount without salt must fail NewClientForSubaccount")
 	}
 }
 

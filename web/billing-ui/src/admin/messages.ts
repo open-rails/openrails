@@ -173,12 +173,23 @@ export const billingAdminMessages = {
   "Detected from this server's current egress. For production, pin static egress IPs in Deployment Settings › Outbound IPs.":
     "Detected from this server's current egress. For production, pin static egress IPs in Deployment Settings › Outbound IPs.",
   "CCBill DataLink Services Suite": "CCBill DataLink Services Suite",
-  "Create a DataLink user and password in CCBill DataLink Services Suite (choose All to reuse one user across subaccounts, or select this specific subaccount) so OpenRails can access your CCBill data via DataLink.":
-    "Create a DataLink user and password in CCBill DataLink Services Suite (choose All to reuse one user across subaccounts, or select this specific subaccount) so OpenRails can access your CCBill data via DataLink.",
-  "Account-level DataLink user (All subaccounts)":
-    "Account-level DataLink user (All subaccounts)",
-  "Enable if this DataLink user was created under All subaccounts in CCBill DataLink Services Suite so you can reuse one user across subaccounts.":
-    "Enable if this DataLink user was created under All subaccounts in CCBill DataLink Services Suite so you can reuse one user across subaccounts.",
+  "Create one account-level DataLink user and password in CCBill DataLink Services Suite (select All subaccounts) so OpenRails can access your CCBill data across all configured subaccounts.":
+    "Create one account-level DataLink user and password in CCBill DataLink Services Suite (select All subaccounts) so OpenRails can access your CCBill data across all configured subaccounts.",
+  Subaccounts: "Subaccounts",
+  "CCBill subaccounts managed under this client account (for example 0000, 0001). Mark one subaccount as Default for new FlexForm checkouts. Salt is optional — only needed for subaccounts taking new checkouts.":
+    "CCBill subaccounts managed under this client account (for example 0000, 0001). Mark one subaccount as Default for new FlexForm checkouts. Salt is optional — only needed for subaccounts taking new checkouts.",
+  "Add one or more CCBill subaccount numbers (digits only). Salt is optional and only needed for subaccounts taking new FlexForm checkouts.":
+    "Add one or more CCBill subaccount numbers (digits only). Salt is optional and only needed for subaccounts taking new FlexForm checkouts.",
+  "Subaccount number": "Subaccount number",
+  "Set as default": "Set as default",
+  "Subaccount must be digits only.": "Subaccount must be digits only.",
+  "Will be cleared": "Will be cleared",
+  "Keep salt": "Keep salt",
+  "Clear salt": "Clear salt",
+  "Optional — only needed for new checkouts":
+    "Optional — only needed for new checkouts",
+  "Add subaccount": "Add subaccount",
+  "Not set: required for new checkouts": "Not set: required for new checkouts",
   "Add the IP address(es) below under Valid IPs (click Enter IP Range for CIDR ranges).":
     "Add the IP address(es) below under Valid IPs (click Enter IP Range for CIDR ranges).",
   "Add this server's outbound IP address under Valid IPs (or configure outbound_ips in Deployment Settings to display it here).":
@@ -2186,10 +2197,10 @@ export const billingAdminMessages = {
   Retiring: "Retiring",
   "Expires ": "Expires ",
   "Revoking…": "Revoking…",
-  "Action required: paste this new Webhook URL into CCBill Admin › Account Info › Sub Account Admin › select subaccount › Webhooks › Webhook URL (format: JSON, then click Update) within 24 hours, or webhooks will stop being accepted once the previous token expires.":
-    "Action required: paste this new Webhook URL into CCBill Admin › Account Info › Sub Account Admin › select subaccount › Webhooks › Webhook URL (format: JSON, then click Update) within 24 hours, or webhooks will stop being accepted once the previous token expires.",
-  "In CCBill Admin (Account Info › Sub Account Admin › select subaccount › Webhooks › Webhook URL, format: JSON), paste this Webhook URL and click Update.":
-    "In CCBill Admin (Account Info › Sub Account Admin › select subaccount › Webhooks › Webhook URL, format: JSON), paste this Webhook URL and click Update.",
+  "Action required: paste this new Webhook URL into CCBill Admin › Account Info › Sub Account Admin › Webhooks › Webhook URL (format: JSON, then click Update) for each configured subaccount within 24 hours, or webhooks will stop being accepted once the previous token expires.":
+    "Action required: paste this new Webhook URL into CCBill Admin › Account Info › Sub Account Admin › Webhooks › Webhook URL (format: JSON, then click Update) for each configured subaccount within 24 hours, or webhooks will stop being accepted once the previous token expires.",
+  "In CCBill Admin (Account Info › Sub Account Admin › Webhooks › Webhook URL, format: JSON), paste this Webhook URL into each configured subaccount and click Update.":
+    "In CCBill Admin (Account Info › Sub Account Admin › Webhooks › Webhook URL, format: JSON), paste this Webhook URL into each configured subaccount and click Update.",
   "Generate a webhook token below to get a complete copyable Webhook URL for CCBill Admin.":
     "Generate a webhook token below to get a complete copyable Webhook URL for CCBill Admin.",
   "1 retiring webhook token accepted until ":

@@ -22,10 +22,18 @@ export function pspAccount(psp: PSP): { text: string; full?: string } {
       return { text: `Gateway ID ${psp.gateway_id ?? ""}` }
     case "stripe":
       return { text: `Account ${psp.account_id ?? ""}` }
-    case "ccbill":
+    case "ccbill": {
+      const subs = (psp.subaccounts ?? [])
+        .map((s) => s.subaccount)
+        .filter(Boolean)
+      const suffix =
+        subs.length > 0
+          ? ` · ${subs.length === 1 ? "Subaccount" : "Subaccounts"} ${subs.join(", ")}`
+          : ""
       return {
-        text: `Account ${psp.client_accnum ?? ""}, sub-account ${psp.client_subacc ?? ""}`,
+        text: `Account ${psp.client_accnum ?? ""}${suffix}`,
       }
+    }
     case "solana":
       return {
         text: `Treasury wallet ${short(psp.treasury ?? "")}`,
@@ -45,6 +53,7 @@ const CREDENTIALS: Record<string, string> = {
   webhook_signing_secret: "Webhook signing secret",
   webhook_signing_secret_thin: "Thin-event signing secret",
   salt: "Salt",
+  subaccounts: "Subaccounts",
   datalink_username: "DataLink username",
   datalink_password: "DataLink password",
   webhook_token: "Webhook token",
@@ -66,7 +75,8 @@ export type Tone = "settled" | "held" | "muted"
 export function pspMissingReason(psp: PSP): string | undefined {
   const missing = psp.status_reason
   if (!missing) return undefined
-  return psp.credentials?.[missing]
+  return psp.credentials?.[missing] ||
+    (psp.rail === "ccbill" && missing === "salt")
     ? `${credentialLabel(missing)} not set`
     : missing
 }
@@ -79,10 +89,12 @@ export function isReadOnlyPSP(psp: PSP): boolean {
   if (psp.freshness?.cause === "credentials_refused") return false
   if (psp.rail === "ccbill") {
     const creds = psp.credentials ?? {}
+    const defaultSub = (psp.subaccounts ?? []).find((s) => s.default)
+    const defaultSaltSet = Boolean(defaultSub?.salt_configured)
     return Boolean(
       creds.datalink_username?.configured &&
       creds.datalink_password?.configured &&
-      !creds.salt?.configured
+      !defaultSaltSet
     )
   }
   return false
@@ -90,10 +102,16 @@ export function isReadOnlyPSP(psp: PSP): boolean {
 
 // missingPaymentCredentials returns the required payment credential/account
 // keys that are absent from psp and block taking new payments on its rail
-// (NMI: security_key, Stripe: secret_key, CCBill: salt, Solana: treasury).
+// (NMI: security_key, Stripe: secret_key, CCBill: default subaccount salt,
+// Solana: treasury).
 export function missingPaymentCredentials(psp: PSP): string[] {
   if (psp.rail === "solana") {
     return psp.treasury?.trim() ? [] : ["treasury"]
+  }
+  if (psp.rail === "ccbill") {
+    const defaultSub = (psp.subaccounts ?? []).find((s) => s.default)
+    if (!defaultSub) return ["subaccounts"]
+    return defaultSub.salt_configured ? [] : ["salt"]
   }
   const missing: string[] = []
   for (const [key, credential] of Object.entries(psp.credentials ?? {})) {
@@ -156,7 +174,9 @@ export function pspStatus(psp: PSP): {
       }
       const missing = psp.status_reason
       const reason =
-        missing && psp.credentials?.[missing]
+        missing &&
+        (psp.credentials?.[missing] ||
+          (psp.rail === "ccbill" && missing === "salt"))
           ? undefined
           : (missing ?? undefined)
       return { label: "Not configured", reason, tone: "held" }

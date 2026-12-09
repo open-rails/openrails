@@ -33,7 +33,7 @@ func TestViewSubscriptionStatusDedicatedTimeout(t *testing.T) {
 
 	c := NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
 		ClientAccNum:     "945280",
-		ClientSubAcc:     "0001",
+		Subaccounts:      []string{"0001"},
 		DataLinkUsername: "timeout-user",
 		DataLinkPassword: "p",
 	})
@@ -82,7 +82,7 @@ func TestViewSubscriptionStatusRejectsRedirects(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			c := NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
 				ClientAccNum:     "945280",
-				ClientSubAcc:     "0001",
+				Subaccounts:      []string{"0001"},
 				DataLinkUsername: "redirect-user",
 				DataLinkPassword: "secret-password",
 			})
@@ -128,7 +128,7 @@ func TestViewSubscriptionStatusPacingAndConcurrencyCap(t *testing.T) {
 	newClient := func() *DataLinkClient {
 		c := NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
 			ClientAccNum:     "945281",
-			ClientSubAcc:     "0001",
+			Subaccounts:      []string{"0001"},
 			DataLinkUsername: "pace-user",
 			DataLinkPassword: "p",
 		})
@@ -185,7 +185,7 @@ func TestViewSubscriptionStatusPacingRespectsContextCancel(t *testing.T) {
 	newClient := func() *DataLinkClient {
 		c := NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
 			ClientAccNum:     "945282",
-			ClientSubAcc:     "0001",
+			Subaccounts:      []string{"0001"},
 			DataLinkUsername: "cancel-user",
 			DataLinkPassword: "p",
 		})
@@ -248,7 +248,7 @@ func TestViewSubscriptionStatusAuthLockoutCircuitBreaker(t *testing.T) {
 			client := func(username string) *DataLinkClient {
 				c := NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
 					ClientAccNum:     "945290",
-					ClientSubAcc:     "0001",
+					Subaccounts:      []string{"0001"},
 					DataLinkUsername: username,
 					DataLinkPassword: "p",
 				})
@@ -322,7 +322,7 @@ func TestViewSubscriptionStatusAuthLockoutCircuitBreaker(t *testing.T) {
 		now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
 		c := NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
 			ClientAccNum:     "945291",
-			ClientSubAcc:     "0001",
+			Subaccounts:      []string{"0001"},
 			DataLinkUsername: "locked-user",
 			DataLinkPassword: "p",
 		})
@@ -353,7 +353,7 @@ func TestViewSubscriptionStatusAuthLockoutCircuitBreaker(t *testing.T) {
 		now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
 		c := NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
 			ClientAccNum:     "945292",
-			ClientSubAcc:     "0001",
+			Subaccounts:      []string{"0001"},
 			DataLinkUsername: "shared-budget-user",
 			DataLinkPassword: "p",
 		})
@@ -385,7 +385,7 @@ func TestViewSubscriptionStatusAuthLockoutCircuitBreaker(t *testing.T) {
 
 		c := NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
 			ClientAccNum:     "945299",
-			ClientSubAcc:     "0001",
+			Subaccounts:      []string{"0001"},
 			DataLinkUsername: t.Name(),
 			DataLinkPassword: "p",
 		})
@@ -420,7 +420,7 @@ func TestViewSubscriptionStatusAuthLockoutCircuitBreaker(t *testing.T) {
 
 		c := NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
 			ClientAccNum:     "945293",
-			ClientSubAcc:     "0001",
+			Subaccounts:      []string{"0001"},
 			DataLinkUsername: "non-auth-user",
 			DataLinkPassword: "p",
 		})
@@ -473,7 +473,7 @@ func TestDataLinkStreamingLargeActiveMembersCSV(t *testing.T) {
 
 	c := NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
 		ClientAccNum:     "999999",
-		ClientSubAcc:     "0001",
+		Subaccounts:      []string{"0001"},
 		DataLinkUsername: "stream-user",
 		DataLinkPassword: "p",
 		Sandbox:          true,
@@ -495,7 +495,7 @@ func TestDataLinkStreamingErrorDetectionAndSafetyCeiling(t *testing.T) {
 	newClient := func(url string) *DataLinkClient {
 		c := NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
 			ClientAccNum:     "999999",
-			ClientSubAcc:     "0001",
+			Subaccounts:      []string{"0001"},
 			DataLinkUsername: "datalink-err-user",
 			DataLinkPassword: "p",
 			Sandbox:          true,
@@ -592,7 +592,7 @@ func TestMutationPermissionRefusalCodeMinus9DoesNotTripLoginLockout(t *testing.T
 	shared := &memorySlots{next: map[string]time.Time{}}
 	c := NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
 		ClientAccNum:     "945295",
-		ClientSubAcc:     "0001",
+		Subaccounts:      []string{"0001"},
 		DataLinkUsername: "readonly-login",
 		DataLinkPassword: "p",
 	})

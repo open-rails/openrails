@@ -79,10 +79,12 @@ psps:
   ccbill:
     # The rail this PSP is on.
     rail: ccbill
-    # ClientAccnum and ClientSubacc are the CCBill account and subaccount numbers, like 945280 and 0000: the PSP's account.
+    # ClientAccnum is the CCBill client account number, like 945280: the PSP's account.
     client_accnum: ""
-    # ClientAccnum and ClientSubacc are the CCBill account and subaccount numbers, like 945280 and 0000: the PSP's account.
-    client_subacc: ""
+    # Subaccounts are the CCBill subaccount numbers managed under this account, like 0000 and 0001.
+    subaccounts: []
+    # DefaultSubaccount is the subaccount used for new FlexForm checkouts; omitted when Subaccounts has one entry.
+    default_subaccount: ""
     # Environment is live (the default) or sandbox (CCBill's sandbox).
     environment: ""
     # Archived drains the PSP: its subscriptions stay, it takes no new work.
@@ -97,15 +99,13 @@ psps:
         expires_at: ""
     # RequireWebhookToken false still accepts a delivery to the tokenless URL while the URL in CCBill is changed; a wrong token is always refused.
     require_webhook_token: true
-    # DataLinkAccountLevel configures DataLink to authenticate with an account-level (All subaccounts) user instead of a subaccount-bound user.
-    datalink_account_level: false
     # DisputeRatioLimit is the acquirer's limit on chargebacks over settled sales in a month, as a percentage ("0.9%"): monitored like a card network's program.
     dispute_ratio_limit: ""
     # Its credentials.
     secrets:
-      # Salt signs FlexForm links and verifies their callbacks. Required.
-      salt: ""
-      # DatalinkUsername is the DataLink user OpenRails reads transactions as.
+      # Salts maps subaccount numbers to their optional FlexForm salts, stored as secrets.salt.<subaccount>.
+      salt.<subaccount>: ""
+      # DatalinkUsername is the account-level (All subaccounts) DataLink user OpenRails reads transactions as.
       datalink_username: ""
       # DatalinkPassword is the DataLink user's password.
       datalink_password: ""

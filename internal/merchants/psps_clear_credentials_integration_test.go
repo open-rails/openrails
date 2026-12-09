@@ -87,10 +87,14 @@ func TestUpdatePSPClearCredentialsLifecycleAndGuards(t *testing.T) {
 	_, err = src.PutPSP(ctx, alpha, "ccbill-clear", merchantdocs.PSP{
 		Rail:             "ccbill",
 		Environment:      "sandbox",
-		AccountID:        "945280-0011",
+		AccountID:        "945280",
 		TakesNewPayments: true,
+		Settings: map[string]any{
+			"subaccounts":        []string{"0011"},
+			"default_subaccount": "0011",
+		},
 		Secrets: map[string]string{
-			"salt":              ccbillSalt,
+			"salt.0011":         ccbillSalt,
 			"datalink_username": ccbillDLUser,
 			"datalink_password": ccbillDLPass,
 		},
@@ -343,27 +347,27 @@ func TestUpdatePSPClearCredentialsLifecycleAndGuards(t *testing.T) {
 	}))
 	require.Nil(t, row.WebhookEndpointID, "clearing webhook_signing_secret must unbind managed webhook_endpoint_id inside SyncConfig")
 
-	// 5. CCBill: clearing BOTH optional DataLink credentials together preserves salt and takes_new_payments;
-	// clearing required salt turns takes_new_payments off while keeping PSP unarchived.
+	// 5. CCBill: clearing BOTH optional DataLink credentials together preserves per-subaccount salt and takes_new_payments;
+	// clearing the default subaccount's salt turns takes_new_payments off while keeping PSP unarchived.
 	clearedCCBillDL, err := svc.UpdatePSP(ctx, alpha, ccbillPSP.ID, billing.UpdatePSPParams{
 		ExpectedRevision: &ccbillPSP.Revision,
 		ClearCredentials: []string{"datalink_username", "datalink_password"},
 	})
 	require.NoError(t, err)
 	require.True(t, clearedCCBillDL.TakesNewPayments, "clearing optional DataLink credentials must keep takes_new_payments intact")
-	require.True(t, clearedCCBillDL.Credentials["salt"].Configured)
+	require.Equal(t, []billing.CCBillSubaccount{{Subaccount: "0011", Default: true, SaltConfigured: true}}, clearedCCBillDL.Subaccounts)
 	require.False(t, clearedCCBillDL.Credentials["datalink_username"].Configured)
 	require.False(t, clearedCCBillDL.Credentials["datalink_password"].Configured)
 	require.Equal(t, "945280", clearedCCBillDL.ClientAccnum)
-	require.Equal(t, "0011", clearedCCBillDL.ClientSubacc)
 
+	clearDefaultSalt := []billing.CCBillSubaccountParams{{Subaccount: "0011", Default: true, ClearSalt: true}}
 	clearedCCBillAll, err := svc.UpdatePSP(ctx, alpha, ccbillPSP.ID, billing.UpdatePSPParams{
 		ExpectedRevision: &clearedCCBillDL.Revision,
-		ClearCredentials: []string{"salt"},
+		Subaccounts:      clearDefaultSalt,
 	})
 	require.NoError(t, err)
-	require.False(t, clearedCCBillAll.TakesNewPayments, "clearing required salt must turn takes_new_payments off")
-	require.False(t, clearedCCBillAll.Credentials["salt"].Configured)
+	require.False(t, clearedCCBillAll.TakesNewPayments, "clearing default subaccount salt must turn takes_new_payments off")
+	require.Equal(t, []billing.CCBillSubaccount{{Subaccount: "0011", Default: true, SaltConfigured: false}}, clearedCCBillAll.Subaccounts)
 	require.False(t, clearedCCBillAll.Archived)
 
 	// 6. Attempting to enable takes_new_payments while required payment credentials are missing is refused.

@@ -26,9 +26,9 @@ func TestNormalizeClearCredentials(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, []string{"secret_key", "webhook_signing_secret_thin"}, got)
 
-		got, err = normalizeClearCredentials("ccbill", []string{"salt", "datalink_username", "datalink_password", "webhook_token"})
+		got, err = normalizeClearCredentials("ccbill", []string{"datalink_username", "datalink_password", "webhook_token"})
 		require.NoError(t, err)
-		require.Equal(t, []string{"salt", "datalink_username", "datalink_password", "webhook_token"}, got)
+		require.Equal(t, []string{"datalink_username", "datalink_password", "webhook_token"}, got)
 	})
 
 	t.Run("empty list is a clean no-op", func(t *testing.T) {
@@ -51,6 +51,8 @@ func TestNormalizeClearCredentials(t *testing.T) {
 		{name: "nmi previous webhook secret", rail: "nmi", slot: "webhook_signing_secret_previous"},
 		{name: "stripe previous webhook secret", rail: "stripe", slot: "webhook_signing_secret_previous"},
 		{name: "ccbill previous webhook token", rail: "ccbill", slot: "webhook_token_previous"},
+		{name: "ccbill bare salt", rail: "ccbill", slot: "salt"},
+		{name: "ccbill subaccount salt", rail: "ccbill", slot: "salt.0000"},
 	} {
 		t.Run("rejects "+tc.name, func(t *testing.T) {
 			_, err := normalizeClearCredentials(tc.rail, []string{tc.slot})
@@ -115,13 +117,17 @@ func TestClearCredentialsHelper(t *testing.T) {
 		require.Nil(t, doc.Settings)
 	})
 
-	t.Run("clearing CCBill optional DataLink pair marks validation cleared only; clearing salt marks account cleared", func(t *testing.T) {
+	t.Run("clearing CCBill optional DataLink pair marks validation cleared only and preserves per-subaccount salt", func(t *testing.T) {
 		doc := merchantdocs.PSP{
 			Rail:        "ccbill",
 			Environment: "sandbox",
-			AccountID:   "945280-0011",
+			AccountID:   "945280",
+			Settings: map[string]any{
+				"subaccounts":        []string{"0011"},
+				"default_subaccount": "0011",
+			},
 			Secrets: map[string]string{
-				"salt":              "salt_1",
+				"salt.0011":         "salt_1",
 				"datalink_username": "dl_u",
 				"datalink_password": "dl_p",
 			},
@@ -129,12 +135,7 @@ func TestClearCredentialsHelper(t *testing.T) {
 		clearedAccount, clearedValidation := clearCredentials(&doc, []string{"datalink_username", "datalink_password"})
 		require.False(t, clearedAccount)
 		require.True(t, clearedValidation)
-		require.Equal(t, map[string]string{"salt": "salt_1"}, doc.Secrets)
-
-		clearedAccount, clearedValidation = clearCredentials(&doc, []string{"salt"})
-		require.True(t, clearedAccount)
-		require.False(t, clearedValidation)
-		require.Nil(t, doc.Secrets)
+		require.Equal(t, map[string]string{"salt.0011": "salt_1"}, doc.Secrets)
 	})
 
 	t.Run("clearing all secrets normalizes map to nil", func(t *testing.T) {
@@ -157,24 +158,28 @@ func TestValidatePSPDocumentCCBillDataLinkPairing(t *testing.T) {
 	base := merchantdocs.PSP{
 		Rail:        "ccbill",
 		Environment: "sandbox",
-		AccountID:   "945280-0011",
+		AccountID:   "945280",
+		Settings: map[string]any{
+			"subaccounts":        []string{"0011"},
+			"default_subaccount": "0011",
+		},
 	}
 
 	t.Run("both present accepted", func(t *testing.T) {
 		doc := base
-		doc.Secrets = map[string]string{"salt": "s", "datalink_username": "u", "datalink_password": "p"}
+		doc.Secrets = map[string]string{"salt.0011": "s", "datalink_username": "u", "datalink_password": "p"}
 		require.NoError(t, validatePSPDocument("ccbill-ok", doc, merchantdocs.Set{}))
 	})
 
 	t.Run("both absent accepted", func(t *testing.T) {
 		doc := base
-		doc.Secrets = map[string]string{"salt": "s"}
+		doc.Secrets = map[string]string{"salt.0011": "s"}
 		require.NoError(t, validatePSPDocument("ccbill-ok", doc, merchantdocs.Set{}))
 	})
 
 	t.Run("only username refused", func(t *testing.T) {
 		doc := base
-		doc.Secrets = map[string]string{"salt": "s", "datalink_username": "u"}
+		doc.Secrets = map[string]string{"salt.0011": "s", "datalink_username": "u"}
 		err := validatePSPDocument("ccbill-bad", doc, merchantdocs.Set{})
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "datalink_username and datalink_password")
@@ -182,7 +187,7 @@ func TestValidatePSPDocumentCCBillDataLinkPairing(t *testing.T) {
 
 	t.Run("only password refused", func(t *testing.T) {
 		doc := base
-		doc.Secrets = map[string]string{"salt": "s", "datalink_password": "p"}
+		doc.Secrets = map[string]string{"salt.0011": "s", "datalink_password": "p"}
 		err := validatePSPDocument("ccbill-bad", doc, merchantdocs.Set{})
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "datalink_username and datalink_password")
@@ -190,7 +195,7 @@ func TestValidatePSPDocumentCCBillDataLinkPairing(t *testing.T) {
 
 	t.Run("invalid retiring webhook secrets refused", func(t *testing.T) {
 		doc := base
-		doc.Secrets = map[string]string{"salt": "s"}
+		doc.Secrets = map[string]string{"salt.0011": "s"}
 		doc.RetiringWebhookSecrets = []billing.RetiringSecret{{Value: "too-short", ExpiresAt: time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)}}
 		err := validatePSPDocument("ccbill-bad-retiring", doc, merchantdocs.Set{})
 		require.Error(t, err)
@@ -252,12 +257,16 @@ func TestValidateTakesNewPaymentsGate(t *testing.T) {
 			missing string
 		}{
 			{
-				name: "ccbill missing salt even with datalink configured",
+				name: "ccbill missing default subaccount salt even with datalink configured",
 				doc: merchantdocs.PSP{
 					Rail:        "ccbill",
 					Environment: "live",
-					AccountID:   "945280-0011",
-					Secrets:     map[string]string{"datalink_username": "u", "datalink_password": "p"},
+					AccountID:   "945280",
+					Settings: map[string]any{
+						"subaccounts":        []string{"0011"},
+						"default_subaccount": "0011",
+					},
+					Secrets: map[string]string{"datalink_username": "u", "datalink_password": "p"},
 				},
 				missing: "salt",
 			},
@@ -334,12 +343,16 @@ func TestValidateTakesNewPaymentsGate(t *testing.T) {
 				},
 			},
 			{
-				name: "ccbill with salt only",
+				name: "ccbill with default subaccount salt only",
 				doc: merchantdocs.PSP{
 					Rail:        "ccbill",
 					Environment: "live",
-					AccountID:   "945280-0011",
-					Secrets:     map[string]string{"salt": "salt_1"},
+					AccountID:   "945280",
+					Settings: map[string]any{
+						"subaccounts":        []string{"0011"},
+						"default_subaccount": "0011",
+					},
+					Secrets: map[string]string{"salt.0011": "salt_1"},
 				},
 			},
 			{

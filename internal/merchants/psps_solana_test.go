@@ -198,14 +198,14 @@ func TestMoveLabelsDurableSuppressionAndGuardedSupersede(t *testing.T) {
 
 	t.Run("non-Solana rail never suppresses config.psp_key_moved", func(t *testing.T) {
 		ccbillOld := gen.BillingPsp{
-			ID:          PspID("ccbill", "sandbox", "999999-0000"),
+			ID:          PspID("ccbill", "sandbox", "999999"),
 			MerchantID:  mid.UUID(),
 			Key:         "ccbill",
 			Rail:        "ccbill",
 			Environment: "sandbox",
-			AccountID:   "999999-0000",
+			AccountID:   "999999",
 		}
-		ccbillNext := merchantdocs.PSP{Rail: "ccbill", Environment: "sandbox", AccountID: "999999-0001"}
+		ccbillNext := merchantdocs.PSP{Rail: "ccbill", Environment: "sandbox", AccountID: "999998"}
 		ccbillLabels := map[pspIdentity]string{docIdentity(ccbillNext): "ccbill"}
 		ccbillDocs := map[string]merchantdocs.Doc[merchantdocs.PSP]{"ccbill": {Revision: 2, Value: ccbillNext}}
 		dbtx := &recordingDBTX{supersedeRows: 1, recordedMove: true, failOnIncident: true}

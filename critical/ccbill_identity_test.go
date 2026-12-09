@@ -52,8 +52,8 @@ func ccbillWebhookWorld(t *testing.T, configure ...func(*world)) *authorityWorld
 	return newAuthorityWorld(t, func(w *world) {
 		w.deps.ProviderEndpoints = embedded.ProviderEndpoints{CCBillWebhookSources: []string{"127.0.0.1/32"}}
 		m := cfgMerchant(w.cfg, "alpha")
-		m.PSPs = billing.PSPs{"ccbill": embedded.CCBillPSP{ClientAccnum: "999999", ClientSubacc: "0000", Environment: billing.EnvironmentSandbox,
-			Salt: "critical-ccbill-salt"}.PSPConfig()}
+		m.PSPs = billing.PSPs{"ccbill": embedded.CCBillPSP{ClientAccnum: "999999", Subaccounts: []string{"0000"}, DefaultSubaccount: "0000", Environment: billing.EnvironmentSandbox,
+			Salts: map[string]string{"0000": "critical-ccbill-salt"}}.PSPConfig()}
 		setCfgMerchant(&w.cfg, "alpha", m)
 		for _, change := range configure {
 			change(w)
@@ -121,14 +121,24 @@ func importLegacyCCBillVia(t *testing.T, a *authorityWorld, asOf time.Time, post
 	}
 }
 
-// ccbillAccount is the merchant's CCBill account and subaccount.
+// ccbillAccount is the merchant's CCBill account and default subaccount.
 func ccbillAccount(t *testing.T, client *openrails.Client) (string, string) {
 	t.Helper()
 	psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), client, "ListPSPs", billing.PSPListParams{})
 	require.NoError(t, err)
 	for _, psp := range psps.Items {
 		if psp.Rail == billing.RailCCBill {
-			return psp.ClientAccnum, psp.ClientSubacc
+			subacc := ""
+			for _, s := range psp.Subaccounts {
+				if s.Default {
+					subacc = s.Subaccount
+					break
+				}
+			}
+			if subacc == "" && len(psp.Subaccounts) > 0 {
+				subacc = psp.Subaccounts[0].Subaccount
+			}
+			return psp.ClientAccnum, subacc
 		}
 	}
 	t.Fatal("the merchant declares no CCBill PSP")
@@ -147,7 +157,7 @@ func ccbillNotice(t *testing.T, a *authorityWorld, eventType string, fields map[
 	return ccbillNoticeTo(t, a, "999999", "0000", eventType, fields)
 }
 
-// ccbillNoticeTo is ccbillNotice for the CCBill account accnum-subacc.
+// ccbillNoticeTo is ccbillNotice for the CCBill account accnum and payload subaccount subacc.
 func ccbillNoticeTo(t *testing.T, a *authorityWorld, accnum, subacc, eventType string, fields map[string]any) (int, string) {
 	t.Helper()
 	body := map[string]any{"clientAccnum": accnum, "clientSubacc": subacc, "timestamp": a.clock.Now().UTC().Format(time.DateTime)}
@@ -156,7 +166,7 @@ func ccbillNoticeTo(t *testing.T, a *authorityWorld, accnum, subacc, eventType s
 	}
 	raw, err := json.Marshal(body)
 	require.NoError(t, err)
-	r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, a.server.URL+"/v1/webhooks/ccbill/"+accnum+"-"+subacc+"?eventType="+eventType, bytes.NewReader(raw))
+	r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, a.server.URL+"/v1/webhooks/ccbill/"+accnum+"?eventType="+eventType, bytes.NewReader(raw))
 	require.NoError(t, err)
 	r.Header.Set("Content-Type", "application/json")
 	response, err := a.server.Client().Do(r)
@@ -1125,7 +1135,7 @@ func TestCCBillIdentity(t *testing.T) {
 		a, provider := newPaymentWorld(t, func(w *world) {
 			w.deps.ProviderEndpoints = embedded.ProviderEndpoints{CCBillWebhookSources: []string{"127.0.0.1/32"}}
 			m := cfgMerchant(w.cfg, "alpha")
-			m.PSPs["ccbill"] = embedded.CCBillPSP{ClientAccnum: "999999", ClientSubacc: "0000", Environment: billing.EnvironmentSandbox, Salt: "critical-ccbill-salt"}.PSPConfig()
+			m.PSPs["ccbill"] = embedded.CCBillPSP{ClientAccnum: "999999", Subaccounts: []string{"0000"}, DefaultSubaccount: "0000", Environment: billing.EnvironmentSandbox, Salts: map[string]string{"0000": "critical-ccbill-salt"}}.PSPConfig()
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "member", DisplayName: "Member", Entitlements: []string{"member:paid"}})
@@ -1233,7 +1243,7 @@ func ccbillMembership(t *testing.T, configure ...func(*world)) (*authorityWorld,
 	a, provider := newPaymentWorld(t, append([]func(*world){func(w *world) {
 		w.deps.ProviderEndpoints = embedded.ProviderEndpoints{CCBillWebhookSources: []string{"127.0.0.1/32"}}
 		m := cfgMerchant(w.cfg, "alpha")
-		m.PSPs["ccbill"] = embedded.CCBillPSP{ClientAccnum: "999999", ClientSubacc: "0000", Environment: billing.EnvironmentSandbox, Salt: "critical-ccbill-salt"}.PSPConfig()
+		m.PSPs["ccbill"] = embedded.CCBillPSP{ClientAccnum: "999999", Subaccounts: []string{"0000"}, DefaultSubaccount: "0000", Environment: billing.EnvironmentSandbox, Salts: map[string]string{"0000": "critical-ccbill-salt"}}.PSPConfig()
 		setCfgMerchant(&w.cfg, "alpha", m)
 	}}, configure...)...)
 	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "member", DisplayName: "Member", Entitlements: []string{"member:paid"}})
@@ -1478,7 +1488,7 @@ func ccbillPull(t *testing.T, w *world, feed *httptest.Server, since time.Time, 
 	t.Helper()
 	database, err := producerDB(w.pool, w.schema)
 	require.NoError(t, err)
-	dl := ccbill.NewDataLinkClient(slog.Default(), &config.CCBillConfig{ClientAccNum: "945280", ClientSubAcc: "0001", Sandbox: true,
+	dl := ccbill.NewDataLinkClient(slog.Default(), &config.CCBillConfig{ClientAccNum: "945280", Subaccounts: []string{"0001"}, Sandbox: true,
 		DataLinkUsername: "critical-datalink", DataLinkPassword: "critical-datalink-password"})
 	dl.BaseURL = feed.URL
 	engine := reconcile.NewEngine(database, internalengine.Graph(w.engine).Config, nil, map[reconcile.Provider]reconcile.RailFetcher{reconcile.ProviderCCBill: completeRoster{ccbillrail.NewFetcher(dl)}}, nil)
@@ -1486,7 +1496,7 @@ func ccbillPull(t *testing.T, w *world, feed *httptest.Server, since time.Time, 
 	psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), w.alpha, "ListPSPs", billing.PSPListParams{})
 	require.NoError(t, err)
 	require.Len(t, psps.Items, 1)
-	binding := reconcile.PSPBinding{ID: psps.Items[0].ID.UUID(), Rail: "ccbill", AccountID: "945280-0001"}
+	binding := reconcile.PSPBinding{ID: psps.Items[0].ID.UUID(), Rail: "ccbill", AccountID: "945280"}
 	var res *reconcile.RunResult
 	require.NoError(t, database.RunInMerchantConn(merchant.WithID(t.Context(), w.alpha.MerchantID()), func(ctx context.Context) error {
 		res, err = engine.Run(ctx, reconcile.RunParams{Mode: mode, Mutations: mutations, Providers: []reconcile.Provider{reconcile.ProviderCCBill},
@@ -1539,7 +1549,7 @@ func dataLinkFeedFor(t *testing.T, sub, txn string, rebill time.Time) *httptest.
 			return
 		}
 		if r.Form.Get("transactionTypes") == "ACTIVEMEMBERS" {
-			fmt.Fprintf(out, "\"ACTIVEMEMBERS\",\"945280\",\"critical-flex\",\"%s\",\"%s\",\"member\",\"member@critical.invalid\",\"1\",\"%s\",\"\"\n",
+			fmt.Fprintf(out, "\"ACTIVEMEMBERS\",\"945280\",\"0001\",\"%s\",\"%s\",\"member\",\"member@critical.invalid\",\"1\",\"%s\",\"\"\n",
 				sub, rebill.Add(-720*time.Hour).Format("2006-01-02"), rebill.Add(720*time.Hour).Format("2006-01-02"))
 			return
 		}

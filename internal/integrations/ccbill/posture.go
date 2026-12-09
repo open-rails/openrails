@@ -16,7 +16,7 @@ func (c *DataLinkClient) requireArmed() error {
 		return nil
 	}
 	if !c.LoopbackFixture {
-		return fmt.Errorf("%w: ccbill %s-%s: %s", providerposture.ErrDisarmed, c.ClientAccNum, c.ClientSubAcc, providerposture.Unsupported)
+		return fmt.Errorf("%w: ccbill %s: %s", providerposture.ErrDisarmed, c.ClientAccNum, providerposture.Unsupported)
 	}
 	if err := config.ValidateLoopbackGatewayURL(c.BaseURL); err != nil {
 		return fmt.Errorf("%w: loopback fixture: %w", providerposture.ErrDisarmed, err)

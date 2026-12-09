@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -21,6 +22,7 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/payments"
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/providerposture"
 	"github.com/open-rails/openrails/internal/railresolve"
 )
@@ -72,6 +74,60 @@ func NewCCBillRefundAdapter(d *db.DB, rails railresolve.Source, clock clockwork.
 func (*ccbillRefundAdapter) Rail() string                { return string(models.RailCCBill) }
 func (*ccbillRefundAdapter) KeepRelevantAfterSend() bool { return true }
 
+type preparedCCBillRefund struct {
+	client     *ccbillint.DataLinkClient
+	subaccount string
+}
+
+func (a *ccbillRefundAdapter) preferredSubaccount(ctx context.Context, intent gen.BillingAction, p intents.RefundPayload) (string, uuid.UUID) {
+	var subID uuid.UUID
+	if intent.SubscriptionID != nil {
+		subID = *intent.SubscriptionID
+	}
+	if a.DB != nil && p.OriginalPaymentID != uuid.Nil {
+		if orig, err := a.Payments().GetByID(ctx, p.OriginalPaymentID); err == nil && orig != nil {
+			if subID == uuid.Nil && orig.SubscriptionID != nil {
+				subID = *orig.SubscriptionID
+			}
+			if subacc, _ := orig.Metadata[ccbillint.SaleSubaccountKey].(string); strings.TrimSpace(subacc) != "" {
+				return strings.TrimSpace(subacc), subID
+			}
+		}
+	}
+	if a.DB != nil && subID != uuid.Nil {
+		if sub, err := subscriptions.NewSubscriptionRepo(a.DB).GetByID(ctx, subID); err == nil && sub != nil {
+			return sub.CCBillSubacc(), subID
+		}
+	}
+	if a.DB != nil && intent.PspID != nil && strings.TrimSpace(p.ProviderTarget) != "" {
+		if row, err := a.DB.Gen(ctx).GetSubscriptionByPSPSubID(ctx, gen.GetSubscriptionByPSPSubIDParams{
+			MerchantID: intent.MerchantID, PspID: *intent.PspID, Rail: string(models.RailCCBill), RailSubscriptionID: strings.TrimSpace(p.ProviderTarget),
+		}); err == nil {
+			if sub, err := models.SubscriptionFromGen(row); err == nil {
+				return sub.CCBillSubacc(), sub.ID
+			}
+		}
+	}
+	return "", subID
+}
+
+func (a *ccbillRefundAdapter) viewStatus(ctx context.Context, client *ccbillint.DataLinkClient, intent gen.BillingAction, p intents.RefundPayload) (ccbillint.SubscriptionStatusResult, string, error) {
+	preferred, subID := a.preferredSubaccount(ctx, intent, p)
+	status, resolved, err := client.ViewSubscriptionStatusWithSubaccount(ctx, p.ProviderTarget, preferred)
+	if err != nil {
+		return status, "", err
+	}
+	if resolved != "" && resolved != preferred && a.DB != nil && subID != uuid.Nil {
+		_, _ = a.DB.Gen(ctx).SetSubscriptionCCBillSubacc(ctx, gen.SetSubscriptionCCBillSubaccParams{
+			MerchantID: intent.MerchantID,
+			ID:         subID,
+			Subacc:     resolved,
+			Now:        a.Clock.Now(),
+		})
+	}
+	return status, resolved, nil
+}
+
 func (a *ccbillRefundAdapter) BeforeFence(ctx context.Context, intent gen.BillingAction, p intents.RefundPayload) (any, *intents.Outcome) {
 	// A refund carrying its send fence may have refunded: it is read back,
 	// never resent.
@@ -96,7 +152,7 @@ func (a *ccbillRefundAdapter) BeforeFence(ctx context.Context, intent gen.Billin
 		out := intents.UnprovenBeforeEffect(intent, "ccbill refund held by sandbox posture gate: "+err.Error())
 		return nil, &out
 	}
-	status, err := client.ViewSubscriptionStatus(ctx, p.ProviderTarget)
+	status, resolvedSubacc, err := a.viewStatus(ctx, client, intent, p)
 	if err != nil {
 		out := intents.Retryable("provider read before refund failed: " + err.Error())
 		return nil, &out
@@ -105,7 +161,7 @@ func (a *ccbillRefundAdapter) BeforeFence(ctx context.Context, intent gen.Billin
 		out := a.refuse(ctx, intent, p, "CCBill subscription "+p.ProviderTarget+" is not one untouched sale ("+why+")", statusEvidence(p, status))
 		return nil, &out
 	}
-	return client, nil
+	return preparedCCBillRefund{client: client, subaccount: resolvedSubacc}, nil
 }
 
 func (a *ccbillRefundAdapter) Send(ctx context.Context, intent gen.BillingAction, p intents.RefundPayload, fence intents.SendFence, prepared any) intents.Outcome {
@@ -113,19 +169,20 @@ func (a *ccbillRefundAdapter) Send(ctx context.Context, intent gen.BillingAction
 		// Another claim fenced it: that claim's send is read back, not repeated.
 		return a.Verify(ctx, intent, p)
 	}
-	client := prepared.(*ccbillint.DataLinkClient)
-	res, err := client.RefundTransaction(ctx, p.ProviderTarget, p.AmountCents, p.Currency)
+	prep := prepared.(preparedCCBillRefund)
+	client := prep.client
+	res, err := client.RefundTransactionForSubaccount(ctx, p.ProviderTarget, prep.subaccount, p.AmountCents, p.Currency)
 	evidence := map[string]any{"rail_subscription_id": p.ProviderTarget, "amount": res.Amount}
 	if res.Results != "" {
 		evidence["results"] = res.Results
 	}
 	switch {
 	case err == nil:
-		return a.readBack(ctx, intent, p, client, evidence)
+		return a.readBack(ctx, intent, p, client, prep.subaccount, evidence)
 	case errors.Is(err, ccbillint.ErrRefundRejected), errors.Is(err, ccbillint.ErrDataLinkAuth):
 		// A documented refusal: the read confirms nothing was refunded.
 		evidence[refundRefusedKey] = err.Error()
-		return a.readBack(ctx, intent, p, client, evidence)
+		return a.readBack(ctx, intent, p, client, prep.subaccount, evidence)
 	case errors.Is(err, ccbillint.ErrProviderReadOnly):
 		return a.Unsent(ctx, intent, intents.ParkedBeforeEffect("ccbill provider writes blocked (readonly write posture)"))
 	case errors.Is(err, providerposture.ErrDisarmed):
@@ -136,8 +193,8 @@ func (a *ccbillRefundAdapter) Send(ctx context.Context, intent gen.BillingAction
 }
 
 // readBack decides a sent refund from CCBill's status read.
-func (a *ccbillRefundAdapter) readBack(ctx context.Context, intent gen.BillingAction, p intents.RefundPayload, client *ccbillint.DataLinkClient, evidence map[string]any) intents.Outcome {
-	status, err := client.ViewSubscriptionStatus(ctx, p.ProviderTarget)
+func (a *ccbillRefundAdapter) readBack(ctx context.Context, intent gen.BillingAction, p intents.RefundPayload, client *ccbillint.DataLinkClient, subacc string, evidence map[string]any) intents.Outcome {
+	status, _, err := client.ViewSubscriptionStatusWithSubaccount(ctx, p.ProviderTarget, subacc)
 	if err != nil {
 		return intents.AmbiguousWithEvidence("refund sent; its status read failed: "+err.Error(), evidence)
 	}
@@ -200,7 +257,7 @@ func (a *ccbillRefundAdapter) Verify(ctx context.Context, intent gen.BillingActi
 	if err != nil {
 		return intents.Ambiguous("ccbill rail not armable; cannot verify: " + err.Error())
 	}
-	status, err := client.ViewSubscriptionStatus(ctx, p.ProviderTarget)
+	status, _, err := a.viewStatus(ctx, client, intent, p)
 	if err != nil {
 		return intents.Ambiguous("provider read failed: " + err.Error())
 	}
@@ -235,7 +292,7 @@ func (a *ccbillRefundAdapter) Resolve(ctx context.Context, intent gen.BillingAct
 	if err != nil {
 		return intents.Outcome{}, intents.RejectResolution("ccbill rail not armable: %v", err)
 	}
-	status, err := client.ViewSubscriptionStatus(ctx, p.ProviderTarget)
+	status, _, err := a.viewStatus(ctx, client, intent, p)
 	if err != nil {
 		return intents.Outcome{}, intents.RejectResolution("read CCBill subscription %s: %v", p.ProviderTarget, err)
 	}

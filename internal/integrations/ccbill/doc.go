@@ -1,9 +1,11 @@
 // Package ccbill builds CCBill FlexForm URLs and speaks DataLink. CCBill is a
 // reserved gateway (rail and PSP key both ccbill) that owns the card vault and
 // the rebill schedule; OpenRails never sees card data. A PSP's account is
-// client_accnum-client_subacc ("999999-0000"); its secrets are the FlexForm
-// salt and an optional DataLink username/password pair, which enables
-// merchant-initiated cancels and the provider pull. DataLink refuses an export
+// client_accnum ("999999") with a configured subaccounts list (each optionally
+// holding a FlexForm salt under secrets["salt.<subacc>"], with one marked
+// default_subaccount) and an optional account-level (All) DataLink
+// username/password pair, which enables merchant-initiated cancels and the
+// provider pull. DataLink refuses an export
 // range over 24 hours, so every export is read a day at a time, and answers a
 // live account once every 60 minutes: a live client takes the account's slot
 // (Pacing, kept in the abuse state) before each request or fails with

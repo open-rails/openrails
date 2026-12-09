@@ -286,21 +286,21 @@ func TestWebhookAccountClasses(t *testing.T) {
 		// writes, and webhook processing immediately (returning 200 ignored) while
 		// still holding the CCBill account against another merchant;
 		// takes_new_payments=false is the draining control.
-		owned := func(subacc string, archived bool, takesNew *bool) billing.PSPConfig {
-			return embedded.CCBillPSP{ClientAccnum: "999999", ClientSubacc: subacc, Environment: billing.EnvironmentLive, Salt: "critical-ccbill-salt", Archived: archived, TakesNewPayments: takesNew}.PSPConfig()
+		owned := func(accnum string, archived bool, takesNew *bool) billing.PSPConfig {
+			return embedded.CCBillPSP{ClientAccnum: accnum, Subaccounts: []string{"0000"}, DefaultSubaccount: "0000", Environment: billing.EnvironmentLive, Salts: map[string]string{"0000": "critical-ccbill-salt"}, Archived: archived, TakesNewPayments: takesNew}.PSPConfig()
 		}
 		for name, release := range map[string]billing.PSPs{
 			// Alpha drains it: its members' postbacks still come.
-			"draining": {"ccbill": owned("0000", false, ptr(false))},
+			"draining": {"ccbill": owned("999999", false, ptr(false))},
 			// Alpha archives it: another merchant still cannot claim it, and its postbacks are ignored.
-			"archived": {"ccbill": owned("0000", true, nil)},
-			// Alpha's label names another subaccount: the account is superseded.
-			"superseded": {"ccbill": owned("0001", false, nil)},
+			"archived": {"ccbill": owned("999999", true, nil)},
+			// Alpha's label names another account: the account is superseded.
+			"superseded": {"ccbill": owned("999998", false, nil)},
 			// Alpha's documents no longer declare it.
 			"undeclared": {},
 		} {
 			t.Run(name, func(t *testing.T) {
-				a := newAccountClassWorld(t, billing.PSPs{"ccbill": owned("0000", false, nil)}, nil, func(w *world) { w.cfg.TrustedProxies = []string{"127.0.0.1/32", "::1/128"} })
+				a := newAccountClassWorld(t, billing.PSPs{"ccbill": owned("999999", false, nil)}, nil, func(w *world) { w.cfg.TrustedProxies = []string{"127.0.0.1/32", "::1/128"} })
 				owner := pspIDs(t, a.alpha)["ccbill"]
 				require.NotEqual(t, uuid.Nil, owner)
 				a.restartWith(t, func(cfg *embedded.Config) {
@@ -311,7 +311,7 @@ func TestWebhookAccountClasses(t *testing.T) {
 				a.restartWith(t, func(cfg *embedded.Config) {
 					declaration := cfgMerchant(*cfg, "beta")
 					declaration.Environment = billing.MerchantEnvironmentTest
-					declaration.PSPs = billing.PSPs{"squat": embedded.CCBillPSP{ClientAccnum: "999999", ClientSubacc: "0000", Environment: billing.EnvironmentSandbox, Salt: "critical-ccbill-squat"}.PSPConfig()}
+					declaration.PSPs = billing.PSPs{"squat": embedded.CCBillPSP{ClientAccnum: "999999", Subaccounts: []string{"0000"}, DefaultSubaccount: "0000", Environment: billing.EnvironmentSandbox, Salts: map[string]string{"0000": "critical-ccbill-squat"}}.PSPConfig()}
 					setCfgMerchant(cfg, "beta", declaration)
 				})
 				betaTest, err := declaredMerchant(a.engine, "beta:test")

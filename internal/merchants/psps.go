@@ -230,11 +230,7 @@ func (s *Service) CreatePSP(ctx context.Context, id billing.MerchantID, req bill
 	if err != nil {
 		return billing.PSP{}, err
 	}
-	var datalinkAccountLevel *bool
-	if req.DataLinkAccountLevel {
-		datalinkAccountLevel = &req.DataLinkAccountLevel
-	}
-	settings := apiSettings(named(req.TokenizationKey), named(req.PublishableKey), datalinkAccountLevel)
+	settings := apiSettings(named(req.TokenizationKey), named(req.PublishableKey))
 	if err := validatePSPSettings(rail, settings, req.Credentials); err != nil {
 		return billing.PSP{}, err
 	}
@@ -243,6 +239,9 @@ func (s *Service) CreatePSP(ctx context.Context, id billing.MerchantID, req bill
 		return billing.PSP{}, err
 	}
 	doc := merchantdocs.PSP{Rail: rail, Environment: environment, AccountID: accountID, Custodian: req.CardVault, Settings: mergeSettings(nil, settings), Secrets: credentials}
+	if _, err := applyCCBillSubaccounts(&doc, req.Subaccounts, true); err != nil {
+		return billing.PSP{}, err
+	}
 	if key := webhookSecretKey(rail); key != "" {
 		if val := strings.TrimSpace(credentials[key]); val != "" {
 			ring := &secretset.Ring{}
@@ -288,9 +287,6 @@ func (s *Service) CreatePSP(ctx context.Context, id billing.MerchantID, req bill
 	} else if err := s.AssertPSPUnowned(ctx, gen.New(s.pool), id.UUID(), rail, environment, accountID); errors.Is(err, ErrPSPOwnedByAnotherMerchant) {
 		return billing.PSP{}, fmt.Errorf("PSP %s:%s: %w", rail, accountID, ErrPSPExists)
 	} else if err != nil {
-		return billing.PSP{}, err
-	}
-	if err := s.refuseCCBillAccountElsewhere(ctx, id, rail, environment, accountID); err != nil {
 		return billing.PSP{}, err
 	}
 	probed, err := s.probePaymentProviderCredentials(ctx, id, doc)
@@ -356,8 +352,8 @@ func (s *Service) UpdatePSP(ctx context.Context, id billing.MerchantID, pspID bi
 	if req.ExpectedRevision != nil && *req.ExpectedRevision < 0 {
 		return billing.PSP{}, apperr.Invalidf("expected_revision must not be negative").WithParam("expected_revision")
 	}
-	settings := apiSettings(req.TokenizationKey, req.PublishableKey, req.DataLinkAccountLevel)
-	if req.Archived != nil && (req.Treasury != nil || len(settings) > 0 || len(req.Credentials) > 0 || len(req.ClearCredentials) > 0 || strings.TrimSpace(req.RevokeWebhookSecretID) != "" || req.CardVault != nil || req.TakesNewPayments != nil) {
+	settings := apiSettings(req.TokenizationKey, req.PublishableKey)
+	if req.Archived != nil && (req.Treasury != nil || len(settings) > 0 || req.Subaccounts != nil || len(req.Credentials) > 0 || len(req.ClearCredentials) > 0 || strings.TrimSpace(req.RevokeWebhookSecretID) != "" || req.CardVault != nil || req.TakesNewPayments != nil) {
 		return billing.PSP{}, apperr.Invalidf("archived goes alone in its request").WithParam("archived")
 	}
 	terms := req
@@ -472,6 +468,13 @@ func (s *Service) UpdatePSP(ctx context.Context, id billing.MerchantID, pspID bi
 				}
 			}
 			next.Settings = mergeSettings(next.Settings, settings)
+			defaultSaltCleared, err := applyCCBillSubaccounts(&next, req.Subaccounts, false)
+			if err != nil {
+				return billing.PSP{}, err
+			}
+			if defaultSaltCleared {
+				clearedAccount = true
+			}
 			if req.CardVault != nil {
 				if err := s.validatePSPCustodian(ctx, id, scope.Rail, next.Environment, *req.CardVault); err != nil {
 					return billing.PSP{}, err
@@ -484,14 +487,13 @@ func (s *Service) UpdatePSP(ctx context.Context, id billing.MerchantID, pspID bi
 			if err := validateTakesNewPayments(next, clearedAccount, req.TakesNewPayments); err != nil {
 				return billing.PSP{}, err
 			}
-			if clearedAccount {
+			if clearedAccount || len(missingPaymentCredentials(next)) > 0 {
 				next.TakesNewPayments = false
 			} else if req.TakesNewPayments != nil {
 				next.TakesNewPayments = *req.TakesNewPayments
 			}
 			cardVaultAttached := req.CardVault != nil && *req.CardVault != "" && *req.CardVault != held.Value.Custodian
-			datalinkAccountLevelChanged := shouldReprobeCCBillDataLink(scope.Rail, req.DataLinkAccountLevel, held.Value.Settings, next.Settings, next.Secrets)
-			if (len(credentials) > 0 || treasuryChanged || cardVaultAttached || datalinkAccountLevelChanged) && !probedOnce {
+			if (len(credentials) > 0 || treasuryChanged || cardVaultAttached) && !probedOnce {
 				if probed, err = s.probePaymentProviderCredentials(ctx, id, next); err != nil {
 					return billing.PSP{}, err
 				}
@@ -779,7 +781,7 @@ func (s *Service) checkRestorePSP(ctx context.Context, id billing.MerchantID, j 
 			}
 		}
 	}
-	return s.refuseCCBillAccountElsewhere(ctx, id, next.Rail, next.Environment, next.AccountID)
+	return nil
 }
 
 // rollbackRejectedPSP performs a best-effort compensating PutPSP restoring the
@@ -984,6 +986,16 @@ func missingPaymentCredentials(p merchantdocs.PSP) []string {
 	if r == models.RailSolana {
 		if strings.TrimSpace(p.AccountID) == "" {
 			return []string{"treasury"}
+		}
+		return nil
+	}
+	if r == models.RailCCBill {
+		_, defaultSubacc, err := config.CCBillSubaccounts(p.Settings)
+		if err != nil || defaultSubacc == "" {
+			return []string{"subaccounts"}
+		}
+		if strings.TrimSpace(p.Secrets[rails.CCBillSubaccountSaltKey(defaultSubacc)]) == "" {
+			return []string{"salt"}
 		}
 		return nil
 	}
@@ -1207,6 +1219,9 @@ func normalizeClearCredentials(rail string, in []string) ([]string, error) {
 	seen := make(map[string]struct{}, len(in))
 	out := make([]string, 0, len(in))
 	for _, key := range in {
+		if rail == string(models.RailCCBill) && strings.EqualFold(strings.TrimSpace(key), "salt") {
+			return nil, apperr.Invalidf("CCBill subaccount salts are managed under subaccounts, not clear_credentials").WithParam("clear_credentials")
+		}
 		normalized, err := NormalizePSPSecretKey(rail, key)
 		if err != nil {
 			var ae *apperr.Error
@@ -1214,6 +1229,9 @@ func normalizeClearCredentials(rail string, in []string) ([]string, error) {
 				return nil, ae.WithParam("clear_credentials")
 			}
 			return nil, apperr.Invalidf("%v", err).WithParam("clear_credentials")
+		}
+		if rail == string(models.RailCCBill) && (normalized == "salt" || func() bool { _, ok := rails.ParseCCBillSubaccountSaltKey(normalized); return ok }()) {
+			return nil, apperr.Invalidf("CCBill subaccount salts are managed under subaccounts, not clear_credentials").WithParam("clear_credentials")
 		}
 		if k, ok := rails.CredentialKeyFor(models.Rail(rail), normalized); !ok || !k.MerchantWritable {
 			return nil, apperr.Invalidf("credential %q is managed by the operator, not over the API", normalized).WithParam("clear_credentials")
@@ -1232,9 +1250,15 @@ func normalizeClearCredentials(rail string, in []string) ([]string, error) {
 func (s *Service) normalizeCredentials(ctx context.Context, rail string, in map[string]string) (map[string]string, error) {
 	out := make(map[string]string, len(in))
 	for key, value := range in {
+		if rail == string(models.RailCCBill) && strings.EqualFold(strings.TrimSpace(key), "salt") {
+			return nil, apperr.Invalidf("CCBill subaccount salts are managed under subaccounts, not credentials").WithParam("credentials")
+		}
 		normalized, err := NormalizePSPSecretKey(rail, key)
 		if err != nil {
 			return nil, err
+		}
+		if rail == string(models.RailCCBill) && (normalized == "salt" || func() bool { _, ok := rails.ParseCCBillSubaccountSaltKey(normalized); return ok }()) {
+			return nil, apperr.Invalidf("CCBill subaccount salts are managed under subaccounts, not credentials").WithParam("credentials")
 		}
 		if k, ok := rails.CredentialKeyFor(models.Rail(rail), normalized); !ok || !k.MerchantWritable {
 			return nil, apperr.Invalidf("credential %q is set by the operator, not over the API", normalized).WithParam("credentials")
@@ -1248,35 +1272,99 @@ func (s *Service) normalizeCredentials(ctx context.Context, rail string, in map[
 	return out, nil
 }
 
-// refuseCCBillAccountElsewhere refuses a CCBill account another merchant
-// holds, in any subaccount, before its credentials are probed: DataLink's
-// credentials and its hourly limit are the account's. It is held by a
-// current PSP (pspCurrent) of an undeleted merchant in the same
-// money class; an archived or superseded one holds nothing.
-func (s *Service) refuseCCBillAccountElsewhere(ctx context.Context, id billing.MerchantID, rail, environment, accountID string) error {
-	if rail != "ccbill" {
-		return nil
-	}
-	accnum, _, err := config.SplitCCBillAccountID(accountID)
-	if err != nil {
-		return nil // the probe refuses the account id
-	}
-	rows, err := gen.New(s.pool).ListCCBillAccountPSPsElsewhere(ctx, gen.ListCCBillAccountPSPsElsewhereParams{
-		Live: config.LiveEnvironment(rail, environment), MerchantID: id.UUID(), ClientAccnum: accnum})
-	if err != nil {
-		return err
-	}
-	for _, row := range rows {
-		current, err := s.pspCurrent(ctx, PSPIdentity{ID: row.ID, MerchantID: billing.MerchantID(row.MerchantID), Key: row.Key, Rail: row.Rail,
-			Environment: row.Environment, AccountID: row.AccountID, Superseded: row.SupersededAt != nil})
-		if err != nil {
-			return err
+// applyCCBillSubaccounts validates and applies CCBill subaccounts and their
+// optional per-subaccount salts onto doc. Returns defaultSaltCleared=true when
+// an update cleared the default subaccount's salt or switched the default to a
+// subaccount without a configured salt.
+func applyCCBillSubaccounts(doc *merchantdocs.PSP, params []billing.CCBillSubaccountParams, isCreate bool) (bool, error) {
+	if doc.Rail != string(models.RailCCBill) {
+		if len(params) > 0 {
+			return false, apperr.Invalidf("a %s PSP has no subaccounts", doc.Rail).WithParam("subaccounts")
 		}
-		if current {
-			return fmt.Errorf("PSP %s:%s: %w", rail, accountID, ErrPSPExists)
+		return false, nil
+	}
+	if !isCreate && params == nil {
+		return false, nil
+	}
+	if len(params) == 0 {
+		return false, apperr.Invalidf("subaccounts is required (at least one CCBill subaccount)").WithParam("subaccounts")
+	}
+	_, prevDefault, _ := config.CCBillSubaccounts(doc.Settings)
+	prevDefaultHadSalt := prevDefault != "" && strings.TrimSpace(doc.Secrets[rails.CCBillSubaccountSaltKey(prevDefault)]) != ""
+
+	seen := make(map[string]struct{}, len(params))
+	subaccounts := make([]string, 0, len(params))
+	var defaultSubacc string
+	defaultCount := 0
+	for _, item := range params {
+		subacc := strings.TrimSpace(item.Subaccount)
+		if err := config.ValidateCCBillSubaccount(subacc); err != nil {
+			return false, apperr.Invalidf("%v", err).WithParam("subaccounts")
+		}
+		if _, dup := seen[subacc]; dup {
+			return false, apperr.Invalidf("duplicate CCBill subaccount %q", subacc).WithParam("subaccounts")
+		}
+		seen[subacc] = struct{}{}
+		if item.Salt != nil && item.ClearSalt {
+			return false, apperr.Invalidf("subaccount %q salt cannot be both set and cleared", subacc).WithParam("subaccounts")
+		}
+		if item.Salt != nil && strings.TrimSpace(*item.Salt) == "" {
+			return false, apperr.Invalidf("subaccount %q salt cannot be empty; use clear_salt to remove it", subacc).WithParam("subaccounts")
+		}
+		subaccounts = append(subaccounts, subacc)
+		if item.Default {
+			defaultCount++
+			defaultSubacc = subacc
 		}
 	}
-	return nil
+	switch {
+	case defaultCount > 1:
+		return false, apperr.Invalidf("at most one CCBill subaccount may be marked default").WithParam("subaccounts")
+	case defaultCount == 0:
+		if len(subaccounts) == 1 {
+			defaultSubacc = subaccounts[0]
+		} else {
+			return false, apperr.Invalidf("exactly one CCBill subaccount must be marked default").WithParam("subaccounts")
+		}
+	}
+
+	if doc.Settings == nil {
+		doc.Settings = map[string]any{}
+	}
+	doc.Settings[config.CCBillSubaccountsKey] = subaccounts
+	doc.Settings[config.CCBillDefaultSubaccountKey] = defaultSubacc
+
+	if doc.Secrets == nil {
+		doc.Secrets = map[string]string{}
+	}
+	// Prune salts for removed subaccounts.
+	for k := range doc.Secrets {
+		if oldSub, ok := rails.ParseCCBillSubaccountSaltKey(k); ok {
+			if _, kept := seen[oldSub]; !kept {
+				delete(doc.Secrets, k)
+			}
+		}
+	}
+	explicitlyClearedDefault := false
+	for _, item := range params {
+		subacc := strings.TrimSpace(item.Subaccount)
+		saltKey := rails.CCBillSubaccountSaltKey(subacc)
+		switch {
+		case item.ClearSalt:
+			delete(doc.Secrets, saltKey)
+			if subacc == defaultSubacc {
+				explicitlyClearedDefault = true
+			}
+		case item.Salt != nil:
+			doc.Secrets[saltKey] = strings.TrimSpace(*item.Salt)
+		}
+	}
+	if len(doc.Secrets) == 0 {
+		doc.Secrets = nil
+	}
+	nextDefaultHasSalt := strings.TrimSpace(doc.Secrets[rails.CCBillSubaccountSaltKey(defaultSubacc)]) != ""
+	defaultSaltCleared := !nextDefaultHasSalt && (explicitlyClearedDefault || prevDefaultHadSalt)
+	return defaultSaltCleared, nil
 }
 
 // claimNeedsProof lists rails whose inbound events route by account id.
@@ -1287,28 +1375,14 @@ func claimNeedsProof(rail string) bool {
 
 // apiSettings are the public settings an API create or update names; on an
 // update an empty string removes a string setting.
-func apiSettings(tokenizationKey, publishableKey *string, datalinkAccountLevel *bool) map[string]any {
+func apiSettings(tokenizationKey, publishableKey *string) map[string]any {
 	out := map[string]any{}
 	for key, value := range map[string]*string{"tokenization_key": tokenizationKey, "publishable_key": publishableKey} {
 		if value != nil {
 			out[key] = strings.TrimSpace(*value)
 		}
 	}
-	if datalinkAccountLevel != nil {
-		out[config.DataLinkAccountLevelKey] = *datalinkAccountLevel
-	}
 	return out
-}
-
-func boolSetting(settings map[string]any, key string) bool {
-	v, _ := settings[key].(bool)
-	return v
-}
-
-func shouldReprobeCCBillDataLink(rail string, requested *bool, prevSettings, nextSettings map[string]any, nextSecrets map[string]string) bool {
-	return rail == string(models.RailCCBill) && requested != nil &&
-		boolSetting(prevSettings, config.DataLinkAccountLevelKey) != boolSetting(nextSettings, config.DataLinkAccountLevelKey) &&
-		strings.TrimSpace(nextSecrets["datalink_username"]) != "" && strings.TrimSpace(nextSecrets["datalink_password"]) != ""
 }
 
 // named is a create's field: nil when it is empty.
@@ -1330,12 +1404,6 @@ func validatePSPSettings(rail string, settings map[string]any, credentials map[s
 		if raw == nil {
 			continue
 		}
-		if key == config.DataLinkAccountLevelKey {
-			if _, ok := raw.(bool); !ok {
-				return apperr.Invalidf("%s must be a boolean", key).WithParam(key)
-			}
-			continue
-		}
 		value, ok := raw.(string)
 		if !ok {
 			return apperr.Invalidf("%s must be a string", key).WithParam(key)
@@ -1352,17 +1420,13 @@ func validatePSPSettings(rail string, settings map[string]any, credentials map[s
 	return nil
 }
 
-// mergeSettings overlays a write's settings on the stored ones; a null,
-// empty string, or false default-off flag removes the key.
+// mergeSettings overlays a write's settings on the stored ones; a null or
+// empty string removes the key.
 func mergeSettings(stored map[string]any, write map[string]any) map[string]any {
 	out := make(map[string]any, len(stored)+len(write))
 	maps.Copy(out, stored)
 	for key, value := range write {
 		if text, ok := value.(string); value == nil || (ok && strings.TrimSpace(text) == "") {
-			delete(out, key)
-			continue
-		}
-		if flag, ok := value.(bool); ok && !flag && key == config.DataLinkAccountLevelKey {
 			delete(out, key)
 			continue
 		}
@@ -1500,12 +1564,26 @@ func pspFields(scope PSPScope) billing.PSPFields {
 		return value
 	}
 	account := rails.AccountParts(models.Rail(scope.Rail), scope.AccountID)
-	return billing.PSPFields{
+	fields := billing.PSPFields{
 		PSPAccount: billing.PSPAccount{GatewayID: account["gateway_id"], AccountID: account["account_id"],
-			ClientAccnum: account["client_accnum"], ClientSubacc: account["client_subacc"], Treasury: account["treasury"]},
+			ClientAccnum: account["client_accnum"], Treasury: account["treasury"]},
 		CardVault: scope.Custodian, TokenizationKey: text("tokenization_key"), TokenizationURL: text("tokenization_url"),
-		PublishableKey: text("publishable_key"), DataLinkAccountLevel: scope.BoolSetting(config.DataLinkAccountLevelKey),
+		PublishableKey: text("publishable_key"),
 	}
+	if scope.Rail == string(models.RailCCBill) {
+		if subaccounts, defaultSubacc, err := config.CCBillSubaccounts(scope.Settings); err == nil {
+			out := make([]billing.CCBillSubaccount, 0, len(subaccounts))
+			for _, subacc := range subaccounts {
+				out = append(out, billing.CCBillSubaccount{
+					Subaccount:     subacc,
+					Default:        subacc == defaultSubacc,
+					SaltConfigured: scope.HasSecret(rails.CCBillSubaccountSaltKey(subacc)),
+				})
+			}
+			fields.Subaccounts = out
+		}
+	}
+	return fields
 }
 
 // pspValidationCredentialsConfigured reports whether the credentials the

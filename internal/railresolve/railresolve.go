@@ -22,6 +22,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
 	solanatokens "github.com/open-rails/openrails/internal/modules/solana/tokens"
+	"github.com/open-rails/openrails/internal/rails"
 )
 
 // ErrRailNotArmed reports that the ctx merchant has no active armed account on
@@ -79,11 +80,15 @@ func (s *MerchantsSource) service() *merchants.Service {
 // scoped secret: a PSP declared without credentials (MerchantDeclaration.PSPs, an
 // import attribution) is an identity, not an armed rail.
 func (s *MerchantsSource) Armed(ctx context.Context, rail string) (bool, error) {
-	if _, err := s.RailConfig(ctx, rail, ""); err != nil {
+	cfg, err := s.RailConfig(ctx, rail, "")
+	if err != nil {
 		if errors.Is(err, ErrRailNotArmed) {
 			return false, nil
 		}
 		return false, err
+	}
+	if cfg.Rail == models.RailCCBill && cfg.ToCCBillConfig().DefaultSalt() == "" {
+		return false, nil
 	}
 	return true, nil
 }
@@ -211,11 +216,25 @@ func (s *MerchantsSource) RailConfig(ctx context.Context, rail, accountID string
 			WebhookSigningSecretThin: thin,
 		}
 	case models.RailCCBill:
-		// Identity is the dash-joined account_id, split at client-build time
-		// (ToCCBillConfig).
-		salt, err := s.requireSecret(ctx, mid, scope, "salt")
+		if !scope.Declared {
+			return nil, fmt.Errorf("%w: %w", scope.ErrUndeclared(), ErrRailNotArmed)
+		}
+		subaccounts, defaultSubacc, err := config.CCBillSubaccounts(scope.Settings)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%s account %s: %w: %w", scope.Rail, scope.AccountID, err, ErrRailNotArmed)
+		}
+		var salts map[string]string
+		for _, subacc := range subaccounts {
+			val, found, err := s.secret(ctx, mid, scope, rails.CCBillSubaccountSaltKey(subacc))
+			if err != nil {
+				return nil, fmt.Errorf("load %s secret %s: %w", scope.Rail, rails.CCBillSubaccountSaltKey(subacc), err)
+			}
+			if found {
+				if salts == nil {
+					salts = make(map[string]string, len(subaccounts))
+				}
+				salts[subacc] = val
+			}
 		}
 		dlUser, _, err := s.secret(ctx, mid, scope, "datalink_username")
 		if err != nil {
@@ -229,10 +248,11 @@ func (s *MerchantsSource) RailConfig(ctx context.Context, rail, accountID string
 			return nil, fmt.Errorf("%w: ccbill account %s: datalink_username and datalink_password must be set together", ErrRailNotArmed, scope.AccountID)
 		}
 		out.CCBill = &config.CCBillRailConfig{
-			Salt:                 salt,
-			DataLinkUsername:     dlUser,
-			DataLinkPassword:     dlPass,
-			DataLinkAccountLevel: scope.BoolSetting(config.DataLinkAccountLevelKey),
+			Subaccounts:       subaccounts,
+			DefaultSubaccount: defaultSubacc,
+			Salts:             salts,
+			DataLinkUsername:  dlUser,
+			DataLinkPassword:  dlPass,
 		}
 	case models.RailNMI:
 		securityKey, err := s.requireSecret(ctx, mid, scope, "security_key")
@@ -402,7 +422,13 @@ func (f FixedSet) Armed(_ context.Context, rail string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return proc != nil, nil
+	if proc == nil {
+		return false, nil
+	}
+	if railType == models.RailCCBill && proc.ToCCBillConfig().DefaultSalt() == "" {
+		return false, nil
+	}
+	return true, nil
 }
 
 func (f FixedSet) RailConfig(_ context.Context, rail, accountID string) (*config.ResolvedPSP, error) {

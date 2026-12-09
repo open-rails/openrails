@@ -3509,6 +3509,39 @@ func (q *Queries) SetStripeSubscriptionPaymentMethod(ctx context.Context, arg Se
 	return items, nil
 }
 
+const setSubscriptionCCBillSubacc = `-- name: SetSubscriptionCCBillSubacc :execrows
+UPDATE billing.subscriptions
+SET rail_state = COALESCE(rail_state, '{}'::jsonb) || jsonb_build_object('client_subacc', $1::text),
+    updated_at = $2::timestamptz
+WHERE merchant_id = $3::uuid
+  AND id = $4::uuid
+  AND rail = 'ccbill'
+  AND deleted_at IS NULL
+  AND COALESCE(rail_state ->> 'client_subacc', '') <> $1::text
+`
+
+type SetSubscriptionCCBillSubaccParams struct {
+	Subacc     string
+	Now        time.Time
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// Records a CCBill subscription's resolved subaccount in rail_state when absent
+// or changed; rail_state does not advance row_version.
+func (q *Queries) SetSubscriptionCCBillSubacc(ctx context.Context, arg SetSubscriptionCCBillSubaccParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setSubscriptionCCBillSubacc,
+		arg.Subacc,
+		arg.Now,
+		arg.MerchantID,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const setSubscriptionTierChangeReceipt = `-- name: SetSubscriptionTierChangeReceipt :many
 UPDATE billing.subscriptions SET tier_change_receipt = $1::jsonb, updated_at = $2::timestamptz
 WHERE merchant_id = $3::uuid AND id = $4::uuid AND deleted_at IS NULL

@@ -63,8 +63,8 @@ func importStripePSP(secretKey string) billing.PSPConfig {
 		PublishableKey: "pk_test_import"}.PSPConfig()
 }
 
-func importCCBillPSP(subacc, password string) billing.PSPConfig {
-	return embedded.CCBillPSP{ClientAccnum: "999999", ClientSubacc: subacc, Environment: billing.EnvironmentSandbox, Salt: "critical-ccbill-salt",
+func importCCBillPSP(accnum, subacc, password string) billing.PSPConfig {
+	return embedded.CCBillPSP{ClientAccnum: accnum, Subaccounts: []string{subacc}, DefaultSubaccount: subacc, Environment: billing.EnvironmentSandbox, Salts: map[string]string{subacc: "critical-ccbill-salt"},
 		DatalinkUsername: "critical-datalink", DatalinkPassword: password}.PSPConfig()
 }
 
@@ -114,9 +114,9 @@ func bootImportWorldDeclaring(t *testing.T, declare bool, configure func(*world)
 				iw.ccbill.SetClock(w.clock.Now)
 				t.Cleanup(iw.ccbill.Close)
 				sandbox.CCBillDataLinkURL = iw.ccbill.URL()
-				declared[key] = importCCBillPSP("0000", "critical-datalink-password")
+				declared[key] = importCCBillPSP("999999", "0000", "critical-datalink-password")
 			case "ccbill-two":
-				declared[key] = importCCBillPSP("0001", "critical-datalink-password")
+				declared[key] = importCCBillPSP("999998", "0001", "critical-datalink-password")
 			case "solana":
 				sandbox.SolanaRPCURL = deadRPC
 				declared[key] = embedded.SolanaPSP{Environment: billing.EnvironmentDevnet, Treasury: solanago.NewWallet().PublicKey().String(), RPCURL: deadRPC}.PSPConfig()
@@ -852,7 +852,7 @@ func TestPSPImport(t *testing.T) {
 		iw.restart(t, func(psps billing.PSPs) {
 			psps["nmi"] = importNMIPSP("critical-import-gateway", "critical-import-key-rotated", false)
 			psps["stripe"] = importStripePSP("sk_test_import_rotated")
-			psps["ccbill"] = importCCBillPSP("0000", "rotated-datalink-password")
+			psps["ccbill"] = importCCBillPSP("999999", "0000", "rotated-datalink-password")
 		})
 		stays("replaced credentials restart nothing")
 		for _, key := range keys {

@@ -415,7 +415,7 @@ func declareCCBill(w *world, dataLink string) { declareCCBillAccount(w, "945280"
 // accnum-0001, with DataLink at dataLink when set.
 func declareCCBillAccount(w *world, accnum, dataLink string) {
 	m := cfgMerchant(w.cfg, "alpha")
-	psp := embedded.CCBillPSP{ClientAccnum: accnum, ClientSubacc: "0001", Environment: billing.EnvironmentSandbox, Salt: "critical-ccbill-salt"}
+	psp := embedded.CCBillPSP{ClientAccnum: accnum, Subaccounts: []string{"0000", "0001"}, DefaultSubaccount: "0001", Environment: billing.EnvironmentSandbox, Salts: map[string]string{"0001": "critical-ccbill-salt"}}
 	if dataLink != "" {
 		psp.DatalinkUsername, psp.DatalinkPassword = "critical-datalink", "critical-datalink-password"
 		w.deps.ProviderEndpoints = embedded.ProviderEndpoints{CCBillDataLinkURL: dataLink}

@@ -21,6 +21,9 @@ type ProbeSubject struct {
 	LocalID uuid.UUID
 	// RailSubscriptionID is the provider-side handle (required).
 	RailSubscriptionID string
+	// Subaccount is the cached CCBill subaccount (rail_state["client_subacc"]),
+	// when known.
+	Subaccount string
 	// PeriodEnd bounds the charge probe; nil (legacy import with no local
 	// period evidence) skips the charge lookup — the roster read alone answers.
 	PeriodEnd *time.Time

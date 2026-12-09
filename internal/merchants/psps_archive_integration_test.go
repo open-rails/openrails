@@ -305,9 +305,10 @@ func TestUpdatePSPRestoreRefusesConflictingActiveAccounts(t *testing.T) {
 		_, err := src.PutPSP(ctx, alpha, "ccbill-a", merchantdocs.PSP{
 			Rail:        "ccbill",
 			Environment: "sandbox",
-			AccountID:   "900100-0001",
+			AccountID:   "900100",
 			Archived:    true,
-			Secrets:     map[string]string{"salt": "alpha-salt"},
+			Settings:    map[string]any{"subaccounts": []string{"0001"}, "default_subaccount": "0001"},
+			Secrets:     map[string]string{"salt.0001": "alpha-salt"},
 		}, 0)
 		require.NoError(t, err)
 		_, err = svc.config.Reload(ctx, alpha)
@@ -317,13 +318,14 @@ func TestUpdatePSPRestoreRefusesConflictingActiveAccounts(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, alphaPSP.Archived)
 
-		// Beta claims another subaccount on the same CCBill client_accnum in sandbox (allowed while alpha is archived).
+		// Beta claims the same CCBill client_accnum in sandbox (allowed while alpha is archived).
 		_, err = src.PutPSP(ctx, beta, "ccbill-b", merchantdocs.PSP{
 			Rail:        "ccbill",
 			Environment: "sandbox",
-			AccountID:   "900100-0002",
+			AccountID:   "900100",
 			Archived:    false,
-			Secrets:     map[string]string{"salt": "beta-salt"},
+			Settings:    map[string]any{"subaccounts": []string{"0002"}, "default_subaccount": "0002"},
+			Secrets:     map[string]string{"salt.0002": "beta-salt"},
 		}, 0)
 		require.NoError(t, err)
 		_, err = svc.config.Reload(ctx, beta)
@@ -580,8 +582,9 @@ func TestUpdatePSPArchiveClearsTakesNewPaymentsAndUnarchiveEnqueuesFollowUpJobs(
 	_, err = src.PutPSP(ctx, alpha, "ccbill-follow", merchantdocs.PSP{
 		Rail:        "ccbill",
 		Environment: "sandbox",
-		AccountID:   "945280-0099",
-		Secrets:     map[string]string{"salt": "cc_salt_follow", "datalink_username": "dl_u", "datalink_password": "dl_p"},
+		AccountID:   "945280",
+		Settings:    map[string]any{"subaccounts": []string{"0099"}, "default_subaccount": "0099"},
+		Secrets:     map[string]string{"salt.0099": "cc_salt_follow", "datalink_username": "dl_u", "datalink_password": "dl_p"},
 	}, 0)
 	require.NoError(t, err)
 	_, err = svc.config.Reload(ctx, alpha)

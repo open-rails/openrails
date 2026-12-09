@@ -224,8 +224,21 @@ type Subscription struct {
 	// answered again to a retried confirmation; nil otherwise.
 	TierChangeReceipt *SolanaTierChangeReceipt `json:"-"`
 
+	// RailState holds rail-specific state beyond RailSubscriptionID (e.g.
+	// CCBill client_subacc, Solana subscriber_wallet / plan_created_at).
+	RailState map[string]any `json:"-"`
+
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// CCBillSubacc returns the CCBill subaccount recorded in RailState, or "".
+func (s *Subscription) CCBillSubacc() string {
+	if s == nil || s.RailState == nil {
+		return ""
+	}
+	v, _ := s.RailState["client_subacc"].(string)
+	return v
 }
 
 // updateCurrentPeriods starts the next period where the current one ends (or

@@ -532,18 +532,14 @@ func validatePSPCustody(cfg *billing.Config, mt billing.MerchantDocument, key st
 }
 
 // validatePSPDeclaration checks one declared PSP and returns it in its
-// declared environment: its rail, fields and environment, a CCBill account's
-// FlexForm salt and a Stripe publishable key's environment.
+// declared environment: its rail, fields and environment, and a Stripe
+// publishable key's environment.
 func validatePSPDeclaration(key string, account billing.PSPConfig) (billing.PSPConfig, error) {
 	account, err := config.NormalizePSPDeclaration(key, account)
 	if err != nil {
 		return account, err
 	}
 	rail := NormalizeManifestRail(string(account.Rail))
-	// A CCBill account with inline credentials must sign its FlexForm links.
-	if rail == string(models.RailCCBill) && len(account.Secrets) > 0 && strings.TrimSpace(account.Secrets["salt"]) == "" {
-		return account, fmt.Errorf("psps.%s.secrets.salt is required", key)
-	}
 	if rail == string(models.RailStripe) {
 		if raw, ok := account.Settings["publishable_key"]; ok {
 			value, _ := raw.(string)

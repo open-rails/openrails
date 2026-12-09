@@ -145,7 +145,7 @@ func liveMoneyOnly(t *testing.T) {
 	livePSPID := uuid.New()
 	require.NoError(t, booksTx(t, a.world, func(ctx context.Context, q *gen.Queries) error {
 		row, err := q.RegisterPSP(ctx, gen.RegisterPSPParams{
-			ID: livePSPID, MerchantID: a.alpha.MerchantID().UUID(), Key: "ccbill-live", Rail: "ccbill", Environment: "live", AccountID: "999999-0000",
+			ID: livePSPID, MerchantID: a.alpha.MerchantID().UUID(), Key: "ccbill-live", Rail: "ccbill", Environment: "live", AccountID: "999999",
 		})
 		if err != nil {
 			return err

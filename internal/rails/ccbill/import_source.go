@@ -10,6 +10,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/internal/db/models"
 	ccbillint "github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/pspimport"
 	"github.com/open-rails/openrails/internal/rails"
@@ -17,9 +18,13 @@ import (
 
 // NewImportSource builds a read-only CCBill DataLink import source for target.
 func (r *Rail) NewImportSource(ctx context.Context, target rails.PSPTarget, opts rails.ImportSourceOptions) (rails.ImportSource, error) {
-	acc, sub, ok := strings.Cut(strings.TrimSpace(target.AccountID), "-")
-	if !ok || acc == "" || sub == "" {
-		return nil, pspimport.NotReadable(fmt.Errorf("CCBill account %q is not clientAccnum-clientSubacc", target.AccountID))
+	acc := strings.TrimSpace(target.AccountID)
+	if err := config.ValidateRailAccountID(models.RailCCBill, acc); err != nil {
+		return nil, pspimport.NotReadable(fmt.Errorf("CCBill account %q: %w", target.AccountID, err))
+	}
+	subaccounts, defaultSubacc, err := config.CCBillSubaccounts(target.Settings)
+	if err != nil {
+		return nil, pspimport.NotReadable(fmt.Errorf("CCBill account %q: %w", target.AccountID, err))
 	}
 	username, err := r.pspSecret(ctx, target, "datalink_username")
 	if err != nil {
@@ -30,12 +35,12 @@ func (r *Rail) NewImportSource(ctx context.Context, target rails.PSPTarget, opts
 		return nil, err
 	}
 	dl := ccbillint.NewDataLinkClient(r.deps.Log, &config.CCBillConfig{
-		ClientAccNum:         acc,
-		ClientSubAcc:         sub,
-		DataLinkUsername:     username,
-		DataLinkPassword:     password,
-		DataLinkAccountLevel: boolSetting(target.Settings, config.DataLinkAccountLevelKey),
-		Sandbox:              target.Environment == config.EnvironmentSandbox,
+		ClientAccNum:      acc,
+		Subaccounts:       subaccounts,
+		DefaultSubaccount: defaultSubacc,
+		DataLinkUsername:  username,
+		DataLinkPassword:  password,
+		Sandbox:           target.Environment == config.EnvironmentSandbox,
 	})
 	dl.ReadOnly, dl.Pacing = true, r.deps.DataLinkPacing
 	if r.deps.DataLinkURL != "" {
@@ -98,7 +103,7 @@ func (s *importSource) Roster(ctx context.Context) ([]rails.ImportRecord, error)
 		f.Add(pspimport.FactSubscriptionRef, m.SubscriptionID)
 		f.Add(pspimport.FactUsername, m.Username)
 		f.Add(pspimport.FactEmail, m.Email)
-		data := pspimport.SubscriptionData{StartedAt: m.StartedAt, NextBillingAt: m.NextBillingAt}
+		data := pspimport.SubscriptionData{StartedAt: m.StartedAt, NextBillingAt: m.NextBillingAt, Subaccount: strings.TrimSpace(m.Subaccount)}
 		data.Evidence, _ = json.Marshal(map[string]any{"source": "ccbill_psp_import", "record": m})
 		if data.NextBillingAt == nil && m.ExpiresAt != nil {
 			// Canceled with access left: it ends at its expiry.
@@ -181,6 +186,9 @@ func ccbillSignup(row ccbillint.DataLinkExportRow) rails.ImportRecord {
 	f.Add(pspimport.FactUsername, signup.Username)
 	f.Add(pspimport.FactEmail, signup.Email)
 	data := map[string]any{}
+	if subacc := strings.TrimSpace(row.Subaccount()); subacc != "" {
+		data["subaccount"] = subacc
+	}
 	at, ok := ccbillDate(row.Timestamp())
 	if ok {
 		data["started_at"] = at
@@ -203,6 +211,9 @@ func ccbillEnd(row ccbillint.DataLinkExportRow) (rails.ImportRecord, bool) {
 	}
 	end := ccbillint.DayEnd(expires)
 	data := map[string]any{"ended": true, "ended_at": end}
+	if subacc := strings.TrimSpace(row.Subaccount()); subacc != "" {
+		data["subaccount"] = subacc
+	}
 	if canceled, ok := ccbillDate(row.CancelDate()); ok {
 		data["canceled_at"] = canceled
 		if canceled.UTC().Truncate(24 * time.Hour).Before(expires.UTC().Truncate(24 * time.Hour)) {

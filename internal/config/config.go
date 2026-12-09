@@ -240,8 +240,8 @@ type ResolvedPSP struct {
 	// Required unless the account name is itself a reserved gateway name.
 	Rail models.Rail
 	// AccountID is this account's rail-native identity: NMI
-	// gateway-id, Stripe acct_…, CCBill clientAccnum-clientSubacc (dash-joined,
-	// e.g. 999999-0000), or a Solana PSP's treasury.
+	// gateway-id, Stripe acct_…, CCBill client_accnum (e.g. 945280),
+	// or a Solana PSP's treasury.
 	// REQUIRED — ValidatePSPAccount rejects an empty one.
 	AccountID string
 	// Archived keeps an account addressable for existing obligations and inbound
@@ -273,14 +273,14 @@ type NMIRailConfig struct {
 	WebhookSigningSecret string
 }
 
-// CCBillRailConfig — programmatic-only. The clientAccnum/clientSubacc pair is
-// NOT declared here: it is derived from the account's dash-joined AccountID,
-// exactly like the store plane, so identity is declared once.
+// CCBillRailConfig — programmatic-only. client_accnum is derived from the
+// account's AccountID, so identity is declared once.
 type CCBillRailConfig struct {
-	Salt                 string
-	DataLinkUsername     string
-	DataLinkPassword     string
-	DataLinkAccountLevel bool
+	Subaccounts       []string
+	DefaultSubaccount string
+	Salts             map[string]string
+	DataLinkUsername  string
+	DataLinkPassword  string
 }
 
 // StripeRailConfig — programmatic-only. Field names match the store/manifest
@@ -362,22 +362,97 @@ func (p *ResolvedPSP) EffectiveAccountID() string {
 	return strings.TrimSpace(p.AccountID)
 }
 
-// ValidateRailAccountID refuses a malformed account: a CCBill part that is
-// not CCBill's number, a treasury that is not a Solana address. An empty one
-// is the callers'.
+// ValidateRailAccountID refuses a malformed account: a CCBill account that is
+// not CCBill's digits-only client_accnum, or a treasury that is not a Solana
+// address. An empty one is the callers'.
 func ValidateRailAccountID(rail models.Rail, accountID string) error {
 	switch rail {
 	case models.RailCCBill:
-		parts := rails.AccountParts(rail, accountID)
-		for _, name := range rails.AccountFields(rail) {
-			if part := parts[name]; part == "" || strings.Trim(part, "0123456789") != "" {
-				return fmt.Errorf("%s must be CCBill's number, digits only (got %q)", name, part)
-			}
+		accountID = strings.TrimSpace(accountID)
+		if accountID == "" || strings.Trim(accountID, "0123456789") != "" {
+			return fmt.Errorf("client_accnum must be CCBill's number, digits only (got %q)", accountID)
 		}
 	case models.RailSolana:
 		return ValidateSolanaTreasury(accountID)
 	}
 	return nil
+}
+
+// ValidateCCBillSubaccount refuses a CCBill subaccount that is not digits only.
+func ValidateCCBillSubaccount(subacc string) error {
+	subacc = strings.TrimSpace(subacc)
+	if subacc == "" || strings.Trim(subacc, "0123456789") != "" {
+		return fmt.Errorf("CCBill subaccount must be digits only (got %q)", subacc)
+	}
+	return nil
+}
+
+// CCBillSubaccounts extracts and validates the configured CCBill subaccounts
+// and default checkout subaccount from a PSP's settings map.
+func CCBillSubaccounts(settings map[string]any) ([]string, string, error) {
+	if settings == nil {
+		return nil, "", fmt.Errorf("%s is required (at least one CCBill subaccount number)", CCBillSubaccountsKey)
+	}
+	rawList, hasList := settings[CCBillSubaccountsKey]
+	if !hasList || rawList == nil {
+		return nil, "", fmt.Errorf("%s is required (at least one CCBill subaccount number)", CCBillSubaccountsKey)
+	}
+	var rawItems []string
+	switch v := rawList.(type) {
+	case []string:
+		rawItems = v
+	case []any:
+		rawItems = make([]string, 0, len(v))
+		for i, item := range v {
+			switch elem := item.(type) {
+			case string:
+				rawItems = append(rawItems, elem)
+			case int, int64, uint64, float64:
+				return nil, "", fmt.Errorf("%s[%d] must be a string: quote it (%q)", CCBillSubaccountsKey, i, fmt.Sprint(elem))
+			default:
+				return nil, "", fmt.Errorf("%s[%d] must be a string", CCBillSubaccountsKey, i)
+			}
+		}
+	default:
+		return nil, "", fmt.Errorf("%s must be a list of subaccount strings", CCBillSubaccountsKey)
+	}
+	if len(rawItems) == 0 {
+		return nil, "", fmt.Errorf("%s is required (at least one CCBill subaccount number)", CCBillSubaccountsKey)
+	}
+	seen := make(map[string]struct{}, len(rawItems))
+	subaccounts := make([]string, 0, len(rawItems))
+	for i, raw := range rawItems {
+		subacc := strings.TrimSpace(raw)
+		if err := ValidateCCBillSubaccount(subacc); err != nil {
+			return nil, "", fmt.Errorf("%s[%d]: %w", CCBillSubaccountsKey, i, err)
+		}
+		if _, dup := seen[subacc]; dup {
+			return nil, "", fmt.Errorf("%s contains duplicate subaccount %q", CCBillSubaccountsKey, subacc)
+		}
+		seen[subacc] = struct{}{}
+		subaccounts = append(subaccounts, subacc)
+	}
+	var defaultSubacc string
+	if rawDef, hasDef := settings[CCBillDefaultSubaccountKey]; hasDef && rawDef != nil {
+		switch v := rawDef.(type) {
+		case string:
+			defaultSubacc = strings.TrimSpace(v)
+		case int, int64, uint64, float64:
+			return nil, "", fmt.Errorf("%s must be a string: quote it (%q)", CCBillDefaultSubaccountKey, fmt.Sprint(v))
+		default:
+			return nil, "", fmt.Errorf("%s must be a string", CCBillDefaultSubaccountKey)
+		}
+	}
+	if defaultSubacc == "" {
+		if len(subaccounts) == 1 {
+			defaultSubacc = subaccounts[0]
+		} else {
+			return nil, "", fmt.Errorf("%s is required when multiple %s are configured", CCBillDefaultSubaccountKey, CCBillSubaccountsKey)
+		}
+	} else if !slices.Contains(subaccounts, defaultSubacc) {
+		return nil, "", fmt.Errorf("%s %q must be one of %s (%s)", CCBillDefaultSubaccountKey, defaultSubacc, CCBillSubaccountsKey, strings.Join(subaccounts, ", "))
+	}
+	return subaccounts, defaultSubacc, nil
 }
 
 // ValidatePSPAccount refuses a PSP missing an account field of its rail, or
@@ -413,31 +488,25 @@ func (p *ResolvedPSP) ToNMIProviderSettings() *NMIProviderSettings {
 	return s
 }
 
-// SplitCCBillAccountID splits a CCBill account into its client_accnum and
-// client_subacc.
-func SplitCCBillAccountID(accountID string) (accNum, subAcc string, err error) {
-	accountID = strings.TrimSpace(accountID)
-	if err := ValidateRailAccountID(models.RailCCBill, accountID); err != nil {
-		return "", "", err
-	}
-	parts := rails.AccountParts(models.RailCCBill, accountID)
-	return parts["client_accnum"], parts["client_subacc"], nil
-}
-
 // ToCCBillConfig converts the rail config to the CCBill client config. Only
-// valid for CCBill-type rails. A malformed account leaves the pair empty and
-// is rejected by ValidatePSPAccount.
+// valid for CCBill-type rails. A malformed account leaves ClientAccNum empty
+// and is rejected by ValidatePSPAccount.
 func (p *ResolvedPSP) ToCCBillConfig() *CCBillConfig {
 	c := &CCBillConfig{Sandbox: p.Environment == EnvironmentSandbox}
-	if acc, sub, err := SplitCCBillAccountID(p.EffectiveAccountID()); err == nil {
+	if acc := p.EffectiveAccountID(); ValidateRailAccountID(models.RailCCBill, acc) == nil {
 		c.ClientAccNum = acc
-		c.ClientSubAcc = sub
 	}
 	if p.CCBill != nil {
-		c.Salt = p.CCBill.Salt
+		c.Subaccounts = slices.Clone(p.CCBill.Subaccounts)
+		c.DefaultSubaccount = strings.TrimSpace(p.CCBill.DefaultSubaccount)
+		if c.DefaultSubaccount == "" && len(c.Subaccounts) == 1 {
+			c.DefaultSubaccount = c.Subaccounts[0]
+		}
+		if len(p.CCBill.Salts) > 0 {
+			c.Salts = maps.Clone(p.CCBill.Salts)
+		}
 		c.DataLinkUsername = p.CCBill.DataLinkUsername
 		c.DataLinkPassword = p.CCBill.DataLinkPassword
-		c.DataLinkAccountLevel = p.CCBill.DataLinkAccountLevel
 	}
 	return c
 }
@@ -450,18 +519,35 @@ type NMIProviderSettings struct {
 	WebhookSecret string
 }
 
-// CCBillConfig is the derived CCBill client config: the PSP's
-// client_accnum and client_subacc plus credentials.
+// CCBillConfig is the derived CCBill client config: the PSP's client_accnum,
+// configured subaccounts, default checkout subaccount, optional per-subaccount
+// salts, and account-level DataLink credentials.
 type CCBillConfig struct {
-	Salt         string
-	ClientSubAcc string
-	ClientAccNum string
+	ClientAccNum      string
+	Subaccounts       []string
+	DefaultSubaccount string
+	Salts             map[string]string
 	// Sandbox selects CCBill's sandbox (a sandbox PSP).
 	Sandbox bool
 
-	DataLinkUsername     string
-	DataLinkPassword     string
-	DataLinkAccountLevel bool
+	DataLinkUsername string
+	DataLinkPassword string
+}
+
+// SaltFor returns the configured FlexForm salt for subacc, or "".
+func (c *CCBillConfig) SaltFor(subacc string) string {
+	if c == nil || len(c.Salts) == 0 {
+		return ""
+	}
+	return strings.TrimSpace(c.Salts[strings.TrimSpace(subacc)])
+}
+
+// DefaultSalt returns the FlexForm salt for the default checkout subaccount, or "".
+func (c *CCBillConfig) DefaultSalt() string {
+	if c == nil {
+		return ""
+	}
+	return c.SaltFor(c.DefaultSubaccount)
 }
 
 // TokenConfig defines configuration for a specific Solana token.

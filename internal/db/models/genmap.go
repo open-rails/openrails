@@ -260,6 +260,9 @@ func SubscriptionFromGen(s gen.BillingSubscription) (*Subscription, error) {
 	if err := FromJSONB(s.TierChangeReceipt, &m.TierChangeReceipt, "subscriptions.tier_change_receipt"); err != nil {
 		return nil, err
 	}
+	if err := FromJSONB(s.RailState, &m.RailState, "subscriptions.rail_state"); err != nil {
+		return nil, err
+	}
 	if s.TermsSource != nil {
 		// Its CHECK sets every terms column or none.
 		m.ProviderTerms = &ProviderTerms{Source: *s.TermsSource, PriceID: *s.TermsPriceID, Amount: *s.TermsAmount, Currency: *s.TermsCurrency,

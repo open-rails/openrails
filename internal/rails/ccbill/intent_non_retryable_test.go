@@ -34,7 +34,7 @@ func TestCCBillCancelClassifyErrorPermanentRefusalAndAuthBounds(t *testing.T) {
 
 	dl := ccbillint.NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
 		ClientAccNum:     "945280",
-		ClientSubAcc:     "0001",
+		Subaccounts:      []string{"0001"},
 		DataLinkUsername: "dl-user",
 		DataLinkPassword: "dl-password",
 		Sandbox:          true,
@@ -46,20 +46,20 @@ func TestCCBillCancelClassifyErrorPermanentRefusalAndAuthBounds(t *testing.T) {
 	intent := gen.BillingAction{ID: uuid.New(), Attempts: 1}
 
 	t.Run("ErrCancelRejected while still rebilling fails terminally instead of Ambiguous ping-pong", func(t *testing.T) {
-		out := adapter.classifyCancelError(t.Context(), dl, intent, "0123456789", fmt.Errorf("%w: results=0", ccbillint.ErrCancelRejected))
+		out := adapter.classifyCancelError(t.Context(), dl, intent, "0123456789", "0001", fmt.Errorf("%w: results=0", ccbillint.ErrCancelRejected))
 		require.Equal(t, intents.OutcomeTerminal, out.Class)
 	})
 
 	t.Run("ErrDataLinkIndeterminate (-7) stays Ambiguous for verification", func(t *testing.T) {
-		out := adapter.classifyCancelError(t.Context(), dl, intent, "0123456789", ccbillint.ErrDataLinkIndeterminate)
+		out := adapter.classifyCancelError(t.Context(), dl, intent, "0123456789", "0001", ccbillint.ErrDataLinkIndeterminate)
 		require.Equal(t, intents.OutcomeAmbiguous, out.Class)
 	})
 
 	t.Run("ErrDataLinkAuth enforces bounded denial", func(t *testing.T) {
-		outRetry := adapter.classifyCancelError(t.Context(), dl, gen.BillingAction{ID: uuid.New(), Attempts: 1}, "0123456789", ccbillint.ErrDataLinkAuth)
+		outRetry := adapter.classifyCancelError(t.Context(), dl, gen.BillingAction{ID: uuid.New(), Attempts: 1}, "0123456789", "0001", ccbillint.ErrDataLinkAuth)
 		require.Equal(t, intents.OutcomeRetryable, outRetry.Class)
 
-		outTerm := adapter.classifyCancelError(t.Context(), dl, gen.BillingAction{ID: uuid.New(), Attempts: ccbillDenialMaxAttempts}, "0123456789", ccbillint.ErrDataLinkAuth)
+		outTerm := adapter.classifyCancelError(t.Context(), dl, gen.BillingAction{ID: uuid.New(), Attempts: ccbillDenialMaxAttempts}, "0123456789", "0001", ccbillint.ErrDataLinkAuth)
 		require.Equal(t, intents.OutcomeTerminal, outTerm.Class)
 	})
 }

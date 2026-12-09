@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -39,7 +40,7 @@ func (r *Rail) CheckRefundReady(ctx context.Context, target rails.PSPTarget) err
 	return nil
 }
 
-func (r *Rail) flexFormClient(ctx context.Context, target rails.PSPTarget) (*ccbillint.CCBillClient, error) {
+func (r *Rail) flexFormClient(ctx context.Context, target rails.PSPTarget, requestedSubacc string) (*ccbillint.CCBillClient, error) {
 	svc := r.merchants()
 	if svc == nil {
 		return nil, errors.New("missing scoped merchant CCBill PSP resolver")
@@ -61,12 +62,19 @@ func (r *Rail) flexFormClient(ctx context.Context, target rails.PSPTarget) (*ccb
 	if scope.Archived {
 		return nil, fmt.Errorf("CCBill PSP %s: %w: %w", scope.ID, railresolve.ErrPSPArchived, railresolve.ErrRailNotArmed)
 	}
-	cfg := &config.CCBillConfig{
-		Sandbox: scope.Environment == config.EnvironmentSandbox,
+	if err := config.ValidateRailAccountID(models.RailCCBill, scope.AccountID); err != nil {
+		return nil, err
 	}
-	cfg.ClientAccNum, cfg.ClientSubAcc, err = config.SplitCCBillAccountID(scope.AccountID)
+	subaccounts, defaultSubacc, err := config.CCBillSubaccounts(scope.Settings)
 	if err != nil {
 		return nil, err
+	}
+	subacc := strings.TrimSpace(requestedSubacc)
+	if subacc == "" {
+		subacc = defaultSubacc
+	}
+	if !slices.Contains(subaccounts, subacc) {
+		return nil, fmt.Errorf("CCBill subaccount %q is not configured on account %s", subacc, scope.AccountID)
 	}
 	readSecret := func(key string) (string, error) {
 		ref, err := scope.SecretRef(key)
@@ -82,22 +90,34 @@ func (r *Rail) flexFormClient(ctx context.Context, target rails.PSPTarget) (*ccb
 		}
 		return strings.TrimSpace(sec.Value), nil
 	}
-	if cfg.Salt, err = readSecret("salt"); err != nil {
+	salt, err := readSecret(rails.CCBillSubaccountSaltKey(subacc))
+	if err != nil {
 		return nil, err
 	}
-	if cfg.DataLinkUsername, err = readSecret("datalink_username"); err != nil {
-		return nil, err
-	}
-	if cfg.DataLinkPassword, err = readSecret("datalink_password"); err != nil {
-		return nil, err
-	}
-	if (cfg.DataLinkUsername == "") != (cfg.DataLinkPassword == "") {
-		return nil, errors.New("merchant CCBill DataLink requires both datalink_username and datalink_password")
-	}
-	if cfg.Salt == "" {
+	if salt == "" {
 		return nil, ccbillint.ErrMissingSalt
 	}
-	client, err := ccbillint.NewClient(cfg)
+	dlUser, err := readSecret("datalink_username")
+	if err != nil {
+		return nil, err
+	}
+	dlPass, err := readSecret("datalink_password")
+	if err != nil {
+		return nil, err
+	}
+	if (dlUser == "") != (dlPass == "") {
+		return nil, errors.New("merchant CCBill DataLink requires both datalink_username and datalink_password")
+	}
+	cfg := &config.CCBillConfig{
+		ClientAccNum:      strings.TrimSpace(scope.AccountID),
+		Subaccounts:       subaccounts,
+		DefaultSubaccount: defaultSubacc,
+		Salts:             map[string]string{subacc: salt},
+		DataLinkUsername:  dlUser,
+		DataLinkPassword:  dlPass,
+		Sandbox:           scope.Environment == config.EnvironmentSandbox,
+	}
+	client, err := ccbillint.NewClientForSubaccount(cfg, subacc)
 	if err != nil {
 		return nil, err
 	}
@@ -107,7 +127,7 @@ func (r *Rail) flexFormClient(ctx context.Context, target rails.PSPTarget) (*ccb
 
 // CreateHostedCheckout signs a CCBill FlexForm URL for a subscription signup.
 func (r *Rail) CreateHostedCheckout(ctx context.Context, target rails.PSPTarget, req rails.HostedCheckoutRequest) (rails.HostedCheckoutResult, error) {
-	client, err := r.flexFormClient(ctx, target)
+	client, err := r.flexFormClient(ctx, target, req.Subaccount)
 	if err != nil {
 		return rails.HostedCheckoutResult{}, err
 	}
@@ -122,14 +142,15 @@ func (r *Rail) CreateHostedCheckout(ctx context.Context, target rails.PSPTarget,
 		return rails.HostedCheckoutResult{}, err
 	}
 	return rails.HostedCheckoutResult{
-		URL:       link.RedirectURL,
-		ExpiresAt: req.ExpiresAt,
+		URL:        link.RedirectURL,
+		Subaccount: client.Subaccount(),
+		ExpiresAt:  req.ExpiresAt,
 	}, nil
 }
 
 // CreateHostedUpgrade signs a CCBill FlexForm upgrade URL.
 func (r *Rail) CreateHostedUpgrade(ctx context.Context, target rails.PSPTarget, req rails.HostedUpgradeRequest) (string, error) {
-	client, err := r.flexFormClient(ctx, target)
+	client, err := r.flexFormClient(ctx, target, req.Subaccount)
 	if err != nil {
 		return "", err
 	}

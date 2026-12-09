@@ -64,12 +64,14 @@ func TestPSPDeclarationRetiringWebhookSecretsValidation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			accountID := "overlap"
 			secrets := map[string]string{}
+			var settings map[string]any
 			if tc.rail == billing.RailCCBill {
-				accountID = "999999-0000"
-				secrets["salt"] = "test-salt"
+				accountID = "999999"
+				settings = map[string]any{"subaccounts": []string{"0000"}, "default_subaccount": "0000"}
+				secrets["salt.0000"] = "test-salt"
 			}
 			doc := billing.MerchantDocument{DisplayName: "Overlap", PSPs: billing.PSPs{"overlap": {
-				Rail: tc.rail, AccountID: accountID, Secrets: secrets, RetiringWebhookSecrets: tc.retiring,
+				Rail: tc.rail, AccountID: accountID, Settings: settings, Secrets: secrets, RetiringWebhookSecrets: tc.retiring,
 			}}}
 			served, refused := ScopeDeclaration(nil, doc)
 			if tc.wantOK {

@@ -78,7 +78,7 @@ func TestProviderScheduleMirrorUpsertAndSanitization(t *testing.T) {
 	ctx, database, pool, schema, mid := setupMirrorTestDB(t)
 	nmiPSP := seedMirrorPSP(t, ctx, pool, schema, mid, "nmi-1", "nmi", "test", "gw-1")
 	stripePSP := seedMirrorPSP(t, ctx, pool, schema, mid, "stripe-1", "stripe", "test", "acct_1")
-	ccbillPSP := seedMirrorPSP(t, ctx, pool, schema, mid, "ccbill-1", "ccbill", "test", "900001-0001")
+	ccbillPSP := seedMirrorPSP(t, ctx, pool, schema, mid, "ccbill-1", "ccbill", "test", "900001")
 
 	q := database.Gen(ctx)
 	t0 := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)

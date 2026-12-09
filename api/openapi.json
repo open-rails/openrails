@@ -23858,6 +23858,42 @@
           "reasons"
         ]
       },
+      "CCBillSubaccount": {
+        "type": "object",
+        "properties": {
+          "subaccount": {
+            "type": "string"
+          },
+          "default": {
+            "type": "boolean"
+          },
+          "salt_configured": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "subaccount",
+          "default",
+          "salt_configured"
+        ]
+      },
+      "CCBillSubaccountParams": {
+        "type": "object",
+        "properties": {
+          "subaccount": {
+            "type": "string"
+          },
+          "default": {
+            "type": "boolean"
+          },
+          "salt": {
+            "type": "string"
+          },
+          "clear_salt": {
+            "type": "boolean"
+          }
+        }
+      },
       "CancelProviderOperationsParams": {
         "type": "object",
         "properties": {
@@ -25713,9 +25749,6 @@
           "client_accnum": {
             "type": "string"
           },
-          "client_subacc": {
-            "type": "string"
-          },
           "treasury": {
             "type": "string"
           },
@@ -25725,8 +25758,11 @@
           "publishable_key": {
             "type": "string"
           },
-          "datalink_account_level": {
-            "type": "boolean"
+          "subaccounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CCBillSubaccountParams"
+            }
           },
           "credentials": {
             "oneOf": [
@@ -33962,9 +33998,6 @@
           "client_accnum": {
             "type": "string"
           },
-          "client_subacc": {
-            "type": "string"
-          },
           "treasury": {
             "type": "string"
           },
@@ -33980,8 +34013,11 @@
           "publishable_key": {
             "type": "string"
           },
-          "datalink_account_level": {
-            "type": "boolean"
+          "subaccounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CCBillSubaccount"
+            }
           },
           "card_storage_options": {
             "type": "array",
@@ -42861,8 +42897,11 @@
           "publishable_key": {
             "type": "string"
           },
-          "datalink_account_level": {
-            "type": "boolean"
+          "subaccounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CCBillSubaccountParams"
+            }
           },
           "credentials": {
             "oneOf": [
