@@ -261,8 +261,8 @@ func MerchantHolds(ctx context.Context, in gen.BillingAction, c controls.Control
 	return holds.Controls(c, Work(ctx, in))
 }
 
-// WaitsOnArming reports an intent the merchant's destructive arming holds: a
-// delete, local ending or reconcile retraction convergence or an operator
+// WaitsOnArming reports an intent the merchant's destructive arming holds:
+// external provider cancels, deletes, and refunds convergence or an operator
 // queues, except a customer's own accepted cancel, the stop a provider's
 // chargeback notice requires, or a single system action explicitly approved
 // with destructive confirmation (bound to its own destructive_actions receipt).

@@ -395,6 +395,7 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 	})
 	t.Run("OR-J18-S12/an-upgrade-settling-after-its-cancel-ended-the-subscription-refunds-and-stays-ended", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t)
+		armDestructive(t, a, true)
 		price := upgradePrice(t, a, sub)
 		a.clock.Advance(12 * time.Hour)
 		path := "/v1/me/subscriptions/" + sub.ID.String()
@@ -489,6 +490,7 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 	})
 	t.Run("OR-J18-S13/a-staff-revoke-during-an-unsettled-upgrade-records-and-refunds-its-charge", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t)
+		armDestructive(t, a, true)
 		price := upgradePrice(t, a, sub)
 		a.clock.Advance(12 * time.Hour)
 		path := "/v1/me/subscriptions/" + sub.ID.String()
@@ -715,6 +717,7 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 	})
 	t.Run("OR-J18-S09/a-partial-refund-that-keeps-access-shrinks-the-upgrade-credit", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t)
+		armDestructive(t, a, true)
 		price := upgradePrice(t, a, sub)
 		paid, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID})
 		require.NoError(t, err)
@@ -748,6 +751,7 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 	})
 	t.Run("OR-J18-S10/a-partial-refund-of-an-nmi-run-renewal-shrinks-the-legacy-upgrade-credit", func(t *testing.T) {
 		a, p, sub := nmiMembership(t)
+		armDestructive(t, a, true)
 		due := *sub.CurrentPeriodEndsAt
 		p.core.RenewSchedule(*sub.RailSubscriptionID, true)
 		require.NoError(t, p.persist(t.Context()))

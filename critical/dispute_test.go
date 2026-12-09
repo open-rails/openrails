@@ -850,6 +850,7 @@ func waitDisputeJobs(t *testing.T, a *authorityWorld, keep ...rivertype.JobState
 func disputeFraudWarning(t *testing.T) {
 	t.Run("refunds-by-default", func(t *testing.T) {
 		m := newDisputedMembership(t)
+		armDestructive(t, m.a, true)
 		startFleet(t, m.a.world)
 		m.fraudWarning(t, "evt_efw_created", "radar.early_fraud_warning.created", "issfr_refund", true)
 		m.fraudWarning(t, "evt_efw_created", "radar.early_fraud_warning.created", "issfr_refund", true)
@@ -941,6 +942,7 @@ func disputeFraudWarning(t *testing.T) {
 	})
 	t.Run("a-held-response-waits-and-wakes", func(t *testing.T) {
 		m := newDisputedMembership(t)
+		armDestructive(t, m.a, true)
 		setPosture(t, m.a, "limited")
 		fleet := startFleet(t, m.a.world)
 		m.fraudWarning(t, "evt_efw_limited", "radar.early_fraud_warning.created", "issfr_limited", true)
@@ -966,6 +968,7 @@ func disputeFraudWarning(t *testing.T) {
 	})
 	t.Run("nothing-to-refund-still-ends", func(t *testing.T) {
 		m := newDisputedMembership(t)
+		armDestructive(t, m.a, true)
 		startFleet(t, m.a.world)
 		_, err := m.a.alpha.Payments().Refund(t.Context(), m.payment, billing.RefundPaymentParams{Full: true}, openrails.WithIdempotencyKey("efw-prior-refund"))
 		require.NoError(t, err)
@@ -993,6 +996,7 @@ type sales struct {
 func newSales(t *testing.T, configure ...func(*world)) *sales {
 	t.Helper()
 	a, p := newPaymentWorld(t, configure...)
+	armDestructive(t, a, true)
 	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "download", DisplayName: "Download", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"download:owned"}})
 	require.NoError(t, err)
 	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "download", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000)}})
@@ -1886,6 +1890,7 @@ func disputeNMISameDay(t *testing.T) {
 			require.NotEqual(t, payments[0], payments[1])
 			var refundID billing.PaymentID
 			if name == "refunded-duplicate" {
+				armDestructive(t, a, true)
 				refund, err := a.alpha.Payments().Refund(t.Context(), payments[0], billing.RefundPaymentParams{Full: true, Reason: "Customer requested a refund"}, openrails.WithIdempotencyKey("staff-refund-a"))
 				require.NoError(t, err)
 				require.Equal(t, billing.PaymentSucceeded, refund.Status)
@@ -2189,6 +2194,7 @@ func disputeNMIRefunded(t *testing.T) {
 			require.Len(t, paid.Items, 1)
 			payment := paid.Items[0]
 			if refunded {
+				armDestructive(t, a, true)
 				refund, err := a.alpha.Payments().Refund(t.Context(), payment.ID, billing.RefundPaymentParams{Full: true, Reason: "Customer requested a refund"}, openrails.WithIdempotencyKey("staff-refund"))
 				require.NoError(t, err)
 				require.Equal(t, billing.PaymentSucceeded, refund.Status)

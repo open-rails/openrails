@@ -110,6 +110,47 @@ func TestRefundIntentForAndIrreversibleCatalog(t *testing.T) {
 	}
 }
 
+func TestRefundWaitsOnArming(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	daID := uuid.New()
+
+	for _, rail := range []models.Rail{models.RailNMI, models.RailStripe, models.RailCCBill} {
+		for _, origin := range []Origin{OriginAdmin, OriginSystem} {
+			if !WaitsOnArming(gen.BillingAction{IntentType: TypeRefund, Rail: string(rail), Origin: string(origin)}) {
+				t.Fatalf("expected %s %s refund to wait on destructive arming", rail, origin)
+			}
+		}
+		// Admin refund with a DestructiveActionID still waits on arming (not a single-action system approval).
+		if !WaitsOnArming(gen.BillingAction{
+			IntentType:          TypeRefund,
+			Rail:                string(rail),
+			Origin:              string(OriginAdmin),
+			DestructiveActionID: &daID,
+		}) {
+			t.Fatalf("expected %s admin refund with DestructiveActionID to wait on destructive arming", rail)
+		}
+		// Pre-approved system refund without destructive confirmation still waits on arming.
+		if !WaitsOnArming(gen.BillingAction{
+			IntentType: TypeRefund,
+			Rail:       string(rail),
+			Origin:     string(OriginSystem),
+			ApprovedAt: &now,
+		}) {
+			t.Fatalf("expected %s pre-approved system refund without DestructiveActionID to wait on destructive arming", rail)
+		}
+		// System refund explicitly approved with single-action destructive confirmation bypasses arming.
+		if WaitsOnArming(gen.BillingAction{
+			IntentType:          TypeRefund,
+			Rail:                string(rail),
+			Origin:              string(OriginSystem),
+			ApprovedAt:          &now,
+			DestructiveActionID: &daID,
+		}) {
+			t.Fatalf("expected %s destructively-confirmed approved system refund to bypass destructive arming", rail)
+		}
+	}
+}
+
 type stubMethodDeleteAdapter struct {
 	rails []string
 }

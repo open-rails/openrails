@@ -20,6 +20,7 @@ import (
 func TestRefunds(t *testing.T) {
 	t.Run("OR-J20-S01/partial-then-final-refund-conserves-settled-value", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
+		armDestructive(t, a, true)
 		input := saleInput(t, a, p)
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "refund-purchase"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
@@ -115,6 +116,7 @@ func TestRefunds(t *testing.T) {
 	})
 	t.Run("OR-J20-S06/a-won-dispute-gives-back-what-its-chargeback-took", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
+		armDestructive(t, a, true)
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, saleInput(t, a, p), map[string]string{"Idempotency-Key": "disputed-purchase"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		invoice := paidCheckoutInvoice(t, a, raw)

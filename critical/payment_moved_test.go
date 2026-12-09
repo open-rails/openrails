@@ -108,6 +108,7 @@ func TestPaymentsAreMoneyThatMoved(t *testing.T) {
 	})
 	t.Run("OR-J09-S83/a-refunded-sale-reads-refunded", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
+		armDestructive(t, a, true)
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "moved-refund", DisplayName: "Refunded pass", Entitlements: []string{"moved:refund"}})
 		require.NoError(t, err)
 		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "moved-refund", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(30_000_000)}})
@@ -168,6 +169,7 @@ func TestPaymentsAreMoneyThatMoved(t *testing.T) {
 	})
 	t.Run("OR-J09-S85/the-settlement-feed-publishes-each-charge-once", func(t *testing.T) {
 		nmi, journal := newNMIWorld(t)
+		armDestructive(t, nmi, true)
 		price := movedPrice(t, nmi, "moved-feed", nil)
 		customer := billing.CustomerID(uuid.MustParse(nmi.alice.ID))
 		_, first := movedBuy(t, nmi, journal, price, good, "moved-feed-1")

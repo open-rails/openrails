@@ -239,6 +239,7 @@ func TestMerchantControls(t *testing.T) {
 		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: sub.CustomerID})
 		require.NoError(t, err)
 		require.NotEmpty(t, payments.Items)
+		armDestructive(t, a, true)
 		refund, err := a.alpha.Payments().Refund(t.Context(), payments.Items[len(payments.Items)-1].ID, billing.RefundPaymentParams{Full: true, Reason: "Refund under limited writes"}, openrails.WithIdempotencyKey("held-staff-refund"))
 		require.NoError(t, err, "a staff refund runs under limited writes")
 		require.Negative(t, parseUSD(t, refund.Amount))
@@ -588,5 +589,44 @@ func TestMerchantControls(t *testing.T) {
 		operator(t, n.a.world, "destructive", "arm", merchantRef(n.a.alpha.MerchantID()), "deletes reviewed")
 		eventually(t, func() bool { return !n.p.core.ScheduleLive(n.schedule) }, 20*time.Second, 20*time.Millisecond, "arming sends the held delete")
 		eventually(t, func() bool { return n.intents(t, "provider_cancel", "succeeded") == 1 }, 20*time.Second, 20*time.Millisecond, "the delete is recorded done")
+	})
+	t.Run("OR-J06-S188/a-refund-a-disarmed-merchant-holds-returns-pending-and-arming-runs-it", func(t *testing.T) {
+		a, p, sub := purchasedMembership(t)
+		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: sub.CustomerID})
+		require.NoError(t, err)
+		require.NotEmpty(t, payments.Items)
+		paymentID := payments.Items[0].ID
+
+		fleet := startFleet(t, a.world)
+		status, raw := a.request(t, http.MethodPost, "/v1/payments/"+paymentID.String()+"/refunds", a.aliceToken,
+			billing.RefundPaymentParams{Full: true, Reason: "Refund while disarmed"},
+			map[string]string{"Idempotency-Key": "disarmed-refund"})
+		require.Equal(t, http.StatusAccepted, status, "disarmed merchant parks the refund as 202 Accepted: %s", string(raw))
+		var pending billing.Payment
+		require.NoError(t, json.Unmarshal(raw, &pending))
+		require.Equal(t, billing.PaymentPending, pending.Status)
+
+		eventually(t, func() bool {
+			return allHeld(t, a.world, a.alpha, "refund", 1, incidents.HoldControls, incidents.ControlDisarmed)
+		}, 15*time.Second, 50*time.Millisecond, "the refund waits on hold.controls/disarmed")
+		wakeOperations(t, fleet)
+		settleOperations(t, fleet)
+		for _, effect := range p.effects(t) {
+			require.NotEqual(t, "refund", effect.Kind, "disarmed: no refund reaches the provider")
+		}
+
+		operator(t, a.world, "destructive", "arm", merchantRef(a.alpha.MerchantID()), "refunds reviewed")
+		eventually(t, func() bool {
+			for _, effect := range p.effects(t) {
+				if effect.Kind == "refund" {
+					return true
+				}
+			}
+			return false
+		}, 20*time.Second, 20*time.Millisecond, "arming sends the held refund")
+		eventually(t, func() bool {
+			got, err := a.alpha.Payments().Get(t.Context(), pending.ID)
+			return err == nil && got.Status == billing.PaymentSucceeded
+		}, 20*time.Second, 20*time.Millisecond, "the refund settles as succeeded")
 	})
 }

@@ -29,6 +29,7 @@ func TestRecurringCredits(t *testing.T) {
 
 func recurringCredits(t *testing.T) {
 	a, provider := newPaymentWorld(t)
+	armDestructive(t, a, true)
 	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{
 		Key: "monthly-credit", DisplayName: "Monthly service credits", Ownership: catalog.OwnershipUnique,
 		CreditGrant: &catalog.CreditGrantSpec{Currency: "USD", Amount: ptr(money("25 USD")), ExpiresAfterDays: ptr(90)},
@@ -324,6 +325,7 @@ func recurringLotChargeback(t *testing.T) {
 // money only.
 func recurringLotPartialRefund(t *testing.T) {
 	a, p := newPaymentWorld(t)
+	armDestructive(t, a, true)
 	c := newCreditPlan(t, a, p, catalog.CreditGrantSpec{Currency: "USD", Amount: ptr(money("25 USD")), ExpiresAfterDays: ptr(90)})
 	renewal := c.renew(t, c.price.ID)
 	first, lot := c.lot(t, c.payments[0]), c.lot(t, renewal)

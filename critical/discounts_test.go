@@ -315,6 +315,7 @@ func TestDiscounts(t *testing.T) {
 
 	t.Run("OR-J08-S122/atomic-redemption-caps-expiry-release-and-terminal-refund-guard", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
+		armDestructive(t, a, true)
 		_, price := publicSale(t, a, "disc-limited", amount("20 USD"), nil)
 
 		disc, err := a.alphaRemote.Discounts().Create(t.Context(), billing.CreateDiscountParams{

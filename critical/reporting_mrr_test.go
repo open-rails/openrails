@@ -198,6 +198,7 @@ func distinctCustomers(t *testing.T, w *world) int64 {
 // it; the cancel that follows takes the customer out once, as one churn.
 func mrrRefunded(t *testing.T) {
 	a, _, sub := purchasedMembershipWith(t, 7*24)
+	armDestructive(t, a, true)
 	require.EqualValues(t, 1, distinctCustomers(t, a.world))
 	a.clock.Advance(time.Hour)
 	paid, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID})

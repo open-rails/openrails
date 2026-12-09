@@ -536,6 +536,10 @@ function BulkIncidentsDialog({
   const queryClient = useQueryClient()
   const acting = useMutation(adminMutations.actOnIncident(queryClient))
   const provider = actionWritesProvider(action)
+  const destructiveProvider =
+    action === "cancel_and_refund" ||
+    action === "refund_charge" ||
+    action === "cancel_provider_schedule"
   const { data: controls } = useQuery({
     ...adminQueries.merchantControls(),
     enabled: provider,
@@ -657,6 +661,15 @@ function BulkIncidentsDialog({
               <AdminMessage
                 id={
                   "This merchant is read-only: its provider writes wait until writes are turned on."
+                }
+              />
+            </p>
+          )}
+          {destructiveProvider && controls?.destructive_armed === false && (
+            <p className="font-medium" data-testid="disarmed-note">
+              <AdminMessage
+                id={
+                  "Destructive actions are disarmed for this merchant: external provider cancels, deletes, and refunds wait in Provider Outbox until armed."
                 }
               />
             </p>

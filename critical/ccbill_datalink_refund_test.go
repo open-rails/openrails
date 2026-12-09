@@ -50,6 +50,7 @@ func ccbillDataLinkWorld(t *testing.T) (*authorityWorld, *ccbillmock.Mock, []bil
 		dataLink.SetClock(w.clock.Now)
 		fullWrites(w)
 	})
+	armDestructive(t, a, true)
 	return a, dataLink, lines, page
 }
 

@@ -346,6 +346,7 @@ func TestProviderTime(t *testing.T) {
 
 	t.Run("OR-J15-S75/prune-keeps-a-pending-refund-and-a-booked-nmi-chargeback", func(t *testing.T) {
 		a, p, sub := nmiMembership(t)
+		armDestructive(t, a, true)
 		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID})
 		require.NoError(t, err)
 		require.Len(t, payments.Items, 1)

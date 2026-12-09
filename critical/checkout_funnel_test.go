@@ -365,6 +365,7 @@ func TestCheckoutFunnel(t *testing.T) {
 		require.Equal(t, 2, checkoutOf(t, a, *again.CheckoutSessionID).PurchaseNumber, "an abandoned checkout is not a purchase")
 
 		// A refunded purchase was still bought.
+		armDestructive(t, a, true)
 		_, err = a.alpha.Payments().Refund(t.Context(), *again.Payment.PaymentID, billing.RefundPaymentParams{Full: true, Reason: "Refund the second purchase"}, openrails.WithIdempotencyKey("funnel-number-refund"))
 		require.NoError(t, err)
 		third := publicPurchase(t, a, p, first.ID, 1, 5_000_000, "funnel-number-3")

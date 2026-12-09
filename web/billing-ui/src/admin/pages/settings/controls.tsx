@@ -71,7 +71,7 @@ export function ControlsCard() {
           <p className="text-sm text-muted-foreground">
             <AdminMessage
               id={
-                "What OpenRails may do at this merchant's payment providers, for every account below. A new merchant starts read-only with external provider cancels and deletes requiring approval until turned on here."
+                "What OpenRails may do at this merchant's payment providers, for every account below. A new merchant starts read-only with external provider cancels, deletes, and refunds requiring approval until turned on here."
               }
             />
           </p>
@@ -197,12 +197,14 @@ function ChangeControlsDialog({ controls }: { controls: MerchantControls }) {
             />
             <span className="grid gap-0.5">
               <AdminMessage
-                id={"Require approval for external provider cancels and deletes"}
+                id={
+                  "Require approval for external provider cancels, deletes, and refunds"
+                }
               />
               <span className="text-xs text-muted-foreground">
                 <AdminMessage
                   id={
-                    "When checked, automated card deletions and non-Stripe provider cancels wait in Provider Outbox for review. Automated card renewals and dunning retries still run under Full writes, and verified local endings and revocations apply automatically."
+                    "When checked, external provider cancels, deletes, and refunds (excluding active Stripe cancels) wait in Provider Outbox until armed or approved. Automated card renewals and dunning retries still run under Full writes, and verified local endings and revocations apply automatically."
                   }
                 />
               </span>
@@ -215,7 +217,7 @@ function ChangeControlsDialog({ controls }: { controls: MerchantControls }) {
             >
               <AdminMessage
                 id={
-                  "Full immediately enables automated card renewals and dunning retries (even while external cancels and deletes require approval), charging real money on a live account. Turn it on only on the one copy of this merchant that stays live."
+                  "Full immediately enables automated card renewals and dunning retries (even while external provider cancels, deletes, and refunds require approval), charging real money on a live account. Turn it on only on the one copy of this merchant that stays live."
                 }
               />
             </p>
@@ -253,13 +255,13 @@ function ChangeControlsDialog({ controls }: { controls: MerchantControls }) {
 
 function destructiveBadgeLabel(c: MerchantControls): string {
   if (!c.destructive_armed) {
-    return "External provider cancels and deletes require approval"
+    return "External provider cancels, deletes, and refunds require approval"
   }
   if (c.writes === "full") {
-    return "External provider cancels and deletes run"
+    return "External provider cancels, deletes, and refunds run"
   }
   if (c.writes === "limited") {
-    return "External provider cancels and deletes armed (held while limited)"
+    return "External provider cancels, deletes, and refunds armed (held while limited)"
   }
-  return "External provider cancels and deletes armed (held while read-only)"
+  return "External provider cancels, deletes, and refunds armed (held while read-only)"
 }

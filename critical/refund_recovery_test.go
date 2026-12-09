@@ -31,6 +31,7 @@ import (
 func purchasedSale(t *testing.T, configure ...func(*world)) (*authorityWorld, *providerLedger, billing.Invoice) {
 	t.Helper()
 	a, p := newPaymentWorld(t, configure...)
+	armDestructive(t, a, true)
 	input := saleInput(t, a, p)
 	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "sale-for-refund"})
 	require.Equal(t, http.StatusCreated, status, string(raw))
@@ -43,6 +44,7 @@ func purchasedSale(t *testing.T, configure ...func(*world)) (*authorityWorld, *p
 func purchasedNMISale(t *testing.T) (*authorityWorld, *nmiJournal, billing.PaymentID) {
 	t.Helper()
 	a, p := newNMIWorld(t)
+	armDestructive(t, a, true)
 	invoice := nmiCheckoutInvoice(t, a, "refund-sale", false)
 	invoice = payNMICheckout(t, a, invoice, p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), true)
 	require.Equal(t, billing.InvoicePaid, invoice.Status)

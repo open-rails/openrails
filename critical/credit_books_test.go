@@ -46,6 +46,7 @@ type creditShop struct {
 func newCreditShop(t *testing.T, configure ...func(*world)) *creditShop {
 	t.Helper()
 	a, p := newPaymentWorld(t, configure...)
+	armDestructive(t, a, true)
 	meterForCapture(t, a.world)
 	return &creditShop{a: a, p: p, customer: billing.CustomerID(uuid.MustParse(a.alice.ID))}
 }

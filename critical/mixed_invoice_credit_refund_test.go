@@ -43,6 +43,7 @@ type mixedSale struct {
 func newMixedSale(t *testing.T, configure ...func(*world)) *mixedSale {
 	t.Helper()
 	a, p := newPaymentWorld(t, configure...)
+	armDestructive(t, a, true)
 	pack, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "credit-pack", DisplayName: "Credit pack", Ownership: catalog.OwnershipConsumable,
 		CreditGrant: &catalog.CreditGrantSpec{Currency: walletUnit, Amount: ptr(decCredits(25_000_000)), ExpiresAfterDays: ptr(365)}})
 	require.NoError(t, err)

@@ -232,6 +232,7 @@ func TestUsageReceivable(t *testing.T) {
 	t.Run("OR-J40-S29/a-voluntary-refund-of-a-usage-payment-leaves-owed-settled", func(t *testing.T) {
 		t.Run("refunds", func(t *testing.T) {
 			a, customer, payment, _ := cardCollectedUsage(t)
+			armDestructive(t, a, true)
 			w := a.world
 			refund, err := a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Amount: decUSD(10_000_000), Reason: "Goodwill"}, openrails.WithIdempotencyKey("usage-goodwill"))
 			require.NoError(t, err)
@@ -250,6 +251,7 @@ func TestUsageReceivable(t *testing.T) {
 			// other $9.33: only the $9.321 of owed the refund left is owed
 			// again; the change is a loss.
 			a, customer, payment, _ := surplusCollectedUsage(t)
+			armDestructive(t, a, true)
 			w := a.world
 			refund, err := a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Amount: decUSD(5_000_000), Reason: "Goodwill"}, openrails.WithIdempotencyKey("surplus-goodwill"))
 			require.NoError(t, err)
@@ -268,6 +270,7 @@ func TestUsageReceivable(t *testing.T) {
 			// $9.321 again and gives back the $0.009 loss; nothing is left to
 			// refund.
 			a, customer, payment, _ := surplusCollectedUsage(t)
+			armDestructive(t, a, true)
 			w := a.world
 			_, err := a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Amount: decUSD(5_000_000), Reason: "Goodwill"}, openrails.WithIdempotencyKey("won-goodwill"))
 			require.NoError(t, err)

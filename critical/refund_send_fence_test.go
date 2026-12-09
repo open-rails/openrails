@@ -19,6 +19,7 @@ import (
 func TestRefundSendFence(t *testing.T) {
 	t.Run("OR-J20-S211/a-refund-the-posture-gate-held-is-released-by-a-chargeback-and-never-sent-once-armed", func(t *testing.T) {
 		a, p, sub := nmiEngineMembership(t)
+		armDestructive(t, a, true)
 		paid, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID})
 		require.NoError(t, err)
 		require.Len(t, paid.Items, 1)
@@ -73,6 +74,7 @@ func TestRefundSendFence(t *testing.T) {
 	t.Run("OR-J20-S216/an-nmi-chargeback-that-could-not-be-booked-stops-later-refunds-of-the-charge", func(t *testing.T) {
 		t.Run("unbooked-chargeback", func(t *testing.T) {
 			a, p, sub := nmiEngineMembership(t)
+			armDestructive(t, a, true)
 			paid, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID})
 			require.NoError(t, err)
 			require.Len(t, paid.Items, 1)
@@ -118,6 +120,7 @@ func TestRefundSendFence(t *testing.T) {
 
 		t.Run("no-chargeback", func(t *testing.T) {
 			a, p, sub := nmiEngineMembership(t)
+			armDestructive(t, a, true)
 			paid, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID})
 			require.NoError(t, err)
 			require.Len(t, paid.Items, 1)

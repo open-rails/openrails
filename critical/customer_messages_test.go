@@ -586,6 +586,7 @@ func TestCustomerMessages(t *testing.T) {
 		t.Run("staff-refund", func(t *testing.T) {
 			mail := &alertMailbox{}
 			a, p := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
+			armDestructive(t, a, true)
 			status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, saleInput(t, a, p), map[string]string{"Idempotency-Key": "refunded-purchase"})
 			require.Equal(t, http.StatusCreated, status, string(raw))
 			invoice := paidCheckoutInvoice(t, a, raw)
@@ -666,6 +667,7 @@ func TestCustomerMessages(t *testing.T) {
 	t.Run("OR-J39-S15/a-refund-that-revokes-access-sends-its-receipt-and-no-ending", func(t *testing.T) {
 		mail := &alertMailbox{}
 		a, _, sub := purchasedMembershipWith(t, 7*24, func(w *world) { w.deps.Email = mail; alphaProfile(w) })
+		armDestructive(t, a, true)
 		a.clock.Advance(time.Hour)
 		paid, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID})
 		require.NoError(t, err)
@@ -810,6 +812,7 @@ func TestCustomerMessages(t *testing.T) {
 	t.Run("OR-J39-S25/a-staff-refund-completed-a-week-late-sends-its-receipt", func(t *testing.T) {
 		mail := &alertMailbox{}
 		a, p := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
+		armDestructive(t, a, true)
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, saleInput(t, a, p), map[string]string{"Idempotency-Key": "refunded-late-by-staff"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		invoice := paidCheckoutInvoice(t, a, raw)

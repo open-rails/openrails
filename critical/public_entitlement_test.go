@@ -522,6 +522,7 @@ func TestPublicEntitlements(t *testing.T) {
 		for _, keep := range []bool{false, true} {
 			t.Run(map[bool]string{false: "revoke-purchased-access", true: "keep-access"}[keep], func(t *testing.T) {
 				a, p := newPaymentWorld(t)
+				armDestructive(t, a, true)
 				product, price := publicSale(t, a, "refund-policy", amount("9.99 USD"), nil)
 				invoice := publicPurchase(t, a, p, price.ID, 1, 9_990_000, "refund-policy-purchase")
 				_, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "UpdateProduct", product.ID, billing.UpdateProductParams{Archived: catalog.Value(true)})
@@ -572,6 +573,7 @@ func TestPublicEntitlements(t *testing.T) {
 		}
 		t.Run("membership-renews-after-a-partial-or-kept-access-refund", func(t *testing.T) {
 			a, _, sub := purchasedMembership(t)
+			armDestructive(t, a, true)
 			payment := membershipPayment(t, a, sub)
 			_, err := a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Amount: decUSD(4_000_000), Reason: "Partial goodwill"}, openrails.WithIdempotencyKey("membership-partial"))
 			require.NoError(t, err)
@@ -584,6 +586,7 @@ func TestPublicEntitlements(t *testing.T) {
 		})
 		t.Run("membership-full-refund-revoking-access-keeps-renewing", func(t *testing.T) {
 			a, _, sub := purchasedMembership(t)
+			armDestructive(t, a, true)
 			due := *sub.CurrentPeriodEndsAt
 			a.clock.Advance(time.Hour)
 			refunded := membershipPayment(t, a, sub)
@@ -627,6 +630,7 @@ func TestPublicEntitlements(t *testing.T) {
 		})
 		t.Run("membership-full-refund-revoking-access-stays-revoked-when-an-operator-charges-from-now", func(t *testing.T) {
 			a, p, sub := purchasedMembership(t, 1)
+			armDestructive(t, a, true)
 			refund, err := a.alpha.Payments().Refund(t.Context(), membershipPayment(t, a, sub), billing.RefundPaymentParams{Full: true, Reason: "Refund the membership"}, openrails.WithIdempotencyKey("membership-full"))
 			require.NoError(t, err)
 			require.Equal(t, billing.PaymentSucceeded, refund.Status)
@@ -657,6 +661,7 @@ func TestPublicEntitlements(t *testing.T) {
 		})
 		t.Run("membership-full-refund-of-an-earlier-period-keeps-the-newer-period-and-renewal", func(t *testing.T) {
 			a, p, sub := purchasedMembership(t)
+			armDestructive(t, a, true)
 			first := membershipPayment(t, a, sub)
 			due := *sub.CurrentPeriodEndsAt
 			a.clock.advanceTo(due)

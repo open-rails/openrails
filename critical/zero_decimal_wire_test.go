@@ -71,6 +71,7 @@ func yenSales(p *nmiJournal) []nmimock.Sale {
 func TestZeroDecimalWire(t *testing.T) {
 	t.Run("OR-J09-S87/a-yen-sale-and-refund-reach-stripe-in-whole-yen", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
+		armDestructive(t, a, true)
 		price := yenPrice(t, a, "yen-sale", false)
 		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}}, ExpectedTotal: ptr(decIn(yen1000, "JPY")), Reusable: ptr(true),
 			Payment: &billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
@@ -101,6 +102,7 @@ func TestZeroDecimalWire(t *testing.T) {
 
 	t.Run("OR-J09-S88/a-yen-sale-renewal-and-refund-reach-nmi-as-yen-with-two-decimals", func(t *testing.T) {
 		a, p := newNMIWorld(t)
+		armDestructive(t, a, true)
 		// A one-time sale and its partial refund.
 		bill, err := a.alpha.Invoices().Create(t.Context(), billing.CreateInvoiceParams{CustomerID: customerOf(a.alice), Lines: []billing.LineParams{{PriceID: yenPrice(t, a, "yen-nmi-sale", false)}}}, openrails.WithIdempotencyKey("yen-nmi-sale"))
 		require.NoError(t, err)

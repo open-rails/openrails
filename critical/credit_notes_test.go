@@ -194,6 +194,7 @@ func TestCreditNotes(t *testing.T) {
 
 	t.Run("OR-J08-S125/credit-note-gapless-numbering-concurrency-rollback-and-idempotency", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
+		armDestructive(t, a, true)
 		_, price := publicSale(t, a, "cn-gapless-item", amount("50 USD"), nil)
 
 		// Create and pay a $50 checkout invoice.
@@ -348,6 +349,7 @@ func TestCreditNotes(t *testing.T) {
 
 	t.Run("OR-J08-S126/credit-note-remaining-creditable-and-discounted-line-ceilings", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
+		armDestructive(t, a, true)
 		_, price := publicSale(t, a, "cn-disc-item", amount("20 USD"), nil)
 
 		aliceID, err := billing.ParseCustomerID(a.alice.ID)
@@ -468,6 +470,7 @@ func TestCreditNotes(t *testing.T) {
 
 	t.Run("OR-J08-S127/credit-note-allocations-refund-wallet-credit-open-invoice-and-mixed", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
+		armDestructive(t, a, true)
 		_, price30 := publicSale(t, a, "cn-alloc-30", amount("30 USD"), nil)
 		_, price40 := publicSale(t, a, "cn-alloc-40", amount("40 USD"), nil)
 
@@ -651,6 +654,7 @@ func TestCreditNotes(t *testing.T) {
 
 	t.Run("OR-J08-S129/partially-credited-invoice-checkout-standalone-refund-ceiling-and-recurring-guard", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
+		armDestructive(t, a, true)
 		_, price50 := publicSale(t, a, "cn-partial-pay-50", amount("50 USD"), nil)
 		_, price25 := publicSale(t, a, "cn-wallet-refund-25", amount("25 USD"), nil)
 		recProd, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "CreateProduct", billing.CreateProductParams{

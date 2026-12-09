@@ -421,6 +421,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 		for _, slot := range []string{"same-product", "same-tier-group", "canceled-replacement"} {
 			t.Run(slot, func(t *testing.T) {
 				a, p, sub := nmiEngineMembership(t)
+				armDestructive(t, a, true)
 				priceID := *sub.PriceID
 				entitlement := "nmi:engine"
 				if slot == "same-tier-group" {
@@ -554,6 +555,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				a, p, sub := nmiEngineMembership(t)
+				armDestructive(t, a, true)
 				p.core.HideSales(1)
 				row := executeEngineRenewal(t, a, sub)
 				require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)

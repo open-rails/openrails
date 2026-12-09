@@ -611,6 +611,7 @@ func TestTax(t *testing.T) {
 			w.cfg.Merchants[0].Tax = &billing.TaxSettings{Mode: billing.TaxModeExternal}
 			w.deps.TaxCalculator = calc
 		})
+		armDestructive(t, a, true)
 		_, priceA := publicSale(t, a, "tax-rev-cn-item", amount("100 USD"), nil)
 		_, priceB := publicSale(t, a, "tax-rev-ref-item", amount("100 USD"), nil)
 
@@ -704,6 +705,7 @@ func TestTax(t *testing.T) {
 			}
 			w.deps.TaxCalculator = calc
 		})
+		armDestructive(t, a, true)
 		_, price1 := publicSale(t, a, "tax-ext-item1", amount("100 USD"), nil)
 		_, price2 := publicSale(t, a, "tax-ext-item2", amount("50 USD"), nil)
 
@@ -1162,6 +1164,7 @@ func TestTax(t *testing.T) {
 			w.cfg.Merchants[0].Tax = &billing.TaxSettings{Mode: billing.TaxModeExternal}
 			w.deps.TaxCalculator = calc
 		})
+		armDestructive(t, a, true)
 		_, price112 := publicSale(t, a, "tax-stack-112", amount("112 USD"), nil)
 		_, price100A := publicSale(t, a, "tax-incl-cn-100", amount("100 USD"), nil)
 		_, price100B := publicSale(t, a, "tax-incl-mix-100", amount("100 USD"), nil)
@@ -1440,6 +1443,7 @@ func TestTax(t *testing.T) {
 			}
 			w.deps.TaxCalculator = calc
 		})
+		armDestructive(t, a, true)
 
 		// 3. Verify closed billing.TaxCalculator contract fields across Calculate -> Commit -> Reverse.
 		_ = startFleet(t, a.world)

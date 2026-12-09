@@ -691,6 +691,7 @@ func usageChargedBetween(t *testing.T, a *authorityWorld, customer billing.Custo
 func unitRefundByGrant(t *testing.T) {
 	s, p := unitPaymentWorld(t)
 	a := s.a
+	armDestructive(t, a, true)
 	gold := s.pack(t, "gold-400", "GOLD", 400, 365, unitPrice{"usd", 20_000_000, "USD"})
 	potion := s.item(t, "potion", catalog.OwnershipConsumable, 100, "GOLD")
 	invoice := s.buy(t, gold["usd"], 20_000_000, "buy-gold")
@@ -758,6 +759,7 @@ func unitRefundByGrant(t *testing.T) {
 func unitReversalsAsSettled(t *testing.T) {
 	s, p := unitPaymentWorld(t)
 	a := s.a
+	armDestructive(t, a, true)
 	gold := s.pack(t, "gold-400", "GOLD", 400, 365, unitPrice{"usd", 20_000_000, "USD"})
 	toolkit, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "toolkit", DisplayName: "Toolkit", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"toolkit:owned"}})
 	require.NoError(t, err)

@@ -2254,6 +2254,11 @@ function AskedDialog({
   const dismissal = useMutation(adminMutations.dismissIncident(queryClient))
   const resolution = useMutation(adminMutations.resolveIncident(queryClient))
   const provider = asked.kind === "action" && actionWritesProvider(asked.action)
+  const destructiveProvider =
+    asked.kind === "action" &&
+    (asked.action === "cancel_and_refund" ||
+      asked.action === "refund_charge" ||
+      asked.action === "cancel_provider_schedule")
   const { data: controls } = useQuery({
     ...adminQueries.merchantControls(),
     enabled: provider,
@@ -2487,6 +2492,15 @@ function AskedDialog({
               <AdminMessage
                 id={
                   "This merchant is read-only: its provider writes wait until writes are turned on."
+                }
+              />
+            </p>
+          )}
+          {destructiveProvider && controls?.destructive_armed === false && (
+            <p className="font-medium" data-testid="disarmed-note">
+              <AdminMessage
+                id={
+                  "Destructive actions are disarmed for this merchant: external provider cancels, deletes, and refunds wait in Provider Outbox until armed."
                 }
               />
             </p>
