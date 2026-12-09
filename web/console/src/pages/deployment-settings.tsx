@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react"
 import type { AuthClient } from "@openrails/auth-ui/client"
+import { ConsoleSecretInput } from "../components/secret-input"
 import type { DeploymentConfigAccess } from "../config"
 import {
   BOOTSTRAP_ONLY_GROUPS,
@@ -52,6 +53,8 @@ export interface DeploymentSettingsPageProps {
   initialBusySection?: DeploymentMutationSection | null
   /** Optional initial active tab (used in tests). */
   initialTab?: SettingsTab
+  /** Optional initial manual cranker mode (used in tests). */
+  initialManualCrankerMode?: "vault_transit" | "local_keypair"
 }
 
 function formatTimestamp(iso?: string): string {
@@ -171,6 +174,7 @@ export function DeploymentSettingsPage({
   initialExportLoading = false,
   initialBusySection = null,
   initialTab = "configuration",
+  initialManualCrankerMode = "vault_transit",
 }: DeploymentSettingsPageProps) {
   const canManage = access === "update"
   const [tab, setTab] = useState<SettingsTab>(initialTab)
@@ -239,7 +243,7 @@ export function DeploymentSettingsPage({
   const [crankerReason, setCrankerReason] = useState("")
   const [manualCrankerMode, setManualCrankerMode] = useState<
     "vault_transit" | "local_keypair"
-  >("vault_transit")
+  >(initialManualCrankerMode)
   const [manualCrankerKey, setManualCrankerKey] = useState("")
   const [manualCrankerPrivateKey, setManualCrankerPrivateKey] = useState("")
 
@@ -1111,10 +1115,8 @@ export function DeploymentSettingsPage({
                         : "Not set"}
                     </span>
                   </span>
-                  <input
-                    type="password"
+                  <ConsoleSecretInput
                     aria-label="Captcha secret key"
-                    autoComplete="new-password"
                     value={drafts.captchaSecretKey}
                     disabled={
                       !canEdit ||
@@ -1587,10 +1589,9 @@ export function DeploymentSettingsPage({
                     ) : (
                       <label className="deploy-field">
                         <span>Base58 private key (write-only)</span>
-                        <input
-                          type="password"
+                        <ConsoleSecretInput
+                          aria-label="Base58 private key"
                           required
-                          autoComplete="new-password"
                           value={manualCrankerPrivateKey}
                           onChange={(event) =>
                             setManualCrankerPrivateKey(event.target.value)

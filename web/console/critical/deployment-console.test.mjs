@@ -23,6 +23,7 @@ let switcherMerchantEntries
 let scopeMod
 let clientMod
 let DeploymentSettingsPage
+let ConsoleSecretInput
 let SaqDConfirmDialog
 let RemoveCrankerConfirmDialog
 let DeploymentErrorAlert
@@ -146,6 +147,9 @@ before(async () => {
     RemoveCrankerConfirmDialog,
     DeploymentErrorAlert,
   } = await ssr.ssrLoadModule("/src/pages/deployment-settings.tsx"))
+  ;({ ConsoleSecretInput } = await ssr.ssrLoadModule(
+    "/src/components/secret-input.tsx"
+  ))
   ;({ DeploymentMerchantsPage } = await ssr.ssrLoadModule(
     "/src/pages/deployment-merchants.tsx"
   ))
@@ -1102,6 +1106,88 @@ describe("deployment settings UI and API contract", () => {
     )
     assert.ok(
       removeLastHtml.includes("disarms recurring Solana subscription renewals")
+    )
+  })
+
+  it("renders masked secret inputs with eye reveal toggles and zero type=password inputs for deployment secrets", () => {
+    const standaloneHtml = renderToStaticMarkup(
+      React.createElement(ConsoleSecretInput, {
+        "aria-label": "Test secret",
+        value: "sk_test_123",
+        onChange: () => {},
+      })
+    )
+    assert.equal(standaloneHtml.includes('type="password"'), false)
+    assert.ok(standaloneHtml.includes('type="text"'))
+    assert.ok(standaloneHtml.includes('data-secret-input="masked"'))
+    assert.ok(standaloneHtml.includes('data-testid="secret-input-toggle"'))
+    assert.ok(standaloneHtml.includes('aria-label="Show secret"'))
+    assert.ok(standaloneHtml.includes('aria-pressed="false"'))
+    assert.ok(standaloneHtml.includes('data-1p-ignore="true"'))
+    assert.ok(standaloneHtml.includes('data-lpignore="true"'))
+    assert.ok(standaloneHtml.includes('data-bwignore="true"'))
+    assert.ok(standaloneHtml.includes('data-form-type="other"'))
+
+    const disabledHtml = renderToStaticMarkup(
+      React.createElement(ConsoleSecretInput, {
+        "aria-label": "Disabled secret",
+        disabled: true,
+        value: "",
+        onChange: () => {},
+      })
+    )
+    assert.equal(
+      (disabledHtml.match(/disabled=""/g) ?? []).length,
+      2,
+      "ConsoleSecretInput must disable both the input and its toggle button when disabled"
+    )
+
+    const stubAuth = {
+      authFetch: async () => new Response("", { status: 200 }),
+    }
+    const unlockedState = {
+      ...baseConfigState,
+      locks: {},
+    }
+    const pageHtml = renderToStaticMarkup(
+      React.createElement(DeploymentSettingsPage, {
+        auth: stubAuth,
+        apiBaseUrl: "https://example.test/v1",
+        access: "update",
+        initialState: unlockedState,
+        initialManualCrankerMode: "local_keypair",
+      })
+    )
+    assert.equal(
+      pageHtml.includes('type="password"'),
+      false,
+      "DeploymentSettingsPage must never render raw type=password inputs"
+    )
+    const captchaSecretMatch = pageHtml.match(
+      /<input[^>]*aria-label="Captcha secret key"[^>]*>/
+    )
+    assert.ok(captchaSecretMatch, "expected Captcha secret key input")
+    assert.ok(
+      captchaSecretMatch[0].includes('data-secret-input="masked"'),
+      "Captcha secret key must use masked ConsoleSecretInput"
+    )
+    const crankerPrivateKeyMatch = pageHtml.match(
+      /<input[^>]*aria-label="Base58 private key"[^>]*>/
+    )
+    assert.ok(crankerPrivateKeyMatch, "expected Base58 private key input")
+    assert.ok(
+      crankerPrivateKeyMatch[0].includes('data-secret-input="masked"'),
+      "Manual Solana cranker private key must use masked ConsoleSecretInput"
+    )
+    assert.equal(
+      (pageHtml.match(/data-secret-input="masked"/g) ?? []).length,
+      2,
+      "expected exactly 2 masked secret inputs (Captcha secret key and Base58 private key)"
+    )
+    assert.equal(
+      (pageHtml.match(/data-testid="secret-input-toggle"/g) ?? []).length,
+      2,
+      "expected eye reveal toggle on each deployment secret input"
     )
   })
 })

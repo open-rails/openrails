@@ -3922,6 +3922,28 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     assert.ok(anrokFormHtml.includes('value="http"'))
     assert.ok(anrokFormHtml.includes("Default product ID (optional)"))
     assert.equal(anrokFormHtml.includes("HTTPS endpoint URL"), false)
+    assert.equal(
+      anrokFormHtml.includes('type="password"'),
+      false,
+      "TaxProviderForm must not render raw type=password inputs"
+    )
+    const anrokApiKeyMatch = anrokFormHtml.match(
+      /<input[^>]*id="[^"]*tp-api-key"[^>]*>/
+    )
+    assert.ok(anrokApiKeyMatch, "expected tp-api-key input")
+    assert.ok(
+      anrokApiKeyMatch[0].includes('type="text"'),
+      "tp-api-key must render as type=text"
+    )
+    assert.ok(
+      anrokApiKeyMatch[0].includes('data-secret-input="masked"'),
+      "tp-api-key must be masked via SecretInput"
+    )
+    assert.equal(
+      (anrokFormHtml.match(/data-testid="secret-input-toggle"/g) ?? []).length,
+      1,
+      "expected eye reveal toggle on tp-api-key"
+    )
 
     // Sphere form also shows default_product_id and sph_ placeholder.
     const sphereFormHtml = renderWithServices(
@@ -4384,6 +4406,42 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     assert.ok(dialogHtml.includes('value="avalara"'))
     assert.ok(dialogHtml.includes("Address line 2"))
     assert.ok(dialogHtml.includes("Suite 400"))
+    assert.equal(
+      dialogHtml.includes('type="password"'),
+      false,
+      "Avalara TaxProviderForm must not render raw type=password inputs"
+    )
+    const avalaraAccountIdMatch = dialogHtml.match(
+      /<input[^>]*id="[^"]*tp-account-id"[^>]*>/
+    )
+    assert.ok(avalaraAccountIdMatch, "expected tp-account-id input")
+    assert.ok(
+      avalaraAccountIdMatch[0].includes('type="text"'),
+      "Avalara account_id must render as plain type=text"
+    )
+    assert.equal(
+      avalaraAccountIdMatch[0].includes("data-secret-input"),
+      false,
+      "Avalara account_id must not be masked with data-secret-input"
+    )
+    const avalaraLicenseKeyMatch = dialogHtml.match(
+      /<input[^>]*id="[^"]*tp-license-key"[^>]*>/
+    )
+    assert.ok(avalaraLicenseKeyMatch, "expected tp-license-key input")
+    assert.ok(
+      avalaraLicenseKeyMatch[0].includes('data-secret-input="masked"'),
+      "Avalara license_key must be masked via SecretInput"
+    )
+    assert.equal(
+      (dialogHtml.match(/data-secret-input="masked"/g) ?? []).length,
+      1,
+      "expected exactly 1 masked SecretInput (license_key) in Avalara form"
+    )
+    assert.equal(
+      (dialogHtml.match(/data-testid="secret-input-toggle"/g) ?? []).length,
+      1,
+      "expected eye reveal toggle on Avalara license_key"
+    )
   })
 
   it("exposes dedicated /settings/psps sidebar item and route, removes psps from General settingsTab, and suppresses SettingsPage render during ?tab=psps redirect", () => {

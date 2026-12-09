@@ -243,138 +243,140 @@ export function CustodySettings({
           <Skeleton className="h-10 w-full" />
           <Skeleton className="h-10 w-full" />
         </div>
-      ) : (externalVaults.length > 0 || builtInVaultPSPs.length > 0) && (
-        <Table>
-          <TableHeader>
-            <TableRow className="hover:bg-transparent">
-              {["Vault", "Environment", "Credentials", "Status", ""].map(
-                (h, i) => (
-                  <TableHead key={i} className="text-muted-foreground">
-                    {h ? text(h) : ""}
-                  </TableHead>
-                )
-              )}
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {externalVaults.map((vault) => {
-              const status = vaultStatus(vault)
-              const providerMeta = CARD_VAULT_PROVIDERS[vault.kind]
-              const providerName = vaultKindLabel(vault.kind)
-              const accountPrefix =
-                providerMeta?.accountShortPrefix ?? "Account"
-              return (
-                <TableRow
-                  key={vault.key}
-                  className={vault.archived ? "opacity-60" : undefined}
-                  data-vault={vault.key}
-                >
-                  <TableCell className="py-3">
-                    <span className="block font-medium">{vault.key}</span>
-                    <span className="block text-xs text-muted-foreground">
-                      {text(providerName)} · {text(accountPrefix)}{" "}
-                      {vault.account_id}
-                    </span>
-                  </TableCell>
-                  <TableCell className="py-3">
-                    {environmentLabel(vault.environment)}
-                  </TableCell>
-                  <TableCell className="py-3">
-                    <span className="flex flex-wrap gap-1">
-                      {Object.entries(vault.credentials ?? {}).map(
-                        ([name, c]) => (
-                          <Badge
-                            key={name}
-                            variant="secondary"
-                            className={
-                              c.configured ? "" : "bg-held-surface text-held"
-                            }
-                          >
-                            {text(credentialLabel(name))}:{" "}
-                            {text(c.configured ? "Set" : "Not set")}
-                          </Badge>
-                        )
-                      )}
-                    </span>
-                  </TableCell>
-                  <TableCell className="py-3">
-                    <Badge
-                      variant="secondary"
-                      className={toneClass[status.tone]}
-                    >
-                      {text(status.label)}
-                    </Badge>
-                  </TableCell>
-                  <TableCell className="py-3 text-right">
-                    {edits &&
-                      !vault.archived &&
-                      (providerMeta?.selfServiceWritable ? (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => setEditing(vault)}
-                        >
-                          <AdminMessage id={"Edit"} />
-                        </Button>
-                      ) : (
-                        <span className="text-xs text-muted-foreground">
-                          <AdminMessage id={"Managed in config"} />
-                        </span>
-                      ))}
-                  </TableCell>
-                </TableRow>
-              )
-            })}
-            {builtInVaultPSPs.map((psp) => {
-              const status = pspStatus(psp)
-              const account = pspAccount(psp)
-              return (
-                <TableRow
-                  key={`psp:${psp.id}`}
-                  className={psp.archived ? "opacity-60" : undefined}
-                  data-vault={`psp:${psp.key}`}
-                  data-vault-builtin={psp.rail}
-                >
-                  <TableCell className="py-3">
-                    <span className="flex items-center gap-2 font-medium">
-                      <span>{psp.key}</span>
-                      <Badge variant="outline">
-                        <AdminMessage id={"Built-in"} />
+      ) : (
+        (externalVaults.length > 0 || builtInVaultPSPs.length > 0) && (
+          <Table>
+            <TableHeader>
+              <TableRow className="hover:bg-transparent">
+                {["Vault", "Environment", "Credentials", "Status", ""].map(
+                  (h, i) => (
+                    <TableHead key={i} className="text-muted-foreground">
+                      {h ? text(h) : ""}
+                    </TableHead>
+                  )
+                )}
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {externalVaults.map((vault) => {
+                const status = vaultStatus(vault)
+                const providerMeta = CARD_VAULT_PROVIDERS[vault.kind]
+                const providerName = vaultKindLabel(vault.kind)
+                const accountPrefix =
+                  providerMeta?.accountShortPrefix ?? "Account"
+                return (
+                  <TableRow
+                    key={vault.key}
+                    className={vault.archived ? "opacity-60" : undefined}
+                    data-vault={vault.key}
+                  >
+                    <TableCell className="py-3">
+                      <span className="block font-medium">{vault.key}</span>
+                      <span className="block text-xs text-muted-foreground">
+                        {text(providerName)} · {text(accountPrefix)}{" "}
+                        {vault.account_id}
+                      </span>
+                    </TableCell>
+                    <TableCell className="py-3">
+                      {environmentLabel(vault.environment)}
+                    </TableCell>
+                    <TableCell className="py-3">
+                      <span className="flex flex-wrap gap-1">
+                        {Object.entries(vault.credentials ?? {}).map(
+                          ([name, c]) => (
+                            <Badge
+                              key={name}
+                              variant="secondary"
+                              className={
+                                c.configured ? "" : "bg-held-surface text-held"
+                              }
+                            >
+                              {text(credentialLabel(name))}:{" "}
+                              {text(c.configured ? "Set" : "Not set")}
+                            </Badge>
+                          )
+                        )}
+                      </span>
+                    </TableCell>
+                    <TableCell className="py-3">
+                      <Badge
+                        variant="secondary"
+                        className={toneClass[status.tone]}
+                      >
+                        {text(status.label)}
                       </Badge>
-                    </span>
-                    <span
-                      className="block text-xs text-muted-foreground"
-                      title={account.full}
-                    >
-                      {text(railName(psp.rail))} · {account.text}
-                    </span>
-                  </TableCell>
-                  <TableCell className="py-3">
-                    {environmentLabel(psp.environment)}
-                  </TableCell>
-                  <TableCell className="py-3">
-                    <span className="text-xs text-muted-foreground">
-                      <AdminMessage id={"Uses PSP credentials"} />
-                    </span>
-                  </TableCell>
-                  <TableCell className="py-3">
-                    <Badge
-                      variant="secondary"
-                      className={toneClass[status.tone]}
-                    >
-                      {text(status.label)}
-                    </Badge>
-                  </TableCell>
-                  <TableCell className="py-3 text-right">
-                    <span className="text-xs text-muted-foreground">
-                      <AdminMessage id={"Managed on PSP"} />
-                    </span>
-                  </TableCell>
-                </TableRow>
-              )
-            })}
-          </TableBody>
-        </Table>
+                    </TableCell>
+                    <TableCell className="py-3 text-right">
+                      {edits &&
+                        !vault.archived &&
+                        (providerMeta?.selfServiceWritable ? (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => setEditing(vault)}
+                          >
+                            <AdminMessage id={"Edit"} />
+                          </Button>
+                        ) : (
+                          <span className="text-xs text-muted-foreground">
+                            <AdminMessage id={"Managed in config"} />
+                          </span>
+                        ))}
+                    </TableCell>
+                  </TableRow>
+                )
+              })}
+              {builtInVaultPSPs.map((psp) => {
+                const status = pspStatus(psp)
+                const account = pspAccount(psp)
+                return (
+                  <TableRow
+                    key={`psp:${psp.id}`}
+                    className={psp.archived ? "opacity-60" : undefined}
+                    data-vault={`psp:${psp.key}`}
+                    data-vault-builtin={psp.rail}
+                  >
+                    <TableCell className="py-3">
+                      <span className="flex items-center gap-2 font-medium">
+                        <span>{psp.key}</span>
+                        <Badge variant="outline">
+                          <AdminMessage id={"Built-in"} />
+                        </Badge>
+                      </span>
+                      <span
+                        className="block text-xs text-muted-foreground"
+                        title={account.full}
+                      >
+                        {text(railName(psp.rail))} · {account.text}
+                      </span>
+                    </TableCell>
+                    <TableCell className="py-3">
+                      {environmentLabel(psp.environment)}
+                    </TableCell>
+                    <TableCell className="py-3">
+                      <span className="text-xs text-muted-foreground">
+                        <AdminMessage id={"Uses PSP credentials"} />
+                      </span>
+                    </TableCell>
+                    <TableCell className="py-3">
+                      <Badge
+                        variant="secondary"
+                        className={toneClass[status.tone]}
+                      >
+                        {text(status.label)}
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="py-3 text-right">
+                      <span className="text-xs text-muted-foreground">
+                        <AdminMessage id={"Managed on PSP"} />
+                      </span>
+                    </TableCell>
+                  </TableRow>
+                )
+              })}
+            </TableBody>
+          </Table>
+        )
       )}
       {edits && !cardVaults.error && !cardVaultsLoading && !pspsLoading && (
         <Button
@@ -771,6 +773,7 @@ function CustodianDialog({
                   id={adminId("vault-account-id")}
                   name="account_id"
                   required
+                  autoComplete="off"
                   value={accountId}
                   onChange={(e) => setAccountId(e.target.value)}
                 />
