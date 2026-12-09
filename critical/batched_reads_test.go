@@ -403,17 +403,23 @@ func TestBatchedProviderReads(t *testing.T) {
 		require.Equal(t, 2, afterPhase2["v5:subscriptions/{id}"]-readsBefore["v5:subscriptions/{id}"], "only the 2 missing-unverified rows probed by id; 0 per-ID GETs for 105 live and 38 complete canceled rows")
 		require.Zero(t, afterPhase2["v5:customers/{id}"]-readsBefore["v5:customers/{id}"], "Phase 1 streaming and Phase 2 mismatch probing do not fire per-vault GET /v5/customers/{id}")
 
-		// Phase 2a hot-window history settles all 105 live subscriptions to active.
+		// Phase 2a hot-window history settles all 105 live subscriptions to verified active
+		// (the 1 absent unheld schedule stays unconfirmed with an open 'unverified' psp_reads row).
+		verifiedLiveWhere := "status = 'active' AND provider_read_at IS NOT NULL AND current_period_ends_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM " + readsTable + " pr WHERE pr.merchant_id = subscriptions.merchant_id AND pr.subscription_id = subscriptions.id AND 'unverified' = ANY(pr.reasons))"
 		eventually(t, func() bool {
-			return c.count(t, "subscriptions", "status = 'active' AND provider_read_at IS NOT NULL") == liveCount &&
-				c.count(t, "psp_reads", "'unverified' = ANY(reasons)") == 0
+			return c.count(t, "subscriptions", verifiedLiveWhere) == liveCount
 		}, 3*time.Minute, 100*time.Millisecond, "Phase 2a hot-window history settles all live subscriptions")
 
 		// Verify final database state across all cohorts.
-		require.Equal(t, liveCount, c.count(t, "subscriptions", "status = 'active' AND provider_read_at IS NOT NULL"))
+		require.Equal(t, liveCount, c.count(t, "subscriptions", verifiedLiveWhere))
+		require.Equal(t, "unconfirmed", subscriptionReadState(t, c.a.world, onlySubscription(t, c.a.alpha, absent.customer).ID),
+			"absent schedule stays unconfirmed after Phase 2 probe")
+		require.Equal(t, 1, c.count(t, "psp_reads", "'unverified' = ANY(reasons)"),
+			"only the absent schedule retains an open unverified verification read")
 		for _, m := range canceledMembers {
 			s := c.stored(t, m)
 			require.Equal(t, "ended", s.Status)
+			require.Nil(t, s.Read, "complete past-ended canceled row must not be verified by catch-up")
 		}
 		tombStored := c.stored(t, tombstone)
 		require.Equal(t, "ended", tombStored.Status)
