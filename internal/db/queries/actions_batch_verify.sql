@@ -9,28 +9,31 @@ SELECT pg_advisory_xact_lock(
 );
 
 -- Claims up to row_limit due unknown_needs_verify actions on one PSP for a
--- single batch verification pass.
+-- single batch verification pass, always prioritizing trigger_id when claimable.
+-- method_delete stays on its dedicated single-operation VerifyByID path.
 -- name: ClaimDueUnknownActionsForPSP :many
-UPDATE billing.actions
+WITH claimed AS MATERIALIZED (
+    SELECT a.id
+    FROM billing.actions a
+    WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND a.psp_id = sqlc.arg(psp_id)::uuid
+      AND a.status = 'unknown_needs_verify'
+      AND a.blocked_by IS NULL
+      AND a.intent_type <> 'method_delete'
+      AND (a.id = sqlc.arg(trigger_id)::uuid OR a.next_attempt_at <= sqlc.arg(due_before)::timestamptz)
+      AND (a.lease_expires_at IS NULL OR a.lease_expires_at <= now())
+    ORDER BY (a.id = sqlc.arg(trigger_id)::uuid) DESC, a.next_attempt_at, a.id
+    LIMIT sqlc.arg(row_limit)::int
+    FOR UPDATE SKIP LOCKED
+)
+UPDATE billing.actions a
 SET lease_expires_at = now() + make_interval(secs => sqlc.arg(lease_seconds)::float8),
-    claim_token = claim_token + 1,
+    claim_token = a.claim_token + 1,
     updated_at = now()
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND id IN (
-      SELECT a.id
-      FROM billing.actions a
-      WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid
-        AND a.psp_id = sqlc.arg(psp_id)::uuid
-        AND a.status = 'unknown_needs_verify'
-        AND a.blocked_by IS NULL
-        AND a.next_attempt_at <= sqlc.arg(due_before)::timestamptz
-        AND (a.lease_expires_at IS NULL OR a.lease_expires_at <= now())
-        AND a.intent_type <> ALL(sqlc.arg(request_only_types)::text[])
-      ORDER BY a.next_attempt_at, a.id
-      LIMIT sqlc.arg(row_limit)::int
-      FOR UPDATE SKIP LOCKED
-  )
-RETURNING *;
+FROM claimed
+WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND a.id = claimed.id
+RETURNING a.*;
 
 -- Lists open unknown_needs_verify actions on one PSP whose order reference
 -- (action id or renewal order_reference) matches any ref observed by a PSP
