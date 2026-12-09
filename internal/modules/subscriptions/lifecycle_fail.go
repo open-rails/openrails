@@ -161,11 +161,18 @@ func (s *SubscriptionLifecycleService) ResumeCollection(ctx context.Context, dbb
 	return resumed, err
 }
 
-// ReanchorRenewal moves the next renewal boundary on a locked subscription.
+// ReanchorRenewal moves the next renewal boundary on a locked subscription to
+// now. Its current period moves with it, one cycle long as before, so the
+// renewal grace and any dunning keep matching it and the member keeps access.
 func (s *SubscriptionLifecycleService) ReanchorRenewal(ctx context.Context, d *db.DB, sub *models.Subscription, now time.Time, calendar bool) error {
+	shift := now.Sub(*sub.CurrentPeriodEndsAt)
 	effects, err := Transition(sub, lifecycle.RenewalReanchored{At: now}, now)
 	if err != nil {
 		return err
+	}
+	if sub.CurrentPeriodStartsAt != nil {
+		start := sub.CurrentPeriodStartsAt.Add(shift)
+		sub.CurrentPeriodStartsAt = &start
 	}
 	if calendar || sub.CalendarAnchorAt != nil {
 		sub.CalendarAnchorAt = &now

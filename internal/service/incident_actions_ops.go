@@ -59,7 +59,7 @@ func (s *Service) recoverRenewal(key, reason string, reanchor bool) itemWork {
 		if err != nil {
 			return actionDone{}, err
 		}
-		var elapsed bool
+		var elapsed, collecting bool
 		err = s.rt.DB.MerchantTx(tax.WithPrecomputed(ctx, pre), func(ctx context.Context, tx pgx.Tx) error {
 			d := s.rt.DB.NewWithPgxTx(tx)
 			q := d.Gen(ctx)
@@ -96,7 +96,8 @@ func (s *Service) recoverRenewal(key, reason string, reanchor bool) itemWork {
 				MerchantID: current.MerchantID, SubscriptionID: id, PreviousPeriodEnd: current.CurrentPeriodEndsAt.UTC(),
 			})
 			if err == nil && previous.Status != intents.StatusFailedTerminal && previous.Status != intents.StatusDiscarded && previous.Status != intents.StatusSuperseded {
-				return factsMovedf("the previous engine renewal has not been released")
+				collecting = true
+				return nil
 			}
 			if err != nil && !db.IsNotFound(err) {
 				return err
@@ -113,6 +114,9 @@ func (s *Service) recoverRenewal(key, reason string, reanchor bool) itemWork {
 			}
 			return controls.QueueDue(ctx, q, current.MerchantID)
 		})
+		if err == nil && collecting {
+			return actionDone{skipped: "the previous engine renewal is still being collected"}, nil
+		}
 		if err == nil && !elapsed {
 			return stale, nil
 		}
