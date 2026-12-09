@@ -88,11 +88,11 @@ export function ShippingPicker({
       .listAddresses(abort.signal)
       .then((res) => {
         if (abort.signal.aborted) return
-        setSavedAddresses(res.items)
-        if (res.items.length > 0) {
+        setSavedAddresses(res.data)
+        if (res.data.length > 0) {
           const matched =
-            res.items.find((a) => savedMatchesShipping(a, session.shipping_address)) ??
-            res.items.find((a) => a.id === res.default_address_id)
+            res.data.find((a) => savedMatchesShipping(a, session.shipping_address)) ??
+            res.data.find((a) => a.default)
           if (matched) {
             setAddressChoice(matched.id)
             setEditingAddress(false)

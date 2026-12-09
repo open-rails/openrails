@@ -28,7 +28,7 @@ func (c *Cache) History(ctx context.Context, limit int) (billing.DeploymentConfi
 		limit = maxHistoryLimit
 	}
 	if c == nil || !c.source.Writable() {
-		return billing.DeploymentConfigHistoryPage{Revisions: []billing.DeploymentConfigRevision{}}, nil
+		return billing.DeploymentConfigHistoryPage{Data: []billing.DeploymentConfigRevision{}}, nil
 	}
 
 	waitCtx, cancel := context.WithTimeout(ctx, sourceWait)
@@ -44,7 +44,7 @@ func (c *Cache) History(ctx context.Context, limit int) (billing.DeploymentConfi
 				return billing.DeploymentConfigHistoryPage{}, loadErr
 			}
 			page := billing.DeploymentConfigHistoryPage{
-				Revisions:        []billing.DeploymentConfigRevision{},
+				Data:             []billing.DeploymentConfigRevision{},
 				MetadataDegraded: true,
 			}
 			if cur.Found && cur.Revision > 0 {
@@ -57,7 +57,7 @@ func (c *Cache) History(ctx context.Context, limit int) (billing.DeploymentConfi
 				if cur.Revision == 1 {
 					changes = diffDocuments(Document{}, cur.Envelope.Config)
 				}
-				page.Revisions = append(page.Revisions, billing.DeploymentConfigRevision{
+				page.Data = append(page.Data, billing.DeploymentConfigRevision{
 					Revision:  cur.Revision,
 					CreatedAt: ts,
 					Audit:     cur.Envelope.Audit,
@@ -70,7 +70,7 @@ func (c *Cache) History(ctx context.Context, limit int) (billing.DeploymentConfi
 	}
 
 	if len(meta.Versions) == 0 {
-		return billing.DeploymentConfigHistoryPage{Revisions: []billing.DeploymentConfigRevision{}}, nil
+		return billing.DeploymentConfigHistoryPage{Data: []billing.DeploymentConfigRevision{}}, nil
 	}
 
 	// meta.Versions is sorted ascending; select up to limit newest versions
@@ -147,7 +147,10 @@ func (c *Cache) History(ctx context.Context, limit int) (billing.DeploymentConfi
 		revisions = append(revisions, rev)
 	}
 
-	return billing.DeploymentConfigHistoryPage{Revisions: revisions}, nil
+	return billing.DeploymentConfigHistoryPage{
+		Data:    revisions,
+		HasMore: startIdx > 0,
+	}, nil
 }
 
 func diffDocuments(before, after Document) []billing.DeploymentConfigFieldChange {

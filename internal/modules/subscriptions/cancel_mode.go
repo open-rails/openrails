@@ -95,21 +95,6 @@ func periodEndsInFuture(sub *models.Subscription, now time.Time) bool {
 	return sub.CurrentPeriodEndsAt.After(now)
 }
 
-// CancelScheduled reports whether a subscription is scheduled to cancel at the
-// end of its current paid period, regardless of whether the cancel can be undone.
-func CancelScheduled(sub *models.Subscription, now time.Time) bool {
-	if sub == nil {
-		return false
-	}
-	if sub.CancelAtPeriodEnd {
-		return true
-	}
-	if sub.Status != models.StatusEnded {
-		return false
-	}
-	return periodEndsInFuture(sub, now)
-}
-
 // ErrNotResumable refuses a resume of a cancel that can no longer be undone.
 var ErrNotResumable = apperr.New(http.StatusBadRequest, billing.CodeInvalidParam, "subscription can no longer be resumed")
 

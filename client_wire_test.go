@@ -661,7 +661,7 @@ func TestOperationTypesSurviveTheWire(t *testing.T) {
 		&billing.BillingImportResult{}, &billing.CreatePriceMigrationParams{}, &billing.PriceMigration{}, &billing.PriceMigrationPreview{},
 		&billing.Product{}, &billing.Price{}, &billing.CatalogApplicationReceipt{}, &billing.AdmitParams{}, &billing.Reservation{},
 		&billing.CreateCustomerSessionParams{}, &billing.CustomerSession{}, &billing.PublicPricingTable{},
-		&billing.CustomerAddress{}, &billing.CustomerAddressList{}, &billing.CreateCustomerAddressParams{}, &billing.UpdateCustomerAddressParams{},
+		&billing.CustomerAddress{}, &billing.CreateCustomerAddressParams{}, &billing.UpdateCustomerAddressParams{},
 	} {
 		t.Run(reflect.TypeOf(v).Elem().Name(), func(t *testing.T) {
 			mirror.Fill(v)

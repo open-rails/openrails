@@ -29,19 +29,19 @@ var (
 )
 
 // ListCustomerAddresses returns all saved addresses for customer in creation
-// order along with the customer's current default_address_id.
-func (s *Service) ListCustomerAddresses(ctx context.Context, customer billing.CustomerID) (*billing.CustomerAddressList, error) {
+// order. Each item's Default flag reports whether it is default_address_id.
+func (s *Service) ListCustomerAddresses(ctx context.Context, customer billing.CustomerID) (billing.ListPage[billing.CustomerAddress], error) {
 	if customer.IsZero() {
-		return nil, apperr.New(http.StatusBadRequest, billing.CodeInvalidCustomerID, "customer_id is required").WithParam("customer_id")
+		return billing.ListPage[billing.CustomerAddress]{}, apperr.New(http.StatusBadRequest, billing.CodeInvalidCustomerID, "customer_id is required").WithParam("customer_id")
 	}
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
-		return nil, err
+		return billing.ListPage[billing.CustomerAddress]{}, err
 	}
 	defer release()
 	mid, err := merchant.Require(ctx)
 	if err != nil {
-		return nil, err
+		return billing.ListPage[billing.CustomerAddress]{}, err
 	}
 	q := s.rt.DB.Gen(ctx)
 	defaultID, err := q.GetCustomerDefaultAddressID(ctx, gen.GetCustomerDefaultAddressIDParams{
@@ -49,30 +49,27 @@ func (s *Service) ListCustomerAddresses(ctx context.Context, customer billing.Cu
 		CustomerID: customer.UUID(),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return &billing.CustomerAddressList{Items: []billing.CustomerAddress{}}, nil
+		return billing.ListPage[billing.CustomerAddress]{Items: []billing.CustomerAddress{}}, nil
 	}
 	if err != nil {
-		return nil, err
+		return billing.ListPage[billing.CustomerAddress]{}, err
 	}
 	rows, err := q.ListCustomerAddresses(ctx, gen.ListCustomerAddressesParams{
 		MerchantID: mid.UUID(),
 		CustomerID: customer.UUID(),
 	})
 	if err != nil {
-		return nil, err
+		return billing.ListPage[billing.CustomerAddress]{}, err
 	}
 	items := make([]billing.CustomerAddress, len(rows))
 	for i, row := range rows {
 		addr, err := wireCustomerAddress(row, defaultID)
 		if err != nil {
-			return nil, err
+			return billing.ListPage[billing.CustomerAddress]{}, err
 		}
 		items[i] = addr
 	}
-	return &billing.CustomerAddressList{
-		Items:            items,
-		DefaultAddressID: (*billing.AddressID)(defaultID),
-	}, nil
+	return billing.ListPage[billing.CustomerAddress]{Items: items}, nil
 }
 
 // GetCustomerAddress reads one saved address belonging to customer.

@@ -54,7 +54,6 @@ export type {
   CheckoutPreview,
   CheckoutSession,
   CustomerAddress,
-  CustomerAddressList,
   CustomerDiscount,
   CustomerDiscountStatus,
   Discount,

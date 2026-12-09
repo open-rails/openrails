@@ -402,10 +402,10 @@ func PrepareNetworkCheckout(r *httprequest.Request) {
 	resp := PrepareNetworkCheckoutResponse{
 		CheckoutSession:         *sessionView,
 		Profile:                 toNetworkProfile(profile),
-		Addresses:               toNetworkAddressList(addrList).Items,
+		Addresses:               toNetworkAddresses(addrList.Items),
 		DefaultAddressID:        addrList.DefaultAddressID,
 		SelectedAddressID:       selectedAddrID,
-		PaymentMethods:          toNetworkPaymentMethodList(pmList).Items,
+		PaymentMethods:          toNetworkPaymentMethods(pmList.Items),
 		DefaultPaymentMethodID:  pmList.DefaultPaymentMethodID,
 		SelectedPaymentMethodID: selectedPMID,
 	}

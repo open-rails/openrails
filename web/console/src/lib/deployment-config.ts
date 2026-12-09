@@ -148,7 +148,9 @@ export interface DeploymentConfigRevision {
 }
 
 export interface DeploymentConfigHistoryPage {
-  revisions: DeploymentConfigRevision[]
+  data: DeploymentConfigRevision[]
+  has_more: boolean
+  next_cursor: string | null
   metadata_degraded?: boolean
 }
 

@@ -28,13 +28,14 @@ func TestCustomerAddressesContracts(t *testing.T) {
 		alice := customerOf(a.alice)
 		bob := customerOf(a.bob)
 
-		// Initially Alice has no addresses and default_address_id is null.
+		// Initially Alice has no addresses.
 		status, raw := a.request(t, http.MethodGet, "/v1/me/addresses", a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
-		var list billing.CustomerAddressList
+		var list billing.ListPage[billing.CustomerAddress]
 		require.NoError(t, json.Unmarshal(raw, &list))
 		require.Empty(t, list.Items)
-		require.Nil(t, list.DefaultAddressID)
+		require.False(t, list.HasMore)
+		require.Empty(t, list.Next)
 
 		// Creating Alice's first address automatically sets default_address_id.
 		status, raw = a.request(t, http.MethodPost, "/v1/me/addresses", a.aliceToken, billing.CreateCustomerAddressParams{
@@ -95,13 +96,13 @@ func TestCustomerAddressesContracts(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, third.Default)
 
-		// List via /v1/me/addresses reports creation order and default_address_id == third.ID.
+		// List via /v1/me/addresses reports creation order with third.Default == true.
 		status, raw = a.request(t, http.MethodGet, "/v1/me/addresses", a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.NoError(t, json.Unmarshal(raw, &list))
 		require.Len(t, list.Items, 3)
-		require.NotNil(t, list.DefaultAddressID)
-		require.Equal(t, third.ID, *list.DefaultAddressID)
+		require.False(t, list.HasMore)
+		require.Empty(t, list.Next)
 		require.Equal(t, first.ID, list.Items[0].ID)
 		require.False(t, list.Items[0].Default)
 		require.Equal(t, second.ID, list.Items[1].ID)

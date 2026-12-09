@@ -55,7 +55,13 @@ func TestUnarmedCancels(t *testing.T) {
 			require.True(t, canceled.Resumable, "the NMI delete waits inside the paid period")
 			sameInstant(t, due, *canceled.CurrentPeriodEndsAt)
 			deleteAt := due.Add(-subscriptions.NMIDeleteSafetyMargin)
-			sameInstant(t, deleteAt, *canceled.DeletionScheduledAt)
+			var scheduledDelete *time.Time
+			require.NoError(t, a.pool.QueryRow(t.Context(),
+				"SELECT deletion_scheduled_at FROM "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
+				a.alpha.MerchantID().UUID(), sub.ID.UUID(),
+			).Scan(&scheduledDelete))
+			require.NotNil(t, scheduledDelete)
+			sameInstant(t, deleteAt, *scheduledDelete)
 			require.True(t, p.core.ScheduleLive(schedule))
 			a.clock.advanceTo(deleteAt.Add(time.Minute))
 			eventually(t, func() bool {

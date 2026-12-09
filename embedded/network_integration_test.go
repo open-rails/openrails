@@ -303,6 +303,7 @@ func TestNetworkShopPayEndToEndAndLifecycleHygiene(t *testing.T) {
 				MerchantDocument: billing.MerchantDocument{
 					Slug:        "shop-a",
 					DisplayName: "Shop Alpha",
+					Environment: billing.MerchantEnvironmentTest,
 					PSPs:        billing.PSPs{"nmi": makeNMI("gw-alpha")},
 					MerchantSettings: billing.MerchantSettings{
 						CustomerAccountMode: billing.CustomerAccountModeShared,
@@ -325,6 +326,7 @@ func TestNetworkShopPayEndToEndAndLifecycleHygiene(t *testing.T) {
 				MerchantDocument: billing.MerchantDocument{
 					Slug:        "shop-b",
 					DisplayName: "Shop Beta",
+					Environment: billing.MerchantEnvironmentTest,
 					PSPs:        billing.PSPs{"nmi": makeNMI("gw-beta")},
 					MerchantSettings: billing.MerchantSettings{
 						CustomerAccountMode: billing.CustomerAccountModeShared,
@@ -336,6 +338,7 @@ func TestNetworkShopPayEndToEndAndLifecycleHygiene(t *testing.T) {
 				MerchantDocument: billing.MerchantDocument{
 					Slug:        "shop-c",
 					DisplayName: "Shop Charlie Isolated",
+					Environment: billing.MerchantEnvironmentTest,
 					PSPs:        billing.PSPs{"nmi": makeNMI("gw-charlie")},
 					MerchantSettings: billing.MerchantSettings{
 						CustomerAccountMode: billing.CustomerAccountModeIsolated,
@@ -672,18 +675,56 @@ products:
 	require.False(t, custB.IsZero())
 	require.NotEqual(t, custA, custB, "Merchant A customer_id must NEVER equal Merchant B customer_id")
 
+	// GET /v1/network/addresses and /v1/network/payment-methods return ListPage with per-item default flag.
+	listAddrsRec := doJSON(t, mux, http.MethodGet, "/v1/network/addresses", shopperToken, "", nil)
+	require.Equal(t, http.StatusOK, listAddrsRec.Code, listAddrsRec.Body.String())
+	var addrsPage struct {
+		Data []struct {
+			ID      string `json:"id"`
+			Default bool   `json:"default"`
+		} `json:"data"`
+		HasMore    bool    `json:"has_more"`
+		NextCursor *string `json:"next_cursor"`
+	}
+	require.NoError(t, json.Unmarshal(listAddrsRec.Body.Bytes(), &addrsPage))
+	require.Len(t, addrsPage.Data, 1)
+	require.True(t, addrsPage.Data[0].Default)
+	require.False(t, addrsPage.HasMore)
+	require.Nil(t, addrsPage.NextCursor)
+
+	listPMsRec := doJSON(t, mux, http.MethodGet, "/v1/network/payment-methods", shopperToken, "", nil)
+	require.Equal(t, http.StatusOK, listPMsRec.Code, listPMsRec.Body.String())
+	var pmsPage struct {
+		Data []struct {
+			ID      string `json:"id"`
+			Default bool   `json:"default"`
+		} `json:"data"`
+		HasMore    bool    `json:"has_more"`
+		NextCursor *string `json:"next_cursor"`
+	}
+	require.NoError(t, json.Unmarshal(listPMsRec.Body.Bytes(), &pmsPage))
+	require.Len(t, pmsPage.Data, 1)
+	require.Equal(t, savedPMID, pmsPage.Data[0].ID)
+	require.True(t, pmsPage.Data[0].Default)
+	require.False(t, pmsPage.HasMore)
+	require.Nil(t, pmsPage.NextCursor)
+
 	// GET /v1/network/links lists both active links.
 	linksRec := doJSON(t, mux, http.MethodGet, "/v1/network/links", shopperToken, "", nil)
 	require.Equal(t, http.StatusOK, linksRec.Code, linksRec.Body.String())
 	var linksResp struct {
-		Items []struct {
+		Data []struct {
 			ID         string             `json:"id"`
 			MerchantID billing.MerchantID `json:"merchant_id"`
 			Status     string             `json:"status"`
-		} `json:"items"`
+		} `json:"data"`
+		HasMore    bool    `json:"has_more"`
+		NextCursor *string `json:"next_cursor"`
 	}
 	require.NoError(t, json.Unmarshal(linksRec.Body.Bytes(), &linksResp))
-	require.Len(t, linksResp.Items, 2)
+	require.Len(t, linksResp.Data, 2)
+	require.False(t, linksResp.HasMore)
+	require.Nil(t, linksResp.NextCursor)
 
 	// 5. Lifecycle hygiene: customer.erased on Shop A revokes ONLY Shop A's link!
 	_, err = shopA.Customers().Delete(ctx, custA)
@@ -692,8 +733,8 @@ products:
 	linksAfterEraseRec := doJSON(t, mux, http.MethodGet, "/v1/network/links", shopperToken, "", nil)
 	require.Equal(t, http.StatusOK, linksAfterEraseRec.Code, linksAfterEraseRec.Body.String())
 	require.NoError(t, json.Unmarshal(linksAfterEraseRec.Body.Bytes(), &linksResp))
-	require.Len(t, linksResp.Items, 1)
-	require.Equal(t, midB, linksResp.Items[0].MerchantID, "Shop A erasure must revoke Shop A link without touching Shop B")
+	require.Len(t, linksResp.Data, 1)
+	require.Equal(t, midB, linksResp.Data[0].MerchantID, "Shop A erasure must revoke Shop A link without touching Shop B")
 
 	// 6. Lifecycle hygiene: merchant.retired on Shop B revokes links & marks provisioned_methods.removed=true
 	// so subsequent card deletion and GDPR profile purge NEVER deadlock!

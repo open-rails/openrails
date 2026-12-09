@@ -279,7 +279,6 @@ export const subscriptionSchema = z.object({
   canceled_at: time.nullish(),
   cancel_type: z.string().nullish(),
   resumable: z.boolean().nullish(),
-  cancel_scheduled: z.boolean().nullish(),
   /** `reversible | destructive | external_portal` */
   cancel_mode: z.string().nullish(),
   cancel_portal_url: z.string().nullish(),
@@ -491,12 +490,6 @@ export const customerAddressSchema = z.object({
   updated_at: time,
 })
 export type CustomerAddress = z.infer<typeof customerAddressSchema>
-
-export const customerAddressListSchema = z.object({
-  items: z.array(customerAddressSchema).nullish().transform((v) => v ?? []),
-  default_address_id: z.string().nullish(),
-})
-export type CustomerAddressList = z.infer<typeof customerAddressListSchema>
 
 export const discountKindSchema = z.enum(["percent", "fixed", "free_shipping"])
 export type DiscountKind = z.infer<typeof discountKindSchema>

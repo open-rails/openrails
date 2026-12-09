@@ -35,8 +35,13 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		require.False(t, canceled.Resumable)
 		// A merchant's terminal cancel is due immediately; the queue keeps the
 		// provider-delete obligation while destructive actions are disarmed.
-		require.NotNil(t, canceled.DeletionScheduledAt)
-		sameInstant(t, a.clock.Now().Truncate(time.Microsecond), *canceled.DeletionScheduledAt)
+		var canceledDeleteAt *time.Time
+		require.NoError(t, a.pool.QueryRow(t.Context(),
+			"SELECT deletion_scheduled_at FROM "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
+			a.alpha.MerchantID().UUID(), sub.ID.UUID(),
+		).Scan(&canceledDeleteAt))
+		require.NotNil(t, canceledDeleteAt)
+		sameInstant(t, a.clock.Now().Truncate(time.Microsecond), *canceledDeleteAt)
 		require.True(t, p.core.ScheduleLive(*sub.RailSubscriptionID))
 		_, err = invoke[*billing.Subscription](t.Context(), a.alpha, "ResumeSubscription", sub.ID)
 		require.Error(t, err, "account deletion cannot resume during its previously paid period")
@@ -59,7 +64,12 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionActive, retained.Status)
 		require.True(t, retained.CancelAtPeriodEnd)
-		same(t, canceled.DeletionScheduledAt, retained.DeletionScheduledAt)
+		var retainedDeleteAt *time.Time
+		require.NoError(t, a.pool.QueryRow(t.Context(),
+			"SELECT deletion_scheduled_at FROM "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
+			a.alpha.MerchantID().UUID(), sub.ID.UUID(),
+		).Scan(&retainedDeleteAt))
+		same(t, canceledDeleteAt, retainedDeleteAt)
 		for _, original := range jobs.Jobs {
 			row, err := queue.JobGet(t.Context(), original.ID)
 			require.NoError(t, err)

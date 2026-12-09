@@ -209,8 +209,7 @@ export function SubscriptionsPanel({
             (s.collection_policy === "engine" ||
               s.collection_policy === "nmi_schedule")
           const status =
-            s.status !== "ended" &&
-            (s.cancel_at_period_end || s.cancel_scheduled)
+            s.status !== "ended" && s.cancel_at_period_end
               ? "cancel_scheduled"
               : s.status === "past_due" && s.sub_status === "awaiting_method"
                 ? "awaiting_method"

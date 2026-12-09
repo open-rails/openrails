@@ -377,17 +377,17 @@ func TestSecretPreservationRedactionHistoryAndExport(t *testing.T) {
 	}
 
 	// Verify History contains redacted diff with status="set" for captcha.secret_key in rev 1.
-	if len(hist.Revisions) != 2 || hist.Revisions[0].Revision != 2 || hist.Revisions[1].Revision != 1 {
-		t.Fatalf("unexpected history revisions: %+v", hist.Revisions)
+	if len(hist.Data) != 2 || hist.Data[0].Revision != 2 || hist.Data[1].Revision != 1 || hist.HasMore || hist.NextCursor != nil {
+		t.Fatalf("unexpected history revisions: %+v", hist)
 	}
 	foundSecretSet := false
-	for _, ch := range hist.Revisions[1].Changes {
+	for _, ch := range hist.Data[1].Changes {
 		if ch.Field == "captcha.secret_key" && ch.Status == "set" && ch.Before == nil && ch.After == nil {
 			foundSecretSet = true
 		}
 	}
 	if !foundSecretSet {
-		t.Fatalf("expected redacted captcha.secret_key set diff in rev 1, got %+v", hist.Revisions[1].Changes)
+		t.Fatalf("expected redacted captcha.secret_key set diff in rev 1, got %+v", hist.Data[1].Changes)
 	}
 
 	// Graceful metadata 403 degradation in History.
@@ -396,7 +396,7 @@ func TestSecretPreservationRedactionHistoryAndExport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !degradedHist.MetadataDegraded || len(degradedHist.Revisions) != 1 || degradedHist.Revisions[0].Revision != 2 {
+	if !degradedHist.MetadataDegraded || len(degradedHist.Data) != 1 || degradedHist.Data[0].Revision != 2 {
 		t.Fatalf("expected degraded single-revision history on 403, got %+v", degradedHist)
 	}
 }
@@ -600,13 +600,13 @@ func TestHistoryDeletedDestroyedBaseline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(hist.Revisions) != 2 || hist.Revisions[0].Revision != 4 || hist.Revisions[1].Revision != 3 {
-		t.Fatalf("unexpected revisions: %+v", hist.Revisions)
+	if len(hist.Data) != 2 || hist.Data[0].Revision != 4 || hist.Data[1].Revision != 3 || !hist.HasMore {
+		t.Fatalf("unexpected revisions: %+v", hist)
 	}
-	if len(hist.Revisions[0].Changes) != 1 {
-		t.Fatalf("expected 1 diff on v4 against v1, got %+v", hist.Revisions[0].Changes)
+	if len(hist.Data[0].Changes) != 1 {
+		t.Fatalf("expected 1 diff on v4 against v1, got %+v", hist.Data[0].Changes)
 	}
-	ch := hist.Revisions[0].Changes[0]
+	ch := hist.Data[0].Changes[0]
 	if ch.Field != "rate_limits.webhook" || ch.Status != "changed" || ch.Before != 100 || ch.After != 400 {
 		t.Fatalf("expected changed 100->400 against v1 baseline, got %+v", ch)
 	}
@@ -617,8 +617,8 @@ func TestHistoryDeletedDestroyedBaseline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(hist2.Revisions[0].Changes) != 0 {
-		t.Fatalf("expected empty Changes when all earlier versions are deleted/destroyed, got %+v", hist2.Revisions[0].Changes)
+	if len(hist2.Data[0].Changes) != 0 {
+		t.Fatalf("expected empty Changes when all earlier versions are deleted/destroyed, got %+v", hist2.Data[0].Changes)
 	}
 }
 
@@ -810,7 +810,7 @@ func TestVaultSourceIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(hist.Revisions) != 2 || hist.Revisions[0].Revision != 2 || hist.Revisions[1].Revision != 1 {
+	if len(hist.Data) != 2 || hist.Data[0].Revision != 2 || hist.Data[1].Revision != 1 {
 		t.Fatalf("unexpected Vault history: %+v", hist)
 	}
 }
