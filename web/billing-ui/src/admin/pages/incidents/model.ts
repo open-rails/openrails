@@ -79,7 +79,62 @@ export const ACTIONS: Record<string, { label: string; does: string }> = {
   discard_envelope: { label: "Discard", does: "Discards the parked usage." },
 }
 
-export const actionLabel = (action: string) => ACTIONS[action]?.label ?? action
+const DUPLICATE_SCHEDULE_CANCEL = {
+  label: "Cancel duplicate schedule (no refund)",
+  does: "Re-reads the duplicate schedule at its provider, then cancels it at its provider and in OpenRails without issuing any refund.",
+}
+
+export function actionMeta(
+  action: string,
+  incidentType?: string
+): { label: string; does: string } | undefined {
+  if (
+    action === "cancel_provider_schedule" &&
+    incidentType === "billing.duplicate"
+  ) {
+    return DUPLICATE_SCHEDULE_CANCEL
+  }
+  return ACTIONS[action]
+}
+
+export const actionLabel = (action: string, incidentType?: string) =>
+  actionMeta(action, incidentType)?.label ?? action
+
+export const actionDoes = (action: string, incidentType?: string) =>
+  actionMeta(action, incidentType)?.does ?? ""
+
+// incidentBulkActions are the item actions a single-item open merchant incident
+// offers from the incidents list bulk toolbar.
+export function incidentBulkActions(incident: Incident): string[] {
+  if (
+    incident.deployment ||
+    incident.status !== "open" ||
+    incident.open_items !== 1
+  ) {
+    return []
+  }
+  const itemActions = incident.actions.filter((a) => !holdAction(a))
+  if (incident.type === "billing.duplicate") {
+    const subject = incident.subject ?? ""
+    if (
+      subject === "charge" ||
+      subject.startsWith("charge:") ||
+      subject === "ownership" ||
+      subject.startsWith("ownership:")
+    ) {
+      return itemActions.filter((a) => a === "refund_charge")
+    }
+    if (
+      subject === "subscription" ||
+      subject.startsWith("still_billing_canceled")
+    ) {
+      return itemActions.filter(
+        (a) => a === "cancel_and_refund" || a === "cancel_provider_schedule"
+      )
+    }
+  }
+  return itemActions
+}
 
 // holdAction: an action on every operation a hold holds, which sends the
 // count it holds (expect).

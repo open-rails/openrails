@@ -110,7 +110,7 @@ func duplicateSubscriptionFinding(ctx context.Context, q *gen.Queries, merchantI
 	return ConvergeFinding{
 		Kind: KindDuplicateSub, Shape: ShapeExcess, Class: ClassAdmin, Severity: SeverityHigh,
 		SubjectKey: DuplicateSubject(dup.ID, kept.ID), Provider: "self", PSPID: &psp, Evidence: ev,
-		RecommendedAction: fmt.Sprintf("One account (matched by %s) is billed for %s by %s, begun %s, and again by %s, begun %s: cancel %s and refund its %d charges since %s began, or dismiss this record.",
+		RecommendedAction: fmt.Sprintf("One account (matched by %s) is billed for %s by %s, begun %s, and again by %s, begun %s: cancel %s and refund its %d charges since %s began (cancel_and_refund), cancel only its schedule without refunding (cancel_provider_schedule), or dismiss this record.",
 			match, dup.ProductKey, keptID, kept.StartedAt.UTC().Format(time.DateOnly), dupID, dup.StartedAt.UTC().Format(time.DateOnly), dupID, refundableCount, keptID),
 	}, nil
 }

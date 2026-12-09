@@ -144,6 +144,10 @@ func (s *Service) actOnItems(ctx context.Context, row gen.BillingIncident, mid u
 	for i, item := range items {
 		d, replayed, err := recorded(ctx, q, mid, item, action)
 		if err != nil {
+			var apiErr *api.APIError
+			if errors.As(err, &apiErr) {
+				return nil, apiErr
+			}
 			return nil, fmt.Errorf("read the item's earlier approval failed: %w", err)
 		}
 		if replayed {
@@ -154,7 +158,7 @@ func (s *Service) actOnItems(ctx context.Context, row gen.BillingIncident, mid u
 			return nil, api.Coded(billing.CodeInvalidParam, "the incident holds no open item "+item.Key).WithParam("items")
 		}
 		params, recommended := itemParams(row, item, action)
-		if act.recommended && !recommended {
+		if actionRecommended(row, act, action) && !recommended {
 			return nil, api.Coded(billing.CodeIncidentNotActionable, "item "+item.Key+" recommends no "+string(action)+"; nothing was sent").WithParam("items")
 		}
 		if works[i], err = act.check(s, ctx, row, item, params, reason); err != nil {
@@ -270,8 +274,24 @@ func (s *Service) namedItems(ctx context.Context, row gen.BillingIncident, keys 
 // again, keyed to this attempt (approvalAttempt).
 func recorded(ctx context.Context, q *gen.Queries, mid uuid.UUID, item gen.BillingIncidentItem, action incidents.Action) (billing.IncidentActionDone, bool, error) {
 	d := billing.IncidentActionDone{Key: item.Key, Outcome: billing.IncidentActionCompleted, Operations: incidents.Operations(item.IntentIds), Execution: map[string]any{}}
-	if item.Action == nil || *item.Action != string(action) {
+	if item.Action == nil {
 		return d, false, nil
+	}
+	if *item.Action != string(action) {
+		if item.ClearedAt != nil {
+			return d, false, nil
+		}
+		if len(item.IntentIds) == 0 {
+			return d, false, api.Coded(billing.CodeResourceConflict, "item "+item.Key+" already has "+*item.Action+" in progress")
+		}
+		status, err := operationStatuses(ctx, q, mid, item.IntentIds)
+		if err != nil {
+			return d, false, err
+		}
+		if end := endOf(item, status); end.Retry && retryable[action] {
+			return d, false, nil
+		}
+		return d, false, api.Coded(billing.CodeResourceConflict, "item "+item.Key+" already has approved action "+*item.Action)
 	}
 	if item.ClearedAt != nil {
 		return d, true, nil
@@ -402,12 +422,23 @@ func ItemOffers(row gen.BillingIncident, item gen.BillingIncidentItem, retry boo
 		if !built || item.Action != nil && !retryable[action] {
 			continue
 		}
-		if _, recommended := itemParams(row, item, action); act.recommended && !recommended {
+		if _, recommended := itemParams(row, item, action); actionRecommended(row, act, action) && !recommended {
 			continue
 		}
 		out = append(out, string(action))
 	}
 	return out
+}
+
+// actionRecommended reports whether action on row requires a matching item
+// recommendation: cancel_provider_schedule requires a duplicate-subscription
+// recommendation on billing.duplicate (so charge/ownership items do not offer
+// it) while remaining unrecommended on pull.subscription.orphaned_schedule.
+func actionRecommended(row gen.BillingIncident, act itemAction, action incidents.Action) bool {
+	if act.recommended {
+		return true
+	}
+	return row.Type == incidents.BillingDuplicate && action == incidents.ActionCancelProviderSchedule
 }
 
 // itemParams are the params of the item's own recommendation for action:
@@ -424,7 +455,12 @@ func itemParams(row gen.BillingIncident, item gen.BillingIncidentItem, action in
 		return map[string]any{}, false
 	}
 	rec, ok := recommend.FromEvidence(evidence)
-	if !ok || rec.Action != string(action) {
+	if !ok {
+		return map[string]any{}, false
+	}
+	matches := rec.Action == string(action) ||
+		(row.Type == incidents.BillingDuplicate && action == incidents.ActionCancelProviderSchedule && rec.Action == recommend.ActionCancelAndRefund)
+	if !matches {
 		return map[string]any{}, false
 	}
 	if rec.Params == nil {

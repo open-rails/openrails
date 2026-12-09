@@ -564,12 +564,13 @@ func stillBillingDuplicateAction(
 	if kept.IsCanceled {
 		keptAction = fmt.Sprintf("reviving and keeping older/lower-priced %s%s (canceled/%s, started %s)", keptID, keptPrice, nonEmptyOr(kept.CancelType, "unknown"), kept.StartedAt.UTC().Format(time.DateOnly))
 	}
-	refundClause := "stop the duplicate schedule at the provider"
 	if refundableCount > 0 {
-		refundClause = fmt.Sprintf("cancel duplicate schedule %s at the provider and refund its most recent charge (%s)", nonEmptyOr(dup.RailSubscriptionID, dupID.String()), moneyutil.FormatAmount(latestAmount, latestCurrency))
+		refundClause := fmt.Sprintf("cancel duplicate schedule %s at the provider and refund its most recent charge (%s)", nonEmptyOr(dup.RailSubscriptionID, dupID.String()), moneyutil.FormatAmount(latestAmount, latestCurrency))
+		return fmt.Sprintf("Customer is actively double-billed for %q: duplicate %s schedule %s (%s%s)%s overlaps with %s. Approve cancel_and_refund to %s, cancel_provider_schedule to stop the duplicate schedule without refunding, or dismiss this record.",
+			dup.ProductKey, dup.Rail, nonEmptyOr(dup.RailSubscriptionID, dupID.String()), dupID, dupPrice, chargeClause, keptAction, refundClause)
 	}
-	return fmt.Sprintf("Customer is actively double-billed for %q: duplicate %s schedule %s (%s%s)%s overlaps with %s. Approve cancel_and_refund to %s, or dismiss this record.",
-		dup.ProductKey, dup.Rail, nonEmptyOr(dup.RailSubscriptionID, dupID.String()), dupID, dupPrice, chargeClause, keptAction, refundClause)
+	return fmt.Sprintf("Customer is actively double-billed for %q: duplicate %s schedule %s (%s%s)%s overlaps with %s. Approve cancel_provider_schedule or cancel_and_refund to stop the duplicate schedule at the provider, or dismiss this record.",
+		dup.ProductKey, dup.Rail, nonEmptyOr(dup.RailSubscriptionID, dupID.String()), dupID, dupPrice, chargeClause, keptAction)
 }
 
 func stillBillingLeg(c stillBillingCandidate) map[string]any {

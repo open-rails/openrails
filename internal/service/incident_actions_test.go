@@ -138,6 +138,14 @@ func TestRecordedInProgressApprovalNotReplayed(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, replayed)
 	require.Equal(t, billing.IncidentActionCompleted, done.Outcome)
+
+	// A different action while the earlier approval is still in progress is
+	// refused with resource_conflict.
+	_, replayed, err = recorded(t.Context(), nil, uuid.New(), gen.BillingIncidentItem{Key: "k", Action: &act}, incidents.ActionCancelProviderSchedule)
+	var apiErr *api.APIError
+	require.ErrorAs(t, err, &apiErr)
+	require.Equal(t, billing.CodeResourceConflict, apiErr.Code)
+	require.False(t, replayed)
 }
 
 func TestItemOffersAndItemParams(t *testing.T) {
@@ -191,6 +199,53 @@ func TestItemOffersAndItemParams(t *testing.T) {
 	closedRow := row
 	closedRow.State = incidents.StateDismissed
 	require.Empty(t, ItemOffers(closedRow, item, false))
+
+	// Duplicate-subscription billing.duplicate items offer both cancel_and_refund
+	// and cancel_provider_schedule (both fresh and on retry), passing the same
+	// recommendation params to cancel_provider_schedule; charge-refund items do
+	// not offer cancel_provider_schedule.
+	dupSubID := billing.SubscriptionID(uuid.New()).String()
+	keptSubID := billing.SubscriptionID(uuid.New()).String()
+	dupRecBody, err := json.Marshal(map[string]any{
+		"local": map[string]any{
+			"recommendation": map[string]any{
+				"action": string(incidents.ActionCancelAndRefund),
+				"params": map[string]any{
+					"subscription_id":      dupSubID,
+					"kept_subscription_id": keptSubID,
+				},
+			},
+		},
+	})
+	require.NoError(t, err)
+	dupItem := gen.BillingIncidentItem{Key: "duplicate:a:b", Body: dupRecBody}
+	wantDupActions := []string{string(incidents.ActionCancelAndRefund), string(incidents.ActionCancelProviderSchedule)}
+	require.Equal(t, wantDupActions, ItemOffers(row, dupItem, false))
+
+	dupParams, ok := itemParams(row, dupItem, incidents.ActionCancelProviderSchedule)
+	require.True(t, ok)
+	require.Equal(t, dupSubID, dupParams["subscription_id"])
+	require.Equal(t, keptSubID, dupParams["kept_subscription_id"])
+
+	_, ok = itemParams(row, item, incidents.ActionCancelProviderSchedule)
+	require.False(t, ok, "charge refund item must not match cancel_provider_schedule")
+
+	actedDup := string(incidents.ActionCancelAndRefund)
+	actedDupItem := gen.BillingIncidentItem{Key: "duplicate:a:b", Body: dupRecBody, Action: &actedDup}
+	require.Empty(t, ItemOffers(row, actedDupItem, false))
+	require.Equal(t, wantDupActions, ItemOffers(row, actedDupItem, true))
+
+	// PullOrphanedSchedule still offers cancel_provider_schedule without any
+	// recommendation in its body.
+	orphanRow := gen.BillingIncident{
+		ID:         uuid.New(),
+		MerchantID: &mid,
+		Type:       incidents.PullOrphanedSchedule,
+		State:      incidents.StateOpen,
+		Subject:    uuid.New().String(),
+	}
+	orphanItem := gen.BillingIncidentItem{Key: orphanRow.Subject}
+	require.Equal(t, []string{string(incidents.ActionCancelProviderSchedule)}, ItemOffers(orphanRow, orphanItem, false))
 }
 
 func TestParamParsingAndRefundHelpers(t *testing.T) {

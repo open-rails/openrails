@@ -251,6 +251,192 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		require.Empty(t, open, "the item is approved")
 	})
 
+	t.Run("OR-J15-S323/cancel-provider-schedule-cancels-active-duplicates-in-bulk-without-refund", func(t *testing.T) {
+		w := newDupWorld(t)
+		armDestructive(t, w.a, true)
+
+		// Add a third live schedule so the billing.duplicate incident holds two
+		// open items and exercises bulk multi-item execution in one call.
+		thirdStart := w.now.Add(-5 * claimDay)
+		third := w.p.core.AddSchedule(nmimock.Schedule{
+			Vault: w.kept.vault, Plan: "weekly", Amount: "10.00", Days: 7,
+			Created: thirdStart, NextBilling: w.now.Add(2 * claimDay), Order: "third-" + w.kept.vault,
+		})
+		thirdSales := []nmimock.Sale{w.p.core.AddScheduleSale(third, thirdStart)}
+		book := w.post(t, billing.DeclaredBilling{
+			Customers: []billing.DeclaredCustomer{{Customer: w.kept.customer}},
+			Subscriptions: []billing.DeclaredSubscription{
+				w.subscription(claimed{customer: w.kept.customer, schedule: third, vault: w.kept.vault}, "legacy-third", nil),
+			},
+		})
+		require.Empty(t, book.Blocked, "%v", book.Reasons)
+		w.read(t, third)
+		thirdSub := w.subscriptionOf(t, third)
+
+		found, records := w.duplicates(t, "")
+		require.Len(t, found, 1)
+		require.Len(t, records, 2)
+		wantActions := []string{string(incidents.ActionCancelAndRefund), string(incidents.ActionCancelProviderSchedule)}
+		keys := make([]string, 0, len(records))
+		for _, rec := range records {
+			require.Equal(t, wantActions, rec.Actions, "each duplicate item offers cancel_and_refund and cancel_provider_schedule")
+			keys = append(keys, rec.Key)
+		}
+
+		res, err := invoke[*billing.IncidentActionResult](t.Context(), ownerRemote(t, w.a), "ActOnIncident",
+			found[0].ID, incidents.ActionCancelProviderSchedule,
+			billing.IncidentActionParams{Items: keys, Reason: "stop duplicate schedules without refund"})
+		require.NoError(t, err)
+		require.Len(t, res.Done, 2)
+		for _, d := range res.Done {
+			require.Equal(t, billing.IncidentActionQueued, d.Outcome)
+			require.Equal(t, "canceled", d.Execution["cancel"])
+			require.Equal(t, "queued", d.Execution["provider_cancel"])
+			require.NotContains(t, d.Execution, "refunds", "cancel_provider_schedule queues no refunds")
+			require.Len(t, d.Operations, 1, "only provider_cancel is queued")
+		}
+
+		eventually(t, func() bool {
+			wakeJobs(t, w.fleet, "openrails.provider_operation")
+			return !w.p.core.ScheduleLive(w.second) && !w.p.core.ScheduleLive(third)
+		}, time.Minute, 200*time.Millisecond, "NMI deletes both duplicate schedules")
+		settleOperations(t, w.fleet)
+		settle(t, w.fleet, "openrails.customer_converge")
+
+		require.Equal(t, []int64{0, 0}, refundedCents(w.p.core, w.secondSales), "zero refunds on first duplicate")
+		require.Equal(t, []int64{0}, refundedCents(w.p.core, thirdSales), "zero refunds on second duplicate")
+		require.Equal(t, make([]int64, len(w.keptSales)), refundedCents(w.p.core, w.keptSales), "zero refunds on kept schedule")
+		require.Zero(t, w.count(t, "actions", "intent_type = 'refund'"), "no refund operations queued")
+		require.True(t, w.p.core.ScheduleLive(w.kept.schedule), "kept schedule stays live at NMI")
+
+		for _, sched := range []string{w.second, third} {
+			row := w.stored(t, claimed{schedule: sched})
+			require.Equal(t, string(billing.SubscriptionEnded), row.Status)
+			require.Equal(t, "merchant", row.CancelType)
+		}
+		require.Contains(t, cancelReason(t, w.a.world, w.a.alpha.MerchantID().UUID(), w.dupSub.UUID()), "duplicate of "+w.keptSub.String())
+		require.Contains(t, cancelReason(t, w.a.world, w.a.alpha.MerchantID().UUID(), thirdSub.UUID()), "duplicate of "+w.keptSub.String())
+		require.Equal(t, string(billing.SubscriptionActive), w.stored(t, w.kept).Status)
+		require.True(t, w.entitled(t), "access continues through the kept subscription")
+
+		eventually(t, func() bool {
+			open, _ := w.duplicates(t, "")
+			return len(open) == 0
+		}, time.Minute, 200*time.Millisecond, "billing.duplicate resolves once both provider cancels succeed")
+	})
+
+	t.Run("OR-J15-S324/cancel-provider-schedule-stops-ended-still-billing-duplicate-without-refund-and-refuses-gone", func(t *testing.T) {
+		c := newClaimWorld(t)
+		armDestructive(t, c.a, true)
+		psp := nmiPSPID(t, c)
+		customer := billing.CustomerID(uuid.New())
+		vault := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+
+		// Active kept schedule.
+		keptStart := c.now.Add(-90 * claimDay)
+		keptSched := c.p.core.AddSchedule(nmimock.Schedule{
+			Vault: vault, Plan: "weekly", Amount: "10.00", Days: 7,
+			Created: keptStart, NextBilling: c.now.Add(5 * claimDay), Order: "kept-" + vault,
+		})
+		keptSales := []nmimock.Sale{c.p.core.AddScheduleSale(keptSched, c.now.Add(-10*claimDay))}
+
+		// Already-ended duplicate schedule still billing live at NMI.
+		dupStart := c.now.Add(-60 * claimDay)
+		dupEnded := c.now.Add(-45 * claimDay)
+		dupSched := c.p.core.AddSchedule(nmimock.Schedule{
+			Vault: vault, Plan: "weekly", Amount: "10.00", Days: 7,
+			Created: dupStart, NextBilling: c.now.Add(4 * claimDay), Order: "dup-ended-" + vault,
+		})
+		dupSales := []nmimock.Sale{
+			c.p.core.AddScheduleSale(dupSched, c.now.Add(-20*claimDay)),
+			c.p.core.AddScheduleSale(dupSched, c.now.Add(-6*claimDay)),
+		}
+
+		// Second already-ended duplicate schedule that will be deleted at NMI
+		// out-of-band before approval to prove incident_facts_moved refusal.
+		goneStart := c.now.Add(-55 * claimDay)
+		goneEnded := c.now.Add(-40 * claimDay)
+		goneSched := c.p.core.AddSchedule(nmimock.Schedule{
+			Vault: vault, Plan: "weekly", Amount: "10.00", Days: 7,
+			Created: goneStart, NextBilling: c.now.Add(3 * claimDay), Order: "dup-gone-" + vault,
+		})
+		c.p.core.AddScheduleSale(goneSched, c.now.Add(-5*claimDay))
+
+		res := c.post(t, billing.DeclaredBilling{
+			Customers: []billing.DeclaredCustomer{{Customer: customer}},
+			Subscriptions: []billing.DeclaredSubscription{
+				{SourceID: "legacy-kept", Customer: customer, Price: c.price, Rail: "nmi", RailSubscriptionID: keptSched, StartedAt: &keptStart},
+				{SourceID: "legacy-dup-ended", Customer: customer, Price: c.price, Rail: "nmi", RailSubscriptionID: dupSched, StartedAt: &dupStart, End: &billing.DeclaredEnd{At: dupEnded}},
+				{SourceID: "legacy-dup-gone", Customer: customer, Price: c.price, Rail: "nmi", RailSubscriptionID: goneSched, StartedAt: &goneStart, End: &billing.DeclaredEnd{At: goneEnded}},
+			},
+		})
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+
+		fleet := quietFleet(t, c.a.world)
+		wakeJobs(t, fleet, "openrails.psp_reads")
+		eventually(t, func() bool {
+			return c.count(t, "subscriptions", "rail_subscription_id = $2 AND provider_read_at IS NOT NULL", keptSched) == 1
+		}, 2*time.Minute, 100*time.Millisecond, "kept schedule read settles")
+		_, err := fleet.Insert(t.Context(), jobargs.PSPHistoryArgs{MerchantID: c.a.alpha.MerchantID().UUID(), PSPID: psp.UUID()}, nil)
+		require.NoError(t, err)
+		settle(t, fleet, "openrails.psp_reads", "openrails.psp_history", "openrails.customer_converge")
+
+		dupSub := subIDBySchedule(t, c, dupSched)
+		goneSub := subIDBySchedule(t, c, goneSched)
+		dupInc := incidentsOf(t, c.a.alpha, incidents.BillingDuplicate, stillBillingSubjectPrefix+dupSub.UUID().String(), "")
+		goneInc := incidentsOf(t, c.a.alpha, incidents.BillingDuplicate, stillBillingSubjectPrefix+goneSub.UUID().String(), "")
+		require.Len(t, dupInc, 1)
+		require.Len(t, goneInc, 1)
+
+		dupItems, err := invoke[*billing.ListPage[billing.IncidentItem]](t.Context(), c.a.alpha, "ListIncidentItems", dupInc[0].ID, billing.IncidentItemListParams{})
+		require.NoError(t, err)
+		require.Len(t, dupItems.Items, 1)
+		require.Equal(t, []string{string(incidents.ActionCancelAndRefund), string(incidents.ActionCancelProviderSchedule)}, dupItems.Items[0].Actions)
+
+		// Delete goneSched at NMI out-of-band: cancel_provider_schedule refuses
+		// with incident_facts_moved and queues nothing.
+		c.p.core.DeleteSchedule(goneSched)
+		_, err = invoke[*billing.IncidentActionResult](t.Context(), ownerRemote(t, c.a), "ActOnIncident",
+			goneInc[0].ID, incidents.ActionCancelProviderSchedule,
+			billing.IncidentActionParams{Reason: "stop gone schedule"})
+		requireCode(t, err, billing.CodeIncidentFactsMoved)
+		require.Zero(t, c.count(t, "actions", "subscription_id = $2 AND intent_type = 'provider_cancel'", goneSub.UUID()))
+
+		// Approve cancel_provider_schedule on the live already-ended duplicate
+		// (omitting Items to exercise single-item default).
+		actRes, err := invoke[*billing.IncidentActionResult](t.Context(), ownerRemote(t, c.a), "ActOnIncident",
+			dupInc[0].ID, incidents.ActionCancelProviderSchedule,
+			billing.IncidentActionParams{Reason: "stop still-billing legacy duplicate without refund"})
+		require.NoError(t, err)
+		require.Len(t, actRes.Done, 1)
+		require.Equal(t, billing.IncidentActionQueued, actRes.Done[0].Outcome)
+		require.Equal(t, "noop_already_canceled", actRes.Done[0].Execution["cancel"])
+		require.Equal(t, "queued", actRes.Done[0].Execution["provider_cancel"])
+		require.NotContains(t, actRes.Done[0].Execution, "refunds")
+		require.Len(t, actRes.Done[0].Operations, 1)
+
+		eventually(t, func() bool {
+			wakeJobs(t, fleet, "openrails.provider_operation")
+			return !c.p.core.ScheduleLive(dupSched)
+		}, time.Minute, 200*time.Millisecond, "NMI deletes still-billing ended duplicate schedule")
+		settleOperations(t, fleet)
+		settle(t, fleet, "openrails.customer_converge")
+
+		require.Equal(t, []int64{0, 0}, refundedCents(c.p.core, dupSales), "zero refunds issued")
+		require.Equal(t, []int64{0}, refundedCents(c.p.core, keptSales), "kept schedule untouched")
+		require.Zero(t, c.count(t, "actions", "intent_type = 'refund'"), "no refund operations queued")
+		require.True(t, c.p.core.ScheduleLive(keptSched), "kept schedule remains live")
+		require.True(t, customerEntitled(t, c, customer), "customer stays entitled")
+
+		eventually(t, func() bool {
+			return len(incidentsOf(t, c.a.alpha, incidents.BillingDuplicate, stillBillingSubjectPrefix+dupSub.UUID().String(), "")) == 0
+		}, time.Minute, 200*time.Millisecond, "incident auto-resolves once provider_cancel succeeds")
+		_, err = fleet.Insert(t.Context(), jobargs.CustomerConvergeArgs{MerchantID: c.a.alpha.MerchantID().UUID(), CustomerID: customer.UUID()}, nil)
+		require.NoError(t, err)
+		settle(t, fleet, "openrails.customer_converge")
+		require.Empty(t, incidentsOf(t, c.a.alpha, incidents.BillingDuplicate, stillBillingSubjectPrefix+dupSub.UUID().String(), ""), "re-converge does not reopen after provider_cancel succeeded")
+	})
+
 	t.Run("OR-J15-S24/a-read-only-merchant-records-the-approval-and-holds-the-writes", func(t *testing.T) {
 		w := newDupWorld(t)
 		armDestructive(t, w.a, true)
@@ -322,7 +508,7 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		w.converge(t)
 		failed := record()
 		require.True(t, failed.ActionFailed)
-		require.Equal(t, []string{string(incidents.ActionCancelAndRefund)}, failed.Actions)
+		require.Equal(t, []string{string(incidents.ActionCancelAndRefund), string(incidents.ActionCancelProviderSchedule)}, failed.Actions)
 
 		// Approved again: the duplicate is canceled already, so the retry
 		// stops the schedule NMI still bills and refunds its charges anew,

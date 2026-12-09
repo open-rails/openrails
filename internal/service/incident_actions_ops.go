@@ -227,23 +227,25 @@ type duplicatePlan struct {
 // (checkDuplicate). A retry keys its refunds and its provider stop to the
 // attempt.
 func (s *Service) cancelAndRefund(ctx context.Context, row gen.BillingIncident, item gen.BillingIncidentItem, params map[string]any, reason string) (itemWork, error) {
-	plan, err := s.checkDuplicate(ctx, row, item, params)
+	plan, err := s.checkDuplicate(ctx, row, item, params, incidents.ActionCancelAndRefund, true)
 	if err != nil {
 		return nil, err
 	}
 	return func(workCtx context.Context) (actionDone, error) {
 		result := map[string]any{}
-		err := s.executeCancelDuplicate(workCtx, row, plan, reason, result)
+		err := s.executeCancelDuplicate(workCtx, row, plan, reason, true, result)
 		return actionDone{execution: result, intents: s.queuedDuplicate(workCtx, row, plan.attempt, result)}, err
 	}, nil
 }
 
 // checkDuplicate re-checks a duplicate subscription's facts, sending
 // nothing: the subscription it duplicates is live (or a non-terminal canceled
-// schedule proven still billing live at its provider), each charge it refunds
-// is held settled and unrefunded at its PSP, and when dup is already canceled
-// locally its provider still bills it.
-func (s *Service) checkDuplicate(ctx context.Context, row gen.BillingIncident, item gen.BillingIncidentItem, params map[string]any) (duplicatePlan, error) {
+// schedule proven still billing live at its provider), and when withRefunds is
+// true each charge it refunds is held settled and unrefunded at its PSP. When
+// withRefunds is false (cancel_provider_schedule), it requires a live provider
+// schedule with no stop already queued, refusing incident_facts_moved once the
+// schedule is no longer billing at the provider.
+func (s *Service) checkDuplicate(ctx context.Context, row gen.BillingIncident, item gen.BillingIncidentItem, params map[string]any, action incidents.Action, withRefunds bool) (duplicatePlan, error) {
 	plan := duplicatePlan{attempt: approvalAttempt(item)}
 	var err error
 	if plan.dupID, err = paramTypedID(params, "subscription_id", billing.ParseSubscriptionID); err != nil {
@@ -274,8 +276,32 @@ func (s *Service) checkDuplicate(ctx context.Context, row gen.BillingIncident, i
 			return plan, err
 		}
 	}
-	if _, bills := intents.ProviderCancelType(plan.dup); bills && plan.dup.Status == models.StatusEnded {
-		if plan.stop, plan.stopPending, err = s.retryStop(ctx, row, item, mid, plan.dup, plan.attempt); err != nil {
+	_, bills := intents.ProviderCancelType(plan.dup)
+	if !withRefunds {
+		if !bills {
+			return plan, paramErrorf("no provider schedule bills subscription %s", plan.dupID)
+		}
+		if err := stopPending(ctx, s.rt.DB.Gen(ctx), plan.dup); err != nil {
+			return plan, err
+		}
+		live, err := s.scheduleBills(ctx, mid, plan.dup)
+		if err != nil {
+			return plan, err
+		}
+		if !live {
+			return plan, factsMovedf("the provider no longer bills schedule %s", plan.dup.RailSubscriptionID)
+		}
+		if plan.dup.Status == models.StatusEnded || plan.dup.CancelAtPeriodEnd {
+			stop, err := providerStop(ctx, row, item, action, mid, plan.dup, plan.attempt)
+			if err != nil {
+				return plan, err
+			}
+			plan.stop = &stop
+		}
+		return plan, nil
+	}
+	if bills && plan.dup.Status == models.StatusEnded {
+		if plan.stop, plan.stopPending, err = s.retryStop(ctx, row, item, action, mid, plan.dup, plan.attempt); err != nil {
 			return plan, err
 		}
 	}
@@ -424,7 +450,7 @@ func (s *Service) addRefundableCharge(ctx context.Context, id uuid.UUID, amount,
 // retryStop prepares a provider stop for dup when dup is already canceled
 // locally: none while another stop of it may still run (pending=true), or once
 // its provider no longer bills it.
-func (s *Service) retryStop(ctx context.Context, row gen.BillingIncident, item gen.BillingIncidentItem, mid billing.MerchantID, dup *models.Subscription, attempt string) (*destructive.Command, bool, error) {
+func (s *Service) retryStop(ctx context.Context, row gen.BillingIncident, item gen.BillingIncidentItem, action incidents.Action, mid billing.MerchantID, dup *models.Subscription, attempt string) (*destructive.Command, bool, error) {
 	var moved *factsMoved
 	if err := stopPending(ctx, s.rt.DB.Gen(ctx), dup); errors.As(err, &moved) {
 		return nil, true, nil
@@ -435,7 +461,7 @@ func (s *Service) retryStop(ctx context.Context, row gen.BillingIncident, item g
 	if err != nil || !live {
 		return nil, false, err
 	}
-	stop, err := providerStop(ctx, row, item, incidents.ActionCancelAndRefund, mid, dup, attempt)
+	stop, err := providerStop(ctx, row, item, action, mid, dup, attempt)
 	if err != nil {
 		return nil, false, err
 	}
@@ -446,14 +472,14 @@ func (s *Service) retryStop(ctx context.Context, row gen.BillingIncident, item g
 // second time beside the one kept (one customer, or customers sharing an
 // email: each keeps its own), now and as the merchant's, or stops its provider
 // schedule when already canceled locally, revives kept when kept is a
-// still-billing non-terminal canceled schedule, and refunds the charges its
-// check re-read, keyed to the approval's attempt. The cancel and refunds are
-// admitted together. While destructive provider actions are disarmed the cancel
-// lands and its provider stop waits for arming; while writes are read-only the
-// stop and the refunds wait on the intent ledger: the approval stands and the
-// writes are held. Each refund's outcome is reported; one the provider refuses
-// leaves the others standing.
-func (s *Service) executeCancelDuplicate(ctx context.Context, incident gen.BillingIncident, plan duplicatePlan, notes string, result map[string]any) error {
+// still-billing non-terminal canceled schedule, and when withRefunds is true
+// refunds the charges its check re-read, keyed to the approval's attempt. The
+// cancel and refunds are admitted together. While destructive provider actions
+// are disarmed the cancel lands and its provider stop waits for arming; while
+// writes are read-only the stop and any refunds wait on the intent ledger: the
+// approval stands and the writes are held. Each refund's outcome is reported;
+// one the provider refuses leaves the others standing.
+func (s *Service) executeCancelDuplicate(ctx context.Context, incident gen.BillingIncident, plan duplicatePlan, notes string, withRefunds bool, result map[string]any) error {
 	dup, dupID, keptID, refunds, atCCBill := plan.dup, plan.dupID, plan.keptID, plan.refunds, plan.atCCBill
 	reason := "duplicate of " + keptID.String() + " (incident " + billing.IncidentID(incident.ID).String() + ")"
 	if notes != "" {
@@ -462,28 +488,30 @@ func (s *Service) executeCancelDuplicate(ctx context.Context, incident gen.Billi
 	request := billing.RefundPaymentParams{Full: true, Reason: reason, RefundReason: billing.RefundDuplicate}
 
 	var commands []destructive.Command
-	switch {
-	case dup.Status != models.StatusEnded:
+	if dup.Status != models.StatusEnded {
 		command, err := subscriptions.CancellationCommand(ctx, dup, reason, true, false, false)
 		if err != nil {
 			return err
 		}
 		commands = append(commands, command)
-	case plan.stop != nil:
+	}
+	if plan.stop != nil {
 		commands = append(commands, *plan.stop)
 	}
-	for _, id := range refunds {
-		key := incidentRefundKey(incident.ID, id, plan.attempt)
-		if found, err := s.RefundReplayed(ctx, id, key); err != nil {
-			return err
-		} else if found {
-			continue
+	if withRefunds {
+		for _, id := range refunds {
+			key := incidentRefundKey(incident.ID, id, plan.attempt)
+			if found, err := s.RefundReplayed(ctx, id, key); err != nil {
+				return err
+			} else if found {
+				continue
+			}
+			command, err := s.RefundCommand(ctx, id, request, key)
+			if err != nil {
+				return err
+			}
+			commands = append(commands, command)
 		}
-		command, err := s.RefundCommand(ctx, id, request, key)
-		if err != nil {
-			return err
-		}
-		commands = append(commands, command)
 	}
 	if len(commands) > 0 {
 		actions, err := s.rt.DestructiveAdmissions.AdmitBatch(ctx, commands)
@@ -507,7 +535,12 @@ func (s *Service) executeCancelDuplicate(ctx context.Context, incident gen.Billi
 			return fmt.Errorf("cancel %s: %w", dupID, err)
 		}
 		result["cancel"] = "canceled"
-		if dup.RailSubscriptionID != "" {
+		if plan.stop != nil {
+			if _, err := s.stopProviderSchedule(ctx, incident, *plan.stop, dup, notes); err != nil {
+				return fmt.Errorf("stop %s at its provider: %w", dupID, err)
+			}
+			result["provider_cancel"] = "queued"
+		} else if dup.RailSubscriptionID != "" {
 			result["provider_cancel"] = "queued"
 		}
 	}
@@ -522,6 +555,9 @@ func (s *Service) executeCancelDuplicate(ctx context.Context, incident gen.Billi
 			return fmt.Errorf("revive kept subscription %s: %w", keptID, err)
 		}
 		result["kept_revived"] = revived
+	}
+	if !withRefunds {
+		return nil
 	}
 	outcomes := make([]map[string]any, 0, len(refunds)+len(atCCBill))
 	defer func() { result["refunds"] = outcomes }()
@@ -566,9 +602,23 @@ func (s *Service) queuedDuplicate(ctx context.Context, row gen.BillingIncident, 
 	return out
 }
 
-// cancelProviderSchedule re-reads the ended subscription's schedule at its
-// provider, then queues its stop there, admitted as the person's cancel.
+// cancelProviderSchedule stops an item's provider schedule without issuing any
+// refund: on billing.duplicate it cancels the duplicate subscription (locally
+// if still active, and at its provider) beside its kept subscription; on
+// pull.subscription.orphaned_schedule it re-reads the ended subscription's
+// schedule at its provider and queues its stop there.
 func (s *Service) cancelProviderSchedule(ctx context.Context, row gen.BillingIncident, item gen.BillingIncidentItem, params map[string]any, reason string) (itemWork, error) {
+	if row.Type == incidents.BillingDuplicate {
+		plan, err := s.checkDuplicate(ctx, row, item, params, incidents.ActionCancelProviderSchedule, false)
+		if err != nil {
+			return nil, err
+		}
+		return func(workCtx context.Context) (actionDone, error) {
+			result := map[string]any{}
+			err := s.executeCancelDuplicate(workCtx, row, plan, reason, false, result)
+			return actionDone{execution: result, intents: s.queuedDuplicate(workCtx, row, plan.attempt, result)}, err
+		}, nil
+	}
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
