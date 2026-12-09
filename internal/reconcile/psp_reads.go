@@ -1361,6 +1361,7 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 					Ids:        inconclusive,
 					ReadAt:     now,
 					DueAt:      now.Add(time.Hour),
+					FullRead:   full,
 				}); err != nil {
 					return err
 				}

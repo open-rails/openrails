@@ -112,7 +112,7 @@ func (c *claimWorld) stored(t *testing.T, m claimed) stored {
 		SELECT s.status, s.sub_status,
 			CASE
 				WHEN pr.subscription_id IS NOT NULL AND pr.last_read_at IS NOT NULL AND pr.last_error IS NULL THEN 'unconfirmed'
-				WHEN pr.subscription_id IS NOT NULL OR (s.collection_policy <> 'engine' AND s.provider_read_at IS NULL) THEN 'unverified'
+				WHEN pr.subscription_id IS NOT NULL OR (s.status <> 'ended' AND s.collection_policy <> 'engine' AND s.provider_read_at IS NULL AND s.current_period_ends_at IS NULL) THEN 'unverified'
 				ELSE 'verified'
 			END,
 			s.cancel_type, s.started_at, s.ended_at, s.canceled_at, s.current_period_ends_at, s.provider_read_at, s.row_version, s.updated_at
@@ -425,7 +425,7 @@ func TestImportBook(t *testing.T) {
 				SELECT s.id, s.status, s.cancel_type,
 					CASE
 						WHEN pr.subscription_id IS NOT NULL AND pr.last_read_at IS NOT NULL AND pr.last_error IS NULL THEN 'unconfirmed'
-						WHEN pr.subscription_id IS NOT NULL OR (s.collection_policy <> 'engine' AND s.provider_read_at IS NULL) THEN 'unverified'
+						WHEN pr.subscription_id IS NOT NULL OR (s.status <> 'ended' AND s.collection_policy <> 'engine' AND s.provider_read_at IS NULL AND s.current_period_ends_at IS NULL) THEN 'unverified'
 						ELSE 'verified'
 					END,
 					s.rail_subscription_id
@@ -847,10 +847,10 @@ func TestImportBook(t *testing.T) {
 
 		// A read that finds a member live with a paid period supersedes the
 		// window from that period: paid access, then renewal grace from its
-		// end, with no gap.
+		// end (updated in place by RecomputeCustomerAccess), with no gap.
 		a, _, paid := nmiMembership(t)
 		n, open = graceWindows(t, a, paid.ID.UUID())
-		require.GreaterOrEqual(t, n, 2, "the import's window and the renewal grace")
+		require.Equal(t, 1, n, "the import's grace window updates in place to renewal grace")
 		require.Len(t, open, 1, "the import's window is superseded")
 		require.WithinDuration(t, *paid.CurrentPeriodEndsAt, open[0], time.Millisecond, "grace runs from the paid period's end")
 		for _, at := range []time.Time{*paid.CurrentPeriodStartsAt, paid.CurrentPeriodEndsAt.Add(-time.Minute), paid.CurrentPeriodEndsAt.Add(time.Hour)} {

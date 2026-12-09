@@ -135,7 +135,7 @@ SET status = 'ended',
     tier_group = (SELECT p.tier_group FROM billing.products p WHERE p.merchant_id = s.merchant_id AND p.id = s.product_id FOR SHARE)
 FROM jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS e(id uuid, ended_at timestamptz, canceled_at timestamptz, cancel_type text)
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = e.id
-  AND s.status <> 'ended' AND s.provider_read_at IS NULL AND s.deleted_at IS NULL
+  AND s.status <> 'ended' AND s.provider_read_at IS NULL AND s.current_period_ends_at IS NULL AND s.deleted_at IS NULL
 RETURNING s.*;
 
 -- name: FillImportedCancels :many
@@ -238,7 +238,7 @@ RETURNING s.*;
 -- name: LockImportSubscriptions :many
 -- The subscriptions a book changes, locked in id order: a read of their
 -- provider lands before or after the book, never between.
-SELECT id, status, sub_status, provider_read_at, started_at, ended_at, price_id, product_id FROM billing.subscriptions
+SELECT id, status, sub_status, provider_read_at, current_period_ends_at, started_at, ended_at, price_id, product_id FROM billing.subscriptions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[]) AND deleted_at IS NULL
 ORDER BY id
 FOR NO KEY UPDATE;

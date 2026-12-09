@@ -520,9 +520,19 @@ WHERE s.merchant_id = $3::uuid
   AND s.collection_policy <> 'engine'
   AND s.rail_subscription_id IS NOT NULL
 ON CONFLICT (merchant_id, subscription_id) DO UPDATE
-SET reasons = '{unverified}',
-    due_at = $1::timestamptz,
-    attempts = billing.psp_reads.attempts + 1,
+SET reasons = CASE
+        WHEN $5::boolean THEN '{unverified}'::text[]
+        WHEN 'unverified' = ANY(billing.psp_reads.reasons) THEN billing.psp_reads.reasons
+        ELSE array_append(billing.psp_reads.reasons, 'unverified')
+    END,
+    due_at = CASE
+        WHEN $5::boolean OR billing.psp_reads.reasons = '{unverified}' THEN $1::timestamptz
+        ELSE billing.psp_reads.due_at
+    END,
+    attempts = CASE
+        WHEN $5::boolean OR billing.psp_reads.reasons = '{unverified}' THEN billing.psp_reads.attempts + 1
+        ELSE billing.psp_reads.attempts
+    END,
     last_read_at = $2::timestamptz,
     last_error = NULL,
     blocked_by = NULL,
@@ -534,17 +544,22 @@ type ParkInconclusivePSPReadsParams struct {
 	ReadAt     time.Time
 	MerchantID uuid.UUID
 	Ids        []uuid.UUID
+	FullRead   bool
 }
 
 // A provider read answered but could not settle the subscription: replace
 // preparatory reasons with 'unverified', clear any prior error, record
 // last_read_at, bump attempts, and schedule the next check at due_at.
+// A decision read (full_read = false) preserves any non-'unverified' reasons
+// queued while it ran (such as a person's 'requested' read) and leaves their
+// due_at untouched so they run their full read next.
 func (q *Queries) ParkInconclusivePSPReads(ctx context.Context, arg ParkInconclusivePSPReadsParams) error {
 	_, err := q.db.Exec(ctx, parkInconclusivePSPReads,
 		arg.DueAt,
 		arg.ReadAt,
 		arg.MerchantID,
 		arg.Ids,
+		arg.FullRead,
 	)
 	return err
 }

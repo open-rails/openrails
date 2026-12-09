@@ -530,7 +530,10 @@ LIMIT sqlc.arg(row_limit)::int;
 SELECT sub.price_id, sub.rail, sub.collection_policy, sub.psp_id, (sub.rail_subscription_id IS NOT NULL)::boolean AS has_rail_reference, count(*) AS subscriptions
 FROM billing.subscriptions sub
 WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND sub.price_id = ANY(sqlc.arg(price_ids)::uuid[])
-  AND sub.status IN ('active', 'past_due') AND (sub.collection_policy = 'engine' OR sub.provider_read_at IS NOT NULL) AND NOT sub.cancel_at_period_end
+  AND sub.status IN ('active', 'past_due')
+  AND (sub.collection_policy = 'engine' OR sub.provider_read_at IS NOT NULL OR sub.current_period_ends_at IS NOT NULL)
+  AND NOT EXISTS (SELECT 1 FROM billing.psp_reads pr WHERE pr.merchant_id = sub.merchant_id AND pr.subscription_id = sub.id AND 'unverified' = ANY(pr.reasons))
+  AND NOT sub.cancel_at_period_end
   AND sub.deleted_at IS NULL
 GROUP BY 1, 2, 3, 4, 5;
 

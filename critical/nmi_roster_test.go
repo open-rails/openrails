@@ -98,7 +98,7 @@ func TestNMIRoster(t *testing.T) {
 			customer := book.Customers[i].Customer
 			eventually(t, func() bool {
 				subs, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), a.alpha, "ListSubscriptions", billing.SubscriptionListParams{CustomerID: customer})
-				return err == nil && len(subs.Items) == 1 && subs.Items[0].Status == billing.SubscriptionActive && subscriptionReadState(t, a.world, subs.Items[0].ID) == "verified" && subs.Items[0].CurrentPeriodEndsAt.After(now)
+				return err == nil && len(subs.Items) == 1 && subs.Items[0].Status == billing.SubscriptionActive && subscriptionReadState(t, a.world, subs.Items[0].ID) == "verified" && subs.Items[0].CurrentPeriodEndsAt != nil && subs.Items[0].CurrentPeriodEndsAt.After(now)
 			}, 2*time.Minute, 50*time.Millisecond, "the reads the whole read's refresh made due resolve the rows")
 		}
 	})
@@ -130,7 +130,9 @@ func TestNMIRoster(t *testing.T) {
 			k := only(kept.Customer)
 			return k.Status == billing.SubscriptionActive && subscriptionReadState(t, a.world, k.ID) == "verified" && only(gone.Customer).Status == billing.SubscriptionEnded
 		}, 2*time.Minute, 50*time.Millisecond, "the reads resolve the members, and the tombstone ends its schedule")
-		require.True(t, only(kept.Customer).CurrentPeriodEndsAt.After(now))
+		keptSub := only(kept.Customer)
+		require.NotNil(t, keptSub.CurrentPeriodEndsAt)
+		require.True(t, keptSub.CurrentPeriodEndsAt.After(now))
 
 		sub := only(unheld.Customer)
 		require.Equal(t, billing.SubscriptionActive, sub.Status, "a schedule NMI holds no record of is no ended schedule")

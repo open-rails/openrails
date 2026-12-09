@@ -141,6 +141,9 @@ LIMIT 500;
 -- A provider read answered but could not settle the subscription: replace
 -- preparatory reasons with 'unverified', clear any prior error, record
 -- last_read_at, bump attempts, and schedule the next check at due_at.
+-- A decision read (full_read = false) preserves any non-'unverified' reasons
+-- queued while it ran (such as a person's 'requested' read) and leaves their
+-- due_at untouched so they run their full read next.
 INSERT INTO billing.psp_reads (merchant_id, subscription_id, psp_id, reasons, due_at, attempts, last_read_at, last_error)
 SELECT s.merchant_id, s.id, s.psp_id, '{unverified}', sqlc.arg(due_at)::timestamptz, 1, sqlc.arg(read_at)::timestamptz, NULL
 FROM billing.subscriptions s
@@ -150,9 +153,19 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   AND s.collection_policy <> 'engine'
   AND s.rail_subscription_id IS NOT NULL
 ON CONFLICT (merchant_id, subscription_id) DO UPDATE
-SET reasons = '{unverified}',
-    due_at = sqlc.arg(due_at)::timestamptz,
-    attempts = billing.psp_reads.attempts + 1,
+SET reasons = CASE
+        WHEN sqlc.arg(full_read)::boolean THEN '{unverified}'::text[]
+        WHEN 'unverified' = ANY(billing.psp_reads.reasons) THEN billing.psp_reads.reasons
+        ELSE array_append(billing.psp_reads.reasons, 'unverified')
+    END,
+    due_at = CASE
+        WHEN sqlc.arg(full_read)::boolean OR billing.psp_reads.reasons = '{unverified}' THEN sqlc.arg(due_at)::timestamptz
+        ELSE billing.psp_reads.due_at
+    END,
+    attempts = CASE
+        WHEN sqlc.arg(full_read)::boolean OR billing.psp_reads.reasons = '{unverified}' THEN billing.psp_reads.attempts + 1
+        ELSE billing.psp_reads.attempts
+    END,
     last_read_at = sqlc.arg(read_at)::timestamptz,
     last_error = NULL,
     blocked_by = NULL,

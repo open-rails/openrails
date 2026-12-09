@@ -1018,7 +1018,18 @@ func TestSubmittedRenewalGrace(t *testing.T) {
 		before := windows()
 		row := executeEngineRenewal(t, a, sub)
 		require.Equal(t, intents.StatusSucceeded, row.Status)
-		require.Equal(t, 2, windows()-before, "its grace window and its paid period")
+		require.Equal(t, 1, windows()-before, "only its new paid period; renewal grace updates in place with no extra submitted-renewal window")
+		current := subscriptionState(t, a, sub.ID, "active")
+		var graceCount int
+		var graceStart time.Time
+		var graceEnd *time.Time
+		require.NoError(t, a.pool.QueryRow(t.Context(),
+			"SELECT count(*), min(starts_at), min(ends_at) FROM "+pgx.Identifier{a.schema, "product_access"}.Sanitize()+
+				" WHERE customer_id=$1 AND source_type='grace' AND deleted_at IS NULL AND revoked_at IS NULL",
+			sub.CustomerID.UUID()).Scan(&graceCount, &graceStart, &graceEnd))
+		require.Equal(t, 1, graceCount, "one bounded grace window updated in place")
+		sameInstant(t, *current.CurrentPeriodEndsAt, graceStart)
+		require.NotNil(t, graceEnd, "bounded suspend-when-held grace")
 	})
 	t.Run("OR-J04-S90/a-sent-renewal-keeps-access-until-its-answer", func(t *testing.T) {
 		for _, late := range []bool{false, true} {
