@@ -1831,6 +1831,46 @@ type BillingProductAccess struct {
 	Provisional bool
 }
 
+// Read-only mirror of external recurring schedules observed at PSPs (NMI, Stripe, CCBill); strictly empty for engine-owned subscriptions. Updated only by PSP rosters, probes, webhooks, history reads, and confirmed provider-cancel actions.
+type BillingProviderSchedule struct {
+	MerchantID         uuid.UUID
+	PspID              uuid.UUID
+	Rail               string
+	RailSubscriptionID string
+	// Normalized identity of rail_subscription_id on its rail (billing.rail_subscription_key).
+	RailSubscriptionKey string
+	// Normalized PSP schedule status: active, past_due, paused, canceled (explicit provider tombstone/stop), or absent (missing from a plausible exhaustive roster or E_NOT_FOUND on direct probe).
+	Status string
+	// Provider's literal status string when stated; NULL when omitted or inferred.
+	RawStatus         *string
+	RemoteCustomerRef *string
+	RemotePlanID      *string
+	RemoteItemCount   *int32
+	// Recurring charge amount in native units (micros for fiat) when currency is known.
+	Amount *int64
+	// Verbatim major-unit decimal amount for rails whose recurring schedule omits currency (NMI).
+	RawAmount      *string
+	Currency       *string
+	IntervalDays   *int32
+	IntervalMonths *int32
+	PeriodStartsAt *time.Time
+	NextBillingAt  *time.Time
+	LastBilledAt   *time.Time
+	StartedAt      *time.Time
+	CanceledAt     *time.Time
+	CancelKind     *string
+	// Sanitized provider schedule record (PANs, secrets, and personal contact fields stripped) for forensics.
+	RawPayload []byte
+	// Engine-clock instant of the latest provider observation recorded on this row.
+	ObservedAt time.Time
+	// How the latest observation arrived: roster, probe, webhook, history, or action.
+	ObservationSource string
+	// Engine-clock pass start of the latest exhaustive roster that included this schedule.
+	LastRosterSeenAt *time.Time
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+}
+
 // A merchant's accounts at payment providers (PSPs), one per account on a rail (NMI, Stripe, CCBill, Solana); payments and subscriptions name theirs, and an NMI or Stripe PSP's own card vault is a custodian bound to it. Settings and credentials stay in the merchant's configuration.
 type BillingPsp struct {
 	ID         uuid.UUID

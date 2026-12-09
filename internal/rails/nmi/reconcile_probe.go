@@ -66,6 +66,11 @@ func (p *SubscriptionProber) ProbeSubscription(ctx context.Context, subj reconci
 	}
 	if liveness.Found {
 		sub := reconcile.RemoteSubscription{RailSubscriptionID: subj.RailSubscriptionID, Status: reconcile.SubscriptionStatusUnknown}
+		if liveness.Subscription != nil {
+			sub.CustomerID = strings.TrimSpace(liveness.Subscription.CustomerVaultID)
+			sub.Amount = liveness.Subscription.DeclaredAmount()
+			sub.Raw = reconcile.RawJSON(map[string]any{"source": "nmi_recurring_v5", "subscription": *liveness.Subscription})
+		}
 		if liveness.Plan != nil {
 			sub.PlanID = strings.TrimSpace(liveness.Plan.ID)
 		}

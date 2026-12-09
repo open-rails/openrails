@@ -22,6 +22,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/providerposture"
 	"github.com/open-rails/openrails/internal/railresolve"
+	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
@@ -194,8 +195,23 @@ func (h *StripeCancelAdapter) Verify(ctx context.Context, intent gen.BillingActi
 // stopped releases the slot the canceled subscription held while Stripe could
 // still bill it.
 func (h *StripeCancelAdapter) stopped(ctx context.Context, intent gen.BillingAction, psid string, evidence map[string]any) intents.Outcome {
-	if err := intents.ReleaseProviderStop(ctx, h.DB, intent, psid, timeutil.FirstClock(h.Clock).Now()); err != nil {
+	now := timeutil.FirstClock(h.Clock).Now()
+	if err := intents.ReleaseProviderStop(ctx, h.DB, intent, psid, now); err != nil {
 		return intents.Ambiguous("stripe billing stopped, but local release failed: " + err.Error())
+	}
+	if h.DB != nil && intent.PspID != nil && *intent.PspID != uuid.Nil && psid != "" {
+		rawStatus := "canceled"
+		if s, _ := evidence["stripe_status"].(string); strings.TrimSpace(s) != "" {
+			rawStatus = strings.TrimSpace(s)
+		}
+		if action, _ := evidence["action"].(string); action == "cancel_at_period_end" {
+			rawStatus = "cancel_at_period_end"
+		} else if cape, _ := evidence["cancel_at_period_end"].(bool); cape && rawStatus != "canceled" && rawStatus != "incomplete_expired" {
+			rawStatus = "cancel_at_period_end"
+		}
+		if err := reconcile.MarkProviderScheduleCanceled(ctx, h.DB.Gen(ctx), intent.MerchantID, *intent.PspID, models.RailStripe, psid, rawStatus, &now, nil, now, reconcile.ObservationSourceAction); err != nil {
+			return intents.Ambiguous("stripe billing stopped, but mirroring provider schedule failed: " + err.Error())
+		}
 	}
 	return intents.Succeeded(evidence)
 }

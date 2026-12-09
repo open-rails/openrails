@@ -10,6 +10,7 @@ import (
 
 	"github.com/open-rails/openrails/internal/db/models"
 	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
+	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/reconcile"
 )
 
@@ -128,6 +129,15 @@ func (n *nmiPSPReader) Verify(ctx context.Context, subs []*models.Subscription, 
 			case strings.TrimSpace(v5Rec.ID) == "":
 				read.Unheld = true
 				continue
+			default:
+				// NMI deletion tombstone: preserve its verbatim plan/start/vault
+				// in billing.provider_schedules without altering the empty
+				// snapshot that tells Decide the schedule is gone.
+				if n.db != nil && reconcile.IsMirrorableSubscription(sub) && sub.PspID != uuid.Nil {
+					if mErr := reconcile.MirrorProviderSchedule(ctx, n.db.Gen(ctx), sub.MerchantID, sub.PspID, reconcile.ProviderNMI, *nmiTerms(v5Rec, false, now), now, reconcile.ObservationSourceProbe, nil); mErr != nil && n.db.Log != nil {
+						n.db.Log.WarnContext(ctx, "psp reads: mirroring NMI tombstone failed", "subscription_id", sub.ID, logx.Err(mErr))
+					}
+				}
 			}
 		}
 		// Each sale carries the schedule's next date as its cycle evidence.

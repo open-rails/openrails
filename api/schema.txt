@@ -20,6 +20,7 @@ migration 0016_drop_subscription_provider_order_ref_contract.up.sql sha256:32d79
 migration 0017_backfill_approved_renewal_attempts.up.sql sha256:f75ea5661da10e64af3436cc2743b9c6a9afdcd55334ed9dc6e2bb4937147cd1
 migration 0018_solana_pay_watch_lease.up.sql sha256:5a32201c4cc88293eca2860fcf798bac7085c5a844300000c3dc508617936efa
 migration 0019_drop_merchant_cancel_windows_contract.up.sql sha256:b34693e58825a846f93623c741e5771be49933a86daa532e39a675a991079979
+migration 0020_provider_schedules.up.sql sha256:a07feef6ef5ea0108f3a66264cf00a4931c0ece0fb23573208bb28373e4e1550
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -2659,6 +2660,59 @@ table billing.products
   trigger CREATE TRIGGER immutable_product_identity BEFORE UPDATE ON billing.products FOR EACH ROW EXECUTE FUNCTION billing.guard_product_identity()
   trigger CREATE TRIGGER no_product_delete BEFORE DELETE ON billing.products FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact()
   trigger CREATE TRIGGER no_product_truncate BEFORE TRUNCATE ON billing.products FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact()
+
+table billing.provider_schedules
+  column merchant_id uuid NOT NULL
+  column psp_id uuid NOT NULL
+  column rail text NOT NULL
+  column rail_subscription_id text NOT NULL
+  column rail_subscription_key text NOT NULL GENERATED ALWAYS AS (billing.rail_subscription_key(rail, rail_subscription_id)) STORED
+  column status text NOT NULL
+  column raw_status text
+  column remote_customer_ref text
+  column remote_plan_id text
+  column remote_item_count integer
+  column amount bigint
+  column raw_amount text
+  column currency text
+  column interval_days integer
+  column interval_months integer
+  column period_starts_at timestamp with time zone
+  column next_billing_at timestamp with time zone
+  column last_billed_at timestamp with time zone
+  column started_at timestamp with time zone
+  column canceled_at timestamp with time zone
+  column cancel_kind text
+  column raw_payload jsonb
+  column observed_at timestamp with time zone NOT NULL
+  column observation_source text NOT NULL
+  column last_roster_seen_at timestamp with time zone
+  column created_at timestamp with time zone NOT NULL DEFAULT now()
+  column updated_at timestamp with time zone NOT NULL DEFAULT now()
+  constraint provider_schedules_amount_check CHECK ((amount >= 0))
+  constraint provider_schedules_amount_currency_check CHECK (((amount IS NULL) OR (currency IS NOT NULL)))
+  constraint provider_schedules_cadence_exclusive_check CHECK ((NOT ((interval_days IS NOT NULL) AND (interval_months IS NOT NULL))))
+  constraint provider_schedules_cancel_kind_check CHECK ((cancel_kind = ANY (ARRAY['user'::text, 'merchant'::text, 'expired'::text, 'chargeback'::text, 'provider'::text, 'unknown'::text])))
+  constraint provider_schedules_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
+  constraint provider_schedules_interval_days_check CHECK ((interval_days > 0))
+  constraint provider_schedules_interval_months_check CHECK (((interval_months > 0) AND (interval_months <= 1200)))
+  constraint provider_schedules_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
+  constraint provider_schedules_merchant_id_psp_id_rail_fkey FOREIGN KEY (merchant_id, psp_id, rail) REFERENCES billing.psps(merchant_id, id, rail) ON DELETE RESTRICT
+  constraint provider_schedules_observation_source_check CHECK ((observation_source = ANY (ARRAY['roster'::text, 'probe'::text, 'webhook'::text, 'history'::text, 'action'::text])))
+  constraint provider_schedules_pkey PRIMARY KEY (merchant_id, psp_id, rail_subscription_key)
+  constraint provider_schedules_rail_check CHECK ((rail = ANY (ARRAY['nmi'::text, 'stripe'::text, 'ccbill'::text])))
+  constraint provider_schedules_rail_subscription_id_check CHECK ((rail_subscription_id <> ''::text))
+  constraint provider_schedules_raw_amount_check CHECK ((raw_amount <> ''::text))
+  constraint provider_schedules_raw_payload_check CHECK ((jsonb_typeof(raw_payload) = 'object'::text))
+  constraint provider_schedules_raw_status_check CHECK ((raw_status <> ''::text))
+  constraint provider_schedules_remote_customer_ref_check CHECK ((remote_customer_ref <> ''::text))
+  constraint provider_schedules_remote_item_count_check CHECK ((remote_item_count >= 0))
+  constraint provider_schedules_remote_plan_id_check CHECK ((remote_plan_id <> ''::text))
+  constraint provider_schedules_status_check CHECK ((status = ANY (ARRAY['active'::text, 'past_due'::text, 'paused'::text, 'canceled'::text, 'absent'::text])))
+  index CREATE UNIQUE INDEX provider_schedules_pkey ON billing.provider_schedules USING btree (merchant_id, psp_id, rail_subscription_key)
+  index CREATE INDEX provider_schedules_psp_status_idx ON billing.provider_schedules USING btree (merchant_id, psp_id, status)
+  index CREATE INDEX provider_schedules_remote_customer_idx ON billing.provider_schedules USING btree (merchant_id, psp_id, remote_customer_ref) WHERE (remote_customer_ref IS NOT NULL)
+  index CREATE INDEX provider_schedules_roster_seen_idx ON billing.provider_schedules USING btree (merchant_id, psp_id, last_roster_seen_at) WHERE (status = ANY (ARRAY['active'::text, 'past_due'::text, 'paused'::text]))
 
 table billing.psp_customers
   column id uuid NOT NULL DEFAULT uuidv7()

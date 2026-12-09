@@ -28,6 +28,7 @@ import (
 	"github.com/open-rails/openrails/internal/decline"
 	identitydir "github.com/open-rails/openrails/internal/identity"
 	"github.com/open-rails/openrails/internal/lifecycle"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/payments"
@@ -65,6 +66,36 @@ type CCBillWebhookService struct {
 
 // now returns the current time from the service's clock, or time.Now() if no clock is set.
 func (s *CCBillWebhookService) now() time.Time { return timeutil.FirstClock(s.Clock).Now() }
+
+func (s *CCBillWebhookService) mirrorSchedule(ctx context.Context, d *db.DB, sub *models.Subscription, rs reconcile.RemoteSubscription, now time.Time) {
+	if d == nil || strings.TrimSpace(rs.RailSubscriptionID) == "" {
+		return
+	}
+	if sub != nil && sub.CollectionPolicy == models.CollectionPolicyEngine {
+		return
+	}
+	var merchantID, pspID uuid.UUID
+	if sub != nil {
+		merchantID, pspID = sub.MerchantID, sub.PspID
+	}
+	if merchantID == uuid.Nil {
+		if mid, ok := merchant.FromContext(ctx); ok {
+			merchantID = mid.UUID()
+		}
+	}
+	if pspID == uuid.Nil {
+		pspID = db.PSPIDFromContext(ctx)
+	}
+	if merchantID == uuid.Nil || pspID == uuid.Nil {
+		return
+	}
+	if len(rs.Raw) == 0 && len(s.Data.EventBody) > 0 {
+		rs.Raw = s.Data.EventBody
+	}
+	if err := reconcile.MirrorProviderSchedule(ctx, d.Gen(ctx), merchantID, pspID, reconcile.ProviderCCBill, rs, now, reconcile.ObservationSourceWebhook, nil); err != nil {
+		s.Log.WarnContext(ctx, "ccbill webhook: mirroring provider schedule failed", "event_type", s.Data.EventType, "rail_subscription_id", rs.RailSubscriptionID, logx.Err(err))
+	}
+}
 
 // parseCCBillDateUsingTimestamp parses a date-only field (nextRenewalDate,
 // nextRetryDate) as the END of that day, so no access gap opens.
@@ -423,6 +454,7 @@ func (s *CCBillWebhookService) handleNewSaleSuccess(ctx context.Context) error {
 	if railSubID != "" {
 		sub, err := s.SubscriptionRepo.GetByPSPSubscriptionID(ctx, string(models.RailCCBill), railSubID)
 		if err == nil {
+			s.mirrorCCBillNewSale(ctx, sub, &data)
 			s.Log.InfoContext(ctx, "CCBill NewSaleSuccess for a held membership; no-op", "subscription_id", sub.ID, "rail_subscription_id", railSubID, "transaction_id", transactionID)
 			return nil
 		}
@@ -435,6 +467,7 @@ func (s *CCBillWebhookService) handleNewSaleSuccess(ctx context.Context) error {
 		var refused *payments.CCBillSaleUnhonored
 		switch {
 		case err == nil:
+			s.mirrorCCBillNewSale(ctx, nil, &data)
 			return nil
 		case errors.As(err, &refused):
 			if alertErr := incidents.RecordLedgerRepair(ctx, s.DB, s.now(), incidents.LedgerRepair{
@@ -509,6 +542,40 @@ func (s *CCBillWebhookService) settleInvoiceSale(ctx context.Context, attemptID 
 		return &payments.CCBillSaleUnhonored{Reason: "terms_mismatch", Detail: err.Error()}
 	}
 	return s.Collector.SettleInvoiceCCBill(ctx, attemptID, sale)
+}
+
+func (s *CCBillWebhookService) mirrorCCBillNewSale(ctx context.Context, sub *models.Subscription, data *CCBillNewSaleSuccessEvent) {
+	railSubID := strings.TrimSpace(data.SubscriptionID)
+	if railSubID == "" {
+		return
+	}
+	rs := reconcile.RemoteSubscription{
+		RailSubscriptionID: railSubID,
+		Status:             reconcile.SubscriptionStatusActive,
+		RawStatus:          string(EventTypeNewSaleSuccess),
+		PlanID:             ccbillPriceLookupID(data.SubscriptionTypeID, data.FlexID),
+	}
+	if soldAt := ccbillEventPurchasedAt(data.Timestamp); soldAt != nil {
+		rs.StartedAt = soldAt
+		rs.LastBilledAt = soldAt
+	}
+	if next, err := parseCCBillDateUsingTimestamp(data.NextRenewalDate); err == nil && next != nil {
+		rs.NextBillingAt = next
+	}
+	if cur, err := requireCCBillCurrency(data.BilledCurrencyCode, "billedCurrencyCode"); err == nil {
+		rs.Currency = cur
+		rawAmt := strings.TrimSpace(data.BilledRecurringPrice)
+		if rawAmt == "" {
+			rawAmt = strings.TrimSpace(data.BilledInitialPrice)
+		}
+		if cents, err := parseCCBillAmountCents(cur, rawAmt, "billedRecurringPrice", "billedRecurringPrice", false); err == nil {
+			rs.AmountCents = int64(cents)
+		}
+	}
+	if days, err := strconv.Atoi(strings.TrimSpace(string(data.RecurringPeriod))); err == nil && days > 0 && days <= 36500 {
+		rs.IntervalDays = days
+	}
+	s.mirrorSchedule(ctx, s.DB, sub, rs, s.now())
 }
 
 // ccbillEventPurchasedAt parses a CCBill event `timestamp` ("YYYY-MM-DD
@@ -798,6 +865,25 @@ func (s *CCBillWebhookService) handleUpgradeSuccess(ctx context.Context) error {
 		if err := s.updateAccessForUpgrade(ctx, txdb, priceService, subscription, oldPriceID, newPrice); err != nil {
 			return fmt.Errorf("move access to the upgraded product: %w", err)
 		}
+		s.mirrorSchedule(ctx, txdb, subscription, reconcile.RemoteSubscription{
+			RailSubscriptionID: originalSubscriptionID,
+			Status:             reconcile.SubscriptionStatusCanceled,
+			RawStatus:          string(EventTypeUpgradeSuccess),
+			CanceledAt:         &now,
+			CancelKind:         string(models.CancelTypeUser),
+		}, now)
+		s.mirrorSchedule(ctx, txdb, subscription, reconcile.RemoteSubscription{
+			RailSubscriptionID: ccBillSubID,
+			Status:             reconcile.SubscriptionStatusActive,
+			RawStatus:          string(EventTypeUpgradeSuccess),
+			PlanID:             priceLookupID,
+			AmountCents:        int64(recurringCents),
+			Currency:           currencyValue,
+			IntervalDays:       recurringDays,
+			LastBilledAt:       purchasedAt,
+			NextBillingAt:      periodEnd,
+			StartedAt:          purchasedAt,
+		}, now)
 
 		{
 			notification := &models.NotificationEvent{
@@ -929,6 +1015,12 @@ func (s *CCBillWebhookService) handleBillingDateChange(ctx context.Context) erro
 			return fmt.Errorf("failed to get subscription: %w", err)
 		}
 		s.Log.InfoContext(ctx, "CCBill moved the next rebill date; the paid period is unchanged", "subscription_id", sub.ID, "rail_subscription_id", data.SubscriptionID, "next_rebill", next, "current_period_ends_at", sub.CurrentPeriodEndsAt)
+		s.mirrorSchedule(ctx, db.NewWithPgxTx(s.Log, tx), sub, reconcile.RemoteSubscription{
+			RailSubscriptionID: strings.TrimSpace(data.SubscriptionID),
+			Status:             reconcile.SubscriptionStatusActive,
+			RawStatus:          string(EventTypeBillingDateChange),
+			NextBillingAt:      next,
+		}, s.now())
 		return webhooks.MarkWebhookProcessedInTx(ctx, tx)
 	})
 }
@@ -996,8 +1088,18 @@ func (s *CCBillWebhookService) handleUserReactivation(ctx context.Context) error
 			// Its cancel may still be on its way (CCBill retries a failed
 			// post): the reactivation is kept so that cancel is held.
 			s.Log.InfoContext(ctx, "CCBill UserReactivation on a live subscription; access follows payments", "subscription_id", sub.ID, "status", sub.Status)
+			rs := reconcile.RemoteSubscription{RailSubscriptionID: railSubID, Status: reconcile.SubscriptionStatusActive, RawStatus: string(EventTypeUserReactivation)}
+			if next, err := parseCCBillDateUsingTimestamp(data.NextRenewalDate); err == nil && next != nil {
+				rs.NextBillingAt = next
+			}
+			s.mirrorSchedule(ctx, d, sub, rs, s.now())
 			return subscriptionlog.Reactivated(ctx, d.Gen(ctx), sub.MerchantID, sub.ID, s.now(), subscriptionlog.By(ctx, ccbillReactivated))
 		}
+		rs := reconcile.RemoteSubscription{RailSubscriptionID: railSubID, Status: reconcile.SubscriptionStatusActive, RawStatus: string(EventTypeUserReactivation)}
+		if next, err := parseCCBillDateUsingTimestamp(data.NextRenewalDate); err == nil && next != nil {
+			rs.NextBillingAt = next
+		}
+		s.mirrorSchedule(ctx, d, sub, rs, s.now())
 		changed, err := s.ccbillMirrorTransition(ctx, d, sub, lifecycle.Resume{At: s.now()}, ccbillNotice{})
 		if errors.Is(err, lifecycle.ErrIllegal) {
 			return raiseCCBillIncident(ctx, d, sub, ccbillReactivationUnapplied,
@@ -1216,6 +1318,14 @@ func (s *CCBillWebhookService) handleVoid(ctx context.Context) error {
 				if err != nil {
 					return fmt.Errorf("cancel voided subscription %s: %w", voided.ID, err)
 				}
+				now := s.now()
+				s.mirrorSchedule(ctx, txdb, voided, reconcile.RemoteSubscription{
+					RailSubscriptionID: strings.TrimSpace(pSubscriptionID),
+					Status:             reconcile.SubscriptionStatusCanceled,
+					RawStatus:          string(EventTypeVoid),
+					CanceledAt:         &now,
+					CancelKind:         string(models.CancelTypeMerchant),
+				}, now)
 			}
 		} else if canonicalVoidRef != "" {
 			unknownCharge = true
@@ -1362,6 +1472,14 @@ func (s *CCBillWebhookService) handleChargeback(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("cancel charged-back subscription %s: %w", sub.ID, err)
 		}
+		now := s.now()
+		s.mirrorSchedule(ctx, txdb, sub, reconcile.RemoteSubscription{
+			RailSubscriptionID: strings.TrimSpace(pSubscriptionID),
+			Status:             reconcile.SubscriptionStatusCanceled,
+			RawStatus:          string(EventTypeChargeback),
+			CanceledAt:         &now,
+			CancelKind:         string(models.CancelTypeChargeback),
+		}, now)
 		if ledgerErr != nil {
 			var originalPaymentID *uuid.UUID
 			if originalPayment != nil {
@@ -1588,6 +1706,19 @@ func (s *CCBillWebhookService) handleRenewalSuccessInternal(ctx context.Context,
 				return err
 			}
 		}
+		rs := reconcile.RemoteSubscription{
+			RailSubscriptionID: strings.TrimSpace(railSubID),
+			Status:             reconcile.SubscriptionStatusActive,
+			RawStatus:          string(EventTypeRenewalSuccess),
+			AmountCents:        int64(billedAmountCents),
+			Currency:           currencyValue,
+			LastBilledAt:       at,
+			NextBillingAt:      announced,
+		}
+		if terms, ok := ccbillRenewalTerms(data, transactionID, currencyValue, *at); ok && terms.CycleDays > 0 {
+			rs.IntervalDays = terms.CycleDays
+		}
+		s.mirrorSchedule(ctx, d, sub, rs, s.now())
 		return s.lifecycleIn(d).RenewMembership(ctx, params)
 
 	})
@@ -1758,6 +1889,12 @@ func (s *CCBillWebhookService) handleRenewalFailure(ctx context.Context) error {
 		if _, err := s.ccbillMirrorTransition(ctx, d, sub, lifecycle.RenewalDeclined{PeriodStart: period, Bucket: lifecycle.Retry, At: now}, ccbillNotice{suppressNotices: true}); err != nil {
 			return err
 		}
+		s.mirrorSchedule(ctx, d, sub, reconcile.RemoteSubscription{
+			RailSubscriptionID: strings.TrimSpace(railSubID),
+			Status:             reconcile.SubscriptionStatusPastDue,
+			RawStatus:          string(EventTypeRenewalFailure),
+			NextBillingAt:      nextRetryAt,
+		}, now)
 		if !unpaid || sub.Status != models.StatusPastDue {
 			s.Log.InfoContext(ctx, "CCBill RenewalFailure changes nothing: the period is paid or the membership ended", "subscription_id", sub.ID, "status", sub.Status, "renewal_date", data.RenewalDate)
 			return s.recordCCBillDecline(ctx, d, sub, bill.PeriodStart, &placed.Invoice.ID, transactionID, *at, answer)
@@ -1881,6 +2018,15 @@ func (s *CCBillWebhookService) handleCancel(ctx context.Context) error {
 		}
 		ev := lifecycle.Event(cancel)
 		_, err = s.ccbillMirrorTransition(ctx, d, sub, ev, notice)
+		if err == nil {
+			s.mirrorSchedule(ctx, d, sub, reconcile.RemoteSubscription{
+				RailSubscriptionID: strings.TrimSpace(data.SubscriptionID),
+				Status:             reconcile.SubscriptionStatusCanceled,
+				RawStatus:          string(EventTypeCancellation),
+				CanceledAt:         &canceled,
+				CancelKind:         string(cancel.Kind),
+			}, now)
+		}
 		return err
 	})
 }
@@ -1930,11 +2076,21 @@ func (s *CCBillWebhookService) handleExpiration(ctx context.Context) error {
 		return err
 	}
 	now := s.now()
-	return s.ccbillMirrorEvent(ctx, data.SubscriptionID, func(sub *models.Subscription) lifecycle.Event {
+	if err := s.ccbillMirrorEvent(ctx, data.SubscriptionID, func(sub *models.Subscription) lifecycle.Event {
 		if sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.After(now) {
 			s.Log.WarnContext(ctx, "Ignoring CCBill expiration inside a paid period", "subscription_id", sub.ID, "current_period_ends_at", sub.CurrentPeriodEndsAt)
 			return nil
 		}
 		return lifecycle.Cancel{Kind: lifecycle.CancelUnknown, At: now}
-	}, ccbillNotice{revoke: models.AccessRevokeAdmin, ended: subscriptions.SubscriptionEndReasonAccessEnded, providerStopped: true})
+	}, ccbillNotice{revoke: models.AccessRevokeAdmin, ended: subscriptions.SubscriptionEndReasonAccessEnded, providerStopped: true}); err != nil {
+		return err
+	}
+	s.mirrorSchedule(ctx, s.DB, nil, reconcile.RemoteSubscription{
+		RailSubscriptionID: strings.TrimSpace(data.SubscriptionID),
+		Status:             reconcile.SubscriptionStatusCanceled,
+		RawStatus:          string(EventTypeExpiration),
+		CanceledAt:         &now,
+		CancelKind:         string(models.CancelTypeExpired),
+	}, now)
+	return nil
 }

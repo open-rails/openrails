@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
+	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/payments"
@@ -124,6 +125,25 @@ func (s *NMIConvergeService) convergeHeld(ctx context.Context, rail string, sub 
 		// Provider API down: the queued job IS the dirty mark — retry later.
 		return sub.CustomerID, fmt.Errorf("nmi converge: probe %s: %w", sub.RailSubscriptionID, err)
 	}
+	if s.DB != nil && reconcile.IsMirrorableSubscription(sub) && sub.PspID != uuid.Nil {
+		q := s.DB.Gen(ctx)
+		switch {
+		case len(snap.Subscriptions) > 0:
+			for _, rs := range snap.Subscriptions {
+				if mErr := reconcile.MirrorProviderSchedule(ctx, q, sub.MerchantID, sub.PspID, reconcile.ProviderNMI, rs, now, reconcile.ObservationSourceWebhook, nil); mErr != nil {
+					s.Log.WarnContext(ctx, "nmi converge: mirroring provider schedule failed", "rail_subscription_id", sub.RailSubscriptionID, logx.Err(mErr))
+				}
+			}
+		case snap.Coverage.SubscriptionsExhaustive:
+			if mErr := reconcile.MarkProviderScheduleCanceled(ctx, q, sub.MerchantID, sub.PspID, models.RailNMI, sub.RailSubscriptionID, "deleted", nil, nil, now, reconcile.ObservationSourceWebhook); mErr != nil {
+				s.Log.WarnContext(ctx, "nmi converge: mirroring deleted schedule failed", "rail_subscription_id", sub.RailSubscriptionID, logx.Err(mErr))
+			}
+		case !snap.Capabilities.Subscriptions:
+			if mErr := reconcile.MarkProviderScheduleAbsent(ctx, q, sub.MerchantID, sub.PspID, models.RailNMI, sub.RailSubscriptionID, now, reconcile.ObservationSourceWebhook); mErr != nil {
+				s.Log.WarnContext(ctx, "nmi converge: mirroring absent schedule failed", "rail_subscription_id", sub.RailSubscriptionID, logx.Err(mErr))
+			}
+		}
+	}
 	periodEnd, fetched := sub.CurrentPeriodEndsAt, len(snap.Transactions)
 	res, err := reconcile.ConvergeSubscriptionFromSnapshot(ctx, s.Log, s.DB, s.SubscriptionLifecycleService, sub, snap, now, 0)
 	if err != nil {
@@ -148,10 +168,30 @@ func (s *NMIConvergeService) convergeUnheld(ctx context.Context, rail, reference
 		return uuid.Nil, fmt.Errorf("nmi converge: read unheld %s: %w", reference, err)
 	}
 	if !found {
+		if s.DB != nil && strings.TrimSpace(remote.ID) != "" {
+			if pspID := db.PSPIDFromContext(ctx); pspID != uuid.Nil {
+				if mid, ok := merchant.FromContext(ctx); ok {
+					if mErr := reconcile.MirrorProviderSchedule(ctx, s.DB.Gen(ctx), mid.UUID(), pspID, reconcile.ProviderNMI, *nmiTerms(remote, false, now), now, reconcile.ObservationSourceWebhook, nil); mErr != nil {
+						s.Log.WarnContext(ctx, "nmi converge: mirroring unheld deleted schedule failed", "rail_subscription_id", remote.ID, logx.Err(mErr))
+					}
+				}
+			}
+		}
 		// One-time sale, order id, or a subscription NMI deleted: the purchase
 		// path and the import own those.
 		s.Log.InfoContext(ctx, "nmi converge: reference resolves to no local or live provider subscription; nothing to converge", "rail", rail, "subscription_reference", reference)
 		return uuid.Nil, webhooks.ForgetUnplacedSubscription(ctx, s.DB, rail, reference)
+	}
+	if s.DB != nil {
+		if pspID := db.PSPIDFromContext(ctx); pspID != uuid.Nil {
+			if mid, ok := merchant.FromContext(ctx); ok {
+				if rs, rErr := RemoteSubscription(remote, now); rErr == nil {
+					if mErr := reconcile.MirrorProviderSchedule(ctx, s.DB.Gen(ctx), mid.UUID(), pspID, reconcile.ProviderNMI, rs, now, reconcile.ObservationSourceWebhook, nil); mErr != nil {
+						s.Log.WarnContext(ctx, "nmi converge: mirroring unheld live schedule failed", "rail_subscription_id", rs.RailSubscriptionID, logx.Err(mErr))
+					}
+				}
+			}
+		}
 	}
 	if book := remote.BookID(); book != "" {
 		// An OpenRails book made it: this one (its purchase stamps it) or

@@ -6,8 +6,12 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/incidents"
@@ -22,6 +26,10 @@ import (
 // subscription to the next pass, as does a fetcher that cannot re-read it: an
 // unconfirmed absence never ends a subscription.
 func confirmRosterAbsences(ctx context.Context, logger *slog.Logger, provider Provider, fetcher RailFetcher, findings []Finding) []Finding {
+	return confirmRosterAbsencesMirror(ctx, logger, nil, uuid.Nil, uuid.Nil, provider, fetcher, findings, time.Time{})
+}
+
+func confirmRosterAbsencesMirror(ctx context.Context, logger *slog.Logger, database *db.DB, merchantID, pspID uuid.UUID, provider Provider, fetcher RailFetcher, findings []Finding, now time.Time) []Finding {
 	if !TraitsFor(provider).AbsenceMeansCanceled {
 		return findings
 	}
@@ -42,10 +50,20 @@ func confirmRosterAbsences(ctx context.Context, logger *slog.Logger, provider Pr
 		case err != nil:
 			logger.WarnContext(ctx, "reconcile: schedule re-read failed; its absence from the roster waits for the next pass", logx.Err(err), "rail_subscription_id", id)
 		case deleted:
+			if database != nil && merchantID != uuid.Nil && pspID != uuid.Nil {
+				if mErr := MarkProviderScheduleCanceled(ctx, database.Gen(ctx), merchantID, pspID, models.Rail(provider), id, "deleted", nil, nil, now, ObservationSourceProbe); mErr != nil {
+					logger.WarnContext(ctx, "reconcile: mirroring confirmed schedule tombstone failed", logx.Err(mErr), "rail_subscription_id", id)
+				}
+			}
 			f.RemoteEvidence = maps.Clone(f.RemoteEvidence)
 			f.RemoteEvidence["deleted"] = true
 			out = append(out, f)
 		case !found:
+			if database != nil && merchantID != uuid.Nil && pspID != uuid.Nil {
+				if mErr := MarkProviderScheduleAbsent(ctx, database.Gen(ctx), merchantID, pspID, models.Rail(provider), id, now, ObservationSourceProbe); mErr != nil {
+					logger.WarnContext(ctx, "reconcile: mirroring absent schedule probe failed", logx.Err(mErr), "rail_subscription_id", id)
+				}
+			}
 			out = append(out, Finding{Provider: provider, Type: FindingProviderRecordAbsent, SubjectKey: "subscription:" + f.SubjectKey,
 				Severity: SeverityHigh, Status: FindingStatusRequiresReview, LocalEvidence: f.LocalEvidence,
 				RemoteEvidence:    map[string]any{"rail_subscription_id": id, "found": false},

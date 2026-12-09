@@ -185,6 +185,21 @@ func (q *Queries) DeletePSPSyncState(ctx context.Context, arg DeletePSPSyncState
 	return err
 }
 
+const deleteProviderSchedulesForPSP = `-- name: DeleteProviderSchedulesForPSP :exec
+DELETE FROM billing.provider_schedules
+WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
+`
+
+type DeleteProviderSchedulesForPSPParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+}
+
+func (q *Queries) DeleteProviderSchedulesForPSP(ctx context.Context, arg DeleteProviderSchedulesForPSPParams) error {
+	_, err := q.db.Exec(ctx, deleteProviderSchedulesForPSP, arg.MerchantID, arg.PspID)
+	return err
+}
+
 const getPSP = `-- name: GetPSP :one
 SELECT id, merchant_id, key, rail, environment, account_id, credentials_validated_at, webhook_endpoint_id, created_at, updated_at, credential_fingerprint, credential_duplicate_at, superseded_at, live, webhook_digest FROM billing.psps
 WHERE psps.merchant_id = $2::uuid AND id = $1

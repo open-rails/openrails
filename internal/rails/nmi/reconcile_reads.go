@@ -158,6 +158,7 @@ func (n *nmiPSPReader) StreamBootstrap(ctx context.Context, opts reconcile.Strea
 	}
 	liveSubs := map[string]nmiint.V5Subscription{}
 	landedCustSeen := map[uuid.UUID]bool{}
+	passStartedAt := n.now().UTC()
 	var pages int
 	var callbackErr error
 	err := n.client.PageSubscriptions(nmiint.Bulk(ctx), func(page []nmiint.V5Subscription) error {
@@ -181,6 +182,9 @@ func (n *nmiPSPReader) StreamBootstrap(ctx context.Context, opts reconcile.Strea
 		}
 		if len(keys) == 0 {
 			return nil
+		}
+		if n.db != nil && n.merchantID != uuid.Nil && n.pspID != uuid.Nil {
+			n.mirrorRosterPage(ctx, page, passStartedAt)
 		}
 		if onPage != nil {
 			pageReader := &nmiPSPReader{
@@ -238,6 +242,11 @@ func (n *nmiPSPReader) StreamBootstrap(ctx context.Context, opts reconcile.Strea
 	}
 	walked := opts.LandGaps && n.db != nil
 	n.rosterCache.putSubsMeta(n.merchantID, n.pspID, liveSubs, walked, opts.DeferTransactions, n.now())
+	if n.db != nil && n.merchantID != uuid.Nil && n.pspID != uuid.Nil && len(liveSubs) > 0 {
+		if _, _, sErr := reconcile.SweepAbsentProviderSchedules(ctx, n.db, n.merchantID, n.pspID, reconcile.ProviderNMI, passStartedAt, len(liveSubs), reconcile.RosterBreaker{}); sErr != nil && n.db.Log != nil {
+			n.db.Log.WarnContext(ctx, "psp reads: provider schedule absence sweep after NMI roster stream failed", "psp_id", n.pspID, logx.Err(sErr))
+		}
+	}
 	if opts.DeferTransactions {
 		n.streamCards = true
 	}
@@ -410,6 +419,13 @@ func (n *nmiPSPReader) WalkRoster(ctx context.Context, psp uuid.UUID, now time.T
 		roster, err = n.rosterOnce(ctx)
 		if err != nil {
 			return nil, nil, err
+		}
+	}
+	if n.db != nil && n.merchantID != uuid.Nil && len(roster) > 0 {
+		passStartedAt := now.UTC()
+		n.mirrorRosterPage(ctx, roster, passStartedAt)
+		if _, _, sErr := reconcile.SweepAbsentProviderSchedules(ctx, n.db, n.merchantID, psp, reconcile.ProviderNMI, passStartedAt, len(roster), reconcile.RosterBreaker{}); sErr != nil && n.db.Log != nil {
+			n.db.Log.WarnContext(ctx, "psp reads: provider schedule absence sweep after NMI roster walk failed", "psp_id", psp, logx.Err(sErr))
 		}
 	}
 	byID := make(map[string]nmiint.V5Subscription, len(roster))
@@ -789,11 +805,29 @@ func (n *nmiPSPReader) readRecords(ctx context.Context, reads []*nmiRead, now ti
 	return held, false
 }
 
+func (n *nmiPSPReader) mirrorRosterPage(ctx context.Context, page []nmiint.V5Subscription, passStartedAt time.Time) {
+	if n.db == nil || n.merchantID == uuid.Nil || n.pspID == uuid.Nil || len(page) == 0 {
+		return
+	}
+	q := n.db.Gen(ctx)
+	for _, s := range page {
+		rs, err := RemoteSubscription(s, passStartedAt)
+		if err != nil {
+			continue
+		}
+		seenAt := passStartedAt
+		if mErr := reconcile.MirrorProviderSchedule(ctx, q, n.merchantID, n.pspID, reconcile.ProviderNMI, rs, passStartedAt, reconcile.ObservationSourceRoster, &seenAt); mErr != nil && n.db.Log != nil {
+			n.db.Log.WarnContext(ctx, "psp reads: mirroring NMI roster schedule failed", "psp_id", n.pspID, "rail_subscription_id", rs.RailSubscriptionID, logx.Err(mErr))
+		}
+	}
+}
+
 // nmiTerms is NMI's record of a schedule: ended when NMI deleted it (its
 // tombstone keeps its plan and start).
 func nmiTerms(rec nmiint.V5Subscription, live bool, now time.Time) *reconcile.RemoteSubscription {
 	t := reconcile.RemoteSubscription{RailSubscriptionID: strings.TrimSpace(rec.ID), Status: reconcile.SubscriptionStatusExpired, RawStatus: strings.TrimSpace(rec.DelayedCondition),
-		CustomerID: strings.TrimSpace(rec.CustomerVaultID), Amount: rec.DeclaredAmount(), Paused: rec.Paused()}
+		CustomerID: strings.TrimSpace(rec.CustomerVaultID), Amount: rec.DeclaredAmount(), Paused: rec.Paused(),
+		Raw: reconcile.RawJSON(map[string]any{"source": "nmi_recurring_v5", "subscription": rec})}
 	if rec.Plan != nil {
 		t.PlanID = strings.TrimSpace(rec.Plan.ID)
 		t.IntervalDays, _ = strconv.Atoi(strings.TrimSpace(rec.Plan.DayFrequency))

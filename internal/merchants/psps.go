@@ -616,6 +616,9 @@ func (s *Service) deletePSPRow(ctx context.Context, id billing.MerchantID, pspID
 		if err := q.DeletePSPReadsForPSP(ctx, gen.DeletePSPReadsForPSPParams{MerchantID: id.UUID(), PspID: pspID}); err != nil {
 			return err
 		}
+		if err := q.DeleteProviderSchedulesForPSP(ctx, gen.DeleteProviderSchedulesForPSPParams{MerchantID: id.UUID(), PspID: pspID}); err != nil {
+			return err
+		}
 		if err := q.DeletePSPIncidents(ctx, gen.DeletePSPIncidentsParams{MerchantID: id.UUID(), PspID: pspID}); err != nil {
 			return err
 		}

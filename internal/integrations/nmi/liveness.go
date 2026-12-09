@@ -273,6 +273,9 @@ type RecurringLiveness struct {
 	NextChargeDate time.Time
 	// Plan is the subscription's copy of its plan, nil when it names none.
 	Plan *V5Plan
+	// Subscription is the raw v5 schedule record when NMI returned one (live or
+	// deletion tombstone), nil on E_NOT_FOUND.
+	Subscription *V5Subscription
 }
 
 // GetRecurringLiveness reads GET /v5/subscriptions/{id} and reports whether
@@ -285,6 +288,10 @@ func (c *NMIClient) GetRecurringLiveness(ctx context.Context, subscriptionID str
 	sub, found, err := c.GetSubscription(ctx, subscriptionID)
 	if err != nil {
 		return out, err
+	}
+	if strings.TrimSpace(sub.ID) != "" {
+		cp := sub
+		out.Subscription = &cp
 	}
 	if !found {
 		out.Deleted = strings.TrimSpace(sub.ID) != ""

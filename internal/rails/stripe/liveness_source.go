@@ -86,6 +86,9 @@ type StripeLivenessRecord struct {
 	// a price change is paid only by an invoice for the new price.
 	LatestInvoicePriceIDs []string
 	latestInvoiceRaw      json.RawMessage
+	// Raw preserves the verbatim Stripe subscription JSON object returned by
+	// GET /v1/subscriptions/{id} for provider_schedules mirroring.
+	Raw json.RawMessage
 }
 
 // HTTPStripeLivenessProber is the production prober over the Stripe REST API.
@@ -195,6 +198,7 @@ func parseStripeLivenessSubscription(body []byte) (StripeLivenessRecord, error) 
 		CancellationReason: strings.TrimSpace(env.CancellationDetails.Reason),
 		CustomerID:         strings.TrimSpace(env.Customer),
 		Metadata:           env.Metadata,
+		Raw:                append(json.RawMessage(nil), body...),
 	}
 	if env.CanceledAt > 0 {
 		rec.CanceledAt = time.Unix(env.CanceledAt, 0).UTC()
@@ -483,6 +487,7 @@ func StripeSnapshotFromLiveness(railSubID string, rec StripeLivenessRecord, now 
 		Paused:             rec.Status == "paused",
 		CustomerID:         rec.CustomerID,
 		PlanID:             rec.PriceID,
+		Raw:                rec.Raw,
 	}
 	if !rec.CurrentPeriodEnd.IsZero() {
 		end := rec.CurrentPeriodEnd
