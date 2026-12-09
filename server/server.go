@@ -385,6 +385,9 @@ func (s *Server) Routes() ([]embedded.Route, error) {
 // owner's setup link. /health/ready fails until it succeeds. Close stops it.
 func (s *Server) Start(ctx context.Context) error {
 	s.surface.Starting()
+	if _, err := s.cp.ReconcilePairedTestBooks(ctx); err != nil {
+		return fmt.Errorf("server: backfill paired test books: %w", err)
+	}
 	if err := s.engine.Start(ctx); err != nil {
 		return err
 	}
@@ -415,6 +418,11 @@ func (s *Server) run(ctx context.Context, workers bool) (err error) {
 		defer cancel()
 		err = errors.Join(err, s.Close(closeCtx))
 	}()
+	if !workers {
+		if _, err := s.cp.ReconcilePairedTestBooks(ctx); err != nil {
+			return fmt.Errorf("server: backfill paired test books: %w", err)
+		}
+	}
 	// New bound the job producer, so a process that only serves queues
 	// through it; Start binds and runs the workers.
 	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", s.cfg.Addr())

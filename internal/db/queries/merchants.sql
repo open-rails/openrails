@@ -55,6 +55,16 @@ SET paired_merchant_id = sqlc.arg(paired_merchant_id)::uuid,
     updated_at = now()
 WHERE id = sqlc.arg(id)::uuid;
 
+-- name: ListUnpairedGroupBoundLiveMerchantIDs :many
+SELECT id
+FROM billing.merchants
+WHERE status = 'active'
+  AND deleted_at IS NULL
+  AND environment = 'live'
+  AND paired_merchant_id IS NULL
+  AND permission_group_id IS NOT NULL
+ORDER BY created_at, id;
+
 -- name: RecordPurgeInventory :one
 INSERT INTO billing.maintenance_runs (merchant_id, kind, status, inventory_manifest, inventory_total_rows, finished_at)
 VALUES (sqlc.arg(merchant_id)::uuid, 'purge_inventory', 'completed', sqlc.arg(manifest)::jsonb,

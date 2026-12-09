@@ -5399,6 +5399,82 @@ describe("live and test merchant environment switching and visual indicators", (
       [["m_solo_1", "live"]]
     )
 
+    // Switcher entries collapse paired live + test books into one logical merchant.
+    const entriesWhenTestActive = envMod.switcherMerchantEntries(
+      [testMerchant, soloLiveMerchant, liveMerchant, soloTestMerchant],
+      testMerchant,
+      false
+    )
+    assert.equal(entriesWhenTestActive.length, 3)
+    assert.deepEqual(
+      entriesWhenTestActive.map((e) => ({
+        slug: e.slug,
+        targetId: e.target.id,
+        active: e.active,
+        paired: e.paired,
+        testOnly: e.testOnly,
+      })),
+      [
+        {
+          slug: "acme",
+          targetId: "m_test_1",
+          active: true,
+          paired: true,
+          testOnly: false,
+        },
+        {
+          slug: "solo",
+          targetId: "m_solo_1",
+          active: false,
+          paired: false,
+          testOnly: false,
+        },
+        {
+          slug: "sandbox-only",
+          targetId: "m_solo_test",
+          active: false,
+          paired: false,
+          testOnly: true,
+        },
+      ]
+    )
+
+    // When switching from another merchant or Deployment scope, paired entries target Live.
+    const entriesFromDeployment = envMod.switcherMerchantEntries(
+      [testMerchant, liveMerchant, soloLiveMerchant],
+      testMerchant,
+      true
+    )
+    assert.equal(entriesFromDeployment.length, 2)
+    assert.equal(entriesFromDeployment[0].slug, "acme")
+    assert.equal(entriesFromDeployment[0].active, false)
+    assert.equal(entriesFromDeployment[0].target.id, "m_live_1")
+    assert.equal(entriesFromDeployment[0].testOnly, false)
+
+    // A single paired merchant (without Deployment scope or newMerchantHref) omits a redundant dropdown trigger
+    // while keeping the header Live/Test toggle active.
+    const singlePairedShellHtml = renderToStaticMarkup(
+      React.createElement(
+        AdminShell,
+        {
+          navigation: { pathname: "/admin/billing", search: "", navigate: () => {} },
+          merchant: liveMerchant,
+          merchants: [liveMerchant, testMerchant],
+          onMerchantChange: () => {},
+          sections: [
+            { label: "Billing", items: [{ title: "Overview", href: "/admin/billing" }] },
+          ],
+        },
+        React.createElement("div", null, "Single paired merchant body")
+      )
+    )
+    assert.ok(singlePairedShellHtml.includes("data-environment-toggle"))
+    assert.equal(
+      singlePairedShellHtml.includes('data-scope="merchant"'),
+      false,
+      "a single deduplicated merchant without Deployment scope should not render a 1-item dropdown trigger"
+    )
+
     // Verify EnvironmentToggle invokes onMerchantChange with the paired twin in both directions.
     const captureToggle = (props) => {
       let tree

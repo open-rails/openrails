@@ -284,3 +284,43 @@ func TestConsoleMerchantsExposesEnvironmentAndPairing(t *testing.T) {
 		t.Fatalf("solo merchant = %+v, want unpaired live", page.Data[2])
 	}
 }
+
+func TestConsoleCreateMerchantMapsConflictToHTTP409(t *testing.T) {
+	const issuer = "https://auth.example"
+	rootScope := billingauth.Scope{Authority: issuer, ID: "root"}
+	s := &Server{
+		auth: stubConsoleAuth{
+			root: rootScope,
+			by: map[string]stubConsoleVerified{
+				"owner": {
+					id: billingauth.Identity{
+						Issuer:      issuer,
+						Subject:     "owner-1",
+						SubjectKind: billingauth.SubjectUser,
+						Invoker:     billingauth.Invoker{Issuer: issuer, ID: "owner-1"},
+						Credential:  billingauth.Credential{Kind: billingauth.CredentialSession, ID: "sess-owner"},
+					},
+					perms: map[string]bool{
+						"root:" + string(billing.RootMerchantsCreate): true,
+					},
+				},
+			},
+		},
+		consoleDir: &stubConsoleDirectory{issuer: issuer},
+		provision: func(context.Context, billing.ProvisionMerchantParams) (*billing.ProvisionMerchantResult, error) {
+			return nil, billing.ErrConflict
+		},
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/admin/merchants", strings.NewReader(`{"name":"wedged-shop"}`))
+	req.Header.Set("Authorization", "Bearer owner")
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	s.consoleCreateMerchant(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want 409; body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), string(billing.CodeResourceConflict)) {
+		t.Fatalf("body = %s, want code %s", rec.Body.String(), billing.CodeResourceConflict)
+	}
+}

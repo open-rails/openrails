@@ -45,9 +45,11 @@ func TestMerchantHost(t *testing.T) {
 		m := hostProvision(t, w, "host-shop")
 		require.True(t, m.Created)
 		require.Equal(t, m.MerchantID.String(), m.GroupID)
+		require.NotNil(t, m.PairedMerchantID, "provisioning a live merchant auto-pairs a test book")
 		replay := hostProvision(t, w, "host-shop")
 		require.False(t, replay.Created)
 		require.Equal(t, m.MerchantID, replay.MerchantID)
+		require.Equal(t, m.PairedMerchantID, replay.PairedMerchantID)
 		var entry billing.Merchant
 		w.command(t, map[string]any{"Op": "host-get", "Merchant": m.MerchantID}, &entry)
 		require.Equal(t, "host-shop", entry.Slug)
@@ -69,8 +71,14 @@ func TestMerchantHost(t *testing.T) {
 		require.Equal(t, "host-renamed", found.Name)
 		var page billing.ListPage[billing.Merchant]
 		w.command(t, map[string]any{"Op": "host-list", "Body": billing.MerchantListParams{Query: "host-renamed"}}, &page)
-		require.Len(t, page.Items, 1)
-		require.Equal(t, m.MerchantID, page.Items[0].ID)
+		require.Len(t, page.Items, 2)
+		listedByID := map[billing.MerchantID]billing.Merchant{}
+		for _, item := range page.Items {
+			listedByID[item.ID] = item
+		}
+		require.Contains(t, listedByID, m.MerchantID)
+		require.Contains(t, listedByID, *m.PairedMerchantID)
+		require.Equal(t, "host-renamed", listedByID[*m.PairedMerchantID].Slug)
 	})
 	t.Run("OR-J32-S02/concurrent-name-claim-has-one-winner-and-renames-again-at-once", func(t *testing.T) {
 		w := newStandaloneWorld(t)
@@ -257,7 +265,7 @@ func TestMerchantHost(t *testing.T) {
 		holds(t, func() bool { return !strings.Contains(log.String(), "retrying in the background") }, 5*time.Second, 200*time.Millisecond, "a name another's merchant holds is not retried: %s", log)
 
 		bound := map[string]bool{}
-		rows, err := w.pool.Query(t.Context(), "SELECT slug, manifest_bound_at IS NOT NULL FROM "+pgx.Identifier{w.schema, "merchants"}.Sanitize())
+		rows, err := w.pool.Query(t.Context(), "SELECT slug, manifest_bound_at IS NOT NULL FROM "+pgx.Identifier{w.schema, "merchants"}.Sanitize()+" WHERE environment = 'live'")
 		require.NoError(t, err)
 		for rows.Next() {
 			var slug string
@@ -450,7 +458,10 @@ products:
 		require.Equal(t, 1, created, "claims sent at once never exceed the allowance")
 		var members []billing.UserMerchant
 		w.command(t, map[string]any{"Op": "host-memberships", "ID": owner}, &members)
-		require.Len(t, members, 1, "the user owns one merchant")
+		require.Len(t, members, 2, "the user owns one merchant (its paired live and test books)")
+		require.Equal(t, members[0].Slug, members[1].Slug)
+		require.NotNil(t, members[0].PairedMerchantID)
+		require.Equal(t, members[1].ID, *members[0].PairedMerchantID)
 	})
 	t.Run("OR-J32-S15/under-a-creation-policy-a-user-whose-email-is-unverified-claims-no-merchant", func(t *testing.T) {
 		w := newStandaloneWorld(t, func(s map[string]any) { s["MerchantCreation"] = true })
@@ -952,6 +963,7 @@ products:
 		var created billing.Merchant
 		run(&created, "merchants", "create", "sandbox", "--display-name", "Sandbox")
 		require.Equal(t, "sandbox", created.Slug)
+		require.NotNil(t, created.PairedMerchantID, "cli create auto-pairs a test book")
 		require.NotNil(t, created.DisplayName)
 		require.Equal(t, "Sandbox", *created.DisplayName)
 		var doc struct {
@@ -959,6 +971,11 @@ products:
 		}
 		require.NotZero(t, vault.Get(t, "openrails/merchants/"+created.ID.String()+"/merchant", &doc), "the merchant document is Vault's")
 		require.Equal(t, "Sandbox", doc.DisplayName)
+		var testDoc struct {
+			DisplayName string `json:"display_name"`
+		}
+		require.NotZero(t, vault.Get(t, "openrails/merchants/"+created.PairedMerchantID.String()+"/merchant", &testDoc), "the paired test book receives the display name in Vault")
+		require.Equal(t, "Sandbox", testDoc.DisplayName)
 
 		// The seed again, as every task dev start runs it.
 		var again billing.Merchant
@@ -1024,7 +1041,7 @@ func manifestJWKX(t *testing.T) string {
 func merchantGroup(t *testing.T, w *world, slug string) string {
 	t.Helper()
 	var group string
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT permission_group_id::text FROM "+pgx.Identifier{w.schema, "merchants"}.Sanitize()+" WHERE slug = $1", slug).Scan(&group))
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT permission_group_id::text FROM "+pgx.Identifier{w.schema, "merchants"}.Sanitize()+" WHERE slug = $1 AND environment = 'live'", slug).Scan(&group))
 	return group
 }
 

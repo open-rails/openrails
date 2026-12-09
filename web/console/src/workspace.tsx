@@ -311,6 +311,8 @@ function Workspace({
     merchants,
     merchant,
     onMerchantChange,
+    newMerchantHref:
+      root && merchants.length === 0 ? "/admin/setup/merchant" : undefined,
     account: {
       name: user?.username || user?.email || "Account",
       detail: user?.username ? user.email : undefined,

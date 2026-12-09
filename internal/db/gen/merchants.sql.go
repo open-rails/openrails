@@ -286,6 +286,37 @@ func (q *Queries) ListLiveMerchantsByGroupIDs(ctx context.Context, groupIds []st
 	return items, nil
 }
 
+const listUnpairedGroupBoundLiveMerchantIDs = `-- name: ListUnpairedGroupBoundLiveMerchantIDs :many
+SELECT id
+FROM billing.merchants
+WHERE status = 'active'
+  AND deleted_at IS NULL
+  AND environment = 'live'
+  AND paired_merchant_id IS NULL
+  AND permission_group_id IS NOT NULL
+ORDER BY created_at, id
+`
+
+func (q *Queries) ListUnpairedGroupBoundLiveMerchantIDs(ctx context.Context) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listUnpairedGroupBoundLiveMerchantIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockMerchantManifestBootstrap = `-- name: LockMerchantManifestBootstrap :exec
 SELECT pg_advisory_lock($1::bigint)
 `

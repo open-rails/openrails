@@ -223,13 +223,23 @@ func TestStaffAccounts(t *testing.T) {
 		var created consoleMerchant
 		require.NoError(t, json.Unmarshal(raw, &created))
 		require.Equal(t, "acme-shop", created.Slug)
+		require.Equal(t, "live", created.Environment)
+		require.NotNil(t, created.PairedMerchantID, "creating a live merchant automatically provisions and pairs its test book")
 		require.Equal(t, "Acme Shop", created.DisplayName, "Vault holds configuration: the display name is written")
 		require.Equal(t, "owner", created.Role)
 		require.Equal(t, "merchant:owner", owner.groupMembers(t, session, created.ID)[ownerID], "the operator who created it owns its team")
+		require.Equal(t, "merchant:owner", owner.groupMembers(t, session, *created.PairedMerchantID)[ownerID], "the operator also owns the paired test book")
 		after := owner.consoleMerchants(t, session)
-		require.Len(t, after, len(before)+1)
+		require.Len(t, after, len(before)+2)
 		require.Contains(t, after, created.ID)
 		require.Equal(t, "Acme Shop", after[created.ID].DisplayName)
+		require.Contains(t, after, *created.PairedMerchantID)
+		paired := after[*created.PairedMerchantID]
+		require.Equal(t, "acme-shop", paired.Slug)
+		require.Equal(t, "test", paired.Environment)
+		require.NotNil(t, paired.PairedMerchantID)
+		require.Equal(t, created.ID, *paired.PairedMerchantID)
+		require.Equal(t, "Acme Shop", paired.DisplayName)
 
 		// A name held, a malformed one and an unknown field create nothing.
 		for _, refused := range []struct {
@@ -565,10 +575,12 @@ func vaultOverlay(t *testing.T) map[string]any {
 // consoleMerchant is a merchant as the console's directory and New merchant
 // answer it.
 type consoleMerchant struct {
-	ID          string `json:"id"`
-	Slug        string `json:"slug"`
-	DisplayName string `json:"display_name"`
-	Role        string `json:"role"`
+	ID               string  `json:"id"`
+	Slug             string  `json:"slug"`
+	Environment      string  `json:"environment"`
+	PairedMerchantID *string `json:"paired_merchant_id"`
+	DisplayName      string  `json:"display_name"`
+	Role             string  `json:"role"`
 }
 
 // consoleMerchants are the merchants the console's directory lists for the
