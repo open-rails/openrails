@@ -215,6 +215,8 @@ func TestRenewalAgreements(t *testing.T) {
 		require.False(t, runPass(t, fleet))
 		stalled := incidentsOf(t, a.alpha, incidents.RenewalStalled, incidents.RenewalRefused, "")
 		require.Len(t, stalled, 1)
+		require.NotNil(t, stalled[0].Action)
+		require.NotContains(t, *stalled[0].Action, "keeps access")
 		require.Contains(t, incidentItems(t, a.alpha, stalled[0].ID), sub.ID.UUID().String())
 		require.Len(t, p.effects(t), 5)
 		// Each later pass refuses it again into the same incident and item.

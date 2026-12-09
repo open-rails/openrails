@@ -629,7 +629,14 @@ func TestDueWork(t *testing.T) {
 		}
 		require.Empty(t, held())
 		runRegistered(t, fleet, "openrails.merchant_health", 1)
-		require.Len(t, held(), 1, "an engine renewal past its allowance with no outcome is held")
+		open := held()
+		require.Len(t, open, 1, "an engine renewal past its allowance with no outcome is held")
+		require.Empty(t, open[0].Actions)
+		staff := consoleStaff(t, a, "renewal-recovery", billing.MerchantConfigManage, billing.MerchantCustomerManage)
+		params := billing.IncidentActionParams{Reason: "resume billing from today", Expect: ptr(1)}
+		status, raw := actOn(t, a, staff, open[0].ID, incidents.ActionChargeFromNow, params)
+		require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))
+		require.Contains(t, string(raw), `"code":"incident_not_actionable"`)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		eventually(t, func() bool {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)

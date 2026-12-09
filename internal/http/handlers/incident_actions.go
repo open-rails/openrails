@@ -36,7 +36,7 @@ func ActOnIncident(root RootCan, can PermCan, staff StaffCan) func(r *httpreques
 		t, _ := incidents.Lookup(row.Type)
 		spec, known := incidents.Spec(action)
 		switch {
-		case !known || !t.Offers(action) || mid == uuid.Nil:
+		case !known || !t.Offers(action, row.Subject) || mid == uuid.Nil:
 			r.ErrorCode(billing.CodeIncidentNotActionable, "a "+row.Type+" incident offers no action "+string(action))
 			return
 		case row.State != incidents.StateOpen:

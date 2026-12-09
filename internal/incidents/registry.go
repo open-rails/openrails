@@ -194,8 +194,13 @@ func Spec(action Action) (ActionSpec, bool) {
 	return s, ok
 }
 
-// Offers reports whether a type offers action.
-func (t Type) Offers(action Action) bool { return slices.Contains(t.Actions, action) }
+// Offers reports whether a type offers action for subject.
+func (t Type) Offers(action Action, subject string) bool {
+	if t.Name == RenewalStalled && subject == RenewalHeld && action.IsRenewalRecovery() {
+		return false
+	}
+	return slices.Contains(t.Actions, action)
+}
 
 // Type is what an incident type is.
 type Type struct {

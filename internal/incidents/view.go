@@ -54,7 +54,9 @@ func View(row gen.BillingIncident, tally gen.TallyIncidentItemsRow, now time.Tim
 		Action: row.Action, Evidence: map[string]any{}, ResolvedAt: row.ResolvedAt, ResolvedBy: row.ResolvedBy, Reason: row.Reason, ExpiresAt: row.ExpiresAt,
 		Actions: []string{}, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt}
 	for _, a := range t.Actions {
-		v.Actions = append(v.Actions, string(a))
+		if t.Offers(a, row.Subject) {
+			v.Actions = append(v.Actions, string(a))
+		}
 	}
 	if t.Hold != "" {
 		hold := string(t.Hold)
