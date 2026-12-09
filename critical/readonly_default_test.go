@@ -97,7 +97,7 @@ func TestReadonlyDefault(t *testing.T) {
 			a, p := newNMIWorld(t, asCreated)
 			requireNewMerchantControls(t, a.alpha)
 			catalogFromDashboard(t, a.world)
-			require.Regexp(t, `alpha\s+readonly\s+disarmed`, hostCLI(t, a.world, "merchant", "controls", "--merchant", "alpha"))
+			require.Regexp(t, `alpha\s+readonly\s+disarmed`, hostCLI(t, a.world, "merchant", "controls", "--merchant", merchantRef(a.alpha.MerchantID())))
 			psp := pspArmed(t, a)
 			card := p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"})
 			refusedWrite(t, a, http.MethodPost, "/v1/me/checkout-sessions", billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: nmiCheckoutPrice(t, a, "readonly-sale", false)}},
@@ -148,7 +148,7 @@ func TestReadonlyDefault(t *testing.T) {
 		require.Len(t, p.effects(t), 1, "the customer's purchase reaches Stripe")
 
 		// The CLI holds it again.
-		operator(t, a.world, "writes", "readonly", "alpha", "incident")
+		operator(t, a.world, "writes", "readonly", merchantRef(a.alpha.MerchantID()), "incident")
 		refusedWrite(t, a, http.MethodPost, "/v1/me/checkout-sessions", input, "after-cli-readonly")
 
 		// The console's route: a person, with a reason.
@@ -395,7 +395,7 @@ func TestReadonlyMessages(t *testing.T) {
 		// Queued while the merchant wrote, its job runs after it turned
 		// readonly and sends nothing.
 		paid("queued-then-readonly")
-		operator(t, a.world, "writes", "readonly", "alpha", "legacy system still emails")
+		operator(t, a.world, "writes", "readonly", merchantRef(a.alpha.MerchantID()), "legacy system still emails")
 		held.send(t, fleet)
 		// Recorded while readonly: no job.
 		paid("recorded-readonly")
@@ -404,7 +404,7 @@ func TestReadonlyMessages(t *testing.T) {
 		require.Empty(t, mail.all())
 
 		// Turning writes on sends neither of them later.
-		operator(t, a.world, "writes", "full", "alpha", "cut over")
+		operator(t, a.world, "writes", "full", merchantRef(a.alpha.MerchantID()), "cut over")
 		held.send(t, fleet)
 		paid("after-writes")
 		held.send(t, fleet)

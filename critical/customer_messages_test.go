@@ -89,7 +89,7 @@ func TestEventLog(t *testing.T) {
 
 		setControl(t, w, "destructive_armed", true, mid)
 		purge := func(out any, args ...string) {
-			stdout, err := hostCLICommand(t, w, nil, append([]string{"merchant", "purge", "--merchant", "alpha", "--by", "critical operator"}, args...)...).Output()
+			stdout, err := hostCLICommand(t, w, nil, append([]string{"merchant", "purge", "--merchant", merchantRef(w.alpha.MerchantID()), "--by", "critical operator"}, args...)...).Output()
 			require.NoError(t, err)
 			require.NoError(t, json.Unmarshal(stdout, out))
 		}

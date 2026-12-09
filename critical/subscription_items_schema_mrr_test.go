@@ -546,9 +546,12 @@ func testMultiItemMRRQueriesAndGuards(t *testing.T) {
 	custID := uuid.New()
 
 	// Create an active engine subscription with base ($30) + add-on ($20) = $50/mo
-	// on a live PSP (FleetMRRByCurrency counts live PSPs only).
+	// on a live merchant and live PSP (FleetMRRByCurrency counts live books and live PSPs only).
 	var livePSPID, subID, addonItemID uuid.UUID
 	require.NoError(t, database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "UPDATE billing.merchants SET environment = 'live' WHERE id = $1", mid); err != nil {
+			return err
+		}
 		if err := tx.QueryRow(ctx,
 			"INSERT INTO billing.psps (merchant_id, key, rail, environment, account_id) VALUES ($1, 'stripe-live', $2, 'live', 'acct_live_fleet_mrr') RETURNING id",
 			mid, rail).Scan(&livePSPID); err != nil {

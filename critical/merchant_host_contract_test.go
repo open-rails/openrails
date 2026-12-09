@@ -649,7 +649,7 @@ products:
 		enableLifecycleMaintenance(t, a)
 		vault := map[string]any{"vault": map[string]any{"address": a.deps.Vault.Address(), "token": a.deps.Vault.Token(), "kv_mount": a.cfg.Vault.KVMount}}
 		purge := func(out any, args ...string) error {
-			stdout, err := hostCLICommand(t, a.world, vault, append([]string{"merchant", "purge", "--merchant", "alpha", "--by", "critical operator"}, args...)...).Output()
+			stdout, err := hostCLICommand(t, a.world, vault, append([]string{"merchant", "purge", "--merchant", merchantRef(a.alpha.MerchantID()), "--by", "critical operator"}, args...)...).Output()
 			var exit *exec.ExitError
 			if errors.As(err, &exit) {
 				return fmt.Errorf("%w: %s", err, exit.Stderr)
@@ -750,7 +750,7 @@ products:
 		enableLifecycleMaintenance(t, a)
 		vault := map[string]any{"vault": map[string]any{"address": a.deps.Vault.Address(), "token": a.deps.Vault.Token(), "kv_mount": a.cfg.Vault.KVMount}}
 		purge := func(args ...string) *exec.Cmd {
-			return hostCLICommand(t, a.world, vault, append([]string{"merchant", "purge", "--merchant", "alpha", "--by", "critical operator"}, args...)...)
+			return hostCLICommand(t, a.world, vault, append([]string{"merchant", "purge", "--merchant", merchantRef(a.alpha.MerchantID()), "--by", "critical operator"}, args...)...)
 		}
 		raw, err := purge().Output()
 		require.NoError(t, err)
@@ -795,7 +795,7 @@ products:
 			"clickhouse": map[string]string{"url": "clickhouse://" + os.Getenv("OPENRAILS_CRITICAL_CLICKHOUSE_ADDR") + "/" + a.schema},
 		}
 		purge := func(out any, args ...string) error {
-			stdout, err := hostCLICommand(t, a.world, overlay, append([]string{"merchant", "purge", "--merchant", "alpha", "--by", "critical operator"}, args...)...).Output()
+			stdout, err := hostCLICommand(t, a.world, overlay, append([]string{"merchant", "purge", "--merchant", merchantRef(a.alpha.MerchantID()), "--by", "critical operator"}, args...)...).Output()
 			var exit *exec.ExitError
 			if errors.As(err, &exit) {
 				return fmt.Errorf("%w: %s", err, exit.Stderr)
@@ -860,7 +860,7 @@ products:
 			"clickhouse": map[string]string{"url": "clickhouse://" + os.Getenv("OPENRAILS_CRITICAL_CLICKHOUSE_ADDR") + "/" + a.schema},
 		}
 		purge := func(args ...string) *exec.Cmd {
-			return hostCLICommand(t, a.world, overlay, append([]string{"merchant", "purge", "--merchant", "alpha", "--by", "critical operator"}, args...)...)
+			return hostCLICommand(t, a.world, overlay, append([]string{"merchant", "purge", "--merchant", merchantRef(a.alpha.MerchantID()), "--by", "critical operator"}, args...)...)
 		}
 		out, err := purge().Output()
 		require.NoError(t, err)
@@ -910,7 +910,7 @@ products:
 		enableLifecycleMaintenance(t, a)
 		vault := map[string]any{"vault": map[string]any{"address": a.deps.Vault.Address(), "token": a.deps.Vault.Token(), "kv_mount": a.cfg.Vault.KVMount}}
 		purge := func(out any, args ...string) error {
-			stdout, err := hostCLICommand(t, a.world, vault, append([]string{"merchant", "purge", "--merchant", "alpha", "--by", "critical operator"}, args...)...).Output()
+			stdout, err := hostCLICommand(t, a.world, vault, append([]string{"merchant", "purge", "--merchant", merchantRef(a.alpha.MerchantID()), "--by", "critical operator"}, args...)...).Output()
 			var exit *exec.ExitError
 			if errors.As(err, &exit) {
 				return fmt.Errorf("%w: %s", err, exit.Stderr)

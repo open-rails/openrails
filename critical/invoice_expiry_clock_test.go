@@ -317,9 +317,13 @@ func TestInvoiceExpiryClock(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var methods billing.ListPage[billing.PaymentMethod]
 		require.NoError(t, json.Unmarshal(raw, &methods))
-		require.Len(t, methods.Items, 2)
-		for _, method := range methods.Items {
+		require.Empty(t, methods.Items, "lapsed setups are erased and hidden from the customer's card list")
+		adminMethods, err := invoke[*billing.ListPage[billing.PaymentMethod]](t.Context(), a.alpha, "ListPaymentMethods", customerOf(a.alice), billing.PaymentMethodListParams{})
+		require.NoError(t, err)
+		require.Len(t, adminMethods.Items, 2)
+		for _, method := range adminMethods.Items {
 			require.Equal(t, billing.PaymentMethodRemoved, method.Status)
+			require.NotNil(t, method.ErasedAt)
 		}
 		require.Len(t, p.core.Submitted("/v1/setup_intents"), 2, "a lapsed save is never set up again")
 		require.Empty(t, p.effects(t))

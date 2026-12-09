@@ -216,9 +216,10 @@ func TestEventNotices(t *testing.T) {
 		n := got[0]
 		require.Equal(t, billing.EventLogUpdated, n.notice.Type)
 		require.Equal(t, mid, n.notice.Data.MerchantID)
+		require.Equal(t, billing.MerchantEnvironmentTest, n.notice.Data.Environment)
 		require.Equal(t, eventnotice.MessageID(mid, 1), n.id)
 		require.ElementsMatch(t, []string{"type", "data"}, fieldNames(n.raw), "a notice carries no event")
-		require.ElementsMatch(t, []string{"merchant_id", "position"}, fieldNames(n.raw["data"].(map[string]any)))
+		require.ElementsMatch(t, []string{"merchant_id", "environment", "position"}, fieldNames(n.raw["data"].(map[string]any)))
 		page, err := invoke[*billing.EventPage](t.Context(), w.alpha, "ListEvents", billing.EventListParams{Cursor: start.NextCursor})
 		require.NoError(t, err)
 		require.Len(t, page.Data, 1, "the host reads what it was told of from its cursor")

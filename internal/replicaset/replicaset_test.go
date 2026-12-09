@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/logx"
 )
@@ -152,4 +153,20 @@ func TestLogChangeDistinguishesNoRedisWarningFromDisagreement(t *testing.T) {
 	require.Len(t, recs, 5)
 	require.Equal(t, slog.LevelInfo, recs[4].level)
 	require.Contains(t, recs[4].msg, "provider writes resume")
+}
+
+func TestDeclareKeysTestEnvironmentBySelector(t *testing.T) {
+	doc := billing.MerchantDocument{
+		Slug:        "alpha",
+		Environment: billing.MerchantEnvironmentTest,
+		DisplayName: "Alpha",
+	}
+	embedded := NewMember(Config{Declarations: []billing.MerchantDeclaration{{MerchantDocument: doc}}})
+	standalone := NewMember(Config{})
+	standalone.Declare(map[string]billing.MerchantDocument{"alpha": doc})
+
+	require.Contains(t, embedded.configs, "alpha:test")
+	require.Contains(t, standalone.configs, "alpha:test")
+	require.NotContains(t, standalone.configs, "alpha")
+	require.Equal(t, embedded.configs["alpha:test"], standalone.configs["alpha:test"])
 }

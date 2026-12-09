@@ -186,7 +186,19 @@ func manifestEntry(ctx context.Context, database *db.DB, directory *merchants.Se
 	var holder *merchants.Merchant
 	var ignored []configdocument.Ignored
 	for name, mt := range manifest.Merchants {
-		owner, err := directory.GetBySlug(ctx, name)
+		var (
+			owner *merchants.Merchant
+			err   error
+		)
+		if mt.Environment != "" {
+			env, normErr := billing.NormalizeMerchantEnvironment(mt.Environment)
+			if normErr != nil {
+				return nil, nil, fmt.Errorf("resolve manifest merchant %q: %w", name, normErr)
+			}
+			owner, err = directory.GetBySlugAndEnvironment(ctx, name, env)
+		} else {
+			owner, err = directory.GetBySlug(ctx, name)
+		}
 		if errors.Is(err, billing.ErrMerchantNotFound) {
 			continue
 		}

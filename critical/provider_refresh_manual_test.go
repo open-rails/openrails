@@ -31,7 +31,7 @@ func TestManualProviderRefresh(t *testing.T) {
 		}
 		request := func() receipt {
 			var out receipt
-			require.NoError(t, json.Unmarshal([]byte(hostCLI(t, a.world, "provider-refresh", "--merchant", "alpha")), &out))
+			require.NoError(t, json.Unmarshal([]byte(hostCLI(t, a.world, "provider-refresh", "--merchant", merchantRef(a.alpha.MerchantID()))), &out))
 			require.Positive(t, out.JobID)
 			require.Equal(t, a.alpha.MerchantID(), out.MerchantID)
 			require.Equal(t, a.schema+"_river", out.RiverSchema)

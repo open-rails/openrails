@@ -301,7 +301,7 @@ products:
           amount: 9.99 USD
           biling_interval_months: 1
 `), 0o600))
-		out, err := hostCLICommand(t, a.world, nil, "catalog", "apply", file, "--merchant", "alpha").CombinedOutput()
+		out, err := hostCLICommand(t, a.world, nil, "catalog", "apply", file, "--merchant", "alpha:test").CombinedOutput()
 		require.Error(t, err, "an operator's catalog with a typo is refused: %s", out)
 		require.Contains(t, string(out), `unknown field "biling_interval_months"`)
 		require.Contains(t, string(out), `did you mean "billing_interval_months"`)

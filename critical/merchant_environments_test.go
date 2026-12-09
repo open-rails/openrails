@@ -327,10 +327,11 @@ func TestMerchantEnvironments(t *testing.T) {
 	})
 
 	t.Run("OR-J04-S142/boot-backfills-unpaired-live-merchant-and-skips-deleted-group-members", func(t *testing.T) {
-		w := newWorld(t)
+		w := bareWorld(t)
 		keys := staffKeys(t)
 		overlay := vaultOverlay(t)
 		overlay["trusted_proxies"] = []string{"127.0.0.1/32"}
+		overlay["clickhouse"] = map[string]string{"url": ""}
 		boot := func() (*staffServer, func()) {
 			t.Helper()
 			base, log, cmd := runServer(t, w, keys, overlay)
@@ -369,7 +370,9 @@ func TestMerchantEnvironments(t *testing.T) {
 		authGroupsTbl := pgx.Identifier{w.schema + "_auth", "permission_groups"}.Sanitize()
 		_, err := w.pool.Exec(t.Context(), "UPDATE "+merchantsTbl+" SET paired_merchant_id = NULL WHERE id = $1::uuid", created.ID)
 		require.NoError(t, err)
-		_, err = w.pool.Exec(t.Context(), "DELETE FROM "+merchantsTbl+" WHERE id = $1::uuid", *created.PairedMerchantID)
+		_, err = w.pool.Exec(t.Context(),
+			"UPDATE "+merchantsTbl+" SET status = 'deleted', deleted_at = now(), permission_group_deleted_at = now(), paired_merchant_id = NULL WHERE id = $1::uuid",
+			*created.PairedMerchantID)
 		require.NoError(t, err)
 		_, err = w.pool.Exec(t.Context(), "DELETE FROM "+authGroupsTbl+" WHERE id = $1::uuid", *created.PairedMerchantID)
 		require.NoError(t, err)

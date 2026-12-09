@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/open-rails/openrails"
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
@@ -54,6 +56,9 @@ func testStripeProviderPSPIdentity(t *testing.T) {
 		w.deps.Clock, w.deps.FXTransport = nil, nil
 		w.cfg.Vault, w.deps.Vault = vault.Config(), vault.Client()
 		w.cfg.PublicURL = stripeWebhookBase
+		w.cfg.Merchants = append(w.cfg.Merchants, billing.MerchantDeclaration{
+			MerchantDocument: billing.MerchantDocument{Slug: "alpha", Environment: billing.MerchantEnvironmentTest},
+		})
 		for i := range w.cfg.Merchants {
 			w.cfg.Merchants[i].DisplayName = ""
 		}
@@ -63,39 +68,50 @@ func testStripeProviderPSPIdentity(t *testing.T) {
 	rt.StripeClients = stripeapi.NewWiredFactory(wire, rt.Posture())
 	fleet := engineFleet(t, w, w.engine)
 
-	mid := w.alpha.MerchantID()
-	ctx := merchant.WithID(t.Context(), mid)
-	for _, env := range []string{"live", "test"} {
-		_, err := rt.MerchantConfig.Source().PutPSP(ctx, mid, "stripe-"+env, merchantdocs.PSP{
-			Rail: "stripe", AccountID: sharedStripeAccount, Environment: env,
-			Secrets: map[string]string{"secret_key": "sk_" + env + "_" + sharedStripeAccount},
+	testAlpha, err := declaredMerchant(w.engine, "alpha:test")
+	require.NoError(t, err)
+	books := []struct {
+		env      string
+		client   *openrails.Client
+		provider *stripemock.Mock
+		pspID    uuid.UUID
+	}{
+		{env: "live", client: w.alpha, provider: wire.live},
+		{env: "test", client: testAlpha, provider: wire.test},
+	}
+	for i := range books {
+		b := &books[i]
+		mid := b.client.MerchantID()
+		ctx := merchant.WithID(t.Context(), mid)
+		_, err := rt.MerchantConfig.Source().PutPSP(ctx, mid, "stripe-"+b.env, merchantdocs.PSP{
+			Rail: "stripe", AccountID: sharedStripeAccount, Environment: b.env,
+			Secrets: map[string]string{"secret_key": "sk_" + b.env + "_" + sharedStripeAccount},
 		}, 0)
 		require.NoError(t, err)
+		_, err = rt.MerchantConfig.Reload(ctx, mid)
+		require.NoError(t, err)
+		b.pspID = pspIDs(t, b.client)["stripe-"+b.env]
+		require.NotEqual(t, uuid.Nil, b.pspID)
 	}
-	_, err := rt.MerchantConfig.Reload(ctx, mid)
-	require.NoError(t, err)
-	ids := pspIDs(t, w.alpha)
-	live, test := ids["stripe-live"], ids["stripe-test"]
-	require.NotEqual(t, uuid.Nil, live)
-	require.NotEqual(t, uuid.Nil, test)
 
-	// Each money class registers its own endpoint with its own key.
+	// Each environment's book registers its own endpoint with its own key on the same Stripe account.
 	eventually(t, func() bool {
-		pending, err := fleet.JobList(ctx, river.NewJobListParams().Kinds(riverjobs.KindStripeWebhookReconcile).States(
+		pending, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds(riverjobs.KindStripeWebhookReconcile).States(
 			rivertype.JobStateAvailable, rivertype.JobStateRunning, rivertype.JobStateRetryable, rivertype.JobStateScheduled))
 		return err == nil && len(pending.Jobs) == 0 &&
 			len(wire.live.WebhookEndpoints(sharedStripeAccount)) == 1 && len(wire.test.WebhookEndpoints(sharedStripeAccount)) == 1
 	}, 20*time.Second, 25*time.Millisecond)
-	digests, err := rt.DB.Gen(ctx).ListPSPWebhookDigests(ctx, gen.ListPSPWebhookDigestsParams{MerchantID: mid.UUID(), Rail: "stripe"})
-	require.NoError(t, err)
-	require.Len(t, digests, 2)
-	for _, psp := range digests {
-		require.NotNil(t, psp.WebhookDigest)
-	}
-	for id, provider := range map[uuid.UUID]*stripemock.Mock{live: wire.live, test: wire.test} {
-		endpoints := provider.WebhookEndpoints(sharedStripeAccount)
+	for _, b := range books {
+		mid := b.client.MerchantID()
+		ctx := merchant.WithID(t.Context(), mid)
+		digests, err := rt.DB.Gen(ctx).ListPSPWebhookDigests(ctx, gen.ListPSPWebhookDigestsParams{MerchantID: mid.UUID(), Rail: "stripe"})
+		require.NoError(t, err)
+		require.Len(t, digests, 1)
+		require.NotNil(t, digests[0].WebhookDigest)
+
+		endpoints := b.provider.WebhookEndpoints(sharedStripeAccount)
 		require.Len(t, endpoints, 1)
-		scope, found, err := rt.Merchants.PSPScopeByID(ctx, mid, id)
+		scope, found, err := rt.Merchants.PSPScopeByID(ctx, mid, b.pspID)
 		require.NoError(t, err)
 		require.True(t, found)
 		require.Equal(t, endpoints[0]["id"], scope.WebhookEndpointID)
@@ -106,11 +122,13 @@ func testStripeProviderPSPIdentity(t *testing.T) {
 	refresh := riverjobs.ProviderRefreshWorker{
 		Rails: rt.Rails, DB: rt.DB, Config: rt.Config, Merchants: rt.Merchants, Contacts: rt.Contacts, Log: slog.Default(),
 	}
-	require.NoError(t, refresh.Work(ctx, &river.Job[riverjobs.ProviderRefreshRequestArgs]{
-		JobRow: &rivertype.JobRow{}, Args: riverjobs.ProviderRefreshRequestArgs{MerchantID: mid.UUID()},
-	}))
-	for _, id := range []uuid.UUID{live, test} {
-		at, err := rt.DB.Gen(ctx).GetPSPAppliedRefreshWatermark(ctx, gen.GetPSPAppliedRefreshWatermarkParams{MerchantID: mid.UUID(), PspID: id})
+	for _, b := range books {
+		mid := b.client.MerchantID()
+		ctx := merchant.WithID(t.Context(), mid)
+		require.NoError(t, refresh.Work(ctx, &river.Job[riverjobs.ProviderRefreshRequestArgs]{
+			JobRow: &rivertype.JobRow{}, Args: riverjobs.ProviderRefreshRequestArgs{MerchantID: mid.UUID()},
+		}))
+		at, err := rt.DB.Gen(ctx).GetPSPAppliedRefreshWatermark(ctx, gen.GetPSPAppliedRefreshWatermarkParams{MerchantID: mid.UUID(), PspID: b.pspID})
 		require.NoError(t, err)
 		require.False(t, at.IsZero())
 	}

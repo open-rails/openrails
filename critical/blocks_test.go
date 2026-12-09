@@ -151,7 +151,7 @@ func credentialsGone(t *testing.T) (*heldWorld, *river.Client[pgx.Tx], []string,
 		sub := onlySubscription(t, c.a.alpha, customer)
 		subs, schedules = append(subs, sub.ID), append(schedules, *sub.RailSubscriptionID)
 	}
-	operator(t, c.a.world, "destructive", "arm", "alpha", "staff cancels are reviewed")
+	operator(t, c.a.world, "destructive", "arm", merchantRef(c.a.alpha.MerchantID()), "staff cancels are reviewed")
 	psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), c.a.alpha, "ListPSPs", billing.PSPListParams{})
 	require.NoError(t, err)
 	require.Len(t, psps.Items, 1)
@@ -327,7 +327,7 @@ func TestBlocks(t *testing.T) {
 		require.EqualValues(t, 1, f.Evidence["operations"])
 
 		// Arming runs it at once, and closes the incident.
-		operator(t, a.world, "destructive", "arm", "alpha", "the cancel is reviewed")
+		operator(t, a.world, "destructive", "arm", merchantRef(a.alpha.MerchantID()), "the cancel is reviewed")
 		eventually(t, func() bool { return !p.core.ScheduleLive(schedule) }, 20*time.Second, 50*time.Millisecond, "arming sends the held delete")
 		require.Equal(t, 1, p.core.ScheduleDeletes(schedule))
 		require.True(t, incidentClosed(t, a.alpha, f.ID))
@@ -348,7 +348,7 @@ func TestBlocks(t *testing.T) {
 		require.Len(t, journal.core.Vaults(), 1)
 
 		// The merchant's writes go readonly; the customer removes the card.
-		operator(t, a.world, "writes", "readonly", "alpha", "processor review")
+		operator(t, a.world, "writes", "readonly", merchantRef(a.alpha.MerchantID()), "processor review")
 		status, raw = a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+method.ID.String(), a.aliceToken, nil)
 		require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
 		require.Equal(t, billing.PaymentMethodRemovalPending, readCardRemoval(t, raw).Status)
@@ -358,7 +358,7 @@ func TestBlocks(t *testing.T) {
 		require.Equal(t, map[string]any{"method_delete": float64(1)}, f.Evidence["by_type"])
 
 		// Raising the writes runs it, with no new request.
-		operator(t, a.world, "writes", "full", "alpha", "review done")
+		operator(t, a.world, "writes", "full", merchantRef(a.alpha.MerchantID()), "review done")
 		eventually(t, func() bool { return len(journal.core.Vaults()) == 0 }, 20*time.Second, 50*time.Millisecond, "the release removes the card at NMI")
 		eventually(t, func() bool {
 			ops := opsOf(t, a.world, "method_delete")
@@ -370,7 +370,7 @@ func TestBlocks(t *testing.T) {
 	t.Run("OR-J62-S06/a-customer-cancel-held-by-readonly-writes-runs-once-they-are-limited", func(t *testing.T) {
 		a, p := newNMIWorld(t)
 		deleteAt, schedules := canceledNMIMemberships(t, a, p)
-		operator(t, a.world, "writes", "readonly", "alpha", "processor review")
+		operator(t, a.world, "writes", "readonly", merchantRef(a.alpha.MerchantID()), "processor review")
 		fleet := quietFleet(t, a.world)
 		a.clock.advanceTo(deleteAt.Add(time.Minute))
 		eventually(t, func() bool {

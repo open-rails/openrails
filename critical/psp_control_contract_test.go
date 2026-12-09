@@ -456,8 +456,8 @@ func TestPSPControls(t *testing.T) {
 				takingPSP(t, a.alphaRemote, pspInput()) // read-only credential probes are allowed in both postures
 				if mode == "readonly" {
 					const reason = "processor maintenance window"
-					operator(t, a.world, "writes", "full", "alpha", "prepare payment refusal")
-					operator(t, a.world, "writes", "readonly", "alpha", reason)
+					operator(t, a.world, "writes", "full", merchantRef(a.alpha.MerchantID()), "prepare payment refusal")
+					operator(t, a.world, "writes", "readonly", merchantRef(a.alpha.MerchantID()), reason)
 					input := saleInput(t, a, p.provider)
 					status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "readonly-purchase"})
 					require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
@@ -467,7 +467,7 @@ func TestPSPControls(t *testing.T) {
 					require.NotContains(t, string(raw), "openrails merchant writes")
 					require.Empty(t, p.provider.effects(t))
 					// Writes are one merchant's: alpha's are full while beta's stay readonly.
-					operator(t, a.world, "writes", "full", "alpha", "reviewed")
+					operator(t, a.world, "writes", "full", merchantRef(a.alpha.MerchantID()), "reviewed")
 					input.Payment.Token = p.provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
 					status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "armed-purchase"})
 					require.Equal(t, http.StatusCreated, status, string(raw))
