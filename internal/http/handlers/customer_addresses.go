@@ -15,7 +15,7 @@ func ListMyAddresses(r *httprequest.Request) {
 	if !ok {
 		return
 	}
-	answerCustomerAddress(r, http.StatusOK, func(svc *billingservice.Service) (*billing.CustomerAddressList, error) {
+	answerCustomerAddress(r, http.StatusOK, func(svc *billingservice.Service) (billing.ListPage[billing.CustomerAddress], error) {
 		return svc.ListCustomerAddresses(r.Request.Context(), customer)
 	})
 }
@@ -105,7 +105,7 @@ func ListCustomerAddresses(r *httprequest.Request) {
 	if !ok {
 		return
 	}
-	answerCustomerAddress(r, http.StatusOK, func(svc *billingservice.Service) (*billing.CustomerAddressList, error) {
+	answerCustomerAddress(r, http.StatusOK, func(svc *billingservice.Service) (billing.ListPage[billing.CustomerAddress], error) {
 		return svc.ListCustomerAddresses(r.Request.Context(), customer)
 	})
 }

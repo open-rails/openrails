@@ -121,14 +121,12 @@ export const isLive = (s: Subscription) =>
 
 /** Future billing has stopped or cancellation is scheduled. */
 export const isEnding = (s: Subscription) =>
-  isLive(s) &&
-  (!!s.cancel_at_period_end || !!s.cancel_scheduled || s.status === "ended")
+  isLive(s) && (!!s.cancel_at_period_end || s.status === "ended")
 
 /** A subscription OpenRails could move to another plan of its tier group. */
 export const changeable = (s: Subscription) =>
   (s.status === "active" || s.status === "past_due") &&
   !s.cancel_at_period_end &&
-  !s.cancel_scheduled &&
   !s.cancel_portal_url &&
   !!s.product?.tier_group
 

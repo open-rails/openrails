@@ -107,8 +107,8 @@ var networkRoutes = []Route{
 		Errors:    networkProfileDeleteErrors, Handler: h(handlers.DeleteNetworkProfile)},
 
 	{Method: GET, Path: "/v1/network/addresses", Group: Network, Auth: AuthNetwork, When: FeatureNetwork, NoConn: true,
-		Doc:       "Lists the claimed network profile's saved addresses alongside default_address_id.",
-		Responses: []Reply{{200, handlers.NetworkAddressList{}}},
+		Doc:       "Lists the claimed network profile's saved addresses.",
+		Responses: []Reply{{200, billing.ListPage[handlers.NetworkAddress]{}}},
 		Errors:    networkAddressReadErrors, Handler: h(handlers.ListNetworkAddresses)},
 	{Method: POST, Path: "/v1/network/addresses", Group: Network, Auth: AuthNetwork, When: FeatureNetwork, NoConn: true,
 		Doc:     "Saves a new address on the claimed network profile. The first address or one with set_default true becomes default_address_id.",
@@ -132,8 +132,8 @@ var networkRoutes = []Route{
 		Errors:    networkAddressWriteErrors, Handler: h(handlers.SetDefaultNetworkAddress)},
 
 	{Method: GET, Path: "/v1/network/payment-methods", Group: Network, Auth: AuthNetwork, When: FeatureNetwork, NoConn: true,
-		Doc:       "Lists the claimed network profile's saved network payment methods alongside default_payment_method_id.",
-		Responses: []Reply{{200, handlers.NetworkPaymentMethodList{}}},
+		Doc:       "Lists the claimed network profile's saved network payment methods.",
+		Responses: []Reply{{200, billing.ListPage[handlers.NetworkPaymentMethod]{}}},
 		Errors:    networkPaymentMethodReadErrors, Handler: h(handlers.ListNetworkPaymentMethods)},
 	{Method: POST, Path: "/v1/network/payment-methods", Group: Network, Auth: AuthNetwork, When: FeatureNetwork, NoConn: true,
 		Doc:     "Saves a vaulted payment method reference on the claimed network profile.",
@@ -150,7 +150,7 @@ var networkRoutes = []Route{
 
 	{Method: GET, Path: "/v1/network/links", Group: Network, Auth: AuthNetwork, When: FeatureNetwork, NoConn: true,
 		Doc:       "Lists active per-merchant customer links for the authenticated network profile.",
-		Responses: []Reply{{200, handlers.NetworkLinkList{}}},
+		Responses: []Reply{{200, billing.ListPage[handlers.NetworkCustomerLink]{}}},
 		Errors:    networkLinkErrors, Handler: h(handlers.ListNetworkLinks)},
 	{Method: DELETE, Path: "/v1/network/links/{link_id}", Group: Network, Auth: AuthNetwork, When: FeatureNetwork, NoConn: true,
 		Doc:       "Revokes customer consent for one merchant link.",

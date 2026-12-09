@@ -436,6 +436,7 @@ func (s *Store) ListAddresses(ctx context.Context, profileID network.ProfileID) 
 		if err != nil {
 			return network.AddressList{}, err
 		}
+		addr.Default = p.DefaultAddressID != nil && *p.DefaultAddressID == addr.ID
 		items = append(items, addr)
 	}
 	if err := rows.Err(); err != nil {
@@ -462,7 +463,8 @@ func (s *Store) GetAddress(ctx context.Context, profileID network.ProfileID, add
 	}
 	defer tx.Rollback(ctx)
 
-	if _, err := s.requireClaimedProfileTx(ctx, tx, profileID, false); err != nil {
+	p, err := s.requireClaimedProfileTx(ctx, tx, profileID, false)
+	if err != nil {
 		return network.Address{}, err
 	}
 	addr, err := scanAddress(tx.QueryRow(ctx, s.q(`
@@ -476,6 +478,7 @@ func (s *Store) GetAddress(ctx context.Context, profileID network.ProfileID, add
 	if err != nil {
 		return network.Address{}, err
 	}
+	addr.Default = p.DefaultAddressID != nil && *p.DefaultAddressID == addr.ID
 	if err := tx.Commit(ctx); err != nil {
 		return network.Address{}, err
 	}
@@ -551,6 +554,7 @@ func (s *Store) CreateAddress(ctx context.Context, profileID network.ProfileID, 
 		`), profileID.UUID(), addrID, now); err != nil {
 			return network.Address{}, err
 		}
+		addr.Default = true
 	}
 
 	if err := tx.Commit(ctx); err != nil {
@@ -572,7 +576,8 @@ func (s *Store) UpdateAddress(ctx context.Context, profileID network.ProfileID, 
 	}
 	defer tx.Rollback(ctx)
 
-	if _, err := s.requireClaimedProfileTx(ctx, tx, profileID, true); err != nil {
+	p, err := s.requireClaimedProfileTx(ctx, tx, profileID, true)
+	if err != nil {
 		return network.Address{}, err
 	}
 
@@ -645,6 +650,9 @@ func (s *Store) UpdateAddress(ctx context.Context, profileID network.ProfileID, 
 		`), profileID.UUID(), addressID.UUID(), now); err != nil {
 			return network.Address{}, err
 		}
+		updated.Default = true
+	} else {
+		updated.Default = p.DefaultAddressID != nil && *p.DefaultAddressID == updated.ID
 	}
 
 	if err := tx.Commit(ctx); err != nil {
@@ -775,6 +783,7 @@ func (s *Store) ListPaymentMethods(ctx context.Context, profileID network.Profil
 		if err != nil {
 			return network.PaymentMethodList{}, err
 		}
+		pm.Default = p.DefaultPaymentMethodID != nil && *p.DefaultPaymentMethodID == pm.ID
 		items = append(items, pm)
 	}
 	if err := rows.Err(); err != nil {
@@ -803,7 +812,18 @@ func (s *Store) GetPaymentMethod(ctx context.Context, profileID network.ProfileI
 	if errors.Is(err, pgx.ErrNoRows) {
 		return network.PaymentMethod{}, network.ErrNotFound
 	}
-	return pm, err
+	if err != nil {
+		return network.PaymentMethod{}, err
+	}
+	var isDefault bool
+	if err := s.pool.QueryRow(ctx, s.q(`
+		SELECT COALESCE(default_payment_method_id = $2, false)
+		FROM {{schema}}.profiles
+		WHERE id = $1
+	`), profileID.UUID(), pmID.UUID()).Scan(&isDefault); err == nil {
+		pm.Default = isDefault
+	}
+	return pm, nil
 }
 
 // SavePaymentMethod stores a vaulted payment method for a claimed profile.
@@ -886,6 +906,7 @@ func (s *Store) SavePaymentMethod(ctx context.Context, profileID network.Profile
 		`), profileID.UUID(), pmID, now); err != nil {
 			return network.PaymentMethod{}, err
 		}
+		pm.Default = true
 	}
 
 	if err := tx.Commit(ctx); err != nil {

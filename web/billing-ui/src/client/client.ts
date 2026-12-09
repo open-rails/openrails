@@ -21,7 +21,7 @@ import {
   mandateRevocationSchema,
   mandateSchema,
   customerConfigSchema,
-  customerAddressListSchema,
+  customerAddressSchema,
   customerDiscountSchema,
   customerEntitlementSchema,
   customerAllowanceSchema,
@@ -48,7 +48,7 @@ import {
   type Account,
   type Mandate,
   type MandateRevocation,
-  type CustomerAddressList,
+  type CustomerAddress,
   type CustomerConfig,
   type CustomerDiscount,
   type CustomerDiscountStatus,
@@ -583,8 +583,10 @@ function buildBillingClient(
     },
 
     /** Lists the signed-in customer's saved postal/shipping addresses. */
-    listAddresses(signal?: AbortSignal): Promise<CustomerAddressList> {
-      return json(customerAddressListSchema, "/me/addresses", { signal })
+    listAddresses(signal?: AbortSignal): Promise<ListPage<CustomerAddress>> {
+      return json(listPageSchema(customerAddressSchema), "/me/addresses", {
+        signal,
+      })
     },
 
     /**

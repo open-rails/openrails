@@ -35,8 +35,8 @@ var (
 var customerAddressesRoutes = []Route{
 	// Self-service customer routes (/v1/me/addresses*).
 	{Method: GET, Path: "/v1/me/addresses", Group: Customer, Auth: AuthCustomer,
-		Doc:       "Lists the signed-in customer's saved postal/shipping addresses in creation order along with default_address_id.",
-		Responses: []Reply{{200, billing.CustomerAddressList{}}},
+		Doc:       "Lists the signed-in customer's saved postal/shipping addresses in creation order.",
+		Responses: []Reply{{200, billing.ListPage[billing.CustomerAddress]{}}},
 		Errors:    myAddressReadErrors, Handler: h(handlers.ListMyAddresses)},
 	{Method: POST, Path: "/v1/me/addresses", Group: Customer, Auth: AuthCustomer,
 		Doc:     "Saves a new postal/shipping address for the signed-in customer. The first saved address or one with set_default true becomes the default.",
@@ -61,8 +61,8 @@ var customerAddressesRoutes = []Route{
 
 	// Merchant staff routes (/v1/customers/{customer_id}/addresses*).
 	{Method: GET, Path: "/v1/customers/{customer_id}/addresses", Group: Admin, Auth: AuthMerchant, Name: "ListCustomerAddresses", Level: LevelRead,
-		Doc:       "ListCustomerAddresses lists a customer's saved postal/shipping addresses in creation order along with default_address_id.",
-		Responses: []Reply{{200, billing.CustomerAddressList{}}},
+		Doc:       "ListCustomerAddresses lists a customer's saved postal/shipping addresses in creation order.",
+		Responses: []Reply{{200, billing.ListPage[billing.CustomerAddress]{}}},
 		Errors:    customerAddressReadErrors, Handler: h(handlers.ListCustomerAddresses)},
 	{Method: POST, Path: "/v1/customers/{customer_id}/addresses", Group: Admin, Auth: AuthMerchant, Name: "CreateCustomerAddress", Level: LevelUpdate,
 		Doc:     "CreateCustomerAddress saves a new postal/shipping address for a customer. The first saved address or one with set_default true becomes the default.",

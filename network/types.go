@@ -152,6 +152,7 @@ type Address struct {
 	RecipientName string                 `json:"recipient_name,omitempty"`
 	Phone         string                 `json:"phone,omitempty"`
 	Address       billing.BillingAddress `json:"address"`
+	Default       bool                   `json:"default"`
 	CreatedAt     time.Time              `json:"created_at"`
 	UpdatedAt     time.Time              `json:"updated_at"`
 }
@@ -178,6 +179,7 @@ type PaymentMethod struct {
 	BillingDetails *billing.BillingDetails `json:"billing_details,omitempty"`
 	TermsVersion   string                  `json:"terms_version,omitempty"`
 	Status         PaymentMethodStatus     `json:"status"`
+	Default        bool                    `json:"default"`
 	CreatedAt      time.Time               `json:"created_at"`
 	RemovedAt      *time.Time              `json:"removed_at,omitempty"`
 }
@@ -194,6 +196,7 @@ type paymentMethodWire struct {
 	BillingDetails *billing.BillingDetails `json:"billing_details,omitempty"`
 	TermsVersion   string                  `json:"terms_version,omitempty"`
 	Status         PaymentMethodStatus     `json:"status"`
+	Default        bool                    `json:"default"`
 	CreatedAt      time.Time               `json:"created_at"`
 	RemovedAt      *time.Time              `json:"removed_at,omitempty"`
 }
@@ -212,6 +215,7 @@ func (pm PaymentMethod) MarshalJSON() ([]byte, error) {
 		BillingDetails: pm.BillingDetails,
 		TermsVersion:   pm.TermsVersion,
 		Status:         pm.Status,
+		Default:        pm.Default,
 		CreatedAt:      pm.CreatedAt,
 		RemovedAt:      pm.RemovedAt,
 	})
@@ -235,6 +239,7 @@ func (pm *PaymentMethod) UnmarshalJSON(data []byte) error {
 		BillingDetails: w.BillingDetails,
 		TermsVersion:   w.TermsVersion,
 		Status:         w.Status,
+		Default:        w.Default,
 		CreatedAt:      w.CreatedAt,
 		RemovedAt:      w.RemovedAt,
 	}

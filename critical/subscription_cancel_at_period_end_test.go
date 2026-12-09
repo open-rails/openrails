@@ -30,7 +30,6 @@ func TestSubscriptionCancelAtPeriodEnd(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionActive, scheduled.Status)
 		require.True(t, scheduled.CancelAtPeriodEnd)
-		require.True(t, scheduled.CancelScheduled)
 		require.NotNil(t, scheduled.CanceledAt)
 		require.Nil(t, scheduled.EndedAt)
 		sameInstant(t, due, *scheduled.CurrentPeriodEndsAt)

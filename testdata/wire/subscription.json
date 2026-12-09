@@ -67,7 +67,6 @@
   "canceled_at": null,
   "cancel_type": null,
   "resumable": false,
-  "cancel_scheduled": false,
   "cancel_mode": "reversible",
   "price": {
     "revision": 0,

@@ -11275,7 +11275,29 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CustomerAddressList"
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/CustomerAddress"
+                      }
+                    },
+                    "has_more": {
+                      "type": "boolean"
+                    },
+                    "next_cursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "has_more",
+                    "next_cursor"
+                  ]
                 }
               }
             }
@@ -11544,7 +11566,7 @@
           "admin"
         ],
         "operationId": "ListCustomerAddresses",
-        "description": "ListCustomerAddresses lists a customer's saved postal/shipping addresses in creation order along with default_address_id.",
+        "description": "ListCustomerAddresses lists a customer's saved postal/shipping addresses in creation order.",
         "parameters": [
           {
             "name": "customer_id",
@@ -11570,7 +11592,29 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CustomerAddressList"
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/CustomerAddress"
+                      }
+                    },
+                    "has_more": {
+                      "type": "boolean"
+                    },
+                    "next_cursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "has_more",
+                    "next_cursor"
+                  ]
                 }
               }
             }
@@ -21471,7 +21515,29 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/NetworkAddressList"
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/NetworkAddress"
+                      }
+                    },
+                    "has_more": {
+                      "type": "boolean"
+                    },
+                    "next_cursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "has_more",
+                    "next_cursor"
+                  ]
                 }
               }
             }
@@ -21767,7 +21833,29 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/NetworkPaymentMethodList"
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/NetworkPaymentMethod"
+                      }
+                    },
+                    "has_more": {
+                      "type": "boolean"
+                    },
+                    "next_cursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "has_more",
+                    "next_cursor"
+                  ]
                 }
               }
             }
@@ -21963,7 +22051,29 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/NetworkLinkList"
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/NetworkCustomerLink"
+                      }
+                    },
+                    "has_more": {
+                      "type": "boolean"
+                    },
+                    "next_cursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "has_more",
+                    "next_cursor"
+                  ]
                 }
               }
             }
@@ -26840,31 +26950,6 @@
           "updated_at"
         ]
       },
-      "CustomerAddressList": {
-        "type": "object",
-        "properties": {
-          "items": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/CustomerAddress"
-            }
-          },
-          "default_address_id": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "items",
-          "default_address_id"
-        ]
-      },
       "CustomerAllowance": {
         "type": "object",
         "properties": {
@@ -28047,18 +28132,33 @@
       "DeploymentConfigHistoryPage": {
         "type": "object",
         "properties": {
-          "revisions": {
+          "data": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/DeploymentConfigRevision"
             }
+          },
+          "has_more": {
+            "type": "boolean"
+          },
+          "next_cursor": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "metadata_degraded": {
             "type": "boolean"
           }
         },
         "required": [
-          "revisions"
+          "data",
+          "has_more",
+          "next_cursor"
         ]
       },
       "DeploymentConfigLock": {
@@ -33399,6 +33499,9 @@
           "address": {
             "$ref": "#/components/schemas/BillingAddress"
           },
+          "default": {
+            "type": "boolean"
+          },
           "created_at": {
             "type": "string",
             "format": "date-time"
@@ -33412,25 +33515,9 @@
           "id",
           "profile_id",
           "address",
+          "default",
           "created_at",
           "updated_at"
-        ]
-      },
-      "NetworkAddressList": {
-        "type": "object",
-        "properties": {
-          "items": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/NetworkAddress"
-            }
-          },
-          "default_address_id": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "items"
         ]
       },
       "NetworkCustomerLink": {
@@ -33494,20 +33581,6 @@
           "linked_at"
         ]
       },
-      "NetworkLinkList": {
-        "type": "object",
-        "properties": {
-          "items": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/NetworkCustomerLink"
-            }
-          }
-        },
-        "required": [
-          "items"
-        ]
-      },
       "NetworkPaymentMethod": {
         "type": "object",
         "properties": {
@@ -33549,6 +33622,9 @@
               "removing"
             ]
           },
+          "default": {
+            "type": "boolean"
+          },
           "created_at": {
             "type": "string",
             "format": "date-time"
@@ -33563,24 +33639,8 @@
           "profile_id",
           "vault_namespace",
           "status",
+          "default",
           "created_at"
-        ]
-      },
-      "NetworkPaymentMethodList": {
-        "type": "object",
-        "properties": {
-          "items": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/NetworkPaymentMethod"
-            }
-          },
-          "default_payment_method_id": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "items"
         ]
       },
       "NetworkProfile": {
@@ -40382,10 +40442,6 @@
               }
             ]
           },
-          "deletion_scheduled_at": {
-            "type": "string",
-            "format": "date-time"
-          },
           "id": {
             "type": "string"
           },
@@ -40635,9 +40691,6 @@
           "resumable": {
             "type": "boolean"
           },
-          "cancel_scheduled": {
-            "type": "boolean"
-          },
           "cancel_mode": {
             "type": "string",
             "enum": [
@@ -40709,7 +40762,6 @@
           "canceled_at",
           "cancel_type",
           "resumable",
-          "cancel_scheduled",
           "cancel_mode",
           "next_action",
           "created_at",

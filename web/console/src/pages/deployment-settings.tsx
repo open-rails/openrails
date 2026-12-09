@@ -1591,13 +1591,13 @@ export function DeploymentSettingsPage({
             <p role="status" className="deploy-hint">
               Loading revision history…
             </p>
-          ) : !historyError && !history?.revisions.length ? (
+          ) : !historyError && !history?.data.length ? (
             <p className="deploy-hint">
               No Vault configuration revisions recorded yet.
             </p>
-          ) : history?.revisions.length ? (
+          ) : history?.data.length ? (
             <div className="deploy-history-list">
-              {history.revisions.map((rev) => (
+              {history.data.map((rev) => (
                 <div
                   key={rev.revision}
                   className="deploy-history-card"

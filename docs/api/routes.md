@@ -84,7 +84,7 @@ A customer acting on its own account.
 | DELETE | `/v1/me/subscriptions/{id}/items/{item_id}` | customer | — | — | 200 `SubscriptionItemChange` | `Idempotency-Key` |
 | GET | `/v1/me/access-tenure` | customer | — | — | 200 `AccessTenure` |  |
 | GET | `/v1/me/entitlements` | customer | — | — | 200 `ListPage<CustomerEntitlement>` |  |
-| GET | `/v1/me/addresses` | customer | — | — | 200 `CustomerAddressList` |  |
+| GET | `/v1/me/addresses` | customer | — | — | 200 `ListPage<CustomerAddress>` |  |
 | POST | `/v1/me/addresses` | customer | — | `CreateCustomerAddressParams` | 201 `CustomerAddress` |  |
 | GET | `/v1/me/addresses/{id}` | customer | — | — | 200 `CustomerAddress` |  |
 | PATCH | `/v1/me/addresses/{id}` | customer | — | `UpdateCustomerAddressParams` | 200 `CustomerAddress` |  |
@@ -155,7 +155,7 @@ Staff work on customers, with `RouteGroups.Admin`: staff, machines and the Go cl
 | POST | `/v1/customers/batch` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `EnsureCustomersParams` | 200 `EnsureCustomersResult` |  |
 | DELETE | `/v1/customers/{customer_id}` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | — | 200 `DeleteResult` |  |
 | GET | `/v1/shared-cards` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<SharedCard>` |  |
-| GET | `/v1/customers/{customer_id}/addresses` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `CustomerAddressList` |  |
+| GET | `/v1/customers/{customer_id}/addresses` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<CustomerAddress>` |  |
 | POST | `/v1/customers/{customer_id}/addresses` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `CreateCustomerAddressParams` | 201 `CustomerAddress` |  |
 | GET | `/v1/customers/{customer_id}/addresses/{address_id}` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `CustomerAddress` |  |
 | PATCH | `/v1/customers/{customer_id}/addresses/{address_id}` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `UpdateCustomerAddressParams` | 200 `CustomerAddress` |  |
@@ -366,17 +366,17 @@ Opt-in deployment-global customer profiles (Shop Pay model), saved addresses, va
 | GET | `/v1/network/profile` | network | — | — | 200 `NetworkProfile` | when `network` |
 | PATCH | `/v1/network/profile` | network | — | `UpdateNetworkProfileParams` | 200 `NetworkProfile` | when `network` |
 | DELETE | `/v1/network/profile` | network | — | — | 200 `DeleteResult` | when `network`; sensitive |
-| GET | `/v1/network/addresses` | network | — | — | 200 `NetworkAddressList` | when `network` |
+| GET | `/v1/network/addresses` | network | — | — | 200 `ListPage<NetworkAddress>` | when `network` |
 | POST | `/v1/network/addresses` | network | — | `CreateNetworkAddressParams` | 201 `NetworkAddress` | when `network` |
 | GET | `/v1/network/addresses/{address_id}` | network | — | — | 200 `NetworkAddress` | when `network` |
 | PATCH | `/v1/network/addresses/{address_id}` | network | — | `UpdateNetworkAddressParams` | 200 `NetworkAddress` | when `network` |
 | DELETE | `/v1/network/addresses/{address_id}` | network | — | — | 200 `DeleteResult` | when `network` |
 | PUT | `/v1/network/addresses/{address_id}/default` | network | — | — | 200 `NetworkAddress` | when `network` |
-| GET | `/v1/network/payment-methods` | network | — | — | 200 `NetworkPaymentMethodList` | when `network` |
+| GET | `/v1/network/payment-methods` | network | — | — | 200 `ListPage<NetworkPaymentMethod>` | when `network` |
 | POST | `/v1/network/payment-methods` | network | — | `SaveNetworkPaymentMethodParams` | 201 `NetworkPaymentMethod` | when `network` |
 | DELETE | `/v1/network/payment-methods/{payment_method_id}` | network | — | — | 200 `DeleteResult` | when `network` |
 | PUT | `/v1/network/payment-methods/{payment_method_id}/default` | network | — | — | 200 `NetworkPaymentMethod` | when `network` |
-| GET | `/v1/network/links` | network | — | — | 200 `NetworkLinkList` | when `network` |
+| GET | `/v1/network/links` | network | — | — | 200 `ListPage<NetworkCustomerLink>` | when `network` |
 | DELETE | `/v1/network/links/{link_id}` | network | — | — | 200 `DeleteResult` | when `network` |
 | POST | `/v1/network/checkout-sessions/{checkout_session_id}/prepare` | network | — | `PrepareNetworkCheckoutParams` | 200 `PrepareNetworkCheckoutResponse` | when `network` |
 | POST | `/v1/network/checkout-sessions/{checkout_session_id}/pay` | network | — | `PayNetworkCheckoutParams` | 200 `PayNetworkCheckoutResponse` | when `network`; `Idempotency-Key` |

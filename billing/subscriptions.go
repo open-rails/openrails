@@ -152,10 +152,9 @@ type Subscription struct {
 	Recovery         *PaymentRecovery `json:"recovery,omitempty"`
 	// Dunning is the declined renewal being collected; null unless the
 	// subscription is past_due or awaiting_method.
-	Dunning             *SubscriptionDunning `json:"dunning"`
-	DeletionScheduledAt *time.Time           `json:"deletion_scheduled_at,omitempty"`
-	ID                  SubscriptionID       `json:"id"`
-	CustomerID          CustomerID           `json:"customer_id"`
+	Dunning    *SubscriptionDunning `json:"dunning"`
+	ID         SubscriptionID       `json:"id"`
+	CustomerID CustomerID           `json:"customer_id"`
 	// CustomerContact is the customer's directory contact on a staff list;
 	// null when the directory holds none or could not answer.
 	CustomerContact *CustomerContact `json:"customer_contact"`
@@ -202,7 +201,6 @@ type Subscription struct {
 	CanceledAt            *time.Time      `json:"canceled_at"`
 	CancelType            *CancelType     `json:"cancel_type"`
 	Resumable             bool            `json:"resumable"`
-	CancelScheduled       bool            `json:"cancel_scheduled"`
 	CancelMode            CancelMode      `json:"cancel_mode"`
 	Price                 *Price          `json:"price,omitempty"`
 	Product               *ProductSummary `json:"product,omitempty"`

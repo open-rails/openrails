@@ -983,11 +983,6 @@ export type CustomerAddress = {
   updated_at: string
 }
 
-export type CustomerAddressList = {
-  items: CustomerAddress[]
-  default_address_id: string | null
-}
-
 export type CustomerAllowance = {
   customer_id: string
   allowance: string
@@ -1270,7 +1265,9 @@ export type DeploymentConfigFieldChange = {
 }
 
 export type DeploymentConfigHistoryPage = {
-  revisions: DeploymentConfigRevision[]
+  data: DeploymentConfigRevision[]
+  has_more: boolean
+  next_cursor: string | null
   metadata_degraded?: boolean
 }
 
@@ -2258,13 +2255,9 @@ export type NetworkAddress = {
   recipient_name?: string
   phone?: string
   address: BillingAddress
+  default: boolean
   created_at: string
   updated_at: string
-}
-
-export type NetworkAddressList = {
-  items: NetworkAddress[]
-  default_address_id?: string
 }
 
 export type NetworkCustomerLink = {
@@ -2280,10 +2273,6 @@ export type NetworkCustomerLink = {
   revoked_by?: "account_deleted" | "customer" | "merchant_erased" | "merchant_left"
 }
 
-export type NetworkLinkList = {
-  items: NetworkCustomerLink[]
-}
-
 export type NetworkPaymentMethod = {
   id: string
   profile_id: string
@@ -2296,13 +2285,9 @@ export type NetworkPaymentMethod = {
   billing_details?: BillingDetails
   terms_version?: string
   status: "active" | "removed" | "removing"
+  default: boolean
   created_at: string
   removed_at?: string
-}
-
-export type NetworkPaymentMethodList = {
-  items: NetworkPaymentMethod[]
-  default_payment_method_id?: string
 }
 
 export type NetworkProfile = {
@@ -3677,7 +3662,6 @@ export type Subscription = {
   collection_policy: "engine" | "nmi_schedule" | "provider"
   recovery?: PaymentRecovery
   dunning: SubscriptionDunning | null
-  deletion_scheduled_at?: string
   id: string
   customer_id: string
   customer_contact: CustomerContact | null
@@ -3705,7 +3689,6 @@ export type Subscription = {
   canceled_at: string | null
   cancel_type: "abandoned" | "chargeback" | "expired" | "merchant" | "provider" | "unknown" | "upgrade" | "user" | null
   resumable: boolean
-  cancel_scheduled: boolean
   cancel_mode: "destructive" | "external_portal" | "reversible"
   price?: Price
   product?: ProductSummary

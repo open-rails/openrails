@@ -172,7 +172,7 @@ func mandateTerms(sub billing.Subscription, terms *billing.MandateSubscription) 
 		terms.BillingIntervalHours = sub.Price.BillingIntervalHours
 		terms.BillingIntervalMonths = sub.Price.BillingIntervalMonths
 	}
-	if sub.CancelAtPeriodEnd || sub.CancelScheduled || sub.Status == billing.SubscriptionEnded || sub.CurrentPeriodEndsAt == nil {
+	if sub.CancelAtPeriodEnd || sub.Status == billing.SubscriptionEnded || sub.CurrentPeriodEndsAt == nil {
 		return product, nil, nil
 	}
 	next := sub.CurrentPeriodEndsAt.UTC()

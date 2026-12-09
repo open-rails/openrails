@@ -2313,9 +2313,6 @@ pkg openrails/billing, type CustomerAddress struct, Label *string `json:"label"`
 pkg openrails/billing, type CustomerAddress struct, Phone *string `json:"phone"`
 pkg openrails/billing, type CustomerAddress struct, RecipientName string `json:"recipient_name"`
 pkg openrails/billing, type CustomerAddress struct, UpdatedAt time.Time `json:"updated_at"`
-pkg openrails/billing, type CustomerAddressList struct
-pkg openrails/billing, type CustomerAddressList struct, DefaultAddressID *AddressID `json:"default_address_id"`
-pkg openrails/billing, type CustomerAddressList struct, Items []CustomerAddress `json:"items"`
 pkg openrails/billing, type CustomerAllowance struct
 pkg openrails/billing, type CustomerAllowance struct, Allowance string `json:"allowance"`
 pkg openrails/billing, type CustomerAllowance struct, Capacity catalog.Decimal `json:"capacity"`
@@ -2531,8 +2528,10 @@ pkg openrails/billing, type DeploymentConfigFieldChange struct, Before any `json
 pkg openrails/billing, type DeploymentConfigFieldChange struct, Field string `json:"field"`
 pkg openrails/billing, type DeploymentConfigFieldChange struct, Status string `json:"status,omitempty"`
 pkg openrails/billing, type DeploymentConfigHistoryPage struct
+pkg openrails/billing, type DeploymentConfigHistoryPage struct, Data []DeploymentConfigRevision `json:"data"`
+pkg openrails/billing, type DeploymentConfigHistoryPage struct, HasMore bool `json:"has_more"`
 pkg openrails/billing, type DeploymentConfigHistoryPage struct, MetadataDegraded bool `json:"metadata_degraded,omitempty"`
-pkg openrails/billing, type DeploymentConfigHistoryPage struct, Revisions []DeploymentConfigRevision `json:"revisions"`
+pkg openrails/billing, type DeploymentConfigHistoryPage struct, NextCursor *string `json:"next_cursor"`
 pkg openrails/billing, type DeploymentConfigHistoryParams struct
 pkg openrails/billing, type DeploymentConfigHistoryParams struct, Limit int `form:"limit"`
 pkg openrails/billing, type DeploymentConfigLock struct
@@ -4920,7 +4919,6 @@ pkg openrails/billing, type Subscription struct, Access *SubscriptionAccess `jso
 pkg openrails/billing, type Subscription struct, CancelAtPeriodEnd bool `json:"cancel_at_period_end"`
 pkg openrails/billing, type Subscription struct, CancelMode CancelMode `json:"cancel_mode"`
 pkg openrails/billing, type Subscription struct, CancelPortalURL *string `json:"cancel_portal_url,omitempty"`
-pkg openrails/billing, type Subscription struct, CancelScheduled bool `json:"cancel_scheduled"`
 pkg openrails/billing, type Subscription struct, CancelType *CancelType `json:"cancel_type"`
 pkg openrails/billing, type Subscription struct, CanceledAt *time.Time `json:"canceled_at"`
 pkg openrails/billing, type Subscription struct, Card *CardDetails `json:"card,omitempty"`
@@ -4930,7 +4928,6 @@ pkg openrails/billing, type Subscription struct, CurrentPeriodEndsAt *time.Time 
 pkg openrails/billing, type Subscription struct, CurrentPeriodStartsAt *time.Time `json:"current_period_starts_at"`
 pkg openrails/billing, type Subscription struct, CustomerContact *CustomerContact `json:"customer_contact"`
 pkg openrails/billing, type Subscription struct, CustomerID CustomerID `json:"customer_id"`
-pkg openrails/billing, type Subscription struct, DeletionScheduledAt *time.Time `json:"deletion_scheduled_at,omitempty"`
 pkg openrails/billing, type Subscription struct, Dunning *SubscriptionDunning `json:"dunning"`
 pkg openrails/billing, type Subscription struct, EndedAt *time.Time `json:"ended_at"`
 pkg openrails/billing, type Subscription struct, ID SubscriptionID `json:"id"`
@@ -6400,6 +6397,7 @@ pkg openrails/network, type Actor struct, TenantID uuid.UUID
 pkg openrails/network, type Address struct
 pkg openrails/network, type Address struct, Address billing.BillingAddress `json:"address"`
 pkg openrails/network, type Address struct, CreatedAt time.Time `json:"created_at"`
+pkg openrails/network, type Address struct, Default bool `json:"default"`
 pkg openrails/network, type Address struct, ID AddressID `json:"id"`
 pkg openrails/network, type Address struct, Label string `json:"label,omitempty"`
 pkg openrails/network, type Address struct, Phone string `json:"phone,omitempty"`
@@ -6478,6 +6476,7 @@ pkg openrails/network, type PaymentMethod struct, CardExpMonth int `json:"card_e
 pkg openrails/network, type PaymentMethod struct, CardExpYear int `json:"card_exp_year,omitempty"`
 pkg openrails/network, type PaymentMethod struct, CardLast4 string `json:"card_last4,omitempty"`
 pkg openrails/network, type PaymentMethod struct, CreatedAt time.Time `json:"created_at"`
+pkg openrails/network, type PaymentMethod struct, Default bool `json:"default"`
 pkg openrails/network, type PaymentMethod struct, Fingerprint string `json:"fingerprint,omitempty"`
 pkg openrails/network, type PaymentMethod struct, ID PaymentMethodID `json:"id"`
 pkg openrails/network, type PaymentMethod struct, ProfileID ProfileID `json:"profile_id"`

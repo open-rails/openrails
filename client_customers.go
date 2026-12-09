@@ -116,15 +116,12 @@ func (g Customers) RevokeSession(ctx context.Context, id billing.CustomerSession
 // ListAddresses lists a customer's saved addresses in creation order.
 func (g Customers) ListAddresses(ctx context.Context, id billing.CustomerID) iter.Seq2[billing.CustomerAddress, error] {
 	return func(yield func(billing.CustomerAddress, error) bool) {
-		list, err := call[*billing.CustomerAddressList](ctx, g.c, "GET /v1/customers/{customer_id}/addresses", []string{id.String()}, "", nil)
+		page, err := call[billing.ListPage[billing.CustomerAddress]](ctx, g.c, "GET /v1/customers/{customer_id}/addresses", []string{id.String()}, "", nil)
 		if err != nil {
 			yield(billing.CustomerAddress{}, err)
 			return
 		}
-		if list == nil {
-			return
-		}
-		for _, item := range list.Items {
+		for _, item := range page.Items {
 			if !yield(item, nil) {
 				return
 			}

@@ -91,7 +91,9 @@ const baseConfigState = {
 
 const sampleHistory = {
   metadata_degraded: true,
-  revisions: [
+  has_more: false,
+  next_cursor: null,
+  data: [
     {
       revision: 4,
       created_at: "2026-12-06T20:00:00Z",
@@ -714,7 +716,7 @@ describe("deployment settings UI and API contract", () => {
       "https://api.example.test/v1",
       10
     )
-    assert.equal(history.revisions.length, 1)
+    assert.equal(history.data.length, 1)
     assert.equal(
       calls[2].url,
       "https://api.example.test/v1/deployment/configuration/history?limit=10"

@@ -37,13 +37,6 @@ type CustomerAddress struct {
 	UpdatedAt     time.Time     `json:"updated_at"`
 }
 
-// CustomerAddressList holds all saved addresses for one customer along with
-// the customer's current default address pointer (null when unset).
-type CustomerAddressList struct {
-	Items            []CustomerAddress `json:"items"`
-	DefaultAddressID *AddressID        `json:"default_address_id"`
-}
-
 // CreateCustomerAddressParams saves a new postal/shipping address for a
 // customer. The customer's first saved address automatically becomes the
 // default; subsequent addresses become the default when SetDefault is true.

@@ -204,7 +204,9 @@ type DeploymentConfigRevision struct {
 // DeploymentConfigHistoryPage is the history of Vault deployment configuration
 // revisions, newest first.
 type DeploymentConfigHistoryPage struct {
-	Revisions        []DeploymentConfigRevision `json:"revisions"`
+	Data             []DeploymentConfigRevision `json:"data"`
+	HasMore          bool                       `json:"has_more"`
+	NextCursor       *string                    `json:"next_cursor"`
 	MetadataDegraded bool                       `json:"metadata_degraded,omitempty"`
 }
 

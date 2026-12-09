@@ -57,14 +57,9 @@ type NetworkAddress struct {
 	RecipientName string                 `json:"recipient_name,omitempty"`
 	Phone         string                 `json:"phone,omitempty"`
 	Address       billing.BillingAddress `json:"address"`
+	Default       bool                   `json:"default"`
 	CreatedAt     time.Time              `json:"created_at"`
 	UpdatedAt     time.Time              `json:"updated_at"`
-}
-
-// NetworkAddressList lists saved addresses alongside default_address_id.
-type NetworkAddressList struct {
-	Items            []NetworkAddress   `json:"items"`
-	DefaultAddressID *network.AddressID `json:"default_address_id,omitempty"`
 }
 
 // CreateNetworkAddressParams saves a new address on a claimed network profile.
@@ -100,15 +95,9 @@ type NetworkPaymentMethod struct {
 	BillingDetails *billing.BillingDetails     `json:"billing_details,omitempty"`
 	TermsVersion   string                      `json:"terms_version,omitempty"`
 	Status         network.PaymentMethodStatus `json:"status"`
+	Default        bool                        `json:"default"`
 	CreatedAt      time.Time                   `json:"created_at"`
 	RemovedAt      *time.Time                  `json:"removed_at,omitempty"`
-}
-
-// NetworkPaymentMethodList lists non-removed network payment methods alongside
-// default_payment_method_id.
-type NetworkPaymentMethodList struct {
-	Items                  []NetworkPaymentMethod   `json:"items"`
-	DefaultPaymentMethodID *network.PaymentMethodID `json:"default_payment_method_id,omitempty"`
 }
 
 // SaveNetworkPaymentMethodParams stores a vaulted payment method reference on a
@@ -141,11 +130,6 @@ type NetworkCustomerLink struct {
 	RevokedBy    network.LinkRevokedBy `json:"revoked_by,omitempty"`
 }
 
-// NetworkLinkList lists active per-merchant customer links for the caller's profile.
-type NetworkLinkList struct {
-	Items []NetworkCustomerLink `json:"items"`
-}
-
 func toNetworkProfile(p network.Profile) NetworkProfile {
 	return NetworkProfile{
 		ID:                     p.ID,
@@ -173,20 +157,18 @@ func toNetworkAddress(a network.Address) NetworkAddress {
 		RecipientName: a.RecipientName,
 		Phone:         a.Phone,
 		Address:       a.Address,
+		Default:       a.Default,
 		CreatedAt:     a.CreatedAt,
 		UpdatedAt:     a.UpdatedAt,
 	}
 }
 
-func toNetworkAddressList(list network.AddressList) NetworkAddressList {
-	items := make([]NetworkAddress, len(list.Items))
-	for i, a := range list.Items {
+func toNetworkAddresses(addrs []network.Address) []NetworkAddress {
+	items := make([]NetworkAddress, len(addrs))
+	for i, a := range addrs {
 		items[i] = toNetworkAddress(a)
 	}
-	return NetworkAddressList{
-		Items:            items,
-		DefaultAddressID: list.DefaultAddressID,
-	}
+	return items
 }
 
 func toNetworkPaymentMethod(pm network.PaymentMethod) NetworkPaymentMethod {
@@ -202,20 +184,18 @@ func toNetworkPaymentMethod(pm network.PaymentMethod) NetworkPaymentMethod {
 		BillingDetails: pm.BillingDetails,
 		TermsVersion:   pm.TermsVersion,
 		Status:         pm.Status,
+		Default:        pm.Default,
 		CreatedAt:      pm.CreatedAt,
 		RemovedAt:      pm.RemovedAt,
 	}
 }
 
-func toNetworkPaymentMethodList(list network.PaymentMethodList) NetworkPaymentMethodList {
-	items := make([]NetworkPaymentMethod, len(list.Items))
-	for i, pm := range list.Items {
+func toNetworkPaymentMethods(pms []network.PaymentMethod) []NetworkPaymentMethod {
+	items := make([]NetworkPaymentMethod, len(pms))
+	for i, pm := range pms {
 		items[i] = toNetworkPaymentMethod(pm)
 	}
-	return NetworkPaymentMethodList{
-		Items:                  items,
-		DefaultPaymentMethodID: list.DefaultPaymentMethodID,
-	}
+	return items
 }
 
 func toNetworkLink(l network.CustomerLink) NetworkCustomerLink {
@@ -436,7 +416,7 @@ func ListNetworkAddresses(r *httprequest.Request) {
 		return
 	}
 	r.SetHeader("Cache-Control", "no-store")
-	r.JSON(http.StatusOK, toNetworkAddressList(list))
+	r.JSON(http.StatusOK, billing.ListPage[NetworkAddress]{Items: toNetworkAddresses(list.Items)})
 }
 
 func CreateNetworkAddress(r *httprequest.Request) {
@@ -574,7 +554,7 @@ func ListNetworkPaymentMethods(r *httprequest.Request) {
 		return
 	}
 	r.SetHeader("Cache-Control", "no-store")
-	r.JSON(http.StatusOK, toNetworkPaymentMethodList(list))
+	r.JSON(http.StatusOK, billing.ListPage[NetworkPaymentMethod]{Items: toNetworkPaymentMethods(list.Items)})
 }
 
 func SaveNetworkPaymentMethod(r *httprequest.Request) {
@@ -673,7 +653,7 @@ func ListNetworkLinks(r *httprequest.Request) {
 		items[i] = toNetworkLink(l)
 	}
 	r.SetHeader("Cache-Control", "no-store")
-	r.JSON(http.StatusOK, NetworkLinkList{Items: items})
+	r.JSON(http.StatusOK, billing.ListPage[NetworkCustomerLink]{Items: items})
 }
 
 func DeleteNetworkLink(r *httprequest.Request) {
