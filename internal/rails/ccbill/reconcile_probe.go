@@ -25,8 +25,18 @@ func (p *SubscriptionProber) ProbeSubscription(ctx context.Context, subj reconci
 	}
 	res, err := p.Client.ViewSubscriptionStatus(ctx, subj.RailSubscriptionID)
 	if err != nil {
-		// Includes the unknown-subscription answer: an error keeps the row
-		// `unknown`; absence is never fabricated.
+		if errors.Is(err, ccbillint.ErrSubscriptionNotFound) {
+			// results="-3" is CCBill's definitive "no record found" for this
+			// subscription id: exhaustive for this subject. Wrong-account
+			// answers (-4, ErrSubscriptionWrongAccount) stay errors so they
+			// never end a subscription held on another account or subaccount.
+			return &reconcile.RemoteSnapshot{
+				Provider:     reconcile.ProviderCCBill,
+				FetchedAt:    reconcile.ProbeObservedAt(subj),
+				Coverage:     reconcile.SnapshotCoverage{SubscriptionsExhaustive: true},
+				Capabilities: reconcile.Capabilities{Subscriptions: true},
+			}, nil
+		}
 		return nil, err
 	}
 	snap := &reconcile.RemoteSnapshot{

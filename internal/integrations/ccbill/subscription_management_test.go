@@ -168,3 +168,74 @@ func TestStatusSoleSaleAndRefunded(t *testing.T) {
 		}
 	}
 }
+
+func TestViewSubscriptionStatusResultCodes(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		body      string
+		wantIs    []error
+		wantNotIs []error
+	}{
+		{
+			name:      "xml -3 no record found",
+			body:      "<?xml version='1.0'?><results>-3</results>",
+			wantIs:    []error{ccbill.ErrSubscriptionNotFound, ccbill.ErrStatusUnanswered},
+			wantNotIs: []error{ccbill.ErrSubscriptionWrongAccount, ccbill.ErrDataLinkAuth, ccbill.ErrDataLinkIndeterminate},
+		},
+		{
+			name:      "bare -3 no record found",
+			body:      "-3",
+			wantIs:    []error{ccbill.ErrSubscriptionNotFound, ccbill.ErrStatusUnanswered},
+			wantNotIs: []error{ccbill.ErrSubscriptionWrongAccount, ccbill.ErrDataLinkAuth},
+		},
+		{
+			name:      "xml -4 wrong account",
+			body:      "<?xml version='1.0'?><results>-4</results>",
+			wantIs:    []error{ccbill.ErrSubscriptionWrongAccount, ccbill.ErrStatusUnanswered},
+			wantNotIs: []error{ccbill.ErrSubscriptionNotFound, ccbill.ErrDataLinkAuth, ccbill.ErrDataLinkIndeterminate},
+		},
+		{
+			name:      "bare -4 wrong account",
+			body:      "-4",
+			wantIs:    []error{ccbill.ErrSubscriptionWrongAccount, ccbill.ErrStatusUnanswered},
+			wantNotIs: []error{ccbill.ErrSubscriptionNotFound, ccbill.ErrDataLinkAuth},
+		},
+		{
+			name:      "xml -2 invalid subscription id",
+			body:      "<?xml version='1.0'?><results>-2</results>",
+			wantIs:    []error{ccbill.ErrStatusUnanswered},
+			wantNotIs: []error{ccbill.ErrSubscriptionNotFound, ccbill.ErrSubscriptionWrongAccount, ccbill.ErrDataLinkAuth},
+		},
+		{
+			name:      "xml -7 indeterminate",
+			body:      "<?xml version='1.0'?><results>-7</results>",
+			wantIs:    []error{ccbill.ErrDataLinkIndeterminate},
+			wantNotIs: []error{ccbill.ErrStatusUnanswered, ccbill.ErrSubscriptionNotFound, ccbill.ErrSubscriptionWrongAccount},
+		},
+		{
+			name:      "xml -1 auth rejected",
+			body:      "<?xml version='1.0'?><results>-1</results>",
+			wantIs:    []error{ccbill.ErrDataLinkAuth},
+			wantNotIs: []error{ccbill.ErrStatusUnanswered, ccbill.ErrSubscriptionNotFound, ccbill.ErrSubscriptionWrongAccount},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := refundDesk(t, tc.body)
+			c.Username = "u-" + tc.name
+			_, err := c.ViewSubscriptionStatus(t.Context(), "0778899001122334455")
+			if err == nil {
+				t.Fatalf("expected error for %s, got nil", tc.body)
+			}
+			for _, want := range tc.wantIs {
+				if !errors.Is(err, want) {
+					t.Errorf("%s: errors.Is(%v, %v) = false, want true", tc.name, err, want)
+				}
+			}
+			for _, unwanted := range tc.wantNotIs {
+				if errors.Is(err, unwanted) {
+					t.Errorf("%s: errors.Is(%v, %v) = true, want false", tc.name, err, unwanted)
+				}
+			}
+		})
+	}
+}
