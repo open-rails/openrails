@@ -71,7 +71,7 @@ once it moves.
 - A same-brand reissue updates the card and keeps its mandates; waiting
   memberships retry on it.
 - A brand change sets its mandates `requires_reconsent` (`payments.RequireMandateReconsent`)
-  until the customer pays with the card present.
+  until the customer re-consents (`POST /v1/me/mandates/{id}/reconsent`) or pays with the card present.
 - A closed account closes the card and ends its mandates; its memberships wait
   for another card and are never canceled.
 - A vault that reports a card gone (Basis Theory `token.deleted` or `token.expired`) removes it: nothing can charge it again. Its mandates end, its memberships ask for another card and are never canceled, and a `card.missing` incident names it.
@@ -119,6 +119,7 @@ Tables owned: `payment_methods`, `retired_credentials`, `mandates`, `card_vaults
 - **HTTP**: `/v1/me/payment-methods` (GET, POST), `/v1/me/payment-methods/{id}`
   (PATCH, DELETE), `POST /v1/me/payment-methods/{id}/confirm`,
   `PUT /v1/me/default-payment-method`, `GET /v1/me/mandates`,
+  `POST /v1/me/mandates/{id}/reconsent`,
   `POST /v1/me/mandates/{id}/revoke`,
   `GET /v1/customers/{customer_id}/payment-methods`,
   `DELETE /v1/customers/{customer_id}/payment-methods/{id}`,

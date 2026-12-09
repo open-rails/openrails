@@ -2,7 +2,7 @@
 
 # Routes
 
-Every route of the HTTP API (294), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
+Every route of the HTTP API (295), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
 
 **Tier** is what the route checks before its handler: `public` (nothing), `customer`, `merchant` (a credential the host's Auth admits for the route's permission, on the request's merchant), `root` (a credential the host's Auth admits for the route's `root:` permission in the Auth's root scope, cross-merchant and never bound to a merchant), `signed_in` (any person or application the host's Auth admits, on the request's merchant), `application` (an application the host's Auth admits, never a person, on the request's merchant), `provider_signature`. Every route of a tier that checks a permission names one; the route catalog refuses one that does not.
 
@@ -105,6 +105,7 @@ A customer acting on its own account.
 | POST | `/v1/me/payment-methods/{id}/confirm` | customer | — | `ConfirmPaymentMethodParams` | 200 `PaymentMethod` |  |
 | POST | `/v1/me/stripe/billing-portal-sessions` | customer | — | — | 200 `StripePortalSession` | when `stripe_portal` |
 | GET | `/v1/me/mandates` | customer | — | — | 200 `ListPage<Mandate>` |  |
+| POST | `/v1/me/mandates/{id}/reconsent` | customer | — | — | 200 `Mandate` |  |
 | POST | `/v1/me/mandates/{id}/revoke` | customer | — | — | 200 `MandateRevocation` |  |
 
 ## Admin: customer support

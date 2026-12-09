@@ -3,10 +3,13 @@
 package critical_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,6 +18,7 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/ccbillmock"
 	"github.com/open-rails/openrails/internal/incidents"
@@ -1308,7 +1312,103 @@ func TestImportBook(t *testing.T) {
 		require.Zero(t, pending, "each applied end is no longer pending")
 		require.Empty(t, dataLink.Mutations(), "nothing is written to CCBill")
 	})
+
+	t.Run("OR-J61-S40/http-client-pages-billing-imports-over-1-mib-idempotently", func(t *testing.T) {
+		dataLink := ccbillmock.New()
+		t.Cleanup(dataLink.Close)
+		a := ccbillWebhookWorld(t, func(w *world) {
+			declareCCBill(w, dataLink.URL())
+			dataLink.SetClock(w.clock.Now)
+		})
+		price := ccbillMemberPrice(t, a.alpha)
+		now := a.clock.Now().UTC().Truncate(time.Second)
+
+		const count = 2600
+		book := billing.DeclaredBilling{
+			AsOf:          now,
+			DefaultPSP:    billing.PSPRef{Key: "ccbill"},
+			Customers:     make([]billing.DeclaredCustomer, 0, count),
+			Subscriptions: make([]billing.DeclaredSubscription, 0, count),
+		}
+		for i := range count {
+			cid := billing.CustomerID(uuid.New())
+			started := now.Add(-time.Duration(i+1) * time.Minute)
+			book.Customers = append(book.Customers, billing.DeclaredCustomer{
+				Customer:  cid,
+				CreatedAt: &started,
+				Contact: &billing.DeclaredContact{
+					Email:    fmt.Sprintf("legacy-member-%05d@example.test", i),
+					Username: fmt.Sprintf("legacy_member_%05d", i),
+					Name:     fmt.Sprintf("Legacy Member %05d", i),
+				},
+			})
+			book.Subscriptions = append(book.Subscriptions, billing.DeclaredSubscription{
+				SourceID:           fmt.Sprintf("ccbill-legacy-%05d-%s", i, cid.String()),
+				Customer:           cid,
+				Price:              price,
+				Rail:               billing.RailCCBill,
+				RailSubscriptionID: fmt.Sprintf("0229900000000%06d", i),
+				StartedAt:          &started,
+			})
+		}
+		fullRaw, err := json.Marshal(book)
+		require.NoError(t, err)
+		require.Greater(t, len(fullRaw), 1<<20, "book payload must exceed 1 MiB")
+
+		// A single unpaged HTTP request past 1 MiB is still refused 413 by the server.
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, a.server.URL+"/v1/billing-import", bytes.NewReader(fullRaw))
+		require.NoError(t, err)
+		req.Header.Set("Authorization", "Bearer "+a.alphaKey.Secret)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(merchant.ExpectedHeader, a.alpha.MerchantID().String())
+		rawResp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		_, _ = io.ReadAll(rawResp.Body)
+		_ = rawResp.Body.Close()
+		require.Equal(t, http.StatusRequestEntityTooLarge, rawResp.StatusCode, "single >1 MiB HTTP POST must be refused 413")
+
+		// The remote HTTP Client transparently pages the same >1 MiB book under the cap.
+		var httpPosts atomic.Int32
+		var maxPageBytes atomic.Int64
+		rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.Method == http.MethodPost && req.URL.Path == "/v1/billing-import" {
+				httpPosts.Add(1)
+				if req.ContentLength > maxPageBytes.Load() {
+					maxPageBytes.Store(req.ContentLength)
+				}
+			}
+			return http.DefaultTransport.RoundTrip(req)
+		})
+		remote, err := openrails.NewRemote(a.server.URL, openrails.RemoteOptions{
+			Credentials: map[billing.MerchantID]openrails.RemoteCredential{
+				a.alpha.MerchantID(): {APIKey: a.alphaKey.Secret},
+			},
+			HTTPClient: &http.Client{Transport: rt},
+		})
+		require.NoError(t, err)
+		defer func() { _ = remote.Close(t.Context()) }()
+		client, err := remote.Merchant(a.alpha.MerchantID())
+		require.NoError(t, err)
+
+		res, err := client.Merchant().Import(t.Context(), book)
+		require.NoError(t, err)
+		require.Greater(t, httpPosts.Load(), int32(1), "book >1 MiB must be split across multiple HTTP posts")
+		require.LessOrEqual(t, maxPageBytes.Load(), int64(1<<20), "every HTTP page must stay within 1 MiB")
+		require.Len(t, res.Imported, count)
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+
+		// Replaying the same >1 MiB book over HTTP is idempotent.
+		replay, err := client.Merchant().Import(t.Context(), book)
+		require.NoError(t, err)
+		require.Empty(t, replay.Imported)
+		require.Len(t, replay.Skipped, count)
+		require.Empty(t, replay.Blocked, "%v", replay.Reasons)
+	})
 }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // liveReadMembers imports paid members and settles their live schedules while
 // readonly and disarmed, recording a pending end on the first row.

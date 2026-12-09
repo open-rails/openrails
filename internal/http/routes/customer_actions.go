@@ -31,6 +31,7 @@ var mappedCustomerOperations = []struct {
 	{"POST /v1/me/invoices/{id}/pay", true},
 	{"POST /v1/me/invoices/{id}/confirm", true},
 	{"GET /v1/me/mandates", false},
+	{"POST /v1/me/mandates/{id}/reconsent", true},
 	{"POST /v1/me/mandates/{id}/revoke", true},
 	{"GET /v1/me/addresses", false},
 	{"POST /v1/me/addresses", true},

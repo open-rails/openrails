@@ -331,14 +331,20 @@ func (b *MerchantCollectionAdapterBuilder) ResolveCustodianProxyCharge(ctx conte
 	return &proxyChargeBridge{charger: charger}, nil
 }
 
-// VerifyCustodianRecurring runs a zero-dollar recurring verification on a
+// VerifyCustodian runs a zero-dollar stored-credential verification on a
 // neutral custodian-held card through its proxy into psp.
-func (b *MerchantCollectionAdapterBuilder) VerifyCustodianRecurring(ctx context.Context, method gen.BillingPaymentMethod, psp uuid.UUID, orderRef string) (string, error) {
+func (b *MerchantCollectionAdapterBuilder) VerifyCustodian(ctx context.Context, method gen.BillingPaymentMethod, psp uuid.UUID, orderRef string, recurring bool) (string, error) {
 	proxy, err := b.ResolveCustodianProxyCharge(ctx, method, psp, nil)
 	if err != nil {
 		return "", err
 	}
-	return proxy.VerifyRecurring(ctx, orderRef)
+	return proxy.Verify(ctx, orderRef, recurring)
+}
+
+// VerifyCustodianRecurring runs a zero-dollar recurring verification on a
+// neutral custodian-held card through its proxy into psp.
+func (b *MerchantCollectionAdapterBuilder) VerifyCustodianRecurring(ctx context.Context, method gen.BillingPaymentMethod, psp uuid.UUID, orderRef string) (string, error) {
+	return b.VerifyCustodian(ctx, method, psp, orderRef, true)
 }
 
 // resolveScope picks the account the charge settles through: the stamped

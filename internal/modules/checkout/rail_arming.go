@@ -207,11 +207,18 @@ func (b *proxyChargeBridge) Sale(ctx context.Context, req charge.Request) (charg
 	return out, refusal, err
 }
 
-func (b *proxyChargeBridge) VerifyRecurring(ctx context.Context, orderRef string) (string, error) {
+func (b *proxyChargeBridge) Verify(ctx context.Context, orderRef string, recurring bool) (string, error) {
 	if b.rawCharger != nil {
-		return b.rawCharger.VerifyRawCard(ctx, b.target, b.transport, b.source, orderRef, true)
+		return b.rawCharger.VerifyRawCard(ctx, b.target, b.transport, b.source, orderRef, recurring)
 	}
-	return b.charger.VerifyRecurring(ctx, orderRef)
+	if recurring {
+		return b.charger.VerifyRecurring(ctx, orderRef)
+	}
+	return "", fmt.Errorf("custodian proxy does not support non-recurring verification")
+}
+
+func (b *proxyChargeBridge) VerifyRecurring(ctx context.Context, orderRef string) (string, error) {
+	return b.Verify(ctx, orderRef, true)
 }
 
 func toProxyChargeRequest(req charge.Request) custodians.ProxyChargeRequest {

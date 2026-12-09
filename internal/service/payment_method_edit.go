@@ -4,22 +4,27 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/controls"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/hostevents"
+	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/rails"
+	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -314,6 +319,63 @@ func (s *Service) verifyCard(ctx context.Context, method gen.BillingPaymentMetho
 		return out, nil
 	}
 	return nil, ErrPaymentMethodEditUnsupported
+}
+
+// verifyMandate runs one customer-present verification for a mandate awaiting
+// re-consent on pspID, covering both PSP-vaulted cards (NMI, Stripe) and
+// neutral custodian cards.
+func (s *Service) verifyMandate(ctx context.Context, method gen.BillingPaymentMethod, pspID uuid.UUID, kind charge.Agreement, requestKey string) (charge.Mandate, error) {
+	if blocked, reason := intents.GateExecution(ctx, controls.View{DB: s.rt.DB}, method.MerchantID, intents.OriginUser); blocked {
+		return charge.Mandate{}, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "mandate re-consent cannot be sent: "+reason)
+	}
+	if err := payments.MayCharge(ctx, s.rt.DB.Gen(ctx), method, pspID); err != nil {
+		return charge.Mandate{}, ErrPaymentMethodEditUnsupported
+	}
+	recurring := kind == charge.AgreementRecurring
+	if desc, ok := custodians.DescriptorOf(method.Custodian); ok && !desc.Bound {
+		if s.rt.CollectionResolver == nil {
+			return charge.Mandate{}, payments.ErrPaymentMethodProviderUnavailable
+		}
+		orderRef := "pmv-" + uuidutil.NewV7().String()
+		if trimmed := strings.TrimSpace(requestKey); trimmed != "" {
+			orderRef = "pmverify:" + method.ID.String() + ":" + trimmed
+		}
+		ref, err := s.rt.CollectionResolver.VerifyCustodian(ctx, method, pspID, orderRef, recurring)
+		if errors.Is(err, rails.ErrAccountNotArmed) {
+			return charge.Mandate{}, fmt.Errorf("%w: %v", payments.ErrPaymentMethodProviderUnavailable, err)
+		}
+		var refusal *rails.CardRefusal
+		if errors.As(err, &refusal) {
+			switch {
+			case refusal.StatusCode == 402:
+				code := refusal.DeclineCode
+				if code == "" {
+					code = refusal.Code
+				}
+				return charge.Mandate{}, &payments.PaymentMethodError{Err: err, LocalizationID: code, Rail: "stripe"}
+			case refusal.HardDecline:
+				return charge.Mandate{}, &payments.PaymentMethodError{Err: err, LocalizationID: refusal.Code, Rail: method.Rail}
+			}
+		}
+		if err != nil {
+			return charge.Mandate{}, err
+		}
+		return charge.Mandate{Kind: kind, InitialTransactionID: ref}, nil
+	}
+	if method.PspID == nil || *method.PspID != pspID {
+		return charge.Mandate{}, ErrPaymentMethodEditUnsupported
+	}
+	lineages, err := s.verifyCard(ctx, method, recurring, !recurring, requestKey)
+	if err != nil {
+		return charge.Mandate{}, err
+	}
+	if method.Rail == string(models.RailStripe) {
+		return lineages[charge.AgreementUnscheduled], nil
+	}
+	if recurring {
+		return lineages[charge.AgreementRecurring], nil
+	}
+	return lineages[charge.AgreementUnscheduled], nil
 }
 
 // liveMethod is a customer's active card; another customer's is missing.

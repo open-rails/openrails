@@ -22,6 +22,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/payments"
+	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/shared/apperr"
@@ -229,6 +230,105 @@ func (s *Service) RevokeMandate(ctx context.Context, customer billing.CustomerID
 	}
 	out.Mandate = views[0]
 	return out, nil
+}
+
+// ReconsentMandate resolves one mandate awaiting the customer's fresh consent
+// (status requires_reconsent, after its card was reissued under another brand):
+// runs a customer-present verification on the card's account, ends the waiting
+// mandate as brand_changed, records a new active mandate citing the fresh
+// verification lineage and acceptance instant, and wakes a subscription waiting
+// on that recurring mandate.
+func (s *Service) ReconsentMandate(ctx context.Context, customer billing.CustomerID, id billing.MandateID, requestKey string) (billing.Mandate, error) {
+	ctx, release, err := s.pin(ctx)
+	if err != nil {
+		return billing.Mandate{}, err
+	}
+	defer release()
+	rt, err := s.runtime()
+	if err != nil {
+		return billing.Mandate{}, err
+	}
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return billing.Mandate{}, err
+	}
+	m, err := rt.DB.Gen(ctx).GetMandate(ctx, gen.GetMandateParams{MerchantID: mid.UUID(), ID: id.UUID()})
+	if db.IsNotFound(err) || (err == nil && m.CustomerID != customer.UUID()) {
+		return billing.Mandate{}, ErrMandateNotFound
+	}
+	if err != nil {
+		return billing.Mandate{}, err
+	}
+	if m.Status != payments.MandateStatusRequiresReconsent {
+		return billing.Mandate{}, apperr.Conflictf("mandate is %s and does not require re-consent", m.Status)
+	}
+	if m.PaymentMethodID == nil {
+		return billing.Mandate{}, ErrPaymentMethodNotUsable
+	}
+	methodID := *m.PaymentMethodID
+	method, err := s.liveMethod(ctx, mid.UUID(), customer.UUID(), methodID)
+	if err != nil {
+		return billing.Mandate{}, err
+	}
+	kind := charge.Agreement(m.Kind)
+	lineage, err := s.verifyMandate(ctx, method, m.PspID, kind, requestKey)
+	if err != nil {
+		return billing.Mandate{}, err
+	}
+	if lineage.InitialTransactionID == "" {
+		return billing.Mandate{}, ErrPaymentMethodEditUnsupported
+	}
+	now := s.now()
+	var replacement gen.BillingMandate
+	err = rt.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		d := rt.DB.NewWithPgxTx(tx)
+		q := d.Gen(ctx)
+		locked, err := q.GetPaymentMethodForUpdate(ctx, gen.GetPaymentMethodForUpdateParams{MerchantID: mid.UUID(), ID: methodID})
+		if err != nil {
+			return err
+		}
+		if locked.CustomerID != customer.UUID() || !payments.Chargeable(locked) {
+			return ErrPaymentMethodNotUsable
+		}
+		if err := payments.RecordAttempt(ctx, q, payments.Attempt{
+			MerchantID: mid.UUID(), CustomerID: customer.UUID(), PSPID: m.PspID, Rail: m.Rail,
+			Kind: payments.AttemptKindVerify, Approved: true, TransactionID: lineage.InitialTransactionID,
+			PaymentMethodID: &methodID, Step: "verify:" + string(kind), At: now,
+			TokenType: payments.DefaultTokenType(m.Rail, locked.Custodian),
+		}); err != nil {
+			return err
+		}
+		awaiting, err := payments.MandatesAwaitingConsent(ctx, q, mid.UUID(), methodID)
+		if err != nil {
+			return err
+		}
+		var target *gen.BillingMandate
+		for i := range awaiting {
+			if awaiting[i].ID == m.ID {
+				target = &awaiting[i]
+				break
+			}
+		}
+		if target == nil {
+			return apperr.Conflictf("mandate %s is no longer awaiting re-consent", id)
+		}
+		replacement, err = payments.ReconsentMandate(ctx, q, *target, lineage, now)
+		if err != nil {
+			return err
+		}
+		if target.Kind == string(charge.AgreementRecurring) && target.SubscriptionID != nil {
+			return subscriptions.WakeSubscriptionForReplacedMethod(ctx, d, mid.UUID(), *target.SubscriptionID, methodID, now, rt.SubscriptionLifecycleService.ProviderCancelScheduler())
+		}
+		return nil
+	})
+	if err != nil {
+		return billing.Mandate{}, err
+	}
+	views, err := s.mandates(ctx, customer, []gen.BillingMandate{replacement})
+	if err != nil {
+		return billing.Mandate{}, err
+	}
+	return views[0], nil
 }
 
 // revokeRecurring cancels the agreement's subscription at the period's end,

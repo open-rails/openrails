@@ -3,6 +3,7 @@
 package critical_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"testing"
@@ -168,5 +169,109 @@ func TestNMIAccountUpdater(t *testing.T) {
 				require.Len(t, p.core.CallsTo(http.MethodPost, "transact.php", nil), sales, "no charge is sent")
 			})
 		}
+	})
+	t.Run("OR-J12-S230/reconsent-route-resolves-brand-changed-mandate-and-renews-on-fresh-lineage", func(t *testing.T) {
+		a, p := newNMIWorld(t)
+		sub := buyWithNewCard(t, a, p, "reconsent", "4242", false)
+		due := *sub.CurrentPeriodEndsAt
+
+		listMandates := func() []billing.Mandate {
+			status, raw := a.request(t, http.MethodGet, "/v1/me/mandates", a.aliceToken, nil)
+			require.Equal(t, http.StatusOK, status, string(raw))
+			var page billing.ListPage[billing.Mandate]
+			require.NoError(t, json.Unmarshal(raw, &page))
+			return page.Items
+		}
+		findKind := func(items []billing.Mandate, kind billing.MandateKind) billing.Mandate {
+			for _, item := range items {
+				if item.Kind == kind {
+					return item
+				}
+			}
+			t.Fatalf("no %s mandate in %+v", kind, items)
+			return billing.Mandate{}
+		}
+
+		initial := listMandates()
+		initialRecurring := findKind(initial, billing.MandateRecurring)
+		require.Equal(t, billing.MandateActive, initialRecurring.Status)
+		require.NotNil(t, initialRecurring.InitialTransactionID)
+
+		// An already-active mandate refuses re-consent.
+		status, raw := a.request(t, http.MethodPost, "/v1/me/mandates/"+initialRecurring.ID.String()+"/reconsent", a.aliceToken, nil)
+		require.Equal(t, http.StatusConflict, status, string(raw))
+		require.Equal(t, billing.CodeResourceConflict, wireErrorCode(t, raw))
+
+		// NMI Account Updater reissues the card under another brand (Visa -> Mastercard),
+		// holding every live mandate on the card in requires_reconsent.
+		vault := p.core.Vault(vaultHolding(t, p, "4242"))
+		fleet := quietFleet(t, a.world)
+		runAccountUpdater(t, a, p, nmimock.ACUUpdated, nmimock.ACUCard{
+			Vault: vault.ID, BillingID: vault.BillingID, Brand: "mastercard", Last4: "5555", Exp: "0931",
+		})
+		eventually(t, func() bool {
+			items := listMandates()
+			return findKind(items, billing.MandateRecurring).Status == billing.MandateRequiresReconsent
+		}, 20*time.Second, 20*time.Millisecond, "brand change holds mandates in requires_reconsent")
+
+		waiting := listMandates()
+		waitingRecurring := findKind(waiting, billing.MandateRecurring)
+		waitingUnscheduled := findKind(waiting, billing.MandateUnscheduled)
+		require.Equal(t, billing.MandateRequiresReconsent, waitingRecurring.Status)
+		require.Equal(t, billing.MandateRequiresReconsent, waitingUnscheduled.Status)
+
+		// Another customer cannot resolve Alice's mandate.
+		status, raw = a.request(t, http.MethodPost, "/v1/me/mandates/"+waitingRecurring.ID.String()+"/reconsent", a.bobToken, nil)
+		require.Equal(t, http.StatusNotFound, status, string(raw))
+		require.Equal(t, billing.CodeResourceNotFound, wireErrorCode(t, raw))
+
+		// Alice re-consents the recurring mandate on its own.
+		a.clock.Advance(time.Hour)
+		reconsentedAt := a.clock.Now().UTC().Truncate(time.Microsecond)
+		status, raw = a.request(t, http.MethodPost, "/v1/me/mandates/"+waitingRecurring.ID.String()+"/reconsent", a.aliceToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var refreshed billing.Mandate
+		require.NoError(t, json.Unmarshal(raw, &refreshed))
+		require.NotEqual(t, waitingRecurring.ID, refreshed.ID)
+		require.Equal(t, billing.MandateActive, refreshed.Status)
+		require.Equal(t, billing.MandateRecurring, refreshed.Kind)
+		require.NotNil(t, refreshed.SubscriptionID)
+		require.Equal(t, sub.ID, *refreshed.SubscriptionID)
+		require.NotNil(t, refreshed.CardBrand)
+		require.Equal(t, "mastercard", *refreshed.CardBrand)
+		require.NotNil(t, refreshed.InitialTransactionID)
+		require.NotEmpty(t, *refreshed.InitialTransactionID)
+		require.NotEqual(t, *initialRecurring.InitialTransactionID, *refreshed.InitialTransactionID)
+		require.NotNil(t, refreshed.StoringAttemptID)
+		require.NotNil(t, refreshed.AcceptedAt)
+		sameInstant(t, reconsentedAt, *refreshed.AcceptedAt)
+
+		// The superseded mandate and the new active mandate both refuse re-consent.
+		status, raw = a.request(t, http.MethodPost, "/v1/me/mandates/"+waitingRecurring.ID.String()+"/reconsent", a.aliceToken, nil)
+		require.Equal(t, http.StatusConflict, status, string(raw))
+		status, raw = a.request(t, http.MethodPost, "/v1/me/mandates/"+refreshed.ID.String()+"/reconsent", a.aliceToken, nil)
+		require.Equal(t, http.StatusConflict, status, string(raw))
+
+		// Consenting to the recurring mandate leaves the unscheduled mandate waiting
+		// until the customer explicitly consents to it too.
+		afterFirst := listMandates()
+		require.Equal(t, refreshed.ID, findKind(afterFirst, billing.MandateRecurring).ID)
+		require.Equal(t, billing.MandateRequiresReconsent, findKind(afterFirst, billing.MandateUnscheduled).Status)
+
+		status, raw = a.request(t, http.MethodPost, "/v1/me/mandates/"+waitingUnscheduled.ID.String()+"/reconsent", a.aliceToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var refreshedUnscheduled billing.Mandate
+		require.NoError(t, json.Unmarshal(raw, &refreshedUnscheduled))
+		require.Equal(t, billing.MandateActive, refreshedUnscheduled.Status)
+		require.Equal(t, billing.MandateUnscheduled, refreshedUnscheduled.Kind)
+		require.NotNil(t, refreshedUnscheduled.InitialTransactionID)
+
+		// The subscription's next engine renewal succeeds on the re-consented card.
+		a.clock.advanceTo(due.Add(time.Minute))
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		eventually(t, func() bool {
+			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+			return err == nil && current.Status == billing.SubscriptionActive && current.CurrentPeriodEndsAt != nil && current.CurrentPeriodEndsAt.After(due)
+		}, 20*time.Second, 20*time.Millisecond, "renewal collects under the re-consented mandate")
 	})
 }
