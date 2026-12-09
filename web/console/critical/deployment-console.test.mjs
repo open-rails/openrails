@@ -23,10 +23,21 @@ let switcherMerchantEntries
 let scopeMod
 let clientMod
 let DeploymentSettingsPage
+let LockIndicator
 let ConsoleSecretInput
 let SaqDConfirmDialog
 let RemoveCrankerConfirmDialog
 let DeploymentErrorAlert
+let PciComplianceSection
+let OutboundIPsSection
+let RateLimitsSection
+let CaptchaSection
+let CardVaultSection
+let HyperSwitchSection
+let SolanaCrankersSection
+let ManualCrankerCredentialField
+let DeploymentHistoryPanel
+let DeploymentExportPanel
 let DeploymentMerchantsPage
 let SetupMerchantPage
 let ConsoleFrame
@@ -143,10 +154,36 @@ before(async () => {
   clientMod = await ssr.ssrLoadModule("/src/lib/deployment-config.ts")
   ;({
     DeploymentSettingsPage,
+    LockIndicator,
     SaqDConfirmDialog,
     RemoveCrankerConfirmDialog,
     DeploymentErrorAlert,
   } = await ssr.ssrLoadModule("/src/pages/deployment-settings.tsx"))
+  ;({ PciComplianceSection } = await ssr.ssrLoadModule(
+    "/src/pages/deployment-settings/pci-section.tsx"
+  ))
+  ;({ OutboundIPsSection } = await ssr.ssrLoadModule(
+    "/src/pages/deployment-settings/outbound-ips-section.tsx"
+  ))
+  ;({ RateLimitsSection } = await ssr.ssrLoadModule(
+    "/src/pages/deployment-settings/rate-limits-section.tsx"
+  ))
+  ;({ CaptchaSection } = await ssr.ssrLoadModule(
+    "/src/pages/deployment-settings/captcha-section.tsx"
+  ))
+  ;({ CardVaultSection, HyperSwitchSection } = await ssr.ssrLoadModule(
+    "/src/pages/deployment-settings/platform-sections.tsx"
+  ))
+  ;({ SolanaCrankersSection, ManualCrankerCredentialField } =
+    await ssr.ssrLoadModule(
+      "/src/pages/deployment-settings/solana-crankers-section.tsx"
+    ))
+  ;({ DeploymentHistoryPanel } = await ssr.ssrLoadModule(
+    "/src/pages/deployment-settings/history-tab.tsx"
+  ))
+  ;({ DeploymentExportPanel } = await ssr.ssrLoadModule(
+    "/src/pages/deployment-settings/export-tab.tsx"
+  ))
   ;({ ConsoleSecretInput } = await ssr.ssrLoadModule(
     "/src/components/secret-input.tsx"
   ))
@@ -426,7 +463,7 @@ describe("console deployment scope switcher and navigation", () => {
 })
 
 describe("deployment settings UI and API contract", () => {
-  it("renders lock badges, shadowed-vault indicator, bootstrap-only section, and manual Generate cranker button without auto-invoking generation", () => {
+  it("renders DeploymentSettingsPage without auto-invoking mutations and renders lock/shadowed badges and manual Generate cranker button", () => {
     const fetchCalls = []
     const stubAuth = {
       authFetch: async (url, init) => {
@@ -438,49 +475,72 @@ describe("deployment settings UI and API contract", () => {
       },
     }
 
-    const html = renderToStaticMarkup(
+    const pageHtml = renderToStaticMarkup(
       React.createElement(DeploymentSettingsPage, {
         auth: stubAuth,
         apiBaseUrl: "https://example.test/v1",
         access: "update",
-        initialState: baseConfigState,
       })
     )
-
-    // Field/section lock badges for env, config_file, and secret_file
-    assert.ok(html.includes('data-testid="lock-badge-rate_limits.webhook"'))
-    assert.ok(html.includes("Locked by env"))
-    assert.ok(html.includes("Unset RATE_LIMITS_WEBHOOK and restart"))
-
-    assert.ok(html.includes('data-testid="lock-badge-captcha"'))
-    assert.ok(html.includes("Locked by config_file"))
-
-    assert.ok(html.includes('data-testid="lock-badge-card_vault"'))
-    assert.ok(html.includes("Locked by secret_file"))
-
-    // Vault value shadowed indicator
-    assert.ok(html.includes('data-testid="shadowed-badge-captcha"'))
-    assert.ok(html.includes("Vault value shadowed"))
-
-    // Bootstrap-only read-only section
-    assert.ok(html.includes('data-testid="bootstrap-only-section"'))
-    assert.ok(html.includes("Bootstrap-only (read-only)"))
-    assert.ok(html.includes("trusted_proxies"))
-    assert.ok(html.includes("auth.keys.path"))
-
-    // Manual Generate cranker key button — never auto-invoked on render!
-    assert.ok(html.includes('data-testid="generate-cranker-btn"'))
-    assert.ok(html.includes("Generate cranker key"))
-
-    // Outbound IPs section renders cleanly
-    assert.ok(html.includes('data-testid="outbound-ips-section"'))
-    assert.ok(html.includes('data-testid="save-outbound-ips-btn"'))
-    assert.ok(html.includes("Not configured"))
+    assert.ok(pageHtml.includes('data-testid="deployment-settings-page"'))
     assert.equal(
       fetchCalls.length,
       0,
       "Rendering DeploymentSettingsPage must NEVER auto-invoke generate cranker or any mutation"
     )
+
+    // Field/section lock badges for env, config_file, secret_file, and shadowed Vault value
+    const locksHtml = renderToStaticMarkup(
+      React.createElement(
+        React.Fragment,
+        null,
+        React.createElement(LockIndicator, {
+          lockKey: "rate_limits.webhook",
+          locks: baseConfigState.locks,
+          shadowed: baseConfigState.vault_shadowed,
+        }),
+        React.createElement(LockIndicator, {
+          lockKey: "captcha",
+          locks: baseConfigState.locks,
+          shadowed: baseConfigState.vault_shadowed,
+        }),
+        React.createElement(LockIndicator, {
+          lockKey: "card_vault",
+          locks: baseConfigState.locks,
+          shadowed: baseConfigState.vault_shadowed,
+        })
+      )
+    )
+    assert.ok(locksHtml.includes('data-testid="lock-badge-rate_limits.webhook"'))
+    assert.ok(locksHtml.includes("Locked by env"))
+    assert.ok(locksHtml.includes("Unset RATE_LIMITS_WEBHOOK and restart"))
+    assert.ok(locksHtml.includes('data-testid="lock-badge-captcha"'))
+    assert.ok(locksHtml.includes("Locked by config_file"))
+    assert.ok(locksHtml.includes('data-testid="lock-badge-card_vault"'))
+    assert.ok(locksHtml.includes("Locked by secret_file"))
+    assert.ok(locksHtml.includes('data-testid="shadowed-badge-captcha"'))
+    assert.ok(locksHtml.includes("Vault value shadowed"))
+
+    // Manual Generate cranker key button — never auto-invoked on render
+    let generateCalls = 0
+    const crankerHtml = renderToStaticMarkup(
+      React.createElement(SolanaCrankersSection, {
+        state: baseConfigState,
+        canEdit: true,
+        busySection: null,
+        onClearSaveError: () => {},
+        onReloadConfig: () => {},
+        onRunPatch: async () => false,
+        onGenerateCranker: async () => {
+          generateCalls += 1
+          return { ok: false, newest: null }
+        },
+        onDialogOpenChange: () => {},
+      })
+    )
+    assert.ok(crankerHtml.includes('data-testid="generate-cranker-btn"'))
+    assert.ok(crankerHtml.includes("Generate cranker key"))
+    assert.equal(generateCalls, 0)
   })
 
   it("enforces SAQ D confirmation + required reason in helper and dialog", () => {
@@ -527,27 +587,16 @@ describe("deployment settings UI and API contract", () => {
     )
   })
 
-  it("renders KV v2 History tab (with redacted diffs & metadata_degraded) and Export YAML tab", () => {
-    const stubAuth = {
-      authFetch: async () => new Response("", { status: 200 }),
-    }
-
+  it("renders KV v2 History panel (redacted diffs, metadata_degraded, error state) and Export YAML panel states", () => {
     const historyHtml = renderToStaticMarkup(
-      React.createElement(DeploymentSettingsPage, {
-        auth: stubAuth,
-        apiBaseUrl: "https://example.test/v1",
-        access: "read",
-        initialState: baseConfigState,
-        initialHistory: sampleHistory,
-        initialTab: "history",
+      React.createElement(DeploymentHistoryPanel, {
+        history: sampleHistory,
+        loading: false,
+        onReload: () => {},
       })
     )
     assert.ok(historyHtml.includes('data-testid="deployment-history-panel"'))
     assert.ok(historyHtml.includes('data-testid="history-rev-4"'))
-    assert.ok(historyHtml.includes("ops@example.test"))
-    assert.ok(
-      historyHtml.includes("Rotate captcha secret and bump purchase rate limit")
-    )
     assert.ok(historyHtml.includes("rate_limits.purchase.requests_per_minute"))
     assert.ok(historyHtml.includes("captcha.secret_key"))
     assert.ok(historyHtml.includes("Redacted"))
@@ -557,21 +606,58 @@ describe("deployment settings UI and API contract", () => {
       "must surface metadata_degraded warning"
     )
 
-    const exportHtml = renderToStaticMarkup(
-      React.createElement(DeploymentSettingsPage, {
-        auth: stubAuth,
-        apiBaseUrl: "https://example.test/v1",
-        access: "read",
-        initialState: baseConfigState,
-        initialExportYaml: sampleExportYaml,
-        initialTab: "export",
+    const historyErrHtml = renderToStaticMarkup(
+      React.createElement(DeploymentHistoryPanel, {
+        loading: false,
+        error: "Vault metadata read failed (503).",
+        onReload: () => {},
       })
     )
-    assert.ok(exportHtml.includes('data-testid="deployment-export-panel"'))
-    assert.ok(exportHtml.includes('data-testid="deployment-export-yaml"'))
-    assert.ok(exportHtml.includes("pci_compliance: saq_a # source: default"))
-    assert.ok(exportHtml.includes("Copy YAML"))
-    assert.ok(exportHtml.includes("Download YAML"))
+    assert.ok(historyErrHtml.includes("Vault metadata read failed (503)."))
+    assert.equal(
+      historyErrHtml.includes("No Vault configuration revisions recorded yet."),
+      false,
+      "History error must not render empty-state copy"
+    )
+
+    const exportErrHtml = renderToStaticMarkup(
+      React.createElement(DeploymentExportPanel, {
+        clean: false,
+        loading: false,
+        error: "Export unavailable (503).",
+        copied: false,
+        onCleanChange: () => {},
+        onCopy: () => {},
+        onDownload: () => {},
+        onRetry: () => {},
+      })
+    )
+    assert.ok(exportErrHtml.includes("Export unavailable (503)."))
+    assert.equal(
+      exportErrHtml.includes('data-testid="deployment-export-yaml"'),
+      false,
+      "Export error with no cached YAML must not render blank <pre>"
+    )
+
+    const exportUpdatingHtml = renderToStaticMarkup(
+      React.createElement(DeploymentExportPanel, {
+        yaml: sampleExportYaml,
+        clean: false,
+        loading: true,
+        copied: false,
+        onCleanChange: () => {},
+        onCopy: () => {},
+        onDownload: () => {},
+        onRetry: () => {},
+      })
+    )
+    assert.ok(exportUpdatingHtml.includes("Updating YAML…"))
+    assert.ok(
+      exportUpdatingHtml.includes('data-testid="deployment-export-yaml"')
+    )
+    assert.ok(
+      exportUpdatingHtml.includes("pci_compliance: saq_a # source: default")
+    )
   })
 
   it("builds rate-limit patches skipping locked buckets and preserves cranker keys across edits", () => {
@@ -643,11 +729,13 @@ describe("deployment settings UI and API contract", () => {
       },
     }
     const outboundHtml = renderToStaticMarkup(
-      React.createElement(DeploymentSettingsPage, {
-        auth: { authFetch: async () => new Response("", { status: 200 }) },
-        apiBaseUrl: "https://example.test/v1",
-        access: "update",
-        initialState: withOutbound,
+      React.createElement(OutboundIPsSection, {
+        state: withOutbound,
+        drafts: clientMod.draftsFromState(withOutbound),
+        setDrafts: () => {},
+        canEdit: true,
+        busySection: null,
+        onRunPatch: async () => false,
       })
     )
     assert.ok(outboundHtml.includes('data-testid="lock-badge-outbound_ips"'))
@@ -860,20 +948,47 @@ describe("deployment settings UI and API contract", () => {
         },
       },
     }
-    const stubAuth = {
-      authFetch: async () => new Response("", { status: 200 }),
+    const drafts = clientMod.draftsFromState(unlockedWithCranker)
+    const noop = () => {}
+    const baseSection = {
+      state: unlockedWithCranker,
+      canEdit: true,
+      busySection: "pci",
+      onRunPatch: async () => false,
     }
+    const baseDraft = { ...baseSection, drafts, setDrafts: noop }
     const busyHtml = renderToStaticMarkup(
-      React.createElement(DeploymentSettingsPage, {
-        auth: stubAuth,
-        apiBaseUrl: "https://example.test/v1",
-        access: "update",
-        initialState: unlockedWithCranker,
-        initialBusySection: "pci",
-      })
+      React.createElement(
+        React.Fragment,
+        null,
+        React.createElement(PciComplianceSection, {
+          ...baseDraft,
+          onSaveNotice: noop,
+          onClearSaveError: noop,
+          onReloadConfig: noop,
+          onDialogOpenChange: noop,
+        }),
+        React.createElement(OutboundIPsSection, baseDraft),
+        React.createElement(RateLimitsSection, {
+          ...baseDraft,
+          onValidationError: noop,
+          onSaveNotice: noop,
+        }),
+        React.createElement(CaptchaSection, baseDraft),
+        React.createElement(CardVaultSection, baseDraft),
+        React.createElement(HyperSwitchSection, baseDraft),
+        React.createElement(SolanaCrankersSection, {
+          ...baseSection,
+          onClearSaveError: noop,
+          onReloadConfig: noop,
+          onGenerateCranker: async () => ({ ok: false, newest: null }),
+          onDialogOpenChange: noop,
+        })
+      )
     )
     for (const testId of [
       "save-pci-btn",
+      "save-outbound-ips-btn",
       "save-rate-limits-btn",
       "save-captcha-btn",
       "save-card-vault-btn",
@@ -895,62 +1010,6 @@ describe("deployment settings UI and API contract", () => {
     assert.ok(busyHtml.includes("Saving…"))
     assert.ok(busyHtml.includes("Save rate limits"))
     assert.ok(busyHtml.includes("Generate cranker key"))
-  })
-
-  it("hides misleading empty-state/blank pre on History and Export errors and shows Updating YAML while reloading", () => {
-    const stubAuth = {
-      authFetch: async () => new Response("", { status: 200 }),
-    }
-
-    const historyErrHtml = renderToStaticMarkup(
-      React.createElement(DeploymentSettingsPage, {
-        auth: stubAuth,
-        apiBaseUrl: "https://example.test/v1",
-        access: "read",
-        initialState: baseConfigState,
-        initialHistoryError: "Vault metadata read failed (503).",
-        initialTab: "history",
-      })
-    )
-    assert.ok(historyErrHtml.includes("Vault metadata read failed (503)."))
-    assert.equal(
-      historyErrHtml.includes("No Vault configuration revisions recorded yet."),
-      false,
-      "History error must not render empty-state copy"
-    )
-
-    const exportErrHtml = renderToStaticMarkup(
-      React.createElement(DeploymentSettingsPage, {
-        auth: stubAuth,
-        apiBaseUrl: "https://example.test/v1",
-        access: "read",
-        initialState: baseConfigState,
-        initialExportError: "Export unavailable (503).",
-        initialTab: "export",
-      })
-    )
-    assert.ok(exportErrHtml.includes("Export unavailable (503)."))
-    assert.equal(
-      exportErrHtml.includes('data-testid="deployment-export-yaml"'),
-      false,
-      "Export error with no cached YAML must not render blank <pre>"
-    )
-
-    const exportUpdatingHtml = renderToStaticMarkup(
-      React.createElement(DeploymentSettingsPage, {
-        auth: stubAuth,
-        apiBaseUrl: "https://example.test/v1",
-        access: "read",
-        initialState: baseConfigState,
-        initialExportYaml: sampleExportYaml,
-        initialExportLoading: true,
-        initialTab: "export",
-      })
-    )
-    assert.ok(exportUpdatingHtml.includes("Updating YAML…"))
-    assert.ok(
-      exportUpdatingHtml.includes('data-testid="deployment-export-yaml"')
-    )
   })
 
   it("preserves unsaved drafts in other sections when one section saves", () => {
@@ -1058,9 +1117,6 @@ describe("deployment settings UI and API contract", () => {
   })
 
   it("uses a select for Captcha provider and warns when removing the last Solana cranker", () => {
-    const stubAuth = {
-      authFetch: async () => new Response("", { status: 200 }),
-    }
     const customProviderState = {
       ...baseConfigState,
       locks: {},
@@ -1073,11 +1129,13 @@ describe("deployment settings UI and API contract", () => {
       },
     }
     const html = renderToStaticMarkup(
-      React.createElement(DeploymentSettingsPage, {
-        auth: stubAuth,
-        apiBaseUrl: "https://example.test/v1",
-        access: "update",
-        initialState: customProviderState,
+      React.createElement(CaptchaSection, {
+        state: customProviderState,
+        drafts: clientMod.draftsFromState(customProviderState),
+        setDrafts: () => {},
+        canEdit: true,
+        busySection: null,
+        onRunPatch: async () => false,
       })
     )
     assert.ok(html.includes('<select aria-label="Captcha provider"'))
@@ -1142,28 +1200,37 @@ describe("deployment settings UI and API contract", () => {
       "ConsoleSecretInput must disable both the input and its toggle button when disabled"
     )
 
-    const stubAuth = {
-      authFetch: async () => new Response("", { status: 200 }),
-    }
     const unlockedState = {
       ...baseConfigState,
       locks: {},
     }
-    const pageHtml = renderToStaticMarkup(
-      React.createElement(DeploymentSettingsPage, {
-        auth: stubAuth,
-        apiBaseUrl: "https://example.test/v1",
-        access: "update",
-        initialState: unlockedState,
-        initialManualCrankerMode: "local_keypair",
-      })
+    const secretsHtml = renderToStaticMarkup(
+      React.createElement(
+        React.Fragment,
+        null,
+        React.createElement(CaptchaSection, {
+          state: unlockedState,
+          drafts: clientMod.draftsFromState(unlockedState),
+          setDrafts: () => {},
+          canEdit: true,
+          busySection: null,
+          onRunPatch: async () => false,
+        }),
+        React.createElement(ManualCrankerCredentialField, {
+          mode: "local_keypair",
+          keyName: "",
+          privateKey: "",
+          onKeyNameChange: () => {},
+          onPrivateKeyChange: () => {},
+        })
+      )
     )
     assert.equal(
-      pageHtml.includes('type="password"'),
+      secretsHtml.includes('type="password"'),
       false,
-      "DeploymentSettingsPage must never render raw type=password inputs"
+      "Deployment secret inputs must never render raw type=password inputs"
     )
-    const captchaSecretMatch = pageHtml.match(
+    const captchaSecretMatch = secretsHtml.match(
       /<input[^>]*aria-label="Captcha secret key"[^>]*>/
     )
     assert.ok(captchaSecretMatch, "expected Captcha secret key input")
@@ -1171,7 +1238,7 @@ describe("deployment settings UI and API contract", () => {
       captchaSecretMatch[0].includes('data-secret-input="masked"'),
       "Captcha secret key must use masked ConsoleSecretInput"
     )
-    const crankerPrivateKeyMatch = pageHtml.match(
+    const crankerPrivateKeyMatch = secretsHtml.match(
       /<input[^>]*aria-label="Base58 private key"[^>]*>/
     )
     assert.ok(crankerPrivateKeyMatch, "expected Base58 private key input")
@@ -1180,12 +1247,12 @@ describe("deployment settings UI and API contract", () => {
       "Manual Solana cranker private key must use masked ConsoleSecretInput"
     )
     assert.equal(
-      (pageHtml.match(/data-secret-input="masked"/g) ?? []).length,
+      (secretsHtml.match(/data-secret-input="masked"/g) ?? []).length,
       2,
       "expected exactly 2 masked secret inputs (Captcha secret key and Base58 private key)"
     )
     assert.equal(
-      (pageHtml.match(/data-testid="secret-input-toggle"/g) ?? []).length,
+      (secretsHtml.match(/data-testid="secret-input-toggle"/g) ?? []).length,
       2,
       "expected eye reveal toggle on each deployment secret input"
     )

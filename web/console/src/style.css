@@ -187,10 +187,6 @@ input {
   margin: 10vh auto;
   padding: 1.5rem;
 }
-.console-other-sign-in {
-  display: block;
-  margin: 1rem auto;
-}
 .console-description {
   color: var(--muted-foreground, #62646a);
   line-height: 1.5;
@@ -592,38 +588,29 @@ select {
   align-items: center;
   gap: 0.625rem;
 }
-.console-shell .deploy-btn-primary {
+.console-shell .deploy-btn-primary,
+.console-shell .deploy-btn-danger {
   padding: 0.4375rem 0.875rem;
-  border: 1px solid var(--primary);
   border-radius: 0.5rem;
-  background: var(--primary);
-  color: var(--primary-foreground);
   font-size: 0.875rem;
   font-weight: 500;
   cursor: pointer;
   text-decoration: none;
 }
-.console-shell .deploy-btn-primary:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
+.console-shell .deploy-btn-primary {
+  border: 1px solid var(--primary);
+  background: var(--primary);
+  color: var(--primary-foreground);
 }
 .console-shell .deploy-btn-danger {
-  padding: 0.4375rem 0.875rem;
   border: 1px solid var(--destructive);
-  border-radius: 0.5rem;
   background: var(--destructive);
   color: var(--destructive-foreground, #ffffff);
-  font-size: 0.875rem;
-  font-weight: 500;
-  cursor: pointer;
 }
+.console-shell .deploy-btn-primary:disabled,
 .console-shell .deploy-btn-danger:disabled {
   opacity: 0.5;
   cursor: not-allowed;
-}
-.deploy-link-btn {
-  display: inline-flex;
-  align-items: center;
 }
 .deploy-bucket-grid,
 .deploy-bootstrap-grid {
