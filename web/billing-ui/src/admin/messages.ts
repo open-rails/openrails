@@ -188,8 +188,6 @@ export const billingAdminMessages = {
     "Your numeric CCBill client account number (for example 945280) that identifies your merchant account at CCBill.",
   "Your 4-digit CCBill subaccount number (for example 0000) used for billing and matching incoming CCBill webhooks.":
     "Your 4-digit CCBill subaccount number (for example 0000) used for billing and matching incoming CCBill webhooks.",
-  "The Solana wallet public address where customer crypto payments are sent directly on-chain. Treasury addresses are locked on-chain for existing subscriptions; changing this address later applies only to new subscriptions as they are created (and one-time payments).":
-    "The Solana wallet public address where customer crypto payments are sent directly on-chain. Treasury addresses are locked on-chain for existing subscriptions; changing this address later applies only to new subscriptions as they are created (and one-time payments).",
   "Security key": "Security key",
   "Secret key": "Secret key",
   "Webhook signing secret": "Webhook signing secret",
@@ -826,14 +824,14 @@ export const billingAdminMessages = {
     "The provider retired it: it keeps billing its subscriptions and is never sold.",
   "This PSP cannot be read: it is gone, or a credential the pull needs is not declared.":
     "This PSP cannot be read: it is gone, or a credential the pull needs is not declared.",
-  "Treasury wallet address": "Treasury wallet address",
+  "Treasury Address": "Treasury Address",
   "Solana public key (wallet address) where customer payments are received.":
     "Solana public key (wallet address) where customer payments are received.",
   "Update the Solana wallet address where customer payments are received.":
     "Update the Solana wallet address where customer payments are received.",
   "Update this PSP's settings.": "Update this PSP's settings.",
-  "Treasury addresses cannot be changed for existing subscriptions. A new treasury address applies only to new subscriptions as they are created (and one-time payments immediately).":
-    "Treasury addresses cannot be changed for existing subscriptions. A new treasury address applies only to new subscriptions as they are created (and one-time payments immediately).",
+  "At the time of their creation, recurring subscriptions are bound to your then-current treasury address, and funds will continue to be sent there even if you change your treasury address later. Solana provides no ability to migrate existing subscriptions to new treasury addresses.":
+    "At the time of their creation, recurring subscriptions are bound to your then-current treasury address, and funds will continue to be sent there even if you change your treasury address later. Solana provides no ability to migrate existing subscriptions to new treasury addresses.",
   "Enter a Solana treasury wallet address":
     "Enter a Solana treasury wallet address",
   "Your name for this PSP. Internal only; not displayed to customers.":
