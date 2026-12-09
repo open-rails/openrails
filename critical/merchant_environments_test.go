@@ -5,11 +5,14 @@ package critical_test
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	solanago "github.com/gagliardetto/solana-go"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/authkit/iam"
 	"github.com/stretchr/testify/require"
 
@@ -321,5 +324,88 @@ func TestMerchantEnvironments(t *testing.T) {
 			require.Equal(t, billing.RailSolana, solPSP.Rail)
 			require.Equal(t, billing.EnvironmentDevnet, solPSP.Environment)
 		})
+	})
+
+	t.Run("OR-J04-S142/boot-backfills-unpaired-live-merchant-and-skips-deleted-group-members", func(t *testing.T) {
+		w := newWorld(t)
+		keys := staffKeys(t)
+		overlay := vaultOverlay(t)
+		overlay["trusted_proxies"] = []string{"127.0.0.1/32"}
+		boot := func() (*staffServer, func()) {
+			t.Helper()
+			base, log, cmd := runServer(t, w, keys, overlay)
+			eventually(t, func() bool {
+				return strings.Contains(log.String(), "OpenRails background work running")
+			}, 90*time.Second, 200*time.Millisecond, "the server starts its background work: %s", log)
+			stop := func() {
+				if cmd.ProcessState == nil {
+					_ = cmd.Process.Signal(syscall.SIGTERM)
+					_ = cmd.Wait()
+				}
+			}
+			return &staffServer{base: base, log: log}, stop
+		}
+
+		// 1. Provision a merchant with an owner, a Vault display name, and a second live-group member.
+		s1, stop1 := boot()
+		owner, session := s1.owner(t)
+		ownerID := owner.userID(t, session)
+		status, raw := owner.call(t, http.MethodPost, "/admin/merchants", session, map[string]string{
+			"name":         "legacy-shop",
+			"display_name": "Legacy Shop",
+		})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		var created consoleMerchant
+		require.NoError(t, json.Unmarshal(raw, &created))
+		require.NotNil(t, created.PairedMerchantID)
+		former := s1.invitee(t, owner, session, created.ID, "merchant:support", "former@critical.invalid", "former", "203.0.113.9")
+		formerID := former.b.userID(t, former.session)
+		stop1()
+
+		// 2. Simulate an upgraded deployment with an unpaired live merchant whose
+		// AuthKit group still contains a soft-deleted member.
+		merchantsTbl := pgx.Identifier{w.schema, "merchants"}.Sanitize()
+		authUsersTbl := pgx.Identifier{w.schema + "_auth", "users"}.Sanitize()
+		authGroupsTbl := pgx.Identifier{w.schema + "_auth", "permission_groups"}.Sanitize()
+		_, err := w.pool.Exec(t.Context(), "UPDATE "+merchantsTbl+" SET paired_merchant_id = NULL WHERE id = $1::uuid", created.ID)
+		require.NoError(t, err)
+		_, err = w.pool.Exec(t.Context(), "DELETE FROM "+merchantsTbl+" WHERE id = $1::uuid", *created.PairedMerchantID)
+		require.NoError(t, err)
+		_, err = w.pool.Exec(t.Context(), "DELETE FROM "+authGroupsTbl+" WHERE id = $1::uuid", *created.PairedMerchantID)
+		require.NoError(t, err)
+		_, err = w.pool.Exec(t.Context(), "UPDATE "+authUsersTbl+" SET deleted_at = now() WHERE id = $1::uuid", formerID)
+		require.NoError(t, err)
+
+		// 3. Reboot: startup reconciler backfills the paired test book, mirrors only
+		// live group members, skips the soft-deleted user, and copies the Vault display name.
+		s2, stop2 := boot()
+		require.Contains(t, s2.log.String(), "backfilled paired test books", "boot log must record the backfill: %s", s2.log)
+		owner.s = s2
+		after := owner.consoleMerchants(t, session)
+		require.Len(t, after, 2)
+		liveEntry := after[created.ID]
+		require.NotNil(t, liveEntry.PairedMerchantID)
+		require.NotEqual(t, *created.PairedMerchantID, *liveEntry.PairedMerchantID)
+		testEntry := after[*liveEntry.PairedMerchantID]
+		require.Equal(t, "legacy-shop", testEntry.Slug)
+		require.Equal(t, "test", testEntry.Environment)
+		require.NotNil(t, testEntry.PairedMerchantID)
+		require.Equal(t, created.ID, *testEntry.PairedMerchantID)
+		require.Equal(t, "Legacy Shop", testEntry.DisplayName)
+
+		testMembers := owner.groupMembers(t, session, testEntry.ID)
+		require.Equal(t, "merchant:owner", testMembers[ownerID], "live owner must be mirrored onto the backfilled test book")
+		_, hasFormer := testMembers[formerID]
+		require.False(t, hasFormer, "soft-deleted user in the live group must not be mirrored onto the backfilled test book")
+		stop2()
+
+		// 4. Subsequent reboot is a no-op and preserves the paired IDs.
+		s3, stop3 := boot()
+		defer stop3()
+		require.NotContains(t, s3.log.String(), "backfilled paired test books")
+		owner.s = s3
+		rechecked := owner.consoleMerchants(t, session)
+		require.Len(t, rechecked, 2)
+		require.Equal(t, liveEntry.PairedMerchantID, rechecked[created.ID].PairedMerchantID)
 	})
 }

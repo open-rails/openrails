@@ -35,6 +35,11 @@ func ProvisionMerchant(ctx context.Context, cp *controlplane.ControlPlane, req b
 		if err := cp.SetMerchantDisplayName(ctx, m.ID, req.DisplayName); err != nil {
 			return nil, fmt.Errorf("control plane provision %q: display name: %w", slug, err)
 		}
+		if m.Environment == billing.MerchantEnvironmentLive && m.PairedMerchantID != nil {
+			if err := cp.SetMerchantDisplayName(ctx, *m.PairedMerchantID, req.DisplayName); err != nil {
+				return nil, fmt.Errorf("control plane provision %q: test display name: %w", slug, err)
+			}
+		}
 	}
 	return &billing.ProvisionMerchantResult{
 		MerchantID:       m.ID,

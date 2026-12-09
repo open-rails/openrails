@@ -286,7 +286,7 @@ func (s *Server) consoleCreateMerchant(w http.ResponseWriter, r *http.Request) {
 	// A person's own session at this server: the owner is an account here,
 	// and a credential bound to a merchant reaches no other.
 	if bound, isBound := verified.(auth.Bound); !ok || !hasRoot || isBound && bound.BoundScope() != (auth.Scope{}) ||
-		who.Issuer != s.controlPlane.Issuer() || !billingauth.Interactive(who) {
+		who.Issuer != s.directory().Issuer() || !billingauth.Interactive(who) {
 		consoleRefuse(w, r, auth.ErrForbidden)
 		return
 	}
@@ -333,6 +333,9 @@ func (s *Server) consoleCreateMerchant(w http.ResponseWriter, r *http.Request) {
 		return
 	case errors.Is(err, billing.ErrMerchantNameTaken):
 		consoleError(w, api.Coded(billing.CodeResourceConflict, "another merchant holds that name").WithParam("name"))
+		return
+	case errors.Is(err, billing.ErrConflict):
+		consoleError(w, api.Coded(billing.CodeResourceConflict, "that name conflicts with an existing paired environment").WithParam("name"))
 		return
 	case errors.Is(err, billing.ErrMerchantCreationRefused), errors.Is(err, billing.ErrMerchantCreationEmailUnverified),
 		errors.Is(err, billing.ErrMerchantCreationPaymentMethodRequired):

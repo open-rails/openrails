@@ -1,47 +1,50 @@
 -- name: ListUnusedMerchants :many
 -- CROSS-MERCHANT: live, group-bound, unreserved merchants that never used
 -- OpenRails, oldest first, created before the cutoff; merchant_id narrows it
--- to one. Every table here references billing.merchants, so a merchant's row
--- lock (LockMerchantDeletionState) holds back the inserts that would make it
--- used. Tables reached through a NOT NULL foreign key from one of these are
+-- to one. Paired test books are never listed independently, and a paired live
+-- merchant is unused only when neither its live book nor its paired test book
+-- has activity. Every table here references billing.merchants, so a merchant's
+-- row lock (LockMerchantDeletionState) holds back the inserts that would make
+-- it used. Tables reached through a NOT NULL foreign key from one of these are
 -- implied.
 SELECT m.id, m.slug, m.created_at, m.permission_group_id::text AS group_id
 FROM billing.merchants m
 WHERE m.deleted_at IS NULL AND m.status = 'active' AND m.permission_group_id IS NOT NULL
+  AND NOT (m.environment = 'test' AND m.paired_merchant_id IS NOT NULL)
   AND (sqlc.narg(created_before)::timestamptz IS NULL OR m.created_at < sqlc.narg(created_before)::timestamptz)
   AND NOT (m.slug = ANY(sqlc.arg(reserved_slugs)::text[]))
   AND (sqlc.narg(merchant_id)::uuid IS NULL OR m.id = sqlc.narg(merchant_id)::uuid)
   AND (m.created_at, m.id) > (sqlc.arg(after_created_at)::timestamptz, sqlc.arg(after_id)::uuid)
-  AND NOT EXISTS (SELECT 1 FROM billing.customers x WHERE x.merchant_id = m.id)
-  AND NOT EXISTS (SELECT 1 FROM billing.payments x WHERE x.merchant_id = m.id)
-  AND NOT EXISTS (SELECT 1 FROM billing.subscriptions x WHERE x.merchant_id = m.id)
-  AND NOT EXISTS (SELECT 1 FROM billing.credit_balances x WHERE x.merchant_id = m.id)
-  AND NOT EXISTS (SELECT 1 FROM billing.receivables x WHERE x.merchant_id = m.id)
-  AND NOT EXISTS (SELECT 1 FROM billing.psps x WHERE x.merchant_id = m.id)
-  AND NOT EXISTS (SELECT 1 FROM billing.card_vaults x WHERE x.merchant_id = m.id)
-  AND NOT EXISTS (SELECT 1 FROM billing.webhook_events x WHERE x.merchant_id = m.id)
-  AND NOT EXISTS (SELECT 1 FROM billing.actions x WHERE x.merchant_id = m.id)
-  AND NOT EXISTS (SELECT 1 FROM billing.payment_collections x WHERE x.merchant_id = m.id)
-  AND NOT EXISTS (SELECT 1 FROM billing.eventlog_events x WHERE x.merchant_id = m.id)
-  AND NOT EXISTS (SELECT 1 FROM billing.products x WHERE x.merchant_id = m.id)
-  AND NOT EXISTS (SELECT 1 FROM billing.catalog_meters x WHERE x.merchant_id = m.id)
-  AND NOT EXISTS (SELECT 1 FROM billing.discounts x WHERE x.merchant_id = m.id)
-  AND NOT EXISTS (SELECT 1 FROM billing.credit_notes x WHERE x.merchant_id = m.id)
-  AND NOT EXISTS (SELECT 1 FROM billing.merchant_document_sequences x WHERE x.merchant_id = m.id)
-  AND NOT EXISTS (SELECT 1 FROM billing.shipping_rates x WHERE x.merchant_id = m.id)
-  AND NOT EXISTS (SELECT 1 FROM billing.usage_event_corrections x WHERE x.merchant_id = m.id)
-  AND NOT EXISTS (SELECT 1 FROM billing.usage_backfill_jobs x WHERE x.merchant_id = m.id)
-  AND NOT EXISTS (SELECT 1 FROM billing.usage_rating_watermarks x WHERE x.merchant_id = m.id)
-  AND NOT EXISTS (SELECT 1 FROM billing.usage_rating_failures x WHERE x.merchant_id = m.id)
-  AND NOT EXISTS (SELECT 1 FROM billing.mrr_recompute_queue x WHERE x.merchant_id = m.id)
-  AND NOT EXISTS (SELECT 1 FROM billing.mrr_movements x WHERE x.merchant_id = m.id)
-  AND NOT EXISTS (SELECT 1 FROM billing.mrr_movement_lines x WHERE x.merchant_id = m.id)
-  AND NOT EXISTS (SELECT 1 FROM billing.mrr_cancel_episodes x WHERE x.merchant_id = m.id)
-  AND NOT EXISTS (SELECT 1 FROM billing.mrr_rollup_hourly x WHERE x.merchant_id = m.id)
-  AND NOT EXISTS (SELECT 1 FROM billing.mrr_checkpoint_daily x WHERE x.merchant_id = m.id)
-  AND NOT EXISTS (SELECT 1 FROM billing.mrr_cohort_monthly x WHERE x.merchant_id = m.id)
-  AND NOT EXISTS (SELECT 1 FROM billing.mrr_retention_monthly x WHERE x.merchant_id = m.id)
-  AND NOT EXISTS (SELECT 1 FROM billing.mrr_checkpoint_watermark x WHERE x.merchant_id = m.id AND (x.max_log_occurred_at IS NOT NULL OR x.projected_through_id > 0))
+  AND NOT EXISTS (SELECT 1 FROM billing.customers x WHERE x.merchant_id = ANY(ARRAY[m.id, m.paired_merchant_id]))
+  AND NOT EXISTS (SELECT 1 FROM billing.payments x WHERE x.merchant_id = ANY(ARRAY[m.id, m.paired_merchant_id]))
+  AND NOT EXISTS (SELECT 1 FROM billing.subscriptions x WHERE x.merchant_id = ANY(ARRAY[m.id, m.paired_merchant_id]))
+  AND NOT EXISTS (SELECT 1 FROM billing.credit_balances x WHERE x.merchant_id = ANY(ARRAY[m.id, m.paired_merchant_id]))
+  AND NOT EXISTS (SELECT 1 FROM billing.receivables x WHERE x.merchant_id = ANY(ARRAY[m.id, m.paired_merchant_id]))
+  AND NOT EXISTS (SELECT 1 FROM billing.psps x WHERE x.merchant_id = ANY(ARRAY[m.id, m.paired_merchant_id]))
+  AND NOT EXISTS (SELECT 1 FROM billing.card_vaults x WHERE x.merchant_id = ANY(ARRAY[m.id, m.paired_merchant_id]))
+  AND NOT EXISTS (SELECT 1 FROM billing.webhook_events x WHERE x.merchant_id = ANY(ARRAY[m.id, m.paired_merchant_id]))
+  AND NOT EXISTS (SELECT 1 FROM billing.actions x WHERE x.merchant_id = ANY(ARRAY[m.id, m.paired_merchant_id]))
+  AND NOT EXISTS (SELECT 1 FROM billing.payment_collections x WHERE x.merchant_id = ANY(ARRAY[m.id, m.paired_merchant_id]))
+  AND NOT EXISTS (SELECT 1 FROM billing.eventlog_events x WHERE x.merchant_id = ANY(ARRAY[m.id, m.paired_merchant_id]))
+  AND NOT EXISTS (SELECT 1 FROM billing.products x WHERE x.merchant_id = ANY(ARRAY[m.id, m.paired_merchant_id]))
+  AND NOT EXISTS (SELECT 1 FROM billing.catalog_meters x WHERE x.merchant_id = ANY(ARRAY[m.id, m.paired_merchant_id]))
+  AND NOT EXISTS (SELECT 1 FROM billing.discounts x WHERE x.merchant_id = ANY(ARRAY[m.id, m.paired_merchant_id]))
+  AND NOT EXISTS (SELECT 1 FROM billing.credit_notes x WHERE x.merchant_id = ANY(ARRAY[m.id, m.paired_merchant_id]))
+  AND NOT EXISTS (SELECT 1 FROM billing.merchant_document_sequences x WHERE x.merchant_id = ANY(ARRAY[m.id, m.paired_merchant_id]))
+  AND NOT EXISTS (SELECT 1 FROM billing.shipping_rates x WHERE x.merchant_id = ANY(ARRAY[m.id, m.paired_merchant_id]))
+  AND NOT EXISTS (SELECT 1 FROM billing.usage_event_corrections x WHERE x.merchant_id = ANY(ARRAY[m.id, m.paired_merchant_id]))
+  AND NOT EXISTS (SELECT 1 FROM billing.usage_backfill_jobs x WHERE x.merchant_id = ANY(ARRAY[m.id, m.paired_merchant_id]))
+  AND NOT EXISTS (SELECT 1 FROM billing.usage_rating_watermarks x WHERE x.merchant_id = ANY(ARRAY[m.id, m.paired_merchant_id]))
+  AND NOT EXISTS (SELECT 1 FROM billing.usage_rating_failures x WHERE x.merchant_id = ANY(ARRAY[m.id, m.paired_merchant_id]))
+  AND NOT EXISTS (SELECT 1 FROM billing.mrr_recompute_queue x WHERE x.merchant_id = ANY(ARRAY[m.id, m.paired_merchant_id]))
+  AND NOT EXISTS (SELECT 1 FROM billing.mrr_movements x WHERE x.merchant_id = ANY(ARRAY[m.id, m.paired_merchant_id]))
+  AND NOT EXISTS (SELECT 1 FROM billing.mrr_movement_lines x WHERE x.merchant_id = ANY(ARRAY[m.id, m.paired_merchant_id]))
+  AND NOT EXISTS (SELECT 1 FROM billing.mrr_cancel_episodes x WHERE x.merchant_id = ANY(ARRAY[m.id, m.paired_merchant_id]))
+  AND NOT EXISTS (SELECT 1 FROM billing.mrr_rollup_hourly x WHERE x.merchant_id = ANY(ARRAY[m.id, m.paired_merchant_id]))
+  AND NOT EXISTS (SELECT 1 FROM billing.mrr_checkpoint_daily x WHERE x.merchant_id = ANY(ARRAY[m.id, m.paired_merchant_id]))
+  AND NOT EXISTS (SELECT 1 FROM billing.mrr_cohort_monthly x WHERE x.merchant_id = ANY(ARRAY[m.id, m.paired_merchant_id]))
+  AND NOT EXISTS (SELECT 1 FROM billing.mrr_retention_monthly x WHERE x.merchant_id = ANY(ARRAY[m.id, m.paired_merchant_id]))
+  AND NOT EXISTS (SELECT 1 FROM billing.mrr_checkpoint_watermark x WHERE x.merchant_id = ANY(ARRAY[m.id, m.paired_merchant_id]) AND (x.max_log_occurred_at IS NOT NULL OR x.projected_through_id > 0))
 ORDER BY m.created_at, m.id LIMIT sqlc.arg(page_limit)::bigint;
 
 -- name: LockMerchantDeletionState :one

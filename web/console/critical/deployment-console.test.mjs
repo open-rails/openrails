@@ -19,6 +19,7 @@ let ssr
 let AdminShell
 let EnvironmentToggle
 let selectDefaultMerchant
+let switcherMerchantEntries
 let scopeMod
 let clientMod
 let DeploymentSettingsPage
@@ -129,9 +130,12 @@ before(async () => {
     server: { middlewareMode: true },
     appType: "custom",
   })
-  ;({ AdminShell, EnvironmentToggle, selectDefaultMerchant } = await import(
-    "../../billing-ui/dist/admin.js"
-  ))
+  ;({
+    AdminShell,
+    EnvironmentToggle,
+    selectDefaultMerchant,
+    switcherMerchantEntries,
+  } = await import("../../billing-ui/dist/admin.js"))
   scopeMod = await ssr.ssrLoadModule("/src/lib/scope.ts")
   clientMod = await ssr.ssrLoadModule("/src/lib/deployment-config.ts")
   ;({
@@ -337,6 +341,11 @@ describe("console deployment scope switcher and navigation", () => {
       )
     )
     assert.ok(emptyHtml.includes("No merchants yet"))
+    assert.ok(
+      emptyHtml.includes('href="/setup/merchant"') &&
+        emptyHtml.includes("Create first merchant"),
+      "DeploymentMerchantsPage must offer a first-run Create first merchant link to /setup/merchant when 0 merchants exist"
+    )
     assert.equal(
       emptyHtml.includes("Add a merchant"),
       false,
@@ -1196,6 +1205,31 @@ describe("console live and test environment switching", () => {
       "m_acme_test",
       "explicit saved Test merchant ID must be preserved"
     )
+
+    // Merchant switcher deduplicates paired live + test books into one entry per merchant.
+    const deduped = switcherMerchantEntries(
+      [testMerchant, soloMerchant, liveMerchant],
+      testMerchant,
+      false
+    )
+    assert.equal(deduped.length, 2)
+    assert.equal(deduped[0].slug, "acme")
+    assert.equal(deduped[0].active, true)
+    assert.equal(deduped[0].target.id, "m_acme_test")
+    assert.equal(deduped[0].paired, true)
+    assert.equal(deduped[0].testOnly, false)
+    assert.equal(deduped[1].slug, "solo")
+    assert.equal(deduped[1].active, false)
+    assert.equal(deduped[1].target.id, "m_solo")
+
+    const fromDeployment = switcherMerchantEntries(
+      [testMerchant, liveMerchant],
+      testMerchant,
+      true
+    )
+    assert.equal(fromDeployment.length, 1)
+    assert.equal(fromDeployment[0].active, false)
+    assert.equal(fromDeployment[0].target.id, "m_acme_live")
   })
 
   it("surfaces Live and Test environment badges cleanly on DeploymentMerchantsPage and groups pairs together", () => {

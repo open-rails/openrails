@@ -10,6 +10,17 @@ export interface MerchantPairGroup {
   items: BillingAdminMerchant[]
 }
 
+export interface MerchantSwitcherEntry {
+  key: string
+  label: string
+  slug: string
+  role?: string
+  target: BillingAdminMerchant
+  active: boolean
+  testOnly: boolean
+  paired: boolean
+}
+
 export function merchantEnvironment(
   merchant?: Pick<BillingAdminMerchant, "environment">
 ): MerchantEnvironment {
@@ -78,6 +89,34 @@ export function groupMerchantsByPair(
     })
   }
   return groups
+}
+
+/**
+ * Collapses paired live/test books into a single entry for the top-left
+ * merchant switcher. Switching between live and test happens via the header
+ * Live/Test toggle rather than duplicating merchants in the dropdown.
+ */
+export function switcherMerchantEntries(
+  merchants: readonly BillingAdminMerchant[],
+  activeMerchant?: BillingAdminMerchant,
+  deploymentActive = false
+): MerchantSwitcherEntry[] {
+  return groupMerchantsByPair(merchants).map((group) => {
+    const activeBook = !deploymentActive
+      ? group.items.find((item) => item.id === activeMerchant?.id)
+      : undefined
+    const primary = group.live ?? group.test!
+    return {
+      key: group.key,
+      label: group.label,
+      slug: group.slug,
+      role: activeBook?.role ?? primary.role,
+      target: activeBook ?? primary,
+      active: Boolean(activeBook),
+      testOnly: !group.live && Boolean(group.test),
+      paired: Boolean(group.live && group.test),
+    }
+  })
 }
 
 /**

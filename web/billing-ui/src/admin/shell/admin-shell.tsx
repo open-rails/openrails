@@ -23,9 +23,9 @@ import {
 import { AdminContext } from "../context"
 import {
   findPairedMerchant,
-  groupMerchantsByPair,
   isTestMerchant,
   merchantEnvironment,
+  switcherMerchantEntries,
 } from "../lib/environment"
 import { cn } from "../lib/utils"
 import { preloadAdminPage, toAdminRelativePath } from "../routes"
@@ -613,11 +613,8 @@ function MerchantSwitcher({
     ? deploymentDetail
     : merchant?.role || "Merchant console"
   const initials = merchant?.slug.slice(0, 2) || "µ"
-  const groups = groupMerchantsByPair(merchants)
-  const showEnvironmentBadges = merchants.some(
-    (item) => item.environment === "live" || item.environment === "test"
-  )
-  const switches = !!deployment || merchants.length > 1 || !!newMerchantHref
+  const entries = switcherMerchantEntries(merchants, merchant, deploymentActive)
+  const switches = !!deployment || entries.length > 1 || !!newMerchantHref
   const face = (
     <>
       <span
@@ -664,58 +661,46 @@ function MerchantSwitcher({
         </SidebarMenuItem>
       </SidebarMenu>
     )
-  const renderMerchantItem = (item: BillingAdminMerchant) => {
-    const itemTest = isTestMerchant(item)
-    const showBadge = showEnvironmentBadges || itemTest
-    return (
-      <DropdownMenuItem
-        key={item.id}
-        data-merchant-id={item.id}
-        data-environment={item.environment}
-        onClick={() => onMerchantChange?.(item)}
-        className="gap-2 py-2"
+  const renderMerchantItem = (entry: (typeof entries)[number]) => (
+    <DropdownMenuItem
+      key={entry.key}
+      data-merchant-id={entry.target.id}
+      data-merchant-slug={entry.slug}
+      data-environment={entry.testOnly ? "test" : undefined}
+      onClick={() => onMerchantChange?.(entry.target)}
+      className="gap-2 py-2"
+    >
+      <span
+        className={cn(
+          "flex size-7 shrink-0 items-center justify-center rounded-md text-[10px] font-semibold uppercase",
+          entry.testOnly
+            ? "bg-amber-500/20 text-amber-900 dark:text-amber-200"
+            : "bg-muted"
+        )}
       >
-        <span
-          className={cn(
-            "flex size-7 shrink-0 items-center justify-center rounded-md text-[10px] font-semibold uppercase",
-            itemTest
-              ? "bg-amber-500/20 text-amber-900 dark:text-amber-200"
-              : "bg-muted"
-          )}
-        >
-          {item.slug.slice(0, 2)}
-        </span>
-        <span className="grid min-w-0 flex-1 leading-tight">
-          <span className="truncate text-sm">
-            {item.display_name || item.slug}
-          </span>
-          {item.role && (
-            <span className="truncate text-xs text-muted-foreground capitalize">
-              {item.role}
-            </span>
-          )}
-        </span>
-        {showBadge && (
-          <span
-            className={cn(
-              "shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-semibold tracking-wide uppercase",
-              itemTest
-                ? "bg-amber-500/20 text-amber-900 dark:text-amber-200"
-                : "bg-settled-surface text-settled"
-            )}
-          >
-            <AdminMessage id={itemTest ? "Test" : "Live"} />
+        {entry.slug.slice(0, 2)}
+      </span>
+      <span className="grid min-w-0 flex-1 leading-tight">
+        <span className="truncate text-sm">{entry.label}</span>
+        {entry.role && (
+          <span className="truncate text-xs text-muted-foreground capitalize">
+            {entry.role}
           </span>
         )}
-        {!deploymentActive && item.id === merchant?.id && (
-          <HugeiconsIcon
-            icon={Tick02Icon}
-            className="size-4 shrink-0 text-primary"
-          />
-        )}
-      </DropdownMenuItem>
-    )
-  }
+      </span>
+      {entry.testOnly && (
+        <span className="shrink-0 rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-amber-900 uppercase dark:text-amber-200">
+          <AdminMessage id={"Test"} />
+        </span>
+      )}
+      {entry.active && (
+        <HugeiconsIcon
+          icon={Tick02Icon}
+          className="size-4 shrink-0 text-primary"
+        />
+      )}
+    </DropdownMenuItem>
+  )
   return (
     <SidebarMenu>
       <SidebarMenuItem>
@@ -776,22 +761,8 @@ function MerchantSwitcher({
               <DropdownMenuLabel className="text-xs text-muted-foreground">
                 <AdminMessage id={"Merchants"} />
               </DropdownMenuLabel>
-              {groups.length > 0 ? (
-                groups.map((group, index) => (
-                  <div
-                    key={group.key}
-                    data-merchant-pair={
-                      group.items.length > 1 ? group.slug : undefined
-                    }
-                    className={
-                      index > 0 && groups.some((g) => g.items.length > 1)
-                        ? "mt-1 border-t border-border/60 pt-1"
-                        : undefined
-                    }
-                  >
-                    {group.items.map(renderMerchantItem)}
-                  </div>
-                ))
+              {entries.length > 0 ? (
+                entries.map(renderMerchantItem)
               ) : (
                 <div className="px-2 py-1.5 text-xs text-muted-foreground">
                   <AdminMessage id={"No merchants yet"} />

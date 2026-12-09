@@ -50,7 +50,7 @@ tasks:
       - ./{{.BIN_DIR}}/{{.BINARY_NAME}} run-server
 
   dev:
-    desc: "Hot reload: the API under Air on 127.0.0.1:3053, its output also in tmp/dev.log, and the console under Vite at http://localhost:3054/admin/, with the local operator and a sandbox merchant; needs `task dev:services`; Ctrl+C stops the API and console"
+    desc: "Hot reload: the API under Air on 127.0.0.1:3053, its output also in tmp/dev.log, and the console under Vite at http://localhost:3054/admin/, with the local operator; needs `task dev:services`; Ctrl+C stops the API and console"
     cmds:
       - task: dev:check
       - task: dev:run
@@ -122,7 +122,7 @@ tasks:
       - air -c .air.toml 2>&1 | tee -i tmp/dev.log
 
   dev:seed:
-    desc: "Once the local API is ready: the local operator (operator@localhost.test, password openrails, root:owner) and the sandbox merchant; refuses anything but localhost (or explicit DEV_TUNNEL=1 against local loopback API/Vault/DB)"
+    desc: "Once the local API is ready: the local operator (operator@localhost.test, password openrails, root:owner); refuses anything but localhost (or explicit DEV_TUNNEL=1 against local loopback API/Vault/DB)"
     silent: true
     env: *dev-env
     cmds:
@@ -177,9 +177,6 @@ tasks:
               password: { plaintext: "{{.DEV_OPERATOR_PASSWORD}}", enforce: true }
               root_role: root:owner
           EOF
-          if ! out="$(./tmp/openrails merchants create sandbox --display-name Sandbox 2>&1 >/dev/null)"; then
-            echo "dev:seed: the sandbox merchant: $out" >&2; exit 1
-          fi
           "{{.TASK_EXE}}" dev:login PUBLIC_URL="$PUBLIC_URL"
           BASH
         # A failed seed leaves the API and console running.
@@ -191,7 +188,7 @@ tasks:
     vars:
       PUBLIC_URL: '{{.PUBLIC_URL | default "http://localhost:3054"}}'
     cmds:
-      - printf '\n========================================\n OpenRails dashboard  %s/admin/\n email     %s\n password  %s\n merchant  sandbox\n The first sign-in enrolls an authenticator app.\n========================================\n(task dev:login prints this again)\n\n' "{{.PUBLIC_URL}}" "{{.DEV_OPERATOR_EMAIL}}" "{{.DEV_OPERATOR_PASSWORD}}"
+      - printf '\n========================================\n OpenRails dashboard  %s/admin/\n email     %s\n password  %s\n The first sign-in enrolls an authenticator app.\n========================================\n(task dev:login prints this again)\n\n' "{{.PUBLIC_URL}}" "{{.DEV_OPERATOR_EMAIL}}" "{{.DEV_OPERATOR_PASSWORD}}"
 
   dev:console:
     desc: The merchant console's Vite dev server on :3054, proxying the API on :3053 (builds billing-ui first; `task dev:billing-ui` rebuilds billing-ui live)

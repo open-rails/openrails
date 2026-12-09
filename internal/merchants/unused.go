@@ -81,6 +81,11 @@ func (s *Service) DeleteUnused(ctx context.Context, mid billing.MerchantID, grou
 		return res, errors.New("merchants: deleting an unused merchant requires a group deleter")
 	}
 	reserved := normalizeReserved(reservedSlugs)
+	var (
+		twinID      billing.MerchantID
+		twinDeleted bool
+		twinGroupID string
+	)
 	err := s.pool.MerchantTx(ctx, mid, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		state, err := q.LockMerchantDeletionState(ctx, mid.UUID())
@@ -103,6 +108,26 @@ func (s *Service) DeleteUnused(ctx context.Context, mid billing.MerchantID, grou
 			return nil
 		}
 		id := mid.UUID()
+		envRow, err := q.GetMerchantEnvironment(ctx, id)
+		if err != nil {
+			return err
+		}
+		var (
+			pairedID    *billing.MerchantID
+			twinState   gen.LockMerchantDeletionStateRow
+			twinPresent bool
+		)
+		if envRow.Environment == string(billing.MerchantEnvironmentLive) {
+			if pairedID = pairedMerchantID(envRow.PairedMerchantID); pairedID != nil {
+				// Lock the paired test row before checking activity so no concurrent
+				// test-book write can slip in between the check and the atomic soft-delete.
+				twinState, err = q.LockMerchantDeletionState(ctx, pairedID.UUID())
+				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					return err
+				}
+				twinPresent = err == nil
+			}
+		}
 		unused, err := q.ListUnusedMerchants(ctx, gen.ListUnusedMerchantsParams{ReservedSlugs: reserved, MerchantID: &id, PageLimit: 1})
 		if err != nil {
 			return err
@@ -113,6 +138,16 @@ func (s *Service) DeleteUnused(ctx context.Context, mid billing.MerchantID, grou
 		}
 		if _, err := q.SoftDeletePlatformMerchant(ctx, id); err != nil {
 			return err
+		}
+		if pairedID != nil && twinPresent && twinState.Live {
+			if _, err := q.SoftDeletePlatformMerchant(ctx, pairedID.UUID()); err != nil {
+				return err
+			}
+			twinID = *pairedID
+			twinDeleted = true
+			if twinState.PermissionGroupID != nil {
+				twinGroupID = strings.TrimSpace(*twinState.PermissionGroupID)
+			}
 		}
 		res.Deleted = true
 		return nil
@@ -127,7 +162,18 @@ func (s *Service) DeleteUnused(ctx context.Context, mid billing.MerchantID, grou
 	if err := s.retired(ctx, mid); err != nil {
 		return res, err
 	}
-	return res, s.deletePermissionGroup(ctx, mid, groupID, deleteGroup)
+	if twinDeleted {
+		s.changed(twinID)
+		if err := s.retired(ctx, twinID); err != nil {
+			return res, err
+		}
+	}
+	errLive := s.deletePermissionGroup(ctx, mid, groupID, deleteGroup)
+	var errTwin error
+	if twinDeleted && twinGroupID != "" {
+		errTwin = s.deletePermissionGroup(ctx, twinID, twinGroupID, deleteGroup)
+	}
+	return res, errors.Join(errLive, errTwin)
 }
 
 // CompletePendingGroupDeletions deletes the permission groups of up to limit

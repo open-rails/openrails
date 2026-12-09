@@ -24,7 +24,9 @@ export {
   isTestMerchant,
   merchantEnvironment,
   selectDefaultMerchant,
+  switcherMerchantEntries,
   type MerchantPairGroup,
+  type MerchantSwitcherEntry,
 } from "./lib/environment"
 export {
   AdminConsole,

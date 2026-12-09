@@ -1,4 +1,4 @@
-import { useNavigate } from "react-router-dom"
+import { Link, useNavigate } from "react-router-dom"
 import {
   groupMerchantsByPair,
   isTestMerchant,
@@ -46,9 +46,14 @@ export function DeploymentMerchantsPage({
         <article className="telemetry-panel deploy-section">
           <h2>No merchants yet</h2>
           <p className="deploy-section-desc">
-            You can configure deployment-wide settings first, or create a
-            merchant with the openrails CLI.
+            Create your first merchant to configure payment providers, products,
+            and billing, or configure deployment-wide settings first.
           </p>
+          <div>
+            <Link to="/setup/merchant" className="telemetry-btn">
+              Create first merchant
+            </Link>
+          </div>
         </article>
       ) : (
         <article className="telemetry-panel">

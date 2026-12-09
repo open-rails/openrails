@@ -74,7 +74,7 @@ func MerchantCreationAdmission(logger *slog.Logger, controlPlane func() *control
 		if err != nil {
 			return fmt.Errorf("list user's merchants: %w", err)
 		}
-		if len(owned) < policy.FreeAllowance {
+		if countOwnedLogicalMerchants(owned) < policy.FreeAllowance {
 			return nil
 		}
 		if policy.HasVaultedPaymentMethod == nil {
@@ -111,4 +111,29 @@ func SubjectHasVaultedPaymentMethod(ctx context.Context, cp *controlplane.Contro
 		return err
 	})
 	return vaulted, err
+}
+
+// countOwnedLogicalMerchants counts distinct logical merchants owned by a user,
+// avoiding double-counting a paired test book beside its owned live twin.
+func countOwnedLogicalMerchants(owned []merchants.DirectoryRef) int {
+	liveIDs := make(map[billing.MerchantID]struct{}, len(owned))
+	count := 0
+	for _, m := range owned {
+		if m.Environment != billing.MerchantEnvironmentTest {
+			liveIDs[m.ID] = struct{}{}
+			count++
+		}
+	}
+	for _, m := range owned {
+		if m.Environment != billing.MerchantEnvironmentTest {
+			continue
+		}
+		if m.PairedMerchantID != nil {
+			if _, hasLive := liveIDs[*m.PairedMerchantID]; hasLive {
+				continue
+			}
+		}
+		count++
+	}
+	return count
 }
