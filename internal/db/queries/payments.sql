@@ -62,6 +62,7 @@ WHERE renewal.merchant_id = sqlc.arg(merchant_id)::uuid AND renewal.id = sqlc.ar
       FROM billing.payments r
       WHERE r.merchant_id = renewal.merchant_id AND r.refunded_payment_id = previous.id
         AND r.reversal_kind = 'refund' AND r.status = 'succeeded' AND r.deleted_at IS NULL
+        AND r.occurred_at <= renewal.occurred_at
   );
 
 -- name: ListRefundsForPayment :many

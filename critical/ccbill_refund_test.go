@@ -146,4 +146,41 @@ func TestCCBillRefunds(t *testing.T) {
 		eventually(t, func() bool { return len(openOrphans(t, a.world)) == 0 }, 20*time.Second, 50*time.Millisecond, "the refund orphan clears")
 		require.Empty(t, incidentsOf(t, a.alpha, incidents.LedgerUnbooked, "", ""))
 	})
+
+	t.Run("OR-J20-S215/a-delayed-renewal-ignores-a-refund-that-occurred-after-the-charge", func(t *testing.T) {
+		a := ccbillWebhookWorld(t)
+		price := ccbillMemberPrice(t, a.alpha)
+		alice := customerOf(a.alice)
+		now := a.clock.Now().UTC().Truncate(time.Second)
+		renewedAt := now.Add(5 * ccbillDay)
+		const ref, sale, renewalSale = "556677889900112245", "0812233445566778813", "0812233445566778899"
+		importLegacyCCBill(t, a, now)(legacyCCBillMember(alice, price, ref, sale, renewedAt))
+		sub := onlySubscription(t, a.alpha, alice)
+		params := billing.PaymentListParams{SubscriptionID: sub.ID, Kind: billing.PaymentCharge, TransactionID: sale[1:]}
+		charges, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", params)
+		require.NoError(t, err)
+		require.Len(t, charges.Items, 1)
+
+		refundedAt := renewedAt.Add(time.Minute)
+		a.clock.advanceTo(refundedAt)
+		status, body := ccbillNotice(t, a, "Refund", map[string]any{
+			"subscriptionId": ref, "transactionId": sale,
+			"amount": "10.00", "currencyCode": "840", "reason": "customer request",
+			"timestamp": refundedAt.Format(time.DateTime),
+		})
+		require.Equal(t, http.StatusOK, status, body)
+		refunded, err := a.alpha.Payments().Get(t.Context(), charges.Items[0].ID)
+		require.NoError(t, err)
+		require.Equal(t, decUSD(10_000_000), refunded.AmountRefunded)
+		require.Len(t, refunded.Refunds, 1)
+		sameInstant(t, refundedAt, refunded.Refunds[0].CreatedAt)
+
+		ccbillRenewal(t, a, ref, renewalSale, "10.00", renewedAt, 30)
+		params.TransactionID = renewalSale[1:]
+		charges, err = invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", params)
+		require.NoError(t, err)
+		require.Len(t, charges.Items, 1)
+		sameInstant(t, renewedAt, charges.Items[0].CreatedAt)
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.RenewalAfterRefund, "", ""), "the renewal charge preceded the refund")
+	})
 }

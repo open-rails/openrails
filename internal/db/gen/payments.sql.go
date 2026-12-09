@@ -247,6 +247,7 @@ WHERE renewal.merchant_id = $1::uuid AND renewal.id = $2::uuid
       FROM billing.payments r
       WHERE r.merchant_id = renewal.merchant_id AND r.refunded_payment_id = previous.id
         AND r.reversal_kind = 'refund' AND r.status = 'succeeded' AND r.deleted_at IS NULL
+        AND r.occurred_at <= renewal.occurred_at
   )
 `
 
