@@ -69,4 +69,66 @@ func TestRefundSendFence(t *testing.T) {
 		}
 		require.Equal(t, decUSD(10_000_000), reversed.AmountRefunded, "the chargeback alone")
 	})
+
+	t.Run("OR-J20-S216/an-nmi-chargeback-that-could-not-be-booked-stops-later-refunds-of-the-charge", func(t *testing.T) {
+		t.Run("unbooked-chargeback", func(t *testing.T) {
+			a, p, sub := nmiEngineMembership(t)
+			paid, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID})
+			require.NoError(t, err)
+			require.Len(t, paid.Items, 1)
+			charge := paid.Items[0]
+
+			refund, err := a.alpha.Payments().Refund(t.Context(), charge.ID, billing.RefundPaymentParams{Amount: decUSD(3_000_000), Reason: "Customer asked"}, openrails.WithIdempotencyKey("first-refund"))
+			require.NoError(t, err)
+			require.Equal(t, billing.PaymentSucceeded, refund.Status)
+
+			dispute := receiveNMIChargebackForCard(t, a, charge, "unbooked-chargeback", "4242")
+			require.Equal(t, &charge.ID, dispute.PaymentID)
+			require.Nil(t, dispute.ReversalPaymentID)
+
+			_, err = a.alpha.Payments().Refund(t.Context(), charge.ID, billing.RefundPaymentParams{Amount: decUSD(1_000_000), Reason: "Customer asked"}, openrails.WithIdempotencyKey("later-refund"))
+			refusal := requireCode(t, err, billing.CodeRefundFailed)
+			require.Contains(t, refusal.Message, "a dispute of the charge claims what the refund would return")
+			var refunded int64
+			for _, entry := range p.core.Ledger("") {
+				refunded += entry.RefundedCents
+			}
+			require.EqualValues(t, 300, refunded)
+			payment, err := a.alpha.Payments().Get(t.Context(), charge.ID)
+			require.NoError(t, err)
+			require.Equal(t, decUSD(3_000_000), payment.AmountRefunded)
+		})
+
+		t.Run("booked-chargeback", func(t *testing.T) {
+			a, p, sub := nmiEngineMembership(t)
+			paid, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID})
+			require.NoError(t, err)
+			require.Len(t, paid.Items, 1)
+			charge := paid.Items[0]
+
+			dispute := receiveNMIChargebackForCard(t, a, charge, "booked-chargeback", "4242")
+			require.NotNil(t, dispute.ReversalPaymentID)
+
+			_, err = a.alpha.Payments().Refund(t.Context(), charge.ID, billing.RefundPaymentParams{Amount: decUSD(1_000_000), Reason: "Customer asked"}, openrails.WithIdempotencyKey("later-refund"))
+			requireCode(t, err, billing.CodePaymentNotRefundable)
+			for _, entry := range p.core.Ledger("") {
+				require.Zero(t, entry.RefundedCents, "NMI refunds nothing")
+			}
+		})
+
+		t.Run("no-chargeback", func(t *testing.T) {
+			a, p, sub := nmiEngineMembership(t)
+			paid, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID})
+			require.NoError(t, err)
+			require.Len(t, paid.Items, 1)
+			charge := paid.Items[0]
+
+			refund, err := a.alpha.Payments().Refund(t.Context(), charge.ID, billing.RefundPaymentParams{Amount: decUSD(1_000_000), Reason: "Customer asked"}, openrails.WithIdempotencyKey("first-refund"))
+			require.NoError(t, err)
+			require.Equal(t, billing.PaymentSucceeded, refund.Status)
+			ledger := p.core.Ledger("")
+			require.Len(t, ledger, 1)
+			require.EqualValues(t, 100, ledger[0].RefundedCents)
+		})
+	})
 }

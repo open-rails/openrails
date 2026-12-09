@@ -347,13 +347,14 @@ type SendFence struct {
 
 // fenceSend is a refund's last check before its provider call, under the
 // charge's lock a chargeback's booking takes: its reservation is still
-// pending and, on a first send, what the charge's open or lost disputes claim
-// beyond their booked reversals (PaymentUnbookedDisputeAmount) leaves room for
-// it beside every refund and reversal; the send fence (refund_sent_at, dated
-// at) commits with the check. A won or closed dispute claims nothing. A
-// chargeback booked first released the reservation; one booked after sees
-// the fence and leaves the refund to its provider. A fence already stamped is
-// another send's: its caller reads that send back instead of sending blind.
+// pending and, on a first send, what the charge's open, lost or unreported
+// disputes claim beyond their booked reversals (PaymentUnbookedDisputeAmount)
+// leaves room for it beside every refund and reversal; the send fence
+// (refund_sent_at, dated at) commits with the check. A won or closed dispute
+// claims nothing. A chargeback booked first released the reservation; one
+// booked after sees the fence and leaves the refund to its provider. A fence
+// already stamped is another send's: its caller reads that send back instead
+// of sending blind.
 func (r RefundReservations) fenceSend(ctx context.Context, intent gen.BillingAction, p RefundPayload, at time.Time) (SendFence, error) {
 	fence := SendFence{At: at}
 	err := r.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
