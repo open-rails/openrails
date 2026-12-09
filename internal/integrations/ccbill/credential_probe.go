@@ -11,8 +11,10 @@ import (
 	"time"
 )
 
-// probeSubscriptionID is a well-formed subscription id no account holds.
-const probeSubscriptionID = "0100000000000000001"
+// probeSubscriptionID is a well-formed 18-digit CCBill subscription id no
+// account holds. CCBill subscription IDs are 18 digits without a leading zero;
+// a 19-digit ID is rejected with results="-2" (invalid subscription ID).
+const probeSubscriptionID = "100000000000000001"
 
 // CCBill locks a DataLink login out for an hour after three failed ones
 // (-12). A login, the client account and the username, is probed at most
@@ -200,6 +202,14 @@ func (c *DataLinkClient) recordAndWrapAuthFailure(ctx context.Context, err error
 	return err
 }
 
+// probeUnexpectedCodes explains documented non-auth SMS refusal codes if
+// CCBill ever returns one during a credential probe.
+var probeUnexpectedCodes = map[string]string{
+	"-2": "invalid subscription ID or unsupported type",
+	"-5": "invalid or missing arguments",
+	"-6": "unknown subscription management action",
+}
+
 func (c *DataLinkClient) authenticate(ctx context.Context) error {
 	body, err := c.postSubscriptionManagement(ctx, actionViewSubscriptionStatus, probeSubscriptionID)
 	if err != nil {
@@ -225,6 +235,9 @@ func (c *DataLinkClient) authenticate(ctx context.Context) error {
 	case code == "-7":
 		return fmt.Errorf("ccbill credential probe: %w: results=-7: an internal error, or a refused login", ErrDataLinkIndeterminate)
 	default:
+		if reason := probeUnexpectedCodes[code]; reason != "" {
+			return fmt.Errorf("ccbill credential probe: subscription management answered results=%q (%s)", code, reason)
+		}
 		return fmt.Errorf("ccbill credential probe: subscription management answered results=%q", code)
 	}
 }

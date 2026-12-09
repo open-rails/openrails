@@ -152,11 +152,11 @@ func (r *Rail) ProbeCredentials(ctx context.Context, req rails.CredentialProbeRe
 			return false, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable,
 				"CCBill could not complete the credential check (results=-7); try again")
 		}
-		err = fmt.Errorf("merchants: validate ccbill credentials: %w", err)
 		if errors.Is(err, ccbillint.ErrDataLinkAuth) {
-			return false, rails.CredentialsRejected(err)
+			return false, rails.CredentialsRejected(fmt.Errorf("merchants: validate ccbill credentials: %w", err))
 		}
-		return false, err
+		return false, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable,
+			fmt.Sprintf("CCBill could not complete the credential check: %v", err))
 	}
 	return true, nil
 }
