@@ -18,7 +18,6 @@ merchants:
   acme:
     slug: other
     display_name: Acme
-    card_vault: platform
     monthly_floor: "5000000"
     psps:
       mobius:
@@ -42,7 +41,6 @@ merchants:
 	}, manifest.Ignored[""])
 	require.Equal(t, map[string]string{
 		"merchants.acme.slug":          "the entry's key is its slug; ignored",
-		"merchants.acme.card_vault":    "retired: each card PSP names where its new cards go (psps.<key>.card_vault); ignored",
 		"merchants.acme.monthly_floor": "unknown field, ignored",
 	}, IgnoredFields("acme", manifest.Ignored["acme"]))
 	// A near miss of a PSP key refuses that PSP's document alone.
@@ -62,6 +60,28 @@ merchants:
 	refused := RefusedDocuments(manifest.Ignored["acme"])
 	require.Contains(t, refused["merchant"], "rebills_held")
 	require.Contains(t, refused["merchant"], "openrails merchant writes limited")
+}
+
+func TestManifestRefusesPromotedRemovedMerchantKeys(t *testing.T) {
+	for _, tc := range []struct {
+		key  string
+		yaml string
+		want string
+	}{
+		{"card_vault", "card_vault: platform", "psps.<key>.card_vault"},
+		{"charge_psps", "charge_psps: [stripe]", "takes_new_payments"},
+		{"rail_merchant_accounts", "rail_merchant_accounts: {}", "renamed psps"},
+		{"provider_accounts", "provider_accounts: {}", "renamed psps"},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			manifest, err := LoadManifest([]byte("version: 1\nmerchants:\n  acme:\n    display_name: Acme\n    "+tc.yaml+"\n"), CheckManifestDeclaration)
+			require.NoError(t, err)
+			refused := RefusedDocuments(manifest.Ignored["acme"])
+			require.Contains(t, refused["merchant"], tc.key)
+			require.Contains(t, refused["merchant"], tc.want)
+			require.Empty(t, IgnoredFields("acme", manifest.Ignored["acme"]))
+		})
+	}
 }
 
 func TestManifestScopesTaxProviderTypoToTaxProviderDocument(t *testing.T) {

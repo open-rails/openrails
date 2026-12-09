@@ -210,21 +210,21 @@ const CCBillSubaccountsKey = "subaccounts"
 // used for new FlexForm checkouts.
 const CCBillDefaultSubaccountKey = "default_subaccount"
 
-// documentRetired are the keys a merchant document no longer takes, or never
-// held, with what replaced them or where they belong.
-var documentRetired = func() map[string]string {
-	out := maps.Clone(RetiredMerchantKeys)
+// documentRemoved are the keys a merchant document refuses, naming what
+// replaced them or where they belong.
+var documentRemoved = func() map[string]string {
+	out := maps.Clone(RemovedMerchantKeys)
 	out["issuer"] = "belongs in the host's code (MerchantDeclaration.Issuer)"
 	return out
 }()
 
 // ParseMerchantDocument parses one merchant YAML or JSON document, which names
 // its merchant with a required slug. Duplicate fields, multiple documents,
-// anchors, aliases, merge keys and tags are refused. A stale or retired field
-// is dropped and named in ignored ("path: why") for the host to log. A field
-// that nearly spells a key at its level, or whose drop would empty a
-// psp_routing rule's match, refuses the document, so a typo fails loudly
-// instead of declaring a merchant with no PSPs.
+// anchors, aliases, merge keys and tags are refused. A stale unknown field is
+// dropped and named in ignored ("path: why") for the host to log. A removed
+// key, a field that nearly spells a key at its level, or one whose drop would
+// empty a psp_routing rule's match, refuses the document, so a typo or retired
+// key fails loudly instead of silently changing merchant behavior.
 func ParseMerchantDocument(raw []byte) (_ billing.MerchantDocument, ignored []string, _ error) {
 	body, err := configdocument.YAMLToJSON(raw, billing.MaxMerchantConfigurationBytes)
 	if err != nil {
@@ -246,7 +246,7 @@ func ParseMerchantDocument(raw []byte) (_ billing.MerchantDocument, ignored []st
 		return billing.MerchantDocument{}, nil, fmt.Errorf("parse merchant document: %w", err)
 	}
 	if tree != nil {
-		w := configdocument.Walker{Tag: "yaml", Retired: documentRetired, Removed: RemovedMerchantKeys, Flat: DocumentKeys, Guarded: GuardedTypes}
+		w := configdocument.Walker{Tag: "yaml", Removed: documentRemoved, Flat: DocumentKeys, Guarded: GuardedTypes}
 		fields := w.Strip(tree, reflect.TypeFor[billing.MerchantDocument]())
 		if err := configdocument.Refusal(fields); err != nil {
 			return billing.MerchantDocument{}, nil, fmt.Errorf("parse merchant document: %w", err)

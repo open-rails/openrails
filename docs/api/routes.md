@@ -2,7 +2,7 @@
 
 # Routes
 
-Every route of the HTTP API (296), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
+Every route of the HTTP API (291), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
 
 **Tier** is what the route checks before its handler: `public` (nothing), `customer`, `merchant` (a credential the host's Auth admits for the route's permission, on the request's merchant), `root` (a credential the host's Auth admits for the route's `root:` permission in the Auth's root scope, cross-merchant and never bound to a merchant), `signed_in` (any person or application the host's Auth admits, on the request's merchant), `application` (an application the host's Auth admits, never a person, on the request's merchant), `provider_signature`. Every route of a tier that checks a permission names one; the route catalog refuses one that does not.
 
@@ -45,7 +45,6 @@ A customer acting on its own account.
 | GET | `/v1/me/invoices/{id}/payment-intent` | customer | — | — | 200 `PaymentIntent` |  |
 | POST | `/v1/me/invoices/{id}/pay` | customer | — | `PayParams` | 200 `Invoice` | `Idempotency-Key` |
 | POST | `/v1/me/invoices/{id}/confirm` | customer | — | `ConfirmParams` | 200 `Invoice` |  |
-| POST | `/v1/me/invoices/{id}/pay-url-failure` | customer | — | — | 204 — |  |
 | POST | `/v1/me/checkout-sessions` | customer | — | `CreateMyCheckoutSessionParams` | 200 `CheckoutSession`<br>201 `CheckoutSession` | `Idempotency-Key` |
 | GET | `/v1/me/checkout-sessions/draft` | customer | — | — | 200 `CheckoutSession` |  |
 | PATCH | `/v1/me/checkout-sessions/draft` | customer | — | `UpdateCheckoutSessionParams` | 200 `CheckoutSession` |  |
@@ -63,7 +62,6 @@ A customer acting on its own account.
 | POST | `/v1/me/checkout-sessions/{id}/pay` | customer | — | `PayParams` | 200 `CheckoutSession` | `Idempotency-Key` |
 | POST | `/v1/me/checkout-sessions/{id}/confirm` | customer | — | `ConfirmParams` | 200 `CheckoutSession` |  |
 | POST | `/v1/me/checkout-sessions/{id}/expire` | customer | — | — | 200 `CheckoutSession` |  |
-| POST | `/v1/me/checkout-sessions/{id}/pay-url-failure` | customer | — | — | 204 — |  |
 | POST | `/v1/me/portal-failures` | customer | — | `ReportPortalFailureParams` | 204 — |  |
 | POST | `/v1/me/discounts/claim` | customer | — | `ClaimDiscountParams` | 200 `CustomerDiscount`<br>201 `CustomerDiscount` |  |
 | GET | `/v1/me/discounts` | customer | — | — | 200 `ListPage<CustomerDiscount>` |  |
@@ -89,7 +87,6 @@ A customer acting on its own account.
 | GET | `/v1/me/addresses/{id}` | customer | — | — | 200 `CustomerAddress` |  |
 | PATCH | `/v1/me/addresses/{id}` | customer | — | `UpdateCustomerAddressParams` | 200 `CustomerAddress` |  |
 | DELETE | `/v1/me/addresses/{id}` | customer | — | — | 200 `DeleteResult` |  |
-| PUT | `/v1/me/addresses/{id}/default` | customer | — | — | 200 `CustomerAddress` |  |
 | GET | `/v1/me` | customer | — | — | 200 `CustomerAccount` |  |
 | PUT | `/v1/me/low-balance-lines/{currency}` | customer | — | `SetLowBalanceLineParams` | 200 `EffectiveLowBalanceLine` |  |
 | GET | `/v1/me/credit-transactions` | customer | — | — | 200 `ListPage<CreditTransaction>` |  |
@@ -161,7 +158,6 @@ Staff work on customers, with `RouteGroups.Admin`: staff, machines and the Go cl
 | GET | `/v1/customers/{customer_id}/addresses/{address_id}` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `CustomerAddress` |  |
 | PATCH | `/v1/customers/{customer_id}/addresses/{address_id}` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `UpdateCustomerAddressParams` | 200 `CustomerAddress` |  |
 | DELETE | `/v1/customers/{customer_id}/addresses/{address_id}` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | — | 200 `DeleteResult` |  |
-| PUT | `/v1/customers/{customer_id}/addresses/{address_id}/default` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | — | 200 `CustomerAddress` |  |
 | POST | `/v1/customer-sessions` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `CreateCustomerSessionParams` | 201 `CustomerSession` |  |
 | DELETE | `/v1/customer-sessions/{id}` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | — | 200 `DeleteResult` |  |
 | POST | `/v1/credit-grants` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `CreateCreditGrantParams` | 201 `CreditGrant`<br>200 `CreditGrant` | limit `grant` |
@@ -373,7 +369,6 @@ Opt-in deployment-global customer profiles (Shop Pay model), saved addresses, va
 | GET | `/v1/network/addresses/{address_id}` | network | — | — | 200 `NetworkAddress` | when `network` |
 | PATCH | `/v1/network/addresses/{address_id}` | network | — | `UpdateNetworkAddressParams` | 200 `NetworkAddress` | when `network` |
 | DELETE | `/v1/network/addresses/{address_id}` | network | — | — | 200 `DeleteResult` | when `network` |
-| PUT | `/v1/network/addresses/{address_id}/default` | network | — | — | 200 `NetworkAddress` | when `network` |
 | GET | `/v1/network/payment-methods` | network | — | — | 200 `ListPage<NetworkPaymentMethod>` | when `network` |
 | POST | `/v1/network/payment-methods` | network | — | `SaveNetworkPaymentMethodParams` | 201 `NetworkPaymentMethod` | when `network` |
 | DELETE | `/v1/network/payment-methods/{payment_method_id}` | network | — | — | 200 `DeleteResult` | when `network` |

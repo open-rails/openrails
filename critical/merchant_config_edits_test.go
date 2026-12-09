@@ -445,14 +445,13 @@ func TestMerchantConfigEdits(t *testing.T) {
 			return out
 		}
 
-		// A stale field and a retired key on the merchant, a stale field on
-		// its PSP, none a near miss of a key: each document loads without them.
-		editVaultDoc(t, a, "merchant", func(doc map[string]any) { doc["monthly_floor"] = "5000000"; doc["charge_psps"] = []any{"stripe"} })
+		// Stale unknown fields on the merchant and its PSP, none a near miss
+		// or removed key: each document loads without them.
+		editVaultDoc(t, a, "merchant", func(doc map[string]any) { doc["monthly_floor"] = "5000000" })
 		editVaultDoc(t, a, "psps/stripe", func(doc map[string]any) { doc["legacy_note"] = "set by the old importer" })
-		want := []string{"merchant: charge_psps", "merchant: monthly_floor", "psps/stripe: legacy_note"}
+		want := []string{"merchant: monthly_floor", "psps/stripe: legacy_note"}
 		eventually(t, func() bool { return slices.Equal(slices.Sorted(maps.Keys(ignored())), want) }, 10*time.Second, 50*time.Millisecond, "each ignored field is named")
 		eventuallyRefused(t, a)
-		require.Contains(t, *ignored()["merchant: charge_psps"].Action, "takes_new_payments", "a retired key names what replaced it")
 		require.Equal(t, "calendar_month", merchantConfigState(t, a)["billing_period_boundary"], "the rest of the merchant document serves")
 		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alphaRemote, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
@@ -462,13 +461,28 @@ func TestMerchantConfigEdits(t *testing.T) {
 		require.True(t, psps.Items[0].Credentials["secret_key"].Configured)
 		eventually(t, func() bool {
 			text := logs.text()
-			return strings.Contains(text, "ignoring a field OpenRails does not read") && strings.Contains(text, "merchant: monthly_floor") && strings.Contains(text, "merchant: charge_psps") && strings.Contains(text, "psps/stripe: legacy_note")
+			return strings.Contains(text, "ignoring a field OpenRails does not read") && strings.Contains(text, "merchant: monthly_floor") && strings.Contains(text, "psps/stripe: legacy_note")
 		}, 10*time.Second, 50*time.Millisecond, "a warning names each field")
 
 		// Removing them resolves the incidents.
-		editVaultDoc(t, a, "merchant", func(doc map[string]any) { delete(doc, "monthly_floor"); delete(doc, "charge_psps") })
+		editVaultDoc(t, a, "merchant", func(doc map[string]any) { delete(doc, "monthly_floor") })
 		editVaultDoc(t, a, "psps/stripe", func(doc map[string]any) { delete(doc, "legacy_note") })
 		eventually(t, func() bool { return len(ignored()) == 0 }, 10*time.Second, 50*time.Millisecond, "the incidents resolve")
+
+		// A removed key refuses the document loudly and keeps the previous revision serving.
+		editVaultDoc(t, a, "merchant", func(doc map[string]any) {
+			doc["billing_period_boundary"] = "anniversary"
+			doc["charge_psps"] = []any{"stripe"}
+		})
+		eventuallyRefused(t, a, "merchant")
+		var refusedAction string
+		for _, f := range incidentsOf(t, a.alphaRemote, incidents.ConfigInvalid, merchantdocs.RefusedDocument, "") {
+			if f.Subject == merchantdocs.RefusedDocument+"merchant" && f.Action != nil {
+				refusedAction = *f.Action
+			}
+		}
+		require.Contains(t, refusedAction, "takes_new_payments", "a removed key names what replaced it")
+		require.Equal(t, "calendar_month", merchantConfigState(t, a)["billing_period_boundary"], "the previous revision serves")
 	})
 
 	t.Run("OR-J06-S158/a-document-with-a-field-that-looks-like-a-typo-is-refused-and-its-previous-revision-serves", func(t *testing.T) {

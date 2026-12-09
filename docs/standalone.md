@@ -394,7 +394,7 @@ openssl rand -base64 32 > totp.key
 <card_vault.kv_mount>/<scope_prefix>/platform_vault/<tenant_id>
 ```
 
-Documents use the manifest's spelling, flat, with credentials under `secrets`; a stale field a document does not take is ignored: the document loads without it, the log warns and a `config.invalid` incident names it, and a retired key (`card_vault`, `charge_psps`) names what replaced it. A field that nearly spells one of the document's keys, or whose drop would empty a `psp_routing` rule's `match`, refuses the document: its previous revision keeps serving and `consistency.merchant_config.not_served` says what it meant. A key matches `^[a-z0-9][a-z0-9_-]{0,62}$`. `credential_fingerprint_key` is created on first start and keys the fingerprints that catch one gateway account declared twice: back it up with Vault.
+Documents use the manifest's spelling, flat, with credentials under `secrets`; a stale unknown field a document does not take is ignored: the document loads without it, the log warns and a `config.invalid` incident names it. A removed key (`card_vault`, `charge_psps`), a field that nearly spells one of the document's keys, or a field whose drop would empty a `psp_routing` rule's `match` refuses the document naming what replaced it or what it meant: its previous revision keeps serving and `consistency.merchant_config.not_served` reports the refusal. A key matches `^[a-z0-9][a-z0-9_-]{0,62}$`. `credential_fingerprint_key` is created on first start and keys the fingerprints that catch one gateway account declared twice: back it up with Vault.
 
 ```sh
 id=$(openrails merchants get shop | jq -r .id)

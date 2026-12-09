@@ -110,8 +110,10 @@ func TestCustomerAddressesContracts(t *testing.T) {
 		require.Equal(t, third.ID, list.Items[2].ID)
 		require.True(t, list.Items[2].Default)
 
-		// Explicit PUT /v1/me/addresses/{id}/default switches default to second.
-		status, raw = a.request(t, http.MethodPut, "/v1/me/addresses/"+second.ID.String()+"/default", a.aliceToken, nil)
+		// PATCH /v1/me/addresses/{id} with set_default: true switches default to second.
+		status, raw = a.request(t, http.MethodPatch, "/v1/me/addresses/"+second.ID.String(), a.aliceToken, billing.UpdateCustomerAddressParams{
+			SetDefault: ptr(true),
+		})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var promoted billing.CustomerAddress
 		require.NoError(t, json.Unmarshal(raw, &promoted))
@@ -131,17 +133,19 @@ func TestCustomerAddressesContracts(t *testing.T) {
 		require.Equal(t, "Alice Updated", updated.RecipientName)
 		require.True(t, updated.Default)
 
-		// Staff SDK GetAddress + UpdateDefaultAddress + ListAddresses work identically.
+		// Staff SDK GetAddress + UpdateAddress(set_default) + ListAddresses work identically.
 		gotStaff, err := a.alpha.Customers().GetAddress(ctx, alice, first.ID)
 		require.NoError(t, err)
 		require.Equal(t, "Alice Updated", gotStaff.RecipientName)
 		require.True(t, gotStaff.Default)
 
-		promotedStaff, err := a.alpha.Customers().UpdateDefaultAddress(ctx, alice, third.ID)
+		promotedStaff, err := a.alpha.Customers().UpdateAddress(ctx, alice, third.ID, billing.UpdateCustomerAddressParams{
+			SetDefault: ptr(true),
+		})
 		require.NoError(t, err)
 		require.True(t, promotedStaff.Default)
 
-		// Cross-customer isolation: Bob cannot read, update, delete, or set default on Alice's address.
+		// Cross-customer isolation: Bob cannot read, update, or delete Alice's address.
 		for _, tc := range []struct {
 			method string
 			path   string
@@ -149,8 +153,8 @@ func TestCustomerAddressesContracts(t *testing.T) {
 		}{
 			{http.MethodGet, "/v1/me/addresses/" + third.ID.String(), nil},
 			{http.MethodPatch, "/v1/me/addresses/" + third.ID.String(), billing.UpdateCustomerAddressParams{RecipientName: ptr("Mallory")}},
+			{http.MethodPatch, "/v1/me/addresses/" + third.ID.String(), billing.UpdateCustomerAddressParams{SetDefault: ptr(true)}},
 			{http.MethodDelete, "/v1/me/addresses/" + third.ID.String(), nil},
-			{http.MethodPut, "/v1/me/addresses/" + third.ID.String() + "/default", nil},
 		} {
 			st, b := a.request(t, tc.method, tc.path, a.bobToken, tc.body)
 			require.Equal(t, http.StatusNotFound, st, "%s %s: %s", tc.method, tc.path, string(b))
@@ -297,7 +301,6 @@ func TestCustomerAddressesContracts(t *testing.T) {
 			{http.MethodPost, "/mapped/me/addresses", `{"recipient_name":"X","address":{"line1":"1 St","country":"US"}}`},
 			{http.MethodPatch, "/mapped/me/addresses/" + created.ID.String(), `{"recipient_name":"Y"}`},
 			{http.MethodDelete, "/mapped/me/addresses/" + created.ID.String(), ""},
-			{http.MethodPut, "/mapped/me/addresses/" + created.ID.String() + "/default", ""},
 		} {
 			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
 			if tc.body != "" {

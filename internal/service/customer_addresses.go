@@ -346,69 +346,6 @@ func (s *Service) DeleteCustomerAddress(ctx context.Context, customer billing.Cu
 	return &billing.DeleteResult{ID: id.String(), Deleted: true}, nil
 }
 
-// SetDefaultCustomerAddress promotes an existing saved address to be the
-// customer's default_address_id.
-func (s *Service) SetDefaultCustomerAddress(ctx context.Context, customer billing.CustomerID, id billing.AddressID) (*billing.CustomerAddress, error) {
-	if customer.IsZero() {
-		return nil, apperr.New(http.StatusBadRequest, billing.CodeInvalidCustomerID, "customer_id is required").WithParam("customer_id")
-	}
-	if id.IsZero() {
-		return nil, errAddressNotFound
-	}
-	ctx, release, err := s.pin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return nil, err
-	}
-	var row gen.BillingCustomerAddress
-	err = s.rt.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		q := s.rt.DB.NewWithPgxTx(tx).Gen(ctx)
-		if _, err := q.LockCustomerForAddressWrite(ctx, gen.LockCustomerForAddressWriteParams{
-			MerchantID: mid.UUID(),
-			CustomerID: customer.UUID(),
-		}); err != nil {
-			if db.IsNotFound(err) {
-				return errAddressNotFound
-			}
-			return err
-		}
-		got, err := q.GetCustomerAddress(ctx, gen.GetCustomerAddressParams{
-			MerchantID: mid.UUID(),
-			CustomerID: customer.UUID(),
-			ID:         id.UUID(),
-		})
-		if db.IsNotFound(err) {
-			return errAddressNotFound
-		}
-		if err != nil {
-			return err
-		}
-		addrUUID := got.ID
-		if err := q.SetCustomerDefaultAddress(ctx, gen.SetCustomerDefaultAddressParams{
-			MerchantID: mid.UUID(),
-			CustomerID: customer.UUID(),
-			AddressID:  &addrUUID,
-		}); err != nil {
-			return err
-		}
-		row = got
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	addrUUID := row.ID
-	out, err := wireCustomerAddress(row, &addrUUID)
-	if err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
 type normalizedCreateAddress struct {
 	label         *string
 	recipientName string

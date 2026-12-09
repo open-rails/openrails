@@ -27,5 +27,4 @@ cancelSubscription	OR-UI-02,OR-UI-08	Native customer cancellation, without a rea
 listSubscriptions	OR-UI-08	The account's subscriptions panel lists the customer's live membership.
 resumeSubscription	OR-UI-02	Resumption restores active status and preserves the paid period end.
 removePaymentMethod	OR-UI-02,OR-UI-07	Unsupported Stripe custody returns a typed refusal; actual NMI deletion removes the instrument and external vault record.
-reportCheckoutPayURLFailure	OR-UI-01,OR-UI-03	Owned checkout report records portal.client_failure signal; unknown checkout returns typed 404.
-reportPayURLFailure	OR-UI-03	An unknown invoice returns typed 404.
+reportPortalFailure	OR-UI-01,OR-UI-03	Structured portal failure report records portal.client_failure signal and never throws on invalid telemetry.

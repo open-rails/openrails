@@ -237,7 +237,7 @@ func TestPublicSDK(t *testing.T) {
 			amounts = append(amounts, effect.Amount)
 		}
 		require.ElementsMatch(t, []int64{2997, 1000, 1000}, amounts, "exact provider cents for purchase, enrollment, and the unused-period upgrade credit")
-		// reportCheckoutPayURLFailure records portal.client_failure into signals.Counter
+		// reportPortalFailure records portal.client_failure into signals.Counter
 		// (raising portal.degraded only after the hourly threshold of 5) instead of
 		// raising a permanent config.invalid incident on a single-user timeout.
 		awaitSignal(t, a.world, signals.SignalPortalClientFailure, 1)

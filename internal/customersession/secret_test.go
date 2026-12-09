@@ -114,7 +114,6 @@ func TestAllowsRouteScopeMatrix(t *testing.T) {
 		{"read_only rejects POST /v1/me/addresses", []string{"read_only"}, http.MethodPost, "/v1/me/addresses", false},
 		{"read_only rejects PATCH /v1/me/addresses/{id}", []string{"read_only"}, http.MethodPatch, "/v1/me/addresses/{id}", false},
 		{"read_only rejects DELETE /v1/me/addresses/{id}", []string{"read_only"}, http.MethodDelete, "/v1/me/addresses/{id}", false},
-		{"read_only rejects PUT /v1/me/addresses/{id}/default", []string{"read_only"}, http.MethodPut, "/v1/me/addresses/{id}/default", false},
 
 		// portal scope allows account/portal routes and rejects checkout-sessions.
 		{"portal allows GET /v1/me", []string{"portal"}, http.MethodGet, "/v1/me", true},
@@ -136,7 +135,6 @@ func TestAllowsRouteScopeMatrix(t *testing.T) {
 		{"portal allows GET /v1/me/addresses/{id}", []string{"portal"}, http.MethodGet, "/v1/me/addresses/{id}", true},
 		{"portal allows PATCH /v1/me/addresses/{id}", []string{"portal"}, http.MethodPatch, "/v1/me/addresses/{id}", true},
 		{"portal allows DELETE /v1/me/addresses/{id}", []string{"portal"}, http.MethodDelete, "/v1/me/addresses/{id}", true},
-		{"portal allows PUT /v1/me/addresses/{id}/default", []string{"portal"}, http.MethodPut, "/v1/me/addresses/{id}/default", true},
 		{"portal rejects POST /v1/me/checkout-sessions", []string{"portal"}, http.MethodPost, "/v1/me/checkout-sessions", false},
 		{"portal rejects GET /v1/me/checkout-sessions/draft", []string{"portal"}, http.MethodGet, "/v1/me/checkout-sessions/draft", false},
 
@@ -162,7 +160,6 @@ func TestAllowsRouteScopeMatrix(t *testing.T) {
 		{"checkout allows POST /v1/me/addresses", []string{"checkout"}, http.MethodPost, "/v1/me/addresses", true},
 		{"checkout rejects PATCH /v1/me/addresses/{id}", []string{"checkout"}, http.MethodPatch, "/v1/me/addresses/{id}", false},
 		{"checkout rejects DELETE /v1/me/addresses/{id}", []string{"checkout"}, http.MethodDelete, "/v1/me/addresses/{id}", false},
-		{"checkout rejects PUT /v1/me/addresses/{id}/default", []string{"checkout"}, http.MethodPut, "/v1/me/addresses/{id}/default", false},
 	}
 
 	for _, tc := range cases {

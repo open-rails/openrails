@@ -49,9 +49,8 @@ func TestAGuardedObjectEmptiedByADropRefuses(t *testing.T) {
 	}
 }
 
-// A retired or removed path matches every item of a list, and only at its
-// own place.
-func TestRetiredAndRemovedPathsMatchListItems(t *testing.T) {
+// A removed path matches every item of a list, and only at its own place.
+func TestRemovedPathsMatchListItems(t *testing.T) {
 	type level struct {
 		Tier string `json:"tier"`
 	}
@@ -61,10 +60,10 @@ func TestRetiredAndRemovedPathsMatchListItems(t *testing.T) {
 	type doc struct {
 		Policy policy `json:"policy"`
 	}
-	w := Walker{Tag: "json", Retired: map[string]string{"old": "renamed new"}, Removed: map[string]string{"policy.levels[].windows": "gone"}}
+	w := Walker{Tag: "json", Removed: map[string]string{"old": "renamed new", "policy.levels[].windows": "gone"}}
 	tree := map[string]any{"old": 1, "policy": map[string]any{"old": 2, "levels": []any{map[string]any{"tier": "a"}, map[string]any{"tier": "b", "windows": []any{}}}}}
 	got := w.Strip(tree, reflect.TypeFor[doc]())
-	want := []Ignored{{Path: "old", Hint: "renamed new"}, {Path: "policy.levels[1].windows", Replaced: "gone"}, {Path: "policy.old"}}
+	want := []Ignored{{Path: "old", Replaced: "renamed new"}, {Path: "policy.levels[1].windows", Replaced: "gone"}, {Path: "policy.old"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Strip = %+v, want %+v", got, want)
 	}

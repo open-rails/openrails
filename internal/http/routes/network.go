@@ -126,10 +126,6 @@ var networkRoutes = []Route{
 		Doc:       "Deletes one saved address from the claimed network profile.",
 		Responses: []Reply{{200, billing.DeleteResult{}}},
 		Errors:    networkAddressWriteErrors, Handler: h(handlers.DeleteNetworkAddress)},
-	{Method: PUT, Path: "/v1/network/addresses/{address_id}/default", Group: Network, Auth: AuthNetwork, When: FeatureNetwork, NoConn: true,
-		Doc:       "Promotes an existing saved address to default_address_id on the claimed network profile.",
-		Responses: []Reply{{200, handlers.NetworkAddress{}}},
-		Errors:    networkAddressWriteErrors, Handler: h(handlers.SetDefaultNetworkAddress)},
 
 	{Method: GET, Path: "/v1/network/payment-methods", Group: Network, Auth: AuthNetwork, When: FeatureNetwork, NoConn: true,
 		Doc:       "Lists the claimed network profile's saved network payment methods.",

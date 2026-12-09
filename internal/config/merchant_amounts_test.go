@@ -94,6 +94,11 @@ func TestMerchantAmountsAreStoredNative(t *testing.T) {
 func TestMerchantAmountRefusals(t *testing.T) {
 	for document, refusal := range map[string]string{
 		"slug: shop\ndisplay_name: Shop\nbilling_policies: [{name: p}]\n":                                                                             `billing_policies: removed`,
+		"slug: shop\ndisplay_name: Shop\ncard_vault: platform\n":                                                                                      `card_vault: removed: each card PSP names where its new cards go`,
+		"slug: shop\ndisplay_name: Shop\ncharge_psps: [stripe]\n":                                                                                     `charge_psps: removed: a PSP takes new payments unless its takes_new_payments is false`,
+		"slug: shop\ndisplay_name: Shop\nrail_merchant_accounts: {}\n":                                                                                `rail_merchant_accounts: removed: renamed psps`,
+		"slug: shop\ndisplay_name: Shop\nprovider_accounts: {}\n":                                                                                     `provider_accounts: removed: renamed psps`,
+		"slug: shop\ndisplay_name: Shop\nissuer: https://auth.example\n":                                                                              `issuer: removed: belongs in the host's code (MerchantDeclaration.Issuer)`,
 		"slug: shop\ndisplay_name: Shop\nbilling_policy_bindings: [{policy: p}]\n":                                                                    `billing_policy_bindings: removed`,
 		"slug: shop\ndisplay_name: Shop\nbilling_policy: {delinquency_grace_days: 7}\n":                                                               `billing_policy: removed`,
 		"slug: shop\ndisplay_name: Shop\ndelegated_invoker_wasted_spend_limits: [{key: burst, window_seconds: 900, limit: 5 USD}]\n":                  `delegated_invoker_wasted_spend_limits: removed: OpenRails no longer bills failed usage`,

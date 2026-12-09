@@ -200,9 +200,21 @@ func TestHostedCheckout(t *testing.T) {
 			status, _, raw = hostPageRequest(t, page, http.MethodGet, trial.path, trial.secret, nil)
 			require.Equal(t, 404, status, string(raw))
 		}
-		status, raw = a.request(t, http.MethodPost, path+"/pay-url-failure", a.bobToken, nil)
-		require.Equal(t, 404, status, string(raw))
-		status, raw = a.request(t, http.MethodPost, path+"/pay-url-failure", a.aliceToken, nil)
+		badPayable := "not_a_payable"
+		status, raw = a.request(t, http.MethodPost, "/v1/me/portal-failures", a.bobToken, billing.ReportPortalFailureParams{
+			PayableID: &badPayable,
+			Surface:   billing.PortalFailureSurfaceEmbedded,
+			Driver:    billing.PortalFailureDriverIframe,
+			Reason:    billing.PortalFailureIframeLoadTimeout,
+		})
+		require.Equal(t, 400, status, string(raw))
+		payableID := first.ID.String()
+		status, raw = a.request(t, http.MethodPost, "/v1/me/portal-failures", a.aliceToken, billing.ReportPortalFailureParams{
+			PayableID: &payableID,
+			Surface:   billing.PortalFailureSurfaceEmbedded,
+			Driver:    billing.PortalFailureDriverIframe,
+			Reason:    billing.PortalFailureIframeLoadTimeout,
+		})
 		require.Equal(t, 204, status, string(raw))
 		a.clock.advanceTo(first.ExpiresAt)
 		status, _, raw = hostPageRequest(t, page, http.MethodGet, path, address.Fragment, nil)

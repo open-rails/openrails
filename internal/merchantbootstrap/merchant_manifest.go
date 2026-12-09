@@ -183,7 +183,7 @@ func stripManifest[M any](raw []byte) ([]byte, map[string][]configdocument.Ignor
 		}
 	}
 	merchants, _ := tree["merchants"].(map[string]any)
-	w := configdocument.Walker{Tag: "yaml", Retired: config.RetiredMerchantKeys, Removed: config.RemovedMerchantKeys, Flat: config.DocumentKeys, Guarded: config.GuardedTypes}
+	w := configdocument.Walker{Tag: "yaml", Removed: config.RemovedMerchantKeys, Flat: config.DocumentKeys, Guarded: config.GuardedTypes}
 	for _, key := range slices.Sorted(maps.Keys(merchants)) {
 		var ignored []configdocument.Ignored
 		if entry, ok := merchants[key].(map[string]any); ok {

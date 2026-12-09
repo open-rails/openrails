@@ -155,7 +155,7 @@ export function ConnectionsPage() {
 function state(c: Connection): { label: string; detail?: string; tone: Tone } {
   const p = c.psp
   const f = p.freshness
-  if (p.archived || p.status === "archived" || p.status === "draining") {
+  if (p.archived || p.status === "archived") {
     return {
       label: "Archived",
       detail: "Historical only: reads and writes are paused.",
