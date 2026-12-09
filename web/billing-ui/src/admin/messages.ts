@@ -2104,12 +2104,12 @@ export const billingAdminMessages = {
   Retiring: "Retiring",
   "Expires ": "Expires ",
   "Revoking…": "Revoking…",
-  "Action required: paste this new Webhook URL into CCBill Admin › Account Info › Sub Account Admin › select subaccount › Webhooks › Webhook URL (format: JSON, then click Update) within 24 hours, or webhooks will stop being accepted once the previous token expires. For security, the full token will not be shown again after you close this dialog.":
-    "Action required: paste this new Webhook URL into CCBill Admin › Account Info › Sub Account Admin › select subaccount › Webhooks › Webhook URL (format: JSON, then click Update) within 24 hours, or webhooks will stop being accepted once the previous token expires. For security, the full token will not be shown again after you close this dialog.",
-  "In CCBill Admin (Account Info › Sub Account Admin › select subaccount › Webhooks › Webhook URL, format: JSON), configure this URL with your active webhook token. Rotate the token below to generate a new complete Webhook URL.":
-    "In CCBill Admin (Account Info › Sub Account Admin › select subaccount › Webhooks › Webhook URL, format: JSON), configure this URL with your active webhook token. Rotate the token below to generate a new complete Webhook URL.",
-  "Generate a webhook token below to get a complete copyable Webhook URL for CCBill Admin. Saved tokens are write-only and never shown again.":
-    "Generate a webhook token below to get a complete copyable Webhook URL for CCBill Admin. Saved tokens are write-only and never shown again.",
+  "Action required: paste this new Webhook URL into CCBill Admin › Account Info › Sub Account Admin › select subaccount › Webhooks › Webhook URL (format: JSON, then click Update) within 24 hours, or webhooks will stop being accepted once the previous token expires.":
+    "Action required: paste this new Webhook URL into CCBill Admin › Account Info › Sub Account Admin › select subaccount › Webhooks › Webhook URL (format: JSON, then click Update) within 24 hours, or webhooks will stop being accepted once the previous token expires.",
+  "In CCBill Admin (Account Info › Sub Account Admin › select subaccount › Webhooks › Webhook URL, format: JSON), paste this Webhook URL and click Update.":
+    "In CCBill Admin (Account Info › Sub Account Admin › select subaccount › Webhooks › Webhook URL, format: JSON), paste this Webhook URL and click Update.",
+  "Generate a webhook token below to get a complete copyable Webhook URL for CCBill Admin.":
+    "Generate a webhook token below to get a complete copyable Webhook URL for CCBill Admin.",
   "1 retiring webhook token accepted until ":
     "1 retiring webhook token accepted until ",
   "1 retiring webhook secret accepted until ":

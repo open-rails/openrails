@@ -308,3 +308,67 @@ func TestLogAndFormatRedactionAndSummary(t *testing.T) {
 		t.Fatalf("Summary JSON missing expected hints: %s", string(summaryBytes))
 	}
 }
+
+func TestSummaryVsSummaryWithValues(t *testing.T) {
+	base := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	grace := 24 * time.Hour
+	const (
+		s1 = "ccbill_token_alpha_0123456789abcdef_1111"
+		s2 = "ccbill_token_beta_0123456789abcdef_2222"
+		s3 = "ccbill_token_gamma_0123456789abcdef_3333"
+	)
+
+	var r Ring
+	if _, err := r.Rotate(s1, base, grace); err != nil {
+		t.Fatalf("Rotate 1: %v", err)
+	}
+	if _, err := r.Rotate(s2, base.Add(1*time.Hour), grace); err != nil {
+		t.Fatalf("Rotate 2: %v", err)
+	}
+	if _, err := r.Rotate(s3, base.Add(3*time.Hour), grace); err != nil {
+		t.Fatalf("Rotate 3: %v", err)
+	}
+
+	// While both s1 (expires base+25h) and s2 (expires base+27h) are unexpired:
+	checkAt := base.Add(4 * time.Hour)
+	secretFree := r.Summary(checkAt)
+	if secretFree.Current == nil || secretFree.Current.Value != "" {
+		t.Fatalf("Summary must omit Current.Value, got %+v", secretFree.Current)
+	}
+	if len(secretFree.Retiring) != 2 || secretFree.Retiring[0].Value != "" || secretFree.Retiring[1].Value != "" {
+		t.Fatalf("Summary must omit Retiring values, got %+v", secretFree.Retiring)
+	}
+	secretFreeJSON, err := json.Marshal(secretFree)
+	if err != nil {
+		t.Fatalf("marshal secret-free summary: %v", err)
+	}
+	for _, raw := range []string{s1, s2, s3} {
+		if strings.Contains(string(secretFreeJSON), raw) {
+			t.Fatalf("Summary JSON leaked %q: %s", raw, string(secretFreeJSON))
+		}
+	}
+
+	withVals := r.SummaryWithValues(checkAt)
+	if withVals.Current == nil || withVals.Current.Value != s3 || withVals.Current.Hint != "…3333" {
+		t.Fatalf("SummaryWithValues Current = %+v, want value %q", withVals.Current, s3)
+	}
+	if len(withVals.Retiring) != 2 || withVals.Retiring[0].Value != s2 || withVals.Retiring[1].Value != s1 {
+		t.Fatalf("SummaryWithValues Retiring = %+v, want [%q, %q]", withVals.Retiring, s2, s1)
+	}
+
+	// Once s1 expires at base+25h, SummaryWithValues excludes s1 while retaining s2 and s3.
+	afterS1Expiry := base.Add(25 * time.Hour)
+	partial := r.SummaryWithValues(afterS1Expiry)
+	if partial.Current == nil || partial.Current.Value != s3 {
+		t.Fatalf("SummaryWithValues after s1 expiry Current = %+v", partial.Current)
+	}
+	if len(partial.Retiring) != 1 || partial.Retiring[0].Value != s2 {
+		t.Fatalf("SummaryWithValues after s1 expiry Retiring = %+v, want only %q", partial.Retiring, s2)
+	}
+
+	// Nil ring returns empty summary.
+	var nilRing *Ring
+	if empty := nilRing.SummaryWithValues(checkAt); empty.Current != nil || len(empty.Retiring) != 0 {
+		t.Fatalf("nil SummaryWithValues = %+v, want empty", empty)
+	}
+}

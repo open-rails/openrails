@@ -4683,6 +4683,7 @@ pkg openrails/billing, type SecretEntry struct, CreatedAt time.Time `json:"creat
 pkg openrails/billing, type SecretEntry struct, ExpiresAt *time.Time `json:"expires_at,omitempty"`
 pkg openrails/billing, type SecretEntry struct, Hint string `json:"hint"`
 pkg openrails/billing, type SecretEntry struct, ID string `json:"id"`
+pkg openrails/billing, type SecretEntry struct, Value string `json:"value,omitempty"`
 pkg openrails/billing, type SecretRing struct
 pkg openrails/billing, type SecretRing struct, Current *SecretEntry `json:"current,omitempty"`
 pkg openrails/billing, type SecretRing struct, Retiring []SecretEntry `json:"retiring,omitempty"`

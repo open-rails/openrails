@@ -78,9 +78,11 @@ type PSP struct {
 	// Null when its rail stores no cards.
 	CardStorageOptions []string                 `json:"card_storage_options"`
 	Credentials        map[string]PSPCredential `json:"credentials"`
-	// WebhookSecretRing is secret-free metadata for the PSP's rotating webhook
-	// signing secret or token (active current entry and any unexpired retiring
-	// entries). Omitted when no webhook secret is configured or the rail has none.
+	// WebhookSecretRing holds the PSP's rotating webhook signing secret or token
+	// (active current entry and any unexpired retiring entries). Entry values are
+	// omitted for write-only provider signing secrets (e.g. NMI, Stripe) and
+	// populated for CCBill webhook tokens. Omitted when no webhook secret is
+	// configured or the rail has none.
 	WebhookSecretRing *SecretRing `json:"webhook_secret_ring,omitempty"`
 	// Revision advances with every change; an update may name the revision
 	// it read.
