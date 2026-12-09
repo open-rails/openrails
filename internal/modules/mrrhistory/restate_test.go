@@ -63,12 +63,11 @@ func TestSpanLinesBookImportedSubscriptions(t *testing.T) {
 
 	t.Run("live unread subscription with started_at writes imported level", func(t *testing.T) {
 		sub := &gen.BillingSubscription{
-			ID:         uuid.New(),
-			ProductID:  productID,
-			PriceID:    &priceID,
-			Status:     "active",
-			SyncStatus: "unverified",
-			StartedAt:  &started,
+			ID:        uuid.New(),
+			ProductID: productID,
+			PriceID:   &priceID,
+			Status:    "active",
+			StartedAt: &started,
 		}
 		sp := &span{
 			sub:    sub,

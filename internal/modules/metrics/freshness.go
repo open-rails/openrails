@@ -197,7 +197,7 @@ LEFT JOIN LATERAL (
       AND (s.provider_read_at IS NULL
            OR (b.stale_since IS NOT NULL AND s.provider_read_at < b.stale_since)
            OR s.status = 'past_due'
-           OR s.sync_status <> 'verified'
+           OR (s.collection_policy <> 'engine' AND s.current_period_ends_at IS NULL)
            OR (s.status = 'active' AND NOT s.cancel_at_period_end AND s.collection_policy <> 'engine'
                AND s.current_period_ends_at IS NOT NULL AND s.current_period_ends_at <= $3)
            OR EXISTS (SELECT 1 FROM billing.psp_reads r

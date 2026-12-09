@@ -150,10 +150,7 @@ func (p *healthPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 	q := p.e.DB.Gen(ctx)
 	now := p.e.Now()
 	mid := scope.Merchant.UUID()
-	out, err := p.unverifiedFindings(ctx, scope, now)
-	if err != nil {
-		return nil, err
-	}
+	var out []ConvergeFinding
 	held, err := p.heldRenewalsFinding(ctx, scope, now)
 	if err != nil {
 		return nil, err
@@ -645,46 +642,6 @@ func duplicateOwnershipFinding(d *gen.ConDuplicateOwnershipGrantsRow) (ConvergeF
 	}, nil
 }
 
-// unverifiedUnresolvedAfter is how long a row may stay unverified before it is
-// escalated to the operator (unverified is never a dead end).
-const unverifiedUnresolvedAfter = 72 * time.Hour
-
-// unverifiedFindings reports each subscription unverified past
-// unverifiedUnresolvedAfter that no read could settle.
-func (p *healthPass) unverifiedFindings(ctx context.Context, scope Scope, now time.Time) ([]ConvergeFinding, error) {
-	rows, err := p.e.DB.Gen(ctx).ListUnverifiedSubscriptions(ctx, gen.ListUnverifiedSubscriptionsParams{
-		MerchantID: scope.Merchant.UUID(), RowLimit: convergeScanCap,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("health: scan unverified subscriptions: %w", err)
-	}
-	markTruncated(ctx, len(rows), KindUnverified)
-	var out []ConvergeFinding
-	for _, r := range rows {
-		// A row no record dates entering unverified has no known age. A row
-		// awaiting its provider is our stale record, reported as its PSP's
-		// known-through; only a read that could not tell escalates.
-		since := r.UnverifiedAt
-		if r.SyncStatus == string(billing.SyncStatusUnverified) {
-			continue
-		}
-		if since.IsZero() || now.Sub(since) < unverifiedUnresolvedAfter {
-			continue
-		}
-		evidence := map[string]any{"subscription_id": billing.SubscriptionID(r.ID).String(), "rail": r.Rail, "unverified_since": since.UTC(), "reads": r.Reads}
-		if r.LastReadAt != nil {
-			evidence["last_read_at"] = r.LastReadAt.UTC()
-		}
-		out = append(out, ConvergeFinding{
-			Kind: KindUnverified, Shape: ShapeMismatch, Class: ClassAdmin, Severity: SeverityHigh,
-			SubjectKey: "subscription:" + r.ID.String(), Provider: "self", Evidence: evidence,
-			RecommendedAction: fmt.Sprintf("Subscription %s has been unverified since %s: provider reads found no payment, decline or cancellation to settle it. Access is held. Check the schedule at %s and record the outcome.",
-				billing.SubscriptionID(r.ID), since.UTC().Format(time.RFC3339), r.Rail),
-		})
-	}
-	return out, nil
-}
-
 func (*derivePass) Standing() []Kind {
 	return []Kind{KindAccessMissing, KindGrantExcess}
 }
@@ -692,7 +649,7 @@ func (*derivePass) Standing() []Kind {
 // Standing leaves out the stuck and abandoned provider operations, which
 // clear by their own criteria.
 func (*healthPass) Standing() []Kind {
-	return []Kind{KindUnverified, KindRenewalHeld}
+	return []Kind{KindRenewalHeld}
 }
 
 // HealthTypes are the incident types Health reports: a merchant with one

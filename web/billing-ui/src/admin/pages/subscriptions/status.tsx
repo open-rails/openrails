@@ -7,7 +7,6 @@ import { dunningSummary } from "./dunning"
 
 export type SubscriptionStatusValue = Subscription["status"]
 export type SubscriptionSubStatusValue = NonNullable<Subscription["sub_status"]>
-export type SubscriptionSyncStatusValue = Subscription["sync_status"]
 
 export interface StatusTab {
   value: string
@@ -20,13 +19,6 @@ export const STATUS_TABS: StatusTab[] = [
   { value: "active", label: "Active", status: "active" },
   { value: "past_due", label: "Past Due", status: "past_due" },
   { value: "ended", label: "Ended", status: "ended" },
-]
-
-// SYNC_FILTERS are the orthogonal provider verification filter options.
-export const SYNC_FILTERS: readonly { value: string; label: string }[] = [
-  { value: "all", label: "All" },
-  { value: "unverified", label: "Unverified" },
-  { value: "unconfirmed", label: "Unconfirmed" },
 ]
 
 export function primaryStatusLabel(status: SubscriptionStatusValue): string {
@@ -72,32 +64,6 @@ export function subStatusLabel(
       return "Unknown reason"
     default:
       return null
-  }
-}
-
-export function syncStatusLabel(
-  syncStatus: SubscriptionSyncStatusValue
-): string {
-  switch (syncStatus) {
-    case "verified":
-      return "Verified"
-    case "unverified":
-      return "Unverified"
-    case "unconfirmed":
-      return "Unconfirmed"
-  }
-}
-
-export function syncStatusTooltip(
-  syncStatus: SubscriptionSyncStatusValue
-): string | undefined {
-  switch (syncStatus) {
-    case "unverified":
-      return "Imported or pending a provider read; access is kept"
-    case "unconfirmed":
-      return "Provider read was ambiguous or paused; access is kept"
-    case "verified":
-      return undefined
   }
 }
 
@@ -170,8 +136,7 @@ const tones: Record<string, string> = {
   ended: "bg-inactive-surface text-inactive",
 }
 
-// SubscriptionStatus is a subscription's status as a badge, with a subtle
-// sync indicator when provider verification is not verified; dunning adds
+// SubscriptionStatus is a subscription's status as a badge; dunning adds
 // the collection's line beneath it.
 export function SubscriptionStatus({
   sub,
@@ -181,7 +146,6 @@ export function SubscriptionStatus({
     Subscription,
     | "status"
     | "sub_status"
-    | "sync_status"
     | "cancel_at_period_end"
     | "cancel_type"
     | "current_period_ends_at"
@@ -197,30 +161,17 @@ export function SubscriptionStatus({
       : sub.status === "past_due" && sub.sub_status === "awaiting_method"
         ? "awaiting_method"
         : sub.status
-  const showSync = sub.sync_status !== "verified"
-  const syncTip = syncStatusTooltip(sub.sync_status)
   return (
     <span
       className="flex flex-col items-start gap-0.5"
       data-status={sub.status}
       data-sub-status={sub.sub_status ?? undefined}
-      data-sync-status={sub.sync_status}
       data-cancel-at-period-end={sub.cancel_at_period_end ? "true" : undefined}
     >
       <span className="flex flex-wrap items-center gap-1.5">
         <Badge variant="secondary" className={tones[toneKey] ?? tones.ended}>
           {statusLabel(sub, text)}
         </Badge>
-        {showSync && (
-          <Badge
-            variant="outline"
-            className="border-held/40 text-[11px] font-normal text-held"
-            data-sync-indicator={sub.sync_status}
-            title={syncTip ? text(syncTip) : undefined}
-          >
-            {text(syncStatusLabel(sub.sync_status))}
-          </Badge>
-        )}
       </span>
       {dunning && sub.dunning && (
         <span className="text-xs text-muted-foreground" data-dunning="">

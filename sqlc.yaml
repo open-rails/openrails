@@ -25,6 +25,7 @@ sql:
       - "internal/migrate/postgres/0020_provider_schedules.up.sql"
       - "internal/migrate/postgres/0021_product_access_pure_projection_contract.up.sql"
       - "internal/migrate/postgres/0022_reconcile_cutover_contract.up.sql"
+      - "internal/migrate/postgres/0023_drop_subscription_sync_status_contract.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:

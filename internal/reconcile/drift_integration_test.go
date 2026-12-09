@@ -64,8 +64,8 @@ func TestDriftSQLDiffsAndProviderEndedAutoConverge(t *testing.T) {
 	periodStart := now.Add(-15 * 24 * time.Hour)
 	periodEnd := now.Add(15 * 24 * time.Hour)
 	_, err = pool.Exec(ctx,
-		`INSERT INTO `+tbl("subscriptions")+` (merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription, rail_subscription_id, status, sync_status, started_at, current_period_starts_at, current_period_ends_at, provider_read_at)
-		 VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', false, 'nmi-dead-1', 'active', 'verified', $7, $7, $8, $9)`,
+		`INSERT INTO `+tbl("subscriptions")+` (merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription, rail_subscription_id, status, started_at, current_period_starts_at, current_period_ends_at, provider_read_at)
+		 VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', false, 'nmi-dead-1', 'active', $7, $7, $8, $9)`,
 		mid.UUID(), subCanceled, custCanceled, prodID, priceID, nmiPSP, periodStart, periodEnd, now)
 	require.NoError(t, err)
 	require.NoError(t, MarkProviderScheduleCanceled(ctx, q, mid.UUID(), nmiPSP, models.RailNMI, "nmi-dead-1", "deleted", nil, nil, now, ObservationSourceProbe))
@@ -74,8 +74,8 @@ func TestDriftSQLDiffsAndProviderEndedAutoConverge(t *testing.T) {
 	custPaused := seedCustomer()
 	subPaused := uuid.New()
 	_, err = pool.Exec(ctx,
-		`INSERT INTO `+tbl("subscriptions")+` (merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription, rail_subscription_id, status, sync_status, started_at, current_period_starts_at, current_period_ends_at, provider_read_at)
-		 VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', false, 'nmi-paused-1', 'active', 'verified', $7, $7, $8, $9)`,
+		`INSERT INTO `+tbl("subscriptions")+` (merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription, rail_subscription_id, status, started_at, current_period_starts_at, current_period_ends_at, provider_read_at)
+		 VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', false, 'nmi-paused-1', 'active', $7, $7, $8, $9)`,
 		mid.UUID(), subPaused, custPaused, prodID, priceID, nmiPSP, periodStart, periodEnd, now)
 	require.NoError(t, err)
 	require.NoError(t, MirrorProviderSchedule(ctx, q, mid.UUID(), nmiPSP, ProviderNMI, RemoteSubscription{
@@ -90,8 +90,8 @@ func TestDriftSQLDiffsAndProviderEndedAutoConverge(t *testing.T) {
 	custTerms := seedCustomer()
 	subTerms := uuid.New()
 	_, err = pool.Exec(ctx,
-		`INSERT INTO `+tbl("subscriptions")+` (merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription, rail_subscription_id, status, sync_status, started_at, current_period_starts_at, current_period_ends_at, provider_read_at)
-		 VALUES ($1, $2, $3, $4, $5, $6, 'stripe', 'provider', false, 'sub_terms_1', 'active', 'verified', $7, $7, $8, $9)`,
+		`INSERT INTO `+tbl("subscriptions")+` (merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription, rail_subscription_id, status, started_at, current_period_starts_at, current_period_ends_at, provider_read_at)
+		 VALUES ($1, $2, $3, $4, $5, $6, 'stripe', 'provider', false, 'sub_terms_1', 'active', $7, $7, $8, $9)`,
 		mid.UUID(), subTerms, custTerms, prodID, priceID, stripePSP, periodStart, periodEnd, now)
 	require.NoError(t, err)
 	require.NoError(t, MirrorProviderSchedule(ctx, q, mid.UUID(), stripePSP, ProviderStripe, RemoteSubscription{
@@ -120,8 +120,8 @@ func TestDriftSQLDiffsAndProviderEndedAutoConverge(t *testing.T) {
 	subEnded := uuid.New()
 	endedAt := now.Add(-30 * 24 * time.Hour)
 	_, err = pool.Exec(ctx,
-		`INSERT INTO `+tbl("subscriptions")+` (merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription, rail_subscription_id, status, sync_status, cancel_type, started_at, ended_at, provider_read_at)
-		 VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', false, 'nmi-still-live-1', 'ended', 'verified', 'unknown', $7, $8, $8)`,
+		`INSERT INTO `+tbl("subscriptions")+` (merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription, rail_subscription_id, status, cancel_type, started_at, ended_at, provider_read_at)
+		 VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', false, 'nmi-still-live-1', 'ended', 'unknown', $7, $8, $8)`,
 		mid.UUID(), subEnded, custEnded, prodID, priceID, nmiPSP, now.Add(-90*24*time.Hour), endedAt)
 	require.NoError(t, err)
 	require.NoError(t, MirrorProviderSchedule(ctx, q, mid.UUID(), nmiPSP, ProviderNMI, RemoteSubscription{

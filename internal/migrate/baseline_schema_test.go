@@ -552,6 +552,57 @@ func TestMigration0022SchemaRewrite(t *testing.T) {
 	}
 }
 
+func TestMigration0023SchemaRewrite(t *testing.T) {
+	upRaw, err := fs.ReadFile(postgresmigrations.FS, "0023_drop_subscription_sync_status_contract.up.sql")
+	require.NoError(t, err)
+	downRaw, err := os.ReadFile("postgres/0023_drop_subscription_sync_status_contract.down.sql")
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		isUp bool
+		raw  []byte
+	}{
+		{isUp: true, raw: upRaw},
+		{isUp: false, raw: downRaw},
+	} {
+		relocated, err := sqlschema.Rewrite(string(tc.raw), "tenant_billing")
+		require.NoError(t, err)
+
+		if tc.isUp {
+			for _, want := range []string{
+				"UPDATE tenant_billing.subscriptions",
+				"DROP INDEX tenant_billing.subscriptions_sync_status_unverified_idx;",
+				"DROP INDEX tenant_billing.subscriptions_current_period_ends_at_period_overdue_idx;",
+				"ON tenant_billing.subscriptions (current_period_ends_at)",
+				"ALTER TABLE tenant_billing.subscriptions",
+				"DROP INDEX tenant_billing.subscription_changes_unverified_status_idx;",
+				"ALTER TABLE tenant_billing.subscription_changes",
+				"DELETE FROM tenant_billing.subscription_changes",
+			} {
+				require.Contains(t, relocated, want)
+			}
+		} else {
+			for _, want := range []string{
+				"ALTER TABLE tenant_billing.subscription_changes",
+				"ON tenant_billing.subscription_changes (merchant_id, subscription_id)",
+				"COMMENT ON INDEX tenant_billing.subscription_changes_unverified_status_idx",
+				"ALTER TABLE tenant_billing.subscriptions",
+				"COMMENT ON COLUMN tenant_billing.subscriptions.sync_status",
+				"COMMENT ON COLUMN tenant_billing.subscriptions.provider_ended_at",
+				"DROP INDEX tenant_billing.subscriptions_current_period_ends_at_period_overdue_idx;",
+				"ON tenant_billing.subscriptions (current_period_ends_at)",
+				"ON tenant_billing.subscriptions (merchant_id, sync_status, updated_at)",
+				"COMMENT ON INDEX tenant_billing.subscriptions_sync_status_unverified_idx",
+			} {
+				require.Contains(t, relocated, want)
+			}
+		}
+
+		stripped := stripSQLCommentsAndStrings(relocated)
+		require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripped)
+	}
+}
+
 func stripSQLCommentsAndStrings(sql string) string {
 	var out strings.Builder
 	out.Grow(len(sql))

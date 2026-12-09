@@ -125,7 +125,7 @@ func TestPSPReconcile(t *testing.T) {
 		for i := range total {
 			sub := subscriptionOf(t, iw, customers[i], schedules[i])
 			require.Equal(t, billing.SubscriptionActive, sub.Status)
-			require.Equal(t, billing.SyncStatusVerified, sub.SyncStatus)
+			require.Equal(t, "verified", subscriptionReadState(t, iw.world, sub.ID))
 			require.True(t, iw.entitled(t, customers[i], "member:premium"))
 		}
 

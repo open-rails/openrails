@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // EffectOptions is the caller's context for a transition's effects.
@@ -82,7 +83,22 @@ func (s *SubscriptionLifecycleService) ApplyEffects(ctx context.Context, d *db.D
 			if err := s.queueProviderCancel(ctx, d, sub, now); err != nil {
 				return nil, err
 			}
-		case lifecycle.OpenDunning, lifecycle.ProbeProvider, lifecycle.ReopenAccess, lifecycle.CloseDunning:
+		case lifecycle.ProbeProvider:
+			if _, err := subscriptionlog.QueueVerification(ctx, d.Gen(ctx), sub.MerchantID, sub.ID, sub.PspID, now); err != nil {
+				return nil, fmt.Errorf("queue verification %s: %w", sub.ID, err)
+			}
+		case lifecycle.CloseDunning:
+			if due := sub.LoadedPeriodEnd(); !due.IsZero() {
+				if err := d.Gen(ctx).CloseSubscriptionCase(ctx, gen.CloseSubscriptionCaseParams{
+					MerchantID:     sub.MerchantID,
+					SubscriptionID: sub.ID,
+					DueAt:          due,
+					Now:            now,
+				}); err != nil {
+					return nil, fmt.Errorf("close dunning case %s: %w", sub.ID, err)
+				}
+			}
+		case lifecycle.OpenDunning, lifecycle.ReopenAccess:
 			// Grace windows are derived deterministically by RecomputeCustomerAccess
 			// once the updated subscription row is persisted.
 

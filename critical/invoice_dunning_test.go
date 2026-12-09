@@ -320,7 +320,7 @@ func TestInvoiceDunning(t *testing.T) {
 			"failureReason": "Insufficient funds", "failureCode": "BE-140", "renewalDate": paid.Format(time.DateOnly), "nextRetryDate": paid.Add(72 * time.Hour).Format(time.DateOnly)})
 		require.Equal(t, http.StatusOK, status, body)
 		sub := subscriptionState(t, a, onlySubscription(t, a.alpha, alice).ID, "past_due")
-		require.Equal(t, billing.SyncStatusVerified, sub.SyncStatus)
+		require.Equal(t, "verified", subscriptionReadState(t, a.world, sub.ID))
 		readsIdle(t, fleet)
 		var scheduled int
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "invoices"}.Sanitize()+
@@ -338,8 +338,7 @@ func TestInvoiceDunning(t *testing.T) {
 		eventually(t, func() bool { return asks() > asked }, 20*time.Second, 20*time.Millisecond,
 			"a grace that ended with no word from CCBill is a question to it, by id")
 		eventually(t, func() bool {
-			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
-			return err == nil && current.SyncStatus != billing.SyncStatusVerified
+			return subscriptionReadState(t, a.world, sub.ID) != "verified"
 		}, 20*time.Second, 20*time.Millisecond, "the due pass moved it out of verified dunning")
 		require.True(t, entitled(t, a.alpha, alice, "ccbill:member"), "an unanswered grace keeps access")
 	})

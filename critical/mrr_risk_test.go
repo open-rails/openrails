@@ -327,8 +327,7 @@ func TestMRRRisk(t *testing.T) {
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		eventually(t, func() bool {
-			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
-			return err == nil && current.SyncStatus == billing.SyncStatusUnconfirmed
+			return subscriptionReadState(t, a.world, sub.ID) == "unconfirmed"
 		}, 20*time.Second, 20*time.Millisecond, "a read that cannot tell leaves it unconfirmed")
 		risk := mrrRiskOf(t, a.alpha, sub.ID)
 		require.NotNil(t, risk, "unconfirmed is at risk")
@@ -339,7 +338,7 @@ func TestMRRRisk(t *testing.T) {
 		eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.psp_reads")
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
-			return err == nil && current.Status == billing.SubscriptionActive && current.SyncStatus == billing.SyncStatusVerified && current.CurrentPeriodStartsAt.Equal(*sub.CurrentPeriodEndsAt)
+			return err == nil && current.Status == billing.SubscriptionActive && subscriptionReadState(t, a.world, sub.ID) == "verified" && current.CurrentPeriodStartsAt.Equal(*sub.CurrentPeriodEndsAt)
 		}, 20*time.Second, 20*time.Millisecond, "the read's renewal verifies it")
 		require.Nil(t, mrrRiskOf(t, a.alpha, sub.ID))
 		require.Equal(t, []string{"unverified recovered [unverified]"}, riskCases(t, a.world, a.alpha, sub.ID))

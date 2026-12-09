@@ -370,7 +370,7 @@ func TestImportThroughput(t *testing.T) {
 		c := l.c
 		require.Equal(t, rows, c.count(t, "subscriptions", "true"), "every row landed")
 		require.Equal(t, rows, c.count(t, "psp_reads", "'import' = ANY(reasons)"), "each waits for NMI's read")
-		require.Equal(t, live, c.count(t, "subscriptions", "status = 'active' AND sync_status = 'unverified' AND started_at IS NULL AND current_period_ends_at IS NULL"),
+		require.Equal(t, live, c.count(t, "subscriptions", "status = 'active' AND provider_read_at IS NULL AND started_at IS NULL AND current_period_ends_at IS NULL"),
 			"a live schedule awaits its read, no start or period invented")
 		require.Positive(t, c.count(t, "subscriptions", "price_id IS NULL AND status = 'ended' AND cancel_type = 'unknown' AND ended_at IS NULL"),
 			"an earlier schedule keeps what its source did not record unknown")

@@ -219,7 +219,7 @@ WITH scope AS (
     LEFT JOIN billing.products p ON p.merchant_id = s.merchant_id AND p.id = s.product_id
     LEFT JOIN billing.customer_contacts cc ON cc.merchant_id = s.merchant_id AND cc.customer_id = s.customer_id
     WHERE s.merchant_id = $1::uuid AND s.deleted_at IS NULL
-      AND s.status IN ('active', 'past_due') AND s.sync_status = 'verified' AND s.canceled_at IS NULL
+      AND s.status IN ('active', 'past_due') AND (s.collection_policy = 'engine' OR s.provider_read_at IS NOT NULL) AND s.canceled_at IS NULL
       AND ($2::uuid IS NULL OR s.customer_id IN (SELECT customer_id FROM scope))
       AND NOT EXISTS (SELECT 1 FROM billing.psp_reads r WHERE r.merchant_id = s.merchant_id AND r.subscription_id = s.id
                       AND r.reasons && '{import,resolve_schedule,roster}')
@@ -315,8 +315,8 @@ type ConDuplicateSubscriptionsRow struct {
 	ProviderObservedAt        *time.Time
 }
 
-// consistency.subscription.duplicate: subscriptions a read confirmed live
-// (active, past_due or awaiting_method; neither unverified nor pending) and
+// consistency.subscription.duplicate: subscriptions confirmed live
+// (active, past_due or awaiting_method; neither unread nor pending) and
 // not canceling, each beside another that gives one account the same thing:
 // the same product, the same tier group or a live entitlement in common, on
 // one customer or on customers sharing an email (lowercased). A landed row

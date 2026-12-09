@@ -911,11 +911,12 @@ func TestSubscriptionAccessBoundary(t *testing.T) {
 func TestSubscriptionAccessRepairPreservesSources(t *testing.T) {
 	t.Run("OR-J27-S08/ordinary-and-uncertain-sources-keep-their-grants", func(t *testing.T) {
 		for _, tc := range []struct {
-			name, status, syncStatus string
-			subStatus                *string
+			name, status string
+			unread       bool
+			subStatus    *string
 		}{
-			{name: "ended", status: "ended", subStatus: ptr("user_cancel"), syncStatus: "verified"},
-			{name: "unverified", status: "active", syncStatus: "unverified"},
+			{name: "ended", status: "ended", subStatus: ptr("user_cancel")},
+			{name: "unverified", status: "active", unread: true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				a, _, sub := purchasedMembership(t)
@@ -926,7 +927,7 @@ func TestSubscriptionAccessRepairPreservesSources(t *testing.T) {
 				a.clock.advanceTo(bound)
 				start, end := bound.Add(time.Hour), bound.Add(3*time.Hour)
 				window := subscriptionAccessWindow(t, a, entitlements.NewEntitlementService(database, a.clock), sub, start, end)
-				_, err = a.pool.Exec(ctx, "UPDATE "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" SET status=$1, sub_status=$2, sync_status=$3, cancel_type='user', canceled_at=$4, ended_at=$4, row_version=row_version+1 WHERE merchant_id=$5 AND id=$6", tc.status, tc.subStatus, tc.syncStatus, bound, a.alpha.MerchantID().UUID(), sub.ID.UUID())
+				_, err = a.pool.Exec(ctx, "UPDATE "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" SET status=$1, sub_status=$2, provider_read_at=CASE WHEN $3 THEN NULL ELSE provider_read_at END, cancel_type='user', canceled_at=$4, ended_at=$4, row_version=row_version+1 WHERE merchant_id=$5 AND id=$6", tc.status, tc.subStatus, tc.unread, bound, a.alpha.MerchantID().UUID(), sub.ID.UUID())
 				require.NoError(t, err)
 				enableLifecycleMaintenance(t, a)
 				customer := sub.CustomerID.UUID()

@@ -848,11 +848,11 @@ func TestCCBillIdentity(t *testing.T) {
 		held := func(customer billing.CustomerID, why string) {
 			t.Helper()
 			sub := onlySubscription(t, a.alpha, customer)
-			require.Equal(t, billing.SyncStatusUnverified, sub.SyncStatus, why)
+			require.Equal(t, "unverified", subscriptionReadState(t, a.world, sub.ID), why)
 			require.Nil(t, sub.CanceledAt, why)
 			require.True(t, entitledTo(t, a.alpha, customer, "ccbill:member"), "a held cancel keeps access")
 			require.Equal(t, 1, queued(customer), "CCBill's status read is queued")
-			require.Equal(t, 1, recoveryCount(t, a.world, "subscription_changes", "subscription_id = $2 AND kind = 'status' AND to_sync_status = 'unverified' AND decision = 'notice_disputed'", sub.ID.UUID()),
+			require.Equal(t, 1, recoveryCount(t, a.world, "subscription_changes", "subscription_id = $2 AND kind = 'status' AND decision = 'notice_disputed'", sub.ID.UUID()),
 				"the held cancel is in the subscription's history, once")
 			require.Zero(t, recoveryCount(t, a.world, "actions", "subscription_id = $2", sub.ID.UUID()), "nothing is canceled at CCBill")
 		}
@@ -929,7 +929,7 @@ func TestCCBillIdentity(t *testing.T) {
 		read()
 		bobSub := onlySubscription(t, a.alpha, bob)
 		require.Equal(t, billing.SubscriptionActive, bobSub.Status, "CCBill says Bob rebills")
-		require.Equal(t, billing.SyncStatusVerified, bobSub.SyncStatus, "CCBill says Bob rebills")
+		require.Equal(t, "verified", subscriptionReadState(t, a.world, bobSub.ID), "CCBill says Bob rebills")
 		require.True(t, entitledTo(t, a.alpha, bob, "ccbill:member"))
 		require.Zero(t, queued(bob))
 		decided, err := ccbill.ParseDate(now.Add(-30 * time.Minute).UTC().Format(time.DateOnly))

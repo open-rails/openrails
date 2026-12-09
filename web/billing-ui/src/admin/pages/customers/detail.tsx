@@ -635,16 +635,6 @@ function CustomerProductAccess({ customerId }: { customerId: string }) {
     adminQueries.customerProductAccess(customerId, pages.size, pages.cursor)
   )
   const grants = data?.data ?? []
-  // Access a subscription holds while its provider has not confirmed it is
-  // kept, never cut: it reads as held.
-  const { data: subscriptions } = useQuery(
-    adminQueries.customerSubscriptions(customerId, 25, "")
-  )
-  const unconfirmed = new Set(
-    (subscriptions?.data ?? [])
-      .filter((s) => s.sync_status !== "verified")
-      .map((s) => s.id)
-  )
   return (
     <Card>
       <CardHeader>
@@ -666,18 +656,7 @@ function CustomerProductAccess({ customerId }: { customerId: string }) {
                     <p className="truncate text-sm font-medium">
                       {g.product_name || adminText("Unknown product")}
                     </p>
-                    {g.status === "active" &&
-                    unconfirmed.has(g.source_id) ? (
-                      <Badge
-                        variant="secondary"
-                        className="bg-held-surface text-held"
-                        data-access-held=""
-                      >
-                        {adminText("Held while the provider confirms")}
-                      </Badge>
-                    ) : (
-                      <StatusBadge status={g.status} />
-                    )}
+                    <StatusBadge status={g.status} />
                   </div>
                   <p className="mt-1 text-xs text-muted-foreground">
                     {accessSource(g, adminText)}

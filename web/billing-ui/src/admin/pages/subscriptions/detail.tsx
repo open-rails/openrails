@@ -75,8 +75,6 @@ import {
   SubscriptionStatus,
   endSeen,
   statusLabel as subscriptionStatusLabel,
-  syncStatusLabel,
-  syncStatusTooltip,
 } from "./status"
 import { CustomerName } from "#orba/components/customer-name"
 
@@ -224,14 +222,6 @@ export function SubscriptionDetailPage() {
         <Fact label={adminText("Status")}>
           <span className="flex flex-col">
             <span>{subscriptionStatusLabel(sub, adminText)}</span>
-            {sub.sync_status !== "verified" && (
-              <span className="text-xs text-muted-foreground">
-                {adminText(syncStatusLabel(sub.sync_status))}
-                {syncStatusTooltip(sub.sync_status)
-                  ? ` — ${adminText(syncStatusTooltip(sub.sync_status)!)}`
-                  : ""}
-              </span>
-            )}
             {endSeen(sub) && (
               <span className="text-xs text-muted-foreground">
                 {adminText(endSeen(sub)!)}

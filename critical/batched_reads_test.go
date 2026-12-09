@@ -405,11 +405,12 @@ func TestBatchedProviderReads(t *testing.T) {
 
 		// Phase 2a hot-window history settles all 105 live subscriptions to active.
 		eventually(t, func() bool {
-			return c.count(t, "subscriptions", "status = 'active' AND sync_status = 'verified' AND provider_read_at IS NOT NULL") == liveCount
+			return c.count(t, "subscriptions", "status = 'active' AND provider_read_at IS NOT NULL") == liveCount &&
+				c.count(t, "psp_reads", "'unverified' = ANY(reasons)") == 0
 		}, 3*time.Minute, 100*time.Millisecond, "Phase 2a hot-window history settles all live subscriptions")
 
 		// Verify final database state across all cohorts.
-		require.Equal(t, liveCount, c.count(t, "subscriptions", "status = 'active' AND sync_status = 'verified' AND provider_read_at IS NOT NULL"))
+		require.Equal(t, liveCount, c.count(t, "subscriptions", "status = 'active' AND provider_read_at IS NOT NULL"))
 		for _, m := range canceledMembers {
 			s := c.stored(t, m)
 			require.Equal(t, "ended", s.Status)
@@ -697,7 +698,7 @@ func TestUndeclaredScheduleLands(t *testing.T) {
 		setWritePosture(t, c.a.world, "readonly", c.a.alpha.MerchantID())
 		quietFleet(t, c.a.world)
 		eventually(t, func() bool {
-			return c.count(t, "subscriptions", "rail_subscription_id = $2 AND status = 'active' AND sync_status = 'verified'", later) == 1
+			return c.count(t, "subscriptions", "rail_subscription_id = $2 AND status = 'active' AND provider_read_at IS NOT NULL", later) == 1
 		}, 2*time.Minute, 100*time.Millisecond, "the undeclared live schedule lands")
 
 		// Its window has no stated start: it starts when OpenRails recorded it,
@@ -805,7 +806,7 @@ func TestFirstRead(t *testing.T) {
 		// its next charge less one cycle, to that charge.
 		annID := onlySubscription(t, c.a.alpha, ann.customer).ID.UUID()
 		current := started.Add(2 * cycle)
-		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND status = 'active' AND sync_status = 'verified' AND started_at = $3 AND current_period_starts_at = $4 AND current_period_ends_at = $5",
+		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND status = 'active' AND provider_read_at IS NOT NULL AND started_at = $3 AND current_period_starts_at = $4 AND current_period_ends_at = $5",
 			annID, started, current, next), "%+v", c.stored(t, ann))
 		// Her access is held from the period's start; the product grants its
 		// key only from when it was created, now.
@@ -1091,8 +1092,8 @@ func TestUnacceptedImportedNMISchedules(t *testing.T) {
 
 		// Both paused schedules stay unconfirmed, record their pre-pause sales
 		// as history, and raise unproven:paused in subscription.terms.
-		require.Equal(t, billing.SyncStatusUnconfirmed, pausedPaidSub.SyncStatus)
-		require.Equal(t, billing.SyncStatusUnconfirmed, pausedDeclinedSub.SyncStatus)
+		require.Equal(t, "unconfirmed", subscriptionReadState(t, c.a.world, pausedPaidSub.ID))
+		require.Equal(t, "unconfirmed", subscriptionReadState(t, c.a.world, pausedDeclinedSub.ID))
 		require.Equal(t, 2, c.count(t, "payments", "subscription_id = $2 AND reversal_kind IS NULL", pausedPaidSub.ID.UUID()))
 		require.Equal(t, 1, c.count(t, "payments", "subscription_id = $2 AND reversal_kind IS NULL", pausedDeclinedSub.ID.UUID()))
 		require.Equal(t, 2, c.count(t, "incident_items", "type = $2 AND cleared_at IS NULL AND body->>'reason' = 'the provider''s schedule is paused'", incidents.SubscriptionTerms))
@@ -1102,8 +1103,8 @@ func TestUnacceptedImportedNMISchedules(t *testing.T) {
 		// must NOT be promoted to verified or abandoned as psp_read_unreadable.
 		c.a.clock.Advance(2 * time.Hour)
 		drainReads(t, verifier, mid, psp)
-		require.Equal(t, billing.SyncStatusUnconfirmed, onlySubscription(t, c.a.alpha, pausedPaid.customer).SyncStatus, "Verify must never promote a paused schedule to verified")
-		require.Equal(t, billing.SyncStatusUnconfirmed, onlySubscription(t, c.a.alpha, pausedDeclined.customer).SyncStatus, "Verify must never resume/abandon a paused declined schedule")
+		require.Equal(t, "unconfirmed", subscriptionReadState(t, c.a.world, pausedPaidSub.ID), "Verify must never promote a paused schedule to verified")
+		require.Equal(t, "unconfirmed", subscriptionReadState(t, c.a.world, pausedDeclinedSub.ID), "Verify must never resume/abandon a paused declined schedule")
 		require.Zero(t, c.count(t, "incident_items", "type = $2 AND cleared_at IS NULL", incidents.ProviderUnapplied), "paused declined schedule must not become psp_read_unreadable")
 		require.Zero(t, c.count(t, "incidents", "type = $2 AND state = 'open'", incidents.PullBillUnresolved), "no pull.bill.unresolved after Verify")
 
@@ -1138,7 +1139,7 @@ func TestUnacceptedImportedNMISchedules(t *testing.T) {
 		drainReads(t, verifier, mid, psp)
 		resumed := onlySubscription(t, c.a.alpha, pausedPaid.customer)
 		require.Equal(t, billing.SubscriptionActive, resumed.Status, "unpaused schedule transitions cleanly to active")
-		require.Equal(t, billing.SyncStatusVerified, resumed.SyncStatus, "unpaused schedule transitions cleanly to verified")
+		require.Equal(t, "verified", subscriptionReadState(t, c.a.world, resumed.ID), "unpaused schedule transitions cleanly to verified")
 		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND terms_source IS NOT NULL", pausedPaidSub.ID.UUID()), "Verify accepts v5 terms once unpaused")
 		require.Equal(t, 1, c.count(t, "incident_items", "type = $2 AND cleared_at IS NULL AND body->>'reason' = 'the provider''s schedule is paused'", incidents.SubscriptionTerms),
 			"unpaused schedule clears its unproven finding while the still-paused one remains")

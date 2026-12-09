@@ -1179,7 +1179,7 @@ func with(dims []string, more ...string) []string {
 
 // verificationPressure is an unverified subscription past its paid-through
 // date at t.
-const verificationPressure = `s.sync_status <> 'verified' AND s.deleted_at IS NULL AND s.current_period_ends_at < edge.bucket`
+const verificationPressure = `s.collection_policy <> 'engine' AND s.status <> 'ended' AND (s.provider_read_at IS NULL OR EXISTS (SELECT 1 FROM billing.psp_reads r WHERE r.merchant_id = s.merchant_id AND r.subscription_id = s.id AND 'unverified' = ANY(r.reasons))) AND s.deleted_at IS NULL AND s.current_period_ends_at < edge.bucket`
 
 // trailingBase is a window's opening base: the customers with MRR at its
 // start less those a correction took out in it.

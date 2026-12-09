@@ -1,8 +1,8 @@
 package billing
 
-// RecordSyncStatus is whether a provider-backed record (such as a subscription,
-// payment method, or dispute) has been confirmed against its payment service
-// provider. Orthogonal to the record's lifecycle status.
+// RecordSyncStatus is whether a provider-backed record (a payment method or
+// dispute) has been confirmed against its payment service provider. Orthogonal
+// to the record's lifecycle status.
 type RecordSyncStatus string
 
 const (

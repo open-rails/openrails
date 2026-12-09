@@ -108,8 +108,18 @@ func (c *claimWorld) stored(t *testing.T, m claimed) stored {
 	t.Helper()
 	var s stored
 	var cancelType *string
-	require.NoError(t, c.a.pool.QueryRow(t.Context(), "SELECT status, sub_status, sync_status, cancel_type, started_at, ended_at, canceled_at, current_period_ends_at, provider_read_at, row_version, updated_at FROM "+
-		pgx.Identifier{c.a.schema, "subscriptions"}.Sanitize()+" WHERE merchant_id = $1 AND rail_subscription_id = $2",
+	require.NoError(t, c.a.pool.QueryRow(t.Context(), `
+		SELECT s.status, s.sub_status,
+			CASE
+				WHEN pr.subscription_id IS NOT NULL AND pr.last_read_at IS NOT NULL AND pr.last_error IS NULL THEN 'unconfirmed'
+				WHEN pr.subscription_id IS NOT NULL OR (s.collection_policy <> 'engine' AND s.provider_read_at IS NULL) THEN 'unverified'
+				ELSE 'verified'
+			END,
+			s.cancel_type, s.started_at, s.ended_at, s.canceled_at, s.current_period_ends_at, s.provider_read_at, s.row_version, s.updated_at
+		FROM `+pgx.Identifier{c.a.schema, "subscriptions"}.Sanitize()+` s
+		LEFT JOIN `+pgx.Identifier{c.a.schema, "psp_reads"}.Sanitize()+` pr
+		  ON pr.merchant_id = s.merchant_id AND pr.subscription_id = s.id AND 'unverified' = ANY(pr.reasons)
+		WHERE s.merchant_id = $1 AND s.rail_subscription_id = $2`,
 		c.a.alpha.MerchantID().UUID(), m.schedule).Scan(&s.Status, &s.SubStatus, &s.SyncStatus, &cancelType, &s.Started, &s.Ended, &s.Canceled, &s.PeriodEnd, &s.Read, &s.RowVersion, &s.UpdatedAt))
 	if cancelType != nil {
 		s.CancelType = *cancelType
@@ -411,9 +421,20 @@ func TestImportBook(t *testing.T) {
 		bySource := func(source string) landed {
 			var l landed
 			var cancelType *string
-			require.NoError(t, c.a.pool.QueryRow(t.Context(), "SELECT s.id, s.status, s.cancel_type, s.sync_status, s.rail_subscription_id FROM "+
-				pgx.Identifier{c.a.schema, "subscriptions"}.Sanitize()+" s JOIN "+pgx.Identifier{c.a.schema, "import_records"}.Sanitize()+
-				" r ON r.merchant_id = s.merchant_id AND r.object_id = s.id WHERE r.merchant_id = $1 AND r.kind = 'subscription' AND r.source_id = $2",
+			require.NoError(t, c.a.pool.QueryRow(t.Context(), `
+				SELECT s.id, s.status, s.cancel_type,
+					CASE
+						WHEN pr.subscription_id IS NOT NULL AND pr.last_read_at IS NOT NULL AND pr.last_error IS NULL THEN 'unconfirmed'
+						WHEN pr.subscription_id IS NOT NULL OR (s.collection_policy <> 'engine' AND s.provider_read_at IS NULL) THEN 'unverified'
+						ELSE 'verified'
+					END,
+					s.rail_subscription_id
+				FROM `+pgx.Identifier{c.a.schema, "subscriptions"}.Sanitize()+` s
+				JOIN `+pgx.Identifier{c.a.schema, "import_records"}.Sanitize()+` r
+				  ON r.merchant_id = s.merchant_id AND r.object_id = s.id
+				LEFT JOIN `+pgx.Identifier{c.a.schema, "psp_reads"}.Sanitize()+` pr
+				  ON pr.merchant_id = s.merchant_id AND pr.subscription_id = s.id AND 'unverified' = ANY(pr.reasons)
+				WHERE r.merchant_id = $1 AND r.kind = 'subscription' AND r.source_id = $2`,
 				c.a.alpha.MerchantID().UUID(), source).Scan(&l.ID, &l.Status, &cancelType, &l.SyncStatus, &l.Schedule))
 			if cancelType != nil {
 				l.CancelType = *cancelType
@@ -887,7 +908,7 @@ func TestImportBook(t *testing.T) {
 			require.Equal(t, string(billing.PSPImportUnresolved), c.record(t, "subscription", source).State, source)
 			require.Equal(t, 1, c.count(t, "incident_items", "type = 'import.review' AND key = $2 AND cleared_at IS NULL AND incident_id IN (SELECT id FROM "+
 				pgx.Identifier{c.a.schema, "incidents"}.Sanitize()+" WHERE subject LIKE 'unreadable:%')", "subscription:"+sub.String()), source)
-			require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND status = 'active' AND sync_status = 'unverified' AND provider_read_at IS NULL AND rail_subscription_id IS NULL", sub), source)
+			require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND status = 'active' AND provider_read_at IS NULL AND rail_subscription_id IS NULL", sub), source)
 			require.True(t, entitled(t, c.a.alpha, customer, "nmi:member"), "unverified keeps access: %s", source)
 			require.Zero(t, c.count(t, "psp_reads", "subscription_id = $2", sub), "its read is settled: %s", source)
 		}

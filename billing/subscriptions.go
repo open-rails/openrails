@@ -83,7 +83,6 @@ type SubscriptionListParams struct {
 	CustomerID CustomerID            `form:"customer_id"`
 	Status     SubscriptionStatus    `form:"status"`
 	SubStatus  SubscriptionSubStatus `form:"sub_status"`
-	SyncStatus RecordSyncStatus      `form:"sync_status"`
 	// CancelAtPeriodEnd keeps subscriptions scheduled to cancel at the end of
 	// their current period (true) or not (false).
 	CancelAtPeriodEnd *bool     `form:"cancel_at_period_end"`
@@ -180,7 +179,6 @@ type Subscription struct {
 	RailSubscriptionID *string                `json:"rail_subscription_id"`
 	Status             SubscriptionStatus     `json:"status"`
 	SubStatus          *SubscriptionSubStatus `json:"sub_status"`
-	SyncStatus         RecordSyncStatus       `json:"sync_status"`
 	// CancelAtPeriodEnd is true when the subscription is scheduled to cancel at
 	// CurrentPeriodEndsAt while remaining active until then.
 	CancelAtPeriodEnd bool `json:"cancel_at_period_end"`

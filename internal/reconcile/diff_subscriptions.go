@@ -255,8 +255,8 @@ func compareStatuses(provider Provider, snap *RemoteSnapshot, s *LocalSubscripti
 
 	localLive := s.IsLive()
 	remoteDead := r.Status == SubscriptionStatusCanceled || r.Status == SubscriptionStatusExpired
-	if !localLive && s.IsUnverified() {
-		// An unverified row awaits its provider and is never ended: the
+	if !localLive && s.IsUnread() {
+		// An unread row awaits its provider and is never ended: the
 		// provider's own end decides it, as a read of it does; a live record
 		// leaves it to its read.
 		if !remoteDead {

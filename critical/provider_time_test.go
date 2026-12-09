@@ -102,7 +102,7 @@ func importCCBillMember(t *testing.T, w *world, sub string, paid time.Time) (bil
 	landBook(t, w.alpha, book)
 	landed := onlySubscription(t, w.alpha, customer)
 	require.Equal(t, billing.SubscriptionActive, landed.Status, "it awaits CCBill's read")
-	require.Equal(t, billing.SyncStatusUnverified, landed.SyncStatus, "it awaits CCBill's read")
+	require.Equal(t, "unverified", subscriptionReadState(t, w, landed.ID), "it awaits CCBill's read")
 	return customer, sub, paid
 }
 

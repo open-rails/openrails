@@ -4975,7 +4975,6 @@ pkg openrails/billing, type Subscription struct, ScheduledChange *ScheduledChang
 pkg openrails/billing, type Subscription struct, StartedAt *time.Time `json:"started_at"`
 pkg openrails/billing, type Subscription struct, Status SubscriptionStatus `json:"status"`
 pkg openrails/billing, type Subscription struct, SubStatus *SubscriptionSubStatus `json:"sub_status"`
-pkg openrails/billing, type Subscription struct, SyncStatus RecordSyncStatus `json:"sync_status"`
 pkg openrails/billing, type Subscription struct, Terms *SubscriptionTerms `json:"terms"`
 pkg openrails/billing, type Subscription struct, UpdatedAt time.Time `json:"updated_at"`
 pkg openrails/billing, type SubscriptionAccess struct
@@ -5110,11 +5109,9 @@ pkg openrails/billing, type SubscriptionHistoryTransition struct, Decision strin
 pkg openrails/billing, type SubscriptionHistoryTransition struct, FromPeriodEnd *time.Time `json:"from_period_end"`
 pkg openrails/billing, type SubscriptionHistoryTransition struct, FromStatus *SubscriptionStatus `json:"from_status"`
 pkg openrails/billing, type SubscriptionHistoryTransition struct, FromSubStatus *SubscriptionSubStatus `json:"from_sub_status,omitempty"`
-pkg openrails/billing, type SubscriptionHistoryTransition struct, FromSyncStatus *RecordSyncStatus `json:"from_sync_status,omitempty"`
 pkg openrails/billing, type SubscriptionHistoryTransition struct, ToPeriodEnd *time.Time `json:"to_period_end"`
 pkg openrails/billing, type SubscriptionHistoryTransition struct, ToStatus SubscriptionStatus `json:"to_status"`
 pkg openrails/billing, type SubscriptionHistoryTransition struct, ToSubStatus *SubscriptionSubStatus `json:"to_sub_status,omitempty"`
-pkg openrails/billing, type SubscriptionHistoryTransition struct, ToSyncStatus *RecordSyncStatus `json:"to_sync_status,omitempty"`
 pkg openrails/billing, type SubscriptionHostEvent struct
 pkg openrails/billing, type SubscriptionHostEvent struct, CancelAtPeriodEnd bool `json:"cancel_at_period_end,omitempty"`
 pkg openrails/billing, type SubscriptionHostEvent struct, CancelType CancelType `json:"cancel_type,omitempty"`
@@ -5129,7 +5126,6 @@ pkg openrails/billing, type SubscriptionHostEvent struct, Quantity *int32 `json:
 pkg openrails/billing, type SubscriptionHostEvent struct, Status SubscriptionStatus `json:"status"`
 pkg openrails/billing, type SubscriptionHostEvent struct, SubStatus *SubscriptionSubStatus `json:"sub_status,omitempty"`
 pkg openrails/billing, type SubscriptionHostEvent struct, SubscriptionID SubscriptionID `json:"subscription_id"`
-pkg openrails/billing, type SubscriptionHostEvent struct, SyncStatus RecordSyncStatus `json:"sync_status,omitempty"`
 pkg openrails/billing, type SubscriptionID [16]byte
 pkg openrails/billing, type SubscriptionItem struct
 pkg openrails/billing, type SubscriptionItem struct, CreatedAt time.Time `json:"created_at"`
@@ -5193,7 +5189,6 @@ pkg openrails/billing, type SubscriptionListParams struct, StartedAfter time.Tim
 pkg openrails/billing, type SubscriptionListParams struct, StartedBefore time.Time `form:"started_before"`
 pkg openrails/billing, type SubscriptionListParams struct, Status SubscriptionStatus `form:"status"`
 pkg openrails/billing, type SubscriptionListParams struct, SubStatus SubscriptionSubStatus `form:"sub_status"`
-pkg openrails/billing, type SubscriptionListParams struct, SyncStatus RecordSyncStatus `form:"sync_status"`
 pkg openrails/billing, type SubscriptionListParams struct, embedded PageRequest
 pkg openrails/billing, type SubscriptionMRR struct
 pkg openrails/billing, type SubscriptionMRR struct, Amount catalog.Decimal `json:"amount"`

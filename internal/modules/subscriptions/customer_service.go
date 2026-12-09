@@ -28,7 +28,6 @@ import (
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
-	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // Sentinel errors for subscription operations. The typed ones carry the
@@ -276,7 +275,6 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 	// enqueueRemoteIntent commits the rail's durable remote-mutation intent in
 	// the SAME transaction as the local cancellation (nil = no remote intent).
 	var enqueueRemoteIntent func(ctx context.Context, tx pgx.Tx) error
-	stripeStop := false
 
 	switch {
 	case rails.IsNMI(subscription.Rail):
@@ -318,7 +316,6 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 			if s.providerCancel == nil {
 				return fmt.Errorf("stripe remote-cancel scheduler unavailable")
 			}
-			stripeStop = true
 			enqueueRemoteIntent = func(ctx context.Context, tx pgx.Tx) error {
 				return s.providerCancel.WithTx(tx).ScheduleProviderCancel(ctx, subscription, now)
 			}
@@ -346,7 +343,6 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 		if !providerCancellable(locked.Status) || locked.CancelAtPeriodEnd {
 			return ErrSubscriptionNotActive
 		}
-		endsNow := stripeStop && CancelModeFor(locked, now) == CancelModeDestructive
 		if _, err := Transition(locked, lifecycle.Cancel{Kind: lifecycle.CancelUser, At: now}, now); err != nil {
 			return fmt.Errorf("cancel subscription %s: %w", locked.ID, err)
 		}
@@ -364,14 +360,6 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 		}
 		if err := NewSubscriptionRepo(txdb).UpdateAt(ctx, locked, now); err != nil {
 			return fmt.Errorf("failed to update subscription status: %w", err)
-		}
-		if endsNow {
-			if _, err := subscriptionlog.Write(ctx, txdb.Gen(ctx), locked.MerchantID, []uuid.UUID{locked.ID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-				return q.MarkSubscriptionProviderEnded(ctx, gen.MarkSubscriptionProviderEndedParams{At: now, ID: locked.ID, MerchantID: locked.MerchantID})
-			}); err != nil {
-				return fmt.Errorf("record the Stripe end of subscription %s: %w", locked.ID, err)
-			}
-			locked.ProviderEndedAt = &now
 		}
 		subscription = locked
 		txEntSvc := entitlements.NewEntitlementService(txdb, s.clock)

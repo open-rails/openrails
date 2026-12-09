@@ -184,7 +184,6 @@ func TestDecideFirstPartyIgnoresAwaitingMethodAndUnverified(t *testing.T) {
 		CollectionPolicy:   models.CollectionPolicyNMISchedule,
 		Status:             string(models.StatusPastDue),
 		SubStatus:          string(models.SubStatusAwaitingMethod),
-		SyncStatus:         string(models.SyncStatusVerified),
 		Rail:               "nmi",
 		RailSubscriptionID: "sched_awaiting",
 		PeriodEnd:          &end,
@@ -197,7 +196,7 @@ func TestDecideFirstPartyIgnoresAwaitingMethodAndUnverified(t *testing.T) {
 	unverified := SubscriptionState{
 		CollectionPolicy:   models.CollectionPolicyNMISchedule,
 		Status:             string(models.StatusActive),
-		SyncStatus:         string(models.SyncStatusUnverified),
+		Unread:             true,
 		Rail:               "nmi",
 		RailSubscriptionID: "sched_unverified",
 		PeriodEnd:          &end,

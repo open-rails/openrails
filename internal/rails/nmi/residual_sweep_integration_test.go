@@ -215,12 +215,12 @@ func TestNMIResidualSweepEndToEnd(t *testing.T) {
 					&row.TierGroup, &row.DeletionScheduledAt, &row.MerchantID, &row.CustomerID, &row.PspID,
 					&row.DeletedAt, &row.RowVersion, &row.AccessDurationHoursSnapshot, &row.Quantity,
 					&row.ProviderAccessDefaultSnapshot, &row.RailSubscriptionKey, &row.CheckoutSessionID,
-					&row.ProviderEndedAt, &row.ProviderReadAt, &row.TermsSource,
+					&row.ProviderReadAt, &row.TermsSource,
 					&row.TermsPriceID, &row.TermsAmount, &row.TermsCurrency, &row.TermsCadenceHours,
 					&row.TermsCadenceMonths, &row.TermsAnchorAt, &row.TermsDueAt, &row.RailState,
 					&row.PendingFromPriceID, &row.PendingPriceID, &row.PendingQuantity,
 					&row.PendingEffectiveAt, &row.PendingAt, &row.TierChangeReceipt, &row.CalendarAnchorAt,
-					&row.CancelAtPeriodEnd, &row.SubStatus, &row.SyncStatus,
+					&row.CancelAtPeriodEnd, &row.SubStatus,
 				)
 				if err != nil {
 					return nil, err

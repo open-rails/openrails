@@ -39,8 +39,7 @@ func memberStateRanks(f []string) []int {
 // and other statuses hold before their first record.
 const subscriptionHistory = `tr AS MATERIALIZED (
   SELECT t.subscription_id, t.occurred_at AS a,
-         CASE WHEN t.to_sync_status IN ('unverified', 'unconfirmed') THEN 'unverified'
-              WHEN t.to_status = 'active' AND t.cancel_type IS NOT NULL THEN 'ended'
+         CASE WHEN t.to_status = 'active' AND t.cancel_type IS NOT NULL AND t.decision IS DISTINCT FROM 'notice_disputed' THEN 'ended'
               ELSE t.to_status END AS status,
          COALESCE(lead(t.occurred_at) OVER (PARTITION BY t.subscription_id ORDER BY t.occurred_at, t.id), 'infinity') AS b,
          row_number() OVER (PARTITION BY t.subscription_id ORDER BY t.occurred_at, t.id) AS n
@@ -51,8 +50,7 @@ const subscriptionHistory = `tr AS MATERIALIZED (
   UNION ALL
   SELECT tr.subscription_id, '-infinity',
          CASE WHEN tr.status = 'ended' AND COALESCE(s.canceled_at, s.ended_at) < tr.a THEN COALESCE(s.canceled_at, s.ended_at) ELSE tr.a END,
-         CASE WHEN tr.status = 'unverified' THEN 'active'
-              WHEN tr.status <> 'ended' THEN tr.status
+         CASE WHEN tr.status <> 'ended' THEN tr.status
               WHEN s.canceled_at IS NOT NULL THEN 'active'
               WHEN s.ended_at IS NOT NULL AND s.ended_at < tr.a THEN 'active'
               ELSE 'ended' END
@@ -221,6 +219,10 @@ func memberSegments(edges, asOf, lo, hi string, sc productScope, delinquent, sin
 	}
 	return memberWindows(edges, asOf, lo, hi, sc) + `, s AS MATERIALIZED (
   SELECT x.id, x.started_at, x.canceled_at, x.ended_at, x.collection_policy,
+         CASE WHEN x.collection_policy <> 'engine' AND x.status <> 'ended' AND x.deleted_at IS NULL THEN
+           CASE WHEN x.provider_read_at IS NULL THEN x.created_at
+                WHEN pr.unverified_at IS NOT NULL THEN pr.unverified_at END
+         END AS unverified_from,
          CASE WHEN x.collection_policy IN ('engine', 'nmi_schedule') THEN
            COALESCE(x.payment_method_id,
              CASE WHEN x.collection_policy = 'engine' AND x.price_id IS NOT NULL AND x.rail IN ('nmi', 'stripe') THEN
@@ -228,6 +230,11 @@ func memberSegments(edges, asOf, lo, hi string, sc productScope, delinquent, sin
              END)
          END AS method
   FROM billing.subscriptions x
+  LEFT JOIN (
+    SELECT r.subscription_id, LEAST(r.due_at, COALESCE(r.last_read_at, r.due_at)) AS unverified_at
+    FROM billing.psp_reads r
+    WHERE r.merchant_id = @m AND 'unverified' = ANY(r.reasons)
+  ) pr ON pr.subscription_id = x.id
   WHERE x.merchant_id = @m AND x.id IN (SELECT w.subscription_id FROM w WHERE w.subscription_id IS NOT NULL)
 ), ` + subscriptionHistory + `, cards AS MATERIALIZED (
   SELECT pm.id AS method, pm.created_at AS a, 'infinity'::timestamptz AS b,
@@ -264,6 +271,7 @@ func memberSegments(edges, asOf, lo, hi string, sc productScope, delinquent, sin
     SELECT w.customer_id` + sc.unit("w") + `, w.a AS at FROM w
     UNION ALL SELECT w.customer_id` + sc.unit("w") + `, w.b FROM w
     UNION ALL SELECT w.customer_id` + sc.unit("w") + `, h.a FROM w JOIN hist h ON h.subscription_id = w.subscription_id AND h.a > w.a AND h.a < w.b
+    UNION ALL SELECT w.customer_id` + sc.unit("w") + `, s.unverified_from FROM w JOIN s ON s.id = w.subscription_id WHERE s.unverified_from IS NOT NULL AND s.unverified_from > w.a AND s.unverified_from < w.b
     UNION ALL SELECT w.customer_id` + sc.unit("w") + `, cv.a FROM w JOIN s ON s.id = w.subscription_id JOIN cards cv ON cv.method = s.method AND cv.a > w.a AND cv.a < w.b
     UNION ALL SELECT c.customer_id` + sc.unit("c") + `, c.delinquent_at FROM c WHERE c.delinquent_at IS NOT NULL
   ) p
@@ -275,9 +283,9 @@ func memberSegments(edges, asOf, lo, hi string, sc productScope, delinquent, sin
          least(min(CASE
       WHEN h.status = 'past_due' THEN 1
       WHEN w.source_type = 'subscription' AND h.status <> 'ended' AND cv.expires_at <= w.renews
-        AND NOT (h.status = 'unverified' AND s.collection_policy IN ('nmi_schedule', 'provider')) THEN 1
+        AND NOT (s.unverified_from IS NOT NULL AND s.unverified_from <= seg.p AND s.collection_policy IN ('nmi_schedule', 'provider')) THEN 1
       WHEN h.status = 'ended' THEN 2
-      WHEN h.status = 'unverified' THEN 3
+      WHEN s.unverified_from IS NOT NULL AND s.unverified_from <= seg.p THEN 3
       WHEN w.source_type = 'subscription' AND w.a <= s.started_at THEN
         CASE WHEN c.first_at < s.started_at THEN 5 ELSE 4 END
       WHEN w.subscription_id IS NOT NULL THEN 6
@@ -390,20 +398,19 @@ func compileUnconfirmed(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (st
 		from += "\nCROSS JOIN (SELECT DISTINCT currency FROM ev) cur"
 		own = " AND x.currency = cur.currency"
 	}
-	sql := `WITH s AS MATERIALIZED (
-  SELECT DISTINCT t.subscription_id AS id, x.canceled_at, x.ended_at
-  FROM billing.subscription_changes t
-  JOIN billing.subscriptions x ON x.merchant_id = t.merchant_id AND x.id = t.subscription_id
-  WHERE t.merchant_id = @m AND t.kind = 'status' AND t.to_sync_status IN ('unverified', 'unconfirmed')
-), ` + subscriptionHistory + `, u AS (
-  SELECT h.subscription_id, h.a, CASE WHEN h.b > ` + asOf + ` THEN 'infinity' ELSE h.b END AS b
-  FROM hist h WHERE h.status = 'unverified' AND h.a <= ` + asOf + `
+	sql := `WITH u AS (
+  SELECT x.id AS subscription_id,
+         CASE WHEN x.provider_read_at IS NULL THEN x.created_at
+              ELSE LEAST(r.due_at, COALESCE(r.last_read_at, r.due_at)) END AS a
+  FROM billing.subscriptions x
+  LEFT JOIN billing.psp_reads r ON r.merchant_id = x.merchant_id AND r.subscription_id = x.id AND 'unverified' = ANY(r.reasons)
+  WHERE x.merchant_id = @m AND x.deleted_at IS NULL AND x.collection_policy <> 'engine' AND x.status <> 'ended'
+    AND (x.provider_read_at IS NULL OR r.subscription_id IS NOT NULL)
 ), ev AS (
-  SELECT l.currency, width_bucket(v.at, ` + e + `::timestamptz[]) AS k, sum(v.amount) AS amount
+  SELECT l.currency, width_bucket(greatest(u.a, l.occurred_at), ` + e + `::timestamptz[]) AS k, sum(l.delta) AS amount
   FROM u JOIN mrr_ln l ON l.merchant_id = @m AND l.subscription_id = u.subscription_id
     AND l.occurred_at < ` + last + ` AND l.occurred_at <= ` + asOf + lines + `
-  CROSS JOIN LATERAL (VALUES (greatest(u.a, l.occurred_at), l.delta), (u.b, -l.delta)) v(at, amount)
-  WHERE greatest(u.a, l.occurred_at) < u.b AND v.at <> 'infinity'
+  WHERE u.a <= ` + asOf + `
   GROUP BY 1, 2
 )
 SELECT ` + sel + `,

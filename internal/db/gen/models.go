@@ -2178,8 +2178,6 @@ type BillingSubscription struct {
 	RailSubscriptionKey *string
 	// The checkout session whose payment created the subscription, kept by a membership that replaces it; NULL for one imported or started at its provider.
 	CheckoutSessionID *uuid.UUID
-	// When OpenRails ended the subscription at its provider ahead of its paid period's end: a Stripe subscription canceled while not paid up, or found delinquent when its cancel is sent, is ended at once, which stops the retries of its open invoice. Set, the cancel is final; access still runs to current_period_ends_at or ended_at. NULL otherwise.
-	ProviderEndedAt *time.Time
 	// When a read of its provider last settled the subscription: a webhook's or verification's converge, or a pull's decision. Set, an import no longer changes its end; NULL, none has (an imported row awaiting its first read).
 	ProviderReadAt *time.Time
 	// With the other terms_ columns, the recurring terms a provider-run subscription's provider last stated (NULL without; an engine-run one bills its price): from terms_due_at, each cycle bills terms_amount in terms_currency for all its seats on terms_price_id, every terms_cadence_hours or terms_cadence_months counted from terms_anchor_at (terms_due_at, or the day a calendar cadence keeps). terms_source is what accepted them (order:<invoice>, the provider's record, a renewal, an upgrade). The terms they replaced are terms changes; the terms in force at a due are the earliest terms change taking effect after it, else these.
@@ -2207,8 +2205,6 @@ type BillingSubscription struct {
 	CancelAtPeriodEnd bool
 	// Granular detail within status: NULL on active; retrying, awaiting_method, resumed_backlog or issuer_deferred on past_due; user_cancel, merchant_cancel, dunning_exhausted, unpaid_cutoff, provider_ended, chargeback, refund, upgrade or legacy_unknown on ended.
 	SubStatus *string
-	// Orthogonal provider-sync posture: verified = confirmed against the PSP or engine-owned; unverified = imported or flagged dirty and awaiting a PSP read; unconfirmed = PSP read ran but the schedule was paused, ambiguous or errored.
-	SyncStatus string
 }
 
 // Append-only subscription change log, written by internal/subscriptionlog in the writer's transaction: status and paid-period transitions (kind status; from_status NULL = row creation), a change of the card it renews on (kind card_selection: its own card; default_card: the customer's default it follows), price changes (kind price; price_migration_id the migration that moved it), and a provider read's shortening of access a book supplied (kind access: from_grace_ends_at the book's end, NULL when open-ended; to_grace_ends_at the read's), an NMI renewal decided missed (kind renewal_missed: from_current_period_ends_at its due, decision why; once per due), a price migration's move that cannot be made (kind price_migration_blocked: price_migration_id the migration, from_price_id the price it stays on, decision why; once per migration), new provider terms (kind terms, written with them by observed.AcceptTerms: the from_ columns are the terms they replaced, in force until to_due_at, the first due of the new ones), and a pending change set or cleared (kind pending_change, written with it: decision scheduled, canceled or applied; a set one's from_price_id, to_price_id, to_quantity and to_due_at are the subscription's pending_ columns, reason a staff member's). Before/after values are snapshots, not charging instructions. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only; terms and pending changes are permanent.
@@ -2251,8 +2247,6 @@ type BillingSubscriptionChange struct {
 	SubscriptionItemID *uuid.UUID
 	FromSubStatus      *string
 	ToSubStatus        *string
-	FromSyncStatus     *string
-	ToSyncStatus       *string
 }
 
 // Frozen recurring discount terms (repeating or forever) attached to engine-owned subscriptions, counting applied billing cycles.

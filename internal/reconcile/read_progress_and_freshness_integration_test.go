@@ -445,21 +445,20 @@ func TestPSPReadsAbandonsPermanentAndExhaustedRowsWithDedupedIncident(t *testing
 		require.NoError(t, err)
 
 		for _, s := range []struct {
-			id         uuid.UUID
-			status     string
-			syncStatus string
-			ref        string
-			reasons    []string
-			attempts   int32
+			id       uuid.UUID
+			status   string
+			ref      string
+			reasons  []string
+			attempts int32
 		}{
-			{subPermanent, "active", "verified", "sched-perm", []string{"import"}, 0},
-			{subExhausted, "active", "unverified", "sched-exh", []string{"import", "unverified"}, maxPSPReadAttempts - 1},
-			{subTransient, "active", "verified", "sched-trans", []string{"import"}, 15},
+			{subPermanent, "active", "sched-perm", []string{"import"}, 0},
+			{subExhausted, "active", "sched-exh", []string{"import", "unverified"}, maxPSPReadAttempts - 1},
+			{subTransient, "active", "sched-trans", []string{"import"}, 15},
 		} {
 			_, err = tx.Exec(ctx,
-				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, product_id, status, sync_status, rail, collection_policy, card_subscription, rail_subscription_id, customer_id, psp_id)
-				 VALUES ($1, $2, $3, $4, $5, 'nmi', 'nmi_schedule', true, $6, $7, $8)`,
-				mid.UUID(), s.id, prodID, s.status, s.syncStatus, s.ref, custID, pspID)
+				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, customer_id, psp_id)
+				 VALUES ($1, $2, $3, $4, 'nmi', 'nmi_schedule', true, $5, $6, $7)`,
+				mid.UUID(), s.id, prodID, s.status, s.ref, custID, pspID)
 			require.NoError(t, err)
 			_, err = tx.Exec(ctx,
 				`INSERT INTO `+schema+`.psp_reads (merchant_id, subscription_id, psp_id, reasons, due_at, attempts)
@@ -521,12 +520,13 @@ func TestPSPReadsAbandonsPermanentAndExhaustedRowsWithDedupedIncident(t *testing
 		require.Equal(t, int32(16), transAttempts, "transient errors must never be capped")
 
 		// Abandoned subscriptions keep their original status (never falsely ended).
-		var permStatus, exhStatus, exhSync string
+		var permStatus, exhStatus string
+		var exhReadAt *time.Time
 		require.NoError(t, database.DataPool().QueryRow(ctx, `SELECT status FROM `+schema+`.subscriptions WHERE id = $1`, subPermanent).Scan(&permStatus))
-		require.NoError(t, database.DataPool().QueryRow(ctx, `SELECT status, sync_status FROM `+schema+`.subscriptions WHERE id = $1`, subExhausted).Scan(&exhStatus, &exhSync))
+		require.NoError(t, database.DataPool().QueryRow(ctx, `SELECT status, provider_read_at FROM `+schema+`.subscriptions WHERE id = $1`, subExhausted).Scan(&exhStatus, &exhReadAt))
 		require.Equal(t, "active", permStatus)
 		require.Equal(t, "active", exhStatus)
-		require.Equal(t, "unverified", exhSync)
+		require.Nil(t, exhReadAt)
 
 		// One deduped provider.unapplied incident opened on the PSP with two items.
 		var incidentCount, itemCount int
@@ -586,7 +586,6 @@ func TestListDuePSPReadsDrainsLiveThenNewestEndedCanceled(t *testing.T) {
 			id         uuid.UUID
 			status     string
 			subStatus  *string
-			syncStatus string
 			cancelType *string
 			endedAt    *time.Time
 			canceledAt *time.Time
@@ -597,20 +596,20 @@ func TestListDuePSPReadsDrainsLiveThenNewestEndedCanceled(t *testing.T) {
 		merchantSubStatus := "merchant_cancel"
 		specs := []rowSpec{
 			// Insert in scrambled order to ensure SQL ORDER BY drives output.
-			{subCanceledUndatedLow, "ended", &merchantSubStatus, "verified", &merchantCancel, nil, nil, []string{"import"}, now.Add(-10 * time.Minute)},
-			{subCanceled2021, "ended", &merchantSubStatus, "verified", &merchantCancel, &t2021Mar, nil, []string{"import"}, now.Add(-20 * time.Minute)},
-			{subLiveNewerDue, "active", nil, "verified", nil, nil, nil, []string{"import"}, now.Add(-5 * time.Minute)},
-			{subCanceled2026CanceledOnly, "ended", &merchantSubStatus, "verified", &merchantCancel, nil, &t2026Jun, []string{"import"}, now.Add(-1 * time.Minute)},
-			{subCanceledUndatedHigh, "ended", &merchantSubStatus, "verified", &merchantCancel, nil, nil, []string{"import"}, now.Add(-10 * time.Minute)},
-			{subLiveOlderDue, "active", nil, "verified", nil, nil, nil, []string{"import"}, now.Add(-15 * time.Minute)},
-			{subCanceled2026Ended, "ended", &merchantSubStatus, "verified", &merchantCancel, &t2026Dec, &t2021Mar, []string{"import"}, now.Add(-1 * time.Minute)},
-			{subLiveUnverifiedFresh, "active", nil, "unverified", nil, nil, nil, []string{"unverified"}, now.Add(-1 * time.Minute)},
+			{subCanceledUndatedLow, "ended", &merchantSubStatus, &merchantCancel, nil, nil, []string{"import"}, now.Add(-10 * time.Minute)},
+			{subCanceled2021, "ended", &merchantSubStatus, &merchantCancel, &t2021Mar, nil, []string{"import"}, now.Add(-20 * time.Minute)},
+			{subLiveNewerDue, "active", nil, nil, nil, nil, []string{"import"}, now.Add(-5 * time.Minute)},
+			{subCanceled2026CanceledOnly, "ended", &merchantSubStatus, &merchantCancel, nil, &t2026Jun, []string{"import"}, now.Add(-1 * time.Minute)},
+			{subCanceledUndatedHigh, "ended", &merchantSubStatus, &merchantCancel, nil, nil, []string{"import"}, now.Add(-10 * time.Minute)},
+			{subLiveOlderDue, "active", nil, nil, nil, nil, []string{"import"}, now.Add(-15 * time.Minute)},
+			{subCanceled2026Ended, "ended", &merchantSubStatus, &merchantCancel, &t2026Dec, &t2021Mar, []string{"import"}, now.Add(-1 * time.Minute)},
+			{subLiveUnverifiedFresh, "active", nil, nil, nil, nil, []string{"unverified"}, now.Add(-1 * time.Minute)},
 		}
 		for i, s := range specs {
 			_, err = tx.Exec(ctx,
-				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, product_id, status, sub_status, sync_status, cancel_type, ended_at, canceled_at, rail, collection_policy, card_subscription, rail_subscription_id, customer_id, psp_id)
-				 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'nmi', 'nmi_schedule', true, $10, $11, $12)`,
-				mid.UUID(), s.id, prodID, s.status, s.subStatus, s.syncStatus, s.cancelType, s.endedAt, s.canceledAt, fmt.Sprintf("sched-%d", i), custID, pspID)
+				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, product_id, status, sub_status, cancel_type, ended_at, canceled_at, rail, collection_policy, card_subscription, rail_subscription_id, customer_id, psp_id)
+				 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'nmi', 'nmi_schedule', true, $9, $10, $11)`,
+				mid.UUID(), s.id, prodID, s.status, s.subStatus, s.cancelType, s.endedAt, s.canceledAt, fmt.Sprintf("sched-%d", i), custID, pspID)
 			require.NoError(t, err)
 			_, err = tx.Exec(ctx,
 				`INSERT INTO `+schema+`.psp_reads (merchant_id, subscription_id, psp_id, reasons, due_at)

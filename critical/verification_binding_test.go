@@ -215,12 +215,7 @@ func TestVerificationBinding(t *testing.T) {
 		require.NoError(t, err)
 		mid := a.alpha.MerchantID()
 		require.NoError(t, database.MerchantTx(merchant.WithID(t.Context(), mid), func(ctx context.Context, tx pgx.Tx) error {
-			_, err := subscriptionlog.WriteIDs(ctx, gen.New(tx), mid.UUID(), []uuid.UUID{sub.ID.UUID()}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]uuid.UUID, error) {
-				var id uuid.UUID
-				err := tx.QueryRow(ctx, "UPDATE billing.subscriptions SET sync_status='unverified', updated_at=$3,"+
-					" row_version=row_version+1 WHERE merchant_id=$1 AND id=$2 RETURNING id", mid.UUID(), sub.ID.UUID(), a.clock.Now()).Scan(&id)
-				return []uuid.UUID{id}, err
-			})
+			_, err := subscriptionlog.QueueVerification(ctx, gen.New(tx), mid.UUID(), sub.ID.UUID(), sub.PSPID.UUID(), a.clock.Now())
 			return err
 		}))
 		a.clock.Advance(time.Hour + time.Minute)
@@ -301,7 +296,7 @@ func TestVerificationBinding(t *testing.T) {
 			eventually(t, func() bool {
 				subs, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), a.alpha, "ListSubscriptions", billing.SubscriptionListParams{CustomerID: customer})
 				return err == nil && len(subs.Items) == 1 && subs.Items[0].Status == billing.SubscriptionActive &&
-					subs.Items[0].SyncStatus == billing.SyncStatusVerified &&
+					subscriptionReadState(t, a.world, subs.Items[0].ID) == "verified" &&
 					subs.Items[0].CurrentPeriodEndsAt != nil && subs.Items[0].CurrentPeriodEndsAt.After(now)
 			}, 2*time.Minute, 50*time.Millisecond, "the archived account's flagged renewals are read with its own credentials")
 		}

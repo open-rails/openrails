@@ -182,7 +182,7 @@ func unconfirmedMRR(t *testing.T) {
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
 	eventually(t, func() bool {
 		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
-		return err == nil && current.Status == billing.SubscriptionActive && current.SyncStatus == billing.SyncStatusUnconfirmed
+		return err == nil && current.Status == billing.SubscriptionActive && subscriptionReadState(t, a.world, sub.ID) == "unconfirmed"
 	}, 20*time.Second, 20*time.Millisecond, "a read that cannot tell leaves it unconfirmed")
 
 	before := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"unconfirmed_mrr", "mrr"}, Range: at(confirmed), Filters: usd}))

@@ -35,7 +35,6 @@ type SubscriptionFilters struct {
 	UserID         string
 	Status         string
 	SubStatus      string
-	SyncStatus     string
 	PriceID        uuid.UUID
 	Rail           string
 	CreatedAfter   *time.Time
@@ -95,10 +94,6 @@ func subscriptionInsertParams(s *models.Subscription) (gen.CreateSubscriptionPar
 		ss := string(*s.SubStatus)
 		subStatus = &ss
 	}
-	syncStatus := string(s.SyncStatus)
-	if syncStatus == "" {
-		syncStatus = string(models.SyncStatusVerified)
-	}
 	var cancelType *string
 	if s.CancelType != nil {
 		ct := string(*s.CancelType)
@@ -112,7 +107,6 @@ func subscriptionInsertParams(s *models.Subscription) (gen.CreateSubscriptionPar
 		AccessDurationHoursSnapshot: models.IntPtrTo32(s.AccessDurationHoursSnapshot), ProviderAccessDefaultSnapshot: s.ProviderAccessDefaultSnapshot,
 		Status:                string(s.Status),
 		SubStatus:             subStatus,
-		SyncStatus:            syncStatus,
 		CancelAtPeriodEnd:     s.CancelAtPeriodEnd,
 		PspID:                 s.PspID,
 		Quantity:              models.IntPtrTo32(s.Quantity),
@@ -121,6 +115,7 @@ func subscriptionInsertParams(s *models.Subscription) (gen.CreateSubscriptionPar
 		CurrentPeriodStartsAt: s.CurrentPeriodStartsAt,
 		CurrentPeriodEndsAt:   s.CurrentPeriodEndsAt,
 		CalendarAnchorAt:      s.CalendarAnchorAt,
+		ProviderReadAt:        s.ProviderReadAt,
 		Rail:                  string(s.Rail),
 		RailSubscriptionID:    s.RailSubscriptionID,
 		CollectionPolicy:      string(s.CollectionPolicy),
@@ -260,10 +255,6 @@ func (r *SubscriptionRepo) updateAt(ctx context.Context, s *models.Subscription,
 		ss := string(*s.SubStatus)
 		subStatus = &ss
 	}
-	syncStatus := string(s.SyncStatus)
-	if syncStatus == "" {
-		syncStatus = string(models.SyncStatusVerified)
-	}
 	var cancelType *string
 	if s.CancelType != nil {
 		ct := string(*s.CancelType)
@@ -277,7 +268,6 @@ func (r *SubscriptionRepo) updateAt(ctx context.Context, s *models.Subscription,
 		AccessDurationHoursSnapshot: models.IntPtrTo32(s.AccessDurationHoursSnapshot), ProviderAccessDefaultSnapshot: s.ProviderAccessDefaultSnapshot,
 		Status:                string(s.Status),
 		SubStatus:             subStatus,
-		SyncStatus:            syncStatus,
 		CancelAtPeriodEnd:     s.CancelAtPeriodEnd,
 		StartedAt:             s.StartedAt,
 		EndedAt:               s.EndedAt,
@@ -318,8 +308,9 @@ func (r *SubscriptionRepo) updateAt(ctx context.Context, s *models.Subscription,
 				return fmt.Errorf("spend the pending import end of %s: %w", s.ID, err)
 			}
 		}
-		if (s.LoadedStatus() == models.StatusPastDue || s.LoadedSyncStatus() != models.SyncStatusVerified) &&
-			((s.Status == models.StatusActive && !s.IsUnverified()) || s.Status == models.StatusEnded) {
+		periodMoved := s.CurrentPeriodEndsAt != nil && !s.CurrentPeriodEndsAt.Equal(s.LoadedPeriodEnd())
+		if (s.LoadedStatus() == models.StatusPastDue || periodMoved || s.Status == models.StatusEnded) &&
+			(s.Status == models.StatusActive || s.Status == models.StatusEnded) {
 			if _, err := incidents.ClearSubject(ctx, r.db.Gen(ctx), scopeMerchantID.UUID(), incidents.RenewalStalled, TerminalHeld, s.ID.String()); err != nil {
 				return fmt.Errorf("resolve held terminal outcome for %s: %w", s.ID, err)
 			}
@@ -639,11 +630,11 @@ func (r *SubscriptionRepo) getByPSPSubscriptionID(ctx context.Context, rail, rai
 }
 
 // filterArgs are a list's filters as query arguments.
-func (r *SubscriptionRepo) filterArgs(f SubscriptionFilters) (customer *uuid.UUID, status, subStatus, syncStatus, rail *string, price *uuid.UUID, err error) {
+func (r *SubscriptionRepo) filterArgs(f SubscriptionFilters) (customer *uuid.UUID, status, subStatus, rail *string, price *uuid.UUID, err error) {
 	if f.UserID != "" {
 		id, err := db.ResolveCustomerID(f.UserID)
 		if err != nil {
-			return nil, nil, nil, nil, nil, nil, err
+			return nil, nil, nil, nil, nil, err
 		}
 		customer = &id
 	}
@@ -653,16 +644,13 @@ func (r *SubscriptionRepo) filterArgs(f SubscriptionFilters) (customer *uuid.UUI
 	if f.SubStatus != "" {
 		subStatus = &f.SubStatus
 	}
-	if f.SyncStatus != "" {
-		syncStatus = &f.SyncStatus
-	}
 	if f.Rail != "" {
 		rail = &f.Rail
 	}
 	if f.PriceID != uuid.Nil {
 		price = &f.PriceID
 	}
-	return customer, status, subStatus, syncStatus, rail, price, nil
+	return customer, status, subStatus, rail, price, nil
 }
 
 // ListPage is one page of the merchant's subscriptions matching f in
@@ -673,7 +661,7 @@ func (r *SubscriptionRepo) ListPage(ctx context.Context, f SubscriptionFilters, 
 	if err != nil {
 		return nil, err
 	}
-	customer, status, subStatus, syncStatus, rail, price, err := r.filterArgs(f)
+	customer, status, subStatus, rail, price, err := r.filterArgs(f)
 	if err != nil {
 		return nil, err
 	}
@@ -690,7 +678,7 @@ func (r *SubscriptionRepo) ListPage(ctx context.Context, f SubscriptionFilters, 
 	switch f.Sort {
 	case billing.SubscriptionSortCurrentPeriodEndsAt:
 		rows, err = q.ListSubscriptionsPageByPeriodEnd(ctx, gen.ListSubscriptionsPageByPeriodEndParams{
-			MerchantID: mid.UUID(), CustomerID: customer, Status: status, SubStatus: subStatus, SyncStatus: syncStatus, PriceID: price, Rail: rail,
+			MerchantID: mid.UUID(), CustomerID: customer, Status: status, SubStatus: subStatus, PriceID: price, Rail: rail,
 			CreatedAfter: f.CreatedAfter, CreatedBefore: f.CreatedBefore, CanceledAfter: f.CanceledAfter,
 			CanceledBefore: f.CanceledBefore, ExpiresBefore: f.ExpiresBefore, Dunning: f.Dunning,
 			ProductID: f.ProductID, StartedAfter: f.StartedAfter, StartedBefore: f.StartedBefore, CancelAtPeriodEnd: f.CancelAtPeriodEnd,
@@ -698,7 +686,7 @@ func (r *SubscriptionRepo) ListPage(ctx context.Context, f SubscriptionFilters, 
 		})
 	case billing.SubscriptionSortStartedAt:
 		rows, err = q.ListSubscriptionsPageByStart(ctx, gen.ListSubscriptionsPageByStartParams{
-			MerchantID: mid.UUID(), CustomerID: customer, Status: status, SubStatus: subStatus, SyncStatus: syncStatus, PriceID: price, Rail: rail,
+			MerchantID: mid.UUID(), CustomerID: customer, Status: status, SubStatus: subStatus, PriceID: price, Rail: rail,
 			CreatedAfter: f.CreatedAfter, CreatedBefore: f.CreatedBefore, CanceledAfter: f.CanceledAfter,
 			CanceledBefore: f.CanceledBefore, ExpiresBefore: f.ExpiresBefore, Dunning: f.Dunning,
 			ProductID: f.ProductID, StartedAfter: f.StartedAfter, StartedBefore: f.StartedBefore, CancelAtPeriodEnd: f.CancelAtPeriodEnd,
@@ -706,7 +694,7 @@ func (r *SubscriptionRepo) ListPage(ctx context.Context, f SubscriptionFilters, 
 		})
 	case billing.SubscriptionSortCanceledAt:
 		rows, err = q.ListSubscriptionsPageByCanceledAt(ctx, gen.ListSubscriptionsPageByCanceledAtParams{
-			MerchantID: mid.UUID(), CustomerID: customer, Status: status, SubStatus: subStatus, SyncStatus: syncStatus, PriceID: price, Rail: rail,
+			MerchantID: mid.UUID(), CustomerID: customer, Status: status, SubStatus: subStatus, PriceID: price, Rail: rail,
 			CreatedAfter: f.CreatedAfter, CreatedBefore: f.CreatedBefore, CanceledAfter: f.CanceledAfter,
 			CanceledBefore: f.CanceledBefore, ExpiresBefore: f.ExpiresBefore, Dunning: f.Dunning,
 			ProductID: f.ProductID, StartedAfter: f.StartedAfter, StartedBefore: f.StartedBefore, CancelAtPeriodEnd: f.CancelAtPeriodEnd,
@@ -714,7 +702,7 @@ func (r *SubscriptionRepo) ListPage(ctx context.Context, f SubscriptionFilters, 
 		})
 	default:
 		rows, err = q.ListSubscriptionsPage(ctx, gen.ListSubscriptionsPageParams{
-			MerchantID: mid.UUID(), CustomerID: customer, Status: status, SubStatus: subStatus, SyncStatus: syncStatus, PriceID: price, Rail: rail,
+			MerchantID: mid.UUID(), CustomerID: customer, Status: status, SubStatus: subStatus, PriceID: price, Rail: rail,
 			CreatedAfter: f.CreatedAfter, CreatedBefore: f.CreatedBefore, CanceledAfter: f.CanceledAfter,
 			CanceledBefore: f.CanceledBefore, ExpiresBefore: f.ExpiresBefore, Dunning: f.Dunning,
 			ProductID: f.ProductID, StartedAfter: f.StartedAfter, StartedBefore: f.StartedBefore, CancelAtPeriodEnd: f.CancelAtPeriodEnd,

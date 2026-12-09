@@ -29,11 +29,7 @@ import type {
   SubscriptionHistoryTransition,
 } from "#orck/wire"
 
-import {
-  primaryStatusLabel,
-  subStatusLabel,
-  syncStatusLabel,
-} from "./status"
+import { primaryStatusLabel, subStatusLabel } from "./status"
 
 const firstOutcome: Record<string, string> = {
   approved: "Paid",
@@ -168,27 +164,6 @@ function transitionState(
   return detail ? `${primary} · ${text(detail)}` : primary
 }
 
-function transitionSyncDetail(
-  t: SubscriptionHistoryTransition,
-  text: (m: string) => string
-): string | null {
-  if (
-    t.from_sync_status &&
-    t.to_sync_status &&
-    t.from_sync_status !== t.to_sync_status
-  ) {
-    return `${text("Sync")}: ${text(syncStatusLabel(t.from_sync_status))} → ${text(syncStatusLabel(t.to_sync_status))}`
-  }
-  if (
-    !t.from_sync_status &&
-    t.to_sync_status &&
-    t.to_sync_status !== "verified"
-  ) {
-    return `${text("Sync")}: ${text(syncStatusLabel(t.to_sync_status))}`
-  }
-  return null
-}
-
 // historyLine says in words what one recorded fact was.
 function historyLine(
   e: SubscriptionHistoryEntry,
@@ -202,7 +177,6 @@ function historyLine(
         ? `${transitionState(t.from_status, t.from_sub_status, text)} → ${to}`
         : `${text("Recorded as")} ${to}`,
       detail: [
-        transitionSyncDetail(t, text),
         !t.to_sub_status && t.cancel_type && text(statusLabel(t.cancel_type)),
         t.to_period_end && `${text("paid through")} ${formatDay(t.to_period_end)}`,
       ]

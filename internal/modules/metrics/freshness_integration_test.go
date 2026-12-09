@@ -385,15 +385,15 @@ func TestFreshnessBookThroughAndWindowScopedCatchUp(t *testing.T) {
 			require.NoError(t, err)
 			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.subscriptions (
 				merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription,
-				status, unverified_reason, started_at, provider_read_at)
-				VALUES ($1, $2, $3, $4, NULL, $5, 'ccbill', 'provider', true, 'unverified', 'awaiting_provider', $6, NULL)`,
+				status, started_at, provider_read_at)
+				VALUES ($1, $2, $3, $4, NULL, $5, 'ccbill', 'provider', true, 'active', $6, NULL)`,
 				mid.UUID(), subCCBill, custCCBill, prodID, pspCCBill, twoDaysAgo.AddDate(0, -1, 0))
 			require.NoError(t, err)
 			// Seamless access history + provisional grace anchored at twoDaysAgo (active) and one canceling at oneDayAgo.
 			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.subscriptions (
 				merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription,
-				status, started_at, ended_at, canceled_at, cancel_type, provider_read_at)
-				VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', true, 'canceled', $7, $8, $9, 'user', NULL)`,
+				status, sub_status, started_at, ended_at, canceled_at, cancel_type, provider_read_at)
+				VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', true, 'ended', 'user_cancel', $7, $8, $9, 'user', NULL)`,
 				mid.UUID(), subCancelGap, custCancelGap, prodID, priceID, pspNMI,
 				twoDaysAgo.AddDate(0, -1, 0), oneDayAgo, twoDaysAgo.Add(-24*time.Hour))
 			require.NoError(t, err)
@@ -500,9 +500,9 @@ func TestFreshnessBookThroughAndWindowScopedCatchUp(t *testing.T) {
 			require.NoError(t, err)
 			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.subscriptions (
 				merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription,
-				status, unverified_reason, started_at)
-				VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', true, 'unverified', 'awaiting_provider', $8),
-				       ($1, $7, $9, $4, $5, $10, 'nmi', 'nmi_schedule', true, 'unverified', 'awaiting_provider', $8)`,
+				status, started_at)
+				VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', true, 'active', $8),
+				       ($1, $7, $9, $4, $5, $10, 'nmi', 'nmi_schedule', true, 'active', $8)`,
 				mid.UUID(), subA, custA, prodID, priceID, pspA, subB, dec1.AddDate(0, -1, 0), custB, pspB)
 			require.NoError(t, err)
 			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.subscription_items (merchant_id, id, subscription_id, customer_id, product_id, price_id, quantity, is_primary)
@@ -626,8 +626,8 @@ func TestFreshnessNonLivePSPDoesNotGateLiveMoney(t *testing.T) {
 		// Unconfigured stale non-live CCBill subscription with price_id = NULL and product access.
 		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.subscriptions (
 			merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription,
-			status, sync_status, started_at, provider_read_at)
-			VALUES ($1, $2, $3, $4, NULL, $5, 'ccbill', 'provider', true, 'active', 'unverified', $6, NULL)`,
+			status, started_at, provider_read_at)
+			VALUES ($1, $2, $3, $4, NULL, $5, 'ccbill', 'provider', true, 'active', $6, NULL)`,
 			mid.UUID(), subTest, custTest, prodID, pspTest, bookAsOf.AddDate(0, -1, 0))
 		require.NoError(t, err)
 		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.product_access (
@@ -837,8 +837,8 @@ func TestFreshnessUnpricedLivePSPDoesNotBlankAtRiskOrCohort(t *testing.T) {
 			// Unconfigured live CCBill subscription with price_id = NULL and zero MRR rows.
 			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.subscriptions (
 				merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription,
-				status, sync_status, started_at, provider_read_at)
-				VALUES ($1, $2, $3, $4, NULL, $5, 'ccbill', 'provider', true, 'active', 'unverified', $6, NULL)`,
+				status, started_at, provider_read_at)
+				VALUES ($1, $2, $3, $4, NULL, $5, 'ccbill', 'provider', true, 'active', $6, NULL)`,
 				mid.UUID(), subCCBill, custCCBill, prodID, pspCCBill, bookAsOf.AddDate(0, -1, 0))
 			return err
 		}))
@@ -935,8 +935,8 @@ func TestFreshnessUnpricedLivePSPDoesNotBlankAtRiskOrCohort(t *testing.T) {
 			require.NoError(t, err)
 			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.subscriptions (
 				merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription,
-				status, sync_status, started_at, provider_read_at)
-				VALUES ($1, $2, $3, $4, NULL, $5, 'ccbill', 'provider', true, 'active', 'unverified', $6, NULL)`,
+				status, started_at, provider_read_at)
+				VALUES ($1, $2, $3, $4, NULL, $5, 'ccbill', 'provider', true, 'active', $6, NULL)`,
 				mid.UUID(), subCCBill, custCCBill, prodID, pspCCBill, bookAsOf.AddDate(0, -1, 0))
 			return err
 		}))

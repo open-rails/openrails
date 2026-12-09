@@ -17,7 +17,7 @@ const listRenewalReminderMerchants = `-- name: ListRenewalReminderMerchants :man
 SELECT DISTINCT s.merchant_id
 FROM billing.subscriptions s
 WHERE s.status = 'active'
-  AND s.sync_status = 'verified'
+  AND (s.collection_policy = 'engine' OR s.provider_read_at IS NOT NULL)
   AND NOT s.cancel_at_period_end
   AND s.deleted_at IS NULL
   AND s.current_period_ends_at > $1::timestamptz
@@ -69,7 +69,7 @@ SELECT s.id
 FROM billing.subscriptions s
 WHERE s.merchant_id = $1::uuid
   AND s.status = 'active'
-  AND s.sync_status = 'verified'
+  AND (s.collection_policy = 'engine' OR s.provider_read_at IS NOT NULL)
   AND NOT s.cancel_at_period_end
   AND s.deleted_at IS NULL
   AND s.current_period_ends_at > $2::timestamptz

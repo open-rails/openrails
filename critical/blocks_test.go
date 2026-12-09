@@ -132,7 +132,7 @@ func nmiMembers(t *testing.T, c *claimWorld, n int) []billing.CustomerID {
 	res := c.post(t, book)
 	require.Len(t, res.Imported, n, "%v", res.Reasons)
 	readNMI(t, c)
-	require.Equal(t, n, c.count(t, "subscriptions", "status = 'active' AND sync_status = 'verified'"), "NMI's reads settle each active")
+	require.Equal(t, n, c.count(t, "subscriptions", "status = 'active' AND provider_read_at IS NOT NULL"), "NMI's reads settle each active")
 	return customers
 }
 

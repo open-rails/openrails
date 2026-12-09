@@ -77,13 +77,13 @@ const (
 
 // CancelFinal reports a canceled or period-end-canceling subscription no resume
 // undoes: a merchant's cancel (account deletion included), a chargeback's, one
-// its provider confirmed, a start that never paid, or one OpenRails ended at
-// its provider.
+// its provider confirmed, a start that never paid, or a provider-run Stripe
+// subscription already ended at Stripe.
 func (s *Subscription) CancelFinal() bool {
 	if s == nil || (s.Status != StatusEnded && !s.CancelAtPeriodEnd) {
 		return false
 	}
-	if s.ProviderEndedAt != nil {
+	if s.Status == StatusEnded && s.Rail == RailStripe && s.CollectionPolicy != CollectionPolicyEngine {
 		return true
 	}
 	if s.CancelType == nil {
@@ -161,7 +161,6 @@ type Subscription struct {
 
 	Status            SubscriptionStatus     `json:"status"`
 	SubStatus         *SubscriptionSubStatus `json:"sub_status"`
-	SyncStatus        SyncStatus             `json:"sync_status"`
 	CancelAtPeriodEnd bool                   `json:"cancel_at_period_end"`
 	// StartedAt is when it began: as its provider states it, else the
 	// earliest evidence OpenRails holds. nil only until a read of its
@@ -196,10 +195,6 @@ type Subscription struct {
 	// the cancellation is reversible; the River finalizer clears it after
 	// DeleteRecurringSubscription.
 	DeletionScheduledAt *time.Time `json:"deletion_scheduled_at,omitempty"`
-	// ProviderEndedAt is when OpenRails ended the subscription at its provider
-	// ahead of its paid period's end: set, the cancel is final. Written only by
-	// MarkSubscriptionProviderEnded; a row leaving canceled drops it.
-	ProviderEndedAt *time.Time `json:"provider_ended_at,omitempty"`
 	// ProviderReadAt is when a read of its provider last settled this row; nil
 	// while it still awaits its first provider read.
 	ProviderReadAt *time.Time `json:"-"`
@@ -256,13 +251,11 @@ func (s *Subscription) ActivateWithPrice(price *Price) error {
 	s.EndedAt = nil
 	s.CancelType = nil
 	s.CanceledAt = nil
-	s.ProviderEndedAt = nil
 	s.PriceID = price.ID
 	s.ProductID = price.ProductID // Update product when price changes (upgrade/downgrade)
 	s.AccessDurationHoursSnapshot, s.ProviderAccessDefaultSnapshot = price.AccessDurationHours, price.ProviderAccessDefault
 	s.Status = StatusActive
 	s.SubStatus = nil
-	s.SyncStatus = SyncStatusVerified
 	s.decision = "paid_upgrade"
 
 	return nil
@@ -271,11 +264,6 @@ func (s *Subscription) ActivateWithPrice(price *Price) error {
 // IsAwaitingMethod reports whether the subscription is past_due awaiting a new payment method.
 func (s *Subscription) IsAwaitingMethod() bool {
 	return s != nil && s.Status == StatusPastDue && s.SubStatus != nil && *s.SubStatus == SubStatusAwaitingMethod
-}
-
-// IsUnverified reports whether the subscription is not yet verified against its provider.
-func (s *Subscription) IsUnverified() bool {
-	return s != nil && s.SyncStatus != "" && s.SyncStatus != SyncStatusVerified
 }
 
 // Validate checks activation preconditions. amountCents is integer minor
@@ -300,7 +288,6 @@ func (s *Subscription) Validate(amountCents int64, now time.Time) error {
 type Lifecycle struct {
 	status                 SubscriptionStatus
 	subStatus              SubscriptionSubStatus
-	syncStatus             SyncStatus
 	cancelAtPeriodEnd      bool
 	periodStart, periodEnd time.Time
 	cancelType             CancelType
@@ -309,11 +296,7 @@ type Lifecycle struct {
 
 // Lifecycle is s's lifecycle state.
 func (s *Subscription) Lifecycle() Lifecycle {
-	syncStatus := s.SyncStatus
-	if syncStatus == "" {
-		syncStatus = SyncStatusVerified
-	}
-	f := Lifecycle{status: s.Status, syncStatus: syncStatus, cancelAtPeriodEnd: s.CancelAtPeriodEnd}
+	f := Lifecycle{status: s.Status, cancelAtPeriodEnd: s.CancelAtPeriodEnd}
 	if s.SubStatus != nil {
 		f.subStatus = *s.SubStatus
 	}
@@ -354,9 +337,6 @@ func (s *Subscription) LoadedStatus() SubscriptionStatus { return s.loaded.statu
 
 // LoadedSubStatus is the sub_status as persisted when the lifecycle was remembered.
 func (s *Subscription) LoadedSubStatus() SubscriptionSubStatus { return s.loaded.subStatus }
-
-// LoadedSyncStatus is the sync_status as persisted when the lifecycle was remembered.
-func (s *Subscription) LoadedSyncStatus() SyncStatus { return s.loaded.syncStatus }
 
 // LoadedCancelAtPeriodEnd is whether cancel_at_period_end was set when the
 // lifecycle was remembered.

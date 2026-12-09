@@ -18,7 +18,6 @@ type GetSubscriptionsFilters struct {
 	CustomerID        billing.CustomerID
 	Status            string
 	SubStatus         string
-	SyncStatus        string
 	CancelAtPeriodEnd *bool
 	PriceID           billing.PriceID
 	Rail              string
@@ -80,7 +79,7 @@ func (r *SubscriptionRepo) filters(ctx context.Context, f GetSubscriptionsFilter
 	}
 	now := r.now()
 	out := SubscriptionFilters{
-		UserID: customer, Status: f.Status, SubStatus: f.SubStatus, SyncStatus: f.SyncStatus, CancelAtPeriodEnd: f.CancelAtPeriodEnd, PriceID: priceID, Rail: f.Rail,
+		UserID: customer, Status: f.Status, SubStatus: f.SubStatus, CancelAtPeriodEnd: f.CancelAtPeriodEnd, PriceID: priceID, Rail: f.Rail,
 		CreatedAfter: f.CreatedAfter, CreatedBefore: f.CreatedBefore,
 		CanceledAfter: f.CanceledAfter, CanceledBefore: f.CanceledBefore, ExpiresBefore: f.ExpiresBefore,
 		ScheduledChangeBefore: f.ScheduledChangeBefore, AtRisk: f.AtRisk || f.RiskReason != "", RiskReason: string(f.RiskReason),

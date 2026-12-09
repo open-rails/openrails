@@ -1817,7 +1817,7 @@ func ccbillRenewalTerms(data *CCBillRenewalSuccessEvent, transactionID, currency
 // reactivation incident): CCBill's next rebill restores it, as the member
 // asked. The incident resolves with that rebill.
 func memberReactivated(ctx context.Context, d *db.DB, sub *models.Subscription) (bool, error) {
-	if (sub.Status != models.StatusEnded && !sub.CancelAtPeriodEnd) || sub.CancelType == nil || *sub.CancelType != models.CancelTypeUser || sub.ProviderEndedAt != nil {
+	if (sub.Status != models.StatusEnded && !sub.CancelAtPeriodEnd) || sub.CancelType == nil || *sub.CancelType != models.CancelTypeUser {
 		return false, nil
 	}
 	// An open item of it is the open incident; clearing it resolves that.
@@ -2007,9 +2007,16 @@ func (s *CCBillWebhookService) handleCancel(ctx context.Context) error {
 				// Our record and CCBill's date are on different clocks: CCBill's
 				// own status read decides, the row unverified until then. What
 				// the notice said is kept for the end that read confirms.
+				queued, err := subscriptionlog.QueueVerification(ctx, d.Gen(ctx), sub.MerchantID, sub.ID, sub.PspID, s.now())
+				if err != nil {
+					return err
+				}
+				if !queued {
+					return nil
+				}
 				s.Log.WarnContext(ctx, "Holding a CCBill cancellation dated before a reactivation; CCBill's status read decides", "subscription_id", sub.ID, "canceled_at", canceled, "status", sub.Status)
 				ctx = subscriptionlog.WithHeldNotice(ctx, subscriptionlog.HeldNotice{CancelType: string(cancel.Kind), Reason: data.Reason})
-				_, err := s.ccbillMirrorTransition(ctx, d, sub, lifecycle.NoticeDisputed{}, ccbillNotice{})
+				_, err = s.ccbillMirrorTransition(ctx, d, sub, lifecycle.NoticeDisputed{}, ccbillNotice{})
 				return err
 			}
 		}

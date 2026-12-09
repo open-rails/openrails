@@ -372,7 +372,7 @@ func TestRowChecksHoldCustodyToItsWriters(t *testing.T) {
 // Where the schema's CHECKs stop, a row is held to what its engine reads:
 // terms count their cadence from their anchor, a price's public id is its own.
 func TestRowChecksHoldWhatTheEngineReads(t *testing.T) {
-	subs := testPlan("subscriptions", "status text", "sync_status text", "rail text", "collection_policy text", "rail_subscription_id text",
+	subs := testPlan("subscriptions", "status text", "rail text", "collection_policy text", "rail_subscription_id text",
 		"terms_due_at timestamp with time zone", "terms_anchor_at timestamp with time zone", "terms_cadence_hours integer", "terms_cadence_months integer")
 	monthly := map[string]string{"terms_anchor_at": "2026-01-15 00:00:00+00", "terms_cadence_hours": "0", "terms_cadence_months": "1"}
 	for _, c := range []struct {
@@ -382,8 +382,8 @@ func TestRowChecksHoldWhatTheEngineReads(t *testing.T) {
 		{map[string]string{"status": "active", "rail": "nmi", "collection_policy": "nmi_schedule", "rail_subscription_id": "100"}, true},
 		// An import named by a charge awaits its schedule's binding; the
 		// schema's CHECKs hold the rest.
-		{map[string]string{"status": "active", "sync_status": "unverified", "rail": "nmi", "collection_policy": "nmi_schedule"}, true},
-		{map[string]string{"status": "active", "sync_status": "unverified", "rail": "ccbill", "collection_policy": "provider"}, true},
+		{map[string]string{"status": "active", "rail": "nmi", "collection_policy": "nmi_schedule"}, true},
+		{map[string]string{"status": "active", "rail": "ccbill", "collection_policy": "provider"}, true},
 		{map[string]string{"status": "active", "rail": "nmi", "collection_policy": "engine"}, true},
 		{map[string]string{"status": "active", "rail": "solana", "collection_policy": "engine"}, true},
 	} {

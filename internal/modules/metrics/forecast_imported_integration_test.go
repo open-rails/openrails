@@ -123,8 +123,8 @@ func TestImportedNMIExpectedRenewalRevenueNotZero(t *testing.T) {
 			{subLost, custLost, "s_imp_lost"},
 		} {
 			_, err = tx.Exec(ctx,
-				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, status, sync_status, started_at, provider_read_at, rail, collection_policy, card_subscription, rail_subscription_id, psp_id)
-				 VALUES ($1, $2, $3, $4, $5, 'active', 'unverified', $6, $7, 'nmi', 'nmi_schedule', true, $8, $9)`,
+				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, status, started_at, provider_read_at, rail, collection_policy, card_subscription, rail_subscription_id, psp_id)
+				 VALUES ($1, $2, $3, $4, $5, 'active', $6, $7, 'nmi', 'nmi_schedule', true, $8, $9)`,
 				mid.UUID(), s.id, s.cust, prodID, priceID, started, now, s.ref, pspID)
 			require.NoError(t, err)
 			require.NoError(t, observed.AcceptTerms(ctx, txdb, "nmi_subscription:"+s.ref, observed.Terms{
@@ -161,7 +161,7 @@ func TestImportedNMIExpectedRenewalRevenueNotZero(t *testing.T) {
 	// Phase 2b then pulls cycle3 (75d ago, still inside the 3-month trailing window).
 	require.NoError(t, database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx,
-			`UPDATE `+schema+`.subscriptions SET sync_status = 'verified', current_period_starts_at = $3, current_period_ends_at = $4
+			`UPDATE `+schema+`.subscriptions SET current_period_starts_at = $3, current_period_ends_at = $4
 			 WHERE merchant_id = $1 AND id = $2`,
 			mid.UUID(), subGood, cycle1, nextDue)
 		require.NoError(t, err)

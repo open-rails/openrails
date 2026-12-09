@@ -119,7 +119,7 @@ func applyDecision(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 		if d.Decline == nil && subscriptions.OwnerOf(sub) != lifecycle.Provider {
 			// A stalled provider date is no decline: the row is verified
 			// instead of dunned.
-			if sub.Status != models.StatusActive || sub.IsUnverified() {
+			if sub.Status != models.StatusActive {
 				return false, nil
 			}
 			return true, lc.ApplyLocalUnknown(ctx, database, sub, models.StatusActive)
@@ -139,9 +139,6 @@ func applyDecision(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 		return transition(ctx, database, lc, sub, d, now)
 
 	case TransitionAdoptPeriodEnd:
-		if !sub.IsUnverified() {
-			return false, nil
-		}
 		return transition(ctx, database, lc, sub, d, now)
 
 	case TransitionFirstPeriod:
@@ -219,7 +216,7 @@ func eventFor(d Decision, cur *models.Subscription, now time.Time) lifecycle.Eve
 			if kind == "" {
 				kind = lifecycle.CancelUnknown
 			}
-			return lifecycle.Cancel{Kind: kind, At: at}
+			return lifecycle.ProviderCanceled{At: at, Kind: kind}
 		case d.RemoteGone && !d.KeepsPaidTime && subscriptions.OwnerOf(cur) == lifecycle.Provider:
 			// A provider that owns the schedule decides its access: its
 			// confirmed end is immediate, of the kind it states (a dispute's
@@ -325,7 +322,7 @@ func applyAdvisedCard(ctx context.Context, lc *subscriptions.SubscriptionLifecyc
 // reason it stated, which the provider's end keeps where the read states
 // none. Nil otherwise.
 func heldNotice(ctx context.Context, txdb *db.DB, cur *models.Subscription, d Decision) (*gen.LatestStatusChangeRow, error) {
-	if !cur.IsUnverified() || d.Kind != TransitionCancel || !d.RemoteGone {
+	if d.Kind != TransitionCancel || !d.RemoteGone {
 		return nil, nil
 	}
 	row, err := txdb.Gen(ctx).LatestStatusChange(ctx, gen.LatestStatusChangeParams{MerchantID: cur.MerchantID, SubscriptionID: cur.ID})

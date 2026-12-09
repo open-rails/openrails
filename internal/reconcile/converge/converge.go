@@ -56,7 +56,6 @@ var (
 	KindStillBillingCanceled      = Kind{"still_billing_canceled.solo", incidents.DriftStillBillingCanceled, "still_billing_canceled"}
 	KindStillBillingAccessMissing = Kind{"still_billing_canceled.access_missing", incidents.AccessMissing, "still_billing_canceled"}
 	KindRenewalHeld               = Kind{"renewal.held", incidents.RenewalStalled, incidents.RenewalHeld}
-	KindUnverified                = Kind{"unverified.unresolved", incidents.SubscriptionTerms, "unverified"}
 	KindIntentStuck               = Kind{"provider_intent.stuck", incidents.OperationUnsettled, incidents.OperationStuck}
 	KindIntentAbandoned           = Kind{"provider_intent.abandoned", incidents.OperationUnsettled, incidents.OperationAbandoned}
 	// Repairs only.
@@ -212,9 +211,9 @@ func (e *ConvergeEngine) Converge(ctx context.Context, scope Scope) (ConvergeRes
 	}, e.notify, standing)
 }
 
-// Health evaluates the merchant's health incidents (held renewals,
-// unverified subscriptions, stuck and abandoned provider operations) and
-// sends access-ended notices or finds missing ones.
+// Health evaluates the merchant's health incidents (held renewals, stuck and
+// abandoned provider operations) and sends access-ended notices or finds
+// missing ones.
 func (e *ConvergeEngine) Health(ctx context.Context, merchantID billing.MerchantID) (ConvergeResult, error) {
 	scope := Scope{Merchant: merchantID}
 	return e.run(ctx, scope, func(ctx context.Context) ([]ConvergeFinding, error) {

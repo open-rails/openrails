@@ -64,7 +64,6 @@ func TestSQLQueryPlanIndexesAndPlans(t *testing.T) {
 		"customers_created_at_id_idx",
 		"payment_attempts_merchant_renewal_due_at_idx",
 		"subscription_changes_renewal_missed_due_idx",
-		"subscription_changes_unverified_status_idx",
 		"payments_psp_occurred_at_idx",
 		"payments_overpayment_of_idx",
 		"payments_reverses_payment_id_idx",
@@ -164,13 +163,11 @@ func TestSQLQueryPlanIndexesAndPlans(t *testing.T) {
 		FROM generate_series(1, 5000) g
 		JOIN LATERAL (SELECT id, customer_id FROM billing.subscriptions WHERE merchant_id = $1 OFFSET (g % 3000) LIMIT 1) s ON true`, m1, psp1, now)
 
-	must(`INSERT INTO billing.subscription_changes (id, merchant_id, subscription_id, kind, from_status, to_status, from_sync_status, to_sync_status, occurred_at, from_current_period_ends_at, decision)
+	must(`INSERT INTO billing.subscription_changes (id, merchant_id, subscription_id, kind, from_status, to_status, occurred_at, from_current_period_ends_at, decision)
 		SELECT uuidv7(), $1, s.id,
 			CASE WHEN g <= 50 THEN 'renewal_missed' ELSE 'status' END,
 			CASE WHEN g <= 50 THEN NULL ELSE 'past_due' END,
 			CASE WHEN g <= 50 THEN NULL ELSE 'active' END,
-			CASE WHEN g <= 50 THEN NULL ELSE 'verified' END,
-			CASE WHEN g <= 50 THEN NULL WHEN g <= 70 THEN 'unverified' ELSE 'verified' END,
 			$2::timestamptz - (g * interval '1 hour'),
 			CASE WHEN g <= 50 THEN $2::timestamptz - (g * interval '1 day') ELSE NULL END,
 			CASE WHEN g <= 50 THEN 'provider_skipped' ELSE NULL END
@@ -322,12 +319,6 @@ func TestSQLQueryPlanIndexesAndPlans(t *testing.T) {
 			wantIndexes: []string{"subscription_changes_renewal_missed_due_idx"},
 			sql:         `SELECT c.merchant_id, c.subscription_id, c.from_current_period_ends_at FROM billing.subscription_changes c WHERE c.merchant_id = $1 AND c.kind = 'renewal_missed' AND c.from_current_period_ends_at >= $2 AND c.from_current_period_ends_at < $3`,
 			args:        []any{m1, now.Add(-7 * 24 * time.Hour), now},
-		},
-		{
-			name:        "subscription_changes compileUnconfirmed",
-			wantIndexes: []string{"subscription_changes_unverified_status_idx"},
-			sql:         `SELECT DISTINCT t.subscription_id FROM billing.subscription_changes t WHERE t.merchant_id = $1 AND t.kind = 'status' AND t.to_sync_status IN ('unverified', 'unconfirmed')`,
-			args:        []any{m1},
 		},
 		{
 			name:        "payments heldSQL",

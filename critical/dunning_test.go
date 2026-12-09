@@ -62,14 +62,37 @@ func subscriptionSubState(t *testing.T, a *authorityWorld, id billing.Subscripti
 	return result
 }
 
-func subscriptionSyncState(t *testing.T, a *authorityWorld, id billing.SubscriptionID, syncStatus string) *billing.Subscription {
+// subscriptionReadState returns a subscription's live provider verification
+// posture from billing.subscriptions.provider_read_at and billing.psp_reads:
+//   - "verified": provider_read_at IS NOT NULL and no open 'unverified' read
+//   - "unconfirmed": open 'unverified' read with last_read_at set and no error
+//   - "unverified": unread non-engine subscription or open 'unverified' read
+//     awaiting a conclusive provider answer
+func subscriptionReadState(t *testing.T, w *world, id billing.SubscriptionID) string {
+	t.Helper()
+	var state string
+	err := w.pool.QueryRow(t.Context(), `
+		SELECT CASE
+			WHEN pr.subscription_id IS NOT NULL AND pr.last_read_at IS NOT NULL AND pr.last_error IS NULL THEN 'unconfirmed'
+			WHEN pr.subscription_id IS NOT NULL OR (s.collection_policy <> 'engine' AND s.provider_read_at IS NULL AND s.current_period_ends_at IS NULL) THEN 'unverified'
+			ELSE 'verified'
+		END
+		FROM `+pgx.Identifier{w.schema, "subscriptions"}.Sanitize()+` s
+		LEFT JOIN `+pgx.Identifier{w.schema, "psp_reads"}.Sanitize()+` pr
+		  ON pr.merchant_id = s.merchant_id AND pr.subscription_id = s.id AND 'unverified' = ANY(pr.reasons)
+		WHERE s.id = $1`, id.UUID()).Scan(&state)
+	require.NoError(t, err)
+	return state
+}
+
+func subscriptionSyncState(t *testing.T, a *authorityWorld, id billing.SubscriptionID, state string) *billing.Subscription {
 	t.Helper()
 	var result *billing.Subscription
 	eventually(t, func() bool {
 		var err error
 		result, err = a.alpha.Subscriptions().Get(t.Context(), id)
-		return err == nil && string(result.SyncStatus) == syncStatus
-	}, 20*time.Second, 20*time.Millisecond, "subscription must reach sync_status %s", syncStatus)
+		return err == nil && subscriptionReadState(t, a.world, id) == state
+	}, 20*time.Second, 20*time.Millisecond, "subscription must reach verification state %s", state)
 	return result
 }
 
@@ -537,7 +560,9 @@ func TestDunning(t *testing.T) {
 		// Its case ends: the due pass no longer waits on the retry, and
 		// queues no other.
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		subscriptionSyncState(t, a, sub.ID, "unverified")
+		eventually(t, func() bool {
+			return subscriptionReadState(t, a.world, sub.ID) != "verified"
+		}, 20*time.Second, 20*time.Millisecond, "subscription must enter provider verification")
 		require.Len(t, p.charges(), charges, "the card is never charged after the window")
 		var retries int
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+

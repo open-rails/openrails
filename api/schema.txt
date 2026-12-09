@@ -23,6 +23,7 @@ migration 0019_drop_merchant_cancel_windows_contract.up.sql sha256:b34693e58825a
 migration 0020_provider_schedules.up.sql sha256:a07feef6ef5ea0108f3a66264cf00a4931c0ece0fb23573208bb28373e4e1550
 migration 0021_product_access_pure_projection_contract.up.sql sha256:e7cb6cf780b495dc3cb14ea2edf68f379bc14684826c7464379b22154c4f54b6
 migration 0022_reconcile_cutover_contract.up.sql sha256:0ea8815b7a294f3e00bcc976ec11bad7eceb15ff4c5bdb3b0a9375c056c0ffb7
+migration 0023_drop_subscription_sync_status_contract.up.sql sha256:8a54900839bece4b01547387d75b6c511b5d06fb2c6d0aeb87b63006cc3d4e8c
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -3075,13 +3076,10 @@ table billing.subscription_changes
   column subscription_item_id uuid
   column from_sub_status text
   column to_sub_status text
-  column from_sync_status text
-  column to_sync_status text
   constraint subscription_changes_cancel_type_check CHECK ((cancel_type = ANY (ARRAY['user'::text, 'merchant'::text, 'expired'::text, 'chargeback'::text, 'upgrade'::text, 'provider'::text, 'abandoned'::text, 'unknown'::text])))
   constraint subscription_changes_from_price_id_fkey FOREIGN KEY (merchant_id, from_price_id) REFERENCES billing.prices(merchant_id, id) ON DELETE RESTRICT
   constraint subscription_changes_from_status_check CHECK ((from_status = ANY (ARRAY['active'::text, 'past_due'::text, 'ended'::text])))
   constraint subscription_changes_from_sub_status_check CHECK ((from_sub_status = ANY (ARRAY['retrying'::text, 'awaiting_method'::text, 'resumed_backlog'::text, 'issuer_deferred'::text, 'user_cancel'::text, 'merchant_cancel'::text, 'dunning_exhausted'::text, 'unpaid_cutoff'::text, 'provider_ended'::text, 'chargeback'::text, 'refund'::text, 'upgrade'::text, 'legacy_unknown'::text])))
-  constraint subscription_changes_from_sync_status_check CHECK ((from_sync_status = ANY (ARRAY['verified'::text, 'unverified'::text, 'unconfirmed'::text])))
   constraint subscription_changes_item_kind_check CHECK (((kind <> ALL (ARRAY['item_added'::text, 'item_updated'::text, 'item_removed'::text])) OR (subscription_item_id IS NOT NULL)))
   constraint subscription_changes_kind_check CHECK ((kind = ANY (ARRAY['status'::text, 'card_selection'::text, 'default_card'::text, 'access'::text, 'price'::text, 'renewal_missed'::text, 'terms'::text, 'price_migration_blocked'::text, 'pending_change'::text, 'item_added'::text, 'item_updated'::text, 'item_removed'::text, 'reactivation'::text])))
   constraint subscription_changes_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
@@ -3090,7 +3088,7 @@ table billing.subscription_changes
   constraint subscription_changes_price_migration_blocked_check CHECK (((kind <> 'price_migration_blocked'::text) OR ((price_migration_id IS NOT NULL) AND (from_price_id IS NOT NULL) AND (decision = ANY (ARRAY['rail_requires_user_action'::text, 'target_price_missing_rail_config'::text, 'rail_push_failed'::text, 'price_change_currency_mismatch'::text, 'price_change_target_archived'::text, 'calendar_change_unsupported'::text, 'nmi_interval_mismatch'::text, 'nmi_amount_not_cent_representable'::text, 'nmi_named_plan'::text, 'nmi_plan_payments_unknown'::text, 'nmi_schedule_missing'::text])))))
   constraint subscription_changes_price_migration_id_fkey FOREIGN KEY (merchant_id, price_migration_id) REFERENCES billing.price_migrations(merchant_id, id) ON DELETE RESTRICT
   constraint subscription_changes_reactivation_check CHECK (((kind <> 'reactivation'::text) OR (decision IS NOT NULL)))
-  constraint subscription_changes_real_transition_check CHECK (((kind <> 'status'::text) OR (from_status IS DISTINCT FROM to_status) OR (from_sub_status IS DISTINCT FROM to_sub_status) OR (from_sync_status IS DISTINCT FROM to_sync_status) OR (from_current_period_ends_at IS DISTINCT FROM to_current_period_ends_at) OR (decision = ANY (ARRAY['cancel'::text, 'resume'::text, 'reinstate'::text])) OR (cancel_type IS NOT NULL)))
+  constraint subscription_changes_real_transition_check CHECK (((kind <> 'status'::text) OR (from_status IS DISTINCT FROM to_status) OR (from_sub_status IS DISTINCT FROM to_sub_status) OR (from_current_period_ends_at IS DISTINCT FROM to_current_period_ends_at) OR (decision = ANY (ARRAY['cancel'::text, 'resume'::text, 'reinstate'::text])) OR (cancel_type IS NOT NULL)))
   constraint subscription_changes_reason_check CHECK ((reason <> ''::text))
   constraint subscription_changes_renewal_missed_check CHECK (((kind <> 'renewal_missed'::text) OR ((from_current_period_ends_at IS NOT NULL) AND (decision = ANY (ARRAY['provider_skipped'::text, 'provider_stalled'::text, 'provider_reversed'::text, 'provider_unrecorded'::text, 'schedule_gone'::text])))))
   constraint subscription_changes_status_check CHECK (((kind = 'status'::text) = (to_status IS NOT NULL)))
@@ -3101,7 +3099,6 @@ table billing.subscription_changes
   constraint subscription_changes_to_quantity_check CHECK (((to_quantity >= 1) AND (to_quantity <= 10000)))
   constraint subscription_changes_to_status_check CHECK ((to_status = ANY (ARRAY['active'::text, 'past_due'::text, 'ended'::text])))
   constraint subscription_changes_to_sub_status_check CHECK ((to_sub_status = ANY (ARRAY['retrying'::text, 'awaiting_method'::text, 'resumed_backlog'::text, 'issuer_deferred'::text, 'user_cancel'::text, 'merchant_cancel'::text, 'dunning_exhausted'::text, 'unpaid_cutoff'::text, 'provider_ended'::text, 'chargeback'::text, 'refund'::text, 'upgrade'::text, 'legacy_unknown'::text])))
-  constraint subscription_changes_to_sync_status_check CHECK ((to_sync_status = ANY (ARRAY['verified'::text, 'unverified'::text, 'unconfirmed'::text])))
   index CREATE INDEX subscription_changes_customer_cancel_idx ON billing.subscription_changes USING btree (occurred_at, merchant_id) WHERE ((kind = 'status'::text) AND (to_status = 'ended'::text) AND (origin = 'user'::text))
   index CREATE INDEX subscription_changes_occurred_at_idx ON billing.subscription_changes USING btree (merchant_id, occurred_at) WHERE (kind <> ALL (ARRAY['terms'::text, 'pending_change'::text]))
   index CREATE INDEX subscription_changes_pending_change_from_price_id_idx ON billing.subscription_changes USING btree (merchant_id, from_price_id) WHERE (kind = 'pending_change'::text)
@@ -3114,7 +3111,6 @@ table billing.subscription_changes
   index CREATE UNIQUE INDEX subscription_changes_renewal_missed_key ON billing.subscription_changes USING btree (merchant_id, subscription_id, from_current_period_ends_at) WHERE (kind = 'renewal_missed'::text)
   index CREATE INDEX subscription_changes_subscription_id_occurred_at_idx ON billing.subscription_changes USING btree (merchant_id, subscription_id, occurred_at, id)
   index CREATE INDEX subscription_changes_terms_idx ON billing.subscription_changes USING btree (merchant_id, subscription_id, to_due_at) WHERE (kind = 'terms'::text)
-  index CREATE INDEX subscription_changes_unverified_status_idx ON billing.subscription_changes USING btree (merchant_id, subscription_id) WHERE ((kind = 'status'::text) AND (to_sync_status = ANY (ARRAY['unverified'::text, 'unconfirmed'::text])))
   trigger CREATE TRIGGER immutable_subscription_changes BEFORE UPDATE ON billing.subscription_changes FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact()
   trigger CREATE TRIGGER retained_subscription_changes BEFORE DELETE ON billing.subscription_changes FOR EACH ROW EXECUTE FUNCTION billing.guard_retention_delete('occurred_at', '761 days')
 
@@ -3241,7 +3237,6 @@ table billing.subscriptions
   column provider_access_default_snapshot boolean NOT NULL DEFAULT false
   column rail_subscription_key text GENERATED ALWAYS AS (billing.rail_subscription_key(rail, rail_subscription_id)) STORED
   column checkout_session_id uuid
-  column provider_ended_at timestamp with time zone
   column provider_read_at timestamp with time zone
   column terms_source text
   column terms_price_id uuid
@@ -3261,7 +3256,6 @@ table billing.subscriptions
   column calendar_anchor_at timestamp with time zone
   column cancel_at_period_end boolean NOT NULL DEFAULT false
   column sub_status text
-  column sync_status text NOT NULL DEFAULT 'verified'::text
   constraint subscriptions_access_duration_hours_snapshot_check CHECK (((access_duration_hours_snapshot IS NULL) OR (access_duration_hours_snapshot > 0)))
   constraint subscriptions_calendar_anchor_check CHECK (((calendar_anchor_at IS NULL) OR (collection_policy = 'engine'::text)))
   constraint subscriptions_cancel_at_period_end_check CHECK (((NOT cancel_at_period_end) OR ((status = 'active'::text) AND (canceled_at IS NOT NULL) AND (cancel_type IS NOT NULL) AND (ended_at IS NULL) AND (current_period_ends_at IS NOT NULL))))
@@ -3287,7 +3281,6 @@ table billing.subscriptions
   constraint subscriptions_price_id_product_id_fkey FOREIGN KEY (merchant_id, price_id, product_id) REFERENCES billing.prices(merchant_id, id, product_id)
   constraint subscriptions_product_id_fkey FOREIGN KEY (merchant_id, product_id) REFERENCES billing.products(merchant_id, id)
   constraint subscriptions_provider_access_choice_check CHECK (((NOT provider_access_default_snapshot) OR (access_duration_hours_snapshot IS NULL)))
-  constraint subscriptions_provider_ended_canceled_check CHECK (((status = 'ended'::text) OR cancel_at_period_end OR (provider_ended_at IS NULL)))
   constraint subscriptions_psp_id_rail_fkey FOREIGN KEY (merchant_id, psp_id, rail) REFERENCES billing.psps(merchant_id, id, rail) ON DELETE RESTRICT
   constraint subscriptions_quantity_check CHECK (((quantity IS NULL) OR ((quantity >= 1) AND (collection_policy = 'engine'::text) AND (rail = ANY (ARRAY['nmi'::text, 'stripe'::text])))))
   constraint subscriptions_quantity_max_check CHECK ((quantity <= 10000))
@@ -3297,7 +3290,6 @@ table billing.subscriptions
   constraint subscriptions_status_check CHECK ((status = ANY (ARRAY['active'::text, 'past_due'::text, 'ended'::text])))
   constraint subscriptions_stop_pending_canceled_check CHECK (((status = 'ended'::text) OR cancel_at_period_end OR (deletion_scheduled_at IS NULL)))
   constraint subscriptions_sub_status_check CHECK ((((status = 'active'::text) AND (sub_status IS NULL)) OR ((status = 'past_due'::text) AND ((sub_status IS NULL) OR (sub_status = ANY (ARRAY['retrying'::text, 'awaiting_method'::text, 'resumed_backlog'::text, 'issuer_deferred'::text])))) OR ((status = 'ended'::text) AND (sub_status = ANY (ARRAY['user_cancel'::text, 'merchant_cancel'::text, 'dunning_exhausted'::text, 'unpaid_cutoff'::text, 'provider_ended'::text, 'chargeback'::text, 'refund'::text, 'upgrade'::text, 'legacy_unknown'::text])))))
-  constraint subscriptions_sync_status_check CHECK ((sync_status = ANY (ARRAY['verified'::text, 'unverified'::text, 'unconfirmed'::text])))
   constraint subscriptions_terms_amount_check CHECK ((terms_amount > 0))
   constraint subscriptions_terms_cadence_hours_check CHECK (((terms_cadence_hours >= 0) AND ((terms_cadence_hours % 24) = 0)))
   constraint subscriptions_terms_cadence_months_check CHECK (((terms_cadence_months >= 0) AND (terms_cadence_months <= 1200)))
@@ -3313,7 +3305,7 @@ table billing.subscriptions
   index CREATE INDEX subscriptions_created_at_id_idx ON billing.subscriptions USING btree (merchant_id, created_at DESC, id DESC) WHERE (deleted_at IS NULL)
   index CREATE INDEX subscriptions_current_period_ends_at_engine_due_global_idx ON billing.subscriptions USING btree (current_period_ends_at, merchant_id) WHERE ((collection_policy = 'engine'::text) AND ((status = 'active'::text) OR ((status = 'past_due'::text) AND (sub_status = 'awaiting_method'::text))) AND (deleted_at IS NULL))
   index CREATE INDEX subscriptions_current_period_ends_at_id_idx ON billing.subscriptions USING btree (merchant_id, current_period_ends_at, id) WHERE ((deleted_at IS NULL) AND (current_period_ends_at IS NOT NULL))
-  index CREATE INDEX subscriptions_current_period_ends_at_period_overdue_idx ON billing.subscriptions USING btree (current_period_ends_at) WHERE ((status = 'active'::text) AND (sync_status = 'verified'::text))
+  index CREATE INDEX subscriptions_current_period_ends_at_period_overdue_idx ON billing.subscriptions USING btree (current_period_ends_at) WHERE ((status = 'active'::text) AND ((collection_policy = 'engine'::text) OR (provider_read_at IS NOT NULL)))
   index CREATE INDEX subscriptions_customer_id_created_at_id_idx ON billing.subscriptions USING btree (merchant_id, customer_id, created_at DESC, id DESC) WHERE (deleted_at IS NULL)
   index CREATE UNIQUE INDEX subscriptions_customer_id_id_key ON billing.subscriptions USING btree (merchant_id, customer_id, id)
   index CREATE UNIQUE INDEX subscriptions_customer_id_product_id_key ON billing.subscriptions USING btree (merchant_id, customer_id, product_id) WHERE ((collection_policy = 'engine'::text) AND (deleted_at IS NULL) AND ((status = ANY (ARRAY['active'::text, 'past_due'::text])) OR (deletion_scheduled_at IS NOT NULL)))
@@ -3332,7 +3324,6 @@ table billing.subscriptions
   index CREATE UNIQUE INDEX subscriptions_psp_id_rail_subscription_key_key ON billing.subscriptions USING btree (merchant_id, psp_id, rail_subscription_key) WHERE ((rail_subscription_key IS NOT NULL) AND (deleted_at IS NULL))
   index CREATE INDEX subscriptions_started_at_idx ON billing.subscriptions USING btree (merchant_id, started_at)
   index CREATE INDEX subscriptions_status_idx ON billing.subscriptions USING btree (merchant_id, status, current_period_ends_at) WHERE ((deleted_at IS NULL) AND (status <> 'ended'::text))
-  index CREATE INDEX subscriptions_sync_status_unverified_idx ON billing.subscriptions USING btree (merchant_id, sync_status, updated_at) WHERE ((sync_status <> 'verified'::text) AND (deleted_at IS NULL))
   index CREATE INDEX subscriptions_unknown_terms_idx ON billing.subscriptions USING btree (merchant_id, psp_id, started_at) WHERE ((deleted_at IS NULL) AND ((price_id IS NULL) OR (started_at IS NULL)))
   trigger CREATE TRIGGER subscriptions_collection_policy_immutable BEFORE UPDATE OF collection_policy ON billing.subscriptions FOR EACH ROW EXECUTE FUNCTION billing.preserve_subscription_collection_policy()
   trigger CREATE TRIGGER sync_subscription_items_live_engine AFTER UPDATE OF status, deleted_at, deletion_scheduled_at, collection_policy ON billing.subscriptions FOR EACH ROW EXECUTE FUNCTION billing.sync_subscription_items_live_engine()

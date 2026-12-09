@@ -97,11 +97,11 @@ WHERE p.merchant_id=sqlc.arg(merchant_id)::uuid AND p.id=sqlc.arg(psp_id)::uuid;
 
 -- name: ReconcileListSubscriptionsByRails :many
 SELECT subscriptions.id, subscriptions.customer_id, subscriptions.price_id, subscriptions.product_id,
-       subscriptions.row_version, subscriptions.status, subscriptions.sub_status, subscriptions.sync_status, subscriptions.cancel_at_period_end, subscriptions.rail, subscriptions.collection_policy, subscriptions.rail_subscription_id,
+       subscriptions.row_version, subscriptions.status, subscriptions.sub_status, subscriptions.cancel_at_period_end, subscriptions.rail, subscriptions.collection_policy, subscriptions.rail_subscription_id,
        charged.id AS payment_method_id,
        subscriptions.current_period_starts_at, subscriptions.current_period_ends_at,
        subscriptions.started_at, subscriptions.ended_at, subscriptions.canceled_at, subscriptions.cancel_type,
-       subscriptions.deletion_scheduled_at, subscriptions.tier_group,
+       subscriptions.deletion_scheduled_at, subscriptions.tier_group, subscriptions.provider_read_at,
        (SELECT i.next_collection_attempt_at FROM billing.invoices i
          WHERE i.merchant_id = subscriptions.merchant_id AND i.subscription_id = subscriptions.id AND i.origin = 'subscription'
            AND i.subscription_bill_kind = 'renewal' AND i.collection_owner = subscriptions.collection_policy
@@ -223,20 +223,20 @@ WHERE prices.merchant_id = sqlc.arg(merchant_id)::uuid AND EXISTS (SELECT 1 FROM
 -- follows the product as on signup. Zero rows = already materialized.
 -- name: ReconcileMaterializeSubscription :many
 INSERT INTO billing.subscriptions (
-    merchant_id, price_id, product_id, status, sub_status, sync_status, rail, rail_subscription_id,
+    merchant_id, price_id, product_id, status, sub_status, rail, rail_subscription_id,
     current_period_starts_at, current_period_ends_at, started_at,
     access_duration_hours_snapshot, provider_access_default_snapshot, customer_id, psp_id, collection_policy, card_subscription,
-    tier_group, created_at, updated_at
+    tier_group, provider_read_at, created_at, updated_at
 )
 SELECT sqlc.arg(merchant_id)::uuid, pr.id, pr.product_id, sqlc.arg(status)::text,
        sqlc.narg(sub_status)::text,
-       COALESCE(NULLIF(sqlc.arg(sync_status)::text, ''), 'verified'),
        sqlc.arg(rail), NULLIF(sqlc.arg(rail_subscription_id)::text, ''),
        sqlc.narg(period_starts_at)::timestamptz,
        sqlc.narg(period_ends_at)::timestamptz,
        sqlc.arg(started_at)::timestamptz,
        pr.access_duration_hours, pr.provider_access_default, sqlc.arg(customer_id), sqlc.arg(psp_id)::uuid, COALESCE(NULLIF(sqlc.arg(collection_policy)::text,''),'provider'), sqlc.arg(card_subscription)::boolean,
        (SELECT tp.tier_group FROM billing.products tp WHERE tp.merchant_id = sqlc.arg(merchant_id)::uuid AND tp.id = pr.product_id FOR SHARE),
+       CASE WHEN COALESCE(NULLIF(sqlc.arg(collection_policy)::text,''),'provider') <> 'engine' THEN sqlc.arg(now)::timestamptz END,
        sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz
 FROM billing.prices pr
 JOIN billing.products p ON p.id = pr.product_id
@@ -275,17 +275,21 @@ SELECT DISTINCT d.merchant_id
 FROM (
     SELECT s.merchant_id, s.psp_id
       FROM billing.subscriptions s
-     WHERE s.status = 'active' AND s.sync_status = 'verified' AND NOT s.cancel_at_period_end
+     WHERE s.status = 'active' AND NOT s.cancel_at_period_end
        AND ((s.rail = 'nmi' AND s.current_period_ends_at < sqlc.arg(nmi_overdue_before)::timestamptz)
             OR (s.rail <> 'nmi' AND s.current_period_ends_at < sqlc.arg(overdue_before)::timestamptz))
        AND s.collection_policy <> 'engine'
        AND s.deleted_at IS NULL
+       AND NOT EXISTS (SELECT 1 FROM billing.psp_reads r
+                       WHERE r.merchant_id = s.merchant_id AND r.subscription_id = s.id AND 'unverified' = ANY(r.reasons))
     UNION ALL
     SELECT s.merchant_id, s.psp_id
       FROM billing.subscriptions s
-     WHERE s.status = 'past_due' AND s.sync_status = 'verified' AND s.collection_policy = 'provider' AND s.deleted_at IS NULL
+     WHERE s.status = 'past_due' AND s.collection_policy = 'provider' AND s.deleted_at IS NULL
        AND s.current_period_ends_at < sqlc.arg(overdue_before)::timestamptz
        AND (s.provider_read_at IS NULL OR s.provider_read_at < sqlc.arg(overdue_before)::timestamptz)
+       AND NOT EXISTS (SELECT 1 FROM billing.psp_reads r
+                       WHERE r.merchant_id = s.merchant_id AND r.subscription_id = s.id AND 'unverified' = ANY(r.reasons))
 ) d
 WHERE d.merchant_id > sqlc.arg(after_merchant_id)::uuid
   AND NOT EXISTS (SELECT 1 FROM billing.psp_sync_state f
@@ -311,9 +315,11 @@ SELECT s.id, s.psp_id, s.rail, s.status, s.current_period_ends_at
 FROM billing.subscriptions s
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   AND s.deleted_at IS NULL
-  AND ((s.status = 'active' AND s.sync_status = 'verified' AND NOT s.cancel_at_period_end AND s.collection_policy <> 'engine')
-       OR (s.status = 'past_due' AND s.sync_status = 'verified' AND s.collection_policy = 'provider'
+  AND ((s.status = 'active' AND NOT s.cancel_at_period_end AND s.collection_policy <> 'engine')
+       OR (s.status = 'past_due' AND s.collection_policy = 'provider'
            AND (s.provider_read_at IS NULL OR s.provider_read_at < sqlc.arg(overdue_before)::timestamptz)))
+  AND NOT EXISTS (SELECT 1 FROM billing.psp_reads r
+                  WHERE r.merchant_id = s.merchant_id AND r.subscription_id = s.id AND 'unverified' = ANY(r.reasons))
   AND NOT EXISTS (SELECT 1 FROM billing.psp_sync_state f
                   WHERE f.merchant_id = s.merchant_id AND f.psp_id = s.psp_id AND f.stale_since IS NOT NULL)
   AND ((s.rail = 'nmi' AND s.current_period_ends_at < sqlc.arg(nmi_overdue_before)::timestamptz)
@@ -496,16 +502,15 @@ JOIN billing.incidents n ON n.id = i.incident_id
    AND NOT ((i.type || chr(31) || i.key) = ANY(sqlc.arg(keep)::text[]));
 
 -- CROSS-MERCHANT: the merchants whose health incidents may have changed since
--- the last hourly pass: health incidents still open, unverified
--- subscriptions, engine renewals past their earliest allowance, provider
--- operations that changed or aged past the stuck threshold, and timed access
--- windows that lapsed. Index probes per merchant; ids in order after a cursor.
+-- the last hourly pass: health incidents still open, engine renewals past
+-- their earliest allowance, provider operations that changed or aged past the
+-- stuck threshold, and timed access windows that lapsed. Index probes per
+-- merchant; ids in order after a cursor.
 -- name: ListHealthMerchants :many
 SELECT m.id FROM billing.merchants m
 WHERE m.status = 'active' AND m.deleted_at IS NULL AND m.id > sqlc.arg(after_merchant_id)::uuid
   AND (EXISTS (SELECT 1 FROM billing.incidents f WHERE f.merchant_id = m.id AND f.type = ANY(sqlc.arg(types)::text[])
                AND f.state = 'open')
-    OR EXISTS (SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = m.id AND s.sync_status <> 'verified' AND s.deleted_at IS NULL)
     OR EXISTS (SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = m.id AND s.collection_policy = 'engine'
                AND s.status IN ('active', 'past_due') AND s.deleted_at IS NULL AND s.current_period_ends_at <= sqlc.arg(held_before)::timestamptz)
     OR EXISTS (SELECT 1 FROM billing.actions i WHERE i.merchant_id = m.id AND i.updated_at > sqlc.arg(active_since)::timestamptz)
@@ -532,29 +537,6 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   AND s.current_period_ends_at > s.current_period_starts_at
   AND s.current_period_ends_at + LEAST(interval '24 hours', GREATEST(interval '2 hours',
       (s.current_period_ends_at - s.current_period_starts_at) / 10)) <= sqlc.arg(now)::timestamptz;
-
--- LIFE life.unverified.*: unverified subscriptions with the instant they became
--- unverified (their status change; zero when no record of it is kept) and the
--- reads made of them while queued, oldest first, capped.
--- name: ListUnverifiedSubscriptions :many
-SELECT s.id, s.psp_id, s.rail, s.sync_status::text AS sync_status,
-       COALESCE(entered.occurred_at, '0001-01-01 00:00:00+00'::timestamptz)::timestamptz AS unverified_at,
-       COALESCE(v.attempts, 0)::int AS reads, v.last_read_at
-FROM billing.subscriptions s
-LEFT JOIN billing.psp_reads v ON v.merchant_id = s.merchant_id AND v.subscription_id = s.id AND 'unverified' = ANY(v.reasons)
-LEFT JOIN LATERAL (
-    SELECT c.occurred_at FROM billing.subscription_changes c
-    WHERE c.merchant_id = s.merchant_id AND c.subscription_id = s.id AND c.kind = 'status'
-      AND c.to_sync_status IN ('unverified', 'unconfirmed')
-      AND (c.from_sync_status IS NULL OR c.from_sync_status = 'verified')
-    ORDER BY c.occurred_at DESC, c.id DESC LIMIT 1
-) entered ON s.sync_status <> 'verified'
-WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
-  AND (sqlc.narg(customer_id)::uuid IS NULL OR s.customer_id = sqlc.narg(customer_id)::uuid)
-  AND s.deleted_at IS NULL
-  AND s.sync_status <> 'verified'
-ORDER BY 5, s.id
-LIMIT sqlc.arg(row_limit)::int;
 
 -- name: ListSubscriptionVaultRefs :many
 SELECT s.id,
