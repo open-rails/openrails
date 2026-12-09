@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/identity"
 	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
@@ -31,6 +32,7 @@ type Deps struct {
 	MerchantsFn  func() *merchants.Service
 	NMIClients   *NMIFactory
 	NMIClientsFn func() *NMIFactory
+	ContactsFn   func() identity.Directory
 	Log          *slog.Logger
 }
 
@@ -64,6 +66,13 @@ func (r *Rail) nmiClients() *NMIFactory {
 		return r.deps.NMIClientsFn()
 	}
 	return r.deps.NMIClients
+}
+
+func (r *Rail) contacts() identity.Directory {
+	if r == nil || r.deps.ContactsFn == nil {
+		return nil
+	}
+	return r.deps.ContactsFn()
 }
 func (r *Rail) resolveScope(ctx context.Context, target rails.PSPTarget) (merchants.PSPScope, error) {
 	svc := r.merchants()

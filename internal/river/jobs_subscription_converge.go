@@ -19,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/identity"
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -97,6 +98,7 @@ type SubscriptionConvergeWorker struct {
 	PaymentService               *payments.PaymentService
 	// Importer adopts live NMI subscriptions OpenRails does not hold.
 	Importer func() *pspimport.Importer
+	Contacts identity.Directory
 	Log      *slog.Logger
 }
 
@@ -178,6 +180,7 @@ func (w *SubscriptionConvergeWorker) convergeOne(ctx context.Context, args Subsc
 		SubscriptionRepo:             w.SubscriptionRepo,
 		SubscriptionLifecycleService: w.SubscriptionLifecycleService,
 		PaymentService:               w.PaymentService,
+		Contacts:                     w.Contacts,
 		Log:                          w.Log,
 	}
 	if w.Importer != nil {

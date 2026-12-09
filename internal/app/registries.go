@@ -8,6 +8,7 @@ import (
 	hscust "github.com/open-rails/openrails/internal/custodians/hyperswitch"
 	platformcust "github.com/open-rails/openrails/internal/custodians/platform"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/identity"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/railresolve"
@@ -29,6 +30,7 @@ func (r *Runtime) WireRails() {
 			DB:           r.DB,
 			MerchantsFn:  merchantsFn,
 			NMIClientsFn: func() *nmirail.NMIFactory { return r.NMIClients },
+			ContactsFn:   func() identity.Directory { return r.Contacts },
 			Log:          r.Log,
 		}),
 		ccbillrail.New(ccbillrail.Deps{

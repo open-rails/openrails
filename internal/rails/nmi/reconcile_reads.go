@@ -2,9 +2,11 @@ package nmi
 
 import (
 	"context"
+	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"strconv"
 	"strings"
@@ -14,10 +16,13 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/identity"
+	"github.com/open-rails/openrails/internal/incidents"
 	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -59,6 +64,7 @@ type vaultRead struct {
 type nmiPSPReader struct {
 	client      *nmiint.NMIClient
 	db          *db.DB
+	contacts    identity.Directory
 	rosterCache *vaultRosters
 	merchantID  uuid.UUID
 	pspID       uuid.UUID
@@ -190,6 +196,7 @@ func (n *nmiPSPReader) StreamBootstrap(ctx context.Context, opts reconcile.Strea
 			pageReader := &nmiPSPReader{
 				client:           n.client,
 				db:               n.db,
+				contacts:         n.contacts,
 				rosterCache:      n.rosterCache,
 				merchantID:       n.merchantID,
 				pspID:            n.pspID,
@@ -239,6 +246,25 @@ func (n *nmiPSPReader) StreamBootstrap(ctx context.Context, opts reconcile.Strea
 			n.subsErr = err
 		}
 		return res, err
+	}
+	if opts.LandGaps && n.db != nil && len(liveSubs) > 0 {
+		nonBook := make(map[string]nmiint.V5Subscription, len(liveSubs))
+		for id, s := range liveSubs {
+			if s.BookID() == "" {
+				nonBook[id] = s
+			}
+		}
+		rechecked, recheckedCusts, rErr := n.recheckWaitingOrphans(ctx, n.pspID, nonBook, n.now(), opts.DeferTransactions)
+		if rErr != nil && n.db.Log != nil {
+			n.db.Log.WarnContext(ctx, "psp reads: rechecking waiting NMI orphans after roster stream failed", "psp_id", n.pspID, logx.Err(rErr))
+		}
+		res.LandedGaps = append(res.LandedGaps, rechecked...)
+		for _, cid := range recheckedCusts {
+			if !landedCustSeen[cid] {
+				landedCustSeen[cid] = true
+				res.LandedGapCustomers = append(res.LandedGapCustomers, cid)
+			}
+		}
 	}
 	walked := opts.LandGaps && n.db != nil
 	n.rosterCache.putSubsMeta(n.merchantID, n.pspID, liveSubs, walked, opts.DeferTransactions, n.now())
@@ -440,7 +466,236 @@ func (n *nmiPSPReader) WalkRoster(ctx context.Context, psp uuid.UUID, now time.T
 		return nil, nil, nil
 	}
 	landed, _, rest, err := n.landRosterGaps(ctx, psp, byID, refs, now, false)
-	return landed, rest, err
+	if err != nil {
+		return landed, rest, err
+	}
+	rechecked, _, rErr := n.recheckWaitingOrphans(ctx, psp, byID, now, false)
+	landed = append(landed, rechecked...)
+	return landed, rest, rErr
+}
+
+// batchReadSchedules reads NMI's recurring report (report_type=recurring) for
+// refs in chunks of MaxQueryIDs, returning whatever records succeeded.
+func batchReadSchedules(ctx context.Context, client *nmiint.NMIClient, log *slog.Logger, refs []string) map[string]nmiint.ScheduleRecord {
+	out := make(map[string]nmiint.ScheduleRecord, len(refs))
+	if len(refs) == 0 || client == nil {
+		return out
+	}
+	for start := 0; start < len(refs); start += nmiint.MaxQueryIDs {
+		end := min(start+nmiint.MaxQueryIDs, len(refs))
+		got, err := client.ReadSchedules(nmiint.Bulk(ctx), refs[start:end])
+		if err != nil {
+			if log != nil {
+				log.WarnContext(ctx, "psp reads: recurring report email lookup for roster schedules failed; falling back to converge", "count", end-start, logx.Err(err))
+			}
+			if shouldAbortRead(ctx, err) {
+				break
+			}
+			continue
+		}
+		for id, rec := range got {
+			out[id] = rec
+		}
+	}
+	return out
+}
+
+// resolveRosterOwners resolves the unambiguous owner customer UUID for each ref
+// in refs: a vault with exactly 1 local owner wins immediately; a vault with >1
+// owners is never guessed; a vaultless schedule or a vault with 0 local owners
+// falls back to batched ReadSchedules + resolveCustomerByEmail (kept contacts +
+// wired identity.Directory).
+func (n *nmiPSPReader) resolveRosterOwners(ctx context.Context, q *gen.Queries, mid billing.MerchantID, psp uuid.UUID, byID map[string]nmiint.V5Subscription, refs []string) (map[string]uuid.UUID, error) {
+	ownerByRef := make(map[string]uuid.UUID, len(refs))
+	vaultCache := map[string][]uuid.UUID{}
+	var needEmail []string
+	for _, ref := range refs {
+		vault := strings.TrimSpace(byID[ref].CustomerVaultID)
+		if vault != "" {
+			owners, cached := vaultCache[vault]
+			if !cached {
+				var err error
+				owners, err = q.ListVaultOwners(ctx, gen.ListVaultOwnersParams{MerchantID: mid.UUID(), PspID: psp, Vault: vault})
+				if err != nil {
+					return ownerByRef, err
+				}
+				vaultCache[vault] = owners
+			}
+			switch len(owners) {
+			case 1:
+				ownerByRef[ref] = owners[0]
+			case 0:
+				needEmail = append(needEmail, ref)
+			}
+			continue
+		}
+		needEmail = append(needEmail, ref)
+	}
+	var logger *slog.Logger
+	if n.db != nil {
+		logger = n.db.Log
+	}
+	schedRecords := batchReadSchedules(ctx, n.client, logger, needEmail)
+	emailCache := map[string][]uuid.UUID{}
+	for _, ref := range needEmail {
+		email := strings.TrimSpace(schedRecords[ref].Email)
+		if email == "" {
+			continue
+		}
+		key := strings.ToLower(email)
+		owners, cached := emailCache[key]
+		if !cached {
+			var err error
+			owners, err = resolveCustomerByEmail(ctx, q, n.contacts, mid, email)
+			if err != nil {
+				if logger != nil {
+					logger.WarnContext(ctx, "psp reads: directory email attribution failed; leaving schedule for converge", "rail_subscription_id", ref, logx.Err(err))
+				}
+				continue
+			}
+			emailCache[key] = owners
+		}
+		if len(owners) == 1 {
+			ownerByRef[ref] = owners[0]
+		}
+	}
+	return ownerByRef, nil
+}
+
+// landRosterRecord validates that rec can land on a mapped price with a start
+// date, ensures the customer row exists (needed when matched through
+// identity.Directory before any local customer row exists), lands the schedule,
+// and optionally stamps provider_read_at.
+func (n *nmiPSPReader) landRosterRecord(ctx context.Context, mid billing.MerchantID, psp, owner uuid.UUID, rec nmiint.V5Subscription, now time.Time, stampRead bool) (uuid.UUID, string, error) {
+	terms := nmiTerms(rec, true, now)
+	price, why, err := reconcile.ProviderPrice(ctx, n.db.Gen(ctx), &models.Subscription{MerchantID: mid.UUID(), PspID: psp, Rail: models.RailNMI}, terms)
+	if err != nil {
+		return uuid.Nil, "", err
+	}
+	if price == nil {
+		return uuid.Nil, why, nil
+	}
+	if terms.StartedAt == nil {
+		return uuid.Nil, "NMI's record states no start and no approved charge dates it", nil
+	}
+	if err := n.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return db.EnsureCustomerRowQ(ctx, n.db.NewWithPgxTx(tx).Gen(ctx), mid.UUID(), owner)
+	}); err != nil {
+		return uuid.Nil, "", err
+	}
+	id, why, err := landNMIRecord(ctx, n.db, mid.UUID(), psp, owner, rec, true, nil, now)
+	if err != nil || id == uuid.Nil {
+		return id, why, err
+	}
+	if stampRead {
+		if sErr := n.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			return subscriptions.StampProviderRead(ctx, n.db.NewWithPgxTx(tx).Gen(ctx), mid.UUID(), id, now)
+		}); sErr != nil && n.db.Log != nil {
+			n.db.Log.WarnContext(ctx, "psp reads: could not stamp inline-landed roster gap", "subscription_id", id, logx.Err(sErr))
+		}
+	}
+	return id, "", nil
+}
+
+// recheckWaitingOrphans re-checks open NMI unattributed (customer_missing) and
+// unlinked-vault (customer.unlinked) subscription items flagged email_present=true
+// that are still live in byID, landing any whose customer now matches uniquely.
+// Landing inserts through subscriptionlog, which clears the orphan item.
+func (n *nmiPSPReader) recheckWaitingOrphans(ctx context.Context, psp uuid.UUID, byID map[string]nmiint.V5Subscription, now time.Time, stampRead bool) ([]uuid.UUID, []uuid.UUID, error) {
+	if n.db == nil || len(byID) == 0 {
+		return nil, nil, nil
+	}
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	q := n.db.Gen(ctx)
+	seen := map[string]struct{}{}
+	var waiting []string
+	collect := func(incidentType, prefix, exactSubject string) error {
+		rows, err := q.ListOpenItemsOnPSP(ctx, gen.ListOpenItemsOnPSPParams{
+			MerchantID: mid.UUID(),
+			Type:       incidentType,
+			PspID:      psp,
+			Prefix:     prefix,
+		})
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			if exactSubject != "" && row.Subject != exactSubject {
+				continue
+			}
+			if row.BillingIncidentItem.DismissedAt != nil {
+				continue
+			}
+			ref, ok := strings.CutPrefix(row.BillingIncidentItem.Key, string(blocks.OrphanSubscription)+":")
+			if !ok || ref == "" {
+				continue
+			}
+			if _, live := byID[ref]; !live {
+				continue
+			}
+			if _, dup := seen[ref]; dup {
+				continue
+			}
+			var body struct {
+				EmailPresent bool `json:"email_present"`
+			}
+			if err := json.Unmarshal(row.BillingIncidentItem.Body, &body); err != nil || !body.EmailPresent {
+				continue
+			}
+			seen[ref] = struct{}{}
+			waiting = append(waiting, ref)
+		}
+		return nil
+	}
+	if err := collect(blocks.Unattributed, "customer_missing", "customer_missing"); err != nil {
+		return nil, nil, err
+	}
+	if err := collect(incidents.OrphanUnplaced, string(blocks.KindCustomerUnlinked)+":", ""); err != nil {
+		return nil, nil, err
+	}
+	if len(waiting) == 0 {
+		return nil, nil, nil
+	}
+	ownerByRef, err := n.resolveRosterOwners(ctx, q, mid, psp, byID, waiting)
+	if err != nil {
+		return nil, nil, err
+	}
+	var landed []uuid.UUID
+	var landedCustomers []uuid.UUID
+	for _, ref := range waiting {
+		owner := ownerByRef[ref]
+		if owner == uuid.Nil {
+			continue
+		}
+		owned, err := blocks.ImportHolds(ctx, q, mid.UUID(), psp, ref)
+		if err != nil {
+			return landed, landedCustomers, err
+		}
+		if owned {
+			continue
+		}
+		id, why, err := n.landRosterRecord(ctx, mid, psp, owner, byID[ref], now, stampRead)
+		switch {
+		case err != nil:
+			if n.db.Log != nil {
+				n.db.Log.WarnContext(ctx, "psp reads: waiting NMI orphan did not land on recheck", "rail_subscription_id", ref, logx.Err(err))
+			}
+		case id == uuid.Nil:
+			if n.db.Log != nil {
+				n.db.Log.InfoContext(ctx, "psp reads: waiting NMI orphan skipped on recheck", "rail_subscription_id", ref, "why", why)
+			}
+		default:
+			if n.db.Log != nil {
+				n.db.Log.InfoContext(ctx, "psp reads: waiting NMI orphan landed on recheck", "rail_subscription_id", ref, "subscription_id", id, "customer_id", owner)
+			}
+			landed = append(landed, id)
+			landedCustomers = append(landedCustomers, owner)
+		}
+	}
+	return landed, landedCustomers, nil
 }
 
 // landRosterGaps lands live NMI schedules from byID/refs that OpenRails
@@ -458,74 +713,38 @@ func (n *nmiPSPReader) landRosterGaps(ctx context.Context, psp uuid.UUID, byID m
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	// Batch-read recurring report identity (email) for roster gaps whose v5
-	// payload omits customer_vault_id, so unique contact matches land inline.
-	var vaultless []string
-	for _, ref := range gaps {
-		if strings.TrimSpace(byID[ref].CustomerVaultID) == "" {
-			vaultless = append(vaultless, ref)
-		}
-	}
-	schedRecords := make(map[string]nmiint.ScheduleRecord, len(vaultless))
-	if len(vaultless) > 0 && n.client != nil {
-		for start := 0; start < len(vaultless); start += nmiint.MaxQueryIDs {
-			end := min(start+nmiint.MaxQueryIDs, len(vaultless))
-			got, rErr := n.client.ReadSchedules(nmiint.Bulk(ctx), vaultless[start:end])
-			if rErr != nil {
-				if n.db.Log != nil {
-					n.db.Log.WarnContext(ctx, "psp reads: recurring report email lookup for roster gaps failed; falling back to converge", "count", end-start, logx.Err(rErr))
-				}
-				if shouldAbortRead(ctx, rErr) {
-					break
-				}
-				continue
-			}
-			for id, rec := range got {
-				schedRecords[id] = rec
-			}
-		}
+	ownerByRef, err := n.resolveRosterOwners(ctx, q, mid, psp, byID, gaps)
+	if err != nil {
+		return nil, nil, gaps, err
 	}
 	var landed []uuid.UUID
 	var landedCustomers []uuid.UUID
 	var rest []string
 	for _, ref := range gaps {
-		rec := byID[ref]
-		var owners []uuid.UUID
-		if vault := strings.TrimSpace(rec.CustomerVaultID); vault != "" {
-			if owners, err = q.ListVaultOwners(ctx, gen.ListVaultOwnersParams{MerchantID: mid.UUID(), PspID: psp, Vault: vault}); err != nil {
-				return landed, landedCustomers, append(rest, ref), err
-			}
-		} else if email := strings.TrimSpace(schedRecords[ref].Email); email != "" {
-			if owners, err = q.ListCustomersByEmail(ctx, gen.ListCustomersByEmailParams{MerchantID: mid.UUID(), Email: email}); err != nil {
-				return landed, landedCustomers, append(rest, ref), err
-			}
-		}
+		owner := ownerByRef[ref]
 		owned, err := blocks.ImportHolds(ctx, q, mid.UUID(), psp, ref)
 		if err != nil {
 			return landed, landedCustomers, append(rest, ref), err
 		}
-		if len(owners) != 1 || owned {
+		if owner == uuid.Nil || owned {
 			rest = append(rest, ref)
 			continue
 		}
-		id, why, err := landNMIRecord(ctx, n.db, mid.UUID(), psp, owners[0], rec, true, nil, now)
+		id, why, err := n.landRosterRecord(ctx, mid, psp, owner, byID[ref], now, stampRead)
 		switch {
 		case err != nil:
-			n.db.Log.WarnContext(ctx, "psp reads: a roster gap did not land; converge reads it", "rail_subscription_id", ref, logx.Err(err))
+			if n.db.Log != nil {
+				n.db.Log.WarnContext(ctx, "psp reads: a roster gap did not land; converge reads it", "rail_subscription_id", ref, logx.Err(err))
+			}
 			rest = append(rest, ref)
 		case id == uuid.Nil:
-			n.db.Log.InfoContext(ctx, "psp reads: a roster gap is converged", "rail_subscription_id", ref, "why", why)
+			if n.db.Log != nil {
+				n.db.Log.InfoContext(ctx, "psp reads: a roster gap is converged", "rail_subscription_id", ref, "why", why)
+			}
 			rest = append(rest, ref)
 		default:
-			if stampRead {
-				if sErr := n.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-					return subscriptions.StampProviderRead(ctx, n.db.NewWithPgxTx(tx).Gen(ctx), mid.UUID(), id, now)
-				}); sErr != nil {
-					n.db.Log.WarnContext(ctx, "psp reads: could not stamp inline-landed roster gap", "subscription_id", id, logx.Err(sErr))
-				}
-			}
 			landed = append(landed, id)
-			landedCustomers = append(landedCustomers, owners[0])
+			landedCustomers = append(landedCustomers, owner)
 		}
 	}
 	return landed, landedCustomers, rest, nil

@@ -10,6 +10,7 @@ import (
 	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/identity"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/payments"
@@ -58,7 +59,10 @@ type ConvergeEnv struct {
 	// Adopter optionally adopts a live provider subscription OpenRails does not
 	// yet hold (e.g. *pspimport.Importer).
 	Adopter any
-	Log     *slog.Logger
+	// Contacts resolves customer email attribution across the host's live
+	// directory (e.g. AuthKit) and kept customer contacts.
+	Contacts identity.Directory
+	Log      *slog.Logger
 }
 
 // ObserveRequest names one provider catalog object an event announced.

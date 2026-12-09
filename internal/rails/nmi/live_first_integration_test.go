@@ -17,17 +17,22 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jonboulle/clockwork"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/identity"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/migrate"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/nmimock"
+	"github.com/open-rails/openrails/internal/pspimport"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
 )
 
@@ -331,6 +336,319 @@ func TestVaultlessNMIScheduleEmailFallback(t *testing.T) {
 			require.Equal(t, true, body["email_present"])
 			require.Equal(t, tc.matches, body["email_matches"])
 			require.Equal(t, tc.orderID, body["order_id"])
+		}
+		return nil
+	})
+	require.NoError(t, err)
+}
+
+type defaultTestMerchantConfig struct{}
+
+func (defaultTestMerchantConfig) MerchantSettings(context.Context, billing.MerchantID) (string, billing.MerchantSettings, error) {
+	return "test-merchant", billing.MerchantSettings{}, nil
+}
+func (defaultTestMerchantConfig) MerchantMessages(context.Context, billing.MerchantID) (billing.MessageSettings, error) {
+	return billing.MessageSettings{}, nil
+}
+func (defaultTestMerchantConfig) StoredCurrencies(context.Context, billing.MerchantID) ([]billing.PricingUnit, error) {
+	return nil, nil
+}
+func (defaultTestMerchantConfig) MerchantNotifications(context.Context, billing.MerchantID) (*billing.NotificationsConfig, error) {
+	return nil, nil
+}
+func (defaultTestMerchantConfig) MerchantEventNotices(context.Context, billing.MerchantID) (*billing.EventNoticesConfig, error) {
+	return nil, nil
+}
+func (defaultTestMerchantConfig) LoadMerchantConfig(context.Context, billing.MerchantID) error {
+	return nil
+}
+
+type noopRiverInserter struct{}
+
+func (noopRiverInserter) InsertTx(context.Context, pgx.Tx, river.JobArgs, *river.InsertOpts) (*rivertype.JobInsertResult, error) {
+	return &rivertype.JobInsertResult{Job: &rivertype.JobRow{ID: 1}}, nil
+}
+
+func (noopRiverInserter) InsertManyTx(_ context.Context, _ pgx.Tx, params []river.InsertManyParams) ([]*rivertype.JobInsertResult, error) {
+	out := make([]*rivertype.JobInsertResult, len(params))
+	for i := range params {
+		out[i] = &rivertype.JobInsertResult{Job: &rivertype.JobRow{ID: int64(i + 1)}}
+	}
+	return out, nil
+}
+
+func (noopRiverInserter) JobRetryTx(context.Context, pgx.Tx, int64) (*rivertype.JobRow, error) {
+	return &rivertype.JobRow{ID: 1}, nil
+}
+
+func (noopRiverInserter) JobListTx(context.Context, pgx.Tx, *river.JobListParams) (*river.JobListResult, error) {
+	return &river.JobListResult{}, nil
+}
+
+func (noopRiverInserter) JobDeleteTx(context.Context, pgx.Tx, int64) (*rivertype.JobRow, error) {
+	return &rivertype.JobRow{ID: 1}, nil
+}
+
+type fakeIdentityDirectory struct {
+	contacts []identity.Contact
+}
+
+func (f *fakeIdentityDirectory) Contacts(_ context.Context, _ billing.MerchantID, ids []uuid.UUID) (map[uuid.UUID]identity.Contact, error) {
+	want := make(map[uuid.UUID]bool, len(ids))
+	for _, id := range ids {
+		want[id] = true
+	}
+	out := map[uuid.UUID]identity.Contact{}
+	for _, c := range f.contacts {
+		if want[c.CustomerID] {
+			out[c.CustomerID] = c
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeIdentityDirectory) Search(_ context.Context, _ billing.MerchantID, query string, limit int) ([]identity.Contact, error) {
+	q := strings.ToLower(strings.TrimSpace(query))
+	var out []identity.Contact
+	for _, c := range f.contacts {
+		if len(out) >= limit {
+			break
+		}
+		if strings.Contains(strings.ToLower(c.Email), q) || strings.Contains(strings.ToLower(c.Username), q) || strings.Contains(strings.ToLower(c.Name), q) {
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeIdentityDirectory) SearchCustomers(ctx context.Context, mid billing.MerchantID, query string, limit int) ([]identity.Contact, error) {
+	return f.Search(ctx, mid, query, limit)
+}
+
+func TestNMIDirectoryEmailAttributionVaultFallbackAndOrphanRecheck(t *testing.T) {
+	database, schema := testNMIPostgres(t, "nmi_dir_recheck")
+	database.SetRiverJobInserter(noopRiverInserter{})
+	database.SetMerchantConfig(defaultTestMerchantConfig{})
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	start := now.Add(-15 * 24 * time.Hour).Truncate(24 * time.Hour)
+	nextBill := now.Add(15 * 24 * time.Hour).Truncate(24 * time.Hour)
+
+	gateway := nmimock.NewUnstarted(nmimock.Options{Clock: func() time.Time { return now }})
+	gateway.AddPlan(nmimock.Plan{ID: "monthly", Name: "Monthly", Amount: "23.00", Days: 30})
+
+	mid := billing.MerchantID(uuid.New())
+	pspID := uuid.New()
+	prodID := uuid.New()
+	priceID := uuid.New()
+
+	_, err := database.DataPool().Exec(t.Context(), `INSERT INTO billing.merchants (id, slug, status) VALUES ($1, $2, 'active')`, mid.UUID(), "nmi-d-"+uuid.NewString()[:8])
+	require.NoError(t, err)
+
+	// Directory-only customers: NO rows yet in billing.customers or billing.customer_contacts.
+	dirCustStream := uuid.New()
+	dirCustVaulted := uuid.New()
+	dirCustConverge := uuid.New()
+	dirCustLateOrphan := uuid.New()
+	dirCustLateVaulted := uuid.New()
+	// Substring trap: "not-alice@example.com" contains "alice@example.com", must NOT match!
+	dirCustSubstringTrap := uuid.New()
+
+	// Two customers sharing a vault: must NEVER guess via email fallback.
+	custVaultA := uuid.New()
+	custVaultB := uuid.New()
+	sharedVault := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "7777"})
+	unlinkedVaultMatch := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "8888"})
+	unlinkedVaultLate := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "6666"})
+	unlinkedVaultConverge := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "5555"})
+
+	// 1. Vaultless schedule whose owner exists ONLY in identity.Directory -> lands inline via StreamBootstrap.
+	schedDirStream := gateway.AddSchedule(nmimock.Schedule{Plan: "monthly", Amount: "23.00", Days: 30, Created: start, NextBilling: nextBill, Email: "alice@example.com", Order: "ord-dir-stream"})
+	// 2. Vaulted schedule with 0 vault owners whose owner exists ONLY in identity.Directory -> lands inline via StreamBootstrap.
+	schedVaultedFallback := gateway.AddSchedule(nmimock.Schedule{Vault: unlinkedVaultMatch, Plan: "monthly", Amount: "23.00", Days: 30, Created: start, NextBilling: nextBill, Email: "VaultOwner@Example.com", Order: "ord-vault-fallback"})
+	// 3. Vaulted schedule with 2 vault owners -> must NOT guess via email, stays in ConvergeGaps and parks in customer.unlinked.
+	schedVaultedMultiOwner := gateway.AddSchedule(nmimock.Schedule{Vault: sharedVault, Plan: "monthly", Amount: "23.00", Days: 30, Created: start, NextBilling: nextBill, Email: "alice@example.com", Order: "ord-vault-multi"})
+	// 4. Vaultless schedule for waiting orphan re-check (no customer yet at first).
+	schedLateOrphan := gateway.AddSchedule(nmimock.Schedule{Plan: "monthly", Amount: "23.00", Days: 30, Created: start, NextBilling: nextBill, Email: "late-orphan@example.com", Order: "ord-late-orphan"})
+	// 5. Vaulted schedule (0 vault owners) for waiting orphan re-check (no customer yet at first).
+	schedLateVaulted := gateway.AddSchedule(nmimock.Schedule{Vault: unlinkedVaultLate, Plan: "monthly", Amount: "23.00", Days: 30, Created: start, NextBilling: nextBill, Email: "late-vaulted@example.com", Order: "ord-late-vaulted"})
+
+	mctx := merchant.WithID(t.Context(), mid)
+	err = database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := gen.New(tx)
+		_, err := q.RegisterPSP(ctx, gen.RegisterPSPParams{
+			ID: pspID, MerchantID: mid.UUID(), Key: "nmi-main", Rail: "nmi", Environment: "test", AccountID: "gw-dir",
+		})
+		require.NoError(t, err)
+		require.NoError(t, q.EnsurePSPVault(ctx, gen.EnsurePSPVaultParams{MerchantID: mid.UUID(), PspID: pspID}))
+		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.products (merchant_id, id, key, display_name, tier_rank, archived) VALUES ($1, $2, 'pro', 'Pro', 0, false)`, mid.UUID(), prodID)
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx,
+			`INSERT INTO `+schema+`.prices (merchant_id, id, key, revision, edits, public_id, product_id, kind, archived, provider_owned, provider_psp_id, provider_snapshot, amount, currency, billing_interval_hours, provider_access_default, created_at, updated_at)
+			 VALUES ($1, $2, 'monthly', 1, 0, 'pro_monthly_v1', $3, 'fixed', false, true, $5::uuid, jsonb_build_object('psp_id', ($5::uuid)::text), 23000000, 'USD', 720, true, $4, $4)`,
+			mid.UUID(), priceID, prodID, now, pspID)
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx,
+			`INSERT INTO `+schema+`.price_psp_bindings (merchant_id, price_id, psp_id, rail, plan_id, configuration)
+			 VALUES ($1, $2, $3, 'nmi', 'monthly', '{}'::jsonb)`,
+			mid.UUID(), priceID, pspID)
+		require.NoError(t, err)
+		for _, cid := range []uuid.UUID{custVaultA, custVaultB} {
+			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.customers (merchant_id, id) VALUES ($1, $2)`, mid.UUID(), cid)
+			require.NoError(t, err)
+			_, err = q.CreatePaymentMethod(ctx, gen.CreatePaymentMethodParams{
+				ID: uuid.New(), MerchantID: mid.UUID(), CustomerID: cid, Rail: string(models.RailNMI),
+				RailCustomerRef: sharedVault, RailMethodRef: gateway.Vault(sharedVault).BillingID + "-" + cid.String()[:6], PspID: &pspID, CreatedAt: now, UpdatedAt: now,
+			})
+			require.NoError(t, err)
+		}
+		return nil
+	})
+	require.NoError(t, err)
+
+	dir := &fakeIdentityDirectory{
+		contacts: []identity.Contact{
+			{CustomerID: dirCustStream, Email: "ALICE@example.com"},
+			{CustomerID: dirCustSubstringTrap, Email: "not-alice@example.com"},
+			{CustomerID: dirCustVaulted, Email: "vaultowner@example.com"},
+			{CustomerID: dirCustConverge, Email: "converge-vault@example.com"},
+		},
+	}
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	client := newMockNMIClient(t, gateway)
+	rosters := &vaultRosters{}
+	reader := NewPSPReader(client, database, rosters, mid.UUID(), pspID, true, func() time.Time { return now }).(*nmiPSPReader)
+	reader.contacts = dir
+
+	nmiRail := New(Deps{DB: database, Log: logger})
+	importer := &pspimport.Importer{
+		DB:    database,
+		Rails: rails.NewRegistry(nmiRail),
+		Clock: clockwork.NewFakeClockAt(now),
+		Log:   logger,
+	}
+	convergeSvc := &NMIConvergeService{
+		DB:                           database,
+		Clock:                        clockwork.NewFakeClockAt(now),
+		Rail:                         string(models.RailNMI),
+		NMIClient:                    client,
+		PriceService:                 catalog.NewPriceService(database),
+		SubscriptionRepo:             subscriptions.NewSubscriptionRepo(database),
+		SubscriptionLifecycleService: subscriptions.NewSubscriptionLifecycleService(database, nil, nil, nil, nil, clockwork.NewFakeClockAt(now)),
+		Adopter:                      importer,
+		Contacts:                     dir,
+		Log:                          logger,
+	}
+
+	err = database.RunInMerchantConn(mctx, func(ctx context.Context) error {
+		// Step 1: StreamBootstrap lands both the directory-only vaultless schedule and
+		// the 0-owner vaulted schedule via ReadSchedules + identity.Directory,
+		// without tripping on the substring trap or guessing on the 2-owner vault.
+		res, err := reader.StreamBootstrap(ctx, reconcile.StreamingBootstrapOptions{LandGaps: true, DeferTransactions: true}, func([]string, reconcile.PSPReader) error {
+			return nil
+		})
+		require.NoError(t, err)
+		require.Len(t, res.LandedGaps, 2)
+		require.ElementsMatch(t, []uuid.UUID{dirCustStream, dirCustVaulted}, res.LandedGapCustomers)
+		require.ElementsMatch(t, []string{schedVaultedMultiOwner, schedLateOrphan, schedLateVaulted}, res.ConvergeGaps)
+
+		for _, tc := range []struct {
+			ref  string
+			want uuid.UUID
+		}{
+			{schedDirStream, dirCustStream},
+			{schedVaultedFallback, dirCustVaulted},
+		} {
+			var got uuid.UUID
+			require.NoError(t, database.DataPool().QueryRow(ctx,
+				`SELECT customer_id FROM `+schema+`.subscriptions WHERE merchant_id = $1 AND rail_subscription_id = $2`,
+				mid.UUID(), tc.ref).Scan(&got))
+			require.Equal(t, tc.want, got, "subscription %s must land on directory customer UUID", tc.ref)
+		}
+
+		// Step 2: Converge handles a new 0-owner vaulted schedule matching a directory-only
+		// customer (adopting cleanly), keeps a 2-owner vaulted schedule in customer.unlinked,
+		// and parks the two unmatched schedules with email_present=true.
+		schedConvergeVaulted := gateway.AddSchedule(nmimock.Schedule{Vault: unlinkedVaultConverge, Plan: "monthly", Amount: "23.00", Days: 30, Created: start, NextBilling: nextBill, Email: "converge-vault@example.com", Order: "ord-conv-vault"})
+		pctx := db.WithPSPID(ctx, pspID)
+
+		adoptedCust, err := convergeSvc.Converge(pctx, schedConvergeVaulted)
+		require.NoError(t, err)
+		require.Equal(t, dirCustConverge, adoptedCust, "converge must adopt 0-owner vaulted schedule via directory email match")
+
+		var convCust uuid.UUID
+		require.NoError(t, database.DataPool().QueryRow(ctx,
+			`SELECT customer_id FROM `+schema+`.subscriptions WHERE merchant_id = $1 AND rail_subscription_id = $2`,
+			mid.UUID(), schedConvergeVaulted).Scan(&convCust))
+		require.Equal(t, dirCustConverge, convCust)
+
+		// 2-owner vault must NOT fall back to email even though alice@example.com uniquely matches dirCustStream.
+		gotCust, err := convergeSvc.Converge(pctx, schedVaultedMultiOwner)
+		require.NoError(t, err)
+		require.Equal(t, uuid.Nil, gotCust)
+		var multiRaw []byte
+		require.NoError(t, database.DataPool().QueryRow(ctx,
+			`SELECT it.body FROM `+schema+`.incident_items it
+			 JOIN `+schema+`.incidents i ON i.id = it.incident_id
+			 WHERE i.merchant_id = $1 AND i.type = 'orphan.unplaced' AND it.key = $2 AND it.cleared_at IS NULL`,
+			mid.UUID(), "subscription:"+schedVaultedMultiOwner).Scan(&multiRaw))
+		var multiBody map[string]any
+		require.NoError(t, json.Unmarshal(multiRaw, &multiBody))
+		require.Equal(t, float64(2), multiBody["vault_owners"])
+		_, hasEmailPresent := multiBody["email_present"]
+		require.False(t, hasEmailPresent, "2-owner vault must not run email fallback")
+
+		// Park the two unmatched schedules (one vaultless -> orphan.unattributed, one 0-owner vault -> customer.unlinked).
+		gotCust, err = convergeSvc.Converge(pctx, schedLateOrphan)
+		require.NoError(t, err)
+		require.Equal(t, uuid.Nil, gotCust)
+		gotCust, err = convergeSvc.Converge(pctx, schedLateVaulted)
+		require.NoError(t, err)
+		require.Equal(t, uuid.Nil, gotCust)
+
+		// Step 3: Daily WalkRoster before the customers appear lands nothing and keeps both open.
+		dailyReader1 := NewPSPReader(client, database, &vaultRosters{}, mid.UUID(), pspID, false, func() time.Time { return now.Add(24 * time.Hour) }).(*nmiPSPReader)
+		dailyReader1.contacts = dir
+		landed1, rest1, err := dailyReader1.WalkRoster(ctx, pspID, now.Add(24*time.Hour))
+		require.NoError(t, err)
+		require.Empty(t, landed1)
+		require.Empty(t, rest1)
+
+		// Now both customers appear in identity.Directory (still no billing.customers / customer_contacts rows).
+		dir.contacts = append(dir.contacts,
+			identity.Contact{CustomerID: dirCustLateOrphan, Email: "late-orphan@example.com"},
+			identity.Contact{CustomerID: dirCustLateVaulted, Email: "late-vaulted@example.com"},
+		)
+
+		// Daily WalkRoster re-checks waiting email_present=true orphans, lands both, and clears their incidents!
+		dailyReader2 := NewPSPReader(client, database, &vaultRosters{}, mid.UUID(), pspID, false, func() time.Time { return now.Add(48 * time.Hour) }).(*nmiPSPReader)
+		dailyReader2.contacts = dir
+		landed2, rest2, err := dailyReader2.WalkRoster(ctx, pspID, now.Add(48*time.Hour))
+		require.NoError(t, err)
+		require.Len(t, landed2, 2, "both waiting orphans must land once customers appear in identity.Directory")
+		require.Empty(t, rest2)
+
+		for _, tc := range []struct {
+			ref          string
+			wantCust     uuid.UUID
+			incidentType string
+		}{
+			{schedLateOrphan, dirCustLateOrphan, "orphan.unattributed"},
+			{schedLateVaulted, dirCustLateVaulted, "orphan.unplaced"},
+		} {
+			var got uuid.UUID
+			require.NoError(t, database.DataPool().QueryRow(ctx,
+				`SELECT customer_id FROM `+schema+`.subscriptions WHERE merchant_id = $1 AND rail_subscription_id = $2`,
+				mid.UUID(), tc.ref).Scan(&got))
+			require.Equal(t, tc.wantCust, got)
+
+			var openCount int
+			require.NoError(t, database.DataPool().QueryRow(ctx,
+				`SELECT count(*) FROM `+schema+`.incident_items it
+				 JOIN `+schema+`.incidents i ON i.id = it.incident_id
+				 WHERE i.merchant_id = $1 AND i.type = $2 AND it.key = $3 AND it.cleared_at IS NULL`,
+				mid.UUID(), tc.incidentType, "subscription:"+tc.ref).Scan(&openCount))
+			require.Zero(t, openCount, "orphan item %s must be cleared after landing", tc.ref)
 		}
 		return nil
 	})

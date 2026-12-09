@@ -196,6 +196,7 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 		SubscriptionLifecycleService: r.SubscriptionLifecycleService,
 		PaymentService:               r.PaymentService,
 		Importer:                     r.PSPImporter,
+		Contacts:                     r.Contacts,
 		Log:                          r.Log,
 	}); err != nil {
 		return fmt.Errorf("add subscription converge worker: %w", err)

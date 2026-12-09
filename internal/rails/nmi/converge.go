@@ -12,10 +12,12 @@ import (
 
 	"database/sql"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/identity"
 	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -42,6 +44,10 @@ func (r *Rail) ConvergeSubscription(ctx context.Context, rawEnv any, req rails.S
 	if !found || client == nil {
 		return uuid.Nil, fmt.Errorf("converge: rail client not configured (nmi rail %q)", req.Rail)
 	}
+	contacts := env.Contacts
+	if contacts == nil {
+		contacts = r.contacts()
+	}
 	svc := &NMIConvergeService{
 		DB:                           env.DB,
 		Clock:                        env.Clock,
@@ -51,6 +57,7 @@ func (r *Rail) ConvergeSubscription(ctx context.Context, rawEnv any, req rails.S
 		SubscriptionRepo:             env.SubscriptionRepo,
 		SubscriptionLifecycleService: env.SubscriptionLifecycleService,
 		PaymentService:               env.PaymentService,
+		Contacts:                     contacts,
 		Log:                          env.Log,
 	}
 	if adopter, ok := env.Adopter.(*pspimport.Importer); ok && adopter != nil {
@@ -79,7 +86,10 @@ type NMIConvergeService struct {
 	PaymentService               *payments.PaymentService
 	// Adopter lands a live subscription OpenRails does not hold.
 	Adopter *pspimport.Importer
-	Log     *slog.Logger
+	// Contacts resolves customer email attribution across the host's live
+	// directory (e.g. AuthKit) and kept customer contacts.
+	Contacts identity.Directory
+	Log      *slog.Logger
 }
 
 func (s *NMIConvergeService) now() time.Time { return timeutil.FirstClock(s.Clock).Now() }
@@ -228,20 +238,28 @@ func (s *NMIConvergeService) convergeUnheld(ctx context.Context, rail, reference
 		return uuid.Nil, err
 	}
 	var owner uuid.UUID
+	q := s.DB.Gen(ctx)
 	if vault != "" {
-		owners, err := s.DB.Gen(ctx).ListVaultOwners(ctx, gen.ListVaultOwnersParams{MerchantID: mid.UUID(), PspID: pspID, Vault: vault})
+		vaultOwners, err := q.ListVaultOwners(ctx, gen.ListVaultOwnersParams{MerchantID: mid.UUID(), PspID: pspID, Vault: vault})
 		if err != nil {
 			return uuid.Nil, err
 		}
-		if len(owners) != 1 {
-			u.Facts["vault_owners"] = len(owners)
+		switch len(vaultOwners) {
+		case 1:
+			owner = vaultOwners[0]
+		case 0:
+			// Vault is unlinked in OpenRails: fall through to NMI's recurring
+			// report email attribution before parking in customer.unlinked.
+		default:
+			u.Facts["vault_owners"] = len(vaultOwners)
 			return uuid.Nil, u.Keep(ctx, s.DB, blocks.CustomerUnlinked(pspID, vault))
 		}
-		owner = owners[0]
-	} else {
-		// NMI v5 subscriptions frequently omit customer_vault_id; fall back to
-		// the Query API recurring report (report_type=recurring) for email
-		// attribution without storing raw PII in orphan facts.
+	}
+	if owner == uuid.Nil {
+		// NMI v5 subscriptions frequently omit customer_vault_id, or carry a
+		// vault not yet linked to a local customer; fall back to the Query API
+		// recurring report (report_type=recurring) for email attribution
+		// without storing raw PII in orphan facts.
 		records, err := s.NMIClient.ReadSchedules(ctx, []string{reference})
 		if err != nil {
 			return uuid.Nil, fmt.Errorf("nmi converge: read recurring schedule %s for owner lookup: %w", reference, err)
@@ -251,22 +269,26 @@ func (s *NMIConvergeService) convergeUnheld(ctx context.Context, rail, reference
 			u.Facts["order_id"] = rec.OrderID
 		}
 		email := strings.TrimSpace(rec.Email)
-		if email == "" {
+		var owners []uuid.UUID
+		if email != "" {
+			owners, err = resolveCustomerByEmail(ctx, q, s.Contacts, mid, email)
+			if err != nil {
+				return uuid.Nil, err
+			}
+		}
+		if len(owners) == 1 {
+			owner = owners[0]
+		} else {
+			if email != "" {
+				u.Facts["email_present"] = true
+				u.Facts["email_matches"] = len(owners)
+			}
+			if vault != "" {
+				u.Facts["vault_owners"] = 0
+				return uuid.Nil, u.Keep(ctx, s.DB, blocks.CustomerUnlinked(pspID, vault))
+			}
 			return uuid.Nil, u.Unattributed(ctx, s.DB, "customer_missing")
 		}
-		owners, err := s.DB.Gen(ctx).ListCustomersByEmail(ctx, gen.ListCustomersByEmailParams{
-			MerchantID: mid.UUID(),
-			Email:      email,
-		})
-		if err != nil {
-			return uuid.Nil, err
-		}
-		if len(owners) != 1 {
-			u.Facts["email_present"] = true
-			u.Facts["email_matches"] = len(owners)
-			return uuid.Nil, u.Unattributed(ctx, s.DB, "customer_missing")
-		}
-		owner = owners[0]
 	}
 	if held, err := webhooks.HeldByImport(ctx, s.DB, pspID, rail, reference); err != nil {
 		return uuid.Nil, err
@@ -289,6 +311,53 @@ func (s *NMIConvergeService) convergeUnheld(ctx context.Context, rail, reference
 		return uuid.Nil, fmt.Errorf("nmi converge: load adopted %s: %w", reference, err)
 	}
 	return s.convergeHeld(ctx, rail, sub, now)
+}
+
+// resolveCustomerByEmail matches an NMI schedule email (exact
+// case-insensitive) across kept billing.customer_contacts and the wired
+// identity.Directory (e.g. AuthKit), returning deduplicated customer UUIDs.
+// Callers adopt only when len == 1; 0 or >1 never guesses.
+func resolveCustomerByEmail(ctx context.Context, q *gen.Queries, dir identity.Directory, mid billing.MerchantID, email string) ([]uuid.UUID, error) {
+	email = strings.TrimSpace(email)
+	if email == "" {
+		return nil, nil
+	}
+	seen := map[uuid.UUID]struct{}{}
+	var owners []uuid.UUID
+	add := func(id uuid.UUID) {
+		if id == uuid.Nil {
+			return
+		}
+		if _, ok := seen[id]; ok {
+			return
+		}
+		seen[id] = struct{}{}
+		owners = append(owners, id)
+	}
+	if q != nil {
+		kept, err := q.ListCustomersByEmail(ctx, gen.ListCustomersByEmailParams{
+			MerchantID: mid.UUID(),
+			Email:      email,
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range kept {
+			add(id)
+		}
+	}
+	if dir != nil {
+		contacts, err := dir.Search(ctx, mid, email, 10)
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range contacts {
+			if strings.EqualFold(strings.TrimSpace(c.Email), email) {
+				add(c.CustomerID)
+			}
+		}
+	}
+	return owners, nil
 }
 
 // resolveNMISubscriptionByReference resolves an NMI event reference to the

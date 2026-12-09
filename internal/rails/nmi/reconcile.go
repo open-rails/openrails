@@ -81,13 +81,16 @@ func (r *Rail) NewPSPReader(req reconcile.ReaderRequest) reconcile.PSPReader {
 		return nil
 	}
 	reader := NewPSPReader(client, req.DB, &r.vaults, req.MerchantID, req.PSPID, req.Bootstrap, req.Now)
-	if nmiR, ok := reader.(*nmiPSPReader); ok && !req.Bootstrap && req.ReuseCachedRoster && nmiR.rosterCache != nil {
-		if cached, _, streamed, warm := nmiR.rosterCache.cachedSubsMeta(req.MerchantID, req.PSPID, nmiR.now()); warm {
-			nmiR.subs = func(context.Context) (map[string]nmiint.V5Subscription, error) {
-				return cached, nil
-			}
-			if streamed {
-				nmiR.streamCards = true
+	if nmiR, ok := reader.(*nmiPSPReader); ok {
+		nmiR.contacts = r.contacts()
+		if !req.Bootstrap && req.ReuseCachedRoster && nmiR.rosterCache != nil {
+			if cached, _, streamed, warm := nmiR.rosterCache.cachedSubsMeta(req.MerchantID, req.PSPID, nmiR.now()); warm {
+				nmiR.subs = func(context.Context) (map[string]nmiint.V5Subscription, error) {
+					return cached, nil
+				}
+				if streamed {
+					nmiR.streamCards = true
+				}
 			}
 		}
 	}
