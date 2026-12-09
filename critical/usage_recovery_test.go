@@ -16,10 +16,10 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	internalengine "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/erasure"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/modules/usagestreams"
-	"github.com/open-rails/openrails/internal/usageerasure"
 	"github.com/riverqueue/river"
 	"github.com/stretchr/testify/require"
 )
@@ -44,7 +44,7 @@ func awaitErasure(t *testing.T, events <-chan *river.Event) river.EventKind {
 	for {
 		select {
 		case event := <-events:
-			if event != nil && event.Job.Kind == usageerasure.Kind {
+			if event != nil && event.Job.Kind == erasure.KindUsage {
 				return event.Kind
 			}
 		case <-deadline.C:
