@@ -16,10 +16,6 @@ func ValidateInitialMembershipTerminal(in gen.BillingAction) error {
 	if err != nil {
 		return err
 	}
-	schedule, scheduled, err := LoadNMIEnrollmentReceipt(in)
-	if err != nil {
-		return err
-	}
 	receipt, paid, err := LoadCollectedReceipt(in)
 	if err != nil {
 		return err
@@ -51,8 +47,8 @@ func ValidateInitialMembershipTerminal(in gen.BillingAction) error {
 	landed := evidence.SubscriptionID == p.Terms.SubscriptionID || evidence.SubscriptionID == p.Terms.Membership()
 	switch in.Status {
 	case StatusSucceeded:
-		if refused || (p.NativeSchedule != nil) != scheduled || !evidence.Submitted || !landed || evidence.ProviderSubscriptionID != schedule.SubscriptionID() || evidence.Declined || evidence.NotExecuted || evidence.RequestRefused || (p.Terms.Amount > 0) != paid {
-			return errors.New("initial terminal result contradicts accepted schedule and payment custody")
+		if refused || !evidence.Submitted || !landed || evidence.ProviderSubscriptionID != "" || evidence.Declined || evidence.NotExecuted || evidence.RequestRefused || (p.Terms.Amount > 0) != paid {
+			return errors.New("initial terminal result contradicts accepted payment custody")
 		}
 		if paid && evidence.TransactionID != receipt.TransactionID() || !paid && evidence.TransactionID != "" {
 			return errors.New("initial terminal result has another payment")
@@ -67,7 +63,7 @@ func ValidateInitialMembershipTerminal(in gen.BillingAction) error {
 		expectedStripeFailure, _ := refusal.Outcome().Evidence["failure_code"].(string)
 		declined := refusal.data.Kind == "provider_declined" || refusal.data.Kind == "stripe_canceled"
 		submittedExpected := declined || refusal.data.Kind == "not_dispatched" || refusal.data.Kind == "stripe_unconfirmed"
-		if evidence.StripePaymentIntentID != refusal.data.StripePaymentIntentID || evidence.StripeFailureCode != expectedStripeFailure || scheduled || paid || evidence.RequestRefused || evidence.Declined != declined || evidence.NotExecuted == declined || evidence.Submitted != submittedExpected || evidence.ResponseCode != refusal.data.ResponseCode || evidence.LocalizationID != refusal.data.LocalizationID || evidence.SubscriptionID != uuid.Nil || evidence.ProviderSubscriptionID != "" || evidence.TransactionID != "" {
+		if evidence.StripePaymentIntentID != refusal.data.StripePaymentIntentID || evidence.StripeFailureCode != expectedStripeFailure || paid || evidence.RequestRefused || evidence.Declined != declined || evidence.NotExecuted == declined || evidence.Submitted != submittedExpected || evidence.ResponseCode != refusal.data.ResponseCode || evidence.LocalizationID != refusal.data.LocalizationID || evidence.SubscriptionID != uuid.Nil || evidence.ProviderSubscriptionID != "" || evidence.TransactionID != "" {
 			return errors.New("initial refusal contradicts provider custody or its submission fence")
 		}
 	default:

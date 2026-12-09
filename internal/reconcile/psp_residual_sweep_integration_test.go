@@ -340,7 +340,7 @@ func TestSixPointCertaintyGuardsAndMRRConsistency(t *testing.T) {
 					&row.ID, &row.PriceID, &row.ProductID, &row.Status, &row.Rail, &row.CollectionPolicy,
 					&row.CardSubscription, &row.RailSubscriptionID, &row.PaymentMethodID,
 					&row.CurrentPeriodStartsAt, &row.CurrentPeriodEndsAt, &row.StartedAt, &row.EndedAt,
-					&row.CanceledAt, &row.CancelType, &row.ProviderOrderRef, &row.CreatedAt, &row.UpdatedAt,
+					&row.CanceledAt, &row.CancelType, &row.CreatedAt, &row.UpdatedAt,
 					&row.TierGroup, &row.DeletionScheduledAt, &row.MerchantID, &row.CustomerID, &row.PspID,
 					&row.DeletedAt, &row.RowVersion, &row.AccessDurationHoursSnapshot, &row.Quantity,
 					&row.ProviderAccessDefaultSnapshot, &row.RailSubscriptionKey, &row.CheckoutSessionID,

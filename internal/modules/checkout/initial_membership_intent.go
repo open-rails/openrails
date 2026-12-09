@@ -3,12 +3,10 @@ package checkout
 import (
 	"bytes"
 	"context"
-	"crypto/md5"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
-	"reflect"
 	"strings"
 	"time"
 
@@ -20,7 +18,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/intents"
-	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -137,12 +134,6 @@ func (h *InitialMembershipIntentHandler) Execute(ctx context.Context, in gen.Bil
 	if err != nil {
 		return intents.Ambiguous(err.Error())
 	}
-	if p.NativeSchedule != nil {
-		// Existing submitted operations took the Verify path above. An unsent
-		// historical acceptance is refused under the canonical completion lock;
-		// its accepted payload and history remain intact and no schedule starts.
-		return h.complete(ctx, in, intents.TerminalWithEvidence("new provider schedules are no longer started", map[string]any{"not_executed": true}))
-	}
 	if in.Rail == "stripe" {
 		return h.executeStripeInitial(ctx, in, p)
 	}
@@ -173,7 +164,7 @@ func (h *InitialMembershipIntentHandler) Execute(ctx context.Context, in gen.Bil
 		}
 	} else if _, err = checkoutRail.VerifySingleCardVault(ctx, target, p.Instrument.RailCustomerRef, p.Instrument.RailMethodRef); err != nil {
 		return intents.Parked("enrollment instrument readback unavailable or unqualified")
-	} else if p.Terms.CollectionPolicy == models.CollectionPolicyEngine {
+	} else {
 		// Its vault read precedes the fence: a failure sent nothing.
 		engine, ok := rails.As[rails.RecurringEngineAdapter](h.railRegistry(), target.Rail)
 		if !ok {
@@ -201,7 +192,7 @@ func (h *InitialMembershipIntentHandler) Execute(ctx context.Context, in gen.Bil
 		if p.Staff != nil {
 			execute = proxy.ChargeRecurringMIT
 		}
-		result, refusal, err := execute(ctx, charge.Request{Instrument: charge.Instrument{Rail: "nmi", CustomerRef: p.Instrument.RailCustomerRef, MethodRef: p.Instrument.RailMethodRef}, AmountMinor: minor, Currency: p.Terms.Currency, OrderRef: intents.NMIEnrollmentOrder(in), Context: mode})
+		result, refusal, err := execute(ctx, charge.Request{Instrument: charge.Instrument{Rail: "nmi", CustomerRef: p.Instrument.RailCustomerRef, MethodRef: p.Instrument.RailMethodRef}, AmountMinor: minor, Currency: p.Terms.Currency, OrderRef: payments.NMISaleOrderReference(in.ID, p.E2ERunID), Context: mode})
 		if errors.Is(err, charge.ErrNotDispatched) {
 			return h.completeInitialNonexecution(ctx, in, proof)
 		}
@@ -227,7 +218,7 @@ func (h *InitialMembershipIntentHandler) Execute(ctx context.Context, in gen.Bil
 		if p.Staff != nil {
 			execute = direct.ChargeRecurringMIT
 		}
-		result, refusal, err := execute(ctx, charge.Request{Instrument: charge.Instrument{Rail: "nmi", CustomerRef: p.Instrument.RailCustomerRef, MethodRef: p.Instrument.RailMethodRef}, AmountMinor: minor, Currency: p.Terms.Currency, OrderRef: intents.NMIEnrollmentOrder(in), Context: mode})
+		result, refusal, err := execute(ctx, charge.Request{Instrument: charge.Instrument{Rail: "nmi", CustomerRef: p.Instrument.RailCustomerRef, MethodRef: p.Instrument.RailMethodRef}, AmountMinor: minor, Currency: p.Terms.Currency, OrderRef: payments.NMISaleOrderReference(in.ID, p.E2ERunID), Context: mode})
 		if errors.Is(err, charge.ErrNotDispatched) {
 			return h.completeInitialNonexecution(ctx, in, proof)
 		}
@@ -248,7 +239,7 @@ func (h *InitialMembershipIntentHandler) Execute(ctx context.Context, in gen.Bil
 		}
 		return h.Verify(ctx, in)
 	}
-	return intents.Ambiguous("new provider schedules are no longer started")
+	return intents.Ambiguous("initial membership has no charge executor")
 }
 
 func (h *InitialMembershipIntentHandler) Verify(ctx context.Context, in gen.BillingAction) intents.Outcome {
@@ -264,15 +255,11 @@ func (h *InitialMembershipIntentHandler) Verify(ctx context.Context, in gen.Bill
 	if err != nil {
 		return intents.Ambiguous(err.Error())
 	}
-	schedule, scheduled, err := intents.LoadNMIEnrollmentReceipt(in)
-	if err != nil {
-		return intents.Ambiguous(err.Error())
-	}
 	_, paid, err := intents.LoadCollectedReceipt(in)
 	if err != nil {
 		return intents.Ambiguous(err.Error())
 	}
-	if (p.NativeSchedule != nil && scheduled || p.NativeSchedule == nil && !scheduled) && (p.Terms.Amount == 0 || paid) {
+	if p.Terms.Amount == 0 || paid {
 		return h.complete(ctx, in, intents.Succeeded(nil))
 	}
 	var progress map[string]any
@@ -299,58 +286,20 @@ func (h *InitialMembershipIntentHandler) Verify(ctx context.Context, in gen.Bill
 	if err != nil {
 		return intents.Ambiguous(err.Error())
 	}
-	store := intents.NewStore(h.database())
-	var paymentErr error
 	if p.Terms.Amount > 0 && !paid {
-		paymentErr = h.retainInitialPayment(ctx, in, checkoutRail, target)
-	}
-	if p.NativeSchedule == nil {
-		if paymentErr != nil {
-			return intents.Ambiguous(paymentErr.Error())
-		}
-		return h.complete(ctx, in, intents.Succeeded(nil))
-	}
-	if !scheduled {
-		refs := []string{intents.EvidenceString(in, "provider_subscription_id")}
-		if refs[0] == "" {
-			roster, err := scanRemoteSubscriptions(db.WithPSPID(ctx, *in.PspID), h.Collector.deps.subscriptions, checkoutRail, target, "nmi", p.Instrument.RailCustomerRef, p.NativeSchedule.PlanID, intents.NMIEnrollmentOrder(in))
-			if err != nil {
-				return intents.Ambiguous(err.Error())
-			}
-			refs = append(roster.registered, roster.unregistered...)
-		}
-		matches := 0
-		for _, ref := range refs {
-			if ref == "" {
-				continue
-			}
-			candidate, found, err := intents.ReadNMIEnrollmentReceipt(ctx, in, h.railRegistry(), ref)
-			if err != nil || !found {
-				continue
-			}
-			matches++
-			schedule = candidate
-		}
-		if matches != 1 {
-			return intents.AmbiguousWithEvidence("native enrollment has no unique qualified schedule receipt", map[string]any{"candidate_subscription_ids": refs})
-		}
-		schedule, err = store.RetainNMIEnrollmentReceipt(ctx, in, schedule)
-		if err != nil {
+		if err := h.retainInitialPayment(ctx, in, p, checkoutRail, target); err != nil {
 			return intents.Ambiguous(err.Error())
 		}
 	}
-	if paymentErr != nil {
-		return intents.Ambiguous(paymentErr.Error())
-	}
-	return h.complete(ctx, in, intents.Succeeded(map[string]any{"provider_subscription_id": schedule.SubscriptionID()}))
+	return h.complete(ctx, in, intents.Succeeded(nil))
 }
 
-func (h *InitialMembershipIntentHandler) retainInitialPayment(ctx context.Context, in gen.BillingAction, checkoutRail rails.CardCheckoutAdapter, target rails.PSPTarget) error {
+func (h *InitialMembershipIntentHandler) retainInitialPayment(ctx context.Context, in gen.BillingAction, p InitialMembershipPayload, checkoutRail rails.CardCheckoutAdapter, target rails.PSPTarget) error {
 	var err error
 	ref := intents.EvidenceString(in, "transaction_id")
 	if ref == "" {
 		var found bool
-		ref, found, err = checkoutRail.FindSuccessfulSaleByOrder(ctx, target, intents.NMIEnrollmentOrder(in))
+		ref, found, err = checkoutRail.FindSuccessfulSaleByOrder(ctx, target, payments.NMISaleOrderReference(in.ID, p.E2ERunID))
 		if err != nil || !found {
 			return errors.New("initial payment has no qualified transaction candidate")
 		}
@@ -390,9 +339,8 @@ func (h *InitialMembershipIntentHandler) Resolve(ctx context.Context, in gen.Bil
 		return h.complete(ctx, current, intents.TerminalWithEvidence("enrollment was never submitted", map[string]any{"not_executed": true})), nil
 	}
 	if strings.TrimSpace(resolution.ProviderReference) == "" {
-		return intents.Outcome{}, intents.RejectResolution("exact schedule reference required")
+		return intents.Outcome{}, intents.RejectResolution("exact payment reference required")
 	}
-	p, _ := decodeInitialMembershipPayload(in)
 	if in.Rail == "stripe" {
 		if _, _, err := h.stripeEngine(in); err != nil {
 			return intents.Outcome{}, err
@@ -409,21 +357,11 @@ func (h *InitialMembershipIntentHandler) Resolve(ctx context.Context, in gen.Bil
 	if _, _, err := h.cardCheckout(in); err != nil {
 		return intents.Outcome{}, err
 	}
-	if p.NativeSchedule == nil {
-		receipt, found, err := intents.ReadNMICollectionReceipt(ctx, in, h.railRegistry(), resolution.ProviderReference)
-		if err != nil || !found {
-			return intents.Outcome{}, intents.RejectResolution("payment does not prove accepted membership")
-		}
-		if _, err := intents.NewStore(h.database()).RetainCollectedReceipt(ctx, in, receipt); err != nil {
-			return intents.Outcome{}, err
-		}
-		return h.Verify(ctx, in), nil
-	}
-	schedule, found, err := intents.ReadNMIEnrollmentReceipt(ctx, in, h.railRegistry(), resolution.ProviderReference)
+	receipt, found, err := intents.ReadNMICollectionReceipt(ctx, in, h.railRegistry(), resolution.ProviderReference)
 	if err != nil || !found {
-		return intents.Outcome{}, intents.RejectResolution("schedule does not prove accepted enrollment")
+		return intents.Outcome{}, intents.RejectResolution("payment does not prove accepted membership")
 	}
-	if _, err = intents.NewStore(h.database()).RetainNMIEnrollmentReceipt(ctx, in, schedule); err != nil {
+	if _, err := intents.NewStore(h.database()).RetainCollectedReceipt(ctx, in, receipt); err != nil {
 		return intents.Outcome{}, err
 	}
 	return h.Verify(ctx, in), nil
@@ -448,10 +386,6 @@ func (h *InitialMembershipIntentHandler) complete(ctx context.Context, in gen.Bi
 		}
 		if current.PspID == nil || *current.PspID != *in.PspID || current.IdempotencyKey != in.IdempotencyKey || !bytes.Equal(current.Payload, in.Payload) {
 			return errors.New("initial completion differs from accepted operation")
-		}
-		schedule, scheduled, err := intents.LoadNMIEnrollmentReceipt(current)
-		if err != nil {
-			return err
 		}
 		receipt, paid, err := intents.LoadCollectedReceipt(current)
 		if err != nil {
@@ -482,10 +416,10 @@ func (h *InitialMembershipIntentHandler) complete(ctx context.Context, in gen.Bi
 			outcome = refusal.Outcome()
 		}
 
-		if success && ((p.NativeSchedule != nil) != scheduled || (p.Terms.Amount > 0) != paid) {
-			return errors.New("initial completion lacks exact required schedule/payment receipts")
+		if success && (p.Terms.Amount > 0) != paid {
+			return errors.New("initial completion lacks exact required payment receipt")
 		}
-		if !success && (scheduled || paid) {
+		if !success && paid {
 			return errors.New("qualified provider effects cannot be refused")
 		}
 		var evidence map[string]any
@@ -566,7 +500,7 @@ func (h *InitialMembershipIntentHandler) complete(ctx context.Context, in gen.Bi
 			if paid {
 				transaction = receipt.TransactionID()
 			}
-			order := intents.NMIEnrollmentOrder(in)
+			order := payments.NMISaleOrderReference(in.ID, p.E2ERunID)
 			metadata := map[string]any{"order_id": order, "provider_transaction_id": transaction}
 			evidence["subscription_id"], evidence["provider_subscription_id"], evidence["transaction_id"], evidence["status"] = p.Terms.Membership().String(), "", transaction, "success"
 			evidence["message"] = "Upgraded to " + p.Terms.ProductName
@@ -596,28 +530,16 @@ func (h *InitialMembershipIntentHandler) complete(ctx context.Context, in gen.Bi
 				}
 			}
 		} else if success {
-			providerSub := schedule.SubscriptionID()
 			transaction := ""
 			if paid {
 				transaction = receipt.TransactionID()
 			}
-			order := intents.NMIEnrollmentOrder(in)
+			order := payments.NMISaleOrderReference(in.ID, p.E2ERunID)
 			metadata := p.Staff.Metadata(map[string]any{"order_id": order, "provider_transaction_id": transaction})
-			if !rails.IsNMI(models.Rail(in.Rail)) || providerSub == "" {
-				order = "" // only an NMI schedule's first sale names its order before its schedule
-			}
 			if reversal := receipt.ReversalKind(); reversal != "" {
 				metadata["initial_payment_reversal"] = reversal
 			}
-			var canonicalPriceID *uuid.UUID
-			if p.NativeSchedule != nil {
-				id, err := nativeEnrollmentCanonicalPrice(ctx, d, p)
-				if err != nil {
-					return err
-				}
-				canonicalPriceID = &id
-			}
-			created, _, err := h.Collector.deps.lifecycle.CreateMembershipTx(ctx, d, &subscriptions.CreateMembershipParams{Prepared: &p.Terms, CanonicalPriceID: canonicalPriceID, PaymentCustodian: p.Instrument.Custodian, InitialPaymentReversal: receipt.ReversalKind(), UserID: p.Terms.CustomerID.String(), PriceID: p.Terms.PriceID, Rail: models.Rail(in.Rail), RailSubscriptionID: &providerSub, TransactionID: transaction, Amount: p.Terms.Amount, AmountProvided: true, Currency: p.Terms.Currency, PurchasedAt: &p.Terms.AcceptedAt, PaymentMetadata: metadata, ProviderOrderRef: order})
+			created, _, err := h.Collector.deps.lifecycle.CreateMembershipTx(ctx, d, &subscriptions.CreateMembershipParams{Prepared: &p.Terms, PaymentCustodian: p.Instrument.Custodian, InitialPaymentReversal: receipt.ReversalKind(), UserID: p.Terms.CustomerID.String(), PriceID: p.Terms.PriceID, Rail: models.Rail(in.Rail), TransactionID: transaction, Amount: p.Terms.Amount, AmountProvided: true, Currency: p.Terms.Currency, PurchasedAt: &p.Terms.AcceptedAt, PaymentMetadata: metadata})
 			if err != nil {
 				return err
 			}
@@ -642,7 +564,7 @@ func (h *InitialMembershipIntentHandler) complete(ctx context.Context, in gen.Bi
 			if _, err := payments.CreateMandate(ctx, d.Gen(ctx), enrollmentMandate(in, p, receipt, paid, transaction)); err != nil {
 				return err
 			}
-			evidence["subscription_id"], evidence["provider_subscription_id"], evidence["transaction_id"], evidence["status"], evidence["message"] = p.Terms.SubscriptionID.String(), providerSub, transaction, "success", "Subscription created successfully"
+			evidence["subscription_id"], evidence["provider_subscription_id"], evidence["transaction_id"], evidence["status"], evidence["message"] = p.Terms.SubscriptionID.String(), "", transaction, "success", "Subscription created successfully"
 			if receipt.ReversalKind() != "" {
 				evidence["message"] = "Payment recorded; enrollment canceled after provider reversal"
 			}
@@ -678,78 +600,6 @@ func (h *InitialMembershipIntentHandler) complete(ctx context.Context, in gen.Bi
 		return intents.Ambiguous("initial receipts retained; local completion pending: " + err.Error())
 	}
 	return outcome
-}
-
-// nativeEnrollmentCanonicalPrice projects only a repaired agreement. The
-// accepted operation, its bill, and its payment keep their original price ID.
-// The migration's exact original-price/account pair is the only projection;
-// a current PSP label or a newer provider price cannot replace that authority.
-func nativeEnrollmentCanonicalPrice(ctx context.Context, d *db.DB, p InitialMembershipPayload) (uuid.UUID, error) {
-	if p.NativeSchedule == nil || p.Terms.CollectionPolicy == models.CollectionPolicyEngine {
-		return uuid.Nil, errors.New("native provider projection requires its accepted schedule")
-	}
-	prices := catalog.NewPriceService(d)
-	original, err := prices.GetByID(ctx, p.Terms.PriceID)
-	if err != nil {
-		return uuid.Nil, fmt.Errorf("read accepted native price: %w", err)
-	}
-	cadence := original.BillingIntervalHours
-	if original.ProviderOwned {
-		cadence = original.ProviderBillingInterval()
-	}
-	if original.ProductID != p.Terms.ProductID || original.Amount != p.Terms.RecurringAmount || original.Currency != p.Terms.Currency || cadence == nil || p.Terms.RecurringIntervalHours == nil || int64(*cadence) != int64(p.NativeSchedule.DayFrequency)*24 || *cadence != *p.Terms.RecurringIntervalHours {
-		return uuid.Nil, errors.New("accepted native price contradicts its frozen product, money or cadence")
-	}
-	canonical := original
-	if !original.ProviderOwned {
-		id := uuid.UUID(md5.Sum([]byte(p.Terms.PriceID.String() + ":" + p.Terms.PSPID.String())))
-		canonical, err = prices.GetByID(ctx, id)
-		if err != nil {
-			return uuid.Nil, fmt.Errorf("read migrated native provider price: %w", err)
-		}
-	}
-	_, link, found := canonical.ProviderLink()
-	psp, err := uuid.Parse(link[models.RailKeyPSPID])
-	if !found || err != nil || psp != p.Terms.PSPID || link[models.RailKeyRail] != string(models.RailNMI) || link[models.RailKeyPlanID] != p.NativeSchedule.PlanID {
-		return uuid.Nil, errors.New("native provider price contradicts its accepted account or plan")
-	}
-	if canonical.ProductID != original.ProductID || !reflect.DeepEqual(
-		[]any{canonical.Amount, canonical.Currency, canonical.AccessDurationHours, canonical.BillingIntervalHours, canonical.CustomerAmount, canonical.Quantity},
-		[]any{original.Amount, original.Currency, original.AccessDurationHours, original.BillingIntervalHours, original.CustomerAmount, original.Quantity}) {
-		return uuid.Nil, errors.New("migrated native provider price contradicts its original financial terms")
-	}
-	return canonical.ID, nil
-}
-
-type rosterMatches struct {
-	// registered rows carry THIS operation's order id locally: exact evidence.
-	registered []string
-	// unregistered rows share only vault and plan: operator candidates.
-	unregistered []string
-}
-
-// scanRemoteSubscriptions scans the NMI recurring roster for subscriptions on
-// (vault, plan) and classifies them by local evidence.
-func scanRemoteSubscriptions(ctx context.Context, subs *subscriptions.SubscriptionRepo, checkoutRail rails.CardCheckoutAdapter, target rails.PSPTarget, provider, railCustomerRef, planID, orderID string) (rosterMatches, error) {
-	var out rosterMatches
-	matches, err := checkoutRail.ScanRemoteSubscriptions(ctx, target, strings.TrimSpace(railCustomerRef), strings.TrimSpace(planID))
-	if err != nil {
-		return out, fmt.Errorf("subscription roster read failed: %w", err)
-	}
-	for _, sub := range matches {
-		local, lerr := subs.GetByPSPSubscriptionID(ctx, provider, sub.ID)
-		if lerr != nil {
-			if !db.IsNotFound(lerr) {
-				return out, fmt.Errorf("local subscription lookup failed: %w", lerr)
-			}
-			out.unregistered = append(out.unregistered, sub.ID)
-			continue
-		}
-		if orderID != "" && local.ProviderOrderRef == orderID {
-			out.registered = append(out.registered, sub.ID)
-		}
-	}
-	return out, nil
 }
 
 // nmiIntentClientName picks the client-resolution name for an NMI intent: the

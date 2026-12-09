@@ -310,28 +310,6 @@ func TestNMIXMLParsesHTMLEntitiesAcrossAllParsers(t *testing.T) {
 		require.ErrorIs(t, err, ErrCredentialsRejected)
 	})
 
-	t.Run("ReadEnrollmentEvidence_with_entities", func(t *testing.T) {
-		gateway := nmimock.NewUnstarted(nmimock.Options{})
-		vault := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
-		sched := gateway.AddSchedule(nmimock.Schedule{Vault: vault, Plan: "monthly", Amount: "10.00", Days: 30})
-		gateway.Intercept(func(r *http.Request) bool {
-			return strings.HasSuffix(r.URL.Path, "/query.php")
-		}, func(r *http.Request, _ func() *http.Response) (*http.Response, error) {
-			xmlBody := `<?xml version="1.0" encoding="UTF-8"?><nm_response><subscription><subscription_id>` + sched + `</subscription_id><orderid>ord-1</orderid><ponumber>po-1</ponumber><first_name>M&uuml;ller</first_name><last_name>Stra&szlig;e&rsquo;s</last_name><next_charge_date>2026-12-30</next_charge_date><plan><plan_id>monthly</plan_id></plan></subscription></nm_response>`
-			return &http.Response{
-				StatusCode: http.StatusOK,
-				Header:     http.Header{"Content-Type": {"text/xml"}},
-				Body:       io.NopCloser(strings.NewReader(xmlBody)),
-				Request:    r,
-			}, nil
-		})
-		client := testBulkClient(t, gateway)
-		ev, found, err := client.ReadEnrollmentEvidence(t.Context(), sched)
-		require.NoError(t, err)
-		require.True(t, found)
-		require.Equal(t, "ord-1", ev.OrderReference)
-	})
-
 	t.Run("bare_ampersands_and_numeric_entities_decode_cleanly", func(t *testing.T) {
 		raw := `<?xml version="1.0" encoding="UTF-8"?>
 <nm_response>

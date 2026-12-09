@@ -218,18 +218,13 @@ var operationShapes = func() map[string]shape {
 				"provider_access_default recurring_interval_hours recurring_interval_months calendar_anchor calendar_access_default").
 				with(map[string]shape{"replaces": keys("subscription_id price_id period_end credit:amount"), "adds": keys("from_quantity"), "item_change": itemChange}),
 			"instrument": instrument, "custodian_binding": hyperswitch,
-			"native_schedule": keys("plan_id start_date day_frequency plan_payments").
-				with(map[string]shape{"card": keys("FirstName LastName Address1 City State Zip Country")}),
 		}),
 		"initial_membership.result_evidence": keys("stripe_payment_intent_id authentication_required initial_submitted not_executed request_refused " +
-			"candidate_subscription_ids transaction_id subscription_id subscription_item_id status message delayed_start verified_existing declined response_code localization_id " +
+			"transaction_id subscription_id subscription_item_id status message delayed_start verified_existing declined response_code localization_id " +
 			"provider_subscription_id").with(map[string]shape{
 			"qualified_initial_refusal": keys("kind response_code localization_id stripe_payment_intent_id stripe_failure_code stripe_decline_code advice_code " +
 				"network_advice_code network_decline_code").with(map[string]shape{"binding": binding}),
 			"qualified_receipt": receipt, "operator_resolution": resolution,
-			"qualified_enrollment": keys("").with(map[string]shape{"binding": binding, "facts": keys("vault_billing_id:vault order_reference po_number next_charge_date").
-				with(map[string]shape{"subscription": keys("object id start_date next_billing_date amount customer_vault_id:vault delayed_condition paused_subscription").
-					with(map[string]shape{"plan": nmiPlan})})}),
 		}),
 		"solana_pull.payload": keys("subscription_pda next_pull_at").with(map[string]shape{"agreement": keys("plan_fingerprint price_id product_id customer_id " +
 			"description subtotal:amount amount:amount currency native_decimals token_amount:amount token_decimals period_hours access_duration_hours provider_access_default " +

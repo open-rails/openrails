@@ -601,57 +601,6 @@ type VaultTransaction struct {
 	ApprovedMinor int64
 }
 
-// EnrollmentPlan is the schedule plan fields persisted inside an
-// EnrollmentEvidence receipt. JSON tags match NMI v5 wire format.
-type EnrollmentPlan struct {
-	Object         string `json:"object"`
-	ID             string `json:"id"`
-	PlanName       string `json:"plan_name"`
-	PlanAmount     string `json:"plan_amount"`
-	PlanPayments   string `json:"plan_payments"`
-	DayFrequency   string `json:"day_frequency"`
-	MonthFrequency string `json:"month_frequency"`
-	DayOfMonth     string `json:"day_of_month"`
-}
-
-// EnrollmentSubscription is the subscription fields persisted inside an
-// EnrollmentEvidence receipt. JSON tags match NMI v5 wire format.
-type EnrollmentSubscription struct {
-	Object                string            `json:"object"`
-	ID                    string            `json:"id"`
-	StartDate             string            `json:"start_date"`
-	NextBillingDate       string            `json:"next_billing_date"`
-	Amount                string            `json:"amount"`
-	CustomerVaultID       string            `json:"customer_vault_id"`
-	DelayedCondition      string            `json:"delayed_condition"`
-	MerchantDefinedFields map[string]string `json:"merchant_defined_fields"`
-	PausedSubscription    any               `json:"paused_subscription"`
-	Plan                  *EnrollmentPlan   `json:"plan"`
-}
-
-// EnrollmentEvidence joins an exact live schedule with its recurring report.
-// Field JSON tags are persisted in billing_provider_intents.result_evidence.
-type EnrollmentEvidence struct {
-	VaultBillingID string                 `json:"vault_billing_id,omitempty"`
-	Subscription   EnrollmentSubscription `json:"subscription"`
-	OrderReference string                 `json:"order_reference"`
-	PONumber       string                 `json:"po_number"`
-	NextChargeDate string                 `json:"next_charge_date"`
-}
-
-// ScheduleAmountMinor parses the schedule's decimal recurring amount in currency.
-func (e EnrollmentEvidence) ScheduleAmountMinor(currency string) (moneyutil.Cents, error) {
-	amount := strings.TrimSpace(e.Subscription.Amount)
-	if amount == "" && e.Subscription.Plan != nil {
-		amount = strings.TrimSpace(e.Subscription.Plan.PlanAmount)
-	}
-	minor, err := moneyutil.DecimalToRailMinor(currency, amount)
-	if err != nil || minor < 0 {
-		return 0, fmt.Errorf("%w: schedule has no exact nonnegative amount", ErrReceiptMismatch)
-	}
-	return minor, nil
-}
-
 // CardSaleParams carries the inputs for a direct card sale on a rail (token or
 // saved vault card).
 type CardSaleParams struct {
@@ -676,14 +625,6 @@ type CardSaleResult struct {
 	CustomerVaultID      string
 	BillingID            string
 	Card                 models.Card
-}
-
-// RemoteSubscriptionMatch is one matching remote schedule returned by
-// ScanRemoteSubscriptions.
-type RemoteSubscriptionMatch struct {
-	ID              string
-	CustomerVaultID string
-	PlanID          string
 }
 
 // ProxyGatewayTarget carries the armed gateway destination, credential, and
@@ -738,8 +679,7 @@ type RawCardCharger interface {
 
 // CardCheckoutAdapter owns direct card-gateway checkout operations: account
 // arming checks, direct sales, receipt/attempt/vault reads, issuer decline
-// reads, remote schedule scans, enrollment receipts, and custodian proxy
-// target arming.
+// reads, and custodian proxy target arming.
 type CardCheckoutAdapter interface {
 	// CheckArmed verifies whether target can be armed for writes. Returns
 	// (false, nil) when no account is declared; returns an error (preserving
@@ -761,11 +701,6 @@ type CardCheckoutAdapter interface {
 	ReadVaultTransactions(ctx context.Context, target PSPTarget, customerRef string, since time.Time) ([]VaultTransaction, error)
 	// ReadIssuerAnswer reads issuer decline evidence for one declined transaction.
 	ReadIssuerAnswer(ctx context.Context, target PSPTarget, transactionID string, customerWaiting bool) decline.Evidence
-	// ReadEnrollmentReceipt reads qualified schedule enrollment evidence.
-	ReadEnrollmentReceipt(ctx context.Context, target PSPTarget, reference string, requireSingleBilling bool, customerRef, methodRef string) (EnrollmentEvidence, bool, error)
-	// ScanRemoteSubscriptions scans the provider roster for live schedules
-	// matching customerRef and planID.
-	ScanRemoteSubscriptions(ctx context.Context, target PSPTarget, customerRef, planID string) ([]RemoteSubscriptionMatch, error)
 	// ValidateNativeDecline verifies that a structured refusal matches a parsed
 	// provider decline for the given frozen amount and currency.
 	ValidateNativeDecline(refusal *CardRefusal, amountMinor moneyutil.Cents, currency string) (*CardRefusal, error)

@@ -195,9 +195,6 @@ func (s *SubscriptionLifecycleService) CreateMembershipTx(ctx context.Context, t
 	if params == nil || (params.InitialPaymentReversal != "" && params.Prepared == nil) {
 		return nil, nil, errors.New("initial reversal requires accepted terms")
 	}
-	if params.CanonicalPriceID != nil && (params.Prepared == nil || *params.CanonicalPriceID == uuid.Nil || params.Rail != models.RailNMI || params.Prepared.CollectionPolicy == models.CollectionPolicyEngine) {
-		return nil, nil, errors.New("canonical provider price requires accepted native NMI terms")
-	}
 	if params.Prepared != nil {
 		terms := params.Prepared
 		if txDB.Pool() != nil {
@@ -316,10 +313,6 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 		s.Log.ErrorContext(ctx, "Failed to load price for membership creation", "user_id", params.UserID, "price_id", params.PriceID, logx.Err(err))
 		return nil, nil, fmt.Errorf("failed to get price: %w", err)
 	}
-	canonicalPriceID := price.ID
-	if params.CanonicalPriceID != nil {
-		canonicalPriceID = *params.CanonicalPriceID
-	}
 	s.Log.DebugContext(ctx, "Loaded price for membership creation", "user_id", params.UserID, "price_id", price.ID, "product_id", price.ProductID)
 
 	if params.RailSubscriptionID != nil && strings.TrimSpace(*params.RailSubscriptionID) != "" {
@@ -429,7 +422,7 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 		ID:                            uuidutil.NewV7(),
 		CustomerID:                    customer.UUID(),
 		ProductID:                     price.ProductID,
-		PriceID:                       canonicalPriceID,
+		PriceID:                       price.ID,
 		AccessDurationHoursSnapshot:   price.AccessDurationHours,
 		ProviderAccessDefaultSnapshot: price.ProviderAccessDefault,
 		Status:                        models.StatusActive,
@@ -462,7 +455,6 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 		if subscription.PaymentMethodID, err = ownCardAtPurchase(ctx, dbb, subscription, terms); err != nil {
 			return nil, nil, err
 		}
-		subscription.ProviderOrderRef = params.ProviderOrderRef
 		// A card not stored waits for one; at the period's end the due pass
 		// opens the renewal invoice waiting for it, with the window's end.
 		if terms.AwaitingMethod {

@@ -387,7 +387,7 @@ func subscriptionScanValues(s gen.BillingSubscription) []any {
 	return []any{
 		s.ID, s.PriceID, s.ProductID, s.Status, s.Rail, s.CollectionPolicy, s.CardSubscription,
 		s.RailSubscriptionID, s.PaymentMethodID, s.CurrentPeriodStartsAt, s.CurrentPeriodEndsAt,
-		s.StartedAt, s.EndedAt, s.CanceledAt, s.CancelType, s.ProviderOrderRef, s.CreatedAt,
+		s.StartedAt, s.EndedAt, s.CanceledAt, s.CancelType, s.CreatedAt,
 		s.UpdatedAt, s.TierGroup, s.DeletionScheduledAt, s.MerchantID, s.CustomerID, s.PspID,
 		s.DeletedAt, s.RowVersion, s.AccessDurationHoursSnapshot, s.Quantity, s.ProviderAccessDefaultSnapshot,
 		s.RailSubscriptionKey, s.CheckoutSessionID, s.ProviderEndedAt, s.ProviderReadAt,

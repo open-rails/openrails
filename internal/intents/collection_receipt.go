@@ -515,7 +515,7 @@ func LoadCollectionCandidate(in gen.BillingAction) (CollectionCandidate, bool, e
 }
 
 func refuseCustodyKeys(evidence map[string]any) error {
-	for _, key := range []string{qualifiedInitialRefusalKey, qualifiedCollectionNonexecutionKey, qualifiedReceiptKey, qualifiedEnrollmentKey, collectionCandidateKey, rebillPreparationKey, rebillDeclineKey, stripeRecurringDeclineKey, resendArmedKey, "account_requalifications"} {
+	for _, key := range []string{qualifiedInitialRefusalKey, qualifiedCollectionNonexecutionKey, qualifiedReceiptKey, collectionCandidateKey, rebillPreparationKey, rebillDeclineKey, stripeRecurringDeclineKey, resendArmedKey, "account_requalifications"} {
 		if _, ok := evidence[key]; ok {
 			return fmt.Errorf("%s is reserved for immutable provider evidence custody", key)
 		}

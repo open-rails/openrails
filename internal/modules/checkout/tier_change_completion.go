@@ -107,7 +107,7 @@ func (c *tierCompletion) commit(ctx context.Context) error {
 		return err
 	}
 	for k, v := range projection {
-		if k == "qualified_receipt" || k == "qualified_enrollment" || k == "account_requalifications" {
+		if k == "qualified_receipt" || k == "account_requalifications" {
 			return errors.New("tier projection cannot replace receipt custody")
 		}
 		evidence[k] = v

@@ -3300,12 +3300,10 @@ UPDATE billing.actions
 SET status = 'failed_terminal',
     last_failure_reason = $1,
     result_evidence = CASE
-        WHEN result_evidence ?| ARRAY['qualified_receipt', 'qualified_enrollment', 'account_requalifications']
+        WHEN result_evidence ?| ARRAY['qualified_receipt', 'account_requalifications']
         THEN COALESCE($2::jsonb, '{}'::jsonb)
           || CASE WHEN result_evidence ? 'qualified_receipt'
                   THEN jsonb_build_object('qualified_receipt', result_evidence->'qualified_receipt') ELSE '{}'::jsonb END
-          || CASE WHEN result_evidence ? 'qualified_enrollment'
-                  THEN jsonb_build_object('qualified_enrollment', result_evidence->'qualified_enrollment') ELSE '{}'::jsonb END
           || CASE WHEN result_evidence ? 'account_requalifications'
                   THEN jsonb_build_object('account_requalifications', result_evidence->'account_requalifications') ELSE '{}'::jsonb END
         ELSE $2::jsonb
@@ -3396,12 +3394,10 @@ UPDATE billing.actions
 SET status = 'succeeded',
     executed_at = $1::timestamptz,
     result_evidence = CASE
-        WHEN result_evidence ?| ARRAY['qualified_receipt', 'qualified_enrollment', 'account_requalifications']
+        WHEN result_evidence ?| ARRAY['qualified_receipt', 'account_requalifications']
         THEN COALESCE($2::jsonb, '{}'::jsonb)
           || CASE WHEN result_evidence ? 'qualified_receipt'
                   THEN jsonb_build_object('qualified_receipt', result_evidence->'qualified_receipt') ELSE '{}'::jsonb END
-          || CASE WHEN result_evidence ? 'qualified_enrollment'
-                  THEN jsonb_build_object('qualified_enrollment', result_evidence->'qualified_enrollment') ELSE '{}'::jsonb END
           || CASE WHEN result_evidence ? 'account_requalifications'
                   THEN jsonb_build_object('account_requalifications', result_evidence->'account_requalifications') ELSE '{}'::jsonb END
         ELSE $2::jsonb
@@ -3627,7 +3623,6 @@ SET payload = CASE WHEN result_evidence ? 'qualified_receipt' THEN payload ELSE 
     updated_at = now()
 WHERE id = $2::uuid AND merchant_id = $3::uuid AND status = 'succeeded'
   AND intent_type <> 'subscription_collection'
-  AND NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'qualified_enrollment')
 `
 
 type PruneSucceededActionParams struct {
@@ -3649,7 +3644,6 @@ SET result_evidence = CASE WHEN result_evidence ? 'qualified_receipt'
     updated_at = now()
 WHERE id = $2::uuid AND merchant_id = $3::uuid AND status = 'succeeded'
   AND intent_type <> 'subscription_collection'
-  AND NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'qualified_enrollment')
 `
 
 type PruneSucceededActionEvidenceParams struct {
@@ -3668,7 +3662,6 @@ UPDATE billing.actions
 SET payload = CASE WHEN result_evidence ? 'qualified_receipt' THEN payload ELSE NULL END, updated_at = now()
 WHERE id = $1::uuid AND merchant_id = $2::uuid AND status = 'succeeded'
   AND intent_type <> 'subscription_collection'
-  AND NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'qualified_enrollment')
 `
 
 type PruneSucceededActionPayloadParams struct {
@@ -3676,8 +3669,8 @@ type PruneSucceededActionPayloadParams struct {
 	MerchantID uuid.UUID
 }
 
-// Succeeded-intent slimming (PruneSucceeded). Qualified receipts/enrollments
-// and collections keep their payload and evidence.
+// Succeeded-intent slimming (PruneSucceeded). Qualified receipts and
+// collections keep their payload and evidence.
 func (q *Queries) PruneSucceededActionPayload(ctx context.Context, arg PruneSucceededActionPayloadParams) error {
 	_, err := q.db.Exec(ctx, pruneSucceededActionPayload, arg.ID, arg.MerchantID)
 	return err
@@ -3688,7 +3681,6 @@ UPDATE billing.actions
 SET payload = CASE WHEN result_evidence ? 'qualified_receipt' THEN payload ELSE NULL END, updated_at = now()
 WHERE id = $1::uuid AND merchant_id = $2::uuid AND status = 'failed_terminal'
   AND intent_type <> 'subscription_collection'
-  AND NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'qualified_enrollment')
 `
 
 type PruneTerminalActionPayloadParams struct {
@@ -3999,10 +3991,8 @@ WHERE id = $3::uuid
   AND payload = $7::jsonb
   AND (($1::text = 'qualified_receipt' AND (intent_type IN ('invoice_collection','manual_rebill','card_sale','initial_membership', 'subscription_collection') OR (intent_type = 'tier_change' AND rail = 'nmi'))
            AND NOT (COALESCE(result_evidence, '{}'::jsonb) ?| ARRAY['rebill_decline','stripe_recurring_decline','qualified_collection_nonexecution','qualified_initial_refusal']))
-       OR ($1::text = 'qualified_enrollment' AND (intent_type = 'initial_membership' OR (intent_type = 'tier_change' AND rail = 'nmi'))
-           AND NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'qualified_initial_refusal'))
        OR ($1::text='qualified_initial_refusal' AND intent_type='initial_membership'
-           AND NOT (coalesce(result_evidence,'{}'::jsonb) ?| ARRAY['qualified_receipt','qualified_enrollment'])
+           AND NOT (coalesce(result_evidence,'{}'::jsonb) ? 'qualified_receipt')
            AND (($2::jsonb->>'kind'='not_submitted' AND NOT (coalesce(result_evidence,'{}'::jsonb) ? 'initial_submitted'))
              OR ($2::jsonb->>'kind' IN ('provider_declined','stripe_canceled','not_dispatched') AND result_evidence->>'initial_submitted'='true')
              OR ($2::jsonb->>'kind'='stripe_unconfirmed' AND rail='stripe' AND result_evidence->>'initial_submitted'='true' AND NOT (coalesce(result_evidence,'{}'::jsonb) ? 'stripe_payment_intent_id'))))

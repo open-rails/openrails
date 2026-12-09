@@ -27,7 +27,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/delinquency"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/notificationinbox"
-	"github.com/open-rails/openrails/internal/shared/normalize"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
@@ -130,7 +129,6 @@ func subscriptionInsertParams(s *models.Subscription) (gen.CreateSubscriptionPar
 		CancelType:            cancelType,
 		CanceledAt:            s.CanceledAt,
 		DeletionScheduledAt:   s.DeletionScheduledAt,
-		ProviderOrderRef:      normalize.OptionalString(s.ProviderOrderRef),
 		CreatedAt:             s.CreatedAt,
 		UpdatedAt:             s.UpdatedAt,
 	}, nil
@@ -636,28 +634,6 @@ func (r *SubscriptionRepo) getByPSPSubscriptionID(ctx context.Context, rail, rai
 				return nil, err
 			}
 		}
-	}
-	return r.oneWithDetails(ctx, row)
-}
-
-// GetByProviderOrderRef reads the subscription whose enrollment sale carried
-// the NMI order reference.
-func (r *SubscriptionRepo) GetByProviderOrderRef(ctx context.Context, orderRef string) (*models.Subscription, error) {
-	if strings.TrimSpace(orderRef) == "" {
-		return nil, errors.New("provider order reference is required")
-	}
-	merchantID, err := merchant.Require(ctx)
-	if err != nil {
-		return nil, err
-	}
-	pspID, err := db.RequirePSPID(ctx)
-	if err != nil {
-		return nil, err
-	}
-	row, err := r.db.Gen(ctx).GetSubscriptionByProviderOrderRef(ctx, gen.GetSubscriptionByProviderOrderRefParams{
-		MerchantID: merchantID.UUID(), PspID: pspID, ProviderOrderRef: strings.TrimSpace(orderRef)})
-	if err != nil {
-		return nil, err
 	}
 	return r.oneWithDetails(ctx, row)
 }
