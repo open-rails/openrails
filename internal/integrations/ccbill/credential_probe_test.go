@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -131,5 +132,31 @@ func TestProbeInFlightLeasesItsLogin(t *testing.T) {
 	close(reads.release)
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestProbeSends18DigitSubscriptionIDAndExplainsUnexpectedCodes(t *testing.T) {
+	var gotSubID string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		gotSubID = r.FormValue("subscriptionId")
+		w.Header().Set("Content-Type", "text/xml")
+		_, _ = w.Write([]byte("<results>-2</results>"))
+	}))
+	t.Cleanup(server.Close)
+
+	client := ccbill.NewDataLinkClient(slog.Default(), &config.CCBillConfig{
+		ClientAccNum:     "945280",
+		ClientSubAcc:     "0000",
+		DataLinkUsername: "owner",
+		DataLinkPassword: "secret",
+	})
+	client.BaseURL = server.URL
+	err := client.ProbeCredentials(t.Context())
+	if gotSubID != "100000000000000001" || len(gotSubID) != 18 {
+		t.Fatalf("probe subscriptionId = %q (len %d), want 18-digit 100000000000000001", gotSubID, len(gotSubID))
+	}
+	if err == nil || !strings.Contains(err.Error(), `results="-2"`) || !strings.Contains(err.Error(), "invalid subscription ID") {
+		t.Fatalf("unexpected -2 probe error = %v", err)
 	}
 }
