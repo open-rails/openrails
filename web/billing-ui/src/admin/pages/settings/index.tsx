@@ -1731,7 +1731,6 @@ export function EditPSPDialog({
                 <Field
                   label={text(ACCOUNT_FIELDS.treasury.label)}
                   hint={text(ACCOUNT_FIELDS.treasury.hint)}
-                  info={<p>{text(ACCOUNT_FIELDS.treasury.info)}</p>}
                   id={`edit-${psp.id}-treasury`}
                 >
                   <Input
@@ -1747,7 +1746,7 @@ export function EditPSPDialog({
                   <p className="text-xs text-muted-foreground">
                     <AdminMessage
                       id={
-                        "Treasury addresses cannot be changed for existing subscriptions. A new treasury address applies only to new subscriptions as they are created (and one-time payments immediately)."
+                        "At the time of their creation, recurring subscriptions are bound to your then-current treasury address, and funds will continue to be sent there even if you change your treasury address later. Solana provides no ability to migrate existing subscriptions to new treasury addresses."
                       }
                     />
                   </p>
@@ -1923,7 +1922,7 @@ export function EditPSPDialog({
 // ticket.
 const ACCOUNT_FIELDS: Record<
   string,
-  { label: string; hint: string; info: string }
+  { label: string; hint: string; info?: string }
 > = {
   gateway_id: {
     label: "Gateway ID",
@@ -1946,9 +1945,8 @@ const ACCOUNT_FIELDS: Record<
     info: "Your 4-digit CCBill subaccount number (for example 0000) used for billing and matching incoming CCBill webhooks.",
   },
   treasury: {
-    label: "Treasury wallet address",
+    label: "Treasury Address",
     hint: "Solana public key (wallet address) where customer payments are received.",
-    info: "The Solana wallet public address where customer crypto payments are sent directly on-chain. Treasury addresses are locked on-chain for existing subscriptions; changing this address later applies only to new subscriptions as they are created (and one-time payments).",
   },
 }
 

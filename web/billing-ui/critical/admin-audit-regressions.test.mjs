@@ -1827,7 +1827,7 @@ describe("@openrails/billing-ui/admin audit browser component regressions", () =
       await page.getByRole("option", { name: "Solana" }).click()
       await dialog.getByLabel("Name").fill("solana-main")
       await dialog
-        .getByLabel("Treasury wallet address")
+        .getByLabel("Treasury Address")
         .fill("11111111111111111111111111111111")
       await dialog.getByRole("button", { name: "Add PSP" }).click()
       await solanaCreateStartedPromise
