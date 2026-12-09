@@ -13,9 +13,10 @@ import (
 // RefusalOf is the answer to a typed refusal, nil for any other error. A
 // write posture refusal is retryable, never an internal failure.
 func RefusalOf(err error) *api.APIError {
-	if errors.Is(err, destructive.ErrHeld) {
-		out := api.Coded(billing.CodeRateLimitExceeded, destructive.ErrHeld.Error()).WithMetadata(map[string]any{"retry_after_seconds": int64(destructive.HeldRetryAfter / time.Second)})
-		out.RetryAfter = destructive.HeldRetryAfter
+	var held *destructive.HeldError
+	if errors.As(err, &held) {
+		out := api.Coded(billing.CodeRateLimitExceeded, held.Error()).WithMetadata(map[string]any{"retry_after_seconds": int64(held.RetryAfter / time.Second)})
+		out.RetryAfter = held.RetryAfter
 		return out
 	}
 	if errors.Is(err, destructive.ErrConflict) {

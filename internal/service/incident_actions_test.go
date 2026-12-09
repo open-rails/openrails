@@ -374,13 +374,15 @@ func TestIncidentActionRefusalAndRefusalOf(t *testing.T) {
 		require.Contains(t, out.Message, "bad input")
 	})
 
-	t.Run("destructive ErrHeld preserves 429 and RetryAfter", func(t *testing.T) {
-		out := incidentActionRefusal(destructive.ErrHeld)
-		require.Equal(t, http.StatusTooManyRequests, out.HTTPStatus)
-		require.Equal(t, billing.CodeRateLimitExceeded, out.Code)
-		require.Equal(t, destructive.HeldRetryAfter, out.RetryAfter)
-		require.Equal(t, int64(destructive.HeldRetryAfter/time.Second), out.Metadata["retry_after_seconds"])
-	})
+	for name, retryAfter := range map[string]time.Duration{"breaker trip": destructive.TripHold, "erasure hold": destructive.HeldRetryAfter} {
+		t.Run(name+" preserves 429 and RetryAfter", func(t *testing.T) {
+			out := incidentActionRefusal(&destructive.HeldError{RetryAfter: retryAfter})
+			require.Equal(t, http.StatusTooManyRequests, out.HTTPStatus)
+			require.Equal(t, billing.CodeRateLimitExceeded, out.Code)
+			require.Equal(t, retryAfter, out.RetryAfter)
+			require.Equal(t, int64(retryAfter/time.Second), out.Metadata["retry_after_seconds"])
+		})
+	}
 
 	t.Run("destructive ErrConflict preserves idempotency_key_reused", func(t *testing.T) {
 		out := incidentActionRefusal(destructive.ErrConflict)

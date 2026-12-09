@@ -92,11 +92,13 @@ func cancelOwn(ctx context.Context, a *authorityWorld, m breakerMember) (int, st
 
 // requireTripped asserts the breaker's refusal: 429 rate_limit_exceeded, and
 // when to look again.
-func requireTripped(t *testing.T, status int, retryAfter string, raw []byte) {
+func requireTripped(t *testing.T, status int, retryAfter string, raw []byte, remaining time.Duration) {
 	t.Helper()
 	require.Equal(t, http.StatusTooManyRequests, status, string(raw))
 	require.Contains(t, string(raw), `"code":"rate_limit_exceeded"`)
-	require.Equal(t, strconv.Itoa(int(destructive.HeldRetryAfter/time.Second)), retryAfter)
+	retrySeconds := strconv.Itoa(int(remaining / time.Second))
+	require.Equal(t, retrySeconds, retryAfter)
+	require.Contains(t, string(raw), `"retry_after_seconds":`+retrySeconds)
 }
 
 func statusOf(t *testing.T, client *openrails.Client, id billing.SubscriptionID) billing.SubscriptionStatus {
@@ -246,11 +248,13 @@ func TestDestructiveBreaker(t *testing.T) {
 
 		// The fourth is refused and trips the merchant's breaker; its retry
 		// is refused by the same trip.
-		for range 2 {
-			status, retry, raw, err := cancelOwn(t.Context(), a, members[3])
-			require.NoError(t, err)
-			requireTripped(t, status, retry, raw)
-		}
+		status, retry, raw, err := cancelOwn(t.Context(), a, members[3])
+		require.NoError(t, err)
+		requireTripped(t, status, retry, raw, destructive.TripHold)
+		a.clock.Advance(time.Hour + 1500*time.Millisecond)
+		status, retry, raw, err = cancelOwn(t.Context(), a, members[3])
+		require.NoError(t, err)
+		requireTripped(t, status, retry, raw, destructive.TripHold-time.Hour-time.Second)
 		require.Equal(t, billing.SubscriptionActive, statusOf(t, a.alpha, members[3].sub), "a refused cancel changes nothing")
 		trip := onlyTrip(t, a.alpha)
 		requireTrip(t, trip, "merchant", "hour", 3, 3)
@@ -342,7 +346,7 @@ func TestDestructiveBreaker(t *testing.T) {
 		// refund, before anything reaches NMI.
 		code, retry, raw, err := breakerCall(t.Context(), a, http.MethodPost, "/v1/me/subscriptions/"+bobs.Items[0].ID.String()+"/cancel", a.bobToken, map[string]any{})
 		require.NoError(t, err)
-		requireTripped(t, code, retry, raw)
+		requireTripped(t, code, retry, raw, destructive.TripHold)
 		require.Equal(t, billing.SubscriptionActive, statusOf(t, a.alpha, bobs.Items[0].ID))
 		_, err = a.alphaRemote.Payments().Refund(t.Context(), *sale.Payment.PaymentID, billing.RefundPaymentParams{Full: true, Reason: "Customer asked"}, openrails.WithIdempotencyKey("tripped-refund"))
 		require.Equal(t, http.StatusTooManyRequests, requireCode(t, err, billing.CodeRateLimitExceeded).Status)
@@ -653,7 +657,7 @@ func TestDestructiveBreaker(t *testing.T) {
 		// The day's quota is exactly what its customers allow.
 		status, retry, raw, err := cancelOwn(t.Context(), a, members[5])
 		require.NoError(t, err)
-		requireTripped(t, status, retry, raw)
+		requireTripped(t, status, retry, raw, destructive.TripHold)
 		requireTrip(t, onlyTrip(t, a.alpha), "merchant", "day", 5, 5)
 	})
 
