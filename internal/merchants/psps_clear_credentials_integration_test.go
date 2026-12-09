@@ -365,6 +365,28 @@ func TestUpdatePSPClearCredentialsLifecycleAndGuards(t *testing.T) {
 	require.False(t, clearedCCBillAll.TakesNewPayments, "clearing required salt must turn takes_new_payments off")
 	require.False(t, clearedCCBillAll.Credentials["salt"].Configured)
 	require.False(t, clearedCCBillAll.Archived)
+
+	// 6. Attempting to enable takes_new_payments while required payment credentials are missing is refused.
+	for _, tc := range []struct {
+		name string
+		psp  billing.PSP
+		slot string
+	}{
+		{name: "nmi missing security_key", psp: idempotentNMI, slot: "security_key"},
+		{name: "stripe missing secret_key", psp: clearedStripeWebhook, slot: "secret_key"},
+		{name: "ccbill missing salt", psp: clearedCCBillAll, slot: "salt"},
+	} {
+		_, err = svc.UpdatePSP(ctx, alpha, tc.psp.ID, billing.UpdatePSPParams{
+			ExpectedRevision: &tc.psp.Revision,
+			TakesNewPayments: boolPtr(true),
+		})
+		var ae *apperr.Error
+		require.ErrorAs(t, err, &ae, tc.name)
+		require.Equal(t, http.StatusBadRequest, ae.Status, tc.name)
+		require.Equal(t, billing.CodeInvalidParam, ae.Code, tc.name)
+		require.Equal(t, "takes_new_payments", ae.Param, tc.name)
+		require.Contains(t, ae.Message, tc.slot, tc.name)
+	}
 }
 
 func TestStripeWebhookEndpointBindingAcrossReplicasAndManualRotation(t *testing.T) {

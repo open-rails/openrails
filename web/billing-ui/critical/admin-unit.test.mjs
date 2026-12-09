@@ -6839,3 +6839,398 @@ describe("Dashboard Forecast separation and forward horizon", () => {
     })
   })
 })
+
+describe("PSP status labels and Takes new payments gate", () => {
+  it("renders Healthy / Read-only / clean Not configured and gates Takes new payments on required payment credentials", async () => {
+    const {
+      pspStatus,
+      pspMissingReason,
+      isReadOnlyPSP,
+      missingPaymentCredentials,
+      takesNewPaymentsBlockedReason,
+    } = await ssr.ssrLoadModule("/src/admin/lib/psp-words.ts")
+    const { billingAdminMessages } = await ssr.ssrLoadModule(
+      "/src/admin/messages.ts"
+    )
+
+    const nowIso = "2026-12-08T12:00:00Z"
+    const baseFreshness = {
+      psp_id: "psp_1",
+      key: "psp",
+      rail: "nmi",
+      current: true,
+      has_data: false,
+      known_through: null,
+      source: "none",
+      cause: "",
+      severity: "info",
+      awaiting: [],
+    }
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    const services = createAdminServices({
+      baseUrl: "https://example.test/v1",
+      auth: {
+        authFetch: async () =>
+          new Response(JSON.stringify({}), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }),
+      },
+      merchant: { id: "m_1", slug: "acme", display_name: "Acme" },
+    })
+    const renderRow = (psp, edits = true) =>
+      renderToStaticMarkup(
+        React.createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          React.createElement(
+            AdminContext.Provider,
+            {
+              value: {
+                host: {},
+                services,
+                activeMerchant: {
+                  id: "m_1",
+                  slug: "acme",
+                  display_name: "Acme",
+                },
+                basePath: "/admin/billing",
+              },
+            },
+            React.createElement(
+              ConfirmContext.Provider,
+              { value: async () => true },
+              React.createElement(
+                "table",
+                null,
+                React.createElement(
+                  "tbody",
+                  null,
+                  React.createElement(PSPRow, {
+                    psp,
+                    railDefinitions: [],
+                    vaultKinds: {},
+                    edits,
+                  })
+                )
+              )
+            )
+          )
+        )
+      )
+
+    try {
+      // 1. Configured PSP renders "Healthy" (orthogonal to takes_new_payments=false).
+      const healthyNmiOff = {
+        id: "psp_nmi_ok",
+        key: "nmi-direct",
+        rail: "nmi",
+        environment: "live",
+        archived: false,
+        takes_new_payments: false,
+        open_obligations: 0,
+        armed: true,
+        status: "active",
+        status_reason: null,
+        freshness: { ...baseFreshness, psp_id: "psp_nmi_ok", key: "nmi-direct" },
+        gateway_id: "579145",
+        card_storage_options: [""],
+        credentials: {
+          security_key: {
+            configured: true,
+            required: true,
+            validated_at: nowIso,
+          },
+          webhook_signing_secret: {
+            configured: false,
+            required: false,
+            validated_at: null,
+          },
+        },
+        revision: 2,
+        created_at: nowIso,
+        updated_at: nowIso,
+      }
+      assert.deepEqual(pspStatus(healthyNmiOff), {
+        label: "Healthy",
+        tone: "settled",
+      })
+      assert.deepEqual(missingPaymentCredentials(healthyNmiOff), [])
+      assert.equal(takesNewPaymentsBlockedReason(healthyNmiOff), undefined)
+
+      const nmiRowHtml = renderRow(healthyNmiOff, true)
+      assert.ok(
+        nmiRowHtml.includes('data-testid="psp-status">Healthy</span>'),
+        "configured PSP must display Healthy status badge"
+      )
+      assert.equal(
+        nmiRowHtml.includes('data-testid="psp-status">Active</span>'),
+        false,
+        "configured PSP must not display ambiguous Active status badge"
+      )
+      assert.ok(
+        nmiRowHtml.includes("Webhook signing secret: Not set"),
+        "optional NMI webhook_signing_secret pill remains visible"
+      )
+      // NMI with security_key configured and webhook_signing_secret unset keeps switch enabled.
+      const nmiSwitch =
+        nmiRowHtml.match(/<span[^>]*role="switch"[^>]*>/)?.[0] ??
+        nmiRowHtml.match(/<button[^>]*role="switch"[^>]*>/)?.[0] ??
+        ""
+      assert.ok(nmiSwitch.length > 0, "expected switch element in PSPRow")
+      const isSwitchDisabled = (tag) =>
+        /\sdisabled(?:=|\s|>)|aria-disabled="true"|data-disabled=""/.test(tag)
+      assert.equal(
+        isSwitchDisabled(nmiSwitch),
+        false,
+        "NMI switch must stay enabled when security_key is set even without webhook_signing_secret"
+      )
+
+      // 2. CCBill with DataLink configured and Salt unset renders "Read-only" with no redundant Salt subtitle,
+      //    and disables Takes new payments with a Salt tooltip.
+      const ccbillReadOnly = {
+        id: "psp_ccb_ro",
+        key: "ccbill-ro",
+        rail: "ccbill",
+        environment: "live",
+        archived: false,
+        takes_new_payments: false,
+        open_obligations: 0,
+        armed: false,
+        status: "not_configured",
+        status_reason: "salt",
+        freshness: {
+          ...baseFreshness,
+          psp_id: "psp_ccb_ro",
+          key: "ccbill-ro",
+          rail: "ccbill",
+        },
+        client_accnum: "945280",
+        client_subacc: "0000",
+        card_storage_options: [],
+        credentials: {
+          salt: { configured: false, required: true, validated_at: null },
+          datalink_username: {
+            configured: true,
+            required: false,
+            validated_at: nowIso,
+          },
+          datalink_password: {
+            configured: true,
+            required: false,
+            validated_at: nowIso,
+          },
+          webhook_token: {
+            configured: false,
+            required: false,
+            validated_at: null,
+          },
+        },
+        revision: 3,
+        created_at: nowIso,
+        updated_at: nowIso,
+      }
+      assert.equal(isReadOnlyPSP(ccbillReadOnly), true)
+      assert.deepEqual(pspStatus(ccbillReadOnly), {
+        label: "Read-only",
+        tone: "muted",
+      })
+      assert.deepEqual(missingPaymentCredentials(ccbillReadOnly), ["salt"])
+      assert.equal(
+        takesNewPaymentsBlockedReason(ccbillReadOnly),
+        "Configure Salt to take new payments."
+      )
+
+      const ccbillRoHtml = renderRow(ccbillReadOnly, true)
+      assert.ok(
+        ccbillRoHtml.includes('data-testid="psp-status">Read-only</span>'),
+        "CCBill with DataLink configured and Salt unset must render Read-only"
+      )
+      assert.equal(
+        ccbillRoHtml.includes("Salt not set"),
+        false,
+        "Status column must not repeat redundant Salt not set subtitle"
+      )
+      assert.ok(
+        ccbillRoHtml.includes('title="Configure Salt to take new payments."'),
+        "disabled Takes new payments switch must explain missing Salt"
+      )
+      const ccbillRoSwitch =
+        ccbillRoHtml.match(/<span[^>]*role="switch"[^>]*>/)?.[0] ??
+        ccbillRoHtml.match(/<button[^>]*role="switch"[^>]*>/)?.[0] ??
+        ""
+      assert.ok(ccbillRoSwitch.length > 0)
+      assert.equal(
+        isSwitchDisabled(ccbillRoSwitch),
+        true,
+        "CCBill missing Salt must disable Takes new payments switch"
+      )
+
+      // CCBill with refused DataLink credentials must NOT claim Read-only.
+      const ccbillRefused = {
+        ...ccbillReadOnly,
+        freshness: {
+          ...ccbillReadOnly.freshness,
+          cause: "credentials_refused",
+        },
+      }
+      assert.equal(isReadOnlyPSP(ccbillRefused), false)
+      assert.deepEqual(pspStatus(ccbillRefused), {
+        label: "Not configured",
+        reason: undefined,
+        tone: "held",
+      })
+
+      // 3. Not configured PSP omits redundant credential subtitle in Status column,
+      //    while pspMissingReason preserves it for Connections and non-credential reasons stay shown.
+      const nmiUnconfigured = {
+        ...healthyNmiOff,
+        id: "psp_nmi_missing",
+        key: "nmi-missing",
+        armed: false,
+        status: "not_configured",
+        status_reason: "security_key",
+        credentials: {
+          security_key: {
+            configured: false,
+            required: true,
+            validated_at: null,
+          },
+          webhook_signing_secret: {
+            configured: false,
+            required: false,
+            validated_at: null,
+          },
+        },
+      }
+      assert.deepEqual(pspStatus(nmiUnconfigured), {
+        label: "Not configured",
+        reason: undefined,
+        tone: "held",
+      })
+      assert.equal(pspMissingReason(nmiUnconfigured), "Security key not set")
+      assert.equal(
+        takesNewPaymentsBlockedReason(nmiUnconfigured),
+        "Configure Security key to take new payments."
+      )
+      const nmiUnconfiguredHtml = renderRow(nmiUnconfigured, true)
+      assert.ok(
+        nmiUnconfiguredHtml.includes(
+          'data-testid="psp-status">Not configured</span>'
+        )
+      )
+      assert.equal(
+        nmiUnconfiguredHtml.includes("Security key not set"),
+        false,
+        "Status column must not repeat Security key not set when Credentials pill already shows it"
+      )
+      assert.ok(
+        nmiUnconfiguredHtml.includes(
+          'title="Configure Security key to take new payments."'
+        )
+      )
+
+      // Non-credential status_reason is preserved.
+      assert.deepEqual(
+        pspStatus({
+          ...nmiUnconfigured,
+          status_reason: "its settings do not resolve",
+        }),
+        {
+          label: "Not configured",
+          reason: "its settings do not resolve",
+          tone: "held",
+        }
+      )
+
+      // 4. Stripe missing secret_key, Solana missing treasury, and credentials_rejected block turning ON,
+      //    while a PSP that is currently ON can still be toggled OFF.
+      const stripeMissing = {
+        ...healthyNmiOff,
+        id: "psp_stripe_missing",
+        key: "stripe-missing",
+        rail: "stripe",
+        gateway_id: undefined,
+        account_id: "acct_123",
+        status: "not_configured",
+        status_reason: "secret_key",
+        credentials: {
+          secret_key: { configured: false, required: true, validated_at: null },
+          webhook_signing_secret: {
+            configured: true,
+            required: true,
+            validated_at: null,
+          },
+        },
+      }
+      assert.equal(
+        takesNewPaymentsBlockedReason(stripeMissing),
+        "Configure Secret key to take new payments."
+      )
+
+      const solanaMissingTreasury = {
+        ...healthyNmiOff,
+        id: "psp_sol_missing",
+        key: "sol-missing",
+        rail: "solana",
+        environment: "devnet",
+        gateway_id: undefined,
+        treasury: "",
+        credentials: {},
+      }
+      assert.equal(
+        takesNewPaymentsBlockedReason(solanaMissingTreasury),
+        "Configure Treasury wallet to take new payments."
+      )
+
+      const rejectedPSP = {
+        ...healthyNmiOff,
+        status: "credentials_rejected",
+        status_reason: "provider refused key",
+      }
+      assert.equal(
+        takesNewPaymentsBlockedReason(rejectedPSP),
+        "Update rejected credentials to take new payments."
+      )
+
+      // Turning OFF remains enabled if takes_new_payments is somehow true while missing credentials.
+      const nmiStuckOnHtml = renderRow(
+        { ...nmiUnconfigured, takes_new_payments: true },
+        true
+      )
+      const stuckOnSwitch =
+        nmiStuckOnHtml.match(/<span[^>]*role="switch"[^>]*>/)?.[0] ??
+        nmiStuckOnHtml.match(/<button[^>]*role="switch"[^>]*>/)?.[0] ??
+        ""
+      assert.ok(stuckOnSwitch.length > 0)
+      assert.equal(
+        isSwitchDisabled(stuckOnSwitch),
+        false,
+        "switch must remain enabled to turn OFF even if required credentials are missing"
+      )
+
+      // 5. All new UI message keys are registered in messages.ts.
+      for (const key of [
+        "Healthy",
+        "Read-only",
+        "Treasury wallet",
+        "Configure Salt to take new payments.",
+        "Configure Security key to take new payments.",
+        "Configure Secret key to take new payments.",
+        "Configure Treasury wallet to take new payments.",
+        "Update rejected credentials to take new payments.",
+        "Unarchive this PSP to take new payments.",
+      ]) {
+        assert.ok(
+          Object.prototype.hasOwnProperty.call(billingAdminMessages, key),
+          `expected message key ${JSON.stringify(key)} in messages.ts`
+        )
+      }
+    } finally {
+      queryClient.clear()
+    }
+  })
+})

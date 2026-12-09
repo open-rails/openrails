@@ -378,7 +378,7 @@ var descriptors = []Descriptor{
 		"", // CancelPortalURL
 		// A custodian's API key is not an NMI credential: it lives under
 		// custodians/<kind>/<environment>/<account_id>/api_key.
-		[]CredentialKey{{"security_key", true, true}, {"webhook_signing_secret", true, true}},
+		[]CredentialKey{{"security_key", true, true}, {"webhook_signing_secret", true, false}},
 		[]string{"tokenization_key", "tokenization_url", "dispute_ratio_limit"},
 		true,                                // OneOffSale (direct gateway sale)
 		NewSubscriptionEngine,               // saved vault card charged by OpenRails

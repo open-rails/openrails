@@ -2163,4 +2163,19 @@ export const billingAdminMessages = {
     "Extrapolates daily initial-sale cash and linear trend from the prior three months, clamped at zero per day.",
   "Needs new-sales history in the prior three months.":
     "Needs new-sales history in the prior three months.",
+  Healthy: "Healthy",
+  "Read-only": "Read-only",
+  "Treasury wallet": "Treasury wallet",
+  "Configure Salt to take new payments.":
+    "Configure Salt to take new payments.",
+  "Configure Security key to take new payments.":
+    "Configure Security key to take new payments.",
+  "Configure Secret key to take new payments.":
+    "Configure Secret key to take new payments.",
+  "Configure Treasury wallet to take new payments.":
+    "Configure Treasury wallet to take new payments.",
+  "Update rejected credentials to take new payments.":
+    "Update rejected credentials to take new payments.",
+  "Unarchive this PSP to take new payments.":
+    "Unarchive this PSP to take new payments.",
 } as const

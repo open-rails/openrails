@@ -473,10 +473,10 @@ func (s *Service) UpdatePSP(ctx context.Context, id billing.MerchantID, pspID bi
 					return billing.PSP{}, err
 				}
 			}
+			if err := validateTakesNewPayments(next, clearedAccount, req.TakesNewPayments); err != nil {
+				return billing.PSP{}, err
+			}
 			if clearedAccount {
-				if req.TakesNewPayments != nil && *req.TakesNewPayments {
-					return billing.PSP{}, apperr.Invalidf("takes_new_payments cannot be enabled while clearing a required account credential").WithParam("takes_new_payments")
-				}
 				next.TakesNewPayments = false
 			} else if req.TakesNewPayments != nil {
 				next.TakesNewPayments = *req.TakesNewPayments
@@ -822,6 +822,57 @@ func clearCredentials(p *merchantdocs.PSP, clearKeys []string) (clearedAccount, 
 		p.Settings = nil
 	}
 	return clearedAccount, clearedValidation
+}
+
+// missingPaymentCredentials returns the required payment credential or account
+// slots absent from p that are needed to take new payments on its rail
+// (security_key on NMI, secret_key on Stripe, salt on CCBill, treasury on
+// Solana). Webhook signing secrets are excluded so async webhook setup never
+// blocks direct payments.
+func missingPaymentCredentials(p merchantdocs.PSP) []string {
+	r := models.Rail(normalizeProviderSecretType(p.Rail))
+	if r == models.RailSolana {
+		if strings.TrimSpace(p.AccountID) == "" {
+			return []string{"treasury"}
+		}
+		return nil
+	}
+	d, ok := rails.Lookup(r)
+	if !ok {
+		return nil
+	}
+	var missing []string
+	for _, k := range d.CredentialKeys {
+		if !k.MerchantWritable || !k.Required {
+			continue
+		}
+		if d.WebhookSecretKey != "" && k.Name == d.WebhookSecretKey {
+			continue
+		}
+		if strings.TrimSpace(p.Secrets[k.Name]) == "" {
+			missing = append(missing, k.Name)
+		}
+	}
+	return missing
+}
+
+// validateTakesNewPayments refuses turning takes_new_payments ON while the PSP
+// is archived, clearing a required account credential, or missing a required
+// payment credential/account field for its rail.
+func validateTakesNewPayments(p merchantdocs.PSP, clearedAccount bool, takesNewPayments *bool) error {
+	if takesNewPayments == nil || !*takesNewPayments {
+		return nil
+	}
+	if p.Archived {
+		return apperr.Invalidf("takes_new_payments cannot be enabled on an archived PSP").WithParam("takes_new_payments")
+	}
+	if clearedAccount {
+		return apperr.Invalidf("takes_new_payments cannot be enabled while clearing a required account credential").WithParam("takes_new_payments")
+	}
+	if missing := missingPaymentCredentials(p); len(missing) > 0 {
+		return apperr.Invalidf("takes_new_payments requires %s to be configured", strings.Join(missing, ", ")).WithParam("takes_new_payments")
+	}
+	return nil
 }
 
 // afterWrite records what a write proved, wakes catch-up when an archived PSP
