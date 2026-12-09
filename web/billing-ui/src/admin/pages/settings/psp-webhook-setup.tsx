@@ -7,6 +7,9 @@ import { Button } from "#orba/components/ui/button"
 export const CCBILL_DATALINK_SUITE_URL =
   "https://admin.ccbill.com/megamenus/ccbillHome.html#AccountInfo/DataLinkServicesSuite(234)"
 
+export const CCBILL_SUB_ACCOUNT_ADMIN_URL =
+  "https://admin.ccbill.com/megamenus/ccbillHome.html#AccountInfo/SubAccountAdmin(subAccountAdmin)"
+
 export const NMI_WEBHOOK_EVENTS = [
   "recurring.subscription.add",
   "recurring.subscription.update",
@@ -318,13 +321,26 @@ export function PSPWebhookSetup({
       data-testid="psp-webhook-setup"
       data-rail={rail}
     >
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs font-medium">
           <AdminMessage id={"Webhook URL"} />
         </span>
-        <Badge variant="secondary" className="font-mono text-[11px]">
-          POST
-        </Badge>
+        <div className="flex items-center gap-2">
+          {rail === "ccbill" && (
+            <a
+              href={CCBILL_SUB_ACCOUNT_ADMIN_URL}
+              target="_blank"
+              rel="noreferrer"
+              className="text-xs font-medium underline underline-offset-4 hover:text-foreground"
+              data-testid="ccbill-subaccount-admin-link"
+            >
+              <AdminMessage id={"CCBill Sub Account Admin"} />
+            </a>
+          )}
+          <Badge variant="secondary" className="font-mono text-[11px]">
+            POST
+          </Badge>
+        </div>
       </div>
       <div className="flex items-center gap-2 rounded-md border bg-background px-2.5 py-2">
         <code
@@ -389,13 +405,13 @@ export function PSPWebhookSetup({
       {rail === "ccbill" &&
         (hasRevealedCCBillToken ? (
           <p
-            role="status"
-            className="bg-settled-surface text-settled rounded-md px-2.5 py-1.5 text-xs"
+            role="alert"
+            className="bg-held-surface text-held rounded-md px-2.5 py-1.5 text-xs"
             data-testid="ccbill-webhook-token-revealed"
           >
             <AdminMessage
               id={
-                "Copy this complete Webhook URL into CCBill Admin now. For security, the full token will not be shown again after you close this dialog."
+                "Action required: paste this new Webhook URL into CCBill Admin › Account Info › Sub Account Admin › select subaccount › Webhooks › Webhook URL (format: JSON, then click Update) within 24 hours, or webhooks will stop being accepted once the previous token expires. For security, the full token will not be shown again after you close this dialog."
               }
             />
           </p>
@@ -404,7 +420,7 @@ export function PSPWebhookSetup({
             <AdminMessage
               id={
                 ccbillTokenConfigured
-                  ? "In CCBill Admin, configure this Webhook URL with your active webhook token. Rotate the token below to generate a new complete Webhook URL."
+                  ? "In CCBill Admin (Account Info › Sub Account Admin › select subaccount › Webhooks › Webhook URL, format: JSON), configure this URL with your active webhook token. Rotate the token below to generate a new complete Webhook URL."
                   : "Generate a webhook token below to get a complete copyable Webhook URL for CCBill Admin. Saved tokens are write-only and never shown again."
               }
             />

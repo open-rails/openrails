@@ -1922,7 +1922,25 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
       )
     )
     assert.ok(
+      revealedSetupHtml.includes('data-testid="ccbill-subaccount-admin-link"')
+    )
+    assert.ok(
+      revealedSetupHtml.includes(
+        "https://admin.ccbill.com/megamenus/ccbillHome.html#AccountInfo/SubAccountAdmin(subAccountAdmin)"
+      )
+    )
+    assert.ok(
       revealedSetupHtml.includes('data-testid="ccbill-webhook-token-revealed"')
+    )
+    assert.ok(
+      revealedSetupHtml.includes(
+        "Account Info › Sub Account Admin › select subaccount › Webhooks › Webhook URL"
+      )
+    )
+    assert.ok(
+      revealedSetupHtml.includes(
+        "within 24 hours, or webhooks will stop being accepted once the previous token expires"
+      )
     )
     assert.ok(
       revealedSetupHtml.includes(
