@@ -48,6 +48,7 @@ func declaredFromYAML(t *testing.T, docs standaloneDocs) func(*world) {
 		for _, slug := range []string{"alpha", "beta"} {
 			declared := cfgMerchant(w.cfg, slug)
 			declared.Slug = slug
+			declared.Environment = billing.MerchantEnvironmentTest
 			raw, err := yaml.Marshal(declared.MerchantDocument)
 			require.NoError(t, err)
 			doc, ignored, err := embedded.ParseMerchantDocument(raw)
@@ -179,10 +180,10 @@ func declaredBy(t *testing.T, w *world, n int) (alpha, beta int) {
 	replicas := pgx.Identifier{w.schema, "replicas"}.Sanitize()
 	eventually(t, func() bool {
 		var reporting int
-		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+replicas+" WHERE merchant_configs ? 'alpha' AND merchant_configs ? 'beta'").Scan(&reporting))
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+replicas+" WHERE merchant_configs ? 'alpha:test' AND merchant_configs ? 'beta:test'").Scan(&reporting))
 		return reporting == n
 	}, 30*time.Second, 100*time.Millisecond, "every replica reports the merchants it declares")
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(DISTINCT merchant_configs->>'alpha'), count(DISTINCT merchant_configs->>'beta') FROM "+replicas).Scan(&alpha, &beta))
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(DISTINCT merchant_configs->>'alpha:test'), count(DISTINCT merchant_configs->>'beta:test') FROM "+replicas).Scan(&alpha, &beta))
 	return alpha, beta
 }
 
@@ -257,7 +258,7 @@ func TestReplicaSetWithStandalone(t *testing.T) {
 		require.Equal(t, 1, alpha, "one document, one fingerprint, from a manifest or a host's code")
 		require.Equal(t, 1, beta)
 		var reported string
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT DISTINCT merchant_configs->>'alpha' FROM "+pgx.Identifier{a.schema, "replicas"}.Sanitize()).Scan(&reported))
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT DISTINCT merchant_configs->>'alpha:test' FROM "+pgx.Identifier{a.schema, "replicas"}.Sanitize()).Scan(&reported))
 		require.Equal(t, cfgMerchant(a.cfg, "alpha").SourceDigest, reported)
 		backdateReplicas(t, a.world, 10*time.Minute)
 		require.False(t, controls.View{DB: worldDB(t, a.world)}.Posture(t.Context(), a.alpha.MerchantID().UUID()).ReadOnly(), "no hold")

@@ -100,6 +100,7 @@ func newAuthorityWorldWithAuth(t *testing.T, configureAuth func(*authkit.Config)
 			c.Database.Schema, c.Database.RiverSchema = authSchema, authSchema
 			c.Roles = roles
 			c.TwoFactor = iam.TwoFactorDisabled
+			c.HTTP.Groups = iam.AllRouteGroups()
 			if configureAuth != nil {
 				configureAuth(c)
 			}

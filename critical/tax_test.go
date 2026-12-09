@@ -864,7 +864,7 @@ func TestTax(t *testing.T) {
 		})
 		mid := a.alpha.MerchantID()
 		_, err = target.pool.Exec(t.Context(),
-			"INSERT INTO "+pgx.Identifier{target.schema, "merchants"}.Sanitize()+" (id, slug, status) VALUES ($1, $2, 'active')",
+			"INSERT INTO "+pgx.Identifier{target.schema, "merchants"}.Sanitize()+" (id, slug, status, environment) VALUES ($1, $2, 'active', 'test')",
 			mid.UUID(), "restored-tax")
 		require.NoError(t, err)
 		restoredClient, err := target.engine.Merchant(mid)

@@ -391,7 +391,7 @@ products:
 		// Back to the file, by the operator's command: the next apply
 		// converges, its edit reverted and the product it never declared
 		// archived.
-		operator(t, a.world, "catalog", "file", "alpha", "the catalog is in git again")
+		operator(t, a.world, "catalog", "file", merchantRef(a.alpha.MerchantID()), "the catalog is in git again")
 		require.Equal(t, "Gold, edited", productByKey(t, a.alphaRemote, "gold").DisplayName, "switching changes no object")
 		receipt, err := a.alphaRemote.Catalog().Apply(ctx, document)
 		require.NoError(t, err)
@@ -554,7 +554,7 @@ products:
 		cfg := iw.cfg
 		manifest := &merchantbootstrap.BillingConfig{Version: 1, Merchants: map[string]billing.MerchantDocument{"alpha": cfgMerchant(cfg, "alpha").MerchantDocument}}
 		receipt, err := hosttools.ApplyMerchantCatalog(t.Context(), slog.Default(), hosttools.CatalogApplyOptions{Config: &cfg, PGXPool: iw.pool,
-			MerchantManifest: manifest, Merchant: "alpha", File: file, StripeTransport: iw.deps.StripeTransport})
+			MerchantManifest: manifest, Merchant: "alpha:test", File: file, StripeTransport: iw.deps.StripeTransport})
 		require.NoError(t, err)
 		require.Empty(t, receipt.Failed)
 		require.Positive(t, iw.stripe.Reads("/v1/prices/price_cli"), "the CLI reads the price's terms from Stripe")

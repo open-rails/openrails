@@ -119,6 +119,9 @@ func (m *Member) Declare(docs map[string]billing.MerchantDocument) {
 	defer m.mu.Unlock()
 	for slug, doc := range docs {
 		slug = billing.NormalizeMerchantSlug(slug)
+		if doc.Environment == billing.MerchantEnvironmentTest && !strings.HasSuffix(slug, ":test") {
+			slug += ":test"
+		}
 		if m.vault != "" {
 			m.configs[slug] = m.vault
 			continue

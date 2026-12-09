@@ -283,7 +283,7 @@ func TestMerchantConfigEdits(t *testing.T) {
 		merchantConfigState(t, a)
 		patch := filepath.Join(t.TempDir(), "patch.yaml")
 		require.NoError(t, os.WriteFile(patch, []byte("display_name: CLI shop\n"), 0o600))
-		output, err := hostCLICommand(t, a.world, vaultCLISettings(a), "apply-merchant-config", "--merchant", "alpha", "-f", patch).CombinedOutput()
+		output, err := hostCLICommand(t, a.world, vaultCLISettings(a), "apply-merchant-config", "--merchant", "alpha:test", "-f", patch).CombinedOutput()
 		require.NoError(t, err, "%s", output)
 		eventuallyServed(t, a, func(state map[string]any) bool { return state["display_name"] == "CLI shop" }, "the running engine serves the CLI's write")
 		// Inside Recheck the engine never reloads alpha by itself: only the
@@ -310,7 +310,7 @@ func TestMerchantConfigEdits(t *testing.T) {
 		before := merchantConfigState(t, a)
 		patch := filepath.Join(t.TempDir(), "patch.yaml")
 		require.NoError(t, os.WriteFile(patch, []byte("display_nam: Misspelled shop\n"), 0o600))
-		output, err := hostCLICommand(t, a.world, vaultCLISettings(a), "apply-merchant-config", "--merchant", "alpha", "-f", patch).CombinedOutput()
+		output, err := hostCLICommand(t, a.world, vaultCLISettings(a), "apply-merchant-config", "--merchant", "alpha:test", "-f", patch).CombinedOutput()
 		require.Error(t, err, "an operator's file with a typo is refused: %s", output)
 		require.Contains(t, string(output), `unknown field "display_nam"`)
 		require.Contains(t, string(output), `did you mean "display_name"`)
