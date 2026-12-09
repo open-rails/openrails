@@ -367,10 +367,13 @@ func healthOverview(t *testing.T) {
 			sections[w.Title] = true
 		}
 	}
-	require.Equal(t, map[string]bool{"Members and revenue": true, "Retention": true, "Payment health": true, "Checkout and customers": true, "Forecast": true}, sections,
+	require.Equal(t, map[string]bool{"Forecast": true, "Overview": true, "Members and revenue": true, "Retention": true, "Payment health": true, "Checkout and customers": true}, sections,
 		"no credits or usage section without credits or usage")
-	require.Equal(t, "kpi", board.Widgets[0].Viz)
-	require.Equal(t, "mrr", board.Widgets[0].Query.Measures[0], "a subscription business leads its historical overview with MRR")
+	require.Equal(t, dashboard.Heading, board.Widgets[0].Viz)
+	require.Equal(t, "section-forecast", board.Widgets[0].ID, "a subscription business leads with its Forecast section")
+	mrrWidget := widget(t, board.Widgets, "kpi-mrr")
+	require.Equal(t, "kpi", mrrWidget.Viz)
+	require.Equal(t, "mrr", mrrWidget.Query.Measures[0], "a subscription business leads its historical overview with MRR")
 	var expectedRenewals *ops.DashboardWidget
 	for i := range board.Widgets {
 		if board.Widgets[i].ID == "kpi-expected-renewals" {
@@ -402,13 +405,13 @@ func healthOverview(t *testing.T) {
 		}
 	}
 
-	// An empty merchant's overview is its four historical preview tiles plus
-	// its Forecast section, and every one of them answers.
+	// An empty merchant's overview is its Forecast preview section above its
+	// core historical preview tiles, and every one of them answers.
 	empty, err := invoke[*ops.Dashboard](t.Context(), a.beta, "GetDashboard")
 	require.NoError(t, err)
 	require.True(t, empty.IsDefault)
 	require.Equal(t, &ops.DashboardProfile{}, empty.Profile)
-	require.Len(t, empty.Widgets, 6)
+	require.Len(t, empty.Widgets, 7)
 	for _, w := range empty.Widgets {
 		require.Contains(t, []string{"kpi", dashboard.Heading, dashboard.Forecast}, w.Viz, w.ID)
 	}

@@ -45,6 +45,12 @@ export interface TileInfo {
 const MEASURE_INFO: Record<string, string> = {
   expected_renewal_revenue:
     "Expected renewal revenue after scheduled changes and projected churn.",
+  expected_new_sales:
+    "Projected new sales cash based on recent daily rate and linear trend.",
+  expected_new_sales_daily_rate:
+    "Current daily new sales run rate fitted over the lookback window.",
+  expected_new_sales_trend:
+    "30-day linear trend in daily new sales over the lookback window.",
   mrr: "Monthly recurring revenue from active subscriptions.",
   cmrr: "Committed MRR after scheduled cancellations and downgrades.",
   renewals_due: "Total renewal charges due in the window at current prices.",
@@ -151,10 +157,12 @@ export function tileInfo(
   {
     currency,
     collected,
+    psp,
     products,
   }: {
     currency?: string
     collected?: MetricsResult
+    psp?: string
     products?: ShownProduct[]
   } = {}
 ): TileInfo {
@@ -191,7 +199,8 @@ export function tileInfo(
     const days = Math.round(
       (Date.parse(result.range.to) - Date.parse(result.range.from)) / 86_400_000
     )
-    info.window = `${text("Next")} ${days} ${text("days")}: ${text("renewals due")} ${d.span(result.range)}.`
+    const isNewSales = first === "expected_new_sales"
+    info.window = `${text("Next")} ${days} ${text("days")}: ${text(isNewSales ? "projected new sales" : "renewals due")} ${d.span(result.range)}.`
   } else if (snapshot && !series) {
     info.window = `${text("At")} ${d.at(result.range.to)}.`
   } else if (series) {
@@ -217,6 +226,7 @@ export function tileInfo(
     info.figures.push({ key, label: text(label), value, tip })
 
   if (widget.viz === "forecast") {
+    const isNewSales = first === "expected_new_sales"
     const period = idx.measures
       .map((m) => result.columns[m.index]?.period)
       .find(Boolean)
@@ -237,6 +247,58 @@ export function tileInfo(
       }
       const n = Number(v)
       return `${n > 0 ? "−" : n < 0 ? "+" : ""}${money(Math.abs(n))}`
+    }
+
+    if (isNewSales) {
+      if (has("expected_new_sales_daily_rate"))
+        pushFig(
+          "expected_new_sales_daily_rate",
+          "Daily rate",
+          money(cell("expected_new_sales_daily_rate")),
+          `${text("Current daily pace,")} ${months}`
+        )
+      if (has("expected_new_sales_trend")) {
+        const trend = cell("expected_new_sales_trend")
+        const n = trend === null ? NaN : Number(trend)
+        const trendText = !Number.isFinite(n)
+          ? "—"
+          : `${n > 0 ? "+" : n < 0 ? "−" : ""}${formatMeasure(Math.abs(n), "ratio")} ${text("per 30 days")}`
+        pushFig(
+          "expected_new_sales_trend",
+          "Trend",
+          trendText,
+          `${text("Linear trend,")} ${months}`
+        )
+      }
+      if (has("expected_new_sales"))
+        pushFig(
+          "expected_new_sales",
+          "Expected",
+          money(cell("expected_new_sales"))
+        )
+      if (collected) {
+        const brought = collectedRevenue(collected, psp)
+        pushFig(
+          "collected",
+          "Collected over the range",
+          brought === null ? "—" : money(brought),
+          brought === null && collected.known_through
+            ? `${text("Provider data ends")} ${d.at(collected.known_through)}.`
+            : brought === null
+              ? text("Waiting for provider history.")
+              : `${text("New sales paid")} ${d.span(collected.range)}`
+        )
+      }
+      info.notes.push(
+        text(
+          "Extrapolates daily initial-sale cash and linear trend from the prior three months, clamped at zero per day."
+        )
+      )
+      if (!row || cell(first) === null)
+        info.notes.push(
+          text("Needs new-sales history in the prior three months.")
+        )
+      return info
     }
 
     if (has("renewals_due"))
@@ -289,14 +351,16 @@ export function tileInfo(
         `${text("Involuntary churn,")} ${months}`
       )
     if (collected) {
-      const brought = collectedRevenue(collected)
+      const brought = collectedRevenue(collected, psp)
       pushFig(
         "collected",
         "Collected over the range",
         brought === null ? "—" : money(brought),
         brought === null && collected.known_through
           ? `${text("Provider data ends")} ${d.at(collected.known_through)}.`
-          : `${text("Renewals paid")} ${d.span(collected.range)}`
+          : brought === null
+            ? text("Waiting for provider history.")
+            : `${text("Renewals paid")} ${d.span(collected.range)}`
       )
     }
     info.notes.push(

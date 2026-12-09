@@ -6289,7 +6289,7 @@ describe("Dashboard Forecast separation and forward horizon", () => {
     assert.deepEqual(qCollected.filters?.currency, ["EUR"])
   })
 
-  it("re-anchors forecast coordinates below historical widgets on drag and registers all new messages", async () => {
+  it("re-anchors forecast coordinates at the top above historical widgets on drag and registers all new messages", async () => {
     const dashMod = await ssr.ssrLoadModule(
       "/src/admin/pages/dashboard/index.tsx"
     )
@@ -6297,19 +6297,11 @@ describe("Dashboard Forecast separation and forward horizon", () => {
 
     const widgets = [
       {
-        id: "kpi-mrr",
-        title: "MRR",
-        viz: "kpi",
-        query: { measures: ["mrr"], range: { last: "30d" } },
-        grid: { x: 0, y: 0, w: 3, h: 3 },
-        fixed_range: false,
-      },
-      {
         id: "section-forecast",
         title: "Forecast",
         viz: "heading",
         query: {},
-        grid: { x: 0, y: 3, w: 12, h: 1 },
+        grid: { x: 0, y: 0, w: 12, h: 1 },
         fixed_range: false,
       },
       {
@@ -6317,7 +6309,7 @@ describe("Dashboard Forecast separation and forward horizon", () => {
         title: "Expected renewal revenue",
         viz: "forecast",
         query: { measures: ["expected_renewal_revenue"], range: { next: "30d" } },
-        grid: { x: 0, y: 4, w: 3, h: 3 },
+        grid: { x: 0, y: 1, w: 6, h: 3 },
         fixed_range: false,
       },
       {
@@ -6325,48 +6317,61 @@ describe("Dashboard Forecast separation and forward horizon", () => {
         title: "Scheduled cancels and downgrades",
         viz: "bar",
         query: { measures: ["scheduled_mrr"], by: ["time", "movement"], range: { next: "30d" } },
-        grid: { x: 0, y: 7, w: 6, h: 4 },
+        grid: { x: 0, y: 4, w: 6, h: 4 },
+        fixed_range: false,
+      },
+      {
+        id: "kpi-mrr",
+        title: "MRR",
+        viz: "kpi",
+        query: { measures: ["mrr"], range: { last: "30d" } },
+        grid: { x: 0, y: 8, w: 3, h: 3 },
         fixed_range: false,
       },
     ]
 
-    const forecastNorm = normalizeSectionLayout(widgets.slice(2), false)
+    const forecastNorm = normalizeSectionLayout(widgets.slice(1, 3), false)
     assert.equal(forecastNorm[0].y, 0)
     assert.equal(forecastNorm[1].y, 3)
 
     const afterForecastDrag = mergeSectionLayout(widgets, "forecast", [
-      { i: "kpi-expected-renewals", x: 3, y: 0, w: 3, h: 3 },
-      { i: "scheduled-mrr", x: 6, y: 3, w: 6, h: 4 },
+      { i: "kpi-expected-renewals", x: 6, y: 0, w: 6, h: 3 },
+      { i: "scheduled-mrr", x: 6, y: 3, w: 6, h: 5 },
     ])
     assert.ok(afterForecastDrag)
     assert.deepEqual(
       afterForecastDrag.find((w) => w.id === "section-forecast")?.grid,
-      { x: 0, y: 3, w: 12, h: 1 }
+      { x: 0, y: 0, w: 12, h: 1 }
     )
     assert.deepEqual(
       afterForecastDrag.find((w) => w.id === "kpi-expected-renewals")?.grid,
-      { x: 3, y: 4, w: 3, h: 3 }
+      { x: 6, y: 1, w: 6, h: 3 }
     )
     assert.deepEqual(
       afterForecastDrag.find((w) => w.id === "scheduled-mrr")?.grid,
-      { x: 6, y: 7, w: 6, h: 4 }
+      { x: 6, y: 4, w: 6, h: 5 }
+    )
+    // Historical widgets re-anchor cleanly below the grown forecast section.
+    assert.equal(
+      afterForecastDrag.find((w) => w.id === "kpi-mrr")?.grid.y,
+      9
     )
 
-    const afterHistGrow = mergeSectionLayout(widgets, "historical", [
-      { i: "kpi-mrr", x: 0, y: 0, w: 6, h: 5 },
+    const afterHistMove = mergeSectionLayout(widgets, "historical", [
+      { i: "kpi-mrr", x: 3, y: 0, w: 6, h: 5 },
     ])
-    assert.ok(afterHistGrow)
+    assert.ok(afterHistMove)
     assert.equal(
-      afterHistGrow.find((w) => w.id === "section-forecast")?.grid.y,
-      5
+      afterHistMove.find((w) => w.id === "section-forecast")?.grid.y,
+      0
     )
     assert.equal(
-      afterHistGrow.find((w) => w.id === "kpi-expected-renewals")?.grid.y,
-      6
+      afterHistMove.find((w) => w.id === "kpi-expected-renewals")?.grid.y,
+      1
     )
-    assert.equal(
-      afterHistGrow.find((w) => w.id === "scheduled-mrr")?.grid.y,
-      9
+    assert.deepEqual(
+      afterHistMove.find((w) => w.id === "kpi-mrr")?.grid,
+      { x: 3, y: 8, w: 6, h: 5 }
     )
 
     const { billingAdminMessages } = await ssr.ssrLoadModule(
@@ -6385,6 +6390,13 @@ describe("Dashboard Forecast separation and forward horizon", () => {
       "Follows the range picked on the dashboard.",
       "Scheduled MRR changes from pending cancellations, downgrades, and upgrades.",
       "Paid deferred revenue scheduled to be recognised over the window.",
+      "Needs new-sales history",
+      "Projected new sales cash based on recent daily rate and linear trend.",
+      "Daily rate",
+      "Trend",
+      "per 30 days",
+      "Waiting for provider history.",
+      "New sales paid",
     ]) {
       assert.ok(
         key in billingAdminMessages,
@@ -6419,5 +6431,128 @@ describe("Dashboard Forecast separation and forward horizon", () => {
         "Projects forward from today using scheduled changes and recent rates, independent of the historical date range above."
       )
     )
+  })
+
+  it("returns null from collectedRevenue when cells are null or an undated stale PSP holds data", async () => {
+    const libMod = await ssr.ssrLoadModule(
+      "/src/admin/pages/dashboard/lib.ts"
+    )
+    const rangeMod = await ssr.ssrLoadModule(
+      "/src/admin/pages/dashboard/range.ts"
+    )
+    const { collectedRevenue } = libMod
+    const { collectedQuery, isForecastWidget } = rangeMod
+
+    const base = {
+      range: { from: "2026-11-08T00:00:00Z", to: "2026-12-08T00:00:00Z" },
+      columns: [{ name: "cash", kind: "measure", unit: "money" }],
+    }
+
+    // Normal collected row.
+    assert.equal(
+      collectedRevenue({ ...base, rows: [["1234.50"]], freshness: [] }),
+      "1234.50"
+    )
+    // Genuine empty rows with no stale PSPs -> "0".
+    assert.equal(
+      collectedRevenue({
+        ...base,
+        rows: [],
+        freshness: [
+          {
+            psp_id: "psp_nmi",
+            key: "nmi",
+            rail: "nmi",
+            current: true,
+            has_data: true,
+            known_through: "2026-12-08T00:00:00Z",
+          },
+        ],
+      }),
+      "0"
+    )
+    // Nulled cell from held undated stale PSP (rows: [[null]]) MUST return null, never "0"!
+    assert.equal(
+      collectedRevenue({ ...base, rows: [[null]], freshness: [] }),
+      null
+    )
+    // Undated stale PSP with has_data=true, current=false, known_through=null returns null even if rows is [].
+    const undatedFreshness = [
+      {
+        psp_id: "psp_ccbill",
+        key: "ccbill",
+        rail: "ccbill",
+        current: false,
+        has_data: true,
+        known_through: null,
+      },
+      {
+        psp_id: "psp_nmi",
+        key: "nmi",
+        rail: "nmi",
+        current: true,
+        has_data: true,
+        known_through: "2026-12-08T00:00:00Z",
+      },
+    ]
+    assert.equal(
+      collectedRevenue({ ...base, rows: [], freshness: undatedFreshness }),
+      null
+    )
+    // When filtered to the fresh PSP, the unrelated undated PSP does not null it.
+    assert.equal(
+      collectedRevenue(
+        { ...base, rows: [["500.00"]], freshness: undatedFreshness },
+        "psp_nmi"
+      ),
+      "500.00"
+    )
+    // When filtered to the undated PSP, it returns null.
+    assert.equal(
+      collectedRevenue(
+        { ...base, rows: [], freshness: undatedFreshness },
+        "psp_ccbill"
+      ),
+      null
+    )
+    // Dated stale known_through returns null.
+    assert.equal(
+      collectedRevenue({
+        ...base,
+        rows: [["500.00"]],
+        known_through: "2026-12-01T00:00:00Z",
+      }),
+      null
+    )
+
+    // expected_new_sales is classified as a forecast widget and compares against initial cash.
+    assert.equal(
+      isForecastWidget({
+        id: "kpi-expected-new-sales",
+        title: "Expected new sales",
+        viz: "forecast",
+        query: {
+          measures: [
+            "expected_new_sales",
+            "expected_new_sales_daily_rate",
+            "expected_new_sales_trend",
+          ],
+          range: { next: "30d" },
+        },
+        grid: { x: 6, y: 1, w: 6, h: 3 },
+        fixed_range: false,
+      }),
+      true
+    )
+    const initialCollected = collectedQuery(
+      { range: { preset: "30d" }, forecastHorizon: "90d" },
+      "USD",
+      "initial"
+    )
+    assert.deepEqual(initialCollected.filters, {
+      kind: ["initial"],
+      cash_kind: ["payment"],
+      currency: ["USD"],
+    })
   })
 })

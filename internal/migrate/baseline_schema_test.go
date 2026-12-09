@@ -415,6 +415,30 @@ func TestMigration0012SchemaRewrite(t *testing.T) {
 	require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripped)
 }
 
+func TestMigration0017SchemaRewrite(t *testing.T) {
+	raw, err := fs.ReadFile(postgresmigrations.FS, "0017_backfill_approved_renewal_attempts.up.sql")
+	require.NoError(t, err)
+
+	relocated, err := sqlschema.Rewrite(string(raw), "tenant_billing")
+	require.NoError(t, err)
+
+	for _, want := range []string{
+		"INSERT INTO tenant_billing.payment_attempts",
+		"FROM tenant_billing.payments p",
+		"JOIN tenant_billing.invoices i",
+		"JOIN tenant_billing.subscriptions s",
+		"LEFT JOIN tenant_billing.prices pr",
+		"FROM tenant_billing.payment_attempts a",
+		"FROM tenant_billing.payment_attempts ok",
+		"FROM tenant_billing.payment_attempts existing",
+	} {
+		require.Contains(t, relocated, want)
+	}
+
+	stripped := stripSQLCommentsAndStrings(relocated)
+	require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripped)
+}
+
 func stripSQLCommentsAndStrings(sql string) string {
 	var out strings.Builder
 	out.Grow(len(sql))

@@ -306,14 +306,17 @@ function QueryTile({
   const words = isForecast
     ? rangeWords({ preset: view.forecastHorizon ?? DEFAULT_FORECAST_HORIZON })
     : rangeWords(view.range, view.compare)
-  // A forecast compares with what renewals brought over the matching trailing
-  // window of the forecast horizon, independent of the historical range picker.
+  // A forecast compares with what renewals or new sales brought over the
+  // matching trailing window of the forecast horizon, independent of the
+  // historical range picker.
   const forecast = widget.viz === "forecast" && !widget.fixed_range
+  const collectedKind =
+    widget.query.measures[0] === "expected_new_sales" ? "initial" : "renewal"
   const collected = useQuery({
     ...adminQueries.widgetMetrics(
       narrowed(
         productNarrowed(
-          collectedQuery(view, filteredCurrency(read)),
+          collectedQuery(view, filteredCurrency(read), collectedKind),
           view,
           registry,
           onPage
@@ -374,6 +377,7 @@ function QueryTile({
                 collected={forecast ? collected.data : undefined}
                 registry={registry}
                 currency={filteredCurrency(query)}
+                psp={narrowable ? psp : undefined}
                 extra={churn}
                 asOf={data ? staleAsOf(data) : null}
               />
@@ -533,6 +537,7 @@ function InfoButton({
   collected,
   registry,
   currency,
+  psp,
   extra = [],
   asOf,
 }: {
@@ -543,6 +548,7 @@ function InfoButton({
   collected?: MetricsResult
   registry: Registry
   currency?: string
+  psp?: string
   // extra are figures the tile reads beside its query (a churn tile's other
   // causes).
   extra?: TileInfo["figures"]
@@ -552,6 +558,7 @@ function InfoButton({
   const info = tileInfo(widget, data, registry, adminText, {
     currency,
     collected,
+    psp,
     products,
   })
   const notes = [

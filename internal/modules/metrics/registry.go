@@ -61,47 +61,48 @@ const (
 type Family string
 
 const (
-	FamPayments      Family = "payments"       // flow over billing.payments (occurred_at)
-	FamUsage         Family = "usage"          // flow over the event store's usage history (day)
-	FamUsageCharged  Family = "usage_charged"  // flow over usage history, one row per charge (day)
-	FamSubsSnapshot  Family = "subs_snapshot"  // interval reconstruction over subscriptions
-	FamRevenue       Family = "revenue"        // recognised revenue, folded in Go from the billing record (revenue.go)
-	FamCreditsSold   Family = "credits_sold"   // flow over credit_grants (created_at): what paid grants cost
-	FamBalances      Family = "balances"       // deferred revenue, credit money, credit held and owed at t, folded in Go (revenue.go)
-	FamRunoff        Family = "runoff"         // what paid lines will still recognise, folded in Go (revenue.go)
-	FamDepletion     Family = "depletion"      // per-customer balance vs trailing-7d burn
-	FamWebhookHealth Family = "webhook_health" // snapshot over psp_sync_state webhook watermarks
-	FamSignals       Family = "signals"        // flow over signal_counts' hourly counts
-	FamAttempts      Family = "attempts"       // flow over payment_attempts (attempted_at)
-	FamRebillCycles  Family = "rebill_cycles"  // cohort over renewals (due_at: the period that came due)
-	FamIncidents     Family = "incidents"      // snapshot over incidents: open at t
-	FamCheckouts     Family = "checkouts"      // flow over checkouts: purchases frozen for a customer (created_at)
-	FamSales         Family = "sales"          // flow over paid checkouts (completed_at)
-	FamDisputes      Family = "disputes"       // flow over disputes but fraud warnings (a chargeback when it became one, else disputed_at)
-	FamFraudWarnings Family = "fraud_warnings" // flow over the fraud warnings in disputes (disputed_at)
-	FamNetwork       Family = "network"        // flow over card sales, chargebacks and fraud warnings, by UTC day
-	FamNetworkPrior  Family = "network_prior"  // the same, each fact counted a month later
-	FamRisk          Family = "risk"           // at-risk MRR at t: its moves before t, state at or after the as-of instant
-	FamRiskMoves     Family = "risk_moves"     // flow over at-risk MRR's moves (at)
-	FamMRR           Family = "mrr"            // the movements before t; by product their lines, without a currency the customer-level logos
-	FamMRRFlows      Family = "mrr_movements"  // flow over the movements by kind (occurred_at)
-	FamMRRBase       Family = "mrr_base"       // flow over the movements of the customers with MRR at each period's start: its opening base
-	FamMRRTrailing   Family = "mrr_trailing"   // the opening base and its churn over the three months ending at each bucket's end
-	FamExpansion     Family = "expansion"      // the opening base's expansion and contraction movements; by product their lines
-	FamPlanMoves     Family = "plan_moves"     // subscriptions' moves between plans and the plans they held at each period's start, from the lines
-	FamEntries       Family = "entries"        // new customers' movements; by plan or product the lines they entered with
-	FamScheduled     Family = "scheduled_mrr"  // scheduled movements still ahead and scheduled changes priced now, by when they take effect
-	FamCommitted     Family = "committed"      // the MRR at t of cancel decisions and downgrades pending at t
-	FamUnconfirmed   Family = "unconfirmed"    // the MRR at t of subscriptions unverified at t (their status history)
-	FamMembers       Family = "members"        // customers holding access at t, each in one state
-	FamMemberMoves   Family = "member_moves"   // flow over customers' joins and leaves of holding access
-	FamCohort        Family = "mrr_cohort"     // movements by cohort month and months since it
-	FamCancellations Family = "cancellations"  // flow over cancel decisions (decided_at)
-	FamRenewalsDue   Family = "renewals_due"   // flow over live subscriptions' renewals still ahead (each cycle from current_period_ends_at)
-	FamForecast      Family = "forecast"       // the same renewals at the rates of the months before the range, read after them (runForecast)
-	FamFirstPayments Family = "first_payments" // first-purchase attempts, card testing left out (compileFirstPayments)
-	FamBuyers        Family = "buyers"         // customers' checkouts, dated at their first attempt (compileBuyers)
-	FamCardTesting   Family = "card_testing"   // customer-present card attempts, suspected card testers marked (compileCardTesting)
+	FamPayments         Family = "payments"           // flow over billing.payments (occurred_at)
+	FamUsage            Family = "usage"              // flow over the event store's usage history (day)
+	FamUsageCharged     Family = "usage_charged"      // flow over usage history, one row per charge (day)
+	FamSubsSnapshot     Family = "subs_snapshot"      // interval reconstruction over subscriptions
+	FamRevenue          Family = "revenue"            // recognised revenue, folded in Go from the billing record (revenue.go)
+	FamCreditsSold      Family = "credits_sold"       // flow over credit_grants (created_at): what paid grants cost
+	FamBalances         Family = "balances"           // deferred revenue, credit money, credit held and owed at t, folded in Go (revenue.go)
+	FamRunoff           Family = "runoff"             // what paid lines will still recognise, folded in Go (revenue.go)
+	FamDepletion        Family = "depletion"          // per-customer balance vs trailing-7d burn
+	FamWebhookHealth    Family = "webhook_health"     // snapshot over psp_sync_state webhook watermarks
+	FamSignals          Family = "signals"            // flow over signal_counts' hourly counts
+	FamAttempts         Family = "attempts"           // flow over payment_attempts (attempted_at)
+	FamRebillCycles     Family = "rebill_cycles"      // cohort over renewals (due_at: the period that came due)
+	FamIncidents        Family = "incidents"          // snapshot over incidents: open at t
+	FamCheckouts        Family = "checkouts"          // flow over checkouts: purchases frozen for a customer (created_at)
+	FamSales            Family = "sales"              // flow over paid checkouts (completed_at)
+	FamDisputes         Family = "disputes"           // flow over disputes but fraud warnings (a chargeback when it became one, else disputed_at)
+	FamFraudWarnings    Family = "fraud_warnings"     // flow over the fraud warnings in disputes (disputed_at)
+	FamNetwork          Family = "network"            // flow over card sales, chargebacks and fraud warnings, by UTC day
+	FamNetworkPrior     Family = "network_prior"      // the same, each fact counted a month later
+	FamRisk             Family = "risk"               // at-risk MRR at t: its moves before t, state at or after the as-of instant
+	FamRiskMoves        Family = "risk_moves"         // flow over at-risk MRR's moves (at)
+	FamMRR              Family = "mrr"                // the movements before t; by product their lines, without a currency the customer-level logos
+	FamMRRFlows         Family = "mrr_movements"      // flow over the movements by kind (occurred_at)
+	FamMRRBase          Family = "mrr_base"           // flow over the movements of the customers with MRR at each period's start: its opening base
+	FamMRRTrailing      Family = "mrr_trailing"       // the opening base and its churn over the three months ending at each bucket's end
+	FamExpansion        Family = "expansion"          // the opening base's expansion and contraction movements; by product their lines
+	FamPlanMoves        Family = "plan_moves"         // subscriptions' moves between plans and the plans they held at each period's start, from the lines
+	FamEntries          Family = "entries"            // new customers' movements; by plan or product the lines they entered with
+	FamScheduled        Family = "scheduled_mrr"      // scheduled movements still ahead and scheduled changes priced now, by when they take effect
+	FamCommitted        Family = "committed"          // the MRR at t of cancel decisions and downgrades pending at t
+	FamUnconfirmed      Family = "unconfirmed"        // the MRR at t of subscriptions unverified at t (their status history)
+	FamMembers          Family = "members"            // customers holding access at t, each in one state
+	FamMemberMoves      Family = "member_moves"       // flow over customers' joins and leaves of holding access
+	FamCohort           Family = "mrr_cohort"         // movements by cohort month and months since it
+	FamCancellations    Family = "cancellations"      // flow over cancel decisions (decided_at)
+	FamRenewalsDue      Family = "renewals_due"       // flow over live subscriptions' renewals still ahead (each cycle from current_period_ends_at)
+	FamForecast         Family = "forecast"           // the same renewals at the rates of the months before the range, read after them (runForecast)
+	FamNewSalesForecast Family = "new_sales_forecast" // projected new sales cash extrapolated from daily initial-sale cash and linear trend (runNewSalesForecast)
+	FamFirstPayments    Family = "first_payments"     // first-purchase attempts, card testing left out (compileFirstPayments)
+	FamBuyers           Family = "buyers"             // customers' checkouts, dated at their first attempt (compileBuyers)
+	FamCardTesting      Family = "card_testing"       // customer-present card attempts, suspected card testers marked (compileCardTesting)
 )
 
 // familySpec describes how a family's single statement is assembled.
@@ -615,6 +616,16 @@ var families = map[Family]familySpec{
 			"currency":      `COALESCE(np.currency, pr.currency)`,
 			"product_id":    `'prod_' || COALESCE(np.product_id, pr.product_id)::text`,
 			"product_group": productGroupOf("s.merchant_id", "COALESCE(np.product_id, pr.product_id)"),
+		},
+	},
+	// Projected new sales cash extrapolated from daily initial-sale cash in the
+	// three months before the range (runNewSalesForecast).
+	FamNewSalesForecast: {
+		Kind: "new_sales_forecast",
+		DimExprs: map[string]string{
+			"currency":      `p.currency`,
+			"product_id":    `COALESCE('prod_' || pr.product_id::text, '')`,
+			"product_group": `COALESCE(` + productGroupOf("p.merchant_id", "pr.product_id") + `, '')`,
 		},
 	},
 	FamCohort: {
@@ -1442,6 +1453,18 @@ var declared = []Measure{
 		Description: "what expected cancels and failed payments take off the renewals in the range once scheduled_renewal_loss is out: renewals_due - scheduled_renewal_loss - expected_renewal_revenue; null with it",
 		Formula:     "renewals_due - scheduled_renewal_loss - expected_renewal_revenue",
 		Dims:        []string{"currency", "product_id", "product_group"}},
+	{Name: "expected_new_sales", Class: ClassAdditive, Family: FamNewSalesForecast, Money: true, Unit: UnitMoney, Direction: UpIsGood,
+		Description: "projected new sales cash over the range, renewals left out: fits a daily rate and linear trend to daily initial-sale cash over the three months before the range and sums each projected day (clamped at zero); null without new-sales history. Not a standard measure: its assumptions are expected_new_sales_daily_rate and expected_new_sales_trend",
+		Formula:     "SUM over each day t in the range of max(0, intercept + slope × t), fitted by ordinary least squares over daily initial-sale cash in the three months before the range",
+		Dims:        []string{"currency", "product_id", "product_group"}},
+	{Name: "expected_new_sales_daily_rate", Class: ClassAdditive, Family: FamNewSalesForecast, Money: true, Unit: UnitMoney, Direction: UpIsGood,
+		Description: "the current daily new-sales cash rate expected_new_sales projects from: the fitted end-of-window daily rate (clamped at zero) over the three months before the range; null without new-sales history; the result's column names those months (period)",
+		Formula:     "max(0, intercept + slope × (days - 1)) over daily initial-sale cash in the three months before the range",
+		Dims:        []string{"currency", "product_id", "product_group"}},
+	{Name: "expected_new_sales_trend", Class: ClassAdditive, Family: FamNewSalesForecast, Money: true, Unit: "ratio", Direction: UpIsGood,
+		Description: "the 30-day linear trend rate expected_new_sales projects: 30 × daily OLS slope / lookback daily average over the three months before the range; null without new-sales history; the result's column names those months (period)",
+		Formula:     "(30 × slope) / mean daily initial-sale cash in the three months before the range",
+		Dims:        []string{"currency", "product_id", "product_group"}},
 	{Name: "cancellations", Class: ClassAdditive, Family: FamCancellations, Unit: "count", Direction: DownIsGood,
 		Description: "cancel decisions, at period end or at once, dated when they were made, by cancel_type and reversed (a resume took it back since)",
 		Formula:     "COUNT(subscriptions moved into canceled)",
@@ -1904,7 +1927,7 @@ func (m *Measure) prior() bool {
 // the rates of the three months before the range.
 func (m *Measure) forecast() bool {
 	for _, leaf := range m.components() {
-		if leaf.Family == FamForecast {
+		if leaf.Family == FamForecast || leaf.Family == FamNewSalesForecast {
 			return true
 		}
 	}

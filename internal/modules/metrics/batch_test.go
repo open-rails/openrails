@@ -52,7 +52,8 @@ func TestAllLogStatementsReferenceKnownTempTables(t *testing.T) {
 			continue
 		}
 		q := billing.QueryMetricsParams{Measures: []string{m.Name}, Range: rng}
-		if m.Name == "scheduled_mrr" || m.Name == "renewals_due" || m.Name == "expected_renewal_revenue" {
+		if m.Name == "scheduled_mrr" || m.Name == "renewals_due" || m.Name == "expected_renewal_revenue" ||
+			m.Name == "expected_new_sales" || m.Name == "expected_new_sales_daily_rate" || m.Name == "expected_new_sales_trend" {
 			q.Range = next
 		}
 		if m.Name == "cohort_retention" {

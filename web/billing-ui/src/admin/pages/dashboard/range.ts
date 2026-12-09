@@ -44,6 +44,9 @@ export const DEFAULT_FORECAST_HORIZON: ForecastHorizon = "30d"
 
 export const FORECAST_MEASURES = new Set([
   "expected_renewal_revenue",
+  "expected_new_sales",
+  "expected_new_sales_daily_rate",
+  "expected_new_sales_trend",
   "renewals_due",
   "scheduled_renewal_loss",
   "expected_renewal_loss",
@@ -373,19 +376,20 @@ export function rangeDays(range: DashboardRange, now = new Date()): number {
   return Math.round((Date.parse(to) - Date.parse(from)) / dayMs) + 1
 }
 
-// collectedQuery is what renewals brought over the trailing window matching
-// the forecast horizon: a forecast's comparison, independent of the
-// historical date range picker.
+// collectedQuery is what renewals or new sales brought over the trailing
+// window matching the forecast horizon: a forecast's comparison, independent
+// of the historical date range picker.
 export function collectedQuery(
   view: DashboardView,
-  currency?: string
+  currency?: string,
+  kind: "renewal" | "initial" = "renewal"
 ): QueryMetricsParams {
   const horizon = view.forecastHorizon ?? DEFAULT_FORECAST_HORIZON
   return {
     measures: ["cash"],
     range: { last: horizon },
     filters: {
-      kind: ["renewal"],
+      kind: [kind],
       cash_kind: ["payment"],
       ...(currency ? { currency: [currency] } : {}),
     },

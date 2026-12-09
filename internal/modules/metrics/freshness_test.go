@@ -516,6 +516,9 @@ func TestUnpricedSecondPSPAndMembersKnownThrough(t *testing.T) {
 		for _, q := range []*Query{
 			{Measures: []string{"scheduled_mrr"}, Range: &QueryRange{Next: "30d"}},
 			{Measures: []string{"expected_renewal_revenue"}, Range: &QueryRange{Next: "30d"}},
+			{Measures: []string{"expected_new_sales"}, Range: &QueryRange{Next: "30d"}},
+			{Measures: []string{"expected_new_sales_daily_rate"}, Range: &QueryRange{Next: "30d"}},
+			{Measures: []string{"expected_new_sales_trend"}, Range: &QueryRange{Next: "30d"}},
 			{Measures: []string{"unconfirmed_mrr"}, Range: &QueryRange{Last: "30d"}},
 		} {
 			plan, verr := ValidateAt(q, now)
@@ -563,6 +566,9 @@ func TestFromLiveMoneyClassification(t *testing.T) {
 		"unconfirmed_mrr",
 		"scheduled_mrr",
 		"expected_renewal_revenue",
+		"expected_new_sales",
+		"expected_new_sales_daily_rate",
+		"expected_new_sales_trend",
 	} {
 		m := measureByName[name]
 		require.NotNil(t, m, "measure %s must exist", name)
