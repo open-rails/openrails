@@ -32,7 +32,7 @@ func DuplicateSubject(a, b uuid.UUID) string {
 // earliest such one begun before it is kept, and the record names it, how
 // they match (one customer, or customers sharing an email) and what the later
 // one charged once the kept one had begun.
-func duplicateSubscriptionFindings(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, rows []gen.ConDuplicateSubscriptionsRow) ([]ConvergeFinding, error) {
+func duplicateSubscriptionFindings(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, rows []gen.ConDuplicateSubscriptionsRow, now time.Time) ([]ConvergeFinding, error) {
 	var out []ConvergeFinding
 	for i, dup := range rows {
 		for _, kept := range rows[:i] {
@@ -40,7 +40,7 @@ func duplicateSubscriptionFindings(ctx context.Context, q *gen.Queries, merchant
 			if match == "" {
 				continue
 			}
-			f, err := duplicateSubscriptionFinding(ctx, q, merchantID, dup, kept, match)
+			f, err := duplicateSubscriptionFinding(ctx, q, merchantID, dup, kept, match, now)
 			if err != nil {
 				return nil, err
 			}
@@ -68,7 +68,7 @@ func duplicateMatch(a, b gen.ConDuplicateSubscriptionsRow) string {
 	return ""
 }
 
-func duplicateSubscriptionFinding(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, dup, kept gen.ConDuplicateSubscriptionsRow, match string) (ConvergeFinding, error) {
+func duplicateSubscriptionFinding(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, dup, kept gen.ConDuplicateSubscriptionsRow, match string, now time.Time) (ConvergeFinding, error) {
 	charges, err := q.DuplicateSubscriptionCharges(ctx, gen.DuplicateSubscriptionChargesParams{MerchantID: merchantID, SubscriptionID: dup.ID, Since: kept.StartedAt})
 	if err != nil {
 		return ConvergeFinding{}, fmt.Errorf("con: duplicate subscription %s charges: %w", dup.ID, err)
@@ -95,7 +95,12 @@ func duplicateSubscriptionFinding(ctx context.Context, q *gen.Queries, merchantI
 			TransactionID: c.TransactionID,
 		}
 	}
-	blast := reconcile.BuildBlastRadius(inputs, ccbillOne, false)
+	refundCutoff := now.UTC().Add(-reconcile.IncidentRefundWindow)
+	blast := reconcile.BuildBlastRadius(inputs, ccbillOne, true, refundCutoff)
+	var latestRefundableID billing.PaymentID
+	if blast.LatestTargeted != nil {
+		latestRefundableID = blast.LatestTargeted.PaymentID
+	}
 	dupID, keptID := billing.SubscriptionID(dup.ID), billing.SubscriptionID(kept.ID)
 	recommendedAction := recommend.ActionCancelAndRefund
 	ev := map[string]any{
@@ -110,21 +115,28 @@ func duplicateSubscriptionFinding(ctx context.Context, q *gen.Queries, merchantI
 		}.EvidenceMap(),
 		"blast_radius": blast.EvidenceMap(),
 		"charges":      blast.LegacyChargeList(), "charge_count": blast.ChargeCount, "totals": amounts(blast.Totals),
-		"refundable_count": blast.RefundableCount, "refundable_totals": amounts(blast.RefundableTotals),
+		"refund_scope": "latest", "refundable_count": blast.RefundableCount, "refundable_totals": amounts(blast.RefundableTotals),
 	}
 	recommend.DuplicateSubscriptionOffers(
 		dupID, keptID, billing.PSPID(dup.PspID), strings.TrimSpace(models.DerefStr(dup.RailSubscriptionID)),
-		false, billing.PaymentID{}, recommendedAction,
+		latestRefundableID, recommendedAction,
 	).Apply(ev)
 	if psEv := duplicateProviderSnapshot(dup).EvidenceMap(); psEv != nil {
 		ev["provider_schedule"] = psEv
+	}
+	var action string
+	if blast.RefundableCount > 0 {
+		action = fmt.Sprintf("One account (matched by %s) is billed for %s by %s, begun %s, and again by %s, begun %s: cancel %s and refund its most recent charge within the last month (cancel_and_refund), cancel only its schedule without refunding (cancel_provider_schedule), or dismiss this record.",
+			match, dup.ProductKey, keptID, kept.StartedAt.UTC().Format(time.DateOnly), dupID, dup.StartedAt.UTC().Format(time.DateOnly), dupID)
+	} else {
+		action = fmt.Sprintf("One account (matched by %s) is billed for %s by %s, begun %s, and again by %s, begun %s: cancel %s without refunding (cancel_provider_schedule or cancel_and_refund), or dismiss this record.",
+			match, dup.ProductKey, keptID, kept.StartedAt.UTC().Format(time.DateOnly), dupID, dup.StartedAt.UTC().Format(time.DateOnly), dupID)
 	}
 	psp := dup.PspID
 	return ConvergeFinding{
 		Kind: KindDuplicateSub, Shape: ShapeExcess, Class: ClassAdmin, Severity: SeverityHigh,
 		SubjectKey: DuplicateSubject(dup.ID, kept.ID), Provider: "self", PSPID: &psp, Evidence: ev,
-		RecommendedAction: fmt.Sprintf("One account (matched by %s) is billed for %s by %s, begun %s, and again by %s, begun %s: cancel %s and refund its %d charges since %s began (cancel_and_refund), cancel only its schedule without refunding (cancel_provider_schedule), or dismiss this record.",
-			match, dup.ProductKey, keptID, kept.StartedAt.UTC().Format(time.DateOnly), dupID, dup.StartedAt.UTC().Format(time.DateOnly), dupID, blast.RefundableCount, keptID),
+		RecommendedAction: action,
 	}, nil
 }
 

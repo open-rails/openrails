@@ -163,7 +163,9 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 		require.Equal(t, "latest", recParams["refund_scope"])
 		require.NotEmpty(t, recParams["refund_payment_id"])
 		require.Contains(t, actions, "cancel_provider_schedule")
-		require.Contains(t, local, "blast_radius")
+		blast := local["blast_radius"].(map[string]any)
+		require.EqualValues(t, 69_000_000, blast["total_billed"], "blast_radius keeps full 3-month billed history")
+		require.EqualValues(t, 23_000_000, blast["recommended_refund_amount"], "only the single most recent charge within 31d is recommended for refund")
 		require.Contains(t, local, "local_subscription")
 
 		// Operator approves one-click cancel_and_refund.
@@ -846,7 +848,8 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 		c.p.core.AddScheduleSale(schedGone, c.now.Add(-12*claimDay))
 
 		// Customer 3: solo locally ended schedule still billing at NMI with 2
-		// post-cancel charges -> operator approves cancel_and_refund (Match Local).
+		// post-cancel charges (~42d ago and 12d ago) -> operator approves
+		// cancel_and_refund (Match Local) which refunds ONLY the 12d charge.
 		custStop := billing.CustomerID(uuid.New())
 		vaultStop := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "3003"})
 		schedStop := c.p.core.AddSchedule(nmimock.Schedule{
@@ -858,27 +861,45 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 			c.p.core.AddScheduleSale(schedStop, c.now.Add(-12*claimDay)),
 		}
 
+		// Customer 4: solo locally ended schedule whose only post-cancel charge
+		// was 40 days ago (within StillBillingActiveWindow 60d, outside
+		// IncidentRefundWindow 31d) -> blast_radius keeps TotalBilled=$19,
+		// RecommendedRefundAmount=$0, and cancel_and_refund is omitted.
+		custStale := billing.CustomerID(uuid.New())
+		vaultStale := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "4004"})
+		schedStale := c.p.core.AddSchedule(nmimock.Schedule{
+			Vault: vaultStale, Plan: "monthly-19", Amount: "19.00", Months: 1,
+			Created: start1, NextBilling: c.now.Add(14 * claimDay), Order: "solo-stale-" + vaultStale,
+		})
+		staleSales := []nmimock.Sale{
+			c.p.core.AddScheduleSale(schedStale, c.now.Add(-40*claimDay)),
+		}
+
 		res := c.post(t, billing.DeclaredBilling{
 			Customers: []billing.DeclaredCustomer{
 				{Customer: custRevive},
 				{Customer: custGone},
 				{Customer: custStop},
+				{Customer: custStale},
 			},
 			PaymentMethods: []billing.DeclaredPaymentMethod{
 				{SourceID: "pm-revive", Customer: custRevive, Rail: "nmi", RailCustomerRef: vaultRevive},
 				{SourceID: "pm-gone", Customer: custGone, Rail: "nmi", RailCustomerRef: vaultGone},
 				{SourceID: "pm-stop", Customer: custStop, Rail: "nmi", RailCustomerRef: vaultStop},
+				{SourceID: "pm-stale", Customer: custStale, Rail: "nmi", RailCustomerRef: vaultStale},
 			},
 			Subscriptions: []billing.DeclaredSubscription{
 				{SourceID: "solo-revive", Customer: custRevive, Price: price19, Rail: "nmi", RailSubscriptionID: schedRevive, StartedAt: &start1, End: &billing.DeclaredEnd{At: ended1}},
 				{SourceID: "solo-gone", Customer: custGone, Price: price19, Rail: "nmi", RailSubscriptionID: schedGone, StartedAt: &start1, End: &billing.DeclaredEnd{At: ended1}},
 				{SourceID: "solo-stop", Customer: custStop, Price: price19, Rail: "nmi", RailSubscriptionID: schedStop, StartedAt: &start1, End: &billing.DeclaredEnd{At: ended1}},
+				{SourceID: "solo-stale", Customer: custStale, Price: price19, Rail: "nmi", RailSubscriptionID: schedStale, StartedAt: &start1, End: &billing.DeclaredEnd{At: ended1}},
 			},
 		})
 		require.Empty(t, res.Blocked, "%v", res.Reasons)
 		require.False(t, customerEntitled(t, c, custRevive))
 		require.False(t, customerEntitled(t, c, custGone))
 		require.False(t, customerEntitled(t, c, custStop))
+		require.False(t, customerEntitled(t, c, custStale))
 
 		fleet := quietFleet(t, c.a.world)
 		_, err := fleet.Insert(t.Context(), jobargs.PSPHistoryArgs{MerchantID: c.a.alpha.MerchantID().UUID(), PSPID: psp.UUID()}, nil)
@@ -889,18 +910,21 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 		subRevive := subIDBySchedule(t, c, schedRevive)
 		subGone := subIDBySchedule(t, c, schedGone)
 		subStop := subIDBySchedule(t, c, schedStop)
+		subStale := subIDBySchedule(t, c, schedStale)
 
-		// Verify drift.* prefix query returns all 3 drift.still_billing_canceled incidents.
+		// Verify drift.* prefix query returns all 4 drift.still_billing_canceled incidents.
 		allDrift, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), c.a.alpha, "ListIncidents", billing.IncidentListParams{Type: "drift.*"})
 		require.NoError(t, err)
-		require.Len(t, allDrift.Items, 3)
+		require.Len(t, allDrift.Items, 4)
 
 		reviveInc := incidentsOf(t, c.a.alpha, incidents.DriftStillBillingCanceled, stillBillingSubjectPrefix+subRevive.UUID().String(), "")
 		goneInc := incidentsOf(t, c.a.alpha, incidents.DriftStillBillingCanceled, stillBillingSubjectPrefix+subGone.UUID().String(), "")
 		stopInc := incidentsOf(t, c.a.alpha, incidents.DriftStillBillingCanceled, stillBillingSubjectPrefix+subStop.UUID().String(), "")
+		staleInc := incidentsOf(t, c.a.alpha, incidents.DriftStillBillingCanceled, stillBillingSubjectPrefix+subStale.UUID().String(), "")
 		require.Len(t, reviveInc, 1)
 		require.Len(t, goneInc, 1)
 		require.Len(t, stopInc, 1)
+		require.Len(t, staleInc, 1)
 
 		// Inspect upfront blast_radius, provider_schedule, local_subscription, and symmetric actions.
 		reviveItems, err := invoke[*billing.ListPage[billing.IncidentItem]](t.Context(), c.a.alpha, "ListIncidentItems", reviveInc[0].ID, billing.IncidentItemListParams{})
@@ -922,9 +946,12 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 		require.Equal(t, "ended", lsEv["status"])
 		blast := reviveLocal["blast_radius"].(map[string]any)
 		require.Equal(t, "USD", blast["currency"])
-		require.EqualValues(t, 38_000_000, blast["total_billed"])
-		require.EqualValues(t, 38_000_000, blast["recommended_refund_amount"])
-		require.Len(t, blast["refundable_charges"].([]any), 2)
+		require.EqualValues(t, 38_000_000, blast["total_billed"], "total_billed still reflects full historical impact")
+		require.EqualValues(t, 19_000_000, blast["recommended_refund_amount"], "only the single newest charge within 31d is targeted for refund")
+		reviveCharges := blast["refundable_charges"].([]any)
+		require.Len(t, reviveCharges, 2)
+		require.Equal(t, true, reviveCharges[0].(map[string]any)["refundable"])
+		require.Equal(t, false, reviveCharges[1].(map[string]any)["refundable"], "charge older than 31d is not refundable")
 
 		// 1. Approve adopt_or_revive on Customer 1: revives local subscription,
 		// restores access via RecomputeCustomerAccess, leaves NMI schedule & charges intact,
@@ -962,23 +989,43 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 		require.False(t, customerEntitled(t, c, custGone))
 
 		// 3. Approve cancel_and_refund on Customer 3: deletes NMI schedule AND
-		// refunds both post-cancel charges, resolving drift.still_billing_canceled.
+		// refunds ONLY the newest post-cancel charge (leaving the ~42d-old
+		// charge untouched), resolving drift.still_billing_canceled.
 		actStop, err := invoke[*billing.IncidentActionResult](t.Context(), ownerRemote(t, c.a), "ActOnIncident",
 			stopInc[0].ID, incidents.ActionCancelAndRefund,
-			billing.IncidentActionParams{Reason: "stop still-billing schedule and refund post-cancel charges"})
+			billing.IncidentActionParams{Reason: "stop still-billing schedule and refund latest post-cancel charge"})
 		require.NoError(t, err)
 		require.Len(t, actStop.Done, 1)
 		require.Equal(t, billing.IncidentActionQueued, actStop.Done[0].Outcome)
 		require.Equal(t, "queued", actStop.Done[0].Execution["provider_cancel"])
-		require.Len(t, actStop.Done[0].Execution["refunds"].([]any), 2)
+		require.Len(t, actStop.Done[0].Execution["refunds"].([]any), 1, "only the newest charge within 31d is refunded")
 
 		eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.provider_operation")
-			return !c.p.core.ScheduleLive(schedStop) && slicesEqual(refundedCents(c.p.core, stopSales), []int64{1900, 1900})
-		}, time.Minute, 200*time.Millisecond, "NMI deletes solo schedule and refunds both post-cancel charges")
+			return !c.p.core.ScheduleLive(schedStop) && slicesEqual(refundedCents(c.p.core, stopSales), []int64{0, 1900})
+		}, time.Minute, 200*time.Millisecond, "NMI deletes solo schedule and refunds only the newest post-cancel charge")
 		settleOperations(t, fleet)
 		settle(t, fleet, "openrails.customer_converge")
+		require.Equal(t, []int64{0, 1900}, refundedCents(c.p.core, stopSales), "the 42-day-old charge must never be refunded")
 		require.Empty(t, incidentsOf(t, c.a.alpha, incidents.DriftStillBillingCanceled, stillBillingSubjectPrefix+subStop.UUID().String(), ""))
 		require.Equal(t, string(billing.SubscriptionEnded), c.stored(t, claimed{schedule: schedStop}).Status)
+
+		// 4. Customer 4 (40-day-old charge only): >31d charge is NOT refundable,
+		// so cancel_and_refund is omitted while blast_radius keeps total_billed=$19.
+		staleItems, err := invoke[*billing.ListPage[billing.IncidentItem]](t.Context(), c.a.alpha, "ListIncidentItems", staleInc[0].ID, billing.IncidentItemListParams{})
+		require.NoError(t, err)
+		require.Len(t, staleItems.Items, 1)
+		require.Equal(t, []string{
+			string(incidents.ActionAdoptOrRevive),
+			string(incidents.ActionCancelProviderSchedule),
+		}, staleItems.Items[0].Actions, "cancel_and_refund must be omitted when no charge falls within 31d")
+		staleLocal := staleItems.Items[0].Body["local"].(map[string]any)
+		staleBlast := staleLocal["blast_radius"].(map[string]any)
+		require.EqualValues(t, 19_000_000, staleBlast["total_billed"])
+		require.EqualValues(t, 0, staleBlast["recommended_refund_amount"])
+		staleCharges := staleBlast["refundable_charges"].([]any)
+		require.Len(t, staleCharges, 1)
+		require.Equal(t, false, staleCharges[0].(map[string]any)["refundable"])
+		require.Equal(t, []int64{0}, refundedCents(c.p.core, staleSales), "40-day-old charge is untouched")
 	})
 }

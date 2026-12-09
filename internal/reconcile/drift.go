@@ -43,9 +43,16 @@ const (
 	// ended_at to be treated as an actively billing schedule.
 	StillBillingActiveWindow = 60 * 24 * time.Hour
 
-	// StillBillingRefundWindow bounds the refundable provider charge window
-	// (e.g. NMI's 180-day refund cutoff) used for duplicate charge refunds.
+	// StillBillingRefundWindow bounds the historical provider charge lookback
+	// window (180d, e.g. NMI's refund cutoff) used for blast-radius impact and
+	// peer detection queries.
 	StillBillingRefundWindow = 180 * 24 * time.Hour
+
+	// IncidentRefundWindow bounds how far back an incident cancel_and_refund
+	// action may refund a charge (owner decision 2026-12-09: incident refunds
+	// only ever refund the single most recent refundable charge within the most
+	// recent month, never further back, to limit liability).
+	IncidentRefundWindow = 31 * 24 * time.Hour
 
 	// stillBillingFallbackCycle is the fallback period length when neither
 	// provider next-billing date, invoice period, provider terms, price cadence,
@@ -255,10 +262,13 @@ type BlastRadiusInput struct {
 }
 
 // BuildBlastRadius computes the financial blast radius over charges (expected
-// newest-first when latestOnly is true). When latestOnly is true, at most the
-// single most recent refundable charge is marked Targeted; otherwise every
-// refundable charge is targeted.
-func BuildBlastRadius(charges []BlastRadiusInput, ccbillOneCharge bool, latestOnly bool) BlastRadius {
+// newest-first when latestOnly is true). When refundCutoff is non-zero, charges
+// occurring before refundCutoff still count toward TotalBilled, MonthsBilled,
+// ChargeCount, Totals, and appear in Charges, but are never marked Refundable
+// or Targeted. When latestOnly is true, at most the single most recent
+// refundable charge is marked Targeted; otherwise every refundable charge is
+// targeted.
+func BuildBlastRadius(charges []BlastRadiusInput, ccbillOneCharge bool, latestOnly bool, refundCutoff time.Time) BlastRadius {
 	out := BlastRadius{
 		ChargeCount:      len(charges),
 		Totals:           map[string]int64{},
@@ -269,7 +279,8 @@ func BuildBlastRadius(charges []BlastRadiusInput, ccbillOneCharge bool, latestOn
 	for i := range charges {
 		c := charges[i]
 		left := max(c.Amount-c.Returned, 0)
-		canRefund := left > 0 && (c.Rail != string(models.RailCCBill) || (ccbillOneCharge && c.Returned == 0))
+		withinWindow := refundCutoff.IsZero() || !c.OccurredAt.Before(refundCutoff)
+		canRefund := left > 0 && withinWindow && (c.Rail != string(models.RailCCBill) || (ccbillOneCharge && c.Returned == 0))
 		targeted := canRefund && (!latestOnly || out.LatestTargeted == nil)
 		item := BlastRadiusCharge{
 			PaymentID:        billing.PaymentID(c.ID),
@@ -320,6 +331,7 @@ func LoadBlastRadius(
 	since time.Time,
 	afterAt *time.Time,
 	latestOnly bool,
+	refundCutoff time.Time,
 ) (BlastRadius, error) {
 	rows, err := q.ListDriftRefundableCharges(ctx, gen.ListDriftRefundableChargesParams{
 		MerchantID:     merchantID,
@@ -353,7 +365,7 @@ func LoadBlastRadius(
 			TransactionID: r.TransactionID,
 		}
 	}
-	return BuildBlastRadius(inputs, ccbillOne, latestOnly), nil
+	return BuildBlastRadius(inputs, ccbillOne, latestOnly, refundCutoff), nil
 }
 
 // ProviderEndedDrift describes a locally live non-engine subscription whose

@@ -86,7 +86,7 @@ func raiseRefundAfterCancel(ctx context.Context, database *db.DB, sub *models.Su
 		OccurredAt:    payment.OccurredAt.UTC(),
 		Rail:          string(sub.Rail),
 		TransactionID: transactionID,
-	}}, sub.Rail == models.RailCCBill, false)
+	}}, sub.Rail == models.RailCCBill, false, time.Time{})
 	local := map[string]any{
 		"customer_id":     billing.CustomerID(sub.CustomerID).String(),
 		"subscription_id": billing.SubscriptionID(sub.ID).String(),

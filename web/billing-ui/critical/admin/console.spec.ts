@@ -1843,7 +1843,7 @@ test("console-incident-records-cancel-and-refund-or-dismiss-one-by-one-and-retry
   ).toBeVisible()
   await expect(
     approve.locator('[data-field="refundable_totals"]').first()
-  ).toHaveText("$20.00")
+  ).toHaveText("$10.00")
   // It offers the one action its recommendation names.
   await expect(
     approve.getByRole("button", { name: "Cancel and refund" })
@@ -1868,7 +1868,7 @@ test("console-incident-records-cancel-and-refund-or-dismiss-one-by-one-and-retry
   await approve.getByRole("button", { name: "Cancel and refund" }).click()
   const confirm = page.getByRole("dialog")
   await expect(confirm).toContainText("refunds what it charged")
-  await expect(confirm.getByTestId("action-record")).toContainText("$20.00")
+  await expect(confirm.getByTestId("action-record")).toContainText("$10.00")
   await expect(confirm.getByTestId("writes-note")).toContainText("read-only")
   await confirm.getByRole("textbox").fill("billed twice")
   await confirm

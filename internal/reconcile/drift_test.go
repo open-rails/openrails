@@ -19,7 +19,7 @@ func TestBuildBlastRadius(t *testing.T) {
 	c3 := BlastRadiusInput{ID: uuid.New(), Amount: 23_000_000, Returned: 23_000_000, Currency: "USD", OccurredAt: t0.AddDate(0, -2, 0), Rail: "nmi", TransactionID: "txn-1"}
 
 	t.Run("latestOnly targets only the most recent refundable charge while summing full blast radius", func(t *testing.T) {
-		br := BuildBlastRadius([]BlastRadiusInput{c1, c2, c3}, false, true)
+		br := BuildBlastRadius([]BlastRadiusInput{c1, c2, c3}, false, true, time.Time{})
 		require.Equal(t, "USD", br.Currency)
 		require.Equal(t, 3, br.MonthsBilled)
 		require.Equal(t, int64(69_000_000), br.TotalBilled)
@@ -35,7 +35,7 @@ func TestBuildBlastRadius(t *testing.T) {
 	})
 
 	t.Run("all charges targeted when latestOnly is false", func(t *testing.T) {
-		br := BuildBlastRadius([]BlastRadiusInput{c1, c2, c3}, false, false)
+		br := BuildBlastRadius([]BlastRadiusInput{c1, c2, c3}, false, false, time.Time{})
 		require.Equal(t, int64(46_000_000), br.RecommendedRefundAmount)
 		require.Equal(t, 2, br.RefundableCount)
 		require.True(t, br.Charges[0].Targeted)
@@ -43,12 +43,53 @@ func TestBuildBlastRadius(t *testing.T) {
 		require.False(t, br.Charges[2].Targeted)
 	})
 
+	t.Run("refundCutoff excludes charges older than 31d while keeping full TotalBilled and MonthsBilled", func(t *testing.T) {
+		now := t0.Add(10 * 24 * time.Hour)
+		cutoff := now.Add(-IncidentRefundWindow) // 21d before t0: c1 (10d ago) is inside, c2 (40d ago) and c3 (71d ago) are outside.
+		br := BuildBlastRadius([]BlastRadiusInput{c1, c2, c3}, false, true, cutoff)
+		require.Equal(t, "USD", br.Currency)
+		require.Equal(t, 3, br.MonthsBilled)
+		require.Equal(t, int64(69_000_000), br.TotalBilled)
+		require.Equal(t, map[string]int64{"USD": 69_000_000}, br.Totals)
+		require.Equal(t, 3, br.ChargeCount)
+		require.Len(t, br.Charges, 3)
+		require.Equal(t, 1, br.RefundableCount)
+		require.Equal(t, int64(23_000_000), br.RecommendedRefundAmount)
+		require.Equal(t, map[string]int64{"USD": 23_000_000}, br.RefundableTotals)
+		require.NotNil(t, br.LatestTargeted)
+		require.Equal(t, c1.ID, br.LatestTargeted.PaymentID.UUID())
+		require.True(t, br.Charges[0].Refundable)
+		require.True(t, br.Charges[0].Targeted)
+		require.False(t, br.Charges[1].Refundable, "40-day-old charge must not be refundable")
+		require.False(t, br.Charges[1].Targeted)
+		require.False(t, br.Charges[2].Refundable)
+		require.False(t, br.Charges[2].Targeted)
+	})
+
+	t.Run("refundCutoff targets zero charges when all charges are older than 31d", func(t *testing.T) {
+		now := t0.Add(40 * 24 * time.Hour)
+		cutoff := now.Add(-IncidentRefundWindow) // 9d after t0: even c1 is >31d old.
+		br := BuildBlastRadius([]BlastRadiusInput{c1, c2, c3}, false, true, cutoff)
+		require.Equal(t, 3, br.MonthsBilled)
+		require.Equal(t, int64(69_000_000), br.TotalBilled)
+		require.Equal(t, 3, br.ChargeCount)
+		require.Zero(t, br.RefundableCount)
+		require.Zero(t, br.RecommendedRefundAmount)
+		require.Empty(t, br.RefundableTotals)
+		require.Nil(t, br.LatestTargeted)
+		require.Empty(t, br.TargetedPaymentIDs())
+		for _, ch := range br.Charges {
+			require.False(t, ch.Refundable)
+			require.False(t, ch.Targeted)
+		}
+	})
+
 	t.Run("ccbill multi-charge subscription marks charges non-refundable via DataLink", func(t *testing.T) {
 		cc1 := c1
 		cc1.Rail = "ccbill"
 		cc2 := c2
 		cc2.Rail = "ccbill"
-		br := BuildBlastRadius([]BlastRadiusInput{cc1, cc2}, false, false)
+		br := BuildBlastRadius([]BlastRadiusInput{cc1, cc2}, false, false, time.Time{})
 		require.Zero(t, br.RefundableCount)
 		require.Zero(t, br.RecommendedRefundAmount)
 		require.Nil(t, br.LatestTargeted)

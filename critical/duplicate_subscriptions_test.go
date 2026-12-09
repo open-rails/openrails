@@ -193,19 +193,25 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		require.NotNil(t, local["kept"].(map[string]any)["last_charge_at"])
 		charges := local["charges"].([]any)
 		require.Len(t, charges, len(w.secondSales), "what the duplicate charged since the first began")
-		for _, c := range charges {
-			require.Equal(t, true, c.(map[string]any)["refundable"])
-		}
-		require.Equal(t, map[string]any{"USD": "20000000"}, local["refundable_totals"])
+		require.Equal(t, true, charges[0].(map[string]any)["refundable"], "most recent charge within 31d is targeted")
+		require.Equal(t, false, charges[1].(map[string]any)["refundable"], "earlier charge is not targeted")
+		require.Equal(t, "latest", local["refund_scope"])
+		require.Equal(t, float64(1), local["refundable_count"])
+		require.Equal(t, map[string]any{"USD": "20000000"}, local["totals"], "totals still show full historical billed amount")
+		require.Equal(t, map[string]any{"USD": "10000000"}, local["refundable_totals"], "only the single most recent charge within 31d is refundable")
 		require.Equal(t, "cancel_and_refund", local["recommended_action"], "a duplicate subscription is canceled and refunded")
 		actions := local["actions"].(map[string]any)
 		cancelRefund := actions["cancel_and_refund"].(map[string]any)
 		require.Equal(t, w.dupSub.String(), cancelRefund["subscription_id"])
 		require.Equal(t, w.keptSub.String(), cancelRefund["kept_subscription_id"])
+		require.Equal(t, "latest", cancelRefund["refund_scope"])
+		require.NotEmpty(t, cancelRefund["refund_payment_id"])
 		cancelOnly := actions["cancel_provider_schedule"].(map[string]any)
 		require.Equal(t, w.dupSub.String(), cancelOnly["subscription_id"])
 		require.Equal(t, w.keptSub.String(), cancelOnly["kept_subscription_id"])
-		require.Contains(t, local, "blast_radius")
+		blast := local["blast_radius"].(map[string]any)
+		require.EqualValues(t, 20_000_000, blast["total_billed"])
+		require.EqualValues(t, 10_000_000, blast["recommended_refund_amount"])
 		require.Contains(t, local, "local_subscription")
 
 		// A read that finds the duplicate ended raises nothing more; its end
@@ -233,7 +239,7 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "canceled", res.Done[0].Execution["cancel"])
 		refunds := res.Done[0].Execution["refunds"].([]any)
-		require.Len(t, refunds, len(w.secondSales))
+		require.Len(t, refunds, 1, "only the single most recent duplicate charge is refunded")
 		for _, r := range refunds {
 			require.Contains(t, []any{"completed", "queued"}, r.(map[string]any)["refund"], "%v", r)
 		}
@@ -241,8 +247,8 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		wakeJobs(t, w.fleet, "openrails.provider_operation")
 		eventually(t, func() bool {
 			wakeJobs(t, w.fleet, "openrails.provider_operation")
-			return !w.p.core.ScheduleLive(w.second) && slicesEqual(refundedCents(w.p.core, w.secondSales), []int64{1000, 1000})
-		}, time.Minute, 200*time.Millisecond, "NMI refunds both duplicate charges and deletes the schedule")
+			return !w.p.core.ScheduleLive(w.second) && slicesEqual(refundedCents(w.p.core, w.secondSales), []int64{0, 1000})
+		}, time.Minute, 200*time.Millisecond, "NMI refunds only the newest duplicate charge and deletes the schedule")
 		require.Equal(t, make([]int64, len(w.keptSales)), refundedCents(w.p.core, w.keptSales), "the kept schedule's charges stand")
 		require.True(t, w.p.core.ScheduleLive(w.kept.schedule))
 
@@ -463,8 +469,8 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		require.Len(t, open, 1)
 		require.NotNil(t, records[0].Action)
 		require.NotNil(t, records[0].ActedBy)
-		require.Len(t, records[0].Operations, len(w.secondSales)+1, "it waits on each refund and the delete")
-		require.Nil(t, records[0].ClearedAt, "it clears once its refunds and delete ran")
+		require.Len(t, records[0].Operations, 2, "it waits on the latest refund and the delete")
+		require.Nil(t, records[0].ClearedAt, "it clears once its refund and delete ran")
 		require.Nil(t, records[0].DismissedAt)
 
 		// Each held operation sleeps until the writes change.
@@ -473,8 +479,8 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		require.True(t, w.p.core.ScheduleLive(w.second), "no delete reaches NMI")
 		require.Zero(t, w.p.core.ScheduleDeletes(w.second))
 		require.Equal(t, []int64{0, 0}, refundedCents(w.p.core, w.secondSales), "no refund reaches NMI")
-		require.Equal(t, len(w.secondSales)+1, w.count(t, "actions", "intent_type IN ('refund', 'provider_cancel') AND status <> 'succeeded'"),
-			"each refund and the delete wait on the ledger")
+		require.Equal(t, 2, w.count(t, "actions", "intent_type IN ('refund', 'provider_cancel') AND status <> 'succeeded'"),
+			"the latest refund and the delete wait on the ledger")
 	})
 
 	t.Run("OR-J15-S303/a-failed-cancel-and-refund-is-offered-again-and-its-retry-stops-and-refunds-once", func(t *testing.T) {
@@ -505,7 +511,7 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		first := approve()
 		require.Equal(t, billing.IncidentActionQueued, first.Outcome)
 		require.Equal(t, "canceled", first.Execution["cancel"])
-		require.Len(t, first.Operations, len(w.secondSales)+1, "each refund and the delete")
+		require.Len(t, first.Operations, 2, "the latest refund and the delete")
 		require.Empty(t, record().Actions, "its work may still run")
 		// A person cancels the waiting work: the approval failed, and it is
 		// offered again. A converge meanwhile leaves the record to a person.
@@ -518,18 +524,18 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		require.Equal(t, []string{string(incidents.ActionCancelAndRefund), string(incidents.ActionCancelProviderSchedule)}, failed.Actions)
 
 		// Approved again: the duplicate is canceled already, so the retry
-		// stops the schedule NMI still bills and refunds its charges anew,
+		// stops the schedule NMI still bills and refunds its latest charge anew,
 		// each an operation of its own.
 		retry := approve()
 		require.Equal(t, billing.IncidentActionQueued, retry.Outcome)
 		require.Equal(t, "noop_already_canceled", retry.Execution["cancel"])
 		require.Equal(t, "queued", retry.Execution["provider_cancel"])
-		require.Len(t, retry.Operations, len(w.secondSales)+1)
+		require.Len(t, retry.Operations, 2)
 		for _, op := range retry.Operations {
 			require.NotContains(t, first.Operations, op, "a new operation, not a canceled one")
 		}
 		queued := operations()
-		require.Equal(t, 2*(len(w.secondSales)+1), queued)
+		require.Equal(t, 4, queued)
 		// A second retry while the first waits is refused: it answers the
 		// waiting operations and queues nothing.
 		again := approve()
@@ -538,16 +544,16 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		require.Equal(t, queued, operations())
 		require.Empty(t, record().Actions)
 
-		// Writes on: NMI deletes the schedule once and refunds each charge
+		// Writes on: NMI deletes the schedule once and refunds the latest charge
 		// once, and the record clears as its approver's.
 		setWritePosture(t, w.a.world, "full", w.a.alpha.MerchantID())
 		eventually(t, func() bool {
 			wakeJobs(t, w.fleet, "openrails.provider_operation")
-			return !w.p.core.ScheduleLive(w.second) && slicesEqual(refundedCents(w.p.core, w.secondSales), []int64{1000, 1000})
-		}, time.Minute, 200*time.Millisecond, "NMI refunds both duplicate charges and deletes the schedule")
+			return !w.p.core.ScheduleLive(w.second) && slicesEqual(refundedCents(w.p.core, w.secondSales), []int64{0, 1000})
+		}, time.Minute, 200*time.Millisecond, "NMI refunds only the newest duplicate charge and deletes the schedule")
 		settleOperations(t, w.fleet)
 		require.Equal(t, 1, w.p.core.ScheduleDeletes(w.second), "the schedule is deleted once")
-		require.Equal(t, []int64{1000, 1000}, refundedCents(w.p.core, w.secondSales), "each charge is refunded once")
+		require.Equal(t, []int64{0, 1000}, refundedCents(w.p.core, w.secondSales), "only the newest charge is refunded once")
 		require.Equal(t, make([]int64, len(w.keptSales)), refundedCents(w.p.core, w.keptSales), "the kept schedule's charges stand")
 		eventually(t, func() bool {
 			open, _ := w.duplicates(t, "")
@@ -631,7 +637,8 @@ func TestDuplicateSubscriptionMatches(t *testing.T) {
 		require.Equal(t, w.subject(), records[0].Key)
 		local := records[0].Body["local"].(map[string]any)
 		require.Equal(t, match, local["match"], "the item states how they match")
-		require.Equal(t, map[string]any{"USD": "20000000"}, local["refundable_totals"])
+		require.Equal(t, map[string]any{"USD": "20000000"}, local["totals"])
+		require.Equal(t, map[string]any{"USD": "10000000"}, local["refundable_totals"])
 	}
 	t.Run("OR-J15-S26/an-older-and-a-newer-sku-granting-one-entitlement-are-a-duplicate", func(t *testing.T) { duplicateMatch(t, "customer", dupSetup{newSKU: true}) })
 	t.Run("OR-J15-S27/two-customer-records-sharing-an-email-are-a-likely-duplicate", func(t *testing.T) { duplicateMatch(t, "email", dupSetup{otherRecord: true}) })
@@ -648,11 +655,11 @@ func TestEmailDuplicates(t *testing.T) {
 		res, err := invoke[*billing.IncidentActionResult](t.Context(), ownerRemote(t, w.a), "ActOnIncident", found[0].ID, incidents.ActionCancelAndRefund, billing.IncidentActionParams{Items: []string{records[0].Key}, Reason: "registered twice"})
 		require.NoError(t, err, "a shared email is one account")
 		require.Equal(t, "canceled", res.Done[0].Execution["cancel"])
-		require.Len(t, res.Done[0].Execution["refunds"].([]any), len(w.secondSales))
+		require.Len(t, res.Done[0].Execution["refunds"].([]any), 1)
 		eventually(t, func() bool {
 			wakeJobs(t, w.fleet, "openrails.provider_operation")
-			return !w.p.core.ScheduleLive(w.second) && slicesEqual(refundedCents(w.p.core, w.secondSales), []int64{1000, 1000})
-		}, time.Minute, 200*time.Millisecond, "NMI refunds the duplicate's charges and deletes its schedule")
+			return !w.p.core.ScheduleLive(w.second) && slicesEqual(refundedCents(w.p.core, w.secondSales), []int64{0, 1000})
+		}, time.Minute, 200*time.Millisecond, "NMI refunds only the duplicate's newest charge and deletes its schedule")
 		require.Equal(t, make([]int64, len(w.keptSales)), refundedCents(w.p.core, w.keptSales))
 		require.Equal(t, "merchant", w.stored(t, claimed{schedule: w.second}).CancelType)
 		require.Equal(t, string(billing.SubscriptionActive), w.stored(t, w.kept).Status, "the kept one stays on the other customer record")

@@ -224,7 +224,7 @@ func buildChargeAfterCancelEnrichment(ev map[string]any, sub gen.BillingSubscrip
 		OccurredAt:    pay.OccurredAt.UTC(),
 		Rail:          models.DerefStr(pay.Rail),
 		TransactionID: pay.TransactionID,
-	}}, models.DerefStr(pay.Rail) == string(models.RailCCBill), false)
+	}}, models.DerefStr(pay.Rail) == string(models.RailCCBill), false, time.Time{})
 	out := map[string]any{
 		"customer_id":     billing.CustomerID(pay.CustomerID).String(),
 		"subscription_id": billing.SubscriptionID(sub.ID).String(),

@@ -13,6 +13,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jonboulle/clockwork"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
@@ -26,6 +28,9 @@ import (
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/payments"
+	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -584,5 +589,332 @@ func TestRequireDuplicateRefundHistoryReady(t *testing.T) {
 		plan := basePlan()
 		err := newSvc(stub).requireDuplicateRefundHistoryReady(t.Context(), mid, &plan)
 		require.ErrorIs(t, err, boom)
+	})
+}
+
+type refundSelectStubRows struct {
+	pgx.Rows
+	idx     int
+	rows    [][]any
+	err     error
+	closed  bool
+	scanErr error
+}
+
+func (r *refundSelectStubRows) Close()                                       { r.closed = true }
+func (r *refundSelectStubRows) Err() error                                   { return r.err }
+func (r *refundSelectStubRows) CommandTag() pgconn.CommandTag                { return pgconn.CommandTag{} }
+func (r *refundSelectStubRows) FieldDescriptions() []pgconn.FieldDescription { return nil }
+func (r *refundSelectStubRows) RawValues() [][]byte                          { return nil }
+func (r *refundSelectStubRows) Conn() *pgx.Conn                              { return nil }
+func (r *refundSelectStubRows) Values() ([]any, error)                       { return nil, nil }
+func (r *refundSelectStubRows) Next() bool {
+	if r.closed || r.idx >= len(r.rows) {
+		return false
+	}
+	r.idx++
+	return true
+}
+
+func (r *refundSelectStubRows) Scan(dest ...any) error {
+	if r.scanErr != nil {
+		return r.scanErr
+	}
+	cur := r.rows[r.idx-1]
+	for i := range dest {
+		switch d := dest[i].(type) {
+		case *uuid.UUID:
+			*d = cur[i].(uuid.UUID)
+		case *int64:
+			*d = cur[i].(int64)
+		case *string:
+			*d = cur[i].(string)
+		case **string:
+			*d = cur[i].(*string)
+		case *time.Time:
+			*d = cur[i].(time.Time)
+		default:
+			return errors.New("unexpected scan destination type")
+		}
+	}
+	return nil
+}
+
+type refundSelectStubTx struct {
+	pgx.Tx
+	payments     map[uuid.UUID]gen.BillingPayment
+	refundTotals map[uuid.UUID]int64
+	driftCharges []gen.ListDriftRefundableChargesRow
+	lastSince    time.Time
+}
+
+func (t *refundSelectStubTx) Begin(context.Context) (pgx.Tx, error) { return t, nil }
+func (t *refundSelectStubTx) Commit(context.Context) error          { return nil }
+func (t *refundSelectStubTx) Rollback(context.Context) error        { return nil }
+
+func (t *refundSelectStubTx) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
+	if strings.Contains(sql, "-- name: GetPaymentByID") {
+		id := args[0].(uuid.UUID)
+		return pspSyncStubRow{scanFn: func(dest ...any) error {
+			p, ok := t.payments[id]
+			if !ok {
+				return pgx.ErrNoRows
+			}
+			*dest[0].(*uuid.UUID) = p.ID
+			*dest[1].(*string) = p.Channel
+			*dest[2].(**string) = p.Rail
+			*dest[3].(*string) = p.TransactionID
+			*dest[4].(*int64) = p.Amount
+			*dest[5].(*string) = p.Currency
+			*dest[6].(**string) = p.Status
+			*dest[7].(**uuid.UUID) = p.SubscriptionID
+			*dest[8].(**uuid.UUID) = p.RefundedPaymentID
+			*dest[9].(*[]byte) = p.Metadata
+			*dest[10].(*time.Time) = p.OccurredAt
+			*dest[11].(*time.Time) = p.CreatedAt
+			*dest[12].(**string) = p.CardBrand
+			*dest[13].(**string) = p.CardLast4
+			*dest[14].(*uuid.UUID) = p.MerchantID
+			*dest[15].(*uuid.UUID) = p.CustomerID
+			*dest[16].(**uuid.UUID) = p.PspID
+			*dest[17].(**string) = p.ReversalKind
+			*dest[18].(**string) = p.TokenType
+			*dest[19].(**time.Time) = p.DeletedAt
+			*dest[20].(**uuid.UUID) = p.InvoiceID
+			*dest[21].(**uuid.UUID) = p.CheckoutSessionID
+			*dest[22].(**string) = p.RefundReason
+			*dest[23].(**uuid.UUID) = p.PaymentMethodID
+			*dest[24].(**int64) = p.ReceivableChange
+			*dest[25].(**time.Time) = p.ReceivableChangeAt
+			*dest[26].(**int64) = p.RecoveryHeld
+			*dest[27].(**int64) = p.TaxReversedAmount
+			*dest[28].(**string) = p.ExternalTaxReversalID
+			return nil
+		}}
+	}
+	return pspSyncStubRow{scanFn: func(_ ...any) error { return pgx.ErrNoRows }}
+}
+
+func (t *refundSelectStubTx) Query(_ context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if strings.Contains(sql, "-- name: ListRefundRowsForTotal") {
+		payID := *args[0].(*uuid.UUID)
+		var rows [][]any
+		if ret := t.refundTotals[payID]; ret > 0 {
+			succeeded := "succeeded"
+			rows = append(rows, []any{-ret, &succeeded})
+		}
+		return &refundSelectStubRows{rows: rows}, nil
+	}
+	if strings.Contains(sql, "-- name: ListDriftRefundableCharges") {
+		t.lastSince = args[2].(time.Time)
+		var rows [][]any
+		for _, c := range t.driftCharges {
+			rows = append(rows, []any{c.ID, c.Amount, c.Currency, c.OccurredAt, c.Rail, c.TransactionID, c.Returned})
+		}
+		return &refundSelectStubRows{rows: rows}, nil
+	}
+	return &refundSelectStubRows{}, nil
+}
+
+func TestIncidentRefundSelectionGuards(t *testing.T) {
+	now := time.Date(2026, time.December, 9, 12, 0, 0, 0, time.UTC)
+	mid := billing.MerchantID(uuid.New())
+	ctx := merchant.WithID(t.Context(), mid)
+	subID := uuid.New()
+	pspID := uuid.New()
+	ccbillRail := string(models.RailCCBill)
+
+	makePayment := func(id uuid.UUID, occurredAt time.Time, amount int64) gen.BillingPayment {
+		return gen.BillingPayment{
+			ID:             id,
+			MerchantID:     mid.UUID(),
+			CustomerID:     uuid.New(),
+			Channel:        string(models.ChannelRail),
+			Rail:           &ccbillRail,
+			PspID:          &pspID,
+			SubscriptionID: &subID,
+			TransactionID:  "txn-" + id.String()[:8],
+			Amount:         amount,
+			Currency:       "USD",
+			OccurredAt:     occurredAt,
+			CreatedAt:      occurredAt,
+		}
+	}
+
+	newSvc := func(stub *refundSelectStubTx) *Service {
+		database := db.NewWithPgxTx(slog.New(slog.DiscardHandler), stub)
+		return &Service{
+			rt: &app.Runtime{
+				DB:             database,
+				PaymentService: payments.NewPaymentService(database),
+				Clock:          clockwork.NewFakeClockAt(now),
+			},
+			Log: slog.New(slog.DiscardHandler),
+		}
+	}
+
+	t.Run("selectDuplicateRefunds skips refund_payment_id older than 31d", func(t *testing.T) {
+		staleID := uuid.New()
+		stub := &refundSelectStubTx{
+			payments: map[uuid.UUID]gen.BillingPayment{
+				staleID: makePayment(staleID, now.Add(-35*24*time.Hour), 19_000_000),
+			},
+		}
+		keptStart := now.Add(-90 * 24 * time.Hour)
+		kept := &models.Subscription{ID: uuid.New(), StartedAt: &keptStart, CreatedAt: keptStart}
+		plan := duplicatePlan{
+			dupID: billing.SubscriptionID(subID),
+			dup:   &models.Subscription{ID: subID, MerchantID: mid.UUID(), PspID: pspID, Status: models.StatusActive},
+		}
+		err := newSvc(stub).selectDuplicateRefunds(ctx, mid, kept, map[string]any{
+			"refund_scope":      "latest",
+			"refund_payment_id": billing.PaymentID(staleID).String(),
+		}, &plan)
+		require.NoError(t, err)
+		require.Empty(t, plan.refunds)
+		require.Empty(t, plan.atCCBill)
+	})
+
+	t.Run("selectDuplicateRefunds skips charge before kept started_at on live duplicate", func(t *testing.T) {
+		earlyID := uuid.New()
+		stub := &refundSelectStubTx{
+			payments: map[uuid.UUID]gen.BillingPayment{
+				earlyID: makePayment(earlyID, now.Add(-15*24*time.Hour), 19_000_000),
+			},
+		}
+		keptStart := now.Add(-10 * 24 * time.Hour)
+		kept := &models.Subscription{ID: uuid.New(), StartedAt: &keptStart, CreatedAt: keptStart}
+		plan := duplicatePlan{
+			dupID: billing.SubscriptionID(subID),
+			dup:   &models.Subscription{ID: subID, MerchantID: mid.UUID(), PspID: pspID, Status: models.StatusActive},
+		}
+		err := newSvc(stub).selectDuplicateRefunds(ctx, mid, kept, map[string]any{
+			"refund_payment_id": billing.PaymentID(earlyID).String(),
+		}, &plan)
+		require.NoError(t, err)
+		require.Empty(t, plan.refunds)
+		require.Empty(t, plan.atCCBill)
+	})
+
+	t.Run("selectDuplicateRefunds legacy empty params enforces 31d cutoff and selects at most 1 charge", func(t *testing.T) {
+		newestID, midID, staleID := uuid.New(), uuid.New(), uuid.New()
+		stub := &refundSelectStubTx{
+			payments: map[uuid.UUID]gen.BillingPayment{
+				newestID: makePayment(newestID, now.Add(-5*24*time.Hour), 10_000_000),
+				midID:    makePayment(midID, now.Add(-15*24*time.Hour), 10_000_000),
+				staleID:  makePayment(staleID, now.Add(-45*24*time.Hour), 10_000_000),
+			},
+			driftCharges: []gen.ListDriftRefundableChargesRow{
+				{ID: newestID, Amount: 10_000_000, Currency: "USD", OccurredAt: now.Add(-5 * 24 * time.Hour), Rail: &ccbillRail, TransactionID: "t-new"},
+				{ID: midID, Amount: 10_000_000, Currency: "USD", OccurredAt: now.Add(-15 * 24 * time.Hour), Rail: &ccbillRail, TransactionID: "t-mid"},
+				{ID: staleID, Amount: 10_000_000, Currency: "USD", OccurredAt: now.Add(-45 * 24 * time.Hour), Rail: &ccbillRail, TransactionID: "t-stale"},
+			},
+		}
+		keptStart := now.Add(-90 * 24 * time.Hour)
+		kept := &models.Subscription{ID: uuid.New(), StartedAt: &keptStart, CreatedAt: keptStart}
+		plan := duplicatePlan{
+			dupID: billing.SubscriptionID(subID),
+			dup:   &models.Subscription{ID: subID, MerchantID: mid.UUID(), PspID: pspID, Status: models.StatusActive},
+		}
+		err := newSvc(stub).selectDuplicateRefunds(ctx, mid, kept, map[string]any{}, &plan)
+		require.NoError(t, err)
+		require.True(t, stub.lastSince.Equal(now.Add(-reconcile.IncidentRefundWindow)), "cutoff must be 31d")
+		require.Len(t, plan.atCCBill, 1, "at most 1 charge selected")
+		require.Contains(t, plan.atCCBill, newestID)
+		require.NotContains(t, plan.atCCBill, midID)
+		require.NotContains(t, plan.atCCBill, staleID)
+	})
+
+	t.Run("selectSoloRefunds multi-payment payment_ids selects ONLY the single newest refundable charge within 31d", func(t *testing.T) {
+		staleID, olderID, newestID := uuid.New(), uuid.New(), uuid.New()
+		stub := &refundSelectStubTx{
+			payments: map[uuid.UUID]gen.BillingPayment{
+				staleID:  makePayment(staleID, now.Add(-42*24*time.Hour), 19_000_000),
+				olderID:  makePayment(olderID, now.Add(-20*24*time.Hour), 19_000_000),
+				newestID: makePayment(newestID, now.Add(-6*24*time.Hour), 19_000_000),
+			},
+		}
+		sub := &models.Subscription{ID: subID, MerchantID: mid.UUID(), PspID: pspID, Status: models.StatusEnded}
+		plan := duplicatePlan{dupID: billing.SubscriptionID(subID), dup: sub}
+		// Pass oldest-first to prove ordering does not matter.
+		err := newSvc(stub).selectSoloRefunds(ctx, mid, sub, map[string]any{
+			"payment_ids": []string{
+				billing.PaymentID(staleID).String(),
+				billing.PaymentID(olderID).String(),
+				billing.PaymentID(newestID).String(),
+			},
+		}, &plan)
+		require.NoError(t, err)
+		require.Len(t, plan.atCCBill, 1, "only 1 charge selected from multi-payment payment_ids")
+		require.Contains(t, plan.atCCBill, newestID)
+		require.NotContains(t, plan.atCCBill, olderID)
+		require.NotContains(t, plan.atCCBill, staleID)
+	})
+
+	t.Run("selectSoloRefunds selects zero charges when all payment_ids are older than 31d", func(t *testing.T) {
+		stale1, stale2 := uuid.New(), uuid.New()
+		stub := &refundSelectStubTx{
+			payments: map[uuid.UUID]gen.BillingPayment{
+				stale1: makePayment(stale1, now.Add(-65*24*time.Hour), 19_000_000),
+				stale2: makePayment(stale2, now.Add(-35*24*time.Hour), 19_000_000),
+			},
+		}
+		sub := &models.Subscription{ID: subID, MerchantID: mid.UUID(), PspID: pspID, Status: models.StatusEnded}
+		plan := duplicatePlan{dupID: billing.SubscriptionID(subID), dup: sub}
+		err := newSvc(stub).selectSoloRefunds(ctx, mid, sub, map[string]any{
+			"payment_ids": []string{
+				billing.PaymentID(stale1).String(),
+				billing.PaymentID(stale2).String(),
+			},
+		}, &plan)
+		require.NoError(t, err)
+		require.Empty(t, plan.refunds)
+		require.Empty(t, plan.atCCBill)
+	})
+
+	t.Run("selectSoloRefunds skips already-refunded newest charge and picks next within 31d", func(t *testing.T) {
+		olderID, newestRefundedID := uuid.New(), uuid.New()
+		stub := &refundSelectStubTx{
+			payments: map[uuid.UUID]gen.BillingPayment{
+				olderID:          makePayment(olderID, now.Add(-20*24*time.Hour), 19_000_000),
+				newestRefundedID: makePayment(newestRefundedID, now.Add(-5*24*time.Hour), 19_000_000),
+			},
+			refundTotals: map[uuid.UUID]int64{
+				newestRefundedID: 19_000_000,
+			},
+		}
+		sub := &models.Subscription{ID: subID, MerchantID: mid.UUID(), PspID: pspID, Status: models.StatusEnded}
+		plan := duplicatePlan{dupID: billing.SubscriptionID(subID), dup: sub}
+		err := newSvc(stub).selectSoloRefunds(ctx, mid, sub, map[string]any{
+			"payment_ids": []string{
+				billing.PaymentID(newestRefundedID).String(),
+				billing.PaymentID(olderID).String(),
+			},
+		}, &plan)
+		require.NoError(t, err)
+		require.Len(t, plan.atCCBill, 1)
+		require.Contains(t, plan.atCCBill, olderID)
+	})
+
+	t.Run("selectSoloRefunds query fallback enforces 31d cutoff and selects at most 1 charge", func(t *testing.T) {
+		newestID, olderID := uuid.New(), uuid.New()
+		stub := &refundSelectStubTx{
+			payments: map[uuid.UUID]gen.BillingPayment{
+				newestID: makePayment(newestID, now.Add(-4*24*time.Hour), 19_000_000),
+				olderID:  makePayment(olderID, now.Add(-18*24*time.Hour), 19_000_000),
+			},
+			driftCharges: []gen.ListDriftRefundableChargesRow{
+				{ID: newestID, Amount: 19_000_000, Currency: "USD", OccurredAt: now.Add(-4 * 24 * time.Hour), Rail: &ccbillRail, TransactionID: "t-1"},
+				{ID: olderID, Amount: 19_000_000, Currency: "USD", OccurredAt: now.Add(-18 * 24 * time.Hour), Rail: &ccbillRail, TransactionID: "t-2"},
+			},
+		}
+		sub := &models.Subscription{ID: subID, MerchantID: mid.UUID(), PspID: pspID, Status: models.StatusEnded}
+		plan := duplicatePlan{dupID: billing.SubscriptionID(subID), dup: sub}
+		err := newSvc(stub).selectSoloRefunds(ctx, mid, sub, map[string]any{}, &plan)
+		require.NoError(t, err)
+		require.True(t, stub.lastSince.Equal(now.Add(-reconcile.IncidentRefundWindow)), "cutoff must be 31d")
+		require.Len(t, plan.atCCBill, 1)
+		require.Contains(t, plan.atCCBill, newestID)
+		require.NotContains(t, plan.atCCBill, olderID)
 	})
 }

@@ -651,9 +651,12 @@ func (s *Service) cancelAndRefundSolo(ctx context.Context, row gen.BillingIncide
 }
 
 func (s *Service) selectSoloRefunds(ctx context.Context, mid billing.MerchantID, sub *models.Subscription, params map[string]any, plan *duplicatePlan) error {
+	cutoff := s.now().UTC().Add(-reconcile.IncidentRefundWindow)
 	if ids, ok, err := paramPaymentIDs(params); err != nil {
 		return err
 	} else if ok {
+		var best *gen.BillingPayment
+		var bestReturned int64
 		for _, payID := range ids {
 			pay, err := s.rt.PaymentService.GetByID(ctx, payID.UUID())
 			if err != nil {
@@ -662,20 +665,33 @@ func (s *Service) selectSoloRefunds(ctx context.Context, mid billing.MerchantID,
 			if sub != nil && (pay.SubscriptionID == nil || *pay.SubscriptionID != sub.ID) {
 				return paramErrorf("refund payment %s does not belong to subscription %s", payID, billing.SubscriptionID(sub.ID))
 			}
+			if pay.Amount <= 0 || pay.ReversalKind != nil {
+				return paramErrorf("refund payment %s is not a refundable charge", payID)
+			}
+			if pay.OccurredAt.Before(cutoff) {
+				continue
+			}
 			returned, err := s.rt.PaymentService.GetRefundTotalByPaymentID(ctx, pay.ID)
 			if err != nil {
 				return fmt.Errorf("read refund total for %s: %w", payID, err)
 			}
-			if err := s.addRefundableCharge(ctx, pay.ID, pay.Amount, returned, models.DerefStr(pay.Rail), plan); err != nil {
-				return err
+			if pay.Amount <= returned {
+				continue
+			}
+			if best == nil || pay.OccurredAt.After(best.OccurredAt) ||
+				(pay.OccurredAt.Equal(best.OccurredAt) && pay.ID.String() > best.ID.String()) {
+				best = pay
+				bestReturned = returned
 			}
 		}
-		return nil
+		if best == nil {
+			return nil
+		}
+		return s.addRefundableCharge(ctx, best.ID, best.Amount, bestReturned, models.DerefStr(best.Rail), plan)
 	}
 	if sub == nil {
 		return nil
 	}
-	cutoff := s.now().UTC().Add(-reconcile.StillBillingRefundWindow)
 	charges, err := s.rt.DB.Gen(ctx).ListDriftRefundableCharges(ctx, gen.ListDriftRefundableChargesParams{
 		MerchantID:     mid.UUID(),
 		SubscriptionID: sub.ID,
@@ -686,9 +702,10 @@ func (s *Service) selectSoloRefunds(ctx context.Context, mid billing.MerchantID,
 		return fmt.Errorf("read post-cancel charges of %s: %w", billing.SubscriptionID(sub.ID), err)
 	}
 	for _, c := range charges {
-		if err := s.addRefundableCharge(ctx, c.ID, c.Amount, c.Returned, models.DerefStr(c.Rail), plan); err != nil {
-			return err
+		if c.Amount <= c.Returned || c.OccurredAt.Before(cutoff) {
+			continue
 		}
+		return s.addRefundableCharge(ctx, c.ID, c.Amount, c.Returned, models.DerefStr(c.Rail), plan)
 	}
 	return nil
 }

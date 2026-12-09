@@ -598,7 +598,7 @@ FROM billing.payments pay
 WHERE pay.merchant_id = $1::uuid AND pay.subscription_id = $2::uuid
   AND pay.amount > 0 AND pay.reversal_kind IS NULL AND pay.deleted_at IS NULL
   AND pay.occurred_at >= $3::timestamptz
-ORDER BY pay.occurred_at, pay.id
+ORDER BY pay.occurred_at DESC, pay.id DESC
 `
 
 type DuplicateSubscriptionChargesParams struct {
@@ -618,8 +618,8 @@ type DuplicateSubscriptionChargesRow struct {
 }
 
 // A duplicate subscription's charges from since, when the subscription it
-// duplicates had begun: what its customer paid twice. Returned is what its
-// refunds and chargebacks already gave back, settled or pending.
+// duplicates had begun: what its customer paid twice, newest first. Returned
+// is what its refunds and chargebacks already gave back, settled or pending.
 func (q *Queries) DuplicateSubscriptionCharges(ctx context.Context, arg DuplicateSubscriptionChargesParams) ([]DuplicateSubscriptionChargesRow, error) {
 	rows, err := q.db.Query(ctx, duplicateSubscriptionCharges, arg.MerchantID, arg.SubscriptionID, arg.Since)
 	if err != nil {

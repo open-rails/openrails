@@ -509,30 +509,23 @@ func (s *Service) selectDuplicateRefunds(ctx context.Context, mid billing.Mercha
 	if refundScope != "" && refundScope != "latest" {
 		return paramErrorf("unsupported refund_scope %q", refundScope)
 	}
-	if hasRefundPayID || refundScope == "latest" {
-		return s.selectLatestDuplicateRefund(ctx, mid, refundPayID, hasRefundPayID, plan)
-	}
-
-	since := kept.CreatedAt
-	if kept.StartedAt != nil {
-		since = *kept.StartedAt
-	}
-	charges, err := s.rt.DB.Gen(ctx).DuplicateSubscriptionCharges(ctx, gen.DuplicateSubscriptionChargesParams{MerchantID: mid.UUID(), SubscriptionID: plan.dup.ID, Since: since})
-	if err != nil {
-		return fmt.Errorf("read the charges of %s: %w", plan.dupID, err)
-	}
-	for _, c := range charges {
-		if err := s.addRefundableCharge(ctx, c.ID, c.Amount, c.Returned, models.DerefStr(c.Rail), plan); err != nil {
-			return err
-		}
-	}
-	return nil
+	return s.selectLatestDuplicateRefund(ctx, mid, kept, refundPayID, hasRefundPayID, plan)
 }
 
 // selectLatestDuplicateRefund chooses at most one charge — the single most
-// recent refundable duplicate payment within StillBillingRefundWindow (180d).
-func (s *Service) selectLatestDuplicateRefund(ctx context.Context, mid billing.MerchantID, refundPayID billing.PaymentID, hasRefundPayID bool, plan *duplicatePlan) error {
-	cutoff := s.now().UTC().Add(-reconcile.StillBillingRefundWindow)
+// recent refundable duplicate payment within IncidentRefundWindow (31d), and
+// not before kept's start when dup is still live.
+func (s *Service) selectLatestDuplicateRefund(ctx context.Context, mid billing.MerchantID, kept *models.Subscription, refundPayID billing.PaymentID, hasRefundPayID bool, plan *duplicatePlan) error {
+	since := s.now().UTC().Add(-reconcile.IncidentRefundWindow)
+	if kept != nil && plan.dup != nil && plan.dup.Status != models.StatusEnded {
+		keptSince := kept.CreatedAt.UTC()
+		if kept.StartedAt != nil {
+			keptSince = kept.StartedAt.UTC()
+		}
+		if keptSince.After(since) {
+			since = keptSince
+		}
+	}
 	if hasRefundPayID {
 		pay, err := s.rt.PaymentService.GetByID(ctx, refundPayID.UUID())
 		if err != nil {
@@ -544,7 +537,7 @@ func (s *Service) selectLatestDuplicateRefund(ctx context.Context, mid billing.M
 		if pay.Amount <= 0 || pay.ReversalKind != nil {
 			return paramErrorf("refund payment %s is not a refundable charge", refundPayID)
 		}
-		if pay.OccurredAt.Before(cutoff) {
+		if pay.OccurredAt.Before(since) {
 			return nil
 		}
 		returned, err := s.rt.PaymentService.GetRefundTotalByPaymentID(ctx, pay.ID)
@@ -560,14 +553,14 @@ func (s *Service) selectLatestDuplicateRefund(ctx context.Context, mid billing.M
 	charges, err := s.rt.DB.Gen(ctx).ListDriftRefundableCharges(ctx, gen.ListDriftRefundableChargesParams{
 		MerchantID:     mid.UUID(),
 		SubscriptionID: plan.dup.ID,
-		Since:          cutoff,
+		Since:          since,
 		AfterAt:        afterAt,
 	})
 	if err != nil {
 		return fmt.Errorf("read recent charges of %s: %w", plan.dupID, err)
 	}
 	for _, c := range charges {
-		if c.Amount <= c.Returned {
+		if c.Amount <= c.Returned || c.OccurredAt.Before(since) {
 			continue
 		}
 		return s.addRefundableCharge(ctx, c.ID, c.Amount, c.Returned, models.DerefStr(c.Rail), plan)

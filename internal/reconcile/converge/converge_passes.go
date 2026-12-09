@@ -558,7 +558,7 @@ func (p *conPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, erro
 		return nil, fmt.Errorf("con: scan duplicate subscriptions: %w", err)
 	}
 	markTruncated(ctx, len(dupSubs), KindDuplicateSub)
-	dups, err := duplicateSubscriptionFindings(ctx, q, scopeMerchantID.UUID(), dupSubs)
+	dups, err := duplicateSubscriptionFindings(ctx, q, scopeMerchantID.UUID(), dupSubs, now)
 	if err != nil {
 		return nil, err
 	}

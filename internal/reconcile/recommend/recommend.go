@@ -27,7 +27,8 @@ const (
 	// any refund (and cancels a live local duplicate subscription locally).
 	ActionCancelProviderSchedule = "cancel_provider_schedule"
 	// ActionCancelAndRefund stops a duplicate or still-billing schedule at its
-	// provider and refunds the targeted charges.
+	// provider and refunds at most its single most recent refundable charge
+	// within the last month.
 	ActionCancelAndRefund = "cancel_and_refund"
 	// ActionRefundCharge refunds one payment.
 	ActionRefundCharge = "refund_charge"
@@ -288,9 +289,10 @@ func AdoptOrReviveParams(subID billing.SubscriptionID, pspID billing.PSPID, rail
 	return params
 }
 
-// DuplicateSubscriptionOffers builds symmetric cancel_and_refund and
+// DuplicateSubscriptionOffers builds symmetric cancel_and_refund (scoped to
+// the single most recent refundable charge within the last month) and
 // cancel_provider_schedule offers for a duplicate subscription item.
-func DuplicateSubscriptionOffers(duplicate, kept billing.SubscriptionID, pspID billing.PSPID, railSubID string, latestOnly bool, latestPayment billing.PaymentID, recommended string) Offers {
+func DuplicateSubscriptionOffers(duplicate, kept billing.SubscriptionID, pspID billing.PSPID, railSubID string, latestPayment billing.PaymentID, recommended string) Offers {
 	cancelOnly := CancelDuplicateParams(duplicate, kept)
 	if !pspID.IsZero() {
 		cancelOnly["psp_id"] = pspID.String()
@@ -298,12 +300,7 @@ func DuplicateSubscriptionOffers(duplicate, kept billing.SubscriptionID, pspID b
 	if railSubID != "" {
 		cancelOnly["rail_subscription_id"] = railSubID
 	}
-	var cancelRefund ActionOffer
-	if latestOnly {
-		cancelRefund = CancelDuplicateLatestParams(duplicate, kept, latestPayment)
-	} else {
-		cancelRefund = CancelDuplicateParams(duplicate, kept)
-	}
+	cancelRefund := CancelDuplicateLatestParams(duplicate, kept, latestPayment)
 	if !pspID.IsZero() {
 		cancelRefund["psp_id"] = pspID.String()
 	}

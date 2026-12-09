@@ -652,7 +652,7 @@ func TestMerchantConsoleActions(t *testing.T) {
 			require.NotNil(t, item.Action)
 			require.Equal(t, string(incidents.ActionCancelAndRefund), *item.Action)
 			require.NotNil(t, item.ActedBy)
-			require.Len(t, item.Operations, len(w.secondSales)+1, "it clears once the retry's refunds and stop run")
+			require.Len(t, item.Operations, 2, "it clears once the retry's refund and stop run")
 			for _, op := range item.Operations {
 				require.NotContains(t, canceled, op, "the retry's own operations")
 			}
@@ -677,13 +677,13 @@ func TestMerchantConsoleActions(t *testing.T) {
 			return res.Done[0]
 		}
 		ops := approve().Operations
-		require.Len(t, ops, len(w.secondSales)+1, "each refund and the delete")
+		require.Len(t, ops, 2, "the latest refund and the delete")
 		ids := make([]uuid.UUID, len(ops))
 		for i, op := range ops {
 			ids[i] = op.UUID()
 		}
-		// One refund never goes out: a person cancels it while it waits. The
-		// delete and the other refund run.
+		// The refund never goes out: a person cancels it while it waits. The
+		// delete runs.
 		var undone billing.ProviderOperationID
 		require.NoError(t, w.a.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{w.a.schema, "actions"}.Sanitize()+
 			" WHERE merchant_id = $1 AND id = ANY($2) AND intent_type = 'refund' ORDER BY id LIMIT 1", w.a.alpha.MerchantID().UUID(), ids).Scan(&undone))
@@ -693,9 +693,8 @@ func TestMerchantConsoleActions(t *testing.T) {
 		setWritePosture(t, w.a.world, "full", w.a.alpha.MerchantID())
 		eventually(t, func() bool {
 			wakeJobs(t, w.fleet, "openrails.provider_operation")
-			refunded := refundedCents(w.p.core, w.secondSales)
-			return !w.p.core.ScheduleLive(w.second) && refunded[0]+refunded[1] == 1000
-		}, time.Minute, 200*time.Millisecond, "NMI deletes the schedule and refunds one charge")
+			return !w.p.core.ScheduleLive(w.second) && slicesEqual(refundedCents(w.p.core, w.secondSales), []int64{0, 0})
+		}, time.Minute, 200*time.Millisecond, "NMI deletes the schedule while the canceled refund stays undone")
 		settleOperations(t, w.fleet)
 
 		// Its work ended with a refund undone: the record says so and names

@@ -79,3 +79,27 @@ func TestFromEvidenceEmptyReturnsFalse(t *testing.T) {
 	_, ok = FromEvidence(map[string]any{"actions": map[string]any{}})
 	require.False(t, ok)
 }
+
+func TestDuplicateSubscriptionOffersAlwaysScopesLatest(t *testing.T) {
+	dupID := billing.SubscriptionID(uuid.New())
+	keptID := billing.SubscriptionID(uuid.New())
+	pspID := billing.PSPID(uuid.New())
+	payID := billing.PaymentID(uuid.New())
+
+	offers := DuplicateSubscriptionOffers(dupID, keptID, pspID, "nmi_42", payID, ActionCancelAndRefund)
+	require.Equal(t, ActionCancelAndRefund, offers.RecommendedAction)
+
+	cancelRefund, ok := offers.Params(ActionCancelAndRefund)
+	require.True(t, ok)
+	require.Equal(t, dupID.String(), cancelRefund["subscription_id"])
+	require.Equal(t, keptID.String(), cancelRefund["kept_subscription_id"])
+	require.Equal(t, "latest", cancelRefund["refund_scope"])
+	require.Equal(t, payID.String(), cancelRefund["refund_payment_id"])
+	require.Equal(t, pspID.String(), cancelRefund["psp_id"])
+	require.Equal(t, "nmi_42", cancelRefund["rail_subscription_id"])
+
+	cancelOnly, ok := offers.Params(ActionCancelProviderSchedule)
+	require.True(t, ok)
+	require.NotContains(t, cancelOnly, "refund_scope")
+	require.NotContains(t, cancelOnly, "refund_payment_id")
+}

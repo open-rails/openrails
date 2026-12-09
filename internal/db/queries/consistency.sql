@@ -266,8 +266,8 @@ ORDER BY m.started_at, m.id;
 
 -- name: DuplicateSubscriptionCharges :many
 -- A duplicate subscription's charges from since, when the subscription it
--- duplicates had begun: what its customer paid twice. Returned is what its
--- refunds and chargebacks already gave back, settled or pending.
+-- duplicates had begun: what its customer paid twice, newest first. Returned
+-- is what its refunds and chargebacks already gave back, settled or pending.
 SELECT pay.id, pay.amount, pay.currency, pay.occurred_at, pay.rail, pay.transaction_id,
        COALESCE((SELECT -sum(r.amount) FROM billing.payments r
                  WHERE r.merchant_id = pay.merchant_id AND r.refunded_payment_id = pay.id
@@ -276,4 +276,4 @@ FROM billing.payments pay
 WHERE pay.merchant_id = sqlc.arg(merchant_id)::uuid AND pay.subscription_id = sqlc.arg(subscription_id)::uuid
   AND pay.amount > 0 AND pay.reversal_kind IS NULL AND pay.deleted_at IS NULL
   AND pay.occurred_at >= sqlc.arg(since)::timestamptz
-ORDER BY pay.occurred_at, pay.id;
+ORDER BY pay.occurred_at DESC, pay.id DESC;

@@ -122,7 +122,7 @@ export const ACTIONS: Record<string, ActionMeta> = {
   },
   cancel_and_refund: {
     label: "Cancel, delete schedule & refund",
-    does: "Deletes the duplicate provider schedule, cancels the duplicate local subscription in OpenRails, and refunds its duplicate charge(s) after re-reading each charge.",
+    does: "Deletes the duplicate provider schedule, cancels the duplicate local subscription in OpenRails, and refunds its most recent charge (within the last month) after re-reading it.",
   },
   cancel_provider_schedule: {
     label: "Delete provider schedule (no refund)",
@@ -182,11 +182,11 @@ const ACTION_OVERRIDES: Record<string, Record<string, ActionMeta>> = {
   cancel_and_refund: {
     "drift.still_billing_canceled": {
       label: "Delete provider schedule & refund",
-      does: "Re-reads the schedule and post-cancel charges at the provider, deletes the provider schedule, and refunds what it charged since cancellation.",
+      does: "Re-reads the schedule and its most recent post-cancel charge at the provider, deletes the provider schedule, and refunds the most recent charge (within the last month).",
     },
     "drift.unlinked_schedule": {
       label: "Delete provider schedule & refund",
-      does: "Re-reads the unlinked schedule and charges at the provider, deletes the provider schedule, and refunds what it charged.",
+      does: "Re-reads the unlinked schedule and its most recent charge at the provider, deletes the provider schedule, and refunds the most recent charge (within the last month).",
     },
   },
 }

@@ -414,7 +414,7 @@ func (p *conPass) driftStillBillingFindings(ctx context.Context, scope Scope, no
 				}
 			}
 			for _, dup := range comp[1:] {
-				f, err := driftDuplicateFinding(ctx, q, mid, dup, kept, activeSubID, refundSince)
+				f, err := driftDuplicateFinding(ctx, q, mid, dup, kept, activeSubID, now, refundSince)
 				if err != nil {
 					return nil, err
 				}
@@ -530,9 +530,10 @@ func (p *conPass) handleSoloStillBillingDrift(
 	// unified drift.still_billing_canceled with upfront blast radius and
 	// symmetric Match-PSP (adopt_or_revive) vs Match-Local (cancel_provider_schedule,
 	// cancel_and_refund) operator actions.
+	refundCutoff := now.Add(-reconcile.IncidentRefundWindow)
 	blast, err := reconcile.LoadBlastRadius(
 		ctx, q, scope.Merchant.UUID(), solo.ID, solo.Rail, solo.RailSubscriptionID,
-		refundSince, solo.EndedAt, false,
+		refundSince, solo.EndedAt, true, refundCutoff,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("con: solo still-billing %s blast radius: %w", solo.ID, err)
@@ -576,11 +577,16 @@ func (p *conPass) handleSoloStillBillingDrift(
 		ev["charged_at"] = solo.LatestChargedAt.UTC().Format(time.RFC3339)
 	}
 	var action string
-	if solo.HasRecentCharge {
-		action = fmt.Sprintf("Canceled (%s) %s schedule %s (%s) is still billing for %q (charged %s on %s): approve adopt_or_revive to revive locally and restore access, cancel_and_refund to stop the schedule and refund post-cancel charges, cancel_provider_schedule to stop without refunding, or dismiss.",
+	switch {
+	case solo.HasRecentCharge && len(targetedPayments) > 0:
+		action = fmt.Sprintf("Canceled (%s) %s schedule %s (%s) is still billing for %q (charged %s on %s): approve adopt_or_revive to revive locally and restore access, cancel_and_refund to stop the schedule and refund its most recent post-cancel charge within the last month, cancel_provider_schedule to stop without refunding, or dismiss.",
 			nonEmptyOr(solo.CancelType, "unknown"), solo.Rail, nonEmptyOr(solo.RailSubscriptionID, subID.String()), subID,
 			solo.ProductKey, moneyutil.FormatAmount(solo.LatestAmount, solo.LatestCurrency), solo.LatestChargedAt.UTC().Format(time.DateOnly))
-	} else {
+	case solo.HasRecentCharge:
+		action = fmt.Sprintf("Canceled (%s) %s schedule %s (%s) is still billing for %q (charged %s on %s): approve adopt_or_revive to revive locally and restore access, cancel_provider_schedule to stop without refunding, or dismiss.",
+			nonEmptyOr(solo.CancelType, "unknown"), solo.Rail, nonEmptyOr(solo.RailSubscriptionID, subID.String()), subID,
+			solo.ProductKey, moneyutil.FormatAmount(solo.LatestAmount, solo.LatestCurrency), solo.LatestChargedAt.UTC().Format(time.DateOnly))
+	default:
 		action = fmt.Sprintf("Canceled (%s) %s schedule %s (%s) is still live at the provider for %q: approve adopt_or_revive to revive locally and restore access, cancel_provider_schedule to stop it at the provider, or dismiss.",
 			nonEmptyOr(solo.CancelType, "unknown"), solo.Rail, nonEmptyOr(solo.RailSubscriptionID, subID.String()), subID, solo.ProductKey)
 	}
@@ -624,11 +630,12 @@ func driftDuplicateFinding(
 	merchantID uuid.UUID,
 	dup, kept driftScheduleCandidate,
 	activeSubID uuid.UUID,
-	refundSince time.Time,
+	now, refundSince time.Time,
 ) (ConvergeFinding, error) {
+	refundCutoff := now.Add(-reconcile.IncidentRefundWindow)
 	blast, err := reconcile.LoadBlastRadius(
 		ctx, q, merchantID, dup.ID, dup.Rail, dup.RailSubscriptionID,
-		refundSince, dup.EndedAt, true,
+		refundSince, dup.EndedAt, true, refundCutoff,
 	)
 	if err != nil {
 		return ConvergeFinding{}, fmt.Errorf("con: drift duplicate %s blast radius: %w", dup.ID, err)
@@ -695,7 +702,7 @@ func driftDuplicateFinding(
 	}
 	recommend.DuplicateSubscriptionOffers(
 		dupID, keptID, billing.PSPID(dup.PspID), dup.RailSubscriptionID,
-		true, latestRefundableID, recommendedAction,
+		latestRefundableID, recommendedAction,
 	).Apply(ev)
 	if psEv := dup.Provider.EvidenceMap(); psEv != nil {
 		ev["provider_schedule"] = psEv
