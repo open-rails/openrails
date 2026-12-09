@@ -22,6 +22,7 @@ import (
 	"github.com/open-rails/openrails/internal/http/handlers"
 	httproutes "github.com/open-rails/openrails/internal/http/routes"
 	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/sdktransport"
 	"github.com/open-rails/openrails/internal/service"
 )
 
@@ -129,12 +130,24 @@ func (detached) Value(any) any { return nil }
 // Send makes one route call through a root-package handle over HTTP: a
 // remote handle's own, an in-process one's through the engine's in-memory
 // mount. Operator tooling and the critical suite reach the routes the Go
-// client has no operation for with it. Package embedded sets it.
-var Send func(ctx context.Context, handle any, route string, args []string, idempotencyKey string, in, out any) error
+// client has no operation for with it.
+func Send(ctx context.Context, handle any, route string, args []string, idempotencyKey string, in, out any) error {
+	c, err := httpHandle(handle)
+	if err != nil {
+		return err
+	}
+	return sdktransport.SendHTTP(ctx, c, route, args, idempotencyKey, in, out)
+}
 
 // Stream is Send for a body that is not one JSON value: consume reads a
-// 2xx response; any other is its refusal. Package embedded sets it.
-var Stream func(ctx context.Context, handle any, method, path string, body io.Reader, header http.Header, consume func(*http.Response) error) error
+// 2xx response; any other is its refusal.
+func Stream(ctx context.Context, handle any, method, path string, body io.Reader, header http.Header, consume func(*http.Response) error) error {
+	c, err := httpHandle(handle)
+	if err != nil {
+		return err
+	}
+	return sdktransport.StreamHTTP(ctx, c, method, path, body, header, consume)
+}
 
 const billingArchivePath = "/v1/billing-archive"
 

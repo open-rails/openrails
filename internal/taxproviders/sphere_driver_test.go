@@ -88,15 +88,15 @@ func TestSphereDescriptorRegistrationAndValidation(t *testing.T) {
 }
 
 func TestProviderEndpointsSphereValidationAndFakes(t *testing.T) {
-	ep := config.ProviderEndpoints{SphereAPIURL: "http://127.0.0.1:18080"}
-	require.NoError(t, ep.Validate())
-	require.Equal(t, []string{"Deps.ProviderEndpoints.SphereAPIURL"}, ep.Fakes())
+	ep := billing.ProviderEndpoints{SphereAPIURL: "http://127.0.0.1:18080"}
+	require.NoError(t, config.ValidateProviderEndpoints(ep))
+	require.Equal(t, []string{"Deps.ProviderEndpoints.SphereAPIURL"}, config.ProviderEndpointFakes(ep))
 
-	badHost := config.ProviderEndpoints{SphereAPIURL: "https://api.getsphere.com/v1"}
-	require.ErrorIs(t, badHost.Validate(), config.ErrLoopbackEndpoint)
+	badHost := billing.ProviderEndpoints{SphereAPIURL: "https://api.getsphere.com/v1"}
+	require.ErrorIs(t, config.ValidateProviderEndpoints(badHost), config.ErrLoopbackEndpoint)
 
-	nonLoopbackIP := config.ProviderEndpoints{SphereAPIURL: "http://10.0.0.1:8080"}
-	require.ErrorIs(t, nonLoopbackIP.Validate(), config.ErrLoopbackEndpoint)
+	nonLoopbackIP := billing.ProviderEndpoints{SphereAPIURL: "http://10.0.0.1:8080"}
+	require.ErrorIs(t, config.ValidateProviderEndpoints(nonLoopbackIP), config.ErrLoopbackEndpoint)
 }
 
 func TestMerchantTaxRouterSphereLiveVsTestLoopbackEnforcement(t *testing.T) {

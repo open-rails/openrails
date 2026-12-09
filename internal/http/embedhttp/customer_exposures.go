@@ -7,9 +7,9 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/internal/billingauth"
-	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/http/router"
 	httproutes "github.com/open-rails/openrails/internal/http/routes"
 )
@@ -35,8 +35,8 @@ func BuildCustomerRoutes(rt *app.Runtime, auth billingauth.Authenticator) (*rout
 
 // BuildMappedCustomerRoutes uses a host-authorized binding without entering
 // the ordinary customer issuer/native-network enrollment path.
-func BuildMappedCustomerRoutes(logger *slog.Logger, rt *app.Runtime, selection config.CustomerRoutes) (*router.Table, error) {
-	if rt == nil || httproutes.IsNilAuth(selection.Auth) || selection.Resolve == nil {
+func BuildMappedCustomerRoutes(logger *slog.Logger, rt *app.Runtime, auth billingauth.Authenticator, resolve func(*http.Request, billingauth.Verified) (billing.CustomerBinding, error)) (*router.Table, error) {
+	if rt == nil || httproutes.IsNilAuth(auth) || resolve == nil {
 		return nil, fmt.Errorf("openrails: CustomerRoutes requires an initialized engine, Auth and Resolve")
 	}
 	providers, err := ConfiguredProviderRoutes(context.Background(), rt)
@@ -45,8 +45,8 @@ func BuildMappedCustomerRoutes(logger *slog.Logger, rt *app.Runtime, selection c
 	}
 	table := &router.Table{Log: logger}
 	httproutes.RegisterMappedCustomerRoutes(router.NewMux(table, CustomerPrefix, rt), rt,
-		httproutes.CustomerMount{Auth: selection.Auth, Providers: providers}, selection.Resolve)
-	return wrapCustomerRoutes(logger, rt, table, selection.Auth), nil
+		httproutes.CustomerMount{Auth: auth, Providers: providers}, resolve)
+	return wrapCustomerRoutes(logger, rt, table, auth), nil
 }
 
 // CustomerPrefix is the customer surface's path beneath the mount.

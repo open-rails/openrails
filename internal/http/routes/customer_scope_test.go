@@ -14,7 +14,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/billingauth"
-	"github.com/open-rails/openrails/internal/config"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 )
 
@@ -155,9 +154,9 @@ func TestMappedCustomerCheckEnforcesScopeSelf(t *testing.T) {
 	run := func(v auth.Verified) (int, string, bool) {
 		resolved := false
 		env := &Env{
-			resolveCustomer: func(*http.Request, billingauth.Verified) (config.CustomerBinding, error) {
+			resolveCustomer: func(*http.Request, billingauth.Verified) (billing.CustomerBinding, error) {
 				resolved = true
-				return config.CustomerBinding{}, billing.ErrNotFound
+				return billing.CustomerBinding{}, billing.ErrNotFound
 			},
 		}
 		a := stubSingleAuth{v: v}

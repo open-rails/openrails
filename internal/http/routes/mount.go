@@ -52,7 +52,7 @@ type Options struct {
 
 	// Groups are the staff and programmatic route groups the mount serves,
 	// each route behind its own permission (Route.Needs).
-	Groups config.RouteGroups
+	Groups billing.RouteGroups
 
 	// Capabilities is what the assembly mounts, as GET /v1/config reports
 	// it; without it the public read is not mounted.
@@ -84,8 +84,8 @@ type Env struct {
 	NetworkAuth billingauth.Authenticator
 	// resolveCustomer is a host-authorized existing customer mapping. It never
 	// changes the verified source identity or calls native-network admission.
-	resolveCustomer         func(*http.Request, billingauth.Verified) (config.CustomerBinding, error)
-	customerAdmissionPolicy func(context.Context, auth.Verified, config.CustomerBinding) error
+	resolveCustomer         func(*http.Request, billingauth.Verified) (billing.CustomerBinding, error)
+	customerAdmissionPolicy func(context.Context, auth.Verified, billing.CustomerBinding) error
 	// providers is ProviderRoutes resolved.
 	providers ProviderRoutes
 	// admit pins a customer to the issuer of its subject and records its own
@@ -408,7 +408,7 @@ func RegisterStaffRoutesUnder(rr *router.Router, rt *app.Runtime, opts Options, 
 }
 
 // StaffGroups reports whether any staff group is on.
-func StaffGroups(g config.RouteGroups) bool {
+func StaffGroups(g billing.RouteGroups) bool {
 	return g.Admin || g.Catalog || g.MerchantConfig || g.Metrics
 }
 
@@ -416,7 +416,7 @@ func StaffGroups(g config.RouteGroups) bool {
 func (e *Env) on(r Route) bool { return Serves(e.Groups, r) }
 
 // Serves reports a staff or programmatic route whose group g turns on.
-func Serves(g config.RouteGroups, r Route) bool {
+func Serves(g billing.RouteGroups, r Route) bool {
 	switch r.Group {
 	case Admin:
 		return g.Admin
@@ -503,7 +503,7 @@ func payURLScope(route Route) router.Middleware {
 // CustomerMount is one customer surface: the Authenticator that says who
 // its customers are. Each buys from the merchant its credential is bound to.
 type CustomerMount struct {
-	AdmissionPolicy func(context.Context, auth.Verified, config.CustomerBinding) error
+	AdmissionPolicy func(context.Context, auth.Verified, billing.CustomerBinding) error
 	Auth            billingauth.Authenticator
 	Providers       ProviderRoutes
 

@@ -26,27 +26,10 @@ import (
 // not a literal loopback address.
 var ErrLoopbackEndpoint = errors.New("provider endpoint refused")
 
-// ProviderEndpoints are loopback fakes non-live PSPs' provider clients reach
-// instead of the providers: Deps.ProviderEndpoints, a test seam set in Go.
-type ProviderEndpoints struct {
-	NMIGatewayURL     string
-	StripeAPIURL      string
-	SolanaRPCURL      string
-	CCBillDataLinkURL string
-	SphereAPIURL      string
-	AnrokAPIURL       string
-	NumeralAPIURL     string
-	AvalaraAPIURL     string
-	EasyPostAPIURL    string
-	// CCBillWebhookSources are extra CCBill webhook source CIDRs, honored
-	// only for a webhook naming a CCBill account that moves no money.
-	CCBillWebhookSources []string
-}
-
-// Validate refuses an endpoint that is not a literal loopback URL and a
-// source that is not a CIDR or matches every address.
-func (e ProviderEndpoints) Validate() error {
-	gateways := e.gateways()
+// ValidateProviderEndpoints refuses an endpoint that is not a literal loopback
+// URL and a source that is not a CIDR or matches every address.
+func ValidateProviderEndpoints(e billing.ProviderEndpoints) error {
+	gateways := providerEndpointGateways(e)
 	for _, name := range slices.Sorted(maps.Keys(gateways)) {
 		if err := ValidateLoopbackGatewayURL(gateways[name]); err != nil {
 			return fmt.Errorf("%s: %w", name, err)
@@ -60,17 +43,17 @@ func (e ProviderEndpoints) Validate() error {
 	return nil
 }
 
-// Fakes names the endpoints set, each a fake provider no live PSP may sit
-// beside.
-func (e ProviderEndpoints) Fakes() []string {
-	out := slices.Sorted(maps.Keys(e.gateways()))
+// ProviderEndpointFakes names the endpoints set, each a fake provider no live
+// PSP may sit beside.
+func ProviderEndpointFakes(e billing.ProviderEndpoints) []string {
+	out := slices.Sorted(maps.Keys(providerEndpointGateways(e)))
 	for i, name := range out {
 		out[i] = "Deps.ProviderEndpoints." + name
 	}
 	return out
 }
 
-func (e ProviderEndpoints) gateways() map[string]string {
+func providerEndpointGateways(e billing.ProviderEndpoints) map[string]string {
 	out := map[string]string{}
 	for name, raw := range map[string]string{
 		"NMIGatewayURL":     e.NMIGatewayURL,

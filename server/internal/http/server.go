@@ -15,7 +15,6 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/internal/billingauth"
-	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/http/embedhttp"
 	"github.com/open-rails/openrails/internal/http/middleware"
 	"github.com/open-rails/openrails/internal/http/router"
@@ -26,7 +25,7 @@ import (
 )
 
 type Dependencies struct {
-	CustomerAdmissionPolicy func(context.Context, auth.Verified, config.CustomerBinding) error
+	CustomerAdmissionPolicy func(context.Context, auth.Verified, billing.CustomerBinding) error
 	Runtime                 *app.Runtime
 	// ControlPlane is the standalone server's control plane over its own
 	// AuthKit, whose Authenticator says who every request is. Required: the
@@ -40,7 +39,7 @@ type Dependencies struct {
 	// Without assets the console answers 503 with its build instruction.
 	ConsoleAssets fs.FS
 	// RouteGroups turns the merchant route groups on.
-	RouteGroups config.RouteGroups
+	RouteGroups billing.RouteGroups
 	// ConsoleDisabled omits the console.
 	ConsoleDisabled bool
 	// ProvisionMerchant is the operator's provisioning (server.ProvisionMerchant):
@@ -56,7 +55,7 @@ type Dependencies struct {
 }
 
 type Server struct {
-	customerAdmissionPolicy func(context.Context, auth.Verified, config.CustomerBinding) error
+	customerAdmissionPolicy func(context.Context, auth.Verified, billing.CustomerBinding) error
 	runtime                 *app.Runtime
 	// starting fails readiness while the process's background work starts
 	// (Starting), and draining while the process stops (Drain).
@@ -78,7 +77,7 @@ type Server struct {
 	provision     func(context.Context, billing.ProvisionMerchantParams) (*billing.ProvisionMerchantResult, error)
 	collect       func(context.Context, *metricdata.ResourceMetrics) error
 	// groups are the route groups the server mounts.
-	groups config.RouteGroups
+	groups billing.RouteGroups
 
 	// merchants is the merchant provisioning + lifecycle + per-merchant secret service.
 	// It reuses the control plane's pgx pool (the openrails.*

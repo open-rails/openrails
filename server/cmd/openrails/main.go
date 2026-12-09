@@ -21,7 +21,6 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/migrate"
 	"github.com/open-rails/openrails/server/internal/bootstrap"
-	"github.com/open-rails/openrails/server/internal/bootstrap/serverboot"
 	"github.com/open-rails/openrails/server/internal/controlplane"
 	"github.com/open-rails/openrails/server/internal/hostconfig"
 	"github.com/open-rails/openrails/server/internal/hostdeps"
@@ -179,7 +178,7 @@ func runServer(cmd *cobra.Command, args []string) error {
 	// Provision the manifest's merchants; without Vault the manifest is their
 	// configuration. The conventional file is optional; an explicit manifest
 	// path must exist.
-	if err := serverboot.ReconcileBootMerchantManifest(ctx, graph.Runtime, cp, manifestPath); err != nil {
+	if err := bootstrap.ReconcileBootMerchantManifest(ctx, graph.Runtime, cp, manifestPath); err != nil {
 		return closeOnError(err)
 	}
 	// HTTP never serves webhook and async billing APIs when the workers
@@ -222,7 +221,7 @@ func runWorker(cmd *cobra.Command, args []string) error {
 			slog.Default().ErrorContext(ctx, "Application shutdown encountered issues", logx.Err(err))
 		}
 	}()
-	if err := serverboot.ReconcileBootMerchantManifest(ctx, graph.Runtime, cp, manifestPath); err != nil {
+	if err := bootstrap.ReconcileBootMerchantManifest(ctx, graph.Runtime, cp, manifestPath); err != nil {
 		return err
 	}
 	// Background workers only (no HTTP server); fail fast if River cannot start.

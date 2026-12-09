@@ -11,7 +11,6 @@ import (
 	vaultapi "github.com/hashicorp/vault/api"
 	"go.opentelemetry.io/otel/metric"
 
-	"github.com/open-rails/authkit/auth"
 	"github.com/open-rails/authkit/userinfo"
 	"github.com/open-rails/helpers/message"
 
@@ -26,14 +25,6 @@ import (
 	"github.com/open-rails/openrails/internal/shared/iputil"
 	"github.com/open-rails/openrails/network"
 )
-
-// NetworkOptions carries the vendor-neutral ports for the opt-in deployment-global
-// customer profile layer when Config.Network.Enabled is true.
-type NetworkOptions struct {
-	Auth  auth.Authenticator
-	Vault network.VaultProvider
-	Terms network.TermsGate
-}
 
 // App is the bootstrapped application graph shared across transports: its
 // Runtime plus whether a standalone server owns its HTTP surface.
@@ -62,7 +53,7 @@ type BootstrapOptions struct {
 	FXTransport http.RoundTripper
 	// ProviderEndpoints sends the provider clients to loopback fakes (test
 	// seam).
-	ProviderEndpoints config.ProviderEndpoints
+	ProviderEndpoints billing.ProviderEndpoints
 	PGXPool           *pgxpool.Pool
 	PostgresSession   *pgxpool.Config
 	Redis             redis.UniversalClient
@@ -75,7 +66,7 @@ type BootstrapOptions struct {
 	ShippingCalculator billing.ShippingCalculator
 	// Network supplies the opt-in deployment-global network ports when
 	// Config.Network.Enabled is true.
-	Network NetworkOptions
+	Network network.Deps
 	// UserInfo is the host's directory (Deps.UserInfo); nil keeps a copy.
 	UserInfo userinfo.Lookup
 	// Contacts is where the built-in notifier reaches customers

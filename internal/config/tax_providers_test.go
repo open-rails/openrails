@@ -36,10 +36,10 @@ func TestConfigurationFieldsIncludesTaxProvidersAndVaultRefusal(t *testing.T) {
 }
 
 func TestProviderEndpointsNumeralAPIURLLoopbackAndFakes(t *testing.T) {
-	// Valid literal loopback accepted and reported in Fakes().
-	okEP := ProviderEndpoints{NumeralAPIURL: "http://127.0.0.1:18080"}
-	require.NoError(t, okEP.Validate())
-	require.Equal(t, []string{"Deps.ProviderEndpoints.NumeralAPIURL"}, okEP.Fakes())
+	// Valid literal loopback accepted and reported in ProviderEndpointFakes.
+	okEP := billing.ProviderEndpoints{NumeralAPIURL: "http://127.0.0.1:18080"}
+	require.NoError(t, ValidateProviderEndpoints(okEP))
+	require.Equal(t, []string{"Deps.ProviderEndpoints.NumeralAPIURL"}, ProviderEndpointFakes(okEP))
 
 	// Hostname or non-loopback IP refused.
 	for _, bad := range []string{
@@ -47,7 +47,7 @@ func TestProviderEndpointsNumeralAPIURLLoopbackAndFakes(t *testing.T) {
 		"http://localhost:18080",
 		"http://10.0.0.1:18080",
 	} {
-		err := ProviderEndpoints{NumeralAPIURL: bad}.Validate()
+		err := ValidateProviderEndpoints(billing.ProviderEndpoints{NumeralAPIURL: bad})
 		require.Error(t, err, bad)
 		require.ErrorIs(t, err, ErrLoopbackEndpoint)
 		require.Contains(t, err.Error(), "NumeralAPIURL")

@@ -120,7 +120,7 @@ type Runtime struct {
 	Config      *billing.Config
 	// ProviderEndpoints are the loopback fakes the provider clients reach
 	// (Deps.ProviderEndpoints); zero, the providers.
-	ProviderEndpoints config.ProviderEndpoints
+	ProviderEndpoints billing.ProviderEndpoints
 
 	// declared are the merchants Config declares (DeclareMerchants).
 	declared atomic.Pointer[declaredMerchants]

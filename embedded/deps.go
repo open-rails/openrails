@@ -12,7 +12,6 @@ import (
 	vaultapi "github.com/hashicorp/vault/api"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jonboulle/clockwork"
-	"github.com/open-rails/authkit/auth"
 	"github.com/open-rails/authkit/userinfo"
 	"github.com/open-rails/helpers/message"
 	"github.com/open-rails/helpers/notify"
@@ -23,7 +22,6 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/internal/config"
-	"github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/notificationinbox"
 	"github.com/open-rails/openrails/network"
 )
@@ -31,17 +29,7 @@ import (
 // NetworkDeps supplies the vendor-neutral ports required when
 // Config.Network.Enabled is true. All fields are ignored when Network is
 // disabled.
-type NetworkDeps struct {
-	// Auth authenticates network profile callers on /v1/network/* routes.
-	// Required when Config.Network.Enabled is true.
-	Auth auth.Authenticator
-	// Vault abstracts cross-merchant payment-method custody and merchant-scoped
-	// checkout authorization. Required to save or charge network payment methods.
-	Vault network.VaultProvider
-	// Terms optionally verifies terms acceptance before linking a profile or
-	// saving a network payment method.
-	Terms network.TermsGate
-}
+type NetworkDeps = network.Deps
 
 // Deps is everything an embedded engine reaches outside its own process:
 // connections, credentials and test seams. Config is plain data. The host
@@ -184,30 +172,7 @@ var ErrContactsRequired = errors.New("openrails: Deps.Email reaches customers th
 // ProviderEndpoints are loopback fakes the provider clients reach instead
 // of the providers (Deps.ProviderEndpoints). Each URL is absolute http(s)
 // with a loopback IP literal for its host; New refuses anything else.
-type ProviderEndpoints struct {
-	// NMIGatewayURL replaces NMI's endpoints.
-	NMIGatewayURL string
-	// StripeAPIURL replaces the Stripe API root; the readonly guard and the
-	// pinned API version still apply.
-	StripeAPIURL string
-	// SolanaRPCURL replaces every merchant's Solana RPC endpoint.
-	SolanaRPCURL string
-	// CCBillDataLinkURL replaces CCBill's DataLink endpoint.
-	CCBillDataLinkURL string
-	// SphereAPIURL replaces Sphere's Tax API base URL for non-live tax providers.
-	SphereAPIURL string
-	// AnrokAPIURL replaces Anrok's Seller Transactions API endpoint for non-live tax providers.
-	AnrokAPIURL string
-	// NumeralAPIURL replaces Numeral's tax API endpoint for non-live tax providers.
-	NumeralAPIURL string
-	// AvalaraAPIURL replaces Avalara AvaTax's non-live (sandbox) API root.
-	AvalaraAPIURL string
-	// EasyPostAPIURL replaces EasyPost's API root for non-live (test) shipping providers.
-	EasyPostAPIURL string
-	// CCBillWebhookSources are extra CCBill webhook source CIDRs, accepted
-	// only for a webhook naming a CCBill account that moves no money.
-	CCBillWebhookSources []string
-}
+type ProviderEndpoints = billing.ProviderEndpoints
 
 // NotificationChannels are where merchants' customer notices go in process
 // (Deps.Notifications).
@@ -290,36 +255,29 @@ func (h hostNotices) Channel(merchant billing.MerchantID) *config.NotificationCh
 	return notificationinbox.HostChannel(c.Publisher, c.Issuers, c.Operators)
 }
 
-// engineDeps is deps as the engine reads them.
-func engineDeps(deps Deps) engine.Deps {
-	out := engine.Deps{
-		BootstrapOptions: app.BootstrapOptions{
-			Logger:               deps.Logger,
-			PGXPool:              deps.Postgres,
-			PostgresSession:      deps.PostgresSession,
-			Redis:                deps.Redis,
-			Vault:                deps.Vault,
-			ClickHouse:           deps.ClickHouse,
-			UserInfo:             deps.UserInfo,
-			Contacts:             deps.Contacts,
-			StripeTransport:      deps.StripeTransport,
-			BasisTheoryTransport: deps.BasisTheoryTransport,
-			NMITransport:         deps.NMITransport,
-			FXTransport:          deps.FXTransport,
-			Clock:                deps.Clock,
-			ProviderEndpoints:    config.ProviderEndpoints(deps.ProviderEndpoints),
-			Email:                deps.Email,
-			Meter:                deps.Meter,
-			TaxCalculator:        deps.TaxCalculator,
-			DeploymentConfigPins: config.ParsePins(deps.DeploymentConfigPins),
-			ShippingCalculator:   deps.ShippingCalculator,
-			Network: app.NetworkOptions{
-				Auth:  deps.Network.Auth,
-				Vault: deps.Network.Vault,
-				Terms: deps.Network.Terms,
-			},
-		},
-		CheckoutAssets: deps.CheckoutAssets,
+// bootstrapOptions converts host Deps to the application graph's BootstrapOptions.
+func bootstrapOptions(deps Deps) app.BootstrapOptions {
+	out := app.BootstrapOptions{
+		Logger:               deps.Logger,
+		PGXPool:              deps.Postgres,
+		PostgresSession:      deps.PostgresSession,
+		Redis:                deps.Redis,
+		Vault:                deps.Vault,
+		ClickHouse:           deps.ClickHouse,
+		UserInfo:             deps.UserInfo,
+		Contacts:             deps.Contacts,
+		StripeTransport:      deps.StripeTransport,
+		BasisTheoryTransport: deps.BasisTheoryTransport,
+		NMITransport:         deps.NMITransport,
+		FXTransport:          deps.FXTransport,
+		Clock:                deps.Clock,
+		ProviderEndpoints:    deps.ProviderEndpoints,
+		Email:                deps.Email,
+		Meter:                deps.Meter,
+		TaxCalculator:        deps.TaxCalculator,
+		DeploymentConfigPins: config.ParsePins(deps.DeploymentConfigPins),
+		ShippingCalculator:   deps.ShippingCalculator,
+		Network:              deps.Network,
 	}
 	if deps.Notifications != nil {
 		out.Notifications = hostNotices{deps.Notifications}

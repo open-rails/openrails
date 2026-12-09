@@ -3,7 +3,6 @@ package embedhttp
 import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/app"
-	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/http/routes"
 )
 
@@ -12,7 +11,7 @@ type Capabilities = billing.Capabilities
 
 // CapabilitiesFor reports the route groups that are on, the features the
 // runtime's configuration enables, and the assembly's extra features.
-func CapabilitiesFor(rt *app.Runtime, on config.RouteGroups, providerRoutes routes.ProviderRoutes, extra map[string]bool) Capabilities {
+func CapabilitiesFor(rt *app.Runtime, on billing.RouteGroups, providerRoutes routes.ProviderRoutes, extra map[string]bool) Capabilities {
 	config, catalog, metrics := on.MerchantConfig, on.Catalog, on.Metrics
 	groups := map[string]bool{string(routes.Admin): on.Admin, string(routes.CatalogAdmin): catalog, string(routes.MerchantConfig): config, string(routes.Metrics): metrics, string(routes.App): on.Programmatic}
 	caps := Capabilities{RouteGroups: groups, Features: map[string]bool{

@@ -27,7 +27,6 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/app"
-	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/http/embedhttp"
 	"github.com/open-rails/openrails/internal/http/router"
@@ -333,15 +332,9 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Server, error) {
 		consoleAssets = console.FS()
 	}
 	checkout, page := eng.CheckoutPage()
-	var admission func(context.Context, auth.Verified, config.CustomerBinding) error
-	if policy := deps.CustomerAdmissionPolicy; policy != nil {
-		admission = func(ctx context.Context, v auth.Verified, b config.CustomerBinding) error {
-			return policy(ctx, v, embedded.CustomerBinding(b))
-		}
-	}
 	if s.surface, err = operator.StandaloneServer(s.graph, s.cp, operator.Surface{
-		RouteGroups: config.RouteGroups{Admin: true, Catalog: true, MerchantConfig: true, Metrics: true, Programmatic: true}, ConsoleDisabled: !consoleEnabled, Resource: akCfg.Resource.ID,
-		CustomerAdmissionPolicy: admission,
+		RouteGroups: billing.RouteGroups{Admin: true, Catalog: true, MerchantConfig: true, Metrics: true, Programmatic: true}, ConsoleDisabled: !consoleEnabled, Resource: akCfg.Resource.ID,
+		CustomerAdmissionPolicy: deps.CustomerAdmissionPolicy,
 		CheckoutOrigin:          checkout, CheckoutHandler: page, ConsoleAssets: consoleAssets, Collect: collect,
 	}); err != nil {
 		return fail(fmt.Errorf("server: HTTP surface: %w", err))

@@ -10,7 +10,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/app"
-	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/server/internal/controlplane"
 	server "github.com/open-rails/openrails/server/internal/http"
 )
@@ -18,8 +17,8 @@ import (
 // Surface is what a standalone server's HTTP surface serves beside the
 // engine's routes and the control plane's.
 type Surface struct {
-	CustomerAdmissionPolicy func(context.Context, auth.Verified, config.CustomerBinding) error
-	RouteGroups             config.RouteGroups
+	CustomerAdmissionPolicy func(context.Context, auth.Verified, billing.CustomerBinding) error
+	RouteGroups             billing.RouteGroups
 	ConsoleDisabled         bool
 	ConsoleAssets           fs.FS
 	// Resource is AuthKit's resource identifier, the console's audience at a

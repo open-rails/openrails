@@ -9,7 +9,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/app"
-	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/http/handlers"
 	"github.com/open-rails/openrails/internal/http/router"
 	httproutes "github.com/open-rails/openrails/internal/http/routes"
@@ -20,36 +20,36 @@ import (
 // programmatic group needs an Auth with a root scope (authkit/auth Root),
 // where its routes' root: permissions are held. The mount itself refuses a
 // route whose permissions the Auth knows none of.
-func ValidateRoutes(sel config.Routes) error {
-	if httproutes.IsNilAuth(sel.Auth) {
+func ValidateRoutes(authenticator billingauth.Authenticator, groups billing.RouteGroups) error {
+	if httproutes.IsNilAuth(authenticator) {
 		return fmt.Errorf("openrails: Routes.Auth is required: it says who each request is")
 	}
-	if b := sel.RouteGroups; !httproutes.StaffGroups(b) && !b.Programmatic {
+	if !httproutes.StaffGroups(groups) && !groups.Programmatic {
 		return nil
 	}
-	if _, ok := sel.Auth.(auth.Root); !ok {
-		return fmt.Errorf("openrails: RouteGroups need a Routes.Auth that is a authkit/auth Root (its RootScope is where root: permissions are held); %T is not", sel.Auth)
+	if _, ok := authenticator.(auth.Root); !ok {
+		return fmt.Errorf("openrails: RouteGroups need a Routes.Auth that is a authkit/auth Root (its RootScope is where root: permissions are held); %T is not", authenticator)
 	}
 	return nil
 }
 
-// ConfiguredRoutes is the embedded HTTP surface sel selects, at the route
-// catalog's paths; the engine mounts it under sel.Prefix.
-func ConfiguredRoutes(logger *slog.Logger, rt *app.Runtime, sel config.Routes) (*router.Table, error) {
+// ConfiguredRoutes is the embedded HTTP surface authenticator and groups
+// select, at the route catalog's paths; the engine mounts it under Prefix.
+func ConfiguredRoutes(logger *slog.Logger, rt *app.Runtime, authenticator billingauth.Authenticator, groups billing.RouteGroups) (*router.Table, error) {
 	if rt == nil || rt.Config == nil {
 		return nil, fmt.Errorf("openrails HTTP: runtime is not initialized")
 	}
-	if err := ValidateRoutes(sel); err != nil {
+	if err := ValidateRoutes(authenticator, groups); err != nil {
 		return nil, err
 	}
 	asm := FromRuntime(logger, rt)
-	asm.Auth = sel.Auth
+	asm.Auth = authenticator
 	providers, err := mountedProviderRoutes(rt)
 	if err != nil {
 		return nil, err
 	}
-	table := asm.NewRoutes(Options{Groups: sel.RouteGroups, ProviderRoutes: &providers})
-	extra, err := BuildCustomerRoutes(rt, sel.Auth)
+	table := asm.NewRoutes(Options{Groups: groups, ProviderRoutes: &providers})
+	extra, err := BuildCustomerRoutes(rt, authenticator)
 	if err != nil {
 		return nil, err
 	}
@@ -70,8 +70,8 @@ func mountedProviderRoutes(rt *app.Runtime) (httproutes.ProviderRoutes, error) {
 }
 
 // ConfiguredPublicConfig is the document GET /v1/config serves on the mount
-// ConfiguredRoutes builds for sel, without a request.
-func ConfiguredPublicConfig(rt *app.Runtime, sel config.Routes) (billing.PublicConfig, error) {
+// ConfiguredRoutes builds for groups, without a request.
+func ConfiguredPublicConfig(rt *app.Runtime, groups billing.RouteGroups) (billing.PublicConfig, error) {
 	if rt == nil || rt.Config == nil {
 		return billing.PublicConfig{}, fmt.Errorf("openrails HTTP: runtime is not initialized")
 	}
@@ -79,5 +79,5 @@ func ConfiguredPublicConfig(rt *app.Runtime, sel config.Routes) (billing.PublicC
 	if err != nil {
 		return billing.PublicConfig{}, err
 	}
-	return handlers.PublicConfigDocument(rt, CapabilitiesFor(rt, sel.RouteGroups, providers, nil)), nil
+	return handlers.PublicConfigDocument(rt, CapabilitiesFor(rt, groups, providers, nil)), nil
 }

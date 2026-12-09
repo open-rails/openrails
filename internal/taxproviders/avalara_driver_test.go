@@ -105,16 +105,16 @@ func TestAvalaraDescriptorValidation(t *testing.T) {
 }
 
 func TestProviderEndpointsAvalaraLoopbackValidation(t *testing.T) {
-	ep := config.ProviderEndpoints{AvalaraAPIURL: "http://127.0.0.1:18080"}
-	require.NoError(t, ep.Validate())
-	require.Equal(t, []string{"Deps.ProviderEndpoints.AvalaraAPIURL"}, ep.Fakes())
+	ep := billing.ProviderEndpoints{AvalaraAPIURL: "http://127.0.0.1:18080"}
+	require.NoError(t, config.ValidateProviderEndpoints(ep))
+	require.Equal(t, []string{"Deps.ProviderEndpoints.AvalaraAPIURL"}, config.ProviderEndpointFakes(ep))
 
 	// Non-loopback and hostname destinations must be refused.
-	badHost := config.ProviderEndpoints{AvalaraAPIURL: "http://localhost:18080"}
-	require.ErrorIs(t, badHost.Validate(), config.ErrLoopbackEndpoint)
+	badHost := billing.ProviderEndpoints{AvalaraAPIURL: "http://localhost:18080"}
+	require.ErrorIs(t, config.ValidateProviderEndpoints(badHost), config.ErrLoopbackEndpoint)
 
-	badPublic := config.ProviderEndpoints{AvalaraAPIURL: "https://sandbox-rest.avatax.com"}
-	require.ErrorIs(t, badPublic.Validate(), config.ErrLoopbackEndpoint)
+	badPublic := billing.ProviderEndpoints{AvalaraAPIURL: "https://sandbox-rest.avatax.com"}
+	require.ErrorIs(t, config.ValidateProviderEndpoints(badPublic), config.ErrLoopbackEndpoint)
 }
 
 func TestAvalaraLoopbackEndpointOverrideLiveVsSandboxAndSolanaFlow(t *testing.T) {

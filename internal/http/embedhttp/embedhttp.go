@@ -6,9 +6,9 @@ package embedhttp
 import (
 	"log/slog"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/internal/billingauth"
-	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/http/middleware"
 	"github.com/open-rails/openrails/internal/http/router"
 	httproutes "github.com/open-rails/openrails/internal/http/routes"
@@ -18,7 +18,7 @@ import (
 type Options struct {
 	// Groups are the staff groups that are on and, with Programmatic, the
 	// programmatic routes.
-	Groups         config.RouteGroups
+	Groups         billing.RouteGroups
 	ProviderRoutes *httproutes.ProviderRoutes
 	// Capabilities is what GET /v1/config reports; nil derives it.
 	Capabilities *Capabilities

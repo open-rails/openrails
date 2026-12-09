@@ -16,7 +16,6 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/internal/billingauth"
-	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/history"
@@ -716,7 +715,7 @@ func (e *Env) customerCheck(route Route, a billingauth.Authenticator) router.Mid
 				return
 			}
 			if e.customerAdmissionPolicy != nil {
-				if err := e.customerAdmissionPolicy(r.Request.Context(), v, config.CustomerBinding{MerchantID: target.MerchantID, CustomerID: id}); err != nil {
+				if err := e.customerAdmissionPolicy(r.Request.Context(), v, billing.CustomerBinding{MerchantID: target.MerchantID, CustomerID: id}); err != nil {
 					refuse(r, route, a, stepAuthenticate, err)
 					return
 				}

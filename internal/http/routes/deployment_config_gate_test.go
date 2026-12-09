@@ -170,7 +170,7 @@ func TestAuthRootDeploymentConfigGateAndZeroMerchants(t *testing.T) {
 	table := &router.Table{Log: logger}
 	RegisterStaffRoutes(logger, router.NewMux(table, "/v1", rt), rt, Options{
 		Auth:   authStub,
-		Groups: config.RouteGroups{MerchantConfig: true},
+		Groups: billing.RouteGroups{MerchantConfig: true},
 	})
 	handler := table.Handler()
 
@@ -307,7 +307,7 @@ func TestRegisterStaffRoutesMerchantOnlyPermissionCatalogSkipsAuthRoot(t *testin
 				root: billingauth.Scope{Authority: "https://auth.example", ID: "root"},
 			},
 		},
-		Groups: config.RouteGroups{MerchantConfig: true},
+		Groups: billing.RouteGroups{MerchantConfig: true},
 	})
 
 	// AuthRoot deployment config route is skipped (404).
@@ -379,7 +379,7 @@ func TestDeploymentConfigAuthRootRefusesSpoofedHostIdentity(t *testing.T) {
 	table := &router.Table{Log: logger}
 	RegisterStaffRoutes(logger, router.NewMux(table, "/v1", rt), rt, Options{
 		Auth:   authStub,
-		Groups: config.RouteGroups{MerchantConfig: true},
+		Groups: billing.RouteGroups{MerchantConfig: true},
 	})
 	handler := table.Handler()
 
@@ -440,7 +440,7 @@ func TestDeploymentConfigAdminRateLimitEnforcedOnAuthRoot(t *testing.T) {
 	table := &router.Table{Log: logger}
 	RegisterStaffRoutes(logger, router.NewMux(table, "/v1", rt), rt, Options{
 		Auth:         authStub,
-		Groups:       config.RouteGroups{MerchantConfig: true},
+		Groups:       billing.RouteGroups{MerchantConfig: true},
 		AdminLimiter: middleware.NewAdminOperationLimiter(logger, abuse),
 	})
 	handler := table.Handler()

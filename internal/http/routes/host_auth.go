@@ -13,7 +13,6 @@ import (
 	"github.com/open-rails/openrails/internal/api"
 	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/internal/billingauth"
-	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/history"
 	"github.com/open-rails/openrails/internal/http/middleware"
@@ -103,7 +102,7 @@ func (hostVerified) CheckRecentSignIn(context.Context) error { return auth.ErrFo
 func HostOptions() Options {
 	return Options{
 		Auth:   HostAuth{},
-		Groups: config.RouteGroups{Admin: true, Catalog: true, MerchantConfig: true, Metrics: true, Programmatic: true},
+		Groups: billing.RouteGroups{Admin: true, Catalog: true, MerchantConfig: true, Metrics: true, Programmatic: true},
 	}
 }
 

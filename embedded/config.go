@@ -72,34 +72,7 @@ type Routes struct {
 
 // RouteGroups are Routes.RouteGroups: the route groups beyond the public,
 // customer and webhook routes, each off until turned on.
-type RouteGroups struct {
-	// Admin is customer support: customers, their
-	// subscriptions, payments, refunds, invoices, credits, access and usage.
-	// Its reads need billing.MerchantCustomerRead or RootCustomerRead, its
-	// changes MerchantCustomerManage or RootCustomerManage.
-	Admin bool `yaml:"admin"`
-	// Catalog is the catalog: products, prices, meters and their rates,
-	// archiving a product, applying a catalog document, moving subscribers
-	// between prices. It needs billing.MerchantCatalogManage or
-	// RootCatalogManage.
-	Catalog bool `yaml:"catalog"`
-	// MerchantConfig is the merchant's own configuration: PSPs, settings,
-	// billing import and export, the dashboard layout. It needs
-	// billing.MerchantConfigManage or RootConfigManage.
-	MerchantConfig bool `yaml:"merchant_config"`
-	// Metrics is the merchant's business metrics, read-only: revenue, sales,
-	// the metrics queries and the dashboard. It needs
-	// billing.MerchantMetricsRead or RootMetricsRead.
-	Metrics bool `yaml:"metrics"`
-	// Programmatic is the routes the host's backend calls over HTTP:
-	// entitlement checks, usage and admissions, provider
-	// operations and host events. They take an application Auth says a
-	// request is (its Identity's SubjectKind) and refuse a person. Each route
-	// needs its own permission (entitlements, usage, costs, events, invoices,
-	// customers), so a program's role grants only what its task needs.
-	// Embedded, the Client calls the same operations in process without it.
-	Programmatic bool `yaml:"programmatic"`
-}
+type RouteGroups = billing.RouteGroups
 
 // CustomerRoutes mounts customer operations with a host-authorized binding.
 // The host owns the live relationship policy; OpenRails keeps the original
@@ -119,36 +92,9 @@ type CustomerRoutes struct {
 
 // CustomerBinding is the existing merchant/customer pair a host authorizes for
 // one request. It is supplied by trusted host code, never decoded from a client.
-type CustomerBinding struct {
-	MerchantID billing.MerchantID
-	CustomerID billing.CustomerID
-}
+type CustomerBinding = billing.CustomerBinding
 
 // CustomerProof is request-scoped evidence of an existing billing customer,
 // as Engine.ResolveCustomer reads it. It grants no durable relationship or
 // permission.
-type CustomerProof struct {
-	MerchantID billing.MerchantID
-	CustomerID billing.CustomerID
-	// Issuer is copied from the validated stored customer. Nil means exactly
-	// SQL NULL: the host's or merchant's native customer namespace. It does
-	// not prove that a platform account exists or owns this customer.
-	Issuer *string
-}
-
-// engineRoutes is r as the engine mounts it.
-func engineRoutes(r Routes) config.Routes {
-	return config.Routes{Auth: r.Auth, Prefix: r.Prefix, RouteGroups: config.RouteGroups(r.RouteGroups)}
-}
-
-// engineCustomerRoutes is c as the engine mounts it.
-func engineCustomerRoutes(c CustomerRoutes) config.CustomerRoutes {
-	out := config.CustomerRoutes{Prefix: c.Prefix, Auth: c.Auth}
-	if resolve := c.Resolve; resolve != nil {
-		out.Resolve = func(r *http.Request, v auth.Verified) (config.CustomerBinding, error) {
-			b, err := resolve(r, v)
-			return config.CustomerBinding(b), err
-		}
-	}
-	return out
-}
+type CustomerProof = billing.CustomerProof

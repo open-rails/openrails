@@ -7,12 +7,15 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/app"
+	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/http/embedhttp"
 	"github.com/open-rails/openrails/internal/http/inprocess"
 	"github.com/open-rails/openrails/internal/http/middleware"
 	"github.com/open-rails/openrails/internal/http/router"
 	httproutes "github.com/open-rails/openrails/internal/http/routes"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
+	"github.com/open-rails/openrails/internal/sdktransport"
 )
 
 // InprocessBaseURL is the synthetic base of in-process HTTP. `.invalid`
@@ -20,10 +23,69 @@ import (
 // transport fails instead of leaking onto the network.
 const InprocessBaseURL = "http://openrails.invalid"
 
-// NewClient builds an openrails.Client for merchant over an in-process
+var errNoHandle = errors.New("openrails: a Client comes from embedded.Engine.Merchant or openrails.Remote.Merchant")
+
+// inprocessHTTPTransport binds merchant and optional invoker as context values
+// on an in-process HTTP round trip, stripping remote-only headers so the
+// in-process handler recognizes host authority without leaking credentials.
+type inprocessHTTPTransport struct {
+	merchant billing.MerchantID
+	invoker  *billingauth.Invoker
+	next     http.RoundTripper
+}
+
+func (t inprocessHTTPTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	ctx := inprocess.WithMerchant(r.Context(), t.merchant)
+	if t.invoker != nil {
+		ctx = inprocess.WithInvoker(ctx, *t.invoker)
+	}
+	req := r.Clone(ctx)
+	req.Header.Del("Authorization")
+	req.Header.Del(merchant.ExpectedHeader)
+	resp, err := t.next.RoundTrip(req)
+	if err != nil || resp == nil {
+		return resp, err
+	}
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 && len(resp.Header.Values(merchant.BoundHeader)) == 0 {
+		if resp.Header == nil {
+			resp.Header = make(http.Header)
+		}
+		resp.Header.Set(merchant.BoundHeader, t.merchant.String())
+	}
+	return resp, nil
+}
+
+// NewClient builds an *openrails.Client for merchant over an in-process
 // transport (inprocess.NewTransport), for Send and Stream: operator tooling's
-// database-only runtimes. Package embedded sets it.
-var NewClient func(transport http.RoundTripper, merchant billing.MerchantID) any
+// database-only runtimes.
+func NewClient(transport http.RoundTripper, mid billing.MerchantID) any {
+	return sdktransport.NewInProcessHTTPClient(
+		mid,
+		InprocessBaseURL,
+		inprocessHTTPTransport{merchant: mid, next: transport},
+	)
+}
+
+// httpHandle returns handle as an HTTP client: a remote or in-process-HTTP
+// handle itself, or an embedded direct-dispatch handle wrapped over the
+// engine's in-memory HTTP mount.
+func httpHandle(handle any) (any, error) {
+	if handle == nil {
+		return nil, errNoHandle
+	}
+	if t, ok := sdktransport.TransportOf(handle).(*SDKTransport); ok && t != nil {
+		return sdktransport.NewInProcessHTTPClient(
+			t.Merchant(),
+			InprocessBaseURL,
+			inprocessHTTPTransport{
+				merchant: t.Merchant(),
+				invoker:  t.Invoker(),
+				next:     t.Engine().Transport(),
+			},
+		), nil
+	}
+	return handle, nil
+}
 
 // Transport is HTTP into the engine's staff and programmatic routes, each
 // call acting as the host bound to its merchant: Send and Stream reach the
