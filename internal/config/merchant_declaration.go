@@ -149,13 +149,21 @@ var documentRetired = func() map[string]string {
 	return out
 }()
 
-// ParseMerchantDocument parses one merchant YAML document, which names its
-// merchant with a required slug. A stale or retired field is dropped and
-// named in ignored ("path: why") for the host to log. A field that nearly
-// spells a key at its level, or whose drop would empty a psp_routing rule's
-// match, refuses the document, so a typo fails loudly instead of declaring a
-// merchant with no PSPs.
+// ParseMerchantDocument parses one merchant YAML or JSON document, which names
+// its merchant with a required slug. Duplicate fields, multiple documents,
+// anchors, aliases, merge keys and tags are refused. A stale or retired field
+// is dropped and named in ignored ("path: why") for the host to log. A field
+// that nearly spells a key at its level, or whose drop would empty a
+// psp_routing rule's match, refuses the document, so a typo fails loudly
+// instead of declaring a merchant with no PSPs.
 func ParseMerchantDocument(raw []byte) (_ billing.MerchantDocument, ignored []string, _ error) {
+	body, err := configdocument.YAMLToJSON(raw, billing.MaxMerchantConfigurationBytes)
+	if err != nil {
+		return billing.MerchantDocument{}, nil, fmt.Errorf("parse merchant document: %w", err)
+	}
+	if err := configdocument.GuardJSON(body, billing.MaxMerchantConfigurationBytes); err != nil {
+		return billing.MerchantDocument{}, nil, fmt.Errorf("parse merchant document: %w", err)
+	}
 	var tree map[string]any
 	if err := yaml.Unmarshal(raw, &tree); err != nil {
 		return billing.MerchantDocument{}, nil, fmt.Errorf("parse merchant document: %w", err)

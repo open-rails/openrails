@@ -86,14 +86,14 @@ type Deps struct {
 	// Contacts is where Email reaches a customer: the host's directory
 	// (AuthKit's Client.Contacts()), asked with message.Scope{Tenant: the
 	// merchant's id, Issuer: the customer's issuer} each time a message is
-	// sent, and never copied. A customer it does not hold is sent to the
-	// contact OpenRails keeps for customers no publishing destination takes
-	// (what imports declared, and verified token claims where there is no
-	// UserInfo); a customer with neither is held until one appears, or the
-	// message is too old to send. Nil reads only those: a host with a
-	// directory passes it, or
-	// New refuses Email (ErrContactsRequired). User Intelligence takes the
-	// same value.
+	// sent, and never copied. Host-supplied directory emails (including SCIM
+	// and UserInfo-backed directories) are trusted as given. A customer it
+	// does not hold is sent to the contact OpenRails keeps for customers no
+	// publishing destination takes (what imports declared, and verified token
+	// claims where there is no UserInfo); a customer with neither is held
+	// until one appears, or the message is too old to send. Nil reads only
+	// those: a host with a directory passes it, or New refuses Email
+	// (ErrContactsRequired). User Intelligence takes the same value.
 	Contacts message.Contacts
 
 	// Logger receives everything OpenRails logs. Nil is slog.Default(), read
@@ -110,13 +110,14 @@ type Deps struct {
 
 	// UserInfo is the host's directory (AuthKit's Client.UserInfo()): who
 	// each customer is, asked whenever OpenRails shows, searches or matches
-	// one, and never copied (Email reaches them through Contacts). Its
-	// Email is an address the person proved: a
-	// PSP import links a provider's cards and subscriptions to whoever holds
-	// it, so an unverified address is answered empty, as AuthKit does. Nil
-	// reads only the copy OpenRails keeps: what imports declared and
-	// customers' verified token claims. A host without a directory implements
-	// userinfo.Lookup or runs AuthKit's.
+	// one, and never copied (Email reaches them through Contacts). OpenRails
+	// trusts host-supplied directory emails (including AuthKit SCIM
+	// provisioning) as given, while credential token claims require
+	// email_verified; a PSP import links a provider's cards and subscriptions
+	// to whoever holds the email, so supply only addresses your directory
+	// trusts for messaging and linking. Nil reads only the copy OpenRails
+	// keeps: what imports declared and customers' verified token claims. A
+	// host without a directory implements userinfo.Lookup or runs AuthKit's.
 	UserInfo userinfo.Lookup
 
 	// Notifications are the host's in-process notice destinations: a

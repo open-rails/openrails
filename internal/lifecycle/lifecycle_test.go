@@ -176,7 +176,65 @@ func TestDunningStaleIgnoresAwaitingMethod(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DunningStale on awaiting_method: %v", err)
 	}
-	if len(eff) != 0 || got != awaiting {
+	if got != awaiting || len(eff) != 0 {
 		t.Fatalf("DunningStale must be a no-op on awaiting_method: got=%+v eff=%v", got, eff)
+	}
+}
+
+func TestResumeRevivesMerchantCancelInsidePaidPeriod(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	periodEnd := now.Add(15 * 24 * time.Hour)
+	active := lifecycle.Snapshot{Status: lifecycle.Active, SyncStatus: lifecycle.SyncVerified, Owner: lifecycle.Provider, PaidThrough: periodEnd}
+
+	// Period-end merchant cancel inside the paid period is revived by Resume.
+	scheduled, _, err := lifecycle.Apply(active, lifecycle.Cancel{Kind: lifecycle.CancelMerchant, At: now})
+	if err != nil {
+		t.Fatalf("period-end merchant cancel: %v", err)
+	}
+	resumed, effs, err := lifecycle.Apply(scheduled, lifecycle.Resume{At: now.Add(time.Hour)})
+	if err != nil {
+		t.Fatalf("resume period-end merchant cancel: %v", err)
+	}
+	if resumed.Status != lifecycle.Active || resumed.CancelAtPeriodEnd || resumed.CancelKind != "" || !resumed.EndedAt.IsZero() {
+		t.Fatalf("unexpected resumed snapshot: %+v", resumed)
+	}
+	if len(effs) != 1 {
+		t.Fatalf("want 1 effect (ReopenAccess), got %v", effs)
+	}
+	if _, ok := effs[0].(lifecycle.ReopenAccess); !ok {
+		t.Fatalf("want ReopenAccess effect, got %T", effs[0])
+	}
+
+	// An ended row with EndedAt == PaidThrough inside the paid period (e.g.
+	// provider confirmed a period-end merchant cancel before reactivation) is
+	// also revived by Resume.
+	endedAtPeriodEnd := lifecycle.Snapshot{
+		Status:      lifecycle.Ended,
+		SubStatus:   lifecycle.SubMerchantCancel,
+		SyncStatus:  lifecycle.SyncVerified,
+		Owner:       lifecycle.Provider,
+		CancelKind:  lifecycle.CancelMerchant,
+		PaidThrough: periodEnd,
+		EndedAt:     periodEnd,
+	}
+	resumedEnded, _, err := lifecycle.Apply(endedAtPeriodEnd, lifecycle.Resume{At: now.Add(time.Hour)})
+	if err != nil {
+		t.Fatalf("resume ended merchant cancel inside paid period: %v", err)
+	}
+	if resumedEnded.Status != lifecycle.Active || resumedEnded.CancelAtPeriodEnd || resumedEnded.CancelKind != "" || !resumedEnded.EndedAt.IsZero() {
+		t.Fatalf("unexpected resumed ended snapshot: %+v", resumedEnded)
+	}
+
+	// Immediate merchant revocation (EndedAt < PaidThrough) and past-period
+	// resumes remain refused.
+	revoked, _, err := lifecycle.Apply(active, lifecycle.Cancel{Kind: lifecycle.CancelMerchant, Immediate: true, At: now})
+	if err != nil {
+		t.Fatalf("immediate merchant revoke: %v", err)
+	}
+	if _, _, err := lifecycle.Apply(revoked, lifecycle.Resume{At: now.Add(time.Hour)}); !errors.Is(err, lifecycle.ErrIllegal) {
+		t.Fatalf("immediate revoke resume: want ErrIllegal, got %v", err)
+	}
+	if _, _, err := lifecycle.Apply(scheduled, lifecycle.Resume{At: periodEnd}); !errors.Is(err, lifecycle.ErrIllegal) {
+		t.Fatalf("resume at period end: want ErrIllegal, got %v", err)
 	}
 }

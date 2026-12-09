@@ -373,6 +373,7 @@ func (w *PGLocalWriter) MaterializeSubscription(ctx context.Context, a Materiali
 	if a.StartedAt.IsZero() {
 		return MaterializeResult{}, errors.New("a subscription needs its start or the evidence that dates it: read it again")
 	}
+	now := w.now()
 	var res MaterializeResult
 	err = w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
@@ -398,6 +399,7 @@ func (w *PGLocalWriter) MaterializeSubscription(ctx context.Context, a Materiali
 				PspID:              a.PspID,
 				CollectionPolicy:   string(models.ProviderCollectionPolicy(a.Rail)),
 				CardSubscription:   models.CardSubscription(models.Rail(a.Rail), models.ProviderCollectionPolicy(a.Rail)),
+				Now:                now,
 			})
 		})
 		if err != nil || len(rows) == 0 {
@@ -413,10 +415,10 @@ func (w *PGLocalWriter) MaterializeSubscription(ctx context.Context, a Materiali
 			stated = &a.StartedAt
 		}
 		start, accessEnd, ok := entitlements.SubscriptionWindow(stated, a.PeriodStartsAt, rows[0].CurrentPeriodEndsAt, rows[0].AccessDurationHoursSnapshot, rows[0].ProviderAccessDefaultSnapshot)
-		if !ok || accessEnd != nil && !accessEnd.After(w.now()) {
+		if !ok || accessEnd != nil && !accessEnd.After(now) {
 			return nil
 		}
-		res.AccessGranted, err = entitlements.NewAccess(q, tid.UUID(), w.now).GrantSubscriptionWindow(ctx, a.CustomerID, res.SubscriptionID, rows[0].ProductID, models.AccessSourceSubscription, start, accessEnd, nil)
+		res.AccessGranted, err = entitlements.NewAccess(q, tid.UUID(), func() time.Time { return now }).GrantSubscriptionWindow(ctx, a.CustomerID, res.SubscriptionID, rows[0].ProductID, models.AccessSourceSubscription, start, accessEnd, nil)
 		return err
 	})
 	if err != nil {

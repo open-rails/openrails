@@ -222,7 +222,7 @@ INSERT INTO billing.subscriptions (
     merchant_id, price_id, product_id, status, sub_status, sync_status, rail, rail_subscription_id,
     current_period_starts_at, current_period_ends_at, started_at,
     access_duration_hours_snapshot, provider_access_default_snapshot, customer_id, psp_id, collection_policy, card_subscription,
-    tier_group
+    tier_group, created_at, updated_at
 )
 SELECT sqlc.arg(merchant_id)::uuid, pr.id, pr.product_id, sqlc.arg(status)::text,
        sqlc.narg(sub_status)::text,
@@ -232,7 +232,8 @@ SELECT sqlc.arg(merchant_id)::uuid, pr.id, pr.product_id, sqlc.arg(status)::text
        sqlc.narg(period_ends_at)::timestamptz,
        sqlc.arg(started_at)::timestamptz,
        pr.access_duration_hours, pr.provider_access_default, sqlc.arg(customer_id), sqlc.arg(psp_id)::uuid, COALESCE(NULLIF(sqlc.arg(collection_policy)::text,''),'provider'), sqlc.arg(card_subscription)::boolean,
-       (SELECT tp.tier_group FROM billing.products tp WHERE tp.merchant_id = sqlc.arg(merchant_id)::uuid AND tp.id = pr.product_id FOR SHARE)
+       (SELECT tp.tier_group FROM billing.products tp WHERE tp.merchant_id = sqlc.arg(merchant_id)::uuid AND tp.id = pr.product_id FOR SHARE),
+       sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz
 FROM billing.prices pr
 JOIN billing.products p ON p.id = pr.product_id
 WHERE pr.merchant_id = sqlc.arg(merchant_id)::uuid AND p.merchant_id = sqlc.arg(merchant_id)::uuid AND pr.id = sqlc.arg(price_id)

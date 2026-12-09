@@ -1751,7 +1751,7 @@ INSERT INTO billing.subscriptions (
     merchant_id, price_id, product_id, status, sub_status, sync_status, rail, rail_subscription_id,
     current_period_starts_at, current_period_ends_at, started_at,
     access_duration_hours_snapshot, provider_access_default_snapshot, customer_id, psp_id, collection_policy, card_subscription,
-    tier_group
+    tier_group, created_at, updated_at
 )
 SELECT $1::uuid, pr.id, pr.product_id, $2::text,
        $3::text,
@@ -1761,16 +1761,17 @@ SELECT $1::uuid, pr.id, pr.product_id, $2::text,
        $8::timestamptz,
        $9::timestamptz,
        pr.access_duration_hours, pr.provider_access_default, $10, $11::uuid, COALESCE(NULLIF($12::text,''),'provider'), $13::boolean,
-       (SELECT tp.tier_group FROM billing.products tp WHERE tp.merchant_id = $1::uuid AND tp.id = pr.product_id FOR SHARE)
+       (SELECT tp.tier_group FROM billing.products tp WHERE tp.merchant_id = $1::uuid AND tp.id = pr.product_id FOR SHARE),
+       $14::timestamptz, $14::timestamptz
 FROM billing.prices pr
 JOIN billing.products p ON p.id = pr.product_id
-WHERE pr.merchant_id = $1::uuid AND p.merchant_id = $1::uuid AND pr.id = $14
+WHERE pr.merchant_id = $1::uuid AND p.merchant_id = $1::uuid AND pr.id = $15
   AND NOT EXISTS (
       SELECT 1 FROM billing.subscriptions s
       WHERE s.merchant_id = $1::uuid
         AND s.rail_subscription_key = billing.rail_subscription_key($5::text, $6::text)
         AND s.deleted_at IS NULL
-        AND s.rail = ANY ($15::text[])
+        AND s.rail = ANY ($16::text[])
         -- A provider subscription id is unique only within a gateway account,
         -- so the dedupe is PSP-scoped.
         AND s.psp_id = $11::uuid
@@ -1792,6 +1793,7 @@ type ReconcileMaterializeSubscriptionParams struct {
 	PspID              uuid.UUID
 	CollectionPolicy   string
 	CardSubscription   bool
+	Now                time.Time
 	PriceID            uuid.UUID
 	Rails              []string
 }
@@ -1817,6 +1819,7 @@ func (q *Queries) ReconcileMaterializeSubscription(ctx context.Context, arg Reco
 		arg.PspID,
 		arg.CollectionPolicy,
 		arg.CardSubscription,
+		arg.Now,
 		arg.PriceID,
 		arg.Rails,
 	)
