@@ -566,14 +566,14 @@ export function CCBillDataLinkSetup({
       <p className="text-xs text-muted-foreground">
         <AdminMessage
           id={
-            "DataLink users and IP allowlists are managed in CCBill DataLink Services Suite."
+            "Create a DataLink user and password in CCBill DataLink Services Suite so OpenRails can access your CCBill data via DataLink."
           }
         />{" "}
         <AdminMessage
           id={
             ips.length > 0
-              ? "CCBill DataLink only accepts requests from allowlisted IPs. Add these outbound IP addresses in CCBill's DataLink Services Suite."
-              : "CCBill DataLink only accepts requests from allowlisted IPs. Allowlist this server's outbound IP address in CCBill's DataLink Services Suite (or configure outbound_ips in Deployment Settings to display it here)."
+              ? "Add the IP address(es) below under Valid IPs (click Enter IP Range for CIDR ranges)."
+              : "Add this server's outbound IP address under Valid IPs (or configure outbound_ips in Deployment Settings to display it here)."
           }
         />
       </p>
@@ -594,6 +594,8 @@ export function CCBillDataLinkSetup({
                   <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
                     <span>
                       <AdminMessage id={"IPv4 range"} />
+                      {" · "}
+                      <AdminMessage id={"Click Enter IP Range in CCBill."} />
                     </span>
                     <code
                       className="font-mono"
@@ -684,7 +686,7 @@ export function CCBillDataLinkSetup({
                       <AdminMessage
                         id={
                           formatted.kind === "single"
-                            ? "Enter for both Start IP and End IP in CCBill."
+                            ? "Add under Valid IPs and click Add To Valid IPs."
                             : "CCBill DataLink requires IPv4 addresses or ranges."
                         }
                       />
@@ -717,6 +719,13 @@ export function CCBillDataLinkSetup({
           })}
         </ul>
       )}
+      <p className="text-xs text-muted-foreground">
+        <AdminMessage
+          id={
+            "Under Subsystem, enable Datalink Extract and SMS - viewSubscriptionStatus. Refunding, voiding, and canceling subscriptions via DataLink (SMS - cancelSubscription, SMS - refundTransaction, SMS - voidOrRefundTransaction) are optional, but enable them if you can—if any options are unavailable, ask your CCBill account admin or support to enable them."
+          }
+        />
+      </p>
     </section>
   )
 }
