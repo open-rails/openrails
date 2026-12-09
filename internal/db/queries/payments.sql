@@ -44,9 +44,19 @@ ON CONFLICT DO NOTHING;
 SELECT * FROM billing.payments WHERE payments.merchant_id = sqlc.arg(merchant_id)::uuid AND id = $1
   AND deleted_at IS NULL;
 
--- name: GetFullyRefundedPreviousCharge :one
-SELECT previous.id
-FROM billing.payments renewal
+-- name: GetRenewalAfterRefund :one
+WITH renewal AS (
+    SELECT p.id, p.amount, p.currency, p.psp_id, p.merchant_id, p.subscription_id, p.occurred_at, p.created_at
+    FROM billing.payments p
+    JOIN billing.invoices i ON i.merchant_id = p.merchant_id AND i.id = p.invoice_id AND i.subscription_id = p.subscription_id
+    WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.subscription_id = sqlc.arg(subscription_id)::uuid
+      AND i.period_ends_at > sqlc.arg(previous_period_ends_at)::timestamptz
+      AND p.refunded_payment_id IS NULL AND p.amount > 0 AND p.deleted_at IS NULL
+    ORDER BY p.occurred_at DESC, p.created_at DESC, p.id DESC
+    LIMIT 1
+)
+SELECT renewal.id, renewal.amount, renewal.currency, renewal.psp_id, previous.id AS refunded_payment_id
+FROM renewal
 CROSS JOIN LATERAL (
     SELECT p.id, p.amount
     FROM billing.payments p
@@ -56,14 +66,13 @@ CROSS JOIN LATERAL (
     ORDER BY p.occurred_at DESC, p.created_at DESC, p.id DESC
     LIMIT 1
 ) previous
-WHERE renewal.merchant_id = sqlc.arg(merchant_id)::uuid AND renewal.id = sqlc.arg(renewal_payment_id)::uuid
-  AND previous.amount = (
-      SELECT -sum(r.amount)
-      FROM billing.payments r
-      WHERE r.merchant_id = renewal.merchant_id AND r.refunded_payment_id = previous.id
-        AND r.reversal_kind = 'refund' AND r.status = 'succeeded' AND r.deleted_at IS NULL
-        AND r.occurred_at <= renewal.occurred_at
-  );
+WHERE previous.amount = (
+    SELECT -sum(r.amount)
+    FROM billing.payments r
+    WHERE r.merchant_id = renewal.merchant_id AND r.refunded_payment_id = previous.id
+      AND r.reversal_kind = 'refund' AND r.status = 'succeeded' AND r.deleted_at IS NULL
+      AND r.occurred_at <= renewal.occurred_at
+);
 
 -- name: ListRefundsForPayment :many
 SELECT * FROM billing.payments

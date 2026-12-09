@@ -229,40 +229,6 @@ func (q *Queries) CreatePaymentIfNotExists(ctx context.Context, arg CreatePaymen
 	return result.RowsAffected(), nil
 }
 
-const getFullyRefundedPreviousCharge = `-- name: GetFullyRefundedPreviousCharge :one
-SELECT previous.id
-FROM billing.payments renewal
-CROSS JOIN LATERAL (
-    SELECT p.id, p.amount
-    FROM billing.payments p
-    WHERE p.merchant_id = renewal.merchant_id AND p.subscription_id = renewal.subscription_id
-      AND p.refunded_payment_id IS NULL AND p.amount > 0 AND p.deleted_at IS NULL
-      AND (p.occurred_at, p.created_at, p.id) < (renewal.occurred_at, renewal.created_at, renewal.id)
-    ORDER BY p.occurred_at DESC, p.created_at DESC, p.id DESC
-    LIMIT 1
-) previous
-WHERE renewal.merchant_id = $1::uuid AND renewal.id = $2::uuid
-  AND previous.amount = (
-      SELECT -sum(r.amount)
-      FROM billing.payments r
-      WHERE r.merchant_id = renewal.merchant_id AND r.refunded_payment_id = previous.id
-        AND r.reversal_kind = 'refund' AND r.status = 'succeeded' AND r.deleted_at IS NULL
-        AND r.occurred_at <= renewal.occurred_at
-  )
-`
-
-type GetFullyRefundedPreviousChargeParams struct {
-	MerchantID       uuid.UUID
-	RenewalPaymentID uuid.UUID
-}
-
-func (q *Queries) GetFullyRefundedPreviousCharge(ctx context.Context, arg GetFullyRefundedPreviousChargeParams) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, getFullyRefundedPreviousCharge, arg.MerchantID, arg.RenewalPaymentID)
-	var id uuid.UUID
-	err := row.Scan(&id)
-	return id, err
-}
-
 const getLatestChargeBySubscriptionID = `-- name: GetLatestChargeBySubscriptionID :one
 SELECT id, channel, rail, transaction_id, amount, currency, status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, reversal_kind, token_type, deleted_at, invoice_id, checkout_session_id, refund_reason, payment_method_id, receivable_change, receivable_change_at, recovery_held, tax_reversed_amount, external_tax_reversal_id FROM billing.payments purch
 WHERE purch.merchant_id = $2::uuid AND purch.subscription_id = $1
@@ -586,6 +552,64 @@ func (q *Queries) GetRefundByAdminIdempotencyKey(ctx context.Context, arg GetRef
 		&i.RecoveryHeld,
 		&i.TaxReversedAmount,
 		&i.ExternalTaxReversalID,
+	)
+	return i, err
+}
+
+const getRenewalAfterRefund = `-- name: GetRenewalAfterRefund :one
+WITH renewal AS (
+    SELECT p.id, p.amount, p.currency, p.psp_id, p.merchant_id, p.subscription_id, p.occurred_at, p.created_at
+    FROM billing.payments p
+    JOIN billing.invoices i ON i.merchant_id = p.merchant_id AND i.id = p.invoice_id AND i.subscription_id = p.subscription_id
+    WHERE p.merchant_id = $1::uuid AND p.subscription_id = $2::uuid
+      AND i.period_ends_at > $3::timestamptz
+      AND p.refunded_payment_id IS NULL AND p.amount > 0 AND p.deleted_at IS NULL
+    ORDER BY p.occurred_at DESC, p.created_at DESC, p.id DESC
+    LIMIT 1
+)
+SELECT renewal.id, renewal.amount, renewal.currency, renewal.psp_id, previous.id AS refunded_payment_id
+FROM renewal
+CROSS JOIN LATERAL (
+    SELECT p.id, p.amount
+    FROM billing.payments p
+    WHERE p.merchant_id = renewal.merchant_id AND p.subscription_id = renewal.subscription_id
+      AND p.refunded_payment_id IS NULL AND p.amount > 0 AND p.deleted_at IS NULL
+      AND (p.occurred_at, p.created_at, p.id) < (renewal.occurred_at, renewal.created_at, renewal.id)
+    ORDER BY p.occurred_at DESC, p.created_at DESC, p.id DESC
+    LIMIT 1
+) previous
+WHERE previous.amount = (
+    SELECT -sum(r.amount)
+    FROM billing.payments r
+    WHERE r.merchant_id = renewal.merchant_id AND r.refunded_payment_id = previous.id
+      AND r.reversal_kind = 'refund' AND r.status = 'succeeded' AND r.deleted_at IS NULL
+      AND r.occurred_at <= renewal.occurred_at
+)
+`
+
+type GetRenewalAfterRefundParams struct {
+	MerchantID           uuid.UUID
+	SubscriptionID       uuid.UUID
+	PreviousPeriodEndsAt time.Time
+}
+
+type GetRenewalAfterRefundRow struct {
+	ID                uuid.UUID
+	Amount            int64
+	Currency          string
+	PspID             *uuid.UUID
+	RefundedPaymentID uuid.UUID
+}
+
+func (q *Queries) GetRenewalAfterRefund(ctx context.Context, arg GetRenewalAfterRefundParams) (GetRenewalAfterRefundRow, error) {
+	row := q.db.QueryRow(ctx, getRenewalAfterRefund, arg.MerchantID, arg.SubscriptionID, arg.PreviousPeriodEndsAt)
+	var i GetRenewalAfterRefundRow
+	err := row.Scan(
+		&i.ID,
+		&i.Amount,
+		&i.Currency,
+		&i.PspID,
+		&i.RefundedPaymentID,
 	)
 	return i, err
 }

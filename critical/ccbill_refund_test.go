@@ -183,4 +183,30 @@ func TestCCBillRefunds(t *testing.T) {
 		sameInstant(t, renewedAt, charges.Items[0].CreatedAt)
 		require.Empty(t, incidentsOf(t, a.alpha, incidents.RenewalAfterRefund, "", ""), "the renewal charge preceded the refund")
 	})
+
+	t.Run("OR-J20-S217/a-renewal-on-its-announced-date-after-a-full-refund-is-raised-for-review", func(t *testing.T) {
+		a := ccbillWebhookWorld(t)
+		price := ccbillMemberPrice(t, a.alpha)
+		alice := customerOf(a.alice)
+		now := a.clock.Now().UTC().Truncate(time.Second)
+		renewedAt := now.Add(5 * ccbillDay)
+		const ref, sale, renewalSale = "556677889900112246", "0812233445566778814", "0812233445566778898"
+		importLegacyCCBill(t, a, now)(legacyCCBillMember(alice, price, ref, sale, renewedAt))
+		sub := onlySubscription(t, a.alpha, alice)
+		first := onlyCharge(t, a, &sub)
+
+		refundedAt := now.Add(time.Hour)
+		a.clock.advanceTo(refundedAt)
+		status, body := ccbillNotice(t, a, "Refund", map[string]any{
+			"subscriptionId": ref, "transactionId": sale,
+			"amount": "10.00", "currencyCode": "840", "reason": "customer request",
+			"timestamp": refundedAt.Format(time.DateTime),
+		})
+		require.Equal(t, http.StatusOK, status, body)
+		a.clock.advanceTo(renewedAt)
+		// CCBill's announced next date, not the verified cycle's end, is the
+		// renewed paid-through.
+		ccbillRenewal(t, a, ref, renewalSale, "10.00", renewedAt, 30)
+		requireRenewalAfterRefund(t, a, &sub, first, true)
+	})
 }

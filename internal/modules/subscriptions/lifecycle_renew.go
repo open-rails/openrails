@@ -2,7 +2,6 @@ package subscriptions
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -11,12 +10,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/open-rails/openrails/billing"
 	catalogwire "github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db"
-	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/collection"
@@ -159,7 +155,6 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 			return fmt.Errorf("subscription not found: %w", err)
 		}
 
-		var providerPayment *models.Payment
 		if bill := params.ProviderBill; bill != nil {
 			if bill.SubscriptionID == nil || *bill.SubscriptionID != subscription.ID || bill.CustomerID != subscription.CustomerID || bill.PSPID != subscription.PspID {
 				return errors.New("provider bill belongs to another subscription")
@@ -192,8 +187,7 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 				copy.ProviderBill = &reviewed
 				recordParams = &copy
 			}
-			recorded, err := renewalBill(ctx, db, recordParams, subscription, nil, s.now())
-			if err != nil {
+			if _, err := renewalBill(ctx, db, recordParams, subscription, nil, s.now()); err != nil {
 				return err
 			}
 			// Money survives late, partial and duplicate observations. Only a
@@ -214,7 +208,6 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 				copy.CurrentPeriodEndsAt = &bill.PeriodEnd
 			}
 			params = &copy
-			providerPayment = recorded.Payment
 		}
 
 		if !params.KeepCanceled {
@@ -229,7 +222,7 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 		fromQuantity := CloneQuantity(subscription.Quantity)
 		applyingDowngrade := false
 		preserveLifecycle := false
-		acceptedPayment := providerPayment
+		paymentExists := false
 		if terms := params.Prepared; terms != nil {
 			if err := terms.Validate(); err != nil {
 				return err
@@ -254,7 +247,7 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 					if err := paymentHasPrice(ctx, db, existing, terms.PriceID); err != nil {
 						return err
 					}
-					acceptedPayment = existing
+					paymentExists = true
 				}
 				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 					return fmt.Errorf("load accepted renewal payment: %w", err)
@@ -316,7 +309,7 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 		// ProviderBill already states the actual money movements. Its paid
 		// flag can instead mean credits or out-of-band settlement; an event
 		// reference in TransactionID must not manufacture a gateway capture.
-		if params.ProviderBill == nil && params.TransactionID != "" && acceptedPayment == nil {
+		if params.ProviderBill == nil && params.TransactionID != "" && !paymentExists {
 			now := s.now()
 			if !params.AmountProvided && params.Amount <= 0 {
 				// No charged amount supplied: record the catalog list price, with
@@ -371,7 +364,6 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 					return nil
 				}
 			}
-			acceptedPayment = recorded.Payment
 		}
 
 		var periodStartsAt, periodEndsAt time.Time
@@ -435,11 +427,6 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 		if err != nil {
 			return err
 		}
-		if !preserveLifecycle && acceptedPayment != nil && acceptedPayment.Amount > 0 {
-			if err := raiseRenewalAfterRefund(ctx, db.Gen(ctx), subscription, acceptedPayment); err != nil {
-				return err
-			}
-		}
 		renewalApplied = true
 		if notification != nil {
 			notifications = append(notifications, notification)
@@ -456,29 +443,4 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 	}
 
 	return nil
-}
-
-func raiseRenewalAfterRefund(ctx context.Context, q *gen.Queries, sub *models.Subscription, payment *models.Payment) error {
-	previous, err := q.GetFullyRefundedPreviousCharge(ctx, gen.GetFullyRefundedPreviousChargeParams{
-		MerchantID: sub.MerchantID, RenewalPaymentID: payment.ID,
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("check the renewal's previous charge for a full refund: %w", err)
-	}
-	key := billing.PaymentID(payment.ID).String()
-	evidence, _ := json.Marshal(map[string]any{
-		"subscription_id":     billing.SubscriptionID(sub.ID).String(),
-		"customer_id":         billing.CustomerID(sub.CustomerID).String(),
-		"payment_id":          key,
-		"amount":              payment.Amount,
-		"currency":            payment.Currency,
-		"refunded_payment_id": billing.PaymentID(previous).String(),
-	})
-	_, err = incidents.Raise(ctx, q, incidents.Incident{
-		Merchant: sub.MerchantID, PSP: payment.PspID, Type: incidents.RenewalAfterRefund, Subject: key, Evidence: evidence,
-	})
-	return err
 }

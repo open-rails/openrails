@@ -12,8 +12,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	internalengine "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/stripemock"
@@ -80,6 +82,79 @@ func TestProviderReads(t *testing.T) {
 		require.EqualValues(t, "USD", renewals.Items[0].Currency)
 		require.Equal(t, decUSD(10_000_000), renewals.Items[0].Amount, "the renewal it tried to collect bills the price")
 	})
+
+	t.Run("OR-J60-S53/a-stripe-renewal-a-read-accepts-after-a-full-refund-is-raised-for-review", func(t *testing.T) {
+		for _, refund := range []string{refundedBeforeRenewal, notRefunded, refundedAfterRenewal} {
+			t.Run(refund, func(t *testing.T) {
+				a, accounts, sub := stripeMembership(t)
+				armDestructive(t, a, true)
+				first := onlyCharge(t, a, sub)
+				due := *sub.CurrentPeriodEndsAt
+				if refund == refundedBeforeRenewal {
+					a.clock.Advance(time.Hour)
+					refundInFull(t, a, first)
+				}
+				a.clock.advanceTo(due)
+				accounts.accounts["sk_test_old"].core.RenewSubscription(*sub.RailSubscriptionID, true)
+				a.clock.advanceTo(due.Add(49 * time.Hour))
+				if refund == refundedAfterRenewal {
+					refundInFull(t, a, first)
+				}
+				runRegistered(t, startFleet(t, a.world), "openrails.billing_pass", 1)
+				eventually(t, func() bool {
+					current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+					return err == nil && current.CurrentPeriodStartsAt.Equal(due)
+				}, 20*time.Second, 20*time.Millisecond, "the read accepts Stripe's renewal")
+				requireRenewalAfterRefund(t, a, sub, first, refund == refundedBeforeRenewal)
+			})
+		}
+	})
+}
+
+const (
+	refundedBeforeRenewal = "refunded-before-the-renewal"
+	notRefunded           = "not-refunded"
+	refundedAfterRenewal  = "refunded-after-the-renewal-charge"
+)
+
+// onlyCharge is sub's one charge.
+func onlyCharge(t *testing.T, a *authorityWorld, sub *billing.Subscription) billing.PaymentID {
+	t.Helper()
+	charges, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID, Kind: billing.PaymentCharge})
+	require.NoError(t, err)
+	require.Len(t, charges.Items, 1)
+	return charges.Items[0].ID
+}
+
+func refundInFull(t *testing.T, a *authorityWorld, payment billing.PaymentID) {
+	t.Helper()
+	refund, err := a.alpha.Payments().Refund(t.Context(), payment, billing.RefundPaymentParams{Full: true, Reason: "Refund, not a cancel"}, openrails.WithIdempotencyKey("refund-"+payment.String()))
+	require.NoError(t, err)
+	require.Equal(t, billing.PaymentSucceeded, refund.Status)
+}
+
+// requireRenewalAfterRefund checks sub's renewal after its charge refunded
+// raised one renewal.after_refund item keyed by the renewal, or, unless
+// raised, none.
+func requireRenewalAfterRefund(t *testing.T, a *authorityWorld, sub *billing.Subscription, refunded billing.PaymentID, raised bool) {
+	t.Helper()
+	charges, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID, Kind: billing.PaymentCharge})
+	require.NoError(t, err)
+	require.Len(t, charges.Items, 2, "the charge and its renewal")
+	renewal := charges.Items[0]
+	require.NotEqual(t, refunded, renewal.ID)
+	found := incidentsOf(t, a.alpha, incidents.RenewalAfterRefund, "", "")
+	if !raised {
+		require.Empty(t, found, "no full refund at or before the renewal")
+		return
+	}
+	require.Len(t, found, 1)
+	items, err := invoke[*billing.ListPage[billing.IncidentItem]](t.Context(), a.alpha, "ListIncidentItems", found[0].ID, billing.IncidentItemListParams{})
+	require.NoError(t, err)
+	require.Len(t, items.Items, 1)
+	require.Equal(t, renewal.ID.String(), items.Items[0].Key)
+	require.Equal(t, sub.ID.String(), items.Items[0].Body["subscription_id"])
+	require.Equal(t, refunded.String(), items.Items[0].Body["refunded_payment_id"])
 }
 
 func TestPSPImportReads(t *testing.T) {
