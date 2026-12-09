@@ -88,13 +88,15 @@ func (s *Service) configurationState(ctx context.Context, mid billing.MerchantID
 		id := billing.MerchantID(*dirRow.PairedMerchantID)
 		paired = &id
 	}
+	outboundIPs, outboundIPsSource := resolveOutboundIPs(ctx, s.rt)
 	state := &billing.MerchantConfigurationState{
-		Revision:         set.Merchant.Revision,
-		Environment:      env,
-		PairedMerchantID: paired,
-		DisplayName:      set.Merchant.Value.DisplayName,
-		OutboundIPs:      effectiveOutboundIPs(s.rt),
-		MerchantSettings: settings,
+		Revision:          set.Merchant.Revision,
+		Environment:       env,
+		PairedMerchantID:  paired,
+		DisplayName:       set.Merchant.Value.DisplayName,
+		OutboundIPs:       outboundIPs,
+		OutboundIPsSource: outboundIPsSource,
+		MerchantSettings:  settings,
 	}
 	if refused, ok := set.RefusedRevisions[merchantdocs.MerchantDoc]; ok {
 		state.RefusedRevision = &refused
@@ -102,11 +104,18 @@ func (s *Service) configurationState(ctx context.Context, mid billing.MerchantID
 	return state, nil
 }
 
-func effectiveOutboundIPs(rt *app.Runtime) []string {
+func resolveOutboundIPs(ctx context.Context, rt *app.Runtime) ([]string, billing.OutboundIPsSource) {
 	if eff := rt.EffectiveConfig(); eff != nil {
-		return config.SanitizeOutboundIPs(eff.OutboundIPs)
+		if ips := config.SanitizeOutboundIPs(eff.OutboundIPs); len(ips) > 0 {
+			return ips, billing.OutboundIPsSourceConfigured
+		}
 	}
-	return nil
+	if rt != nil && rt.OutboundIPDetector != nil {
+		if ip := rt.OutboundIPDetector.Detect(ctx); ip != "" {
+			return []string{ip}, billing.OutboundIPsSourceDetected
+		}
+	}
+	return nil, ""
 }
 
 // UpdateMerchantConfiguration merges params into the merchant document at the

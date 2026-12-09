@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/shared/iputil"
 	"github.com/open-rails/openrails/network"
 )
 
@@ -99,6 +100,9 @@ type BootstrapOptions struct {
 	// DeploymentConfigPins records runtime deployment config keys pinned by
 	// config.yaml, mounted secret files, environment variables, or code.
 	DeploymentConfigPins map[string]config.LockSource
+	// OutboundIPDetector lazily infers this server's public IPv4 egress when
+	// outbound_ips is unset; nil disables external egress detection.
+	OutboundIPDetector *iputil.OutboundIPDetector
 }
 
 // BootstrapWithOptions builds the application graph. ctx is the BOOT context:

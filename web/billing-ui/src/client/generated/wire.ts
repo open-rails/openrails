@@ -2026,6 +2026,7 @@ export type MerchantConfigurationState = {
   paired_merchant_id: string | null
   display_name: string
   outbound_ips?: string[]
+  outbound_ips_source?: "configured" | "detected"
   usage_billing?: UsageBillingSettings
   profile?: MerchantProfile
   billing_period_boundary?: string

@@ -2,16 +2,19 @@ package handlers
 
 import (
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"sync/atomic"
 	"testing"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/internal/deploymentdocs"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
+	"github.com/open-rails/openrails/internal/shared/iputil"
 )
 
 func TestPublicConfigDocumentExposesPublicURLAndFiltersPreviousSlots(t *testing.T) {
@@ -94,28 +97,53 @@ func TestPublicConfigDocumentExposesPublicURLAndFiltersPreviousSlots(t *testing.
 		}
 	})
 
-	t.Run("outbound_ips never exposed on public /v1/config even when configured", func(t *testing.T) {
+	t.Run("outbound_ips and outbound_ips_source never exposed on public /v1/config and detector is never called", func(t *testing.T) {
+		var detectorCalls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			detectorCalls.Add(1)
+			w.WriteHeader(http.StatusOK)
+			_, _ = fmt.Fprintln(w, "ip=198.51.100.42")
+		}))
+		defer srv.Close()
+
 		cache := deploymentdocs.NewCache(slog.New(slog.DiscardHandler), billing.Config{
 			OutboundIPs: []string{"203.0.113.10", "198.51.100.0/24"},
 		}, nil, nil)
 		defer cache.Close()
 
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodGet, "/v1/config", nil)
-		r := httprequest.New(slog.Default(), rec, req, &app.Runtime{
-			Config:           &billing.Config{OutboundIPs: []string{"203.0.113.10"}},
-			DeploymentConfig: cache,
-		})
-		GetPublicConfig(billing.Capabilities{})(r)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("status = %d, want 200", rec.Code)
+		for _, rt := range []*app.Runtime{
+			{
+				Config:           &billing.Config{OutboundIPs: []string{"203.0.113.10"}},
+				DeploymentConfig: cache,
+			},
+			{
+				Config: &billing.Config{},
+				OutboundIPDetector: &iputil.OutboundIPDetector{
+					URL:        srv.URL,
+					HTTPClient: srv.Client(),
+				},
+			},
+		} {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, "/v1/config", nil)
+			r := httprequest.New(slog.Default(), rec, req, rt)
+			GetPublicConfig(billing.Capabilities{})(r)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200", rec.Code)
+			}
+			var raw map[string]any
+			if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+				t.Fatalf("unmarshal response: %v", err)
+			}
+			if _, exists := raw["outbound_ips"]; exists {
+				t.Fatalf("expected outbound_ips to stay off public /v1/config, got %v", raw["outbound_ips"])
+			}
+			if _, exists := raw["outbound_ips_source"]; exists {
+				t.Fatalf("expected outbound_ips_source to stay off public /v1/config, got %v", raw["outbound_ips_source"])
+			}
 		}
-		var raw map[string]any
-		if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
-			t.Fatalf("unmarshal response: %v", err)
-		}
-		if _, exists := raw["outbound_ips"]; exists {
-			t.Fatalf("expected outbound_ips to stay off public /v1/config, got %v", raw["outbound_ips"])
+		if detectorCalls.Load() != 0 {
+			t.Fatalf("public /v1/config must never invoke OutboundIPDetector; got %d calls", detectorCalls.Load())
 		}
 	})
 }

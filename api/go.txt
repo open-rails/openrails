@@ -863,6 +863,8 @@ pkg openrails/billing, const NotificationRetryPaymentMethodRequired Notification
 pkg openrails/billing, const NotificationRetryScheduled NotificationRetryStatus = "scheduled"
 pkg openrails/billing, const NotificationRetryStopped NotificationRetryStatus = "stopped"
 pkg openrails/billing, const NotificationRetryUnknown NotificationRetryStatus = "unknown"
+pkg openrails/billing, const OutboundIPsSourceConfigured OutboundIPsSource = "configured"
+pkg openrails/billing, const OutboundIPsSourceDetected OutboundIPsSource = "detected"
 pkg openrails/billing, const PCIComplianceSAQA PCICompliance = "saq_a"
 pkg openrails/billing, const PCIComplianceSAQD PCICompliance = "saq_d"
 pkg openrails/billing, const PSPCatchingUp PSPStaleCause = "catching_up"
@@ -3359,6 +3361,7 @@ pkg openrails/billing, type MerchantConfigurationState struct
 pkg openrails/billing, type MerchantConfigurationState struct, DisplayName string `json:"display_name"`
 pkg openrails/billing, type MerchantConfigurationState struct, Environment MerchantEnvironment `json:"environment"`
 pkg openrails/billing, type MerchantConfigurationState struct, OutboundIPs []string `json:"outbound_ips,omitempty"`
+pkg openrails/billing, type MerchantConfigurationState struct, OutboundIPsSource OutboundIPsSource `json:"outbound_ips_source,omitempty"`
 pkg openrails/billing, type MerchantConfigurationState struct, PairedMerchantID *MerchantID `json:"paired_merchant_id"`
 pkg openrails/billing, type MerchantConfigurationState struct, RefusedRevision *int64 `json:"refused_revision"`
 pkg openrails/billing, type MerchantConfigurationState struct, Revision int64 `json:"revision"`
@@ -3670,6 +3673,7 @@ pkg openrails/billing, type NotificationsIssuer struct, Secrets NotificationsSec
 pkg openrails/billing, type NotificationsIssuer struct, URL string `yaml:"url" json:"url"`
 pkg openrails/billing, type NotificationsSecrets struct
 pkg openrails/billing, type NotificationsSecrets struct, SigningSecret string `yaml:"signing_secret" json:"signing_secret"`
+pkg openrails/billing, type OutboundIPsSource string
 pkg openrails/billing, type OutboxItem struct
 pkg openrails/billing, type OutboxItem struct, Event UsageEvent `json:"event"`
 pkg openrails/billing, type OutboxItem struct, SessionID GateSessionID `json:"session_id"`

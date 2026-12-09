@@ -30,6 +30,7 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/retry"
 	"github.com/open-rails/openrails/internal/service"
+	"github.com/open-rails/openrails/internal/shared/iputil"
 )
 
 // Deps is what New reaches outside the process: the application graph's
@@ -124,6 +125,9 @@ func New(ctx context.Context, cfg billing.Config, deps Deps) (*Engine, error) {
 	}
 	bootstrap := deps.BootstrapOptions
 	bootstrap.Logger = logger
+	if bootstrap.OutboundIPDetector == nil && len(seams(deps)) == 0 {
+		bootstrap.OutboundIPDetector = iputil.NewOutboundIPDetector()
+	}
 	application, err := app.BootstrapWithOptions(ctx, &cfg, &bootstrap)
 	if err != nil {
 		return nil, fmt.Errorf("bootstrap application: %w", err)
