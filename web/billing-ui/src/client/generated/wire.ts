@@ -1517,6 +1517,7 @@ export type EffectiveCardVault = {
 
 export type EffectiveDeploymentConfig = {
   pci_compliance: "saq_a" | "saq_d"
+  outbound_ips?: string[]
   rate_limits: EffectiveRateLimits
   captcha: EffectiveCaptcha
   card_vault: EffectiveCardVault
@@ -2027,6 +2028,7 @@ export type MerchantConfigurationState = {
   environment: "live" | "test"
   paired_merchant_id: string | null
   display_name: string
+  outbound_ips?: string[]
   usage_billing?: UsageBillingSettings
   profile?: MerchantProfile
   billing_period_boundary?: string
@@ -4061,6 +4063,7 @@ export type UpdateDeploymentConfigurationParams = {
   reason?: string
   attest_saq_d?: boolean
   pci_compliance?: "saq_a" | "saq_d"
+  outbound_ips?: string[]
   rate_limits?: RateLimitsPatch
   captcha?: CaptchaPatch
   card_vault?: CardVaultPatch

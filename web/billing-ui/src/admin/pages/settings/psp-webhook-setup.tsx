@@ -4,6 +4,9 @@ import { AdminMessage, useAdminUI } from "#orba/ui-context"
 import { Badge } from "#orba/components/ui/badge"
 import { Button } from "#orba/components/ui/button"
 
+export const CCBILL_DATALINK_SUITE_URL =
+  "https://admin.ccbill.com/megamenus/ccbillHome.html#AccountInfo/DataLinkServicesSuite(234)"
+
 export const NMI_WEBHOOK_EVENTS = [
   "recurring.subscription.add",
   "recurring.subscription.update",
@@ -156,7 +159,7 @@ export function buildPSPWebhookUrl(
   }
 }
 
-async function copyTextToClipboard(value: string): Promise<boolean> {
+export async function copyTextToClipboard(value: string): Promise<boolean> {
   if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
     try {
       await navigator.clipboard.writeText(value)
@@ -376,6 +379,124 @@ export function PSPWebhookSetup({
             }
           />
         </p>
+      )}
+    </section>
+  )
+}
+
+export function CCBillDataLinkSetup({
+  outboundIPs,
+}: {
+  outboundIPs?: string[]
+}) {
+  const { text } = useAdminUI()
+  const ips = Array.from(
+    new Set((outboundIPs ?? []).map((ip) => ip.trim()).filter(Boolean))
+  )
+  const [copiedIp, setCopiedIp] = React.useState<string | null>(null)
+  const [copyFailedIp, setCopyFailedIp] = React.useState<string | null>(null)
+  const resetTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  React.useEffect(() => {
+    return () => {
+      if (resetTimer.current !== null) {
+        clearTimeout(resetTimer.current)
+      }
+    }
+  }, [])
+
+  const handleCopy = async (ip: string) => {
+    const ok = await copyTextToClipboard(ip)
+    if (resetTimer.current !== null) {
+      clearTimeout(resetTimer.current)
+      resetTimer.current = null
+    }
+    if (ok) {
+      setCopyFailedIp(null)
+      setCopiedIp(ip)
+      resetTimer.current = setTimeout(() => {
+        setCopiedIp((current) => (current === ip ? null : current))
+        resetTimer.current = null
+      }, 2000)
+    } else {
+      setCopiedIp(null)
+      setCopyFailedIp(ip)
+    }
+  }
+
+  return (
+    <section
+      className="grid gap-2.5 rounded-lg border bg-muted/40 p-3"
+      data-testid="ccbill-datalink-setup"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs font-medium">
+          <AdminMessage id={"DataLink IP allowlist & setup"} />
+        </span>
+        <a
+          href={CCBILL_DATALINK_SUITE_URL}
+          target="_blank"
+          rel="noreferrer"
+          className="text-xs font-medium underline underline-offset-4 hover:text-foreground"
+          data-testid="ccbill-datalink-suite-link"
+        >
+          <AdminMessage id={"CCBill DataLink Services Suite"} />
+        </a>
+      </div>
+      <p className="text-xs text-muted-foreground">
+        <AdminMessage
+          id={
+            "DataLink users and IP allowlists are managed in CCBill DataLink Services Suite."
+          }
+        />{" "}
+        <AdminMessage
+          id={
+            ips.length > 0
+              ? "CCBill DataLink only accepts requests from allowlisted IPs. Add these outbound IP addresses in CCBill's DataLink Services Suite."
+              : "CCBill DataLink only accepts requests from allowlisted IPs. Allowlist this server's outbound IP address in CCBill's DataLink Services Suite."
+          }
+        />
+      </p>
+      {ips.length > 0 && (
+        <ul className="grid gap-1.5" data-testid="ccbill-datalink-outbound-ips">
+          {ips.map((ip) => {
+            const copied = copiedIp === ip
+            const copyFailed = copyFailedIp === ip
+            return (
+              <li key={ip} className="grid gap-1">
+                <div className="flex items-center gap-2 rounded-md border bg-background px-2.5 py-1.5">
+                  <code
+                    className="min-w-0 flex-1 font-mono text-xs break-all select-all"
+                    data-testid="ccbill-datalink-outbound-ip"
+                  >
+                    {ip}
+                  </code>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => void handleCopy(ip)}
+                  >
+                    {copied ? text("Copied") : text("Copy")}
+                  </Button>
+                </div>
+                {copyFailed && (
+                  <p
+                    role="status"
+                    className="text-xs text-destructive"
+                    data-testid="ccbill-datalink-copy-error"
+                  >
+                    <AdminMessage
+                      id={
+                        "Could not copy automatically. Select the IP above and copy it manually."
+                      }
+                    />
+                  </p>
+                )}
+              </li>
+            )
+          })}
+        </ul>
       )}
     </section>
   )

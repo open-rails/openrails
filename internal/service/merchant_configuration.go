@@ -11,7 +11,9 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/internal/billingimport"
+	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
@@ -91,12 +93,20 @@ func (s *Service) configurationState(ctx context.Context, mid billing.MerchantID
 		Environment:      env,
 		PairedMerchantID: paired,
 		DisplayName:      set.Merchant.Value.DisplayName,
+		OutboundIPs:      effectiveOutboundIPs(s.rt),
 		MerchantSettings: settings,
 	}
 	if refused, ok := set.RefusedRevisions[merchantdocs.MerchantDoc]; ok {
 		state.RefusedRevision = &refused
 	}
 	return state, nil
+}
+
+func effectiveOutboundIPs(rt *app.Runtime) []string {
+	if eff := rt.EffectiveConfig(); eff != nil {
+		return config.SanitizeOutboundIPs(eff.OutboundIPs)
+	}
+	return nil
 }
 
 // UpdateMerchantConfiguration merges params into the merchant document at the

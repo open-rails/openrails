@@ -257,6 +257,9 @@ func (c *Config) finish(secretsDir string) error {
 	s := &c.Server
 	s.Engine.PublicURL = strings.TrimSpace(s.Engine.PublicURL)
 	s.Engine.CheckoutOrigin = strings.TrimSpace(s.Engine.CheckoutOrigin)
+	if norm, err := config.NormalizeOutboundIPs(s.Engine.OutboundIPs); err == nil {
+		s.Engine.OutboundIPs = norm
+	}
 	*s = s.WithDefaults()
 	if _, err := c.Logger.Handler(io.Discard); err != nil {
 		return err

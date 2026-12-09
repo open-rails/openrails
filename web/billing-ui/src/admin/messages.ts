@@ -164,8 +164,20 @@ export const billingAdminMessages = {
     "Shared secret used to cryptographically verify that incoming webhook events actually came from this payment provider and were not forged.",
   "Separate Stripe signing secret used to cryptographically verify incoming Stripe thin webhook events.":
     "Separate Stripe signing secret used to cryptographically verify incoming Stripe thin webhook events.",
-  "CCBill dynamic pricing and webhook verification salt from your CCBill subaccount settings. Used to sign checkout links and verify CCBill notifications.":
-    "CCBill dynamic pricing and webhook verification salt from your CCBill subaccount settings. Used to sign checkout links and verify CCBill notifications.",
+  "CCBill dynamic pricing and webhook verification salt. In CCBill Admin Portal, go to Account Info › Sub Account Admin › select subaccount › Advanced › Upgrade Security Setup Information › Encryption Key.":
+    "CCBill dynamic pricing and webhook verification salt. In CCBill Admin Portal, go to Account Info › Sub Account Admin › select subaccount › Advanced › Upgrade Security Setup Information › Encryption Key.",
+  "In CCBill Admin: Account Info › Sub Account Admin › select subaccount › Advanced › Upgrade Security Setup Information › Encryption Key.":
+    "In CCBill Admin: Account Info › Sub Account Admin › select subaccount › Advanced › Upgrade Security Setup Information › Encryption Key.",
+  "DataLink IP allowlist & setup": "DataLink IP allowlist & setup",
+  "CCBill DataLink Services Suite": "CCBill DataLink Services Suite",
+  "DataLink users and IP allowlists are managed in CCBill DataLink Services Suite.":
+    "DataLink users and IP allowlists are managed in CCBill DataLink Services Suite.",
+  "CCBill DataLink only accepts requests from allowlisted IPs. Add these outbound IP addresses in CCBill's DataLink Services Suite.":
+    "CCBill DataLink only accepts requests from allowlisted IPs. Add these outbound IP addresses in CCBill's DataLink Services Suite.",
+  "CCBill DataLink only accepts requests from allowlisted IPs. Allowlist this server's outbound IP address in CCBill's DataLink Services Suite.":
+    "CCBill DataLink only accepts requests from allowlisted IPs. Allowlist this server's outbound IP address in CCBill's DataLink Services Suite.",
+  "Could not copy automatically. Select the IP above and copy it manually.":
+    "Could not copy automatically. Select the IP above and copy it manually.",
   "Username for CCBill's DataLink reporting service, used by OpenRails to reconcile transactions and subscription status.":
     "Username for CCBill's DataLink reporting service, used by OpenRails to reconcile transactions and subscription status.",
   "Password for CCBill's DataLink reporting service. Stored write-only and never displayed again.":

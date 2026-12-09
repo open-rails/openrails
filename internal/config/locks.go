@@ -22,6 +22,7 @@ const (
 // or slice lock in Vault deployment configuration.
 const (
 	LockKeyPCICompliance       = "pci_compliance"
+	LockKeyOutboundIPs         = "outbound_ips"
 	LockKeyRateLimitsPurchase  = "rate_limits.purchase"
 	LockKeyRateLimitsPayment   = "rate_limits.payment"
 	LockKeyRateLimitsSubscribe = "rate_limits.subscribe"
@@ -38,6 +39,7 @@ var AllRuntimeLockKeys = []string{
 	LockKeyCaptcha,
 	LockKeyCardVault,
 	LockKeyHyperSwitch,
+	LockKeyOutboundIPs,
 	LockKeyPCICompliance,
 	LockKeyRateLimitsPayment,
 	LockKeyRateLimitsPurchase,
@@ -87,6 +89,8 @@ func CanonicalLockKey(rawKey string) (string, bool) {
 	switch {
 	case key == LockKeyPCICompliance:
 		return LockKeyPCICompliance, true
+	case key == LockKeyOutboundIPs || strings.HasPrefix(key, LockKeyOutboundIPs+"."):
+		return LockKeyOutboundIPs, true
 	case key == LockKeyRateLimitsPurchase || strings.HasPrefix(key, LockKeyRateLimitsPurchase+"."):
 		return LockKeyRateLimitsPurchase, true
 	case key == LockKeyRateLimitsPayment || strings.HasPrefix(key, LockKeyRateLimitsPayment+"."):

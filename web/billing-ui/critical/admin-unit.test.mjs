@@ -86,6 +86,8 @@ let MetricTooltip
 let ChartContainer
 let ChartLegendContent
 let PSPWebhookSetup
+let CCBillDataLinkSetup
+let CCBILL_DATALINK_SUITE_URL
 let NMI_WEBHOOK_EVENTS
 let buildPSPWebhookUrl
 let webhookPublicUrlIssue
@@ -198,6 +200,8 @@ before(async () => {
   ))
   ;({
     PSPWebhookSetup,
+    CCBillDataLinkSetup,
+    CCBILL_DATALINK_SUITE_URL,
     NMI_WEBHOOK_EVENTS,
     buildPSPWebhookUrl,
     webhookPublicUrlIssue,
@@ -1996,6 +2000,137 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
       ccbillEditHtml.includes(
         "The previous webhook token is still accepted until "
       )
+    )
+  })
+
+  it("renders CCBill DataLink Services Suite link, Salt Admin path, and copyable outbound IPs (or fallback notice)", () => {
+    const saltPath =
+      "Account Info › Sub Account Admin › select subaccount › Advanced › Upgrade Security Setup Information › Encryption Key"
+
+    // Add PSP (CCBill) with configured outbound_ips
+    const ccbillAddWithIPs = renderToStaticMarkup(
+      React.createElement(PSPCredentialInputs, {
+        idPrefix: "pv-credential",
+        rail: "ccbill",
+        credentialKeys: ["salt", "datalink_username", "datalink_password"],
+        outboundIPs: ["203.0.113.10", "198.51.100.0/24"],
+        values: {},
+        onChange: () => {},
+      })
+    )
+    assert.ok(
+      ccbillAddWithIPs.includes(saltPath),
+      "CCBill Add PSP must show exact Salt Admin Portal path"
+    )
+    assert.ok(
+      ccbillAddWithIPs.includes('data-testid="ccbill-datalink-setup"'),
+      "CCBill Add PSP must render DataLink setup callout"
+    )
+    assert.ok(
+      ccbillAddWithIPs.includes(
+        `href="${CCBILL_DATALINK_SUITE_URL}"`
+      ) &&
+        ccbillAddWithIPs.includes('target="_blank"') &&
+        ccbillAddWithIPs.includes('rel="noreferrer"'),
+      "CCBill DataLink setup must include external link to DataLinkServicesSuite(234)"
+    )
+    assert.ok(
+      ccbillAddWithIPs.includes("203.0.113.10") &&
+        ccbillAddWithIPs.includes("198.51.100.0/24"),
+      "CCBill Add PSP must display configured outbound_ips"
+    )
+    assert.equal(
+      (ccbillAddWithIPs.match(/data-testid="ccbill-datalink-outbound-ip"/g) ?? []).length,
+      2,
+      "must render one monospace code block per configured outbound IP"
+    )
+    assert.equal(
+      (ccbillAddWithIPs.match(/>Copy<\/button>/g) ?? []).length,
+      2,
+      "must render one Copy button per configured outbound IP"
+    )
+    assert.ok(
+      ccbillAddWithIPs.includes(
+        "Add these outbound IP addresses in CCBill&#x27;s DataLink Services Suite."
+      )
+    )
+
+    // Edit PSP (CCBill) without outbound_ips configured falls back to generic notice
+    const ccbillEditWithoutIPs = renderToStaticMarkup(
+      React.createElement(PSPCredentialInputs, {
+        idPrefix: "edit-psp-ccbill",
+        rail: "ccbill",
+        credentialKeys: [
+          "salt",
+          "datalink_username",
+          "datalink_password",
+          "webhook_token",
+        ],
+        existing: {
+          salt: { configured: true, required: true, validated_at: null },
+          datalink_username: {
+            configured: false,
+            required: false,
+            validated_at: null,
+          },
+          datalink_password: {
+            configured: false,
+            required: false,
+            validated_at: null,
+          },
+          webhook_token: {
+            configured: false,
+            required: false,
+            validated_at: null,
+          },
+        },
+        values: {},
+        onChange: () => {},
+      })
+    )
+    assert.ok(
+      ccbillEditWithoutIPs.includes(saltPath),
+      "CCBill Edit PSP must show exact Salt Admin Portal path"
+    )
+    assert.ok(
+      ccbillEditWithoutIPs.includes(
+        "AccountInfo/DataLinkServicesSuite(234)"
+      )
+    )
+    assert.ok(
+      ccbillEditWithoutIPs.includes(
+        "Allowlist this server&#x27;s outbound IP address in CCBill&#x27;s DataLink Services Suite."
+      )
+    )
+    assert.equal(
+      ccbillEditWithoutIPs.includes('data-testid="ccbill-datalink-outbound-ips"'),
+      false,
+      "must not render IP list when outbound_ips is unset"
+    )
+
+    // Non-CCBill rails must never render CCBill DataLink setup
+    const nmiHtml = renderToStaticMarkup(
+      React.createElement(PSPCredentialInputs, {
+        idPrefix: "pv-credential",
+        rail: "nmi",
+        credentialKeys: ["security_key"],
+        outboundIPs: ["203.0.113.10"],
+        values: {},
+        onChange: () => {},
+      })
+    )
+    assert.equal(nmiHtml.includes('data-testid="ccbill-datalink-setup"'), false)
+
+    // Direct CCBillDataLinkSetup trims, deduplicates, and skips empty entries
+    const directHtml = renderToStaticMarkup(
+      React.createElement(CCBillDataLinkSetup, {
+        outboundIPs: ["  203.0.113.55  ", "203.0.113.55", ""],
+      })
+    )
+    assert.ok(directHtml.includes(">203.0.113.55</code>"))
+    assert.equal(
+      (directHtml.match(/data-testid="ccbill-datalink-outbound-ip"/g) ?? []).length,
+      1
     )
   })
 

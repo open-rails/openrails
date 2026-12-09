@@ -1874,6 +1874,7 @@ pkg openrails/billing, type Config struct, Database DatabaseConfig `yaml:"databa
 pkg openrails/billing, type Config struct, HyperSwitch HyperSwitchConfig `yaml:"hyperswitch"`
 pkg openrails/billing, type Config struct, Merchants []MerchantDeclaration `yaml:"-"`
 pkg openrails/billing, type Config struct, Network NetworkConfig `yaml:"network"`
+pkg openrails/billing, type Config struct, OutboundIPs []string `yaml:"outbound_ips"`
 pkg openrails/billing, type Config struct, PCICompliance PCICompliance `yaml:"pci_compliance"`
 pkg openrails/billing, type Config struct, PublicURL string `yaml:"public_url"`
 pkg openrails/billing, type Config struct, RateLimits RateLimitsConfig `yaml:"rate_limits"`
@@ -2779,6 +2780,7 @@ pkg openrails/billing, type EffectiveDeploymentConfig struct
 pkg openrails/billing, type EffectiveDeploymentConfig struct, Captcha EffectiveCaptcha `json:"captcha"`
 pkg openrails/billing, type EffectiveDeploymentConfig struct, CardVault EffectiveCardVault `json:"card_vault"`
 pkg openrails/billing, type EffectiveDeploymentConfig struct, HyperSwitch EffectiveHyperSwitch `json:"hyperswitch"`
+pkg openrails/billing, type EffectiveDeploymentConfig struct, OutboundIPs []string `json:"outbound_ips,omitempty"`
 pkg openrails/billing, type EffectiveDeploymentConfig struct, PCICompliance PCICompliance `json:"pci_compliance"`
 pkg openrails/billing, type EffectiveDeploymentConfig struct, RateLimits EffectiveRateLimits `json:"rate_limits"`
 pkg openrails/billing, type EffectiveDeploymentConfig struct, Solana EffectiveSolana `json:"solana"`
@@ -3357,6 +3359,7 @@ pkg openrails/billing, type MerchantCheckoutSettings struct, Fallbacks map[strin
 pkg openrails/billing, type MerchantConfigurationState struct
 pkg openrails/billing, type MerchantConfigurationState struct, DisplayName string `json:"display_name"`
 pkg openrails/billing, type MerchantConfigurationState struct, Environment MerchantEnvironment `json:"environment"`
+pkg openrails/billing, type MerchantConfigurationState struct, OutboundIPs []string `json:"outbound_ips,omitempty"`
 pkg openrails/billing, type MerchantConfigurationState struct, PairedMerchantID *MerchantID `json:"paired_merchant_id"`
 pkg openrails/billing, type MerchantConfigurationState struct, RefusedRevision *int64 `json:"refused_revision"`
 pkg openrails/billing, type MerchantConfigurationState struct, Revision int64 `json:"revision"`
@@ -5462,6 +5465,7 @@ pkg openrails/billing, type UpdateDeploymentConfigurationParams struct, Captcha 
 pkg openrails/billing, type UpdateDeploymentConfigurationParams struct, CardVault *CardVaultPatch `json:"card_vault,omitempty"`
 pkg openrails/billing, type UpdateDeploymentConfigurationParams struct, ExpectedRevision *int64 `json:"expected_revision,omitempty"`
 pkg openrails/billing, type UpdateDeploymentConfigurationParams struct, HyperSwitch *HyperSwitchPatch `json:"hyperswitch,omitempty"`
+pkg openrails/billing, type UpdateDeploymentConfigurationParams struct, OutboundIPs *[]string `json:"outbound_ips,omitempty"`
 pkg openrails/billing, type UpdateDeploymentConfigurationParams struct, PCICompliance *PCICompliance `json:"pci_compliance,omitempty"`
 pkg openrails/billing, type UpdateDeploymentConfigurationParams struct, RateLimits *RateLimitsPatch `json:"rate_limits,omitempty"`
 pkg openrails/billing, type UpdateDeploymentConfigurationParams struct, Reason string `json:"reason,omitempty"`

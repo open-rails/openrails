@@ -86,6 +86,9 @@ func NewCache(logger *slog.Logger, base billing.Config, pins map[string]config.L
 		source = ReadOnlySource{}
 	}
 	baseWithDefaults := cloneBillingConfig(base.WithDefaults())
+	if norm, err := config.NormalizeOutboundIPs(baseWithDefaults.OutboundIPs); err == nil {
+		baseWithDefaults.OutboundIPs = norm
+	}
 	baseCtx, stop := context.WithCancel(context.Background())
 	c := &Cache{
 		source:  source,
@@ -355,6 +358,15 @@ func Merge(base billing.Config, pins map[string]config.LockSource, doc Document)
 			eff.PCICompliance = billing.PCICompliance(strings.ToLower(strings.TrimSpace(string(*doc.PCICompliance))))
 		}
 	}
+	if doc.OutboundIPs != nil {
+		if _, locked := pins[config.LockKeyOutboundIPs]; locked {
+			shadowed[config.LockKeyOutboundIPs] = true
+		} else if norm, err := config.NormalizeOutboundIPs(*doc.OutboundIPs); err == nil {
+			eff.OutboundIPs = norm
+		}
+	} else if norm, err := config.NormalizeOutboundIPs(eff.OutboundIPs); err == nil {
+		eff.OutboundIPs = norm
+	}
 	if doc.RateLimits != nil {
 		mergeBucket := func(lockKey string, dst **billing.RateLimit, src *billing.EffectiveRateLimit) {
 			if src == nil {
@@ -513,6 +525,7 @@ func (c *Cache) snapshotState(ctx context.Context) billing.DeploymentConfigurati
 		VaultPath: c.source.VaultPath(),
 		Effective: billing.EffectiveDeploymentConfig{
 			PCICompliance: eff.PCICompliance,
+			OutboundIPs:   slices.Clone(eff.OutboundIPs),
 			RateLimits: billing.EffectiveRateLimits{
 				Purchase:  billing.EffectiveRateLimit{RequestsPerMinute: derefRateLimit(eff.RateLimits.Purchase)},
 				Payment:   billing.EffectiveRateLimit{RequestsPerMinute: derefRateLimit(eff.RateLimits.Payment)},
@@ -805,6 +818,9 @@ func (c *Cache) checkLocked(params billing.UpdateDeploymentConfigurationParams) 
 	if params.PCICompliance != nil {
 		check(config.LockKeyPCICompliance)
 	}
+	if params.OutboundIPs != nil {
+		check(config.LockKeyOutboundIPs)
+	}
 	if params.RateLimits != nil {
 		if params.RateLimits.Purchase != nil {
 			check(config.LockKeyRateLimitsPurchase)
@@ -846,6 +862,17 @@ func (c *Cache) mergePatch(cur Document, params billing.UpdateDeploymentConfigur
 	if params.PCICompliance != nil {
 		v := billing.PCICompliance(strings.ToLower(strings.TrimSpace(string(*params.PCICompliance))))
 		next.PCICompliance = &v
+	}
+
+	if params.OutboundIPs != nil {
+		norm, err := config.NormalizeOutboundIPs(*params.OutboundIPs)
+		if err != nil {
+			return Document{}, &ValidationError{Param: "outbound_ips", Message: err.Error()}
+		}
+		if norm == nil {
+			norm = []string{}
+		}
+		next.OutboundIPs = &norm
 	}
 
 	if params.RateLimits != nil {
@@ -1026,6 +1053,9 @@ func cloneBillingConfig(in billing.Config) billing.Config {
 	out := in
 	if in.TrustedProxies != nil {
 		out.TrustedProxies = slices.Clone(in.TrustedProxies)
+	}
+	if in.OutboundIPs != nil {
+		out.OutboundIPs = slices.Clone(in.OutboundIPs)
 	}
 	if in.RateLimits.Purchase != nil {
 		v := *in.RateLimits.Purchase

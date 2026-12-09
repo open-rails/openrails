@@ -54,6 +54,10 @@ type Config struct {
 	// resolving a client's address. Empty trusts none: the socket peer is the
 	// client.
 	TrustedProxies []string `yaml:"trusted_proxies"`
+	// OutboundIPs are the deployment's static egress IP addresses or CIDRs
+	// displayed to operators and merchants configuring provider IP allowlists
+	// (such as CCBill DataLink).
+	OutboundIPs []string `yaml:"outbound_ips"`
 	// CheckoutOrigin is needed only to serve OpenRails's own hosted pay page:
 	// the separate origin (https://pay.example.com) where /pay/<invoice> is
 	// served from Deps.CheckoutAssets; leave it empty when you use the

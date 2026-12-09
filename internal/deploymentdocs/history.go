@@ -165,6 +165,29 @@ func diffDocuments(before, after Document) []billing.DeploymentConfigFieldChange
 		changes = append(changes, scalarChange("pci_compliance", bPCI, aPCI))
 	}
 
+	// outbound_ips
+	var bIPs, aIPs []string
+	if before.OutboundIPs != nil {
+		bIPs = *before.OutboundIPs
+	}
+	if after.OutboundIPs != nil {
+		aIPs = *after.OutboundIPs
+	}
+	if !slices.Equal(bIPs, aIPs) {
+		status := "changed"
+		if len(bIPs) == 0 && len(aIPs) > 0 {
+			status = "set"
+		} else if len(bIPs) > 0 && len(aIPs) == 0 {
+			status = "cleared"
+		}
+		changes = append(changes, billing.DeploymentConfigFieldChange{
+			Field:  "outbound_ips",
+			Before: bIPs,
+			After:  aIPs,
+			Status: status,
+		})
+	}
+
 	// rate_limits
 	diffBucket := func(name string, b, a *billing.EffectiveRateLimit) {
 		switch {

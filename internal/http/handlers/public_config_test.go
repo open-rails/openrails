@@ -10,6 +10,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/app"
+	"github.com/open-rails/openrails/internal/deploymentdocs"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 )
 
@@ -90,6 +91,31 @@ func TestPublicConfigDocumentExposesPublicURLAndFiltersPreviousSlots(t *testing.
 					t.Fatalf("expected unsafe public_url %q to be omitted, got %v", rawURL, raw["public_url"])
 				}
 			})
+		}
+	})
+
+	t.Run("outbound_ips never exposed on public /v1/config even when configured", func(t *testing.T) {
+		cache := deploymentdocs.NewCache(slog.New(slog.DiscardHandler), billing.Config{
+			OutboundIPs: []string{"203.0.113.10", "198.51.100.0/24"},
+		}, nil, nil)
+		defer cache.Close()
+
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/v1/config", nil)
+		r := httprequest.New(slog.Default(), rec, req, &app.Runtime{
+			Config:           &billing.Config{OutboundIPs: []string{"203.0.113.10"}},
+			DeploymentConfig: cache,
+		})
+		GetPublicConfig(billing.Capabilities{})(r)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		var raw map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+			t.Fatalf("unmarshal response: %v", err)
+		}
+		if _, exists := raw["outbound_ips"]; exists {
+			t.Fatalf("expected outbound_ips to stay off public /v1/config, got %v", raw["outbound_ips"])
 		}
 	})
 }

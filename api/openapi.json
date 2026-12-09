@@ -29351,6 +29351,12 @@
               "saq_d"
             ]
           },
+          "outbound_ips": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "rate_limits": {
             "$ref": "#/components/schemas/EffectiveRateLimits"
           },
@@ -32391,6 +32397,12 @@
           },
           "display_name": {
             "type": "string"
+          },
+          "outbound_ips": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           },
           "usage_billing": {
             "$ref": "#/components/schemas/UsageBillingSettings"
@@ -42330,6 +42342,12 @@
               "saq_a",
               "saq_d"
             ]
+          },
+          "outbound_ips": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           },
           "rate_limits": {
             "$ref": "#/components/schemas/RateLimitsPatch"

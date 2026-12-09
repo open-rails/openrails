@@ -60,6 +60,14 @@ func (c *Cache) ExportYAML(ctx context.Context, clean bool) ([]byte, error) {
 	// pci_compliance
 	fmt.Fprintf(&b, "pci_compliance: %s%s\n", yamlScalar(string(state.Effective.PCICompliance)), comment(sourceOf(config.LockKeyPCICompliance, doc.PCICompliance != nil)))
 
+	// outbound_ips (only if configured)
+	if len(state.Effective.OutboundIPs) > 0 {
+		b.WriteString("\noutbound_ips:" + comment(sourceOf(config.LockKeyOutboundIPs, doc.OutboundIPs != nil)) + "\n")
+		for _, ip := range state.Effective.OutboundIPs {
+			fmt.Fprintf(&b, "  - %s\n", yamlScalar(ip))
+		}
+	}
+
 	// rate_limits
 	b.WriteString("\nrate_limits:\n")
 	writeBucket := func(name, lockKey string, rpm int, inVault bool) {

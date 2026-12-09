@@ -568,6 +568,9 @@ func Validate(cfg *billing.Config) error {
 	if err := ValidateNetwork(cfg.Network, cfg.Database); err != nil {
 		return fmt.Errorf("network config validation failed: %w", err)
 	}
+	if err := ValidateOutboundIPs(cfg.OutboundIPs); err != nil {
+		return err
+	}
 	return ValidatePCICompliance(cfg.PCICompliance)
 }
 

@@ -56,6 +56,7 @@ export interface EffectiveSolana {
 
 export interface EffectiveDeploymentConfig {
   pci_compliance: PCICompliance
+  outbound_ips?: string[]
   rate_limits: EffectiveRateLimits
   captcha: EffectiveCaptcha
   card_vault: EffectiveCardVault
@@ -116,6 +117,7 @@ export interface UpdateDeploymentConfigurationParams {
   reason?: string
   attest_saq_d?: boolean
   pci_compliance?: PCICompliance
+  outbound_ips?: string[]
   rate_limits?: RateLimitsPatch
   captcha?: CaptchaPatch
   card_vault?: CardVaultPatch
@@ -258,6 +260,7 @@ export const BOOTSTRAP_ONLY_GROUPS: readonly {
 
 export type DeploymentMutationSection =
   | "pci"
+  | "outbound_ips"
   | "rate_limits"
   | "captcha"
   | "card_vault"
@@ -267,6 +270,7 @@ export type DeploymentMutationSection =
 
 export interface DeploymentDrafts {
   pciCompliance: PCICompliance
+  outboundIPs: string
   rateLimits: Record<RateLimitBucket, string>
   captchaProvider: string
   captchaSiteKey: string
@@ -293,6 +297,7 @@ export function draftsFromState(
 ): DeploymentDrafts {
   return {
     pciCompliance: state?.effective.pci_compliance ?? "saq_a",
+    outboundIPs: (state?.effective.outbound_ips ?? []).join("\n"),
     rateLimits: {
       purchase: String(
         state?.effective.rate_limits.purchase.requests_per_minute ?? 0
@@ -328,6 +333,11 @@ export function syncSectionDrafts(
       return {
         ...current,
         pciCompliance: updated.effective.pci_compliance,
+      }
+    case "outbound_ips":
+      return {
+        ...current,
+        outboundIPs: (updated.effective.outbound_ips ?? []).join("\n"),
       }
     case "rate_limits":
       return {
@@ -397,6 +407,13 @@ export function needsSaqDAttestation(
 
 export function canConfirmSaqD(attested: boolean, reason: string): boolean {
   return attested && reason.trim().length > 0
+}
+
+export function parseOutboundIPsInput(raw: string): string[] {
+  return raw
+    .split(/[\n,]+/)
+    .map((entry) => entry.trim())
+    .filter(Boolean)
 }
 
 export function buildRateLimitsPatch(
