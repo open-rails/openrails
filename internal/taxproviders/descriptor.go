@@ -54,3 +54,9 @@ func AllDescriptors() []Descriptor { return schemas.All() }
 
 // ValidateEntry validates a merchant tax provider entry against its Descriptor.
 func ValidateEntry(e Entry) error { return schemas.ValidateEntry(e) }
+
+// ValidateDocument validates a merchant tax provider document and its secrets
+// against its Descriptor.
+func ValidateDocument(key string, d providerkit.ProviderDocument) error {
+	return schemas.ValidateDocument(key, d)
+}

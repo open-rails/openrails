@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/providerkit"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/secretset"
 	"github.com/open-rails/openrails/internal/shippingproviders"
@@ -161,6 +162,26 @@ func (d PSPDocument) Fields() map[string]any {
 		out["secrets"] = d.Secrets
 	}
 	return out
+}
+
+// MarshalJSON writes the flat document.
+func (d PSPDocument) MarshalJSON() ([]byte, error) {
+	return json.Marshal(d.Fields())
+}
+
+// UnmarshalJSON reads the flat document, refusing a field its rail does not
+// take.
+func (d *PSPDocument) UnmarshalJSON(raw []byte) error {
+	var fields map[string]any
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return err
+	}
+	decoded, err := DecodePSPDocument(fields)
+	if err != nil {
+		return err
+	}
+	*d = decoded
+	return nil
 }
 
 // The PSP and custodian types are flat documents in YAML: functions
@@ -358,6 +379,26 @@ func (d CustodianDocument) Fields() map[string]any {
 	return out
 }
 
+// MarshalJSON writes the flat document.
+func (d CustodianDocument) MarshalJSON() ([]byte, error) {
+	return json.Marshal(d.Fields())
+}
+
+// UnmarshalJSON reads the flat document, refusing a field its kind does not
+// take.
+func (d *CustodianDocument) UnmarshalJSON(raw []byte) error {
+	var fields map[string]any
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return err
+	}
+	decoded, err := DecodeCustodianDocument(fields)
+	if err != nil {
+		return err
+	}
+	*d = decoded
+	return nil
+}
+
 // decodeCustodianConfig reads a card vault's flat document.
 func decodeCustodianConfig(c *billing.CardVaultDeclaration, raw []byte) error {
 	var fields map[string]any
@@ -378,99 +419,52 @@ func encodeCustodianConfig(c billing.CardVaultDeclaration) ([]byte, error) {
 }
 
 // TaxProviderDocument is an external tax provider as its flat document spells it.
-type TaxProviderDocument struct {
-	Kind        string
-	Environment string
-	Active      bool
-	Archived    bool
-	Settings    map[string]any
-	Secrets     map[string]string
-}
+type TaxProviderDocument providerkit.ProviderDocument
 
 // TaxProviderDocumentFields are the fields a tax provider document of kind takes.
 func TaxProviderDocumentFields(kind string) []string {
-	out := []string{"kind", "environment", "active", "archived"}
-	if d, ok := taxproviders.GetDescriptor(kind); ok {
-		out = append(out, d.SettingNames()...)
-	}
-	return append(out, "secrets")
+	return externalProviderDocumentFields(taxproviders.GetDescriptor, kind)
 }
 
 // DecodeTaxProviderDocument reads a flat tax provider document, refusing any
 // field its kind does not take.
 func DecodeTaxProviderDocument(fields map[string]any) (TaxProviderDocument, error) {
-	var d TaxProviderDocument
-	kind, err := documentString(fields, "kind")
-	if err != nil {
-		return d, err
-	}
-	desc, err := taxproviders.RequireDescriptor(kind)
-	if err != nil {
-		return d, err
-	}
-	d.Kind = desc.Kind
-	var unknown []string
-	for _, key := range slices.Sorted(maps.Keys(fields)) {
-		value := fields[key]
-		_, setting := desc.Setting(key)
-		switch {
-		case key == "kind":
-		case key == "environment":
-			d.Environment, err = documentString(fields, key)
-		case key == "active":
-			d.Active, err = documentBool(key, value)
-		case key == "archived":
-			d.Archived, err = documentBool(key, value)
-		case key == "secrets":
-			d.Secrets, err = documentSecrets(value)
-		case setting && key == strings.ToLower(key):
-			if d.Settings == nil {
-				d.Settings = map[string]any{}
-			}
-			d.Settings[key] = value
-		default:
-			unknown = append(unknown, strconv.Quote(key))
-		}
-		if err != nil {
-			return d, err
-		}
-	}
-	if len(unknown) > 0 {
-		return d, fmt.Errorf("a %s tax provider has no %s (%s takes %s)", d.Kind, strings.Join(unknown, ", "), d.Kind, strings.Join(TaxProviderDocumentFields(d.Kind), ", "))
-	}
-	return d, nil
+	d, err := decodeExternalProviderDocument("tax provider", taxproviders.RequireDescriptor, TaxProviderDocumentFields, fields)
+	return TaxProviderDocument(d), err
 }
 
 // Fields is the flat tax provider document's fields.
 func (d TaxProviderDocument) Fields() map[string]any {
-	out := map[string]any{"kind": d.Kind}
-	maps.Copy(out, d.Settings)
-	if d.Environment != "" {
-		out["environment"] = d.Environment
+	return providerkit.ProviderDocument(d).Fields()
+}
+
+// MarshalJSON writes the flat document.
+func (d TaxProviderDocument) MarshalJSON() ([]byte, error) {
+	return json.Marshal(d.Fields())
+}
+
+// UnmarshalJSON reads the flat document, refusing a field its kind does not
+// take.
+func (d *TaxProviderDocument) UnmarshalJSON(raw []byte) error {
+	var fields map[string]any
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return err
 	}
-	if d.Active {
-		out["active"] = true
+	decoded, err := DecodeTaxProviderDocument(fields)
+	if err != nil {
+		return err
 	}
-	if d.Archived {
-		out["archived"] = true
-	}
-	if len(d.Secrets) > 0 {
-		out["secrets"] = d.Secrets
-	}
-	return out
+	*d = decoded
+	return nil
 }
 
 func decodeTaxProviders(tp *billing.TaxProviders, raw []byte) error {
-	var docs map[string]map[string]any
-	if err := yaml.Unmarshal(raw, &docs); err != nil {
+	docs, err := decodeExternalProviderMap("tax_providers", "tax provider", taxproviders.RequireDescriptor, TaxProviderDocumentFields, raw)
+	if err != nil {
 		return err
 	}
 	out := make(billing.TaxProviders, len(docs))
-	for _, key := range slices.Sorted(maps.Keys(docs)) {
-		d, err := DecodeTaxProviderDocument(docs[key])
-		if err != nil {
-			return fmt.Errorf("tax_providers.%s: %w", key, err)
-		}
+	for key, d := range docs {
 		out[key] = billing.TaxProviderDeclaration{
 			Kind:        billing.TaxProviderKind(d.Kind),
 			Environment: billing.Environment(d.Environment),
@@ -485,11 +479,7 @@ func decodeTaxProviders(tp *billing.TaxProviders, raw []byte) error {
 }
 
 func decodeTaxProviderConfig(t *billing.TaxProviderDeclaration, raw []byte) error {
-	var fields map[string]any
-	if err := yaml.Unmarshal(raw, &fields); err != nil {
-		return err
-	}
-	d, err := DecodeTaxProviderDocument(fields)
+	d, err := decodeExternalProviderYAML("tax provider", taxproviders.RequireDescriptor, TaxProviderDocumentFields, raw)
 	if err != nil {
 		return err
 	}
@@ -505,46 +495,120 @@ func decodeTaxProviderConfig(t *billing.TaxProviderDeclaration, raw []byte) erro
 }
 
 func encodeTaxProviderConfig(t billing.TaxProviderDeclaration) ([]byte, error) {
-	return yaml.Marshal(orderedFields(TaxProviderDocument{
+	return encodeExternalProviderYAML(providerkit.ProviderDocument{
 		Kind:        string(t.Kind),
 		Environment: string(t.Environment),
 		Active:      t.Active,
 		Archived:    t.Archived,
 		Settings:    t.Settings,
 		Secrets:     t.Secrets,
-	}.Fields(), "kind", "environment", "active", "archived"))
+	})
 }
 
 // ShippingProviderDocument is an external shipping provider as its flat
 // document spells it.
-type ShippingProviderDocument struct {
-	Kind        string
-	Environment string
-	Active      bool
-	Archived    bool
-	Settings    map[string]any
-	Secrets     map[string]string
-}
+type ShippingProviderDocument providerkit.ProviderDocument
 
 // ShippingProviderDocumentFields are the fields a shipping provider document of
 // kind takes.
 func ShippingProviderDocumentFields(kind string) []string {
-	out := []string{"kind", "environment", "active", "archived"}
-	if d, ok := shippingproviders.GetDescriptor(kind); ok {
-		out = append(out, d.SettingNames()...)
-	}
-	return append(out, "secrets")
+	return externalProviderDocumentFields(shippingproviders.GetDescriptor, kind)
 }
 
 // DecodeShippingProviderDocument reads a flat shipping provider document,
 // refusing any field its kind does not take.
 func DecodeShippingProviderDocument(fields map[string]any) (ShippingProviderDocument, error) {
-	var d ShippingProviderDocument
+	d, err := decodeExternalProviderDocument("shipping provider", shippingproviders.RequireDescriptor, ShippingProviderDocumentFields, fields)
+	return ShippingProviderDocument(d), err
+}
+
+// Fields is the flat shipping provider document's fields.
+func (d ShippingProviderDocument) Fields() map[string]any {
+	return providerkit.ProviderDocument(d).Fields()
+}
+
+// MarshalJSON writes the flat document.
+func (d ShippingProviderDocument) MarshalJSON() ([]byte, error) {
+	return json.Marshal(d.Fields())
+}
+
+// UnmarshalJSON reads the flat document, refusing a field its kind does not
+// take.
+func (d *ShippingProviderDocument) UnmarshalJSON(raw []byte) error {
+	var fields map[string]any
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return err
+	}
+	decoded, err := DecodeShippingProviderDocument(fields)
+	if err != nil {
+		return err
+	}
+	*d = decoded
+	return nil
+}
+
+func decodeShippingProviders(sp *billing.ShippingProviders, raw []byte) error {
+	docs, err := decodeExternalProviderMap("shipping_providers", "shipping provider", shippingproviders.RequireDescriptor, ShippingProviderDocumentFields, raw)
+	if err != nil {
+		return err
+	}
+	out := make(billing.ShippingProviders, len(docs))
+	for key, d := range docs {
+		out[key] = billing.ShippingProviderDeclaration{
+			Kind:        billing.ShippingProviderKind(d.Kind),
+			Environment: billing.Environment(d.Environment),
+			Active:      d.Active,
+			Archived:    d.Archived,
+			Settings:    d.Settings,
+			Secrets:     d.Secrets,
+		}
+	}
+	*sp = out
+	return nil
+}
+
+func decodeShippingProviderConfig(s *billing.ShippingProviderDeclaration, raw []byte) error {
+	d, err := decodeExternalProviderYAML("shipping provider", shippingproviders.RequireDescriptor, ShippingProviderDocumentFields, raw)
+	if err != nil {
+		return err
+	}
+	*s = billing.ShippingProviderDeclaration{
+		Kind:        billing.ShippingProviderKind(d.Kind),
+		Environment: billing.Environment(d.Environment),
+		Active:      d.Active,
+		Archived:    d.Archived,
+		Settings:    d.Settings,
+		Secrets:     d.Secrets,
+	}
+	return nil
+}
+
+func encodeShippingProviderConfig(s billing.ShippingProviderDeclaration) ([]byte, error) {
+	return encodeExternalProviderYAML(providerkit.ProviderDocument{
+		Kind:        string(s.Kind),
+		Environment: string(s.Environment),
+		Active:      s.Active,
+		Archived:    s.Archived,
+		Settings:    s.Settings,
+		Secrets:     s.Secrets,
+	})
+}
+
+func externalProviderDocumentFields(get func(string) (providerkit.Descriptor, bool), kind string) []string {
+	out := []string{"kind", "environment", "active", "archived"}
+	if d, ok := get(kind); ok {
+		out = append(out, d.SettingNames()...)
+	}
+	return append(out, "secrets")
+}
+
+func decodeExternalProviderDocument(domain string, require func(string) (providerkit.Descriptor, error), fieldsFn func(string) []string, fields map[string]any) (providerkit.ProviderDocument, error) {
+	var d providerkit.ProviderDocument
 	kind, err := documentString(fields, "kind")
 	if err != nil {
 		return d, err
 	}
-	desc, err := shippingproviders.RequireDescriptor(kind)
+	desc, err := require(kind)
 	if err != nil {
 		return d, err
 	}
@@ -576,83 +640,37 @@ func DecodeShippingProviderDocument(fields map[string]any) (ShippingProviderDocu
 		}
 	}
 	if len(unknown) > 0 {
-		return d, fmt.Errorf("a %s shipping provider has no %s (%s takes %s)", d.Kind, strings.Join(unknown, ", "), d.Kind, strings.Join(ShippingProviderDocumentFields(d.Kind), ", "))
+		return d, fmt.Errorf("a %s %s has no %s (%s takes %s)", d.Kind, domain, strings.Join(unknown, ", "), d.Kind, strings.Join(fieldsFn(d.Kind), ", "))
 	}
 	return d, nil
 }
 
-// Fields is the flat shipping provider document's fields.
-func (d ShippingProviderDocument) Fields() map[string]any {
-	out := map[string]any{"kind": d.Kind}
-	maps.Copy(out, d.Settings)
-	if d.Environment != "" {
-		out["environment"] = d.Environment
-	}
-	if d.Active {
-		out["active"] = true
-	}
-	if d.Archived {
-		out["archived"] = true
-	}
-	if len(d.Secrets) > 0 {
-		out["secrets"] = d.Secrets
-	}
-	return out
-}
-
-func decodeShippingProviders(sp *billing.ShippingProviders, raw []byte) error {
+func decodeExternalProviderMap(section, domain string, require func(string) (providerkit.Descriptor, error), fieldsFn func(string) []string, raw []byte) (map[string]providerkit.ProviderDocument, error) {
 	var docs map[string]map[string]any
 	if err := yaml.Unmarshal(raw, &docs); err != nil {
-		return err
+		return nil, err
 	}
-	out := make(billing.ShippingProviders, len(docs))
+	out := make(map[string]providerkit.ProviderDocument, len(docs))
 	for _, key := range slices.Sorted(maps.Keys(docs)) {
-		d, err := DecodeShippingProviderDocument(docs[key])
+		d, err := decodeExternalProviderDocument(domain, require, fieldsFn, docs[key])
 		if err != nil {
-			return fmt.Errorf("shipping_providers.%s: %w", key, err)
+			return nil, fmt.Errorf("%s.%s: %w", section, key, err)
 		}
-		out[key] = billing.ShippingProviderDeclaration{
-			Kind:        billing.ShippingProviderKind(d.Kind),
-			Environment: billing.Environment(d.Environment),
-			Active:      d.Active,
-			Archived:    d.Archived,
-			Settings:    d.Settings,
-			Secrets:     d.Secrets,
-		}
+		out[key] = d
 	}
-	*sp = out
-	return nil
+	return out, nil
 }
 
-func decodeShippingProviderConfig(s *billing.ShippingProviderDeclaration, raw []byte) error {
+func decodeExternalProviderYAML(domain string, require func(string) (providerkit.Descriptor, error), fieldsFn func(string) []string, raw []byte) (providerkit.ProviderDocument, error) {
 	var fields map[string]any
 	if err := yaml.Unmarshal(raw, &fields); err != nil {
-		return err
+		return providerkit.ProviderDocument{}, err
 	}
-	d, err := DecodeShippingProviderDocument(fields)
-	if err != nil {
-		return err
-	}
-	*s = billing.ShippingProviderDeclaration{
-		Kind:        billing.ShippingProviderKind(d.Kind),
-		Environment: billing.Environment(d.Environment),
-		Active:      d.Active,
-		Archived:    d.Archived,
-		Settings:    d.Settings,
-		Secrets:     d.Secrets,
-	}
-	return nil
+	return decodeExternalProviderDocument(domain, require, fieldsFn, fields)
 }
 
-func encodeShippingProviderConfig(s billing.ShippingProviderDeclaration) ([]byte, error) {
-	return yaml.Marshal(orderedFields(ShippingProviderDocument{
-		Kind:        string(s.Kind),
-		Environment: string(s.Environment),
-		Active:      s.Active,
-		Archived:    s.Archived,
-		Settings:    s.Settings,
-		Secrets:     s.Secrets,
-	}.Fields(), "kind", "environment", "active", "archived"))
+func encodeExternalProviderYAML(d providerkit.ProviderDocument) ([]byte, error) {
+	return yaml.Marshal(orderedFields(d.Fields(), "kind", "environment", "active", "archived"))
 }
 
 // orderedFields renders fields with first leading, the rest sorted and

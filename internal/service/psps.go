@@ -199,7 +199,7 @@ func PSPArmed(rails railresolve.Source) func(context.Context, merchants.PSPScope
 			}
 			return false, err
 		}
-		if cfg.Rail == models.RailCCBill && cfg.ToCCBillConfig().DefaultSalt() == "" {
+		if cfg.Rail == models.RailCCBill && cfg.CCBill.DefaultSalt() == "" {
 			return false, nil
 		}
 		return true, nil

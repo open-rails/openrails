@@ -2,7 +2,6 @@ package merchants
 
 import (
 	"context"
-	"maps"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/merchantdocs"
@@ -24,19 +23,12 @@ func (s *Service) shippingProviderOps() providerConfigOps[billing.ShippingProvid
 			}
 			out := make(map[string]providerkit.ProviderDoc, len(set.ShippingProviders))
 			for key, doc := range set.ShippingProviders {
-				out[key] = shippingProviderDocToKit(key, doc)
+				out[key] = providerkit.ProviderDocument(doc.Value).ToDoc(key, doc.Revision)
 			}
 			return keys, out
 		},
 		put: func(ctx context.Context, mid billing.MerchantID, key string, doc providerkit.ProviderDoc, expectedRev int64) (merchantdocs.Set, error) {
-			return s.config.PutShippingProvider(ctx, mid, key, merchantdocs.ShippingProvider{
-				Kind:        doc.Kind,
-				Environment: doc.Environment,
-				Active:      doc.Active,
-				Archived:    doc.Archived,
-				Settings:    doc.Settings,
-				Secrets:     doc.Secrets,
-			}, expectedRev)
+			return s.config.PutShippingProvider(ctx, mid, key, merchantdocs.ShippingProvider(doc.Document()), expectedRev)
 		},
 		rollbackEdit: func(key string, refusedRev int64) any {
 			return struct {
@@ -59,21 +51,8 @@ func (s *Service) shippingProviderOps() providerConfigOps[billing.ShippingProvid
 	}
 }
 
-func shippingProviderDocToKit(key string, doc merchantdocs.Doc[merchantdocs.ShippingProvider]) providerkit.ProviderDoc {
-	return providerkit.ProviderDoc{
-		Key:         key,
-		Kind:        doc.Value.Kind,
-		Environment: doc.Value.Environment,
-		Settings:    maps.Clone(doc.Value.Settings),
-		Secrets:     maps.Clone(doc.Value.Secrets),
-		Active:      doc.Value.Active,
-		Archived:    doc.Value.Archived,
-		Revision:    doc.Revision,
-	}
-}
-
 func projectShippingProviderConfig(key string, doc merchantdocs.Doc[merchantdocs.ShippingProvider]) billing.ShippingProviderConfig {
-	return projectProviderDoc(key, shippingProviderDocToKit(key, doc), (*Service)(nil).shippingProviderOps())
+	return projectProviderDoc(key, providerkit.ProviderDocument(doc.Value).ToDoc(key, doc.Revision), (*Service)(nil).shippingProviderOps())
 }
 
 // ShippingProviderConfigurations projects the merchant's Vault-backed external

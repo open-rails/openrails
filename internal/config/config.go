@@ -250,8 +250,8 @@ type ResolvedPSP struct {
 
 	// Exactly one provider block is set, matching Type. Credentials live ONLY in
 	// the typed block — there is no flat fallback.
-	NMI    *NMIRailConfig
-	CCBill *CCBillRailConfig
+	NMI    *NMIProviderSettings
+	CCBill *CCBillConfig
 	Stripe *StripeRailConfig
 	Solana *SolanaRailConfig
 
@@ -264,23 +264,6 @@ type ResolvedPSP struct {
 	// the PSP holds its own instruments. A third-party custodian holds the
 	// card and proxies it into THIS PSP's gateway.
 	Custody *ResolvedCustodian
-}
-
-// NMIRailConfig — programmatic-only (see PSPConfig). Field
-// names match the store/manifest canonical secret keys.
-type NMIRailConfig struct {
-	SecurityKey          string
-	WebhookSigningSecret string
-}
-
-// CCBillRailConfig — programmatic-only. client_accnum is derived from the
-// account's AccountID, so identity is declared once.
-type CCBillRailConfig struct {
-	Subaccounts       []string
-	DefaultSubaccount string
-	Salts             map[string]string
-	DataLinkUsername  string
-	DataLinkPassword  string
 }
 
 // StripeRailConfig — programmatic-only. Field names match the store/manifest
@@ -472,46 +455,7 @@ func ValidatePSPAccount(psp, rail, account string) error {
 	return nil
 }
 
-// IsNMI returns true if this rail config is for an NMI-backed rail.
-func (p *ResolvedPSP) IsNMI(name string) bool {
-	return p.EffectiveRail(name) == models.RailNMI
-}
-
-// ToNMIProviderSettings converts the rail config to NMI client settings.
-// Only valid for NMI-type rails.
-func (p *ResolvedPSP) ToNMIProviderSettings() *NMIProviderSettings {
-	s := &NMIProviderSettings{Environment: p.Environment}
-	if p.NMI != nil {
-		s.SecurityKey = p.NMI.SecurityKey
-		s.WebhookSecret = p.NMI.WebhookSigningSecret
-	}
-	return s
-}
-
-// ToCCBillConfig converts the rail config to the CCBill client config. Only
-// valid for CCBill-type rails. A malformed account leaves ClientAccNum empty
-// and is rejected by ValidatePSPAccount.
-func (p *ResolvedPSP) ToCCBillConfig() *CCBillConfig {
-	c := &CCBillConfig{Sandbox: p.Environment == EnvironmentSandbox}
-	if acc := p.EffectiveAccountID(); ValidateRailAccountID(models.RailCCBill, acc) == nil {
-		c.ClientAccNum = acc
-	}
-	if p.CCBill != nil {
-		c.Subaccounts = slices.Clone(p.CCBill.Subaccounts)
-		c.DefaultSubaccount = strings.TrimSpace(p.CCBill.DefaultSubaccount)
-		if c.DefaultSubaccount == "" && len(c.Subaccounts) == 1 {
-			c.DefaultSubaccount = c.Subaccounts[0]
-		}
-		if len(p.CCBill.Salts) > 0 {
-			c.Salts = maps.Clone(p.CCBill.Salts)
-		}
-		c.DataLinkUsername = p.CCBill.DataLinkUsername
-		c.DataLinkPassword = p.CCBill.DataLinkPassword
-	}
-	return c
-}
-
-// NMIProviderSettings is what the NMI client actually reads: the
+// NMIProviderSettings is a resolved NMI PSP's runtime configuration: the
 // credential pair and the PSP's environment, which selects the gateway.
 type NMIProviderSettings struct {
 	Environment   string
@@ -519,9 +463,9 @@ type NMIProviderSettings struct {
 	WebhookSecret string
 }
 
-// CCBillConfig is the derived CCBill client config: the PSP's client_accnum,
+// CCBillConfig is a resolved CCBill PSP's runtime configuration: client_accnum,
 // configured subaccounts, default checkout subaccount, optional per-subaccount
-// salts, and account-level DataLink credentials.
+// salts, sandbox flag, and account-level DataLink credentials.
 type CCBillConfig struct {
 	ClientAccNum      string
 	Subaccounts       []string
@@ -547,7 +491,11 @@ func (c *CCBillConfig) DefaultSalt() string {
 	if c == nil {
 		return ""
 	}
-	return c.SaltFor(c.DefaultSubaccount)
+	subacc := strings.TrimSpace(c.DefaultSubaccount)
+	if subacc == "" && len(c.Subaccounts) == 1 {
+		subacc = c.Subaccounts[0]
+	}
+	return c.SaltFor(subacc)
 }
 
 // TokenConfig defines configuration for a specific Solana token.

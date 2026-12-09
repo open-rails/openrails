@@ -2,7 +2,6 @@ package merchants
 
 import (
 	"context"
-	"maps"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/merchantdocs"
@@ -24,19 +23,12 @@ func (s *Service) taxProviderOps() providerConfigOps[billing.TaxProviderConfig] 
 			}
 			out := make(map[string]providerkit.ProviderDoc, len(set.TaxProviders))
 			for key, doc := range set.TaxProviders {
-				out[key] = taxProviderDocToKit(key, doc)
+				out[key] = providerkit.ProviderDocument(doc.Value).ToDoc(key, doc.Revision)
 			}
 			return keys, out
 		},
 		put: func(ctx context.Context, mid billing.MerchantID, key string, doc providerkit.ProviderDoc, expectedRev int64) (merchantdocs.Set, error) {
-			return s.config.PutTaxProvider(ctx, mid, key, merchantdocs.TaxProvider{
-				Kind:        doc.Kind,
-				Environment: doc.Environment,
-				Active:      doc.Active,
-				Archived:    doc.Archived,
-				Settings:    doc.Settings,
-				Secrets:     doc.Secrets,
-			}, expectedRev)
+			return s.config.PutTaxProvider(ctx, mid, key, merchantdocs.TaxProvider(doc.Document()), expectedRev)
 		},
 		rollbackEdit: func(key string, refusedRev int64) any {
 			return struct {
@@ -59,21 +51,8 @@ func (s *Service) taxProviderOps() providerConfigOps[billing.TaxProviderConfig] 
 	}
 }
 
-func taxProviderDocToKit(key string, doc merchantdocs.Doc[merchantdocs.TaxProvider]) providerkit.ProviderDoc {
-	return providerkit.ProviderDoc{
-		Key:         key,
-		Kind:        doc.Value.Kind,
-		Environment: doc.Value.Environment,
-		Settings:    maps.Clone(doc.Value.Settings),
-		Secrets:     maps.Clone(doc.Value.Secrets),
-		Active:      doc.Value.Active,
-		Archived:    doc.Value.Archived,
-		Revision:    doc.Revision,
-	}
-}
-
 func projectTaxProviderConfig(key string, doc merchantdocs.Doc[merchantdocs.TaxProvider]) billing.TaxProviderConfig {
-	return projectProviderDoc(key, taxProviderDocToKit(key, doc), (*Service)(nil).taxProviderOps())
+	return projectProviderDoc(key, providerkit.ProviderDocument(doc.Value).ToDoc(key, doc.Revision), (*Service)(nil).taxProviderOps())
 }
 
 // TaxProviderConfigurations projects the merchant's Vault-backed external tax

@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchantdocs"
+	"github.com/open-rails/openrails/internal/providerkit"
 	"github.com/open-rails/openrails/internal/shippingproviders"
 	"github.com/open-rails/openrails/internal/taxproviders"
 )
@@ -728,43 +729,9 @@ func validateCustodianDocument(key string, c merchantdocs.Custodian) error {
 }
 
 func validateTaxProviderDocument(key string, tp merchantdocs.TaxProvider) error {
-	kind := taxproviders.Normalize(tp.Kind)
-	if err := taxproviders.ValidateEntry(taxproviders.Entry{
-		Key:         key,
-		Kind:        kind,
-		Environment: tp.Environment,
-		Settings:    tp.Settings,
-		SecretKeys:  slices.Sorted(maps.Keys(tp.Secrets)),
-		Active:      tp.Active,
-		Archived:    tp.Archived,
-	}); err != nil {
-		return err
-	}
-	if desc, ok := taxproviders.GetDescriptor(kind); ok && desc.ValidateSecrets != nil {
-		if err := desc.ValidateSecrets(tp.Environment, tp.Secrets); err != nil {
-			return err
-		}
-	}
-	return nil
+	return taxproviders.ValidateDocument(key, providerkit.ProviderDocument(tp))
 }
 
 func validateShippingProviderDocument(key string, sp merchantdocs.ShippingProvider) error {
-	kind := shippingproviders.Normalize(sp.Kind)
-	if err := shippingproviders.ValidateEntry(shippingproviders.Entry{
-		Key:         key,
-		Kind:        kind,
-		Environment: sp.Environment,
-		Settings:    sp.Settings,
-		SecretKeys:  slices.Sorted(maps.Keys(sp.Secrets)),
-		Active:      sp.Active,
-		Archived:    sp.Archived,
-	}); err != nil {
-		return err
-	}
-	if desc, ok := shippingproviders.GetDescriptor(kind); ok && desc.ValidateSecrets != nil {
-		if err := desc.ValidateSecrets(sp.Environment, sp.Secrets); err != nil {
-			return err
-		}
-	}
-	return nil
+	return shippingproviders.ValidateDocument(key, providerkit.ProviderDocument(sp))
 }

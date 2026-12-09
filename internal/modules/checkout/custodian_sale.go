@@ -34,7 +34,6 @@ type custodialPSP struct {
 	// The charging PSP's exact identity and declared credential set.
 	MerchantID billing.MerchantID
 	Scope      merchants.PSPScope
-	Settings   *config.NMIProviderSettings
 }
 
 // resolveCustodianConfig arms the ctx merchant's custodian-held-card credentials: the
@@ -82,7 +81,6 @@ func (s *Collector) resolveCustodianConfig(ctx context.Context) (*custodialPSP, 
 		GatewaySecurityKey: secKey,
 		MerchantID:         mid,
 		Scope:              merchants.PSPScope{ID: rc.ID, Rail: rail, Environment: rc.Environment, AccountID: rc.EffectiveAccountID(), Key: rc.Key},
-		Settings:           rc.ToNMIProviderSettings(),
 	}, nil
 }
 

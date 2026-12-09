@@ -63,6 +63,12 @@ func AllDescriptors() []Descriptor { return schemas.All() }
 // ValidateEntry validates a merchant shipping provider entry against its Descriptor.
 func ValidateEntry(e Entry) error { return schemas.ValidateEntry(e) }
 
+// ValidateDocument validates a merchant shipping provider document and its
+// secrets against its Descriptor.
+func ValidateDocument(key string, d providerkit.ProviderDocument) error {
+	return schemas.ValidateDocument(key, d)
+}
+
 func validateOptionalBaseURL(settings map[string]any, key string, maxBytes int) error {
 	raw, exists := settings[key]
 	if !exists || raw == nil {
