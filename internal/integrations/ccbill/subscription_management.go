@@ -56,6 +56,16 @@ var ErrDataLinkIndeterminate = errors.New("ccbill datalink: indeterminate provid
 // the subscription's record: a definite answer naming nothing, never a state.
 var ErrStatusUnanswered = errors.New("ccbill viewSubscriptionStatus: no status record")
 
+// ErrSubscriptionNotFound is CCBill's results="-3" answer to
+// viewSubscriptionStatus: the login authenticated and CCBill found no record
+// for the given subscription id.
+var ErrSubscriptionNotFound = fmt.Errorf("%w: subscription not found", ErrStatusUnanswered)
+
+// ErrSubscriptionWrongAccount is CCBill's results="-4" answer to
+// viewSubscriptionStatus: the subscription does not belong to the authenticated
+// account or subaccount.
+var ErrSubscriptionWrongAccount = fmt.Errorf("%w: subscription not on this account", ErrStatusUnanswered)
+
 // ErrCancelRejected requires a provider-state read before any retry or completion.
 var ErrCancelRejected = errors.New("ccbill datalink: cancelSubscription rejected")
 
@@ -222,9 +232,10 @@ type RefundResult struct {
 }
 
 // ViewSubscriptionStatus reads one subscription's provider state (allowed
-// under readonly). Every non-answer is an error, never a guess; the
-// unknown-subscription response shape is uncaptured, so it surfaces as an
-// error, not as authoritative absence.
+// under readonly). Non-record answers classify into ErrDataLinkAuth
+// (-1/-8/-9/-10/-12), ErrDataLinkIndeterminate (-7), ErrSubscriptionNotFound
+// (-3, no record found), ErrSubscriptionWrongAccount (-4, wrong account or
+// subaccount), or ErrStatusUnanswered for other codes.
 func (c *DataLinkClient) ViewSubscriptionStatus(ctx context.Context, subscriptionID string) (SubscriptionStatusResult, error) {
 	subscriptionID = strings.TrimSpace(subscriptionID)
 	if subscriptionID == "" {
@@ -242,7 +253,7 @@ func (c *DataLinkClient) ViewSubscriptionStatus(ctx context.Context, subscriptio
 		if err := c.classifyResultsCode(ctx, actionViewSubscriptionStatus, bare); err != nil {
 			return SubscriptionStatusResult{}, fmt.Errorf("ccbill viewSubscriptionStatus: %w", err)
 		}
-		return SubscriptionStatusResult{}, fmt.Errorf("%w: provider answered bare code %q", ErrStatusUnanswered, bare)
+		return SubscriptionStatusResult{}, classifyStatusUnanswered(bare, true)
 	}
 	raw, ok := fields["subscriptionStatus"]
 	if !ok || strings.TrimSpace(raw) == "" {
@@ -250,11 +261,26 @@ func (c *DataLinkClient) ViewSubscriptionStatus(ctx context.Context, subscriptio
 			if err := c.classifyResultsCode(ctx, actionViewSubscriptionStatus, code); err != nil {
 				return SubscriptionStatusResult{}, fmt.Errorf("ccbill viewSubscriptionStatus: %w", err)
 			}
-			return SubscriptionStatusResult{}, fmt.Errorf("%w: provider answered results=%q", ErrStatusUnanswered, code)
+			return SubscriptionStatusResult{}, classifyStatusUnanswered(code, false)
 		}
 		return SubscriptionStatusResult{}, fmt.Errorf("ccbill viewSubscriptionStatus: response is missing subscriptionStatus")
 	}
 	return SubscriptionStatusResult{RawStatus: strings.TrimSpace(raw), Fields: fields}, nil
+}
+
+func classifyStatusUnanswered(code string, bare bool) error {
+	clean := strings.TrimSpace(strings.Trim(code, `"`))
+	sentinel := ErrStatusUnanswered
+	switch clean {
+	case "-3":
+		sentinel = ErrSubscriptionNotFound
+	case "-4":
+		sentinel = ErrSubscriptionWrongAccount
+	}
+	if bare {
+		return fmt.Errorf("%w: provider answered bare code %q", sentinel, code)
+	}
+	return fmt.Errorf("%w: provider answered results=%q", sentinel, code)
 }
 
 // CancelSubscription stops future rebills for one subscription (access runs

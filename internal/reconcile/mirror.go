@@ -269,8 +269,9 @@ func MarkProviderScheduleCanceled(
 	return q.MarkProviderScheduleCanceled(ctx, params)
 }
 
-// MarkProviderScheduleAbsent records a direct probe E_NOT_FOUND / 404
-// resource_missing without downgrading a confirmed provider cancellation.
+// MarkProviderScheduleAbsent records a direct probe E_NOT_FOUND, Stripe 404
+// resource_missing, or CCBill results="-3" (no record found) without
+// downgrading a confirmed provider cancellation.
 func MarkProviderScheduleAbsent(
 	ctx context.Context,
 	q *gen.Queries,
@@ -335,8 +336,9 @@ func MirrorSubscriptionRead(
 			// NMI exhaustive single-schedule snapshot with empty Subscriptions
 			// and Unheld=false represents a confirmed deletion tombstone.
 			return MarkProviderScheduleCanceled(ctx, q, sub.MerchantID, sub.PspID, sub.Rail, sub.RailSubscriptionID, "deleted", nil, nil, observedAt, source)
-		case models.RailStripe:
-			// Stripe 404 resource_missing yields an empty exhaustive snapshot.
+		case models.RailStripe, models.RailCCBill:
+			// Stripe 404 resource_missing and CCBill results="-3" (no record
+			// found) yield an empty exhaustive snapshot.
 			return MarkProviderScheduleAbsent(ctx, q, sub.MerchantID, sub.PspID, sub.Rail, sub.RailSubscriptionID, observedAt, source)
 		}
 	}

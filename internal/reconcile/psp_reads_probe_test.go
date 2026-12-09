@@ -289,6 +289,29 @@ func TestProbePSPReaderVerifyClassifiesOutageVsPermanentPerSubError(t *testing.T
 		require.Nil(t, reads)
 		require.Error(t, err)
 	})
+
+	t.Run("all_not_found_exhaustive_snapshots_succeed_without_batch_error", func(t *testing.T) {
+		prober := &seqProber{fn: func(_ int, subj ProbeSubject) (*RemoteSnapshot, error) {
+			return &RemoteSnapshot{
+				Provider:     ProviderCCBill,
+				FetchedAt:    subj.ObservedAt,
+				Coverage:     SnapshotCoverage{SubscriptionsExhaustive: true},
+				Capabilities: Capabilities{Subscriptions: true},
+			}, nil
+		}}
+		reader := probePSPReader{provider: ProviderCCBill, psp: uuid.New(), prober: prober}
+		subs := makeSubs(3)
+
+		reads, err := reader.Verify(t.Context(), subs, now)
+		require.NoError(t, err, "batch of definitive not-found snapshots must succeed instead of failing closed as provider unread")
+		require.Len(t, reads, 3)
+		for _, s := range subs {
+			require.NoError(t, reads[s.ID].Err)
+			require.NotNil(t, reads[s.ID].Snapshot)
+			require.True(t, reads[s.ID].Snapshot.Coverage.SubscriptionsExhaustive)
+			require.Empty(t, reads[s.ID].Snapshot.Subscriptions)
+		}
+	})
 }
 
 func TestIsPermanentPSPReadErrorAndShouldAbandon(t *testing.T) {
