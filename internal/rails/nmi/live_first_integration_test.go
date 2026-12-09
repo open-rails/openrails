@@ -127,8 +127,8 @@ func TestStreamBootstrapInlineGapLandingAndMismatchProbing(t *testing.T) {
 			{forgottenSubID, forgottenSched},
 		} {
 			_, err = tx.Exec(ctx,
-				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, status, sync_status, rail, collection_policy, card_subscription, rail_subscription_id, psp_id)
-				 VALUES ($1, $2, $3, $4, $5, 'active', 'unverified', 'nmi', 'nmi_schedule', true, $6, $7)`,
+				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, status, rail, collection_policy, card_subscription, rail_subscription_id, psp_id)
+				 VALUES ($1, $2, $3, $4, $5, 'active', 'nmi', 'nmi_schedule', true, $6, $7)`,
 				mid.UUID(), s.id, custImported, prodID, priceID, s.ref, pspID)
 			require.NoError(t, err)
 		}
@@ -144,7 +144,7 @@ func TestStreamBootstrapInlineGapLandingAndMismatchProbing(t *testing.T) {
 		var matchedKeys []string
 		res, err := reader.StreamBootstrap(ctx, reconcile.StreamingBootstrapOptions{LandGaps: true, DeferTransactions: true}, func(railKeys []string, pageReader reconcile.PSPReader) error {
 			matchedKeys = append(matchedKeys, railKeys...)
-			got := pageReader.Read(ctx, []*models.Subscription{{ID: impLiveSubID, MerchantID: mid.UUID(), PspID: pspID, RailSubscriptionID: impLiveSched, Status: models.StatusActive, SyncStatus: models.SyncStatusUnverified, PriceID: priceID}}, now)
+			got := pageReader.Read(ctx, []*models.Subscription{{ID: impLiveSubID, MerchantID: mid.UUID(), PspID: pspID, RailSubscriptionID: impLiveSched, Status: models.StatusActive, PriceID: priceID}}, now)
 			require.NoError(t, got[impLiveSubID].Err)
 			require.True(t, got[impLiveSubID].TransactionsDeferred)
 			return nil
@@ -187,8 +187,8 @@ func TestStreamBootstrapInlineGapLandingAndMismatchProbing(t *testing.T) {
 		require.True(t, res2.DeferredTransactions)
 
 		gotMismatch := reader2.Read(ctx, []*models.Subscription{
-			{ID: tombstoneSubID, MerchantID: mid.UUID(), PspID: pspID, RailSubscriptionID: tombstoneSched, Status: models.StatusActive, SyncStatus: models.SyncStatusUnverified, PriceID: priceID},
-			{ID: forgottenSubID, MerchantID: mid.UUID(), PspID: pspID, RailSubscriptionID: forgottenSched, Status: models.StatusActive, SyncStatus: models.SyncStatusUnverified, PriceID: priceID},
+			{ID: tombstoneSubID, MerchantID: mid.UUID(), PspID: pspID, RailSubscriptionID: tombstoneSched, Status: models.StatusActive, PriceID: priceID},
+			{ID: forgottenSubID, MerchantID: mid.UUID(), PspID: pspID, RailSubscriptionID: forgottenSched, Status: models.StatusActive, PriceID: priceID},
 		}, now)
 		require.NoError(t, gotMismatch[tombstoneSubID].Err)
 		require.Equal(t, reconcile.SubscriptionStatusExpired, gotMismatch[tombstoneSubID].Terms.Status)

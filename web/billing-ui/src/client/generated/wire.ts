@@ -3695,7 +3695,6 @@ export type Subscription = {
   rail_subscription_id: string | null
   status: "active" | "ended" | "past_due"
   sub_status: "awaiting_method" | "chargeback" | "dunning_exhausted" | "issuer_deferred" | "legacy_unknown" | "merchant_cancel" | "provider_ended" | "refund" | "resumed_backlog" | "retrying" | "unpaid_cutoff" | "upgrade" | "user_cancel" | null
-  sync_status: "unconfirmed" | "unverified" | "verified"
   cancel_at_period_end: boolean
   terms: SubscriptionTerms | null
   scheduled_change: ScheduledChange | null
@@ -3857,8 +3856,6 @@ export type SubscriptionHistoryTransition = {
   to_status: "active" | "ended" | "past_due"
   from_sub_status?: "awaiting_method" | "chargeback" | "dunning_exhausted" | "issuer_deferred" | "legacy_unknown" | "merchant_cancel" | "provider_ended" | "refund" | "resumed_backlog" | "retrying" | "unpaid_cutoff" | "upgrade" | "user_cancel"
   to_sub_status?: "awaiting_method" | "chargeback" | "dunning_exhausted" | "issuer_deferred" | "legacy_unknown" | "merchant_cancel" | "provider_ended" | "refund" | "resumed_backlog" | "retrying" | "unpaid_cutoff" | "upgrade" | "user_cancel"
-  from_sync_status?: "unconfirmed" | "unverified" | "verified"
-  to_sync_status?: "unconfirmed" | "unverified" | "verified"
   decision?: string
   cancel_type?: "abandoned" | "chargeback" | "expired" | "merchant" | "provider" | "unknown" | "upgrade" | "user"
   from_period_end: string | null

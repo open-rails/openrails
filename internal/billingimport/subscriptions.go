@@ -235,7 +235,7 @@ func (l *landing) subscriptions(ctx context.Context) error {
 			fresh = append(fresh, row)
 			freshFacts[row.ID] = f
 		case f.d.End == nil:
-			if sub.SyncStatus != string(models.SyncStatusVerified) && sub.Status != string(models.StatusEnded) && sub.ProviderReadAt == nil {
+			if sub.Status != string(models.StatusEnded) && sub.ProviderReadAt == nil {
 				l.markAccessCustomer(sub.CustomerID)
 			}
 			queuePrice(sub, f.price)
@@ -246,7 +246,7 @@ func (l *landing) subscriptions(ctx context.Context) error {
 			}
 			queueHistory(sub.ID, sub.CustomerID, sub.ProductID, f.d.History)
 			keptHeld = append(keptHeld, heldSub{f: f, sub: sub})
-		case sub.SyncStatus != string(models.SyncStatusVerified) && sub.Status != string(models.StatusEnded) && sub.ProviderReadAt == nil:
+		case sub.Status != string(models.StatusEnded) && sub.ProviderReadAt == nil:
 			ends = append(ends, newEndRow(sub.ID, f.d.End))
 			endFacts[sub.ID] = f
 			queuePrice(sub, f.price)
@@ -640,7 +640,6 @@ type landRow struct {
 	ProviderAccessDefaultSnapshot bool       `json:"provider_access_default_snapshot"`
 	Status                        string     `json:"status"`
 	SubStatus                     *string    `json:"sub_status"`
-	SyncStatus                    string     `json:"sync_status"`
 	StartedAt                     *time.Time `json:"started_at"`
 	EndedAt                       *time.Time `json:"ended_at"`
 	Rail                          string     `json:"rail"`
@@ -679,8 +678,8 @@ type historyRow struct {
 func newLandRow(ord int, f subFact) landRow {
 	rail := strings.ToLower(string(f.d.Rail))
 	r := landRow{Ord: ord, ID: uuidutil.NewV7(), CustomerID: f.d.Customer.UUID(), ProductID: f.product,
-		Status: string(models.StatusActive), SyncStatus: string(models.SyncStatusUnverified),
-		Rail: rail, RailSubscriptionID: nilIfEmpty(f.d.RailSubscriptionID), PspID: f.psp, CollectionPolicy: string(models.ProviderCollectionPolicy(rail)),
+		Status: string(models.StatusActive),
+		Rail:   rail, RailSubscriptionID: nilIfEmpty(f.d.RailSubscriptionID), PspID: f.psp, CollectionPolicy: string(models.ProviderCollectionPolicy(rail)),
 		CardSubscription: models.CardSubscription(models.Rail(rail), models.ProviderCollectionPolicy(rail))}
 	if f.price != nil {
 		r.PriceID, r.AccessDurationHoursSnapshot, r.ProviderAccessDefaultSnapshot = &f.price.ID, f.price.AccessDurationHours, f.price.ProviderAccessDefault
@@ -695,7 +694,7 @@ func newLandRow(ord int, f subFact) landRow {
 	if e := f.d.End; e != nil {
 		end := newEndRow(r.ID, e)
 		ss := string(models.EndedSubStatusForCancelType(models.CancelType(end.CancelType)))
-		r.Status, r.SubStatus, r.SyncStatus, r.EndedAt, r.CanceledAt, r.CancelType = string(models.StatusEnded), &ss, string(models.SyncStatusVerified), end.EndedAt, end.CanceledAt, &end.CancelType
+		r.Status, r.SubStatus, r.EndedAt, r.CanceledAt, r.CancelType = string(models.StatusEnded), &ss, end.EndedAt, end.CanceledAt, &end.CancelType
 	}
 	return r
 }

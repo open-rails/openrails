@@ -20,12 +20,13 @@ type OverdueCycleSettler interface {
 
 // applyVerified decides and applies every read row of one PSP. With an
 // OverdueCycleSettler, schedules read past their rebill deadline then settle
-// their overdue cycles. It answers each row it could not settle with why; an
-// error is the batch's.
-func applyVerified(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, subs []*models.Subscription, snaps map[uuid.UUID]*RemoteSnapshot, now time.Time, settler OverdueCycleSettler) (map[uuid.UUID]error, error) {
+// their overdue cycles. It answers which rows were settled conclusively, each
+// row it could not settle with why, and any batch-level error.
+func applyVerified(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, subs []*models.Subscription, snaps map[uuid.UUID]*RemoteSnapshot, now time.Time, settler OverdueCycleSettler) (map[uuid.UUID]bool, map[uuid.UUID]error, error) {
 	if len(snaps) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
+	conclusive := map[uuid.UUID]bool{}
 	failed := map[uuid.UUID]error{}
 	var overdue []*models.Subscription
 	for _, sub := range subs {
@@ -40,6 +41,31 @@ func applyVerified(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 			continue
 		}
 		database.Log.DebugContext(ctx, "verify: decided from the provider read", "subscription_id", sub.ID, "transition", res.Decision.Kind.String(), "reason", res.Decision.Reason, "applied", res.Applied)
+		switch res.Decision.Kind {
+		case TransitionParkUnknown:
+		case TransitionNone:
+			switch res.Decision.Reason {
+			case "cancel_at_period_end_scheduled",
+				"terminal_or_pending_status",
+				"engine_collection_owned",
+				"roster_past_due_within_paid_period":
+				conclusive[sub.ID] = true
+			}
+		case TransitionPastDue:
+			if sub.Status == models.StatusPastDue {
+				conclusive[sub.ID] = true
+			}
+		case TransitionCancel:
+			if sub.Status == models.StatusEnded || (res.Decision.KeepsPaidTime && sub.CancelAtPeriodEnd) {
+				conclusive[sub.ID] = true
+			}
+		case TransitionRenew, TransitionFirstPeriod:
+			if res.Applied {
+				conclusive[sub.ID] = true
+			}
+		default:
+			conclusive[sub.ID] = true
+		}
 		// A cycle without its price is no obligation OpenRails collects.
 		if settler != nil && read.PriceID != uuid.Nil && settler.IsOverdueCycle(&read, now) {
 			overdue = append(overdue, &read)
@@ -48,11 +74,31 @@ func applyVerified(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 	if len(overdue) > 0 {
 		cycles, err := settler.SettleOverdueCycles(ctx, database, lc, overdue, snaps, now)
 		if err != nil {
-			return failed, err
+			return conclusive, failed, err
 		}
 		for id, err := range cycles {
 			failed[id] = err
 		}
+		repo := subscriptions.NewSubscriptionRepo(database)
+		for _, prev := range overdue {
+			if failed[prev.ID] != nil || conclusive[prev.ID] {
+				continue
+			}
+			cur, err := repo.GetByID(ctx, prev.ID)
+			if err != nil {
+				continue
+			}
+			if cur.Status != prev.Status || !sameTimePtr(cur.CurrentPeriodEndsAt, prev.CurrentPeriodEndsAt) {
+				conclusive[prev.ID] = true
+			}
+		}
 	}
-	return failed, nil
+	return conclusive, failed, nil
+}
+
+func sameTimePtr(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.Equal(*b)
 }

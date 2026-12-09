@@ -810,7 +810,9 @@ func compileSubsSnapshot(plan *Plan, merchantID uuid.UUID, spec familySpec, leav
 
 	where := []string{
 		"s.merchant_id = " + mArg,
-		"s.sync_status <> 'verified'",
+		"s.collection_policy <> 'engine'",
+		"s.status <> 'ended'",
+		"(s.provider_read_at IS NULL OR EXISTS (SELECT 1 FROM billing.psp_reads r WHERE r.merchant_id = s.merchant_id AND r.subscription_id = s.id AND 'unverified' = ANY(r.reasons)))",
 		"s.deleted_at IS NULL",
 		"s.started_at <= " + lastArg + "::timestamptz",
 		"s.current_period_ends_at < " + lastArg + "::timestamptz",

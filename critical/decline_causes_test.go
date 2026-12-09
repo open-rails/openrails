@@ -724,7 +724,7 @@ func TestNMIDeclineCauses(t *testing.T) {
 			require.Equal(t, billing.DeclineCauseFraud, rebill.DeclineCause)
 			eventually(t, func() bool {
 				current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
-				return err == nil && (current.Status == billing.SubscriptionEnded || current.SyncStatus != billing.SyncStatusVerified)
+				return err == nil && (current.Status == billing.SubscriptionEnded || subscriptionReadState(t, a.world, sub.ID) != "verified")
 			}, 20*time.Second, 20*time.Millisecond, "a stolen card ends dunning, or holds it for the merchant's arming")
 			sales := len(p.core.CallsTo(http.MethodPost, "transact.php", nil))
 			a.clock.Advance(2 * 24 * time.Hour)
@@ -738,7 +738,7 @@ func TestNMIDeclineCauses(t *testing.T) {
 			require.Equal(t, "200", rebill.ResponseCode, "NMI's own code is kept")
 			eventually(t, func() bool {
 				current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
-				return err == nil && (current.Status == billing.SubscriptionEnded || current.SyncStatus != billing.SyncStatusVerified)
+				return err == nil && (current.Status == billing.SubscriptionEnded || subscriptionReadState(t, a.world, sub.ID) != "verified")
 			}, 20*time.Second, 20*time.Millisecond)
 			sales := len(p.core.CallsTo(http.MethodPost, "transact.php", nil))
 			a.clock.Advance(2 * 24 * time.Hour)

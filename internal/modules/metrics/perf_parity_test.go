@@ -293,19 +293,22 @@ func TestPerfParitySnapshots(t *testing.T) {
 
 		// Seed subscriptions covering every verification_pressure boundary case.
 		insertSub := func(custID, pspID, prodID, priceID uuid.UUID, rail, status string, started, cpe, ended, deleted *time.Time) {
-			var reason *string
+			var providerReadAt *time.Time
+			dbStatus := status
 			if status == "unverified" {
-				r := "unconfirmed"
-				reason = &r
+				dbStatus = "active"
+			} else {
+				t := base.Add(-48 * time.Hour)
+				providerReadAt = &t
 			}
 			policy := "provider"
 			if rail == "nmi" {
-				policy = "engine"
+				policy = "nmi_schedule"
 			}
 			_, err := tx.Exec(ctx, `INSERT INTO `+env.schema+`.subscriptions
-				(merchant_id, customer_id, psp_id, product_id, price_id, status, unverified_reason, rail, collection_policy, card_subscription, started_at, current_period_ends_at, ended_at, deleted_at)
+				(merchant_id, customer_id, psp_id, product_id, price_id, status, provider_read_at, rail, collection_policy, card_subscription, started_at, current_period_ends_at, ended_at, deleted_at)
 				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, true, $10, $11, $12, $13)`,
-				env.mid.UUID(), custID, pspID, prodID, priceID, status, reason, rail, policy, started, cpe, ended, deleted)
+				env.mid.UUID(), custID, pspID, prodID, priceID, dbStatus, providerReadAt, rail, policy, started, cpe, ended, deleted)
 			require.NoError(t, err)
 		}
 		// Active sub (must not count in verification_pressure).
@@ -919,11 +922,11 @@ func TestPerfExplainMeasurements(t *testing.T) {
 			SELECT id AS customer_id, row_number() OVER (ORDER BY id) AS g FROM new_custs
 		)
 		INSERT INTO `+env.schema+`.subscriptions
-			(merchant_id, customer_id, psp_id, product_id, price_id, status, unverified_reason, rail, collection_policy, card_subscription, started_at, current_period_ends_at, created_at)
+			(merchant_id, customer_id, psp_id, product_id, price_id, status, provider_read_at, rail, collection_policy, card_subscription, started_at, current_period_ends_at, created_at)
 			SELECT $1, n.customer_id, $2, $3, $4,
-			       CASE WHEN n.g <= 50 THEN 'unverified' ELSE 'active' END,
-			       CASE WHEN n.g <= 50 THEN 'unconfirmed' ELSE NULL END,
-			       'stripe', 'engine', true,
+			       'active',
+			       CASE WHEN n.g <= 50 THEN NULL ELSE $5::timestamptz - make_interval(days => 10) END,
+			       'stripe', 'provider', true,
 			       $5::timestamptz - make_interval(days => 10),
 			       CASE WHEN n.g <= 50 THEN $5::timestamptz + make_interval(hours => (n.g * 10)::int) ELSE $6::timestamptz + make_interval(days => ((n.g % 25) + 1)::int) END,
 			       $5::timestamptz - make_interval(days => 10)

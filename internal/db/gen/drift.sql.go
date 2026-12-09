@@ -309,7 +309,6 @@ WHERE (
     OR (
         sm.latest_charged_at IS NOT NULL
         AND sm.latest_charged_at >= $3::timestamptz
-        AND (s.provider_ended_at IS NULL OR s.provider_ended_at < sm.latest_charged_at)
         AND NOT COALESCE(
             ps.status = 'canceled'
             AND ps.observation_source = 'action'
@@ -741,7 +740,6 @@ SELECT s.id,
        s.rail_subscription_id,
        s.status AS local_status,
        s.sub_status,
-       s.sync_status,
        s.cancel_at_period_end,
        s.current_period_starts_at,
        s.current_period_ends_at,
@@ -791,7 +789,6 @@ type ListDriftProviderEndedRow struct {
 	RailSubscriptionID    *string
 	LocalStatus           string
 	SubStatus             *string
-	SyncStatus            string
 	CancelAtPeriodEnd     bool
 	CurrentPeriodStartsAt *time.Time
 	CurrentPeriodEndsAt   *time.Time
@@ -836,7 +833,6 @@ func (q *Queries) ListDriftProviderEnded(ctx context.Context, arg ListDriftProvi
 			&i.RailSubscriptionID,
 			&i.LocalStatus,
 			&i.SubStatus,
-			&i.SyncStatus,
 			&i.CancelAtPeriodEnd,
 			&i.CurrentPeriodStartsAt,
 			&i.CurrentPeriodEndsAt,

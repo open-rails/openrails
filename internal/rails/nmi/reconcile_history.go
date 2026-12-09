@@ -752,7 +752,7 @@ func landNMIRecord(ctx context.Context, d *db.DB, merchantID, psp, customer uuid
 		unknownEnd := models.CancelTypeUnknown
 		legacyUnknown := models.SubStatusLegacyUnknown
 		sub := &models.Subscription{ID: uuidutil.NewV7(), CustomerID: customer, ProductID: price.ProductID, PriceID: price.ID, PspID: psp, Rail: models.RailNMI,
-			RailSubscriptionID: schedule, Status: models.StatusEnded, SubStatus: &legacyUnknown, SyncStatus: models.SyncStatusVerified, CollectionPolicy: models.CollectionPolicyNMISchedule,
+			RailSubscriptionID: schedule, Status: models.StatusEnded, SubStatus: &legacyUnknown, CollectionPolicy: models.CollectionPolicyNMISchedule,
 			StartedAt: start, EndedAt: end, CancelType: &unknownEnd, CreatedAt: now, UpdatedAt: now}
 		if err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			return subscriptions.NewSubscriptionRepo(d.NewWithPgxTx(tx)).Create(ctx, sub)

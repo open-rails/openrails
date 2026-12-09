@@ -107,7 +107,7 @@ func TestDestructiveSafeguards(t *testing.T) {
 		require.Len(t, got.res.Skipped, 3)
 		remove()
 		for _, c := range book.Customers {
-			require.Equal(t, billing.SyncStatusUnverified, b.syncStatus(c.Customer), "each landed once")
+			require.Equal(t, "unverified", b.syncStatus(c.Customer), "each landed once")
 		}
 	})
 
@@ -195,9 +195,9 @@ func TestDestructiveSafeguards(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, held.Items, 2, "the second lands beside the first")
 		for _, s := range held.Items {
-			require.Equal(t, billing.SyncStatusUnverified, s.SyncStatus, "each awaits its read")
+			require.Equal(t, "unverified", subscriptionReadState(t, b.a.world, s.ID), "each awaits its read")
 		}
-		require.Equal(t, billing.SyncStatusUnverified, b.syncStatus(other))
+		require.Equal(t, "unverified", b.syncStatus(other))
 	})
 
 	t.Run("OR-J34-S34/a-card-removal-counts-once-whoever-asks", func(t *testing.T) {
@@ -287,12 +287,12 @@ func (b *nmiBook) land(client *openrails.Client, book billing.DeclaredBilling) {
 	require.Empty(b.t, res.Blocked, "%v", res.Reasons)
 }
 
-func (b *nmiBook) syncStatus(customer billing.CustomerID) billing.RecordSyncStatus {
+func (b *nmiBook) syncStatus(customer billing.CustomerID) string {
 	b.t.Helper()
 	subs, err := invoke[*billing.ListPage[billing.Subscription]](b.t.Context(), b.a.alpha, "ListSubscriptions", billing.SubscriptionListParams{CustomerID: customer})
 	require.NoError(b.t, err)
 	require.Len(b.t, subs.Items, 1)
-	return subs.Items[0].SyncStatus
+	return subscriptionReadState(b.t, b.a.world, subs.Items[0].ID)
 }
 
 type cancelAction struct{ target, origin, issuer, state string }

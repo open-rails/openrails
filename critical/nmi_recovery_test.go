@@ -861,16 +861,22 @@ func TestRecordedRenewals(t *testing.T) {
 			"the payment is recorded and the period has not advanced")
 
 		// Past NMI's deadline the due pass asks NMI, whose read renews it.
+		var readBefore *time.Time
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT provider_read_at FROM "+booksTable(a.world, "subscriptions")+
+			" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), id).Scan(&readBefore))
 		fleet := quietFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		eventually(t, func() bool {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.Status == billing.SubscriptionActive && current.CurrentPeriodEndsAt != nil && current.CurrentPeriodEndsAt.Equal(next)
 		}, 20*time.Second, 20*time.Millisecond, "the read renews the period the payment paid")
-		var asked int
-		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(a.world, "subscription_changes")+
-			" WHERE merchant_id = $1 AND subscription_id = $2 AND to_sync_status = 'unverified'", a.alpha.MerchantID().UUID(), id).Scan(&asked))
-		require.Positive(t, asked, "the due pass asked NMI: a payment is no renewal")
+		var readAfter *time.Time
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT provider_read_at FROM "+booksTable(a.world, "subscriptions")+
+			" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), id).Scan(&readAfter))
+		require.NotNil(t, readAfter, "the due pass asked NMI: a payment is no renewal")
+		if readBefore != nil {
+			require.True(t, readAfter.After(*readBefore), "the due pass asked NMI: a payment is no renewal")
+		}
 		require.Equal(t, 2, readStateOf(t, a, sub.ID).payments, "the renewal is recorded once")
 		require.Empty(t, p.charges(), "nothing is charged")
 	})

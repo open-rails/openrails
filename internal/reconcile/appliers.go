@@ -391,7 +391,6 @@ func (w *PGLocalWriter) MaterializeSubscription(ctx context.Context, a Materiali
 				MerchantID:         tid.UUID(),
 				Status:             string(a.Status),
 				SubStatus:          subStatus,
-				SyncStatus:         string(models.SyncStatusVerified),
 				Rail:               a.Rail,
 				RailSubscriptionID: a.RailSubscriptionID,
 				PeriodStartsAt:     a.PeriodStartsAt,

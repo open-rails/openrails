@@ -36,7 +36,6 @@ import {
 
 import {
   STATUS_TABS,
-  SYNC_FILTERS,
   SubscriptionStatus,
   endReason,
   statusLabel,
@@ -80,7 +79,6 @@ export function SubscriptionsPage() {
   const view = params.get("view") ?? ""
   const statusParam = params.get("status") ?? ""
   const subStatusParam = params.get("sub_status") ?? ""
-  const syncStatusParam = params.get("sync_status") ?? ""
   const cancelAtPeriodEndParam = params.get("cancel_at_period_end") ?? ""
   const activeTab = statusParam
   const rail = params.get("rail") ?? ""
@@ -111,7 +109,6 @@ export function SubscriptionsPage() {
         ? { cancel_at_period_end: cancelAtPeriodEndParam }
         : {}),
     }),
-    ...(syncStatusParam ? { sync_status: syncStatusParam } : {}),
     ...(rail ? { rail } : {}),
     ...(product ? { product_id: product } : {}),
     ...(startedAfter ? { started_after: dayFrom(startedAfter) } : {}),
@@ -223,7 +220,6 @@ export function SubscriptionsPage() {
           "product",
           "status",
           "sub_status",
-          "sync_status",
           "end_reason",
           "amount",
           "currency",
@@ -245,7 +241,6 @@ export function SubscriptionsPage() {
           r.product?.display_name,
           statusLabel(r),
           r.sub_status ?? "",
-          r.sync_status,
           r.status === "ended"
             ? (subStatusLabel(r.sub_status) ?? endReason(r.cancel_type))
             : "",
@@ -276,10 +271,6 @@ export function SubscriptionsPage() {
       label: p.display_name,
     })),
   ]
-  const syncItems = SYNC_FILTERS.map((s) => ({
-    value: s.value,
-    label: adminText(s.label),
-  }))
   const viewItems = [
     { value: "none", label: adminText("No saved view") },
     ...Object.entries(subscriptionViews).map(([value, v]) => ({
@@ -401,29 +392,6 @@ export function SubscriptionsPage() {
             onChange={(e) => setFilters({ started_before: e.target.value })}
           />
         </label>
-        <div className="grid gap-1 text-xs text-muted-foreground">
-          <span>
-            <AdminMessage id={"Sync"} />
-          </span>
-          <Select
-            items={syncItems}
-            value={syncStatusParam || "all"}
-            onValueChange={(v) =>
-              setFilters({ sync_status: !v || v === "all" ? "" : v })
-            }
-          >
-            <SelectTrigger className="w-36" aria-label={adminText("Sync")}>
-              <SelectValue placeholder={adminText("All")} />
-            </SelectTrigger>
-            <SelectContent>
-              {syncItems.map((s) => (
-                <SelectItem key={s.value} value={s.value}>
-                  {s.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
         <Select
           items={viewItems}
           value={isView(view) ? view : "none"}

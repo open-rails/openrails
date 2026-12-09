@@ -48,7 +48,7 @@ SET cancel_type = CASE WHEN b.unstated THEN COALESCE(b.cancel_type, s.cancel_typ
 FROM book b
 WHERE s.merchant_id = $1::uuid AND s.id = $2::uuid
   AND s.cancel_type IS DISTINCT FROM 'chargeback'
-RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.cancel_type, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.provider_ended_at, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at, s.tier_change_receipt, s.calendar_anchor_at, s.cancel_at_period_end, s.sub_status, s.sync_status
+RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.cancel_type, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at, s.tier_change_receipt, s.calendar_anchor_at, s.cancel_at_period_end, s.sub_status
 `
 
 type ApplyPendingImportEndParams struct {
@@ -103,7 +103,6 @@ func (q *Queries) ApplyPendingImportEnd(ctx context.Context, arg ApplyPendingImp
 			&i.ProviderAccessDefaultSnapshot,
 			&i.RailSubscriptionKey,
 			&i.CheckoutSessionID,
-			&i.ProviderEndedAt,
 			&i.ProviderReadAt,
 			&i.TermsSource,
 			&i.TermsPriceID,
@@ -123,7 +122,6 @@ func (q *Queries) ApplyPendingImportEnd(ctx context.Context, arg ApplyPendingImp
 			&i.CalendarAnchorAt,
 			&i.CancelAtPeriodEnd,
 			&i.SubStatus,
-			&i.SyncStatus,
 		); err != nil {
 			return nil, err
 		}
@@ -176,14 +174,13 @@ SET status = 'ended',
         WHEN 'provider' THEN 'provider_ended'
         ELSE 'legacy_unknown'
     END,
-    sync_status = 'verified',
     ended_at = e.ended_at, canceled_at = e.canceled_at, cancel_type = e.cancel_type,
     row_version = s.row_version + 1, updated_at = $1::timestamptz,
     tier_group = (SELECT p.tier_group FROM billing.products p WHERE p.merchant_id = s.merchant_id AND p.id = s.product_id FOR SHARE)
 FROM jsonb_to_recordset($3::jsonb) AS e(id uuid, ended_at timestamptz, canceled_at timestamptz, cancel_type text)
-WHERE s.merchant_id = $2::uuid AND s.id = e.id AND s.sync_status <> 'verified'
+WHERE s.merchant_id = $2::uuid AND s.id = e.id
   AND s.status <> 'ended' AND s.provider_read_at IS NULL AND s.deleted_at IS NULL
-RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.cancel_type, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.provider_ended_at, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at, s.tier_change_receipt, s.calendar_anchor_at, s.cancel_at_period_end, s.sub_status, s.sync_status
+RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.cancel_type, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at, s.tier_change_receipt, s.calendar_anchor_at, s.cancel_at_period_end, s.sub_status
 `
 
 type EndUnreadSubscriptionsParams struct {
@@ -233,7 +230,6 @@ func (q *Queries) EndUnreadSubscriptions(ctx context.Context, arg EndUnreadSubsc
 			&i.ProviderAccessDefaultSnapshot,
 			&i.RailSubscriptionKey,
 			&i.CheckoutSessionID,
-			&i.ProviderEndedAt,
 			&i.ProviderReadAt,
 			&i.TermsSource,
 			&i.TermsPriceID,
@@ -253,7 +249,6 @@ func (q *Queries) EndUnreadSubscriptions(ctx context.Context, arg EndUnreadSubsc
 			&i.CalendarAnchorAt,
 			&i.CancelAtPeriodEnd,
 			&i.SubStatus,
-			&i.SyncStatus,
 		); err != nil {
 			return nil, err
 		}
@@ -361,7 +356,7 @@ WHERE s.merchant_id = $2::uuid
   AND s.price_id IS NULL
   AND s.product_id = r.product_id
   AND s.deleted_at IS NULL
-RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.cancel_type, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.provider_ended_at, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at, s.tier_change_receipt, s.calendar_anchor_at, s.cancel_at_period_end, s.sub_status, s.sync_status
+RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.cancel_type, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at, s.tier_change_receipt, s.calendar_anchor_at, s.cancel_at_period_end, s.sub_status
 `
 
 type FillImportedPricesParams struct {
@@ -412,7 +407,6 @@ func (q *Queries) FillImportedPrices(ctx context.Context, arg FillImportedPrices
 			&i.ProviderAccessDefaultSnapshot,
 			&i.RailSubscriptionKey,
 			&i.CheckoutSessionID,
-			&i.ProviderEndedAt,
 			&i.ProviderReadAt,
 			&i.TermsSource,
 			&i.TermsPriceID,
@@ -432,7 +426,6 @@ func (q *Queries) FillImportedPrices(ctx context.Context, arg FillImportedPrices
 			&i.CalendarAnchorAt,
 			&i.CancelAtPeriodEnd,
 			&i.SubStatus,
-			&i.SyncStatus,
 		); err != nil {
 			return nil, err
 		}
@@ -452,7 +445,7 @@ WHERE s.merchant_id = $2::uuid AND s.id = r.id
   AND s.provider_read_at IS NULL AND s.started_at IS NULL AND s.deleted_at IS NULL
   AND r.started_at <= $1::timestamptz
   AND (s.ended_at IS NULL OR r.started_at <= s.ended_at)
-RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.cancel_type, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.provider_ended_at, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at, s.tier_change_receipt, s.calendar_anchor_at, s.cancel_at_period_end, s.sub_status, s.sync_status
+RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.cancel_type, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at, s.tier_change_receipt, s.calendar_anchor_at, s.cancel_at_period_end, s.sub_status
 `
 
 type FillImportedStartsParams struct {
@@ -501,7 +494,6 @@ func (q *Queries) FillImportedStarts(ctx context.Context, arg FillImportedStarts
 			&i.ProviderAccessDefaultSnapshot,
 			&i.RailSubscriptionKey,
 			&i.CheckoutSessionID,
-			&i.ProviderEndedAt,
 			&i.ProviderReadAt,
 			&i.TermsSource,
 			&i.TermsPriceID,
@@ -521,7 +513,6 @@ func (q *Queries) FillImportedStarts(ctx context.Context, arg FillImportedStarts
 			&i.CalendarAnchorAt,
 			&i.CancelAtPeriodEnd,
 			&i.SubStatus,
-			&i.SyncStatus,
 		); err != nil {
 			return nil, err
 		}
@@ -722,23 +713,23 @@ func (q *Queries) LandImportedAccessHistory(ctx context.Context, arg LandImporte
 const landImportedSubscriptions = `-- name: LandImportedSubscriptions :many
 INSERT INTO billing.subscriptions (
     id, merchant_id, customer_id, product_id, price_id,
-    access_duration_hours_snapshot, provider_access_default_snapshot, status, sub_status, sync_status,
+    access_duration_hours_snapshot, provider_access_default_snapshot, status, sub_status,
     started_at, ended_at, rail, rail_subscription_id, cancel_type, canceled_at,
     psp_id, collection_policy, card_subscription, tier_group, created_at, updated_at
 ) SELECT
     r.id, $1::uuid, r.customer_id, r.product_id, r.price_id,
-    r.access_duration_hours_snapshot, r.provider_access_default_snapshot, r.status, r.sub_status, COALESCE(NULLIF(r.sync_status, ''), 'verified'),
+    r.access_duration_hours_snapshot, r.provider_access_default_snapshot, r.status, r.sub_status,
     r.started_at, r.ended_at, r.rail, r.rail_subscription_id, r.cancel_type, r.canceled_at,
     r.psp_id, r.collection_policy, r.card_subscription,
     (SELECT p.tier_group FROM billing.products p WHERE p.merchant_id = $1::uuid AND p.id = r.product_id FOR SHARE),
     $2::timestamptz, $2::timestamptz
 FROM jsonb_to_recordset($3::jsonb) AS r(ord int, id uuid, customer_id uuid, product_id uuid, price_id uuid,
-    access_duration_hours_snapshot int, provider_access_default_snapshot boolean, status text, sub_status text, sync_status text, started_at timestamptz, ended_at timestamptz,
+    access_duration_hours_snapshot int, provider_access_default_snapshot boolean, status text, sub_status text, started_at timestamptz, ended_at timestamptz,
     rail text, rail_subscription_id text, cancel_type text, canceled_at timestamptz,
     psp_id uuid, collection_policy text, card_subscription boolean)
 ORDER BY r.ord
 ON CONFLICT DO NOTHING
-RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end, sub_status, sync_status
+RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end, sub_status
 `
 
 type LandImportedSubscriptionsParams struct {
@@ -747,7 +738,7 @@ type LandImportedSubscriptionsParams struct {
 	Rows       []byte
 }
 
-// A book's new subscriptions, in its order, recorded at now: unverified
+// A book's new subscriptions, in its order, recorded at now: unread (provider_read_at IS NULL)
 // awaiting their provider's read (optionally dated by started_at for pre-read
 // history reconstruction), or canceled as their source ended them. One a unique
 // key refuses is left out, its id not returned.
@@ -790,7 +781,6 @@ func (q *Queries) LandImportedSubscriptions(ctx context.Context, arg LandImporte
 			&i.ProviderAccessDefaultSnapshot,
 			&i.RailSubscriptionKey,
 			&i.CheckoutSessionID,
-			&i.ProviderEndedAt,
 			&i.ProviderReadAt,
 			&i.TermsSource,
 			&i.TermsPriceID,
@@ -810,7 +800,6 @@ func (q *Queries) LandImportedSubscriptions(ctx context.Context, arg LandImporte
 			&i.CalendarAnchorAt,
 			&i.CancelAtPeriodEnd,
 			&i.SubStatus,
-			&i.SyncStatus,
 		); err != nil {
 			return nil, err
 		}
@@ -854,7 +843,7 @@ func (q *Queries) ListImportsOfSubscriptions(ctx context.Context, arg ListImport
 }
 
 const lockImportSubscriptions = `-- name: LockImportSubscriptions :many
-SELECT id, status, sub_status, sync_status, provider_read_at, started_at, ended_at, price_id, product_id FROM billing.subscriptions
+SELECT id, status, sub_status, provider_read_at, started_at, ended_at, price_id, product_id FROM billing.subscriptions
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[]) AND deleted_at IS NULL
 ORDER BY id
 FOR NO KEY UPDATE
@@ -869,7 +858,6 @@ type LockImportSubscriptionsRow struct {
 	ID             uuid.UUID
 	Status         string
 	SubStatus      *string
-	SyncStatus     string
 	ProviderReadAt *time.Time
 	StartedAt      *time.Time
 	EndedAt        *time.Time
@@ -892,7 +880,6 @@ func (q *Queries) LockImportSubscriptions(ctx context.Context, arg LockImportSub
 			&i.ID,
 			&i.Status,
 			&i.SubStatus,
-			&i.SyncStatus,
 			&i.ProviderReadAt,
 			&i.StartedAt,
 			&i.EndedAt,
@@ -912,7 +899,7 @@ func (q *Queries) LockImportSubscriptions(ctx context.Context, arg LockImportSub
 const resolveImportedSchedule = `-- name: ResolveImportedSchedule :many
 UPDATE billing.subscriptions SET rail_subscription_id = $1::text, row_version = row_version + 1, updated_at = now()
 WHERE merchant_id = $2::uuid AND id = $3::uuid AND rail_subscription_id IS NULL AND deleted_at IS NULL
-RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end, sub_status, sync_status
+RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end, sub_status
 `
 
 type ResolveImportedScheduleParams struct {
@@ -962,7 +949,6 @@ func (q *Queries) ResolveImportedSchedule(ctx context.Context, arg ResolveImport
 			&i.ProviderAccessDefaultSnapshot,
 			&i.RailSubscriptionKey,
 			&i.CheckoutSessionID,
-			&i.ProviderEndedAt,
 			&i.ProviderReadAt,
 			&i.TermsSource,
 			&i.TermsPriceID,
@@ -982,7 +968,6 @@ func (q *Queries) ResolveImportedSchedule(ctx context.Context, arg ResolveImport
 			&i.CalendarAnchorAt,
 			&i.CancelAtPeriodEnd,
 			&i.SubStatus,
-			&i.SyncStatus,
 		); err != nil {
 			return nil, err
 		}

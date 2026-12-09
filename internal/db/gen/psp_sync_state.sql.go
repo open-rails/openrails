@@ -82,8 +82,15 @@ SELECT EXISTS (
       AND s.collection_policy <> 'engine'
       AND s.rail_subscription_id IS NOT NULL
       AND s.status <> 'ended'
-      AND s.sync_status = 'unverified'
       AND s.provider_read_at IS NOT NULL
+      AND s.current_period_ends_at IS NULL
+      AND NOT EXISTS (
+          SELECT 1 FROM billing.psp_reads r
+          WHERE r.merchant_id = s.merchant_id
+            AND r.subscription_id = s.id
+            AND 'unverified' = ANY(r.reasons)
+            AND r.attempts > 0
+      )
 )::boolean
 `
 
@@ -111,7 +118,14 @@ SELECT EXISTS (
       AND s.rail_subscription_id IS NOT NULL
       AND s.status IN ('active', 'past_due')
       AND s.provider_read_at IS NULL
-      AND s.sync_status <> 'unconfirmed'
+      AND NOT EXISTS (
+          SELECT 1 FROM billing.psp_reads r
+          WHERE r.merchant_id = s.merchant_id
+            AND r.subscription_id = s.id
+            AND 'unverified' = ANY(r.reasons)
+            AND r.last_read_at IS NOT NULL
+            AND r.last_error IS NULL
+      )
       AND NOT EXISTS (
           SELECT 1 FROM billing.import_records r
           WHERE r.merchant_id = s.merchant_id
@@ -128,8 +142,8 @@ type HasUnreadLiveSubscriptionsParams struct {
 }
 
 // Whether any live provider-run subscription with a provider handle on the PSP
-// still awaits its initial provider read (excluding rows already marked
-// unconfirmed or unresolved after a provider read such as E_RESOURCE_NOT_FOUND).
+// still awaits its initial provider read (excluding rows already parked after
+// an inconclusive read or marked unresolved such as E_RESOURCE_NOT_FOUND).
 func (q *Queries) HasUnreadLiveSubscriptions(ctx context.Context, arg HasUnreadLiveSubscriptionsParams) (bool, error) {
 	row := q.db.QueryRow(ctx, hasUnreadLiveSubscriptions, arg.MerchantID, arg.PspID)
 	var column_1 bool
@@ -142,7 +156,9 @@ SELECT s.id, s.current_period_ends_at
 FROM billing.subscriptions s
 WHERE s.merchant_id = $1::uuid AND s.psp_id = $2::uuid
   AND s.deleted_at IS NULL AND s.collection_policy <> 'engine' AND s.rail_subscription_id IS NOT NULL
-  AND (s.sync_status <> 'verified'
+  AND (s.provider_read_at IS NULL
+       OR EXISTS (SELECT 1 FROM billing.psp_reads r
+                  WHERE r.merchant_id = s.merchant_id AND r.subscription_id = s.id AND 'unverified' = ANY(r.reasons))
        OR s.status = 'past_due'
        OR (s.status = 'active' AND NOT s.cancel_at_period_end
            AND ((s.rail = 'nmi' AND s.current_period_ends_at < $3::timestamptz)
@@ -207,8 +223,15 @@ WHERE s.merchant_id = $1::uuid
   AND s.id = ANY($3::uuid[])
   AND s.deleted_at IS NULL
   AND s.status <> 'ended'
-  AND s.sync_status = 'unverified'
   AND s.provider_read_at IS NOT NULL
+  AND s.current_period_ends_at IS NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.psp_reads r
+      WHERE r.merchant_id = s.merchant_id
+        AND r.subscription_id = s.id
+        AND 'unverified' = ANY(r.reasons)
+        AND r.attempts > 0
+  )
 `
 
 type ListHotWindowUnsettledByIDsParams struct {
@@ -218,7 +241,7 @@ type ListHotWindowUnsettledByIDsParams struct {
 }
 
 // Subset of ids still awaiting Phase 2a hot-window history settlement
-// (provider_read_at IS NOT NULL, status='unverified', unverified_reason='awaiting_provider').
+// (provider_read_at IS NOT NULL, current_period_ends_at IS NULL, not parked).
 func (q *Queries) ListHotWindowUnsettledByIDs(ctx context.Context, arg ListHotWindowUnsettledByIDsParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, listHotWindowUnsettledByIDs, arg.MerchantID, arg.PspID, arg.Ids)
 	if err != nil {
@@ -248,8 +271,15 @@ WHERE s.merchant_id = $1::uuid
   AND s.collection_policy <> 'engine'
   AND s.rail_subscription_id IS NOT NULL
   AND s.status <> 'ended'
-  AND s.sync_status = 'unverified'
   AND s.provider_read_at IS NOT NULL
+  AND s.current_period_ends_at IS NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.psp_reads r
+      WHERE r.merchant_id = s.merchant_id
+        AND r.subscription_id = s.id
+        AND 'unverified' = ANY(r.reasons)
+        AND r.attempts > 0
+  )
   AND s.id > $3::uuid
 ORDER BY s.id
 LIMIT $4::int
@@ -295,9 +325,27 @@ WITH awaiting AS MATERIALIZED (
     SELECT s.id, s.psp_id
     FROM billing.subscriptions s
     WHERE s.merchant_id = $1::uuid AND s.deleted_at IS NULL AND s.collection_policy <> 'engine'
-      AND ((s.sync_status = 'unverified' AND s.status <> 'ended')
-           OR (s.status = 'active' AND s.sync_status = 'verified' AND NOT s.cancel_at_period_end AND s.current_period_ends_at <= $2::timestamptz
-               AND EXISTS (SELECT 1 FROM billing.psp_sync_state f WHERE f.merchant_id = s.merchant_id AND f.psp_id = s.psp_id AND f.stale_since IS NOT NULL)))
+      AND (
+          (s.status <> 'ended' AND (
+              s.provider_read_at IS NULL
+              OR EXISTS (
+                  SELECT 1 FROM billing.psp_reads r
+                  WHERE r.merchant_id = s.merchant_id
+                    AND r.subscription_id = s.id
+                    AND 'unverified' = ANY(r.reasons)
+                    AND (r.last_read_at IS NULL OR r.last_error IS NOT NULL)
+              )
+          ))
+          OR (s.status = 'active' AND s.provider_read_at IS NOT NULL AND NOT s.cancel_at_period_end AND s.current_period_ends_at <= $2::timestamptz
+              AND NOT EXISTS (
+                  SELECT 1 FROM billing.psp_reads r
+                  WHERE r.merchant_id = s.merchant_id
+                    AND r.subscription_id = s.id
+                    AND 'unverified' = ANY(r.reasons)
+                    AND r.last_read_at IS NOT NULL AND r.last_error IS NULL
+              )
+              AND EXISTS (SELECT 1 FROM billing.psp_sync_state f WHERE f.merchant_id = s.merchant_id AND f.psp_id = s.psp_id AND f.stale_since IS NOT NULL))
+      )
 ), levels AS (
     SELECT DISTINCT ON (l.subscription_id, l.subscription_item_id)
            a.psp_id, l.subscription_id, l.subscription_item_id, l.currency, l.mrr
@@ -331,9 +379,10 @@ type ListPSPAwaitingRow struct {
 	Mrr           int64
 }
 
-// What awaits each PSP at now, per currency: its subscriptions unverified
-// awaiting it, and, while it is stale, its active ones whose renewal came due,
-// at their level (neither has a cancel open).
+// What awaits each PSP at now, per currency: its subscriptions awaiting an
+// initial or verification read (never answered or failed), and, while it is
+// stale, its active ones whose renewal came due, at their level (neither has a
+// cancel open).
 func (q *Queries) ListPSPAwaiting(ctx context.Context, arg ListPSPAwaitingParams) ([]ListPSPAwaitingRow, error) {
 	rows, err := q.db.Query(ctx, listPSPAwaiting, arg.MerchantID, arg.Now)
 	if err != nil {
@@ -646,94 +695,6 @@ func (q *Queries) MarkPSPStaleNotified(ctx context.Context, arg MarkPSPStaleNoti
 	return result.RowsAffected(), nil
 }
 
-const markSubscriptionsUnconfirmed = `-- name: MarkSubscriptionsUnconfirmed :many
-UPDATE billing.subscriptions
-SET sync_status = 'unconfirmed', updated_at = $1::timestamptz
-WHERE merchant_id = $2::uuid AND id = ANY($3::uuid[])
-  AND sync_status = 'unverified' AND deleted_at IS NULL
-RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end, sub_status, sync_status
-`
-
-type MarkSubscriptionsUnconfirmedParams struct {
-	ReadAt     time.Time
-	MerchantID uuid.UUID
-	Ids        []uuid.UUID
-}
-
-// A read of the provider that could not tell: the unverified rows it read
-// are unconfirmed, no longer awaiting it. Leaving row_version unchanged
-// matches StampProviderRead.
-func (q *Queries) MarkSubscriptionsUnconfirmed(ctx context.Context, arg MarkSubscriptionsUnconfirmedParams) ([]BillingSubscription, error) {
-	rows, err := q.db.Query(ctx, markSubscriptionsUnconfirmed, arg.ReadAt, arg.MerchantID, arg.Ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingSubscription
-	for rows.Next() {
-		var i BillingSubscription
-		if err := rows.Scan(
-			&i.ID,
-			&i.PriceID,
-			&i.ProductID,
-			&i.Status,
-			&i.Rail,
-			&i.CollectionPolicy,
-			&i.CardSubscription,
-			&i.RailSubscriptionID,
-			&i.PaymentMethodID,
-			&i.CurrentPeriodStartsAt,
-			&i.CurrentPeriodEndsAt,
-			&i.StartedAt,
-			&i.EndedAt,
-			&i.CanceledAt,
-			&i.CancelType,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.TierGroup,
-			&i.DeletionScheduledAt,
-			&i.MerchantID,
-			&i.CustomerID,
-			&i.PspID,
-			&i.DeletedAt,
-			&i.RowVersion,
-			&i.AccessDurationHoursSnapshot,
-			&i.Quantity,
-			&i.ProviderAccessDefaultSnapshot,
-			&i.RailSubscriptionKey,
-			&i.CheckoutSessionID,
-			&i.ProviderEndedAt,
-			&i.ProviderReadAt,
-			&i.TermsSource,
-			&i.TermsPriceID,
-			&i.TermsAmount,
-			&i.TermsCurrency,
-			&i.TermsCadenceHours,
-			&i.TermsCadenceMonths,
-			&i.TermsAnchorAt,
-			&i.TermsDueAt,
-			&i.RailState,
-			&i.PendingFromPriceID,
-			&i.PendingPriceID,
-			&i.PendingQuantity,
-			&i.PendingEffectiveAt,
-			&i.PendingAt,
-			&i.TierChangeReceipt,
-			&i.CalendarAnchorAt,
-			&i.CancelAtPeriodEnd,
-			&i.SubStatus,
-			&i.SyncStatus,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const openImportedPSPEpisodes = `-- name: OpenImportedPSPEpisodes :exec
 INSERT INTO billing.psp_sync_state (merchant_id, psp_id, stale_since)
 SELECT $1::uuid, p.psp_id, $2::timestamptz FROM unnest($3::uuid[]) AS p (psp_id)
@@ -789,7 +750,10 @@ SELECT
         AND (s.status = 'ended' OR s.cancel_at_period_end) AND s.canceled_at > $3::timestamptz AND s.canceled_at <= $4::timestamptz)::bigint AS canceled,
     (SELECT count(*) FROM billing.subscriptions s
       WHERE s.merchant_id = $1::uuid AND s.psp_id = $2::uuid AND s.deleted_at IS NULL
-        AND s.sync_status <> 'verified')::bigint AS unconfirmed
+        AND s.collection_policy <> 'engine' AND s.status <> 'ended'
+        AND (s.provider_read_at IS NULL
+             OR EXISTS (SELECT 1 FROM billing.psp_reads r
+                        WHERE r.merchant_id = s.merchant_id AND r.subscription_id = s.id AND 'unverified' = ANY(r.reasons))))::bigint AS unconfirmed
 `
 
 type PSPCatchUpSummaryParams struct {
@@ -808,7 +772,7 @@ type PSPCatchUpSummaryRow struct {
 
 // What the gap from..through hid, as the catch-up's reads recorded it: the
 // PSP's renewals paid and failed in it, its subscriptions canceled in it, and
-// those still unconfirmed.
+// those still awaiting provider verification.
 func (q *Queries) PSPCatchUpSummary(ctx context.Context, arg PSPCatchUpSummaryParams) (PSPCatchUpSummaryRow, error) {
 	row := q.db.QueryRow(ctx, pSPCatchUpSummary,
 		arg.MerchantID,

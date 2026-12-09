@@ -1304,7 +1304,6 @@ try {
             id: "sub_1",
             status: "ended",
             sub_status: "user_cancel",
-            sync_status: "verified",
           }),
           { status: 200, headers: { "Content-Type": "application/json" } }
         )
@@ -1408,7 +1407,6 @@ try {
             id: "sub_1",
             status: "ended",
             sub_status: "user_cancel",
-            sync_status: "verified",
           }),
           { status: 200, headers: { "Content-Type": "application/json" } }
         )

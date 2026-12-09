@@ -6420,14 +6420,6 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
         ["ended", "Ended", "ended"],
       ]
     )
-    assert.deepEqual(
-      statusMod.SYNC_FILTERS.map((s) => [s.value, s.label]),
-      [
-        ["all", "All"],
-        ["unverified", "Unverified"],
-        ["unconfirmed", "Unconfirmed"],
-      ]
-    )
 
     assert.equal(
       statusMod.statusLabel({
@@ -6467,14 +6459,13 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
       React.createElement(SubscriptionsPage),
       {
         pathname: "/subscriptions",
-        search: "?status=past_due&sync_status=unverified",
+        search: "?status=past_due",
         seed: (qc, services) => {
           qc.setQueryData(
             services.adminQueries.subscriptions(
               {
                 sort: "started_at",
                 status: "past_due",
-                sync_status: "unverified",
               },
               50,
               ""
@@ -6506,7 +6497,6 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
                   dunning: null,
                   status: "past_due",
                   sub_status: "awaiting_method",
-                  sync_status: "unverified",
                   cancel_at_period_end: false,
                   terms: null,
                   scheduled_change: null,
@@ -6549,7 +6539,6 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
                   dunning: null,
                   status: "active",
                   sub_status: null,
-                  sync_status: "verified",
                   cancel_at_period_end: false,
                   terms: null,
                   scheduled_change: null,
@@ -6578,10 +6567,7 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
 
     assert.ok(listHtml.includes("Past Due"))
     assert.ok(listHtml.includes("Ended"))
-    assert.ok(listHtml.includes("Sync"))
     assert.ok(listHtml.includes("Past due · Awaiting payment method"))
-    assert.ok(listHtml.includes('data-sync-indicator="unverified"'))
-    assert.equal(listHtml.includes('data-sync-indicator="verified"'), false)
 
     const historyHtml = renderWithServices(
       React.createElement(SubscriptionHistory, {
@@ -6609,8 +6595,6 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
                       to_status: "ended",
                       from_sub_status: "awaiting_method",
                       to_sub_status: "dunning_exhausted",
-                      from_sync_status: "unverified",
-                      to_sync_status: "verified",
                       from_period_end: "2026-10-01T00:00:00Z",
                       to_period_end: "2026-10-01T00:00:00Z",
                     },
@@ -6635,7 +6619,6 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
         "Past due · Awaiting payment method → Ended · Dunning exhausted"
       )
     )
-    assert.ok(historyHtml.includes("Sync: Unverified → Verified"))
 
     for (const key of [
       "Past Due",

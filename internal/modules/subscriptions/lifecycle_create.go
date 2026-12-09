@@ -268,7 +268,6 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 		AccessDurationHoursSnapshot:   price.AccessDurationHours,
 		ProviderAccessDefaultSnapshot: price.ProviderAccessDefault,
 		Status:                        models.StatusActive,
-		SyncStatus:                    models.SyncStatusVerified,
 		Rail:                          params.Rail,
 		RailSubscriptionID: func() string {
 			if params.RailSubscriptionID != nil {
@@ -322,7 +321,6 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 		}
 		subscription.Status = models.StatusEnded
 		subscription.SubStatus = &ss
-		subscription.SyncStatus = models.SyncStatusVerified
 		subscription.CancelAtPeriodEnd = false
 		subscription.CancelType = &kind
 		subscription.CanceledAt = &at

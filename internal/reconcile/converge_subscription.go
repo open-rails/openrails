@@ -50,7 +50,7 @@ func SubscriptionStateOf(sub *models.Subscription) SubscriptionState {
 		CollectionPolicy:   sub.CollectionPolicy,
 		Status:             string(sub.Status),
 		SubStatus:          subStatus,
-		SyncStatus:         string(sub.SyncStatus),
+		Unread:             sub.CollectionPolicy != models.CollectionPolicyEngine && sub.ProviderReadAt == nil,
 		CancelAtPeriodEnd:  sub.CancelAtPeriodEnd,
 		Rail:               string(sub.Rail),
 		RailSubscriptionID: sub.RailSubscriptionID,

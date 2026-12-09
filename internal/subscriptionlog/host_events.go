@@ -101,7 +101,7 @@ func recordHostEvents(ctx context.Context, q *gen.Queries, old, s *gen.BillingSu
 		emittedSpecific = true
 	}
 
-	otherChanged := old.Status != s.Status || !sameText(old.SubStatus, s.SubStatus) || old.SyncStatus != s.SyncStatus || old.CancelAtPeriodEnd != s.CancelAtPeriodEnd || !sameTime(old.CurrentPeriodEndsAt, s.CurrentPeriodEndsAt)
+	otherChanged := old.Status != s.Status || !sameText(old.SubStatus, s.SubStatus) || old.CancelAtPeriodEnd != s.CancelAtPeriodEnd || !sameTime(old.CurrentPeriodEndsAt, s.CurrentPeriodEndsAt)
 	if termsChanged || (!emittedSpecific && otherChanged) {
 		if err := emit(billing.HostEventSubscriptionUpdated, "subscription.updated:"+s.ID.String()+":"+ver); err != nil {
 			return err
@@ -147,7 +147,6 @@ func record(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription
 		CustomerID:            billing.CustomerID(s.CustomerID),
 		ProductID:             billing.ProductID(s.ProductID),
 		Status:                billing.SubscriptionStatus(s.Status),
-		SyncStatus:            billing.RecordSyncStatus(s.SyncStatus),
 		CancelAtPeriodEnd:     s.CancelAtPeriodEnd,
 		Quantity:              s.Quantity,
 		CurrentPeriodStartsAt: s.CurrentPeriodStartsAt,

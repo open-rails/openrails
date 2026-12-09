@@ -625,8 +625,8 @@ func testMultiItemMRRQueriesAndGuards(t *testing.T) {
 			return err
 		}
 		if err := tx.QueryRow(ctx,
-			"INSERT INTO billing.subscriptions (merchant_id, customer_id, product_id, price_id, status, sync_status, rail, collection_policy, card_subscription, rail_subscription_id, psp_id, started_at, current_period_starts_at, current_period_ends_at, created_at, updated_at)"+
-				" VALUES ($1, $2, $3, $4, 'active', 'unverified', 'stripe', 'provider', false, 'sub_prov_multi_1', $5, $6, $6, $7, $6, $6) RETURNING id",
+			"INSERT INTO billing.subscriptions (merchant_id, customer_id, product_id, price_id, status, rail, collection_policy, card_subscription, rail_subscription_id, psp_id, started_at, current_period_starts_at, current_period_ends_at, created_at, updated_at)"+
+				" VALUES ($1, $2, $3, $4, 'active', 'stripe', 'provider', false, 'sub_prov_multi_1', $5, $6, $6, $7, $6, $6) RETURNING id",
 			mid, cust2, baseProdID, basePriceID, pspID, t0, periodEnd).Scan(&provSubID); err != nil {
 			return err
 		}

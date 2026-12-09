@@ -18,7 +18,6 @@ WITH changes AS (
            c.kind, COALESCE(c.decision, '')::text AS reason,
            COALESCE(c.from_status, '')::text AS from_status, COALESCE(c.to_status, '')::text AS to_status,
            COALESCE(c.from_sub_status, '')::text AS from_sub_status, COALESCE(c.to_sub_status, '')::text AS to_sub_status,
-           COALESCE(c.from_sync_status, '')::text AS from_sync_status, COALESCE(c.to_sync_status, '')::text AS to_sync_status,
            COALESCE(c.cancel_type, '')::text AS cancel_type,
            c.from_current_period_ends_at AS from_period_end, c.to_current_period_ends_at AS to_period_end,
            ''::text AS category, ''::text AS decline_cause, ''::text AS action, ''::text AS observed_via, ''::text AS origin,
@@ -40,7 +39,7 @@ WITH changes AS (
            a.kind, COALESCE(a.reason, '')::text AS reason,
            ''::text AS from_status, ''::text AS to_status,
            ''::text AS from_sub_status, ''::text AS to_sub_status,
-           ''::text AS from_sync_status, ''::text AS to_sync_status, ''::text AS cancel_type,
+           ''::text AS cancel_type,
            NULL::timestamptz AS from_period_end, NULL::timestamptz AS to_period_end,
            a.outcome AS category, COALESCE(a.decline_cause, '')::text AS decline_cause, COALESCE(a.action, '')::text AS action, a.observed_via, a.source AS origin,
            a.action_id AS operation_id, a.invoice_id, a.payment_id,
@@ -61,7 +60,7 @@ WITH changes AS (
            i.intent_type AS kind, COALESCE(i.last_failure_reason, '')::text AS reason,
            ''::text AS from_status, ''::text AS to_status,
            ''::text AS from_sub_status, ''::text AS to_sub_status,
-           ''::text AS from_sync_status, ''::text AS to_sync_status, ''::text AS cancel_type,
+           ''::text AS cancel_type,
            NULL::timestamptz AS from_period_end, NULL::timestamptz AS to_period_end,
            i.status AS category, ''::text AS decline_cause, ''::text AS action, ''::text AS observed_via, ''::text AS origin,
            i.id AS operation_id, NULL::uuid AS invoice_id, NULL::uuid AS payment_id,
@@ -78,9 +77,9 @@ WITH changes AS (
            OR (i.created_at, 3::int, i.id) < ($4::timestamptz, $5::int, $6::uuid))
     ORDER BY i.created_at DESC, i.id DESC LIMIT $1::int
 )
-SELECT source, id, at, recorded_at, kind, reason, from_status, to_status, from_sub_status, to_sub_status, from_sync_status, to_sync_status, cancel_type, from_period_end, to_period_end, category, decline_cause, action, observed_via, origin, operation_id, invoice_id, payment_id, renewal_due_at, payment_method_id, psp_id, amount, currency, executed_at, attribution_origin, actor, executor, from_payment_method_id, to_payment_method_id, from_grace_ends_at, to_grace_ends_at, from_price_id, to_price_id, price_migration_id FROM changes
-UNION ALL SELECT source, id, at, recorded_at, kind, reason, from_status, to_status, from_sub_status, to_sub_status, from_sync_status, to_sync_status, cancel_type, from_period_end, to_period_end, category, decline_cause, action, observed_via, origin, operation_id, invoice_id, payment_id, renewal_due_at, payment_method_id, psp_id, amount, currency, executed_at, attribution_origin, actor, executor, from_payment_method_id, to_payment_method_id, from_grace_ends_at, to_grace_ends_at, from_price_id, to_price_id, price_migration_id FROM attempts
-UNION ALL SELECT source, id, at, recorded_at, kind, reason, from_status, to_status, from_sub_status, to_sub_status, from_sync_status, to_sync_status, cancel_type, from_period_end, to_period_end, category, decline_cause, action, observed_via, origin, operation_id, invoice_id, payment_id, renewal_due_at, payment_method_id, psp_id, amount, currency, executed_at, attribution_origin, actor, executor, from_payment_method_id, to_payment_method_id, from_grace_ends_at, to_grace_ends_at, from_price_id, to_price_id, price_migration_id FROM operations
+SELECT source, id, at, recorded_at, kind, reason, from_status, to_status, from_sub_status, to_sub_status, cancel_type, from_period_end, to_period_end, category, decline_cause, action, observed_via, origin, operation_id, invoice_id, payment_id, renewal_due_at, payment_method_id, psp_id, amount, currency, executed_at, attribution_origin, actor, executor, from_payment_method_id, to_payment_method_id, from_grace_ends_at, to_grace_ends_at, from_price_id, to_price_id, price_migration_id FROM changes
+UNION ALL SELECT source, id, at, recorded_at, kind, reason, from_status, to_status, from_sub_status, to_sub_status, cancel_type, from_period_end, to_period_end, category, decline_cause, action, observed_via, origin, operation_id, invoice_id, payment_id, renewal_due_at, payment_method_id, psp_id, amount, currency, executed_at, attribution_origin, actor, executor, from_payment_method_id, to_payment_method_id, from_grace_ends_at, to_grace_ends_at, from_price_id, to_price_id, price_migration_id FROM attempts
+UNION ALL SELECT source, id, at, recorded_at, kind, reason, from_status, to_status, from_sub_status, to_sub_status, cancel_type, from_period_end, to_period_end, category, decline_cause, action, observed_via, origin, operation_id, invoice_id, payment_id, renewal_due_at, payment_method_id, psp_id, amount, currency, executed_at, attribution_origin, actor, executor, from_payment_method_id, to_payment_method_id, from_grace_ends_at, to_grace_ends_at, from_price_id, to_price_id, price_migration_id FROM operations
 ORDER BY at DESC, source DESC, id DESC LIMIT $1::int
 `
 
@@ -104,8 +103,6 @@ type ListSubscriptionHistoryRow struct {
 	ToStatus            string
 	FromSubStatus       string
 	ToSubStatus         string
-	FromSyncStatus      string
-	ToSyncStatus        string
 	CancelType          string
 	FromPeriodEnd       *time.Time
 	ToPeriodEnd         *time.Time
@@ -164,8 +161,6 @@ func (q *Queries) ListSubscriptionHistory(ctx context.Context, arg ListSubscript
 			&i.ToStatus,
 			&i.FromSubStatus,
 			&i.ToSubStatus,
-			&i.FromSyncStatus,
-			&i.ToSyncStatus,
 			&i.CancelType,
 			&i.FromPeriodEnd,
 			&i.ToPeriodEnd,

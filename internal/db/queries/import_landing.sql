@@ -1,22 +1,22 @@
 -- name: LandImportedSubscriptions :many
--- A book's new subscriptions, in its order, recorded at now: unverified
+-- A book's new subscriptions, in its order, recorded at now: unread (provider_read_at IS NULL)
 -- awaiting their provider's read (optionally dated by started_at for pre-read
 -- history reconstruction), or canceled as their source ended them. One a unique
 -- key refuses is left out, its id not returned.
 INSERT INTO billing.subscriptions (
     id, merchant_id, customer_id, product_id, price_id,
-    access_duration_hours_snapshot, provider_access_default_snapshot, status, sub_status, sync_status,
+    access_duration_hours_snapshot, provider_access_default_snapshot, status, sub_status,
     started_at, ended_at, rail, rail_subscription_id, cancel_type, canceled_at,
     psp_id, collection_policy, card_subscription, tier_group, created_at, updated_at
 ) SELECT
     r.id, sqlc.arg(merchant_id)::uuid, r.customer_id, r.product_id, r.price_id,
-    r.access_duration_hours_snapshot, r.provider_access_default_snapshot, r.status, r.sub_status, COALESCE(NULLIF(r.sync_status, ''), 'verified'),
+    r.access_duration_hours_snapshot, r.provider_access_default_snapshot, r.status, r.sub_status,
     r.started_at, r.ended_at, r.rail, r.rail_subscription_id, r.cancel_type, r.canceled_at,
     r.psp_id, r.collection_policy, r.card_subscription,
     (SELECT p.tier_group FROM billing.products p WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.id = r.product_id FOR SHARE),
     sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz
 FROM jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS r(ord int, id uuid, customer_id uuid, product_id uuid, price_id uuid,
-    access_duration_hours_snapshot int, provider_access_default_snapshot boolean, status text, sub_status text, sync_status text, started_at timestamptz, ended_at timestamptz,
+    access_duration_hours_snapshot int, provider_access_default_snapshot boolean, status text, sub_status text, started_at timestamptz, ended_at timestamptz,
     rail text, rail_subscription_id text, cancel_type text, canceled_at timestamptz,
     psp_id uuid, collection_policy text, card_subscription boolean)
 ORDER BY r.ord
@@ -130,12 +130,11 @@ SET status = 'ended',
         WHEN 'provider' THEN 'provider_ended'
         ELSE 'legacy_unknown'
     END,
-    sync_status = 'verified',
     ended_at = e.ended_at, canceled_at = e.canceled_at, cancel_type = e.cancel_type,
     row_version = s.row_version + 1, updated_at = sqlc.arg(now)::timestamptz,
     tier_group = (SELECT p.tier_group FROM billing.products p WHERE p.merchant_id = s.merchant_id AND p.id = s.product_id FOR SHARE)
 FROM jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS e(id uuid, ended_at timestamptz, canceled_at timestamptz, cancel_type text)
-WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = e.id AND s.sync_status <> 'verified'
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = e.id
   AND s.status <> 'ended' AND s.provider_read_at IS NULL AND s.deleted_at IS NULL
 RETURNING s.*;
 
@@ -239,7 +238,7 @@ RETURNING s.*;
 -- name: LockImportSubscriptions :many
 -- The subscriptions a book changes, locked in id order: a read of their
 -- provider lands before or after the book, never between.
-SELECT id, status, sub_status, sync_status, provider_read_at, started_at, ended_at, price_id, product_id FROM billing.subscriptions
+SELECT id, status, sub_status, provider_read_at, started_at, ended_at, price_id, product_id FROM billing.subscriptions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[]) AND deleted_at IS NULL
 ORDER BY id
 FOR NO KEY UPDATE;

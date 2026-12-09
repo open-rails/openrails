@@ -36,7 +36,7 @@ type LocalSubscription struct {
 	ProductID                     uuid.UUID
 	Status                        string
 	SubStatus                     string
-	SyncStatus                    string
+	ProviderReadAt                *time.Time
 	CancelAtPeriodEnd             bool
 	Rail                          string
 	RailSubscriptionID            string
@@ -63,16 +63,16 @@ type LocalSubscription struct {
 	AcceptedScheduleSource string
 }
 
-// IsUnverified reports whether the subscription is not yet verified against its provider.
-func (s *LocalSubscription) IsUnverified() bool {
-	return s.SyncStatus != "" && s.SyncStatus != string(models.SyncStatusVerified)
+// IsUnread reports whether a non-engine subscription has not yet been read from its provider.
+func (s *LocalSubscription) IsUnread() bool {
+	return s.CollectionPolicy != models.CollectionPolicyEngine && s.ProviderReadAt == nil
 }
 
 // IsLive reports whether the subscription occupies a verified "billing relationship
 // exists" state locally. A subscription with cancel_at_period_end set is no
 // longer renewing — its billing relationship is already scheduled to end.
 func (s *LocalSubscription) IsLive() bool {
-	if s.CancelAtPeriodEnd || s.IsUnverified() {
+	if s.CancelAtPeriodEnd || s.IsUnread() {
 		return false
 	}
 	switch s.Status {
@@ -214,7 +214,7 @@ func (l *PGLocalStateLoader) LoadCustomers(ctx context.Context, provider Provide
 			ProductID:                   row.ProductID,
 			Status:                      string(row.Status),
 			SubStatus:                   models.DerefStr(row.SubStatus),
-			SyncStatus:                  row.SyncStatus,
+			ProviderReadAt:              row.ProviderReadAt,
 			CancelAtPeriodEnd:           row.CancelAtPeriodEnd,
 			Rail:                        row.Rail,
 			CollectionPolicy:            models.CollectionPolicy(row.CollectionPolicy),

@@ -168,8 +168,8 @@ func TestExpectedNewSalesIntegration(t *testing.T) {
 		renSubID := uuid.New()
 		require.NoError(t, database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
 			_, err := tx.Exec(ctx,
-				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, status, sync_status, started_at, current_period_starts_at, current_period_ends_at, rail, collection_policy, card_subscription, psp_id)
-				 VALUES ($1, $2, $3, $4, $5, 'active', 'verified', $6, $7, $8, 'nmi', 'engine', true, $9)`,
+				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, status, started_at, current_period_starts_at, current_period_ends_at, rail, collection_policy, card_subscription, psp_id)
+				 VALUES ($1, $2, $3, $4, $5, 'active', $6, $7, $8, 'nmi', 'engine', true, $9)`,
 				mid.UUID(), renSubID, custID, prodA, priceA, lookbackStart.Add(-30*24*time.Hour), lookbackStart, now.Add(30*24*time.Hour), pspID)
 			require.NoError(t, err)
 			// Earlier sale before lookback so full 91-day window is active for USD & EUR.
@@ -331,8 +331,8 @@ func TestMigration0017BackfillsApprovedRenewalAttempts(t *testing.T) {
 			{subLost, custLost, "s_m17_lost"},
 		} {
 			_, err = tx.Exec(ctx,
-				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, status, sync_status, started_at, current_period_starts_at, current_period_ends_at, provider_read_at, rail, collection_policy, card_subscription, rail_subscription_id, psp_id)
-				 VALUES ($1, $2, $3, $4, $5, 'active', 'verified', $6, $7, $8, $9, 'nmi', 'nmi_schedule', true, $10, $11)`,
+				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, status, started_at, current_period_starts_at, current_period_ends_at, provider_read_at, rail, collection_policy, card_subscription, rail_subscription_id, psp_id)
+				 VALUES ($1, $2, $3, $4, $5, 'active', $6, $7, $8, $9, 'nmi', 'nmi_schedule', true, $10, $11)`,
 				mid.UUID(), s.id, s.cust, prodID, priceID, started, c1, nextDue, now, s.ref, pspID)
 			require.NoError(t, err)
 		}

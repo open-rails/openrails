@@ -648,7 +648,8 @@ func NowItemsSQL(from, where, at string) string {
 // when the state reasons began, else when its status reason was recorded).
 func RiskNowSQL(now, customers, currencies, since string) string {
 	return `(SELECT n.merchant_id, n.subscription_id, n.customer_id, n.currency, n.product_id, n.mrr, rr.reasons,
-       COALESCE(least(CASE WHEN c.expiring THEN s.current_period_starts_at END, d.since, CASE WHEN u.id IS NOT NULL THEN s.current_period_ends_at END),
+       COALESCE(least(CASE WHEN c.expiring THEN s.current_period_starts_at END, d.since, CASE WHEN u.id IS NOT NULL THEN s.current_period_ends_at END,
+                      CASE WHEN pr.last_read_at IS NOT NULL AND pr.last_error IS NULL THEN pr.last_read_at END),
                 n.risk_at, s.started_at) AS since
   FROM ` + now + ` n
   JOIN billing.subscriptions s ON s.merchant_id = n.merchant_id AND s.id = n.subscription_id
@@ -661,11 +662,13 @@ func RiskNowSQL(now, customers, currencies, since string) string {
   LEFT JOIN billing.actions u ON u.merchant_id = s.merchant_id AND u.subscription_id = s.id AND s.collection_policy = 'engine'
    AND u.intent_type = 'subscription_collection' AND u.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
    AND u.status = 'unknown_needs_verify' AND (u.payload ->> 'previous_period_end')::timestamptz = s.current_period_ends_at
+  LEFT JOIN billing.psp_reads pr ON pr.merchant_id = s.merchant_id AND pr.subscription_id = s.id
+   AND s.collection_policy <> 'engine' AND 'unverified' = ANY(pr.reasons)
   CROSS JOIN LATERAL (SELECT (make_date(pm.card_exp_year, pm.card_exp_month, 1) + interval '1 month') AT TIME ZONE 'UTC' <= s.current_period_ends_at
-                             AND NOT (s.sync_status <> 'verified' AND s.collection_policy IN ('nmi_schedule', 'provider')) AS expiring) c
+                             AND NOT (s.collection_policy IN ('nmi_schedule', 'provider') AND (s.provider_read_at IS NULL OR pr.subscription_id IS NOT NULL)) AS expiring) c
   CROSS JOIN LATERAL (SELECT array_remove(ARRAY[n.risk_reason, CASE WHEN c.expiring THEN 'card_expiring' END,
                              CASE WHEN d.customer_id IS NOT NULL THEN 'delinquent' END,
-                             CASE WHEN u.id IS NOT NULL AND n.risk_reason IS DISTINCT FROM 'unverified' THEN 'unverified' END], NULL) AS reasons) rr
+                             CASE WHEN (u.id IS NOT NULL OR (pr.last_read_at IS NOT NULL AND pr.last_error IS NULL)) AND n.risk_reason IS DISTINCT FROM 'unverified' THEN 'unverified' END], NULL) AS reasons) rr
   WHERE n.mrr > 0 AND s.deleted_at IS NULL AND rr.reasons <> '{}')`
 }
 

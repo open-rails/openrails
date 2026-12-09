@@ -93,6 +93,59 @@ func Record(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription
 	return record(ctx, q, old, s, s.UpdatedAt, who)
 }
 
+// RecordUnverifiedRisk enters or exits the 'unverified' risk case in
+// billing.mrr_log for subscriptions whose provider read parked as inconclusive
+// (enter=true) or settled conclusively (enter=false). A subscription already
+// carrying a status risk reason (past_due / needs_payment_method) keeps it;
+// ended, period-end canceled, or deleted rows are skipped.
+func RecordUnverifiedRisk(ctx context.Context, q *gen.Queries, merchant uuid.UUID, ids []uuid.UUID, enter bool, at time.Time) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	if _, ok := q.DBTX().(pgx.Tx); !ok {
+		return ErrNoTransaction
+	}
+	subs, err := q.LockSubscriptionsForChange(ctx, gen.LockSubscriptionsForChangeParams{MerchantID: merchant, Ids: sortedUnique(ids)})
+	if err != nil {
+		return fmt.Errorf("mrr: lock subscriptions for unverified risk: %w", err)
+	}
+	var out []logRow
+	for i := range subs {
+		s := &subs[i]
+		if s.DeletedAt != nil || s.Status == "ended" || s.CancelAtPeriodEnd {
+			continue
+		}
+		if riskReason(s) != nil {
+			continue
+		}
+		latest, err := q.LatestMRRLog(ctx, gen.LatestMRRLogParams{MerchantID: merchant, SubscriptionID: s.ID})
+		if err != nil {
+			return fmt.Errorf("mrr: read %s's risk facts: %w", s.ID, err)
+		}
+		var lastRisk *gen.LatestMRRLogRow
+		for j := range latest {
+			if latest[j].Kind == "risk" {
+				lastRisk = &latest[j]
+			}
+		}
+		var was *string
+		if lastRisk != nil {
+			was = lastRisk.RiskReason
+		}
+		var want *string
+		if enter {
+			want = text("unverified")
+		}
+		if sameString(want, was) {
+			continue
+		}
+		r := newRow(s, "risk", at)
+		r.RiskReason = want
+		out = append(out, notBefore([]logRow{r}, latest)...)
+	}
+	return appendRows(ctx, q, merchant, out)
+}
+
 // RecordItems records item-level MRR diffs for s at instant at in q's
 // transaction even when no column on billing.subscriptions itself changed
 // (for example, adding, updating, or removing an add-on item). If at is zero,
@@ -347,7 +400,7 @@ func CancelReason(ctx context.Context, q *gen.Queries, merchant, subscription uu
 
 // factsDiffer reports a change of anything the MRR facts read.
 func factsDiffer(o, n *gen.BillingSubscription) bool {
-	return o.Status != n.Status || !sameString(o.SubStatus, n.SubStatus) || o.SyncStatus != n.SyncStatus || o.CancelAtPeriodEnd != n.CancelAtPeriodEnd || !sameUUID(o.PriceID, n.PriceID) || o.ProductID != n.ProductID || !sameInt32(o.Quantity, n.Quantity) ||
+	return o.Status != n.Status || !sameString(o.SubStatus, n.SubStatus) || o.CancelAtPeriodEnd != n.CancelAtPeriodEnd || !sameUUID(o.PriceID, n.PriceID) || o.ProductID != n.ProductID || !sameInt32(o.Quantity, n.Quantity) ||
 		!sameTime(o.StartedAt, n.StartedAt) || !sameTime(o.EndedAt, n.EndedAt) || !sameTime(o.CurrentPeriodStartsAt, n.CurrentPeriodStartsAt) ||
 		!sameTime(o.CurrentPeriodEndsAt, n.CurrentPeriodEndsAt) || !sameTime(o.DeletedAt, n.DeletedAt) || !sameString(o.CancelType, n.CancelType) ||
 		!sameTime(o.CanceledAt, n.CanceledAt)
@@ -533,17 +586,15 @@ func decision(s *gen.BillingSubscription, action string, base time.Time, who Who
 	return r
 }
 
-// riskReason is why s's MRR is at risk from its status: past due, needing
-// a payment method, unconfirmed by a read (awaiting its provider is our
-// stale record, not the merchant's risk); nil when healthy.
+// riskReason is why s's MRR is at risk from its status: past due or needing
+// a payment method; nil when healthy. Unverified/inconclusive provider reads
+// are evaluated from live psp_reads state in RiskNowSQL.
 func riskReason(s *gen.BillingSubscription) *string {
 	switch {
 	case s.Status == "past_due" && s.SubStatus != nil && *s.SubStatus == "awaiting_method":
 		return text("needs_payment_method")
 	case s.Status == "past_due":
 		return text("past_due")
-	case s.SyncStatus == "unconfirmed":
-		return text("unverified")
 	}
 	return nil
 }

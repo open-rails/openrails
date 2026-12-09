@@ -6944,18 +6944,6 @@
             }
           },
           {
-            "name": "sync_status",
-            "in": "query",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "unconfirmed",
-                "unverified",
-                "verified"
-              ]
-            }
-          },
-          {
             "name": "OpenRails-Expected-Merchant",
             "in": "header",
             "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
@@ -40746,14 +40734,6 @@
               }
             ]
           },
-          "sync_status": {
-            "type": "string",
-            "enum": [
-              "unconfirmed",
-              "unverified",
-              "verified"
-            ]
-          },
           "cancel_at_period_end": {
             "type": "boolean"
           },
@@ -40933,7 +40913,6 @@
           "rail_subscription_id",
           "status",
           "sub_status",
-          "sync_status",
           "cancel_at_period_end",
           "terms",
           "scheduled_change",
@@ -41644,22 +41623,6 @@
               "unpaid_cutoff",
               "upgrade",
               "user_cancel"
-            ]
-          },
-          "from_sync_status": {
-            "type": "string",
-            "enum": [
-              "unconfirmed",
-              "unverified",
-              "verified"
-            ]
-          },
-          "to_sync_status": {
-            "type": "string",
-            "enum": [
-              "unconfirmed",
-              "unverified",
-              "verified"
             ]
           },
           "decision": {

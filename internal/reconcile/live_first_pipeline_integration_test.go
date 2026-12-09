@@ -126,22 +126,27 @@ func TestPhase2aHotWindowSettlementAndOutageSafety(t *testing.T) {
 			require.NoError(t, err)
 		}
 
-		// Seed 5 Phase-1 deferred live subs (status=active, sync_status=unverified, provider_read_at=now)
-		// plus 1 unheld sub (provider_read_at=NULL, sync_status=unconfirmed) that must not block unread checks.
+		// Seed 5 Phase-1 deferred live subs (status=active, current_period_ends_at=NULL, provider_read_at=now)
+		// plus 1 unheld sub (provider_read_at=NULL, parked in psp_reads with last_read_at=now) that must not block unread checks.
 		started := now.Add(-180 * 24 * time.Hour)
-		insertSub := func(id, custID, priceID uuid.UUID, ref, syncStatus string, readAt *time.Time) {
+		insertSub := func(id, custID, priceID uuid.UUID, ref string, readAt *time.Time) {
 			_, err := tx.Exec(ctx,
-				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, status, sync_status, started_at, provider_read_at, rail, collection_policy, card_subscription, rail_subscription_id, psp_id)
-				 VALUES ($1, $2, $3, $4, $5, 'active', $6, $7, $8, 'nmi', 'nmi_schedule', true, $9, $10)`,
-				mid.UUID(), id, custID, prodID, priceID, syncStatus, started, readAt, ref, pspID)
+				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, status, started_at, provider_read_at, rail, collection_policy, card_subscription, rail_subscription_id, psp_id)
+				 VALUES ($1, $2, $3, $4, $5, 'active', $6, $7, 'nmi', 'nmi_schedule', true, $8, $9)`,
+				mid.UUID(), id, custID, prodID, priceID, started, readAt, ref, pspID)
 			require.NoError(t, err)
 		}
-		insertSub(subPaid, custPaid, priceMonthlyID, "s_paid", "unverified", &now)
-		insertSub(subDeclined, custDeclined, priceMonthlyID, "s_decl", "unverified", &now)
-		insertSub(subOverdueDeclined, custOverdueDeclined, priceMonthlyID, "s_overdue_decl", "unverified", &now)
-		insertSub(subAnnual, custAnnual, priceAnnualID, "s_ann", "unverified", &now)
-		insertSub(subUncharged, custUncharged, priceMonthlyID, "s_uncharged", "unverified", &now)
-		insertSub(subUnheld, custUnheld, priceMonthlyID, "s_unheld", "unconfirmed", nil)
+		insertSub(subPaid, custPaid, priceMonthlyID, "s_paid", &now)
+		insertSub(subDeclined, custDeclined, priceMonthlyID, "s_decl", &now)
+		insertSub(subOverdueDeclined, custOverdueDeclined, priceMonthlyID, "s_overdue_decl", &now)
+		insertSub(subAnnual, custAnnual, priceAnnualID, "s_ann", &now)
+		insertSub(subUncharged, custUncharged, priceMonthlyID, "s_uncharged", &now)
+		insertSub(subUnheld, custUnheld, priceMonthlyID, "s_unheld", nil)
+		_, err = tx.Exec(ctx,
+			`INSERT INTO `+schema+`.psp_reads (merchant_id, subscription_id, psp_id, reasons, due_at, attempts, last_read_at)
+			 VALUES ($1, $2, $3, ARRAY['unverified'], $4, 1, $5)`,
+			mid.UUID(), subUnheld, pspID, now.Add(time.Hour), now)
+		require.NoError(t, err)
 
 		// Accept ProviderTerms (as Phase 1 StreamBootstrap does).
 		require.NoError(t, observed.AcceptTerms(ctx, txdb, "nmi_subscription:s_paid", observed.Terms{
@@ -267,13 +272,15 @@ func TestPhase2aHotWindowSettlementAndOutageSafety(t *testing.T) {
 
 	// Verify hot-window settlement outcomes for all 5 deferred subs!
 	var paidStatus, declStatus, overdueDeclStatus, annStatus, unchStatus string
-	var unchSync string
+	var unchAttempts int32
+	var unchLastRead *time.Time
 	var paidEnd, annEnd *time.Time
 	require.NoError(t, database.DataPool().QueryRow(ctx, `SELECT status, current_period_ends_at FROM `+schema+`.subscriptions WHERE id = $1`, subPaid).Scan(&paidStatus, &paidEnd))
 	require.NoError(t, database.DataPool().QueryRow(ctx, `SELECT status FROM `+schema+`.subscriptions WHERE id = $1`, subDeclined).Scan(&declStatus))
 	require.NoError(t, database.DataPool().QueryRow(ctx, `SELECT status FROM `+schema+`.subscriptions WHERE id = $1`, subOverdueDeclined).Scan(&overdueDeclStatus))
 	require.NoError(t, database.DataPool().QueryRow(ctx, `SELECT status, current_period_ends_at FROM `+schema+`.subscriptions WHERE id = $1`, subAnnual).Scan(&annStatus, &annEnd))
-	require.NoError(t, database.DataPool().QueryRow(ctx, `SELECT status, sync_status FROM `+schema+`.subscriptions WHERE id = $1`, subUncharged).Scan(&unchStatus, &unchSync))
+	require.NoError(t, database.DataPool().QueryRow(ctx, `SELECT status FROM `+schema+`.subscriptions WHERE id = $1`, subUncharged).Scan(&unchStatus))
+	require.NoError(t, database.DataPool().QueryRow(ctx, `SELECT attempts, last_read_at FROM `+schema+`.psp_reads WHERE merchant_id = $1 AND subscription_id = $2`, mid.UUID(), subUncharged).Scan(&unchAttempts, &unchLastRead))
 
 	require.Equal(t, "active", paidStatus, "paid hot-window monthly sub activates")
 	require.NotNil(t, paidEnd)
@@ -286,8 +293,9 @@ func TestPhase2aHotWindowSettlementAndOutageSafety(t *testing.T) {
 	require.NotNil(t, annEnd)
 	require.True(t, annEnd.Equal(now.Add(180*24*time.Hour)))
 
-	require.Equal(t, "active", unchStatus, "short-cycle sub with zero hot-window charges must stay unconfirmed")
-	require.Equal(t, "unconfirmed", unchSync)
+	require.Equal(t, "active", unchStatus, "short-cycle sub with zero hot-window charges must stay parked for verification")
+	require.Equal(t, int32(1), unchAttempts)
+	require.NotNil(t, unchLastRead)
 
 	// H1: Because past_due/unconfirmed rows remain in ListCatchUpSubscriptions,
 	// tryCompleteHotWindowCatchUp must NOT prematurely clear stale_since and
@@ -310,9 +318,13 @@ func TestPhase2aHotWindowSettlementAndOutageSafety(t *testing.T) {
 	// Once those remaining catch-up rows are resolved (e.g. ended), the next
 	// hot-window step sees zero ListCatchUpSubscriptions and completes catch-up!
 	_, err = database.DataPool().Exec(ctx,
-		`UPDATE `+schema+`.subscriptions SET status = 'ended', sub_status = 'user_cancel', cancel_type = 'user', sync_status = 'verified', ended_at = $2
+		`UPDATE `+schema+`.subscriptions SET status = 'ended', sub_status = 'user_cancel', cancel_type = 'user', ended_at = $2, provider_read_at = COALESCE(provider_read_at, $2)
 		 WHERE merchant_id = $1 AND id = ANY($3::uuid[])`,
 		mid.UUID(), now, []uuid.UUID{subDeclined, subOverdueDeclined, subUncharged, subUnheld})
+	require.NoError(t, err)
+	_, err = database.DataPool().Exec(ctx,
+		`DELETE FROM `+schema+`.psp_reads WHERE merchant_id = $1 AND subscription_id = ANY($2::uuid[])`,
+		mid.UUID(), []uuid.UUID{subDeclined, subOverdueDeclined, subUncharged, subUnheld})
 	require.NoError(t, err)
 	runStep(stepCursor, now, time.Second)
 
@@ -424,17 +436,22 @@ func TestInitialImportDeferGateAndUnsettledFilter(t *testing.T) {
 		require.NoError(t, err)
 		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.customers (merchant_id, id) VALUES ($1, $2)`, mid.UUID(), custID)
 		require.NoError(t, err)
-		insertSub := func(id uuid.UUID, ref, syncStatus string, readAt *time.Time) {
+		insertSub := func(id uuid.UUID, ref string, readAt *time.Time) {
 			started := now.Add(-30 * 24 * time.Hour)
 			_, err := tx.Exec(ctx,
-				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, status, sync_status, started_at, provider_read_at, rail, collection_policy, card_subscription, rail_subscription_id, psp_id)
-				 VALUES ($1, $2, $3, $4, 'active', $5, $6, $7, 'nmi', 'nmi_schedule', true, $8, $9)`,
-				mid.UUID(), id, custID, prodID, syncStatus, started, readAt, ref, pspID)
+				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, status, started_at, provider_read_at, rail, collection_policy, card_subscription, rail_subscription_id, psp_id)
+				 VALUES ($1, $2, $3, $4, 'active', $5, $6, 'nmi', 'nmi_schedule', true, $7, $8)`,
+				mid.UUID(), id, custID, prodID, started, readAt, ref, pspID)
 			require.NoError(t, err)
 		}
-		insertSub(subDeferred, "s_def", "unverified", &now)
-		insertSub(subCheckout, "s_chk", "unverified", nil)
-		insertSub(subUnconfirmed, "s_unc", "unconfirmed", &now)
+		insertSub(subDeferred, "s_def", &now)
+		insertSub(subCheckout, "s_chk", nil)
+		insertSub(subUnconfirmed, "s_unc", &now)
+		_, err = tx.Exec(ctx,
+			`INSERT INTO `+schema+`.psp_reads (merchant_id, subscription_id, psp_id, reasons, due_at, attempts, last_read_at)
+			 VALUES ($1, $2, $3, ARRAY['unverified'], $4, 1, $5)`,
+			mid.UUID(), subUnconfirmed, pspID, now.Add(time.Hour), now)
+		require.NoError(t, err)
 
 		got, err := q.ListHotWindowUnsettledByIDs(ctx, gen.ListHotWindowUnsettledByIDsParams{
 			MerchantID: mid.UUID(), PspID: pspID, Ids: []uuid.UUID{subDeferred, subCheckout, subUnconfirmed},
@@ -478,8 +495,8 @@ func TestRecordScheduleAttemptsCycleAnchorUnverified(t *testing.T) {
 		require.NoError(t, err)
 		started := now.Add(-60 * 24 * time.Hour)
 		_, err = tx.Exec(ctx,
-			`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, status, sync_status, started_at, provider_read_at, rail, collection_policy, card_subscription, rail_subscription_id, psp_id)
-			 VALUES ($1, $2, $3, $4, $5, 'active', 'unverified', $6, $7, 'nmi', 'nmi_schedule', true, 's_retry', $8)`,
+			`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, status, started_at, provider_read_at, rail, collection_policy, card_subscription, rail_subscription_id, psp_id)
+			 VALUES ($1, $2, $3, $4, $5, 'active', $6, $7, 'nmi', 'nmi_schedule', true, 's_retry', $8)`,
 			mid.UUID(), subID, custID, prodID, priceID, started, now, pspID)
 		require.NoError(t, err)
 		return observed.AcceptTerms(ctx, txdb, "nmi_subscription:s_retry", observed.Terms{
@@ -628,8 +645,8 @@ func TestRecordScheduleAttemptsHistoricalRenewalsAndRecovery(t *testing.T) {
 		}
 		insertSub := func(id, custID uuid.UUID, ref string, started time.Time) {
 			_, err := tx.Exec(ctx,
-				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, status, sync_status, started_at, provider_read_at, rail, collection_policy, card_subscription, rail_subscription_id, psp_id)
-				 VALUES ($1, $2, $3, $4, $5, 'active', 'unverified', $6, $7, 'nmi', 'nmi_schedule', true, $8, $9)`,
+				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, status, started_at, provider_read_at, rail, collection_policy, card_subscription, rail_subscription_id, psp_id)
+				 VALUES ($1, $2, $3, $4, $5, 'active', $6, $7, 'nmi', 'nmi_schedule', true, $8, $9)`,
 				mid.UUID(), id, custID, prodID, priceID, started, now, ref, pspID)
 			require.NoError(t, err)
 			require.NoError(t, observed.AcceptTerms(ctx, txdb, "nmi_subscription:"+ref, observed.Terms{
@@ -675,7 +692,7 @@ func TestRecordScheduleAttemptsHistoricalRenewalsAndRecovery(t *testing.T) {
 	// Simulate Phase 2a settlement (subRenewed now verified with current_period_ends_at = nextDue),
 	// then Phase 2b pulls an older historical renewal at cycle3 (before cutoff).
 	_, err = database.DataPool().Exec(ctx,
-		`UPDATE `+schema+`.subscriptions SET sync_status = 'verified', current_period_starts_at = $3, current_period_ends_at = $4
+		`UPDATE `+schema+`.subscriptions SET current_period_starts_at = $3, current_period_ends_at = $4
 		 WHERE merchant_id = $1 AND id = $2`,
 		mid.UUID(), subRenewed, cycle1, nextDue)
 	require.NoError(t, err)

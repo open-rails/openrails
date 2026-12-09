@@ -117,14 +117,6 @@ func subscriptionHistoryEntry(subscription billing.SubscriptionID, row gen.ListS
 			ss := billing.SubscriptionSubStatus(row.ToSubStatus)
 			out.Transition.ToSubStatus = &ss
 		}
-		if row.FromSyncStatus != "" {
-			ss := billing.RecordSyncStatus(row.FromSyncStatus)
-			out.Transition.FromSyncStatus = &ss
-		}
-		if row.ToSyncStatus != "" {
-			ss := billing.RecordSyncStatus(row.ToSyncStatus)
-			out.Transition.ToSyncStatus = &ss
-		}
 	case row.Source == 2:
 		out.Kind = "payment_attempt"
 		amount, err := moneyutil.FormatMoney(row.Amount, row.Currency)

@@ -606,6 +606,7 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 							Attempts:       m.Attempts,
 							Imported:       m.Imported,
 							Preparatory:    m.Preparatory,
+							Verifying:      m.Verifying,
 						}
 						streamImported = streamImported || m.Imported
 					}
@@ -1065,7 +1066,7 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 	q := v.DB.Gen(ctx)
 	var roster []RemoteSubscription
 	byID := make(map[uuid.UUID]gen.ListDuePSPReadsRow, len(due))
-	unverified := make(map[uuid.UUID]bool, len(due))
+	needsVerify := make(map[uuid.UUID]bool, len(due))
 	repo := subscriptions.NewSubscriptionRepo(v.DB)
 	var subs, charged []*models.Subscription
 	subByID := make(map[uuid.UUID]*models.Subscription, len(due))
@@ -1085,7 +1086,7 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 			charged = append(charged, sub)
 			continue
 		}
-		unverified[sub.ID] = sub.IsUnverified()
+		needsVerify[sub.ID] = row.Verifying || (liveStatus(sub.Status) && (sub.ProviderReadAt == nil || sub.CurrentPeriodEndsAt == nil))
 		subs = append(subs, sub)
 	}
 	charges, err := importCharges(ctx, q, mid.UUID(), charged)
@@ -1175,10 +1176,10 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 				}
 			}
 		case TraitsFor(provider).SettlesFullRead:
-			if read.Unheld && unverified[sub.ID] {
+			if read.Unheld && needsVerify[sub.ID] {
 				read.Err = recordProviderRecordAbsent(ctx, q, sub)
 			}
-			if read.Err == nil && (!read.Unheld || row.Imported || !unverified[sub.ID]) {
+			if read.Err == nil && (!read.Unheld || row.Imported || !needsVerify[sub.ID]) {
 				read.Err = settlePSPRead(ctx, v.DB, lc, sub, read, now)
 			}
 		}
@@ -1203,12 +1204,14 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 	// A live subscription is decided from its read as the verifier decides
 	// any. A decision read on a rail with overdue-cycle settlement then
 	// settles its overdue cycles.
+	var conclusive map[uuid.UUID]bool
 	if len(live) > 0 {
 		var settler OverdueCycleSettler
 		if s, ok := reader.(OverdueCycleSettler); ok && mode != readFull {
 			settler = s
 		}
-		undecided, err := applyVerified(ctx, v.DB, lc, live, snaps, now, settler)
+		var undecided map[uuid.UUID]error
+		conclusive, undecided, err = applyVerified(ctx, v.DB, lc, live, snaps, now, settler)
 		if err != nil {
 			return nil, err
 		}
@@ -1265,7 +1268,7 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 		cause     error
 		permanent bool
 	}
-	var done, inconclusive, deferredVerify, abandoned []uuid.UUID
+	var done, inconclusive, abandoned []uuid.UUID
 	var abandonedRows []abandonedRow
 	for _, row := range due {
 		id := row.SubscriptionID
@@ -1275,13 +1278,16 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 		case charge && cause == nil:
 			continue // its resolution took it off the queue
 		case settled[id]:
-			done = append(done, id)
-			if unverified[id] {
+			if needsVerify[id] && !conclusive[id] {
 				if reads[id] != nil && reads[id].TransactionsDeferred {
-					deferredVerify = append(deferredVerify, id)
-				} else {
+					done = append(done, id)
+				} else if sub := subByID[id]; sub != nil && liveStatus(sub.Status) {
 					inconclusive = append(inconclusive, id)
+				} else {
+					done = append(done, id)
 				}
+			} else {
+				done = append(done, id)
 			}
 			continue
 		case settlementErr[id] != nil:
@@ -1327,38 +1333,38 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 		}
 		v.Log.WarnContext(ctx, "psp reads: abandoned non-retryable rows", "psp_id", psp, "rows", len(abandoned))
 	}
-	if len(done) > 0 {
+	if len(done) > 0 || len(inconclusive) > 0 {
 		// Its customer converges on what the read settled: a duplicate pair
 		// waits for both reads (ConDuplicateSubscriptions).
 		customers := map[uuid.UUID]bool{}
 		for _, sub := range append(subs, charged...) {
-			if slices.Contains(done, sub.ID) {
+			if slices.Contains(done, sub.ID) || slices.Contains(inconclusive, sub.ID) {
 				customers[sub.CustomerID] = true
 			}
 		}
 		if err := v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			txdb := v.DB.NewWithPgxTx(tx)
 			q := txdb.Gen(ctx)
-			if err := q.SettlePSPReads(ctx, gen.SettlePSPReadsParams{MerchantID: mid.UUID(), Ids: done, FullRead: full}); err != nil {
-				return err
+			if len(done) > 0 {
+				if err := q.SettlePSPReads(ctx, gen.SettlePSPReadsParams{MerchantID: mid.UUID(), Ids: done, FullRead: full}); err != nil {
+					return err
+				}
+				if err := mrrhistory.RecordUnverifiedRisk(ctx, q, mid.UUID(), done, false, now); err != nil {
+					return err
+				}
 			}
-			// A row still unverified keeps its verification: read again in
-			// an hour.
+			// A live row the provider read could not settle keeps a
+			// verification read in billing.psp_reads: read again in an hour.
 			if len(inconclusive) > 0 {
-				if _, err := subscriptionlog.Write(ctx, q, mid.UUID(), inconclusive, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-					return q.MarkSubscriptionsUnconfirmed(ctx, gen.MarkSubscriptionsUnconfirmedParams{MerchantID: mid.UUID(), Ids: inconclusive, ReadAt: now})
+				if err := q.ParkInconclusivePSPReads(ctx, gen.ParkInconclusivePSPReadsParams{
+					MerchantID: mid.UUID(),
+					Ids:        inconclusive,
+					ReadAt:     now,
+					DueAt:      now.Add(time.Hour),
 				}); err != nil {
 					return err
 				}
-				if err := q.DeferPSPReads(ctx, gen.DeferPSPReadsParams{MerchantID: mid.UUID(), Ids: inconclusive, ReadAt: now, DueAt: now.Add(time.Hour), FullRead: false}); err != nil {
-					return err
-				}
-			}
-			// A live row whose transactions were deferred to Phase 2a keeps
-			// awaiting_provider; any remaining verification-only queue entry
-			// waits for hot-window history instead of firing Verify immediately.
-			if len(deferredVerify) > 0 {
-				if err := q.DeferPSPReads(ctx, gen.DeferPSPReadsParams{MerchantID: mid.UUID(), Ids: deferredVerify, ReadAt: now, DueAt: now.Add(deferredHotWindowVerifyWait), FullRead: false}); err != nil {
+				if err := mrrhistory.RecordUnverifiedRisk(ctx, q, mid.UUID(), inconclusive, true, now); err != nil {
 					return err
 				}
 			}

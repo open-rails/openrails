@@ -21,7 +21,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/rails"
-	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // A PSP's transaction history is read once, after its import's subscriptions
@@ -388,7 +387,7 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 			if err != nil {
 				return settledCount, hadDeferred, err
 			}
-			if !sub.IsUnverified() || sub.CurrentPeriodEndsAt != nil || sub.ProviderReadAt == nil {
+			if sub.Status == models.StatusEnded || sub.CurrentPeriodEndsAt != nil || sub.ProviderReadAt == nil {
 				continue
 			}
 			hadDeferred = true
@@ -524,12 +523,15 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 		if len(unconfirmed) > 0 {
 			if err := v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 				txq := v.DB.NewWithPgxTx(tx).Gen(ctx)
-				if _, err := subscriptionlog.Write(ctx, txq, mid.UUID(), unconfirmed, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-					return q.MarkSubscriptionsUnconfirmed(ctx, gen.MarkSubscriptionsUnconfirmedParams{MerchantID: mid.UUID(), Ids: unconfirmed, ReadAt: now})
+				if err := txq.ParkInconclusivePSPReads(ctx, gen.ParkInconclusivePSPReadsParams{
+					MerchantID: mid.UUID(),
+					Ids:        unconfirmed,
+					ReadAt:     now,
+					DueAt:      now.Add(time.Hour),
 				}); err != nil {
 					return err
 				}
-				return txq.DeferPSPReads(ctx, gen.DeferPSPReadsParams{MerchantID: mid.UUID(), Ids: unconfirmed, ReadAt: now, DueAt: now.Add(time.Hour), FullRead: false})
+				return mrrhistory.RecordUnverifiedRisk(ctx, txq, mid.UUID(), unconfirmed, true, now)
 			}); err != nil {
 				return settledCount, hadDeferred, err
 			}

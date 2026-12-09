@@ -22,7 +22,8 @@ RETURNING psp_id;
 -- so recent cancellations settle ahead of older historical backfill.
 SELECT r.subscription_id, r.attempts,
     (r.reasons && '{import,resolve_schedule}')::boolean AS imported,
-    (r.reasons <> '{unverified}')::boolean AS preparatory
+    (r.reasons <> '{unverified}')::boolean AS preparatory,
+    ('unverified' = ANY(r.reasons))::boolean AS verifying
 FROM billing.psp_reads r
 JOIN billing.subscriptions s ON s.merchant_id = r.merchant_id AND s.id = r.subscription_id
 WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.psp_id = sqlc.arg(psp_id)::uuid AND r.due_at <= sqlc.arg(now)::timestamptz
@@ -41,7 +42,8 @@ LIMIT sqlc.arg(row_limit)::int;
 -- Used by streaming bootstrap readers to settle live subscriptions page-by-page.
 SELECT r.subscription_id, r.attempts,
     (r.reasons && '{import,resolve_schedule}')::boolean AS imported,
-    (r.reasons <> '{unverified}')::boolean AS preparatory
+    (r.reasons <> '{unverified}')::boolean AS preparatory,
+    ('unverified' = ANY(r.reasons))::boolean AS verifying
 FROM billing.subscriptions s
 JOIN billing.psp_reads r ON r.merchant_id = s.merchant_id AND r.subscription_id = s.id
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
@@ -135,16 +137,34 @@ GROUP BY r.merchant_id, r.psp_id
 ORDER BY min(r.due_at), r.merchant_id, r.psp_id
 LIMIT 500;
 
+-- name: ParkInconclusivePSPReads :exec
+-- A provider read answered but could not settle the subscription: replace
+-- preparatory reasons with 'unverified', clear any prior error, record
+-- last_read_at, bump attempts, and schedule the next check at due_at.
+INSERT INTO billing.psp_reads (merchant_id, subscription_id, psp_id, reasons, due_at, attempts, last_read_at, last_error)
+SELECT s.merchant_id, s.id, s.psp_id, '{unverified}', sqlc.arg(due_at)::timestamptz, 1, sqlc.arg(read_at)::timestamptz, NULL
+FROM billing.subscriptions s
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND s.id = ANY(sqlc.arg(ids)::uuid[])
+  AND s.deleted_at IS NULL
+  AND s.collection_policy <> 'engine'
+  AND s.rail_subscription_id IS NOT NULL
+ON CONFLICT (merchant_id, subscription_id) DO UPDATE
+SET reasons = '{unverified}',
+    due_at = sqlc.arg(due_at)::timestamptz,
+    attempts = billing.psp_reads.attempts + 1,
+    last_read_at = sqlc.arg(read_at)::timestamptz,
+    last_error = NULL,
+    blocked_by = NULL,
+    updated_at = now();
+
 -- name: SettlePSPReads :exec
--- What a read settled: a full read every reason but a verification still open,
--- a decision read only a verification it closed (a reason queued meanwhile
--- waits for its full read). A row left with no reason goes.
+-- What a read settled: a full read clears every reason; a decision read clears
+-- 'unverified' (a reason queued meanwhile waits for its full read). A row left
+-- with no reason goes.
 WITH settled AS (
     SELECT r.merchant_id, r.subscription_id,
-        CASE WHEN sqlc.arg(full_read)::boolean THEN '{}' ELSE array_remove(r.reasons, 'unverified') END
-        || CASE WHEN 'unverified' = ANY(r.reasons) AND EXISTS (
-            SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = r.merchant_id AND s.id = r.subscription_id
-              AND s.sync_status <> 'verified' AND s.deleted_at IS NULL) THEN '{unverified}'::text[] ELSE '{}' END AS reasons
+        CASE WHEN sqlc.arg(full_read)::boolean THEN '{}'::text[] ELSE array_remove(r.reasons, 'unverified') END AS reasons
     FROM billing.psp_reads r
     WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.subscription_id = ANY(sqlc.arg(ids)::uuid[])
     FOR UPDATE OF r
@@ -159,7 +179,7 @@ WHERE u.merchant_id = settled.merchant_id AND u.subscription_id = settled.subscr
 
 -- name: ListSubscriptionRails :many
 -- The named subscriptions' rails, statuses, provider ids, and completeness fields.
-SELECT id, rail, status, sub_status, sync_status, rail_subscription_id, started_at, ended_at, price_id
+SELECT id, rail, status, sub_status, provider_read_at, rail_subscription_id, started_at, ended_at, price_id
 FROM billing.subscriptions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[]) AND deleted_at IS NULL
 ORDER BY id;

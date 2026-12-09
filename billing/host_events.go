@@ -303,7 +303,6 @@ type SubscriptionHostEvent struct {
 	ProductID             ProductID              `json:"product_id"`
 	Status                SubscriptionStatus     `json:"status"`
 	SubStatus             *SubscriptionSubStatus `json:"sub_status,omitempty"`
-	SyncStatus            RecordSyncStatus       `json:"sync_status,omitempty"`
 	PreviousStatus        SubscriptionStatus     `json:"previous_status,omitempty"`
 	CancelAtPeriodEnd     bool                   `json:"cancel_at_period_end,omitempty"`
 	CancelType            CancelType             `json:"cancel_type,omitempty"`

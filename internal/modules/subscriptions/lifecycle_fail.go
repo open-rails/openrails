@@ -25,6 +25,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/normalize"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // ApplyLocalUnknown parks a subscription as `unknown` for provider pull to
@@ -49,15 +50,21 @@ func (s *SubscriptionLifecycleService) ApplyLocalUnknown(ctx context.Context, db
 		if sub.Status == models.StatusPastDue {
 			event = lifecycle.DunningStale{}
 		}
-		applied, err := Transition(sub, event, s.now())
+		now := s.now()
+		applied, err := Transition(sub, event, now)
 		if err != nil {
 			return fmt.Errorf("apply local unverified %s: %w", sub.ID, err)
 		}
 		if len(applied) == 0 {
 			return nil
 		}
-		if err := NewSubscriptionRepo(dbb).UpdateAt(ctx, sub, s.now()); err != nil {
-			return fmt.Errorf("apply local unknown: update subscription %s: %w", sub.ID, err)
+		if _, err := s.ApplyEffects(ctx, dbb, sub, applied, now, EffectOptions{}); err != nil {
+			return fmt.Errorf("apply local unknown effects %s: %w", sub.ID, err)
+		}
+		if sub.LifecycleChanged() {
+			if err := NewSubscriptionRepo(dbb).UpdateAt(ctx, sub, now); err != nil {
+				return fmt.Errorf("apply local unknown: update subscription %s: %w", sub.ID, err)
+			}
 		}
 		return nil
 	})
@@ -357,8 +364,10 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 		if held.Reason != "" {
 			s.Log.WarnContext(ctx, "Terminal cancellation REFUSED; the subscription waits with access intact and no provider delete queued", "subscription_id", subscription.ID, "failure_reason", normalize.FromPtr(params.FailureReason), "terminal_certainty", params.TerminalCertainty, "refusal", held.Reason)
 		}
+		var transitionEffects []lifecycle.Effect
 		if event != nil {
-			if _, err := Transition(subscription, event, now); err != nil {
+			transitionEffects, err = Transition(subscription, event, now)
+			if err != nil {
 				return fmt.Errorf("fail membership %s: %w", subscription.ID, err)
 			}
 		}
@@ -407,6 +416,13 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 		}
 		if err := SaveCase(ctx, db, subscription.MerchantID, c, now); err != nil {
 			return err
+		}
+		for _, eff := range transitionEffects {
+			if _, ok := eff.(lifecycle.ProbeProvider); ok {
+				if _, err := subscriptionlog.QueueVerification(ctx, db.Gen(ctx), subscription.MerchantID, subscription.ID, subscription.PspID, now); err != nil {
+					return fmt.Errorf("queue verification for %s: %w", subscription.ID, err)
+				}
+			}
 		}
 
 		// A terminal outcome the operator's switch (or a missing certainty

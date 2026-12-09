@@ -108,7 +108,6 @@ export type {
   SubscriptionRetryNowResult,
   SubscriptionStatus,
   SubscriptionSubStatus,
-  SubscriptionSyncStatus,
   SubscriptionChange,
   SubscriptionChangeOption,
   SubscriptionChangePreview,

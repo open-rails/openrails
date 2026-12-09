@@ -229,7 +229,8 @@ func (q *Queries) ListDuePSPReadAccounts(ctx context.Context, now time.Time) ([]
 const listDuePSPReads = `-- name: ListDuePSPReads :many
 SELECT r.subscription_id, r.attempts,
     (r.reasons && '{import,resolve_schedule}')::boolean AS imported,
-    (r.reasons <> '{unverified}')::boolean AS preparatory
+    (r.reasons <> '{unverified}')::boolean AS preparatory,
+    ('unverified' = ANY(r.reasons))::boolean AS verifying
 FROM billing.psp_reads r
 JOIN billing.subscriptions s ON s.merchant_id = r.merchant_id AND s.id = r.subscription_id
 WHERE r.merchant_id = $1::uuid AND r.psp_id = $2::uuid AND r.due_at <= $3::timestamptz
@@ -255,6 +256,7 @@ type ListDuePSPReadsRow struct {
 	Attempts       int32
 	Imported       bool
 	Preparatory    bool
+	Verifying      bool
 }
 
 // The PSP's subscriptions due by now and blocked by nothing: one read answers
@@ -282,6 +284,7 @@ func (q *Queries) ListDuePSPReads(ctx context.Context, arg ListDuePSPReadsParams
 			&i.Attempts,
 			&i.Imported,
 			&i.Preparatory,
+			&i.Verifying,
 		); err != nil {
 			return nil, err
 		}
@@ -296,7 +299,8 @@ func (q *Queries) ListDuePSPReads(ctx context.Context, arg ListDuePSPReadsParams
 const listDuePSPReadsByRailRefs = `-- name: ListDuePSPReadsByRailRefs :many
 SELECT r.subscription_id, r.attempts,
     (r.reasons && '{import,resolve_schedule}')::boolean AS imported,
-    (r.reasons <> '{unverified}')::boolean AS preparatory
+    (r.reasons <> '{unverified}')::boolean AS preparatory,
+    ('unverified' = ANY(r.reasons))::boolean AS verifying
 FROM billing.subscriptions s
 JOIN billing.psp_reads r ON r.merchant_id = s.merchant_id AND r.subscription_id = s.id
 WHERE s.merchant_id = $1::uuid
@@ -323,6 +327,7 @@ type ListDuePSPReadsByRailRefsRow struct {
 	Attempts       int32
 	Imported       bool
 	Preparatory    bool
+	Verifying      bool
 }
 
 // The PSP's due, unblocked preparatory reads matching the given provider
@@ -347,6 +352,7 @@ func (q *Queries) ListDuePSPReadsByRailRefs(ctx context.Context, arg ListDuePSPR
 			&i.Attempts,
 			&i.Imported,
 			&i.Preparatory,
+			&i.Verifying,
 		); err != nil {
 			return nil, err
 		}
@@ -409,7 +415,7 @@ func (q *Queries) ListRosterGaps(ctx context.Context, arg ListRosterGapsParams) 
 }
 
 const listSubscriptionRails = `-- name: ListSubscriptionRails :many
-SELECT id, rail, status, sub_status, sync_status, rail_subscription_id, started_at, ended_at, price_id
+SELECT id, rail, status, sub_status, provider_read_at, rail_subscription_id, started_at, ended_at, price_id
 FROM billing.subscriptions
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[]) AND deleted_at IS NULL
 ORDER BY id
@@ -425,7 +431,7 @@ type ListSubscriptionRailsRow struct {
 	Rail               string
 	Status             string
 	SubStatus          *string
-	SyncStatus         string
+	ProviderReadAt     *time.Time
 	RailSubscriptionID *string
 	StartedAt          *time.Time
 	EndedAt            *time.Time
@@ -447,7 +453,7 @@ func (q *Queries) ListSubscriptionRails(ctx context.Context, arg ListSubscriptio
 			&i.Rail,
 			&i.Status,
 			&i.SubStatus,
-			&i.SyncStatus,
+			&i.ProviderReadAt,
 			&i.RailSubscriptionID,
 			&i.StartedAt,
 			&i.EndedAt,
@@ -504,6 +510,45 @@ func (q *Queries) NextPreparatoryPSPReadDue(ctx context.Context, arg NextPrepara
 	return due_at, err
 }
 
+const parkInconclusivePSPReads = `-- name: ParkInconclusivePSPReads :exec
+INSERT INTO billing.psp_reads (merchant_id, subscription_id, psp_id, reasons, due_at, attempts, last_read_at, last_error)
+SELECT s.merchant_id, s.id, s.psp_id, '{unverified}', $1::timestamptz, 1, $2::timestamptz, NULL
+FROM billing.subscriptions s
+WHERE s.merchant_id = $3::uuid
+  AND s.id = ANY($4::uuid[])
+  AND s.deleted_at IS NULL
+  AND s.collection_policy <> 'engine'
+  AND s.rail_subscription_id IS NOT NULL
+ON CONFLICT (merchant_id, subscription_id) DO UPDATE
+SET reasons = '{unverified}',
+    due_at = $1::timestamptz,
+    attempts = billing.psp_reads.attempts + 1,
+    last_read_at = $2::timestamptz,
+    last_error = NULL,
+    blocked_by = NULL,
+    updated_at = now()
+`
+
+type ParkInconclusivePSPReadsParams struct {
+	DueAt      time.Time
+	ReadAt     time.Time
+	MerchantID uuid.UUID
+	Ids        []uuid.UUID
+}
+
+// A provider read answered but could not settle the subscription: replace
+// preparatory reasons with 'unverified', clear any prior error, record
+// last_read_at, bump attempts, and schedule the next check at due_at.
+func (q *Queries) ParkInconclusivePSPReads(ctx context.Context, arg ParkInconclusivePSPReadsParams) error {
+	_, err := q.db.Exec(ctx, parkInconclusivePSPReads,
+		arg.DueAt,
+		arg.ReadAt,
+		arg.MerchantID,
+		arg.Ids,
+	)
+	return err
+}
+
 const queuePSPReads = `-- name: QueuePSPReads :many
 INSERT INTO billing.psp_reads (merchant_id, subscription_id, psp_id, reasons, due_at)
 SELECT s.merchant_id, s.id, s.psp_id, ARRAY[$1::text], $2::timestamptz
@@ -555,10 +600,7 @@ func (q *Queries) QueuePSPReads(ctx context.Context, arg QueuePSPReadsParams) ([
 const settlePSPReads = `-- name: SettlePSPReads :exec
 WITH settled AS (
     SELECT r.merchant_id, r.subscription_id,
-        CASE WHEN $1::boolean THEN '{}' ELSE array_remove(r.reasons, 'unverified') END
-        || CASE WHEN 'unverified' = ANY(r.reasons) AND EXISTS (
-            SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = r.merchant_id AND s.id = r.subscription_id
-              AND s.sync_status <> 'verified' AND s.deleted_at IS NULL) THEN '{unverified}'::text[] ELSE '{}' END AS reasons
+        CASE WHEN $1::boolean THEN '{}'::text[] ELSE array_remove(r.reasons, 'unverified') END AS reasons
     FROM billing.psp_reads r
     WHERE r.merchant_id = $2::uuid AND r.subscription_id = ANY($3::uuid[])
     FOR UPDATE OF r
@@ -578,9 +620,9 @@ type SettlePSPReadsParams struct {
 	Ids        []uuid.UUID
 }
 
-// What a read settled: a full read every reason but a verification still open,
-// a decision read only a verification it closed (a reason queued meanwhile
-// waits for its full read). A row left with no reason goes.
+// What a read settled: a full read clears every reason; a decision read clears
+// 'unverified' (a reason queued meanwhile waits for its full read). A row left
+// with no reason goes.
 func (q *Queries) SettlePSPReads(ctx context.Context, arg SettlePSPReadsParams) error {
 	_, err := q.db.Exec(ctx, settlePSPReads, arg.FullRead, arg.MerchantID, arg.Ids)
 	return err

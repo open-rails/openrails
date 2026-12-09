@@ -124,7 +124,7 @@ func TestPSPReadQueue(t *testing.T) {
 		held, err := a.alpha.Subscriptions().Get(t.Context(), b.subs[0])
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionActive, held.Status, "no evidence, no action: it keeps its access")
-		require.Equal(t, billing.SyncStatusUnverified, held.SyncStatus, "no evidence, no action: it stays unverified")
+		require.Equal(t, "unverified", subscriptionReadState(t, a.world, held.ID), "no evidence, no action: it stays unverified")
 		for i := 1; i < 3; i++ {
 			renewedThrough(t, a, b.subs[i], b.dues[i].Add(720*time.Hour))
 		}
@@ -205,7 +205,7 @@ func TestPSPReadRows(t *testing.T) {
 		wakeJobs(t, fleet, "openrails.psp_reads")
 		eventually(t, func() bool {
 			cur := onlySubscription(t, c.a.alpha, m.customer)
-			return cur.Status == billing.SubscriptionActive && cur.SyncStatus == billing.SyncStatusVerified && c.count(t, "psp_reads", "subscription_id = $2", id) == 0
+			return cur.Status == billing.SubscriptionActive && subscriptionReadState(t, c.a.world, cur.ID) == "verified" && c.count(t, "psp_reads", "subscription_id = $2", id) == 0
 		}, 3*time.Minute, 100*time.Millisecond, "the import's read settles it")
 		workSettled(t, fleet)
 
@@ -248,7 +248,7 @@ func TestPSPReadRows(t *testing.T) {
 		c.readAll(t, m)
 		after := onlySubscription(t, c.a.alpha, m.customer)
 		require.Equal(t, billing.SubscriptionActive, after.Status)
-		require.Equal(t, billing.SyncStatusUnconfirmed, after.SyncStatus)
+		require.Equal(t, "unconfirmed", subscriptionReadState(t, c.a.world, after.ID))
 		now := c.a.clock.Now()
 		require.Equal(t, 1, c.count(t, "psp_reads", "true"), "one row stays")
 		require.Equal(t, 1, c.count(t, "psp_reads", "subscription_id = $2 AND reasons = '{unverified}' AND last_error IS NULL AND due_at > $3 AND due_at <= $4",
@@ -288,7 +288,7 @@ func threeReasons(t *testing.T, c *claimWorld, m claimed) billing.Subscription {
 	require.Empty(t, res.Blocked, "%v", res.Reasons)
 	sub := onlySubscription(t, c.a.alpha, m.customer)
 	require.Equal(t, billing.SubscriptionActive, sub.Status)
-	require.Equal(t, billing.SyncStatusUnverified, sub.SyncStatus)
+	require.Equal(t, "unverified", subscriptionReadState(t, c.a.world, sub.ID))
 	_, err := invoke[*billing.ProviderReadRequest](t.Context(), c.a.alpha, "CreateProviderRead", billing.CreateProviderReadParams{PSP: pspIDOf(t, c.a.alpha, "nmi"), Subscriptions: []billing.SubscriptionID{sub.ID}})
 	require.NoError(t, err)
 	return sub

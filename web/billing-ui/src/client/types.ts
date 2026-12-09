@@ -60,14 +60,6 @@ export type SubscriptionSubStatus =
   | "legacy_unknown"
   | (string & {})
 
-export const subscriptionSyncStatusSchema = z.string()
-/** Orthogonal provider verification state: `verified | unverified | unconfirmed`. */
-export type SubscriptionSyncStatus =
-  | "verified"
-  | "unverified"
-  | "unconfirmed"
-  | (string & {})
-
 /** The provider that owns and runs a provider price. */
 export const priceProviderSchema = z.object({
   psp_id: z.string(),
@@ -260,7 +252,6 @@ export const subscriptionSchema = z.object({
   id: z.string(),
   status: subscriptionStatusSchema,
   sub_status: subscriptionSubStatusSchema.nullish(),
-  sync_status: subscriptionSyncStatusSchema.nullish(),
   cancel_at_period_end: z.boolean().nullish(),
   rail: z.string().nullish(),
   product_id: z.string().nullish(),
@@ -309,7 +300,6 @@ export const subscriptionSchema = z.object({
 export type Subscription = z.infer<typeof subscriptionSchema> & {
   status: SubscriptionStatus
   sub_status?: SubscriptionSubStatus | null
-  sync_status?: SubscriptionSyncStatus | null
 }
 
 export const billingDetailsSchema = z.object({

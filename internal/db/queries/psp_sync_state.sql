@@ -109,7 +109,9 @@ SELECT s.id, s.current_period_ends_at
 FROM billing.subscriptions s
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.psp_id = sqlc.arg(psp_id)::uuid
   AND s.deleted_at IS NULL AND s.collection_policy <> 'engine' AND s.rail_subscription_id IS NOT NULL
-  AND (s.sync_status <> 'verified'
+  AND (s.provider_read_at IS NULL
+       OR EXISTS (SELECT 1 FROM billing.psp_reads r
+                  WHERE r.merchant_id = s.merchant_id AND r.subscription_id = s.id AND 'unverified' = ANY(r.reasons))
        OR s.status = 'past_due'
        OR (s.status = 'active' AND NOT s.cancel_at_period_end
            AND ((s.rail = 'nmi' AND s.current_period_ends_at < sqlc.arg(nmi_overdue_before)::timestamptz)
@@ -119,8 +121,8 @@ ORDER BY COALESCE(s.current_period_ends_at, '0001-01-01 00:00:00+00'::timestampt
 LIMIT sqlc.arg(row_limit)::int;
 
 -- Whether any live provider-run subscription with a provider handle on the PSP
--- still awaits its initial provider read (excluding rows already marked
--- unconfirmed or unresolved after a provider read such as E_RESOURCE_NOT_FOUND).
+-- still awaits its initial provider read (excluding rows already parked after
+-- an inconclusive read or marked unresolved such as E_RESOURCE_NOT_FOUND).
 -- name: HasUnreadLiveSubscriptions :one
 SELECT EXISTS (
     SELECT 1 FROM billing.subscriptions s
@@ -131,7 +133,14 @@ SELECT EXISTS (
       AND s.rail_subscription_id IS NOT NULL
       AND s.status IN ('active', 'past_due')
       AND s.provider_read_at IS NULL
-      AND s.sync_status <> 'unconfirmed'
+      AND NOT EXISTS (
+          SELECT 1 FROM billing.psp_reads r
+          WHERE r.merchant_id = s.merchant_id
+            AND r.subscription_id = s.id
+            AND 'unverified' = ANY(r.reasons)
+            AND r.last_read_at IS NOT NULL
+            AND r.last_error IS NULL
+      )
       AND NOT EXISTS (
           SELECT 1 FROM billing.import_records r
           WHERE r.merchant_id = s.merchant_id
@@ -152,8 +161,15 @@ SELECT EXISTS (
       AND s.collection_policy <> 'engine'
       AND s.rail_subscription_id IS NOT NULL
       AND s.status <> 'ended'
-      AND s.sync_status = 'unverified'
       AND s.provider_read_at IS NOT NULL
+      AND s.current_period_ends_at IS NULL
+      AND NOT EXISTS (
+          SELECT 1 FROM billing.psp_reads r
+          WHERE r.merchant_id = s.merchant_id
+            AND r.subscription_id = s.id
+            AND 'unverified' = ANY(r.reasons)
+            AND r.attempts > 0
+      )
 )::boolean;
 
 -- Live imported subscriptions whose schedule was verified live during Phase 1
@@ -168,14 +184,21 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   AND s.collection_policy <> 'engine'
   AND s.rail_subscription_id IS NOT NULL
   AND s.status <> 'ended'
-  AND s.sync_status = 'unverified'
   AND s.provider_read_at IS NOT NULL
+  AND s.current_period_ends_at IS NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.psp_reads r
+      WHERE r.merchant_id = s.merchant_id
+        AND r.subscription_id = s.id
+        AND 'unverified' = ANY(r.reasons)
+        AND r.attempts > 0
+  )
   AND s.id > sqlc.arg(after_id)::uuid
 ORDER BY s.id
 LIMIT sqlc.arg(row_limit)::int;
 
 -- Subset of ids still awaiting Phase 2a hot-window history settlement
--- (provider_read_at IS NOT NULL, status='unverified', unverified_reason='awaiting_provider').
+-- (provider_read_at IS NOT NULL, current_period_ends_at IS NULL, not parked).
 -- name: ListHotWindowUnsettledByIDs :many
 SELECT s.id
 FROM billing.subscriptions s
@@ -184,12 +207,19 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   AND s.id = ANY(sqlc.arg(ids)::uuid[])
   AND s.deleted_at IS NULL
   AND s.status <> 'ended'
-  AND s.sync_status = 'unverified'
-  AND s.provider_read_at IS NOT NULL;
+  AND s.provider_read_at IS NOT NULL
+  AND s.current_period_ends_at IS NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.psp_reads r
+      WHERE r.merchant_id = s.merchant_id
+        AND r.subscription_id = s.id
+        AND 'unverified' = ANY(r.reasons)
+        AND r.attempts > 0
+  );
 
 -- What the gap from..through hid, as the catch-up's reads recorded it: the
 -- PSP's renewals paid and failed in it, its subscriptions canceled in it, and
--- those still unconfirmed.
+-- those still awaiting provider verification.
 -- name: PSPCatchUpSummary :one
 SELECT
     (SELECT count(*) FROM billing.payments p
@@ -205,29 +235,41 @@ SELECT
         AND (s.status = 'ended' OR s.cancel_at_period_end) AND s.canceled_at > sqlc.arg(from_at)::timestamptz AND s.canceled_at <= sqlc.arg(through)::timestamptz)::bigint AS canceled,
     (SELECT count(*) FROM billing.subscriptions s
       WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.psp_id = sqlc.arg(psp_id)::uuid AND s.deleted_at IS NULL
-        AND s.sync_status <> 'verified')::bigint AS unconfirmed;
+        AND s.collection_policy <> 'engine' AND s.status <> 'ended'
+        AND (s.provider_read_at IS NULL
+             OR EXISTS (SELECT 1 FROM billing.psp_reads r
+                        WHERE r.merchant_id = s.merchant_id AND r.subscription_id = s.id AND 'unverified' = ANY(r.reasons))))::bigint AS unconfirmed;
 
--- A read of the provider that could not tell: the unverified rows it read
--- are unconfirmed, no longer awaiting it. Leaving row_version unchanged
--- matches StampProviderRead.
--- name: MarkSubscriptionsUnconfirmed :many
-UPDATE billing.subscriptions
-SET sync_status = 'unconfirmed', updated_at = sqlc.arg(read_at)::timestamptz
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[])
-  AND sync_status = 'unverified' AND deleted_at IS NULL
-RETURNING *;
-
--- What awaits each PSP at now, per currency: its subscriptions unverified
--- awaiting it, and, while it is stale, its active ones whose renewal came due,
--- at their level (neither has a cancel open).
+-- What awaits each PSP at now, per currency: its subscriptions awaiting an
+-- initial or verification read (never answered or failed), and, while it is
+-- stale, its active ones whose renewal came due, at their level (neither has a
+-- cancel open).
 -- name: ListPSPAwaiting :many
 WITH awaiting AS MATERIALIZED (
     SELECT s.id, s.psp_id
     FROM billing.subscriptions s
     WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.deleted_at IS NULL AND s.collection_policy <> 'engine'
-      AND ((s.sync_status = 'unverified' AND s.status <> 'ended')
-           OR (s.status = 'active' AND s.sync_status = 'verified' AND NOT s.cancel_at_period_end AND s.current_period_ends_at <= sqlc.arg(now)::timestamptz
-               AND EXISTS (SELECT 1 FROM billing.psp_sync_state f WHERE f.merchant_id = s.merchant_id AND f.psp_id = s.psp_id AND f.stale_since IS NOT NULL)))
+      AND (
+          (s.status <> 'ended' AND (
+              s.provider_read_at IS NULL
+              OR EXISTS (
+                  SELECT 1 FROM billing.psp_reads r
+                  WHERE r.merchant_id = s.merchant_id
+                    AND r.subscription_id = s.id
+                    AND 'unverified' = ANY(r.reasons)
+                    AND (r.last_read_at IS NULL OR r.last_error IS NOT NULL)
+              )
+          ))
+          OR (s.status = 'active' AND s.provider_read_at IS NOT NULL AND NOT s.cancel_at_period_end AND s.current_period_ends_at <= sqlc.arg(now)::timestamptz
+              AND NOT EXISTS (
+                  SELECT 1 FROM billing.psp_reads r
+                  WHERE r.merchant_id = s.merchant_id
+                    AND r.subscription_id = s.id
+                    AND 'unverified' = ANY(r.reasons)
+                    AND r.last_read_at IS NOT NULL AND r.last_error IS NULL
+              )
+              AND EXISTS (SELECT 1 FROM billing.psp_sync_state f WHERE f.merchant_id = s.merchant_id AND f.psp_id = s.psp_id AND f.stale_since IS NOT NULL))
+      )
 ), levels AS (
     SELECT DISTINCT ON (l.subscription_id, l.subscription_item_id)
            a.psp_id, l.subscription_id, l.subscription_item_id, l.currency, l.mrr

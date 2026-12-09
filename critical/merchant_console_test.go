@@ -377,7 +377,7 @@ allowances:
 			// Landed awaiting NMI's read, which the running fleet makes.
 			eventually(t, func() bool {
 				current := iw.subscriptions(t, want.customer)
-				return len(current) == 1 && current[0].Status == billing.SubscriptionActive && current[0].SyncStatus == billing.SyncStatusVerified
+				return len(current) == 1 && current[0].Status == billing.SubscriptionActive && subscriptionReadState(t, iw.world, current[0].ID) == "verified"
 			}, 3*time.Minute, 100*time.Millisecond, "a read of NMI settles %s", want.ref)
 		}
 		require.True(t, iw.entitled(t, billing.CustomerID(uuid.MustParse(carol.ID)), "member:gold"))
@@ -1032,7 +1032,7 @@ func TestMerchantConsoleLists(t *testing.T) {
 		require.NotNil(t, product, "the product it grants, though its price is unknown")
 		require.Equal(t, "NMI membership", product["display_name"])
 		require.Equal(t, "active", held["status"])
-		require.Equal(t, "unverified", held["sync_status"])
+		require.Equal(t, "unverified", subscriptionReadState(t, c.a.world, billing.SubscriptionID(uuid.MustParse(held["id"].(string)))))
 		require.Equal(t, false, held["cancel_at_period_end"])
 		require.Contains(t, held, "terms")
 		require.Nil(t, held["terms"], "no terms until its provider is read")
@@ -1042,7 +1042,7 @@ func TestMerchantConsoleLists(t *testing.T) {
 		require.Equal(t, false, ended["cancel_at_period_end"])
 		require.Equal(t, "user", ended["cancel_type"])
 		require.Equal(t, ended["id"], one("status=ended")["id"])
-		require.Equal(t, held["id"], one("sync_status=unverified&product_id=" + price.ProductID.String())["id"])
+		require.Equal(t, held["id"], one("status=active&product_id=" + price.ProductID.String())["id"])
 		require.Empty(t, listed("status=active&cancel_at_period_end=true"))
 		require.Len(t, listed("sort=started_at"), 2)
 

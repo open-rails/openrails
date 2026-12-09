@@ -23,13 +23,8 @@ func OwnerOf(sub *models.Subscription) lifecycle.Owner {
 
 // SnapshotOf is the part of the row the state machine decides on.
 func SnapshotOf(sub *models.Subscription) lifecycle.Snapshot {
-	syncStatus := lifecycle.SyncStatus(sub.SyncStatus)
-	if syncStatus == "" {
-		syncStatus = lifecycle.SyncVerified
-	}
 	s := lifecycle.Snapshot{
 		Status:            lifecycle.Status(sub.Status),
-		SyncStatus:        syncStatus,
 		Owner:             OwnerOf(sub),
 		CancelAtPeriodEnd: sub.CancelAtPeriodEnd,
 	}
@@ -47,7 +42,6 @@ func SnapshotOf(sub *models.Subscription) lifecycle.Snapshot {
 	if sub.CancelType != nil {
 		s.CancelKind = cancelKindOf(*sub.CancelType)
 	}
-	s.ProviderEnded = sub.ProviderEndedAt != nil
 	return s
 }
 
@@ -65,6 +59,8 @@ func Transition(sub *models.Subscription, ev lifecycle.Event, now time.Time) ([]
 	if next != before {
 		writeSnapshot(sub, before, next, effects, now)
 		sub.MarkLifecycleDecision(lifecycle.Name(ev))
+	} else if len(effects) > 0 {
+		sub.RecordHistoryDecision(lifecycle.Name(ev))
 	}
 	// The dunning case is on the due's renewal invoice: the repository stops
 	// its schedule once the decision leaves dunning or moves the period.
@@ -78,11 +74,6 @@ func writeSnapshot(sub *models.Subscription, before, next lifecycle.Snapshot, ef
 		sub.SubStatus = &ss
 	} else {
 		sub.SubStatus = nil
-	}
-	if next.SyncStatus != "" {
-		sub.SyncStatus = models.SyncStatus(next.SyncStatus)
-	} else {
-		sub.SyncStatus = models.SyncStatusVerified
 	}
 	sub.CancelAtPeriodEnd = next.CancelAtPeriodEnd
 	if !next.PaidThrough.Equal(before.PaidThrough) {
@@ -123,7 +114,7 @@ func writeSnapshot(sub *models.Subscription, before, next lifecycle.Snapshot, ef
 		}
 	case before.Status == lifecycle.Ended || before.CancelAtPeriodEnd:
 		// A pending provider stop is superseded: the schedule bills a live row.
-		sub.CancelType, sub.EndedAt, sub.CanceledAt, sub.DeletionScheduledAt, sub.ProviderEndedAt = nil, nil, nil, nil, nil
+		sub.CancelType, sub.EndedAt, sub.CanceledAt, sub.DeletionScheduledAt = nil, nil, nil, nil
 	}
 }
 

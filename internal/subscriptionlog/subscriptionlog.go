@@ -145,8 +145,9 @@ func Changed(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscriptio
 	if err := dropPendingImportEnd(ctx, q, old, s, by); err != nil {
 		return err
 	}
-	if old == nil || old.Status != s.Status || old.SyncStatus != s.SyncStatus || !sameTime(old.DeletedAt, s.DeletedAt) {
-		if err := verification(ctx, q, s); err != nil {
+	if old == nil || old.Status != s.Status || old.CancelAtPeriodEnd != s.CancelAtPeriodEnd ||
+		!sameTime(old.CurrentPeriodEndsAt, s.CurrentPeriodEndsAt) || !sameTime(old.DeletedAt, s.DeletedAt) {
+		if err := verification(ctx, q, old, s, by); err != nil {
 			return err
 		}
 	}
@@ -180,21 +181,24 @@ func Changed(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscriptio
 	return repointRenewals(ctx, q, *old, *s)
 }
 
-// statusTransition records a status, sub_status, sync_status, period-end cancel, or paid-period change,
-// and an insert.
+// statusTransition records a status, sub_status, period-end cancel, or paid-period change,
+// an insert, or a held provider cancel notice.
 func statusTransition(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, by Attribution) error {
 	p := change(s, "status", by)
-	p.ToStatus, p.ToSubStatus, p.ToSyncStatus, p.CancelType, p.ToCurrentPeriodEndsAt = &s.Status, s.SubStatus, &s.SyncStatus, s.CancelType, s.CurrentPeriodEndsAt
+	p.ToStatus, p.ToSubStatus, p.CancelType, p.ToCurrentPeriodEndsAt = &s.Status, s.SubStatus, s.CancelType, s.CurrentPeriodEndsAt
 	switch {
 	case old == nil:
 		p.Decision = text("created")
-	case old.Status != s.Status || !sameText(old.SubStatus, s.SubStatus) || old.SyncStatus != s.SyncStatus || old.CancelAtPeriodEnd != s.CancelAtPeriodEnd || !sameTime(old.CurrentPeriodEndsAt, s.CurrentPeriodEndsAt):
-		p.FromStatus, p.FromSubStatus, p.FromSyncStatus, p.FromCurrentPeriodEndsAt = &old.Status, old.SubStatus, &old.SyncStatus, old.CurrentPeriodEndsAt
+	case old.Status != s.Status || !sameText(old.SubStatus, s.SubStatus) || old.CancelAtPeriodEnd != s.CancelAtPeriodEnd || !sameTime(old.CurrentPeriodEndsAt, s.CurrentPeriodEndsAt):
+		p.FromStatus, p.FromSubStatus, p.FromCurrentPeriodEndsAt = &old.Status, old.SubStatus, old.CurrentPeriodEndsAt
+		if by.Held != nil && by.Held.CancelType != "" {
+			p.CancelType, p.Reason = text(by.Held.CancelType), text(by.Held.Reason)
+		}
+	case by.Held != nil && by.Held.CancelType != "":
+		p.FromStatus, p.FromSubStatus, p.FromCurrentPeriodEndsAt = &old.Status, old.SubStatus, old.CurrentPeriodEndsAt
+		p.CancelType, p.Reason = text(by.Held.CancelType), text(by.Held.Reason)
 	default:
 		return nil
-	}
-	if by.Held != nil && s.SyncStatus != string(models.SyncStatusVerified) {
-		p.CancelType, p.Reason = text(by.Held.CancelType), text(by.Held.Reason)
 	}
 	if err := q.InsertSubscriptionChange(ctx, p); err != nil {
 		return fmt.Errorf("record status transition of %s: %w", s.ID, err)
@@ -249,17 +253,43 @@ func dropPendingImportEnd(ctx context.Context, q *gen.Queries, old, s *gen.Billi
 	return nil
 }
 
-// verification keeps an unverified subscription waiting for its read, and
-// announces one that starts waiting.
-func verification(ctx context.Context, q *gen.Queries, s *gen.BillingSubscription) error {
-	if s.SyncStatus == string(models.SyncStatusVerified) || s.Status == string(models.StatusEnded) || s.DeletedAt != nil {
+// verification queues a verification read when a live unread provider-billed
+// subscription lands, and clears queued verification reads once a conclusive
+// lifecycle write settles, ends, or soft-deletes the subscription.
+func verification(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, by Attribution) error {
+	if s.Status == string(models.StatusEnded) || s.DeletedAt != nil {
 		return q.ForgetSubscriptionUnverified(ctx, gen.ForgetSubscriptionUnverifiedParams{MerchantID: s.MerchantID, SubscriptionID: s.ID})
 	}
-	n, err := q.TrackSubscriptionUnverified(ctx, gen.TrackSubscriptionUnverifiedParams{MerchantID: s.MerchantID, SubscriptionID: s.ID, UnverifiedAt: s.UpdatedAt})
-	if err != nil || n == 0 {
-		return err
+	if old == nil {
+		if s.CollectionPolicy != string(models.CollectionPolicyEngine) && s.ProviderReadAt == nil {
+			_, err := QueueVerification(ctx, q, s.MerchantID, s.ID, s.PspID, s.UpdatedAt)
+			return err
+		}
+		return nil
 	}
-	return db.Notify(ctx, q, UnverifiedChannel, s.MerchantID.String()+":"+s.PspID.String())
+	switch by.Decision {
+	case "renewal_overdue", "dunning_stale", "notice_disputed", "terminal_held":
+		return nil
+	}
+	return q.ForgetSubscriptionUnverified(ctx, gen.ForgetSubscriptionUnverifiedParams{MerchantID: s.MerchantID, SubscriptionID: s.ID})
+}
+
+// QueueVerification queues a verification read in billing.psp_reads and
+// announces a newly queued read on UnverifiedChannel. Reports whether the
+// 'unverified' reason was newly added.
+func QueueVerification(ctx context.Context, q *gen.Queries, merchantID, subscriptionID, pspID uuid.UUID, at time.Time) (bool, error) {
+	n, err := q.TrackSubscriptionUnverified(ctx, gen.TrackSubscriptionUnverifiedParams{
+		MerchantID:     merchantID,
+		SubscriptionID: subscriptionID,
+		UnverifiedAt:   at,
+	})
+	if err != nil || n == 0 {
+		return false, err
+	}
+	if err := db.Notify(ctx, q, UnverifiedChannel, merchantID.String()+":"+pspID.String()); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // storedCardCheck makes the card a live subscription renews on due for a

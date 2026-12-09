@@ -100,7 +100,7 @@ func (s *SubscriptionLifecycleService) RemindUpcomingRenewal(ctx context.Context
 	if err != nil {
 		return nil, fmt.Errorf("remind upcoming renewal on %s: %w", id, err)
 	}
-	if sub.Status != models.StatusActive || sub.SyncStatus != models.SyncStatusVerified || sub.CancelAtPeriodEnd || sub.CurrentPeriodEndsAt == nil {
+	if sub.Status != models.StatusActive || (sub.CollectionPolicy != models.CollectionPolicyEngine && sub.ProviderReadAt == nil) || sub.CancelAtPeriodEnd || sub.CurrentPeriodEndsAt == nil {
 		return nil, nil
 	}
 	renewal := sub.CurrentPeriodEndsAt.UTC()

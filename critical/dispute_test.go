@@ -149,7 +149,7 @@ func disputeOtherScheduleFinal(t *testing.T) {
 	other := subs.Items[i]
 	require.Equal(t, billing.CollectionPolicyNMISchedule, other.CollectionPolicy)
 	require.Equal(t, billing.SubscriptionActive, other.Status, "NMI's read settles the schedule")
-	require.Equal(t, billing.SyncStatusVerified, other.SyncStatus, "NMI's read settles the schedule")
+	require.Equal(t, "verified", subscriptionReadState(t, a.world, other.ID), "NMI's read settles the schedule")
 	var bills *uuid.UUID
 	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT COALESCE(s.payment_method_id, cu.default_payment_method_id) FROM "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" s LEFT JOIN "+
 		pgx.Identifier{a.schema, "customers"}.Sanitize()+" cu ON cu.merchant_id = s.merchant_id AND cu.id = s.customer_id AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.card_subscription"+

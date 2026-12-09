@@ -1590,7 +1590,7 @@ test("console-subscriptions-name-product-amount-and-state", async ({
   ])
   await expect(row(fx.unpriced)).toContainText("NMI membership")
   await expect(row(fx.unpriced)).toContainText("Amount pending provider read")
-  await expect(row(fx.unpriced)).toContainText("Unverified")
+  await expect(row(fx.unpriced)).toContainText("Active")
   // Its price bills $10 a week: $43.33 a month, as MRR counts it.
   await expect(row(fx.quit)).toContainText("$43.33 USD / month")
   await expect(row(fx.quit)).toContainText("Ended · User canceled")

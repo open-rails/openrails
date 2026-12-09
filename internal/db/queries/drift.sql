@@ -16,7 +16,6 @@ SELECT s.id,
        s.rail_subscription_id,
        s.status AS local_status,
        s.sub_status,
-       s.sync_status,
        s.cancel_at_period_end,
        s.current_period_starts_at,
        s.current_period_ends_at,
@@ -215,7 +214,6 @@ WHERE (
     OR (
         sm.latest_charged_at IS NOT NULL
         AND sm.latest_charged_at >= sqlc.arg(active_since)::timestamptz
-        AND (s.provider_ended_at IS NULL OR s.provider_ended_at < sm.latest_charged_at)
         AND NOT COALESCE(
             ps.status = 'canceled'
             AND ps.observation_source = 'action'

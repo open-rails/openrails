@@ -75,7 +75,7 @@ type SubscriptionState struct {
 	CollectionPolicy   models.CollectionPolicy
 	Status             string // subscriptions.status
 	SubStatus          string // subscriptions.sub_status
-	SyncStatus         string // subscriptions.sync_status
+	Unread             bool   // non-engine subscription with provider_read_at IS NULL
 	CancelAtPeriodEnd  bool   // subscriptions.cancel_at_period_end
 	Rail               string
 	RailSubscriptionID string
@@ -671,7 +671,7 @@ func decideFromFirstParty(sub SubscriptionState, now time.Time) Decision {
 	if sub.CollectionPolicy == models.CollectionPolicyEngine {
 		return Decision{Kind: TransitionNone, Reason: "engine_collection_owned"}
 	}
-	if sub.SyncStatus != "" && sub.SyncStatus != string(models.SyncStatusVerified) {
+	if sub.Unread {
 		return Decision{Kind: TransitionNone, Reason: "awaiting_provider_verification"}
 	}
 	switch sub.Status {

@@ -12,14 +12,13 @@ FOR NO KEY UPDATE;
 -- name: InsertSubscriptionChange :exec
 INSERT INTO billing.subscription_changes
     (merchant_id, subscription_id, kind, occurred_at, decision, from_status, to_status,
-     from_sub_status, to_sub_status, from_sync_status, to_sync_status, cancel_type,
+     from_sub_status, to_sub_status, cancel_type,
      from_current_period_ends_at, to_current_period_ends_at, from_payment_method_id, to_payment_method_id,
      from_grace_ends_at, to_grace_ends_at, origin, actor, executor, operation_id,
      from_price_id, to_price_id, price_migration_id, reason)
 VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(subscription_id)::uuid, sqlc.arg(kind)::text, sqlc.arg(occurred_at)::timestamptz,
         sqlc.narg(decision)::text, sqlc.narg(from_status)::text, sqlc.narg(to_status)::text,
         sqlc.narg(from_sub_status)::text, sqlc.narg(to_sub_status)::text,
-        sqlc.narg(from_sync_status)::text, sqlc.narg(to_sync_status)::text,
         sqlc.narg(cancel_type)::text,
         sqlc.narg(from_current_period_ends_at)::timestamptz, sqlc.narg(to_current_period_ends_at)::timestamptz,
         sqlc.narg(from_payment_method_id)::uuid, sqlc.narg(to_payment_method_id)::uuid,
