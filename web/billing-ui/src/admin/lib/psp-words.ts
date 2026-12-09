@@ -143,6 +143,28 @@ export function takesNewPaymentsBlockedReason(psp: PSP): string | undefined {
   return undefined
 }
 
+// missingWebhookCredential returns the primary webhook secret/token slot
+// that is declared on psp but not yet configured (excluding secondary slots
+// such as Stripe's optional thin-event secret).
+export function missingWebhookCredential(psp: PSP): string | undefined {
+  if (psp.webhook_secret_ring?.current) return undefined
+  for (const key of ["webhook_signing_secret", "webhook_token"]) {
+    const credential = psp.credentials?.[key]
+    if (credential && !credential.configured) {
+      return key
+    }
+  }
+  return undefined
+}
+
+// nmiTokenizationHint notes when an active NMI PSP lacks a Collect.js
+// tokenization_key (browser card checkout cannot tokenize new cards).
+export function nmiTokenizationHint(psp: PSP): string | undefined {
+  if (psp.archived || psp.rail !== "nmi") return undefined
+  if (psp.tokenization_key?.trim()) return undefined
+  return "Tokenization key not set · browser card checkout off"
+}
+
 // pspStatus is the Status column: what the account's configuration lets it
 // do, and why not.
 export function pspStatus(psp: PSP): {
@@ -167,6 +189,9 @@ export function pspStatus(psp: PSP): {
   }
   switch (psp.status) {
     case "active":
+      if (missingWebhookCredential(psp)) {
+        return { label: "Webhooks off", tone: "held" }
+      }
       return { label: "Healthy", tone: "settled" }
     case "not_configured": {
       if (isReadOnlyPSP(psp)) {

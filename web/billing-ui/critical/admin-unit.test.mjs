@@ -5873,8 +5873,10 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     assert.ok(html.includes('data-testid="drift-kept-subscription"'))
     assert.ok(html.includes('data-testid="drift-blast-radius"'))
     assert.ok(html.includes('data-testid="blast-refundable-charges"'))
-    assert.ok(html.includes("Provider Schedule (PSP Truth)"))
-    assert.ok(html.includes("Local Subscription (Merchant Intent)"))
+    assert.ok(html.includes("Provider Schedule"))
+    assert.ok(html.includes("Local Subscription"))
+    assert.equal(html.includes("(PSP Truth)"), false)
+    assert.equal(html.includes("(Merchant Intent)"), false)
     assert.ok(html.includes("nmi-dup-99"))
     assert.ok(html.includes("Every month"))
     assert.ok(html.includes(`/subscriptions/${dupSubId}`))
@@ -5884,8 +5886,8 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     assert.ok(html.includes('data-field="refundable_totals"'))
     assert.ok(html.includes("$20.00"))
     assert.ok(html.includes("$0.00 (no refund)"))
-    assert.ok(html.includes("Cancel and refund ($20.00)"))
-    assert.ok(html.includes("Cancel at PSP (no refund)"))
+    assert.ok(html.includes("Cancel, delete schedule &amp; refund ($20.00)"))
+    assert.ok(html.includes("Cancel &amp; delete schedule (no refund)"))
     assert.ok(html.includes('data-testid="recommended-badge"'))
     assert.equal(html.includes("kept_subscription_id"), false)
     assert.ok(html.includes('data-testid="technical-details"'))
@@ -5969,7 +5971,22 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     )
     assert.equal(
       model.actionLabel("cancel_provider_schedule", "drift.duplicate_billing"),
-      "Cancel at PSP (no refund)"
+      "Cancel & delete schedule (no refund)"
+    )
+    assert.equal(
+      model.actionLabel(
+        "cancel_provider_schedule",
+        "drift.still_billing_canceled"
+      ),
+      "Delete provider schedule (no refund)"
+    )
+    assert.equal(
+      model.actionLabel("cancel_and_refund", "drift.duplicate_billing"),
+      "Cancel, delete schedule & refund"
+    )
+    assert.equal(
+      model.actionLabel("cancel_and_refund", "drift.still_billing_canceled"),
+      "Delete provider schedule & refund"
     )
     assert.ok(
       model
@@ -6236,8 +6253,8 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     assert.ok(sbDetailHtml.includes("Match PSP"))
     assert.ok(sbDetailHtml.includes("Match Local"))
     assert.ok(sbDetailHtml.includes("Revive local subscription"))
-    assert.ok(sbDetailHtml.includes("Cancel at PSP (no refund)"))
-    assert.ok(sbDetailHtml.includes("Cancel and refund ($29.97)"))
+    assert.ok(sbDetailHtml.includes("Delete provider schedule (no refund)"))
+    assert.ok(sbDetailHtml.includes("Delete provider schedule &amp; refund ($29.97)"))
     assert.ok(sbDetailHtml.includes('data-testid="blast-months-billed">3<'))
     assert.ok(sbDetailHtml.includes('data-testid="blast-total-billed">$29.97<'))
     assert.ok(sbDetailHtml.includes("user_cancel"))
@@ -6293,20 +6310,23 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
       "Adopt into local book",
       "Accept provider end",
       "Adopt provider terms",
-      "Cancel at PSP (no refund)",
-      "Re-reads the duplicate schedule at its provider, then cancels it at its provider and in OpenRails without issuing any refund.",
+      "Delete provider schedule (no refund)",
+      "Cancel & delete schedule (no refund)",
+      "Delete provider schedule & refund",
+      "Cancel, delete schedule & refund",
+      "Re-reads the duplicate schedule at its provider, deletes the provider schedule, and cancels the duplicate local subscription in OpenRails without issuing any refund.",
       "Match PSP",
       "Match Local",
       "Recommended",
-      "Provider Schedule (PSP Truth)",
-      "Local Subscription (Merchant Intent)",
+      "Provider Schedule",
+      "Local Subscription",
       "No provider schedule snapshot recorded.",
       "No local subscription linked.",
       "Blast radius",
       "Months billed",
       "Total billed",
-      "Cancel and refund issues",
-      "Cancel at PSP / Adopt issues",
+      "Refund action issues",
+      "No-refund actions issue",
       "Refundable charges",
       "Included in refund",
       "Not refundable",
@@ -6699,6 +6719,69 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
       )
     )
 
+    const readonlyDisarmedHtml = renderWithServices(
+      React.createElement(ControlsCard),
+      {
+        pathname: "/admin/billing/settings/psps",
+        access: { merchant_config: "read" },
+        seed: (qc, services) => {
+          qc.setQueryData(services.adminQueries.merchantControls().queryKey, {
+            writes: "readonly",
+            destructive_armed: false,
+            book_armed: true,
+          })
+        },
+      }
+    )
+    assert.ok(
+      readonlyDisarmedHtml.includes(
+        "External provider cancels and deletes require approval"
+      ),
+      "readonly mode must still display the destructive approval badge"
+    )
+
+    const readonlyArmedHtml = renderWithServices(
+      React.createElement(ControlsCard),
+      {
+        pathname: "/admin/billing/settings/psps",
+        access: { merchant_config: "read" },
+        seed: (qc, services) => {
+          qc.setQueryData(services.adminQueries.merchantControls().queryKey, {
+            writes: "readonly",
+            destructive_armed: true,
+            book_armed: true,
+          })
+        },
+      }
+    )
+    assert.ok(
+      readonlyArmedHtml.includes(
+        "External provider cancels and deletes armed (held while read-only)"
+      ),
+      "readonly mode with destructive_armed=true must clarify actions are armed but held"
+    )
+
+    const limitedArmedHtml = renderWithServices(
+      React.createElement(ControlsCard),
+      {
+        pathname: "/admin/billing/settings/psps",
+        access: { merchant_config: "read" },
+        seed: (qc, services) => {
+          qc.setQueryData(services.adminQueries.merchantControls().queryKey, {
+            writes: "limited",
+            destructive_armed: true,
+            book_armed: true,
+          })
+        },
+      }
+    )
+    assert.ok(
+      limitedArmedHtml.includes(
+        "External provider cancels and deletes armed (held while limited)"
+      ),
+      "limited mode with destructive_armed=true must clarify actions are armed but held"
+    )
+
     for (const key of [
       "Provider Outbox",
       "Queued outbound PSP writes (charges, provider cancels and deletes, refunds) and held customer notices waiting on writes posture, destructive_armed, or manual approval. Verified local state updates apply automatically; future-day dunning lives under ",
@@ -6716,8 +6799,11 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
       "Discarding permanently cancels unsent queued writes or held customer notices and prevents them from re-queuing.",
       "External provider cancels and deletes run",
       "External provider cancels and deletes require approval",
+      "External provider cancels and deletes armed (held while read-only)",
+      "External provider cancels and deletes armed (held while limited)",
       "Require approval for external provider cancels and deletes",
-      "When checked, external provider cancels, schedule deletes, and vault deletes wait in Provider Outbox for review. Verified local subscription endings and access revocations still apply automatically.",
+      "When checked, automated card deletions and non-Stripe provider cancels wait in Provider Outbox for review. Automated card renewals and dunning retries still run under Full writes, and verified local endings and revocations apply automatically.",
+      "Full immediately enables automated card renewals and dunning retries (even while external cancels and deletes require approval), charging real money on a live account. Turn it on only on the one copy of this merchant that stays live.",
     ]) {
       assert.ok(
         key in billingAdminMessages,
@@ -8196,26 +8282,66 @@ describe("PSP status labels and Takes new payments gate", () => {
         created_at: nowIso,
         updated_at: nowIso,
       }
+      // NMI with security_key set but webhook_signing_secret unset is "Webhooks off" (not Healthy),
+      // while Takes new payments stays enabled and missing tokenization_key shows a clear note.
       assert.deepEqual(pspStatus(healthyNmiOff), {
-        label: "Healthy",
-        tone: "settled",
+        label: "Webhooks off",
+        tone: "held",
       })
       assert.deepEqual(missingPaymentCredentials(healthyNmiOff), [])
       assert.equal(takesNewPaymentsBlockedReason(healthyNmiOff), undefined)
 
       const nmiRowHtml = renderRow(healthyNmiOff, true)
       assert.ok(
-        nmiRowHtml.includes('data-testid="psp-status">Healthy</span>'),
-        "configured PSP must display Healthy status badge"
+        nmiRowHtml.includes('data-testid="psp-status">Webhooks off</span>'),
+        "NMI without webhook_signing_secret must display Webhooks off instead of Healthy"
       )
       assert.equal(
-        nmiRowHtml.includes('data-testid="psp-status">Active</span>'),
+        nmiRowHtml.includes('data-testid="psp-status">Healthy</span>'),
         false,
-        "configured PSP must not display ambiguous Active status badge"
+        "NMI without webhook_signing_secret must not claim Healthy"
       )
       assert.ok(
         nmiRowHtml.includes("Webhook signing secret: Not set"),
         "optional NMI webhook_signing_secret pill remains visible"
+      )
+      assert.ok(
+        nmiRowHtml.includes(
+          "Tokenization key not set · browser card checkout off"
+        ),
+        "NMI without tokenization_key must note browser card checkout is off"
+      )
+      // Once webhook_signing_secret and tokenization_key are both set, NMI is Healthy with no tokenization note.
+      const fullyConfiguredNmi = {
+        ...healthyNmiOff,
+        tokenization_key: "pub_tok_123",
+        credentials: {
+          ...healthyNmiOff.credentials,
+          webhook_signing_secret: {
+            configured: true,
+            required: false,
+            validated_at: null,
+          },
+        },
+      }
+      assert.deepEqual(pspStatus(fullyConfiguredNmi), {
+        label: "Healthy",
+        tone: "settled",
+      })
+      const fullNmiHtml = renderRow(fullyConfiguredNmi, true)
+      assert.ok(
+        fullNmiHtml.includes('data-testid="psp-status">Healthy</span>'),
+        "NMI with security_key and webhook_signing_secret must display Healthy"
+      )
+      assert.equal(
+        fullNmiHtml.includes('data-testid="psp-status">Active</span>'),
+        false,
+        "configured PSP must not display ambiguous Active status badge"
+      )
+      assert.equal(
+        fullNmiHtml.includes("Tokenization key not set"),
+        false,
+        "NMI with tokenization_key set must not display missing tokenization key note"
       )
       // NMI with security_key configured and webhook_signing_secret unset keeps switch enabled.
       const nmiSwitch =

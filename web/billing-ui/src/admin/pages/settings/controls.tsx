@@ -81,17 +81,11 @@ export function ControlsCard() {
       <p className="text-sm font-medium" data-testid="provider-access-mode">
         {text(mode?.label ?? c.writes)}
       </p>
-      {c.writes === "full" && (
-        <div className="flex flex-wrap gap-2 text-sm">
-          <Badge variant="secondary">
-            {text(
-              c.destructive_armed
-                ? "External provider cancels and deletes run"
-                : "External provider cancels and deletes require approval"
-            )}
-          </Badge>
-        </div>
-      )}
+      <div className="flex flex-wrap gap-2 text-sm">
+        <Badge variant="secondary" data-testid="provider-access-destructive">
+          {text(destructiveBadgeLabel(c))}
+        </Badge>
+      </div>
       {!c.book_armed && (
         <p className="text-sm text-muted-foreground">
           <AdminMessage
@@ -132,7 +126,7 @@ function ChangeControlsDialog({ controls }: { controls: MerchantControls }) {
   }
   const change: UpdateMerchantControlsParams = { reason: reason.trim() }
   if (writes !== controls.writes) change.writes = writes
-  if (writes === "full" && armed !== controls.destructive_armed) {
+  if (armed !== controls.destructive_armed) {
     change.destructive_armed = armed
   }
   const changed = Object.keys(change).length > 1
@@ -194,28 +188,26 @@ function ChangeControlsDialog({ controls }: { controls: MerchantControls }) {
               </SelectContent>
             </Select>
           </div>
-          {writes === "full" && (
-            <label className="flex items-start gap-2 text-sm">
-              <input
-                type="checkbox"
-                className="mt-1"
-                checked={!armed}
-                onChange={(event) => setArmed(!event.target.checked)}
+          <label className="flex items-start gap-2 text-sm">
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={!armed}
+              onChange={(event) => setArmed(!event.target.checked)}
+            />
+            <span className="grid gap-0.5">
+              <AdminMessage
+                id={"Require approval for external provider cancels and deletes"}
               />
-              <span className="grid gap-0.5">
+              <span className="text-xs text-muted-foreground">
                 <AdminMessage
-                  id={"Require approval for external provider cancels and deletes"}
+                  id={
+                    "When checked, automated card deletions and non-Stripe provider cancels wait in Provider Outbox for review. Automated card renewals and dunning retries still run under Full writes, and verified local endings and revocations apply automatically."
+                  }
                 />
-                <span className="text-xs text-muted-foreground">
-                  <AdminMessage
-                    id={
-                      "When checked, external provider cancels, schedule deletes, and vault deletes wait in Provider Outbox for review. Verified local subscription endings and access revocations still apply automatically."
-                    }
-                  />
-                </span>
               </span>
-            </label>
-          )}
+            </span>
+          </label>
           {turnsOnFull && (
             <p
               role="alert"
@@ -223,7 +215,7 @@ function ChangeControlsDialog({ controls }: { controls: MerchantControls }) {
             >
               <AdminMessage
                 id={
-                  "Full lets OpenRails charge, refund and cancel at this merchant's payment providers, with real money on a live account. Turn it on only on the one copy of this merchant that stays live."
+                  "Full immediately enables automated card renewals and dunning retries (even while external cancels and deletes require approval), charging real money on a live account. Turn it on only on the one copy of this merchant that stays live."
                 }
               />
             </p>
@@ -257,4 +249,17 @@ function ChangeControlsDialog({ controls }: { controls: MerchantControls }) {
       </DialogContent>
     </Dialog>
   )
+}
+
+function destructiveBadgeLabel(c: MerchantControls): string {
+  if (!c.destructive_armed) {
+    return "External provider cancels and deletes require approval"
+  }
+  if (c.writes === "full") {
+    return "External provider cancels and deletes run"
+  }
+  if (c.writes === "limited") {
+    return "External provider cancels and deletes armed (held while limited)"
+  }
+  return "External provider cancels and deletes armed (held while read-only)"
 }

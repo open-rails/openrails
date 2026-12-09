@@ -1356,6 +1356,10 @@ export const billingAdminMessages = {
     "External provider cancels and deletes run",
   "External provider cancels and deletes require approval":
     "External provider cancels and deletes require approval",
+  "External provider cancels and deletes armed (held while read-only)":
+    "External provider cancels and deletes armed (held while read-only)",
+  "External provider cancels and deletes armed (held while limited)":
+    "External provider cancels and deletes armed (held while limited)",
   "Writes: ": "Writes: ",
   "Destructive actions: ": "Destructive actions: ",
   "This database is a copy of the billing book: nothing reaches a provider whatever writes say, until an operator arms it.":
@@ -1373,10 +1377,10 @@ export const billingAdminMessages = {
     "Full: automated billing runs (renewals, retries, refunds, and cancellations)",
   "Require approval for external provider cancels and deletes":
     "Require approval for external provider cancels and deletes",
-  "When checked, external provider cancels, schedule deletes, and vault deletes wait in Provider Outbox for review. Verified local subscription endings and access revocations still apply automatically.":
-    "When checked, external provider cancels, schedule deletes, and vault deletes wait in Provider Outbox for review. Verified local subscription endings and access revocations still apply automatically.",
-  "Full lets OpenRails charge, refund and cancel at this merchant's payment providers, with real money on a live account. Turn it on only on the one copy of this merchant that stays live.":
-    "Full lets OpenRails charge, refund and cancel at this merchant's payment providers, with real money on a live account. Turn it on only on the one copy of this merchant that stays live.",
+  "When checked, automated card deletions and non-Stripe provider cancels wait in Provider Outbox for review. Automated card renewals and dunning retries still run under Full writes, and verified local endings and revocations apply automatically.":
+    "When checked, automated card deletions and non-Stripe provider cancels wait in Provider Outbox for review. Automated card renewals and dunning retries still run under Full writes, and verified local endings and revocations apply automatically.",
+  "Full immediately enables automated card renewals and dunning retries (even while external cancels and deletes require approval), charging real money on a live account. Turn it on only on the one copy of this merchant that stays live.":
+    "Full immediately enables automated card renewals and dunning retries (even while external cancels and deletes require approval), charging real money on a live account. Turn it on only on the one copy of this merchant that stays live.",
   "Turn on full writes": "Turn on full writes",
   Save: "Save",
   "This merchant is read-only until its provider writes are turned on: OpenRails sends nothing to a provider, armed or not.":
@@ -1836,26 +1840,29 @@ export const billingAdminMessages = {
   "Refund the charge": "Refund the charge",
   "Re-reads the charge at its PSP, then refunds it. Nothing is sent if it was refunded, voided or charged back there.":
     "Re-reads the charge at its PSP, then refunds it. Nothing is sent if it was refunded, voided or charged back there.",
-  "Cancel and refund": "Cancel and refund",
-  "Cancels this duplicate subscription, at its provider and in OpenRails, and refunds what it charged since the kept one began, after re-reading each charge.":
-    "Cancels this duplicate subscription, at its provider and in OpenRails, and refunds what it charged since the kept one began, after re-reading each charge.",
-  "Re-reads the schedule and post-cancel charges at the provider, stops the provider schedule, and refunds what it charged since cancellation.":
-    "Re-reads the schedule and post-cancel charges at the provider, stops the provider schedule, and refunds what it charged since cancellation.",
-  "Re-reads the unlinked schedule and charges at the provider, stops the provider schedule, and refunds what it charged.":
-    "Re-reads the unlinked schedule and charges at the provider, stops the provider schedule, and refunds what it charged.",
-  "Cancel at PSP (no refund)": "Cancel at PSP (no refund)",
-  "Re-reads the schedule at its provider, then stops it at the provider without issuing any refund.":
-    "Re-reads the schedule at its provider, then stops it at the provider without issuing any refund.",
-  "Re-reads the duplicate schedule at its provider, then cancels it at its provider and in OpenRails without issuing any refund.":
-    "Re-reads the duplicate schedule at its provider, then cancels it at its provider and in OpenRails without issuing any refund.",
-  "Re-reads the schedule at its provider, then cancels it at its provider and in OpenRails without issuing any refund.":
-    "Re-reads the schedule at its provider, then cancels it at its provider and in OpenRails without issuing any refund.",
+  "Cancel, delete schedule & refund": "Cancel, delete schedule & refund",
+  "Deletes the duplicate provider schedule, cancels the duplicate local subscription in OpenRails, and refunds what it charged since the kept one began, after re-reading each charge.":
+    "Deletes the duplicate provider schedule, cancels the duplicate local subscription in OpenRails, and refunds what it charged since the kept one began, after re-reading each charge.",
+  "Delete provider schedule & refund": "Delete provider schedule & refund",
+  "Re-reads the schedule and post-cancel charges at the provider, deletes the provider schedule, and refunds what it charged since cancellation.":
+    "Re-reads the schedule and post-cancel charges at the provider, deletes the provider schedule, and refunds what it charged since cancellation.",
+  "Re-reads the unlinked schedule and charges at the provider, deletes the provider schedule, and refunds what it charged.":
+    "Re-reads the unlinked schedule and charges at the provider, deletes the provider schedule, and refunds what it charged.",
+  "Delete provider schedule (no refund)":
+    "Delete provider schedule (no refund)",
+  "Re-reads the schedule at its provider, then deletes the provider schedule without issuing any refund.":
+    "Re-reads the schedule at its provider, then deletes the provider schedule without issuing any refund.",
+  "Cancel & delete schedule (no refund)":
+    "Cancel & delete schedule (no refund)",
+  "Re-reads the duplicate schedule at its provider, deletes the provider schedule, and cancels the duplicate local subscription in OpenRails without issuing any refund.":
+    "Re-reads the duplicate schedule at its provider, deletes the provider schedule, and cancels the duplicate local subscription in OpenRails without issuing any refund.",
+  "Re-reads the schedule at its provider, deletes the provider schedule, and cancels the local subscription in OpenRails without issuing any refund.":
+    "Re-reads the schedule at its provider, deletes the provider schedule, and cancels the local subscription in OpenRails without issuing any refund.",
   "Match PSP": "Match PSP",
   "Match Local": "Match Local",
   Recommended: "Recommended",
-  "Provider Schedule (PSP Truth)": "Provider Schedule (PSP Truth)",
-  "Local Subscription (Merchant Intent)":
-    "Local Subscription (Merchant Intent)",
+  "Provider Schedule": "Provider Schedule",
+  "Local Subscription": "Local Subscription",
   "No provider schedule snapshot recorded.":
     "No provider schedule snapshot recorded.",
   "No local subscription linked.": "No local subscription linked.",
@@ -1870,10 +1877,22 @@ export const billingAdminMessages = {
   "Sub-status": "Sub-status",
   "Cancel type": "Cancel type",
   "Blast radius": "Blast radius",
+  "No charges billed": "No charges billed",
+  "Will cancel": "Will cancel",
+  Kept: "Kept",
+  Keep: "Keep",
+  "No provider schedule linked.": "No provider schedule linked.",
+  "Will be revived": "Will be revived",
+  "Cancel local:": "Cancel local:",
+  "Delete provider schedule:": "Delete provider schedule:",
+  "Keep:": "Keep:",
+  "Local:": "Local:",
+  "Provider schedule:": "Provider schedule:",
+  "none linked": "none linked",
   "Months billed": "Months billed",
   "Total billed": "Total billed",
-  "Cancel and refund issues": "Cancel and refund issues",
-  "Cancel at PSP / Adopt issues": "Cancel at PSP / Adopt issues",
+  "Refund action issues": "Refund action issues",
+  "No-refund actions issue": "No-refund actions issue",
   "no refund": "no refund",
   "Refundable charges": "Refundable charges",
   Charged: "Charged",
@@ -2255,6 +2274,9 @@ export const billingAdminMessages = {
   "Needs new-sales history in the prior three months.":
     "Needs new-sales history in the prior three months.",
   Healthy: "Healthy",
+  "Webhooks off": "Webhooks off",
+  "Tokenization key not set · browser card checkout off":
+    "Tokenization key not set · browser card checkout off",
   "Read-only": "Read-only",
   "Treasury wallet": "Treasury wallet",
   "Configure Salt to take new payments.":

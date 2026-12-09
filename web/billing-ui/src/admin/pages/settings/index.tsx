@@ -78,6 +78,7 @@ import {
   cardStorageLabel,
   credentialLabel,
   environmentLabel,
+  nmiTokenizationHint,
   pspAccount,
   pspStatus,
   pspSubtitle,
@@ -814,6 +815,7 @@ export function PSPRow({
   const status = pspStatus(psp)
   const account = pspAccount(psp)
   const solanaHint = solanaPspCapabilityHint(psp, solanaRebillingArmed)
+  const tokenizationHint = nmiTokenizationHint(psp)
   const blockedNewPaymentsReason = !psp.takes_new_payments
     ? takesNewPaymentsBlockedReason(psp)
     : undefined
@@ -1018,6 +1020,14 @@ export function PSPRow({
           <span className="text-sm text-muted-foreground">
             <AdminMessage id={"None required"} />
           </span>
+        )}
+        {tokenizationHint && (
+          <p
+            className="mt-1 text-xs whitespace-normal text-held"
+            data-testid="psp-tokenization-hint"
+          >
+            <AdminMessage id={tokenizationHint} />
+          </p>
         )}
         {retiringSecrets.length > 0 && (
           <p

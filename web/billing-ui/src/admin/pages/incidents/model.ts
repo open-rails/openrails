@@ -121,12 +121,12 @@ export const ACTIONS: Record<string, ActionMeta> = {
     does: "Re-reads the charge at its PSP, then refunds it. Nothing is sent if it was refunded, voided or charged back there.",
   },
   cancel_and_refund: {
-    label: "Cancel and refund",
-    does: "Cancels this duplicate subscription, at its provider and in OpenRails, and refunds what it charged since the kept one began, after re-reading each charge.",
+    label: "Cancel, delete schedule & refund",
+    does: "Deletes the duplicate provider schedule, cancels the duplicate local subscription in OpenRails, and refunds what it charged since the kept one began, after re-reading each charge.",
   },
   cancel_provider_schedule: {
-    label: "Cancel at PSP (no refund)",
-    does: "Re-reads the schedule at its provider, then stops it at the provider without issuing any refund.",
+    label: "Delete provider schedule (no refund)",
+    does: "Re-reads the schedule at its provider, then deletes the provider schedule without issuing any refund.",
   },
   revoke_access: {
     label: "Revoke access",
@@ -171,22 +171,22 @@ const ACTION_OVERRIDES: Record<string, Record<string, ActionMeta>> = {
   },
   cancel_provider_schedule: {
     "drift.duplicate_billing": {
-      label: "Cancel at PSP (no refund)",
-      does: "Re-reads the duplicate schedule at its provider, then cancels it at its provider and in OpenRails without issuing any refund.",
+      label: "Cancel & delete schedule (no refund)",
+      does: "Re-reads the duplicate schedule at its provider, deletes the provider schedule, and cancels the duplicate local subscription in OpenRails without issuing any refund.",
     },
     "drift.terms_mismatch": {
-      label: "Cancel at PSP (no refund)",
-      does: "Re-reads the schedule at its provider, then cancels it at its provider and in OpenRails without issuing any refund.",
+      label: "Cancel & delete schedule (no refund)",
+      does: "Re-reads the schedule at its provider, deletes the provider schedule, and cancels the local subscription in OpenRails without issuing any refund.",
     },
   },
   cancel_and_refund: {
     "drift.still_billing_canceled": {
-      label: "Cancel and refund",
-      does: "Re-reads the schedule and post-cancel charges at the provider, stops the provider schedule, and refunds what it charged since cancellation.",
+      label: "Delete provider schedule & refund",
+      does: "Re-reads the schedule and post-cancel charges at the provider, deletes the provider schedule, and refunds what it charged since cancellation.",
     },
     "drift.unlinked_schedule": {
-      label: "Cancel and refund",
-      does: "Re-reads the unlinked schedule and charges at the provider, stops the provider schedule, and refunds what it charged.",
+      label: "Delete provider schedule & refund",
+      does: "Re-reads the unlinked schedule and charges at the provider, deletes the provider schedule, and refunds what it charged.",
     },
   },
 }

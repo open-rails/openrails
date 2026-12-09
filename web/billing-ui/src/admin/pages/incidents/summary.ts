@@ -19,6 +19,7 @@ export interface DuplicateLegFacts {
   endedAt?: string
   startedAt?: string
   lastChargeAt?: string
+  providerSchedule?: ProviderScheduleFacts
 }
 
 export interface ProviderScheduleFacts {
@@ -178,22 +179,76 @@ function collectLayers(
   return out
 }
 
+function parseProviderScheduleSnapshot(
+  rec: Record<string, unknown>,
+  fallbackRail?: string,
+  fallbackLastPaid?: string
+): ProviderScheduleFacts | undefined {
+  const status =
+    nonEmptyString(rec.status) ??
+    (rec.absent_from_recurring_report === true || rec.found === false
+      ? "absent"
+      : undefined)
+  const railSubscriptionId = nonEmptyString(rec.rail_subscription_id)
+  const amount = numericString(rec.amount)
+  const rawAmount = nonEmptyString(rec.raw_amount)
+  if (!status && !railSubscriptionId && !amount && !rawAmount) {
+    return undefined
+  }
+  return {
+    pspId: nonEmptyString(rec.psp_id),
+    rail: nonEmptyString(rec.rail) ?? fallbackRail,
+    railSubscriptionId,
+    status,
+    rawStatus: nonEmptyString(rec.raw_status),
+    amount,
+    rawAmount,
+    currency: nonEmptyString(rec.currency),
+    intervalDays: positiveInt(rec.interval_days),
+    intervalMonths: positiveInt(rec.interval_months),
+    nextBillingAt:
+      nonEmptyString(rec.next_billing_at) ?? nonEmptyString(rec.next_bill_at),
+    lastPaidAt:
+      nonEmptyString(rec.last_billed_at) ??
+      nonEmptyString(rec.last_paid_at) ??
+      nonEmptyString(rec.last_charge_at) ??
+      fallbackLastPaid,
+    observedAt: nonEmptyString(rec.observed_at),
+    observationSource: nonEmptyString(rec.observation_source),
+    remotePlanId:
+      nonEmptyString(rec.remote_plan_id) ?? nonEmptyString(rec.plan_id),
+    remoteCustomerRef:
+      nonEmptyString(rec.remote_customer_ref) ??
+      nonEmptyString(rec.customer_id) ??
+      nonEmptyString(rec.email),
+  }
+}
+
 function extractDuplicateLeg(raw: unknown): DuplicateLegFacts | undefined {
   const rec = asRecord(raw)
   if (!rec) return undefined
+  const rail = nonEmptyString(rec.rail)
+  const lastChargeAt = nonEmptyString(rec.last_charge_at)
+  const psRec = asRecord(rec.provider_schedule)
+  const providerSchedule = psRec
+    ? parseProviderScheduleSnapshot(psRec, rail, lastChargeAt)
+    : undefined
   const leg: DuplicateLegFacts = {
     subscriptionId: nonEmptyString(rec.subscription_id),
     amount: numericString(rec.amount),
     currency: nonEmptyString(rec.currency),
-    rail: nonEmptyString(rec.rail),
+    rail,
     railSubscriptionId: nonEmptyString(rec.rail_subscription_id),
     status: nonEmptyString(rec.status),
     cancelType: nonEmptyString(rec.cancel_type),
     endedAt: nonEmptyString(rec.ended_at),
     startedAt: nonEmptyString(rec.started_at),
-    lastChargeAt: nonEmptyString(rec.last_charge_at),
+    lastChargeAt,
+    providerSchedule,
   }
-  return leg.subscriptionId || leg.amount ? leg : undefined
+  return leg.subscriptionId || leg.amount || leg.providerSchedule
+    ? leg
+    : undefined
 }
 
 function extractProviderSchedule(
@@ -207,48 +262,8 @@ function extractProviderSchedule(
     "last_paid_at",
     "charged_at"
   )
-  const fromSnapshot = (
-    rec: Record<string, unknown>
-  ): ProviderScheduleFacts | undefined => {
-    const status =
-      nonEmptyString(rec.status) ??
-      (rec.absent_from_recurring_report === true || rec.found === false
-        ? "absent"
-        : undefined)
-    const railSubscriptionId = nonEmptyString(rec.rail_subscription_id)
-    const amount = numericString(rec.amount)
-    const rawAmount = nonEmptyString(rec.raw_amount)
-    if (!status && !railSubscriptionId && !amount && !rawAmount) {
-      return undefined
-    }
-    return {
-      pspId: nonEmptyString(rec.psp_id),
-      rail: nonEmptyString(rec.rail) ?? fallbackRail,
-      railSubscriptionId,
-      status,
-      rawStatus: nonEmptyString(rec.raw_status),
-      amount,
-      rawAmount,
-      currency: nonEmptyString(rec.currency),
-      intervalDays: positiveInt(rec.interval_days),
-      intervalMonths: positiveInt(rec.interval_months),
-      nextBillingAt:
-        nonEmptyString(rec.next_billing_at) ?? nonEmptyString(rec.next_bill_at),
-      lastPaidAt:
-        nonEmptyString(rec.last_billed_at) ??
-        nonEmptyString(rec.last_paid_at) ??
-        nonEmptyString(rec.last_charge_at) ??
-        fallbackLastPaid,
-      observedAt: nonEmptyString(rec.observed_at),
-      observationSource: nonEmptyString(rec.observation_source),
-      remotePlanId:
-        nonEmptyString(rec.remote_plan_id) ?? nonEmptyString(rec.plan_id),
-      remoteCustomerRef:
-        nonEmptyString(rec.remote_customer_ref) ??
-        nonEmptyString(rec.customer_id) ??
-        nonEmptyString(rec.email),
-    }
-  }
+  const fromSnapshot = (rec: Record<string, unknown>) =>
+    parseProviderScheduleSnapshot(rec, fallbackRail, fallbackLastPaid)
 
   for (const src of sources) {
     const explicit = asRecord(src.provider_schedule)
