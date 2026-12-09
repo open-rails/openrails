@@ -457,7 +457,7 @@ func ItemOffers(row gen.BillingIncident, item gen.BillingIncidentItem, retry boo
 	t, _ := incidents.Lookup(row.Type)
 	for _, action := range t.Actions {
 		act, built := itemActions[action]
-		if !built || item.Action != nil && !retryable[action] {
+		if !built || !t.Offers(action, row.Subject) || item.Action != nil && !retryable[action] {
 			continue
 		}
 		if _, recommended := itemParams(row, item, action); act.recommended && !recommended {

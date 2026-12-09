@@ -632,6 +632,10 @@ func TestDueWork(t *testing.T) {
 		open := held()
 		require.Len(t, open, 1, "an engine renewal past its allowance with no outcome is held")
 		require.Empty(t, open[0].Actions)
+		items, err := invoke[*billing.ListPage[billing.IncidentItem]](t.Context(), a.alpha, "ListIncidentItems", open[0].ID, billing.IncidentItemListParams{})
+		require.NoError(t, err)
+		require.Len(t, items.Items, 1)
+		require.Empty(t, items.Items[0].Actions)
 		staff := consoleStaff(t, a, "renewal-recovery", billing.MerchantConfigManage, billing.MerchantCustomerManage)
 		params := billing.IncidentActionParams{Reason: "resume billing from today", Expect: ptr(1)}
 		status, raw := actOn(t, a, staff, open[0].ID, incidents.ActionChargeFromNow, params)
