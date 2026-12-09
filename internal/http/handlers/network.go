@@ -521,28 +521,6 @@ func DeleteNetworkAddress(r *httprequest.Request) {
 	r.JSON(http.StatusOK, billing.DeleteResult{Deleted: true})
 }
 
-func SetDefaultNetworkAddress(r *httprequest.Request) {
-	addrID, ok := parseNetworkAddressIDParam(r)
-	if !ok {
-		return
-	}
-	p, svc, ok := resolveNetworkProfile(r)
-	if !ok {
-		return
-	}
-	if err := svc.SetDefaultAddress(r.Request.Context(), p.ID, addrID); err != nil {
-		writeNetworkError(r, err, "set default network address failed")
-		return
-	}
-	addr, err := svc.GetAddress(r.Request.Context(), p.ID, addrID)
-	if err != nil {
-		writeNetworkError(r, err, "get default network address failed")
-		return
-	}
-	r.SetHeader("Cache-Control", "no-store")
-	r.JSON(http.StatusOK, toNetworkAddress(addr))
-}
-
 func ListNetworkPaymentMethods(r *httprequest.Request) {
 	p, svc, ok := resolveNetworkProfile(r)
 	if !ok {

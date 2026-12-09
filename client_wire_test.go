@@ -509,10 +509,6 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 			_, err := c.Customers().DeleteAddress(ctx, customer, address)
 			return err
 		}},
-		{"PUT /v1/customers/{customer_id}/addresses/{address_id}/default", "/v1/customers/" + customer.String() + "/addresses/" + address.String() + "/default", "", nil, func(c *Client) error {
-			_, err := c.Customers().UpdateDefaultAddress(ctx, customer, address)
-			return err
-		}},
 		{"POST /v1/customers/{customer_id}/discounts", "/v1/customers/" + customer.String() + "/discounts", "", billing.CreateCustomerDiscountParams{DiscountID: discount}, func(c *Client) error {
 			_, err := c.Customers().CreateDiscount(ctx, customer, billing.CreateCustomerDiscountParams{DiscountID: discount})
 			return err

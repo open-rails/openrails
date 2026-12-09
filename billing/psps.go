@@ -107,10 +107,6 @@ const (
 	// PSPStatusCredentialsRejected: its provider refused its credentials, or
 	// they belong to another account or environment.
 	PSPStatusCredentialsRejected PSPStatus = "credentials_rejected"
-	// PSPStatusDraining: retained for wire compatibility; archived PSPs stop all
-	// reads and writes immediately and report PSPStatusArchived. To drain while
-	// stopping new checkouts, set TakesNewPayments to false instead.
-	PSPStatusDraining PSPStatus = "draining"
 	// PSPStatusArchived: archived (historical-only); all provider reads and
 	// writes are paused until unarchived.
 	PSPStatusArchived PSPStatus = "archived"

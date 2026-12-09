@@ -91,7 +91,6 @@ pkg openrails, method (Customers) RevokeDiscount(context.Context, billing.Custom
 pkg openrails, method (Customers) RevokeSession(context.Context, billing.CustomerSessionID) (*billing.DeleteResult, error)
 pkg openrails, method (Customers) Update(context.Context, billing.CustomerID, billing.UpdateCustomerParams) (*billing.CustomerSettingsResult, error)
 pkg openrails, method (Customers) UpdateAddress(context.Context, billing.CustomerID, billing.AddressID, billing.UpdateCustomerAddressParams) (*billing.CustomerAddress, error)
-pkg openrails, method (Customers) UpdateDefaultAddress(context.Context, billing.CustomerID, billing.AddressID) (*billing.CustomerAddress, error)
 pkg openrails, method (Discounts) Create(context.Context, billing.CreateDiscountParams) (*billing.Discount, error)
 pkg openrails, method (Discounts) CreateCode(context.Context, billing.CreateDiscountCodeParams) (*billing.DiscountCode, error)
 pkg openrails, method (Discounts) Get(context.Context, billing.DiscountID) (*billing.Discount, error)
@@ -900,7 +899,6 @@ pkg openrails/billing, const PSPSeverityWarning PSPStaleSeverity = "warning"
 pkg openrails/billing, const PSPStatusActive PSPStatus = "active"
 pkg openrails/billing, const PSPStatusArchived PSPStatus = "archived"
 pkg openrails/billing, const PSPStatusCredentialsRejected PSPStatus = "credentials_rejected"
-pkg openrails/billing, const PSPStatusDraining PSPStatus = "draining"
 pkg openrails/billing, const PSPStatusNotConfigured PSPStatus = "not_configured"
 pkg openrails/billing, const PSPTemporarilyUnavailable PSPPaymentStatus = "temporarily_unavailable"
 pkg openrails/billing, const PSPUnreachable PSPStaleCause = "unreachable"

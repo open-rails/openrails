@@ -187,7 +187,6 @@ export function pspStatus(psp: PSP): {
         reason: psp.status_reason ?? undefined,
         tone: "held",
       }
-    case "draining":
     case "archived":
       return {
         label: "Archived",

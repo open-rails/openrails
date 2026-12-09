@@ -222,25 +222,6 @@ func ConfirmMyInvoice(r *httprequest.Request) {
 	answerInvoice(r, answer)
 }
 
-// ReportMyPayURLFailure handles POST /v1/me/invoices/{id}/pay-url-failure: the
-// customer's page could not frame the invoice's pay URL.
-func ReportMyPayURLFailure(r *httprequest.Request) {
-	actor := invoiceActor(r, false)
-	if actor == nil {
-		return
-	}
-	id, ok := invoiceID(r)
-	svc := invoiceService(r)
-	if !ok || svc == nil {
-		return
-	}
-	if err := svc.ReportPayURLFailure(r.Request.Context(), *actor, id); err != nil {
-		writeRefusal(r, err, "invoice request failed")
-		return
-	}
-	r.NoContent()
-}
-
 // GetMyInvoice handles GET /v1/me/invoices/{id}: the resumable handle.
 func GetMyInvoice(r *httprequest.Request) {
 	actor := invoiceActor(r, false)

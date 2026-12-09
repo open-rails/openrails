@@ -38,7 +38,6 @@ var mappedCustomerOperations = []struct {
 	{"GET /v1/me/addresses/{id}", false},
 	{"PATCH /v1/me/addresses/{id}", true},
 	{"DELETE /v1/me/addresses/{id}", true},
-	{"PUT /v1/me/addresses/{id}/default", true},
 	{"POST /v1/me/discounts/claim", false},
 	{"GET /v1/me/discounts", false},
 }

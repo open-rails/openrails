@@ -161,7 +161,13 @@ test("OR-UI-01: exact draft, checkout ownership, paid receipt and customer polic
   expect(receipt.id).toMatch(/^pi_/)
   expect(receipt.payment_method_id).toBeTruthy()
   await page.evaluate(
-    (id) => window.billing.reportCheckoutPayURLFailure(id),
+    (id) =>
+      window.billing.reportPortalFailure({
+        payable_id: id,
+        surface: "embedded",
+        driver: "iframe",
+        reason: "iframe_load_timeout",
+      }),
     facts.session.id
   )
   const after = await page.evaluate(() =>
@@ -416,23 +422,23 @@ test("OR-UI-02: bank challenges, saved cards and subscription changes", async ({
   expect(kept.data.map((item) => item.id)).toContain(saved.id)
 })
 
-test("OR-UI-03: invalid checkout reporting retains typed errors", async ({
+test("OR-UI-03: unknown checkout and invoice lookups retain typed errors and portal failure reporting never throws", async ({
   page,
 }) => {
   const errors = await page.evaluate(async () => {
     const out: { method: string; status: number; code: string }[] = []
     for (const [method, call] of [
       [
-        "reportCheckoutPayURLFailure",
+        "getCheckoutSession",
         () =>
-          window.billing.reportCheckoutPayURLFailure(
+          window.billing.getCheckoutSession(
             "cs_00000000000040008000000000000001"
           ),
       ],
       [
-        "reportPayURLFailure",
+        "getInvoice",
         () =>
-          window.billing.reportPayURLFailure(
+          window.billing.getInvoice(
             "in_00000000000040008000000000000001"
           ),
       ],
@@ -448,11 +454,17 @@ test("OR-UI-03: invalid checkout reporting retains typed errors", async ({
         })
       }
     }
+    await window.billing.reportPortalFailure({
+      payable_id: "not_a_payable",
+      surface: "embedded",
+      driver: "iframe",
+      reason: "iframe_load_timeout",
+    })
     return out
   })
   expect(errors).toEqual([
-    { method: "reportCheckoutPayURLFailure", status: 404, code: "resource_not_found" },
-    { method: "reportPayURLFailure", status: 404, code: "resource_not_found" },
+    { method: "getCheckoutSession", status: 404, code: "resource_not_found" },
+    { method: "getInvoice", status: 404, code: "resource_not_found" },
   ])
   expect((await page.evaluate(() => window.billing.getAccount())).id).toBe(
     await page.evaluate(() => window.fixture.alice)

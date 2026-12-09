@@ -32,10 +32,6 @@ var invoicesRoutes = []Route{
 		Request: billing.PayParams{}, Responses: []Reply{{200, billing.Invoice{}}}, Errors: invoicePayErrors, Handler: h(handlers.PayMyInvoice)},
 	{Method: POST, Path: "/v1/me/invoices/{id}/confirm", Group: Customer, Auth: AuthCustomer, PayURL: PayURLInvoice,
 		Request: billing.ConfirmParams{}, Responses: []Reply{{200, billing.Invoice{}}}, Errors: codes("card_declined", "customer_action_required", "customer_session_required", "invalid_param", "payment_failed", "resource_conflict", "resource_not_found", "service_unavailable"), Handler: h(handlers.ConfirmMyInvoice)},
-	// The customer's page could not frame the invoice's pay URL: the operator is
-	// alerted, once per episode.
-	{Method: POST, Path: "/v1/me/invoices/{id}/pay-url-failure", Group: Customer, Auth: AuthCustomer,
-		Responses: []Reply{{204, nil}}, Errors: invoiceReadErrors, Handler: h(handlers.ReportMyPayURLFailure)},
 	// A wallet's Solana Pay transaction request for an invoice awaiting it: the
 	// label, then the transaction for the wallet's account. No credential:
 	// a Solana Pay link is opened by the wallet, not the customer's session,

@@ -13,10 +13,10 @@ import (
 
 // Ignored is a field a configuration document names that OpenRails does not
 // read. A stale one is dropped and the document loads without it; Hint names
-// what replaced a retired key or where a misplaced one belongs. One that
-// looks like a typo refuses its document: Meant is the key at its level it
-// nearly spells, Empties the guarded object dropping it would leave empty;
-// so does a removed key, Replaced naming what replaced it.
+// where a misplaced manifest key belongs. One that looks like a typo refuses
+// its document: Meant is the key at its level it nearly spells, Empties the
+// guarded object dropping it would leave empty; so does a removed key,
+// Replaced naming what replaced it.
 type Ignored struct {
 	Path     string
 	Hint     string
@@ -125,12 +125,9 @@ type Walker struct {
 	// Tag names fields: "json", or "yaml" (a field without one takes its json
 	// name). JSON names match case-insensitively, as encoding/json does.
 	Tag string
-	// Retired are paths the document no longer takes (a root key, or
+	// Removed are paths the document no longer takes (a root key, or
 	// "billing_policy.levels[].x" with a list's items as []), with what
-	// replaced them: dropped, the document loads.
-	Retired map[string]string
-	// Removed are paths whose meaning changed, with what replaced them:
-	// naming one refuses the document.
+	// replaced them: naming one refuses the document.
 	Removed map[string]string
 	// Flat answers the keys an object of a type with its own decoder takes
 	// (a flat PSP document); ok false leaves the object to that decoder.
@@ -166,13 +163,13 @@ func (w Walker) walk(value any, t reflect.Type, path string, out *[]Ignored) {
 					delete(object, key)
 					full := join(path, key)
 					ignored := Ignored{Path: full}
-					ignored.Hint, ignored.Replaced = w.Retired[pattern(full)], w.Removed[pattern(full)]
+					ignored.Replaced = w.Removed[pattern(full)]
 					if ignored.Replaced == "" {
 						if dot := strings.LastIndexByte(path, '.'); dot >= 0 {
 							ignored.Replaced = w.Removed[path[:dot]+".*."+key]
 						}
 					}
-					if ignored.Hint == "" && ignored.Replaced == "" {
+					if ignored.Replaced == "" {
 						ignored.Meant = NearMiss(key, keys)
 					}
 					*out = append(*out, ignored)
@@ -196,8 +193,8 @@ func (w Walker) walk(value any, t reflect.Type, path string, out *[]Ignored) {
 			if !ok {
 				delete(object, key)
 				ignored := Ignored{Path: join(path, key)}
-				ignored.Hint, ignored.Replaced = w.Retired[pattern(ignored.Path)], w.Removed[pattern(ignored.Path)]
-				if ignored.Hint == "" && ignored.Replaced == "" {
+				ignored.Replaced = w.Removed[pattern(ignored.Path)]
+				if ignored.Replaced == "" {
 					ignored.Meant = NearMiss(key, slices.Collect(maps.Keys(fields)))
 				}
 				*out = append(*out, ignored)

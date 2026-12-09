@@ -278,9 +278,7 @@ func (v *VaultSource) put(ctx context.Context, rel string, doc any, cas int64) (
 // Delete removes every document of the merchant, every version.
 func (v *VaultSource) Delete(ctx context.Context, id billing.MerchantID) error {
 	base := v.MerchantPath(id) + "/"
-	// Include "webhook_endpoints/" to sweep any legacy pre-0025 outbound webhook
-	// signing secrets on merchant purge; ListDocuments returns (nil, nil) when absent.
-	for _, dir := range []string{pspDir, custodianDir, taxProviderDir, shippingProviderDir, "webhook_endpoints/"} {
+	for _, dir := range []string{pspDir, custodianDir, taxProviderDir, shippingProviderDir} {
 		names, err := v.kv.ListDocuments(ctx, base+dir)
 		if err != nil {
 			return unavailable(err)
@@ -345,9 +343,9 @@ func unavailable(err error) error {
 }
 
 // merchantWalker and documentWalker find the fields a document does not
-// take; the merchant document's retired keys name what replaced them.
+// take; removed keys refuse the document naming what replaced them.
 var (
-	merchantWalker = configdocument.Walker{Tag: "json", Retired: config.RetiredMerchantKeys, Removed: config.RemovedMerchantKeys, Guarded: config.GuardedTypes}
+	merchantWalker = configdocument.Walker{Tag: "json", Removed: config.RemovedMerchantKeys, Guarded: config.GuardedTypes}
 	documentWalker = configdocument.Walker{
 		Tag: "json",
 		Removed: map[string]string{

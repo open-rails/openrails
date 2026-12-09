@@ -2341,7 +2341,7 @@ export type PSP = {
   takes_new_payments: boolean
   open_obligations: number
   armed: boolean
-  status: "active" | "archived" | "credentials_rejected" | "draining" | "not_configured"
+  status: "active" | "archived" | "credentials_rejected" | "not_configured"
   status_reason: string | null
   freshness: PSPFreshness
   gateway_id?: string

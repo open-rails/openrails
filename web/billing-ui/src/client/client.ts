@@ -553,8 +553,15 @@ function buildBillingClient(
       })
     },
 
-    getCheckoutSession(sessionId: string, signal?: AbortSignal): Promise<CheckoutSession> {
-      return json(checkoutSessionSchema, `/me/checkout-sessions/${id(sessionId)}`, { signal })
+    getCheckoutSession(
+      sessionId: string,
+      signal?: AbortSignal
+    ): Promise<CheckoutSession> {
+      return json(
+        checkoutSessionSchema,
+        `/me/checkout-sessions/${id(sessionId)}`,
+        { signal }
+      )
     },
 
     /** Updates shipping/billing address and/or shipping option on an open checkout session. */
@@ -563,11 +570,15 @@ function buildBillingClient(
       input: wire.UpdateCheckoutSessionParams,
       signal?: AbortSignal
     ): Promise<CheckoutSession> {
-      return json(checkoutSessionSchema, `/me/checkout-sessions/${id(sessionId)}`, {
-        method: "PATCH",
-        body: input,
-        signal,
-      })
+      return json(
+        checkoutSessionSchema,
+        `/me/checkout-sessions/${id(sessionId)}`,
+        {
+          method: "PATCH",
+          body: input,
+          signal,
+        }
+      )
     },
 
     /** Updates shipping/billing address and/or shipping option on the customer's draft cart. */
@@ -593,7 +604,10 @@ function buildBillingClient(
      * Claims a campaign offer code onto the signed-in customer's account so
      * OpenRails automatically applies it on their next eligible checkout.
      */
-    claimDiscount(code: string, signal?: AbortSignal): Promise<CustomerDiscount> {
+    claimDiscount(
+      code: string,
+      signal?: AbortSignal
+    ): Promise<CustomerDiscount> {
       return json(customerDiscountSchema, "/me/discounts/claim", {
         method: "POST",
         body: { code },
@@ -622,12 +636,18 @@ function buildBillingClient(
       })
     },
 
-    listCheckoutSessions(opts: CursorOptions & {
-      status?: CheckoutSession["status"]
-      origin?: CheckoutSession["origin"]
-    } = {}): Promise<ListPage<CheckoutSession>> {
+    listCheckoutSessions(
+      opts: CursorOptions & {
+        status?: CheckoutSession["status"]
+        origin?: CheckoutSession["origin"]
+      } = {}
+    ): Promise<ListPage<CheckoutSession>> {
       return json(checkoutPage, "/me/checkout-sessions", {
-        query: { ...cursorQuery(opts, 20), status: opts.status, origin: opts.origin },
+        query: {
+          ...cursorQuery(opts, 20),
+          status: opts.status,
+          origin: opts.origin,
+        },
         signal: opts.signal,
       })
     },
@@ -644,7 +664,10 @@ function buildBillingClient(
       )
     },
 
-    payCheckoutSession(sessionId: string, input: PayInput): Promise<CheckoutSessionResult> {
+    payCheckoutSession(
+      sessionId: string,
+      input: PayInput
+    ): Promise<CheckoutSessionResult> {
       return checkoutSessionResult(
         `/me/checkout-sessions/${id(sessionId)}/pay`,
         paymentRequest(input)
@@ -655,23 +678,24 @@ function buildBillingClient(
       sessionId: string,
       input?: { signature?: string; signal?: AbortSignal }
     ): Promise<CheckoutSessionResult> {
-      return checkoutSessionResult(`/me/checkout-sessions/${id(sessionId)}/confirm`, {
-        method: "POST",
-        body: input?.signature ? { signature: input.signature } : {},
-        signal: input?.signal,
-      })
+      return checkoutSessionResult(
+        `/me/checkout-sessions/${id(sessionId)}/confirm`,
+        {
+          method: "POST",
+          body: input?.signature ? { signature: input.signature } : {},
+          signal: input?.signal,
+        }
+      )
     },
 
     expireCheckoutSession(sessionId: string): Promise<CheckoutSession> {
-      return json(checkoutSessionSchema, `/me/checkout-sessions/${id(sessionId)}/expire`, {
-        method: "POST",
-      })
-    },
-
-    async reportCheckoutPayURLFailure(sessionId: string): Promise<void> {
-      await send(`/me/checkout-sessions/${id(sessionId)}/pay-url-failure`, {
-        method: "POST",
-      })
+      return json(
+        checkoutSessionSchema,
+        `/me/checkout-sessions/${id(sessionId)}/expire`,
+        {
+          method: "POST",
+        }
+      )
     },
 
     /**
@@ -679,9 +703,7 @@ function buildBillingClient(
      * (`POST /me/portal-failures`, `keepalive: true`). Never throws so telemetry
      * cannot disrupt checkout.
      */
-    async reportPortalFailure(
-      input: ReportPortalFailureParams
-    ): Promise<void> {
+    async reportPortalFailure(input: ReportPortalFailureParams): Promise<void> {
       try {
         await send("/me/portal-failures", {
           method: "POST",
@@ -1011,14 +1033,10 @@ function buildBillingClient(
      * answers what the first request answered.
      */
     payInvoice(invoiceId: string, input: PayInput): Promise<InvoiceResult> {
-      return invoiceResult(`/me/invoices/${id(invoiceId)}/pay`, paymentRequest(input))
-    },
-
-    /** Reports that this page could not frame the invoice's pay URL. */
-    async reportPayURLFailure(invoiceId: string): Promise<void> {
-      await send(`/me/invoices/${id(invoiceId)}/pay-url-failure`, {
-        method: "POST",
-      })
+      return invoiceResult(
+        `/me/invoices/${id(invoiceId)}/pay`,
+        paymentRequest(input)
+      )
     },
 
     /**
@@ -1265,11 +1283,10 @@ function buildBillingClient(
           )
         )
       }
-      return json(
-        publicPricingTableSchema,
-        `/merchants/${id(slug)}/pricing`,
-        { signal, public: true }
-      )
+      return json(publicPricingTableSchema, `/merchants/${id(slug)}/pricing`, {
+        signal,
+        public: true,
+      })
     },
 
     /**

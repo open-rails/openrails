@@ -352,24 +352,6 @@ func ConfirmMyCheckoutSession(r *httprequest.Request) {
 	writeCheckout(r, session, err)
 }
 
-// ReportMyCheckoutPayURLFailure records a frame load failure from the customer's app.
-func ReportMyCheckoutPayURLFailure(r *httprequest.Request) {
-	actor := invoiceActor(r, false)
-	if actor == nil {
-		return
-	}
-	id, ok := checkoutSessionID(r)
-	svc := invoiceService(r)
-	if !ok || svc == nil {
-		return
-	}
-	if err := svc.ReportCheckoutPayURLFailure(r.Request.Context(), *actor, id); err != nil {
-		writeRefusal(r, err, "invoice request failed")
-		return
-	}
-	r.NoContent()
-}
-
 // ReportMyPortalFailure records a structured client-side payment portal failure.
 func ReportMyPortalFailure(r *httprequest.Request) {
 	actor := invoiceActor(r, false)

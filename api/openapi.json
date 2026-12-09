@@ -532,44 +532,6 @@
         ]
       }
     },
-    "/v1/me/invoices/{id}/pay-url-failure": {
-      "post": {
-        "tags": [
-          "customer"
-        ],
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "No Content"
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "customer",
-        "x-openrails-errors": [
-          "resource_not_found",
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:customer"
-        ]
-      }
-    },
     "/v1/invoices/{id}/solana-pay": {
       "get": {
         "tags": [
@@ -2817,44 +2779,6 @@
         "x-openrails-auth": "customer",
         "x-openrails-errors": [
           "checkout_session_not_expirable",
-          "resource_not_found",
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:customer"
-        ]
-      }
-    },
-    "/v1/me/checkout-sessions/{id}/pay-url-failure": {
-      "post": {
-        "tags": [
-          "customer"
-        ],
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "No Content"
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "customer",
-        "x-openrails-errors": [
           "resource_not_found",
           "service_unavailable"
         ],
@@ -11501,53 +11425,6 @@
         ]
       }
     },
-    "/v1/me/addresses/{id}/default": {
-      "put": {
-        "tags": [
-          "customer"
-        ],
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CustomerAddress"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "customer",
-        "x-openrails-errors": [
-          "address_limit_exceeded",
-          "invalid_param",
-          "resource_not_found",
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:customer"
-        ]
-      }
-    },
     "/v1/customers/{customer_id}/addresses": {
       "get": {
         "tags": [
@@ -11895,78 +11772,6 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/DeleteResult"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "merchant",
-        "x-openrails-permission": {
-          "merchant": "merchant:customer:manage",
-          "root": "root:customer:manage"
-        },
-        "x-openrails-errors": [
-          "address_limit_exceeded",
-          "invalid_customer_id",
-          "invalid_param",
-          "resource_not_found",
-          "service_credential_customer_scope_denied",
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:merchant"
-        ]
-      }
-    },
-    "/v1/customers/{customer_id}/addresses/{address_id}/default": {
-      "put": {
-        "tags": [
-          "admin"
-        ],
-        "operationId": "SetCustomerDefaultAddress",
-        "description": "SetCustomerDefaultAddress promotes an existing saved address of a customer to default_address_id.",
-        "parameters": [
-          {
-            "name": "customer_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "address_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CustomerAddress"
                 }
               }
             }
@@ -21845,57 +21650,6 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/DeleteResult"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "network",
-        "x-openrails-mounted-when": "network",
-        "x-openrails-errors": [
-          "address_limit_exceeded",
-          "invalid_param",
-          "network_profile_deleting",
-          "network_profile_unclaimed",
-          "resource_not_found",
-          "route_not_found",
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:network"
-        ]
-      }
-    },
-    "/v1/network/addresses/{address_id}/default": {
-      "put": {
-        "tags": [
-          "network"
-        ],
-        "parameters": [
-          {
-            "name": "address_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/NetworkAddress"
                 }
               }
             }
@@ -33972,7 +33726,6 @@
               "active",
               "archived",
               "credentials_rejected",
-              "draining",
               "not_configured"
             ]
           },

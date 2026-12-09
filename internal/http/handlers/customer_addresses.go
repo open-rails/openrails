@@ -84,21 +84,6 @@ func DeleteMyAddress(r *httprequest.Request) {
 	})
 }
 
-// SetMyDefaultAddress handles PUT /v1/me/addresses/{id}/default.
-func SetMyDefaultAddress(r *httprequest.Request) {
-	customer, ok := selfAccountCustomer(r)
-	if !ok {
-		return
-	}
-	id, ok := addressIDParam(r, "id")
-	if !ok {
-		return
-	}
-	answerCustomerAddress(r, http.StatusOK, func(svc *billingservice.Service) (*billing.CustomerAddress, error) {
-		return svc.SetDefaultCustomerAddress(r.Request.Context(), customer, id)
-	})
-}
-
 // ListCustomerAddresses handles GET /v1/customers/{customer_id}/addresses.
 func ListCustomerAddresses(r *httprequest.Request) {
 	customer, ok := customerParam(r)
@@ -171,21 +156,6 @@ func DeleteCustomerAddress(r *httprequest.Request) {
 	}
 	answerCustomerAddress(r, http.StatusOK, func(svc *billingservice.Service) (*billing.DeleteResult, error) {
 		return svc.DeleteCustomerAddress(r.Request.Context(), customer, id)
-	})
-}
-
-// SetCustomerDefaultAddress handles PUT /v1/customers/{customer_id}/addresses/{address_id}/default.
-func SetCustomerDefaultAddress(r *httprequest.Request) {
-	customer, ok := customerParam(r)
-	if !ok {
-		return
-	}
-	id, ok := addressIDParam(r, "address_id")
-	if !ok {
-		return
-	}
-	answerCustomerAddress(r, http.StatusOK, func(svc *billingservice.Service) (*billing.CustomerAddress, error) {
-		return svc.SetDefaultCustomerAddress(r.Request.Context(), customer, id)
 	})
 }
 

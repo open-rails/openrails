@@ -11,19 +11,13 @@ import (
 	"github.com/open-rails/openrails/internal/taxproviders"
 )
 
-// RetiredMerchantKeys are keys a merchant document no longer takes, with
-// what replaced them. A document naming one loads without it.
-var RetiredMerchantKeys = map[string]string{
-	"card_vault":             "retired: each card PSP names where its new cards go (psps.<key>.card_vault)",
-	"charge_psps":            "retired: a PSP takes new payments unless its takes_new_payments is false",
-	"rail_merchant_accounts": "renamed psps",
-	"provider_accounts":      "renamed psps",
-}
-
-// RemovedMerchantKeys are keys a merchant document no longer takes whose
-// meaning changed, with what replaced them: a document naming one is
-// refused.
+// RemovedMerchantKeys are keys a merchant document no longer takes, with
+// what replaced them: a document naming one is refused loudly.
 var RemovedMerchantKeys = map[string]string{
+	"card_vault":                            "each card PSP names where its new cards go (psps.<key>.card_vault)",
+	"charge_psps":                           "a PSP takes new payments unless its takes_new_payments is false",
+	"rail_merchant_accounts":                "renamed psps",
+	"provider_accounts":                     "renamed psps",
 	"billing_policies":                      billingPolicyRemoved,
 	"billing_policy_bindings":               billingPolicyRemoved,
 	"billing_policy":                        billingPolicyRemoved,

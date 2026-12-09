@@ -155,12 +155,17 @@ export function BuyButton({
           appearance={appearance}
           // Confirm checkout completion with OpenRails.
           onComplete={() =>
-            void client.getCheckoutSession(paying.sessionId).then(paid, () => undefined)
+            void client
+              .getCheckoutSession(paying.sessionId)
+              .then(paid, () => undefined)
           }
           onLoadFailure={() =>
-            void client
-              .reportCheckoutPayURLFailure(paying.sessionId)
-              .catch(() => undefined)
+            void client.reportPortalFailure({
+              payable_id: paying.sessionId,
+              surface: "embedded",
+              driver: "iframe",
+              reason: "iframe_load_timeout",
+            })
           }
         />
       ) : null}

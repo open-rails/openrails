@@ -571,14 +571,23 @@ func TestHostDeps(t *testing.T) {
 	})
 	t.Run("OR-J04-S101/an-embedded-merchant-document-ignores-stale-keys-and-refuses-a-near-miss", func(t *testing.T) {
 		document := func(extra string) []byte { return []byte("slug: alpha\ndisplay_name: Alpha Embedded\n" + extra) }
-		// A host's file from before the keys were retired, and a stale one.
-		merchant, ignored, err := embedded.ParseMerchantDocument(document("card_vault: platform\ncharge_psps: [stripe]\nmonthly_floor: \"5000000\"\n"))
-		require.NoError(t, err, "stale and retired keys never stop the host")
-		require.Len(t, ignored, 3)
-		all := strings.Join(ignored, "\n")
-		require.Contains(t, all, "card_vault: retired:", "a retired key names what replaced it")
-		require.Contains(t, all, "charge_psps: retired:")
-		require.Contains(t, all, "monthly_floor: unknown field, ignored")
+		// A stale unknown field is dropped and reported; removed keys fail loudly.
+		merchant, ignored, err := embedded.ParseMerchantDocument(document("monthly_floor: \"5000000\"\n"))
+		require.NoError(t, err, "stale unknown keys never stop the host")
+		require.Len(t, ignored, 1)
+		require.Contains(t, ignored[0], "monthly_floor: unknown field, ignored")
+		for _, tc := range []struct {
+			yaml string
+			want string
+		}{
+			{"card_vault: platform\n", "card_vault: removed:"},
+			{"charge_psps: [stripe]\n", "charge_psps: removed:"},
+			{"rail_merchant_accounts: {}\n", "rail_merchant_accounts: removed:"},
+			{"provider_accounts: {}\n", "provider_accounts: removed:"},
+		} {
+			_, _, err := embedded.ParseMerchantDocument(document(tc.yaml))
+			require.ErrorContains(t, err, tc.want)
+		}
 		// The engine serves what the document declares.
 		a := newAuthorityWorld(t, func(w *world) {
 			declared := cfgMerchant(w.cfg, "alpha")

@@ -23,7 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/allowances"
 )
 
-func TestMigration0004Consolidations(t *testing.T) {
+func TestBaselineSchemaConsolidations(t *testing.T) {
 	adminDSN := strings.TrimSpace(os.Getenv("OPENRAILS_E2E_DSN"))
 	if adminDSN == "" {
 		adminDSN = strings.TrimSpace(os.Getenv("OPENRAILS_CRITICAL_DSN"))
@@ -37,7 +37,7 @@ func TestMigration0004Consolidations(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = adminConn.Close(context.Background()) })
 
-	dbName := "openrails_mig0004_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
+	dbName := "openrails_base_cons_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
 	quotedDB := pgx.Identifier{dbName}.Sanitize()
 	_, err = adminConn.Exec(ctx, "CREATE DATABASE "+quotedDB)
 	require.NoError(t, err)
@@ -65,14 +65,14 @@ func TestMigration0004Consolidations(t *testing.T) {
 	} {
 		var reg *string
 		require.NoError(t, pool.QueryRow(ctx, "SELECT to_regclass($1)::text", rel).Scan(&reg))
-		require.Nil(t, reg, "%s must not exist after 0004", rel)
+		require.Nil(t, reg, "%s must not exist in baseline", rel)
 	}
 
 	q := gen.New(pool)
 	merchantID := uuid.New()
 	_, err = pool.Exec(ctx,
 		"INSERT INTO billing.merchants (id, slug, status) VALUES ($1, $2, 'active')",
-		merchantID, "m0004-"+merchantID.String()[:8],
+		merchantID, "mbase-"+merchantID.String()[:8],
 	)
 	require.NoError(t, err)
 

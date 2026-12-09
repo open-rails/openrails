@@ -193,7 +193,7 @@ A customer's balance holds its usage as pending, in PostgreSQL, at once; usage p
 sign-ins are its customers and staff, and the `Tenants` of that issuer whose
 users they are, where merchants share it.
 
-- **The document** holds the slug, display name, settings, notices, PSPs, custodians and secrets, in the format [client: merchant configuration](client.md#merchant-configuration-and-psps) describes. `ParseMerchantDocument` reads one from YAML or JSON: a stale or retired field (`card_vault`, `charge_psps`) is dropped and returned for you to log, while a field that nearly spells a key ("did you mean") or a duplicate field refuses the document. Keep secret values out of the committed file.
+- **The document** holds the slug, display name, settings, notices, PSPs, custodians and secrets, in the format [client: merchant configuration](client.md#merchant-configuration-and-psps) describes. `ParseMerchantDocument` reads one from YAML or JSON: a stale unknown field is dropped and returned for you to log, while a removed key (`card_vault`, `charge_psps`), a field that nearly spells a key ("did you mean"), or a duplicate field refuses the document. Keep secret values out of the committed file.
 - **Slugs** are unique per engine; a duplicate is refused and reported. Each
   declared merchant is created on first boot and keeps its UUID;
   `Engine.DeclaredMerchant(slug)` returns it.

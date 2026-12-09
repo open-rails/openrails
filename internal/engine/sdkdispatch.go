@@ -428,17 +428,6 @@ var sdkDispatchTable = map[string]sdkDispatchFunc{
 		}
 		return s.DeleteCustomerAddress(ctx, cid, aid)
 	},
-	"PUT /v1/customers/{customer_id}/addresses/{address_id}/default": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
-		cid, err := billing.ParseCustomerID(req.Args[0])
-		if err != nil {
-			return nil, sdktransport.InvalidErr(err.Error())
-		}
-		aid, err := billing.ParseAddressID(req.Args[1])
-		if err != nil {
-			return nil, sdktransport.InvalidErr(err.Error())
-		}
-		return s.SetDefaultCustomerAddress(ctx, cid, aid)
-	},
 	"POST /v1/customers/{customer_id}/discounts": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
 		cid, err := billing.ParseCustomerID(req.Args[0])
 		if err != nil {
