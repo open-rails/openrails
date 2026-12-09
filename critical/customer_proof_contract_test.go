@@ -140,7 +140,7 @@ func TestCustomerProofResolution(t *testing.T) {
 		key, _ := authenticateCustomerProof(t, a.auth, provider, a.alphaKey.Secret, nil)
 		_, err = a.engine.ResolveCustomer(t.Context(), provider, key)
 		require.ErrorIs(t, err, auth.ErrForbidden)
-		pat, err := a.auth.CreatePersonalAccessToken(t.Context(), verified.Identity(), iam.NewPersonalAccessToken{Name: "customer proof denial", GroupID: a.alpha.MerchantID().String(), Permissions: []iam.Perm{mustPermission(t, string(billing.MerchantCustomerRead))}})
+		pat, err := a.auth.PersonalTokens().Create(t.Context(), verified.Identity(), iam.NewPersonalAccessToken{Name: "customer proof denial", GroupID: a.alpha.MerchantID().String(), Permissions: []iam.Perm{mustPermission(t, string(billing.MerchantCustomerRead))}})
 		require.NoError(t, err)
 		personal, _ := authenticateCustomerProof(t, a.auth, provider, pat.Secret, nil)
 		_, err = a.engine.ResolveCustomer(t.Context(), provider, personal)
@@ -177,7 +177,7 @@ func TestCustomerProofResolution(t *testing.T) {
 		})
 		jwk := keys.PublicJWK(a.signer.Public(), a.signer.KID(), a.signer.Algorithm())
 		registration := iam.RemoteApplication{Issuer: "https://merchant-" + uuid.NewString() + ".example", Enabled: true, Mode: iam.RemoteApplicationModeStatic, PublicKeys: []iam.RemoteApplicationKey{{KID: a.signer.KID(), JWK: &jwk}}}
-		app, err := a.auth.UpsertRemoteApplication(t.Context(), iam.SystemIdentity(), a.alphaGroup, registration)
+		app, err := a.auth.RemoteApps().Upsert(t.Context(), iam.SystemIdentity(), a.alphaGroup, registration)
 		require.NoError(t, err)
 		customer := billing.CustomerID(uuid.New())
 		_, err = a.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{})
@@ -237,7 +237,7 @@ func TestCustomerProofResolution(t *testing.T) {
 		_, err = a.engine.ResolveCustomer(t.Context(), provider, console)
 		requireProofCode(t, err, billing.CodePermissionRequired)
 		app.Enabled = false
-		_, err = a.auth.UpsertRemoteApplication(t.Context(), iam.SystemIdentity(), a.alphaGroup, app)
+		_, err = a.auth.RemoteApps().Upsert(t.Context(), iam.SystemIdentity(), a.alphaGroup, app)
 		require.NoError(t, err)
 		_, err = a.engine.ResolveCustomer(t.Context(), provider, foreign)
 		require.ErrorIs(t, err, auth.ErrRevoked)
@@ -287,7 +287,7 @@ func TestCustomerProofResolution(t *testing.T) {
 					time.Sleep(time.Until(deadline.Add(30 * time.Millisecond)))
 					want = auth.ErrExpired
 				} else {
-					_, err = a.auth.RevokeAccountSessions(t.Context(), iam.UserIdentity(a.alice.ID), a.alice.ID)
+					_, err = a.auth.Sessions().RevokeAll(t.Context(), iam.UserIdentity(a.alice.ID), a.alice.ID)
 					require.NoError(t, err)
 				}
 				require.NoError(t, tx.Rollback(t.Context()))

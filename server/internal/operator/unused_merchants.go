@@ -10,7 +10,6 @@ import (
 	"errors"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/open-rails/authkit"
 	"github.com/open-rails/authkit/iam"
 
 	"github.com/open-rails/openrails/billing"
@@ -62,7 +61,7 @@ func groupDeleter(cp *controlplane.ControlPlane) merchants.GroupDeleter {
 		if core == nil {
 			return controlplane.ErrNoControlPlane
 		}
-		if err := core.DeleteGroup(ctx, iam.GroupByID(groupID), authkit.InTx(tx)); err != nil && !errors.Is(err, iam.ErrGroupNotFound) {
+		if err := core.InTx(tx).DeleteGroup(ctx, iam.GroupByID(groupID)); err != nil && !errors.Is(err, iam.ErrGroupNotFound) {
 			return err
 		}
 		return nil

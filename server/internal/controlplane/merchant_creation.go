@@ -72,7 +72,7 @@ func (c *ControlPlane) authorizeNameClaim(ctx context.Context, name, userID stri
 // holdsRootRole reports whether userID holds the root role named role, bare
 // ("admin") or qualified ("root:admin").
 func (c *ControlPlane) holdsRootRole(ctx context.Context, userID, role string) (bool, error) {
-	roles, err := c.client.GroupRoles(ctx, iam.RootGroup(), []iam.Subject{iam.UserSubject(userID)})
+	roles, err := c.client.Groups().Roles(ctx, iam.RootGroup(), []iam.Subject{iam.UserSubject(userID)})
 	if err != nil {
 		return false, err
 	}
@@ -96,7 +96,7 @@ func (c *ControlPlane) AdmitMerchantCreation(ctx context.Context, name, ownerUse
 	if err := c.authorizeNameClaim(ctx, name, ownerUserID); err != nil || c.merchantCreation == nil {
 		return release, err
 	}
-	u, err := c.client.User(ctx, iam.UserByID(ownerUserID))
+	u, err := c.client.Users().Get(ctx, iam.UserByID(ownerUserID))
 	if err != nil {
 		return nil, fmt.Errorf("resolve creating user: %w", err)
 	}

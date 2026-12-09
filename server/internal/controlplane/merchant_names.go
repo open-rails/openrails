@@ -47,7 +47,7 @@ func (c *ControlPlane) holdsMerchantOwner(ctx context.Context, group, userID str
 	if group == "" || userID == "" {
 		return false, nil
 	}
-	roles, err := c.client.GroupRoles(ctx, iam.GroupByID(group), []iam.Subject{iam.UserSubject(userID)})
+	roles, err := c.client.Groups().Roles(ctx, iam.GroupByID(group), []iam.Subject{iam.UserSubject(userID)})
 	if err != nil {
 		return false, err
 	}
@@ -62,7 +62,7 @@ func (c *ControlPlane) MerchantHasMembers(ctx context.Context, group string) (bo
 	if group == "" {
 		return false, nil
 	}
-	page, err := c.client.ListGroupMembers(ctx, iam.GroupByID(group), iam.MemberQuery{Page: iam.PageRequest{Limit: 1}})
+	page, err := c.client.Groups().Members(ctx, iam.GroupByID(group), iam.MemberQuery{Page: iam.PageRequest{Limit: 1}})
 	if err != nil {
 		return false, err
 	}
@@ -138,6 +138,6 @@ func (c *ControlPlane) roleGrants(ctx context.Context, group string, role iam.Ro
 	if !isCustomRole(role.Name()) {
 		return c.client.RolePermissions(role)
 	}
-	r, err := c.client.GroupRole(ctx, iam.GroupByID(group), role)
+	r, err := c.client.Groups().GetRole(ctx, iam.GroupByID(group), role)
 	return r.Grants, err
 }

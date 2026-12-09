@@ -128,10 +128,10 @@ func newAuthorityWorldWithAuth(t *testing.T, configureAuth func(*authkit.Config)
 	}{
 		{a.alpha, &a.alphaGroup, &a.alphaKey}, {a.beta, &a.betaGroup, &a.betaKey},
 	} {
-		group, err := a.auth.CreateGroup(t.Context(), iam.NewGroup{ID: item.client.MerchantID().String(), TenantID: a.tenant, Persona: a.merchant.Persona, Owner: &owner})
+		group, err := a.auth.Groups().Create(t.Context(), iam.NewGroup{ID: item.client.MerchantID().String(), TenantID: a.tenant, Persona: a.merchant.Persona, Owner: &owner})
 		require.NoError(t, err)
 		*item.group = iam.GroupByID(group.ID)
-		*item.key, err = a.auth.CreateAPIKey(t.Context(), iam.SystemIdentity(), *item.group, iam.NewAPIKey{Name: "merchant-backend", Role: a.merchant.Owner})
+		*item.key, err = a.auth.APIKeys().Create(t.Context(), iam.SystemIdentity(), *item.group, iam.NewAPIKey{Name: "merchant-backend", Role: a.merchant.Owner})
 		require.NoError(t, err)
 	}
 	a.serve(t)

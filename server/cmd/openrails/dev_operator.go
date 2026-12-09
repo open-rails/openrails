@@ -22,7 +22,7 @@ func refuseExposedDevOperator(ctx context.Context, cp *controlplane.ControlPlane
 	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
 		return nil
 	}
-	_, err := cp.Core().User(ctx, iam.UserByEmail(devOperatorEmail))
+	_, err := cp.Core().Users().Get(ctx, iam.UserByEmail(devOperatorEmail))
 	switch {
 	case errors.Is(err, iam.ErrUserNotFound):
 		return nil

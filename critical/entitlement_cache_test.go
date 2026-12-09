@@ -149,7 +149,7 @@ func TestRemoteEntitlementCache(t *testing.T) {
 		assertHeld(sharedB, true)
 		require.Equal(t, peerRequests+2, sharedWireB.requests.Load())
 
-		readOnlyKey, err := a.auth.CreateAPIKey(t.Context(), iam.SystemIdentity(), a.alphaGroup, iam.NewAPIKey{Name: "customer-reader", Role: a.reader})
+		readOnlyKey, err := a.auth.APIKeys().Create(t.Context(), iam.SystemIdentity(), a.alphaGroup, iam.NewAPIKey{Name: "customer-reader", Role: a.reader})
 		require.NoError(t, err)
 		outsider, outsiderWire := newCachedEntitlementClient(t, a, merchant, readOnlyKey.Secret, 30*time.Second, criticalRedis(t))
 		_, err = outsider.Entitlements().Check(t.Context(), held)

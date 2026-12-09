@@ -15,7 +15,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/open-rails/authkit"
 	"github.com/open-rails/authkit/iam"
 
 	"github.com/open-rails/openrails/billing"
@@ -301,7 +300,7 @@ func convergeRemoteApplication(ctx context.Context, cp *controlplane.ControlPlan
 			return fmt.Errorf("merchant bootstrap: %s: %s; the trusted application is left as it is", field.Path, field.Reason())
 		}
 	}
-	return configureMerchantRemoteApplication(ctx, cp, iam.GroupByID(tn.PermissionGroupID), app)
+	return configureMerchantRemoteApplication(ctx, cp, iam.GroupByID(tn.PermissionGroupID), app, nil)
 }
 
 // remoteApplicationField reports whether an unread field is, sits under or
@@ -374,7 +373,7 @@ func provisionMerchantIdentity(ctx context.Context, database *db.DB, cp *control
 		return nil, err
 	}
 	tn, err := cp.CreateManifestMerchantIn(ctx, slug, env, func(ctx context.Context, tx pgx.Tx, group iam.GroupRef) error {
-		return configureMerchantRemoteApplication(ctx, cp, group, mt.RemoteApplication, authkit.InTx(tx))
+		return configureMerchantRemoteApplication(ctx, cp, group, mt.RemoteApplication, tx)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("merchant bootstrap: provision %q: %w", slug, err)
@@ -400,9 +399,9 @@ func remoteApplicationStaticPublicKeys(app *RemoteApplicationConfig) []iam.Remot
 // remote_application in its group, holding the merchant owner role: full
 // `merchant:*` authority over this merchant alone. The operator declares it,
 // so its keys may be on a private network. An absent application disables the
-// previously declared issuer. opts places it in the merchant's creation
-// transaction.
-func configureMerchantRemoteApplication(ctx context.Context, cp *controlplane.ControlPlane, group iam.GroupRef, app *RemoteApplicationConfig, opts ...authkit.Option) error {
+// previously declared issuer. tx, when non-nil, places it in the merchant's
+// creation transaction.
+func configureMerchantRemoteApplication(ctx context.Context, cp *controlplane.ControlPlane, group iam.GroupRef, app *RemoteApplicationConfig, tx pgx.Tx) error {
 	var apps []iam.RemoteApplication
 	if app != nil {
 		ra, err := manifestRemoteApplication(app)
@@ -412,7 +411,13 @@ func configureMerchantRemoteApplication(ctx context.Context, cp *controlplane.Co
 		ra.Role = controlplane.MerchantOwner
 		apps = []iam.RemoteApplication{ra}
 	}
-	if err := cp.Core().DeclareRemoteApplications(ctx, group, apps, opts...); err != nil {
+	var err error
+	if tx != nil {
+		err = cp.Core().InTx(tx).DeclareRemoteApplications(ctx, group, apps)
+	} else {
+		err = cp.Core().RemoteApps().Declare(ctx, group, apps)
+	}
+	if err != nil {
 		return fmt.Errorf("merchant bootstrap: declare remote_application for group %s: %w", group.ID(), err)
 	}
 	return nil

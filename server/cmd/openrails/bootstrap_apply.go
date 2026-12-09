@@ -252,7 +252,7 @@ func applyAuthKitAuthorityManifest(ctx context.Context, cp *controlplane.Control
 	if cp.Core() == nil {
 		return fmt.Errorf("AuthKit authority bootstrap: core service unavailable")
 	}
-	res, err := cp.Core().ApplyBootstrapManifest(ctx, manifest, opts)
+	res, err := cp.Core().Imports().ApplyBootstrapManifest(ctx, manifest, opts)
 	if err != nil {
 		return fmt.Errorf("apply AuthKit authority bootstrap: %w", err)
 	}

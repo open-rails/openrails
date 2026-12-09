@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       '@openrails/auth-ui':
-        specifier: 1.60.0
-        version: 1.60.0(@types/react@19.3.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
+        specifier: 1.67.0
+        version: 1.67.0(@types/react@19.3.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
       '@openrails/billing-ui':
         specifier: file:../../../web/billing-ui
         version: file:../../../web/billing-ui(@types/react@19.3.0)(react-dom@19.3.0(react@19.3.0))(react-is@16.13.1)(react@19.3.0)(redux@5.0.1)
@@ -121,16 +121,12 @@ packages:
       '@emnapi/core': ^1.7.1 || 2.0.0-beta.2
       '@emnapi/runtime': ^1.7.1 || 2.0.0-beta.2
 
-  '@openrails/auth-ui@1.60.0':
-    resolution: {integrity: sha512-CuL8KeR+1YUUbYm4Cldl5+l6v4wfF/XFUzJGVj/KLfjC4Pq+b9VGmhmnkwnyDI8Hsj28xnLwXK15/8z4KdPIrA==}
+  '@openrails/auth-ui@1.67.0':
+    resolution: {integrity: sha512-pMbGGYDASLhE8MpMmy/tc84iAEa6J5hJH6eNXEbcj01Y2ibY9775BDJrpl354ryoZUF9nLVV7OOq4db3G0hu2A==}
     engines: {node: '>=22.12.0'}
     peerDependencies:
-      '@solana/wallet-adapter-react': '>=0.15 <1'
       react: '>=19 <20'
       react-dom: '>=19 <20'
-    peerDependenciesMeta:
-      '@solana/wallet-adapter-react':
-        optional: true
 
   '@openrails/billing-ui@file:../../../web/billing-ui':
     resolution: {directory: ../../../web/billing-ui, type: directory}
@@ -879,7 +875,7 @@ snapshots:
       '@tybys/wasm-util': 0.10.4
     optional: true
 
-  '@openrails/auth-ui@1.60.0(@types/react@19.3.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)':
+  '@openrails/auth-ui@1.67.0(@types/react@19.3.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)':
     dependencies:
       '@base-ui/react': 1.8.0(@types/react@19.3.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
       '@hugeicons/core-free-icons': 4.3.5

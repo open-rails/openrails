@@ -10,7 +10,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/open-rails/authkit"
 	"github.com/open-rails/authkit/iam"
 
 	"github.com/open-rails/openrails/billing"
@@ -57,7 +56,7 @@ func (s controlPlaneProvisionStore) Create(ctx context.Context, slug string, env
 	if len(extraMembers) > 0 {
 		prepare = func(ctx context.Context, tx pgx.Tx, group iam.GroupRef) error {
 			for _, member := range extraMembers {
-				if _, err := s.c.client.EnsureUserRole(ctx, group, iam.UserByID(member.Subject.ID), member.Role, authkit.InTx(tx)); err != nil {
+				if _, err := s.c.client.InTx(tx).EnsureUserRole(ctx, group, iam.UserByID(member.Subject.ID), member.Role); err != nil {
 					return fmt.Errorf("controlplane: mirror member %s role %s onto group %s: %w", member.Subject.ID, member.Role, group.ID(), err)
 				}
 			}
@@ -85,7 +84,7 @@ func (s controlPlaneProvisionStore) LiveGroupUserMembers(ctx context.Context, gr
 	}
 	var out []iam.GroupMember
 	for member, err := range iam.All(func(p iam.PageRequest) (iam.ListPage[iam.GroupMember], error) {
-		return s.c.client.ListGroupMembers(ctx, iam.GroupByID(groupID), iam.MemberQuery{
+		return s.c.client.Groups().Members(ctx, iam.GroupByID(groupID), iam.MemberQuery{
 			Kinds:    []iam.SubjectKind{iam.SubjectKindUser},
 			LiveOnly: true,
 			Page:     p,
@@ -168,7 +167,7 @@ func (c *ControlPlane) createMerchantGroup(ctx context.Context, tx pgx.Tx, mid b
 		s := iam.UserSubject(owner)
 		g.Owner = &s
 	}
-	group, err := c.client.CreateGroup(ctx, g, authkit.InTx(tx))
+	group, err := c.client.InTx(tx).CreateGroup(ctx, g)
 	if err != nil {
 		return iam.GroupRef{}, fmt.Errorf("controlplane: create merchant group for %s: %w", mid, err)
 	}
@@ -177,7 +176,7 @@ func (c *ControlPlane) createMerchantGroup(ctx context.Context, tx pgx.Tx, mid b
 
 // CreateMerchant claims name for a new live merchant bound to a new AuthKit
 // group, owned by ownerUserID when set. The group, prepare's AuthKit writes
-// (done with authkit.InTx(tx)) and the merchant row commit together: a name
+// (done with client.InTx(tx)) and the merchant row commit together: a name
 // that cannot be claimed (ErrMerchantNameTaken) leaves nothing behind.
 func (c *ControlPlane) CreateMerchant(ctx context.Context, name, ownerUserID string, prepare func(context.Context, pgx.Tx, iam.GroupRef) error) (*merchants.Merchant, error) {
 	return c.createMerchant(ctx, name, billing.MerchantEnvironmentLive, ownerUserID, prepare, false)

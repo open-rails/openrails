@@ -53,9 +53,9 @@ func TestMerchantEnvironments(t *testing.T) {
 
 		// Provision an AuthKit group and API key bound strictly to the test book.
 		owner := iam.UserSubject(a.alice.ID)
-		testGroup, err := a.auth.CreateGroup(ctx, iam.NewGroup{ID: testID.String(), TenantID: a.tenant, Persona: a.merchant.Persona, Owner: &owner})
+		testGroup, err := a.auth.Groups().Create(ctx, iam.NewGroup{ID: testID.String(), TenantID: a.tenant, Persona: a.merchant.Persona, Owner: &owner})
 		require.NoError(t, err)
-		testKey, err := a.auth.CreateAPIKey(ctx, iam.SystemIdentity(), iam.GroupByID(testGroup.ID), iam.NewAPIKey{Name: "test-backend", Role: a.merchant.Owner})
+		testKey, err := a.auth.APIKeys().Create(ctx, iam.SystemIdentity(), iam.GroupByID(testGroup.ID), iam.NewAPIKey{Name: "test-backend", Role: a.merchant.Owner})
 		require.NoError(t, err)
 		testRemote := a.remote(t, testID, testKey.Secret)
 
@@ -279,9 +279,9 @@ func TestMerchantEnvironments(t *testing.T) {
 			testID, err := a.engine.DeclaredMerchant("alpha:test")
 			require.NoError(t, err)
 			owner := iam.UserSubject(a.alice.ID)
-			testGroup, err := a.auth.CreateGroup(ctx, iam.NewGroup{ID: testID.String(), TenantID: a.tenant, Persona: a.merchant.Persona, Owner: &owner})
+			testGroup, err := a.auth.Groups().Create(ctx, iam.NewGroup{ID: testID.String(), TenantID: a.tenant, Persona: a.merchant.Persona, Owner: &owner})
 			require.NoError(t, err)
-			testKey, err := a.auth.CreateAPIKey(ctx, iam.SystemIdentity(), iam.GroupByID(testGroup.ID), iam.NewAPIKey{Name: "test-backend", Role: a.merchant.Owner})
+			testKey, err := a.auth.APIKeys().Create(ctx, iam.SystemIdentity(), iam.GroupByID(testGroup.ID), iam.NewAPIKey{Name: "test-backend", Role: a.merchant.Owner})
 			require.NoError(t, err)
 			testRemote := a.remote(t, testID, testKey.Secret)
 

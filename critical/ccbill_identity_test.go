@@ -287,7 +287,7 @@ func TestCCBillIdentity(t *testing.T) {
 				return preview.PaymentOptions[0].Requires
 			}
 			require.Empty(t, requires(token), "a verified email and username name the customer")
-			unverified, err := a.auth.CreateUser(t.Context(), iam.NewUser{Email: "unverified-" + erin.Username + "@example.com", Username: "unverified" + erin.Username[4:], Password: authtest.Password})
+			unverified, err := a.auth.Users().Create(t.Context(), iam.NewUser{Email: "unverified-" + erin.Username + "@example.com", Username: "unverified" + erin.Username[4:], Password: authtest.Password})
 			require.NoError(t, err)
 			pending := signIn(t, a.auth, authtest.User{User: unverified, Password: authtest.Password}).AccessToken
 			require.Equal(t, []string{"verified_email"}, requires(pending))
@@ -440,7 +440,7 @@ func TestCCBillIdentity(t *testing.T) {
 		name := "member" + uuid.NewString()[:8]
 		user := func(username string) iam.User {
 			t.Helper()
-			u, err := a.auth.CreateUser(t.Context(), iam.NewUser{Email: username + "@example.com", Username: username, Password: authtest.Password, EmailVerified: true})
+			u, err := a.auth.Users().Create(t.Context(), iam.NewUser{Email: username + "@example.com", Username: username, Password: authtest.Password, EmailVerified: true})
 			require.NoError(t, err)
 			return u
 		}

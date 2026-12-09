@@ -159,7 +159,7 @@ func TestCustomerDirectory(t *testing.T) {
 		prefix := "lookalike" + uuid.NewString()[:8]
 		user := func(name string) iam.User {
 			t.Helper()
-			u, err := a.auth.CreateUser(t.Context(), iam.NewUser{Email: name + "@example.com", Username: name, Password: authtest.Password, EmailVerified: true})
+			u, err := a.auth.Users().Create(t.Context(), iam.NewUser{Email: name + "@example.com", Username: name, Password: authtest.Password, EmailVerified: true})
 			require.NoError(t, err)
 			return u
 		}

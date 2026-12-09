@@ -19,7 +19,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@openrails/auth-ui": "1.60.0",
+    "@openrails/auth-ui": "1.67.0",
     "@openrails/billing-ui": "link:../billing-ui",
     "@tanstack/react-query": "^5.101.4",
     "react": "^19.2.6",

@@ -314,7 +314,7 @@ func TestServerFixture(t *testing.T) {
 	ak := srv.AuthKit()
 	users := map[string]authtest.User{"alice": authtest.NewUser(t, ak), "bob": authtest.NewUser(t, ak)}
 	for _, user := range users {
-		require.NoError(t, ak.AcceptAgreements(t.Context(), user.ID, []iam.AgreementRef{{Key: "network-terms", Version: "critical-v1"}}))
+		require.NoError(t, ak.Agreements().Accept(t.Context(), user.ID, []iam.AgreementRef{{Key: "network-terms", Version: "critical-v1"}}))
 	}
 	alice := authtest.SignIn(t, ak, users["alice"])
 	bob := authtest.SignIn(t, ak, users["bob"])
@@ -340,11 +340,11 @@ func TestServerFixture(t *testing.T) {
 		group := iam.GroupByID(created.GroupID)
 		owner, ok := server.MerchantRole("owner")
 		require.True(t, ok)
-		apiKey, err := ak.CreateAPIKey(t.Context(), iam.SystemIdentity(), group, iam.NewAPIKey{Name: "critical backend", Role: owner})
+		apiKey, err := ak.APIKeys().Create(t.Context(), iam.SystemIdentity(), group, iam.NewAPIKey{Name: "critical backend", Role: owner})
 		require.NoError(t, err)
 		roleKeys := map[string]string{}
 		for _, role := range server.MerchantRoles() {
-			key, err := ak.CreateAPIKey(t.Context(), iam.SystemIdentity(), group, iam.NewAPIKey{Name: "critical " + role.Name(), Role: role})
+			key, err := ak.APIKeys().Create(t.Context(), iam.SystemIdentity(), group, iam.NewAPIKey{Name: "critical " + role.Name(), Role: role})
 			require.NoError(t, err)
 			roleKeys[role.Name()] = key.Secret
 		}
@@ -354,11 +354,11 @@ func TestServerFixture(t *testing.T) {
 		require.NoError(t, err)
 		issuer := "https://" + slug + ".critical.invalid"
 		issuerKeys[slug] = assertionKey
-		app, err := ak.UpsertRemoteApplication(t.Context(), iam.SystemIdentity(), group, iam.RemoteApplication{Issuer: issuer, Mode: iam.RemoteApplicationModeStatic, PublicKeys: []iam.RemoteApplicationKey{{KID: "merchant-key", PublicKeyPEM: string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))}}, Enabled: true})
+		app, err := ak.RemoteApps().Upsert(t.Context(), iam.SystemIdentity(), group, iam.RemoteApplication{Issuer: issuer, Mode: iam.RemoteApplicationModeStatic, PublicKeys: []iam.RemoteApplicationKey{{KID: "merchant-key", PublicKeyPEM: string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))}}, Enabled: true})
 		require.NoError(t, err)
-		_, err = ak.SetGroupRole(t.Context(), iam.SystemIdentity(), group, iam.RemoteApplicationSubject(app.ID), owner)
+		_, err = ak.Groups().SetRole(t.Context(), iam.SystemIdentity(), group, iam.RemoteApplicationSubject(app.ID), owner)
 		require.NoError(t, err)
-		registered, err := ak.CreateGroupOAuthClient(t.Context(), iam.SystemIdentity(), group, iam.NewOAuthClient{ClientName: slug + " sign-in", RedirectURIs: []string{"https://" + slug + ".critical.invalid/callback"}, TokenEndpointAuthMethod: iam.OAuthClientSecretBasic, Scope: "openid openrails:self fixture:host"})
+		registered, err := ak.OAuth().CreateClient(t.Context(), iam.SystemIdentity(), group, iam.NewOAuthClient{ClientName: slug + " sign-in", RedirectURIs: []string{"https://" + slug + ".critical.invalid/callback"}, TokenEndpointAuthMethod: iam.OAuthClientSecretBasic, Scope: "openid openrails:self fixture:host"})
 		require.NoError(t, err)
 		remote, err := openrails.NewRemote(httpServer.URL, openrails.RemoteOptions{Credentials: map[billing.MerchantID]openrails.RemoteCredential{created.MerchantID: {APIKey: apiKey.Secret, Assertion: &openrails.AssertionKey{Issuer: issuer, KeyID: "merchant-key", Signer: assertionKey, TokenURL: httpServer.URL + iam.OAuthTokenPath}}}})
 		require.NoError(t, err)
@@ -368,7 +368,7 @@ func TestServerFixture(t *testing.T) {
 		customer := billing.CustomerID(uuid.New())
 		token, err := client.Customers().CreateToken(t.Context(), billing.CustomerTokenParams{CustomerID: customer, Email: slug + "@critical.invalid", EmailVerified: true})
 		require.NoError(t, err)
-		directoryKey, err := ak.CreateAPIKey(t.Context(), iam.SystemIdentity(), group, iam.NewAPIKey{Name: "directory provisioner", Role: owner, ProvisionsFor: app.ID})
+		directoryKey, err := ak.APIKeys().Create(t.Context(), iam.SystemIdentity(), group, iam.NewAPIKey{Name: "directory provisioner", Role: owner, ProvisionsFor: app.ID})
 		require.NoError(t, err)
 		out.Merchants[slug] = merchant{DirectoryKey: directoryKey.Secret, DirectoryKeyID: directoryKey.APIKey.ID, ApplicationID: app.ID, ID: created.MerchantID, Key: apiKey.Secret, CustomerID: customer, CustomerToken: token.AccessToken, OAuth: registered, RoleKeys: roleKeys}
 		clients[slug] = client
@@ -431,13 +431,13 @@ func TestServerFixture(t *testing.T) {
 				denyNative.Store(cmd.ID != "allow")
 				result.Result = map[string]bool{"denied": denyNative.Load()}
 			case "native-customer-token":
-				token, err := ak.MintAccessToken(t.Context(), users[cmd.Account].ID, iam.AccessTokenOptions{Group: iam.GroupByID(out.Merchants[cmd.Merchant].ID.String())})
+				token, err := ak.Sessions().MintAccessToken(t.Context(), users[cmd.Account].ID, iam.AccessTokenOptions{Group: iam.GroupByID(out.Merchants[cmd.Merchant].ID.String())})
 				require.NoError(t, err)
 				result.Result = token
 			case "grant-customer-owner":
 				owner, ok := server.MerchantRole("owner")
 				require.True(t, ok)
-				_, err := ak.SetGroupRole(t.Context(), iam.SystemIdentity(), iam.GroupByID(out.Merchants[cmd.Merchant].ID.String()), iam.UserSubject(users[cmd.Account].ID), owner)
+				_, err := ak.Groups().SetRole(t.Context(), iam.SystemIdentity(), iam.GroupByID(out.Merchants[cmd.Merchant].ID.String()), iam.UserSubject(users[cmd.Account].ID), owner)
 				require.NoError(t, err)
 				result.Result = map[string]bool{"granted": true}
 			case "legacy-account-fact":
@@ -514,12 +514,12 @@ func TestServerFixture(t *testing.T) {
 				result.Result = token
 			case "soft-delete":
 				start()
-				rows, err := ak.DeleteUsers(t.Context(), iam.SystemIdentity(), []string{cmd.ID})
+				rows, err := ak.Users().Delete(t.Context(), iam.SystemIdentity(), []string{cmd.ID})
 				require.NoError(t, err)
 				for _, row := range rows {
 					require.NoError(t, row.Err)
 				}
-				user, err := ak.User(t.Context(), iam.UserByID(cmd.ID), authkit.IncludeDeleted())
+				user, err := ak.Users().GetIncludingDeleted(t.Context(), iam.UserByID(cmd.ID))
 				require.NoError(t, err)
 				result.Result = user
 			case "create-product":

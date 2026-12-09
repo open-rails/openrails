@@ -238,13 +238,13 @@ func pushedCustomer(t *testing.T, a *authorityWorld, email string) billing.Custo
 	signer, err := keys.SignerFromKey("pushing-app", "", private)
 	require.NoError(t, err)
 	jwk := keys.PublicJWK(signer.Public(), signer.KID(), signer.Algorithm())
-	app, err := a.auth.UpsertRemoteApplication(ctx, iam.SystemIdentity(), a.alphaGroup, iam.RemoteApplication{Issuer: issuer, Enabled: true,
+	app, err := a.auth.RemoteApps().Upsert(ctx, iam.SystemIdentity(), a.alphaGroup, iam.RemoteApplication{Issuer: issuer, Enabled: true,
 		Mode: iam.RemoteApplicationModeStatic, PublicKeys: []iam.RemoteApplicationKey{{KID: signer.KID(), JWK: &jwk}}})
 	require.NoError(t, err)
-	role, err := a.auth.CreateGroupRole(ctx, iam.SystemIdentity(), a.alphaGroup, iam.NewGroupRole{Name: "provisioner",
+	role, err := a.auth.Groups().CreateRole(ctx, iam.SystemIdentity(), a.alphaGroup, iam.NewGroupRole{Name: "provisioner",
 		Permissions: []iam.Perm{a.merchant.Directory.Read, a.merchant.Directory.Manage}})
 	require.NoError(t, err)
-	key, err := a.auth.CreateAPIKey(ctx, iam.SystemIdentity(), a.alphaGroup, iam.NewAPIKey{Name: "directory", Role: role.Name, ProvisionsFor: app.ID})
+	key, err := a.auth.APIKeys().Create(ctx, iam.SystemIdentity(), a.alphaGroup, iam.NewAPIKey{Name: "directory", Role: role.Name, ProvisionsFor: app.ID})
 	require.NoError(t, err)
 	directory := httptest.NewServer(a.auth.Handler())
 	t.Cleanup(directory.Close)

@@ -97,7 +97,7 @@ func (c *ControlPlane) TrustedIssuers(ctx context.Context, mid billing.MerchantI
 	}
 	var out []string
 	for app, err := range iam.All(func(p iam.PageRequest) (iam.ListPage[iam.RemoteApplication], error) {
-		return c.client.ListRemoteApplications(ctx, iam.GroupByID(mid.String()), p)
+		return c.client.RemoteApps().List(ctx, iam.GroupByID(mid.String()), p)
 	}) {
 		if errors.Is(err, iam.ErrGroupNotFound) {
 			return nil, nil

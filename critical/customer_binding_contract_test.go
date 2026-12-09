@@ -217,7 +217,7 @@ func TestCustomerBindingContracts(t *testing.T) {
 			require.Equal(t, http.StatusNotFound, status, "revoked mapping: "+string(raw))
 		}
 		active.Store(true)
-		_, err = a.auth.RevokeAccountSessions(t.Context(), iam.UserIdentity(a.alice.ID), a.alice.ID)
+		_, err = a.auth.Sessions().RevokeAll(t.Context(), iam.UserIdentity(a.alice.ID), a.alice.ID)
 		require.NoError(t, err)
 		status, raw = a.request(t, http.MethodGet, request.URL.Path, a.aliceToken, nil)
 		require.Equal(t, http.StatusUnauthorized, status, string(raw))

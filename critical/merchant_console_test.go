@@ -85,15 +85,15 @@ func consoleStaffIn(t *testing.T, a *authorityWorld, group iam.GroupRef, name st
 	for _, p := range perms {
 		granted = append(granted, mustPermission(t, string(p)))
 	}
-	role, err := a.auth.CreateGroupRole(t.Context(), iam.SystemIdentity(), group, iam.NewGroupRole{Name: name, Permissions: granted})
+	role, err := a.auth.Groups().CreateRole(t.Context(), iam.SystemIdentity(), group, iam.NewGroupRole{Name: name, Permissions: granted})
 	require.NoError(t, err)
 	if group != a.alphaGroup {
-		key, err := a.auth.CreateAPIKey(t.Context(), iam.SystemIdentity(), group, iam.NewAPIKey{Name: name, Role: role.Name})
+		key, err := a.auth.APIKeys().Create(t.Context(), iam.SystemIdentity(), group, iam.NewAPIKey{Name: name, Role: role.Name})
 		require.NoError(t, err)
 		return key.Secret
 	}
 	user := authtest.NewUser(t, a.auth)
-	_, err = a.auth.SetGroupRole(t.Context(), iam.SystemIdentity(), group, iam.UserSubject(user.ID), role.Name)
+	_, err = a.auth.Groups().SetRole(t.Context(), iam.SystemIdentity(), group, iam.UserSubject(user.ID), role.Name)
 	require.NoError(t, err)
 	return signIn(t, a.auth, user).AccessToken
 }

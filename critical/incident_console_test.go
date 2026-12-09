@@ -561,10 +561,10 @@ func TestIncidentConsole(t *testing.T) {
 		staff := consoleStaff(t, a, "console-merchant", billing.MerchantConfigRead, billing.MerchantConfigManage)
 		// A root reader who manages the merchant's configuration.
 		user := authtest.NewUser(t, a.auth)
-		role, err := a.auth.CreateGroupRole(t.Context(), iam.SystemIdentity(), a.alphaGroup, iam.NewGroupRole{Name: "console-root-reader",
+		role, err := a.auth.Groups().CreateRole(t.Context(), iam.SystemIdentity(), a.alphaGroup, iam.NewGroupRole{Name: "console-root-reader",
 			Permissions: []iam.Perm{mustPermission(t, string(billing.MerchantConfigRead)), mustPermission(t, string(billing.MerchantConfigManage))}})
 		require.NoError(t, err)
-		_, err = a.auth.SetGroupRole(t.Context(), iam.SystemIdentity(), a.alphaGroup, iam.UserSubject(user.ID), role.Name)
+		_, err = a.auth.Groups().SetRole(t.Context(), iam.SystemIdentity(), a.alphaGroup, iam.UserSubject(user.ID), role.Name)
 		require.NoError(t, err)
 		authtest.GrantRole(t, a.auth, iam.RootGroup(), iam.UserSubject(user.ID), rootReader)
 		reader := signIn(t, a.auth, user).AccessToken

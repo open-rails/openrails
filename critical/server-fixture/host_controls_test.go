@@ -37,17 +37,17 @@ func hostCommand(t *testing.T, srv *server.Server, clock *clockwork.FakeClock, c
 	mid, _ := billing.ParseMerchantID(cmd.Merchant)
 	switch cmd.Op {
 	case "new-directory":
-		apps, listErr := srv.AuthKit().ListRemoteApplications(t.Context(), iam.GroupByID(mid.String()), iam.PageRequest{})
+		apps, listErr := srv.AuthKit().RemoteApps().List(t.Context(), iam.GroupByID(mid.String()), iam.PageRequest{})
 		if listErr != nil {
 			return answer{Error: listErr.Error()}
 		}
 		app := apps.Items[0]
 		app.ID = ""
 		app.Issuer = cmd.ID
-		app, err = srv.AuthKit().UpsertRemoteApplication(t.Context(), iam.SystemIdentity(), iam.GroupByID(mid.String()), app)
+		app, err = srv.AuthKit().RemoteApps().Upsert(t.Context(), iam.SystemIdentity(), iam.GroupByID(mid.String()), app)
 		if err == nil {
 			owner, _ := server.MerchantRole("owner")
-			result, err = srv.AuthKit().CreateAPIKey(t.Context(), iam.SystemIdentity(), iam.GroupByID(mid.String()), iam.NewAPIKey{Name: "other issuer", Role: owner, ProvisionsFor: app.ID})
+			result, err = srv.AuthKit().APIKeys().Create(t.Context(), iam.SystemIdentity(), iam.GroupByID(mid.String()), iam.NewAPIKey{Name: "other issuer", Role: owner, ProvisionsFor: app.ID})
 		}
 	case "trust-application":
 		// The operator declares an application in the merchant's group (or
@@ -61,7 +61,7 @@ func hostCommand(t *testing.T, srv *server.Server, clock *clockwork.FakeClock, c
 			group = iam.GroupByID(mid.String())
 		}
 		app.Enabled = true
-		result, err = srv.AuthKit().UpsertRemoteApplication(t.Context(), iam.SystemIdentity(), group, app)
+		result, err = srv.AuthKit().RemoteApps().Upsert(t.Context(), iam.SystemIdentity(), group, app)
 	case "refusals":
 		// What the configuration does not serve, as the engine's probe
 		// reports it to the operator.
@@ -75,15 +75,15 @@ func hostCommand(t *testing.T, srv *server.Server, clock *clockwork.FakeClock, c
 		}
 		result = out
 	case "revoke-directory-key":
-		err = srv.AuthKit().RevokeAPIKey(t.Context(), iam.SystemIdentity(), iam.GroupByID(mid.String()), cmd.ID)
+		err = srv.AuthKit().APIKeys().Revoke(t.Context(), iam.SystemIdentity(), iam.GroupByID(mid.String()), cmd.ID)
 		result = true
 	case "host-membership":
 		role, _ := server.MerchantRole("owner")
-		_, err = srv.AuthKit().SetGroupRole(t.Context(), iam.SystemIdentity(), iam.GroupByID(mid.String()), iam.UserSubject(cmd.ID), role)
+		_, err = srv.AuthKit().Groups().SetRole(t.Context(), iam.SystemIdentity(), iam.GroupByID(mid.String()), iam.UserSubject(cmd.ID), role)
 		result = true
 	case "host-key":
 		role, _ := server.MerchantRole("owner")
-		result, err = srv.AuthKit().CreateAPIKey(t.Context(), iam.SystemIdentity(), iam.GroupByID(mid.String()), iam.NewAPIKey{Name: "lifecycle", Role: role})
+		result, err = srv.AuthKit().APIKeys().Create(t.Context(), iam.SystemIdentity(), iam.GroupByID(mid.String()), iam.NewAPIKey{Name: "lifecycle", Role: role})
 	case "host-concurrent-renames":
 		var requests []struct {
 			Merchant billing.MerchantID
@@ -112,7 +112,7 @@ func hostCommand(t *testing.T, srv *server.Server, clock *clockwork.FakeClock, c
 		result = outcomes
 	case "host-user":
 		// A user with the email ID, verified only when Account says so.
-		u, e := srv.AuthKit().CreateUser(t.Context(), iam.NewUser{Email: cmd.ID, Username: strings.Split(cmd.ID, "@")[0], Password: "Fixture-account-pass-9", EmailVerified: cmd.Account == "verified"})
+		u, e := srv.AuthKit().Users().Create(t.Context(), iam.NewUser{Email: cmd.ID, Username: strings.Split(cmd.ID, "@")[0], Password: "Fixture-account-pass-9", EmailVerified: cmd.Account == "verified"})
 		result, err = u.ID, e
 	case "host-concurrent-provisions":
 		var requests []billing.ProvisionMerchantParams
@@ -196,7 +196,7 @@ func hostCommand(t *testing.T, srv *server.Server, clock *clockwork.FakeClock, c
 	case "host-group":
 		// The merchant's AuthKit group as AuthKit holds it, a deleted one
 		// with its deleted_at.
-		result, err = srv.AuthKit().Group(t.Context(), iam.GroupByID(mid.String()))
+		result, err = srv.AuthKit().Groups().Get(t.Context(), iam.GroupByID(mid.String()))
 	case "host-memberships":
 		result, err = srv.ListUserMerchants(t.Context(), cmd.ID)
 	case "server-list-psps":

@@ -80,9 +80,9 @@ func roleKey(t *testing.T, a *authorityWorld, name string, perms ...billing.Perm
 	for _, p := range perms {
 		granted = append(granted, mustPermission(t, string(p)))
 	}
-	role, err := a.auth.CreateGroupRole(t.Context(), iam.SystemIdentity(), a.alphaGroup, iam.NewGroupRole{Name: name, Permissions: granted})
+	role, err := a.auth.Groups().CreateRole(t.Context(), iam.SystemIdentity(), a.alphaGroup, iam.NewGroupRole{Name: name, Permissions: granted})
 	require.NoError(t, err)
-	key, err := a.auth.CreateAPIKey(t.Context(), iam.SystemIdentity(), a.alphaGroup, iam.NewAPIKey{Name: name, Role: role.Name})
+	key, err := a.auth.APIKeys().Create(t.Context(), iam.SystemIdentity(), a.alphaGroup, iam.NewAPIKey{Name: name, Role: role.Name})
 	require.NoError(t, err)
 	return key.Secret
 }

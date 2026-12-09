@@ -174,7 +174,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 		require.Equal(t, 201, status, string(raw))
 		var method billing.PaymentMethod
 		require.NoError(t, json.Unmarshal(raw, &method))
-		reader, err := a.auth.CreateAPIKey(t.Context(), iam.SystemIdentity(), a.alphaGroup, iam.NewAPIKey{Name: "card-reader", Role: a.reader})
+		reader, err := a.auth.APIKeys().Create(t.Context(), iam.SystemIdentity(), a.alphaGroup, iam.NewAPIKey{Name: "card-reader", Role: a.reader})
 		require.NoError(t, err)
 		path := "/v1/customers/" + method.CustomerID.String() + "/payment-methods/" + method.ID.String()
 		for _, check := range []struct {
