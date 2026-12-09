@@ -188,6 +188,7 @@ func RemoveDetachedStripePaymentMethod(ctx context.Context, database *db.DB, pay
 	_, removeErr := q.RemoveStripePaymentMethodByRef(ctx, gen.RemoveStripePaymentMethodByRefParams{MerchantID: queryMerchant.UUID(),
 		PspID:         pspID,
 		RailMethodRef: paymentMethodID,
+		Now:           now,
 	})
 	if removeErr != nil && !errors.Is(removeErr, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("remove detached stripe payment method: %w", removeErr)

@@ -1354,6 +1354,8 @@ SELECT id, customer_id, rail, rail_customer_ref, rail_method_ref, card_brand, ca
 FROM billing.payment_methods
 WHERE payment_methods.merchant_id = $1::uuid AND rail = ANY ($2::text[])
   AND psp_id = $3::uuid
+  AND payment_methods.erased_at IS NULL
+  AND payment_methods.erasure_operation_id IS NULL
   AND ($4::uuid[] IS NULL OR payment_methods.customer_id = ANY($4::uuid[]))
 `
 
@@ -1378,7 +1380,8 @@ type ReconcileListPaymentMethodsByRailsRow struct {
 }
 
 // rail_customer_ref is the rail's handle on the stored instrument (on NMI the
-// customer_vault_id).
+// customer_vault_id). Erased and fenced-for-erasure rows are excluded so
+// reconcile never flags expected absences.
 func (q *Queries) ReconcileListPaymentMethodsByRails(ctx context.Context, arg ReconcileListPaymentMethodsByRailsParams) ([]ReconcileListPaymentMethodsByRailsRow, error) {
 	rows, err := q.db.Query(ctx, reconcileListPaymentMethodsByRails,
 		arg.MerchantID,

@@ -7,6 +7,12 @@ SELECT count(*) FROM billing.mandates WHERE merchant_id = $1;
 -- name: PurgeMerchantRowsMandates :exec
 DELETE FROM billing.mandates WHERE merchant_id = $1;
 
+-- name: CountMerchantRowsRetiredCredentials :one
+SELECT count(*) FROM billing.retired_credentials WHERE merchant_id = $1;
+
+-- name: PurgeMerchantRowsRetiredCredentials :exec
+DELETE FROM billing.retired_credentials WHERE merchant_id = $1;
+
 -- name: CountMerchantRowsPaymentMethods :one
 SELECT count(*) FROM billing.payment_methods WHERE merchant_id = $1;
 

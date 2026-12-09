@@ -101,7 +101,7 @@ func (r *Runner) VerifyUnknownByIDs(ctx context.Context, ids []uuid.UUID) error 
 			errs = errors.Join(errs, err)
 			continue
 		}
-		if row.Status != StatusUnknownNeedsVerify || ManualPaymentMethodDelete(row) {
+		if row.Status != StatusUnknownNeedsVerify {
 			continue
 		}
 		opCtx := merchant.WithID(ctx, billing.MerchantID(row.MerchantID))

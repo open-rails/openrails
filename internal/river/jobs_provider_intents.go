@@ -132,10 +132,6 @@ func (w ProviderOperationWorker) Work(ctx context.Context, job *river.Job[jobarg
 			delay, done = heldWake(row, now)
 			return nil
 		}
-		if job.Args.Released && intents.ManualPaymentMethodDelete(row) {
-			// A request the cause held runs on its release, as that request.
-			ctx = intents.AsReleased(ctx, row.ID)
-		}
 		// The next attempt is on business time, a lease on the database's.
 		if delay, err = operationWait(ctx, store, row, now); err != nil || delay > 0 {
 			return err
@@ -156,7 +152,7 @@ func (w ProviderOperationWorker) Work(ctx context.Context, job *river.Job[jobarg
 			}
 			row, err = runner.ExecuteDueByID(ctx, row.ID)
 		case intents.StatusUnknownNeedsVerify:
-			if row.PspID != nil && !intents.ManualPaymentMethodDelete(row) {
+			if row.PspID != nil && row.IntentType != intents.TypeMethodDelete {
 				row, err = runner.VerifyUnknownBatchForPSP(ctx, *row.PspID, row.ID)
 			} else {
 				row, err = runner.VerifyByID(ctx, row.ID)
@@ -221,7 +217,7 @@ func (w ProviderOperationWorker) Work(ctx context.Context, job *river.Job[jobarg
 // no wake of its own (intents.Store.Block): the hold's release wakes it, and
 // this wake is done.
 func heldWake(row gen.BillingAction, now time.Time) (time.Duration, bool) {
-	if row.ExpiresAt == nil || !row.ExpiresAt.After(now) || intents.ManualPaymentMethodDelete(row) {
+	if row.ExpiresAt == nil || !row.ExpiresAt.After(now) {
 		return 0, true
 	}
 	return row.ExpiresAt.Sub(now), false

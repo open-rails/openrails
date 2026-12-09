@@ -233,7 +233,7 @@ var referenceChecks = []rowCheck{
 	{"actions", `intent_type='method_delete' AND rail='nmi' AND status='succeeded' AND EXISTS(SELECT 1 FROM billing.payment_methods m WHERE m.merchant_id=$1 AND
           (m.id::text=(CASE WHEN actions.intent_type='initial_membership' THEN actions.payload->'terms'->>'payment_method_id' ELSE actions.payload->>'payment_method_id' END) OR
            (m.custodian='nmi' AND m.psp_id=actions.psp_id AND m.rail_customer_ref=actions.payload->>'rail_customer_ref' AND
-            NOT EXISTS(SELECT 1 FROM billing.actions e WHERE e.merchant_id=$1 AND e.idempotency_key='payment_method_delete:' || m.id::text AND e.status='succeeded') AND
+            m.erased_at IS NULL AND
             (actions.payload->>'billing_entry_only' IS DISTINCT FROM 'true' OR m.rail_method_ref=actions.payload->>'rail_method_ref')))
           AND NOT (m.id::text=actions.payload->>'payment_method_id'
             AND m.customer_id::text=actions.payload->>'user_id'
@@ -320,15 +320,16 @@ func validateReferences(ctx context.Context, tx pgx.Tx, id billing.MerchantID, n
 		return err
 	}
 	// Stored hosted-vault cards require a custody export. A card leaves the vault
-	// only by its removal's confirmed erasure, or as one the vault reported gone
-	// (removed with no removal at all). Erased cards retain their billing history.
-	if err := refuseRowsAs(ctx, tx, id, "platform_cards", "payment_methods", fmt.Sprintf(`custodian IN (%s) AND NOT EXISTS (
- SELECT 1 FROM billing.actions d WHERE d.merchant_id=payment_methods.merchant_id
- AND d.idempotency_key='payment_method_delete:' || payment_methods.id::text
- AND d.intent_type='method_delete' AND d.rail=payment_methods.custodian AND d.status='succeeded')
- AND NOT (status='removed' AND NOT EXISTS (
- SELECT 1 FROM billing.actions d WHERE d.merchant_id=payment_methods.merchant_id
- AND d.idempotency_key='payment_method_delete:' || payment_methods.id::text))`, sqlKindList(custodians.HostedKinds()))); err != nil {
+	// only once erased_at is stamped (removal confirmed or provider reported gone).
+	// Erased cards retain their billing history.
+	if err := refuseRowsAs(ctx, tx, id, "platform_cards", "payment_methods", fmt.Sprintf(`custodian IN (%s) AND erased_at IS NULL`, sqlKindList(custodians.HostedKinds()))); err != nil {
+		return err
+	}
+	if err := refuseRowsAs(ctx, tx, id, "platform_cards", "retired_credentials", fmt.Sprintf(`custodian IN (%s) AND erased_at IS NULL`, sqlKindList(custodians.HostedKinds()))); err != nil {
+		return err
+	}
+	if err := refuseRows(ctx, tx, id, "payment_methods", `erasure_operation_id IS NOT NULL AND NOT EXISTS (
+ SELECT 1 FROM billing.actions a WHERE a.merchant_id=$1 AND a.id=payment_methods.erasure_operation_id AND a.intent_type='method_delete')`); err != nil {
 		return err
 	}
 	cardCaptureInvalid, err := gen.New(tx).CountInvalidPaymentMethodCaptureReferences(ctx, id.UUID())

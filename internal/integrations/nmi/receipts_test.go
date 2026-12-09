@@ -1,8 +1,13 @@
 package nmi_test
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -71,5 +76,57 @@ func TestConfirmRefundOfAVaultlessSale(t *testing.T) {
 	client.UseTransport(gateway.Transport())
 	if err := client.ConfirmRefund(t.Context(), sale.TransactionID, refund, 0, "USD"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A refund issued after the original sale's vault was erased has no vault id on
+// the refund transaction, yet ConfirmRefund still verifies it by its exact
+// OriginalTransactionID link while rejecting a refund on a different vault.
+func TestConfirmRefundAfterVaultErased(t *testing.T) {
+	gateway := nmimock.NewUnstarted(nmimock.Options{})
+	vault := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+	otherVault := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "1111"})
+	sale := gateway.AddSale(nmimock.Sale{Vault: vault, OrderID: "order-erased", Amount: "15.00", At: time.Now().Add(-time.Hour)})
+	gateway.RemoveVault(vault)
+	refund := gateway.Refund(sale.TransactionID, 1500)
+
+	overrideRefundVault := func(vaultID string) {
+		gateway.ClearIntercepts()
+		gateway.Intercept(func(r *http.Request) bool {
+			return r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/v5/payments/"+refund)
+		}, func(r *http.Request, next func() *http.Response) (*http.Response, error) {
+			resp := next()
+			body, err := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if err != nil {
+				return resp, err
+			}
+			var payload map[string]any
+			if err := json.Unmarshal(body, &payload); err == nil {
+				payload["customer_vault_id"] = vaultID
+				if encoded, err := json.Marshal(payload); err == nil {
+					body = encoded
+				}
+			}
+			resp.Body = io.NopCloser(bytes.NewReader(body))
+			resp.ContentLength = int64(len(body))
+			return resp, nil
+		})
+	}
+
+	client, err := nmi.NewAccountClient(slog.New(slog.DiscardHandler), uuid.New(), uuid.New(), "gateway", &config.NMIProviderSettings{SecurityKey: "key", Environment: config.EnvironmentTest})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.UseTransport(gateway.Transport())
+
+	overrideRefundVault("")
+	if err := client.ConfirmRefund(t.Context(), sale.TransactionID, refund, 1500, "USD"); err != nil {
+		t.Fatalf("refund after vault erasure failed: %v", err)
+	}
+
+	overrideRefundVault(otherVault)
+	if err := client.ConfirmRefund(t.Context(), sale.TransactionID, refund, 1500, "USD"); err == nil {
+		t.Fatal("refund naming a different vault must be rejected")
 	}
 }

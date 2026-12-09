@@ -59,6 +59,14 @@ type PaymentMethod struct {
 	// ContactCardholderAt is when the issuer last asked for the cardholder.
 	ContactCardholderAt *time.Time `json:"-"`
 
+	// Erasure & retention state.
+	ErasureOperationID *uuid.UUID `json:"-"`
+	ErasedAt           *time.Time `json:"-"`
+	ErasedBy           string     `json:"-"`
+	ErasureReason      string     `json:"-"`
+	RetentionDueAt     *time.Time `json:"-"`
+	VaultEnvironment   string     `json:"-"`
+
 	Card           Card                    `json:"card"`
 	BillingDetails *billing.BillingDetails `json:"billing_details,omitempty"`
 
@@ -69,9 +77,10 @@ type PaymentMethod struct {
 	Subscriptions []*Subscription `json:"subscriptions,omitempty"`
 }
 
-// Chargeable reports whether the method can be charged now: active.
+// Chargeable reports whether the method can be charged now: active and neither
+// erased nor fenced for erasure.
 func (pm *PaymentMethod) Chargeable() bool {
-	return pm.Status == "active"
+	return pm.Status == "active" && pm.ErasedAt == nil && pm.ErasureOperationID == nil
 }
 
 // HoldingPSP is the PSP whose own vault holds the card; uuid.Nil for a

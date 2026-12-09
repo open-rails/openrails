@@ -160,14 +160,14 @@ var operationShapes = func() map[string]shape {
 		"nmi_card_vault.result_evidence":    open("vault_id:vault billing_id:vault"),
 		"nmi_payment_source_update.payload": open("new_vault_id:vault old_vault_id:vault"),
 
-		"method_delete.nmi.payload":         keys("billing_entry_only user_id payment_method_id rail_customer_ref:vault rail_method_ref:vault"),
+		"method_delete.nmi.payload":         keys("billing_entry_only user_id payment_method_id rail_customer_ref:vault rail_method_ref:vault vault_environment erased_by erasure_reason"),
 		"method_delete.nmi.result_evidence": keys("deleted verified_absent verified_entry_absent already_absent no_rail_customer_ref vault_id:vault billing_id:vault scoped_to_billing_entry"),
 		"nmi_vault_discard.payload":         keys("vault_id:vault"),
 		"nmi_vault_discard.result_evidence": keys("deleted already_absent verified_absent vault_id:vault"),
-		"method_delete.token_intent.payload": keys("customer_id payment_method_id tenant_id environment").
+		"method_delete.token_intent.payload": keys("customer_id payment_method_id tenant_id environment erased_by erasure_reason").
 			with(map[string]shape{"instrument": instrument}),
 		"method_delete.token_intent.result_evidence": keys("verified_absent vendor_method_id"),
-		"method_delete.session.payload": keys("customer_id payment_method_id environment detach_only").
+		"method_delete.session.payload": keys("customer_id payment_method_id environment detach_only erased_by erasure_reason").
 			with(map[string]shape{"instrument": instrument, "binding": hyperswitch}),
 		"method_delete.session.result_evidence": keys("physically_deleted detached vendor_method_id"),
 

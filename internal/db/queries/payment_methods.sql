@@ -11,7 +11,8 @@ INSERT INTO billing.payment_methods (
     card_brand, card_last4, card_exp_month, card_exp_year,
     billing_details, created_at, updated_at, psp_id,
     custodian, card_vault_id, fingerprint, network_token_id, network_token_status,
-    network_token_par, network_transaction_id, charge_via, status, setup_ref, sync_status
+    network_token_par, network_transaction_id, charge_via, status, setup_ref, sync_status,
+    vault_environment
 )
 SELECT
     sqlc.arg(id)::uuid, c.merchant_id, sqlc.arg(customer_id)::uuid, sqlc.arg(rail)::text, NULLIF(sqlc.arg(rail_customer_ref)::text, ''), NULLIF(sqlc.arg(rail_method_ref)::text, ''),
@@ -25,12 +26,14 @@ SELECT
     NULLIF(sqlc.narg(network_transaction_id)::text, ''),
     COALESCE(NULLIF(sqlc.arg(charge_via)::text, ''), 'pan_proxy'),
     CASE WHEN sqlc.narg(setup_ref)::text IS NULL THEN 'active' ELSE 'requires_action' END, sqlc.narg(setup_ref)::text,
-    COALESCE(NULLIF(sqlc.arg(sync_status)::text, ''), 'verified')
+    COALESCE(NULLIF(sqlc.arg(sync_status)::text, ''), 'verified'),
+    COALESCE(NULLIF(sqlc.narg(vault_environment)::text, ''), c.environment, p.environment)
 FROM billing.card_vaults c
+LEFT JOIN billing.psps p ON p.merchant_id = c.merchant_id AND p.id = c.psp_id
 WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid
   AND (c.id = sqlc.narg(card_vault_id)::uuid
        OR (sqlc.narg(card_vault_id)::uuid IS NULL AND c.psp_id = sqlc.narg(psp_id)::uuid))
-RETURNING custodian, card_vault_id, created_at;
+RETURNING custodian, card_vault_id, created_at, vault_environment;
 
 -- name: GetPSPVault :one
 -- The custodian a PSP's own vault is.
@@ -65,30 +68,35 @@ WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid
 FOR SHARE OF p, c;
 
 -- name: ListPaymentMethodsByCustomer :many
--- A customer's cards, but none its vault has erased (its removal succeeded).
+-- A customer's unerased cards (active, closed, or awaiting erasure confirmation).
 SELECT * FROM billing.payment_methods pm
 WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid
   AND pm.customer_id = sqlc.arg(customer_id)::uuid
-  AND NOT EXISTS (
-    SELECT 1 FROM billing.actions d
-    WHERE d.merchant_id = pm.merchant_id
-      AND d.idempotency_key = 'payment_method_delete:' || pm.id::text AND d.status = 'succeeded'
-  )
+  AND pm.erased_at IS NULL
+  AND (pm.status IN ('active', 'closed') OR pm.erasure_operation_id IS NOT NULL)
 ORDER BY pm.created_at DESC, pm.id DESC;
 
 -- name: ListPaymentMethodsByCustomerPage :many
--- One page of a customer's methods, newest first, after a (created_at, id)
+-- One page of a customer's unerased methods, newest first, after a (created_at, id)
 -- cursor.
+SELECT * FROM billing.payment_methods pm
+WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND pm.customer_id = sqlc.arg(customer_id)::uuid
+  AND pm.erased_at IS NULL
+  AND (pm.status IN ('active', 'closed') OR pm.erasure_operation_id IS NOT NULL)
+  AND (sqlc.narg(after_at)::timestamptz IS NULL
+       OR (pm.created_at, pm.id) < (sqlc.narg(after_at)::timestamptz, sqlc.narg(after_id)::uuid))
+ORDER BY pm.created_at DESC, pm.id DESC
+LIMIT sqlc.arg(row_limit)::int;
+
+-- name: ListAllPaymentMethodsByCustomerPage :many
+-- One page of all a customer's methods for admin views, including erased rows,
+-- newest first, after a (created_at, id) cursor.
 SELECT * FROM billing.payment_methods pm
 WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid
   AND pm.customer_id = sqlc.arg(customer_id)::uuid
   AND (sqlc.narg(after_at)::timestamptz IS NULL
        OR (pm.created_at, pm.id) < (sqlc.narg(after_at)::timestamptz, sqlc.narg(after_id)::uuid))
-  AND NOT EXISTS (
-    SELECT 1 FROM billing.actions d
-    WHERE d.merchant_id = pm.merchant_id
-      AND d.idempotency_key = 'payment_method_delete:' || pm.id::text AND d.status = 'succeeded'
-  )
 ORDER BY pm.created_at DESC, pm.id DESC
 LIMIT sqlc.arg(row_limit)::int;
 
@@ -129,11 +137,7 @@ ORDER BY created_at DESC, id DESC;
 SELECT * FROM billing.payment_methods pm
 WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid AND pm.customer_id = $1
   AND pm.rail = ANY(sqlc.arg(rails)::text[])
-  AND NOT EXISTS (
-    SELECT 1 FROM billing.actions d
-    WHERE d.merchant_id = pm.merchant_id
-      AND d.idempotency_key = 'payment_method_delete:' || pm.id::text AND d.status = 'succeeded'
-  )
+  AND pm.erased_at IS NULL
 ORDER BY pm.created_at DESC;
 
 -- name: CountPaymentMethodForUser :one
@@ -164,16 +168,12 @@ ORDER BY pm.created_at
 LIMIT 1;
 
 -- name: ListVaultPaymentMethods :many
--- The stored cards on one NMI vault of one PSP, but none whose removal has
--- not yet erased it.
+-- The stored cards on one NMI vault of one PSP, excluding any with an in-flight
+-- erasure.
 SELECT * FROM billing.payment_methods pm
 WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid AND pm.psp_id = sqlc.arg(psp_id)::uuid AND pm.rail = 'nmi'
   AND pm.rail_customer_ref = sqlc.arg(rail_customer_ref)::text
-  AND NOT EXISTS (
-    SELECT 1 FROM billing.actions d
-    WHERE d.merchant_id = pm.merchant_id
-      AND d.idempotency_key = 'payment_method_delete:' || pm.id::text AND d.status <> 'succeeded'
-  )
+  AND pm.erasure_operation_id IS NULL
 ORDER BY pm.created_at, pm.id;
 
 -- name: GetPaymentMethodForUpdate :one
@@ -185,7 +185,7 @@ FOR UPDATE;
 -- A card in the PSP's own vault by the payment_methods_card_vault_instrument_key
 -- identity: an empty ref is the stored NULL, which the key treats as a value.
 -- OR, unlike IS NOT DISTINCT FROM, keeps each ref an index condition.
-SELECT id, customer_id, rail FROM billing.payment_methods
+SELECT id, customer_id, rail, erased_at, erasure_operation_id FROM billing.payment_methods
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid
   AND (rail_customer_ref = NULLIF(sqlc.arg(rail_customer_ref)::text, '') OR (rail_customer_ref IS NULL AND sqlc.arg(rail_customer_ref)::text = ''))
   AND (rail_method_ref = NULLIF(sqlc.arg(rail_method_ref)::text, '') OR (rail_method_ref IS NULL AND sqlc.arg(rail_method_ref)::text = ''));
@@ -208,12 +208,24 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
 
 -- name: AbandonPaymentMethodSetup :execrows
 -- The bank refused the card, or its authentication was never completed.
-UPDATE billing.payment_methods SET status = 'removed', setup_ref = NULL, capture = capture - 'secret_ciphertext', updated_at = sqlc.arg(now)::timestamptz
+UPDATE billing.payment_methods
+SET status = 'removed', setup_ref = NULL, capture = capture - 'secret_ciphertext',
+    erasure_operation_id = NULL,
+    erased_at = COALESCE(erased_at, sqlc.arg(now)::timestamptz),
+    erased_by = COALESCE(erased_by, 'provider'),
+    erasure_reason = COALESCE(erasure_reason, 'provider_detached'),
+    updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND status = 'requires_action';
 
 -- name: AbandonStalePaymentMethodSetups :execrows
 -- Card saves that waited for the customer past the cutoff are removed.
-UPDATE billing.payment_methods SET status = 'removed', setup_ref = NULL, capture = capture - 'secret_ciphertext', updated_at = sqlc.arg(now)::timestamptz
+UPDATE billing.payment_methods
+SET status = 'removed', setup_ref = NULL, capture = capture - 'secret_ciphertext',
+    erasure_operation_id = NULL,
+    erased_at = COALESCE(erased_at, sqlc.arg(now)::timestamptz),
+    erased_by = COALESCE(erased_by, 'provider'),
+    erasure_reason = COALESCE(erasure_reason, 'provider_detached'),
+    updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND status = 'requires_action' AND (created_at < sqlc.arg(before)::timestamptz OR (capture->>'expires_at')::timestamptz <= sqlc.arg(now)::timestamptz);
 
 -- name: ListStaleSetupMerchants :many
@@ -263,11 +275,17 @@ ORDER BY created_at, id;
 
 -- name: RemoveStripePaymentMethodByRef :one
 -- A Stripe detach is irreversible provider truth: the exact PSP-held method
--- is removed, its row kept as evidence.
-UPDATE billing.payment_methods SET status = 'removed', updated_at = now()
+-- is removed and stamped erased, its row kept as evidence.
+UPDATE billing.payment_methods
+SET status = CASE WHEN status = 'active' THEN 'removed' ELSE status END,
+    erasure_operation_id = NULL,
+    erased_at = COALESCE(erased_at, sqlc.arg(now)::timestamptz),
+    erased_by = COALESCE(erased_by, 'provider'),
+    erasure_reason = COALESCE(erasure_reason, 'provider_detached'),
+    updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND rail = 'stripe'
   AND psp_id = sqlc.arg(psp_id)::uuid AND rail_method_ref = sqlc.arg(rail_method_ref)::text
-  AND status = 'active'
+  AND (status = 'active' OR erased_at IS NULL)
 RETURNING id;
 
 -- name: ListVaultOwners :many
@@ -280,23 +298,19 @@ ORDER BY customer_id
 LIMIT 2;
 
 -- name: ListVaultPaymentMethodsByRefs :many
--- Stored cards on the named NMI vaults of one PSP, excluding any whose removal
--- has not yet erased it.
+-- Stored cards on the named NMI vaults of one PSP, excluding any with an
+-- in-flight erasure.
 SELECT * FROM billing.payment_methods pm
 WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid
   AND pm.psp_id = sqlc.arg(psp_id)::uuid
   AND pm.rail = 'nmi'
   AND pm.rail_customer_ref = ANY(sqlc.arg(rail_customer_refs)::text[])
-  AND NOT EXISTS (
-    SELECT 1 FROM billing.actions d
-    WHERE d.merchant_id = pm.merchant_id
-      AND d.idempotency_key = 'payment_method_delete:' || pm.id::text AND d.status <> 'succeeded'
-  )
+  AND pm.erasure_operation_id IS NULL
 ORDER BY pm.created_at, pm.id;
 
 -- name: ListCustomerPSPVaults :many
--- Distinct non-removed vault references held by each named customer on one PSP
--- across psp_customers and payment_methods.
+-- Distinct non-removed, unerased vault references held by each named customer
+-- on one PSP across psp_customers and payment_methods.
 SELECT v.customer_id::uuid AS customer_id, v.vault::text AS vault
 FROM (
     SELECT c.customer_id, c.remote_customer_ref::text AS vault
@@ -312,11 +326,8 @@ FROM (
       AND m.customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
       AND m.rail_customer_ref IS NOT NULL
       AND m.status <> 'removed'
-      AND NOT EXISTS (
-        SELECT 1 FROM billing.actions d
-        WHERE d.merchant_id = m.merchant_id
-          AND d.idempotency_key = 'payment_method_delete:' || m.id::text AND d.status <> 'succeeded'
-      )
+      AND m.erased_at IS NULL
+      AND m.erasure_operation_id IS NULL
 ) v
 ORDER BY v.customer_id, v.vault;
 
@@ -367,5 +378,6 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND psp_id = sqlc.arg(psp_id)::uuid
   AND sync_status <> 'verified'
   AND status <> 'removed'
+  AND erased_at IS NULL
 ORDER BY updated_at ASC, id ASC
 LIMIT sqlc.arg(row_limit)::int;

@@ -63,3 +63,29 @@ func TestCallErrorClassification(t *testing.T) {
 		})
 	}
 }
+
+func TestDeleteMethodTreats404AsNotFound(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v2/proxy":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"contract":"openrails-nmi-form-v2","native_vault_delete_contract":"openrails-native-vault-delete-v1"}`))
+		case r.Method == http.MethodDelete && r.URL.Path == "/v2/payment-methods/pm_gone":
+			w.WriteHeader(http.StatusNotFound)
+		case r.Method == http.MethodDelete && r.URL.Path == "/v2/payment-methods/pm_err":
+			w.WriteHeader(http.StatusInternalServerError)
+		case r.Method == http.MethodDelete && r.URL.Path == "/v2/payment-methods/pm_ok":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"id":"pm_ok"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c, err := New(Config{BaseURL: srv.URL, MerchantID: "m_1", ProfileID: "p_1", APIKey: "secret"})
+	require.NoError(t, err)
+	require.NoError(t, c.DeleteMethod(t.Context(), "pm_ok"))
+	require.ErrorIs(t, c.DeleteMethod(t.Context(), "pm_gone"), ErrNotFound)
+	require.ErrorIs(t, c.DeleteMethod(t.Context(), "pm_err"), ErrUnknown)
+}

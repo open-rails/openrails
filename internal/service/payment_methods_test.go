@@ -24,8 +24,24 @@ func TestPaymentMethodViewSyncStatus(t *testing.T) {
 		}
 	}
 
-	require.Equal(t, billing.SyncStatusVerified, paymentMethodView(base(""), nil, false, now).SyncStatus)
-	require.Equal(t, billing.SyncStatusVerified, paymentMethodView(base(models.SyncStatusVerified), nil, false, now).SyncStatus)
-	require.Equal(t, billing.SyncStatusUnverified, paymentMethodView(base(models.SyncStatusUnverified), nil, false, now).SyncStatus)
-	require.Equal(t, billing.SyncStatusUnconfirmed, paymentMethodView(base(models.SyncStatusUnconfirmed), nil, false, now).SyncStatus)
+	require.Equal(t, billing.SyncStatusVerified, paymentMethodView(base(""), nil, false, now, false).SyncStatus)
+	require.Equal(t, billing.SyncStatusVerified, paymentMethodView(base(models.SyncStatusVerified), nil, false, now, false).SyncStatus)
+	require.Equal(t, billing.SyncStatusUnverified, paymentMethodView(base(models.SyncStatusUnverified), nil, false, now, false).SyncStatus)
+	require.Equal(t, billing.SyncStatusUnconfirmed, paymentMethodView(base(models.SyncStatusUnconfirmed), nil, false, now, false).SyncStatus)
+
+	erased := base(models.SyncStatusVerified)
+	erased.Status = "removed"
+	erased.ErasedAt = &now
+	erased.ErasedBy = "retention"
+	erased.ErasureReason = "expired"
+	customerView := paymentMethodView(erased, nil, false, now, false)
+	require.Nil(t, customerView.ErasedAt)
+	require.Nil(t, customerView.ErasedBy)
+	require.Nil(t, customerView.ErasureReason)
+	adminView := paymentMethodView(erased, nil, false, now, true)
+	require.NotNil(t, adminView.ErasedAt)
+	require.NotNil(t, adminView.ErasedBy)
+	require.Equal(t, billing.PaymentMethodErasedByRetention, *adminView.ErasedBy)
+	require.NotNil(t, adminView.ErasureReason)
+	require.Equal(t, billing.PaymentMethodErasureReasonExpired, *adminView.ErasureReason)
 }

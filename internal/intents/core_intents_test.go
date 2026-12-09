@@ -118,7 +118,7 @@ func (s *stubMethodDeleteAdapter) Rails() []string { return s.rails }
 func (*stubMethodDeleteAdapter) Refuse(context.Context, *models.PaymentMethod) error {
 	return nil
 }
-func (*stubMethodDeleteAdapter) Admit(context.Context, *Store, *models.PaymentMethod) (gen.BillingAction, error) {
+func (*stubMethodDeleteAdapter) Admit(context.Context, *Store, payments.EraseRequest) (gen.BillingAction, error) {
 	return gen.BillingAction{}, nil
 }
 func (*stubMethodDeleteAdapter) CheckRelevance(context.Context, gen.BillingAction) (Relevance, error) {
@@ -187,8 +187,8 @@ func TestMethodDeleteHandlerResolveSupportAndHelpers(t *testing.T) {
 	if h.Type() != TypeMethodDelete || TypeMethodDelete != custodians.DeleteMethod {
 		t.Fatalf("Type() = %q, want %q", h.Type(), custodians.DeleteMethod)
 	}
-	if got := ManualPaymentMethodDeleteTypes(); len(got) != 1 || got[0] != TypeMethodDelete {
-		t.Fatalf("ManualPaymentMethodDeleteTypes() = %v, want [%s]", got, TypeMethodDelete)
+	if got := ManualPaymentMethodDeleteTypes(); len(got) != 0 {
+		t.Fatalf("ManualPaymentMethodDeleteTypes() = %v, want empty (method_delete is worker-run)", got)
 	}
 
 	nmiRow := gen.BillingAction{IntentType: TypeMethodDelete, Rail: string(models.RailNMI)}

@@ -35713,6 +35713,52 @@
           "default": {
             "type": "boolean"
           },
+          "erased_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "erased_by": {
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "customer",
+                  "provider",
+                  "purge",
+                  "retention",
+                  "staff"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "erasure_reason": {
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "closed",
+                  "compromised",
+                  "expired",
+                  "merchant_purge",
+                  "owner_request",
+                  "provider_detached"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "created_at": {
             "type": "string",
             "format": "date-time"
@@ -35736,6 +35782,9 @@
           "mandates",
           "subscriptions",
           "default",
+          "erased_at",
+          "erased_by",
+          "erasure_reason",
           "created_at"
         ]
       },

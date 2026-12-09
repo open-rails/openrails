@@ -60,6 +60,9 @@ func (a *Admissions) transaction(ctx context.Context, merchantID uuid.UUID, f fu
 // PaymentProtectionSource identifies autonomous payment protection actions.
 const PaymentProtectionSource = "dispute_response"
 
+// RetentionSource identifies autonomous vault card retention erasures.
+const RetentionSource = "retention"
+
 // Admit reserves the entire validated command. A trip is committed before
 // HeldError escapes. A proven no-effect retry creates a fresh immutable attempt.
 func (a *Admissions) Admit(ctx context.Context, c Command) (Action, error) {
@@ -80,7 +83,7 @@ func (a *Admissions) AdmitAutonomous(ctx context.Context, c Command, source stri
 		return Action{}, errors.New("verified command cannot become autonomous")
 	}
 	switch source {
-	case "startup_configuration", "operator_catalog", "reconciliation", PaymentProtectionSource:
+	case "startup_configuration", "operator_catalog", "reconciliation", PaymentProtectionSource, RetentionSource:
 	default:
 		return Action{}, errors.New("unknown autonomous destructive source")
 	}

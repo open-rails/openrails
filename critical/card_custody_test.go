@@ -226,9 +226,19 @@ func TestCardCustody(t *testing.T) {
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT status FROM "+intents+" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), first.Reference.UUID()).Scan(&operationStatus))
 		require.Equal(t, "succeeded", operationStatus)
 		require.EqualValues(t, 1, deletes.Load(), "verified absence completes without a second delete")
+		status, raw = a.request(t, http.MethodGet, "/v1/me/payment-methods", a.aliceToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var customerListed billing.ListPage[billing.PaymentMethod]
+		require.NoError(t, json.Unmarshal(raw, &customerListed))
+		require.Empty(t, customerListed.Items, "an erased card leaves the customer's list")
 		listed, err := invoke[*billing.ListPage[billing.PaymentMethod]](t.Context(), a.alpha, "ListPaymentMethods", card.CustomerID, billing.PaymentMethodListParams{})
 		require.NoError(t, err)
-		require.Empty(t, listed.Items, "an erased card leaves the customer's list")
+		require.Len(t, listed.Items, 1, "admin view retains the erased card with erasure metadata")
+		require.NotNil(t, listed.Items[0].ErasedAt)
+		require.NotNil(t, listed.Items[0].ErasedBy)
+		require.Equal(t, billing.PaymentMethodErasedByStaff, *listed.Items[0].ErasedBy)
+		require.NotNil(t, listed.Items[0].ErasureReason)
+		require.Equal(t, billing.PaymentMethodErasureReasonOwnerRequest, *listed.Items[0].ErasureReason)
 		journal.money(t, 0, 0)
 	})
 
@@ -377,7 +387,7 @@ func TestCardCustody(t *testing.T) {
 
 		// The merchant's writes go readonly: the removal is admitted, the card
 		// removed, and its erasure waits. An operator sets it aside.
-		operator(t, a.world, "writes", "readonly", "alpha", "processor review")
+		operator(t, a.world, "writes", "readonly", merchantRef(a.alpha.MerchantID()), "processor review")
 		status, raw := a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+card.ID.String(), a.aliceToken, nil)
 		require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
 		removal := readCardRemoval(t, raw)
@@ -391,7 +401,7 @@ func TestCardCustody(t *testing.T) {
 		canceled, err := invoke[*billing.ProviderOperationCancelResult](t.Context(), a.alpha, "CancelProviderOperations", billing.CancelProviderOperationsParams{IDs: []billing.ProviderOperationID{billing.ProviderOperationID(operation)}, Reason: "set aside by hand"})
 		require.NoError(t, err)
 		require.Len(t, canceled.Canceled, 1)
-		operator(t, a.world, "writes", "full", "alpha", "review done")
+		operator(t, a.world, "writes", "full", merchantRef(a.alpha.MerchantID()), "review done")
 		vendor.mu.Lock()
 		held := len(vendor.tokens)
 		vendor.mu.Unlock()

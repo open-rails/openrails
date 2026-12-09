@@ -24,6 +24,7 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
+	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/vaulttest"
 	"github.com/stretchr/testify/require"
 )
@@ -60,14 +61,15 @@ func TestMerchantCardRemoval(t *testing.T) {
 			deletes.Add(1)
 			return next(), nil
 		})
-		for _, shape := range []string{"multiple-entries", "missing-billing-id", "stale-billing-id"} {
+		for _, shape := range []string{"multiple-entries", "multiple-entries-missing-billing-id", "stale-billing-id"} {
 			t.Run(shape, func(t *testing.T) {
 				vaultID := journal.core.AddVault(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"})
 				billingID := journal.core.Vault(vaultID).BillingID
 				switch shape {
 				case "multiple-entries":
 					journal.core.AddCard(vaultID, nmimock.Card{Brand: "visa", Last4: "1111", Exp: "1235"})
-				case "missing-billing-id":
+				case "multiple-entries-missing-billing-id":
+					journal.core.AddCard(vaultID, nmimock.Card{Brand: "visa", Last4: "1111", Exp: "1235"})
 					billingID = ""
 				case "stale-billing-id":
 					billingID = "stale-billing-id"
@@ -115,6 +117,24 @@ func TestMerchantCardRemoval(t *testing.T) {
 		}
 		require.Zero(t, deletes.Load(), "refused removals send no provider delete")
 		require.Equal(t, admitted, budgetRows("destructive_actions"), "a refused removal admits no destructive action")
+
+		// Single-entry NMI vault without rail_method_ref and with no local aliases
+		// now qualifies for whole-vault deletion.
+		t.Run("single-entry-missing-billing-id-erases-whole-vault", func(t *testing.T) {
+			vaultID := journal.core.AddVault(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"})
+			imported, err := a.alpha.Merchant().Import(t.Context(), billing.DeclaredBilling{AsOf: a.clock.Now(), DefaultPSP: billing.PSPRef{Key: "nmi"},
+				Customers:      []billing.DeclaredCustomer{{Customer: customer}},
+				PaymentMethods: []billing.DeclaredPaymentMethod{{SourceID: "card-nobilling-" + vaultID, Customer: customer, Rail: "nmi", RailCustomerRef: vaultID, RailMethodRef: ""}}})
+			require.NoError(t, err)
+			require.Empty(t, imported.Blocked, "%+v", imported.Reasons)
+			var methodID uuid.UUID
+			methods := pgx.Identifier{a.schema, "payment_methods"}.Sanitize()
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+methods+" WHERE merchant_id = $1 AND rail_customer_ref = $2", a.alpha.MerchantID().UUID(), vaultID).Scan(&methodID))
+			id := billing.PaymentMethodID(methodID)
+			status, raw := a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+id.String(), a.aliceToken, nil)
+			require.Equal(t, http.StatusOK, status, string(raw))
+			require.Nil(t, journal.core.Vault(vaultID), "whole vault is erased when single-entry read matches")
+		})
 	})
 
 	t.Run("OR-J12-S07/merchant-card-removal-keeps-customer-scope", func(t *testing.T) {
@@ -177,9 +197,21 @@ func TestMerchantCardRemoval(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.NoError(t, invokeErr(t.Context(), a.alphaRemote, "DeletePaymentMethod", method.CustomerID, method.ID))
 		require.NoError(t, invokeErr(t.Context(), a.alpha, "DeletePaymentMethod", method.CustomerID, method.ID), "embedded host uses the same confirmed-operation replay")
+		status, raw = a.request(t, http.MethodGet, "/v1/me/payment-methods", a.aliceToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var customerAfter billing.ListPage[billing.PaymentMethod]
+		require.NoError(t, json.Unmarshal(raw, &customerAfter))
+		require.Empty(t, customerAfter.Items, "erased cards leave the customer list")
 		after, err := invoke[*billing.ListPage[billing.PaymentMethod]](t.Context(), a.alpha, "ListPaymentMethods", method.CustomerID, billing.PaymentMethodListParams{})
 		require.NoError(t, err)
-		require.Empty(t, after.Items, "removed cards are no longer offered for charging")
+		require.Len(t, after.Items, 1, "admin view retains erased cards with erasure metadata")
+		require.Equal(t, billing.PaymentMethodRemoved, after.Items[0].Status)
+		require.False(t, after.Items[0].Health.Active)
+		require.NotNil(t, after.Items[0].ErasedAt)
+		require.NotNil(t, after.Items[0].ErasedBy)
+		require.Equal(t, billing.PaymentMethodErasedByStaff, *after.Items[0].ErasedBy)
+		require.NotNil(t, after.Items[0].ErasureReason)
+		require.Equal(t, billing.PaymentMethodErasureReasonOwnerRequest, *after.Items[0].ErasureReason)
 		require.Empty(t, journal.core.Vaults(), "the external holder confirmed removal")
 		journal.money(t, 0, 0)
 	})
@@ -625,5 +657,196 @@ func TestMerchantCardRemoval(t *testing.T) {
 		require.Equal(t, http.StatusConflict, status, string(raw))
 		require.Contains(t, string(raw), "add a new card first", "the customer is told what to do")
 		require.Len(t, journal.core.Vaults(), 1, "the schedule's vault stays")
+	})
+
+	t.Run("OR-J12-S222/owner-delete-stamps-erasure-columns-and-reconcile-skips-erased-cards", func(t *testing.T) {
+		a, journal := newNMIWorld(t)
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
+		require.NoError(t, err)
+		require.Len(t, psps.Items, 1)
+
+		status, raw := a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, billing.CreatePaymentMethodParams{
+			PSPID:          psps.Items[0].ID,
+			Token:          journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"}),
+			BillingDetails: billedTo("US", "10001"),
+		})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		var card billing.PaymentMethod
+		require.NoError(t, json.Unmarshal(raw, &card))
+
+		// Owner DELETE runs synchronously and stamps erased_at, erased_by=customer, erasure_reason=owner_request.
+		status, raw = a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+card.ID.String(), a.aliceToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.Empty(t, journal.core.Vaults())
+
+		var erasedAt *time.Time
+		var erasedBy, erasureReason *string
+		var fence *uuid.UUID
+		require.NoError(t, a.pool.QueryRow(t.Context(),
+			"SELECT erased_at, erased_by, erasure_reason, erasure_operation_id FROM "+pgx.Identifier{a.schema, "payment_methods"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
+			a.alpha.MerchantID().UUID(), card.ID.UUID()).Scan(&erasedAt, &erasedBy, &erasureReason, &fence))
+		require.NotNil(t, erasedAt)
+		require.NotNil(t, erasedBy)
+		require.Equal(t, "customer", *erasedBy)
+		require.NotNil(t, erasureReason)
+		require.Equal(t, "owner_request", *erasureReason)
+		require.Nil(t, fence, "completed erasure clears the in-flight fence")
+
+		// Customer list hides erased cards; admin list shows them with erasure metadata.
+		status, raw = a.request(t, http.MethodGet, "/v1/me/payment-methods", a.aliceToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var customerPage billing.ListPage[billing.PaymentMethod]
+		require.NoError(t, json.Unmarshal(raw, &customerPage))
+		require.Empty(t, customerPage.Items)
+
+		adminPage, err := invoke[*billing.ListPage[billing.PaymentMethod]](t.Context(), a.alpha, "ListPaymentMethods", card.CustomerID, billing.PaymentMethodListParams{})
+		require.NoError(t, err)
+		require.Len(t, adminPage.Items, 1)
+		require.NotNil(t, adminPage.Items[0].ErasedAt)
+		require.Equal(t, billing.PaymentMethodErasedByCustomer, *adminPage.Items[0].ErasedBy)
+		require.Equal(t, billing.PaymentMethodErasureReasonOwnerRequest, *adminPage.Items[0].ErasureReason)
+
+		// Reconcile local-state loader skips erased rows so absent_from_vault is never raised.
+		rt := internalengine.Graph(a.engine).Runtime
+		loader := &reconcile.PGLocalStateLoader{DB: rt.DB}
+		err = rt.DB.RunInMerchantScope(t.Context(), a.alpha.MerchantID(), "reconcile-load", func(ctx context.Context) error {
+			local, lerr := loader.Load(ctx, reconcile.ProviderNMI, psps.Items[0].ID.UUID())
+			if lerr != nil {
+				return lerr
+			}
+			require.Empty(t, local.PaymentMethods, "reconcile must skip erased cards")
+			return nil
+		})
+		require.NoError(t, err)
+	})
+
+	t.Run("OR-J12-S223/ambiguous-card-erasure-is-finished-and-verified-by-worker-runner", func(t *testing.T) {
+		a, journal := newNMIWorld(t)
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
+		require.NoError(t, err)
+		require.Len(t, psps.Items, 1)
+
+		status, raw := a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, billing.CreatePaymentMethodParams{
+			PSPID:          psps.Items[0].ID,
+			Token:          journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"}),
+			BillingDetails: billedTo("US", "10001"),
+		})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		var card billing.PaymentMethod
+		require.NoError(t, json.Unmarshal(raw, &card))
+		vaults := journal.core.Vaults()
+		require.Len(t, vaults, 1)
+		recordPath := "/v5/customers/" + vaults[0].ID
+		var deletes atomic.Int32
+		journal.core.Intercept(func(r *http.Request) bool { return strings.HasSuffix(r.URL.Path, recordPath) },
+			func(r *http.Request, next func() *http.Response) (*http.Response, error) {
+				if r.Method == http.MethodDelete {
+					deletes.Add(1)
+					resp := next()
+					_ = resp.Body.Close()
+					return nil, io.ErrUnexpectedEOF
+				}
+				if r.Method == http.MethodGet && deletes.Load() > 0 {
+					return answer(r, http.StatusNotFound, "route not found"), nil
+				}
+				return next(), nil
+			})
+
+		// First inline DELETE leaves the operation unknown_needs_verify and fenced.
+		status, raw = a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+card.ID.String(), a.aliceToken, nil)
+		require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
+		removal := readCardRemoval(t, raw)
+		require.Equal(t, billing.PaymentMethodRemovalPending, removal.Status)
+
+		var fence *uuid.UUID
+		var erasedAt *time.Time
+		methodsTable := pgx.Identifier{a.schema, "payment_methods"}.Sanitize()
+		require.NoError(t, a.pool.QueryRow(t.Context(),
+			"SELECT erasure_operation_id, erased_at FROM "+methodsTable+" WHERE merchant_id = $1 AND id = $2",
+			a.alpha.MerchantID().UUID(), card.ID.UUID()).Scan(&fence, &erasedAt))
+		require.NotNil(t, fence)
+		require.Equal(t, removal.Reference.UUID(), *fence)
+		require.Nil(t, erasedAt)
+
+		// Clear transient error and let the background runner verify the operation (no manual HTTP retry).
+		journal.core.ClearIntercepts()
+		a.clock.Advance(2 * time.Minute)
+		runner := internalengine.Graph(a.engine).Runtime.IntentRunner()
+		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
+		verified, err := runner.VerifyByID(ctx, removal.Reference.UUID())
+		require.NoError(t, err)
+		require.Equal(t, intents.StatusSucceeded, verified.Status)
+		require.EqualValues(t, 1, deletes.Load(), "worker verifier confirmed absence without sending a second delete")
+
+		require.NoError(t, a.pool.QueryRow(t.Context(),
+			"SELECT erasure_operation_id, erased_at FROM "+methodsTable+" WHERE merchant_id = $1 AND id = $2",
+			a.alpha.MerchantID().UUID(), card.ID.UUID()).Scan(&fence, &erasedAt))
+		require.Nil(t, fence)
+		require.NotNil(t, erasedAt)
+	})
+
+	t.Run("OR-J12-S224/shared-vault-erases-only-its-entry-and-environment-mismatch-is-refused", func(t *testing.T) {
+		a, journal := newNMIWorld(t)
+		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
+
+		// 1. Shared NMI vault: two local cards share one vault with distinct billing IDs.
+		sharedVault := journal.core.AddVault(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"})
+		billingA := journal.core.Vault(sharedVault).BillingID
+		billingB := journal.core.AddCard(sharedVault, nmimock.Card{Brand: "mastercard", Last4: "1111", Exp: "1236"})
+		imported, err := a.alpha.Merchant().Import(t.Context(), billing.DeclaredBilling{
+			AsOf:       a.clock.Now(),
+			DefaultPSP: billing.PSPRef{Key: "nmi"},
+			Customers:  []billing.DeclaredCustomer{{Customer: customer}},
+			PaymentMethods: []billing.DeclaredPaymentMethod{
+				{SourceID: "shared-a", Customer: customer, Rail: "nmi", RailCustomerRef: sharedVault, RailMethodRef: billingA},
+				{SourceID: "shared-b", Customer: customer, Rail: "nmi", RailCustomerRef: sharedVault, RailMethodRef: billingB},
+			},
+		})
+		require.NoError(t, err)
+		require.Empty(t, imported.Blocked, "%+v", imported.Reasons)
+		methodsTable := pgx.Identifier{a.schema, "payment_methods"}.Sanitize()
+		var idA, idB uuid.UUID
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+methodsTable+" WHERE merchant_id = $1 AND rail_customer_ref = $2 AND rail_method_ref = $3", a.alpha.MerchantID().UUID(), sharedVault, billingA).Scan(&idA))
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+methodsTable+" WHERE merchant_id = $1 AND rail_customer_ref = $2 AND rail_method_ref = $3", a.alpha.MerchantID().UUID(), sharedVault, billingB).Scan(&idB))
+
+		status, raw := a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+billing.PaymentMethodID(idA).String(), a.aliceToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		remaining := journal.core.Vault(sharedVault)
+		require.NotNil(t, remaining, "shared vault must survive deletion of one billing entry")
+		require.Equal(t, billingB, remaining.BillingID, "sibling billing entry remains intact")
+		require.Empty(t, remaining.Extra)
+
+		// 2. Environment mismatch: a card stamped vault_environment='live' on a 'test' PSP is refused before any NMI call.
+		envVault := journal.core.AddVault(nmimock.Card{Brand: "visa", Last4: "9999", Exp: "1235"})
+		envBilling := journal.core.Vault(envVault).BillingID
+		imported, err = a.alpha.Merchant().Import(t.Context(), billing.DeclaredBilling{
+			AsOf:       a.clock.Now(),
+			DefaultPSP: billing.PSPRef{Key: "nmi"},
+			Customers:  []billing.DeclaredCustomer{{Customer: customer}},
+			PaymentMethods: []billing.DeclaredPaymentMethod{
+				{SourceID: "env-mismatch", Customer: customer, Rail: "nmi", RailCustomerRef: envVault, RailMethodRef: envBilling},
+			},
+		})
+		require.NoError(t, err)
+		require.Empty(t, imported.Blocked, "%+v", imported.Reasons)
+		var envCardID uuid.UUID
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+methodsTable+" WHERE merchant_id = $1 AND rail_customer_ref = $2", a.alpha.MerchantID().UUID(), envVault).Scan(&envCardID))
+		// Mark card as originally vaulted in live while the active PSP is test, and remove vault from test fake to prove "absent" never counts as erased.
+		_, err = a.pool.Exec(t.Context(), "UPDATE "+methodsTable+" SET vault_environment = 'live' WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), envCardID)
+		require.NoError(t, err)
+		journal.core.RemoveVault(envVault)
+
+		var envCalls atomic.Int32
+		journal.core.Intercept(func(r *http.Request) bool { return strings.Contains(r.URL.Path, envVault) },
+			func(r *http.Request, next func() *http.Response) (*http.Response, error) {
+				envCalls.Add(1)
+				return next(), nil
+			})
+		status, raw = a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+billing.PaymentMethodID(envCardID).String(), a.aliceToken, nil)
+		require.Equal(t, http.StatusConflict, status, string(raw))
+		require.Zero(t, envCalls.Load(), "environment mismatch must refuse before calling NMI")
+		var erasedAt *time.Time
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT erased_at FROM "+methodsTable+" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), envCardID).Scan(&erasedAt))
+		require.Nil(t, erasedAt, "environment mismatch must never mark card erased")
 	})
 }

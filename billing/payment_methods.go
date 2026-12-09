@@ -30,6 +30,29 @@ const (
 	PaymentMethodDisputed PaymentMethodStatus = "disputed"
 )
 
+// PaymentMethodErasedBy identifies who initiated a card's confirmed erasure.
+type PaymentMethodErasedBy string
+
+const (
+	PaymentMethodErasedByCustomer  PaymentMethodErasedBy = "customer"
+	PaymentMethodErasedByStaff     PaymentMethodErasedBy = "staff"
+	PaymentMethodErasedByRetention PaymentMethodErasedBy = "retention"
+	PaymentMethodErasedByProvider  PaymentMethodErasedBy = "provider"
+	PaymentMethodErasedByPurge     PaymentMethodErasedBy = "purge"
+)
+
+// PaymentMethodErasureReason explains why a card credential was erased from its vault.
+type PaymentMethodErasureReason string
+
+const (
+	PaymentMethodErasureReasonOwnerRequest     PaymentMethodErasureReason = "owner_request"
+	PaymentMethodErasureReasonClosed           PaymentMethodErasureReason = "closed"
+	PaymentMethodErasureReasonCompromised      PaymentMethodErasureReason = "compromised"
+	PaymentMethodErasureReasonExpired          PaymentMethodErasureReason = "expired"
+	PaymentMethodErasureReasonMerchantPurge    PaymentMethodErasureReason = "merchant_purge"
+	PaymentMethodErasureReasonProviderDetached PaymentMethodErasureReason = "provider_detached"
+)
+
 // PaymentMethod is the card account a customer chose. Its issuer may reissue
 // it (a new number, expiry or brand) under the same payment method; a card
 // the customer enters is a new one. PSPID names the PSP whose own vault holds
@@ -73,8 +96,17 @@ type PaymentMethod struct {
 	Subscriptions []PaymentMethodSubscription `json:"subscriptions"`
 	// Default: the card is the customer's default (PUT
 	// /me/default-payment-method).
-	Default   bool      `json:"default"`
-	CreatedAt time.Time `json:"created_at"`
+	Default bool `json:"default"`
+	// ErasedAt is when the card's credential was confirmed erased from its
+	// vault; null while the vault may still hold it. Populated on admin views.
+	ErasedAt *time.Time `json:"erased_at"`
+	// ErasedBy names who initiated the confirmed erasure. Populated on admin
+	// views when ErasedAt is set.
+	ErasedBy *PaymentMethodErasedBy `json:"erased_by"`
+	// ErasureReason explains why the card's credential was erased. Populated
+	// on admin views when ErasedAt is set.
+	ErasureReason *PaymentMethodErasureReason `json:"erasure_reason"`
+	CreatedAt     time.Time                   `json:"created_at"`
 }
 
 // PaymentMethodSubscription is a subscription a card pays.

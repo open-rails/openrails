@@ -208,11 +208,13 @@ func pgNumbers(v any) bool {
 // identifiers are text columns that may hold an identifier the card scan
 // would misread; what is left of a value without it is screened.
 var identifiers = map[string]func(r row, v string) string{
-	"price_psp_bindings.plan_id":        func(r row, v string) string { return withoutSolanaPlan(r.text("rail"), v) },
-	"solana_plans.plan_id":              func(r row, v string) string { return withoutSolanaPlan(r.text("rail"), v) },
-	"actions.idempotency_key":           operationKey,
-	"payment_methods.rail_customer_ref": withoutVaultID,
-	"payment_methods.rail_method_ref":   withoutVaultID,
+	"price_psp_bindings.plan_id":            func(r row, v string) string { return withoutSolanaPlan(r.text("rail"), v) },
+	"solana_plans.plan_id":                  func(r row, v string) string { return withoutSolanaPlan(r.text("rail"), v) },
+	"actions.idempotency_key":               operationKey,
+	"payment_methods.rail_customer_ref":     withoutVaultID,
+	"payment_methods.rail_method_ref":       withoutVaultID,
+	"retired_credentials.rail_customer_ref": withoutVaultID,
+	"retired_credentials.rail_method_ref":   withoutVaultID,
 	"customer_addresses.phone": func(_ row, v string) string {
 		if e164.MatchString(v) && !cardguard.ContainsPhonePAN(v) {
 			return ""
