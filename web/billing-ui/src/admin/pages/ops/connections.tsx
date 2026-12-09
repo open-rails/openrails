@@ -151,6 +151,11 @@ export function ConnectionsPage() {
   return useMerchantConfig() ? <Connections /> : null
 }
 
+function formattedDate(iso?: string | null): string | undefined {
+  const formatted = formatDate(iso)
+  return formatted === "—" ? undefined : formatted
+}
+
 // state is a connection in a sentence: connected, or what holds it and why.
 function state(c: Connection): { label: string; detail?: string; tone: Tone } {
   const p = c.psp
@@ -184,26 +189,36 @@ function state(c: Connection): { label: string; detail?: string; tone: Tone } {
       }
   }
   switch (f.cause) {
-    case "unreachable":
+    case "unreachable": {
+      const since = formattedDate(f.failing_since)
       return {
         label: "Provider not answering",
-        detail: `Since ${formatDate(f.failing_since)}. Reads retry on their own.`,
+        detail: since
+          ? `Since ${since}. Reads retry on their own.`
+          : "Reads retry on their own.",
         tone: "held",
       }
-    case "credentials_refused":
+    }
+    case "credentials_refused": {
+      const since = formattedDate(f.failing_since)
       return {
         label: "Credentials rejected on the last read",
-        detail: `Since ${formatDate(f.failing_since)}.`,
+        detail: since ? `Since ${since}.` : undefined,
         tone: "held",
       }
+    }
     case "not_configured":
       return { label: "Credentials missing: reads are held", tone: "held" }
-    case "catching_up":
+    case "catching_up": {
+      const since = formattedDate(f.known_through)
       return {
         label: "Catching up",
-        detail: `Reading what happened since ${formatDate(f.known_through)}.`,
+        detail: since
+          ? `Reading what happened since ${since}.`
+          : "Reading provider history.",
         tone: "muted",
       }
+    }
     case "webhooks_silent":
       return {
         label: "Webhooks silent",
@@ -211,12 +226,16 @@ function state(c: Connection): { label: string; detail?: string; tone: Tone } {
           "Reads work but no webhook arrives: register the webhook endpoint at the provider again.",
         tone: "held",
       }
-    case "no_recent_updates":
+    case "no_recent_updates": {
+      const confirmed = formattedDate(f.known_through)
       return {
         label: "No recent updates",
-        detail: `Last confirmed ${formatDate(f.known_through)}. Check credentials and webhook delivery.`,
+        detail: confirmed
+          ? `Last confirmed ${confirmed}. Check credentials and webhook delivery.`
+          : "Check credentials and webhook delivery.",
         tone: "held",
       }
+    }
   }
   return { label: "Connected", tone: "settled" }
 }

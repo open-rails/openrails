@@ -597,10 +597,11 @@ func (n *nmiPSPReader) landRosterRecord(ctx context.Context, mid billing.Merchan
 	return id, "", nil
 }
 
-// recheckWaitingOrphans re-checks open NMI unattributed (customer_missing) and
-// unlinked-vault (customer.unlinked) subscription items flagged email_present=true
-// that are still live in byID, landing any whose customer now matches uniquely.
-// Landing inserts through subscriptionlog, which clears the orphan item.
+// recheckWaitingOrphans re-checks open NMI unattributed (awaiting_host_customer
+// and customer_missing) and unlinked-vault (customer.unlinked) subscription
+// items flagged email_present=true that are still live in byID, landing any
+// whose customer now matches uniquely. Landing inserts through subscriptionlog,
+// which clears the orphan item.
 func (n *nmiPSPReader) recheckWaitingOrphans(ctx context.Context, psp uuid.UUID, byID map[string]nmiint.V5Subscription, now time.Time, stampRead bool) ([]uuid.UUID, []uuid.UUID, error) {
 	if n.db == nil || len(byID) == 0 {
 		return nil, nil, nil
@@ -649,6 +650,9 @@ func (n *nmiPSPReader) recheckWaitingOrphans(ctx context.Context, psp uuid.UUID,
 			waiting = append(waiting, ref)
 		}
 		return nil
+	}
+	if err := collect(blocks.Unattributed, "awaiting_host_customer", "awaiting_host_customer"); err != nil {
+		return nil, nil, err
 	}
 	if err := collect(blocks.Unattributed, "customer_missing", "customer_missing"); err != nil {
 		return nil, nil, err

@@ -30,6 +30,7 @@ import (
 	"github.com/open-rails/openrails/internal/migrate"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/pspimport"
 	"github.com/open-rails/openrails/internal/rails"
@@ -234,10 +235,11 @@ func TestVaultlessNMIScheduleEmailFallback(t *testing.T) {
 	_, err := database.DataPool().Exec(t.Context(), `INSERT INTO billing.merchants (id, slug, status) VALUES ($1, $2, 'active')`, mid.UUID(), "nmi-e-"+uuid.NewString()[:8])
 	require.NoError(t, err)
 
-	// Three vault-less live schedules: unique email match, unmatched email, ambiguous email.
+	// Four vault-less live schedules: unique email match, unmatched email, ambiguous email, and no email.
 	schedUnique := gateway.AddSchedule(nmimock.Schedule{Plan: "monthly", Amount: "23.00", Days: 30, Created: start, NextBilling: start, Email: "Matched@Example.com", Order: "ord-unique-1"})
 	schedUnmatched := gateway.AddSchedule(nmimock.Schedule{Plan: "monthly", Amount: "23.00", Days: 30, Created: start, NextBilling: start, Email: "nobody@example.com", Order: "ord-none-1"})
 	schedAmbiguous := gateway.AddSchedule(nmimock.Schedule{Plan: "monthly", Amount: "23.00", Days: 30, Created: start, NextBilling: start, Email: "shared@example.com", Order: "ord-dup-1"})
+	schedNoEmail := gateway.AddSchedule(nmimock.Schedule{Plan: "monthly", Amount: "23.00", Days: 30, Created: start, NextBilling: start, Order: "ord-noemail-1"})
 
 	mctx := merchant.WithID(t.Context(), mid)
 	err = database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -288,7 +290,7 @@ func TestVaultlessNMIScheduleEmailFallback(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, res.LandedGaps, 1, "unique email match on vault-less schedule must land inline")
 		require.Equal(t, []uuid.UUID{custUnique}, res.LandedGapCustomers)
-		require.ElementsMatch(t, []string{schedUnmatched, schedAmbiguous}, res.ConvergeGaps)
+		require.ElementsMatch(t, []string{schedUnmatched, schedAmbiguous, schedNoEmail}, res.ConvergeGaps)
 
 		var landedCust uuid.UUID
 		require.NoError(t, database.DataPool().QueryRow(ctx,
@@ -315,27 +317,68 @@ func TestVaultlessNMIScheduleEmailFallback(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, uuid.Nil, gotCust)
 
+		gotCust, err = svc.Converge(pctx, schedNoEmail)
+		require.NoError(t, err)
+		require.Equal(t, uuid.Nil, gotCust)
+
 		for _, tc := range []struct {
-			ref     string
-			orderID string
-			matches float64
-			email   string
+			ref          string
+			orderID      string
+			wantReason   string
+			wantAction   string
+			emailPresent bool
+			matches      float64
+			email        string
 		}{
-			{schedUnmatched, "ord-none-1", 0, "nobody@example.com"},
-			{schedAmbiguous, "ord-dup-1", 2, "shared@example.com"},
+			{
+				ref:          schedUnmatched,
+				orderID:      "ord-none-1",
+				wantReason:   "awaiting_host_customer",
+				wantAction:   "Waiting for the host application to create a customer record for this email; OpenRails will link it automatically on the next roster sync.",
+				emailPresent: true,
+				matches:      0,
+				email:        "nobody@example.com",
+			},
+			{
+				ref:          schedAmbiguous,
+				orderID:      "ord-dup-1",
+				wantReason:   "ambiguous_email",
+				wantAction:   "Multiple customers match this subscription's email",
+				emailPresent: true,
+				matches:      2,
+				email:        "shared@example.com",
+			},
+			{
+				ref:          schedNoEmail,
+				orderID:      "ord-noemail-1",
+				wantReason:   "customer_missing",
+				wantAction:   "name no plan or no customer",
+				emailPresent: false,
+			},
 		} {
+			var subject, action string
 			var raw []byte
 			require.NoError(t, database.DataPool().QueryRow(ctx,
-				`SELECT it.body FROM `+schema+`.incident_items it
+				`SELECT i.subject, i.action, it.body FROM `+schema+`.incident_items it
 				 JOIN `+schema+`.incidents i ON i.id = it.incident_id
 				 WHERE i.merchant_id = $1 AND i.type = 'orphan.unattributed' AND it.key = $2`,
-				mid.UUID(), "subscription:"+tc.ref).Scan(&raw))
-			require.NotContains(t, string(raw), tc.email, "incident body must never contain raw email PII")
+				mid.UUID(), "subscription:"+tc.ref).Scan(&subject, &action, &raw))
+			require.Equal(t, tc.wantReason, subject)
+			require.Contains(t, action, tc.wantAction)
+			if tc.email != "" {
+				require.NotContains(t, string(raw), tc.email, "incident body must never contain raw email PII")
+			}
 			var body map[string]any
 			require.NoError(t, json.Unmarshal(raw, &body))
-			require.Equal(t, true, body["email_present"])
-			require.Equal(t, tc.matches, body["email_matches"])
+			require.Equal(t, tc.wantReason, body["reason"])
 			require.Equal(t, tc.orderID, body["order_id"])
+			if tc.emailPresent {
+				require.Equal(t, true, body["email_present"])
+				require.Equal(t, tc.matches, body["email_matches"])
+			} else {
+				_, hasEmail := body["email_present"]
+				require.False(t, hasEmail)
+			}
 		}
 		return nil
 	})
@@ -450,6 +493,7 @@ func TestNMIDirectoryEmailAttributionVaultFallbackAndOrphanRecheck(t *testing.T)
 	dirCustConverge := uuid.New()
 	dirCustLateOrphan := uuid.New()
 	dirCustLateVaulted := uuid.New()
+	dirCustLateLegacy := uuid.New()
 	// Substring trap: "not-alice@example.com" contains "alice@example.com", must NOT match!
 	dirCustSubstringTrap := uuid.New()
 
@@ -467,10 +511,14 @@ func TestNMIDirectoryEmailAttributionVaultFallbackAndOrphanRecheck(t *testing.T)
 	schedVaultedFallback := gateway.AddSchedule(nmimock.Schedule{Vault: unlinkedVaultMatch, Plan: "monthly", Amount: "23.00", Days: 30, Created: start, NextBilling: nextBill, Email: "VaultOwner@Example.com", Order: "ord-vault-fallback"})
 	// 3. Vaulted schedule with 2 vault owners -> must NOT guess via email, stays in ConvergeGaps and parks in customer.unlinked.
 	schedVaultedMultiOwner := gateway.AddSchedule(nmimock.Schedule{Vault: sharedVault, Plan: "monthly", Amount: "23.00", Days: 30, Created: start, NextBilling: nextBill, Email: "alice@example.com", Order: "ord-vault-multi"})
-	// 4. Vaultless schedule for waiting orphan re-check (no customer yet at first).
+	// 4. Vaultless schedule for waiting orphan re-check (no customer yet at first -> awaiting_host_customer).
 	schedLateOrphan := gateway.AddSchedule(nmimock.Schedule{Plan: "monthly", Amount: "23.00", Days: 30, Created: start, NextBilling: nextBill, Email: "late-orphan@example.com", Order: "ord-late-orphan"})
 	// 5. Vaulted schedule (0 vault owners) for waiting orphan re-check (no customer yet at first).
 	schedLateVaulted := gateway.AddSchedule(nmimock.Schedule{Vault: unlinkedVaultLate, Plan: "monthly", Amount: "23.00", Days: 30, Created: start, NextBilling: nextBill, Email: "late-vaulted@example.com", Order: "ord-late-vaulted"})
+	// 6. Vaultless schedule with NO email at all -> stays customer_missing and is never auto-adopted.
+	schedNoEmail := gateway.AddSchedule(nmimock.Schedule{Plan: "monthly", Amount: "23.00", Days: 30, Created: start, NextBilling: nextBill, Order: "ord-no-email"})
+	// 7. Vaultless schedule representing a pre-existing customer_missing item with email_present=true -> still auto-adopted on recheck.
+	schedLateLegacy := gateway.AddSchedule(nmimock.Schedule{Plan: "monthly", Amount: "23.00", Days: 30, Created: start, NextBilling: nextBill, Email: "late-legacy@example.com", Order: "ord-late-legacy"})
 
 	mctx := merchant.WithID(t.Context(), mid)
 	err = database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -550,7 +598,7 @@ func TestNMIDirectoryEmailAttributionVaultFallbackAndOrphanRecheck(t *testing.T)
 		require.NoError(t, err)
 		require.Len(t, res.LandedGaps, 2)
 		require.ElementsMatch(t, []uuid.UUID{dirCustStream, dirCustVaulted}, res.LandedGapCustomers)
-		require.ElementsMatch(t, []string{schedVaultedMultiOwner, schedLateOrphan, schedLateVaulted}, res.ConvergeGaps)
+		require.ElementsMatch(t, []string{schedVaultedMultiOwner, schedLateOrphan, schedLateVaulted, schedNoEmail, schedLateLegacy}, res.ConvergeGaps)
 
 		for _, tc := range []struct {
 			ref  string
@@ -598,15 +646,54 @@ func TestNMIDirectoryEmailAttributionVaultFallbackAndOrphanRecheck(t *testing.T)
 		_, hasEmailPresent := multiBody["email_present"]
 		require.False(t, hasEmailPresent, "2-owner vault must not run email fallback")
 
-		// Park the two unmatched schedules (one vaultless -> orphan.unattributed, one 0-owner vault -> customer.unlinked).
+		// Park the unmatched schedules:
+		// - vaultless with email & 0 matches -> orphan.unattributed (subject/reason = awaiting_host_customer)
+		// - 0-owner vault with email & 0 matches -> orphan.unplaced (customer.unlinked)
+		// - vaultless without email -> orphan.unattributed (subject/reason = customer_missing)
+		// - legacy customer_missing with email_present=true -> still re-checked on WalkRoster
 		gotCust, err = convergeSvc.Converge(pctx, schedLateOrphan)
 		require.NoError(t, err)
 		require.Equal(t, uuid.Nil, gotCust)
 		gotCust, err = convergeSvc.Converge(pctx, schedLateVaulted)
 		require.NoError(t, err)
 		require.Equal(t, uuid.Nil, gotCust)
+		gotCust, err = convergeSvc.Converge(pctx, schedNoEmail)
+		require.NoError(t, err)
+		require.Equal(t, uuid.Nil, gotCust)
+		require.NoError(t, (webhooks.UnplacedSubscription{
+			PSP: pspID, Rail: string(models.RailNMI), Ref: schedLateLegacy, Price: "monthly", Unheld: true,
+			Facts: map[string]any{"email_present": true, "email_matches": 0},
+		}).Unattributed(pctx, database, "customer_missing"))
 
-		// Step 3: Daily WalkRoster before the customers appear lands nothing and keeps both open.
+		var lateSubject, lateAction string
+		var lateRaw []byte
+		require.NoError(t, database.DataPool().QueryRow(ctx,
+			`SELECT i.subject, i.action, it.body FROM `+schema+`.incident_items it
+			 JOIN `+schema+`.incidents i ON i.id = it.incident_id
+			 WHERE i.merchant_id = $1 AND i.type = 'orphan.unattributed' AND it.key = $2 AND it.cleared_at IS NULL`,
+			mid.UUID(), "subscription:"+schedLateOrphan).Scan(&lateSubject, &lateAction, &lateRaw))
+		require.Equal(t, "awaiting_host_customer", lateSubject)
+		require.Contains(t, lateAction, "Waiting for the host application")
+		var lateBody map[string]any
+		require.NoError(t, json.Unmarshal(lateRaw, &lateBody))
+		require.Equal(t, "awaiting_host_customer", lateBody["reason"])
+		require.Equal(t, true, lateBody["email_present"])
+		require.Equal(t, float64(0), lateBody["email_matches"])
+		require.Contains(t, lateBody["detail"], "Waiting for the host application")
+
+		var noEmailSubject string
+		var noEmailRaw []byte
+		require.NoError(t, database.DataPool().QueryRow(ctx,
+			`SELECT i.subject, it.body FROM `+schema+`.incident_items it
+			 JOIN `+schema+`.incidents i ON i.id = it.incident_id
+			 WHERE i.merchant_id = $1 AND i.type = 'orphan.unattributed' AND it.key = $2 AND it.cleared_at IS NULL`,
+			mid.UUID(), "subscription:"+schedNoEmail).Scan(&noEmailSubject, &noEmailRaw))
+		require.Equal(t, "customer_missing", noEmailSubject)
+		var noEmailBody map[string]any
+		require.NoError(t, json.Unmarshal(noEmailRaw, &noEmailBody))
+		require.Equal(t, "customer_missing", noEmailBody["reason"])
+
+		// Step 3: Daily WalkRoster before the customers appear lands nothing and keeps all open.
 		dailyReader1 := NewPSPReader(client, database, &vaultRosters{}, mid.UUID(), pspID, false, func() time.Time { return now.Add(24 * time.Hour) }).(*nmiPSPReader)
 		dailyReader1.contacts = dir
 		landed1, rest1, err := dailyReader1.WalkRoster(ctx, pspID, now.Add(24*time.Hour))
@@ -614,18 +701,20 @@ func TestNMIDirectoryEmailAttributionVaultFallbackAndOrphanRecheck(t *testing.T)
 		require.Empty(t, landed1)
 		require.Empty(t, rest1)
 
-		// Now both customers appear in identity.Directory (still no billing.customers / customer_contacts rows).
+		// Now the waiting customers appear in identity.Directory (still no billing.customers / customer_contacts rows).
 		dir.contacts = append(dir.contacts,
 			identity.Contact{CustomerID: dirCustLateOrphan, Email: "late-orphan@example.com"},
 			identity.Contact{CustomerID: dirCustLateVaulted, Email: "late-vaulted@example.com"},
+			identity.Contact{CustomerID: dirCustLateLegacy, Email: "late-legacy@example.com"},
 		)
 
-		// Daily WalkRoster re-checks waiting email_present=true orphans, lands both, and clears their incidents!
+		// Daily WalkRoster re-checks waiting email_present=true orphans (awaiting_host_customer,
+		// legacy customer_missing, and vaulted customer.unlinked), lands all three, and clears their incidents!
 		dailyReader2 := NewPSPReader(client, database, &vaultRosters{}, mid.UUID(), pspID, false, func() time.Time { return now.Add(48 * time.Hour) }).(*nmiPSPReader)
 		dailyReader2.contacts = dir
 		landed2, rest2, err := dailyReader2.WalkRoster(ctx, pspID, now.Add(48*time.Hour))
 		require.NoError(t, err)
-		require.Len(t, landed2, 2, "both waiting orphans must land once customers appear in identity.Directory")
+		require.Len(t, landed2, 3, "all waiting email_present orphans must land once customers appear in identity.Directory")
 		require.Empty(t, rest2)
 
 		for _, tc := range []struct {
@@ -635,6 +724,7 @@ func TestNMIDirectoryEmailAttributionVaultFallbackAndOrphanRecheck(t *testing.T)
 		}{
 			{schedLateOrphan, dirCustLateOrphan, "orphan.unattributed"},
 			{schedLateVaulted, dirCustLateVaulted, "orphan.unplaced"},
+			{schedLateLegacy, dirCustLateLegacy, "orphan.unattributed"},
 		} {
 			var got uuid.UUID
 			require.NoError(t, database.DataPool().QueryRow(ctx,
@@ -650,6 +740,15 @@ func TestNMIDirectoryEmailAttributionVaultFallbackAndOrphanRecheck(t *testing.T)
 				mid.UUID(), tc.incidentType, "subscription:"+tc.ref).Scan(&openCount))
 			require.Zero(t, openCount, "orphan item %s must be cleared after landing", tc.ref)
 		}
+
+		// Schedule without email remains open under customer_missing.
+		var noEmailOpen int
+		require.NoError(t, database.DataPool().QueryRow(ctx,
+			`SELECT count(*) FROM `+schema+`.incident_items it
+			 JOIN `+schema+`.incidents i ON i.id = it.incident_id
+			 WHERE i.merchant_id = $1 AND i.type = 'orphan.unattributed' AND i.subject = 'customer_missing' AND it.key = $2 AND it.cleared_at IS NULL`,
+			mid.UUID(), "subscription:"+schedNoEmail).Scan(&noEmailOpen))
+		require.Equal(t, 1, noEmailOpen)
 		return nil
 	})
 	require.NoError(t, err)

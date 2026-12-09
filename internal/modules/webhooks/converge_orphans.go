@@ -110,7 +110,7 @@ func (u UnplacedSubscription) Unattributed(ctx context.Context, database *db.DB,
 			}
 			return forgetIn(ctx, q, mid.UUID(), u.PSP, u.subject())
 		}
-		action := "These provider subscriptions name no plan or no customer, or bill several prices, so nothing maps or links them: give each one plan and a customer at the provider (its next event lands it), or cancel it there."
+		action := unattributedAction(reason)
 		row, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: mid.UUID(), Type: blocks.Unattributed, Subject: reason,
 			Action: action, Evidence: raw, PSP: &u.PSP}, incidents.Item{Key: u.subject(), Body: raw})
 		if err != nil {
@@ -120,6 +120,17 @@ func (u UnplacedSubscription) Unattributed(ctx context.Context, database *db.DB,
 		_, err = blocks.ClearOrphan(ctx, q, mid.UUID(), u.PSP, u.subject(), row.ID)
 		return err
 	})
+}
+
+func unattributedAction(reason string) string {
+	switch reason {
+	case "awaiting_host_customer":
+		return "Waiting for the host application to create a customer record for this email; OpenRails will link it automatically on the next roster sync."
+	case "ambiguous_email":
+		return "Multiple customers match this subscription's email, so OpenRails cannot link it automatically: attach the subscription's vault to the right customer or resolve the duplicate email."
+	default:
+		return "These provider subscriptions name no plan or no customer, or bill several prices, so nothing maps or links them: give each one plan and a customer at the provider (its next event lands it), or cancel it there."
+	}
 }
 
 // ForgetUnplacedSubscription clears a provider subscription from the findings

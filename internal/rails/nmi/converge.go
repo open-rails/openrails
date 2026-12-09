@@ -287,7 +287,16 @@ func (s *NMIConvergeService) convergeUnheld(ctx context.Context, rail, reference
 				u.Facts["vault_owners"] = 0
 				return uuid.Nil, u.Keep(ctx, s.DB, blocks.CustomerUnlinked(pspID, vault))
 			}
-			return uuid.Nil, u.Unattributed(ctx, s.DB, "customer_missing")
+			reason := "customer_missing"
+			switch {
+			case email != "" && len(owners) == 0:
+				reason = "awaiting_host_customer"
+				u.Facts["detail"] = "Waiting for the host application to create a customer record for this email; OpenRails will link it automatically on the next roster sync."
+			case email != "" && len(owners) > 1:
+				reason = "ambiguous_email"
+				u.Facts["detail"] = "Multiple customers match this subscription's email, so OpenRails cannot link it automatically."
+			}
+			return uuid.Nil, u.Unattributed(ctx, s.DB, reason)
 		}
 	}
 	if held, err := webhooks.HeldByImport(ctx, s.DB, pspID, rail, reference); err != nil {
