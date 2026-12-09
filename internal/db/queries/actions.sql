@@ -579,7 +579,8 @@ WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid
 
 -- name: ArmActionResend :execrows
 -- A submitted Stripe engine payment whose provider read shows no transaction
--- after the settle delay is armed for one gated resend of the same operation.
+-- after the settle delay is armed for one gated resend of the same operation,
+-- bounded on the database's clock inside Stripe's idempotency retention window.
 UPDATE billing.actions
 SET result_evidence = COALESCE(result_evidence, '{}'::jsonb) || jsonb_build_object('resend_armed', sqlc.arg(attempt)::int),
     updated_at = now()
@@ -588,6 +589,8 @@ WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid
   AND status IN ('in_flight', 'unknown_needs_verify')
   AND claim_token = sqlc.arg(claim_token)::int
   AND COALESCE(result_evidence, '{}'::jsonb) ? 'submitted_at'
+  AND NULLIF(result_evidence->>'submitted_db_at', '')::timestamptz <= now()
+  AND now() < NULLIF(result_evidence->>'submitted_db_at', '')::timestamptz + make_interval(secs => sqlc.arg(window_seconds)::float8)
   AND NOT (COALESCE(result_evidence, '{}'::jsonb) ?| ARRAY[
       'qualified_receipt',
       'rebill_decline',
@@ -601,6 +604,18 @@ WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid
       'released_unconfirmed'
   ])
   AND COALESCE((result_evidence->>'resend_armed')::int, 0) < sqlc.arg(attempt)::int;
+
+-- Evaluates Stripe's idempotency retention window on the database's clock
+-- against the DB-stamped submission fence so replica application clock skew
+-- cannot extend replay past key expiry.
+-- name: IsActionStripeReplaySafe :one
+SELECT COALESCE(
+    NULLIF(result_evidence->>'submitted_db_at', '')::timestamptz <= now()
+    AND now() < NULLIF(result_evidence->>'submitted_db_at', '')::timestamptz + make_interval(secs => sqlc.arg(window_seconds)::float8),
+    false
+)::boolean AS replay_safe
+FROM billing.actions
+WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid;
 
 -- name: RetainActionRebillDecline :execrows
 UPDATE billing.actions
@@ -857,7 +872,13 @@ WITH target AS (
 ),
 updated AS (
     UPDATE billing.actions a
-    SET result_evidence = COALESCE(a.result_evidence, '{}'::jsonb) || jsonb_build_object(sqlc.arg(key)::text, sqlc.arg(value)::jsonb),
+    SET result_evidence = COALESCE(a.result_evidence, '{}'::jsonb)
+            || jsonb_build_object(sqlc.arg(key)::text, sqlc.arg(value)::jsonb)
+            || CASE
+                WHEN sqlc.arg(key)::text = 'submitted_at'
+                THEN jsonb_build_object('submitted_db_at', to_jsonb(to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')))
+                ELSE '{}'::jsonb
+               END,
         updated_at = now()
     FROM target t
     WHERE a.id = t.id

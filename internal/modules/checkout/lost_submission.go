@@ -94,12 +94,17 @@ func (h *SubscriptionCollectionHandler) lostSubmission(ctx context.Context, in g
 	if history.Resends >= intents.MaxLostSubmissionResends {
 		return h.unresolved(ctx, in, p, fmt.Sprintf("the provider has no transaction after %d resends", history.Resends))
 	}
-	if !history.StripeReplaySafe(h.now()) {
+	store := intents.NewStore(h.DB)
+	safe, err := store.StripeReplaySafe(ctx, in)
+	if err != nil {
+		return intents.Ambiguous("check Stripe idempotency retention window: " + err.Error())
+	}
+	if !safe {
 		return h.unresolved(ctx, in, p, "Stripe idempotency retention window elapsed; provider receipt required")
 	}
 	next := history.Resends + 1
 	if history.Armed < next {
-		if err := intents.NewStore(h.DB).ArmLostSubmissionResend(ctx, in, next); err != nil {
+		if err := store.ArmLostSubmissionResend(ctx, in, next); err != nil {
 			return intents.Ambiguous("arm resend: " + err.Error())
 		}
 	}

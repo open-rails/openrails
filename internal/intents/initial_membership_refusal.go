@@ -256,9 +256,10 @@ func (s *Store) RetainInitialStripeDecline(ctx context.Context, in gen.BillingAc
 }
 
 // RetainInitialStripeUnconfirmed releases a submitted Stripe initial membership
-// or engine upgrade after Stripe's 24h idempotency window has elapsed and a
-// fresh readback confirms Stripe holds no PaymentIntent for the operation.
-func (s *Store) RetainInitialStripeUnconfirmed(ctx context.Context, in gen.BillingAction, railReg *rails.Registry, now time.Time) error {
+// or engine upgrade after Stripe's 24h idempotency window has elapsed on the
+// database's clock and a fresh readback confirms Stripe holds no PaymentIntent
+// for the operation.
+func (s *Store) RetainInitialStripeUnconfirmed(ctx context.Context, in gen.BillingAction, railReg *rails.Registry) error {
 	if in.IntentType != subscriptions.TypeInitialMembership || in.Rail != "stripe" {
 		return RejectResolution("not a Stripe initial enrollment")
 	}
@@ -277,7 +278,9 @@ func (s *Store) RetainInitialStripeUnconfirmed(ctx context.Context, in gen.Billi
 	if EvidenceString(current, "stripe_payment_intent_id") != "" {
 		return RejectResolution("enrollment already has a Stripe payment; wait for readback or resolve with its receipt")
 	}
-	if history, err := LoadSubmissionHistory(current); err == nil && history.StripeReplaySafe(now) {
+	if safe, err := s.StripeReplaySafe(ctx, current); err != nil {
+		return RejectResolution("cannot check Stripe idempotency retention window: %v", err)
+	} else if safe {
 		return RejectResolution("Stripe idempotency retention window has not elapsed; automatic resend resolves it")
 	}
 	params, err := StripeEngineParams(current)

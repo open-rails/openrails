@@ -74,14 +74,17 @@ func (h *InitialMembershipIntentHandler) dispatchStripeInitial(ctx context.Conte
 	if err != nil {
 		return intents.Ambiguous("read Stripe initial submission fence: " + err.Error())
 	}
-	history, err := intents.LoadSubmissionHistory(current)
-	if err != nil {
+	if _, err := intents.LoadSubmissionHistory(current); err != nil {
 		return intents.Ambiguous(err.Error())
 	}
 	if err := store.RequireClaim(ctx, in.ID); err != nil {
 		return intents.Ambiguous("nothing sent: " + err.Error())
 	}
-	if !history.StripeReplaySafe(h.Collector.now()) {
+	safe, err := store.StripeReplaySafe(ctx, current)
+	if err != nil {
+		return intents.Ambiguous("check Stripe idempotency retention window: " + err.Error())
+	}
+	if !safe {
 		return intents.Ambiguous("Stripe idempotency retention window elapsed; provider receipt or operator resolution required")
 	}
 	if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.BeforeProvider, Kind: in.IntentType, Operation: in.ID}); err != nil {
@@ -247,12 +250,17 @@ func (h *InitialMembershipIntentHandler) lostStripeInitial(ctx context.Context, 
 	if history.Resends >= intents.MaxLostSubmissionResends {
 		return intents.Ambiguous(fmt.Sprintf("Stripe has no PaymentIntent after %d resends", history.Resends))
 	}
-	if !history.StripeReplaySafe(now) {
+	store := intents.NewStore(h.database())
+	safe, err := store.StripeReplaySafe(ctx, in)
+	if err != nil {
+		return intents.Ambiguous("check Stripe idempotency retention window: " + err.Error())
+	}
+	if !safe {
 		return intents.Ambiguous("Stripe idempotency retention window elapsed; provider receipt or operator resolution required")
 	}
 	next := history.Resends + 1
 	if history.Armed < next {
-		if err := intents.NewStore(h.database()).ArmLostSubmissionResend(ctx, in, next); err != nil {
+		if err := store.ArmLostSubmissionResend(ctx, in, next); err != nil {
 			return intents.Ambiguous("arm Stripe initial resend: " + err.Error())
 		}
 	}
@@ -266,8 +274,10 @@ func (h *InitialMembershipIntentHandler) resendLostStripeInitial(ctx context.Con
 	if attempt == 0 {
 		return h.Verify(ctx, in)
 	}
-	history, err := intents.LoadSubmissionHistory(in)
-	if err != nil || !history.StripeReplaySafe(h.Collector.now()) {
+	if _, err := intents.LoadSubmissionHistory(in); err != nil {
+		return h.Verify(ctx, in)
+	}
+	if safe, err := intents.NewStore(h.database()).StripeReplaySafe(ctx, in); err != nil || !safe {
 		return h.Verify(ctx, in)
 	}
 	p, err := decodeInitialMembershipPayload(in)
@@ -298,7 +308,7 @@ func (h *InitialMembershipIntentHandler) resolveStripeInitialNotExecuted(ctx con
 	if _, _, err := h.stripeEngine(current); err != nil {
 		return intents.Outcome{}, err
 	}
-	if err := intents.NewStore(h.database()).RetainInitialStripeUnconfirmed(ctx, current, h.railRegistry(), h.Collector.now()); err != nil {
+	if err := intents.NewStore(h.database()).RetainInitialStripeUnconfirmed(ctx, current, h.railRegistry()); err != nil {
 		return intents.Outcome{}, err
 	}
 	return h.Verify(ctx, current), nil

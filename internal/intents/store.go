@@ -117,6 +117,20 @@ func (s *Store) Enqueue(ctx context.Context, p EnqueueParams) (gen.BillingAction
 	if p.OperationID != uuid.Nil {
 		return gen.BillingAction{}, errors.New("only a sale names its operation id")
 	}
+	if p.IntentType == TypeInvoiceCollection {
+		if p.InvoiceID == nil || *p.InvoiceID == uuid.Nil {
+			return gen.BillingAction{}, errors.New("invoice collection requires an invoice")
+		}
+		target := p.PspID
+		if target == uuid.Nil {
+			target, err = db.RequirePSPID(ctx)
+			if err != nil {
+				return gen.BillingAction{}, fmt.Errorf("intents: enqueue %s: %w", p.IntentType, err)
+			}
+			p.PspID = target
+		}
+		p.operationID = InvoiceCollectionOperationID(p.MerchantID, target, *p.InvoiceID, p.IdempotencyKey)
+	}
 	isNMITierChange := p.IntentType == TypeTierChange && p.Provider == string(models.RailNMI)
 	if !isNMITierChange && p.IntentType != subscriptions.TypeManualRebill && p.IntentType != subscriptions.TypeSubscriptionCollection {
 		return s.enqueue(ctx, p)

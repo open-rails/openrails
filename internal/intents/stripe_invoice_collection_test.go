@@ -2,7 +2,9 @@ package intents
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -11,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -23,7 +26,8 @@ func stripeInvoiceCollectionAction(t *testing.T, railCustomerRef, providerCustom
 	inv := uuid.New()
 	pay := uuid.New()
 	pm := uuid.New()
-	op := uuid.New()
+	idempKey := TypeInvoiceCollection + ":" + inv.String() + ":attempt:0"
+	op := InvoiceCollectionOperationID(mid, psp, inv, idempKey)
 	payload := InvoiceCollectionPayload{
 		Initiator:       charge.InitiatorMerchant,
 		InvoiceID:       inv,
@@ -53,7 +57,7 @@ func stripeInvoiceCollectionAction(t *testing.T, railCustomerRef, providerCustom
 		Rail:           "stripe",
 		PspID:          &psp,
 		IntentType:     TypeInvoiceCollection,
-		IdempotencyKey: TypeInvoiceCollection + ":" + inv.String() + ":attempt:0",
+		IdempotencyKey: idempKey,
 		Payload:        raw,
 	}, payload
 }
@@ -97,6 +101,98 @@ func TestStripeEngineParamsInvoiceCollection(t *testing.T) {
 		require.NoError(t, err)
 		require.ErrorContains(t, params.Validate(), "lacks a qualified recurring agreement")
 	})
+
+	t.Run("refuses random non-derived invoice collection operation id", func(t *testing.T) {
+		in, _ := stripeInvoiceCollectionAction(t, "cus_usage123", "cus_usage123", mandate)
+		in.ID = uuid.New()
+		_, err := StripeEngineParams(in)
+		require.ErrorContains(t, err, "does not name its obligation")
+	})
+}
+
+func TestObligationDerivedStripeOperationIDs(t *testing.T) {
+	mid := uuid.New()
+	psp := uuid.New()
+	inv := uuid.New()
+	cust := uuid.New()
+
+	// InvoiceCollectionOperationID is deterministic for the same invoice and
+	// attempt ordinal (a restored DB copy derives the identical Stripe key),
+	// while a subsequent retry after a terminal decline derives a distinct ID.
+	key0 := TypeInvoiceCollection + ":" + inv.String() + ":attempt:0"
+	key1 := TypeInvoiceCollection + ":" + inv.String() + ":attempt:1"
+	id0a := InvoiceCollectionOperationID(mid, psp, inv, key0)
+	id0b := InvoiceCollectionOperationID(mid, psp, inv, key0)
+	id1 := InvoiceCollectionOperationID(mid, psp, inv, key1)
+	require.Equal(t, id0a, id0b)
+	require.NotEqual(t, id0a, id1)
+	require.NotEqual(t, id0a, InvoiceCollectionOperationID(mid, psp, uuid.New(), key0))
+
+	// InitialMembershipOperationID is deterministic for the same merchant, PSP,
+	// customer, and idempotency key, and distinct for a new retry key.
+	initKey1 := subscriptions.TypeInitialMembership + ":upgrade-attempt-1"
+	initKey2 := subscriptions.TypeInitialMembership + ":upgrade-attempt-2"
+	init1a := InitialMembershipOperationID(mid, psp, cust, initKey1)
+	init1b := InitialMembershipOperationID(mid, psp, cust, initKey1)
+	init2 := InitialMembershipOperationID(mid, psp, cust, initKey2)
+	require.Equal(t, init1a, init1b)
+	require.NotEqual(t, init1a, init2)
+
+	// StripeEngineParams enforces the derived operation ID on initial_membership.
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	hours := 24
+	initPayload := subscriptions.InitialMembershipPayload{
+		Terms: subscriptions.InitialMembershipTerms{
+			Rail:                   models.RailStripe,
+			CollectionPolicy:       models.CollectionPolicyEngine,
+			SubscriptionID:         uuid.New(),
+			PaymentID:              uuid.New(),
+			CustomerID:             cust,
+			PSPID:                  psp,
+			ProductID:              uuid.New(),
+			PriceID:                uuid.New(),
+			PaymentMethodID:        uuid.New(),
+			ProductName:            "Pro",
+			Amount:                 10_000_000,
+			RecurringAmount:        10_000_000,
+			Currency:               "USD",
+			AcceptedAt:             now,
+			PeriodStart:            now,
+			PeriodEnd:              now.Add(24 * time.Hour),
+			RecurringIntervalHours: &hours,
+			AccessDurationHours:    &hours,
+		},
+		Instrument: payments.FrozenInstrument{
+			PSPID:           psp,
+			Custodian:       models.CustodianStripe,
+			CustodianID:     uuid.New(),
+			RailCustomerRef: "cus_init123",
+			RailMethodRef:   "pm_init123",
+		},
+		RequestFingerprint:     strings.Repeat("a", 64),
+		PurchaseIdempotencyKey: "upgrade-attempt-1",
+		PSP:                    "stripe-main",
+	}
+	raw, err := json.Marshal(initPayload)
+	require.NoError(t, err)
+	priceID := initPayload.Terms.PriceID
+	initAction := gen.BillingAction{
+		ID:             init1a,
+		MerchantID:     mid,
+		Rail:           "stripe",
+		PspID:          &psp,
+		PriceID:        &priceID,
+		IntentType:     subscriptions.TypeInitialMembership,
+		IdempotencyKey: initKey1,
+		Payload:        raw,
+	}
+	params, err := StripeEngineParams(initAction)
+	require.NoError(t, err)
+	require.Equal(t, init1a, params.OperationID)
+
+	initAction.ID = uuid.New()
+	_, err = StripeEngineParams(initAction)
+	require.ErrorContains(t, err, "does not name its obligation")
 }
 
 func TestCollectedReceiptValidateStripeInvoiceCollectionBothFamilies(t *testing.T) {

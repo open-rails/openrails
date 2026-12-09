@@ -80,18 +80,22 @@ func (h *SubscriptionCollectionHandler) dispatchStripe(ctx context.Context, in g
 	}
 	// Recheck after the provider read and any paused executor/failpoint. An
 	// earlier arming decision does not extend the original key's retention.
-	current, err := intents.NewStore(h.DB).Get(ctx, in.ID)
+	store := intents.NewStore(h.DB)
+	current, err := store.Get(ctx, in.ID)
 	if err != nil {
 		return intents.Ambiguous("read Stripe submission fence: " + err.Error())
 	}
-	history, err := intents.LoadSubmissionHistory(current)
-	if err != nil {
+	if _, err := intents.LoadSubmissionHistory(current); err != nil {
 		return intents.Ambiguous(err.Error())
 	}
-	if err := intents.NewStore(h.DB).RequireClaim(ctx, in.ID); err != nil {
+	if err := store.RequireClaim(ctx, in.ID); err != nil {
 		return intents.Ambiguous("nothing sent: " + err.Error())
 	}
-	if !history.StripeReplaySafe(h.now()) {
+	safe, err := store.StripeReplaySafe(ctx, current)
+	if err != nil {
+		return intents.Ambiguous("check Stripe idempotency retention window: " + err.Error())
+	}
+	if !safe {
 		return h.unresolved(ctx, current, p, "Stripe idempotency retention window elapsed; provider receipt required")
 	}
 	if hitErr := h.hit(ctx, in, failpoint.BeforeProvider); hitErr != nil {

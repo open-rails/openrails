@@ -20,6 +20,17 @@ import (
 // merchant's retry or the customer's payment.
 const TypeInvoiceCollection = "invoice_collection"
 
+// InvoiceCollectionOperationID computes the deterministic UUIDv5 operation
+// identity for one invoice collection attempt across copies of the same
+// billing book. A restored copy retrying the same invoice at the same attempt
+// ordinal or replaying the same customer key derives the same operation ID and
+// Stripe idempotency key, while a retry after a terminal decline advances the
+// ordinal or key and derives a distinct ID.
+func InvoiceCollectionOperationID(merchantID, pspID, invoiceID uuid.UUID, idempotencyKey string) uuid.UUID {
+	key := fmt.Sprintf("openrails:invoice-collection:v1:%s:%s:%s:%s", merchantID, pspID, invoiceID, strings.TrimSpace(idempotencyKey))
+	return uuid.NewSHA1(uuid.NameSpaceOID, []byte(key))
+}
+
 // InvoiceCollectionPayload freezes the charge before submission. The amount is
 // what the usage invoice had due at enqueue, in native precision and rail minor
 // units; replays never recalculate it. Instrument freezes the method's

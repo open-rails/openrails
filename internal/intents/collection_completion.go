@@ -159,14 +159,14 @@ func (s *Store) completeCollectedPayment(ctx context.Context, in gen.BillingActi
 		}
 	}
 	if current.IntentType == subscriptions.TypeSubscriptionCollection {
-		for _, key := range []string{"submitted_at", "cancel_revoked_access_at", qualifiedCollectionNonexecutionKey, collectionCandidateKey} {
+		for _, key := range []string{"submitted_at", SubmittedDBAtKey, "cancel_revoked_access_at", qualifiedCollectionNonexecutionKey, collectionCandidateKey} {
 			if value, ok := existing[key]; ok {
 				evidence[key] = value
 			}
 		}
 	}
 	if current.IntentType == TypeInvoiceCollection {
-		for _, key := range []string{"submitted_at", stripeRecurringDeclineKey, qualifiedCollectionNonexecutionKey, collectionCandidateKey} {
+		for _, key := range []string{"submitted_at", SubmittedDBAtKey, stripeRecurringDeclineKey, qualifiedCollectionNonexecutionKey, collectionCandidateKey} {
 			if value, ok := existing[key]; ok {
 				evidence[key] = value
 			}

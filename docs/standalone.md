@@ -697,12 +697,7 @@ primary. Independently writable copies using the same PSP accounts are
 unsupported: each would take its own locks and collect the same renewal. Keep
 instances NTP-synchronized. These fences stop a copy from billing:
 
-- **Book identity.** `billing.book_identity` records the cluster, database and
-  schema the book was armed in. Anywhere else (a dump restored elsewhere, a
-  re-initialized cluster) every provider write is readonly and
-  `openrails book status` says so; `openrails book arm --by NAME` arms it once
-  every other copy is stopped. A promoted physical replica or a physical clone
-  keeps the identity: rotate the PSP credentials before running a clone.
+- **Book identity.** `billing.book_identity` records the cluster, database and schema the book was armed in. Anywhere else (a dump restored elsewhere, a re-initialized cluster) every provider write is readonly and `openrails book status` says so; `openrails book arm --by NAME` arms it once every other copy is stopped. A promoted physical replica or a physical clone keeps the identity: strip or rotate live PSP credentials before running any clone, and never arm a scratch or restore-drill instance with live PSP credentials.
 - **Stripe endpoints.** Each managed Stripe webhook endpoint carries `openrails_database`, the digest of the database that manages it. An armed copy, or another deployment, finding another database's on its PSP's account raises a critical `config.foreign_database` incident and changes none of the account's endpoints until only one database uses it (clear the other's `openrails_database` at Stripe, or delete its endpoint).
 - **Merchant controls.** The merchant's `billing.merchants` row holds its writes ([merchant controls](#merchant-controls)). A billing export leaves its source readonly and an import lands readonly and disarmed until `openrails merchant writes full --merchant NAME --by NAME --reason TEXT`.
 
@@ -1030,8 +1025,7 @@ Turn on point-in-time recovery (`wal_level = replica`, `archive_mode = on`, an o
    `readonly` to inspect first.
 4. Review open incidents: ignoring one does not settle it.
 
-Drill restores into a scratch instance: migrations current, PSPs arm, a refresh
-produces sane incidents.
+Drill restores into a scratch instance in `readonly` without live PSP credentials: never arm a scratch or restore-drill instance with live PSP credentials, and never run `openrails book arm` against live provider accounts while the primary book exists. Verify that migrations are current and read-only inspection is sane, or exercise provider arming and refresh only against isolated test/sandbox PSP credentials.
 
 **ClickHouse.** The event store holds the usage history and limit counts, so back it up nightly to S3-compatible storage: `BACKUP DATABASE openrails TO S3('https://<bucket>/clickhouse/<date>', '<key>', '<secret>')`, incremental (`SETTINGS base_backup = S3(...)`) from a weekly full one, kept 8 days like PostgreSQL's window. A backup carries the store's identity: restore it (`RESTORE DATABASE openrails FROM S3(...)`) before starting OpenRails, and the boot finds the store its database recorded. Usage that arrived after the backup is lost with it, and a period whose positions are ahead of the restored totals raises `usage.store_behind_postings` until they pass; what posted is in PostgreSQL. With no backup, `openrails usage attach` records an empty ClickHouse ([event store](#event-store)).
 

@@ -59,6 +59,16 @@ func lapseLease(t *testing.T, w *world, id uuid.UUID) {
 	require.NoError(t, err)
 }
 
+// ageSubmission shifts operation id's database-clock submission stamp back by
+// by, simulating elapsed database time for Stripe's 24h idempotency window.
+func ageSubmission(t *testing.T, w *world, id uuid.UUID, by time.Duration) {
+	t.Helper()
+	_, err := w.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema, "actions"}.Sanitize()+
+		" SET result_evidence = jsonb_set(result_evidence, '{submitted_db_at}', to_jsonb(to_char((now() - make_interval(secs => $2::float8)) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')))"+
+		" WHERE id = $1 AND COALESCE(result_evidence->>'submitted_db_at', '') <> ''", id, by.Seconds())
+	require.NoError(t, err)
+}
+
 // fencedOutcomes are the answers of lapsed claims kept on operation id.
 func fencedOutcomes(t *testing.T, row gen.BillingAction) []map[string]any {
 	t.Helper()
@@ -903,6 +913,7 @@ func stripeSaleLostPostResends(t *testing.T) {
 	// Past the 24h window, verification never resends; operator --not-executed
 	// releases the invoice cleanly.
 	a.clock.Advance(25 * time.Hour)
+	ageSubmission(t, a.world, opID2, 25*time.Hour)
 	pastWindow, err := runner.VerifyByID(ctx, opID2)
 	require.NoError(t, err)
 	require.Equal(t, intents.StatusUnknownNeedsVerify, pastWindow.Status, "never resend past Stripe's 24h idempotency window")
@@ -967,6 +978,9 @@ func stripeUpgradeLostPostResends(t *testing.T) {
 	unknown, err := runner.Store.Get(ctx, opID)
 	require.NoError(t, err)
 	require.Equal(t, intents.StatusUnknownNeedsVerify, unknown.Status)
+	require.NotNil(t, unknown.PspID)
+	require.Equal(t, intents.InitialMembershipOperationID(a.alpha.MerchantID().UUID(), *unknown.PspID, sub.CustomerID.UUID(), unknown.IdempotencyKey), opID,
+		"initial_membership operation ID must be obligation-derived across copies")
 
 	a.clock.Advance(intents.LostSubmissionSettle)
 	armed, err := runner.VerifyByID(ctx, opID)
@@ -1050,6 +1064,7 @@ func stripeUpgradeLostPostResends(t *testing.T) {
 	// --not-executed closes the upgrade cleanly, unblocking both renewal and
 	// a subsequent upgrade.
 	a.clock.Advance(25 * time.Hour)
+	ageSubmission(t, a.world, opID2, 25*time.Hour)
 	pastWindow, err := runner.VerifyByID(ctx, opID2)
 	require.NoError(t, err)
 	require.Equal(t, intents.StatusUnknownNeedsVerify, pastWindow.Status)

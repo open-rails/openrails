@@ -870,7 +870,7 @@ func nmiSaleDeclineEvidence(order rails.OrderAttempts) map[string]any {
 func saleResultEvidence(evidence map[string]any) map[string]any {
 	out := make(map[string]any, len(evidence))
 	for key, value := range evidence {
-		if key != "qualified_receipt" && key != "qualified_initial_refusal" && key != "account_requalifications" && key != "resend_armed" {
+		if key != "qualified_receipt" && key != "qualified_initial_refusal" && key != "account_requalifications" && key != "resend_armed" && key != intents.SubmittedDBAtKey {
 			out[key] = value
 		}
 	}
