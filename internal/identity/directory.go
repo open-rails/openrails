@@ -720,32 +720,9 @@ func bounded(v string, limit int) *string {
 // ErrUsernameUnknown is a username no contact holds, or more than one does.
 var ErrUsernameUnknown = errors.New("identity: no customer holds that username")
 
-// Customers reads a customer's username and email for billing email, and
-// resolves a provider-supplied username (the CCBill username bridge), from a
-// Directory within the merchant ctx is pinned to.
+// Customers resolves a provider-supplied username (the CCBill username bridge)
+// from a Directory within the merchant ctx is pinned to.
 type Customers struct{ Directory Directory }
-
-// EmailIdentity is the customer's username and email; ok is false without
-// an email.
-func (c Customers) EmailIdentity(ctx context.Context, userID string) (string, string, bool, error) {
-	id, err := uuid.Parse(strings.TrimSpace(userID))
-	if err != nil || c.Directory == nil {
-		return "", "", false, nil
-	}
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return "", "", false, err
-	}
-	found, err := c.Directory.Contacts(ctx, mid, []uuid.UUID{id})
-	if err != nil {
-		return "", "", false, err
-	}
-	contact, ok := found[id]
-	if !ok || contact.Email == "" {
-		return "", "", false, nil
-	}
-	return contact.Username, contact.Email, true, nil
-}
 
 // holderSearch bounds the customers an exact lookup reads: they come
 // ranked, those holding the value first.

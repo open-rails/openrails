@@ -16,7 +16,7 @@ import (
 )
 
 // railTarget is a resolved purchase destination: the payment PROVIDER (the
-// merchant's account key, e.g. "mobius") plus the rail it runs on. Purchase
+// merchant's account key, e.g. "nmi-primary") plus the rail it runs on. Purchase
 // requests name the provider; a bare rail name resolves through arming to THE
 // active provider on that rail, so the provider is always picked.
 type railTarget struct {
@@ -63,7 +63,7 @@ func (e *UnarmedRailError) Error() string {
 }
 
 // resolveRailTarget resolves a requested purchase provider name. The name is
-// either a declared PSP key ("mobius"), or a rail kind — reserved gateways
+// either a declared PSP key ("nmi-primary"), or a rail kind — reserved gateways
 // (stripe/ccbill/solana) are their own PSP names, and a bare rail kind resolves
 // to its armed PSP only when that is unambiguous (exactly one armed account).
 // Unknown names and ambiguous rail kinds fail loudly.

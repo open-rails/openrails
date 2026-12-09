@@ -10,7 +10,7 @@ import "github.com/open-rails/openrails/catalog"
 type PSPRoutingRule struct {
 	// Match is the purchases the rule applies to; empty matches every one.
 	Match PSPRoutingMatch `json:"match,omitempty"`
-	// Prefer are purchase selectors in preference order: PSP keys ("mobius"),
+	// Prefer are purchase selectors in preference order: PSP keys ("nmi-primary"),
 	// or a rail kind, which resolves to that rail's one armed PSP.
 	Prefer []string `json:"prefer"`
 }

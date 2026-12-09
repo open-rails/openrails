@@ -274,7 +274,7 @@ func (c *NMIClient) checkConfiguration() error {
 func newSaleError(rawResponse string, output url.Values, sale bool) error {
 	message := "sale failed"
 
-	responseCode := parseMobiusResponseCode(output)
+	responseCode := parseNMIResponseCode(output)
 
 	rejection := &CustomerVaultError{
 		Message:         message,
@@ -328,7 +328,7 @@ func duplicateRefusal(responseCode int, responseText string) bool {
 	return responseCode == 300 && strings.HasPrefix(strings.ToLower(strings.TrimSpace(responseText)), "duplicate transaction")
 }
 
-func parseMobiusResponseCode(output url.Values) int {
+func parseNMIResponseCode(output url.Values) int {
 	codeStr := strings.TrimSpace(output.Get("response_code"))
 	if codeStr == "2" {
 		codeStr = "200"

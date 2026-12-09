@@ -42,7 +42,6 @@ func Files(fsys fs.FS) (map[string][]byte, error) {
 		RoutesDoc:                       all.routesMD(),
 		CodesDoc:                        errorCodesMD(),
 		billingUIDir + "wire.ts":        all.wireTS(),
-		billingUIDir + "routes.ts":      all.routesTS(),
 		billingUIDir + "error-codes.ts": errorCodesTS(),
 		billingUIDir + "currencies.ts":  currenciesTS(),
 	}, nil

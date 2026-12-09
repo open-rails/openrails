@@ -241,8 +241,9 @@ func DefaultConfig() Config {
 		Database:   DatabaseConfig{Schema: "billing"},
 		ClickHouse: ClickHouseConfig{Database: "openrails", EventsKeptDays: 7},
 		RateLimits: RateLimitsConfig{
-			Purchase: &RateLimit{RequestsPerMinute: 10},
-			// The per-user limit is the real fraud control.
+			// Rate limits run before authentication and key on client IP;
+			// staff actions have their own per-invoker limiter after the gate.
+			Purchase:  &RateLimit{RequestsPerMinute: 10},
 			Subscribe: &RateLimit{RequestsPerMinute: 20},
 			Payment:   &RateLimit{RequestsPerMinute: 40},
 			Webhook:   &RateLimit{RequestsPerMinute: 1200},

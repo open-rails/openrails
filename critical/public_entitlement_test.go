@@ -1144,4 +1144,117 @@ func TestImportedAdminGrants(t *testing.T) {
 		check(leaving, false)
 		replay(end)
 	})
+	t.Run("OR-J27-S28/comp-long-source-omitted-start-and-moved-remainder", func(t *testing.T) {
+		const day = 24 * time.Hour
+		a, p := newPaymentWorld(t, atMicrosecond)
+		product, price := publicSale(t, a, "comp-edge-cases", amount("9.99 USD"), ptr(5*24))
+		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
+		now := func() time.Time { return a.clock.Now().UTC().Truncate(time.Microsecond) }
+		land := func(book billing.DeclaredBilling) *billing.BillingImportResult {
+			t.Helper()
+			res, err := a.alpha.Merchant().Import(t.Context(), book)
+			require.NoError(t, err)
+			require.Empty(t, res.Blocked, "%v", res.Reasons)
+			return res
+		}
+		check := func(at time.Time, allowed bool) {
+			t.Helper()
+			got, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{product.Entitlements[0]}, At: at})
+			require.NoError(t, err)
+			require.Equal(t, allowed, got.Entitlements[product.Entitlements[0]], at.String())
+		}
+		windowCount := func() int {
+			t.Helper()
+			var n int
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "product_access"}.Sanitize()+" WHERE customer_id = $1 AND product_id = $2", customer.UUID(), product.ID.UUID()).Scan(&n))
+			return n
+		}
+
+		// 1. A 280-byte source_id exceeds product_access.source_id's 255-byte limit if stored verbatim.
+		longComp := strings.Repeat("long-comp-source-", 16) + "01234567" // 280 bytes
+		require.Len(t, longComp, 280)
+		start1 := now()
+		end1 := start1.Add(48 * time.Hour)
+		res := land(billing.DeclaredBilling{
+			AsOf:        start1,
+			AdminGrants: []billing.DeclaredAdminGrant{{Customer: customer, Product: product.ID, SourceID: longComp, StartsAt: start1, EndsAt: &end1}},
+		})
+		require.Equal(t, []string{longComp}, res.Imported)
+		check(start1.Add(time.Hour), true)
+		// Replay and end both work with the long source_id.
+		res = land(billing.DeclaredBilling{
+			AsOf:        start1,
+			AdminGrants: []billing.DeclaredAdminGrant{{Customer: customer, Product: product.ID, SourceID: longComp, StartsAt: start1, EndsAt: &end1}},
+		})
+		require.Equal(t, []string{longComp}, res.Skipped)
+		a.clock.Advance(time.Hour)
+		stopLong := now()
+		res = land(billing.DeclaredBilling{
+			AsOf:        stopLong,
+			AdminGrants: []billing.DeclaredAdminGrant{{SourceID: longComp, EndsAt: &stopLong}},
+		})
+		require.Equal(t, []string{longComp}, res.Updated)
+		check(stopLong, false)
+
+		// 2. A comp with no StartsAt keeps its original start across later books' as_of.
+		a.clock.Advance(time.Hour)
+		noStartEnd := now().Add(10 * day)
+		noStart := billing.DeclaredAdminGrant{Customer: customer, Product: product.ID, SourceID: "omitted-start-comp", EndsAt: &noStartEnd}
+		res = land(billing.DeclaredBilling{AsOf: now(), AdminGrants: []billing.DeclaredAdminGrant{noStart}})
+		require.Equal(t, []string{noStart.SourceID}, res.Imported)
+		countBefore := windowCount()
+		a.clock.Advance(2 * time.Hour)
+		res = land(billing.DeclaredBilling{AsOf: now(), AdminGrants: []billing.DeclaredAdminGrant{noStart}})
+		require.Equal(t, []string{noStart.SourceID}, res.Skipped)
+		require.Empty(t, res.Updated)
+		require.Equal(t, countBefore, windowCount(), "omitted StartsAt must not restart on a later book's as_of")
+		stopNoStart := now()
+		res = land(billing.DeclaredBilling{AsOf: stopNoStart, AdminGrants: []billing.DeclaredAdminGrant{{SourceID: noStart.SourceID, EndsAt: &stopNoStart}}})
+		require.Equal(t, []string{noStart.SourceID}, res.Updated)
+		check(stopNoStart, false)
+
+		// 3. A later book's end reaches a comp remainder moved after a paid pass.
+		a.clock.Advance(time.Hour)
+		compStart := now()
+		compEnd := compStart.Add(10 * day)
+		movedComp := billing.DeclaredAdminGrant{Customer: customer, Product: product.ID, SourceID: "moved-comp", StartsAt: compStart, EndsAt: &compEnd}
+		res = land(billing.DeclaredBilling{AsOf: compStart, AdminGrants: []billing.DeclaredAdminGrant{movedComp}})
+		require.Equal(t, []string{movedComp.SourceID}, res.Imported)
+
+		a.clock.Advance(2 * day)
+		paidAt := now()
+		publicPurchase(t, a, p, price.ID, 1, 9_990_000, "pass-moves-imported-comp")
+		paidEnd := paidAt.Add(5 * day)
+		// Paid pass moved the comp's 8 unused days to [paidEnd, paidEnd+8d).
+		check(paidEnd.Add(day), true)
+
+		// End the comp during the paid pass: removes the moved remainder, keeps the paid pass intact.
+		a.clock.Advance(day)
+		endDuringPass := now()
+		res = land(billing.DeclaredBilling{AsOf: endDuringPass, AdminGrants: []billing.DeclaredAdminGrant{{SourceID: movedComp.SourceID, EndsAt: &endDuringPass}}})
+		require.Equal(t, []string{movedComp.SourceID}, res.Updated)
+		check(paidEnd.Add(-time.Second), true)
+		check(paidEnd, false)
+		check(paidEnd.Add(day), false)
+
+		// End a moved comp remainder after it has already started.
+		a.clock.Advance(10 * day)
+		comp2Start := now()
+		comp2End := comp2Start.Add(10 * day)
+		movedComp2 := billing.DeclaredAdminGrant{Customer: customer, Product: product.ID, SourceID: "moved-comp-active-remainder", StartsAt: comp2Start, EndsAt: &comp2End}
+		res = land(billing.DeclaredBilling{AsOf: comp2Start, AdminGrants: []billing.DeclaredAdminGrant{movedComp2}})
+		require.Equal(t, []string{movedComp2.SourceID}, res.Imported)
+		a.clock.Advance(2 * day)
+		paid2At := now()
+		publicPurchase(t, a, p, price.ID, 1, 9_990_000, "pass-moves-imported-comp-2")
+		paid2End := paid2At.Add(5 * day)
+		// Advance into the moved remainder [paid2End, paid2End+8d).
+		a.clock.Advance(6 * day)
+		endInRemainder := now()
+		require.True(t, endInRemainder.After(paid2End))
+		res = land(billing.DeclaredBilling{AsOf: endInRemainder, AdminGrants: []billing.DeclaredAdminGrant{{SourceID: movedComp2.SourceID, EndsAt: &endInRemainder}}})
+		require.Equal(t, []string{movedComp2.SourceID}, res.Updated)
+		check(endInRemainder.Add(-time.Microsecond), true)
+		check(endInRemainder, false)
+	})
 }
