@@ -51,13 +51,14 @@ SELECT EXISTS (
 )::boolean;
 
 -- name: PaymentUnbookedDisputeAmount :one
--- What the charge's disputes that still decide it (open, or lost) claim and
--- no booked reversal of theirs returned yet; an amount a case does not state
--- is the whole charge. A fraud warning is no dispute.
+-- What the charge's disputes that still decide it (open, lost, or an
+-- unreported chargeback, whose PSP never reports its outcome) claim and no
+-- booked reversal of theirs returned yet; an amount a case does not state is
+-- the whole charge. A fraud warning is no dispute.
 SELECT COALESCE(SUM(COALESCE(amount, sqlc.arg(charge_amount)::bigint)), 0)::bigint
 FROM billing.disputes
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND payment_id = sqlc.arg(payment_id)::uuid
-  AND kind <> 'fraud_warning' AND status IN ('open', 'lost') AND reversal_payment_id IS NULL;
+  AND kind <> 'fraud_warning' AND status IN ('open', 'lost', 'unreported') AND reversal_payment_id IS NULL;
 
 -- name: PSPHasOpenThresholdIncident :one
 -- Whether a dispute threshold incident of the PSP is open for the month a sale
