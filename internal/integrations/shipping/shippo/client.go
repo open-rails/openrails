@@ -1,6 +1,6 @@
 // Package shippo implements a standalone external shipping rate and
 // delivery-time adapter for Shippo's REST API (https://api.goshippo.com) over
-// OpenRails' hardened shiphttp client.
+// OpenRails' hardened exthttp client.
 package shippo
 
 import (
@@ -20,8 +20,9 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/integrations/shipping/shiphttp"
+	"github.com/open-rails/openrails/internal/shared/exthttp"
 	"github.com/open-rails/openrails/internal/shared/httpx"
+	"github.com/open-rails/openrails/internal/shared/normalize"
 )
 
 const (
@@ -57,7 +58,7 @@ const (
 // ValidateAPIKey enforces Shippo's strict environment-to-token-prefix guard
 // without ever echoing the secret token in error messages.
 func ValidateAPIKey(environment, apiKey string) error {
-	if hasControlChars(apiKey) {
+	if normalize.ContainsControlChar(apiKey) {
 		return errors.New("shippo: api_key must not contain control characters")
 	}
 	key := strings.TrimSpace(apiKey)
@@ -87,7 +88,7 @@ func ParseCarrierAccounts(raw string) ([]string, error) {
 	if !utf8.ValidString(raw) {
 		return nil, errors.New("carrier_accounts must be valid UTF-8")
 	}
-	if hasControlChars(raw) {
+	if normalize.ContainsControlChar(raw) {
 		return nil, errors.New("carrier_accounts must not contain control characters")
 	}
 	trimmed := strings.TrimSpace(raw)
@@ -110,7 +111,7 @@ func ValidateCarrierAccounts(accounts []string) ([]string, error) {
 		if !utf8.ValidString(raw) {
 			return nil, errors.New("carrier_accounts entries must be valid UTF-8")
 		}
-		if hasControlChars(raw) {
+		if normalize.ContainsControlChar(raw) {
 			return nil, errors.New("carrier_accounts entries must not contain control characters")
 		}
 		id := strings.TrimSpace(raw)
@@ -146,12 +147,12 @@ type Config struct {
 	CarrierAccounts []string
 	// BaseURL overrides DefaultBaseURL (primarily for loopback fakes in tests/local dev).
 	BaseURL string
-	// Timeout bounds outbound requests; defaults to shiphttp.DefaultTimeout.
+	// Timeout bounds outbound requests; defaults to exthttp.DefaultTimeout.
 	Timeout time.Duration
 	// MaxRetries controls bounded retries on 429/5xx/transport failures.
-	// Zero defaults to shiphttp.DefaultMaxRetries; negative disables retries.
+	// Zero defaults to exthttp.DefaultMaxRetries; negative disables retries.
 	MaxRetries int
-	// RetryBaseDelay overrides shiphttp.DefaultRetryBaseDelay when > 0.
+	// RetryBaseDelay overrides exthttp.DefaultRetryBaseDelay when > 0.
 	RetryBaseDelay time.Duration
 	// Policy enforces outbound SSRF safety; zero value is strict public-unicast.
 	Policy httpx.Policy
@@ -167,7 +168,7 @@ type Config struct {
 // Client implements billing.ShippingCalculator against Shippo's REST API.
 // It is safe for concurrent use.
 type Client struct {
-	http            *shiphttp.Client
+	http            *exthttp.Client
 	apiKey          string
 	environment     string
 	carrierAccounts []string
@@ -190,11 +191,12 @@ func NewClient(cfg Config) (*Client, error) {
 	if baseURL == "" {
 		baseURL = DefaultBaseURL
 	}
-	httpClient, err := shiphttp.NewClient(shiphttp.Config{
+	httpClient, err := exthttp.NewClient(exthttp.Config{
 		Provider:              providerName,
 		BaseURL:               baseURL,
-		Timeout:               cfg.Timeout,
-		MaxRetries:            cfg.MaxRetries,
+		Timeout:               exthttp.ClampTimeout(cfg.Timeout, exthttp.ShippingDefaultTimeout, exthttp.ShippingMaxTimeout),
+		MaxTimeout:            exthttp.ShippingMaxTimeout,
+		MaxRetries:            exthttp.ResolveRetries(cfg.MaxRetries, exthttp.ShippingDefaultMaxRetries),
 		RetryBaseDelay:        cfg.RetryBaseDelay,
 		Policy:                cfg.Policy,
 		Transport:             cfg.Transport,
@@ -227,7 +229,7 @@ func (c *Client) headers() map[string]string {
 	}
 }
 
-func (c *Client) doJSON(ctx context.Context, req shiphttp.Request, out any) error {
+func (c *Client) doJSON(ctx context.Context, req exthttp.Request, out any) error {
 	req.Headers = c.headers()
 	err := c.http.DoJSON(ctx, req, out)
 	if err != nil {
@@ -237,7 +239,7 @@ func (c *Client) doJSON(ctx context.Context, req shiphttp.Request, out any) erro
 }
 
 func (c *Client) scrubError(err error) {
-	var se *shiphttp.Error
+	var se *exthttp.Error
 	if !errors.As(err, &se) || se == nil || c.apiKey == "" {
 		return
 	}
@@ -330,7 +332,7 @@ type messagePayload struct {
 // billing.ShippingQuoteResult sorted deterministically.
 func (c *Client) Quote(ctx context.Context, req billing.ShippingQuoteRequest) (billing.ShippingQuoteResult, error) {
 	if c == nil || c.http == nil {
-		return billing.ShippingQuoteResult{}, &shiphttp.Error{
+		return billing.ShippingQuoteResult{}, &exthttp.Error{
 			Provider:  providerName,
 			Operation: "quote",
 			Message:   "client not initialized",
@@ -339,7 +341,7 @@ func (c *Client) Quote(ctx context.Context, req billing.ShippingQuoteRequest) (b
 	}
 	reqCurrency := strings.ToUpper(strings.TrimSpace(string(req.Currency)))
 	if reqCurrency == "" {
-		return billing.ShippingQuoteResult{}, &shiphttp.Error{
+		return billing.ShippingQuoteResult{}, &exthttp.Error{
 			Provider:  providerName,
 			Operation: "quote",
 			Code:      "missing_currency",
@@ -348,7 +350,7 @@ func (c *Client) Quote(ctx context.Context, req billing.ShippingQuoteRequest) (b
 		}
 	}
 	if req.Origin == nil || strings.TrimSpace(req.Origin.Country) == "" {
-		return billing.ShippingQuoteResult{}, &shiphttp.Error{
+		return billing.ShippingQuoteResult{}, &exthttp.Error{
 			Provider:  providerName,
 			Operation: "quote",
 			Code:      "missing_origin_address",
@@ -357,7 +359,7 @@ func (c *Client) Quote(ctx context.Context, req billing.ShippingQuoteRequest) (b
 		}
 	}
 	if strings.TrimSpace(req.Destination.Country) == "" {
-		return billing.ShippingQuoteResult{}, &shiphttp.Error{
+		return billing.ShippingQuoteResult{}, &exthttp.Error{
 			Provider:  providerName,
 			Operation: "quote",
 			Code:      "missing_destination_address",
@@ -379,7 +381,7 @@ func (c *Client) Quote(ctx context.Context, req billing.ShippingQuoteRequest) (b
 	}
 
 	var resp shipmentResponse
-	if err := c.doJSON(ctx, shiphttp.Request{
+	if err := c.doJSON(ctx, exthttp.Request{
 		Operation: "quote",
 		Method:    http.MethodPost,
 		Path:      "/shipments/",
@@ -393,7 +395,7 @@ func (c *Client) Quote(ctx context.Context, req billing.ShippingQuoteRequest) (b
 		if msg == "" {
 			msg = "shipment rating failed"
 		}
-		return billing.ShippingQuoteResult{}, &shiphttp.Error{
+		return billing.ShippingQuoteResult{}, &exthttp.Error{
 			Provider:  providerName,
 			Operation: "quote",
 			Code:      "shipment_error",
@@ -512,7 +514,7 @@ type ratedOption struct {
 }
 
 func mapShipmentResponse(resp shipmentResponse, reqCurrency string, now time.Time) billing.ShippingQuoteResult {
-	quoteID := cleanText(resp.ObjectID, 128)
+	quoteID := normalize.CleanText(resp.ObjectID, 128)
 	rated := make([]ratedOption, 0, len(resp.Rates))
 	seenOptionIDs := make(map[string]struct{}, len(resp.Rates))
 
@@ -526,14 +528,14 @@ func mapShipmentResponse(resp shipmentResponse, reqCurrency string, now time.Tim
 			continue
 		}
 
-		carrier := cleanText(rate.Provider, 64)
-		service := cleanText(firstNonEmpty(rate.ServiceLevel.Name, rate.ServiceLevel.Token), 120)
+		carrier := normalize.CleanText(rate.Provider, 64)
+		service := normalize.CleanText(normalize.FirstNonEmpty(rate.ServiceLevel.Name, rate.ServiceLevel.Token), 120)
 		code := deriveRateCode(rate.ServiceLevel.Token, carrier, service)
 		displayName := deriveDisplayName(carrier, service, code)
-		description := cleanText(rate.DurationTerms, 240)
-		providerRef := cleanText(rate.ObjectID, 256)
+		description := normalize.CleanText(rate.DurationTerms, 240)
+		providerRef := normalize.CleanText(rate.ObjectID, 256)
 
-		optionID := cleanText(rate.ObjectID, 128)
+		optionID := normalize.CleanText(rate.ObjectID, 128)
 		if optionID != "" {
 			if _, dup := seenOptionIDs[optionID]; dup {
 				continue
@@ -650,7 +652,7 @@ func deriveRateCode(token, carrier, service string) string {
 			return slug
 		}
 	}
-	if slug := slugify(firstNonEmpty(service, carrier), 64); slug != "" {
+	if slug := slugify(normalize.FirstNonEmpty(service, carrier), 64); slug != "" {
 		return slug
 	}
 	return "shippo_rate"
@@ -659,16 +661,16 @@ func deriveRateCode(token, carrier, service string) string {
 func deriveDisplayName(carrier, service, code string) string {
 	if carrier != "" && service != "" {
 		if strings.HasPrefix(strings.ToLower(service), strings.ToLower(carrier)) {
-			return cleanText(service, 120)
+			return normalize.CleanText(service, 120)
 		}
-		return cleanText(carrier+" "+service, 120)
+		return normalize.CleanText(carrier+" "+service, 120)
 	}
-	return cleanText(firstNonEmpty(service, carrier, code), 120)
+	return normalize.CleanText(normalize.FirstNonEmpty(service, carrier, code), 120)
 }
 
 func uniqueFallbackOptionID(code string, idx int, seen map[string]struct{}) string {
 	for n := idx; ; n++ {
-		cand := truncateUTF8Bytes(fmt.Sprintf("shippo_%s_%d", code, n), 128)
+		cand := normalize.TruncateUTF8Bytes(fmt.Sprintf("shippo_%s_%d", code, n), 128)
 		if _, exists := seen[cand]; !exists {
 			return cand
 		}
@@ -723,7 +725,7 @@ func slugify(raw string, maxBytes int) string {
 
 func firstSanitizedMessage(messages []messagePayload, apiKey string) string {
 	for _, m := range messages {
-		text := cleanText(m.Text, 256)
+		text := normalize.CleanText(m.Text, 256)
 		if text == "" {
 			continue
 		}
@@ -733,56 +735,4 @@ func firstSanitizedMessage(messages []messagePayload, apiKey string) string {
 		return text
 	}
 	return ""
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, v := range values {
-		if trimmed := strings.TrimSpace(v); trimmed != "" {
-			return trimmed
-		}
-	}
-	return ""
-}
-
-func hasControlChars(s string) bool {
-	for _, r := range s {
-		if unicode.IsControl(r) {
-			return true
-		}
-	}
-	return false
-}
-
-func cleanText(raw string, maxBytes int) string {
-	cleaned := strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
-			return -1
-		}
-		return r
-	}, raw)
-	cleaned = strings.TrimSpace(cleaned)
-	if !utf8.ValidString(cleaned) {
-		cleaned = strings.ToValidUTF8(cleaned, "")
-	}
-	return truncateUTF8Bytes(cleaned, maxBytes)
-}
-
-func truncateUTF8Bytes(s string, maxBytes int) string {
-	if maxBytes <= 0 {
-		return ""
-	}
-	if len(s) <= maxBytes {
-		return s
-	}
-	n := 0
-	for i := range s {
-		if i > maxBytes {
-			break
-		}
-		n = i
-	}
-	for n > 0 && !utf8.ValidString(s[:n]) {
-		n--
-	}
-	return s[:n]
 }

@@ -178,7 +178,7 @@ func TestMerchantShippingRouterActiveCachingRotationPruningAndFallback(t *testin
 	require.Equal(t, int32(1), drv.builds.Load())
 
 	// 3. Revision bump invalidates cache, picks up rotated credentials, and reuses the single shared transport.
-	sharedTransport := router.transport
+	sharedTransport := router.inner.Transport()
 	require.NotNil(t, sharedTransport)
 
 	mu.Lock()
@@ -204,9 +204,7 @@ func TestMerchantShippingRouterActiveCachingRotationPruningAndFallback(t *testin
 	res, err = router.Quote(context.Background(), billing.ShippingQuoteRequest{MerchantID: mid})
 	require.NoError(t, err)
 	require.Equal(t, "quote:embedded", res.QuoteID)
-	router.mu.RLock()
-	require.Empty(t, router.cache, "deleted Vault key must be pruned from router cache")
-	router.mu.RUnlock()
+	require.Equal(t, 0, router.inner.CacheLen(), "deleted Vault key must be pruned from router cache")
 
 	// 5. Merchant without Vault providers falls back to embedded Fallback.
 	otherMid := billing.MerchantID(uuid.New())

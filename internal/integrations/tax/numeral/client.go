@@ -1,6 +1,6 @@
 // Package numeral implements a standalone external tax adapter for Numeral's
 // tax calculation, transaction commit, and refund API (https://api.numeralhq.com)
-// over OpenRails' hardened taxhttp client.
+// over OpenRails' hardened exthttp client.
 package numeral
 
 import (
@@ -17,8 +17,9 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/integrations/tax/taxhttp"
+	"github.com/open-rails/openrails/internal/shared/exthttp"
 	"github.com/open-rails/openrails/internal/shared/httpx"
+	"github.com/open-rails/openrails/internal/shared/normalize"
 )
 
 const (
@@ -104,7 +105,7 @@ type Config struct {
 	IPResolution IPResolutionMode
 	// BaseURL overrides DefaultBaseURL (for loopback fakes in tests/local dev).
 	BaseURL string
-	// Timeout bounds outbound requests; defaults to taxhttp.DefaultTimeout.
+	// Timeout bounds outbound requests; defaults to exthttp.DefaultTimeout.
 	Timeout time.Duration
 	// Policy enforces outbound SSRF safety; zero value is strict public-unicast.
 	Policy httpx.Policy
@@ -117,7 +118,7 @@ type Config struct {
 // Client implements billing.TaxCalculator against Numeral's tax API.
 // It is safe for concurrent use.
 type Client struct {
-	http         *taxhttp.Client
+	http         *exthttp.Client
 	apiKey       string
 	environment  string
 	ipResolution IPResolutionMode
@@ -139,7 +140,7 @@ func NewClient(cfg Config) (*Client, error) {
 	if baseURL == "" {
 		baseURL = DefaultBaseURL
 	}
-	httpClient, err := taxhttp.NewClient(taxhttp.Config{
+	httpClient, err := exthttp.NewClient(exthttp.Config{
 		Provider:              providerName,
 		BaseURL:               baseURL,
 		Timeout:               cfg.Timeout,
@@ -170,7 +171,7 @@ func (c *Client) headers() map[string]string {
 	}
 }
 
-func (c *Client) doJSON(ctx context.Context, req taxhttp.Request, out any) error {
+func (c *Client) doJSON(ctx context.Context, req exthttp.Request, out any) error {
 	req.Headers = c.headers()
 	err := c.http.DoJSON(ctx, req, out)
 	if err != nil {
@@ -180,7 +181,7 @@ func (c *Client) doJSON(ctx context.Context, req taxhttp.Request, out any) error
 }
 
 func (c *Client) scrubError(err error) {
-	var te *taxhttp.Error
+	var te *exthttp.Error
 	if !errors.As(err, &te) || te == nil || c.apiKey == "" {
 		return
 	}
@@ -355,7 +356,7 @@ type refundResponse struct {
 // response into a vendor-neutral billing.TaxCalculationResult.
 func (c *Client) Calculate(ctx context.Context, req billing.TaxCalculationRequest) (billing.TaxCalculationResult, error) {
 	if c == nil || c.http == nil {
-		return billing.TaxCalculationResult{}, &taxhttp.Error{
+		return billing.TaxCalculationResult{}, &exthttp.Error{
 			Provider:  providerName,
 			Operation: "calculate",
 			Message:   "client not initialized",
@@ -372,7 +373,7 @@ func (c *Client) Calculate(ctx context.Context, req billing.TaxCalculationReques
 	}
 
 	var resp calculationResponse
-	if err := c.doJSON(ctx, taxhttp.Request{
+	if err := c.doJSON(ctx, exthttp.Request{
 		Operation: "calculate",
 		Method:    http.MethodPost,
 		Path:      "/tax/calculations",
@@ -398,7 +399,7 @@ func (c *Client) Calculate(ctx context.Context, req billing.TaxCalculationReques
 // reference_order_id.
 func (c *Client) Commit(ctx context.Context, req billing.TaxCommitRequest) (billing.TaxCommitResult, error) {
 	if c == nil || c.http == nil {
-		return billing.TaxCommitResult{}, &taxhttp.Error{
+		return billing.TaxCommitResult{}, &exthttp.Error{
 			Provider:  providerName,
 			Operation: "commit",
 			Message:   "client not initialized",
@@ -406,7 +407,7 @@ func (c *Client) Commit(ctx context.Context, req billing.TaxCommitRequest) (bill
 		}
 	}
 	if req.InvoiceID.IsZero() {
-		return billing.TaxCommitResult{}, &taxhttp.Error{
+		return billing.TaxCommitResult{}, &exthttp.Error{
 			Provider:  providerName,
 			Operation: "commit",
 			Code:      "missing_invoice_id",
@@ -428,7 +429,7 @@ func (c *Client) Commit(ctx context.Context, req billing.TaxCommitRequest) (bill
 	if calcID == "" {
 		hasFrozenInputs := len(req.Lines) > 0 || strings.TrimSpace(string(req.ShippingAmount)) != ""
 		if !hasFrozenInputs {
-			return billing.TaxCommitResult{}, &taxhttp.Error{
+			return billing.TaxCommitResult{}, &exthttp.Error{
 				Provider:  providerName,
 				Operation: "commit",
 				Code:      "missing_calculation_id",
@@ -451,7 +452,7 @@ func (c *Client) Commit(ctx context.Context, req billing.TaxCommitRequest) (bill
 	}
 
 	var resp transactionRecord
-	err = c.doJSON(ctx, taxhttp.Request{
+	err = c.doJSON(ctx, exthttp.Request{
 		Operation:      "commit",
 		Method:         http.MethodPost,
 		Path:           "/tax/transactions",
@@ -465,7 +466,7 @@ func (c *Client) Commit(ctx context.Context, req billing.TaxCommitRequest) (bill
 		}
 		txReq.CalculationID = freshID
 		resp = transactionRecord{}
-		err = c.doJSON(ctx, taxhttp.Request{
+		err = c.doJSON(ctx, exthttp.Request{
 			Operation:      "commit",
 			Method:         http.MethodPost,
 			Path:           "/tax/transactions",
@@ -481,9 +482,9 @@ func (c *Client) Commit(ctx context.Context, req billing.TaxCommitRequest) (bill
 		}
 		return billing.TaxCommitResult{}, err
 	}
-	txnID := cleanText(firstNonEmpty(resp.ID, resp.TransactionID), 256)
+	txnID := cleanText(normalize.FirstNonEmpty(resp.ID, resp.TransactionID), 256)
 	if txnID == "" {
-		return billing.TaxCommitResult{}, &taxhttp.Error{
+		return billing.TaxCommitResult{}, &exthttp.Error{
 			Provider:  providerName,
 			Operation: "commit",
 			Code:      "invalid_response",
@@ -501,7 +502,7 @@ func (c *Client) recalculateForCommit(ctx context.Context, req billing.TaxCommit
 	}
 	freshID := cleanText(recalcRes.CalculationID, 256)
 	if freshID == "" {
-		return "", &taxhttp.Error{
+		return "", &exthttp.Error{
 			Provider:  providerName,
 			Operation: "commit",
 			Code:      "missing_calculation_id",
@@ -514,7 +515,7 @@ func (c *Client) recalculateForCommit(ctx context.Context, req billing.TaxCommit
 
 func (c *Client) recoverExistingTransaction(ctx context.Context, refOrderID string) (string, bool) {
 	var lookup transactionLookupResponse
-	err := c.doJSON(ctx, taxhttp.Request{
+	err := c.doJSON(ctx, exthttp.Request{
 		Operation: "commit",
 		Method:    http.MethodGet,
 		Path:      "/tax/transactions?reference_order_id=" + url.QueryEscape(refOrderID),
@@ -523,7 +524,7 @@ func (c *Client) recoverExistingTransaction(ctx context.Context, refOrderID stri
 		return "", false
 	}
 	matchRecord := func(rec transactionRecord, requireExplicitOrderMatch bool) (string, bool) {
-		id := cleanText(firstNonEmpty(rec.ID, rec.TransactionID), 256)
+		id := cleanText(normalize.FirstNonEmpty(rec.ID, rec.TransactionID), 256)
 		if id == "" {
 			return "", false
 		}
@@ -565,7 +566,7 @@ func (c *Client) recoverExistingTransaction(ctx context.Context, refOrderID stri
 }
 
 func isConflictError(err error) bool {
-	var te *taxhttp.Error
+	var te *exthttp.Error
 	return errors.As(err, &te) && te != nil && te.StatusCode == http.StatusConflict
 }
 
@@ -573,7 +574,7 @@ func isConflictError(err error) bool {
 // partial credit note adjustment against a previously committed transaction.
 func (c *Client) Reverse(ctx context.Context, req billing.TaxReversalRequest) (billing.TaxReversalResult, error) {
 	if c == nil || c.http == nil {
-		return billing.TaxReversalResult{}, &taxhttp.Error{
+		return billing.TaxReversalResult{}, &exthttp.Error{
 			Provider:  providerName,
 			Operation: "reverse",
 			Message:   "client not initialized",
@@ -582,7 +583,7 @@ func (c *Client) Reverse(ctx context.Context, req billing.TaxReversalRequest) (b
 	}
 	ref := strings.TrimSpace(req.Reference)
 	if ref == "" {
-		return billing.TaxReversalResult{}, &taxhttp.Error{
+		return billing.TaxReversalResult{}, &exthttp.Error{
 			Provider:  providerName,
 			Operation: "reverse",
 			Code:      "missing_reference",
@@ -591,7 +592,7 @@ func (c *Client) Reverse(ctx context.Context, req billing.TaxReversalRequest) (b
 		}
 	}
 	if strings.TrimSpace(req.ExternalTransactionID) == "" && req.InvoiceID.IsZero() {
-		return billing.TaxReversalResult{}, &taxhttp.Error{
+		return billing.TaxReversalResult{}, &exthttp.Error{
 			Provider:  providerName,
 			Operation: "reverse",
 			Code:      "missing_transaction_ref",
@@ -610,7 +611,7 @@ func (c *Client) Reverse(ctx context.Context, req billing.TaxReversalRequest) (b
 	}
 
 	var resp refundResponse
-	if err := c.doJSON(ctx, taxhttp.Request{
+	if err := c.doJSON(ctx, exthttp.Request{
 		Operation:      "reverse",
 		Method:         http.MethodPost,
 		Path:           "/tax/refunds",
@@ -619,9 +620,9 @@ func (c *Client) Reverse(ctx context.Context, req billing.TaxReversalRequest) (b
 	}, &resp); err != nil {
 		return billing.TaxReversalResult{}, err
 	}
-	revID := cleanText(firstNonEmpty(resp.ID, resp.RefundID, resp.ReversalID), 256)
+	revID := cleanText(normalize.FirstNonEmpty(resp.ID, resp.RefundID, resp.ReversalID), 256)
 	if revID == "" {
-		return billing.TaxReversalResult{}, &taxhttp.Error{
+		return billing.TaxReversalResult{}, &exthttp.Error{
 			Provider:  providerName,
 			Operation: "reverse",
 			Code:      "invalid_response",
@@ -647,7 +648,7 @@ func reverseIdempotencyKey(req billing.TaxReversalRequest, ref string) string {
 func resolveCurrencyUnits(cur catalog.Currency, op string) (catalog.CurrencyUnits, error) {
 	units, ok := cur.Units()
 	if !ok {
-		return catalog.CurrencyUnits{}, &taxhttp.Error{
+		return catalog.CurrencyUnits{}, &exthttp.Error{
 			Provider:  providerName,
 			Operation: op,
 			Code:      "unsupported_currency",
@@ -1150,7 +1151,7 @@ func buildRefundRequest(req billing.TaxReversalRequest, ref string, units catalo
 }
 
 func isExpiredCalculationError(err error) bool {
-	var te *taxhttp.Error
+	var te *exthttp.Error
 	if !errors.As(err, &te) || te == nil {
 		return false
 	}
@@ -1192,7 +1193,7 @@ func parseCalculationResponse(
 	shipMinor int64,
 ) (billing.TaxCalculationResult, error) {
 	if resp.TotalTaxAmount < 0 || resp.ShippingTaxAmount < 0 {
-		return billing.TaxCalculationResult{}, &taxhttp.Error{
+		return billing.TaxCalculationResult{}, &exthttp.Error{
 			Provider:  providerName,
 			Operation: "calculate",
 			Code:      "invalid_response",
@@ -1217,7 +1218,7 @@ func parseCalculationResponse(
 
 	for _, item := range resp.LineItems {
 		if item.TaxAmount < 0 {
-			return billing.TaxCalculationResult{}, &taxhttp.Error{
+			return billing.TaxCalculationResult{}, &exthttp.Error{
 				Provider:  providerName,
 				Operation: "calculate",
 				Code:      "invalid_response",
@@ -1249,7 +1250,7 @@ func parseCalculationResponse(
 
 		taxableMinor := resolveTaxableMinor(item, linePos, lineInputMinor, shipMinor, isShipping, inclusive)
 		reason := mapTaxabilityReason(
-			firstNonEmpty(item.TaxabilityReason, item.ExemptionReason, resp.TaxabilityReason, resp.ExemptionReason),
+			normalize.FirstNonEmpty(item.TaxabilityReason, item.ExemptionReason, resp.TaxabilityReason, resp.ExemptionReason),
 			req.TaxExempt,
 			item.TaxAmount,
 		)
@@ -1266,7 +1267,7 @@ func parseCalculationResponse(
 				if strings.TrimSpace(jur.TaxabilityReason) != "" {
 					jReason = mapTaxabilityReason(jur.TaxabilityReason, req.TaxExempt, jTax)
 				}
-				jType := mapTaxType(firstNonEmpty(jur.TaxType, jur.RateType, item.TaxType), country)
+				jType := mapTaxType(normalize.FirstNonEmpty(jur.TaxType, jur.RateType, item.TaxType), country)
 				disp := buildDisplayName(jur.RateType, jur.JurisdictionName, jType, isShipping)
 				lines = append(lines, billing.TaxCalculatedLine{
 					LinePosition:     linePos,
@@ -1327,7 +1328,7 @@ func parseCalculationResponse(
 			}
 			for jIdx, jur := range resp.ShippingTaxJurisdictions {
 				jTax := alloc[jIdx]
-				jType := mapTaxType(firstNonEmpty(jur.TaxType, jur.RateType), country)
+				jType := mapTaxType(normalize.FirstNonEmpty(jur.TaxType, jur.RateType), country)
 				lines = append(lines, billing.TaxCalculatedLine{
 					LinePosition:     nil,
 					DisplayName:      buildDisplayName(jur.RateType, jur.JurisdictionName, jType, true),
@@ -1370,7 +1371,7 @@ func parseCalculationResponse(
 	// total without itemized breakdown or with an unitemized residual.
 	if resp.TotalTaxAmount > 0 && sumTax != resp.TotalTaxAmount {
 		if sumTax > resp.TotalTaxAmount {
-			return billing.TaxCalculationResult{}, &taxhttp.Error{
+			return billing.TaxCalculationResult{}, &exthttp.Error{
 				Provider:  providerName,
 				Operation: "calculate",
 				Code:      "invalid_response",
@@ -1414,14 +1415,14 @@ func parseCalculationResponse(
 			Inclusive:        inclusive,
 			TaxableAmount:    catalog.FormatDecimal(taxable, scale),
 			TaxAmount:        catalog.FormatDecimal(residual, scale),
-			TaxabilityReason: mapTaxabilityReason(firstNonEmpty(resp.TaxabilityReason, resp.ExemptionReason), req.TaxExempt, residual),
+			TaxabilityReason: mapTaxabilityReason(normalize.FirstNonEmpty(resp.TaxabilityReason, resp.ExemptionReason), req.TaxExempt, residual),
 		})
 		if err := addInt64Checked(&sumTax, residual, "calculate"); err != nil {
 			return billing.TaxCalculationResult{}, err
 		}
 	}
 
-	calcID := cleanText(firstNonEmpty(resp.ID, resp.CalculationID), 256)
+	calcID := cleanText(normalize.FirstNonEmpty(resp.ID, resp.CalculationID), 256)
 	res := billing.TaxCalculationResult{
 		CalculationID:      calcID,
 		TaxAmount:          "0",
@@ -1467,7 +1468,7 @@ func resolveTaxableMinor(
 // every non-negative int64 with zero floating-point drift.
 func allocateJurisdictionTax(lineTaxMinor int64, jurisdictions []taxJurisdictionResp) ([]int64, error) {
 	if lineTaxMinor < 0 {
-		return nil, &taxhttp.Error{
+		return nil, &exthttp.Error{
 			Provider:  providerName,
 			Operation: "calculate",
 			Code:      "invalid_response",
@@ -1487,7 +1488,7 @@ func allocateJurisdictionTax(lineTaxMinor int64, jurisdictions []taxJurisdiction
 	explicitOverflow := false
 	for i, j := range jurisdictions {
 		if j.FeeAmount < 0 {
-			return nil, &taxhttp.Error{
+			return nil, &exthttp.Error{
 				Provider:  providerName,
 				Operation: "calculate",
 				Code:      "invalid_response",
@@ -1500,7 +1501,7 @@ func allocateJurisdictionTax(lineTaxMinor int64, jurisdictions []taxJurisdiction
 			continue
 		}
 		if *j.TaxAmount < 0 {
-			return nil, &taxhttp.Error{
+			return nil, &exthttp.Error{
 				Provider:  providerName,
 				Operation: "calculate",
 				Code:      "invalid_response",
@@ -1611,7 +1612,7 @@ func rateToWeight(rate float64) int64 {
 
 func addInt64Checked(acc *int64, delta int64, op string) error {
 	if delta < 0 || *acc > math.MaxInt64-delta {
-		return &taxhttp.Error{
+		return &exthttp.Error{
 			Provider:  providerName,
 			Operation: op,
 			Code:      "invalid_response",
@@ -1630,7 +1631,7 @@ func parseNonNegativeMinor(d catalog.Decimal, scale int, op, field string) (int6
 	}
 	v, err := catalog.Decimal(raw).ParseInt64(scale)
 	if err != nil || v < 0 {
-		return 0, &taxhttp.Error{
+		return 0, &exthttp.Error{
 			Provider:  providerName,
 			Operation: op,
 			Code:      "invalid_amount",
@@ -1773,25 +1774,5 @@ func cleanText(s string, maxBytes int) string {
 		}
 		return r
 	}, strings.ToValidUTF8(s, ""))
-	s = strings.TrimSpace(s)
-	if len(s) <= maxBytes {
-		return s
-	}
-	n := 0
-	for i := range s {
-		if i > maxBytes {
-			break
-		}
-		n = i
-	}
-	return strings.TrimSpace(s[:n])
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, v := range values {
-		if s := strings.TrimSpace(v); s != "" {
-			return s
-		}
-	}
-	return ""
+	return strings.TrimSpace(normalize.TruncateUTF8Bytes(strings.TrimSpace(s), maxBytes))
 }

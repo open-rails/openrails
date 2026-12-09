@@ -26,7 +26,7 @@ import (
 )
 
 // ExternalCalculateTimeout caps synchronous calls to TaxCalculator.Calculate,
-// matching taxhttp.DefaultTimeout so the outer deadline does not prematurely
+// matching exthttp.DefaultTimeout so the outer deadline does not prematurely
 // cut off provider requests.
 const ExternalCalculateTimeout = 10 * time.Second
 

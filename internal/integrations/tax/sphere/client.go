@@ -32,12 +32,12 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/integrations/tax/taxhttp"
+	"github.com/open-rails/openrails/internal/shared/exthttp"
 	"github.com/open-rails/openrails/internal/shared/httpx"
+	"github.com/open-rails/openrails/internal/shared/normalize"
 )
 
 const (
@@ -63,7 +63,7 @@ type Config struct {
 	// ProviderKey optionally identifies the configured Vault tax provider key
 	// stamped on Calculate results.
 	ProviderKey string
-	// Timeout defaults to taxhttp.DefaultTimeout when <= 0.
+	// Timeout defaults to exthttp.DefaultTimeout when <= 0.
 	Timeout time.Duration
 	// Policy defaults to strict public-unicast SSRF policy when zero.
 	Policy httpx.Policy
@@ -76,9 +76,9 @@ type Config struct {
 }
 
 // Client executes Calculate, Commit, and Reverse calls against Sphere's v1 APIs
-// over a hardened taxhttp.Client. Client is safe for concurrent use.
+// over a hardened exthttp.Client. Client is safe for concurrent use.
 type Client struct {
-	httpClient       *taxhttp.Client
+	httpClient       *exthttp.Client
 	apiKey           string
 	defaultProductID string
 	providerKey      string
@@ -96,7 +96,7 @@ func NewClient(cfg Config) (*Client, error) {
 	if baseURL == "" {
 		baseURL = DefaultBaseURL
 	}
-	httpClient, err := taxhttp.NewClient(taxhttp.Config{
+	httpClient, err := exthttp.NewClient(exthttp.Config{
 		Provider:              providerName,
 		BaseURL:               baseURL,
 		Timeout:               cfg.Timeout,
@@ -129,7 +129,7 @@ func (c *Client) authHeaders() map[string]string {
 // recorded on Commit and Reverse.
 func (c *Client) Calculate(ctx context.Context, req billing.TaxCalculationRequest) (billing.TaxCalculationResult, error) {
 	if c == nil || c.httpClient == nil {
-		return billing.TaxCalculationResult{}, &taxhttp.Error{
+		return billing.TaxCalculationResult{}, &exthttp.Error{
 			Provider:  providerName,
 			Operation: "calculate",
 			Message:   "client not initialized",
@@ -138,7 +138,7 @@ func (c *Client) Calculate(ctx context.Context, req billing.TaxCalculationReques
 	}
 	cur, minorDecimals, err := normalizeISO4217(req.Currency)
 	if err != nil {
-		return billing.TaxCalculationResult{}, &taxhttp.Error{
+		return billing.TaxCalculationResult{}, &exthttp.Error{
 			Provider:  providerName,
 			Operation: "calculate",
 			Code:      "invalid_currency",
@@ -151,7 +151,7 @@ func (c *Client) Calculate(ctx context.Context, req billing.TaxCalculationReques
 	if strings.TrimSpace(string(req.ShippingAmount)) != "" {
 		shipMinor, err = decimalToMinorUnits(req.ShippingAmount, minorDecimals)
 		if err != nil || shipMinor < 0 {
-			return billing.TaxCalculationResult{}, &taxhttp.Error{
+			return billing.TaxCalculationResult{}, &exthttp.Error{
 				Provider:  providerName,
 				Operation: "calculate",
 				Code:      "invalid_amount",
@@ -178,7 +178,7 @@ func (c *Client) Calculate(ctx context.Context, req billing.TaxCalculationReques
 	for idx, line := range req.Lines {
 		minorAmt, err := decimalToMinorUnits(line.Amount, minorDecimals)
 		if err != nil || minorAmt < 0 {
-			return billing.TaxCalculationResult{}, &taxhttp.Error{
+			return billing.TaxCalculationResult{}, &exthttp.Error{
 				Provider:  providerName,
 				Operation: "calculate",
 				Code:      "invalid_amount",
@@ -193,7 +193,7 @@ func (c *Client) Calculate(ctx context.Context, req billing.TaxCalculationReques
 		}
 		productID := c.resolveProductID(line.TaxCode, line.ProductKey, prodIDPtr)
 		if productID == "" {
-			return billing.TaxCalculationResult{}, &taxhttp.Error{
+			return billing.TaxCalculationResult{}, &exthttp.Error{
 				Provider:  providerName,
 				Operation: "calculate",
 				Code:      "missing_product_id",
@@ -255,7 +255,7 @@ func (c *Client) Calculate(ctx context.Context, req billing.TaxCalculationReques
 	}
 
 	var raw calculateTaxResponse
-	if err := c.httpClient.DoJSON(ctx, taxhttp.Request{
+	if err := c.httpClient.DoJSON(ctx, exthttp.Request{
 		Operation: "calculate",
 		Method:    http.MethodPost,
 		Path:      "/calculate_tax",
@@ -268,7 +268,7 @@ func (c *Client) Calculate(ctx context.Context, req billing.TaxCalculationReques
 	if len(sentLines) > 0 {
 		if (raw.Data == nil && raw.Lines == nil && strings.TrimSpace(raw.SphereTaxCalculationID) == "") ||
 			(raw.Data != nil && raw.Data.Lines == nil) {
-			return billing.TaxCalculationResult{}, &taxhttp.Error{
+			return billing.TaxCalculationResult{}, &exthttp.Error{
 				Provider:  providerName,
 				Operation: "calculate",
 				Code:      "invalid_response",
@@ -293,7 +293,7 @@ func (c *Client) Calculate(ctx context.Context, req billing.TaxCalculationReques
 		} else if len(data.Lines) == len(sentOrder) {
 			linePos = copyIntPtr(sentOrder[i])
 		} else {
-			return billing.TaxCalculationResult{}, &taxhttp.Error{
+			return billing.TaxCalculationResult{}, &exthttp.Error{
 				Provider:  providerName,
 				Operation: "calculate",
 				Code:      "invalid_response",
@@ -339,7 +339,7 @@ func (c *Client) Calculate(ctx context.Context, req billing.TaxCalculationReques
 
 		for _, ta := range spLine.TaxAmounts {
 			if ta.Amount < 0 || ta.TaxableAmount < 0 {
-				return billing.TaxCalculationResult{}, &taxhttp.Error{
+				return billing.TaxCalculationResult{}, &exthttp.Error{
 					Provider:  providerName,
 					Operation: "calculate",
 					Code:      "invalid_response",
@@ -349,7 +349,7 @@ func (c *Client) Calculate(ctx context.Context, req billing.TaxCalculationReques
 			}
 			ratePPM, err := percentageToPPM(ta.TaxRate.Percentage)
 			if err != nil {
-				return billing.TaxCalculationResult{}, &taxhttp.Error{
+				return billing.TaxCalculationResult{}, &exthttp.Error{
 					Provider:  providerName,
 					Operation: "calculate",
 					Code:      "invalid_response",
@@ -377,7 +377,7 @@ func (c *Client) Calculate(ctx context.Context, req billing.TaxCalculationReques
 
 			if ta.TaxRate.Inclusive {
 				if sumInclMinor > math.MaxInt64-ta.Amount {
-					return billing.TaxCalculationResult{}, &taxhttp.Error{
+					return billing.TaxCalculationResult{}, &exthttp.Error{
 						Provider:  providerName,
 						Operation: "calculate",
 						Code:      "invalid_response",
@@ -388,7 +388,7 @@ func (c *Client) Calculate(ctx context.Context, req billing.TaxCalculationReques
 				sumInclMinor += ta.Amount
 			} else {
 				if sumExclMinor > math.MaxInt64-ta.Amount {
-					return billing.TaxCalculationResult{}, &taxhttp.Error{
+					return billing.TaxCalculationResult{}, &exthttp.Error{
 						Provider:  providerName,
 						Operation: "calculate",
 						Code:      "invalid_response",
@@ -411,7 +411,7 @@ func (c *Client) Calculate(ctx context.Context, req billing.TaxCalculationReques
 // sphere_tax_calculation_id links the transaction to the prior Calculate quote.
 func (c *Client) Commit(ctx context.Context, req billing.TaxCommitRequest) (billing.TaxCommitResult, error) {
 	if c == nil || c.httpClient == nil {
-		return billing.TaxCommitResult{}, &taxhttp.Error{
+		return billing.TaxCommitResult{}, &exthttp.Error{
 			Provider:  providerName,
 			Operation: "commit",
 			Message:   "client not initialized",
@@ -419,7 +419,7 @@ func (c *Client) Commit(ctx context.Context, req billing.TaxCommitRequest) (bill
 		}
 	}
 	if req.InvoiceID.IsZero() {
-		return billing.TaxCommitResult{}, &taxhttp.Error{
+		return billing.TaxCommitResult{}, &exthttp.Error{
 			Provider:  providerName,
 			Operation: "commit",
 			Code:      "invalid_invoice_id",
@@ -429,7 +429,7 @@ func (c *Client) Commit(ctx context.Context, req billing.TaxCommitRequest) (bill
 	}
 	cur, minorDecimals, err := normalizeISO4217(req.Currency)
 	if err != nil {
-		return billing.TaxCommitResult{}, &taxhttp.Error{
+		return billing.TaxCommitResult{}, &exthttp.Error{
 			Provider:  providerName,
 			Operation: "commit",
 			Code:      "invalid_currency",
@@ -456,7 +456,7 @@ func (c *Client) Commit(ctx context.Context, req billing.TaxCommitRequest) (bill
 		}
 		amountStr, err := formatMajorDecimal(amtDec, minorDecimals)
 		if err != nil {
-			return billing.TaxCommitResult{}, &taxhttp.Error{
+			return billing.TaxCommitResult{}, &exthttp.Error{
 				Provider:  providerName,
 				Operation: "commit",
 				Code:      "invalid_amount",
@@ -468,7 +468,7 @@ func (c *Client) Commit(ctx context.Context, req billing.TaxCommitRequest) (bill
 		if strings.TrimSpace(string(discDec)) != "" {
 			discMinor, err := decimalToMinorUnits(discDec, minorDecimals)
 			if err != nil || discMinor < 0 {
-				return billing.TaxCommitResult{}, &taxhttp.Error{
+				return billing.TaxCommitResult{}, &exthttp.Error{
 					Provider:  providerName,
 					Operation: "commit",
 					Code:      "invalid_amount",
@@ -507,7 +507,7 @@ func (c *Client) Commit(ctx context.Context, req billing.TaxCommitRequest) (bill
 	if strings.TrimSpace(string(req.ShippingAmount)) != "" {
 		shipMinor, err := decimalToMinorUnits(req.ShippingAmount, minorDecimals)
 		if err != nil || shipMinor < 0 {
-			return billing.TaxCommitResult{}, &taxhttp.Error{
+			return billing.TaxCommitResult{}, &exthttp.Error{
 				Provider:  providerName,
 				Operation: "commit",
 				Code:      "invalid_amount",
@@ -539,7 +539,7 @@ func (c *Client) Commit(ctx context.Context, req billing.TaxCommitRequest) (bill
 		}
 		amountStr, err := formatMajorDecimal(fallbackAmt, minorDecimals)
 		if err != nil {
-			return billing.TaxCommitResult{}, &taxhttp.Error{
+			return billing.TaxCommitResult{}, &exthttp.Error{
 				Provider:  providerName,
 				Operation: "commit",
 				Code:      "invalid_amount",
@@ -551,7 +551,7 @@ func (c *Client) Commit(ctx context.Context, req billing.TaxCommitRequest) (bill
 		if strings.TrimSpace(string(req.DiscountAmount)) != "" {
 			discMinor, err := decimalToMinorUnits(req.DiscountAmount, minorDecimals)
 			if err != nil || discMinor < 0 {
-				return billing.TaxCommitResult{}, &taxhttp.Error{
+				return billing.TaxCommitResult{}, &exthttp.Error{
 					Provider:  providerName,
 					Operation: "commit",
 					Code:      "invalid_amount",
@@ -607,7 +607,7 @@ func (c *Client) Commit(ctx context.Context, req billing.TaxCommitRequest) (bill
 	}
 
 	var resp transactionResponse
-	err = c.httpClient.DoJSON(ctx, taxhttp.Request{
+	err = c.httpClient.DoJSON(ctx, exthttp.Request{
 		Operation:      "commit",
 		Method:         http.MethodPost,
 		Path:           "/transactions",
@@ -642,7 +642,7 @@ func (c *Client) Commit(ctx context.Context, req billing.TaxCommitRequest) (bill
 // note (via POST /transactions with type="credit" and original_transaction_id).
 func (c *Client) Reverse(ctx context.Context, req billing.TaxReversalRequest) (billing.TaxReversalResult, error) {
 	if c == nil || c.httpClient == nil {
-		return billing.TaxReversalResult{}, &taxhttp.Error{
+		return billing.TaxReversalResult{}, &exthttp.Error{
 			Provider:  providerName,
 			Operation: "reverse",
 			Message:   "client not initialized",
@@ -651,7 +651,7 @@ func (c *Client) Reverse(ctx context.Context, req billing.TaxReversalRequest) (b
 	}
 	origID := strings.TrimSpace(req.ExternalTransactionID)
 	if origID == "" {
-		return billing.TaxReversalResult{}, &taxhttp.Error{
+		return billing.TaxReversalResult{}, &exthttp.Error{
 			Provider:  providerName,
 			Operation: "reverse",
 			Code:      "missing_external_transaction_id",
@@ -660,7 +660,7 @@ func (c *Client) Reverse(ctx context.Context, req billing.TaxReversalRequest) (b
 		}
 	}
 	if err := validatePathExternalID(origID); err != nil {
-		return billing.TaxReversalResult{}, &taxhttp.Error{
+		return billing.TaxReversalResult{}, &exthttp.Error{
 			Provider:  providerName,
 			Operation: "reverse",
 			Code:      "invalid_external_transaction_id",
@@ -678,7 +678,7 @@ func (c *Client) Reverse(ctx context.Context, req billing.TaxReversalRequest) (b
 	if req.IsVoid {
 		voidIdempotencyKey := "openrails:tax_reverse_void:" + merchantScope + origID
 		var cancelResp cancelResponse
-		err := c.httpClient.DoJSON(ctx, taxhttp.Request{
+		err := c.httpClient.DoJSON(ctx, exthttp.Request{
 			Operation:      "reverse",
 			Method:         http.MethodPost,
 			Path:           "/transactions/" + url.PathEscape(origID) + "/cancel",
@@ -708,7 +708,7 @@ func (c *Client) Reverse(ctx context.Context, req billing.TaxReversalRequest) (b
 
 	cur, minorDecimals, err := normalizeISO4217(req.Currency)
 	if err != nil {
-		return billing.TaxReversalResult{}, &taxhttp.Error{
+		return billing.TaxReversalResult{}, &exthttp.Error{
 			Provider:  providerName,
 			Operation: "reverse",
 			Code:      "invalid_currency",
@@ -751,7 +751,7 @@ func (c *Client) Reverse(ctx context.Context, req billing.TaxReversalRequest) (b
 		}
 		amountStr, err := formatMajorDecimal(amtDec, minorDecimals)
 		if err != nil {
-			return billing.TaxReversalResult{}, &taxhttp.Error{
+			return billing.TaxReversalResult{}, &exthttp.Error{
 				Provider:  providerName,
 				Operation: "reverse",
 				Code:      "invalid_amount",
@@ -792,7 +792,7 @@ func (c *Client) Reverse(ctx context.Context, req billing.TaxReversalRequest) (b
 		if strings.TrimSpace(string(creditAmt)) != "" {
 			subMinor, err := decimalToMinorUnits(creditAmt, minorDecimals)
 			if err != nil || subMinor < 0 {
-				return billing.TaxReversalResult{}, &taxhttp.Error{
+				return billing.TaxReversalResult{}, &exthttp.Error{
 					Provider:  providerName,
 					Operation: "reverse",
 					Code:      "invalid_amount",
@@ -810,7 +810,7 @@ func (c *Client) Reverse(ctx context.Context, req billing.TaxReversalRequest) (b
 		}
 		amountStr, err := formatMajorDecimal(creditAmt, minorDecimals)
 		if err != nil {
-			return billing.TaxReversalResult{}, &taxhttp.Error{
+			return billing.TaxReversalResult{}, &exthttp.Error{
 				Provider:  providerName,
 				Operation: "reverse",
 				Code:      "invalid_amount",
@@ -863,7 +863,7 @@ func (c *Client) Reverse(ctx context.Context, req billing.TaxReversalRequest) (b
 	}
 
 	var resp transactionResponse
-	err = c.httpClient.DoJSON(ctx, taxhttp.Request{
+	err = c.httpClient.DoJSON(ctx, exthttp.Request{
 		Operation:      "reverse",
 		Method:         http.MethodPost,
 		Path:           "/transactions",
@@ -900,7 +900,7 @@ func (c *Client) fetchTransaction(ctx context.Context, op, externalID string) (t
 		return transactionResponse{}, err
 	}
 	var resp transactionResponse
-	if err := c.httpClient.DoJSON(ctx, taxhttp.Request{
+	if err := c.httpClient.DoJSON(ctx, exthttp.Request{
 		Operation: op,
 		Method:    http.MethodGet,
 		Path:      "/transactions/" + url.PathEscape(id),
@@ -941,7 +941,7 @@ func (c *Client) scrubError(err error) error {
 	if err == nil {
 		return nil
 	}
-	var te *taxhttp.Error
+	var te *exthttp.Error
 	if errors.As(err, &te) {
 		if c.containsSensitive(te.Code) {
 			te.Code = ""
@@ -974,7 +974,7 @@ func (c *Client) containsSensitive(s string) bool {
 }
 
 func isHTTPConflict(err error) bool {
-	var te *taxhttp.Error
+	var te *exthttp.Error
 	return errors.As(err, &te) && te.StatusCode == http.StatusConflict
 }
 
@@ -985,10 +985,8 @@ func validatePathExternalID(id string) error {
 	if id == "." || id == ".." {
 		return errors.New("external_transaction_id must not be a dot path segment")
 	}
-	for _, r := range id {
-		if unicode.IsControl(r) {
-			return errors.New("external_transaction_id must not contain control characters")
-		}
+	if normalize.ContainsControlChar(id) {
+		return errors.New("external_transaction_id must not contain control characters")
 	}
 	return nil
 }

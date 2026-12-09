@@ -3,10 +3,10 @@ package taxproviders
 import (
 	"fmt"
 	"strings"
-	"unicode"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/integrations/tax/anrok"
+	"github.com/open-rails/openrails/internal/shared/normalize"
 )
 
 func init() {
@@ -45,10 +45,8 @@ func validateAnrokSettings(settings map[string]any) error {
 	if len(trimmed) > 128 {
 		return fmt.Errorf("%s must be at most 128 bytes", SettingDefaultProductID)
 	}
-	for _, r := range trimmed {
-		if unicode.IsControl(r) {
-			return fmt.Errorf("%s must not contain control characters", SettingDefaultProductID)
-		}
+	if normalize.ContainsControlChar(trimmed) {
+		return fmt.Errorf("%s must not contain control characters", SettingDefaultProductID)
 	}
 	return nil
 }

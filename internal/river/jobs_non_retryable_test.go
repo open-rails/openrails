@@ -22,7 +22,6 @@ import (
 	"github.com/open-rails/openrails/internal/eventnotice"
 	"github.com/open-rails/openrails/internal/incidents"
 	ccbillint "github.com/open-rails/openrails/internal/integrations/ccbill"
-	"github.com/open-rails/openrails/internal/integrations/tax/taxhttp"
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/merchants"
@@ -34,6 +33,7 @@ import (
 	"github.com/open-rails/openrails/internal/pspimport"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
+	"github.com/open-rails/openrails/internal/shared/exthttp"
 	"github.com/open-rails/openrails/internal/shared/transient"
 )
 
@@ -349,10 +349,10 @@ func TestTaxExternalJobErrorOutcomeAndTimeout(t *testing.T) {
 	for _, op := range []string{"commit", "reverse"} {
 		t.Run(op+"/permanent_client_refusals_raise_incident_and_cancel", func(t *testing.T) {
 			permanent := []error{
-				&taxhttp.Error{Provider: "avalara", Operation: op, StatusCode: 400, Retryable: false, RetryAfter: 30 * time.Second},
-				&taxhttp.Error{Provider: "avalara", Operation: op, StatusCode: 404, Retryable: false},
-				&taxhttp.Error{Provider: "avalara", Operation: op, StatusCode: 422, Retryable: false},
-				&taxhttp.Error{Provider: "avalara", Operation: op, StatusCode: 0, Message: "blocked address", Retryable: false},
+				&exthttp.Error{Provider: "avalara", Operation: op, StatusCode: 400, Retryable: false, RetryAfter: 30 * time.Second},
+				&exthttp.Error{Provider: "avalara", Operation: op, StatusCode: 404, Retryable: false},
+				&exthttp.Error{Provider: "avalara", Operation: op, StatusCode: 422, Retryable: false},
+				&exthttp.Error{Provider: "avalara", Operation: op, StatusCode: 0, Message: "blocked address", Retryable: false},
 			}
 			for _, cause := range permanent {
 				wrapped := fmt.Errorf("wrapped: %w", cause)
@@ -378,9 +378,9 @@ func TestTaxExternalJobErrorOutcomeAndTimeout(t *testing.T) {
 
 		t.Run(op+"/auth_401_403_and_200_invalid_response_stay_retryable", func(t *testing.T) {
 			recoverable := []error{
-				&taxhttp.Error{Provider: "avalara", Operation: op, StatusCode: 401, Retryable: false},
-				&taxhttp.Error{Provider: "avalara", Operation: op, StatusCode: 403, Retryable: false},
-				&taxhttp.Error{Provider: "avalara", Operation: op, StatusCode: 200, Code: "invalid_response", Retryable: false},
+				&exthttp.Error{Provider: "avalara", Operation: op, StatusCode: 401, Retryable: false},
+				&exthttp.Error{Provider: "avalara", Operation: op, StatusCode: 403, Retryable: false},
+				&exthttp.Error{Provider: "avalara", Operation: op, StatusCode: 200, Code: "invalid_response", Retryable: false},
 			}
 			for _, cause := range recoverable {
 				incidentsRaised := 0
@@ -398,7 +398,7 @@ func TestTaxExternalJobErrorOutcomeAndTimeout(t *testing.T) {
 		})
 
 		t.Run(op+"/429_with_retry_after_snoozes_capped_within_window_then_retries", func(t *testing.T) {
-			rateLimited := &taxhttp.Error{
+			rateLimited := &exthttp.Error{
 				Provider:   "avalara",
 				Operation:  op,
 				StatusCode: 429,
@@ -407,7 +407,7 @@ func TestTaxExternalJobErrorOutcomeAndTimeout(t *testing.T) {
 			}
 			requireJobSnoozed(t, taxExternalJobErrorOutcome(op, now, freshCreatedAt, fmt.Errorf("wrapped: %w", rateLimited)), 45*time.Second)
 
-			huge := &taxhttp.Error{
+			huge := &exthttp.Error{
 				Provider:   "avalara",
 				Operation:  op,
 				StatusCode: 429,
@@ -427,8 +427,8 @@ func TestTaxExternalJobErrorOutcomeAndTimeout(t *testing.T) {
 
 		t.Run(op+"/retryable_5xx_or_429_without_retry_after_retries_normally", func(t *testing.T) {
 			for _, err := range []error{
-				&taxhttp.Error{Provider: "avalara", Operation: op, StatusCode: 503, Retryable: true},
-				&taxhttp.Error{Provider: "avalara", Operation: op, StatusCode: 429, Retryable: true},
+				&exthttp.Error{Provider: "avalara", Operation: op, StatusCode: 503, Retryable: true},
+				&exthttp.Error{Provider: "avalara", Operation: op, StatusCode: 429, Retryable: true},
 				errors.New("transient network reset"),
 			} {
 				got := taxExternalJobErrorOutcome(op, now, freshCreatedAt, err)

@@ -28,7 +28,7 @@ import (
 
 const (
 	// ExternalQuoteTimeout caps synchronous calls to ShippingCalculator.Quote
-	// with headroom for bounded shiphttp retries (up to shiphttp.MaxTimeout).
+	// with headroom for bounded exthttp retries (up to exthttp.ShippingMaxTimeout).
 	ExternalQuoteTimeout = 15 * time.Second
 	// DefaultQuoteTTLSeconds is the default external shipping quote lifetime (15m).
 	DefaultQuoteTTLSeconds = 900

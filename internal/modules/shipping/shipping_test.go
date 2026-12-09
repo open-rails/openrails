@@ -853,7 +853,7 @@ func TestExternalQuoteTimeoutAllowsShipHTTPRetries(t *testing.T) {
 	pre, err := PrecomputeExternalShipping(context.Background(), nil, settings, calc, in)
 	require.NoError(t, err)
 	require.NotNil(t, pre)
-	require.Greater(t, gotRemaining, 13*time.Second, "outer quote timeout must leave headroom for shiphttp retries")
+	require.Greater(t, gotRemaining, 13*time.Second, "outer quote timeout must leave headroom for exthttp retries")
 	require.LessOrEqual(t, gotRemaining, 16*time.Second)
 
 	// A tighter caller deadline always wins.

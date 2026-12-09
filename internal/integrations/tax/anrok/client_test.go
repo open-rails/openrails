@@ -16,7 +16,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/integrations/tax/taxhttp"
+	"github.com/open-rails/openrails/internal/shared/exthttp"
 	"github.com/open-rails/openrails/internal/shared/httpx"
 )
 
@@ -751,12 +751,12 @@ func TestErrorClassificationAndZeroSecretLeakage(t *testing.T) {
 			require.Error(t, err)
 			require.NotContains(t, err.Error(), secretKey, "API key must never leak in error string")
 
-			var te *taxhttp.Error
+			var te *exthttp.Error
 			require.ErrorAs(t, err, &te)
 			require.Equal(t, ProviderName, te.Provider)
 			require.Equal(t, tc.status, te.StatusCode)
-			require.Equal(t, tc.retryable, taxhttp.IsRetryable(err))
-			require.Equal(t, !tc.retryable, taxhttp.IsNonRetryable(err))
+			require.Equal(t, tc.retryable, exthttp.IsRetryable(err))
+			require.Equal(t, !tc.retryable, exthttp.IsNonRetryable(err))
 			require.NotContains(t, te.Message, secretKey, "API key must never leak in error message")
 			if tc.retryAfter == "30" {
 				require.Equal(t, 30*time.Second, te.RetryAfter)
@@ -803,7 +803,7 @@ func TestCalculateRefusesMalformedAnrokResponses(t *testing.T) {
 				Lines:    []billing.TaxCalculationLine{{Position: 0, Amount: "10.00", Quantity: 1}},
 			})
 			require.Error(t, err)
-			require.True(t, taxhttp.IsNonRetryable(err))
+			require.True(t, exthttp.IsNonRetryable(err))
 		})
 	}
 }
@@ -843,7 +843,7 @@ func TestReverseNegationRefusesNonAlreadyNegatedConflicts(t *testing.T) {
 				Currency:              "USD",
 			})
 			require.Error(t, err)
-			require.True(t, taxhttp.IsNonRetryable(err))
+			require.True(t, exthttp.IsNonRetryable(err))
 		})
 	}
 }
@@ -869,7 +869,7 @@ func TestCalculateAdversarialDecimalsDivergentTotalsMixedIDsAndZeroTaxComponents
 			Lines:    []billing.TaxCalculationLine{{Position: 0, Amount: "10.00", Quantity: 1}},
 		})
 		require.Error(t, err)
-		require.True(t, taxhttp.IsNonRetryable(err))
+		require.True(t, exthttp.IsNonRetryable(err))
 	})
 
 	t.Run("oversized decimal rejected", func(t *testing.T) {
@@ -886,7 +886,7 @@ func TestCalculateAdversarialDecimalsDivergentTotalsMixedIDsAndZeroTaxComponents
 			Lines:    []billing.TaxCalculationLine{{Position: 0, Amount: "10.00", Quantity: 1}},
 		})
 		require.Error(t, err)
-		require.True(t, taxhttp.IsNonRetryable(err))
+		require.True(t, exthttp.IsNonRetryable(err))
 	})
 
 	t.Run("divergent single and multi-component sums rejected", func(t *testing.T) {
@@ -905,7 +905,7 @@ func TestCalculateAdversarialDecimalsDivergentTotalsMixedIDsAndZeroTaxComponents
 			})
 			srv.Close()
 			require.Error(t, err)
-			require.True(t, taxhttp.IsNonRetryable(err))
+			require.True(t, exthttp.IsNonRetryable(err))
 		}
 	})
 
@@ -931,7 +931,7 @@ func TestCalculateAdversarialDecimalsDivergentTotalsMixedIDsAndZeroTaxComponents
 			},
 		})
 		require.Error(t, err)
-		require.True(t, taxhttp.IsNonRetryable(err))
+		require.True(t, exthttp.IsNonRetryable(err))
 		require.ErrorContains(t, err, "duplicate")
 	})
 
@@ -998,7 +998,7 @@ func TestRejectsDirectNonFiatCryptoCurrencyAndSupports3DecimalKWD(t *testing.T) 
 		Lines:    []billing.TaxCalculationLine{{Position: 0, Amount: "1", Quantity: 1}},
 	})
 	require.Error(t, err)
-	require.True(t, taxhttp.IsNonRetryable(err))
+	require.True(t, exthttp.IsNonRetryable(err))
 	require.ErrorContains(t, err, "non-fiat")
 
 	_, err = client.Commit(context.Background(), billing.TaxCommitRequest{
@@ -1007,7 +1007,7 @@ func TestRejectsDirectNonFiatCryptoCurrencyAndSupports3DecimalKWD(t *testing.T) 
 		Lines:     []billing.TaxCommitLine{{Position: 0, TaxableAmount: "1", Quantity: 1}},
 	})
 	require.Error(t, err)
-	require.True(t, taxhttp.IsNonRetryable(err))
+	require.True(t, exthttp.IsNonRetryable(err))
 
 	_, err = client.Reverse(context.Background(), billing.TaxReversalRequest{
 		InvoiceID: billing.InvoiceID(uuid.New()),
@@ -1016,7 +1016,7 @@ func TestRejectsDirectNonFiatCryptoCurrencyAndSupports3DecimalKWD(t *testing.T) 
 		Subtotal:  "1",
 	})
 	require.Error(t, err)
-	require.True(t, taxhttp.IsNonRetryable(err))
+	require.True(t, exthttp.IsNonRetryable(err))
 	require.Empty(t, gotReqs)
 
 	// 3-decimal KWD Calculate, Commit, and partial Reverse (with duplicate Position dedup).

@@ -5,11 +5,11 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/integrations/tax/avalara"
+	"github.com/open-rails/openrails/internal/shared/normalize"
 )
 
 const (
@@ -53,10 +53,8 @@ func (AvalaraDriver) Descriptor() Descriptor {
 
 func validateAvalaraSettings(settings map[string]any) error {
 	rawCode, _ := settings[SettingCompanyCode].(string)
-	for _, r := range rawCode {
-		if unicode.IsControl(r) {
-			return fmt.Errorf("%s must not contain control characters", SettingCompanyCode)
-		}
+	if normalize.ContainsControlChar(rawCode) {
+		return fmt.Errorf("%s must not contain control characters", SettingCompanyCode)
 	}
 	code := strings.TrimSpace(rawCode)
 	if code == "" {
@@ -113,10 +111,8 @@ func parseOriginAddress(raw any) (*billing.TaxAddress, error) {
 		if !utf8.ValidString(s) {
 			return nil, fmt.Errorf("%s.%s must be valid UTF-8", SettingOriginAddress, k)
 		}
-		for _, r := range s {
-			if unicode.IsControl(r) {
-				return nil, fmt.Errorf("%s.%s must not contain control characters", SettingOriginAddress, k)
-			}
+		if normalize.ContainsControlChar(s) {
+			return nil, fmt.Errorf("%s.%s must not contain control characters", SettingOriginAddress, k)
 		}
 		s = strings.TrimSpace(s)
 		if k != "country" && len(s) > maxBytes {

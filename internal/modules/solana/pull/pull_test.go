@@ -16,11 +16,11 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/integrations/tax/taxhttp"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/tax"
+	"github.com/open-rails/openrails/internal/shared/exthttp"
 )
 
 type fakeFenceTx struct {
@@ -137,16 +137,16 @@ func TestResolvePullTaxFallbackAndIncoherentInclusiveGuard(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, got)
 
-	// H3: Permanent non-retryable taxhttp error degrades to zero tax so settled pull finishes cleanly.
+	// H3: Permanent non-retryable exthttp error degrades to zero tax so settled pull finishes cleanly.
 	got, err = resolvePullTaxWithFallback(t.Context(), logger, subID, 10_000_000, func() (*tax.Calculation, error) {
-		return nil, &taxhttp.Error{Provider: "http", Operation: "calculate", StatusCode: 400, Message: "bad address", Retryable: false}
+		return nil, &exthttp.Error{Provider: "http", Operation: "calculate", StatusCode: 400, Message: "bad address", Retryable: false}
 	})
 	require.NoError(t, err)
 	require.Nil(t, got)
 
 	// Retryable transient error still propagates so the worker retries.
 	_, err = resolvePullTaxWithFallback(t.Context(), logger, subID, 10_000_000, func() (*tax.Calculation, error) {
-		return nil, &taxhttp.Error{Provider: "http", Operation: "calculate", StatusCode: 503, Message: "upstream unavailable", Retryable: true}
+		return nil, &exthttp.Error{Provider: "http", Operation: "calculate", StatusCode: 503, Message: "upstream unavailable", Retryable: true}
 	})
 	require.Error(t, err)
 }

@@ -1,6 +1,6 @@
 // Package easypost implements a standalone EasyPost REST v2 shipping rate and
 // delivery-time adapter for billing.ShippingCalculator over the hardened
-// shiphttp client.
+// exthttp client.
 package easypost
 
 import (
@@ -15,20 +15,20 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/integrations/shipping/shiphttp"
+	"github.com/open-rails/openrails/internal/shared/exthttp"
 	"github.com/open-rails/openrails/internal/shared/httpx"
+	"github.com/open-rails/openrails/internal/shared/normalize"
 )
 
 const (
 	// DefaultBaseURL is the EasyPost REST v2 API base URL for both live and
 	// test modes (mode is selected by the API key prefix: EZAK vs EZTK).
 	DefaultBaseURL = "https://api.easypost.com"
-	// ProviderName identifies this adapter in shiphttp diagnostics.
+	// ProviderName identifies this adapter in exthttp diagnostics.
 	ProviderName = "easypost"
 	// KeyPrefixLive is the EasyPost production API key prefix.
 	KeyPrefixLive = "EZAK"
@@ -67,7 +67,7 @@ var (
 // ValidateAPIKey enforces EasyPost's environment-to-key-prefix alignment
 // without ever echoing the secret key in error messages.
 func ValidateAPIKey(environment, apiKey string) error {
-	if containsControlChar(apiKey) || strings.ContainsRune(apiKey, ':') {
+	if normalize.ContainsControlChar(apiKey) || strings.ContainsRune(apiKey, ':') {
 		return errors.New("easypost: api_key contains invalid characters")
 	}
 	key := strings.TrimSpace(apiKey)
@@ -94,7 +94,7 @@ func ValidateAPIKey(environment, apiKey string) error {
 // ParseCarrierAccounts parses and validates a comma-separated list of EasyPost
 // carrier account IDs (e.g. "ca_1234,ca_5678"). Empty input returns (nil, nil).
 func ParseCarrierAccounts(raw string) ([]string, error) {
-	if containsControlChar(raw) {
+	if normalize.ContainsControlChar(raw) {
 		return nil, errors.New("carrier_accounts must not contain control characters")
 	}
 	if !utf8.ValidString(raw) {
@@ -120,7 +120,7 @@ func ValidateCarrierAccounts(ids []string) ([]string, error) {
 	seen := make(map[string]struct{}, len(ids))
 	out := make([]string, 0, len(ids))
 	for _, raw := range ids {
-		if containsControlChar(raw) {
+		if normalize.ContainsControlChar(raw) {
 			return nil, errors.New("carrier_accounts must not contain control characters")
 		}
 		if !utf8.ValidString(raw) {
@@ -157,11 +157,11 @@ type Config struct {
 	// OriginAddress optionally supplies a fallback ship-from address when a
 	// ShippingQuoteRequest omits Origin.
 	OriginAddress *billing.ShippingAddress
-	// Timeout caps outbound EasyPost HTTP requests (defaults to shiphttp.DefaultTimeout).
+	// Timeout caps outbound EasyPost HTTP requests (defaults to exthttp.DefaultTimeout).
 	Timeout time.Duration
-	// MaxRetries overrides shiphttp.DefaultMaxRetries when non-zero (negative disables retries).
+	// MaxRetries overrides exthttp.DefaultMaxRetries when non-zero (negative disables retries).
 	MaxRetries int
-	// RetryBaseDelay overrides shiphttp.DefaultRetryBaseDelay when > 0 (primarily for tests).
+	// RetryBaseDelay overrides exthttp.DefaultRetryBaseDelay when > 0 (primarily for tests).
 	RetryBaseDelay time.Duration
 	// Policy enforces outbound SSRF rules (defaults to strict public unicast).
 	Policy httpx.Policy
@@ -174,7 +174,7 @@ type Config struct {
 // Client implements billing.ShippingCalculator against EasyPost REST v2.
 // It is safe for concurrent use.
 type Client struct {
-	httpClient      *shiphttp.Client
+	httpClient      *exthttp.Client
 	environment     string
 	carrierAccounts []string
 	originAddress   *billing.ShippingAddress
@@ -197,11 +197,12 @@ func New(cfg Config) (*Client, error) {
 	if baseURL == "" {
 		baseURL = DefaultBaseURL
 	}
-	httpClient, err := shiphttp.NewClient(shiphttp.Config{
+	httpClient, err := exthttp.NewClient(exthttp.Config{
 		Provider:              ProviderName,
 		BaseURL:               baseURL,
-		Timeout:               cfg.Timeout,
-		MaxRetries:            cfg.MaxRetries,
+		Timeout:               exthttp.ClampTimeout(cfg.Timeout, exthttp.ShippingDefaultTimeout, exthttp.ShippingMaxTimeout),
+		MaxTimeout:            exthttp.ShippingMaxTimeout,
+		MaxRetries:            exthttp.ResolveRetries(cfg.MaxRetries, exthttp.ShippingDefaultMaxRetries),
 		RetryBaseDelay:        cfg.RetryBaseDelay,
 		Policy:                cfg.Policy,
 		Transport:             cfg.Transport,
@@ -240,14 +241,14 @@ func (c *Client) headers() map[string]string {
 	}
 }
 
-// doJSON wraps shiphttp.Client.DoJSON and scrubs any occurrence of this
-// client's API key or Basic Auth token from returned *shiphttp.Error fields.
-func (c *Client) doJSON(ctx context.Context, req shiphttp.Request, out any) error {
+// doJSON wraps exthttp.Client.DoJSON and scrubs any occurrence of this
+// client's API key or Basic Auth token from returned *exthttp.Error fields.
+func (c *Client) doJSON(ctx context.Context, req exthttp.Request, out any) error {
 	err := c.httpClient.DoJSON(ctx, req, out)
 	if err == nil {
 		return nil
 	}
-	var se *shiphttp.Error
+	var se *exthttp.Error
 	if errors.As(err, &se) {
 		for _, sec := range c.secrets {
 			if sec == "" {
@@ -269,7 +270,7 @@ func (c *Client) doJSON(ctx context.Context, req shiphttp.Request, out any) erro
 // via POST /v2/shipments.
 func (c *Client) Quote(ctx context.Context, req billing.ShippingQuoteRequest) (billing.ShippingQuoteResult, error) {
 	if c == nil || c.httpClient == nil {
-		return billing.ShippingQuoteResult{}, &shiphttp.Error{
+		return billing.ShippingQuoteResult{}, &exthttp.Error{
 			Provider:  ProviderName,
 			Operation: "quote",
 			Code:      "client_not_initialized",
@@ -283,7 +284,7 @@ func (c *Client) Quote(ctx context.Context, req billing.ShippingQuoteRequest) (b
 		origin = c.originAddress
 	}
 	if origin == nil || strings.TrimSpace(origin.Country) == "" {
-		return billing.ShippingQuoteResult{}, &shiphttp.Error{
+		return billing.ShippingQuoteResult{}, &exthttp.Error{
 			Provider:  ProviderName,
 			Operation: "quote",
 			Code:      "origin_address_required",
@@ -292,7 +293,7 @@ func (c *Client) Quote(ctx context.Context, req billing.ShippingQuoteRequest) (b
 		}
 	}
 	if strings.TrimSpace(req.Destination.Country) == "" {
-		return billing.ShippingQuoteResult{}, &shiphttp.Error{
+		return billing.ShippingQuoteResult{}, &exthttp.Error{
 			Provider:  ProviderName,
 			Operation: "quote",
 			Code:      "destination_address_required",
@@ -325,7 +326,7 @@ func (c *Client) Quote(ctx context.Context, req billing.ShippingQuoteRequest) (b
 	}
 
 	var resp epShipmentResponse
-	if err := c.doJSON(ctx, shiphttp.Request{
+	if err := c.doJSON(ctx, exthttp.Request{
 		Operation: "quote",
 		Method:    http.MethodPost,
 		Path:      "/v2/shipments",
@@ -439,7 +440,7 @@ func parseShipmentResponse(req billing.ShippingQuoteRequest, resp epShipmentResp
 		if targetCur != "" && rateCur != targetCur {
 			continue
 		}
-		rateID := sanitizeField(r.ID, maxOptionIDBytes)
+		rateID := normalize.CleanText(r.ID, maxOptionIDBytes)
 		if rateID == "" {
 			continue
 		}
@@ -450,7 +451,7 @@ func parseShipmentResponse(req billing.ShippingQuoteRequest, resp epShipmentResp
 
 		amount, priceRat, err := normalizeRateDecimal(r.Rate)
 		if err != nil {
-			return billing.ShippingQuoteResult{}, &shiphttp.Error{
+			return billing.ShippingQuoteResult{}, &exthttp.Error{
 				Provider:  ProviderName,
 				Operation: "quote",
 				Code:      "invalid_rate_amount",
@@ -459,11 +460,11 @@ func parseShipmentResponse(req billing.ShippingQuoteRequest, resp epShipmentResp
 			}
 		}
 
-		carrier := sanitizeField(r.Carrier, maxCarrierBytes)
-		service := sanitizeField(r.Service, maxServiceBytes)
+		carrier := normalize.CleanText(r.Carrier, maxCarrierBytes)
+		service := normalize.CleanText(r.Service, maxServiceBytes)
 		code := buildRateCode(carrier, service)
 		displayName := buildDisplayName(carrier, service, code)
-		providerRef := sanitizeField(r.ID, maxProviderRefBytes)
+		providerRef := normalize.CleanText(r.ID, maxProviderRefBytes)
 
 		scored = append(scored, scoredOption{
 			opt: billing.ShippingQuotedOption{
@@ -492,7 +493,7 @@ func parseShipmentResponse(req billing.ShippingQuoteRequest, resp epShipmentResp
 		options[i] = s.opt
 	}
 	return billing.ShippingQuoteResult{
-		QuoteID: sanitizeField(resp.ID, maxQuoteIDBytes),
+		QuoteID: normalize.CleanText(resp.ID, maxQuoteIDBytes),
 		Options: options,
 	}, nil
 }
@@ -544,7 +545,7 @@ func buildRateCode(carrier, service string) string {
 		combined = "standard"
 	}
 
-	combined = truncateUTF8Bytes(combined, maxCodeBytes)
+	combined = normalize.TruncateUTF8Bytes(combined, maxCodeBytes)
 	combined = strings.TrimRight(combined, "_")
 	if combined == "" {
 		return "standard"
@@ -579,7 +580,7 @@ func buildDisplayName(carrier, service, fallbackCode string) string {
 	default:
 		name = fallbackCode
 	}
-	return truncateUTF8Bytes(strings.TrimSpace(name), maxDisplayNameBytes)
+	return normalize.TruncateUTF8Bytes(strings.TrimSpace(name), maxDisplayNameBytes)
 }
 
 func mapDeliveryEstimate(r epRate) *billing.DeliveryEstimate {
@@ -645,49 +646,6 @@ func parseDeliveryDate(raw string) (string, bool) {
 		}
 	}
 	return "", false
-}
-
-func containsControlChar(s string) bool {
-	for _, r := range s {
-		if unicode.IsControl(r) {
-			return true
-		}
-	}
-	return false
-}
-
-func sanitizeField(s string, maxBytes int) string {
-	s = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
-			return -1
-		}
-		return r
-	}, s)
-	s = strings.TrimSpace(s)
-	if !utf8.ValidString(s) {
-		s = strings.ToValidUTF8(s, "")
-	}
-	return truncateUTF8Bytes(s, maxBytes)
-}
-
-func truncateUTF8Bytes(s string, maxBytes int) string {
-	if maxBytes <= 0 {
-		return ""
-	}
-	if len(s) <= maxBytes {
-		return s
-	}
-	n := 0
-	for i := range s {
-		if i > maxBytes {
-			break
-		}
-		n = i
-	}
-	for n > 0 && !utf8.ValidString(s[:n]) {
-		n--
-	}
-	return s[:n]
 }
 
 // EasyPost REST v2 wire types.

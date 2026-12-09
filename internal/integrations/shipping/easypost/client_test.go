@@ -19,7 +19,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/integrations/shipping/easypost"
-	"github.com/open-rails/openrails/internal/integrations/shipping/shiphttp"
+	"github.com/open-rails/openrails/internal/shared/exthttp"
 	"github.com/open-rails/openrails/internal/shared/httpx"
 )
 
@@ -383,14 +383,14 @@ func TestQuoteFallbackParcelDefaultsAndOriginValidation(t *testing.T) {
 		Destination: billing.ShippingAddress{Country: "US"},
 	})
 	require.Error(t, err)
-	require.True(t, shiphttp.IsNonRetryable(err))
+	require.True(t, exthttp.IsNonRetryable(err))
 
 	// Missing destination country is also refused before hitting network.
 	_, err = clientWithOrigin.Quote(context.Background(), billing.ShippingQuoteRequest{
 		Currency: "USD",
 	})
 	require.Error(t, err)
-	require.True(t, shiphttp.IsNonRetryable(err))
+	require.True(t, exthttp.IsNonRetryable(err))
 }
 
 func TestQuoteErrorClassificationRetriesAndZeroSecretLeakage(t *testing.T) {
@@ -462,9 +462,9 @@ func TestQuoteErrorClassificationRetriesAndZeroSecretLeakage(t *testing.T) {
 	_, err = client.Quote(context.Background(), req)
 	require.Error(t, err)
 	require.Equal(t, int32(1), hits.Load())
-	require.True(t, shiphttp.IsNonRetryable(err))
-	require.False(t, shiphttp.IsRetryable(err))
-	var se *shiphttp.Error
+	require.True(t, exthttp.IsNonRetryable(err))
+	require.False(t, exthttp.IsRetryable(err))
+	var se *exthttp.Error
 	require.ErrorAs(t, err, &se)
 	require.Equal(t, http.StatusUnauthorized, se.StatusCode)
 	require.NotContains(t, err.Error(), secretKey)
@@ -480,7 +480,7 @@ func TestQuoteErrorClassificationRetriesAndZeroSecretLeakage(t *testing.T) {
 	_, err = client.Quote(context.Background(), req)
 	require.Error(t, err)
 	require.Equal(t, int32(1), hits.Load())
-	require.True(t, shiphttp.IsRetryable(err))
+	require.True(t, exthttp.IsRetryable(err))
 	require.ErrorAs(t, err, &se)
 	require.Equal(t, http.StatusTooManyRequests, se.StatusCode)
 	require.Equal(t, 15*time.Second, se.RetryAfter)
@@ -506,7 +506,7 @@ func TestQuoteErrorClassificationRetriesAndZeroSecretLeakage(t *testing.T) {
 	_, err = client.Quote(context.Background(), req)
 	require.Error(t, err)
 	require.Equal(t, int32(3), hits.Load()) // 1 initial + 2 retries
-	require.True(t, shiphttp.IsRetryable(err))
+	require.True(t, exthttp.IsRetryable(err))
 
 	// Malformed negative rate in 200 OK -> non-retryable invalid_rate_amount.
 	hits.Store(0)
@@ -514,7 +514,7 @@ func TestQuoteErrorClassificationRetriesAndZeroSecretLeakage(t *testing.T) {
 	respBody.Store(`{"id":"shp_bad","rates":[{"id":"rate_bad","carrier":"USPS","service":"Priority","rate":"-4.00","currency":"USD"}]}`)
 	_, err = client.Quote(context.Background(), req)
 	require.Error(t, err)
-	require.True(t, shiphttp.IsNonRetryable(err))
+	require.True(t, exthttp.IsNonRetryable(err))
 	require.True(t, errors.As(err, &se))
 	require.Equal(t, "invalid_rate_amount", se.Code)
 

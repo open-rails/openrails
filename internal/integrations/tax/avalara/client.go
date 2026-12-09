@@ -1,10 +1,11 @@
 // Package avalara implements a standalone Avalara AvaTax REST v2 adapter for
-// billing.TaxCalculator over the hardened taxhttp client. It supports US sales
+// billing.TaxCalculator over the hardened exthttp client. It supports US sales
 // tax (including SST) and 190+ international jurisdictions, including fiat-valued
 // Solana USDC/SOL transactions.
 package avalara
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -20,13 +21,12 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/integrations/tax/taxhttp"
+	"github.com/open-rails/openrails/internal/shared/exthttp"
 	"github.com/open-rails/openrails/internal/shared/httpx"
+	"github.com/open-rails/openrails/internal/shared/normalize"
 )
 
 const (
@@ -39,7 +39,7 @@ const (
 	// DefaultShippingTaxCode is Avalara's standard freight/shipping tax code
 	// used when a merchant has not configured a custom shipping tax code.
 	DefaultShippingTaxCode = "FR020100"
-	// ProviderName identifies this adapter in taxhttp diagnostics.
+	// ProviderName identifies this adapter in exthttp diagnostics.
 	ProviderName = "avalara"
 
 	maxDisplayNameBytes   = 200
@@ -68,7 +68,7 @@ type Config struct {
 	ProviderKey string
 	// ClientHeader overrides X-Avalara-Client when non-empty.
 	ClientHeader string
-	// Timeout caps outbound AvaTax HTTP requests (defaults to taxhttp.DefaultTimeout).
+	// Timeout caps outbound AvaTax HTTP requests (defaults to exthttp.DefaultTimeout).
 	Timeout time.Duration
 	// Policy enforces outbound SSRF rules (defaults to strict public unicast).
 	Policy httpx.Policy
@@ -80,7 +80,7 @@ type Config struct {
 
 // Client implements billing.TaxCalculator against Avalara AvaTax REST v2.
 type Client struct {
-	httpClient    *taxhttp.Client
+	httpClient    *exthttp.Client
 	companyCode   string
 	originAddress *billing.TaxAddress
 	providerKey   string
@@ -93,7 +93,7 @@ var _ billing.TaxCalculator = (*Client)(nil)
 
 // New constructs a hardened Avalara AvaTax REST v2 TaxCalculator.
 func New(cfg Config) (*Client, error) {
-	if containsControlChar(cfg.AccountID) {
+	if normalize.ContainsControlChar(cfg.AccountID) {
 		return nil, errors.New("avalara: account_id contains invalid characters")
 	}
 	accountID := strings.TrimSpace(cfg.AccountID)
@@ -103,14 +103,14 @@ func New(cfg Config) (*Client, error) {
 	if strings.ContainsRune(accountID, ':') {
 		return nil, errors.New("avalara: account_id contains invalid characters")
 	}
-	if containsControlChar(cfg.LicenseKey) {
+	if normalize.ContainsControlChar(cfg.LicenseKey) {
 		return nil, errors.New("avalara: license_key contains invalid characters")
 	}
 	licenseKey := strings.TrimSpace(cfg.LicenseKey)
 	if licenseKey == "" {
 		return nil, errors.New("avalara: license_key is required")
 	}
-	if containsControlChar(cfg.CompanyCode) {
+	if normalize.ContainsControlChar(cfg.CompanyCode) {
 		return nil, errors.New("avalara: company_code is invalid")
 	}
 	companyCode := strings.TrimSpace(cfg.CompanyCode)
@@ -140,7 +140,7 @@ func New(cfg Config) (*Client, error) {
 		baseURL = defaultBaseURL
 	}
 
-	httpClient, err := taxhttp.NewClient(taxhttp.Config{
+	httpClient, err := exthttp.NewClient(exthttp.Config{
 		Provider:              ProviderName,
 		BaseURL:               baseURL,
 		Timeout:               cfg.Timeout,
@@ -182,15 +182,15 @@ func (c *Client) headers() map[string]string {
 	}
 }
 
-// doJSON wraps taxhttp.Client.DoJSON and scrubs any exact occurrence of this
-// client's accountID, licenseKey, or basic auth token from returned *taxhttp.Error
+// doJSON wraps exthttp.Client.DoJSON and scrubs any exact occurrence of this
+// client's accountID, licenseKey, or basic auth token from returned *exthttp.Error
 // fields so upstream error echoes can never leak credentials.
-func (c *Client) doJSON(ctx context.Context, req taxhttp.Request, out any) error {
+func (c *Client) doJSON(ctx context.Context, req exthttp.Request, out any) error {
 	err := c.httpClient.DoJSON(ctx, req, out)
 	if err == nil {
 		return nil
 	}
-	var te *taxhttp.Error
+	var te *exthttp.Error
 	if errors.As(err, &te) {
 		for _, sec := range c.secrets {
 			if sec == "" {
@@ -235,7 +235,7 @@ func (c *Client) Calculate(ctx context.Context, req billing.TaxCalculationReques
 			Quantity:    qty,
 			Amount:      amt,
 			TaxCode:     strings.TrimSpace(l.TaxCode),
-			ItemCode:    truncateUTF8Bytes(strings.TrimSpace(l.ProductKey), maxTransactionCodeLen),
+			ItemCode:    normalize.TruncateUTF8Bytes(strings.TrimSpace(l.ProductKey), maxTransactionCodeLen),
 			Description: strings.TrimSpace(l.Description),
 			TaxIncluded: inclusive,
 		})
@@ -284,7 +284,7 @@ func (c *Client) Calculate(ctx context.Context, req billing.TaxCalculationReques
 	applyExemption(&body, req.CustomerTaxID, req.TaxExempt)
 
 	var resp avaTransactionResponse
-	if err := c.doJSON(ctx, taxhttp.Request{
+	if err := c.doJSON(ctx, exthttp.Request{
 		Operation: "calculate",
 		Method:    http.MethodPost,
 		Path:      "/api/v2/transactions/create",
@@ -328,7 +328,7 @@ func (c *Client) Commit(ctx context.Context, req billing.TaxCommitRequest) (bill
 			Quantity:    qty,
 			Amount:      amt,
 			TaxCode:     strings.TrimSpace(l.TaxCode),
-			ItemCode:    truncateUTF8Bytes(strings.TrimSpace(l.ProductKey), maxTransactionCodeLen),
+			ItemCode:    normalize.TruncateUTF8Bytes(strings.TrimSpace(l.ProductKey), maxTransactionCodeLen),
 			Description: strings.TrimSpace(l.Description),
 			TaxIncluded: inclusive,
 		})
@@ -385,7 +385,7 @@ func (c *Client) Commit(ctx context.Context, req billing.TaxCommitRequest) (bill
 		Lines:        lines,
 	}
 	if req.InvoiceNumber > 0 {
-		model.ReferenceCode = truncateUTF8Bytes(strconv.FormatInt(req.InvoiceNumber, 10), maxTransactionCodeLen)
+		model.ReferenceCode = normalize.TruncateUTF8Bytes(strconv.FormatInt(req.InvoiceNumber, 10), maxTransactionCodeLen)
 	}
 	applyExemption(&model, req.CustomerTaxID, req.TaxExempt)
 
@@ -396,7 +396,7 @@ func (c *Client) Commit(ctx context.Context, req billing.TaxCommitRequest) (bill
 	}
 
 	var resp avaTransactionResponse
-	if err := c.doJSON(ctx, taxhttp.Request{
+	if err := c.doJSON(ctx, exthttp.Request{
 		Operation: "commit",
 		Method:    http.MethodPost,
 		Path:      "/api/v2/transactions/createoradjust",
@@ -407,7 +407,7 @@ func (c *Client) Commit(ctx context.Context, req billing.TaxCommitRequest) (bill
 	}
 
 	return billing.TaxCommitResult{
-		TransactionID: firstNonEmpty(strings.TrimSpace(resp.Code), txnCode),
+		TransactionID: cmp.Or(strings.TrimSpace(resp.Code), txnCode),
 	}, nil
 }
 
@@ -416,7 +416,7 @@ func (c *Client) Commit(ctx context.Context, req billing.TaxCommitRequest) (bill
 // records a partial ReturnInvoice credit note with a TaxDate override
 // referencing the original invoice date.
 func (c *Client) Reverse(ctx context.Context, req billing.TaxReversalRequest) (billing.TaxReversalResult, error) {
-	if containsControlChar(req.ExternalTransactionID) {
+	if normalize.ContainsControlChar(req.ExternalTransactionID) {
 		return billing.TaxReversalResult{}, errors.New("avalara: reverse transaction code is invalid")
 	}
 	txnCode := strings.TrimSpace(req.ExternalTransactionID)
@@ -439,7 +439,7 @@ func (c *Client) Reverse(ctx context.Context, req billing.TaxReversalRequest) (b
 
 	if req.IsVoid {
 		var voidResp avaTransactionResponse
-		err := c.doJSON(ctx, taxhttp.Request{
+		err := c.doJSON(ctx, exthttp.Request{
 			Operation: "void",
 			Method:    http.MethodPost,
 			Path:      basePath + "/void",
@@ -448,7 +448,7 @@ func (c *Client) Reverse(ctx context.Context, req billing.TaxReversalRequest) (b
 		}, &voidResp)
 		if err == nil {
 			return billing.TaxReversalResult{
-				ReversalID: firstNonEmpty(strings.TrimSpace(voidResp.Code), txnCode),
+				ReversalID: cmp.Or(strings.TrimSpace(voidResp.Code), txnCode),
 			}, nil
 		}
 		if isAlreadyVoidedError(err) {
@@ -472,10 +472,10 @@ func (c *Client) refundFull(ctx context.Context, txnBasePath, revCode string, re
 		RefundTransactionCode: revCode,
 		RefundDate:            formatDate(req.ReversedAt),
 		RefundType:            "Full",
-		ReferenceCode:         truncateUTF8Bytes(strings.TrimSpace(req.Reference), maxTransactionCodeLen),
+		ReferenceCode:         normalize.TruncateUTF8Bytes(strings.TrimSpace(req.Reference), maxTransactionCodeLen),
 	}
 	var resp avaTransactionResponse
-	err := c.doJSON(ctx, taxhttp.Request{
+	err := c.doJSON(ctx, exthttp.Request{
 		Operation: "refund",
 		Method:    http.MethodPost,
 		Path:      txnBasePath + "/refund",
@@ -484,7 +484,7 @@ func (c *Client) refundFull(ctx context.Context, txnBasePath, revCode string, re
 	}, &resp)
 	if err == nil {
 		return billing.TaxReversalResult{
-			ReversalID: firstNonEmpty(strings.TrimSpace(resp.Code), revCode),
+			ReversalID: cmp.Or(strings.TrimSpace(resp.Code), revCode),
 		}, nil
 	}
 	if !isTransactionAlreadyExistsError(err) {
@@ -500,7 +500,7 @@ func (c *Client) verifyExistingRefund(ctx context.Context, revCode string, confl
 		url.PathEscape(revCode),
 	)
 	var existing avaTransactionResponse
-	if err := c.doJSON(ctx, taxhttp.Request{
+	if err := c.doJSON(ctx, exthttp.Request{
 		Operation: "refund_verify",
 		Method:    http.MethodGet,
 		Path:      lookupPath,
@@ -513,7 +513,7 @@ func (c *Client) verifyExistingRefund(ctx context.Context, revCode string, confl
 		return billing.TaxReversalResult{}, conflictErr
 	}
 	return billing.TaxReversalResult{
-		ReversalID: firstNonEmpty(strings.TrimSpace(existing.Code), revCode),
+		ReversalID: cmp.Or(strings.TrimSpace(existing.Code), revCode),
 	}, nil
 }
 
@@ -536,7 +536,7 @@ func (c *Client) reversePartial(ctx context.Context, revCode string, req billing
 			Quantity:    qty,
 			Amount:      amt,
 			TaxCode:     strings.TrimSpace(l.TaxCode),
-			ItemCode:    truncateUTF8Bytes(strings.TrimSpace(l.ProductKey), maxTransactionCodeLen),
+			ItemCode:    normalize.TruncateUTF8Bytes(strings.TrimSpace(l.ProductKey), maxTransactionCodeLen),
 			Description: strings.TrimSpace(l.Description),
 			TaxIncluded: inclusive,
 		})
@@ -554,7 +554,7 @@ func (c *Client) reversePartial(ctx context.Context, revCode string, req billing
 			Number:      "0",
 			Quantity:    1,
 			Amount:      amt,
-			Description: firstNonEmpty(strings.TrimSpace(req.Reason), "Credit note / partial refund"),
+			Description: cmp.Or(strings.TrimSpace(req.Reason), "Credit note / partial refund"),
 			TaxIncluded: inclusive,
 		})
 	}
@@ -563,7 +563,7 @@ func (c *Client) reversePartial(ctx context.Context, revCode string, req billing
 	if origDate.IsZero() {
 		origDate = req.ReversedAt
 	}
-	reason := firstNonEmpty(strings.TrimSpace(req.Reason), "Credit note / partial refund")
+	reason := cmp.Or(strings.TrimSpace(req.Reason), "Credit note / partial refund")
 
 	model := avaCreateTransaction{
 		Type:          "ReturnInvoice",
@@ -573,7 +573,7 @@ func (c *Client) reversePartial(ctx context.Context, revCode string, req billing
 		Date:          formatDate(req.ReversedAt),
 		CustomerCode:  customerCode(req.CustomerID, ""),
 		CurrencyCode:  normalizeCurrency(req.Currency),
-		ReferenceCode: truncateUTF8Bytes(strings.TrimSpace(req.Reference), maxTransactionCodeLen),
+		ReferenceCode: normalize.TruncateUTF8Bytes(strings.TrimSpace(req.Reference), maxTransactionCodeLen),
 		Addresses:     buildAddresses(c.originAddress, req.Address),
 		TaxOverride: &avaTaxOverride{
 			Type:    "TaxDate",
@@ -591,7 +591,7 @@ func (c *Client) reversePartial(ctx context.Context, revCode string, req billing
 	}
 
 	var resp avaTransactionResponse
-	if err := c.doJSON(ctx, taxhttp.Request{
+	if err := c.doJSON(ctx, exthttp.Request{
 		Operation: "reverse",
 		Method:    http.MethodPost,
 		Path:      "/api/v2/transactions/createoradjust",
@@ -602,7 +602,7 @@ func (c *Client) reversePartial(ctx context.Context, revCode string, req billing
 	}
 
 	return billing.TaxReversalResult{
-		ReversalID: firstNonEmpty(strings.TrimSpace(resp.Code), revCode),
+		ReversalID: cmp.Or(strings.TrimSpace(resp.Code), revCode),
 	}, nil
 }
 
@@ -717,12 +717,12 @@ func (c *Client) parseCalculationResponse(
 				exemptNum = respLine.ExemptAmount
 			}
 			ratePPM := rateToPPM(d.Rate)
-			displayName := truncateUTF8Bytes(firstNonEmpty(
+			displayName := normalize.TruncateUTF8Bytes(cmp.Or(
 				strings.TrimSpace(d.TaxName),
 				strings.TrimSpace(d.JurisName),
 				"Tax",
 			), maxDisplayNameBytes)
-			jurisdiction := firstNonEmpty(
+			jurisdiction := cmp.Or(
 				strings.TrimSpace(d.JurisName),
 				strings.TrimSpace(d.Region),
 				strings.TrimSpace(d.Country),
@@ -768,12 +768,12 @@ func (c *Client) parseCalculationResponse(
 				return billing.TaxCalculationResult{}, fmt.Errorf("avalara: parse summary taxable: %w", err)
 			}
 			ratePPM := rateToPPM(s.Rate)
-			displayName := truncateUTF8Bytes(firstNonEmpty(
+			displayName := normalize.TruncateUTF8Bytes(cmp.Or(
 				strings.TrimSpace(s.TaxName),
 				strings.TrimSpace(s.JurisName),
 				"Tax",
 			), maxDisplayNameBytes)
-			jurisdiction := firstNonEmpty(
+			jurisdiction := cmp.Or(
 				strings.TrimSpace(s.JurisName),
 				strings.TrimSpace(s.Region),
 				strings.TrimSpace(s.Country),
@@ -1089,7 +1089,7 @@ func boundCodeWithHash(raw string, maxBytes int) string {
 	if prefixBudget <= 0 {
 		return hashHex[:min(len(hashHex), maxBytes)]
 	}
-	return truncateUTF8Bytes(raw, prefixBudget) + "_" + hashHex
+	return normalize.TruncateUTF8Bytes(raw, prefixBudget) + "_" + hashHex
 }
 
 func normalizeCurrency(cur catalog.Currency) string {
@@ -1136,7 +1136,7 @@ func buildReversalCode(reference string, invoiceID billing.InvoiceID) string {
 }
 
 func isAlreadyVoidedError(err error) bool {
-	var te *taxhttp.Error
+	var te *exthttp.Error
 	if !errors.As(err, &te) {
 		return false
 	}
@@ -1156,7 +1156,7 @@ func isAlreadyVoidedError(err error) bool {
 }
 
 func isLockedPeriodError(err error) bool {
-	var te *taxhttp.Error
+	var te *exthttp.Error
 	if !errors.As(err, &te) {
 		return false
 	}
@@ -1177,7 +1177,7 @@ func isLockedPeriodError(err error) bool {
 }
 
 func isTransactionAlreadyExistsError(err error) bool {
-	var te *taxhttp.Error
+	var te *exthttp.Error
 	if !errors.As(err, &te) {
 		return false
 	}
@@ -1191,15 +1191,6 @@ func isTransactionAlreadyExistsError(err error) bool {
 	msg := strings.ToLower(te.Message)
 	return strings.Contains(msg, "transactionalreadyexists") ||
 		strings.Contains(msg, "documentcodeconflict")
-}
-
-func containsControlChar(s string) bool {
-	for _, r := range s {
-		if unicode.IsControl(r) {
-			return true
-		}
-	}
-	return false
 }
 
 func mapTaxType(taxType, subType, taxName string) billing.TaxType {
@@ -1401,33 +1392,4 @@ func roundRatHalfEvenInt64(r *big.Rat) (int64, error) {
 		return 0, errors.New("avalara: rounded monetary value out of range")
 	}
 	return v, nil
-}
-
-func truncateUTF8Bytes(s string, maxBytes int) string {
-	if maxBytes <= 0 {
-		return ""
-	}
-	if len(s) <= maxBytes {
-		return s
-	}
-	n := 0
-	for i := range s {
-		if i > maxBytes {
-			break
-		}
-		n = i
-	}
-	for n > 0 && !utf8.ValidString(s[:n]) {
-		n--
-	}
-	return s[:n]
-}
-
-func firstNonEmpty(vals ...string) string {
-	for _, v := range vals {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
 }
