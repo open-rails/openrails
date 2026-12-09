@@ -64,6 +64,13 @@ func (s *Service) recoverRenewal(key, reason string, reanchor bool) itemWork {
 			if !elapsed {
 				return stale, nil
 			}
+			collecting, err := subscriptions.RenewalCollectionInProgress(ctx, s.rt.DB.Gen(ctx), sub)
+			if err != nil {
+				return actionDone{}, err
+			}
+			if collecting {
+				return inProgress, nil
+			}
 			err = s.rt.AdminSubscriptionService.EndElapsedRenewal(ctx, sub, reason)
 			if errors.Is(err, subscriptions.ErrRenewalInProgress) {
 				return inProgress, nil
