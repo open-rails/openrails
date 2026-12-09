@@ -146,13 +146,25 @@ func (a *Admissions) spend(ctx context.Context, q *gen.Queries, s Spend, spent b
 	if err != nil {
 		return nil, err
 	}
+	var longest *gen.BillingIncident
+	latest := now
 	for _, f := range open {
-		if f.ExpiresAt == nil || now.Before(*f.ExpiresAt) {
-			return breakerHeld(f, now), nil
+		if f.ExpiresAt != nil && !now.Before(*f.ExpiresAt) {
+			if err := holds.EndTrip(ctx, q, f); err != nil {
+				return nil, err
+			}
+			continue
 		}
-		if err := holds.EndTrip(ctx, q, f); err != nil {
-			return nil, err
+		until := now.Add(HeldRetryAfter)
+		if f.ExpiresAt != nil {
+			until = *f.ExpiresAt
 		}
+		if until.After(latest) {
+			longest, latest = &f, until
+		}
+	}
+	if longest != nil {
+		return breakerHeld(*longest, now), nil
 	}
 	if spent || s.Class == CardRetention {
 		// CardRetention uses its own per-merchant daily budget in the
