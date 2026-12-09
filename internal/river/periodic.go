@@ -43,6 +43,8 @@ var Periodics = []Periodic{
 	// Closed allowance windows, folded into their customers' grants.
 	{Args: AllowanceFoldsArgs{}, Every: AllowanceFoldsInterval},
 	{Args: CleanupExpiredDataArgs{}, Every: CleanupInterval},
+	// Automated PCI DSS v4 3.2.1 dead-card and superseded-handle vault erasure.
+	{Args: CardRetentionArgs{}, Every: CardRetentionInterval},
 	// Queues every Stripe PSP's endpoint pass: Stripe disables or deletes an
 	// endpoint without telling us.
 	{Args: StripeWebhookReconcileArgs{}, Every: StripeWebhookReconcileInterval},

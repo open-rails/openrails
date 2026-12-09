@@ -24,11 +24,16 @@ const TripHold = 24 * time.Hour
 type Class string
 
 const (
-	// Actions is every destructive action but a decline cleanup.
+	// Actions is every destructive action but a decline cleanup or automated
+	// card retention erasure.
 	Actions Class = holds.BreakerActions
 	// DeclineCleanup removes the vault a declined card left: a larger
 	// allowance of its own, so a card-testing flood cannot spend the actions'.
 	DeclineCleanup Class = holds.BreakerCleanup
+	// CardRetention is the retention-only breaker class for automated vault
+	// dead-card retention erasures; tripping it halts only card retention and
+	// never blocks subscription cancels or owner deletes.
+	CardRetention Class = holds.BreakerCardRetention
 )
 
 // ProviderOperations are the provider operation types the breaker counts once
@@ -51,7 +56,7 @@ type Spend struct {
 }
 
 func (s Spend) validate() error {
-	if s.MerchantID == uuid.Nil || s.Units < 1 || s.Units > 1000000000 || s.Kind == "" || s.Target == "" || (s.Class != Actions && s.Class != DeclineCleanup) {
+	if s.MerchantID == uuid.Nil || s.Units < 1 || s.Units > 1000000000 || s.Kind == "" || s.Target == "" || (s.Class != Actions && s.Class != DeclineCleanup && s.Class != CardRetention) {
 		return errors.New("invalid destructive spend")
 	}
 	return s.Actor.validate()
@@ -149,7 +154,10 @@ func (a *Admissions) spend(ctx context.Context, q *gen.Queries, s Spend, spent b
 			return nil, err
 		}
 	}
-	if spent {
+	if spent || s.Class == CardRetention {
+		// CardRetention uses its own per-merchant daily budget in the
+		// retention sweep and its own admission-refusal breaker; it checks
+		// open holds above and never consumes Actions or DeclineCleanup quota.
 		return nil, nil
 	}
 	for _, sc := range []breakerScope{{s.Class, s.MerchantID}, {s.Class, uuid.Nil}} {
@@ -322,6 +330,60 @@ func (a *Admissions) quota(ctx context.Context, q *gen.Queries, sc breakerScope,
 		return 2 * half, nil
 	}
 	return limit, nil
+}
+
+// TripCardRetentionBreaker opens a merchant-scoped retention-only breaker trip
+// (incidents.HoldBreaker, subject holds.BreakerCardRetention) when automated
+// card retention sees an abnormal admission-refusal rate. It halts only the
+// retention sweep and retention erasures for TripHold and never blocks
+// subscription cancels or owner deletes.
+func (a *Admissions) TripCardRetentionBreaker(ctx context.Context, merchantID uuid.UUID, attempted, refused int64, reason string) (gen.BillingIncident, error) {
+	if a == nil || a.db == nil {
+		return gen.BillingIncident{}, errors.New("destructive breaker is not configured")
+	}
+	var out gen.BillingIncident
+	err := a.transaction(ctx, merchantID, func(ctx context.Context, q *gen.Queries, _ pgx.Tx) error {
+		now := a.clock.Now()
+		// Close any expired prior card_retention breaker trip before raising a
+		// fresh one so the new trip gets a live ExpiresAt window.
+		open, err := holds.Open(ctx, q, holds.Work{Merchant: merchantID, Breaker: holds.BreakerCardRetention})
+		if err != nil {
+			return err
+		}
+		for _, f := range open {
+			if f.Subject == holds.BreakerCardRetention && f.ExpiresAt != nil && !now.Before(*f.ExpiresAt) {
+				if err := holds.EndTrip(ctx, q, f); err != nil {
+					return err
+				}
+			}
+		}
+		release := now.Add(TripHold)
+		evidence, err := json.Marshal(map[string]any{
+			"scope":      "merchant",
+			"class":      CardRetention,
+			"window":     "sweep",
+			"observed":   refused,
+			"attempted":  attempted,
+			"limit":      attempted,
+			"tripped_at": now.UTC(),
+			"kind":       string(DeletePaymentMethod),
+			"reason":     reason,
+			"trigger":    triggerOf(Actor{Issuer: "openrails:automation", ID: RetentionSource}),
+		})
+		if err != nil {
+			return err
+		}
+		out, err = incidents.Raise(ctx, q, incidents.Incident{
+			Merchant: merchantID,
+			Type:     incidents.HoldBreaker,
+			Subject:  holds.BreakerCardRetention,
+			Expires:  &release,
+			Action:   "Card retention erasure tripped its retention-only breaker due to a high admission-refusal rate (" + reason + "). Only automated card retention is paused for a day (subscription cancels and manual deletes are unaffected); investigate the mismatch and resolve the incident to resume earlier.",
+			Evidence: evidence,
+		})
+		return err
+	})
+	return out, err
 }
 
 func later(a, b time.Time) time.Time {

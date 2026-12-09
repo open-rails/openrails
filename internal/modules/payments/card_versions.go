@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/hostevents"
+	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
@@ -289,11 +290,16 @@ func ApplyCardLifecycle(ctx context.Context, q *gen.Queries, ev CardEvent) (Card
 	switch out.Change {
 	case CardClosed:
 		next.Status = CardStatusClosed
+		if next.Custodian != models.CustodianStripe {
+			due := at.Add(retention.ClosedCardRetention)
+			next.RetentionDueAt = earlierRetentionDue(next.RetentionDueAt, due)
+		}
 		if _, err := EndMandatesForPaymentMethod(ctx, q, ev.MerchantID, m.ID, MandateEndClosed, at); err != nil {
 			return out, err
 		}
 	case CardGone:
 		next.Status = CardStatusRemoved
+		next.RetentionDueAt = nil
 		if _, err := EndMandatesForPaymentMethod(ctx, q, ev.MerchantID, m.ID, MandateEndPaymentMethodRemoved, at); err != nil {
 			return out, err
 		}
@@ -310,6 +316,14 @@ func ApplyCardLifecycle(ctx context.Context, q *gen.Queries, ev CardEvent) (Card
 		if out.Reissued || out.Change == CardBrandChanged {
 			next.ContactCardholderAt = nil
 		}
+		if next.Custodian != models.CustodianStripe {
+			expDue := cardExpiryRetentionDue(next.CardExpYear, next.CardExpMonth)
+			if out.Reissued || out.Change == CardBrandChanged {
+				next.RetentionDueAt = expDue
+			} else if next.RetentionDueAt == nil && expDue != nil {
+				next.RetentionDueAt = expDue
+			}
+		}
 	}
 	n, err := q.SetPaymentMethodCard(ctx, gen.SetPaymentMethodCardParams{
 		MerchantID: ev.MerchantID, ID: m.ID,
@@ -317,13 +331,18 @@ func ApplyCardLifecycle(ctx context.Context, q *gen.Queries, ev CardEvent) (Card
 		CardBrand: next.CardBrand, CardLast4: next.CardLast4, CardExpMonth: next.CardExpMonth, CardExpYear: next.CardExpYear,
 		Fingerprint: next.Fingerprint, NetworkTokenID: next.NetworkTokenID, NetworkTokenStatus: next.NetworkTokenStatus, NetworkTokenPar: next.NetworkTokenPar,
 		Status: next.Status, ContactCardholderAt: next.ContactCardholderAt,
-		CardChangedAt: next.CardChangedAt, CardChangeSource: next.CardChangeSource, UpdatedAt: at,
+		CardChangedAt: next.CardChangedAt, CardChangeSource: next.CardChangeSource, RetentionDueAt: next.RetentionDueAt, UpdatedAt: at,
 	})
 	if err != nil {
 		return out, err
 	}
 	if n != 1 {
 		return out, ErrPaymentMethodNotFound
+	}
+	if (out.Change == CardUpdated || out.Change == CardBrandChanged) && m.Custodian != models.CustodianStripe {
+		if err := recordSupersededHandle(ctx, q, m, next, at); err != nil {
+			return out, err
+		}
 	}
 	if out.Change == CardGone {
 		if _, err := q.MarkPaymentMethodErased(ctx, gen.MarkPaymentMethodErasedParams{

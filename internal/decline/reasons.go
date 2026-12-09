@@ -91,6 +91,13 @@ func HolderMayHoldNewCard(reason billing.DeclineReason) bool {
 	return reason == billing.DeclineExpiredCard || reason == billing.DeclineUpdateCardholderData
 }
 
+// IsCompromisedCardReason reports a confirmed stolen-card or fraud decline
+// whose card qualifies for compromised-card vault retention erasure when no
+// approval or reissue follows it.
+func IsCompromisedCardReason(reason billing.DeclineReason) bool {
+	return reason == billing.DeclineStolenCard || reason == billing.DeclineFraudulent
+}
+
 // ProviderFault reports a refusal another card cannot fix: the gateway, the
 // processor or our configuration refused it.
 func ProviderFault(reason billing.DeclineReason) bool {

@@ -27,6 +27,14 @@ UPDATE billing.payment_methods SET
     rail_method_ref=CASE WHEN sqlc.narg(replacement)::uuid IS NULL THEN sqlc.arg(vendor_method_id)::text ELSE NULL END,
     card_brand=sqlc.narg(card_brand)::text,card_last4=sqlc.narg(card_last4)::text,
     card_exp_month=sqlc.narg(card_exp_month)::smallint,card_exp_year=sqlc.narg(card_exp_year)::smallint,
+    retention_due_at=CASE
+        WHEN sqlc.narg(replacement)::uuid IS NULL
+         AND custodian <> 'stripe'
+         AND sqlc.narg(card_exp_month)::smallint BETWEEN 1 AND 12
+         AND sqlc.narg(card_exp_year)::smallint BETWEEN 2000 AND 2199
+        THEN (make_date(sqlc.narg(card_exp_year)::smallint, sqlc.narg(card_exp_month)::smallint, 1) + interval '14 months') AT TIME ZONE 'UTC'
+        ELSE NULL
+    END,
     updated_at=sqlc.arg(now)::timestamptz
 WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND id=sqlc.arg(id)::uuid AND status='requires_action';
 

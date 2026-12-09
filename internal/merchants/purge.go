@@ -272,10 +272,10 @@ func notCaptured(counts map[string]int, secrets int) []string {
 	}
 	if n := counts["payment_methods"]; n > 0 {
 		out = append(out, fmt.Sprintf(
-			"STORED PAYMENT METHODS (%d). The purge drops the LOCAL custody mirror only. The "+
-				"instruments themselves stay at the PSP and are NOT revoked — after this you no longer "+
-				"know which vault tokens exist to be revoked. Only the end user deletes their own "+
-				"instrument; a purge must not be used as a way to.", n))
+			"STORED PAYMENT METHODS (%d). Platform-held credentials (platform vault) must be "+
+				"confirmed erased before the purge deletes rows; merchant-owned vaults (such as the "+
+				"merchant's own NMI, Stripe, Basis Theory, or HyperSwitch accounts) are left untouched "+
+				"at the provider and only their local custody rows are dropped.", n))
 	}
 	if n := counts["checkout_sessions"]; n > 0 {
 		out = append(out, fmt.Sprintf(
@@ -467,6 +467,34 @@ func (e *ErrPurgeBlockedByRetainedHistory) Error() string {
 		e.Slug, e.Constraint, e.Detail)
 }
 
+// ErrPurgeBlockedByPlatformCredentials: the merchant still holds unerased
+// credentials in the deployment's platform vault. Purge queues erasure for
+// them and refuses to delete local rows until every platform-held credential
+// is confirmed erased; merchant-owned vaults stay untouched.
+type ErrPurgeBlockedByPlatformCredentials struct {
+	Slug      string
+	Remaining int64
+	Queued    int
+}
+
+func (e *ErrPurgeBlockedByPlatformCredentials) Error() string {
+	return fmt.Sprintf(
+		"refusing to purge merchant %s: %d platform-held card credential(s) are still unerased (queued %d erasure(s)). "+
+			"Wait for the durable erasure operations to confirm, take a fresh purge inventory, and re-run purge; "+
+			"merchant-owned vaults are left untouched",
+		e.Slug, e.Remaining, e.Queued)
+}
+
+func (s *Service) countUnerasedPlatformCredentials(ctx context.Context, id billing.MerchantID) (int64, error) {
+	var n int64
+	err := s.pool.MerchantTx(ctx, id, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		n, err = gen.New(tx).CountMerchantUnerasedPlatformCredentials(ctx, id.UUID())
+		return err
+	})
+	return n, err
+}
+
 // Purge performs the gated purge of a merchant. It is one-way.
 //
 // Four refusals stand in front of it, in order:
@@ -524,6 +552,31 @@ func (s *Service) Purge(ctx context.Context, id billing.MerchantID, params billi
 	if actor == "" {
 		return billing.MerchantPurge{}, errors.New("merchants: a purge names its actor")
 	}
+	remainingPlatform, err := s.countUnerasedPlatformCredentials(ctx, id)
+	if err != nil {
+		return billing.MerchantPurge{}, fmt.Errorf("merchants: count platform credentials: %w", err)
+	}
+	if remainingPlatform > 0 {
+		var queued int
+		if s.platformEraser != nil {
+			var eraseErr error
+			queued, eraseErr = s.platformEraser(ctx, id)
+			if eraseErr != nil {
+				return billing.MerchantPurge{}, fmt.Errorf("merchants: erase platform credentials for %s: %w", m.Slug, eraseErr)
+			}
+			remainingPlatform, err = s.countUnerasedPlatformCredentials(ctx, id)
+			if err != nil {
+				return billing.MerchantPurge{}, fmt.Errorf("merchants: recount platform credentials: %w", err)
+			}
+		}
+		if remainingPlatform > 0 {
+			return billing.MerchantPurge{}, &ErrPurgeBlockedByPlatformCredentials{
+				Slug:      m.Slug,
+				Remaining: remainingPlatform,
+				Queued:    queued,
+			}
+		}
+	}
 	cleanupPlan, err := s.captureSecretCleanup(ctx, id)
 	if err != nil {
 		return billing.MerchantPurge{}, err
@@ -547,6 +600,11 @@ func (s *Service) Purge(ctx context.Context, id billing.MerchantID, params billi
 				return billing.ErrMerchantNotFound
 			}
 			return err
+		}
+		if remaining, err := txq.CountMerchantUnerasedPlatformCredentials(ctx, id.UUID()); err != nil {
+			return fmt.Errorf("merchants: recheck platform credentials: %w", err)
+		} else if remaining > 0 {
+			return &ErrPurgeBlockedByPlatformCredentials{Slug: m.Slug, Remaining: remaining}
 		}
 		// Recount under the merchant lock so concurrent writes or usage
 		// posting cannot slip past inventory verification.

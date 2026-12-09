@@ -31,11 +31,16 @@ import (
 
 // The breaker's classes, a hold.breaker incident's subject.
 const (
-	// BreakerActions is every destructive action but a decline cleanup.
+	// BreakerActions is every destructive action but a decline cleanup or
+	// automated card retention erasure.
 	BreakerActions = "actions"
 	// BreakerCleanup removes the vault a declined card left: an allowance of
 	// its own, held by the actions' trips too.
 	BreakerCleanup = "decline_cleanup"
+	// BreakerCardRetention is the retention-only circuit breaker for automated
+	// vault dead-card retention erasure: tripping it halts only card retention
+	// and never blocks subscription cancels or other destructive actions.
+	BreakerCardRetention = "card_retention"
 )
 
 // Work is what asks the gate.

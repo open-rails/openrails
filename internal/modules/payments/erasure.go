@@ -1,8 +1,11 @@
 package payments
 
 import (
+	"context"
+
 	"github.com/google/uuid"
 
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 )
 
@@ -53,4 +56,11 @@ type EraseResult struct {
 	OperationID     uuid.UUID
 	Outcome         PaymentMethodDeleteOutcome
 	Err             error
+}
+
+// RetiredCredentialEraser deletes a superseded vault handle recorded in
+// billing.retired_credentials from its custodian or PSP vault. Returning nil
+// means the handle is confirmed absent from the vault.
+type RetiredCredentialEraser interface {
+	EraseRetiredCredential(ctx context.Context, rc gen.BillingRetiredCredential, billingEntryOnly bool) error
 }

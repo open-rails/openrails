@@ -25,7 +25,9 @@ WITH spent AS (
  UNION ALL
  SELECT 1, coalesce(executed_at,updated_at), false FROM billing.actions
  WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND destructive_action_id IS NULL AND irreversible AND updated_at>=sqlc.arg(day_since)::timestamptz
-   AND origin<>'user' AND intent_type=ANY(sqlc.arg(write_types)::text[]) AND (
+   AND origin<>'user' AND intent_type=ANY(sqlc.arg(write_types)::text[])
+   AND NOT (intent_type='method_delete' AND origin='system' AND actor IN ('openrails:automation|retention','openrails:automation|merchant_purge'))
+   AND (
            (executed_at IS NOT NULL AND executed_at>=sqlc.arg(day_since)::timestamptz)
         OR status IN ('unknown_needs_verify','failed_retryable','failed_terminal')
         OR (status='in_flight' AND sent_attempt=attempts))
@@ -53,7 +55,9 @@ WITH spent AS (
  UNION ALL
  SELECT 1, coalesce(executed_at,updated_at), false FROM billing.actions
  WHERE destructive_action_id IS NULL AND irreversible AND updated_at>=sqlc.arg(day_since)::timestamptz
-   AND origin<>'user' AND intent_type=ANY(sqlc.arg(write_types)::text[]) AND (
+   AND origin<>'user' AND intent_type=ANY(sqlc.arg(write_types)::text[])
+   AND NOT (intent_type='method_delete' AND origin='system' AND actor IN ('openrails:automation|retention','openrails:automation|merchant_purge'))
+   AND (
            (executed_at IS NOT NULL AND executed_at>=sqlc.arg(day_since)::timestamptz)
         OR status IN ('unknown_needs_verify','failed_retryable','failed_terminal')
         OR (status='in_flight' AND sent_attempt=attempts))

@@ -147,7 +147,7 @@ INSERT INTO billing.payment_methods (
     billing_details, created_at, updated_at, psp_id,
     custodian, card_vault_id, fingerprint, network_token_id, network_token_status,
     network_token_par, network_transaction_id, charge_via, status, setup_ref, sync_status,
-    vault_environment
+    vault_environment, retention_due_at
 )
 SELECT
     $1::uuid, c.merchant_id, $2::uuid, $3::text, NULLIF($4::text, ''), NULLIF($5::text, ''),
@@ -162,7 +162,14 @@ SELECT
     COALESCE(NULLIF($18::text, ''), 'pan_proxy'),
     CASE WHEN $19::text IS NULL THEN 'active' ELSE 'requires_action' END, $19::text,
     COALESCE(NULLIF($20::text, ''), 'verified'),
-    COALESCE(NULLIF($21::text, ''), c.environment, p.environment)
+    COALESCE(NULLIF($21::text, ''), c.environment, p.environment),
+    CASE
+        WHEN c.kind <> 'stripe'
+         AND $8::smallint BETWEEN 1 AND 12
+         AND $9::smallint BETWEEN 2000 AND 2199
+        THEN (make_date($9::smallint, $8::smallint, 1) + interval '14 months') AT TIME ZONE 'UTC'
+        ELSE NULL
+    END
 FROM billing.card_vaults c
 LEFT JOIN billing.psps p ON p.merchant_id = c.merchant_id AND p.id = c.psp_id
 WHERE c.merchant_id = $22::uuid
@@ -1818,9 +1825,10 @@ UPDATE billing.payment_methods SET
     contact_cardholder_at = $12::timestamptz,
     card_changed_at = $13::timestamptz,
     card_change_source = $14::text,
+    retention_due_at = $15::timestamptz,
     version = version + 1,
-    updated_at = $15::timestamptz
-WHERE merchant_id = $16::uuid AND id = $17::uuid
+    updated_at = $16::timestamptz
+WHERE merchant_id = $17::uuid AND id = $18::uuid
 `
 
 type SetPaymentMethodCardParams struct {
@@ -1838,6 +1846,7 @@ type SetPaymentMethodCardParams struct {
 	ContactCardholderAt *time.Time
 	CardChangedAt       *time.Time
 	CardChangeSource    *string
+	RetentionDueAt      *time.Time
 	UpdatedAt           time.Time
 	MerchantID          uuid.UUID
 	ID                  uuid.UUID
@@ -1861,6 +1870,7 @@ func (q *Queries) SetPaymentMethodCard(ctx context.Context, arg SetPaymentMethod
 		arg.ContactCardholderAt,
 		arg.CardChangedAt,
 		arg.CardChangeSource,
+		arg.RetentionDueAt,
 		arg.UpdatedAt,
 		arg.MerchantID,
 		arg.ID,

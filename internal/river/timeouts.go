@@ -60,6 +60,7 @@ var kinds = map[string]time.Duration{
 	merchants.KindContactsForget:         DefaultTimeout,
 	destructive.DrainErasuresKind:        DefaultTimeout,
 	KindCleanupExpiredData:               time.Hour,
+	KindCardRetention:                    time.Hour,
 	KindProviderRefreshRequested:         time.Hour,
 	KindPacedProviderRefresh:             time.Hour,
 	KindMerchantHealth:                   time.Hour,

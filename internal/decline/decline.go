@@ -23,8 +23,10 @@ const (
 	// FixPaymentMethod stops charging this card and waits for a new one; access
 	// and the stored card are untouched, and a replaced card resumes dunning.
 	FixPaymentMethod Action = "fix_payment_method"
-	// NonRecoverable cancels at the rail. The stored payment method is never
-	// touched: only its owner deletes it.
+	// NonRecoverable cancels at the rail. A confirmed stolen or fraud decline
+	// schedules the stored payment method for compromised-card vault retention
+	// erasure after retention.CompromisedCardRetention unless reissued or
+	// approved first.
 	NonRecoverable Action = "non_recoverable"
 )
 

@@ -296,6 +296,58 @@ func (h *MethodDeleteAdapter) resolveAbsent(ctx context.Context, intent gen.Bill
 	return h.complete(ctx, intent, p, evidence), nil
 }
 
+// EraseRetiredCredential removes a superseded NMI vault or billing entry
+// recorded in billing.retired_credentials after verifying environment parity
+// and single-entry qualification.
+func (h *MethodDeleteAdapter) EraseRetiredCredential(ctx context.Context, rc gen.BillingRetiredCredential, billingEntryOnly bool) error {
+	if rc.Custodian != models.CustodianNMI || rc.PspID == nil || *rc.PspID == uuid.Nil {
+		return payments.ErrPaymentMethodDeleteUnsafe
+	}
+	vaultID := strings.TrimSpace(models.DerefStr(rc.RailCustomerRef))
+	billingID := strings.TrimSpace(models.DerefStr(rc.RailMethodRef))
+	if vaultID == "" {
+		return nil
+	}
+	if billingEntryOnly && billingID == "" {
+		return payments.ErrPaymentMethodDeleteUnsafe
+	}
+	if h.Resolver == nil {
+		return errors.New("nmi client resolver not wired")
+	}
+	client, ok, err := h.Resolver.ResolveNMIClient(ctx, rc.MerchantID, rc.PspID)
+	if err != nil {
+		return err
+	}
+	if !ok || client == nil {
+		return errors.New("missing scoped merchant NMI PSP")
+	}
+	if client.ReadOnly {
+		return nmiint.ErrProviderReadOnly
+	}
+	if nmiEnvironmentMismatch(models.DerefStr(rc.VaultEnvironment), "", client.Environment) {
+		return payments.ErrPaymentMethodDeleteUnsafe
+	}
+	customer, present, err := h.vaultCustomer(ctx, client, vaultID)
+	if err != nil {
+		return err
+	}
+	if !present || (billingEntryOnly && !billingEntryPresent(customer, billingID)) {
+		return nil
+	}
+	if !billingEntryOnly && !wholeVaultQualified(customer, billingID) {
+		return payments.ErrPaymentMethodVaultUnqualified
+	}
+	if billingEntryOnly {
+		err = client.DeleteCustomerBillingEntry(ctx, vaultID, billingID)
+	} else {
+		err = client.DeleteCustomerVault(ctx, nmiint.DeleteCustomerVaultData{CustomerVaultID: vaultID})
+	}
+	if err != nil && !errors.Is(err, nmiint.ErrV5NotFound) {
+		return err
+	}
+	return nil
+}
+
 func nmiDeleteCredentialProof(intent gen.BillingAction, client *nmiint.NMIClient) string {
 	mac := hmac.New(sha256.New, []byte(client.SecurityKey))
 	fmt.Fprintf(mac, "openrails/nmi-card-delete/v1:%s:%d", intent.ID, intent.Attempts)

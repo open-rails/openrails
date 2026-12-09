@@ -87,7 +87,7 @@ type Descriptor struct {
 	// this custodian holds. A PSP on any other rail may not reference it —
 	// the arrangement would have no way to charge.
 	ProxyRails []models.Rail
-	// DeleteOperation is the request-only operation that erases a card from
+	// DeleteOperation is the durable operation that erases a card from
 	// it; "" where OpenRails erases none.
 	DeleteOperation string
 	// AsksForUpdates reports a vault that must be asked whether a card was

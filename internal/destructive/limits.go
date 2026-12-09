@@ -1,5 +1,7 @@
 package destructive
 
+import "github.com/open-rails/openrails/internal/retention"
+
 // Quota is a window's limit: Floor, rising by one per Per customers active in
 // the scope (a live paid subscription or a payment in the last 30 days).
 type Quota struct{ Floor, Per int64 }
@@ -42,16 +44,33 @@ type Limits struct {
 	Merchant, Deployment               Windows
 	CleanupMerchant, CleanupDeployment Windows
 	ErasurePerHour, ErasurePerDay      int64
+	// CardRetentionPerDay is the rolling 24-hour per-merchant cap on automated
+	// dead-card vault retention erasures, separate from Merchant/Deployment.
+	CardRetentionPerDay int64
 }
 
 // DefaultLimits are the limits every deployment runs with. An ordinary bad
 // day, a price change's wave of cancels included, stays under them.
 var DefaultLimits = Limits{
-	Merchant:          Windows{Hour: Quota{Floor: 20, Per: 50}, Day: Quota{Floor: 50, Per: 20}},
-	Deployment:        Windows{Hour: Quota{Floor: 100, Per: 100}, Day: Quota{Floor: 250, Per: 40}},
-	CleanupMerchant:   Windows{Hour: Quota{Floor: 100, Per: 25}, Day: Quota{Floor: 500, Per: 5}},
-	CleanupDeployment: Windows{Hour: Quota{Floor: 500, Per: 50}, Day: Quota{Floor: 2500, Per: 10}},
-	ErasurePerHour:    100, ErasurePerDay: 1000,
+	Merchant:            Windows{Hour: Quota{Floor: 20, Per: 50}, Day: Quota{Floor: 50, Per: 20}},
+	Deployment:          Windows{Hour: Quota{Floor: 100, Per: 100}, Day: Quota{Floor: 250, Per: 40}},
+	CleanupMerchant:     Windows{Hour: Quota{Floor: 100, Per: 25}, Day: Quota{Floor: 500, Per: 5}},
+	CleanupDeployment:   Windows{Hour: Quota{Floor: 500, Per: 50}, Day: Quota{Floor: 2500, Per: 10}},
+	ErasurePerHour:      100,
+	ErasurePerDay:       1000,
+	CardRetentionPerDay: retention.CardRetentionDailyCap,
+}
+
+// CardRetentionDailyLimit returns the active per-merchant daily cap for
+// automated vault dead-card retention erasures.
+func (a *Admissions) CardRetentionDailyLimit() int64 {
+	if a == nil {
+		return retention.CardRetentionDailyCap
+	}
+	if n := a.limitsNow().CardRetentionPerDay; n > 0 {
+		return n
+	}
+	return retention.CardRetentionDailyCap
 }
 
 // SetLimits replaces a's limits: a test seam, so a scenario trips or clears

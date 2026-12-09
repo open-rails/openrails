@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -457,4 +458,47 @@ func deletionEvidence(p MethodDeletePayload) map[string]any {
 		key = "detached"
 	}
 	return map[string]any{key: true, "vendor_method_id": p.Instrument.RailMethodRef}
+}
+
+// EraseRetiredCredential deletes a superseded HyperSwitch payment method
+// recorded in billing.retired_credentials. Treating 404 as absent makes retries
+// idempotent.
+func (h *MethodDeleteAdapter) EraseRetiredCredential(ctx context.Context, rc gen.BillingRetiredCredential, _ bool) error {
+	methodRef := strings.TrimSpace(models.DerefStr(rc.RailMethodRef))
+	if rc.Custodian != models.CustodianHyperSwitch || methodRef == "" {
+		return payments.ErrPaymentMethodDeleteUnsafe
+	}
+	cfg := h.effectiveConfig()
+	if cfg == nil {
+		return errors.New("custodian deletion config is unavailable")
+	}
+	configuration := merchants.Of(h.DB)
+	if configuration == nil {
+		return merchants.ErrConfigUnavailable
+	}
+	mid := billing.MerchantID(rc.MerchantID)
+	row, ok, err := configuration.CustodianScopeByID(ctx, mid, rc.CardVaultID)
+	if err != nil {
+		return err
+	}
+	if !ok || row.Kind != models.CustodianHyperSwitch {
+		return payments.ErrPaymentMethodDeleteUnsafe
+	}
+	if rc.VaultEnvironment != nil && *rc.VaultEnvironment != "" && row.Environment != *rc.VaultEnvironment {
+		return payments.ErrPaymentMethodDeleteUnsafe
+	}
+	if _, err := deletionBinding(row, cfg); err != nil {
+		return err
+	}
+	client, err := Client(ctx, cfg, controls.View{DB: h.DB}, mid, row)
+	if err != nil {
+		return err
+	}
+	if err := client.CheckDeleteContract(ctx); err != nil {
+		return err
+	}
+	if err := client.DeleteMethod(ctx, methodRef); err != nil && !errors.Is(err, hsint.ErrNotFound) {
+		return err
+	}
+	return nil
 }

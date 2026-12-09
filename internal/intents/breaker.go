@@ -86,12 +86,25 @@ func spentAtAdmission(in gen.BillingAction) bool {
 	return in.DestructiveActionID != nil || in.Origin == string(OriginUser)
 }
 
+// isCardRetentionAction reports an automated card-retention or merchant-purge
+// method_delete action, which draws on the retention-only breaker class rather
+// than the shared destructive-action breaker.
+func isCardRetentionAction(in gen.BillingAction) bool {
+	if in.IntentType != TypeMethodDelete || in.Origin != string(OriginSystem) || in.Actor == nil {
+		return false
+	}
+	return *in.Actor == "openrails:automation|"+destructive.RetentionSource || *in.Actor == "openrails:automation|merchant_purge"
+}
+
 // writeSpend is the breaker's view of an irreversible write at execution. An
 // approved system write is its approver's: they cannot reset a trip it opens.
 func writeSpend(in gen.BillingAction) destructive.Spend {
 	class := destructive.Actions
-	if in.IntentType == TypeNMIVaultDiscard {
+	switch {
+	case in.IntentType == TypeNMIVaultDiscard:
 		class = destructive.DeclineCleanup
+	case isCardRetentionAction(in):
+		class = destructive.CardRetention
 	}
 	actor, approved := approverOf(in)
 	if !approved {
