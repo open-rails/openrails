@@ -102,14 +102,48 @@ func (p *derivePass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 	}
 
 	// Heal any derived product_access drift deterministically through
-	// RecomputeCustomerAccess (customer-scoped directly, or merchant-wide over
+	// RecomputeCustomerAccess (customer-scoped via a lock-free dry-run check
+	// first so clean customers take zero spend locks, or merchant-wide over
 	// customers flagged by the bounded drift query).
 	now := p.e.Now()
 	mctx := merchant.WithID(ctx, scope.Merchant)
 	entSvc := entitlements.NewEntitlementService(p.e.DB)
+	planCustomer := func(cid uuid.UUID) error {
+		diff, err := entSvc.PlanCustomerAccessAt(mctx, cid, now)
+		if err != nil {
+			return fmt.Errorf("derive: plan customer access %s: %w", cid, err)
+		}
+		if diff.Empty() {
+			return nil
+		}
+		kind := KindAccessProjection
+		subjectKey := "customer:" + cid.String()
+		for _, ins := range diff.Inserts {
+			if ins.SourceType == models.AccessSourceSubscription {
+				if _, err := uuid.Parse(ins.SourceID); err == nil {
+					kind = KindSubscriptionGrant
+					subjectKey = "subscription:" + ins.SourceID
+					break
+				}
+			}
+		}
+		customerID := cid
+		out = append(out, ConvergeFinding{
+			Kind:       kind,
+			Shape:      ShapeMismatch,
+			Class:      ClassAuto,
+			Severity:   SeverityHigh,
+			SubjectKey: subjectKey,
+			Provider:   "self",
+			Repair: func(ctx context.Context) error {
+				return entSvc.RecomputeCustomerAccessAt(merchant.WithID(ctx, scope.Merchant), customerID, now)
+			},
+		})
+		return nil
+	}
 	if customer != nil {
-		if err := entSvc.RecomputeCustomerAccessAt(mctx, *customer, now); err != nil {
-			return nil, fmt.Errorf("derive: recompute customer access %s: %w", *customer, err)
+		if err := planCustomer(*customer); err != nil {
+			return nil, err
 		}
 	} else {
 		suspendDuringDunning := false
@@ -128,8 +162,8 @@ func (p *derivePass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 			return nil, fmt.Errorf("derive: scan customers with access drift: %w", err)
 		}
 		for _, cid := range drifted {
-			if err := entSvc.RecomputeCustomerAccessAt(mctx, cid, now); err != nil {
-				return nil, fmt.Errorf("derive: recompute drifted customer access %s: %w", cid, err)
+			if err := planCustomer(cid); err != nil {
+				return nil, err
 			}
 		}
 	}

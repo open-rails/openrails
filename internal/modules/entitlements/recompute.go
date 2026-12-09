@@ -142,6 +142,11 @@ type AccessDiff struct {
 	EndedIDs        []uuid.UUID // rows newly ended/revoked/deleted for servicelog.EndAccess
 }
 
+// Empty reports whether applying this diff requires no database writes.
+func (d AccessDiff) Empty() bool {
+	return len(d.Inserts) == 0 && len(d.Updates) == 0 && len(d.HardDeleteGrace) == 0 && len(d.SoftDeletes) == 0
+}
+
 type subProdKey struct {
 	sourceID  string
 	productID uuid.UUID
@@ -306,11 +311,12 @@ func ComputeCustomerAccess(in RecomputeInput) []ProjectedWindow {
 			subWindowsByKey[k] = append(subWindowsByKey[k], w)
 		}
 
-		// For verified provider-billed active subscriptions whose current period
-		// was updated without a paid invoice row, ensure the current period's
-		// subscription window is projected.
+		// For provider-billed active subscriptions with a confirmed paid period
+		// (from a provider read or webhook) whose current period has no paid
+		// invoice window yet, ensure the current period's subscription window
+		// is projected.
 		if sub.CollectionPolicy != models.CollectionPolicyEngine && sub.Status == models.StatusActive &&
-			sub.ProviderReadAt != nil && sub.CurrentPeriodEndsAt != nil {
+			sub.CurrentPeriodEndsAt != nil {
 			for _, it := range targetItems(sub) {
 				startPtr, endPtr, ok := itemSubscriptionWindow(sub, it)
 				if !ok {
@@ -526,6 +532,30 @@ func PlanAccessDiff(existing []ExistingAccessRow, desired []ProjectedWindow, now
 // billing.product_access rows using the merchant's current dunning policy.
 func (s *EntitlementService) RecomputeCustomerAccess(ctx context.Context, customerID uuid.UUID) error {
 	return s.RecomputeCustomerAccessAt(ctx, customerID, s.now())
+}
+
+// PlanCustomerAccessAt computes the access diff for one customer as of now
+// without acquiring customer write locks or mutating the database. Callers that
+// only want to repair drifted customers can skip RecomputeCustomerAccessAt when
+// diff.Empty() is true.
+func (s *EntitlementService) PlanCustomerAccessAt(ctx context.Context, customerID uuid.UUID, now time.Time) (AccessDiff, error) {
+	if s == nil || s.db == nil {
+		return AccessDiff{}, fmt.Errorf("entitlement service not initialized")
+	}
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return AccessDiff{}, err
+	}
+	policy, err := loadDunningAccessPolicy(ctx, s.db)
+	if err != nil {
+		return AccessDiff{}, err
+	}
+	in, err := loadCustomerAccessFacts(ctx, s.db.Gen(ctx), mid.UUID(), customerID, policy, now.UTC())
+	if err != nil {
+		return AccessDiff{}, err
+	}
+	desired := ComputeCustomerAccess(in)
+	return PlanAccessDiff(in.Existing, desired, now.UTC()), nil
 }
 
 // RecomputeCustomerAccessAt recomputes one customer's access as of now.
@@ -896,8 +926,11 @@ func computeItemGrace(
 		return time.Time{}, nil, false
 	}
 
-	// Case 3: Unread active imported subscription with no verified period end yet.
-	if sub.Status == models.StatusActive && sub.ProviderReadAt == nil &&
+	// Case 3: Active imported subscription with no verified paid period end yet
+	// (either unread, or read but unconfirmed because the provider stated no
+	// paid period): fail-open and keep the book-bridge grace window until a
+	// provider read establishes a paid period or ends the subscription.
+	if sub.Status == models.StatusActive &&
 		sub.CollectionPolicy != models.CollectionPolicyEngine && sub.CurrentPeriodEndsAt == nil &&
 		sub.BookAsOf != nil {
 		accessStart := bookAccessStart(*sub.BookAsOf, now)

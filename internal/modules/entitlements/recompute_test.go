@@ -478,6 +478,22 @@ func TestComputeCustomerAccess_BookHistoryAndImports(t *testing.T) {
 		require.Nil(t, graces[0].EndsAt)
 	})
 
+	t.Run("read but unconfirmed active import keeps book grace and derives no subscription window", func(t *testing.T) {
+		unconfirmedSub := unreadActiveSub
+		unconfirmedSub.StartedAt = ptrTime(asOf.Add(-30 * 24 * time.Hour))
+		unconfirmedSub.ProviderReadAt = ptrTime(now)
+		unconfirmedSub.CurrentPeriodEndsAt = nil
+		got := ComputeCustomerAccess(RecomputeInput{
+			Subscriptions: []SubscriptionFact{unconfirmedSub},
+			Now:           now,
+		})
+		require.Empty(t, findWindows(got, models.AccessSourceSubscription))
+		graces := findWindows(got, models.AccessSourceGrace)
+		require.Len(t, graces, 1)
+		require.True(t, graces[0].StartsAt.Equal(asOf))
+		require.Nil(t, graces[0].EndsAt)
+	})
+
 	t.Run("book_history clamps before earlier verified subscription window", func(t *testing.T) {
 		verifiedStart := asOf.Add(-10 * 24 * time.Hour)
 		verifiedEnd := asOf.Add(20 * 24 * time.Hour)
