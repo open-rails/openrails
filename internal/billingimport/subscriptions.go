@@ -237,7 +237,7 @@ func (l *landing) subscriptions(ctx context.Context) error {
 			fresh = append(fresh, row)
 			freshFacts[row.ID] = f
 		case f.d.End == nil:
-			if sub.SyncStatus != string(models.SyncStatusVerified) && sub.Status != string(models.StatusEnded) && sub.ProviderReadAt == nil {
+			if sub.SyncStatus != string(models.SyncStatusVerified) && sub.Status != string(models.StatusEnded) && sub.ProviderReadAt == nil && keepsProvisionalAccess(f.d.History, l.accessStart()) {
 				unread = append(unread, member{sub.ID, sub.CustomerID, sub.ProductID, nil})
 			}
 			queuePrice(sub, f.price)
@@ -780,7 +780,7 @@ func (l *landing) landFresh(ctx context.Context, rows []landRow, facts map[uuid.
 			if f.d.End.At.After(accessStart) {
 				kept = append(kept, member{r.ID, r.CustomerID, r.ProductID, &f.d.End.At})
 			}
-		} else {
+		} else if keepsProvisionalAccess(f.d.History, accessStart) {
 			kept = append(kept, member{r.ID, r.CustomerID, r.ProductID, nil})
 		}
 		if r.RailSubscriptionID == nil {
@@ -831,6 +831,25 @@ func (l *landing) accessStart() time.Time {
 		return l.book.AsOf.UTC()
 	}
 	return l.now.UTC()
+}
+
+// keepsProvisionalAccess reports whether a live (non-ended) imported
+// subscription should open provisional grace from accessStart. A book that
+// declares no access history fails open until a provider read decides it; a
+// book that declares access history keeps provisional access only when at least
+// one window reaches accessStart (if every declared window already ended
+// strictly before accessStart, the source itself recorded that the customer had
+// no access at book.AsOf).
+func keepsProvisionalAccess(history []billing.DeclaredAccessWindow, accessStart time.Time) bool {
+	if len(history) == 0 {
+		return true
+	}
+	for _, w := range history {
+		if !w.EndsAt.Before(accessStart) {
+			return true
+		}
+	}
+	return false
 }
 
 // keepAccess opens each row's product to its member from book.AsOf (capped at

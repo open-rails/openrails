@@ -205,6 +205,48 @@ func (p *derivePass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 		})
 	}
 
+	// Settle any provisional book grace remaining on already-verified
+	// subscriptions whose provider read dated a period or paid bill.
+	if p.e.DB.MerchantConfig() != nil {
+		staleProvisional, err := q.ListSettledSubsWithProvisionalBookAccess(ctx, gen.ListSettledSubsWithProvisionalBookAccessParams{
+			MerchantID: scope.Merchant.UUID(), CustomerID: customer, RowLimit: convergeScanCap,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("derive: scan verified subscriptions with provisional book access: %w", err)
+		}
+		markTruncated(ctx, len(staleProvisional), KindBookAccessSettle)
+		for i := range staleProvisional {
+			s := staleProvisional[i]
+			out = append(out, ConvergeFinding{
+				Kind:       KindBookAccessSettle,
+				Shape:      ShapeMismatch,
+				Class:      ClassAuto,
+				Severity:   "medium",
+				SubjectKey: "subscription:" + s.ID.String(),
+				Provider:   "self",
+				Evidence: map[string]any{
+					"subscription_id": billing.SubscriptionID(s.ID).String(), "customer_id": s.CustomerID.String(),
+					"cause": "verified_subscription_provisional_book_access",
+				},
+				Repair: func(ctx context.Context) error {
+					ctx = merchant.WithID(ctx, scope.Merchant)
+					return p.e.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+						txdb := p.e.DB.NewWithPgxTx(tx)
+						sub, err := subscriptions.NewSubscriptionRepo(txdb).GetByIDForUpdate(ctx, s.ID)
+						if errors.Is(err, subscriptions.ErrSubscriptionNotFound) || errors.Is(err, pgx.ErrNoRows) {
+							return nil
+						}
+						if err != nil {
+							return err
+						}
+						_, _, err = subscriptions.SettleBookAccess(ctx, txdb, sub, nil, nil, p.e.Now())
+						return err
+					})
+				},
+			})
+		}
+	}
+
 	return out, nil
 }
 

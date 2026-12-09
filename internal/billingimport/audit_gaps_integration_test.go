@@ -559,3 +559,93 @@ func TestImportProvisionalGraceAnchorsAtBookAsOf(t *testing.T) {
 	require.NotNil(t, futEnd)
 	require.True(t, futEnd.Equal(futureEnd))
 }
+
+func TestImportExpiredHistorySkipsProvisionalGrace(t *testing.T) {
+	database, schema := testImportPostgres(t, "imp_expired_hist")
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	asOf := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
+	oldStart := time.Date(2026, 8, 30, 0, 0, 0, 0, time.UTC)
+	oldEnd := time.Date(2026, 10, 29, 0, 0, 0, 0, time.UTC)
+	recentStart := time.Date(2026, 6, 4, 0, 0, 0, 0, time.UTC)
+	recentEnd := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	liveStart := asOf.Add(-30 * 24 * time.Hour)
+
+	mid := billing.MerchantID(uuid.New())
+	_, _, _, _, _, _, priceA1Pub, _, _ := testImportCatalog(t, database, schema, mid, now)
+	reg := rails.NewRegistry(nmi.New(nmi.Deps{DB: database}))
+
+	custExpired := billing.CustomerID(uuid.New())
+	custLapsed := billing.CustomerID(uuid.New())
+	custLiveHist := billing.CustomerID(uuid.New())
+	custNoHist := billing.CustomerID(uuid.New())
+
+	book := billingimport.DeclaredBilling{
+		AsOf:       asOf,
+		DefaultPSP: billing.PSPRef{Key: "nmi-main"},
+		Customers: []billing.DeclaredCustomer{
+			{Customer: custExpired},
+			{Customer: custLapsed},
+			{Customer: custLiveHist},
+			{Customer: custNoHist},
+		},
+		Subscriptions: []billing.DeclaredSubscription{
+			{
+				SourceID: "sub-expired-hist", Customer: custExpired, Price: priceA1Pub, Rail: billing.RailNMI, RailSubscriptionID: "sched_expired_hist",
+				StartedAt: &oldStart,
+				History:   []billing.DeclaredAccessWindow{{StartsAt: oldStart, EndsAt: oldEnd}},
+			},
+			{
+				SourceID: "sub-lapsed-4d", Customer: custLapsed, Price: priceA1Pub, Rail: billing.RailNMI, RailSubscriptionID: "sched_lapsed_4d",
+				StartedAt: &recentStart,
+				History:   []billing.DeclaredAccessWindow{{StartsAt: recentStart, EndsAt: recentEnd}},
+			},
+			{
+				SourceID: "sub-live-hist", Customer: custLiveHist, Price: priceA1Pub, Rail: billing.RailNMI, RailSubscriptionID: "sched_live_hist",
+				StartedAt: &liveStart,
+				History:   []billing.DeclaredAccessWindow{{StartsAt: liveStart, EndsAt: asOf}},
+			},
+			{
+				SourceID: "sub-no-hist", Customer: custNoHist, Price: priceA1Pub, Rail: billing.RailNMI, RailSubscriptionID: "sched_no_hist",
+				StartedAt: &liveStart,
+			},
+		},
+	}
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	clock := clockwork.NewFakeClockAt(now)
+	res, err := billingimport.Import(t.Context(), logger, billingimport.Options{
+		DB: database, Rails: reg, MerchantID: mid, Clock: clock, Book: book,
+	})
+	require.NoError(t, err)
+	require.Empty(t, res.Blocked, "%+v", res.Reasons)
+
+	countGrace := func(cust billing.CustomerID, provisional bool) int {
+		t.Helper()
+		var n int
+		require.NoError(t, database.DataPool().QueryRow(t.Context(),
+			`SELECT count(*) FROM `+schema+`.product_access
+			 WHERE merchant_id = $1 AND customer_id = $2 AND source_type = 'grace' AND provisional = $3 AND deleted_at IS NULL`,
+			mid.UUID(), cust.UUID(), provisional).Scan(&n))
+		return n
+	}
+
+	require.Equal(t, 1, countGrace(custExpired, false), "expired historical window still lands")
+	require.Equal(t, 0, countGrace(custExpired, true), "history ending before book.AsOf must not open provisional grace")
+	require.Equal(t, 1, countGrace(custLapsed, false), "lapsed historical window still lands")
+	require.Equal(t, 0, countGrace(custLapsed, true), "history ending 4d before book.AsOf must not open provisional grace")
+	require.Equal(t, 1, countGrace(custLiveHist, false))
+	require.Equal(t, 1, countGrace(custLiveHist, true), "history reaching book.AsOf hands off to provisional grace")
+	require.Equal(t, 0, countGrace(custNoHist, false))
+	require.Equal(t, 1, countGrace(custNoHist, true), "omitted history still fails open with provisional grace")
+
+	// Re-importing the same unread book must also never invent provisional grace for expired-history rows.
+	res2, err := billingimport.Import(t.Context(), logger, billingimport.Options{
+		DB: database, Rails: reg, MerchantID: mid, Clock: clock, Book: book,
+	})
+	require.NoError(t, err)
+	require.Empty(t, res2.Blocked, "%+v", res2.Reasons)
+	require.Equal(t, 0, countGrace(custExpired, true))
+	require.Equal(t, 0, countGrace(custLapsed, true))
+	require.Equal(t, 1, countGrace(custLiveHist, true))
+	require.Equal(t, 1, countGrace(custNoHist, true))
+}

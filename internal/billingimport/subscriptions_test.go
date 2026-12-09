@@ -146,3 +146,25 @@ func TestLandingAccessStartAnchorsToBookAsOf(t *testing.T) {
 	lZero := &landing{now: now}
 	require.True(t, lZero.accessStart().Equal(now))
 }
+
+func TestKeepsProvisionalAccess(t *testing.T) {
+	accessStart := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
+	loc := time.FixedZone("UTC-5", -5*3600)
+
+	require.True(t, keepsProvisionalAccess(nil, accessStart), "nil history fails open")
+	require.True(t, keepsProvisionalAccess([]billing.DeclaredAccessWindow{}, accessStart), "empty history fails open")
+	require.True(t, keepsProvisionalAccess([]billing.DeclaredAccessWindow{
+		{StartsAt: accessStart.Add(-30 * 24 * time.Hour), EndsAt: accessStart},
+	}, accessStart), "history ending at accessStart hands off to provisional grace")
+	require.True(t, keepsProvisionalAccess([]billing.DeclaredAccessWindow{
+		{StartsAt: accessStart.Add(-60 * 24 * time.Hour), EndsAt: accessStart.Add(-30 * 24 * time.Hour)},
+		{StartsAt: accessStart.Add(-20 * 24 * time.Hour), EndsAt: accessStart.In(loc)},
+	}, accessStart), "any window reaching accessStart keeps provisional grace regardless of timezone")
+
+	require.False(t, keepsProvisionalAccess([]billing.DeclaredAccessWindow{
+		{StartsAt: accessStart.Add(-97 * 24 * time.Hour), EndsAt: accessStart.Add(-37 * 24 * time.Hour)},
+	}, accessStart), "history ending over a month before accessStart opens no provisional grace")
+	require.False(t, keepsProvisionalAccess([]billing.DeclaredAccessWindow{
+		{StartsAt: accessStart.Add(-180 * 24 * time.Hour), EndsAt: accessStart.Add(-4 * 24 * time.Hour)},
+	}, accessStart), "history ending strictly before accessStart opens no provisional grace")
+}

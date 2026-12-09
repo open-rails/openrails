@@ -14,7 +14,11 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/ccbillmock"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
+	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/nmimock"
+	"github.com/open-rails/openrails/internal/reconcile/converge"
 )
 
 // Access a book supplied a provider-owned subscription is provisional: the
@@ -276,5 +280,119 @@ func TestBookAccess(t *testing.T) {
 		accessAt(t, w, customer, "ccbill:member", paid, false)
 		require.True(t, paid.Equal(churnAt(t, w, customer)))
 		require.Empty(t, dataLink.Mutations(), "nothing is written to CCBill")
+	})
+
+	t.Run("OR-J61-S41/an-import-with-expired-access-history-opens-no-provisional-grace", func(t *testing.T) {
+		c := newClaimWorld(t)
+		asOf := c.now.Add(-2 * claimDay).Truncate(time.Second)
+		histStart := asOf.Add(-60 * claimDay)
+		expiredEnd := asOf.Add(-10 * claimDay)
+
+		lapsed := c.schedule(t, histStart, asOf.Add(5*claimDay))
+		current := c.schedule(t, histStart, asOf.Add(5*claimDay))
+
+		lapsedDecl := c.subscription(lapsed, "sub-lapsed", nil)
+		lapsedDecl.StartedAt = &histStart
+		lapsedDecl.History = []billing.DeclaredAccessWindow{{StartsAt: histStart, EndsAt: expiredEnd}}
+
+		currentDecl := c.subscription(current, "sub-current", nil)
+		currentDecl.StartedAt = &histStart
+		currentDecl.History = []billing.DeclaredAccessWindow{{StartsAt: histStart, EndsAt: asOf}}
+
+		require.NoError(t, c.p.persist(t.Context()))
+		res, err := c.a.alpha.Merchant().Import(t.Context(), billing.DeclaredBilling{
+			AsOf:          asOf,
+			DefaultPSP:    billing.PSPRef{Key: "nmi"},
+			Subscriptions: []billing.DeclaredSubscription{lapsedDecl, currentDecl},
+		})
+		require.NoError(t, err)
+		require.ElementsMatch(t, []string{"sub-lapsed", "sub-current"}, res.Imported, "%v", res.Reasons)
+
+		lapsedSub := onlySubscription(t, c.a.alpha, lapsed.customer).ID.UUID()
+		currentSub := onlySubscription(t, c.a.alpha, current.customer).ID.UUID()
+
+		require.Zero(t, c.count(t, "product_access", "source_type = 'grace' AND source_id = $2 AND provisional IS TRUE AND deleted_at IS NULL", lapsedSub.String()),
+			"history ending before book.AsOf must not open provisional grace")
+		require.False(t, entitled(t, c.a.alpha, lapsed.customer, "nmi:member"), "lapsed member holds no live access before provider read")
+
+		require.Equal(t, 1, c.count(t, "product_access", "source_type = 'grace' AND source_id = $2 AND provisional IS TRUE AND ends_at IS NULL AND deleted_at IS NULL", currentSub.String()),
+			"history reaching book.AsOf hands off to open-ended provisional grace")
+		require.True(t, entitled(t, c.a.alpha, current.customer, "nmi:member"), "current member keeps access while awaiting provider read")
+	})
+
+	t.Run("OR-J61-S42/a-verified-past-due-import-settles-provisional-grace-by-dunning-policy", func(t *testing.T) {
+		suspendDunning := func(w *world) {
+			m := cfgMerchant(w.cfg, "alpha")
+			m.MerchantSettings.DunningPolicy = &billing.DunningPolicy{AccessDuringDunning: billing.DunningAccessSuspend}
+			setCfgMerchant(&w.cfg, "alpha", m)
+		}
+
+		// Under access_during_dunning=suspend, a verified past_due NMI import
+		// settles provisional book grace at now (no open-ended grace) both on
+		// read and when Converge heals an already-verified row carrying stale
+		// provisional grace.
+		c := newClaimWorld(t, suspendDunning)
+		day := c.now.Truncate(claimDay)
+		started, next := day.Add(-21*claimDay), day.Add(7*claimDay)
+		m := c.schedule(t, started, next)
+		c.p.core.AddScheduleSale(m.schedule, started)
+		c.p.core.AddScheduleSale(m.schedule, started.Add(7*claimDay))
+		decl := c.p.core.AddScheduleSale(m.schedule, started.Add(14*claimDay))
+		c.p.core.EditSale(decl.TransactionID, func(s *nmimock.Sale) { s.Declined = "202" })
+
+		res := c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{c.subscription(m, "sub-suspend-pd", nil)}})
+		require.Equal(t, []string{"sub-suspend-pd"}, res.Imported, "%v", res.Reasons)
+		sub := onlySubscription(t, c.a.alpha, m.customer).ID.UUID()
+		require.True(t, entitled(t, c.a.alpha, m.customer, "nmi:member"), "provisional grace holds before read")
+
+		c.readAll(t, m)
+		require.Equal(t, "past_due", c.stored(t, m).Status)
+		require.False(t, entitled(t, c.a.alpha, m.customer, "nmi:member"), "suspend dunning ends grace once verified past_due")
+		require.Zero(t, c.count(t, "product_access", "source_type = 'grace' AND source_id = $2 AND provisional IS TRUE AND revoked_at IS NULL AND deleted_at IS NULL", sub.String()))
+
+		// Simulate an already-verified past_due row left with stale provisional
+		// open-ended grace from an older build; Converge must heal it under
+		// suspend without requiring another provider read.
+		staleStart := c.now.Add(-2 * claimDay)
+		_, err := c.a.pool.Exec(t.Context(),
+			"INSERT INTO "+pgx.Identifier{c.a.schema, "product_access"}.Sanitize()+
+				" (merchant_id, customer_id, product_id, source_type, source_id, starts_at, ends_at, provisional)"+
+				" VALUES ($1, $2, $3, 'grace', $4, $5, NULL, true)",
+			c.a.alpha.MerchantID().UUID(), m.customer.UUID(), onlySubscriptionProduct(t, c).UUID(), sub.String(), staleStart)
+		require.NoError(t, err)
+		require.True(t, entitled(t, c.a.alpha, m.customer, "nmi:member"), "stale provisional grace erroneously grants access before converge")
+
+		database := internalengine.Graph(c.a.engine).Runtime.DB
+		custID := m.customer.UUID()
+		_, err = converge.NewConvergeEngine(database, c.a.clock).Converge(
+			merchant.WithID(t.Context(), c.a.alpha.MerchantID()),
+			converge.Scope{Merchant: c.a.alpha.MerchantID(), Customer: &custID},
+		)
+		require.NoError(t, err)
+		require.False(t, entitled(t, c.a.alpha, m.customer, "nmi:member"), "converge settles stale provisional grace on verified past_due sub under suspend")
+		require.Zero(t, c.count(t, "product_access", "source_type = 'grace' AND source_id = $2 AND provisional IS TRUE AND revoked_at IS NULL AND deleted_at IS NULL", sub.String()))
+
+		// Under default access_during_dunning=keep, a verified past_due NMI
+		// import keeps dunning access while clearing provisional=false.
+		cKeep := newClaimWorld(t)
+		dayKeep := cKeep.now.Truncate(claimDay)
+		startKeep, nextKeep := dayKeep.Add(-21*claimDay), dayKeep.Add(7*claimDay)
+		mk := cKeep.schedule(t, startKeep, nextKeep)
+		cKeep.p.core.AddScheduleSale(mk.schedule, startKeep)
+		cKeep.p.core.AddScheduleSale(mk.schedule, startKeep.Add(7*claimDay))
+		declKeep := cKeep.p.core.AddScheduleSale(mk.schedule, startKeep.Add(14*claimDay))
+		cKeep.p.core.EditSale(declKeep.TransactionID, func(s *nmimock.Sale) { s.Declined = "202" })
+
+		resKeep := cKeep.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{cKeep.subscription(mk, "sub-keep-pd", nil)}})
+		require.Equal(t, []string{"sub-keep-pd"}, resKeep.Imported, "%v", resKeep.Reasons)
+		subKeep := onlySubscription(t, cKeep.a.alpha, mk.customer).ID.UUID()
+
+		cKeep.readAll(t, mk)
+		require.Equal(t, "past_due", cKeep.stored(t, mk).Status)
+		require.True(t, entitled(t, cKeep.a.alpha, mk.customer, "nmi:member"), "keep dunning retains access while past_due")
+		require.Zero(t, cKeep.count(t, "product_access", "source_type = 'grace' AND source_id = $2 AND provisional IS TRUE AND revoked_at IS NULL AND deleted_at IS NULL", subKeep.String()),
+			"verified past_due grace must settle provisional=false")
+		require.Zero(t, cKeep.count(t, "subscription_changes", "subscription_id = $2 AND kind = 'access'", subKeep),
+			"settling keep-policy dunning grace without shortening logs no access cut")
 	})
 }

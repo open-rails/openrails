@@ -24,15 +24,20 @@ type ShortenedAccess struct {
 }
 
 // SettleBookAccess settles the subscription's windows a book supplied that no
-// read has settled (PushAccessParams.Provisional): each running past cut ends
-// there, one starting at or after cut is removed, and the rest keep their end.
-// It answers the windows it shortened.
-func (s *EntitlementService) SettleBookAccess(ctx context.Context, subscriptionID, customer uuid.UUID, cut, now time.Time) ([]ShortenedAccess, error) {
+// read has settled (PushAccessParams.Provisional): when cut is non-nil, each
+// running past *cut ends there, one starting at or after *cut is removed, and
+// the rest keep their end; when cut is nil, each keeps its end and is marked
+// non-provisional. It answers the windows it shortened.
+func (s *EntitlementService) SettleBookAccess(ctx context.Context, subscriptionID, customer uuid.UUID, cut *time.Time, now time.Time) ([]ShortenedAccess, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
 	}
-	cut, now = cut.UTC(), now.UTC()
+	now = now.UTC()
+	var bound time.Time
+	if cut != nil {
+		bound = cut.UTC()
+	}
 	var out []ShortenedAccess
 	err = s.withTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
@@ -46,11 +51,11 @@ func (s *EntitlementService) SettleBookAccess(ctx context.Context, subscriptionI
 		var changed []uuid.UUID
 		for _, w := range windows {
 			p := gen.SettleBookAccessParams{EndsAt: w.EndsAt, Now: now, MerchantID: mid.UUID(), ID: w.ID}
-			shortened := w.EndsAt == nil || w.EndsAt.After(cut)
-			end := cut
+			shortened := cut != nil && (w.EndsAt == nil || w.EndsAt.After(bound))
+			end := bound
 			switch {
-			case shortened && w.StartsAt.Before(cut):
-				p.EndsAt = &cut
+			case shortened && w.StartsAt.Before(bound):
+				p.EndsAt = &bound
 			case shortened:
 				p.DeletedAt, end = &now, w.StartsAt
 			}

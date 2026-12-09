@@ -417,6 +417,38 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
 ORDER BY s.canceled_at, s.id
 LIMIT sqlc.arg(row_limit)::int;
 
+-- Verified subscriptions that still carry unsettled provisional book grace
+-- alongside provider-dated period or paid-bill evidence. Bounded so a
+-- merchant-wide converge drains stale provisional rows without scanning
+-- settled history.
+-- name: ListSettledSubsWithProvisionalBookAccess :many
+SELECT DISTINCT s.id, s.customer_id
+FROM billing.product_access pa
+JOIN billing.subscriptions s
+  ON s.merchant_id = pa.merchant_id
+ AND pa.source_id = s.id::text
+WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND pa.source_type = 'grace'
+  AND pa.provisional
+  AND pa.revoked_at IS NULL
+  AND pa.deleted_at IS NULL
+  AND s.provider_read_at IS NOT NULL
+  AND s.sync_status = 'verified'
+  AND s.deleted_at IS NULL
+  AND (sqlc.narg(customer_id)::uuid IS NULL OR s.customer_id = sqlc.narg(customer_id)::uuid)
+  AND (
+      s.current_period_ends_at IS NOT NULL
+      OR EXISTS (
+          SELECT 1 FROM billing.invoices i
+          WHERE i.merchant_id = s.merchant_id
+            AND i.subscription_id = s.id
+            AND i.status = 'paid'
+            AND i.period_ends_at IS NOT NULL
+      )
+  )
+ORDER BY s.id
+LIMIT sqlc.arg(row_limit)::int;
+
 -- CROSS-MERCHANT: the active merchants.
 -- name: ListActiveMerchantIDs :many
 SELECT id FROM billing.merchants
