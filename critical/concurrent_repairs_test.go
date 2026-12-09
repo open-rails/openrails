@@ -309,30 +309,6 @@ func TestConcurrentRepairs(t *testing.T) {
 		require.False(t, changed)
 		require.Len(t, m.reversals(t), 1)
 	})
-	t.Run("OR-J34-S301/read-batches-on-two-replicas-in-one-hour-share-the-merchants-cancellation-cap", func(t *testing.T) {
-		w := newWorld(t, fullWrites)
-		armWorldDestructive(t, w, true)
-		database, err := producerDB(w.pool, w.schema)
-		require.NoError(t, err)
-		ctx := merchant.WithID(t.Context(), w.alpha.MerchantID())
-		psp := uuid.New()
-		gate := func(planned int) bool {
-			t.Helper()
-			return reconcile.CancelsHeld(reconcile.GateCancelPass(ctx, database, w.alpha.MerchantID(), reconcile.ProviderNMI, psp, planned))
-		}
-		// Each batch plans three cancellations, within one pass's cap; two
-		// batches in one hour would apply six.
-		require.False(t, gate(3), "the first batch's cancellations apply")
-		require.True(t, gate(3), "the hour's cap holds the second batch's")
-		capped, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), w.alpha, "ListIncidents", billing.IncidentListParams{Type: "pull.cancellation.capped"})
-		require.NoError(t, err)
-		require.Len(t, capped.Items, 1, "the held batch raises the cancellation cap")
-		// The hour runs on the database's clock: it is over once its start is.
-		_, err = w.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema, "merchant_cancel_windows"}.Sanitize()+
-			" SET cancel_window_started_at = now() - interval '61 minutes' WHERE merchant_id = $1", w.alpha.MerchantID().UUID())
-		require.NoError(t, err)
-		require.False(t, gate(3), "the next hour admits them")
-	})
 }
 
 type stripeAnswer struct {

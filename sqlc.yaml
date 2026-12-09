@@ -21,6 +21,7 @@ sql:
       - "internal/migrate/postgres/0016_drop_subscription_provider_order_ref_contract.up.sql"
       - "internal/migrate/postgres/0017_backfill_approved_renewal_attempts.up.sql"
       - "internal/migrate/postgres/0018_solana_pay_watch_lease.up.sql"
+      - "internal/migrate/postgres/0019_drop_merchant_cancel_windows_contract.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:

@@ -247,7 +247,7 @@ func (w *ProviderRefreshWorker) refreshMerchant(ctx context.Context, mid, psp uu
 	if err := w.DB.RunInMerchantConn(mctx, func(tctx context.Context) error {
 		// Local state convergence from provider reads runs immediately
 		// regardless of writes=readonly or destructive_armed=false (protected
-		// by the roster breaker and cancellation_cap). External PSP writes
+		// by the roster breaker and stale-record checks). External PSP writes
 		// queued as follow-up actions remain strictly gated in billing.actions.
 		if refreshPostures.Changed(mid, "converge") {
 			w.logPosture(tctx, logger, mid, "")

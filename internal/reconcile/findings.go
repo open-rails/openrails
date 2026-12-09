@@ -63,11 +63,6 @@ const (
 	// write it too, so auto-resolving it on absence from a pull run would
 	// erase their open findings.
 	FindingEvidenceStale FindingType = "pull.subscription.evidence_stale"
-	// FindingCancellationCapped: one pass planned more cancellations than the
-	// merchant's per-pass budget allows, so none were applied and the pass
-	// halted. Always requires_review: a book-sized cancellation is a human
-	// decision.
-	FindingCancellationCapped FindingType = "pull.cancellation.capped"
 	// FindingReversalUnlinked: a refund or chargeback reached the charge
 	// mirror (a declared book, a probe) without the sale it reverses. It is
 	// never recorded as a charge; requires_review.

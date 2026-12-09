@@ -371,6 +371,46 @@ func TestMigration0010SchemaRewrite(t *testing.T) {
 	require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripped)
 }
 
+func TestMigration0019SchemaRewrite(t *testing.T) {
+	upRaw, err := fs.ReadFile(postgresmigrations.FS, "0019_drop_merchant_cancel_windows_contract.up.sql")
+	require.NoError(t, err)
+	downRaw, err := os.ReadFile("postgres/0019_drop_merchant_cancel_windows_contract.down.sql")
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		isUp bool
+		raw  []byte
+	}{
+		{isUp: true, raw: upRaw},
+		{isUp: false, raw: downRaw},
+	} {
+		relocated, err := sqlschema.Rewrite(string(tc.raw), "tenant_billing")
+		require.NoError(t, err)
+
+		if tc.isUp {
+			for _, want := range []string{
+				"DELETE FROM tenant_billing.incidents",
+				"DROP TABLE tenant_billing.merchant_cancel_windows;",
+			} {
+				require.Contains(t, relocated, want)
+			}
+		} else {
+			for _, want := range []string{
+				"CREATE TABLE tenant_billing.merchant_cancel_windows",
+				"REFERENCES tenant_billing.merchants (id) ON DELETE CASCADE",
+				"COMMENT ON TABLE tenant_billing.merchant_cancel_windows",
+				"COMMENT ON COLUMN tenant_billing.merchant_cancel_windows.cancel_window_started_at",
+				"COMMENT ON COLUMN tenant_billing.merchant_cancel_windows.cancels_in_window",
+			} {
+				require.Contains(t, relocated, want)
+			}
+		}
+
+		stripped := stripSQLCommentsAndStrings(relocated)
+		require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripped)
+	}
+}
+
 func TestMigration0011SchemaRewrite(t *testing.T) {
 	raw, err := fs.ReadFile(postgresmigrations.FS, "0011_dispute_sync_status.up.sql")
 	require.NoError(t, err)
@@ -701,8 +741,8 @@ func TestBaselineSchemaConstraints(t *testing.T) {
 	require.NoError(t, pool.QueryRow(ctx, `SELECT subscription_live_engine FROM billing.subscription_items WHERE merchant_id = $1 AND id = $2`, merchantID, itemID).Scan(&liveFlag))
 	require.False(t, liveFlag, "direct UPDATE must not bypass guard_subscription_item")
 
-	// Migration 0007 constraints: invoice_lines_usage_check requires source='usage_session',
-	// and merchant_cancel_windows enforces non-negative cancels_in_window while merchants drops them.
+	// Migration 0007 / 0019 constraints: merchants drops cancel_window_* columns
+	// and migration 0019 drops billing.merchant_cancel_windows altogether.
 	for _, col := range []string{"cancel_window_started_at", "cancels_in_window"} {
 		var cnt int
 		require.NoError(t, pool.QueryRow(ctx,
@@ -712,13 +752,9 @@ func TestBaselineSchemaConstraints(t *testing.T) {
 		require.Equal(t, 0, cnt, "%s must be removed from billing.merchants", col)
 	}
 
-	_, err = pool.Exec(ctx,
-		`INSERT INTO billing.merchant_cancel_windows (merchant_id, cancels_in_window) VALUES ($1, -1)`,
-		merchantID,
-	)
-	require.Error(t, err)
-	require.True(t, errors.As(err, &pgErr))
-	require.Equal(t, "23514", pgErr.Code)
+	var cancelWindowsTable *string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT to_regclass('billing.merchant_cancel_windows')::text`).Scan(&cancelWindowsTable))
+	require.Nil(t, cancelWindowsTable, "billing.merchant_cancel_windows must be dropped by migration 0019")
 
 	sessionID := uuid.New()
 	_, err = pool.Exec(ctx,

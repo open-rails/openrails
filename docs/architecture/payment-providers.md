@@ -344,9 +344,7 @@ and decline cleanups, `nmi_vault_discard`) passes the destructive-action breaker
 at execution ([quotas](../standalone.md#destructive-action-breaker)): held, it
 parks unsent while its merchant's or the deployment's scope is tripped; one no
 admitted action spent for (a job's, a provider's) is counted as it is sent.
-Every convergence cancel
-passes `GateCancelPass` (the arming, then the cancel budget); a held cancel
-leaves the row `unverified` with access. Operations record `actor`, `subject`
+Verified local convergence cancellations are not gated on writes or destructive arming; a cancel whose provider record does not yet reach the subscription is held by `StaleRecord` and leaves the row `unverified` with access, while absence-based provider reads check `RosterBreaker` before treating absence as cancellation. Operations record `actor`, `subject`
 and `credential`; uncertainty never triggers a compensating cancel or refund.
 
 Checks:

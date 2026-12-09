@@ -29,21 +29,6 @@ type StagedApplyAdapter struct {
 
 var _ intents.ReconcileApplyAdapter = (*StagedApplyAdapter)(nil)
 
-// stagedCancelPassBypass marks a context executing a single approved/unheld
-// reconcile_apply action so cancelHeld does not re-check the merchant-wide
-// destructive switch (the action runner already enforced ReadOnly / Limited /
-// DestructiveArmed / per-action destructive confirmation before calling Execute).
-type stagedApplyBypassKey struct{}
-
-func withStagedApplyBypass(ctx context.Context) context.Context {
-	return context.WithValue(ctx, stagedApplyBypassKey{}, true)
-}
-
-func isStagedApplyBypass(ctx context.Context) bool {
-	v, _ := ctx.Value(stagedApplyBypassKey{}).(bool)
-	return v
-}
-
 // CheckReconcileRelevance re-reads the locked target row and verifies the
 // divergence still exists and the row has not moved; returns Applicable=false
 // (superseded) if already converged or changed.
@@ -253,7 +238,7 @@ func (a *StagedApplyAdapter) ExecuteReconcileApply(ctx context.Context, p intent
 			if sub.ProviderReadAt != nil && !dec.ReadAt.IsZero() && sub.ProviderReadAt.After(dec.ReadAt) {
 				return nil
 			}
-			applied, err = ApplyDecision(withStagedApplyBypass(ctx), txdb, a.Lifecycle, sub, dec, now)
+			applied, err = ApplyDecision(ctx, txdb, a.Lifecycle, sub, dec, now)
 			return err
 		})
 		return applied, err
