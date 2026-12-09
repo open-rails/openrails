@@ -1812,8 +1812,8 @@ describe("@openrails/billing-ui/admin audit browser component regressions", () =
         (await dialog.getByTestId("psp-webhook-url").textContent())?.trim(),
         "https://billing.example.com/v1/webhooks/ccbill/945280-0000/<webhook-token>"
       )
-      await dialog.locator('input[name="webhook_token"]').waitFor()
-      await dialog.getByRole("button", { name: "Save webhook token" }).waitFor()
+      assert.equal(await dialog.locator('input[name="webhook_token"]').count(), 0)
+      await dialog.getByTestId("ccbill-generate-webhook-token").waitFor()
       await page.keyboard.press("Escape")
       await dialog.waitFor({ state: "hidden" })
 

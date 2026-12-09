@@ -57,25 +57,38 @@ func (r *Rail) CheckCandidate(ctx context.Context, req rails.WebhookRequest, can
 	if err != nil {
 		return rails.WebhookCheckResult{}, err
 	}
-	signed, err := verifyWithOverlap(req.Body, keys, header)
+	signed, err := verifyWithRing(req.Body, keys, header)
 	return rails.WebhookCheckResult{
 		Verified: signed,
-		Keyed:    strings.TrimSpace(keys.Current) != "",
+		Keyed:    keys.HasCurrent(),
 		Mismatch: errors.Is(err, errSignatureInvalid),
 		Err:      err,
 	}, nil
 }
 
-func verifyWithOverlap(body []byte, keys merchants.NMIWebhookSecrets, header string) (signedDelivery, error) {
-	key := keys.Current
-	verified, err := verifyDelivery(body, key, header)
-	// The rotated-out secret verifies only inside its bounded overlap.
-	if errors.Is(err, errSignatureInvalid) && strings.TrimSpace(keys.Previous) != "" {
-		if again, againErr := verifyDelivery(body, keys.Previous, header); againErr == nil {
-			verified, err, key = again, nil, keys.Previous
-		}
+func verifyWithRing(body []byte, keys merchants.NMIWebhookSecrets, header string) (signedDelivery, error) {
+	if len(keys.ActiveValues()) == 0 {
+		return signedDelivery{}, errSecretMissing
 	}
-	return signedDelivery{delivery: verified, key: key}, err
+	var matched signedDelivery
+	var firstErr error
+	keys.Ring.VerifyFunc(keys.Now, func(secret string) bool {
+		d, err := verifyDelivery(body, secret, header)
+		if err == nil {
+			if matched.key == "" {
+				matched = signedDelivery{delivery: d, key: secret}
+			}
+			return true
+		}
+		if firstErr == nil {
+			firstErr = err
+		}
+		return false
+	})
+	if matched.key != "" {
+		return matched, nil
+	}
+	return signedDelivery{}, firstErr
 }
 
 func (r *Rail) TieBreak(rails.WebhookCandidate, any) bool { return true }

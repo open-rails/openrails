@@ -163,6 +163,9 @@ type PSPConfig struct {
 	// matching card vault entry is a hard error, never an unarmed default.
 	CardVault string            `yaml:"card_vault,omitempty"`
 	Secrets   map[string]string `yaml:"secrets,omitempty"`
+	// RetiringWebhookSecrets are rotated-out webhook signing secrets or tokens
+	// in a file-based declaration; each verifies only until its ExpiresAt.
+	RetiringWebhookSecrets []RetiringSecret `yaml:"retiring_webhook_secrets,omitempty"`
 	// Settings are the rail's other non-secret fields (nmi tokenization_key,
 	// stripe publishable_key, …), flat in a PSP document.
 	Settings map[string]any `yaml:"settings,omitempty"`

@@ -9,6 +9,7 @@ import (
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/rails"
+	"github.com/open-rails/openrails/internal/secretset"
 )
 
 // Declared is the configuration a file declares for merchant id. Each PSP and
@@ -43,10 +44,12 @@ func Declared(id billing.MerchantID, m billing.MerchantDocument, loaded time.Tim
 		key = strings.ToLower(strings.TrimSpace(key))
 		account := strings.TrimSpace(p.AccountID)
 		rail := strings.ToLower(strings.TrimSpace(string(p.Rail)))
+		secrets := normalizedSecrets(p.Secrets)
 		doc := PSP{
 			Rail: rail, Environment: DefaultEnvironment(rail, string(p.Environment)), AccountID: account,
 			Archived: p.Archived, TakesNewPayments: p.NewPayments(), Custodian: strings.ToLower(strings.TrimSpace(p.CardVault)),
-			Settings: maps.Clone(p.Settings), Secrets: normalizedSecrets(p.Secrets),
+			Settings: maps.Clone(p.Settings), Secrets: secrets,
+			WebhookSecretRing: declaredWebhookRing(rail, account, secrets, p.RetiringWebhookSecrets, loaded),
 		}
 		set.PSPs[key] = Doc[PSP]{Value: doc, UpdatedAt: loaded}
 	}
@@ -101,4 +104,40 @@ func normalizedSecrets(in map[string]string) map[string]string {
 		out[strings.ToLower(strings.TrimSpace(k))] = strings.TrimSpace(v)
 	}
 	return out
+}
+
+func declaredWebhookRing(rail, account string, secrets map[string]string, retiring []billing.RetiringSecret, loaded time.Time) *secretset.Ring {
+	desc, ok := rails.Lookup(models.Rail(rail))
+	if !ok || desc.WebhookSecretKey == "" {
+		return nil
+	}
+	ring := &secretset.Ring{}
+	scope := rail + ":" + account
+	created := loaded.UTC().Truncate(time.Microsecond)
+	if cur := strings.TrimSpace(secrets[desc.WebhookSecretKey]); cur != "" {
+		ring.Current = &secretset.Entry{
+			ID:        secretset.DeterministicEntryID(scope+":current", cur),
+			Value:     cur,
+			Hint:      secretset.MaskHint(cur),
+			CreatedAt: created,
+		}
+	}
+	for _, r := range retiring {
+		val := strings.TrimSpace(r.Value)
+		if val == "" || r.ExpiresAt.IsZero() {
+			continue
+		}
+		exp := r.ExpiresAt.UTC().Truncate(time.Microsecond)
+		ring.Retiring = append(ring.Retiring, secretset.Entry{
+			ID:        secretset.DeterministicEntryID(scope+":retiring:"+exp.Format(time.RFC3339Nano), val),
+			Value:     val,
+			Hint:      secretset.MaskHint(val),
+			CreatedAt: created,
+			ExpiresAt: &exp,
+		})
+	}
+	if ring.IsEmpty() {
+		return nil
+	}
+	return ring
 }

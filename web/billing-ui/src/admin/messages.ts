@@ -160,8 +160,8 @@ export const billingAdminMessages = {
     "Your private NMI API Security Key used on the server to charge cards, issue refunds, and query transactions. Stored write-only and never displayed again.",
   "Your private Stripe secret API key (sk_live_ or sk_test_) used on the server to process payments, subscriptions, and refunds. Stored write-only and never displayed again.":
     "Your private Stripe secret API key (sk_live_ or sk_test_) used on the server to process payments, subscriptions, and refunds. Stored write-only and never displayed again.",
-  "Shared secret used to cryptographically verify that incoming webhook events actually came from this payment provider and were not forged.":
-    "Shared secret used to cryptographically verify that incoming webhook events actually came from this payment provider and were not forged.",
+  "Shared secret used to cryptographically verify that incoming webhook events actually came from this payment provider and were not forged. Updating it automatically keeps the previous secret accepted for 24 hours.":
+    "Shared secret used to cryptographically verify that incoming webhook events actually came from this payment provider and were not forged. Updating it automatically keeps the previous secret accepted for 24 hours.",
   "Separate Stripe signing secret used to cryptographically verify incoming Stripe thin webhook events.":
     "Separate Stripe signing secret used to cryptographically verify incoming Stripe thin webhook events.",
   "CCBill dynamic pricing and webhook verification salt. In CCBill Admin Portal, go to Account Info › Sub Account Admin › select subaccount › Advanced › Upgrade Security Setup Information › Encryption Key.":
@@ -182,8 +182,8 @@ export const billingAdminMessages = {
     "Username for CCBill's DataLink reporting service, used by OpenRails to reconcile transactions and subscription status.",
   "Password for CCBill's DataLink reporting service. Stored write-only and never displayed again.":
     "Password for CCBill's DataLink reporting service. Stored write-only and never displayed again.",
-  "Shared token used to verify that incoming webhook notifications came from this provider.":
-    "Shared token used to verify that incoming webhook notifications came from this provider.",
+  "Shared token used to verify that incoming webhook notifications came from this provider. Updating it automatically keeps the previous token accepted for 24 hours.":
+    "Shared token used to verify that incoming webhook notifications came from this provider. Updating it automatically keeps the previous token accepted for 24 hours.",
   "The payment processor or network this account runs on (such as NMI, Stripe, CCBill, or Solana). Cannot be changed after creation.":
     "The payment processor or network this account runs on (such as NMI, Stripe, CCBill, or Solana). Cannot be changed after creation.",
   "Whether this PSP moves real money. It is checked with the provider before the PSP is used.":
@@ -2049,8 +2049,8 @@ export const billingAdminMessages = {
   "PSP ": "PSP ",
   " was created. Add this webhook URL in your provider's dashboard, then save the signing secret below — or skip for now and finish later from Edit.":
     " was created. Add this webhook URL in your provider's dashboard, then save the signing secret below — or skip for now and finish later from Edit.",
-  " was created. Set your webhook token below and configure this webhook URL in CCBill Admin — or skip for now and finish later from Edit.":
-    " was created. Set your webhook token below and configure this webhook URL in CCBill Admin — or skip for now and finish later from Edit.",
+  " was created. Generate a webhook token below and copy the complete Webhook URL into CCBill Admin — or skip for now and finish later from Edit.":
+    " was created. Generate a webhook token below and copy the complete Webhook URL into CCBill Admin — or skip for now and finish later from Edit.",
   " was created. If you manage this endpoint manually in Stripe, copy the URL below and save its signing secret — or finish later from Edit.":
     " was created. If you manage this endpoint manually in Stripe, copy the URL below and save its signing secret — or finish later from Edit.",
   " was created. Configure this webhook URL in your provider's dashboard, or finish later from Edit.":
@@ -2104,4 +2104,36 @@ export const billingAdminMessages = {
     "Scheduled MRR changes from pending cancellations, downgrades, and upgrades.",
   "Paid deferred revenue scheduled to be recognised over the window.":
     "Paid deferred revenue scheduled to be recognised over the window.",
+  "Created ": "Created ",
+  Retiring: "Retiring",
+  "Expires ": "Expires ",
+  "Revoking…": "Revoking…",
+  "Copy this complete Webhook URL into CCBill Admin now. For security, the full token will not be shown again after you close this dialog.":
+    "Copy this complete Webhook URL into CCBill Admin now. For security, the full token will not be shown again after you close this dialog.",
+  "In CCBill Admin, configure this Webhook URL with your active webhook token. Rotate the token below to generate a new complete Webhook URL.":
+    "In CCBill Admin, configure this Webhook URL with your active webhook token. Rotate the token below to generate a new complete Webhook URL.",
+  "Generate a webhook token below to get a complete copyable Webhook URL for CCBill Admin. Saved tokens are write-only and never shown again.":
+    "Generate a webhook token below to get a complete copyable Webhook URL for CCBill Admin. Saved tokens are write-only and never shown again.",
+  "1 retiring webhook token accepted until ":
+    "1 retiring webhook token accepted until ",
+  "1 retiring webhook secret accepted until ":
+    "1 retiring webhook secret accepted until ",
+  " retiring webhook tokens (next expires ":
+    " retiring webhook tokens (next expires ",
+  " retiring webhook secrets (next expires ":
+    " retiring webhook secrets (next expires ",
+  "Generate webhook token": "Generate webhook token",
+  "Generating…": "Generating…",
+  "Rotate webhook token": "Rotate webhook token",
+  "Rotating…": "Rotating…",
+  "Rotating generates a new token and keeps previous tokens accepted for 24 hours.":
+    "Rotating generates a new token and keeps previous tokens accepted for 24 hours.",
+  "Replacing this token automatically keeps the previous one accepted for 24 hours.":
+    "Replacing this token automatically keeps the previous one accepted for 24 hours.",
+  "Replacing this secret automatically keeps the previous one accepted for 24 hours.":
+    "Replacing this secret automatically keeps the previous one accepted for 24 hours.",
+  "Webhook token generated": "Webhook token generated",
+  "Webhook token rotated": "Webhook token rotated",
+  "Retiring webhook token revoked": "Retiring webhook token revoked",
+  "Retiring webhook secret revoked": "Retiring webhook secret revoked",
 } as const

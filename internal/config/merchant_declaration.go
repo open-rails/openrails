@@ -108,9 +108,32 @@ func ValidatePSPKeys(psp string, p billing.PSPConfig) error {
 	}
 	for name, value := range p.Secrets {
 		value = strings.TrimSpace(value)
-		if key := strings.ToLower(strings.TrimSpace(name)); d.Rail == models.RailCCBill && value != "" && (key == "webhook_token" || key == "webhook_token_previous") {
+		key := strings.ToLower(strings.TrimSpace(name))
+		if key == "webhook_token_previous" || key == "webhook_signing_secret_previous" {
+			return fmt.Errorf("psps.%s.secrets.%s was removed; declare rotated-out secrets under retiring_webhook_secrets", psp, key)
+		}
+		if d.Rail == models.RailCCBill && value != "" && key == "webhook_token" {
 			if err := rails.ValidateCCBillWebhookToken(value); err != nil {
 				return fmt.Errorf("psps.%s.secrets.%s %w", psp, key, err)
+			}
+		}
+	}
+	if len(p.RetiringWebhookSecrets) > 0 {
+		if d.WebhookSecretKey == "" {
+			return fmt.Errorf("psps.%s: a %s PSP has no retiring_webhook_secrets", psp, d.Rail)
+		}
+		for i, r := range p.RetiringWebhookSecrets {
+			val := strings.TrimSpace(r.Value)
+			if val == "" {
+				return fmt.Errorf("psps.%s.retiring_webhook_secrets[%d].value is required", psp, i)
+			}
+			if r.ExpiresAt.IsZero() {
+				return fmt.Errorf("psps.%s.retiring_webhook_secrets[%d].expires_at (RFC 3339) is required", psp, i)
+			}
+			if d.ValidateCredential != nil {
+				if err := d.ValidateCredential(d.WebhookSecretKey, val); err != nil {
+					return fmt.Errorf("psps.%s.retiring_webhook_secrets[%d].value %w", psp, i, err)
+				}
 			}
 		}
 	}

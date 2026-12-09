@@ -135,8 +135,11 @@ func TestCCBillWebhookToken(t *testing.T) {
 	})
 	t.Run("OR-J28-S18/a-rotated-out-webhook-token-verifies-only-inside-its-overlap", func(t *testing.T) {
 		a := ccbillTokenWorld(t, func(w *world, psp *embedded.CCBillPSP) {
-			psp.WebhookToken, psp.WebhookTokenPrevious = ccbillToken, ccbillPreviousToken
-			psp.WebhookOverlapExpiresAt = w.clock.Now().Add(time.Hour)
+			psp.WebhookToken = ccbillToken
+			psp.RetiringWebhookSecrets = []billing.RetiringSecret{{
+				Value:     ccbillPreviousToken,
+				ExpiresAt: w.clock.Now().Add(time.Hour),
+			}}
 		})
 		status, body := ccbillProbe(t, a, ccbillPreviousToken)
 		require.Equal(t, http.StatusOK, status, body)
@@ -220,7 +223,10 @@ func TestCCBillWebhookToken(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, "CCBill's own delivery through Cloudflare is taken: %s", body)
 	})
 	t.Run("OR-J28-S23/rotating-the-webhook-token-over-the-api-keeps-the-old-one-for-its-overlap", func(t *testing.T) {
-		const next = "critical-ccbill-rotated-token-0123456789"
+		const (
+			second = "critical-ccbill-rotated-token-0123456789"
+			third  = "critical-ccbill-third-token-0123456789ab"
+		)
 		dataLink := ccbillmock.New()
 		t.Cleanup(dataLink.Close)
 		a, _ := newPSPWorld(t, func(w *world) {
@@ -231,19 +237,76 @@ func TestCCBillWebhookToken(t *testing.T) {
 			PSPAccount: billing.PSPAccount{ClientAccnum: "999999", ClientSubacc: "0000"}, Credentials: map[string]string{"salt": "critical-ccbill-salt",
 				"datalink_username": "critical-datalink", "datalink_password": "critical-datalink-password", "webhook_token": ccbillToken}})
 		require.NoError(t, err)
+		require.NotNil(t, psp.WebhookSecretRing)
+		require.NotNil(t, psp.WebhookSecretRing.Current)
+		require.Equal(t, "…6789", psp.WebhookSecretRing.Current.Hint)
+
 		_, err = invoke[*billing.PSP](t.Context(), a.alphaRemote, "UpdatePSP", psp.ID, billing.UpdatePSPParams{Credentials: map[string]string{"webhook_token_previous": ccbillPreviousToken}})
 		status, _ := refusalCode(t, err)
-		require.Equal(t, http.StatusBadRequest, status, "the previous token is kept by rotation, never supplied")
-		_, err = invoke[*billing.PSP](t.Context(), a.alphaRemote, "UpdatePSP", psp.ID, billing.UpdatePSPParams{Credentials: map[string]string{"webhook_token": next}})
+		require.Equal(t, http.StatusBadRequest, status, "removed webhook_token_previous slot must be refused")
+
+		// First rotation: ccbillToken -> second.
+		rotated1, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "UpdatePSP", psp.ID, billing.UpdatePSPParams{
+			ExpectedRevision: &psp.Revision,
+			Credentials:      map[string]string{"webhook_token": second},
+		})
 		require.NoError(t, err)
-		for _, token := range []string{ccbillToken, next} {
+		require.NotNil(t, rotated1.WebhookSecretRing)
+		require.Len(t, rotated1.WebhookSecretRing.Retiring, 1)
+
+		// Second rotation within 24h: second -> third; ALL THREE tokens stay valid!
+		a.clock.Advance(time.Hour)
+		rotated2, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "UpdatePSP", psp.ID, billing.UpdatePSPParams{
+			ExpectedRevision: &rotated1.Revision,
+			Credentials:      map[string]string{"webhook_token": third},
+		})
+		require.NoError(t, err)
+		require.NotNil(t, rotated2.WebhookSecretRing)
+		require.Equal(t, "…89ab", rotated2.WebhookSecretRing.Current.Hint)
+		require.Len(t, rotated2.WebhookSecretRing.Retiring, 2)
+		secondRetiringID := rotated2.WebhookSecretRing.Retiring[0].ID
+
+		for _, token := range []string{ccbillToken, second, third} {
 			status, body := ccbillProbe(t, a, token)
 			require.Equal(t, http.StatusOK, status, body)
 		}
-		a.clock.Advance(24 * time.Hour)
-		status, body := ccbillProbe(t, a, ccbillToken)
+
+		// Revoking current is refused 400; revoking unknown ID is refused 404.
+		_, err = invoke[*billing.PSP](t.Context(), a.alphaRemote, "UpdatePSP", psp.ID, billing.UpdatePSPParams{
+			ExpectedRevision:      &rotated2.Revision,
+			RevokeWebhookSecretID: rotated2.WebhookSecretRing.Current.ID,
+		})
+		status, _ = refusalCode(t, err)
+		require.Equal(t, http.StatusBadRequest, status, "current token cannot be revoked directly")
+
+		_, err = invoke[*billing.PSP](t.Context(), a.alphaRemote, "UpdatePSP", psp.ID, billing.UpdatePSPParams{
+			ExpectedRevision:      &rotated2.Revision,
+			RevokeWebhookSecretID: "sec_missing",
+		})
+		status, _ = refusalCode(t, err)
+		require.Equal(t, http.StatusNotFound, status, "unknown retiring token ID returns 404")
+
+		// Revoking ONLY second invalidates second while keeping third (current) and ccbillToken (retiring) valid.
+		revoked, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "UpdatePSP", psp.ID, billing.UpdatePSPParams{
+			ExpectedRevision:      &rotated2.Revision,
+			RevokeWebhookSecretID: secondRetiringID,
+		})
+		require.NoError(t, err)
+		require.NotNil(t, revoked.WebhookSecretRing)
+		require.Len(t, revoked.WebhookSecretRing.Retiring, 1)
+
+		status, body := ccbillProbe(t, a, second)
 		requireInvalidToken(t, status, body)
-		status, body = ccbillProbe(t, a, next)
+		for _, token := range []string{ccbillToken, third} {
+			status, body = ccbillProbe(t, a, token)
+			require.Equal(t, http.StatusOK, status, body)
+		}
+
+		// Advancing 23h reaches ccbillToken's 24h expiry; only third stays valid.
+		a.clock.Advance(23 * time.Hour)
+		status, body = ccbillProbe(t, a, ccbillToken)
+		requireInvalidToken(t, status, body)
+		status, body = ccbillProbe(t, a, third)
 		require.Equal(t, http.StatusOK, status, body)
 	})
 	t.Run("OR-J28-S27/a-declared-source-never-sends-a-live-accounts-webhook-and-is-checked-before-the-body", func(t *testing.T) {

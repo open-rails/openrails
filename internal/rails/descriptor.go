@@ -339,7 +339,7 @@ func ValidateCCBillWebhookToken(token string) error {
 }
 
 func ccbillValidateCredential(key, value string) error {
-	if key == "webhook_token" || key == "webhook_token_previous" {
+	if key == "webhook_token" {
 		return ValidateCCBillWebhookToken(value)
 	}
 	return nil
@@ -351,7 +351,7 @@ func stripeValidateCredential(key, value string) error {
 		if !strings.HasPrefix(value, "sk_") && !strings.HasPrefix(value, "rk_") {
 			return errors.New("invalid_format")
 		}
-	case "webhook_signing_secret", "webhook_signing_secret_thin", "webhook_signing_secret_previous":
+	case "webhook_signing_secret", "webhook_signing_secret_thin":
 		if !strings.HasPrefix(value, "whsec_") {
 			return errors.New("invalid_format")
 		}
@@ -378,10 +378,8 @@ var descriptors = []Descriptor{
 		"", // CancelPortalURL
 		// A custodian's API key is not an NMI credential: it lives under
 		// custodians/<kind>/<environment>/<account_id>/api_key.
-		// webhook_signing_secret_previous verifies only until
-		// webhook_overlap_expires_at.
-		[]CredentialKey{{"security_key", true, true}, {"webhook_signing_secret", true, true}, {"webhook_signing_secret_previous", true, false}},
-		[]string{"tokenization_key", "tokenization_url", "webhook_overlap_expires_at", "dispute_ratio_limit"},
+		[]CredentialKey{{"security_key", true, true}, {"webhook_signing_secret", true, true}},
+		[]string{"tokenization_key", "tokenization_url", "dispute_ratio_limit"},
 		true,                                // OneOffSale (direct gateway sale)
 		NewSubscriptionEngine,               // saved vault card charged by OpenRails
 		true,                                // ServerCardEntry (Direct Post customer_vault=add_customer)
@@ -439,10 +437,9 @@ var descriptors = []Descriptor{
 		autoBilledAlways,
 		cancelDestructive, // DataLink SMS cancel: no resume API, access rides the paid runway
 		"",                // CancelPortalURL (cancels happen on our site)
-		// webhook_token is the webhook URL's last segment; webhook_token_previous
-		// verifies only until webhook_overlap_expires_at.
-		[]CredentialKey{{"salt", true, true}, {"datalink_username", true, false}, {"datalink_password", true, false}, {"webhook_token", true, false}, {"webhook_token_previous", true, false}},
-		[]string{"webhook_overlap_expires_at", "require_webhook_token", "dispute_ratio_limit"},
+		// webhook_token is the webhook URL's last segment.
+		[]CredentialKey{{"salt", true, true}, {"datalink_username", true, false}, {"datalink_password", true, false}, {"webhook_token", true, false}},
+		[]string{"require_webhook_token", "dispute_ratio_limit"},
 		false,                       // OneOffSale
 		NewSubscriptionHostedForm,   // an invoice's FlexForm sale; CCBill bills it
 		false,                       // ServerCardEntry (CCBill's own page takes the card)
@@ -485,10 +482,8 @@ var descriptors = []Descriptor{
 		autoBilledNever,
 		stripeCancelMode, // cancel_at_period_end while paid up, else ended now
 		"",               // CancelPortalURL
-		// webhook_signing_secret_previous keeps events queued on the rotated-out
-		// endpoint verifying, never past webhook_overlap_expires_at.
-		[]CredentialKey{{"secret_key", true, true}, {"webhook_signing_secret", true, true}, {"webhook_signing_secret_thin", true, false}, {"webhook_signing_secret_previous", true, false}},
-		[]string{"publishable_key", "webhook_overlap_expires_at", "dispute_ratio_limit"},
+		[]CredentialKey{{"secret_key", true, true}, {"webhook_signing_secret", true, true}, {"webhook_signing_secret_thin", true, false}},
+		[]string{"publishable_key", "dispute_ratio_limit"},
 		true,                     // OneOffSale
 		NewSubscriptionEngine,    // saved PaymentMethod charged by OpenRails
 		false,                    // ServerCardEntry (Stripe's own fields take the card)

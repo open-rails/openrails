@@ -68,15 +68,12 @@ func (r *Rail) CheckCandidate(ctx context.Context, req rails.WebhookRequest, can
 
 func webhookSigningSecrets(creds merchants.StripeCredentials) []string {
 	var secrets []string
-	if s := strings.TrimSpace(creds.WebhookSigningSecret); s != "" {
+	if creds.WebhookSigningRing != nil {
+		secrets = append(secrets, creds.WebhookSigningRing.ActiveValues(creds.Now)...)
+	} else if s := strings.TrimSpace(creds.WebhookSigningSecret); s != "" {
 		secrets = append(secrets, s)
 	}
 	if s := strings.TrimSpace(creds.WebhookSigningThin); s != "" {
-		secrets = append(secrets, s)
-	}
-	// Through an api_version rollover the superseded endpoint keeps delivering
-	// with the previous secret; accepting it keeps the rollover gapless.
-	if s := strings.TrimSpace(creds.WebhookSigningPrevious); s != "" {
 		secrets = append(secrets, s)
 	}
 	return secrets

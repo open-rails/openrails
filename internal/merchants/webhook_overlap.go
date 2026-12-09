@@ -1,26 +1,21 @@
 package merchants
 
 import (
-	"slices"
+	"strings"
 	"time"
 
 	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/rails"
-	"github.com/open-rails/openrails/internal/shared/apperr"
+	"github.com/open-rails/openrails/internal/secretset"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
-// SEC-29: a rotated-out webhook signing secret verifies only until an explicit
-// expiry, the PSP's webhook_overlap_expires_at setting. Rotation records it; a
-// declared previous secret must carry it too. No expiry, or an unparsable one,
-// means the old secret is refused.
-const WebhookOverlapExpiresKey = "webhook_overlap_expires_at"
-
-// A rotated-out PSP webhook signing secret keeps verifying for 24 h, so
-// callbacks signed before the rotation don't fail; retire_webhook_overlap
-// ends it early.
+// A rotated-out PSP webhook signing secret or token keeps verifying for 24 h,
+// so callbacks signed before the rotation don't fail; revoke_webhook_secret_id
+// ends a retiring entry early.
 const webhookSecretOverlap = 24 * time.Hour
 
 // A managed Stripe endpoint's outgoing secret keeps verifying for a week.
@@ -41,38 +36,67 @@ func (s *Service) now() time.Time {
 	return timeutil.FirstClock(s.clock).Now()
 }
 
-// overlapOpen reports whether the PSP's rotated-out webhook secret still
-// verifies.
-func (s *Service) overlapOpen(scope PSPScope) bool {
-	return !scope.WebhookOverlapUntil.IsZero() && s.now().Before(scope.WebhookOverlapUntil)
-}
-
-// webhookSecretKey is the rail's webhook secret slot, which rotation keeps
-// verifying as its _previous slot; "" when the rail keeps none.
-func webhookSecretKey(rail string) (current, previous string) {
+// webhookSecretKey is the rail's rotating webhook secret slot; "" when the rail
+// has none.
+func webhookSecretKey(rail string) string {
 	if m, ok := rails.As[rails.WebhookOverlapMatcher](rails.DefaultStatic(), models.Rail(rail)); ok {
-		return m.WebhookSecretKey(), m.PreviousWebhookSecretKey()
+		return m.WebhookSecretKey()
 	}
-	return "", ""
+	return ""
 }
 
-// PreviousWebhookSecretKeys names the webhook secret slots retained during rotation.
-var PreviousWebhookSecretKeys = func() []string {
-	var out []string
-	for _, m := range rails.WithCapability[rails.WebhookOverlapMatcher](rails.DefaultStatic()) {
-		if prev := m.PreviousWebhookSecretKey(); prev != "" && !slices.Contains(out, prev) {
-			out = append(out, prev)
+// resolveWebhookRing returns a deep copy of p's webhook secret ring synced with
+// p.Secrets[webhookKey] and any file-declared RetiringWebhookSecrets. Returns
+// nil when the rail has no rotating webhook secret or none is configured.
+func resolveWebhookRing(p merchantdocs.PSP, updatedAt time.Time) *secretset.Ring {
+	key := webhookSecretKey(p.Rail)
+	if key == "" {
+		return nil
+	}
+	ring := p.WebhookSecretRing.Clone()
+	if ring == nil {
+		ring = &secretset.Ring{}
+	}
+	scope := p.Rail + ":" + p.AccountID
+	created := updatedAt.UTC().Truncate(time.Microsecond)
+	secretVal := strings.TrimSpace(p.Secrets[key])
+	if secretVal != "" {
+		if ring.Current == nil || strings.TrimSpace(ring.Current.Value) != secretVal {
+			ring.Current = &secretset.Entry{
+				ID:        secretset.DeterministicEntryID(scope+":current", secretVal),
+				Value:     secretVal,
+				Hint:      secretset.MaskHint(secretVal),
+				CreatedAt: created,
+			}
+		} else {
+			if ring.Current.ID == "" {
+				ring.Current.ID = secretset.DeterministicEntryID(scope+":current", secretVal)
+			}
+			if ring.Current.Hint == "" {
+				ring.Current.Hint = secretset.MaskHint(secretVal)
+			}
+		}
+	} else {
+		ring.Current = nil
+	}
+	if len(ring.Retiring) == 0 && len(p.RetiringWebhookSecrets) > 0 {
+		for _, r := range p.RetiringWebhookSecrets {
+			val := strings.TrimSpace(r.Value)
+			if val == "" || r.ExpiresAt.IsZero() {
+				continue
+			}
+			exp := r.ExpiresAt.UTC().Truncate(time.Microsecond)
+			ring.Retiring = append(ring.Retiring, secretset.Entry{
+				ID:        secretset.DeterministicEntryID(scope+":retiring:"+exp.Format(time.RFC3339Nano), val),
+				Value:     val,
+				Hint:      secretset.MaskHint(val),
+				CreatedAt: created,
+				ExpiresAt: &exp,
+			})
 		}
 	}
-	return out
-}()
-
-// suppliedPrevious refuses a _previous webhook secret: rotation retains it.
-func suppliedPrevious(credentials map[string]string) error {
-	for _, key := range PreviousWebhookSecretKeys {
-		if _, supplied := credentials[key]; supplied {
-			return apperr.Invalidf("%s is retained by rotation and cannot be supplied", key).WithParam("credentials")
-		}
+	if ring.IsEmpty() {
+		return nil
 	}
-	return nil
+	return ring
 }

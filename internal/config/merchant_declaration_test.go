@@ -81,3 +81,71 @@ func TestParseMerchantDocumentYAMLGuard(t *testing.T) {
 		}
 	})
 }
+
+func TestParseMerchantDocumentWebhookSecretRingAndRetiring(t *testing.T) {
+	t.Run("refuses Vault-only webhook_secret_ring in YAML declarations", func(t *testing.T) {
+		raw := `
+slug: acme
+display_name: Acme
+psps:
+  stripe:
+    rail: stripe
+    account_id: acct_123
+    webhook_secret_ring:
+      current:
+        id: sec_1
+        value: whsec_curr
+        hint: "…curr"
+        created_at: "2026-12-08T12:00:00Z"
+    secrets:
+      secret_key: sk_test_123
+      webhook_signing_secret: whsec_curr
+`
+		_, _, err := ParseMerchantDocument([]byte(raw))
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "retiring_webhook_secrets")
+	})
+
+	t.Run("refuses removed webhook_overlap_expires_at in YAML declarations", func(t *testing.T) {
+		raw := `
+slug: acme
+display_name: Acme
+psps:
+  stripe:
+    rail: stripe
+    account_id: acct_123
+    webhook_overlap_expires_at: "2026-12-09T12:00:00Z"
+    secrets:
+      secret_key: sk_test_123
+      webhook_signing_secret: whsec_curr
+`
+		_, _, err := ParseMerchantDocument([]byte(raw))
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "retiring_webhook_secrets")
+	})
+
+	t.Run("accepts retiring_webhook_secrets with quoted and unquoted RFC3339 timestamps", func(t *testing.T) {
+		raw := `
+slug: acme
+display_name: Acme
+psps:
+  stripe:
+    rail: stripe
+    account_id: acct_123
+    retiring_webhook_secrets:
+      - value: whsec_old_1
+        expires_at: "2026-12-09T12:00:00Z"
+      - value: whsec_old_2
+        expires_at: 2026-12-10T12:00:00Z
+    secrets:
+      secret_key: sk_test_123
+      webhook_signing_secret: whsec_curr
+`
+		doc, ignored, err := ParseMerchantDocument([]byte(raw))
+		require.NoError(t, err)
+		require.Empty(t, ignored)
+		require.Len(t, doc.PSPs["stripe"].RetiringWebhookSecrets, 2)
+		require.Equal(t, "whsec_old_1", doc.PSPs["stripe"].RetiringWebhookSecrets[0].Value)
+		require.Equal(t, "whsec_old_2", doc.PSPs["stripe"].RetiringWebhookSecrets[1].Value)
+	})
+}

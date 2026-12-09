@@ -459,6 +459,10 @@ func (w *yamlWriter) psps(depth int) {
 			if doc == "" {
 				w.missing = append(w.missing, t.Name()+"."+f.Name)
 			}
+			if !scalar(deref(f.Type)) {
+				w.value(tag, doc, f.Type, depth+1, map[reflect.Type]bool{})
+				continue
+			}
 			value := zero(f.Type)
 			if f.Type == reflect.TypeFor[*bool]() {
 				value = "true" // a declaration's *bool is on when absent

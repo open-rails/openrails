@@ -95,10 +95,9 @@ type CredentialFingerprinter interface {
 }
 
 // WebhookOverlapMatcher names the webhook secret slot retained during key
-// rotation and its previous-secret slot.
+// rotation.
 type WebhookOverlapMatcher interface {
 	WebhookSecretKey() string
-	PreviousWebhookSecretKey() string
 }
 
 // BrowserPublicSetting is ONE PSP settings key that is public by nature and

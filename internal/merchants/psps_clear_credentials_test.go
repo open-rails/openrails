@@ -12,6 +12,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/merchantdocs"
+	"github.com/open-rails/openrails/internal/secretset"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -64,20 +65,21 @@ func TestNormalizeClearCredentials(t *testing.T) {
 }
 
 func TestClearCredentialsHelper(t *testing.T) {
-	t.Run("clearing NMI security_key marks required account + validation cleared and preserves webhook secret and settings", func(t *testing.T) {
-		exp := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC).Format(time.RFC3339Nano)
+	t.Run("clearing NMI security_key marks required account + validation cleared and preserves webhook secret ring and settings", func(t *testing.T) {
+		exp := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+		ring := &secretset.Ring{
+			Current:  &secretset.Entry{ID: "sec_curr", Value: "whsec_curr", Hint: secretset.MaskHint("whsec_curr"), CreatedAt: exp.Add(-time.Hour)},
+			Retiring: []secretset.Entry{{ID: "sec_prev", Value: "whsec_prev", Hint: secretset.MaskHint("whsec_prev"), CreatedAt: exp.Add(-2 * time.Hour), ExpiresAt: &exp}},
+		}
 		doc := merchantdocs.PSP{
-			Rail:        "nmi",
-			Environment: "test",
-			AccountID:   "gw_clear_unit",
-			Settings: map[string]any{
-				"tokenization_key":       "pub_tok_123",
-				WebhookOverlapExpiresKey: exp,
-			},
+			Rail:              "nmi",
+			Environment:       "test",
+			AccountID:         "gw_clear_unit",
+			Settings:          map[string]any{"tokenization_key": "pub_tok_123"},
+			WebhookSecretRing: ring,
 			Secrets: map[string]string{
-				"security_key":                    "sec_live_do_not_leak",
-				"webhook_signing_secret":          "whsec_curr",
-				"webhook_signing_secret_previous": "whsec_prev",
+				"security_key":           "sec_live_do_not_leak",
+				"webhook_signing_secret": "whsec_curr",
 			},
 		}
 		clearedAccount, clearedValidation := clearCredentials(&doc, []string{"security_key"})
@@ -85,29 +87,31 @@ func TestClearCredentialsHelper(t *testing.T) {
 		require.True(t, clearedValidation)
 		require.NotContains(t, doc.Secrets, "security_key")
 		require.Equal(t, "whsec_curr", doc.Secrets["webhook_signing_secret"])
-		require.Equal(t, "whsec_prev", doc.Secrets["webhook_signing_secret_previous"])
+		require.NotNil(t, doc.WebhookSecretRing)
+		require.Len(t, doc.WebhookSecretRing.Retiring, 1)
 		require.Equal(t, "pub_tok_123", doc.Settings["tokenization_key"])
-		require.Equal(t, exp, doc.Settings[WebhookOverlapExpiresKey])
 	})
 
-	t.Run("clearing primary webhook secret clears overlap secret and expiry without marking account cleared", func(t *testing.T) {
+	t.Run("clearing primary webhook secret clears entire webhook secret ring without marking account cleared", func(t *testing.T) {
+		exp := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 		doc := merchantdocs.PSP{
 			Rail:        "stripe",
 			Environment: "test",
 			AccountID:   "acct_clear_unit",
-			Settings: map[string]any{
-				WebhookOverlapExpiresKey: time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC).Format(time.RFC3339Nano),
+			WebhookSecretRing: &secretset.Ring{
+				Current:  &secretset.Entry{ID: "sec_curr", Value: "whsec_curr", Hint: secretset.MaskHint("whsec_curr"), CreatedAt: exp.Add(-time.Hour)},
+				Retiring: []secretset.Entry{{ID: "sec_prev", Value: "whsec_prev", Hint: secretset.MaskHint("whsec_prev"), CreatedAt: exp.Add(-2 * time.Hour), ExpiresAt: &exp}},
 			},
 			Secrets: map[string]string{
-				"secret_key":                      "sk_test_keep",
-				"webhook_signing_secret":          "whsec_curr",
-				"webhook_signing_secret_previous": "whsec_prev",
+				"secret_key":             "sk_test_keep",
+				"webhook_signing_secret": "whsec_curr",
 			},
 		}
 		clearedAccount, clearedValidation := clearCredentials(&doc, []string{"webhook_signing_secret"})
 		require.False(t, clearedAccount)
 		require.False(t, clearedValidation)
 		require.Equal(t, map[string]string{"secret_key": "sk_test_keep"}, doc.Secrets)
+		require.Nil(t, doc.WebhookSecretRing)
 		require.Nil(t, doc.Settings)
 	})
 
@@ -182,6 +186,26 @@ func TestValidatePSPDocumentCCBillDataLinkPairing(t *testing.T) {
 		err := validatePSPDocument("ccbill-bad", doc, merchantdocs.Set{})
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "datalink_username and datalink_password")
+	})
+
+	t.Run("invalid retiring webhook secrets refused", func(t *testing.T) {
+		doc := base
+		doc.Secrets = map[string]string{"salt": "s"}
+		doc.RetiringWebhookSecrets = []billing.RetiringSecret{{Value: "too-short", ExpiresAt: time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)}}
+		err := validatePSPDocument("ccbill-bad-retiring", doc, merchantdocs.Set{})
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "retiring_webhook_secrets")
+
+		doc.RetiringWebhookSecrets = []billing.RetiringSecret{{Value: "valid-ccbill-webhook-token-01234567890123"}}
+		err = validatePSPDocument("ccbill-missing-expiry", doc, merchantdocs.Set{})
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "expires_at")
+
+		doc.RetiringWebhookSecrets = []billing.RetiringSecret{{
+			Value:     "valid-ccbill-webhook-token-01234567890123",
+			ExpiresAt: time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC),
+		}}
+		require.NoError(t, validatePSPDocument("ccbill-valid-retiring", doc, merchantdocs.Set{}))
 	})
 }
 

@@ -1,11 +1,14 @@
 package config
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/goccy/go-yaml"
 
@@ -13,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/rails"
+	"github.com/open-rails/openrails/internal/secretset"
 	"github.com/open-rails/openrails/internal/shippingproviders"
 	"github.com/open-rails/openrails/internal/taxproviders"
 )
@@ -36,13 +40,23 @@ type PSPDocument struct {
 	// Settings are the rail's other fields.
 	Settings map[string]any
 	Secrets  map[string]string
+	// RetiringWebhookSecrets holds file-declared rotated-out webhook secrets
+	// with individual expiries.
+	RetiringWebhookSecrets []billing.RetiringSecret
+	// WebhookSecretRing holds the full rotating webhook secret ring in Vault
+	// documents.
+	WebhookSecretRing *secretset.Ring
 }
 
 // PSPDocumentFields are the fields a PSP document on rail takes.
 func PSPDocumentFields(rail models.Rail) []string {
 	d, _ := rails.Lookup(rail)
 	out := append([]string{"rail", "environment", "archived", "takes_new_payments"}, d.Fields...)
-	return append(append(out, d.SettingKeys...), "secrets")
+	out = append(out, d.SettingKeys...)
+	if d.WebhookSecretKey != "" {
+		out = append(out, "retiring_webhook_secrets", "webhook_secret_ring")
+	}
+	return append(out, "secrets")
 }
 
 // DecodePSPDocument reads a PSP document, refusing a field its rail does not
@@ -81,6 +95,12 @@ func DecodePSPDocument(fields map[string]any) (PSPDocument, error) {
 			d.TakesNewPayments, err = documentBool(key, value)
 		case key == "secrets":
 			d.Secrets, err = documentSecrets(value)
+		case key == "webhook_overlap_expires_at":
+			return d, fmt.Errorf("webhook_overlap_expires_at was removed; declare rotated-out secrets under retiring_webhook_secrets")
+		case key == "retiring_webhook_secrets" && desc.WebhookSecretKey != "":
+			d.RetiringWebhookSecrets, err = documentRetiringSecrets(value)
+		case key == "webhook_secret_ring" && desc.WebhookSecretKey != "":
+			d.WebhookSecretRing, err = documentSecretRing(value)
 		case slices.Contains(desc.AccountFields, key):
 			account[key], err = documentString(fields, key)
 		case key == "custodian":
@@ -126,6 +146,12 @@ func (d PSPDocument) Fields() map[string]any {
 	}
 	if !d.TakesNewPayments {
 		out["takes_new_payments"] = false
+	}
+	if len(d.RetiringWebhookSecrets) > 0 {
+		out["retiring_webhook_secrets"] = d.RetiringWebhookSecrets
+	}
+	if d.WebhookSecretRing != nil && !d.WebhookSecretRing.IsEmpty() {
+		out["webhook_secret_ring"] = d.WebhookSecretRing
 	}
 	if len(d.Secrets) > 0 {
 		out["secrets"] = d.Secrets
@@ -193,11 +219,24 @@ func pspFromDocument(fields map[string]any) (billing.PSPConfig, error) {
 	if err != nil {
 		return billing.PSPConfig{}, err
 	}
+	if d.WebhookSecretRing != nil {
+		return billing.PSPConfig{}, fmt.Errorf("webhook_secret_ring is Vault-managed storage; declare rotated-out secrets under retiring_webhook_secrets")
+	}
 	var takes *bool
 	if !d.TakesNewPayments {
 		takes = &d.TakesNewPayments
 	}
-	return billing.PSPConfig{Rail: billing.Rail(d.Rail), Environment: billing.Environment(d.Environment), AccountID: d.AccountID, CardVault: d.Custodian, Archived: d.Archived, TakesNewPayments: takes, Settings: d.Settings, Secrets: d.Secrets}, nil
+	return billing.PSPConfig{
+		Rail:                   billing.Rail(d.Rail),
+		Environment:            billing.Environment(d.Environment),
+		AccountID:              d.AccountID,
+		CardVault:              d.Custodian,
+		Archived:               d.Archived,
+		TakesNewPayments:       takes,
+		Settings:               d.Settings,
+		Secrets:                d.Secrets,
+		RetiringWebhookSecrets: d.RetiringWebhookSecrets,
+	}, nil
 }
 
 // decodePSPConfig reads a PSP's flat document.
@@ -217,7 +256,17 @@ func decodePSPConfig(p *billing.PSPConfig, raw []byte) error {
 // encodePSPConfig writes a PSP's flat document.
 func encodePSPConfig(p billing.PSPConfig) ([]byte, error) {
 	first := append([]string{"rail", "environment"}, rails.AccountFields(models.Rail(p.Rail))...)
-	return yaml.Marshal(orderedFields(PSPDocument{Rail: string(p.Rail), Environment: string(p.Environment), AccountID: p.AccountID, Custodian: p.CardVault, Archived: p.Archived, TakesNewPayments: p.NewPayments(), Settings: p.Settings, Secrets: p.Secrets}.Fields(), first...))
+	return yaml.Marshal(orderedFields(PSPDocument{
+		Rail:                   string(p.Rail),
+		Environment:            string(p.Environment),
+		AccountID:              p.AccountID,
+		Custodian:              p.CardVault,
+		Archived:               p.Archived,
+		TakesNewPayments:       p.NewPayments(),
+		Settings:               p.Settings,
+		Secrets:                p.Secrets,
+		RetiringWebhookSecrets: p.RetiringWebhookSecrets,
+	}.Fields(), first...))
 }
 
 // CustodianDocument is a custodian as its document spells it.
@@ -666,4 +715,82 @@ func documentSecrets(value any) (map[string]string, error) {
 		}
 	}
 	return out, nil
+}
+
+func documentRetiringSecrets(value any) ([]billing.RetiringSecret, error) {
+	if value == nil {
+		return nil, nil
+	}
+	list, ok := value.([]any)
+	if !ok {
+		return nil, fmt.Errorf("retiring_webhook_secrets must be a list of {value, expires_at} entries")
+	}
+	out := make([]billing.RetiringSecret, 0, len(list))
+	for i, item := range list {
+		entry, ok := item.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("retiring_webhook_secrets[%d] must be an object with value and expires_at", i)
+		}
+		var val string
+		var expires time.Time
+		for _, k := range slices.Sorted(maps.Keys(entry)) {
+			switch k {
+			case "value":
+				s, err := documentString(entry, "value")
+				if err != nil {
+					return nil, fmt.Errorf("retiring_webhook_secrets[%d].%w", i, err)
+				}
+				val = strings.TrimSpace(s)
+			case "expires_at":
+				switch raw := entry["expires_at"].(type) {
+				case nil:
+				case time.Time:
+					if !raw.IsZero() {
+						expires = raw.UTC().Truncate(time.Microsecond)
+					}
+				case string:
+					raw = strings.TrimSpace(raw)
+					if raw != "" {
+						parsed, err := time.Parse(time.RFC3339, raw)
+						if err != nil {
+							return nil, fmt.Errorf("retiring_webhook_secrets[%d].expires_at must be RFC 3339", i)
+						}
+						expires = parsed.UTC().Truncate(time.Microsecond)
+					}
+				default:
+					return nil, fmt.Errorf("retiring_webhook_secrets[%d].expires_at must be an RFC 3339 timestamp", i)
+				}
+			default:
+				return nil, fmt.Errorf("retiring_webhook_secrets[%d] has unknown field %q (takes value, expires_at)", i, k)
+			}
+		}
+		if val == "" && expires.IsZero() {
+			continue
+		}
+		out = append(out, billing.RetiringSecret{Value: val, ExpiresAt: expires})
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
+}
+
+func documentSecretRing(value any) (*secretset.Ring, error) {
+	if value == nil {
+		return nil, nil
+	}
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return nil, fmt.Errorf("webhook_secret_ring: %w", err)
+	}
+	var ring secretset.Ring
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&ring); err != nil {
+		return nil, fmt.Errorf("webhook_secret_ring: %w", err)
+	}
+	if ring.IsEmpty() {
+		return nil, nil
+	}
+	return &ring, nil
 }

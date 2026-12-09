@@ -17,6 +17,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/internal/secretset"
 )
 
 // Merchant is the merchant document: what an operator sets on the merchant
@@ -86,8 +87,10 @@ type PSP struct {
 	// refunds and takes webhooks.
 	TakesNewPayments bool
 	// Settings are the rail's other fields.
-	Settings map[string]any
-	Secrets  map[string]string
+	Settings               map[string]any
+	Secrets                map[string]string
+	RetiringWebhookSecrets []billing.RetiringSecret
+	WebhookSecretRing      *secretset.Ring
 }
 
 // MarshalJSON writes the flat document.

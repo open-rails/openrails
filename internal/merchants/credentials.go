@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -20,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/rails"
+	"github.com/open-rails/openrails/internal/secretset"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
@@ -36,23 +38,26 @@ type StripeCredentials struct {
 	SecretKey            string
 	WebhookSigningSecret string
 	WebhookSigningThin   string
-	// WebhookSigningPrevious is the outgoing secret during an api_version
-	// rollover. Both endpoints deliver through the overlap, so inbound
-	// verification must accept both secrets.
-	WebhookSigningPrevious string
+	// WebhookSigningRing holds the current signing secret and any unexpired
+	// retiring signing secrets still accepted during overlap.
+	WebhookSigningRing *secretset.Ring
+	Now                time.Time
 }
 
 func (s *Service) stripeCredentials(scope PSPScope) StripeCredentials {
-	creds := StripeCredentials{
+	ring := scope.WebhookRing()
+	current := scope.Secret("webhook_signing_secret")
+	if current == "" && ring != nil && ring.Current != nil {
+		current = strings.TrimSpace(ring.Current.Value)
+	}
+	return StripeCredentials{
 		AccountID:            scope.AccountID,
 		SecretKey:            scope.Secret("secret_key"),
-		WebhookSigningSecret: scope.Secret("webhook_signing_secret"),
+		WebhookSigningSecret: current,
 		WebhookSigningThin:   scope.Secret("webhook_signing_secret_thin"),
+		WebhookSigningRing:   ring,
+		Now:                  s.now(),
 	}
-	if s.overlapOpen(scope) {
-		creds.WebhookSigningPrevious = scope.Secret("webhook_signing_secret_previous")
-	}
-	return creds
 }
 
 // activePSPsNoted is the active PSP count last logged per merchant rail.
@@ -226,17 +231,28 @@ func (s *Service) PSPScopeByAccountID(ctx context.Context, id billing.MerchantID
 }
 
 // NMIWebhookSecrets are the secrets an NMI webhook may be signed with: the
-// current one and, only during its bounded overlap, the previous one.
+// current secret and any unexpired retiring secrets in the ring.
 type NMIWebhookSecrets struct {
-	Current, Previous string
+	Ring *secretset.Ring
+	Now  time.Time
+}
+
+// ActiveValues returns the current signing secret followed by any unexpired
+// retiring secrets.
+func (k NMIWebhookSecrets) ActiveValues() []string {
+	return k.Ring.ActiveValues(k.Now)
+}
+
+// HasCurrent reports whether a current signing secret is configured.
+func (k NMIWebhookSecrets) HasCurrent() bool {
+	return k.Ring != nil && k.Ring.Current != nil && strings.TrimSpace(k.Ring.Current.Value) != ""
 }
 
 func (s *Service) nmiWebhookSecrets(scope PSPScope) NMIWebhookSecrets {
-	out := NMIWebhookSecrets{Current: scope.Secret("webhook_signing_secret")}
-	if s.overlapOpen(scope) {
-		out.Previous = scope.Secret("webhook_signing_secret_previous")
+	return NMIWebhookSecrets{
+		Ring: scope.WebhookRing(),
+		Now:  s.now(),
 	}
-	return out
 }
 
 // LoadNMIWebhookSecrets loads an NMI PSP's webhook secrets; none when no
@@ -250,23 +266,31 @@ func (s *Service) LoadNMIWebhookSecrets(ctx context.Context, id billing.Merchant
 }
 
 // CCBillWebhookTokens are the tokens a CCBill webhook URL may end in: the
-// current one and, only during its bounded overlap, the previous
-// one. Required false still admits the tokenless URL. Declared false (no
-// document names the PSP) and Duplicate (its account is another PSP's, whose
-// secrets are not read) admit nothing.
+// current token and any unexpired retiring tokens in the ring. Required false
+// still admits the tokenless URL. Declared false (no document names the PSP)
+// and Duplicate (its account is another PSP's, whose secrets are not read)
+// admit nothing.
 type CCBillWebhookTokens struct {
-	Current, Previous   string
+	Ring                *secretset.Ring
+	Now                 time.Time
 	Required            bool
 	Declared, Duplicate bool
 }
 
+// HasCurrent reports whether a current webhook token is configured.
+func (t CCBillWebhookTokens) HasCurrent() bool {
+	return t.Ring != nil && t.Ring.Current != nil && strings.TrimSpace(t.Ring.Current.Value) != ""
+}
+
 func (s *Service) ccbillWebhookTokens(scope PSPScope) CCBillWebhookTokens {
 	required, set := scope.Settings[config.RequireWebhookTokenKey].(bool)
-	out := CCBillWebhookTokens{Current: scope.Secret("webhook_token"), Required: required || !set, Declared: scope.Declared, Duplicate: scope.DuplicateAccount}
-	if s.overlapOpen(scope) {
-		out.Previous = scope.Secret("webhook_token_previous")
+	return CCBillWebhookTokens{
+		Ring:      scope.WebhookRing(),
+		Now:       s.now(),
+		Required:  required || !set,
+		Declared:  scope.Declared,
+		Duplicate: scope.DuplicateAccount,
 	}
-	return out
 }
 
 // LoadCCBillWebhookTokens loads a CCBill PSP's webhook tokens; none when no

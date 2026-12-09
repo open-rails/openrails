@@ -118,10 +118,24 @@ function encodeSegmentOrPlaceholder(
   return trimmed ? encodeURIComponent(trimmed) : placeholder
 }
 
+export function generateWebhookToken(): string {
+  const bytes = new Uint8Array(30)
+  globalThis.crypto.getRandomValues(bytes)
+  let binary = ""
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]!)
+  }
+  return btoa(binary)
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replaceAll("=", "")
+}
+
 export function buildPSPWebhookUrl(
   rail: string,
   publicUrl: string | undefined,
-  account: PSPWebhookAccount
+  account: PSPWebhookAccount,
+  ccbillToken?: string
 ): string | null {
   const issue = webhookPublicUrlIssue(publicUrl)
   const prefix =
@@ -145,7 +159,11 @@ export function buildPSPWebhookUrl(
         account.client_subacc,
         "<client_subacc>"
       )
-      return `${prefix}/v1/webhooks/ccbill/${accnum}-${subacc}/<webhook-token>`
+      const tokenSegment = encodeSegmentOrPlaceholder(
+        ccbillToken,
+        "<webhook-token>"
+      )
+      return `${prefix}/v1/webhooks/ccbill/${accnum}-${subacc}/${tokenSegment}`
     }
     case "stripe": {
       const accountId = encodeSegmentOrPlaceholder(
@@ -240,14 +258,20 @@ export function PSPWebhookSetup({
   publicUrl,
   publicUrlLoading = false,
   account,
+  ccbillToken,
+  ccbillTokenConfigured = false,
 }: {
   rail: string
   publicUrl?: string
   publicUrlLoading?: boolean
   account: PSPWebhookAccount
+  ccbillToken?: string
+  ccbillTokenConfigured?: boolean
 }) {
   const { text } = useAdminUI()
-  const url = buildPSPWebhookUrl(rail, publicUrl, account)
+  const url = buildPSPWebhookUrl(rail, publicUrl, account, ccbillToken)
+  const hasRevealedCCBillToken =
+    rail === "ccbill" && Boolean(ccbillToken?.trim())
   const [copiedUrl, setCopiedUrl] = React.useState<string | null>(null)
   const [copyFailedUrl, setCopyFailedUrl] = React.useState<string | null>(null)
   const resetTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -362,15 +386,30 @@ export function PSPWebhookSetup({
           </ul>
         </div>
       )}
-      {rail === "ccbill" && (
-        <p className="text-xs text-muted-foreground">
-          <AdminMessage
-            id={
-              "In CCBill Admin, configure this Webhook URL and replace <webhook-token> with the Webhook token set below (at least 32 characters of A-Z, a-z, 0-9, _ or -). Saved tokens are write-only and never shown again."
-            }
-          />
-        </p>
-      )}
+      {rail === "ccbill" &&
+        (hasRevealedCCBillToken ? (
+          <p
+            role="status"
+            className="bg-settled-surface text-settled rounded-md px-2.5 py-1.5 text-xs"
+            data-testid="ccbill-webhook-token-revealed"
+          >
+            <AdminMessage
+              id={
+                "Copy this complete Webhook URL into CCBill Admin now. For security, the full token will not be shown again after you close this dialog."
+              }
+            />
+          </p>
+        ) : (
+          <p className="text-xs text-muted-foreground">
+            <AdminMessage
+              id={
+                ccbillTokenConfigured
+                  ? "In CCBill Admin, configure this Webhook URL with your active webhook token. Rotate the token below to generate a new complete Webhook URL."
+                  : "Generate a webhook token below to get a complete copyable Webhook URL for CCBill Admin. Saved tokens are write-only and never shown again."
+              }
+            />
+          </p>
+        ))}
       {rail === "stripe" && (
         <p className="text-xs text-muted-foreground">
           <AdminMessage

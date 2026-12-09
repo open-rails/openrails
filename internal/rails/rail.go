@@ -44,13 +44,6 @@ func (r StaticRail) AccountCredentialKey() string { return r.desc.AccountCredent
 
 func (r StaticRail) WebhookSecretKey() string { return r.desc.WebhookSecretKey }
 
-func (r StaticRail) PreviousWebhookSecretKey() string {
-	if r.desc.WebhookSecretKey == "" {
-		return ""
-	}
-	return r.desc.WebhookSecretKey + "_previous"
-}
-
 func (r StaticRail) BrowserProfile() (BrowserProfile, bool) {
 	if r.desc.BrowserProfile == nil {
 		return BrowserProfile{}, false

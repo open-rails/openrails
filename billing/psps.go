@@ -78,6 +78,10 @@ type PSP struct {
 	// Null when its rail stores no cards.
 	CardStorageOptions []string                 `json:"card_storage_options"`
 	Credentials        map[string]PSPCredential `json:"credentials"`
+	// WebhookSecretRing is secret-free metadata for the PSP's rotating webhook
+	// signing secret or token (active current entry and any unexpired retiring
+	// entries). Omitted when no webhook secret is configured or the rail has none.
+	WebhookSecretRing *SecretRing `json:"webhook_secret_ring,omitempty"`
 	// Revision advances with every change; an update may name the revision
 	// it read.
 	Revision  int64     `json:"revision"`
@@ -129,9 +133,8 @@ func (a PSPAccount) Fields() map[string]string {
 }
 
 // PSPFields are a PSP's own non-secret fields. A rail takes its own:
-// gateway_id, card_vault, tokenization_key, tokenization_url and
-// webhook_overlap_expires_at on nmi; account_id, publishable_key and
-// webhook_overlap_expires_at on stripe; client_accnum and client_subacc on
+// gateway_id, card_vault, tokenization_key and tokenization_url on nmi;
+// account_id and publishable_key on stripe; client_accnum and client_subacc on
 // ccbill; treasury on solana.
 type PSPFields struct {
 	PSPAccount
@@ -145,9 +148,6 @@ type PSPFields struct {
 	TokenizationURL string `json:"tokenization_url,omitempty"`
 	// PublishableKey is Stripe's public key for embedded Elements.
 	PublishableKey string `json:"publishable_key,omitempty"`
-	// WebhookOverlapExpiresAt is when a rotated-out webhook signing secret
-	// stops verifying.
-	WebhookOverlapExpiresAt *time.Time `json:"webhook_overlap_expires_at,omitempty"`
 }
 
 // PSPCredential is one credential slot of a PSP: its state, never its value.
@@ -228,9 +228,11 @@ type UpdatePSPParams struct {
 	// TakesNewPayments turns new checkouts through the PSP on or off. Off,
 	// its subscriptions still renew, and refunds and webhooks still work.
 	TakesNewPayments *bool `json:"takes_new_payments,omitempty"`
-	// RetireWebhookOverlap refuses the rotated-out webhook signing secret at
-	// once instead of at the end of its overlap.
-	RetireWebhookOverlap bool `json:"retire_webhook_overlap"`
+	// RevokeWebhookSecretID removes one retiring webhook signing secret or
+	// token from the PSP's rotating ring before its expiry. It only revokes
+	// retiring entries; use Credentials or ClearCredentials to rotate or clear
+	// the current secret.
+	RevokeWebhookSecretID string `json:"revoke_webhook_secret_id,omitempty"`
 	// Archived archives (true) or unarchives (false) the PSP; omitted keeps
 	// its state. It goes alone in its request and makes no provider call.
 	// Archiving stops all reads and writes to the provider immediately while

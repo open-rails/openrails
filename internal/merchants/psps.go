@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/rails"
+	"github.com/open-rails/openrails/internal/secretset"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/normalize"
 )
@@ -92,9 +93,7 @@ func RailDefinitions() []billing.RailDefinition {
 		if !descriptor.HasPSPs {
 			continue
 		}
-		credentialKeys := slices.DeleteFunc(rails.MerchantCredentialKeyNames(descriptor.Rail), func(key string) bool {
-			return slices.Contains(PreviousWebhookSecretKeys, key)
-		})
+		credentialKeys := rails.MerchantCredentialKeyNames(descriptor.Rail)
 		if credentialKeys == nil {
 			credentialKeys = []string{}
 		}
@@ -178,8 +177,9 @@ func (s *Service) pspPage(ctx context.Context, id billing.MerchantID, j joined, 
 		return billing.ListPage[billing.PSP]{}, err
 	}
 	out := billing.ListPage[billing.PSP]{Items: make([]billing.PSP, 0, len(page.Items)), HasMore: page.HasMore, Next: page.Next}
+	now := s.now()
 	for _, p := range page.Items {
-		view := pspView(p, obligations[p.ID])
+		view := pspView(p, obligations[p.ID], now)
 		view.CardStorageOptions = s.cardStorageOptions(j, p)
 		out.Items = append(out.Items, view)
 	}
@@ -234,10 +234,16 @@ func (s *Service) CreatePSP(ctx context.Context, id billing.MerchantID, req bill
 	if err != nil {
 		return billing.PSP{}, err
 	}
-	if err := suppliedPrevious(credentials); err != nil {
-		return billing.PSP{}, err
-	}
 	doc := merchantdocs.PSP{Rail: rail, Environment: environment, AccountID: accountID, Custodian: req.CardVault, Settings: mergeSettings(nil, settings), Secrets: credentials}
+	if key := webhookSecretKey(rail); key != "" {
+		if val := strings.TrimSpace(credentials[key]); val != "" {
+			ring := &secretset.Ring{}
+			if _, err := ring.Rotate(val, s.now(), 0); err != nil {
+				return billing.PSP{}, err
+			}
+			doc.WebhookSecretRing = ring
+		}
+	}
 	set, err := s.config.Get(ctx, id)
 	if err != nil {
 		return billing.PSP{}, err
@@ -343,7 +349,7 @@ func (s *Service) UpdatePSP(ctx context.Context, id billing.MerchantID, pspID bi
 		return billing.PSP{}, apperr.Invalidf("expected_revision must not be negative").WithParam("expected_revision")
 	}
 	settings := apiSettings(req.TokenizationKey, req.PublishableKey)
-	if req.Archived != nil && (req.Treasury != nil || len(settings) > 0 || len(req.Credentials) > 0 || len(req.ClearCredentials) > 0 || req.RetireWebhookOverlap || req.CardVault != nil || req.TakesNewPayments != nil) {
+	if req.Archived != nil && (req.Treasury != nil || len(settings) > 0 || len(req.Credentials) > 0 || len(req.ClearCredentials) > 0 || strings.TrimSpace(req.RevokeWebhookSecretID) != "" || req.CardVault != nil || req.TakesNewPayments != nil) {
 		return billing.PSP{}, apperr.Invalidf("archived goes alone in its request").WithParam("archived")
 	}
 	terms := req
@@ -438,7 +444,10 @@ func (s *Service) UpdatePSP(ctx context.Context, id billing.MerchantID, pspID bi
 					return billing.PSP{}, apperr.Invalidf("credential %q cannot be both set and cleared in the same request", key).WithParam("clear_credentials")
 				}
 			}
-			if rotated, err = s.applyCredentials(&next, credentials, req.RetireWebhookOverlap); err != nil {
+			if webhookKey := webhookSecretKey(scope.Rail); webhookKey != "" && strings.TrimSpace(req.RevokeWebhookSecretID) != "" && slices.Contains(clearKeys, webhookKey) {
+				return billing.PSP{}, apperr.Invalidf("cannot revoke a retiring webhook secret while clearing %s", webhookKey).WithParam("revoke_webhook_secret_id")
+			}
+			if rotated, err = s.applyCredentials(&next, credentials, req.RevokeWebhookSecretID); err != nil {
 				return billing.PSP{}, err
 			}
 			var clearedAccount bool
@@ -714,68 +723,90 @@ func refuseDuplicateDeclaredIdentity(psps map[string]merchantdocs.Doc[merchantdo
 }
 
 // applyCredentials writes rotated credentials into p. A changed webhook
-// signing secret keeps the outgoing one verifying for a bounded overlap
-// (SEC-29) unless retire ends it at once.
-func (s *Service) applyCredentials(p *merchantdocs.PSP, credentials map[string]string, retire bool) (bool, error) {
-	if err := suppliedPrevious(credentials); err != nil {
-		return false, err
-	}
+// signing secret or token demotes the outgoing one into p.WebhookSecretRing
+// with a 24h expiry. revokeSecretID revokes one retiring entry early.
+func (s *Service) applyCredentials(p *merchantdocs.PSP, credentials map[string]string, revokeSecretID string) (bool, error) {
 	if p.Secrets == nil {
 		p.Secrets = map[string]string{}
 	}
-	if p.Settings == nil {
-		p.Settings = map[string]any{}
-	}
+	now := s.now()
 	rotated := false
-	key, previousKey := webhookSecretKey(p.Rail)
-	if next, ok := credentials[key]; ok && key != "" {
-		next = strings.TrimSpace(next)
-		current := strings.TrimSpace(p.Secrets[key])
-		if next != "" && current != "" && current != next {
-			rotated = true
-			if !retire && previousKey != "" {
-				p.Secrets[previousKey] = current
-				p.Settings[WebhookOverlapExpiresKey] = s.now().UTC().Add(webhookSecretOverlap).Truncate(time.Microsecond).Format(time.RFC3339Nano)
+	key := webhookSecretKey(p.Rail)
+	if key != "" {
+		ring := resolveWebhookRing(*p, now)
+		if nextVal, ok := credentials[key]; ok {
+			nextVal = strings.TrimSpace(nextVal)
+			if nextVal != "" {
+				if ring == nil {
+					ring = &secretset.Ring{}
+				}
+				curVal := ""
+				if ring.Current != nil {
+					curVal = strings.TrimSpace(ring.Current.Value)
+				} else {
+					curVal = strings.TrimSpace(p.Secrets[key])
+				}
+				switch {
+				case curVal == "":
+					if _, err := ring.Rotate(nextVal, now, 0); err != nil {
+						return false, err
+					}
+				case curVal != nextVal:
+					rotated = true
+					if _, err := ring.Rotate(nextVal, now, webhookSecretOverlap); err != nil {
+						return false, err
+					}
+				default:
+					// Idempotent write with the same current secret keeps retiring entries intact.
+					ring.Prune(now)
+				}
+			}
+		} else if ring != nil {
+			ring.Prune(now)
+		}
+		if revokeID := strings.TrimSpace(revokeSecretID); revokeID != "" {
+			if ring != nil && ring.Current != nil && ring.Current.ID == revokeID {
+				return false, apperr.Invalidf("cannot revoke the current webhook secret; rotate or clear it instead").WithParam("revoke_webhook_secret_id")
+			}
+			if ring == nil || !ring.Revoke(revokeID, now) {
+				return false, apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "retiring webhook secret not found").WithParam("revoke_webhook_secret_id")
 			}
 		}
-	}
-	if retire {
-		if previousKey != "" {
-			delete(p.Secrets, previousKey)
+		if ring != nil && !ring.IsEmpty() {
+			p.WebhookSecretRing = ring
+		} else {
+			p.WebhookSecretRing = nil
 		}
-		delete(p.Settings, WebhookOverlapExpiresKey)
-	} else if !rotated && previousKey != "" {
-		if expires := overlapUntil(p.Settings); !expires.IsZero() && !s.now().Before(expires) {
-			delete(p.Secrets, previousKey)
-			delete(p.Settings, WebhookOverlapExpiresKey)
-		}
+	} else if strings.TrimSpace(revokeSecretID) != "" {
+		return false, apperr.Invalidf("a %s PSP has no rotating webhook secret", p.Rail).WithParam("revoke_webhook_secret_id")
 	}
 	for k, v := range credentials {
 		if trimmed := strings.TrimSpace(v); trimmed != "" {
 			p.Secrets[k] = trimmed
 		}
 	}
+	if len(p.Secrets) == 0 {
+		p.Secrets = nil
+	}
 	return rotated, nil
 }
 
 // clearCredentials removes the named credential slots from p. Clearing the
-// rail's primary webhook secret also clears any active overlap secret and
-// expiry so a cleared webhook secret never keeps verifying through overlap.
+// rail's primary webhook secret also clears the entire rotating webhook secret
+// ring so a cleared webhook secret never keeps verifying through overlap.
 // clearedAccount reports whether a required non-webhook account credential
 // (security_key, secret_key, salt) was cleared.
 func clearCredentials(p *merchantdocs.PSP, clearKeys []string) (clearedAccount, clearedValidation bool) {
 	if len(clearKeys) == 0 {
 		return false, false
 	}
-	webhookKey, previousKey := webhookSecretKey(p.Rail)
+	webhookKey := webhookSecretKey(p.Rail)
 	desc, hasDesc := rails.Lookup(models.Rail(p.Rail))
 	for _, key := range clearKeys {
 		delete(p.Secrets, key)
 		if webhookKey != "" && key == webhookKey {
-			if previousKey != "" {
-				delete(p.Secrets, previousKey)
-			}
-			delete(p.Settings, WebhookOverlapExpiresKey)
+			p.WebhookSecretRing = nil
+			p.RetiringWebhookSecrets = nil
 		}
 		if spec, ok := rails.CredentialKeyFor(models.Rail(p.Rail), key); ok && spec.Required && key != webhookKey {
 			clearedAccount = true
@@ -961,12 +992,13 @@ func RevisionMismatch(obj string, expected, current int64) error {
 func clonePSP(p merchantdocs.PSP) merchantdocs.PSP {
 	p.Settings = maps.Clone(p.Settings)
 	p.Secrets = maps.Clone(p.Secrets)
+	p.RetiringWebhookSecrets = slices.Clone(p.RetiringWebhookSecrets)
+	p.WebhookSecretRing = p.WebhookSecretRing.Clone()
 	return p
 }
 
 // normalizeClearCredentials canonicalizes credential slot names requested to be
-// cleared against the rail's registry, refusing unknown, operator-only, and
-// rotation-retained _previous webhook slots.
+// cleared against the rail's registry, refusing unknown and operator-only slots.
 func normalizeClearCredentials(rail string, in []string) ([]string, error) {
 	if len(in) == 0 {
 		return nil, nil
@@ -984,9 +1016,6 @@ func normalizeClearCredentials(rail string, in []string) ([]string, error) {
 		}
 		if k, ok := rails.CredentialKeyFor(models.Rail(rail), normalized); !ok || !k.MerchantWritable {
 			return nil, apperr.Invalidf("credential %q is managed by the operator, not over the API", normalized).WithParam("clear_credentials")
-		}
-		if slices.Contains(PreviousWebhookSecretKeys, normalized) {
-			return nil, apperr.Invalidf("%s is retained by rotation; set retire_webhook_overlap to clear it", normalized).WithParam("clear_credentials")
 		}
 		if _, dup := seen[normalized]; dup {
 			continue
@@ -1145,7 +1174,7 @@ func (s *Service) pspOpenObligations(ctx context.Context, id billing.MerchantID,
 
 // pspView is the API view of a PSP: credential slots by state, never by
 // value.
-func pspView(scope PSPScope, openObligations int64) billing.PSP {
+func pspView(scope PSPScope, openObligations int64, now time.Time) billing.PSP {
 	configured := map[string]struct{}{}
 	for _, key := range pspCredentialKeys(scope.Rail) {
 		if scope.HasSecret(key) {
@@ -1166,19 +1195,27 @@ func pspView(scope PSPScope, openObligations int64) billing.PSP {
 		}
 		credentials[key] = credential
 	}
+	var webhookRing *billing.SecretRing
+	if ring := scope.WebhookRing(); ring != nil {
+		summary := ring.Summary(now)
+		if summary.Current != nil || len(summary.Retiring) > 0 {
+			webhookRing = &summary
+		}
+	}
 	return billing.PSP{
-		ID:               billing.PSPID(scope.ID),
-		Key:              scope.Key,
-		Rail:             billing.Rail(scope.Rail),
-		Environment:      billing.Environment(scope.Environment),
-		Archived:         scope.Archived,
-		TakesNewPayments: scope.TakesNewPayments,
-		OpenObligations:  openObligations,
-		PSPFields:        pspFields(scope),
-		Credentials:      credentials,
-		Revision:         scope.Revision,
-		CreatedAt:        scope.CreatedAt,
-		UpdatedAt:        scope.UpdatedAt,
+		ID:                billing.PSPID(scope.ID),
+		Key:               scope.Key,
+		Rail:              billing.Rail(scope.Rail),
+		Environment:       billing.Environment(scope.Environment),
+		Archived:          scope.Archived,
+		TakesNewPayments:  scope.TakesNewPayments,
+		OpenObligations:   openObligations,
+		PSPFields:         pspFields(scope),
+		Credentials:       credentials,
+		WebhookSecretRing: webhookRing,
+		Revision:          scope.Revision,
+		CreatedAt:         scope.CreatedAt,
+		UpdatedAt:         scope.UpdatedAt,
 	}
 }
 
@@ -1189,16 +1226,12 @@ func pspFields(scope PSPScope) billing.PSPFields {
 		return value
 	}
 	account := rails.AccountParts(models.Rail(scope.Rail), scope.AccountID)
-	out := billing.PSPFields{
+	return billing.PSPFields{
 		PSPAccount: billing.PSPAccount{GatewayID: account["gateway_id"], AccountID: account["account_id"],
 			ClientAccnum: account["client_accnum"], ClientSubacc: account["client_subacc"], Treasury: account["treasury"]},
 		CardVault: scope.Custodian, TokenizationKey: text("tokenization_key"), TokenizationURL: text("tokenization_url"),
 		PublishableKey: text("publishable_key"),
 	}
-	if at := overlapUntil(scope.Settings); !at.IsZero() {
-		out.WebhookOverlapExpiresAt = &at
-	}
-	return out
 }
 
 // pspValidationCredentialsConfigured reports whether the credentials the

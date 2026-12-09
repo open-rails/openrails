@@ -202,8 +202,8 @@ func ReconcileManagedStripeWebhook(ctx context.Context, logger *slog.Logger, p M
 	}
 
 	secretKey := strings.TrimSpace(p.SecretKey)
-	var secretName, currentSecret, previousSecret, endpointID string
-	haveSecret, writable := false, false
+	var secretName, currentSecret, endpointID string
+	haveSecret, hasRetiringSecret, writable := false, false, false
 	if p.Publication != nil {
 		state, err := p.Publication.Load(ctx)
 		if err != nil {
@@ -211,7 +211,7 @@ func ReconcileManagedStripeWebhook(ctx context.Context, logger *slog.Logger, p M
 		}
 		secretKey, currentSecret, endpointID, writable = state.SecretKey, state.CurrentSecret, state.EndpointID, state.Writable
 		haveSecret = currentSecret != ""
-		previousSecret = state.PreviousSecret
+		hasRetiringSecret = state.HasRetiringSecret
 		secretName, err = merchants.PSPSecretName("stripe", p.ProviderEnvironment, p.PspID, "webhook_signing_secret")
 		if err != nil {
 			return ManagedStripeWebhookResult{}, err
@@ -270,7 +270,7 @@ func ReconcileManagedStripeWebhook(ctx context.Context, logger *slog.Logger, p M
 		AcceptURLs:    replicaWebhookURLs(p.ReplicaPublicURLs, p.PspID),
 		EnabledEvents: p.EnabledEvents,
 		HaveSecret:    haveSecret,
-		ForbidCreate:  cannotPersist || previousSecret != "",
+		ForbidCreate:  cannotPersist || hasRetiringSecret,
 		Now:           p.Now,
 		RetireOverlap: p.RetireOverlap,
 	})
@@ -303,7 +303,7 @@ func ReconcileManagedStripeWebhook(ctx context.Context, logger *slog.Logger, p M
 
 	out.RetirePending = res.Legacy
 	if len(res.Legacy) == 0 {
-		if p.AllowRetire && writable && previousSecret != "" && !res.UnqualifiedPredecessors && res.EndpointID == endpointID {
+		if p.AllowRetire && writable && hasRetiringSecret && !res.UnqualifiedPredecessors && res.EndpointID == endpointID {
 			if err := p.Publication.RetireOverlap(ctx); err != nil {
 				return out, err
 			}

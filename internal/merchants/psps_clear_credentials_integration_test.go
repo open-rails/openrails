@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/rails"
+	"github.com/open-rails/openrails/internal/secretset"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -61,20 +62,24 @@ func TestUpdatePSPClearCredentialsLifecycleAndGuards(t *testing.T) {
 	}, 0)
 	require.NoError(t, err)
 
-	overlapUntil := time.Now().UTC().Add(12 * time.Hour).Truncate(time.Second).Format(time.RFC3339Nano)
+	overlapUntil := time.Now().UTC().Add(12 * time.Hour).Truncate(time.Second)
 	_, err = src.PutPSP(ctx, alpha, "stripe-clear", merchantdocs.PSP{
 		Rail:             "stripe",
 		Environment:      "test",
 		AccountID:        "acct_clear_1",
 		TakesNewPayments: true,
 		Settings: map[string]any{
-			"publishable_key":        "pk_test_keep_me",
-			WebhookOverlapExpiresKey: overlapUntil,
+			"publishable_key": "pk_test_keep_me",
 		},
 		Secrets: map[string]string{
-			"secret_key":                      stripeSecretKey,
-			"webhook_signing_secret":          stripeWhCurr,
-			"webhook_signing_secret_previous": stripeWhPrev,
+			"secret_key":             stripeSecretKey,
+			"webhook_signing_secret": stripeWhCurr,
+		},
+		WebhookSecretRing: &secretset.Ring{
+			Current: &secretset.Entry{ID: "sec_curr", Value: stripeWhCurr, Hint: secretset.MaskHint(stripeWhCurr), CreatedAt: overlapUntil.Add(-12 * time.Hour)},
+			Retiring: []secretset.Entry{
+				{ID: "sec_prev", Value: stripeWhPrev, Hint: secretset.MaskHint(stripeWhPrev), CreatedAt: overlapUntil.Add(-24 * time.Hour), ExpiresAt: &overlapUntil},
+			},
 		},
 	}, 0)
 	require.NoError(t, err)
@@ -306,7 +311,8 @@ func TestUpdatePSPClearCredentialsLifecycleAndGuards(t *testing.T) {
 	require.False(t, clearedStripeKey.Credentials["secret_key"].Configured)
 	require.Nil(t, clearedStripeKey.Credentials["secret_key"].ValidatedAt)
 	require.True(t, clearedStripeKey.Credentials["webhook_signing_secret"].Configured)
-	require.NotNil(t, clearedStripeKey.WebhookOverlapExpiresAt)
+	require.NotNil(t, clearedStripeKey.WebhookSecretRing)
+	require.Len(t, clearedStripeKey.WebhookSecretRing.Retiring, 1)
 	require.Equal(t, "pk_test_keep_me", clearedStripeKey.PublishableKey)
 	require.Equal(t, "acct_clear_1", clearedStripeKey.AccountID)
 
@@ -324,7 +330,7 @@ func TestUpdatePSPClearCredentialsLifecycleAndGuards(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.False(t, clearedStripeWebhook.Credentials["webhook_signing_secret"].Configured)
-	require.Nil(t, clearedStripeWebhook.WebhookOverlapExpiresAt)
+	require.Nil(t, clearedStripeWebhook.WebhookSecretRing)
 
 	reloaded, err = svc.config.Reload(ctx, alpha)
 	require.NoError(t, err)

@@ -568,7 +568,7 @@ func (s *Service) reconcileWebhookEndpointBinding(ctx context.Context, q *gen.Qu
 	if row.WebhookEndpointID == nil {
 		return nil
 	}
-	webhookKey, _ := webhookSecretKey(p.Rail)
+	webhookKey := webhookSecretKey(p.Rail)
 	if webhookKey == "" {
 		return nil
 	}
@@ -583,7 +583,7 @@ func (s *Service) reconcileWebhookEndpointBinding(ctx context.Context, q *gen.Qu
 // inside RecordConfigWrite (before Reload/SyncConfig/followStripeWebhooks) using
 // the fresh pre-write document from Vault rather than a replica's local cache.
 func unbindRotatedWebhookEndpoint(ctx context.Context, q *gen.Queries, id billing.MerchantID, before merchantdocs.Set, next merchantdocs.PSP) error {
-	webhookKey, _ := webhookSecretKey(next.Rail)
+	webhookKey := webhookSecretKey(next.Rail)
 	if webhookKey == "" {
 		return nil
 	}
@@ -651,7 +651,7 @@ func (s *Service) fingerprint(ctx context.Context, tx pgx.Tx, id billing.Merchan
 func validatePSPDocument(key string, p merchantdocs.PSP, set merchantdocs.Set) error {
 	rail := normalizeProviderSecretType(p.Rail)
 	if _, err := config.NormalizePSPDeclaration(key, billing.PSPConfig{Rail: billing.Rail(rail), Environment: billing.Environment(p.Environment), AccountID: p.AccountID,
-		CardVault: p.Custodian, Settings: p.Settings, Secrets: p.Secrets}); err != nil {
+		CardVault: p.Custodian, Settings: p.Settings, Secrets: p.Secrets, RetiringWebhookSecrets: p.RetiringWebhookSecrets}); err != nil {
 		return err
 	}
 	custodian := strings.ToLower(strings.TrimSpace(p.Custodian))

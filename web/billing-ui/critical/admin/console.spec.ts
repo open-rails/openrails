@@ -742,6 +742,9 @@ test("console-overview-asks-for-a-payment-provider-until-one-is-armed", async ({
     "placeholder",
     "Leave blank to keep"
   )
+  await expect(edit.getByTestId("rotating-secret-current")).toContainText(
+    "Active"
+  )
   await expect(edit).toContainText("Saved values are never shown.")
   // A Stripe account always renders a real Card vault select with self-vaulting selected.
   await expect(edit.getByLabel("Card vault")).toHaveValue("")

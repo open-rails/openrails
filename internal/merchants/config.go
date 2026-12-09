@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/open-rails/openrails/internal/booktag"
 
@@ -95,7 +94,9 @@ func (s *Service) join(ctx context.Context, id billing.MerchantID, set merchantd
 			if !doc.UpdatedAt.IsZero() {
 				scope.UpdatedAt = doc.UpdatedAt
 			}
-			scope.WebhookOverlapUntil = overlapUntil(p.Settings)
+			if !scope.DuplicateAccount {
+				scope.WebhookSecretRing = resolveWebhookRing(p, scope.UpdatedAt)
+			}
 			if key := strings.ToLower(strings.TrimSpace(p.Custodian)); key != "" {
 				scope.Custodian = key
 				if cid, ok := custodianIDs[key]; ok {
@@ -124,18 +125,6 @@ func normalizedKeys(in map[string]string) map[string]string {
 		out[NormalizeCredentialVersionKey(k)] = v
 	}
 	return out
-}
-
-// overlapUntil reads the declared end of a rotated-out webhook secret's
-// overlap, at the business clock's microsecond, so the old secret ends when
-// that clock reaches it; no end, or an unparsable one, refuses the old secret.
-func overlapUntil(settings map[string]any) time.Time {
-	raw, _ := settings[WebhookOverlapExpiresKey].(string)
-	at, err := time.Parse(time.RFC3339, strings.TrimSpace(raw))
-	if err != nil {
-		return time.Time{}
-	}
-	return at.UTC().Truncate(time.Microsecond)
 }
 
 // live are the PSPs that take new work on rail ("" any), newest first.

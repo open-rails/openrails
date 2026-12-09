@@ -12,12 +12,14 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
+	"github.com/open-rails/openrails/internal/secretset"
 )
 
 // StripeWebhookCredentialState is private operator state, never a public DTO.
 type StripeWebhookCredentialState struct {
-	SecretKey, CurrentSecret, PreviousSecret, EndpointID string
-	Writable                                             bool
+	SecretKey, CurrentSecret, EndpointID string
+	HasRetiringSecret                    bool
+	Writable                             bool
 }
 
 // managedWebhookPublicationKey marks PutPSP writes issued by
@@ -60,8 +62,9 @@ func (p *StripeWebhookPublication) Load(ctx context.Context) (StripeWebhookCrede
 	}
 	p.scope, p.loaded = scope, true
 	creds := p.service.stripeCredentials(scope)
+	summary := creds.WebhookSigningRing.Summary(creds.Now)
 	return StripeWebhookCredentialState{
-		SecretKey: creds.SecretKey, CurrentSecret: creds.WebhookSigningSecret, PreviousSecret: creds.WebhookSigningPrevious,
+		SecretKey: creds.SecretKey, CurrentSecret: creds.WebhookSigningSecret, HasRetiringSecret: len(summary.Retiring) > 0,
 		EndpointID: scope.WebhookEndpointID, Writable: p.service.config.Writable() && scope.Revision > 0,
 	}, nil
 }
@@ -82,28 +85,48 @@ func (p *StripeWebhookPublication) Publish(ctx context.Context, endpoint, secret
 	if err := validateCredentialValue("stripe", "webhook_signing_secret", secret); err != nil {
 		return fmt.Errorf("managed webhook signing secret: %w", err)
 	}
-	return p.write(ctx, endpoint, func(next map[string]string, settings map[string]any) {
-		if current := strings.TrimSpace(next["webhook_signing_secret"]); current != "" && current != secret {
-			next["webhook_signing_secret_previous"] = current
-			settings[WebhookOverlapExpiresKey] = p.service.now().Add(managedEndpointOverlap).Format(time.RFC3339)
+	return p.write(ctx, endpoint, func(next *merchantdocs.PSP) error {
+		now := p.service.now()
+		ring := resolveWebhookRing(*next, now)
+		if ring == nil {
+			ring = &secretset.Ring{}
 		}
-		next["webhook_signing_secret"] = secret
+		current := strings.TrimSpace(next.Secrets["webhook_signing_secret"])
+		grace := time.Duration(0)
+		if current != "" && current != secret {
+			grace = managedEndpointOverlap
+		}
+		if current != secret || ring.Current == nil {
+			if _, err := ring.Rotate(secret, now, grace); err != nil {
+				return err
+			}
+		} else {
+			ring.Prune(now)
+		}
+		next.WebhookSecretRing = ring
+		next.Secrets["webhook_signing_secret"] = secret
+		return nil
 	})
 }
 
 // RetireOverlap is called only after qualified provider endpoint retirement:
-// the outgoing secret stops verifying.
+// all retiring signing secrets stop verifying.
 func (p *StripeWebhookPublication) RetireOverlap(ctx context.Context) error {
 	if !p.loaded || p.scope.WebhookEndpointID == "" {
 		return fmt.Errorf("managed webhook retirement requires published endpoint identity")
 	}
-	return p.write(ctx, p.scope.WebhookEndpointID, func(next map[string]string, settings map[string]any) {
-		delete(next, "webhook_signing_secret_previous")
-		delete(settings, WebhookOverlapExpiresKey)
+	return p.write(ctx, p.scope.WebhookEndpointID, func(next *merchantdocs.PSP) error {
+		if next.WebhookSecretRing != nil {
+			next.WebhookSecretRing.Retiring = nil
+			if next.WebhookSecretRing.IsEmpty() {
+				next.WebhookSecretRing = nil
+			}
+		}
+		return nil
 	})
 }
 
-func (p *StripeWebhookPublication) write(ctx context.Context, endpoint string, change func(map[string]string, map[string]any)) error {
+func (p *StripeWebhookPublication) write(ctx context.Context, endpoint string, change func(*merchantdocs.PSP) error) error {
 	s := p.service
 	if !s.config.Writable() {
 		return ErrConfigReadOnly
@@ -123,10 +146,9 @@ func (p *StripeWebhookPublication) write(ctx context.Context, endpoint string, c
 	if next.Secrets == nil {
 		next.Secrets = map[string]string{}
 	}
-	if next.Settings == nil {
-		next.Settings = map[string]any{}
+	if err := change(&next); err != nil {
+		return err
 	}
-	change(next.Secrets, next.Settings)
 	if len(next.Settings) == 0 {
 		next.Settings = nil
 	}

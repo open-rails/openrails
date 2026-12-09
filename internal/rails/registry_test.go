@@ -83,12 +83,10 @@ func TestStaticCapabilities(t *testing.T) {
 	wm, ok := As[WebhookOverlapMatcher](reg, models.RailCCBill)
 	require.True(t, ok)
 	require.Equal(t, "webhook_token", wm.WebhookSecretKey())
-	require.Equal(t, "webhook_token_previous", wm.PreviousWebhookSecretKey())
 
 	wm, ok = As[WebhookOverlapMatcher](reg, models.RailSolana)
 	require.True(t, ok)
 	require.Equal(t, "", wm.WebhookSecretKey())
-	require.Equal(t, "", wm.PreviousWebhookSecretKey())
 
 	bp, ok := As[BrowserProfileProvider](reg, models.RailStripe)
 	require.True(t, ok)

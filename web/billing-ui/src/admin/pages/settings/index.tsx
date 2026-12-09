@@ -65,6 +65,7 @@ import type {
   PSP,
   PSPCredential,
   RailDefinition,
+  SecretRing,
   UpdatePSPParams,
 } from "#orck/wire"
 import { formatDate } from "#orba/lib/format"
@@ -85,7 +86,6 @@ import {
   cardStorageLabel,
   credentialLabel,
   environmentLabel,
-  overlapSlot,
   pspAccount,
   pspStatus,
   pspSubtitle,
@@ -94,6 +94,11 @@ import {
   toneClass,
   vaultEnvironmentClass,
 } from "#orba/lib/psp-words"
+import {
+  RotatingSecretList,
+  activeRetiringSecrets,
+  earliestRetiringExpiry,
+} from "#orba/components/rotating-secret-list"
 import {
   EditActions,
   ReadOnlyNotice,
@@ -106,6 +111,7 @@ import { ControlsCard } from "./controls"
 import {
   CCBillDataLinkSetup,
   PSPWebhookSetup,
+  generateWebhookToken,
   pspWebhookAccount,
   railSupportsWebhookSetup,
   type PSPWebhookAccount,
@@ -786,12 +792,9 @@ export function PSPRow({
   const confirm = useConfirm()
   const [now] = React.useState(() => Date.now())
   const definition = railDefinitions.find((d) => d.rail === psp.rail)
-  const credentials = Object.entries(psp.credentials ?? {}).filter(
-    ([name]) => !overlapSlot(name)
-  )
-  const overlap =
-    psp.webhook_overlap_expires_at &&
-    new Date(psp.webhook_overlap_expires_at).getTime() > now
+  const credentials = Object.entries(psp.credentials ?? {})
+  const retiringSecrets = activeRetiringSecrets(psp.webhook_secret_ring, now)
+  const nextRetiringExpiry = earliestRetiringExpiry(retiringSecrets)
   const status = pspStatus(psp)
   const account = pspAccount(psp)
   const solanaHint = solanaPspCapabilityHint(psp, solanaRebillingArmed)
@@ -950,16 +953,35 @@ export function PSPRow({
             <AdminMessage id={"None required"} />
           </span>
         )}
-        {overlap && (
-          <p className="mt-1 text-xs text-muted-foreground">
-            <AdminMessage
-              id={
-                psp.rail === "ccbill"
-                  ? "The previous webhook token is still accepted until "
-                  : "The previous webhook secret is still accepted until "
-              }
-            />
-            {formatDate(psp.webhook_overlap_expires_at)}
+        {retiringSecrets.length > 0 && (
+          <p
+            className="mt-1 text-xs text-muted-foreground"
+            data-testid="psp-retiring-secrets-summary"
+          >
+            {retiringSecrets.length === 1 ? (
+              <>
+                <AdminMessage
+                  id={
+                    psp.rail === "ccbill"
+                      ? "1 retiring webhook token accepted until "
+                      : "1 retiring webhook secret accepted until "
+                  }
+                />
+                {formatDate(nextRetiringExpiry)}
+              </>
+            ) : (
+              <>
+                {retiringSecrets.length}
+                <AdminMessage
+                  id={
+                    psp.rail === "ccbill"
+                      ? " retiring webhook tokens (next expires "
+                      : " retiring webhook secrets (next expires "
+                  }
+                />
+                {formatDate(nextRetiringExpiry)})
+              </>
+            )}
           </p>
         )}
       </TableCell>
@@ -1016,10 +1038,10 @@ export function PSPRow({
                 psp={psp}
                 vaultKinds={vaultKinds}
                 settingFields={definition?.fields}
-                credentialKeys={(
+                credentialKeys={
                   definition?.credential_keys ??
                   Object.keys(psp.credentials ?? {})
-                ).filter((name) => !overlapSlot(name))}
+                }
                 publicUrl={publicUrl}
                 publicUrlLoading={publicUrlLoading}
                 outboundIPs={outboundIPs}
@@ -1138,17 +1160,16 @@ export function PSPSettingFields({
 }
 
 export function isWebhookCredentialKey(key: string): boolean {
-  return !overlapSlot(key) && key.startsWith("webhook_")
+  return key.startsWith("webhook_")
 }
 
 export function splitPSPCredentialKeys(credentialKeys: string[]): {
   setupKeys: string[]
   webhookKeys: string[]
 } {
-  const editable = credentialKeys.filter((name) => !overlapSlot(name))
   return {
-    setupKeys: editable.filter((name) => !isWebhookCredentialKey(name)),
-    webhookKeys: editable.filter((name) => isWebhookCredentialKey(name)),
+    setupKeys: credentialKeys.filter((name) => !isWebhookCredentialKey(name)),
+    webhookKeys: credentialKeys.filter((name) => isWebhookCredentialKey(name)),
   }
 }
 
@@ -1179,12 +1200,94 @@ const ROTATED_WEBHOOK_SLOTS = new Set([
   "webhook_token",
 ])
 
+export function CCBillWebhookTokenControl({
+  configured,
+  ring,
+  busy = false,
+  revokingId = null,
+  onGenerateOrRotate,
+  onRevoke,
+}: {
+  configured: boolean
+  ring?: SecretRing
+  busy?: boolean
+  revokingId?: string | null
+  onGenerateOrRotate: () => void | Promise<void>
+  onRevoke?: (id: string) => void | Promise<void>
+}) {
+  const { text } = useAdminUI()
+  const hasCurrent = configured || Boolean(ring?.current)
+  const disabled = busy || revokingId !== null
+
+  return (
+    <div className="grid gap-2" data-testid="ccbill-webhook-token-section">
+      <Field
+        id="ccbill-webhook-token"
+        label={text(credentialLabel("webhook_token"))}
+        info={<p>{text(CREDENTIAL_INFO.webhook_token)}</p>}
+      >
+        {hasCurrent ? (
+          <div className="grid gap-2">
+            <RotatingSecretList
+              ring={ring}
+              kind="token"
+              onRevoke={onRevoke}
+              revokingId={revokingId}
+              disabled={busy}
+            />
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                data-testid="ccbill-rotate-webhook-token"
+                disabled={disabled}
+                onClick={() => void onGenerateOrRotate()}
+              >
+                {busy ? text("Rotating…") : text("Rotate webhook token")}
+              </Button>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              <AdminMessage
+                id={
+                  "Rotating generates a new token and keeps previous tokens accepted for 24 hours."
+                }
+              />
+            </p>
+          </div>
+        ) : (
+          <div className="grid gap-2">
+            <p className="text-xs text-muted-foreground">
+              <AdminMessage id={"Not set"} />
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                data-testid="ccbill-generate-webhook-token"
+                disabled={disabled}
+                onClick={() => void onGenerateOrRotate()}
+              >
+                {busy ? text("Generating…") : text("Generate webhook token")}
+              </Button>
+            </div>
+          </div>
+        )}
+      </Field>
+    </div>
+  )
+}
+
 export function PSPCredentialInputs({
   idPrefix,
   rail,
   credentialKeys,
   existing,
-  webhookOverlapExpiresAt,
+  webhookSecretRing,
+  onRevokeWebhookSecret,
+  revokingWebhookSecretId = null,
+  disableWebhookActions = false,
   outboundIPs,
   values,
   onChange,
@@ -1194,18 +1297,17 @@ export function PSPCredentialInputs({
   rail?: string
   credentialKeys: string[]
   existing?: Record<string, PSPCredential>
-  webhookOverlapExpiresAt?: string
+  webhookSecretRing?: SecretRing
+  onRevokeWebhookSecret?: (id: string) => void | Promise<void>
+  revokingWebhookSecretId?: string | null
+  disableWebhookActions?: boolean
   outboundIPs?: string[]
   values: Record<string, string>
   onChange: (next: Record<string, string>) => void
   showNeverShownNote?: boolean
 }) {
   const { id: adminId, text } = useAdminUI()
-  const [now] = React.useState(() => Date.now())
-  const editableKeys = credentialKeys.filter((name) => !overlapSlot(name))
-  const overlapActive = Boolean(
-    webhookOverlapExpiresAt && new Date(webhookOverlapExpiresAt).getTime() > now
-  )
+  const editableKeys = credentialKeys
   const firstDataLinkKey = editableKeys.find(
     (name) => name === "datalink_username" || name === "datalink_password"
   )
@@ -1244,6 +1346,15 @@ export function PSPCredentialInputs({
                     `${text("; the provider last accepted it ")}${formatDate(slot.validated_at)}`}
                 </p>
               )}
+              {isRotatedWebhookSlot && webhookSecretRing && (
+                <RotatingSecretList
+                  ring={webhookSecretRing}
+                  kind={name === "webhook_token" ? "token" : "secret"}
+                  onRevoke={onRevokeWebhookSecret}
+                  revokingId={revokingWebhookSecretId}
+                  disabled={disableWebhookActions}
+                />
+              )}
               <SecretInput
                 id={adminId(`${idPrefix}-${name}`)}
                 name={name}
@@ -1267,21 +1378,6 @@ export function PSPCredentialInputs({
                         : "Replacing this secret automatically keeps the previous one accepted for 24 hours."
                     }
                   />
-                </p>
-              )}
-              {existing && isRotatedWebhookSlot && overlapActive && (
-                <p
-                  className="text-xs text-muted-foreground"
-                  data-testid="psp-webhook-overlap-status"
-                >
-                  <AdminMessage
-                    id={
-                      name === "webhook_token"
-                        ? "The previous webhook token is still accepted until "
-                        : "The previous webhook secret is still accepted until "
-                    }
-                  />
-                  {formatDate(webhookOverlapExpiresAt)}
                 </p>
               )}
             </Field>
@@ -1426,9 +1522,7 @@ export function configuredClearableCredentialKeys(
   if (psp.archived) return []
   const credentials = psp.credentials ?? {}
   const keys = credentialKeys ?? Object.keys(credentials)
-  return keys.filter(
-    (name) => !overlapSlot(name) && Boolean(credentials[name]?.configured)
-  )
+  return keys.filter((name) => Boolean(credentials[name]?.configured))
 }
 
 export interface ClearPSPCredentialsRequest {
@@ -1563,33 +1657,52 @@ export function EditPSPDialog({
   const { id: adminId, text } = useAdminUI()
 
   const [open, setOpen] = React.useState(false)
+  const [mutatedPsp, setMutatedPsp] = React.useState<PSP | null>(null)
+  const [revealedCCBillToken, setRevealedCCBillToken] = React.useState<
+    string | null
+  >(null)
+  const [rotatingToken, setRotatingToken] = React.useState(false)
+  const [revokingSecretId, setRevokingSecretId] = React.useState<string | null>(
+    null
+  )
   const [confirmClearOpen, setConfirmClearOpen] = React.useState(false)
   const [clearingCredentials, setClearingCredentials] = React.useState(false)
   const clearingRef = React.useRef(false)
+  const rotatingRef = React.useRef(false)
+  const revokingRef = React.useRef(false)
   const [merchant] = React.useState(() => selectedMerchant() ?? "")
   const revision = React.useRef(psp.revision)
+  const livePsp =
+    mutatedPsp && mutatedPsp.revision >= psp.revision ? mutatedPsp : psp
   const queryClient = useQueryClient()
   const updatePSP = useMutation(adminMutations.updatePSP(queryClient))
-  const credentials = psp.credentials ?? {}
-  const editableCredentialKeys = credentialKeys.filter(
-    (name) => !overlapSlot(name)
-  )
+  const credentials = livePsp.credentials ?? {}
+  const editableCredentialKeys = credentialKeys
+  const isSolana = livePsp.rail === "solana"
+  const isCCBill = livePsp.rail === "ccbill"
+  const inputCredentialKeys = isCCBill
+    ? editableCredentialKeys.filter((name) => name !== "webhook_token")
+    : editableCredentialKeys
+  const ccbillTokenConfigured =
+    isCCBill &&
+    Boolean(
+      credentials.webhook_token?.configured ||
+      livePsp.webhook_secret_ring?.current
+    )
   const clearRequest = buildClearPSPCredentialsRequest(
-    psp,
+    livePsp,
     editableCredentialKeys
   )
-  const isSolana = psp.rail === "solana"
-  const isCCBill = psp.rail === "ccbill"
-  const currentTreasury = psp.treasury ?? ""
+  const currentTreasury = livePsp.treasury ?? ""
   const settingKeys = pspSettingFieldKeys(
-    psp.rail,
+    livePsp.rail,
     settingFields ? { fields: settingFields } : undefined
   )
   const currentSettings: Record<string, string> = Object.fromEntries(
-    settingKeys.map((key) => [key, readPSPSettingValue(psp, key)])
+    settingKeys.map((key) => [key, readPSPSettingValue(livePsp, key)])
   )
-  const selectableVaultOptions = editPSPCardVaultOptions(psp)
-  const storage = psp.card_vault ?? ""
+  const selectableVaultOptions = editPSPCardVaultOptions(livePsp)
+  const storage = livePsp.card_vault ?? ""
   const hasArchivedCurrentVault =
     storage !== "" && !selectableVaultOptions.includes(storage)
   const currentValues = () => ({
@@ -1642,16 +1755,114 @@ export function EditPSPDialog({
   })
 
   const close = (next: boolean) => {
-    if (!next) setConfirmClearOpen(false)
+    if (!next) {
+      setConfirmClearOpen(false)
+      setRevealedCCBillToken(null)
+    }
+    setMutatedPsp(null)
     form.reset(currentValues())
     if (next) revision.current = psp.revision
     setOpen(next)
   }
 
+  const handleGenerateOrRotateCCBillToken = async () => {
+    if (
+      rotatingRef.current ||
+      revokingRef.current ||
+      clearingRef.current ||
+      clearingCredentials ||
+      rotatingToken ||
+      updatePSP.isPending
+    )
+      return
+    const wasConfigured = ccbillTokenConfigured
+    const token = generateWebhookToken()
+    rotatingRef.current = true
+    setRotatingToken(true)
+    try {
+      if ((selectedMerchant() ?? "") !== merchant)
+        throw new Error("Merchant changed; reopen this form")
+      const updated = await updatePSP.mutateAsync({
+        id: livePsp.id,
+        psp: {
+          expected_revision: revision.current,
+          credentials: { webhook_token: token },
+        },
+      })
+      revision.current = updated.revision
+      setMutatedPsp(updated)
+      setRevealedCCBillToken(token)
+      toast.success(
+        wasConfigured
+          ? text("Webhook token rotated")
+          : text("Webhook token generated")
+      )
+    } catch (err) {
+      if (err instanceof ApiError && err.revisionMismatch) {
+        toastStaleEdit(`PSP ${livePsp.key}`)
+        close(false)
+        return
+      }
+      toastApiError(
+        err,
+        wasConfigured
+          ? text("Rotate webhook token")
+          : text("Generate webhook token")
+      )
+    } finally {
+      rotatingRef.current = false
+      setRotatingToken(false)
+      updatePSP.reset()
+    }
+  }
+
+  const handleRevokeWebhookSecret = async (secretId: string) => {
+    if (
+      revokingRef.current ||
+      rotatingRef.current ||
+      clearingRef.current ||
+      clearingCredentials ||
+      rotatingToken ||
+      updatePSP.isPending
+    )
+      return
+    revokingRef.current = true
+    setRevokingSecretId(secretId)
+    try {
+      if ((selectedMerchant() ?? "") !== merchant)
+        throw new Error("Merchant changed; reopen this form")
+      const updated = await updatePSP.mutateAsync({
+        id: livePsp.id,
+        psp: {
+          expected_revision: revision.current,
+          revoke_webhook_secret_id: secretId,
+        },
+      })
+      revision.current = updated.revision
+      setMutatedPsp(updated)
+      toast.success(
+        isCCBill
+          ? text("Retiring webhook token revoked")
+          : text("Retiring webhook secret revoked")
+      )
+    } catch (err) {
+      if (err instanceof ApiError && err.revisionMismatch) {
+        toastStaleEdit(`PSP ${livePsp.key}`)
+        close(false)
+        return
+      }
+      toastApiError(err, text("Revoke"))
+    } finally {
+      revokingRef.current = false
+      setRevokingSecretId(null)
+      updatePSP.reset()
+    }
+  }
+
   const handleConfirmClearCredentials = async () => {
     if (clearingRef.current) return
     const req = buildClearPSPCredentialsRequest(
-      { ...psp, revision: revision.current },
+      { ...livePsp, revision: revision.current },
       editableCredentialKeys
     )
     if (!req) return
@@ -1695,7 +1906,11 @@ export function EditPSPDialog({
     <Dialog
       open={open}
       onOpenChange={(next) => {
-        if (!next && clearingRef.current) return
+        if (
+          !next &&
+          (clearingRef.current || rotatingRef.current || revokingRef.current)
+        )
+          return
         close(next)
       }}
     >
@@ -1838,20 +2053,41 @@ export function EditPSPDialog({
             </form.Field>
           )}
           <PSPWebhookSetup
-            rail={psp.rail}
+            rail={livePsp.rail}
             publicUrl={publicUrl}
             publicUrlLoading={publicUrlLoading}
-            account={pspWebhookAccount(psp)}
+            account={pspWebhookAccount(livePsp)}
+            ccbillToken={revealedCCBillToken ?? undefined}
+            ccbillTokenConfigured={ccbillTokenConfigured}
           />
-          {editableCredentialKeys.length > 0 && (
+          {isCCBill && editableCredentialKeys.includes("webhook_token") && (
+            <CCBillWebhookTokenControl
+              configured={ccbillTokenConfigured}
+              ring={livePsp.webhook_secret_ring}
+              busy={clearingCredentials || rotatingToken || updatePSP.isPending}
+              revokingId={revokingSecretId}
+              onGenerateOrRotate={() =>
+                void handleGenerateOrRotateCCBillToken()
+              }
+              onRevoke={(secretId) => void handleRevokeWebhookSecret(secretId)}
+            />
+          )}
+          {inputCredentialKeys.length > 0 && (
             <form.Field name="credentials">
               {(field) => (
                 <PSPCredentialInputs
-                  idPrefix={`edit-${psp.id}`}
-                  rail={psp.rail}
-                  credentialKeys={editableCredentialKeys}
+                  idPrefix={`edit-${livePsp.id}`}
+                  rail={livePsp.rail}
+                  credentialKeys={inputCredentialKeys}
                   existing={credentials}
-                  webhookOverlapExpiresAt={psp.webhook_overlap_expires_at}
+                  webhookSecretRing={livePsp.webhook_secret_ring}
+                  onRevokeWebhookSecret={(secretId) =>
+                    void handleRevokeWebhookSecret(secretId)
+                  }
+                  revokingWebhookSecretId={revokingSecretId}
+                  disableWebhookActions={
+                    clearingCredentials || rotatingToken || updatePSP.isPending
+                  }
                   outboundIPs={outboundIPs}
                   values={field.state.value}
                   onChange={field.handleChange}
@@ -1896,17 +2132,23 @@ export function EditPSPDialog({
                 <EditPSPDialogFooter
                   showClearCredentials={clearRequest !== null}
                   clearDisabled={
-                    isSubmitting || clearingCredentials || updatePSP.isPending
+                    isSubmitting ||
+                    clearingCredentials ||
+                    rotatingToken ||
+                    revokingSecretId !== null ||
+                    updatePSP.isPending
                   }
                   onClearCredentials={() => setConfirmClearOpen(true)}
                   saveDisabled={
                     isSubmitting ||
                     clearingCredentials ||
+                    rotatingToken ||
+                    revokingSecretId !== null ||
                     treasuryInvalid ||
                     !dirty
                   }
                   saving={isSubmitting}
-                  hasEditableCredentials={editableCredentialKeys.length > 0}
+                  hasEditableCredentials={inputCredentialKeys.length > 0}
                 />
               )
             }}
@@ -2062,7 +2304,7 @@ export function webhookOnboardingSuffix(rail: string): string {
     case "nmi":
       return " was created. Add this webhook URL in your provider's dashboard, then save the signing secret below — or skip for now and finish later from Edit."
     case "ccbill":
-      return " was created. Set your webhook token below and configure this webhook URL in CCBill Admin — or skip for now and finish later from Edit."
+      return " was created. Generate a webhook token below and copy the complete Webhook URL into CCBill Admin — or skip for now and finish later from Edit."
     case "stripe":
       return " was created. If you manage this endpoint manually in Stripe, copy the URL below and save its signing secret — or finish later from Edit."
     default:
@@ -2084,6 +2326,10 @@ export function AddPSPWebhookStep({
   webhookCredentialKeys,
   credentials,
   onCredentialsChange,
+  revealedCCBillToken,
+  onGenerateOrRotateCCBillToken,
+  onRevokeWebhookSecret,
+  revokingWebhookSecretId = null,
   publicUrl,
   publicUrlLoading,
   saving,
@@ -2101,12 +2347,16 @@ export function AddPSPWebhookStep({
     | "client_subacc"
   > & {
     credentials?: PSP["credentials"]
-    webhook_overlap_expires_at?: PSP["webhook_overlap_expires_at"]
+    webhook_secret_ring?: PSP["webhook_secret_ring"]
   }
   account: PSPWebhookAccount
   webhookCredentialKeys: string[]
   credentials: Record<string, string>
   onCredentialsChange: (next: Record<string, string>) => void
+  revealedCCBillToken?: string | null
+  onGenerateOrRotateCCBillToken?: () => void | Promise<void>
+  onRevokeWebhookSecret?: (id: string) => void | Promise<void>
+  revokingWebhookSecretId?: string | null
   publicUrl?: string
   publicUrlLoading?: boolean
   saving: boolean
@@ -2114,6 +2364,7 @@ export function AddPSPWebhookStep({
   onSkip: () => void
 }) {
   const { text } = useAdminUI()
+  const isCCBill = psp.rail === "ccbill"
   const hasWebhookCredentialInputs = webhookCredentialKeys.length > 0
   const hasEnteredSecret = webhookCredentialKeys.some(
     (name) => (credentials[name] ?? "").trim() !== ""
@@ -2122,13 +2373,21 @@ export function AddPSPWebhookStep({
   const hasAnyConfiguredWebhook = webhookCredentialKeys.some((name) =>
     Boolean(existingCredentials?.[name]?.configured)
   )
+  const ccbillTokenConfigured =
+    isCCBill &&
+    Boolean(
+      existingCredentials?.webhook_token?.configured ||
+      psp.webhook_secret_ring?.current
+    )
   const webhookCredentialsAlreadyConfigured =
     hasWebhookCredentialInputs &&
     (psp.rail === "stripe"
       ? Boolean(existingCredentials?.webhook_signing_secret?.configured)
-      : webhookCredentialKeys.every((name) =>
-          Boolean(existingCredentials?.[name]?.configured)
-        ))
+      : isCCBill
+        ? ccbillTokenConfigured
+        : webhookCredentialKeys.every((name) =>
+            Boolean(existingCredentials?.[name]?.configured)
+          ))
   const saveLabel = webhookSaveButtonLabel(psp.rail)
 
   return (
@@ -2136,7 +2395,12 @@ export function AddPSPWebhookStep({
       onSubmit={(event) => {
         event.preventDefault()
         event.stopPropagation()
-        if (hasWebhookCredentialInputs && hasEnteredSecret && !saving) {
+        if (
+          !isCCBill &&
+          hasWebhookCredentialInputs &&
+          hasEnteredSecret &&
+          !saving
+        ) {
           onSave()
         }
       }}
@@ -2149,21 +2413,50 @@ export function AddPSPWebhookStep({
           publicUrl={publicUrl}
           publicUrlLoading={publicUrlLoading}
           account={account}
+          ccbillToken={revealedCCBillToken ?? undefined}
+          ccbillTokenConfigured={ccbillTokenConfigured}
         />
-        {hasWebhookCredentialInputs && (
-          <PSPCredentialInputs
-            idPrefix={`pv-webhook-${psp.id}`}
-            credentialKeys={webhookCredentialKeys}
-            existing={hasAnyConfiguredWebhook ? existingCredentials : undefined}
-            webhookOverlapExpiresAt={psp.webhook_overlap_expires_at}
-            values={credentials}
-            onChange={onCredentialsChange}
-            showNeverShownNote
+        {isCCBill && hasWebhookCredentialInputs ? (
+          <CCBillWebhookTokenControl
+            configured={ccbillTokenConfigured}
+            ring={psp.webhook_secret_ring}
+            busy={saving}
+            revokingId={revokingWebhookSecretId}
+            onGenerateOrRotate={onGenerateOrRotateCCBillToken ?? (() => {})}
+            onRevoke={onRevokeWebhookSecret}
           />
+        ) : (
+          hasWebhookCredentialInputs && (
+            <PSPCredentialInputs
+              idPrefix={`pv-webhook-${psp.id}`}
+              credentialKeys={webhookCredentialKeys}
+              existing={
+                hasAnyConfiguredWebhook ? existingCredentials : undefined
+              }
+              webhookSecretRing={psp.webhook_secret_ring}
+              onRevokeWebhookSecret={onRevokeWebhookSecret}
+              revokingWebhookSecretId={revokingWebhookSecretId}
+              disableWebhookActions={saving}
+              values={credentials}
+              onChange={onCredentialsChange}
+              showNeverShownNote
+            />
+          )
         )}
       </div>
       <DialogFooter>
-        {hasWebhookCredentialInputs ? (
+        {isCCBill && hasWebhookCredentialInputs ? (
+          <Button
+            type="button"
+            variant={ccbillTokenConfigured ? "default" : "outline"}
+            disabled={saving || revokingWebhookSecretId !== null}
+            onClick={onSkip}
+          >
+            <AdminMessage
+              id={ccbillTokenConfigured ? "Done" : "Skip for now"}
+            />
+          </Button>
+        ) : hasWebhookCredentialInputs ? (
           <>
             <Button
               type="button"
@@ -2196,6 +2489,7 @@ interface AddPSPWebhookState {
   account: PSPWebhookAccount
   webhookCredentialKeys: string[]
   credentials: Record<string, string>
+  revealedCCBillToken?: string | null
 }
 
 export function AddPSPDialog({
@@ -2230,8 +2524,12 @@ export function AddPSPDialog({
   const [webhookStep, setWebhookStep] =
     React.useState<AddPSPWebhookState | null>(null)
   const [savingWebhook, setSavingWebhook] = React.useState(false)
+  const [revokingWebhookSecretId, setRevokingWebhookSecretId] = React.useState<
+    string | null
+  >(null)
   const creatingRef = React.useRef(false)
   const savingWebhookRef = React.useRef(false)
+  const revokingWebhookRef = React.useRef(false)
   const openSessionRef = React.useRef(0)
   const [merchant] = React.useState(() => selectedMerchant() ?? "")
   const queryClient = useQueryClient()
@@ -2302,8 +2600,10 @@ export function AddPSPDialog({
     form.reset(emptyFormValues())
     setWebhookStep(null)
     setSavingWebhook(false)
+    setRevokingWebhookSecretId(null)
     creatingRef.current = false
     savingWebhookRef.current = false
+    revokingWebhookRef.current = false
     createPSP.reset()
     updatePSP.reset()
     setOpen(false)
@@ -2311,7 +2611,12 @@ export function AddPSPDialog({
 
   const handleOpenChange = (next: boolean) => {
     if (!next) {
-      if (creatingRef.current || savingWebhookRef.current) return
+      if (
+        creatingRef.current ||
+        savingWebhookRef.current ||
+        revokingWebhookRef.current
+      )
+        return
       resetAndClose()
       return
     }
@@ -2319,6 +2624,113 @@ export function AddPSPDialog({
     form.reset(emptyFormValues())
     setWebhookStep(null)
     setOpen(true)
+  }
+
+  const handleGenerateOrRotateOnboardingCCBillToken = async () => {
+    if (!webhookStep || savingWebhookRef.current || revokingWebhookRef.current)
+      return
+    const session = openSessionRef.current
+    const stepPsp = webhookStep.psp
+    const wasConfigured = Boolean(
+      stepPsp.credentials?.webhook_token?.configured ||
+      stepPsp.webhook_secret_ring?.current
+    )
+    const token = generateWebhookToken()
+    savingWebhookRef.current = true
+    setSavingWebhook(true)
+    try {
+      if ((selectedMerchant() ?? "") !== merchant)
+        throw new Error("Merchant changed; reopen this form")
+      const updated = await updatePSP.mutateAsync({
+        id: stepPsp.id,
+        psp: {
+          expected_revision: stepPsp.revision,
+          credentials: { webhook_token: token },
+        },
+      })
+      if (openSessionRef.current !== session) return
+      setWebhookStep((current) =>
+        current
+          ? {
+              ...current,
+              psp: updated,
+              account: pspWebhookAccount(updated, current.account),
+              revealedCCBillToken: token,
+            }
+          : current
+      )
+      toast.success(
+        wasConfigured
+          ? adminText("Webhook token rotated")
+          : adminText("Webhook token generated")
+      )
+    } catch (err) {
+      if (openSessionRef.current !== session) return
+      if (err instanceof ApiError && err.revisionMismatch) {
+        toastStaleEdit(`PSP ${stepPsp.key}`)
+        savingWebhookRef.current = false
+        resetAndClose()
+        return
+      }
+      toastApiError(
+        err,
+        wasConfigured
+          ? adminText("Rotate webhook token")
+          : adminText("Generate webhook token")
+      )
+    } finally {
+      savingWebhookRef.current = false
+      setSavingWebhook(false)
+      updatePSP.reset()
+    }
+  }
+
+  const handleRevokeOnboardingWebhookSecret = async (secretId: string) => {
+    if (!webhookStep || revokingWebhookRef.current || savingWebhookRef.current)
+      return
+    const session = openSessionRef.current
+    const stepPsp = webhookStep.psp
+    revokingWebhookRef.current = true
+    setRevokingWebhookSecretId(secretId)
+    try {
+      if ((selectedMerchant() ?? "") !== merchant)
+        throw new Error("Merchant changed; reopen this form")
+      const updated = await updatePSP.mutateAsync({
+        id: stepPsp.id,
+        psp: {
+          expected_revision: stepPsp.revision,
+          revoke_webhook_secret_id: secretId,
+        },
+      })
+      if (openSessionRef.current !== session) return
+      setWebhookStep((current) =>
+        current
+          ? {
+              ...current,
+              psp: updated,
+              account: pspWebhookAccount(updated, current.account),
+            }
+          : current
+      )
+      toast.success(
+        stepPsp.rail === "ccbill"
+          ? adminText("Retiring webhook token revoked")
+          : adminText("Retiring webhook secret revoked")
+      )
+    } catch (err) {
+      if (openSessionRef.current !== session) return
+      if (err instanceof ApiError && err.revisionMismatch) {
+        toastStaleEdit(`PSP ${stepPsp.key}`)
+        revokingWebhookRef.current = false
+        resetAndClose()
+        return
+      }
+      toastApiError(err, adminText("Revoke"))
+    } finally {
+      revokingWebhookRef.current = false
+      setRevokingWebhookSecretId(null)
+      updatePSP.reset()
+    }
   }
 
   const handleSaveWebhookSecret = async () => {
@@ -2440,6 +2852,14 @@ export function AddPSPDialog({
                   current ? { ...current, credentials: next } : current
                 )
               }
+              revealedCCBillToken={webhookStep.revealedCCBillToken}
+              onGenerateOrRotateCCBillToken={() =>
+                void handleGenerateOrRotateOnboardingCCBillToken()
+              }
+              onRevokeWebhookSecret={(secretId) =>
+                void handleRevokeOnboardingWebhookSecret(secretId)
+              }
+              revokingWebhookSecretId={revokingWebhookSecretId}
               publicUrl={publicUrl}
               publicUrlLoading={publicUrlLoading}
               saving={savingWebhook}
