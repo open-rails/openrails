@@ -1201,14 +1201,14 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 		}
 	}
 	// A live subscription is decided from its read as the verifier decides
-	// any: its cancels pass the cancel gate together. A decision read on a rail
-	// with overdue-cycle settlement then settles its overdue cycles.
+	// any. A decision read on a rail with overdue-cycle settlement then
+	// settles its overdue cycles.
 	if len(live) > 0 {
 		var settler OverdueCycleSettler
 		if s, ok := reader.(OverdueCycleSettler); ok && mode != readFull {
 			settler = s
 		}
-		undecided, err := applyVerified(ctx, v.DB, lc, provider, psp, live, snaps, now, settler)
+		undecided, err := applyVerified(ctx, v.DB, lc, live, snaps, now, settler)
 		if err != nil {
 			return nil, err
 		}

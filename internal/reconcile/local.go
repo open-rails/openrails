@@ -82,13 +82,6 @@ func (s *LocalSubscription) IsLive() bool {
 	return false
 }
 
-// awaitsProvider reports a subscription whose state the provider decides: a
-// live one, or one parked unverified until the provider tells. It is never
-// read as ended.
-func (s *LocalSubscription) awaitsProvider() bool {
-	return s.IsLive() || (s.Status != string(models.StatusEnded) && !s.CancelAtPeriodEnd && s.IsUnverified())
-}
-
 // LocalPayment is the slice of billing.payments the diff engine consumes.
 type LocalPayment struct {
 	ID            uuid.UUID

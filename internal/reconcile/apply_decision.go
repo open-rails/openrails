@@ -165,8 +165,8 @@ func applyDecision(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 			return false, err
 		}
 		if held {
-			// Held by bulk cancellation_cap or stale PSP record: park live rows
-			// unverified so access stays intact until the next read clears the guard.
+			// Held by stale PSP record: park live rows unverified so access
+			// stays intact until a fresh read clears the guard.
 			if sub.Status == models.StatusActive || sub.Status == models.StatusPastDue {
 				if err := lc.ApplyLocalUnknown(ctx, database, sub); err != nil {
 					return false, err

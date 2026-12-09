@@ -42,8 +42,7 @@ func diffSubscriptions(provider Provider, snap *RemoteSnapshot, idx *localIndex,
 	// Local -> remote: absence-based PS-2 (NMI's recurring report lists only
 	// live subscriptions, so a locally-live linked one that is absent is dead
 	// at the rail). Absence is proof only when the snapshot's own coverage
-	// says the roster covered everything; the circuit breaker and the
-	// cancellation cap guard it upstream.
+	// says the roster covered everything; the circuit breaker guards it upstream.
 	if traits.AbsenceMeansCanceled && snap.Coverage.SubscriptionsExhaustive {
 		for _, s := range idx.byPSID {
 			if !s.IsLive() {

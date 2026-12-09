@@ -108,7 +108,7 @@ func (v *Verifier) finishHistoryStep(ctx context.Context, mid billing.MerchantID
 		return err
 	}
 	if started && (!cursor.After(now.Add(-HotHistoryWindow)) || wait == 0) {
-		_, hadDeferred, err := v.settleHotWindowSubscriptions(ctx, mid, psp, provider, now)
+		_, hadDeferred, err := v.settleHotWindowSubscriptions(ctx, mid, psp, now)
 		if err != nil {
 			return err
 		}
@@ -309,7 +309,7 @@ func (v *Verifier) tryCompleteHotWindowCatchUp(ctx context.Context, mid billing.
 // their hot-window recorded charges/declines and accepted ProviderTerms.
 // Returns the number of subscriptions actually transitioned and whether any
 // deferred rows were processed.
-func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing.MerchantID, psp uuid.UUID, provider Provider, now time.Time) (int, bool, error) {
+func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing.MerchantID, psp uuid.UUID, now time.Time) (int, bool, error) {
 	q := v.DB.Gen(ctx)
 	repo := subscriptions.NewSubscriptionRepo(v.DB)
 	lc := v.lifecycle()
@@ -380,7 +380,6 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 		}
 		var decisions []pendingDecision
 		var unconfirmed []uuid.UUID
-		cancels := 0
 		for _, id := range ids {
 			sub, err := repo.GetByID(ctx, id)
 			if errors.Is(err, subscriptions.ErrSubscriptionNotFound) || errors.Is(err, pgx.ErrNoRows) {
@@ -426,7 +425,6 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 					}
 					if last != nil && last.AddDate(0, ResumeCutoff, 0).Before(now) {
 						base.Kind, base.Certainty, base.EvidenceAt, base.Reason = TransitionCancel, collection.CertaintyResumeCutoff, sub.ProviderReadAt.UTC(), reasonResumeCutoff
-						cancels++
 					} else {
 						base.Kind, base.ResumeDue, base.Reason = TransitionResume, &due, "hot_window_overdue_unpaid"
 					}
@@ -460,7 +458,6 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 				}
 				if last != nil && last.AddDate(0, ResumeCutoff, 0).Before(now) {
 					base.Kind, base.Certainty, base.EvidenceAt, base.Reason = TransitionCancel, collection.CertaintyResumeCutoff, sub.ProviderReadAt.UTC(), reasonResumeCutoff
-					cancels++
 				} else {
 					base.Kind, base.ResumeDue, base.Reason = TransitionResume, &due, "hot_window_unpaid"
 				}
@@ -482,12 +479,11 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 			}
 		}
 
-		applyCtx := GateCancelPass(ctx, v.DB, mid, provider, psp, cancels)
 		var settledIDs []uuid.UUID
 		var bookIDs []uuid.UUID
 		bookEvidence := map[uuid.UUID]PaidEvidence{}
 		for _, p := range decisions {
-			applied, err := ApplyDecision(applyCtx, v.DB, lc, p.sub, p.decision, now)
+			applied, err := ApplyDecision(ctx, v.DB, lc, p.sub, p.decision, now)
 			if err != nil {
 				v.Log.WarnContext(ctx, "psp history: could not settle hot-window subscription", "subscription_id", p.sub.ID, logx.Err(err))
 				continue

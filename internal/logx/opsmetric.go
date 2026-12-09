@@ -13,10 +13,6 @@ const (
 	// only when the breaker trips, so the ratio can be trended.
 	MetricRosterRatio = "reconcile.roster_ratio"
 
-	// MetricCancellationsPerPass is the planned-vs-allowed cancellation count
-	// for one merchant's pass, with whether the cap held it.
-	MetricCancellationsPerPass = "reconcile.cancellations_per_pass"
-
 	// MetricRetentionSweep is one retention pass: how many merchants had due
 	// work, how many rows each sweep removed, and how long it took.
 	MetricRetentionSweep = "retention.sweep"

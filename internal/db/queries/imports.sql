@@ -316,3 +316,13 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND import_id = sqlc.arg(import_
   AND state IN ('unmatched', 'linked', 'conflict', 'blocked') AND id > sqlc.arg(after_id)::uuid
 ORDER BY id
 LIMIT sqlc.arg(row_limit)::int;
+
+-- One PSP's live linked book: statuses that still bill or grant access, with a
+-- rail handle. The roster plausibility breaker is measured against it.
+-- name: CountLiveLinkedSubscriptionsForPSP :one
+SELECT count(*) FROM billing.subscriptions
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND psp_id = sqlc.arg(psp_id)::uuid
+  AND status IN ('active', 'past_due')
+  AND rail_subscription_id IS NOT NULL
+  AND deleted_at IS NULL;

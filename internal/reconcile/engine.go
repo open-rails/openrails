@@ -70,12 +70,7 @@ type Engine struct {
 	// CLI, or the worker that scheduled the pass). Empty defaults to
 	// "converge-enforce" — an audit trail, not authentication.
 	Actor string
-
-	// CancelBudget caps how many subscriptions one pass may cancel for this
-	// merchant. Over the cap the pass applies nothing, raises a
-	// requires_review finding and halts. Zero value = the defaults.
-	CancelBudget CancelBudget
-	Log          *slog.Logger
+	Log   *slog.Logger
 }
 
 // RunParams bounds one reconcile run.
@@ -458,20 +453,12 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 		return rep, nil, nil, nil, fmt.Errorf("respell provider subscription ids: %w", err)
 	}
 
-	// The cancel budget's book is every row a pass may end: the live ones
-	// and those unverified, awaiting their provider. The roster breaker
-	// weighs the live ones.
-	localLive, endable := 0, 0
+	// The roster breaker weighs locally-live linked subscriptions.
+	localLive := 0
 	for i := range local.Subscriptions {
 		s := &local.Subscriptions[i]
-		if s.RailSubscriptionID == "" {
-			continue
-		}
-		if s.IsLive() {
+		if s.RailSubscriptionID != "" && s.IsLive() {
 			localLive++
-		}
-		if s.awaitsProvider() {
-			endable++
 		}
 	}
 
@@ -593,32 +580,6 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 		findings = append(findings, unconfirmed...)
 	}
 
-	// Cancellation cap, counted before anything is applied over the decider
-	// transitions this pass would perform (the local cancel + revoke, which no
-	// other guard sees). Over the cap the pass applies nothing (findings are
-	// still persisted as the operator's evidence) and halts the merchant.
-	plannedCancels := countPlannedCancellations(findings)
-	capExceeded, capReason := e.CancelBudget.Exceeded(plannedCancels, endable)
-	if params.Mutations != nil && !params.Mutations.Overwrite {
-		capExceeded = false
-	} else if !capExceeded && params.Mode == ModeEnforce && plannedCancels > 0 {
-		// Within the pass's budget, its cancellations are counted against the
-		// merchant's hour with every other pass's.
-		mid, err := merchant.Require(ctx)
-		if err != nil {
-			return rep, nil, nil, nil, err
-		}
-		admitted, reason, err := AdmitCancels(ctx, e.Local.DB, mid.UUID(), plannedCancels)
-		if err != nil {
-			return rep, nil, nil, nil, fmt.Errorf("admit the pass's cancellations: %w", err)
-		}
-		capExceeded, capReason = !admitted, reason
-	}
-	logx.EmitMetric(ctx, e.Log, logx.MetricCancellationsPerPass, []any{"provider", string(provider), "planned_cancellations", plannedCancels, "local_live", localLive, "local_endable", endable, "allowed", e.CancelBudget.Limit(endable), "capped", capExceeded, "path", "pull"})
-	if capExceeded {
-		findings = append(findings, cancellationCapFinding(provider, plannedCancels, endable, len(snap.Subscriptions), capReason))
-	}
-
 	// An enforcing pass applies the local corrections that adopt what the
 	// provider states where it finds them: applied, they raise nothing and an
 	// earlier sighting resolves. Everything else is raised (stable identity:
@@ -657,8 +618,6 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 		switch {
 		case correction && !params.Mutations.allows(f):
 			rep.WithheldChanges++
-		case correction && capExceeded:
-			rep.ApplySkipped++
 		case correction && params.Mode == ModeEnforce:
 			toApply = append(toApply, f)
 			continue
@@ -666,12 +625,6 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 		if err := persist(f); err != nil {
 			return rep, records, planned, appliedChanges, err
 		}
-	}
-
-	if capExceeded {
-		rep.Aborted = true
-		e.Log.ErrorContext(ctx, "reconcile: cancellation cap exceeded; applied nothing and halted this merchant's pass", "provider", provider, "planned_cancellations", plannedCancels, "local_endable", endable, "remote_live", len(snap.Subscriptions))
-		return rep, records, planned, appliedChanges, errors.New(capReason)
 	}
 
 	// Enforce: apply the idempotent local writes. An apply failure doesn't

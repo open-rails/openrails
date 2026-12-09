@@ -254,14 +254,3 @@ func recordEvidenceStaleFinding(ctx context.Context, logger *slog.Logger, q *gen
 func evidenceStaleSubjectKey(provider Provider, subscriptionID string) string {
 	return string(provider) + ":subscription:" + subscriptionID
 }
-
-// recordGuardFinding persists the operator-facing record of a pass-level guard
-// that withheld cancellations. Best-effort: the guard already acted in memory,
-// and a failed write must never turn a safe outcome into an error that retries
-// into an unsafe one.
-func recordGuardFinding(ctx context.Context, logger *slog.Logger, q *gen.Queries, merchantID billing.MerchantID, provider Provider, subject, reason string) {
-	if _, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: merchantID.UUID(), Type: string(FindingCancellationCapped),
-		Subject: string(provider) + ":unknown_cohort:" + subject, Action: reason}); err != nil {
-		logger.ErrorContext(ctx, "reconcile unknown: could not persist the guard finding (the guard still held; investigate the roster)", logx.Err(err), "merchant_id", merchantID.String(), "rail", string(provider), "guard", subject)
-	}
-}

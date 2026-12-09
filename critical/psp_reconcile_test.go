@@ -13,10 +13,13 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/authkit/authtest"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/incidents"
@@ -96,6 +99,83 @@ func TestPSPReconcile(t *testing.T) {
 		recs := iw.records(t, first.ID)
 		for _, s := range schedules {
 			require.Equal(t, billing.PSPImportRead, recs[s].Status, "an implausible roster takes no record into its import")
+		}
+	})
+
+	t.Run("OR-J38-S167/reconcile-settles-more-than-25-provider-absent-subscriptions-in-readonly-mode", func(t *testing.T) {
+		iw := bootImportWorld(t, "nmi")
+		iw.fleet.PeriodicJobs().Clear()
+		iw.start(t)
+		start := iw.clock.Now().Add(-10 * 24 * time.Hour).Truncate(24 * time.Hour)
+		iw.nmi.AddPlan(nmimock.Plan{ID: "gold", Name: "Gold", Amount: "20.00", Days: 30})
+		iw.premium(t, "gold")
+		const total, gone = 40, 30 // 30 > old 25 cap; 10/40 = 25% >= 10% roster breaker floor
+		customers := make([]billing.CustomerID, 0, total)
+		schedules := make([]string, 0, total)
+		for range total {
+			u := authtest.NewUser(t, iw.auth)
+			customers = append(customers, customerOf(u))
+			schedules = append(schedules, iw.nmiMember(t, u.Email, "gold", "20.00", start))
+		}
+		since := start.Add(-24 * time.Hour)
+		first := iw.pull(t, billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "nmi"}, HistorySince: &since})
+		iw.apply(t, first.ID)
+		iw.settled(t, first.ID, schedules...)
+		settle(t, iw.fleet, "openrails.psp_reads", "openrails.subscription_converge", "openrails.psp_catch_up")
+		for i := range total {
+			sub := subscriptionOf(t, iw, customers[i], schedules[i])
+			require.Equal(t, billing.SubscriptionActive, sub.Status)
+			require.Equal(t, billing.SyncStatusVerified, sub.SyncStatus)
+			require.True(t, iw.entitled(t, customers[i], "member:premium"))
+		}
+
+		// Explicitly enforce readonly + disarmed controls: verified local
+		// convergence still runs while no outbound provider mutation is sent.
+		setWritePosture(t, iw.world, "readonly", iw.alpha.MerchantID())
+		armDestructive(t, iw.authorityWorld, false)
+		controls, err := iw.alpha.Merchant().GetControls(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, ops.ProviderWritesReadOnly, controls.Writes)
+		require.False(t, controls.DestructiveArmed)
+
+		// Provider ends 30 of the 40 schedules; 10 remain live (plausible roster).
+		for _, s := range schedules[:gone] {
+			iw.nmi.DeleteSchedule(s)
+		}
+		writesBefore := len(iw.nmi.CallsTo("POST", "/api/transact.php", nil)) +
+			len(iw.nmi.CallsTo("DELETE", "/v5/", nil)) +
+			len(iw.nmi.CallsTo("POST", "/v5/", nil))
+
+		iw.clock.Advance(2 * time.Minute)
+		job, err := iw.fleet.Insert(t.Context(), refreshMerchantJob{MerchantID: iw.alpha.MerchantID().UUID()}, &river.InsertOpts{Queue: "provider_refresh", MaxAttempts: 5})
+		require.NoError(t, err)
+		eventually(t, func() bool {
+			current, err := iw.fleet.JobGet(t.Context(), job.Job.ID)
+			return err == nil && current.State == rivertype.JobStateCompleted
+		}, 2*time.Minute, 50*time.Millisecond, "provider refresh completes in one pass without hitting a local cancel cap")
+
+		for i := range gone {
+			sub := subscriptionOf(t, iw, customers[i], schedules[i])
+			require.Equal(t, billing.SubscriptionEnded, sub.Status, "provider-absent schedule %d settles to ended in one pass", i)
+			require.NotNil(t, sub.CanceledAt, "provider-absent schedule %d records canceled_at", i)
+			require.NotNil(t, sub.EndedAt, "provider-absent schedule %d records ended_at", i)
+		}
+		for i := gone; i < total; i++ {
+			sub := subscriptionOf(t, iw, customers[i], schedules[i])
+			require.Equal(t, billing.SubscriptionActive, sub.Status, "still-live schedule %d stays active", i)
+			require.True(t, iw.entitled(t, customers[i], "member:premium"), "still-live schedule %d keeps access", i)
+		}
+		openIncidents, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), iw.alpha, "ListIncidents", billing.IncidentListParams{Status: billing.IncidentOpen})
+		require.NoError(t, err)
+		require.Empty(t, openIncidents.Items, "no cancellation-cap or other open incident is raised")
+		writesAfter := len(iw.nmi.CallsTo("POST", "/api/transact.php", nil)) +
+			len(iw.nmi.CallsTo("DELETE", "/v5/", nil)) +
+			len(iw.nmi.CallsTo("POST", "/v5/", nil))
+		require.Equal(t, writesBefore, writesAfter, "readonly local convergence sends zero outbound NMI writes")
+		// Once the already-paid 30-day period expires, ended schedules lose access.
+		iw.clock.Advance(21 * 24 * time.Hour)
+		for i := range gone {
+			require.False(t, iw.entitled(t, customers[i], "member:premium"), "ended schedule %d loses access after paid period", i)
 		}
 	})
 

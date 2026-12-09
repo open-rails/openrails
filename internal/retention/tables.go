@@ -69,7 +69,6 @@ var Tables = map[string]Table{
 	"usage_totals":               {Rows, "rows are deleted two days after their period is last read, 113 days after period_starts_at."},
 
 	"merchants":                    {Class: State},
-	"merchant_cancel_windows":      {Class: State},
 	"book_identity":                {Class: State},
 	"replicas":                     {Class: State},
 	"dashboard_configs":            {Class: State},

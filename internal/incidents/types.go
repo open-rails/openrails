@@ -156,7 +156,6 @@ const (
 // nothing; what is left needs a person.
 const (
 	PullBillUnresolved        = "pull.bill.unresolved"
-	PullCancellationCapped    = "pull.cancellation.capped"
 	PullChargeAfterCancel     = "pull.charge.after_cancel"
 	PullChargeMissing         = "pull.charge.missing"
 	PullChargeUnconfirmed     = "pull.charge.unconfirmed"
@@ -275,8 +274,6 @@ var registry = []Type{
 
 	{Name: PullBillUnresolved, Label: "Provider receipt on no schedule", Severity: High, Audience: AudienceMerchant, Resolver: ByCondition,
 		Fix: operator + "find the schedule the provider receipt paid at the provider; it resolves when a read places it, or dismiss it saying why."},
-	{Name: PullCancellationCapped, Label: "Pass stopped at its cancellation budget", Severity: Critical, Audience: AudienceMerchant, Resolver: ByPerson,
-		Fix: operator + "check the provider's roster: a pass that would cancel this many is more likely a broken read; once it is trusted, resolve it and the next pass applies within its budget."},
 	{Name: PullChargeAfterCancel, Label: "Provider charged after cancellation", Severity: Critical, Audience: AudienceMerchant, Resolver: ByPerson,
 		Fix:     operator + "refund the charge (refund_charge), or dismiss it saying why.",
 		Actions: []Action{ActionRefundCharge}},

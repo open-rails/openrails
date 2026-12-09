@@ -19,6 +19,7 @@ migration 0015_card_retention_erasure.up.sql sha256:588e8b09d8dc8531028a4d643dbe
 migration 0016_drop_subscription_provider_order_ref_contract.up.sql sha256:32d79478e4f3a690e0bc1f8385a3ff55989064aaa5511c326c7ddca058daf948
 migration 0017_backfill_approved_renewal_attempts.up.sql sha256:f75ea5661da10e64af3436cc2743b9c6a9afdcd55334ed9dc6e2bb4937147cd1
 migration 0018_solana_pay_watch_lease.up.sql sha256:5a32201c4cc88293eca2860fcf798bac7085c5a844300000c3dc508617936efa
+migration 0019_drop_merchant_cancel_windows_contract.up.sql sha256:b34693e58825a846f93623c741e5771be49933a86daa532e39a675a991079979
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -1792,15 +1793,6 @@ table billing.mandates
   index CREATE INDEX mandates_storing_attempt_id_idx ON billing.mandates USING btree (merchant_id, storing_attempt_id) WHERE (storing_attempt_id IS NOT NULL)
   index CREATE UNIQUE INDEX mandates_unscheduled_live_key ON billing.mandates USING btree (merchant_id, customer_id) WHERE ((kind = 'unscheduled'::text) AND (status = ANY (ARRAY['active'::text, 'requires_reconsent'::text])))
   trigger CREATE TRIGGER guard_mandate_update BEFORE UPDATE ON billing.mandates FOR EACH ROW EXECUTE FUNCTION billing.guard_mandate_update()
-
-table billing.merchant_cancel_windows
-  column merchant_id uuid NOT NULL
-  column cancel_window_started_at timestamp with time zone NOT NULL DEFAULT '-infinity'::timestamp with time zone
-  column cancels_in_window bigint NOT NULL DEFAULT 0
-  constraint merchant_cancel_windows_cancels_in_window_check CHECK ((cancels_in_window >= 0))
-  constraint merchant_cancel_windows_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE CASCADE
-  constraint merchant_cancel_windows_pkey PRIMARY KEY (merchant_id)
-  index CREATE UNIQUE INDEX merchant_cancel_windows_pkey ON billing.merchant_cancel_windows USING btree (merchant_id)
 
 table billing.merchant_config_changes
   column merchant_id uuid NOT NULL

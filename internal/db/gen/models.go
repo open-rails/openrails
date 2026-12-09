@@ -1239,15 +1239,6 @@ type BillingMerchant struct {
 	PairedMerchantID *uuid.UUID
 }
 
-// Per-merchant convergence cancellation rate window, decoupled from billing.merchants so cancellation admission locks do not contend with merchant config or lifecycle writes.
-type BillingMerchantCancelWindow struct {
-	MerchantID uuid.UUID
-	// When the hour began that the merchant's convergence cancellations are counted in; -infinity before its first.
-	CancelWindowStartedAt time.Time
-	// The cancellations convergence admitted in that hour, by every pass, read batch and replica: one that would take them past the cancellation cap of the merchant's book applies none.
-	CancelsInWindow int64
-}
-
 // History of each configuration change to a merchant (catalog objects, PSPs, card vaults, controls, messages, settings): before and after, by whom and how. Retention: permanent, never pruned.
 type BillingMerchantConfigChange struct {
 	MerchantID uuid.UUID

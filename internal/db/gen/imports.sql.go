@@ -40,6 +40,29 @@ func (q *Queries) AddImportCounts(ctx context.Context, arg AddImportCountsParams
 	return err
 }
 
+const countLiveLinkedSubscriptionsForPSP = `-- name: CountLiveLinkedSubscriptionsForPSP :one
+SELECT count(*) FROM billing.subscriptions
+WHERE merchant_id = $1::uuid
+  AND psp_id = $2::uuid
+  AND status IN ('active', 'past_due')
+  AND rail_subscription_id IS NOT NULL
+  AND deleted_at IS NULL
+`
+
+type CountLiveLinkedSubscriptionsForPSPParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+}
+
+// One PSP's live linked book: statuses that still bill or grant access, with a
+// rail handle. The roster plausibility breaker is measured against it.
+func (q *Queries) CountLiveLinkedSubscriptionsForPSP(ctx context.Context, arg CountLiveLinkedSubscriptionsForPSPParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countLiveLinkedSubscriptionsForPSP, arg.MerchantID, arg.PspID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countPSPImportRecords = `-- name: CountPSPImportRecords :many
 SELECT kind, state, count(*)::int AS records FROM billing.import_records
 WHERE merchant_id = $1::uuid AND import_id = $2::uuid
