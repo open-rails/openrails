@@ -184,12 +184,14 @@ func (s *SubscriptionLifecycleService) UpgradeEngineInPlaceTx(ctx context.Contex
 	} else {
 		sub.CalendarAnchorAt = nil
 	}
-	sub.Status = models.StatusActive
-	sub.CancelAtPeriodEnd = false
-	sub.CancelType = nil
-	sub.CanceledAt = nil
-	sub.EndedAt = nil
-	sub.DeletionScheduledAt = nil
+	if !sub.CancelAtPeriodEnd || sub.CancelType == nil || *sub.CancelType != models.CancelTypeUser {
+		sub.Status = models.StatusActive
+		sub.CancelAtPeriodEnd = false
+		sub.CancelType = nil
+		sub.CanceledAt = nil
+		sub.EndedAt = nil
+		sub.DeletionScheduledAt = nil
+	}
 	sub.MarkLifecycleDecision("tier_change_paid")
 	if err := repo.UpdateAt(ctx, sub, now); err != nil {
 		return nil, err

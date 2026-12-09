@@ -44,6 +44,27 @@ ON CONFLICT DO NOTHING;
 SELECT * FROM billing.payments WHERE payments.merchant_id = sqlc.arg(merchant_id)::uuid AND id = $1
   AND deleted_at IS NULL;
 
+-- name: GetFullyRefundedPreviousCharge :one
+SELECT previous.id
+FROM billing.payments renewal
+CROSS JOIN LATERAL (
+    SELECT p.id, p.amount
+    FROM billing.payments p
+    WHERE p.merchant_id = renewal.merchant_id AND p.subscription_id = renewal.subscription_id
+      AND p.refunded_payment_id IS NULL AND p.amount > 0 AND p.deleted_at IS NULL
+      AND (p.occurred_at, p.created_at, p.id) < (renewal.occurred_at, renewal.created_at, renewal.id)
+    ORDER BY p.occurred_at DESC, p.created_at DESC, p.id DESC
+    LIMIT 1
+) previous
+WHERE renewal.merchant_id = sqlc.arg(merchant_id)::uuid AND renewal.id = sqlc.arg(renewal_payment_id)::uuid
+  AND previous.amount = (
+      SELECT -sum(r.amount)
+      FROM billing.payments r
+      WHERE r.merchant_id = renewal.merchant_id AND r.refunded_payment_id = previous.id
+        AND r.reversal_kind = 'refund' AND r.status = 'succeeded' AND r.deleted_at IS NULL
+        AND r.occurred_at <= renewal.occurred_at
+  );
+
 -- name: ListRefundsForPayment :many
 SELECT * FROM billing.payments
 WHERE payments.merchant_id = sqlc.arg(merchant_id)::uuid AND refunded_payment_id = $1

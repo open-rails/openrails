@@ -953,8 +953,9 @@ func computeItemGrace(
 	}
 	baseStart := baseEnd.UTC()
 
-	// Never emit grace after a period whose payment's refund revoked access,
-	// or whose paid window ending at baseStart was revoked for refund/chargeback/admin.
+	// Never emit grace after the last paid boundary at or before baseStart (a
+	// re-anchor moves baseStart past it) when a refund, chargeback or admin
+	// revocation took that boundary's access.
 	if graceSuppressedByRevocation(subWindows, paidPeriods, it.ProductID, baseStart) {
 		return time.Time{}, nil, false
 	}
@@ -1132,25 +1133,37 @@ func periodRefundRevoked(periods []PaidPeriodFact, productID uuid.UUID, start ti
 }
 
 func graceSuppressedByRevocation(subWindows []ProjectedWindow, periods []PaidPeriodFact, productID uuid.UUID, baseStart time.Time) bool {
+	var boundary *time.Time
+	var refundRevoked bool
 	for _, pp := range periods {
-		if pp.RefundAccessRevoked && pp.ProductID == productID && pp.EndsAt != nil && pp.EndsAt.UTC().Equal(baseStart) {
-			return true
+		end := pp.EndsAt
+		if pp.ProductID != productID || end == nil || end.After(baseStart) || (boundary != nil && end.Before(*boundary)) {
+			continue
 		}
+		if boundary == nil || end.After(*boundary) {
+			boundary = end
+			refundRevoked = false
+		}
+		refundRevoked = refundRevoked || pp.RefundAccessRevoked
 	}
 	var hadEnding, hadLiveEnding bool
 	for _, w := range subWindows {
-		if w.GrantedEndsAt != nil && w.GrantedEndsAt.UTC().Equal(baseStart) {
-			hadEnding = true
-			if w.RevokedAt == nil {
-				hadLiveEnding = true
-			} else if w.RevokeReason != nil && (*w.RevokeReason == models.AccessRevokeRefund || *w.RevokeReason == models.AccessRevokeChargeback || *w.RevokeReason == models.AccessRevokeAdmin) {
-				// Revoked for refund/chargeback/admin; only allow grace if another live window ends here.
-			} else {
-				hadLiveEnding = true
-			}
+		end := w.GrantedEndsAt
+		if end == nil || end.After(baseStart) || (boundary != nil && end.Before(*boundary)) {
+			continue
 		}
+		if boundary == nil || end.After(*boundary) {
+			boundary = end
+			refundRevoked = false
+			hadLiveEnding = false
+		}
+		hadEnding = true
+		if w.RevokedAt != nil && w.RevokeReason != nil && (*w.RevokeReason == models.AccessRevokeRefund || *w.RevokeReason == models.AccessRevokeChargeback || *w.RevokeReason == models.AccessRevokeAdmin) {
+			continue
+		}
+		hadLiveEnding = true
 	}
-	return hadEnding && !hadLiveEnding
+	return refundRevoked || (hadEnding && !hadLiveEnding)
 }
 
 func hasMatchingSubWindow(projected []ProjectedWindow, existing []ExistingAccessRow, start time.Time, end *time.Time, qty *int) bool {

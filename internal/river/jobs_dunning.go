@@ -464,7 +464,7 @@ func (w *DunningWorker) recordSubscriptionOutcome(ctx context.Context, sub *mode
 	}
 	w.noteOnce(ctx, dunningKey{sub.ID, "refused"}, failures.Cause(processErr), slog.LevelError, "Dunning: subscription refused; recorded for review, the pass continues", logx.Err(processErr), "subscription_id", sub.ID)
 	evidence, _ := json.Marshal(map[string]any{"subscription_id": sub.ID, "collection_policy": sub.CollectionPolicy, "rail": sub.Rail, "status": sub.Status, "error": processErr.Error()})
-	action := fmt.Sprintf("the scheduled due pass could not renew or retry subscription %s (%s). It retries every pass; until the cause is fixed this member is neither charged nor extended: %s", sub.ID, sub.CollectionPolicy, processErr.Error())
+	action := fmt.Sprintf("the scheduled due pass could not renew or retry subscription %s (%s). It retries every pass; until the cause is fixed nothing is charged. A renewal past its grace waits for a person to charge it from now or end it: %s", sub.ID, sub.CollectionPolicy, processErr.Error())
 	_, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: sub.MerchantID, Type: incidents.RenewalStalled, Subject: DuePassRefused,
 		Action: action, Evidence: evidence}, incidents.Item{Key: sub.ID.String(), Body: evidence})
 	return err

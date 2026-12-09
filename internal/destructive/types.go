@@ -204,14 +204,16 @@ var (
 	ErrSelfClear   = errors.New("the person whose action opened a hold cannot resolve it")
 )
 
-// HeldRetryAfter is the Retry-After of a refused action's 429: when to look
-// again, as a person may reset a trip before its day ends.
+// HeldRetryAfter is the retry interval for holds with no scheduled end.
 const HeldRetryAfter = time.Hour
 
 // HeldError refuses a destructive action while its scope is tripped. It is
 // returned only once the trip is durably committed (or by AdmitTx to a caller
-// that commits it). HTTP maps it to 429 with HeldRetryAfter.
-type HeldError struct{ Trip Trip }
+// that commits it). HTTP maps it to 429 with the hold's retry interval.
+type HeldError struct {
+	Trip       Trip
+	RetryAfter time.Duration
+}
 
 func (e *HeldError) Error() string        { return ErrHeld.Error() }
 func (e *HeldError) Is(target error) bool { return target == ErrHeld }

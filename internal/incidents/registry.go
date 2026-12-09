@@ -135,6 +135,12 @@ const (
 	// ActionCancelOperation cancels the provider operations the items name
 	// that never reached their provider.
 	ActionCancelOperation Action = "cancel_operation"
+	// ActionChargeFromNow passes over an elapsed engine renewal's periods
+	// unbilled and collects the renewal from now through the normal path.
+	ActionChargeFromNow Action = "charge_from_now"
+	// ActionEndSubscription ends a subscription whose engine renewal elapsed
+	// as a merchant cancel, its access now.
+	ActionEndSubscription Action = "end_subscription"
 	// ActionReleaseHeld makes the system operations a hold holds (those
 	// named, else all) the approver's requests: what holds only the system's
 	// work then lets them run.
@@ -170,8 +176,16 @@ var actionSpecs = map[Action]ActionSpec{
 	ActionRevokeAccess:           {billing.MerchantCustomerManage, billing.RootCustomerManage, OnItems},
 	ActionGrantAccess:            {billing.MerchantCustomerManage, billing.RootCustomerManage, OnItems},
 	ActionCancelOperation:        {billing.MerchantPendingActionsManage, billing.RootPendingActionsManage, OnItems},
+	ActionChargeFromNow:          {billing.MerchantCustomerManage, billing.RootCustomerManage, OnItems},
+	ActionEndSubscription:        {billing.MerchantCustomerManage, billing.RootCustomerManage, OnItems},
 	ActionReleaseHeld:            {billing.MerchantPendingActionsManage, billing.RootPendingActionsManage, OnOperations},
 	ActionDiscardHeld:            {billing.MerchantPendingActionsManage, billing.RootPendingActionsManage, OnOperations},
+}
+
+// IsRenewalRecovery reports whether a decides an elapsed engine renewal:
+// it skips items that no longer are one and may act on every open item.
+func (a Action) IsRenewalRecovery() bool {
+	return a == ActionChargeFromNow || a == ActionEndSubscription
 }
 
 // Spec is action's spec; false for an unknown action.
@@ -180,8 +194,13 @@ func Spec(action Action) (ActionSpec, bool) {
 	return s, ok
 }
 
-// Offers reports whether a type offers action.
-func (t Type) Offers(action Action) bool { return slices.Contains(t.Actions, action) }
+// Offers reports whether a type offers action for subject.
+func (t Type) Offers(action Action, subject string) bool {
+	if t.Name == RenewalStalled && subject == RenewalHeld && action.IsRenewalRecovery() {
+		return false
+	}
+	return slices.Contains(t.Actions, action)
+}
 
 // Type is what an incident type is.
 type Type struct {

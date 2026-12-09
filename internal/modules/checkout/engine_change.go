@@ -597,7 +597,7 @@ func seatsText(q *int) string {
 // engineChangeResponse renders an engine change charged now: the same
 // membership while unresolved and once paid, mutated in place with its new
 // plan or seats.
-func engineChangeResponse(in gen.BillingAction, priceID billing.PriceID) (*TierChangeResponse, error) {
+func (s *Collector) engineChangeResponse(ctx context.Context, in gen.BillingAction, priceID billing.PriceID) (*TierChangeResponse, error) {
 	p, err := subscriptions.DecodeInitialMembershipPayload(in)
 	if err != nil {
 		return nil, err
@@ -628,13 +628,20 @@ func engineChangeResponse(in gen.BillingAction, priceID billing.PriceID) (*TierC
 		if err != nil {
 			return nil, err
 		}
+		sub, err := s.deps.subscriptions.GetByID(ctx, landed)
+		if err != nil {
+			return nil, err
+		}
+		if sub.CancelAtPeriodEnd {
+			resp.NextChargeAmount, resp.NextChargeDate = money.Amount(0, p.Terms.Currency), nil
+		}
 		id := billing.SubscriptionID(landed)
 		resp.Status, resp.SubscriptionID = "succeeded", &id
 		if tx := intents.EvidenceString(in, "transaction_id"); tx != "" {
 			resp.TransactionID = &tx
 		}
 		resp.Message = intents.EvidenceString(in, "message")
-		return resp, nil
+		return resp, money.Err
 	case intents.StatusFailedTerminal, intents.StatusExpired, intents.StatusSuperseded, intents.StatusDiscarded:
 		var evidence struct {
 			Declined bool `json:"declined"`

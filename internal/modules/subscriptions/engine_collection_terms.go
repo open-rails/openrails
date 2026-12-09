@@ -1,6 +1,7 @@
 package subscriptions
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/internal/custodians"
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/payments"
@@ -64,6 +66,28 @@ func SubscriptionCollectionKey(id uuid.UUID, previousPeriodEnd time.Time, attemp
 	return fmt.Sprintf("%s:%s:%s:attempt-%d", TypeSubscriptionCollection, id, previousPeriodEnd.UTC().Format(time.RFC3339Nano), attempt)
 }
 
+// RenewalCollectionInProgress reports whether sub's renewal at its current
+// period end has a collection that did not fail, nor was discarded or superseded.
+func RenewalCollectionInProgress(ctx context.Context, q *gen.Queries, sub *models.Subscription) (bool, error) {
+	previous, err := q.GetLatestSubscriptionCollectionForPeriod(ctx, gen.GetLatestSubscriptionCollectionForPeriodParams{
+		MerchantID: sub.MerchantID, SubscriptionID: sub.ID, PreviousPeriodEnd: sub.CurrentPeriodEndsAt.UTC(),
+	})
+	if db.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	switch previous.Status {
+	case models.OperationFailed, "discarded", "superseded":
+		return false, nil
+	default:
+		return true, nil
+	}
+}
+
+var ErrRenewalElapsed = errors.New("the renewal period and its grace elapsed; automatic collection requires operator reconciliation")
+
 // SelectEngineRenewalPeriod preserves the original due period through a short
 // outage, admitted until EngineRenewalAdmissionEnd. Past it, recovery requires
 // an explicit decision; a due scan must not silently reset the billing schedule
@@ -81,7 +105,7 @@ func SelectEngineRenewalPeriod(terms RenewalTerms, status models.SubscriptionSta
 		return terms, err
 	}
 	if !end.After(admittedAt) {
-		return terms, errors.New("the renewal period and its grace elapsed; automatic collection requires operator reconciliation")
+		return terms, ErrRenewalElapsed
 	}
 	return terms, nil
 }

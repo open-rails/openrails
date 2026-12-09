@@ -3,14 +3,18 @@
 package critical_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/reconcile/converge"
@@ -175,7 +179,7 @@ func TestRenewalAgreements(t *testing.T) {
 		require.Equal(t, decUSD(60_000_000), cycles.Items[0].Amount)
 	})
 
-	t.Run("OR-J14-S205/an-hourly-renewal-a-late-pass-misses-renews-within-its-grace-and-catches-up", func(t *testing.T) {
+	t.Run("OR-J14-S205/an-hourly-renewal-a-late-pass-misses-renews-within-its-grace-and-catches-up-and-an-operator-charges-or-ends-what-elapsed", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t, 1)
 		due := *sub.CurrentPeriodEndsAt
 		fleet := quietFleet(t, a.world)
@@ -211,6 +215,8 @@ func TestRenewalAgreements(t *testing.T) {
 		require.False(t, runPass(t, fleet))
 		stalled := incidentsOf(t, a.alpha, incidents.RenewalStalled, incidents.RenewalRefused, "")
 		require.Len(t, stalled, 1)
+		require.NotNil(t, stalled[0].Action)
+		require.NotContains(t, *stalled[0].Action, "keeps access")
 		require.Contains(t, incidentItems(t, a.alpha, stalled[0].ID), sub.ID.UUID().String())
 		require.Len(t, p.effects(t), 5)
 		// Each later pass refuses it again into the same incident and item.
@@ -224,6 +230,154 @@ func TestRenewalAgreements(t *testing.T) {
 		after, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		sameInstant(t, next, *after.CurrentPeriodEndsAt)
+
+		staff := consoleStaff(t, a, "renewal-recovery", billing.MerchantConfigManage, billing.MerchantCustomerManage)
+		require.NoError(t, fleet.QueuePause(t.Context(), queueBilling, nil))
+		now := a.clock.Now()
+		params := billing.IncidentActionParams{Reason: "resume billing from today", Expect: ptr(1)}
+		status, raw := actOn(t, a, staff, stalled[0].ID, incidents.ActionChargeFromNow, params)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var approved billing.IncidentActionResult
+		require.NoError(t, json.Unmarshal(raw, &approved))
+		require.Len(t, approved.Done, 1)
+		require.Equal(t, billing.IncidentActionCompleted, approved.Done[0].Outcome)
+		require.Empty(t, approved.Done[0].Operations)
+		reanchored, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+		require.NoError(t, err)
+		sameInstant(t, now, *reanchored.CurrentPeriodEndsAt)
+		sameInstant(t, now.Add(-time.Hour), *reanchored.CurrentPeriodStartsAt)
+		kept, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
+		require.NoError(t, err)
+		require.True(t, kept.Entitlements["membership:paid"], "the approval keeps the member's access while the charge is due")
+		require.Len(t, p.effects(t), 5, "approval itself sends nothing")
+		facts, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{string(billing.HostEventSubscriptionRenewed)}, Limit: 100})
+		require.NoError(t, err)
+		require.Len(t, facts.Data, 4, "approval itself records no paid renewal")
+
+		require.NoError(t, fleet.QueueResume(t.Context(), queueBilling, nil))
+		require.False(t, runPass(t, fleet))
+		periodStartsAt(now)
+		renewed, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+		require.NoError(t, err)
+		sameInstant(t, now.Add(time.Hour), *renewed.CurrentPeriodEndsAt)
+		require.EqualValues(t, 1000, lastCharge(t, p, 6))
+		require.Empty(t, incidentItems(t, a.alpha, stalled[0].ID))
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.RenewalStalled, incidents.RenewalRefused, ""))
+
+		params.Expect, params.Items = nil, []string{sub.ID.UUID().String()}
+		status, raw = actOn(t, a, staff, stalled[0].ID, incidents.ActionChargeFromNow, params)
+		require.Equal(t, http.StatusConflict, status, "the resolved incident takes no second approval: %s", raw)
+		require.False(t, runPass(t, fleet))
+		require.Len(t, p.effects(t), 6)
+
+		b, p2, other := purchasedMembership(t, 1)
+		fleet2 := quietFleet(t, b.world)
+		b.clock.advanceTo(other.CurrentPeriodEndsAt.Add(3 * time.Hour))
+		require.False(t, runPass(t, fleet2))
+		stuck := incidentsOf(t, b.alpha, incidents.RenewalStalled, incidents.RenewalRefused, "")
+		require.Len(t, stuck, 1)
+		accessParams := billing.CheckEntitlementsParams{CustomerID: other.CustomerID, Entitlements: []string{"membership:paid"}}
+		access, err := b.alpha.Entitlements().Check(t.Context(), accessParams)
+		require.NoError(t, err)
+		require.True(t, access.Entitlements["membership:paid"], "the stalled renewal keeps access")
+		staleKey := uuid.NewString()
+		raised(t, b, incidents.Incident{Type: incidents.RenewalStalled, Subject: incidents.RenewalRefused}, incidents.Item{Key: staleKey})
+		staff = consoleStaff(t, b, "renewal-recovery", billing.MerchantConfigManage, billing.MerchantCustomerManage)
+		params = billing.IncidentActionParams{Reason: "end the elapsed renewal", Expect: ptr(1)}
+		status, raw = actOn(t, b, staff, stuck[0].ID, incidents.ActionEndSubscription, params)
+		require.Equal(t, http.StatusConflict, status, string(raw))
+		require.Contains(t, string(raw), `"code":"expected_count_mismatch"`)
+		require.Contains(t, string(raw), `"count":2`)
+		require.Equal(t, billing.SubscriptionActive, statusOf(t, b.alpha, other.ID))
+
+		params.Expect = ptr(2)
+		status, raw = actOn(t, b, staff, stuck[0].ID, incidents.ActionEndSubscription, params)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var ended billing.IncidentActionResult
+		require.NoError(t, json.Unmarshal(raw, &ended))
+		require.Len(t, ended.Done, 2)
+		outcomes := map[string]billing.IncidentActionOutcome{}
+		for _, d := range ended.Done {
+			outcomes[d.Key] = d.Outcome
+			require.Empty(t, d.Operations)
+		}
+		require.Equal(t, billing.IncidentActionCompleted, outcomes[other.ID.UUID().String()])
+		require.Equal(t, billing.IncidentActionSkipped, outcomes[staleKey])
+		canceled, err := b.alpha.Subscriptions().Get(t.Context(), other.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.SubscriptionEnded, canceled.Status)
+		require.Equal(t, billing.SubStatusMerchantCancel, *canceled.SubStatus)
+		sameInstant(t, b.clock.Now(), *canceled.EndedAt)
+		access, err = b.alpha.Entitlements().Check(t.Context(), accessParams)
+		require.NoError(t, err)
+		require.False(t, access.Entitlements["membership:paid"])
+		require.Len(t, p2.effects(t), 1)
+
+		t.Run("end-skips-a-renewal-staged-before-the-cancel-lock", func(t *testing.T) {
+			a, p, sub := purchasedMembership(t, 1)
+			fleet := quietFleet(t, a.world)
+			due := *sub.CurrentPeriodEndsAt
+			a.clock.advanceTo(due.Add(3 * time.Hour))
+			require.False(t, runPass(t, fleet))
+			stalled := incidentsOf(t, a.alpha, incidents.RenewalStalled, incidents.RenewalRefused, "")
+			require.Len(t, stalled, 1)
+			require.NoError(t, fleet.QueuePause(t.Context(), queueBilling, nil))
+			staff := consoleStaff(t, a, "renewal-recovery", billing.MerchantConfigManage, billing.MerchantCustomerManage)
+
+			actions := pgx.Identifier{a.schema, "actions"}.Sanitize()
+			t.Cleanup(failpoint.Set(func(ctx context.Context, site failpoint.Site) error {
+				if site.Point != failpoint.BeforeLock || site.Kind != string(destructive.CancelSubscription) || site.Subscription != sub.ID.UUID() {
+					return nil
+				}
+				_, err := a.pool.Exec(ctx, "INSERT INTO "+actions+` (merchant_id, rail, psp_id, subscription_id, customer_id, intent_type, payload, idempotency_key, status, next_attempt_at, origin)
+					VALUES ($1, $2, $3, $4, $5, 'subscription_collection', jsonb_build_object('previous_period_end', $6::timestamptz, 'attempt', 1), 'critical:staged-renewal', 'pending', $7, 'system')`,
+					a.alpha.MerchantID().UUID(), sub.Rail, sub.PSPID.UUID(), sub.ID.UUID(), sub.CustomerID.UUID(), due, a.clock.Now())
+				return err
+			}))
+			status, raw := actOn(t, a, staff, stalled[0].ID, incidents.ActionEndSubscription, billing.IncidentActionParams{
+				Reason: "end the elapsed renewal", Items: []string{sub.ID.UUID().String()},
+			})
+			require.Equal(t, http.StatusOK, status, string(raw))
+			var result billing.IncidentActionResult
+			require.NoError(t, json.Unmarshal(raw, &result))
+			require.Len(t, result.Done, 1)
+			require.Equal(t, billing.IncidentActionSkipped, result.Done[0].Outcome, string(raw))
+			require.NotNil(t, result.Done[0].Detail)
+			require.Contains(t, *result.Done[0].Detail, "still being collected")
+			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+			require.NoError(t, err)
+			require.Equal(t, billing.SubscriptionActive, current.Status)
+			require.Nil(t, current.CanceledAt)
+			access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
+			require.NoError(t, err)
+			require.True(t, access.Entitlements["membership:paid"])
+			require.Len(t, p.effects(t), 1)
+		})
+
+		t.Run("end-completes-during-an-external-tax-outage", func(t *testing.T) {
+			calc := &mockExternalTaxCalculator{calcFn: (&recordingJurisdictionTaxCalculator{}).Calculate}
+			a, _, sub := purchasedMembershipWith(t, 1, func(w *world) {
+				w.cfg.Merchants[0].Tax = &billing.TaxSettings{Mode: billing.TaxModeExternal, FallbackOnError: billing.TaxFallbackFailClosed}
+				w.deps.TaxCalculator = calc
+			})
+			fleet := quietFleet(t, a.world)
+			a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(3 * time.Hour))
+			require.False(t, runPass(t, fleet))
+			stalled := incidentsOf(t, a.alpha, incidents.RenewalStalled, incidents.RenewalRefused, "")
+			require.Len(t, stalled, 1)
+			staff := consoleStaff(t, a, "renewal-recovery", billing.MerchantConfigManage, billing.MerchantCustomerManage)
+
+			calc.failCalc.Store(true)
+			status, raw := actOn(t, a, staff, stalled[0].ID, incidents.ActionEndSubscription, billing.IncidentActionParams{
+				Reason: "end the elapsed renewal", Items: []string{sub.ID.UUID().String()},
+			})
+			require.Equal(t, http.StatusOK, status, string(raw))
+			var result billing.IncidentActionResult
+			require.NoError(t, json.Unmarshal(raw, &result))
+			require.Len(t, result.Done, 1)
+			require.Equal(t, billing.IncidentActionCompleted, result.Done[0].Outcome)
+			require.Equal(t, billing.SubscriptionEnded, statusOf(t, a.alpha, sub.ID))
+		})
 	})
 }
 

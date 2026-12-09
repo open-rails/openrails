@@ -92,11 +92,13 @@ func cancelOwn(ctx context.Context, a *authorityWorld, m breakerMember) (int, st
 
 // requireTripped asserts the breaker's refusal: 429 rate_limit_exceeded, and
 // when to look again.
-func requireTripped(t *testing.T, status int, retryAfter string, raw []byte) {
+func requireTripped(t *testing.T, status int, retryAfter string, raw []byte, remaining time.Duration) {
 	t.Helper()
 	require.Equal(t, http.StatusTooManyRequests, status, string(raw))
 	require.Contains(t, string(raw), `"code":"rate_limit_exceeded"`)
-	require.Equal(t, strconv.Itoa(int(destructive.HeldRetryAfter/time.Second)), retryAfter)
+	retrySeconds := strconv.Itoa(int(remaining / time.Second))
+	require.Equal(t, retrySeconds, retryAfter)
+	require.Contains(t, string(raw), `"retry_after_seconds":`+retrySeconds)
 }
 
 func statusOf(t *testing.T, client *openrails.Client, id billing.SubscriptionID) billing.SubscriptionStatus {
@@ -246,11 +248,13 @@ func TestDestructiveBreaker(t *testing.T) {
 
 		// The fourth is refused and trips the merchant's breaker; its retry
 		// is refused by the same trip.
-		for range 2 {
-			status, retry, raw, err := cancelOwn(t.Context(), a, members[3])
-			require.NoError(t, err)
-			requireTripped(t, status, retry, raw)
-		}
+		status, retry, raw, err := cancelOwn(t.Context(), a, members[3])
+		require.NoError(t, err)
+		requireTripped(t, status, retry, raw, destructive.TripHold)
+		a.clock.Advance(time.Hour + 1500*time.Millisecond)
+		status, retry, raw, err = cancelOwn(t.Context(), a, members[3])
+		require.NoError(t, err)
+		requireTripped(t, status, retry, raw, destructive.TripHold-time.Hour-time.Second)
 		require.Equal(t, billing.SubscriptionActive, statusOf(t, a.alpha, members[3].sub), "a refused cancel changes nothing")
 		trip := onlyTrip(t, a.alpha)
 		requireTrip(t, trip, "merchant", "hour", 3, 3)
@@ -273,16 +277,28 @@ func TestDestructiveBreaker(t *testing.T) {
 	t.Run("OR-J34-S46/a-burst-spread-over-merchants-trips-the-deployment-and-refuses-every-merchant", func(t *testing.T) {
 		// Three an hour per merchant; the deployment's own floor of one is
 		// lifted to twice that.
-		w := newWorld(t, withGamma, func(w *world) {
+		w := newAuthorityWorld(t, withGamma, func(w *world) {
+			setCfgMerchant(&w.cfg, "delta", billing.MerchantDeclaration{MerchantDocument: billing.MerchantDocument{DisplayName: "Delta"}})
 			w.limits = func(l *destructive.Limits) { l.Merchant.Hour, l.Deployment.Hour = flat(3), flat(1) }
 		})
 		gamma, err := declaredMerchant(w.engine, "gamma")
 		require.NoError(t, err)
-		alphas, betas, gammas := accessGrants(t, w.alpha, 3, "alpha-access"), accessGrants(t, w.beta, 3, "beta-access"), accessGrants(t, gamma, 2, "gamma-access")
+		delta, err := declaredMerchant(w.engine, "delta")
+		require.NoError(t, err)
+		alphas := accessGrants(t, w.alpha, 5, "alpha-access")
+		betas, gammas, deltas := accessGrants(t, w.beta, 3, "beta-access"), accessGrants(t, gamma, 2, "gamma-access"), accessGrants(t, delta, 3, "delta-access")
+		for _, g := range alphas[:3] {
+			require.NoError(t, revokeAccess(t.Context(), w.alpha, g))
+		}
+		requireCode(t, revokeAccess(t.Context(), w.alpha, alphas[3]), billing.CodeRateLimitExceeded)
+		alphaTrip := onlyTrip(t, w.alpha)
+		requireTrip(t, alphaTrip, "merchant", "hour", 3, 3)
+		w.clock.Advance(3 * time.Hour)
+
 		// The host's own revocations count: three, two and one, each merchant
 		// under its quota.
-		for _, g := range alphas {
-			require.NoError(t, revokeAccess(t.Context(), w.alpha, g))
+		for _, g := range deltas {
+			require.NoError(t, revokeAccess(t.Context(), delta, g))
 		}
 		for _, g := range betas[:2] {
 			require.NoError(t, revokeAccess(t.Context(), w.beta, g))
@@ -290,12 +306,12 @@ func TestDestructiveBreaker(t *testing.T) {
 		require.NoError(t, revokeAccess(t.Context(), gamma, gammas[0]))
 
 		// Gamma's second is the deployment's seventh: refused, and the
-		// deployment trips: the deployment's incident, no merchant's.
+		// deployment trips without opening a new merchant incident.
 		requireCode(t, revokeAccess(t.Context(), gamma, gammas[1]), billing.CodeRateLimitExceeded)
 		trip := onlyDeploymentTrip(t, gamma)
 		requireTrip(t, trip, "deployment", "hour", 6, 6)
 		require.True(t, trip.Deployment)
-		for _, client := range []*openrails.Client{w.alpha, w.beta, gamma} {
+		for _, client := range []*openrails.Client{w.beta, gamma, delta} {
 			require.Empty(t, trips(t, client), "no merchant's incident")
 		}
 
@@ -305,6 +321,13 @@ func TestDestructiveBreaker(t *testing.T) {
 		require.Nil(t, accessOf(t, w.beta, betas[2].ID).RevokedAt)
 		require.Equal(t, trip.ID, onlyDeploymentTrip(t, w.beta).ID)
 		require.Empty(t, trips(t, w.beta))
+
+		// Alpha's next revoke must wait for the later deployment expiry.
+		require.NotNil(t, trip.ExpiresAt)
+		w.clock.advanceTo(trip.ExpiresAt.Add(-destructive.TripHold + 1500*time.Millisecond))
+		status, retry, raw, err := breakerCall(t.Context(), w, http.MethodPost, "/v1/entitlement-grants/"+alphas[4].ID.String()+"/revoke", w.alphaKey.Secret, billing.RevokeEntitlementGrantParams{Reason: "operator correction"})
+		require.NoError(t, err)
+		requireTripped(t, status, retry, raw, destructive.TripHold-time.Second)
 	})
 
 	t.Run("OR-J34-S47/while-tripped-new-actions-are-refused-and-queued-provider-writes-wait-on-the-trip", func(t *testing.T) {
@@ -342,7 +365,7 @@ func TestDestructiveBreaker(t *testing.T) {
 		// refund, before anything reaches NMI.
 		code, retry, raw, err := breakerCall(t.Context(), a, http.MethodPost, "/v1/me/subscriptions/"+bobs.Items[0].ID.String()+"/cancel", a.bobToken, map[string]any{})
 		require.NoError(t, err)
-		requireTripped(t, code, retry, raw)
+		requireTripped(t, code, retry, raw, destructive.TripHold)
 		require.Equal(t, billing.SubscriptionActive, statusOf(t, a.alpha, bobs.Items[0].ID))
 		_, err = a.alphaRemote.Payments().Refund(t.Context(), *sale.Payment.PaymentID, billing.RefundPaymentParams{Full: true, Reason: "Customer asked"}, openrails.WithIdempotencyKey("tripped-refund"))
 		require.Equal(t, http.StatusTooManyRequests, requireCode(t, err, billing.CodeRateLimitExceeded).Status)
@@ -653,7 +676,7 @@ func TestDestructiveBreaker(t *testing.T) {
 		// The day's quota is exactly what its customers allow.
 		status, retry, raw, err := cancelOwn(t.Context(), a, members[5])
 		require.NoError(t, err)
-		requireTripped(t, status, retry, raw)
+		requireTripped(t, status, retry, raw, destructive.TripHold)
 		requireTrip(t, onlyTrip(t, a.alpha), "merchant", "day", 5, 5)
 	})
 

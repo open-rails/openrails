@@ -161,6 +161,34 @@ func (s *SubscriptionLifecycleService) ResumeCollection(ctx context.Context, dbb
 	return resumed, err
 }
 
+// ReanchorRenewal moves the next renewal boundary on a locked subscription to
+// now. Its current period moves with it, one cycle long as before, so the
+// renewal grace and any dunning keep matching it and the member keeps access.
+func (s *SubscriptionLifecycleService) ReanchorRenewal(ctx context.Context, d *db.DB, sub *models.Subscription, now time.Time, calendar bool) error {
+	shift := now.Sub(*sub.CurrentPeriodEndsAt)
+	effects, err := Transition(sub, lifecycle.RenewalReanchored{At: now}, now)
+	if err != nil {
+		return err
+	}
+	if sub.CurrentPeriodStartsAt != nil {
+		start := sub.CurrentPeriodStartsAt.Add(shift)
+		sub.CurrentPeriodStartsAt = &start
+	}
+	if calendar || sub.CalendarAnchorAt != nil {
+		sub.CalendarAnchorAt = &now
+	}
+	if _, err := s.ApplyEffects(ctx, d, sub, effects, now, EffectOptions{}); err != nil {
+		return err
+	}
+	if err := subscriptionlog.VoidPassedOverRenewals(ctx, d.Gen(ctx), gen.VoidPassedOverRenewalsParams{Now: now, MerchantID: sub.MerchantID, SubscriptionID: sub.ID, Due: now}); err != nil {
+		return err
+	}
+	if err := NewSubscriptionRepo(d).UpdateAt(ctx, sub, now); err != nil {
+		return err
+	}
+	return s.newLifecycleEntitlementService(d).RecomputeCustomerAccess(ctx, sub.CustomerID)
+}
+
 // DeferResumedAttempt moves a resumed case's due attempt to until, the next
 // budget day, when the merchant's daily budget of resumed attempts is spent.
 // The case's window runs from that attempt (CaseStart, CaseEnd), so it is

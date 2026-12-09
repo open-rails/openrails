@@ -86,6 +86,8 @@ const (
 	// RenewalStalled: renewals or endings held past their allowance, a
 	// renewal the due pass could not bill, an NMI rebill that did not happen.
 	RenewalStalled = "renewal.stalled"
+	// RenewalAfterRefund: a renewal charged after its previous charge was fully refunded.
+	RenewalAfterRefund = "renewal.after_refund"
 	// SubscriptionTerms: a provider bills other terms than ours, off its
 	// schedule or on unproven terms, or a subscription stays unverified.
 	SubscriptionTerms = "subscription.terms"
@@ -236,7 +238,10 @@ var registry = []Type{
 		Fix:     operator + "check each operation at the provider; a stuck one runs or is canceled (cancel_operation), an unknown one settles from the provider's answer.",
 		Actions: []Action{ActionCancelOperation}},
 	{Name: RenewalStalled, Label: "Renewals not billing", Severity: High, Audience: AudienceMerchant, Resolver: ByCondition,
-		Fix: operator + "lift what holds the renewals the incident names, or check the provider for the rebill that did not happen."},
+		Fix:     operator + "for an elapsed OpenRails renewal, charge from now (charge_from_now) to pass over elapsed periods unbilled and charge for the renewal from now, with normal dunning on decline. Or end the subscription (end_subscription) as a merchant cancel: access ends now and the cancel counts against the destructive breaker. For other items, lift what holds the renewal or check the provider for the missing rebill.",
+		Actions: []Action{ActionChargeFromNow, ActionEndSubscription}},
+	{Name: RenewalAfterRefund, Label: "Renewal charged after a full refund", Severity: Medium, Audience: AudienceMerchant, Resolver: ByPerson,
+		Fix: operator + "the renewal charged as designed after its previous charge was fully refunded. If the refund meant the customer was leaving, refund this charge and cancel the subscription. Otherwise dismiss the item."},
 	{Name: SubscriptionTerms, Label: "Provider bills other or unproven terms", Severity: Medium, Audience: AudienceMerchant, Resolver: ByCondition,
 		Fix: operator + "read the provider's terms for the subscriptions named and correct the price or the provider's schedule."},
 	{Name: ImportReview, Label: "Imported subscriptions to review", Severity: Medium, Audience: AudienceMerchant, Resolver: ByCondition, Exclusive: true,

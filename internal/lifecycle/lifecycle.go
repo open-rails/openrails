@@ -5,9 +5,9 @@
 // transaction.
 //
 // Rules the table encodes:
-//   - only a payment fact extends the paid period or restores an unpaid one;
-//     a subscription no source dated takes its first one from its provider's
-//     read;
+//   - a payment fact extends or restores a paid period; a subscription no
+//     source dated takes its first one from its provider's read. An explicit
+//     recovery can move the renewal boundary without granting a paid period;
 //   - only a decline fact, proof that NMI's schedule skipped the period, or
 //     a provider read finding a renewal missed during a pause unpaid, opens
 //     dunning;
@@ -96,7 +96,7 @@ type Snapshot struct {
 	// subscription remains Active through PaidThrough; EndedAt is zero until
 	// the period ends and PeriodEnded transitions it to Ended.
 	CancelAtPeriodEnd bool
-	// PaidThrough is the end of the last paid period (current_period_ends_at).
+	// PaidThrough is the current period end and the next renewal boundary.
 	PaidThrough time.Time
 	// EndedAt is when an Ended subscription ended (zero while live or
 	// awaiting period-end finalization).
@@ -162,6 +162,9 @@ type RenewalSkipped struct{ PeriodStart time.Time }
 // schedule: the periods from PeriodStart to Due are passed over unbilled,
 // and OpenRails collects the renewal due at Due.
 type CollectionResumed struct{ PeriodStart, Due time.Time }
+
+// RenewalReanchored passes over elapsed engine renewals unbilled.
+type RenewalReanchored struct{ At time.Time }
 
 // Reinstate reactivates a canceled subscription with a paid period on an
 // explicit decision (an operator override, a won dispute).
@@ -258,6 +261,7 @@ func (PeriodEnded) event() string      { return "period_ended" }
 func (RecurringAgreementRestored) event() string { return "recurring_agreement_restored" }
 
 func (CollectionResumed) event() string { return "collection_resumed" }
+func (RenewalReanchored) event() string { return "renewal_reanchored" }
 
 // Name is the event's stable name for the transition log.
 func Name(e Event) string { return e.event() }
@@ -427,6 +431,17 @@ func Apply(s Snapshot, e Event) (Snapshot, []Effect, error) {
 		}
 		s.Status, s.SubStatus, s.PaidThrough = PastDue, SubResumedBacklog, ev.Due
 		return s, []Effect{OpenDunning{ev.Due}}, nil
+
+	case RenewalReanchored:
+		if s.Owner != Engine || !s.Status.Live() || s.CancelAtPeriodEnd || !ev.At.After(s.PaidThrough) {
+			return s, nil, illegal(s, e)
+		}
+		wasDunning := s.Status == PastDue
+		s.Status, s.SubStatus, s.PaidThrough = Active, "", ev.At
+		if wasDunning {
+			return s, []Effect{CloseDunning{}}, nil
+		}
+		return s, nil, nil
 
 	case Reinstate:
 		if (s.Status != Ended && !s.Status.Live()) || !ev.PeriodEnd.After(ev.PeriodStart) {

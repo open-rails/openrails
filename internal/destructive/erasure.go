@@ -140,7 +140,7 @@ func erasureHold(ctx context.Context, q *gen.Queries, mid uuid.UUID) (*HeldError
 	if err != nil || len(open) == 0 {
 		return nil, err
 	}
-	return &HeldError{Trip: tripOf(open[0])}, nil
+	return &HeldError{Trip: tripOf(open[0]), RetryAfter: HeldRetryAfter}, nil
 }
 
 // erasureBudget is what the merchant's erasure scope has left: the tighter of

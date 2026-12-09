@@ -277,7 +277,7 @@ func (s *Collector) tierChangeResponse(ctx context.Context, in gen.BillingAction
 			return stripeTierChangeResponse(in, price.PublicID)
 		}
 	case TypeInitialMembership:
-		return engineChangeResponse(in, price.PublicID)
+		return s.engineChangeResponse(ctx, in, price.PublicID)
 	}
 	return nil, fmt.Errorf("intent %s (%s) is not a tier change", in.ID, in.IntentType)
 }

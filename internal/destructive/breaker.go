@@ -146,13 +146,25 @@ func (a *Admissions) spend(ctx context.Context, q *gen.Queries, s Spend, spent b
 	if err != nil {
 		return nil, err
 	}
+	var longest *gen.BillingIncident
+	latest := now
 	for _, f := range open {
-		if f.ExpiresAt == nil || now.Before(*f.ExpiresAt) {
-			return &HeldError{Trip: tripOf(f)}, nil
+		if f.ExpiresAt != nil && !now.Before(*f.ExpiresAt) {
+			if err := holds.EndTrip(ctx, q, f); err != nil {
+				return nil, err
+			}
+			continue
 		}
-		if err := holds.EndTrip(ctx, q, f); err != nil {
-			return nil, err
+		until := now.Add(HeldRetryAfter)
+		if f.ExpiresAt != nil {
+			until = *f.ExpiresAt
 		}
+		if until.After(latest) {
+			longest, latest = &f, until
+		}
+	}
+	if longest != nil {
+		return breakerHeld(*longest, now), nil
 	}
 	if spent || s.Class == CardRetention {
 		// CardRetention uses its own per-merchant daily budget in the
@@ -172,9 +184,18 @@ func (a *Admissions) spend(ctx context.Context, q *gen.Queries, s Spend, spent b
 		if err != nil {
 			return nil, fmt.Errorf("trip the breaker: %w", err)
 		}
-		return &HeldError{Trip: tripOf(f)}, nil
+		return breakerHeld(f, now), nil
 	}
 	return nil, nil
+}
+
+// breakerHeld refuses while trip f holds, retrying when it expires.
+func breakerHeld(f gen.BillingIncident, now time.Time) *HeldError {
+	retryAfter := HeldRetryAfter
+	if f.ExpiresAt != nil {
+		retryAfter = max(1, (f.ExpiresAt.Sub(now)+time.Second-1)/time.Second) * time.Second
+	}
+	return &HeldError{Trip: tripOf(f), RetryAfter: retryAfter}
 }
 
 // trip opens sc's hold.breaker incident for TripHold from now, its evidence

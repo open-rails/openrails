@@ -235,6 +235,20 @@ func PrepareRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscription
 	return terms, terms.Validate()
 }
 
+// EngineRenewalElapsed reports whether sub's renewal is past what a due pass
+// may collect, from its untaxed terms: ending it prices nothing.
+func EngineRenewalElapsed(ctx context.Context, d *db.DB, sub *models.Subscription, now time.Time) (bool, error) {
+	terms, _, _, err := preparePreTaxRenewalTerms(ctx, d, sub, now)
+	if err != nil {
+		return false, err
+	}
+	_, err = SelectEngineRenewalPeriod(terms, sub.Status, now)
+	if errors.Is(err, ErrRenewalElapsed) {
+		return true, nil
+	}
+	return false, err
+}
+
 // PrecomputeRenewalExternalTax evaluates external TaxCalculator.Calculate
 // outside any Postgres transaction for an engine subscription renewal so write
 // transactions never hold row locks or DB connections across network I/O.
@@ -678,7 +692,8 @@ func calendarAnchor(sub *models.Subscription, months int) (time.Time, error) {
 		next, err := calendarutil.NextBoundary(anchor, start.UTC(), months)
 		return err == nil && next.Equal(end.UTC())
 	}
-	if a := sub.CalendarAnchorAt; a != nil && on(a.UTC()) {
+	// An operator re-anchor starts the calendar at the next renewal boundary.
+	if a := sub.CalendarAnchorAt; a != nil && (a.Equal(*end) || on(a.UTC())) {
 		return a.UTC(), nil
 	}
 	if on(start.UTC()) {

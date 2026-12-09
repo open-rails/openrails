@@ -98,7 +98,11 @@ var opsRoutes = []Route{
 	{Method: POST, Path: "/v1/incidents/{id}/actions/{action}", Group: MerchantConfig, Auth: AuthMerchant, Name: "ActOnIncident", Level: LevelUpdate, Person: true,
 		Doc: "ActOnIncident approves one of the open incident's actions (its actions list them), saying why (params.Reason): refund_charge, " +
 			"cancel_and_refund, cancel_provider_schedule, revoke_access and grant_access act on the items params.Items names (none: its one " +
-			"open item) and need merchant:customer:manage; cancel_operation on the operations its items name, release_held and " +
+			"open item) and need merchant:customer:manage. On stalled engine renewals, charge_from_now passes over elapsed periods unbilled " +
+			"and schedules a renewal from now; end_subscription cancels as the merchant, ends access now and counts against the destructive breaker. " +
+			"Both need merchant:customer:manage, skip stale items and accept params.Expect with no params.Items to act on every open item " +
+			"(expected_count_mismatch acts on none and returns metadata.count). " +
+			"cancel_operation acts on the operations its items name, release_held and " +
 			"discard_held on the operations a hold holds (those params.Operations names, else every one it holds, which must number " +
 			"params.Expect: expected_count_mismatch, acting on none, when they do not), and need " +
 			"merchant:pending-actions:manage. Each re-checks the facts it acts on first, re-reading the PSP for a refund or a " +

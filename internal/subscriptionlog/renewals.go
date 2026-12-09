@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/google/uuid"
+
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -24,15 +26,36 @@ func voidEndedRenewals(ctx context.Context, q *gen.Queries, s gen.BillingSubscri
 		return fmt.Errorf("renewals: void subscription %s's renewals: %w", s.ID, err)
 	}
 	for _, v := range voided {
-		data, err := json.Marshal(hostevents.Invoice{InvoiceID: billing.InvoiceID(v.ID), CustomerID: billing.CustomerID(v.CustomerID),
-			Status: billing.InvoiceVoid, PaymentStatus: billing.PaymentIntentRequiresPaymentMethod, Amount: v.Total, Currency: catalog.Currency(v.Currency), Number: v.Number})
-		if err != nil {
+		if err := recordVoidedRenewal(ctx, q, s.MerchantID, v); err != nil {
 			return err
 		}
-		if err := hostevents.Record(ctx, q, hostevents.Fact{MerchantID: s.MerchantID, EventType: string(billing.HostEventInvoiceVoided), SubjectType: "invoice",
-			SubjectID: v.ID, Amount: &v.Total, Currency: &v.Currency, OccurredAt: *v.VoidedAt, Data: data, DedupeKey: "invoice.voided:" + v.ID.String()}); err != nil {
-			return fmt.Errorf("renewals: invoice.voided %s: %w", v.ID, err)
+	}
+	return nil
+}
+
+// VoidPassedOverRenewals voids old renewal bills and records each for the host.
+func VoidPassedOverRenewals(ctx context.Context, q *gen.Queries, arg gen.VoidPassedOverRenewalsParams) error {
+	voided, err := q.VoidPassedOverRenewals(ctx, arg)
+	if err != nil {
+		return fmt.Errorf("renewals: void subscription %s's passed-over renewals: %w", arg.SubscriptionID, err)
+	}
+	for _, v := range voided {
+		if err := recordVoidedRenewal(ctx, q, arg.MerchantID, gen.VoidEndedRenewalInvoicesRow(v)); err != nil {
+			return err
 		}
+	}
+	return nil
+}
+
+func recordVoidedRenewal(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, v gen.VoidEndedRenewalInvoicesRow) error {
+	data, err := json.Marshal(hostevents.Invoice{InvoiceID: billing.InvoiceID(v.ID), CustomerID: billing.CustomerID(v.CustomerID),
+		Status: billing.InvoiceVoid, PaymentStatus: billing.PaymentIntentRequiresPaymentMethod, Amount: v.Total, Currency: catalog.Currency(v.Currency), Number: v.Number})
+	if err != nil {
+		return err
+	}
+	if err := hostevents.Record(ctx, q, hostevents.Fact{MerchantID: merchantID, EventType: string(billing.HostEventInvoiceVoided), SubjectType: "invoice",
+		SubjectID: v.ID, Amount: &v.Total, Currency: &v.Currency, OccurredAt: *v.VoidedAt, Data: data, DedupeKey: "invoice.voided:" + v.ID.String()}); err != nil {
+		return fmt.Errorf("renewals: invoice.voided %s: %w", v.ID, err)
 	}
 	return nil
 }

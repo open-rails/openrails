@@ -283,6 +283,11 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		require.Equal(t, "requires_action", waiting.Status)
 		require.NotNil(t, waiting.NextAction)
 		require.Len(t, p.effects(t), 1)
+		status, raw = a.request(t, http.MethodPost, path+"/cancel", a.aliceToken, map[string]any{})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		canceled, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+		require.NoError(t, err)
+		require.True(t, canceled.CancelAtPeriodEnd)
 		intent, _, ok := strings.Cut(waiting.NextAction.Payload["client_secret"], "_secret_")
 		require.True(t, ok)
 		require.True(t, p.core.Authenticate(intent))
@@ -292,6 +297,8 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &changed))
 		require.Equal(t, "succeeded", changed.Status)
 		require.Equal(t, price.ID, changed.PriceID)
+		require.Nil(t, changed.NextChargeDate, "confirmed next_charge_date")
+		require.Equal(t, decUSD(0), changed.NextChargeAmount, "confirmed next_charge_amount")
 		// Confirm only names a currently unresolved change. After settlement
 		// there is nothing to confirm; replay the original accepted key to
 		// retrieve its retained result, without another charge.
@@ -304,6 +311,8 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &replay))
 		require.Equal(t, changed.PriceID, replay.PriceID)
 		require.Equal(t, changed.TransactionID, replay.TransactionID)
+		require.Nil(t, replay.NextChargeDate, "replayed next_charge_date")
+		require.Equal(t, decUSD(0), replay.NextChargeAmount, "replayed next_charge_amount")
 		require.NotNil(t, changed.SubscriptionID)
 		require.Equal(t, sub.ID, *changed.SubscriptionID, "the engine mutates the subscription in place")
 		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
@@ -311,6 +320,11 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		require.Equal(t, price.ID, *current.PriceID)
 		require.Equal(t, sub.CustomerID, current.CustomerID)
 		require.Equal(t, billing.SubscriptionActive, current.Status)
+		require.True(t, current.CancelAtPeriodEnd)
+		require.Equal(t, ptr(billing.CancelTypeUser), current.CancelType)
+		require.NotNil(t, canceled.CanceledAt)
+		require.NotNil(t, current.CanceledAt)
+		sameInstant(t, *canceled.CanceledAt, *current.CanceledAt)
 		effects := p.effects(t)
 		require.Len(t, effects, 2)
 		require.ElementsMatch(t, []int64{1000, 1500}, []int64{effects[0].Amount, effects[1].Amount})
@@ -325,6 +339,21 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 			require.Equal(t, "visa", *payment.Card.Brand)
 			require.Equal(t, "4242", *payment.Card.Last4)
 		}
+		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:higher"}})
+		require.NoError(t, err)
+		require.True(t, access.Entitlements["membership:higher"])
+		due := *current.CurrentPeriodEndsAt
+		a.clock.advanceTo(due)
+		fleet := startFleet(t, a.world)
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		eventually(t, func() bool {
+			ended, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+			return err == nil && ended.Status == billing.SubscriptionEnded && ended.EndedAt != nil && ended.EndedAt.Equal(due)
+		}, 20*time.Second, 20*time.Millisecond)
+		require.Len(t, p.effects(t), 2, "the upgraded subscription does not renew")
+		access, err = a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:higher"}})
+		require.NoError(t, err)
+		require.False(t, access.Entitlements["membership:higher"])
 
 		// So does the charge for more seats.
 		w, provider := newPaymentWorld(t)
