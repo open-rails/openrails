@@ -297,6 +297,8 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &changed))
 		require.Equal(t, "succeeded", changed.Status)
 		require.Equal(t, price.ID, changed.PriceID)
+		require.Nil(t, changed.NextChargeDate, "confirmed next_charge_date")
+		require.Equal(t, decUSD(0), changed.NextChargeAmount, "confirmed next_charge_amount")
 		// Confirm only names a currently unresolved change. After settlement
 		// there is nothing to confirm; replay the original accepted key to
 		// retrieve its retained result, without another charge.
@@ -309,6 +311,8 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &replay))
 		require.Equal(t, changed.PriceID, replay.PriceID)
 		require.Equal(t, changed.TransactionID, replay.TransactionID)
+		require.Nil(t, replay.NextChargeDate, "replayed next_charge_date")
+		require.Equal(t, decUSD(0), replay.NextChargeAmount, "replayed next_charge_amount")
 		require.NotNil(t, changed.SubscriptionID)
 		require.Equal(t, sub.ID, *changed.SubscriptionID, "the engine mutates the subscription in place")
 		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
