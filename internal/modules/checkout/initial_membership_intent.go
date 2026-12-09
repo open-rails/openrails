@@ -509,13 +509,32 @@ func (h *InitialMembershipIntentHandler) complete(ctx context.Context, in gen.Bi
 				// The provider already reversed the charge: the subscription stays unchanged.
 				evidence["message"] = "Payment reversed by the provider; plan unchanged"
 			} else {
-				if _, err := h.Collector.deps.lifecycle.UpgradeEngineInPlaceTx(ctx, d, p.Terms, models.Rail(in.Rail), transaction, p.Instrument.Custodian, "", p.Staff, metadata); err != nil {
+				upgraded, err := h.Collector.deps.lifecycle.UpgradeEngineInPlaceTx(ctx, d, p.Terms, models.Rail(in.Rail), transaction, p.Instrument.Custodian, "", p.Staff, metadata)
+				if err != nil {
 					return err
 				}
 				attemptPaymentID = &p.Terms.PaymentID
-				// The customer agreed to the new amount: its charge refreshes
-				// the membership's mandate, as a new enrollment's records one.
-				if paid && p.Initiator() == charge.InitiatorCustomer {
+				if upgraded.Status == models.StatusEnded {
+					evidence["message"] = "Subscription ended before the upgrade settled; nothing was charged"
+					if paid {
+						clock := h.Collector.Clock()
+						payment, err := payments.NewPaymentService(d, clock).GetByID(ctx, p.Terms.PaymentID)
+						if err != nil {
+							return err
+						}
+						refundQueued, err := intents.RefundChargeAfterCancel(ctx, d, payment, clock)
+						if err != nil {
+							return err
+						}
+						if refundQueued {
+							evidence["message"] = "Subscription ended before the upgrade settled; this charge is being refunded"
+						} else {
+							evidence["message"] = "Subscription ended before the upgrade settled; the merchant will refund this charge"
+						}
+					}
+				} else if paid && p.Initiator() == charge.InitiatorCustomer {
+					// The customer agreed to the new amount: its charge refreshes
+					// the membership's mandate, as a new enrollment's records one.
 					if err := payments.RecordNetworkTransactionID(ctx, d.Gen(ctx), in.MerchantID, p.Terms.PaymentMethodID, receipt.NetworkTransactionID(), h.Collector.now()); err != nil {
 						return err
 					}

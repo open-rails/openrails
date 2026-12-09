@@ -632,7 +632,7 @@ func (s *Collector) engineChangeResponse(ctx context.Context, in gen.BillingActi
 		if err != nil {
 			return nil, err
 		}
-		if sub.CancelAtPeriodEnd {
+		if sub.CancelAtPeriodEnd || sub.Status == models.StatusEnded {
 			resp.NextChargeAmount, resp.NextChargeDate = money.Amount(0, p.Terms.Currency), nil
 		}
 		id := billing.SubscriptionID(landed)

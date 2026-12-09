@@ -54,15 +54,17 @@ func LockReplacedMembership(ctx context.Context, d *db.DB, terms InitialMembersh
 func qualifyReplacedMembership(ctx context.Context, d *db.DB, sub *models.Subscription, terms InitialMembershipTerms, rail models.Rail, admission bool) error {
 	r := terms.Replaces
 	// Completed, it may have moved to another PSP since: the charge stands where it ran.
-	if sub.CustomerID != terms.CustomerID || admission && sub.PspID != terms.PSPID || sub.Rail != rail || sub.CollectionPolicy != models.CollectionPolicyEngine || sub.PriceID != r.PriceID || sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.Equal(r.PeriodEnd) {
+	if sub.CustomerID != terms.CustomerID || admission && sub.PspID != terms.PSPID || sub.Rail != rail || sub.CollectionPolicy != models.CollectionPolicyEngine {
+		return ErrUpgradeReplacedChanged
+	}
+	if !admission && sub.Status == models.StatusEnded {
+		return nil
+	}
+	if sub.PriceID != r.PriceID || sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.Equal(r.PeriodEnd) {
 		return ErrUpgradeReplacedChanged
 	}
 	if !admission {
-		userCanceled := (sub.Status == models.StatusEnded || sub.CancelAtPeriodEnd) && sub.CancelType != nil && *sub.CancelType == models.CancelTypeUser
-		if (!sub.CancelAtPeriodEnd && sub.Status != models.StatusActive && sub.Status != models.StatusPastDue) && !userCanceled {
-			return ErrUpgradeReplacedChanged
-		}
-		if sub.CancelAtPeriodEnd && !userCanceled {
+		if !sub.CancelAtPeriodEnd && sub.Status != models.StatusActive && sub.Status != models.StatusPastDue {
 			return ErrUpgradeReplacedChanged
 		}
 		return nil
@@ -136,6 +138,7 @@ func upgradeAlreadyApplied(ctx context.Context, txDB *db.DB, sub *models.Subscri
 // records the prorated adjustment invoice (and payment when Amount > 0) linked
 // to the existing SubscriptionID. Replaying the same upgrade terms is idempotent
 // even after subsequent mutations on the subscription.
+// An upgrade settling after its subscription ended leaves it unchanged and records its charge for refund.
 func (s *SubscriptionLifecycleService) UpgradeEngineInPlaceTx(ctx context.Context, txDB *db.DB, terms InitialMembershipTerms, rail models.Rail, transaction, custodian, sourceKey string, staff *StaffChange, paymentMetadata map[string]any) (*models.Subscription, error) {
 	if txDB == nil || txDB.Pool() != nil || terms.Replaces == nil {
 		return nil, errors.New("engine upgrade requires its transaction and accepted terms")
@@ -162,62 +165,70 @@ func (s *SubscriptionLifecycleService) UpgradeEngineInPlaceTx(ctx context.Contex
 	if err := qualifyReplacedMembership(ctx, txDB, sub, terms, rail, false); err != nil {
 		return nil, err
 	}
-	at := terms.PeriodStart.UTC()
-	end := terms.PeriodEnd.UTC()
+	ended := sub.Status == models.StatusEnded
+	if ended && terms.Amount == 0 {
+		// Skip the invoice so entitlement recompute cannot grant the new tier for the quoted period.
+		return sub, nil
+	}
 	// The period starts at its quote; the row changes at completion, which
 	// the customer's authentication may delay.
 	now := s.now()
-	if err := dropPendingChange(ctx, txDB, sub, now); err != nil {
-		return nil, err
-	}
-	prior := *sub
-	sub.PriceID = terms.PriceID
-	sub.ProductID = terms.ProductID
-	sub.Quantity = CloneQuantity(terms.Quantity)
-	sub.AccessDurationHoursSnapshot = terms.AccessDurationHours
-	sub.ProviderAccessDefaultSnapshot = terms.ProviderAccessDefault
-	sub.CurrentPeriodStartsAt = &at
-	sub.CurrentPeriodEndsAt = &end
-	if terms.CalendarAnchor != nil {
-		anchor := terms.CalendarAnchor.UTC()
-		sub.CalendarAnchorAt = &anchor
-	} else {
-		sub.CalendarAnchorAt = nil
-	}
-	if !sub.CancelAtPeriodEnd || sub.CancelType == nil || *sub.CancelType != models.CancelTypeUser {
-		sub.Status = models.StatusActive
-		sub.CancelAtPeriodEnd = false
-		sub.CancelType = nil
-		sub.CanceledAt = nil
-		sub.EndedAt = nil
-		sub.DeletionScheduledAt = nil
-	}
-	sub.MarkLifecycleDecision("tier_change_paid")
-	if err := repo.UpdateAt(ctx, sub, now); err != nil {
-		return nil, err
-	}
-	ent := s.newLifecycleEntitlementService(txDB)
-	if err := ent.RevokeSourcesForSubscriptionAsOf(ctx, sub.CustomerID.String(), sub.ID, at, models.AccessRevokeSuperseded, models.AccessSourceSubscription); err != nil {
-		return nil, err
-	}
-	liveItems, err := txDB.Gen(ctx).ListLiveSubscriptionItems(ctx, gen.ListLiveSubscriptionItemsParams{
-		MerchantID:     sub.MerchantID,
-		SubscriptionID: sub.ID,
-	})
-	if err != nil {
-		return nil, err
-	}
-	if len(liveItems) > 0 {
-		for _, item := range liveItems {
-			if _, err := ent.PushAccess(ctx, itemAccessForPeriod(sub, item, at, sub.CurrentPeriodEndsAt)); err != nil {
-				return nil, err
-			}
+	var prior models.Subscription
+	if !ended {
+		at := terms.PeriodStart.UTC()
+		end := terms.PeriodEnd.UTC()
+		if err := dropPendingChange(ctx, txDB, sub, now); err != nil {
+			return nil, err
 		}
-	} else if _, err := ent.PushAccess(ctx, subscriptionAccessForPeriod(sub, at, sub.CurrentPeriodEndsAt)); err != nil {
-		return nil, err
-	}
-	if err := s.EnsureRenewalGrace(ctx, txDB, sub); err != nil {
-		return nil, err
+		prior = *sub
+		sub.PriceID = terms.PriceID
+		sub.ProductID = terms.ProductID
+		sub.Quantity = CloneQuantity(terms.Quantity)
+		sub.AccessDurationHoursSnapshot = terms.AccessDurationHours
+		sub.ProviderAccessDefaultSnapshot = terms.ProviderAccessDefault
+		sub.CurrentPeriodStartsAt = &at
+		sub.CurrentPeriodEndsAt = &end
+		if terms.CalendarAnchor != nil {
+			anchor := terms.CalendarAnchor.UTC()
+			sub.CalendarAnchorAt = &anchor
+		} else {
+			sub.CalendarAnchorAt = nil
+		}
+		if !sub.CancelAtPeriodEnd {
+			sub.Status = models.StatusActive
+			sub.CancelAtPeriodEnd = false
+			sub.CancelType = nil
+			sub.CanceledAt = nil
+			sub.EndedAt = nil
+			sub.DeletionScheduledAt = nil
+		}
+		sub.MarkLifecycleDecision("tier_change_paid")
+		if err := repo.UpdateAt(ctx, sub, now); err != nil {
+			return nil, err
+		}
+		ent := s.newLifecycleEntitlementService(txDB)
+		if err := ent.RevokeSourcesForSubscriptionAsOf(ctx, sub.CustomerID.String(), sub.ID, at, models.AccessRevokeSuperseded, models.AccessSourceSubscription); err != nil {
+			return nil, err
+		}
+		liveItems, err := txDB.Gen(ctx).ListLiveSubscriptionItems(ctx, gen.ListLiveSubscriptionItemsParams{
+			MerchantID:     sub.MerchantID,
+			SubscriptionID: sub.ID,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if len(liveItems) > 0 {
+			for _, item := range liveItems {
+				if _, err := ent.PushAccess(ctx, itemAccessForPeriod(sub, item, at, sub.CurrentPeriodEndsAt)); err != nil {
+					return nil, err
+				}
+			}
+		} else if _, err := ent.PushAccess(ctx, subscriptionAccessForPeriod(sub, at, sub.CurrentPeriodEndsAt)); err != nil {
+			return nil, err
+		}
+		if err := s.EnsureRenewalGrace(ctx, txDB, sub); err != nil {
+			return nil, err
+		}
 	}
 	var payment *models.Payment
 	if terms.Amount > 0 {
@@ -228,6 +239,12 @@ func (s *SubscriptionLifecycleService) UpgradeEngineInPlaceTx(ctx context.Contex
 		var meta map[string]any
 		if len(paymentMetadata) > 0 {
 			meta = maps.Clone(paymentMetadata)
+		}
+		if ended {
+			if meta == nil {
+				meta = make(map[string]any)
+			}
+			meta["refund_review"] = LateChargeReview
 		}
 		payment = &models.Payment{
 			ID: terms.PaymentID, CustomerID: sub.CustomerID, SubscriptionID: &sub.ID,
@@ -266,7 +283,7 @@ func (s *SubscriptionLifecycleService) UpgradeEngineInPlaceTx(ctx context.Contex
 	}, now); err != nil {
 		return nil, fmt.Errorf("record upgrade invoice: %w", err)
 	}
-	if staff != nil {
+	if staff != nil && !ended {
 		if _, err := QueueStaffChangeNotice(ctx, txDB, &prior, StaffChangeNotice{
 			Key: sourceKey, PriceID: terms.PriceID, ProductName: terms.ProductName, Quantity: terms.Quantity,
 			Charged: terms.Amount, Currency: terms.Currency, TransactionID: transaction, NextAmount: terms.RecurringAmount, EffectiveAt: terms.AcceptedAt,

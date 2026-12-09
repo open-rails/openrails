@@ -731,7 +731,8 @@ func (h *SubscriptionCollectionHandler) renewMembership(ctx context.Context, d *
 			if err != nil {
 				return err
 			}
-			return intents.RefundChargeAfterCancel(ctx, d, payment, h.Clock)
+			_, err = intents.RefundChargeAfterCancel(ctx, d, payment, h.Clock)
+			return err
 		}
 		if err := h.lifecycle(d).RenewMembership(ctx, params); err != nil {
 			return err
