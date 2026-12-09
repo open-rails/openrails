@@ -1,0 +1,586 @@
+package subscriptions
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/riverqueue/river/rivertype"
+
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/decline"
+	"github.com/open-rails/openrails/internal/holds"
+	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/lifecycle"
+	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/modules/catalog"
+	"github.com/open-rails/openrails/internal/modules/collection"
+	"github.com/open-rails/openrails/internal/modules/entitlements"
+	"github.com/open-rails/openrails/internal/modules/payments"
+	"github.com/open-rails/openrails/internal/rails"
+	"github.com/open-rails/openrails/internal/shared/normalize"
+)
+
+// ApplyLocalUnknown parks a subscription as `unknown` for provider pull to
+// resolve. Entry is from `active` (period elapsed, no ownership evidence) or
+// `past_due` (dunning stalled past grace). Access stays intact: no revoke on
+// a guess. Clears grace/retry scheduling but keeps retry_attempts and
+// last_retry_at as evidence. from narrows the entry statuses, checked under
+// the row lock.
+func (s *SubscriptionLifecycleService) ApplyLocalUnknown(ctx context.Context, dbb *db.DB, sub *models.Subscription, from ...models.SubscriptionStatus) error {
+	if len(from) == 0 {
+		from = []models.SubscriptionStatus{models.StatusActive, models.StatusPastDue}
+	}
+	belief := sub.CurrentPeriodEndsAt
+	return withLockedSubscription(ctx, dbb, sub, func(ctx context.Context, dbb *db.DB, sub *models.Subscription) error {
+		if !slices.Contains(from, sub.Status) || (sub.Status != models.StatusActive && sub.Status != models.StatusPastDue) || sub.IsAwaitingMethod() {
+			return nil // idempotent: only active/past_due rows (excluding awaiting_method, narrowed by from) enter verification limbo
+		}
+		if !samePeriodEnd(belief, sub.CurrentPeriodEndsAt) {
+			return nil // the caller decided on a period that has since moved (a renewal landed)
+		}
+		var event lifecycle.Event = lifecycle.RenewalOverdue{}
+		if sub.Status == models.StatusPastDue {
+			event = lifecycle.DunningStale{}
+		}
+		applied, err := Transition(sub, event, s.now())
+		if err != nil {
+			return fmt.Errorf("apply local unverified %s: %w", sub.ID, err)
+		}
+		if len(applied) == 0 {
+			return nil
+		}
+		if err := NewSubscriptionRepo(dbb).UpdateAt(ctx, sub, s.now()); err != nil {
+			return fmt.Errorf("apply local unknown: update subscription %s: %w", sub.ID, err)
+		}
+		return nil
+	})
+}
+
+// CollectSkippedRenewal hands OpenRails a period NMI's schedule skipped: the
+// row enters dunning with its first attempt due now, so the due pass charges
+// the rebill and a decline follows the merchant's schedule. The caller has
+// proven the skip from NMI's records. Reports whether the row was handed over.
+func (s *SubscriptionLifecycleService) CollectSkippedRenewal(ctx context.Context, dbb *db.DB, sub *models.Subscription) (bool, error) {
+	belief := sub.CurrentPeriodEndsAt
+	if belief == nil {
+		return false, nil
+	}
+	collected := false
+	err := withLockedSubscription(ctx, dbb, sub, func(ctx context.Context, dbb *db.DB, sub *models.Subscription) error {
+		if !samePeriodEnd(belief, sub.CurrentPeriodEndsAt) {
+			return nil
+		}
+		now := s.now()
+		effects, err := Transition(sub, lifecycle.RenewalSkipped{PeriodStart: belief.UTC()}, now)
+		if err != nil || len(effects) == 0 {
+			return err
+		}
+		if _, err := s.ApplyEffects(ctx, dbb, sub, effects, now, EffectOptions{}); err != nil {
+			return err
+		}
+		if err := NewSubscriptionRepo(dbb).UpdateAt(ctx, sub, now); err != nil {
+			return err
+		}
+		// The skipped cycle's bill carries the case, its first charge due now.
+		c, err := openCase(ctx, dbb, sub, now)
+		if err != nil {
+			return err
+		}
+		c.Close()
+		c.NextAttemptAt = &now
+		collected = true
+		return SaveCase(ctx, dbb, sub.MerchantID, c, now)
+	})
+	return collected, err
+}
+
+// ResumeCollection opens a resumed dunning case on sub's renewal missed while
+// OpenRails was not collecting, which the caller's provider read, newer than
+// the pause, found unpaid on a live NMI schedule. The periods before due are
+// passed over unbilled: the case collects the renewal due at due, under the
+// merchant's current policy, with its first attempt due now. Its window runs
+// from that attempt (CaseStart), so earlier declines spend none of it. A
+// subscription no source dated (an import's first read) has no paid period
+// to pass over. Reports whether the case opened.
+func (s *SubscriptionLifecycleService) ResumeCollection(ctx context.Context, dbb *db.DB, sub *models.Subscription, due time.Time) (bool, error) {
+	belief := sub.CurrentPeriodEndsAt
+	resumed := false
+	err := withLockedSubscription(ctx, dbb, sub, func(ctx context.Context, dbb *db.DB, sub *models.Subscription) error {
+		if (belief == nil) != (sub.CurrentPeriodEndsAt == nil) || !samePeriodEnd(belief, sub.CurrentPeriodEndsAt) || sub.CollectionPolicy != models.CollectionPolicyNMISchedule {
+			return nil
+		}
+		var paid time.Time
+		if belief != nil {
+			paid = belief.UTC()
+		}
+		now := s.now()
+		effects, err := Transition(sub, lifecycle.CollectionResumed{PeriodStart: paid, Due: due.UTC()}, now)
+		if err != nil || len(effects) == 0 {
+			return err
+		}
+		if _, err := s.ApplyEffects(ctx, dbb, sub, effects, now, EffectOptions{}); err != nil {
+			return err
+		}
+		if _, err := dbb.Gen(ctx).VoidPassedOverRenewals(ctx, gen.VoidPassedOverRenewalsParams{Now: now, MerchantID: sub.MerchantID, SubscriptionID: sub.ID, Due: due.UTC()}); err != nil {
+			return fmt.Errorf("resume collection %s: void passed-over renewals: %w", sub.ID, err)
+		}
+		if err := NewSubscriptionRepo(dbb).UpdateAt(ctx, sub, now); err != nil {
+			return err
+		}
+		// The resumed cycle's bill carries the case; its window runs from its
+		// first own attempt, due now.
+		c, err := openCase(ctx, dbb, sub, now)
+		if err != nil {
+			return err
+		}
+		c.Close()
+		c.NextAttemptAt, c.ResumedAt = &now, &now
+		resumed = true
+		return SaveCase(ctx, dbb, sub.MerchantID, c, now)
+	})
+	return resumed, err
+}
+
+// DeferResumedAttempt moves a resumed case's due attempt to until, the next
+// budget day, when the merchant's daily budget of resumed attempts is spent.
+// The case's window runs from that attempt (CaseStart, CaseEnd), so it is
+// delayed, never shortened.
+func (s *SubscriptionLifecycleService) DeferResumedAttempt(ctx context.Context, dbb *db.DB, sub *models.Subscription, until time.Time) error {
+	return withLockedSubscription(ctx, dbb, sub, func(ctx context.Context, dbb *db.DB, sub *models.Subscription) error {
+		c, ok, err := LockCase(ctx, dbb, sub)
+		if err != nil || !ok || c.ResumedAt == nil || sub.Status != models.StatusPastDue || c.NextAttemptAt == nil || !c.NextAttemptAt.Before(until) {
+			return err
+		}
+		// Not yet attempted, its window still starts at the attempt.
+		at := until.UTC()
+		c.NextAttemptAt = &at
+		if !c.Attempted() {
+			c.ResumedAt = &at
+		}
+		return SaveCase(ctx, dbb, sub.MerchantID, c, s.now())
+	})
+}
+
+// TerminalHeld is the renewal.stalled subject of terminal declines whose
+// cancellation was refused, an item each.
+const TerminalHeld = incidents.RenewalEndingsHeld
+
+// FailMembership records a failed charge on a subscription.
+func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, params *FailMembershipParams) error {
+	if params == nil || params.SubscriptionID == nil || *params.SubscriptionID == uuid.Nil {
+		return fmt.Errorf("subscription_id is required")
+	}
+	if params.FailureID == uuid.Nil {
+		return fmt.Errorf("failure_id is required")
+	}
+
+	notifications := make([]*models.NotificationEvent, 0, 1)
+
+	// Variables to capture from transaction for the deferred-delete log
+	var subscriptionID uuid.UUID
+	var userID string
+	// Set inside the tx when a terminal cancellation must also stop the
+	// remote NMI recurring subscription; the job is enqueued after commit.
+	var scheduleDeferredDelete bool
+	// Bucket 2: the customer must fix their card; drives the
+	// payment_method_update_required notification below.
+	var needsPaymentMethodUpdate bool
+	var unknownCycle uuid.UUID
+
+	s.Log.DebugContext(ctx, "Starting membership failure flow", "rail", params.Rail, "rail_subscription_id", params.SubscriptionID, "failure_reason", normalize.FromPtr(params.FailureReason), "failure_code", normalize.FromPtr(params.FailureCode))
+
+	err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		db := db.NewWithPgxTx(s.Log, tx)
+		priceService := catalog.NewPriceService(db)
+		subRepo := NewSubscriptionRepo(db, s.Clock())
+		entSvc := s.newLifecycleEntitlementService(db)
+
+		subscription, err := subRepo.GetByIDForUpdate(ctx, *params.SubscriptionID)
+		if err != nil {
+			s.Log.WarnContext(ctx, "Failed to locate subscription for failure flow", logx.Err(err))
+			return fmt.Errorf("subscription not found: %w", err)
+		}
+
+		// A late event must preserve the existing cancellation and its terminal reason.
+		if subscription.Status == models.StatusEnded || subscription.CancelAtPeriodEnd {
+			return nil
+		}
+		if params.Expect != nil {
+			c, _, err := LockCase(ctx, db, subscription)
+			if err != nil {
+				return err
+			}
+			if !params.Expect(subscription, c) {
+				return nil
+			}
+		}
+
+		subscriptionID = subscription.ID
+		userID = subscription.CustomerID.String()
+		scheduleDeferredDelete = false // reset in case the tx is retried
+		needsPaymentMethodUpdate = false
+
+		now := s.now()
+		declined := now
+		if !params.DeclinedAt.IsZero() && params.DeclinedAt.Before(now) {
+			declined = params.DeclinedAt.UTC()
+		}
+
+		// One gate for every terminal outcome here. A terminal cancel revokes
+		// entitlements and queues the irreversible cancel of the rail schedule
+		// (never the stored payment method), so it needs a named certainty leg
+		// and an open operator kill switch. Refused terminals park as
+		// `unknown`: access intact, out of the dunning queue, for provider
+		// verification.
+		terminalRefusal := func(leg string) (TerminalHold, error) {
+			switch {
+			case params.TerminalBlocked != "":
+				return TerminalHold{Reason: params.TerminalBlocked, Remedy: SwitchRemedy, Control: heldByArming(ctx, db, subscription.MerchantID)}, nil
+			case leg == "":
+				return TerminalHold{Reason: "no certainty leg named (collection.Certainty*): terminal cancellation requires provider truth, a non-retryable decline, or exhausted dunning attempts",
+					Remedy: "Verify it at its provider, or end it by hand."}, nil
+			}
+			if hold, err := StaleRecord(ctx, db.Gen(ctx), subscription, now); err != nil || hold.Reason != "" {
+				return hold, err
+			}
+			if params.HoldTerminal != nil {
+				return params.HoldTerminal(), nil
+			}
+			return TerminalHold{}, nil
+		}
+		// Schedule exhaustion is certainty only when every failure was a real,
+		// recorded charge attempt; attempts skipped for missing data exhaust
+		// nothing.
+		scheduleExhaustionLeg := func() string {
+			if params.TerminalCertainty != "" {
+				return params.TerminalCertainty
+			}
+			if params.AttemptRecorded {
+				return collection.CertaintyDunningExhausted
+			}
+			return ""
+		}
+		// The state machine decides the status; the dunning decision
+		// (collection.Decline) decides the case on the due's renewal invoice,
+		// always under the merchant's current policy.
+		periodStart := time.Time{}
+		if subscription.CurrentPeriodEndsAt != nil {
+			periodStart = subscription.CurrentPeriodEndsAt.UTC()
+		}
+		if subscription.CollectionPolicy == models.CollectionPolicyEngine && params.Decline != decline.FixPaymentMethod && params.Decline != decline.NonRecoverable {
+			accepted := params.Prepared
+			if accepted == nil {
+				return errors.New("engine failure requires its accepted renewal agreement")
+			}
+			if err := accepted.Validate(); err != nil {
+				return err
+			}
+			if accepted.Rail != "" && accepted.Rail != subscription.Rail {
+				return errors.New("engine failure rail contradicts its accepted agreement")
+			}
+			cycle := accepted.PeriodEnd.Sub(accepted.PeriodStart)
+			if accepted.SubscriptionID != subscription.ID || accepted.CustomerID != subscription.CustomerID || accepted.PSPID != subscription.PspID || accepted.FromPriceID != subscription.PriceID || accepted.FromProductID != subscription.ProductID || cycle%time.Hour != 0 || !accepted.PeriodStart.Add(cycle).Equal(accepted.PeriodEnd) {
+				return errors.New("engine failure cadence contradicts its accepted agreement")
+			}
+		}
+		policy, err := DunningPolicy(ctx, db)
+		if err != nil {
+			return err
+		}
+		c, err := openCase(ctx, db, subscription, now)
+		if err != nil {
+			return err
+		}
+		// The provider's whole answer, classified, as the usage engine reads
+		// it; its decline code alone when the caller has no more.
+		classified := decline.Classify(string(subscription.Rail), normalize.FromPtr(params.FailureCode))
+		if params.Classified != nil {
+			classified = *params.Classified
+		}
+		decision, err := collection.Decline(policy, c, collection.Answer{Decline: classified, Action: params.Decline, At: declined,
+			RetryAfter: params.RetryAfter, Customer: params.CustomerAttempt && !params.Terminal, Terminal: params.Terminal,
+			ProviderRetries: subscription.CollectionPolicy == models.CollectionPolicyNMISchedule, ProviderGraceEnds: params.GraceEndsAt.UTC()})
+		if err != nil {
+			// An unknown cycle fails closed: nothing is retried or ended on a
+			// guessed cadence; the caller raises the operator finding.
+			if errors.Is(err, collection.ErrUnknownCycle) {
+				unknownCycle = subscription.MerchantID
+			}
+			return fmt.Errorf("fail membership %s: %w", subscription.ID, err)
+		}
+		var held TerminalHold
+		var event lifecycle.Event
+		switch decision.Outcome {
+		case collection.AwaitMethod:
+			// Bucket 2: the customer's fixable card. Charging stops, access and
+			// the stored card are untouched, and a replaced card resumes
+			// dunning. Not terminal, so no certainty leg is needed.
+			event = lifecycle.RenewalDeclined{PeriodStart: periodStart, Bucket: lifecycle.FixMethod, At: now}
+			needsPaymentMethodUpdate = true
+		case collection.NonRecoverable, collection.Exhausted:
+			// Bucket 3, or a spent schedule: cancel at the rail, unless the kill
+			// switch or a missing certainty leg holds the outcome.
+			leg := params.TerminalCertainty
+			if decision.Outcome == collection.Exhausted && !params.Terminal {
+				leg = scheduleExhaustionLeg()
+			}
+			if held, err = terminalRefusal(leg); err != nil {
+				return err
+			}
+			switch {
+			case held.Reason != "":
+				event = lifecycle.TerminalHeld{}
+			case decision.Outcome == collection.NonRecoverable:
+				event = lifecycle.RenewalDeclined{PeriodStart: periodStart, Bucket: lifecycle.NonRecoverable, At: now}
+			default:
+				event = lifecycle.DunningExhausted{At: now}
+			}
+		case collection.Unchanged:
+		default:
+			// Bucket 1: a retry scheduled, deferred by advice, or left to
+			// NMI's own next charge.
+			event = lifecycle.RenewalDeclined{PeriodStart: periodStart, Bucket: lifecycle.Retry, At: now}
+		}
+		if held.Reason != "" {
+			s.Log.WarnContext(ctx, "Terminal cancellation REFUSED; the subscription waits with access intact and no provider delete queued", "subscription_id", subscription.ID, "failure_reason", normalize.FromPtr(params.FailureReason), "terminal_certainty", params.TerminalCertainty, "refusal", held.Reason)
+		}
+		if event != nil {
+			if _, err := Transition(subscription, event, now); err != nil {
+				return fmt.Errorf("fail membership %s: %w", subscription.ID, err)
+			}
+		}
+		c = decision.Case
+		if _, held := event.(lifecycle.TerminalHeld); held && subscription.CollectionPolicy == models.CollectionPolicyEngine && subscription.Status == models.StatusPastDue {
+			// The engine's own obligation waits for the operator's arming.
+			c.Wait, c.EndsAt = collection.WaitHeld, &now
+		}
+		deferred := decision.IssuerDeferred && !params.Terminal
+		if deferred && subscription.Status == models.StatusPastDue {
+			ss := models.SubStatusIssuerDeferred
+			subscription.SubStatus = &ss
+		}
+		if subscription.Status == models.StatusEnded {
+			reason := normalize.FromPtr(params.FailureReason)
+			if reason == "" {
+				reason = "transaction_failure"
+			}
+			if deferred {
+				reason = CancelIssuerDeferred
+			}
+			subscription.SetCancelReason(reason)
+		}
+
+		// A terminal cancel of an NMI-backed subscription must also stop the
+		// rail schedule, or NMI rebills forever. The DeletionScheduledAt marker
+		// and the nmi_delete intent commit in this transaction. The intent is
+		// queued unconditionally; write mode, credentials and the breaker gate
+		// execution. It is due after a cooling-off window, and the handler's
+		// relevance check supersedes it if the row recovers.
+		deferredDeleteAt := SystemDeferredDeleteAt(subscription, now)
+		if subscription.Status == models.StatusEnded &&
+			rails.RemoteDeleteOnTerminalCancel(subscription.Rail) &&
+			subscription.RailSubscriptionID != "" {
+			if s.providerCancel != nil {
+				subscription.DeletionScheduledAt = &deferredDeleteAt
+				scheduleDeferredDelete = true
+			} else {
+				s.Log.WarnContext(ctx, "no deferred-delete scheduler wired: nmi_delete intent NOT queued; remote rail subscription left alive (wiring gap)", "subscription_id", subscription.ID, "rail", subscription.Rail, "rail_subscription_id", subscription.RailSubscriptionID)
+			}
+		}
+
+		if err := subRepo.Update(ctx, subscription); err != nil {
+			s.Log.ErrorContext(ctx, "Failed to update subscription during failure flow", logx.Err(err), "subscription_id", subscription.ID)
+			return fmt.Errorf("failed to update subscription: %w", err)
+		}
+		if err := SaveCase(ctx, db, subscription.MerchantID, c, now); err != nil {
+			return err
+		}
+
+		// A terminal outcome the operator's switch (or a missing certainty
+		// leg) refused is a standing finding: the member is neither charged
+		// nor canceled until someone decides.
+		if held.Control != "" {
+			if err := holds.RaiseItem(ctx, db.Gen(ctx), holds.Control(subscription.MerchantID, held.Control, held.Reason), heldSubject(subscription.ID),
+				map[string]any{"subscription_id": subscription.ID, "status": subscription.Status, "refusal": held.Reason, "failure_code": normalize.FromPtr(params.FailureCode)}); err != nil {
+				return err
+			}
+		} else if held.Reason != "" && !held.Stale {
+			action := fmt.Sprintf("subscription %s reached a terminal decline but ending it was refused (%s); it waits %s with no further charges. %s", subscription.ID, held.Reason, subscription.Status, held.Remedy)
+			if err := s.raiseTerminalHeld(ctx, db, subscription, held, action, map[string]any{"failure_code": normalize.FromPtr(params.FailureCode)}, now); err != nil {
+				return err
+			}
+		}
+		// Engine access through dunning follows the merchant's policy: by
+		// default the member keeps access until a confirmed outcome (a payment,
+		// a non-recoverable decline, a spent schedule); under "suspend" access
+		// ends with the paid period.
+		if subscription.Status != models.StatusEnded && entSvc != nil {
+			if err := dunningAccess(ctx, db, entSvc, subscription, now); err != nil {
+				return err
+			}
+		}
+
+		// Enqueue the deferred delete in this transaction, atomically with
+		// its DeletionScheduledAt marker.
+		if scheduleDeferredDelete {
+			if err := s.providerCancel.WithTx(tx).ScheduleNMIDelete(ctx, subscription.CustomerID.String(), subscription.ID, deferredDeleteAt); err != nil {
+				return fmt.Errorf("enqueue deferred NMI delete with cancellation: %w", err)
+			}
+		}
+		// NMI charges a schedule's card every cycle whatever it declined: one
+		// the customer must replace is paused there until a new card pays.
+		if subscription.IsAwaitingMethod() && subscription.CollectionPolicy == models.CollectionPolicyNMISchedule && s.providerCancel != nil {
+			if err := s.providerCancel.WithTx(tx).HoldNMISchedule(ctx, subscription, true, params.FailureID.String(), now); err != nil {
+				return fmt.Errorf("pause the NMI schedule of %s: %w", subscription.ID, err)
+			}
+		}
+		s.Log.InfoContext(ctx, "Updated subscription during failure flow", "subscription_id", subscription.ID, "user_id", subscription.CustomerID.String(), "status", subscription.Status, "invoice_id", c.InvoiceID, "declines", c.Declines, "next_attempt_at", c.NextAttemptAt)
+
+		// A terminal billing failure stops renewal grace; paid access keeps
+		// its own expiry.
+		if subscription.Status == models.StatusEnded && entSvc != nil {
+			graceProducts, err := entSvc.ListLiveProductsBySource(ctx, models.AccessSourceGrace, subscription.ID.String())
+			if err != nil {
+				return fmt.Errorf("list grace access for failed subscription %s: %w", subscription.ID, err)
+			}
+			st := models.AccessSourceGrace
+			sid := subscription.ID.String()
+			for _, product := range graceProducts {
+				if err := entSvc.RevokeAccess(ctx, entitlements.RevokeAccessParams{
+					UserID:     subscription.CustomerID.String(),
+					ProductID:  product,
+					SourceType: &st,
+					SourceID:   &sid,
+					Reason:     models.AccessRevokeDunning,
+				}); err != nil {
+					return fmt.Errorf("revoke grace access to %s for failed subscription %s: %w", product, subscription.ID, err)
+				}
+			}
+		}
+		// The ending is its own fact, naming its cause: failed payments, and
+		// the payment that failed. It is the customer's confirmation.
+		amountDue, currency := renewalAmountDue(ctx, priceService, subscription, params)
+		if subscription.Status == models.StatusEnded {
+			reason := SubscriptionEndReasonExpired
+			if params.Decline == decline.NonRecoverable {
+				reason = SubscriptionEndReasonNonRecoverable
+			}
+			notice := models.NotificationData{AmountDue: amountDue, Currency: currency, FailureCode: normalize.FromPtr(params.FailureCode), FailureReason: normalize.FromPtr(params.FailureReason)}
+			ended, err := s.queueNotice(ctx, db, subscription, lifecycle.NoticeEnded, nil, EffectOptions{EndedReason: reason, Notice: notice}, s.now())
+			if err != nil {
+				return err
+			}
+			notifications = append(notifications, ended)
+		}
+
+		// A collection failure is a payment fact even when retries stop. The
+		// access ledger independently publishes the actual membership expiry.
+		eventType := models.NotificationPaymentMethodFailed
+		data := subscriptionFailureNotice(subscription, c, params, held.Reason != "")
+		data.AmountDue, data.Currency = amountDue, currency
+		switch {
+		case needsPaymentMethodUpdate:
+			eventType = models.NotificationPaymentMethodUpdateRequired
+		}
+
+		// A decline that says the card was reissued first asks a holder that
+		// must be asked (a vault charged by its own number) for the new card.
+		// Every other holder charged its current card, so its customer is
+		// asked now.
+		charged, err := PaymentMethodOf(ctx, db.Gen(ctx), subscription)
+		if err != nil {
+			return err
+		}
+		var args payments.StoredCardRefreshArgs
+		refresh := needsPaymentMethodUpdate && charged != nil &&
+			(decline.HolderMayHoldNewCard(billing.DeclineReason(data.FailureReason)) ||
+				decline.HolderMayHoldNewCard(billing.DeclineReason(decline.ReasonFor(string(subscription.Rail), data.FailureCode))))
+		if refresh {
+			args, refresh = declinedCardRefresh(ctx, db, subscription.MerchantID, *charged, params.DeclinedMethodRef)
+		}
+		if refresh {
+			if err := queueDeclinedRefresh(ctx, s.DB, tx, args); err != nil {
+				return fmt.Errorf("queue declined card refresh: %w", err)
+			}
+			// The decline is real, but the holder may have a reissued card.
+			// Record the failure without declaring a customer fix required.
+			eventType = models.NotificationPaymentMethodFailed
+			data.RetryStatus, data.RecoveryAction = billing.NotificationRetryUnknown, billing.NotificationRecoveryUpdatePaymentMethod
+			data.NextAttemptAt = nil
+		}
+		if data.RetriesLeft, err = retriesLeft(policy, c); err != nil {
+			return err
+		}
+		// One payment-issue fact and email a case: its first failed
+		// attempt's. Each attempt while the case lasts updates its inbox
+		// notice in place.
+		notification := &models.NotificationEvent{
+			ID:         PaymentIssueNoticeID(subscription),
+			CustomerID: subscription.CustomerID,
+			EventType:  eventType,
+			Data:       data,
+			CreatedAt:  now,
+			Ongoing:    inDunningStatus(subscription.Status),
+		}
+		if err := CreateNotificationIfAbsent(ctx, db, notification); err != nil {
+			return fmt.Errorf("create payment failed notification: %w", err)
+		}
+		notifications = append(notifications, notification)
+
+		return nil
+	})
+
+	if err != nil {
+		if errors.Is(err, collection.ErrUnknownCycle) && unknownCycle != uuid.Nil {
+			if ferr := collection.RecordUnknownCycle(ctx, s.DB.Gen(ctx), unknownCycle, params.SubscriptionID.String(), "subscription", err); ferr != nil {
+				return errors.Join(err, ferr)
+			}
+		}
+		return err
+	}
+
+	if scheduleDeferredDelete {
+		// Enqueued inside the failure-flow transaction above; this is just
+		// the operator-visible confirmation.
+		s.Log.InfoContext(ctx, "scheduled deferred NMI delete after terminal payment failure (committed with the cancellation)", "subscription_id", subscriptionID, "user_id", userID)
+	}
+
+	return nil
+}
+
+// declinedCardRefresh is the refresh a card declined as expired or reissued
+// gets first when its holder must be asked (a vault charged by the card's own
+// number), decided from the stored card alone. Every other holder already
+// charged its current card. The job reads the vault's arming and asks the
+// customer when it is not armed.
+func declinedCardRefresh(ctx context.Context, d *db.DB, merchantID, methodID uuid.UUID, chargedRef string) (payments.StoredCardRefreshArgs, bool) {
+	method, err := d.Gen(ctx).GetPaymentMethodByID(ctx, gen.GetPaymentMethodByIDParams{MerchantID: merchantID, ID: methodID})
+	if err != nil || !payments.AsksForUpdates(method) {
+		return payments.StoredCardRefreshArgs{}, false
+	}
+	return payments.StoredCardRefreshFor(method, true, chargedRef), true
+}
+
+// queueDeclinedRefresh queues a declined card's refresh in tx. A refresh of
+// the card still waiting reads after this commits; one already running may
+// have asked before it, so the decline gets its own after it.
+func queueDeclinedRefresh(ctx context.Context, d *db.DB, tx pgx.Tx, args payments.StoredCardRefreshArgs) error {
+	for range 4 {
+		opts := args.InsertOpts()
+		res, err := d.InsertRiverJobTx(ctx, tx, args, &opts)
+		if err != nil || res == nil || !res.UniqueSkippedAsDuplicate || res.Job == nil || res.Job.State != rivertype.JobStateRunning {
+			return err
+		}
+		args.After = res.Job.ID
+	}
+	// Four running at once: this decline's ask is left to them.
+	return nil
+}
