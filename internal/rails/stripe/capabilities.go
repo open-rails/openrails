@@ -18,7 +18,6 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
-	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/psphold"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -50,16 +49,12 @@ func (r *Rail) accountService(ctx context.Context, target rails.PSPTarget) (*Str
 	if err != nil {
 		return nil, err
 	}
-	secret, err := r.pspSecret(ctx, target, "secret_key")
-	if errors.Is(err, merchants.ErrSecretNotFound) {
+	secret := scope.Secret("secret_key")
+	if secret == "" {
 		if !scope.Declared {
 			return nil, fmt.Errorf("merchant %s: %w", target.MerchantID.String(), scope.ErrUndeclared())
 		}
-		name, _ := merchants.PSPSecretName(scope.Rail, scope.Environment, scope.AccountID, "secret_key")
-		return nil, psphold.Missing(target.MerchantID.UUID(), scope.ID, scope.Key, scope.Rail, name)
-	}
-	if err != nil {
-		return nil, err
+		return nil, psphold.Missing(target.MerchantID.UUID(), scope.ID, scope.Key, scope.Rail, "secret_key")
 	}
 	svc := NewAccountStripeService(target.MerchantID.UUID(), scope.ID, scope.AccountID, secret)
 	svc.StripeClients = r.stripeClients()

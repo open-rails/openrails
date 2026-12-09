@@ -2,11 +2,9 @@ package nmi
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
-	"strings"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
@@ -41,51 +39,33 @@ func (f *NMIFactory) gateway() string {
 	return f.Gateway
 }
 
-// Settings reads the PSP's credential set: its versioned security key, the
-// optional webhook secret and the declared environment.
-func (f *NMIFactory) Settings(ctx context.Context, secrets merchants.MerchantSecretReader, mid billing.MerchantID, scope merchants.PSPScope) (*config.NMIProviderSettings, error) {
+// Settings reads the PSP's credential set: its security key, the optional
+// webhook secret and the declared environment.
+func (f *NMIFactory) Settings(mid billing.MerchantID, scope merchants.PSPScope) (*config.NMIProviderSettings, error) {
 	if scope.Archived {
 		return nil, fmt.Errorf("NMI PSP %s: %w: %w", scope.ID, railresolve.ErrPSPArchived, railresolve.ErrRailNotArmed)
 	}
-	if secrets == nil {
-		return nil, errors.New("merchant credential store is not armed")
-	}
-	read := func(key string) (string, error) {
-		ref, err := scope.SecretRef(key)
-		if err != nil {
-			return "", err
-		}
-		sec, err := merchants.ReadSecretRef(ctx, secrets, mid, ref)
-		if errors.Is(err, merchants.ErrSecretNotFound) {
-			return "", nil
-		}
-		if err != nil {
-			return "", fmt.Errorf("merchant %s rail %s: secret %s backend failed: %w", mid.String(), scope.Rail, ref.Name, err)
-		}
-		return strings.TrimSpace(sec.Value), nil
-	}
-	securityKey, err := read("security_key")
-	if err != nil {
-		return nil, err
-	}
+	securityKey := scope.Secret("security_key")
 	if securityKey == "" && !scope.Declared {
 		return nil, fmt.Errorf("merchant %s: %w", mid.String(), scope.ErrUndeclared())
 	}
 	if securityKey == "" {
 		// A declared account never falls back to boot rails.
-		name, _ := merchants.PSPSecretName(scope.Rail, scope.Environment, scope.AccountID, "security_key")
-		return nil, psphold.Missing(mid.UUID(), scope.ID, scope.Key, scope.Rail, name)
+		return nil, psphold.Missing(mid.UUID(), scope.ID, scope.Key, scope.Rail, "security_key")
 	}
-	webhookSecret, _ := read("webhook_signing_secret")
-	return &config.NMIProviderSettings{SecurityKey: securityKey, WebhookSecret: webhookSecret, Environment: scope.Environment}, nil
+	return &config.NMIProviderSettings{
+		SecurityKey:   securityKey,
+		WebhookSecret: scope.Secret("webhook_signing_secret"),
+		Environment:   scope.Environment,
+	}, nil
 }
 
 // Client builds the PSP-bound client for scope.
-func (f *NMIFactory) Client(ctx context.Context, secrets merchants.MerchantSecretReader, mid billing.MerchantID, scope merchants.PSPScope) (*nmiint.NMIClient, error) {
+func (f *NMIFactory) Client(ctx context.Context, mid billing.MerchantID, scope merchants.PSPScope) (*nmiint.NMIClient, error) {
 	if scope.Archived {
 		return nil, fmt.Errorf("NMI PSP %s: %w: %w", scope.ID, railresolve.ErrPSPArchived, railresolve.ErrRailNotArmed)
 	}
-	settings, err := f.Settings(ctx, secrets, mid, scope)
+	settings, err := f.Settings(mid, scope)
 	if err != nil {
 		return nil, err
 	}

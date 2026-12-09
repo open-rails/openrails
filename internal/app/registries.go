@@ -48,7 +48,6 @@ func (r *Runtime) WireRails() {
 		}),
 		solanarail.New(solanarail.Deps{
 			DB:           r.DB,
-			MerchantsFn:  merchantsFn,
 			RPCResolver:  r.SolanaRPCResolver,
 			SolanaRPCURL: r.ProviderEndpoints.SolanaRPCURL,
 			Log:          r.Log,

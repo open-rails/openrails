@@ -420,9 +420,7 @@ func (r *Runtime) ArmMerchantsService(svc *merchants.Service) {
 		svc.WithCustodians(r.Custodians)
 	}
 	r.Merchants = svc
-	store := svc.Secrets()
 	if r.RailPaymentMethodService != nil {
-		r.RailPaymentMethodService.SetMerchantSecretStore(store)
 		r.RailPaymentMethodService.SetPSPSecretResolver(svc)
 	}
 }

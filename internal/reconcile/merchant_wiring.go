@@ -192,7 +192,7 @@ func (b MerchantFetcherBuilder) arm(ctx context.Context, mid billing.MerchantID,
 		Merchants: b.Merchants,
 		Log:       b.Log,
 		RequireSecret: func(ctx context.Context, key string) (string, bool) {
-			return b.requireSecret(ctx, mid, scope, key, out)
+			return b.requireSecret(ctx, mid, scope, key)
 		},
 		WarnOnce: func(ctx context.Context, what, subject, state, msg string, args ...any) {
 			b.warnOnce(ctx, pullKey{what, mid, subject}, state, msg, args...)
@@ -214,9 +214,7 @@ func (b MerchantFetcherBuilder) arm(ctx context.Context, mid billing.MerchantID,
 	}
 	if armed.Fetcher != nil || armed.Prober != nil {
 		psphold.Clear(ctx, b.Log, mid.UUID(), scope.ID)
-		for _, what := range []string{"psp-config", "secret"} {
-			pullNoted.Clear(pullKey{what, mid, scope.ID.String()})
-		}
+		pullNoted.Clear(pullKey{"psp-config", mid, scope.ID.String()})
 		for _, what := range armed.ClearWarnKeys {
 			pullNoted.Clear(pullKey{what, mid, scope.ID.String()})
 		}
@@ -292,46 +290,12 @@ func (b MerchantFetcherBuilder) warnScopeError(ctx context.Context, mid billing.
 	b.warnOnce(ctx, pullKey{"resolve", mid, string(provider)}, errState(err), "provider pull: rail not armed — PSP resolution failed", logx.Err(err), "merchant_id", mid.String(), "rail", string(provider))
 }
 
-// secret loads one scoped secret. found=false with nil err means the secret is
-// genuinely absent (terminal for this pass); backend errors surface as err.
-func (b MerchantFetcherBuilder) secret(ctx context.Context, mid billing.MerchantID, scope merchants.PSPScope, key string) (string, bool, error) {
-	if b.Merchants == nil || b.Merchants.Secrets() == nil {
-		return "", false, nil
+// requireSecret reads key from scope, failing loud: absence holds the PSP (one
+// WARN per PSP).
+func (b MerchantFetcherBuilder) requireSecret(ctx context.Context, mid billing.MerchantID, scope merchants.PSPScope, key string) (string, bool) {
+	if value := scope.Secret(key); value != "" {
+		return value, true
 	}
-	// Honour the PSP row's rotation version floor.
-	ref, err := scope.SecretRef(key)
-	if err != nil {
-		return "", false, err
-	}
-	sec, err := merchants.ReadSecretRef(ctx, b.Merchants.Secrets(), mid, ref)
-	if errors.Is(err, merchants.ErrSecretNotFound) {
-		return "", false, nil
-	}
-	if err != nil {
-		return "", false, err
-	}
-	value := strings.TrimSpace(sec.Value)
-	if value == "" {
-		return "", false, nil
-	}
-	return value, true, nil
-}
-
-// requireSecret is secret, failing loud: absence holds the PSP (one WARN per
-// PSP), a backend failure logs one WARN per state naming merchant, rail and
-// the secret name.
-func (b MerchantFetcherBuilder) requireSecret(ctx context.Context, mid billing.MerchantID, scope merchants.PSPScope, key string, out *MerchantPullClients) (string, bool) {
-	value, found, err := b.secret(ctx, mid, scope, key)
-	if err != nil {
-		out.markUnavailable(Provider(scope.Rail), err)
-		name, _ := merchants.PSPSecretName(scope.Rail, scope.Environment, scope.AccountID, key)
-		b.warnOnce(ctx, pullKey{"secret", mid, scope.ID.String()}, errState(err), "provider pull: rail not armed — merchant configuration unavailable (retried next pass)", logx.Err(err), "merchant_id", mid.String(), "rail", scope.Rail, "secret", name)
-		return "", false
-	}
-	if !found {
-		name, _ := merchants.PSPSecretName(scope.Rail, scope.Environment, scope.AccountID, key)
-		psphold.Note(ctx, b.Log, psphold.Missing(mid.UUID(), scope.ID, scope.Key, scope.Rail, name))
-		return "", false
-	}
-	return value, true
+	psphold.Note(ctx, b.Log, psphold.Missing(mid.UUID(), scope.ID, scope.Key, scope.Rail, key))
+	return "", false
 }

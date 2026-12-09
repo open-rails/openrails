@@ -65,7 +65,7 @@ func (s *Service) join(ctx context.Context, id billing.MerchantID, set merchantd
 	for _, row := range custodianRows {
 		scope := CustodianScope{ID: row.ID, Key: models.DerefStr(row.Key), Kind: row.Kind, Environment: models.DerefStr(row.Environment), AccountID: models.DerefStr(row.AccountID), Archived: true}
 		if doc, ok := set.Custodians[strings.ToLower(scope.Key)]; ok && custodianDocNames(doc.Value, scope) {
-			scope.Settings, scope.Archived, scope.Revision, scope.secrets = doc.Value.Settings, doc.Value.Archived, doc.Revision, doc.Value.Secrets
+			scope.Settings, scope.Archived, scope.Revision, scope.secrets = doc.Value.Settings, doc.Value.Archived, doc.Revision, normalizedKeys(doc.Value.Secrets)
 			custodianIDs[strings.ToLower(scope.Key)] = row.ID
 		}
 		pv, _ := s.currentPlatformVault()

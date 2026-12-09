@@ -71,31 +71,15 @@ func (r *Rail) pspSecret(ctx context.Context, target rails.PSPTarget, name strin
 		return "", err
 	}
 	if !ok {
-		scope = merchants.PSPScope{
-			ID:          target.ID,
-			Key:         target.Key,
-			Rail:        string(target.Rail),
-			Environment: target.Environment,
-			AccountID:   target.AccountID,
-			Declared:    target.Declared,
-			Settings:    target.Settings,
-		}
+		return "", fmt.Errorf("secret %s: %w", name, merchants.ErrSecretNotFound)
 	}
 	if scope.Archived {
 		return "", fmt.Errorf("CCBill PSP %s: %w: %w", scope.ID, railresolve.ErrPSPArchived, railresolve.ErrRailNotArmed)
 	}
-	ref, err := scope.SecretRef(name)
-	if err != nil {
-		return "", err
+	if value := scope.Secret(name); value != "" {
+		return value, nil
 	}
-	sec, err := merchants.ReadSecretRef(ctx, svc.Secrets(), target.MerchantID, ref)
-	if err != nil {
-		return "", fmt.Errorf("secret %s: %w", name, err)
-	}
-	if strings.TrimSpace(sec.Value) == "" {
-		return "", fmt.Errorf("secret %s is empty: %w", name, merchants.ErrSecretNotFound)
-	}
-	return strings.TrimSpace(sec.Value), nil
+	return "", fmt.Errorf("secret %s is empty: %w", name, merchants.ErrSecretNotFound)
 }
 
 // VerifiesPosture reports true only for non-live (sandbox) CCBill PSPs.
@@ -196,16 +180,11 @@ func (r *Rail) CheckArmed(ctx context.Context, target rails.PSPTarget) (bool, er
 		return false, fmt.Errorf("CCBill PSP %s: %w: %w", scope.ID, railresolve.ErrPSPArchived, railresolve.ErrRailNotArmed)
 	}
 	for _, key := range []string{"datalink_username", "datalink_password"} {
-		_, err := r.pspSecret(ctx, target, key)
-		if errors.Is(err, merchants.ErrSecretNotFound) {
+		if scope.Secret(key) == "" {
 			if !scope.Declared {
 				return false, fmt.Errorf("merchant %s: %w", target.MerchantID.String(), scope.ErrUndeclared())
 			}
-			name, _ := merchants.PSPSecretName(scope.Rail, scope.Environment, scope.AccountID, key)
-			return false, psphold.Missing(target.MerchantID.UUID(), scope.ID, scope.Key, scope.Rail, name)
-		}
-		if err != nil {
-			return false, err
+			return false, psphold.Missing(target.MerchantID.UUID(), scope.ID, scope.Key, scope.Rail, key)
 		}
 	}
 	return true, nil

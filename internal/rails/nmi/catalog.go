@@ -36,8 +36,7 @@ func NMIPlan(p nmiint.V5Plan) rails.CatalogPrice {
 
 // NewCatalogReader constructs a read-only NMI catalog reader for target.
 func (r *Rail) NewCatalogReader(ctx context.Context, target rails.PSPTarget) (rails.CatalogReader, error) {
-	svc := r.merchants()
-	if svc == nil {
+	if r.merchants() == nil {
 		return nil, errors.New("provider catalog: merchant configuration is not wired")
 	}
 	clients := r.nmiClients()
@@ -48,7 +47,7 @@ func (r *Rail) NewCatalogReader(ctx context.Context, target rails.PSPTarget) (ra
 	if err != nil {
 		return nil, err
 	}
-	client, err := clients.Client(ctx, svc.Secrets(), target.MerchantID, scope)
+	client, err := clients.Client(ctx, target.MerchantID, scope)
 	if err != nil {
 		return nil, err
 	}

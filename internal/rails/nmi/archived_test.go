@@ -1,7 +1,6 @@
 package nmi
 
 import (
-	"context"
 	"net/http"
 	"sync/atomic"
 	"testing"
@@ -24,12 +23,6 @@ func (p *panicTransport) RoundTrip(*http.Request) (*http.Response, error) {
 	panic("unexpected outbound HTTP call for archived PSP")
 }
 
-type stubSecretReader struct{}
-
-func (stubSecretReader) Get(context.Context, billing.MerchantID, string) (merchants.Secret, error) {
-	return merchants.Secret{Value: "nmi_secret_key"}, nil
-}
-
 func TestNMIFactoryRefusesArchivedPSP(t *testing.T) {
 	transport := &panicTransport{}
 	factory := &NMIFactory{Transport: transport}
@@ -44,11 +37,11 @@ func TestNMIFactoryRefusesArchivedPSP(t *testing.T) {
 		Archived:    true,
 	}
 
-	_, err := factory.Settings(t.Context(), stubSecretReader{}, mid, scope)
+	_, err := factory.Settings(mid, scope)
 	require.ErrorIs(t, err, railresolve.ErrPSPArchived)
 	require.ErrorIs(t, err, railresolve.ErrRailNotArmed)
 
-	_, err = factory.Client(t.Context(), stubSecretReader{}, mid, scope)
+	_, err = factory.Client(t.Context(), mid, scope)
 	require.ErrorIs(t, err, railresolve.ErrPSPArchived)
 	require.ErrorIs(t, err, railresolve.ErrRailNotArmed)
 

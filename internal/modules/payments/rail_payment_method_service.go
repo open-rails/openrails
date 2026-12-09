@@ -34,7 +34,6 @@ import (
 
 type RailPaymentMethodService struct {
 	CustodianTransports custodians.Transports
-	MerchantSecrets     merchants.MerchantSecretReader
 	// Rails dispatches rail-specific card vault operations.
 	Rails           *rails.Registry
 	ProviderSecrets *merchants.Service
@@ -66,13 +65,6 @@ func (s *RailPaymentMethodService) directCardEnabled() bool {
 
 // now returns the current time from the service's clock, or time.Now() if no clock is set.
 func (s *RailPaymentMethodService) now() time.Time { return timeutil.FirstClock(s.clock).Now() }
-
-func (s *RailPaymentMethodService) SetMerchantSecretStore(store merchants.MerchantSecretReader) {
-	if s == nil {
-		return
-	}
-	s.MerchantSecrets = store
-}
 
 func (s *RailPaymentMethodService) SetPSPSecretResolver(resolver *merchants.Service) {
 	if s == nil {

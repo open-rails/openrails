@@ -68,13 +68,9 @@ func (b *MerchantRPCBuilder) Resolve(ctx context.Context, mid billing.MerchantID
 	if !ok {
 		return nil, nil
 	}
-	rpcURL, err := svc.OptionalPSPSecret(ctx, mid, scope, config.SolanaSecretRPCURL)
-	if err != nil {
-		return nil, fmt.Errorf("solana: merchant %s rpc_url: %w", mid.String(), err)
-	}
 	return solanarpc.RPCClientFor(b.Log, solanarpc.RPCClientConfig{
 		Network:   scope.Environment,
-		URL:       rpcURL,
+		URL:       scope.Secret(config.SolanaSecretRPCURL),
 		PublicURL: b.Endpoint,
 		ReadOnly:  b.readOnly(ctx, mid),
 	}), nil
@@ -94,12 +90,8 @@ func (b *MerchantRPCBuilder) ResolvePSP(ctx context.Context, mid billing.Merchan
 	if !ok || scope.Archived || scope.Rail != "solana" {
 		return nil, "", fmt.Errorf("solana: PSP %s unavailable for merchant %s", pspID, mid)
 	}
-	rpcURL, err := svc.OptionalPSPSecret(ctx, mid, scope, config.SolanaSecretRPCURL)
-	if err != nil {
-		return nil, scope.Environment, err
-	}
 	return solanarpc.RPCClientFor(b.Log, solanarpc.RPCClientConfig{
-		Network: scope.Environment, URL: rpcURL, PublicURL: b.Endpoint,
+		Network: scope.Environment, URL: scope.Secret(config.SolanaSecretRPCURL), PublicURL: b.Endpoint,
 		ReadOnly: b.readOnly(ctx, mid),
 	}), scope.Environment, nil
 }

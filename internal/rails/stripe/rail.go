@@ -96,23 +96,11 @@ func (r *Rail) resolveScope(ctx context.Context, target rails.PSPTarget) (mercha
 }
 
 func (r *Rail) pspSecret(ctx context.Context, target rails.PSPTarget, key string) (string, error) {
-	svc := r.merchants()
-	if svc == nil {
-		return "", errors.New("merchant configuration is not wired")
-	}
 	scope, err := r.resolveScope(ctx, target)
 	if err != nil {
 		return "", err
 	}
-	ref, err := scope.SecretRef(key)
-	if err != nil {
-		return "", err
-	}
-	sec, err := merchants.ReadSecretRef(ctx, svc.Secrets(), target.MerchantID, ref)
-	if err != nil {
-		return "", err
-	}
-	if value := strings.TrimSpace(sec.Value); value != "" {
+	if value := scope.Secret(key); value != "" {
 		return value, nil
 	}
 	return "", merchants.ErrSecretNotFound
@@ -129,8 +117,7 @@ func (r *Rail) ProbeWrites(string) bool { return false }
 func (r *Rail) VerifyPosture(ctx context.Context, target rails.PSPTarget) (rails.PostureResult, error) {
 	secret, err := r.pspSecret(ctx, target, "secret_key")
 	if errors.Is(err, merchants.ErrSecretNotFound) && target.Declared {
-		name, _ := merchants.PSPSecretName(string(target.Rail), target.Environment, target.AccountID, "secret_key")
-		err = psphold.Missing(target.MerchantID.UUID(), target.ID, target.Key, string(target.Rail), name)
+		err = psphold.Missing(target.MerchantID.UUID(), target.ID, target.Key, string(target.Rail), "secret_key")
 	}
 	if err != nil {
 		return rails.PostureResult{CredentialsUnavailable: true}, err

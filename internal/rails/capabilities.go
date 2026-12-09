@@ -438,12 +438,11 @@ type ChargebackAttacher interface {
 // ManagedWebhookParams carries the inputs for reconciling a rail's managed
 // webhook endpoint on one PSP.
 type ManagedWebhookParams struct {
-	Config              *billing.Config
-	MerchantID          billing.MerchantID
-	PSPID               uuid.UUID
-	ProviderEnvironment string
-	AccountID           string
-	Database            string
+	Config     *billing.Config
+	MerchantID billing.MerchantID
+	PSPID      uuid.UUID
+	AccountID  string
+	Database   string
 	// WritesLimited reports whether the merchant's write posture is below full.
 	WritesLimited bool
 	// WritesLimitedReason explains why writes are held when WritesLimited is true.
@@ -479,7 +478,6 @@ type ManagedWebhookResult struct {
 	Foreign          []ForeignWebhookEndpoint
 	Skipped          bool
 	SkipReason       string
-	SecretName       string
 	WebhookURL       string
 	Retired          []string
 	RetirePending    []SupersededWebhookEndpoint
