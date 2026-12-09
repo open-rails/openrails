@@ -135,7 +135,7 @@ func TestProbeInFlightLeasesItsLogin(t *testing.T) {
 	}
 }
 
-func TestProbeSends18DigitSubscriptionIDAndExplainsUnexpectedCodes(t *testing.T) {
+func TestProbeAcceptsMinus2AndSends18DigitSubscriptionID(t *testing.T) {
 	var gotSubID string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
@@ -145,18 +145,78 @@ func TestProbeSends18DigitSubscriptionIDAndExplainsUnexpectedCodes(t *testing.T)
 	}))
 	t.Cleanup(server.Close)
 
-	client := ccbill.NewDataLinkClient(slog.Default(), &config.CCBillConfig{
+	client := ccbill.NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
 		ClientAccNum:     "945280",
 		ClientSubAcc:     "0000",
 		DataLinkUsername: "owner",
 		DataLinkPassword: "secret",
 	})
 	client.BaseURL = server.URL
-	err := client.ProbeCredentials(t.Context())
+	if err := client.ProbeCredentials(t.Context()); err != nil {
+		t.Fatalf("probe with results=-2 failed: %v", err)
+	}
 	if gotSubID != "100000000000000001" || len(gotSubID) != 18 {
 		t.Fatalf("probe subscriptionId = %q (len %d), want 18-digit 100000000000000001", gotSubID, len(gotSubID))
 	}
-	if err == nil || !strings.Contains(err.Error(), `results="-2"`) || !strings.Contains(err.Error(), "invalid subscription ID") {
-		t.Fatalf("unexpected -2 probe error = %v", err)
+}
+
+func TestProbeRejectsUnexpectedCodes(t *testing.T) {
+	for _, tc := range []struct {
+		code   string
+		reason string
+	}{
+		{"-5", "invalid or missing arguments"},
+		{"-6", "unknown subscription management action"},
+	} {
+		t.Run("results="+tc.code, func(t *testing.T) {
+			_, client, _ := probeWorld(t, "<results>"+tc.code+"</results>")
+			err := client("owner").ProbeCredentials(t.Context())
+			if err == nil || errors.Is(err, ccbill.ErrDataLinkAuth) || errors.Is(err, ccbill.ErrDataLinkIndeterminate) {
+				t.Fatalf("unexpected error for %s = %v", tc.code, err)
+			}
+			if !strings.Contains(err.Error(), `results="`+tc.code+`"`) || !strings.Contains(err.Error(), tc.reason) {
+				t.Fatalf("error for %s = %v, want code and %q", tc.code, err, tc.reason)
+			}
+		})
+	}
+}
+
+func TestProbeRefusalCodesReturnAuthErrorAndCountTowardLockout(t *testing.T) {
+	for _, tc := range []struct {
+		code       string
+		wantText   string
+		locksAfter int
+	}{
+		{"-1", "CCBill rejected the DataLink username or password", 2},
+		{"-8", "Valid IPs in CCBill DataLink Services Suite", 2},
+		{"-9", "viewSubscriptionStatus", 2},
+		{"-10", "CCBill DataLink is not enabled for this account or subaccount", 2},
+		{"-12", "temporarily locked this DataLink login", 1},
+	} {
+		t.Run("results="+tc.code, func(t *testing.T) {
+			answers := make([]string, tc.locksAfter+1)
+			for i := range answers {
+				answers[i] = "<results>" + tc.code + "</results>"
+			}
+			reads, client, _ := probeWorld(t, answers...)
+			c := client("user-" + tc.code)
+			for i := range tc.locksAfter {
+				err := c.ProbeCredentials(t.Context())
+				if !errors.Is(err, ccbill.ErrDataLinkAuth) {
+					t.Fatalf("attempt %d for %s = %v, want ErrDataLinkAuth", i+1, tc.code, err)
+				}
+				var refusal *ccbill.DataLinkRefusalError
+				if !errors.As(err, &refusal) || refusal.Code != tc.code || !strings.Contains(refusal.Error(), tc.wantText) {
+					t.Fatalf("attempt %d for %s refusal = %v, want %q", i+1, tc.code, err, tc.wantText)
+				}
+			}
+			var limited *ccbill.ProbeLimitedError
+			if err := c.ProbeCredentials(t.Context()); !errors.As(err, &limited) {
+				t.Fatalf("probe after %d refusals for %s = %v, want ProbeLimitedError", tc.locksAfter, tc.code, err)
+			}
+			if reads.count() != tc.locksAfter {
+				t.Fatalf("expected %d wire calls for %s, got %d", tc.locksAfter, tc.code, reads.count())
+			}
+		})
 	}
 }

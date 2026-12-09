@@ -11,9 +11,10 @@ import (
 	"time"
 )
 
-// probeSubscriptionID is a well-formed 18-digit CCBill subscription id no
-// account holds. CCBill subscription IDs are 18 digits without a leading zero;
-// a 19-digit ID is rejected with results="-2" (invalid subscription ID).
+// probeSubscriptionID is a synthetic 18-digit placeholder CCBill subscription
+// id no account holds. CCBill validates account setup and DataLink login before
+// evaluating subscriptionId, answering -2, -3, or -4 to an authenticated login
+// querying this synthetic nonexistent id.
 const probeSubscriptionID = "100000000000000001"
 
 // CCBill locks a DataLink login out for an hour after three failed ones
@@ -76,24 +77,43 @@ func (e *AuthLockoutError) BackoffUntil() time.Time { return e.Until }
 // background workers record the refusal and stop instead of snoozing forever.
 func (e *AuthLockoutError) CredentialsRefused() bool { return true }
 
+// DataLinkRefusalError is an explicit CCBill DataLink authentication or access
+// refusal carrying a plain-English explanation for operators. It wraps
+// ErrDataLinkAuth.
+type DataLinkRefusalError struct {
+	Code   string
+	Reason string
+}
+
+func (e *DataLinkRefusalError) Error() string {
+	if e.Code == "" {
+		return e.Reason
+	}
+	return fmt.Sprintf("%s (results=%s)", e.Reason, e.Code)
+}
+
+func (e *DataLinkRefusalError) Unwrap() error { return ErrDataLinkAuth }
+
 // probeRefusals are the subscription-management answers that refuse the
 // login (CCBill API Guide, "Success and Error Codes").
 var probeRefusals = map[string]string{
-	"-1":  "CCBill refused the login",
-	"-8":  "this deployment's address is outside the DataLink user's allowed range",
-	"-9":  "the account may not use DataLink for this action",
-	"-10": "DataLink is not set up for this account at this level",
-	"-12": "three failed logins in the last hour: CCBill accepts the next in an hour",
+	"-1":  "CCBill rejected the DataLink username or password",
+	"-8":  "CCBill rejected this server's outbound IP address; add it under Valid IPs in CCBill DataLink Services Suite",
+	"-9":  "this CCBill DataLink user lacks permission for Subscription Management (enable SMS - viewSubscriptionStatus in CCBill DataLink Services Suite)",
+	"-10": "CCBill DataLink is not enabled for this account or subaccount",
+	"-12": "CCBill temporarily locked this DataLink login after 3 failed attempts; try again in an hour",
 }
 
-// ProbeCredentials proves the DataLink login by a status read of a
-// subscription no account holds. CCBill's API Guide answers -3 (no record)
-// or -4 (another account's) only to an authenticated login, -1 to one it
-// refuses. Subscription management is no DataLink export, so the probe takes
-// no hourly slot, and it changes nothing. UNCONFIRMED: the guide does not say
-// that -3 or -4 binds the login to clientAccnum; a login of another account
-// might answer them. The cross-merchant ownership check (one current PSP
-// holds an account) bounds what such a probe can claim.
+// ProbeCredentials proves the DataLink login by a status read of a synthetic
+// subscription id no account holds. CCBill validates account setup and login
+// before evaluating subscriptionId, answering -2 (invalid subscription ID),
+// -3 (no record), or -4 (another account's) only to an authenticated login,
+// and -1/-8/-9/-10/-12 (or -7 on a bogus username) to one it refuses.
+// Subscription management is no DataLink export, so the probe takes no hourly
+// slot, and it changes nothing. UNCONFIRMED: the guide does not say that -2,
+// -3, or -4 binds the login to clientAccnum; a login of another account might
+// answer them. The cross-merchant ownership check (one current PSP holds an
+// account) bounds what such a probe can claim.
 //
 // The login's probe is leased for ProbeTimeout while in flight (Pacing), one
 // at a time; a definite refusal (ErrDataLinkAuth: -1, -8, -9, -10, -12, an
@@ -205,7 +225,6 @@ func (c *DataLinkClient) recordAndWrapAuthFailure(ctx context.Context, err error
 // probeUnexpectedCodes explains documented non-auth SMS refusal codes if
 // CCBill ever returns one during a credential probe.
 var probeUnexpectedCodes = map[string]string{
-	"-2": "invalid subscription ID or unsupported type",
 	"-5": "invalid or missing arguments",
 	"-6": "unknown subscription management action",
 }
@@ -227,11 +246,11 @@ func (c *DataLinkClient) authenticate(ctx context.Context) error {
 	}
 	code = strings.TrimSpace(strings.Trim(code, `"`))
 	switch {
-	case code == "-3" || code == "-4":
+	case code == "-2" || code == "-3" || code == "-4":
 		return nil
 	case probeRefusals[code] != "":
 		c.recordAuthFailure(ctx, code == "-12")
-		return fmt.Errorf("ccbill credential probe: %w: results=%s: %s", ErrDataLinkAuth, code, probeRefusals[code])
+		return fmt.Errorf("ccbill credential probe: %w", &DataLinkRefusalError{Code: code, Reason: probeRefusals[code]})
 	case code == "-7":
 		return fmt.Errorf("ccbill credential probe: %w: results=-7: an internal error, or a refused login", ErrDataLinkIndeterminate)
 	default:
