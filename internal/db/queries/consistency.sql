@@ -235,8 +235,22 @@ WITH scope AS (
 )
 SELECT m.id, m.customer_id, m.product_id, m.tier_group, m.psp_id, m.rail, m.rail_subscription_id, m.status, m.price_id,
        m.provider_amount, m.provider_currency, m.started_at::timestamptz AS started_at, m.email, m.entitlements, m.product_key,
-       COALESCE(lc.last_charge_at, '0001-01-01 00:00:00+00'::timestamptz)::timestamptz AS last_charge_at
+       COALESCE(lc.last_charge_at, '0001-01-01 00:00:00+00'::timestamptz)::timestamptz AS last_charge_at,
+       ps.status AS provider_status,
+       ps.raw_status AS provider_raw_status,
+       ps.amount AS provider_schedule_amount,
+       ps.raw_amount AS provider_schedule_raw_amount,
+       ps.currency AS provider_schedule_currency,
+       ps.interval_days AS provider_interval_days,
+       ps.interval_months AS provider_interval_months,
+       ps.next_billing_at AS provider_next_billing_at,
+       ps.observed_at AS provider_observed_at
 FROM matched m
+LEFT JOIN billing.provider_schedules ps
+  ON ps.merchant_id = sqlc.arg(merchant_id)::uuid
+ AND ps.psp_id = m.psp_id
+ AND m.rail_subscription_id IS NOT NULL
+ AND ps.rail_subscription_key = billing.rail_subscription_key(m.rail, m.rail_subscription_id)
 LEFT JOIN LATERAL (
     SELECT max(pay.occurred_at) AS last_charge_at FROM billing.payments pay
     WHERE pay.merchant_id = sqlc.arg(merchant_id)::uuid AND pay.subscription_id = m.id AND pay.amount > 0

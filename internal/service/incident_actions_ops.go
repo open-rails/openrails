@@ -207,7 +207,7 @@ type duplicatePlan struct {
 	// its provider; executeCancelDuplicate restores it to active alongside
 	// canceling dup.
 	reviveKept       *models.Subscription
-	keptLatestCharge *gen.GetLatestStillBillingChargeRow
+	keptLatestCharge *gen.GetLatestDriftStillBillingChargeRow
 	// refunds are the charges re-read settled at their PSPs, or a CCBill
 	// subscription's one charge, which DataLink refunds; atCCBill are the
 	// other CCBill charges, each reported refused with why.
@@ -326,7 +326,7 @@ func (s *Service) checkRevivableKept(ctx context.Context, mid billing.MerchantID
 	if end == nil {
 		return factsMovedf("%s, the subscription kept, has ended: dismiss this record instead", plan.keptID)
 	}
-	latest, err := s.rt.DB.Gen(ctx).GetLatestStillBillingCharge(ctx, gen.GetLatestStillBillingChargeParams{
+	latest, err := s.rt.DB.Gen(ctx).GetLatestDriftStillBillingCharge(ctx, gen.GetLatestDriftStillBillingChargeParams{
 		MerchantID:     mid.UUID(),
 		SubscriptionID: kept.ID,
 		AfterAt:        end.UTC(),
@@ -407,7 +407,7 @@ func (s *Service) selectLatestDuplicateRefund(ctx context.Context, mid billing.M
 	if plan.dup.Status == models.StatusEnded {
 		afterAt = reconcile.CanceledEndBoundary(plan.dup)
 	}
-	charges, err := s.rt.DB.Gen(ctx).ListSubscriptionRecentRefundableCharges(ctx, gen.ListSubscriptionRecentRefundableChargesParams{
+	charges, err := s.rt.DB.Gen(ctx).ListDriftRefundableCharges(ctx, gen.ListDriftRefundableChargesParams{
 		MerchantID:     mid.UUID(),
 		SubscriptionID: plan.dup.ID,
 		Since:          cutoff,

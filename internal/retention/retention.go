@@ -180,6 +180,5 @@ var OutboxIntentTypes = []string{
 	"nmi_vault_discard",
 	"price_migration_release",
 	"provider_cancel",
-	"reconcile_apply",
 	"stripe_resume_subscription",
 }

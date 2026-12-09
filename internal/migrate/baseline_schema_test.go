@@ -517,6 +517,41 @@ func TestMigration0020SchemaRewrite(t *testing.T) {
 	}
 }
 
+func TestMigration0022SchemaRewrite(t *testing.T) {
+	upRaw, err := fs.ReadFile(postgresmigrations.FS, "0022_reconcile_cutover_contract.up.sql")
+	require.NoError(t, err)
+	downRaw, err := os.ReadFile("postgres/0022_reconcile_cutover_contract.down.sql")
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		isUp bool
+		raw  []byte
+	}{
+		{isUp: true, raw: upRaw},
+		{isUp: false, raw: downRaw},
+	} {
+		relocated, err := sqlschema.Rewrite(string(tc.raw), "tenant_billing")
+		require.NoError(t, err)
+
+		for _, want := range []string{
+			"ALTER TABLE tenant_billing.actions DROP COLUMN category;",
+			"ALTER TABLE tenant_billing.actions ADD COLUMN category",
+			"DROP INDEX tenant_billing.actions_updated_at_idx;",
+			"CREATE INDEX actions_updated_at_idx ON tenant_billing.actions (merchant_id, updated_at)",
+			"COMMENT ON TABLE tenant_billing.actions",
+			"COMMENT ON COLUMN tenant_billing.actions.category",
+		} {
+			require.Contains(t, relocated, want)
+		}
+		if tc.isUp {
+			require.Contains(t, relocated, "DELETE FROM tenant_billing.actions")
+		}
+
+		stripped := stripSQLCommentsAndStrings(relocated)
+		require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripped)
+	}
+}
+
 func stripSQLCommentsAndStrings(sql string) string {
 	var out strings.Builder
 	out.Grow(len(sql))

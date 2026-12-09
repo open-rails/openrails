@@ -73,7 +73,7 @@ WHERE (sqlc.narg(after)::uuid IS NULL OR m.id > sqlc.narg(after)::uuid)
         SELECT 1 FROM billing.actions a
         WHERE a.merchant_id = m.id
           AND a.status IN ('succeeded', 'failed_terminal', 'superseded', 'discarded', 'expired')
-          AND a.intent_type IN ('account_updater', 'nmi_card_vault', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_vault_discard', 'price_migration_release', 'provider_cancel', 'reconcile_apply', 'stripe_resume_subscription')
+          AND a.intent_type IN ('account_updater', 'nmi_card_vault', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_vault_discard', 'price_migration_release', 'provider_cancel', 'stripe_resume_subscription')
           AND a.updated_at < sqlc.arg(provider_write_cutoff)::timestamptz
     )
     OR EXISTS (
@@ -227,7 +227,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
     SELECT a.id FROM billing.actions a
     WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid
       AND a.status IN ('succeeded', 'failed_terminal', 'superseded', 'discarded', 'expired')
-      AND a.intent_type IN ('account_updater', 'nmi_card_vault', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_vault_discard', 'price_migration_release', 'provider_cancel', 'reconcile_apply', 'stripe_resume_subscription')
+      AND a.intent_type IN ('account_updater', 'nmi_card_vault', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_vault_discard', 'price_migration_release', 'provider_cancel', 'stripe_resume_subscription')
       AND a.updated_at < sqlc.arg(cutoff)::timestamptz
     ORDER BY a.updated_at
     LIMIT sqlc.arg(row_limit)::int

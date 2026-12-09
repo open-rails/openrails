@@ -93,12 +93,12 @@ func TestCleanupExpiredDataWorkerRetentionSweeps(t *testing.T) {
 	}
 
 	prunedActions := []uuid.UUID{
-		insertAction("reconcile_apply", "local", nil, oldActionAt),
+		insertAction("provider_cancel", "nmi", &pspID, oldActionAt),
 		insertAction("price_migration_release", "nmi", &pspID, oldActionAt),
 		insertAction("nmi_vault_discard", "nmi", &pspID, oldActionAt),
 	}
 	keptActions := []uuid.UUID{
-		insertAction("reconcile_apply", "local", nil, freshActionAt),
+		insertAction("provider_cancel", "nmi", &pspID, freshActionAt),
 		insertAction("price_migration_push", "nmi", &pspID, oldActionAt),
 		insertAction("subscription_end", "local", nil, oldActionAt),
 		insertAction("period_end_cancel", "local", nil, oldActionAt),

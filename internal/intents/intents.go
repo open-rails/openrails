@@ -25,7 +25,7 @@ const (
 )
 
 // RailLocal is the rail for local-only staged actions (subscription_end,
-// period_end_cancel, reconcile_apply) that require neither a PSP nor a custodian.
+// period_end_cancel) that require neither a PSP nor a custodian.
 const RailLocal = "local"
 
 // Origin identifies who wanted the mutation; it gates execution under the

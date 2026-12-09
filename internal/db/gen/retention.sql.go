@@ -158,7 +158,7 @@ WHERE merchant_id = $1::uuid
     SELECT a.id FROM billing.actions a
     WHERE a.merchant_id = $1::uuid
       AND a.status IN ('succeeded', 'failed_terminal', 'superseded', 'discarded', 'expired')
-      AND a.intent_type IN ('account_updater', 'nmi_card_vault', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_vault_discard', 'price_migration_release', 'provider_cancel', 'reconcile_apply', 'stripe_resume_subscription')
+      AND a.intent_type IN ('account_updater', 'nmi_card_vault', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_vault_discard', 'price_migration_release', 'provider_cancel', 'stripe_resume_subscription')
       AND a.updated_at < $2::timestamptz
     ORDER BY a.updated_at
     LIMIT $3::int
@@ -533,7 +533,7 @@ WHERE ($1::uuid IS NULL OR m.id > $1::uuid)
         SELECT 1 FROM billing.actions a
         WHERE a.merchant_id = m.id
           AND a.status IN ('succeeded', 'failed_terminal', 'superseded', 'discarded', 'expired')
-          AND a.intent_type IN ('account_updater', 'nmi_card_vault', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_vault_discard', 'price_migration_release', 'provider_cancel', 'reconcile_apply', 'stripe_resume_subscription')
+          AND a.intent_type IN ('account_updater', 'nmi_card_vault', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_vault_discard', 'price_migration_release', 'provider_cancel', 'stripe_resume_subscription')
           AND a.updated_at < $10::timestamptz
     )
     OR EXISTS (

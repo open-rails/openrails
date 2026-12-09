@@ -22,6 +22,7 @@ migration 0018_solana_pay_watch_lease.up.sql sha256:5a32201c4cc88293eca2860fcf79
 migration 0019_drop_merchant_cancel_windows_contract.up.sql sha256:b34693e58825a846f93623c741e5771be49933a86daa532e39a675a991079979
 migration 0020_provider_schedules.up.sql sha256:a07feef6ef5ea0108f3a66264cf00a4931c0ece0fb23573208bb28373e4e1550
 migration 0021_product_access_pure_projection_contract.up.sql sha256:e7cb6cf780b495dc3cb14ea2edf68f379bc14684826c7464379b22154c4f54b6
+migration 0022_reconcile_cutover_contract.up.sql sha256:0ea8815b7a294f3e00bcc976ec11bad7eceb15ff4c5bdb3b0a9375c056c0ffb7
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -67,7 +68,7 @@ table billing.actions
   column blocked_by uuid
   column claim_token integer NOT NULL DEFAULT 0
   column irreversible boolean NOT NULL GENERATED ALWAYS AS ((intent_type = ANY (ARRAY['method_delete'::text, 'nmi_vault_discard'::text, 'provider_cancel'::text, 'refund'::text]))) STORED
-  column category text NOT NULL GENERATED ALWAYS AS ( CASE WHEN (intent_type = ANY (ARRAY['subscription_collection'::text, 'manual_rebill'::text, 'invoice_collection'::text, 'solana_pull'::text, 'card_sale'::text, 'initial_membership'::text])) THEN 'charge'::text WHEN (intent_type = ANY (ARRAY['subscription_end'::text, 'period_end_cancel'::text])) THEN 'end'::text WHEN (intent_type = 'reconcile_apply'::text) THEN 'reconcile'::text ELSE 'provider_write'::text END) STORED
+  column category text NOT NULL GENERATED ALWAYS AS ( CASE WHEN (intent_type = ANY (ARRAY['subscription_collection'::text, 'manual_rebill'::text, 'invoice_collection'::text, 'solana_pull'::text, 'card_sale'::text, 'initial_membership'::text])) THEN 'charge'::text WHEN (intent_type = ANY (ARRAY['subscription_end'::text, 'period_end_cancel'::text])) THEN 'end'::text ELSE 'provider_write'::text END) STORED
   constraint actions_addressed_check CHECK ((((rail = 'local'::text) AND (psp_id IS NULL) AND (card_vault_id IS NULL)) OR ((rail <> 'local'::text) AND ((psp_id IS NOT NULL) OR (card_vault_id IS NOT NULL)))))
   constraint actions_amount_check CHECK ((amount >= 0))
   constraint actions_approval_check CHECK ((((approved_at IS NULL) = (approved_by IS NULL)) AND ((approved_at IS NULL) = (approval_reason IS NULL)) AND ((approved_at IS NULL) OR (origin = 'system'::text))))
@@ -123,7 +124,7 @@ table billing.actions
   index CREATE INDEX actions_subscription_id_idx ON billing.actions USING btree (merchant_id, subscription_id) WHERE (subscription_id IS NOT NULL)
   index CREATE UNIQUE INDEX actions_subscription_id_open_manual_rebill_key ON billing.actions USING btree (merchant_id, subscription_id) WHERE ((intent_type = 'manual_rebill'::text) AND (status = ANY (ARRAY['pending'::text, 'in_flight'::text, 'unknown_needs_verify'::text, 'failed_retryable'::text])))
   index CREATE UNIQUE INDEX actions_subscription_id_tier_change_subscription_key ON billing.actions USING btree (merchant_id, subscription_id) WHERE ((intent_type = ANY (ARRAY['tier_change'::text, 'initial_membership'::text])) AND (subscription_id IS NOT NULL) AND (status = ANY (ARRAY['pending'::text, 'in_flight'::text, 'unknown_needs_verify'::text, 'failed_retryable'::text])))
-  index CREATE INDEX actions_updated_at_idx ON billing.actions USING btree (merchant_id, updated_at) WHERE ((status = ANY (ARRAY['succeeded'::text, 'failed_terminal'::text, 'superseded'::text, 'discarded'::text, 'expired'::text])) AND (intent_type = ANY (ARRAY['account_updater'::text, 'nmi_card_vault'::text, 'nmi_payment_source_update'::text, 'nmi_schedule_pause'::text, 'nmi_vault_discard'::text, 'price_migration_release'::text, 'provider_cancel'::text, 'reconcile_apply'::text, 'stripe_resume_subscription'::text])))
+  index CREATE INDEX actions_updated_at_idx ON billing.actions USING btree (merchant_id, updated_at) WHERE ((status = ANY (ARRAY['succeeded'::text, 'failed_terminal'::text, 'superseded'::text, 'discarded'::text, 'expired'::text])) AND (intent_type = ANY (ARRAY['account_updater'::text, 'nmi_card_vault'::text, 'nmi_payment_source_update'::text, 'nmi_schedule_pause'::text, 'nmi_vault_discard'::text, 'price_migration_release'::text, 'provider_cancel'::text, 'stripe_resume_subscription'::text])))
 
 table billing.allowance_balances
   column merchant_id uuid NOT NULL

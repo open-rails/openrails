@@ -565,4 +565,31 @@ func TestComputeCustomerAccess_BookHistoryAndImports(t *testing.T) {
 		require.Empty(t, diff.HardDeleteGrace)
 		require.Empty(t, diff.SoftDeletes)
 	})
+
+	t.Run("ended subscription ignores post-ended still-billing charges until revived", func(t *testing.T) {
+		subID := uuid.New()
+		endedAt := now.Add(-60 * 24 * time.Hour)
+		postChargeStart := now.Add(-10 * 24 * time.Hour)
+		postChargeEnd := now.Add(20 * 24 * time.Hour)
+		sub := SubscriptionFact{
+			ID:               subID,
+			ProductID:        prodID,
+			Status:           models.StatusEnded,
+			CancelType:       ptrCancel(models.CancelTypeUnknown),
+			EndedAt:          ptrTime(endedAt),
+			CollectionPolicy: models.CollectionPolicyNMISchedule,
+		}
+		got := ComputeCustomerAccess(RecomputeInput{
+			Subscriptions: []SubscriptionFact{sub},
+			PaidPeriods: []PaidPeriodFact{{
+				SubscriptionID: subID,
+				ProductID:      prodID,
+				StartsAt:       ptrTime(postChargeStart),
+				EndsAt:         ptrTime(postChargeEnd),
+			}},
+			Now: now,
+		})
+		require.Empty(t, findWindows(got, models.AccessSourceSubscription))
+		require.Empty(t, findWindows(got, models.AccessSourceGrace))
+	})
 }

@@ -209,8 +209,7 @@ SELECT
 
 -- A read of the provider that could not tell: the unverified rows it read
 -- are unconfirmed, no longer awaiting it. Leaving row_version unchanged
--- matches StampProviderRead so a held reconcile_apply staged in the same read
--- does not self-invalidate on ExpectedRowVersion.
+-- matches StampProviderRead.
 -- name: MarkSubscriptionsUnconfirmed :many
 UPDATE billing.subscriptions
 SET sync_status = 'unconfirmed', updated_at = sqlc.arg(read_at)::timestamptz

@@ -587,7 +587,7 @@ func TestStageTimeBlockedByControlMatchingAndLocalRail(t *testing.T) {
 	st.openHolds = append(st.openHolds, gen.BillingIncident{
 		ID: readonlyID, MerchantID: &mid, Type: incidents.HoldControls, Subject: incidents.ControlReadonly, State: incidents.StateOpen,
 	})
-	for _, intentType := range []string{TypeSubscriptionEnd, TypePeriodEndCancel, TypeReconcileApply} {
+	for _, intentType := range []string{TypeSubscriptionEnd, TypePeriodEndCancel} {
 		row, err := store.Enqueue(ctx, EnqueueParams{
 			MerchantID:     mid,
 			Provider:       RailLocal,
