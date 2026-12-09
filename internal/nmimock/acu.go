@@ -13,10 +13,10 @@ const (
 
 // ACUCard is one card an updater run reports: a vault's billing entry (Vault,
 // BillingID empty for its primary card) or a schedule's (Schedule alone). An
-// update gives the card Last4 and Exp (MMYY); empty keeps either.
+// update gives the card Brand, Last4 and Exp (MMYY); empty keeps any of them.
 type ACUCard struct {
 	Vault, BillingID, Schedule string
-	Last4, Exp                 string
+	Brand, Last4, Exp          string
 }
 
 // RunAccountUpdater is one run of NMI's Automatic Card Updater over cards:
@@ -38,8 +38,11 @@ func (m *Mock) RunAccountUpdater(merchant, eventID string, result ACUResult, car
 		if !ok {
 			panic("nmimock: vault " + vault + " has no billing " + c.BillingID)
 		}
-		number := result == ACUUpdated && c.Last4 != "" && c.Last4 != card.Last4
+		number := result == ACUUpdated && (c.Last4 != "" && c.Last4 != card.Last4 || c.Brand != "" && c.Brand != card.Brand)
 		if result == ACUUpdated {
+			if c.Brand != "" {
+				card.Brand = c.Brand
+			}
 			if c.Last4 != "" {
 				card.Last4 = c.Last4
 			}

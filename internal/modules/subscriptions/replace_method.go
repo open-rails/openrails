@@ -87,12 +87,25 @@ func ForgetAdvice(ctx context.Context, d *db.DB, sub *models.Subscription) error
 // schedule it wakes is resumed at NMI through schedules (nil: none), in d's
 // transaction: NMI or OpenRails may have paused it on the old card.
 func WakeForReplacedMethod(ctx context.Context, d *db.DB, merchantID, paymentMethodID uuid.UUID, now time.Time, schedules ProviderCancelScheduler) error {
+	return wakeReplacedMethod(ctx, d, merchantID, paymentMethodID, uuid.Nil, now, schedules)
+}
+
+// WakeSubscriptionForReplacedMethod is WakeForReplacedMethod scoped to one
+// subscription whose mandate was re-consented on paymentMethodID.
+func WakeSubscriptionForReplacedMethod(ctx context.Context, d *db.DB, merchantID, subscriptionID, paymentMethodID uuid.UUID, now time.Time, schedules ProviderCancelScheduler) error {
+	return wakeReplacedMethod(ctx, d, merchantID, paymentMethodID, subscriptionID, now, schedules)
+}
+
+func wakeReplacedMethod(ctx context.Context, d *db.DB, merchantID, paymentMethodID, onlySubscription uuid.UUID, now time.Time, schedules ProviderCancelScheduler) error {
 	ids, err := d.Gen(ctx).ListSubscriptionsToWake(ctx, gen.ListSubscriptionsToWakeParams{MerchantID: merchantID, PaymentMethodID: paymentMethodID, Now: now})
 	if err != nil {
 		return fmt.Errorf("list memberships to wake: %w", err)
 	}
 	repo := NewSubscriptionRepo(d)
 	for _, id := range ids {
+		if onlySubscription != uuid.Nil && id != onlySubscription {
+			continue
+		}
 		sub, err := repo.GetByIDForUpdate(ctx, id)
 		if err != nil {
 			return err
@@ -129,6 +142,9 @@ func WakeForReplacedMethod(ctx context.Context, d *db.DB, merchantID, paymentMet
 		return err
 	}
 	for _, id := range ids {
+		if onlySubscription != uuid.Nil && id != onlySubscription {
+			continue
+		}
 		sub, err := repo.GetByID(ctx, id)
 		if err != nil {
 			return err

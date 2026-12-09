@@ -85,6 +85,9 @@ func TestOpenAPIErrorSchemaAndRouteSemantics(t *testing.T) {
 	if _, ok := doc.Paths["/v1/me/mandates"]["get"]; !ok {
 		t.Errorf("missing GET /v1/me/mandates")
 	}
+	if _, ok := doc.Paths["/v1/me/mandates/{id}/reconsent"]["post"]; !ok {
+		t.Errorf("missing POST /v1/me/mandates/{id}/reconsent")
+	}
 	if _, ok := doc.Paths["/v1/me/mandates/{id}/revoke"]["post"]; !ok {
 		t.Errorf("missing POST /v1/me/mandates/{id}/revoke")
 	}

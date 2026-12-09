@@ -17022,6 +17022,59 @@
         ]
       }
     },
+    "/v1/me/mandates/{id}/reconsent": {
+      "post": {
+        "tags": [
+          "customer"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Mandate"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "customer",
+        "x-openrails-errors": [
+          "authentication_required",
+          "card_declined",
+          "invalid_param",
+          "payment_method_not_usable",
+          "payment_method_update_unsupported",
+          "payment_provider_rejected",
+          "provider_outcome_unknown",
+          "resource_conflict",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:customer"
+        ]
+      }
+    },
     "/v1/me/mandates/{id}/revoke": {
       "post": {
         "tags": [

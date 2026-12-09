@@ -171,7 +171,12 @@ func (g Merchant) DiscardPendingActions(ctx context.Context, params billing.Disc
 }
 
 // Import lands a book declared from the host's legacy billing, keyed by its
-// source ids, so a retry changes nothing.
+// source ids, so a retry changes nothing. In-process calls land directly with
+// no HTTP body cap; over HTTP, books past a single request's budget are paged
+// transparently and their results merged.
 func (g Merchant) Import(ctx context.Context, book billing.DeclaredBilling) (*billing.BillingImportResult, error) {
-	return call[*billing.BillingImportResult](ctx, g.c, "POST /v1/billing-import", nil, "", book)
+	if g.c == nil || g.c.transport != nil {
+		return call[*billing.BillingImportResult](ctx, g.c, "POST /v1/billing-import", nil, "", book)
+	}
+	return g.importHTTP(ctx, book)
 }

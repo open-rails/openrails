@@ -1,8 +1,12 @@
 package handlers
 
 import (
+	"errors"
+
 	"github.com/open-rails/openrails/billing"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
+	billingservice "github.com/open-rails/openrails/internal/service"
+	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
 // ListMyMandates handles GET /v1/me/mandates: the customer's live charge
@@ -51,4 +55,40 @@ func RevokeMyMandate(r *httprequest.Request) {
 		return
 	}
 	r.SuccessJSON(out)
+}
+
+// ReconsentMyMandate handles POST /v1/me/mandates/{id}/reconsent: re-establishes
+// a mandate awaiting the customer's fresh consent after its card's brand changed.
+func ReconsentMyMandate(r *httprequest.Request) {
+	customer, ok := selfAccountCustomer(r)
+	if !ok {
+		return
+	}
+	id, err := billing.ParseMandateID(r.Param("id"))
+	if err != nil || id.IsZero() {
+		r.ErrorCode(billing.CodeInvalidParam, "id is not a mandate id")
+		return
+	}
+	svc, ok := billingService(r)
+	if !ok {
+		return
+	}
+	ctx, cancel := r.Budget(editPaymentMethodTimeout)
+	defer cancel()
+	out, err := svc.ReconsentMandate(ctx, billing.CustomerID(customer), id, r.Header("Idempotency-Key"))
+	if err != nil {
+		writeMandateReconsentError(r, err)
+		return
+	}
+	r.SetHeader("Cache-Control", "no-store")
+	r.SuccessJSON(out)
+}
+
+func writeMandateReconsentError(r *httprequest.Request, err error) {
+	var appErr *apperr.Error
+	if errors.Is(err, billingservice.ErrMandateNotFound) || errors.As(err, &appErr) {
+		writeRefusal(r, err, "reconsenting the mandate failed")
+		return
+	}
+	writePaymentMethodChangeError(r, err)
 }
