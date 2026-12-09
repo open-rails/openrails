@@ -35,6 +35,7 @@ func TestReporting(t *testing.T) {
 	t.Run("OR-J53-S42/metrics-rest-on-provider-records-and-name-nothing-an-import-left-unknown", noImportOnlyMetrics)
 	t.Run("OR-J53-S45/a-dashboard-save-validates-in-the-merchants-accounting-zone", dashboardAccountingZone)
 	t.Run("OR-J53-S46/a-query-whose-rows-pass-its-limit-says-it-was-truncated", truncatedRows)
+	t.Run("OR-J53-S49/rebill-number-tracks-each-subscriptions-renewals-in-due-order", rebillNumberRetention)
 }
 
 func dashboardAccountingZone(t *testing.T) {
@@ -687,4 +688,192 @@ func metricRefusals(t *testing.T, err error) map[string]map[string]any {
 		out[fmt.Sprint(fe["param"])] = fe
 	}
 	return out
+}
+
+// Alice renews six times (with a declined-then-recovered 2nd renewal) and
+// leaves a 7th unattempted; Bob renews once and loses his 2nd renewal.
+// rebill_number numbers each subscription's renewals in due order (1..4, 5+),
+// independent of the query window and of retries within a cycle.
+func rebillNumberRetention(t *testing.T) {
+	day := 24 * time.Hour
+	period := 30 * day
+	a, p, subA := purchasedMembership(t, 30*24)
+	require.NotNil(t, subA.PriceID)
+
+	// Enroll Bob on the same recurring price with a distinct card.
+	bobToken := p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4243"})
+	bobInput := billing.CreateMyCheckoutSessionParams{
+		Lines:         []billing.LineParams{{PriceID: *subA.PriceID}},
+		ExpectedTotal: ptr(decUSD(10_000_000)),
+		Reusable:      ptr(true),
+		Payment:       &billing.PaymentParams{Token: bobToken},
+	}
+	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.bobToken, bobInput, map[string]string{"Idempotency-Key": "j53-s49-bob"})
+	require.Equal(t, http.StatusCreated, status, string(raw))
+	bobInv := paidCheckoutInvoiceOf(t, a.alpha, raw)
+	require.Len(t, bobInv.Lines, 1)
+	require.NotNil(t, bobInv.Lines[0].SubscriptionID)
+	subB, err := a.alpha.Subscriptions().Get(t.Context(), *bobInv.Lines[0].SubscriptionID)
+	require.NoError(t, err)
+
+	from := a.clock.Now().Add(-time.Hour)
+	due1 := *subA.CurrentPeriodEndsAt
+	enableLifecycleMaintenance(t, a)
+	fleet := startFleet(t, a.world)
+
+	awaitRenewed := func(subID billing.SubscriptionID, prevDue time.Time, msg string) time.Time {
+		t.Helper()
+		var nextDue time.Time
+		eventually(t, func() bool {
+			cur, err := a.alpha.Subscriptions().Get(t.Context(), subID)
+			if err != nil || cur.Status != billing.SubscriptionActive || cur.CurrentPeriodStartsAt == nil || cur.CurrentPeriodEndsAt == nil {
+				return false
+			}
+			if !cur.CurrentPeriodStartsAt.Equal(prevDue) {
+				return false
+			}
+			nextDue = *cur.CurrentPeriodEndsAt
+			return true
+		}, 20*time.Second, 20*time.Millisecond, msg)
+		return nextDue
+	}
+
+	// Renewal 1: both Alice and Bob succeed on first try.
+	a.clock.advanceTo(due1)
+	runRegistered(t, fleet, "openrails.billing_pass", 2)
+	due2 := awaitRenewed(subA.ID, due1, "alice 1st renewal succeeds")
+	bobDue2 := awaitRenewed(subB.ID, *subB.CurrentPeriodEndsAt, "bob 1st renewal succeeds")
+
+	// Renewal 2: both decline on first try; Alice recovers on dunning retry,
+	// Bob fails with a non-recoverable decline and closes lost.
+	p.core.SetDecline("4242", "insufficient_funds")
+	p.core.SetDecline("4243", "insufficient_funds")
+	if bobDue2.After(due2) {
+		a.clock.advanceTo(bobDue2)
+	} else {
+		a.clock.advanceTo(due2)
+	}
+	runRegistered(t, fleet, "openrails.billing_pass", 2)
+	eventually(t, func() bool {
+		curA, errA := a.alpha.Subscriptions().Get(t.Context(), subA.ID)
+		curB, errB := a.alpha.Subscriptions().Get(t.Context(), subB.ID)
+		return errA == nil && errB == nil &&
+			curA.Dunning != nil && curA.Dunning.NextRetryAt != nil &&
+			curB.Dunning != nil && curB.Dunning.NextRetryAt != nil
+	}, 20*time.Second, 20*time.Millisecond, "both 2nd renewals decline and schedule dunning retry")
+
+	p.core.SetDecline("4242", "")
+	p.core.SetDecline("4243", "stolen_card")
+	a.clock.advanceTo(due2.Add(2*day + time.Minute))
+	runRegistered(t, fleet, "openrails.billing_pass", 2)
+	due3 := awaitRenewed(subA.ID, due2, "alice 2nd renewal recovers on retry")
+	eventually(t, func() bool {
+		curB, err := a.alpha.Subscriptions().Get(t.Context(), subB.ID)
+		return err == nil && curB.Status == billing.SubscriptionEnded
+	}, 20*time.Second, 20*time.Millisecond, "bob 2nd renewal ends lost after stolen_card decline")
+
+	// Renewals 3, 4, 5 and 6 on Alice succeed on first try.
+	due4 := func() time.Time {
+		a.clock.advanceTo(due3)
+		runRegistered(t, fleet, "openrails.billing_pass", 2)
+		return awaitRenewed(subA.ID, due3, "alice 3rd renewal succeeds")
+	}()
+	due5 := func() time.Time {
+		a.clock.advanceTo(due4)
+		runRegistered(t, fleet, "openrails.billing_pass", 2)
+		return awaitRenewed(subA.ID, due4, "alice 4th renewal succeeds")
+	}()
+	due6 := func() time.Time {
+		a.clock.advanceTo(due5)
+		runRegistered(t, fleet, "openrails.billing_pass", 2)
+		return awaitRenewed(subA.ID, due5, "alice 5th renewal succeeds")
+	}()
+	due7 := func() time.Time {
+		a.clock.advanceTo(due6)
+		runRegistered(t, fleet, "openrails.billing_pass", 2)
+		return awaitRenewed(subA.ID, due6, "alice 6th renewal succeeds")
+	}()
+	require.Equal(t, period, due7.Sub(due6))
+
+	// Schema exposes rebill_number with its closed values on all rebill-family measures.
+	schema, err := invoke[*billing.MetricsSchema](t.Context(), a.alpha, "GetMetricsSchema")
+	require.NoError(t, err)
+	var rebillNumDim *billing.MetricsDimension
+	for i := range schema.Dimensions {
+		if schema.Dimensions[i].Name == "rebill_number" {
+			rebillNumDim = &schema.Dimensions[i]
+			break
+		}
+	}
+	require.NotNil(t, rebillNumDim, "schema exposes rebill_number dimension")
+	require.Equal(t, []string{"1", "2", "3", "4", "5+"}, rebillNumDim.Values)
+	for _, mName := range []string{"rebills", "rebill_rate", "first_try_rebill_approval_rate", "dunning_recovery_rate"} {
+		var found bool
+		for _, m := range schema.Measures {
+			if m.Name == mName {
+				found = true
+				require.Contains(t, m.Dims, "rebill_number", "measure %s includes rebill_number", mName)
+			}
+		}
+		require.True(t, found, "measure %s present in schema", mName)
+	}
+
+	// Full window through due6: counts and rates per rebill_number.
+	fullRange := &billing.MetricsRange{From: from.Format(time.RFC3339), To: due6.Add(time.Hour).Format(time.RFC3339)}
+	rows := metricTable(t, a.alpha, billing.QueryMetricsParams{
+		Measures: []string{"rebills", "rebill_rate", "first_try_rebill_approval_rate"},
+		By:       []string{"rebill_number"},
+		Range:    fullRange,
+	})
+	require.Equal(t, map[string]int64{"1": 2, "2": 2, "3": 1, "4": 1, "5+": 2}, split(t, rows, "rebill_number", "rebills"))
+	byNum := map[string]map[string]any{}
+	for _, row := range rows {
+		byNum[fmt.Sprint(row["rebill_number"])] = row
+	}
+	require.InDelta(t, 1.0, fraction(t, byNum["1"]["rebill_rate"]), 1e-12)
+	require.InDelta(t, 0.5, fraction(t, byNum["2"]["rebill_rate"]), 1e-12)
+	require.InDelta(t, 1.0, fraction(t, byNum["3"]["rebill_rate"]), 1e-12)
+	require.InDelta(t, 1.0, fraction(t, byNum["4"]["rebill_rate"]), 1e-12)
+	require.InDelta(t, 1.0, fraction(t, byNum["5+"]["rebill_rate"]), 1e-12)
+	require.InDelta(t, 1.0, fraction(t, byNum["1"]["first_try_rebill_approval_rate"]), 1e-12)
+	require.InDelta(t, 0.0, fraction(t, byNum["2"]["first_try_rebill_approval_rate"]), 1e-12)
+	require.InDelta(t, 1.0, fraction(t, byNum["3"]["first_try_rebill_approval_rate"]), 1e-12)
+
+	// Filtering by rebill_number=2 gives exact dunning_recovery_rate (Alice recovered, Bob lost).
+	rec2 := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{
+		Measures: []string{"rebills", "rebill_rate", "dunning_recovery_rate"},
+		Filters:  map[string][]string{"rebill_number": {"2"}},
+		Range:    fullRange,
+	}))
+	require.Equal(t, int64(2), whole(t, rec2["rebills"]))
+	require.InDelta(t, 0.5, fraction(t, rec2["rebill_rate"]), 1e-12)
+	require.InDelta(t, 0.5, fraction(t, rec2["dunning_recovery_rate"]), 1e-12)
+
+	// Sub-window starting at due3 keeps true ordinals (3, 4, 5+) rather than renumbering from 1.
+	lateRange := &billing.MetricsRange{From: due3.Add(-time.Hour).Format(time.RFC3339), To: due6.Add(time.Hour).Format(time.RFC3339)}
+	lateRows := metricTable(t, a.alpha, billing.QueryMetricsParams{
+		Measures: []string{"rebills"},
+		By:       []string{"rebill_number"},
+		Range:    lateRange,
+	})
+	require.Equal(t, map[string]int64{"3": 1, "4": 1, "5+": 2}, split(t, lateRows, "rebill_number", "rebills"))
+
+	// Unattempted engine renewal at due7 (past 1h deadline without running billing_pass)
+	// still gets its true rebill_number ("5+").
+	missedRange := &billing.MetricsRange{From: due7.Add(-time.Hour).Format(time.RFC3339), To: due7.Add(2 * time.Hour).Format(time.RFC3339)}
+	missedRows := metricTable(t, a.alpha, billing.QueryMetricsParams{
+		Measures: []string{"rebills"},
+		By:       []string{"rebill_number"},
+		Filters:  map[string][]string{"first_outcome": {"missed"}},
+		Range:    missedRange,
+	})
+	require.Equal(t, map[string]int64{"5+": 1}, split(t, missedRows, "rebill_number", "rebills"))
+
+	// Out-of-vocabulary rebill_number filter is refused.
+	_, err = invoke[*billing.MetricsResult](t.Context(), a.alpha, "QueryMetrics", billing.QueryMetricsParams{
+		Measures: []string{"rebill_rate"},
+		Filters:  map[string][]string{"rebill_number": {"0"}},
+		Range:    fullRange,
+	})
+	require.Equal(t, "invalid_filter_value", metricRefusals(t, err)["filters.rebill_number"]["code"])
 }

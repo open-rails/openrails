@@ -159,6 +159,7 @@ export const DIM_NAMES: Record<string, string> = {
   recovered_by: "Recovered by",
   recovery_attempt: "Attempt that collected",
   days_to_recover: "Days to recover",
+  rebill_number: "Rebill number",
   incident_type: "Incident type",
   incident_group: "Incident group",
   severity: "Severity",
