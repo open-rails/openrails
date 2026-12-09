@@ -569,6 +569,32 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		require.Len(t, invoice.Lines, 1)
 		require.NotNil(t, invoice.Lines[0].SubscriptionID)
 		require.NotEqual(t, sub.ID, *invoice.Lines[0].SubscriptionID)
+
+		// Settling past the automatic refund window, the charge is the
+		// merchant's to refund.
+		again := *invoice.Lines[0].SubscriptionID
+		path = "/v1/me/subscriptions/" + again.String()
+		p.core.SetDecline("4242", "auth")
+		status, raw = a.request(t, http.MethodPost, path+"/change", a.aliceToken, map[string]any{"price_id": price.ID}, map[string]string{"Idempotency-Key": "late-challenged-upgrade"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.NoError(t, json.Unmarshal(raw, &waiting))
+		require.Equal(t, "requires_action", waiting.Status)
+		intent, _, ok = strings.Cut(waiting.NextAction.Payload["client_secret"], "_secret_")
+		require.True(t, ok)
+		status, raw = a.request(t, http.MethodPost, "/v1/subscriptions/"+again.String()+"/cancel", a.alphaKey.Secret,
+			map[string]any{"reason": "Cut access immediately", "revoke_access": true})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		a.clock.Advance(intents.ChargeAfterCancelRefundWindow + time.Hour)
+		require.True(t, p.core.Authenticate(intent))
+		status, raw = a.request(t, http.MethodPost, path+"/confirm", a.aliceToken, map[string]any{})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.NoError(t, json.Unmarshal(raw, &changed))
+		require.Equal(t, "succeeded", changed.Status)
+		require.Equal(t, "Subscription ended before the upgrade settled; the merchant will refund this charge", changed.Message)
+		var refunds int
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+actions+" a JOIN "+pgx.Identifier{a.schema, "payments"}.Sanitize()+
+			" p ON p.merchant_id = a.merchant_id AND p.id = a.payment_id WHERE a.merchant_id = $1 AND p.transaction_id = $2 AND a.intent_type = 'refund'", mid.UUID(), *changed.TransactionID).Scan(&refunds))
+		require.Zero(t, refunds, "no refund is queued")
 	})
 	t.Run("OR-J18-S04/admitted-renewal-fences-concurrent-customer-upgrade", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t)
