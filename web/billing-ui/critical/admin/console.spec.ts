@@ -713,9 +713,14 @@ test("console-overview-asks-for-a-payment-provider-until-one-is-armed", async ({
   )
   const takes = row.getByRole("switch", { name: "stripe takes new payments" })
   await expect(takes).not.toBeChecked()
-  await expect(row.getByTestId("psp-new-payments")).toContainText(
-    "Off: existing subscriptions still renew, refunds and webhooks still work; no new checkout uses it."
-  )
+  await expect(row.getByTestId("psp-new-payments")).toContainText("Off")
+  await page.getByRole("button", { name: "About Takes new payments" }).click()
+  await expect(
+    page.getByText(
+      "Off: existing subscriptions still renew, refunds and webhooks still work; no new checkout uses it."
+    )
+  ).toBeVisible()
+  await page.keyboard.press("Escape")
   await takes.click()
   await expect(takes).toBeChecked()
   await expect(row.getByTestId("psp-new-payments")).toContainText("On")

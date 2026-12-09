@@ -556,6 +556,7 @@ function RepriceNoticeWindowForm({
 }
 
 export function PSPsTab() {
+  const { text: adminText } = useAdminUI()
   const { selectedMerchant, adminQueries } = useAdminServices()
 
   const psps = useQuery(adminQueries.psps())
@@ -677,7 +678,12 @@ export function PSPsTab() {
                   <AdminMessage id={"Status"} />
                 </TableHead>
                 <TableHead className="text-muted-foreground">
-                  <AdminMessage id={"Takes new payments"} />
+                  <span className="inline-flex items-center gap-1.5">
+                    <AdminMessage id={"Takes new payments"} />
+                    <InfoPopover label={adminText("Takes new payments")}>
+                      <p>{adminText(NEW_PAYMENTS_OFF)}</p>
+                    </InfoPopover>
+                  </span>
                 </TableHead>
                 {edits && (
                   <TableHead className="text-right text-muted-foreground">
@@ -981,11 +987,6 @@ export function PSPRow({
               {adminText(psp.takes_new_payments ? "On" : "Off")}
             </span>
           </div>
-        )}
-        {!psp.archived && !psp.takes_new_payments && (
-          <p className="mt-1 max-w-64 text-xs whitespace-normal text-muted-foreground">
-            {adminText(NEW_PAYMENTS_OFF)}
-          </p>
         )}
       </TableCell>
       {edits && (
