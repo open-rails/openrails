@@ -442,6 +442,7 @@ export function KpiViz({
 export function ForecastViz({
   result,
   collected,
+  compareWhen,
   currency: fallback,
   psp,
   words,
@@ -449,6 +450,7 @@ export function ForecastViz({
 }: {
   result: MetricsResult
   collected?: MetricsResult
+  compareWhen?: string | null
   currency?: string
   psp?: string
   words?: RangeWords
@@ -480,9 +482,11 @@ export function ForecastViz({
           ? "Needs subscriber history"
           : "Needs renewal history"
   const change =
-    value !== null && collected
+    compareWhen !== null && value !== null && collected
       ? changeOf(value, collectedRevenue(collected, psp))
       : null
+  const when =
+    compareWhen ?? `${adminText("collected")} ${words?.last ?? ""}`.trim()
   return (
     <div className="flex h-full flex-col gap-1">
       <Headline
@@ -495,7 +499,7 @@ export function ForecastViz({
           unit={primary.unit}
           currency={currency}
           good={better(registry, primary.name, change.amount)}
-          when={`${adminText("collected")} ${words?.last ?? ""}`.trim()}
+          when={when}
         />
       ) : null}
       {needs ? (

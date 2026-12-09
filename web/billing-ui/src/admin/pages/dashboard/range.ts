@@ -42,6 +42,15 @@ export type ForecastHorizon = (typeof FORECAST_HORIZONS)[number]["value"]
 
 export const DEFAULT_FORECAST_HORIZON: ForecastHorizon = "30d"
 
+// FORECAST_COMPARES select the baseline a forecast KPI compares against:
+// the most recent window of matching duration ending now ("previous"), the
+// exact same calendar period one year earlier ("year"), or disabled ("none").
+export const FORECAST_COMPARES = ["previous", "year", "none"] as const
+
+export type ForecastCompare = (typeof FORECAST_COMPARES)[number]
+
+export const DEFAULT_FORECAST_COMPARE: ForecastCompare = "previous"
+
 export const FORECAST_MEASURES = new Set([
   "expected_renewal_revenue",
   "expected_new_sales",
@@ -74,6 +83,27 @@ export function withForecastHorizon(
   const p = new URLSearchParams(params)
   if (horizon === DEFAULT_FORECAST_HORIZON) p.delete("forecast")
   else p.set("forecast", horizon)
+  return p
+}
+
+export function forecastCompareFromParams(
+  params: URLSearchParams
+): ForecastCompare {
+  const raw = params.get("forecast_compare")
+  return FORECAST_COMPARES.some((c) => c === raw)
+    ? (raw as ForecastCompare)
+    : DEFAULT_FORECAST_COMPARE
+}
+
+// withForecastCompare is params showing forecast comparison; the default
+// ("previous") leaves no trace.
+export function withForecastCompare(
+  params: URLSearchParams,
+  compare: ForecastCompare
+): URLSearchParams {
+  const p = new URLSearchParams(params)
+  if (compare === DEFAULT_FORECAST_COMPARE) p.delete("forecast_compare")
+  else p.set("forecast_compare", compare)
   return p
 }
 
@@ -204,17 +234,29 @@ export function rangeDates(
   return { from: utcDate(start), to: utcDate(now) }
 }
 
-// forecastDates is the forward horizon as inclusive UTC dates starting today,
-// matching how the API resolves "next".
+function todayUTC(now: Date, timeZone?: string): Date {
+  if (timeZone) {
+    const [y, m, d] = calendarDate(now.toISOString(), timeZone)
+      .split("-")
+      .map(Number)
+    return new Date(Date.UTC(y, m - 1, d))
+  }
+  return new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())
+  )
+}
+
+// forecastDates is the forward horizon as inclusive calendar dates starting
+// today (in timeZone when given, else UTC), matching how the API resolves
+// "next".
 export function forecastDates(
-  horizon: ForecastHorizon,
-  now = new Date()
+  horizon: ForecastHorizon | string,
+  now = new Date(),
+  timeZone?: string
 ): CalendarRange {
   const [, n, unit] = /^(\d+)([dwmy])$/.exec(horizon) ?? ["", "30", "d"]
   const count = Number(n)
-  const start = new Date(
-    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())
-  )
+  const start = todayUTC(now, timeZone)
   const end = new Date(start)
   if (unit === "d") end.setUTCDate(end.getUTCDate() + count - 1)
   if (unit === "w") end.setUTCDate(end.getUTCDate() + 7 * count - 1)
@@ -227,6 +269,15 @@ export function forecastDates(
     end.setUTCDate(end.getUTCDate() - 1)
   }
   return { from: utcDate(start), to: utcDate(end) }
+}
+
+// shiftYearBack moves a YYYY-MM-DD calendar date back one year, clamping leap
+// day (Feb 29) to Feb 28 in non-leap years rather than spilling into March.
+export function shiftYearBack(isoDate: string): string {
+  const [y, m, d] = isoDate.split("-").map(Number)
+  const targetYear = y - 1
+  const maxDay = new Date(Date.UTC(targetYear, m, 0)).getUTCDate()
+  return utcDate(new Date(Date.UTC(targetYear, m - 1, Math.min(d, maxDay))))
 }
 
 // calendarDate is the YYYY-MM-DD date an instant falls on in timeZone.
@@ -305,7 +356,10 @@ export function fitGrain(
 export interface DashboardView extends ProductView {
   range: DashboardRange
   forecastHorizon?: ForecastHorizon
+  forecastRange?: CalendarRange
+  forecastCompare?: ForecastCompare
   dates?: CalendarRange
+  timezone?: string
   currency?: string
   compare?: Compare
   psp?: string
@@ -376,24 +430,128 @@ export function rangeDays(range: DashboardRange, now = new Date()): number {
   return Math.round((Date.parse(to) - Date.parse(from)) / dayMs) + 1
 }
 
-// collectedQuery is what renewals or new sales brought over the trailing
-// window matching the forecast horizon: a forecast's comparison, independent
-// of the historical date range picker.
+export type ForecastCollectedView = Pick<
+  DashboardView,
+  "forecastCompare" | "timezone"
+> & {
+  forecastHorizon?: string
+  forecastRange?: CalendarRange
+}
+
+function normalizedCalendarRange(range: CalendarRange): CalendarRange {
+  return range.from <= range.to ? range : { from: range.to, to: range.from }
+}
+
+function calendarRangeDays(range: CalendarRange): number {
+  const { from, to } = normalizedCalendarRange(range)
+  return (
+    Math.round(
+      (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / dayMs
+    ) + 1
+  )
+}
+
+// collectedQuery is what renewals or new sales brought over the forecast
+// comparison baseline: the most recent matching duration ending now
+// ("previous"), the exact same calendar period one year earlier ("year"), or
+// null when comparison is disabled ("none").
 export function collectedQuery(
-  view: DashboardView,
+  view: ForecastCollectedView,
   currency?: string,
-  kind: "renewal" | "initial" = "renewal"
-): QueryMetricsParams {
+  kind: "renewal" | "initial" = "renewal",
+  now = new Date()
+): QueryMetricsParams | null {
+  const compare = view.forecastCompare ?? DEFAULT_FORECAST_COMPARE
+  if (compare === "none") return null
+
   const horizon = view.forecastHorizon ?? DEFAULT_FORECAST_HORIZON
+  let range: MetricsRange
+  if (compare === "year") {
+    const forward = view.forecastRange
+      ? normalizedCalendarRange(view.forecastRange)
+      : forecastDates(horizon, now, view.timezone)
+    range = {
+      from: shiftYearBack(forward.from),
+      to: shiftYearBack(forward.to),
+    }
+  } else if (view.forecastRange) {
+    range = { last: `${calendarRangeDays(view.forecastRange)}d` }
+  } else {
+    range = { last: horizon }
+  }
+
   return {
     measures: ["cash"],
-    range: { last: horizon },
+    range,
     filters: {
       kind: [kind],
       cash_kind: ["payment"],
       ...(currency ? { currency: [currency] } : {}),
     },
   }
+}
+
+const UNIT_LABELS: Record<string, [string, string]> = {
+  d: ["day", "days"],
+  w: ["week", "weeks"],
+  m: ["month", "months"],
+  y: ["year", "years"],
+}
+
+// forecastSpanLabel formats a forward horizon or custom calendar range as a
+// human-readable span ("30 days", "45 days", "6 months", "1 day").
+export function forecastSpanLabel(
+  window: ForecastHorizon | string | CalendarRange,
+  text: (s: string) => string = (s) => s
+): string {
+  if (typeof window !== "string") {
+    const days = calendarRangeDays(window)
+    return `${days} ${text(days === 1 ? "day" : "days")}`
+  }
+  const m = /^(\d+)([dwmy])$/.exec(window)
+  if (!m) return `30 ${text("days")}`
+  const count = Number(m[1])
+  const [singular, plural] = UNIT_LABELS[m[2]]
+  return `${count} ${text(count === 1 ? singular : plural)}`
+}
+
+const FORECAST_COMPARE_PREVIOUS_LABELS: Partial<Record<string, string>> = {
+  "30d": "vs last 30 days",
+  "90d": "vs last 90 days",
+  "6m": "vs last 6 months",
+  "12m": "vs last 12 months",
+}
+
+// forecastCompareOptionLabel formats one Forecast comparison selector option
+// for the active forward horizon or custom range.
+export function forecastCompareOptionLabel(
+  compare: ForecastCompare,
+  window: ForecastHorizon | string | CalendarRange = DEFAULT_FORECAST_HORIZON,
+  text: (s: string) => string = (s) => s
+): string {
+  if (compare === "none") return text("No comparison")
+  if (compare === "year") return text("vs same period last year")
+  if (typeof window === "string" && FORECAST_COMPARE_PREVIOUS_LABELS[window])
+    return text(FORECAST_COMPARE_PREVIOUS_LABELS[window]!)
+  return `${text("vs last")} ${forecastSpanLabel(window, text)}`
+}
+
+// forecastComparisonWhen formats the comparison baseline label (`when` prop)
+// for ForecastViz ("in renewals collected last 30 days", "in new sales
+// collected same period last year"), or null when comparison is disabled.
+export function forecastComparisonWhen(
+  window: ForecastHorizon | string | CalendarRange,
+  compare: ForecastCompare = DEFAULT_FORECAST_COMPARE,
+  kind: "renewal" | "initial" = "renewal",
+  text: (s: string) => string = (s) => s
+): string | null {
+  if (compare === "none") return null
+  const what =
+    kind === "initial"
+      ? text("in new sales collected")
+      : text("in renewals collected")
+  if (compare === "year") return `${what} ${text("same period last year")}`
+  return `${what} ${text("last")} ${forecastSpanLabel(window, text)}`
 }
 
 // RangeWords say a page's comparison in words: previous for a flow or a

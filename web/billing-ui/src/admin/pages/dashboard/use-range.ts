@@ -4,12 +4,15 @@ import type { Compare } from "#orba/lib/api/metrics"
 
 import { productsFromParams, withProducts } from "./products"
 import {
+  forecastCompareFromParams,
   forecastHorizonFromParams,
   rangeFromParams,
+  withForecastCompare,
   withForecastHorizon,
   withRange,
   type DashboardRange,
   type DashboardView,
+  type ForecastCompare,
   type ForecastHorizon,
 } from "./range"
 
@@ -36,6 +39,21 @@ export function useForecastHorizon(): [
     forecastHorizonFromParams(params),
     (horizon) =>
       setParams(withForecastHorizon(params, horizon), { replace: true }),
+  ]
+}
+
+// useForecastCompare reads the forecast comparison mode
+// (?forecast_compare=year|none) from the URL and replaces it there without
+// affecting the historical comparison selector.
+export function useForecastCompare(): [
+  ForecastCompare,
+  (compare: ForecastCompare) => void,
+] {
+  const [params, setParams] = useSearchParams()
+  return [
+    forecastCompareFromParams(params),
+    (compare) =>
+      setParams(withForecastCompare(params, compare), { replace: true }),
   ]
 }
 
@@ -86,6 +104,7 @@ export function useDashboardView(): [
     return {
       range: rangeFromParams(params),
       forecastHorizon: forecastHorizonFromParams(params),
+      forecastCompare: forecastCompareFromParams(params),
       currency: params.get("currency") ?? undefined,
       compare: compare === "previous_year" ? compare : undefined,
       products: productsFromParams(params),

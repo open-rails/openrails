@@ -33,6 +33,7 @@ import {
   type ShownProduct,
 } from "./products"
 import { termOf } from "./names"
+import { calendarDate } from "./range"
 import { measureLabel, type Registry } from "./registry"
 
 export interface TileInfo {
@@ -135,16 +136,23 @@ function unsplitReason(measures: string[], registry: Registry): string {
 
 function dates(result: MetricsResult) {
   const timeZone = result.timezone ?? "UTC"
-  const day = (iso: string) =>
+  const day = (iso: string, withYear = false) =>
     new Date(iso).toLocaleDateString(undefined, {
       month: "short",
       day: "numeric",
+      ...(withYear ? { year: "numeric" } : {}),
       timeZone,
     })
   const last = (iso: string) => new Date(Date.parse(iso) - 1).toISOString()
+  const yearOf = (iso: string) => calendarDate(iso, timeZone).slice(0, 4)
   return {
-    span: (r: { from: string; to: string }) =>
-      `${day(r.from)} – ${day(last(r.to))}`,
+    span: (r: { from: string; to: string }) => {
+      const end = last(r.to)
+      const sameYear =
+        yearOf(r.from) === yearOf(result.range.from) &&
+        yearOf(end) === yearOf(last(result.range.to))
+      return `${day(r.from, !sameYear)} – ${day(end, !sameYear)}`
+    },
     at: (iso: string) => day(last(iso)),
   }
 }

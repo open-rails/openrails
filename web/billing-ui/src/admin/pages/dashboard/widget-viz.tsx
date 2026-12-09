@@ -27,6 +27,7 @@ export interface WidgetVizProps {
   words?: RangeWords
   label?: string
   collected?: MetricsResult
+  compareWhen?: string | null
   registry?: Registry
 }
 
@@ -45,6 +46,7 @@ function WidgetVizBody({
   query,
   spark,
   collected,
+  compareWhen,
   words,
   label,
   products,
@@ -68,8 +70,11 @@ function WidgetVizBody({
         <ForecastViz
           result={result}
           collected={collected}
+          compareWhen={compareWhen}
           currency={currency}
-          psp={query?.filters?.psp?.length === 1 ? query.filters.psp[0] : undefined}
+          psp={
+            query?.filters?.psp?.length === 1 ? query.filters.psp[0] : undefined
+          }
           words={words}
           registry={registry}
         />
