@@ -229,9 +229,10 @@ func (s *MerchantsSource) RailConfig(ctx context.Context, rail, accountID string
 			return nil, fmt.Errorf("%w: ccbill account %s: datalink_username and datalink_password must be set together", ErrRailNotArmed, scope.AccountID)
 		}
 		out.CCBill = &config.CCBillRailConfig{
-			Salt:             salt,
-			DataLinkUsername: dlUser,
-			DataLinkPassword: dlPass,
+			Salt:                 salt,
+			DataLinkUsername:     dlUser,
+			DataLinkPassword:     dlPass,
+			DataLinkAccountLevel: scope.BoolSetting(config.DataLinkAccountLevelKey),
 		}
 	case models.RailNMI:
 		securityKey, err := s.requireSecret(ctx, mid, scope, "security_key")

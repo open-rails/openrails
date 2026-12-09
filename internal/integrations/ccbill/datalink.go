@@ -25,6 +25,11 @@ type DataLinkClient struct {
 	BaseURL      string
 	ClientAccNum string
 	ClientSubAcc string
+	// AccountLevel authenticates with an account-level (All subaccounts)
+	// DataLink user: Subscription Management sends usingSubacc instead of
+	// clientSubacc, and DataLink exports omit clientSubacc and filter rows to
+	// ClientSubAcc.
+	AccountLevel bool
 	Username     string
 	Password     string
 	DevMode      bool
@@ -69,6 +74,7 @@ func NewDataLinkClient(logger *slog.Logger, cfg *config.CCBillConfig) *DataLinkC
 		BaseURL:      defaultDataLinkBaseURL,
 		ClientAccNum: cfg.ClientAccNum,
 		ClientSubAcc: cfg.ClientSubAcc,
+		AccountLevel: cfg.DataLinkAccountLevel,
 		Username:     cfg.DataLinkUsername,
 		Password:     cfg.DataLinkPassword,
 		DevMode:      cfg.Sandbox,
@@ -115,6 +121,17 @@ func (c *DataLinkClient) FetchActiveMembers(ctx context.Context) ([]CCBillRecord
 	})
 	if err != nil {
 		return nil, err
+	}
+	if c.AccountLevel && strings.TrimSpace(c.ClientSubAcc) != "" {
+		wantSubacc := strings.TrimSpace(c.ClientSubAcc)
+		filtered := make([]CCBillRecord, 0, len(records))
+		for _, rec := range records {
+			if sub := strings.TrimSpace(rec.Subaccount); sub != "" && sub != wantSubacc {
+				continue
+			}
+			filtered = append(filtered, rec)
+		}
+		records = filtered
 	}
 	return records, nil
 }
@@ -181,7 +198,7 @@ func (c *DataLinkClient) streamDataLink(ctx context.Context, extra url.Values, p
 	formData.Set("username", c.Username)
 	formData.Set("password", c.Password)
 
-	if c.ClientSubAcc != "" {
+	if !c.AccountLevel && c.ClientSubAcc != "" {
 		formData.Set("clientSubacc", c.ClientSubAcc)
 	}
 	if c.DevMode {

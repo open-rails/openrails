@@ -94,6 +94,9 @@ func (r DataLinkExportRow) field(i int) string {
 	return strings.TrimSpace(r.Fields[i])
 }
 
+// Subaccount returns the CCBill subaccount column (column 2, every type).
+func (r DataLinkExportRow) Subaccount() string { return r.field(2) }
+
 // SubscriptionID returns the CCBill subscription id (column 3, every type).
 func (r DataLinkExportRow) SubscriptionID() string { return r.field(3) }
 
@@ -203,6 +206,16 @@ func (c *DataLinkClient) FetchTransactionExport(ctx context.Context, start, end 
 			parsed, err := parseDataLinkExportCSVReader(br)
 			if err != nil {
 				return err
+			}
+			if c.AccountLevel && strings.TrimSpace(c.ClientSubAcc) != "" {
+				wantSubacc := strings.TrimSpace(c.ClientSubAcc)
+				for _, row := range parsed {
+					if sub := row.Subaccount(); sub != "" && sub != wantSubacc {
+						continue
+					}
+					rows = append(rows, row)
+				}
+				return nil
 			}
 			rows = append(rows, parsed...)
 			return nil

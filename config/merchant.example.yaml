@@ -97,6 +97,8 @@ psps:
         expires_at: ""
     # RequireWebhookToken false still accepts a delivery to the tokenless URL while the URL in CCBill is changed; a wrong token is always refused.
     require_webhook_token: true
+    # DataLinkAccountLevel configures DataLink to authenticate with an account-level (All subaccounts) user instead of a subaccount-bound user.
+    datalink_account_level: false
     # DisputeRatioLimit is the acquirer's limit on chargebacks over settled sales in a month, as a percentage ("0.9%"): monitored like a card network's program.
     dispute_ratio_limit: ""
     # Its credentials.

@@ -106,6 +106,11 @@ func ValidatePSPKeys(psp string, p billing.PSPConfig) error {
 			return fmt.Errorf("psps.%s.settings.%s must be true or false", psp, RequireWebhookTokenKey)
 		}
 	}
+	if raw, ok := p.Settings[DataLinkAccountLevelKey]; ok && raw != "" {
+		if _, isBool := raw.(bool); !isBool {
+			return fmt.Errorf("psps.%s.settings.%s must be true or false", psp, DataLinkAccountLevelKey)
+		}
+	}
 	for name, value := range p.Secrets {
 		value = strings.TrimSpace(value)
 		key := strings.ToLower(strings.TrimSpace(name))
@@ -163,6 +168,11 @@ func ValidatePSPKeys(psp string, p billing.PSPConfig) error {
 // RequireWebhookTokenKey is the CCBill PSP setting that, false, still admits
 // a delivery to the tokenless webhook URL; unset or "" is true.
 const RequireWebhookTokenKey = "require_webhook_token"
+
+// DataLinkAccountLevelKey is the CCBill PSP setting selecting an account-level
+// (All subaccounts) DataLink user instead of a subaccount-bound user; unset is
+// false.
+const DataLinkAccountLevelKey = "datalink_account_level"
 
 // documentRetired are the keys a merchant document no longer takes, or never
 // held, with what replaced them or where they belong.

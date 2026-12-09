@@ -4,11 +4,18 @@ import (
 	"bytes"
 	"encoding/csv"
 	"encoding/json"
+	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/open-rails/openrails/internal/config"
 )
 
 func TestActiveMembersReadsDocumentedAndCompactProjections(t *testing.T) {
@@ -55,4 +62,39 @@ func TestActiveMembersReadsDocumentedAndCompactProjections(t *testing.T) {
 		require.Error(t, err)
 		require.Empty(t, got)
 	})
+}
+
+func TestFetchActiveMembersAccountLevelOmitsSubaccAndFilters(t *testing.T) {
+	csvBody := strings.Join([]string{
+		`"ACTIVEMEMBERS","945280","0001","sub_1","20260105103000","u1","u1@example.test","Y","2026-02-06","2026-03-08"`,
+		`"ACTIVEMEMBERS","945280","0002","sub_2","20260105103000","u2","u2@example.test","Y","2026-02-06","2026-03-08"`,
+	}, "\n") + "\n"
+
+	var gotForm url.Values
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "/data/main.cgi", r.URL.Path)
+		require.NoError(t, r.ParseForm())
+		gotForm = r.PostForm
+		_, _ = io.WriteString(w, csvBody)
+	}))
+	t.Cleanup(server.Close)
+
+	client := NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
+		ClientAccNum:         "945280",
+		ClientSubAcc:         "0001",
+		DataLinkUsername:     "all-user",
+		DataLinkPassword:     "secret",
+		DataLinkAccountLevel: true,
+		Sandbox:              true,
+	})
+	client.BaseURL = server.URL
+	client.LoopbackFixture = true
+
+	records, err := client.FetchActiveMembers(t.Context())
+	require.NoError(t, err)
+	require.False(t, gotForm.Has("clientSubacc"), "account-level export must omit clientSubacc")
+	require.Equal(t, "945280", gotForm.Get("clientAccnum"))
+	require.Len(t, records, 1)
+	require.Equal(t, "sub_1", records[0].SubscriptionID)
+	require.Equal(t, "0001", records[0].Subaccount)
 }

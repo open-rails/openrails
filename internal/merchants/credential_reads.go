@@ -135,6 +135,13 @@ func (s PSPScope) HasSecret(key string) bool {
 	return strings.TrimSpace(s.secrets[NormalizeCredentialVersionKey(key)]) != ""
 }
 
+// BoolSetting reports the boolean value of PSP setting key (false when unset
+// or not a bool).
+func (s PSPScope) BoolSetting(key string) bool {
+	v, _ := s.Settings[key].(bool)
+	return v
+}
+
 // NormalizeCredentialVersionKey is the canonical form of a credential key:
 // lowercase, trimmed.
 func NormalizeCredentialVersionKey(key string) string {

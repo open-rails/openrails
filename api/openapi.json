@@ -25737,6 +25737,9 @@
           "publishable_key": {
             "type": "string"
           },
+          "datalink_account_level": {
+            "type": "boolean"
+          },
           "credentials": {
             "oneOf": [
               {
@@ -33987,6 +33990,9 @@
           },
           "publishable_key": {
             "type": "string"
+          },
+          "datalink_account_level": {
+            "type": "boolean"
           },
           "card_storage_options": {
             "type": "array",
@@ -42890,6 +42896,9 @@
           },
           "publishable_key": {
             "type": "string"
+          },
+          "datalink_account_level": {
+            "type": "boolean"
           },
           "credentials": {
             "oneOf": [

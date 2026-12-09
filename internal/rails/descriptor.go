@@ -439,16 +439,16 @@ var descriptors = []Descriptor{
 		"",                // CancelPortalURL (cancels happen on our site)
 		// webhook_token is the webhook URL's last segment.
 		[]CredentialKey{{"salt", true, true}, {"datalink_username", true, false}, {"datalink_password", true, false}, {"webhook_token", true, false}},
-		[]string{"require_webhook_token", "dispute_ratio_limit"},
+		[]string{"require_webhook_token", "datalink_account_level", "dispute_ratio_limit"},
 		false,                       // OneOffSale
 		NewSubscriptionHostedForm,   // an invoice's FlexForm sale; CCBill bills it
 		false,                       // ServerCardEntry (CCBill's own page takes the card)
 		[]string{"live", "sandbox"}, // sandbox: sandbox-api.ccbill.com
 		[]string{"client_accnum", "client_subacc"},
 		[]string{"client_accnum", "client_subacc"},
-		"",              // AccountCredentialKey
-		"webhook_token", // WebhookSecretKey
-		nil,             // APISettingKeys
+		"",                                 // AccountCredentialKey
+		"webhook_token",                    // WebhookSecretKey
+		[]string{"datalink_account_level"}, // APISettingKeys
 		[]string{"datalink_username", "datalink_password"}, // ValidationCredentialKeys
 		true,                     // ClaimNeedsProof
 		true,                     // CatalogMissingRetires

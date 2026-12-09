@@ -138,3 +138,40 @@ func TestRailProbeCredentialsReturnsCleanAuthRejection(t *testing.T) {
 		}
 	})
 }
+
+func TestRailProbeCredentialsAccountLevelForwardsUsingSubacc(t *testing.T) {
+	var gotClientSubacc, gotUsingSubacc string
+	var hasClientSubacc bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		_, hasClientSubacc = r.PostForm["clientSubacc"]
+		gotClientSubacc = r.PostForm.Get("clientSubacc")
+		gotUsingSubacc = r.PostForm.Get("usingSubacc")
+		w.Header().Set("Content-Type", "text/xml")
+		_, _ = w.Write([]byte("<results>-3</results>"))
+	}))
+	t.Cleanup(server.Close)
+
+	r := railccbill.New(railccbill.Deps{
+		Log:         slog.New(slog.DiscardHandler),
+		DataLinkURL: server.URL,
+	})
+	probed, err := r.ProbeCredentials(t.Context(), rails.CredentialProbeRequest{
+		Environment: "live",
+		AccountID:   "945280-0003",
+		Settings:    map[string]any{"datalink_account_level": true},
+		Secrets: map[string]string{
+			"datalink_username": "dluser",
+			"datalink_password": "dlpassword",
+		},
+	})
+	if err != nil || !probed {
+		t.Fatalf("expected probed=true, err=nil; got probed=%v err=%v", probed, err)
+	}
+	if hasClientSubacc || gotClientSubacc != "" {
+		t.Fatalf("expected clientSubacc omitted for account-level probe, got %q", gotClientSubacc)
+	}
+	if gotUsingSubacc != "0003" {
+		t.Fatalf("expected usingSubacc=0003, got %q", gotUsingSubacc)
+	}
+}

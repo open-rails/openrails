@@ -132,11 +132,12 @@ func (r *Rail) ProbeCredentials(ctx context.Context, req rails.CredentialProbeRe
 		return false, apperr.Invalidf("merchants: validate ccbill account id: %v", err)
 	}
 	client := ccbillint.NewDataLinkClient(r.deps.Log, &config.CCBillConfig{
-		ClientAccNum:     clientAccNum,
-		ClientSubAcc:     clientSubAcc,
-		DataLinkUsername: username,
-		DataLinkPassword: password,
-		Sandbox:          req.Environment == config.EnvironmentSandbox,
+		ClientAccNum:         clientAccNum,
+		ClientSubAcc:         clientSubAcc,
+		DataLinkUsername:     username,
+		DataLinkPassword:     password,
+		DataLinkAccountLevel: boolSetting(req.Settings, config.DataLinkAccountLevelKey),
+		Sandbox:              req.Environment == config.EnvironmentSandbox,
 	})
 	if r.deps.DataLinkURL != "" {
 		client.BaseURL, client.LoopbackFixture = r.deps.DataLinkURL, true
@@ -224,6 +225,11 @@ func (r *Rail) CheckWritable(ctx context.Context, target rails.PSPTarget) error 
 
 // DataLinkPacing is the pacing its DataLink reads keep.
 func (r *Rail) DataLinkPacing() ccbillint.Pacing { return r.deps.DataLinkPacing }
+
+func boolSetting(settings map[string]any, key string) bool {
+	v, _ := settings[key].(bool)
+	return v
+}
 
 var (
 	_ rails.Rail                  = (*Rail)(nil)

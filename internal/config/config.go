@@ -277,9 +277,10 @@ type NMIRailConfig struct {
 // NOT declared here: it is derived from the account's dash-joined AccountID,
 // exactly like the store plane, so identity is declared once.
 type CCBillRailConfig struct {
-	Salt             string
-	DataLinkUsername string
-	DataLinkPassword string
+	Salt                 string
+	DataLinkUsername     string
+	DataLinkPassword     string
+	DataLinkAccountLevel bool
 }
 
 // StripeRailConfig — programmatic-only. Field names match the store/manifest
@@ -436,6 +437,7 @@ func (p *ResolvedPSP) ToCCBillConfig() *CCBillConfig {
 		c.Salt = p.CCBill.Salt
 		c.DataLinkUsername = p.CCBill.DataLinkUsername
 		c.DataLinkPassword = p.CCBill.DataLinkPassword
+		c.DataLinkAccountLevel = p.CCBill.DataLinkAccountLevel
 	}
 	return c
 }
@@ -457,8 +459,9 @@ type CCBillConfig struct {
 	// Sandbox selects CCBill's sandbox (a sandbox PSP).
 	Sandbox bool
 
-	DataLinkUsername string
-	DataLinkPassword string
+	DataLinkUsername     string
+	DataLinkPassword     string
+	DataLinkAccountLevel bool
 }
 
 // TokenConfig defines configuration for a specific Solana token.

@@ -70,6 +70,7 @@ type CredentialProbeRequest struct {
 	Environment string
 	AccountID   string
 	CardVault   string
+	Settings    map[string]any
 	Secrets     map[string]string
 }
 

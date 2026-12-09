@@ -2027,6 +2027,7 @@ pkg openrails/billing, type CreatePSPImportParams struct, Rules []PSPImportRule 
 pkg openrails/billing, type CreatePSPParams struct
 pkg openrails/billing, type CreatePSPParams struct, CardVault string `json:"card_vault,omitempty"`
 pkg openrails/billing, type CreatePSPParams struct, Credentials map[string]string `json:"credentials"`
+pkg openrails/billing, type CreatePSPParams struct, DataLinkAccountLevel bool `json:"datalink_account_level,omitempty"`
 pkg openrails/billing, type CreatePSPParams struct, Environment Environment `json:"environment,omitempty"`
 pkg openrails/billing, type CreatePSPParams struct, Key string `json:"key"`
 pkg openrails/billing, type CreatePSPParams struct, PublishableKey string `json:"publishable_key,omitempty"`
@@ -3731,6 +3732,7 @@ pkg openrails/billing, type PSPCredential struct, Required bool `json:"required"
 pkg openrails/billing, type PSPCredential struct, ValidatedAt *time.Time `json:"validated_at"`
 pkg openrails/billing, type PSPFields struct
 pkg openrails/billing, type PSPFields struct, CardVault string `json:"card_vault,omitempty"`
+pkg openrails/billing, type PSPFields struct, DataLinkAccountLevel bool `json:"datalink_account_level,omitempty"`
 pkg openrails/billing, type PSPFields struct, PublishableKey string `json:"publishable_key,omitempty"`
 pkg openrails/billing, type PSPFields struct, TokenizationKey string `json:"tokenization_key,omitempty"`
 pkg openrails/billing, type PSPFields struct, TokenizationURL string `json:"tokenization_url,omitempty"`
@@ -5520,6 +5522,7 @@ pkg openrails/billing, type UpdatePSPParams struct, Archived *bool `json:"archiv
 pkg openrails/billing, type UpdatePSPParams struct, CardVault *string `json:"card_vault,omitempty"`
 pkg openrails/billing, type UpdatePSPParams struct, ClearCredentials []string `json:"clear_credentials,omitempty"`
 pkg openrails/billing, type UpdatePSPParams struct, Credentials map[string]string `json:"credentials"`
+pkg openrails/billing, type UpdatePSPParams struct, DataLinkAccountLevel *bool `json:"datalink_account_level,omitempty"`
 pkg openrails/billing, type UpdatePSPParams struct, ExpectedRevision *int64 `json:"expected_revision"`
 pkg openrails/billing, type UpdatePSPParams struct, PublishableKey *string `json:"publishable_key,omitempty"`
 pkg openrails/billing, type UpdatePSPParams struct, RevokeWebhookSecretID string `json:"revoke_webhook_secret_id,omitempty"`
@@ -6197,6 +6200,7 @@ pkg openrails/embedded, type CCBillPSP struct
 pkg openrails/embedded, type CCBillPSP struct, Archived bool `psp:"archived"`
 pkg openrails/embedded, type CCBillPSP struct, ClientAccnum string `psp:"client_accnum"`
 pkg openrails/embedded, type CCBillPSP struct, ClientSubacc string `psp:"client_subacc"`
+pkg openrails/embedded, type CCBillPSP struct, DataLinkAccountLevel bool `psp:"datalink_account_level"`
 pkg openrails/embedded, type CCBillPSP struct, DatalinkPassword string `psp:"secrets.datalink_password"`
 pkg openrails/embedded, type CCBillPSP struct, DatalinkUsername string `psp:"secrets.datalink_username"`
 pkg openrails/embedded, type CCBillPSP struct, DisputeRatioLimit string `psp:"dispute_ratio_limit"`
