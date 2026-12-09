@@ -2,6 +2,8 @@ package ccbill
 
 import (
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/open-rails/openrails/internal/config"
 )
@@ -17,16 +19,16 @@ func NewRESTClient(cfg *config.CCBillConfig) *RESTClient {
 }
 
 // ValidateWebhookAuth pins an inbound callback to the ctx merchant's armed
-// CCBill account. Source-IP authentication is the CCBill rail's AllowSource
-// at ingress; this is the per-merchant half.
+// CCBill account and verifies clientSubacc is one of its configured subaccounts.
+// Source-IP authentication is the CCBill rail's AllowSource at ingress; this is
+// the per-merchant half.
 func (c *RESTClient) ValidateWebhookAuth(clientAccnum, clientSubacc string) error {
 	if clientAccnum != c.config.ClientAccNum {
 		return fmt.Errorf("webhook clientAccnum mismatch: got %s, expected %s", clientAccnum, c.config.ClientAccNum)
 	}
-
-	if clientSubacc != c.config.ClientSubAcc {
-		return fmt.Errorf("webhook clientSubacc mismatch: got %s, expected %s", clientSubacc, c.config.ClientSubAcc)
+	clientSubacc = strings.TrimSpace(clientSubacc)
+	if clientSubacc == "" || !slices.Contains(c.config.Subaccounts, clientSubacc) {
+		return fmt.Errorf("webhook clientSubacc %q is not configured for account %s", clientSubacc, c.config.ClientAccNum)
 	}
-
 	return nil
 }

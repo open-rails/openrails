@@ -9,6 +9,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/pagination"
@@ -163,11 +164,24 @@ func (s *Service) pspStatus(p billing.PSP) (billing.PSPStatus, *string) {
 		why := "the provider refused them on its last read"
 		return billing.PSPStatusCredentialsRejected, &why
 	}
+	if p.Rail == billing.RailCCBill && !ccbillDefaultSaltConfigured(p.Subaccounts) {
+		why := "salt"
+		return billing.PSPStatusNotConfigured, &why
+	}
 	if !p.Armed {
 		why := "its settings do not resolve"
 		return billing.PSPStatusNotConfigured, &why
 	}
 	return billing.PSPStatusActive, nil
+}
+
+func ccbillDefaultSaltConfigured(subaccounts []billing.CCBillSubaccount) bool {
+	for _, sub := range subaccounts {
+		if sub.Default {
+			return sub.SaltConfigured
+		}
+	}
+	return false
 }
 
 // PSPArmed reports whether a declared account resolves with its full
@@ -178,11 +192,15 @@ func PSPArmed(rails railresolve.Source) func(context.Context, merchants.PSPScope
 		if rails == nil {
 			return false, nil
 		}
-		if _, err := rails.RailConfig(ctx, scope.Rail, scope.AccountID); err != nil {
+		cfg, err := rails.RailConfig(ctx, scope.Rail, scope.AccountID)
+		if err != nil {
 			if errors.Is(err, railresolve.ErrRailNotArmed) {
 				return false, nil
 			}
 			return false, err
+		}
+		if cfg.Rail == models.RailCCBill && cfg.ToCCBillConfig().DefaultSalt() == "" {
+			return false, nil
 		}
 		return true, nil
 	}

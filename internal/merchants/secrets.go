@@ -123,6 +123,11 @@ func NormalizePSPSecretKey(rail, key string) (string, error) {
 	if k, ok := rails.CredentialKeyFor(models.Rail(rail), key); ok {
 		return k.Name, nil
 	}
+	if rail == string(models.RailCCBill) {
+		if subacc, ok := rails.ParseCCBillSubaccountSaltKey(key); ok {
+			return rails.CCBillSubaccountSaltKey(subacc), nil
+		}
+	}
 	return "", apperr.Invalidf("unknown PSP secret %s.%s", rail, key)
 }
 

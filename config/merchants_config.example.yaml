@@ -129,13 +129,14 @@ merchants:
       ccbill:
         rail: ccbill
         environment: sandbox
-        # CCBill's account and subaccount numbers.
+        # CCBill account number and configured subaccounts (quoted strings).
         client_accnum: "999999"
-        client_subacc: "0000"
+        subaccounts: ["0000"]
+        default_subaccount: "0000"
         # Webhook source IPs are CCBill's documented provider-wide ranges,
         # built in; there is no per-merchant allowlist.
         secrets:
-          salt: replace-with-ccbill-flexform-salt
+          salt.0000: replace-with-ccbill-flexform-salt
           datalink_username: replace-with-ccbill-datalink-username
           datalink_password: replace-with-ccbill-datalink-password
 

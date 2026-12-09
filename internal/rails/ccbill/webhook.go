@@ -9,9 +9,11 @@ import (
 	"log/slog"
 	"net"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db/models"
 	ccbillint "github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/logx"
@@ -174,6 +176,21 @@ func (r *Rail) Prepare(ctx context.Context, req rails.WebhookRequest, candidate 
 		logx.Or(r.deps.Log).WarnContext(ctx, "ccbill webhook accepted without its webhook token: require_webhook_token is false", "account_id", candidate.AccountID)
 	}
 	prepared := extracted.(delivery)
+	if svc := r.merchants(); svc != nil {
+		if scope, found, err := svc.PSPScopeByID(ctx, candidate.MerchantID, candidate.ID); err == nil && found {
+			subaccounts, _, subErr := config.CCBillSubaccounts(scope.Settings)
+			if subErr == nil && len(subaccounts) > 0 {
+				subacc := extractSubaccount(prepared.Body)
+				if subacc == "" || !slices.Contains(subaccounts, subacc) {
+					return rails.WebhookDispatchMessage{}, &rails.WebhookRefusal{
+						Code:     billing.CodeInvalidParam,
+						Message:  "CCBill webhook clientSubacc is not configured for this account",
+						Rejected: true,
+					}
+				}
+			}
+		}
+	}
 	// CCBill has no signature (the source-IP allowlist and URL token
 	// authenticate it), so SignatureValid stays nil: never claimed.
 	return rails.WebhookDispatchMessage{
@@ -228,8 +245,8 @@ func newWebhookService(ctx context.Context, d *webhooks.WebhookDispatcher, accou
 		return nil, fmt.Errorf("ccbill webhook rejected: %w", err)
 	}
 	ccbillConfig := proc.ToCCBillConfig()
-	if ccbillConfig.ClientAccNum == "" || ccbillConfig.ClientSubAcc == "" {
-		return nil, fmt.Errorf("ccbill webhook rejected: armed account %q is not a valid clientAccnum-clientSubacc pair", proc.EffectiveAccountID())
+	if ccbillConfig.ClientAccNum == "" || len(ccbillConfig.Subaccounts) == 0 {
+		return nil, fmt.Errorf("ccbill webhook rejected: armed account %q is missing client_accnum or configured subaccounts", proc.EffectiveAccountID())
 	}
 	data.EventBody = canonicalCCBillTransaction(data.EventBody)
 	return &CCBillWebhookService{
@@ -273,16 +290,22 @@ func extractAccountID(body []byte) string {
 		return ""
 	}
 	clientAccnum := strings.TrimSpace(fmt.Sprint(payload["clientAccnum"]))
-	clientSubacc := strings.TrimSpace(fmt.Sprint(payload["clientSubacc"]))
 	if clientAccnum == "" || clientAccnum == "<nil>" {
 		return ""
 	}
-	if clientSubacc == "" || clientSubacc == "<nil>" {
-		return clientAccnum
+	return clientAccnum
+}
+
+func extractSubaccount(body []byte) string {
+	var payload map[string]any
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return ""
 	}
-	// The composite CCBill identity is dash-joined (clientAccnum-clientSubacc),
-	// CCBill's own convention and the declared account_id format.
-	return clientAccnum + "-" + clientSubacc
+	subacc := strings.TrimSpace(fmt.Sprint(payload["clientSubacc"]))
+	if subacc == "" || subacc == "<nil>" {
+		return ""
+	}
+	return subacc
 }
 
 // readDelivery normalizes a CCBill body (a form post becomes JSON) and checks

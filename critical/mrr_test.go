@@ -638,10 +638,10 @@ func TestMRR(t *testing.T) {
 		// CCBill's roster lists only the kept member: a prune removes the other.
 		database, err := producerDB(w.pool, w.schema)
 		require.NoError(t, err)
-		dl := ccbill.NewDataLinkClient(slog.Default(), &config.CCBillConfig{ClientAccNum: "945280", ClientSubAcc: "0001", Sandbox: true,
+		dl := ccbill.NewDataLinkClient(slog.Default(), &config.CCBillConfig{ClientAccNum: "945280", Subaccounts: []string{"0001"}, Sandbox: true,
 			DataLinkUsername: "critical-datalink", DataLinkPassword: "critical-datalink-password"})
 		dl.BaseURL = feed.URL
-		binding := reconcile.PSPBinding{ID: psps.Items[0].ID.UUID(), Rail: "ccbill", AccountID: "945280-0001"}
+		binding := reconcile.PSPBinding{ID: psps.Items[0].ID.UUID(), Rail: "ccbill", AccountID: "945280"}
 		one := 1
 		var run reconcile.PruneResult
 		// As openrails prune runs it, after the membership landed.

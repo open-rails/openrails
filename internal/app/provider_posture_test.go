@@ -395,7 +395,7 @@ func TestPSPHeldFailsClosedUntilProvenArmed(t *testing.T) {
 		}
 		reg := rails.NewRegistry(stub)
 		r := &Runtime{Rails: reg, Log: slog.New(slog.DiscardHandler)}
-		scope := merchants.PSPScope{ID: psp, Key: "ccbill", Rail: string(models.RailCCBill), Environment: config.EnvironmentSandbox, AccountID: "900000-0000"}
+		scope := merchants.PSPScope{ID: psp, Key: "ccbill", Rail: string(models.RailCCBill), Environment: config.EnvironmentSandbox, AccountID: "900000"}
 
 		held, err := r.pspScopeHeld(ctx, mid, scope)
 		require.NoError(t, err)
@@ -411,7 +411,7 @@ func TestPSPHeldFailsClosedUntilProvenArmed(t *testing.T) {
 		}
 		reg := rails.NewRegistry(stub)
 		r := &Runtime{Rails: reg, Log: slog.New(slog.DiscardHandler)}
-		scope := merchants.PSPScope{ID: psp, Key: "ccbill", Rail: string(models.RailCCBill), Environment: config.EnvironmentLive, AccountID: "900000-0000"}
+		scope := merchants.PSPScope{ID: psp, Key: "ccbill", Rail: string(models.RailCCBill), Environment: config.EnvironmentLive, AccountID: "900000"}
 
 		held, err := r.pspScopeHeld(ctx, mid, scope)
 		require.NoError(t, err)

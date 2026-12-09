@@ -110,6 +110,7 @@ func (s *Collector) payCCBill(ctx context.Context, in InvoicePayInput, target pa
 	if !ok {
 		return invoices.ErrOptionMissing
 	}
+	subacc, _ := price.GetCCBillClientSubacc()
 	rbo, _ := price.GetCCBillRecurringBillingOption()
 	if in.User != nil && in.Identify != nil {
 		if err := in.Identify(ctx, in.User); err != nil {
@@ -134,6 +135,7 @@ func (s *Collector) payCCBill(ctx context.Context, in InvoicePayInput, target pa
 		CustomerEmail:    strings.TrimSpace(*in.User.Email),
 		CustomerUsername: username,
 		FlexID:           flex,
+		Subaccount:       subacc,
 		Currency:         target.currency,
 	})
 	if errors.Is(err, rails.ErrProviderReadOnly) {
@@ -142,11 +144,15 @@ func (s *Collector) payCCBill(ctx context.Context, in InvoicePayInput, target pa
 	if err != nil {
 		return err
 	}
-	state, err := json.Marshal(map[string]any{
+	railStateMap := map[string]any{
 		"return_url": returnURL, "checkout_url": link.URL, "flex_id": flex,
 		"recurring_billing_option_id": rbo, "username": username, "interval_hours": strconv.Itoa(int(*hours)),
 		"price_id": linked.ID.String(),
-	})
+	}
+	if resolvedSubacc := strings.TrimSpace(link.Subaccount); resolvedSubacc != "" {
+		railStateMap["client_subacc"] = resolvedSubacc
+	}
+	state, err := json.Marshal(railStateMap)
 	if err != nil {
 		return err
 	}
@@ -444,7 +450,11 @@ func (s *Collector) saleMetadata(sale payments.CCBillSale) map[string]any {
 			}
 		}
 	}
-	return map[string]any{key: sale.SubscriptionID}
+	meta := map[string]any{key: sale.SubscriptionID}
+	if subacc := strings.TrimSpace(sale.ClientSubacc); subacc != "" {
+		meta[models.RailKeyCCBillClientSubacc] = subacc
+	}
+	return meta
 }
 
 // ccbillSaleContradicts is why a sale is not the one its collection offered:

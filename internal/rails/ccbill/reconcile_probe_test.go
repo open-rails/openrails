@@ -27,7 +27,7 @@ func newCCBillProber(t *testing.T, body string) *railccbill.SubscriptionProber {
 	t.Cleanup(server.Close)
 	client := ccbillint.NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
 		ClientAccNum:     "945280",
-		ClientSubAcc:     "0001",
+		Subaccounts:      []string{"0001"},
 		DataLinkUsername: "probe-" + t.Name(),
 		DataLinkPassword: "p",
 	})

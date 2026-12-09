@@ -80,12 +80,11 @@ func TestFetchActiveMembersAccountLevelOmitsSubaccAndFilters(t *testing.T) {
 	t.Cleanup(server.Close)
 
 	client := NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
-		ClientAccNum:         "945280",
-		ClientSubAcc:         "0001",
-		DataLinkUsername:     "all-user",
-		DataLinkPassword:     "secret",
-		DataLinkAccountLevel: true,
-		Sandbox:              true,
+		ClientAccNum:     "945280",
+		Subaccounts:      []string{"0001"},
+		DataLinkUsername: "all-user",
+		DataLinkPassword: "secret",
+		Sandbox:          true,
 	})
 	client.BaseURL = server.URL
 	client.LoopbackFixture = true

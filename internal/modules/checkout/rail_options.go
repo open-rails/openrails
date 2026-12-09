@@ -88,12 +88,19 @@ func (s *Collector) railSkipReason(price *models.Price, product *models.Product,
 		return ""
 	case models.RailCCBill:
 		// A subscription sold on the price's own FlexForm, its link signed
-		// with the account's salt.
-		if providerConfig.CCBill == nil || strings.TrimSpace(providerConfig.CCBill.Salt) == "" {
+		// with the target subaccount's salt.
+		if providerConfig.CCBill == nil {
 			return models.PSPRoutingSkipCredentialsMissing
 		}
 		if strings.TrimSpace(link[models.RailKeyCCBillFlexID]) == "" {
 			return models.PSPRoutingSkipLinkMissing
+		}
+		subacc := strings.TrimSpace(link[models.RailKeyCCBillClientSubacc])
+		if subacc == "" {
+			subacc = providerConfig.CCBill.DefaultSubaccount
+		}
+		if providerConfig.ToCCBillConfig().SaltFor(subacc) == "" {
+			return models.PSPRoutingSkipCredentialsMissing
 		}
 		return ""
 	case models.RailSolana:

@@ -25,7 +25,8 @@ func probeCCBillRail(t *testing.T, handler http.HandlerFunc) (bool, error) {
 	})
 	return r.ProbeCredentials(t.Context(), rails.CredentialProbeRequest{
 		Environment: "live",
-		AccountID:   "945280-0000",
+		AccountID:   "945280",
+		Settings:    map[string]any{"subaccounts": []string{"0000"}, "default_subaccount": "0000"},
 		Secrets: map[string]string{
 			"datalink_username": "dluser",
 			"datalink_password": "dlpassword",
@@ -158,8 +159,8 @@ func TestRailProbeCredentialsAccountLevelForwardsUsingSubacc(t *testing.T) {
 	})
 	probed, err := r.ProbeCredentials(t.Context(), rails.CredentialProbeRequest{
 		Environment: "live",
-		AccountID:   "945280-0003",
-		Settings:    map[string]any{"datalink_account_level": true},
+		AccountID:   "945280",
+		Settings:    map[string]any{"subaccounts": []string{"0003"}, "default_subaccount": "0003"},
 		Secrets: map[string]string{
 			"datalink_username": "dluser",
 			"datalink_password": "dlpassword",

@@ -49,6 +49,8 @@ import {
   TabsTrigger,
 } from "#orba/components/ui/tabs"
 import type {
+  CCBillSubaccount,
+  CCBillSubaccountParams,
   CardVault,
   CreatePSPParams,
   MerchantConfigurationState,
@@ -967,8 +969,33 @@ export function PSPRow({
         {environmentLabel(psp.environment)}
       </TableCell>
       <TableCell className="py-3">
-        {credentials.length > 0 ? (
+        {credentials.length > 0 ||
+        (psp.rail === "ccbill" && (psp.subaccounts?.length ?? 0) > 0) ? (
           <span className="flex flex-wrap gap-1">
+            {psp.rail === "ccbill" &&
+              (psp.subaccounts ?? []).map((sub) => (
+                <Badge
+                  key={`salt.${sub.subaccount}`}
+                  variant="secondary"
+                  className={
+                    sub.salt_configured
+                      ? ""
+                      : sub.default
+                        ? "bg-held-surface text-held"
+                        : "text-muted-foreground"
+                  }
+                  title={adminText(
+                    sub.salt_configured
+                      ? "Set"
+                      : sub.default
+                        ? "Not set: required for new checkouts"
+                        : "Not set"
+                  )}
+                >
+                  {adminText("Salt")} ({sub.subaccount}):{" "}
+                  {adminText(sub.salt_configured ? "Set" : "Not set")}
+                </Badge>
+              ))}
             {credentials.map(([name, credential]) => (
               <Badge
                 key={name}
@@ -1169,16 +1196,11 @@ const DEFAULT_RAIL_SETTING_FIELDS: Record<string, string[]> = {
   stripe: ["publishable_key"],
 }
 
-// Boolean PSP settings have dedicated controls instead of text inputs.
-const BOOLEAN_PSP_SETTING_FIELDS = new Set(["datalink_account_level"])
-
 export function pspSettingFieldKeys(
   rail: string,
   definition?: Pick<RailDefinition, "fields">
 ): string[] {
-  const fromDef = (definition?.fields ?? []).filter(
-    (key) => Boolean(key) && !BOOLEAN_PSP_SETTING_FIELDS.has(key)
-  )
+  const fromDef = (definition?.fields ?? []).filter((key) => Boolean(key))
   const keys =
     fromDef.length > 0 ? fromDef : (DEFAULT_RAIL_SETTING_FIELDS[rail] ?? [])
   return Array.from(new Set(keys))
@@ -1353,6 +1375,324 @@ export function CCBillWebhookTokenControl({
   )
 }
 
+export type CCBillSubaccountDraft = {
+  id: string
+  subaccount: string
+  originalSubaccount?: string
+  isDefault: boolean
+  saltConfigured: boolean
+  salt: string
+  clearSalt: boolean
+}
+
+export function ccbillDraftSaltConfigured(row: CCBillSubaccountDraft): boolean {
+  return Boolean(
+    row.saltConfigured &&
+    row.originalSubaccount !== undefined &&
+    row.subaccount.trim() === row.originalSubaccount
+  )
+}
+
+let ccbillDraftSeq = 0
+function nextCCBillDraftId(): string {
+  ccbillDraftSeq += 1
+  return `sub-${ccbillDraftSeq}`
+}
+
+export function emptyCCBillSubaccounts(): CCBillSubaccountDraft[] {
+  return [
+    {
+      id: nextCCBillDraftId(),
+      subaccount: "",
+      isDefault: true,
+      saltConfigured: false,
+      salt: "",
+      clearSalt: false,
+    },
+  ]
+}
+
+export function ccbillSubaccountDraftsFromPSP(
+  subaccounts?: CCBillSubaccount[]
+): CCBillSubaccountDraft[] {
+  if (!subaccounts || subaccounts.length === 0) {
+    return emptyCCBillSubaccounts()
+  }
+  return subaccounts.map((item, idx) => ({
+    id: `existing-${item.subaccount}-${idx}`,
+    subaccount: item.subaccount,
+    originalSubaccount: item.subaccount,
+    isDefault: Boolean(item.default),
+    saltConfigured: Boolean(item.salt_configured),
+    salt: "",
+    clearSalt: false,
+  }))
+}
+
+export function ccbillSubaccountsValid(rows: CCBillSubaccountDraft[]): boolean {
+  if (rows.length === 0) return false
+  const seen = new Set<string>()
+  let defaultCount = 0
+  for (const row of rows) {
+    const num = row.subaccount.trim()
+    if (!/^\d+$/.test(num) || seen.has(num)) return false
+    seen.add(num)
+    if (row.isDefault) defaultCount += 1
+  }
+  return defaultCount === 1
+}
+
+export function ccbillSubaccountsDirty(
+  current: CCBillSubaccount[] | undefined,
+  rows: CCBillSubaccountDraft[]
+): boolean {
+  const orig = current ?? []
+  if (orig.length !== rows.length) return true
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i]!
+    const o = orig[i]!
+    if (r.subaccount.trim() !== o.subaccount) return true
+    if (r.isDefault !== Boolean(o.default)) return true
+    if (r.salt.trim() !== "") return true
+    if (r.clearSalt) return true
+  }
+  return false
+}
+
+export function buildCCBillSubaccountParams(
+  rows: CCBillSubaccountDraft[]
+): CCBillSubaccountParams[] {
+  return rows.map((row) => {
+    const trimmedSalt = row.salt.trim()
+    const clearSalt = row.clearSalt && ccbillDraftSaltConfigured(row)
+    return {
+      subaccount: row.subaccount.trim(),
+      ...(row.isDefault ? { default: true } : {}),
+      ...(trimmedSalt
+        ? { salt: trimmedSalt }
+        : clearSalt
+          ? { clear_salt: true }
+          : {}),
+    }
+  })
+}
+
+export function CCBillSubaccountsEditor({
+  idPrefix,
+  mode,
+  rows,
+  onChange,
+}: {
+  idPrefix: string
+  mode: "create" | "edit"
+  rows: CCBillSubaccountDraft[]
+  onChange: (next: CCBillSubaccountDraft[]) => void
+}) {
+  const { id: adminId, text } = useAdminUI()
+
+  const updateRow = (rowId: string, patch: Partial<CCBillSubaccountDraft>) => {
+    onChange(rows.map((r) => (r.id === rowId ? { ...r, ...patch } : r)))
+  }
+
+  const setDefault = (rowId: string) => {
+    onChange(rows.map((r) => ({ ...r, isDefault: r.id === rowId })))
+  }
+
+  const removeRow = (rowId: string) => {
+    if (rows.length <= 1) return
+    const remaining = rows.filter((r) => r.id !== rowId)
+    if (remaining.length > 0 && !remaining.some((r) => r.isDefault)) {
+      remaining[0] = { ...remaining[0]!, isDefault: true }
+    }
+    onChange(remaining)
+  }
+
+  const addRow = () => {
+    onChange([
+      ...rows,
+      {
+        id: nextCCBillDraftId(),
+        subaccount: "",
+        isDefault: rows.length === 0,
+        saltConfigured: false,
+        salt: "",
+        clearSalt: false,
+      },
+    ])
+  }
+
+  return (
+    <section className="grid gap-3" data-testid="ccbill-subaccounts-editor">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5">
+          <Label>{text("Subaccounts")}</Label>
+          <InfoPopover label={text("Subaccounts")}>
+            <p>
+              <AdminMessage
+                id={
+                  "CCBill subaccounts managed under this client account (for example 0000, 0001). Mark one subaccount as Default for new FlexForm checkouts. Salt is optional — only needed for subaccounts taking new checkouts."
+                }
+              />
+            </p>
+          </InfoPopover>
+        </div>
+        <a
+          href={CCBILL_SUB_ACCOUNT_ADMIN_URL}
+          target="_blank"
+          rel="noreferrer"
+          className="text-xs font-medium underline underline-offset-4 hover:text-foreground"
+          data-testid="ccbill-salt-subaccount-admin-link"
+        >
+          <AdminMessage id={"Open CCBill Sub Account Admin"} />
+        </a>
+      </div>
+      <p className="text-[13px] text-muted-foreground">
+        <AdminMessage
+          id={
+            "Add one or more CCBill subaccount numbers (digits only). Salt is optional and only needed for subaccounts taking new FlexForm checkouts."
+          }
+        />
+      </p>
+      <div className="grid gap-2.5">
+        {rows.map((row, idx) => {
+          const rowPrefix = `${idPrefix}-sub-${idx}`
+          const num = row.subaccount.trim()
+          const invalidNum = num !== "" && !/^\d+$/.test(num)
+          const effectiveSaltConfigured = ccbillDraftSaltConfigured(row)
+          const effectiveClearSalt = row.clearSalt && effectiveSaltConfigured
+          return (
+            <div
+              key={row.id}
+              className="grid gap-2.5 rounded-lg border bg-muted/30 p-3"
+              data-testid="ccbill-subaccount-row"
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="min-w-[8rem] flex-1">
+                  <Label
+                    htmlFor={adminId(`${rowPrefix}-num`)}
+                    className="sr-only"
+                  >
+                    {text("Subaccount number")}
+                  </Label>
+                  <Input
+                    id={adminId(`${rowPrefix}-num`)}
+                    aria-label={text("Subaccount number")}
+                    className="font-mono"
+                    placeholder="0000"
+                    autoComplete="off"
+                    value={row.subaccount}
+                    aria-invalid={invalidNum}
+                    onChange={(event) => {
+                      const nextValue = event.target.value
+                      updateRow(row.id, {
+                        subaccount: nextValue,
+                        ...(row.originalSubaccount !== undefined &&
+                        nextValue.trim() !== row.originalSubaccount
+                          ? { clearSalt: false }
+                          : {}),
+                      })
+                    }}
+                  />
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={row.isDefault ? "default" : "outline"}
+                  data-testid="ccbill-subaccount-default"
+                  onClick={() => setDefault(row.id)}
+                >
+                  {row.isDefault ? text("Default") : text("Set as default")}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={rows.length <= 1}
+                  data-testid="ccbill-subaccount-remove"
+                  onClick={() => removeRow(row.id)}
+                >
+                  {text("Remove")}
+                </Button>
+              </div>
+              {invalidNum && (
+                <p className="text-xs text-destructive">
+                  <AdminMessage id={"Subaccount must be digits only."} />
+                </p>
+              )}
+              <div className="grid gap-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <Label
+                    htmlFor={adminId(`${rowPrefix}-salt`)}
+                    className="text-xs"
+                  >
+                    {text("Salt")}
+                  </Label>
+                  {mode === "edit" && (
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs text-muted-foreground">
+                        {effectiveClearSalt
+                          ? text("Will be cleared")
+                          : effectiveSaltConfigured
+                            ? text("Set")
+                            : text("Not set")}
+                      </span>
+                      {effectiveSaltConfigured && !row.salt.trim() && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="h-6 px-2 text-xs"
+                          data-testid="ccbill-subaccount-clear-salt"
+                          onClick={() =>
+                            updateRow(row.id, { clearSalt: !row.clearSalt })
+                          }
+                        >
+                          {effectiveClearSalt
+                            ? text("Keep salt")
+                            : text("Clear salt")}
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                </div>
+                <SecretInput
+                  id={adminId(`${rowPrefix}-salt`)}
+                  name={`salt.${num || idx}`}
+                  placeholder={
+                    mode === "edit" &&
+                    effectiveSaltConfigured &&
+                    !effectiveClearSalt
+                      ? text("Leave blank to keep")
+                      : text("Optional — only needed for new checkouts")
+                  }
+                  value={row.salt}
+                  onChange={(event) =>
+                    updateRow(row.id, {
+                      salt: event.target.value,
+                      clearSalt: false,
+                    })
+                  }
+                />
+              </div>
+            </div>
+          )
+        })}
+      </div>
+      <div>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          data-testid="ccbill-add-subaccount"
+          onClick={addRow}
+        >
+          <AdminMessage id={"Add subaccount"} />
+        </Button>
+      </div>
+    </section>
+  )
+}
+
 export function PSPCredentialInputs({
   idPrefix,
   rail,
@@ -1364,8 +1704,6 @@ export function PSPCredentialInputs({
   disableWebhookActions = false,
   outboundIPs,
   outboundIPsSource,
-  datalinkAccountLevel = false,
-  onDataLinkAccountLevelChange,
   values,
   onChange,
   showNeverShownNote = false,
@@ -1380,8 +1718,6 @@ export function PSPCredentialInputs({
   disableWebhookActions?: boolean
   outboundIPs?: string[]
   outboundIPsSource?: "configured" | "detected"
-  datalinkAccountLevel?: boolean
-  onDataLinkAccountLevelChange?: (next: boolean) => void
   values: Record<string, string>
   onChange: (next: Record<string, string>) => void
   showNeverShownNote?: boolean
@@ -1405,41 +1741,10 @@ export function PSPCredentialInputs({
         return (
           <React.Fragment key={name}>
             {showDataLinkSetup && name === firstDataLinkKey && (
-              <>
-                <CCBillDataLinkSetup
-                  outboundIPs={outboundIPs}
-                  outboundIPsSource={outboundIPsSource}
-                />
-                {rail === "ccbill" && onDataLinkAccountLevelChange && (
-                  <div
-                    className="flex items-start justify-between gap-4 rounded-lg border bg-background p-3"
-                    data-testid="ccbill-datalink-account-level"
-                  >
-                    <div className="grid gap-1">
-                      <Label
-                        htmlFor={adminId(`${idPrefix}-datalink_account_level`)}
-                      >
-                        <AdminMessage
-                          id={"Account-level DataLink user (All subaccounts)"}
-                        />
-                      </Label>
-                      <p className="text-xs text-muted-foreground">
-                        <AdminMessage
-                          id={
-                            "Enable if this DataLink user was created under All subaccounts in CCBill DataLink Services Suite so you can reuse one user across subaccounts."
-                          }
-                        />
-                      </p>
-                    </div>
-                    <Switch
-                      id={adminId(`${idPrefix}-datalink_account_level`)}
-                      name="datalink_account_level"
-                      checked={datalinkAccountLevel}
-                      onCheckedChange={onDataLinkAccountLevelChange}
-                    />
-                  </div>
-                )}
-              </>
+              <CCBillDataLinkSetup
+                outboundIPs={outboundIPs}
+                outboundIPsSource={outboundIPsSource}
+              />
             )}
             <Field
               label={text(credentialLabel(name))}
@@ -1447,17 +1752,6 @@ export function PSPCredentialInputs({
               info={infoText ? <p>{text(infoText)}</p> : undefined}
               id={`${idPrefix}-${name}`}
             >
-              {name === "salt" && (
-                <a
-                  href={CCBILL_SUB_ACCOUNT_ADMIN_URL}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="w-fit text-xs font-medium underline underline-offset-4 hover:text-foreground"
-                  data-testid="ccbill-salt-subaccount-admin-link"
-                >
-                  <AdminMessage id={"Open CCBill Sub Account Admin"} />
-                </a>
-              )}
               {existing && (
                 <p className="text-xs text-muted-foreground">
                   {text(
@@ -1760,7 +2054,6 @@ export function EditPSPDialog({
   const currentSettings: Record<string, string> = Object.fromEntries(
     settingKeys.map((key) => [key, readPSPSettingValue(livePsp, key)])
   )
-  const currentDataLinkAccountLevel = livePsp.datalink_account_level ?? false
   const selectableVaultOptions = editPSPCardVaultOptions(livePsp)
   const storage = livePsp.card_vault ?? ""
   const hasArchivedCurrentVault =
@@ -1768,7 +2061,9 @@ export function EditPSPDialog({
   const currentValues = () => ({
     treasury: currentTreasury,
     settings: { ...currentSettings },
-    datalink_account_level: currentDataLinkAccountLevel,
+    subaccounts: isCCBill
+      ? ccbillSubaccountDraftsFromPSP(livePsp.subaccounts)
+      : ([] as CCBillSubaccountDraft[]),
     storage,
     credentials: {} as Record<string, string>,
   })
@@ -1799,9 +2094,9 @@ export function EditPSPDialog({
         if (treasuryChanged) params.treasury = nextTreasury
         if (
           isCCBill &&
-          value.datalink_account_level !== currentDataLinkAccountLevel
+          ccbillSubaccountsDirty(livePsp.subaccounts, value.subaccounts)
         ) {
-          params.datalink_account_level = value.datalink_account_level
+          params.subaccounts = buildCCBillSubaccountParams(value.subaccounts)
         }
         if (!isCCBill && value.storage !== storage)
           params.card_vault = value.storage
@@ -2104,34 +2399,38 @@ export function EditPSPDialog({
               onRevoke={(secretId) => void handleRevokeWebhookSecret(secretId)}
             />
           )}
+          {isCCBill && (
+            <form.Field name="subaccounts">
+              {(field) => (
+                <CCBillSubaccountsEditor
+                  idPrefix={`edit-${livePsp.id}`}
+                  mode="edit"
+                  rows={field.state.value}
+                  onChange={field.handleChange}
+                />
+              )}
+            </form.Field>
+          )}
           {inputCredentialKeys.length > 0 && (
-            <form.Field name="datalink_account_level">
-              {(dlField) => (
-                <form.Field name="credentials">
-                  {(field) => (
-                    <PSPCredentialInputs
-                      idPrefix={`edit-${livePsp.id}`}
-                      rail={livePsp.rail}
-                      credentialKeys={inputCredentialKeys}
-                      existing={credentials}
-                      webhookSecretRing={livePsp.webhook_secret_ring}
-                      onRevokeWebhookSecret={(secretId) =>
-                        void handleRevokeWebhookSecret(secretId)
-                      }
-                      revokingWebhookSecretId={revokingSecretId}
-                      disableWebhookActions={
-                        rotatingToken || updatePSP.isPending
-                      }
-                      outboundIPs={outboundIPs}
-                      outboundIPsSource={outboundIPsSource}
-                      datalinkAccountLevel={dlField.state.value}
-                      onDataLinkAccountLevelChange={dlField.handleChange}
-                      values={field.state.value}
-                      onChange={field.handleChange}
-                      showNeverShownNote
-                    />
-                  )}
-                </form.Field>
+            <form.Field name="credentials">
+              {(field) => (
+                <PSPCredentialInputs
+                  idPrefix={`edit-${livePsp.id}`}
+                  rail={livePsp.rail}
+                  credentialKeys={inputCredentialKeys}
+                  existing={credentials}
+                  webhookSecretRing={livePsp.webhook_secret_ring}
+                  onRevokeWebhookSecret={(secretId) =>
+                    void handleRevokeWebhookSecret(secretId)
+                  }
+                  revokingWebhookSecretId={revokingSecretId}
+                  disableWebhookActions={rotatingToken || updatePSP.isPending}
+                  outboundIPs={outboundIPs}
+                  outboundIPsSource={outboundIPsSource}
+                  values={field.state.value}
+                  onChange={field.handleChange}
+                  showNeverShownNote
+                />
               )}
             </form.Field>
           )}
@@ -2141,7 +2440,7 @@ export function EditPSPDialog({
                 state.values.treasury,
                 state.values.credentials,
                 state.values.settings,
-                state.values.datalink_account_level,
+                state.values.subaccounts,
                 state.values.storage,
                 state.isSubmitting,
               ] as const
@@ -2151,7 +2450,7 @@ export function EditPSPDialog({
               treasuryValue,
               values,
               settingsValues,
-              datalinkAccountLevelValue,
+              subaccountsValue,
               storageValue,
               isSubmitting,
             ]) => {
@@ -2164,14 +2463,16 @@ export function EditPSPDialog({
                   (settingsValues[key] ?? "").trim() !==
                   (currentSettings[key] ?? "")
               )
-              const datalinkAccountLevelDirty =
+              const subaccountsDirty =
                 isCCBill &&
-                datalinkAccountLevelValue !== currentDataLinkAccountLevel
+                ccbillSubaccountsDirty(livePsp.subaccounts, subaccountsValue)
+              const subaccountsInvalid =
+                isCCBill && !ccbillSubaccountsValid(subaccountsValue)
               const dirty =
                 treasuryDirty ||
                 Object.values(values).some((value) => value.trim()) ||
                 settingsDirty ||
-                datalinkAccountLevelDirty ||
+                subaccountsDirty ||
                 (!isCCBill && storageValue !== storage)
               return (
                 <EditPSPDialogFooter
@@ -2180,6 +2481,7 @@ export function EditPSPDialog({
                     rotatingToken ||
                     revokingSecretId !== null ||
                     treasuryInvalid ||
+                    subaccountsInvalid ||
                     !dirty
                   }
                   saving={isSubmitting}
@@ -2216,11 +2518,6 @@ const ACCOUNT_FIELDS: Record<
     hint: "Your CCBill account number, such as 945280.",
     info: "Your numeric CCBill client account number (for example 945280) that identifies your merchant account at CCBill.",
   },
-  client_subacc: {
-    label: "Client subaccount",
-    hint: "Your CCBill subaccount number, such as 0000.",
-    info: "Your 4-digit CCBill subaccount number (for example 0000) used for billing and matching incoming CCBill webhooks.",
-  },
   treasury: {
     label: "Treasury Address",
     hint: "Solana public key (wallet address) where customer payments are received.",
@@ -2254,7 +2551,7 @@ export function buildCreatePSPPayload({
     card_vault: string
     account: Record<string, string>
     settings: Record<string, string>
-    datalink_account_level?: boolean
+    subaccounts?: CCBillSubaccountDraft[]
     credentials: Record<string, string>
   }
   definition?: Pick<
@@ -2295,8 +2592,8 @@ export function buildCreatePSPPayload({
       ])
     ),
     ...settings,
-    ...(value.rail === "ccbill"
-      ? { datalink_account_level: Boolean(value.datalink_account_level) }
+    ...(value.rail === "ccbill" && (value.subaccounts?.length ?? 0) > 0
+      ? { subaccounts: buildCCBillSubaccountParams(value.subaccounts!) }
       : {}),
     ...(Object.keys(credentials).length ? { credentials } : {}),
   }
@@ -2341,13 +2638,7 @@ export function AddPSPWebhookStep({
 }: {
   psp: Pick<
     PSP,
-    | "id"
-    | "key"
-    | "rail"
-    | "gateway_id"
-    | "account_id"
-    | "client_accnum"
-    | "client_subacc"
+    "id" | "key" | "rail" | "gateway_id" | "account_id" | "client_accnum"
   > & {
     credentials?: PSP["credentials"]
     webhook_secret_ring?: PSP["webhook_secret_ring"]
@@ -2553,7 +2844,7 @@ export function AddPSPDialog({
     card_vault: "",
     account: {} as Record<string, string>,
     settings: {} as Record<string, string>,
-    datalink_account_level: false,
+    subaccounts: emptyCCBillSubaccounts(),
     credentials: {} as Record<string, string>,
   })
 
@@ -2940,7 +3231,10 @@ export function AddPSPDialog({
                           // the default.
                           form.setFieldValue("account", {})
                           form.setFieldValue("settings", {})
-                          form.setFieldValue("datalink_account_level", false)
+                          form.setFieldValue(
+                            "subaccounts",
+                            emptyCCBillSubaccounts()
+                          )
                           form.setFieldValue("credentials", {})
                           form.setFieldValue("card_vault", "")
                           form.setFieldValue(
@@ -3227,6 +3521,23 @@ export function AddPSPDialog({
                 </form.Subscribe>
                 <form.Subscribe selector={(state) => state.values.rail}>
                   {(rail) => {
+                    if (rail !== "ccbill") return null
+                    return (
+                      <form.Field name="subaccounts">
+                        {(field) => (
+                          <CCBillSubaccountsEditor
+                            idPrefix="pv-subaccount"
+                            mode="create"
+                            rows={field.state.value}
+                            onChange={field.handleChange}
+                          />
+                        )}
+                      </form.Field>
+                    )
+                  }}
+                </form.Subscribe>
+                <form.Subscribe selector={(state) => state.values.rail}>
+                  {(rail) => {
                     const selectedProvider = railDefinitions.find(
                       (definition) => definition.rail === rail
                     )
@@ -3234,25 +3545,17 @@ export function AddPSPDialog({
                       selectedProvider?.credential_keys ?? []
                     )
                     return (
-                      <form.Field name="datalink_account_level">
-                        {(dlField) => (
-                          <form.Field name="credentials">
-                            {(field) => (
-                              <PSPCredentialInputs
-                                idPrefix="pv-credential"
-                                rail={rail}
-                                credentialKeys={setupKeys}
-                                outboundIPs={outboundIPs}
-                                outboundIPsSource={outboundIPsSource}
-                                datalinkAccountLevel={dlField.state.value}
-                                onDataLinkAccountLevelChange={
-                                  dlField.handleChange
-                                }
-                                values={field.state.value}
-                                onChange={field.handleChange}
-                              />
-                            )}
-                          </form.Field>
+                      <form.Field name="credentials">
+                        {(field) => (
+                          <PSPCredentialInputs
+                            idPrefix="pv-credential"
+                            rail={rail}
+                            credentialKeys={setupKeys}
+                            outboundIPs={outboundIPs}
+                            outboundIPsSource={outboundIPsSource}
+                            values={field.state.value}
+                            onChange={field.handleChange}
+                          />
                         )}
                       </form.Field>
                     )
@@ -3267,6 +3570,7 @@ export function AddPSPDialog({
                       state.values.environment,
                       state.values.key,
                       state.values.account,
+                      state.values.subaccounts,
                       state.canSubmit,
                       state.isSubmitting,
                     ] as const
@@ -3277,6 +3581,7 @@ export function AddPSPDialog({
                     environment,
                     key,
                     account,
+                    subaccounts,
                     canSubmit,
                     isSubmitting,
                   ]) => (
@@ -3300,6 +3605,8 @@ export function AddPSPDialog({
                             ?.account_fields.every((name) =>
                               (account[name] ?? "").trim()
                             ) ||
+                          (rail === "ccbill" &&
+                            !ccbillSubaccountsValid(subaccounts)) ||
                           !canSubmit ||
                           isSubmitting
                         }

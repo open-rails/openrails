@@ -98,7 +98,7 @@ func TestStepHistoryCapsAtHistoryFloorWithUnknownStart(t *testing.T) {
 
 	dl := ccbillint.NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
 		ClientAccNum:     "999999",
-		ClientSubAcc:     "0001",
+		Subaccounts:      []string{"0001"},
 		DataLinkUsername: "history-user",
 		DataLinkPassword: "p",
 		Sandbox:          true,
@@ -141,7 +141,7 @@ func TestStepHistoryStopsAtEarliestStartAfterHistoryFloor(t *testing.T) {
 
 	dl := ccbillint.NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
 		ClientAccNum:     "999999",
-		ClientSubAcc:     "0001",
+		Subaccounts:      []string{"0001"},
 		DataLinkUsername: "history-user-2",
 		DataLinkPassword: "p",
 		Sandbox:          true,

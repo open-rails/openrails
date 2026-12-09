@@ -111,7 +111,7 @@ func (h *CCBillCancelAdapter) Execute(ctx context.Context, intent gen.BillingAct
 		return intents.ParkedBeforeEffect("ccbill datalink client is read-only (readonly write posture)")
 	}
 
-	var psid string
+	var psid, preferredSubacc string
 	if intent.SubscriptionID == nil {
 		psid, err = unlinkedCCBillCancelTarget(intent)
 		if err != nil {
@@ -123,6 +123,7 @@ func (h *CCBillCancelAdapter) Execute(ctx context.Context, intent gen.BillingAct
 			return intents.Retryable("load subscription: " + err.Error())
 		}
 		psid = strings.TrimSpace(sub.RailSubscriptionID)
+		preferredSubacc = sub.CCBillSubacc()
 	}
 	if psid == "" {
 		// Nothing exists remotely to cancel.
@@ -130,7 +131,7 @@ func (h *CCBillCancelAdapter) Execute(ctx context.Context, intent gen.BillingAct
 	}
 
 	// Verify-then-execute: already not-rebilling = success.
-	rebilling, status, err := h.rebilling(ctx, client, psid)
+	rebilling, status, resolvedSubacc, err := h.rebilling(ctx, client, intent, psid, preferredSubacc)
 	if err != nil {
 		if errors.Is(err, ccbillint.ErrDataLinkAuth) {
 			if ccbillDenialExhausted(intent.Attempts) {
@@ -149,14 +150,14 @@ func (h *CCBillCancelAdapter) Execute(ctx context.Context, intent gen.BillingAct
 	if err != nil {
 		return intents.ParkedBeforeEffect(err.Error())
 	}
-	res, err := client.CancelSubscription(ctx, psid)
+	res, err := client.CancelSubscriptionForSubaccount(ctx, psid, resolvedSubacc)
 	if err != nil {
-		return h.classifyCancelError(ctx, client, intent, psid, err)
+		return h.classifyCancelError(ctx, client, intent, psid, resolvedSubacc, err)
 	}
 	return h.stopped(ctx, intent, psid, map[string]any{"canceled": true, "results": res.Results, "rail_subscription_id": psid})
 }
 
-func (h *CCBillCancelAdapter) classifyCancelError(ctx context.Context, client *ccbillint.DataLinkClient, intent gen.BillingAction, psid string, err error) intents.Outcome {
+func (h *CCBillCancelAdapter) classifyCancelError(ctx context.Context, client *ccbillint.DataLinkClient, intent gen.BillingAction, psid, preferredSubacc string, err error) intents.Outcome {
 	switch {
 	case errors.Is(err, ccbillint.ErrProviderReadOnly):
 		return intents.ParkedBeforeEffect("ccbill provider writes blocked (readonly write posture)")
@@ -173,7 +174,7 @@ func (h *CCBillCancelAdapter) classifyCancelError(ctx context.Context, client *c
 		// Definite non-success refusal: re-read once to settle an already-
 		// canceled subscription, otherwise fail terminally instead of
 		// ping-ponging Ambiguous -> Verify -> Retryable forever.
-		if rebilling, status, perr := h.rebilling(ctx, client, psid); perr == nil {
+		if rebilling, status, _, perr := h.rebilling(ctx, client, intent, psid, preferredSubacc); perr == nil {
 			if !rebilling {
 				return h.stopped(ctx, intent, psid, verifiedEvidence(psid, status, false))
 			}
@@ -214,7 +215,7 @@ func (h *CCBillCancelAdapter) Verify(ctx context.Context, intent gen.BillingActi
 	if cerr != nil {
 		return intents.Ambiguous("ccbill rail not armable; cannot verify: " + cerr.Error())
 	}
-	var psid string
+	var psid, preferredSubacc string
 	if intent.SubscriptionID == nil {
 		var err error
 		psid, err = unlinkedCCBillCancelTarget(intent)
@@ -227,11 +228,12 @@ func (h *CCBillCancelAdapter) Verify(ctx context.Context, intent gen.BillingActi
 			return intents.Ambiguous("load subscription: " + err.Error())
 		}
 		psid = strings.TrimSpace(sub.RailSubscriptionID)
+		preferredSubacc = sub.CCBillSubacc()
 	}
 	if psid == "" {
 		return intents.Succeeded(map[string]any{"no_rail_subscription_id": true})
 	}
-	rebilling, status, err := h.rebilling(ctx, client, psid)
+	rebilling, status, _, err := h.rebilling(ctx, client, intent, psid, preferredSubacc)
 	if err != nil {
 		return intents.Ambiguous("provider read failed: " + err.Error())
 	}
@@ -241,18 +243,27 @@ func (h *CCBillCancelAdapter) Verify(ctx context.Context, intent gen.BillingActi
 	return intents.Retryable("subscription still rebilling at provider; cancel verified not executed")
 }
 
-// rebilling reads the provider state. An unrecognized status value is an
-// error: undecidable, never guessed.
-func (h *CCBillCancelAdapter) rebilling(ctx context.Context, client *ccbillint.DataLinkClient, psid string) (bool, ccbillint.SubscriptionStatusResult, error) {
-	status, err := client.ViewSubscriptionStatus(ctx, psid)
+// rebilling reads the provider state, trying configured subaccounts on -4 and
+// persisting any newly discovered subaccount in subscriptions.rail_state.
+// An unrecognized status value is an error: undecidable, never guessed.
+func (h *CCBillCancelAdapter) rebilling(ctx context.Context, client *ccbillint.DataLinkClient, intent gen.BillingAction, psid, preferredSubacc string) (bool, ccbillint.SubscriptionStatusResult, string, error) {
+	status, resolvedSubacc, err := client.ViewSubscriptionStatusWithSubaccount(ctx, psid, preferredSubacc)
 	if err != nil {
-		return false, status, err
+		return false, status, "", err
+	}
+	if resolvedSubacc != "" && resolvedSubacc != preferredSubacc && h.DB != nil && intent.SubscriptionID != nil {
+		_, _ = h.DB.Gen(ctx).SetSubscriptionCCBillSubacc(ctx, gen.SetSubscriptionCCBillSubaccParams{
+			MerchantID: intent.MerchantID,
+			ID:         *intent.SubscriptionID,
+			Subacc:     resolvedSubacc,
+			Now:        timeutil.FirstClock(h.Clock).Now(),
+		})
 	}
 	rebilling, err := status.Rebilling()
 	if err != nil {
-		return false, status, err
+		return false, status, resolvedSubacc, err
 	}
-	return rebilling, status, nil
+	return rebilling, status, resolvedSubacc, nil
 }
 
 func verifiedEvidence(psid string, status ccbillint.SubscriptionStatusResult, viaVerifier bool) map[string]any {

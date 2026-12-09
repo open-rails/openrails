@@ -48,6 +48,10 @@ func (b MerchantFetcherBuilder) ReadCharge(ctx context.Context, mid billing.Merc
 // the resolved Provider rail. Returns ErrUnreadable if the rail has no prober
 // or ErrNoStatus if the provider states no status.
 func (b MerchantFetcherBuilder) ProbeSchedule(ctx context.Context, mid billing.MerchantID, pspID, localSubID uuid.UUID, railSubID string) (*RemoteSubscription, Provider, error) {
+	return b.probeSchedule(ctx, mid, pspID, localSubID, railSubID, "")
+}
+
+func (b MerchantFetcherBuilder) probeSchedule(ctx context.Context, mid billing.MerchantID, pspID, localSubID uuid.UUID, railSubID, subacc string) (*RemoteSubscription, Provider, error) {
 	armed, provider, arming := b.ArmPSP(ctx, mid, pspID)
 	if arming != PSPArmed {
 		return nil, provider, fmt.Errorf("read schedule %s: its PSP is not armed", railSubID)
@@ -56,7 +60,7 @@ func (b MerchantFetcherBuilder) ProbeSchedule(ctx context.Context, mid billing.M
 	if prober == nil {
 		return nil, provider, ErrUnreadable
 	}
-	snap, err := prober.ProbeSubscription(ctx, ProbeSubject{LocalID: localSubID, RailSubscriptionID: railSubID})
+	snap, err := prober.ProbeSubscription(ctx, ProbeSubject{LocalID: localSubID, RailSubscriptionID: railSubID, Subaccount: subacc})
 	if err != nil {
 		return nil, provider, err
 	}
@@ -79,7 +83,7 @@ func (b MerchantFetcherBuilder) ProbeSchedule(ctx context.Context, mid billing.M
 // one and CCBill one that no longer rebills by status, NMI by deleting it;
 // one with no status it states is ErrNoStatus.
 func (b MerchantFetcherBuilder) ScheduleLive(ctx context.Context, mid billing.MerchantID, sub *models.Subscription) (bool, error) {
-	r, _, err := b.ProbeSchedule(ctx, mid, sub.PspID, sub.ID, sub.RailSubscriptionID)
+	r, _, err := b.probeSchedule(ctx, mid, sub.PspID, sub.ID, sub.RailSubscriptionID, sub.CCBillSubacc())
 	if err != nil || r == nil {
 		return false, err
 	}

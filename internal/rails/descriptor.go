@@ -168,9 +168,9 @@ type Descriptor struct {
 	Environments []string
 
 	// AccountFields are the PSP fields naming its account, in the rail's own
-	// terms: NMI's gateway_id, Stripe's account_id, CCBill's client_accnum
-	// and client_subacc, a Solana PSP's treasury. Joined with "-" they are its
-	// account, the identity its id, webhook path and secrets are keyed by.
+	// terms: NMI's gateway_id, Stripe's account_id, CCBill's client_accnum,
+	// a Solana PSP's treasury. Joined with "-" they are its account, the
+	// identity its id, webhook path and secrets are keyed by.
 	AccountFields []string
 
 	// Fields are the PSP's own fields beside rail, environment, archived,
@@ -338,6 +338,23 @@ func ValidateCCBillWebhookToken(token string) error {
 	return nil
 }
 
+// CCBillSubaccountSaltKey returns the Vault secret key for one CCBill
+// subaccount's FlexForm salt ("salt.<subacc>").
+func CCBillSubaccountSaltKey(subacc string) string {
+	return "salt." + strings.TrimSpace(subacc)
+}
+
+// ParseCCBillSubaccountSaltKey extracts the digits-only CCBill subaccount
+// number from a "salt.<subacc>" secret key.
+func ParseCCBillSubaccountSaltKey(key string) (string, bool) {
+	key = strings.ToLower(strings.TrimSpace(key))
+	subacc, ok := strings.CutPrefix(key, "salt.")
+	if !ok || subacc == "" || strings.Trim(subacc, "0123456789") != "" {
+		return "", false
+	}
+	return subacc, true
+}
+
 func ccbillValidateCredential(key, value string) error {
 	if key == "webhook_token" {
 		return ValidateCCBillWebhookToken(value)
@@ -437,18 +454,19 @@ var descriptors = []Descriptor{
 		autoBilledAlways,
 		cancelDestructive, // DataLink SMS cancel: no resume API, access rides the paid runway
 		"",                // CancelPortalURL (cancels happen on our site)
-		// webhook_token is the webhook URL's last segment.
-		[]CredentialKey{{"salt", true, true}, {"datalink_username", true, false}, {"datalink_password", true, false}, {"webhook_token", true, false}},
-		[]string{"require_webhook_token", "datalink_account_level", "dispute_ratio_limit"},
+		// webhook_token is the webhook URL's last segment. Per-subaccount
+		// FlexForm salts are stored under secrets["salt.<subacc>"].
+		[]CredentialKey{{"datalink_username", true, false}, {"datalink_password", true, false}, {"webhook_token", true, false}},
+		[]string{"subaccounts", "default_subaccount", "require_webhook_token", "dispute_ratio_limit"},
 		false,                       // OneOffSale
 		NewSubscriptionHostedForm,   // an invoice's FlexForm sale; CCBill bills it
 		false,                       // ServerCardEntry (CCBill's own page takes the card)
 		[]string{"live", "sandbox"}, // sandbox: sandbox-api.ccbill.com
-		[]string{"client_accnum", "client_subacc"},
-		[]string{"client_accnum", "client_subacc"},
-		"",                                 // AccountCredentialKey
-		"webhook_token",                    // WebhookSecretKey
-		[]string{"datalink_account_level"}, // APISettingKeys
+		[]string{"client_accnum"},
+		[]string{"client_accnum"},
+		"",              // AccountCredentialKey
+		"webhook_token", // WebhookSecretKey
+		nil,             // APISettingKeys
 		[]string{"datalink_username", "datalink_password"}, // ValidationCredentialKeys
 		true,                     // ClaimNeedsProof
 		true,                     // CatalogMissingRetires

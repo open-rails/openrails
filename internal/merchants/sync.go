@@ -542,13 +542,25 @@ func (s *Service) registerPSP(ctx context.Context, tx pgx.Tx, id billing.Merchan
 		return gen.BillingPsp{}, "the account belongs to another merchant's PSP", nil
 	case errors.As(err, &pgErr) && pgErr.Code == "23505":
 		// Raised once the transaction holding the key committed, such as
-		// another replica's registering this PSP: this read sees its row.
-		row, err = gen.New(tx).GetPSP(ctx, gen.GetPSPParams{MerchantID: id.UUID(), ID: pspID})
+		// another replica's registering this PSP: look up by natural identity
+		// (rail, live, account_id) since consolidated rows keep their original id.
+		q := gen.New(tx)
+		owner, ownerErr := q.ResolvePSPOwnerByRailIdentity(ctx, gen.ResolvePSPOwnerByRailIdentityParams{
+			Rail:      rail,
+			Live:      config.LiveEnvironment(rail, environment),
+			AccountID: account,
+		})
 		switch {
-		case err == nil && row.SupersededAt == nil && strings.EqualFold(row.Key, key) && row.Rail == rail && row.Environment == environment && row.AccountID == account:
-			return row, "", nil
-		case err != nil && !errors.Is(err, pgx.ErrNoRows):
-			return gen.BillingPsp{}, "", err
+		case ownerErr == nil && owner.MerchantID == id.UUID():
+			row, err = q.GetPSP(ctx, gen.GetPSPParams{MerchantID: id.UUID(), ID: owner.ID})
+			if err == nil && row.SupersededAt == nil && strings.EqualFold(row.Key, key) && row.Rail == rail && row.Environment == environment && row.AccountID == account {
+				return row, "", nil
+			}
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return gen.BillingPsp{}, "", err
+			}
+		case ownerErr != nil && !errors.Is(ownerErr, pgx.ErrNoRows):
+			return gen.BillingPsp{}, "", ownerErr
 		}
 		return gen.BillingPsp{}, "another current PSP of this merchant holds the key", nil
 	case err != nil:
@@ -601,9 +613,20 @@ func unbindRotatedWebhookEndpoint(ctx context.Context, q *gen.Queries, id billin
 	if !rotated {
 		return nil
 	}
+	owner, err := q.ResolvePSPOwnerByRailIdentity(ctx, gen.ResolvePSPOwnerByRailIdentityParams{
+		Rail:      next.Rail,
+		Live:      config.LiveEnvironment(next.Rail, next.Environment),
+		AccountID: next.AccountID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && owner.MerchantID != id.UUID()) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
 	return q.SetPSPWebhookEndpoint(ctx, gen.SetPSPWebhookEndpointParams{
 		MerchantID: id.UUID(),
-		ID:         PspID(next.Rail, next.Environment, next.AccountID),
+		ID:         owner.ID,
 	})
 }
 

@@ -39,7 +39,7 @@ func TestStreamDataLinkDoesNotRetryNonTransientHTTPStatuses(t *testing.T) {
 
 			c := NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
 				ClientAccNum:     "945280",
-				ClientSubAcc:     "0001",
+				Subaccounts:      []string{"0001"},
 				DataLinkUsername: "user-non-retry",
 				DataLinkPassword: "secret-password",
 				Sandbox:          true,
@@ -72,7 +72,7 @@ func TestStreamDataLinkRetriesHTTP408(t *testing.T) {
 
 	c := NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
 		ClientAccNum:     "945280",
-		ClientSubAcc:     "0001",
+		Subaccounts:      []string{"0001"},
 		DataLinkUsername: "user-408-retry",
 		DataLinkPassword: "secret-password",
 		Sandbox:          true,
@@ -157,7 +157,7 @@ func TestStreamDataLink429RetryAfterRespectsContextCancel(t *testing.T) {
 
 	c := NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
 		ClientAccNum:     "945280",
-		ClientSubAcc:     "0001",
+		Subaccounts:      []string{"0001"},
 		DataLinkUsername: "user-429-cancel",
 		DataLinkPassword: "secret-password",
 		Sandbox:          true,

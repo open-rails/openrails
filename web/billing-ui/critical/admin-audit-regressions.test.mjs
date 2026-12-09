@@ -1460,10 +1460,9 @@ describe("@openrails/billing-ui/admin audit browser component regressions", () =
       {
         rail: "ccbill",
         display_name: "Credit Card",
-        account_fields: ["client_accnum", "client_subacc"],
+        account_fields: ["client_accnum"],
         fields: [],
         credential_keys: [
-          "salt",
           "datalink_username",
           "datalink_password",
           "webhook_token",
@@ -1543,7 +1542,14 @@ describe("@openrails/billing-ui/admin audit browser component regressions", () =
           gateway_id: body.gateway_id,
           account_id: body.account_id,
           client_accnum: body.client_accnum,
-          client_subacc: body.client_subacc,
+          subaccounts:
+            body.rail === "ccbill"
+              ? (body.subaccounts ?? []).map((s) => ({
+                  subaccount: s.subaccount,
+                  default: Boolean(s.default),
+                  salt_configured: Boolean(s.salt),
+                }))
+              : undefined,
           treasury: body.treasury,
           tokenization_key: body.tokenization_key,
           publishable_key: body.publishable_key,
@@ -1799,18 +1805,18 @@ describe("@openrails/billing-ui/admin audit browser component regressions", () =
 
       assert.equal(await dialog.getByTestId("psp-webhook-setup").count(), 0)
       assert.equal(await dialog.locator('input[name="webhook_token"]').count(), 0)
-      await dialog.locator('input[name="salt"]').waitFor()
+      await dialog.getByTestId("ccbill-subaccounts-editor").waitFor()
 
       await dialog.getByLabel("Name", { exact: true }).fill("ccbill-main")
       await dialog.getByLabel("Client account number").fill("945280")
-      await dialog.getByLabel("Client subaccount").fill("0000")
-      await dialog.locator('input[name="salt"]').fill("salt_secret")
+      await dialog.getByLabel("Subaccount number").first().fill("0000")
+      await dialog.locator('input[name="salt.0000"]').fill("salt_secret")
       await dialog.getByRole("button", { name: "Add PSP" }).click()
 
       await dialog.getByRole("heading", { name: "Set up webhooks" }).waitFor()
       assert.equal(
         (await dialog.getByTestId("psp-webhook-url").textContent())?.trim(),
-        "https://billing.example.com/v1/webhooks/ccbill/945280-0000/<webhook-token>"
+        "https://billing.example.com/v1/webhooks/ccbill/945280/<webhook-token>"
       )
       assert.equal(await dialog.locator('input[name="webhook_token"]').count(), 0)
       await dialog.getByTestId("ccbill-generate-webhook-token").waitFor()

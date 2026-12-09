@@ -342,8 +342,9 @@ func TestSignalRules(t *testing.T) {
 		})
 		dataLink.SetClock(a.clock.Now)
 		psp, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", billing.CreatePSPParams{Key: "ccbill", Rail: billing.RailCCBill, Environment: billing.EnvironmentSandbox,
-			PSPAccount:  billing.PSPAccount{ClientAccnum: fmt.Sprintf("%06d", 100000+rand.IntN(900000)), ClientSubacc: "0001"},
-			Credentials: map[string]string{"salt": "critical-ccbill-salt", "datalink_username": "critical-datalink", "datalink_password": "critical-datalink-password"}})
+			PSPAccount:  billing.PSPAccount{ClientAccnum: fmt.Sprintf("%06d", 100000+rand.IntN(900000))},
+			Subaccounts: []billing.CCBillSubaccountParams{{Subaccount: "0001", Default: true, Salt: ptr("critical-ccbill-salt")}},
+			Credentials: map[string]string{"datalink_username": "critical-datalink", "datalink_password": "critical-datalink-password"}})
 		require.NoError(t, err)
 		fleet := quietFleet(t, a.world)
 		silent := func(state billing.IncidentStatus) []billing.Incident {

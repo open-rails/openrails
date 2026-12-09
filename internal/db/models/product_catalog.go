@@ -235,6 +235,9 @@ const (
 	RailKeyPlanID                  = "plan_id"
 	RailKeyProvider                = "provider"
 	RailKeyCCBillFlexID            = "flex_id"
+	// RailKeyCCBillClientSubacc optionally pins a price's FlexForm checkout
+	// to a specific CCBill subaccount on its PSP instead of the default.
+	RailKeyCCBillClientSubacc = "client_subacc"
 	// RailKeyCCBillRecurringBillingOption is CCBill's price/product/plan identity —
 	// the "Recurring Billing Option" id (a zero-padded numeric, e.g.
 	// "0000042836"). It is DISTINCT from the FlexForm (flex_id, the hosted
@@ -298,6 +301,13 @@ func (p *Price) HasRail(rail Rail) bool {
 func (p *Price) GetCCBillFlexID() (flexID string, ok bool) {
 	flexID = strings.TrimSpace(p.PSPLinkForRail(RailCCBill)[RailKeyCCBillFlexID])
 	return flexID, flexID != ""
+}
+
+// GetCCBillClientSubacc returns the explicit CCBill subaccount bound on the
+// price, when set (empty means use the PSP's default_subaccount).
+func (p *Price) GetCCBillClientSubacc() (subacc string, ok bool) {
+	subacc = strings.TrimSpace(p.PSPLinkForRail(RailCCBill)[RailKeyCCBillClientSubacc])
+	return subacc, subacc != ""
 }
 
 // GetCCBillRecurringBillingOption returns the CCBill Recurring Billing Option id

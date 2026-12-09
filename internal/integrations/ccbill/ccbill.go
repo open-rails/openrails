@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/open-rails/openrails/internal/config"
@@ -38,6 +39,8 @@ type FlexFormResponse struct {
 
 type CCBillClient struct {
 	config          *config.CCBillConfig
+	subaccount      string
+	salt            string
 	flexFormBaseURL string
 	// ReadOnly signs no FlexForm: a signed link lets CCBill charge the
 	// customer, so none is made while the merchant writes nothing.
@@ -64,11 +67,31 @@ const (
 // ErrMissingSalt refuses a FlexForm client without its signing salt.
 var ErrMissingSalt = rails.Sentinel("ccbill salt is required to sign FlexForm links", rails.ErrMissingSalt)
 
-// NewClient creates a CCBill client; a sandbox PSP (cfg.Sandbox) uses
-// sandbox-api.ccbill.com over api.ccbill.com.
+// NewClient creates a CCBill FlexForm client for cfg's default subaccount;
+// a sandbox PSP (cfg.Sandbox) uses sandbox-api.ccbill.com over api.ccbill.com.
 func NewClient(cfg *config.CCBillConfig) (*CCBillClient, error) {
+	return NewClientForSubaccount(cfg, "")
+}
+
+// NewClientForSubaccount creates a CCBill FlexForm client bound to subacc
+// (or cfg.DefaultSubaccount when empty) and its corresponding per-subaccount salt.
+func NewClientForSubaccount(cfg *config.CCBillConfig, subacc string) (*CCBillClient, error) {
 	cfg = requireConfig(cfg)
-	if strings.TrimSpace(cfg.Salt) == "" {
+	subacc = strings.TrimSpace(subacc)
+	if subacc == "" {
+		subacc = strings.TrimSpace(cfg.DefaultSubaccount)
+	}
+	if subacc == "" && len(cfg.Subaccounts) == 1 {
+		subacc = strings.TrimSpace(cfg.Subaccounts[0])
+	}
+	if subacc == "" {
+		return nil, fmt.Errorf("ccbill subaccount is required to sign FlexForm links")
+	}
+	if len(cfg.Subaccounts) > 0 && !slices.Contains(cfg.Subaccounts, subacc) {
+		return nil, fmt.Errorf("ccbill subaccount %q is not configured for account %s", subacc, cfg.ClientAccNum)
+	}
+	salt := cfg.SaltFor(subacc)
+	if salt == "" {
 		return nil, ErrMissingSalt
 	}
 
@@ -79,8 +102,15 @@ func NewClient(cfg *config.CCBillConfig) (*CCBillClient, error) {
 
 	return &CCBillClient{
 		config:          cfg,
+		subaccount:      subacc,
+		salt:            salt,
 		flexFormBaseURL: strings.TrimRight(baseURL, "/"),
 	}, nil
+}
+
+// Subaccount returns the CCBill subaccount this FlexForm client signs for.
+func (c *CCBillClient) Subaccount() string {
+	return c.subaccount
 }
 
 // GenerateFlexFormURL builds a signed FlexForm subscription pay URL.
@@ -127,7 +157,7 @@ func (c *CCBillClient) computeSignature(query url.Values) string {
 // inbound callback. Callbacks authenticate by source IP plus the armed
 // clientAccnum/clientSubacc match.
 func (c *CCBillClient) createSignatureInput(params url.Values) string {
-	return params.Get("username") + c.config.Salt
+	return params.Get("username") + c.salt
 }
 
 // GenerateUpgradeFlexFormURLParams contains parameters for generating CCBill upgrade FlexForm URLs
@@ -184,7 +214,7 @@ func validateFlexFormIdentity(username, email, flexID string) error {
 func (c *CCBillClient) baseFlexFormQuery(username, email, currencyCode string) url.Values {
 	q := url.Values{
 		"clientAccnum": {c.config.ClientAccNum},
-		"clientSubacc": {c.config.ClientSubAcc},
+		"clientSubacc": {c.subaccount},
 		"language":     {defaultLanguage},
 		"currencyCode": {currencyCode},
 		"email":        {email},
@@ -203,8 +233,11 @@ func (c *CCBillClient) flexFormResponse(flexID string, query url.Values) *FlexFo
 // integer (912…). Every CCBill transaction id OpenRails keeps is so spelled.
 // SaleSubscriptionKey is the payment metadata naming the CCBill subscription
 // a FlexForm sale opened: a sale held for refund has no subscription of its
-// own, and its refund targets that one.
-const SaleSubscriptionKey = "rail_subscription_id"
+// own, and its refund targets that one. SaleSubaccountKey names its subaccount.
+const (
+	SaleSubscriptionKey = "rail_subscription_id"
+	SaleSubaccountKey   = "client_subacc"
+)
 
 func TransactionID(id string) string {
 	id = strings.TrimSpace(id)

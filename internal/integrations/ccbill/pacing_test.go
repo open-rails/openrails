@@ -51,7 +51,7 @@ func TestLiveDataLinkTakesOneRequestAnHour(t *testing.T) {
 	t.Cleanup(dataLink.Close)
 	dataLink.SetClock(clock)
 	client := func(sandbox bool) *ccbill.DataLinkClient {
-		c := ccbill.NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{ClientAccNum: "945280", ClientSubAcc: "0001", DataLinkUsername: "u", DataLinkPassword: "p", Sandbox: sandbox})
+		c := ccbill.NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{ClientAccNum: "945280", Subaccounts: []string{"0001"}, DataLinkUsername: "u", DataLinkPassword: "p", Sandbox: sandbox})
 		c.BaseURL, c.Pacing = dataLink.URL(), ccbill.Pacing{Slots: &slots{next: map[string]time.Time{}}, Now: clock}
 		return c
 	}
@@ -109,7 +109,7 @@ func TestLiveDataLinkWaitsTheHourOnAFractionalClock(t *testing.T) {
 	dataLink := ccbillmock.New()
 	t.Cleanup(dataLink.Close)
 	dataLink.SetClock(clock)
-	live := ccbill.NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{ClientAccNum: "945280", ClientSubAcc: "0001", DataLinkUsername: "u", DataLinkPassword: "p"})
+	live := ccbill.NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{ClientAccNum: "945280", Subaccounts: []string{"0001"}, DataLinkUsername: "u", DataLinkPassword: "p"})
 	live.BaseURL, live.Pacing = dataLink.URL(), ccbill.Pacing{Slots: abusestate.New(slog.New(slog.DiscardHandler), nil), Now: clock}
 	if _, err := live.FetchActiveMembers(t.Context()); err != nil {
 		t.Fatal(err)

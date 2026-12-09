@@ -126,10 +126,11 @@ func TestWebhooksForArchivedPSPsReturnIgnoredWithZeroOutboundCalls(t *testing.T)
 				Value: merchantdocs.PSP{
 					Rail:        "ccbill",
 					Environment: "sandbox",
-					AccountID:   "945280-0001",
+					AccountID:   "945280",
 					Archived:    true,
+					Settings:    map[string]any{"subaccounts": []string{"0001"}, "default_subaccount": "0001"},
 					Secrets: map[string]string{
-						"salt":          "ccbill_salt_arch_1",
+						"salt.0001":     "ccbill_salt_arch_1",
 						"webhook_token": ccbillToken,
 					},
 				},
@@ -222,10 +223,10 @@ func TestWebhooksForArchivedPSPsReturnIgnoredWithZeroOutboundCalls(t *testing.T)
 
 	t.Run("CCBill webhook", func(t *testing.T) {
 		body := []byte(`clientAccnum=945280&clientSubacc=0001&subscriptionId=sub_cc_1&transactionId=tx_cc_1`)
-		req := httptest.NewRequest(http.MethodPost, "/v1/webhooks/ccbill/945280-0001/"+ccbillToken+"?eventType=RenewalSuccess", bytes.NewReader(body))
+		req := httptest.NewRequest(http.MethodPost, "/v1/webhooks/ccbill/945280/"+ccbillToken+"?eventType=RenewalSuccess", bytes.NewReader(body))
 		req.RemoteAddr = "64.38.212.10:12345"
 		req.SetPathValue("rail", "ccbill")
-		req.SetPathValue("account_id", "945280-0001")
+		req.SetPathValue("account_id", "945280")
 		req.SetPathValue("token", ccbillToken)
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		rec := httptest.NewRecorder()

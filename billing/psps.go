@@ -124,10 +124,8 @@ type PSPAccount struct {
 	GatewayID string `json:"gateway_id,omitempty"`
 	// AccountID is a Stripe PSP's account, acct_….
 	AccountID string `json:"account_id,omitempty"`
-	// ClientAccnum and ClientSubacc are a CCBill PSP's account and
-	// subaccount numbers.
+	// ClientAccnum is a CCBill PSP's client account number.
 	ClientAccnum string `json:"client_accnum,omitempty"`
-	ClientSubacc string `json:"client_subacc,omitempty"`
 	// Treasury is a Solana PSP's account: the address every payment to the
 	// merchant lands in.
 	Treasury string `json:"treasury,omitempty"`
@@ -135,13 +133,32 @@ type PSPAccount struct {
 
 // Fields are the account's fields by name.
 func (a PSPAccount) Fields() map[string]string {
-	return map[string]string{"gateway_id": a.GatewayID, "account_id": a.AccountID, "client_accnum": a.ClientAccnum, "client_subacc": a.ClientSubacc, "treasury": a.Treasury}
+	return map[string]string{"gateway_id": a.GatewayID, "account_id": a.AccountID, "client_accnum": a.ClientAccnum, "treasury": a.Treasury}
+}
+
+// CCBillSubaccount describes one configured subaccount on a CCBill PSP.
+// Salt values are write-only and never returned.
+type CCBillSubaccount struct {
+	Subaccount     string `json:"subaccount"`
+	Default        bool   `json:"default"`
+	SaltConfigured bool   `json:"salt_configured"`
+}
+
+// CCBillSubaccountParams configures one subaccount on a CCBill PSP during
+// CreatePSP or UpdatePSP. On UpdatePSP, omitting Salt (nil) with ClearSalt
+// false preserves an existing salt; setting Salt writes or rotates it;
+// setting ClearSalt removes it. Salt and ClearSalt cannot both be set.
+type CCBillSubaccountParams struct {
+	Subaccount string  `json:"subaccount"`
+	Default    bool    `json:"default,omitempty"`
+	Salt       *string `json:"salt,omitempty"`
+	ClearSalt  bool    `json:"clear_salt,omitempty"`
 }
 
 // PSPFields are a PSP's own non-secret fields. A rail takes its own:
 // gateway_id, card_vault, tokenization_key and tokenization_url on nmi;
-// account_id and publishable_key on stripe; client_accnum, client_subacc and
-// datalink_account_level on ccbill; treasury on solana.
+// account_id and publishable_key on stripe; client_accnum and subaccounts on
+// ccbill; treasury on solana.
 type PSPFields struct {
 	PSPAccount
 	// CardVault is where the PSP stores the cards it takes: a declared
@@ -154,10 +171,10 @@ type PSPFields struct {
 	TokenizationURL string `json:"tokenization_url,omitempty"`
 	// PublishableKey is Stripe's public key for embedded Elements.
 	PublishableKey string `json:"publishable_key,omitempty"`
-	// DataLinkAccountLevel reports whether a CCBill PSP authenticates DataLink
-	// with an account-level (All subaccounts) user instead of a subaccount-bound
-	// user.
-	DataLinkAccountLevel bool `json:"datalink_account_level,omitempty"`
+	// Subaccounts lists the CCBill subaccounts managed under this account,
+	// marking which one is the default checkout subaccount and whether each has
+	// a FlexForm salt configured.
+	Subaccounts []CCBillSubaccount `json:"subaccounts,omitempty"`
 }
 
 // PSPCredential is one credential slot of a PSP: its state, never its value.
@@ -182,10 +199,9 @@ type PSPListParams struct {
 
 // CreatePSPParams arms a new PSP. Its rail decides its fields: its account
 // fields (RailDefinition.AccountFields), and the settings nmi
-// (tokenization_key), stripe (publishable_key) and ccbill
-// (datalink_account_level) take. Environment is the
-// rail's own; omitted, its real-money one. Credentials are write-only
-// and are checked with the provider, against the environment, before
+// (tokenization_key), stripe (publishable_key) and ccbill (subaccounts) take.
+// Environment is the rail's own; omitted, its real-money one. Credentials are
+// write-only and are checked with the provider, against the environment, before
 // anything is stored. The new PSP takes no new payments until UpdatePSP turns
 // TakesNewPayments on. Repeating a create that took effect returns the PSP it
 // made.
@@ -197,17 +213,18 @@ type CreatePSPParams struct {
 	// CardStorageOptions; empty keeps them in its own vault.
 	CardVault string `json:"card_vault,omitempty"`
 	PSPAccount
-	TokenizationKey      string            `json:"tokenization_key,omitempty"`
-	PublishableKey       string            `json:"publishable_key,omitempty"`
-	DataLinkAccountLevel bool              `json:"datalink_account_level,omitempty"`
-	Credentials          map[string]string `json:"credentials"`
+	TokenizationKey string                   `json:"tokenization_key,omitempty"`
+	PublishableKey  string                   `json:"publishable_key,omitempty"`
+	Subaccounts     []CCBillSubaccountParams `json:"subaccounts,omitempty"`
+	Credentials     map[string]string        `json:"credentials"`
 }
 
 // UpdatePSPParams changes a PSP's public keys, updates a Solana PSP's treasury
-// wallet address, rotates or clears its credentials, or archives/restores it.
-// ExpectedRevision, when set, is the revision the caller read: a PSP changed
-// since is refused with revision_mismatch. Omitted credentials and keys keep
-// their values; an empty key removes it.
+// wallet address, rotates or clears its credentials, updates CCBill subaccounts
+// and per-subaccount salts, or archives/restores it. ExpectedRevision, when
+// set, is the revision the caller read: a PSP changed since is refused with
+// revision_mismatch. Omitted credentials and keys keep their values; an empty
+// key removes it.
 type UpdatePSPParams struct {
 	ExpectedRevision *int64 `json:"expected_revision"`
 	// Treasury changes a Solana PSP's treasury wallet address (the Solana
@@ -217,15 +234,15 @@ type UpdatePSPParams struct {
 	// One-time payments use the new wallet immediately; existing subscriptions
 	// keep renewing on their published on-chain plans, and existing recurring
 	// Solana prices need new plans published for the new wallet.
-	Treasury             *string           `json:"treasury,omitempty"`
-	TokenizationKey      *string           `json:"tokenization_key,omitempty"`
-	PublishableKey       *string           `json:"publishable_key,omitempty"`
-	DataLinkAccountLevel *bool             `json:"datalink_account_level,omitempty"`
-	Credentials          map[string]string `json:"credentials"`
+	Treasury        *string                  `json:"treasury,omitempty"`
+	TokenizationKey *string                  `json:"tokenization_key,omitempty"`
+	PublishableKey  *string                  `json:"publishable_key,omitempty"`
+	Subaccounts     []CCBillSubaccountParams `json:"subaccounts,omitempty"`
+	Credentials     map[string]string        `json:"credentials"`
 	// ClearCredentials removes stored Vault credential values for the named
 	// merchant-writable slots without archiving the PSP. Omitted slots keep
 	// their values. Clearing a required account credential (security_key,
-	// secret_key, salt) transitions the PSP back to not_configured, turns
+	// secret_key) transitions the PSP back to not_configured, turns
 	// takes_new_payments off, and pauses provider reads and writes until new
 	// credentials are saved. Clearing a webhook signing secret or token stops
 	// webhook verification (retiring any active overlap) and unbinds any
@@ -264,8 +281,8 @@ type RailDefinition struct {
 	Rail        Rail   `json:"rail"`
 	DisplayName string `json:"display_name"`
 	// AccountFields name a PSP's account in the rail's own terms: gateway_id
-	// on nmi, account_id on stripe, client_accnum and client_subacc on
-	// ccbill, treasury on solana. A create requires each.
+	// on nmi, account_id on stripe, client_accnum on ccbill, treasury on
+	// solana. A create requires each.
 	AccountFields []string `json:"account_fields"`
 	// Fields are the other PSP fields a create takes.
 	Fields         []string `json:"fields"`

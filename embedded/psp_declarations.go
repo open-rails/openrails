@@ -1,6 +1,9 @@
 package embedded
 
 import (
+	"slices"
+	"strings"
+
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/rails"
@@ -121,10 +124,12 @@ func (p StripePSP) PSPConfig() billing.PSPConfig {
 
 // CCBillPSP declares a PSP on the ccbill rail.
 type CCBillPSP struct {
-	// ClientAccnum and ClientSubacc are the CCBill account and subaccount
-	// numbers, like 945280 and 0000: the PSP's account.
+	// ClientAccnum is the CCBill client account number, like 945280: the PSP's account.
 	ClientAccnum string `psp:"client_accnum"`
-	ClientSubacc string `psp:"client_subacc"`
+	// Subaccounts are the CCBill subaccount numbers managed under this account, like 0000 and 0001.
+	Subaccounts []string `psp:"subaccounts"`
+	// DefaultSubaccount is the subaccount used for new FlexForm checkouts; omitted when Subaccounts has one entry.
+	DefaultSubaccount string `psp:"default_subaccount"`
 	// Environment is live (the default) or sandbox (CCBill's sandbox).
 	Environment billing.Environment `psp:"environment"`
 	// Archived drains the PSP: its subscriptions stay, it takes no new work.
@@ -133,9 +138,9 @@ type CCBillPSP struct {
 	// its subscriptions still renew.
 	TakesNewPayments *bool `psp:"takes_new_payments"`
 
-	// Salt signs FlexForm links and verifies their callbacks.
-	Salt string `psp:"secrets.salt,required"`
-	// DatalinkUsername is the DataLink user OpenRails reads transactions as.
+	// Salts maps subaccount numbers to their optional FlexForm salts, stored as secrets.salt.<subaccount>.
+	Salts map[string]string `psp:"secrets.salt.<subaccount>"`
+	// DatalinkUsername is the account-level (All subaccounts) DataLink user OpenRails reads transactions as.
 	DatalinkUsername string `psp:"secrets.datalink_username"`
 	// DatalinkPassword is the DataLink user's password.
 	DatalinkPassword string `psp:"secrets.datalink_password"`
@@ -149,9 +154,6 @@ type CCBillPSP struct {
 	// while the URL in CCBill is changed; a wrong token is always refused.
 	// Unset is true.
 	RequireWebhookToken *bool `psp:"require_webhook_token"`
-	// DataLinkAccountLevel configures DataLink to authenticate with an
-	// account-level (All subaccounts) user instead of a subaccount-bound user.
-	DataLinkAccountLevel bool `psp:"datalink_account_level"`
 	// DisputeRatioLimit is the acquirer's limit on chargebacks over settled
 	// sales in a month, as a percentage ("0.9%"): monitored like a card
 	// network's program. "" declares none.
@@ -160,21 +162,31 @@ type CCBillPSP struct {
 
 // PSPConfig returns the declaration.
 func (p CCBillPSP) PSPConfig() billing.PSPConfig {
+	secrets := map[string]string{
+		"datalink_username": p.DatalinkUsername,
+		"datalink_password": p.DatalinkPassword,
+		"webhook_token":     p.WebhookToken,
+	}
+	for subacc, salt := range p.Salts {
+		subacc = strings.TrimSpace(subacc)
+		if subacc != "" && salt != "" {
+			secrets[rails.CCBillSubaccountSaltKey(subacc)] = salt
+		}
+	}
+	settings := map[string]any{
+		"default_subaccount":    p.DefaultSubaccount,
+		"require_webhook_token": optional(p.RequireWebhookToken),
+		"dispute_ratio_limit":   p.DisputeRatioLimit,
+	}
+	if len(p.Subaccounts) > 0 {
+		settings["subaccounts"] = slices.Clone(p.Subaccounts)
+	}
 	return billing.PSPConfig{
 		Rail: billing.RailCCBill, Environment: p.Environment, Archived: p.Archived, TakesNewPayments: p.TakesNewPayments,
-		AccountID: rails.Account(models.RailCCBill, map[string]string{"client_accnum": p.ClientAccnum, "client_subacc": p.ClientSubacc}),
-		Secrets: secretSlots(map[string]string{
-			"salt":              p.Salt,
-			"datalink_username": p.DatalinkUsername,
-			"datalink_password": p.DatalinkPassword,
-			"webhook_token":     p.WebhookToken,
-		}),
+		AccountID:              rails.Account(models.RailCCBill, map[string]string{"client_accnum": p.ClientAccnum}),
+		Secrets:                secretSlots(secrets),
 		RetiringWebhookSecrets: p.RetiringWebhookSecrets,
-		Settings: settingSlots(map[string]any{
-			"require_webhook_token":  optional(p.RequireWebhookToken),
-			"datalink_account_level": optionalFlag(p.DataLinkAccountLevel),
-			"dispute_ratio_limit":    p.DisputeRatioLimit,
-		}),
+		Settings:               settingSlots(settings),
 	}
 }
 
@@ -213,14 +225,6 @@ func optional(v *bool) any {
 		return ""
 	}
 	return *v
-}
-
-// optionalFlag is a false default-off flag as an omitted key.
-func optionalFlag(v bool) any {
-	if !v {
-		return ""
-	}
-	return true
 }
 
 func secretSlots(slots map[string]string) map[string]string {

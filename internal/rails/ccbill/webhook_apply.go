@@ -373,38 +373,90 @@ func (s *CCBillWebhookService) HandleCCBillWebhook(ctx context.Context) error {
 }
 
 func (s *CCBillWebhookService) handleCCBillWebhookDispatch(ctx context.Context) error {
+	var err error
 	switch s.Data.EventType {
 	case EventTypeNewSaleSuccess:
-		return s.handleNewSaleSuccess(ctx)
+		err = s.handleNewSaleSuccess(ctx)
 	case EventTypeNewSaleFailure:
-		return s.handleNewSaleFailure(ctx)
+		err = s.handleNewSaleFailure(ctx)
 	case EventTypeRenewalSuccess:
-		return s.handleRenewalSuccess(ctx)
+		err = s.handleRenewalSuccess(ctx)
 	case EventTypeRenewalFailure:
-		return s.handleRenewalFailure(ctx)
+		err = s.handleRenewalFailure(ctx)
 	case EventTypeUpgradeSuccess:
-		return s.handleUpgradeSuccess(ctx)
+		err = s.handleUpgradeSuccess(ctx)
 	case EventTypeUpgradeFailure:
-		return s.handleUpgradeFailure(ctx)
+		err = s.handleUpgradeFailure(ctx)
 	case EventTypeCancellation:
-		return s.handleCancel(ctx)
+		err = s.handleCancel(ctx)
 	case EventTypeExpiration:
-		return s.handleExpiration(ctx)
+		err = s.handleExpiration(ctx)
 	case EventTypeBillingDateChange:
-		return s.handleBillingDateChange(ctx)
+		err = s.handleBillingDateChange(ctx)
 	case EventTypeCustomerDataUpdate:
-		return s.handleCustomerDataUpdate(ctx)
+		err = s.handleCustomerDataUpdate(ctx)
 	case EventTypeUserReactivation:
-		return s.handleUserReactivation(ctx)
+		err = s.handleUserReactivation(ctx)
 	case EventTypeRefund:
-		return s.handleRefund(ctx)
+		err = s.handleRefund(ctx)
 	case EventTypeVoid:
-		return s.handleVoid(ctx)
+		err = s.handleVoid(ctx)
 	case EventTypeChargeback:
-		return s.handleChargeback(ctx)
+		err = s.handleChargeback(ctx)
 	default:
 		s.Log.WarnContext(ctx, "Unsupported CCBill webhook event type", "rail", "ccbill", "event_type", s.Data.EventType)
 		return webhooks.MarkWebhookErrorNonRetryable(fmt.Errorf("unsupported event type: %s", s.Data.EventType))
+	}
+	if err != nil {
+		return err
+	}
+	s.persistWebhookSubacc(ctx)
+	return nil
+}
+
+// persistWebhookSubacc records the webhook payload's validated clientSubacc in
+// billing.subscriptions.rail_state["client_subacc"] for any local CCBill
+// subscription referenced by the event. Best-effort so a lookup miss on a
+// non-subscription event (e.g. failed sale or held refund) never fails delivery.
+func (s *CCBillWebhookService) persistWebhookSubacc(ctx context.Context) {
+	if s.DB == nil || s.SubscriptionRepo == nil {
+		return
+	}
+	var refs struct {
+		ClientSubacc      string `json:"clientSubacc"`
+		SubscriptionID    string `json:"subscriptionId"`
+		NewSubscriptionID string `json:"newSubscriptionId"`
+	}
+	if err := json.Unmarshal(s.Data.EventBody, &refs); err != nil {
+		return
+	}
+	subacc := strings.TrimSpace(refs.ClientSubacc)
+	if subacc == "" {
+		return
+	}
+	now := s.now()
+	seen := map[string]struct{}{}
+	for _, rawID := range []string{refs.SubscriptionID, refs.NewSubscriptionID} {
+		railSubID := strings.TrimSpace(rawID)
+		if railSubID == "" {
+			continue
+		}
+		if _, dup := seen[railSubID]; dup {
+			continue
+		}
+		seen[railSubID] = struct{}{}
+		sub, err := s.SubscriptionRepo.GetByPSPSubscriptionID(ctx, string(models.RailCCBill), railSubID)
+		if err != nil || sub == nil || sub.CCBillSubacc() == subacc {
+			continue
+		}
+		if _, err := s.DB.Gen(ctx).SetSubscriptionCCBillSubacc(ctx, gen.SetSubscriptionCCBillSubaccParams{
+			MerchantID: sub.MerchantID,
+			ID:         sub.ID,
+			Subacc:     subacc,
+			Now:        now,
+		}); err != nil && s.Log != nil {
+			s.Log.WarnContext(ctx, "ccbill webhook: failed to persist client_subacc in rail_state", "subscription_id", sub.ID, "err", err)
+		}
 	}
 }
 
@@ -525,7 +577,8 @@ func (s *CCBillWebhookService) settleInvoiceSale(ctx context.Context, attemptID 
 		return &payments.CCBillSaleUnhonored{Reason: "terms_mismatch", Detail: err.Error()}
 	}
 	sale := payments.CCBillSale{
-		SubscriptionID: strings.TrimSpace(data.SubscriptionID), TransactionID: strings.TrimSpace(data.TransactionID), Username: strings.TrimSpace(data.Username),
+		SubscriptionID: strings.TrimSpace(data.SubscriptionID), ClientSubacc: strings.TrimSpace(data.ClientSubacc),
+		TransactionID: strings.TrimSpace(data.TransactionID), Username: strings.TrimSpace(data.Username),
 		FlexID: strings.TrimSpace(data.FlexID), RecurringBillingOptionID: strings.TrimSpace(data.SubscriptionTypeID),
 		Currency: currency, InitialMinor: int64(initial), SoldAt: ccbillEventPurchasedAt(data.Timestamp),
 		Card: models.ParseCard(data.CardType, data.Last4, ""),

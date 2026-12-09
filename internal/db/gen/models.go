@@ -1877,7 +1877,7 @@ type BillingPsp struct {
 	Key         string
 	Rail        string
 	Environment string
-	// Declared account on the rail (Stripe acct_, NMI gateway id, CCBill account-subaccount, Solana signer address).
+	// Declared account on the rail (Stripe acct_, NMI gateway id, CCBill client account number, Solana signer address).
 	AccountID              string
 	CredentialsValidatedAt *time.Time
 	WebhookEndpointID      *string
@@ -2189,7 +2189,7 @@ type BillingSubscription struct {
 	TermsCadenceMonths *int32
 	TermsAnchorAt      *time.Time
 	TermsDueAt         *time.Time
-	// What its rail needs beyond rail_subscription_id: a Solana subscription's subscriber wallet (subscriber_wallet) and its plan's creation time when it subscribed (plan_created_at, which a plan recreated at the same address no longer matches). Its plan, owner, treasury and mint are its price's Solana binding; its rail_subscription_id is the subscription's program account.
+	// What its rail needs beyond rail_subscription_id: a CCBill subscription's subaccount (client_subacc); a Solana subscription's subscriber wallet (subscriber_wallet) and its plan's creation time when it subscribed (plan_created_at, which a plan recreated at the same address no longer matches). Its plan, owner, treasury and mint are its price's Solana binding; its rail_subscription_id is the subscription's program account.
 	RailState          []byte
 	PendingFromPriceID *uuid.UUID
 	// With the other pending_ columns, a customer's or staff's price or seat change waiting for the subscription's first renewal on or after pending_effective_at (pending_quantity NULL keeps the seats), scheduled at pending_at. It applies only while the subscription still bills pending_from_price_id. Scheduling, canceling and applying it are pending_change subscription changes. A price migration's moves are its rule's, never here.

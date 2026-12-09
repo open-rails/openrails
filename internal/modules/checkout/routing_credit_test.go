@@ -79,7 +79,7 @@ func TestRailSkipReasonRecurringCreditGrant(t *testing.T) {
 	stripeCfg := &config.ResolvedPSP{Stripe: &config.StripeRailConfig{SecretKey: "sk_test"}}
 	nmiCfg := &config.ResolvedPSP{NMI: &config.NMIRailConfig{SecurityKey: "nmi_test"}}
 	solanaCfg := &config.ResolvedPSP{Solana: &config.SolanaRailConfig{Tokens: map[string]config.TokenConfig{"USDC": {}}}}
-	ccbillCfg := &config.ResolvedPSP{CCBill: &config.CCBillRailConfig{Salt: "salt_test"}}
+	ccbillCfg := &config.ResolvedPSP{CCBill: &config.CCBillRailConfig{Subaccounts: []string{"0000"}, DefaultSubaccount: "0000", Salts: map[string]string{"0000": "salt_test"}}}
 
 	stripeTarget := railTarget{PSP: "stripe", Rail: string(models.RailStripe), Scope: &merchants.PSPScope{ID: stripePSPID, Key: "stripe", Rail: string(models.RailStripe)}}
 	nmiTarget := railTarget{PSP: "nmi", Rail: string(models.RailNMI), Scope: &merchants.PSPScope{ID: nmiPSPID, Key: "nmi", Rail: string(models.RailNMI)}}

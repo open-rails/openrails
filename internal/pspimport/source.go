@@ -62,8 +62,11 @@ type SubscriptionData struct {
 	Inferred   bool       `json:"inferred,omitempty"`
 	LastPaidAt *time.Time `json:"last_paid_at,omitempty"`
 	// MethodRef is the saved card the provider bills, when it names one.
-	MethodRef string          `json:"method_ref,omitempty"`
-	Evidence  json.RawMessage `json:"evidence,omitempty"`
+	MethodRef string `json:"method_ref,omitempty"`
+	// Subaccount is the CCBill subaccount observed on ACTIVEMEMBERS or DataLink
+	// exports, persisted into billing.subscriptions.rail_state["client_subacc"].
+	Subaccount string          `json:"subaccount,omitempty"`
+	Evidence   json.RawMessage `json:"evidence,omitempty"`
 	// Remote is the subscription as a pull reads it.
 	Remote *reconcile.RemoteSubscription `json:"remote,omitempty"`
 }

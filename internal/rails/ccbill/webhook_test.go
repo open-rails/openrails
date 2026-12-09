@@ -48,11 +48,11 @@ func TestDeclaredSourceAdmitsOnlyAnAccountProvenNotLive(t *testing.T) {
 // refuses every declared source and still admits CCBill's own ranges.
 func TestSourceGateFailsClosedWithoutMerchants(t *testing.T) {
 	r := New(Deps{WebhookSources: []string{"127.0.0.1/32"}})
-	refusal := r.AllowSource(t.Context(), rails.WebhookRequest{RouteAccountID: "999999-0000", ClientIP: "127.0.0.1"})
+	refusal := r.AllowSource(t.Context(), rails.WebhookRequest{RouteAccountID: "999999", ClientIP: "127.0.0.1"})
 	if refusal == nil || refusal.Code != billing.CodeResourceAccessDenied {
 		t.Fatalf("declared source admitted without a probe: %+v", refusal)
 	}
-	if refusal := r.AllowSource(t.Context(), rails.WebhookRequest{RouteAccountID: "999999-0000", ClientIP: "64.38.212.10"}); refusal != nil {
+	if refusal := r.AllowSource(t.Context(), rails.WebhookRequest{RouteAccountID: "999999", ClientIP: "64.38.212.10"}); refusal != nil {
 		t.Fatalf("CCBill's range refused: %+v", refusal)
 	}
 }

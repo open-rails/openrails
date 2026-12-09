@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 )
 
@@ -30,7 +31,7 @@ func TestResolvePSPUpdateDoc(t *testing.T) {
 		next, held, cas, hasHeldDoc, err := resolvePSPUpdateDoc(missingScope, nil, billing.UpdatePSPParams{
 			Archived:         &unarchive,
 			ExpectedRevision: &rev0,
-		})
+		}, nil)
 		require.NoError(t, err)
 		require.False(t, hasHeldDoc)
 		require.Equal(t, int64(0), cas)
@@ -45,18 +46,57 @@ func TestResolvePSPUpdateDoc(t *testing.T) {
 	t.Run("synthesizes missing Vault doc when expected_revision is omitted", func(t *testing.T) {
 		next, _, cas, hasHeldDoc, err := resolvePSPUpdateDoc(missingScope, nil, billing.UpdatePSPParams{
 			Archived: &unarchive,
-		})
+		}, nil)
 		require.NoError(t, err)
 		require.False(t, hasHeldDoc)
 		require.Equal(t, int64(0), cas)
 		require.Equal(t, "gw_missing_1", next.AccountID)
 	})
 
+	t.Run("synthesizes CCBill subaccounts from observed subscriptions or defaults to 0000", func(t *testing.T) {
+		ccbillScope := PSPScope{
+			ID:          uuid.New(),
+			Key:         "ccbill-main",
+			Rail:        "ccbill",
+			Environment: "live",
+			AccountID:   "945280",
+			Archived:    true,
+			Revision:    0,
+		}
+		// With recorded subscription subaccounts: deduplicated and sorted, passes validatePSPDocument.
+		next, _, cas, hasHeldDoc, err := resolvePSPUpdateDoc(ccbillScope, nil, billing.UpdatePSPParams{
+			Archived:         &unarchive,
+			ExpectedRevision: &rev0,
+		}, func() ([]string, error) {
+			return []string{"0002", "0001", "0002", "invalid"}, nil
+		})
+		require.NoError(t, err)
+		require.False(t, hasHeldDoc)
+		require.Equal(t, int64(0), cas)
+		require.Equal(t, []string{"0001", "0002"}, next.Settings[config.CCBillSubaccountsKey])
+		require.Equal(t, "0001", next.Settings[config.CCBillDefaultSubaccountKey])
+		next.Archived = false
+		require.NoError(t, validatePSPDocument("ccbill-main", next, merchantdocs.Set{}))
+
+		// Without recorded subscriptions: defaults to ["0000"] and passes validatePSPDocument.
+		nextDefault, _, _, _, err := resolvePSPUpdateDoc(ccbillScope, nil, billing.UpdatePSPParams{
+			Archived:         &unarchive,
+			ExpectedRevision: &rev0,
+		}, func() ([]string, error) {
+			return nil, nil
+		})
+		require.NoError(t, err)
+		require.Equal(t, []string{"0000"}, nextDefault.Settings[config.CCBillSubaccountsKey])
+		require.Equal(t, "0000", nextDefault.Settings[config.CCBillDefaultSubaccountKey])
+		nextDefault.Archived = false
+		require.NoError(t, validatePSPDocument("ccbill-main", nextDefault, merchantdocs.Set{}))
+	})
+
 	t.Run("refuses unarchive of missing Vault doc with nonzero expected_revision", func(t *testing.T) {
 		_, _, _, _, err := resolvePSPUpdateDoc(missingScope, nil, billing.UpdatePSPParams{
 			Archived:         &unarchive,
 			ExpectedRevision: &rev2,
-		})
+		}, nil)
 		require.ErrorIs(t, err, ErrRevisionMismatch)
 	})
 
@@ -66,20 +106,20 @@ func TestResolvePSPUpdateDoc(t *testing.T) {
 		_, _, _, _, err := resolvePSPUpdateDoc(superseded, nil, billing.UpdatePSPParams{
 			Archived:         &unarchive,
 			ExpectedRevision: &rev0,
-		})
+		}, nil)
 		require.ErrorIs(t, err, ErrPSPNotFound)
 	})
 
 	t.Run("refuses non-unarchive edits when Vault doc is missing", func(t *testing.T) {
 		_, _, _, _, err := resolvePSPUpdateDoc(missingScope, nil, billing.UpdatePSPParams{
 			Archived: &archive,
-		})
+		}, nil)
 		require.ErrorIs(t, err, ErrPSPNotFound)
 
 		on := true
 		_, _, _, _, err = resolvePSPUpdateDoc(missingScope, nil, billing.UpdatePSPParams{
 			TakesNewPayments: &on,
-		})
+		}, nil)
 		require.ErrorIs(t, err, ErrPSPNotFound)
 	})
 
@@ -97,7 +137,7 @@ func TestResolvePSPUpdateDoc(t *testing.T) {
 		_, _, _, _, err := resolvePSPUpdateDoc(missingScope, other, billing.UpdatePSPParams{
 			Archived:         &unarchive,
 			ExpectedRevision: &rev0,
-		})
+		}, nil)
 		require.ErrorIs(t, err, ErrPSPKeyTaken)
 	})
 
@@ -118,7 +158,7 @@ func TestResolvePSPUpdateDoc(t *testing.T) {
 		}
 		next, held, cas, hasHeldDoc, err := resolvePSPUpdateDoc(heldScope, docs, billing.UpdatePSPParams{
 			Archived: &unarchive,
-		})
+		}, nil)
 		require.NoError(t, err)
 		require.True(t, hasHeldDoc)
 		require.Equal(t, int64(4), cas)

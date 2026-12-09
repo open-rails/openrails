@@ -1855,12 +1855,12 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
       React.createElement(PSPWebhookSetup, {
         rail: "ccbill",
         publicUrl: "https://billing.example.com",
-        account: { client_accnum: "945280", client_subacc: "0000" },
+        account: { client_accnum: "945280" },
       })
     )
     assert.ok(
       ccbillHtml.includes(
-        "https://billing.example.com/v1/webhooks/ccbill/945280-0000/&lt;webhook-token&gt;"
+        "https://billing.example.com/v1/webhooks/ccbill/945280/&lt;webhook-token&gt;"
       )
     )
 
@@ -1956,9 +1956,8 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     assert.equal(
       buildPSPWebhookUrl("ccbill", "https://billing.example.com", {
         client_accnum: "945/280",
-        client_subacc: "00 00",
       }),
-      "https://billing.example.com/v1/webhooks/ccbill/945%2F280-00%2000/<webhook-token>"
+      "https://billing.example.com/v1/webhooks/ccbill/945%2F280/<webhook-token>"
     )
     assert.equal(
       buildPSPWebhookUrl("stripe", "https://billing.example.com", {
@@ -1987,10 +1986,10 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
       buildPSPWebhookUrl(
         "ccbill",
         "https://billing.example.com",
-        { client_accnum: "945280", client_subacc: "0000" },
+        { client_accnum: "945280" },
         generated1
       ),
-      `https://billing.example.com/v1/webhooks/ccbill/945280-0000/${generated1}`
+      `https://billing.example.com/v1/webhooks/ccbill/945280/${generated1}`
     )
 
     // 2a. Persisted active CCBill token (not just rotated): embeds full URL with calm CCBill Admin instructions (no amber rotated alert).
@@ -1998,14 +1997,14 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
       React.createElement(PSPWebhookSetup, {
         rail: "ccbill",
         publicUrl: "https://billing.example.com",
-        account: { client_accnum: "945280", client_subacc: "0000" },
+        account: { client_accnum: "945280" },
         ccbillToken: generated1,
         ccbillTokenConfigured: true,
       })
     )
     assert.ok(
       activeSetupHtml.includes(
-        `https://billing.example.com/v1/webhooks/ccbill/945280-0000/${generated1}`
+        `https://billing.example.com/v1/webhooks/ccbill/945280/${generated1}`
       )
     )
     assert.ok(
@@ -2023,7 +2022,7 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     )
     assert.ok(
       activeSetupHtml.includes(
-        "In CCBill Admin (Account Info › Sub Account Admin › select subaccount › Webhooks › Webhook URL, format: JSON), paste this Webhook URL and click Update."
+        "In CCBill Admin (Account Info › Sub Account Admin › Webhooks › Webhook URL, format: JSON), paste this Webhook URL into each configured subaccount and click Update."
       )
     )
 
@@ -2032,7 +2031,7 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
       React.createElement(PSPWebhookSetup, {
         rail: "ccbill",
         publicUrl: "https://billing.example.com",
-        account: { client_accnum: "945280", client_subacc: "0000" },
+        account: { client_accnum: "945280" },
         ccbillToken: generated2,
         ccbillTokenConfigured: true,
         ccbillTokenJustRotated: true,
@@ -2040,7 +2039,7 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     )
     assert.ok(
       rotatedSetupHtml.includes(
-        `https://billing.example.com/v1/webhooks/ccbill/945280-0000/${generated2}`
+        `https://billing.example.com/v1/webhooks/ccbill/945280/${generated2}`
       )
     )
     assert.ok(
@@ -2048,12 +2047,12 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     )
     assert.ok(
       rotatedSetupHtml.includes(
-        "Account Info › Sub Account Admin › select subaccount › Webhooks › Webhook URL"
+        "Account Info › Sub Account Admin › Webhooks › Webhook URL"
       )
     )
     assert.ok(
       rotatedSetupHtml.includes(
-        "within 24 hours, or webhooks will stop being accepted once the previous token expires."
+        "for each configured subaccount within 24 hours, or webhooks will stop being accepted once the previous token expires."
       )
     )
     assert.equal(
@@ -2067,7 +2066,7 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
       React.createElement(PSPWebhookSetup, {
         rail: "ccbill",
         publicUrl: "https://billing.example.com",
-        account: { client_accnum: "945280", client_subacc: "0000" },
+        account: { client_accnum: "945280" },
       })
     )
     assert.ok(
@@ -2332,10 +2331,11 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
               status_reason: null,
               freshness: { state: "current" },
               client_accnum: "945280",
-              client_subacc: "0000",
+              subaccounts: [
+                { subaccount: "0000", default: true, salt_configured: true },
+              ],
               card_storage_options: [],
               credentials: {
-                salt: { configured: true, required: true, validated_at: null },
                 webhook_token: {
                   configured: true,
                   required: false,
@@ -2415,26 +2415,17 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     )
   })
 
-  it("renders CCBill DataLink Services Suite link, Salt Admin path, and copyable outbound IPs (or fallback notice)", async () => {
-    const saltPath =
-      "Account Info › Sub Account Admin › select subaccount › Advanced › Upgrade Security Setup Information › Encryption Key"
-
+  it("renders CCBill DataLink Services Suite link and copyable outbound IPs (or fallback notice) without removed datalink_account_level toggle", async () => {
     // Add PSP (CCBill) with configured outbound_ips
     const ccbillAddWithIPs = renderToStaticMarkup(
       React.createElement(PSPCredentialInputs, {
         idPrefix: "pv-credential",
         rail: "ccbill",
-        credentialKeys: ["salt", "datalink_username", "datalink_password"],
+        credentialKeys: ["datalink_username", "datalink_password"],
         outboundIPs: ["203.0.113.10", "198.51.100.0/24"],
-        datalinkAccountLevel: false,
-        onDataLinkAccountLevelChange: () => {},
         values: {},
         onChange: () => {},
       })
-    )
-    assert.ok(
-      ccbillAddWithIPs.includes(saltPath),
-      "CCBill Add PSP must show exact Salt Admin Portal path"
     )
     assert.ok(
       ccbillAddWithIPs.includes('data-testid="ccbill-datalink-setup"'),
@@ -2482,27 +2473,16 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     )
     assert.ok(
       ccbillAddWithIPs.includes(
-        "Create a DataLink user and password in CCBill DataLink Services Suite (choose All to reuse one user across subaccounts, or select this specific subaccount) so OpenRails can access your CCBill data via DataLink."
+        "Create one account-level DataLink user and password in CCBill DataLink Services Suite (select All subaccounts) so OpenRails can access your CCBill data across all configured subaccounts."
       ) &&
         ccbillAddWithIPs.includes(
           "Add the IP address(es) below under Valid IPs (click Enter IP Range for CIDR ranges)."
         )
     )
-    assert.ok(
-      ccbillAddWithIPs.includes('data-testid="ccbill-datalink-account-level"') &&
-        ccbillAddWithIPs.includes("Account-level DataLink user (All subaccounts)") &&
-        ccbillAddWithIPs.includes(
-          "Enable if this DataLink user was created under All subaccounts in CCBill DataLink Services Suite so you can reuse one user across subaccounts."
-        ) &&
-        ccbillAddWithIPs.includes('aria-checked="false"'),
-      "CCBill Add PSP must render unchecked Account-level DataLink user toggle"
-    )
-    const addSetupIdx = ccbillAddWithIPs.indexOf('data-testid="ccbill-datalink-setup"')
-    const addToggleIdx = ccbillAddWithIPs.indexOf('data-testid="ccbill-datalink-account-level"')
-    const addUserIdx = ccbillAddWithIPs.indexOf('name="datalink_username"')
-    assert.ok(
-      addSetupIdx >= 0 && addToggleIdx > addSetupIdx && addUserIdx > addToggleIdx,
-      "Account-level DataLink toggle must render directly below CCBillDataLinkSetup and above DataLink username"
+    assert.equal(
+      ccbillAddWithIPs.includes('data-testid="ccbill-datalink-account-level"'),
+      false,
+      "removed Account-level DataLink toggle must not render"
     )
     assert.ok(
       ccbillAddWithIPs.includes("Under Subsystem, enable Datalink Extract and SMS - viewSubscriptionStatus.") &&
@@ -2519,13 +2499,11 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
         idPrefix: "edit-psp-ccbill",
         rail: "ccbill",
         credentialKeys: [
-          "salt",
           "datalink_username",
           "datalink_password",
           "webhook_token",
         ],
         existing: {
-          salt: { configured: true, required: true, validated_at: null },
           datalink_username: {
             configured: false,
             required: false,
@@ -2542,15 +2520,9 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
             validated_at: null,
           },
         },
-        datalinkAccountLevel: true,
-        onDataLinkAccountLevelChange: () => {},
         values: {},
         onChange: () => {},
       })
-    )
-    assert.ok(
-      ccbillEditWithoutIPs.includes(saltPath),
-      "CCBill Edit PSP must show exact Salt Admin Portal path"
     )
     assert.ok(
       ccbillEditWithoutIPs.includes(
@@ -2559,7 +2531,7 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     )
     assert.ok(
       ccbillEditWithoutIPs.includes(
-        "Create a DataLink user and password in CCBill DataLink Services Suite (choose All to reuse one user across subaccounts, or select this specific subaccount) so OpenRails can access your CCBill data via DataLink."
+        "Create one account-level DataLink user and password in CCBill DataLink Services Suite (select All subaccounts) so OpenRails can access your CCBill data across all configured subaccounts."
       ) &&
         ccbillEditWithoutIPs.includes(
           "Add this server&#x27;s outbound IP address under Valid IPs (or configure outbound_ips in Deployment Settings to display it here)."
@@ -2568,42 +2540,31 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
           "Under Subsystem, enable Datalink Extract and SMS - viewSubscriptionStatus."
         )
     )
-    assert.ok(
-      ccbillEditWithoutIPs.includes('data-testid="ccbill-datalink-account-level"') &&
-        ccbillEditWithoutIPs.includes("Account-level DataLink user (All subaccounts)") &&
-        ccbillEditWithoutIPs.includes('aria-checked="true"'),
-      "CCBill Edit PSP must render checked Account-level DataLink user toggle when enabled"
-    )
     assert.equal(
       ccbillEditWithoutIPs.includes('data-testid="ccbill-datalink-outbound-ips"'),
       false,
       "must not render IP list when outbound_ips is unset"
     )
 
-    // Non-CCBill rails must never render CCBill DataLink setup or account-level toggle
+    // Non-CCBill rails must never render CCBill DataLink setup
     const nmiHtml = renderToStaticMarkup(
       React.createElement(PSPCredentialInputs, {
         idPrefix: "pv-credential",
         rail: "nmi",
         credentialKeys: ["security_key"],
         outboundIPs: ["203.0.113.10"],
-        datalinkAccountLevel: true,
-        onDataLinkAccountLevelChange: () => {},
         values: {},
         onChange: () => {},
       })
     )
     assert.equal(nmiHtml.includes('data-testid="ccbill-datalink-setup"'), false)
-    assert.equal(
-      nmiHtml.includes('data-testid="ccbill-datalink-account-level"'),
-      false
-    )
 
     const { billingAdminMessages } = await ssr.ssrLoadModule("/src/admin/messages.ts")
     for (const key of [
-      "Create a DataLink user and password in CCBill DataLink Services Suite (choose All to reuse one user across subaccounts, or select this specific subaccount) so OpenRails can access your CCBill data via DataLink.",
-      "Account-level DataLink user (All subaccounts)",
-      "Enable if this DataLink user was created under All subaccounts in CCBill DataLink Services Suite so you can reuse one user across subaccounts.",
+      "Create one account-level DataLink user and password in CCBill DataLink Services Suite (select All subaccounts) so OpenRails can access your CCBill data across all configured subaccounts.",
+      "Subaccounts",
+      "Add subaccount",
+      "Default",
     ]) {
       assert.equal(
         billingAdminMessages[key],
@@ -3526,7 +3487,7 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
       rail: "ccbill",
       environment: "sandbox",
       client_accnum: "900001",
-      client_subacc: "0000",
+      subaccounts: [{ subaccount: "0000", default: true, salt_configured: true }],
       archived: false,
       takes_new_payments: false,
       open_obligations: 0,
@@ -3760,7 +3721,7 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
       rail: "ccbill",
       environment: "sandbox",
       client_accnum: "900001",
-      client_subacc: "0000",
+      subaccounts: [{ subaccount: "0000", default: true, salt_configured: true }],
       archived: false,
       takes_new_payments: false,
       open_obligations: 0,
@@ -5061,10 +5022,6 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     )
     assert.deepEqual(pspSettingFieldKeys("stripe"), ["publishable_key"])
     assert.deepEqual(pspSettingFieldKeys("ccbill", { fields: [] }), [])
-    assert.deepEqual(
-      pspSettingFieldKeys("ccbill", { fields: ["datalink_account_level"] }),
-      []
-    )
     assert.deepEqual(pspSettingFieldKeys("solana", { fields: [] }), [])
 
     const nmiSettingHtml = renderWithServices(
@@ -5103,13 +5060,12 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     )
     assert.deepEqual(
       splitPSPCredentialKeys([
-        "salt",
         "datalink_username",
         "datalink_password",
         "webhook_token",
       ]),
       {
-        setupKeys: ["salt", "datalink_username", "datalink_password"],
+        setupKeys: ["datalink_username", "datalink_password"],
         webhookKeys: ["webhook_token"],
       }
     )
@@ -5192,21 +5148,24 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
       credentials: { secret_key: "sk_test_abc" },
     })
 
-    const ccbillDefaultPayload = buildCreatePSPPayload({
+    const ccbillConsolidatedPayload = buildCreatePSPPayload({
       value: {
         rail: "ccbill",
         environment: "live",
-        key: "ccbill-sub1",
+        key: "ccbill-main",
         card_vault: "",
-        account: { client_accnum: "945280", client_subacc: "0001" },
+        account: { client_accnum: "945280" },
+        subaccounts: [
+          { id: "s0", subaccount: "0000", isDefault: true, salt: "salt-zero", clearSalt: false, saltConfigured: false },
+          { id: "s1", subaccount: "0001", isDefault: false, salt: "", clearSalt: false, saltConfigured: false },
+        ],
         settings: {},
-        credentials: { salt: "s", datalink_username: "u", datalink_password: "p" },
+        credentials: { datalink_username: "all_user", datalink_password: "p" },
       },
       definition: {
-        account_fields: ["client_accnum", "client_subacc"],
-        fields: ["datalink_account_level"],
+        account_fields: ["client_accnum"],
+        fields: [],
         credential_keys: [
-          "salt",
           "datalink_username",
           "datalink_password",
           "webhook_token",
@@ -5214,48 +5173,16 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
       },
       eligibleVaults: [],
     })
-    assert.deepEqual(ccbillDefaultPayload, {
-      key: "ccbill-sub1",
+    assert.deepEqual(ccbillConsolidatedPayload, {
+      key: "ccbill-main",
       rail: "ccbill",
       environment: "live",
       client_accnum: "945280",
-      client_subacc: "0001",
-      datalink_account_level: false,
-      credentials: { salt: "s", datalink_username: "u", datalink_password: "p" },
-    })
-
-    const ccbillAccountLevelPayload = buildCreatePSPPayload({
-      value: {
-        rail: "ccbill",
-        environment: "live",
-        key: "ccbill-sub2",
-        card_vault: "",
-        account: { client_accnum: "945280", client_subacc: "0002" },
-        settings: {},
-        datalink_account_level: true,
-        credentials: { salt: "s", datalink_username: "all_user", datalink_password: "p" },
-      },
-      definition: {
-        account_fields: ["client_accnum", "client_subacc"],
-        fields: ["datalink_account_level"],
-        credential_keys: [
-          "salt",
-          "datalink_username",
-          "datalink_password",
-          "webhook_token",
-        ],
-      },
-      eligibleVaults: [],
-    })
-    assert.deepEqual(ccbillAccountLevelPayload, {
-      key: "ccbill-sub2",
-      rail: "ccbill",
-      environment: "live",
-      client_accnum: "945280",
-      client_subacc: "0002",
-      datalink_account_level: true,
+      subaccounts: [
+        { subaccount: "0000", default: true, salt: "salt-zero" },
+        { subaccount: "0001" },
+      ],
       credentials: {
-        salt: "s",
         datalink_username: "all_user",
         datalink_password: "p",
       },
@@ -5277,14 +5204,12 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
         gateway_id: "579145",
         account_id: undefined,
         client_accnum: undefined,
-        client_subacc: undefined,
       }
     )
     assert.deepEqual(pspWebhookAccount({}, { gateway_id: "579145" }), {
       gateway_id: "579145",
       account_id: undefined,
       client_accnum: undefined,
-      client_subacc: undefined,
     })
 
     // 5. AddPSPWebhookStep renders concrete copyable Webhook URLs, secret inputs, and Skip/Save buttons.
@@ -5321,11 +5246,9 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
           key: "ccbill-main",
           rail: "ccbill",
           client_accnum: "945280",
-          client_subacc: "0000",
         },
         account: pspWebhookAccount({
           client_accnum: "945280",
-          client_subacc: "0000",
         }),
         webhookCredentialKeys: ["webhook_token"],
         credentials: {},
@@ -5339,7 +5262,7 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     )
     assert.ok(
       ccbillStepHtml.includes(
-        "https://billing.example.com/v1/webhooks/ccbill/945280-0000/&lt;webhook-token&gt;"
+        "https://billing.example.com/v1/webhooks/ccbill/945280/&lt;webhook-token&gt;"
       )
     )
     assert.equal(ccbillStepHtml.includes("&lt;client_accnum&gt;"), false)
@@ -5359,7 +5282,6 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
           key: "ccbill-main",
           rail: "ccbill",
           client_accnum: "945280",
-          client_subacc: "0000",
           credentials: {
             webhook_token: {
               configured: true,
@@ -5377,7 +5299,6 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
         },
         account: pspWebhookAccount({
           client_accnum: "945280",
-          client_subacc: "0000",
         }),
         webhookCredentialKeys: ["webhook_token"],
         credentials: {},
@@ -5392,7 +5313,7 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     )
     assert.ok(
       ccbillGeneratedStepHtml.includes(
-        `https://billing.example.com/v1/webhooks/ccbill/945280-0000/${revealedToken}`
+        `https://billing.example.com/v1/webhooks/ccbill/945280/${revealedToken}`
       )
     )
     assert.ok(ccbillGeneratedStepHtml.includes("…ABCD"))
@@ -5417,7 +5338,6 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
           key: "ccbill-main",
           rail: "ccbill",
           client_accnum: "945280",
-          client_subacc: "0000",
           credentials: {
             webhook_token: {
               configured: true,
@@ -5436,7 +5356,6 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
         },
         account: pspWebhookAccount({
           client_accnum: "945280",
-          client_subacc: "0000",
         }),
         webhookCredentialKeys: ["webhook_token"],
         credentials: {},
@@ -5450,7 +5369,7 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     )
     assert.ok(
       ccbillPersistedStepHtml.includes(
-        `https://billing.example.com/v1/webhooks/ccbill/945280-0000/${revealedToken}`
+        `https://billing.example.com/v1/webhooks/ccbill/945280/${revealedToken}`
       )
     )
     assert.equal(
@@ -8320,10 +8239,12 @@ describe("PSP status labels and Takes new payments gate", () => {
           rail: "ccbill",
         },
         client_accnum: "945280",
-        client_subacc: "0000",
+        subaccounts: [
+          { subaccount: "0000", default: true, salt_configured: false },
+          { subaccount: "0001", default: false, salt_configured: false },
+        ],
         card_storage_options: [],
         credentials: {
-          salt: { configured: false, required: true, validated_at: null },
           datalink_username: {
             configured: true,
             required: false,
@@ -8543,5 +8464,148 @@ describe("PSP status labels and Takes new payments gate", () => {
     } finally {
       queryClient.clear()
     }
+  })
+
+  it("manages consolidated CCBill subaccounts with optional per-subaccount Salt, default selection, and account subtitle", async () => {
+    const settingsMod = await ssr.ssrLoadModule(
+      "/src/admin/pages/settings/index.tsx"
+    )
+    const wordsMod = await ssr.ssrLoadModule("/src/admin/lib/psp-words.ts")
+    const {
+      emptyCCBillSubaccounts,
+      ccbillDraftSaltConfigured,
+      ccbillSubaccountDraftsFromPSP,
+      ccbillSubaccountsValid,
+      ccbillSubaccountsDirty,
+      buildCCBillSubaccountParams,
+      CCBillSubaccountsEditor,
+    } = settingsMod
+
+    // 1. pspAccount formats consolidated CCBill account + singular/plural subaccounts.
+    assert.deepEqual(
+      wordsMod.pspAccount({
+        rail: "ccbill",
+        client_accnum: "945280",
+        subaccounts: [{ subaccount: "0000", default: true, salt_configured: true }],
+      }),
+      { text: "Account 945280 · Subaccount 0000" }
+    )
+    assert.deepEqual(
+      wordsMod.pspAccount({
+        rail: "ccbill",
+        client_accnum: "945280",
+        subaccounts: [
+          { subaccount: "0000", default: true, salt_configured: true },
+          { subaccount: "0001", default: false, salt_configured: false },
+        ],
+      }),
+      { text: "Account 945280 · Subaccounts 0000, 0001" }
+    )
+
+    // 2. Empty default, validation, dirty-tracking, and payload builder.
+    const initial = emptyCCBillSubaccounts()
+    assert.equal(initial.length, 1)
+    assert.equal(initial[0].isDefault, true)
+    assert.equal(ccbillSubaccountsValid(initial), false, "blank subaccount is invalid")
+    assert.equal(
+      ccbillSubaccountsValid([
+        { id: "a", subaccount: "0000", isDefault: true, salt: "", clearSalt: false, saltConfigured: false },
+        { id: "b", subaccount: "0000", isDefault: false, salt: "", clearSalt: false, saltConfigured: false },
+      ]),
+      false,
+      "duplicate subaccounts are invalid"
+    )
+    assert.equal(
+      ccbillSubaccountsValid([
+        { id: "a", subaccount: "00ab", isDefault: true, salt: "", clearSalt: false, saltConfigured: false },
+      ]),
+      false,
+      "non-digit subaccounts are invalid"
+    )
+    assert.equal(
+      ccbillSubaccountsValid([
+        { id: "a", subaccount: "0000", isDefault: true, salt: "", clearSalt: false, saltConfigured: false },
+        { id: "b", subaccount: "0001", isDefault: false, salt: "s1", clearSalt: false, saltConfigured: false },
+      ]),
+      true
+    )
+
+    const existingSubaccounts = [
+      { subaccount: "0000", default: true, salt_configured: true },
+      { subaccount: "0001", default: false, salt_configured: false },
+    ]
+    const drafts = ccbillSubaccountDraftsFromPSP(existingSubaccounts)
+    assert.equal(ccbillSubaccountsDirty(existingSubaccounts, drafts), false)
+    assert.deepEqual(buildCCBillSubaccountParams(drafts), [
+      { subaccount: "0000", default: true },
+      { subaccount: "0001" },
+    ])
+
+    const edited = [
+      { ...drafts[0], isDefault: false, clearSalt: true },
+      { ...drafts[1], isDefault: true, salt: "new-salt-0001" },
+    ]
+    assert.equal(ccbillSubaccountsDirty(existingSubaccounts, edited), true)
+    assert.deepEqual(buildCCBillSubaccountParams(edited), [
+      { subaccount: "0000", clear_salt: true },
+      { subaccount: "0001", default: true, salt: "new-salt-0001" },
+    ])
+
+    // 3. CCBillSubaccountsEditor renders rows, SecretInput for salt, and Clear Salt in edit mode.
+    const editorHtml = renderToStaticMarkup(
+      React.createElement(CCBillSubaccountsEditor, {
+        idPrefix: "edit-ccbill",
+        mode: "edit",
+        rows: drafts,
+        onChange: () => {},
+      })
+    )
+    assert.ok(editorHtml.includes('data-testid="ccbill-subaccounts-editor"'))
+    assert.equal(
+      (editorHtml.match(/data-testid="ccbill-subaccount-row"/g) ?? []).length,
+      2
+    )
+    assert.ok(editorHtml.includes('name="salt.0000"'))
+    assert.ok(editorHtml.includes('name="salt.0001"'))
+    assert.equal(
+      (editorHtml.match(/data-testid="ccbill-subaccount-clear-salt"/g) ?? []).length,
+      1,
+      "only the subaccount with configured salt must show Clear salt button"
+    )
+
+    // 4. Renaming an existing subaccount in-place clears its effective saltConfigured state.
+    assert.equal(ccbillDraftSaltConfigured(drafts[0]), true)
+    const renamed = [
+      { ...drafts[0], subaccount: "0002", clearSalt: true },
+      drafts[1],
+    ]
+    assert.equal(ccbillDraftSaltConfigured(renamed[0]), false)
+    assert.deepEqual(buildCCBillSubaccountParams(renamed), [
+      { subaccount: "0002", default: true },
+      { subaccount: "0001" },
+    ])
+    const renamedHtml = renderToStaticMarkup(
+      React.createElement(CCBillSubaccountsEditor, {
+        idPrefix: "edit-ccbill-renamed",
+        mode: "edit",
+        rows: renamed,
+        onChange: () => {},
+      })
+    )
+    assert.equal(
+      (renamedHtml.match(/data-testid="ccbill-subaccount-clear-salt"/g) ?? []).length,
+      0,
+      "renamed subaccount must not show Clear salt button"
+    )
+    assert.equal(
+      renamedHtml.includes("Leave blank to keep"),
+      false,
+      "renamed subaccount must not show Leave blank to keep placeholder"
+    )
+    assert.equal(
+      (renamedHtml.match(/>Not set</g) ?? []).length,
+      2,
+      "renamed subaccount must immediately reflect Not set"
+    )
   })
 })

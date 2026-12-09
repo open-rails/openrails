@@ -1640,6 +1640,15 @@ pkg openrails/billing, type BillingImportResult struct, Updated []string `json:"
 pkg openrails/billing, type BillingMode string
 pkg openrails/billing, type BookStatus struct
 pkg openrails/billing, type BookStatus struct, Armed bool `json:"armed"`
+pkg openrails/billing, type CCBillSubaccount struct
+pkg openrails/billing, type CCBillSubaccount struct, Default bool `json:"default"`
+pkg openrails/billing, type CCBillSubaccount struct, SaltConfigured bool `json:"salt_configured"`
+pkg openrails/billing, type CCBillSubaccount struct, Subaccount string `json:"subaccount"`
+pkg openrails/billing, type CCBillSubaccountParams struct
+pkg openrails/billing, type CCBillSubaccountParams struct, ClearSalt bool `json:"clear_salt,omitempty"`
+pkg openrails/billing, type CCBillSubaccountParams struct, Default bool `json:"default,omitempty"`
+pkg openrails/billing, type CCBillSubaccountParams struct, Salt *string `json:"salt,omitempty"`
+pkg openrails/billing, type CCBillSubaccountParams struct, Subaccount string `json:"subaccount"`
 pkg openrails/billing, type CancelMode string
 pkg openrails/billing, type CancelProviderOperationsParams struct
 pkg openrails/billing, type CancelProviderOperationsParams struct, DryRun bool `json:"dry_run"`
@@ -2028,11 +2037,11 @@ pkg openrails/billing, type CreatePSPImportParams struct, Rules []PSPImportRule 
 pkg openrails/billing, type CreatePSPParams struct
 pkg openrails/billing, type CreatePSPParams struct, CardVault string `json:"card_vault,omitempty"`
 pkg openrails/billing, type CreatePSPParams struct, Credentials map[string]string `json:"credentials"`
-pkg openrails/billing, type CreatePSPParams struct, DataLinkAccountLevel bool `json:"datalink_account_level,omitempty"`
 pkg openrails/billing, type CreatePSPParams struct, Environment Environment `json:"environment,omitempty"`
 pkg openrails/billing, type CreatePSPParams struct, Key string `json:"key"`
 pkg openrails/billing, type CreatePSPParams struct, PublishableKey string `json:"publishable_key,omitempty"`
 pkg openrails/billing, type CreatePSPParams struct, Rail Rail `json:"rail"`
+pkg openrails/billing, type CreatePSPParams struct, Subaccounts []CCBillSubaccountParams `json:"subaccounts,omitempty"`
 pkg openrails/billing, type CreatePSPParams struct, TokenizationKey string `json:"tokenization_key,omitempty"`
 pkg openrails/billing, type CreatePSPParams struct, embedded PSPAccount
 pkg openrails/billing, type CreatePaymentMethodParams struct
@@ -3703,7 +3712,6 @@ pkg openrails/billing, type PSP struct, embedded PSPFields
 pkg openrails/billing, type PSPAccount struct
 pkg openrails/billing, type PSPAccount struct, AccountID string `json:"account_id,omitempty"`
 pkg openrails/billing, type PSPAccount struct, ClientAccnum string `json:"client_accnum,omitempty"`
-pkg openrails/billing, type PSPAccount struct, ClientSubacc string `json:"client_subacc,omitempty"`
 pkg openrails/billing, type PSPAccount struct, GatewayID string `json:"gateway_id,omitempty"`
 pkg openrails/billing, type PSPAccount struct, Treasury string `json:"treasury,omitempty"`
 pkg openrails/billing, type PSPAwaiting struct
@@ -3733,8 +3741,8 @@ pkg openrails/billing, type PSPCredential struct, Required bool `json:"required"
 pkg openrails/billing, type PSPCredential struct, ValidatedAt *time.Time `json:"validated_at"`
 pkg openrails/billing, type PSPFields struct
 pkg openrails/billing, type PSPFields struct, CardVault string `json:"card_vault,omitempty"`
-pkg openrails/billing, type PSPFields struct, DataLinkAccountLevel bool `json:"datalink_account_level,omitempty"`
 pkg openrails/billing, type PSPFields struct, PublishableKey string `json:"publishable_key,omitempty"`
+pkg openrails/billing, type PSPFields struct, Subaccounts []CCBillSubaccount `json:"subaccounts,omitempty"`
 pkg openrails/billing, type PSPFields struct, TokenizationKey string `json:"tokenization_key,omitempty"`
 pkg openrails/billing, type PSPFields struct, TokenizationURL string `json:"tokenization_url,omitempty"`
 pkg openrails/billing, type PSPFields struct, embedded PSPAccount
@@ -5518,10 +5526,10 @@ pkg openrails/billing, type UpdatePSPParams struct, Archived *bool `json:"archiv
 pkg openrails/billing, type UpdatePSPParams struct, CardVault *string `json:"card_vault,omitempty"`
 pkg openrails/billing, type UpdatePSPParams struct, ClearCredentials []string `json:"clear_credentials,omitempty"`
 pkg openrails/billing, type UpdatePSPParams struct, Credentials map[string]string `json:"credentials"`
-pkg openrails/billing, type UpdatePSPParams struct, DataLinkAccountLevel *bool `json:"datalink_account_level,omitempty"`
 pkg openrails/billing, type UpdatePSPParams struct, ExpectedRevision *int64 `json:"expected_revision"`
 pkg openrails/billing, type UpdatePSPParams struct, PublishableKey *string `json:"publishable_key,omitempty"`
 pkg openrails/billing, type UpdatePSPParams struct, RevokeWebhookSecretID string `json:"revoke_webhook_secret_id,omitempty"`
+pkg openrails/billing, type UpdatePSPParams struct, Subaccounts []CCBillSubaccountParams `json:"subaccounts,omitempty"`
 pkg openrails/billing, type UpdatePSPParams struct, TakesNewPayments *bool `json:"takes_new_payments,omitempty"`
 pkg openrails/billing, type UpdatePSPParams struct, TokenizationKey *string `json:"tokenization_key,omitempty"`
 pkg openrails/billing, type UpdatePSPParams struct, Treasury *string `json:"treasury,omitempty"`
@@ -6195,15 +6203,15 @@ pkg openrails/embedded, method (StripePSP) PSPConfig() billing.PSPConfig
 pkg openrails/embedded, type CCBillPSP struct
 pkg openrails/embedded, type CCBillPSP struct, Archived bool `psp:"archived"`
 pkg openrails/embedded, type CCBillPSP struct, ClientAccnum string `psp:"client_accnum"`
-pkg openrails/embedded, type CCBillPSP struct, ClientSubacc string `psp:"client_subacc"`
-pkg openrails/embedded, type CCBillPSP struct, DataLinkAccountLevel bool `psp:"datalink_account_level"`
 pkg openrails/embedded, type CCBillPSP struct, DatalinkPassword string `psp:"secrets.datalink_password"`
 pkg openrails/embedded, type CCBillPSP struct, DatalinkUsername string `psp:"secrets.datalink_username"`
+pkg openrails/embedded, type CCBillPSP struct, DefaultSubaccount string `psp:"default_subaccount"`
 pkg openrails/embedded, type CCBillPSP struct, DisputeRatioLimit string `psp:"dispute_ratio_limit"`
 pkg openrails/embedded, type CCBillPSP struct, Environment billing.Environment `psp:"environment"`
 pkg openrails/embedded, type CCBillPSP struct, RequireWebhookToken *bool `psp:"require_webhook_token"`
 pkg openrails/embedded, type CCBillPSP struct, RetiringWebhookSecrets []billing.RetiringSecret `psp:"retiring_webhook_secrets"`
-pkg openrails/embedded, type CCBillPSP struct, Salt string `psp:"secrets.salt,required"`
+pkg openrails/embedded, type CCBillPSP struct, Salts map[string]string `psp:"secrets.salt.<subaccount>"`
+pkg openrails/embedded, type CCBillPSP struct, Subaccounts []string `psp:"subaccounts"`
 pkg openrails/embedded, type CCBillPSP struct, TakesNewPayments *bool `psp:"takes_new_payments"`
 pkg openrails/embedded, type CCBillPSP struct, WebhookToken string `psp:"secrets.webhook_token"`
 pkg openrails/embedded, type Config = billing.Config

@@ -68,10 +68,15 @@ func (s *Collector) processCCBillUpgrade(
 		ID:         existingSub.PspID,
 		Rail:       models.RailCCBill,
 	}
+	subacc, _ := newPrice.GetCCBillClientSubacc()
+	if subacc == "" {
+		subacc = existingSub.CCBillSubacc()
+	}
 	redirectURL, err := hosted.CreateHostedUpgrade(ctx, target, rails.HostedUpgradeRequest{
 		Username:                user.Username,
 		Email:                   *user.Email,
 		FlexID:                  flexID,
+		Subaccount:              subacc,
 		Currency:                newPrice.Currency,
 		ExistingSubscriptionRef: existingSub.RailSubscriptionID,
 	})

@@ -63,7 +63,7 @@ var ErrSubscriptionNotFound = fmt.Errorf("%w: subscription not found", ErrStatus
 
 // ErrSubscriptionWrongAccount is CCBill's results="-4" answer to
 // viewSubscriptionStatus: the subscription does not belong to the authenticated
-// account or subaccount.
+// account or subaccount. Never trips auth lockout.
 var ErrSubscriptionWrongAccount = fmt.Errorf("%w: subscription not on this account", ErrStatusUnanswered)
 
 // ErrCancelRejected requires a provider-state read before any retry or completion.
@@ -232,16 +232,45 @@ type RefundResult struct {
 }
 
 // ViewSubscriptionStatus reads one subscription's provider state (allowed
-// under readonly). Non-record answers classify into ErrDataLinkAuth
-// (-1/-8/-9/-10/-12), ErrDataLinkIndeterminate (-7), ErrSubscriptionNotFound
-// (-3, no record found), ErrSubscriptionWrongAccount (-4, wrong account or
-// subaccount), or ErrStatusUnanswered for other codes.
+// under readonly), trying configured subaccounts on -4. Non-record answers
+// classify into ErrDataLinkAuth (-1/-8/-9/-10/-12), ErrDataLinkIndeterminate
+// (-7), ErrSubscriptionNotFound (-3, no record found),
+// ErrSubscriptionWrongAccount (-4, wrong account or subaccount), or
+// ErrStatusUnanswered for other codes.
 func (c *DataLinkClient) ViewSubscriptionStatus(ctx context.Context, subscriptionID string) (SubscriptionStatusResult, error) {
+	res, _, err := c.ViewSubscriptionStatusWithSubaccount(ctx, subscriptionID, "")
+	return res, err
+}
+
+// ViewSubscriptionStatusWithSubaccount reads one subscription's provider state
+// trying preferredSubacc first (when non-empty), then each remaining configured
+// subaccount in order. It advances ONLY on -4 (ErrSubscriptionWrongAccount) and
+// stops immediately on any other error (auth refusal, -3, -7, transport). On
+// success it returns the status and the winning subaccount so callers can cache
+// it.
+func (c *DataLinkClient) ViewSubscriptionStatusWithSubaccount(ctx context.Context, subscriptionID, preferredSubacc string) (SubscriptionStatusResult, string, error) {
 	subscriptionID = strings.TrimSpace(subscriptionID)
 	if subscriptionID == "" {
-		return SubscriptionStatusResult{}, fmt.Errorf("ccbill datalink: subscription id is required")
+		return SubscriptionStatusResult{}, "", fmt.Errorf("ccbill datalink: subscription id is required")
 	}
-	body, err := c.postSubscriptionManagement(ctx, actionViewSubscriptionStatus, subscriptionID)
+	candidates := c.candidateSubaccounts(preferredSubacc)
+	var lastWrongSubErr error
+	for _, subacc := range candidates {
+		res, err := c.viewSubscriptionStatusForSubaccount(ctx, subscriptionID, subacc)
+		if err == nil {
+			return res, subacc, nil
+		}
+		if errors.Is(err, ErrSubscriptionWrongAccount) {
+			lastWrongSubErr = err
+			continue
+		}
+		return SubscriptionStatusResult{}, "", err
+	}
+	return SubscriptionStatusResult{}, "", lastWrongSubErr
+}
+
+func (c *DataLinkClient) viewSubscriptionStatusForSubaccount(ctx context.Context, subscriptionID, subacc string) (SubscriptionStatusResult, error) {
+	body, err := c.postSubscriptionManagementForSubaccount(ctx, actionViewSubscriptionStatus, subscriptionID, subacc)
 	if err != nil {
 		return SubscriptionStatusResult{}, err
 	}
@@ -283,15 +312,21 @@ func classifyStatusUnanswered(code string, bare bool) error {
 	return fmt.Errorf("%w: provider answered results=%q", sentinel, code)
 }
 
-// CancelSubscription stops future rebills for one subscription (access runs
-// through the paid period). Error classes:
+// CancelSubscription stops future rebills for one subscription using the
+// client's first configured subaccount.
+func (c *DataLinkClient) CancelSubscription(ctx context.Context, subscriptionID string) (CancelResult, error) {
+	return c.CancelSubscriptionForSubaccount(ctx, subscriptionID, "")
+}
+
+// CancelSubscriptionForSubaccount stops future rebills for one subscription
+// under subacc (access runs through the paid period). Error classes:
 //
 //	ErrProviderReadOnly         — not attempted (readonly mode)
 //	providerposture.ErrDisarmed — not attempted (sandbox posture unproven)
 //	ErrDataLinkAuth             — explicit authentication/access rejection
 //	ErrCancelRejected           — provider answered a definite non-success (verify)
 //	anything else               — the request MAY have executed (verify, never assume)
-func (c *DataLinkClient) CancelSubscription(ctx context.Context, subscriptionID string) (CancelResult, error) {
+func (c *DataLinkClient) CancelSubscriptionForSubaccount(ctx context.Context, subscriptionID, subacc string) (CancelResult, error) {
 	subscriptionID = strings.TrimSpace(subscriptionID)
 	if subscriptionID == "" {
 		return CancelResult{}, fmt.Errorf("ccbill datalink: subscription id is required")
@@ -302,7 +337,11 @@ func (c *DataLinkClient) CancelSubscription(ctx context.Context, subscriptionID 
 	if err := c.requireArmed(); err != nil {
 		return CancelResult{}, err
 	}
-	body, err := c.postSubscriptionManagement(ctx, actionCancelSubscription, subscriptionID)
+	subacc = strings.TrimSpace(subacc)
+	if subacc == "" {
+		subacc = c.probeSubaccount()
+	}
+	body, err := c.postSubscriptionManagementForSubaccount(ctx, actionCancelSubscription, subscriptionID, subacc)
 	if err != nil {
 		return CancelResult{}, err
 	}
@@ -323,6 +362,9 @@ func (c *DataLinkClient) CancelSubscription(ctx context.Context, subscriptionID 
 	if err := c.classifyResultsCode(ctx, actionCancelSubscription, results); err != nil {
 		return CancelResult{Results: results}, err
 	}
+	if strings.TrimSpace(strings.Trim(results, `"`)) == "-4" {
+		return CancelResult{Results: results}, fmt.Errorf("%w: %w: results=%q", ErrCancelRejected, ErrSubscriptionWrongAccount, results)
+	}
 	return CancelResult{Results: results}, fmt.Errorf("%w: results=%q", ErrCancelRejected, results)
 }
 
@@ -335,16 +377,22 @@ func (c *DataLinkClient) Writable() error {
 	return c.requireArmed()
 }
 
-// RefundTransaction refunds amount (rail minor units of currency, sent as a
-// decimal in major units) of the subscription's initial transaction, which
-// also cancels and expires it. Error classes:
+// RefundTransaction refunds amount of the subscription's initial transaction
+// using the client's first configured subaccount.
+func (c *DataLinkClient) RefundTransaction(ctx context.Context, subscriptionID string, amount moneyutil.Cents, currency string) (RefundResult, error) {
+	return c.RefundTransactionForSubaccount(ctx, subscriptionID, "", amount, currency)
+}
+
+// RefundTransactionForSubaccount refunds amount (rail minor units of currency,
+// sent as a decimal in major units) of the subscription's initial transaction
+// under subacc, which also cancels and expires it. Error classes:
 //
 //	ErrProviderReadOnly         — not attempted (readonly mode)
 //	providerposture.ErrDisarmed — not attempted (sandbox posture unproven)
 //	ErrDataLinkAuth             — explicit authentication/access rejection
 //	ErrRefundRejected           — a documented refusal code (verify)
 //	anything else               — the refund MAY have executed (verify, never resend)
-func (c *DataLinkClient) RefundTransaction(ctx context.Context, subscriptionID string, amount moneyutil.Cents, currency string) (RefundResult, error) {
+func (c *DataLinkClient) RefundTransactionForSubaccount(ctx context.Context, subscriptionID, subacc string, amount moneyutil.Cents, currency string) (RefundResult, error) {
 	subscriptionID = strings.TrimSpace(subscriptionID)
 	if subscriptionID == "" {
 		return RefundResult{}, fmt.Errorf("ccbill datalink: subscription id is required")
@@ -356,7 +404,11 @@ func (c *DataLinkClient) RefundTransaction(ctx context.Context, subscriptionID s
 	if err := c.Writable(); err != nil {
 		return RefundResult{}, err
 	}
-	form := c.subscriptionManagementForm(actionRefundTransaction, subscriptionID)
+	subacc = strings.TrimSpace(subacc)
+	if subacc == "" {
+		subacc = c.probeSubaccount()
+	}
+	form := c.subscriptionManagementForm(actionRefundTransaction, subscriptionID, subacc)
 	form.Set("amount", wire)
 	body, err := c.postSubscriptionManagementForm(ctx, actionRefundTransaction, form)
 	if err != nil {
@@ -375,6 +427,9 @@ func (c *DataLinkClient) RefundTransaction(ctx context.Context, subscriptionID s
 	}
 	if err := c.classifyResultsCode(ctx, actionRefundTransaction, results); err != nil {
 		return RefundResult{Results: results, Amount: wire}, err
+	}
+	if strings.TrimSpace(strings.Trim(results, `"`)) == "-4" {
+		return RefundResult{Results: results, Amount: wire}, fmt.Errorf("%w: %w: results=%q", ErrRefundRejected, ErrSubscriptionWrongAccount, results)
 	}
 	if refusedCodes[results] {
 		return RefundResult{Results: results, Amount: wire}, fmt.Errorf("%w: results=%q", ErrRefundRejected, results)
@@ -455,18 +510,42 @@ func (c *DataLinkClient) noRedirectHTTPClient() *http.Client {
 	return &client
 }
 
+func (c *DataLinkClient) probeSubaccount() string {
+	for _, s := range c.Subaccounts {
+		if s = strings.TrimSpace(s); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func (c *DataLinkClient) candidateSubaccounts(preferred string) []string {
+	preferred = strings.TrimSpace(preferred)
+	out := make([]string, 0, len(c.Subaccounts)+1)
+	if preferred != "" {
+		out = append(out, preferred)
+	}
+	for _, s := range c.Subaccounts {
+		s = strings.TrimSpace(s)
+		if s == "" || s == preferred {
+			continue
+		}
+		out = append(out, s)
+	}
+	if len(out) == 0 {
+		return []string{""}
+	}
+	return out
+}
+
 // subscriptionManagementForm builds the Subscription Management POST body.
-// Subaccount-bound DataLink users authenticate with clientSubacc; account-level
-// (All subaccounts) users omit clientSubacc and pass usingSubacc.
-func (c *DataLinkClient) subscriptionManagementForm(action, subscriptionID string) url.Values {
+// Account-level (All subaccounts) DataLink users omit clientSubacc and pass
+// usingSubacc for the target subaccount.
+func (c *DataLinkClient) subscriptionManagementForm(action, subscriptionID, subacc string) url.Values {
 	form := url.Values{}
 	form.Set("clientAccnum", c.ClientAccNum)
-	if c.ClientSubAcc != "" {
-		if c.AccountLevel {
-			form.Set("usingSubacc", c.ClientSubAcc)
-		} else {
-			form.Set("clientSubacc", c.ClientSubAcc)
-		}
+	if subacc = strings.TrimSpace(subacc); subacc != "" {
+		form.Set("usingSubacc", subacc)
 	}
 	form.Set("username", c.Username)
 	form.Set("password", c.Password)
@@ -476,10 +555,11 @@ func (c *DataLinkClient) subscriptionManagementForm(action, subscriptionID strin
 	return form
 }
 
-// postSubscriptionManagement performs one view/cancel round-trip. The intent
-// runner owns retries: blind HTTP retries on this mutation endpoint are unsafe.
-func (c *DataLinkClient) postSubscriptionManagement(ctx context.Context, action, subscriptionID string) (string, error) {
-	return c.postSubscriptionManagementForm(ctx, action, c.subscriptionManagementForm(action, subscriptionID))
+// postSubscriptionManagementForSubaccount performs one view/cancel round-trip.
+// The intent runner owns retries: blind HTTP retries on this mutation endpoint
+// are unsafe.
+func (c *DataLinkClient) postSubscriptionManagementForSubaccount(ctx context.Context, action, subscriptionID, subacc string) (string, error) {
+	return c.postSubscriptionManagementForm(ctx, action, c.subscriptionManagementForm(action, subscriptionID, subacc))
 }
 
 func (c *DataLinkClient) postSubscriptionManagementForm(ctx context.Context, action string, form url.Values) (string, error) {

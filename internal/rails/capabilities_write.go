@@ -751,6 +751,7 @@ type HostedCheckoutRequest struct {
 	IdempotencyKey     string
 	Metadata           map[string]string
 	FlexID             string
+	Subaccount         string
 	RecurringOptionID  string
 	BillingCycleDays   int
 	SubscriptionPeriod time.Duration
@@ -758,9 +759,10 @@ type HostedCheckoutRequest struct {
 
 // HostedCheckoutResult is the opened hosted checkout session/link.
 type HostedCheckoutResult struct {
-	SessionID string
-	URL       string
-	ExpiresAt time.Time
+	SessionID  string
+	URL        string
+	Subaccount string
+	ExpiresAt  time.Time
 }
 
 // HostedCheckoutSession is the provider state of a hosted checkout session.
@@ -778,6 +780,7 @@ type HostedCheckoutSession struct {
 type HostedUpgradeRequest struct {
 	ExistingSubscriptionRef string
 	FlexID                  string
+	Subaccount              string
 	RecurringOptionID       string
 	Currency                string
 	CustomerID              string

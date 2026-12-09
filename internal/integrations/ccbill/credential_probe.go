@@ -230,7 +230,7 @@ var probeUnexpectedCodes = map[string]string{
 }
 
 func (c *DataLinkClient) authenticate(ctx context.Context) error {
-	body, err := c.postSubscriptionManagement(ctx, actionViewSubscriptionStatus, probeSubscriptionID)
+	body, err := c.postSubscriptionManagementForSubaccount(ctx, actionViewSubscriptionStatus, probeSubscriptionID, c.probeSubaccount())
 	if err != nil {
 		return fmt.Errorf("ccbill credential probe: %w", err)
 	}

@@ -249,6 +249,19 @@ export type BillingImportResult = {
   reasons: Record<string, string> | null
 }
 
+export type CCBillSubaccount = {
+  subaccount: string
+  default: boolean
+  salt_configured: boolean
+}
+
+export type CCBillSubaccountParams = {
+  subaccount?: string
+  default?: boolean
+  salt?: string
+  clear_salt?: boolean
+}
+
 export type CancelProviderOperationsParams = {
   ids?: string[]
   type?: string
@@ -681,11 +694,10 @@ export type CreatePSPParams = {
   gateway_id?: string
   account_id?: string
   client_accnum?: string
-  client_subacc?: string
   treasury?: string
   tokenization_key?: string
   publishable_key?: string
-  datalink_account_level?: boolean
+  subaccounts?: CCBillSubaccountParams[]
   credentials?: Record<string, string> | null
 }
 
@@ -2335,13 +2347,12 @@ export type PSP = {
   gateway_id?: string
   account_id?: string
   client_accnum?: string
-  client_subacc?: string
   treasury?: string
   card_vault?: string
   tokenization_key?: string
   tokenization_url?: string
   publishable_key?: string
-  datalink_account_level?: boolean
+  subaccounts?: CCBillSubaccount[]
   card_storage_options: string[]
   credentials: Record<string, PSPCredential> | null
   webhook_secret_ring?: SecretRing
@@ -4154,7 +4165,7 @@ export type UpdatePSPParams = {
   treasury?: string
   tokenization_key?: string
   publishable_key?: string
-  datalink_account_level?: boolean
+  subaccounts?: CCBillSubaccountParams[]
   credentials?: Record<string, string> | null
   clear_credentials?: string[]
   card_vault?: string

@@ -186,9 +186,54 @@ func (f *Fetcher) ConfirmCallbackRebills(ctx context.Context, database *db.DB, s
 }
 
 // ApplySnapshotHistory applies what the read's DataLink export rows state of
-// subscriptions an import left without a price, a start or an end's reason.
+// subscriptions an import left without a price, a start or an end's reason, and
+// caches any subaccount observed in ACTIVEMEMBERS or transaction export rows.
 func (f *Fetcher) ApplySnapshotHistory(ctx context.Context, database *db.DB, merchantID, pspID uuid.UUID, snap *reconcile.RemoteSnapshot, now time.Time) error {
-	return ApplyHistory(ctx, database, merchantID, pspID, snapshotRows(snap), now)
+	rows := snapshotRows(snap)
+	persistSnapshotSubaccounts(ctx, database, merchantID, pspID, snap, rows, now)
+	return ApplyHistory(ctx, database, merchantID, pspID, rows, now)
+}
+
+func persistSnapshotSubaccounts(ctx context.Context, database *db.DB, merchantID, pspID uuid.UUID, snap *reconcile.RemoteSnapshot, rows []ccbillint.DataLinkExportRow, now time.Time) {
+	if database == nil || snap == nil {
+		return
+	}
+	bySubID := map[string]string{}
+	for _, s := range snap.Subscriptions {
+		ref := strings.TrimSpace(s.RailSubscriptionID)
+		subacc := strings.TrimSpace(s.PlanID)
+		if ref != "" && subacc != "" && strings.Trim(subacc, "0123456789") == "" {
+			bySubID[ref] = subacc
+		}
+	}
+	for _, row := range rows {
+		ref := strings.TrimSpace(row.SubscriptionID())
+		subacc := strings.TrimSpace(row.Subaccount())
+		if ref != "" && subacc != "" && strings.Trim(subacc, "0123456789") == "" {
+			bySubID[ref] = subacc
+		}
+	}
+	if len(bySubID) == 0 {
+		return
+	}
+	q := database.Gen(ctx)
+	for ref, subacc := range bySubID {
+		row, err := q.GetSubscriptionByPSPSubID(ctx, gen.GetSubscriptionByPSPSubIDParams{
+			MerchantID:         merchantID,
+			PspID:              pspID,
+			Rail:               string(models.RailCCBill),
+			RailSubscriptionID: ref,
+		})
+		if err != nil {
+			continue
+		}
+		_, _ = q.SetSubscriptionCCBillSubacc(ctx, gen.SetSubscriptionCCBillSubaccParams{
+			MerchantID: merchantID,
+			ID:         row.ID,
+			Subacc:     subacc,
+			Now:        now,
+		})
+	}
 }
 
 // RemoteSubscription is one ACTIVEMEMBERS row as a pull reads it.

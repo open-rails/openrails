@@ -31,7 +31,7 @@ func ccbillTokenWorld(t *testing.T, declare func(w *world, psp *embedded.CCBillP
 	t.Helper()
 	return ccbillWebhookWorld(t, func(w *world) {
 		w.cfg.TrustedProxies = []string{"127.0.0.1/32", "::1/128"}
-		psp := embedded.CCBillPSP{ClientAccnum: "999999", ClientSubacc: "0000", Environment: billing.EnvironmentSandbox, Salt: "critical-ccbill-salt"}
+		psp := embedded.CCBillPSP{ClientAccnum: "999999", Subaccounts: []string{"0000"}, DefaultSubaccount: "0000", Environment: billing.EnvironmentSandbox, Salts: map[string]string{"0000": "critical-ccbill-salt"}}
 		declare(w, &psp)
 		m := cfgMerchant(w.cfg, "alpha")
 		m.PSPs = billing.PSPs{"ccbill": psp.PSPConfig()}
@@ -39,7 +39,7 @@ func ccbillTokenWorld(t *testing.T, declare func(w *world, psp *embedded.CCBillP
 	})
 }
 
-// ccbillTokenNotice posts a CCBill webhook for 999999-0000 to its URL with
+// ccbillTokenNotice posts a CCBill webhook for 999999 (subaccount 0000) to its URL with
 // token as the last path segment ("" posts to the tokenless URL), from the
 // address forwardedFor names ("" the loopback proxy itself).
 func ccbillTokenNotice(t *testing.T, a *authorityWorld, rail, token, forwardedFor, eventType string, fields map[string]any) (int, string) {
@@ -61,7 +61,7 @@ func ccbillNoticeWithHeaders(t *testing.T, a *authorityWorld, rail, token string
 	}
 	raw, err := json.Marshal(body)
 	require.NoError(t, err)
-	path := "/v1/webhooks/" + rail + "/999999-0000"
+	path := "/v1/webhooks/" + rail + "/999999"
 	if token != "" {
 		path += "/" + token
 	}
@@ -181,13 +181,13 @@ func TestCCBillWebhookToken(t *testing.T) {
 	})
 	t.Run("OR-J28-S22/a-tokenless-delivery-is-never-handed-to-a-sibling-psp-without-a-token", func(t *testing.T) {
 		a := newAccountClassWorld(t, billing.PSPs{
-			"ccbill-live": embedded.CCBillPSP{ClientAccnum: "999999", ClientSubacc: "0000", Environment: billing.EnvironmentLive, Salt: "critical-ccbill-salt", WebhookToken: ccbillToken}.PSPConfig(),
+			"ccbill-live": embedded.CCBillPSP{ClientAccnum: "999999", Subaccounts: []string{"0000"}, DefaultSubaccount: "0000", Environment: billing.EnvironmentLive, Salts: map[string]string{"0000": "critical-ccbill-salt"}, WebhookToken: ccbillToken}.PSPConfig(),
 		}, nil, func(w *world) {
 			w.cfg.TrustedProxies = []string{"127.0.0.1/32", "::1/128"}
 			w.cfg.Merchants = append(w.cfg.Merchants, billing.MerchantDeclaration{MerchantDocument: billing.MerchantDocument{
 				Slug: "alpha", Environment: billing.MerchantEnvironmentTest, DisplayName: "Alpha Test",
 				PSPs: billing.PSPs{
-					"ccbill-sandbox": embedded.CCBillPSP{ClientAccnum: "999999", ClientSubacc: "0000", Environment: billing.EnvironmentSandbox, Salt: "critical-ccbill-salt"}.PSPConfig(),
+					"ccbill-sandbox": embedded.CCBillPSP{ClientAccnum: "999999", Subaccounts: []string{"0000"}, DefaultSubaccount: "0000", Environment: billing.EnvironmentSandbox, Salts: map[string]string{"0000": "critical-ccbill-salt"}}.PSPConfig(),
 				},
 			}})
 		})
@@ -234,8 +234,9 @@ func TestCCBillWebhookToken(t *testing.T) {
 		})
 		dataLink.SetClock(a.clock.Now)
 		psp, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", billing.CreatePSPParams{Key: "ccbill", Rail: billing.RailCCBill, Environment: billing.EnvironmentSandbox,
-			PSPAccount: billing.PSPAccount{ClientAccnum: "999999", ClientSubacc: "0000"}, Credentials: map[string]string{"salt": "critical-ccbill-salt",
-				"datalink_username": "critical-datalink", "datalink_password": "critical-datalink-password", "webhook_token": ccbillToken}})
+			PSPAccount:  billing.PSPAccount{ClientAccnum: "999999"},
+			Subaccounts: []billing.CCBillSubaccountParams{{Subaccount: "0000", Default: true, Salt: ptr("critical-ccbill-salt")}},
+			Credentials: map[string]string{"datalink_username": "critical-datalink", "datalink_password": "critical-datalink-password", "webhook_token": ccbillToken}})
 		require.NoError(t, err)
 		require.NotNil(t, psp.WebhookSecretRing)
 		require.NotNil(t, psp.WebhookSecretRing.Current)
@@ -317,7 +318,7 @@ func TestCCBillWebhookToken(t *testing.T) {
 	})
 	t.Run("OR-J28-S27/a-declared-source-never-sends-a-live-accounts-webhook-and-is-checked-before-the-body", func(t *testing.T) {
 		a := newAccountClassWorld(t, billing.PSPs{
-			"ccbill-live": embedded.CCBillPSP{ClientAccnum: "999999", ClientSubacc: "0000", Environment: billing.EnvironmentLive, Salt: "critical-ccbill-salt", WebhookToken: ccbillToken}.PSPConfig(),
+			"ccbill-live": embedded.CCBillPSP{ClientAccnum: "999999", Subaccounts: []string{"0000"}, DefaultSubaccount: "0000", Environment: billing.EnvironmentLive, Salts: map[string]string{"0000": "critical-ccbill-salt"}, WebhookToken: ccbillToken}.PSPConfig(),
 		}, nil, func(w *world) {
 			w.cfg.TrustedProxies = []string{"127.0.0.1/32", "::1/128"}
 			w.deps.ProviderEndpoints.CCBillWebhookSources = []string{"127.0.0.1/32"}

@@ -29,8 +29,8 @@ import (
 type PSPDocument struct {
 	Rail        string
 	Environment string
-	// AccountID is the PSP's account: its rail's account fields (gateway_id,
-	// account_id, client_accnum and client_subacc, treasury) joined with "-".
+	// AccountID is the PSP's account: its rail's account field (gateway_id,
+	// account_id, client_accnum, treasury).
 	AccountID string
 	Custodian string
 	Archived  bool
@@ -97,6 +97,10 @@ func DecodePSPDocument(fields map[string]any) (PSPDocument, error) {
 			d.Secrets, err = documentSecrets(value)
 		case key == "webhook_overlap_expires_at":
 			return d, fmt.Errorf("webhook_overlap_expires_at was removed; declare rotated-out secrets under retiring_webhook_secrets")
+		case key == "client_subacc":
+			return d, fmt.Errorf("client_subacc was removed; CCBill PSPs are now one per client_accnum with subaccounts and default_subaccount")
+		case key == "datalink_account_level":
+			return d, fmt.Errorf("datalink_account_level was removed; CCBill DataLink now always uses an account-level (All subaccounts) user")
 		case key == "retiring_webhook_secrets" && desc.WebhookSecretKey != "":
 			d.RetiringWebhookSecrets, err = documentRetiringSecrets(value)
 		case key == "webhook_secret_ring" && desc.WebhookSecretKey != "":

@@ -31,7 +31,6 @@ export type PSPWebhookAccount = {
   gateway_id?: string
   account_id?: string
   client_accnum?: string
-  client_subacc?: string
 }
 
 export function pspWebhookAccount(
@@ -45,8 +44,6 @@ export function pspWebhookAccount(
       psp.account_id?.trim() || fallback?.account_id?.trim() || undefined,
     client_accnum:
       psp.client_accnum?.trim() || fallback?.client_accnum?.trim() || undefined,
-    client_subacc:
-      psp.client_subacc?.trim() || fallback?.client_subacc?.trim() || undefined,
   }
 }
 
@@ -158,15 +155,11 @@ export function buildPSPWebhookUrl(
         account.client_accnum,
         "<client_accnum>"
       )
-      const subacc = encodeSegmentOrPlaceholder(
-        account.client_subacc,
-        "<client_subacc>"
-      )
       const tokenSegment = encodeSegmentOrPlaceholder(
         ccbillToken,
         "<webhook-token>"
       )
-      return `${prefix}/v1/webhooks/ccbill/${accnum}-${subacc}/${tokenSegment}`
+      return `${prefix}/v1/webhooks/ccbill/${accnum}/${tokenSegment}`
     }
     case "stripe": {
       const accountId = encodeSegmentOrPlaceholder(
@@ -413,7 +406,7 @@ export function PSPWebhookSetup({
           >
             <AdminMessage
               id={
-                "Action required: paste this new Webhook URL into CCBill Admin › Account Info › Sub Account Admin › select subaccount › Webhooks › Webhook URL (format: JSON, then click Update) within 24 hours, or webhooks will stop being accepted once the previous token expires."
+                "Action required: paste this new Webhook URL into CCBill Admin › Account Info › Sub Account Admin › Webhooks › Webhook URL (format: JSON, then click Update) for each configured subaccount within 24 hours, or webhooks will stop being accepted once the previous token expires."
               }
             />
           </p>
@@ -422,7 +415,7 @@ export function PSPWebhookSetup({
             <AdminMessage
               id={
                 hasCCBillToken || ccbillTokenConfigured
-                  ? "In CCBill Admin (Account Info › Sub Account Admin › select subaccount › Webhooks › Webhook URL, format: JSON), paste this Webhook URL and click Update."
+                  ? "In CCBill Admin (Account Info › Sub Account Admin › Webhooks › Webhook URL, format: JSON), paste this Webhook URL into each configured subaccount and click Update."
                   : "Generate a webhook token below to get a complete copyable Webhook URL for CCBill Admin."
               }
             />
@@ -580,7 +573,7 @@ export function CCBillDataLinkSetup({
       <p className="text-xs text-muted-foreground">
         <AdminMessage
           id={
-            "Create a DataLink user and password in CCBill DataLink Services Suite (choose All to reuse one user across subaccounts, or select this specific subaccount) so OpenRails can access your CCBill data via DataLink."
+            "Create one account-level DataLink user and password in CCBill DataLink Services Suite (select All subaccounts) so OpenRails can access your CCBill data across all configured subaccounts."
           }
         />{" "}
         <AdminMessage

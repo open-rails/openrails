@@ -12,6 +12,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -24,15 +25,14 @@ import (
 type DataLinkClient struct {
 	BaseURL      string
 	ClientAccNum string
-	ClientSubAcc string
-	// AccountLevel authenticates with an account-level (All subaccounts)
-	// DataLink user: Subscription Management sends usingSubacc instead of
-	// clientSubacc, and DataLink exports omit clientSubacc and filter rows to
-	// ClientSubAcc.
-	AccountLevel bool
-	Username     string
-	Password     string
-	DevMode      bool
+	// Subaccounts are the configured CCBill subaccounts under ClientAccNum.
+	// DataLink always authenticates as an account-level (All subaccounts) user:
+	// Subscription Management sends usingSubacc (never clientSubacc), and
+	// DataLink Extract omits clientSubacc and filters rows to Subaccounts.
+	Subaccounts []string
+	Username    string
+	Password    string
+	DevMode     bool
 	// ReadOnly makes every SMS mutation (cancel, refund) fail with
 	// ErrProviderReadOnly before any HTTP; reads stay available.
 	ReadOnly bool
@@ -73,8 +73,7 @@ func NewDataLinkClient(logger *slog.Logger, cfg *config.CCBillConfig) *DataLinkC
 	return &DataLinkClient{
 		BaseURL:      defaultDataLinkBaseURL,
 		ClientAccNum: cfg.ClientAccNum,
-		ClientSubAcc: cfg.ClientSubAcc,
-		AccountLevel: cfg.DataLinkAccountLevel,
+		Subaccounts:  slices.Clone(cfg.Subaccounts),
 		Username:     cfg.DataLinkUsername,
 		Password:     cfg.DataLinkPassword,
 		DevMode:      cfg.Sandbox,
@@ -84,6 +83,17 @@ func NewDataLinkClient(logger *slog.Logger, cfg *config.CCBillConfig) *DataLinkC
 		},
 		Log: logger,
 	}
+}
+
+func (c *DataLinkClient) allowsSubaccount(subacc string) bool {
+	if len(c.Subaccounts) == 0 {
+		return true
+	}
+	subacc = strings.TrimSpace(subacc)
+	if subacc == "" {
+		return true
+	}
+	return slices.Contains(c.Subaccounts, subacc)
 }
 
 func (c *DataLinkClient) log() *slog.Logger {
@@ -122,11 +132,10 @@ func (c *DataLinkClient) FetchActiveMembers(ctx context.Context) ([]CCBillRecord
 	if err != nil {
 		return nil, err
 	}
-	if c.AccountLevel && strings.TrimSpace(c.ClientSubAcc) != "" {
-		wantSubacc := strings.TrimSpace(c.ClientSubAcc)
+	if len(c.Subaccounts) > 0 {
 		filtered := make([]CCBillRecord, 0, len(records))
 		for _, rec := range records {
-			if sub := strings.TrimSpace(rec.Subaccount); sub != "" && sub != wantSubacc {
+			if !c.allowsSubaccount(rec.Subaccount) {
 				continue
 			}
 			filtered = append(filtered, rec)
@@ -198,9 +207,6 @@ func (c *DataLinkClient) streamDataLink(ctx context.Context, extra url.Values, p
 	formData.Set("username", c.Username)
 	formData.Set("password", c.Password)
 
-	if !c.AccountLevel && c.ClientSubAcc != "" {
-		formData.Set("clientSubacc", c.ClientSubAcc)
-	}
 	if c.DevMode {
 		formData.Set("testMode", "1")
 	}
