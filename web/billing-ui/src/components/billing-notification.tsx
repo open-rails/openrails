@@ -1,4 +1,7 @@
+import { useMemo } from "react"
+
 import { useMessages } from "../i18n/context"
+import { useBillingMessages } from "../i18n/locales"
 import {
   createTranslator,
   resolveMessages,
@@ -30,18 +33,38 @@ export function BillingNotification({
   item: BillingNotificationItem
   actions?: BillingNotificationActions
   language?: string
-  messages?: BillingUiMessageBundle
+  messages?: BillingUiMessageBundle | readonly BillingUiMessageBundle[]
   appearance?: BillingAppearance
 }) {
   const inherited = useMessages()
-  const translator =
-    language || messages
-      ? createTranslator(
-          messages ? resolveMessages(messages) : inherited.messages,
-          undefined,
-          language ?? inherited.locale
-        )
-      : inherited
+  const normalizedLanguageTag =
+    language?.trim().replaceAll("_", "-") || undefined
+  const { messages: loadedLocale } = useBillingMessages(normalizedLanguageTag)
+  const effectiveLocale = normalizedLanguageTag ?? inherited.locale
+  const translator = useMemo(() => {
+    if (!normalizedLanguageTag && !messages) return inherited
+    const overrides = messages
+      ? Array.isArray(messages)
+        ? messages
+        : [messages as BillingUiMessageBundle]
+      : []
+    const bundles = loadedLocale ? [loadedLocale, ...overrides] : overrides
+    return createTranslator(
+      bundles.length > 0
+        ? resolveMessages(bundles)
+        : normalizedLanguageTag
+          ? resolveMessages(undefined)
+          : inherited.messages,
+      undefined,
+      effectiveLocale
+    )
+  }, [
+    effectiveLocale,
+    inherited,
+    loadedLocale,
+    messages,
+    normalizedLanguageTag,
+  ])
   const { t } = translator
   if (!isBillingNotification(item)) return null
   const type = eventTypeOf(item)

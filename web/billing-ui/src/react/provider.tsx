@@ -20,6 +20,7 @@ import {
   type PublicConfig,
 } from "../client/types"
 import { MessagesContext } from "../i18n/context"
+import { useBillingMessages } from "../i18n/locales"
 import {
   createTranslator,
   resolveMessages,
@@ -75,11 +76,18 @@ export interface BillingProviderProps {
   /** Fires after each successful mutation: the host's cache-invalidation hook. */
   onChange?: (change: BillingChange) => void
   appearance?: BillingAppearance
-  /** Locale bundle(s) layered over English; later entries win. */
+  /**
+   * Built-in language code (`en`, `de`, `es`, `ja`, `ko`, `zh`, or regional
+   * tags like `zh-CN` / `ja-JP`). Loaded lazily and layered beneath `messages`;
+   * falls back to English if loading fails. Also used as the default `locale`
+   * when `locale` is omitted.
+   */
+  language?: string
+  /** Locale bundle(s) layered over English (and `language`); later entries win. */
   messages?: BillingUiMessageBundle | readonly BillingUiMessageBundle[]
   /** Host translation hook, consulted before the bundles. */
   t?: BillingUiTranslate
-  /** BCP 47 tag for dates, money and plurals; defaults to the browser's. */
+  /** BCP 47 tag for dates, money, plurals and `Accept-Language`; defaults to `language`, else the browser's. */
   locale?: string
   /** Host router for in-app links (e.g. the plans page). */
   navigate?: Navigate
@@ -102,6 +110,7 @@ export function BillingProvider({
   customerConfig,
   onChange,
   appearance,
+  language,
   messages,
   t,
   locale,
@@ -160,20 +169,29 @@ export function BillingProvider({
     return undefined
   }, [client, clientSecret, hasFetchClientSecret, baseUrl, secretSlot])
 
-  const translator = useMemo(
-    () => createTranslator(resolveMessages(messages), t, locale),
-    [messages, t, locale]
-  )
+  const { messages: loadedLocale } = useBillingMessages(language)
+  const normalizedLanguageTag =
+    language?.trim().replaceAll("_", "-") || undefined
+  const effectiveLocale = locale?.trim() || normalizedLanguageTag
+  const translator = useMemo(() => {
+    const overrides = messages
+      ? Array.isArray(messages)
+        ? messages
+        : [messages as BillingUiMessageBundle]
+      : []
+    const bundles = loadedLocale ? [loadedLocale, ...overrides] : overrides
+    return createTranslator(resolveMessages(bundles), t, effectiveLocale)
+  }, [loadedLocale, messages, t, effectiveLocale])
   const ui = useMemo(
-    () => ({ appearance, locale, navigate, nonce }),
-    [appearance, locale, navigate, nonce]
+    () => ({ appearance, locale: effectiveLocale, navigate, nonce }),
+    [appearance, effectiveLocale, navigate, nonce]
   )
   // The language its components show is the language its requests ask
   // for, from the first request on (child effects run before parent effects).
   // Bound via a pure view so render never mutates the caller's client.
   const scopedClient = useMemo(
-    () => resolvedClient?.withLanguage(locale),
-    [resolvedClient, locale]
+    () => resolvedClient?.withLanguage(effectiveLocale),
+    [resolvedClient, effectiveLocale]
   )
   return (
     <UiContext.Provider value={ui}>
