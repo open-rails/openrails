@@ -33,8 +33,9 @@ import {
 } from "#orba/lib/format"
 import {
   environmentLabel,
+  isReadOnlyPSP,
   pspAccount,
-  pspStatus,
+  pspMissingReason,
   railName,
   toneClass,
   vaultStatsAccountLabel,
@@ -163,9 +164,16 @@ function state(c: Connection): { label: string; detail?: string; tone: Tone } {
   }
   switch (p.status) {
     case "not_configured":
+      if (isReadOnlyPSP(p)) {
+        return {
+          label: "Read-only",
+          detail: pspMissingReason(p),
+          tone: "muted",
+        }
+      }
       return {
         label: "Credentials missing: reads and payments are held",
-        detail: pspStatus(p).reason,
+        detail: pspMissingReason(p),
         tone: "held",
       }
     case "credentials_rejected":
@@ -925,7 +933,7 @@ function ConnectionRow({
           </span>
         )}
         {c.webhooks.errors > 0 && (
-          <span className="block text-xs text-held">
+          <span className="text-held block text-xs">
             {c.webhooks.errors}
             {text(" refused or out of step since ")}
             {new Date(c.webhooks.errors_since).toLocaleDateString()}

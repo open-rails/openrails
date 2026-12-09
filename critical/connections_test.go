@@ -43,7 +43,7 @@ func TestConnections(t *testing.T) {
 		require.Equal(t, billing.PSPStatusActive, p.Status)
 		require.Nil(t, p.StatusReason)
 		require.True(t, p.Credentials["security_key"].Required)
-		require.True(t, p.Credentials["webhook_signing_secret"].Required)
+		require.False(t, p.Credentials["webhook_signing_secret"].Required)
 		require.NotContains(t, p.Credentials, "webhook_signing_secret_previous")
 
 		// No webhook yet, none refused, nothing waiting for a read.

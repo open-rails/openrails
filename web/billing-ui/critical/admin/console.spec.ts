@@ -718,7 +718,7 @@ test("console-overview-asks-for-a-payment-provider-until-one-is-armed", async ({
   await expect(row).toContainText("Test")
   await expect(row).toContainText("Secret key: Set")
   await expect(row).not.toContainText("_previous")
-  await expect(row.getByTestId("psp-status")).toHaveText("Active")
+  await expect(row.getByTestId("psp-status")).toHaveText("Healthy")
   await expect(row.getByTestId("psp-card-storage")).toHaveText(
     "Card vault: Self-vaulted (Stripe)"
   )

@@ -49,6 +49,7 @@ const CREDENTIALS: Record<string, string> = {
   datalink_password: "DataLink password",
   webhook_token: "Webhook token",
   api_key: "Private API key",
+  treasury: "Treasury wallet",
 }
 
 export const credentialLabel = (key: string) =>
@@ -59,6 +60,70 @@ export const environmentLabel = (env: string) =>
   env.charAt(0).toUpperCase() + env.slice(1)
 
 export type Tone = "settled" | "held" | "muted"
+
+// pspMissingReason formats a missing-credential status_reason in the
+// merchant's words for views without a separate Credentials column.
+export function pspMissingReason(psp: PSP): string | undefined {
+  const missing = psp.status_reason
+  if (!missing) return undefined
+  return psp.credentials?.[missing]
+    ? `${credentialLabel(missing)} not set`
+    : missing
+}
+
+// isReadOnlyPSP reports whether a PSP can read/reconcile from its provider
+// (e.g. CCBill with DataLink credentials configured) but lacks checkout
+// credentials needed to take new payments.
+export function isReadOnlyPSP(psp: PSP): boolean {
+  if (psp.archived || psp.status !== "not_configured") return false
+  if (psp.freshness?.cause === "credentials_refused") return false
+  if (psp.rail === "ccbill") {
+    const creds = psp.credentials ?? {}
+    return Boolean(
+      creds.datalink_username?.configured &&
+      creds.datalink_password?.configured &&
+      !creds.salt?.configured
+    )
+  }
+  return false
+}
+
+// missingPaymentCredentials returns the required payment credential/account
+// keys that are absent from psp and block taking new payments on its rail
+// (NMI: security_key, Stripe: secret_key, CCBill: salt, Solana: treasury).
+export function missingPaymentCredentials(psp: PSP): string[] {
+  if (psp.rail === "solana") {
+    return psp.treasury?.trim() ? [] : ["treasury"]
+  }
+  const missing: string[] = []
+  for (const [key, credential] of Object.entries(psp.credentials ?? {})) {
+    if (
+      credential.required &&
+      !credential.configured &&
+      !key.startsWith("webhook_")
+    ) {
+      missing.push(key)
+    }
+  }
+  return missing
+}
+
+// takesNewPaymentsBlockedReason explains why toggling Takes new payments ON is
+// currently blocked for psp, or undefined when turning it on is allowed.
+export function takesNewPaymentsBlockedReason(psp: PSP): string | undefined {
+  if (psp.archived) {
+    return "Unarchive this PSP to take new payments."
+  }
+  if (psp.status === "credentials_rejected") {
+    return "Update rejected credentials to take new payments."
+  }
+  const missing = missingPaymentCredentials(psp)
+  if (missing.length > 0) {
+    const labels = missing.map(credentialLabel).join(", ")
+    return `Configure ${labels} to take new payments.`
+  }
+  return undefined
+}
 
 // pspStatus is the Status column: what the account's configuration lets it
 // do, and why not.
@@ -84,12 +149,15 @@ export function pspStatus(psp: PSP): {
   }
   switch (psp.status) {
     case "active":
-      return { label: "Active", tone: "settled" }
+      return { label: "Healthy", tone: "settled" }
     case "not_configured": {
+      if (isReadOnlyPSP(psp)) {
+        return { label: "Read-only", tone: "muted" }
+      }
       const missing = psp.status_reason
       const reason =
         missing && psp.credentials?.[missing]
-          ? `${credentialLabel(missing)} not set`
+          ? undefined
           : (missing ?? undefined)
       return { label: "Not configured", reason, tone: "held" }
     }

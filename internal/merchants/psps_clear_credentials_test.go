@@ -240,3 +240,143 @@ func TestUpdatePSPClearCredentialsReadOnlyConfigRefused(t *testing.T) {
 	})
 	require.ErrorIs(t, err, ErrConfigReadOnly)
 }
+
+func TestValidateTakesNewPaymentsGate(t *testing.T) {
+	on := true
+	off := false
+
+	t.Run("refuses enabling takes_new_payments when required payment credential is missing", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			doc     merchantdocs.PSP
+			missing string
+		}{
+			{
+				name: "ccbill missing salt even with datalink configured",
+				doc: merchantdocs.PSP{
+					Rail:        "ccbill",
+					Environment: "live",
+					AccountID:   "945280-0011",
+					Secrets:     map[string]string{"datalink_username": "u", "datalink_password": "p"},
+				},
+				missing: "salt",
+			},
+			{
+				name: "nmi missing security_key even with webhook_signing_secret configured",
+				doc: merchantdocs.PSP{
+					Rail:        "nmi",
+					Environment: "test",
+					AccountID:   "gw_1",
+					Secrets:     map[string]string{"webhook_signing_secret": "whsec_1"},
+				},
+				missing: "security_key",
+			},
+			{
+				name: "stripe missing secret_key even with webhook_signing_secret configured",
+				doc: merchantdocs.PSP{
+					Rail:        "stripe",
+					Environment: "test",
+					AccountID:   "acct_1",
+					Secrets:     map[string]string{"webhook_signing_secret": "whsec_1"},
+				},
+				missing: "secret_key",
+			},
+			{
+				name: "solana missing treasury wallet",
+				doc: merchantdocs.PSP{
+					Rail:        "solana",
+					Environment: "devnet",
+					AccountID:   "",
+				},
+				missing: "treasury",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				require.Equal(t, []string{tc.missing}, missingPaymentCredentials(tc.doc))
+				err := validateTakesNewPayments(tc.doc, false, &on)
+				require.Error(t, err)
+				var ae *apperr.Error
+				require.ErrorAs(t, err, &ae)
+				require.Equal(t, http.StatusBadRequest, ae.Status)
+				require.Equal(t, billing.CodeInvalidParam, ae.Code)
+				require.Equal(t, "takes_new_payments", ae.Param)
+				require.Contains(t, ae.Message, tc.missing)
+
+				// Turning takes_new_payments OFF remains allowed even when missing credentials.
+				require.NoError(t, validateTakesNewPayments(tc.doc, false, &off))
+				require.NoError(t, validateTakesNewPayments(tc.doc, false, nil))
+			})
+		}
+	})
+
+	t.Run("allows enabling takes_new_payments when required payment credentials are configured", func(t *testing.T) {
+		cases := []struct {
+			name string
+			doc  merchantdocs.PSP
+		}{
+			{
+				name: "nmi with security_key only (no webhook_signing_secret)",
+				doc: merchantdocs.PSP{
+					Rail:        "nmi",
+					Environment: "test",
+					AccountID:   "gw_1",
+					Secrets:     map[string]string{"security_key": "sec_1"},
+				},
+			},
+			{
+				name: "stripe with secret_key only (no webhook_signing_secret)",
+				doc: merchantdocs.PSP{
+					Rail:        "stripe",
+					Environment: "test",
+					AccountID:   "acct_1",
+					Secrets:     map[string]string{"secret_key": "sk_test_1"},
+				},
+			},
+			{
+				name: "ccbill with salt only",
+				doc: merchantdocs.PSP{
+					Rail:        "ccbill",
+					Environment: "live",
+					AccountID:   "945280-0011",
+					Secrets:     map[string]string{"salt": "salt_1"},
+				},
+			},
+			{
+				name: "solana with treasury wallet",
+				doc: merchantdocs.PSP{
+					Rail:        "solana",
+					Environment: "devnet",
+					AccountID:   "So11111111111111111111111111111111111111112",
+				},
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				require.Empty(t, missingPaymentCredentials(tc.doc))
+				require.NoError(t, validateTakesNewPayments(tc.doc, false, &on))
+			})
+		}
+	})
+
+	t.Run("refuses archived PSP and clearing account credential", func(t *testing.T) {
+		archived := merchantdocs.PSP{
+			Rail:        "nmi",
+			Environment: "test",
+			AccountID:   "gw_1",
+			Archived:    true,
+			Secrets:     map[string]string{"security_key": "sec_1"},
+		}
+		err := validateTakesNewPayments(archived, false, &on)
+		var ae *apperr.Error
+		require.ErrorAs(t, err, &ae)
+		require.Equal(t, "takes_new_payments", ae.Param)
+
+		live := archived
+		live.Archived = false
+		err = validateTakesNewPayments(live, true, &on)
+		ae = nil
+		require.ErrorAs(t, err, &ae)
+		require.Equal(t, "takes_new_payments", ae.Param)
+	})
+}

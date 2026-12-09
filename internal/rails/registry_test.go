@@ -101,4 +101,13 @@ func TestStaticCapabilities(t *testing.T) {
 	require.Error(t, cv.ValidateCredentialValue("secret_key", "bad"))
 	require.NoError(t, cv.ValidateCredentialValue("webhook_signing_secret", "whsec_123"))
 	require.Error(t, cv.ValidateCredentialValue("webhook_signing_secret", "bad"))
+
+	// NMI requires security_key for direct payments; webhook_signing_secret is
+	// optional so async webhooks never block taking new direct payments.
+	nmiSec, ok := CredentialKeyFor(models.RailNMI, "security_key")
+	require.True(t, ok)
+	require.True(t, nmiSec.Required)
+	nmiWh, ok := CredentialKeyFor(models.RailNMI, "webhook_signing_secret")
+	require.True(t, ok)
+	require.False(t, nmiWh.Required)
 }

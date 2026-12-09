@@ -81,6 +81,7 @@ import {
   pspSubtitle,
   railName,
   solanaPspCapabilityHint,
+  takesNewPaymentsBlockedReason,
   toneClass,
   vaultEnvironmentClass,
 } from "#orba/lib/psp-words"
@@ -789,9 +790,16 @@ export function PSPRow({
   const status = pspStatus(psp)
   const account = pspAccount(psp)
   const solanaHint = solanaPspCapabilityHint(psp, solanaRebillingArmed)
+  const blockedNewPaymentsReason = !psp.takes_new_payments
+    ? takesNewPaymentsBlockedReason(psp)
+    : undefined
+  const blockedNewPaymentsTooltip = blockedNewPaymentsReason
+    ? adminText(blockedNewPaymentsReason)
+    : undefined
   // New payments on or off: off, its subscriptions still renew, and refunds
   // and webhooks still work. Turning one off asks first.
   const setNewPayments = async (on: boolean) => {
+    if (on && blockedNewPaymentsReason) return
     if (
       !on &&
       !(await confirm({
@@ -996,11 +1004,19 @@ export function PSPRow({
             <AdminMessage id={"Off"} />
           </span>
         ) : (
-          <div className="flex items-center gap-2">
+          <div
+            className="inline-flex items-center gap-2"
+            title={blockedNewPaymentsTooltip}
+          >
             <Switch
               aria-label={`${psp.key} ${adminText("takes new payments")}`}
               checked={psp.takes_new_payments}
-              disabled={!edits || updatePSP.isPending}
+              disabled={
+                !edits ||
+                updatePSP.isPending ||
+                Boolean(blockedNewPaymentsTooltip)
+              }
+              title={blockedNewPaymentsTooltip}
               onCheckedChange={(on) => void setNewPayments(on)}
             />
             <span className="text-sm">
