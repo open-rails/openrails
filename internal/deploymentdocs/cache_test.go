@@ -1217,14 +1217,14 @@ func TestOutboundIPsUpdateValidateLockExportAndHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(hist.Revisions) != 2 {
-		t.Fatalf("expected 2 revisions, got %d", len(hist.Revisions))
+	if len(hist.Data) != 2 {
+		t.Fatalf("expected 2 revisions, got %d", len(hist.Data))
 	}
-	if len(hist.Revisions[0].Changes) != 1 || hist.Revisions[0].Changes[0].Field != "outbound_ips" || hist.Revisions[0].Changes[0].Status != "cleared" {
-		t.Fatalf("unexpected latest revision changes: %+v", hist.Revisions[0].Changes)
+	if len(hist.Data[0].Changes) != 1 || hist.Data[0].Changes[0].Field != "outbound_ips" || hist.Data[0].Changes[0].Status != "cleared" {
+		t.Fatalf("unexpected latest revision changes: %+v", hist.Data[0].Changes)
 	}
-	if len(hist.Revisions[1].Changes) != 1 || hist.Revisions[1].Changes[0].Field != "outbound_ips" || hist.Revisions[1].Changes[0].Status != "set" {
-		t.Fatalf("unexpected initial revision changes: %+v", hist.Revisions[1].Changes)
+	if len(hist.Data[1].Changes) != 1 || hist.Data[1].Changes[0].Field != "outbound_ips" || hist.Data[1].Changes[0].Status != "set" {
+		t.Fatalf("unexpected initial revision changes: %+v", hist.Data[1].Changes)
 	}
 
 	// Pinned outbound_ips refuses edits with LockedError and flags vault_shadowed.
