@@ -69,7 +69,9 @@ WITH spent AS (
  UNION ALL
  SELECT 1, coalesce(executed_at,updated_at), false FROM billing.actions
  WHERE destructive_action_id IS NULL AND irreversible AND updated_at>=$3::timestamptz
-   AND origin<>'user' AND intent_type=ANY($4::text[]) AND (
+   AND origin<>'user' AND intent_type=ANY($4::text[])
+   AND NOT (intent_type='method_delete' AND origin='system' AND actor IN ('openrails:automation|retention','openrails:automation|merchant_purge'))
+   AND (
            (executed_at IS NOT NULL AND executed_at>=$3::timestamptz)
         OR status IN ('unknown_needs_verify','failed_retryable','failed_terminal')
         OR (status='in_flight' AND sent_attempt=attempts))
@@ -123,7 +125,9 @@ WITH spent AS (
  UNION ALL
  SELECT 1, coalesce(executed_at,updated_at), false FROM billing.actions
  WHERE merchant_id=$2::uuid AND destructive_action_id IS NULL AND irreversible AND updated_at>=$4::timestamptz
-   AND origin<>'user' AND intent_type=ANY($5::text[]) AND (
+   AND origin<>'user' AND intent_type=ANY($5::text[])
+   AND NOT (intent_type='method_delete' AND origin='system' AND actor IN ('openrails:automation|retention','openrails:automation|merchant_purge'))
+   AND (
            (executed_at IS NOT NULL AND executed_at>=$4::timestamptz)
         OR status IN ('unknown_needs_verify','failed_retryable','failed_terminal')
         OR (status='in_flight' AND sent_attempt=attempts))

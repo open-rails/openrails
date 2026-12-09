@@ -995,6 +995,25 @@ The event store's tables expire by their own TTLs: raw usage events `clickhouse.
 
 The hourly cleanup deletes 1,000 rows per statement and at most 50,000 per merchant per pass. `subscription_changes` refuses other deletes (`billing.guard_retention_delete`). What integrators see: usage may be dated up to 35 days back by a gate's first send, and on the events route up to the raw event retention less a day; a usage stream answers resends for 61 days after its last sync, and usage settled after its allowance window ended counts toward none; usage reports and series read all of history, and by invoker the raw events' 90 days.
 
+### Stored card credential retention (PCI DSS v4 3.2.1)
+
+OpenRails enforces a fixed deployment-wide retention schedule for vaulted card credentials across NMI, Basis Theory, hosted platform vaults, and HyperSwitch (PCI DSS v4.0 Requirement 3.2.1). The hourly `openrails.card_retention` sweep erases dead card credentials from their vault while retaining the truncated metadata row (brand, last four, expiry, erasure metadata) in `billing.payment_methods` for audit, payment, mandate, and dispute integrity.
+
+| Class | Qualification | Retention period |
+|---|---|---|
+| `closed` | Issuer closed the account (updater closed advice, or Mastercard contact-cardholder advice) | 30 days after close |
+| `compromised` | Latest decline is confirmed `stolen_card` or `fraudulent` with no approval or reissue since | 45 days after the decline |
+| `expired` | Card expiration month has passed with no reissue or approved charge | 13 calendar months after the latest of expiry, last approved charge, last rotation, or last dependency ending |
+| `superseded` | Vault token or handle orphaned by a card rotation or custody remap (`billing.retired_credentials`) | 7 days after rotation or remap |
+
+Valid, unexpired cards are retained until deleted by the customer or staff; legacy cards with unknown expiry never qualify as `expired`. Any active blocker (live subscription, unresolved `provider_cancel`, active or awaiting-reconsent recurring/unscheduled mandate, customer active default, pending provider operation or open payable, unresolved refund, or vault environment mismatch) holds erasure and reschedules re-evaluation in 30 days. Automated retention is capped at 1,000 erasures per merchant per rolling 24 hours on its own budget, isolated from the shared destructive-action breaker; an abnormal admission-refusal rate trips a retention-only breaker (`card_retention`) without blocking subscription cancels or owner deletes. On merchant purge, platform-held credentials (`platform` vault) must be confirmed erased before local rows are deleted, while merchant-owned vaults (such as a merchant's own NMI, Stripe, Basis Theory, or HyperSwitch accounts) are left untouched.
+
+Preview a merchant's currently due and blocked retention counts without writing anything:
+
+```sh
+openrails card-retention preview --merchant <name>
+```
+
 ## Backup and restore
 
 Back up PostgreSQL and the merchant configuration (Vault with its `credential_fingerprint_key`, or the manifest), plus `keys.json` and `totp.key` in your secret manager. PostgreSQL holds no credential, so a database alone cannot charge anyone.

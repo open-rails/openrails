@@ -172,7 +172,7 @@ func NewRailPaymentMethodService(dbx *db.DB, clocks ...clockwork.Clock) *RailPay
 }
 
 // CreatePaymentMethod creates a NMI customer vault and stores a local PaymentMethod.
-// req.Provider names the PSP (account key, e.g. "mobius") or a bare rail — the
+// req.Provider names the PSP (account key, e.g. "primary") or a bare rail — the
 // vault is created IN that PSP's account, and the row's rail comes from the
 // resolved scope.
 func (s *RailPaymentMethodService) CreatePaymentMethod(ctx context.Context, userID string, req *CreatePaymentMethodRequest) (*models.PaymentMethod, error) {

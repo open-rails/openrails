@@ -33,7 +33,7 @@ type Adapter interface {
 	Bound() bool
 	// Reaches reports whether a PSP on rail can charge a card it holds.
 	Reaches(rail models.Rail) bool
-	// DeleteOperation is the request-only operation that erases a card from
+	// DeleteOperation is the durable operation that erases a card from
 	// it; "" where OpenRails erases none.
 	DeleteOperation() string
 	// AsksForUpdates reports a vault that must be asked whether a card was

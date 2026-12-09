@@ -405,3 +405,72 @@ func (h *MethodDeleteAdapter) complete(ctx context.Context, in gen.BillingAction
 		return intents.FinishIntentActionTx(ctx, tx, in, destructive.OutcomeSucceeded)
 	})
 }
+
+// EraseRetiredCredential deletes a superseded Basis Theory or hosted platform
+// token recorded in billing.retired_credentials. A 404 on read or delete
+// confirms absence and succeeds idempotently.
+func (h *MethodDeleteAdapter) EraseRetiredCredential(ctx context.Context, rc gen.BillingRetiredCredential, _ bool) error {
+	desc, ok := custodians.DescriptorOf(rc.Custodian)
+	tokenID := strings.TrimSpace(models.DerefStr(rc.RailMethodRef))
+	if !ok || desc.CaptureMode != custodians.CaptureTokenIntent || tokenID == "" || h.Methods == nil {
+		return payments.ErrPaymentMethodDeleteUnsafe
+	}
+	configuration := merchants.Of(h.DB)
+	if configuration == nil {
+		return merchants.ErrConfigUnavailable
+	}
+	mid := billing.MerchantID(rc.MerchantID)
+	account, ok, err := configuration.CustodianScopeByID(ctx, mid, rc.CardVaultID)
+	if err != nil {
+		return err
+	}
+	if !ok || account.Kind != rc.Custodian {
+		return payments.ErrPaymentMethodDeleteUnsafe
+	}
+	if rc.VaultEnvironment != nil && *rc.VaultEnvironment != "" && account.Environment != *rc.VaultEnvironment {
+		return payments.ErrPaymentMethodDeleteUnsafe
+	}
+	tenant := account.AccountID
+	if desc.Hosted {
+		tenant, ok = strings.CutSuffix(account.AccountID, "/"+mid.UUID().String())
+		if !ok {
+			return payments.ErrPaymentMethodDeleteUnsafe
+		}
+	}
+	if tenant == "" || strings.Contains(tenant, "/") {
+		return payments.ErrPaymentMethodDeleteUnsafe
+	}
+	cfg, err := configuration.CustodianConfig(ctx, mid, rc.CardVaultID)
+	if err != nil {
+		return err
+	}
+	transport := h.Methods.CustodianTransport(rc.Custodian)
+	if cfg.AccountID != tenant || cfg.Custodian != rc.Custodian || (transport != nil && cfg.Environment != config.ClassTest) {
+		return payments.ErrPaymentMethodDeleteUnsafe
+	}
+	client, err := Client(ctx, controls.View{DB: h.DB}, mid, btint.Config{APIKey: cfg.APIKey, BaseURL: cfg.APIBaseURL, Transport: transport})
+	if err != nil {
+		return err
+	}
+	tenantID, err := client.TenantID(ctx)
+	if err != nil {
+		return err
+	}
+	if tenantID != tenant {
+		return payments.ErrPaymentMethodDeleteUnsafe
+	}
+	token, err := client.GetToken(ctx, tokenID)
+	if err != nil {
+		if btint.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	if token.ID != tokenID || token.TenantID != tenant || token.Type != "card" || (cfg.Container != "" && (len(token.Containers) != 1 || token.Containers[0] != cfg.Container)) {
+		return payments.ErrPaymentMethodDeleteUnsafe
+	}
+	if err := client.DeleteToken(ctx, token.ID); err != nil && !btint.IsNotFound(err) {
+		return err
+	}
+	return nil
+}

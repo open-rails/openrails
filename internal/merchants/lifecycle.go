@@ -96,6 +96,9 @@ type Service struct {
 	custodians *custodians.Registry
 	// destructive gates the merchant purge; nil denies (the gate fails closed).
 	destructive *destructive.Gate
+	// platformEraser queues erasure of platform-held credentials before a
+	// merchant purge may delete local rows; merchant-owned vaults stay untouched.
+	platformEraser func(context.Context, billing.MerchantID) (int, error)
 	// jobs queues a purge's secret cleanup and event store deletion with the
 	// purge.
 	jobs *db.DB
@@ -170,6 +173,15 @@ func (s *Service) currentPlatformVault() (*billing.CardVaultConfig, *vault.KVv2A
 func (s *Service) WithDestructivePolicy(p *destructive.Gate) *Service {
 	if s != nil && p != nil {
 		s.destructive = p
+	}
+	return s
+}
+
+// WithPlatformCredentialEraser wires the platform-vault erasure producer used
+// by Purge to erase platform-held credentials before deleting merchant rows.
+func (s *Service) WithPlatformCredentialEraser(fn func(context.Context, billing.MerchantID) (int, error)) *Service {
+	if s != nil {
+		s.platformEraser = fn
 	}
 	return s
 }

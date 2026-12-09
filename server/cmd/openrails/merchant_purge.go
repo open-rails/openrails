@@ -89,6 +89,6 @@ func withPurgeMerchants(cmd *cobra.Command, run func(context.Context, *db.DB, *m
 			return err
 		}
 		defer closeMerchants()
-		return run(ctx, database, rt.Merchants.WithDestructivePolicy(destructive.New(database)).WithJobs(database))
+		return run(ctx, database, rt.Merchants.WithDestructivePolicy(destructive.New(database)).WithJobs(database).WithPlatformCredentialEraser(rt.PlatformCredentialEraser()))
 	})
 }

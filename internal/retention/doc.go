@@ -39,6 +39,16 @@
 // deletes (billing.guard_retention_delete, keyed on the
 // openrails.retention_table setting).
 //
+// Vault card credential retention (PCI DSS v4 3.2.1): dead stored card
+// credentials are erased from their vault by the hourly openrails.card_retention
+// sweep while retaining the truncated metadata row in billing.payment_methods
+// (closed cards after 30 days, confirmed stolen/fraud declines after 45 days,
+// expired cards 13 months after the latest of expiry, last approved charge,
+// last rotation or last dependency ending, and superseded handles in
+// billing.retired_credentials after 7 days; capped at 1,000 erasures per
+// merchant per day). Valid unexpired cards are kept until deleted by the
+// customer or staff.
+//
 // What integrators see: a gate's usage may be dated up to UsageIngestWindow
 // back, the events route's up to raw retention less a day; a
 // usage stream answers resends for 61 days after its last sync; a spend window lasts

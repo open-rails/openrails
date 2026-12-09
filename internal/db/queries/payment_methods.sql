@@ -12,7 +12,7 @@ INSERT INTO billing.payment_methods (
     billing_details, created_at, updated_at, psp_id,
     custodian, card_vault_id, fingerprint, network_token_id, network_token_status,
     network_token_par, network_transaction_id, charge_via, status, setup_ref, sync_status,
-    vault_environment
+    vault_environment, retention_due_at
 )
 SELECT
     sqlc.arg(id)::uuid, c.merchant_id, sqlc.arg(customer_id)::uuid, sqlc.arg(rail)::text, NULLIF(sqlc.arg(rail_customer_ref)::text, ''), NULLIF(sqlc.arg(rail_method_ref)::text, ''),
@@ -27,7 +27,14 @@ SELECT
     COALESCE(NULLIF(sqlc.arg(charge_via)::text, ''), 'pan_proxy'),
     CASE WHEN sqlc.narg(setup_ref)::text IS NULL THEN 'active' ELSE 'requires_action' END, sqlc.narg(setup_ref)::text,
     COALESCE(NULLIF(sqlc.arg(sync_status)::text, ''), 'verified'),
-    COALESCE(NULLIF(sqlc.narg(vault_environment)::text, ''), c.environment, p.environment)
+    COALESCE(NULLIF(sqlc.narg(vault_environment)::text, ''), c.environment, p.environment),
+    CASE
+        WHEN c.kind <> 'stripe'
+         AND sqlc.narg(card_exp_month)::smallint BETWEEN 1 AND 12
+         AND sqlc.narg(card_exp_year)::smallint BETWEEN 2000 AND 2199
+        THEN (make_date(sqlc.narg(card_exp_year)::smallint, sqlc.narg(card_exp_month)::smallint, 1) + interval '14 months') AT TIME ZONE 'UTC'
+        ELSE NULL
+    END
 FROM billing.card_vaults c
 LEFT JOIN billing.psps p ON p.merchant_id = c.merchant_id AND p.id = c.psp_id
 WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid
@@ -255,6 +262,7 @@ UPDATE billing.payment_methods SET
     contact_cardholder_at = sqlc.narg(contact_cardholder_at)::timestamptz,
     card_changed_at = sqlc.narg(card_changed_at)::timestamptz,
     card_change_source = sqlc.narg(card_change_source)::text,
+    retention_due_at = sqlc.narg(retention_due_at)::timestamptz,
     version = version + 1,
     updated_at = sqlc.arg(updated_at)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;

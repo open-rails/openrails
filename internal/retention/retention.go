@@ -101,6 +101,49 @@ const (
 	ImportRecordPayloads = 180 * Day
 )
 
+// Stored card credential retention periods and daily sweep budget. These are
+// deployment-wide constants (not per-merchant configuration) implementing the
+// PCI DSS v4 3.2.1 vault retention schedule.
+const (
+	// ClosedCardRetention erases a card's vault credential 30 days after the
+	// issuer reports the account closed (including Mastercard contact-cardholder
+	// advice, which normalizes to closed).
+	ClosedCardRetention = 30 * Day
+	// CompromisedCardRetention erases a card's vault credential 45 days after a
+	// confirmed stolen-card or fraud decline with no subsequent approval or
+	// rotation, allowing one account-updater cycle for a reissue first.
+	CompromisedCardRetention = 45 * Day
+	// ExpiredCardRetentionMonths erases an expired card's vault credential 13
+	// calendar months after the latest of its expiry, last approved charge,
+	// last rotation, or last dependency ending.
+	ExpiredCardRetentionMonths = 13
+	// SupersededCredentialRetention erases an orphaned vault handle recorded in
+	// billing.retired_credentials 7 days after a token rotation or custody remap.
+	SupersededCredentialRetention = 7 * Day
+	// CardRetentionBlockedRecheck reschedules a due card whose erasure is held
+	// by an active dependency or blocker.
+	CardRetentionBlockedRecheck = 30 * Day
+	// CardRetentionDailyCap bounds automated vault erasures per merchant per
+	// rolling 24-hour window, independent of the destructive-action breaker.
+	CardRetentionDailyCap = 1000
+)
+
+// CardExpiryAt returns the instant a card's expiration month ends in UTC (the
+// first moment of the following month). Returns false when month or year is
+// absent or out of range; unknown-expiry cards never qualify as expired.
+func CardExpiryAt(year, month int) (time.Time, bool) {
+	if month < 1 || month > 12 || year < 2000 || year > 2199 {
+		return time.Time{}, false
+	}
+	return time.Date(year, time.Month(month)+1, 1, 0, 0, 0, 0, time.UTC), true
+}
+
+// ExpiredCardDueAt returns anchor plus ExpiredCardRetentionMonths (13 calendar
+// months) in UTC.
+func ExpiredCardDueAt(anchor time.Time) time.Time {
+	return anchor.UTC().AddDate(0, ExpiredCardRetentionMonths, 0)
+}
+
 // Days is a period as the whole days the sweep statements take.
 func Days(period time.Duration) int32 {
 	days := period / Day

@@ -87,6 +87,9 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	}); err != nil {
 		return fmt.Errorf("add cleanup expired data worker: %w", err)
 	}
+	if err := addWorker(workers, r.CardRetentionWorker(clock)); err != nil {
+		return fmt.Errorf("add card retention worker: %w", err)
+	}
 	// Stored cards a vault must be asked about: one refresh per card, queued on
 	// an expired or reissued decline and ahead of each renewal.
 	var updaters payments.AccountUpdaters

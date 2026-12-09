@@ -20,6 +20,14 @@ UPDATE billing.payment_methods SET
     rail_method_ref=CASE WHEN $1::uuid IS NULL THEN $4::text ELSE NULL END,
     card_brand=$5::text,card_last4=$6::text,
     card_exp_month=$7::smallint,card_exp_year=$8::smallint,
+    retention_due_at=CASE
+        WHEN $1::uuid IS NULL
+         AND custodian <> 'stripe'
+         AND $7::smallint BETWEEN 1 AND 12
+         AND $8::smallint BETWEEN 2000 AND 2199
+        THEN (make_date($8::smallint, $7::smallint, 1) + interval '14 months') AT TIME ZONE 'UTC'
+        ELSE NULL
+    END,
     updated_at=$9::timestamptz
 WHERE merchant_id=$10::uuid AND id=$11::uuid AND status='requires_action'
 `

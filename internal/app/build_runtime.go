@@ -508,11 +508,15 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 	// executor/verifier drains — one primitive, identical semantics.
 	intentRunner := runtime.IntentRunner()
 	runtime.Collector.SetIntents(intentRunner)
-	// User card removals execute only in the explicit request. The retained
-	// operation supplies idempotency and fences, without a background retry.
+	// Card erasures route through the unified batch-first DeleteIntents producer:
+	// owner/staff DELETE runs inline, while retention sweeps and merchant purge
+	// enqueue durable background work finished by the worker runner.
 	if runtime.RailPaymentMethodService != nil {
 		runtime.RailPaymentMethodService.DeleteIntents = &intents.PaymentMethodDeleteThrough{Runner: intentRunner}
 		runtime.RailPaymentMethodService.CardVaults = &nmirail.CardVaultThrough{Runner: intentRunner}
+	}
+	if runtime.Merchants != nil {
+		runtime.Merchants.WithPlatformCredentialEraser(runtime.PlatformCredentialEraser())
 	}
 	// User/admin payment-method swaps route through the durable
 	// nmi_payment_source_update intent (ambiguity ⇒ pending_verify, never a

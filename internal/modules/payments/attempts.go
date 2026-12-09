@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -263,6 +264,15 @@ func InsertAttempt(ctx context.Context, q *gen.Queries, a Attempt) (bool, error)
 	n, err := q.InsertPaymentAttempt(ctx, row)
 	if err != nil || n != 1 {
 		return n == 1, err
+	}
+	if !a.Approved && a.PaymentMethodID != nil && row.Reason != nil && decline.IsCompromisedCardReason(billing.DeclineReason(*row.Reason)) {
+		if _, err := q.SchedulePaymentMethodRetentionEarlier(ctx, gen.SchedulePaymentMethodRetentionEarlierParams{
+			MerchantID: a.MerchantID,
+			ID:         *a.PaymentMethodID,
+			DueAt:      row.AttemptedAt.Add(retention.CompromisedCardRetention),
+		}); err != nil {
+			return false, fmt.Errorf("attempt: schedule compromised card retention: %w", err)
+		}
 	}
 	if !a.Approved && a.Kind != AttemptKindVerify {
 		payload := hostevents.PaymentFailed{

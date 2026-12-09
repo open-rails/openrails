@@ -97,12 +97,11 @@ An NMI subscription has one card change (`nmi_payment_source_update`) unresolved
 
 When NMI refuses a schedule move during `SetDefaultPaymentMethod`, the new default stands, but the subscription keeps its previous card as its own, protecting it from removal. The request answers 502 `payment_method_update_failed` so the customer knows the subscription did not move.
 
-### Removal
+### Removal and automated retention
 
-`DELETE /v1/customers/{customer_id}/payment-methods/{id}` is refused while a subscription that is not canceled (`unverified` and `awaiting_method` included), an unresolved
-operation or an in-flight charge uses the card. The customer's own removal is admitted against the
-destructive-action breaker with its operation, which counts it; a staff or host removal is admitted as
-`delete_payment_method` instead. The removal is one request-only operation per card, keyed `payment_method_delete:<card id>`, so a person's retry finds and reuses it, never a second; one set aside (`POST /v1/provider-operations/cancel`) or expired before it ran is admitted again and revived. Its type is `method_delete` (`custodians.Custodian.DeleteOperation`), dispatched by the card's custodian (`rail`). The transaction that admits it ends the card (`RemovePaymentMethodForDeletion`): a live card is `removed` and stops being the default, one already final keeps its status. The operation then verifies and erases the card from its vault; on the provider's confirmation its mandates end and the card leaves the customer's list. The row stays, and an erased handle cannot be saved again. A removal the merchant's readonly writes hold waits on their `hold.controls` incident; raising the writes runs it once, as the request it was, with no new request.
+`DELETE /v1/customers/{customer_id}/payment-methods/{id}` is refused while a live subscription (`active` or `past_due`, including `awaiting_method` and `unverified`), an unresolved provider stop, an unresolved operation, an in-flight charge, an open payable, or an unresolved refund uses the card. The customer's own removal is admitted against the destructive-action breaker with its operation, which counts it; a staff or host removal is admitted as `delete_payment_method` instead. Every removal — customer DELETE, staff DELETE, automated retention, and merchant purge — routes through one batch-first `Erase` entrypoint producing a durable `method_delete` operation (`custodians.Custodian.DeleteOperation`), keyed `payment_method_delete:<card id>`, dispatched by the card's custodian (`rail`). Owner and staff DELETEs still execute synchronously inline so the caller receives an immediate answer, while background workers verify and finish any ambiguous or parked operation. The transaction that admits a removal ends a live card (`RemovePaymentMethodForDeletion`), clears it as default, and sets `erasure_operation_id`; a final card keeps its status. Once the vault confirms erasure, mandates end, `erased_at`, `erased_by`, and `erasure_reason` are stamped, and the fence clears; the row stays and an erased handle cannot be saved again. A removal held by the merchant's write posture or arming waits on its `hold.controls` incident and resumes automatically when the control lifts.
+
+Dead cards are erased automatically on the PCI DSS v4 3.2.1 retention schedule by the hourly `openrails.card_retention` worker (`closed` after 30 days, confirmed `stolen_card`/`fraudulent` declines after 45 days, `expired` 13 calendar months after the latest of expiry, last approved charge, last rotation, or last dependency ending, and superseded handles in `retired_credentials` after 7 days). Valid unexpired cards are kept until deleted by the customer or staff, and unknown-expiry legacy cards never qualify as `expired`. Due-date writers populate `retention_due_at` on save, rotation, close, and confirmed stolen/fraud declines, and a lazy batched evaluator re-checks every fact and blocker when due, rescheduling blocked cards by 30 days. Retention runs on its own 1,000/day per-merchant budget and retention-only breaker (`card_retention`) so it never blocks subscription cancels, and `openrails card-retention preview --merchant <name>` runs the same evaluator read-only. On merchant purge, only platform-held credentials (`platform` vault) are erased before row deletion; merchant-owned vaults are left untouched.
 
 An NMI removal that NMI cannot confirm under the key that saw the card answers `needs_support`, and no retry finishes it. Its `operation.unsettled` incident names the command that does: `openrails intents resolve --merchant id:<merchant> --intent <pin_ reference> --receipt <vault id> --reason <evidence>`.
 
@@ -112,8 +111,7 @@ An NMI vault OpenRails will not delete whole is refused before removal is admitt
 
 `cardguard.ContainsPAN` is the one detector: 13 to 19 digits in a plausible grouping, Luhn-valid and in an issued range. Only a phone field (`billing_details.phone`) exempts one unseparated run of at most 15 digits right after a `+` (an E.164 phone number), unless it has a shape only a card has: an Amex number (15 digits from 34 or 37) or a 14-digit Diners one (36, 300-305), which no calling code there numbers (`cardOnlyShape`). Unknown request fields are refused, and every field of a card save, edit or confirmation, of a checkout session create and of a payment is scanned before anything else (`refuseCardNumber`, `cardguard.PANField`; `400 invalid_param` naming the field), as are idempotency keys, external transaction ids and declared books; an unknown field named by a card number is refused without echoing it. Checkout attribution is the exception: a field holding a card number is dropped, never stored and never refusing the sale. The typed `card` field (`billing.Card`), the one field a card number belongs in, is admitted only when deployment `pci_compliance` is `saq_d` (`403 direct_card_not_enabled` / `ErrDirectCardNotEnabled`), on a non-custodial NMI PSP, and over HTTPS unless the merchant has no live card PSP (`cardFieldAdmitted` / `cardPaymentAdmitted`); it prints as `[card]`, is read only by `Unseal`, is wiped by `Zero` once NMI has it (along with request body buffers), and only brand, last four and expiry are kept.
 
-Tables owned: `payment_methods`, `mandates`, `card_vaults`, `psp_customers`,
-`stored_card_checks`.
+Tables owned: `payment_methods`, `retired_credentials`, `mandates`, `card_vaults`, `psp_customers`, `stored_card_checks`.
 
 ## Interfaces
 
@@ -142,7 +140,7 @@ answers `provider_outcome_unknown`.
 Checks:
 - OR-J12-S71: an NMI erasure completes only after provider confirmation, with no second delete.
 - OR-J12-S82: a removal NMI cannot confirm names the operator command that finishes it.
-- `ManualPaymentMethodDeleteTypes` are excluded from `openrails.operation_wakes`, so a removal runs only on request.
+- OR-J12-S223: an ambiguous card erasure is verified and completed by the background runner without sending a second delete.
 - OR-J12-S01: an owned capture reference is saved and confirmed exactly once.
 
 ### 2. Agreement with providers
@@ -195,8 +193,7 @@ Checks:
 
 ### 6. Data lifecycle
 
-`mandates` are `Permanent`; `payment_methods`, `card_vaults`, `psp_customers` and
-`stored_card_checks` are `State`. A removed card is a `removed` row, not a deletion. None is partitioned.
+`mandates` are `Permanent`; `payment_methods`, `retired_credentials`, `card_vaults`, `psp_customers` and `stored_card_checks` are `State`. An erased card keeps its row with `erased_at`, `erased_by`, and `erasure_reason` stamped rather than deleting the row. None is partitioned.
 
 Checks:
 - Each table is in `internal/retention/tables.go` and covered by `internal/merchantarchive/schema.go`.
@@ -204,9 +201,7 @@ Checks:
 
 ### 7. Work scales with activity
 
-Account Updater checks are marked by triggers and read by due time
-(`stored_card_checks_due_at_idx`); abandoned saves through
-`payment_methods_requires_action_idx`. Removals run only on request.
+Account Updater checks are marked by triggers and read by due time (`stored_card_checks_due_at_idx`); abandoned saves through `payment_methods_requires_action_idx`; automated card retention reads only due rows through `payment_methods_retention_due_idx` and `retired_credentials_retention_due_idx`.
 
 Checks:
 - OR-J12-S10: only due cards of armed vaults are asked; OR-J12-S30: marked cards never starve a planned check; OR-J12-S31: a card expiring before its renewal asks its member a week before, once.
@@ -228,11 +223,7 @@ Checks:
 
 ### 9. Destructive-action safeguards
 
-OpenRails never removes a card on its own: a closed card ends its mandates and
-asks the customer. A customer's removal and a staff one (a destructive admission,
-OR-J34-S34) both count against the destructive-action breaker; it
-is attributed by `origin` and `actor`, and a user-origin removal must be the
-signed-in customer's (`validatePaymentMethodDeleteAuthority`).
+Automated vault erasure applies only to confirmed dead cards (`closed`, `compromised`, `expired`) and superseded handles (`retired_credentials`) with no active dependency or blocker, independently re-verified at admission under row and handle locks; valid unexpired cards are kept until deleted by the customer or staff. Automated retention runs on its own 1,000/day per-merchant cap and retention-only breaker (`card_retention`), respects write posture and destructive arming, and never consumes the shared destructive-action breaker. A customer's removal and a staff one (a destructive admission, OR-J34-S34) count against the shared destructive-action breaker; every removal is attributed by `origin` and `actor`, and a user-origin removal must be the signed-in customer's (`validatePaymentMethodDeleteAuthority`).
 
 Checks:
 - OR-J12-S07: under a `readonly` write posture a removal sends nothing.
