@@ -31,22 +31,35 @@ func TestBaselineSchemaRewrite(t *testing.T) {
 
 	for _, want := range []string{
 		"CREATE SCHEMA IF NOT EXISTS tenant_billing;",
-		"CREATE TABLE tenant_billing.invoice_counters",
+		"CREATE TABLE tenant_billing.card_vaults",
+		"CREATE TABLE tenant_billing.solana_plans",
+		"CREATE TABLE tenant_billing.provider_schedules",
+		"CREATE TABLE tenant_billing.customer_contacts",
+		"CREATE TABLE tenant_billing.retired_credentials",
+		"CREATE TABLE tenant_billing.credit_balances",
+		"CREATE FUNCTION tenant_billing.guard_credit_balance()",
 		"CREATE FUNCTION tenant_billing.subscription_is_live_engine",
 		"CREATE TABLE tenant_billing.subscription_items",
+		"CREATE FUNCTION tenant_billing.guard_subscription_item()",
 		"CREATE FUNCTION tenant_billing.guard_finalized_invoice_facts()",
 		"SET search_path TO 'pg_catalog', 'tenant_billing', 'pg_temp'",
+		"CREATE TABLE tenant_billing.credit_grants",
+		"CREATE FUNCTION tenant_billing.guard_credit_grant_facts()",
+		"CREATE TABLE tenant_billing.credit_transactions",
+		"CREATE FUNCTION tenant_billing.check_billing_restore_balances(p_merchant uuid)",
 		"CREATE TABLE tenant_billing.actions",
 		"CREATE TABLE tenant_billing.payment_collections",
+		"CREATE TABLE tenant_billing.customer_discounts",
+		"CREATE TABLE tenant_billing.merchant_document_sequences",
 		"CREATE TABLE tenant_billing.credit_notes",
 		"CREATE TABLE tenant_billing.shipping_rates",
 		"CREATE TABLE tenant_billing.customer_addresses",
+		"CREATE TABLE tenant_billing.usage_sessions",
+		"CREATE TABLE tenant_billing.allowance_charge_checkpoints",
 		"CREATE TABLE tenant_billing.mrr_recompute_queue",
-		"CREATE TABLE tenant_billing.mrr_item_intervals",
 		"CREATE TABLE tenant_billing.mrr_movements",
 		"CREATE TABLE tenant_billing.mrr_movement_lines",
 		"CREATE TABLE tenant_billing.mrr_cancel_episodes",
-		"CREATE TABLE tenant_billing.mrr_risk_cases",
 		"CREATE TABLE tenant_billing.mrr_rollup_hourly",
 		"CREATE TABLE tenant_billing.mrr_checkpoint_daily",
 		"CREATE TABLE tenant_billing.mrr_checkpoint_watermark",
@@ -55,7 +68,6 @@ func TestBaselineSchemaRewrite(t *testing.T) {
 		"COMMENT ON INDEX tenant_billing.customers_created_at_id_idx",
 		"COMMENT ON INDEX tenant_billing.payment_attempts_merchant_renewal_due_at_idx",
 		"COMMENT ON INDEX tenant_billing.subscription_changes_renewal_missed_due_idx",
-		"COMMENT ON INDEX tenant_billing.subscription_changes_unverified_status_idx",
 		"COMMENT ON INDEX tenant_billing.payments_psp_occurred_at_idx",
 		"COMMENT ON INDEX tenant_billing.payments_overpayment_of_idx",
 		"COMMENT ON INDEX tenant_billing.payments_reverses_payment_id_idx",
@@ -73,7 +85,12 @@ func TestBaselineSchemaRewrite(t *testing.T) {
 		"COMMENT ON INDEX tenant_billing.psp_reads_psp_id_idx",
 		"COMMENT ON INDEX tenant_billing.psp_reads_unblocked_due_idx",
 		"COMMENT ON INDEX tenant_billing.psp_reads_preparatory_due_idx",
-		"COMMENT ON INDEX tenant_billing.notifier_contacts_user_name_idx",
+		"COMMENT ON INDEX tenant_billing.customer_contacts_user_name_idx",
+		"COMMENT ON INDEX tenant_billing.payment_methods_unverified_idx",
+		"COMMENT ON INDEX tenant_billing.payment_methods_retention_due_idx",
+		"COMMENT ON INDEX tenant_billing.retired_credentials_retention_due_idx",
+		"COMMENT ON INDEX tenant_billing.disputes_unverified_idx",
+		"COMMENT ON INDEX tenant_billing.provider_schedules_psp_status_idx",
 	} {
 		require.Contains(t, relocated, want)
 	}
@@ -82,525 +99,6 @@ func TestBaselineSchemaRewrite(t *testing.T) {
 	// identifiers are checked for surviving billing.* references.
 	stripped := stripSQLCommentsAndStrings(relocated)
 	require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripped)
-}
-
-func TestMigration0003SchemaRewrite(t *testing.T) {
-	raw, err := fs.ReadFile(postgresmigrations.FS, "0003_storage_audit_mrr_and_indexes_contract.up.sql")
-	require.NoError(t, err)
-
-	relocated, err := sqlschema.Rewrite(string(raw), "tenant_billing")
-	require.NoError(t, err)
-
-	for _, want := range []string{
-		"DROP TABLE tenant_billing.mrr_item_intervals;",
-		"DROP TABLE tenant_billing.mrr_risk_cases;",
-		"ALTER TABLE tenant_billing.signal_counts SET (fillfactor = 80);",
-		"DROP INDEX tenant_billing.payment_methods_rail_rail_method_ref_idx;",
-		"ON tenant_billing.payment_methods (merchant_id, psp_id, rail_method_ref)",
-	} {
-		require.Contains(t, relocated, want)
-	}
-
-	stripped := stripSQLCommentsAndStrings(relocated)
-	require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripped)
-}
-
-func TestMigration0004SchemaRewrite(t *testing.T) {
-	raw, err := fs.ReadFile(postgresmigrations.FS, "0004_storage_audit_table_consolidations_contract.up.sql")
-	require.NoError(t, err)
-
-	relocated, err := sqlschema.Rewrite(string(raw), "tenant_billing")
-	require.NoError(t, err)
-
-	for _, want := range []string{
-		"ALTER TABLE tenant_billing.catalog_grants",
-		"ON tenant_billing.catalog_grants (merchant_id)",
-		"DROP TABLE tenant_billing.catalog_grant_versions;",
-		"ALTER TABLE tenant_billing.merchant_document_sequences",
-		"DROP TABLE tenant_billing.invoice_counters;",
-		"ALTER TABLE tenant_billing.customers",
-		"DROP TABLE tenant_billing.customer_limits;",
-	} {
-		require.Contains(t, relocated, want)
-	}
-
-	stripped := stripSQLCommentsAndStrings(relocated)
-	require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripped)
-}
-
-func TestMigration0005SchemaRewrite(t *testing.T) {
-	raw, err := fs.ReadFile(postgresmigrations.FS, "0005_align_table_names_contract.up.sql")
-	require.NoError(t, err)
-
-	relocated, err := sqlschema.Rewrite(string(raw), "tenant_billing")
-	require.NoError(t, err)
-
-	for _, want := range []string{
-		"ALTER TABLE tenant_billing.custodians RENAME TO card_vaults;",
-		"ALTER INDEX tenant_billing.custodians_key_key RENAME TO card_vaults_key_key;",
-		"COMMENT ON TABLE tenant_billing.card_vaults",
-		"ALTER TABLE tenant_billing.wallets RENAME TO credit_balances;",
-		"ALTER FUNCTION tenant_billing.guard_wallet() RENAME TO guard_credit_balance;",
-		"CREATE OR REPLACE FUNCTION tenant_billing.guard_credit_balance()",
-		"SET search_path TO 'pg_catalog', 'tenant_billing', 'pg_temp'",
-		"ALTER TRIGGER guard_wallet ON tenant_billing.credit_balances RENAME TO guard_credit_balance;",
-		"ALTER TABLE tenant_billing.wallet_grants RENAME TO credit_grants;",
-		"ALTER FUNCTION tenant_billing.guard_wallet_grant_facts() RENAME TO guard_credit_grant_facts;",
-		"ALTER TABLE tenant_billing.wallet_transactions RENAME TO credit_transactions;",
-		"ALTER TABLE tenant_billing.credit_notes RENAME COLUMN wallet_grant_id TO credit_grant_id;",
-		"CREATE OR REPLACE FUNCTION tenant_billing.check_billing_restore_balances(p_merchant uuid)",
-		"FROM tenant_billing.credit_grants g",
-		"FROM tenant_billing.credit_transactions",
-		"FROM tenant_billing.credit_balances",
-		"ALTER TABLE tenant_billing.running_charges RENAME TO usage_sessions;",
-		"ALTER TRIGGER immutable_running_charge_facts ON tenant_billing.usage_sessions RENAME TO immutable_usage_session_facts;",
-		"ALTER TABLE tenant_billing.invoice_lines RENAME COLUMN running_charge_id TO usage_session_id;",
-		"ALTER TABLE tenant_billing.charge_checkpoints RENAME TO allowance_charge_checkpoints;",
-		"ALTER TABLE tenant_billing.notifier_contacts RENAME TO customer_contacts;",
-		"COMMENT ON INDEX tenant_billing.customer_contacts_user_name_idx",
-	} {
-		require.Contains(t, relocated, want)
-	}
-
-	stripped := stripSQLCommentsAndStrings(relocated)
-	require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripped)
-}
-
-func TestMigration0006SchemaRewrite(t *testing.T) {
-	raw, err := fs.ReadFile(postgresmigrations.FS, "0006_storage_audit_retention_and_triggers_contract.up.sql")
-	require.NoError(t, err)
-
-	relocated, err := sqlschema.Rewrite(string(raw), "tenant_billing")
-	require.NoError(t, err)
-
-	for _, want := range []string{
-		"DROP INDEX tenant_billing.actions_updated_at_idx;",
-		"CREATE INDEX actions_updated_at_idx ON tenant_billing.actions (merchant_id, updated_at)",
-		"COMMENT ON TABLE tenant_billing.actions",
-		"ON tenant_billing.payment_collections (merchant_id, updated_at)",
-		"COMMENT ON TABLE tenant_billing.payment_collections",
-		"ON tenant_billing.usage_rating_failures (merchant_id, resolved_at)",
-		"COMMENT ON TABLE tenant_billing.usage_rating_failures",
-		"ON tenant_billing.usage_backfill_jobs (merchant_id, COALESCE(completed_at, created_at))",
-		"COMMENT ON TABLE tenant_billing.usage_backfill_jobs",
-		"ON tenant_billing.customer_discounts (merchant_id, expires_at)",
-		"ON tenant_billing.customer_discounts (merchant_id, updated_at)",
-		"COMMENT ON TABLE tenant_billing.customer_discounts",
-		"ALTER TABLE tenant_billing.psp_sync_state",
-		"COMMENT ON COLUMN tenant_billing.psp_sync_state.vault_hydration_state",
-		"COMMENT ON COLUMN tenant_billing.psp_sync_state.residual_sweep_state",
-		"INSERT INTO tenant_billing.psp_sync_state",
-		"FROM tenant_billing.psp_refresh_watermarks w",
-		"UPDATE tenant_billing.psp_refresh_watermarks",
-		"ALTER TABLE tenant_billing.psp_refresh_watermarks",
-		"CREATE OR REPLACE FUNCTION tenant_billing.guard_subscription_item()",
-		"SET search_path TO 'pg_catalog', 'tenant_billing', 'pg_temp'",
-		"FROM tenant_billing.subscriptions s",
-		"tenant_billing.subscription_is_live_engine",
-	} {
-		require.Contains(t, relocated, want)
-	}
-
-	stripped := stripSQLCommentsAndStrings(relocated)
-	require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripped)
-}
-
-func TestMigration0007SchemaRewrite(t *testing.T) {
-	upRaw, err := fs.ReadFile(postgresmigrations.FS, "0007_storage_audit_wire_locks_and_imports_contract.up.sql")
-	require.NoError(t, err)
-	downRaw, err := os.ReadFile("postgres/0007_storage_audit_wire_locks_and_imports_contract.down.sql")
-	require.NoError(t, err)
-
-	for _, tc := range []struct {
-		isUp bool
-		raw  []byte
-	}{
-		{isUp: true, raw: upRaw},
-		{isUp: false, raw: downRaw},
-	} {
-		relocated, err := sqlschema.Rewrite(string(tc.raw), "tenant_billing")
-		require.NoError(t, err)
-
-		if tc.isUp {
-			for _, want := range []string{
-				"ALTER TABLE tenant_billing.invoice_lines",
-				"UPDATE tenant_billing.invoice_lines",
-				"COMMENT ON COLUMN tenant_billing.invoice_lines.source",
-				"CREATE TABLE tenant_billing.merchant_cancel_windows",
-				"REFERENCES tenant_billing.merchants (id) ON DELETE CASCADE",
-				"COMMENT ON TABLE tenant_billing.merchant_cancel_windows",
-				"COMMENT ON COLUMN tenant_billing.merchant_cancel_windows.cancel_window_started_at",
-				"COMMENT ON COLUMN tenant_billing.merchant_cancel_windows.cancels_in_window",
-				"INSERT INTO tenant_billing.merchant_cancel_windows",
-				"FROM tenant_billing.merchants",
-				"ALTER TABLE tenant_billing.merchants",
-				"ON tenant_billing.import_records (merchant_id, updated_at)",
-				"COMMENT ON TABLE tenant_billing.import_records",
-			} {
-				require.Contains(t, relocated, want)
-			}
-		} else {
-			for _, want := range []string{
-				"DROP INDEX tenant_billing.import_records_settled_payload_idx;",
-				"COMMENT ON TABLE tenant_billing.import_records",
-				"ALTER TABLE tenant_billing.merchants",
-				"COMMENT ON COLUMN tenant_billing.merchants.cancel_window_started_at",
-				"COMMENT ON COLUMN tenant_billing.merchants.cancels_in_window",
-				"UPDATE tenant_billing.merchants m",
-				"FROM tenant_billing.merchant_cancel_windows w",
-				"DROP TABLE tenant_billing.merchant_cancel_windows;",
-				"ALTER TABLE tenant_billing.invoice_lines",
-				"UPDATE tenant_billing.invoice_lines",
-				"COMMENT ON COLUMN tenant_billing.invoice_lines.source",
-			} {
-				require.Contains(t, relocated, want)
-			}
-		}
-
-		stripped := stripSQLCommentsAndStrings(relocated)
-		require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripped)
-	}
-}
-
-func TestMigration0008SchemaRewrite(t *testing.T) {
-	upRaw, err := fs.ReadFile(postgresmigrations.FS, "0008_rename_card_vault_id_and_card_sale_contract.up.sql")
-	require.NoError(t, err)
-	downRaw, err := os.ReadFile("postgres/0008_rename_card_vault_id_and_card_sale_contract.down.sql")
-	require.NoError(t, err)
-
-	for _, tc := range []struct {
-		isUp bool
-		raw  []byte
-	}{
-		{isUp: true, raw: upRaw},
-		{isUp: false, raw: downRaw},
-	} {
-		relocated, err := sqlschema.Rewrite(string(tc.raw), "tenant_billing")
-		require.NoError(t, err)
-
-		if tc.isUp {
-			for _, want := range []string{
-				"ALTER TABLE tenant_billing.psp_sync_state RENAME COLUMN custodian_id TO card_vault_id;",
-				"ALTER TABLE tenant_billing.psp_sync_state RENAME CONSTRAINT psp_sync_state_custodian_id_fkey TO psp_sync_state_card_vault_id_fkey;",
-				"ALTER TABLE tenant_billing.psp_sync_state RENAME CONSTRAINT psp_sync_state_custodian_check TO psp_sync_state_card_vault_check;",
-				"ALTER TABLE tenant_billing.payment_methods RENAME COLUMN custodian_id TO card_vault_id;",
-				"ALTER INDEX tenant_billing.payment_methods_custodian_instrument_key RENAME TO payment_methods_card_vault_instrument_key;",
-				"ALTER INDEX tenant_billing.payment_methods_custodian_id_network_token_id_idx RENAME TO payment_methods_card_vault_id_network_token_id_idx;",
-				"ALTER INDEX tenant_billing.payment_methods_custodian_id_rail_method_ref_idx RENAME TO payment_methods_card_vault_id_rail_method_ref_idx;",
-				"ALTER TABLE tenant_billing.actions RENAME COLUMN custodian_id TO card_vault_id;",
-				"ALTER INDEX tenant_billing.actions_custodian_method_delete_idx RENAME TO actions_card_vault_method_delete_idx;",
-				"COMMENT ON COLUMN tenant_billing.actions.card_vault_id",
-				"UPDATE tenant_billing.actions",
-				"ALTER TABLE tenant_billing.actions DROP COLUMN category;",
-				"ALTER TABLE tenant_billing.actions ADD COLUMN category",
-				"COMMENT ON COLUMN tenant_billing.actions.category",
-				"ALTER TABLE tenant_billing.webhook_events RENAME COLUMN custodian_id TO card_vault_id;",
-				"ALTER TABLE tenant_billing.webhook_events RENAME CONSTRAINT webhook_events_psp_id_custodian_id_op_event_id_key TO webhook_events_psp_id_card_vault_id_op_event_id_key;",
-			} {
-				require.Contains(t, relocated, want)
-			}
-		} else {
-			for _, want := range []string{
-				"ALTER TABLE tenant_billing.webhook_events RENAME COLUMN card_vault_id TO custodian_id;",
-				"ALTER TABLE tenant_billing.webhook_events RENAME CONSTRAINT webhook_events_psp_id_card_vault_id_op_event_id_key TO webhook_events_psp_id_custodian_id_op_event_id_key;",
-				"UPDATE tenant_billing.actions",
-				"ALTER TABLE tenant_billing.actions DROP COLUMN category;",
-				"ALTER TABLE tenant_billing.actions ADD COLUMN category",
-				"COMMENT ON COLUMN tenant_billing.actions.category",
-				"ALTER INDEX tenant_billing.actions_card_vault_method_delete_idx RENAME TO actions_custodian_method_delete_idx;",
-				"ALTER TABLE tenant_billing.actions RENAME COLUMN card_vault_id TO custodian_id;",
-				"COMMENT ON COLUMN tenant_billing.actions.custodian_id",
-				"ALTER INDEX tenant_billing.payment_methods_card_vault_instrument_key RENAME TO payment_methods_custodian_instrument_key;",
-				"ALTER TABLE tenant_billing.payment_methods RENAME COLUMN card_vault_id TO custodian_id;",
-				"ALTER TABLE tenant_billing.psp_sync_state RENAME COLUMN card_vault_id TO custodian_id;",
-			} {
-				require.Contains(t, relocated, want)
-			}
-		}
-
-		stripped := stripSQLCommentsAndStrings(relocated)
-		require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripped)
-	}
-}
-
-func TestMigration0009SchemaRewrite(t *testing.T) {
-	raw, err := fs.ReadFile(postgresmigrations.FS, "0009_provider_record_sync_status.up.sql")
-	require.NoError(t, err)
-
-	relocated, err := sqlschema.Rewrite(string(raw), "tenant_billing")
-	require.NoError(t, err)
-
-	for _, want := range []string{
-		"ALTER TABLE tenant_billing.payment_methods",
-		"COMMENT ON COLUMN tenant_billing.payment_methods.sync_status",
-		"COMMENT ON COLUMN tenant_billing.payment_methods.sync_checked_at",
-		"ON tenant_billing.payment_methods (merchant_id, psp_id, updated_at, id)",
-		"COMMENT ON INDEX tenant_billing.payment_methods_unverified_idx",
-	} {
-		require.Contains(t, relocated, want)
-	}
-
-	stripped := stripSQLCommentsAndStrings(relocated)
-	require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripped)
-}
-
-func TestMigration0010SchemaRewrite(t *testing.T) {
-	raw, err := fs.ReadFile(postgresmigrations.FS, "0010_subscription_status_sub_status_sync_status_contract.up.sql")
-	require.NoError(t, err)
-
-	relocated, err := sqlschema.Rewrite(string(raw), "tenant_billing")
-	require.NoError(t, err)
-
-	for _, want := range []string{
-		"ALTER TABLE tenant_billing.subscriptions",
-		"UPDATE tenant_billing.subscriptions",
-		"DROP INDEX tenant_billing.subscriptions_status_idx;",
-		"ON tenant_billing.subscriptions (merchant_id, sync_status, updated_at)",
-		"CREATE OR REPLACE FUNCTION tenant_billing.subscription_is_live_engine(",
-		"ALTER TABLE tenant_billing.subscription_changes",
-		"ALTER TABLE tenant_billing.subscription_changes DISABLE TRIGGER immutable_subscription_changes;",
-		"UPDATE tenant_billing.subscription_changes",
-		"ALTER TABLE tenant_billing.subscription_changes ENABLE TRIGGER immutable_subscription_changes;",
-		"DROP INDEX tenant_billing.subscription_changes_unverified_status_idx;",
-		"DROP INDEX tenant_billing.subscription_changes_customer_cancel_idx;",
-	} {
-		require.Contains(t, relocated, want)
-	}
-
-	stripped := stripSQLCommentsAndStrings(relocated)
-	require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripped)
-}
-
-func TestMigration0019SchemaRewrite(t *testing.T) {
-	upRaw, err := fs.ReadFile(postgresmigrations.FS, "0019_drop_merchant_cancel_windows_contract.up.sql")
-	require.NoError(t, err)
-	downRaw, err := os.ReadFile("postgres/0019_drop_merchant_cancel_windows_contract.down.sql")
-	require.NoError(t, err)
-
-	for _, tc := range []struct {
-		isUp bool
-		raw  []byte
-	}{
-		{isUp: true, raw: upRaw},
-		{isUp: false, raw: downRaw},
-	} {
-		relocated, err := sqlschema.Rewrite(string(tc.raw), "tenant_billing")
-		require.NoError(t, err)
-
-		if tc.isUp {
-			for _, want := range []string{
-				"DELETE FROM tenant_billing.incidents",
-				"DROP TABLE tenant_billing.merchant_cancel_windows;",
-			} {
-				require.Contains(t, relocated, want)
-			}
-		} else {
-			for _, want := range []string{
-				"CREATE TABLE tenant_billing.merchant_cancel_windows",
-				"REFERENCES tenant_billing.merchants (id) ON DELETE CASCADE",
-				"COMMENT ON TABLE tenant_billing.merchant_cancel_windows",
-				"COMMENT ON COLUMN tenant_billing.merchant_cancel_windows.cancel_window_started_at",
-				"COMMENT ON COLUMN tenant_billing.merchant_cancel_windows.cancels_in_window",
-			} {
-				require.Contains(t, relocated, want)
-			}
-		}
-
-		stripped := stripSQLCommentsAndStrings(relocated)
-		require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripped)
-	}
-}
-
-func TestMigration0011SchemaRewrite(t *testing.T) {
-	raw, err := fs.ReadFile(postgresmigrations.FS, "0011_dispute_sync_status.up.sql")
-	require.NoError(t, err)
-
-	relocated, err := sqlschema.Rewrite(string(raw), "tenant_billing")
-	require.NoError(t, err)
-
-	for _, want := range []string{
-		"ALTER TABLE tenant_billing.disputes",
-		"COMMENT ON COLUMN tenant_billing.disputes.sync_status",
-		"COMMENT ON COLUMN tenant_billing.disputes.sync_checked_at",
-		"ON tenant_billing.disputes (merchant_id, psp_id, id)",
-		"COMMENT ON INDEX tenant_billing.disputes_unverified_idx",
-	} {
-		require.Contains(t, relocated, want)
-	}
-
-	stripped := stripSQLCommentsAndStrings(relocated)
-	require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripped)
-}
-
-func TestMigration0012SchemaRewrite(t *testing.T) {
-	raw, err := fs.ReadFile(postgresmigrations.FS, "0012_merchant_environments.up.sql")
-	require.NoError(t, err)
-
-	relocated, err := sqlschema.Rewrite(string(raw), "tenant_billing")
-	require.NoError(t, err)
-
-	for _, want := range []string{
-		"ALTER TABLE tenant_billing.merchants",
-		"REFERENCES tenant_billing.merchants (id)",
-		"COMMENT ON COLUMN tenant_billing.merchants.environment",
-		"COMMENT ON COLUMN tenant_billing.merchants.paired_merchant_id",
-		"ON tenant_billing.merchants (paired_merchant_id)",
-		"DROP INDEX tenant_billing.merchants_slug_key",
-		"ON tenant_billing.merchants (slug, environment)",
-	} {
-		require.Contains(t, relocated, want)
-	}
-
-	stripped := stripSQLCommentsAndStrings(relocated)
-	require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripped)
-}
-
-func TestMigration0017SchemaRewrite(t *testing.T) {
-	raw, err := fs.ReadFile(postgresmigrations.FS, "0017_backfill_approved_renewal_attempts.up.sql")
-	require.NoError(t, err)
-
-	relocated, err := sqlschema.Rewrite(string(raw), "tenant_billing")
-	require.NoError(t, err)
-
-	for _, want := range []string{
-		"INSERT INTO tenant_billing.payment_attempts",
-		"FROM tenant_billing.payments p",
-		"JOIN tenant_billing.invoices i",
-		"JOIN tenant_billing.subscriptions s",
-		"LEFT JOIN tenant_billing.prices pr",
-		"FROM tenant_billing.payment_attempts a",
-		"FROM tenant_billing.payment_attempts ok",
-		"FROM tenant_billing.payment_attempts existing",
-	} {
-		require.Contains(t, relocated, want)
-	}
-
-	stripped := stripSQLCommentsAndStrings(relocated)
-	require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripped)
-}
-
-func TestMigration0020SchemaRewrite(t *testing.T) {
-	upRaw, err := fs.ReadFile(postgresmigrations.FS, "0020_provider_schedules.up.sql")
-	require.NoError(t, err)
-	downRaw, err := os.ReadFile("postgres/0020_provider_schedules.down.sql")
-	require.NoError(t, err)
-
-	for _, tc := range []struct {
-		isUp bool
-		raw  []byte
-	}{
-		{isUp: true, raw: upRaw},
-		{isUp: false, raw: downRaw},
-	} {
-		relocated, err := sqlschema.Rewrite(string(tc.raw), "tenant_billing")
-		require.NoError(t, err)
-
-		if tc.isUp {
-			for _, want := range []string{
-				"CREATE TABLE tenant_billing.provider_schedules",
-				"REFERENCES tenant_billing.merchants (id) ON DELETE RESTRICT",
-				"tenant_billing.rail_subscription_key(rail, rail_subscription_id)",
-				"REFERENCES tenant_billing.psps (merchant_id, id, rail) ON DELETE RESTRICT",
-				"COMMENT ON TABLE tenant_billing.provider_schedules",
-				"ON tenant_billing.provider_schedules (merchant_id, psp_id, status)",
-				"ON tenant_billing.provider_schedules (merchant_id, psp_id, remote_customer_ref)",
-				"ON tenant_billing.provider_schedules (merchant_id, psp_id, last_roster_seen_at)",
-			} {
-				require.Contains(t, relocated, want)
-			}
-		} else {
-			require.Contains(t, relocated, "DROP TABLE IF EXISTS tenant_billing.provider_schedules;")
-		}
-
-		stripped := stripSQLCommentsAndStrings(relocated)
-		require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripped)
-	}
-}
-
-func TestMigration0022SchemaRewrite(t *testing.T) {
-	upRaw, err := fs.ReadFile(postgresmigrations.FS, "0022_reconcile_cutover_contract.up.sql")
-	require.NoError(t, err)
-	downRaw, err := os.ReadFile("postgres/0022_reconcile_cutover_contract.down.sql")
-	require.NoError(t, err)
-
-	for _, tc := range []struct {
-		isUp bool
-		raw  []byte
-	}{
-		{isUp: true, raw: upRaw},
-		{isUp: false, raw: downRaw},
-	} {
-		relocated, err := sqlschema.Rewrite(string(tc.raw), "tenant_billing")
-		require.NoError(t, err)
-
-		for _, want := range []string{
-			"ALTER TABLE tenant_billing.actions DROP COLUMN category;",
-			"ALTER TABLE tenant_billing.actions ADD COLUMN category",
-			"DROP INDEX tenant_billing.actions_updated_at_idx;",
-			"CREATE INDEX actions_updated_at_idx ON tenant_billing.actions (merchant_id, updated_at)",
-			"COMMENT ON TABLE tenant_billing.actions",
-			"COMMENT ON COLUMN tenant_billing.actions.category",
-		} {
-			require.Contains(t, relocated, want)
-		}
-		if tc.isUp {
-			require.Contains(t, relocated, "DELETE FROM tenant_billing.actions")
-		}
-
-		stripped := stripSQLCommentsAndStrings(relocated)
-		require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripped)
-	}
-}
-
-func TestMigration0023SchemaRewrite(t *testing.T) {
-	upRaw, err := fs.ReadFile(postgresmigrations.FS, "0023_drop_subscription_sync_status_contract.up.sql")
-	require.NoError(t, err)
-	downRaw, err := os.ReadFile("postgres/0023_drop_subscription_sync_status_contract.down.sql")
-	require.NoError(t, err)
-
-	for _, tc := range []struct {
-		isUp bool
-		raw  []byte
-	}{
-		{isUp: true, raw: upRaw},
-		{isUp: false, raw: downRaw},
-	} {
-		relocated, err := sqlschema.Rewrite(string(tc.raw), "tenant_billing")
-		require.NoError(t, err)
-
-		if tc.isUp {
-			for _, want := range []string{
-				"UPDATE tenant_billing.subscriptions",
-				"DROP INDEX tenant_billing.subscriptions_sync_status_unverified_idx;",
-				"DROP INDEX tenant_billing.subscriptions_current_period_ends_at_period_overdue_idx;",
-				"ON tenant_billing.subscriptions (current_period_ends_at)",
-				"ALTER TABLE tenant_billing.subscriptions",
-				"DROP INDEX tenant_billing.subscription_changes_unverified_status_idx;",
-				"ALTER TABLE tenant_billing.subscription_changes",
-				"DELETE FROM tenant_billing.subscription_changes",
-			} {
-				require.Contains(t, relocated, want)
-			}
-		} else {
-			for _, want := range []string{
-				"ALTER TABLE tenant_billing.subscription_changes",
-				"ON tenant_billing.subscription_changes (merchant_id, subscription_id)",
-				"COMMENT ON INDEX tenant_billing.subscription_changes_unverified_status_idx",
-				"ALTER TABLE tenant_billing.subscriptions",
-				"COMMENT ON COLUMN tenant_billing.subscriptions.sync_status",
-				"COMMENT ON COLUMN tenant_billing.subscriptions.provider_ended_at",
-				"DROP INDEX tenant_billing.subscriptions_current_period_ends_at_period_overdue_idx;",
-				"ON tenant_billing.subscriptions (current_period_ends_at)",
-				"ON tenant_billing.subscriptions (merchant_id, sync_status, updated_at)",
-				"COMMENT ON INDEX tenant_billing.subscriptions_sync_status_unverified_idx",
-			} {
-				require.Contains(t, relocated, want)
-			}
-		}
-
-		stripped := stripSQLCommentsAndStrings(relocated)
-		require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripped)
-	}
 }
 
 func stripSQLCommentsAndStrings(sql string) string {
@@ -668,7 +166,7 @@ func TestBaselineSchemaConstraints(t *testing.T) {
 	require.NoError(t, Apply(ctx, pool, Options{Logger: logger}))
 	require.NoError(t, Apply(ctx, pool, Options{Schema: "alt_billing", Logger: logger}))
 
-	// Retired objects must not exist in the v0.293.0 baseline.
+	// Retired objects must not exist in the v0.296.0 baseline.
 	for _, rel := range []string{
 		"billing.webhook_deliveries",
 		"billing.webhook_endpoints",

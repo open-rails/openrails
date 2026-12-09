@@ -391,32 +391,17 @@ func TestBaselineCreatesUsageEventsByID(t *testing.T) {
 	require.NotEmpty(t, createStmt)
 	require.Contains(t, createStmt, "ENGINE = MergeTree")
 	require.Contains(t, createStmt, "ORDER BY (merchant_id, event_id)")
-	require.Contains(t, createStmt, "TTL toDateTime(ingested_at) + INTERVAL 30 DAY")
+	require.Contains(t, createStmt, "outcome Enum8('succeeded' = 1, 'refused' = 3) DEFAULT 'succeeded'")
+	require.Contains(t, createStmt, "refusal LowCardinality(String) DEFAULT ''")
+	require.Contains(t, createStmt, "TTL toDateTime(ingested_at) + INTERVAL 40 DAY")
 	require.Contains(t, createStmt, "index_granularity = 256")
 	require.NotContains(t, strings.ToUpper(createStmt), "PROJECTION")
 
 	require.NotEmpty(t, mvStmt)
+	require.Contains(t, mvStmt, "outcome")
+	require.Contains(t, mvStmt, "refusal")
 	require.Contains(t, mvStmt, "WHERE erased = 0")
 	require.Contains(t, usageTables, "usage_events_by_id")
-}
-
-func TestMigration0003ExtendsEventDedupRetention(t *testing.T) {
-	migrations, err := Migrations()
-	require.NoError(t, err)
-	require.GreaterOrEqual(t, len(migrations), 3)
-	m := migrations[2]
-	require.Equal(t, uint32(3), m.Version)
-	require.Equal(t, "0003_event_dedup.sql", m.Name)
-
-	joined := strings.Join(m.Statements, "\n;\n")
-	require.Contains(t, joined, "ADD COLUMN IF NOT EXISTS outcome Enum8('succeeded' = 1, 'refused' = 3) DEFAULT 'succeeded'")
-	require.Contains(t, joined, "ADD COLUMN IF NOT EXISTS refusal LowCardinality(String) DEFAULT ''")
-	require.Contains(t, joined, "MODIFY TTL toDateTime(ingested_at) + INTERVAL 40 DAY")
-	require.Contains(t, joined, "DROP VIEW IF EXISTS {database}.usage_events_by_id_mv SYNC")
-	require.Contains(t, joined, "CREATE MATERIALIZED VIEW IF NOT EXISTS {database}.usage_events_by_id_mv TO {database}.usage_events_by_id")
-	require.Contains(t, joined, "outcome")
-	require.Contains(t, joined, "refusal")
-	require.NotContains(t, strings.ToUpper(joined), "DROP TABLE")
 }
 
 func TestMigrateDoesNotDowngradeUsageEventsByIDTTL(t *testing.T) {

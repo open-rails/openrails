@@ -24,7 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Both baselines are v0.293.0's and never change: every later build migrates
+// Both baselines are v0.296.0's and never change: every later build migrates
 // a database they built in place.
 func TestBaselineUpgrade(t *testing.T) {
 	t.Run("OR-J04-S138/a-database-and-event-store-the-baselines-built-upgrade-in-place-to-a-fresh-builds-schema", func(t *testing.T) {
