@@ -240,14 +240,21 @@ func (s *AdminSubscriptionService) Subscription(ctx context.Context, subscriptio
 // survives unconfirmed. Its command (CancellationCommand) is keyed by that
 // read: a caller that admitted the command first passes the same read.
 func (s *AdminSubscriptionService) CancelSubscription(ctx context.Context, sub *models.Subscription, reason string, revokeAccess, accountDeletion bool) error {
-	return s.cancel(ctx, sub, reason, revokeAccess, accountDeletion, false)
+	return s.cancel(ctx, sub, reason, revokeAccess, accountDeletion, false, false)
+}
+
+// EndElapsedRenewal is a merchant cancel revoking access of a subscription
+// whose engine renewal elapsed; under the cancel's locks it refuses with
+// ErrRenewalInProgress while that renewal's collection is unresolved.
+func (s *AdminSubscriptionService) EndElapsedRenewal(ctx context.Context, sub *models.Subscription, reason string) error {
+	return s.cancel(ctx, sub, reason, true, false, false, true)
 }
 
 // StopDunning ends a subscription in dunning now, as a payment that failed
 // (expired): access ends, and its provider schedule's stop is queued, held
 // while destructive provider actions are disarmed.
 func (s *AdminSubscriptionService) StopDunning(ctx context.Context, sub *models.Subscription, reason string) error {
-	return s.cancel(ctx, sub, reason, true, false, true)
+	return s.cancel(ctx, sub, reason, true, false, true, false)
 }
 
 // CancelDuplicate ends, now, a subscription that bills its customer a second
@@ -255,7 +262,7 @@ func (s *AdminSubscriptionService) StopDunning(ctx context.Context, sub *models.
 // customer keeps the product through the other), and its provider stop is
 // queued, held while destructive provider actions are disarmed.
 func (s *AdminSubscriptionService) CancelDuplicate(ctx context.Context, sub *models.Subscription, reason string) error {
-	return s.cancel(ctx, sub, reason, true, false, false)
+	return s.cancel(ctx, sub, reason, true, false, false, false)
 }
 
 // CheckCancel is the refusal a merchant cancel of sub would meet now, nil
@@ -310,7 +317,7 @@ func (s *AdminSubscriptionService) cancelRefusal(ctx context.Context, sub *model
 
 // cancel cancels it locally now; a provider stop it needs is queued with it,
 // and waits for the merchant's destructive arming when that holds it.
-func (s *AdminSubscriptionService) cancel(ctx context.Context, subscription *models.Subscription, reason string, revokeAccess, accountDeletion, stopDunning bool) error {
+func (s *AdminSubscriptionService) cancel(ctx context.Context, subscription *models.Subscription, reason string, revokeAccess, accountDeletion, stopDunning, refuseRenewalCollection bool) error {
 	subscriptionID := subscription.ID
 	if err := s.cancelRefusal(ctx, subscription, revokeAccess, stopDunning); err != nil {
 		return err
@@ -342,6 +349,15 @@ func (s *AdminSubscriptionService) cancel(ctx context.Context, subscription *mod
 			}
 			if current.Lifecycle() != subscription.Lifecycle() {
 				return false, apperr.Conflictf("subscription changed before cancellation; retry")
+			}
+			if refuseRenewalCollection {
+				collecting, err := RenewalCollectionInProgress(ctx, txDB.Gen(ctx), current)
+				if err != nil {
+					return false, err
+				}
+				if collecting {
+					return false, ErrRenewalInProgress
+				}
 			}
 			if err := incidents.Applied(ctx, txDB.Gen(ctx), subscription.MerchantID); err != nil {
 				return false, fmt.Errorf("record cancel approval: %w", err)

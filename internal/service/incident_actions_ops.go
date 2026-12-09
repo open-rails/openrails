@@ -55,6 +55,31 @@ func (s *Service) recoverRenewal(key, reason string, reanchor bool) itemWork {
 		if sub.CollectionPolicy != models.CollectionPolicyEngine || !subscriptions.EngineRenewalDue(sub, now) {
 			return stale, nil
 		}
+		inProgress := actionDone{skipped: "the previous engine renewal is still being collected"}
+		if !reanchor {
+			elapsed, err := subscriptions.EngineRenewalElapsed(ctx, s.rt.DB, sub, now)
+			if err != nil {
+				return actionDone{}, err
+			}
+			if !elapsed {
+				return stale, nil
+			}
+			err = s.rt.AdminSubscriptionService.EndElapsedRenewal(ctx, sub, reason)
+			if errors.Is(err, subscriptions.ErrRenewalInProgress) {
+				return inProgress, nil
+			}
+			if errors.Is(err, subscriptions.ErrSubscriptionNotFound) || errors.Is(err, subscriptions.ErrSubscriptionNotActive) {
+				return stale, nil
+			}
+			if refusal := RefusalOf(err); refusal != nil && refusal.Code == billing.CodeResourceConflict {
+				current, readErr := s.rt.SubscriptionRepo.GetByID(ctx, id)
+				if db.IsNotFound(readErr) || readErr == nil &&
+					(current.CustomerID != sub.CustomerID || current.CollectionPolicy != sub.CollectionPolicy || current.Lifecycle() != sub.Lifecycle()) {
+					return stale, nil
+				}
+			}
+			return actionDone{}, err
+		}
 		pre, err := subscriptions.PrecomputeRenewalExternalTax(ctx, s.rt.DB, sub, now)
 		if err != nil {
 			return actionDone{}, err
@@ -63,26 +88,23 @@ func (s *Service) recoverRenewal(key, reason string, reanchor bool) itemWork {
 		err = s.rt.DB.MerchantTx(tax.WithPrecomputed(ctx, pre), func(ctx context.Context, tx pgx.Tx) error {
 			d := s.rt.DB.NewWithPgxTx(tx)
 			q := d.Gen(ctx)
-			current := sub
-			if reanchor {
-				_, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: sub.MerchantID, ID: sub.CustomerID})
-				if db.IsNotFound(err) {
-					return nil
-				}
-				if err != nil {
-					return err
-				}
-				current, err = subscriptions.NewSubscriptionRepo(d).GetByIDForUpdate(ctx, id)
-				if db.IsNotFound(err) {
-					return nil
-				}
-				if err != nil {
-					return err
-				}
-				if current.CustomerID != sub.CustomerID || current.CollectionPolicy != models.CollectionPolicyEngine ||
-					!subscriptions.EngineRenewalDue(current, now) || !current.CurrentPeriodEndsAt.Equal(*sub.CurrentPeriodEndsAt) {
-					return nil
-				}
+			_, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: sub.MerchantID, ID: sub.CustomerID})
+			if db.IsNotFound(err) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			current, err := subscriptions.NewSubscriptionRepo(d).GetByIDForUpdate(ctx, id)
+			if db.IsNotFound(err) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if current.CustomerID != sub.CustomerID || current.CollectionPolicy != models.CollectionPolicyEngine ||
+				!subscriptions.EngineRenewalDue(current, now) || !current.CurrentPeriodEndsAt.Equal(*sub.CurrentPeriodEndsAt) {
+				return nil
 			}
 			terms, err := subscriptions.PrepareRenewalTerms(ctx, d, current, now)
 			if err != nil {
@@ -92,20 +114,11 @@ func (s *Service) recoverRenewal(key, reason string, reanchor bool) itemWork {
 			if !errors.Is(err, subscriptions.ErrRenewalElapsed) {
 				return err
 			}
-			previous, err := q.GetLatestSubscriptionCollectionForPeriod(ctx, gen.GetLatestSubscriptionCollectionForPeriodParams{
-				MerchantID: current.MerchantID, SubscriptionID: id, PreviousPeriodEnd: current.CurrentPeriodEndsAt.UTC(),
-			})
-			if err == nil && previous.Status != intents.StatusFailedTerminal && previous.Status != intents.StatusDiscarded && previous.Status != intents.StatusSuperseded {
-				collecting = true
-				return nil
-			}
-			if err != nil && !db.IsNotFound(err) {
+			collecting, err = subscriptions.RenewalCollectionInProgress(ctx, q, current)
+			if err != nil || collecting {
 				return err
 			}
 			elapsed = true
-			if !reanchor {
-				return nil
-			}
 			if err := incidents.Applied(ctx, q, current.MerchantID); err != nil {
 				return err
 			}
@@ -115,24 +128,10 @@ func (s *Service) recoverRenewal(key, reason string, reanchor bool) itemWork {
 			return controls.QueueDue(ctx, q, current.MerchantID)
 		})
 		if err == nil && collecting {
-			return actionDone{skipped: "the previous engine renewal is still being collected"}, nil
+			return inProgress, nil
 		}
 		if err == nil && !elapsed {
 			return stale, nil
-		}
-		if err != nil || reanchor {
-			return actionDone{}, err
-		}
-		err = s.rt.AdminSubscriptionService.CancelSubscription(ctx, sub, reason, true, false)
-		if errors.Is(err, subscriptions.ErrSubscriptionNotFound) || errors.Is(err, subscriptions.ErrSubscriptionNotActive) {
-			return stale, nil
-		}
-		if refusal := RefusalOf(err); refusal != nil && refusal.Code == billing.CodeResourceConflict {
-			current, readErr := s.rt.SubscriptionRepo.GetByID(ctx, id)
-			if db.IsNotFound(readErr) || readErr == nil &&
-				(current.CustomerID != sub.CustomerID || current.CollectionPolicy != sub.CollectionPolicy || current.Lifecycle() != sub.Lifecycle()) {
-				return stale, nil
-			}
 		}
 		return actionDone{}, err
 	}
