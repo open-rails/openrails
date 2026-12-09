@@ -341,8 +341,9 @@ var (
 	documentWalker = configdocument.Walker{
 		Tag: "json",
 		Removed: map[string]string{
-			"custodian":  "renamed card_vault",
-			"card_entry": config.RemovedMerchantKeys["psps.*.card_entry"],
+			"custodian":                  "renamed card_vault",
+			"card_entry":                 config.RemovedMerchantKeys["psps.*.card_entry"],
+			"webhook_overlap_expires_at": config.RemovedMerchantKeys["psps.*.webhook_overlap_expires_at"],
 		},
 		Flat: flatDocument,
 	}

@@ -27,8 +27,12 @@ psps:
     takes_new_payments: true
     # CardVault is where this PSP stores the cards it takes: a declared card vault's key, or billing.PlatformCardVault for the deployment's hosted vault; "" means NMI's customer vault.
     card_vault: ""
-    # WebhookOverlapExpiresAt ends the previous secret's verification, RFC 3339.
-    webhook_overlap_expires_at: ""
+    # RetiringWebhookSecrets are rotated-out webhook signing secrets; each verifies only until its ExpiresAt.
+    retiring_webhook_secrets:
+        # Value is the rotated-out webhook signing secret or token.
+      - value: ""
+        # ExpiresAt ends the retiring secret's verification, RFC 3339.
+        expires_at: ""
     # TokenizationKey is the public Collect.js key the browser's card fields use.
     tokenization_key: ""
     # TokenizationURL overrides the Collect.js script URL.
@@ -41,8 +45,6 @@ psps:
       security_key: ""
       # WebhookSigningSecret verifies NMI's webhooks. Required.
       webhook_signing_secret: ""
-      # WebhookSigningSecretPrevious is the rotated-out secret.
-      webhook_signing_secret_previous: ""
   stripe:
     # The rail this PSP is on.
     rail: stripe
@@ -56,8 +58,12 @@ psps:
     takes_new_payments: true
     # CardVault is where this PSP stores the cards it takes: a declared card vault's key, or billing.PlatformCardVault for the deployment's hosted vault; "" means Stripe's own vault.
     card_vault: ""
-    # WebhookOverlapExpiresAt ends the previous secret's verification, RFC 3339.
-    webhook_overlap_expires_at: ""
+    # RetiringWebhookSecrets are rotated-out webhook signing secrets; each verifies only until its ExpiresAt.
+    retiring_webhook_secrets:
+        # Value is the rotated-out webhook signing secret or token.
+      - value: ""
+        # ExpiresAt ends the retiring secret's verification, RFC 3339.
+        expires_at: ""
     # PublishableKey (pk_…) enables embedded Elements; without it purchase redirects to Stripe Checkout.
     publishable_key: ""
     # DisputeRatioLimit is the acquirer's limit on chargebacks over settled sales in a month, as a percentage ("0.9%"): monitored like a card network's program.
@@ -70,8 +76,6 @@ psps:
       webhook_signing_secret: ""
       # WebhookSigningSecretThin verifies the thin-event endpoint.
       webhook_signing_secret_thin: ""
-      # WebhookSigningSecretPrevious is the rotated-out secret.
-      webhook_signing_secret_previous: ""
   ccbill:
     # The rail this PSP is on.
     rail: ccbill
@@ -85,8 +89,12 @@ psps:
     archived: false
     # TakesNewPayments (absent: on) false keeps new checkouts off the PSP; its subscriptions still renew.
     takes_new_payments: true
-    # WebhookOverlapExpiresAt ends the previous token's verification, RFC 3339.
-    webhook_overlap_expires_at: ""
+    # RetiringWebhookSecrets are rotated-out webhook tokens; each verifies only until its ExpiresAt.
+    retiring_webhook_secrets:
+        # Value is the rotated-out webhook signing secret or token.
+      - value: ""
+        # ExpiresAt ends the retiring secret's verification, RFC 3339.
+        expires_at: ""
     # RequireWebhookToken false still accepts a delivery to the tokenless URL while the URL in CCBill is changed; a wrong token is always refused.
     require_webhook_token: true
     # DisputeRatioLimit is the acquirer's limit on chargebacks over settled sales in a month, as a percentage ("0.9%"): monitored like a card network's program.
@@ -101,8 +109,6 @@ psps:
       datalink_password: ""
       # WebhookToken is the secret last segment of the webhook URL registered in CCBill, /v1/webhooks/ccbill/{account_id}/{token}: 32 or more of A-Z, a-z, 0-9, _ and -.
       webhook_token: ""
-      # WebhookTokenPrevious is the rotated-out token.
-      webhook_token_previous: ""
   solana:
     # The rail this PSP is on.
     rail: solana

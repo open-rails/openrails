@@ -11,6 +11,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/merchantdocs"
+	"github.com/open-rails/openrails/internal/secretset"
 )
 
 // ErrSecretNotFound means the merchant's configuration holds no such
@@ -87,9 +88,19 @@ type PSPScope struct {
 	UpdatedAt         time.Time
 	ValidatedAt       *time.Time
 	WebhookEndpointID string
-	// WebhookOverlapUntil bounds webhook_signing_secret_previous (SEC-29).
-	WebhookOverlapUntil time.Time
-	secrets             map[string]string
+	// WebhookSecretRing holds the PSP's rotating webhook signing secret or
+	// token (Current + unexpired Retiring entries).
+	WebhookSecretRing *secretset.Ring
+	secrets           map[string]string
+}
+
+// WebhookRing returns the PSP's rotating webhook secret ring, or nil when the
+// PSP duplicates another's account or holds no webhook secret.
+func (s PSPScope) WebhookRing() *secretset.Ring {
+	if s.DuplicateAccount {
+		return nil
+	}
+	return s.WebhookSecretRing
 }
 
 // SecretRef names the PSP's credential slot key.

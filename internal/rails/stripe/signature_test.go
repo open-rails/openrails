@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/internal/merchants"
+	"github.com/open-rails/openrails/internal/secretset"
 )
 
 func stripeHeader(secret string, at time.Time, body []byte) string {
@@ -56,32 +57,47 @@ func TestDeliveryRefuses(t *testing.T) {
 	}
 }
 
-func TestWebhookSigningSecretsOverlap(t *testing.T) {
+func TestWebhookSigningSecretsRing(t *testing.T) {
 	body := []byte(`{"id":"evt_overlap","type":"invoice.paid"}`)
-	now := time.Now()
-	sigCurrent := stripeHeader("whsec_new", now, body)
-	sigPrevious := stripeHeader("whsec_old", now, body)
+	now := time.Now().UTC()
+	sigCurrent := stripeHeader("whsec_new_1234", now, body)
+	sigOld1 := stripeHeader("whsec_old1_5678", now, body)
+	sigOld2 := stripeHeader("whsec_old2_9012", now, body)
 
-	// During overlap: both current and previous verify.
+	var ring secretset.Ring
+	_, _ = ring.Rotate("whsec_old2_9012", now.Add(-2*time.Hour), 24*time.Hour)
+	_, _ = ring.Rotate("whsec_old1_5678", now.Add(-time.Hour), 24*time.Hour)
+	_, _ = ring.Rotate("whsec_new_1234", now, 24*time.Hour)
+
+	// During overlap: current and ALL unexpired retiring secrets verify.
 	during := webhookSigningSecrets(merchants.StripeCredentials{
-		WebhookSigningSecret:   "whsec_new",
-		WebhookSigningPrevious: "whsec_old",
+		WebhookSigningSecret: "whsec_new_1234",
+		WebhookSigningRing:   &ring,
+		Now:                  now,
 	})
 	if _, err := verifyDeliveryAny(body, during, sigCurrent); err != nil {
 		t.Fatalf("current during overlap: %v", err)
 	}
-	if _, err := verifyDeliveryAny(body, during, sigPrevious); err != nil {
-		t.Fatalf("previous during overlap: %v", err)
+	if _, err := verifyDeliveryAny(body, during, sigOld1); err != nil {
+		t.Fatalf("old1 during overlap: %v", err)
+	}
+	if _, err := verifyDeliveryAny(body, during, sigOld2); err != nil {
+		t.Fatalf("old2 during overlap: %v", err)
 	}
 
-	// After overlap expires (WebhookSigningPrevious cleared by LoadStripeCredentialsForPSP): previous is rejected.
+	// After retiring secrets expire: only current verifies.
 	after := webhookSigningSecrets(merchants.StripeCredentials{
-		WebhookSigningSecret: "whsec_new",
+		WebhookSigningSecret: "whsec_new_1234",
+		WebhookSigningRing:   &ring,
+		Now:                  now.Add(25 * time.Hour),
 	})
-	if _, err := verifyDeliveryAny(body, after, sigPrevious); !errors.Is(err, errSignatureInvalid) {
-		t.Fatalf("previous after overlap: err=%v, want %v", err, errSignatureInvalid)
+	if _, err := verifyDeliveryAny(body, after, sigOld1); !errors.Is(err, errSignatureInvalid) {
+		t.Fatalf("old1 after expiry: err=%v, want %v", err, errSignatureInvalid)
+	}
+	if _, err := verifyDeliveryAny(body, after, sigOld2); !errors.Is(err, errSignatureInvalid) {
+		t.Fatalf("old2 after expiry: err=%v, want %v", err, errSignatureInvalid)
 	}
 	if _, err := verifyDeliveryAny(body, after, sigCurrent); err != nil {
-		t.Fatalf("current after overlap: %v", err)
+		t.Fatalf("current after expiry: %v", err)
 	}
 }

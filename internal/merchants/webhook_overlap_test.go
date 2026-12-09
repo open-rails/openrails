@@ -3,37 +3,85 @@ package merchants
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jonboulle/clockwork"
+	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/merchantdocs"
+	"github.com/open-rails/openrails/internal/secretset"
+	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
-func TestCCBillWebhookTokenRotationKeepsThePreviousForTheOverlap(t *testing.T) {
-	const current, next = "ccbill-current-webhook-token-0123456789", "ccbill-next-webhook-token-012345678901"
+func TestCCBillWebhookTokenRotationRingAndRevoke(t *testing.T) {
+	const (
+		tok1 = "ccbill-token-one-0123456789abcdef0123456"
+		tok2 = "ccbill-token-two-0123456789abcdef0123456"
+		tok3 = "ccbill-token-thr-0123456789abcdef0123456"
+	)
 	clock := clockwork.NewFakeClockAt(time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC))
 	s := (&Service{}).WithClock(clock)
-	p := merchantdocs.PSP{Rail: "ccbill", Secrets: map[string]string{"salt": "s", "webhook_token": current}}
-	rotated, err := s.applyCredentials(&p, map[string]string{"webhook_token": next}, false)
-	if err != nil || !rotated {
-		t.Fatalf("rotated=%v err=%v", rotated, err)
-	}
-	if p.Secrets["webhook_token"] != next || p.Secrets["webhook_token_previous"] != current {
-		t.Fatalf("secrets after rotation: current %q previous %q", p.Secrets["webhook_token"], p.Secrets["webhook_token_previous"])
-	}
-	if got := overlapUntil(p.Settings); !got.Equal(clock.Now().Add(webhookSecretOverlap)) {
-		t.Fatalf("overlap ends %s", got)
-	}
-	if _, err := s.applyCredentials(&p, map[string]string{"webhook_token_previous": current}, false); err == nil {
-		t.Fatal("a supplied webhook_token_previous is refused")
-	}
-	if _, err := s.applyCredentials(&p, nil, true); err != nil || p.Secrets["webhook_token_previous"] != "" || p.Settings[WebhookOverlapExpiresKey] != nil {
-		t.Fatalf("retire keeps %q, %v (err %v)", p.Secrets["webhook_token_previous"], p.Settings[WebhookOverlapExpiresKey], err)
-	}
+	p := merchantdocs.PSP{Rail: "ccbill", AccountID: "945280-0000", Secrets: map[string]string{"salt": "s", "webhook_token": tok1}}
+
+	// Rotate tok1 -> tok2
+	rotated, err := s.applyCredentials(&p, map[string]string{"webhook_token": tok2}, "")
+	require.NoError(t, err)
+	require.True(t, rotated)
+	require.Equal(t, tok2, p.Secrets["webhook_token"])
+	require.NotNil(t, p.WebhookSecretRing)
+	require.Equal(t, tok2, p.WebhookSecretRing.Current.Value)
+	require.Len(t, p.WebhookSecretRing.Retiring, 1)
+	tok1ID := p.WebhookSecretRing.Retiring[0].ID
+	require.True(t, p.WebhookSecretRing.Retiring[0].ExpiresAt.Equal(clock.Now().Add(webhookSecretOverlap)))
+
+	// Rotate tok2 -> tok3 within 24h: BOTH tok1 and tok2 remain retiring!
+	clock.Advance(2 * time.Hour)
+	rotated, err = s.applyCredentials(&p, map[string]string{"webhook_token": tok3}, "")
+	require.NoError(t, err)
+	require.True(t, rotated)
+	require.Len(t, p.WebhookSecretRing.Retiring, 2)
+	tok2ID := p.WebhookSecretRing.Retiring[0].ID
+	require.Equal(t, tok2, p.WebhookSecretRing.Retiring[0].Value)
+	require.Equal(t, tok1, p.WebhookSecretRing.Retiring[1].Value)
+
+	// Revoking current returns 400 invalid_param.
+	_, err = s.applyCredentials(&p, nil, p.WebhookSecretRing.Current.ID)
+	var ae *apperr.Error
+	require.ErrorAs(t, err, &ae)
+	require.Equal(t, http.StatusBadRequest, ae.Status)
+	require.Equal(t, "revoke_webhook_secret_id", ae.Param)
+
+	// Revoking unknown ID returns 404 resource_not_found.
+	_, err = s.applyCredentials(&p, nil, "sec_does_not_exist")
+	ae = nil
+	require.ErrorAs(t, err, &ae)
+	require.Equal(t, http.StatusNotFound, ae.Status)
+	require.Equal(t, billing.CodeResourceNotFound, ae.Code)
+	require.Equal(t, "revoke_webhook_secret_id", ae.Param)
+
+	// Revoking tok2 removes ONLY tok2; tok3 (current) and tok1 (retiring) stay valid.
+	rotated, err = s.applyCredentials(&p, nil, tok2ID)
+	require.NoError(t, err)
+	require.False(t, rotated)
+	require.Len(t, p.WebhookSecretRing.Retiring, 1)
+	require.Equal(t, tok1ID, p.WebhookSecretRing.Retiring[0].ID)
+	_, ok := p.WebhookSecretRing.Verify(tok2, clock.Now())
+	require.False(t, ok)
+	_, ok = p.WebhookSecretRing.Verify(tok1, clock.Now())
+	require.True(t, ok)
+	_, ok = p.WebhookSecretRing.Verify(tok3, clock.Now())
+	require.True(t, ok)
+
+	// Revoking tok1 empties Retiring while keeping Current intact.
+	_, err = s.applyCredentials(&p, nil, tok1ID)
+	require.NoError(t, err)
+	require.Empty(t, p.WebhookSecretRing.Retiring)
+	require.Equal(t, tok3, p.WebhookSecretRing.Current.Value)
 }
 
 func TestCCBillWebhookTokenShape(t *testing.T) {
@@ -50,13 +98,12 @@ func TestCCBillWebhookTokenShape(t *testing.T) {
 	}
 }
 
-func TestWebhookSigningSecretRotationOverlap(t *testing.T) {
+func TestWebhookSigningSecretRotationRing(t *testing.T) {
 	cases := []struct {
 		rail    string
 		first   string
 		second  string
 		third   string
-		fourth  string
 		other   string
 		otherV  string
 		otherV2 string
@@ -66,7 +113,6 @@ func TestWebhookSigningSecretRotationOverlap(t *testing.T) {
 			first:   "nmi_whsec_v1",
 			second:  "nmi_whsec_v2",
 			third:   "nmi_whsec_v3",
-			fourth:  "nmi_whsec_v4",
 			other:   "security_key",
 			otherV:  "sec_1",
 			otherV2: "sec_2",
@@ -76,7 +122,6 @@ func TestWebhookSigningSecretRotationOverlap(t *testing.T) {
 			first:   "whsec_stripe_v1",
 			second:  "whsec_stripe_v2",
 			third:   "whsec_stripe_v3",
-			fourth:  "whsec_stripe_v4",
 			other:   "secret_key",
 			otherV:  "sk_test_1",
 			otherV2: "sk_test_2",
@@ -85,198 +130,163 @@ func TestWebhookSigningSecretRotationOverlap(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.rail, func(t *testing.T) {
-			// Non-zero subsecond clock exercises microsecond truncation and RFC3339Nano round-trip.
 			clock := clockwork.NewFakeClockAt(time.Date(2026, 12, 6, 10, 0, 0, 123456789, time.UTC))
 			s := (&Service{}).WithClock(clock)
 
-			// Initial write sets current without creating a previous secret or overlap, and trims values.
-			p := merchantdocs.PSP{Rail: tc.rail, Secrets: map[string]string{tc.other: tc.otherV}}
-			rotated, err := s.applyCredentials(&p, map[string]string{"webhook_signing_secret": "  " + tc.first + "  ", tc.other: "   "}, false)
-			if err != nil || rotated {
-				t.Fatalf("initial write: rotated=%v err=%v", rotated, err)
-			}
-			if p.Secrets["webhook_signing_secret"] != tc.first || p.Secrets["webhook_signing_secret_previous"] != "" || p.Secrets[tc.other] != tc.otherV {
-				t.Fatalf("initial write secrets: current=%q previous=%q other=%q", p.Secrets["webhook_signing_secret"], p.Secrets["webhook_signing_secret_previous"], p.Secrets[tc.other])
-			}
-			if !overlapUntil(p.Settings).IsZero() {
-				t.Fatalf("initial write set unexpected overlap: %v", p.Settings[WebhookOverlapExpiresKey])
-			}
+			// Initial write sets current without creating any retiring entries, and trims values.
+			p := merchantdocs.PSP{Rail: tc.rail, AccountID: "acct_1", Secrets: map[string]string{tc.other: tc.otherV}}
+			rotated, err := s.applyCredentials(&p, map[string]string{"webhook_signing_secret": "  " + tc.first + "  ", tc.other: "   "}, "")
+			require.NoError(t, err)
+			require.False(t, rotated)
+			require.Equal(t, tc.first, p.Secrets["webhook_signing_secret"])
+			require.Equal(t, tc.otherV, p.Secrets[tc.other])
+			require.NotNil(t, p.WebhookSecretRing)
+			require.Equal(t, tc.first, p.WebhookSecretRing.Current.Value)
+			require.Empty(t, p.WebhookSecretRing.Retiring)
 
-			// First rotation (A -> B) demotes A -> previous with a 24h overlap truncated to microsecond.
-			rotated, err = s.applyCredentials(&p, map[string]string{"webhook_signing_secret": " " + tc.second + " "}, false)
-			if err != nil || !rotated {
-				t.Fatalf("first rotation: rotated=%v err=%v", rotated, err)
-			}
+			// First rotation (A -> B) demotes A -> retiring with 24h expiry truncated to microsecond.
+			rotated, err = s.applyCredentials(&p, map[string]string{"webhook_signing_secret": " " + tc.second + " "}, "")
+			require.NoError(t, err)
+			require.True(t, rotated)
 			wantFirstExpiry := clock.Now().UTC().Add(24 * time.Hour).Truncate(time.Microsecond)
-			if p.Secrets["webhook_signing_secret"] != tc.second || p.Secrets["webhook_signing_secret_previous"] != tc.first {
-				t.Fatalf("after first rotation: current=%q previous=%q", p.Secrets["webhook_signing_secret"], p.Secrets["webhook_signing_secret_previous"])
-			}
-			if got := overlapUntil(p.Settings); !got.Equal(wantFirstExpiry) {
-				t.Fatalf("first overlap expiry = %s, want %s", got, wantFirstExpiry)
-			}
+			require.Equal(t, tc.second, p.Secrets["webhook_signing_secret"])
+			require.Len(t, p.WebhookSecretRing.Retiring, 1)
+			require.Equal(t, tc.first, p.WebhookSecretRing.Retiring[0].Value)
+			require.True(t, p.WebhookSecretRing.Retiring[0].ExpiresAt.Equal(wantFirstExpiry))
 
-			// Idempotent write with the same current secret must NOT rotate, clobber previous, or move expiry.
+			// Idempotent write with the same current secret must NOT rotate or move retiring expiry.
 			clock.Advance(2 * time.Hour)
-			rotated, err = s.applyCredentials(&p, map[string]string{"webhook_signing_secret": tc.second}, false)
-			if err != nil || rotated {
-				t.Fatalf("idempotent write: rotated=%v err=%v", rotated, err)
-			}
-			if p.Secrets["webhook_signing_secret"] != tc.second || p.Secrets["webhook_signing_secret_previous"] != tc.first {
-				t.Fatalf("idempotent write clobbered secrets: current=%q previous=%q", p.Secrets["webhook_signing_secret"], p.Secrets["webhook_signing_secret_previous"])
-			}
-			if got := overlapUntil(p.Settings); !got.Equal(wantFirstExpiry) {
-				t.Fatalf("idempotent write moved overlap expiry to %s, want %s", got, wantFirstExpiry)
-			}
+			rotated, err = s.applyCredentials(&p, map[string]string{"webhook_signing_secret": tc.second}, "")
+			require.NoError(t, err)
+			require.False(t, rotated)
+			require.Len(t, p.WebhookSecretRing.Retiring, 1)
+			require.Equal(t, tc.first, p.WebhookSecretRing.Retiring[0].Value)
+			require.True(t, p.WebhookSecretRing.Retiring[0].ExpiresAt.Equal(wantFirstExpiry))
 
-			// Second rotation (B -> C) WITHIN the 24h window replaces A with B as previous and resets the 24h TTL.
+			// Second rotation (B -> C) WITHIN 24h keeps BOTH A and B valid with individual expiries!
 			clock.Advance(4 * time.Hour)
-			rotated, err = s.applyCredentials(&p, map[string]string{"webhook_signing_secret": tc.third}, false)
-			if err != nil || !rotated {
-				t.Fatalf("second rotation: rotated=%v err=%v", rotated, err)
-			}
+			rotated, err = s.applyCredentials(&p, map[string]string{"webhook_signing_secret": tc.third}, "")
+			require.NoError(t, err)
+			require.True(t, rotated)
 			wantSecondExpiry := clock.Now().UTC().Add(24 * time.Hour).Truncate(time.Microsecond)
-			if p.Secrets["webhook_signing_secret"] != tc.third || p.Secrets["webhook_signing_secret_previous"] != tc.second {
-				t.Fatalf("after second rotation: current=%q previous=%q", p.Secrets["webhook_signing_secret"], p.Secrets["webhook_signing_secret_previous"])
-			}
-			if got := overlapUntil(p.Settings); !got.Equal(wantSecondExpiry) {
-				t.Fatalf("second overlap expiry = %s, want %s", got, wantSecondExpiry)
-			}
+			require.Equal(t, tc.third, p.Secrets["webhook_signing_secret"])
+			require.Len(t, p.WebhookSecretRing.Retiring, 2)
+			require.Equal(t, tc.second, p.WebhookSecretRing.Retiring[0].Value)
+			require.True(t, p.WebhookSecretRing.Retiring[0].ExpiresAt.Equal(wantSecondExpiry))
+			require.Equal(t, tc.first, p.WebhookSecretRing.Retiring[1].Value)
+			require.True(t, p.WebhookSecretRing.Retiring[1].ExpiresAt.Equal(wantFirstExpiry))
 
-			// Supplying webhook_signing_secret_previous directly via API is refused.
-			if _, err := s.applyCredentials(&p, map[string]string{"webhook_signing_secret_previous": tc.first}, false); err == nil {
-				t.Fatal("expected webhook_signing_secret_previous to be refused")
-			}
+			// Once A expires (18h later) while B still has 6h left, a non-rotating write prunes A only.
+			clock.Advance(18 * time.Hour)
+			rotated, err = s.applyCredentials(&p, map[string]string{tc.other: " " + tc.otherV2 + " "}, "")
+			require.NoError(t, err)
+			require.False(t, rotated)
+			require.Equal(t, tc.otherV2, p.Secrets[tc.other])
+			require.Len(t, p.WebhookSecretRing.Retiring, 1)
+			require.Equal(t, tc.second, p.WebhookSecretRing.Retiring[0].Value)
 
-			// Once the 24h overlap has expired, a subsequent non-rotating write prunes expired previous state.
-			clock.Advance(24 * time.Hour)
-			rotated, err = s.applyCredentials(&p, map[string]string{tc.other: " " + tc.otherV2 + " "}, false)
-			if err != nil || rotated {
-				t.Fatalf("post-expiry non-rotating write: rotated=%v err=%v", rotated, err)
-			}
-			if p.Secrets[tc.other] != tc.otherV2 {
-				t.Fatalf("other credential = %q, want %q", p.Secrets[tc.other], tc.otherV2)
-			}
-			if p.Secrets["webhook_signing_secret_previous"] != "" || p.Settings[WebhookOverlapExpiresKey] != nil {
-				t.Fatalf("expired previous secret was not cleared: previous=%q expiry=%v", p.Secrets["webhook_signing_secret_previous"], p.Settings[WebhookOverlapExpiresKey])
-			}
-
-			// Rotating again with retire_webhook_overlap=true immediately clears any overlap.
-			rotated, err = s.applyCredentials(&p, map[string]string{"webhook_signing_secret": tc.fourth}, true)
-			if err != nil || !rotated {
-				t.Fatalf("rotate+retire: rotated=%v err=%v", rotated, err)
-			}
-			if p.Secrets["webhook_signing_secret"] != tc.fourth || p.Secrets["webhook_signing_secret_previous"] != "" || p.Settings[WebhookOverlapExpiresKey] != nil {
-				t.Fatalf("rotate+retire left unexpected state: current=%q previous=%q expiry=%v", p.Secrets["webhook_signing_secret"], p.Secrets["webhook_signing_secret_previous"], p.Settings[WebhookOverlapExpiresKey])
-			}
+			// Revoking B explicitly removes B immediately.
+			_, err = s.applyCredentials(&p, nil, p.WebhookSecretRing.Retiring[0].ID)
+			require.NoError(t, err)
+			require.Empty(t, p.WebhookSecretRing.Retiring)
+			require.Equal(t, tc.third, p.WebhookSecretRing.Current.Value)
 		})
 	}
 }
 
-func TestWebhookOverlapWindowEnforcement(t *testing.T) {
+func TestWebhookRingWindowEnforcement(t *testing.T) {
 	clock := clockwork.NewFakeClockAt(time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC))
 	s := (&Service{}).WithClock(clock)
 	expiry := clock.Now().Add(24 * time.Hour)
 
-	nmiScope := PSPScope{
-		Rail:                "nmi",
-		WebhookOverlapUntil: expiry,
-		secrets: map[string]string{
-			"webhook_signing_secret":          "nmi_new",
-			"webhook_signing_secret_previous": "nmi_old",
-		},
-	}
-	stripeScope := PSPScope{
-		Rail:                "stripe",
-		AccountID:           "acct_123",
-		WebhookOverlapUntil: expiry,
-		secrets: map[string]string{
-			"webhook_signing_secret":          "whsec_new",
-			"webhook_signing_secret_previous": "whsec_old",
-		},
-	}
-	ccbillScope := PSPScope{
-		Rail:                "ccbill",
-		AccountID:           "945280-0000",
-		Declared:            true,
-		WebhookOverlapUntil: expiry,
-		secrets: map[string]string{
-			"webhook_token":          "ccbill-new-webhook-token-012345678901",
-			"webhook_token_previous": "ccbill-old-webhook-token-012345678901",
-		},
+	makeRing := func(cur, old string) *secretset.Ring {
+		exp := expiry
+		return &secretset.Ring{
+			Current: &secretset.Entry{ID: "sec_cur", Value: cur, Hint: secretset.MaskHint(cur), CreatedAt: clock.Now()},
+			Retiring: []secretset.Entry{
+				{ID: "sec_old", Value: old, Hint: secretset.MaskHint(old), CreatedAt: clock.Now().Add(-time.Hour), ExpiresAt: &exp},
+			},
+		}
 	}
 
-	// While now < WebhookOverlapUntil, both current and previous are returned.
-	nmiKeys := s.nmiWebhookSecrets(nmiScope)
-	if nmiKeys.Current != "nmi_new" || nmiKeys.Previous != "nmi_old" {
-		t.Fatalf("NMI during overlap: %+v", nmiKeys)
+	nmiScope := PSPScope{
+		Rail:              "nmi",
+		WebhookSecretRing: makeRing("nmi_new_1234", "nmi_old_5678"),
+		secrets:           map[string]string{"webhook_signing_secret": "nmi_new_1234"},
 	}
-	stripeCreds := s.stripeCredentials(stripeScope)
-	if stripeCreds.WebhookSigningSecret != "whsec_new" || stripeCreds.WebhookSigningPrevious != "whsec_old" {
-		t.Fatalf("Stripe during overlap: %+v", stripeCreds)
+	stripeScope := PSPScope{
+		Rail:              "stripe",
+		AccountID:         "acct_123",
+		WebhookSecretRing: makeRing("whsec_new_1234", "whsec_old_5678"),
+		secrets:           map[string]string{"webhook_signing_secret": "whsec_new_1234"},
 	}
-	ccbillTokens := s.ccbillWebhookTokens(ccbillScope)
-	if ccbillTokens.Current != "ccbill-new-webhook-token-012345678901" || ccbillTokens.Previous != "ccbill-old-webhook-token-012345678901" {
-		t.Fatalf("CCBill during overlap: %+v", ccbillTokens)
+	ccbillScope := PSPScope{
+		Rail:              "ccbill",
+		AccountID:         "945280-0000",
+		Declared:          true,
+		WebhookSecretRing: makeRing("ccbill-new-webhook-token-012345678901", "ccbill-old-webhook-token-012345678901"),
+		secrets:           map[string]string{"webhook_token": "ccbill-new-webhook-token-012345678901"},
 	}
+
+	// While now < expiry, both current and retiring are active.
+	require.Equal(t, []string{"nmi_new_1234", "nmi_old_5678"}, s.nmiWebhookSecrets(nmiScope).ActiveValues())
+	sc := s.stripeCredentials(stripeScope)
+	require.Equal(t, []string{"whsec_new_1234", "whsec_old_5678"}, sc.WebhookSigningRing.ActiveValues(sc.Now))
+	ct := s.ccbillWebhookTokens(ccbillScope)
+	_, ok := ct.Ring.Verify("ccbill-old-webhook-token-012345678901", ct.Now)
+	require.True(t, ok)
 
 	// Just before expiry: still open.
 	clock.Advance(24*time.Hour - time.Second)
-	if s.nmiWebhookSecrets(nmiScope).Previous != "nmi_old" {
-		t.Fatal("NMI previous should still be open before expiry")
-	}
-	if s.stripeCredentials(stripeScope).WebhookSigningPrevious != "whsec_old" {
-		t.Fatal("Stripe previous should still be open before expiry")
-	}
-	if s.ccbillWebhookTokens(ccbillScope).Previous != "ccbill-old-webhook-token-012345678901" {
-		t.Fatal("CCBill previous should still be open before expiry")
-	}
+	require.Len(t, s.nmiWebhookSecrets(nmiScope).ActiveValues(), 2)
+	sc = s.stripeCredentials(stripeScope)
+	require.Len(t, sc.WebhookSigningRing.ActiveValues(sc.Now), 2)
+	ct = s.ccbillWebhookTokens(ccbillScope)
+	_, ok = ct.Ring.Verify("ccbill-old-webhook-token-012345678901", ct.Now)
+	require.True(t, ok)
 
-	// At exact expiry (now == WebhookOverlapUntil): previous must be strictly omitted.
+	// At exact expiry (now == expiry): retiring entry is strictly excluded.
 	clock.Advance(time.Second)
-	if got := s.nmiWebhookSecrets(nmiScope); got.Current != "nmi_new" || got.Previous != "" {
-		t.Fatalf("NMI at expiry: %+v", got)
-	}
-	if got := s.stripeCredentials(stripeScope); got.WebhookSigningSecret != "whsec_new" || got.WebhookSigningPrevious != "" {
-		t.Fatalf("Stripe at expiry: %+v", got)
-	}
-	if got := s.ccbillWebhookTokens(ccbillScope); got.Current != "ccbill-new-webhook-token-012345678901" || got.Previous != "" {
-		t.Fatalf("CCBill at expiry: %+v", got)
-	}
+	require.Equal(t, []string{"nmi_new_1234"}, s.nmiWebhookSecrets(nmiScope).ActiveValues())
+	sc = s.stripeCredentials(stripeScope)
+	require.Equal(t, []string{"whsec_new_1234"}, sc.WebhookSigningRing.ActiveValues(sc.Now))
+	ct = s.ccbillWebhookTokens(ccbillScope)
+	_, ok = ct.Ring.Verify("ccbill-old-webhook-token-012345678901", ct.Now)
+	require.False(t, ok)
+	_, ok = ct.Ring.Verify("ccbill-new-webhook-token-012345678901", ct.Now)
+	require.True(t, ok)
 
-	// After expiry: still strictly omitted.
-	clock.Advance(time.Minute)
-	if s.nmiWebhookSecrets(nmiScope).Previous != "" {
-		t.Fatal("NMI previous must be empty after expiry")
-	}
-	if s.stripeCredentials(stripeScope).WebhookSigningPrevious != "" {
-		t.Fatal("Stripe previous must be empty after expiry")
-	}
-	if s.ccbillWebhookTokens(ccbillScope).Previous != "" {
-		t.Fatal("CCBill previous must be empty after expiry")
-	}
+	// Retiring entry with nil ExpiresAt is strictly excluded.
+	nmiScope.WebhookSecretRing.Retiring[0].ExpiresAt = nil
+	require.Equal(t, []string{"nmi_new_1234"}, s.nmiWebhookSecrets(nmiScope).ActiveValues())
 
-	// Missing WebhookOverlapUntil (zero time): previous must never be returned.
-	nmiScope.WebhookOverlapUntil = time.Time{}
-	stripeScope.WebhookOverlapUntil = time.Time{}
-	ccbillScope.WebhookOverlapUntil = time.Time{}
-	if s.nmiWebhookSecrets(nmiScope).Previous != "" {
-		t.Fatal("NMI previous must be ignored without WebhookOverlapUntil")
+	// Out-of-band deletion of primary secret clears ring.Current so it never stays active while Configured=false.
+	exp := clock.Now().Add(time.Hour)
+	outOfBand := merchantdocs.PSP{
+		Rail:      "stripe",
+		AccountID: "acct_oob",
+		Secrets:   map[string]string{"secret_key": "sk_test_1"},
+		WebhookSecretRing: &secretset.Ring{
+			Current: &secretset.Entry{ID: "sec_stale", Value: "whsec_stale_1234", Hint: "…1234", CreatedAt: clock.Now()},
+			Retiring: []secretset.Entry{
+				{ID: "sec_ret", Value: "whsec_ret_5678", Hint: "…5678", CreatedAt: clock.Now(), ExpiresAt: &exp},
+			},
+		},
 	}
-	if s.stripeCredentials(stripeScope).WebhookSigningPrevious != "" {
-		t.Fatal("Stripe previous must be ignored without WebhookOverlapUntil")
-	}
-	if s.ccbillWebhookTokens(ccbillScope).Previous != "" {
-		t.Fatal("CCBill previous must be ignored without WebhookOverlapUntil")
-	}
+	resolved := resolveWebhookRing(outOfBand, clock.Now())
+	require.NotNil(t, resolved)
+	require.Nil(t, resolved.Current)
+	require.Len(t, resolved.Retiring, 1)
+
+	outOfBand.WebhookSecretRing.Retiring = nil
+	require.Nil(t, resolveWebhookRing(outOfBand, clock.Now()))
 }
 
 func TestRailDefinitionsExcludePreviousWebhookSecretSlots(t *testing.T) {
 	defs := RailDefinitions()
-	if len(defs) == 0 {
-		t.Fatal("expected rail definitions")
-	}
+	require.NotEmpty(t, defs)
 	for _, d := range defs {
-		for _, prev := range PreviousWebhookSecretKeys {
+		for _, prev := range []string{"webhook_signing_secret_previous", "webhook_token_previous"} {
 			if slices.Contains(d.CredentialKeys, prev) {
 				t.Errorf("RailDefinitions(%s) must not advertise %q in CredentialKeys", d.Rail, prev)
 			}
@@ -284,62 +294,80 @@ func TestRailDefinitionsExcludePreviousWebhookSecretSlots(t *testing.T) {
 	}
 }
 
-func TestPSPViewAndErrorsNeverEchoSecrets(t *testing.T) {
-	expiry := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
-	scopes := []PSPScope{
-		{
-			Rail:        "nmi",
-			Environment: "live",
-			AccountID:   "gw_999",
-			Key:         "nmi-main",
-			Settings:    map[string]any{WebhookOverlapExpiresKey: expiry.Format(time.RFC3339)},
-			secrets: map[string]string{
-				"security_key":                    "super-secret-nmi-api-key",
-				"webhook_signing_secret":          "super-secret-nmi-webhook-current",
-				"webhook_signing_secret_previous": "super-secret-nmi-webhook-previous",
+func TestPSPViewHistoryAndErrorsNeverEchoSecrets(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	expiry := now.Add(24 * time.Hour)
+
+	makeScope := func(rail, account, key string, secrets map[string]string, curVal, prevVal string) (PSPScope, merchantdocs.PSP) {
+		exp := expiry
+		ring := &secretset.Ring{
+			Current: &secretset.Entry{ID: "sec_cur", Value: curVal, Hint: secretset.MaskHint(curVal), CreatedAt: now},
+			Retiring: []secretset.Entry{
+				{ID: "sec_prev", Value: prevVal, Hint: secretset.MaskHint(prevVal), CreatedAt: now.Add(-time.Hour), ExpiresAt: &exp},
 			},
-		},
-		{
-			Rail:        "stripe",
-			Environment: "live",
-			AccountID:   "acct_999",
-			Key:         "stripe-main",
-			Settings:    map[string]any{WebhookOverlapExpiresKey: expiry.Format(time.RFC3339)},
-			secrets: map[string]string{
-				"secret_key":                      "sk_live_super_secret_stripe_key",
-				"webhook_signing_secret":          "whsec_super_secret_stripe_current",
-				"webhook_signing_secret_previous": "whsec_super_secret_stripe_previous",
-			},
-		},
-		{
-			Rail:        "ccbill",
-			Environment: "live",
-			AccountID:   "945280-0000",
-			Key:         "ccbill-main",
-			Settings:    map[string]any{WebhookOverlapExpiresKey: expiry.Format(time.RFC3339)},
-			secrets: map[string]string{
-				"salt":                   "super-secret-ccbill-salt",
-				"datalink_password":      "super-secret-datalink-password",
-				"webhook_token":          "super-secret-ccbill-webhook-token-current-0123",
-				"webhook_token_previous": "super-secret-ccbill-webhook-token-previous-012",
-			},
-		},
+		}
+		scope := PSPScope{
+			Rail:              rail,
+			Environment:       "live",
+			AccountID:         account,
+			Key:               key,
+			WebhookSecretRing: ring,
+			secrets:           secrets,
+		}
+		doc := merchantdocs.PSP{
+			Rail:              rail,
+			Environment:       "live",
+			AccountID:         account,
+			Secrets:           secrets,
+			WebhookSecretRing: ring,
+		}
+		return scope, doc
 	}
 
-	for _, scope := range scopes {
-		view := pspView(scope, 0)
+	nmiScope, nmiDoc := makeScope("nmi", "gw_999", "nmi-main",
+		map[string]string{"security_key": "super-secret-nmi-api-key", "webhook_signing_secret": "super-secret-nmi-webhook-current"},
+		"super-secret-nmi-webhook-current", "super-secret-nmi-webhook-previous")
+	stripeScope, stripeDoc := makeScope("stripe", "acct_999", "stripe-main",
+		map[string]string{"secret_key": "sk_live_super_secret_stripe_key", "webhook_signing_secret": "whsec_super_secret_stripe_current"},
+		"whsec_super_secret_stripe_current", "whsec_super_secret_stripe_previous")
+	ccbillScope, ccbillDoc := makeScope("ccbill", "945280-0000", "ccbill-main",
+		map[string]string{"salt": "super-secret-ccbill-salt", "datalink_password": "super-secret-datalink-password", "webhook_token": "super-secret-ccbill-webhook-token-current-0123"},
+		"super-secret-ccbill-webhook-token-current-0123", "super-secret-ccbill-webhook-token-previous-012")
+
+	rawSecrets := []string{
+		"super-secret-nmi-api-key", "super-secret-nmi-webhook-current", "super-secret-nmi-webhook-previous",
+		"sk_live_super_secret_stripe_key", "whsec_super_secret_stripe_current", "whsec_super_secret_stripe_previous",
+		"super-secret-ccbill-salt", "super-secret-datalink-password", "super-secret-ccbill-webhook-token-current-0123", "super-secret-ccbill-webhook-token-previous-012",
+	}
+
+	for _, pair := range []struct {
+		scope PSPScope
+		doc   merchantdocs.PSP
+	}{
+		{nmiScope, nmiDoc},
+		{stripeScope, stripeDoc},
+		{ccbillScope, ccbillDoc},
+	} {
+		view := pspView(pair.scope, 0, now)
 		encoded, err := json.Marshal(view)
-		if err != nil {
-			t.Fatalf("%s: marshal pspView: %v", scope.Rail, err)
-		}
+		require.NoError(t, err)
 		body := string(encoded)
-		for _, secret := range scope.secrets {
-			if strings.Contains(body, secret) {
-				t.Fatalf("%s: pspView leaked secret %q in %s", scope.Rail, secret, body)
-			}
+		for _, secret := range rawSecrets {
+			require.NotContains(t, body, secret, "%s: pspView leaked secret", pair.scope.Rail)
 		}
-		if view.WebhookOverlapExpiresAt == nil || !view.WebhookOverlapExpiresAt.Equal(expiry) {
-			t.Fatalf("%s: WebhookOverlapExpiresAt = %v, want %v", scope.Rail, view.WebhookOverlapExpiresAt, expiry)
+		require.NotNil(t, view.WebhookSecretRing)
+		require.NotNil(t, view.WebhookSecretRing.Current)
+		require.Equal(t, "sec_cur", view.WebhookSecretRing.Current.ID)
+		require.Len(t, view.WebhookSecretRing.Retiring, 1)
+		require.Equal(t, "sec_prev", view.WebhookSecretRing.Retiring[0].ID)
+		require.True(t, view.WebhookSecretRing.Retiring[0].ExpiresAt.Equal(expiry))
+
+		// Config history document fields must never contain any raw secret value.
+		hist := merchantdocs.DocumentOf(merchantdocs.PSPDoc(pair.scope.Key), pair.doc, 1)
+		histBytes, err := json.Marshal(hist.Fields)
+		require.NoError(t, err)
+		for _, secret := range rawSecrets {
+			require.NotContains(t, string(histBytes), secret, "%s: history fields leaked secret", pair.scope.Rail)
 		}
 	}
 
@@ -360,10 +388,10 @@ func TestPSPViewAndErrorsNeverEchoSecrets(t *testing.T) {
 	}
 
 	const suppliedPrev = "whsec_supplied_previous_should_not_echo"
-	if _, err := s.applyCredentials(&merchantdocs.PSP{Rail: "stripe"}, map[string]string{"webhook_signing_secret_previous": suppliedPrev}, false); err == nil {
+	if _, err := s.normalizeCredentials(context.Background(), "stripe", map[string]string{"webhook_signing_secret_previous": suppliedPrev}); err == nil {
 		t.Fatal("expected supplied webhook_signing_secret_previous to be refused")
 	} else if strings.Contains(err.Error(), suppliedPrev) {
-		t.Fatalf("applyCredentials echoed previous secret in error: %v", err)
+		t.Fatalf("normalizeCredentials echoed previous secret in error: %v", err)
 	}
 
 	const leakedAsSetting = "super-secret-nmi-security-key-999"

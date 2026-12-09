@@ -7,8 +7,10 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/open-rails/openrails/internal/merchants"
+	"github.com/open-rails/openrails/internal/secretset"
 )
 
 func nmiHeader(secret, nonce string, body []byte) string {
@@ -84,33 +86,47 @@ func TestDeliveryRefusals(t *testing.T) {
 	}
 }
 
-func TestVerifyWithOverlap(t *testing.T) {
+func TestVerifyWithRing(t *testing.T) {
 	body := []byte(`{"event_id":"evt_overlap","event_type":"transaction.sale.success"}`)
-	sigCurrent := nmiHeader("nmi_new", "n1", body)
-	sigPrevious := nmiHeader("nmi_old", "n2", body)
-	sigUnknown := nmiHeader("nmi_other", "n3", body)
+	sigCurrent := nmiHeader("nmi_new_1234", "n1", body)
+	sigRetiring1 := nmiHeader("nmi_old1_5678", "n2", body)
+	sigRetiring2 := nmiHeader("nmi_old2_9012", "n3", body)
+	sigUnknown := nmiHeader("nmi_other_0000", "n4", body)
 
-	// During overlap: both current and previous verify and preserve the verifying key.
-	during := merchants.NMIWebhookSecrets{Current: "nmi_new", Previous: "nmi_old"}
-	got, err := verifyWithOverlap(body, during, sigCurrent)
-	if err != nil || got.key != "nmi_new" {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	var ring secretset.Ring
+	_, _ = ring.Rotate("nmi_old2_9012", now, 24*time.Hour)
+	_, _ = ring.Rotate("nmi_old1_5678", now.Add(time.Hour), 24*time.Hour)
+	_, _ = ring.Rotate("nmi_new_1234", now.Add(2*time.Hour), 24*time.Hour)
+
+	// During overlap: current and BOTH retiring secrets verify and preserve the verifying key.
+	during := merchants.NMIWebhookSecrets{Ring: &ring, Now: now.Add(3 * time.Hour)}
+	got, err := verifyWithRing(body, during, sigCurrent)
+	if err != nil || got.key != "nmi_new_1234" {
 		t.Fatalf("current during overlap: key=%q err=%v", got.key, err)
 	}
-	got, err = verifyWithOverlap(body, during, sigPrevious)
-	if err != nil || got.key != "nmi_old" {
-		t.Fatalf("previous during overlap: key=%q err=%v", got.key, err)
+	got, err = verifyWithRing(body, during, sigRetiring1)
+	if err != nil || got.key != "nmi_old1_5678" {
+		t.Fatalf("retiring1 during overlap: key=%q err=%v", got.key, err)
 	}
-	if _, err := verifyWithOverlap(body, during, sigUnknown); !errors.Is(err, errSignatureInvalid) {
+	got, err = verifyWithRing(body, during, sigRetiring2)
+	if err != nil || got.key != "nmi_old2_9012" {
+		t.Fatalf("retiring2 during overlap: key=%q err=%v", got.key, err)
+	}
+	if _, err := verifyWithRing(body, during, sigUnknown); !errors.Is(err, errSignatureInvalid) {
 		t.Fatalf("unknown during overlap: err=%v, want %v", err, errSignatureInvalid)
 	}
 
-	// After overlap expires (Previous cleared by LoadNMIWebhookSecrets): previous is rejected.
-	after := merchants.NMIWebhookSecrets{Current: "nmi_new"}
-	if _, err := verifyWithOverlap(body, after, sigPrevious); !errors.Is(err, errSignatureInvalid) {
-		t.Fatalf("previous after overlap: err=%v, want %v", err, errSignatureInvalid)
+	// After both retiring entries expire: only current verifies.
+	after := merchants.NMIWebhookSecrets{Ring: &ring, Now: now.Add(27 * time.Hour)}
+	if _, err := verifyWithRing(body, after, sigRetiring1); !errors.Is(err, errSignatureInvalid) {
+		t.Fatalf("retiring1 after expiry: err=%v, want %v", err, errSignatureInvalid)
 	}
-	got, err = verifyWithOverlap(body, after, sigCurrent)
-	if err != nil || got.key != "nmi_new" {
-		t.Fatalf("current after overlap: key=%q err=%v", got.key, err)
+	if _, err := verifyWithRing(body, after, sigRetiring2); !errors.Is(err, errSignatureInvalid) {
+		t.Fatalf("retiring2 after expiry: err=%v, want %v", err, errSignatureInvalid)
+	}
+	got, err = verifyWithRing(body, after, sigCurrent)
+	if err != nil || got.key != "nmi_new_1234" {
+		t.Fatalf("current after expiry: key=%q err=%v", got.key, err)
 	}
 }

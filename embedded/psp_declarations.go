@@ -1,8 +1,6 @@
 package embedded
 
 import (
-	"time"
-
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/rails"
@@ -38,11 +36,8 @@ type NMIPSP struct {
 	SecurityKey string `psp:"secrets.security_key,required"`
 	// WebhookSigningSecret verifies NMI's webhooks.
 	WebhookSigningSecret string `psp:"secrets.webhook_signing_secret,required"`
-	// WebhookSigningSecretPrevious is the rotated-out secret. It verifies only
-	// until WebhookOverlapExpiresAt, which must be set with it.
-	WebhookSigningSecretPrevious string `psp:"secrets.webhook_signing_secret_previous"`
-	// WebhookOverlapExpiresAt ends the previous secret's verification, RFC 3339.
-	WebhookOverlapExpiresAt time.Time `psp:"webhook_overlap_expires_at"`
+	// RetiringWebhookSecrets are rotated-out webhook signing secrets; each verifies only until its ExpiresAt.
+	RetiringWebhookSecrets []billing.RetiringSecret `psp:"retiring_webhook_secrets"`
 
 	// TokenizationKey is the public Collect.js key the browser's card fields use.
 	TokenizationKey string `psp:"tokenization_key"`
@@ -59,15 +54,14 @@ func (p NMIPSP) PSPConfig() billing.PSPConfig {
 	return billing.PSPConfig{
 		Rail: billing.RailNMI, Environment: p.Environment, AccountID: p.GatewayID, Archived: p.Archived, TakesNewPayments: p.TakesNewPayments, CardVault: p.CardVault,
 		Secrets: secretSlots(map[string]string{
-			"security_key":                    p.SecurityKey,
-			"webhook_signing_secret":          p.WebhookSigningSecret,
-			"webhook_signing_secret_previous": p.WebhookSigningSecretPrevious,
+			"security_key":           p.SecurityKey,
+			"webhook_signing_secret": p.WebhookSigningSecret,
 		}),
+		RetiringWebhookSecrets: p.RetiringWebhookSecrets,
 		Settings: settingSlots(map[string]any{
-			"webhook_overlap_expires_at": instant(p.WebhookOverlapExpiresAt),
-			"tokenization_key":           p.TokenizationKey,
-			"tokenization_url":           p.TokenizationURL,
-			"dispute_ratio_limit":        p.DisputeRatioLimit,
+			"tokenization_key":    p.TokenizationKey,
+			"tokenization_url":    p.TokenizationURL,
+			"dispute_ratio_limit": p.DisputeRatioLimit,
 		}),
 	}
 }
@@ -96,11 +90,8 @@ type StripePSP struct {
 	WebhookSigningSecret string `psp:"secrets.webhook_signing_secret,required"`
 	// WebhookSigningSecretThin verifies the thin-event endpoint.
 	WebhookSigningSecretThin string `psp:"secrets.webhook_signing_secret_thin"`
-	// WebhookSigningSecretPrevious is the rotated-out secret. It verifies only
-	// until WebhookOverlapExpiresAt, which must be set with it.
-	WebhookSigningSecretPrevious string `psp:"secrets.webhook_signing_secret_previous"`
-	// WebhookOverlapExpiresAt ends the previous secret's verification, RFC 3339.
-	WebhookOverlapExpiresAt time.Time `psp:"webhook_overlap_expires_at"`
+	// RetiringWebhookSecrets are rotated-out webhook signing secrets; each verifies only until its ExpiresAt.
+	RetiringWebhookSecrets []billing.RetiringSecret `psp:"retiring_webhook_secrets"`
 
 	// PublishableKey (pk_…) enables embedded Elements; without it purchase
 	// redirects to Stripe Checkout.
@@ -116,15 +107,14 @@ func (p StripePSP) PSPConfig() billing.PSPConfig {
 	return billing.PSPConfig{
 		Rail: billing.RailStripe, Environment: p.Environment, AccountID: p.AccountID, Archived: p.Archived, TakesNewPayments: p.TakesNewPayments, CardVault: p.CardVault,
 		Secrets: secretSlots(map[string]string{
-			"secret_key":                      p.SecretKey,
-			"webhook_signing_secret":          p.WebhookSigningSecret,
-			"webhook_signing_secret_thin":     p.WebhookSigningSecretThin,
-			"webhook_signing_secret_previous": p.WebhookSigningSecretPrevious,
+			"secret_key":                  p.SecretKey,
+			"webhook_signing_secret":      p.WebhookSigningSecret,
+			"webhook_signing_secret_thin": p.WebhookSigningSecretThin,
 		}),
+		RetiringWebhookSecrets: p.RetiringWebhookSecrets,
 		Settings: settingSlots(map[string]any{
-			"webhook_overlap_expires_at": instant(p.WebhookOverlapExpiresAt),
-			"publishable_key":            p.PublishableKey,
-			"dispute_ratio_limit":        p.DisputeRatioLimit,
+			"publishable_key":     p.PublishableKey,
+			"dispute_ratio_limit": p.DisputeRatioLimit,
 		}),
 	}
 }
@@ -153,11 +143,8 @@ type CCBillPSP struct {
 	// CCBill, /v1/webhooks/ccbill/{account_id}/{token}: 32 or more of
 	// A-Z, a-z, 0-9, _ and -. Declared, a delivery without it is refused.
 	WebhookToken string `psp:"secrets.webhook_token"`
-	// WebhookTokenPrevious is the rotated-out token. It verifies only until
-	// WebhookOverlapExpiresAt, which must be set with it.
-	WebhookTokenPrevious string `psp:"secrets.webhook_token_previous"`
-	// WebhookOverlapExpiresAt ends the previous token's verification, RFC 3339.
-	WebhookOverlapExpiresAt time.Time `psp:"webhook_overlap_expires_at"`
+	// RetiringWebhookSecrets are rotated-out webhook tokens; each verifies only until its ExpiresAt.
+	RetiringWebhookSecrets []billing.RetiringSecret `psp:"retiring_webhook_secrets"`
 	// RequireWebhookToken false still accepts a delivery to the tokenless URL
 	// while the URL in CCBill is changed; a wrong token is always refused.
 	// Unset is true.
@@ -174,16 +161,15 @@ func (p CCBillPSP) PSPConfig() billing.PSPConfig {
 		Rail: billing.RailCCBill, Environment: p.Environment, Archived: p.Archived, TakesNewPayments: p.TakesNewPayments,
 		AccountID: rails.Account(models.RailCCBill, map[string]string{"client_accnum": p.ClientAccnum, "client_subacc": p.ClientSubacc}),
 		Secrets: secretSlots(map[string]string{
-			"salt":                   p.Salt,
-			"datalink_username":      p.DatalinkUsername,
-			"datalink_password":      p.DatalinkPassword,
-			"webhook_token":          p.WebhookToken,
-			"webhook_token_previous": p.WebhookTokenPrevious,
+			"salt":              p.Salt,
+			"datalink_username": p.DatalinkUsername,
+			"datalink_password": p.DatalinkPassword,
+			"webhook_token":     p.WebhookToken,
 		}),
+		RetiringWebhookSecrets: p.RetiringWebhookSecrets,
 		Settings: settingSlots(map[string]any{
-			"webhook_overlap_expires_at": instant(p.WebhookOverlapExpiresAt),
-			"require_webhook_token":      optional(p.RequireWebhookToken),
-			"dispute_ratio_limit":        p.DisputeRatioLimit,
+			"require_webhook_token": optional(p.RequireWebhookToken),
+			"dispute_ratio_limit":   p.DisputeRatioLimit,
 		}),
 	}
 }
@@ -215,13 +201,6 @@ func (p SolanaPSP) PSPConfig() billing.PSPConfig {
 		Rail: billing.RailSolana, Environment: p.Environment, AccountID: p.Treasury, Archived: p.Archived, TakesNewPayments: p.TakesNewPayments,
 		Secrets: secretSlots(map[string]string{"rpc_url": p.RPCURL}),
 	}
-}
-
-func instant(t time.Time) string {
-	if t.IsZero() {
-		return ""
-	}
-	return t.UTC().Format(time.RFC3339)
 }
 
 // optional is an unset flag as an omitted key.

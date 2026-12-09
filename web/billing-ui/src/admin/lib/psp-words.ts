@@ -55,10 +55,6 @@ export const credentialLabel = (key: string) =>
   CREDENTIALS[key] ??
   key.charAt(0).toUpperCase() + key.slice(1).replaceAll("_", " ")
 
-// An overlap slot keeps a rotated-out secret verifying for a while: an
-// internal detail of rotation, never a credential to set.
-export const overlapSlot = (key: string) => key.endsWith("_previous")
-
 export const environmentLabel = (env: string) =>
   env.charAt(0).toUpperCase() + env.slice(1)
 

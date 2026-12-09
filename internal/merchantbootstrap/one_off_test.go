@@ -1,12 +1,11 @@
 package merchantbootstrap
 
 import (
-	"bytes"
 	"context"
-	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -46,44 +45,39 @@ func TestAOneOffToolsStripeWriteIsSentOnItsPSPsCheck(t *testing.T) {
 	require.Len(t, stripe.Submitted("/v1/refunds"), 1)
 }
 
-func TestPSPDeclarationPreviousWebhookSecretWithoutOverlapExpiryIsIgnored(t *testing.T) {
-	const previous = "previous-webhook-secret-at-least-32-characters"
+func TestPSPDeclarationRetiringWebhookSecretsValidation(t *testing.T) {
+	const retiring = "previous-webhook-secret-at-least-32-characters"
+	validExpiry := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+
 	for _, tc := range []struct {
-		name             string
-		rail             billing.Rail
-		previous, expiry string
-		logged           bool
+		name     string
+		rail     billing.Rail
+		retiring []billing.RetiringSecret
+		wantOK   bool
 	}{
-		{"missing expiry", billing.RailNMI, previous, "", true},
-		{"invalid expiry", billing.RailCCBill, previous, "invalid", true},
-		{"valid expiry", billing.RailNMI, previous, "2026-12-01T00:00:00Z", false},
-		{"empty previous secret", billing.RailNMI, "", "", false},
+		{"missing expiry refused", billing.RailNMI, []billing.RetiringSecret{{Value: retiring}}, false},
+		{"short ccbill token refused", billing.RailCCBill, []billing.RetiringSecret{{Value: "too-short", ExpiresAt: validExpiry}}, false},
+		{"valid nmi retiring accepted", billing.RailNMI, []billing.RetiringSecret{{Value: retiring, ExpiresAt: validExpiry}}, true},
+		{"valid ccbill retiring accepted", billing.RailCCBill, []billing.RetiringSecret{{Value: retiring, ExpiresAt: validExpiry}}, true},
+		{"empty retiring accepted", billing.RailNMI, nil, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var logs bytes.Buffer
-			logger := slog.New(slog.NewTextHandler(&logs, nil))
-			accountID, previousKey := "overlap", "webhook_signing_secret_previous"
+			accountID := "overlap"
 			secrets := map[string]string{}
 			if tc.rail == billing.RailCCBill {
-				accountID, previousKey = "999999-0000", "webhook_token_previous"
+				accountID = "999999-0000"
 				secrets["salt"] = "test-salt"
 			}
-			secrets[previousKey] = tc.previous
-			settings := map[string]any{}
-			if tc.expiry != "" {
-				settings[merchants.WebhookOverlapExpiresKey] = tc.expiry
-			}
 			doc := billing.MerchantDocument{DisplayName: "Overlap", PSPs: billing.PSPs{"overlap": {
-				Rail: tc.rail, AccountID: accountID, Secrets: secrets, Settings: settings,
+				Rail: tc.rail, AccountID: accountID, Secrets: secrets, RetiringWebhookSecrets: tc.retiring,
 			}}}
 			served, refused := ScopeDeclaration(nil, doc)
-			require.Empty(t, refused)
-			require.Contains(t, served.PSPs, "overlap")
-			logIgnoredPreviousWebhookSecrets(context.Background(), logger, served)
-			if tc.logged {
-				require.Contains(t, logs.String(), `level=ERROR msg="psps.overlap.webhook_overlap_expires_at (RFC 3339) is required with secrets.`+previousKey+`; the previous secret is ignored"`)
+			if tc.wantOK {
+				require.Empty(t, refused)
+				require.Contains(t, served.PSPs, "overlap")
 			} else {
-				require.Empty(t, logs.String())
+				require.NotEmpty(t, refused)
+				require.NotContains(t, served.PSPs, "overlap")
 			}
 		})
 	}

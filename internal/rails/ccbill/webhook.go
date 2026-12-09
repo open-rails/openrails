@@ -3,8 +3,6 @@ package ccbill
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -143,17 +141,20 @@ func (r *Rail) CheckCandidate(ctx context.Context, req rails.WebhookRequest, can
 	}
 	out := rails.WebhookCheckResult{Keyed: tokens.Declared}
 	presented := req.URLToken
+	hasCurrent := tokens.HasCurrent()
 	switch {
 	case !tokens.Declared || tokens.Duplicate:
 		out.Err = errWebhookToken
-	case presented == "" && tokens.Current != "" && tokens.Required:
+	case presented == "" && hasCurrent && tokens.Required:
 		// A sibling PSP of the account without a token must not take what this
 		// one refuses.
 		out.Veto, out.Err = true, errWebhookToken
 	case presented == "":
-		out.Verified = tokens.Current != ""
-	case !tokenMatches(presented, tokens.Current) && !tokenMatches(presented, tokens.Previous):
-		out.Mismatch, out.Err = true, errWebhookToken
+		out.Verified = hasCurrent
+	default:
+		if _, ok := tokens.Ring.Verify(presented, tokens.Now); !ok {
+			out.Mismatch, out.Err = true, errWebhookToken
+		}
 	}
 	return out, nil
 }
@@ -264,16 +265,6 @@ func canonicalCCBillTransaction(body json.RawMessage) json.RawMessage {
 		return body
 	}
 	return out
-}
-
-// tokenMatches compares digests, so the time taken reveals nothing of want,
-// its length included.
-func tokenMatches(presented, want string) bool {
-	if want == "" {
-		return false
-	}
-	a, b := sha256.Sum256([]byte(presented)), sha256.Sum256([]byte(want))
-	return subtle.ConstantTimeCompare(a[:], b[:]) == 1
 }
 
 func extractAccountID(body []byte) string {

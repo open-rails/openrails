@@ -35,6 +35,7 @@ var RemovedMerchantKeys = map[string]string{
 	"psps.*.custodian":                      "renamed card_vault",
 	"rebills_held":                          "rebills_held was retired; set provider writes to limited (openrails merchant writes limited) to hold automated renewals and retries while allowing customer checkouts and cancellations, or full to run them",
 	"psps.*.card_entry":                     "removed: direct card pass-through is configured at the deployment level via pci_compliance: saq_d (no per-PSP toggle)",
+	"psps.*.webhook_overlap_expires_at":     "removed: webhook secret rotation now stores per-secret expiries in retiring_webhook_secrets (or webhook_secret_ring in Vault)",
 	"tax_rates":                             "built-in manual tax rates were retired; configure an external tax provider via tax.mode: external and tax_providers",
 }
 

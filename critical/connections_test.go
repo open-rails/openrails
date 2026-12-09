@@ -38,12 +38,13 @@ func TestConnections(t *testing.T) {
 		}
 
 		// Its credentials set and accepted: active. Which credentials it needs
-		// is said; a rotated-out secret's slot is not one of them.
+		// is said; removed previous-secret slots are absent.
 		p := psp()
 		require.Equal(t, billing.PSPStatusActive, p.Status)
 		require.Nil(t, p.StatusReason)
 		require.True(t, p.Credentials["security_key"].Required)
-		require.False(t, p.Credentials["webhook_signing_secret_previous"].Required)
+		require.True(t, p.Credentials["webhook_signing_secret"].Required)
+		require.NotContains(t, p.Credentials, "webhook_signing_secret_previous")
 
 		// No webhook yet, none refused, nothing waiting for a read.
 		c := connection()

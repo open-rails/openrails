@@ -146,10 +146,7 @@ keyed by the provider bill they record (`invoices.source_kind`,
   token is what a process inside that network does not hold. The request log
   writes the token segment as `{token}` (`middleware.loggedPath`); it is never
   stored with the event.
-- A rotated secret or CCBill webhook token verifies for 24 hours;
-  `retire_webhook_overlap` ends it at once. A delivery is claimed in
-  `idempotency_keys` and recorded in `webhook_events`, in the handler's
-  transaction where possible (`MarkWebhookProcessedInTx`).
+- A rotated secret or CCBill webhook token stays valid in the PSP's rotating secret ring for 24 hours (multiple rotations within 24 hours each keep their own expiry); `revoke_webhook_secret_id` revokes one retiring entry at once. A delivery is claimed in `idempotency_keys` and recorded in `webhook_events`, in the handler's transaction where possible (`MarkWebhookProcessedInTx`).
 - Stripe and NMI subscription events only queue `openrails.subscription_converge`,
   which fetches the subscription; Stripe catalog events queue
   `openrails.provider_object_observe`. CCBill callbacks are not read back (its

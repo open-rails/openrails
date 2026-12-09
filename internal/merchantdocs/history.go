@@ -96,7 +96,37 @@ func DocumentOf(name string, value any, revision int64) Document {
 		v.Events = nil
 		fields = objectFields(v)
 	case PSP:
-		fields, secrets = config.PSPDocument(v).Fields(), v.Secrets
+		fields, secrets = config.PSPDocument(v).Fields(), maps.Clone(v.Secrets)
+		delete(fields, "webhook_secret_ring")
+		delete(fields, "retiring_webhook_secrets")
+		if v.WebhookSecretRing != nil && !v.WebhookSecretRing.IsEmpty() {
+			meta := map[string]any{}
+			if v.WebhookSecretRing.Current != nil {
+				meta["current"] = map[string]any{
+					"id":         v.WebhookSecretRing.Current.ID,
+					"hint":       v.WebhookSecretRing.Current.Hint,
+					"created_at": v.WebhookSecretRing.Current.CreatedAt.UTC(),
+				}
+			}
+			if len(v.WebhookSecretRing.Retiring) > 0 {
+				retiring := make([]map[string]any, 0, len(v.WebhookSecretRing.Retiring))
+				for _, e := range v.WebhookSecretRing.Retiring {
+					item := map[string]any{
+						"id":         e.ID,
+						"hint":       e.Hint,
+						"created_at": e.CreatedAt.UTC(),
+					}
+					if e.ExpiresAt != nil {
+						item["expires_at"] = e.ExpiresAt.UTC()
+					}
+					retiring = append(retiring, item)
+				}
+				meta["retiring"] = retiring
+			}
+			if len(meta) > 0 {
+				fields["webhook_secret_ring"] = meta
+			}
+		}
 	case Custodian:
 		fields, secrets = config.CustodianDocument(v).Fields(), v.Secrets
 	case TaxProvider:

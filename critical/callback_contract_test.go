@@ -299,8 +299,10 @@ func TestCallbackContracts(t *testing.T) {
 		a, p := newPaymentWorld(t, func(w *world) {
 			m := cfgMerchant(w.cfg, "alpha")
 			psp := m.PSPs["stripe"]
-			psp.Secrets["webhook_signing_secret_previous"] = "whsec_previous_fixture"
-			psp.Settings["webhook_overlap_expires_at"] = w.clock.Now().Add(time.Hour).Format(time.RFC3339Nano)
+			psp.RetiringWebhookSecrets = []billing.RetiringSecret{{
+				Value:     "whsec_previous_fixture",
+				ExpiresAt: w.clock.Now().Add(time.Hour),
+			}}
 			m.PSPs["stripe"] = psp
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})

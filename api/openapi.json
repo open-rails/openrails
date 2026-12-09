@@ -33863,10 +33863,6 @@
           "publishable_key": {
             "type": "string"
           },
-          "webhook_overlap_expires_at": {
-            "type": "string",
-            "format": "date-time"
-          },
           "card_storage_options": {
             "type": "array",
             "items": {
@@ -33885,6 +33881,9 @@
                 "type": "null"
               }
             ]
+          },
+          "webhook_secret_ring": {
+            "$ref": "#/components/schemas/SecretRing"
           },
           "revision": {
             "type": "integer"
@@ -39326,6 +39325,44 @@
           "effective_at"
         ]
       },
+      "SecretEntry": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "hint": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "hint",
+          "created_at"
+        ]
+      },
+      "SecretRing": {
+        "type": "object",
+        "properties": {
+          "current": {
+            "$ref": "#/components/schemas/SecretEntry"
+          },
+          "retiring": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SecretEntry"
+            }
+          }
+        }
+      },
       "ServiceLinks": {
         "type": "object",
         "properties": {
@@ -42751,8 +42788,8 @@
           "takes_new_payments": {
             "type": "boolean"
           },
-          "retire_webhook_overlap": {
-            "type": "boolean"
+          "revoke_webhook_secret_id": {
+            "type": "string"
           },
           "archived": {
             "type": "boolean"

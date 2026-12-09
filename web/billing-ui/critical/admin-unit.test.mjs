@@ -90,9 +90,14 @@ let CCBillDataLinkSetup
 let CCBILL_DATALINK_SUITE_URL
 let NMI_WEBHOOK_EVENTS
 let buildPSPWebhookUrl
+let generateWebhookToken
 let webhookPublicUrlIssue
 let pspWebhookAccount
 let railSupportsWebhookSetup
+let RotatingSecretList
+let activeRetiringSecrets
+let earliestRetiringExpiry
+let CCBillWebhookTokenControl
 let PSPCredentialInputs
 let PSPSettingFields
 let pspSettingFieldKeys
@@ -204,11 +209,18 @@ before(async () => {
     CCBILL_DATALINK_SUITE_URL,
     NMI_WEBHOOK_EVENTS,
     buildPSPWebhookUrl,
+    generateWebhookToken,
     webhookPublicUrlIssue,
     pspWebhookAccount,
     railSupportsWebhookSetup,
   } = await ssr.ssrLoadModule("/src/admin/pages/settings/psp-webhook-setup.tsx"))
   ;({
+    RotatingSecretList,
+    activeRetiringSecrets,
+    earliestRetiringExpiry,
+  } = await ssr.ssrLoadModule("/src/admin/components/rotating-secret-list.tsx"))
+  ;({
+    CCBillWebhookTokenControl,
     PSPCredentialInputs,
     PSPSettingFields,
     pspSettingFieldKeys,
@@ -1876,43 +1888,125 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     assert.equal(webhookPublicUrlIssue("https://billing.example.com"), null)
   })
 
-  it("renders a single Webhook signing secret input with zero previous-secret inputs and read-only overlap status", () => {
-    const addHtml = renderToStaticMarkup(
-      React.createElement(PSPCredentialInputs, {
-        idPrefix: "pv-credential",
-        credentialKeys: [
-          "security_key",
-          "webhook_signing_secret",
-          "webhook_signing_secret_previous",
-        ],
-        values: {},
-        onChange: () => {},
-      })
-    )
-    assert.ok(addHtml.includes('name="webhook_signing_secret"'))
-    assert.ok(addHtml.includes("Webhook signing secret"))
+  it("renders a single Webhook signing secret input with RotatingSecretList (current + retiring + revoke) and CCBill auto-generate/rotate UX", () => {
+    // 1. generateWebhookToken produces 40-char URL-safe base64url tokens.
+    const generated1 = generateWebhookToken()
+    const generated2 = generateWebhookToken()
+    assert.match(generated1, /^[A-Za-z0-9_-]{40}$/)
+    assert.match(generated2, /^[A-Za-z0-9_-]{40}$/)
+    assert.notEqual(generated1, generated2)
+
+    // 2. buildPSPWebhookUrl embeds a revealed CCBill token when provided.
     assert.equal(
-      addHtml.includes("webhook_signing_secret_previous"),
-      false,
-      "Add PSP must never render webhook_signing_secret_previous input"
-    )
-    assert.equal(
-      addHtml.includes("previous"),
-      false,
-      "Add PSP must not render previous secret label"
+      buildPSPWebhookUrl(
+        "ccbill",
+        "https://billing.example.com",
+        { client_accnum: "945280", client_subacc: "0000" },
+        generated1
+      ),
+      `https://billing.example.com/v1/webhooks/ccbill/945280-0000/${generated1}`
     )
 
-    const futureExpiry = new Date(
+    const revealedSetupHtml = renderToStaticMarkup(
+      React.createElement(PSPWebhookSetup, {
+        rail: "ccbill",
+        publicUrl: "https://billing.example.com",
+        account: { client_accnum: "945280", client_subacc: "0000" },
+        ccbillToken: generated1,
+        ccbillTokenConfigured: true,
+      })
+    )
+    assert.ok(
+      revealedSetupHtml.includes(
+        `https://billing.example.com/v1/webhooks/ccbill/945280-0000/${generated1}`
+      )
+    )
+    assert.ok(
+      revealedSetupHtml.includes('data-testid="ccbill-webhook-token-revealed"')
+    )
+    assert.ok(
+      revealedSetupHtml.includes(
+        "the full token will not be shown again after you close this dialog"
+      )
+    )
+
+    // 3. RotatingSecretList renders Current + unexpired Retiring entries with Revoke buttons, filtering expired ones.
+    const nowIso = new Date().toISOString()
+    const futureExpiry1 = new Date(
       Date.now() + 12 * 60 * 60 * 1000
     ).toISOString()
-    const editActiveOverlapHtml = renderToStaticMarkup(
+    const futureExpiry2 = new Date(
+      Date.now() + 20 * 60 * 60 * 1000
+    ).toISOString()
+    const pastExpiry = new Date(Date.now() - 60 * 1000).toISOString()
+
+    const ring = {
+      current: { id: "sec_cur", hint: "…9f3a", created_at: nowIso },
+      retiring: [
+        {
+          id: "sec_ret_1",
+          hint: "…4b1c",
+          created_at: nowIso,
+          expires_at: futureExpiry1,
+        },
+        {
+          id: "sec_ret_2",
+          hint: "…8d2e",
+          created_at: nowIso,
+          expires_at: futureExpiry2,
+        },
+        {
+          id: "sec_expired",
+          hint: "…0000",
+          created_at: nowIso,
+          expires_at: pastExpiry,
+        },
+      ],
+    }
+
+    assert.equal(activeRetiringSecrets(ring).length, 2)
+    assert.equal(
+      earliestRetiringExpiry(activeRetiringSecrets(ring)),
+      futureExpiry1
+    )
+
+    const ringHtml = renderToStaticMarkup(
+      React.createElement(RotatingSecretList, {
+        ring,
+        kind: "secret",
+        onRevoke: () => {},
+      })
+    )
+    assert.ok(ringHtml.includes('data-testid="rotating-secret-current"'))
+    assert.ok(ringHtml.includes("…9f3a"))
+    assert.ok(ringHtml.includes("Active"))
+    assert.ok(ringHtml.includes("…4b1c"))
+    assert.ok(ringHtml.includes("…8d2e"))
+    assert.equal(
+      ringHtml.includes("…0000"),
+      false,
+      "expired retiring secret must not be rendered"
+    )
+    assert.equal(
+      (ringHtml.match(/data-testid="rotating-secret-revoke"/g) ?? []).length,
+      2,
+      "each unexpired retiring entry must render a Revoke button"
+    )
+
+    const readOnlyRingHtml = renderToStaticMarkup(
+      React.createElement(RotatingSecretList, { ring, kind: "secret" })
+    )
+    assert.equal(
+      readOnlyRingHtml.includes('data-testid="rotating-secret-revoke"'),
+      false,
+      "read-only RotatingSecretList must not render Revoke buttons"
+    )
+
+    // 4. PSPCredentialInputs renders one webhook_signing_secret input + RotatingSecretList for NMI/Stripe.
+    const editWithRingHtml = renderToStaticMarkup(
       React.createElement(PSPCredentialInputs, {
         idPrefix: "edit-psp-1",
-        credentialKeys: [
-          "secret_key",
-          "webhook_signing_secret",
-          "webhook_signing_secret_previous",
-        ],
+        credentialKeys: ["secret_key", "webhook_signing_secret"],
         existing: {
           secret_key: { configured: true, required: true, validated_at: null },
           webhook_signing_secret: {
@@ -1921,84 +2015,158 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
             validated_at: null,
           },
         },
-        webhookOverlapExpiresAt: futureExpiry,
+        webhookSecretRing: ring,
+        onRevokeWebhookSecret: () => {},
         values: {},
         onChange: () => {},
         showNeverShownNote: true,
       })
     )
     assert.equal(
-      (editActiveOverlapHtml.match(/name="webhook_signing_secret"/g) ?? [])
-        .length,
+      (editWithRingHtml.match(/name="webhook_signing_secret"/g) ?? []).length,
       1,
       "Edit PSP must render exactly one webhook_signing_secret input"
     )
-    assert.equal(
-      editActiveOverlapHtml.includes("webhook_signing_secret_previous"),
-      false,
-      "Edit PSP must never render webhook_signing_secret_previous input"
-    )
+    assert.ok(editWithRingHtml.includes('data-testid="rotating-secret-list"'))
+    assert.ok(editWithRingHtml.includes("…9f3a"))
+    assert.ok(editWithRingHtml.includes("…4b1c"))
     assert.ok(
-      editActiveOverlapHtml.includes('data-testid="psp-webhook-overlap-status"')
-    )
-    assert.ok(
-      editActiveOverlapHtml.includes(
-        "The previous webhook secret is still accepted until "
-      )
+      editWithRingHtml.includes('data-testid="rotating-secret-revoke"')
     )
 
-    const pastExpiry = new Date(Date.now() - 60 * 1000).toISOString()
-    const editExpiredOverlapHtml = renderToStaticMarkup(
-      React.createElement(PSPCredentialInputs, {
-        idPrefix: "edit-psp-2",
-        credentialKeys: ["webhook_signing_secret"],
-        existing: {
-          webhook_signing_secret: {
-            configured: true,
-            required: true,
-            validated_at: null,
-          },
-        },
-        webhookOverlapExpiresAt: pastExpiry,
-        values: {},
-        onChange: () => {},
+    // 5. CCBillWebhookTokenControl shows Generate button when unset and RotatingSecretList + Rotate button when set.
+    const ccbillUnsetHtml = renderToStaticMarkup(
+      React.createElement(CCBillWebhookTokenControl, {
+        configured: false,
+        onGenerateOrRotate: () => {},
       })
     )
+    assert.ok(
+      ccbillUnsetHtml.includes('data-testid="ccbill-generate-webhook-token"')
+    )
+    assert.ok(ccbillUnsetHtml.includes("Generate webhook token"))
     assert.equal(
-      editExpiredOverlapHtml.includes(
-        'data-testid="psp-webhook-overlap-status"'
-      ),
-      false,
-      "expired overlap must not render active overlap status"
+      ccbillUnsetHtml.includes('data-testid="ccbill-rotate-webhook-token"'),
+      false
     )
 
-    // CCBill webhook_token uses "token" wording and never renders webhook_token_previous.
-    const ccbillEditHtml = renderToStaticMarkup(
-      React.createElement(PSPCredentialInputs, {
-        idPrefix: "edit-psp-ccbill",
-        credentialKeys: ["salt", "webhook_token", "webhook_token_previous"],
-        existing: {
-          salt: { configured: true, required: true, validated_at: null },
-          webhook_token: {
-            configured: true,
-            required: false,
-            validated_at: null,
-          },
-        },
-        webhookOverlapExpiresAt: futureExpiry,
-        values: {},
-        onChange: () => {},
+    const ccbillSetHtml = renderToStaticMarkup(
+      React.createElement(CCBillWebhookTokenControl, {
+        configured: true,
+        ring,
+        onGenerateOrRotate: () => {},
+        onRevoke: () => {},
       })
     )
-    assert.equal(ccbillEditHtml.includes("webhook_token_previous"), false)
     assert.ok(
-      ccbillEditHtml.includes(
-        "Replacing this token automatically keeps the previous one accepted for 24 hours."
+      ccbillSetHtml.includes('data-testid="ccbill-rotate-webhook-token"')
+    )
+    assert.ok(ccbillSetHtml.includes("Rotate webhook token"))
+    assert.ok(ccbillSetHtml.includes("…9f3a"))
+    assert.ok(ccbillSetHtml.includes("…4b1c"))
+    assert.ok(ccbillSetHtml.includes('data-testid="rotating-secret-revoke"'))
+
+    // 6. PSPRow renders retiring secret count & next expiry summary for both single and multiple retiring entries.
+    const ccbillRowHtml = renderWithServices(
+      React.createElement(
+        "table",
+        null,
+        React.createElement(
+          "tbody",
+          null,
+          React.createElement(PSPRow, {
+            psp: {
+              id: "psp_ccb_row",
+              key: "ccbill-main",
+              rail: "ccbill",
+              environment: "live",
+              archived: false,
+              takes_new_payments: true,
+              open_obligations: 0,
+              armed: true,
+              status: "active",
+              status_reason: null,
+              freshness: { state: "current" },
+              client_accnum: "945280",
+              client_subacc: "0000",
+              card_storage_options: [],
+              credentials: {
+                salt: { configured: true, required: true, validated_at: null },
+                webhook_token: {
+                  configured: true,
+                  required: false,
+                  validated_at: null,
+                },
+              },
+              webhook_secret_ring: ring,
+              revision: 4,
+              created_at: nowIso,
+              updated_at: nowIso,
+            },
+            vaultKinds: {},
+            railDefinitions: [],
+            edits: false,
+          })
+        )
       )
     )
     assert.ok(
-      ccbillEditHtml.includes(
-        "The previous webhook token is still accepted until "
+      ccbillRowHtml.includes('data-testid="psp-retiring-secrets-summary"')
+    )
+    assert.ok(ccbillRowHtml.includes("2 retiring webhook tokens (next expires "))
+
+    const singleRetiringRowHtml = renderWithServices(
+      React.createElement(
+        "table",
+        null,
+        React.createElement(
+          "tbody",
+          null,
+          React.createElement(PSPRow, {
+            psp: {
+              id: "psp_nmi_row",
+              key: "nmi-main",
+              rail: "nmi",
+              environment: "live",
+              archived: false,
+              takes_new_payments: true,
+              open_obligations: 0,
+              armed: true,
+              status: "active",
+              status_reason: null,
+              freshness: { state: "current" },
+              gateway_id: "579145",
+              card_storage_options: [],
+              credentials: {
+                security_key: {
+                  configured: true,
+                  required: true,
+                  validated_at: null,
+                },
+                webhook_signing_secret: {
+                  configured: true,
+                  required: true,
+                  validated_at: null,
+                },
+              },
+              webhook_secret_ring: {
+                current: ring.current,
+                retiring: [ring.retiring[0]],
+              },
+              revision: 3,
+              created_at: nowIso,
+              updated_at: nowIso,
+            },
+            vaultKinds: {},
+            railDefinitions: [],
+            edits: false,
+          })
+        )
+      )
+    )
+    assert.ok(
+      singleRetiringRowHtml.includes(
+        "1 retiring webhook secret accepted until "
       )
     )
   })
@@ -2358,11 +2526,6 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
           required: true,
           validated_at: null,
         },
-        webhook_signing_secret_previous: {
-          configured: true,
-          required: false,
-          validated_at: null,
-        },
       },
     }
 
@@ -2374,7 +2537,6 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     const req = buildClearPSPCredentialsRequest(nmiPSP, [
       "security_key",
       "webhook_signing_secret",
-      "webhook_signing_secret_previous",
     ])
     assert.ok(req)
     assert.equal(req.confirm.title, "Clear credentials for nmi-main?")
@@ -4412,13 +4574,9 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     assert.ok(stripeSettingHtml.includes('name="publishable_key"'))
     assert.ok(stripeSettingHtml.includes('value="pk_live_abc"'))
 
-    // 2. Credential splitting separates Step 1 gateway credentials from Step 2 webhook credentials and hides _previous overlap slots.
+    // 2. Credential splitting separates Step 1 gateway credentials from Step 2 webhook credentials.
     assert.deepEqual(
-      splitPSPCredentialKeys([
-        "security_key",
-        "webhook_signing_secret",
-        "webhook_signing_secret_previous",
-      ]),
+      splitPSPCredentialKeys(["security_key", "webhook_signing_secret"]),
       {
         setupKeys: ["security_key"],
         webhookKeys: ["webhook_signing_secret"],
@@ -4430,7 +4588,6 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
         "datalink_username",
         "datalink_password",
         "webhook_token",
-        "webhook_token_previous",
       ]),
       {
         setupKeys: ["salt", "datalink_username", "datalink_password"],
@@ -4442,7 +4599,6 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
         "secret_key",
         "webhook_signing_secret",
         "webhook_signing_secret_thin",
-        "webhook_signing_secret_previous",
       ]),
       {
         setupKeys: ["secret_key"],
@@ -4586,6 +4742,7 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
         webhookCredentialKeys: ["webhook_token"],
         credentials: {},
         onCredentialsChange: () => {},
+        onGenerateOrRotateCCBillToken: () => {},
         publicUrl: "https://billing.example.com",
         saving: false,
         onSave: () => {},
@@ -4598,9 +4755,65 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
       )
     )
     assert.equal(ccbillStepHtml.includes("&lt;client_accnum&gt;"), false)
-    assert.ok(ccbillStepHtml.includes('name="webhook_token"'))
-    assert.ok(ccbillStepHtml.includes("Save webhook token"))
+    assert.equal(ccbillStepHtml.includes('name="webhook_token"'), false)
+    assert.ok(
+      ccbillStepHtml.includes('data-testid="ccbill-generate-webhook-token"')
+    )
+    assert.ok(ccbillStepHtml.includes("Generate webhook token"))
+    assert.ok(ccbillStepHtml.includes("Skip for now"))
     assert.equal(ccbillStepHtml.includes("Save webhook secret"), false)
+
+    const revealedToken = "0123456789abcdefghijklmnopqrstuvwxyzABCD"
+    const ccbillGeneratedStepHtml = renderWithServices(
+      React.createElement(AddPSPWebhookStep, {
+        psp: {
+          id: "psp_ccb_1",
+          key: "ccbill-main",
+          rail: "ccbill",
+          client_accnum: "945280",
+          client_subacc: "0000",
+          credentials: {
+            webhook_token: {
+              configured: true,
+              required: false,
+              validated_at: null,
+            },
+          },
+          webhook_secret_ring: {
+            current: {
+              id: "sec_ccb_1",
+              hint: "…ABCD",
+              created_at: new Date().toISOString(),
+            },
+          },
+        },
+        account: pspWebhookAccount({
+          client_accnum: "945280",
+          client_subacc: "0000",
+        }),
+        webhookCredentialKeys: ["webhook_token"],
+        credentials: {},
+        onCredentialsChange: () => {},
+        revealedCCBillToken: revealedToken,
+        onGenerateOrRotateCCBillToken: () => {},
+        publicUrl: "https://billing.example.com",
+        saving: false,
+        onSave: () => {},
+        onSkip: () => {},
+      })
+    )
+    assert.ok(
+      ccbillGeneratedStepHtml.includes(
+        `https://billing.example.com/v1/webhooks/ccbill/945280-0000/${revealedToken}`
+      )
+    )
+    assert.ok(ccbillGeneratedStepHtml.includes("…ABCD"))
+    assert.ok(
+      ccbillGeneratedStepHtml.includes(
+        'data-testid="ccbill-rotate-webhook-token"'
+      )
+    )
+    assert.ok(ccbillGeneratedStepHtml.includes(">Done<"))
 
     const stripeStepHtml = renderWithServices(
       React.createElement(AddPSPWebhookStep, {

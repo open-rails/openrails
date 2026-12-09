@@ -2338,9 +2338,9 @@ export type PSP = {
   tokenization_key?: string
   tokenization_url?: string
   publishable_key?: string
-  webhook_overlap_expires_at?: string
   card_storage_options: string[]
   credentials: Record<string, PSPCredential> | null
+  webhook_secret_ring?: SecretRing
   revision: number
   created_at: string
   updated_at: string
@@ -3380,6 +3380,18 @@ export type ScheduledMRR = {
   effective_at: string
 }
 
+export type SecretEntry = {
+  id: string
+  hint: string
+  created_at: string
+  expires_at?: string
+}
+
+export type SecretRing = {
+  current?: SecretEntry
+  retiring?: SecretEntry[]
+}
+
 export type ServiceLinks = {
   api: string
   config: string
@@ -4144,7 +4156,7 @@ export type UpdatePSPParams = {
   clear_credentials?: string[]
   card_vault?: string
   takes_new_payments?: boolean
-  retire_webhook_overlap?: boolean
+  revoke_webhook_secret_id?: string
   archived?: boolean
   allow_last?: boolean
 }
