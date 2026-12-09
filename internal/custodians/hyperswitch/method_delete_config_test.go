@@ -1,11 +1,16 @@
 package hyperswitch
 
 import (
+	"encoding/json"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchants"
+	"github.com/open-rails/openrails/internal/modules/payments"
 )
 
 func TestMethodDeleteAdapterReadsDynamicConfigFn(t *testing.T) {
@@ -45,5 +50,43 @@ func TestMethodDeleteAdapterReadsDynamicConfigFn(t *testing.T) {
 	cur = &cleared
 	if _, err := deletionBinding(row, adapter.effectiveConfig()); err == nil {
 		t.Fatal("expected deletionBinding error after HyperSwitch cleared live")
+	}
+}
+
+func TestDecodeMethodDeleteAcceptsSystemRetentionOrigin(t *testing.T) {
+	mid, cid, pmid, vaultID := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	payload, err := json.Marshal(MethodDeletePayload{
+		CustomerID:      cid,
+		PaymentMethodID: pmid,
+		Instrument: payments.FrozenInstrument{
+			Custodian:       models.CustodianHyperSwitch,
+			CustodianID:     vaultID,
+			RailCustomerRef: "cus_hs_1",
+			RailMethodRef:   "pm_hs_1",
+		},
+		Binding:       Binding{AccountID: "merchant_1", ProfileID: "pro_1", APIBaseURL: "https://hs.example.com"},
+		Environment:   "test",
+		ErasedBy:      string(payments.ErasureByRetention),
+		ErasureReason: string(payments.ErasureReasonClosed),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	action := gen.BillingAction{
+		ID:             uuid.New(),
+		MerchantID:     mid,
+		IntentType:     intents.TypeMethodDelete,
+		Rail:           models.CustodianHyperSwitch,
+		CardVaultID:    &vaultID,
+		Origin:         string(intents.OriginSystem),
+		IdempotencyKey: intents.MethodDeleteKey(pmid),
+		Payload:        payload,
+	}
+	decoded, err := DecodeMethodDelete(action)
+	if err != nil {
+		t.Fatalf("DecodeMethodDelete(system/retention) failed: %v", err)
+	}
+	if decoded.ErasedBy != string(payments.ErasureByRetention) || decoded.ErasureReason != string(payments.ErasureReasonClosed) {
+		t.Fatalf("unexpected erasure metadata: %+v", decoded)
 	}
 }

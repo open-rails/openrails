@@ -121,6 +121,8 @@ type LocalPaymentMethod struct {
 	Card          models.Card
 	// CardVersion is the card's version (payment_methods.version).
 	CardVersion int64
+	// ErasedAt is non-nil once the card's vault credential has been erased.
+	ErasedAt *time.Time
 }
 
 // LocalPrice is the slice of billing.prices the subscription materializer

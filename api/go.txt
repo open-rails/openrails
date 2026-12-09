@@ -916,6 +916,17 @@ pkg openrails/billing, const PaymentIntentSucceeded PaymentIntentStatus = "succe
 pkg openrails/billing, const PaymentMethodActive PaymentMethodStatus = "active"
 pkg openrails/billing, const PaymentMethodClosed PaymentMethodStatus = "closed"
 pkg openrails/billing, const PaymentMethodDisputed PaymentMethodStatus = "disputed"
+pkg openrails/billing, const PaymentMethodErasedByCustomer PaymentMethodErasedBy = "customer"
+pkg openrails/billing, const PaymentMethodErasedByProvider PaymentMethodErasedBy = "provider"
+pkg openrails/billing, const PaymentMethodErasedByPurge PaymentMethodErasedBy = "purge"
+pkg openrails/billing, const PaymentMethodErasedByRetention PaymentMethodErasedBy = "retention"
+pkg openrails/billing, const PaymentMethodErasedByStaff PaymentMethodErasedBy = "staff"
+pkg openrails/billing, const PaymentMethodErasureReasonClosed PaymentMethodErasureReason = "closed"
+pkg openrails/billing, const PaymentMethodErasureReasonCompromised PaymentMethodErasureReason = "compromised"
+pkg openrails/billing, const PaymentMethodErasureReasonExpired PaymentMethodErasureReason = "expired"
+pkg openrails/billing, const PaymentMethodErasureReasonMerchantPurge PaymentMethodErasureReason = "merchant_purge"
+pkg openrails/billing, const PaymentMethodErasureReasonOwnerRequest PaymentMethodErasureReason = "owner_request"
+pkg openrails/billing, const PaymentMethodErasureReasonProviderDetached PaymentMethodErasureReason = "provider_detached"
 pkg openrails/billing, const PaymentMethodRemovalNeedsSupport PaymentMethodRemovalStatus = "needs_support"
 pkg openrails/billing, const PaymentMethodRemovalPending PaymentMethodRemovalStatus = "pending"
 pkg openrails/billing, const PaymentMethodRemoved PaymentMethodStatus = "removed"
@@ -4005,6 +4016,9 @@ pkg openrails/billing, type PaymentMethod struct, CreatedAt time.Time `json:"cre
 pkg openrails/billing, type PaymentMethod struct, CustomerID CustomerID `json:"customer_id"`
 pkg openrails/billing, type PaymentMethod struct, Default bool `json:"default"`
 pkg openrails/billing, type PaymentMethod struct, DefaultEligible bool `json:"default_eligible"`
+pkg openrails/billing, type PaymentMethod struct, ErasedAt *time.Time `json:"erased_at"`
+pkg openrails/billing, type PaymentMethod struct, ErasedBy *PaymentMethodErasedBy `json:"erased_by"`
+pkg openrails/billing, type PaymentMethod struct, ErasureReason *PaymentMethodErasureReason `json:"erasure_reason"`
 pkg openrails/billing, type PaymentMethod struct, Health PaymentMethodHealth `json:"health"`
 pkg openrails/billing, type PaymentMethod struct, ID PaymentMethodID `json:"id"`
 pkg openrails/billing, type PaymentMethod struct, Mandates []Mandate `json:"mandates"`
@@ -4016,6 +4030,8 @@ pkg openrails/billing, type PaymentMethod struct, Reusable bool `json:"reusable"
 pkg openrails/billing, type PaymentMethod struct, Status PaymentMethodStatus `json:"status"`
 pkg openrails/billing, type PaymentMethod struct, Subscriptions []PaymentMethodSubscription `json:"subscriptions"`
 pkg openrails/billing, type PaymentMethod struct, SyncStatus RecordSyncStatus `json:"sync_status"`
+pkg openrails/billing, type PaymentMethodErasedBy string
+pkg openrails/billing, type PaymentMethodErasureReason string
 pkg openrails/billing, type PaymentMethodHealth struct
 pkg openrails/billing, type PaymentMethodHealth struct, Active bool `json:"active"`
 pkg openrails/billing, type PaymentMethodHealth struct, ExpiryStatus *CardExpiryStatus `json:"expiry_status"`

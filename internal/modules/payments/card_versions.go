@@ -325,6 +325,23 @@ func ApplyCardLifecycle(ctx context.Context, q *gen.Queries, ev CardEvent) (Card
 	if n != 1 {
 		return out, ErrPaymentMethodNotFound
 	}
+	if out.Change == CardGone {
+		if _, err := q.MarkPaymentMethodErased(ctx, gen.MarkPaymentMethodErasedParams{
+			MerchantID:    ev.MerchantID,
+			ID:            m.ID,
+			ErasedBy:      string(ErasureByProvider),
+			ErasureReason: string(ErasureReasonProviderDetached),
+			Now:           at,
+		}); err != nil {
+			return out, err
+		}
+		erasedBy := string(ErasureByProvider)
+		erasureReason := string(ErasureReasonProviderDetached)
+		next.ErasureOperationID = nil
+		next.ErasedAt = &at
+		next.ErasedBy = &erasedBy
+		next.ErasureReason = &erasureReason
+	}
 	if next.Status != "active" {
 		if err := subscriptionlog.ReleaseInactiveDefault(ctx, q, ev.MerchantID, m.ID); err != nil {
 			return out, err

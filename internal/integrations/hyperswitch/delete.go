@@ -2,22 +2,14 @@ package hyperswitch
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 )
 
-// DeleteMethod completes one exact native-vault deletion. The caller must first
-// durably accept and fence the owned instrument; a redacted vendor record alone
-// does not prove the card has been physically erased. The qualified native
-// DELETE is safely repeatable after both interrupted work and a lost response.
-// External vaults and network-token copies have no qualified erasure contract.
-func (c *Client) DeleteMethod(ctx context.Context, id string) error {
-	if !safeIdentifier(id) {
-		return ErrBinding
-	}
-	if c.readOnly {
-		return ErrReadOnly
-	}
+// CheckDeleteContract verifies that the authenticated HyperSwitch deployment
+// advertises the qualified native-vault erasure contract.
+func (c *Client) CheckDeleteContract(ctx context.Context) error {
 	var contract proxyContract
 	if err := c.call(ctx, http.MethodGet, "/v2/proxy", nil, &contract); err != nil {
 		return ErrUnavailable
@@ -27,12 +19,31 @@ func (c *Client) DeleteMethod(ctx context.Context, id string) error {
 	if contract.Contract != "openrails-nmi-form-v2" || contract.NativeVaultDeleteContract != "openrails-native-vault-delete-v1" {
 		return ErrUnavailable
 	}
+	return nil
+}
+
+// DeleteMethod completes one exact native-vault deletion. Returns ErrNotFound
+// when the vendor reports the payment method is already absent (404), which
+// callers treat as verified absent after confirming the native-vault delete
+// contract. External vaults and network-token copies have no qualified erasure
+// contract.
+func (c *Client) DeleteMethod(ctx context.Context, id string) error {
+	if !safeIdentifier(id) {
+		return ErrBinding
+	}
+	if c.readOnly {
+		return ErrReadOnly
+	}
+	if err := c.CheckDeleteContract(ctx); err != nil {
+		return err
+	}
 	var deleted struct {
 		ID string `json:"id"`
 	}
 	if err := c.call(ctx, http.MethodDelete, "/v2/payment-methods/"+url.PathEscape(id), nil, &deleted); err != nil {
-		// In particular, a missing logical record or a refusal says nothing
-		// about physical erasure. Only the exact successful receipt completes.
+		if errors.Is(err, ErrNotFound) {
+			return ErrNotFound
+		}
 		return ErrUnknown
 	}
 	if deleted.ID != id {

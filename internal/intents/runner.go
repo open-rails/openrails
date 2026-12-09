@@ -356,9 +356,6 @@ func (r *Runner) executeByID(ctx context.Context, id uuid.UUID, claim func(conte
 	if err != nil {
 		return gen.BillingAction{}, err
 	}
-	if ManualPaymentMethodDelete(row) && !manualDeleteAllowed(ctx, row.ID) {
-		return row, ErrManualPaymentMethodDeleteRequired
-	}
 	switch row.Status {
 	case StatusPending, StatusFailedRetryable:
 		// claimable below
@@ -838,9 +835,6 @@ func (r *Runner) VerifyByID(ctx context.Context, id uuid.UUID) (gen.BillingActio
 	row, err := r.Store.Get(ctx, id)
 	if err != nil {
 		return row, err
-	}
-	if ManualPaymentMethodDelete(row) && !manualDeleteAllowed(ctx, id) {
-		return row, ErrManualPaymentMethodDeleteRequired
 	}
 	// Bound before the claim: a failure leaves nothing claimed.
 	ctx = merchant.WithID(ctx, billing.MerchantID(row.MerchantID))

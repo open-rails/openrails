@@ -583,6 +583,10 @@ func (l *landing) paymentMethods(ctx context.Context) error {
 			l.blocked(recordPaymentMethod, pm.SourceID, billing.ImportReasonForeignCustomer, "another customer holds this card")
 		case !strings.EqualFold(existing.Rail, string(pm.Rail)):
 			l.blocked(recordPaymentMethod, pm.SourceID, billing.ImportReasonInvalid, fmt.Sprintf("the card is stored on rail %q", existing.Rail))
+		case existing.ErasedAt != nil:
+			l.blocked(recordPaymentMethod, pm.SourceID, billing.ImportReasonInvalid, "the card was erased")
+		case existing.ErasureOperationID != nil:
+			l.blocked(recordPaymentMethod, pm.SourceID, billing.ImportReasonDeleting, "the card is being deleted at its provider")
 		default:
 			o.object = existing.ID
 			if rec, ok := records[pm.SourceID]; ok && rec.ObjectID != nil && *rec.ObjectID == existing.ID {

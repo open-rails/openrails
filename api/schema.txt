@@ -15,6 +15,7 @@ migration 0011_dispute_sync_status.up.sql sha256:af715b7f932d59824526802ebe22092
 migration 0012_merchant_environments.up.sql sha256:77a24d8532b30d612aa0262911914f5d4745213049e89dfc44ec73dc4e73044e
 migration 0013_payment_method_network_transaction_id.up.sql sha256:144c5456630a116264ee112ac9b609748acdd60abea4548d718a0ccace8e3879
 migration 0014_solana_lazy_plans.up.sql sha256:86c359acbb404387ce4323a388fc56283a7b3a3cc9fb2326f71c800afd9e7f3d
+migration 0015_card_retention_erasure.up.sql sha256:588e8b09d8dc8531028a4d643dbe6e70a73c65c44176639425684ee57194f419
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -2310,6 +2311,12 @@ table billing.payment_methods
   column sync_status text NOT NULL DEFAULT 'verified'::text
   column sync_checked_at timestamp with time zone
   column network_transaction_id text
+  column erasure_operation_id uuid
+  column erased_at timestamp with time zone
+  column erased_by text
+  column erasure_reason text
+  column retention_due_at timestamp with time zone
+  column vault_environment text
   constraint payment_methods_billing_details_check CHECK (((jsonb_typeof(billing_details) = 'object'::text) AND (billing_details <> '{}'::jsonb) AND ((billing_details - ARRAY['name'::text, 'email'::text, 'phone'::text, 'address'::text]) = '{}'::jsonb) AND (NOT jsonb_path_exists((billing_details - 'address'::text), 'strict $.*?(@.type() != "string" || @ == "")'::jsonpath)) AND CASE WHEN (billing_details ? 'address'::text) THEN ((jsonb_typeof((billing_details -> 'address'::text)) = 'object'::text) AND ((billing_details -> 'address'::text) <> '{}'::jsonb) AND (((billing_details -> 'address'::text) - ARRAY['line1'::text, 'line2'::text, 'city'::text, 'state'::text, 'postal_code'::text, 'country'::text]) = '{}'::jsonb) AND (NOT jsonb_path_exists((billing_details -> 'address'::text), 'strict $.*?(@.type() != "string" || @ == "")'::jsonpath))) ELSE true END))
   constraint payment_methods_capture_check CHECK (((capture IS NULL) OR ((custodian = 'hyperswitch'::text) AND (jsonb_typeof(capture) = 'object'::text) AND (octet_length((capture)::text) <= 16384))))
   constraint payment_methods_card_change_check CHECK (((card_changed_at IS NULL) = (card_change_source IS NULL)))
@@ -2324,6 +2331,9 @@ table billing.payment_methods
   constraint payment_methods_custodian_check CHECK ((custodian = ANY (ARRAY['nmi'::text, 'stripe'::text, 'basis_theory'::text, 'hyperswitch'::text, 'platform'::text])))
   constraint payment_methods_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers(merchant_id, id)
   constraint payment_methods_customer_id_id_key UNIQUE (merchant_id, customer_id, id)
+  constraint payment_methods_erased_by_check CHECK ((erased_by = ANY (ARRAY['customer'::text, 'staff'::text, 'retention'::text, 'provider'::text, 'purge'::text])))
+  constraint payment_methods_erasure_reason_check CHECK ((erasure_reason = ANY (ARRAY['owner_request'::text, 'closed'::text, 'compromised'::text, 'expired'::text, 'merchant_purge'::text, 'provider_detached'::text])))
+  constraint payment_methods_erasure_state_check CHECK ((((erased_at IS NULL) AND (erased_by IS NULL) AND (erasure_reason IS NULL)) OR ((erased_at IS NOT NULL) AND (erased_by IS NOT NULL) AND (erasure_reason IS NOT NULL) AND (erasure_operation_id IS NULL))))
   constraint payment_methods_fingerprint_check CHECK ((fingerprint <> ''::text))
   constraint payment_methods_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
   constraint payment_methods_network_token_id_check CHECK ((network_token_id <> ''::text))
@@ -2340,6 +2350,7 @@ table billing.payment_methods
   constraint payment_methods_setup_ref_check CHECK ((((status = 'requires_action'::text) = (setup_ref IS NOT NULL)) AND (setup_ref <> ''::text)))
   constraint payment_methods_status_check CHECK ((status = ANY (ARRAY['requires_action'::text, 'active'::text, 'closed'::text, 'replaced'::text, 'removed'::text, 'disputed'::text])))
   constraint payment_methods_sync_status_check CHECK ((sync_status = ANY (ARRAY['verified'::text, 'unverified'::text, 'unconfirmed'::text])))
+  constraint payment_methods_vault_environment_check CHECK ((vault_environment = ANY (ARRAY['live'::text, 'test'::text, 'sandbox'::text])))
   index CREATE INDEX payment_methods_card_vault_id_network_token_id_idx ON billing.payment_methods USING btree (merchant_id, card_vault_id, network_token_id) WHERE (network_token_id IS NOT NULL)
   index CREATE INDEX payment_methods_card_vault_id_rail_method_ref_idx ON billing.payment_methods USING btree (merchant_id, card_vault_id, rail_method_ref)
   index CREATE UNIQUE INDEX payment_methods_card_vault_instrument_key ON billing.payment_methods USING btree (merchant_id, card_vault_id, rail_customer_ref, rail_method_ref) NULLS NOT DISTINCT WHERE ((rail_customer_ref IS NOT NULL) OR (rail_method_ref IS NOT NULL))
@@ -2351,6 +2362,7 @@ table billing.payment_methods
   index CREATE INDEX payment_methods_psp_rail_method_ref_idx ON billing.payment_methods USING btree (merchant_id, psp_id, rail_method_ref) WHERE (psp_id IS NOT NULL)
   index CREATE INDEX payment_methods_replaced_by_id_idx ON billing.payment_methods USING btree (merchant_id, replaced_by_id) WHERE (replaced_by_id IS NOT NULL)
   index CREATE INDEX payment_methods_requires_action_idx ON billing.payment_methods USING btree (merchant_id, created_at) WHERE (status = 'requires_action'::text)
+  index CREATE INDEX payment_methods_retention_due_idx ON billing.payment_methods USING btree (retention_due_at, merchant_id, id) WHERE ((erased_at IS NULL) AND (erasure_operation_id IS NULL) AND (retention_due_at IS NOT NULL))
   index CREATE INDEX payment_methods_unverified_idx ON billing.payment_methods USING btree (merchant_id, psp_id, updated_at, id) WHERE (sync_status <> 'verified'::text)
   trigger CREATE TRIGGER guard_payment_method_status BEFORE UPDATE OF status, replaced_by_id ON billing.payment_methods FOR EACH ROW EXECUTE FUNCTION billing.guard_payment_method_status()
 
@@ -2832,6 +2844,43 @@ table billing.replicas
   constraint replicas_redis_check CHECK ((redis <> ''::text))
   constraint replicas_version_check CHECK ((version <> ''::text))
   index CREATE UNIQUE INDEX replicas_pkey ON billing.replicas USING btree (id)
+
+table billing.retired_credentials
+  column id uuid NOT NULL DEFAULT uuidv7()
+  column merchant_id uuid NOT NULL
+  column custodian text NOT NULL
+  column card_vault_id uuid NOT NULL
+  column psp_id uuid
+  column payment_method_id uuid
+  column rail_customer_ref text
+  column rail_method_ref text
+  column vault_environment text
+  column reason text NOT NULL
+  column retired_at timestamp with time zone NOT NULL DEFAULT now()
+  column retention_due_at timestamp with time zone NOT NULL
+  column erasure_operation_id uuid
+  column erased_at timestamp with time zone
+  column erased_by text
+  column created_at timestamp with time zone NOT NULL DEFAULT now()
+  column updated_at timestamp with time zone NOT NULL DEFAULT now()
+  constraint retired_credentials_card_vault_id_custodian_fkey FOREIGN KEY (merchant_id, card_vault_id, custodian) REFERENCES billing.card_vaults(merchant_id, id, kind) ON DELETE RESTRICT
+  constraint retired_credentials_card_vault_id_psp_id_fkey FOREIGN KEY (merchant_id, card_vault_id, psp_id) REFERENCES billing.card_vaults(merchant_id, id, psp_id) ON DELETE RESTRICT
+  constraint retired_credentials_custodian_check CHECK ((custodian = ANY (ARRAY['nmi'::text, 'stripe'::text, 'basis_theory'::text, 'hyperswitch'::text, 'platform'::text])))
+  constraint retired_credentials_erased_by_check CHECK ((erased_by = ANY (ARRAY['staff'::text, 'retention'::text, 'provider'::text, 'purge'::text])))
+  constraint retired_credentials_erasure_check CHECK ((((erased_at IS NULL) AND (erased_by IS NULL)) OR ((erased_at IS NOT NULL) AND (erased_by IS NOT NULL) AND (erasure_operation_id IS NULL))))
+  constraint retired_credentials_handle_check CHECK (((rail_customer_ref IS NOT NULL) OR (rail_method_ref IS NOT NULL)))
+  constraint retired_credentials_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
+  constraint retired_credentials_payment_method_id_fkey FOREIGN KEY (merchant_id, payment_method_id) REFERENCES billing.payment_methods(merchant_id, id) ON DELETE SET NULL (payment_method_id)
+  constraint retired_credentials_pkey PRIMARY KEY (merchant_id, id)
+  constraint retired_credentials_psp_id_fkey FOREIGN KEY (merchant_id, psp_id) REFERENCES billing.psps(merchant_id, id) ON DELETE RESTRICT
+  constraint retired_credentials_psp_vault_check CHECK (((psp_id IS NOT NULL) = (custodian = ANY (ARRAY['nmi'::text, 'stripe'::text]))))
+  constraint retired_credentials_rail_customer_ref_check CHECK ((rail_customer_ref <> ''::text))
+  constraint retired_credentials_rail_method_ref_check CHECK ((rail_method_ref <> ''::text))
+  constraint retired_credentials_reason_check CHECK ((reason = ANY (ARRAY['rotation'::text, 'custody_remap'::text])))
+  constraint retired_credentials_vault_environment_check CHECK ((vault_environment = ANY (ARRAY['live'::text, 'test'::text, 'sandbox'::text])))
+  index CREATE UNIQUE INDEX retired_credentials_handle_key ON billing.retired_credentials USING btree (merchant_id, card_vault_id, rail_customer_ref, rail_method_ref) NULLS NOT DISTINCT
+  index CREATE UNIQUE INDEX retired_credentials_pkey ON billing.retired_credentials USING btree (merchant_id, id)
+  index CREATE INDEX retired_credentials_retention_due_idx ON billing.retired_credentials USING btree (retention_due_at, merchant_id, id) WHERE ((erased_at IS NULL) AND (erasure_operation_id IS NULL))
 
 table billing.shipping_rates
   column merchant_id uuid NOT NULL

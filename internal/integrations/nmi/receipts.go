@@ -96,7 +96,7 @@ func (c *NMIClient) ConfirmRefund(ctx context.Context, originalTransactionID, re
 		return receiptMismatch("refund %s is not in %s", refundTransactionID, currency)
 	case !refund.approved():
 		return receiptMismatch("refund %s is not approved", refundTransactionID)
-	case strings.TrimSpace(refund.CustomerVaultID) != strings.TrimSpace(original.CustomerVaultID):
+	case strings.TrimSpace(refund.CustomerVaultID) != "" && strings.TrimSpace(refund.CustomerVaultID) != strings.TrimSpace(original.CustomerVaultID):
 		return receiptMismatch("refund %s is not on the original transaction's customer vault", refundTransactionID)
 	case !successfulAction(refund, "refund", amount):
 		return receiptMismatch("refund %s has no successful refund of %d minor units", refundTransactionID, amount)

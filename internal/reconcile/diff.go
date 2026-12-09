@@ -1837,7 +1837,7 @@ func diffPaymentMethods(provider Provider, local *LocalState, ridx *remoteIndex,
 	var findings []Finding
 	for i := range local.PaymentMethods {
 		pm := &local.PaymentMethods[i]
-		if pm.RailCustomerRef == "" {
+		if pm.ErasedAt != nil || pm.RailCustomerRef == "" {
 			continue
 		}
 		remote, ok := ridx.remoteByRailCustomerRef[pm.RailCustomerRef]

@@ -2674,6 +2674,9 @@ export type PaymentMethod = {
   mandates: Mandate[]
   subscriptions: PaymentMethodSubscription[]
   default: boolean
+  erased_at: string | null
+  erased_by: "customer" | "provider" | "purge" | "retention" | "staff" | null
+  erasure_reason: "closed" | "compromised" | "expired" | "merchant_purge" | "owner_request" | "provider_detached" | null
   created_at: string
 }
 

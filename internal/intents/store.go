@@ -512,7 +512,7 @@ func (s *Store) enqueue(ctx context.Context, p EnqueueParams) (gen.BillingAction
 		if err := incidents.Queued(ctx, q, p.MerchantID, row.ID); err != nil {
 			return fmt.Errorf("intents: record the approval that queued %s: %w", p.IntentType, err)
 		}
-		if OperationTerminal(row.Status) || ManualPaymentMethodDelete(row) {
+		if OperationTerminal(row.Status) {
 			return nil
 		}
 		if row.BlockedBy != nil {
@@ -1014,6 +1014,15 @@ func (s *Store) MarkFailedTerminal(ctx context.Context, in gen.BillingAction, re
 		if err := oneTerminal(local.db.Gen(ctx).MarkActionFailedTerminal(ctx, gen.MarkActionFailedTerminalParams{MerchantID: scopeMerchantID.UUID(), ID: id, Reason: &reason, ResultEvidence: ev, ClaimToken: in.ClaimToken})); err != nil {
 			return err
 		}
+		if in.IntentType == TypeMethodDelete {
+			if _, err := local.db.Gen(ctx).ClearPaymentMethodErasureFence(ctx, gen.ClearPaymentMethodErasureFenceParams{
+				MerchantID:   scopeMerchantID.UUID(),
+				OperationIds: []uuid.UUID{id},
+				Now:          time.Now().UTC(), //openrails:clock erasure fence clear audit timestamp
+			}); err != nil {
+				return err
+			}
+		}
 		_, err := local.db.Gen(ctx).CloseActionCollection(ctx, gen.CloseActionCollectionParams{
 			MerchantID: scopeMerchantID.UUID(), ActionID: id, Status: StatusFailedTerminal, Reason: textOrNil(reason),
 		})
@@ -1163,6 +1172,15 @@ func (s *Store) MarkSuperseded(ctx context.Context, in gen.BillingAction, reason
 			MerchantID: scopeMerchantID.UUID(), ActionID: id, Status: StatusExpired, Reason: textOrNil(reason),
 		}); err != nil {
 			return err
+		}
+		if in.IntentType == TypeMethodDelete {
+			if _, err := local.db.Gen(ctx).ClearPaymentMethodErasureFence(ctx, gen.ClearPaymentMethodErasureFenceParams{
+				MerchantID:   scopeMerchantID.UUID(),
+				OperationIds: []uuid.UUID{id},
+				Now:          time.Now().UTC(), //openrails:clock erasure fence clear audit timestamp
+			}); err != nil {
+				return err
+			}
 		}
 		row, err := local.Get(ctx, id)
 		if err != nil {

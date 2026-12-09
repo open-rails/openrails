@@ -563,14 +563,33 @@ type PaymentMethodDeleteOutcome struct {
 	Processing *PaymentMethodDeleteProcessingError
 }
 
-// PaymentMethodDeleteExecutor records and executes a manual removal for the
+// PaymentMethodDeleteExecutor records and executes card erasures for the
 // card's custodian. Implemented by intents.PaymentMethodDeleteThrough.
 type PaymentMethodDeleteExecutor interface {
 	ExecutePaymentMethodDelete(ctx context.Context, pm *models.PaymentMethod) (PaymentMethodDeleteOutcome, error)
+	Erase(ctx context.Context, reqs []EraseRequest) []EraseResult
 }
 
-// DeletePaymentMethod is an explicit synchronous request. The operation ledger
-// retains locks and uncertain evidence for a manual retry; no worker retries it.
+// Erase is the batch-first entrypoint for all card erasures (owner/staff
+// DELETE, retention sweep, merchant purge).
+func (s *RailPaymentMethodService) Erase(ctx context.Context, reqs []EraseRequest) []EraseResult {
+	if s == nil || s.DeleteIntents == nil {
+		out := make([]EraseResult, len(reqs))
+		err := errors.New("card erasure executor not wired")
+		for i, req := range reqs {
+			var id uuid.UUID
+			if req.PaymentMethod != nil {
+				id = req.PaymentMethod.ID
+			}
+			out[i] = EraseResult{PaymentMethodID: id, Err: err}
+		}
+		return out
+	}
+	return s.DeleteIntents.Erase(ctx, reqs)
+}
+
+// DeletePaymentMethod executes a synchronous card erasure for an owner or staff
+// request. Unconfirmed or parked erasures are finished by the durable worker.
 func (s *RailPaymentMethodService) DeletePaymentMethod(ctx context.Context, pm *models.PaymentMethod) error {
 	if pm == nil {
 		return errors.New("payment method is required")

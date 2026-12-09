@@ -77,14 +77,13 @@ func isSelfServicePaymentMethodDelete(in gen.BillingAction) bool {
 }
 
 // Explicit merchant/host card removal is a scoped billing command, not an
-// autonomous maintenance sweep. Only the request-only executor supplies this
-// context, and the persisted admin action is still checked before the provider
-// effect. It does not grant a worker permission to execute a queued deletion.
+// autonomous maintenance sweep. Its persisted admin action is checked before
+// any provider effect (both inline and on worker recovery).
 func requestedPaymentMethodDelete(ctx context.Context, in gen.BillingAction) bool {
 	if isSelfServicePaymentMethodDelete(in) {
 		return true
 	}
-	if !manualDeleteAllowed(ctx, in.ID) || in.Origin != string(OriginAdmin) || in.DestructiveActionID == nil || *in.DestructiveActionID == uuid.Nil || in.Actor == nil || strings.TrimSpace(*in.Actor) == "" {
+	if in.Origin != string(OriginAdmin) || in.DestructiveActionID == nil || *in.DestructiveActionID == uuid.Nil || in.Actor == nil || strings.TrimSpace(*in.Actor) == "" {
 		return false
 	}
 	action, ok := destructive.ActionFromContext(ctx)

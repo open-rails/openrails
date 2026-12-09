@@ -114,6 +114,9 @@ func (h *MethodDeleteAdapter) Execute(ctx context.Context, intent gen.BillingAct
 	if client.ReadOnly {
 		return intents.ParkedBeforeEffect("nmi client is read-only (readonly write posture)")
 	}
+	if nmiEnvironmentMismatch(pm.VaultEnvironment, p.VaultEnvironment, client.Environment) {
+		return intents.ParkedBeforeEffect(fmt.Sprintf("nmi vault environment mismatch: card vaulted in %q, active PSP is %q", firstNonEmpty(pm.VaultEnvironment, p.VaultEnvironment), client.Environment))
+	}
 
 	vaultID := strings.TrimSpace(pm.RailCustomerRef)
 	if vaultID == "" {
@@ -212,6 +215,9 @@ func (h *MethodDeleteAdapter) Verify(ctx context.Context, intent gen.BillingActi
 	if err != nil {
 		return intents.Ambiguous(fmt.Sprintf("nmi client not configured for provider %q; cannot verify", intent.Rail))
 	}
+	if nmiEnvironmentMismatch(pm.VaultEnvironment, p.VaultEnvironment, client.Environment) {
+		return intents.Ambiguous(fmt.Sprintf("nmi vault environment mismatch: card vaulted in %q, active PSP is %q; cannot verify", firstNonEmpty(pm.VaultEnvironment, p.VaultEnvironment), client.Environment))
+	}
 	vaultID := strings.TrimSpace(pm.RailCustomerRef)
 	if vaultID == "" {
 		return h.complete(ctx, intent, p, map[string]any{"no_rail_customer_ref": true})
@@ -273,6 +279,9 @@ func (h *MethodDeleteAdapter) resolveAbsent(ctx context.Context, intent gen.Bill
 	if err != nil {
 		return intents.Outcome{}, intents.RejectResolution("no NMI client for the card's PSP: %v", err)
 	}
+	if nmiEnvironmentMismatch(pm.VaultEnvironment, p.VaultEnvironment, client.Environment) {
+		return intents.Outcome{}, intents.RejectResolution("card vaulted in %q environment, active NMI PSP is %q", firstNonEmpty(pm.VaultEnvironment, p.VaultEnvironment), client.Environment)
+	}
 	customer, present, err := h.vaultCustomer(ctx, client, vaultID)
 	if err != nil {
 		return intents.Outcome{}, intents.RejectResolution("NMI read of vault %s failed: %v", vaultID, err)
@@ -318,7 +327,8 @@ func (h *MethodDeleteAdapter) loadPaymentMethod(ctx context.Context, intent gen.
 		if intent.PspID == nil || row.PspID == nil || *row.PspID != *intent.PspID || row.CustomerID != customer || row.Custodian != models.CustodianNMI || models.DerefStr(row.RailCustomerRef) != p.RailCustomerRef || models.DerefStr(row.RailMethodRef) != p.RailMethodRef || !intents.MethodRemovalMatchesCard(intent, row) {
 			return payments.ErrPaymentMethodDeleteUnsafe
 		}
-		if err := intents.CheckDeletionMethodUnused(ctx, q, intent.MerchantID, p.PaymentMethodID, 1); err != nil {
+		autonomous := p.ErasedBy == string(payments.ErasureByRetention)
+		if err := intents.CheckDeletionMethodUnused(ctx, q, intent.MerchantID, p.PaymentMethodID, 1, autonomous); err != nil {
 			return err
 		}
 		pm, err = models.PaymentMethodFromGen(row)
@@ -341,7 +351,13 @@ func (h *MethodDeleteAdapter) Refuse(ctx context.Context, pm *models.PaymentMeth
 		return nil
 	}
 	client, err := h.resolveClientForPaymentMethod(ctx, pm)
-	if err != nil || client.ReadOnly {
+	if err != nil {
+		return nil
+	}
+	if nmiEnvironmentMismatch(pm.VaultEnvironment, "", client.Environment) {
+		return fmt.Errorf("nmi vault environment %q does not match active PSP environment %q: %w", pm.VaultEnvironment, client.Environment, payments.ErrPaymentMethodDeleteUnsafe)
+	}
+	if client.ReadOnly {
 		return nil
 	}
 	mid, err := merchant.Require(ctx)
@@ -359,28 +375,33 @@ func (h *MethodDeleteAdapter) Refuse(ctx context.Context, pm *models.PaymentMeth
 	return nil
 }
 
-func (h *MethodDeleteAdapter) Admit(ctx context.Context, store *intents.Store, pm *models.PaymentMethod) (gen.BillingAction, error) {
+func (h *MethodDeleteAdapter) Admit(ctx context.Context, store *intents.Store, req payments.EraseRequest) (gen.BillingAction, error) {
 	tid, err := merchant.Require(ctx)
 	if err != nil {
 		return gen.BillingAction{}, err
 	}
-	origin, actor := intents.PaymentMethodDeleteAuthority(ctx, pm.CustomerID)
+	pm := req.PaymentMethod
+	origin, actor, reason := intents.PaymentMethodDeleteAuthorityFor(ctx, req)
 	return store.Enqueue(ctx, intents.EnqueueParams{
 		MerchantID: tid.UUID(),
 		Provider:   strings.ToLower(string(pm.Rail)),
 		IntentType: intents.TypeMethodDelete,
 		PspID:      pm.HoldingPSP(),
 		Payload: intents.NMIPaymentMethodDeletePayload{
-			UserID:          pm.CustomerID.String(),
-			PaymentMethodID: pm.ID,
-			RailCustomerRef: pm.RailCustomerRef,
-			RailMethodRef:   pm.RailMethodRef,
+			UserID:           pm.CustomerID.String(),
+			PaymentMethodID:  pm.ID,
+			RailCustomerRef:  pm.RailCustomerRef,
+			RailMethodRef:    pm.RailMethodRef,
+			VaultEnvironment: pm.VaultEnvironment,
+			ErasedBy:         string(req.By),
+			ErasureReason:    string(req.Reason),
 		},
 		IdempotencyKey: intents.MethodDeleteKey(pm.ID),
 		NextAttemptAt:  h.Clock.Now(),
 		Origin:         origin,
 		Actor:          actor,
-		OriginReason:   "user payment-method delete",
+		OriginReason:   reason,
+		Inline:         req.Inline,
 	})
 }
 
@@ -495,7 +516,8 @@ func (h *MethodDeleteAdapter) complete(ctx context.Context, in gen.BillingAction
 		if method.CustomerID != customer || method.PspID == nil || *method.PspID != *current.PspID || method.Custodian != models.CustodianNMI || method.Rail != current.Rail || models.DerefStr(method.RailCustomerRef) != p.RailCustomerRef || models.DerefStr(method.RailMethodRef) != p.RailMethodRef || !intents.MethodRemovalMatchesCard(current, method) {
 			return payments.ErrPaymentMethodDeleteUnsafe
 		}
-		if err := intents.MarkMethodRemovalErased(ctx, q, in.MerchantID, p.PaymentMethodID, h.Clock.Now()); err != nil {
+		by, why := intents.ResolveErasureMetadata(current, p.ErasedBy, p.ErasureReason)
+		if err := intents.MarkMethodRemovalErased(ctx, q, in.MerchantID, p.PaymentMethodID, by, why, h.Clock.Now()); err != nil {
 			return err
 		}
 		raw, err := json.Marshal(evidence)
@@ -518,7 +540,32 @@ func (h *MethodDeleteAdapter) complete(ctx context.Context, in gen.BillingAction
 }
 
 func wholeVaultQualified(customer *nmiint.V5Customer, billingID string) bool {
-	return len(customer.Billing) == 1 && billingID != "" && customer.Billing[0].ID == billingID
+	if customer == nil || len(customer.Billing) != 1 {
+		return false
+	}
+	billingID = strings.TrimSpace(billingID)
+	return billingID == "" || strings.TrimSpace(customer.Billing[0].ID) == billingID
+}
+
+func nmiEnvironmentMismatch(pmEnv, payloadEnv, clientEnv string) bool {
+	clientEnv = strings.TrimSpace(clientEnv)
+	if clientEnv == "" {
+		return false
+	}
+	if env := strings.TrimSpace(pmEnv); env != "" && !strings.EqualFold(env, clientEnv) {
+		return true
+	}
+	if env := strings.TrimSpace(payloadEnv); env != "" && !strings.EqualFold(env, clientEnv) {
+		return true
+	}
+	return false
+}
+
+func firstNonEmpty(a, b string) string {
+	if s := strings.TrimSpace(a); s != "" {
+		return s
+	}
+	return strings.TrimSpace(b)
 }
 
 func billingEntryPresent(customer *nmiint.V5Customer, billingID string) bool {

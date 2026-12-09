@@ -32,6 +32,9 @@ type NMIPaymentMethodDeletePayload struct {
 	PaymentMethodID  uuid.UUID `json:"payment_method_id"`
 	RailCustomerRef  string    `json:"rail_customer_ref,omitempty"`
 	RailMethodRef    string    `json:"rail_method_ref,omitempty"`
+	VaultEnvironment string    `json:"vault_environment,omitempty"`
+	ErasedBy         string    `json:"erased_by,omitempty"`
+	ErasureReason    string    `json:"erasure_reason,omitempty"`
 }
 
 func decodeNMIVaultDeletePayload(intent gen.BillingAction) (NMIPaymentMethodDeletePayload, error) {
@@ -48,80 +51,146 @@ func decodeNMIVaultDeletePayload(intent gen.BillingAction) (NMIPaymentMethodDele
 	return p, nil
 }
 
-// cardRemoval is the request-only operation erasing a card from one kind of
-// vault (custodians.Custodian.DeleteOperation): refuse turns away, before
-// anything is admitted, a removal it cannot make; admit records the operation
-// and ends the card in one transaction.
+// cardRemoval is the durable operation erasing a card from one kind of vault
+// (custodians.Custodian.DeleteOperation): refuse turns away, before anything is
+// admitted, a removal it cannot make; admit records the operation, ends the
+// card, and fences erasure_operation_id in one transaction.
 type cardRemoval interface {
 	refuse(ctx context.Context, pm *models.PaymentMethod) error
-	admit(ctx context.Context, store *Store, pm *models.PaymentMethod) (gen.BillingAction, error)
+	admit(ctx context.Context, store *Store, req payments.EraseRequest) (gen.BillingAction, error)
 }
 
 // PaymentMethodDeleteThrough adapts the write-through Runner to the producer surface
-// payments.PaymentMethodDeleteExecutor (paymentmethods cannot import intents —
+// payments.PaymentMethodDeleteExecutor (payments cannot import intents —
 // import cycle via subscriptions — so the adapter lives here).
 type PaymentMethodDeleteThrough struct {
 	Runner *Runner
 }
 
-func (t *PaymentMethodDeleteThrough) ExecutePaymentMethodDelete(ctx context.Context, pm *models.PaymentMethod) (payments.PaymentMethodDeleteOutcome, error) {
+// Erase is the single batch-first producer for all card erasure operations
+// (owner/staff DELETE, retention sweep, merchant purge).
+func (t *PaymentMethodDeleteThrough) Erase(ctx context.Context, reqs []payments.EraseRequest) []payments.EraseResult {
+	out := make([]payments.EraseResult, len(reqs))
+	for i, req := range reqs {
+		out[i] = t.eraseOne(ctx, req)
+	}
+	return out
+}
+
+func (t *PaymentMethodDeleteThrough) eraseOne(ctx context.Context, req payments.EraseRequest) payments.EraseResult {
+	var res payments.EraseResult
+	if req.PaymentMethod != nil {
+		res.PaymentMethodID = req.PaymentMethod.ID
+	}
 	if t == nil || t.Runner == nil {
-		return payments.PaymentMethodDeleteOutcome{}, errors.New("vault delete intent runner not wired")
+		res.Err = errors.New("vault delete intent runner not wired")
+		return res
 	}
+	pm := req.PaymentMethod
 	if pm == nil {
-		return payments.PaymentMethodDeleteOutcome{}, payments.ErrPaymentMethodDeleteUnsafe
+		res.Err = payments.ErrPaymentMethodDeleteUnsafe
+		return res
 	}
+	if pm.ErasedAt != nil {
+		res.Outcome = payments.PaymentMethodDeleteOutcome{Done: true}
+		return res
+	}
+	if req.By == "" {
+		if origin, _ := paymentMethodDeleteAuthority(ctx, pm.CustomerID); origin == OriginUser {
+			req.By = payments.ErasureByCustomer
+		} else {
+			req.By = payments.ErasureByStaff
+		}
+	}
+	if req.Reason == "" {
+		switch req.By {
+		case payments.ErasureByCustomer, payments.ErasureByStaff:
+			req.Reason = payments.ErasureReasonOwnerRequest
+		case payments.ErasureByPurge:
+			req.Reason = payments.ErasureReasonMerchantPurge
+		default:
+			req.Reason = payments.ErasureReasonExpired
+		}
+	}
+
 	prior, found, err := t.existingDelete(ctx, pm)
 	if err != nil {
-		return payments.PaymentMethodDeleteOutcome{}, err
+		res.Err = err
+		return res
 	}
 	if found && prior.Status == StatusSucceeded {
-		return methodDeleteOutcome(prior), nil
+		res.OperationID = prior.ID
+		res.Outcome = methodDeleteOutcome(prior)
+		return res
 	}
 	// A removal set aside or expired is admitted again, which revives it.
 	found = found && !revivable(prior)
 	// The card's custodian names the operation that erases it.
 	custodian, ok := custodians.Of(pm.Custodian)
 	if !ok {
-		return payments.PaymentMethodDeleteOutcome{}, payments.ErrPaymentMethodCustodianUnsupported
+		res.Err = payments.ErrPaymentMethodCustodianUnsupported
+		return res
 	}
 	removal, ok := t.Runner.Registry.Lookup(custodian.DeleteOperation()).(cardRemoval)
 	if !ok || t.Runner.Store == nil {
-		return payments.PaymentMethodDeleteOutcome{}, fmt.Errorf("card removal from a %s vault is not wired", pm.Custodian)
+		res.Err = fmt.Errorf("card removal from a %s vault is not wired", pm.Custodian)
+		return res
 	}
 	if !found {
 		if err := removal.refuse(ctx, pm); err != nil {
-			return payments.PaymentMethodDeleteOutcome{}, err
+			res.Err = err
+			return res
 		}
 	}
-	// A staff or host removal is admitted as a command here; a customer's own
-	// is admitted with its operation's record (t.record).
-	ctx, err = t.admitStaffDeletion(ctx, pm)
-	if err != nil {
-		return payments.PaymentMethodDeleteOutcome{}, err
+	// Staff/host removals are admitted as a destructive command; customer
+	// removals are admitted with their operation record in t.record; autonomous
+	// retention and purge removals skip both self-service and staff-actor gates.
+	if req.By == payments.ErasureByStaff {
+		ctx, err = t.admitStaffDeletion(ctx, pm)
+		if err != nil {
+			res.Err = err
+			return res
+		}
 	}
 	row := prior
 	if !found {
-		row, err = t.record(ctx, pm, func(ctx context.Context, store *Store) (gen.BillingAction, error) {
-			return removal.admit(ctx, store, pm)
+		row, err = t.record(ctx, req, func(ctx context.Context, store *Store) (gen.BillingAction, error) {
+			return removal.admit(ctx, store, req)
 		})
 		if err != nil {
-			return payments.PaymentMethodDeleteOutcome{}, err
+			res.Err = err
+			return res
 		}
 	}
-	row, err = t.executeManual(ctx, row)
-	return methodDeleteOutcome(row), err
+	res.OperationID = row.ID
+	if req.Inline {
+		row, err = t.executeInline(ctx, row)
+		res.Outcome = methodDeleteOutcome(row)
+		res.Err = err
+		return res
+	}
+	res.Outcome = methodDeleteOutcome(row)
+	return res
+}
+
+func (t *PaymentMethodDeleteThrough) ExecutePaymentMethodDelete(ctx context.Context, pm *models.PaymentMethod) (payments.PaymentMethodDeleteOutcome, error) {
+	results := t.Erase(ctx, []payments.EraseRequest{{
+		PaymentMethod: pm,
+		Reason:        payments.ErasureReasonOwnerRequest,
+		Inline:        true,
+	}})
+	return results[0].Outcome, results[0].Err
 }
 
 // record writes a removal's operation through enqueue. A customer's own is
 // first admitted against the destructive-action breaker in the same
 // transaction, so the operation it writes is what counts it.
-func (t *PaymentMethodDeleteThrough) record(ctx context.Context, pm *models.PaymentMethod, enqueue func(context.Context, *Store) (gen.BillingAction, error)) (gen.BillingAction, error) {
+func (t *PaymentMethodDeleteThrough) record(ctx context.Context, req payments.EraseRequest, enqueue func(context.Context, *Store) (gen.BillingAction, error)) (gen.BillingAction, error) {
 	store := t.Runner.Store
 	if store == nil {
 		return gen.BillingAction{}, errors.New("payment method removal store is unavailable")
 	}
-	if origin, _ := paymentMethodDeleteAuthority(ctx, pm.CustomerID); origin != OriginUser {
+	if req.By != payments.ErasureByCustomer {
 		return enqueue(ctx, store)
 	}
 	if t.Runner.Admissions == nil {
@@ -135,6 +204,7 @@ func (t *PaymentMethodDeleteThrough) record(ctx context.Context, pm *models.Paym
 	if err != nil {
 		return gen.BillingAction{}, err
 	}
+	pm := req.PaymentMethod
 	var row gen.BillingAction
 	var held *destructive.HeldError
 	err = store.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -170,8 +240,8 @@ func methodDeleteOutcome(row gen.BillingAction) payments.PaymentMethodDeleteOutc
 	case StatusFailedTerminal, StatusExpired, StatusDiscarded:
 		out.Terminal = true
 	default:
-		// Any custodian's pending removal names its operation: the customer
-		// retries it, support finds it.
+		// Any custodian's pending removal names its operation: the worker
+		// finishes it automatically, the customer may retry it, and support finds it.
 		if row.ID != uuid.Nil {
 			out.Processing = &payments.PaymentMethodDeleteProcessingError{Reference: row.ID, NeedsSupport: RemovalNeedsSupport(row)}
 		}

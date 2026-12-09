@@ -39,8 +39,13 @@ func (s *Store) PrepareDispatch(ctx context.Context, id uuid.UUID, now time.Time
 			return err
 		}
 		reason := "relevance window elapsed before execution"
-		_, err = q.CloseActionCollection(ctx, gen.CloseActionCollectionParams{
+		if _, err = q.CloseActionCollection(ctx, gen.CloseActionCollectionParams{
 			MerchantID: mid.UUID(), ActionID: id, Status: StatusExpired, Reason: &reason, Now: &now,
+		}); err != nil {
+			return err
+		}
+		_, err = q.ClearPaymentMethodErasureFence(ctx, gen.ClearPaymentMethodErasureFenceParams{
+			MerchantID: mid.UUID(), OperationIds: []uuid.UUID{id}, Now: now,
 		})
 		return err
 	}); err != nil {
@@ -59,9 +64,6 @@ func (s *Store) WakeOperation(ctx context.Context, id uuid.UUID, now time.Time) 
 		row, err := s.withTxDB(s.db.NewWithPgxTx(tx)).Get(ctx, id)
 		if err != nil {
 			return err
-		}
-		if ManualPaymentMethodDelete(row) {
-			return nil
 		}
 		if row.Status != StatusUnknownNeedsVerify && row.Status != StatusInFlight {
 			return nil
@@ -101,11 +103,7 @@ func (s *Store) transitionAndWake(ctx context.Context, id uuid.UUID, transition 
 		if rows != 1 {
 			return fmt.Errorf("operation transition affected %d rows", rows)
 		}
-		row, err := s.withTxDB(s.db.NewWithPgxTx(tx)).Get(ctx, id)
-		if err != nil {
-			return err
-		}
-		if ManualPaymentMethodDelete(row) || at.IsZero() {
+		if at.IsZero() {
 			return nil
 		}
 		_, err = s.db.InsertRiverJobTx(ctx, tx, jobargs.ProviderOperationArgs{MerchantID: mid.UUID(), IntentID: id}, jobargs.ProviderOperationOpts(at))

@@ -24,8 +24,16 @@ func DeletedMethodActorMatches(in gen.BillingAction, customer uuid.UUID) bool {
 	return deletedMethodActorMatches(in, customer)
 }
 
-func PaymentMethodDeleteAuthority(ctx context.Context, customer uuid.UUID) (Origin, string) {
-	return paymentMethodDeleteAuthority(ctx, customer)
+func PaymentMethodDeleteAuthorityFor(ctx context.Context, req payments.EraseRequest) (Origin, string, string) {
+	switch req.By {
+	case payments.ErasureByRetention:
+		return OriginSystem, "openrails:automation|" + destructive.RetentionSource, "card retention erasure: " + string(req.Reason)
+	case payments.ErasureByPurge:
+		return OriginSystem, "openrails:automation|merchant_purge", "merchant purge card erasure"
+	default:
+		origin, actor := paymentMethodDeleteAuthority(ctx, req.PaymentMethod.CustomerID)
+		return origin, actor, "user payment-method delete"
+	}
 }
 
 func MethodDeleteRevivable(in gen.BillingAction) bool {
@@ -38,11 +46,11 @@ func SameCustodianDeletionTarget(row gen.BillingPaymentMethod, pm *models.Paymen
 		models.DerefStr(row.RailMethodRef) == pm.RailMethodRef && models.DerefStr(row.RailCustomerRef) == pm.RailCustomerRef
 }
 
-func deletionMethodUnused(ctx context.Context, q *gen.Queries, mid, id uuid.UUID, accepted int64) error {
-	return CheckDeletionMethodUnused(ctx, q, mid, id, accepted)
+func deletionMethodUnused(ctx context.Context, q *gen.Queries, mid, id uuid.UUID, accepted int64, autonomous bool) error {
+	return CheckDeletionMethodUnused(ctx, q, mid, id, accepted, autonomous)
 }
 
-func CheckDeletionMethodUnused(ctx context.Context, q *gen.Queries, mid, id uuid.UUID, accepted int64) error {
+func CheckDeletionMethodUnused(ctx context.Context, q *gen.Queries, mid, id uuid.UUID, accepted int64, autonomous bool) error {
 	paid, err := q.ListSubscriptionsPaidByMethods(ctx, gen.ListSubscriptionsPaidByMethodsParams{MerchantID: mid, PaymentMethodIds: []uuid.UUID{id}})
 	if err != nil {
 		return err
@@ -55,7 +63,14 @@ func CheckDeletionMethodUnused(ctx context.Context, q *gen.Queries, mid, id uuid
 			return payments.ErrPaymentMethodInUse
 		}
 	}
-	n, err := q.CountUnresolvedOperationsNamingPaymentMethod(ctx, gen.CountUnresolvedOperationsNamingPaymentMethodParams{MerchantID: mid, PaymentMethodID: id})
+	n, err := q.CountUnresolvedProviderStopsForPaymentMethod(ctx, gen.CountUnresolvedProviderStopsForPaymentMethodParams{MerchantID: mid, PaymentMethodID: id})
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		return payments.ErrPaymentMethodInUse
+	}
+	n, err = q.CountUnresolvedOperationsNamingPaymentMethod(ctx, gen.CountUnresolvedOperationsNamingPaymentMethodParams{MerchantID: mid, PaymentMethodID: id})
 	if err != nil {
 		return err
 	}
@@ -69,6 +84,36 @@ func CheckDeletionMethodUnused(ctx context.Context, q *gen.Queries, mid, id uuid
 	if n > 0 {
 		return payments.ErrPaymentMethodInUse
 	}
+	n, err = q.CountOpenPayablesForPaymentMethod(ctx, gen.CountOpenPayablesForPaymentMethodParams{MerchantID: mid, PaymentMethodID: id})
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		return payments.ErrPaymentMethodInUse
+	}
+	n, err = q.CountUnresolvedRefundsForPaymentMethod(ctx, gen.CountUnresolvedRefundsForPaymentMethodParams{MerchantID: mid, PaymentMethodID: id})
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		return payments.ErrPaymentMethodInUse
+	}
+	if autonomous {
+		isDefault, err := q.IsCustomerDefaultPaymentMethod(ctx, gen.IsCustomerDefaultPaymentMethodParams{MerchantID: mid, PaymentMethodID: id})
+		if err != nil {
+			return err
+		}
+		if isDefault {
+			return payments.ErrPaymentMethodInUse
+		}
+		n, err = q.CountLiveRecurringOrUnscheduledMandatesForPaymentMethod(ctx, gen.CountLiveRecurringOrUnscheduledMandatesForPaymentMethodParams{MerchantID: mid, PaymentMethodID: id})
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			return payments.ErrPaymentMethodInUse
+		}
+	}
 	return nil
 }
 
@@ -76,12 +121,12 @@ func MethodRemovalMatchesCard(in gen.BillingAction, card gen.BillingPaymentMetho
 	return removalOf(in, card)
 }
 
-func MarkMethodRemovalPending(ctx context.Context, q *gen.Queries, merchantID, methodID uuid.UUID, now time.Time) error {
-	return removalEnds(ctx, q, merchantID, methodID, now)
+func MarkMethodRemovalPending(ctx context.Context, q *gen.Queries, merchantID, methodID, operationID uuid.UUID, now time.Time) error {
+	return removalEnds(ctx, q, merchantID, methodID, operationID, now)
 }
 
-func MarkMethodRemovalErased(ctx context.Context, q *gen.Queries, merchantID, methodID uuid.UUID, now time.Time) error {
-	return removalErased(ctx, q, merchantID, methodID, now)
+func MarkMethodRemovalErased(ctx context.Context, q *gen.Queries, merchantID, methodID uuid.UUID, by payments.ErasureOrigin, reason payments.ErasureReason, now time.Time) error {
+	return removalErased(ctx, q, merchantID, methodID, by, reason, now)
 }
 
 func FinishIntentActionTx(ctx context.Context, tx pgx.Tx, in gen.BillingAction, outcome destructive.Outcome) error {

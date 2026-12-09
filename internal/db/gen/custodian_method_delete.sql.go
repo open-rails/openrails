@@ -12,6 +12,30 @@ import (
 	"github.com/google/uuid"
 )
 
+const clearPaymentMethodErasureFence = `-- name: ClearPaymentMethodErasureFence :execrows
+UPDATE billing.payment_methods
+SET erasure_operation_id = NULL,
+    updated_at = $1::timestamptz
+WHERE merchant_id = $2::uuid
+  AND erasure_operation_id = ANY ($3::uuid[])
+`
+
+type ClearPaymentMethodErasureFenceParams struct {
+	Now          time.Time
+	MerchantID   uuid.UUID
+	OperationIds []uuid.UUID
+}
+
+// Clears the in-flight erasure fence when a method_delete action terminates
+// without succeeding (superseded, expired, discarded, or failed_terminal).
+func (q *Queries) ClearPaymentMethodErasureFence(ctx context.Context, arg ClearPaymentMethodErasureFenceParams) (int64, error) {
+	result, err := q.db.Exec(ctx, clearPaymentMethodErasureFence, arg.Now, arg.MerchantID, arg.OperationIds)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const completeCustodianMethodDelete = `-- name: CompleteCustodianMethodDelete :execrows
 UPDATE billing.actions
 SET status = 'succeeded', result_evidence = $1::jsonb,
@@ -52,11 +76,7 @@ FROM billing.payment_methods pm
 WHERE pm.merchant_id = $2::uuid
   AND pm.card_vault_id = $3::uuid
   AND pm.rail_method_ref = $4::text
-  AND NOT EXISTS (
-    SELECT 1 FROM billing.actions d
-    WHERE d.merchant_id = pm.merchant_id
-      AND d.idempotency_key = 'payment_method_delete:' || pm.id::text AND d.status = 'succeeded'
-  )
+  AND pm.erased_at IS NULL
 `
 
 type CountCustodianMethodAliasesParams struct {
@@ -71,7 +91,7 @@ type CountCustodianMethodAliasesRow struct {
 	ForeignCustomers int64
 }
 
-// The cards a vault token backs, but none whose removal erased it.
+// The cards a vault token backs, excluding any already erased.
 func (q *Queries) CountCustodianMethodAliases(ctx context.Context, arg CountCustodianMethodAliasesParams) (CountCustodianMethodAliasesRow, error) {
 	row := q.db.QueryRow(ctx, countCustodianMethodAliases,
 		arg.CustomerID,
@@ -88,11 +108,7 @@ const countNativeVaultAliases = `-- name: CountNativeVaultAliases :one
 SELECT count(*) FROM billing.payment_methods pm
 WHERE pm.merchant_id=$1::uuid AND pm.psp_id=$2::uuid
   AND pm.rail_customer_ref=$3::text
-  AND NOT EXISTS (
-    SELECT 1 FROM billing.actions d
-    WHERE d.merchant_id = pm.merchant_id
-      AND d.idempotency_key = 'payment_method_delete:' || pm.id::text AND d.status = 'succeeded'
-  )
+  AND pm.erased_at IS NULL
   AND pm.id<>$4::uuid
 `
 
@@ -118,13 +134,37 @@ func (q *Queries) CountNativeVaultAliases(ctx context.Context, arg CountNativeVa
 }
 
 const custodianMethodDeletionState = `-- name: CustodianMethodDeletionState :one
-SELECT COALESCE(bool_or(status NOT IN ('succeeded','failed_terminal','superseded','discarded','expired')),false)::boolean AS pending,
-       COALESCE(bool_or(status='succeeded' AND payload->>'detach_only' IS DISTINCT FROM 'true'),false)::boolean AS erased
-FROM billing.actions
-WHERE merchant_id=$1::uuid
-  AND card_vault_id=$2::uuid AND card_vault_id IS NOT NULL
-  AND intent_type = 'method_delete'
-  AND payload->'instrument'->>'rail_method_ref'=$3::text
+SELECT (
+    COALESCE((SELECT bool_or(status NOT IN ('succeeded','failed_terminal','superseded','discarded','expired'))
+              FROM billing.actions
+              WHERE merchant_id=$1::uuid
+                AND card_vault_id=$2::uuid AND card_vault_id IS NOT NULL
+                AND intent_type = 'method_delete'
+                AND payload->'instrument'->>'rail_method_ref'=$3::text), false)
+    OR EXISTS(SELECT 1 FROM billing.payment_methods pm
+              WHERE pm.merchant_id=$1::uuid
+                AND pm.card_vault_id=$2::uuid
+                AND pm.rail_method_ref=$3::text
+                AND pm.erasure_operation_id IS NOT NULL)
+)::boolean AS pending,
+(
+    COALESCE((SELECT bool_or(status='succeeded' AND payload->>'detach_only' IS DISTINCT FROM 'true')
+              FROM billing.actions
+              WHERE merchant_id=$1::uuid
+                AND card_vault_id=$2::uuid AND card_vault_id IS NOT NULL
+                AND intent_type = 'method_delete'
+                AND payload->'instrument'->>'rail_method_ref'=$3::text), false)
+    OR (EXISTS(SELECT 1 FROM billing.payment_methods pm
+               WHERE pm.merchant_id=$1::uuid
+                 AND pm.card_vault_id=$2::uuid
+                 AND pm.rail_method_ref=$3::text
+                 AND pm.erased_at IS NOT NULL)
+        AND NOT EXISTS(SELECT 1 FROM billing.payment_methods pm
+                       WHERE pm.merchant_id=$1::uuid
+                         AND pm.card_vault_id=$2::uuid
+                         AND pm.rail_method_ref=$3::text
+                         AND pm.erased_at IS NULL))
+)::boolean AS erased
 `
 
 type CustodianMethodDeletionStateParams struct {
@@ -312,20 +352,70 @@ func (q *Queries) LockNativeMethodDelete(ctx context.Context, arg LockNativeMeth
 	return i, err
 }
 
+const markPaymentMethodErased = `-- name: MarkPaymentMethodErased :execrows
+UPDATE billing.payment_methods
+SET erasure_operation_id = NULL,
+    erased_at = COALESCE(erased_at, $1::timestamptz),
+    erased_by = COALESCE(erased_by, $2::text),
+    erasure_reason = COALESCE(erasure_reason, $3::text),
+    updated_at = $1::timestamptz
+WHERE merchant_id = $4::uuid
+  AND id = $5::uuid
+`
+
+type MarkPaymentMethodErasedParams struct {
+	Now           time.Time
+	ErasedBy      string
+	ErasureReason string
+	MerchantID    uuid.UUID
+	ID            uuid.UUID
+}
+
+// Records confirmed vault erasure (or provider detach) and clears the fence.
+func (q *Queries) MarkPaymentMethodErased(ctx context.Context, arg MarkPaymentMethodErasedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markPaymentMethodErased,
+		arg.Now,
+		arg.ErasedBy,
+		arg.ErasureReason,
+		arg.MerchantID,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const nativeVaultDeletionState = `-- name: NativeVaultDeletionState :one
-SELECT COALESCE(bool_or(status NOT IN ('succeeded','failed_terminal','superseded','discarded','expired')),false)::boolean AS pending,
-       COALESCE(bool_or(status='succeeded' AND
-         (payload->>'billing_entry_only' IS DISTINCT FROM 'true' OR payload->>'rail_method_ref'=$1::text)),false)::boolean AS erased
-FROM billing.actions
-WHERE merchant_id=$2::uuid AND psp_id=$3::uuid AND psp_id IS NOT NULL
-  AND intent_type='method_delete' AND payload->>'rail_customer_ref'=$4::text
+SELECT (
+    COALESCE((SELECT bool_or(status NOT IN ('succeeded','failed_terminal','superseded','discarded','expired'))
+              FROM billing.actions
+              WHERE merchant_id=$1::uuid AND psp_id=$2::uuid AND psp_id IS NOT NULL
+                AND intent_type='method_delete' AND payload->>'rail_customer_ref'=$3::text), false)
+    OR EXISTS(SELECT 1 FROM billing.payment_methods pm
+              WHERE pm.merchant_id=$1::uuid AND pm.psp_id=$2::uuid
+                AND pm.rail_customer_ref=$3::text
+                AND pm.erasure_operation_id IS NOT NULL)
+)::boolean AS pending,
+(
+    COALESCE((SELECT bool_or(status='succeeded' AND
+               (payload->>'billing_entry_only' IS DISTINCT FROM 'true' OR payload->>'rail_method_ref'=$4::text))
+              FROM billing.actions
+              WHERE merchant_id=$1::uuid AND psp_id=$2::uuid AND psp_id IS NOT NULL
+                AND intent_type='method_delete' AND payload->>'rail_customer_ref'=$3::text), false)
+    OR (EXISTS(SELECT 1 FROM billing.payment_methods pm
+               WHERE pm.merchant_id=$1::uuid AND pm.psp_id=$2::uuid
+                 AND pm.rail_customer_ref=$3::text
+                 AND (pm.rail_method_ref = NULLIF($4::text, '') OR (pm.rail_method_ref IS NULL AND $4::text = ''))
+                 AND pm.erased_at IS NOT NULL))
+)::boolean AS erased
 `
 
 type NativeVaultDeletionStateParams struct {
-	MethodRef   string
 	MerchantID  uuid.UUID
 	PspID       uuid.UUID
 	CustomerRef string
+	MethodRef   string
 }
 
 type NativeVaultDeletionStateRow struct {
@@ -335,10 +425,10 @@ type NativeVaultDeletionStateRow struct {
 
 func (q *Queries) NativeVaultDeletionState(ctx context.Context, arg NativeVaultDeletionStateParams) (NativeVaultDeletionStateRow, error) {
 	row := q.db.QueryRow(ctx, nativeVaultDeletionState,
-		arg.MethodRef,
 		arg.MerchantID,
 		arg.PspID,
 		arg.CustomerRef,
+		arg.MethodRef,
 	)
 	var i NativeVaultDeletionStateRow
 	err := row.Scan(&i.Pending, &i.Erased)
@@ -347,22 +437,32 @@ func (q *Queries) NativeVaultDeletionState(ctx context.Context, arg NativeVaultD
 
 const removePaymentMethodForDeletion = `-- name: RemovePaymentMethodForDeletion :execrows
 UPDATE billing.payment_methods
-SET status = 'removed', setup_ref = NULL, capture = capture - 'secret_ciphertext', updated_at = $1::timestamptz
-WHERE merchant_id = $2::uuid AND id = $3::uuid
-  AND status IN ('active', 'requires_action')
+SET status = CASE WHEN status IN ('active', 'requires_action') THEN 'removed' ELSE status END,
+    setup_ref = CASE WHEN status = 'requires_action' THEN NULL ELSE setup_ref END,
+    capture = CASE WHEN capture IS NOT NULL THEN capture - 'secret_ciphertext' ELSE capture END,
+    erasure_operation_id = $1::uuid,
+    updated_at = $2::timestamptz
+WHERE merchant_id = $3::uuid
+  AND id = $4::uuid
+  AND erased_at IS NULL
 `
 
 type RemovePaymentMethodForDeletionParams struct {
-	Now        time.Time
-	MerchantID uuid.UUID
-	ID         uuid.UUID
+	OperationID uuid.UUID
+	Now         time.Time
+	MerchantID  uuid.UUID
+	ID          uuid.UUID
 }
 
-// An admitted removal ends the card in its operation's transaction: a live one
-// is removed, one already final keeps its status. Erasing it from its vault is
-// the operation's (payment_method_delete:<id>).
+// An admitted removal ends a live card and fences the row with its erasure
+// operation id in the same transaction; a final card keeps its status.
 func (q *Queries) RemovePaymentMethodForDeletion(ctx context.Context, arg RemovePaymentMethodForDeletionParams) (int64, error) {
-	result, err := q.db.Exec(ctx, removePaymentMethodForDeletion, arg.Now, arg.MerchantID, arg.ID)
+	result, err := q.db.Exec(ctx, removePaymentMethodForDeletion,
+		arg.OperationID,
+		arg.Now,
+		arg.MerchantID,
+		arg.ID,
+	)
 	if err != nil {
 		return 0, err
 	}

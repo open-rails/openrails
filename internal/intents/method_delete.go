@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/modules/payments"
 )
 
 // TypeMethodDelete is the rail-agnostic payment-method removal operation;
@@ -25,7 +26,7 @@ const TypeMethodDelete = custodians.DeleteMethod
 type MethodDeleteAdapter interface {
 	Rails() []string
 	Refuse(ctx context.Context, pm *models.PaymentMethod) error
-	Admit(ctx context.Context, store *Store, pm *models.PaymentMethod) (gen.BillingAction, error)
+	Admit(ctx context.Context, store *Store, req payments.EraseRequest) (gen.BillingAction, error)
 	CheckRelevance(ctx context.Context, intent gen.BillingAction) (Relevance, error)
 	Execute(ctx context.Context, intent gen.BillingAction) Outcome
 	Verify(ctx context.Context, intent gen.BillingAction) Outcome
@@ -186,12 +187,12 @@ func (h *MethodDeleteHandler) refuse(ctx context.Context, pm *models.PaymentMeth
 	return adapter.Refuse(ctx, pm)
 }
 
-func (h *MethodDeleteHandler) admit(ctx context.Context, store *Store, pm *models.PaymentMethod) (gen.BillingAction, error) {
-	adapter, ok := h.adapter(custodians.Normalize(pm.Custodian))
+func (h *MethodDeleteHandler) admit(ctx context.Context, store *Store, req payments.EraseRequest) (gen.BillingAction, error) {
+	adapter, ok := h.adapter(custodians.Normalize(req.PaymentMethod.Custodian))
 	if !ok {
-		return gen.BillingAction{}, fmt.Errorf("card removal from a %s vault is not wired", pm.Custodian)
+		return gen.BillingAction{}, fmt.Errorf("card removal from a %s vault is not wired", req.PaymentMethod.Custodian)
 	}
-	return adapter.Admit(ctx, store, pm)
+	return adapter.Admit(ctx, store, req)
 }
 
 // methodDeleteCodec returns a stateless codec for pure row inspection

@@ -38,6 +38,8 @@ type MethodDeletePayload struct {
 	Binding         Binding                   `json:"binding"`
 	Environment     string                    `json:"environment"`
 	DetachOnly      bool                      `json:"detach_only"`
+	ErasedBy        string                    `json:"erased_by,omitempty"`
+	ErasureReason   string                    `json:"erasure_reason,omitempty"`
 }
 
 // DecodeMethodDelete validates and decodes a HyperSwitch card removal intent.
@@ -46,7 +48,7 @@ func DecodeMethodDelete(in gen.BillingAction) (MethodDeletePayload, error) {
 	if err := json.Unmarshal(in.Payload, &p); err != nil {
 		return p, err
 	}
-	if in.ID == uuid.Nil || in.MerchantID == uuid.Nil || in.IntentType != intents.TypeMethodDelete || in.Rail != models.CustodianHyperSwitch || in.PspID != nil || in.SubscriptionID != nil || in.PaymentID != nil || in.PriceID != nil || (in.Origin != string(intents.OriginUser) && in.Origin != string(intents.OriginAdmin)) || in.CardVaultID == nil || p.CustomerID == uuid.Nil || p.PaymentMethodID == uuid.Nil || p.Instrument.Custodian != models.CustodianHyperSwitch || p.Instrument.CustodianID != *in.CardVaultID || p.Instrument.RailCustomerRef == "" || p.Instrument.RailMethodRef == "" || p.Environment != "test" && p.Environment != "live" || !intents.MethodDeleteKeyMatches(in.IdempotencyKey, p.PaymentMethodID) {
+	if in.ID == uuid.Nil || in.MerchantID == uuid.Nil || in.IntentType != intents.TypeMethodDelete || in.Rail != models.CustodianHyperSwitch || in.PspID != nil || in.SubscriptionID != nil || in.PaymentID != nil || in.PriceID != nil || (in.Origin != string(intents.OriginUser) && in.Origin != string(intents.OriginAdmin) && in.Origin != string(intents.OriginSystem)) || in.CardVaultID == nil || p.CustomerID == uuid.Nil || p.PaymentMethodID == uuid.Nil || p.Instrument.Custodian != models.CustodianHyperSwitch || p.Instrument.CustodianID != *in.CardVaultID || p.Instrument.RailCustomerRef == "" || p.Instrument.RailMethodRef == "" || p.Environment != "test" && p.Environment != "live" || !intents.MethodDeleteKeyMatches(in.IdempotencyKey, p.PaymentMethodID) {
 		return p, payments.ErrPaymentMethodDeleteUnsafe
 	}
 	if err := p.Instrument.ValidateCustody(); err != nil {
@@ -136,13 +138,56 @@ func (h *MethodDeleteAdapter) Verify(ctx context.Context, in gen.BillingAction) 
 	if err != nil {
 		return intents.Ambiguous("cannot load accepted deletion")
 	}
-	if _, err := DecodeMethodDelete(current); err != nil {
+	p, err := DecodeMethodDelete(current)
+	if err != nil {
 		return intents.Ambiguous("invalid accepted deletion")
 	}
 	if current.Status == intents.StatusSucceeded {
 		return intents.Succeeded(nil)
 	}
-	return intents.Retryable("qualified native deletion permits exact retry through write gates")
+	if err := h.checkRemoval(ctx, current, p); err != nil {
+		return intents.Ambiguous("accepted deletion no longer matches its card")
+	}
+	if p.DetachOnly {
+		if err := h.complete(ctx, current, p); err != nil {
+			return intents.Ambiguous("local alias detachment pending")
+		}
+		return intents.Succeeded(deletionEvidence(p))
+	}
+	cfg := h.effectiveConfig()
+	if cfg == nil {
+		return intents.Ambiguous("custodian deletion config is unavailable")
+	}
+	configuration := merchants.Of(h.DB)
+	if configuration == nil {
+		return intents.Ambiguous("merchant configuration is unavailable")
+	}
+	row, ok, err := configuration.CustodianScopeByID(ctx, billing.MerchantID(current.MerchantID), *current.CardVaultID)
+	if err != nil || !ok || row.Environment != p.Environment {
+		return intents.Ambiguous("accepted custodian account is unavailable")
+	}
+	binding, err := deletionBinding(row, cfg)
+	if err != nil || binding != p.Binding {
+		return intents.Ambiguous("accepted custodian binding changed")
+	}
+	client, err := Client(ctx, cfg, controls.View{DB: h.DB}, billing.MerchantID(current.MerchantID), row)
+	if err != nil {
+		return intents.Ambiguous("accepted custodian credentials are unavailable")
+	}
+	if err := client.CheckDeleteContract(ctx); err != nil {
+		return intents.Ambiguous("custodian native deletion contract unavailable")
+	}
+	_, err = client.GetMethod(ctx, p.Instrument.RailMethodRef, p.Instrument.RailCustomerRef)
+	if errors.Is(err, hsint.ErrNotFound) {
+		if err := h.complete(ctx, current, p); err != nil {
+			return intents.Ambiguous("custodian card is absent; local completion pending")
+		}
+		return intents.Succeeded(deletionEvidence(p))
+	}
+	if err != nil {
+		return intents.Ambiguous("custodian readback failed: " + err.Error())
+	}
+	return intents.Retryable("payment method still present at custodian; retry deletion through write gates")
 }
 
 func deletionBinding(row merchants.CustodianScope, cfg *billing.Config) (Binding, error) {
@@ -161,17 +206,18 @@ func deletionBinding(row merchants.CustodianScope, cfg *billing.Config) (Binding
 	return b, b.Validate()
 }
 
-func (h *MethodDeleteAdapter) Admit(ctx context.Context, store *intents.Store, pm *models.PaymentMethod) (gen.BillingAction, error) {
+func (h *MethodDeleteAdapter) Admit(ctx context.Context, store *intents.Store, req payments.EraseRequest) (gen.BillingAction, error) {
 	var operation gen.BillingAction
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return operation, err
 	}
+	pm := req.PaymentMethod
 	cfg := h.effectiveConfig()
 	if pm == nil || pm.CustomerID == uuid.Nil || pm.Custodian != models.CustodianHyperSwitch || pm.CustodianID == uuid.Nil || pm.RailCustomerRef == "" || pm.RailMethodRef == "" || cfg == nil {
 		return operation, payments.ErrPaymentMethodDeleteUnsafe
 	}
-	origin, actor := intents.PaymentMethodDeleteAuthority(ctx, pm.CustomerID)
+	origin, actor, reason := intents.PaymentMethodDeleteAuthorityFor(ctx, req)
 	key := intents.MethodDeleteKey(pm.ID)
 	err = h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := h.DB.NewWithPgxTx(tx)
@@ -203,13 +249,13 @@ func (h *MethodDeleteAdapter) Admit(ctx context.Context, store *intents.Store, p
 		if err != nil {
 			return err
 		}
-		if !intents.SameCustodianDeletionTarget(current, pm) || current.NetworkTokenID != nil || current.ChargeVia != "pan_proxy" {
+		if !intents.SameCustodianDeletionTarget(current, pm) || current.ErasedAt != nil || current.NetworkTokenID != nil || current.ChargeVia != "pan_proxy" {
 			return payments.ErrPaymentMethodDeleteUnsafe
 		}
 		if err := payments.RequireCustodianHandleAvailable(ctx, q, mid.UUID(), handle); err != nil {
 			return err
 		}
-		if err := intents.CheckDeletionMethodUnused(ctx, q, mid.UUID(), pm.ID, 0); err != nil {
+		if err := intents.CheckDeletionMethodUnused(ctx, q, mid.UUID(), pm.ID, 0, req.By == payments.ErasureByRetention); err != nil {
 			return err
 		}
 		aliases, err := q.CountCustodianMethodAliases(ctx, gen.CountCustodianMethodAliasesParams{MerchantID: mid.UUID(), CardVaultID: pm.CustodianID, MethodRef: pm.RailMethodRef, CustomerID: pm.CustomerID})
@@ -240,10 +286,11 @@ func (h *MethodDeleteAdapter) Admit(ctx context.Context, store *intents.Store, p
 		operation, err = store.EnqueueCustodianMethodDelete(ctx, d, intents.EnqueueParams{
 			MerchantID: mid.UUID(), Provider: models.CustodianHyperSwitch, CustodianID: pm.CustodianID,
 			IntentType: intents.TypeMethodDelete, IdempotencyKey: key, Origin: origin, Actor: actor,
-			OriginReason: "user payment-method delete", NextAttemptAt: h.Clock.Now(), Inline: true,
+			OriginReason: reason, NextAttemptAt: h.Clock.Now(), Inline: req.Inline,
 			Payload: MethodDeletePayload{
 				CustomerID: pm.CustomerID, PaymentMethodID: pm.ID, DetachOnly: aliases.Total > 1,
 				Instrument: payments.FreezeCustody(current), Binding: binding, Environment: account.Environment,
+				ErasedBy: string(req.By), ErasureReason: string(req.Reason),
 			},
 		})
 		if err != nil {
@@ -252,7 +299,7 @@ func (h *MethodDeleteAdapter) Admit(ctx context.Context, store *intents.Store, p
 		if _, err := DecodeMethodDelete(operation); err != nil {
 			return err
 		}
-		return intents.MarkMethodRemovalPending(ctx, q, mid.UUID(), pm.ID, h.Clock.Now())
+		return intents.MarkMethodRemovalPending(ctx, q, mid.UUID(), pm.ID, operation.ID, h.Clock.Now())
 	})
 	return operation, err
 }
@@ -281,7 +328,7 @@ func (h *MethodDeleteAdapter) checkRemoval(ctx context.Context, in gen.BillingAc
 		if aliases.ForeignCustomers != 0 || (!p.DetachOnly && aliases.Total != 1) || (p.DetachOnly && aliases.Total < 2) {
 			return payments.ErrPaymentMethodDeleteUnsafe
 		}
-		return intents.CheckDeletionMethodUnused(ctx, q, in.MerchantID, p.PaymentMethodID, 1)
+		return intents.CheckDeletionMethodUnused(ctx, q, in.MerchantID, p.PaymentMethodID, 1, p.ErasedBy == string(payments.ErasureByRetention))
 	})
 }
 
@@ -337,9 +384,9 @@ func (h *MethodDeleteAdapter) Execute(ctx context.Context, in gen.BillingAction)
 	if err != nil {
 		return intents.ParkedBeforeEffect(err.Error())
 	}
-	if err := client.DeleteMethod(ctx, p.Instrument.RailMethodRef); err != nil {
+	if err := client.DeleteMethod(ctx, p.Instrument.RailMethodRef); err != nil && !errors.Is(err, hsint.ErrNotFound) {
 		if errors.Is(err, hsint.ErrUnknown) {
-			return intents.Ambiguous("exact native deletion requires retry")
+			return intents.Ambiguous("exact native deletion outcome unknown; will verify")
 		}
 		return intents.ParkedBeforeEffect("native deletion capability is unavailable")
 	}
@@ -388,7 +435,8 @@ func (h *MethodDeleteAdapter) complete(ctx context.Context, in gen.BillingAction
 		if method.CustomerID != p.CustomerID || !intents.MethodRemovalMatchesCard(in, method) || p.Instrument.Matches(method) != nil {
 			return payments.ErrPaymentMethodDeleteUnsafe
 		}
-		if err := intents.MarkMethodRemovalErased(ctx, q, in.MerchantID, p.PaymentMethodID, h.Clock.Now()); err != nil {
+		by, why := intents.ResolveErasureMetadata(current, p.ErasedBy, p.ErasureReason)
+		if err := intents.MarkMethodRemovalErased(ctx, q, in.MerchantID, p.PaymentMethodID, by, why, h.Clock.Now()); err != nil {
 			return err
 		}
 		evidence, _ := json.Marshal(deletionEvidence(p))

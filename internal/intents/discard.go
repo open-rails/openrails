@@ -190,6 +190,11 @@ func (s *Store) discardPage(ctx context.Context, mid uuid.UUID, ids []uuid.UUID,
 			if _, err := q.ReleaseCanceledRefundReservations(ctx, gen.ReleaseCanceledRefundReservationsParams{MerchantID: mid, Ids: discardedIDs}); err != nil {
 				return fmt.Errorf("intents: release discarded refunds: %w", err)
 			}
+			if _, err := q.ClearPaymentMethodErasureFence(ctx, gen.ClearPaymentMethodErasureFenceParams{
+				MerchantID: mid, OperationIds: discardedIDs, Now: rows[0].UpdatedAt,
+			}); err != nil {
+				return fmt.Errorf("intents: clear discarded erasure fences: %w", err)
+			}
 		}
 		for action := range actions {
 			if err := finishCanceledAction(ctx, tx, mid, action); err != nil {

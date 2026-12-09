@@ -1670,6 +1670,18 @@ type BillingPaymentMethod struct {
 	SyncCheckedAt *time.Time
 	// The scheme transaction id (Visa TID, Mastercard Trace ID) from this card's first approved customer-initiated charge across any gateway; written once and sent on later merchant-initiated charges.
 	NetworkTransactionID *string
+	// In-flight method_delete action fencing this card while its vault erasure is unresolved; cleared when erasure completes or the action ends without succeeding.
+	ErasureOperationID *uuid.UUID
+	// When the card's credential was confirmed erased from its vault (or reported detached/gone by the provider); NULL while the vault may still hold it.
+	ErasedAt *time.Time
+	// Who initiated the confirmed erasure: customer, staff, retention, provider, or purge.
+	ErasedBy *string
+	// Why the credential was erased: owner_request, closed, compromised, expired, merchant_purge, or provider_detached.
+	ErasureReason *string
+	// Earliest instant this unerased card becomes eligible for automated retention evaluation; NULL when not scheduled.
+	RetentionDueAt *time.Time
+	// The vault account's environment (live, test, sandbox) when the card was vaulted; NMI erasure refuses when the active PSP environment differs.
+	VaultEnvironment *string
 }
 
 // The prices a product sells at, fixed or metered, one immutable row per version; a retired price is archived or soft-deleted, never removed. Retention: permanent, never pruned.
@@ -1976,6 +1988,40 @@ type BillingReplica struct {
 	StartedAt time.Time
 	// The process's last heartbeat.
 	SeenAt time.Time
+}
+
+// Superseded custodian or vault handles left behind by card rotations or custody remaps, tracked until their scheduled retention erasure completes.
+type BillingRetiredCredential struct {
+	ID         uuid.UUID
+	MerchantID uuid.UUID
+	// The vault kind holding this retired credential.
+	Custodian string
+	// The card vault row owning this retired credential.
+	CardVaultID uuid.UUID
+	// The PSP whose own vault holds the retired handle; NULL for neutral vaults.
+	PspID *uuid.UUID
+	// The payment_methods row whose rotation or remap retired this handle, if still present.
+	PaymentMethodID *uuid.UUID
+	// Retired NMI customer_vault_id or vendor customer reference.
+	RailCustomerRef *string
+	// Retired NMI billing_id, Basis Theory/platform token ID, or HyperSwitch method ID.
+	RailMethodRef *string
+	// The vault environment (live, test, sandbox) when the credential was retired.
+	VaultEnvironment *string
+	// How the credential became superseded: rotation or custody_remap.
+	Reason string
+	// When the credential was superseded.
+	RetiredAt time.Time
+	// When the superseded credential becomes due for retention erasure.
+	RetentionDueAt time.Time
+	// In-flight action fencing this retired credential while erasure is unresolved.
+	ErasureOperationID *uuid.UUID
+	// When the retired credential was confirmed erased from its vault; NULL until then.
+	ErasedAt *time.Time
+	// Who erased the retired credential: staff, retention, provider, or purge.
+	ErasedBy  *string
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 // Merchant-configured manual shipping zone rates keyed by speed tier code, optional shipping profile, currency, and destination scope; pricing, scope, and delivery-day terms are immutable once created and only display_name, description, and active may change. Retention: permanent, never pruned.

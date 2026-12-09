@@ -195,12 +195,15 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::u
 
 -- name: ReconcileListPaymentMethodsByRails :many
 -- rail_customer_ref is the rail's handle on the stored instrument (on NMI the
--- customer_vault_id).
+-- customer_vault_id). Erased and fenced-for-erasure rows are excluded so
+-- reconcile never flags expected absences.
 SELECT id, customer_id, rail, rail_customer_ref, rail_method_ref, card_brand, card_last4,
        card_exp_month, card_exp_year, version
 FROM billing.payment_methods
 WHERE payment_methods.merchant_id = sqlc.arg(merchant_id)::uuid AND rail = ANY (sqlc.arg(rails)::text[])
   AND psp_id = sqlc.arg(psp_id)::uuid
+  AND payment_methods.erased_at IS NULL
+  AND payment_methods.erasure_operation_id IS NULL
   AND (sqlc.narg(customer_ids)::uuid[] IS NULL OR payment_methods.customer_id = ANY(sqlc.narg(customer_ids)::uuid[]));
 
 -- Prices bound to this PSP (price_psp_bindings), archived included:

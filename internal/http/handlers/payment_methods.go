@@ -74,14 +74,23 @@ func ListCustomerPaymentMethods(r *httprequest.Request) {
 	r.SuccessJSON(billing.ListPage[billing.PaymentMethod]{Items: out})
 }
 
-// listPaymentMethods is one page of the customer's cards; ended includes
-// the agreements that can no longer authorize a charge.
+// listPaymentMethods is one page of the customer's cards; ended (admin view)
+// includes erased cards and agreements that can no longer authorize a charge.
 func listPaymentMethods(r *httprequest.Request, customer billing.CustomerID, ended bool) {
 	page, ok := r.Page()
 	if !ok {
 		return
 	}
-	methods, err := payments.NewPaymentMethodRepo(r.State.DB).ListPage(r.Request.Context(), customer.UUID(), page)
+	repo := payments.NewPaymentMethodRepo(r.State.DB)
+	var (
+		methods billing.ListPage[*models.PaymentMethod]
+		err     error
+	)
+	if ended {
+		methods, err = repo.ListAllPage(r.Request.Context(), customer.UUID(), page)
+	} else {
+		methods, err = repo.ListPage(r.Request.Context(), customer.UUID(), page)
+	}
 	if err != nil {
 		writeRefusal(r, err, "failed to list payment methods")
 		return

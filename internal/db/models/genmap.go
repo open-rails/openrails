@@ -318,6 +318,12 @@ func PaymentMethodFromGen(p gen.BillingPaymentMethod) (*PaymentMethod, error) {
 		SetupRef:            DerefStr(p.SetupRef),
 		Capture:             p.Capture,
 		ContactCardholderAt: p.ContactCardholderAt,
+		ErasureOperationID:  p.ErasureOperationID,
+		ErasedAt:            p.ErasedAt,
+		ErasedBy:            DerefStr(p.ErasedBy),
+		ErasureReason:       DerefStr(p.ErasureReason),
+		RetentionDueAt:      p.RetentionDueAt,
+		VaultEnvironment:    DerefStr(p.VaultEnvironment),
 	}
 	details, err := BillingDetailsFromColumn(p.BillingDetails)
 	if err != nil {

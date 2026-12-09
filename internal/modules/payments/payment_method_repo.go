@@ -150,6 +150,7 @@ func (r *PaymentMethodRepo) create(ctx context.Context, m *models.PaymentMethod)
 			ChargeVia:            m.ChargeVia, // "" -> 'pan_proxy'
 			SetupRef:             normalize.OptionalString(m.SetupRef),
 			SyncStatus:           string(m.SyncStatus),
+			VaultEnvironment:     normalize.OptionalString(m.VaultEnvironment),
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("create payment method: the merchant has no such vault: %w", ErrPSPUnavailable)
@@ -158,6 +159,7 @@ func (r *PaymentMethodRepo) create(ctx context.Context, m *models.PaymentMethod)
 			return err
 		}
 		m.Custodian, m.CustodianID = held.Custodian, held.CardVaultID
+		m.VaultEnvironment = models.DerefStr(held.VaultEnvironment)
 		m.SyncStatus = models.NormalizeSyncStatus(string(m.SyncStatus))
 		// The status the row was stored with: active, or requires_action while
 		// its setup awaits the customer.
@@ -267,8 +269,18 @@ func (r *PaymentMethodRepo) GetByID(ctx context.Context, id uuid.UUID) (*models.
 	return pm, nil
 }
 
-// ListPage is one page of a customer's methods, newest first.
+// ListPage is one page of a customer's unerased methods, newest first.
 func (r *PaymentMethodRepo) ListPage(ctx context.Context, customerID uuid.UUID, page billing.PageRequest) (billing.ListPage[*models.PaymentMethod], error) {
+	return r.listPage(ctx, customerID, page, false)
+}
+
+// ListAllPage is one page of all a customer's methods for admin views,
+// including erased cards, newest first.
+func (r *PaymentMethodRepo) ListAllPage(ctx context.Context, customerID uuid.UUID, page billing.PageRequest) (billing.ListPage[*models.PaymentMethod], error) {
+	return r.listPage(ctx, customerID, page, true)
+}
+
+func (r *PaymentMethodRepo) listPage(ctx context.Context, customerID uuid.UUID, page billing.PageRequest, includeErased bool) (billing.ListPage[*models.PaymentMethod], error) {
 	if customerID == uuid.Nil {
 		return billing.ListPage[*models.PaymentMethod]{}, errors.New("customer ID is required")
 	}
@@ -284,9 +296,16 @@ func (r *PaymentMethodRepo) ListPage(ctx context.Context, customerID uuid.UUID, 
 	if err != nil {
 		return billing.ListPage[*models.PaymentMethod]{}, err
 	}
-	rows, err := r.db.Gen(ctx).ListPaymentMethodsByCustomerPage(ctx, gen.ListPaymentMethodsByCustomerPageParams{
-		MerchantID: mid.UUID(), CustomerID: customerID, AfterAt: afterAt, AfterID: afterID, RowLimit: pagination.Fetch(limit),
-	})
+	var rows []gen.BillingPaymentMethod
+	if includeErased {
+		rows, err = r.db.Gen(ctx).ListAllPaymentMethodsByCustomerPage(ctx, gen.ListAllPaymentMethodsByCustomerPageParams{
+			MerchantID: mid.UUID(), CustomerID: customerID, AfterAt: afterAt, AfterID: afterID, RowLimit: pagination.Fetch(limit),
+		})
+	} else {
+		rows, err = r.db.Gen(ctx).ListPaymentMethodsByCustomerPage(ctx, gen.ListPaymentMethodsByCustomerPageParams{
+			MerchantID: mid.UUID(), CustomerID: customerID, AfterAt: afterAt, AfterID: afterID, RowLimit: pagination.Fetch(limit),
+		})
+	}
 	if err != nil {
 		return billing.ListPage[*models.PaymentMethod]{}, err
 	}

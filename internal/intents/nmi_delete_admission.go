@@ -49,6 +49,8 @@ func (s *Store) enqueueNMIMethodDelete(ctx context.Context, p EnqueueParams) (ge
 			}
 			requested := accepted
 			requested.BillingEntryOnly = terms.BillingEntryOnly
+			requested.ErasedBy = terms.ErasedBy
+			requested.ErasureReason = terms.ErasureReason
 			if requested != terms || prior.PspID == nil || *prior.PspID != p.PspID || prior.Rail != p.Provider {
 				return payments.ErrPaymentMethodDeleteUnsafe
 			}
@@ -68,10 +70,21 @@ func (s *Store) enqueueNMIMethodDelete(ctx context.Context, p EnqueueParams) (ge
 		if err != nil {
 			return err
 		}
-		if method.CustomerID != customer || method.Custodian != models.CustodianNMI || method.PspID == nil || *method.PspID != p.PspID || method.Rail != p.Provider || models.DerefStr(method.RailCustomerRef) != terms.RailCustomerRef || models.DerefStr(method.RailMethodRef) != terms.RailMethodRef {
+		if method.CustomerID != customer || method.Custodian != models.CustodianNMI || method.PspID == nil || *method.PspID != p.PspID || method.Rail != p.Provider || models.DerefStr(method.RailCustomerRef) != terms.RailCustomerRef || models.DerefStr(method.RailMethodRef) != terms.RailMethodRef || method.ErasedAt != nil {
 			return payments.ErrPaymentMethodDeleteUnsafe
 		}
-		if err := deletionMethodUnused(ctx, q, p.MerchantID, method.ID, 0); err != nil {
+		if method.VaultEnvironment != nil && terms.VaultEnvironment != "" && *method.VaultEnvironment != terms.VaultEnvironment {
+			return payments.ErrPaymentMethodDeleteUnsafe
+		}
+		psp, err := q.GetPSP(ctx, gen.GetPSPParams{MerchantID: p.MerchantID, ID: p.PspID})
+		if err != nil {
+			return err
+		}
+		if method.VaultEnvironment != nil && *method.VaultEnvironment != "" && *method.VaultEnvironment != psp.Environment {
+			return payments.ErrPaymentMethodDeleteUnsafe
+		}
+		autonomous := terms.ErasedBy == string(payments.ErasureByRetention)
+		if err := deletionMethodUnused(ctx, q, p.MerchantID, method.ID, 0, autonomous); err != nil {
 			return err
 		}
 		aliases, err := q.CountNativeVaultAliases(ctx, gen.CountNativeVaultAliasesParams{MerchantID: p.MerchantID, PspID: p.PspID, CustomerRef: terms.RailCustomerRef, ExcludeID: method.ID})
@@ -82,12 +95,15 @@ func (s *Store) enqueueNMIMethodDelete(ctx context.Context, p EnqueueParams) (ge
 		if terms.BillingEntryOnly && terms.RailMethodRef == "" {
 			return payments.ErrPaymentMethodDeleteUnsafe
 		}
+		if terms.VaultEnvironment == "" && method.VaultEnvironment != nil {
+			terms.VaultEnvironment = *method.VaultEnvironment
+		}
 		p.Payload = terms
 		row, err = store.enqueue(ctx, p)
 		if err != nil {
 			return err
 		}
-		return removalEnds(ctx, q, p.MerchantID, method.ID, p.NextAttemptAt)
+		return removalEnds(ctx, q, p.MerchantID, method.ID, row.ID, p.NextAttemptAt)
 	})
 	return row, err
 }

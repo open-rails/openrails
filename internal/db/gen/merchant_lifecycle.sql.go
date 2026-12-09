@@ -350,6 +350,17 @@ func (q *Queries) CountMerchantRowsReceivables(ctx context.Context, merchantID u
 	return count, err
 }
 
+const countMerchantRowsRetiredCredentials = `-- name: CountMerchantRowsRetiredCredentials :one
+SELECT count(*) FROM billing.retired_credentials WHERE merchant_id = $1
+`
+
+func (q *Queries) CountMerchantRowsRetiredCredentials(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMerchantRowsRetiredCredentials, merchantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countMerchantRowsSubscriptionDiscounts = `-- name: CountMerchantRowsSubscriptionDiscounts :one
 SELECT count(*) FROM billing.subscription_discounts WHERE merchant_id = $1
 `
@@ -728,6 +739,15 @@ WHERE merchant_id = $1 AND (billing_mode IS NOT NULL OR due_alert_amount IS NOT 
 
 func (q *Queries) PurgeMerchantRowsReceivables(ctx context.Context, merchantID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, purgeMerchantRowsReceivables, merchantID)
+	return err
+}
+
+const purgeMerchantRowsRetiredCredentials = `-- name: PurgeMerchantRowsRetiredCredentials :exec
+DELETE FROM billing.retired_credentials WHERE merchant_id = $1
+`
+
+func (q *Queries) PurgeMerchantRowsRetiredCredentials(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, purgeMerchantRowsRetiredCredentials, merchantID)
 	return err
 }
 

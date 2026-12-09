@@ -36,11 +36,61 @@ func (q *Queries) CountInFlightChargeIntentsForPaymentMethod(ctx context.Context
 	return column_1, err
 }
 
+const countLiveRecurringOrUnscheduledMandatesForPaymentMethod = `-- name: CountLiveRecurringOrUnscheduledMandatesForPaymentMethod :one
+SELECT count(*)::bigint FROM billing.mandates m
+WHERE m.merchant_id = $1::uuid
+  AND m.payment_method_id = $2::uuid
+  AND m.kind IN ('recurring', 'unscheduled')
+  AND m.status IN ('active', 'requires_reconsent')
+`
+
+type CountLiveRecurringOrUnscheduledMandatesForPaymentMethodParams struct {
+	MerchantID      uuid.UUID
+	PaymentMethodID uuid.UUID
+}
+
+// Active or awaiting-reconsent recurring or unscheduled mandates on this card.
+func (q *Queries) CountLiveRecurringOrUnscheduledMandatesForPaymentMethod(ctx context.Context, arg CountLiveRecurringOrUnscheduledMandatesForPaymentMethodParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countLiveRecurringOrUnscheduledMandatesForPaymentMethod, arg.MerchantID, arg.PaymentMethodID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const countOpenPayablesForPaymentMethod = `-- name: CountOpenPayablesForPaymentMethod :one
+SELECT (
+    (SELECT count(*) FROM billing.invoices i
+     WHERE i.merchant_id = $1::uuid
+       AND i.payment_method_id = $2::uuid
+       AND i.status = 'open'
+       AND i.payment_status IN ('processing', 'requires_action'))
+    +
+    (SELECT count(*) FROM billing.checkout_sessions cs
+     WHERE cs.merchant_id = $1::uuid
+       AND cs.payment_method_id = $2::uuid
+       AND cs.status = 'open')
+)::bigint
+`
+
+type CountOpenPayablesForPaymentMethodParams struct {
+	MerchantID      uuid.UUID
+	PaymentMethodID uuid.UUID
+}
+
+// Open/processing invoices or open checkout sessions naming this card.
+func (q *Queries) CountOpenPayablesForPaymentMethod(ctx context.Context, arg CountOpenPayablesForPaymentMethodParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countOpenPayablesForPaymentMethod, arg.MerchantID, arg.PaymentMethodID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const countUnresolvedOperationsNamingPaymentMethod = `-- name: CountUnresolvedOperationsNamingPaymentMethod :one
 SELECT count(*)::bigint FROM billing.actions ri
 WHERE ri.merchant_id = $1::uuid
   AND ri.status = ANY (ARRAY['pending'::text, 'in_flight'::text, 'failed_retryable'::text, 'unknown_needs_verify'::text])
-  AND ((CASE WHEN ri.intent_type='initial_membership' THEN ri.payload->'terms'->>'payment_method_id' ELSE ri.payload->>'payment_method_id' END) = $2::uuid::text
+  AND (ri.payment_method_id = $2::uuid
+       OR (CASE WHEN ri.intent_type='initial_membership' THEN ri.payload->'terms'->>'payment_method_id' ELSE ri.payload->>'payment_method_id' END) = $2::uuid::text
        OR (ri.intent_type = 'nmi_payment_source_update'
            AND $2::uuid::text IN (ri.payload->>'new_payment_method_id', ri.payload->>'old_payment_method_id')))
 `
@@ -50,9 +100,10 @@ type CountUnresolvedOperationsNamingPaymentMethodParams struct {
 	PaymentMethodID uuid.UUID
 }
 
-// Unresolved intents whose frozen payload names this method, with or without a
-// subscription (an invoice collection has none). They are judged against the
-// custody they froze, so a custody change waits for them.
+// Unresolved intents whose column or frozen payload names this method, with or
+// without a subscription (an invoice collection or account updater has none).
+// They are judged against the custody they froze, so a custody change or
+// erasure waits for them.
 func (q *Queries) CountUnresolvedOperationsNamingPaymentMethod(ctx context.Context, arg CountUnresolvedOperationsNamingPaymentMethodParams) (int64, error) {
 	row := q.db.QueryRow(ctx, countUnresolvedOperationsNamingPaymentMethod, arg.MerchantID, arg.PaymentMethodID)
 	var column_1 int64
@@ -60,8 +111,68 @@ func (q *Queries) CountUnresolvedOperationsNamingPaymentMethod(ctx context.Conte
 	return column_1, err
 }
 
+const countUnresolvedProviderStopsForPaymentMethod = `-- name: CountUnresolvedProviderStopsForPaymentMethod :one
+SELECT count(*)::bigint FROM billing.actions a
+JOIN billing.subscriptions s ON s.merchant_id = a.merchant_id AND s.id = a.subscription_id
+LEFT JOIN billing.customers cu ON cu.merchant_id = s.merchant_id AND cu.id = s.customer_id
+    AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.card_subscription
+WHERE a.merchant_id = $1::uuid
+  AND a.intent_type = 'provider_cancel'
+  AND a.status = ANY (ARRAY['pending'::text, 'in_flight'::text, 'failed_retryable'::text, 'unknown_needs_verify'::text])
+  AND s.deleted_at IS NULL
+  AND COALESCE(s.payment_method_id, cu.default_payment_method_id) = $2::uuid
+`
+
+type CountUnresolvedProviderStopsForPaymentMethodParams struct {
+	MerchantID      uuid.UUID
+	PaymentMethodID uuid.UUID
+}
+
+// Unresolved provider_cancel actions for subscriptions paid by this card
+// (directly or as the customer's followed default), including canceled ones
+// whose provider schedule stop has not yet succeeded.
+func (q *Queries) CountUnresolvedProviderStopsForPaymentMethod(ctx context.Context, arg CountUnresolvedProviderStopsForPaymentMethodParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countUnresolvedProviderStopsForPaymentMethod, arg.MerchantID, arg.PaymentMethodID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const countUnresolvedRefundsForPaymentMethod = `-- name: CountUnresolvedRefundsForPaymentMethod :one
+SELECT (
+    (SELECT count(*) FROM billing.actions a
+     JOIN billing.payments p ON p.merchant_id = a.merchant_id AND p.id = a.payment_id
+     WHERE a.merchant_id = $1::uuid
+       AND a.intent_type = 'refund'
+       AND a.status = ANY (ARRAY['pending'::text, 'in_flight'::text, 'failed_retryable'::text, 'unknown_needs_verify'::text])
+       AND p.payment_method_id = $2::uuid)
+    +
+    (SELECT count(*) FROM billing.payments r
+     JOIN billing.payments orig ON orig.merchant_id = r.merchant_id AND orig.id = r.refunded_payment_id
+     WHERE r.merchant_id = $1::uuid
+       AND r.reversal_kind = 'refund'
+       AND r.status = 'pending'
+       AND r.deleted_at IS NULL
+       AND orig.payment_method_id = $2::uuid)
+)::bigint
+`
+
+type CountUnresolvedRefundsForPaymentMethodParams struct {
+	MerchantID      uuid.UUID
+	PaymentMethodID uuid.UUID
+}
+
+// Unresolved refund actions or pending refund rows referencing a charge made on
+// this card.
+func (q *Queries) CountUnresolvedRefundsForPaymentMethod(ctx context.Context, arg CountUnresolvedRefundsForPaymentMethodParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countUnresolvedRefundsForPaymentMethod, arg.MerchantID, arg.PaymentMethodID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const getPaymentMethodForCustodianToken = `-- name: GetPaymentMethodForCustodianToken :one
-SELECT id, merchant_id, customer_id, rail, psp_id, custodian, card_vault_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, billing_details, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, card_change_source, version, sync_status, sync_checked_at, network_transaction_id FROM billing.payment_methods
+SELECT id, merchant_id, customer_id, rail, psp_id, custodian, card_vault_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, billing_details, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, card_change_source, version, sync_status, sync_checked_at, network_transaction_id, erasure_operation_id, erased_at, erased_by, erasure_reason, retention_due_at, vault_environment FROM billing.payment_methods
 WHERE merchant_id = $1::uuid
   AND card_vault_id = $2::uuid
   AND rail_method_ref = $3::text
@@ -112,13 +223,39 @@ func (q *Queries) GetPaymentMethodForCustodianToken(ctx context.Context, arg Get
 		&i.SyncStatus,
 		&i.SyncCheckedAt,
 		&i.NetworkTransactionID,
+		&i.ErasureOperationID,
+		&i.ErasedAt,
+		&i.ErasedBy,
+		&i.ErasureReason,
+		&i.RetentionDueAt,
+		&i.VaultEnvironment,
 	)
 	return i, err
 }
 
+const isCustomerDefaultPaymentMethod = `-- name: IsCustomerDefaultPaymentMethod :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.customers c
+    WHERE c.merchant_id = $1::uuid
+      AND c.default_payment_method_id = $2::uuid
+)
+`
+
+type IsCustomerDefaultPaymentMethodParams struct {
+	MerchantID      uuid.UUID
+	PaymentMethodID uuid.UUID
+}
+
+func (q *Queries) IsCustomerDefaultPaymentMethod(ctx context.Context, arg IsCustomerDefaultPaymentMethodParams) (bool, error) {
+	row := q.db.QueryRow(ctx, isCustomerDefaultPaymentMethod, arg.MerchantID, arg.PaymentMethodID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const lockPaymentMethodForCustodyRemap = `-- name: LockPaymentMethodForCustodyRemap :one
 
-SELECT id, merchant_id, customer_id, rail, psp_id, custodian, card_vault_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, billing_details, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, card_change_source, version, sync_status, sync_checked_at, network_transaction_id FROM billing.payment_methods
+SELECT id, merchant_id, customer_id, rail, psp_id, custodian, card_vault_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, billing_details, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, card_change_source, version, sync_status, sync_checked_at, network_transaction_id, erasure_operation_id, erased_at, erased_by, erasure_reason, retention_due_at, vault_environment FROM billing.payment_methods
 WHERE merchant_id = $1::uuid
   AND id = $2::uuid
 FOR UPDATE
@@ -170,6 +307,12 @@ func (q *Queries) LockPaymentMethodForCustodyRemap(ctx context.Context, arg Lock
 		&i.SyncStatus,
 		&i.SyncCheckedAt,
 		&i.NetworkTransactionID,
+		&i.ErasureOperationID,
+		&i.ErasedAt,
+		&i.ErasedBy,
+		&i.ErasureReason,
+		&i.RetentionDueAt,
+		&i.VaultEnvironment,
 	)
 	return i, err
 }

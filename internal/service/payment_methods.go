@@ -159,7 +159,7 @@ func (s *Service) PaymentMethodViews(ctx context.Context, customer billing.Custo
 		if c, ok := charges[pm.ID]; ok {
 			latest = &c
 		}
-		view := paymentMethodView(pm, latest, def != nil && *def == pm.ID, now)
+		view := paymentMethodView(pm, latest, def != nil && *def == pm.ID, now, ended)
 		for _, row := range agreements[pm.ID] {
 			m := payments.MandateView(row)
 			view.Mandates = append(view.Mandates, m)
@@ -178,8 +178,8 @@ func (s *Service) PaymentMethodViews(ctx context.Context, customer billing.Custo
 }
 
 // paymentMethodView is a stored card on the wire; def: it is its customer's
-// default.
-func paymentMethodView(pm *models.PaymentMethod, latest *models.PaymentMethodCharge, def bool, now time.Time) billing.PaymentMethod {
+// default; admin: expose erasure metadata and ended history.
+func paymentMethodView(pm *models.PaymentMethod, latest *models.PaymentMethodCharge, def bool, now time.Time, admin bool) billing.PaymentMethod {
 	subs := make([]billing.PaymentMethodSubscription, 0, len(pm.Subscriptions))
 	for _, s := range pm.Subscriptions {
 		if s == nil || s.CancelAtPeriodEnd || (s.Status != models.StatusActive && s.Status != models.StatusPastDue) {
@@ -216,6 +216,18 @@ func paymentMethodView(pm *models.PaymentMethod, latest *models.PaymentMethodCha
 	if pm.PspID != nil {
 		psp := billing.PSPID(*pm.PspID)
 		out.PSPID = &psp
+	}
+	if admin && pm.ErasedAt != nil {
+		at := *pm.ErasedAt
+		out.ErasedAt = &at
+		if pm.ErasedBy != "" {
+			by := billing.PaymentMethodErasedBy(pm.ErasedBy)
+			out.ErasedBy = &by
+		}
+		if pm.ErasureReason != "" {
+			reason := billing.PaymentMethodErasureReason(pm.ErasureReason)
+			out.ErasureReason = &reason
+		}
 	}
 	return out
 }
