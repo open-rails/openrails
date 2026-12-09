@@ -5913,6 +5913,10 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
         .actionDoes("cancel_provider_schedule", "drift.duplicate_billing")
         .includes("without issuing any refund")
     )
+    assert.equal(
+      model.actionDoes("cancel_and_refund", "drift.duplicate_billing"),
+      "Deletes the duplicate provider schedule, cancels the duplicate local subscription in OpenRails, and refunds its duplicate charge(s) after re-reading each charge."
+    )
     assert.equal(model.actionSide("adopt_or_revive"), "match_psp")
     assert.equal(model.actionSide("cancel_provider_schedule"), "match_local")
     assert.equal(model.actionSide("cancel_and_refund"), "match_local")

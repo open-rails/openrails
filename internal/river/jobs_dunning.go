@@ -321,13 +321,13 @@ func (w *DunningWorker) DueBy(ctx context.Context, at time.Time) (bool, error) {
 // asks the provider: the verifier reads the row at once. The row leaves the
 // due set.
 // A stale PSP's renewals are not overdue; a PSP found unreadable here goes
-// stale and its rows wait.
+// stale and its rows wait. Runs for readonly merchants too because it only
+// queues read-only provider verification (billing.psp_reads), never writes.
 func (w *DunningWorker) overdueRenewals(ctx context.Context, now time.Time) error {
 	if w.Lifecycle == nil {
 		return errors.New("overdue renewals: lifecycle not wired")
 	}
 	cutoffs := overdueCutoffs{nmi: now.Add(-reconcile.NMIRebillDeadline), other: now.Add(-reconcile.PeriodGrace)}
-	postures := controls.View{DB: w.DB}
 	failed := failures.New("merchants")
 	after := uuid.Nil
 	for {
@@ -338,18 +338,19 @@ func (w *DunningWorker) overdueRenewals(ctx context.Context, now time.Time) erro
 			return errors.Join(failed.Err(), fmt.Errorf("overdue renewals: list merchants: %w", err))
 		}
 		for _, mid := range merchantIDs {
-			failed.Add(billing.MerchantID(mid).String(), w.DB.RunInMerchantScope(ctx, billing.MerchantID(mid), "overdue renewals", func(ctx context.Context) error {
-				if p := postures.Posture(ctx, mid); p.ReadOnly() {
-					return nil
-				}
-				return w.overdueMerchantRenewals(ctx, mid, cutoffs)
-			}))
+			failed.Add(billing.MerchantID(mid).String(), w.overdueRenewalsForMerchant(ctx, mid, cutoffs))
 		}
 		if len(merchantIDs) < dunningMerchantBatch {
 			return failed.Err()
 		}
 		after = merchantIDs[len(merchantIDs)-1]
 	}
+}
+
+func (w *DunningWorker) overdueRenewalsForMerchant(ctx context.Context, mid uuid.UUID, cutoffs overdueCutoffs) error {
+	return w.DB.RunInMerchantScope(ctx, billing.MerchantID(mid), "overdue renewals", func(ctx context.Context) error {
+		return w.overdueMerchantRenewals(ctx, mid, cutoffs)
+	})
 }
 
 // overdueCutoffs are the period ends a provider-billed renewal unpaid since

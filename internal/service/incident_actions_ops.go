@@ -429,10 +429,37 @@ func (s *Service) checkDuplicate(ctx context.Context, row gen.BillingIncident, i
 	if err := s.selectDuplicateRefunds(ctx, mid, kept, params, &plan); err != nil {
 		return plan, err
 	}
+	if err := s.requireDuplicateRefundHistoryReady(ctx, mid, &plan); err != nil {
+		return plan, err
+	}
 	if plan.dup.Status == models.StatusEnded && plan.stop == nil && !plan.stopPending && plan.reviveKept == nil && len(plan.refunds) == 0 && len(plan.atCCBill) == 0 {
 		return plan, factsMovedf("schedule %s is no longer billing and no refundable duplicate charges remain", plan.dup.RailSubscriptionID)
 	}
 	return plan, nil
+}
+
+// requireDuplicateRefundHistoryReady refuses cancel_and_refund with zero
+// refundable charges while the duplicate subscription's PSP has an open stale
+// episode or has not completed catch-up, preventing a silent $0 cancel before
+// provider transaction history has landed.
+func (s *Service) requireDuplicateRefundHistoryReady(ctx context.Context, mid billing.MerchantID, plan *duplicatePlan) error {
+	if len(plan.refunds) > 0 || len(plan.atCCBill) > 0 || plan.dup == nil || plan.dup.PspID == uuid.Nil {
+		return nil
+	}
+	state, err := s.rt.DB.Gen(ctx).LockPSPFreshness(ctx, gen.LockPSPFreshnessParams{
+		MerchantID: mid.UUID(),
+		PspID:      plan.dup.PspID,
+	})
+	if err != nil {
+		if db.IsNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("read PSP sync state for %s: %w", plan.dupID, err)
+	}
+	if state.CaughtUpAt == nil || state.StaleSince != nil {
+		return factsMovedf("provider transaction history for PSP %s has not finished syncing yet — wait for provider history sync, or use Cancel & delete schedule (no refund)", billing.PSPID(plan.dup.PspID))
+	}
+	return nil
 }
 
 // checkRevivableKept verifies that a non-live kept subscription is a

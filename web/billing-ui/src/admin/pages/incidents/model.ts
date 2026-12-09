@@ -122,7 +122,7 @@ export const ACTIONS: Record<string, ActionMeta> = {
   },
   cancel_and_refund: {
     label: "Cancel, delete schedule & refund",
-    does: "Deletes the duplicate provider schedule, cancels the duplicate local subscription in OpenRails, and refunds what it charged since the kept one began, after re-reading each charge.",
+    does: "Deletes the duplicate provider schedule, cancels the duplicate local subscription in OpenRails, and refunds its duplicate charge(s) after re-reading each charge.",
   },
   cancel_provider_schedule: {
     label: "Delete provider schedule (no refund)",

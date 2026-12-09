@@ -1,21 +1,26 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/api"
+	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/internal/billingauth"
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
@@ -435,4 +440,149 @@ func TestActorIdentityAndProviderStop(t *testing.T) {
 	retryCmd, err := providerStop(staffCtx, row, item, incidents.ActionCancelProviderSchedule, mid, sub, "prev-op")
 	require.NoError(t, err)
 	require.Equal(t, cmd.Key+":after:prev-op", retryCmd.Key)
+}
+
+type pspSyncStubRow struct {
+	scanFn func(dest ...any) error
+}
+
+func (r pspSyncStubRow) Scan(dest ...any) error { return r.scanFn(dest...) }
+
+type pspSyncStubTx struct {
+	pgx.Tx
+	row   *gen.BillingPspSyncState
+	err   error
+	calls atomic.Int32
+}
+
+func (t *pspSyncStubTx) Begin(context.Context) (pgx.Tx, error) { return t, nil }
+func (t *pspSyncStubTx) Commit(context.Context) error          { return nil }
+func (t *pspSyncStubTx) Rollback(context.Context) error        { return nil }
+
+func (t *pspSyncStubTx) QueryRow(_ context.Context, sql string, _ ...any) pgx.Row {
+	if strings.Contains(sql, "-- name: LockPSPFreshness") {
+		t.calls.Add(1)
+		return pspSyncStubRow{scanFn: func(dest ...any) error {
+			if t.err != nil {
+				return t.err
+			}
+			if t.row == nil {
+				return pgx.ErrNoRows
+			}
+			r := *t.row
+			*dest[0].(*uuid.UUID) = r.MerchantID
+			*dest[1].(**uuid.UUID) = r.PspID
+			*dest[2].(**uuid.UUID) = r.CardVaultID
+			*dest[3].(**time.Time) = r.ReadAt
+			*dest[4].(**time.Time) = r.FailingSince
+			*dest[5].(**time.Time) = r.FailedAt
+			*dest[6].(**string) = r.Failure
+			*dest[7].(**time.Time) = r.StaleSince
+			*dest[8].(**time.Time) = r.NotifiedAt
+			*dest[9].(**time.Time) = r.CaughtUpAt
+			*dest[10].(*[]byte) = r.CatchUp
+			*dest[11].(**time.Time) = r.LastWebhookAt
+			*dest[12].(**time.Time) = r.LastPullAt
+			*dest[13].(*time.Time) = r.CreatedAt
+			*dest[14].(*time.Time) = r.UpdatedAt
+			*dest[15].(**string) = r.VaultHydrationState
+			*dest[16].(**string) = r.ResidualSweepState
+			return nil
+		}}
+	}
+	return pspSyncStubRow{scanFn: func(_ ...any) error { return pgx.ErrNoRows }}
+}
+
+func TestRequireDuplicateRefundHistoryReady(t *testing.T) {
+	mid := billing.MerchantID(uuid.New())
+	pspID := uuid.New()
+	dupID := uuid.New()
+	now := time.Date(2026, time.December, 9, 12, 0, 0, 0, time.UTC)
+
+	newSvc := func(stub *pspSyncStubTx) *Service {
+		return &Service{
+			rt:  &app.Runtime{DB: db.NewWithPgxTx(slog.New(slog.DiscardHandler), stub)},
+			Log: slog.New(slog.DiscardHandler),
+		}
+	}
+	basePlan := func() duplicatePlan {
+		return duplicatePlan{
+			dupID: billing.SubscriptionID(dupID),
+			dup:   &models.Subscription{ID: dupID, MerchantID: mid.UUID(), PspID: pspID},
+		}
+	}
+
+	t.Run("refuses when psp_sync_state has nil caught_up_at and zero refunds", func(t *testing.T) {
+		stub := &pspSyncStubTx{row: &gen.BillingPspSyncState{MerchantID: mid.UUID(), PspID: &pspID}}
+		plan := basePlan()
+		err := newSvc(stub).requireDuplicateRefundHistoryReady(t.Context(), mid, &plan)
+		var moved *factsMoved
+		require.ErrorAs(t, err, &moved)
+		require.Contains(t, err.Error(), "has not finished syncing yet")
+		require.Contains(t, err.Error(), "Cancel & delete schedule (no refund)")
+		require.Equal(t, int32(1), stub.calls.Load())
+	})
+
+	t.Run("refuses when psp_sync_state has stale_since set and zero refunds", func(t *testing.T) {
+		caughtUp := now.Add(-2 * time.Hour)
+		stale := now.Add(-15 * time.Minute)
+		stub := &pspSyncStubTx{row: &gen.BillingPspSyncState{
+			MerchantID: mid.UUID(),
+			PspID:      &pspID,
+			CaughtUpAt: &caughtUp,
+			StaleSince: &stale,
+		}}
+		plan := basePlan()
+		err := newSvc(stub).requireDuplicateRefundHistoryReady(t.Context(), mid, &plan)
+		var moved *factsMoved
+		require.ErrorAs(t, err, &moved)
+		require.Equal(t, int32(1), stub.calls.Load())
+	})
+
+	t.Run("allows when psp_sync_state is caught up and not stale", func(t *testing.T) {
+		caughtUp := now.Add(-5 * time.Minute)
+		stub := &pspSyncStubTx{row: &gen.BillingPspSyncState{
+			MerchantID: mid.UUID(),
+			PspID:      &pspID,
+			CaughtUpAt: &caughtUp,
+		}}
+		plan := basePlan()
+		err := newSvc(stub).requireDuplicateRefundHistoryReady(t.Context(), mid, &plan)
+		require.NoError(t, err)
+		require.Equal(t, int32(1), stub.calls.Load())
+	})
+
+	t.Run("allows when no psp_sync_state row exists", func(t *testing.T) {
+		stub := &pspSyncStubTx{row: nil}
+		plan := basePlan()
+		err := newSvc(stub).requireDuplicateRefundHistoryReady(t.Context(), mid, &plan)
+		require.NoError(t, err)
+		require.Equal(t, int32(1), stub.calls.Load())
+	})
+
+	t.Run("allows when refunds already exist without querying psp_sync_state", func(t *testing.T) {
+		stub := &pspSyncStubTx{row: &gen.BillingPspSyncState{MerchantID: mid.UUID(), PspID: &pspID}}
+		plan := basePlan()
+		plan.refunds = []uuid.UUID{uuid.New()}
+		err := newSvc(stub).requireDuplicateRefundHistoryReady(t.Context(), mid, &plan)
+		require.NoError(t, err)
+		require.Equal(t, int32(0), stub.calls.Load())
+	})
+
+	t.Run("allows when CCBill charges exist without querying psp_sync_state", func(t *testing.T) {
+		stub := &pspSyncStubTx{row: &gen.BillingPspSyncState{MerchantID: mid.UUID(), PspID: &pspID}}
+		plan := basePlan()
+		plan.atCCBill = map[uuid.UUID]string{uuid.New(): "refund at CCBill"}
+		err := newSvc(stub).requireDuplicateRefundHistoryReady(t.Context(), mid, &plan)
+		require.NoError(t, err)
+		require.Equal(t, int32(0), stub.calls.Load())
+	})
+
+	t.Run("propagates non-not-found DB error", func(t *testing.T) {
+		boom := errors.New("db unavailable")
+		stub := &pspSyncStubTx{err: boom}
+		plan := basePlan()
+		err := newSvc(stub).requireDuplicateRefundHistoryReady(t.Context(), mid, &plan)
+		require.ErrorIs(t, err, boom)
+	})
 }
