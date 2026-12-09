@@ -343,13 +343,13 @@ func (s *AdminSubscriptionService) cancel(ctx context.Context, subscription *mod
 			if current.Lifecycle() != subscription.Lifecycle() {
 				return false, apperr.Conflictf("subscription changed before cancellation; retry")
 			}
+			if err := incidents.Applied(ctx, txDB.Gen(ctx), subscription.MerchantID); err != nil {
+				return false, fmt.Errorf("record cancel approval: %w", err)
+			}
 			lifecycle := NewSubscriptionLifecycleService(txDB, nil, nil, nil, nil, s.Clock())
 			_, err = lifecycle.CancelMembershipTx(ctx, txDB, &CancelMembershipParams{SubscriptionID: &subscription.ID, CancelType: cancelType, Reason: &reason, RevokeAccess: revokeAccess, EndedReason: endedReason, RefuseOwnedRenewal: true, Requested: true})
 			if err != nil {
 				return false, err
-			}
-			if err := incidents.Applied(ctx, txDB.Gen(ctx), subscription.MerchantID); err != nil {
-				return false, fmt.Errorf("record cancel approval: %w", err)
 			}
 			after, err := s.requireLockedSubscription(ctx, txDB, subscriptionID)
 			return err == nil && after.Lifecycle() != current.Lifecycle(), err

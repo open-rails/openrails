@@ -184,6 +184,9 @@ func TestItemOffersAndItemParams(t *testing.T) {
 	_, ok = itemParams(row, otherItem, incidents.ActionRefundCharge)
 	require.False(t, ok)
 	require.Empty(t, ItemOffers(row, otherItem, false))
+	renewal := row
+	renewal.Type = incidents.RenewalStalled
+	require.Equal(t, []string{string(incidents.ActionChargeFromNow), string(incidents.ActionEndSubscription)}, ItemOffers(renewal, otherItem, false))
 
 	// Already acted item offers nothing unless retry=true (and then only retryable actions).
 	acted := string(incidents.ActionRefundCharge)

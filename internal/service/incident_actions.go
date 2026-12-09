@@ -120,6 +120,8 @@ var itemActions = map[incidents.Action]itemAction{
 	incidents.ActionRevokeAccess:           {(*Service).revokeAccess, true, true},
 	incidents.ActionGrantAccess:            {(*Service).grantAccess, true, true},
 	incidents.ActionCancelOperation:        {(*Service).cancelOperation, false, true},
+	incidents.ActionChargeFromNow:          {(*Service).chargeFromNow, false, true},
+	incidents.ActionEndSubscription:        {(*Service).endSubscription, false, true},
 }
 
 // actOnItems re-checks every named item's facts, else the incident's one
@@ -128,13 +130,22 @@ var itemActions = map[incidents.Action]itemAction{
 // states and is not acted on again.
 func (s *Service) actOnItems(ctx context.Context, row gen.BillingIncident, mid uuid.UUID, action incidents.Action, req billing.IncidentActionParams, reason string) ([]billing.IncidentActionDone, error) {
 	act, built := itemActions[action]
+	recovery := action.IsRenewalRecovery()
 	switch {
 	case !built:
 		return nil, api.Coded(billing.CodeIncidentNotActionable, string(action)+" is declared but not built yet")
-	case len(req.Operations) > 0 || req.Expect != nil:
+	case len(req.Operations) > 0 || req.Expect != nil && !recovery:
 		return nil, api.Coded(billing.CodeInvalidParam, string(action)+" acts on items, not operations").WithParam("operations")
+	case req.Expect != nil && len(req.Items) > 0:
+		return nil, api.Coded(billing.CodeInvalidParam, "name items or give the expected open item count").WithParam("expect")
 	}
-	items, err := s.namedItems(ctx, row, req.Items)
+	var items []gen.BillingIncidentItem
+	var err error
+	if req.Expect != nil {
+		items, err = s.expectedItems(ctx, row.ID, action, *req.Expect)
+	} else {
+		items, err = s.namedItems(ctx, row, req.Items)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -156,6 +167,12 @@ func (s *Service) actOnItems(ctx context.Context, row gen.BillingIncident, mid u
 			continue
 		}
 		if item.ClearedAt != nil {
+			if recovery {
+				detail := "the item is no longer open"
+				d.Outcome, d.Detail = billing.IncidentActionSkipped, &detail
+				done[i] = d
+				continue
+			}
 			return nil, api.Coded(billing.CodeInvalidParam, "the incident holds no open item "+item.Key).WithParam("items")
 		}
 		params, recommended := itemParams(row, item, action)
@@ -180,7 +197,6 @@ func (s *Service) actOnItems(ctx context.Context, row gen.BillingIncident, mid u
 		if err != nil {
 			return nil, s.refuseAction(ctx, row, mid, action, actor, items[i].Key, err, ran, done[:i])
 		}
-		ran = true
 		d := billing.IncidentActionDone{Key: items[i].Key, Outcome: billing.IncidentActionCompleted, Operations: []billing.ProviderOperationID{}, Execution: out.execution}
 		if d.Execution == nil {
 			d.Execution = map[string]any{}
@@ -190,6 +206,7 @@ func (s *Service) actOnItems(ctx context.Context, row gen.BillingIncident, mid u
 			done[i] = d
 			continue
 		}
+		ran = true
 		if err := incidents.Acted(ctx, q, mid, row.ID, items[i].Key, action, actor, reason, out.intents); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, fmt.Errorf("the action ran but could not be recorded: %w", err)
 		}
@@ -199,6 +216,26 @@ func (s *Service) actOnItems(ctx context.Context, row gen.BillingIncident, mid u
 		done[i] = d
 	}
 	return done, nil
+}
+
+func (s *Service) expectedItems(ctx context.Context, incidentID uuid.UUID, action incidents.Action, expect int) ([]gen.BillingIncidentItem, error) {
+	if expect < 0 || expect >= math.MaxInt32 {
+		return nil, api.Coded(billing.CodeInvalidParam, fmt.Sprintf("expect counts the open items: 0 to %d", math.MaxInt32-1)).WithParam("expect")
+	}
+	q := s.rt.DB.Gen(ctx)
+	items, err := q.ListIncidentItems(ctx, gen.ListIncidentItemsParams{IncidentID: incidentID, RowLimit: int32(expect) + 1})
+	if err != nil {
+		return nil, fmt.Errorf("list open incident items: %w", err)
+	}
+	if len(items) != expect {
+		count, err := q.CountOpenIncidentItems(ctx, incidentID)
+		if err != nil {
+			return nil, fmt.Errorf("count open incident items: %w", err)
+		}
+		return nil, api.Coded(billing.CodeExpectedCountMismatch, fmt.Sprintf("expected %d open items and found %d. %s acted on none", expect, count, action)).
+			WithParam("expect").WithMetadata(map[string]any{"count": count})
+	}
+	return items, nil
 }
 
 // refuseAction answers the refusal of item key's action: a re-check that

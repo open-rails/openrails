@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/api"
 	"github.com/open-rails/openrails/internal/billingauth"
+	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -23,9 +24,115 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/productaccess"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/modules/tax"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
+
+func (s *Service) chargeFromNow(_ context.Context, _ gen.BillingIncident, item gen.BillingIncidentItem, _ map[string]any, reason string) (itemWork, error) {
+	return s.recoverRenewal(item.Key, reason, true), nil
+}
+
+func (s *Service) endSubscription(_ context.Context, _ gen.BillingIncident, item gen.BillingIncidentItem, _ map[string]any, reason string) (itemWork, error) {
+	return s.recoverRenewal(item.Key, reason, false), nil
+}
+
+func (s *Service) recoverRenewal(key, reason string, reanchor bool) itemWork {
+	return func(ctx context.Context) (actionDone, error) {
+		stale := actionDone{skipped: "the subscription no longer has an elapsed OpenRails renewal"}
+		id, err := uuid.Parse(key)
+		if err != nil {
+			return stale, nil
+		}
+		sub, err := s.rt.SubscriptionRepo.GetByID(ctx, id)
+		if db.IsNotFound(err) {
+			return stale, nil
+		}
+		if err != nil {
+			return actionDone{}, err
+		}
+		now := s.now()
+		if sub.CollectionPolicy != models.CollectionPolicyEngine || !subscriptions.EngineRenewalDue(sub, now) {
+			return stale, nil
+		}
+		pre, err := subscriptions.PrecomputeRenewalExternalTax(ctx, s.rt.DB, sub, now)
+		if err != nil {
+			return actionDone{}, err
+		}
+		var elapsed bool
+		err = s.rt.DB.MerchantTx(tax.WithPrecomputed(ctx, pre), func(ctx context.Context, tx pgx.Tx) error {
+			d := s.rt.DB.NewWithPgxTx(tx)
+			q := d.Gen(ctx)
+			current := sub
+			if reanchor {
+				_, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: sub.MerchantID, ID: sub.CustomerID})
+				if db.IsNotFound(err) {
+					return nil
+				}
+				if err != nil {
+					return err
+				}
+				current, err = subscriptions.NewSubscriptionRepo(d).GetByIDForUpdate(ctx, id)
+				if db.IsNotFound(err) {
+					return nil
+				}
+				if err != nil {
+					return err
+				}
+				if current.CustomerID != sub.CustomerID || current.CollectionPolicy != models.CollectionPolicyEngine ||
+					!subscriptions.EngineRenewalDue(current, now) || !current.CurrentPeriodEndsAt.Equal(*sub.CurrentPeriodEndsAt) {
+					return nil
+				}
+			}
+			terms, err := subscriptions.PrepareRenewalTerms(ctx, d, current, now)
+			if err != nil {
+				return err
+			}
+			_, err = subscriptions.SelectEngineRenewalPeriod(terms, current.Status, now)
+			if !errors.Is(err, subscriptions.ErrRenewalElapsed) {
+				return err
+			}
+			previous, err := q.GetLatestSubscriptionCollectionForPeriod(ctx, gen.GetLatestSubscriptionCollectionForPeriodParams{
+				MerchantID: current.MerchantID, SubscriptionID: id, PreviousPeriodEnd: current.CurrentPeriodEndsAt.UTC(),
+			})
+			if err == nil && previous.Status != intents.StatusFailedTerminal && previous.Status != intents.StatusDiscarded && previous.Status != intents.StatusSuperseded {
+				return factsMovedf("the previous engine renewal has not been released")
+			}
+			if err != nil && !db.IsNotFound(err) {
+				return err
+			}
+			elapsed = true
+			if !reanchor {
+				return nil
+			}
+			if err := incidents.Applied(ctx, q, current.MerchantID); err != nil {
+				return err
+			}
+			if err := s.rt.SubscriptionLifecycleService.ReanchorRenewal(ctx, d, current, now, terms.CalendarAnchor != nil); err != nil {
+				return err
+			}
+			return controls.QueueDue(ctx, q, current.MerchantID)
+		})
+		if err == nil && !elapsed {
+			return stale, nil
+		}
+		if err != nil || reanchor {
+			return actionDone{}, err
+		}
+		err = s.rt.AdminSubscriptionService.CancelSubscription(ctx, sub, reason, true, false)
+		if errors.Is(err, subscriptions.ErrSubscriptionNotFound) || errors.Is(err, subscriptions.ErrSubscriptionNotActive) {
+			return stale, nil
+		}
+		if refusal := RefusalOf(err); refusal != nil && refusal.Code == billing.CodeResourceConflict {
+			current, readErr := s.rt.SubscriptionRepo.GetByID(ctx, id)
+			if db.IsNotFound(readErr) || readErr == nil &&
+				(current.CustomerID != sub.CustomerID || current.CollectionPolicy != sub.CollectionPolicy || current.Lifecycle() != sub.Lifecycle()) {
+				return stale, nil
+			}
+		}
+		return actionDone{}, err
+	}
+}
 
 // refundCharge re-reads the charge at its PSP, and that a duplicate
 // purchase's kept one stands, then refunds it through the admin refund

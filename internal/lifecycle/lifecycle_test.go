@@ -8,6 +8,46 @@ import (
 	"github.com/open-rails/openrails/internal/lifecycle"
 )
 
+func TestRenewalReanchored(t *testing.T) {
+	end := time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)
+	now := end.AddDate(0, 1, 1)
+	for _, tc := range []struct {
+		name string
+		snap lifecycle.Snapshot
+		at   time.Time
+		ok   bool
+	}{
+		{"active", lifecycle.Snapshot{Owner: lifecycle.Engine, Status: lifecycle.Active}, now, true},
+		{"past due", lifecycle.Snapshot{Owner: lifecycle.Engine, Status: lifecycle.PastDue, SubStatus: lifecycle.SubRetrying}, now, true},
+		{"ended", lifecycle.Snapshot{Owner: lifecycle.Engine, Status: lifecycle.Ended}, now, false},
+		{"scheduled cancel", lifecycle.Snapshot{Owner: lifecycle.Engine, Status: lifecycle.Active, CancelAtPeriodEnd: true}, now, false},
+		{"provider owned", lifecycle.Snapshot{Owner: lifecycle.Provider, Status: lifecycle.Active}, now, false},
+		{"same boundary", lifecycle.Snapshot{Owner: lifecycle.Engine, Status: lifecycle.Active}, end, false},
+		{"earlier boundary", lifecycle.Snapshot{Owner: lifecycle.Engine, Status: lifecycle.Active}, end.Add(-time.Hour), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.snap.PaidThrough = end
+			got, effects, err := lifecycle.Apply(tc.snap, lifecycle.RenewalReanchored{At: tc.at})
+			if !tc.ok {
+				if !errors.Is(err, lifecycle.ErrIllegal) || got != tc.snap || len(effects) != 0 {
+					t.Fatalf("want an illegal transition without effects, got %+v, %v, %v", got, effects, err)
+				}
+				return
+			}
+			if err != nil || got.Status != lifecycle.Active || got.SubStatus != "" || !got.PaidThrough.Equal(now) {
+				t.Fatalf("want an active subscription due now, got %+v, %v", got, err)
+			}
+			if tc.snap.Status == lifecycle.PastDue {
+				if len(effects) != 1 || effects[0] != (lifecycle.CloseDunning{}) {
+					t.Fatalf("want only CloseDunning, got %v", effects)
+				}
+			} else if len(effects) != 0 {
+				t.Fatalf("want no effects, got %v", effects)
+			}
+		})
+	}
+}
+
 // A provider's charge after a member's cancel restores it only on a schedule
 // the provider charges, and never once OpenRails ended it there.
 func TestRenewalPaidRestoresOnlyAProviderOwnedMembersCancel(t *testing.T) {

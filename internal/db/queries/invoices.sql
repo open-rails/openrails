@@ -493,7 +493,7 @@ WHERE ca.merchant_id = sqlc.arg(merchant_id)::uuid AND ca.customer_id = sqlc.arg
   AND ca.bound_at > sqlc.arg(since)::timestamptz AND ca.invoice_id <> sqlc.arg(except_id)::uuid
   AND l.claim_key = ANY(sqlc.arg(claim_keys)::text[]);
 
--- name: VoidPassedOverRenewals :execrows
+-- name: VoidPassedOverRenewals :many
 -- A subscription's open renewal bills of cycles before due, which collection
 -- passed over unbilled when it resumed after a pause: none is owed.
 UPDATE billing.invoices
@@ -501,7 +501,8 @@ SET status = 'void', voided_at = sqlc.arg(now)::timestamptz, updated_at = sqlc.a
     next_collection_attempt_at = NULL, dunning_wait = NULL, dunning_ends_at = NULL
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(subscription_id)::uuid
   AND origin = 'subscription' AND subscription_bill_kind = 'renewal' AND status = 'open' AND payment_status <> 'processing'
-  AND period_starts_at < sqlc.arg(due)::timestamptz;
+  AND period_starts_at < sqlc.arg(due)::timestamptz
+RETURNING id, customer_id, total, currency, number, voided_at;
 
 -- name: VoidEndedRenewalInvoices :many
 -- A canceled or deleted subscription's open engine renewal invoices are void

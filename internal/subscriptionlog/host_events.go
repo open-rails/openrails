@@ -10,11 +10,12 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/hostevents"
+	"github.com/open-rails/openrails/internal/lifecycle"
 )
 
 // recordHostEvents emits standard dot-notation subscription.* host events for
 // the write from old (nil on insert) to s, inside the write's transaction.
-func recordHostEvents(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription) error {
+func recordHostEvents(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, decision string) error {
 	if s == nil || s.DeletedAt != nil {
 		return nil
 	}
@@ -94,7 +95,7 @@ func recordHostEvents(ctx context.Context, q *gen.Queries, old, s *gen.BillingSu
 	// that starts its period inside the paid one (an upgrade) is an update.
 	advanced := old.CurrentPeriodEndsAt != nil && s.CurrentPeriodEndsAt != nil && s.CurrentPeriodEndsAt.After(*old.CurrentPeriodEndsAt)
 	restarted := termsChanged && advanced && s.CurrentPeriodStartsAt != nil && s.CurrentPeriodStartsAt.Before(*old.CurrentPeriodEndsAt)
-	if s.Status != "ended" && advanced && !restarted {
+	if s.Status != "ended" && advanced && !restarted && decision != lifecycle.Name(lifecycle.RenewalReanchored{}) {
 		if err := emit(billing.HostEventSubscriptionRenewed, "subscription.renewed:"+s.ID.String()+":"+s.CurrentPeriodEndsAt.UTC().Format(time.RFC3339Nano)); err != nil {
 			return err
 		}

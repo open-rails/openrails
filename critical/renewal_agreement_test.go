@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
@@ -175,7 +176,7 @@ func TestRenewalAgreements(t *testing.T) {
 		require.Equal(t, decUSD(60_000_000), cycles.Items[0].Amount)
 	})
 
-	t.Run("OR-J14-S205/an-hourly-renewal-a-late-pass-misses-renews-within-its-grace-and-catches-up", func(t *testing.T) {
+	t.Run("OR-J14-S205/an-hourly-renewal-a-late-pass-misses-renews-within-its-grace-and-catches-up-and-an-operator-charges-or-ends-what-elapsed", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t, 1)
 		due := *sub.CurrentPeriodEndsAt
 		fleet := quietFleet(t, a.world)
@@ -224,6 +225,84 @@ func TestRenewalAgreements(t *testing.T) {
 		after, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		sameInstant(t, next, *after.CurrentPeriodEndsAt)
+
+		staff := consoleStaff(t, a, "renewal-recovery", billing.MerchantConfigManage, billing.MerchantCustomerManage)
+		require.NoError(t, fleet.QueuePause(t.Context(), queueBilling, nil))
+		now := a.clock.Now()
+		params := billing.IncidentActionParams{Reason: "resume billing from today", Expect: ptr(1)}
+		status, raw := actOn(t, a, staff, stalled[0].ID, incidents.ActionChargeFromNow, params)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var approved billing.IncidentActionResult
+		require.NoError(t, json.Unmarshal(raw, &approved))
+		require.Len(t, approved.Done, 1)
+		require.Equal(t, billing.IncidentActionCompleted, approved.Done[0].Outcome)
+		require.Empty(t, approved.Done[0].Operations)
+		reanchored, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+		require.NoError(t, err)
+		sameInstant(t, now, *reanchored.CurrentPeriodEndsAt)
+		require.Len(t, p.effects(t), 5, "approval itself sends nothing")
+		facts, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{string(billing.HostEventSubscriptionRenewed)}, Limit: 100})
+		require.NoError(t, err)
+		require.Len(t, facts.Data, 4, "approval itself records no paid renewal")
+
+		require.NoError(t, fleet.QueueResume(t.Context(), queueBilling, nil))
+		require.False(t, runPass(t, fleet))
+		periodStartsAt(now)
+		renewed, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+		require.NoError(t, err)
+		sameInstant(t, now.Add(time.Hour), *renewed.CurrentPeriodEndsAt)
+		require.EqualValues(t, 1000, lastCharge(t, p, 6))
+		require.Empty(t, incidentItems(t, a.alpha, stalled[0].ID))
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.RenewalStalled, incidents.RenewalRefused, ""))
+
+		params.Expect, params.Items = nil, []string{sub.ID.UUID().String()}
+		status, raw = actOn(t, a, staff, stalled[0].ID, incidents.ActionChargeFromNow, params)
+		require.Equal(t, http.StatusConflict, status, "the resolved incident takes no second approval: %s", raw)
+		require.False(t, runPass(t, fleet))
+		require.Len(t, p.effects(t), 6)
+
+		b, p2, other := purchasedMembership(t, 1)
+		fleet2 := quietFleet(t, b.world)
+		b.clock.advanceTo(other.CurrentPeriodEndsAt.Add(3 * time.Hour))
+		require.False(t, runPass(t, fleet2))
+		stuck := incidentsOf(t, b.alpha, incidents.RenewalStalled, incidents.RenewalRefused, "")
+		require.Len(t, stuck, 1)
+		accessParams := billing.CheckEntitlementsParams{CustomerID: other.CustomerID, Entitlements: []string{"membership:paid"}}
+		access, err := b.alpha.Entitlements().Check(t.Context(), accessParams)
+		require.NoError(t, err)
+		require.True(t, access.Entitlements["membership:paid"], "the stalled renewal keeps access")
+		staleKey := uuid.NewString()
+		raised(t, b, incidents.Incident{Type: incidents.RenewalStalled, Subject: incidents.RenewalRefused}, incidents.Item{Key: staleKey})
+		staff = consoleStaff(t, b, "renewal-recovery", billing.MerchantConfigManage, billing.MerchantCustomerManage)
+		params = billing.IncidentActionParams{Reason: "end the elapsed renewal", Expect: ptr(1)}
+		status, raw = actOn(t, b, staff, stuck[0].ID, incidents.ActionEndSubscription, params)
+		require.Equal(t, http.StatusConflict, status, string(raw))
+		require.Contains(t, string(raw), `"code":"expected_count_mismatch"`)
+		require.Contains(t, string(raw), `"count":2`)
+		require.Equal(t, billing.SubscriptionActive, statusOf(t, b.alpha, other.ID))
+
+		params.Expect = ptr(2)
+		status, raw = actOn(t, b, staff, stuck[0].ID, incidents.ActionEndSubscription, params)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var ended billing.IncidentActionResult
+		require.NoError(t, json.Unmarshal(raw, &ended))
+		require.Len(t, ended.Done, 2)
+		outcomes := map[string]billing.IncidentActionOutcome{}
+		for _, d := range ended.Done {
+			outcomes[d.Key] = d.Outcome
+			require.Empty(t, d.Operations)
+		}
+		require.Equal(t, billing.IncidentActionCompleted, outcomes[other.ID.UUID().String()])
+		require.Equal(t, billing.IncidentActionSkipped, outcomes[staleKey])
+		canceled, err := b.alpha.Subscriptions().Get(t.Context(), other.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.SubscriptionEnded, canceled.Status)
+		require.Equal(t, billing.SubStatusMerchantCancel, *canceled.SubStatus)
+		sameInstant(t, b.clock.Now(), *canceled.EndedAt)
+		access, err = b.alpha.Entitlements().Check(t.Context(), accessParams)
+		require.NoError(t, err)
+		require.False(t, access.Entitlements["membership:paid"])
+		require.Len(t, p2.effects(t), 1)
 	})
 }
 

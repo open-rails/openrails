@@ -162,7 +162,7 @@ func Changed(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscriptio
 	if err := mrrhistory.Record(ctx, q, old, s, mrrhistory.Who{Origin: by.Origin, Actor: by.Actor, Reason: by.CancelReason}); err != nil {
 		return err
 	}
-	if err := recordHostEvents(ctx, q, old, s); err != nil {
+	if err := recordHostEvents(ctx, q, old, s, by.Decision); err != nil {
 		return err
 	}
 	if old == nil {

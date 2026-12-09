@@ -186,10 +186,11 @@ type ResolveIncidentParams struct {
 }
 
 // IncidentActionParams approves one of an incident's actions, saying why.
-// Items names the items it acts on (none: the incident's one open item);
-// Operations the operations a hold holds, for release_held and discard_held.
-// Naming none, either acts on every operation the hold holds, which must
-// number Expect (the incident's evidence counts them as operations).
+// Items names the items it acts on. With no Items, charge_from_now and
+// end_subscription accept Expect to act on every open item. With neither,
+// an item action acts on the incident's one open item.
+// Operations names the operations for release_held and discard_held. With
+// no Operations, they act on every held operation, which must number Expect.
 type IncidentActionParams struct {
 	Reason     string                `json:"reason"`
 	Items      []string              `json:"items,omitzero"`
@@ -231,6 +232,6 @@ const (
 // already stopped); nothing was sent.
 const CodeIncidentFactsMoved ErrorCode = "incident_facts_moved"
 
-// CodeExpectedCountMismatch: a release or discard naming no operations found
-// another number held than its expect; it acted on none.
+// CodeExpectedCountMismatch: an action on every open item or held operation
+// found a different count than expected and acted on none.
 const CodeExpectedCountMismatch ErrorCode = "expected_count_mismatch"

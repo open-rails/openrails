@@ -64,6 +64,8 @@ func SubscriptionCollectionKey(id uuid.UUID, previousPeriodEnd time.Time, attemp
 	return fmt.Sprintf("%s:%s:%s:attempt-%d", TypeSubscriptionCollection, id, previousPeriodEnd.UTC().Format(time.RFC3339Nano), attempt)
 }
 
+var ErrRenewalElapsed = errors.New("the renewal period and its grace elapsed; automatic collection requires operator reconciliation")
+
 // SelectEngineRenewalPeriod preserves the original due period through a short
 // outage, admitted until EngineRenewalAdmissionEnd. Past it, recovery requires
 // an explicit decision; a due scan must not silently reset the billing schedule
@@ -81,7 +83,7 @@ func SelectEngineRenewalPeriod(terms RenewalTerms, status models.SubscriptionSta
 		return terms, err
 	}
 	if !end.After(admittedAt) {
-		return terms, errors.New("the renewal period and its grace elapsed; automatic collection requires operator reconciliation")
+		return terms, ErrRenewalElapsed
 	}
 	return terms, nil
 }

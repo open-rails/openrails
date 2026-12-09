@@ -188,6 +188,13 @@ func TestCalendarRenewalFromStoredAnchor(t *testing.T) {
 		require.True(t, renew(t, anchor, day(2026, time.August, 28), 3).PeriodEnd.Equal(day(2026, time.November, 28)))
 	})
 
+	t.Run("an operator reanchor starts a full cycle at the new boundary", func(t *testing.T) {
+		jan31, apr7 := day(2026, time.January, 31), day(2026, time.April, 7)
+		anchor, err := calendarAnchor(sub(&apr7, jan31, apr7), 1)
+		require.NoError(t, err)
+		require.True(t, renew(t, anchor, apr7, 1).PeriodEnd.Equal(day(2026, time.May, 7)))
+	})
+
 	t.Run("an annual cadence anchored on Feb 28 spans the leap day", func(t *testing.T) {
 		feb28 := day(2027, time.February, 28)
 		terms := renew(t, feb28, day(2028, time.February, 28), 12)

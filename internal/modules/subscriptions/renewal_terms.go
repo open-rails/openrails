@@ -678,7 +678,8 @@ func calendarAnchor(sub *models.Subscription, months int) (time.Time, error) {
 		next, err := calendarutil.NextBoundary(anchor, start.UTC(), months)
 		return err == nil && next.Equal(end.UTC())
 	}
-	if a := sub.CalendarAnchorAt; a != nil && on(a.UTC()) {
+	// An operator re-anchor starts the calendar at the next renewal boundary.
+	if a := sub.CalendarAnchorAt; a != nil && (a.Equal(*end) || on(a.UTC())) {
 		return a.UTC(), nil
 	}
 	if on(start.UTC()) {

@@ -21137,7 +21137,7 @@
           "merchant_config"
         ],
         "operationId": "ActOnIncident",
-        "description": "ActOnIncident approves one of the open incident's actions (its actions list them), saying why (params.Reason): refund_charge, cancel_and_refund, cancel_provider_schedule, revoke_access and grant_access act on the items params.Items names (none: its one open item) and need merchant:customer:manage; cancel_operation on the operations its items name, release_held and discard_held on the operations a hold holds (those params.Operations names, else every one it holds, which must number params.Expect: expected_count_mismatch, acting on none, when they do not), and need merchant:pending-actions:manage. Each re-checks the facts it acts on first, re-reading the PSP for a refund or a schedule's stop, and refuses with incident_facts_moved, sending nothing, when they moved. Its provider work runs through provider_intents, admitted as the person's destructive action; each item records who approved it and clears once its work completes. A refund or cancel whose every operation failed may be approved again, sending operations of its own; while any may still run, approving it again answers them. Only a person signed in, or the in-process host, approves.",
+        "description": "ActOnIncident approves one of the open incident's actions (its actions list them), saying why (params.Reason): refund_charge, cancel_and_refund, cancel_provider_schedule, revoke_access and grant_access act on the items params.Items names (none: its one open item) and need merchant:customer:manage. On stalled engine renewals, charge_from_now passes over elapsed periods unbilled and schedules a renewal from now; end_subscription cancels as the merchant, ends access now and counts against the destructive breaker. Both need merchant:customer:manage, skip stale items and accept params.Expect with no params.Items to act on every open item (expected_count_mismatch acts on none and returns metadata.count). cancel_operation acts on the operations its items name, release_held and discard_held on the operations a hold holds (those params.Operations names, else every one it holds, which must number params.Expect: expected_count_mismatch, acting on none, when they do not), and need merchant:pending-actions:manage. Each re-checks the facts it acts on first, re-reading the PSP for a refund or a schedule's stop, and refuses with incident_facts_moved, sending nothing, when they moved. Its provider work runs through provider_intents, admitted as the person's destructive action; each item records who approved it and clears once its work completes. A refund or cancel whose every operation failed may be approved again, sending operations of its own; while any may still run, approving it again answers them. Only a person signed in, or the in-process host, approves.",
         "parameters": [
           {
             "name": "id",
@@ -45323,7 +45323,7 @@
     "expected_count_mismatch": {
       "status": 409,
       "type": "invalid_request_error",
-      "meaning": "A release or discard of every operation a hold holds found another number held than its expect; it acted on none. Read the incident again."
+      "meaning": "An action on every open item or held operation found a different count than expected and acted on none. Read the incident again."
     },
     "host_principal_invalid": {
       "status": 401,

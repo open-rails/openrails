@@ -522,7 +522,7 @@ var errorCodes = []ErrorCodeInfo{
 	// Incidents.
 	{CodeIncidentNotActionable, 422, invalid, "The incident's type offers no such action, its item names nothing the action can act on, it holds kept provider facts that only fixing their cause places (dismiss one with why), or it holds work that its cause clearing releases."},
 	{CodeIncidentActionFailed, 502, fault, "Running the incident's action failed; the incident stays open with the error as its reason."},
-	{CodeExpectedCountMismatch, 409, invalid, "A release or discard of every operation a hold holds found another number held than its expect; it acted on none. Read the incident again."},
+	{CodeExpectedCountMismatch, 409, invalid, "An action on every open item or held operation found a different count than expected and acted on none. Read the incident again."},
 	{CodeIncidentFactsMoved, 409, invalid, "Re-checked before it ran, the incident's facts no longer hold (a charge already refunded or disputed at the PSP, a schedule already stopped, a subscription live again); nothing was sent. The incident resolves as its next read finds it."},
 
 	// Merchant configuration and PSPs.
