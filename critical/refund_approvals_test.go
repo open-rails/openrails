@@ -129,7 +129,7 @@ func (p *nmiJournal) refundedTotal(t *testing.T) int64 {
 // refundsRun runs the queued provider operations until NMI gave back cents.
 func refundsRun(t *testing.T, a *authorityWorld, p *nmiJournal, cents int64) {
 	t.Helper()
-	fleet := startFleet(t, a.world)
+	fleet := quietFleet(t, a.world)
 	eventually(t, func() bool {
 		wakeJobs(t, fleet, "openrails.provider_operation")
 		return p.refundedTotal(t) == cents
