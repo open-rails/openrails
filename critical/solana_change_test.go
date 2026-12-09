@@ -148,6 +148,19 @@ func TestSolanaPlanChanges(t *testing.T) {
 		s := newSolanaWorld(t, true)
 		_, sub := s.subscribe(t)
 		gold := s.planTier(t, sub, "gold", 3, amount("40 USD"), 336)
+		for _, body := range []map[string]any{{"quantity": 2}, {"price_id": gold.ID}} {
+			for _, id := range []billing.SubscriptionID{sub.ID, billing.SubscriptionID(uuid.New())} {
+				status, raw := s.request(t, http.MethodPost, "/v1/me/subscriptions/"+id.String()+"/change", s.bobToken, body, map[string]string{"Idempotency-Key": "non-owner-change"})
+				require.Equal(t, http.StatusNotFound, status, string(raw))
+				var response struct {
+					Error billing.ErrorDetails `json:"error"`
+				}
+				require.NoError(t, json.Unmarshal(raw, &response))
+				require.Equal(t, billing.CodeResourceNotFound, response.Error.Code)
+				require.Equal(t, "subscription not found", response.Error.Message)
+				require.Equal(t, ptr("subscription"), response.Error.Param)
+			}
+		}
 		fleet := startFleet(t, s.world)
 		settleOperations(t, fleet)
 
