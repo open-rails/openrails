@@ -10,6 +10,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/reconcile/recommend"
 	"github.com/open-rails/openrails/internal/shared/cadence"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -92,9 +93,14 @@ func makePS1(provider Provider, r *RemoteSubscription, idx *localIndex, planIdx 
 		Severity:          SeverityCritical,
 		Status:            FindingStatusAdminRequired,
 		RequiresAdmin:     true,
+		LocalEvidence:     map[string]any{"drift_class": string(DriftClassUnlinkedProviderSchedule)},
 		RemoteEvidence:    remoteEv,
-		RecommendedAction: "the rail is billing a subscription OpenRails does not know; investigate and either import it locally or cancel it at the rail (remote action, admin-only). Advisory runs never auto-create",
+		RecommendedAction: "the rail is billing a subscription OpenRails does not know; adopt it locally (adopt_or_revive), stop it at the provider (cancel_provider_schedule), or dismiss this record",
 	}
+	recommend.NewOffers(recommend.ActionAdoptOrRevive, map[string]recommend.ActionOffer{
+		recommend.ActionAdoptOrRevive:          recommend.AdoptOrReviveParams(billing.SubscriptionID{}, billing.PSPID{}, r.RailSubscriptionID),
+		recommend.ActionCancelProviderSchedule: recommend.CancelProviderScheduleParams(billing.PSPID{}, r.RailSubscriptionID, billing.SubscriptionID{}),
+	}).Apply(f.LocalEvidence)
 	// Email fallback: surface candidates so the admin sees the likely owner,
 	// but never auto-link (zero or multiple matches = human decision).
 	if email := strings.ToLower(strings.TrimSpace(r.Email)); email != "" {
@@ -108,7 +114,7 @@ func makePS1(provider Provider, r *RemoteSubscription, idx *localIndex, planIdx 
 					"rail_subscription_id": c.RailSubscriptionID,
 				})
 			}
-			f.LocalEvidence = map[string]any{"email_candidates": matches}
+			f.LocalEvidence["email_candidates"] = matches
 			if len(candidates) == 1 {
 				f.RecommendedAction = "the rail bills a subscription unknown locally, but exactly one local subscription shares its email (see local_evidence); verify and link/import manually, or re-run fix (enforce materializes resolvable PS-1s)"
 			}
@@ -263,13 +269,18 @@ func compareStatuses(provider Provider, snap *RemoteSnapshot, s *LocalSubscripti
 	case localLive && remoteDead:
 		// PS-2: rail terminated it, local still bills/grants. Decider:
 		// provider-confirmed dead → cancel-with-certainty.
+		localEv := localSubEvidence(s)
+		localEv["drift_class"] = string(DriftClassProviderEnded)
+		recommend.Single(recommend.ActionAdoptOrRevive, recommend.AdoptOrReviveParams(
+			billing.SubscriptionID(s.ID), billing.PSPID{}, s.RailSubscriptionID,
+		)).Apply(localEv)
 		f := Finding{
 			Provider:          provider,
 			Type:              FindingLocalActiveRemoteDead,
 			SubjectKey:        s.ID.String(),
 			Severity:          SeverityHigh,
 			Status:            FindingStatusReconcileRequired,
-			LocalEvidence:     localSubEvidence(s),
+			LocalEvidence:     localEv,
 			RemoteEvidence:    remoteSubEvidence(r),
 			RecommendedAction: "rail reports this subscription " + string(r.Status) + "; enforce cancels it locally and revokes its subscription-sourced entitlements",
 			Apply:             decideApply(s, snap, now, opts),
@@ -287,19 +298,25 @@ func compareStatuses(provider Provider, snap *RemoteSnapshot, s *LocalSubscripti
 
 	case !localLive && remoteLive(r.Status):
 		// PS-3 (inverse direction): local says dead, rail still bills.
-		// Never auto-resurrect a locally-terminated subscription; this is
-		// either a recorded-but-unexecuted delete (intent annotation) or an
-		// orphan the admin must cancel AT the rail.
+		// Never auto-resurrect a locally-terminated subscription; operator
+		// chooses Match PSP (adopt_or_revive) or Match Local (cancel_provider_schedule).
+		localEv := localSubEvidence(s)
+		localEv["drift_class"] = string(DriftClassStillBillingCanceledSolo)
+		subID := billing.SubscriptionID(s.ID)
+		recommend.NewOffers(recommend.ActionCancelProviderSchedule, map[string]recommend.ActionOffer{
+			recommend.ActionAdoptOrRevive:          recommend.AdoptOrReviveParams(subID, billing.PSPID{}, s.RailSubscriptionID),
+			recommend.ActionCancelProviderSchedule: recommend.CancelProviderScheduleParams(billing.PSPID{}, s.RailSubscriptionID, subID),
+		}).Apply(localEv)
 		f := Finding{
 			Provider:          provider,
-			Type:              FindingStatusMismatch,
+			Type:              FindingOrphanedSchedule,
 			SubjectKey:        s.ID.String(),
 			Severity:          SeverityMedium,
 			Status:            FindingStatusAdminRequired,
 			RequiresAdmin:     true,
-			LocalEvidence:     localSubEvidence(s),
+			LocalEvidence:     localEv,
 			RemoteEvidence:    remoteSubEvidence(r),
-			RecommendedAction: "subscription is terminated locally but the rail still bills it; cancel it AT the rail (remote action, admin-only)",
+			RecommendedAction: "subscription is terminated locally but the rail still bills it; stop it at the provider (cancel_provider_schedule) or revive it locally (adopt_or_revive)",
 		}
 		switch intent := deletionIntent(s); {
 		case intent != nil:
@@ -310,7 +327,7 @@ func compareStatuses(provider Provider, snap *RemoteSnapshot, s *LocalSubscripti
 		case s.CollectionPolicy != models.CollectionPolicyProvider:
 			// OpenRails owns this schedule: a person stops it at the rail.
 			f.Type = FindingOrphanedSchedule
-			f.RecommendedAction = "subscription ended locally but its OpenRails-owned schedule still bills at the rail; cancel_provider_schedule stops it"
+			f.RecommendedAction = "subscription ended locally but its OpenRails-owned schedule still bills at the rail; cancel_provider_schedule stops it or adopt_or_revive revives it locally"
 		case ccbillLapseInDoubt(provider, s, now):
 			// Possibly a forged CCBill callback; alert only.
 			f.Severity = SeverityCritical
@@ -432,15 +449,22 @@ func compareScheduleTerms(provider Provider, idx *localIndex, planIdx map[string
 	}
 	remote := remoteSubEvidence(r)
 	remote["drift"] = drift
+	localEv := localSubEvidence(s)
+	localEv["drift_class"] = string(DriftClassTermsMismatch)
+	subID := billing.SubscriptionID(s.ID)
+	recommend.NewOffers(recommend.ActionAdoptOrRevive, map[string]recommend.ActionOffer{
+		recommend.ActionAdoptOrRevive:          recommend.AdoptOrReviveParams(subID, billing.PSPID{}, s.RailSubscriptionID),
+		recommend.ActionCancelProviderSchedule: recommend.CancelProviderScheduleParams(billing.PSPID{}, s.RailSubscriptionID, subID),
+	}).Apply(localEv)
 	return &Finding{
 		Provider:          provider,
 		Type:              FindingProviderScheduleDrift,
 		SubjectKey:        s.ID.String(),
 		Severity:          SeverityHigh,
 		Status:            FindingStatusRequiresReview,
-		LocalEvidence:     localSubEvidence(s),
+		LocalEvidence:     localEv,
 		RemoteEvidence:    remote,
-		RecommendedAction: "the provider-owned schedule changed at the provider (" + strings.Join(driftFields(drift), ", ") + "); confirm the change with the customer and correct the catalog or the schedule — OpenRails never edits a provider-owned schedule on its own",
+		RecommendedAction: "the provider-owned schedule changed at the provider (" + strings.Join(driftFields(drift), ", ") + "); adopt the provider's terms locally (adopt_or_revive), stop the schedule (cancel_provider_schedule), or dismiss",
 	}
 }
 

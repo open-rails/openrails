@@ -118,7 +118,7 @@ func Record(ctx context.Context, d *db.DB, bill Bill, now time.Time) (Result, er
 	if err != nil {
 		return result, err
 	}
-	// A subscription's overpaid bill is converge's (billing.duplicate
+	// A subscription's overpaid bill is converge's (drift.duplicate_billing
 	// "charge"): one incident per cause.
 	if bill.SubscriptionID == nil && captured > result.Invoice.Total {
 		evidence, _ := json.Marshal(map[string]any{"invoice_id": billing.InvoiceID(result.Invoice.ID).String(), "currency": bill.Currency,
@@ -144,16 +144,16 @@ func Record(ctx context.Context, d *db.DB, bill Bill, now time.Time) (Result, er
 			incidents.WithinRefundWindow(result.Payment.OccurredAt, now) {
 			cancelType := models.DerefStr(sub.CancelType)
 			ev := map[string]any{
-				"customer_id":         billing.CustomerID(result.Payment.CustomerID).String(),
-				"subscription_id":     billing.SubscriptionID(*bill.SubscriptionID).String(),
-				"payment_id":          billing.PaymentID(result.Payment.ID).String(),
-				"invoice_id":          billing.InvoiceID(result.Invoice.ID).String(),
-				"amount":              strconv.FormatInt(result.Payment.Amount, 10),
-				"currency":            result.Payment.Currency,
-				"charged_at":          result.Payment.OccurredAt.UTC().Format(time.RFC3339),
-				"cancel_type":         cancelType,
-				recommend.EvidenceKey: recommend.RefundChargeRec(billing.PaymentID(result.Payment.ID), 0, billing.RefundChargedAfterCancel).Map(),
+				"customer_id":     billing.CustomerID(result.Payment.CustomerID).String(),
+				"subscription_id": billing.SubscriptionID(*bill.SubscriptionID).String(),
+				"payment_id":      billing.PaymentID(result.Payment.ID).String(),
+				"invoice_id":      billing.InvoiceID(result.Invoice.ID).String(),
+				"amount":          strconv.FormatInt(result.Payment.Amount, 10),
+				"currency":        result.Payment.Currency,
+				"charged_at":      result.Payment.OccurredAt.UTC().Format(time.RFC3339),
+				"cancel_type":     cancelType,
 			}
+			recommend.RefundChargeOffer(billing.PaymentID(result.Payment.ID), 0, billing.RefundChargedAfterCancel).Apply(ev)
 			if validCanceled := incidents.ValidCanceledAt(sub.StartedAt, sub.CanceledAt); validCanceled != nil {
 				ev["canceled_at"] = validCanceled.UTC().Format(time.RFC3339)
 			}

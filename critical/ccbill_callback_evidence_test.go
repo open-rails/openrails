@@ -140,7 +140,7 @@ func (c *callbackEvidence) unconfirmed(t *testing.T) []billing.Incident {
 
 func (c *callbackEvidence) mismatches(t *testing.T) []billing.Incident {
 	t.Helper()
-	page, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), c.alpha, "ListIncidents", billing.IncidentListParams{Type: incidents.PullSubscriptionMismatch})
+	page, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), c.alpha, "ListIncidents", billing.IncidentListParams{Type: incidents.DriftStillBillingCanceled})
 	require.NoError(t, err)
 	return page.Items
 }
@@ -204,7 +204,7 @@ func TestCCBillCallbackEvidence(t *testing.T) {
 		open, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), c.alpha, "ListIncidents", billing.IncidentListParams{})
 		require.NoError(t, err)
 		for _, f := range open.Items {
-			require.NotEqual(t, incidents.BillingDuplicate, f.Type, "no second charge: %+v", f)
+			require.NotEqual(t, incidents.DriftDuplicateBilling, f.Type, "no second charge: %+v", f)
 			require.NotEqual(t, incidents.PullChargeAfterCancel, f.Type, "nothing to refund: %+v", f)
 		}
 	})

@@ -113,9 +113,10 @@ type itemAction struct {
 }
 
 var itemActions = map[incidents.Action]itemAction{
+	incidents.ActionAdoptOrRevive:          {(*Service).adoptOrRevive, true, true},
 	incidents.ActionRefundCharge:           {(*Service).refundCharge, true, false},
 	incidents.ActionCancelAndRefund:        {(*Service).cancelAndRefund, true, false},
-	incidents.ActionCancelProviderSchedule: {(*Service).cancelProviderSchedule, false, false},
+	incidents.ActionCancelProviderSchedule: {(*Service).cancelProviderSchedule, true, false},
 	incidents.ActionRevokeAccess:           {(*Service).revokeAccess, true, true},
 	incidents.ActionGrantAccess:            {(*Service).grantAccess, true, true},
 	incidents.ActionCancelOperation:        {(*Service).cancelOperation, false, true},
@@ -158,8 +159,8 @@ func (s *Service) actOnItems(ctx context.Context, row gen.BillingIncident, mid u
 			return nil, api.Coded(billing.CodeInvalidParam, "the incident holds no open item "+item.Key).WithParam("items")
 		}
 		params, recommended := itemParams(row, item, action)
-		if actionRecommended(row, act, action) && !recommended {
-			return nil, api.Coded(billing.CodeIncidentNotActionable, "item "+item.Key+" recommends no "+string(action)+"; nothing was sent").WithParam("items")
+		if act.recommended && !recommended {
+			return nil, api.Coded(billing.CodeIncidentNotActionable, "item "+item.Key+" offers no "+string(action)+"; nothing was sent").WithParam("items")
 		}
 		if works[i], err = act.check(s, ctx, row, item, params, reason); err != nil {
 			return nil, s.refuseAction(ctx, row, mid, action, actor, item.Key, err, false, nil)
@@ -422,7 +423,7 @@ func ItemOffers(row gen.BillingIncident, item gen.BillingIncidentItem, retry boo
 		if !built || item.Action != nil && !retryable[action] {
 			continue
 		}
-		if _, recommended := itemParams(row, item, action); actionRecommended(row, act, action) && !recommended {
+		if _, recommended := itemParams(row, item, action); act.recommended && !recommended {
 			continue
 		}
 		out = append(out, string(action))
@@ -430,21 +431,10 @@ func ItemOffers(row gen.BillingIncident, item gen.BillingIncidentItem, retry boo
 	return out
 }
 
-// actionRecommended reports whether action on row requires a matching item
-// recommendation: cancel_provider_schedule requires a duplicate-subscription
-// recommendation on billing.duplicate (so charge/ownership items do not offer
-// it) while remaining unrecommended on pull.subscription.orphaned_schedule.
-func actionRecommended(row gen.BillingIncident, act itemAction, action incidents.Action) bool {
-	if act.recommended {
-		return true
-	}
-	return row.Type == incidents.BillingDuplicate && action == incidents.ActionCancelProviderSchedule
-}
-
-// itemParams are the params of the item's own recommendation for action:
-// its body's, or the incident's evidence for the item that is the incident's
-// subject itself and has no body. False when it recommends no such action:
-// another item's recommendation is never this one's.
+// itemParams are the params of the item's own offered action: from its body's
+// actions map, or the incident's evidence for the item that is the incident's
+// subject itself and has no body. False when the item offers no such action:
+// another item's offers are never this one's.
 func itemParams(row gen.BillingIncident, item gen.BillingIncidentItem, action incidents.Action) (map[string]any, bool) {
 	raw := item.Body
 	if len(raw) == 0 && item.Key == incidents.SubjectKey(row) {
@@ -454,19 +444,15 @@ func itemParams(row gen.BillingIncident, item gen.BillingIncidentItem, action in
 	if len(raw) == 0 || json.Unmarshal(raw, &evidence) != nil {
 		return map[string]any{}, false
 	}
-	rec, ok := recommend.FromEvidence(evidence)
+	offers, ok := recommend.FromEvidence(evidence)
 	if !ok {
 		return map[string]any{}, false
 	}
-	matches := rec.Action == string(action) ||
-		(row.Type == incidents.BillingDuplicate && action == incidents.ActionCancelProviderSchedule && rec.Action == recommend.ActionCancelAndRefund)
-	if !matches {
+	params, ok := offers.Params(string(action))
+	if !ok {
 		return map[string]any{}, false
 	}
-	if rec.Params == nil {
-		rec.Params = map[string]any{}
-	}
-	return rec.Params, true
+	return params, true
 }
 
 // actOnHeld releases (approves) or discards (cancels) the operations a hold

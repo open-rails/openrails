@@ -571,7 +571,7 @@ func makePS6(provider Provider, t *RemoteTransaction, corr *correlator, payments
 		RemoteEvidence:    remoteTxnEvidence(t),
 		RecommendedAction: "chargeback received while the subscription is still active; revoke_access ends its access, or fight the dispute at the provider and dismiss",
 	}
-	f.LocalEvidence[recommend.EvidenceKey] = recommend.RevokeSubscriptionAccessRec(billing.SubscriptionID(sub.ID), billing.CustomerID(sub.CustomerID)).Map()
+	recommend.RevokeSubscriptionAccessOffer(billing.SubscriptionID(sub.ID), billing.CustomerID(sub.CustomerID)).Apply(f.LocalEvidence)
 	return f, true
 }
 

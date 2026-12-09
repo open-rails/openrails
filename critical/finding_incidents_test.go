@@ -333,7 +333,7 @@ func TestFindingIncidents(t *testing.T) {
 		require.Equal(t, 2, incidentNoticeJobs(t, fleet, id), "the new sighting is told")
 
 		// A dismissed pull incident stays dismissed while reads see it.
-		pull := incidents.Incident{Type: incidents.PullSubscriptionDrift, Subject: "sub-A"}
+		pull := incidents.Incident{Type: incidents.DriftTermsMismatch, Subject: "sub-A"}
 		raise(t, a.world, database, pull)
 		pullID := onlyIncident(t, a.world, pull.Type).ID
 		_, err = invoke[*billing.Incident](t.Context(), a.alpha, "DismissIncident", pullID, billing.DismissIncidentParams{Reason: "keep these terms"})

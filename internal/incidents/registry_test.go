@@ -92,13 +92,13 @@ func TestEveryRaisedTypeIsRegistered(t *testing.T) {
 			return err
 		}
 		ast.Inspect(f, func(n ast.Node) bool {
-			// A pull.* type is declared where its pass raises it.
+			// A pull.* or drift.* type is declared where its pass raises it.
 			if vs, ok := n.(*ast.ValueSpec); ok {
 				for _, v := range vs.Values {
 					if lit, ok := v.(*ast.BasicLit); ok && lit.Kind == token.STRING {
-						if s, _ := strconv.Unquote(lit.Value); strings.HasPrefix(s, "pull.") && !strings.Contains(s, "*") {
+						if s, _ := strconv.Unquote(lit.Value); (strings.HasPrefix(s, "pull.") || strings.HasPrefix(s, "drift.")) && !strings.Contains(s, "*") {
 							if _, ok := Lookup(s); !ok {
-								t.Errorf("%s declares unregistered pull type %q", fset.Position(lit.Pos()), s)
+								t.Errorf("%s declares unregistered pull/drift type %q", fset.Position(lit.Pos()), s)
 							}
 						}
 					}

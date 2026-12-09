@@ -5,7 +5,7 @@
 -- name: ListActionablePullIncidents :many
 SELECT * FROM billing.incidents
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid
-  AND type LIKE 'pull.%' AND state <> 'resolved'
+  AND (type LIKE 'pull.%' OR type LIKE 'drift.%') AND state <> 'resolved'
 ORDER BY type, subject;
 
 -- pull.* incidents of the given state-roster types absent from the
@@ -22,6 +22,7 @@ FROM (
       AND f.state <> 'resolved'
       AND f.last_seen_run IS DISTINCT FROM sqlc.arg(run_id)
       AND f.type = ANY (sqlc.arg(types)::text[])
+      AND COALESCE(f.evidence->'local'->>'class', '') = ''
       AND NOT EXISTS (
           SELECT 1 FROM billing.incident_items i
           WHERE i.incident_id = f.id AND i.cleared_at IS NULL AND i.acted_by IS NOT NULL

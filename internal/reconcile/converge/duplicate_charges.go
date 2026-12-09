@@ -136,7 +136,7 @@ func duplicateChargeFindings(d chargedPeriod) []ConvergeFinding {
 			if extra < c.Net {
 				amount = extra
 			}
-			ev[recommend.EvidenceKey] = recommend.RefundChargeRec(pay, amount, billing.RefundDuplicate).Map()
+			recommend.RefundChargeOffer(pay, amount, billing.RefundDuplicate).Apply(ev)
 		} else {
 			action = fmt.Sprintf("Payment %s charged bill %s of subscription %s (%q) again: %s of it is past the bill's %s. CCBill refunds are made at CCBill: refund it there, then dismiss this record.",
 				pay, d.bill, subID, d.productKey, moneyutil.FormatAmount(extra, d.currency), moneyutil.FormatAmount(d.total, d.currency))

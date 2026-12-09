@@ -2,6 +2,7 @@ package ccbill
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -70,6 +71,24 @@ func (*CCBillCancelAdapter) Rail() string { return string(models.RailCCBill) }
 // locally canceled. Re-checked at execution time so a reactivation between
 // enqueue and drain can never cancel a live subscription remotely.
 func (h *CCBillCancelAdapter) CheckRelevance(ctx context.Context, intent gen.BillingAction) (intents.Relevance, error) {
+	if intent.SubscriptionID == nil {
+		psid, err := unlinkedCCBillCancelTarget(intent)
+		if err != nil {
+			return intents.SupersededBy(err.Error()), nil
+		}
+		if h.DB != nil && intent.PspID != nil {
+			sub, err := h.DB.Gen(ctx).GetSubscriptionByPSPSubID(ctx, gen.GetSubscriptionByPSPSubIDParams{
+				MerchantID: intent.MerchantID, PspID: *intent.PspID, Rail: string(models.RailCCBill), RailSubscriptionID: psid,
+			})
+			if err == nil && models.SubscriptionStatus(sub.Status).Live() {
+				return intents.SupersededBy("unlinked schedule was adopted as a live local subscription"), nil
+			}
+			if err != nil && !db.IsNotFound(err) {
+				return intents.Relevance{}, err
+			}
+		}
+		return intents.StillRelevant(), nil
+	}
 	sub, err := h.loadSubscription(ctx, intent)
 	if err != nil {
 		if db.IsNotFound(err) {
@@ -92,11 +111,19 @@ func (h *CCBillCancelAdapter) Execute(ctx context.Context, intent gen.BillingAct
 		return intents.ParkedBeforeEffect("ccbill datalink client is read-only (readonly write posture)")
 	}
 
-	sub, err := h.loadSubscription(ctx, intent)
-	if err != nil {
-		return intents.Retryable("load subscription: " + err.Error())
+	var psid string
+	if intent.SubscriptionID == nil {
+		psid, err = unlinkedCCBillCancelTarget(intent)
+		if err != nil {
+			return intents.ParkedBeforeEffect(err.Error())
+		}
+	} else {
+		sub, err := h.loadSubscription(ctx, intent)
+		if err != nil {
+			return intents.Retryable("load subscription: " + err.Error())
+		}
+		psid = strings.TrimSpace(sub.RailSubscriptionID)
 	}
-	psid := strings.TrimSpace(sub.RailSubscriptionID)
 	if psid == "" {
 		// Nothing exists remotely to cancel.
 		return intents.Succeeded(map[string]any{"no_rail_subscription_id": true})
@@ -187,11 +214,20 @@ func (h *CCBillCancelAdapter) Verify(ctx context.Context, intent gen.BillingActi
 	if cerr != nil {
 		return intents.Ambiguous("ccbill rail not armable; cannot verify: " + cerr.Error())
 	}
-	sub, err := h.loadSubscription(ctx, intent)
-	if err != nil {
-		return intents.Ambiguous("load subscription: " + err.Error())
+	var psid string
+	if intent.SubscriptionID == nil {
+		var err error
+		psid, err = unlinkedCCBillCancelTarget(intent)
+		if err != nil {
+			return intents.Ambiguous("decode target: " + err.Error())
+		}
+	} else {
+		sub, err := h.loadSubscription(ctx, intent)
+		if err != nil {
+			return intents.Ambiguous("load subscription: " + err.Error())
+		}
+		psid = strings.TrimSpace(sub.RailSubscriptionID)
 	}
-	psid := strings.TrimSpace(sub.RailSubscriptionID)
 	if psid == "" {
 		return intents.Succeeded(map[string]any{"no_rail_subscription_id": true})
 	}
@@ -234,6 +270,18 @@ func verifiedEvidence(psid string, status ccbillint.SubscriptionStatusResult, vi
 		ev["provider_expires_at"] = exp.Format(time.RFC3339)
 	}
 	return ev
+}
+
+func unlinkedCCBillCancelTarget(intent gen.BillingAction) (string, error) {
+	var payload intents.CCBillCancelPayload
+	if err := json.Unmarshal(intent.Payload, &payload); err != nil {
+		return "", fmt.Errorf("decode ccbill cancel payload: %w", err)
+	}
+	psid := strings.TrimSpace(payload.RailSubscriptionID)
+	if psid == "" {
+		return "", fmt.Errorf("ccbill cancel intent has no rail_subscription_id")
+	}
+	return psid, nil
 }
 
 func (h *CCBillCancelAdapter) loadSubscription(ctx context.Context, intent gen.BillingAction) (*models.Subscription, error) {

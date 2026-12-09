@@ -30,7 +30,7 @@ func TestActOnIncidentValidationGuards(t *testing.T) {
 	openRow := gen.BillingIncident{
 		ID:         uuid.New(),
 		MerchantID: &mid,
-		Type:       incidents.BillingDuplicate,
+		Type:       incidents.DriftDuplicateBilling,
 		State:      incidents.StateOpen,
 	}
 
@@ -152,23 +152,23 @@ func TestItemOffersAndItemParams(t *testing.T) {
 	mid := uuid.New()
 	payID := billing.PaymentID(uuid.New()).String()
 	recBody, err := json.Marshal(map[string]any{
-		"recommendation": map[string]any{
-			"action": string(incidents.ActionRefundCharge),
-			"params": map[string]any{"refund_payment_id": payID},
+		"actions": map[string]any{
+			string(incidents.ActionRefundCharge): map[string]any{"refund_payment_id": payID},
 		},
+		"recommended_action": string(incidents.ActionRefundCharge),
 	})
 	require.NoError(t, err)
 
 	row := gen.BillingIncident{
 		ID:         uuid.New(),
 		MerchantID: &mid,
-		Type:       incidents.BillingDuplicate,
+		Type:       incidents.DriftDuplicateBilling,
 		State:      incidents.StateOpen,
 		Subject:    "dup-1",
 		Evidence:   recBody,
 	}
 
-	// Item with matching recommendation body offers refund_charge.
+	// Item with matching actions map offers refund_charge.
 	item := gen.BillingIncidentItem{Key: "item-1", Body: recBody}
 	require.Equal(t, []string{string(incidents.ActionRefundCharge)}, ItemOffers(row, item, false))
 
@@ -200,21 +200,24 @@ func TestItemOffersAndItemParams(t *testing.T) {
 	closedRow.State = incidents.StateDismissed
 	require.Empty(t, ItemOffers(closedRow, item, false))
 
-	// Duplicate-subscription billing.duplicate items offer both cancel_and_refund
-	// and cancel_provider_schedule (both fresh and on retry), passing the same
-	// recommendation params to cancel_provider_schedule; charge-refund items do
-	// not offer cancel_provider_schedule.
+	// Duplicate-subscription drift.duplicate_billing items offer both
+	// cancel_and_refund and cancel_provider_schedule (both fresh and on retry);
+	// charge-refund items do not offer cancel_provider_schedule.
 	dupSubID := billing.SubscriptionID(uuid.New()).String()
 	keptSubID := billing.SubscriptionID(uuid.New()).String()
 	dupRecBody, err := json.Marshal(map[string]any{
 		"local": map[string]any{
-			"recommendation": map[string]any{
-				"action": string(incidents.ActionCancelAndRefund),
-				"params": map[string]any{
+			"actions": map[string]any{
+				string(incidents.ActionCancelAndRefund): map[string]any{
+					"subscription_id":      dupSubID,
+					"kept_subscription_id": keptSubID,
+				},
+				string(incidents.ActionCancelProviderSchedule): map[string]any{
 					"subscription_id":      dupSubID,
 					"kept_subscription_id": keptSubID,
 				},
 			},
+			"recommended_action": string(incidents.ActionCancelAndRefund),
 		},
 	})
 	require.NoError(t, err)
@@ -235,17 +238,55 @@ func TestItemOffersAndItemParams(t *testing.T) {
 	require.Empty(t, ItemOffers(row, actedDupItem, false))
 	require.Equal(t, wantDupActions, ItemOffers(row, actedDupItem, true))
 
-	// PullOrphanedSchedule still offers cancel_provider_schedule without any
-	// recommendation in its body.
-	orphanRow := gen.BillingIncident{
+	// drift.still_billing_canceled symmetrically offers adopt_or_revive,
+	// cancel_provider_schedule, and cancel_and_refund; retry exposes only
+	// retryable provider-intent actions (excluding immediate adopt_or_revive).
+	soloSubID := billing.SubscriptionID(uuid.New()).String()
+	pspID := billing.PSPID(uuid.New()).String()
+	soloBody, err := json.Marshal(map[string]any{
+		"local": map[string]any{
+			"actions": map[string]any{
+				string(incidents.ActionAdoptOrRevive): map[string]any{
+					"subscription_id":      soloSubID,
+					"psp_id":               pspID,
+					"rail_subscription_id": "nmi_99",
+				},
+				string(incidents.ActionCancelProviderSchedule): map[string]any{
+					"subscription_id":      soloSubID,
+					"psp_id":               pspID,
+					"rail_subscription_id": "nmi_99",
+				},
+				string(incidents.ActionCancelAndRefund): map[string]any{
+					"subscription_id":      soloSubID,
+					"psp_id":               pspID,
+					"rail_subscription_id": "nmi_99",
+					"payment_ids":          []string{payID},
+				},
+			},
+			"recommended_action": string(incidents.ActionCancelAndRefund),
+		},
+	})
+	require.NoError(t, err)
+	soloRow := gen.BillingIncident{
 		ID:         uuid.New(),
 		MerchantID: &mid,
-		Type:       incidents.PullOrphanedSchedule,
+		Type:       incidents.DriftStillBillingCanceled,
 		State:      incidents.StateOpen,
-		Subject:    uuid.New().String(),
+		Subject:    "still_billing_canceled:" + uuid.NewString(),
 	}
-	orphanItem := gen.BillingIncidentItem{Key: orphanRow.Subject}
-	require.Equal(t, []string{string(incidents.ActionCancelProviderSchedule)}, ItemOffers(orphanRow, orphanItem, false))
+	soloItem := gen.BillingIncidentItem{Key: "subscription:" + uuid.NewString(), Body: soloBody}
+	require.Equal(t, []string{
+		string(incidents.ActionAdoptOrRevive),
+		string(incidents.ActionCancelProviderSchedule),
+		string(incidents.ActionCancelAndRefund),
+	}, ItemOffers(soloRow, soloItem, false))
+
+	actedSolo := string(incidents.ActionCancelProviderSchedule)
+	actedSoloItem := gen.BillingIncidentItem{Key: soloItem.Key, Body: soloBody, Action: &actedSolo}
+	require.Equal(t, []string{
+		string(incidents.ActionCancelProviderSchedule),
+		string(incidents.ActionCancelAndRefund),
+	}, ItemOffers(soloRow, actedSoloItem, true))
 }
 
 func TestParamParsingAndRefundHelpers(t *testing.T) {

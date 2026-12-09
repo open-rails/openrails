@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/incidents"
 )
 
 // FindingType is the PS-1..PS-9 pull discrepancy taxonomy.
@@ -17,15 +18,15 @@ const (
 	// OpenRails does not know. CRITICAL. Enforce materializes the local
 	// subscription when identity AND plan resolve unambiguously; ambiguous or
 	// unresolvable findings stay requires_review.
-	FindingRemoteSubMissingLocal FindingType = "pull.subscription.missing"
+	FindingRemoteSubMissingLocal FindingType = incidents.DriftUnlinkedSchedule
 	// FindingLocalActiveRemoteDead (PS-2): local says active/past_due, the
 	// rail says canceled/expired (on NMI: absent from the recurring
 	// report). Enforce: cancel locally + revoke subscription-sourced
 	// entitlements.
-	FindingLocalActiveRemoteDead FindingType = "pull.subscription.dead"
+	FindingLocalActiveRemoteDead FindingType = incidents.DriftProviderEnded
 	// FindingStatusMismatch (PS-3): statuses/periods disagree in a non-PS-2
 	// way. Enforce: adopt the rail's status + period timestamps.
-	FindingStatusMismatch FindingType = "pull.subscription.mismatch"
+	FindingStatusMismatch FindingType = incidents.DriftTermsMismatch
 	// FindingChargeMissingLocal (PS-4): a successful rail charge has no
 	// local payment record. Enforce: backfill billing.payments (+ entitlements
 	// when the charge's subscription period is current).
@@ -51,7 +52,7 @@ const (
 	// (local duplicates are schema-blocked), so it is a pull-plane finding.
 	// Always requires_review: the fix (cancel+refund at the rail) is remote
 	// and human.
-	FindingDuplicateSubscriptions FindingType = "pull.subscription.duplicate"
+	FindingDuplicateSubscriptions FindingType = incidents.DriftDuplicateBilling
 	// FindingEvidenceStale: a terminal cancel was withheld because its
 	// evidence predates this deployment's first pull of the merchant (or has
 	// no date), so nothing we observed corroborates it. The row parks as
@@ -71,7 +72,7 @@ const (
 	// longer bills what the local subscription records — its amount, plan,
 	// vault or paused state changed at the provider. Never acted on
 	// automatically; requires_review.
-	FindingProviderScheduleDrift FindingType = "pull.subscription.drift"
+	FindingProviderScheduleDrift FindingType = incidents.DriftTermsMismatch
 )
 
 // The entitlement check (derive.grant_effect.mismatch) and stuck-intent check
@@ -294,7 +295,6 @@ var stateRosterFindingTypes = []FindingType{
 	FindingOrphanedSchedule,
 	FindingPaymentMethodMismatch,
 	FindingDuplicateSubscriptions,
-	FindingProviderScheduleDrift,
 }
 
 // StateRosterFindingTypes are the finding types a completed read of a

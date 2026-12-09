@@ -279,7 +279,7 @@ func TestPerfParitySnapshots(t *testing.T) {
 		// Created exactly at edge 1 (base+1d), resolved exactly at edge 3 (base+3d).
 		insertInc(incidents.AccessUnjustified, "s2", "medium", false, base.Add(24*time.Hour), pt(base.Add(3*24*time.Hour)))
 		// Created and resolved strictly between edge 1 and edge 2 (must not appear at any edge!).
-		insertInc(incidents.BillingDuplicate, "s3", "low", true, base.Add(25*time.Hour), pt(base.Add(30*time.Hour)))
+		insertInc(incidents.DriftDuplicateBilling, "s3", "low", true, base.Add(25*time.Hour), pt(base.Add(30*time.Hour)))
 		// Resolved 1us after edge 2 (included at edge 2, excluded at edge 3).
 		insertInc(incidents.AccessMissing, "s4", "high", false, base.Add(12*time.Hour), pt(base.Add(2*24*time.Hour+time.Microsecond)))
 		// Ops-audience incident (must be excluded!).

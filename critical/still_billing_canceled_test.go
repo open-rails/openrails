@@ -140,7 +140,7 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 
 		// A dedicated critical billing.duplicate incident names the $23/mo
 		// schedule as the duplicate and keeps the older/cheaper $19/mo schedule.
-		found := incidentsOf(t, c.a.alpha, incidents.BillingDuplicate, stillBillingSubjectPrefix, "")
+		found := incidentsOf(t, c.a.alpha, incidents.DriftDuplicateBilling, stillBillingSubjectPrefix, "")
 		require.Len(t, found, 1, "one dedicated critical duplicate incident for the $23/mo schedule")
 		require.Equal(t, string(incidents.Critical), found[0].Severity)
 		require.Equal(t, stillBillingSubjectPrefix+newSub.UUID().String(), found[0].Subject)
@@ -154,13 +154,16 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 		require.Equal(t, true, local["kept_needs_revival"])
 		require.Equal(t, "latest", local["refund_scope"])
 		require.Equal(t, float64(1), local["refundable_count"])
-		rec := local["recommendation"].(map[string]any)
-		require.Equal(t, "cancel_and_refund", rec["action"])
-		recParams := rec["params"].(map[string]any)
+		require.Equal(t, "cancel_and_refund", local["recommended_action"])
+		actions := local["actions"].(map[string]any)
+		recParams := actions["cancel_and_refund"].(map[string]any)
 		require.Equal(t, newSub.String(), recParams["subscription_id"])
 		require.Equal(t, oldSub.String(), recParams["kept_subscription_id"])
 		require.Equal(t, "latest", recParams["refund_scope"])
 		require.NotEmpty(t, recParams["refund_payment_id"])
+		require.Contains(t, actions, "cancel_provider_schedule")
+		require.Contains(t, local, "blast_radius")
+		require.Contains(t, local, "local_subscription")
 
 		// Operator approves one-click cancel_and_refund.
 		armDestructive(t, c.a, true)
@@ -201,12 +204,12 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 
 		// Incident auto-resolved and stays resolved on re-converge.
 		eventually(t, func() bool {
-			return len(incidentsOf(t, c.a.alpha, incidents.BillingDuplicate, stillBillingSubjectPrefix, "")) == 0
+			return len(incidentsOf(t, c.a.alpha, incidents.DriftDuplicateBilling, stillBillingSubjectPrefix, "")) == 0
 		}, time.Minute, 200*time.Millisecond, "incident auto-resolves once cancel + refund succeed")
 		_, err = fleet.Insert(t.Context(), jobargs.CustomerConvergeArgs{MerchantID: c.a.alpha.MerchantID().UUID(), CustomerID: customer.UUID()}, nil)
 		require.NoError(t, err)
 		settle(t, fleet, "openrails.customer_converge")
-		require.Empty(t, incidentsOf(t, c.a.alpha, incidents.BillingDuplicate, stillBillingSubjectPrefix, ""))
+		require.Empty(t, incidentsOf(t, c.a.alpha, incidents.DriftDuplicateBilling, stillBillingSubjectPrefix, ""))
 	})
 
 	t.Run("OR-J15-S311/equal-priced-schedules-keep-older-and-first-click-cancels-newer-canceled-unknown-duplicate", func(t *testing.T) {
@@ -269,7 +272,7 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 		olderSub := subIDBySchedule(t, c, olderSched)
 		newerSub := subIDBySchedule(t, c, newerSched)
 
-		found := incidentsOf(t, c.a.alpha, incidents.BillingDuplicate, stillBillingSubjectPrefix, "")
+		found := incidentsOf(t, c.a.alpha, incidents.DriftDuplicateBilling, stillBillingSubjectPrefix, "")
 		require.Len(t, found, 1)
 		require.Equal(t, string(incidents.Critical), found[0].Severity)
 		require.Equal(t, stillBillingSubjectPrefix+newerSub.UUID().String(), found[0].Subject)
@@ -305,13 +308,13 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 		require.True(t, customerEntitled(t, c, customer))
 
 		eventually(t, func() bool {
-			return len(incidentsOf(t, c.a.alpha, incidents.BillingDuplicate, stillBillingSubjectPrefix, "")) == 0
+			return len(incidentsOf(t, c.a.alpha, incidents.DriftDuplicateBilling, stillBillingSubjectPrefix, "")) == 0
 		}, time.Minute, 200*time.Millisecond, "incident auto-resolves")
 		// Re-converge must NOT re-open the incident once provider_cancel succeeded.
 		_, err = fleet.Insert(t.Context(), jobargs.CustomerConvergeArgs{MerchantID: c.a.alpha.MerchantID().UUID(), CustomerID: customer.UUID()}, nil)
 		require.NoError(t, err)
 		settle(t, fleet, "openrails.customer_converge")
-		require.Empty(t, incidentsOf(t, c.a.alpha, incidents.BillingDuplicate, stillBillingSubjectPrefix, ""))
+		require.Empty(t, incidentsOf(t, c.a.alpha, incidents.DriftDuplicateBilling, stillBillingSubjectPrefix, ""))
 	})
 
 	t.Run("OR-J15-S312/solo-still-billing-canceled-unknown-revives-when-live-and-flags-missing-access-when-unrevivable", func(t *testing.T) {
@@ -379,17 +382,38 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 		// Let any follow-up converge triggered by psp_reads finish.
 		settle(t, fleet, "openrails.psp_reads", "openrails.customer_converge")
 
-		// Customer A: verified against NMI, revived to active, access restored, no open access.missing incident.
-		rowA := c.stored(t, claimed{schedule: schedA})
-		require.Equal(t, string(billing.SubscriptionActive), rowA.Status, "live solo canceled/unknown schedule revives to active")
-		require.Empty(t, rowA.CancelType)
-		require.Nil(t, rowA.Ended)
-		require.NotNil(t, rowA.Read)
-		require.True(t, customerEntitled(t, c, custA), "revived solo customer receives active product access")
-
+		// Customer A: verified against NMI (provider_schedules mirrors active,
+		// NOT silently auto-revived), surfaces critical drift.still_billing_canceled
+		// with symmetric adopt_or_revive / cancel_provider_schedule / cancel_and_refund;
+		// operator approves adopt_or_revive to revive locally and restore access.
 		subA := subIDBySchedule(t, c, schedA)
 		subB := subIDBySchedule(t, c, schedB)
-		require.Empty(t, incidentsOf(t, c.a.alpha, incidents.AccessMissing, stillBillingSubjectPrefix+subA.UUID().String(), ""))
+		rowA := c.stored(t, claimed{schedule: schedA})
+		require.Equal(t, string(billing.SubscriptionEnded), rowA.Status, "live solo canceled/unknown schedule is not silently auto-revived")
+		require.NotNil(t, rowA.Read)
+
+		soloDrift := incidentsOf(t, c.a.alpha, incidents.DriftStillBillingCanceled, stillBillingSubjectPrefix+subA.UUID().String(), "")
+		require.Len(t, soloDrift, 1, "live solo still-billing schedule surfaces critical drift.still_billing_canceled")
+		require.Equal(t, string(incidents.Critical), soloDrift[0].Severity)
+		soloItems, err := invoke[*billing.ListPage[billing.IncidentItem]](t.Context(), c.a.alpha, "ListIncidentItems", soloDrift[0].ID, billing.IncidentItemListParams{IncludeCleared: true})
+		require.NoError(t, err)
+		require.Len(t, soloItems.Items, 1)
+		require.Equal(t, []string{
+			string(incidents.ActionAdoptOrRevive),
+			string(incidents.ActionCancelProviderSchedule),
+			string(incidents.ActionCancelAndRefund),
+		}, soloItems.Items[0].Actions)
+
+		_, err = invoke[*billing.IncidentActionResult](t.Context(), ownerRemote(t, c.a), "ActOnIncident",
+			soloDrift[0].ID, incidents.ActionAdoptOrRevive,
+			billing.IncidentActionParams{Items: []string{soloItems.Items[0].Key}, Reason: "revive solo paying member"})
+		require.NoError(t, err)
+		rowA = c.stored(t, claimed{schedule: schedA})
+		require.Equal(t, string(billing.SubscriptionActive), rowA.Status, "adopt_or_revive revives solo schedule to active")
+		require.Empty(t, rowA.CancelType)
+		require.Nil(t, rowA.Ended)
+		require.True(t, customerEntitled(t, c, custA), "revived solo customer receives active product access")
+		require.Empty(t, incidentsOf(t, c.a.alpha, incidents.DriftStillBillingCanceled, stillBillingSubjectPrefix+subA.UUID().String(), ""))
 
 		// Customer B: verified once (provider_read_at stamped, no psp_reads loop),
 		// stays canceled, and surfaces critical access.missing with grant_access.
@@ -407,8 +431,8 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 		localB := missingItems.Items[0].Body["local"].(map[string]any)
 		require.Equal(t, custB.String(), localB["customer_id"])
 		require.Equal(t, subB.String(), localB["subscription_id"])
-		recB := localB["recommendation"].(map[string]any)
-		require.Equal(t, "grant_access", recB["action"])
+		require.Equal(t, "grant_access", localB["recommended_action"])
+		require.Contains(t, localB["actions"].(map[string]any), "grant_access")
 
 		// Operator grants access via incident action -> access granted and incident resolves.
 		_, err = invoke[*billing.IncidentActionResult](t.Context(), ownerRemote(t, c.a), "ActOnIncident",
@@ -568,8 +592,8 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 		fleet := quietFleet(t, c.a.world)
 		settle(t, fleet, "openrails.customer_converge")
 		settle(t, fleet, "openrails.provider_operation")
-		require.Empty(t, incidentsOf(t, c.a.alpha, incidents.BillingDuplicate, stillBillingSubjectPrefix, ""))
-		require.Empty(t, incidentsOf(t, c.a.alpha, incidents.AccessMissing, stillBillingSubjectPrefix, ""))
+		require.Empty(t, incidentsOf(t, c.a.alpha, incidents.DriftDuplicateBilling, stillBillingSubjectPrefix, ""))
+		require.Empty(t, incidentsOf(t, c.a.alpha, incidents.DriftStillBillingCanceled, stillBillingSubjectPrefix, ""))
 
 		// Seed pre-upgrade stale pull.charge.after_cancel incidents (dirty
 		// canceled_at < started_at, >180d ancient charge, and sparse genuine
@@ -669,11 +693,12 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), mid), func(ctx context.Context) error {
 			q := rt.DB.Gen(ctx)
 			raiseSparseAfterCancel := func(subID, payID uuid.UUID) error {
-				ev, err := json.Marshal(map[string]any{
-					"subscription_id":     billing.SubscriptionID(subID).String(),
-					"payment_id":          billing.PaymentID(payID).String(),
-					recommend.EvidenceKey: recommend.RefundChargeRec(billing.PaymentID(payID), 0, billing.RefundChargedAfterCancel).Map(),
-				})
+				rawEv := map[string]any{
+					"subscription_id": billing.SubscriptionID(subID).String(),
+					"payment_id":      billing.PaymentID(payID).String(),
+				}
+				recommend.RefundChargeOffer(billing.PaymentID(payID), 0, billing.RefundChargedAfterCancel).Apply(rawEv)
+				ev, err := json.Marshal(rawEv)
 				if err != nil {
 					return err
 				}
@@ -724,7 +749,7 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 
 		// Verify Part 1: still-billing duplicate and solo access.missing surfaced
 		// immediately under readonly with ZERO local subscription mutations.
-		dups := incidentsOf(t, c.a.alpha, incidents.BillingDuplicate, stillBillingSubjectPrefix, "")
+		dups := incidentsOf(t, c.a.alpha, incidents.DriftDuplicateBilling, stillBillingSubjectPrefix, "")
 		require.Len(t, dups, 1, "hold_recheck surfaces still-billing duplicate under writes = readonly")
 		require.Equal(t, string(incidents.Critical), dups[0].Severity)
 		require.Equal(t, stillBillingSubjectPrefix+newSub.UUID().String(), dups[0].Subject)
@@ -735,8 +760,8 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 		require.Equal(t, newSub.String(), dupLocal["subscription_id"])
 		require.Equal(t, oldSub.String(), dupLocal["kept_subscription_id"])
 
-		missing := incidentsOf(t, c.a.alpha, incidents.AccessMissing, stillBillingSubjectPrefix+soloSub.UUID().String(), "")
-		require.Len(t, missing, 1, "hold_recheck surfaces solo access.missing under writes = readonly")
+		missing := incidentsOf(t, c.a.alpha, incidents.DriftStillBillingCanceled, stillBillingSubjectPrefix+soloSub.UUID().String(), "")
+		require.Len(t, missing, 1, "hold_recheck surfaces solo drift.still_billing_canceled under writes = readonly")
 		require.Equal(t, string(incidents.Critical), missing[0].Severity)
 		missingItems, err := invoke[*billing.ListPage[billing.IncidentItem]](t.Context(), c.a.alpha, "ListIncidentItems", missing[0].ID, billing.IncidentItemListParams{IncludeCleared: true})
 		require.NoError(t, err)
@@ -764,10 +789,12 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 		require.Equal(t, genuineCancel.Format(time.RFC3339), ev["canceled_at"])
 		require.Equal(t, "user", ev["cancel_type"])
 		require.Equal(t, "txn-genuine-5d", ev["transaction_id"])
-		rec, ok := recommend.FromEvidence(ev)
+		offers, ok := recommend.FromEvidence(ev)
 		require.True(t, ok)
-		require.Equal(t, recommend.ActionRefundCharge, rec.Action)
-		require.Equal(t, billing.PaymentID(genuineBill.Payment.ID).String(), rec.Params["refund_payment_id"])
+		require.Equal(t, recommend.ActionRefundCharge, offers.RecommendedAction)
+		refundParams, ok := offers.Params(recommend.ActionRefundCharge)
+		require.True(t, ok)
+		require.Equal(t, billing.PaymentID(genuineBill.Payment.ID).String(), refundParams["refund_payment_id"])
 		require.NotNil(t, afterCancel[0].Action)
 		require.Contains(t, *afterCancel[0].Action, "23.00 USD")
 		require.Contains(t, *afterCancel[0].Action, "Refund this charge")
@@ -780,9 +807,177 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 
 		// Second hold_recheck pass is a complete idempotent no-op.
 		runRegistered(t, fleet, "openrails.hold_recheck", 1)
-		require.Len(t, incidentsOf(t, c.a.alpha, incidents.BillingDuplicate, stillBillingSubjectPrefix, ""), 1)
-		require.Len(t, incidentsOf(t, c.a.alpha, incidents.AccessMissing, stillBillingSubjectPrefix+soloSub.UUID().String(), ""), 1)
+		require.Len(t, incidentsOf(t, c.a.alpha, incidents.DriftDuplicateBilling, stillBillingSubjectPrefix, ""), 1)
+		require.Len(t, incidentsOf(t, c.a.alpha, incidents.DriftStillBillingCanceled, stillBillingSubjectPrefix+soloSub.UUID().String(), ""), 1)
 		require.Len(t, incidentsOf(t, c.a.alpha, incidents.PullChargeAfterCancel, "", ""), 1)
 		require.Len(t, incidentsOf(t, c.a.alpha, incidents.PullBillUnresolved, "", ""), 1)
+	})
+
+	t.Run("OR-J15-S325/adopt-or-revive-and-cancel-and-refund-on-solo-still-billing-canceled-schedules", func(t *testing.T) {
+		c := newClaimWorld(t)
+		price19, _ := newMonthlyNMIPrices(t, c)
+		psp := nmiPSPID(t, c)
+		armDestructive(t, c.a, true)
+
+		// Customer 1: solo locally ended schedule still billing at NMI with 2
+		// post-cancel charges -> operator approves adopt_or_revive (Match PSP).
+		custRevive := billing.CustomerID(uuid.New())
+		vaultRevive := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+		start1 := c.now.Add(-90 * claimDay)
+		ended1 := c.now.Add(-60 * claimDay)
+		schedRevive := c.p.core.AddSchedule(nmimock.Schedule{
+			Vault: vaultRevive, Plan: "monthly-19", Amount: "19.00", Months: 1,
+			Created: start1, NextBilling: c.now.Add(20 * claimDay), Order: "solo-revive-" + vaultRevive,
+		})
+		reviveSales := []nmimock.Sale{
+			c.p.core.AddScheduleSale(schedRevive, c.now.Add(-10*claimDay).AddDate(0, -1, 0)),
+			c.p.core.AddScheduleSale(schedRevive, c.now.Add(-10*claimDay)),
+		}
+
+		// Customer 2: solo locally ended schedule deleted out-of-band at NMI
+		// before operator approval -> adopt_or_revive must refuse 409 incident_facts_moved.
+		custGone := billing.CustomerID(uuid.New())
+		vaultGone := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "1881"})
+		schedGone := c.p.core.AddSchedule(nmimock.Schedule{
+			Vault: vaultGone, Plan: "monthly-19", Amount: "19.00", Months: 1,
+			Created: start1, NextBilling: c.now.Add(18 * claimDay), Order: "solo-gone-" + vaultGone,
+		})
+		c.p.core.AddScheduleSale(schedGone, c.now.Add(-12*claimDay))
+
+		// Customer 3: solo locally ended schedule still billing at NMI with 2
+		// post-cancel charges -> operator approves cancel_and_refund (Match Local).
+		custStop := billing.CustomerID(uuid.New())
+		vaultStop := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "3003"})
+		schedStop := c.p.core.AddSchedule(nmimock.Schedule{
+			Vault: vaultStop, Plan: "monthly-19", Amount: "19.00", Months: 1,
+			Created: start1, NextBilling: c.now.Add(16 * claimDay), Order: "solo-stop-" + vaultStop,
+		})
+		stopSales := []nmimock.Sale{
+			c.p.core.AddScheduleSale(schedStop, c.now.Add(-12*claimDay).AddDate(0, -1, 0)),
+			c.p.core.AddScheduleSale(schedStop, c.now.Add(-12*claimDay)),
+		}
+
+		res := c.post(t, billing.DeclaredBilling{
+			Customers: []billing.DeclaredCustomer{
+				{Customer: custRevive},
+				{Customer: custGone},
+				{Customer: custStop},
+			},
+			PaymentMethods: []billing.DeclaredPaymentMethod{
+				{SourceID: "pm-revive", Customer: custRevive, Rail: "nmi", RailCustomerRef: vaultRevive},
+				{SourceID: "pm-gone", Customer: custGone, Rail: "nmi", RailCustomerRef: vaultGone},
+				{SourceID: "pm-stop", Customer: custStop, Rail: "nmi", RailCustomerRef: vaultStop},
+			},
+			Subscriptions: []billing.DeclaredSubscription{
+				{SourceID: "solo-revive", Customer: custRevive, Price: price19, Rail: "nmi", RailSubscriptionID: schedRevive, StartedAt: &start1, End: &billing.DeclaredEnd{At: ended1}},
+				{SourceID: "solo-gone", Customer: custGone, Price: price19, Rail: "nmi", RailSubscriptionID: schedGone, StartedAt: &start1, End: &billing.DeclaredEnd{At: ended1}},
+				{SourceID: "solo-stop", Customer: custStop, Price: price19, Rail: "nmi", RailSubscriptionID: schedStop, StartedAt: &start1, End: &billing.DeclaredEnd{At: ended1}},
+			},
+		})
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		require.False(t, customerEntitled(t, c, custRevive))
+		require.False(t, customerEntitled(t, c, custGone))
+		require.False(t, customerEntitled(t, c, custStop))
+
+		fleet := quietFleet(t, c.a.world)
+		_, err := fleet.Insert(t.Context(), jobargs.PSPHistoryArgs{MerchantID: c.a.alpha.MerchantID().UUID(), PSPID: psp.UUID()}, nil)
+		require.NoError(t, err)
+		settle(t, fleet, "openrails.psp_history", "openrails.customer_converge", "openrails.psp_reads")
+		settle(t, fleet, "openrails.psp_reads", "openrails.customer_converge")
+
+		subRevive := subIDBySchedule(t, c, schedRevive)
+		subGone := subIDBySchedule(t, c, schedGone)
+		subStop := subIDBySchedule(t, c, schedStop)
+
+		// Verify drift.* prefix query returns all 3 drift.still_billing_canceled incidents.
+		allDrift, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), c.a.alpha, "ListIncidents", billing.IncidentListParams{Type: "drift.*"})
+		require.NoError(t, err)
+		require.Len(t, allDrift.Items, 3)
+
+		reviveInc := incidentsOf(t, c.a.alpha, incidents.DriftStillBillingCanceled, stillBillingSubjectPrefix+subRevive.UUID().String(), "")
+		goneInc := incidentsOf(t, c.a.alpha, incidents.DriftStillBillingCanceled, stillBillingSubjectPrefix+subGone.UUID().String(), "")
+		stopInc := incidentsOf(t, c.a.alpha, incidents.DriftStillBillingCanceled, stillBillingSubjectPrefix+subStop.UUID().String(), "")
+		require.Len(t, reviveInc, 1)
+		require.Len(t, goneInc, 1)
+		require.Len(t, stopInc, 1)
+
+		// Inspect upfront blast_radius, provider_schedule, local_subscription, and symmetric actions.
+		reviveItems, err := invoke[*billing.ListPage[billing.IncidentItem]](t.Context(), c.a.alpha, "ListIncidentItems", reviveInc[0].ID, billing.IncidentItemListParams{})
+		require.NoError(t, err)
+		require.Len(t, reviveItems.Items, 1)
+		require.Equal(t, []string{
+			string(incidents.ActionAdoptOrRevive),
+			string(incidents.ActionCancelProviderSchedule),
+			string(incidents.ActionCancelAndRefund),
+		}, reviveItems.Items[0].Actions)
+		reviveLocal := reviveItems.Items[0].Body["local"].(map[string]any)
+		require.Equal(t, "still_billing_canceled_solo", reviveLocal["drift_class"])
+		require.Equal(t, "cancel_and_refund", reviveLocal["recommended_action"])
+		psEv := reviveLocal["provider_schedule"].(map[string]any)
+		require.Equal(t, "active", psEv["status"])
+		require.Equal(t, schedRevive, psEv["rail_subscription_id"])
+		lsEv := reviveLocal["local_subscription"].(map[string]any)
+		require.Equal(t, subRevive.String(), lsEv["subscription_id"])
+		require.Equal(t, "ended", lsEv["status"])
+		blast := reviveLocal["blast_radius"].(map[string]any)
+		require.Equal(t, "USD", blast["currency"])
+		require.EqualValues(t, 38_000_000, blast["total_billed"])
+		require.EqualValues(t, 38_000_000, blast["recommended_refund_amount"])
+		require.Len(t, blast["refundable_charges"].([]any), 2)
+
+		// 1. Approve adopt_or_revive on Customer 1: revives local subscription,
+		// restores access via RecomputeCustomerAccess, leaves NMI schedule & charges intact,
+		// and resolves drift.still_billing_canceled.
+		actRevive, err := invoke[*billing.IncidentActionResult](t.Context(), ownerRemote(t, c.a), "ActOnIncident",
+			reviveInc[0].ID, incidents.ActionAdoptOrRevive,
+			billing.IncidentActionParams{Items: []string{reviveItems.Items[0].Key}, Reason: "member wants active subscription"})
+		require.NoError(t, err)
+		require.Len(t, actRevive.Done, 1)
+		require.Equal(t, billing.IncidentActionCompleted, actRevive.Done[0].Outcome)
+		require.Equal(t, "revived", actRevive.Done[0].Execution["action"])
+		require.Equal(t, true, actRevive.Done[0].Execution["access_recomputed"])
+
+		revivedRow := c.stored(t, claimed{schedule: schedRevive})
+		require.Equal(t, string(billing.SubscriptionActive), revivedRow.Status)
+		require.Empty(t, revivedRow.CancelType)
+		require.Nil(t, revivedRow.Ended)
+		require.True(t, customerEntitled(t, c, custRevive), "RecomputeCustomerAccess restores active entitlement immediately")
+		require.True(t, c.p.core.ScheduleLive(schedRevive))
+		require.Equal(t, []int64{0, 0}, refundedCents(c.p.core, reviveSales), "adopt_or_revive issues zero refunds")
+		require.Empty(t, incidentsOf(t, c.a.alpha, incidents.DriftStillBillingCanceled, stillBillingSubjectPrefix+subRevive.UUID().String(), ""))
+		_, err = fleet.Insert(t.Context(), jobargs.CustomerConvergeArgs{MerchantID: c.a.alpha.MerchantID().UUID(), CustomerID: custRevive.UUID()}, nil)
+		require.NoError(t, err)
+		settle(t, fleet, "openrails.customer_converge")
+		require.Empty(t, incidentsOf(t, c.a.alpha, incidents.DriftStillBillingCanceled, stillBillingSubjectPrefix+subRevive.UUID().String(), ""))
+
+		// 2. Delete Customer 2's schedule at NMI out-of-band: adopt_or_revive
+		// must refuse with 409 incident_facts_moved and leave subscription ended with no access.
+		c.p.core.DeleteSchedule(schedGone)
+		_, err = invoke[*billing.IncidentActionResult](t.Context(), ownerRemote(t, c.a), "ActOnIncident",
+			goneInc[0].ID, incidents.ActionAdoptOrRevive,
+			billing.IncidentActionParams{Reason: "try reviving deleted schedule"})
+		requireCode(t, err, billing.CodeIncidentFactsMoved)
+		require.Equal(t, string(billing.SubscriptionEnded), c.stored(t, claimed{schedule: schedGone}).Status)
+		require.False(t, customerEntitled(t, c, custGone))
+
+		// 3. Approve cancel_and_refund on Customer 3: deletes NMI schedule AND
+		// refunds both post-cancel charges, resolving drift.still_billing_canceled.
+		actStop, err := invoke[*billing.IncidentActionResult](t.Context(), ownerRemote(t, c.a), "ActOnIncident",
+			stopInc[0].ID, incidents.ActionCancelAndRefund,
+			billing.IncidentActionParams{Reason: "stop still-billing schedule and refund post-cancel charges"})
+		require.NoError(t, err)
+		require.Len(t, actStop.Done, 1)
+		require.Equal(t, billing.IncidentActionQueued, actStop.Done[0].Outcome)
+		require.Equal(t, "queued", actStop.Done[0].Execution["provider_cancel"])
+		require.Len(t, actStop.Done[0].Execution["refunds"].([]any), 2)
+
+		eventually(t, func() bool {
+			wakeJobs(t, fleet, "openrails.provider_operation")
+			return !c.p.core.ScheduleLive(schedStop) && slicesEqual(refundedCents(c.p.core, stopSales), []int64{1900, 1900})
+		}, time.Minute, 200*time.Millisecond, "NMI deletes solo schedule and refunds both post-cancel charges")
+		settleOperations(t, fleet)
+		settle(t, fleet, "openrails.customer_converge")
+		require.Empty(t, incidentsOf(t, c.a.alpha, incidents.DriftStillBillingCanceled, stillBillingSubjectPrefix+subStop.UUID().String(), ""))
+		require.Equal(t, string(billing.SubscriptionEnded), c.stored(t, claimed{schedule: schedStop}).Status)
 	})
 }

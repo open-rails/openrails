@@ -39,5 +39,5 @@ SELECT EXISTS(SELECT 1 FROM billing.incidents f
  WHERE f.merchant_id=sqlc.arg(merchant_id)::uuid AND f.psp_id=sqlc.arg(psp_id)::uuid
    AND f.state <> 'resolved'
    AND f.type IN ('pull.charge.missing','pull.refund.missing','pull.reversal.unlinked',
-     'pull.dispute.chargeback','pull.subscription.missing','pull.subscription.duplicate','pull.subscription.drift')
+     'pull.dispute.chargeback','drift.unlinked_schedule','drift.duplicate_billing','drift.terms_mismatch')
    AND NOT COALESCE(f.evidence @> '{"quiet_foreign":true}', false))::boolean;

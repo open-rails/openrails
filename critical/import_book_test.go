@@ -892,7 +892,7 @@ func TestImportBook(t *testing.T) {
 			require.Zero(t, c.count(t, "psp_reads", "subscription_id = $2", sub), "its read is settled: %s", source)
 		}
 		require.Equal(t, 2, c.count(t, "incidents", "type = 'import.review' AND subject LIKE 'unreadable:%' AND "+c.openItems()+" = 1"), "one incident per cause")
-		require.Zero(t, c.count(t, "incidents", "type = 'pull.subscription.provider_absent'"))
+		require.Zero(t, c.count(t, "incidents", "type = 'drift.provider_ended'"))
 		require.Empty(t, c.p.core.Calls(), "nothing is written to NMI")
 	})
 	t.Run("OR-J61-S13/a-read-that-dates-nothing-dates-an-import-by-its-evidence", func(t *testing.T) {
