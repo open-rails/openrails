@@ -106,21 +106,6 @@ GROUP BY 1
 ORDER BY 1
 LIMIT sqlc.arg(row_limit)::int;
 
--- name: ListEntitlementSources :many
--- Why a customer holds each key at at_time: every live window of a product
--- granting it, with the window's source.
-SELECT k.key::text AS entitlement, pa.id AS access_id, pa.product_id, p.key AS product_key,
-       pa.source_type, pa.source_id, pa.payment_id, pa.starts_at, pa.ends_at,
-       pa.grant_reason, pa.actor
-FROM unnest(sqlc.arg(entitlements)::text[]) AS k(key)
-JOIN billing.products p ON p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.entitlements @> ARRAY[k.key]::text[]
-JOIN billing.product_access pa ON pa.merchant_id = p.merchant_id AND pa.product_id = p.id
-WHERE pa.customer_id = sqlc.arg(customer_id)::uuid
-  AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
-  AND pa.starts_at <= sqlc.arg(at_time)::timestamptz
-  AND (pa.ends_at IS NULL OR pa.ends_at > sqlc.arg(at_time)::timestamptz)
-ORDER BY k.key COLLATE "C", pa.starts_at, pa.id;
-
 -- name: ListGrantKeys :many
 -- The keys catalog_grants give every customer. keys narrows to exact keys
 -- when not empty; low_key and before_key ('' none) to a prefix's range.

@@ -328,22 +328,3 @@ func (s *EntitlementService) listHolders(ctx context.Context, mid uuid.UUID, key
 	}
 	return out, false, nil
 }
-
-// ListEntitlementSources explains why the customer holds each key at at:
-// every live window of a product granting it.
-func (s *EntitlementService) ListEntitlementSources(ctx context.Context, customer uuid.UUID, keys []string, at time.Time) ([]gen.ListEntitlementSourcesRow, error) {
-	if len(keys) == 0 {
-		return nil, apperr.Invalidf("entitlements is required").WithParam("entitlements")
-	}
-	if err := (Query{Customers: []uuid.UUID{customer}, Keys: keys, Limit: 1}).validate(); err != nil {
-		return nil, err
-	}
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if at.IsZero() {
-		at = s.now()
-	}
-	return s.db.Gen(ctx).ListEntitlementSources(ctx, gen.ListEntitlementSourcesParams{MerchantID: mid.UUID(), CustomerID: customer, Entitlements: keys, AtTime: at})
-}
