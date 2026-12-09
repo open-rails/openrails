@@ -241,14 +241,24 @@ func LockWatch(ctx context.Context, d *db.DB, collectionID uuid.UUID) (Watch, ge
 	return w, row, err
 }
 
-// ScheduleWatch sets a watched collection's next read if expectedLease still
-// matches its stored next_attempt_at.
+// ScheduleWatch sets a watched collection's next read and releases its lease if
+// expectedLease still matches its live lease_expires_at.
 func ScheduleWatch(ctx context.Context, q *gen.Queries, merchantID, collectionID uuid.UUID, expectedLease, at time.Time) error {
 	return q.ScheduleSolanaPayWatch(ctx, gen.ScheduleSolanaPayWatchParams{MerchantID: merchantID, ID: collectionID, ExpectedLease: expectedLease, NextAttemptAt: at})
 }
 
+// WakeWatch pulls a watched collection's next read forward to now without
+// disturbing an active poller lease, waking the poller if it moved.
+func WakeWatch(ctx context.Context, q *gen.Queries, merchantID, collectionID uuid.UUID, now time.Time) error {
+	n, err := q.WakeSolanaPayWatch(ctx, gen.WakeSolanaPayWatchParams{MerchantID: merchantID, ID: collectionID, Now: now})
+	if err != nil || n == 0 {
+		return err
+	}
+	return db.Notify(ctx, q, wakeChannel, "")
+}
+
 // SaveScan stores how far the reference's signature history is read if
-// expectedLease still matches the watch's lease.
+// expectedLease still matches the watch's live lease.
 func SaveScan(ctx context.Context, d *db.DB, collectionID uuid.UUID, expectedLease time.Time, seenUntil string, stack []string, below string) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
@@ -295,10 +305,10 @@ func EndWatch(ctx context.Context, q *gen.Queries, merchantID, collectionID uuid
 	return n == 1, err
 }
 
-// ClaimDue hands this replica the watches due for a chain read, across
-// merchants, leasing each until leaseUntil.
-func ClaimDue(ctx context.Context, d *db.DB, now, leaseUntil time.Time, batch int32) ([]gen.BillingPaymentCollection, error) {
-	return d.GenDirectory().ClaimDueSolanaPayWatches(ctx, gen.ClaimDueSolanaPayWatchesParams{Now: now, LeaseUntil: leaseUntil, Batch: batch})
+// ClaimDue hands this replica the watches due at now, across merchants,
+// leasing each for lease on the database clock.
+func ClaimDue(ctx context.Context, d *db.DB, now time.Time, lease time.Duration, batch int32) ([]gen.BillingPaymentCollection, error) {
+	return d.GenDirectory().ClaimDueSolanaPayWatches(ctx, gen.ClaimDueSolanaPayWatchesParams{Now: now, LeaseSeconds: lease.Seconds(), Batch: batch})
 }
 
 // TransferSubject is the finding record of a transfer not credited.

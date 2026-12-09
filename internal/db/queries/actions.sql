@@ -1046,14 +1046,16 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
        OR result_evidence->>'transaction_id' = result_evidence->>'reverted_transaction_id');
 
 -- name: ListOverdueProviderOperations :many
--- CROSS-MERCHANT: live operations whose next attempt, and any lease, ended
--- before before, oldest first from the (after_at, after_id) cursor: each one's
--- wake should have run it by then. Operations blocked on a cause have no wake.
+-- CROSS-MERCHANT: live operations whose next attempt ended before before (on
+-- the business clock) and whose lease, if any, ended more than
+-- lease_grace_seconds ago (on the database clock), oldest first from the
+-- (after_at, after_id) cursor: each one's wake should have run it by then.
+-- Operations blocked on a cause have no wake.
 SELECT merchant_id, id, next_attempt_at FROM billing.actions
 WHERE status IN ('pending', 'in_flight', 'failed_retryable', 'unknown_needs_verify') AND blocked_by IS NULL
   AND next_attempt_at < sqlc.arg(before)::timestamptz
   AND (next_attempt_at, id) > (sqlc.arg(after_at)::timestamptz, sqlc.arg(after_id)::uuid)
-  AND (lease_expires_at IS NULL OR lease_expires_at < sqlc.arg(before)::timestamptz)
+  AND (lease_expires_at IS NULL OR lease_expires_at < now() - make_interval(secs => sqlc.arg(lease_grace_seconds)::float8))
 ORDER BY next_attempt_at, id
 LIMIT sqlc.arg(row_limit)::int;
 

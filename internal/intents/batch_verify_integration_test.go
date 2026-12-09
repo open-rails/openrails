@@ -151,3 +151,46 @@ func TestVerifyUnknownBatchForPSPClaimsAndResolvesBatch(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, StatusUnknownNeedsVerify, methodDel.Status, "method_delete must remain untouched by sibling PSP batch verify")
 }
+
+func TestListOverdueProviderOperationsUsesDatabaseClockForLeases(t *testing.T) {
+	f := newClaimFencePG(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	tbl := pgx.Identifier{f.schema, "actions"}.Sanitize()
+
+	// Live DB lease (now() + 2m) on an action whose business next_attempt_at is
+	// already overdue: a replica whose clock is +2h ahead must still see the
+	// DB lease as live and omit the action.
+	liveLeased := f.seedUnknownAction(t, "nmi", f.pspNMI, "card_sale", now.Add(-2*time.Hour), nil, nil)
+	_, err := f.pool.Exec(t.Context(),
+		"UPDATE "+tbl+" SET status = 'in_flight', lease_expires_at = now() + interval '2 minutes' WHERE merchant_id = $1 AND id = $2",
+		f.mid, liveLeased)
+	require.NoError(t, err)
+
+	// Recently lapsed DB lease (now() - 5m): inside the 1h grace window on the DB clock.
+	recentLapsed := f.seedUnknownAction(t, "nmi", f.pspNMI, "card_sale", now.Add(-2*time.Hour), nil, nil)
+	_, err = f.pool.Exec(t.Context(),
+		"UPDATE "+tbl+" SET status = 'in_flight', lease_expires_at = now() - interval '5 minutes' WHERE merchant_id = $1 AND id = $2",
+		f.mid, recentLapsed)
+	require.NoError(t, err)
+
+	// Long-lapsed DB lease (now() - 2h): past the 1h grace window on the DB clock.
+	staleLapsed := f.seedUnknownAction(t, "nmi", f.pspNMI, "card_sale", now.Add(-2*time.Hour), nil, nil)
+	_, err = f.pool.Exec(t.Context(),
+		"UPDATE "+tbl+" SET status = 'in_flight', lease_expires_at = now() - interval '2 hours' WHERE merchant_id = $1 AND id = $2",
+		f.mid, staleLapsed)
+	require.NoError(t, err)
+
+	overdue, err := f.db.GenDirectory().ListOverdueProviderOperations(f.ctx, gen.ListOverdueProviderOperationsParams{
+		Before:            now.Add(2 * time.Hour),
+		LeaseGraceSeconds: time.Hour.Seconds(),
+		RowLimit:          50,
+	})
+	require.NoError(t, err)
+	overdueIDs := make([]uuid.UUID, 0, len(overdue))
+	for _, row := range overdue {
+		overdueIDs = append(overdueIDs, row.ID)
+	}
+	require.NotContains(t, overdueIDs, liveLeased, "live DB lease must not be listed as overdue when replica clock is ahead")
+	require.NotContains(t, overdueIDs, recentLapsed, "lease lapsed within DB grace window must not be listed yet")
+	require.Contains(t, overdueIDs, staleLapsed, "lease lapsed past DB grace window must be listed")
+}

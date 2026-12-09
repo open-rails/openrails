@@ -116,6 +116,10 @@ var omittedColumns = map[string][]string{
 	"mandates": {
 		"storing_attempt_id",
 	},
+	// Active Solana Pay poller leases belong to the source deployment.
+	"payment_collections": {
+		"lease_expires_at",
+	},
 }
 
 // derivedColumn is a column the archive does not carry: a restore sets it

@@ -432,7 +432,7 @@ func (q *Queries) GetCardCaptureAccountsForShare(ctx context.Context, arg GetCar
 
 const getCollection = `-- name: GetCollection :one
 
-SELECT id, merchant_id, rail, collection_type, psp_id, customer_id, invoice_id, checkout_session_id, action_id, payment_id, amount, currency, reference, transaction_id, status, rail_state, last_failure_reason, next_attempt_at, expires_at, bound_at, executed_at, created_at, updated_at FROM billing.payment_collections
+SELECT id, merchant_id, rail, collection_type, psp_id, customer_id, invoice_id, checkout_session_id, action_id, payment_id, amount, currency, reference, transaction_id, status, rail_state, last_failure_reason, next_attempt_at, expires_at, bound_at, executed_at, created_at, updated_at, lease_expires_at FROM billing.payment_collections
 WHERE merchant_id = $1::uuid AND id = $2::uuid
 `
 
@@ -471,12 +471,13 @@ func (q *Queries) GetCollection(ctx context.Context, arg GetCollectionParams) (B
 		&i.ExecutedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.LeaseExpiresAt,
 	)
 	return i, err
 }
 
 const listLapsedStripePages = `-- name: ListLapsedStripePages :many
-SELECT id, merchant_id, rail, collection_type, psp_id, customer_id, invoice_id, checkout_session_id, action_id, payment_id, amount, currency, reference, transaction_id, status, rail_state, last_failure_reason, next_attempt_at, expires_at, bound_at, executed_at, created_at, updated_at FROM billing.payment_collections
+SELECT id, merchant_id, rail, collection_type, psp_id, customer_id, invoice_id, checkout_session_id, action_id, payment_id, amount, currency, reference, transaction_id, status, rail_state, last_failure_reason, next_attempt_at, expires_at, bound_at, executed_at, created_at, updated_at, lease_expires_at FROM billing.payment_collections
 WHERE merchant_id = $1::uuid AND status = 'requires_action' AND collection_type = 'stripe_checkout'
   AND expires_at < $2::timestamptz AND checkout_session_id IS NULL
 ORDER BY expires_at, id
@@ -524,6 +525,7 @@ func (q *Queries) ListLapsedStripePages(ctx context.Context, arg ListLapsedStrip
 			&i.ExecutedAt,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.LeaseExpiresAt,
 		); err != nil {
 			return nil, err
 		}

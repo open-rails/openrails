@@ -511,7 +511,7 @@ func (s *Collector) pollSolanaInvoiceNow(ctx context.Context, attempt gen.Billin
 	if !attempt.NextAttemptAt.After(now) {
 		return nil
 	}
-	return solanamodule.ScheduleWatch(ctx, s.deps.db.Gen(ctx), attempt.MerchantID, attempt.ID, attempt.NextAttemptAt, now)
+	return solanamodule.WakeWatch(ctx, s.deps.db.Gen(ctx), attempt.MerchantID, attempt.ID, now)
 }
 
 // railStateText is one text field of a collection's stored rail state.

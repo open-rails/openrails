@@ -2399,16 +2399,17 @@ SELECT merchant_id, id, next_attempt_at FROM billing.actions
 WHERE status IN ('pending', 'in_flight', 'failed_retryable', 'unknown_needs_verify') AND blocked_by IS NULL
   AND next_attempt_at < $1::timestamptz
   AND (next_attempt_at, id) > ($2::timestamptz, $3::uuid)
-  AND (lease_expires_at IS NULL OR lease_expires_at < $1::timestamptz)
+  AND (lease_expires_at IS NULL OR lease_expires_at < now() - make_interval(secs => $4::float8))
 ORDER BY next_attempt_at, id
-LIMIT $4::int
+LIMIT $5::int
 `
 
 type ListOverdueProviderOperationsParams struct {
-	Before   time.Time
-	AfterAt  time.Time
-	AfterID  uuid.UUID
-	RowLimit int32
+	Before            time.Time
+	AfterAt           time.Time
+	AfterID           uuid.UUID
+	LeaseGraceSeconds float64
+	RowLimit          int32
 }
 
 type ListOverdueProviderOperationsRow struct {
@@ -2417,14 +2418,17 @@ type ListOverdueProviderOperationsRow struct {
 	NextAttemptAt time.Time
 }
 
-// CROSS-MERCHANT: live operations whose next attempt, and any lease, ended
-// before before, oldest first from the (after_at, after_id) cursor: each one's
-// wake should have run it by then. Operations blocked on a cause have no wake.
+// CROSS-MERCHANT: live operations whose next attempt ended before before (on
+// the business clock) and whose lease, if any, ended more than
+// lease_grace_seconds ago (on the database clock), oldest first from the
+// (after_at, after_id) cursor: each one's wake should have run it by then.
+// Operations blocked on a cause have no wake.
 func (q *Queries) ListOverdueProviderOperations(ctx context.Context, arg ListOverdueProviderOperationsParams) ([]ListOverdueProviderOperationsRow, error) {
 	rows, err := q.db.Query(ctx, listOverdueProviderOperations,
 		arg.Before,
 		arg.AfterAt,
 		arg.AfterID,
+		arg.LeaseGraceSeconds,
 		arg.RowLimit,
 	)
 	if err != nil {

@@ -77,20 +77,50 @@ func TestSolanaPayWatchUpdatesAreLeaseGuarded(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// Pod A claims the watch at t0 with leaseA = t0 + 1m.
-	claimedA, err := ClaimDue(ctx, database, t0, t0.Add(pollLease), pollBatch)
+	// Pod A claims the watch at t0 on the database clock.
+	claimedA, err := ClaimDue(ctx, database, t0, pollLease, pollBatch)
 	require.NoError(t, err)
 	require.Len(t, claimedA, 1)
-	leaseA := claimedA[0].NextAttemptAt
-	require.True(t, leaseA.Equal(t0.Add(pollLease)))
+	require.NotNil(t, claimedA[0].LeaseExpiresAt)
+	leaseA := *claimedA[0].LeaseExpiresAt
 
-	// Lease expires; Pod B claims the watch at t0 + 2m with leaseB = t0 + 3m.
-	tB := t0.Add(2 * time.Minute)
-	claimedB, err := ClaimDue(ctx, database, tB, tB.Add(pollLease), pollBatch)
+	// Skewed Pod B whose clock is +3m ahead must NOT seize Pod A's live DB lease.
+	tB := t0.Add(3 * time.Minute)
+	skewedB, err := ClaimDue(ctx, database, tB, pollLease, pollBatch)
+	require.NoError(t, err)
+	require.Empty(t, skewedB, "skewed replica +3m ahead must not seize a live watch lease")
+
+	// Skewed Pod B's untilNext must wait for Pod A's remaining DB lease instead of spinning.
+	pollerB := NewSolanaPayPoller(database, nil, clockwork.NewFakeClockAt(tB))
+	waitB, ok := pollerB.untilNext(ctx)
+	require.True(t, ok)
+	require.Greater(t, waitB, 30*time.Second, "untilNext must reflect the remaining DB lease even when app clock is +3m ahead")
+
+	// WakeWatch (customer confirm) must not disturb Pod A's live DB lease.
+	err = database.RunInMerchantConn(mctx, func(ctx context.Context) error {
+		return WakeWatch(ctx, database.Gen(ctx), mid.UUID(), colID, tB)
+	})
+	require.NoError(t, err)
+	err = database.RunInMerchantConn(mctx, func(ctx context.Context) error {
+		cur, err := database.Gen(ctx).GetCollection(ctx, gen.GetCollectionParams{MerchantID: mid.UUID(), ID: colID})
+		require.NoError(t, err)
+		require.NotNil(t, cur.LeaseExpiresAt)
+		require.True(t, cur.LeaseExpiresAt.Equal(leaseA), "WakeWatch must leave an active poller lease intact")
+		return nil
+	})
+	require.NoError(t, err)
+
+	// Once Pod A's lease lapses on the database clock, Pod B claims the watch.
+	_, err = database.Pool().Exec(ctx,
+		`UPDATE `+schema+`.payment_collections SET lease_expires_at = now() - interval '1 second' WHERE merchant_id = $1 AND id = $2`,
+		mid.UUID(), colID)
+	require.NoError(t, err)
+	claimedB, err := ClaimDue(ctx, database, tB, pollLease, pollBatch)
 	require.NoError(t, err)
 	require.Len(t, claimedB, 1)
-	leaseB := claimedB[0].NextAttemptAt
-	require.True(t, leaseB.Equal(tB.Add(pollLease)))
+	require.NotNil(t, claimedB[0].LeaseExpiresAt)
+	leaseB := *claimedB[0].LeaseExpiresAt
+	require.False(t, leaseB.Equal(leaseA))
 
 	// Pod B advances the scan cursor under its active leaseB.
 	err = database.RunInMerchantConn(mctx, func(ctx context.Context) error {
@@ -113,7 +143,8 @@ func TestSolanaPayWatchUpdatesAreLeaseGuarded(t *testing.T) {
 		// Verify Pod B's lease and newer cursor remain completely intact.
 		current, err := database.Gen(ctx).GetCollection(ctx, gen.GetCollectionParams{MerchantID: mid.UUID(), ID: colID})
 		require.NoError(t, err)
-		require.True(t, current.NextAttemptAt.Equal(leaseB), "Pod B's active lease must not be broken by stale Pod A")
+		require.NotNil(t, current.LeaseExpiresAt)
+		require.True(t, current.LeaseExpiresAt.Equal(leaseB), "Pod B's active lease must not be broken by stale Pod A")
 		gotWatch, err := WatchOf(current)
 		require.NoError(t, err)
 		require.Equal(t, "sig_newer", gotWatch.SeenUntil)
