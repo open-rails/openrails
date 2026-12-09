@@ -2318,26 +2318,19 @@ SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id
 WHERE merchant_id = $1::uuid
   AND id > $2::uuid
   AND status IN ('pending', 'in_flight', 'failed_retryable', 'unknown_needs_verify')
-  AND intent_type <> ALL($3::text[])
 ORDER BY id
-LIMIT $4::int
+LIMIT $3::int
 `
 
 type ListLiveProviderOperationsParams struct {
-	MerchantID       uuid.UUID
-	AfterID          uuid.UUID
-	RequestOnlyTypes []string
-	RowLimit         int32
+	MerchantID uuid.UUID
+	AfterID    uuid.UUID
+	RowLimit   int32
 }
 
 // One merchant's live operations a wake runs, in id order after a cursor.
 func (q *Queries) ListLiveProviderOperations(ctx context.Context, arg ListLiveProviderOperationsParams) ([]BillingAction, error) {
-	rows, err := q.db.Query(ctx, listLiveProviderOperations,
-		arg.MerchantID,
-		arg.AfterID,
-		arg.RequestOnlyTypes,
-		arg.RowLimit,
-	)
+	rows, err := q.db.Query(ctx, listLiveProviderOperations, arg.MerchantID, arg.AfterID, arg.RowLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -2407,17 +2400,15 @@ WHERE status IN ('pending', 'in_flight', 'failed_retryable', 'unknown_needs_veri
   AND next_attempt_at < $1::timestamptz
   AND (next_attempt_at, id) > ($2::timestamptz, $3::uuid)
   AND (lease_expires_at IS NULL OR lease_expires_at < $1::timestamptz)
-  AND intent_type <> ALL($4::text[])
 ORDER BY next_attempt_at, id
-LIMIT $5::int
+LIMIT $4::int
 `
 
 type ListOverdueProviderOperationsParams struct {
-	Before           time.Time
-	AfterAt          time.Time
-	AfterID          uuid.UUID
-	RequestOnlyTypes []string
-	RowLimit         int32
+	Before   time.Time
+	AfterAt  time.Time
+	AfterID  uuid.UUID
+	RowLimit int32
 }
 
 type ListOverdueProviderOperationsRow struct {
@@ -2428,14 +2419,12 @@ type ListOverdueProviderOperationsRow struct {
 
 // CROSS-MERCHANT: live operations whose next attempt, and any lease, ended
 // before before, oldest first from the (after_at, after_id) cursor: each one's
-// wake should have run it by then. Request-only operations and those blocked
-// on a cause have no wake.
+// wake should have run it by then. Operations blocked on a cause have no wake.
 func (q *Queries) ListOverdueProviderOperations(ctx context.Context, arg ListOverdueProviderOperationsParams) ([]ListOverdueProviderOperationsRow, error) {
 	rows, err := q.db.Query(ctx, listOverdueProviderOperations,
 		arg.Before,
 		arg.AfterAt,
 		arg.AfterID,
-		arg.RequestOnlyTypes,
 		arg.RowLimit,
 	)
 	if err != nil {

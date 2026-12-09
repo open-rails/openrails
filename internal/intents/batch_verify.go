@@ -45,7 +45,7 @@ func (r *Runner) VerifyUnknownBatchForPSP(ctx context.Context, pspID, triggerID 
 		return gen.BillingAction{}, err
 	}
 	now := r.now()
-	claimed, err := r.Store.ClaimDueUnknownForPSP(ctx, pspID, now.Add(unknownBatchCoalesceWindow), r.lease(), DefaultUnknownBatchLimit)
+	claimed, err := r.Store.ClaimDueUnknownForPSP(ctx, pspID, triggerID, now.Add(unknownBatchCoalesceWindow), r.lease(), DefaultUnknownBatchLimit)
 	if err != nil {
 		return gen.BillingAction{}, err
 	}

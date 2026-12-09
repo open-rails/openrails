@@ -13,46 +13,49 @@ import (
 )
 
 const claimDueUnknownActionsForPSP = `-- name: ClaimDueUnknownActionsForPSP :many
-UPDATE billing.actions
+WITH claimed AS MATERIALIZED (
+    SELECT a.id
+    FROM billing.actions a
+    WHERE a.merchant_id = $2::uuid
+      AND a.psp_id = $3::uuid
+      AND a.status = 'unknown_needs_verify'
+      AND a.blocked_by IS NULL
+      AND a.intent_type <> 'method_delete'
+      AND (a.id = $4::uuid OR a.next_attempt_at <= $5::timestamptz)
+      AND (a.lease_expires_at IS NULL OR a.lease_expires_at <= now())
+    ORDER BY (a.id = $4::uuid) DESC, a.next_attempt_at, a.id
+    LIMIT $6::int
+    FOR UPDATE SKIP LOCKED
+)
+UPDATE billing.actions a
 SET lease_expires_at = now() + make_interval(secs => $1::float8),
-    claim_token = claim_token + 1,
+    claim_token = a.claim_token + 1,
     updated_at = now()
-WHERE merchant_id = $2::uuid
-  AND id IN (
-      SELECT a.id
-      FROM billing.actions a
-      WHERE a.merchant_id = $2::uuid
-        AND a.psp_id = $3::uuid
-        AND a.status = 'unknown_needs_verify'
-        AND a.blocked_by IS NULL
-        AND a.next_attempt_at <= $4::timestamptz
-        AND (a.lease_expires_at IS NULL OR a.lease_expires_at <= now())
-        AND a.intent_type <> ALL($5::text[])
-      ORDER BY a.next_attempt_at, a.id
-      LIMIT $6::int
-      FOR UPDATE SKIP LOCKED
-  )
-RETURNING id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category
+FROM claimed
+WHERE a.merchant_id = $2::uuid
+  AND a.id = claimed.id
+RETURNING a.id, a.merchant_id, a.rail, a.intent_type, a.subscription_id, a.payment_id, a.price_id, a.payment_method_id, a.customer_id, a.invoice_id, a.amount, a.currency, a.payload, a.idempotency_key, a.status, a.attempts, a.next_attempt_at, a.lease_expires_at, a.origin, a.origin_reason, a.actor, a.last_failure_reason, a.expires_at, a.result_evidence, a.created_at, a.executed_at, a.updated_at, a.psp_id, a.card_vault_id, a.subject, a.credential, a.destructive_action_id, a.sent_attempt, a.approved_at, a.approved_by, a.approval_reason, a.canceled_at, a.canceled_by, a.cancel_reason, a.admitted_at, a.blocked_by, a.claim_token, a.irreversible, a.category
 `
 
 type ClaimDueUnknownActionsForPSPParams struct {
-	LeaseSeconds     float64
-	MerchantID       uuid.UUID
-	PspID            uuid.UUID
-	DueBefore        time.Time
-	RequestOnlyTypes []string
-	RowLimit         int32
+	LeaseSeconds float64
+	MerchantID   uuid.UUID
+	PspID        uuid.UUID
+	TriggerID    uuid.UUID
+	DueBefore    time.Time
+	RowLimit     int32
 }
 
 // Claims up to row_limit due unknown_needs_verify actions on one PSP for a
-// single batch verification pass.
+// single batch verification pass, always prioritizing trigger_id when claimable.
+// method_delete stays on its dedicated single-operation VerifyByID path.
 func (q *Queries) ClaimDueUnknownActionsForPSP(ctx context.Context, arg ClaimDueUnknownActionsForPSPParams) ([]BillingAction, error) {
 	rows, err := q.db.Query(ctx, claimDueUnknownActionsForPSP,
 		arg.LeaseSeconds,
 		arg.MerchantID,
 		arg.PspID,
+		arg.TriggerID,
 		arg.DueBefore,
-		arg.RequestOnlyTypes,
 		arg.RowLimit,
 	)
 	if err != nil {

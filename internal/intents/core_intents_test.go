@@ -187,9 +187,6 @@ func TestMethodDeleteHandlerResolveSupportAndHelpers(t *testing.T) {
 	if h.Type() != TypeMethodDelete || TypeMethodDelete != custodians.DeleteMethod {
 		t.Fatalf("Type() = %q, want %q", h.Type(), custodians.DeleteMethod)
 	}
-	if got := ManualPaymentMethodDeleteTypes(); len(got) != 0 {
-		t.Fatalf("ManualPaymentMethodDeleteTypes() = %v, want empty (method_delete is worker-run)", got)
-	}
 
 	nmiRow := gen.BillingAction{IntentType: TypeMethodDelete, Rail: string(models.RailNMI)}
 	if !h.SupportsResolve(nmiRow) || !h.SupportsUnsentResolve(nmiRow) {

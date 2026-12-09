@@ -15,15 +15,6 @@ import (
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
-// ManualPaymentMethodDelete reports whether in is a request-only operation that
-// background workers must not run. Card removals are ordinary durable work, so
-// none are excluded.
-func ManualPaymentMethodDelete(gen.BillingAction) bool { return false }
-
-// ManualPaymentMethodDeleteTypes returns any request-only operation types
-// excluded from background wakes. Empty now that method_delete is worker-run.
-func ManualPaymentMethodDeleteTypes() []string { return nil }
-
 // MethodDeleteKey is the idempotency key of a card's removal: one per card,
 // whatever its vault, so the card finds its removal by it.
 func MethodDeleteKey(id uuid.UUID) string { return "payment_method_delete:" + id.String() }

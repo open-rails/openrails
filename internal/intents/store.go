@@ -644,8 +644,9 @@ func (s *Store) ClaimUnknownByID(ctx context.Context, id uuid.UUID, lease time.D
 }
 
 // ClaimDueUnknownForPSP atomically leases up to limit due unknown_needs_verify
-// operations on pspID for one batched provider verification pass.
-func (s *Store) ClaimDueUnknownForPSP(ctx context.Context, pspID uuid.UUID, dueBefore time.Time, lease time.Duration, limit int32) ([]gen.BillingAction, error) {
+// operations on pspID for one batched provider verification pass, prioritizing
+// triggerID when claimable.
+func (s *Store) ClaimDueUnknownForPSP(ctx context.Context, pspID, triggerID uuid.UUID, dueBefore time.Time, lease time.Duration, limit int32) ([]gen.BillingAction, error) {
 	scopeMerchantID, scopeErr := merchant.Require(ctx)
 	if scopeErr != nil {
 		return nil, scopeErr
@@ -664,12 +665,12 @@ func (s *Store) ClaimDueUnknownForPSP(ctx context.Context, pspID uuid.UUID, dueB
 		}
 		var err error
 		claimed, err = q.ClaimDueUnknownActionsForPSP(ctx, gen.ClaimDueUnknownActionsForPSPParams{
-			MerchantID:       scopeMerchantID.UUID(),
-			PspID:            pspID,
-			DueBefore:        dueBefore,
-			LeaseSeconds:     lease.Seconds(),
-			RequestOnlyTypes: ManualPaymentMethodDeleteTypes(),
-			RowLimit:         limit,
+			MerchantID:   scopeMerchantID.UUID(),
+			PspID:        pspID,
+			TriggerID:    triggerID,
+			DueBefore:    dueBefore,
+			LeaseSeconds: lease.Seconds(),
+			RowLimit:     limit,
 		})
 		return err
 	})

@@ -12,7 +12,6 @@ import (
 
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/jobargs"
 )
 
@@ -50,7 +49,7 @@ func (w *OperationWakes) Pass(ctx context.Context) error {
 	}()
 	for {
 		overdue, err := w.DB.GenDirectory().ListOverdueProviderOperations(ctx, gen.ListOverdueProviderOperationsParams{
-			Before: before, AfterAt: afterAt, AfterID: afterID, RequestOnlyTypes: intents.ManualPaymentMethodDeleteTypes(), RowLimit: operationWakeBatch,
+			Before: before, AfterAt: afterAt, AfterID: afterID, RowLimit: operationWakeBatch,
 		})
 		if err != nil {
 			return fmt.Errorf("operation wakes: list overdue: %w", err)

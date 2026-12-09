@@ -17,7 +17,6 @@ import (
 	"github.com/open-rails/openrails/internal/archivewire"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
 )
@@ -454,7 +453,7 @@ func queueWakes(ctx context.Context, database *db.DB, tx pgx.Tx, q *gen.Queries,
 	after := uuid.Nil
 	for {
 		ops, err := q.ListLiveProviderOperations(ctx, gen.ListLiveProviderOperationsParams{
-			MerchantID: id.UUID(), AfterID: after, RequestOnlyTypes: intents.ManualPaymentMethodDeleteTypes(), RowLimit: wakeBatch,
+			MerchantID: id.UUID(), AfterID: after, RowLimit: wakeBatch,
 		})
 		if err != nil {
 			return err
