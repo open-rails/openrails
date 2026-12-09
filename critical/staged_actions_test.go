@@ -162,6 +162,58 @@ func setMerchantControls(t *testing.T, a *authorityWorld, writes *ops.ProviderWr
 }
 
 func TestStagedActions(t *testing.T) {
+	t.Run("CLI_lists_approves_and_discards_pending_actions", func(t *testing.T) {
+		a, p := newNMIWorld(t)
+		fleet := startFleet(t, a.world)
+		subA := buyNMIEngine(t, a, p, a.aliceToken, "cli-approve", "1111")
+		subB := buyNMIEngine(t, a, p, a.bobToken, "cli-discard", "2222")
+		ro := ops.ProviderWritesReadOnly
+		disarmed := false
+		setMerchantControls(t, a, &ro, &disarmed, "stage actions for the CLI")
+		a.clock.advanceTo(subB.CurrentPeriodEndsAt.Add(time.Hour))
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		settleOperations(t, fleet)
+
+		args := []string{"merchant", "pending-actions", "--merchant", merchantRef(a.alpha.MerchantID()), "--format", "json"}
+		raw := hostCLI(t, a.world, args...)
+		var pending billing.PendingActions
+		require.NoError(t, json.Unmarshal([]byte(raw), &pending), raw)
+		ids := map[billing.SubscriptionID]billing.ProviderOperationID{}
+		for _, item := range pending.Items {
+			if item.Kind != "subscription_collection" {
+				continue
+			}
+			require.NotNil(t, item.SubscriptionID)
+			require.NotContains(t, ids, *item.SubscriptionID)
+			id, err := billing.ParseProviderOperationID(item.ID)
+			require.NoError(t, err)
+			ids[*item.SubscriptionID] = id
+		}
+		require.Len(t, ids, 2)
+		idA, idB := ids[subA.ID], ids[subB.ID]
+		require.False(t, idA.IsZero())
+		require.False(t, idB.IsZero())
+
+		raw = hostCLI(t, a.world, append(args, "--approve", idA.String(), "--by", "critical operator", "--reason", "approve Alice's renewal")...)
+		var approved billing.ApprovePendingActionsResult
+		require.NoError(t, json.Unmarshal([]byte(raw), &approved), raw)
+		require.Equal(t, []billing.ProviderOperationID{idA}, approved.Approved)
+		require.Empty(t, approved.Skipped)
+		row := merchantIntents(t, a)[idA.UUID()]
+		require.Equal(t, "pending", row.Status)
+		require.NotNil(t, row.ApprovedAt)
+		by, _, _ := pendingDecision(t, a, idA)
+		require.Equal(t, "staff:critical operator", by)
+
+		raw = hostCLI(t, a.world, append(args, "--discard", idB.String(), "--by", "critical operator", "--reason", "discard Bob's renewal")...)
+		var discarded struct {
+			Discarded []string `json:"discarded"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(raw), &discarded), raw)
+		require.Len(t, discarded.Discarded, 1)
+		require.Equal(t, "discarded", merchantIntents(t, a)[idB.UUID()].Status)
+	})
+
 	t.Run("ReadOnly_stages_all_categories_with_zero_writes_and_zero_revocations", func(t *testing.T) {
 		a, p := newNMIWorld(t)
 		fleet := startFleet(t, a.world)
