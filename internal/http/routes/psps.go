@@ -60,6 +60,11 @@ var pspsRoutes = []Route{
 			"(checked with the provider first), clears stored credentials without archiving it, or archives/restores it. " +
 			"It needs merchant configuration held in Vault.",
 		Request: billing.UpdatePSPParams{}, Responses: []Reply{{200, billing.PSP{}}}, Errors: pspWriteErrors("platform_vault_mixed_class", "platform_vault_unavailable", "psp_environment_refused", "psp_exists", "psp_last_active", "resource_not_found"), Handler: h(handlers.UpdatePSP)},
+	{Method: DELETE, Path: "/v1/psps/{id}", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "DeletePSP", When: FeatureMerchantConfigManages,
+		Doc: "DeletePSP permanently deletes a PSP that has no tied subscriptions, payments, or other billing history, " +
+			"removing both its Vault document and database row. A PSP with existing billing history is refused with " +
+			"resource_conflict and must be archived instead. It needs merchant configuration held in Vault.",
+		Responses: []Reply{{200, billing.DeleteResult{}}}, Errors: codes("invalid_param", "resource_conflict", "resource_not_found", "revision_mismatch", "service_unavailable"), Handler: h(handlers.DeletePSP)},
 	// Which PSP a purchase would get, and why. A projection of the
 	// PSP catalog, so it takes the same read.
 	{Method: POST, Path: "/v1/psps/routing-preview", Group: MerchantConfig, Level: LevelRead, Auth: AuthMerchant, Name: "PreviewPSPRouting",

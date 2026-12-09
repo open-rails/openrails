@@ -50,6 +50,17 @@ func UpdatePSP(r *httprequest.Request) {
 	})
 }
 
+// DeletePSP handles DELETE /v1/psps/{id}.
+func DeletePSP(r *httprequest.Request) {
+	id := pspIDParam(r)
+	answerPSP(r, http.StatusOK, func(svc *billingservice.Service) (billing.DeleteResult, error) {
+		if err := svc.DeletePSP(r.Request.Context(), id); err != nil {
+			return billing.DeleteResult{}, err
+		}
+		return billing.DeleteResult{ID: id.String(), Deleted: true}, nil
+	})
+}
+
 // answerPSP writes a PSP operation's answer with status, or its refusal.
 func answerPSP[T any](r *httprequest.Request, status int, op func(*billingservice.Service) (T, error)) {
 	svc, ok := billingService(r)

@@ -752,6 +752,21 @@ export function buildUnarchivePSPRequest(
   }
 }
 
+export function buildDeletePSPRequest(psp: Pick<PSP, "id" | "key">): {
+  confirm: { title: string; description: string; confirmLabel: string }
+  id: string
+} {
+  return {
+    confirm: {
+      title: `Delete ${psp.key}?`,
+      description:
+        "This PSP has no subscriptions, payments, or history and will be permanently removed.",
+      confirmLabel: "Delete PSP",
+    },
+    id: psp.id,
+  }
+}
+
 export function PSPRow({
   psp,
   railDefinitions,
@@ -785,6 +800,8 @@ export function PSPRow({
 
   const queryClient = useQueryClient()
   const updatePSP = useMutation(adminMutations.updatePSP(queryClient))
+  const deletePSP = useMutation(adminMutations.deletePSP(queryClient))
+  const busy = updatePSP.isPending || deletePSP.isPending
   const [confirmLastOpen, setConfirmLastOpen] = React.useState(false)
   const confirm = useConfirm()
   const [now] = React.useState(() => Date.now())
@@ -890,6 +907,24 @@ export function PSPRow({
         return
       }
       toastApiError(err, adminText("Unarchive PSP"))
+    }
+  }
+  const remove = async () => {
+    const req = buildDeletePSPRequest(psp)
+    if (
+      !(await confirm({
+        ...req.confirm,
+        description: adminText(req.confirm.description),
+        confirmLabel: adminText(req.confirm.confirmLabel),
+        tone: "destructive",
+      }))
+    )
+      return
+    try {
+      await deletePSP.mutateAsync(req.id)
+      toast.success(adminText("PSP deleted"))
+    } catch (err) {
+      toastApiError(err, adminText("Delete PSP"))
     }
   }
   return (
@@ -1016,11 +1051,7 @@ export function PSPRow({
             <Switch
               aria-label={`${psp.key} ${adminText("takes new payments")}`}
               checked={psp.takes_new_payments}
-              disabled={
-                !edits ||
-                updatePSP.isPending ||
-                Boolean(blockedNewPaymentsTooltip)
-              }
+              disabled={!edits || busy || Boolean(blockedNewPaymentsTooltip)}
               title={blockedNewPaymentsTooltip}
               onCheckedChange={(on) => void setNewPayments(on)}
             />
@@ -1037,11 +1068,21 @@ export function PSPRow({
               <Button
                 variant="outline"
                 size="sm"
-                disabled={updatePSP.isPending}
+                disabled={busy}
                 onClick={() => void unarchive()}
               >
                 <AdminMessage id={"Unarchive"} />
               </Button>
+              {psp.deletable && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => void remove()}
+                >
+                  <AdminMessage id={"Delete"} />
+                </Button>
+              )}
             </div>
           ) : (
             <div className="flex justify-end gap-2">
@@ -1059,25 +1100,38 @@ export function PSPRow({
                 outboundIPs={outboundIPs}
                 outboundIPsSource={outboundIPsSource}
               />
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={updatePSP.isPending}
-                onClick={() => archive(false)}
-              >
-                <AdminMessage id={"Archive"} />
-              </Button>
-              <TypedConfirmDialog
-                open={confirmLastOpen}
-                onOpenChange={setConfirmLastOpen}
-                title={`Archive the last active ${railName(psp.rail)} PSP?`}
-                description={adminText(
-                  "All reads and writes on this provider stop immediately and new payments are refused until another account is active. To stop only new checkouts while keeping existing subscriptions running, turn off Takes new payments instead."
-                )}
-                confirmationWord="ARCHIVE"
-                actionLabel={adminText("Archive PSP")}
-                onConfirm={() => archive(true)}
-              />
+              {psp.deletable ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => void remove()}
+                >
+                  <AdminMessage id={"Delete"} />
+                </Button>
+              ) : (
+                <>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => archive(false)}
+                  >
+                    <AdminMessage id={"Archive"} />
+                  </Button>
+                  <TypedConfirmDialog
+                    open={confirmLastOpen}
+                    onOpenChange={setConfirmLastOpen}
+                    title={`Archive the last active ${railName(psp.rail)} PSP?`}
+                    description={adminText(
+                      "All reads and writes on this provider stop immediately and new payments are refused until another account is active. To stop only new checkouts while keeping existing subscriptions running, turn off Takes new payments instead."
+                    )}
+                    confirmationWord="ARCHIVE"
+                    actionLabel={adminText("Archive PSP")}
+                    onConfirm={() => archive(true)}
+                  />
+                </>
+              )}
             </div>
           )}
         </TableCell>

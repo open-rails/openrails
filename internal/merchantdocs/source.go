@@ -19,6 +19,8 @@ type Source interface {
 	// otherwise.
 	PutMerchant(ctx context.Context, id billing.MerchantID, doc Merchant, cas int64) (Doc[Merchant], error)
 	PutPSP(ctx context.Context, id billing.MerchantID, key string, doc PSP, cas int64) (Doc[PSP], error)
+	// DeletePSP removes one PSP document.
+	DeletePSP(ctx context.Context, id billing.MerchantID, key string) error
 	PutCustodian(ctx context.Context, id billing.MerchantID, key string, doc Custodian, cas int64) (Doc[Custodian], error)
 	PutTaxProvider(ctx context.Context, id billing.MerchantID, key string, doc TaxProvider, cas int64) (Doc[TaxProvider], error)
 	PutShippingProvider(ctx context.Context, id billing.MerchantID, key string, doc ShippingProvider, cas int64) (Doc[ShippingProvider], error)
@@ -66,6 +68,10 @@ func (f *FileSource) PutMerchant(context.Context, billing.MerchantID, Merchant, 
 
 func (f *FileSource) PutPSP(context.Context, billing.MerchantID, string, PSP, int64) (Doc[PSP], error) {
 	return Doc[PSP]{}, ErrReadOnly
+}
+
+func (f *FileSource) DeletePSP(context.Context, billing.MerchantID, string) error {
+	return ErrReadOnly
 }
 
 func (f *FileSource) PutCustodian(context.Context, billing.MerchantID, string, Custodian, int64) (Doc[Custodian], error) {

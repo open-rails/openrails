@@ -17883,6 +17883,68 @@
           "tier:merchant",
           "request"
         ]
+      },
+      "delete": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "DeletePSP",
+        "description": "DeletePSP permanently deletes a PSP that has no tied subscriptions, payments, or other billing history, removing both its Vault document and database row. A PSP with existing billing history is refused with resource_conflict and must be archived instead. It needs merchant configuration held in Vault.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:config:manage",
+          "root": "root:config:manage"
+        },
+        "x-openrails-mounted-when": "merchant_config_edits",
+        "x-openrails-errors": [
+          "invalid_param",
+          "resource_conflict",
+          "resource_not_found",
+          "revision_mismatch",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant"
+        ]
       }
     },
     "/v1/psps/routing-preview": {
@@ -33862,6 +33924,9 @@
             ]
           },
           "archived": {
+            "type": "boolean"
+          },
+          "deletable": {
             "type": "boolean"
           },
           "takes_new_payments": {

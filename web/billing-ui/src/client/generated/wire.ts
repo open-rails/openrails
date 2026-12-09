@@ -2324,6 +2324,7 @@ export type PSP = {
   rail: "ccbill" | "nmi" | "solana" | "stripe"
   environment: "devnet" | "live" | "mainnet" | "sandbox" | "test" | "testnet"
   archived: boolean
+  deletable?: boolean
   takes_new_payments: boolean
   open_obligations: number
   armed: boolean

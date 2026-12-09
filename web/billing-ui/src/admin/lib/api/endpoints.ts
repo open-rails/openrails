@@ -15,6 +15,7 @@ import type {
   CreatePriceParams,
   Customer,
   CustomerSettingsResult,
+  DeleteResult,
   DiscardPendingActionsParams,
   DiscardPendingActionsResult,
   DismissIncidentParams,
@@ -315,10 +316,10 @@ export function createEndpoints(client: AdminClient) {
     page: PageRequest,
     signal?: AbortSignal
   ) =>
-    api<ListPage<PaymentMethod>>(
-      `/customers/${customerId}/payment-methods`,
-      { query: { ...page }, signal }
-    )
+    api<ListPage<PaymentMethod>>(`/customers/${customerId}/payment-methods`, {
+      query: { ...page },
+      signal,
+    })
 
   // grantProductAccess grants one product free; the customer holds its keys
   // while the grant is live.
@@ -399,13 +400,10 @@ export function createEndpoints(client: AdminClient) {
     id: string,
     change: ChangeSubscriptionParams
   ) =>
-    api<SubscriptionChangePreview>(
-      `/subscriptions/${id}/change/preview`,
-      {
-        method: "POST",
-        body: change,
-      }
-    )
+    api<SubscriptionChangePreview>(`/subscriptions/${id}/change/preview`, {
+      method: "POST",
+      body: change,
+    })
 
   // A change is a durable operation keyed by this header: the same key replays
   // its result, so a retry must reuse the key of the reviewed change.
@@ -680,10 +678,10 @@ export function createEndpoints(client: AdminClient) {
     page: PageRequest & { include_cleared?: boolean },
     signal?: AbortSignal
   ) =>
-    api<ListPage<IncidentItem>>(
-      `/incidents/${encodeURIComponent(id)}/items`,
-      { query: { ...page }, signal }
-    )
+    api<ListPage<IncidentItem>>(`/incidents/${encodeURIComponent(id)}/items`, {
+      query: { ...page },
+      signal,
+    })
 
   const acknowledgeIncident = (id: string) =>
     api<Incident>(`/incidents/${encodeURIComponent(id)}/acknowledge`, {
@@ -808,6 +806,13 @@ export function createEndpoints(client: AdminClient) {
       body,
     })
 
+  // Permanently deletes a PSP with no tied subscriptions, payments, or other
+  // billing history, removing both its Vault document and database row.
+  const deletePSP = (id: string) =>
+    api<DeleteResult>(`/psps/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    })
+
   // previewPSPRouting (or#288) explains which PSP a purchase for this price
   // would use and why each other PSP was passed over. Read-only: it runs the
   // production decision path without creating a session.
@@ -909,6 +914,7 @@ export function createEndpoints(client: AdminClient) {
     putCardVault,
     deleteCustomerPaymentMethod,
     updatePSP,
+    deletePSP,
     previewPSPRouting,
     getConfig,
     getAdminAccess,

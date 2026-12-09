@@ -72,6 +72,18 @@ func (s *Service) UpdatePSP(ctx context.Context, id billing.PSPID, params billin
 	})
 }
 
+// DeletePSP permanently deletes a PSP that has no tied billing history,
+// removing both its Vault document and database row.
+func (s *Service) DeletePSP(ctx context.Context, id billing.PSPID) error {
+	if id.IsZero() {
+		return errPSPID
+	}
+	_, err := pspCall(s, ctx, func(ctx context.Context, psps *merchants.Service, mid billing.MerchantID) (struct{}, error) {
+		return struct{}{}, psps.DeletePSP(ctx, mid, id)
+	})
+	return err
+}
+
 // pspCall runs op on the merchant's PSP configuration, on its connection.
 func pspCall[T any](s *Service, ctx context.Context, op func(context.Context, *merchants.Service, billing.MerchantID) (T, error)) (T, error) {
 	var zero T

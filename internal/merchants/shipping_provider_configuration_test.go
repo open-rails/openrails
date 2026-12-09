@@ -47,6 +47,9 @@ func (f *fakeShippingProviderSource) PutMerchant(context.Context, billing.Mercha
 func (f *fakeShippingProviderSource) PutPSP(context.Context, billing.MerchantID, string, merchantdocs.PSP, int64) (merchantdocs.Doc[merchantdocs.PSP], error) {
 	return merchantdocs.Doc[merchantdocs.PSP]{}, nil
 }
+func (f *fakeShippingProviderSource) DeletePSP(context.Context, billing.MerchantID, string) error {
+	return nil
+}
 func (f *fakeShippingProviderSource) PutCustodian(context.Context, billing.MerchantID, string, merchantdocs.Custodian, int64) (merchantdocs.Doc[merchantdocs.Custodian], error) {
 	return merchantdocs.Doc[merchantdocs.Custodian]{}, nil
 }

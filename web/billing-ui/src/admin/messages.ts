@@ -2002,10 +2002,15 @@ export const billingAdminMessages = {
   "Origin country must be a 2-letter ISO code when an origin address is provided.":
     "Origin country must be a 2-letter ISO code when an origin address is provided.",
   Unarchive: "Unarchive",
+  Delete: "Delete",
   "Archive PSP": "Archive PSP",
   "Unarchive PSP": "Unarchive PSP",
+  "Delete PSP": "Delete PSP",
   "PSP archived": "PSP archived",
   "PSP unarchived": "PSP unarchived",
+  "PSP deleted": "PSP deleted",
+  "This PSP has no subscriptions, payments, or history and will be permanently removed.":
+    "This PSP has no subscriptions, payments, or history and will be permanently removed.",
   "Show value": "Show value",
   "Hide value": "Hide value",
   "Historical only: reads and writes are paused.":

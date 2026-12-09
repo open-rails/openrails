@@ -375,6 +375,15 @@ func (m *memWritableSource) PutPSP(_ context.Context, id billing.MerchantID, key
 	return written, nil
 }
 
+func (m *memWritableSource) DeletePSP(_ context.Context, id billing.MerchantID, key string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s := m.sets[id].Clone()
+	delete(s.PSPs, strings.ToLower(strings.TrimSpace(key)))
+	m.sets[id] = s
+	return nil
+}
+
 func (m *memWritableSource) PutCustodian(_ context.Context, id billing.MerchantID, key string, doc merchantdocs.Custodian, cas int64) (merchantdocs.Doc[merchantdocs.Custodian], error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
