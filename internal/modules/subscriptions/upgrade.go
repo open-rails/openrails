@@ -184,7 +184,7 @@ func (s *SubscriptionLifecycleService) UpgradeEngineInPlaceTx(ctx context.Contex
 	} else {
 		sub.CalendarAnchorAt = nil
 	}
-	if sub.CancelType == nil || *sub.CancelType != models.CancelTypeUser {
+	if !sub.CancelAtPeriodEnd || sub.CancelType == nil || *sub.CancelType != models.CancelTypeUser {
 		sub.Status = models.StatusActive
 		sub.CancelAtPeriodEnd = false
 		sub.CancelType = nil
