@@ -43,9 +43,9 @@ type SubscriptionChange struct {
 	DelayedStart  *time.Time `json:"delayed_start,omitempty"`
 	// AmountDueNow is what was charged now (0 for a change at period end);
 	// NextChargeAmount and NextChargeDate are the next renewal (0 and absent
-	// when a settled change keeps a cancel at period end). For a Stripe
-	// provider subscription AmountDueNow is an estimate: Stripe finalizes the
-	// proration.
+	// when a settled change keeps a cancel at period end or its subscription
+	// ended). For a Stripe provider subscription AmountDueNow is an estimate:
+	// Stripe finalizes the proration.
 	Currency         catalog.Currency `json:"currency,omitempty"`
 	AmountDueNow     catalog.Decimal  `json:"amount_due_now"`
 	NextChargeAmount catalog.Decimal  `json:"next_charge_amount"`
