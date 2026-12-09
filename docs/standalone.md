@@ -46,7 +46,7 @@ The server listens on loopback (`127.0.0.1`) unless `host` names another address
 |---|---|
 | email | `operator@localhost.test` |
 | password | `openrails` |
-| role | `root:owner`; the first sign-in enrolls an authenticator app |
+| role | `root:owner`; plain loopback `task dev` sets `DEV_MODE=true` (mandatory 2FA off locally), while `task dev:tunnel` and production keep mandatory 2FA on |
 
 To test live inbound PSP webhooks locally, run `task dev:tunnel` (or `NGROK_URL=https://your-domain.ngrok.app task dev:tunnel` for a reserved domain) instead of `task dev`. It requires `ngrok` on `PATH`, starts an HTTPS tunnel to Vite on `127.0.0.1:3054`, and sets `PUBLIC_URL` to the tunnel origin so the console, AuthKit, and provider webhooks share one URL. Plain `task dev` stays strictly loopback and requires no tunnel.
 
@@ -193,7 +193,7 @@ test ./internal/hostconfig -run TestExamples -update`; that test refuses them
 stale). Durations
 are Go durations (`90s`, `24h`). Every key below is read at boot. The defaults
 run a server on this machine against the repository's Compose dependencies
-(`docker compose up -d`) with nothing configured but `public_url`; none relaxes a protection, and a deployment that leaves one unset fails to connect or refuses to boot. The top-level keys: `host`, `port`, `metrics_port`, `logger`, `public_url`, `checkout_origin`, `trusted_proxies`, `outbound_ips`, `pci_compliance`, `network`, `database`, `clickhouse`, `redis`, `auth`, `admin_console`, `email_smtp`, `vault`, `card_vault`, `solana`, `hyperswitch`, `rate_limits` and `captcha`.
+(`docker compose up -d`) with nothing configured but `public_url`; none relaxes a protection, and a deployment that leaves one unset fails to connect or refuses to boot. The top-level keys: `host`, `port`, `metrics_port`, `logger`, `dev_mode`, `public_url`, `checkout_origin`, `trusted_proxies`, `outbound_ips`, `pci_compliance`, `network`, `database`, `clickhouse`, `redis`, `auth`, `admin_console`, `email_smtp`, `vault`, `card_vault`, `solana`, `hyperswitch`, `rate_limits` and `captcha`.
 
 **Listener and lifecycle**
 
@@ -203,6 +203,7 @@ run a server on this machine against the repository's Compose dependencies
 | `port` | `3053` | the public listener: API, console, payment page, webhooks |
 | `metrics_port` | unset | the metrics listener: the operator's Prometheus `GET /metrics` (dependency up/down, abuse-state fallbacks, per-job-kind health), on its own port so it is never public; unset serves none, and the chart sets 9090. Not the merchant dashboard's business metrics (`POST /v1/metrics/query`, `GET /v1/dashboard`, etc.) on `port` |
 | `logger.level` | `info` | `debug`, `info`, `warn` or `error`; logs go to stderr, text on a terminal and JSON otherwise. At `info` a standing state (a PSP held without credentials, a readonly merchant, a parked operation) logs once per change, a loop's failures as one line with a count per cause; each request logs at `debug`, one that took 5s or more at `warn` |
+| `dev_mode` | `false` | local development mode (`DEV_MODE`): disables mandatory staff 2FA; refuses to boot unless both `host` and `public_url` are loopback |
 
 **Routes**
 

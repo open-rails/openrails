@@ -246,3 +246,35 @@ func TestStrictDurationHookRefusesBareNumbers(t *testing.T) {
 		}
 	}
 }
+
+func TestDevModeConfig(t *testing.T) {
+	configPath, _ := isolate(t)
+	cfg, err := Load(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.DevMode {
+		t.Fatal("DevMode default = true, want false")
+	}
+
+	if err := os.WriteFile(configPath, []byte("dev_mode: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = Load(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.DevMode {
+		t.Fatal("DevMode from config.yaml = false, want true")
+	}
+
+	configPath, _ = isolate(t)
+	t.Setenv("DEV_MODE", "true")
+	cfg, err = Load(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.DevMode {
+		t.Fatal("DevMode from DEV_MODE env = false, want true")
+	}
+}

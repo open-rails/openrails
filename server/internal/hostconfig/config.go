@@ -44,6 +44,9 @@ type Config struct {
 	Vault *VaultLogin `yaml:"vault"`
 	// Logger is the binary's logger.
 	Logger LoggerConfig `yaml:"logger"`
+	// DevMode disables mandatory staff 2FA for local development; refuses to
+	// boot unless both host and public_url are loopback.
+	DevMode bool `yaml:"dev_mode"`
 	// EnvFile is the .env file the load consumed; empty when none.
 	EnvFile string `yaml:"-"`
 	// Ignored are the keys the load did not read, unknown or misplaced,

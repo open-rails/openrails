@@ -119,7 +119,14 @@ tasks:
     cmds:
       - mkdir -p tmp
       # tee -i outlives Ctrl+C, so Air, which stops the server, never writes to a closed pipe.
-      - air -c .air.toml 2>&1 | tee -i tmp/dev.log
+      # Plain loopback `task dev` sets DEV_MODE=true (disabling mandatory staff 2FA locally);
+      # `task dev:tunnel` exposes the console on the internet and keeps mandatory 2FA on.
+      - |
+        if [[ "${DEV_TUNNEL:-}" == "1" ]]; then
+          air -c .air.toml 2>&1 | tee -i tmp/dev.log
+        else
+          DEV_MODE=true air -c .air.toml 2>&1 | tee -i tmp/dev.log
+        fi
 
   dev:seed:
     desc: "Once the local API is ready: the local operator (operator@localhost.test, password openrails, root:owner); refuses anything but localhost (or explicit DEV_TUNNEL=1 against local loopback API/Vault/DB)"
@@ -188,7 +195,12 @@ tasks:
     vars:
       PUBLIC_URL: '{{.PUBLIC_URL | default "http://localhost:3054"}}'
     cmds:
-      - printf '\n========================================\n OpenRails dashboard  %s/admin/\n email     %s\n password  %s\n The first sign-in enrolls an authenticator app.\n========================================\n(task dev:login prints this again)\n\n' "{{.PUBLIC_URL}}" "{{.DEV_OPERATOR_EMAIL}}" "{{.DEV_OPERATOR_PASSWORD}}"
+      - |
+        if [[ "${DEV_TUNNEL:-}" == "1" ]]; then
+          printf '\n========================================\n OpenRails dashboard  %s/admin/\n email     %s\n password  %s\n The first sign-in enrolls an authenticator app.\n========================================\n(task dev:login prints this again)\n\n' "{{.PUBLIC_URL}}" "{{.DEV_OPERATOR_EMAIL}}" "{{.DEV_OPERATOR_PASSWORD}}"
+        else
+          printf '\n========================================\n OpenRails dashboard  %s/admin/\n email     %s\n password  %s\n Loopback DEV_MODE=true: mandatory 2FA is off locally.\n========================================\n(task dev:login prints this again)\n\n' "{{.PUBLIC_URL}}" "{{.DEV_OPERATOR_EMAIL}}" "{{.DEV_OPERATOR_PASSWORD}}"
+        fi
 
   dev:console:
     desc: The merchant console's Vite dev server on :3054, proxying the API on :3053 (builds billing-ui first; `task dev:billing-ui` rebuilds billing-ui live)

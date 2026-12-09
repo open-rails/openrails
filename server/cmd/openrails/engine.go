@@ -6,6 +6,7 @@ import (
 	"log/slog"
 
 	"github.com/open-rails/authkit"
+	"github.com/open-rails/authkit/iam"
 
 	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/server"
@@ -23,6 +24,19 @@ func openServer(ctx context.Context) (_ *server.Server, _ *app.App, _ *controlpl
 		return nil, nil, nil, nil, fmt.Errorf("config not loaded")
 	}
 	cfg := h.Server
+	if h.DevMode {
+		if err := validateDevMode(cfg.Host, cfg.Engine.PublicURL); err != nil {
+			return nil, nil, nil, nil, err
+		}
+		slog.Default().Warn("dev_mode enabled: mandatory staff 2FA is disabled for loopback local development")
+		prev := cfg.AuthKit
+		cfg.AuthKit = func(a *authkit.Config) {
+			if prev != nil {
+				prev(a)
+			}
+			a.TwoFactor = iam.TwoFactorDisabled
+		}
+	}
 	opened, err := hostdeps.Open(ctx, slog.Default(), h)
 	if err != nil {
 		return nil, nil, nil, nil, err
