@@ -75,17 +75,17 @@ func TestAnrokDescriptorRegistrationAndValidation(t *testing.T) {
 }
 
 func TestConfigProviderEndpointsAnrokAPIURLValidationAndFakes(t *testing.T) {
-	ep := config.ProviderEndpoints{AnrokAPIURL: "http://127.0.0.1:18080"}
-	require.NoError(t, ep.Validate())
-	require.Equal(t, []string{"Deps.ProviderEndpoints.AnrokAPIURL"}, ep.Fakes())
+	ep := billing.ProviderEndpoints{AnrokAPIURL: "http://127.0.0.1:18080"}
+	require.NoError(t, config.ValidateProviderEndpoints(ep))
+	require.Equal(t, []string{"Deps.ProviderEndpoints.AnrokAPIURL"}, config.ProviderEndpointFakes(ep))
 
 	// Hostname (non-IP literal) must be refused.
-	badHost := config.ProviderEndpoints{AnrokAPIURL: "http://localhost:18080"}
-	require.ErrorIs(t, badHost.Validate(), config.ErrLoopbackEndpoint)
+	badHost := billing.ProviderEndpoints{AnrokAPIURL: "http://localhost:18080"}
+	require.ErrorIs(t, config.ValidateProviderEndpoints(badHost), config.ErrLoopbackEndpoint)
 
 	// Non-loopback destination must be refused.
-	badPublic := config.ProviderEndpoints{AnrokAPIURL: "https://api.anrok.com"}
-	require.ErrorIs(t, badPublic.Validate(), config.ErrLoopbackEndpoint)
+	badPublic := billing.ProviderEndpoints{AnrokAPIURL: "https://api.anrok.com"}
+	require.ErrorIs(t, config.ValidateProviderEndpoints(badPublic), config.ErrLoopbackEndpoint)
 }
 
 func TestMerchantTaxRouterAnrokLoopbackOverrideLiveRefusedTestAllowed(t *testing.T) {

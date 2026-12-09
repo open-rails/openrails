@@ -4,7 +4,6 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
-	"reflect"
 	"slices"
 	"testing"
 	"testing/fstest"
@@ -30,7 +29,8 @@ import (
 const (
 	rootPkg     = "github.com/open-rails/openrails"
 	embeddedPkg = "github.com/open-rails/openrails/embedded"
-	configPkg   = "github.com/open-rails/openrails/internal/config"
+	billingPkg  = "github.com/open-rails/openrails/billing"
+	networkPkg  = "github.com/open-rails/openrails/network"
 )
 
 // The values Config's fields take are the engine's.
@@ -111,13 +111,13 @@ func TestEngineDepsCopiesEveryField(t *testing.T) {
 		ProviderEndpoints: ProviderEndpoints{NMIGatewayURL: "http://127.0.0.1:1", StripeAPIURL: "http://127.0.0.1:2", SolanaRPCURL: "http://127.0.0.1:3",
 			CCBillDataLinkURL: "http://127.0.0.1:4", SphereAPIURL: "http://127.0.0.1:5", AnrokAPIURL: "http://127.0.0.1:6", NumeralAPIURL: "http://127.0.0.1:7", AvalaraAPIURL: "http://127.0.0.1:8", EasyPostAPIURL: "http://127.0.0.1:9", CCBillWebhookSources: []string{"127.0.0.1/32"}},
 	}
-	for _, field := range mirror.Zero(deps, embeddedPkg) {
+	for _, field := range mirror.Zero(deps, embeddedPkg, billingPkg, networkPkg) {
 		t.Fatalf("the test leaves %s zero", field)
 	}
-	out := engineDeps(deps)
-	for _, field := range mirror.Zero(out, rootPkg+"/internal/engine", rootPkg+"/internal/app", configPkg) {
-		if field != "Deps.BootstrapOptions.Migrations" && field != "Deps.BootstrapOptions.DeploymentNotifications.Digest" && field != "Deps.BootstrapOptions.OutboundIPDetector" { // engine-internal / remote-endpoint-only fields
-			t.Errorf("engineDeps leaves %s zero", field)
+	out := bootstrapOptions(deps)
+	for _, field := range mirror.Zero(out, rootPkg+"/internal/app", billingPkg, networkPkg) {
+		if field != "BootstrapOptions.Migrations" && field != "BootstrapOptions.OutboundIPDetector" { // engine-internal fields
+			t.Errorf("bootstrapOptions leaves %s zero", field)
 		}
 	}
 	if c := out.Notifications.Channel(merchant); c == nil || c.Publisher == nil || !c.Addresses("https://accounts.example") {
@@ -126,29 +126,7 @@ func TestEngineDepsCopiesEveryField(t *testing.T) {
 	if c := out.DeploymentNotifications; c == nil || c.Publisher == nil || !slices.Equal(c.Operators, []string{"operator-1"}) {
 		t.Errorf("the deployment's channel reaches the engine as %+v", c)
 	}
-	if none := engineDeps(Deps{}); none.Email != nil || none.Notifications != nil || none.DeploymentNotifications != nil {
+	if none := bootstrapOptions(Deps{}); none.Email != nil || none.Notifications != nil || none.DeploymentNotifications != nil {
 		t.Error("an unset hook must stay nil")
-	}
-}
-
-// Routes and CustomerRoutes reach the engine whole.
-func TestEngineRoutesCopiesEveryField(t *testing.T) {
-	routes := Routes{Auth: struct{ auth.Authenticator }{}, Prefix: "/billing"}
-	mirror.Fill(&routes.RouteGroups)
-	for _, field := range mirror.Zero(engineRoutes(routes), configPkg) {
-		t.Errorf("engineRoutes leaves %s zero", field)
-	}
-	want := CustomerBinding{MerchantID: billing.MerchantID{1}, CustomerID: billing.CustomerID{2}}
-	customer := engineCustomerRoutes(CustomerRoutes{Prefix: "/me", Auth: routes.Auth, Resolve: func(*http.Request, auth.Verified) (CustomerBinding, error) { return want, nil }})
-	for _, field := range mirror.Zero(customer, configPkg) {
-		t.Errorf("engineCustomerRoutes leaves %s zero", field)
-	}
-	if got, _ := customer.Resolve(nil, nil); CustomerBinding(got) != want {
-		t.Errorf("Resolve answered %+v", got)
-	}
-	missing := append(mirror.Missing(reflect.TypeFor[Routes](), reflect.TypeFor[config.Routes]()),
-		mirror.Missing(reflect.TypeFor[CustomerRoutes](), reflect.TypeFor[config.CustomerRoutes]())...)
-	for _, field := range missing {
-		t.Errorf("%s has no field in the engine's", field)
 	}
 }

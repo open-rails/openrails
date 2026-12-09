@@ -10,7 +10,6 @@ import (
 	"github.com/open-rails/authkit/auth/authtest"
 
 	"github.com/open-rails/openrails/embedded"
-	"github.com/open-rails/openrails/internal/config"
 	httproutes "github.com/open-rails/openrails/internal/http/routes"
 )
 
@@ -62,7 +61,7 @@ func CheckAuth(t testing.TB, routes embedded.Routes, c authtest.Cases) {
 func rootPermissions(g embedded.RouteGroups) []string {
 	var out []string
 	for _, r := range httproutes.Catalog() {
-		if !httproutes.Serves(config.RouteGroups(g), r) {
+		if !httproutes.Serves(g, r) {
 			continue
 		}
 		if perm := string(r.Needs().Root); perm != "" && !slices.Contains(out, perm) {

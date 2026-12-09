@@ -2336,6 +2336,9 @@ pkg openrails/billing, type CustomerAllowance struct, ResetsAt *time.Time `json:
 pkg openrails/billing, type CustomerAllowance struct, Unit string `json:"unit"`
 pkg openrails/billing, type CustomerAllowance struct, Used catalog.Decimal `json:"used"`
 pkg openrails/billing, type CustomerAllowance struct, WindowStartsAt *time.Time `json:"window_starts_at"`
+pkg openrails/billing, type CustomerBinding struct
+pkg openrails/billing, type CustomerBinding struct, CustomerID CustomerID
+pkg openrails/billing, type CustomerBinding struct, MerchantID MerchantID
 pkg openrails/billing, type CustomerConfig struct
 pkg openrails/billing, type CustomerConfig struct, ClientCountry string `json:"client_country"`
 pkg openrails/billing, type CustomerConfig struct, Merchant PublicMerchant `json:"merchant"`
@@ -2396,6 +2399,10 @@ pkg openrails/billing, type CustomerPaymentSummary struct
 pkg openrails/billing, type CustomerPaymentSummary struct, Currency catalog.Currency `json:"currency"`
 pkg openrails/billing, type CustomerPaymentSummary struct, FirstPaidAt *time.Time `json:"first_paid_at"`
 pkg openrails/billing, type CustomerPaymentSummary struct, NetPaidAmount catalog.Decimal `json:"net_paid_amount"`
+pkg openrails/billing, type CustomerProof struct
+pkg openrails/billing, type CustomerProof struct, CustomerID CustomerID
+pkg openrails/billing, type CustomerProof struct, Issuer *string
+pkg openrails/billing, type CustomerProof struct, MerchantID MerchantID
 pkg openrails/billing, type CustomerSession struct
 pkg openrails/billing, type CustomerSession struct, ClientSecret string `json:"client_secret"`
 pkg openrails/billing, type CustomerSession struct, CreatedAt time.Time `json:"created_at"`
@@ -4413,6 +4420,17 @@ pkg openrails/billing, type ProviderDailyRead struct
 pkg openrails/billing, type ProviderDailyRead struct, NextAt *time.Time `json:"next_at"`
 pkg openrails/billing, type ProviderDailyRead struct, Through *time.Time `json:"through"`
 pkg openrails/billing, type ProviderDailyRead struct, Transactions *int64 `json:"transactions"`
+pkg openrails/billing, type ProviderEndpoints struct
+pkg openrails/billing, type ProviderEndpoints struct, AnrokAPIURL string
+pkg openrails/billing, type ProviderEndpoints struct, AvalaraAPIURL string
+pkg openrails/billing, type ProviderEndpoints struct, CCBillDataLinkURL string
+pkg openrails/billing, type ProviderEndpoints struct, CCBillWebhookSources []string
+pkg openrails/billing, type ProviderEndpoints struct, EasyPostAPIURL string
+pkg openrails/billing, type ProviderEndpoints struct, NMIGatewayURL string
+pkg openrails/billing, type ProviderEndpoints struct, NumeralAPIURL string
+pkg openrails/billing, type ProviderEndpoints struct, SolanaRPCURL string
+pkg openrails/billing, type ProviderEndpoints struct, SphereAPIURL string
+pkg openrails/billing, type ProviderEndpoints struct, StripeAPIURL string
 pkg openrails/billing, type ProviderOperation struct
 pkg openrails/billing, type ProviderOperation struct, BlockedBy *IncidentID `json:"blocked_by"`
 pkg openrails/billing, type ProviderOperation struct, CreatedAt time.Time `json:"created_at"`
@@ -4668,6 +4686,12 @@ pkg openrails/billing, type RevenueReportLine struct, Figure RevenueFigure `json
 pkg openrails/billing, type RevenueReportLine struct, ProductID *ProductID `json:"product_id"`
 pkg openrails/billing, type RevokeEntitlementGrantParams struct
 pkg openrails/billing, type RevokeEntitlementGrantParams struct, Reason string `json:"reason"`
+pkg openrails/billing, type RouteGroups struct
+pkg openrails/billing, type RouteGroups struct, Admin bool `yaml:"admin"`
+pkg openrails/billing, type RouteGroups struct, Catalog bool `yaml:"catalog"`
+pkg openrails/billing, type RouteGroups struct, MerchantConfig bool `yaml:"merchant_config"`
+pkg openrails/billing, type RouteGroups struct, Metrics bool `yaml:"metrics"`
+pkg openrails/billing, type RouteGroups struct, Programmatic bool `yaml:"programmatic"`
 pkg openrails/billing, type RunID [16]byte
 pkg openrails/billing, type ScheduledChange struct
 pkg openrails/billing, type ScheduledChange struct, CreatedAt time.Time `json:"created_at"`
@@ -6213,13 +6237,8 @@ pkg openrails/embedded, type CCBillPSP struct, Subaccounts []string `psp:"subacc
 pkg openrails/embedded, type CCBillPSP struct, TakesNewPayments *bool `psp:"takes_new_payments"`
 pkg openrails/embedded, type CCBillPSP struct, WebhookToken string `psp:"secrets.webhook_token"`
 pkg openrails/embedded, type Config = billing.Config
-pkg openrails/embedded, type CustomerBinding struct
-pkg openrails/embedded, type CustomerBinding struct, CustomerID billing.CustomerID
-pkg openrails/embedded, type CustomerBinding struct, MerchantID billing.MerchantID
-pkg openrails/embedded, type CustomerProof struct
-pkg openrails/embedded, type CustomerProof struct, CustomerID billing.CustomerID
-pkg openrails/embedded, type CustomerProof struct, Issuer *string
-pkg openrails/embedded, type CustomerProof struct, MerchantID billing.MerchantID
+pkg openrails/embedded, type CustomerBinding = billing.CustomerBinding
+pkg openrails/embedded, type CustomerProof = billing.CustomerProof
 pkg openrails/embedded, type CustomerRoutes struct
 pkg openrails/embedded, type CustomerRoutes struct, Auth auth.Authenticator
 pkg openrails/embedded, type CustomerRoutes struct, Prefix string
@@ -6264,10 +6283,7 @@ pkg openrails/embedded, type NMIPSP struct, TakesNewPayments *bool `psp:"takes_n
 pkg openrails/embedded, type NMIPSP struct, TokenizationKey string `psp:"tokenization_key"`
 pkg openrails/embedded, type NMIPSP struct, TokenizationURL string `psp:"tokenization_url"`
 pkg openrails/embedded, type NMIPSP struct, WebhookSigningSecret string `psp:"secrets.webhook_signing_secret,required"`
-pkg openrails/embedded, type NetworkDeps struct
-pkg openrails/embedded, type NetworkDeps struct, Auth auth.Authenticator
-pkg openrails/embedded, type NetworkDeps struct, Terms network.TermsGate
-pkg openrails/embedded, type NetworkDeps struct, Vault network.VaultProvider
+pkg openrails/embedded, type NetworkDeps = network.Deps
 pkg openrails/embedded, type NotificationChannel struct
 pkg openrails/embedded, type NotificationChannel struct, Issuers []string
 pkg openrails/embedded, type NotificationChannel struct, Merchant billing.MerchantID
@@ -6278,27 +6294,12 @@ pkg openrails/embedded, type NotificationChannels interface, Channel(billing.Mer
 pkg openrails/embedded, type Probe struct
 pkg openrails/embedded, type Probe struct, Check func(context.Context) error
 pkg openrails/embedded, type Probe struct, Name string
-pkg openrails/embedded, type ProviderEndpoints struct
-pkg openrails/embedded, type ProviderEndpoints struct, AnrokAPIURL string
-pkg openrails/embedded, type ProviderEndpoints struct, AvalaraAPIURL string
-pkg openrails/embedded, type ProviderEndpoints struct, CCBillDataLinkURL string
-pkg openrails/embedded, type ProviderEndpoints struct, CCBillWebhookSources []string
-pkg openrails/embedded, type ProviderEndpoints struct, EasyPostAPIURL string
-pkg openrails/embedded, type ProviderEndpoints struct, NMIGatewayURL string
-pkg openrails/embedded, type ProviderEndpoints struct, NumeralAPIURL string
-pkg openrails/embedded, type ProviderEndpoints struct, SolanaRPCURL string
-pkg openrails/embedded, type ProviderEndpoints struct, SphereAPIURL string
-pkg openrails/embedded, type ProviderEndpoints struct, StripeAPIURL string
+pkg openrails/embedded, type ProviderEndpoints = billing.ProviderEndpoints
 pkg openrails/embedded, type Route struct
 pkg openrails/embedded, type Route struct, Handler http.Handler
 pkg openrails/embedded, type Route struct, Method string
 pkg openrails/embedded, type Route struct, Path string
-pkg openrails/embedded, type RouteGroups struct
-pkg openrails/embedded, type RouteGroups struct, Admin bool `yaml:"admin"`
-pkg openrails/embedded, type RouteGroups struct, Catalog bool `yaml:"catalog"`
-pkg openrails/embedded, type RouteGroups struct, MerchantConfig bool `yaml:"merchant_config"`
-pkg openrails/embedded, type RouteGroups struct, Metrics bool `yaml:"metrics"`
-pkg openrails/embedded, type RouteGroups struct, Programmatic bool `yaml:"programmatic"`
+pkg openrails/embedded, type RouteGroups = billing.RouteGroups
 pkg openrails/embedded, type Routes struct
 pkg openrails/embedded, type Routes struct, Auth auth.Authenticator
 pkg openrails/embedded, type Routes struct, Prefix string
@@ -6481,6 +6482,10 @@ pkg openrails/network, type CustomerLink struct, RevokedAt *time.Time `json:"rev
 pkg openrails/network, type CustomerLink struct, RevokedBy LinkRevokedBy `json:"revoked_by,omitempty"`
 pkg openrails/network, type CustomerLink struct, Status LinkStatus `json:"status"`
 pkg openrails/network, type CustomerLink struct, TermsVersion string `json:"terms_version,omitempty"`
+pkg openrails/network, type Deps struct
+pkg openrails/network, type Deps struct, Auth auth.Authenticator
+pkg openrails/network, type Deps struct, Terms TermsGate
+pkg openrails/network, type Deps struct, Vault VaultProvider
 pkg openrails/network, type EnsureLinkParams struct
 pkg openrails/network, type EnsureLinkParams struct, CustomerID billing.CustomerID
 pkg openrails/network, type EnsureLinkParams struct, MerchantID billing.MerchantID

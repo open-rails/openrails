@@ -12,7 +12,6 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/internal/billingauth"
-	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db/gen"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/http/router"
@@ -21,7 +20,7 @@ import (
 
 // RegisterMappedCustomerRoutes reuses the explicitly classified customer
 // operations. New operations are not exposed with an implicit sensitivity.
-func RegisterMappedCustomerRoutes(rr *router.Router, rt *app.Runtime, m CustomerMount, resolve func(*http.Request, auth.Verified) (config.CustomerBinding, error)) {
+func RegisterMappedCustomerRoutes(rr *router.Router, rt *app.Runtime, m CustomerMount, resolve func(*http.Request, auth.Verified) (billing.CustomerBinding, error)) {
 	env := customerEnv(rt, m)
 	env.resolveCustomer = resolve
 	for _, route := range Catalog() {
@@ -107,10 +106,10 @@ func (e *Env) mappedCustomerCheck(route Route, a auth.Authenticator) router.Midd
 	}
 }
 
-func (e *Env) resolveMappedCustomer(r *http.Request, v auth.Verified) (binding config.CustomerBinding, err error) {
+func (e *Env) resolveMappedCustomer(r *http.Request, v auth.Verified) (binding billing.CustomerBinding, err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			binding, err = config.CustomerBinding{}, fault("customer resolver panicked")
+			binding, err = billing.CustomerBinding{}, fault("customer resolver panicked")
 		}
 	}()
 	return e.resolveCustomer(r, v)

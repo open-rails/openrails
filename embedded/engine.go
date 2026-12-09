@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -20,8 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/engine"
-	"github.com/open-rails/openrails/internal/http/inprocess"
-	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/http/router"
 	"github.com/open-rails/openrails/internal/sdktransport"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
@@ -29,92 +27,12 @@ import (
 var errNoHandle = errors.New("openrails: a Client comes from embedded.Engine.Merchant or openrails.Remote.Merchant")
 
 func init() {
-	engine.Of = func(v any) *engine.Engine {
-		switch v := v.(type) {
-		case *Engine:
-			if v != nil {
-				return v.engine
-			}
-		case *openrails.Client:
-			if t, ok := sdktransport.TransportOf(v).(*engine.SDKTransport); ok && t != nil {
-				return t.Engine()
-			}
+	engine.RegisterUnwrapper(func(v any) *engine.Engine {
+		if e, ok := v.(*Engine); ok && e != nil {
+			return e.engine
 		}
 		return nil
-	}
-	engine.NewClient = func(transport http.RoundTripper, mid billing.MerchantID) any {
-		return sdktransport.NewInProcessHTTPClient(
-			mid,
-			engine.InprocessBaseURL,
-			inprocessHTTPTransport{merchant: mid, next: transport},
-		)
-	}
-	engine.Send = func(ctx context.Context, handle any, route string, args []string, key string, in, out any) error {
-		c, err := httpHandle(handle)
-		if err != nil {
-			return err
-		}
-		return sdktransport.SendHTTP(ctx, c, route, args, key, in, out)
-	}
-	engine.Stream = func(ctx context.Context, handle any, method, path string, body io.Reader, header http.Header, consume func(*http.Response) error) error {
-		c, err := httpHandle(handle)
-		if err != nil {
-			return err
-		}
-		return sdktransport.StreamHTTP(ctx, c, method, path, body, header, consume)
-	}
-}
-
-// inprocessHTTPTransport binds merchant and optional invoker as context values
-// on an in-process HTTP round trip, stripping remote-only headers so the
-// in-process handler recognizes host authority without leaking credentials.
-type inprocessHTTPTransport struct {
-	merchant billing.MerchantID
-	invoker  *auth.Invoker
-	next     http.RoundTripper
-}
-
-func (t inprocessHTTPTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	ctx := inprocess.WithMerchant(r.Context(), t.merchant)
-	if t.invoker != nil {
-		ctx = inprocess.WithInvoker(ctx, *t.invoker)
-	}
-	req := r.Clone(ctx)
-	req.Header.Del("Authorization")
-	req.Header.Del(merchant.ExpectedHeader)
-	resp, err := t.next.RoundTrip(req)
-	if err != nil || resp == nil {
-		return resp, err
-	}
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 && len(resp.Header.Values(merchant.BoundHeader)) == 0 {
-		if resp.Header == nil {
-			resp.Header = make(http.Header)
-		}
-		resp.Header.Set(merchant.BoundHeader, t.merchant.String())
-	}
-	return resp, nil
-}
-
-// httpHandle is handle as an HTTP client: a remote or in-process-HTTP handle
-// itself, or an embedded direct-dispatch handle wrapped over the engine's
-// in-memory HTTP mount.
-func httpHandle(handle any) (*openrails.Client, error) {
-	c, ok := handle.(*openrails.Client)
-	if !ok || c == nil {
-		return nil, errNoHandle
-	}
-	if t, ok := sdktransport.TransportOf(c).(*engine.SDKTransport); ok && t != nil {
-		return sdktransport.NewInProcessHTTPClient(
-			t.Merchant(),
-			engine.InprocessBaseURL,
-			inprocessHTTPTransport{
-				merchant: t.Merchant(),
-				invoker:  t.Invoker(),
-				next:     t.Engine().Transport(),
-			},
-		).(*openrails.Client), nil
-	}
-	return c, nil
+	})
 }
 
 // Engine is OpenRails running in this process: the pool, the workers, the
@@ -153,7 +71,7 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Engine, error) {
 	if deps.Email != nil && deps.UserInfo != nil && deps.Contacts == nil {
 		return nil, ErrContactsRequired
 	}
-	inner, err := engine.New(ctx, cfg.WithDefaults(), engineDeps(deps))
+	inner, err := engine.New(ctx, cfg.WithDefaults(), bootstrapOptions(deps), deps.CheckoutAssets)
 	if err != nil {
 		return nil, err
 	}
@@ -281,7 +199,10 @@ func (e *Engine) Close(ctx context.Context) error {
 // Ready reports whether the engine can serve: Postgres, the merchant
 // directory and, once Start ran, OpenRails' own River. A process that only
 // serves needs no Start. Optional providers never fail it (see Probes).
-func (e *Engine) Ready(ctx context.Context) error { return e.engine.Ready(ctx) }
+func (e *Engine) Ready(ctx context.Context) error {
+	_, err := e.engine.App.Runtime.Ready(ctx)
+	return err
+}
 
 // Probe checks one optional dependency.
 type Probe struct {
@@ -311,9 +232,20 @@ type Probe struct {
 // declared merchant's configuration: the provider writes that depend on it
 // wait until they agree.
 func (e *Engine) Probes() []Probe {
-	var out []Probe
-	for _, p := range e.engine.Probes() {
-		out = append(out, Probe{Name: p.Name, Check: p.Check})
+	rt := e.engine.App.Runtime
+	return []Probe{
+		{Name: "openrails_psp_posture", Check: func(context.Context) error { return rt.PostureState() }},
+		{Name: "openrails_configuration", Check: func(context.Context) error { return rt.RefusalState() }},
+		{Name: "openrails_solana_crankers", Check: rt.SolanaCrankersCheck},
+		{Name: "openrails_job_progress", Check: rt.JobProgress},
+		{Name: "openrails_replicas", Check: rt.ReplicaSetCheck},
+	}
+}
+
+func toRoutes(routes []router.Route) []Route {
+	out := make([]Route, len(routes))
+	for i, r := range routes {
+		out[i] = Route{Method: r.Method, Path: r.Path, Handler: r.Handler}
 	}
 	return out
 }
@@ -324,15 +256,11 @@ func (e *Engine) Probes() []Probe {
 // when the engine lacks what a selected group needs, before anything mounts.
 // A standalone server's engine refuses: mount server.Routes.
 func (e *Engine) Routes(selection Routes) ([]Route, error) {
-	routes, err := e.engine.Routes(engineRoutes(selection))
+	routes, err := e.engine.Routes(selection.Auth, selection.Prefix, selection.RouteGroups)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]Route, len(routes))
-	for i, r := range routes {
-		out[i] = Route{Method: r.Method, Path: r.Path, Handler: r.Handler}
-	}
-	return out, nil
+	return toRoutes(routes), nil
 }
 
 // CustomerRoutes returns the customer operations under selection.Prefix. It is
@@ -343,15 +271,11 @@ func (e *Engine) CustomerRoutes(selection CustomerRoutes) ([]Route, error) {
 	if e == nil || e.engine == nil {
 		return nil, fmt.Errorf("openrails: an initialized Engine is required")
 	}
-	routes, err := e.engine.CustomerRoutes(engineCustomerRoutes(selection))
+	routes, err := e.engine.CustomerRoutes(selection.Prefix, selection.Auth, selection.Resolve)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]Route, len(routes))
-	for i, route := range routes {
-		out[i] = Route{Method: route.Method, Path: route.Path, Handler: route.Handler}
-	}
-	return out, nil
+	return toRoutes(routes), nil
 }
 
 // PublicConfig is the document GET /v1/config serves on the mount of
@@ -361,7 +285,7 @@ func (e *Engine) CustomerRoutes(selection CustomerRoutes) ([]Route, error) {
 // own. A standalone server's engine refuses: read the server's GET
 // /v1/config.
 func (e *Engine) PublicConfig(selection Routes) (*billing.PublicConfig, error) {
-	doc, err := e.engine.PublicConfig(engineRoutes(selection))
+	doc, err := e.engine.PublicConfig(selection.RouteGroups)
 	if err != nil {
 		return nil, err
 	}
@@ -377,7 +301,7 @@ func (e *Engine) CustomerConfig(selection Routes, r *http.Request) (*billing.Cus
 	if r == nil {
 		return nil, sdktransport.InvalidErr("the host's request is required")
 	}
-	status, body, err := e.engine.CustomerConfig(engineRoutes(selection), r)
+	status, body, err := e.engine.CustomerConfig(selection.Auth, selection.Prefix, selection.RouteGroups, r)
 	if err != nil {
 		return nil, err
 	}
@@ -421,7 +345,7 @@ func (e *Engine) ResolveCustomer(ctx context.Context, authority auth.Authenticat
 		info, _ := billing.LookupErrorCode(refusal.Code)
 		err = errors.Join(&billing.StatusError{Status: refusal.Status, ErrorDetails: billing.ErrorDetails{Code: refusal.Code, Type: info.Type, Message: refusal.Message, Metadata: refusal.Metadata}}, refusal.Err)
 	}
-	return CustomerProof(binding), err
+	return binding, err
 }
 
 // BookStatus reports whether this database is the billing book's live copy.

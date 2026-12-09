@@ -8,20 +8,26 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/api"
-	"github.com/open-rails/openrails/internal/http/inprocess"
-	httproutes "github.com/open-rails/openrails/internal/http/routes"
-
+	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/http/embedhttp"
+	"github.com/open-rails/openrails/internal/http/inprocess"
 	"github.com/open-rails/openrails/internal/http/router"
+	httproutes "github.com/open-rails/openrails/internal/http/routes"
 )
 
-// Routes materializes the HTTP surface sel selects for the host's root
-// router, and fails before anything mounts without the Auth it needs:
-// nothing is ever mounted open. It is the public, customer and webhook routes
-// and the route groups sel.RouteGroups turns on, under sel.Prefix. A
-// standalone server's engine refuses: its surface is the server's.
-func (e *Engine) Routes(sel config.Routes) (routes []router.Route, err error) {
+type routeCacheKey struct {
+	auth   billingauth.Authenticator
+	prefix string
+	groups billing.RouteGroups
+}
+
+// Routes materializes the HTTP surface selected for the host's root router,
+// and fails before anything mounts without the Auth it needs: nothing is ever
+// mounted open. It is the public, customer and webhook routes and the route
+// groups turned on, under prefix. A standalone server's engine refuses: its
+// surface is the server's.
+func (e *Engine) Routes(authenticator billingauth.Authenticator, prefix string, groups billing.RouteGroups) (routes []router.Route, err error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.closed {
@@ -32,11 +38,11 @@ func (e *Engine) Routes(sel config.Routes) (routes []router.Route, err error) {
 	}
 	// Mounting one selection again reuses its handlers, so in-memory rate
 	// limits are shared rather than reset per mount.
-	key := fmt.Sprintf("%#v", sel)
+	key := fmt.Sprintf("%#v", routeCacheKey{auth: authenticator, prefix: prefix, groups: groups})
 	if routes, ok := e.routes[key]; ok {
 		return append([]router.Route(nil), routes...), nil
 	}
-	routes, err = e.buildRoutes(sel)
+	routes, err = e.buildRoutes(authenticator, prefix, groups)
 	if err != nil {
 		return nil, err
 	}
@@ -47,9 +53,9 @@ func (e *Engine) Routes(sel config.Routes) (routes []router.Route, err error) {
 	return append([]router.Route(nil), routes...), nil
 }
 
-// PublicConfig is the document GET /v1/config serves on the mount sel
+// PublicConfig is the document GET /v1/config serves on the mount groups
 // selects, read without a request.
-func (e *Engine) PublicConfig(sel config.Routes) (billing.PublicConfig, error) {
+func (e *Engine) PublicConfig(groups billing.RouteGroups) (billing.PublicConfig, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.closed {
@@ -58,17 +64,17 @@ func (e *Engine) PublicConfig(sel config.Routes) (billing.PublicConfig, error) {
 	if e.App.Standalone {
 		return billing.PublicConfig{}, fmt.Errorf("openrails: this engine is a standalone server's; read the server's GET /v1/config")
 	}
-	return embedhttp.ConfiguredPublicConfig(e.App.Runtime, sel)
+	return embedhttp.ConfiguredPublicConfig(e.App.Runtime, groups)
 }
 
-// CustomerConfig serves GET /v1/me/config on the mount sel selects to the
+// CustomerConfig serves GET /v1/me/config on the selected mount to the
 // customer r, the host's own request, is signed in as: its status and body.
-func (e *Engine) CustomerConfig(sel config.Routes, r *http.Request) (int, []byte, error) {
-	routes, err := e.Routes(sel)
+func (e *Engine) CustomerConfig(authenticator billingauth.Authenticator, prefix string, groups billing.RouteGroups, r *http.Request) (int, []byte, error) {
+	routes, err := e.Routes(authenticator, prefix, groups)
 	if err != nil {
 		return 0, nil, err
 	}
-	path := sel.Prefix + "/v1/me/config"
+	path := prefix + "/v1/me/config"
 	for _, route := range routes {
 		if route.Method != http.MethodGet || route.Path != path {
 			continue
@@ -89,7 +95,7 @@ func (e *Engine) CustomerConfig(sel config.Routes, r *http.Request) (int, []byte
 	return 0, nil, fmt.Errorf("openrails: the mount serves no GET %s", path)
 }
 
-func (e *Engine) buildRoutes(sel config.Routes) (routes []router.Route, err error) {
+func (e *Engine) buildRoutes(authenticator billingauth.Authenticator, prefix string, groups billing.RouteGroups) (routes []router.Route, err error) {
 	defer func() {
 		if v := recover(); v != nil {
 			mount, ok := v.(httproutes.MountError)
@@ -99,22 +105,22 @@ func (e *Engine) buildRoutes(sel config.Routes) (routes []router.Route, err erro
 			routes, err = nil, mount
 		}
 	}()
-	if sel.Prefix != "" {
-		if err := config.ValidateMountPath("Routes.Prefix", sel.Prefix); err != nil {
+	if prefix != "" {
+		if err := config.ValidateMountPath("Routes.Prefix", prefix); err != nil {
 			return nil, fmt.Errorf("openrails: %w", err)
 		}
 	}
-	table, err := embedhttp.ConfiguredRoutes(e.Log, e.App.Runtime, sel)
+	table, err := embedhttp.ConfiguredRoutes(e.Log, e.App.Runtime, authenticator, groups)
 	if err != nil {
 		return nil, err
 	}
 	for i := range table.Entries {
-		table.Entries[i].Path = sel.Prefix + table.Entries[i].Path
+		table.Entries[i].Path = prefix + table.Entries[i].Path
 	}
 	if err := embedhttp.ValidateRouteTable(table); err != nil {
 		return nil, err
 	}
-	logMount(e.Log, sel, len(table.Entries))
+	logMount(e.Log, authenticator, prefix, groups, len(table.Entries))
 	routes = router.FromTable(table)
 	return e.guardRouteLifetimes(routes), nil
 }
@@ -139,9 +145,8 @@ func (e *Engine) guardRouteLifetimes(routes []router.Route) []router.Route {
 
 // logMount names the Auth the mounted route groups answer to: the admin API
 // at WARN, since it moves money.
-func logMount(logger *slog.Logger, sel config.Routes, routes int) {
-	g := sel.RouteGroups
-	fields := []any{"prefix", sel.Prefix + "/v1", "routes", routes, "auth", fmt.Sprintf("%T", sel.Auth), "admin", g.Admin, "catalog", g.Catalog, "merchant_config", g.MerchantConfig, "metrics", g.Metrics, "programmatic", g.Programmatic}
+func logMount(logger *slog.Logger, authenticator billingauth.Authenticator, prefix string, g billing.RouteGroups, routes int) {
+	fields := []any{"prefix", prefix + "/v1", "routes", routes, "auth", fmt.Sprintf("%T", authenticator), "admin", g.Admin, "catalog", g.Catalog, "merchant_config", g.MerchantConfig, "metrics", g.Metrics, "programmatic", g.Programmatic}
 	if httproutes.StaffGroups(g) {
 		logger.With(fields...).Warn("openrails: staff routes mounted; each asks the caller's Can for its permission at the merchant or in the root scope")
 		return

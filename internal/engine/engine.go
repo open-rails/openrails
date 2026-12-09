@@ -29,17 +29,10 @@ import (
 	httproutes "github.com/open-rails/openrails/internal/http/routes"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/retry"
+	"github.com/open-rails/openrails/internal/sdktransport"
 	"github.com/open-rails/openrails/internal/service"
 	"github.com/open-rails/openrails/internal/shared/iputil"
 )
-
-// Deps is what New reaches outside the process: the application graph's
-// connections and seams, and what the engine itself reads.
-type Deps struct {
-	app.BootstrapOptions
-	// CheckoutAssets is the built payment page; nil serves none.
-	CheckoutAssets fs.FS
-}
 
 type declaredKey struct {
 	slug string
@@ -81,17 +74,36 @@ type Engine struct {
 	Log       *slog.Logger
 }
 
-// Of returns the engine behind an embedded.Engine or one of its handles, nil
-// for a remote handle. Package embedded sets it; operator tooling inside the
-// module uses it.
-var Of func(client any) *Engine
+var unwrapEngine func(any) *Engine
+
+// RegisterUnwrapper installs the extractor for *embedded.Engine handles.
+// Package embedded registers it once so operator tooling inside the module can
+// reach the engine graph without exposing internal types on embedded.Engine.
+func RegisterUnwrapper(fn func(any) *Engine) { unwrapEngine = fn }
+
+// Of returns the engine behind an *Engine, *embedded.Engine, or one of its
+// in-process handles, nil for a remote handle.
+func Of(client any) *Engine {
+	if client == nil {
+		return nil
+	}
+	if e, ok := client.(*Engine); ok {
+		return e
+	}
+	if sdktransport.TransportOf != nil {
+		if t, ok := sdktransport.TransportOf(client).(*SDKTransport); ok && t != nil {
+			return t.Engine()
+		}
+	}
+	if unwrapEngine != nil {
+		return unwrapEngine(client)
+	}
+	return nil
+}
 
 // Graph returns the application graph behind an embedded.Engine or one of
 // its handles.
 func Graph(client any) *app.App {
-	if Of == nil {
-		return nil
-	}
 	if e := Of(client); e != nil {
 		return e.App
 	}
@@ -111,21 +123,20 @@ func Graph(client any) *app.App {
 // one of its documents, the checkout origin. PSP posture and Redis recover in
 // the background. It never changes a catalog: a catalog document applies by
 // an explicit ApplyCatalog.
-func New(ctx context.Context, cfg billing.Config, deps Deps) (*Engine, error) {
+func New(ctx context.Context, cfg billing.Config, bootstrap app.BootstrapOptions, checkoutAssets fs.FS) (*Engine, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if deps.PGXPool == nil {
+	if bootstrap.PGXPool == nil {
 		return nil, fmt.Errorf("openrails: Deps.Postgres is required")
 	}
-	logger := logx.New(deps.Logger)
-	declarations, refused, err := validate(&cfg, deps)
+	logger := logx.New(bootstrap.Logger)
+	declarations, refused, err := validate(&cfg, bootstrap)
 	if err != nil {
 		return nil, err
 	}
-	bootstrap := deps.BootstrapOptions
 	bootstrap.Logger = logger
-	if bootstrap.OutboundIPDetector == nil && len(seams(deps)) == 0 {
+	if bootstrap.OutboundIPDetector == nil && len(seams(bootstrap)) == 0 {
 		bootstrap.OutboundIPDetector = iputil.NewOutboundIPDetector()
 	}
 	application, err := app.BootstrapWithOptions(ctx, &cfg, &bootstrap)
@@ -147,7 +158,7 @@ func New(ctx context.Context, cfg billing.Config, deps Deps) (*Engine, error) {
 	if err := rt.ServeMerchantsService(ctx); err != nil {
 		return fail(fmt.Errorf("initialize merchant services: %w", err))
 	}
-	rt.Merchants.WithFakeProviders(seams(deps)...)
+	rt.Merchants.WithFakeProviders(seams(bootstrap)...)
 	// Each declared merchant is provisioned before a route or a worker can
 	// see it; the issuer that binds its credentials is recorded with it. One
 	// that cannot be is refused alone and retried in the background.
@@ -165,7 +176,7 @@ func New(ctx context.Context, cfg billing.Config, deps Deps) (*Engine, error) {
 	if e.svc, err = service.New(logger, rt); err != nil {
 		return fail(err)
 	}
-	e.serveCheckout(cfg, declarations, deps.CheckoutAssets)
+	e.serveCheckout(cfg, declarations, checkoutAssets)
 	rt.CheckBookIdentity(ctx)
 	rt.JoinReplicaSet(ctx, declarations)
 	rt.ReportDormantUsage(ctx)
@@ -280,7 +291,7 @@ func (e *Engine) declaredIDs() []billing.MerchantID {
 // validate enforces what embedded construction must declare; it returns
 // Config.Merchants in slug order, and the entries it refused alone. Every
 // fatal refusal happens before any resource opens.
-func validate(cfg *billing.Config, deps Deps) ([]billing.MerchantDeclaration, []config.Degradation, error) {
+func validate(cfg *billing.Config, opts app.BootstrapOptions) ([]billing.MerchantDeclaration, []config.Degradation, error) {
 	if err := config.ValidateIssuers(cfg.Merchants); err != nil {
 		return nil, nil, err
 	}
@@ -291,7 +302,7 @@ func validate(cfg *billing.Config, deps Deps) ([]billing.MerchantDeclaration, []
 	if err := config.ValidateNetwork(cfg.Network, cfg.Database); err != nil {
 		return nil, nil, fmt.Errorf("openrails: %w", err)
 	}
-	if cfg.Network.Enabled && httproutes.IsNilAuth(deps.Network.Auth) {
+	if cfg.Network.Enabled && httproutes.IsNilAuth(opts.Network.Auth) {
 		return nil, nil, fmt.Errorf("openrails: Config.Network.Enabled requires Deps.Network.Auth")
 	}
 	if !cfg.Network.Enabled {
@@ -301,11 +312,11 @@ func validate(cfg *billing.Config, deps Deps) ([]billing.MerchantDeclaration, []
 			}
 		}
 	}
-	if err := deps.ProviderEndpoints.Validate(); err != nil {
+	if err := config.ValidateProviderEndpoints(opts.ProviderEndpoints); err != nil {
 		return nil, nil, fmt.Errorf("openrails: Deps.ProviderEndpoints: %w", err)
 	}
 	if live := declaredLive(declarations); live != "" {
-		if fakes := fakeProviders(cfg, deps); len(fakes) > 0 {
+		if fakes := fakeProviders(cfg, opts); len(fakes) > 0 {
 			return nil, nil, fmt.Errorf("openrails: %s is a test seam and is refused beside a live PSP (%s)", strings.Join(fakes, ", "), live)
 		}
 	}
@@ -320,26 +331,26 @@ func validate(cfg *billing.Config, deps Deps) ([]billing.MerchantDeclaration, []
 	return declarations, refused, nil
 }
 
-// fakeProviders names the test seams and fake providers cfg and deps wire:
+// fakeProviders names the test seams and fake providers cfg and opts wire:
 // no live PSP is declared beside them.
-func fakeProviders(cfg *billing.Config, deps Deps) []string {
-	out := append(config.FakeProviders(cfg), seams(deps)...)
+func fakeProviders(cfg *billing.Config, opts app.BootstrapOptions) []string {
+	out := append(config.FakeProviders(cfg), seams(opts)...)
 	slices.Sort(out)
 	return out
 }
 
 // seams names the Deps test seams wired.
-func seams(deps Deps) []string {
+func seams(opts app.BootstrapOptions) []string {
 	var out []string
 	for name, set := range map[string]bool{
-		"Deps.BasisTheoryTransport": deps.BasisTheoryTransport != nil, "Deps.StripeTransport": deps.StripeTransport != nil, "Deps.NMITransport": deps.NMITransport != nil, "Deps.FXTransport": deps.FXTransport != nil,
-		"Deps.Clock": deps.Clock != nil,
+		"Deps.BasisTheoryTransport": opts.BasisTheoryTransport != nil, "Deps.StripeTransport": opts.StripeTransport != nil, "Deps.NMITransport": opts.NMITransport != nil, "Deps.FXTransport": opts.FXTransport != nil,
+		"Deps.Clock": opts.Clock != nil,
 	} {
 		if set {
 			out = append(out, name)
 		}
 	}
-	out = append(out, deps.ProviderEndpoints.Fakes()...)
+	out = append(out, config.ProviderEndpointFakes(opts.ProviderEndpoints)...)
 	slices.Sort(out)
 	return out
 }

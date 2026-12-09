@@ -1,6 +1,4 @@
-// Package serverboot converges the standalone server's boot merchant manifest
-// onto an engine built by embedded.New.
-package serverboot
+package bootstrap
 
 import (
 	"context"
@@ -15,7 +13,6 @@ import (
 	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/retry"
-	"github.com/open-rails/openrails/server/internal/bootstrap"
 	"github.com/open-rails/openrails/server/internal/controlplane"
 )
 
@@ -105,10 +102,10 @@ func (p *bootPass) refuse(subject string, err error) {
 		p.refused = map[string]bool{}
 	}
 	p.refused[subject] = true
-	if errors.Is(err, bootstrap.ErrNotProvisioned) {
+	if errors.Is(err, ErrNotProvisioned) {
 		p.unprovisioned = append(p.unprovisioned, strings.TrimPrefix(subject, "merchants."))
 	}
-	if errors.Is(err, bootstrap.ErrNotManifestMerchant) {
+	if errors.Is(err, ErrNotManifestMerchant) {
 		if p.notManifest == nil {
 			p.notManifest = map[string]bool{}
 		}
@@ -140,11 +137,11 @@ func (p *bootPass) settle() {
 
 // reconcileBootMerchantManifest applies the boot manifest, returning the
 // documents it declares by slug. refuse, when set, takes what a serving process serves
-// without (bootstrap.ReconcileOptions.Refuse).
+// without (ReconcileOptions.Refuse).
 func reconcileBootMerchantManifest(ctx context.Context, rt *app.Runtime, cp *controlplane.ControlPlane, path string, refuse func(string, error)) (map[string]billing.MerchantDocument, error) {
 	explicit := strings.TrimSpace(path) != ""
 	if !explicit {
-		path = bootstrap.DefaultMerchantConfigManifestPath
+		path = DefaultMerchantConfigManifestPath
 	}
 	raw, err := os.ReadFile(path) // #nosec G304 -- path is a boot-time CLI/config value, not request input
 	if os.IsNotExist(err) {
@@ -156,7 +153,7 @@ func reconcileBootMerchantManifest(ctx context.Context, rt *app.Runtime, cp *con
 	if err != nil {
 		return nil, fmt.Errorf("read merchant manifest %s: %w", path, err)
 	}
-	manifest, err := bootstrap.LoadMerchantConfigManifest(raw)
+	manifest, err := LoadMerchantConfigManifest(raw)
 	if err != nil {
 		return nil, fmt.Errorf("merchant manifest %s: %w", path, err)
 	}
@@ -166,8 +163,8 @@ func reconcileBootMerchantManifest(ctx context.Context, rt *app.Runtime, cp *con
 	if rt.Merchants == nil {
 		return nil, fmt.Errorf("merchant startup requires the merchant configuration")
 	}
-	opts := bootstrap.ReconcileOptions{Insert: true, Merchants: rt.Merchants, Refuse: refuse}
-	if err := bootstrap.ReconcileMerchantManifestData(ctx, rt.Log, rt.Config, cp, manifest, opts); err != nil {
+	opts := ReconcileOptions{Insert: true, Merchants: rt.Merchants, Refuse: refuse}
+	if err := ReconcileMerchantManifestData(ctx, rt.Log, rt.Config, cp, manifest, opts); err != nil {
 		return nil, fmt.Errorf("merchant manifest %s: %w", path, err)
 	}
 	rt.Log.InfoContext(ctx, "merchant startup: manifest applied", "file", path)

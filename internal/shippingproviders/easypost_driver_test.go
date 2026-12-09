@@ -133,15 +133,15 @@ func TestEasyPostDriverRegistrationAndDescriptorValidation(t *testing.T) {
 }
 
 func TestProviderEndpointsEasyPostLoopbackValidation(t *testing.T) {
-	ep := config.ProviderEndpoints{EasyPostAPIURL: "http://127.0.0.1:18080"}
-	require.NoError(t, ep.Validate())
-	require.Equal(t, []string{"Deps.ProviderEndpoints.EasyPostAPIURL"}, ep.Fakes())
+	ep := billing.ProviderEndpoints{EasyPostAPIURL: "http://127.0.0.1:18080"}
+	require.NoError(t, config.ValidateProviderEndpoints(ep))
+	require.Equal(t, []string{"Deps.ProviderEndpoints.EasyPostAPIURL"}, config.ProviderEndpointFakes(ep))
 
-	badHost := config.ProviderEndpoints{EasyPostAPIURL: "http://localhost:18080"}
-	require.ErrorIs(t, badHost.Validate(), config.ErrLoopbackEndpoint)
+	badHost := billing.ProviderEndpoints{EasyPostAPIURL: "http://localhost:18080"}
+	require.ErrorIs(t, config.ValidateProviderEndpoints(badHost), config.ErrLoopbackEndpoint)
 
-	badPublic := config.ProviderEndpoints{EasyPostAPIURL: "https://api.easypost.com"}
-	require.ErrorIs(t, badPublic.Validate(), config.ErrLoopbackEndpoint)
+	badPublic := billing.ProviderEndpoints{EasyPostAPIURL: "https://api.easypost.com"}
+	require.ErrorIs(t, config.ValidateProviderEndpoints(badPublic), config.ErrLoopbackEndpoint)
 }
 
 func TestEasyPostEndToEndRoutingAndShippingEngine(t *testing.T) {

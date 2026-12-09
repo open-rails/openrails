@@ -61,6 +61,11 @@ type exception struct {
 // exceptions are the findings the conventions allow.
 var exceptions = []exception{
 	{"alias", "embedded.Config", "the engine's settings, defined in billing so the internal packages share the one type"},
+	{"alias", "embedded.RouteGroups", "route group toggles, defined in billing so the internal packages share the one type"},
+	{"alias", "embedded.CustomerBinding", "host-authorized customer binding, defined in billing so the internal packages share the one type"},
+	{"alias", "embedded.CustomerProof", "request-scoped customer proof, defined in billing so the internal packages share the one type"},
+	{"alias", "embedded.ProviderEndpoints", "loopback fake provider endpoints, defined in billing so the internal packages share the one type"},
+	{"alias", "embedded.NetworkDeps", "network dependency ports, defined in network so the internal packages share the one type"},
 	{"untyped-const", "billing.Scope*", "OAuth scope strings of an issuer's access tokens"},
 	{"untyped-const", "billing.*GroupPersona", "AuthKit permission-group personas, which AuthKit takes as strings"},
 	{"untyped-const", "catalog.AccessForever", "a value of the catalog document's access duration string"},

@@ -21,7 +21,7 @@ import (
 	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/openrailstest/nmimock"
 	"github.com/open-rails/openrails/server"
-	"github.com/open-rails/openrails/server/internal/bootstrap/serverboot"
+	"github.com/open-rails/openrails/server/internal/bootstrap"
 	"github.com/open-rails/openrails/server/internal/hostconfig"
 	"github.com/open-rails/openrails/server/internal/hostdeps"
 	"github.com/open-rails/openrails/server/internal/operator"
@@ -71,7 +71,7 @@ func run(configPath, manifest, nmiGateway string, lifetime time.Duration) error 
 	}
 	graph, cp := operator.Of(srv)
 	opened.Report(context.WithoutCancel(ctx), graph.Runtime)
-	if err := serverboot.ReconcileBootMerchantManifest(ctx, graph.Runtime, cp, manifest); err != nil {
+	if err := bootstrap.ReconcileBootMerchantManifest(ctx, graph.Runtime, cp, manifest); err != nil {
 		closeCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		return errors.Join(err, srv.Close(closeCtx))

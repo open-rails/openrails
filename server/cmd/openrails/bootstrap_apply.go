@@ -205,7 +205,7 @@ func runDumpMerchantConfig(cmd *cobra.Command, opts dumpMerchantConfigOptions) e
 // applyStartupBootstrap applies the AuthKit authority manifest on the FIRST
 // server start only. Catalog files are never reconciled from normal server
 // startup (explicit CLI/init-job); the MODE-1 merchant manifest converges
-// separately EVERY boot (serverboot.ReconcileBootMerchantManifest).
+// separately EVERY boot (bootstrap.ReconcileBootMerchantManifest).
 func applyStartupBootstrap(ctx context.Context, cp *controlplane.ControlPlane) error {
 	path := resolveBootstrapManifestPath()
 	if path == "" {
