@@ -6838,6 +6838,492 @@ describe("Dashboard Forecast separation and forward horizon", () => {
       currency: ["USD"],
     })
   })
+
+  it("supports forecast comparison modes (previous, year, none) in URL params, collectedQuery, labels, and ForecastViz", async () => {
+    const rangeMod = await ssr.ssrLoadModule(
+      "/src/admin/pages/dashboard/range.ts"
+    )
+    const kpiMod = await ssr.ssrLoadModule(
+      "/src/admin/pages/dashboard/viz/kpi.tsx"
+    )
+    const dashMod = await ssr.ssrLoadModule(
+      "/src/admin/pages/dashboard/index.tsx"
+    )
+    const { billingAdminMessages } = await ssr.ssrLoadModule(
+      "/src/admin/messages.ts"
+    )
+    const {
+      DEFAULT_FORECAST_COMPARE,
+      forecastCompareFromParams,
+      withForecastCompare,
+      collectedQuery,
+      forecastCompareOptionLabel,
+      forecastComparisonWhen,
+      shiftYearBack,
+    } = rangeMod
+    const { ForecastViz } = kpiMod
+
+    // URL param parsing and round-trip (default "previous" leaves no trace).
+    assert.equal(
+      forecastCompareFromParams(new URLSearchParams("")),
+      DEFAULT_FORECAST_COMPARE
+    )
+    assert.equal(
+      forecastCompareFromParams(new URLSearchParams("forecast_compare=year")),
+      "year"
+    )
+    assert.equal(
+      forecastCompareFromParams(new URLSearchParams("forecast_compare=none")),
+      "none"
+    )
+    assert.equal(
+      forecastCompareFromParams(
+        new URLSearchParams("forecast_compare=invalid")
+      ),
+      "previous"
+    )
+    assert.equal(
+      withForecastCompare(
+        new URLSearchParams("range=7d&forecast=90d&forecast_compare=year"),
+        "previous"
+      ).toString(),
+      "range=7d&forecast=90d"
+    )
+    assert.equal(
+      withForecastCompare(
+        new URLSearchParams("range=7d&forecast=90d"),
+        "year"
+      ).toString(),
+      "range=7d&forecast=90d&forecast_compare=year"
+    )
+    assert.equal(
+      withForecastCompare(
+        new URLSearchParams("range=7d&forecast=90d"),
+        "none"
+      ).toString(),
+      "range=7d&forecast=90d&forecast_compare=none"
+    )
+
+    // collectedQuery for "previous": presets (30d, 45d, 90d, 6m, 12m) and custom N-day range.
+    for (const horizon of ["30d", "45d", "90d", "6m", "12m"]) {
+      for (const kind of ["renewal", "initial"]) {
+        const q = collectedQuery(
+          { forecastHorizon: horizon, forecastCompare: "previous" },
+          "USD",
+          kind
+        )
+        assert.ok(q)
+        assert.deepEqual(q.measures, ["cash"])
+        assert.deepEqual(q.range, { last: horizon })
+        assert.deepEqual(q.filters, {
+          kind: [kind],
+          cash_kind: ["payment"],
+          currency: ["USD"],
+        })
+      }
+    }
+
+    // Custom forward [from, to] range computes inclusive day count N -> last: "${N}d".
+    assert.deepEqual(
+      collectedQuery(
+        {
+          forecastRange: { from: "2026-12-09", to: "2027-01-22" },
+          forecastCompare: "previous",
+        },
+        "USD",
+        "renewal"
+      )?.range,
+      { last: "45d" }
+    )
+    assert.deepEqual(
+      collectedQuery(
+        {
+          forecastRange: { from: "2026-12-09", to: "2026-12-09" },
+          forecastCompare: "previous",
+        },
+        "USD",
+        "initial"
+      )?.range,
+      { last: "1d" }
+    )
+    // Reversed bounds still normalize cleanly.
+    assert.deepEqual(
+      collectedQuery(
+        {
+          forecastRange: { from: "2027-01-07", to: "2026-12-09" },
+          forecastCompare: "previous",
+        },
+        "USD"
+      )?.range,
+      { last: "30d" }
+    )
+
+    // collectedQuery for "year": exact 1-year calendar shift across year boundary.
+    const dec9 = new Date("2026-12-09T12:00:00Z")
+    for (const kind of ["renewal", "initial"]) {
+      const q30 = collectedQuery(
+        { forecastHorizon: "30d", forecastCompare: "year" },
+        "USD",
+        kind,
+        dec9
+      )
+      assert.deepEqual(q30, {
+        measures: ["cash"],
+        range: { from: "2025-12-09", to: "2026-01-07" },
+        filters: {
+          kind: [kind],
+          cash_kind: ["payment"],
+          currency: ["USD"],
+        },
+      })
+    }
+    assert.deepEqual(
+      collectedQuery(
+        { forecastHorizon: "90d", forecastCompare: "year" },
+        "EUR",
+        "renewal",
+        dec9
+      )?.range,
+      { from: "2025-12-09", to: "2026-03-08" }
+    )
+    assert.deepEqual(
+      collectedQuery(
+        { forecastHorizon: "6m", forecastCompare: "year" },
+        "EUR",
+        "initial",
+        dec9
+      )?.range,
+      { from: "2025-12-09", to: "2026-06-08" }
+    )
+    assert.deepEqual(
+      collectedQuery(
+        { forecastHorizon: "12m", forecastCompare: "year" },
+        "EUR",
+        "renewal",
+        dec9
+      )?.range,
+      { from: "2025-12-09", to: "2026-12-08" }
+    )
+    assert.deepEqual(
+      collectedQuery(
+        {
+          forecastRange: { from: "2026-12-09", to: "2027-01-07" },
+          forecastCompare: "year",
+        },
+        "USD",
+        "initial"
+      )?.range,
+      { from: "2025-12-09", to: "2026-01-07" }
+    )
+
+    // Accounting timezone: 2026-12-10T02:00:00Z is still 2026-12-09 in America/New_York.
+    assert.deepEqual(
+      collectedQuery(
+        {
+          forecastHorizon: "30d",
+          forecastCompare: "year",
+          timezone: "America/New_York",
+        },
+        "USD",
+        "renewal",
+        new Date("2026-12-10T02:00:00Z")
+      )?.range,
+      { from: "2025-12-09", to: "2026-01-07" }
+    )
+
+    // Leap-day handling: Feb 29 clamps to Feb 28 in non-leap years (never spills to Mar 1).
+    assert.equal(shiftYearBack("2028-02-29"), "2027-02-28")
+    assert.equal(shiftYearBack("2025-02-28"), "2024-02-28")
+    assert.deepEqual(
+      collectedQuery(
+        { forecastHorizon: "30d", forecastCompare: "year" },
+        "USD",
+        "renewal",
+        new Date("2028-02-29T12:00:00Z")
+      )?.range,
+      { from: "2027-02-28", to: "2027-03-29" }
+    )
+    assert.deepEqual(
+      collectedQuery(
+        { forecastHorizon: "30d", forecastCompare: "year" },
+        "USD",
+        "renewal",
+        new Date("2028-01-31T12:00:00Z")
+      )?.range,
+      { from: "2027-01-31", to: "2027-02-28" }
+    )
+    assert.deepEqual(
+      collectedQuery(
+        {
+          forecastRange: { from: "2028-02-01", to: "2028-02-29" },
+          forecastCompare: "year",
+        },
+        "USD",
+        "initial"
+      )?.range,
+      { from: "2027-02-01", to: "2027-02-28" }
+    )
+    assert.deepEqual(
+      collectedQuery(
+        {
+          forecastRange: { from: "2028-02-29", to: "2028-02-29" },
+          forecastCompare: "year",
+        },
+        "USD",
+        "renewal"
+      )?.range,
+      { from: "2027-02-28", to: "2027-02-28" }
+    )
+
+    // "none" disables the collected query for both renewal and initial.
+    assert.equal(
+      collectedQuery(
+        { forecastHorizon: "30d", forecastCompare: "none" },
+        "USD",
+        "renewal",
+        dec9
+      ),
+      null
+    )
+    assert.equal(
+      collectedQuery(
+        { forecastHorizon: "90d", forecastCompare: "none" },
+        "USD",
+        "initial",
+        dec9
+      ),
+      null
+    )
+
+    // Option labels and ForecastViz comparison `when` labels.
+    assert.equal(forecastCompareOptionLabel("previous", "30d"), "vs last 30 days")
+    assert.equal(forecastCompareOptionLabel("previous", "45d"), "vs last 45 days")
+    assert.equal(forecastCompareOptionLabel("previous", "90d"), "vs last 90 days")
+    assert.equal(forecastCompareOptionLabel("previous", "6m"), "vs last 6 months")
+    assert.equal(
+      forecastCompareOptionLabel("previous", "12m"),
+      "vs last 12 months"
+    )
+    assert.equal(
+      forecastCompareOptionLabel("previous", {
+        from: "2026-12-09",
+        to: "2027-01-22",
+      }),
+      "vs last 45 days"
+    )
+    assert.equal(
+      forecastCompareOptionLabel("year", "30d"),
+      "vs same period last year"
+    )
+    assert.equal(forecastCompareOptionLabel("none", "30d"), "No comparison")
+
+    assert.equal(
+      forecastComparisonWhen("30d", "previous", "renewal"),
+      "in renewals collected last 30 days"
+    )
+    assert.equal(
+      forecastComparisonWhen("30d", "previous", "initial"),
+      "in new sales collected last 30 days"
+    )
+    assert.equal(
+      forecastComparisonWhen("6m", "previous", "renewal"),
+      "in renewals collected last 6 months"
+    )
+    assert.equal(
+      forecastComparisonWhen("30d", "year", "renewal"),
+      "in renewals collected same period last year"
+    )
+    assert.equal(
+      forecastComparisonWhen("30d", "year", "initial"),
+      "in new sales collected same period last year"
+    )
+    assert.equal(forecastComparisonWhen("30d", "none", "renewal"), null)
+    assert.equal(forecastComparisonWhen("30d", "none", "initial"), null)
+
+    // ForecastViz renders accurate `when` tooltip for both renewal and initial, and omits delta when compareWhen is null.
+    const stubRegistry = {
+      direction: () => "up_is_good",
+    }
+    const collectedResult = {
+      range: { from: "2025-12-09T00:00:00Z", to: "2026-01-08T00:00:00Z" },
+      columns: [{ name: "cash", kind: "measure", unit: "money" }],
+      rows: [["4000.00"]],
+      freshness: [],
+    }
+    const renewalResult = {
+      range: { from: "2026-12-09T00:00:00Z", to: "2027-01-08T00:00:00Z" },
+      columns: [
+        { name: "expected_renewal_revenue", kind: "measure", unit: "money" },
+      ],
+      rows: [["5200.00"]],
+    }
+    const newSalesResult = {
+      range: { from: "2026-12-09T00:00:00Z", to: "2027-01-08T00:00:00Z" },
+      columns: [
+        { name: "expected_new_sales", kind: "measure", unit: "money" },
+      ],
+      rows: [["3500.00"]],
+    }
+
+    const renewalPrevHtml = renderToStaticMarkup(
+      React.createElement(ForecastViz, {
+        result: renewalResult,
+        collected: collectedResult,
+        compareWhen: forecastComparisonWhen("30d", "previous", "renewal"),
+        currency: "USD",
+        registry: stubRegistry,
+      })
+    )
+    assert.ok(renewalPrevHtml.includes("data-change"))
+    assert.ok(
+      renewalPrevHtml.includes("in renewals collected last 30 days"),
+      `expected renewal previous label in: ${renewalPrevHtml}`
+    )
+
+    const newSalesYearHtml = renderToStaticMarkup(
+      React.createElement(ForecastViz, {
+        result: newSalesResult,
+        collected: collectedResult,
+        compareWhen: forecastComparisonWhen("30d", "year", "initial"),
+        currency: "USD",
+        registry: stubRegistry,
+      })
+    )
+    assert.ok(newSalesYearHtml.includes("data-change"))
+    assert.ok(
+      newSalesYearHtml.includes("in new sales collected same period last year"),
+      `expected new sales year label in: ${newSalesYearHtml}`
+    )
+
+    const renewalNoneHtml = renderToStaticMarkup(
+      React.createElement(ForecastViz, {
+        result: renewalResult,
+        collected: collectedResult,
+        compareWhen: null,
+        currency: "USD",
+        registry: stubRegistry,
+      })
+    )
+    assert.equal(renewalNoneHtml.includes("data-change"), false)
+
+    const newSalesNoneHtml = renderToStaticMarkup(
+      React.createElement(ForecastViz, {
+        result: newSalesResult,
+        collected: undefined,
+        compareWhen: null,
+        currency: "USD",
+        registry: stubRegistry,
+      })
+    )
+    assert.equal(newSalesNoneHtml.includes("data-change"), false)
+
+    // Message keys registered in messages.ts.
+    for (const key of [
+      "Forecast comparison",
+      "vs last",
+      "vs last 30 days",
+      "vs last 90 days",
+      "vs last 6 months",
+      "vs last 12 months",
+      "vs same period last year",
+      "No comparison",
+      "in renewals collected",
+      "in new sales collected",
+      "collected",
+      "last",
+      "same period last year",
+      "week",
+      "weeks",
+      "month",
+      "months",
+      "year",
+      "years",
+    ]) {
+      assert.ok(
+        key in billingAdminMessages,
+        `expected message key ${JSON.stringify(key)} in messages.ts`
+      )
+    }
+
+    // Dashboard Forecast header renders the Forecast comparison selector synchronized with URL params.
+    const forecastWidgets = [
+      {
+        id: "section-forecast",
+        title: "Forecast",
+        viz: "heading",
+        query: {},
+        grid: { x: 0, y: 0, w: 12, h: 1 },
+        fixed_range: false,
+      },
+      {
+        id: "kpi-expected-renewals",
+        title: "Expected renewal revenue",
+        viz: "forecast",
+        query: {
+          measures: ["expected_renewal_revenue"],
+          range: { next: "30d" },
+        },
+        grid: { x: 0, y: 1, w: 6, h: 3 },
+        fixed_range: false,
+      },
+      {
+        id: "kpi-expected-new-sales",
+        title: "Expected new sales",
+        viz: "forecast",
+        query: {
+          measures: ["expected_new_sales"],
+          range: { next: "30d" },
+        },
+        grid: { x: 6, y: 1, w: 6, h: 3 },
+        fixed_range: false,
+      },
+    ]
+    const seedDashboard = (queryClient, services) => {
+      queryClient.setQueryData(services.adminQueries.dashboard().queryKey, {
+        widgets: forecastWidgets,
+        is_default: true,
+        profile: { subscriptions: true, card_payments: true },
+      })
+      queryClient.setQueryData(
+        services.adminQueries.metricsSchema().queryKey,
+        { measures: [], dimensions: [] }
+      )
+    }
+
+    const defaultHtml = renderWithServices(
+      React.createElement(dashMod.DashboardPage),
+      {
+        pathname: "/admin/billing",
+        search: "?forecast=90d",
+        access: { metrics: true },
+        seed: seedDashboard,
+      }
+    )
+    assert.ok(defaultHtml.includes('aria-label="Forecast comparison"'))
+    assert.ok(defaultHtml.includes("vs last 90 days"))
+
+    const yearHtml = renderWithServices(
+      React.createElement(dashMod.DashboardPage),
+      {
+        pathname: "/admin/billing",
+        search: "?forecast=90d&forecast_compare=year",
+        access: { metrics: true },
+        seed: seedDashboard,
+      }
+    )
+    assert.ok(yearHtml.includes("vs same period last year"))
+
+    const noneHtml = renderWithServices(
+      React.createElement(dashMod.DashboardPage),
+      {
+        pathname: "/admin/billing",
+        search: "?forecast=90d&forecast_compare=none",
+        access: { metrics: true },
+        seed: seedDashboard,
+      }
+    )
+    assert.ok(noneHtml.includes("No comparison"))
+  })
 })
 
 describe("PSP status labels and Takes new payments gate", () => {

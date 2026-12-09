@@ -66,10 +66,12 @@ import {
 } from "./products"
 import { ProgramsView } from "./programs"
 import {
+  DEFAULT_FORECAST_COMPARE,
   DEFAULT_FORECAST_HORIZON,
   chartQuery,
   oneSeries,
   collectedQuery,
+  forecastComparisonWhen,
   inCurrency,
   isForecastWidget,
   rangeLabel,
@@ -303,29 +305,44 @@ function QueryTile({
     enabled: !empty && ready && apart && expanded,
   })
   const isForecast = isForecastWidget(widget)
+  const forecastCompare = view.forecastCompare ?? DEFAULT_FORECAST_COMPARE
+  const forecastWindow =
+    view.forecastRange ?? view.forecastHorizon ?? DEFAULT_FORECAST_HORIZON
   const words = isForecast
-    ? rangeWords({ preset: view.forecastHorizon ?? DEFAULT_FORECAST_HORIZON })
+    ? rangeWords(
+        view.forecastRange ?? {
+          preset: view.forecastHorizon ?? DEFAULT_FORECAST_HORIZON,
+        },
+        forecastCompare === "year" ? "previous_year" : undefined
+      )
     : rangeWords(view.range, view.compare)
   // A forecast compares with what renewals or new sales brought over the
-  // matching trailing window of the forecast horizon, independent of the
-  // historical range picker.
+  // selected baseline (trailing window or same calendar period last year), or
+  // skips comparison when disabled ("none"), independent of the historical
+  // range and comparison selectors.
   const forecast = widget.viz === "forecast" && !widget.fixed_range
   const collectedKind =
     widget.query.measures[0] === "expected_new_sales" ? "initial" : "renewal"
+  const collectedQ = forecast
+    ? collectedQuery(view, filteredCurrency(read), collectedKind)
+    : null
   const collected = useQuery({
     ...adminQueries.widgetMetrics(
-      narrowed(
-        productNarrowed(
-          collectedQuery(view, filteredCurrency(read), collectedKind),
-          view,
-          registry,
-          onPage
-        )
-      ),
+      collectedQ
+        ? narrowed(productNarrowed(collectedQ, view, registry, onPage))
+        : read,
       page
     ),
-    enabled: !empty && ready && forecast,
+    enabled: !empty && ready && collectedQ !== null,
   })
+  const compareWhen = forecast
+    ? forecastComparisonWhen(
+        forecastWindow,
+        forecastCompare,
+        collectedKind,
+        adminText
+      )
+    : undefined
   // A churn tile counts the churn of the types it and its twin leave out.
   const split = churnSplitQuery(widget.viz, read)
   const others = useQuery({
@@ -374,7 +391,7 @@ function QueryTile({
                 data={data}
                 view={view}
                 products={products}
-                collected={forecast ? collected.data : undefined}
+                collected={collectedQ !== null ? collected.data : undefined}
                 registry={registry}
                 currency={filteredCurrency(query)}
                 psp={narrowable ? psp : undefined}
@@ -400,7 +417,8 @@ function QueryTile({
               widget={widget}
               data={data ?? null}
               spark={spark.data}
-              collected={forecast ? collected.data : undefined}
+              collected={collectedQ !== null ? collected.data : undefined}
+              compareWhen={compareWhen}
               words={words}
               registry={registry}
               query={query}
@@ -693,6 +711,7 @@ function TileBody({
   data,
   spark,
   collected,
+  compareWhen,
   words,
   registry,
   query,
@@ -705,6 +724,7 @@ function TileBody({
   data: MetricsResult | null
   spark?: MetricsResult
   collected?: MetricsResult
+  compareWhen?: string | null
   words: RangeWords
   registry: Registry
   query: QueryMetricsParams
@@ -740,6 +760,7 @@ function TileBody({
       query={query}
       spark={spark}
       collected={collected}
+      compareWhen={compareWhen}
       words={words}
       products={products}
       registry={registry}

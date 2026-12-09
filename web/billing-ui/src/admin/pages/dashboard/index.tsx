@@ -35,7 +35,10 @@ import type { Compare, MetricsPage, Widget } from "#orba/lib/api/metrics"
 
 import { deepLinkFor } from "./lib"
 import { metricsRange, resolvedDates, splitDashboardWidgets } from "./range"
-import { ForecastHorizonPicker } from "./forecast-horizon-picker"
+import {
+  ForecastComparePicker,
+  ForecastHorizonPicker,
+} from "./forecast-horizon-picker"
 import { FreshnessNote } from "./freshness-note"
 import { ProductPicker } from "./product-picker"
 import { pickedEntries, widgetMatchesProducts } from "./products"
@@ -390,6 +393,7 @@ function usePage(page: MetricsPage, enabled: boolean) {
     freshness: data?.freshness,
     products: last?.products,
     dates,
+    timezone,
   }
 }
 
@@ -470,13 +474,11 @@ function MetricsDashboard() {
   )
   // Read with the widgets: they are on the page once it is measured and
   // the schema says what they take.
-  const { currencies, currency, freshness, products, dates } = usePage(
-    page,
-    !!widgets && (mounted || forecastMounted) && registry.loaded
-  )
+  const { currencies, currency, freshness, products, dates, timezone } =
+    usePage(page, !!widgets && (mounted || forecastMounted) && registry.loaded)
   const shown = React.useMemo(
-    () => ({ ...view, currency, dates, offered: products }),
-    [view, currency, dates, products]
+    () => ({ ...view, currency, dates, timezone, offered: products }),
+    [view, currency, dates, timezone, products]
   )
   const filtered = pickedEntries(shown).length > 0
   const visibleWidgets = React.useMemo(
@@ -850,7 +852,10 @@ function MetricsDashboard() {
                 />
               </p>
             </div>
-            <ForecastHorizonPicker />
+            <div className="flex flex-wrap items-center gap-2">
+              <ForecastHorizonPicker timezone={timezone} />
+              <ForecastComparePicker />
+            </div>
           </div>
           <div ref={forecastContainerRef} className="min-h-0 w-full">
             {renderGrid(
