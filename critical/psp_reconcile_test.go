@@ -62,7 +62,9 @@ func (iw *importWorld) premium(t *testing.T, plans ...string) map[string]*billin
 
 func TestPSPReconcile(t *testing.T) {
 	t.Run("OR-J38-S26/reconcile-refuses-an-implausible-roster", func(t *testing.T) {
-		iw := newImportWorld(t, "nmi")
+		iw := bootImportWorld(t, "nmi")
+		iw.fleet.PeriodicJobs().Clear()
+		iw.start(t)
 		start := iw.clock.Now().Add(-10 * 24 * time.Hour).Truncate(24 * time.Hour)
 		iw.nmi.AddPlan(nmimock.Plan{ID: "gold", Name: "Gold", Amount: "20.00", Days: 30})
 		prices := iw.premium(t, "gold")
@@ -75,6 +77,7 @@ func TestPSPReconcile(t *testing.T) {
 		first := iw.pull(t, billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "nmi"}, HistorySince: &since})
 		iw.apply(t, first.ID)
 		iw.settled(t, first.ID, schedules...)
+		settle(t, iw.fleet, "openrails.psp_reads", "openrails.subscription_converge", "openrails.psp_catch_up")
 		// Wrong credentials read another account: few schedules, another
 		// plan list.
 		for _, s := range schedules[1:] {

@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/embedded"
+	"github.com/open-rails/openrails/internal/intents"
 	"github.com/riverqueue/river"
 	"github.com/stretchr/testify/require"
 )
@@ -144,10 +145,13 @@ func TestUnresolvedMoneyContracts(t *testing.T) {
 		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: session.CustomerID})
 		require.NoError(t, err)
 		require.Empty(t, payments.Items, "an unverified accepted debit is retained as pending work, not fabricated settled money")
+		settleOperations(t, queue)
 		p.mu.Lock()
 		p.evidenceUnavailable = false
 		p.mu.Unlock()
-		a.clock.Advance(20 * time.Minute)
+		// An ambiguous 400-day-old operation backs off to DefaultBackoff.Cap
+		// after an inconclusive verify.
+		a.clock.Advance(intents.DefaultBackoff.Cap + time.Minute)
 		jobs, err := queue.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.provider_operation"))
 		require.NoError(t, err)
 		require.NotEmpty(t, jobs.Jobs)
