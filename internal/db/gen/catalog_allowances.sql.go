@@ -402,7 +402,7 @@ WITH c AS (
     JOIN billing.products p ON p.merchant_id = pa.merchant_id AND p.id = pa.product_id
     WHERE pa.merchant_id = $2::uuid AND pa.customer_id = ANY($1::uuid[])
       AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
-      AND (pa.source_type <> 'grace' OR pa.provisional OR pa.granted_ends_at IS NULL OR pa.granted_ends_at > pa.created_at)
+      AND pa.source_type <> 'book_history'
       AND pa.starts_at <= $3::timestamptz
       AND (pa.ends_at IS NULL OR pa.ends_at > $3::timestamptz)
 )
@@ -463,7 +463,7 @@ FROM billing.product_access pa
 JOIN billing.products p ON p.merchant_id = pa.merchant_id AND p.id = pa.product_id
 JOIN named n ON p.entitlements @> ARRAY[n.key]::text[]
 WHERE pa.merchant_id = $1::uuid AND pa.customer_id = ANY($2::uuid[]) AND pa.deleted_at IS NULL
-  AND (pa.source_type <> 'grace' OR pa.provisional OR pa.granted_ends_at IS NULL OR pa.granted_ends_at > pa.created_at)
+  AND pa.source_type <> 'book_history'
   AND (LEAST(pa.ends_at, pa.revoked_at) IS NULL OR LEAST(pa.ends_at, pa.revoked_at) > $3::timestamptz)
 ORDER BY 1, 2, 3
 `

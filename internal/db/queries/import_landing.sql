@@ -60,21 +60,20 @@ RETURNING s.*;
 
 -- name: LandImportedAccessHistory :many
 -- Closed historical access windows declared by a book for its subscriptions.
--- Stored as non-provisional grace rows so they never collide with live
--- subscription periods on product_access_once_key and never enter provisional
--- book-access settlement. Strictly clamped before the earliest provider-verified
--- source_type = 'subscription' access window on each subscription so historical
--- legacy periods land cleanly even after provider_read_at is set without ever
--- overwriting or overlapping provider-verified windows. Idempotent on re-import;
--- never reinstates a revoked or removed window and never grants live or future
--- access.
+-- Stored as source_type = 'book_history' so they remain distinct from live
+-- subscription periods and derived grace windows. Strictly clamped before the
+-- earliest provider-verified source_type = 'subscription' access window on each
+-- subscription so historical legacy periods land cleanly even after
+-- provider_read_at is set without ever overwriting or overlapping
+-- provider-verified windows. Idempotent on re-import; never reinstates a
+-- revoked or removed window and never grants live or future access.
 INSERT INTO billing.product_access (
     merchant_id, customer_id, product_id, source_type, source_id, payment_id,
-    starts_at, ends_at, granted_ends_at, provisional, created_at, updated_at
+    starts_at, ends_at, granted_ends_at, created_at, updated_at
 ) SELECT
-    sqlc.arg(merchant_id)::uuid, r.customer_id, r.product_id, 'grace', r.subscription_id::text, NULL,
-    r.starts_at, r.ends_at, r.ends_at, false,
-    GREATEST(sqlc.arg(now)::timestamptz, r.ends_at), GREATEST(sqlc.arg(now)::timestamptz, r.ends_at)
+    sqlc.arg(merchant_id)::uuid, r.customer_id, r.product_id, 'book_history', r.subscription_id::text, NULL,
+    r.starts_at, r.ends_at, r.ends_at,
+    sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz
 FROM (
     SELECT DISTINCT ON (clamped.subscription_id, clamped.starts_at)
         clamped.subscription_id, clamped.customer_id, clamped.product_id, clamped.starts_at, clamped.ends_at
@@ -110,11 +109,11 @@ WHERE NOT EXISTS (
     WHERE existing.merchant_id = sqlc.arg(merchant_id)::uuid
       AND existing.customer_id = r.customer_id
       AND existing.product_id = r.product_id
-      AND existing.source_type = 'grace'
+      AND existing.source_type = 'book_history'
       AND existing.source_id = r.subscription_id::text
       AND existing.starts_at = r.starts_at
-      AND NOT existing.provisional
 )
+ON CONFLICT DO NOTHING
 RETURNING source_id::uuid AS subscription_id;
 
 -- name: EndUnreadSubscriptions :many

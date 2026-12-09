@@ -267,8 +267,8 @@ func TestFillImportedPricesAndClampedAccessHistoryAfterProviderRead(t *testing.T
 		mid.UUID(), now, []uuid.UUID{liveSubID, cancSubID})
 	require.NoError(t, err)
 	_, err = database.DataPool().Exec(t.Context(),
-		`INSERT INTO `+schema+`.product_access (merchant_id, customer_id, product_id, source_type, source_id, starts_at, ends_at, granted_ends_at, provisional, created_at, updated_at)
-		 VALUES ($1, $2, $3, 'subscription', $4, $5, $6, $6, false, $6, $6)`,
+		`INSERT INTO `+schema+`.product_access (merchant_id, customer_id, product_id, source_type, source_id, starts_at, ends_at, granted_ends_at, created_at, updated_at)
+		 VALUES ($1, $2, $3, 'subscription', $4, $5, $6, $6, $6, $6)`,
 		mid.UUID(), cust.UUID(), prodA, liveSubID.String(), providerWindowStart, now)
 	require.NoError(t, err)
 
@@ -330,7 +330,7 @@ func TestFillImportedPricesAndClampedAccessHistoryAfterProviderRead(t *testing.T
 	type accessWin struct{ start, end time.Time }
 	rows, err := database.DataPool().Query(t.Context(),
 		`SELECT starts_at, ends_at FROM `+schema+`.product_access
-		 WHERE merchant_id = $1 AND source_type = 'grace' AND source_id = $2 AND NOT provisional
+		 WHERE merchant_id = $1 AND source_type = 'book_history' AND source_id = $2
 		 ORDER BY starts_at`, mid.UUID(), liveSubID.String())
 	require.NoError(t, err)
 	defer rows.Close()
@@ -536,25 +536,25 @@ func TestImportProvisionalGraceAnchorsAtBookAsOf(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, res.Blocked, "%+v", res.Reasons)
 
-	readProvisional := func(cust billing.CustomerID) (starts time.Time, ends *time.Time) {
+	readGrace := func(cust billing.CustomerID) (starts time.Time, ends *time.Time) {
 		t.Helper()
 		require.NoError(t, database.DataPool().QueryRow(t.Context(),
 			`SELECT starts_at, ends_at FROM `+schema+`.product_access
-			 WHERE merchant_id = $1 AND customer_id = $2 AND source_type = 'grace' AND provisional IS TRUE AND deleted_at IS NULL`,
+			 WHERE merchant_id = $1 AND customer_id = $2 AND source_type = 'grace' AND deleted_at IS NULL`,
 			mid.UUID(), cust.UUID()).Scan(&starts, &ends))
 		return starts, ends
 	}
 
-	liveStart, liveEnd := readProvisional(custLive)
-	require.True(t, liveStart.Equal(asOf), "unverified provisional grace must anchor at book.AsOf, not now")
+	liveStart, liveEnd := readGrace(custLive)
+	require.True(t, liveStart.Equal(asOf), "unverified book grace must anchor at book.AsOf, not now")
 	require.Nil(t, liveEnd)
 
-	midStart, midEnd := readProvisional(custMidGapCancel)
+	midStart, midEnd := readGrace(custMidGapCancel)
 	require.True(t, midStart.Equal(asOf), "mid-gap scheduled cancel must bridge [asOf, end.At)")
 	require.NotNil(t, midEnd)
 	require.True(t, midEnd.Equal(midGapEnd))
 
-	futStart, futEnd := readProvisional(custFutureCancel)
+	futStart, futEnd := readGrace(custFutureCancel)
 	require.True(t, futStart.Equal(asOf), "future scheduled cancel must bridge [asOf, end.At)")
 	require.NotNil(t, futEnd)
 	require.True(t, futEnd.Equal(futureEnd))
@@ -619,33 +619,33 @@ func TestImportExpiredHistorySkipsProvisionalGrace(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, res.Blocked, "%+v", res.Reasons)
 
-	countGrace := func(cust billing.CustomerID, provisional bool) int {
+	countSource := func(cust billing.CustomerID, sourceType string) int {
 		t.Helper()
 		var n int
 		require.NoError(t, database.DataPool().QueryRow(t.Context(),
 			`SELECT count(*) FROM `+schema+`.product_access
-			 WHERE merchant_id = $1 AND customer_id = $2 AND source_type = 'grace' AND provisional = $3 AND deleted_at IS NULL`,
-			mid.UUID(), cust.UUID(), provisional).Scan(&n))
+			 WHERE merchant_id = $1 AND customer_id = $2 AND source_type = $3 AND deleted_at IS NULL`,
+			mid.UUID(), cust.UUID(), sourceType).Scan(&n))
 		return n
 	}
 
-	require.Equal(t, 1, countGrace(custExpired, false), "expired historical window still lands")
-	require.Equal(t, 0, countGrace(custExpired, true), "history ending before book.AsOf must not open provisional grace")
-	require.Equal(t, 1, countGrace(custLapsed, false), "lapsed historical window still lands")
-	require.Equal(t, 0, countGrace(custLapsed, true), "history ending 4d before book.AsOf must not open provisional grace")
-	require.Equal(t, 1, countGrace(custLiveHist, false))
-	require.Equal(t, 1, countGrace(custLiveHist, true), "history reaching book.AsOf hands off to provisional grace")
-	require.Equal(t, 0, countGrace(custNoHist, false))
-	require.Equal(t, 1, countGrace(custNoHist, true), "omitted history still fails open with provisional grace")
+	require.Equal(t, 1, countSource(custExpired, "book_history"), "expired historical window still lands")
+	require.Equal(t, 0, countSource(custExpired, "grace"), "history ending before book.AsOf must not open grace")
+	require.Equal(t, 1, countSource(custLapsed, "book_history"), "lapsed historical window still lands")
+	require.Equal(t, 0, countSource(custLapsed, "grace"), "history ending 4d before book.AsOf must not open grace")
+	require.Equal(t, 1, countSource(custLiveHist, "book_history"))
+	require.Equal(t, 1, countSource(custLiveHist, "grace"), "history reaching book.AsOf hands off to grace")
+	require.Equal(t, 0, countSource(custNoHist, "book_history"))
+	require.Equal(t, 1, countSource(custNoHist, "grace"), "omitted history still fails open with grace")
 
-	// Re-importing the same unread book must also never invent provisional grace for expired-history rows.
+	// Re-importing the same unread book must also never invent grace for expired-history rows.
 	res2, err := billingimport.Import(t.Context(), logger, billingimport.Options{
 		DB: database, Rails: reg, MerchantID: mid, Clock: clock, Book: book,
 	})
 	require.NoError(t, err)
 	require.Empty(t, res2.Blocked, "%+v", res2.Reasons)
-	require.Equal(t, 0, countGrace(custExpired, true))
-	require.Equal(t, 0, countGrace(custLapsed, true))
-	require.Equal(t, 1, countGrace(custLiveHist, true))
-	require.Equal(t, 1, countGrace(custNoHist, true))
+	require.Equal(t, 0, countSource(custExpired, "grace"))
+	require.Equal(t, 0, countSource(custLapsed, "grace"))
+	require.Equal(t, 1, countSource(custLiveHist, "grace"))
+	require.Equal(t, 1, countSource(custNoHist, "grace"))
 }

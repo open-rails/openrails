@@ -18,7 +18,7 @@ func SourceRef(sourceType, id string, paymentID *uuid.UUID) string {
 		return id
 	}
 	switch sourceType {
-	case "subscription", "grace":
+	case "subscription", "grace", "book_history":
 		return billing.SubscriptionID(u).String()
 	case "purchase":
 		if paymentID != nil && u == *paymentID {

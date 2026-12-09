@@ -8,13 +8,13 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
 // RevokeRefundedPaymentAccess revokes the refunded payment's paid window and
-// its renewal grace. Cancellation is a separate decision.
+// its renewal grace via deterministic recomputation. Cancellation is a separate
+// decision.
 func (s *EntitlementService) RevokeRefundedPaymentAccess(ctx context.Context, paymentID uuid.UUID) error {
 	return s.db.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
@@ -58,16 +58,10 @@ func (s *EntitlementService) RevokeRefundedPaymentAccess(ctx context.Context, pa
 		if err := q.MarkPaymentAccessRevoked(ctx, gen.MarkPaymentAccessRevokedParams{MerchantID: mid.UUID(), PaymentID: paymentID}); err != nil {
 			return err
 		}
-		windows, err := q.ListPaymentAccess(ctx, gen.ListPaymentAccessParams{MerchantID: mid.UUID(), PaymentID: paymentID})
+		policy, err := loadDunningAccessPolicy(ctx, s.db)
 		if err != nil {
 			return err
 		}
-		access := s.access(q, mid.UUID())
-		for _, w := range windows {
-			if err := access.Retract(ctx, w.ID, s.now(), string(models.AccessRevokeRefund)); err != nil {
-				return err
-			}
-		}
-		return nil
+		return RecomputeCustomerAccessWithPolicy(ctx, tx, mid.UUID(), payment.CustomerID, policy, s.now())
 	})
 }

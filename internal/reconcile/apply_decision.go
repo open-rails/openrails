@@ -426,6 +426,9 @@ func transition(ctx context.Context, database *db.DB, lc *subscriptions.Subscrip
 			}
 			return fmt.Errorf("apply decision: update %s: %w", cur.ID, err)
 		}
+		if err := lc.EnsureRenewalGrace(ctx, txdb, cur); err != nil {
+			return fmt.Errorf("apply decision: recompute access %s: %w", cur.ID, err)
+		}
 		*sub, applied = *cur, true
 		return nil
 	})

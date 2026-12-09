@@ -48,7 +48,6 @@ func (k Kind) pattern() string {
 var (
 	KindAccessMissing             = Kind{"grant.missing", incidents.AccessMissing, ""}
 	KindGrantExcess               = Kind{"grant.excess", incidents.AccessUnjustified, "excess"}
-	KindGrantEffect               = Kind{"grant_effect.mismatch", incidents.AccessUnjustified, "grant_effect"}
 	KindSourceGone                = Kind{"source_reference", incidents.AccessUnjustified, "source_gone"}
 	KindDuplicateOwner            = Kind{"duplicate.ownership", incidents.BillingDuplicate, "ownership"}
 	KindDuplicateCharge           = Kind{"duplicate.provider_charge", incidents.BillingDuplicate, "charge"}
@@ -60,8 +59,6 @@ var (
 	KindIntentStuck               = Kind{"provider_intent.stuck", incidents.OperationUnsettled, incidents.OperationStuck}
 	KindIntentAbandoned           = Kind{"provider_intent.abandoned", incidents.OperationUnsettled, incidents.OperationAbandoned}
 	// Repairs only.
-	KindSubscriptionGrant = Kind{Name: "subscription.missing"}
-	KindBookAccessSettle  = Kind{Name: "book_access.provisional"}
 	KindAccessEndedNotice = Kind{Name: "access_ended.missing"}
 )
 

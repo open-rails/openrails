@@ -152,37 +152,25 @@ func (s *SubscriptionLifecycleService) resizeAccess(ctx context.Context, txDB *d
 	ent := s.newLifecycleEntitlementService(txDB)
 	subIDStr := sub.ID.String()
 	asOf := at.UTC()
-	for _, src := range []models.AccessSourceType{models.AccessSourceSubscription, models.AccessSourceGrace} {
-		st := src
-		if err := ent.RevokeAccess(ctx, entitlements.RevokeAccessParams{
-			UserID:     sub.CustomerID.String(),
-			ProductID:  sub.ProductID,
-			SourceType: &st,
-			SourceID:   &subIDStr,
-			Reason:     models.AccessRevokeSuperseded,
-			AsOf:       &asOf,
-		}); err != nil {
-			return err
+	st := models.AccessSourceSubscription
+	if err := ent.RevokeAccess(ctx, entitlements.RevokeAccessParams{
+		UserID:     sub.CustomerID.String(),
+		ProductID:  sub.ProductID,
+		SourceType: &st,
+		SourceID:   &subIDStr,
+		Reason:     models.AccessRevokeSuperseded,
+		AsOf:       &asOf,
+	}); err != nil {
+		return err
+	}
+	if live {
+		grant := subscriptionAccess(sub, at)
+		grant.EndsAt, grant.Indefinite = window.EndsAt, window.EndsAt == nil
+		if _, err := ent.PushAccess(ctx, grant); err != nil {
+			return fmt.Errorf("resize access of %s: %w", sub.ID, err)
 		}
 	}
-	if !live {
-		return nil
-	}
-	grant := subscriptionAccess(sub, at)
-	grant.EndsAt, grant.Indefinite = window.EndsAt, window.EndsAt == nil
-	if _, err := ent.PushAccess(ctx, grant); err != nil {
-		return fmt.Errorf("resize access of %s: %w", sub.ID, err)
-	}
-	if sub.CurrentPeriodStartsAt != nil && sub.CurrentPeriodEndsAt != nil {
-		if primary, err := txDB.Gen(ctx).GetPrimarySubscriptionItem(ctx, gen.GetPrimarySubscriptionItemParams{
-			MerchantID:     sub.MerchantID,
-			SubscriptionID: sub.ID,
-		}); err == nil {
-			return pushItemRenewalGrace(ctx, txDB, ent, sub, primary, sub.CurrentPeriodStartsAt, *sub.CurrentPeriodEndsAt)
-		}
-		return pushRenewalGrace(ctx, txDB, ent, sub, sub.CurrentPeriodStartsAt, *sub.CurrentPeriodEndsAt)
-	}
-	return nil
+	return ent.RecomputeCustomerAccess(ctx, sub.CustomerID)
 }
 
 // RenewalChange is what a deferred change asks the next renewal of an engine

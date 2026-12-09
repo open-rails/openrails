@@ -24,7 +24,6 @@ import (
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
-	"github.com/open-rails/openrails/internal/reconcile/converge"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 	"github.com/riverqueue/river"
@@ -378,7 +377,7 @@ func TestVerificationBinding(t *testing.T) {
 		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{key}})
 		require.NoError(t, err)
 		require.False(t, access.Entitlements[key], "local access bounding for a dead chargeback subscription executes immediately even while disarmed")
-		drift := incidentsOf(t, a.alpha, incidents.AccessUnjustified, converge.KindGrantEffect.Subject, "")
+		drift := incidentsOf(t, a.alpha, incidents.AccessUnjustified, "", "")
 		require.Empty(t, drift, "the pull's convergence repaired the stale access drift immediately")
 	})
 }
@@ -407,8 +406,8 @@ func chargebackLiveAccess(t *testing.T, a *authorityWorld, sub *billing.Subscrip
 			return err
 		}
 		end := now.Add(30 * 24 * time.Hour)
-		_, err := tx.Exec(ctx, "INSERT INTO billing.product_access (merchant_id, customer_id, product_id, source_type, source_id, starts_at, ends_at, granted_ends_at, provisional)"+
-			" VALUES ($1, $2, $3, 'subscription', $4, $5, $6, $6, false)", a.alpha.MerchantID().UUID(), customer.UUID(), product, id.String(), now.Add(-time.Hour), end)
+		_, err := tx.Exec(ctx, "INSERT INTO billing.product_access (merchant_id, customer_id, product_id, source_type, source_id, starts_at, ends_at, granted_ends_at)"+
+			" VALUES ($1, $2, $3, 'subscription', $4, $5, $6, $6)", a.alpha.MerchantID().UUID(), customer.UUID(), product, id.String(), now.Add(-time.Hour), end)
 		return err
 	}))
 	access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{key}})

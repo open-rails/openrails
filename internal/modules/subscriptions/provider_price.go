@@ -8,7 +8,6 @@ import (
 	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/internal/db"
-	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
@@ -46,19 +45,8 @@ func AdoptProviderPrice(ctx context.Context, d *db.DB, sub *models.Subscription,
 	if oldProduct == price.ProductID {
 		return nil
 	}
-	sourceType, sourceID := models.AccessSourceGrace, sub.ID.String()
-	if err := entitlements.NewEntitlementService(d, clock).RevokeAccess(ctx, entitlements.RevokeAccessParams{
-		UserID: sub.CustomerID.String(), ProductID: oldProduct, SourceType: &sourceType, SourceID: &sourceID, Reason: models.AccessRevokeDowngrade,
-	}); err != nil {
-		return fmt.Errorf("revoke the moved product's grace: %w", err)
-	}
-	access := entitlements.NewAccess(d.Gen(ctx), sub.MerchantID, func() time.Time { return now.UTC() })
-	if err := access.DeriveSubscriptionGrant(ctx, gen.ListUngrantedSubscriptionsRow{
-		ID: sub.ID, CustomerID: sub.CustomerID, ProductID: sub.ProductID, Status: string(sub.Status),
-		CurrentPeriodStartsAt: sub.CurrentPeriodStartsAt, CurrentPeriodEndsAt: sub.CurrentPeriodEndsAt, StartedAt: sub.StartedAt, EndedAt: sub.EndedAt,
-		AccessDurationHoursSnapshot: models.IntPtrTo32(sub.AccessDurationHoursSnapshot), ProviderAccessDefaultSnapshot: sub.ProviderAccessDefaultSnapshot,
-	}); err != nil {
-		return fmt.Errorf("open the moved product's access: %w", err)
+	if err := entitlements.NewEntitlementService(d, clock).RecomputeCustomerAccessAt(ctx, sub.CustomerID, now); err != nil {
+		return fmt.Errorf("recompute moved product access: %w", err)
 	}
 	return nil
 }

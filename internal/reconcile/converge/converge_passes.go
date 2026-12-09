@@ -3,7 +3,6 @@ package converge
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -11,7 +10,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/catalogrules"
@@ -27,11 +25,6 @@ import (
 	"github.com/open-rails/openrails/internal/reconcile/recommend"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
-
-// deriveBackfillWindow bounds derive-1: only subscriptions/payments whose
-// access window ends within this lookback are derived. A past-ended window is
-// harmless (not live); the bound keeps a merchant-wide pass cheap.
-const deriveBackfillWindow = 3 * 365 * 24 * time.Hour
 
 // convergeScanCap bounds every per-merchant detector scan, so a pass's work
 // does not scale with the whole book. Each capped scan is ordered and a pass
@@ -85,33 +78,6 @@ func (p *derivePass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 		})
 	}
 
-	// derive.subscription.missing — a stored subscription in an
-	// access-granting state for a grantable product with no grant. Unlike the
-	// payment finding above this is AUTO-repaired: the subscription period is
-	// the unambiguous window. A no-op for live subs (they carry their grant);
-	// it fires on imported ones.
-	scanSince := p.e.Now().Add(-deriveBackfillWindow)
-	ungrantedSubs, err := access.UngrantedSubscriptions(ctx, customer, scanSince, convergeScanCap)
-	if err != nil {
-		return nil, fmt.Errorf("derive: scan ungranted subscriptions: %w", err)
-	}
-	markTruncated(ctx, len(ungrantedSubs), KindSubscriptionGrant)
-	for i := range ungrantedSubs {
-		s := ungrantedSubs[i]
-		out = append(out, ConvergeFinding{
-			Kind:       KindSubscriptionGrant,
-			Shape:      ShapeMissing,
-			Class:      ClassAuto,
-			Severity:   "high",
-			SubjectKey: "subscription:" + s.ID.String(),
-			Provider:   "self",
-			Evidence:   map[string]any{"subscription_id": billing.SubscriptionID(s.ID).String(), "customer_id": s.CustomerID.String(), "status": string(s.Status), "cause": "subscription_without_grant"},
-			Repair: func(ctx context.Context) error {
-				return p.lockedDeriveSubscription(ctx, scope, s.CustomerID, s.ID, false)
-			},
-		})
-	}
-
 	refunded, err := access.RefundedSourceAccess(ctx, customer, convergeScanCap)
 	if err != nil {
 		return nil, fmt.Errorf("derive: scan access with refunded source: %w", err)
@@ -135,176 +101,40 @@ func (p *derivePass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 		})
 	}
 
-	// derive.grant_effect.mismatch — subscription ↔ product-access drift, both
-	// directions. Grant direction: an `active` sub in a running period whose
-	// product was never granted for this period (revoked windows are recorded
-	// decisions and count as granted; subs without access belong to
-	// derive.subscription.missing). Repair = grant the period.
-	q := p.e.DB.Gen(ctx)
+	// Heal any derived product_access drift deterministically through
+	// RecomputeCustomerAccess (customer-scoped directly, or merchant-wide over
+	// customers flagged by the bounded drift query).
 	now := p.e.Now()
-	unprojected, err := q.ListActiveSubsMissingAccessProjection(ctx, gen.ListActiveSubsMissingAccessProjectionParams{
-		MerchantID: scope.Merchant.UUID(), CustomerID: customer, Now: now, RowLimit: convergeScanCap,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("derive: scan unprojected subscriptions: %w", err)
-	}
-	markTruncated(ctx, len(unprojected), KindGrantEffect)
-	unprojectedSubscriptions := make(map[uuid.UUID]struct{}, len(unprojected))
-	for i := range unprojected {
-		s := unprojected[i]
-		unprojectedSubscriptions[s.ID] = struct{}{}
-		out = append(out, ConvergeFinding{
-			Kind:       KindGrantEffect,
-			Shape:      ShapeMismatch,
-			Class:      ClassAuto,
-			Severity:   "high",
-			SubjectKey: "subscription:" + s.ID.String(),
-			Provider:   "self",
-			Evidence: map[string]any{
-				"subscription_id": billing.SubscriptionID(s.ID).String(), "customer_id": s.CustomerID.String(),
-				"direction": "grant", "product_id": billing.ProductID(s.ProductID).String(),
-			},
-			Repair: func(ctx context.Context) error {
-				return p.lockedDeriveSubscription(ctx, scope, s.CustomerID, s.ID, true)
-			},
-		})
-	}
-
-	// A chargeback closes access; ordinary cancellation keeps purchased access.
-	dead, err := q.ListDeadSubsWithLiveAccess(ctx, gen.ListDeadSubsWithLiveAccessParams{
-		MerchantID: scope.Merchant.UUID(), CustomerID: customer, Now: now, RowLimit: convergeScanCap,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("derive: scan dead subscriptions with live access: %w", err)
-	}
-	markTruncated(ctx, len(dead), KindGrantEffect)
-	for i := range dead {
-		d := dead[i]
-		closeAt := now // no recorded bound: close at detection time
-		evidence := map[string]any{
-			"subscription_id": billing.SubscriptionID(d.ID).String(), "customer_id": d.CustomerID.String(),
-			"status": string(d.Status), "direction": "revoke",
+	mctx := merchant.WithID(ctx, scope.Merchant)
+	entSvc := entitlements.NewEntitlementService(p.e.DB)
+	if customer != nil {
+		if err := entSvc.RecomputeCustomerAccessAt(mctx, *customer, now); err != nil {
+			return nil, fmt.Errorf("derive: recompute customer access %s: %w", *customer, err)
 		}
-		if bound := latestTime(d.CurrentPeriodEndsAt, d.EndedAt); bound != nil {
-			closeAt = bound.UTC()
-			evidence["entitled_bound"] = closeAt
+	} else {
+		suspendDuringDunning := false
+		if p.e.DB.MerchantConfig() != nil {
+			if pol, perr := subscriptions.DunningPolicy(mctx, p.e.DB); perr == nil {
+				suspendDuringDunning = pol.SuspendAccess
+			}
 		}
-		out = append(out, ConvergeFinding{
-			Kind:       KindGrantEffect,
-			Shape:      ShapeMismatch,
-			Class:      ClassAuto,
-			Retracts:   true,
-			Severity:   "high",
-			SubjectKey: "subscription:" + d.ID.String(),
-			Provider:   "self",
-			Evidence:   evidence,
-			Repair: func(ctx context.Context) error {
-				ctx = merchant.WithID(ctx, scope.Merchant)
-				return entitlements.NewEntitlementService(p.e.DB).BoundSubscriptionAccess(ctx, d.ID, closeAt)
-			},
-		})
-	}
-
-	// Settle any provisional book grace remaining on already-verified
-	// subscriptions whose provider read dated a period or paid bill.
-	if p.e.DB.MerchantConfig() != nil {
-		staleProvisional, err := q.ListSettledSubsWithProvisionalBookAccess(ctx, gen.ListSettledSubsWithProvisionalBookAccessParams{
-			MerchantID: scope.Merchant.UUID(), CustomerID: customer, RowLimit: convergeScanCap,
+		drifted, err := p.e.DB.Gen(ctx).ListCustomersWithAccessDrift(ctx, gen.ListCustomersWithAccessDriftParams{
+			MerchantID:           scope.Merchant.UUID(),
+			Now:                  now,
+			SuspendDuringDunning: suspendDuringDunning,
+			RowLimit:             convergeScanCap,
 		})
 		if err != nil {
-			return nil, fmt.Errorf("derive: scan verified subscriptions with provisional book access: %w", err)
+			return nil, fmt.Errorf("derive: scan customers with access drift: %w", err)
 		}
-		markTruncated(ctx, len(staleProvisional), KindBookAccessSettle)
-		for i := range staleProvisional {
-			s := staleProvisional[i]
-			out = append(out, ConvergeFinding{
-				Kind:       KindBookAccessSettle,
-				Shape:      ShapeMismatch,
-				Class:      ClassAuto,
-				Severity:   "medium",
-				SubjectKey: "subscription:" + s.ID.String(),
-				Provider:   "self",
-				Evidence: map[string]any{
-					"subscription_id": billing.SubscriptionID(s.ID).String(), "customer_id": s.CustomerID.String(),
-					"cause": "verified_subscription_provisional_book_access",
-				},
-				Repair: func(ctx context.Context) error {
-					ctx = merchant.WithID(ctx, scope.Merchant)
-					return p.e.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-						txdb := p.e.DB.NewWithPgxTx(tx)
-						sub, err := subscriptions.NewSubscriptionRepo(txdb).GetByIDForUpdate(ctx, s.ID)
-						if errors.Is(err, subscriptions.ErrSubscriptionNotFound) || errors.Is(err, pgx.ErrNoRows) {
-							return nil
-						}
-						if err != nil {
-							return err
-						}
-						_, _, err = subscriptions.SettleBookAccess(ctx, txdb, sub, nil, nil, p.e.Now())
-						return err
-					})
-				},
-			})
+		for _, cid := range drifted {
+			if err := entSvc.RecomputeCustomerAccessAt(mctx, cid, now); err != nil {
+				return nil, fmt.Errorf("derive: recompute drifted customer access %s: %w", cid, err)
+			}
 		}
 	}
 
 	return out, nil
-}
-
-// latestTime returns the later of two nullable instants (nil when both nil).
-func latestTime(a, b *time.Time) *time.Time {
-	if a == nil {
-		return b
-	}
-	if b == nil || a.After(*b) {
-		return a
-	}
-	return b
-}
-
-// lockedDeriveSubscription grants from the subscription as it stands under
-// the customer's lock (shared with refund revocation) and its own row lock
-// (shared with cancellation), detected again: a revoke or chargeback that
-// committed after the scan is what it grants from. projected re-detects a
-// granted subscription missing its current period.
-func (p *derivePass) lockedDeriveSubscription(ctx context.Context, scope Scope, customer, id uuid.UUID, projected bool) error {
-	ctx = merchant.WithID(ctx, scope.Merchant)
-	return p.e.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		q := gen.New(tx)
-		mid := scope.Merchant.UUID()
-		access := entitlements.NewAccess(q, mid, p.e.Now)
-		if err := access.LockCustomer(ctx, customer); err != nil {
-			return err
-		}
-		if _, err := q.GetSubscriptionByIDForUpdate(ctx, gen.GetSubscriptionByIDForUpdateParams{MerchantID: mid, ID: id}); errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		} else if err != nil {
-			return err
-		}
-		var fresh []gen.ListUngrantedSubscriptionsRow
-		if projected {
-			rows, err := q.ListActiveSubsMissingAccessProjection(ctx, gen.ListActiveSubsMissingAccessProjectionParams{
-				MerchantID: mid, CustomerID: &customer, SubscriptionID: &id, Now: p.e.Now(), RowLimit: 1,
-			})
-			if err != nil {
-				return err
-			}
-			for _, r := range rows {
-				fresh = append(fresh, gen.ListUngrantedSubscriptionsRow(r))
-			}
-		} else {
-			rows, err := q.ListUngrantedSubscriptions(ctx, gen.ListUngrantedSubscriptionsParams{
-				MerchantID: mid, CustomerID: &customer, SubscriptionID: &id, ScanSince: p.e.Now().Add(-deriveBackfillWindow), HeldAt: p.e.Now(), RowLimit: 1,
-			})
-			if err != nil {
-				return err
-			}
-			fresh = rows
-		}
-		if len(fresh) == 0 {
-			return nil
-		}
-		return access.DeriveSubscriptionGrant(ctx, fresh[0])
-	})
 }
 
 // healthPass is the merchant's records' health: held renewals, unverified
@@ -856,7 +686,7 @@ func (p *healthPass) unverifiedFindings(ctx context.Context, scope Scope, now ti
 }
 
 func (*derivePass) Standing() []Kind {
-	return []Kind{KindAccessMissing, KindGrantExcess, KindGrantEffect}
+	return []Kind{KindAccessMissing, KindGrantExcess}
 }
 
 // Standing leaves out the stuck and abandoned provider operations, which

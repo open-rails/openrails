@@ -117,14 +117,13 @@ func openCase(ctx context.Context, d *db.DB, sub *models.Subscription, now time.
 }
 
 // regrantDunningAccess applies the current access_during_dunning to a
-// dunned member: its grace grant while access is kept, none under suspend.
+// dunned member via deterministic access recomputation.
 func regrantDunningAccess(ctx context.Context, d *db.DB, subscriptionID uuid.UUID, now time.Time) error {
 	sub, err := NewSubscriptionRepo(d).GetByIDForUpdate(ctx, subscriptionID)
 	if err != nil || sub.Status != models.StatusPastDue {
 		return err
 	}
-	ent := entitlements.NewEntitlementService(d, clockwork.NewFakeClockAt(now))
-	return dunningAccess(ctx, d, ent, sub, now)
+	return entitlements.NewEntitlementService(d, clockwork.NewFakeClockAt(now)).RecomputeCustomerAccess(ctx, sub.CustomerID)
 }
 
 // CaseInvoiceFor is the open renewal invoice of sub's current due, its

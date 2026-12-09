@@ -120,6 +120,9 @@ const (
 	EntitlementGrantSourceGrace EntitlementGrantSourceType = "grace"
 	// EntitlementGrantSourceGrant is a free grant by staff or an import.
 	EntitlementGrantSourceGrant EntitlementGrantSourceType = "grant"
+	// EntitlementGrantSourceBookHistory is a closed historical access window
+	// declared by a legacy book import.
+	EntitlementGrantSourceBookHistory EntitlementGrantSourceType = "book_history"
 )
 
 // GrantReason is why a product was granted free.

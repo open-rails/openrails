@@ -130,7 +130,7 @@ WHERE pa.merchant_id = $1::uuid
   AND pa.customer_id = ANY($2::uuid[])
   AND pa.product_id = ANY($3::uuid[])
   AND pa.deleted_at IS NULL
-  AND (pa.source_type <> 'grace' OR pa.provisional OR pa.granted_ends_at IS NULL OR pa.granted_ends_at > pa.created_at)
+  AND pa.source_type <> 'book_history'
   AND pa.starts_at <= $4::timestamptz
   AND LEAST(COALESCE(pa.ends_at, 'infinity'::timestamptz), COALESCE(pa.revoked_at, 'infinity'::timestamptz)) > $5::timestamptz
 ORDER BY pa.customer_id, pa.product_id, pa.starts_at

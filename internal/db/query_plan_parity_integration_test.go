@@ -450,13 +450,13 @@ func TestListPSPAwaitingAndPruneAndAccessAndProfileAndSchedulesParity(t *testing
 
 	// Grant payExcessByPayID via payment_id and payExcessBySourceID via source_id only (payment_id NULL).
 	_, err = f.pool.Exec(t.Context(),
-		fmt.Sprintf(`INSERT INTO %s (id, merchant_id, customer_id, product_id, source_type, source_id, payment_id, starts_at, provisional)
-			VALUES ($1, $2, $3, $4, 'purchase', 'src-payid', $5, $6, false)`, f.tbl("product_access")),
+		fmt.Sprintf(`INSERT INTO %s (id, merchant_id, customer_id, product_id, source_type, source_id, payment_id, starts_at)
+			VALUES ($1, $2, $3, $4, 'purchase', 'src-payid', $5, $6)`, f.tbl("product_access")),
 		uuid.New(), f.mid, custID, prodID, payExcessByPayID, now)
 	require.NoError(t, err)
 	_, err = f.pool.Exec(t.Context(),
-		fmt.Sprintf(`INSERT INTO %s (id, merchant_id, customer_id, product_id, source_type, source_id, grant_reason, actor, starts_at, provisional)
-			VALUES ($1, $2, $3, $4, 'grant', $5, 'staff', 'operator', $6, false)`, f.tbl("product_access")),
+		fmt.Sprintf(`INSERT INTO %s (id, merchant_id, customer_id, product_id, source_type, source_id, grant_reason, actor, starts_at)
+			VALUES ($1, $2, $3, $4, 'grant', $5, 'staff', 'operator', $6)`, f.tbl("product_access")),
 		uuid.New(), f.mid, custID, prodID, payExcessBySourceID.String(), now)
 	require.NoError(t, err)
 

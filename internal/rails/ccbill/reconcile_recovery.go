@@ -67,13 +67,17 @@ func ApplyHistory(ctx context.Context, database *db.DB, merchantID, psp uuid.UUI
 			errs = errors.Join(errs, fmt.Errorf("recover %s from DataLink: %w", billing.SubscriptionID(s.ID), err))
 		}
 	}
-	return errors.Join(errs, settleBookAccess(ctx, database, merchantID, psp, rows, now))
+	return errors.Join(errs, settleEndedBookPeriods(ctx, database, merchantID, psp, rows, now))
 }
 
-// settleBookAccess settles the access books supplied the PSP's subscriptions
-// DataLink's rows date.
-func settleBookAccess(ctx context.Context, d *db.DB, merchantID, psp uuid.UUID, rows []ccbillint.DataLinkExportRow, now time.Time) error {
-	evidence := map[string]reconcile.PaidEvidence{}
+// settleEndedBookPeriods settles the ended_at and projected access of ended
+// CCBill subscriptions whose DataLink rows date their paid-through.
+func settleEndedBookPeriods(ctx context.Context, d *db.DB, merchantID, psp uuid.UUID, rows []ccbillint.DataLinkExportRow, now time.Time) error {
+	type paidEvidence struct {
+		charged *time.Time
+		stated  *time.Time
+	}
+	evidence := map[string]paidEvidence{}
 	for _, row := range rows {
 		key := rails.SubscriptionKey(string(models.RailCCBill), row.SubscriptionID())
 		var at *time.Time
@@ -88,9 +92,9 @@ func settleBookAccess(ctx context.Context, d *db.DB, merchantID, psp uuid.UUID, 
 		}
 		ev := evidence[key]
 		if row.TransactionType == ccbillint.DataLinkTxnRebill {
-			ev.Charged = laterTime(ev.Charged, at)
+			ev.charged = laterTime(ev.charged, at)
 		} else {
-			ev.Stated = laterTime(ev.Stated, at)
+			ev.stated = laterTime(ev.stated, at)
 		}
 		evidence[key] = ev
 	}
@@ -101,18 +105,27 @@ func settleBookAccess(ctx context.Context, d *db.DB, merchantID, psp uuid.UUID, 
 	for key := range evidence {
 		keys = append(keys, key)
 	}
-	held, err := d.Gen(ctx).ListCCBillBookAccessHolders(ctx, gen.ListCCBillBookAccessHoldersParams{MerchantID: merchantID, PspID: psp, Keys: keys})
+	held, err := d.Gen(ctx).ListCCBillEndedBookSubs(ctx, gen.ListCCBillEndedBookSubsParams{MerchantID: merchantID, PspID: psp, Keys: keys})
 	if err != nil || len(held) == 0 {
 		return err
 	}
-	ids := make([]uuid.UUID, 0, len(held))
-	byID := make(map[uuid.UUID]reconcile.PaidEvidence, len(held))
+	var errs error
 	for _, h := range held {
-		ids = append(ids, h.ID)
-		byID[h.ID] = evidence[models.DerefStr(h.RailSubscriptionKey)]
+		ev := evidence[models.DerefStr(h.RailSubscriptionKey)]
+		err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			txdb := d.NewWithPgxTx(tx)
+			sub, err := subscriptions.NewSubscriptionRepo(txdb).GetByIDForUpdate(ctx, h.ID)
+			if err != nil {
+				return err
+			}
+			_, err = subscriptions.SettleEndedBookPeriod(ctx, txdb, sub, ev.charged, ev.stated, now)
+			return err
+		})
+		if err != nil {
+			errs = errors.Join(errs, fmt.Errorf("settle %s's ended book period: %w", billing.SubscriptionID(h.ID), err))
+		}
 	}
-	_, err = reconcile.SettleBookAccess(ctx, d, merchantID, psp, ids, byID, now)
-	return err
+	return errs
 }
 
 // dayThrough is the last instant a CCBill date names (its day's end, so no

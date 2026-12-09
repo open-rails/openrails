@@ -375,8 +375,8 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 		}
 		subscription = locked
 		txEntSvc := entitlements.NewEntitlementService(txdb, s.clock)
-		if err := txEntSvc.RevokeSourcesForSubscription(ctx, subscription.CustomerID.String(), subscription.ID, models.AccessRevokeSuperseded, models.AccessSourceGrace); err != nil {
-			return fmt.Errorf("failed to bound subscription access windows: %w", err)
+		if err := txEntSvc.RecomputeCustomerAccess(ctx, subscription.CustomerID); err != nil {
+			return fmt.Errorf("failed to recompute subscription access windows: %w", err)
 		}
 		noticeType := models.NotificationSubscriptionEnded
 		noticeData := models.NotificationData{Reason: string(SubscriptionEndReasonUserCancel), SubscriptionID: billing.SubscriptionID(subscription.ID), ProductID: billing.ProductID(subscription.ProductID)}

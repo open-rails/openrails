@@ -527,8 +527,8 @@ func TestSixPointCertaintyGuardsAndMRRConsistency(t *testing.T) {
 		subAcc, custAcc := createSub(subSpec{status: "ended", startedAt: &started, endedAt: &endedPast, legacyImport: true})
 		require.NoError(t, database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
 			_, err := tx.Exec(ctx,
-				`INSERT INTO billing.product_access (id, merchant_id, customer_id, product_id, source_type, source_id, starts_at, ends_at, provisional)
-				 VALUES ($1, $2, $3, $4, 'subscription', $5, $6, $7, false)`,
+				`INSERT INTO billing.product_access (id, merchant_id, customer_id, product_id, source_type, source_id, starts_at, ends_at)
+				 VALUES ($1, $2, $3, $4, 'subscription', $5, $6, $7)`,
 				uuid.New(), mid.UUID(), custAcc, productID, subAcc.String(), started, endedFuture)
 			return err
 		}))
@@ -542,8 +542,8 @@ func TestSixPointCertaintyGuardsAndMRRConsistency(t *testing.T) {
 		subOpen, custOpen := createSub(subSpec{status: "ended", startedAt: &started, endedAt: &endedPast, legacyImport: true})
 		require.NoError(t, database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
 			_, err := tx.Exec(ctx,
-				`INSERT INTO billing.product_access (id, merchant_id, customer_id, product_id, source_type, source_id, starts_at, ends_at, provisional)
-				 VALUES ($1, $2, $3, $4, 'grace', $5, $6, NULL, true)`,
+				`INSERT INTO billing.product_access (id, merchant_id, customer_id, product_id, source_type, source_id, starts_at, ends_at)
+				 VALUES ($1, $2, $3, $4, 'grace', $5, $6, NULL)`,
 				uuid.New(), mid.UUID(), custOpen, productID, subOpen.String(), started)
 			return err
 		}))

@@ -354,48 +354,6 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
                  AND pi.expires_at IS NOT NULL AND pi.expires_at < sqlc.arg(now)::timestamptz))
   );
 
--- derive.grant_effect.mismatch (grant direction): an active subscription in a
--- running period with subscription access but no window (live or revoked) of
--- its product overlapping the period; a recorded revoke is never re-granted.
--- Subscriptions without access are derive.subscription.missing's.
--- A period whose start no source recorded is held from now to its end. NULL
--- customer_id = merchant-wide.
--- name: ListActiveSubsMissingAccessProjection :many
-SELECT s.id, s.customer_id, s.product_id, s.status,
-       s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.access_duration_hours_snapshot, s.provider_access_default_snapshot
-FROM billing.subscriptions s
-WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
-  AND (sqlc.narg(customer_id)::uuid IS NULL OR s.customer_id = sqlc.narg(customer_id)::uuid)
-  AND (sqlc.narg(subscription_id)::uuid IS NULL OR s.id = sqlc.narg(subscription_id)::uuid)
-  AND s.deleted_at IS NULL
-  AND s.status = 'active'
-  AND s.sync_status = 'verified'
-  AND (s.provider_access_default_snapshot AND s.current_period_ends_at > sqlc.arg(now)::timestamptz
-       OR NOT s.provider_access_default_snapshot AND (s.access_duration_hours_snapshot IS NULL OR
-       COALESCE(s.current_period_starts_at + s.access_duration_hours_snapshot * interval '1 hour', s.current_period_ends_at,
-                s.started_at + s.access_duration_hours_snapshot * interval '1 hour') > sqlc.arg(now)::timestamptz))
-  AND COALESCE(s.current_period_starts_at, s.started_at) <= sqlc.arg(now)::timestamptz
-  AND EXISTS (
-      SELECT 1 FROM billing.product_access g
-      WHERE g.merchant_id = s.merchant_id
-        AND g.source_type = 'subscription' AND g.source_id = s.id::text
-  )
-  AND NOT EXISTS (
-      SELECT 1 FROM billing.product_access pa
-      WHERE pa.merchant_id = s.merchant_id
-        AND pa.source_type = 'subscription' AND pa.source_id = s.id::text
-        AND pa.product_id = s.product_id
-        AND pa.deleted_at IS NULL
-        AND (s.provider_access_default_snapshot AND pa.starts_at < s.current_period_ends_at
-             OR NOT s.provider_access_default_snapshot AND (s.access_duration_hours_snapshot IS NULL OR
-             pa.starts_at < COALESCE(s.current_period_starts_at + s.access_duration_hours_snapshot * interval '1 hour', s.current_period_ends_at,
-                                     s.started_at + s.access_duration_hours_snapshot * interval '1 hour')))
-        AND (pa.ends_at IS NULL OR pa.ends_at > COALESCE(s.current_period_starts_at,
-             CASE WHEN s.current_period_ends_at IS NOT NULL THEN sqlc.arg(now)::timestamptz END, s.started_at))
-  )
-ORDER BY s.current_period_ends_at, s.id
-LIMIT sqlc.arg(row_limit)::int;
-
 -- A chargeback revokes access. Ordinary cancellation only stops billing and
 -- leaves all previously purchased access windows intact, including indefinite
 -- and longer-than-billing-period terms.
@@ -417,36 +375,49 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
 ORDER BY s.canceled_at, s.id
 LIMIT sqlc.arg(row_limit)::int;
 
--- Verified subscriptions that still carry unsettled provisional book grace
--- alongside provider-dated period or paid-bill evidence. Bounded so a
--- merchant-wide converge drains stale provisional rows without scanning
--- settled history.
--- name: ListSettledSubsWithProvisionalBookAccess :many
-SELECT DISTINCT s.id, s.customer_id
-FROM billing.product_access pa
-JOIN billing.subscriptions s
-  ON s.merchant_id = pa.merchant_id
- AND pa.source_id = s.id::text
-WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid
-  AND pa.source_type = 'grace'
-  AND pa.provisional
-  AND pa.revoked_at IS NULL
-  AND pa.deleted_at IS NULL
-  AND s.provider_read_at IS NOT NULL
-  AND s.sync_status = 'verified'
+-- Customers whose derived product_access rows diverge from current
+-- subscription facts (e.g. dead chargeback subs with live access, canceled or
+-- suspend-policy past_due subs carrying stale open grace, or active subs
+-- missing current-period subscription access). Bounded for merchant-wide
+-- converge; each returned customer is healed via RecomputeCustomerAccess.
+-- name: ListCustomersWithAccessDrift :many
+SELECT DISTINCT s.customer_id
+FROM billing.subscriptions s
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   AND s.deleted_at IS NULL
-  AND (sqlc.narg(customer_id)::uuid IS NULL OR s.customer_id = sqlc.narg(customer_id)::uuid)
   AND (
-      s.current_period_ends_at IS NOT NULL
-      OR EXISTS (
-          SELECT 1 FROM billing.invoices i
-          WHERE i.merchant_id = s.merchant_id
-            AND i.subscription_id = s.id
-            AND i.status = 'paid'
-            AND i.period_ends_at IS NOT NULL
-      )
+      -- Dead chargeback subscription still carrying live subscription/grace access.
+      (s.status = 'ended' AND s.cancel_type = 'chargeback' AND EXISTS (
+          SELECT 1 FROM billing.product_access pa
+          WHERE pa.merchant_id = s.merchant_id
+            AND pa.source_type IN ('subscription', 'grace')
+            AND pa.source_id = s.id::text
+            AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
+            AND (pa.ends_at IS NULL OR pa.ends_at > COALESCE(s.canceled_at, sqlc.arg(now)::timestamptz)
+                 OR pa.starts_at >= COALESCE(s.canceled_at, sqlc.arg(now)::timestamptz))
+      ))
+      -- Ended or cancel_at_period_end subscription still carrying open-ended grace.
+      OR ((s.status = 'ended' OR s.cancel_at_period_end) AND EXISTS (
+          SELECT 1 FROM billing.product_access pa
+          WHERE pa.merchant_id = s.merchant_id
+            AND pa.source_type = 'grace'
+            AND pa.source_id = s.id::text
+            AND pa.ends_at IS NULL
+            AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
+      ))
+      -- Verified past_due subscription carrying live grace under suspend policy.
+      OR (sqlc.arg(suspend_during_dunning)::boolean AND s.status = 'past_due'
+          AND (s.collection_policy = 'engine' OR s.provider_read_at IS NOT NULL)
+          AND EXISTS (
+              SELECT 1 FROM billing.product_access pa
+              WHERE pa.merchant_id = s.merchant_id
+                AND pa.source_type = 'grace'
+                AND pa.source_id = s.id::text
+                AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
+                AND (pa.ends_at IS NULL OR pa.ends_at > sqlc.arg(now)::timestamptz)
+          ))
   )
-ORDER BY s.id
+ORDER BY s.customer_id
 LIMIT sqlc.arg(row_limit)::int;
 
 -- CROSS-MERCHANT: the active merchants.
@@ -470,6 +441,7 @@ WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid
   AND (sqlc.narg(customer_id)::uuid IS NULL OR e.customer_id = sqlc.narg(customer_id)::uuid)
   AND e.deleted_at IS NULL
   AND (e.ends_at IS NOT NULL OR e.revoked_at IS NOT NULL)
+  AND e.source_type <> 'book_history'
   AND (e.revoked_at IS NOT NULL OR e.ends_at > e.created_at)
   AND LEAST(COALESCE(e.ends_at, 'infinity'::timestamptz), COALESCE(e.revoked_at, 'infinity'::timestamptz)) > sqlc.arg(closed_after)::timestamptz
   AND LEAST(COALESCE(e.ends_at, 'infinity'::timestamptz), COALESCE(e.revoked_at, 'infinity'::timestamptz)) <= sqlc.arg(now)::timestamptz

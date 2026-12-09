@@ -77,6 +77,9 @@ func (s *SubscriptionLifecycleService) Decide(ctx context.Context, d *db.DB, id 
 		if err := repo.UpdateAt(ctx, sub, now); err != nil {
 			return err
 		}
+		if err := s.newLifecycleEntitlementService(txdb).RecomputeCustomerAccess(ctx, sub.CustomerID); err != nil {
+			return err
+		}
 		applied = true
 		return nil
 	})

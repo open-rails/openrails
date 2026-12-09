@@ -178,14 +178,14 @@ func memberWindows(edges, asOf, lo, hi string, sc productScope) string {
   SELECT x.customer_id` + sc.unit("x") + `, x.source_type, x.subscription_id, x.starts_at AS a, x.closes_at AS b, x.ends_at AS renews
   FROM (
     SELECT pa.customer_id, pa.product_id` + sc.keyCol("pa") + `, pa.source_type, pa.starts_at, pa.ends_at,
-           CASE WHEN pa.source_type IN ('subscription', 'grace') THEN pa.source_id::uuid END AS subscription_id,
+           CASE WHEN pa.source_type IN ('subscription', 'grace', 'book_history') THEN pa.source_id::uuid END AS subscription_id,
            least(COALESCE(pa.ends_at, 'infinity'), COALESCE(pa.revoked_at, 'infinity')) AS closes_at
     FROM billing.product_access pa
     WHERE pa.merchant_id = @m AND pa.deleted_at IS NULL AND pa.starts_at <= ` + hi + `::timestamptz AND (pa.ends_at IS NOT NULL OR pa.revoked_at IS NOT NULL)` + sc.in("pa") + `
       AND least(COALESCE(pa.ends_at, 'infinity'), COALESCE(pa.revoked_at, 'infinity')) > ` + lo + `::timestamptz
     UNION ALL
     SELECT pa.customer_id, pa.product_id` + sc.keyCol("pa") + `, pa.source_type, pa.starts_at, pa.ends_at,
-           CASE WHEN pa.source_type IN ('subscription', 'grace') THEN pa.source_id::uuid END, 'infinity'
+           CASE WHEN pa.source_type IN ('subscription', 'grace', 'book_history') THEN pa.source_id::uuid END, 'infinity'
     FROM billing.product_access pa
     WHERE pa.merchant_id = @m AND pa.deleted_at IS NULL AND pa.ends_at IS NULL AND pa.revoked_at IS NULL AND pa.starts_at <= ` + hi + `::timestamptz` + sc.in("pa") + `
   ) x

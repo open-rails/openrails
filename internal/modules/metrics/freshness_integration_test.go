@@ -397,13 +397,13 @@ func TestFreshnessBookThroughAndWindowScopedCatchUp(t *testing.T) {
 				mid.UUID(), subCancelGap, custCancelGap, prodID, priceID, pspNMI,
 				twoDaysAgo.AddDate(0, -1, 0), oneDayAgo, twoDaysAgo.Add(-24*time.Hour))
 			require.NoError(t, err)
-			// Live member: history [twoDaysAgo-10d, twoDaysAgo) + provisional [twoDaysAgo, NULL).
+			// Live member: book_history [twoDaysAgo-10d, twoDaysAgo) + grace [twoDaysAgo, NULL).
 			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.product_access (
-				merchant_id, customer_id, product_id, source_type, source_id, starts_at, ends_at, granted_ends_at, provisional)
-				VALUES ($1, $2, $3, 'grace', $4, $5, $6, $6, false),
-				       ($1, $2, $3, 'grace', $4, $6, NULL, NULL, true),
-				       ($1, $7, $3, 'grace', $8, $5, $6, $6, false),
-				       ($1, $7, $3, 'grace', $8, $6, $9, $9, true)`,
+				merchant_id, customer_id, product_id, source_type, source_id, starts_at, ends_at, granted_ends_at)
+				VALUES ($1, $2, $3, 'book_history', $4, $5, $6, $6),
+				       ($1, $2, $3, 'grace', $4, $6, NULL, NULL),
+				       ($1, $7, $3, 'book_history', $8, $5, $6, $6),
+				       ($1, $7, $3, 'grace', $8, $6, $9, $9)`,
 				mid.UUID(), custCCBill, prodID, subCCBill.String(), twoDaysAgo.AddDate(0, 0, -10), twoDaysAgo,
 				custCancelGap, subCancelGap.String(), oneDayAgo)
 			return err
@@ -631,10 +631,10 @@ func TestFreshnessNonLivePSPDoesNotGateLiveMoney(t *testing.T) {
 			mid.UUID(), subTest, custTest, prodID, pspTest, bookAsOf.AddDate(0, -1, 0))
 		require.NoError(t, err)
 		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.product_access (
-			merchant_id, customer_id, product_id, source_type, source_id, starts_at, ends_at, granted_ends_at, provisional)
-			VALUES ($1, $2, $3, 'subscription', $4, $5, $6, $6, false),
-			       ($1, $7, $3, 'grace', $8, $5, $9, $9, false),
-			       ($1, $7, $3, 'grace', $8, $9, NULL, NULL, true)`,
+			merchant_id, customer_id, product_id, source_type, source_id, starts_at, ends_at, granted_ends_at)
+			VALUES ($1, $2, $3, 'subscription', $4, $5, $6, $6),
+			       ($1, $7, $3, 'book_history', $8, $5, $9, $9),
+			       ($1, $7, $3, 'grace', $8, $9, NULL, NULL)`,
 			mid.UUID(), custLive, prodID, subLive.String(), now.AddDate(0, -3, 0), now.AddDate(0, 0, 28),
 			custTest, subTest.String(), bookAsOf)
 		return err

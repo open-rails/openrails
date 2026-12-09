@@ -127,10 +127,8 @@ func (s *SubscriptionLifecycleService) ResumeMembership(ctx context.Context, par
 			}
 		}
 		entSvc := s.newLifecycleEntitlementService(txdb)
-		if subscription.CurrentPeriodEndsAt != nil {
-			if err := pushRenewalGrace(ctx, txdb, entSvc, subscription, subscription.CurrentPeriodStartsAt, *subscription.CurrentPeriodEndsAt); err != nil {
-				return fmt.Errorf("resume membership: %w", err)
-			}
+		if err := entSvc.RecomputeCustomerAccess(ctx, subscription.CustomerID); err != nil {
+			return fmt.Errorf("resume membership: %w", err)
 		}
 		if params.Within != nil {
 			if err := params.Within(ctx, tx, subscription, canceledAt); err != nil {
@@ -209,14 +207,6 @@ func (s *SubscriptionLifecycleService) ReactivateMembership(ctx context.Context,
 			return fmt.Errorf("failed to update reactivated subscription: %w", err)
 		}
 
-		graceSource := models.AccessSourceGrace
-		subID := subscription.ID.String()
-		if err := entitlementService.RevokeAccess(ctx, entitlements.RevokeAccessParams{
-			UserID: subscription.CustomerID.String(), ProductID: subscription.ProductID,
-			SourceType: &graceSource, SourceID: &subID, Reason: models.AccessRevokeSuperseded,
-		}); err != nil {
-			return fmt.Errorf("failed to clear grace access on reactivation: %w", err)
-		}
 		// Reactivation charges nothing: access is restored to the paid end,
 		// then the renewal grace the cancel took.
 		if _, err := entitlementService.PushAccess(ctx, paidPeriodAccess(subscription, now, periodEndsAt)); err != nil {

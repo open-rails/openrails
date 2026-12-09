@@ -481,7 +481,7 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 
 		var settledIDs []uuid.UUID
 		var bookIDs []uuid.UUID
-		bookEvidence := map[uuid.UUID]PaidEvidence{}
+		bookCharged := map[uuid.UUID]*time.Time{}
 		for _, p := range decisions {
 			applied, err := ApplyDecision(ctx, v.DB, lc, p.sub, p.decision, now)
 			if err != nil {
@@ -492,7 +492,7 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 				settledIDs = append(settledIDs, p.sub.ID)
 				if p.paidAt != nil {
 					bookIDs = append(bookIDs, p.sub.ID)
-					bookEvidence[p.sub.ID] = PaidEvidence{Charged: p.paidAt}
+					bookCharged[p.sub.ID] = p.paidAt
 				}
 			}
 		}
@@ -508,9 +508,17 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 				return settledCount, hadDeferred, err
 			}
 		}
-		if len(bookIDs) > 0 {
-			if _, err := SettleBookAccess(ctx, v.DB, mid.UUID(), psp, bookIDs, bookEvidence, now); err != nil {
-				v.Log.WarnContext(ctx, "psp history: could not settle book access after hot window", "psp_id", psp, logx.Err(err))
+		for _, id := range bookIDs {
+			if err := v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				txdb := v.DB.NewWithPgxTx(tx)
+				sub, err := subscriptions.NewSubscriptionRepo(txdb).GetByIDForUpdate(ctx, id)
+				if err != nil {
+					return err
+				}
+				_, err = subscriptions.SettleEndedBookPeriod(ctx, txdb, sub, bookCharged[id], nil, now)
+				return err
+			}); err != nil {
+				v.Log.WarnContext(ctx, "psp history: could not settle ended book period after hot window", "psp_id", psp, "subscription_id", id, logx.Err(err))
 			}
 		}
 		if len(unconfirmed) > 0 {

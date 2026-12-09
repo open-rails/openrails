@@ -151,8 +151,8 @@ func TestEntitlementReadPlans(t *testing.T) {
 			SELECT o.id, p.id FROM others o CROSS JOIN generate_series(0, 2) k
 			JOIN `+table("products")+` p ON p.merchant_id = $1 AND p.key = 'plan-' || lpad(((o.n * 7 + k * 13331) % $4::int)::text, 6, '0')
 		)
-			INSERT INTO `+table("product_access")+` (merchant_id, customer_id, product_id, source_type, source_id, starts_at, actor, grant_reason, provisional)
-			SELECT $1, customer_id, product_id, 'grant', 'critical:' || customer_id || ':' || product_id, $3, 'critical', 'comp', false
+			INSERT INTO `+table("product_access")+` (merchant_id, customer_id, product_id, source_type, source_id, starts_at, actor, grant_reason)
+			SELECT $1, customer_id, product_id, 'grant', 'critical:' || customer_id || ':' || product_id, $3, 'critical', 'comp'
 			FROM holdings ORDER BY md5(customer_id::text || product_id::text)`, mid, whale, from, catalog, held)
 		require.NoError(t, err)
 		require.NoError(t, tx.Commit(ctx))

@@ -30,17 +30,15 @@ import (
 type bookWindow struct {
 	ID                 uuid.UUID
 	EndsAt, GrantedEnd *time.Time
-	Provisional        bool
 }
 
-// bookWindowOf is an ended subscription's one live window: the grace its
-// import opened.
+// bookWindowOf is an ended subscription's live grace window opened by its import.
 func bookWindowOf(t *testing.T, w *world, subscription uuid.UUID) bookWindow {
 	t.Helper()
 	var b bookWindow
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT id, ends_at, granted_ends_at, provisional FROM "+pgx.Identifier{w.schema, "product_access"}.Sanitize()+
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT id, ends_at, granted_ends_at FROM "+pgx.Identifier{w.schema, "product_access"}.Sanitize()+
 		" WHERE merchant_id = $1 AND source_type = 'grace' AND source_id = $2 AND deleted_at IS NULL AND revoked_at IS NULL",
-		w.alpha.MerchantID().UUID(), subscription.String()).Scan(&b.ID, &b.EndsAt, &b.GrantedEnd, &b.Provisional))
+		w.alpha.MerchantID().UUID(), subscription.String()).Scan(&b.ID, &b.EndsAt, &b.GrantedEnd))
 	return b
 }
 
@@ -95,7 +93,7 @@ func TestBookAccess(t *testing.T) {
 		require.Equal(t, []string{"sub-ann"}, res.Imported, "%v", res.Reasons)
 		sub := onlySubscription(t, c.a.alpha, ann.customer).ID.UUID()
 		c.accessUntil(t, ann, bookEnd)
-		require.True(t, bookWindowOf(t, c.a.world, sub).Provisional, "the book's access waits for a read")
+		require.True(t, bookEnd.Equal(*bookWindowOf(t, c.a.world, sub).EndsAt), "the book's access holds until a read")
 		require.True(t, bookEnd.Equal(endedAt(t, c.a.world, sub)), "the book ends the subscription")
 		// The setup's provider price is a catalog change, the only
 		// destructive action so far.
@@ -110,12 +108,10 @@ func TestBookAccess(t *testing.T) {
 		}
 		reads()
 		c.accessUntil(t, ann, paid)
-		window := bookWindowOf(t, c.a.world, sub)
-		require.NotNil(t, window.EndsAt)
-		require.True(t, paid.Equal(*window.EndsAt), "it ends at NMI's paid-through: %s, want %s", window.EndsAt, paid)
-		require.NotNil(t, window.GrantedEnd)
-		require.True(t, bookEnd.Equal(*window.GrantedEnd), "the book's end is kept beside it")
-		require.False(t, window.Provisional, "the read settled it")
+		// Paid NMI invoices project subscription windows through paid, replacing
+		// the unread book grace window cleanly.
+		require.Zero(t, c.count(t, "product_access", "source_type = 'grace' AND source_id = $2 AND revoked_at IS NULL AND deleted_at IS NULL", sub.String()),
+			"paid subscription windows supersede book grace")
 		require.True(t, paid.Equal(endedAt(t, c.a.world, sub)), "the subscription ends there too")
 		require.True(t, paid.Equal(churnAt(t, c.a.world, ann.customer)), "its churn is dated at the paid-through, not the book's end")
 		kinds := c.movementKinds(t, ann.customer)
@@ -155,7 +151,6 @@ func TestBookAccess(t *testing.T) {
 		window := bookWindowOf(t, c.a.world, sub)
 		require.NotNil(t, window.EndsAt)
 		require.True(t, bookEnd.Equal(*window.EndsAt), "the book's end stands")
-		require.True(t, window.Provisional, "a later read that dates it may still settle it")
 		require.Zero(t, c.count(t, "subscription_changes", "subscription_id = $2 AND kind = 'access'", sub))
 	})
 
@@ -176,9 +171,7 @@ func TestBookAccess(t *testing.T) {
 		sub := onlySubscription(t, c.a.alpha, cal.customer).ID.UUID()
 
 		c.readAll(t, cal)
-		window := bookWindowOf(t, c.a.world, sub)
-		require.NotNil(t, window.EndsAt)
-		require.True(t, paid.Equal(*window.EndsAt), "the book's window ends at the paid-through")
+		require.True(t, paid.Equal(endedAt(t, c.a.world, sub)), "the subscription ends at NMI's paid-through")
 		var grantEnd *time.Time
 		var grants int
 		require.NoError(t, c.a.pool.QueryRow(t.Context(), "SELECT count(*), max(ends_at) FROM "+pgx.Identifier{c.a.schema, "product_access"}.Sanitize()+
@@ -311,12 +304,12 @@ func TestBookAccess(t *testing.T) {
 		lapsedSub := onlySubscription(t, c.a.alpha, lapsed.customer).ID.UUID()
 		currentSub := onlySubscription(t, c.a.alpha, current.customer).ID.UUID()
 
-		require.Zero(t, c.count(t, "product_access", "source_type = 'grace' AND source_id = $2 AND provisional IS TRUE AND deleted_at IS NULL", lapsedSub.String()),
-			"history ending before book.AsOf must not open provisional grace")
+		require.Zero(t, c.count(t, "product_access", "source_type = 'grace' AND source_id = $2 AND deleted_at IS NULL", lapsedSub.String()),
+			"history ending before book.AsOf must not open grace")
 		require.False(t, entitled(t, c.a.alpha, lapsed.customer, "nmi:member"), "lapsed member holds no live access before provider read")
 
-		require.Equal(t, 1, c.count(t, "product_access", "source_type = 'grace' AND source_id = $2 AND provisional IS TRUE AND ends_at IS NULL AND deleted_at IS NULL", currentSub.String()),
-			"history reaching book.AsOf hands off to open-ended provisional grace")
+		require.Equal(t, 1, c.count(t, "product_access", "source_type = 'grace' AND source_id = $2 AND ends_at IS NULL AND deleted_at IS NULL", currentSub.String()),
+			"history reaching book.AsOf hands off to open-ended grace")
 		require.True(t, entitled(t, c.a.alpha, current.customer, "nmi:member"), "current member keeps access while awaiting provider read")
 	})
 
@@ -328,9 +321,8 @@ func TestBookAccess(t *testing.T) {
 		}
 
 		// Under access_during_dunning=suspend, a verified past_due NMI import
-		// settles provisional book grace at now (no open-ended grace) both on
-		// read and when Converge heals an already-verified row carrying stale
-		// provisional grace.
+		// ends book grace at now (no open-ended grace) both on read and when
+		// Converge heals an already-verified row carrying stale grace.
 		c := newClaimWorld(t, suspendDunning)
 		day := c.now.Truncate(claimDay)
 		started, next := day.Add(-21*claimDay), day.Add(7*claimDay)
@@ -343,24 +335,24 @@ func TestBookAccess(t *testing.T) {
 		res := c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{c.subscription(m, "sub-suspend-pd", nil)}})
 		require.Equal(t, []string{"sub-suspend-pd"}, res.Imported, "%v", res.Reasons)
 		sub := onlySubscription(t, c.a.alpha, m.customer).ID.UUID()
-		require.True(t, entitled(t, c.a.alpha, m.customer, "nmi:member"), "provisional grace holds before read")
+		require.True(t, entitled(t, c.a.alpha, m.customer, "nmi:member"), "book grace holds before read")
 
 		c.readAll(t, m)
 		require.Equal(t, "past_due", c.stored(t, m).Status)
 		require.False(t, entitled(t, c.a.alpha, m.customer, "nmi:member"), "suspend dunning ends grace once verified past_due")
-		require.Zero(t, c.count(t, "product_access", "source_type = 'grace' AND source_id = $2 AND provisional IS TRUE AND revoked_at IS NULL AND deleted_at IS NULL", sub.String()))
+		require.Zero(t, c.count(t, "product_access", "source_type = 'grace' AND source_id = $2 AND revoked_at IS NULL AND deleted_at IS NULL", sub.String()))
 
-		// Simulate an already-verified past_due row left with stale provisional
-		// open-ended grace from an older build; Converge must heal it under
-		// suspend without requiring another provider read.
+		// Simulate an already-verified past_due row left with stale open-ended
+		// grace from an older build; Converge must heal it under suspend
+		// without requiring another provider read.
 		staleStart := c.now.Add(-2 * claimDay)
 		_, err := c.a.pool.Exec(t.Context(),
 			"INSERT INTO "+pgx.Identifier{c.a.schema, "product_access"}.Sanitize()+
-				" (merchant_id, customer_id, product_id, source_type, source_id, starts_at, ends_at, provisional)"+
-				" VALUES ($1, $2, $3, 'grace', $4, $5, NULL, true)",
+				" (merchant_id, customer_id, product_id, source_type, source_id, starts_at, ends_at)"+
+				" VALUES ($1, $2, $3, 'grace', $4, $5, NULL)",
 			c.a.alpha.MerchantID().UUID(), m.customer.UUID(), onlySubscriptionProduct(t, c).UUID(), sub.String(), staleStart)
 		require.NoError(t, err)
-		require.True(t, entitled(t, c.a.alpha, m.customer, "nmi:member"), "stale provisional grace erroneously grants access before converge")
+		require.True(t, entitled(t, c.a.alpha, m.customer, "nmi:member"), "stale grace erroneously grants access before converge")
 
 		database := internalengine.Graph(c.a.engine).Runtime.DB
 		custID := m.customer.UUID()
@@ -369,11 +361,11 @@ func TestBookAccess(t *testing.T) {
 			converge.Scope{Merchant: c.a.alpha.MerchantID(), Customer: &custID},
 		)
 		require.NoError(t, err)
-		require.False(t, entitled(t, c.a.alpha, m.customer, "nmi:member"), "converge settles stale provisional grace on verified past_due sub under suspend")
-		require.Zero(t, c.count(t, "product_access", "source_type = 'grace' AND source_id = $2 AND provisional IS TRUE AND revoked_at IS NULL AND deleted_at IS NULL", sub.String()))
+		require.False(t, entitled(t, c.a.alpha, m.customer, "nmi:member"), "converge heals stale grace on verified past_due sub under suspend")
+		require.Zero(t, c.count(t, "product_access", "source_type = 'grace' AND source_id = $2 AND revoked_at IS NULL AND deleted_at IS NULL", sub.String()))
 
 		// Under default access_during_dunning=keep, a verified past_due NMI
-		// import keeps dunning access while clearing provisional=false.
+		// import keeps open-ended dunning grace.
 		cKeep := newClaimWorld(t)
 		dayKeep := cKeep.now.Truncate(claimDay)
 		startKeep, nextKeep := dayKeep.Add(-21*claimDay), dayKeep.Add(7*claimDay)
@@ -390,9 +382,9 @@ func TestBookAccess(t *testing.T) {
 		cKeep.readAll(t, mk)
 		require.Equal(t, "past_due", cKeep.stored(t, mk).Status)
 		require.True(t, entitled(t, cKeep.a.alpha, mk.customer, "nmi:member"), "keep dunning retains access while past_due")
-		require.Zero(t, cKeep.count(t, "product_access", "source_type = 'grace' AND source_id = $2 AND provisional IS TRUE AND revoked_at IS NULL AND deleted_at IS NULL", subKeep.String()),
-			"verified past_due grace must settle provisional=false")
+		require.Equal(t, 1, cKeep.count(t, "product_access", "source_type = 'grace' AND source_id = $2 AND ends_at IS NULL AND revoked_at IS NULL AND deleted_at IS NULL", subKeep.String()),
+			"verified past_due under keep retains open-ended grace")
 		require.Zero(t, cKeep.count(t, "subscription_changes", "subscription_id = $2 AND kind = 'access'", subKeep),
-			"settling keep-policy dunning grace without shortening logs no access cut")
+			"keep-policy dunning logs no access cut")
 	})
 }

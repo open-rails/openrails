@@ -1590,7 +1590,7 @@ export type EntitlementGrant = {
   product_id: string
   product_key: string
   product_name: string
-  source_type: "grace" | "grant" | "purchase" | "subscription"
+  source_type: "book_history" | "grace" | "grant" | "purchase" | "subscription"
   source_id: string
   payment_id: string | null
   quantity: number | null

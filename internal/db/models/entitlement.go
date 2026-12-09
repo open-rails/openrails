@@ -17,6 +17,9 @@ const (
 	// AccessSourceGrant is a free product grant: a comp, staff access, an
 	// import or a migration.
 	AccessSourceGrant AccessSourceType = "grant"
+	// AccessSourceBookHistory is a closed historical access window declared by
+	// a legacy book import.
+	AccessSourceBookHistory AccessSourceType = "book_history"
 )
 
 // GrantReason says why a product was granted free.

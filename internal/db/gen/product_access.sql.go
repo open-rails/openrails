@@ -266,7 +266,7 @@ func (q *Queries) GetAccessTimelineTailEnd(ctx context.Context, arg GetAccessTim
 }
 
 const getLatestProductAccessBySource = `-- name: GetLatestProductAccessBySource :one
-SELECT id, merchant_id, customer_id, product_id, source_type, source_id, payment_id, starts_at, ends_at, granted_ends_at, requested_ends_at, revoked_at, revoke_reason, deleted_at, created_at, updated_at, quantity, actor, grant_reason, note, provisional FROM billing.product_access
+SELECT id, merchant_id, customer_id, product_id, source_type, source_id, payment_id, starts_at, ends_at, granted_ends_at, requested_ends_at, revoked_at, revoke_reason, deleted_at, created_at, updated_at, quantity, actor, grant_reason, note FROM billing.product_access
 WHERE merchant_id = $1::uuid
   AND customer_id = $2::uuid
   AND product_id = $3::uuid
@@ -314,13 +314,12 @@ func (q *Queries) GetLatestProductAccessBySource(ctx context.Context, arg GetLat
 		&i.Actor,
 		&i.GrantReason,
 		&i.Note,
-		&i.Provisional,
 	)
 	return i, err
 }
 
 const getProductAccessByID = `-- name: GetProductAccessByID :one
-SELECT id, merchant_id, customer_id, product_id, source_type, source_id, payment_id, starts_at, ends_at, granted_ends_at, requested_ends_at, revoked_at, revoke_reason, deleted_at, created_at, updated_at, quantity, actor, grant_reason, note, provisional FROM billing.product_access
+SELECT id, merchant_id, customer_id, product_id, source_type, source_id, payment_id, starts_at, ends_at, granted_ends_at, requested_ends_at, revoked_at, revoke_reason, deleted_at, created_at, updated_at, quantity, actor, grant_reason, note FROM billing.product_access
 WHERE merchant_id = $1::uuid AND id = $2::uuid AND deleted_at IS NULL
 `
 
@@ -353,13 +352,12 @@ func (q *Queries) GetProductAccessByID(ctx context.Context, arg GetProductAccess
 		&i.Actor,
 		&i.GrantReason,
 		&i.Note,
-		&i.Provisional,
 	)
 	return i, err
 }
 
 const getProductAccessByIdempotencyKey = `-- name: GetProductAccessByIdempotencyKey :one
-SELECT id, merchant_id, customer_id, product_id, source_type, source_id, payment_id, starts_at, ends_at, granted_ends_at, requested_ends_at, revoked_at, revoke_reason, deleted_at, created_at, updated_at, quantity, actor, grant_reason, note, provisional FROM billing.product_access
+SELECT id, merchant_id, customer_id, product_id, source_type, source_id, payment_id, starts_at, ends_at, granted_ends_at, requested_ends_at, revoked_at, revoke_reason, deleted_at, created_at, updated_at, quantity, actor, grant_reason, note FROM billing.product_access
 WHERE merchant_id = $1::uuid AND source_type = 'grant'
   AND source_id = $2::text AND grant_reason <> 'migration'
 `
@@ -394,13 +392,12 @@ func (q *Queries) GetProductAccessByIdempotencyKey(ctx context.Context, arg GetP
 		&i.Actor,
 		&i.GrantReason,
 		&i.Note,
-		&i.Provisional,
 	)
 	return i, err
 }
 
 const getProductAccessByPurchase = `-- name: GetProductAccessByPurchase :one
-SELECT id, merchant_id, customer_id, product_id, source_type, source_id, payment_id, starts_at, ends_at, granted_ends_at, requested_ends_at, revoked_at, revoke_reason, deleted_at, created_at, updated_at, quantity, actor, grant_reason, note, provisional FROM billing.product_access
+SELECT id, merchant_id, customer_id, product_id, source_type, source_id, payment_id, starts_at, ends_at, granted_ends_at, requested_ends_at, revoked_at, revoke_reason, deleted_at, created_at, updated_at, quantity, actor, grant_reason, note FROM billing.product_access
 WHERE merchant_id = $1::uuid AND source_type = 'purchase'
   AND payment_id = $2::uuid AND product_id = $3::uuid
 `
@@ -435,13 +432,12 @@ func (q *Queries) GetProductAccessByPurchase(ctx context.Context, arg GetProduct
 		&i.Actor,
 		&i.GrantReason,
 		&i.Note,
-		&i.Provisional,
 	)
 	return i, err
 }
 
 const getProductAccessRecord = `-- name: GetProductAccessRecord :one
-SELECT id, merchant_id, customer_id, product_id, source_type, source_id, payment_id, starts_at, ends_at, granted_ends_at, requested_ends_at, revoked_at, revoke_reason, deleted_at, created_at, updated_at, quantity, actor, grant_reason, note, provisional FROM billing.product_access
+SELECT id, merchant_id, customer_id, product_id, source_type, source_id, payment_id, starts_at, ends_at, granted_ends_at, requested_ends_at, revoked_at, revoke_reason, deleted_at, created_at, updated_at, quantity, actor, grant_reason, note FROM billing.product_access
 WHERE merchant_id = $1::uuid AND id = $2::uuid
 `
 
@@ -475,34 +471,31 @@ func (q *Queries) GetProductAccessRecord(ctx context.Context, arg GetProductAcce
 		&i.Actor,
 		&i.GrantReason,
 		&i.Note,
-		&i.Provisional,
 	)
 	return i, err
 }
 
-const getSubscriptionPeriodBill = `-- name: GetSubscriptionPeriodBill :one
-SELECT b.period_starts_at::timestamptz AS period_starts_at
-FROM billing.invoices b
-WHERE b.merchant_id = $1::uuid AND b.subscription_id = $2::uuid
-  AND b.origin = 'subscription' AND b.status = 'paid'
-  AND b.period_starts_at < $3::timestamptz AND b.period_ends_at >= $3::timestamptz
-ORDER BY b.period_starts_at DESC
-LIMIT 1
+const hardDeleteUnreferencedGraceAccess = `-- name: HardDeleteUnreferencedGraceAccess :exec
+DELETE FROM billing.product_access pa
+WHERE pa.merchant_id = $1::uuid
+  AND pa.id = $2::uuid
+  AND pa.source_type = 'grace'
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.invoice_lines il
+      WHERE il.merchant_id = pa.merchant_id AND il.product_access_id = pa.id
+  )
 `
 
-type GetSubscriptionPeriodBillParams struct {
-	MerchantID     uuid.UUID
-	SubscriptionID uuid.UUID
-	PeriodEndsAt   time.Time
+type HardDeleteUnreferencedGraceAccessParams struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
 }
 
-// The start of a paid bill of the subscription's period ending at
-// period_ends_at: evidence that period was held. No row without one.
-func (q *Queries) GetSubscriptionPeriodBill(ctx context.Context, arg GetSubscriptionPeriodBillParams) (time.Time, error) {
-	row := q.db.QueryRow(ctx, getSubscriptionPeriodBill, arg.MerchantID, arg.SubscriptionID, arg.PeriodEndsAt)
-	var period_starts_at time.Time
-	err := row.Scan(&period_starts_at)
-	return period_starts_at, err
+// Removes obsolete unstarted derived grace rows without leaving tombstones;
+// guards against invoice_lines FK references.
+func (q *Queries) HardDeleteUnreferencedGraceAccess(ctx context.Context, arg HardDeleteUnreferencedGraceAccessParams) error {
+	_, err := q.db.Exec(ctx, hardDeleteUnreferencedGraceAccess, arg.MerchantID, arg.ID)
+	return err
 }
 
 const hasInitialMembershipAccess = `-- name: HasInitialMembershipAccess :one
@@ -589,16 +582,16 @@ const insertProductAccess = `-- name: InsertProductAccess :one
 
 INSERT INTO billing.product_access (
     merchant_id, customer_id, product_id, source_type, source_id, payment_id,
-    starts_at, ends_at, granted_ends_at, requested_ends_at, quantity, actor, grant_reason, note, deleted_at, provisional
+    starts_at, ends_at, granted_ends_at, requested_ends_at, quantity, actor, grant_reason, note, deleted_at
 ) VALUES (
     $1::uuid, $2::uuid, $3::uuid,
     $4::text, $5::text, $6::uuid,
     $7::timestamptz, $8::timestamptz, $8::timestamptz, $9::timestamptz,
     $10::int, $11::text, $12::text, $13::text,
-    $14::timestamptz, $15::boolean
+    $14::timestamptz
 )
 ON CONFLICT DO NOTHING
-RETURNING id, merchant_id, customer_id, product_id, source_type, source_id, payment_id, starts_at, ends_at, granted_ends_at, requested_ends_at, revoked_at, revoke_reason, deleted_at, created_at, updated_at, quantity, actor, grant_reason, note, provisional
+RETURNING id, merchant_id, customer_id, product_id, source_type, source_id, payment_id, starts_at, ends_at, granted_ends_at, requested_ends_at, revoked_at, revoke_reason, deleted_at, created_at, updated_at, quantity, actor, grant_reason, note
 `
 
 type InsertProductAccessParams struct {
@@ -616,7 +609,6 @@ type InsertProductAccessParams struct {
 	GrantReason     *string
 	Note            *string
 	DeletedAt       *time.Time
-	Provisional     bool
 }
 
 // billing.product_access: each access grant and the window it gives. A window
@@ -641,7 +633,6 @@ func (q *Queries) InsertProductAccess(ctx context.Context, arg InsertProductAcce
 		arg.GrantReason,
 		arg.Note,
 		arg.DeletedAt,
-		arg.Provisional,
 	)
 	var i BillingProductAccess
 	err := row.Scan(
@@ -665,36 +656,174 @@ func (q *Queries) InsertProductAccess(ctx context.Context, arg InsertProductAcce
 		&i.Actor,
 		&i.GrantReason,
 		&i.Note,
-		&i.Provisional,
 	)
 	return i, err
 }
 
-const listBookAccess = `-- name: ListBookAccess :many
-SELECT id, merchant_id, customer_id, product_id, source_type, source_id, payment_id, starts_at, ends_at, granted_ends_at, requested_ends_at, revoked_at, revoke_reason, deleted_at, created_at, updated_at, quantity, actor, grant_reason, note, provisional FROM billing.product_access
-WHERE merchant_id = $1::uuid AND source_type = 'grace'
-  AND source_id = $2::text AND provisional
-  AND revoked_at IS NULL AND deleted_at IS NULL
-ORDER BY id
-FOR UPDATE
+const listCustomerPaidSubscriptionPeriods = `-- name: ListCustomerPaidSubscriptionPeriods :many
+SELECT
+    coalesce(o.subscription_id, l.subscription_id)::uuid AS subscription_id,
+    l.product_id::uuid AS product_id,
+    o.payment_id,
+    coalesce(o.subscription_bill_kind, '')::text AS bill_kind,
+    o.period_starts_at,
+    o.period_ends_at,
+    s.started_at AS subscription_started_at,
+    s.calendar_anchor_at,
+    l.billing_interval_hours,
+    l.billing_interval_months,
+    l.access_duration_hours,
+    l.provider_access_default,
+    pt.from_due_at AS terms_from_due_at,
+    CASE WHEN s.terms_source = 'order:' || o.id::text THEN s.terms_due_at END AS terms_due_at,
+    l.quantity,
+    EXISTS (
+        SELECT 1 FROM billing.payments rp
+        WHERE rp.merchant_id = o.merchant_id
+          AND rp.customer_id = o.customer_id
+          AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
+          AND rp.deleted_at IS NULL
+          AND rp.metadata->>'refund_access_revoked' = 'true'
+    )::boolean AS refund_access_revoked
+FROM billing.invoices o
+JOIN billing.invoice_lines l ON l.merchant_id = o.merchant_id AND l.invoice_id = o.id
+JOIN billing.subscriptions s ON s.merchant_id = o.merchant_id AND s.customer_id = o.customer_id
+  AND s.deleted_at IS NULL AND s.id = coalesce(o.subscription_id, l.subscription_id)
+LEFT JOIN billing.subscription_changes pt ON pt.merchant_id = o.merchant_id
+  AND pt.subscription_id = s.id AND pt.kind = 'terms' AND pt.from_source = 'order:' || o.id::text
+WHERE o.merchant_id = $1::uuid
+  AND o.customer_id = $2::uuid
+  AND o.status = 'paid'
+  AND l.product_id IS NOT NULL
+  AND l.source IS NULL
+  AND l.amount >= 0
+  AND coalesce(o.subscription_id, l.subscription_id) IS NOT NULL
+ORDER BY coalesce(o.period_starts_at, s.started_at) ASC NULLS LAST, o.id, l.position
 `
 
-type ListBookAccessParams struct {
+type ListCustomerPaidSubscriptionPeriodsParams struct {
 	MerchantID uuid.UUID
-	SourceID   string
+	CustomerID uuid.UUID
 }
 
-// A subscription's live windows a book supplied that no read has settled,
-// locked.
-func (q *Queries) ListBookAccess(ctx context.Context, arg ListBookAccessParams) ([]BillingProductAccess, error) {
-	rows, err := q.db.Query(ctx, listBookAccess, arg.MerchantID, arg.SourceID)
+type ListCustomerPaidSubscriptionPeriodsRow struct {
+	SubscriptionID        uuid.UUID
+	ProductID             uuid.UUID
+	PaymentID             *uuid.UUID
+	BillKind              string
+	PeriodStartsAt        *time.Time
+	PeriodEndsAt          *time.Time
+	SubscriptionStartedAt *time.Time
+	CalendarAnchorAt      *time.Time
+	BillingIntervalHours  *int32
+	BillingIntervalMonths *int32
+	AccessDurationHours   *int32
+	ProviderAccessDefault bool
+	TermsFromDueAt        *time.Time
+	TermsDueAt            *time.Time
+	Quantity              *int32
+	RefundAccessRevoked   bool
+}
+
+// Settled paid subscription invoice lines for one customer, including
+// refund-revocation decisions on the backing payment.
+func (q *Queries) ListCustomerPaidSubscriptionPeriods(ctx context.Context, arg ListCustomerPaidSubscriptionPeriodsParams) ([]ListCustomerPaidSubscriptionPeriodsRow, error) {
+	rows, err := q.db.Query(ctx, listCustomerPaidSubscriptionPeriods, arg.MerchantID, arg.CustomerID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []BillingProductAccess
+	var items []ListCustomerPaidSubscriptionPeriodsRow
 	for rows.Next() {
-		var i BillingProductAccess
+		var i ListCustomerPaidSubscriptionPeriodsRow
+		if err := rows.Scan(
+			&i.SubscriptionID,
+			&i.ProductID,
+			&i.PaymentID,
+			&i.BillKind,
+			&i.PeriodStartsAt,
+			&i.PeriodEndsAt,
+			&i.SubscriptionStartedAt,
+			&i.CalendarAnchorAt,
+			&i.BillingIntervalHours,
+			&i.BillingIntervalMonths,
+			&i.AccessDurationHours,
+			&i.ProviderAccessDefault,
+			&i.TermsFromDueAt,
+			&i.TermsDueAt,
+			&i.Quantity,
+			&i.RefundAccessRevoked,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listCustomerProductAccessForRecompute = `-- name: ListCustomerProductAccessForRecompute :many
+SELECT pa.id, pa.merchant_id, pa.customer_id, pa.product_id, pa.source_type, pa.source_id,
+       pa.payment_id, pa.starts_at, pa.ends_at, pa.granted_ends_at, pa.requested_ends_at,
+       pa.revoked_at, pa.revoke_reason, pa.deleted_at, pa.created_at, pa.updated_at,
+       pa.quantity, pa.actor, pa.grant_reason, pa.note,
+       EXISTS (
+           SELECT 1 FROM billing.invoice_lines il
+           WHERE il.merchant_id = pa.merchant_id AND il.product_access_id = pa.id
+       )::boolean AS referenced_by_invoice_line,
+       COALESCE(p.metadata->>'refund_access_revoked' = 'true', false)::boolean AS payment_refund_revoked
+FROM billing.product_access pa
+LEFT JOIN billing.payments p
+  ON p.merchant_id = pa.merchant_id AND p.id = pa.payment_id AND p.deleted_at IS NULL
+WHERE pa.merchant_id = $1::uuid
+  AND pa.customer_id = $2::uuid
+  AND pa.deleted_at IS NULL
+ORDER BY pa.id
+`
+
+type ListCustomerProductAccessForRecomputeParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+}
+
+type ListCustomerProductAccessForRecomputeRow struct {
+	ID                      uuid.UUID
+	MerchantID              uuid.UUID
+	CustomerID              uuid.UUID
+	ProductID               uuid.UUID
+	SourceType              string
+	SourceID                string
+	PaymentID               *uuid.UUID
+	StartsAt                time.Time
+	EndsAt                  *time.Time
+	GrantedEndsAt           *time.Time
+	RequestedEndsAt         *time.Time
+	RevokedAt               *time.Time
+	RevokeReason            *string
+	DeletedAt               *time.Time
+	CreatedAt               time.Time
+	UpdatedAt               time.Time
+	Quantity                *int32
+	Actor                   *string
+	GrantReason             *string
+	Note                    *string
+	ReferencedByInvoiceLine bool
+	PaymentRefundRevoked    bool
+}
+
+// All non-deleted product_access rows of one customer, annotated with
+// invoice_lines FK reference and payment refund-revocation state.
+func (q *Queries) ListCustomerProductAccessForRecompute(ctx context.Context, arg ListCustomerProductAccessForRecomputeParams) ([]ListCustomerProductAccessForRecomputeRow, error) {
+	rows, err := q.db.Query(ctx, listCustomerProductAccessForRecompute, arg.MerchantID, arg.CustomerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListCustomerProductAccessForRecomputeRow
+	for rows.Next() {
+		var i ListCustomerProductAccessForRecomputeRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.MerchantID,
@@ -716,7 +845,8 @@ func (q *Queries) ListBookAccess(ctx context.Context, arg ListBookAccessParams) 
 			&i.Actor,
 			&i.GrantReason,
 			&i.Note,
-			&i.Provisional,
+			&i.ReferencedByInvoiceLine,
+			&i.PaymentRefundRevoked,
 		); err != nil {
 			return nil, err
 		}
@@ -728,33 +858,158 @@ func (q *Queries) ListBookAccess(ctx context.Context, arg ListBookAccessParams) 
 	return items, nil
 }
 
-const listBookAccessHolders = `-- name: ListBookAccessHolders :many
-SELECT DISTINCT pa.source_id::uuid AS subscription_id FROM billing.product_access pa
-WHERE pa.merchant_id = $1::uuid AND pa.source_type = 'grace'
-  AND pa.source_id = ANY($2::text[]) AND pa.provisional
-  AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
+const listCustomerSubscriptionItemsForAccess = `-- name: ListCustomerSubscriptionItemsForAccess :many
+SELECT si.subscription_id, si.product_id, si.quantity, si.is_primary,
+       si.access_duration_hours_snapshot, si.provider_access_default_snapshot
+FROM billing.subscription_items si
+WHERE si.merchant_id = $1::uuid
+  AND si.customer_id = $2::uuid
+  AND si.removed_at IS NULL
+ORDER BY si.subscription_id, si."position", si.id
 `
 
-type ListBookAccessHoldersParams struct {
+type ListCustomerSubscriptionItemsForAccessParams struct {
 	MerchantID uuid.UUID
-	Sources    []string
+	CustomerID uuid.UUID
 }
 
-// Which of the subscriptions hold live access a book supplied that no read
-// has settled.
-func (q *Queries) ListBookAccessHolders(ctx context.Context, arg ListBookAccessHoldersParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, listBookAccessHolders, arg.MerchantID, arg.Sources)
+type ListCustomerSubscriptionItemsForAccessRow struct {
+	SubscriptionID                uuid.UUID
+	ProductID                     uuid.UUID
+	Quantity                      *int32
+	IsPrimary                     bool
+	AccessDurationHoursSnapshot   *int32
+	ProviderAccessDefaultSnapshot bool
+}
+
+// All live (non-removed) subscription items of one customer for access
+// recomputation.
+func (q *Queries) ListCustomerSubscriptionItemsForAccess(ctx context.Context, arg ListCustomerSubscriptionItemsForAccessParams) ([]ListCustomerSubscriptionItemsForAccessRow, error) {
+	rows, err := q.db.Query(ctx, listCustomerSubscriptionItemsForAccess, arg.MerchantID, arg.CustomerID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []uuid.UUID
+	var items []ListCustomerSubscriptionItemsForAccessRow
 	for rows.Next() {
-		var subscription_id uuid.UUID
-		if err := rows.Scan(&subscription_id); err != nil {
+		var i ListCustomerSubscriptionItemsForAccessRow
+		if err := rows.Scan(
+			&i.SubscriptionID,
+			&i.ProductID,
+			&i.Quantity,
+			&i.IsPrimary,
+			&i.AccessDurationHoursSnapshot,
+			&i.ProviderAccessDefaultSnapshot,
+		); err != nil {
 			return nil, err
 		}
-		items = append(items, subscription_id)
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listCustomerSubscriptionsForAccess = `-- name: ListCustomerSubscriptionsForAccess :many
+SELECT s.id, s.product_id, s.quantity, s.status, s.sub_status,
+       s.collection_policy, s.cancel_at_period_end, s.cancel_type,
+       s.started_at, s.current_period_starts_at, s.current_period_ends_at,
+       s.canceled_at, s.ended_at, s.provider_read_at,
+       s.access_duration_hours_snapshot, s.provider_access_default_snapshot,
+       s.calendar_anchor_at,
+       pr.billing_interval_hours, pr.billing_interval_months,
+       (SELECT ir.applied_as_of
+        FROM billing.import_records ir
+        WHERE ir.merchant_id = s.merchant_id
+          AND ir.kind = 'subscription'
+          AND ir.object_id = s.id
+        ORDER BY ir.applied_as_of DESC NULLS LAST, ir.id DESC
+        LIMIT 1) AS book_as_of,
+       EXISTS (
+           SELECT 1 FROM billing.actions a
+           WHERE a.merchant_id = s.merchant_id
+             AND a.subscription_id = s.id
+             AND a.intent_type = 'subscription_collection'
+             AND a.status IN ('in_flight', 'unknown_needs_verify')
+             AND a.result_evidence->>'unresolved_renewal_grace_at' IS NOT NULL
+       )::boolean AS has_in_flight_collection
+FROM billing.subscriptions s
+LEFT JOIN billing.prices pr
+  ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
+WHERE s.merchant_id = $1::uuid
+  AND s.customer_id = $2::uuid
+  AND s.deleted_at IS NULL
+ORDER BY s.id
+`
+
+type ListCustomerSubscriptionsForAccessParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+}
+
+type ListCustomerSubscriptionsForAccessRow struct {
+	ID                            uuid.UUID
+	ProductID                     uuid.UUID
+	Quantity                      *int32
+	Status                        string
+	SubStatus                     *string
+	CollectionPolicy              string
+	CancelAtPeriodEnd             bool
+	CancelType                    *string
+	StartedAt                     *time.Time
+	CurrentPeriodStartsAt         *time.Time
+	CurrentPeriodEndsAt           *time.Time
+	CanceledAt                    *time.Time
+	EndedAt                       *time.Time
+	ProviderReadAt                *time.Time
+	AccessDurationHoursSnapshot   *int32
+	ProviderAccessDefaultSnapshot bool
+	CalendarAnchorAt              *time.Time
+	BillingIntervalHours          *int32
+	BillingIntervalMonths         *int32
+	BookAsOf                      *time.Time
+	HasInFlightCollection         bool
+}
+
+// All non-deleted subscriptions of one customer with pricing cadence, book
+// import as_of timestamp, and unanswered subscription_collection action flag
+// for deterministic access recomputation.
+func (q *Queries) ListCustomerSubscriptionsForAccess(ctx context.Context, arg ListCustomerSubscriptionsForAccessParams) ([]ListCustomerSubscriptionsForAccessRow, error) {
+	rows, err := q.db.Query(ctx, listCustomerSubscriptionsForAccess, arg.MerchantID, arg.CustomerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListCustomerSubscriptionsForAccessRow
+	for rows.Next() {
+		var i ListCustomerSubscriptionsForAccessRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProductID,
+			&i.Quantity,
+			&i.Status,
+			&i.SubStatus,
+			&i.CollectionPolicy,
+			&i.CancelAtPeriodEnd,
+			&i.CancelType,
+			&i.StartedAt,
+			&i.CurrentPeriodStartsAt,
+			&i.CurrentPeriodEndsAt,
+			&i.CanceledAt,
+			&i.EndedAt,
+			&i.ProviderReadAt,
+			&i.AccessDurationHoursSnapshot,
+			&i.ProviderAccessDefaultSnapshot,
+			&i.CalendarAnchorAt,
+			&i.BillingIntervalHours,
+			&i.BillingIntervalMonths,
+			&i.BookAsOf,
+			&i.HasInFlightCollection,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -763,7 +1018,7 @@ func (q *Queries) ListBookAccessHolders(ctx context.Context, arg ListBookAccessH
 }
 
 const listGrantWindowsEndingAfter = `-- name: ListGrantWindowsEndingAfter :many
-SELECT id, merchant_id, customer_id, product_id, source_type, source_id, payment_id, starts_at, ends_at, granted_ends_at, requested_ends_at, revoked_at, revoke_reason, deleted_at, created_at, updated_at, quantity, actor, grant_reason, note, provisional FROM billing.product_access pa
+SELECT id, merchant_id, customer_id, product_id, source_type, source_id, payment_id, starts_at, ends_at, granted_ends_at, requested_ends_at, revoked_at, revoke_reason, deleted_at, created_at, updated_at, quantity, actor, grant_reason, note FROM billing.product_access pa
 WHERE pa.merchant_id = $1::uuid AND pa.customer_id = $2::uuid
   AND pa.product_id = $3::uuid AND pa.source_type = 'grant'
   AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
@@ -815,7 +1070,6 @@ func (q *Queries) ListGrantWindowsEndingAfter(ctx context.Context, arg ListGrant
 			&i.Actor,
 			&i.GrantReason,
 			&i.Note,
-			&i.Provisional,
 		); err != nil {
 			return nil, err
 		}
@@ -828,7 +1082,7 @@ func (q *Queries) ListGrantWindowsEndingAfter(ctx context.Context, arg ListGrant
 }
 
 const listInitialMembershipAccess = `-- name: ListInitialMembershipAccess :many
-SELECT id, merchant_id, customer_id, product_id, source_type, source_id, payment_id, starts_at, ends_at, granted_ends_at, requested_ends_at, revoked_at, revoke_reason, deleted_at, created_at, updated_at, quantity, actor, grant_reason, note, provisional FROM billing.product_access
+SELECT id, merchant_id, customer_id, product_id, source_type, source_id, payment_id, starts_at, ends_at, granted_ends_at, requested_ends_at, revoked_at, revoke_reason, deleted_at, created_at, updated_at, quantity, actor, grant_reason, note FROM billing.product_access
 WHERE merchant_id=$1::uuid AND source_type='subscription'
   AND source_id=$2::uuid::text
   AND starts_at < $3::timestamptz
@@ -879,7 +1133,6 @@ func (q *Queries) ListInitialMembershipAccess(ctx context.Context, arg ListIniti
 			&i.Actor,
 			&i.GrantReason,
 			&i.Note,
-			&i.Provisional,
 		); err != nil {
 			return nil, err
 		}
@@ -892,7 +1145,7 @@ func (q *Queries) ListInitialMembershipAccess(ctx context.Context, arg ListIniti
 }
 
 const listLiveAccessBySubscriptions = `-- name: ListLiveAccessBySubscriptions :many
-SELECT pa.id, pa.merchant_id, pa.customer_id, pa.product_id, pa.source_type, pa.source_id, pa.payment_id, pa.starts_at, pa.ends_at, pa.granted_ends_at, pa.requested_ends_at, pa.revoked_at, pa.revoke_reason, pa.deleted_at, pa.created_at, pa.updated_at, pa.quantity, pa.actor, pa.grant_reason, pa.note, pa.provisional FROM billing.product_access pa
+SELECT pa.id, pa.merchant_id, pa.customer_id, pa.product_id, pa.source_type, pa.source_id, pa.payment_id, pa.starts_at, pa.ends_at, pa.granted_ends_at, pa.requested_ends_at, pa.revoked_at, pa.revoke_reason, pa.deleted_at, pa.created_at, pa.updated_at, pa.quantity, pa.actor, pa.grant_reason, pa.note FROM billing.product_access pa
 WHERE pa.merchant_id = $1::uuid
   AND pa.source_type IN ('subscription', 'grace') AND pa.source_id = ANY($2::text[])
   AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
@@ -938,7 +1191,6 @@ func (q *Queries) ListLiveAccessBySubscriptions(ctx context.Context, arg ListLiv
 			&i.Actor,
 			&i.GrantReason,
 			&i.Note,
-			&i.Provisional,
 		); err != nil {
 			return nil, err
 		}
@@ -1043,7 +1295,7 @@ func (q *Queries) ListLiveProductsBySource(ctx context.Context, arg ListLiveProd
 }
 
 const listProductAccessAt = `-- name: ListProductAccessAt :many
-SELECT id, merchant_id, customer_id, product_id, source_type, source_id, payment_id, starts_at, ends_at, granted_ends_at, requested_ends_at, revoked_at, revoke_reason, deleted_at, created_at, updated_at, quantity, actor, grant_reason, note, provisional FROM billing.product_access
+SELECT id, merchant_id, customer_id, product_id, source_type, source_id, payment_id, starts_at, ends_at, granted_ends_at, requested_ends_at, revoked_at, revoke_reason, deleted_at, created_at, updated_at, quantity, actor, grant_reason, note FROM billing.product_access
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
   AND product_id = $3::uuid
   AND source_type = $4::text AND source_id = $5::text
@@ -1098,7 +1350,6 @@ func (q *Queries) ListProductAccessAt(ctx context.Context, arg ListProductAccess
 			&i.Actor,
 			&i.GrantReason,
 			&i.Note,
-			&i.Provisional,
 		); err != nil {
 			return nil, err
 		}
@@ -1111,7 +1362,7 @@ func (q *Queries) ListProductAccessAt(ctx context.Context, arg ListProductAccess
 }
 
 const listProductAccessPage = `-- name: ListProductAccessPage :many
-SELECT pa.id, pa.merchant_id, pa.customer_id, pa.product_id, pa.source_type, pa.source_id, pa.payment_id, pa.starts_at, pa.ends_at, pa.granted_ends_at, pa.requested_ends_at, pa.revoked_at, pa.revoke_reason, pa.deleted_at, pa.created_at, pa.updated_at, pa.quantity, pa.actor, pa.grant_reason, pa.note, pa.provisional, p.key AS product_key, p.display_name AS product_name
+SELECT pa.id, pa.merchant_id, pa.customer_id, pa.product_id, pa.source_type, pa.source_id, pa.payment_id, pa.starts_at, pa.ends_at, pa.granted_ends_at, pa.requested_ends_at, pa.revoked_at, pa.revoke_reason, pa.deleted_at, pa.created_at, pa.updated_at, pa.quantity, pa.actor, pa.grant_reason, pa.note, p.key AS product_key, p.display_name AS product_name
 FROM billing.product_access pa
 JOIN billing.products p ON p.merchant_id = pa.merchant_id AND p.id = pa.product_id
 WHERE pa.merchant_id = $1::uuid
@@ -1157,7 +1408,6 @@ type ListProductAccessPageRow struct {
 	Actor           *string
 	GrantReason     *string
 	Note            *string
-	Provisional     bool
 	ProductKey      string
 	ProductName     string
 }
@@ -1203,7 +1453,6 @@ func (q *Queries) ListProductAccessPage(ctx context.Context, arg ListProductAcce
 			&i.Actor,
 			&i.GrantReason,
 			&i.Note,
-			&i.Provisional,
 			&i.ProductKey,
 			&i.ProductName,
 		); err != nil {
@@ -1218,7 +1467,7 @@ func (q *Queries) ListProductAccessPage(ctx context.Context, arg ListProductAcce
 }
 
 const listProductAccessViews = `-- name: ListProductAccessViews :many
-SELECT pa.id, pa.merchant_id, pa.customer_id, pa.product_id, pa.source_type, pa.source_id, pa.payment_id, pa.starts_at, pa.ends_at, pa.granted_ends_at, pa.requested_ends_at, pa.revoked_at, pa.revoke_reason, pa.deleted_at, pa.created_at, pa.updated_at, pa.quantity, pa.actor, pa.grant_reason, pa.note, pa.provisional, p.key AS product_key, p.display_name AS product_name
+SELECT pa.id, pa.merchant_id, pa.customer_id, pa.product_id, pa.source_type, pa.source_id, pa.payment_id, pa.starts_at, pa.ends_at, pa.granted_ends_at, pa.requested_ends_at, pa.revoked_at, pa.revoke_reason, pa.deleted_at, pa.created_at, pa.updated_at, pa.quantity, pa.actor, pa.grant_reason, pa.note, p.key AS product_key, p.display_name AS product_name
 FROM billing.product_access pa
 JOIN billing.products p ON p.merchant_id = pa.merchant_id AND p.id = pa.product_id
 WHERE pa.merchant_id = $1::uuid AND pa.id = ANY($2::uuid[]) AND pa.deleted_at IS NULL
@@ -1250,7 +1499,6 @@ type ListProductAccessViewsRow struct {
 	Actor           *string
 	GrantReason     *string
 	Note            *string
-	Provisional     bool
 	ProductKey      string
 	ProductName     string
 }
@@ -1285,7 +1533,6 @@ func (q *Queries) ListProductAccessViews(ctx context.Context, arg ListProductAcc
 			&i.Actor,
 			&i.GrantReason,
 			&i.Note,
-			&i.Provisional,
 			&i.ProductKey,
 			&i.ProductName,
 		); err != nil {
@@ -1300,7 +1547,7 @@ func (q *Queries) ListProductAccessViews(ctx context.Context, arg ListProductAcc
 }
 
 const listRenewalAccessForArchive = `-- name: ListRenewalAccessForArchive :many
-SELECT id, merchant_id, customer_id, product_id, source_type, source_id, payment_id, starts_at, ends_at, granted_ends_at, requested_ends_at, revoked_at, revoke_reason, deleted_at, created_at, updated_at, quantity, actor, grant_reason, note, provisional FROM billing.product_access
+SELECT id, merchant_id, customer_id, product_id, source_type, source_id, payment_id, starts_at, ends_at, granted_ends_at, requested_ends_at, revoked_at, revoke_reason, deleted_at, created_at, updated_at, quantity, actor, grant_reason, note FROM billing.product_access
 WHERE merchant_id=$1::uuid AND source_type='subscription'
   AND source_id=$2::uuid::text
   AND starts_at=$3::timestamptz
@@ -1349,7 +1596,6 @@ func (q *Queries) ListRenewalAccessForArchive(ctx context.Context, arg ListRenew
 			&i.Actor,
 			&i.GrantReason,
 			&i.Note,
-			&i.Provisional,
 		); err != nil {
 			return nil, err
 		}
@@ -1416,106 +1662,6 @@ func (q *Queries) ListUngrantedGrantablePayments(ctx context.Context, arg ListUn
 			&i.CustomerID,
 			&i.Amount,
 			&i.Currency,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listUngrantedSubscriptions = `-- name: ListUngrantedSubscriptions :many
-SELECT s.id, s.customer_id, s.product_id, s.status,
-       s.current_period_starts_at, s.current_period_ends_at,
-       s.started_at, s.ended_at, s.access_duration_hours_snapshot, s.provider_access_default_snapshot
-FROM billing.subscriptions s
-WHERE s.merchant_id = $1::uuid
-  AND ($2::uuid IS NULL OR s.customer_id = $2::uuid)
-  AND ($3::uuid IS NULL OR s.id = $3::uuid)
-  AND s.deleted_at IS NULL
-  -- Engine card access is authored only by its atomic accepted-payment writer.
-  AND NOT (s.collection_policy='engine' AND s.rail IN ('nmi','stripe'))
-  AND (s.status IN ('active', 'ended') OR (s.status = 'past_due' AND (s.sub_status = 'awaiting_method' OR s.collection_policy <> 'engine')))
-  AND NOT (s.status = 'ended' AND s.cancel_type = 'chargeback')
-  AND s.current_period_ends_at IS NOT NULL
-  -- A period of unknown start that ended by held_at with no paid bill of it
-  -- grants nothing: derive declines it, so it is no finding.
-  AND NOT (s.current_period_starts_at IS NULL AND s.current_period_ends_at <= $4::timestamptz
-       AND (s.provider_access_default_snapshot OR s.access_duration_hours_snapshot IS NOT NULL)
-       AND NOT EXISTS (SELECT 1 FROM billing.invoices b
-                        WHERE b.merchant_id = s.merchant_id AND b.subscription_id = s.id AND b.origin = 'subscription' AND b.status = 'paid'
-                          AND b.period_starts_at < s.current_period_ends_at AND b.period_ends_at >= s.current_period_ends_at))
-  AND (s.provider_access_default_snapshot AND s.current_period_ends_at >= $5::timestamptz
-       OR NOT s.provider_access_default_snapshot AND (s.access_duration_hours_snapshot IS NULL OR
-       COALESCE(s.current_period_starts_at + s.access_duration_hours_snapshot * interval '1 hour', s.current_period_ends_at) >= $5::timestamptz))
-  AND NOT EXISTS (
-      SELECT 1 FROM billing.product_access pa
-      WHERE pa.merchant_id = s.merchant_id
-        AND pa.source_type = 'subscription' AND pa.source_id = s.id::text
-  )
-ORDER BY s.current_period_ends_at, s.id
-LIMIT $6::int
-`
-
-type ListUngrantedSubscriptionsParams struct {
-	MerchantID     uuid.UUID
-	CustomerID     *uuid.UUID
-	SubscriptionID *uuid.UUID
-	HeldAt         time.Time
-	ScanSince      time.Time
-	RowLimit       int32
-}
-
-type ListUngrantedSubscriptionsRow struct {
-	ID                            uuid.UUID
-	CustomerID                    uuid.UUID
-	ProductID                     uuid.UUID
-	Status                        string
-	CurrentPeriodStartsAt         *time.Time
-	CurrentPeriodEndsAt           *time.Time
-	StartedAt                     *time.Time
-	EndedAt                       *time.Time
-	AccessDurationHoursSnapshot   *int32
-	ProviderAccessDefaultSnapshot bool
-}
-
-// derive.subscription.missing: subscriptions in an access-granting state with no
-// subscription-sourced access, removed windows included; derive writes the
-// window (computed Go-side). A chargeback cancel grants no runway. scan_since skips
-// windows that ended long ago. A provider-default window ends at the paid
-// period end; dunning access is grace's. A period whose start no source
-// recorded runs to its end; a subscription with no period derives nothing
-// (its landing or its read gave its access). NULL customer_id = merchant-wide.
-func (q *Queries) ListUngrantedSubscriptions(ctx context.Context, arg ListUngrantedSubscriptionsParams) ([]ListUngrantedSubscriptionsRow, error) {
-	rows, err := q.db.Query(ctx, listUngrantedSubscriptions,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.SubscriptionID,
-		arg.HeldAt,
-		arg.ScanSince,
-		arg.RowLimit,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListUngrantedSubscriptionsRow
-	for rows.Next() {
-		var i ListUngrantedSubscriptionsRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.CustomerID,
-			&i.ProductID,
-			&i.Status,
-			&i.CurrentPeriodStartsAt,
-			&i.CurrentPeriodEndsAt,
-			&i.StartedAt,
-			&i.EndedAt,
-			&i.AccessDurationHoursSnapshot,
-			&i.ProviderAccessDefaultSnapshot,
 		); err != nil {
 			return nil, err
 		}
@@ -1895,40 +2041,6 @@ func (q *Queries) RevokeProductAccessByID(ctx context.Context, arg RevokeProduct
 	return items, nil
 }
 
-const settleBookAccess = `-- name: SettleBookAccess :execrows
-UPDATE billing.product_access SET
-    ends_at = $1::timestamptz,
-    deleted_at = $2::timestamptz,
-    provisional = false,
-    updated_at = $3::timestamptz
-WHERE merchant_id = $4::uuid AND id = $5::uuid AND provisional
-  AND revoked_at IS NULL AND deleted_at IS NULL
-`
-
-type SettleBookAccessParams struct {
-	EndsAt     *time.Time
-	DeletedAt  *time.Time
-	Now        time.Time
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-}
-
-// A read settled a window a book supplied: it ends at ends_at, or was
-// removed at deleted_at before it started.
-func (q *Queries) SettleBookAccess(ctx context.Context, arg SettleBookAccessParams) (int64, error) {
-	result, err := q.db.Exec(ctx, settleBookAccess,
-		arg.EndsAt,
-		arg.DeletedAt,
-		arg.Now,
-		arg.MerchantID,
-		arg.ID,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const softDeleteFutureProductAccessBySubscription = `-- name: SoftDeleteFutureProductAccessBySubscription :many
 UPDATE billing.product_access pa SET
     deleted_at = $1::timestamptz,
@@ -2056,4 +2168,83 @@ func (q *Queries) SoftDeleteProductAccessByID(ctx context.Context, arg SoftDelet
 		return nil, err
 	}
 	return items, nil
+}
+
+const softDeleteProjectedProductAccess = `-- name: SoftDeleteProjectedProductAccess :many
+UPDATE billing.product_access pa SET
+    deleted_at = $1::timestamptz,
+    updated_at = $1::timestamptz
+WHERE pa.merchant_id = $2::uuid
+  AND pa.id = $3::uuid
+  AND pa.deleted_at IS NULL
+RETURNING pa.id
+`
+
+type SoftDeleteProjectedProductAccessParams struct {
+	Now        time.Time
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// Soft-deletes an obsolete projected window (preserving FK references).
+func (q *Queries) SoftDeleteProjectedProductAccess(ctx context.Context, arg SoftDeleteProjectedProductAccessParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, softDeleteProjectedProductAccess, arg.Now, arg.MerchantID, arg.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const updateProjectedProductAccess = `-- name: UpdateProjectedProductAccess :exec
+UPDATE billing.product_access SET
+    starts_at = $1::timestamptz,
+    ends_at = $2::timestamptz,
+    granted_ends_at = $3::timestamptz,
+    revoked_at = $4::timestamptz,
+    revoke_reason = $5::text,
+    quantity = $6::int,
+    updated_at = $7::timestamptz
+WHERE merchant_id = $8::uuid
+  AND id = $9::uuid
+  AND deleted_at IS NULL
+`
+
+type UpdateProjectedProductAccessParams struct {
+	StartsAt      time.Time
+	EndsAt        *time.Time
+	GrantedEndsAt *time.Time
+	RevokedAt     *time.Time
+	RevokeReason  *string
+	Quantity      *int32
+	Now           time.Time
+	MerchantID    uuid.UUID
+	ID            uuid.UUID
+}
+
+// In-place projection update preserving row UUID and FK integrity.
+func (q *Queries) UpdateProjectedProductAccess(ctx context.Context, arg UpdateProjectedProductAccessParams) error {
+	_, err := q.db.Exec(ctx, updateProjectedProductAccess,
+		arg.StartsAt,
+		arg.EndsAt,
+		arg.GrantedEndsAt,
+		arg.RevokedAt,
+		arg.RevokeReason,
+		arg.Quantity,
+		arg.Now,
+		arg.MerchantID,
+		arg.ID,
+	)
+	return err
 }

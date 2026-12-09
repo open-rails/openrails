@@ -8,13 +8,13 @@
 -- one. Grace has no key: each is a new grant.
 INSERT INTO billing.product_access (
     merchant_id, customer_id, product_id, source_type, source_id, payment_id,
-    starts_at, ends_at, granted_ends_at, requested_ends_at, quantity, actor, grant_reason, note, deleted_at, provisional
+    starts_at, ends_at, granted_ends_at, requested_ends_at, quantity, actor, grant_reason, note, deleted_at
 ) VALUES (
     sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(product_id)::uuid,
     sqlc.arg(source_type)::text, sqlc.arg(source_id)::text, sqlc.narg(payment_id)::uuid,
     sqlc.arg(starts_at)::timestamptz, sqlc.narg(ends_at)::timestamptz, sqlc.narg(ends_at)::timestamptz, sqlc.narg(requested_ends_at)::timestamptz,
     sqlc.narg(quantity)::int, sqlc.narg(actor)::text, sqlc.narg(grant_reason)::text, sqlc.narg(note)::text,
-    sqlc.narg(deleted_at)::timestamptz, sqlc.arg(provisional)::boolean
+    sqlc.narg(deleted_at)::timestamptz
 )
 ON CONFLICT DO NOTHING
 RETURNING *;
@@ -91,34 +91,148 @@ WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.id = sqlc.arg(id)::uui
   AND (pa.ends_at IS NULL OR pa.ends_at > sqlc.arg(as_of)::timestamptz)
 RETURNING pa.id;
 
--- name: ListBookAccessHolders :many
--- Which of the subscriptions hold live access a book supplied that no read
--- has settled.
-SELECT DISTINCT pa.source_id::uuid AS subscription_id FROM billing.product_access pa
-WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.source_type = 'grace'
-  AND pa.source_id = ANY(sqlc.arg(sources)::text[]) AND pa.provisional
-  AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL;
+-- name: ListCustomerSubscriptionsForAccess :many
+-- All non-deleted subscriptions of one customer with pricing cadence, book
+-- import as_of timestamp, and unanswered subscription_collection action flag
+-- for deterministic access recomputation.
+SELECT s.id, s.product_id, s.quantity, s.status, s.sub_status,
+       s.collection_policy, s.cancel_at_period_end, s.cancel_type,
+       s.started_at, s.current_period_starts_at, s.current_period_ends_at,
+       s.canceled_at, s.ended_at, s.provider_read_at,
+       s.access_duration_hours_snapshot, s.provider_access_default_snapshot,
+       s.calendar_anchor_at,
+       pr.billing_interval_hours, pr.billing_interval_months,
+       (SELECT ir.applied_as_of
+        FROM billing.import_records ir
+        WHERE ir.merchant_id = s.merchant_id
+          AND ir.kind = 'subscription'
+          AND ir.object_id = s.id
+        ORDER BY ir.applied_as_of DESC NULLS LAST, ir.id DESC
+        LIMIT 1) AS book_as_of,
+       EXISTS (
+           SELECT 1 FROM billing.actions a
+           WHERE a.merchant_id = s.merchant_id
+             AND a.subscription_id = s.id
+             AND a.intent_type = 'subscription_collection'
+             AND a.status IN ('in_flight', 'unknown_needs_verify')
+             AND a.result_evidence->>'unresolved_renewal_grace_at' IS NOT NULL
+       )::boolean AS has_in_flight_collection
+FROM billing.subscriptions s
+LEFT JOIN billing.prices pr
+  ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND s.customer_id = sqlc.arg(customer_id)::uuid
+  AND s.deleted_at IS NULL
+ORDER BY s.id;
 
--- name: ListBookAccess :many
--- A subscription's live windows a book supplied that no read has settled,
--- locked.
-SELECT * FROM billing.product_access
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND source_type = 'grace'
-  AND source_id = sqlc.arg(source_id)::text AND provisional
-  AND revoked_at IS NULL AND deleted_at IS NULL
-ORDER BY id
-FOR UPDATE;
+-- name: ListCustomerSubscriptionItemsForAccess :many
+-- All live (non-removed) subscription items of one customer for access
+-- recomputation.
+SELECT si.subscription_id, si.product_id, si.quantity, si.is_primary,
+       si.access_duration_hours_snapshot, si.provider_access_default_snapshot
+FROM billing.subscription_items si
+WHERE si.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND si.customer_id = sqlc.arg(customer_id)::uuid
+  AND si.removed_at IS NULL
+ORDER BY si.subscription_id, si."position", si.id;
 
--- name: SettleBookAccess :execrows
--- A read settled a window a book supplied: it ends at ends_at, or was
--- removed at deleted_at before it started.
+-- name: ListCustomerPaidSubscriptionPeriods :many
+-- Settled paid subscription invoice lines for one customer, including
+-- refund-revocation decisions on the backing payment.
+SELECT
+    coalesce(o.subscription_id, l.subscription_id)::uuid AS subscription_id,
+    l.product_id::uuid AS product_id,
+    o.payment_id,
+    coalesce(o.subscription_bill_kind, '')::text AS bill_kind,
+    o.period_starts_at,
+    o.period_ends_at,
+    s.started_at AS subscription_started_at,
+    s.calendar_anchor_at,
+    l.billing_interval_hours,
+    l.billing_interval_months,
+    l.access_duration_hours,
+    l.provider_access_default,
+    pt.from_due_at AS terms_from_due_at,
+    CASE WHEN s.terms_source = 'order:' || o.id::text THEN s.terms_due_at END AS terms_due_at,
+    l.quantity,
+    EXISTS (
+        SELECT 1 FROM billing.payments rp
+        WHERE rp.merchant_id = o.merchant_id
+          AND rp.customer_id = o.customer_id
+          AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
+          AND rp.deleted_at IS NULL
+          AND rp.metadata->>'refund_access_revoked' = 'true'
+    )::boolean AS refund_access_revoked
+FROM billing.invoices o
+JOIN billing.invoice_lines l ON l.merchant_id = o.merchant_id AND l.invoice_id = o.id
+JOIN billing.subscriptions s ON s.merchant_id = o.merchant_id AND s.customer_id = o.customer_id
+  AND s.deleted_at IS NULL AND s.id = coalesce(o.subscription_id, l.subscription_id)
+LEFT JOIN billing.subscription_changes pt ON pt.merchant_id = o.merchant_id
+  AND pt.subscription_id = s.id AND pt.kind = 'terms' AND pt.from_source = 'order:' || o.id::text
+WHERE o.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND o.customer_id = sqlc.arg(customer_id)::uuid
+  AND o.status = 'paid'
+  AND l.product_id IS NOT NULL
+  AND l.source IS NULL
+  AND l.amount >= 0
+  AND coalesce(o.subscription_id, l.subscription_id) IS NOT NULL
+ORDER BY coalesce(o.period_starts_at, s.started_at) ASC NULLS LAST, o.id, l.position;
+
+-- name: ListCustomerProductAccessForRecompute :many
+-- All non-deleted product_access rows of one customer, annotated with
+-- invoice_lines FK reference and payment refund-revocation state.
+SELECT pa.id, pa.merchant_id, pa.customer_id, pa.product_id, pa.source_type, pa.source_id,
+       pa.payment_id, pa.starts_at, pa.ends_at, pa.granted_ends_at, pa.requested_ends_at,
+       pa.revoked_at, pa.revoke_reason, pa.deleted_at, pa.created_at, pa.updated_at,
+       pa.quantity, pa.actor, pa.grant_reason, pa.note,
+       EXISTS (
+           SELECT 1 FROM billing.invoice_lines il
+           WHERE il.merchant_id = pa.merchant_id AND il.product_access_id = pa.id
+       )::boolean AS referenced_by_invoice_line,
+       COALESCE(p.metadata->>'refund_access_revoked' = 'true', false)::boolean AS payment_refund_revoked
+FROM billing.product_access pa
+LEFT JOIN billing.payments p
+  ON p.merchant_id = pa.merchant_id AND p.id = pa.payment_id AND p.deleted_at IS NULL
+WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND pa.customer_id = sqlc.arg(customer_id)::uuid
+  AND pa.deleted_at IS NULL
+ORDER BY pa.id;
+
+-- name: UpdateProjectedProductAccess :exec
+-- In-place projection update preserving row UUID and FK integrity.
 UPDATE billing.product_access SET
+    starts_at = sqlc.arg(starts_at)::timestamptz,
     ends_at = sqlc.narg(ends_at)::timestamptz,
-    deleted_at = sqlc.narg(deleted_at)::timestamptz,
-    provisional = false,
+    granted_ends_at = sqlc.narg(granted_ends_at)::timestamptz,
+    revoked_at = sqlc.narg(revoked_at)::timestamptz,
+    revoke_reason = sqlc.narg(revoke_reason)::text,
+    quantity = sqlc.narg(quantity)::int,
     updated_at = sqlc.arg(now)::timestamptz
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND provisional
-  AND revoked_at IS NULL AND deleted_at IS NULL;
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND id = sqlc.arg(id)::uuid
+  AND deleted_at IS NULL;
+
+-- name: HardDeleteUnreferencedGraceAccess :exec
+-- Removes obsolete unstarted derived grace rows without leaving tombstones;
+-- guards against invoice_lines FK references.
+DELETE FROM billing.product_access pa
+WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND pa.id = sqlc.arg(id)::uuid
+  AND pa.source_type = 'grace'
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.invoice_lines il
+      WHERE il.merchant_id = pa.merchant_id AND il.product_access_id = pa.id
+  );
+
+-- name: SoftDeleteProjectedProductAccess :many
+-- Soft-deletes an obsolete projected window (preserving FK references).
+UPDATE billing.product_access pa SET
+    deleted_at = sqlc.arg(now)::timestamptz,
+    updated_at = sqlc.arg(now)::timestamptz
+WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND pa.id = sqlc.arg(id)::uuid
+  AND pa.deleted_at IS NULL
+RETURNING pa.id;
 
 -- name: GetProductAccessByID :one
 SELECT * FROM billing.product_access
@@ -411,45 +525,6 @@ WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid
 ORDER BY pa.id
 LIMIT sqlc.arg(row_limit)::int;
 
--- derive.subscription.missing: subscriptions in an access-granting state with no
--- subscription-sourced access, removed windows included; derive writes the
--- window (computed Go-side). A chargeback cancel grants no runway. scan_since skips
--- windows that ended long ago. A provider-default window ends at the paid
--- period end; dunning access is grace's. A period whose start no source
--- recorded runs to its end; a subscription with no period derives nothing
--- (its landing or its read gave its access). NULL customer_id = merchant-wide.
--- name: ListUngrantedSubscriptions :many
-SELECT s.id, s.customer_id, s.product_id, s.status,
-       s.current_period_starts_at, s.current_period_ends_at,
-       s.started_at, s.ended_at, s.access_duration_hours_snapshot, s.provider_access_default_snapshot
-FROM billing.subscriptions s
-WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
-  AND (sqlc.narg(customer_id)::uuid IS NULL OR s.customer_id = sqlc.narg(customer_id)::uuid)
-  AND (sqlc.narg(subscription_id)::uuid IS NULL OR s.id = sqlc.narg(subscription_id)::uuid)
-  AND s.deleted_at IS NULL
-  -- Engine card access is authored only by its atomic accepted-payment writer.
-  AND NOT (s.collection_policy='engine' AND s.rail IN ('nmi','stripe'))
-  AND (s.status IN ('active', 'ended') OR (s.status = 'past_due' AND (s.sub_status = 'awaiting_method' OR s.collection_policy <> 'engine')))
-  AND NOT (s.status = 'ended' AND s.cancel_type = 'chargeback')
-  AND s.current_period_ends_at IS NOT NULL
-  -- A period of unknown start that ended by held_at with no paid bill of it
-  -- grants nothing: derive declines it, so it is no finding.
-  AND NOT (s.current_period_starts_at IS NULL AND s.current_period_ends_at <= sqlc.arg(held_at)::timestamptz
-       AND (s.provider_access_default_snapshot OR s.access_duration_hours_snapshot IS NOT NULL)
-       AND NOT EXISTS (SELECT 1 FROM billing.invoices b
-                        WHERE b.merchant_id = s.merchant_id AND b.subscription_id = s.id AND b.origin = 'subscription' AND b.status = 'paid'
-                          AND b.period_starts_at < s.current_period_ends_at AND b.period_ends_at >= s.current_period_ends_at))
-  AND (s.provider_access_default_snapshot AND s.current_period_ends_at >= sqlc.arg(scan_since)::timestamptz
-       OR NOT s.provider_access_default_snapshot AND (s.access_duration_hours_snapshot IS NULL OR
-       COALESCE(s.current_period_starts_at + s.access_duration_hours_snapshot * interval '1 hour', s.current_period_ends_at) >= sqlc.arg(scan_since)::timestamptz))
-  AND NOT EXISTS (
-      SELECT 1 FROM billing.product_access pa
-      WHERE pa.merchant_id = s.merchant_id
-        AND pa.source_type = 'subscription' AND pa.source_id = s.id::text
-  )
-ORDER BY s.current_period_ends_at, s.id
-LIMIT sqlc.arg(row_limit)::int;
-
 -- name: ListInitialMembershipAccess :many
 -- The source's grants starting before the accepted initial period ends, as
 -- granted: later revocations and bounds do not rewrite this initial history.
@@ -501,13 +576,4 @@ WHERE g.merchant_id=sqlc.arg(merchant_id)::uuid AND g.source_type='subscription'
                WHEN l.access_duration_hours IS NOT NULL THEN o.period_starts_at + l.access_duration_hours * interval '1 hour'
                ELSE NULL END);
 
--- name: GetSubscriptionPeriodBill :one
--- The start of a paid bill of the subscription's period ending at
--- period_ends_at: evidence that period was held. No row without one.
-SELECT b.period_starts_at::timestamptz AS period_starts_at
-FROM billing.invoices b
-WHERE b.merchant_id = sqlc.arg(merchant_id)::uuid AND b.subscription_id = sqlc.arg(subscription_id)::uuid
-  AND b.origin = 'subscription' AND b.status = 'paid'
-  AND b.period_starts_at < sqlc.arg(period_ends_at)::timestamptz AND b.period_ends_at >= sqlc.arg(period_ends_at)::timestamptz
-ORDER BY b.period_starts_at DESC
-LIMIT 1;
+

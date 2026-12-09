@@ -61,6 +61,9 @@ func (s *CCBillWebhookService) ccbillMirrorTransition(ctx context.Context, d *db
 	if err := subscriptions.NewSubscriptionRepo(d).UpdateAt(ctx, sub, now); err != nil {
 		return false, fmt.Errorf("persist ccbill %s for %s: %w", lifecycle.Name(ev), sub.ID, err)
 	}
+	if err := s.lifecycleIn(d).EnsureRenewalGrace(ctx, d, sub); err != nil {
+		return false, fmt.Errorf("recompute access after ccbill %s for %s: %w", lifecycle.Name(ev), sub.ID, err)
+	}
 	if err := s.recordNotices(ctx, d, notes...); err != nil {
 		return false, err
 	}

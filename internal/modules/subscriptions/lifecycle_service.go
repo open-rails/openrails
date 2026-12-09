@@ -14,7 +14,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
-	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
@@ -192,63 +191,6 @@ func pspIDOf(subscription *models.Subscription) *uuid.UUID {
 	}
 	id := subscription.PspID
 	return &id
-}
-
-// dunningAccess applies the merchant's policy through an explicit grace grant.
-// It never changes the expiry of purchased access.
-func dunningAccess(ctx context.Context, d *db.DB, ent *entitlements.EntitlementService, sub *models.Subscription, now time.Time) error {
-	if sub.CurrentPeriodEndsAt == nil {
-		return nil
-	}
-	policy, err := DunningPolicy(ctx, d)
-	if err != nil {
-		return err
-	}
-	if policy.SuspendAccess {
-		if err := ent.RevokeSourcesForSubscriptionAsOf(ctx, sub.CustomerID.String(), sub.ID, now, models.AccessRevokeDunning, models.AccessSourceGrace); err != nil {
-			return fmt.Errorf("end renewal grace for %s: %w", sub.ID, err)
-		}
-		return nil
-	}
-	liveItems, err := d.Gen(ctx).ListLiveSubscriptionItems(ctx, gen.ListLiveSubscriptionItemsParams{
-		MerchantID:     sub.MerchantID,
-		SubscriptionID: sub.ID,
-	})
-	if err != nil {
-		return fmt.Errorf("load live items for dunning access %s: %w", sub.ID, err)
-	}
-	if len(liveItems) > 0 {
-		for _, item := range liveItems {
-			if !itemAccessMatchesBillingPeriod(sub, item, sub.CurrentPeriodStartsAt, *sub.CurrentPeriodEndsAt) {
-				continue
-			}
-			end := itemAccessEnd(sub, item, sub.CurrentPeriodStartsAt)
-			if end == nil {
-				continue
-			}
-			start := *end
-			if _, err := ent.PushAccess(ctx, entitlements.PushAccessParams{
-				UserID:     sub.CustomerID.String(),
-				ProductID:  item.ProductID,
-				NotBefore:  &start,
-				Indefinite: true,
-				SourceType: models.AccessSourceGrace,
-				SourceID:   sub.ID.String(),
-				Quantity:   models.DerefIntPtr(item.Quantity),
-			}); err != nil {
-				return fmt.Errorf("keep item %s access through dunning for %s: %w", item.ID, sub.ID, err)
-			}
-		}
-		return nil
-	}
-	if !accessMatchesBillingPeriod(sub, sub.CurrentPeriodStartsAt, *sub.CurrentPeriodEndsAt) {
-		return nil
-	}
-	start := *subscriptionAccessEnd(sub, sub.CurrentPeriodStartsAt)
-	if _, err := ent.PushAccess(ctx, entitlements.PushAccessParams{UserID: sub.CustomerID.String(), ProductID: sub.ProductID, NotBefore: &start, Indefinite: true, SourceType: models.AccessSourceGrace, SourceID: sub.ID.String(), Quantity: sub.Quantity}); err != nil {
-		return fmt.Errorf("keep access through dunning for %s: %w", sub.ID, err)
-	}
-	return nil
 }
 
 // suppliedAmount renders a caller's amount for logs; a missing currency is
