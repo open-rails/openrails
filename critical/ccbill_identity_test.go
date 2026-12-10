@@ -1137,6 +1137,7 @@ func TestCCBillIdentity(t *testing.T) {
 			m.PSPs["ccbill"] = billing.CCBillPSP{ClientAccnum: "999999", Subaccounts: []string{"0000"}, DefaultSubaccount: "0000", Environment: billing.EnvironmentSandbox, Salts: map[string]string{"0000": "critical-ccbill-salt"}}.PSPConfig()
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
+		armDestructive(t, a, true)
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "member", DisplayName: "Member", Entitlements: []string{"member:paid"}})
 		require.NoError(t, err)
 		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "member-monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000),
@@ -1292,6 +1293,7 @@ func ccbillLateSale(a *authorityWorld, reservation, subscription, transaction st
 // or that timed out, after she bought the membership by card instead.
 func secondLateSale(t *testing.T, canceled bool) {
 	a, provider, lines, page := ccbillMembership(t)
+	armDestructive(t, a, true)
 
 	// Alice opens a CCBill page, lets it lapse and opens another; the invoice
 	// closes, and she buys the membership by card instead.

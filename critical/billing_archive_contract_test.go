@@ -857,6 +857,7 @@ func TestBillingArchiveMoves(t *testing.T) {
 		// on another device: its money is held on the expired session, which
 		// no invoice pays, and refunded.
 		a, p := ownershipWorld(t)
+		armDestructive(t, a, true)
 		_, book := soleProduct(t, a, "held-book", amount("5 USD"), nil, nil)
 		stalled := newCheckout(t, a, "phone", book)
 		page := startHosted(t, a, stalled, "phone-pay")
