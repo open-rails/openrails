@@ -4,6 +4,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/http/handlers"
 	"github.com/open-rails/openrails/internal/http/middleware"
+	"github.com/open-rails/openrails/internal/service"
 )
 
 // entitlementsRoutes is access: the products a customer holds, the keys those
@@ -21,7 +22,7 @@ var entitlementsRoutes = []Route{
 			"then key in byte order: of params.CustomerIDs (1 to billing.MaxBatchItems), only params.Entitlements " +
 			"and keys under params.Prefix. A key absent from the answer is not held. Without customers, " +
 			"params.Entitlements names one key and the page is its holders.",
-		Query: billing.EntitlementListParams{}, Responses: []Reply{{200, billing.ListPage[billing.CustomerEntitlement]{}}}, Errors: codes("invalid_cursor", "invalid_param", "invalid_query"), Handler: h(handlers.ListEntitlements)},
+		Query: billing.EntitlementListParams{}, Responses: []Reply{{200, billing.ListPage[billing.CustomerEntitlement]{}}}, Errors: codes("invalid_cursor", "invalid_param", "invalid_query"), Handler: h(handlers.ListEntitlements), Service: (*service.Service).ListEntitlements},
 	{Method: POST, Path: "/v1/entitlements/check", Group: App, Auth: AuthApplication, Permission: needEntitlements, Name: "CheckEntitlements", Level: LevelRead,
 		Doc: "CheckEntitlements is the programmatic content gate: which of params.Entitlements params.CustomerID " +
 			"holds, and the keys they hold under each of params.Prefixes, at params.At (zero: now); every " +
@@ -31,16 +32,16 @@ var entitlementsRoutes = []Route{
 			"(RouteGroups.Programmatic). A remote client answers a current exact-key check from its entitlement " +
 			"cache when every key is allowed there (EntitlementCheckCacheOptions), unless the handle is Uncached; " +
 			"a denial always asks OpenRails.",
-		Request: billing.CheckEntitlementsParams{}, Responses: []Reply{{200, billing.EntitlementCheck{}}}, Errors: codes("invalid_param"), Handler: h(handlers.AppCheckEntitlements)},
+		Request: billing.CheckEntitlementsParams{}, Responses: []Reply{{200, billing.EntitlementCheck{}}}, Errors: codes("invalid_param"), Handler: h(handlers.AppCheckEntitlements), Service: (*service.Service).CheckEntitlements},
 	{Method: GET, Path: "/v1/entitlement-grants", Group: Admin, Auth: AuthMerchant, Name: "ListEntitlementGrants", Level: LevelRead,
 		Doc: "ListEntitlementGrants returns one page of entitlement grant windows, newest first: bought, subscribed and " +
 			"granted, of params.CustomerIDs and params.ProductIDs (each 1 to billing.MaxBatchItems; none: any). " +
 			"params.LiveOnly keeps those live now. params.IDs instead reads named windows.",
-		Query: billing.EntitlementGrantListParams{}, Responses: []Reply{{200, billing.ListPage[billing.EntitlementGrant]{}}}, Errors: codes("invalid_cursor", "invalid_param", "invalid_query"), Handler: h(handlers.ListProductAccess)},
+		Query: billing.EntitlementGrantListParams{}, Responses: []Reply{{200, billing.ListPage[billing.EntitlementGrant]{}}}, Errors: codes("invalid_cursor", "invalid_param", "invalid_query"), Handler: h(handlers.ListProductAccess), Service: (*service.Service).ListProductAccess},
 	{Method: POST, Path: "/v1/entitlement-grants", Group: Admin, Auth: AuthMerchant, Name: "CreateEntitlementGrant", Level: LevelUpdate, Limit: middleware.AdminOperationGrant, IdempotencyKey: true,
 		Doc: "CreateEntitlementGrant grants one product free to one customer. idempotencyKey is required: a retry with it " +
 			"replays the first answer and grants nothing again; a retry with other terms is idempotency_key_reused.",
-		Request: billing.CreateEntitlementGrantParams{}, Responses: []Reply{{201, billing.EntitlementGrant{}}}, Errors: codes("authentication_required", "idempotency_key_required", "idempotency_key_reused", "invalid_param", "resource_conflict", "resource_not_found"), Handler: h(handlers.CreateProductAccess)},
+		Request: billing.CreateEntitlementGrantParams{}, Responses: []Reply{{201, billing.EntitlementGrant{}}}, Errors: codes("authentication_required", "idempotency_key_required", "idempotency_key_reused", "invalid_param", "resource_conflict", "resource_not_found"), Handler: h(handlers.CreateProductAccess), Service: (*service.Service).CreateProductAccess},
 	{Method: POST, Path: "/v1/entitlement-grants/batch", Group: Admin, Auth: AuthMerchant, Name: "CreateEntitlementGrantBatch", Level: LevelUpdate, Limit: middleware.AdminOperationGrant, IdempotencyKey: true,
 		Doc: "CreateEntitlementGrantBatch grants 1 to billing.MaxBatchItems products free, across any customers, all or " +
 			"none; the answer is in request order. Each grant is a window of its product: the customer holds the " +
@@ -48,12 +49,12 @@ var entitlementsRoutes = []Route{
 			"first answer and grants nothing again; a retry with other items or terms is idempotency_key_reused. " +
 			"A retry after staff removed a window it granted (revoked before it started) is resource_conflict; " +
 			"grant again under a new key.",
-		Request: billing.CreateEntitlementGrantBatchParams{}, Responses: []Reply{{201, billing.CreateEntitlementGrantBatchResult{}}}, Errors: codes("authentication_required", "idempotency_key_required", "idempotency_key_reused", "invalid_param", "resource_conflict", "resource_not_found"), Handler: h(handlers.CreateProductAccessBatch)},
+		Request: billing.CreateEntitlementGrantBatchParams{}, Responses: []Reply{{201, billing.CreateEntitlementGrantBatchResult{}}}, Errors: codes("authentication_required", "idempotency_key_required", "idempotency_key_reused", "invalid_param", "resource_conflict", "resource_not_found"), Handler: h(handlers.CreateProductAccessBatch), Service: (*service.Service).GrantProductAccess},
 	{Method: POST, Path: "/v1/entitlement-grants/{id}/revoke", Group: Admin, Auth: AuthMerchant, Name: "RevokeEntitlementGrant", Level: LevelUpdate,
 		Doc: "RevokeEntitlementGrant takes back a product a customer holds, with params.Reason; a window not yet " +
 			"started is removed. Revoking again changes nothing. A window of a subscription that still bills is " +
 			"refused (resource_conflict): cancel the subscription with its access revoked instead.",
-		Request: billing.RevokeEntitlementGrantParams{}, Responses: []Reply{{200, billing.DeleteResult{}}}, Errors: codes("invalid_param", "resource_conflict", "resource_not_found"), Handler: h(handlers.RevokeProductAccess)},
+		Request: billing.RevokeEntitlementGrantParams{}, Responses: []Reply{{200, billing.DeleteResult{}}}, Errors: codes("invalid_param", "resource_conflict", "resource_not_found"), Handler: h(handlers.RevokeProductAccess), Service: (*service.Service).RevokeProductAccess},
 	{Method: GET, Path: "/v1/me/entitlements", Group: Customer, Auth: AuthCustomer,
 		Query: handlers.MyEntitlementListQuery{}, Responses: []Reply{{200, billing.ListPage[billing.CustomerEntitlement]{}}}, Errors: codes("authentication_required", "invalid_cursor", "invalid_param", "invalid_query"), Handler: h(handlers.SelfListEntitlements)},
 }
