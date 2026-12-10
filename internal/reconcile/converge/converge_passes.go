@@ -499,8 +499,9 @@ func (p *conPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, erro
 
 	// consistency.duplicate.provider_charge: a subscription period charged
 	// twice, a bill charged past its frozen total or a pre-schedule charge
-	// made inside the bill before it. One record per extra charge, each with
-	// its own refund (held while the merchant is read-only), never automatic.
+	// made in the first half of the bill before it. One record per extra
+	// charge, each with its own refund (held while the merchant is
+	// read-only), never automatic.
 	dupCharges, err := q.ConDuplicateChargesSamePeriod(ctx, gen.ConDuplicateChargesSamePeriodParams{MerchantID: scopeMerchantID.UUID(), CustomerID: cust, RowLimit: convergeScanCap})
 	if err != nil {
 		return nil, fmt.Errorf("con: scan duplicate charges: %w", err)
