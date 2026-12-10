@@ -184,3 +184,74 @@ func TestDriftSQLDiffsAndProviderEndedAutoConverge(t *testing.T) {
 	require.NotNil(t, stillLive[0].ProviderStatus)
 	require.Equal(t, "active", *stillLive[0].ProviderStatus)
 }
+
+func TestConvergeProviderEndedUsesHistoricalLastPaidPeriodEnd(t *testing.T) {
+	ctx, database, pool, schema, mid := setupMirrorTestDB(t)
+	nmiPSP := seedMirrorPSP(t, ctx, pool, schema, mid, "nmi-hist-end", "nmi", "test", "gw-hist-end")
+
+	now := time.Date(2026, 12, 9, 20, 22, 0, 0, time.UTC)
+	tbl := func(name string) string { return pgx.Identifier{schema, name}.Sanitize() }
+
+	prodID := uuid.New()
+	priceID := uuid.New()
+	_, err := pool.Exec(ctx,
+		`INSERT INTO `+tbl("products")+` (merchant_id, id, key, display_name, tier_rank, archived, entitlements) VALUES ($1, $2, 'pro', 'Pro', 1, false, ARRAY['pro:member'])`,
+		mid.UUID(), prodID)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx,
+		`INSERT INTO `+tbl("prices")+` (merchant_id, id, product_id, key, public_id, kind, archived, revision, edits, amount, currency, billing_interval_months) VALUES ($1, $2, $3, 'pro-monthly', 'price_pro_hist', 'fixed', false, 1, 0, 19000000, 'USD', 1)`,
+		mid.UUID(), priceID, prodID)
+	require.NoError(t, err)
+
+	_, err = pool.Exec(ctx,
+		`INSERT INTO `+tbl("psp_sync_state")+` (merchant_id, psp_id, read_at) VALUES ($1, $2, $3)`,
+		mid.UUID(), nmiPSP, now)
+	require.NoError(t, err)
+
+	custID := uuid.New()
+	_, err = pool.Exec(ctx, `INSERT INTO `+tbl("customers")+` (merchant_id, id) VALUES ($1, $2)`, mid.UUID(), custID)
+	require.NoError(t, err)
+
+	// Undated imported NMI schedule whose last settled payment was 6 months ago
+	// and whose schedule was already deleted at NMI before observation today.
+	subID := uuid.New()
+	startedAt := time.Date(2025, 4, 9, 12, 0, 0, 0, time.UTC)
+	lastPayAt := time.Date(2026, 6, 9, 12, 0, 0, 0, time.UTC)
+	wantEndedAt := time.Date(2026, 7, 9, 12, 0, 0, 0, time.UTC)
+
+	_, err = pool.Exec(ctx,
+		`INSERT INTO `+tbl("subscriptions")+` (merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription, rail_subscription_id, status, started_at, provider_read_at)
+		 VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', false, 'nmi-old-dead-1', 'active', $7, $8)`,
+		mid.UUID(), subID, custID, prodID, priceID, nmiPSP, startedAt, now)
+	require.NoError(t, err)
+
+	invID := uuid.New()
+	_, err = pool.Exec(ctx,
+		`INSERT INTO `+tbl("invoices")+` (id, merchant_id, customer_id, subscription_id, origin, subscription_bill_kind, status, currency, subtotal, total, number, payment_status, collection_method, collection_owner, period_starts_at, period_ends_at, due_at, completed_at, finalized_at)
+		 VALUES ($1, $2, $3, $4, 'subscription', 'renewal', 'paid', 'USD', 19000000, 19000000, 1, 'succeeded', 'charge_automatically', 'provider', $5, $6, $5, $5, $5)`,
+		invID, mid.UUID(), custID, subID, lastPayAt, wantEndedAt)
+	require.NoError(t, err)
+
+	_, err = pool.Exec(ctx,
+		`INSERT INTO `+tbl("payments")+` (merchant_id, id, customer_id, psp_id, subscription_id, invoice_id, channel, rail, transaction_id, amount, currency, occurred_at)
+		 VALUES ($1, $2, $3, $4, $5, $6, 'rail', 'nmi', 'nmi-txn-6mo-ago', 19000000, 'USD', $7)`,
+		mid.UUID(), uuid.New(), custID, nmiPSP, subID, invID, lastPayAt)
+	require.NoError(t, err)
+
+	q := database.Gen(ctx)
+	require.NoError(t, MarkProviderScheduleCanceled(ctx, q, mid.UUID(), nmiPSP, models.RailNMI, "nmi-old-dead-1", "deleted", nil, nil, now, ObservationSourceProbe))
+
+	lc := subscriptions.NewSubscriptionLifecycleService(database, nil, nil, nil, nil, clockwork.NewFakeClockAt(now))
+	converged, remaining, err := ConvergeProviderEnded(ctx, database, lc, mid.UUID(), nil, nil, now, 100)
+	require.NoError(t, err)
+	require.Equal(t, 1, converged)
+	require.Empty(t, remaining)
+
+	got, err := q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{MerchantID: mid.UUID(), ID: subID})
+	require.NoError(t, err)
+	require.Equal(t, string(models.StatusEnded), got.Status)
+	require.NotNil(t, got.EndedAt)
+	require.True(t, got.EndedAt.UTC().Equal(wantEndedAt), "expected historical last paid period end %s, got %s", wantEndedAt, got.EndedAt.UTC())
+	require.NotNil(t, got.CanceledAt)
+	require.True(t, got.CanceledAt.UTC().Equal(wantEndedAt), "expected canceled_at <= ended_at (%s), got %s", wantEndedAt, got.CanceledAt.UTC())
+}

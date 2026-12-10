@@ -121,7 +121,12 @@ func plan(ctx context.Context, q *gen.Queries, invoice gen.BillingInvoice, line 
 			sub, err := q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{MerchantID: invoice.MerchantID, ID: *subscription})
 			switch {
 			case err == nil && sub.EndedAt != nil && (sub.CancelType == nil || *sub.CancelType != "upgrade"):
-				ended = sub.EndedAt
+				// A still-billing ended|legacy_unknown subscription whose
+				// historical ended_at predates this renewal's service start is
+				// still serving the billed cycle; keep full period deferral.
+				if !(sub.SubStatus != nil && *sub.SubStatus == "legacy_unknown" && sub.EndedAt.Before(svc.Starts)) {
+					ended = sub.EndedAt
+				}
 			case err != nil && !errors.Is(err, pgx.ErrNoRows):
 				return svc, nil, nil, false, err
 			}

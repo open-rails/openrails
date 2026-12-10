@@ -189,6 +189,9 @@ func admit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, b Bill, no
 	}
 	if b.Kind == "purchase" {
 		params.Origin = "merchant"
+		if b.Owner == OwnerProvider {
+			params.Origin = "checkout"
+		}
 		params.SubscriptionBillKind = nil
 		params.PeriodStartsAt = nil
 		params.PeriodEndsAt = nil

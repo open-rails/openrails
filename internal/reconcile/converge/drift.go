@@ -479,13 +479,15 @@ func (p *conPass) handleSoloStillBillingDrift(
 		Currency:       solo.Currency,
 	}
 
-	// If the PSP schedule is already confirmed canceled or absent, it is no
-	// longer billing — surface access.missing only when the customer paid
-	// recently and holds no active access.
-	providerDead := solo.Provider.Status == string(reconcile.ProviderScheduleCanceled) ||
-		solo.Provider.Status == string(reconcile.ProviderScheduleAbsent)
-	if providerDead {
-		if !solo.HasRecentCharge || solo.HasActiveAccess {
+	// If the PSP schedule is already confirmed canceled, absent, or paused, it
+	// is no longer actively billing — never open drift.still_billing_canceled,
+	// and surface access.missing only when the customer's paid cycle from the
+	// recent post-cancel charge still covers now with zero active access.
+	providerStopped := solo.Provider.Status == string(reconcile.ProviderScheduleCanceled) ||
+		solo.Provider.Status == string(reconcile.ProviderScheduleAbsent) ||
+		solo.Provider.Status == string(reconcile.ProviderSchedulePaused)
+	if providerStopped {
+		if !solo.HasRecentCharge || solo.HasActiveAccess || !soloPaidPeriodStillLive(solo, now) {
 			return nil, nil
 		}
 		payID := billing.PaymentID(solo.LatestPaymentID)
@@ -611,6 +613,19 @@ func (p *conPass) handleSoloStillBillingDrift(
 		Evidence:          ev,
 		RecommendedAction: action,
 	}, nil
+}
+
+// soloPaidPeriodStillLive reports whether a stopped schedule's most recent
+// post-cancel charge still entitles the customer to active access at now.
+func soloPaidPeriodStillLive(solo driftScheduleCandidate, now time.Time) bool {
+	if !solo.HasRecentCharge || solo.LatestChargedAt.IsZero() {
+		return false
+	}
+	dur := time.Duration(solo.CadenceHours) * time.Hour
+	if dur <= 0 {
+		dur = 30 * 24 * time.Hour
+	}
+	return solo.LatestChargedAt.Add(dur).After(now)
 }
 
 // soloStillBillingRecommendedAction picks the default operator action for a
@@ -900,11 +915,22 @@ func (p *conPass) driftProviderEndedFindings(ctx context.Context, scope Scope, n
 		markTruncated(ctx, converged+len(remaining), KindDriftProviderEnded)
 		rows = remaining
 	}
+	return filterProviderEndedFindings(rows), nil
+}
+
+// filterProviderEndedFindings maps non-converged provider-ended drift rows to
+// drift.provider_ended findings, excluding paused schedules: a paused schedule
+// (e.g. NMI dunning/updater pause or manual pause) is not ended and must not
+// falsely trigger ACCESS, NOT PAYING (drift.provider_ended).
+func filterProviderEndedFindings(rows []reconcile.ProviderEndedDrift) []ConvergeFinding {
 	out := make([]ConvergeFinding, 0, len(rows))
 	for _, d := range rows {
+		if d.ProviderStatus == reconcile.ProviderSchedulePaused {
+			continue
+		}
 		out = append(out, providerEndedFinding(d))
 	}
-	return out, nil
+	return out
 }
 
 func providerEndedFinding(d reconcile.ProviderEndedDrift) ConvergeFinding {
@@ -1049,8 +1075,7 @@ func (p *conPass) driftTermsMismatchFindings(ctx context.Context, scope Scope) (
 	markTruncated(ctx, len(rows), KindDriftTermsMismatch)
 	out := make([]ConvergeFinding, 0, len(rows))
 	for _, d := range rows {
-		// Paused schedules are surfaced by drift.provider_ended; avoid
-		// double-alerting them as drift.terms_mismatch.
+		// Paused schedules are not recurring price/cadence disagreements.
 		if d.Paused {
 			continue
 		}

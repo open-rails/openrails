@@ -114,9 +114,14 @@ func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *mod
 					return err
 				}
 				t.ObservedBill, done = &bill, true
-				if isBackfillInitialBill(bill, *t) && result.Payment != nil && !result.Payment.OccurredAt.Before(now.Add(-retention.PaymentAttempts)) {
-					if err := recordBackfillInitialAttempt(ctx, d.Gen(ctx), current, *t, result.Payment.Amount, result.Payment.Currency, result.Payment.OccurredAt, &result.Invoice.ID, &result.Payment.ID, result.Payment.PaymentMethodID); err != nil {
-						return err
+				if t.Success && result.Payment != nil && !result.Payment.OccurredAt.Before(now.Add(-retention.PaymentAttempts)) {
+					if bill.Kind == "renewal" || bill.Kind == "" {
+						t.HistoricalRenewalInvoice = &result.Invoice.ID
+						t.HistoricalRenewalPayment = &result.Payment.ID
+					} else {
+						if err := recordBackfillInitialAttempt(ctx, d.Gen(ctx), current, *t, result.Payment.Amount, result.Payment.Currency, result.Payment.OccurredAt, &result.Invoice.ID, &result.Payment.ID, result.Payment.PaymentMethodID); err != nil {
+							return err
+						}
 					}
 				}
 				return nil
@@ -139,6 +144,33 @@ func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *mod
 				return err
 			}
 			if history.Skip {
+				if t.Success && !t.OccurredAt.Before(now.Add(-retention.PaymentAttempts)) {
+					rail := string(current.Rail)
+					if existing, err := d.Gen(ctx).GetPaymentByPSPTransactionID(ctx, gen.GetPaymentByPSPTransactionIDParams{
+						MerchantID: current.MerchantID, PspID: &current.PspID, Channel: string(models.ChannelRail), Rail: &rail, TransactionID: t.TransactionID,
+					}); err == nil {
+						var billKind string
+						if existing.InvoiceID != nil {
+							if inv, invErr := d.Gen(ctx).GetInvoice(ctx, gen.GetInvoiceParams{MerchantID: current.MerchantID, ID: *existing.InvoiceID}); invErr == nil && inv.SubscriptionBillKind != nil {
+								billKind = *inv.SubscriptionBillKind
+							} else if invErr != nil && !db.IsNotFound(invErr) {
+								return invErr
+							}
+						}
+						day := existing.OccurredAt.UTC().Truncate(24 * time.Hour)
+						isRenewal := billKind == "renewal" || (billKind == "" && current.StartedAt != nil && day.After(current.StartedAt.UTC().Truncate(24*time.Hour)))
+						if isRenewal && !isBackfillInitialBill(observed.Bill{Kind: observed.KindUnknown}, *t) {
+							t.HistoricalRenewalInvoice = existing.InvoiceID
+							t.HistoricalRenewalPayment = &existing.ID
+						} else {
+							if err := recordBackfillInitialAttempt(ctx, d.Gen(ctx), current, *t, existing.Amount, existing.Currency, existing.OccurredAt, existing.InvoiceID, &existing.ID, existing.PaymentMethodID); err != nil {
+								return err
+							}
+						}
+					} else if !db.IsNotFound(err) {
+						return err
+					}
+				}
 				if !t.Success && current.StartedAt != nil {
 					day := t.OccurredAt.UTC().Truncate(24 * time.Hour)
 					startedDay := current.StartedAt.UTC().Truncate(24 * time.Hour)
@@ -193,12 +225,21 @@ func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *mod
 			}
 			done = true
 			// Settled history renews nothing: only a cycle bill is renewal evidence.
+			withinAttemptRetention := !t.OccurredAt.Before(now.Add(-retention.PaymentAttempts))
 			if history.Bill == nil {
 				t.ObservedBill = &bill
 				if bill.SourceKind == observed.SourceCycle {
 					t.PlacedInvoice = &result.Invoice.ID
+					if t.Success && result.Payment != nil {
+						t.HistoricalRenewalPayment = &result.Payment.ID
+					}
+				} else if t.Success && withinAttemptRetention && (bill.Kind == "renewal" || bill.Kind == "") {
+					t.HistoricalRenewalInvoice = &result.Invoice.ID
+					if result.Payment != nil {
+						t.HistoricalRenewalPayment = &result.Payment.ID
+					}
 				}
-				if isBackfillInitialBill(bill, *t) && !t.OccurredAt.Before(now.Add(-retention.PaymentAttempts)) {
+				if withinAttemptRetention && (isBackfillInitialBill(bill, *t) || (t.Success && bill.Kind != "" && bill.Kind != "renewal")) {
 					var payID, pmID *uuid.UUID
 					if result.Payment != nil {
 						payID, pmID = &result.Payment.ID, result.Payment.PaymentMethodID
@@ -207,14 +248,14 @@ func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *mod
 						return err
 					}
 				}
-			} else if t.Success && !t.OccurredAt.Before(now.Add(-retention.PaymentAttempts)) {
+			} else if t.Success && withinAttemptRetention {
 				switch {
 				case bill.Kind == "renewal":
 					t.HistoricalRenewalInvoice = &result.Invoice.ID
 					if result.Payment != nil {
 						t.HistoricalRenewalPayment = &result.Payment.ID
 					}
-				case isBackfillInitialBill(bill, *t):
+				default:
 					var payID, pmID *uuid.UUID
 					if result.Payment != nil {
 						payID, pmID = &result.Payment.ID, result.Payment.PaymentMethodID

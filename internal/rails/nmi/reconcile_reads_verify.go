@@ -106,14 +106,18 @@ func (n *nmiPSPReader) Verify(ctx context.Context, subs []*models.Subscription, 
 		}
 		snap := &reconcile.RemoteSnapshot{Provider: reconcile.ProviderNMI, FetchedAt: now, Transactions: txns,
 			Coverage: reconcile.SnapshotCoverage{SubscriptionsExhaustive: true}, Capabilities: reconcile.Capabilities{Subscriptions: true, Transactions: true}}
-		needsV5 := sub.ProviderTerms == nil && sub.PriceID != uuid.Nil && sub.CollectionPolicy != models.CollectionPolicyEngine
+		needsV5 := sub.CollectionPolicy != models.CollectionPolicyEngine &&
+			((sub.ProviderTerms == nil && sub.PriceID != uuid.Nil) ||
+				(sub.CurrentPeriodEndsAt == nil && len(txns) == 0))
 		if rec, ok := records[sub.RailSubscriptionID]; ok && !needsV5 {
 			snap.Subscriptions = []reconcile.RemoteSubscription{nmiRosterEntry(sub.RailSubscriptionID, rec.NextChargeDate, now)}
 		} else {
-			// NMI's XML recurring report omits paused_subscription and recurring
-			// terms, and omits deleted schedules without distinguishing deletion
-			// tombstones from E_NOT_FOUND. Read the v5 record when absent from
-			// the report or when a priced schedule still lacks accepted terms.
+			// NMI's XML recurring report omits paused_subscription, start_date,
+			// and recurring terms, and omits deleted schedules without
+			// distinguishing deletion tombstones from E_NOT_FOUND. Read the v5
+			// record when absent from the report, when a priced schedule still
+			// lacks accepted terms, or when an undated schedule has zero
+			// transactions so delayed-start schedules carry start_date and settle.
 			v5Rec, found, err := n.client.GetSubscription(ctx, sub.RailSubscriptionID)
 			switch {
 			case err != nil:

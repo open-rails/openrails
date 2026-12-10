@@ -25,6 +25,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantbootstrap"
 	"github.com/open-rails/openrails/internal/merchantdocs"
+	"github.com/open-rails/openrails/internal/retention"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
@@ -486,6 +487,65 @@ func assertWorldInvariants(t *testing.T, w *world) {
 	require.NoError(t, subRows.Err())
 	subRows.Close()
 	require.Empty(t, badSubs, "world invariant violated: non-deleted subscriptions with impossible dates")
+
+	// 3. Every settled card subscription renewal charge within attempt retention
+	// (on an engine-collected bill, a subscription with attempt history, or a
+	// PSP that ran history pull) must have a linked approved payment_attempts row.
+	paymentsTable := pgx.Identifier{w.schema, "payments"}.Sanitize()
+	invoicesTable := pgx.Identifier{w.schema, "invoices"}.Sanitize()
+	attemptsTable := pgx.Identifier{w.schema, "payment_attempts"}.Sanitize()
+	watermarksTable := pgx.Identifier{w.schema, "psp_refresh_watermarks"}.Sanitize()
+	attemptCutoff := maxNow.Add(-retention.PaymentAttempts)
+	attRows, err := w.pool.Query(ctx, `
+		SELECT p.merchant_id::text, p.id::text, p.subscription_id::text, p.rail, p.transaction_id, p.occurred_at
+		FROM `+paymentsTable+` p
+		JOIN `+invoicesTable+` i
+		  ON i.merchant_id = p.merchant_id
+		 AND i.id = p.invoice_id
+		WHERE p.deleted_at IS NULL
+		  AND p.subscription_id IS NOT NULL
+		  AND p.amount > 0
+		  AND p.reversal_kind IS NULL
+		  AND p.rail IN ('nmi', 'stripe', 'ccbill')
+		  AND p.occurred_at >= $1
+		  AND i.subscription_bill_kind = 'renewal'
+		  AND (
+			i.collection_owner = 'engine'
+			OR EXISTS (
+				SELECT 1 FROM `+attemptsTable+` sa
+				WHERE sa.merchant_id = p.merchant_id
+				  AND sa.subscription_id = p.subscription_id
+			)
+			OR EXISTS (
+				SELECT 1 FROM `+watermarksTable+` wm
+				WHERE wm.merchant_id = p.merchant_id
+				  AND wm.psp_id = p.psp_id
+				  AND wm.event_domain = 'history_cursor'
+			)
+		  )
+		  AND NOT EXISTS (
+			SELECT 1 FROM `+attemptsTable+` a
+			WHERE a.merchant_id = p.merchant_id
+			  AND a.outcome = 'approved'
+			  AND (
+				a.payment_id = p.id
+				OR (a.psp_id = p.psp_id AND a.transaction_id = p.transaction_id AND p.transaction_id <> '')
+			  )
+		  )
+		ORDER BY p.merchant_id, p.id
+		LIMIT 20`, attemptCutoff)
+	require.NoError(t, err, "world invariant query: settled renewal payments missing approved attempts")
+	var missingAttempts []string
+	for attRows.Next() {
+		var mid, payID, subID, rail, txID string
+		var occurredAt time.Time
+		require.NoError(t, attRows.Scan(&mid, &payID, &subID, &rail, &txID, &occurredAt))
+		missingAttempts = append(missingAttempts, fmt.Sprintf("merchant=%s payment=%s subscription=%s rail=%s tx=%s occurred_at=%s",
+			mid, payID, subID, rail, txID, occurredAt.UTC().Format(time.RFC3339)))
+	}
+	require.NoError(t, attRows.Err())
+	attRows.Close()
+	require.Empty(t, missingAttempts, "world invariant violated: settled subscription renewal charges missing approved payment_attempts rows")
 }
 
 // declaredMerchant is the handle of the merchant engine declares under slug.
