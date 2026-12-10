@@ -11,13 +11,13 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
 	solanamodule "github.com/open-rails/openrails/internal/modules/solana"
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
+	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
 // SolanaCrankerBalances checks the publisher before its first subscription and
@@ -151,7 +151,7 @@ func (r *Runtime) checkSolanaCrankerGas(ctx context.Context, mid billing.Merchan
 		return
 	}
 	level := slog.LevelDebug
-	if gasCheckNoted.Changed(mid, failures.Cause(err)) {
+	if gasCheckNoted.Changed(mid, apperr.Cause(err)) {
 		level = slog.LevelWarn
 	}
 	r.Log.Log(ctx, level, "Solana cranker: gas check failed", logx.Err(err), "merchant_id", mid.String())

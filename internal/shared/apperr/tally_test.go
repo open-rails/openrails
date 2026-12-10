@@ -1,4 +1,4 @@
-package failures
+package apperr
 
 import (
 	"errors"
@@ -9,7 +9,7 @@ import (
 
 func TestTallyBoundsItsError(t *testing.T) {
 	timeout := errors.New("read timeout")
-	tally := New("subscriptions")
+	tally := NewTally("subscriptions")
 	for i := range 1000 {
 		tally.Add(fmt.Sprintf("sub_%d", i), fmt.Errorf("nmi schedule read: %w", timeout))
 	}
@@ -27,7 +27,7 @@ func TestTallyBoundsItsError(t *testing.T) {
 	if !errors.Is(err, timeout) {
 		t.Fatal("a cause is still matched")
 	}
-	if New("rows").Err() != nil {
+	if NewTally("rows").Err() != nil {
 		t.Fatal("no failure is no error")
 	}
 }

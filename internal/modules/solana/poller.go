@@ -20,11 +20,11 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/incidents"
 	solanarpc "github.com/open-rails/openrails/internal/integrations/solana"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
@@ -186,13 +186,13 @@ const (
 // causes is a poll failure without its counts and examples: the distinct
 // causes of a tally, else the error's text.
 func causes(err error) string {
-	var tally *failures.Error
+	var tally *apperr.TallyError
 	if !errors.As(err, &tally) {
-		return failures.Cause(err)
+		return apperr.Cause(err)
 	}
 	var out []string
 	for _, c := range tally.Unwrap() {
-		out = append(out, failures.Cause(c))
+		out = append(out, apperr.Cause(c))
 	}
 	slices.Sort(out)
 	return strings.Join(out, "\n")
@@ -241,7 +241,7 @@ func (p *SolanaPayPoller) PollOnce(ctx context.Context) error {
 	for _, r := range refs {
 		byMerchant[r.MerchantID] = append(byMerchant[r.MerchantID], r)
 	}
-	failed := failures.New("Solana Pay references")
+	failed := apperr.NewTally("Solana Pay references")
 	for mid, group := range byMerchant {
 		mctx := merchant.WithID(ctx, billing.MerchantID(mid))
 		if ctx.Err() != nil {
@@ -271,7 +271,7 @@ func (p *SolanaPayPoller) release(ctx context.Context, rows []gen.BillingPayment
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	now, q := p.clock.Now(), p.db.GenDirectory()
-	held := failures.New("claimed watches")
+	held := apperr.NewTally("claimed watches")
 	for _, r := range rows {
 		if r.LeaseExpiresAt == nil {
 			continue
@@ -285,7 +285,7 @@ func (p *SolanaPayPoller) release(ctx context.Context, rows []gen.BillingPayment
 
 // pollMerchant reads each of one merchant's claimed watches, adding each
 // failed read or reschedule to failed.
-func (p *SolanaPayPoller) pollMerchant(ctx context.Context, rows []gen.BillingPaymentCollection, failed *failures.Tally) {
+func (p *SolanaPayPoller) pollMerchant(ctx context.Context, rows []gen.BillingPaymentCollection, failed *apperr.Tally) {
 	for i, r := range rows {
 		if ctx.Err() != nil {
 			p.release(ctx, rows[i:])

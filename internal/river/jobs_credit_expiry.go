@@ -13,8 +13,8 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/modules/ledger"
+	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
 const (
@@ -44,7 +44,7 @@ func (w CreditExpiryWorker) Pass(ctx context.Context) error {
 		currency           string
 	}
 	seen := map[balance]bool{}
-	failed := failures.New("credit expiries")
+	failed := apperr.NewTally("credit expiries")
 	for {
 		due, err := w.DB.GenDirectory().ListDueCreditExpiries(ctx, args)
 		if err != nil {

@@ -7,8 +7,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
 // confirmPaymentMethodFindings re-judges each vault's payment-method findings
@@ -41,7 +41,7 @@ func confirmPaymentMethodFindings(ctx context.Context, logger *slog.Logger, prov
 		}
 	}
 	traits := TraitsFor(provider)
-	failed := failures.New("vaults")
+	failed := apperr.NewTally("vaults")
 	defer func() {
 		if err := failed.Err(); err != nil {
 			logger.WarnContext(ctx, "reconcile: vault re-read failed; payment-method finding deferred to the next pass", logx.Err(err))

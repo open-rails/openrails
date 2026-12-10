@@ -11,8 +11,8 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/eventstore"
-	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/modules/ledger"
+	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
 const KindAllowanceFolds = "openrails.allowance_folds"
@@ -49,7 +49,7 @@ func (w AllowanceFoldsWorker) Work(ctx context.Context, _ *river.Job[AllowanceFo
 	if err != nil {
 		return fmt.Errorf("allowance folds: list merchants: %w", err)
 	}
-	failed := failures.New("merchants")
+	failed := apperr.NewTally("merchants")
 	for _, m := range merchants {
 		var since time.Time
 		if m.AllowancesFoldedThrough != nil {

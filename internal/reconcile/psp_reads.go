@@ -21,7 +21,6 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/holds"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/jobargs"
@@ -34,6 +33,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/retry"
+	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
@@ -1170,7 +1170,7 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 	if providerUnread != nil && allBatchUnread(subs, reads, charges, chargeErr) {
 		return nil, v.unreadBatch(ctx, mid, psp, due, now, mode, providerUnread)
 	}
-	failed := failures.New("subscriptions")
+	failed := apperr.NewTally("subscriptions")
 	settled := map[uuid.UUID]bool{}
 	for _, row := range gone {
 		settled[row.SubscriptionID] = true

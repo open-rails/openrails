@@ -12,11 +12,11 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
+	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
 // A change to a usage invoice announces, in its transaction, the transition
@@ -151,7 +151,7 @@ func Pass(ctx context.Context, d *db.DB, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	failed := failures.New("delinquency announcements")
+	failed := apperr.NewTally("delinquency announcements")
 	for _, c := range candidates {
 		err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			q := d.NewWithPgxTx(tx).Gen(ctx)

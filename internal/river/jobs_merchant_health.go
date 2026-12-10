@@ -14,10 +14,10 @@ import (
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/reconcile/converge"
+	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
 const KindMerchantHealth = "openrails.merchant_health"
@@ -60,7 +60,7 @@ func (w MerchantHealthWorker) Work(ctx context.Context, _ *river.Job[MerchantHea
 	engine := converge.NewConvergeEngine(w.DB, w.Clock)
 	now := engine.Now()
 	postures := controls.View{DB: w.DB}
-	failed := failures.New("merchants")
+	failed := apperr.NewTally("merchants")
 	after := uuid.Nil
 	for {
 		page, err := w.DB.GenDirectory().ListHealthMerchants(ctx, gen.ListHealthMerchantsParams{
@@ -98,7 +98,7 @@ func (w MerchantHealthWorker) Work(ctx context.Context, _ *river.Job[MerchantHea
 func observeStillBilling(ctx context.Context, database *db.DB, clock clockwork.Clock) error {
 	engine := converge.NewConvergeEngine(database, clock)
 	now := engine.Now()
-	failed := failures.New("still_billing_merchants")
+	failed := apperr.NewTally("still_billing_merchants")
 	after := uuid.Nil
 	for {
 		page, err := database.GenDirectory().ListDriftObserveMerchants(ctx, gen.ListDriftObserveMerchantsParams{

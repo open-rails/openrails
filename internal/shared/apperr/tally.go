@@ -1,8 +1,4 @@
-// Package failures aggregates a loop's per-row failures into one bounded
-// error: a count per distinct cause and one example id each, however many
-// rows fail. Per-row outcomes belong in findings or records, not in the
-// error a job returns.
-package failures
+package apperr
 
 import (
 	"fmt"
@@ -10,7 +6,7 @@ import (
 	"strings"
 )
 
-// shown is how many causes an error names; the rest are counted.
+// shown is how many causes a TallyError names; the rest are counted.
 const shown = 5
 
 // causeLimit bounds one cause's text.
@@ -31,8 +27,8 @@ type cause struct {
 	err     error
 }
 
-// New tallies failures of noun (plural: "subscriptions").
-func New(noun string) *Tally { return &Tally{noun: noun} }
+// NewTally tallies failures of noun (plural: "subscriptions").
+func NewTally(noun string) *Tally { return &Tally{noun: noun} }
 
 // Add records id failing with err; a nil err adds nothing. err should not
 // name id: rows failing alike share one cause.
@@ -69,17 +65,17 @@ func (t *Tally) Err() error {
 	if t == nil || t.total == 0 {
 		return nil
 	}
-	return &Error{noun: t.noun, total: t.total, causes: append([]*cause(nil), t.causes...)}
+	return &TallyError{noun: t.noun, total: t.total, causes: append([]*cause(nil), t.causes...)}
 }
 
-// Error is a tally's failures.
-type Error struct {
+// TallyError is a tally's failures.
+type TallyError struct {
 	noun   string
 	total  int
 	causes []*cause
 }
 
-func (e *Error) Error() string {
+func (e *TallyError) Error() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%d %s failed: ", e.total, e.noun)
 	for i, c := range e.causes {
@@ -96,7 +92,7 @@ func (e *Error) Error() string {
 }
 
 // Unwrap is each cause's first error.
-func (e *Error) Unwrap() []error {
+func (e *TallyError) Unwrap() []error {
 	out := make([]error, len(e.causes))
 	for i, c := range e.causes {
 		out[i] = c.err
