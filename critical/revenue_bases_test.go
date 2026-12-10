@@ -43,6 +43,7 @@ func subscriptionsOnBothBases(t *testing.T) {
 	y := start.Year()
 	m := newDisputedMembership(t, atClock(start), inZone("America/New_York"))
 	a, w := m.a, m.a.world
+	armDestructive(t, a, true)
 	buy(t, a, m.p, "bases-monthly", []billing.LineParams{{PriceID: calendarPrice(t, a, "bases-monthly", amount("10 USD"), 1)}}, 10_000_000)
 	lifetime := buy(t, a, m.p, "bases-lifetime", []billing.LineParams{{PriceID: oneOffPrice(t, a, "bases-lifetime", amount("5 USD"), nil)}}, 5_000_000)
 	fleet := quietFleet(t, w)

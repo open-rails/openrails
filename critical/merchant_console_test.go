@@ -741,6 +741,7 @@ func TestMerchantConsoleActions(t *testing.T) {
 
 	t.Run("OR-J38-S125/console-refund-retried-after-a-lost-answer-refunds-once", func(t *testing.T) {
 		a, provider, sub := purchasedMembershipWith(t, 24)
+		armDestructive(t, a, true)
 		paid, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID})
 		require.NoError(t, err)
 		require.Len(t, paid.Items, 1)
@@ -797,6 +798,7 @@ func TestMerchantConsoleActions(t *testing.T) {
 
 	t.Run("OR-J38-S129/console-refund-still-processing-keeps-its-key", func(t *testing.T) {
 		a, provider, sub := purchasedMembershipWith(t, 24)
+		armDestructive(t, a, true)
 		paid, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID})
 		require.NoError(t, err)
 		require.Len(t, paid.Items, 1)
