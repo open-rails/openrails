@@ -72,9 +72,9 @@ type historyCharge struct {
 }
 
 // historyPeriods walks a subscription's pre-schedule charges, oldest first,
-// into the periods they paid: a charge made on a day the open period still
-// covers pays it again; the first past it opens the next. Only a period two
-// or more charges paid is answered.
+// into the periods they paid. A charge in the first half of the open period
+// pays it again. A charge at or past its midpoint opens the next. Returns
+// only periods paid by multiple charges.
 func historyPeriods(d *gen.ConOverlappingHistoryChargesRow) ([]chargedPeriod, error) {
 	var charges []historyCharge
 	if err := json.Unmarshal(d.Charges, &charges); err != nil {
@@ -84,7 +84,7 @@ func historyPeriods(d *gen.ConOverlappingHistoryChargesRow) ([]chargedPeriod, er
 	var open *historyCharge
 	for i := range charges {
 		c := &charges[i]
-		if open != nil && c.PurchasedAt.UTC().Truncate(24*time.Hour).Before(open.PeriodEndsAt.UTC().Truncate(24*time.Hour)) {
+		if open != nil && c.PurchasedAt.Before(open.PurchasedAt.Add(open.PeriodEndsAt.Sub(open.PurchasedAt)/2)) {
 			out[len(out)-1].charges = append(out[len(out)-1].charges, c.periodCharge)
 			continue
 		}

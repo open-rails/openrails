@@ -126,14 +126,16 @@ LIMIT sqlc.arg(row_limit)::int;
 
 -- name: ConOverlappingHistoryCharges :many
 -- A subscription's charges no accepted schedule cycle holds, each its own
--- bill of one cadence from the charge (provider_pre_schedule), where one was
--- made on a day the bill before it still covered: a period charged twice
--- that no single bill shows. Oldest first, each with its bill and its net of
--- settled and pending refunds; the caller walks them into periods.
+-- bill of one cadence from the charge (provider_pre_schedule). A charge in
+-- the first half of the bill before it is a duplicate. A renewal days early
+-- after a late one, or on a 30-day schedule with a monthly price, falls in
+-- the second half and pays its own period. Oldest first, each with its bill
+-- and its net of settled and pending refunds; the caller walks them into periods.
 WITH charges AS (
     SELECT p.id, p.customer_id, p.subscription_id, p.invoice_id, p.amount, p.currency, p.occurred_at, p.transaction_id, p.rail,
            o.total, o.period_ends_at,
-           lag(o.period_ends_at) OVER (PARTITION BY p.subscription_id ORDER BY p.occurred_at, p.id) AS prior_ends_at
+           lag(o.period_ends_at) OVER (PARTITION BY p.subscription_id ORDER BY p.occurred_at, p.id) AS prior_ends_at,
+           lag(p.occurred_at) OVER (PARTITION BY p.subscription_id ORDER BY p.occurred_at, p.id) AS prior_at
     FROM billing.payments p
     JOIN billing.invoices o ON o.merchant_id = p.merchant_id AND o.id = p.invoice_id
     WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.deleted_at IS NULL
@@ -144,7 +146,7 @@ WITH charges AS (
       AND (sqlc.narg(customer_id)::uuid IS NULL OR p.customer_id = sqlc.narg(customer_id)::uuid)
 ), overlapping AS (
     SELECT DISTINCT subscription_id FROM charges
-    WHERE (occurred_at AT TIME ZONE 'UTC')::date < (prior_ends_at AT TIME ZONE 'UTC')::date
+    WHERE occurred_at < prior_at + (prior_ends_at - prior_at) / 2
 ), matched AS (
     SELECT c.id, c.customer_id, c.subscription_id, c.invoice_id, c.amount, c.currency, c.occurred_at, c.transaction_id, c.rail,
            c.total, c.period_ends_at

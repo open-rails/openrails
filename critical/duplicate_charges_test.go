@@ -96,6 +96,44 @@ func (w *chargedTwice) record(t *testing.T) (billing.Incident, billing.IncidentI
 	return found[0], items.Items[0]
 }
 
+// newChargedHistory is a member whose monthly NMI schedule, billing every
+// days days (monthly when zero), charged at each of at(start) and was
+// deleted, declared ended in the book: each charge is its own pre-schedule
+// bill of one month. start is the 2nd of the month four months back.
+func newChargedHistory(t *testing.T, days int, at func(start time.Time) []time.Time) (*chargedTwice, []nmimock.Sale) {
+	t.Helper()
+	c := newClaimWorld(t)
+	price19, _ := newMonthlyNMIPrices(t, c)
+	start := time.Date(c.now.Year(), c.now.Month()-4, 2, 0, 0, 0, 0, time.UTC)
+	months := 1
+	if days > 0 {
+		months = 0
+	}
+	vault := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+	schedule := c.p.core.AddSchedule(nmimock.Schedule{Vault: vault, Plan: "monthly-19", Amount: "19.00", Days: days, Months: months, Created: start, NextBilling: c.now.Add(-10 * claimDay), Order: "history-" + vault})
+	var sales []nmimock.Sale
+	for _, when := range at(start) {
+		sales = append(sales, c.p.core.AddScheduleSale(schedule, when))
+	}
+	c.p.core.DeleteSchedule(schedule)
+	w := &chargedTwice{claimWorld: c, m: claimed{customer: billing.CustomerID(uuid.New()), schedule: schedule, vault: vault, start: start}}
+	res := c.post(t, billing.DeclaredBilling{
+		PaymentMethods: []billing.DeclaredPaymentMethod{{SourceID: "customers_vaults:1", Customer: w.m.customer, Rail: "nmi", RailCustomerRef: vault}},
+		Subscriptions:  []billing.DeclaredSubscription{{SourceID: "subscriptions:1:" + schedule, Customer: w.m.customer, Price: price19, Rail: "nmi", RailSubscriptionID: schedule, End: &billing.DeclaredEnd{CancelType: billing.CancelTypeUser}}},
+	})
+	require.Empty(t, res.Blocked, "%v", res.Reasons)
+	w.fleet = quietFleet(t, c.a.world)
+	eventually(t, func() bool {
+		wakeJobs(t, w.fleet, "openrails.psp_reads")
+		wakeJobs(t, w.fleet, "openrails.psp_history")
+		return c.count(t, "subscriptions", "rail_subscription_id = $2 AND provider_read_at IS NOT NULL", schedule) == 1 &&
+			c.count(t, "payments", "transaction_id = $2", sales[len(sales)-1].TransactionID) == 1
+	}, 3*time.Minute, 200*time.Millisecond, "the read records the charges")
+	settle(t, w.fleet, "openrails.psp_reads", "openrails.psp_history", "openrails.customer_converge")
+	w.converge(t)
+	return w, sales
+}
+
 func TestDuplicateCharges(t *testing.T) {
 	t.Run("OR-J15-S29/a-period-charged-twice-raises-an-item-per-extra-charge-and-its-approval-refunds-only-that-charge", func(t *testing.T) {
 		w := newChargedTwice(t)
@@ -295,5 +333,36 @@ func TestDuplicateCharges(t *testing.T) {
 		resolved := incidentsOf(t, w.a.alpha, incidents.DriftDuplicateBilling, duplicateCharges, billing.IncidentResolved)
 		require.Len(t, resolved, 1)
 		require.Equal(t, found.Episode, resolved[0].Episode, "no episode opens again")
+	})
+
+	t.Run("OR-J15-S328/an-imported-history-charge-days-early-after-a-late-renewal-is-no-duplicate", func(t *testing.T) {
+		w, _ := newChargedHistory(t, 0, func(start time.Time) []time.Time {
+			return []time.Time{start, start.AddDate(0, 1, 3), start.AddDate(0, 2, 0)}
+		})
+		require.Empty(t, incidentsOf(t, w.a.alpha, incidents.DriftDuplicateBilling, "", ""), "a renewal paid three days late and the next on time each pay their own month")
+	})
+
+	t.Run("OR-J15-S329/an-imported-30-day-schedule-on-a-monthly-price-is-no-duplicate", func(t *testing.T) {
+		w, _ := newChargedHistory(t, 30, func(start time.Time) []time.Time {
+			return []time.Time{start, start.Add(30 * claimDay), start.Add(60 * claimDay), start.Add(90 * claimDay)}
+		})
+		require.Empty(t, incidentsOf(t, w.a.alpha, incidents.DriftDuplicateBilling, "", ""), "a 30-day cadence drifting a day a month charges each month once")
+	})
+
+	t.Run("OR-J15-S330/an-imported-history-charge-a-day-after-the-last-is-a-critical-duplicate-with-its-refund", func(t *testing.T) {
+		w, sales := newChargedHistory(t, 0, func(start time.Time) []time.Time {
+			return []time.Time{start, start.Add(claimDay)}
+		})
+		found := incidentsOf(t, w.a.alpha, incidents.DriftDuplicateBilling, duplicateCharges, "")
+		require.Len(t, found, 1)
+		require.Equal(t, "critical", found[0].Severity)
+		items, err := invoke[*billing.ListPage[billing.IncidentItem]](t.Context(), w.a.alpha, "ListIncidentItems", found[0].ID, billing.IncidentItemListParams{})
+		require.NoError(t, err)
+		require.Len(t, items.Items, 1, "one item: the second charge")
+		extra := w.payment(t, sales[1])
+		require.Equal(t, "duplicate_charge:"+extra.String(), items.Items[0].Key)
+		local := items.Items[0].Body["local"].(map[string]any)
+		require.Equal(t, w.payment(t, sales[0]).String(), local["kept"].(map[string]any)["payment_id"])
+		require.Equal(t, "refund_charge", local["recommended_action"])
 	})
 }
