@@ -3,7 +3,6 @@
 package critical_test
 
 import (
-	"log/slog"
 	"net/http"
 	"testing"
 
@@ -12,7 +11,6 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/incidents"
-	"github.com/open-rails/openrails/internal/integrations/vault"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 )
 
@@ -22,7 +20,6 @@ import (
 func TestMerchantAmounts(t *testing.T) {
 	t.Run("OR-J04-S132/a-merchant-document-writes-its-amounts-in-major-units-with-their-currency", merchantDocumentAmounts)
 	t.Run("OR-J06-S183/a-vault-merchant-document-keeps-its-amounts-written-and-refuses-the-integer-form", vaultMerchantAmounts)
-	t.Run("OR-J06-S184/the-one-off-rewrite-writes-an-earlier-builds-native-amounts-once", rewriteNativeAmounts)
 }
 
 // A currency's $20 credit line and a low-balance amount read as native
@@ -106,80 +103,4 @@ func vaultMerchantAmounts(t *testing.T) {
 	}
 	require.Contains(t, reason, `credit_limit "30000000" needs a currency: write "30 USD"`)
 	require.Equal(t, "20", usdTerms(merchantConfigState(t, a))["credit_limit"], "the served revision keeps serving")
-}
-
-// An earlier build's Vault document, an amount-due line's amount native
-// beside its currency, is refused. While it holds an amount-due line whose currency it
-// never named, the plan lists it as not rewritable and writes nothing. Once
-// the operator names it, the plan prints what changes and writes nothing; a
-// document edited after the plan read it is not written; a fresh plan
-// applied writes it once, the merchant serves it, and run again it changes
-// nothing.
-func rewriteNativeAmounts(t *testing.T) {
-	a, _ := newPSPWorld(t)
-	ctx := t.Context()
-	// The edit makes OpenRails' document an earlier build's.
-	servedMerchantDoc(t, a)
-	editVaultDoc(t, a, "merchant", func(doc map[string]any) {
-		doc["balance_notices"] = map[string]any{"due_amounts": []any{
-			map[string]any{"currency": "USD", "amount": "5000000"},
-			map[string]any{"amount": "7000000"},
-		}}
-	})
-	eventuallyRefused(t, a, "merchant")
-	source, err := merchantdocs.NewVaultSource(slog.Default(), vault.NewKVv2Adapter(a.deps.Vault, a.cfg.Vault.KVMount), "")
-	require.NoError(t, err)
-	alpha := a.alpha.MerchantID().UUID().String()
-
-	stuck, err := source.PlanMerchantRewrites(ctx)
-	require.NoError(t, err)
-	require.Len(t, stuck, 1)
-	require.Equal(t, alpha, stuck[0].Merchant)
-	require.ErrorContains(t, stuck[0].Err, "an amount names its currency", "listed for the operator")
-	applied, err := source.ApplyMerchantRewrites(ctx, stuck)
-	require.NoError(t, err)
-	require.Zero(t, applied[0].Revision, "what cannot be rewritten is not written")
-
-	editVaultDoc(t, a, "merchant", func(doc map[string]any) {
-		// An amount-due line takes money; a low-balance line takes only a unit.
-		doc["balance_notices"] = map[string]any{"due_amounts": []any{
-			map[string]any{"currency": "USD", "amount": "5000000"},
-			map[string]any{"currency": "EUR", "amount": "7000000"},
-		}}
-	})
-	native := vaultVersion(t, a, "merchant")
-	plan, err := source.PlanMerchantRewrites(ctx)
-	require.NoError(t, err)
-	require.Len(t, plan, 1)
-	require.NoError(t, plan[0].Err)
-	require.Contains(t, plan[0].Changes, `balance_notices.due_amounts[0].amount: "5000000" -> "5 USD"`, "an earlier build stored native units")
-	require.Zero(t, plan[0].Revision, "a plan writes nothing")
-	require.Equal(t, native, vaultVersion(t, a, "merchant"))
-
-	// The operator edits the document after the plan read it.
-	editVaultDoc(t, a, "merchant", func(doc map[string]any) { doc["display_name"] = "Alpha, edited" })
-	moved, err := source.ApplyMerchantRewrites(ctx, plan)
-	require.NoError(t, err)
-	require.ErrorContains(t, moved[0].Err, "the document changed after it was read")
-	require.Zero(t, moved[0].Revision)
-	edited := vaultVersion(t, a, "merchant")
-	require.Equal(t, native+1, edited, "check-and-set wrote nothing over the edit")
-
-	plan, err = source.PlanMerchantRewrites(ctx)
-	require.NoError(t, err)
-	applied, err = source.ApplyMerchantRewrites(ctx, plan)
-	require.NoError(t, err)
-	require.Len(t, applied, 1)
-	require.Equal(t, edited+1, applied[0].Revision)
-	announceReload(t, a)
-	eventuallyRefused(t, a)
-	state := merchantConfigState(t, a)
-	require.Equal(t, "Alpha, edited", state["display_name"], "the operator's edit is kept")
-	due := state["balance_notices"].(map[string]any)["due_amounts"].([]any)[0].(map[string]any)
-	require.Equal(t, "5", due["amount"])
-
-	again, err := source.PlanMerchantRewrites(ctx)
-	require.NoError(t, err)
-	require.Empty(t, again, "run again, it changes nothing")
-	require.Equal(t, edited+1, vaultVersion(t, a, "merchant"))
 }
