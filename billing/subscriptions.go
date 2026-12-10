@@ -180,10 +180,10 @@ type Subscription struct {
 	// leave it omitted.
 	ProviderSchedule   *SubscriptionProviderSchedule `json:"provider_schedule,omitempty"`
 	PSPID              PSPID                         `json:"psp_id"`
-	Rail               Rail                   `json:"rail"`
-	RailSubscriptionID *string                `json:"rail_subscription_id"`
-	Status             SubscriptionStatus     `json:"status"`
-	SubStatus          *SubscriptionSubStatus `json:"sub_status"`
+	Rail               Rail                          `json:"rail"`
+	RailSubscriptionID *string                       `json:"rail_subscription_id"`
+	Status             SubscriptionStatus            `json:"status"`
+	SubStatus          *SubscriptionSubStatus        `json:"sub_status"`
 	// CancelAtPeriodEnd is true when the subscription is scheduled to cancel at
 	// CurrentPeriodEndsAt while remaining active until then.
 	CancelAtPeriodEnd bool `json:"cancel_at_period_end"`
