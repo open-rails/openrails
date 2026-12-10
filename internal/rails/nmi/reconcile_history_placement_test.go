@@ -25,12 +25,12 @@ import (
 
 type placementStubDB struct {
 	gen.DBTX
-	byRail          map[string]uuid.UUID
-	vaultCustomers  map[string]uuid.UUID
-	customerSubs    map[uuid.UUID][]gen.ListCustomerPSPSubscriptionsRow
-	queriedRailIDs  []string
-	queriedVaults   []string
-	queriedCusts    []uuid.UUID
+	byRail         map[string]uuid.UUID
+	vaultCustomers map[string]uuid.UUID
+	customerSubs   map[uuid.UUID][]gen.ListCustomerPSPSubscriptionsRow
+	queriedRailIDs []string
+	queriedVaults  []string
+	queriedCusts   []uuid.UUID
 }
 
 func (db *placementStubDB) Query(_ context.Context, sql string, args ...any) (pgx.Rows, error) {
