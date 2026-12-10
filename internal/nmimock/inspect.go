@@ -189,6 +189,13 @@ func (m *Mock) Reads() map[string]int {
 	return out
 }
 
+// ScheduleReads counts the recurring report queries that read schedule id.
+func (m *Mock) ScheduleReads(id string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.scheduleReads[id]
+}
+
 // Searches are the transaction report queries served, in order.
 func (m *Mock) Searches() []url.Values {
 	m.mu.Lock()

@@ -262,6 +262,9 @@ func (m *Mock) recurringReport(rec *httptest.ResponseRecorder, form url.Values) 
 	if form.Get("subscription_id") == "" {
 		ids = sortedKeys(m.schedules)
 	}
+	for _, id := range ids {
+		m.scheduleReads[id]++
+	}
 	var b strings.Builder
 	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?>` + "\n<nm_response>")
 	for _, id := range ids {
