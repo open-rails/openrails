@@ -9,7 +9,6 @@ import (
 	"github.com/jonboulle/clockwork"
 	"github.com/stretchr/testify/require"
 
-	btint "github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/rails"
 )
@@ -24,9 +23,9 @@ func TestApplyWebhookRejectsStaleDeliveryAsReplay(t *testing.T) {
 	}
 
 	staleAt := now.Add(-webhooks.WebhookEventRetention - time.Minute)
-	payload, err := json.Marshal(btint.Event{
+	payload, err := json.Marshal(Event{
 		ID:          "evt_stale_replay",
-		Type:        btint.EventTokenDeleted,
+		Type:        EventTokenDeleted,
 		DeliveredAt: &staleAt,
 		Data:        json.RawMessage(`{"token":{"id":"tok_123"}}`),
 	})

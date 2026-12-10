@@ -34,7 +34,7 @@ func TestChargeStripeConnector(t *testing.T) {
 		}))
 		defer srv.Close()
 
-		client, err := New(Config{
+		client, err := NewClient(Config{
 			BaseURL:    srv.URL,
 			MerchantID: "merchant_1",
 			ProfileID:  "pro_1",
@@ -75,7 +75,7 @@ func TestChargeStripeConnector(t *testing.T) {
 	})
 
 	t.Run("readOnly refuses before dispatch", func(t *testing.T) {
-		client, err := New(Config{
+		client, err := NewClient(Config{
 			BaseURL:    "http://127.0.0.1:1",
 			MerchantID: "merchant_1",
 			ProfileID:  "pro_1",
@@ -108,7 +108,7 @@ func TestChargeStripeConnector(t *testing.T) {
 		}))
 		defer srv.Close()
 
-		client, err := New(Config{
+		client, err := NewClient(Config{
 			BaseURL:    srv.URL,
 			MerchantID: "merchant_1",
 			ProfileID:  "pro_1",

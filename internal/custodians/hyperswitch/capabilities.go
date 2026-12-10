@@ -9,34 +9,33 @@ import (
 
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/models"
-	hsint "github.com/open-rails/openrails/internal/integrations/hyperswitch"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
-func (c *Custodian) clientFor(creds custodians.Credentials) (*hsint.Client, error) {
+func (c *Custodian) clientFor(creds custodians.Credentials) (*Client, error) {
 	if c.liveFixtureBlocked(creds.Environment) {
-		return nil, hsint.ErrBinding
+		return nil, ErrBinding
 	}
 	baseURL := c.deploymentURL(creds)
 	if baseURL == "" {
-		return nil, hsint.ErrBinding
+		return nil, ErrBinding
 	}
 	parsed, err := custodians.ParseSettings(models.CustodianHyperSwitch, creds.Settings)
 	if err != nil {
-		return nil, hsint.ErrBinding
+		return nil, ErrBinding
 	}
 	apiKey := creds.Secret(custodians.SecretAPIKey)
 	if apiKey == "" {
-		return nil, hsint.ErrUnavailable
+		return nil, ErrUnavailable
 	}
-	return hsint.New(hsint.Config{
+	return NewClient(Config{
 		BaseURL:    baseURL,
 		MerchantID: creds.AccountID,
 		ProfileID:  parsed.ProfileID,
-		APIKey:     hsint.Secret(apiKey),
+		APIKey:     Secret(apiKey),
 		ReadOnly:   creds.ReadOnly,
 	})
 }
@@ -177,7 +176,7 @@ func (c *Custodian) NewProxyCharger(ctx context.Context, opts custodians.ProxyCh
 	charger := &Charger{
 		Client:      client,
 		Destination: dest,
-		SecurityKey: hsint.Secret(secKey),
+		SecurityKey: Secret(secKey),
 		Posture:     posture,
 	}
 	return &proxyCharger{charger: charger, binding: binding}, nil
@@ -300,7 +299,7 @@ func (c *Custodian) newStripeConnectorCharger(ctx context.Context, opts custodia
 }
 
 type stripeConnectorCharger struct {
-	client  *hsint.Client
+	client  *Client
 	binding custodians.FrozenBinding
 }
 
@@ -387,7 +386,7 @@ func (s *stripeConnectorCharger) execute(ctx context.Context, req custodians.Pro
 	if ntid == "" && offSession {
 		ntid = flow.SentNetworkTransactionID("")
 	}
-	resp, err := s.client.ChargeStripeConnector(ctx, hsint.StripeConnectorRequest{
+	resp, err := s.client.ChargeStripeConnector(ctx, StripeConnectorRequest{
 		AmountMinor:          req.AmountMinor,
 		Currency:             req.Currency,
 		CustomerID:           req.CustomerRef,
@@ -402,7 +401,7 @@ func (s *stripeConnectorCharger) execute(ctx context.Context, req custodians.Pro
 		Metadata:             req.Metadata,
 	})
 	if err != nil {
-		if errors.Is(err, hsint.ErrNotDispatched) {
+		if errors.Is(err, ErrNotDispatched) {
 			return custodians.ProxyChargeResult{}, errors.Join(charge.ErrNotDispatched, err)
 		}
 		return custodians.ProxyChargeResult{}, err
@@ -414,7 +413,7 @@ func (s *stripeConnectorCharger) execute(ctx context.Context, req custodians.Pro
 	switch resp.Status {
 	case "succeeded":
 		if piID == "" {
-			return custodians.ProxyChargeResult{}, hsint.ErrUnknown
+			return custodians.ProxyChargeResult{}, ErrUnknown
 		}
 		out := custodians.ProxyChargeResult{
 			TransactionID:        piID,
@@ -472,7 +471,7 @@ func (s *stripeConnectorCharger) execute(ctx context.Context, req custodians.Pro
 			TokenType:       charge.TokenTypePANViaProxy,
 		}, nil
 	default:
-		return custodians.ProxyChargeResult{}, hsint.ErrUnknown
+		return custodians.ProxyChargeResult{}, ErrUnknown
 	}
 }
 

@@ -47,7 +47,7 @@ func (r *Rail) receiptClient(ctx context.Context, target rails.PSPTarget) (*nmii
 }
 
 // CheckArmed verifies whether the NMI PSP can be armed. Returns (false, nil)
-// when no account is declared; preserves *psphold.Held on err.
+// when no account is declared; preserves *holds.PSPHeld on err.
 func (r *Rail) CheckArmed(ctx context.Context, target rails.PSPTarget) (bool, error) {
 	var pspID *uuid.UUID
 	if target.ID != uuid.Nil {

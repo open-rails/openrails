@@ -60,7 +60,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/messages"
 	"github.com/open-rails/openrails/internal/modules/metrics"
 	"github.com/open-rails/openrails/internal/modules/payments"
-	"github.com/open-rails/openrails/internal/modules/productaccess"
 	solanamodule "github.com/open-rails/openrails/internal/modules/solana"
 	solanatokens "github.com/open-rails/openrails/internal/modules/solana/tokens"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -448,7 +447,10 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 	runtime.Disputes.Lifecycle = runtime.SubscriptionLifecycleService
 	runtime.AdminSubscriptionService.SetDestructiveAdmissions(runtime.DestructiveAdmissions)
 	runtime.PriceMigrationService.WithPushes(intents.PriceMigrationPushes{})
-	runtime.ProductAccessService.SetDestructiveAdmissions(runtime.DestructiveAdmissions)
+	runtime.EntitlementService.SetDestructiveAdmissions(runtime.DestructiveAdmissions)
+	runtime.EntitlementService.SetOnAccessEnded(func(ctx context.Context, txDB *db.DB, customer uuid.UUID, product billing.ProductID, subscription billing.SubscriptionID, closedAt, now time.Time, reason models.AccessRevokeReason) error {
+		return subscriptions.RecordAccessEnded(ctx, txDB, customer, product, subscription, closedAt, now, "admin_manual", subscriptions.EndReasonForAccessRevoke(reason))
+	})
 	if runtime.RailPaymentMethodService != nil {
 		runtime.RailPaymentMethodService.CustodianTransports = custodianTransports
 		runtime.RailPaymentMethodService.Rails = runtime.Rails
@@ -589,7 +591,6 @@ func (rt *Runtime) initServices(solanaRPCResolver *solanamodule.MerchantRPCBuild
 	priceService := catalog.NewPriceService(database)
 	paymentService := payments.NewPaymentService(database, clock)
 	entitlementService := entitlements.NewEntitlementService(database, clock)
-	productAccessService := productaccess.NewService(database, clock)
 	metricsService := metrics.NewService(database)
 	dashboardService := dashboard.NewService(database)
 
@@ -726,7 +727,6 @@ func (rt *Runtime) initServices(solanaRPCResolver *solanamodule.MerchantRPCBuild
 	rt.PriceService = priceService
 	rt.PaymentService = paymentService
 	rt.EntitlementService = entitlementService
-	rt.ProductAccessService = productAccessService
 	rt.RailPaymentMethodService = railPMService
 	rt.SolanaPayPoller = solanaPayPoller
 	rt.SolanaTransactionService = solanaTransactionService

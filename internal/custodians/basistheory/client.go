@@ -1,7 +1,3 @@
-// Package basistheory is the choke point for all outbound Basis Theory HTTP.
-// Readonly mode is enforced in the transport: mutating requests fail locally
-// with ErrProviderReadOnly. Token writes stamp BT-IDEMPOTENCY-KEY; the proxy
-// has none, so an ambiguous proxy outcome is verified, never blind-retried.
 package basistheory
 
 import (
@@ -57,7 +53,8 @@ type Client struct {
 	verifier      *WebhookVerifier
 }
 
-func New(cfg Config) (*Client, error) {
+// NewClient constructs an outbound Basis Theory HTTP client.
+func NewClient(cfg Config) (*Client, error) {
 	if strings.TrimSpace(cfg.APIKey) == "" {
 		return nil, errors.New("basistheory: api key is required")
 	}

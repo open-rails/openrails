@@ -12,8 +12,8 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/holds"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/psphold"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
@@ -25,7 +25,7 @@ const pspTransactionsMerchantBatch = 1000
 
 // PSPTransactionsWorker reads one PSP's new transactions
 // (reconcile.Verifier.ReadNewTransactions); with no PSP it is the daily pass
-// that queues every armed NMI PSP's read. A held PSP (psphold) parks its read
+// that queues every armed NMI PSP's read. A held PSP (holds.PSPHeld) parks its read
 // until its configuration changes.
 type PSPTransactionsWorker struct {
 	WorkerDefaults[reconcile.PSPTransactionsArgs]
@@ -57,7 +57,7 @@ func (w *PSPTransactionsWorker) Work(ctx context.Context, job *river.Job[reconci
 	if held != nil {
 		// The PSP's catch-up reports the hold; this sleeps until a
 		// change of its configuration wakes it.
-		return psphold.Sleep(ctx, job.JobRow)
+		return holds.SleepPSPHeld(ctx, job.JobRow)
 	}
 	if job.Args.From.IsZero() {
 		err = w.Verifier.ReadNewTransactions(ctx, mid, psp)

@@ -38,7 +38,7 @@ func TestUpdateCardWire(t *testing.T) {
 		_, _ = io.WriteString(w, reply)
 	}))
 	defer server.Close()
-	client, err := New(Config{APIKey: "key_private", BaseURL: server.URL})
+	client, err := NewClient(Config{APIKey: "key_private", BaseURL: server.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestUpdateCardNoUpdateAndRefusals(t *testing.T) {
 		_, _ = io.WriteString(w, `{"title":"Not Found","detail":"token not found"}`)
 	}))
 	defer server.Close()
-	client, err := New(Config{APIKey: "key_private", BaseURL: server.URL})
+	client, err := NewClient(Config{APIKey: "key_private", BaseURL: server.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +86,7 @@ func TestUpdateCardNoUpdateAndRefusals(t *testing.T) {
 	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound {
 		t.Fatalf("refusal: %v", err)
 	}
-	readOnly, err := New(Config{APIKey: "key_private", BaseURL: server.URL, ReadOnly: true})
+	readOnly, err := NewClient(Config{APIKey: "key_private", BaseURL: server.URL, ReadOnly: true})
 	if err != nil {
 		t.Fatal(err)
 	}

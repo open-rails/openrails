@@ -9,9 +9,9 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/controls"
+	"github.com/open-rails/openrails/internal/holds"
 	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/psphold"
 	"github.com/open-rails/openrails/internal/railresolve"
 )
 
@@ -51,7 +51,7 @@ func (f *NMIFactory) Settings(mid billing.MerchantID, scope merchants.PSPScope) 
 	}
 	if securityKey == "" {
 		// A declared account never falls back to boot rails.
-		return nil, psphold.Missing(mid.UUID(), scope.ID, scope.Key, scope.Rail, "security_key")
+		return nil, holds.PSPMissing(mid.UUID(), scope.ID, scope.Key, scope.Rail, "security_key")
 	}
 	return &config.NMIProviderSettings{
 		SecurityKey:   securityKey,

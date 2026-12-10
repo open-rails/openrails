@@ -12,16 +12,16 @@ import (
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/models"
-	btint "github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 )
 
-// Client builds merchant's Basis Theory client from cfg. Its transport writes
-// nothing while the merchant's posture is readonly, nor without postures.
-func Client(ctx context.Context, postures controls.Reader, merchantID billing.MerchantID, cfg btint.Config) (*btint.Client, error) {
+// ClientForMerchant builds merchant's Basis Theory client from cfg. Its
+// transport writes nothing while the merchant's posture is readonly, nor
+// without postures.
+func ClientForMerchant(ctx context.Context, postures controls.Reader, merchantID billing.MerchantID, cfg Config) (*Client, error) {
 	cfg.ReadOnly = cfg.ReadOnly || postures == nil || merchantID.IsZero() || postures.Posture(ctx, merchantID.UUID()).ReadOnly()
-	return btint.New(cfg)
+	return NewClient(cfg)
 }
 
 func baseURLFor(creds custodians.Credentials) string {
@@ -37,10 +37,10 @@ func baseURLFor(creds custodians.Credentials) string {
 			return u
 		}
 	}
-	return btint.DefaultBaseURL
+	return DefaultBaseURL
 }
 
-func clientFor(creds custodians.Credentials, readOnly bool) (*btint.Client, error) {
+func clientFor(creds custodians.Credentials, readOnly bool) (*Client, error) {
 	if creds.Transport != nil && !strings.EqualFold(strings.TrimSpace(creds.Environment), "test") {
 		return nil, custodians.ErrTestWireLiveRefused
 	}
@@ -48,7 +48,7 @@ func clientFor(creds custodians.Credentials, readOnly bool) (*btint.Client, erro
 	if apiKey == "" {
 		return nil, custodians.ErrCredentialRefused
 	}
-	client, err := btint.New(btint.Config{
+	client, err := NewClient(Config{
 		APIKey:    apiKey,
 		BaseURL:   baseURLFor(creds),
 		ReadOnly:  readOnly,
@@ -60,7 +60,7 @@ func clientFor(creds custodians.Credentials, readOnly bool) (*btint.Client, erro
 	return client, nil
 }
 
-func validateStoredTokenOwnership(creds custodians.Credentials, tokenID string, token *btint.CardToken) error {
+func validateStoredTokenOwnership(creds custodians.Credentials, tokenID string, token *CardToken) error {
 	if token == nil || token.ID == "" || (tokenID != "" && token.ID != tokenID) || token.Type != "card" || token.TenantID != creds.AccountID {
 		return custodians.ErrTokenOwnershipMismatch
 	}
@@ -70,7 +70,7 @@ func validateStoredTokenOwnership(creds custodians.Credentials, tokenID string, 
 	return nil
 }
 
-func validateTokenIntentOwnership(creds custodians.Credentials, intent *btint.TokenIntent) error {
+func validateTokenIntentOwnership(creds custodians.Credentials, intent *TokenIntent) error {
 	if intent == nil || intent.Type != "card" || intent.TenantID != creds.AccountID {
 		return custodians.ErrTokenOwnershipMismatch
 	}
@@ -89,7 +89,7 @@ func (c *Custodian) VerifyCredentials(ctx context.Context, creds custodians.Cred
 	}
 	tenant, err := client.TenantID(ctx)
 	if err != nil {
-		var refusal *btint.APIError
+		var refusal *APIError
 		if errors.As(err, &refusal) && (refusal.Status == http.StatusUnauthorized || refusal.Status == http.StatusForbidden) {
 			return custodians.ErrCredentialRefused
 		}
@@ -128,11 +128,11 @@ func (c *Custodian) ProvisionNetworkToken(ctx context.Context, creds custodians.
 	if err != nil {
 		return custodians.NetworkTokenResult{}, err
 	}
-	nt, err := client.CreateNetworkToken(ctx, btint.NetworkTokenRequest{
+	nt, err := client.CreateNetworkToken(ctx, NetworkTokenRequest{
 		TokenID:        methodRef,
 		IdempotencyKey: idempotencyKey,
 	})
-	if errors.Is(err, btint.ErrProviderReadOnly) {
+	if errors.Is(err, ErrProviderReadOnly) {
 		return custodians.NetworkTokenResult{}, fmt.Errorf("%w: %w", custodians.ErrProviderReadOnly, err)
 	}
 	if err != nil {
@@ -163,7 +163,7 @@ func NewDetokenizingTransport(log *slog.Logger) func(context.Context, custodians
 			}
 			token, err := client.GetToken(ctx, tokenID)
 			if err != nil {
-				if btint.IsNotFound(err) {
+				if IsNotFound(err) {
 					return nil, custodians.ErrTokenNotFound
 				}
 				return nil, err
@@ -186,7 +186,7 @@ func (c *Custodian) NewDetokenizingTransport(ctx context.Context, opts custodian
 }
 
 type detokenizingTransport struct {
-	client *btint.Client
+	client *Client
 	log    *slog.Logger
 }
 
@@ -261,21 +261,21 @@ func (t *detokenizingTransport) Placeholders(ctx context.Context, src custodians
 }
 
 func (t *detokenizingTransport) FallbackPAN(err error) bool {
-	if err == nil || btint.IsTransportAmbiguous(err) || errors.Is(err, btint.ErrProviderReadOnly) {
+	if err == nil || IsTransportAmbiguous(err) || errors.Is(err, ErrProviderReadOnly) {
 		return false
 	}
-	if _, ok := btint.IsBTProxyError(err); ok {
+	if _, ok := IsBTProxyError(err); ok {
 		return true
 	}
-	var apiErr *btint.APIError
+	var apiErr *APIError
 	return errors.As(err, &apiErr)
 }
 
 func (t *detokenizingTransport) IsPreForwardError(err error) bool {
-	if err == nil || btint.IsTransportAmbiguous(err) {
+	if err == nil || IsTransportAmbiguous(err) {
 		return false
 	}
-	_, ok := btint.IsBTProxyError(err)
+	_, ok := IsBTProxyError(err)
 	return ok
 }
 
@@ -310,7 +310,7 @@ func (t tokenCapture) InspectTokenIntent(ctx context.Context, creds custodians.C
 	}
 	intent, err := client.GetTokenIntent(ctx, tokenIntentID)
 	if err != nil {
-		if btint.IsNotFound(err) {
+		if IsNotFound(err) {
 			return custodians.InspectedTokenIntent{}, custodians.ErrTokenIntentNotFound
 		}
 		return custodians.InspectedTokenIntent{}, err
@@ -332,7 +332,7 @@ func (t tokenCapture) InspectStoredToken(ctx context.Context, creds custodians.C
 	}
 	token, err := client.GetToken(ctx, tokenID)
 	if err != nil {
-		if btint.IsNotFound(err) {
+		if IsNotFound(err) {
 			return custodians.StoredToken{}, custodians.ErrTokenNotFound
 		}
 		return custodians.StoredToken{}, err
@@ -353,14 +353,14 @@ func (t tokenCapture) ConvertTokenIntent(ctx context.Context, creds custodians.C
 	if err != nil {
 		return custodians.StoredToken{}, err
 	}
-	token, err := client.ConvertTokenIntent(ctx, req.TokenIntentID, btint.ConvertOpts{
+	token, err := client.ConvertTokenIntent(ctx, req.TokenIntentID, ConvertOpts{
 		ID:             req.ID,
 		Container:      creds.Container,
 		IdempotencyKey: req.IdempotencyKey,
 		Metadata:       req.Metadata,
 	})
 	if err != nil {
-		if btint.IsNotFound(err) {
+		if IsNotFound(err) {
 			return custodians.StoredToken{}, custodians.ErrTokenIntentNotFound
 		}
 		return custodians.StoredToken{}, err
@@ -391,16 +391,16 @@ func (c *Custodian) ConvertTokenIntent(ctx context.Context, creds custodians.Cre
 }
 
 type cardAccountUpdater struct {
-	client                   *btint.Client
+	client                   *Client
 	token, tenant, container string
 }
 
 func (u cardAccountUpdater) Update(ctx context.Context, idempotencyKey string) (custodians.AccountUpdateResult, error) {
 	res, err := u.client.UpdateCard(ctx, u.token, idempotencyKey)
-	if errors.Is(err, btint.ErrProviderReadOnly) {
+	if errors.Is(err, ErrProviderReadOnly) {
 		return custodians.AccountUpdateResult{}, fmt.Errorf("%w: %w", custodians.ErrProviderReadOnly, err)
 	}
-	var apiErr *btint.APIError
+	var apiErr *APIError
 	if errors.As(err, &apiErr) {
 		switch status := apiErr.Status; {
 		case status == http.StatusUnauthorized || status == http.StatusForbidden:
@@ -417,10 +417,10 @@ func (u cardAccountUpdater) Update(ctx context.Context, idempotencyKey string) (
 	code := strings.TrimSpace(res.ResultCode)
 	out := custodians.AccountUpdateResult{
 		ResultCode: code,
-		NoUpdate:   code == btint.AUNoUpdate,
+		NoUpdate:   code == AUNoUpdate,
 	}
-	switch btint.ClassifyAccountUpdaterResult(code) {
-	case btint.AUOutcomeUpdated:
+	switch ClassifyAccountUpdaterResult(code) {
+	case AUOutcomeUpdated:
 		t := res.NewToken
 		if t == nil || strings.TrimSpace(t.ID) == "" {
 			return out, fmt.Errorf("%w: %s carries no token", custodians.ErrAccountUpdateRefused, code)
@@ -433,9 +433,9 @@ func (u cardAccountUpdater) Update(ctx context.Context, idempotencyKey string) (
 		out.Card = btCard(t.Card)
 		out.Fingerprint = t.Fingerprint
 		out.MethodRef = t.ID
-	case btint.AUOutcomeClosed:
+	case AUOutcomeClosed:
 		out.Advice = custodians.AdviceClosed
-	case btint.AUOutcomeContactCardholder:
+	case AUOutcomeContactCardholder:
 		out.Advice = custodians.AdviceContactCardholder
 	}
 	return out, nil

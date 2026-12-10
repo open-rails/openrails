@@ -34,7 +34,7 @@ type ArmOptions struct {
 	Log       *slog.Logger
 
 	// RequireSecret loads one scoped PSP secret. On missing secret it notes the
-	// psphold; on backend error it marks the rail unavailable and logs once.
+	// holds.PSPHeld; on backend error it marks the rail unavailable and logs once.
 	RequireSecret func(ctx context.Context, key string) (string, bool)
 	// WarnOnce logs an unarmed state once per (what, merchant, subject) state.
 	WarnOnce func(ctx context.Context, what, subject, state, msg string, args ...any)

@@ -23,7 +23,6 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/abuse"
-	"github.com/open-rails/openrails/internal/psphold"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
@@ -737,7 +736,7 @@ func (r *Runner) park(ctx context.Context, logEntry *slog.Logger, stats *Stats, 
 // noted, so a change of its configuration is watched for. An incident that
 // closed meanwhile leaves a park time fixes. The first block of a merchant's
 // hold logs once.
-func (r *Runner) block(ctx context.Context, logEntry *slog.Logger, intent gen.BillingAction, h holds.Hold, recovery []byte, attempted bool, held *psphold.Held) error {
+func (r *Runner) block(ctx context.Context, logEntry *slog.Logger, intent gen.BillingAction, h holds.Hold, recovery []byte, attempted bool, held *holds.PSPHeld) error {
 	ctx, cancel := LedgerWriteContext(ctx)
 	defer cancel()
 	ctx = r.transitionContext(ctx)
@@ -756,7 +755,7 @@ func (r *Runner) block(ctx context.Context, logEntry *slog.Logger, intent gen.Bi
 	if err != nil {
 		return err
 	}
-	psphold.Note(ctx, r.Log, held)
+	holds.NotePSPHeld(ctx, r.Log, held)
 	if blocksNoted.Changed(parkKey{intent.MerchantID, h.ID.String()}, "") {
 		logEntry.WarnContext(ctx, "provider operations wait on a holding incident; it closing runs them", "incident_id", h.ID, "type", h.Type, "reason", h.Reason, "merchant_id", intent.MerchantID)
 	} else {

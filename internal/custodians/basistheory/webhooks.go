@@ -200,7 +200,7 @@ func (v *WebhookVerifier) refresh(ctx context.Context, stale *rsa.PublicKey) (*r
 			return nil, errors.New("basistheory: webhook key unavailable; it is fetched again shortly")
 		}
 		done := make(chan struct{})
-		v.fetching, v.fetchedAt = done, time.Now()
+		v.fetching, v.fetchedAt = done, time.Now() //openrails:clock webhook CDN key refetch cooldown uses monotonic wall time
 		v.mu.Unlock()
 		// The fetch serves every waiting caller, so no one caller cancels it.
 		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)

@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -24,10 +25,16 @@ import (
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
+// AccessEndedFunc records that revoking a product-access window closed the
+// customer's last live window of its product.
+type AccessEndedFunc func(ctx context.Context, txDB *db.DB, customer uuid.UUID, product billing.ProductID, subscription billing.SubscriptionID, closedAt, now time.Time, reason models.AccessRevokeReason) error
+
 type EntitlementService struct {
-	db    *db.DB
-	clock clockwork.Clock
-	Log   *slog.Logger
+	destructiveAdmissions *destructive.Admissions
+	onAccessEnded         AccessEndedFunc
+	db                    *db.DB
+	clock                 clockwork.Clock
+	Log                   *slog.Logger
 }
 
 func NewEntitlementService(db *db.DB, clocks ...clockwork.Clock) *EntitlementService {

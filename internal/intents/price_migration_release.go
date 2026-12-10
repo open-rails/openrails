@@ -13,9 +13,9 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/holds"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/providerposture"
-	"github.com/open-rails/openrails/internal/psphold"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
@@ -172,7 +172,7 @@ func (h *PriceMigrationReleaseHandler) Verify(ctx context.Context, intent gen.Bi
 }
 
 func isPSPHeld(err error) bool {
-	_, ok := psphold.As(err)
+	_, ok := holds.AsPSPHeld(err)
 	return ok
 }
 

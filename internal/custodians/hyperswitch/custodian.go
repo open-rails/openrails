@@ -1,6 +1,7 @@
-// Package hyperswitch provides the concrete custodian adapter for HyperSwitch,
+// Package hyperswitch provides the concrete custodian adapter and token-only
+// HTTP client for the operator's fixed HyperSwitch custody deployment,
 // including policy binding freezing, proxy charging, session card capture, and
-// card removal.
+// card removal. It never requests raw card data and never submits a card number.
 package hyperswitch
 
 import (
@@ -14,7 +15,6 @@ import (
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/models"
-	hsint "github.com/open-rails/openrails/internal/integrations/hyperswitch"
 	"github.com/open-rails/openrails/internal/merchants"
 )
 
@@ -46,27 +46,27 @@ func New(deps ...Deps) *Custodian {
 	}
 }
 
-// Client builds the client of one merchant-owned HyperSwitch custodian from
-// its configuration. Its transport writes nothing while the owner's posture is
-// readonly, nor without postures.
-func Client(ctx context.Context, cfg *billing.Config, postures controls.Reader, owner billing.MerchantID, custodian merchants.CustodianScope) (*hsint.Client, error) {
+// ClientForCustodian builds the client of one merchant-owned HyperSwitch
+// custodian from its configuration. Its transport writes nothing while the
+// owner's posture is readonly, nor without postures.
+func ClientForCustodian(ctx context.Context, cfg *billing.Config, postures controls.Reader, owner billing.MerchantID, custodian merchants.CustodianScope) (*Client, error) {
 	if cfg == nil || cfg.HyperSwitch == (billing.HyperSwitchConfig{}) || owner.IsZero() || custodian.ID == uuid.Nil || custodian.Kind != models.CustodianHyperSwitch || custodian.Environment == config.ClassLive && config.HyperSwitchFixture(cfg) {
-		return nil, hsint.ErrBinding
+		return nil, ErrBinding
 	}
 	parsed, err := custodians.ParseSettings(custodian.Kind, custodian.Settings)
 	if err != nil {
-		return nil, hsint.ErrBinding
+		return nil, ErrBinding
 	}
 	apiKey := custodian.Secret(custodians.SecretAPIKey)
 	if apiKey == "" {
-		return nil, hsint.ErrUnavailable
+		return nil, ErrUnavailable
 	}
 	readOnly := postures == nil || owner.IsZero() || postures.Posture(ctx, owner.UUID()).ReadOnly()
-	return hsint.New(hsint.Config{
+	return NewClient(Config{
 		BaseURL:    cfg.HyperSwitch.APIBaseURL,
 		MerchantID: custodian.AccountID,
 		ProfileID:  parsed.ProfileID,
-		APIKey:     hsint.Secret(apiKey),
+		APIKey:     Secret(apiKey),
 		ReadOnly:   readOnly,
 	})
 }

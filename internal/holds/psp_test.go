@@ -1,4 +1,4 @@
-package psphold
+package holds
 
 import (
 	"context"
@@ -15,8 +15,8 @@ import (
 )
 
 func clearAllLocalHolds() {
-	held.Range(func(k, _ any) bool {
-		held.Delete(k)
+	pspHeld.Range(func(k, _ any) bool {
+		pspHeld.Delete(k)
 		return true
 	})
 }
@@ -27,7 +27,7 @@ func TestOpenHeldMerchantsReturnsDBBackedHoldsWhenLocalMapEmpty(t *testing.T) {
 
 	m1, m2 := uuid.New(), uuid.New()
 	var gotTypes []string
-	got, err := openHeldMerchants(context.Background(), func(_ context.Context, arg gen.ListOpenHoldingIncidentsParams) ([]gen.BillingIncident, error) {
+	got, err := openHeldPSPMerchants(context.Background(), func(_ context.Context, arg gen.ListOpenHoldingIncidentsParams) ([]gen.BillingIncident, error) {
 		gotTypes = arg.Types
 		require.Equal(t, uuid.Nil, arg.AfterID)
 		require.Equal(t, int32(heldIncidentsPage), arg.RowLimit)
@@ -40,7 +40,7 @@ func TestOpenHeldMerchantsReturnsDBBackedHoldsWhenLocalMapEmpty(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, []string{incidents.HoldPSPCredentials}, gotTypes)
-	require.Empty(t, Merchants(), "local sync.Map stays empty")
+	require.Empty(t, HeldPSPMerchants(), "local sync.Map stays empty")
 	require.ElementsMatch(t, []uuid.UUID{m1, m2}, got)
 }
 
@@ -51,12 +51,12 @@ func TestOpenHeldMerchantsMergesLocalAndPaginatesDB(t *testing.T) {
 	localMerchant := uuid.New()
 	localPSP := uuid.New()
 	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
-	Note(context.Background(), discard, Missing(localMerchant, localPSP, "primary", "stripe", "api_key"))
+	NotePSPHeld(context.Background(), discard, PSPMissing(localMerchant, localPSP, "primary", "stripe", "api_key"))
 
 	remoteMerchant := uuid.New()
 	lastOfFirstPage := uuid.New()
 	calls := 0
-	got, err := openHeldMerchants(context.Background(), func(_ context.Context, arg gen.ListOpenHoldingIncidentsParams) ([]gen.BillingIncident, error) {
+	got, err := openHeldPSPMerchants(context.Background(), func(_ context.Context, arg gen.ListOpenHoldingIncidentsParams) ([]gen.BillingIncident, error) {
 		calls++
 		if calls == 1 {
 			require.Equal(t, uuid.Nil, arg.AfterID)
@@ -86,10 +86,10 @@ func TestOpenHeldMerchantsReturnsLocalHoldsOnDBError(t *testing.T) {
 
 	localMerchant := uuid.New()
 	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
-	Note(context.Background(), discard, Missing(localMerchant, uuid.New(), "primary", "nmi", "security_key"))
+	NotePSPHeld(context.Background(), discard, PSPMissing(localMerchant, uuid.New(), "primary", "nmi", "security_key"))
 
 	wantErr := errors.New("db unavailable")
-	got, err := openHeldMerchants(context.Background(), func(_ context.Context, _ gen.ListOpenHoldingIncidentsParams) ([]gen.BillingIncident, error) {
+	got, err := openHeldPSPMerchants(context.Background(), func(_ context.Context, _ gen.ListOpenHoldingIncidentsParams) ([]gen.BillingIncident, error) {
 		return nil, wantErr
 	})
 	require.ErrorIs(t, err, wantErr)

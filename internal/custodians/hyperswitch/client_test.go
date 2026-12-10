@@ -14,7 +14,7 @@ func TestCallErrorClassification(t *testing.T) {
 		t.Helper()
 		srv := httptest.NewServer(handler)
 		t.Cleanup(srv.Close)
-		c, err := New(Config{
+		c, err := NewClient(Config{
 			BaseURL:    srv.URL,
 			MerchantID: "m_1",
 			ProfileID:  "p_1",
@@ -83,7 +83,7 @@ func TestDeleteMethodTreats404AsNotFound(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c, err := New(Config{BaseURL: srv.URL, MerchantID: "m_1", ProfileID: "p_1", APIKey: "secret"})
+	c, err := NewClient(Config{BaseURL: srv.URL, MerchantID: "m_1", ProfileID: "p_1", APIKey: "secret"})
 	require.NoError(t, err)
 	require.NoError(t, c.DeleteMethod(t.Context(), "pm_ok"))
 	require.ErrorIs(t, c.DeleteMethod(t.Context(), "pm_gone"), ErrNotFound)
