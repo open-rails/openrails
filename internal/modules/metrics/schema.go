@@ -232,6 +232,14 @@ func SchemaFor(includeOps bool) SchemaDoc {
 			},
 		},
 		{
+			Intent: "dunning recovery ROI: subscriptions saved and revenue recovered by recovery channel",
+			Query: Query{
+				Measures: []string{"recovered_subscriptions", "recovered_revenue"},
+				By:       []string{"recovered_by"},
+				Range:    &QueryRange{Last: "30d"},
+			},
+		},
+		{
 			Intent: "missed rebills by why they were missed",
 			Query: Query{
 				Measures: []string{"rebills"},

@@ -103,18 +103,18 @@ function HeatGrid({
   colClassName?: string
 }) {
   return (
-    <table className="w-full border-separate border-spacing-0.5 text-[0.6875rem] tabular-nums">
+    <table className="w-full border-separate border-spacing-0.5 text-[0.6875rem] leading-tight tabular-nums">
       <thead className={stickyHeader ? "sticky top-0 z-10 bg-card" : undefined}>
         <tr>
           <th
-            className={`sticky left-0 ${stickyHeader ? "z-20" : "z-10"} bg-card pr-2 text-left font-medium whitespace-nowrap text-muted-foreground`}
+            className={`sticky left-0 ${stickyHeader ? "z-20" : "z-10"} bg-card py-0.5 pr-2 text-left font-medium whitespace-nowrap text-muted-foreground`}
           >
             {corner}
           </th>
           {columns.map((col) => (
             <th
               key={col.key}
-              className={`${colClassName} ${stickyHeader ? "bg-card px-1 whitespace-nowrap" : ""} text-center font-medium text-muted-foreground`}
+              className={`${colClassName} ${stickyHeader ? "bg-card px-1 whitespace-nowrap" : ""} py-0.5 text-center font-medium text-muted-foreground`}
             >
               {col.label}
             </th>
@@ -124,7 +124,7 @@ function HeatGrid({
       <tbody>
         {rows.map((row) => (
           <tr key={row.key}>
-            <th className="sticky left-0 z-10 bg-card pr-2 text-left font-medium whitespace-nowrap">
+            <th className="sticky left-0 z-10 bg-card py-0.5 pr-2 text-left font-medium whitespace-nowrap">
               {row.header}
             </th>
             {row.cells.map((cell) =>
@@ -136,7 +136,7 @@ function HeatGrid({
                   data-matrix-cell={cell.cellAttr}
                   data-cohort-gated="true"
                   title={cell.title}
-                  className="rounded-sm bg-muted/60 px-1 py-1 text-center text-muted-foreground"
+                  className="rounded-sm bg-muted/60 px-1 py-0.5 text-center text-muted-foreground"
                 >
                   {cell.text}
                 </td>
@@ -145,7 +145,7 @@ function HeatGrid({
                   key={cell.key}
                   data-matrix-cell={cell.cellAttr}
                   title={cell.title}
-                  className="rounded-sm px-1 py-1 text-center"
+                  className="rounded-sm px-1 py-0.5 text-center"
                   style={heatCellStyle(cell.share ?? 0)}
                 >
                   {cell.text}
@@ -202,7 +202,7 @@ export function CohortViz({
   const hasUndated = undatedPSPs(result).length > 0
   return (
     <div
-      className="flex h-full flex-col gap-2"
+      className="flex h-full flex-col gap-1.5"
       data-unknown-from={result.known_through ?? undefined}
     >
       {basisAt >= 0 ? (
@@ -310,9 +310,12 @@ export function CohortViz({
                     }
                   />
                 ) : (
-                  <div className="overflow-x-auto">
-                    <HeatGrid corner="Cohort" columns={columns} rows={rows} />
-                  </div>
+                  <HeatGrid
+                    corner="Cohort"
+                    columns={columns}
+                    rows={rows}
+                    stickyHeader
+                  />
                 )}
               </section>
             )

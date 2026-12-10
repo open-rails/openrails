@@ -44,7 +44,6 @@ import {
   Headline,
   ProductList,
   useDrawn,
-  useEntrance,
 } from "./shared"
 
 export function better(
@@ -192,7 +191,6 @@ const Sparkline = React.memo(function Sparkline({
   series: { key: string; color: string }[]
   thresholds?: MetricsThreshold[]
 }) {
-  const [entering, entered] = useEntrance()
   const config = buildChartConfig(series)
   const domain = React.useMemo<[number, number] | [number, "auto"]>(() => {
     if (thresholds.length > 0) return [0, "auto"]
@@ -246,8 +244,7 @@ const Sparkline = React.memo(function Sparkline({
             dot={false}
             activeDot={false}
             connectNulls
-            isAnimationActive={entering}
-            onAnimationEnd={entered}
+            isAnimationActive={false}
           />
         ))}
       </LineChart>

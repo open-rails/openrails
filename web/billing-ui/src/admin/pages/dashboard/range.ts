@@ -168,9 +168,24 @@ export interface CalendarRange {
 export type DashboardRange = { preset: string } | CalendarRange
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/
+const RELATIVE_RANGE = /^([1-9]\d*)([dwmy])$/
+const RELATIVE_MAX: Record<string, number> = {
+  d: 3650,
+  w: 520,
+  m: 120,
+  y: 10,
+}
 
 const validDate = (s: string | null): s is string =>
   !!s && DATE.test(s) && !Number.isNaN(Date.parse(`${s}T00:00:00Z`))
+
+const validRelativeRange = (s: string | null): s is string => {
+  if (!s) return false
+  const m = RELATIVE_RANGE.exec(s)
+  if (!m) return false
+  const count = Number(m[1])
+  return count >= 1 && count <= RELATIVE_MAX[m[2]]
+}
 
 export function rangeFromParams(params: URLSearchParams): DashboardRange {
   const from = params.get("from")
@@ -178,12 +193,10 @@ export function rangeFromParams(params: URLSearchParams): DashboardRange {
   if (validDate(from) && validDate(to)) {
     return from <= to ? { from, to } : { from: to, to: from }
   }
-  const preset = params.get("range")
-  return {
-    preset: RANGE_PRESETS.some((p) => p.value === preset)
-      ? preset!
-      : DEFAULT_PRESET,
-  }
+  const raw = params.get("range")?.trim() ?? null
+  if (RANGE_PRESETS.some((p) => p.value === raw)) return { preset: raw! }
+  if (validRelativeRange(raw)) return { preset: raw }
+  return { preset: DEFAULT_PRESET }
 }
 
 // withRange is params showing range; the default preset leaves no trace.

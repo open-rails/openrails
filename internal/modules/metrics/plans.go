@@ -84,20 +84,21 @@ func compileExpansion(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt
 
 // planPrices is each price's plan (id, plan): its product and price keys
 // (product:price), a price's revisions one plan. A provider's price on the
-// terms of another of its product is a variant of that one's plan, sold
-// through another PSP: the plan of the merchant's own price on those terms,
-// else of the first provider price on them by key. The dashboard profile's
-// plan count (GetDashboardProfile) counts the same plans.
+// terms of a merchant-owned price of its product is a variant of that plan,
+// sold through another PSP. Provider-owned prices with no merchant-owned price
+// on those terms keep their own plan key so subscribers on one PSP are never
+// relabeled under another PSP's price alphabetically.
 func planPrices(m string) string {
 	return `SELECT p.id, split_part(r.public_id, ':', 1) || ':' || split_part(r.public_id, ':', 2) AS plan
   FROM billing.prices p
   CROSS JOIN LATERAL (
     SELECT o.public_id FROM billing.prices o
     WHERE o.merchant_id = p.merchant_id AND o.product_id = p.product_id
-      AND (o.id = p.id OR p.provider_owned AND o.currency = p.currency AND o.amount = p.amount
+      AND (o.id = p.id OR (p.provider_owned AND NOT o.provider_owned
+        AND o.currency = p.currency AND o.amount = p.amount
         AND o.billing_interval_hours IS NOT DISTINCT FROM p.billing_interval_hours
         AND o.billing_interval_months IS NOT DISTINCT FROM p.billing_interval_months
-        AND o.quantity IS NOT DISTINCT FROM p.quantity)
+        AND o.quantity IS NOT DISTINCT FROM p.quantity))
     ORDER BY o.provider_owned, o.key, o.revision LIMIT 1
   ) r
   WHERE p.merchant_id = ` + m

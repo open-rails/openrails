@@ -69,7 +69,7 @@ const MEASURE_INFO: Record<string, string> = {
   mrr_movements:
     "Net MRR change across new, expansion, reactivation, contraction, and churn.",
   net_expansion_mrr:
-    "Net MRR change from upgrades, downgrades, and seat or price changes.",
+    "Net MRR change among existing paying customers from plan upgrades, downgrades, added or canceled subscriptions, and seat or price changes.",
   entry_arpa: "Average starting MRR per new customer, excluding reactivations.",
   entries: "New customers by starting plan, excluding reactivations.",
   plan_move_rate:
@@ -86,7 +86,13 @@ const MEASURE_INFO: Record<string, string> = {
     "Share of starting subscribers who stopped paying in the window.",
   first_try_rebill_approval_rate:
     "Share of attempted renewals approved on the first try.",
-  rebill_rate: "Share of due and closed renewals that were paid.",
+  rebill_rate: "Share of due renewals that were paid.",
+  dunning_recovery_rate:
+    "Share of failed or missed renewals collected by dunning.",
+  recovered_subscriptions:
+    "Distinct subscriptions saved by dunning recovery in the window.",
+  recovered_revenue:
+    "Settled revenue collected from renewals recovered after a failed or missed first try.",
   authorization_rate: "Share of issuer-answered charges that were approved.",
   issuer_discretion_decline_rate:
     "Share of issuer-answered charges declined by the bank.",

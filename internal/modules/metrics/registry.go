@@ -984,6 +984,8 @@ var rebillCyclesWith = `rebill_attempts AS (
 			any_value(x.source) FILTER (WHERE x.rn = x.won_rn) AS won_source,
 			any_value(x.attempted_at) FILTER (WHERE x.rn = x.won_rn) AS won_at,
 			any_value(x.payment_method_id) FILTER (WHERE x.rn = x.won_rn) AS won_payment_method_id,
+			any_value(x.amount) FILTER (WHERE x.rn = x.won_rn) AS won_amount,
+			any_value(x.payment_id) FILTER (WHERE x.rn = x.won_rn) AS won_payment_id,
 			min(x.won_rn)::bigint AS won_ordinal
 		FROM (
 			SELECT r.*,
@@ -992,7 +994,7 @@ var rebillCyclesWith = `rebill_attempts AS (
 			FROM (
 				SELECT a.merchant_id, a.subscription_id, a.renewal_due_at, a.id, a.psp_id, a.rail, a.owner,
 					a.outcome, a.decline_cause, a.reason, a.attempted_at, a.card_brand, a.card_bin,
-					a.token_type, a.currency, a.kind, a.source, a.payment_method_id,
+					a.token_type, a.amount, a.currency, a.kind, a.source, a.payment_method_id, a.payment_id,
 					` + networkTransactionID("a") + ` AS transaction_link,
 					row_number() OVER (PARTITION BY a.subscription_id, a.renewal_due_at ORDER BY a.attempted_at, a.id) AS rn
 				FROM billing.payment_attempts a
@@ -1016,11 +1018,12 @@ var rebillCyclesWith = `rebill_attempts AS (
 var rebillCycles = fmt.Sprintf(`(SELECT d.merchant_id, d.subscription_id,
 		COALESCE(pa.first_psp_id, s.psp_id) AS psp_id, COALESCE(pa.first_rail, s.rail) AS rail,
 		COALESCE(pa.first_owner, s.collection_policy) AS owner, d.due_at,
-		COALESCE(pa.cur_currency, v.from_currency, s.terms_currency, pr.currency) AS currency,
+		COALESCE(pa.cur_currency, wp.currency, v.from_currency, s.terms_currency, pr.currency) AS currency,
 		m.missed_at, m.miss_reason,
 		pa.first_outcome AS first_attempt_outcome, pa.first_cause, pa.first_reason, pa.first_at,
 		pa.first_card_brand, pa.first_card_bin, pa.first_token_type, pa.first_transaction_link,
 		pa.won_id, pa.won_kind, pa.won_source, pa.won_at, pa.won_payment_method_id, pa.won_ordinal,
+		CASE WHEN pa.won_id IS NOT NULL THEN COALESCE(wp.amount, NULLIF(pa.won_amount, 0), s.terms_amount, pr.amount * GREATEST(COALESCE(s.quantity, 1), 1), 0)::bigint END AS won_amount,
 		CASE WHEN s.deleted_at IS NULL THEN s.canceled_at END AS canceled_at,
 		CASE WHEN s.deleted_at IS NULL THEN s.product_id END AS product_id
 		FROM rebill_attempts pa
@@ -1030,6 +1033,7 @@ var rebillCycles = fmt.Sprintf(`(SELECT d.merchant_id, d.subscription_id,
 			COALESCE(pa.due_at, m.due_at) AS due_at) d
 		JOIN billing.subscriptions s ON s.merchant_id = d.merchant_id AND s.id = d.subscription_id
 		LEFT JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
+		LEFT JOIN billing.payments wp ON wp.merchant_id = d.merchant_id AND wp.id = pa.won_payment_id
 		LEFT JOIN LATERAL (SELECT c.from_currency FROM billing.subscription_changes c
 			WHERE pa.cur_currency IS NULL AND c.merchant_id = d.merchant_id AND c.subscription_id = d.subscription_id
 				AND c.kind = 'terms' AND c.to_due_at > d.due_at
@@ -1044,7 +1048,7 @@ var rebillCycles = fmt.Sprintf(`(SELECT d.merchant_id, d.subscription_id,
 			ELSE 'not_attempted' END::text,
 		NULL::text, NULL::text, NULL::text, NULL::timestamptz,
 		NULL::text, NULL::text, NULL::text, NULL::text,
-		NULL::uuid, NULL::text, NULL::text, NULL::timestamptz, NULL::uuid, NULL::bigint,
+		NULL::uuid, NULL::text, NULL::text, NULL::timestamptz, NULL::uuid, NULL::bigint, NULL::bigint,
 		s.canceled_at, s.product_id
 		FROM billing.subscriptions s
 		JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
@@ -1069,7 +1073,7 @@ var rebillCycles = fmt.Sprintf(`(SELECT d.merchant_id, d.subscription_id,
 var rebillCyclesFrom = `(SELECT c.merchant_id, c.subscription_id, c.psp_id, c.rail, c.owner, c.due_at, c.currency, c.missed_at, c.miss_reason,
 		c.first_attempt_outcome, c.first_cause, c.first_reason, c.first_at,
 		c.first_card_brand, c.first_card_bin, c.first_token_type, c.first_transaction_link,
-		c.won_at, c.won_ordinal,
+		c.won_at, c.won_ordinal, c.won_amount,
 		(c.missed_at IS NOT NULL OR COALESCE(c.first_attempt_outcome <> 'approved', false)) AS first_failed,
 		CASE WHEN c.missed_at IS NOT NULL THEN 'missed'
 			WHEN c.first_attempt_outcome IS NULL THEN 'pending'
@@ -1121,14 +1125,12 @@ const rebillNumberJoin = `LEFT JOIN LATERAL (
 // incidentGroup sorts open incidents into what they mean for the merchant.
 var incidentGroup = `CASE WHEN f.type IN (` + quoted([]string{
 	incidents.AccessMissing,
-	incidents.DriftStillBillingCanceled,
 	incidents.DriftUnlinkedSchedule,
-}) + `) THEN 'orphaned'
+}) + `) OR (f.type = '` + incidents.DriftStillBillingCanceled + `' AND COALESCE(f.evidence->'local'->>'has_active_access', 'false') <> 'true') THEN 'orphaned'
 	WHEN f.type IN (` + quoted([]string{
 	incidents.AccessUnjustified,
 	incidents.AccessRefunded,
-	incidents.DriftProviderEnded,
-}) + `) THEN 'freeloader'
+}) + `) OR (f.type = '` + incidents.DriftProviderEnded + `' AND COALESCE(f.evidence->'local'->>'has_active_access', 'true') = 'true') THEN 'freeloader'
 	WHEN f.type IN (` + quoted([]string{incidents.DriftDuplicateBilling}) + `) THEN 'duplicate_coverage'
 	ELSE 'other' END`
 
@@ -1213,13 +1215,20 @@ var renewalsFrom = `billing.subscriptions s
 		JOIN billing.prices ppr ON ppr.merchant_id = s.merchant_id AND ppr.id = s.price_id
 		JOIN billing.subscription_items si ON si.merchant_id = s.merchant_id AND si.subscription_id = s.id AND si.removed_at IS NULL AND si.price_id IS NOT NULL
 		JOIN billing.prices pr ON pr.merchant_id = si.merchant_id AND pr.id = si.price_id
+		LEFT JOIN billing.provider_schedules ps ON ps.merchant_id = s.merchant_id AND ps.psp_id = s.psp_id AND ps.rail_subscription_key = s.rail_subscription_key AND ps.status IN ('active', 'past_due')
+		CROSS JOIN LATERAL (SELECT COALESCE(
+			CASE WHEN s.current_period_ends_at > @as_of THEN s.current_period_ends_at END,
+			CASE WHEN s.terms_due_at > @as_of THEN s.terms_due_at END,
+			CASE WHEN ps.next_billing_at > @as_of THEN ps.next_billing_at END,
+			CASE WHEN sm.ends_at > @as_of THEN sm.ends_at END
+		) AS due_at) nd
 		CROSS JOIN LATERAL ` + mrrhistory.PriceCycleSQL("ppr") + ` cy
 		CROSS JOIN LATERAL generate_series(0, CASE
-			WHEN cy.months > 0 THEN floor(EXTRACT(EPOCH FROM @to - s.current_period_ends_at) / (cy.months * 2419200))::integer
-			WHEN cy.hours > 0 THEN floor(EXTRACT(EPOCH FROM @to - s.current_period_ends_at) / (cy.hours * 3600))::integer
+			WHEN cy.months > 0 THEN floor(EXTRACT(EPOCH FROM @to - nd.due_at) / (cy.months * 2419200))::integer
+			WHEN cy.hours > 0 THEN floor(EXTRACT(EPOCH FROM @to - nd.due_at) / (cy.hours * 3600))::integer
 			ELSE 0 END) AS g(k)
-		CROSS JOIN LATERAL (SELECT g.k, CASE WHEN cy.months > 0 THEN ((s.current_period_ends_at AT TIME ZONE 'UTC') + make_interval(months => cy.months * g.k)) AT TIME ZONE 'UTC'
-			ELSE s.current_period_ends_at + make_interval(hours => COALESCE(cy.hours, 0) * g.k) END AS due_at) d
+		CROSS JOIN LATERAL (SELECT g.k, CASE WHEN cy.months > 0 THEN ((nd.due_at AT TIME ZONE 'UTC') + make_interval(months => cy.months * g.k)) AT TIME ZONE 'UTC'
+			ELSE nd.due_at + make_interval(hours => COALESCE(cy.hours, 0) * g.k) END AS due_at) d
 		LEFT JOIN LATERAL (SELECT si.pending_price_id AS price_id, si.pending_quantity AS quantity, si.pending_remove AS removed WHERE si.pending_effective_at <= d.due_at) sc ON true
 		LEFT JOIN renewal_migration_moves mv ON si.is_primary AND mv.subscription_id = s.id AND mv.effective_at <= d.due_at
 		LEFT JOIN billing.prices np ON np.merchant_id = si.merchant_id AND np.id = COALESCE(sc.price_id, mv.price_id)`
@@ -1227,9 +1236,9 @@ var renewalsFrom = `billing.subscriptions s
 // monthSeconds is a month's seconds, 30.4375 days: a forecast's month.
 const monthSeconds = "2629800.0"
 
-// renewalsWhere admits a subscription adding MRR whose period ends after the
-// query's instant and whose MRR has not ended by it.
-var renewalsWhere = `s.deleted_at IS NULL AND sm.mrr > 0 AND s.current_period_ends_at > @as_of AND (sm.ends_at IS NULL OR sm.ends_at > @as_of)
+// renewalsWhere admits a subscription adding MRR with a renewal due or
+// scheduled end after the query's instant and whose MRR has not ended by it.
+var renewalsWhere = `s.deleted_at IS NULL AND sm.mrr > 0 AND nd.due_at > @as_of AND (sm.ends_at IS NULL OR sm.ends_at > @as_of)
 		AND NOT ` + moneyutil.ExcludedTestPSP("s.merchant_id", "s.psp_id")
 
 // renewalNet is what a renewal item will charge as scheduled: none at or after
@@ -1445,9 +1454,9 @@ var declared = []Measure{
 		Formula:     "1 - (1 - customers of the base lost to a failed payment in the window / the base)^(1 / months in the window), the window and base expected_cancel_rate's",
 		Dims:        []string{"currency", "product_id", "product_group"}},
 	{Name: "expected_rebill_rate", Class: ClassRatio, Unit: "ratio", Direction: UpIsGood, Prior: true,
-		Num: "rebills", NumSlice: Slice{"outcome": {"approved", "recovered"}}, Den: "rebills", DenSlice: Slice{"outcome": {"approved", "recovered", "lost"}},
-		Description: "the share of renewals expected_renewal_revenue assumes are paid: rebill_rate (collected after retries / closed renewals) over renewals due in the three months before the range, each as of the window's end; null when none of them closed, and the forecast then reads expected_involuntary_rate; the result's column names those months (period)",
-		Formula:     "rebills(approved, recovered) / rebills(approved, recovered, lost), due in the three months before the range",
+		Num: "rebills", NumSlice: Slice{"outcome": {"approved", "recovered"}}, Den: "rebills", DenSlice: Slice{"outcome": {"approved", "recovered", "lost", "open"}},
+		Description: "the share of renewals expected_renewal_revenue assumes are paid: rebill_rate (collected / due renewals) over renewals due in the three months before the range, each as of the window's end; null when none came due, and the forecast then reads expected_involuntary_rate; the result's column names those months (period)",
+		Formula:     "rebills(approved, recovered) / rebills(approved, recovered, lost, open), due in the three months before the range",
 		Dims:        []string{"currency", "rail", "psp", "owner", "product_id", "product_group"}},
 	{Name: "expected_renewal_revenue", Class: ClassAdditive, Family: FamForecast, Money: true, Unit: UnitMoney, Direction: UpIsGood,
 		Description: "the cash existing subscribers' renewals in the range are expected to bring, new sales left out: renewals_due less scheduled_renewal_loss, each renewal kept at (1 - expected_cancel_rate) to the power of the months until it and paid at expected_rebill_rate (else 1 - expected_involuntary_rate) to the power of its number (the first 1); null without a rate's history. Not a standard measure: its assumptions are those, so show them beside it",
@@ -1619,14 +1628,24 @@ var declared = []Measure{
 		Description: "renewals whose first attempt was approved / renewals with a first attempt, by the period that came due; a missed renewal is rebills by miss_reason",
 		Formula:     "rebills(first_outcome approved) / rebills(first_outcome approved, declined, refused, error)"},
 	{Name: "rebill_rate", Class: ClassRatio, Unit: "ratio", Direction: UpIsGood,
-		Num: "rebills", NumSlice: Slice{"outcome": {"approved", "recovered"}}, Den: "rebills", DenSlice: Slice{"outcome": {"approved", "recovered", "lost"}},
-		Description: "collected / closed rebill cycles: the share of renewals that came due and were paid",
-		Formula:     "rebills(approved, recovered) / rebills(approved, recovered, lost)"},
+		Num: "rebills", NumSlice: Slice{"outcome": {"approved", "recovered"}}, Den: "rebills", DenSlice: Slice{"outcome": {"approved", "recovered", "lost", "open"}},
+		Description: "collected / due rebill cycles: the share of renewals that came due in the range and were paid (cycles still in dunning stay in the denominator to avoid right-censoring inflation)",
+		Formula:     "rebills(approved, recovered) / rebills(approved, recovered, lost, open)"},
 	{Name: "dunning_recovery_rate", Class: ClassRatio, Unit: "ratio", Direction: UpIsGood,
 		Num: "rebills", NumSlice: Slice{"outcome": {"recovered"}},
-		Den: "rebills", DenSlice: Slice{"outcome": {"recovered", "lost"}, "first_outcome": {"declined", "refused", "error", "missed"}},
-		Description: "collected / closed cycles whose first rebill failed or was missed",
-		Formula:     "rebills(recovered) / rebills(recovered, lost with first_outcome declined, refused, error or missed)",
+		Den: "rebills", DenSlice: Slice{"outcome": {"recovered", "lost", "open"}, "first_outcome": {"declined", "refused", "error", "missed"}},
+		Description: "recovered / failed rebill cycles: the share of cycles whose first rebill failed or was missed that were subsequently collected (cycles still in dunning stay in the denominator to avoid right-censoring inflation)",
+		Formula:     "rebills(recovered) / rebills(recovered, lost, open with first_outcome declined, refused, error or missed)",
+		Dims:        cycleDims},
+	{Name: "recovered_subscriptions", Class: ClassDistinct, Family: FamRebillCycles, Unit: "count", Direction: UpIsGood,
+		Description: "distinct subscriptions saved by dunning recovery in the range (subscriptions with at least one recovered rebill cycle); sliceable by recovered_by (dunning_retry, customer_retry, updated_card, late_provider_charge)",
+		Formula:     "COUNT(DISTINCT subscription_id) over recovered rebill cycles",
+		Agg:         distinct(`cy.subscription_id`, `cy.won_at <= @to AND cy.first_failed`),
+		Dims:        cycleDims},
+	{Name: "recovered_revenue", Class: ClassAdditive, Family: FamRebillCycles, Money: true, Unit: UnitMoney, Direction: UpIsGood,
+		Description: "settled revenue saved by dunning recovery in the range: sum of settled amounts on recovered rebill cycles (renewals that failed or were missed on the first try and were later paid); sliceable by currency, rail, psp, owner, and recovered_by",
+		Formula:     "SUM(settled amount) over recovered rebill cycles",
+		Agg:         sum(`cy.won_amount`, `cy.won_at <= @to AND cy.first_failed`),
 		Dims:        cycleDims},
 	{Name: "credits_sold", Class: ClassAdditive, Family: FamCreditsSold, Money: true, Unit: UnitMoney, Direction: UpIsGood,
 		Description: "money paid for prepaid wallet grants (cash in, in the currency paid), deferred until spent or lapsed; NOT recognized revenue until then",

@@ -319,7 +319,7 @@ func consolidatedMeasures(t *testing.T) {
 	require.Equal(t, map[string]int64{"open": 1}, split(t, query([]string{"rebills"}, inDunning, "outcome"), "outcome", "rebills"))
 	require.Equal(t, map[string]int64{"missed": 1}, split(t, query([]string{"rebills"}, inDunning, "first_outcome"), "first_outcome", "rebills"))
 	open := only(t, query([]string{"rebills", "rebill_rate", "first_try_rebill_approval_rate"}, inDunning))
-	require.Nil(t, open["rebill_rate"], "no renewal has closed")
+	require.InDelta(t, 0.0, fraction(t, open["rebill_rate"]), 1e-12, "an open uncollected renewal counts in the denominator without right-censoring")
 	require.Nil(t, open["first_try_rebill_approval_rate"], "a missed renewal had no first attempt")
 	require.Equal(t, map[string]int64{"lost": 1}, split(t, query([]string{"rebills"}, closed, "outcome"), "outcome", "rebills"))
 	lost := only(t, query([]string{"rebill_rate", "dunning_recovery_rate"}, closed))
