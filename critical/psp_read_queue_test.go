@@ -254,7 +254,7 @@ func TestPSPReadRows(t *testing.T) {
 		require.Equal(t, 1, c.count(t, "psp_reads", "subscription_id = $2 AND reasons = '{unverified}' AND last_error IS NULL AND due_at > $3 AND due_at <= $4",
 			id, now, now.Add(time.Hour)), "its verification alone, due within the hour")
 		require.EqualValues(t, 1, connectionQueued(t, c.a, "nmi"))
-		require.Zero(t, readOf(t, c, "nmi").CatchUp.Queued, "no import or Read now waits")
+		require.EqualValues(t, 1, readOf(t, c, "nmi").CatchUp.Queued, "the catch-up counts the verification as Connections does: no import or Read now waits")
 	})
 
 	t.Run("OR-J15-S136/a-held-psps-read-queued-for-three-reasons-counts-once", func(t *testing.T) {

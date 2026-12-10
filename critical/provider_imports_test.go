@@ -58,7 +58,10 @@ func TestProviderImports(t *testing.T) {
 		nmi = readOf(t, c, "nmi")
 		require.Equal(t, int64(2), nmi.CatchUp.Read)
 		require.Equal(t, int64(2), nmi.CatchUp.Total)
-		require.Zero(t, nmi.CatchUp.Queued)
+		// Neither schedule has a charge that dates its period: each stays
+		// queued for its verification alone, which the catch-up counts.
+		require.EqualValues(t, 2, nmi.CatchUp.Queued)
+		require.Equal(t, 2, c.count(t, "psp_reads", "reasons = '{unverified}'"))
 		require.Nil(t, nmi.CatchUp.FinishesAt, "nothing is left to read")
 		eventually(t, func() bool { return readOf(t, c, "nmi").DailyRead.Through != nil }, 2*time.Minute, 100*time.Millisecond,
 			"the history read marks where the daily read begins")
