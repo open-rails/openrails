@@ -613,7 +613,7 @@ func TestComputeCustomerAccess_BookHistoryAndImports(t *testing.T) {
 		now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 		priorStart := time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)
 		priorEnd := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC) // ended 12h ago
-		curStart := time.Date(2026, 12, 9, 18, 0, 0, 0, time.UTC)  // overlaps priorEnd by 6h
+		curStart := time.Date(2026, 12, 9, 18, 0, 0, 0, time.UTC) // overlaps priorEnd by 6h
 		curEnd := time.Date(2027, 1, 9, 0, 0, 0, 0, time.UTC)
 		subID := uuid.New()
 
