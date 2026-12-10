@@ -763,6 +763,7 @@ func TestPCIComplianceDirectCard(t *testing.T) {
 		}
 
 		// 8. Merchant archive export + screen succeeds cleanly with zero shape/PAN violations.
+		checkBookedSales(t, a)
 		archive := archiveBytes(t, a.alphaRemote)
 		require.NotContains(t, string(archive), visaPAN)
 		require.NotContains(t, string(archive), amexPAN)

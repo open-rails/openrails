@@ -38,6 +38,7 @@ import (
 	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/archivewire"
 	"github.com/open-rails/openrails/internal/cardguard"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/intents"
@@ -113,6 +114,29 @@ func bindRestoredMerchant(t *testing.T, source, target *world, merchant billing.
 	client, err := target.engine.Merchant(merchant)
 	require.NoError(t, err)
 	return client
+}
+
+// checkBookedSales runs the read-back of every NMI sale alpha booked from
+// NMI's approval, as its verifier does, and requires NMI to confirm each: a
+// sale still to be read back is an operation the archive does not move.
+func checkBookedSales(t *testing.T, a *authorityWorld) {
+	t.Helper()
+	rows, err := a.pool.Query(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
+		" WHERE merchant_id = $1 AND intent_type = 'card_sale' AND status = 'unknown_needs_verify' AND result_evidence->>'answer_booked' = 'true'", a.alpha.MerchantID().UUID())
+	require.NoError(t, err)
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	require.NoError(t, err)
+	require.NotEmpty(t, ids, "a sale booked from NMI's approval awaits its read-back")
+	rt := internalengine.Graph(a.engine).Runtime
+	for _, id := range ids {
+		var row gen.BillingAction
+		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
+			row, err = rt.IntentRunner().VerifyByID(ctx, id)
+			return err
+		}))
+		require.Equal(t, intents.StatusSucceeded, row.Status)
+		require.Equal(t, "confirmed", intents.EvidenceString(row, "answer_checked"))
+	}
 }
 
 func archiveBytes(t *testing.T, client *openrails.Client) []byte {
@@ -344,6 +368,7 @@ func TestBillingArchive(t *testing.T) {
 		require.Equal(t, intents.StatusFailedTerminal, row.Status)
 		require.Equal(t, a.clock.Now().UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano), intents.EvidenceString(row, "cancel_revoked_access_at"))
 		require.NoError(t, intents.ValidateSubscriptionCollectionTerminal(row))
+		checkBookedSales(t, a)
 		archive := archiveBytes(t, a.alpha)
 		target, client := archiveTarget(t, a.world, func(w *world) { w.deps.NMITransport = a.deps.NMITransport })
 		_, err := importArchive(t.Context(), client, bytes.NewReader(archive))
@@ -840,6 +865,7 @@ func TestBillingArchiveMoves(t *testing.T) {
 		// The book moves with the refund and its operation; the incident is
 		// the source's observation and stays: the destination's own reads
 		// raise what still holds there.
+		checkBookedSales(t, a)
 		archive := archiveBytes(t, a.alpha)
 		target, client := archiveTarget(t, a.world)
 		_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
@@ -1255,6 +1281,7 @@ func TestBillingArchiveMoves(t *testing.T) {
 		require.True(t, card, "an NMI subscription OpenRails collects is paid by a saved card")
 		_, err := a.pool.Exec(t.Context(), "UPDATE "+subscriptions+" SET card_subscription=false WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), sub.ID.UUID())
 		require.NoError(t, err)
+		checkBookedSales(t, a)
 		archive := archiveBytes(t, a.alpha)
 		target, client := archiveTarget(t, a.world, func(w *world) { w.deps.NMITransport = a.deps.NMITransport })
 		_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
