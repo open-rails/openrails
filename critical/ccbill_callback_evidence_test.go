@@ -41,7 +41,7 @@ func newCallbackEvidenceFeed(t *testing.T, sub string, active bool, expires time
 		}
 		if r.Form.Get("transactionTypes") == "ACTIVEMEMBERS" {
 			if active {
-				fmt.Fprintf(out, "\"ACTIVEMEMBERS\",\"945280\",\"critical-flex\",\"%s\",\"%s\",\"member\",\"member@critical.invalid\",\"1\",\"%s\",\"\"\n",
+				fmt.Fprintf(out, "\"ACTIVEMEMBERS\",\"945280\",\"0001\",\"%s\",\"%s\",\"member\",\"member@critical.invalid\",\"1\",\"%s\",\"\"\n",
 					sub, expires.Add(-720*time.Hour).Format(time.DateOnly), expires.Format(time.DateOnly))
 			}
 			return

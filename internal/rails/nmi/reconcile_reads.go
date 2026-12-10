@@ -1358,6 +1358,10 @@ func (n *nmiPSPReader) readCards(ctx context.Context, reads []*nmiRead, counts *
 		if r.sub.Status == models.StatusEnded && r.sub.PaymentMethodID != nil && cardsComplete(methods) {
 			continue
 		}
+		if r.sub.Status == models.StatusEnded && r.out.Terms != nil && r.out.Terms.Status == reconcile.SubscriptionStatusExpired && len(methods) == 0 {
+			// An ended subscription has no card to read. Linking its vault's card would fabricate one.
+			continue
+		}
 		if n.streamCards && r.out.Terms != nil && r.out.Terms.Status == reconcile.SubscriptionStatusExpired && len(methods) == 0 {
 			continue
 		}

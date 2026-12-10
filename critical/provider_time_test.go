@@ -902,7 +902,9 @@ func TestProviderTime(t *testing.T) {
 		}
 	})
 
-	t.Run("OR-J28-S13/a-ccbill-account-archived-or-in-the-other-money-class-is-declarable-by-another-merchant", func(t *testing.T) {
+	t.Run("OR-J28-S13/another-subaccount-of-a-ccbill-account-another-merchant-holds-archived-or-live-is-refused", func(t *testing.T) {
+		// A CCBill PSP is its client_accnum, every subaccount included: another
+		// merchant's PSP of the account holds it in either class, archived too.
 		for name, release := range map[string]func(*testing.T, *authorityWorld, *billing.PSP){
 			"archived": func(t *testing.T, a *authorityWorld, psp *billing.PSP) {
 				_, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "UpdatePSP", psp.ID, billing.UpdatePSPParams{Archived: ptr(true), AllowLast: true})
@@ -942,7 +944,7 @@ func TestProviderTime(t *testing.T) {
 				require.NoError(t, err)
 				release(t, a, psp)
 				_, err = create(a.betaRemote, "0002")
-				require.NoError(t, err, "alpha holds no current sandbox PSP on the account")
+				requireCode(t, err, billing.CodePSPExists)
 			})
 		}
 	})
