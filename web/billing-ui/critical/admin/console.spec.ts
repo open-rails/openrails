@@ -1964,7 +1964,7 @@ test("console-incident-record-actions-need-their-own-permission", async ({
   ).toBeVisible()
   await expect(record.getByRole("button", { name: "Dismiss" })).toBeVisible()
   await expect(
-    record.getByRole("button", { name: "Cancel and refund" })
+    record.getByRole("button", { name: "Cancel, delete schedule & refund" })
   ).toHaveCount(0)
   // Read-only staff see the record and no action.
   await open(page, `/ops/incidents/${fx.incident}`, "reader")
