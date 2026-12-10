@@ -22,12 +22,10 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/rails"
-	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
-// AttachChargeback books an unmatched NMI chargeback case against the charge
-// the operator identified and ends what it bought, as a matched provider
-// notice does.
+// AttachChargeback books the chargeback's amount against the identified charge,
+// up to what the charge has left after its refunds, and ends what it bought.
 func (r *Rail) AttachChargeback(ctx context.Context, dispatcher any, disputeID uuid.UUID, paymentID uuid.UUID, actor, reason string) error {
 	d, ok := dispatcher.(*webhooks.WebhookDispatcher)
 	if !ok || d == nil {
@@ -82,19 +80,22 @@ func (r *Rail) AttachChargeback(ctx context.Context, dispatcher any, disputeID u
 	if err := json.Unmarshal(finding.Body, &evidence); err != nil {
 		return fmt.Errorf("read unmatched chargeback evidence: %w", err)
 	}
-	currencies, amounts := nmiChargebackReadings(evidence.Metadata.Amount)
-	equal := false
-	for i, currency := range currencies {
-		if currency == payment.Currency && amounts[i] == payment.Amount {
-			equal = true
-			break
+	amount, ok := nmiChargebackAmount(evidence.Metadata.Amount, payment.Currency)
+	if !ok {
+		return fmt.Errorf("chargeback of %s is not an amount in %s", evidence.Metadata.Amount, payment.Currency)
+	}
+	// A full chargeback keeps the batch's handling of a refunded charge.
+	if !resume && amount != payment.Amount {
+		err := d.PaymentService.ValidateRefund(ctx, payment, amount)
+		if errors.Is(err, payments.ErrRefundExceedsPayment) {
+			return fmt.Errorf("chargeback of %s exceeds what charge %s has left after its refunds", evidence.Metadata.Amount, billing.PaymentID(payment.ID).String())
+		}
+		if err != nil {
+			return fmt.Errorf("check chargeback against charge: %w", err)
 		}
 	}
-	if !equal {
-		return fmt.Errorf("chargeback of %s does not equal charge %s; a partial chargeback is not booked by attach", evidence.Metadata.Amount, moneyutil.FormatAmount(payment.Amount, payment.Currency))
-	}
 	service := r.newWebhookService(d)
-	match, err := service.nmiChargebackMatchFromPayment(ctx, payment)
+	match, err := service.nmiChargebackMatchFromPayment(ctx, payment, amount)
 	if err != nil {
 		return err
 	}
@@ -114,7 +115,7 @@ func (r *Rail) AttachChargeback(ctx context.Context, dispatcher any, disputeID u
 			var err error
 			dispute, err = q.AttachDisputePayment(ctx, gen.AttachDisputePaymentParams{
 				MerchantID: mid.UUID(), ID: disputeID, PaymentID: paymentID, CustomerID: payment.CustomerID,
-				Amount: payment.Amount, Currency: payment.Currency, Network: string(network), Reason: string(classified),
+				Amount: amount, Currency: payment.Currency, Network: string(network), Reason: string(classified),
 			})
 			if errors.Is(err, pgx.ErrNoRows) {
 				return errors.New("dispute is already attached")

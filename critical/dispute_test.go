@@ -66,6 +66,7 @@ func TestDisputes(t *testing.T) {
 	t.Run("OR-J46-S29/another-provider-billed-subscription-on-the-card-keeps-its-paid-period", disputeOtherKeepsPaidPeriod)
 	t.Run("OR-J46-S31/the-program-ratios-are-read-from-the-records", disputeRatiosFromRecords)
 	t.Run("OR-J46-S32/an-nmi-chargeback-near-several-identical-charges-matches-none-by-nearness", disputeNMINotByNearness)
+	t.Run("OR-J46-S304/an-nmi-chargeback-of-what-a-partial-refund-left-books-and-more-is-refused", disputeNMIRemainder)
 }
 
 // finality is what a chargeback-canceled subscription's reads and resumes
@@ -1783,26 +1784,116 @@ func disputeNMIAttach(t *testing.T) {
 	require.NotEqual(t, -1, index)
 	partial := cases.Items[index]
 	require.Nil(t, partial.PaymentID)
-	findings, err = invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alpha, "ListIncidents", billing.IncidentListParams{Type: incidents.LedgerUnbooked})
-	require.NoError(t, err)
-	before, err := a.alpha.Payments().Get(t.Context(), otherPayment)
-	require.NoError(t, err)
+	untouched(otherPayment, otherSubscription, otherCustomer)
 	partialArgs := []string{"disputes", "attach", "--merchant", "id:" + a.alpha.MerchantID().String(), "--dispute", partial.ID.String(),
 		"--actor", "operator", "--reason", "Identified the charge in NMI", "--payment", otherPayment.String()}
-	output, err = hostCLIResult(t, a.world, partialArgs...)
+	output = hostCLI(t, a.world, partialArgs...)
+	require.Contains(t, output, `"payment": "`+otherPayment.String()+`"`)
+	a.clock.Advance(time.Since(a.clock.Now()))
+	waitDisputeJobs(t, a)
+	booked, err := invoke[*billing.Dispute](t.Context(), a.alpha, "GetDispute", partial.ID)
+	require.NoError(t, err)
+	require.Equal(t, otherPayment, *booked.PaymentID)
+	require.Equal(t, decUSD(4_000_000), *booked.Amount)
+	require.NotNil(t, booked.ReversalPaymentID)
+	read, err = a.alpha.Payments().Get(t.Context(), otherPayment)
+	require.NoError(t, err)
+	require.Equal(t, decUSD(4_000_000), read.AmountRefunded)
+	require.Len(t, read.Refunds, 1)
+	require.Equal(t, billing.PaymentChargeback, read.Refunds[0].Kind)
+	require.Equal(t, *booked.ReversalPaymentID, read.Refunds[0].ID)
+	canceled = subscriptionState(t, a, otherSubscription, "ended")
+	require.Equal(t, billing.CancelTypeChargeback, *canceled.CancelType)
+	access(otherCustomer, false)
+	require.Contains(t, cardStatuses(t, a, otherCustomer), "disputed")
+	findings, err = invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alpha, "ListIncidents", billing.IncidentListParams{Type: incidents.LedgerUnbooked})
+	require.NoError(t, err)
+	require.Empty(t, findings.Items)
+}
+
+// A chargeback of what a partial refund left of a charge matches it and books
+// that amount, ending access and blocking the card; attaching a chargeback of
+// more than is left is refused.
+func disputeNMIRemainder(t *testing.T) {
+	a, _, sub := nmiEngineMembership(t)
+	paid, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID})
+	require.NoError(t, err)
+	require.Len(t, paid.Items, 1)
+	payment := paid.Items[0]
+	armDestructive(t, a, true)
+	refund, err := a.alpha.Payments().Refund(t.Context(), payment.ID, billing.RefundPaymentParams{Amount: decUSD(3_000_000), Reason: "Part of the order"}, openrails.WithIdempotencyKey("part"))
+	require.NoError(t, err)
+	require.Equal(t, billing.PaymentSucceeded, refund.Status)
+	startFleet(t, a.world)
+	chargeback := func(id, amount string, date time.Time) billing.Dispute {
+		t.Helper()
+		status, body := nmiSignedDelivery(t, a, map[string]any{"event_id": id, "event_type": "chargeback.batch.complete", "event_body": map[string]any{
+			"merchant": map[string]string{"id": "critical-gateway"}, "count": 1,
+			"chargebacks": []map[string]string{{"id": id, "date": date.UTC().Format(time.DateOnly), "cc_number": "************4242", "amount": amount, "reason_code": "10.4", "reason": "Fraud"}}}}, id)
+		require.Equal(t, http.StatusOK, status, body)
+		waitDisputeJobs(t, a)
+		cases, err := invoke[*billing.ListPage[billing.Dispute]](t.Context(), a.alpha, "ListDisputes", billing.DisputeListParams{})
+		require.NoError(t, err)
+		index := slices.IndexFunc(cases.Items, func(c billing.Dispute) bool { return c.ProviderRef == id })
+		require.NotEqual(t, -1, index)
+		return cases.Items[index]
+	}
+
+	over := chargeback("cb-over", "8.00", payment.CreatedAt)
+	require.Nil(t, over.PaymentID)
+	before, err := a.alpha.Payments().Get(t.Context(), payment.ID)
+	require.NoError(t, err)
+	output, err := hostCLIResult(t, a.world, "disputes", "attach", "--merchant", "id:"+a.alpha.MerchantID().String(), "--dispute", over.ID.String(),
+		"--actor", "operator", "--reason", "Identified the charge in NMI", "--payment", payment.ID.String())
 	require.Error(t, err)
-	require.Contains(t, output, "chargeback of 4.00 does not equal charge 10.00 USD; a partial chargeback is not booked by attach")
-	after, err = a.alpha.Payments().Get(t.Context(), otherPayment)
+	require.Contains(t, output, "chargeback of 8.00 exceeds what charge "+payment.ID.String()+" has left after its refunds")
+	after, err := a.alpha.Payments().Get(t.Context(), payment.ID)
 	require.NoError(t, err)
 	same(t, before, after)
-	again, err = invoke[*billing.Dispute](t.Context(), a.alpha, "GetDispute", partial.ID)
+	again, err := invoke[*billing.Dispute](t.Context(), a.alpha, "GetDispute", over.ID)
 	require.NoError(t, err)
-	same(t, partial, *again)
-	afterFindings, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alpha, "ListIncidents", billing.IncidentListParams{Type: incidents.LedgerUnbooked})
+	same(t, over, *again)
+	require.True(t, entitledTo(t, a.alpha, sub.CustomerID, "nmi:engine"))
+	require.NotContains(t, cardStatuses(t, a, sub.CustomerID), "disputed")
+
+	rest := chargeback("cb-rest", "7.00", payment.CreatedAt)
+	require.NotNil(t, rest.PaymentID)
+	require.Equal(t, payment.ID, *rest.PaymentID)
+	require.Equal(t, decUSD(7_000_000), *rest.Amount)
+	require.NotNil(t, rest.ReversalPaymentID)
+	read, err := a.alpha.Payments().Get(t.Context(), payment.ID)
 	require.NoError(t, err)
-	same(t, findings, afterFindings)
-	untouched(otherPayment, otherSubscription, otherCustomer)
-	require.NotContains(t, cardStatuses(t, a, otherCustomer), "disputed")
+	require.Equal(t, payment.Amount, read.AmountRefunded)
+	require.Len(t, read.Refunds, 2)
+	index := slices.IndexFunc(read.Refunds, func(p billing.Payment) bool { return p.Kind == billing.PaymentChargeback })
+	require.NotEqual(t, -1, index)
+	require.Equal(t, *rest.ReversalPaymentID, read.Refunds[index].ID)
+	canceled := subscriptionState(t, a, sub.ID, "ended")
+	require.Equal(t, billing.CancelTypeChargeback, *canceled.CancelType)
+	require.False(t, entitledTo(t, a.alpha, sub.CustomerID, "nmi:engine"))
+	require.Contains(t, cardStatuses(t, a, sub.CustomerID), "disputed")
+	findings, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alpha, "ListIncidents", billing.IncidentListParams{Type: incidents.LedgerUnbooked})
+	require.NoError(t, err)
+	require.Len(t, findings.Items, 1, "only the refused chargeback is left to book")
+	require.Equal(t, "nmi:chargeback_unmatched:chargeback:cb-over:"+payment.PSPID.UUID().String(), findings.Items[0].ItemKey)
+
+	// A full chargeback attached to a refunded charge is not refused: as
+	// from a batch, it books nothing and leaves the loss to staff.
+	full := chargeback("cb-full", "10.00", payment.CreatedAt.AddDate(0, 0, -30))
+	require.Nil(t, full.PaymentID)
+	output = hostCLI(t, a.world, "disputes", "attach", "--merchant", "id:"+a.alpha.MerchantID().String(), "--dispute", full.ID.String(),
+		"--actor", "operator", "--reason", "Identified the charge in NMI", "--payment", payment.ID.String())
+	require.Contains(t, output, `"payment": "`+payment.ID.String()+`"`)
+	after, err = a.alpha.Payments().Get(t.Context(), payment.ID)
+	require.NoError(t, err)
+	same(t, read, after)
+	findings, err = invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alpha, "ListIncidents", billing.IncidentListParams{Type: incidents.LedgerUnbooked})
+	require.NoError(t, err)
+	keys := []string{}
+	for _, f := range findings.Items {
+		keys = append(keys, f.ItemKey)
+	}
+	require.Contains(t, keys, "nmi:chargeback_reversal:cb-full:"+payment.PSPID.UUID().String())
 }
 
 func disputeNMIClosest(t *testing.T) {

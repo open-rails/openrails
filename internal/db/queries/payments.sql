@@ -254,7 +254,8 @@ ORDER BY created_at DESC, id DESC;
 -- name: MatchChargebackPayments :many
 -- NMI chargeback reconciliation (webhooks/nmi.go): candidate charges
 -- (subscription or one-time) matched by amount + card last4 within ±7d of the
--- chargeback date, unreversed charges nearest its calendar day first.
+-- chargeback date, unreversed charges nearest its calendar day first. The
+-- amount is the charge's or what its reversals left of it.
 -- same_day counts the candidates inside that day; one_subscription is whether
 -- every candidate is one subscription's charge.
 -- The batch names no currency: (currencies, amounts) is every registered
@@ -277,10 +278,7 @@ FROM (
               WHEN p.occurred_at >= sqlc.arg(day_end)::timestamptz
                 THEN EXTRACT(EPOCH FROM (p.occurred_at - sqlc.arg(day_end)::timestamptz))
               ELSE 0 END::float8 AS day_distance,
-         (p.amount - (SELECT GREATEST(-COALESCE(sum(r.amount::numeric), 0), 0)
-                      FROM billing.payments r
-                      WHERE r.merchant_id = p.merchant_id AND r.refunded_payment_id = p.id
-                        AND r.deleted_at IS NULL AND r.status <> 'failed') > 0)::boolean AS unreversed,
+         (p.amount - reversals.reversed > 0)::boolean AS unreversed,
          count(*) OVER () AS candidates,
          count(*) OVER (PARTITION BY p.customer_id) AS customer_candidates,
          count(*) FILTER (WHERE p.occurred_at >= sqlc.arg(day_start)::timestamptz
@@ -288,6 +286,12 @@ FROM (
          (count(p.subscription_id) OVER () = count(*) OVER ()
           AND min(p.subscription_id::text) OVER () = max(p.subscription_id::text) OVER ())::boolean AS one_subscription
   FROM billing.payments p
+  CROSS JOIN LATERAL (
+    SELECT GREATEST(-COALESCE(sum(r.amount::numeric), 0), 0)::bigint AS reversed
+    FROM billing.payments r
+    WHERE r.merchant_id = p.merchant_id AND r.refunded_payment_id = p.id
+      AND r.deleted_at IS NULL AND r.status <> 'failed'
+  ) reversals
   -- The charge's card snapshot takes precedence over the customer's current cards.
   CROSS JOIN LATERAL (
     SELECT substring(regexp_replace(p.card_last4, '[^0-9]', '', 'g') FROM '[0-9]{4}$') AS last4
@@ -312,9 +316,10 @@ FROM (
     AND p.deleted_at IS NULL
     AND p.rail = sqlc.arg(rail)::text
     AND p.amount > 0
-    AND (p.currency, p.amount) IN (
-      SELECT reading.currency, reading.amount
-      FROM ROWS FROM (unnest(sqlc.arg(currencies)::text[]), unnest(sqlc.arg(amounts)::bigint[])) AS reading(currency, amount))
+    AND EXISTS (
+      SELECT 1
+      FROM ROWS FROM (unnest(sqlc.arg(currencies)::text[]), unnest(sqlc.arg(amounts)::bigint[])) AS reading(currency, amount)
+      WHERE reading.currency = p.currency AND reading.amount IN (p.amount, p.amount - reversals.reversed))
     AND (charged_card.last4 = sqlc.arg(last4)::text
       OR (charged_card.last4 IS NULL AND (pm.card_last4 = sqlc.arg(last4)::text OR customer_card.id IS NOT NULL)))
     AND p.occurred_at >= sqlc.arg(from_at)::timestamptz
