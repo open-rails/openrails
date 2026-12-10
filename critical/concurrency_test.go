@@ -432,11 +432,11 @@ func nmiReadDefersInFlightSale(t *testing.T) {
 	require.Len(t, booked, 1, "the sale is one payment")
 	require.NotNil(t, booked[0].InvoiceID)
 	require.Equal(t, *done.InvoiceID, *booked[0].InvoiceID, "on the checkout's own invoice")
-	var state string
-	require.NoError(t, nmi.pool.QueryRow(t.Context(), "SELECT a.status FROM "+pgx.Identifier{nmi.schema, "actions"}.Sanitize()+" a"+
-		" JOIN "+pgx.Identifier{nmi.schema, "payment_collections"}.Sanitize()+" pc ON pc.merchant_id = a.merchant_id AND pc.action_id = a.id"+
-		" WHERE pc.merchant_id = $1 AND pc.checkout_session_id = $2 AND a.intent_type = 'card_sale'", nmi.alpha.MerchantID().UUID(), second.ID.UUID()).Scan(&state))
-	require.Equal(t, intents.StatusSucceeded, state)
+	// Booked from NMI's approval, the operation finishes once its read-back
+	// confirms the sale.
+	require.Equal(t, intents.StatusUnknownNeedsVerify, nmiCheckoutOperationFor(t, nmi, second.ID.UUID(), false).Status, "the read-back is still to run")
+	nmi.clock.Advance(6 * time.Minute)
+	require.Equal(t, intents.StatusSucceeded, nmiCheckoutOperationFor(t, nmi, second.ID.UUID(), true).Status)
 	runRegistered(t, fleet, "openrails.psp_transactions", 1)
 	require.Len(t, charged(), 1, "a later read books nothing more")
 }
