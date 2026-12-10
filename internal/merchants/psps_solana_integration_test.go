@@ -4,6 +4,7 @@ package merchants
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -447,4 +449,240 @@ func TestUpdatePSPSolanaTreasuryRollbackOnConcurrentClaim(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, testSolanaTreasuryC, rotated.Treasury)
+}
+
+func TestMoveLabelsDurableSuppressionAndGuardedSupersede(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	t.Run("recorded non-reload Solana treasury edit suppresses config.psp_key_moved", func(t *testing.T) {
+		_, database, _, mid, _ := testSolanaPostgres(t)
+		ctx := t.Context()
+		oldID := PspID("solana", "devnet", testSolanaTreasuryA)
+		oldRow := gen.BillingPsp{
+			ID:          oldID,
+			MerchantID:  mid.UUID(),
+			Key:         "solana",
+			Rail:        "solana",
+			Environment: "devnet",
+			AccountID:   testSolanaTreasuryA,
+		}
+		nextDoc := merchantdocs.PSP{Rail: "solana", Environment: "devnet", AccountID: testSolanaTreasuryB}
+		labels := map[pspIdentity]string{docIdentity(nextDoc): "solana"}
+		docs := map[string]merchantdocs.Doc[merchantdocs.PSP]{
+			"solana": {Revision: 2, Value: nextDoc},
+		}
+
+		changes, err := json.Marshal(map[string]any{
+			"version":  1,
+			"revision": 2,
+			"fields": map[string]any{
+				"treasury": map[string]any{
+					"before": testSolanaTreasuryA,
+					"after":  testSolanaTreasuryB,
+				},
+			},
+		})
+		require.NoError(t, err)
+
+		require.NoError(t, database.MerchantTx(merchant.WithID(ctx, mid), func(ctx context.Context, tx pgx.Tx) error {
+			schema := database.DataPool().Schema()
+			if _, err := tx.Exec(ctx,
+				`INSERT INTO `+schema+`.psps (id, merchant_id, key, rail, environment, account_id) VALUES ($1, $2, 'solana', 'solana', 'devnet', $3)`,
+				oldID, mid.UUID(), testSolanaTreasuryA); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx,
+				`INSERT INTO `+schema+`.merchant_config_changes (merchant_id, actor, source, object_type, object_id, action, changes)
+				 VALUES ($1, 'staff:op', 'api', 'psp', 'solana', 'update', $2)`,
+				mid.UUID(), changes); err != nil {
+				return err
+			}
+			return moveLabels(ctx, logger, gen.New(tx), mid, []gen.BillingPsp{oldRow}, labels, docs)
+		}))
+
+		var superseded bool
+		require.NoError(t, database.DataPool().QueryRow(ctx,
+			`SELECT superseded_at IS NOT NULL FROM billing.psps WHERE merchant_id = $1 AND id = $2`,
+			mid.UUID(), oldID).Scan(&superseded))
+		require.True(t, superseded)
+		require.Equal(t, 0, countIncidentsByType(t, ctx, database, mid, incidents.ConfigPSPKeyMoved),
+			"durable API treasury edit must not raise config.psp_key_moved")
+	})
+
+	t.Run("unrecorded out-of-band Solana move still raises config.psp_key_moved", func(t *testing.T) {
+		_, database, _, mid, _ := testSolanaPostgres(t)
+		ctx := t.Context()
+		oldID := PspID("solana", "devnet", testSolanaTreasuryA)
+		oldRow := gen.BillingPsp{
+			ID:          oldID,
+			MerchantID:  mid.UUID(),
+			Key:         "solana",
+			Rail:        "solana",
+			Environment: "devnet",
+			AccountID:   testSolanaTreasuryA,
+		}
+		nextDoc := merchantdocs.PSP{Rail: "solana", Environment: "devnet", AccountID: testSolanaTreasuryB}
+		labels := map[pspIdentity]string{docIdentity(nextDoc): "solana"}
+		docs := map[string]merchantdocs.Doc[merchantdocs.PSP]{
+			"solana": {Revision: 2, Value: nextDoc},
+		}
+
+		require.NoError(t, database.MerchantTx(merchant.WithID(ctx, mid), func(ctx context.Context, tx pgx.Tx) error {
+			schema := database.DataPool().Schema()
+			if _, err := tx.Exec(ctx,
+				`INSERT INTO `+schema+`.psps (id, merchant_id, key, rail, environment, account_id) VALUES ($1, $2, 'solana', 'solana', 'devnet', $3)`,
+				oldID, mid.UUID(), testSolanaTreasuryA); err != nil {
+				return err
+			}
+			return moveLabels(ctx, logger, gen.New(tx), mid, []gen.BillingPsp{oldRow}, labels, docs)
+		}))
+
+		var superseded bool
+		require.NoError(t, database.DataPool().QueryRow(ctx,
+			`SELECT superseded_at IS NOT NULL FROM billing.psps WHERE merchant_id = $1 AND id = $2`,
+			mid.UUID(), oldID).Scan(&superseded))
+		require.True(t, superseded)
+		require.Equal(t, 1, countIncidentsByType(t, ctx, database, mid, incidents.ConfigPSPKeyMoved),
+			"out-of-band move must still raise config.psp_key_moved")
+	})
+
+	t.Run("already superseded row (0 rows affected) does not double-report move", func(t *testing.T) {
+		_, database, _, mid, _ := testSolanaPostgres(t)
+		ctx := t.Context()
+		oldID := PspID("solana", "devnet", testSolanaTreasuryA)
+		// Stale in-memory snapshot with SupersededAt == nil simulating a concurrent
+		// replica racing after another replica already set superseded_at in Postgres.
+		staleRow := gen.BillingPsp{
+			ID:          oldID,
+			MerchantID:  mid.UUID(),
+			Key:         "solana",
+			Rail:        "solana",
+			Environment: "devnet",
+			AccountID:   testSolanaTreasuryA,
+		}
+		nextDoc := merchantdocs.PSP{Rail: "solana", Environment: "devnet", AccountID: testSolanaTreasuryB}
+		labels := map[pspIdentity]string{docIdentity(nextDoc): "solana"}
+		docs := map[string]merchantdocs.Doc[merchantdocs.PSP]{
+			"solana": {Revision: 2, Value: nextDoc},
+		}
+
+		require.NoError(t, database.MerchantTx(merchant.WithID(ctx, mid), func(ctx context.Context, tx pgx.Tx) error {
+			schema := database.DataPool().Schema()
+			if _, err := tx.Exec(ctx,
+				`INSERT INTO `+schema+`.psps (id, merchant_id, key, rail, environment, account_id, superseded_at)
+				 VALUES ($1, $2, 'solana', 'solana', 'devnet', $3, now())`,
+				oldID, mid.UUID(), testSolanaTreasuryA); err != nil {
+				return err
+			}
+			return moveLabels(ctx, logger, gen.New(tx), mid, []gen.BillingPsp{staleRow}, labels, docs)
+		}))
+
+		require.Equal(t, 0, countIncidentsByType(t, ctx, database, mid, incidents.ConfigPSPKeyMoved),
+			"concurrent replica losing SupersedePSP guard must not raise incident")
+	})
+
+	t.Run("non-Solana rail never suppresses config.psp_key_moved", func(t *testing.T) {
+		_, database, _, mid, _ := testSolanaPostgres(t)
+		ctx := t.Context()
+		ccbillID := PspID("ccbill", "sandbox", "999999")
+		ccbillOld := gen.BillingPsp{
+			ID:          ccbillID,
+			MerchantID:  mid.UUID(),
+			Key:         "ccbill",
+			Rail:        "ccbill",
+			Environment: "sandbox",
+			AccountID:   "999999",
+		}
+		ccbillNext := merchantdocs.PSP{Rail: "ccbill", Environment: "sandbox", AccountID: "999998"}
+		ccbillLabels := map[pspIdentity]string{docIdentity(ccbillNext): "ccbill"}
+		ccbillDocs := map[string]merchantdocs.Doc[merchantdocs.PSP]{"ccbill": {Revision: 2, Value: ccbillNext}}
+
+		changes, err := json.Marshal(map[string]any{
+			"version":  1,
+			"revision": 2,
+			"fields": map[string]any{
+				"treasury": map[string]any{
+					"before": "999999",
+					"after":  "999998",
+				},
+			},
+		})
+		require.NoError(t, err)
+
+		require.NoError(t, database.MerchantTx(merchant.WithID(ctx, mid), func(ctx context.Context, tx pgx.Tx) error {
+			schema := database.DataPool().Schema()
+			if _, err := tx.Exec(ctx,
+				`INSERT INTO `+schema+`.psps (id, merchant_id, key, rail, environment, account_id)
+				 VALUES ($1, $2, 'ccbill', 'ccbill', 'sandbox', '999999')`,
+				ccbillID, mid.UUID()); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx,
+				`INSERT INTO `+schema+`.merchant_config_changes (merchant_id, actor, source, object_type, object_id, action, changes)
+				 VALUES ($1, 'staff:op', 'api', 'psp', 'ccbill', 'update', $2)`,
+				mid.UUID(), changes); err != nil {
+				return err
+			}
+			return moveLabels(ctx, logger, gen.New(tx), mid, []gen.BillingPsp{ccbillOld}, ccbillLabels, ccbillDocs)
+		}))
+
+		require.Equal(t, 1, countIncidentsByType(t, ctx, database, mid, incidents.ConfigPSPKeyMoved),
+			"non-Solana rail must always raise config.psp_key_moved")
+	})
+}
+
+func TestUndeclaredBillingSkipsSolana(t *testing.T) {
+	_, database, _, mid, _ := testSolanaPostgres(t)
+	ctx := t.Context()
+
+	solanaID := PspID("solana", "devnet", testSolanaTreasuryA)
+	nmiID := PspID("nmi", "test", "579145")
+	custID := uuid.New()
+	prodID := uuid.New()
+
+	var out map[string]string
+	require.NoError(t, database.MerchantTx(merchant.WithID(ctx, mid), func(ctx context.Context, tx pgx.Tx) error {
+		schema := database.DataPool().Schema()
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO `+schema+`.psps (id, merchant_id, key, rail, environment, account_id, superseded_at)
+			 VALUES ($1, $2, 'solana', 'solana', 'devnet', $3, now()),
+			        ($4, $2, 'nmi', 'nmi', 'test', '579145', now())`,
+			solanaID, mid.UUID(), testSolanaTreasuryA, nmiID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO `+schema+`.customers (id, merchant_id, key) VALUES ($1, $2, 'cust_undec')`,
+			custID, mid.UUID()); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO `+schema+`.products (id, merchant_id, key, display_name, tier_rank, archived)
+			 VALUES ($1, $2, 'pro', 'Pro', 1, false)`,
+			prodID, mid.UUID()); err != nil {
+			return err
+		}
+		// Active subscriptions on BOTH the superseded Solana PSP and the superseded NMI PSP.
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO `+schema+`.subscriptions (id, merchant_id, customer_id, product_id, psp_id, status, rail, collection_policy, card_subscription, rail_subscription_id)
+			 VALUES ($1, $2, $3, $4, $5, 'active', 'solana', 'engine', false, 'sol-sub-undec'),
+			        ($6, $2, $3, $4, $7, 'active', 'nmi', 'nmi_schedule', true, 'nmi-sub-undec')`,
+			uuid.New(), mid.UUID(), custID, prodID, solanaID, uuid.New(), nmiID); err != nil {
+			return err
+		}
+
+		nextSolana := merchantdocs.PSP{Rail: "solana", Environment: "devnet", AccountID: testSolanaTreasuryB}
+		labels := map[pspIdentity]string{docIdentity(nextSolana): "solana"}
+		rows := []gen.BillingPsp{
+			{ID: solanaID, MerchantID: mid.UUID(), Key: "solana", Rail: "solana", Environment: "devnet", AccountID: testSolanaTreasuryA},
+			{ID: nmiID, MerchantID: mid.UUID(), Key: "nmi", Rail: "nmi", Environment: "test", AccountID: "579145"},
+		}
+		var err error
+		out, err = undeclaredBilling(ctx, gen.New(tx), mid, rows, labels)
+		return err
+	}))
+
+	require.NotContains(t, out, merchantdocs.UndeclaredAccount("solana", testSolanaTreasuryA),
+		"Solana superseded PSPs must not trigger undeclared_account warnings")
+	require.Contains(t, out, merchantdocs.UndeclaredAccount("nmi", "579145"),
+		"non-Solana superseded PSPs with active subscriptions must trigger undeclared_account warnings")
 }
