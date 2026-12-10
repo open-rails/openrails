@@ -222,6 +222,7 @@ func TestSingleOwnership(t *testing.T) {
 
 	t.Run("OR-J08-S92/a-stale-attempt-stops-refusing-and-its-late-money-is-refunded-when-everything-is-owned", func(t *testing.T) {
 		a, p := ownershipWorld(t)
+		armDestructive(t, a, true)
 		bookProduct, book := soleProduct(t, a, "stale-book", amount("5 USD"), nil, nil)
 		filmProduct, film := soleProduct(t, a, "stale-film", amount("3 USD"), nil, nil)
 		stalled := newCheckout(t, a, "phone", book, film)
@@ -306,6 +307,7 @@ func TestSingleOwnership(t *testing.T) {
 
 	t.Run("OR-J08-S96/a-stale-card-sale-on-nmi-delivers-the-free-line-and-refunds-the-owned-one", func(t *testing.T) {
 		nmi, journal := newNMIWorld(t, func(w *world) { w.cfg.RateLimits.Purchase = &billing.RateLimit{} })
+		armDestructive(t, nmi, true)
 		fleet := quietFleet(t, nmi.world)
 		bookProduct, book := soleProduct(t, nmi, "nmi-book", amount("5 USD"), nil, nil)
 		filmProduct, film := soleProduct(t, nmi, "nmi-film", amount("3 USD"), nil, nil)
@@ -374,6 +376,7 @@ func TestSingleOwnership(t *testing.T) {
 
 	t.Run("OR-J08-S97/a-cart-paid-after-a-tier-group-sibling-was-bought-refunds-that-line-once", func(t *testing.T) {
 		a, p := ownershipWorld(t)
+		armDestructive(t, a, true)
 		group := ptr("plans")
 		_, basic := soleProduct(t, a, "cart-basic", amount("5 USD"), group, nil)
 		_, pro := soleProduct(t, a, "cart-pro", amount("9 USD"), group, nil)
@@ -433,6 +436,7 @@ func TestSingleOwnership(t *testing.T) {
 
 	t.Run("OR-J08-S98/an-open-bill-blocks-nothing-and-its-late-payment-is-refunded-as-owned", func(t *testing.T) {
 		a, p := ownershipWorld(t)
+		armDestructive(t, a, true)
 		product, price := soleProduct(t, a, "billed", amount("5 USD"), nil, nil)
 		bill := billFor(t, a, "billed", price)
 		require.NotNil(t, bill.Number)

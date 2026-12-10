@@ -91,6 +91,7 @@ func TestMerchantInvoicesStayOpen(t *testing.T) {
 	})
 	t.Run("OR-J08-S75/money-on-a-void-bill-is-refunded", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
+		armDestructive(t, a, true)
 		quietFleet(t, a.world)
 		_, price := publicSale(t, a, "late-void-bill", amount("9.99 USD"), nil)
 		bill := billFor(t, a, "late-void-bill", price.ID)
