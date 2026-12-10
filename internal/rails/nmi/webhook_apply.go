@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -93,7 +94,7 @@ func (s *NMIWebhookService) recordNMIChargeback(ctx context.Context, rail string
 		if original, err = s.PaymentService.GetByID(ctx, match.PaymentID); err != nil {
 			return nil, fmt.Errorf("load NMI charged-back payment: %w", err)
 		}
-		report.Payment, report.Amount, report.Currency = original, match.Amount, match.Currency
+		report.Payment, report.Amount, report.Currency = original, match.Chargeback, match.Currency
 	} else {
 		report.Network = disputerules.Network(nmiint.CardBrandFromMaskedPAN(cb.CCNumber))
 	}
@@ -394,15 +395,17 @@ type nmiChargebackMatch struct {
 	RailSubscriptionID   string
 	UserID               string
 	Amount               int64
+	Chargeback           int64 // the chargeback's amount in the charge's currency
 	Currency             string
 	PurchasedAt          time.Time
 	CardLast4            string
 }
 
-func (s *NMIWebhookService) nmiChargebackMatchFromPayment(ctx context.Context, payment *gen.BillingPayment) (*nmiChargebackMatch, error) {
+func (s *NMIWebhookService) nmiChargebackMatchFromPayment(ctx context.Context, payment *gen.BillingPayment, chargeback int64) (*nmiChargebackMatch, error) {
 	match := &nmiChargebackMatch{
 		PaymentID: payment.ID, PaymentTransactionID: payment.TransactionID,
 		UserID: payment.CustomerID.String(), Amount: payment.Amount, Currency: payment.Currency, PurchasedAt: payment.OccurredAt,
+		Chargeback: chargeback,
 	}
 	if payment.CardLast4 != nil {
 		match.CardLast4 = *payment.CardLast4
@@ -450,6 +453,14 @@ func nmiChargebackReadings(raw string) (currencies []string, amounts []int64) {
 		currencies, amounts = append(currencies, code), append(amounts, native)
 	}
 	return currencies, amounts
+}
+
+func nmiChargebackAmount(raw, currency string) (int64, bool) {
+	currencies, amounts := nmiChargebackReadings(raw)
+	if i := slices.Index(currencies, currency); i >= 0 {
+		return amounts[i], true
+	}
+	return 0, false
 }
 
 func parseNMIChargebackDate(raw string) (time.Time, bool) {
@@ -583,6 +594,7 @@ func (s *NMIWebhookService) reconcileNMIChargebackEntry(ctx context.Context, rai
 		RailSubscriptionID:   r.RailSubscriptionID,
 		UserID:               r.UserID,
 		Amount:               r.Amount,
+		Chargeback:           amounts[slices.Index(currencies, r.Currency)],
 		Currency:             r.Currency,
 		PurchasedAt:          r.OccurredAt,
 		CardLast4:            r.CardLast4,
@@ -685,14 +697,15 @@ func (s *NMIWebhookService) handleChargebackComplete(ctx context.Context) error 
 			return fmt.Errorf("record NMI chargeback %s: %w", cb.ID.Trimmed(), err)
 		}
 
-		// The charge the case is recorded against decides, so a heuristic
-		// that later finds another candidate never acts on that one.
+		// The charge the case is recorded against, and the amount it was
+		// recorded at, decide, so a heuristic that later finds another
+		// candidate never acts on that one.
 		if recorded != nil && recorded.PaymentID != nil && (match == nil || match.PaymentID != *recorded.PaymentID) {
 			payment, err := s.PaymentService.GetByID(ctx, *recorded.PaymentID)
 			if err != nil {
 				return fmt.Errorf("load attached NMI chargeback payment: %w", err)
 			}
-			match, err = s.nmiChargebackMatchFromPayment(ctx, payment)
+			match, err = s.nmiChargebackMatchFromPayment(ctx, payment, *recorded.Amount)
 			if err != nil {
 				return err
 			}
@@ -816,8 +829,8 @@ func (s *NMIWebhookService) applyNMIChargeback(ctx context.Context, rail string,
 				s.Log.ErrorContext(ctx, "Failed to lookup NMI chargeback reversal; continuing entitlement revocation", logx.Err(effects.ledgerErr))
 			}
 		} else {
-			// The match is exact: the chargeback is the charge's amount in its currency.
-			if reversal, refundErr := s.PaymentService.Refund(ctx, match.PaymentID, chargebackTransactionID, match.Amount, payments.ReversalChargeback); refundErr != nil {
+			// Book the chargeback's own amount. Refund refuses more than the charge has left.
+			if reversal, refundErr := s.PaymentService.Refund(ctx, match.PaymentID, chargebackTransactionID, match.Chargeback, payments.ReversalChargeback); refundErr != nil {
 				var refunded int64
 				if errors.Is(refundErr, payments.ErrRefundExceedsPayment) {
 					mid, err := merchant.Require(ctx)
