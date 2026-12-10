@@ -7,7 +7,7 @@ import type {
   QueryMetricsParams,
   MetricsResult,
 } from "#orba/lib/api/metrics"
-import { indexColumns } from "#orba/pages/dashboard/lib"
+import { formatMeasure, indexColumns } from "#orba/pages/dashboard/lib"
 
 export const OWNERS = [
   { value: "", label: "All owners" },
@@ -171,6 +171,39 @@ export const TILES: Tile[] = [
   },
 ]
 
+// DUNNING_TILES are the three headline dunning recovery ROI KPIs rendered on
+// Payment Health: recovery rate, distinct subscriptions saved, and settled
+// revenue saved by dunning, each with period-over-period comparison.
+export const DUNNING_TILES: Tile[] = [
+  {
+    id: "dunning-recovery-rate",
+    title: "Dunning recovery rate",
+    measure: "dunning_recovery_rate",
+    better: "higher",
+    query: (scope) => compared(["dunning_recovery_rate"], scope),
+    list: "cycles",
+    listFilters: { first_outcome: FIRST_FAILED },
+  },
+  {
+    id: "recovered-subscriptions",
+    title: "Subscriptions recovered",
+    measure: "recovered_subscriptions",
+    better: "higher",
+    query: (scope) => compared(["recovered_subscriptions"], scope),
+    list: "cycles",
+    listFilters: { first_outcome: FIRST_FAILED, outcome: ["collected"] },
+  },
+  {
+    id: "recovered-revenue",
+    title: "Revenue saved by dunning",
+    measure: "recovered_revenue",
+    better: "higher",
+    query: (scope) => compared(["recovered_revenue"], scope),
+    list: "cycles",
+    listFilters: { first_outcome: FIRST_FAILED, outcome: ["collected"] },
+  },
+]
+
 export const riskQueries = (scope: Scope) => {
   const grain = isHourlyScope(scope) ? "hour" : "auto"
   return {
@@ -222,8 +255,13 @@ export const acquirerQueries = (scope: Scope) => {
 export interface TileValue {
   value: MetricsCell
   unit?: string
+  currency?: string
+  // extraCurrencies holds additional currencies for a multi-currency money tile
+  // (never summed across currencies).
+  extraCurrencies?: { currency: string; value: MetricsCell }[]
   // change is the move from the previous period: percentage points for a
-  // rate, the difference for a count; null when either side is empty.
+  // rate, the difference for a count or primary currency's money; null when
+  // either side is empty.
   change: number | null
   worse: boolean
 }
@@ -236,6 +274,63 @@ export function tileValue(
   const idx = indexColumns(result.columns)
   const m = idx.measures.find((c) => c.name === tile.measure)
   if (!m) return undefined
+  if (m.unit === "money") {
+    const curDim = idx.dims.find((d) => d.name === "currency")?.index ?? -1
+    const byCurrency = (rows: MetricsCell[][] | undefined) => {
+      const map = new Map<string, MetricsCell>()
+      for (const r of rows ?? []) {
+        const cur = curDim >= 0 ? String(r[curDim] ?? "") : ""
+        const val = r[m.index] ?? null
+        if (val !== null) map.set(cur, val)
+      }
+      return map
+    }
+    const curMap = byCurrency(result.rows)
+    const prevMap = byCurrency(result.compare_rows)
+    if (curMap.size === 0 && prevMap.size === 0) {
+      return { value: null, unit: m.unit, change: null, worse: false }
+    }
+    const entries = [...curMap.entries()].sort(
+      (a, b) => Number(b[1]) - Number(a[1]) || a[0].localeCompare(b[0])
+    )
+    let currency: string
+    let current: MetricsCell
+    let extraCurrencies: { currency: string; value: MetricsCell }[] | undefined
+    if (entries.length > 0) {
+      currency = entries[0][0]
+      current = entries[0][1]
+      if (entries.length > 1) {
+        extraCurrencies = entries
+          .slice(1)
+          .map(([c, v]) => ({ currency: c, value: v }))
+      }
+    } else {
+      const prevEntries = [...prevMap.entries()].sort(
+        (a, b) => Number(b[1]) - Number(a[1]) || a[0].localeCompare(b[0])
+      )
+      currency = prevEntries[0][0]
+      current = 0
+    }
+    const previous =
+      prevMap.get(currency) ?? (result.compare_rows !== undefined ? 0 : null)
+    let change: number | null = null
+    if (current !== null && previous !== null) {
+      change = Number(current) - Number(previous)
+      if (!Number.isFinite(change)) change = null
+    }
+    const worse =
+      change !== null &&
+      change !== 0 &&
+      (tile.better === "lower" ? change > 0 : change < 0)
+    return {
+      value: current,
+      unit: m.unit,
+      currency: currency || undefined,
+      extraCurrencies,
+      change,
+      worse,
+    }
+  }
   const current = result.rows[0]?.[m.index] ?? null
   const previous = result.compare_rows?.[0]?.[m.index] ?? null
   let change: number | null = null
@@ -252,10 +347,12 @@ export function tileValue(
 
 export function formatChange(v: TileValue): string {
   if (v.change === null) return "no previous period"
-  const sign = v.change > 0 ? "+" : ""
+  const sign = v.change > 0 ? "+" : v.change < 0 ? "-" : ""
   if (v.unit === "ratio")
-    return `${sign}${(v.change * 100).toFixed(1)} pp vs previous period`
-  return `${sign}${v.change.toLocaleString()} vs previous period`
+    return `${v.change > 0 ? "+" : ""}${(v.change * 100).toFixed(1)} pp vs previous period`
+  if (v.unit === "money")
+    return `${sign}${formatMeasure(Math.abs(v.change), "money", v.currency)} vs previous period`
+  return `${v.change > 0 ? "+" : ""}${v.change.toLocaleString()} vs previous period`
 }
 
 export const trendQueries = (scope: Scope) => {
@@ -513,11 +610,18 @@ export function checkRows(result: MetricsResult | undefined): CheckRow[] {
 export const RECOVERY_ATTEMPTS = ["1", "2", "3", "4", "5+"]
 export const RECOVERY_DAYS = [1, 3, 7, 14, 30]
 
+export const RECOVERED_BY_LABELS: Record<string, string> = {
+  dunning_retry: "Automatic retry",
+  customer_retry: "Customer retry",
+  updated_card: "Card updated",
+  late_provider_charge: "Late provider charge",
+}
+
 export const recoveryQueries = (scope: Scope) => {
   const q = (
     measures: string[],
     by: string[],
-    filters: Filters
+    filters: Filters = {}
   ): QueryMetricsParams => ({
     measures,
     by,
@@ -526,14 +630,63 @@ export const recoveryQueries = (scope: Scope) => {
   })
   const recovered = { outcome: ["recovered"] }
   return {
-    // The closed cycles whose first rebill failed: recovered or lost.
+    // All due cycles whose first rebill failed (including open in dunning so
+    // recent recoveries do not right-censor the denominator).
     rate: q(["rebills"], ["owner"], {
-      outcome: ["recovered", "lost"],
+      outcome: ["recovered", "lost", "open"],
       first_outcome: FIRST_FAILED,
     }),
     byAttempt: q(["rebills"], ["owner", "recovery_attempt"], recovered),
     byDays: q(["rebills"], ["owner", "days_to_recover"], recovered),
+    byChannel: q(
+      ["recovered_subscriptions", "recovered_revenue"],
+      ["recovered_by"]
+    ),
   }
+}
+
+export interface RecoveryChannelRow {
+  channel: string
+  label: string
+  currency: string
+  subscriptions: number
+  revenue: MetricsCell
+}
+
+// recoveryChannelRows folds recovered_subscriptions and recovered_revenue by
+// recovered_by (and implicit currency) into sorted rows, skipping empty channels.
+export function recoveryChannelRows(
+  result: MetricsResult | undefined
+): RecoveryChannelRow[] {
+  if (!result) return []
+  const idx = indexColumns(result.columns)
+  const chanIdx = idx.dims.find((d) => d.name === "recovered_by")?.index ?? -1
+  const curIdx = idx.dims.find((d) => d.name === "currency")?.index ?? -1
+  const subIdx =
+    idx.measures.find((m) => m.name === "recovered_subscriptions")?.index ?? -1
+  const revIdx =
+    idx.measures.find((m) => m.name === "recovered_revenue")?.index ?? -1
+  if (chanIdx < 0 || subIdx < 0 || revIdx < 0) return []
+  const rows: RecoveryChannelRow[] = []
+  for (const r of result.rows) {
+    const channel = String(r[chanIdx] ?? "")
+    const subscriptions = Number(r[subIdx] ?? 0)
+    const revenue = r[revIdx] ?? null
+    if (!channel || (subscriptions <= 0 && Number(revenue ?? 0) <= 0)) continue
+    rows.push({
+      channel,
+      label: RECOVERED_BY_LABELS[channel] ?? channel,
+      currency: curIdx >= 0 ? String(r[curIdx] ?? "") : "",
+      subscriptions,
+      revenue,
+    })
+  }
+  return rows.sort(
+    (a, b) =>
+      Number(b.revenue ?? 0) - Number(a.revenue ?? 0) ||
+      b.subscriptions - a.subscriptions ||
+      a.channel.localeCompare(b.channel)
+  )
 }
 
 export interface RecoveryCurve {

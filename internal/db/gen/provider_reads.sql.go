@@ -184,7 +184,6 @@ queued_reads AS (
     FROM billing.psp_reads q
     WHERE q.merchant_id = $1::uuid
       AND q.psp_id = ANY($2::uuid[])
-      AND q.reasons <> '{unverified}'
     GROUP BY q.psp_id
 )
 SELECT p.id AS psp_id,
@@ -214,9 +213,8 @@ type ProviderReadProgressRow struct {
 
 // Each named PSP's catch-up: its imported subscriptions still waiting for a
 // read of its provider and those read (done_recently in the last hour, on the
-// database clock that stamps a record's updated_at), and the subscriptions
-// whose reads are queued. A verification keeps its own pace and is no
-// catch-up.
+// database clock that stamps a record's updated_at), and all subscriptions
+// whose reads are queued (aligned with ListPSPConnections).
 func (q *Queries) ProviderReadProgress(ctx context.Context, arg ProviderReadProgressParams) ([]ProviderReadProgressRow, error) {
 	rows, err := q.db.Query(ctx, providerReadProgress, arg.MerchantID, arg.PspIds)
 	if err != nil {

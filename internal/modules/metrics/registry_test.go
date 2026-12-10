@@ -531,3 +531,174 @@ func TestRebillNumberDimension(t *testing.T) {
 		}
 	}
 }
+
+func TestRebillAndDunningRatesIncludeOpenCycles(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		wantNum string
+		wantDen string
+	}{
+		{name: "rebill_rate", wantNum: "'approved', 'recovered'", wantDen: "'approved', 'recovered', 'lost', 'open'"},
+		{name: "expected_rebill_rate", wantNum: "'approved', 'recovered'", wantDen: "'approved', 'recovered', 'lost', 'open'"},
+		{name: "dunning_recovery_rate", wantNum: "'recovered'", wantDen: "'recovered', 'lost', 'open'"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := measureByName[tc.name]
+			if m == nil {
+				t.Fatalf("measure %q missing", tc.name)
+			}
+			num := measureByName[m.Num]
+			den := measureByName[m.Den]
+			if num == nil || !strings.Contains(num.Expr, tc.wantNum) {
+				t.Errorf("%s numerator expr = %q, want %s", tc.name, num.Expr, tc.wantNum)
+			}
+			if den == nil || !strings.Contains(den.Expr, tc.wantDen) {
+				t.Errorf("%s denominator expr = %q, want %s (must include open to avoid right-censoring bias)", tc.name, den.Expr, tc.wantDen)
+			}
+		})
+	}
+}
+
+func TestDunningRecoveryROIMeasures(t *testing.T) {
+	now := time.Date(2026, time.December, 10, 12, 0, 0, 0, time.UTC)
+
+	rev := measureByName["recovered_revenue"]
+	if rev == nil || rev.Internal || rev.Group != GroupBusiness || rev.Class != ClassAdditive || !rev.Money || rev.Unit != UnitMoney || rev.Direction != UpIsGood {
+		t.Fatalf("recovered_revenue metadata = %+v", rev)
+	}
+	subs := measureByName["recovered_subscriptions"]
+	if subs == nil || subs.Internal || subs.Group != GroupBusiness || subs.Class != ClassDistinct || subs.Money || subs.Unit != "count" || subs.Direction != UpIsGood {
+		t.Fatalf("recovered_subscriptions metadata = %+v", subs)
+	}
+
+	for _, name := range []string{"recovered_revenue", "recovered_subscriptions"} {
+		m := measureByName[name]
+		for _, dim := range []string{"currency", "rail", "psp", "owner", "recovered_by", "rebill_number"} {
+			if !slices.Contains(m.Dims, dim) {
+				t.Errorf("%s missing dimension %q", name, dim)
+			}
+		}
+		plan, verr := ValidateAt(&Query{
+			Measures: []string{name},
+			By:       []string{"recovered_by"},
+			Filters:  map[string][]string{"recovered_by": {"dunning_retry", "customer_retry", "updated_card", "late_provider_charge"}},
+			Range:    &QueryRange{Last: "30d"},
+			Compare:  "previous_period",
+		}, now)
+		if verr != nil {
+			t.Fatalf("ValidateAt(%s): %v", name, verr)
+		}
+		if plan.ReadsOps() {
+			t.Errorf("%s ReadsOps() = true, want false", name)
+		}
+		if name == "recovered_revenue" && !plan.ImplicitCurrency {
+			t.Errorf("recovered_revenue without currency filter must add implicit currency grouping")
+		}
+		stmts, err := compile(plan, uuid.New(), nil, delinquentSet{})
+		if err != nil {
+			t.Fatalf("compile(%s): %v", name, err)
+		}
+		if len(stmts) != 1 || stmts[0].family != FamRebillCycles {
+			t.Fatalf("compile(%s): got %d stmts, want 1 over %s", name, len(stmts), FamRebillCycles)
+		}
+		if !strings.Contains(stmts[0].sql, "cy.won_at <=") || !strings.Contains(stmts[0].sql, "cy.first_failed") {
+			t.Errorf("compile(%s) missing recovered predicate:\n%s", name, stmts[0].sql)
+		}
+		if name == "recovered_revenue" && !strings.Contains(stmts[0].sql, "cy.won_amount") {
+			t.Errorf("compile(%s) missing cy.won_amount:\n%s", name, stmts[0].sql)
+		}
+		if name == "recovered_subscriptions" && !strings.Contains(stmts[0].sql, "COUNT(DISTINCT cy.subscription_id)") {
+			t.Errorf("compile(%s) missing COUNT(DISTINCT cy.subscription_id):\n%s", name, stmts[0].sql)
+		}
+	}
+
+	// Both ROI measures compile together into a single FamRebillCycles query.
+	combined, verr := ValidateAt(&Query{
+		Measures: []string{"dunning_recovery_rate", "recovered_subscriptions", "recovered_revenue"},
+		By:       []string{"recovered_by"},
+		Range:    &QueryRange{Last: "30d"},
+	}, now)
+	if verr != nil {
+		t.Fatalf("ValidateAt(combined ROI): %v", verr)
+	}
+	stmts, err := compile(combined, uuid.New(), nil, delinquentSet{})
+	if err != nil {
+		t.Fatalf("compile(combined ROI): %v", err)
+	}
+	if len(stmts) != 1 || stmts[0].family != FamRebillCycles {
+		t.Fatalf("compile(combined ROI): got %d stmts, want 1 over %s", len(stmts), FamRebillCycles)
+	}
+}
+
+func TestRenewalsDueFallbackAndScheduledLoss(t *testing.T) {
+	now := time.Date(2026, time.December, 10, 12, 0, 0, 0, time.UTC)
+	plan, verr := ValidateAt(&Query{
+		Measures: []string{"renewals_due", "scheduled_renewal_loss"},
+		Range:    &QueryRange{Next: "30d"},
+		Filters:  map[string][]string{"currency": {"USD"}},
+	}, now)
+	if verr != nil {
+		t.Fatalf("ValidateAt(renewals_due): %v", verr)
+	}
+	stmts, err := Statements(plan, uuid.New())
+	if err != nil {
+		t.Fatalf("Statements(renewals_due): %v", err)
+	}
+	if len(stmts) != 1 {
+		t.Fatalf("got %d statements, want 1", len(stmts))
+	}
+	sql := stmts[0].SQL
+	for _, want := range []string{
+		"LEFT JOIN billing.provider_schedules ps",
+		"s.current_period_ends_at >",
+		"s.terms_due_at >",
+		"ps.next_billing_at >",
+		"sm.ends_at >",
+		"nd.due_at >",
+	} {
+		if !strings.Contains(sql, want) {
+			t.Errorf("renewals_due SQL missing %q:\n%s", want, sql)
+		}
+	}
+}
+
+func TestPlanPricesDoesNotRelabelAcrossProviderPrices(t *testing.T) {
+	sql := planPrices("$1")
+	if !strings.Contains(sql, "p.provider_owned AND NOT o.provider_owned") {
+		t.Fatalf("planPrices must collapse provider_owned prices only onto merchant-owned prices (NOT o.provider_owned), got:\n%s", sql)
+	}
+}
+
+func TestRiskHasStateOnlyReasons(t *testing.T) {
+	asOf := time.Date(2026, time.December, 10, 12, 0, 0, 0, time.UTC)
+	past := asOf.Add(-24 * time.Hour)
+
+	cases := []struct {
+		name          string
+		to            time.Time
+		reasons       []string
+		wantStateOnly bool
+		wantHist      bool
+	}{
+		{name: "past window ignores live state", to: past, reasons: nil, wantStateOnly: false, wantHist: true},
+		{name: "past window with card_expiring", to: past, reasons: []string{"card_expiring"}, wantStateOnly: false, wantHist: true},
+		{name: "live unfiltered includes both", to: asOf, reasons: nil, wantStateOnly: true, wantHist: true},
+		{name: "live overview filter includes both", to: asOf, reasons: []string{"past_due", "needs_payment_method", "card_expiring", "delinquent"}, wantStateOnly: true, wantHist: true},
+		{name: "live status-only filter", to: asOf, reasons: []string{"past_due", "needs_payment_method"}, wantStateOnly: false, wantHist: true},
+		{name: "live card_expiring only", to: asOf, reasons: []string{"card_expiring"}, wantStateOnly: true, wantHist: false},
+		{name: "live delinquent only", to: asOf, reasons: []string{"delinquent"}, wantStateOnly: true, wantHist: false},
+		{name: "live card_expiring and delinquent only", to: asOf, reasons: []string{"card_expiring", "delinquent"}, wantStateOnly: true, wantHist: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			filters := map[string][]string{}
+			if tc.reasons != nil {
+				filters["risk_reason"] = tc.reasons
+			}
+			gotStateOnly, gotHist := riskHasStateOnlyReasons(&Plan{To: tc.to, AsOf: asOf, Filters: filters})
+			if gotStateOnly != tc.wantStateOnly || gotHist != tc.wantHist {
+				t.Errorf("riskHasStateOnlyReasons = (%v, %v), want (%v, %v)", gotStateOnly, gotHist, tc.wantStateOnly, tc.wantHist)
+			}
+		})
+	}
+}

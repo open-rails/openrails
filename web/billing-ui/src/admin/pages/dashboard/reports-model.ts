@@ -3,6 +3,7 @@
 // the merchant's accounting timezone, and the explorer's table of any query.
 import type {
   MetricsCell,
+  MetricsPageProduct,
   QueryMetricsParams,
   MetricsResult,
   RevenueReport,
@@ -14,7 +15,12 @@ import {
   parseAmount,
 } from "#orba/lib/format"
 
-import { calendarDate, metricsRange, type DashboardRange } from "./range"
+import {
+  calendarDate,
+  metricsRange,
+  type CalendarRange,
+  type DashboardRange,
+} from "./range"
 
 // MAX_DAYS is the most days the daily report covers (the API's bucket limit).
 export const MAX_DAYS = 400
@@ -32,25 +38,86 @@ export function dailyQuery(range: DashboardRange): QueryMetricsParams {
   }
 }
 
+function rangeDatesInZone(
+  range: DashboardRange,
+  now: Date,
+  timeZone: string
+): CalendarRange {
+  if ("from" in range) return range
+  const [y, m, d] = calendarDate(now.toISOString(), timeZone)
+    .split("-")
+    .map(Number)
+  const today = new Date(Date.UTC(y, m - 1, d))
+  const [, n, unit] = /^(\d+)([dwmy])$/.exec(range.preset) ?? ["", "30", "d"]
+  const count = Number(n)
+  const start = new Date(Date.UTC(y, m - 1, d + 1))
+  if (unit === "d") start.setUTCDate(start.getUTCDate() - count)
+  if (unit === "w") start.setUTCDate(start.getUTCDate() - 7 * count)
+  if (unit === "m") start.setUTCMonth(start.getUTCMonth() - count)
+  if (unit === "y") start.setUTCFullYear(start.getUTCFullYear() - count)
+  return {
+    from: start.toISOString().slice(0, 10),
+    to: today.toISOString().slice(0, 10),
+  }
+}
+
+// monthlyRange snaps range to full calendar month boundaries in timeZone so
+// monthly buckets never silently truncate an opening month or compound an
+// in-progress current month's churn rate as a sub-month fraction.
+export function monthlyRange(
+  range: DashboardRange,
+  dates?: CalendarRange,
+  now = new Date(),
+  timeZone = "UTC"
+): CalendarRange {
+  const base =
+    "from" in range ? range : (dates ?? rangeDatesInZone(range, now, timeZone))
+  const [sy, sm] = base.from.split("-").map(Number)
+  const [ey, em] = base.to.split("-").map(Number)
+  const lastDay = new Date(Date.UTC(ey, em, 0)).getUTCDate()
+  return {
+    from: `${String(sy).padStart(4, "0")}-${String(sm).padStart(2, "0")}-01`,
+    to: `${String(ey).padStart(4, "0")}-${String(em).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`,
+  }
+}
+
+// isCurrentMonth reports whether YYYY-MM is the in-progress calendar month in
+// timeZone.
+export function isCurrentMonth(
+  month: string,
+  timeZone = "UTC",
+  now = new Date()
+): boolean {
+  return month === calendarDate(now.toISOString(), timeZone).slice(0, 7)
+}
+
 // renewalsQuery is the renewals paid (at the first try or after retries)
 // by the month they came due: the cycles the renewal rates read, whether or
 // not a payment of OpenRails' records them.
-export function renewalsQuery(range: DashboardRange): QueryMetricsParams {
+export function renewalsQuery(
+  range: DashboardRange,
+  dates?: CalendarRange,
+  timeZone?: string
+): QueryMetricsParams {
   return {
     measures: ["rebills"],
     by: ["time"],
     grain: "month",
-    range: metricsRange(range),
+    range: monthlyRange(range, dates, undefined, timeZone),
     filters: { outcome: ["approved", "recovered"] },
   }
 }
 
-export function churnQuery(range: DashboardRange): QueryMetricsParams {
+export function churnQuery(
+  range: DashboardRange,
+  dates?: CalendarRange,
+  timeZone?: string
+): QueryMetricsParams {
   return {
     measures: ["cancellations", "subscriber_churn_rate"],
     by: ["time"],
     grain: "month",
-    range: metricsRange(range),
+    range: monthlyRange(range, dates, undefined, timeZone),
   }
 }
 
@@ -240,6 +307,29 @@ export function revenueCsv(report: RevenueReport) {
       revenueDecimal(row.net, row.currency),
     ]),
   }
+}
+
+// revenueProductName resolves a revenue row's product_id to its display name
+// from the catalog or metrics page product list, falling back to its key/id.
+export function revenueProductName(
+  productId: string | null,
+  catalogProducts?: {
+    id: string
+    key?: string
+    display_name?: string
+    name?: string
+  }[],
+  offeredProducts?: MetricsPageProduct[]
+): string {
+  if (!productId) return "—"
+  const catalog = catalogProducts?.find((p) => p.id === productId)
+  if (catalog) return catalog.display_name || catalog.name || catalog.key || productId
+  const offered = offeredProducts?.find(
+    (p) =>
+      p.id === productId ||
+      (p.product_ids.length === 1 && p.product_ids[0] === productId)
+  )
+  return offered?.name || productId
 }
 
 // recentMonths are the last n accounting months (YYYY-MM), newest first:

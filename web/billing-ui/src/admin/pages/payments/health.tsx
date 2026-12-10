@@ -48,6 +48,7 @@ import {
   checkoutOutcomeSummary,
   coverageQuery,
   coverageRows,
+  DUNNING_TILES,
   FAILED_OUTCOMES,
   FIRST_FAILED,
   firstPaymentFailureRows,
@@ -63,6 +64,7 @@ import {
   reasonsQuery,
   RECOVERY_ATTEMPTS,
   RECOVERY_DAYS,
+  recoveryChannelRows,
   recoveryCurves,
   recoveryQueries,
   riskQueries,
@@ -143,6 +145,7 @@ export function PaymentHealthPage() {
       </div>
 
       <Tiles scope={scope} />
+      <DunningRecoveryKPIs scope={scope} />
       <div className="grid gap-4 @min-[48rem]/page:grid-cols-2">
         <Trend
           title={
@@ -254,6 +257,25 @@ function Tiles({ scope }: { scope: Scope }) {
   )
 }
 
+function DunningRecoveryKPIs({ scope }: { scope: Scope }) {
+  return (
+    <section
+      id="dunning-recovery"
+      data-panel="dunning-recovery-kpis"
+      className="flex flex-col gap-2"
+    >
+      <h2 className="text-xs font-medium tracking-wider text-muted-foreground uppercase">
+        Dunning recovery ROI
+      </h2>
+      <div className="grid gap-3 grid-cols-[minmax(0,1fr)] @min-[31.5rem]/page:grid-cols-3">
+        {DUNNING_TILES.map((tile) => (
+          <TileCard key={tile.id} tile={tile} scope={scope} />
+        ))}
+      </div>
+    </section>
+  )
+}
+
 function TileCard({ tile, scope }: { tile: Tile; scope: Scope }) {
   const metrics = useAdminServices().adminQueries.widgetMetrics
 
@@ -292,8 +314,17 @@ function TileCard({ tile, scope }: { tile: Tile; scope: Scope }) {
                 nonZeroAlert === "warn" && "text-held"
               )}
             >
-              {formatMeasure(value.value, value.unit)}
+              {formatMeasure(value.value, value.unit, value.currency)}
             </span>
+            {value.extraCurrencies && value.extraCurrencies.length > 0 && (
+              <span className="text-xs text-muted-foreground tabular-nums">
+                {value.extraCurrencies
+                  .map(
+                    (c) => `+ ${formatMeasure(c.value, "money", c.currency)}`
+                  )
+                  .join(" · ")}
+              </span>
+            )}
             <span
               className={cn(
                 "text-xs",
@@ -779,35 +810,80 @@ function Recovery({ scope }: { scope: Scope }) {
   const rate = useQuery(metrics(q.rate))
   const byAttempt = useQuery(metrics(q.byAttempt))
   const byDays = useQuery(metrics(q.byDays))
+  const byChannel = useQuery(metrics(q.byChannel))
+  const channelRows = recoveryChannelRows(byChannel.data)
   const loading = rate.isPending || byAttempt.isPending || byDays.isPending
   return (
-    <div className="grid gap-4 @min-[48rem]/page:grid-cols-2">
-      <Panel title="Dunning recovery by retry (share of failed cycles)">
-        {loading ? (
+    <div className="flex flex-col gap-4">
+      <div className="grid gap-4 @min-[48rem]/page:grid-cols-2">
+        <Panel title="Dunning recovery by retry (share of failed cycles)">
+          {loading ? (
+            <Loading />
+          ) : (
+            <CurveTable
+              curves={recoveryCurves(
+                rate.data,
+                byAttempt.data,
+                "recovery_attempt"
+              )}
+              steps={RECOVERY_ATTEMPTS.map((s) => `#${s}`)}
+              scope={scope}
+              range={rate.data?.range}
+            />
+          )}
+        </Panel>
+        <Panel title="Dunning recovery by days since the first failure">
+          {loading ? (
+            <Loading />
+          ) : (
+            <CurveTable
+              curves={recoveryCurves(rate.data, byDays.data, "days_to_recover")}
+              steps={RECOVERY_DAYS.map((d) => `≤ ${d}d`)}
+              scope={scope}
+              range={rate.data?.range}
+            />
+          )}
+        </Panel>
+      </div>
+      <Panel
+        title="Recovery by channel"
+        subtitle="Recovered subscriptions and revenue saved, split by how payment was collected."
+        dataPanel="dunning-recovery-by-channel"
+      >
+        {byChannel.isPending ? (
           <Loading />
+        ) : channelRows.length === 0 ? (
+          <Empty label="No recovered renewals in this range." />
         ) : (
-          <CurveTable
-            curves={recoveryCurves(
-              rate.data,
-              byAttempt.data,
-              "recovery_attempt"
-            )}
-            steps={RECOVERY_ATTEMPTS.map((s) => `#${s}`)}
-            scope={scope}
-            range={rate.data?.range}
-          />
-        )}
-      </Panel>
-      <Panel title="Dunning recovery by days since the first failure">
-        {loading ? (
-          <Loading />
-        ) : (
-          <CurveTable
-            curves={recoveryCurves(rate.data, byDays.data, "days_to_recover")}
-            steps={RECOVERY_DAYS.map((d) => `≤ ${d}d`)}
-            scope={scope}
-            range={rate.data?.range}
-          />
+          <Table>
+            <TableHeader>
+              <TableRow className="hover:bg-transparent">
+                <TableHead>Channel</TableHead>
+                <TableHead className="text-right">Subscriptions</TableHead>
+                <TableHead className="text-right">Revenue saved</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {channelRows.map((r) => (
+                <TableRow key={`${r.channel}|${r.currency}`}>
+                  <TableCell className="font-medium">
+                    {r.label}
+                    {r.currency ? (
+                      <span className="ml-1.5 text-xs text-muted-foreground">
+                        {r.currency}
+                      </span>
+                    ) : null}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">
+                    {r.subscriptions.toLocaleString()}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">
+                    {formatMeasure(r.revenue, "money", r.currency || undefined)}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
         )}
       </Panel>
     </div>

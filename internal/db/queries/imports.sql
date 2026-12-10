@@ -59,22 +59,22 @@ VALUES (sqlc.arg(merchant_id)::uuid, 'roster', sqlc.arg(psp_id)::uuid, sqlc.arg(
 RETURNING *;
 
 -- name: GetPSPImport :one
-SELECT * FROM billing.imports WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND kind = 'roster';
+SELECT * FROM billing.imports WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
 
 -- name: LockPSPImport :one
 SELECT * FROM billing.imports WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND kind = 'roster' FOR UPDATE;
 
 -- name: ListPSPImportsPage :many
--- The merchant's roster imports, newest first.
+-- The merchant's roster and book imports, newest first.
 SELECT * FROM billing.imports
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND kind = 'roster'
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND (sqlc.narg(psp_id)::uuid IS NULL OR psp_id = sqlc.narg(psp_id)::uuid)
   AND (sqlc.narg(after_at)::timestamptz IS NULL OR (created_at, id) < (sqlc.narg(after_at)::timestamptz, sqlc.narg(after_id)::uuid))
 ORDER BY created_at DESC, id DESC
 LIMIT sqlc.arg(row_limit)::int;
 
 -- name: ListPSPImportsByIDs :many
-SELECT * FROM billing.imports WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND kind = 'roster' AND id = ANY(sqlc.arg(ids)::uuid[])
+SELECT * FROM billing.imports WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[])
 ORDER BY created_at DESC, id DESC;
 
 -- name: UpdatePSPImportRules :one

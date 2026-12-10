@@ -253,8 +253,13 @@ export function createAdminClient(options: AdminClientOptions) {
       merchant,
     ] as const
   }
+  const canAuthenticate = !(
+    options.exchange &&
+    (!options.merchant?.id || !options.auth.resourceFetch)
+  )
   return {
     namespace: options.namespace,
+    canAuthenticate,
     api,
     apiResponse,
     lines,

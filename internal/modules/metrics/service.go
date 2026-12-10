@@ -304,6 +304,30 @@ func (s *Service) executeInSession(ctx context.Context, sess *mrrSession, plan *
 	return res, nil
 }
 
+// riskHasStateOnlyReasons reports whether an mrr_at_risk query's current point
+// reads state-only risk reasons (card_expiring, delinquent) that mrr_rk and
+// net_new_mrr_at_risk do not track historically, and whether it also includes
+// historically tracked status reasons (past_due, needs_payment_method,
+// unverified).
+func riskHasStateOnlyReasons(plan *Plan) (hasStateOnly, hasHistorical bool) {
+	if plan.To.Before(plan.AsOf) {
+		return false, true
+	}
+	reasons := plan.Filters["risk_reason"]
+	if len(reasons) == 0 {
+		return true, true
+	}
+	for _, r := range reasons {
+		switch r {
+		case "card_expiring", "delinquent":
+			hasStateOnly = true
+		default:
+			hasHistorical = true
+		}
+	}
+	return hasStateOnly, hasHistorical
+}
+
 // levelChangesInSession compares a figure's levels by their change: each
 // level's comparison is the level less its change since the comparison
 // window's end, read from the measure its registry entry names (Change), so
@@ -318,6 +342,23 @@ func (s *Service) levelChangesInSession(ctx context.Context, sess *mrrSession, p
 	for i, m := range plan.Measures {
 		if m.Change == "" {
 			continue
+		}
+		if m.Name == "mrr_at_risk" {
+			hasStateOnly, hasHistorical := riskHasStateOnlyReasons(plan)
+			if hasStateOnly && !hasHistorical {
+				// State-only risk reasons (card_expiring, delinquent) have no
+				// historical episodes; blank compare instead of fabricating one.
+				blank = append(blank, i)
+				continue
+			}
+			if hasStateOnly {
+				// RiskNowSQL includes card_expiring and delinquent while
+				// net_new_mrr_at_risk tracks status reasons only; subtracting
+				// net_new_mrr_at_risk from current would fabricate today's
+				// card_expiring/delinquent as a prior-period baseline. Keep
+				// the prior-period snapshot from CompareRows instead.
+				continue
+			}
 		}
 		c := measureByName[m.Change]
 		takes := !slices.ContainsFunc(plan.Dims, func(d string) bool { return !c.allowsDim(d) })

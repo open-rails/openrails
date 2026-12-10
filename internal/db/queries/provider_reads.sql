@@ -1,9 +1,8 @@
 -- name: ProviderReadProgress :many
 -- Each named PSP's catch-up: its imported subscriptions still waiting for a
 -- read of its provider and those read (done_recently in the last hour, on the
--- database clock that stamps a record's updated_at), and the subscriptions
--- whose reads are queued. A verification keeps its own pace and is no
--- catch-up.
+-- database clock that stamps a record's updated_at), and all subscriptions
+-- whose reads are queued (aligned with ListPSPConnections).
 WITH import_progress AS (
     SELECT r.psp_id,
         count(DISTINCT r.object_id) FILTER (WHERE r.state IN ('awaiting_schedule', 'awaiting_read'))::bigint AS waiting,
@@ -22,7 +21,6 @@ queued_reads AS (
     FROM billing.psp_reads q
     WHERE q.merchant_id = sqlc.arg(merchant_id)::uuid
       AND q.psp_id = ANY(sqlc.arg(psp_ids)::uuid[])
-      AND q.reasons <> '{unverified}'
     GROUP BY q.psp_id
 )
 SELECT p.id AS psp_id,

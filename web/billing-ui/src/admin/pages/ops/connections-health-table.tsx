@@ -18,6 +18,8 @@ import {
   catchUpText,
   connectionState,
   dailyReadText,
+  hasReadProgress,
+  readStatusText,
 } from "./connections-model"
 
 export function TableSkeletonRows({
@@ -200,27 +202,27 @@ function ConnectionRow({
         ) : (
           <span className="text-muted-foreground">Never read</span>
         )}
-        <span className="block text-xs text-muted-foreground">
-          {f.current && f.cause !== "no_recent_updates"
-            ? "Up to date"
-            : f.known_through
-              ? `Complete through ${formatDate(f.known_through)}`
-              : "Nothing read yet"}
+        <span className="block text-xs text-muted-foreground" data-testid="read-status">
+          {readStatusText(c, read)}
         </span>
         {read ? (
-          read.readable ? (
+          hasReadProgress(c, read) ? (
             <div className="mt-1.5 space-y-0.5 text-xs text-muted-foreground">
               <div data-testid="catch-up">
                 <span className="font-medium text-foreground">Catch-up:</span>{" "}
                 {catchUpText(read, now)}
               </div>
-              <div data-testid="daily-read">
-                <span className="font-medium text-foreground">Daily read:</span>{" "}
-                {dailyReadText(read)}
-              </div>
+              {read.readable && (
+                <div data-testid="daily-read">
+                  <span className="font-medium text-foreground">
+                    Daily read:
+                  </span>{" "}
+                  {dailyReadText(read)}
+                </div>
+              )}
               {read.catch_up.queued > 0 ? (
                 <div>
-                  {`${read.catch_up.queued} reads queued`}
+                  {`${read.catch_up.queued.toLocaleString()} reads queued`}
                   {read.catch_up.next_at &&
                   Date.parse(read.catch_up.next_at) > now
                     ? ` · the provider holds them until ${formatDate(read.catch_up.next_at)}`

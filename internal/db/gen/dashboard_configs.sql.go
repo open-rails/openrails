@@ -45,7 +45,7 @@ SELECT EXISTS (SELECT 1 FROM billing.subscriptions WHERE subscriptions.merchant_
     ((SELECT count(DISTINCT (p.product_id, r.key)) FROM billing.prices p
         CROSS JOIN LATERAL (SELECT o.key FROM billing.prices o
           WHERE o.merchant_id = p.merchant_id AND o.product_id = p.product_id
-            AND (o.id = p.id OR p.provider_owned AND o.currency = p.currency AND o.amount = p.amount
+            AND (o.id = p.id OR p.provider_owned AND NOT o.provider_owned AND o.currency = p.currency AND o.amount = p.amount
               AND o.billing_interval_hours IS NOT DISTINCT FROM p.billing_interval_hours
               AND o.billing_interval_months IS NOT DISTINCT FROM p.billing_interval_months
               AND o.quantity IS NOT DISTINCT FROM p.quantity)

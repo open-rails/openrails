@@ -89,28 +89,66 @@ SELECT count(*) FROM (
 ) c;
 
 -- name: ListCustomers :many
--- Newest first.
-SELECT * FROM billing.customers c
+-- Identified customers (signed in or with a recorded contact) first, then
+-- newest first. Keyset pagination derives the cursor's rank from after_id so
+-- pagination.TimeID stays valid without changing cursor shape.
+SELECT c.* FROM billing.customers c
+LEFT JOIN billing.customer_contacts cc
+  ON cc.merchant_id = c.merchant_id AND cc.customer_id = c.id
+LEFT JOIN billing.customers ac
+  ON ac.merchant_id = c.merchant_id AND ac.id = sqlc.narg(after_id)::uuid
+LEFT JOIN billing.customer_contacts acc
+  ON acc.merchant_id = c.merchant_id AND acc.customer_id = sqlc.narg(after_id)::uuid
 WHERE c.merchant_id = sqlc.arg(merchant_id)
-  AND (sqlc.narg(after_at)::timestamptz IS NULL
-   OR (c.created_at, c.id) < (sqlc.narg(after_at)::timestamptz, sqlc.narg(after_id)::uuid))
-ORDER BY c.created_at DESC, c.id DESC
+  AND (
+    sqlc.narg(after_at)::timestamptz IS NULL
+    OR (
+      (c.signed_in_at IS NOT NULL OR cc.email IS NOT NULL OR cc.user_name IS NOT NULL OR cc.display_name IS NOT NULL)
+        = (ac.signed_in_at IS NOT NULL OR acc.email IS NOT NULL OR acc.user_name IS NOT NULL OR acc.display_name IS NOT NULL)
+      AND (c.created_at, c.id) < (sqlc.narg(after_at)::timestamptz, sqlc.narg(after_id)::uuid)
+    )
+    OR (
+      NOT (c.signed_in_at IS NOT NULL OR cc.email IS NOT NULL OR cc.user_name IS NOT NULL OR cc.display_name IS NOT NULL)
+      AND (ac.signed_in_at IS NOT NULL OR acc.email IS NOT NULL OR acc.user_name IS NOT NULL OR acc.display_name IS NOT NULL)
+    )
+  )
+ORDER BY (c.signed_in_at IS NOT NULL OR cc.email IS NOT NULL OR cc.user_name IS NOT NULL OR cc.display_name IS NOT NULL) DESC,
+         c.created_at DESC,
+         c.id DESC
 LIMIT sqlc.arg(row_limit)::int;
 
 -- name: ListMemberCustomers :many
 -- ListCustomers kept to the customers holding access at at, as
 -- ListMemberCustomerIDs reads it.
-SELECT * FROM billing.customers c
+SELECT c.* FROM billing.customers c
+LEFT JOIN billing.customer_contacts cc
+  ON cc.merchant_id = c.merchant_id AND cc.customer_id = c.id
+LEFT JOIN billing.customers ac
+  ON ac.merchant_id = c.merchant_id AND ac.id = sqlc.narg(after_id)::uuid
+LEFT JOIN billing.customer_contacts acc
+  ON acc.merchant_id = c.merchant_id AND acc.customer_id = sqlc.narg(after_id)::uuid
 WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid
-  AND (sqlc.narg(after_at)::timestamptz IS NULL
-   OR (c.created_at, c.id) < (sqlc.narg(after_at)::timestamptz, sqlc.narg(after_id)::uuid))
+  AND (
+    sqlc.narg(after_at)::timestamptz IS NULL
+    OR (
+      (c.signed_in_at IS NOT NULL OR cc.email IS NOT NULL OR cc.user_name IS NOT NULL OR cc.display_name IS NOT NULL)
+        = (ac.signed_in_at IS NOT NULL OR acc.email IS NOT NULL OR acc.user_name IS NOT NULL OR acc.display_name IS NOT NULL)
+      AND (c.created_at, c.id) < (sqlc.narg(after_at)::timestamptz, sqlc.narg(after_id)::uuid)
+    )
+    OR (
+      NOT (c.signed_in_at IS NOT NULL OR cc.email IS NOT NULL OR cc.user_name IS NOT NULL OR cc.display_name IS NOT NULL)
+      AND (ac.signed_in_at IS NOT NULL OR acc.email IS NOT NULL OR acc.user_name IS NOT NULL OR acc.display_name IS NOT NULL)
+    )
+  )
   AND EXISTS (
     SELECT 1 FROM billing.product_access pa
     WHERE pa.merchant_id = c.merchant_id AND pa.customer_id = c.id
       AND pa.starts_at <= sqlc.arg(at)::timestamptz AND (pa.ends_at IS NULL OR pa.ends_at > sqlc.arg(at)::timestamptz)
       AND (pa.revoked_at IS NULL OR pa.revoked_at > sqlc.arg(at)::timestamptz) AND pa.deleted_at IS NULL
   )
-ORDER BY c.created_at DESC, c.id DESC
+ORDER BY (c.signed_in_at IS NOT NULL OR cc.email IS NOT NULL OR cc.user_name IS NOT NULL OR cc.display_name IS NOT NULL) DESC,
+         c.created_at DESC,
+         c.id DESC
 LIMIT sqlc.arg(row_limit)::int;
 
 -- The hosted portal's "which merchants am I a customer of" directory, read

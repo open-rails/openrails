@@ -48,7 +48,6 @@ import {
   unnamed,
   useDimLabel,
   useDrawn,
-  useEntrance,
 } from "./shared"
 
 type NetSeries = PivotSeries & { parts: PivotSeries[] }
@@ -331,7 +330,6 @@ const TimeSeriesChart = React.memo(function TimeSeriesChart({
 }) {
   const units = useUnits()
   const hatchId = `incomplete-hatch-${React.useId().replace(/[^a-zA-Z0-9_-]/g, "")}`
-  const [entering, entered] = useEntrance()
   const config = buildChartConfig(
     series.map((s, i) => ({
       key: s.key,
@@ -487,8 +485,7 @@ const TimeSeriesChart = React.memo(function TimeSeriesChart({
               stroke={seriesColor(s, i)}
               strokeWidth={2}
               connectNulls={s.unit === "ratio"}
-              isAnimationActive={entering}
-              onAnimationEnd={entered}
+              isAnimationActive={false}
               dot={s.unit === "ratio" ? { r: 2.5 } : false}
             />
           ))}
@@ -508,8 +505,7 @@ const TimeSeriesChart = React.memo(function TimeSeriesChart({
               strokeWidth={1.5}
               fill={seriesColor(s, i)}
               fillOpacity={AREA_FILL_OPACITY}
-              isAnimationActive={entering}
-              onAnimationEnd={entered}
+              isAnimationActive={false}
             />
           ))}
         </AreaChart>
@@ -525,8 +521,7 @@ const TimeSeriesChart = React.memo(function TimeSeriesChart({
               stackId={stackOf(s)}
               fill={seriesColor(s, i)}
               radius={2}
-              isAnimationActive={entering}
-              onAnimationEnd={entered}
+              isAnimationActive={false}
             />
           ))}
           {nets.map((n) => (
@@ -537,8 +532,7 @@ const TimeSeriesChart = React.memo(function TimeSeriesChart({
               stroke="var(--foreground)"
               strokeWidth={1.5}
               dot={{ r: 2 }}
-              isAnimationActive={entering}
-              onAnimationEnd={entered}
+              isAnimationActive={false}
             />
           ))}
         </ComposedChart>

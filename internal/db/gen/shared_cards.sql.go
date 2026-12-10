@@ -138,13 +138,60 @@ WITH seed_cards AS MATERIALIZED (
       AND s.status IN ('active', 'past_due')
       AND s.customer_id IN (SELECT pm.customer_id FROM candidate_pms pm)
     GROUP BY s.customer_id
-), held AS (
-    SELECT DISTINCT ON (k.card_key, pm.customer_id) k.card_key, pm.customer_id, l.started_at, pm.id AS payment_method_id, pm.updated_at
+), base_held AS (
+    SELECT DISTINCT ON (k.base_key, pm.customer_id)
+           k.base_key, pm.customer_id, l.started_at, pm.id AS payment_method_id, pm.updated_at,
+           (pm.fingerprint IS NULL) AS is_fallback, lower(pm.card_brand) AS card_brand, pm.card_last4
     FROM candidate_pms pm
     JOIN live l ON l.customer_id = pm.customer_id
-    CROSS JOIN LATERAL (SELECT md5(COALESCE('fingerprint:' || pm.fingerprint,
-        'card:' || lower(pm.card_brand) || ':' || pm.card_last4 || ':' || pm.card_exp_month || ':' || pm.card_exp_year)) AS card_key) k
-    ORDER BY k.card_key, pm.customer_id, pm.updated_at DESC
+    CROSS JOIN LATERAL (SELECT COALESCE('fingerprint:' || pm.fingerprint,
+        'card:' || lower(pm.card_brand) || ':' || pm.card_last4 || ':' || pm.card_exp_month || ':' || pm.card_exp_year) AS base_key) k
+    ORDER BY k.base_key, pm.customer_id, pm.updated_at DESC
+), shared_bases AS (
+    SELECT base_key
+    FROM base_held
+    GROUP BY base_key
+    HAVING count(*) >= 2
+), fallback_bins AS (
+    SELECT h.base_key, h.customer_id,
+           COALESCE(
+               (SELECT left(pa.card_bin, 6)
+                FROM billing.payment_attempts pa
+                WHERE pa.merchant_id = $1::uuid
+                  AND pa.payment_method_id = h.payment_method_id
+                  AND pa.card_bin IS NOT NULL
+                ORDER BY pa.attempted_at DESC, pa.id DESC
+                LIMIT 1),
+               (SELECT left(pa.card_bin, 6)
+                FROM billing.payment_attempts pa
+                WHERE pa.merchant_id = $1::uuid
+                  AND pa.customer_id = h.customer_id
+                  AND pa.card_last4 = h.card_last4
+                  AND (pa.card_brand IS NULL OR lower(pa.card_brand) = h.card_brand)
+                  AND pa.card_bin IS NOT NULL
+                ORDER BY pa.attempted_at DESC, pa.id DESC
+                LIMIT 1)
+           ) AS card_bin
+    FROM base_held h
+    JOIN shared_bases sb ON sb.base_key = h.base_key
+    WHERE h.is_fallback
+), base_bin_counts AS (
+    SELECT base_key, count(DISTINCT card_bin) FILTER (WHERE card_bin IS NOT NULL) AS distinct_bins
+    FROM fallback_bins
+    GROUP BY base_key
+), held AS (
+    SELECT md5(
+               CASE
+                   WHEN h.is_fallback AND COALESCE(bbc.distinct_bins, 0) > 1
+                   THEN h.base_key || ':bin:' || COALESCE(fb.card_bin, 'unknown:' || h.customer_id::text)
+                   ELSE h.base_key
+               END
+           ) AS card_key,
+           h.customer_id, h.started_at, h.payment_method_id, h.updated_at
+    FROM base_held h
+    JOIN shared_bases sb ON sb.base_key = h.base_key
+    LEFT JOIN fallback_bins fb ON fb.base_key = h.base_key AND fb.customer_id = h.customer_id
+    LEFT JOIN base_bin_counts bbc ON bbc.base_key = h.base_key
 ), groups AS (
     SELECT h.card_key, max(h.started_at) AS last_started_at,
            array_agg(h.customer_id ORDER BY h.started_at DESC, h.customer_id DESC)::uuid[] AS customer_ids,
@@ -185,10 +232,11 @@ type ListSharedCardsRow struct {
 
 // Cards two or more customers hold on file (neither being saved nor removed),
 // each customer with a live subscription: one group per card, known by its
-// fingerprint, else by its brand, last four and expiry. A group's customers
-// are most recently subscribed first, its face the most recently updated
-// copy; groups newest shared subscription first. customer_id keeps the groups
-// it is in, short-circuiting through that customer's own cards first.
+// fingerprint, else by its brand, last four, expiry, and (when known on
+// payment attempts) 6-digit BIN so different-BIN cards never collide. A group's
+// customers are most recently subscribed first, its face the most recently
+// updated copy; groups newest shared subscription first. customer_id keeps the
+// groups it is in, short-circuiting through that customer's own cards first.
 func (q *Queries) ListSharedCards(ctx context.Context, arg ListSharedCardsParams) ([]ListSharedCardsRow, error) {
 	rows, err := q.db.Query(ctx, listSharedCards,
 		arg.MerchantID,

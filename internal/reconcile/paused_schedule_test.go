@@ -91,5 +91,23 @@ func TestDecidePausedScheduleNeverActivatesOrAdopts(t *testing.T) {
 		}
 		d := Decide(sub, EvidenceBundle{Snapshot: pausedSnap()}, now, DefaultDunningWindow)
 		require.Equal(t, TransitionNone, d.Kind, "paused schedule must not adopt a future boundary (reason=%s)", d.Reason)
+		require.Equal(t, reasonProviderSchedulePaused, d.Reason)
+	})
+
+	t.Run("dated_past_grace_paused_schedule_stays_paused_without_parking", func(t *testing.T) {
+		start := now.Add(-40 * 24 * time.Hour)
+		end := now.Add(-10 * 24 * time.Hour)
+		sub := SubscriptionState{
+			CycleHours:         720,
+			CollectionPolicy:   models.CollectionPolicyNMISchedule,
+			Status:             string(models.StatusActive),
+			Rail:               string(models.RailNMI),
+			RailSubscriptionID: "sub_paused",
+			PeriodStart:        &start,
+			PeriodEnd:          &end,
+		}
+		d := Decide(sub, EvidenceBundle{Snapshot: pausedSnap()}, now, DefaultDunningWindow)
+		require.Equal(t, TransitionNone, d.Kind, "paused schedule past grace must not fall through to TransitionParkUnknown")
+		require.Equal(t, reasonProviderSchedulePaused, d.Reason)
 	})
 }

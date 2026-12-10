@@ -2,7 +2,9 @@ package reconcile
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -305,7 +307,7 @@ func Decide(sub SubscriptionState, ev EvidenceBundle, now time.Time, dunningWind
 	if snap := ev.Snapshot; snap != nil {
 		d.ReadAt = snap.FetchedAt
 		for _, r := range snap.Subscriptions {
-			if r.StartedAt != nil && rails.SameSubscription(sub.Rail, r.RailSubscriptionID, sub.RailSubscriptionID) {
+			if r.StartedAt != nil && !r.StartedAt.After(now) && rails.SameSubscription(sub.Rail, r.RailSubscriptionID, sub.RailSubscriptionID) {
 				at := r.StartedAt.UTC()
 				d.StatedStart = &at
 				break
@@ -383,7 +385,7 @@ func decide(sub SubscriptionState, ev EvidenceBundle, now time.Time, dunningWind
 			// A future provider date is not payment: NMI advances it on a decline too.
 			d.Kind, d.NewPeriodEnd, d.NewPeriodStart, d.Reason = TransitionNone, nil, nil, "past_due_awaits_verified_charge"
 		}
-		if d.Kind != TransitionNone {
+		if d.Kind != TransitionNone || d.Reason == reasonProviderSchedulePaused {
 			return gateCancelCertainty(d, ev)
 		}
 		carried = d
@@ -584,6 +586,9 @@ func decideFromSnapshot(rail, railSubID string, localStart, localEnd *time.Time,
 			}
 			return with(Decision{Kind: TransitionAdoptPeriodEnd, NewPeriodEnd: next, NewPeriodStart: remoteSub.PeriodStart, Reason: "roster_alive_future_boundary"})
 		}
+	}
+	if declineTxn == nil && remoteSub != nil && remoteSub.Paused {
+		return with(Decision{Kind: TransitionNone, Reason: reasonProviderSchedulePaused})
 	}
 	// remoteGone: the provider-side sub is confirmed gone (roster says
 	// canceled/expired, or it is absent from an exhaustive roster).
@@ -805,12 +810,16 @@ func ResumeDecision(sub SubscriptionState, snap *RemoteSnapshot, now time.Time) 
 	if last.AddDate(0, ResumeCutoff, 0).Before(now) {
 		return Decision{Kind: TransitionCancel, Certainty: collection.CertaintyResumeCutoff, EvidenceAt: snap.FetchedAt, ReadAt: snap.FetchedAt, Reason: reasonResumeCutoff}, true
 	}
-	return Decision{Kind: TransitionResume, ResumeDue: &due, ReadAt: snap.FetchedAt, Reason: "resumed_after_pause"}, true
+	return Decision{Kind: TransitionResume, ResumeDue: &due, NewPeriodStart: &last, ReadAt: snap.FetchedAt, Reason: "resumed_after_pause"}, true
 }
 
 // reasonResumeCutoff is a renewal missed during a pause on a subscription
 // last paid more than ResumeCutoff months before: it ends unpaid.
 const reasonResumeCutoff = "unpaid_past_resume_cutoff"
+
+// reasonProviderSchedulePaused reports that the provider currently holds the
+// schedule paused without billing.
+const reasonProviderSchedulePaused = "provider_schedule_paused"
 
 // firstPeriodDecision is what a read decides of an NMI schedule's
 // subscription no source dated (an import's: no paid period) while NMI holds
@@ -854,7 +863,19 @@ func firstPeriodDecision(sub SubscriptionState, snap *RemoteSnapshot, now time.T
 			break
 		}
 	}
-	if remote == nil || remote.Status != SubscriptionStatusActive || remote.Paused || remote.NextBillingAt == nil || !remote.NextBillingAt.After(now) {
+	if remote == nil {
+		return Decision{}, false
+	}
+	if remote.Paused {
+		return Decision{
+			Kind:             TransitionNone,
+			Backfill:         subscriptionTransactions(sub, snap),
+			RemoteCustomerID: remote.CustomerID,
+			ReadAt:           snap.FetchedAt,
+			Reason:           reasonProviderSchedulePaused,
+		}, true
+	}
+	if remote.Status != SubscriptionStatusActive || remote.NextBillingAt == nil || !remote.NextBillingAt.After(now) {
 		return Decision{}, false
 	}
 	var txns []RemoteTransaction
@@ -880,6 +901,24 @@ func firstPeriodDecision(sub SubscriptionState, snap *RemoteSnapshot, now time.T
 	next := remote.NextBillingAt.UTC()
 	switch {
 	case approved == nil && declined == nil:
+		// A delayed-start NMI schedule whose first scheduled recurring billing
+		// date (start_date) has not arrived yet has legitimately made zero
+		// recurring attempts: settle its initial period through next_billing_at
+		// so it clears psp_reads instead of re-probing hourly.
+		if schedStart := nmiScheduleStartDate(remote); schedStart != nil && !schedStart.Before(now.UTC().Truncate(24*time.Hour)) {
+			cycle := billingCycle{remote.IntervalDays * 24, remote.IntervalMonths}
+			if !cycle.known() {
+				cycle = billingCycle{sub.CycleHours, sub.CycleMonths}
+			}
+			from := now.UTC()
+			if cycle.known() {
+				if cStart := cycle.add(next, -1); cStart.Before(next) && !cStart.After(now) {
+					from = cStart
+				}
+			}
+			base.Kind, base.NewPeriodStart, base.NewPeriodEnd, base.Reason = TransitionFirstPeriod, &from, &next, "first_read_delayed_start"
+			return base, true
+		}
 		base.Reason = "first_read_no_attempt"
 		return base, true
 	case declined == nil || approved != nil && !declined.OccurredAt.After(approved.OccurredAt):
@@ -908,16 +947,52 @@ func firstPeriodDecision(sub SubscriptionState, snap *RemoteSnapshot, now time.T
 	var last *time.Time
 	switch {
 	case approved != nil:
-		last = &approved.OccurredAt
-	case remote.StartedAt != nil:
-		last = remote.StartedAt
+		t := approved.OccurredAt.UTC()
+		last = &t
+	case remote.StartedAt != nil && !remote.StartedAt.After(now):
+		t := remote.StartedAt.UTC()
+		last = &t
 	}
 	if last != nil && last.AddDate(0, ResumeCutoff, 0).Before(now) {
 		base.Kind, base.Certainty, base.EvidenceAt, base.Reason = TransitionCancel, collection.CertaintyResumeCutoff, snap.FetchedAt, reasonResumeCutoff
 		return base, true
 	}
-	base.Kind, base.ResumeDue, base.Reason = TransitionResume, &due, "first_read_unpaid"
+	base.Kind, base.ResumeDue, base.NewPeriodStart, base.Reason = TransitionResume, &due, last, "first_read_unpaid"
 	return base, true
+}
+
+// nmiScheduleStartDate extracts NMI Recurring v5's declared start_date (first
+// scheduled recurring billing date) from r.StartedAt or r.Raw.
+func nmiScheduleStartDate(r *RemoteSubscription) *time.Time {
+	if r == nil {
+		return nil
+	}
+	if r.StartedAt != nil && !r.StartedAt.IsZero() {
+		t := r.StartedAt.UTC()
+		return &t
+	}
+	if len(r.Raw) == 0 {
+		return nil
+	}
+	var wrap struct {
+		Subscription *struct {
+			StartDate string `json:"start_date"`
+		} `json:"subscription"`
+	}
+	if json.Unmarshal(r.Raw, &wrap) != nil || wrap.Subscription == nil {
+		return nil
+	}
+	raw := strings.TrimSpace(wrap.Subscription.StartDate)
+	if raw == "" {
+		return nil
+	}
+	for _, layout := range []string{time.RFC3339, "2006-01-02T15:04:05", "2006-01-02", "20060102"} {
+		if ts, err := time.ParseInLocation(layout, raw, time.UTC); err == nil {
+			t := ts.UTC()
+			return &t
+		}
+	}
+	return nil
 }
 
 // stripeFirstPeriod is what a read decides of a Stripe subscription no source
@@ -947,7 +1022,19 @@ func stripeFirstPeriod(sub SubscriptionState, snap *RemoteSnapshot, now time.Tim
 				RemoteCustomerID: remote.CustomerID, ReadAt: snap.FetchedAt, Reason: "first_read_stripe_retrying"}, true
 		}
 	}
-	if remote == nil || remote.Status != SubscriptionStatusActive || remote.Paused || remote.NextBillingAt == nil || !remote.NextBillingAt.After(now) {
+	if remote == nil {
+		return Decision{}, false
+	}
+	if remote.Paused {
+		return Decision{
+			Kind:             TransitionNone,
+			Backfill:         subscriptionTransactions(sub, snap),
+			RemoteCustomerID: remote.CustomerID,
+			ReadAt:           snap.FetchedAt,
+			Reason:           reasonProviderSchedulePaused,
+		}, true
+	}
+	if remote.Status != SubscriptionStatusActive || remote.NextBillingAt == nil || !remote.NextBillingAt.After(now) {
 		return Decision{}, false
 	}
 	start := remote.PeriodStart

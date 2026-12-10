@@ -22,6 +22,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/migrate"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
@@ -704,12 +705,23 @@ func TestRecordScheduleAttemptsHistoricalRenewalsAndRecovery(t *testing.T) {
 		{TransactionID: "ren_c1", SubscriptionID: "s_hist_ren", Type: TransactionTypeSale, Success: true, AmountCents: 1000, Currency: "USD", OccurredAt: cycle1},
 	})
 
-	// Verify subInitialOnly has ZERO payment_attempts (initial signup is never a rebill).
+	// Verify subInitialOnly has ZERO rebill attempts (initial signup is never a rebill)
+	// and records exactly one kind='initial' new-card attempt with renewal_due_at IS NULL.
+	var initRebillAttempts int
+	require.NoError(t, database.DataPool().QueryRow(ctx,
+		`SELECT count(*) FROM `+schema+`.payment_attempts
+		 WHERE merchant_id = $1 AND subscription_id = $2 AND kind = 'rebill'`,
+		mid.UUID(), subInitialOnly).Scan(&initRebillAttempts))
+	require.Zero(t, initRebillAttempts, "initial signup charge must never become a synthetic rebill attempt")
+
 	var initAttempts int
 	require.NoError(t, database.DataPool().QueryRow(ctx,
-		`SELECT count(*) FROM `+schema+`.payment_attempts WHERE merchant_id = $1 AND subscription_id = $2`,
+		`SELECT count(*) FROM `+schema+`.payment_attempts
+		 WHERE merchant_id = $1 AND subscription_id = $2
+		   AND kind = 'initial' AND card_entry = 'new' AND outcome = 'approved'
+		   AND renewal_due_at IS NULL AND invoice_id IS NOT NULL AND payment_id IS NOT NULL`,
 		mid.UUID(), subInitialOnly).Scan(&initAttempts))
-	require.Zero(t, initAttempts, "initial signup charge must never become a synthetic rebill attempt")
+	require.Equal(t, 1, initAttempts, "initial signup charge must record a kind='initial' payment attempt")
 
 	// Verify subRenewed has 3 approved rebill attempts across Phase 2a + Phase 2b with invoice_id & payment_id linked.
 	var renApproved int
@@ -739,4 +751,173 @@ func TestRecordScheduleAttemptsHistoricalRenewalsAndRecovery(t *testing.T) {
 		return nil
 	})
 	require.NoError(t, err)
+}
+
+func TestBackfillPaymentCardsRefundsAndEndedSubAttempts(t *testing.T) {
+	database, schema := testReconcilePostgresWithRiver(t, "reconcile_backfill")
+	ctx := t.Context()
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	mid := billing.MerchantID(uuid.New())
+	pspID := uuid.New()
+	prodID := uuid.New()
+	priceID := uuid.New()
+	custEnded := uuid.New()
+	custOneOff := uuid.New()
+	subEnded := uuid.New()
+
+	started := now.Add(-60 * 24 * time.Hour)
+	ren1 := started.Add(720 * time.Hour)
+
+	_, err := database.DataPool().Exec(ctx, `INSERT INTO billing.merchants (id, slug, status) VALUES ($1, $2, 'active')`, mid.UUID(), "backfill-"+uuid.NewString()[:8])
+	require.NoError(t, err)
+	mctx := merchant.WithID(ctx, mid)
+	err = database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
+		txdb := database.NewWithPgxTx(tx)
+		q := txdb.Gen(ctx)
+		_, err := q.RegisterPSP(ctx, gen.RegisterPSPParams{ID: pspID, MerchantID: mid.UUID(), Key: "nmi-main", Rail: "nmi", Environment: "test", AccountID: "gw-backfill"})
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.products (merchant_id, id, key, display_name, tier_rank, archived) VALUES ($1, $2, 'pro', 'Pro', 0, false)`, mid.UUID(), prodID)
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx,
+			`INSERT INTO `+schema+`.prices (merchant_id, id, key, revision, edits, public_id, product_id, kind, archived, provider_owned, provider_psp_id, provider_snapshot, amount, currency, billing_interval_hours, provider_access_default, created_at, updated_at)
+			 VALUES ($1, $2, 'monthly', 1, 0, 'pro_monthly_v1', $3, 'fixed', false, true, $5::uuid, jsonb_build_object('psp_id', ($5::uuid)::text), 23000000, 'USD', 720, true, $4, $4)`,
+			mid.UUID(), priceID, prodID, now, pspID)
+		require.NoError(t, err)
+		for _, c := range []uuid.UUID{custEnded, custOneOff} {
+			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.customers (merchant_id, id) VALUES ($1, $2)`, mid.UUID(), c)
+			require.NoError(t, err)
+		}
+		_, err = tx.Exec(ctx,
+			`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, status, cancel_type, canceled_at, started_at, ended_at, provider_read_at, rail, collection_policy, card_subscription, rail_subscription_id, psp_id)
+			 VALUES ($1, $2, $3, $4, $5, 'ended', 'user', $7, $6, $7, $8, 'nmi', 'nmi_schedule', true, 's_ended_hist', $9)`,
+			mid.UUID(), subEnded, custEnded, prodID, priceID, started, ren1.Add(5*24*time.Hour), now, pspID)
+		return err
+	})
+	require.NoError(t, err)
+
+	err = database.RunInMerchantConn(mctx, func(ctx context.Context) error {
+		sub, err := subscriptions.NewSubscriptionRepo(database).GetByID(ctx, subEnded)
+		require.NoError(t, err)
+		require.Nil(t, sub.CurrentPeriodEndsAt)
+
+		txns := []RemoteTransaction{
+			{
+				TransactionID: "ended_init_1", SubscriptionID: "s_ended_hist",
+				Type: TransactionTypeSale, Success: true, AmountCents: 2300, Currency: "USD", OccurredAt: started,
+				Answer: decline.Evidence{CardBrand: "VISA", CardLast4: "4242", AVS: "Y", CVV: "M"},
+			},
+			{
+				TransactionID: "ended_ren_decl", SubscriptionID: "s_ended_hist",
+				Type: TransactionTypeSale, Success: false, AmountCents: 2300, Currency: "USD", OccurredAt: ren1.Add(time.Hour),
+				DeclineCode: "200", DeclineReason: "Insufficient Funds",
+				Answer: decline.Evidence{CardBrand: "Visa", CardLast4: "4242", Code: "200", Text: "Insufficient Funds"},
+			},
+			{
+				TransactionID: "ended_ren_ok", SubscriptionID: "s_ended_hist",
+				Type: TransactionTypeSale, Success: true, AmountCents: 2300, Currency: "USD", OccurredAt: ren1.Add(48 * time.Hour),
+				Answer: decline.Evidence{CardBrand: "Mastercard", CardLast4: "8888"},
+			},
+			// Separate NMI refund linked via OriginalTransactionID with negative amount.
+			{
+				TransactionID: "ended_ref_1", OriginalTransactionID: "ended_ren_ok", SubscriptionID: "s_ended_hist",
+				Type: TransactionTypeRefund, Success: true, AmountCents: -2300, Currency: "USD", OccurredAt: ren1.Add(72 * time.Hour),
+			},
+			// Inline refund on initial sale (same TransactionID as sale).
+			{
+				TransactionID: "ended_init_1", OriginalTransactionID: "ended_init_1", SubscriptionID: "s_ended_hist",
+				Type: TransactionTypeRefund, Success: true, AmountCents: -1000, Currency: "USD", OccurredAt: started.Add(24 * time.Hour),
+			},
+			// Unmatchable refund referencing an absent transaction must still emit pull.reversal.unlinked.
+			{
+				TransactionID: "ended_ref_unlinked", OriginalTransactionID: "missing_sale_999", SubscriptionID: "s_ended_hist",
+				Type: TransactionTypeRefund, Success: true, AmountCents: -2300, Currency: "USD", OccurredAt: ren1.Add(96 * time.Hour),
+			},
+			// Failed refund attempt must neither record a payment nor raise pull.reversal.unlinked.
+			{
+				TransactionID: "ended_ref_failed", OriginalTransactionID: "ended_ren_ok", SubscriptionID: "s_ended_hist",
+				Type: TransactionTypeRefund, Success: false, AmountCents: -2300, Currency: "USD", OccurredAt: ren1.Add(97 * time.Hour),
+			},
+		}
+		inserted, err := BackfillSubscriptionPayments(ctx, database, sub, txns, now, HistoryLookback)
+		require.NoError(t, err)
+		require.Equal(t, 4, inserted, "expected 2 charges + 2 linked refunds inserted")
+
+		// Idempotent replay inserts 0 new rows.
+		replayed, err := BackfillSubscriptionPayments(ctx, database, sub, txns, now, HistoryLookback)
+		require.NoError(t, err)
+		require.Zero(t, replayed)
+
+		require.NoError(t, RecordScheduleAttempts(payments.ObservedVia(ctx, "pull"), database.Gen(ctx), sub, txns))
+
+		// One-off customer payment also stamps card_brand/card_last4 and records an initial attempt.
+		oneOff := &RemoteTransaction{
+			TransactionID: "oneoff_sale_1", Type: TransactionTypeSale, Success: true,
+			AmountCents: 1500, Currency: "USD", OccurredAt: now.Add(-2 * 24 * time.Hour),
+			Answer: decline.Evidence{CardBrand: "Amex", CardLast4: "0005", AVS: "Y", CVV: "M"},
+		}
+		return RecordCustomerPayment(ctx, database, mid.UUID(), pspID, custOneOff, oneOff.TransactionID, oneOff, nil, now)
+	})
+	require.NoError(t, err)
+
+	// 1. Verify card_brand & card_last4 on billing.payments (charges + inherited on refunds + one-off).
+	checkCard := func(txnID, wantBrand, wantLast4 string) {
+		t.Helper()
+		var brand, last4 *string
+		require.NoError(t, database.DataPool().QueryRow(ctx,
+			`SELECT card_brand, card_last4 FROM `+schema+`.payments WHERE merchant_id = $1 AND transaction_id = $2`,
+			mid.UUID(), txnID).Scan(&brand, &last4))
+		require.Equal(t, wantBrand, models.DerefStr(brand), "transaction %s card_brand", txnID)
+		require.Equal(t, wantLast4, models.DerefStr(last4), "transaction %s card_last4", txnID)
+	}
+	checkCard("ended_init_1", "visa", "4242")
+	checkCard("ended_ren_ok", "mastercard", "8888")
+	checkCard("ended_ref_1", "mastercard", "8888")
+	checkCard("refund:ended_init_1", "visa", "4242")
+	checkCard("oneoff_sale_1", "amex", "0005")
+
+	// 2. Verify linked refund rows and pull.reversal.unlinked only for genuinely unlinked reversal.
+	var refundCount int
+	require.NoError(t, database.DataPool().QueryRow(ctx,
+		`SELECT count(*) FROM `+schema+`.payments
+		 WHERE merchant_id = $1 AND reversal_kind = 'refund' AND status = 'succeeded' AND refunded_payment_id IS NOT NULL`,
+		mid.UUID()).Scan(&refundCount))
+	require.Equal(t, 2, refundCount)
+
+	var unlinkedSubjects []string
+	rows, err := database.DataPool().Query(ctx,
+		`SELECT subject FROM `+schema+`.incidents WHERE merchant_id = $1 AND type = $2 AND state = 'open'`,
+		mid.UUID(), string(FindingReversalUnlinked))
+	require.NoError(t, err)
+	defer rows.Close()
+	for rows.Next() {
+		var subj string
+		require.NoError(t, rows.Scan(&subj))
+		unlinkedSubjects = append(unlinkedSubjects, subj)
+	}
+	require.Equal(t, []string{"nmi:ended_ref_unlinked"}, unlinkedSubjects)
+
+	// 3. Verify ended subscription recorded initial attempt (with AVS/CVV) AND both declined + approved rebill attempts sharing renewal_due_at.
+	var initAVS, initCVV *string
+	require.NoError(t, database.DataPool().QueryRow(ctx,
+		`SELECT avs_result, cvv_result FROM `+schema+`.payment_attempts
+		 WHERE merchant_id = $1 AND subscription_id = $2 AND kind = 'initial' AND card_entry = 'new' AND renewal_due_at IS NULL`,
+		mid.UUID(), subEnded).Scan(&initAVS, &initCVV))
+	require.Equal(t, "Y", models.DerefStr(initAVS))
+	require.Equal(t, "M", models.DerefStr(initCVV))
+
+	var rebillCount, distinctDues int
+	require.NoError(t, database.DataPool().QueryRow(ctx,
+		`SELECT count(*), count(DISTINCT renewal_due_at) FROM `+schema+`.payment_attempts
+		 WHERE merchant_id = $1 AND subscription_id = $2 AND kind = 'rebill'`,
+		mid.UUID(), subEnded).Scan(&rebillCount, &distinctDues))
+	require.Equal(t, 2, rebillCount, "ended subscription must record both declined and approved renewal attempts")
+	require.Equal(t, 1, distinctDues, "ended subscription retries on same cycle must share one renewal_due_at")
+
+	var oneOffAttempts int
+	require.NoError(t, database.DataPool().QueryRow(ctx,
+		`SELECT count(*) FROM `+schema+`.payment_attempts
+		 WHERE merchant_id = $1 AND customer_id = $2 AND transaction_id = 'oneoff_sale_1'
+		   AND kind = 'initial' AND card_entry = 'new' AND outcome = 'approved'`,
+		mid.UUID(), custOneOff).Scan(&oneOffAttempts))
+	require.Equal(t, 1, oneOffAttempts)
 }

@@ -46,7 +46,7 @@ export const MEASURE_NAMES: Record<string, string> = {
   mrr_at_risk: "MRR at risk",
   net_new_mrr_at_risk: "Change in MRR at risk",
   // Plans
-  net_expansion_mrr: "Upgrades less downgrades",
+  net_expansion_mrr: "Net expansion MRR",
   plan_moves: "Plan moves",
   plan_move_rate: "Plan move rate",
   entries: "New customers by plan",
@@ -65,7 +65,9 @@ export const MEASURE_NAMES: Record<string, string> = {
   rebills: "Renewals",
   rebill_rate: "Renewal success rate",
   first_try_rebill_approval_rate: "Renewals paid at the first try",
-  dunning_recovery_rate: "Failed renewals recovered",
+  dunning_recovery_rate: "Dunning recovery rate",
+  recovered_subscriptions: "Subscriptions recovered",
+  recovered_revenue: "Revenue saved by dunning",
   // Card attempts
   attempts: "Payment attempts",
   authorization_rate: "Authorization rate",

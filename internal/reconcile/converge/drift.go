@@ -12,12 +12,14 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/reconcile/recommend"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -832,4 +834,340 @@ func nonEmptyOr(s, fallback string) string {
 		return s
 	}
 	return fallback
+}
+
+// driftFindings runs all provider-vs-local schedule drift detectors for scope:
+//   - still-billing canceled (duplicate and solo)
+//   - provider-ended / paused / absent (auto-converging confirmed post-floor
+//     cancellations when writable, strictly surfacing when writes = readonly)
+//   - unlinked live provider schedules (merchant-wide only)
+//   - active/past_due recurring terms mismatches
+//   - active subscriptions backed by an active provider schedule with zero live
+//     product access
+func (p *conPass) driftFindings(ctx context.Context, scope Scope, now time.Time) ([]ConvergeFinding, error) {
+	readOnly := (controls.View{DB: p.e.DB}).Posture(ctx, scope.Merchant.UUID()).ReadOnly()
+
+	var out []ConvergeFinding
+	stillBilling, err := p.driftStillBillingFindings(ctx, scope, now)
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, stillBilling...)
+
+	providerEnded, err := p.driftProviderEndedFindings(ctx, scope, now, readOnly)
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, providerEnded...)
+
+	unlinked, err := p.driftUnlinkedScheduleFindings(ctx, scope)
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, unlinked...)
+
+	termsMismatch, err := p.driftTermsMismatchFindings(ctx, scope)
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, termsMismatch...)
+
+	activeMissing, err := p.driftActiveSubMissingAccessFindings(ctx, scope, now)
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, activeMissing...)
+
+	return out, nil
+}
+
+func (p *conPass) driftProviderEndedFindings(ctx context.Context, scope Scope, now time.Time, readOnly bool) ([]ConvergeFinding, error) {
+	mid := scope.Merchant.UUID()
+	var rows []reconcile.ProviderEndedDrift
+	if readOnly {
+		var err error
+		rows, err = reconcile.DiffProviderEnded(ctx, p.e.DB.Gen(ctx), mid, nil, scope.Customer, now, convergeScanCap)
+		if err != nil {
+			return nil, fmt.Errorf("con: scan provider-ended drift: %w", err)
+		}
+		markTruncated(ctx, len(rows), KindDriftProviderEnded)
+	} else {
+		lc := subscriptions.NewSubscriptionLifecycleService(p.e.DB, nil, nil, nil, nil, clockwork.NewFakeClockAt(now))
+		converged, remaining, err := reconcile.ConvergeProviderEnded(ctx, p.e.DB, lc, mid, nil, scope.Customer, now, convergeScanCap)
+		if err != nil {
+			return nil, fmt.Errorf("con: converge provider-ended drift: %w", err)
+		}
+		markTruncated(ctx, converged+len(remaining), KindDriftProviderEnded)
+		rows = remaining
+	}
+	out := make([]ConvergeFinding, 0, len(rows))
+	for _, d := range rows {
+		out = append(out, providerEndedFinding(d))
+	}
+	return out, nil
+}
+
+func providerEndedFinding(d reconcile.ProviderEndedDrift) ConvergeFinding {
+	subID := billing.SubscriptionID(d.SubscriptionID)
+	prodID := billing.ProductID(d.ProductID)
+	pspID := billing.PSPID(d.PSPID)
+	psp := d.PSPID
+	obs := d.ProviderObservedAt.UTC()
+	psSnap := reconcile.ProviderScheduleSnapshot{
+		PSPID:              d.PSPID,
+		Rail:               d.Rail,
+		RailSubscriptionID: d.RailSubscriptionID,
+		Status:             string(d.ProviderStatus),
+		RawStatus:          d.ProviderRawStatus,
+		NextBillingAt:      d.ProviderNextBillAt,
+		ObservedAt:         &obs,
+		ObservationSource:  d.ObservationSource,
+	}
+	localSnap := reconcile.LocalSubscriptionSnapshot{
+		SubscriptionID: subID,
+		Status:         d.LocalStatus,
+		SubStatus:      d.SubStatus,
+	}
+	ev := map[string]any{
+		"drift_class":          string(reconcile.DriftClassProviderEnded),
+		"customer_id":          d.CustomerID.String(),
+		"subscription_id":      subID.String(),
+		"product_id":           prodID.String(),
+		"product_key":          d.ProductKey,
+		"psp_id":               pspID.String(),
+		"rail":                 d.Rail,
+		"rail_subscription_id": d.RailSubscriptionID,
+		"provider_status":      string(d.ProviderStatus),
+		"has_active_access":    d.HasActiveAccess,
+		"local_subscription":   localSnap.EvidenceMap(),
+	}
+	if psEv := psSnap.EvidenceMap(); psEv != nil {
+		ev["provider_schedule"] = psEv
+	}
+	if d.ProviderCanceledAt != nil {
+		ev["provider_canceled_at"] = d.ProviderCanceledAt.UTC().Format(time.RFC3339)
+	}
+	if d.ProviderCancelKind != "" {
+		ev["provider_cancel_kind"] = d.ProviderCancelKind
+	}
+	recommend.Single(
+		recommend.ActionAdoptOrRevive,
+		recommend.AdoptOrReviveParams(subID, pspID, d.RailSubscriptionID),
+	).Apply(ev)
+	action := fmt.Sprintf("Subscription %s (%s) for %q is %s locally while %s schedule %s is %s at the provider: approve adopt_or_revive to end it locally and recompute access, or dismiss.",
+		subID, d.CustomerID, d.ProductKey, d.LocalStatus, d.Rail, nonEmptyOr(d.RailSubscriptionID, subID.String()), d.ProviderStatus)
+	return ConvergeFinding{
+		Kind:              KindDriftProviderEnded,
+		Detail:            ":" + d.SubscriptionID.String(),
+		Shape:             ShapeExcess,
+		Class:             ClassAdmin,
+		Severity:          SeverityHigh,
+		SubjectKey:        "subscription:" + d.SubscriptionID.String(),
+		Provider:          "self",
+		PSPID:             &psp,
+		Evidence:          ev,
+		RecommendedAction: action,
+	}
+}
+
+func (p *conPass) driftUnlinkedScheduleFindings(ctx context.Context, scope Scope) ([]ConvergeFinding, error) {
+	if scope.Customer != nil {
+		skipStanding(ctx, KindDriftUnlinkedSchedule)
+		return nil, nil
+	}
+	rows, err := reconcile.DiffUnlinkedProviderSchedules(ctx, p.e.DB.Gen(ctx), scope.Merchant.UUID(), nil, convergeScanCap)
+	if err != nil {
+		return nil, fmt.Errorf("con: scan unlinked provider schedules: %w", err)
+	}
+	markTruncated(ctx, len(rows), KindDriftUnlinkedSchedule)
+	out := make([]ConvergeFinding, 0, len(rows))
+	for _, d := range rows {
+		out = append(out, unlinkedScheduleFinding(d))
+	}
+	return out, nil
+}
+
+func unlinkedScheduleFinding(d reconcile.UnlinkedScheduleDrift) ConvergeFinding {
+	pspID := billing.PSPID(d.PSPID)
+	psp := d.PSPID
+	obs := d.ObservedAt.UTC()
+	psSnap := reconcile.ProviderScheduleSnapshot{
+		PSPID:              d.PSPID,
+		Rail:               d.Rail,
+		RailSubscriptionID: d.RailSubscriptionID,
+		Status:             string(d.Status),
+		RawStatus:          d.RawStatus,
+		Amount:             d.Amount,
+		RawAmount:          d.RawAmount,
+		Currency:           d.Currency,
+		IntervalDays:       d.IntervalDays,
+		IntervalMonths:     d.IntervalMonths,
+		NextBillingAt:      d.NextBillingAt,
+		ObservedAt:         &obs,
+		ObservationSource:  d.ObservationSource,
+	}
+	ev := map[string]any{
+		"drift_class":          string(reconcile.DriftClassUnlinkedProviderSchedule),
+		"psp_id":               pspID.String(),
+		"rail":                 d.Rail,
+		"rail_subscription_id": d.RailSubscriptionID,
+	}
+	if d.RemoteCustomerRef != "" {
+		ev["remote_customer_ref"] = d.RemoteCustomerRef
+	}
+	if d.RemotePlanID != "" {
+		ev["remote_plan_id"] = d.RemotePlanID
+	}
+	if psEv := psSnap.EvidenceMap(); psEv != nil {
+		ev["provider_schedule"] = psEv
+	}
+	recommend.NewOffers(recommend.ActionAdoptOrRevive, map[string]recommend.ActionOffer{
+		recommend.ActionAdoptOrRevive:          recommend.AdoptOrReviveParams(billing.SubscriptionID{}, pspID, d.RailSubscriptionID),
+		recommend.ActionCancelProviderSchedule: recommend.CancelProviderScheduleParams(pspID, d.RailSubscriptionID, billing.SubscriptionID{}),
+	}).Apply(ev)
+	action := fmt.Sprintf("Live %s schedule %s is billing at the provider with no matching local subscription: approve adopt_or_revive to adopt it locally, cancel_provider_schedule to stop it at the provider, or dismiss.",
+		d.Rail, d.RailSubscriptionID)
+	return ConvergeFinding{
+		Kind:              KindDriftUnlinkedSchedule,
+		Detail:            d.RailSubscriptionID,
+		Shape:             ShapeMissing,
+		Class:             ClassAdmin,
+		Severity:          SeverityCritical,
+		SubjectKey:        d.RailSubscriptionID,
+		Provider:          "self",
+		PSPID:             &psp,
+		Evidence:          ev,
+		RecommendedAction: action,
+	}
+}
+
+func (p *conPass) driftTermsMismatchFindings(ctx context.Context, scope Scope) ([]ConvergeFinding, error) {
+	rows, err := reconcile.DiffTermsMismatch(ctx, p.e.DB.Gen(ctx), scope.Merchant.UUID(), nil, scope.Customer, convergeScanCap)
+	if err != nil {
+		return nil, fmt.Errorf("con: scan terms mismatch drift: %w", err)
+	}
+	markTruncated(ctx, len(rows), KindDriftTermsMismatch)
+	out := make([]ConvergeFinding, 0, len(rows))
+	for _, d := range rows {
+		// Paused schedules are surfaced by drift.provider_ended; avoid
+		// double-alerting them as drift.terms_mismatch.
+		if d.Paused {
+			continue
+		}
+		out = append(out, termsMismatchFinding(d))
+	}
+	return out, nil
+}
+
+func termsMismatchFinding(d reconcile.TermsMismatchDrift) ConvergeFinding {
+	subID := billing.SubscriptionID(d.SubscriptionID)
+	prodID := billing.ProductID(d.ProductID)
+	pspID := billing.PSPID(d.PSPID)
+	psp := d.PSPID
+	localSnap := reconcile.LocalSubscriptionSnapshot{
+		SubscriptionID: subID,
+		Status:         d.LocalStatus,
+		Amount:         d.LocalAmount,
+		Currency:       d.LocalCurrency,
+	}
+	var mismatches []string
+	if d.AmountMismatch {
+		mismatches = append(mismatches, "amount")
+	}
+	if d.CurrencyMismatch {
+		mismatches = append(mismatches, "currency")
+	}
+	if d.CadenceMismatch {
+		mismatches = append(mismatches, "cadence")
+	}
+	ev := map[string]any{
+		"drift_class":          string(reconcile.DriftClassTermsMismatch),
+		"customer_id":          d.CustomerID.String(),
+		"subscription_id":      subID.String(),
+		"product_id":           prodID.String(),
+		"product_key":          d.ProductKey,
+		"psp_id":               pspID.String(),
+		"rail":                 d.Rail,
+		"rail_subscription_id": d.RailSubscriptionID,
+		"mismatches":           mismatches,
+		"local_subscription":   localSnap.EvidenceMap(),
+	}
+	if psEv := d.Provider.EvidenceMap(); psEv != nil {
+		ev["provider_schedule"] = psEv
+	}
+	recommend.NewOffers(recommend.ActionAdoptOrRevive, map[string]recommend.ActionOffer{
+		recommend.ActionAdoptOrRevive:          recommend.AdoptOrReviveParams(subID, pspID, d.RailSubscriptionID),
+		recommend.ActionCancelProviderSchedule: recommend.CancelProviderScheduleParams(pspID, d.RailSubscriptionID, subID),
+	}).Apply(ev)
+	action := fmt.Sprintf("Live %s schedule %s (%s) for %q disagrees with local recurring terms (%s): approve adopt_or_revive to adopt the provider's terms locally, cancel_provider_schedule to stop the schedule, or dismiss.",
+		d.Rail, nonEmptyOr(d.RailSubscriptionID, subID.String()), subID, d.ProductKey, strings.Join(mismatches, ", "))
+	return ConvergeFinding{
+		Kind:              KindDriftTermsMismatch,
+		Detail:            ":" + d.SubscriptionID.String(),
+		Shape:             ShapeMismatch,
+		Class:             ClassAdmin,
+		Severity:          SeverityHigh,
+		SubjectKey:        "subscription:" + d.SubscriptionID.String(),
+		Provider:          "self",
+		PSPID:             &psp,
+		Evidence:          ev,
+		RecommendedAction: action,
+	}
+}
+
+func (p *conPass) driftActiveSubMissingAccessFindings(ctx context.Context, scope Scope, now time.Time) ([]ConvergeFinding, error) {
+	rows, err := reconcile.DiffActiveSubMissingAccess(ctx, p.e.DB.Gen(ctx), scope.Merchant.UUID(), scope.Customer, now, convergeScanCap)
+	if err != nil {
+		return nil, fmt.Errorf("con: scan active subscriptions missing access: %w", err)
+	}
+	markTruncated(ctx, len(rows), KindActiveSubAccessMissing, KindAccessMissing)
+	out := make([]ConvergeFinding, 0, len(rows))
+	for _, d := range rows {
+		out = append(out, activeSubMissingAccessFinding(d))
+	}
+	return out, nil
+}
+
+func activeSubMissingAccessFinding(d reconcile.ActiveSubMissingAccessDrift) ConvergeFinding {
+	subID := billing.SubscriptionID(d.SubscriptionID)
+	prodID := billing.ProductID(d.ProductID)
+	pspID := billing.PSPID(d.PSPID)
+	psp := d.PSPID
+	localSnap := reconcile.LocalSubscriptionSnapshot{
+		SubscriptionID: subID,
+		Status:         d.LocalStatus,
+	}
+	ev := map[string]any{
+		"customer_id":          d.CustomerID.String(),
+		"subscription_id":      subID.String(),
+		"product_id":           prodID.String(),
+		"product_key":          d.ProductKey,
+		"psp_id":               pspID.String(),
+		"rail":                 d.Rail,
+		"rail_subscription_id": d.RailSubscriptionID,
+		"cause":                "active_subscription_without_access",
+		"local_subscription":   localSnap.EvidenceMap(),
+	}
+	if psEv := d.Provider.EvidenceMap(); psEv != nil {
+		ev["provider_schedule"] = psEv
+	}
+	recommend.GrantAccessOffer(
+		billing.CustomerID(d.CustomerID),
+		prodID,
+		fmt.Sprintf("active %s schedule %s missing product access", d.Rail, nonEmptyOr(d.RailSubscriptionID, subID.String())),
+	).Apply(ev)
+	action := fmt.Sprintf("Active %s subscription %s (%s) for %q has an active provider schedule but zero live product access: approve grant_access to restore access now.",
+		d.Rail, subID, nonEmptyOr(d.RailSubscriptionID, subID.String()), d.ProductKey)
+	return ConvergeFinding{
+		Kind:              KindActiveSubAccessMissing,
+		Detail:            ":" + d.SubscriptionID.String(),
+		Shape:             ShapeMissing,
+		Class:             ClassAdmin,
+		Severity:          SeverityCritical,
+		SubjectKey:        "subscription:" + d.SubscriptionID.String(),
+		Provider:          "self",
+		PSPID:             &psp,
+		Evidence:          ev,
+		RecommendedAction: action,
+	}
 }

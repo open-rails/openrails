@@ -90,6 +90,8 @@ const MEASURE_GROUPS: readonly {
       "merchant_refusal_rate",
       "rebill_rate",
       "dunning_recovery_rate",
+      "recovered_subscriptions",
+      "recovered_revenue",
       "refund_rate",
       "chargeback_rate",
       "credits_sold",

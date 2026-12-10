@@ -119,7 +119,7 @@ func (s *SubscriptionLifecycleService) CollectSkippedRenewal(ctx context.Context
 // from that attempt (CaseStart), so earlier declines spend none of it. A
 // subscription no source dated (an import's first read) has no paid period
 // to pass over. Reports whether the case opened.
-func (s *SubscriptionLifecycleService) ResumeCollection(ctx context.Context, dbb *db.DB, sub *models.Subscription, due time.Time) (bool, error) {
+func (s *SubscriptionLifecycleService) ResumeCollection(ctx context.Context, dbb *db.DB, sub *models.Subscription, due time.Time, lastPaid ...*time.Time) (bool, error) {
 	belief := sub.CurrentPeriodEndsAt
 	resumed := false
 	err := withLockedSubscription(ctx, dbb, sub, func(ctx context.Context, dbb *db.DB, sub *models.Subscription) error {
@@ -134,6 +134,15 @@ func (s *SubscriptionLifecycleService) ResumeCollection(ctx context.Context, dbb
 		effects, err := Transition(sub, lifecycle.CollectionResumed{PeriodStart: paid, Due: due.UTC()}, now)
 		if err != nil || len(effects) == 0 {
 			return err
+		}
+		if sub.CurrentPeriodStartsAt == nil && sub.CurrentPeriodEndsAt != nil {
+			for _, lp := range lastPaid {
+				if lp != nil && !lp.IsZero() && !lp.After(now) && lp.Before(*sub.CurrentPeriodEndsAt) {
+					t := lp.UTC()
+					sub.CurrentPeriodStartsAt = &t
+					break
+				}
+			}
 		}
 		if _, err := s.ApplyEffects(ctx, dbb, sub, effects, now, EffectOptions{}); err != nil {
 			return err

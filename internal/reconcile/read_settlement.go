@@ -50,6 +50,10 @@ func applyVerified(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 				"engine_collection_owned",
 				"roster_past_due_within_paid_period":
 				conclusive[sub.ID] = true
+			case reasonProviderSchedulePaused:
+				if sub.CurrentPeriodEndsAt != nil {
+					conclusive[sub.ID] = true
+				}
 			}
 		case TransitionPastDue:
 			if sub.Status == models.StatusPastDue {

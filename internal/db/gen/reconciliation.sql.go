@@ -208,7 +208,7 @@ JOIN billing.incidents n ON n.id = i.incident_id
    AND i.cleared_at IS NULL
    AND ($3::text IS NULL OR i.body->'local'->>'customer_id' = $3::text)
    AND i.last_seen_at < $4::timestamptz
-   AND NOT ((i.type || chr(31) || i.key) = ANY($5::text[]))
+   AND NOT ((i.type || chr(31) || n.subject || chr(31) || i.key) = ANY($5::text[]))
 `
 
 type ListClearedItemsParams struct {
@@ -220,11 +220,14 @@ type ListClearedItemsParams struct {
 }
 
 // Select open items a merchant-wide converge no longer reports (keep = type
-// || chr(31) || key) of the standing it reports in full: patterns of type ||
-// chr(31) || its incidents' subject (LIKE). One another pass saw after this
-// one began to look stays: an overlapping pass that scanned earlier never
-// clears what a later one found. customer_id, given, narrows them to one
-// customer's.
+// || chr(31) || subject || chr(31) || key) of the standing it reports in full:
+// patterns of type || chr(31) || its incidents' subject (LIKE). Including the
+// incident's subject ensures that when a finding moves to a different incident
+// subject while keeping the same item key (e.g. a duplicate-billing winner
+// flip), the prior incident's item is cleared rather than kept open alongside
+// the new one. One another pass saw after this one began to look stays: an
+// overlapping pass that scanned earlier never clears what a later one found.
+// customer_id, given, narrows them to one customer's.
 func (q *Queries) ListClearedItems(ctx context.Context, arg ListClearedItemsParams) ([]BillingIncidentItem, error) {
 	rows, err := q.db.Query(ctx, listClearedItems,
 		arg.MerchantID,

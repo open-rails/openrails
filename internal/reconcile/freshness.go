@@ -244,18 +244,22 @@ func PSPFreshnessOf(row gen.ListPSPFreshnessRow, now time.Time) billing.PSPFresh
 			f.CatchUp = &c
 		}
 	}
-	if row.StaleSince == nil {
-		at := now.UTC()
-		f.KnownThrough, f.Source, f.Current = &at, billing.KnownThroughNow, true
+	if row.StaleSince == nil && row.FailingSince == nil {
+		ev, src := latestEvidence(row)
+		f.Current = true
+		if ev != nil {
+			at := now.UTC()
+			f.KnownThrough, f.Source = &at, billing.KnownThroughNow
+		} else {
+			f.KnownThrough, f.Source = nil, billing.KnownThroughNone
+		}
 		if row.WebhooksSilent {
 			f.Cause, f.Severity = billing.PSPWebhooksSilent, billing.PSPSeverityWarning
 			return f
 		}
-		if row.SupersededAt == nil && row.LiveSubscriptions {
-			if ev, src := latestEvidence(row); ev != nil && now.Sub(*ev) > quietPSPStaleAfter {
-				f.KnownThrough, f.Source = ev, src
-				f.Cause, f.Severity = billing.PSPNoRecentUpdates, billing.PSPSeverityWarning
-			}
+		if row.SupersededAt == nil && row.LiveSubscriptions && ev != nil && now.Sub(*ev) > quietPSPStaleAfter {
+			f.KnownThrough, f.Source = ev, src
+			f.Cause, f.Severity = billing.PSPNoRecentUpdates, billing.PSPSeverityWarning
 		}
 		return f
 	}

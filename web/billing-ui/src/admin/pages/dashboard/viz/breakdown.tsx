@@ -47,7 +47,6 @@ import {
   seriesColor,
   unnamed,
   useDimLabel,
-  useEntrance,
   usePSPKeys,
 } from "./shared"
 
@@ -138,7 +137,6 @@ const DonutChart = React.memo(function DonutChart({
   slices: DonutSlice[]
   several: boolean
 }) {
-  const [entering, entered] = useEntrance()
   const config = buildChartConfig(slices)
   return (
     <section
@@ -171,8 +169,7 @@ const DonutChart = React.memo(function DonutChart({
             dataKey="value"
             nameKey="key"
             innerRadius="55%"
-            isAnimationActive={entering}
-            onAnimationEnd={entered}
+            isAnimationActive={false}
             stroke="var(--card)"
             strokeWidth={2}
           >

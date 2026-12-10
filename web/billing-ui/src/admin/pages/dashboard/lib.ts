@@ -682,6 +682,8 @@ const HEALTH_MEASURES = new Set([
   "rebill_rate",
   "first_try_rebill_approval_rate",
   "dunning_recovery_rate",
+  "recovered_subscriptions",
+  "recovered_revenue",
   "failed_first_payments",
   "buyers",
   "checkout_loss_rate",

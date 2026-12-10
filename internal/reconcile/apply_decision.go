@@ -47,7 +47,7 @@ func ApplyDecision(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 	}
 	// The start the provider states settles an unread or unknown start before
 	// the stamp dates it from the evidence, as a queued read's settlement does.
-	if ShouldRecoverStart(sub, d.StatedStart) {
+	if ShouldRecoverStart(sub, d.StatedStart, now) {
 		if err := database.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			_, err := FillSubscriptionUnknowns(ctx, database.NewWithPgxTx(tx), id, nil, d.StatedStart, now, nil)
 			return err
@@ -155,7 +155,7 @@ func applyDecision(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 		if d.ResumeDue == nil || sub.Status != models.StatusActive {
 			return false, nil
 		}
-		return lc.ResumeCollection(ctx, database, sub, *d.ResumeDue)
+		return lc.ResumeCollection(ctx, database, sub, *d.ResumeDue, d.NewPeriodStart)
 
 	case TransitionCancel:
 		held, err := cancelHeld(ctx, database, sub, d, now)

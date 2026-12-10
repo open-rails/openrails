@@ -64,12 +64,29 @@ func deriveProviderScheduleSync(row gen.ListSubscriptionProviderSyncStateRow, no
 		}
 	}
 
+	isEnded := row.SubscriptionStatus == string(billing.SubscriptionEnded)
+	if isEnded && observedAt == nil && row.ScheduleStatus == nil && !hasNonUnverifiedRead && !hasUnverifiedRead {
+		return nil
+	}
+
 	isLive := row.SubscriptionStatus == string(billing.SubscriptionActive) ||
 		row.SubscriptionStatus == string(billing.SubscriptionPastDue)
 	overdueUnverified := isLive &&
 		row.CurrentPeriodEndsAt != nil &&
 		row.CurrentPeriodEndsAt.Before(now) &&
 		(observedAt == nil || observedAt.Before(*row.CurrentPeriodEndsAt))
+
+	scheduleStatus := ""
+	if row.ScheduleStatus != nil {
+		scheduleStatus = *row.ScheduleStatus
+	}
+	statusMismatch := false
+	switch {
+	case isLive:
+		statusMismatch = scheduleStatus == "canceled" || scheduleStatus == "absent" || scheduleStatus == "paused"
+	case isEnded:
+		statusMismatch = scheduleStatus == "active" || scheduleStatus == "past_due" || scheduleStatus == "paused"
+	}
 
 	var syncStatus billing.ProviderScheduleSyncStatus
 	switch {
@@ -79,6 +96,7 @@ func deriveProviderScheduleSync(row gen.ListSubscriptionProviderSyncStateRow, no
 		overdueUnverified:
 		syncStatus = billing.ProviderScheduleSyncUnconfirmed
 	case hasUnverifiedRead,
+		statusMismatch,
 		row.ProviderReadAt == nil && row.ScheduleObservedAt != nil:
 		syncStatus = billing.ProviderScheduleSyncUnverified
 	default:

@@ -202,6 +202,54 @@ export function connectionState(c: Connection): {
   return { label: "Connected", tone: "settled" }
 }
 
+// readStatusText describes a connection's read freshness without falsely
+// claiming "Up to date" when never read, catching up, failing, or queued.
+export function readStatusText(c: Connection, read?: ProviderRead): string {
+  const f = c.psp.freshness
+  if (!f.last_read_at) {
+    return f.known_through
+      ? `Complete through ${formatDate(f.known_through)}`
+      : "Nothing read yet"
+  }
+  if (f.failing_since) {
+    return f.known_through
+      ? `Complete through ${formatDate(f.known_through)}`
+      : "Reads failing"
+  }
+  if (
+    read &&
+    read.catch_up.total > 0 &&
+    read.catch_up.read < read.catch_up.total
+  ) {
+    return "Catching up"
+  }
+  const queued = Math.max(read?.catch_up.queued ?? 0, c.reads.queued)
+  if (queued > 0) {
+    return "Reads queued"
+  }
+  if (f.current && f.cause !== "no_recent_updates") {
+    return "Up to date"
+  }
+  return f.known_through
+    ? `Complete through ${formatDate(f.known_through)}`
+    : "Nothing read yet"
+}
+
+// hasReadProgress reports whether a connection has provider-read capability or
+// observed read activity/queueing that should be shown instead of an
+// unsupported-rail notice.
+export function hasReadProgress(c: Connection, read?: ProviderRead): boolean {
+  return Boolean(
+    read?.readable ||
+    (read &&
+      (read.catch_up.read > 0 ||
+        read.catch_up.total > 0 ||
+        read.catch_up.queued > 0)) ||
+    c.reads.queued > 0 ||
+    c.psp.freshness.last_read_at
+  )
+}
+
 // catchUpText is "120 of 400 subscriptions read · about 3 h left".
 export function catchUpText(read: ProviderRead, now: number): string {
   const up = read.catch_up

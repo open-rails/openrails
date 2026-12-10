@@ -144,7 +144,8 @@ export function MerchantWorkspace({
     auth,
     merchant: deploymentMode ? undefined : merchant,
     exchange: config.exchange ?? undefined,
-    enabled: !!directory.data && !deploymentMode && !!merchant,
+    enabled:
+      !!directory.data && !directory.data.error && !deploymentMode && !!merchant,
   })
 
   // Until the directory first answers the frame shows: it decides the scope

@@ -139,6 +139,57 @@ func TestSelectAndResolveScheduleAttemptsVerifiedPreCutoff(t *testing.T) {
 	require.True(t, dueLive.Equal(due))
 }
 
+func TestSelectScheduleAttemptsDropsPlacedNonRenewalsAfterCutoff(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	due := now.Add(20 * 24 * time.Hour)
+	cutoff := due.Add(-renewalAlignmentSlack)
+	initInv, unkInv, adjInv := uuid.New(), uuid.New(), uuid.New()
+
+	txns := []RemoteTransaction{
+		{TransactionID: "init_after_cutoff", Type: TransactionTypeSale, Success: true, OccurredAt: due,
+			PlacedInvoice: &initInv, ObservedBill: &observed.Bill{Kind: "initial", PeriodStart: due}},
+		{TransactionID: "unk_after_cutoff", Type: TransactionTypeSale, Success: true, OccurredAt: due,
+			PlacedInvoice: &unkInv, ObservedBill: &observed.Bill{Kind: observed.KindUnknown, PeriodStart: due}},
+		{TransactionID: "adj_after_cutoff", Type: TransactionTypeSale, Success: true, OccurredAt: due,
+			PlacedInvoice: &adjInv, ObservedBill: &observed.Bill{Kind: "adjustment", PeriodStart: due}},
+		{TransactionID: "live_rebill", Type: TransactionTypeSale, Success: true, OccurredAt: due},
+	}
+
+	got, _ := selectScheduleAttempts(txns, true, cutoff)
+	require.Len(t, got, 1)
+	require.Equal(t, "live_rebill", got[0].TransactionID)
+}
+
+func TestResolveAttemptRenewalEndedSubAnchorsAndFallbacks(t *testing.T) {
+	started := time.Date(2026, 9, 10, 12, 0, 0, 0, time.UTC)
+	cycle2 := started.Add(2 * 720 * time.Hour) // 60 days after start
+	histInv, histPay := uuid.New(), uuid.New()
+
+	// Ended subscription without subscription_terms anchors retries onto StartedAt + cadence.
+	decl := RemoteTransaction{TransactionID: "end_decl", Type: TransactionTypeSale, Success: false, OccurredAt: cycle2.Add(2 * time.Hour), HistoricalRenewalDecline: true}
+	okRetry := RemoteTransaction{TransactionID: "end_ok", Type: TransactionTypeSale, Success: true, OccurredAt: cycle2.Add(48 * time.Hour),
+		HistoricalRenewalInvoice: &histInv, HistoricalRenewalPayment: &histPay}
+
+	got, needAnchor := selectScheduleAttempts([]RemoteTransaction{decl, okRetry}, false, time.Time{})
+	require.True(t, needAnchor)
+	require.Len(t, got, 2)
+
+	dueDecl, _, _, _, histDecl := resolveAttemptRenewal(got[0], false, time.Time{}, started, 720, 0)
+	dueOK, invOK, payOK, _, histOK := resolveAttemptRenewal(got[1], false, time.Time{}, started, 720, 0)
+	require.True(t, histDecl)
+	require.True(t, histOK)
+	require.True(t, dueDecl.Equal(cycle2), "ended-sub decline due=%s want=%s", dueDecl, cycle2)
+	require.True(t, dueOK.Equal(cycle2), "ended-sub approval due=%s want=%s", dueOK, cycle2)
+	require.NotNil(t, invOK)
+	require.Equal(t, histInv, *invOK)
+	require.NotNil(t, payOK)
+	require.Equal(t, histPay, *payOK)
+
+	// Without any anchor or cadence, fallback uses the attempt's own timestamp.
+	dueFallback, _, _, _, _ := resolveAttemptRenewal(got[1], false, time.Time{}, time.Time{}, 0, 0)
+	require.True(t, dueFallback.Equal(okRetry.OccurredAt))
+}
+
 func TestCycleDueForAttemptDailyPlanAcrossRetention(t *testing.T) {
 	anchor := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
 	want := anchor.AddDate(0, 0, -400)

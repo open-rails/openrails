@@ -1493,6 +1493,7 @@ export type DunningPlan = {
 export type DunningPlanCase = {
   subscription_id: string
   customer_id: string
+  customer_contact?: CustomerContact
   status: "active" | "ended" | "past_due"
   last_paid_at: string | null
   day: number | null

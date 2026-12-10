@@ -53,6 +53,7 @@ import {
   deepLinkFor,
   filteredCurrency,
   formatMeasure,
+  indexColumns,
   otherChurn,
   pspNarrowable,
 } from "./lib"
@@ -352,6 +353,86 @@ function QueryTile({
       tip: tip || undefined,
     }
   })
+  // On the At-risk MRR KPI tile, pair a compact dunning recovery summary & link
+  // so operators can see revenue/subscriptions saved beside MRR at risk.
+  const isAtRiskTile =
+    widget.viz === "kpi" && widget.query.measures[0] === "mrr_at_risk"
+  const recoveryQ: QueryMetricsParams | null =
+    isAtRiskTile && registry.measure("recovered_revenue")
+      ? {
+          measures: [
+            "dunning_recovery_rate",
+            "recovered_subscriptions",
+            "recovered_revenue",
+          ],
+          range: read.range,
+          filters: (() => {
+            const f: Record<string, string[]> = {}
+            const cur = filteredCurrency(read)
+            if (cur) f.currency = [cur]
+            if (narrowable && psp) f.psp = [psp]
+            return Object.keys(f).length ? f : undefined
+          })(),
+        }
+      : null
+  const recovery = useQuery({
+    ...adminQueries.widgetMetrics(recoveryQ ?? read, page),
+    enabled: !empty && ready && recoveryQ !== null,
+  })
+  const recoverySummary = React.useMemo(() => {
+    if (!recoveryQ || !recovery.data) return null
+    const idx = indexColumns(recovery.data.columns)
+    const rateIdx =
+      idx.measures.find((m) => m.name === "dunning_recovery_rate")?.index ?? -1
+    const subsIdx =
+      idx.measures.find((m) => m.name === "recovered_subscriptions")?.index ??
+      -1
+    const revIdx =
+      idx.measures.find((m) => m.name === "recovered_revenue")?.index ?? -1
+    const curIdx = idx.dims.find((d) => d.name === "currency")?.index ?? -1
+    const preferredCur = filteredCurrency(query)
+    const row =
+      (curIdx >= 0 && preferredCur
+        ? recovery.data.rows.find((r) => String(r[curIdx]) === preferredCur)
+        : undefined) ?? recovery.data.rows[0]
+    const rate = row && rateIdx >= 0 ? row[rateIdx] : null
+    const subs = row && subsIdx >= 0 ? Number(row[subsIdx] ?? 0) : 0
+    const rev = row && revIdx >= 0 ? row[revIdx] : null
+    const currency =
+      (row && curIdx >= 0 ? String(row[curIdx] ?? "") : "") || preferredCur
+    const figures: TileInfo["figures"] = []
+    if (rate !== null) {
+      figures.push({
+        key: "dunning_recovery_rate",
+        label: "Dunning recovery rate",
+        value: formatMeasure(rate, "ratio"),
+      })
+    }
+    if (subs > 0) {
+      figures.push({
+        key: "recovered_subscriptions",
+        label: "Subscriptions recovered",
+        value: subs.toLocaleString(),
+      })
+    }
+    if (rev !== null && Number(rev) > 0) {
+      figures.push({
+        key: "recovered_revenue",
+        label: "Revenue saved by dunning",
+        value: formatMeasure(rev, "money", currency),
+      })
+    }
+    const label =
+      subs > 0 || (rev !== null && Number(rev) > 0)
+        ? `Saved ${formatMeasure(rev ?? 0, "money", currency)} (${subs.toLocaleString()} ${subs === 1 ? "sub" : "subs"}${rate !== null ? ` · ${formatMeasure(rate, "ratio")}` : ""})`
+        : rate !== null
+          ? `Dunning recovery: ${formatMeasure(rate, "ratio")}`
+          : "View dunning recovery"
+    return { figures, label }
+  }, [recoveryQ, recovery.data, query])
+  const extraFigures = recoverySummary
+    ? [...churn, ...recoverySummary.figures]
+    : churn
   const link = deepLinkFor(widget.query, widget.viz)
 
   return (
@@ -383,7 +464,7 @@ function QueryTile({
                 registry={registry}
                 currency={filteredCurrency(query)}
                 psp={narrowable ? psp : undefined}
-                extra={churn}
+                extra={extraFigures}
                 asOf={data ? staleAsOf(data) : null}
               />
             )}
@@ -419,6 +500,15 @@ function QueryTile({
             />
           )}
         </div>
+        {!empty && recoverySummary ? (
+          <Link
+            to="/payments/health#dunning-recovery"
+            data-at-risk-recovery=""
+            className="truncate text-[11px] text-muted-foreground tabular-nums hover:text-foreground hover:underline"
+          >
+            {recoverySummary.label} →
+          </Link>
+        ) : null}
       </CardContent>
       {expanded && data ? (
         <ExpandedTile

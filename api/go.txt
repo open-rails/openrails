@@ -2795,6 +2795,7 @@ pkg openrails/billing, type DunningPlan struct, Cases []DunningPlanCase `json:"c
 pkg openrails/billing, type DunningPlan struct, Truncated bool `json:"truncated"`
 pkg openrails/billing, type DunningPlanCase struct
 pkg openrails/billing, type DunningPlanCase struct, AwaitingRead bool `json:"awaiting_read"`
+pkg openrails/billing, type DunningPlanCase struct, CustomerContact *CustomerContact `json:"customer_contact,omitempty"`
 pkg openrails/billing, type DunningPlanCase struct, CustomerID CustomerID `json:"customer_id"`
 pkg openrails/billing, type DunningPlanCase struct, Day *int `json:"day"`
 pkg openrails/billing, type DunningPlanCase struct, EndsUnpaid bool `json:"ends_unpaid"`

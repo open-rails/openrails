@@ -162,6 +162,7 @@ function balancedColumns(count: number, width: number, min: number) {
 function reflowHeight(widget: Widget): string {
   if (widget.viz === "heading") return "h-9"
   if (widget.viz === "kpi" || widget.viz === "forecast") return "h-[164px]"
+  if (widget.viz === "cohort") return "h-auto min-h-[340px]"
   return widget.viz === "stat" ? "h-[124px]" : "h-64"
 }
 

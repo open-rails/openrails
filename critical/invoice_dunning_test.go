@@ -15,6 +15,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/billing/ops"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/ccbillmock"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/solanafake"
@@ -472,6 +474,62 @@ func TestInvoiceDunning(t *testing.T) {
 		eventually(t, func() bool { return entitled(t, a.alpha, sub.CustomerID, "membership:paid") }, 20*time.Second, 20*time.Millisecond,
 			"keep grants it back")
 		require.Len(t, p.effects(t), 1, "a policy edit charges nothing")
+	})
+
+	t.Run("OR-J16-S220/a-held-renewal-policy-edit-to-suspend-ends-held-members-access-at-the-allowance", func(t *testing.T) {
+		a, p, sub := purchasedMembershipWith(t, 7*24)
+		due := *sub.CurrentPeriodEndsAt
+		fleet := startFleet(t, a.world)
+		settle(t, fleet, "openrails.customer_converge")
+		policy := billing.DunningPolicy{AccessWhileRenewalHeld: billing.DunningAccessSuspend}
+		redeclare(t, a.world, "alpha", func(m *billing.MerchantDeclaration) { m.DunningPolicy = &policy })
+		followed(t, fleet)
+
+		_, err := a.alpha.Merchant().UpdateControls(t.Context(), ops.UpdateMerchantControlsParams{Writes: catalog.Value(ops.ProviderWritesLimited), Reason: "hold the renewal"})
+		require.NoError(t, err)
+		// The weekly membership's allowance lasts 16h48m past due.
+		a.clock.advanceTo(due.Add(2 * time.Hour))
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		require.True(t, entitled(t, a.alpha, sub.CustomerID, "membership:paid"), "access holds within the allowance")
+		a.clock.advanceTo(due.Add(48 * time.Hour))
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		require.False(t, entitled(t, a.alpha, sub.CustomerID, "membership:paid"), "access ends after the allowance")
+		require.Len(t, p.effects(t), 1, "the held renewal never charges")
+	})
+
+	t.Run("OR-J16-S221/a-held-renewal-policy-edit-to-keep-restores-held-members-access", func(t *testing.T) {
+		a, p, sub := purchasedMembershipWith(t, 7*24, suspendHeld)
+		due := *sub.CurrentPeriodEndsAt
+		fleet := startFleet(t, a.world)
+		_, err := a.alpha.Merchant().UpdateControls(t.Context(), ops.UpdateMerchantControlsParams{Writes: catalog.Value(ops.ProviderWritesLimited), Reason: "hold the renewal"})
+		require.NoError(t, err)
+		a.clock.advanceTo(due.Add(48 * time.Hour))
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		require.False(t, entitled(t, a.alpha, sub.CustomerID, "membership:paid"), "access has ended after the allowance")
+
+		settle(t, fleet, "openrails.customer_converge")
+		policy := billing.DunningPolicy{AccessWhileRenewalHeld: billing.DunningAccessKeep}
+		redeclare(t, a.world, "alpha", func(m *billing.MerchantDeclaration) { m.DunningPolicy = &policy })
+		followed(t, fleet)
+		eventually(t, func() bool { return entitled(t, a.alpha, sub.CustomerID, "membership:paid") }, 20*time.Second, 20*time.Millisecond,
+			"keep restores the held member's access")
+		require.Len(t, p.effects(t), 1, "the held renewal never charges")
+	})
+
+	t.Run("OR-J16-S222/a-held-renewal-policy-edit-leaves-a-renewing-member-untouched", func(t *testing.T) {
+		a, p, sub := purchasedMembershipWith(t, 7*24)
+		due := *sub.CurrentPeriodEndsAt
+		fleet := startFleet(t, a.world)
+		settle(t, fleet, "openrails.customer_converge")
+		policy := billing.DunningPolicy{AccessWhileRenewalHeld: billing.DunningAccessSuspend}
+		redeclare(t, a.world, "alpha", func(m *billing.MerchantDeclaration) { m.DunningPolicy = &policy })
+		followed(t, fleet)
+		require.True(t, entitled(t, a.alpha, sub.CustomerID, "membership:paid"), "the edit preserves access mid-period")
+
+		a.clock.advanceTo(nextHour(due))
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		renewalSettled(t, a, p, sub, due)
+		require.True(t, entitled(t, a.alpha, sub.CustomerID, "membership:paid"), "access continues after renewal")
 	})
 
 	t.Run("OR-J16-S210/a-lowered-policy-ends-a-spent-usage-case-at-its-due-retry", func(t *testing.T) {

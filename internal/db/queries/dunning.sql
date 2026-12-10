@@ -62,3 +62,12 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND status = 'open'
        OR (dunning_wait IS NOT NULL AND dunning_ends_at IS NOT NULL))
 ORDER BY id
 FOR UPDATE;
+
+-- name: ListHeldRenewalCustomers :many
+-- Customers with active, undeleted engine-collected subscriptions whose access
+-- reads access_while_renewal_held. On subscriptions_status_idx: as many as
+-- active engine members.
+SELECT DISTINCT customer_id FROM billing.subscriptions
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND status = 'active'
+  AND collection_policy = 'engine' AND deleted_at IS NULL
+ORDER BY customer_id;

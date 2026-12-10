@@ -22,6 +22,7 @@ import {
 import {
   DEFAULT_PRESET,
   RANGE_PRESETS,
+  forecastSpanLabel,
   rangeLabel,
   type CalendarRange,
 } from "./range"
@@ -38,8 +39,18 @@ export function RangePicker({ dates }: { dates?: CalendarRange }) {
   const endInput = useRef<HTMLInputElement>(null)
   const custom = "from" in range
   const shown = "from" in range ? range : dates
+  const extraPreset =
+    !custom && !RANGE_PRESETS.some((p) => p.value === range.preset)
+      ? [
+          {
+            value: range.preset,
+            label: `Last ${forecastSpanLabel(range.preset)}`,
+          },
+        ]
+      : []
   const items = [
     ...RANGE_PRESETS.map((p) => ({ value: p.value, label: p.label })),
+    ...extraPreset,
     { value: CUSTOM, label: "Custom range" },
   ]
   return (

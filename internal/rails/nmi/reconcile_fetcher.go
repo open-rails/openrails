@@ -174,7 +174,12 @@ func RemoteSubscription(s nmiint.V5Subscription, now time.Time) (reconcile.Remot
 	}
 	sub.Paused = nmiFlag(s.PausedSubscription)
 	sub.BookID = s.BookID()
-	sub.CreatedAt = nmiDate(s.StartDate)
+	// NMI Recurring v5 has no created_at field; start_date is the first
+	// scheduled recurring billing date (often signup + 30d in the future on
+	// delayed-start schedules). Never report a future start_date as CreatedAt.
+	if start := nmiDate(s.StartDate); !start.IsZero() && !start.After(now) {
+		sub.CreatedAt = start
+	}
 	if s.Plan != nil {
 		sub.PlanID = strings.TrimSpace(s.Plan.ID)
 		sub.IntervalDays, _ = strconv.Atoi(strings.TrimSpace(s.Plan.DayFrequency))

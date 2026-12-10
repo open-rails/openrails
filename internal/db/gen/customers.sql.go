@@ -338,27 +338,47 @@ func (q *Queries) ListCustomerPaymentSummaries(ctx context.Context, arg ListCust
 }
 
 const listCustomers = `-- name: ListCustomers :many
-SELECT id, merchant_id, issuer, key, created_at, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, default_payment_method_id, collection_revoked_at, usage_suspended_at, usage_suspension_reason, tax_address, tax_id_type, tax_id_value, tax_exempt, default_address_id, limits FROM billing.customers c
-WHERE c.merchant_id = $1
-  AND ($2::timestamptz IS NULL
-   OR (c.created_at, c.id) < ($2::timestamptz, $3::uuid))
-ORDER BY c.created_at DESC, c.id DESC
+SELECT c.id, c.merchant_id, c.issuer, c.key, c.created_at, c.signed_in_at, c.invoice_net_terms_days, c.invoice_collection_method, c.invoice_po_number, c.invoice_tax, c.invoice_billing_contacts, c.invoice_memo, c.low_balance_amounts, c.default_payment_method_id, c.collection_revoked_at, c.usage_suspended_at, c.usage_suspension_reason, c.tax_address, c.tax_id_type, c.tax_id_value, c.tax_exempt, c.default_address_id, c.limits FROM billing.customers c
+LEFT JOIN billing.customer_contacts cc
+  ON cc.merchant_id = c.merchant_id AND cc.customer_id = c.id
+LEFT JOIN billing.customers ac
+  ON ac.merchant_id = c.merchant_id AND ac.id = $1::uuid
+LEFT JOIN billing.customer_contacts acc
+  ON acc.merchant_id = c.merchant_id AND acc.customer_id = $1::uuid
+WHERE c.merchant_id = $2
+  AND (
+    $3::timestamptz IS NULL
+    OR (
+      (c.signed_in_at IS NOT NULL OR cc.email IS NOT NULL OR cc.user_name IS NOT NULL OR cc.display_name IS NOT NULL)
+        = (ac.signed_in_at IS NOT NULL OR acc.email IS NOT NULL OR acc.user_name IS NOT NULL OR acc.display_name IS NOT NULL)
+      AND (c.created_at, c.id) < ($3::timestamptz, $1::uuid)
+    )
+    OR (
+      NOT (c.signed_in_at IS NOT NULL OR cc.email IS NOT NULL OR cc.user_name IS NOT NULL OR cc.display_name IS NOT NULL)
+      AND (ac.signed_in_at IS NOT NULL OR acc.email IS NOT NULL OR acc.user_name IS NOT NULL OR acc.display_name IS NOT NULL)
+    )
+  )
+ORDER BY (c.signed_in_at IS NOT NULL OR cc.email IS NOT NULL OR cc.user_name IS NOT NULL OR cc.display_name IS NOT NULL) DESC,
+         c.created_at DESC,
+         c.id DESC
 LIMIT $4::int
 `
 
 type ListCustomersParams struct {
+	AfterID    *uuid.UUID
 	MerchantID uuid.UUID
 	AfterAt    *time.Time
-	AfterID    *uuid.UUID
 	RowLimit   int32
 }
 
-// Newest first.
+// Identified customers (signed in or with a recorded contact) first, then
+// newest first. Keyset pagination derives the cursor's rank from after_id so
+// pagination.TimeID stays valid without changing cursor shape.
 func (q *Queries) ListCustomers(ctx context.Context, arg ListCustomersParams) ([]BillingCustomer, error) {
 	rows, err := q.db.Query(ctx, listCustomers,
+		arg.AfterID,
 		arg.MerchantID,
 		arg.AfterAt,
-		arg.AfterID,
 		arg.RowLimit,
 	)
 	if err != nil {
@@ -678,24 +698,42 @@ func (q *Queries) ListMemberCustomerIDs(ctx context.Context, arg ListMemberCusto
 }
 
 const listMemberCustomers = `-- name: ListMemberCustomers :many
-SELECT id, merchant_id, issuer, key, created_at, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, default_payment_method_id, collection_revoked_at, usage_suspended_at, usage_suspension_reason, tax_address, tax_id_type, tax_id_value, tax_exempt, default_address_id, limits FROM billing.customers c
-WHERE c.merchant_id = $1::uuid
-  AND ($2::timestamptz IS NULL
-   OR (c.created_at, c.id) < ($2::timestamptz, $3::uuid))
+SELECT c.id, c.merchant_id, c.issuer, c.key, c.created_at, c.signed_in_at, c.invoice_net_terms_days, c.invoice_collection_method, c.invoice_po_number, c.invoice_tax, c.invoice_billing_contacts, c.invoice_memo, c.low_balance_amounts, c.default_payment_method_id, c.collection_revoked_at, c.usage_suspended_at, c.usage_suspension_reason, c.tax_address, c.tax_id_type, c.tax_id_value, c.tax_exempt, c.default_address_id, c.limits FROM billing.customers c
+LEFT JOIN billing.customer_contacts cc
+  ON cc.merchant_id = c.merchant_id AND cc.customer_id = c.id
+LEFT JOIN billing.customers ac
+  ON ac.merchant_id = c.merchant_id AND ac.id = $1::uuid
+LEFT JOIN billing.customer_contacts acc
+  ON acc.merchant_id = c.merchant_id AND acc.customer_id = $1::uuid
+WHERE c.merchant_id = $2::uuid
+  AND (
+    $3::timestamptz IS NULL
+    OR (
+      (c.signed_in_at IS NOT NULL OR cc.email IS NOT NULL OR cc.user_name IS NOT NULL OR cc.display_name IS NOT NULL)
+        = (ac.signed_in_at IS NOT NULL OR acc.email IS NOT NULL OR acc.user_name IS NOT NULL OR acc.display_name IS NOT NULL)
+      AND (c.created_at, c.id) < ($3::timestamptz, $1::uuid)
+    )
+    OR (
+      NOT (c.signed_in_at IS NOT NULL OR cc.email IS NOT NULL OR cc.user_name IS NOT NULL OR cc.display_name IS NOT NULL)
+      AND (ac.signed_in_at IS NOT NULL OR acc.email IS NOT NULL OR acc.user_name IS NOT NULL OR acc.display_name IS NOT NULL)
+    )
+  )
   AND EXISTS (
     SELECT 1 FROM billing.product_access pa
     WHERE pa.merchant_id = c.merchant_id AND pa.customer_id = c.id
       AND pa.starts_at <= $4::timestamptz AND (pa.ends_at IS NULL OR pa.ends_at > $4::timestamptz)
       AND (pa.revoked_at IS NULL OR pa.revoked_at > $4::timestamptz) AND pa.deleted_at IS NULL
   )
-ORDER BY c.created_at DESC, c.id DESC
+ORDER BY (c.signed_in_at IS NOT NULL OR cc.email IS NOT NULL OR cc.user_name IS NOT NULL OR cc.display_name IS NOT NULL) DESC,
+         c.created_at DESC,
+         c.id DESC
 LIMIT $5::int
 `
 
 type ListMemberCustomersParams struct {
+	AfterID    *uuid.UUID
 	MerchantID uuid.UUID
 	AfterAt    *time.Time
-	AfterID    *uuid.UUID
 	At         time.Time
 	RowLimit   int32
 }
@@ -704,9 +742,9 @@ type ListMemberCustomersParams struct {
 // ListMemberCustomerIDs reads it.
 func (q *Queries) ListMemberCustomers(ctx context.Context, arg ListMemberCustomersParams) ([]BillingCustomer, error) {
 	rows, err := q.db.Query(ctx, listMemberCustomers,
+		arg.AfterID,
 		arg.MerchantID,
 		arg.AfterAt,
-		arg.AfterID,
 		arg.At,
 		arg.RowLimit,
 	)

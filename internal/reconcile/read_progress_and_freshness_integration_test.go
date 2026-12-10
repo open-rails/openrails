@@ -181,8 +181,7 @@ func TestProviderReadProgressSinglePassParity(t *testing.T) {
 			        AND r.kind = 'subscription' AND r.state IN ('read', 'unresolved'))::bigint AS done,
 			    (SELECT count(DISTINCT r.object_id) FROM `+schema+`.import_records r WHERE r.merchant_id = p.merchant_id AND r.psp_id = p.id
 			        AND r.kind = 'subscription' AND r.state IN ('read', 'unresolved') AND r.updated_at >= now() - interval '1 hour')::bigint AS done_recently,
-			    (SELECT count(*) FROM `+schema+`.psp_reads q WHERE q.merchant_id = p.merchant_id AND q.psp_id = p.id
-			        AND q.reasons <> '{unverified}')::bigint AS queued
+			    (SELECT count(*) FROM `+schema+`.psp_reads q WHERE q.merchant_id = p.merchant_id AND q.psp_id = p.id)::bigint AS queued
 			FROM `+schema+`.psps p
 			WHERE p.merchant_id = $1 AND p.id = ANY($2::uuid[])
 			ORDER BY p.id`, mid.UUID(), pspIDs)
@@ -201,8 +200,8 @@ func TestProviderReadProgressSinglePassParity(t *testing.T) {
 		for _, row := range got {
 			byPSP[row.PspID] = row
 		}
-		require.Equal(t, gen.ProviderReadProgressRow{PspID: pspA, Waiting: 2, Done: 3, DoneRecently: 2, Queued: 2}, byPSP[pspA])
-		require.Equal(t, gen.ProviderReadProgressRow{PspID: pspB, Waiting: 1, Done: 2, DoneRecently: 1, Queued: 0}, byPSP[pspB])
+		require.Equal(t, gen.ProviderReadProgressRow{PspID: pspA, Waiting: 2, Done: 3, DoneRecently: 2, Queued: 3}, byPSP[pspA])
+		require.Equal(t, gen.ProviderReadProgressRow{PspID: pspB, Waiting: 1, Done: 2, DoneRecently: 1, Queued: 1}, byPSP[pspB])
 		require.Equal(t, gen.ProviderReadProgressRow{PspID: pspEmpty, Waiting: 0, Done: 0, DoneRecently: 0, Queued: 0}, byPSP[pspEmpty])
 		return nil
 	})

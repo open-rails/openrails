@@ -260,8 +260,9 @@ SELECT * FROM billing.invoices
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND idempotency_key = sqlc.arg(idempotency_key)::text;
 
 -- name: ListInvoicesPage :many
--- One page of invoices, newest first; every filter is optional. price_id names
--- invoices with a line on that price; overdue_at the open ones due before it.
+-- One page of invoices, newest first by due date (falling back to creation
+-- date when undated); every filter is optional. price_id names invoices with a
+-- line on that price; overdue_at the open ones due before it.
 SELECT o.* FROM billing.invoices o
 WHERE o.merchant_id = sqlc.arg(merchant_id)::uuid
   AND (sqlc.narg(customer_id)::uuid IS NULL OR o.customer_id = sqlc.narg(customer_id)::uuid)
@@ -274,8 +275,8 @@ WHERE o.merchant_id = sqlc.arg(merchant_id)::uuid
         SELECT 1 FROM billing.invoice_lines l
         WHERE l.merchant_id = o.merchant_id AND l.invoice_id = o.id AND l.price_id = sqlc.narg(price_id)::uuid))
   AND (sqlc.narg(after_created_at)::timestamptz IS NULL
-       OR (o.created_at, o.id) < (sqlc.narg(after_created_at)::timestamptz, sqlc.narg(after_id)::uuid))
-ORDER BY o.created_at DESC, o.id DESC
+       OR (COALESCE(o.due_at, o.created_at), o.id) < (sqlc.narg(after_created_at)::timestamptz, sqlc.narg(after_id)::uuid))
+ORDER BY COALESCE(o.due_at, o.created_at) DESC, o.id DESC
 LIMIT sqlc.arg(row_limit)::int;
 
 -- name: ListInvoicesByIDs :many
@@ -283,7 +284,7 @@ LIMIT sqlc.arg(row_limit)::int;
 SELECT * FROM billing.invoices
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[])
   AND (NOT sqlc.arg(exclude_merchant_drafts)::boolean OR NOT (origin = 'merchant' AND status = 'draft'))
-ORDER BY created_at DESC, id DESC;
+ORDER BY COALESCE(due_at, created_at) DESC, id DESC;
 
 -- name: GetInvoiceLine :one
 SELECT * FROM billing.invoice_lines

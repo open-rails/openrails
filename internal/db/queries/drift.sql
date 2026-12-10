@@ -26,7 +26,18 @@ SELECT s.id,
        ps.cancel_kind AS provider_cancel_kind,
        ps.next_billing_at AS provider_next_billing_at,
        ps.observed_at AS provider_observed_at,
-       ps.observation_source
+       ps.observation_source,
+       EXISTS (
+           SELECT 1
+           FROM billing.product_access pa
+           WHERE pa.merchant_id = s.merchant_id
+             AND pa.customer_id = s.customer_id
+             AND pa.product_id = s.product_id
+             AND pa.deleted_at IS NULL
+             AND pa.revoked_at IS NULL
+             AND pa.starts_at <= sqlc.arg(now)::timestamptz
+             AND (pa.ends_at IS NULL OR pa.ends_at > sqlc.arg(now)::timestamptz)
+       )::boolean AS has_active_access
 FROM billing.subscriptions s
 JOIN billing.provider_schedules ps
   ON ps.merchant_id = s.merchant_id
@@ -40,6 +51,7 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   AND s.collection_policy <> 'engine'
   AND s.status IN ('active', 'past_due')
   AND ps.status IN ('canceled', 'absent', 'paused')
+  AND NOT (s.cancel_at_period_end AND ps.status = 'canceled')
   AND (sqlc.narg(psp_id)::uuid IS NULL OR s.psp_id = sqlc.narg(psp_id)::uuid)
   AND (sqlc.narg(customer_id)::uuid IS NULL OR s.customer_id = sqlc.narg(customer_id)::uuid)
 ORDER BY s.customer_id, s.id
@@ -121,6 +133,17 @@ WITH recent_charges AS (
           NOT sqlc.arg(non_terminal_only)::boolean
           OR s.cancel_type IS NULL
           OR s.cancel_type IN ('unknown', 'expired', 'failed_payment')
+          OR (
+              s.cancel_type = 'user'
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM billing.actions a
+                  WHERE a.merchant_id = s.merchant_id
+                    AND a.subscription_id = s.id
+                    AND a.intent_type = 'provider_cancel'
+                    AND a.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable', 'succeeded')
+              )
+          )
       )
       AND (COALESCE(s.ended_at, s.canceled_at) IS NULL OR ps.observed_at > COALESCE(s.ended_at, s.canceled_at))
 ), candidates AS (
@@ -532,12 +555,73 @@ SELECT EXISTS (
       AND COALESCE(a.executed_at, a.updated_at) >= sqlc.arg(since)::timestamptz
 )::boolean AS stopped;
 
+-- name: ListDriftActiveSubMissingAccess :many
+-- Active local non-engine subscriptions backed by an active mirrored provider
+-- schedule whose customer currently holds zero live product_access for the
+-- subscription's product (and whose current subscription access was not
+-- explicitly revoked by refund, chargeback, fraud, or admin).
+SELECT s.id,
+       s.customer_id,
+       s.product_id,
+       prod.key AS product_key,
+       s.psp_id,
+       s.rail,
+       s.rail_subscription_id,
+       s.status AS local_status,
+       s.current_period_ends_at,
+       ps.status AS provider_status,
+       ps.raw_status AS provider_raw_status,
+       ps.amount AS provider_amount,
+       ps.raw_amount AS provider_raw_amount,
+       ps.currency AS provider_currency,
+       ps.interval_days AS provider_interval_days,
+       ps.interval_months AS provider_interval_months,
+       ps.next_billing_at AS provider_next_billing_at,
+       ps.observed_at AS provider_observed_at,
+       ps.observation_source AS provider_observation_source
+FROM billing.subscriptions s
+JOIN billing.provider_schedules ps
+  ON ps.merchant_id = s.merchant_id
+ AND ps.psp_id = s.psp_id
+ AND ps.rail_subscription_key = s.rail_subscription_key
+JOIN billing.products prod
+  ON prod.merchant_id = s.merchant_id
+ AND prod.id = s.product_id
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND s.deleted_at IS NULL
+  AND s.collection_policy <> 'engine'
+  AND s.status = 'active'
+  AND NOT s.cancel_at_period_end
+  AND (s.started_at IS NULL OR s.started_at <= sqlc.arg(now)::timestamptz)
+  AND ps.status = 'active'
+  AND (sqlc.narg(customer_id)::uuid IS NULL OR s.customer_id = sqlc.narg(customer_id)::uuid)
+  AND NOT EXISTS (
+      SELECT 1
+      FROM billing.product_access pa
+      WHERE pa.merchant_id = s.merchant_id
+        AND pa.customer_id = s.customer_id
+        AND pa.product_id = s.product_id
+        AND pa.deleted_at IS NULL
+        AND (
+            (pa.revoked_at IS NULL
+             AND pa.starts_at <= sqlc.arg(now)::timestamptz
+             AND (pa.ends_at IS NULL OR pa.ends_at > sqlc.arg(now)::timestamptz))
+            OR (pa.source_type = 'subscription'
+                AND pa.source_id = s.id::text
+                AND pa.revoked_at IS NOT NULL
+                AND pa.revoke_reason IN ('refund', 'chargeback', 'fraud', 'admin')
+                AND (pa.ends_at IS NULL OR pa.ends_at > sqlc.arg(now)::timestamptz))
+        )
+  )
+ORDER BY s.customer_id, s.id
+LIMIT sqlc.arg(row_limit)::int;
+
 -- name: ListDriftObserveMerchants :many
--- CROSS-MERCHANT: active merchants that hold an open still-billing canceled
--- incident, have a locally ended non-terminal subscription whose mirrored
--- provider_schedules row is still live, or have a non-terminal canceled
--- subscription with a recent positive unreversed rail payment after
--- COALESCE(ended_at, canceled_at). Keyset-paged by merchant id.
+-- CROSS-MERCHANT: active merchants that hold an open drift or active-sub
+-- missing-access incident, or have provider-vs-local drift candidates
+-- (still-billing canceled, provider-ended/paused/absent, unlinked schedule,
+-- terms mismatch, or active sub backed by active schedule with zero live
+-- access). Keyset-paged by merchant id.
 SELECT m.id
 FROM billing.merchants m
 WHERE m.status = 'active'
@@ -548,9 +632,13 @@ WHERE m.status = 'active'
           SELECT 1
           FROM billing.incidents f
           WHERE f.merchant_id = m.id
-            AND f.type IN ('drift.duplicate_billing', 'drift.still_billing_canceled', 'access.missing')
             AND f.state = 'open'
-            AND left(f.subject, 23) = 'still_billing_canceled:'
+            AND (
+                (f.type IN ('drift.duplicate_billing', 'drift.still_billing_canceled', 'access.missing')
+                 AND left(f.subject, 23) = 'still_billing_canceled:')
+                OR (f.type = 'access.missing' AND left(f.subject, 20) = 'active_subscription:')
+                OR f.type IN ('drift.provider_ended', 'drift.unlinked_schedule', 'drift.terms_mismatch')
+            )
       )
       OR EXISTS (
           SELECT 1
@@ -563,7 +651,21 @@ WHERE m.status = 'active'
             AND s.deleted_at IS NULL
             AND s.status = 'ended'
             AND s.collection_policy <> 'engine'
-            AND (s.cancel_type IS NULL OR s.cancel_type IN ('unknown', 'expired', 'failed_payment'))
+            AND (
+                s.cancel_type IS NULL
+                OR s.cancel_type IN ('unknown', 'expired', 'failed_payment')
+                OR (
+                    s.cancel_type = 'user'
+                    AND NOT EXISTS (
+                        SELECT 1
+                        FROM billing.actions a
+                        WHERE a.merchant_id = s.merchant_id
+                          AND a.subscription_id = s.id
+                          AND a.intent_type = 'provider_cancel'
+                          AND a.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable', 'succeeded')
+                    )
+                )
+            )
             AND ps.status IN ('active', 'past_due')
             AND (COALESCE(s.ended_at, s.canceled_at) IS NULL OR ps.observed_at > COALESCE(s.ended_at, s.canceled_at))
       )
@@ -586,6 +688,97 @@ WHERE m.status = 'active'
             AND (s.cancel_type IS NULL OR s.cancel_type IN ('unknown', 'expired', 'failed_payment'))
             AND COALESCE(s.ended_at, s.canceled_at) IS NOT NULL
             AND p.occurred_at > COALESCE(s.ended_at, s.canceled_at)
+      )
+      OR EXISTS (
+          SELECT 1
+          FROM billing.subscriptions s
+          JOIN billing.provider_schedules ps
+            ON ps.merchant_id = s.merchant_id
+           AND ps.psp_id = s.psp_id
+           AND ps.rail_subscription_key = s.rail_subscription_key
+          WHERE s.merchant_id = m.id
+            AND s.deleted_at IS NULL
+            AND s.collection_policy <> 'engine'
+            AND s.status IN ('active', 'past_due')
+            AND ps.status IN ('canceled', 'absent', 'paused')
+            AND NOT (s.cancel_at_period_end AND ps.status = 'canceled')
+      )
+      OR EXISTS (
+          SELECT 1
+          FROM billing.provider_schedules ps
+          LEFT JOIN billing.subscriptions s
+            ON s.merchant_id = ps.merchant_id
+           AND s.psp_id = ps.psp_id
+           AND s.rail_subscription_key = ps.rail_subscription_key
+           AND s.deleted_at IS NULL
+          WHERE ps.merchant_id = m.id
+            AND ps.status IN ('active', 'past_due')
+            AND s.id IS NULL
+      )
+      OR EXISTS (
+          SELECT 1
+          FROM billing.subscriptions s
+          JOIN billing.provider_schedules ps
+            ON ps.merchant_id = s.merchant_id
+           AND ps.psp_id = s.psp_id
+           AND ps.rail_subscription_key = s.rail_subscription_key
+          LEFT JOIN billing.prices pr
+            ON pr.merchant_id = s.merchant_id
+           AND pr.id = COALESCE(s.pending_price_id, s.price_id)
+          WHERE s.merchant_id = m.id
+            AND s.deleted_at IS NULL
+            AND s.collection_policy <> 'engine'
+            AND s.status IN ('active', 'past_due')
+            AND ps.status IN ('active', 'past_due')
+            AND (
+                (ps.amount IS NOT NULL
+                 AND COALESCE(CASE WHEN s.terms_price_id = s.price_id THEN s.terms_amount END, pr.amount) IS NOT NULL
+                 AND ps.amount <> COALESCE(CASE WHEN s.terms_price_id = s.price_id THEN s.terms_amount END, pr.amount))
+                OR (ps.currency IS NOT NULL
+                    AND COALESCE(CASE WHEN s.terms_price_id = s.price_id THEN s.terms_currency END, pr.currency) IS NOT NULL
+                    AND upper(ps.currency) <> upper(COALESCE(CASE WHEN s.terms_price_id = s.price_id THEN s.terms_currency END, pr.currency)))
+                OR (ps.interval_months IS NOT NULL
+                    AND COALESCE(CASE WHEN s.terms_price_id = s.price_id THEN s.terms_cadence_months END, pr.billing_interval_months) IS NOT NULL
+                    AND ps.interval_months <> COALESCE(CASE WHEN s.terms_price_id = s.price_id THEN s.terms_cadence_months END, pr.billing_interval_months))
+                OR (ps.interval_days IS NOT NULL
+                    AND COALESCE(CASE WHEN s.terms_price_id = s.price_id THEN s.terms_cadence_hours END, pr.billing_interval_hours) IS NOT NULL
+                    AND ps.interval_days * 24 <> COALESCE(CASE WHEN s.terms_price_id = s.price_id THEN s.terms_cadence_hours END, pr.billing_interval_hours))
+                OR (ps.amount IS NULL AND ps.raw_amount IS NOT NULL
+                    AND ps.observed_at >= sqlc.arg(active_since)::timestamptz)
+            )
+      )
+      OR EXISTS (
+          SELECT 1
+          FROM billing.subscriptions s
+          JOIN billing.provider_schedules ps
+            ON ps.merchant_id = s.merchant_id
+           AND ps.psp_id = s.psp_id
+           AND ps.rail_subscription_key = s.rail_subscription_key
+          WHERE s.merchant_id = m.id
+            AND s.deleted_at IS NULL
+            AND s.collection_policy <> 'engine'
+            AND s.status = 'active'
+            AND NOT s.cancel_at_period_end
+            AND (s.started_at IS NULL OR s.started_at <= sqlc.arg(now)::timestamptz)
+            AND ps.status = 'active'
+            AND NOT EXISTS (
+                SELECT 1
+                FROM billing.product_access pa
+                WHERE pa.merchant_id = s.merchant_id
+                  AND pa.customer_id = s.customer_id
+                  AND pa.product_id = s.product_id
+                  AND pa.deleted_at IS NULL
+                  AND (
+                      (pa.revoked_at IS NULL
+                       AND pa.starts_at <= sqlc.arg(now)::timestamptz
+                       AND (pa.ends_at IS NULL OR pa.ends_at > sqlc.arg(now)::timestamptz))
+                      OR (pa.source_type = 'subscription'
+                          AND pa.source_id = s.id::text
+                          AND pa.revoked_at IS NOT NULL
+                          AND pa.revoke_reason IN ('refund', 'chargeback', 'fraud', 'admin')
+                          AND (pa.ends_at IS NULL OR pa.ends_at > sqlc.arg(now)::timestamptz))
+                  )
+            )
       )
   )
 ORDER BY m.id

@@ -37,6 +37,7 @@ import {
 import { ApiError } from "#orba/lib/api/client"
 import { useAccess } from "#orba/lib/capabilities"
 import { downloadCsv } from "#orba/lib/csv"
+import { currencyScale, formatSummaryAmount } from "#orba/lib/format"
 
 import {
   Select,
@@ -60,10 +61,12 @@ import {
   rangeDays,
   resolvedDates,
   widgetQuery,
+  type CalendarRange,
   type DashboardRange,
 } from "./range"
 import { RangePicker } from "./range-picker"
 import { useRegistry } from "./registry"
+import { useUnits } from "./units"
 import { useDashboardProducts, useDashboardRange } from "./use-range"
 import {
   MAX_DAYS,
@@ -71,6 +74,7 @@ import {
   dailyCsv,
   dailyQuery,
   dailyRows,
+  isCurrentMonth,
   monthlyCsv,
   monthlyRows,
   recentMonths,
@@ -78,6 +82,7 @@ import {
   resultCsv,
   revenueCsv,
   revenueDecimal,
+  revenueProductName,
   revenueRows,
 } from "./reports-model"
 import { VIZ_LABELS } from "./widget-editor"
@@ -181,13 +186,20 @@ function Reports({ range }: { range: DashboardRange }) {
               timeZone={
                 page.data?.timezone ?? (page.isError ? "UTC" : undefined)
               }
+              offeredProducts={page.data?.products}
             />
           ) : null}
         </TabsContent>
         <TabsContent value="subscribers" className="flex flex-col gap-4">
           {tab === "subscribers" ? (
             <>
-              <MonthlyReport range={range} />
+              <MonthlyReport
+                range={range}
+                dates={dates}
+                timeZone={
+                  page.data?.timezone ?? (page.isError ? "UTC" : undefined)
+                }
+              />
               <DailyReport range={range} />
             </>
           ) : null}
@@ -500,18 +512,35 @@ function DailyReport({ range }: { range: DashboardRange }) {
   )
 }
 
-function MonthlyReport({ range }: { range: DashboardRange }) {
+function MonthlyReport({
+  range,
+  dates,
+  timeZone,
+}: {
+  range: DashboardRange
+  dates?: CalendarRange
+  timeZone?: string
+}) {
   const { adminQueries } = useAdminServices()
 
-  const renewals = useQuery(adminQueries.widgetMetrics(renewalsQuery(range)))
-  const churn = useQuery(adminQueries.widgetMetrics(churnQuery(range)))
+  const ready = "from" in range || !!dates || !!timeZone
+  const renewals = useQuery({
+    ...adminQueries.widgetMetrics(renewalsQuery(range, dates, timeZone)),
+    enabled: ready,
+  })
+  const churn = useQuery({
+    ...adminQueries.widgetMetrics(churnQuery(range, dates, timeZone)),
+    enabled: ready,
+  })
   const rows =
     renewals.data && churn.data ? monthlyRows(renewals.data, churn.data) : []
   const error = renewals.error ?? churn.error
+  const activeZone =
+    renewals.data?.timezone ?? churn.data?.timezone ?? timeZone ?? "UTC"
   return (
     <ReportCard
       title="Monthly renewals"
-      description="Renewals paid (at the first try or after retries) by the month they came due, cancellations and subscriber churn each calendar month in the accounting timezone; churn is the customers who lost all recurring revenue in the month over those who had some when it began."
+      description="Renewals paid (at the first try or after retries) by the month they came due, cancellations and subscriber churn across full calendar months in the accounting timezone; churn is the customers who lost all recurring revenue in the month over those who had some when it began. An in-progress month shows month-to-date figures."
       canDownload={rows.length > 0}
       onDownload={() => {
         if (!renewals.data) return
@@ -525,7 +554,7 @@ function MonthlyReport({ range }: { range: DashboardRange }) {
     >
       {rows.length === 0 || error ? (
         <ReportState
-          loading={renewals.isPending || churn.isPending}
+          loading={!ready || renewals.isPending || churn.isPending}
           error={error}
           retry={() => {
             void renewals.refetch()
@@ -544,23 +573,42 @@ function MonthlyReport({ range }: { range: DashboardRange }) {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {[...rows].reverse().map((r) => (
-              <TableRow key={r.month} data-month={r.month}>
-                <TableCell>{utcMonth(r.month)}</TableCell>
-                <TableCell
-                  className="text-right tabular-nums"
-                  data-cell="renewals"
+            {[...rows].reverse().map((r) => {
+              const mtd = isCurrentMonth(r.month, activeZone)
+              return (
+                <TableRow
+                  key={r.month}
+                  data-month={r.month}
+                  data-mtd={mtd ? "true" : undefined}
                 >
-                  {count(r.renewals)}
-                </TableCell>
-                <TableCell className="text-right tabular-nums">
-                  {count(r.canceled)}
-                </TableCell>
-                <TableCell className="text-right tabular-nums">
-                  {percent(r.churn)}
-                </TableCell>
-              </TableRow>
-            ))}
+                  <TableCell>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span>{utcMonth(r.month)}</span>
+                      {mtd ? (
+                        <span
+                          className="rounded border px-1.5 py-0.5 text-[0.6875rem] font-normal text-muted-foreground"
+                          title="Month in progress; figures show month-to-date activity without annualizing churn."
+                        >
+                          MTD
+                        </span>
+                      ) : null}
+                    </span>
+                  </TableCell>
+                  <TableCell
+                    className="text-right tabular-nums"
+                    data-cell="renewals"
+                  >
+                    {count(r.renewals)}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">
+                    {count(r.canceled)}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">
+                    {percent(r.churn)}
+                  </TableCell>
+                </TableRow>
+              )
+            })}
           </TableBody>
         </Table>
       )}
@@ -574,8 +622,22 @@ function MonthlyReport({ range }: { range: DashboardRange }) {
 // sold, per currency and product, downloaded as CSV.
 // Its months are the accounting zone's, which the page's renewals read
 // names; it waits for the first and keeps it while a new range reloads.
-function RevenueReportCard({ timeZone }: { timeZone?: string }) {
+function RevenueReportCard({
+  timeZone,
+  offeredProducts,
+}: {
+  timeZone?: string
+  offeredProducts?: MetricsPageProduct[]
+}) {
   const { adminQueries } = useAdminServices()
+  const access = useAccess()
+  const units = useUnits()
+  const canReadCatalog =
+    access?.catalog === "read" || access?.catalog === "update"
+  const catalogProducts = useQuery({
+    ...adminQueries.allProducts(),
+    enabled: canReadCatalog,
+  })
   const [zone, setZone] = React.useState(timeZone)
   if (timeZone && timeZone !== zone) setZone(timeZone)
   const months = React.useMemo(
@@ -629,30 +691,58 @@ function RevenueReportCard({ timeZone }: { timeZone?: string }) {
               <TableHead>Currency</TableHead>
               <TableHead>Product</TableHead>
               <TableHead className="text-right">Net revenue</TableHead>
-              <TableHead className="text-right">Deferred revenue</TableHead>
+              <TableHead className="text-right">
+                Opening deferred revenue
+              </TableHead>
+              <TableHead className="text-right">
+                Closing deferred revenue
+              </TableHead>
               <TableHead className="text-right">Unspent credit</TableHead>
               <TableHead className="text-right">Credits sold</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
-            {rows.map((r) => (
-              <TableRow key={`${r.currency}|${r.product ?? ""}`}>
-                <TableCell>{r.currency}</TableCell>
-                <TableCell className="text-muted-foreground">
-                  {r.product ?? "—"}
-                </TableCell>
-                {[
-                  r.net,
-                  r.figures.deferred_revenue_closing,
-                  r.figures.credit_closing,
-                  r.figures.credits_sold,
-                ].map((v, i) => (
-                  <TableCell key={i} className="text-right tabular-nums">
-                    {revenueDecimal(v ?? "0", r.currency)}
+            {rows.map((r) => {
+              const productLabel = revenueProductName(
+                r.product,
+                catalogProducts.data?.data,
+                offeredProducts
+              )
+              const hasScale = currencyScale(r.currency) !== undefined
+              return (
+                <TableRow key={`${r.currency}|${r.product ?? ""}`}>
+                  <TableCell>{r.currency}</TableCell>
+                  <TableCell
+                    className={
+                      r.product ? undefined : "text-muted-foreground"
+                    }
+                    title={r.product ?? undefined}
+                  >
+                    {productLabel}
                   </TableCell>
-                ))}
-              </TableRow>
-            ))}
+                  {[
+                    r.net,
+                    r.figures.deferred_revenue_opening,
+                    r.figures.deferred_revenue_closing,
+                    r.figures.credit_closing,
+                    r.figures.credits_sold,
+                  ].map((v, i) => {
+                    const raw = v ?? "0"
+                    return (
+                      <TableCell
+                        key={i}
+                        className="text-right tabular-nums"
+                        title={
+                          hasScale ? revenueDecimal(raw, r.currency) : undefined
+                        }
+                      >
+                        {formatSummaryAmount(raw, r.currency, units)}
+                      </TableCell>
+                    )
+                  })}
+                </TableRow>
+              )
+            })}
           </TableBody>
         </Table>
       )}

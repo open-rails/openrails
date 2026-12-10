@@ -153,16 +153,6 @@ export function useDrawn(result?: MetricsResult): Drawn | undefined {
   )
 }
 
-const shouldAnimate = () =>
-  !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
-
-// useEntrance animates a chart's initial render only.
-export function useEntrance(): [boolean, () => void] {
-  const [entering, setEntering] = React.useState(shouldAnimate)
-  const entered = React.useCallback(() => setEntering(false), [])
-  return [entering, entered]
-}
-
 export function Empty({ label }: { label: string }) {
   return (
     <div className="flex h-full min-h-16 items-center justify-center text-sm text-muted-foreground">
