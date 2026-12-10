@@ -19,12 +19,12 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/rails"
+	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
@@ -163,7 +163,7 @@ func (c *Catalogs) Refresh(ctx context.Context, reader Reader, psp merchants.PSP
 		return err
 	}
 	// One line for the objects not read, with a count and an example each.
-	unread := failures.New("bound provider objects")
+	unread := apperr.NewTally("bound provider objects")
 	defer func() {
 		if err := unread.Err(); err != nil {
 			c.Log.WarnContext(ctx, "provider catalog: a bound plan or price was not read; left for the next read", logx.Err(err), "psp", psp.Key)

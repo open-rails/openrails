@@ -17,10 +17,10 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
@@ -196,7 +196,7 @@ func (w ProviderOperationWorker) Work(ctx context.Context, job *river.Job[jobarg
 	if err != nil {
 		// A cause that persists logs once per operation.
 		level := slog.LevelDebug
-		if unresolvedNoted.Changed(args.IntentID, failures.Cause(err)) {
+		if unresolvedNoted.Changed(args.IntentID, apperr.Cause(err)) {
 			level = slog.LevelError
 		}
 		w.Log.Log(ctx, level, "provider operation unresolved; River will retry", logx.Err(err), "intent_id", args.IntentID, "merchant_id", args.MerchantID)

@@ -10,8 +10,8 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
-	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/modules/delinquency"
+	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
@@ -41,7 +41,7 @@ func (w DelinquencyWorker) Pass(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("list merchants owed overdue usage invoices: %w", err)
 	}
-	failed := failures.New("delinquency passes")
+	failed := apperr.NewTally("delinquency passes")
 	for _, id := range merchants {
 		failed.Add(id.String(), w.DB.RunInMerchantScope(ctx, billing.MerchantID(id), "delinquency pass", func(ctx context.Context) error {
 			return delinquency.Pass(ctx, w.DB, now)

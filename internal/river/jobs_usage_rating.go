@@ -16,11 +16,11 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
-	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/integrations/fx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/usagestreams"
+	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
@@ -128,7 +128,7 @@ func (w *UsageRatingWorker) Pass(ctx context.Context) error {
 		return nil
 	}
 
-	failed := failures.New("usage rating")
+	failed := apperr.NewTally("usage rating")
 	var after *uuid.UUID
 	for {
 		mids, err := w.DB.GenDirectory().ListMerchantsWithActiveUsageRating(ctx, gen.ListMerchantsWithActiveUsageRatingParams{

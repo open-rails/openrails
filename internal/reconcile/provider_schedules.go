@@ -15,11 +15,11 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
@@ -145,7 +145,7 @@ func (w *PGLocalWriter) AcceptProviderSchedules(ctx context.Context, psp uuid.UU
 	causes := scheduleCauses{}
 	evaluated := map[string]bool{}
 	now := w.now()
-	failed := failures.New("schedules")
+	failed := apperr.NewTally("schedules")
 	for after := uuid.Nil; ; {
 		page, err := q.ListUnresolvedScheduleSubscriptions(ctx, gen.ListUnresolvedScheduleSubscriptionsParams{MerchantID: mid.UUID(), AfterID: after, PspID: psp, RowLimit: unresolvedSchedulePage})
 		if err != nil {
@@ -347,7 +347,7 @@ func statedTerms(r RemoteSubscription, priceCurrency string) (recurringTerms, bo
 // it, then resolves each subscription's finding. A receipt the provider does
 // not report as a sale or decline stays unresolved, with why. A subscription
 // that fails is added to failed; the error is the whole chunk's.
-func (w *PGLocalWriter) replayUnresolvedReceipts(ctx context.Context, psp uuid.UUID, accepted []acceptedSchedule, reader TransactionByIDReader, now time.Time, failed *failures.Tally) (ProviderScheduleResult, error) {
+func (w *PGLocalWriter) replayUnresolvedReceipts(ctx context.Context, psp uuid.UUID, accepted []acceptedSchedule, reader TransactionByIDReader, now time.Time, failed *apperr.Tally) (ProviderScheduleResult, error) {
 	var res ProviderScheduleResult
 	q := w.DB.Gen(ctx)
 	ids := make([]string, len(accepted))

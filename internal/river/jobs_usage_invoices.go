@@ -13,10 +13,10 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/ledger"
+	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
@@ -105,7 +105,7 @@ func (w UsageInvoiceWorker) bill(ctx context.Context, logger *slog.Logger, now t
 		return nil, fmt.Errorf("list due usage accounts: %w", err)
 	}
 	billed := 0
-	failed := failures.New("usage accounts")
+	failed := apperr.NewTally("usage accounts")
 	for _, row := range due {
 		err := w.DB.RunInMerchantScope(ctx, billing.MerchantID(row.MerchantID), "usage billing", func(ctx context.Context) error {
 			ok, err := w.Ledger.BillDueUsageAccount(ctx, row.CustomerID, row.Currency, now)
@@ -148,7 +148,7 @@ func (w UsageInvoiceWorker) collect(ctx context.Context, now time.Time, after *l
 	if err != nil {
 		return nil, fmt.Errorf("list due usage collections: %w", err)
 	}
-	failed := failures.New("usage invoices")
+	failed := apperr.NewTally("usage invoices")
 	for _, row := range due {
 		err := w.DB.RunInMerchantScope(ctx, billing.MerchantID(row.MerchantID), "usage collection", func(ctx context.Context) error {
 			return w.Money.CollectDueUsageInvoice(ctx, billing.CustomerID(row.CustomerID), row.ID)

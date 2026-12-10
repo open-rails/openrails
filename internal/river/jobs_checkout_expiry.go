@@ -12,9 +12,9 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/invoices"
+	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
 // KindCheckoutExpiry is the billing pass's checkout session expiry scan.
@@ -49,7 +49,7 @@ func (w CheckoutExpiryWorker) Pass(ctx context.Context) error {
 	}
 	now := workerNow(w.Clock)
 	// One merchant's failure never stops the others; the job reports them all.
-	failed := failures.New("merchants")
+	failed := apperr.NewTally("merchants")
 	for after := uuid.Nil; ; {
 		merchants, err := invoices.ExpiryMerchants(ctx, w.DB, now, after, checkoutExpiryBatch)
 		if err != nil {
