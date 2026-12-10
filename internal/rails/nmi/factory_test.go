@@ -121,7 +121,9 @@ func TestNMIFactoryReusesSharedTransportAcrossCalls(t *testing.T) {
 
 	// NMIArmer without an explicit Factory reuses its lazily constructed default factory.
 	armer := &NMIArmer{Log: slog.New(slog.DiscardHandler)}
-	if armer.factory() != armer.factory() {
+	firstFactory := armer.factory()
+	secondFactory := armer.factory()
+	if firstFactory != secondFactory {
 		t.Fatal("NMIArmer.factory() allocated a new factory per call")
 	}
 }
