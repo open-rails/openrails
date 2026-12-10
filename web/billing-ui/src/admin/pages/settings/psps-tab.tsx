@@ -2,7 +2,6 @@ import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { PSP, RailDefinition } from "#orck/wire"
 import { useAdminServices } from "#orba/context"
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
 import { InfoPopover } from "#orba/components/info-popover"
 import {
   activeRetiringSecrets,
@@ -56,7 +55,6 @@ import {
 import { ReadOnlyNotice } from "./setting-fields"
 
 export function PSPsTab() {
-  const { text: adminText } = useAdminUI()
   const { selectedMerchant, adminQueries } = useAdminServices()
 
   const psps = useQuery(adminQueries.psps())
@@ -83,9 +81,7 @@ export function PSPsTab() {
   if ((pspsLoading || railsLoading) && !error)
     return (
       <div className="grid gap-3" role="status" data-skeleton="psps">
-        <span className="sr-only">
-          <AdminMessage id={"Loading…"} />
-        </span>
+        <span className="sr-only">Loading…</span>
         <Skeleton className="h-6 w-32" />
         <Skeleton className="h-10 w-full" />
         <Skeleton className="h-10 w-full" />
@@ -110,15 +106,10 @@ export function PSPsTab() {
       <section className="grid gap-5">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="grid gap-1">
-            <h2 className="text-base font-semibold">
-              <AdminMessage id={"PSPs"} />
-            </h2>
+            <h2 className="text-base font-semibold">PSPs</h2>
             <p className="text-sm text-muted-foreground">
-              <AdminMessage
-                id={
-                  "The accounts this merchant takes payments through, one or more per rail."
-                }
-              />
+              The accounts this merchant takes payments through, one or more per
+              rail.
             </p>
           </div>
           {edits && !error && (
@@ -151,48 +142,44 @@ export function PSPsTab() {
                 if (rails.error) void rails.refetch()
               }}
             >
-              <AdminMessage id={"Retry"} />
+              Retry
             </Button>
           </div>
         ) : pspsLoading || !psps.data ? (
           <div className="grid gap-2" role="status" data-skeleton="psps">
-            <span className="sr-only">
-              <AdminMessage id={"Loading…"} />
-            </span>
+            <span className="sr-only">Loading…</span>
             <Skeleton className="h-10 w-full" />
             <Skeleton className="h-10 w-full" />
           </div>
         ) : !psps.data.data.length ? (
           <p className="py-2 text-sm text-muted-foreground">
-            <AdminMessage id={"No PSPs configured."} />
+            No PSPs configured.
           </p>
         ) : (
           <Table className="min-w-[44rem]">
             <TableHeader>
               <TableRow className="hover:bg-transparent">
                 <TableHead className="text-muted-foreground">
-                  <AdminMessage id={"Payment account"} />
+                  Payment account
                 </TableHead>
                 <TableHead className="text-muted-foreground">
-                  <AdminMessage id={"Environment"} />
+                  Environment
                 </TableHead>
                 <TableHead className="text-muted-foreground">
-                  <AdminMessage id={"Credentials"} />
+                  Credentials
                 </TableHead>
-                <TableHead className="text-muted-foreground">
-                  <AdminMessage id={"Status"} />
-                </TableHead>
+                <TableHead className="text-muted-foreground">Status</TableHead>
                 <TableHead className="text-muted-foreground">
                   <span className="inline-flex items-center gap-1.5">
-                    <AdminMessage id={"Takes new payments"} />
-                    <InfoPopover label={adminText("Takes new payments")}>
-                      <p>{adminText(NEW_PAYMENTS_OFF)}</p>
+                    Takes new payments
+                    <InfoPopover label="Takes new payments">
+                      <p>{NEW_PAYMENTS_OFF}</p>
                     </InfoPopover>
                   </span>
                 </TableHead>
                 {edits && (
                   <TableHead className="text-right text-muted-foreground">
-                    <AdminMessage id={"Action"} />
+                    Action
                   </TableHead>
                 )}
               </TableRow>
@@ -250,8 +237,6 @@ function PSPRow({
     selectedMerchant,
   } = useAdminServices()
 
-  const { text: adminText } = useAdminUI()
-
   const queryClient = useQueryClient()
   const updatePSP = useMutation(adminMutations.updatePSP(queryClient))
   const deletePSP = useMutation(adminMutations.deletePSP(queryClient))
@@ -271,7 +256,7 @@ function PSPRow({
     ? takesNewPaymentsBlockedReason(psp)
     : undefined
   const blockedNewPaymentsTooltip = blockedNewPaymentsReason
-    ? adminText(blockedNewPaymentsReason)
+    ? blockedNewPaymentsReason
     : undefined
 
   // New payments on or off: off, its subscriptions still renew, and refunds
@@ -282,8 +267,8 @@ function PSPRow({
       !on &&
       !(await confirm({
         title: `Stop new payments through ${psp.key}?`,
-        description: adminText(NEW_PAYMENTS_OFF),
-        confirmLabel: adminText("Stop new payments"),
+        description: NEW_PAYMENTS_OFF,
+        confirmLabel: "Stop new payments",
       }))
     )
       return
@@ -315,10 +300,9 @@ function PSPRow({
       !allowLast &&
       !(await confirm({
         title: `Archive ${psp.key}?`,
-        description: adminText(
-          "Stops all reads and writes to this PSP immediately while keeping historical records. To stop only new checkouts while keeping existing subscriptions running, turn off Takes new payments instead."
-        ),
-        confirmLabel: adminText("Archive PSP"),
+        description:
+          "Stops all reads and writes to this PSP immediately while keeping historical records. To stop only new checkouts while keeping existing subscriptions running, turn off Takes new payments instead.",
+        confirmLabel: "Archive PSP",
       }))
     )
       return
@@ -331,18 +315,18 @@ function PSPRow({
           ...(allowLast ? { allow_last: true } : {}),
         },
       })
-      toast.success(adminText("PSP archived"))
+      toast.success("PSP archived")
     } catch (err) {
       if (err instanceof ApiError && err.code === "psp_last_active") {
         if (!allowLast) setConfirmLastOpen(true)
-        else toastApiError(err, adminText("Archive PSP"))
+        else toastApiError(err, "Archive PSP")
         return
       }
       if (err instanceof ApiError && err.revisionMismatch) {
         toastStaleEdit(`PSP ${psp.key}`)
         return
       }
-      toastApiError(err, adminText("Archive PSP"))
+      toastApiError(err, "Archive PSP")
     }
   }
 
@@ -351,20 +335,20 @@ function PSPRow({
     if (
       !(await confirm({
         ...req.confirm,
-        description: adminText(req.confirm.description),
-        confirmLabel: adminText(req.confirm.confirmLabel),
+        description: req.confirm.description,
+        confirmLabel: req.confirm.confirmLabel,
       }))
     )
       return
     try {
       await updatePSP.mutateAsync(req.mutation)
-      toast.success(adminText("PSP unarchived"))
+      toast.success("PSP unarchived")
     } catch (err) {
       if (err instanceof ApiError && err.revisionMismatch) {
         toastStaleEdit(`PSP ${psp.key}`)
         return
       }
-      toastApiError(err, adminText("Unarchive PSP"))
+      toastApiError(err, "Unarchive PSP")
     }
   }
 
@@ -373,17 +357,17 @@ function PSPRow({
     if (
       !(await confirm({
         ...req.confirm,
-        description: adminText(req.confirm.description),
-        confirmLabel: adminText(req.confirm.confirmLabel),
+        description: req.confirm.description,
+        confirmLabel: req.confirm.confirmLabel,
         tone: "destructive",
       }))
     )
       return
     try {
       await deletePSP.mutateAsync(req.id)
-      toast.success(adminText("PSP deleted"))
+      toast.success("PSP deleted")
     } catch (err) {
-      toastApiError(err, adminText("Delete PSP"))
+      toastApiError(err, "Delete PSP")
     }
   }
 
@@ -407,10 +391,8 @@ function PSPRow({
               className="truncate text-xs text-muted-foreground"
               data-testid="psp-card-storage"
             >
-              <AdminMessage id={"Card vault: "} />
-              {adminText(
-                cardStorageLabel(psp.rail, psp.card_vault, vaultKinds)
-              )}
+              Card vault:{" "}
+              {cardStorageLabel(psp.rail, psp.card_vault, vaultKinds)}
             </span>
           )}
           {solanaHint && (
@@ -418,7 +400,7 @@ function PSPRow({
               className="mt-0.5 block text-xs whitespace-normal text-muted-foreground"
               data-testid="psp-solana-capability"
             >
-              <AdminMessage id={solanaHint} />
+              {solanaHint}
             </span>
           )}
         </div>
@@ -442,16 +424,16 @@ function PSPRow({
                         ? "bg-held-surface text-held"
                         : "text-muted-foreground"
                   }
-                  title={adminText(
+                  title={
                     sub.salt_configured
                       ? "Set"
                       : sub.default
                         ? "Not set: required for new checkouts"
                         : "Not set"
-                  )}
+                  }
                 >
-                  {adminText("Salt")} ({sub.subaccount}):{" "}
-                  {adminText(sub.salt_configured ? "Set" : "Not set")}
+                  Salt ({sub.subaccount}):{" "}
+                  {sub.salt_configured ? "Set" : "Not set"}
                 </Badge>
               ))}
             {credentials.map(([name, credential]) => (
@@ -465,24 +447,22 @@ function PSPRow({
                       ? "bg-held-surface text-held"
                       : "text-muted-foreground"
                 }
-                title={adminText(credentialTitle(credential))}
+                title={credentialTitle(credential)}
               >
-                {adminText(credentialLabel(name))}:{" "}
-                {adminText(credential.configured ? "Set" : "Not set")}
+                {credentialLabel(name)}:{" "}
+                {credential.configured ? "Set" : "Not set"}
               </Badge>
             ))}
           </span>
         ) : (
-          <span className="text-sm text-muted-foreground">
-            <AdminMessage id={"None required"} />
-          </span>
+          <span className="text-sm text-muted-foreground">None required</span>
         )}
         {tokenizationHint && (
           <p
             className="text-held mt-1 text-xs whitespace-normal"
             data-testid="psp-tokenization-hint"
           >
-            <AdminMessage id={tokenizationHint} />
+            {tokenizationHint}
           </p>
         )}
         {retiringSecrets.length > 0 && (
@@ -492,25 +472,17 @@ function PSPRow({
           >
             {retiringSecrets.length === 1 ? (
               <>
-                <AdminMessage
-                  id={
-                    psp.rail === "ccbill"
-                      ? "1 retiring webhook token accepted until "
-                      : "1 retiring webhook secret accepted until "
-                  }
-                />
+                {psp.rail === "ccbill"
+                  ? "1 retiring webhook token accepted until "
+                  : "1 retiring webhook secret accepted until "}
                 {formatDate(nextRetiringExpiry)}
               </>
             ) : (
               <>
                 {retiringSecrets.length}
-                <AdminMessage
-                  id={
-                    psp.rail === "ccbill"
-                      ? " retiring webhook tokens (next expires "
-                      : " retiring webhook secrets (next expires "
-                  }
-                />
+                {psp.rail === "ccbill"
+                  ? " retiring webhook tokens (next expires "
+                  : " retiring webhook secrets (next expires "}
                 {formatDate(nextRetiringExpiry)})
               </>
             )}
@@ -523,33 +495,31 @@ function PSPRow({
           className={toneClass[status.tone]}
           data-testid="psp-status"
         >
-          {adminText(status.label)}
+          {status.label}
         </Badge>
         {status.reason && (
           <p className="mt-1 max-w-64 text-xs whitespace-normal text-muted-foreground">
-            {adminText(status.reason)}
+            {status.reason}
           </p>
         )}
       </TableCell>
       <TableCell className="py-3" data-testid="psp-new-payments">
         {psp.archived ? (
-          <span className="text-sm text-muted-foreground">
-            <AdminMessage id={"Off"} />
-          </span>
+          <span className="text-sm text-muted-foreground">Off</span>
         ) : (
           <div
             className="inline-flex items-center gap-2"
             title={blockedNewPaymentsTooltip}
           >
             <Switch
-              aria-label={`${psp.key} ${adminText("takes new payments")}`}
+              aria-label={`${psp.key} takes new payments`}
               checked={psp.takes_new_payments}
               disabled={!edits || busy || Boolean(blockedNewPaymentsTooltip)}
               title={blockedNewPaymentsTooltip}
               onCheckedChange={(on) => void setNewPayments(on)}
             />
             <span className="text-sm">
-              {adminText(psp.takes_new_payments ? "On" : "Off")}
+              {psp.takes_new_payments ? "On" : "Off"}
             </span>
           </div>
         )}
@@ -564,7 +534,7 @@ function PSPRow({
                 disabled={busy}
                 onClick={() => void unarchive()}
               >
-                <AdminMessage id={"Unarchive"} />
+                Unarchive
               </Button>
               {psp.deletable && (
                 <Button
@@ -573,7 +543,7 @@ function PSPRow({
                   disabled={busy}
                   onClick={() => void remove()}
                 >
-                  <AdminMessage id={"Delete"} />
+                  Delete
                 </Button>
               )}
             </div>
@@ -600,7 +570,7 @@ function PSPRow({
                   disabled={busy}
                   onClick={() => void remove()}
                 >
-                  <AdminMessage id={"Delete"} />
+                  Delete
                 </Button>
               ) : (
                 <>
@@ -610,17 +580,15 @@ function PSPRow({
                     disabled={busy}
                     onClick={() => archive(false)}
                   >
-                    <AdminMessage id={"Archive"} />
+                    Archive
                   </Button>
                   <TypedConfirmDialog
                     open={confirmLastOpen}
                     onOpenChange={setConfirmLastOpen}
                     title={`Archive the last active ${railName(psp.rail)} PSP?`}
-                    description={adminText(
-                      "All reads and writes on this provider stop immediately and new payments are refused until another account is active. To stop only new checkouts while keeping existing subscriptions running, turn off Takes new payments instead."
-                    )}
+                    description="All reads and writes on this provider stop immediately and new payments are refused until another account is active. To stop only new checkouts while keeping existing subscriptions running, turn off Takes new payments instead."
                     confirmationWord="ARCHIVE"
-                    actionLabel={adminText("Archive PSP")}
+                    actionLabel="Archive PSP"
                     onConfirm={() => archive(true)}
                   />
                 </>

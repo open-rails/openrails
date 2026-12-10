@@ -1,4 +1,4 @@
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
+import { useAdminUI } from "#orba/ui-context"
 import { useAdminServices } from "#orba/context"
 // Add or edit a widget: its title, chart type, range behaviour and query,
 // built from the metrics registry so any measure can be charted. A heading
@@ -97,7 +97,7 @@ export function WidgetEditor({
   registry: Registry
   onSave: (data: WidgetDraft) => void
 }) {
-  const { id: adminId, text: adminText } = useAdminUI()
+  const { id: adminId } = useAdminUI()
 
   const { adminQueries } = useAdminServices()
 
@@ -172,37 +172,25 @@ export function WidgetEditor({
         )}
       >
         <DialogHeader>
-          <DialogTitle>
-            {added ? (
-              <AdminMessage id={"Add widget"} />
-            ) : (
-              <AdminMessage id={"Edit widget"} />
-            )}
-          </DialogTitle>
+          <DialogTitle>{added ? "Add widget" : "Edit widget"}</DialogTitle>
           <DialogDescription>
-            <AdminMessage
-              id={"Pick what it measures, how it is split and how it is drawn."}
-            />
+            Pick what it measures, how it is split and how it is drawn.
           </DialogDescription>
         </DialogHeader>
         <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
           <div className="grid gap-2 sm:grid-cols-[1fr_16rem]">
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor={adminId("widget-title")}>
-                <AdminMessage id={"Title"} />
-              </Label>
+              <Label htmlFor={adminId("widget-title")}>Title</Label>
               <Input
                 id={adminId("widget-title")}
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder={adminText("Widget title")}
+                placeholder="Widget title"
               />
             </div>
             {heading ? null : (
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor={adminId("widget-viz")}>
-                  <AdminMessage id={"Chart type"} />
-                </Label>
+                <Label htmlFor={adminId("widget-viz")}>Chart type</Label>
                 <Select
                   items={CHART_VIZ.map((value) => ({
                     value,
@@ -242,7 +230,7 @@ export function WidgetEditor({
                 />
                 <div className="grid gap-0.5">
                   <Label htmlFor={adminId("widget-fixed-range")}>
-                    <AdminMessage id={"Keep its own range"} />
+                    Keep its own range
                   </Label>
                   <p className="text-xs text-muted-foreground">
                     {fixedRange
@@ -253,19 +241,15 @@ export function WidgetEditor({
                             query,
                             fixed_range: fixedRange,
                           })
-                        ? adminText(
-                            "Follows the forecast horizon picked on the dashboard."
-                          )
-                        : adminText(
-                            "Follows the range picked on the dashboard."
-                          )}
+                        ? "Follows the forecast horizon picked on the dashboard."
+                        : "Follows the range picked on the dashboard."}
                   </p>
                 </div>
               </div>
               <div className="flex min-h-56 flex-1 flex-col rounded-lg border bg-muted/30 p-3">
                 <div className="mb-2 flex items-center justify-between">
                   <span className="text-xs font-medium text-muted-foreground uppercase">
-                    <AdminMessage id={"Preview"} />
+                    Preview
                   </span>
                   <Button
                     size="sm"
@@ -279,7 +263,7 @@ export function WidgetEditor({
                         className="size-3.5 animate-spin"
                       />
                     ) : null}{" "}
-                    <AdminMessage id={"Refresh"} />
+                    Refresh
                   </Button>
                 </div>
                 <div className="min-h-0 flex-1">
@@ -311,7 +295,7 @@ export function WidgetEditor({
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>
-            <AdminMessage id={"Cancel"} />
+            Cancel
           </Button>
           <Button
             onClick={() => {
@@ -325,11 +309,7 @@ export function WidgetEditor({
             }}
             disabled={!title.trim() || (!heading && previewError !== null)}
           >
-            {added ? (
-              <AdminMessage id={"Add widget"} />
-            ) : (
-              <AdminMessage id={"Save changes"} />
-            )}
+            {added ? "Add widget" : "Save changes"}
           </Button>
         </DialogFooter>
       </DialogContent>

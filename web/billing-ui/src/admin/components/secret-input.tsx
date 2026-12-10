@@ -3,7 +3,6 @@ import { HugeiconsIcon } from "@hugeicons/react"
 import { EyeIcon, EyeOffIcon } from "@hugeicons/core-free-icons"
 
 import { Input } from "#orba/components/ui/input"
-import { useAdminUI } from "#orba/ui-context"
 import { cn } from "#orba/lib/utils"
 
 /**
@@ -17,7 +16,6 @@ const SecretInput = React.forwardRef<
   HTMLInputElement,
   Omit<React.ComponentProps<"input">, "type">
 >(function SecretInput({ className, disabled, ...props }, ref) {
-  const { text } = useAdminUI()
   const [revealed, setRevealed] = React.useState(false)
 
   return (
@@ -41,7 +39,7 @@ const SecretInput = React.forwardRef<
       <button
         type="button"
         disabled={disabled}
-        aria-label={revealed ? text("Hide value") : text("Show value")}
+        aria-label={revealed ? "Hide value" : "Show value"}
         aria-pressed={revealed}
         data-testid="secret-input-toggle"
         onClick={() => setRevealed((prev) => !prev)}

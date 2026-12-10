@@ -1,4 +1,4 @@
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
+import { useAdminUI } from "#orba/ui-context"
 import { useAdminServices } from "#orba/context"
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
@@ -264,7 +264,6 @@ export function TaxSettingsPage() {
 
 function TaxSettingsView() {
   const { adminQueries } = useAdminServices()
-  const { text } = useAdminUI()
   const canEditConfig = useMerchantConfigEdits()
 
   const configQuery = useQuery(
@@ -310,9 +309,9 @@ function TaxSettingsView() {
       header: "Credentials",
       cell: ({ row }) =>
         providerCredentialsConfigured(row.original) ? (
-          <Badge variant="outline">{text("Configured")}</Badge>
+          <Badge variant="outline">Configured</Badge>
         ) : (
-          <Badge variant="secondary">{text("Not set")}</Badge>
+          <Badge variant="secondary">Not set</Badge>
         ),
     },
     {
@@ -340,7 +339,7 @@ function TaxSettingsView() {
                   variant="ghost"
                   onClick={() => setEditingProvider(row.original)}
                 >
-                  <AdminMessage id="Edit" />
+                  Edit
                 </Button>
               </div>
             ),
@@ -356,14 +355,14 @@ function TaxSettingsView() {
       {configQuery.error ? (
         <Card>
           <CardContent className="flex flex-wrap items-center justify-between gap-2 pt-6 text-sm text-destructive">
-            <span>{text(errorText(configQuery.error).text)}</span>
+            <span>{errorText(configQuery.error).text}</span>
             <Button
               size="sm"
               variant="outline"
               disabled={configQuery.isFetching}
               onClick={() => void configQuery.refetch()}
             >
-              <AdminMessage id="Retry" />
+              Retry
             </Button>
           </CardContent>
         </Card>
@@ -389,36 +388,34 @@ function TaxSettingsView() {
       <Card>
         <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-4">
           <div className="grid gap-1">
-            <CardTitle>
-              <AdminMessage id="External tax providers" />
-            </CardTitle>
+            <CardTitle>External tax providers</CardTitle>
             <CardDescription>
               {configLoading ? (
                 <Skeleton className="h-4 w-80" />
               ) : taxMode === "external" ? (
-                <AdminMessage id="Per-merchant external tax providers stored in Vault. At most one non-archived provider may be active; archived keys remain available for historical commit and reversal jobs." />
+                "Per-merchant external tax providers stored in Vault. At most one non-archived provider may be active; archived keys remain available for historical commit and reversal jobs."
               ) : (
-                <AdminMessage id="Configure an external tax remittance provider (such as Anrok, Sphere, Numeral, or Avalara AvaTax) and enable External provider mode above to calculate, commit, and reverse tax." />
+                "Configure an external tax remittance provider (such as Anrok, Sphere, Numeral, or Avalara AvaTax) and enable External provider mode above to calculate, commit, and reverse tax."
               )}
             </CardDescription>
           </div>
           {canEditConfig && (
             <Button type="button" size="sm" onClick={() => setCreateOpen(true)}>
-              <AdminMessage id="Add tax provider" />
+              Add tax provider
             </Button>
           )}
         </CardHeader>
         <CardContent className="grid gap-4">
           {providersQuery.error ? (
             <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-destructive">
-              <span>{text(errorText(providersQuery.error).text)}</span>
+              <span>{errorText(providersQuery.error).text}</span>
               <Button
                 size="sm"
                 variant="outline"
                 disabled={providersQuery.isFetching}
                 onClick={() => void providersQuery.refetch()}
               >
-                <AdminMessage id="Retry" />
+                Retry
               </Button>
             </div>
           ) : (
@@ -426,7 +423,7 @@ function TaxSettingsView() {
               columns={columns}
               data={providers}
               loading={providersQuery.isPending}
-              emptyMessage={text("No external tax providers configured yet.")}
+              emptyMessage="No external tax providers configured yet."
             />
           )}
         </CardContent>
@@ -459,7 +456,7 @@ function MerchantTaxConfigCard({
   configuration: MerchantConfigurationState
   edits: boolean
 }) {
-  const { id: adminId, text } = useAdminUI()
+  const { id: adminId } = useAdminUI()
   const edit = useConfigurationEdit(configuration)
   const tax = configuration.tax
 
@@ -515,11 +512,9 @@ function MerchantTaxConfigCard({
     <Card>
       <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-4">
         <div className="grid gap-1">
-          <CardTitle>
-            <AdminMessage id="Merchant tax settings" />
-          </CardTitle>
+          <CardTitle>Merchant tax settings</CardTitle>
           <CardDescription>
-            <AdminMessage id="Controls how checkouts, invoices, and renewals calculate tax." />
+            Controls how checkouts, invoices, and renewals calculate tax.
           </CardDescription>
         </div>
         <EditActions
@@ -541,37 +536,31 @@ function MerchantTaxConfigCard({
             onSubmit={handleSubmit}
             className="grid gap-4"
           >
-            <SettingEditField label={text("Tax mode")} id="tax-mode">
+            <SettingEditField label="Tax mode" id="tax-mode">
               <select
                 id={adminId("tax-mode")}
                 className="h-9 w-full max-w-xs rounded-md border bg-background px-2 text-sm"
                 value={mode}
                 onChange={(e) => setMode(e.target.value as TaxMode)}
               >
-                <option value="none">{text("Disabled (none)")}</option>
-                <option value="external">{text("External provider")}</option>
+                <option value="none">Disabled (none)</option>
+                <option value="external">External provider</option>
               </select>
             </SettingEditField>
 
-            <SettingEditField
-              label={text("Default behavior")}
-              id="tax-behavior"
-            >
+            <SettingEditField label="Default behavior" id="tax-behavior">
               <select
                 id={adminId("tax-behavior")}
                 className="h-9 w-full max-w-xs rounded-md border bg-background px-2 text-sm"
                 value={behavior}
                 onChange={(e) => setBehavior(e.target.value as TaxBehavior)}
               >
-                <option value="exclusive">{text("Exclusive")}</option>
-                <option value="inclusive">{text("Inclusive")}</option>
+                <option value="exclusive">Exclusive</option>
+                <option value="inclusive">Inclusive</option>
               </select>
             </SettingEditField>
 
-            <SettingEditField
-              label={text("Require address")}
-              id="tax-require-address"
-            >
+            <SettingEditField label="Require address" id="tax-require-address">
               <div className="flex items-center gap-2">
                 <Switch
                   id={adminId("tax-require-address")}
@@ -579,16 +568,14 @@ function MerchantTaxConfigCard({
                   onCheckedChange={setRequireAddress}
                 />
                 <span className="text-xs text-muted-foreground">
-                  <AdminMessage id="Refuse checkout when no tax address is provided while tax mode is active." />
+                  Refuse checkout when no tax address is provided while tax mode
+                  is active.
                 </span>
               </div>
             </SettingEditField>
 
             {mode === "external" && (
-              <SettingEditField
-                label={text("Fallback on error")}
-                id="tax-fallback"
-              >
+              <SettingEditField label="Fallback on error" id="tax-fallback">
                 <select
                   id={adminId("tax-fallback")}
                   className="h-9 w-full max-w-xs rounded-md border bg-background px-2 text-sm"
@@ -596,17 +583,14 @@ function MerchantTaxConfigCard({
                   onChange={(e) => setFallback(e.target.value as TaxFallback)}
                 >
                   <option value="fail_closed">
-                    {text("Fail closed (refuse checkout)")}
+                    Fail closed (refuse checkout)
                   </option>
-                  <option value="zero">{text("Zero tax fallback")}</option>
+                  <option value="zero">Zero tax fallback</option>
                 </select>
               </SettingEditField>
             )}
 
-            <SettingEditField
-              label={text("Default tax code")}
-              id="tax-default-code"
-            >
+            <SettingEditField label="Default tax code" id="tax-default-code">
               <Input
                 id={adminId("tax-default-code")}
                 className="max-w-xs"
@@ -619,33 +603,33 @@ function MerchantTaxConfigCard({
         ) : (
           <dl className="grid gap-4">
             <SettingDetail
-              label={text("Tax mode")}
-              value={text(taxModeLabel(tax?.mode ?? "none"))}
+              label="Tax mode"
+              value={taxModeLabel(tax?.mode ?? "none")}
             />
             <SettingDetail
-              label={text("Default behavior")}
+              label="Default behavior"
               value={
                 (tax?.default_behavior ?? "exclusive") === "inclusive"
-                  ? text("Inclusive")
-                  : text("Exclusive")
+                  ? "Inclusive"
+                  : "Exclusive"
               }
             />
             <SettingDetail
-              label={text("Require address")}
-              value={tax?.require_address ? text("Yes") : text("No")}
+              label="Require address"
+              value={tax?.require_address ? "Yes" : "No"}
             />
             {tax?.mode === "external" && (
               <SettingDetail
-                label={text("Fallback on error")}
+                label="Fallback on error"
                 value={
                   tax.fallback_on_error === "zero"
-                    ? text("Zero tax fallback")
-                    : text("Fail closed")
+                    ? "Zero tax fallback"
+                    : "Fail closed"
                 }
               />
             )}
             <SettingDetail
-              label={text("Default tax code")}
+              label="Default tax code"
               value={tax?.default_tax_code || undefined}
             />
           </dl>
@@ -827,7 +811,7 @@ export function TaxProviderForm({
 }) {
   const { adminMutations, toast, toastApiError, toastStaleEdit } =
     useAdminServices()
-  const { id: adminId, text } = useAdminUI()
+  const { id: adminId } = useAdminUI()
   const queryClient = useQueryClient()
   const mutation = useMutation(adminMutations.setTaxProvider(queryClient))
 
@@ -927,15 +911,13 @@ export function TaxProviderForm({
       archived,
     })
     if ("error" in built) {
-      setError(text(built.error))
+      setError(built.error)
       return
     }
 
     try {
       await mutation.mutateAsync(built)
-      toast.success(
-        isEdit ? text("Tax provider updated") : text("Tax provider configured")
-      )
+      toast.success(isEdit ? "Tax provider updated" : "Tax provider configured")
       onClose()
     } catch (err) {
       if (err instanceof ApiError && err.revisionMismatch) {
@@ -952,7 +934,7 @@ export function TaxProviderForm({
   const envOptions = environmentsForTaxProviderKind(kind)
   const apiKeyPlaceholder =
     isEdit && provider?.credentials?.api_key?.configured
-      ? text("Leave blank to keep stored API key")
+      ? "Leave blank to keep stored API key"
       : kind === "numeral"
         ? environment === "sandbox"
           ? "sk_test_..."
@@ -968,9 +950,7 @@ export function TaxProviderForm({
       className="grid gap-4"
     >
       <div className="grid gap-1.5">
-        <Label htmlFor={adminId("tp-kind")}>
-          <AdminMessage id="Provider" />
-        </Label>
+        <Label htmlFor={adminId("tp-kind")}>Provider</Label>
         <select
           id={adminId("tp-kind")}
           className="h-9 w-full rounded-md border bg-background px-2 text-sm disabled:opacity-60"
@@ -978,18 +958,16 @@ export function TaxProviderForm({
           disabled={isEdit}
           onChange={(e) => handleKindChange(e.target.value as TaxProviderKind)}
         >
-          <option value="http">{text("External HTTP")}</option>
-          <option value="anrok">{text("Anrok")}</option>
-          <option value="sphere">{text("Sphere")}</option>
-          <option value="numeral">{text("Numeral")}</option>
-          <option value="avalara">{text("Avalara AvaTax")}</option>
+          <option value="http">External HTTP</option>
+          <option value="anrok">Anrok</option>
+          <option value="sphere">Sphere</option>
+          <option value="numeral">Numeral</option>
+          <option value="avalara">Avalara AvaTax</option>
         </select>
       </div>
 
       <div className="grid gap-1.5">
-        <Label htmlFor={adminId("tp-key")}>
-          <AdminMessage id="Provider key" />
-        </Label>
+        <Label htmlFor={adminId("tp-key")}>Provider key</Label>
         <Input
           id={adminId("tp-key")}
           value={providerKey}
@@ -1011,9 +989,7 @@ export function TaxProviderForm({
       </div>
 
       <div className="grid gap-1.5">
-        <Label htmlFor={adminId("tp-env")}>
-          <AdminMessage id="Environment" />
-        </Label>
+        <Label htmlFor={adminId("tp-env")}>Environment</Label>
         <select
           id={adminId("tp-env")}
           className="h-9 w-full rounded-md border bg-background px-2 text-sm disabled:opacity-60"
@@ -1025,7 +1001,7 @@ export function TaxProviderForm({
         >
           {envOptions.map((opt) => (
             <option key={opt.value} value={opt.value}>
-              {text(opt.label)}
+              {opt.label}
             </option>
           ))}
         </select>
@@ -1034,9 +1010,7 @@ export function TaxProviderForm({
       {kind === "avalara" ? (
         <>
           <div className="grid gap-1.5">
-            <Label htmlFor={adminId("tp-company-code")}>
-              <AdminMessage id="Company code" />
-            </Label>
+            <Label htmlFor={adminId("tp-company-code")}>Company code</Label>
             <Input
               id={adminId("tp-company-code")}
               value={companyCode}
@@ -1048,7 +1022,7 @@ export function TaxProviderForm({
 
           <div className="grid gap-1.5">
             <Label htmlFor={adminId("tp-account-id")}>
-              <AdminMessage id="Account ID (write-only)" />
+              Account ID (write-only)
             </Label>
             <Input
               id={adminId("tp-account-id")}
@@ -1062,7 +1036,7 @@ export function TaxProviderForm({
               required={!isEdit}
               placeholder={
                 isEdit && provider?.credentials?.account_id?.configured
-                  ? text("Leave blank to keep stored Account ID")
+                  ? "Leave blank to keep stored Account ID"
                   : "2000123456"
               }
             />
@@ -1070,7 +1044,7 @@ export function TaxProviderForm({
 
           <div className="grid gap-1.5">
             <Label htmlFor={adminId("tp-license-key")}>
-              <AdminMessage id="License key (write-only)" />
+              License key (write-only)
             </Label>
             <SecretInput
               id={adminId("tp-license-key")}
@@ -1079,7 +1053,7 @@ export function TaxProviderForm({
               required={!isEdit}
               placeholder={
                 isEdit && provider?.credentials?.license_key?.configured
-                  ? text("Leave blank to keep stored License key")
+                  ? "Leave blank to keep stored License key"
                   : "1A2B3C4D5E6F7G8H"
               }
             />
@@ -1087,12 +1061,12 @@ export function TaxProviderForm({
 
           <fieldset className="grid gap-3 rounded-md border p-3">
             <legend className="px-1 text-xs font-medium text-muted-foreground">
-              <AdminMessage id="Origin address (optional shipFrom)" />
+              Origin address (optional shipFrom)
             </legend>
             <div className="grid grid-cols-2 gap-3">
               <div className="grid gap-1.5">
                 <Label htmlFor={adminId("tp-origin-country")}>
-                  <AdminMessage id="Country (ISO-2)" />
+                  Country (ISO-2)
                 </Label>
                 <Input
                   id={adminId("tp-origin-country")}
@@ -1104,7 +1078,7 @@ export function TaxProviderForm({
               </div>
               <div className="grid gap-1.5">
                 <Label htmlFor={adminId("tp-origin-state")}>
-                  <AdminMessage id="State / region" />
+                  State / region
                 </Label>
                 <Input
                   id={adminId("tp-origin-state")}
@@ -1116,9 +1090,7 @@ export function TaxProviderForm({
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div className="grid gap-1.5">
-                <Label htmlFor={adminId("tp-origin-postal")}>
-                  <AdminMessage id="Postal code" />
-                </Label>
+                <Label htmlFor={adminId("tp-origin-postal")}>Postal code</Label>
                 <Input
                   id={adminId("tp-origin-postal")}
                   value={originPostalCode}
@@ -1127,9 +1099,7 @@ export function TaxProviderForm({
                 />
               </div>
               <div className="grid gap-1.5">
-                <Label htmlFor={adminId("tp-origin-city")}>
-                  <AdminMessage id="City" />
-                </Label>
+                <Label htmlFor={adminId("tp-origin-city")}>City</Label>
                 <Input
                   id={adminId("tp-origin-city")}
                   value={originCity}
@@ -1139,9 +1109,7 @@ export function TaxProviderForm({
               </div>
             </div>
             <div className="grid gap-1.5">
-              <Label htmlFor={adminId("tp-origin-line1")}>
-                <AdminMessage id="Address line 1" />
-              </Label>
+              <Label htmlFor={adminId("tp-origin-line1")}>Address line 1</Label>
               <Input
                 id={adminId("tp-origin-line1")}
                 value={originLine1}
@@ -1150,9 +1118,7 @@ export function TaxProviderForm({
               />
             </div>
             <div className="grid gap-1.5">
-              <Label htmlFor={adminId("tp-origin-line2")}>
-                <AdminMessage id="Address line 2" />
-              </Label>
+              <Label htmlFor={adminId("tp-origin-line2")}>Address line 2</Label>
               <Input
                 id={adminId("tp-origin-line2")}
                 value={originLine2}
@@ -1167,7 +1133,7 @@ export function TaxProviderForm({
           {kind === "anrok" ? (
             <div className="grid gap-1.5">
               <Label htmlFor={adminId("tp-default-product-id")}>
-                <AdminMessage id="Default product ID (optional)" />
+                Default product ID (optional)
               </Label>
               <Input
                 id={adminId("tp-default-product-id")}
@@ -1177,13 +1143,14 @@ export function TaxProviderForm({
                 placeholder="saas-default"
               />
               <span className="text-xs text-muted-foreground">
-                <AdminMessage id="Optional Anrok productExternalId fallback when a product has no tax code or key." />
+                Optional Anrok productExternalId fallback when a product has no
+                tax code or key.
               </span>
             </div>
           ) : kind === "sphere" ? (
             <div className="grid gap-1.5">
               <Label htmlFor={adminId("tp-default-product-id")}>
-                <AdminMessage id="Default product ID (optional)" />
+                Default product ID (optional)
               </Label>
               <Input
                 id={adminId("tp-default-product-id")}
@@ -1193,14 +1160,13 @@ export function TaxProviderForm({
                 placeholder="prod_..."
               />
               <span className="text-xs text-muted-foreground">
-                <AdminMessage id="Fallback Sphere product ID used when a line has neither a tax code nor product key." />
+                Fallback Sphere product ID used when a line has neither a tax
+                code nor product key.
               </span>
             </div>
           ) : kind === "numeral" ? (
             <div className="grid gap-1.5">
-              <Label htmlFor={adminId("tp-ip-resolution")}>
-                <AdminMessage id="IP resolution" />
-              </Label>
+              <Label htmlFor={adminId("tp-ip-resolution")}>IP resolution</Label>
               <select
                 id={adminId("tp-ip-resolution")}
                 className="h-9 w-full rounded-md border bg-background px-2 text-sm"
@@ -1209,20 +1175,14 @@ export function TaxProviderForm({
                   setIPResolution(e.target.value as NumeralIPResolution)
                 }
               >
-                <option value="off">{text("Off (address only)")}</option>
-                <option value="lenient">
-                  {text("Lenient (fallback to IP)")}
-                </option>
-                <option value="strict">
-                  {text("Strict (IP when incomplete)")}
-                </option>
+                <option value="off">Off (address only)</option>
+                <option value="lenient">Lenient (fallback to IP)</option>
+                <option value="strict">Strict (IP when incomplete)</option>
               </select>
             </div>
           ) : (
             <div className="grid gap-1.5">
-              <Label htmlFor={adminId("tp-endpoint")}>
-                <AdminMessage id="HTTPS endpoint URL" />
-              </Label>
+              <Label htmlFor={adminId("tp-endpoint")}>HTTPS endpoint URL</Label>
               <Input
                 id={adminId("tp-endpoint")}
                 value={endpointUrl}
@@ -1234,9 +1194,7 @@ export function TaxProviderForm({
           )}
 
           <div className="grid gap-1.5">
-            <Label htmlFor={adminId("tp-api-key")}>
-              <AdminMessage id="API key (write-only)" />
-            </Label>
+            <Label htmlFor={adminId("tp-api-key")}>API key (write-only)</Label>
             <SecretInput
               id={adminId("tp-api-key")}
               value={apiKey}
@@ -1250,7 +1208,7 @@ export function TaxProviderForm({
 
       <div className="flex items-center justify-between gap-2">
         <Label htmlFor={adminId("tp-active")}>
-          <AdminMessage id="Active for new tax calculations" />
+          Active for new tax calculations
         </Label>
         <Switch
           id={adminId("tp-active")}
@@ -1263,11 +1221,10 @@ export function TaxProviderForm({
       {isEdit && (
         <div className="flex items-center justify-between gap-2">
           <div className="grid gap-0.5">
-            <Label htmlFor={adminId("tp-archived")}>
-              <AdminMessage id="Archived" />
-            </Label>
+            <Label htmlFor={adminId("tp-archived")}>Archived</Label>
             <span className="text-xs text-muted-foreground">
-              <AdminMessage id="Stops new calculations while keeping Vault credentials for historical commit and reversal jobs." />
+              Stops new calculations while keeping Vault credentials for
+              historical commit and reversal jobs.
             </span>
           </div>
           <Switch
@@ -1301,12 +1258,10 @@ function TaxProviderDialogContent({
     <DialogContent className={DIALOG_FORM}>
       <DialogHeader>
         <DialogTitle>
-          <AdminMessage
-            id={isEdit ? "Edit tax provider" : "Add tax provider"}
-          />
+          {isEdit ? "Edit tax provider" : "Add tax provider"}
         </DialogTitle>
         <DialogDescription>
-          <AdminMessage id="Credentials are stored write-only in Vault and never echoed back." />
+          Credentials are stored write-only in Vault and never echoed back.
         </DialogDescription>
       </DialogHeader>
       <TaxProviderForm
@@ -1316,14 +1271,14 @@ function TaxProviderDialogContent({
       />
       <DialogFooter>
         <Button type="button" variant="outline" onClick={onClose}>
-          <AdminMessage id="Cancel" />
+          Cancel
         </Button>
         <Button
           type="submit"
           form={adminId("tax-provider-form")}
           disabled={pending}
         >
-          <AdminMessage id={isEdit ? "Save" : "Add tax provider"} />
+          {isEdit ? "Save" : "Add tax provider"}
         </Button>
       </DialogFooter>
     </DialogContent>

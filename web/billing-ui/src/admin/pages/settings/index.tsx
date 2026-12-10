@@ -1,6 +1,5 @@
 import { useAdminContext } from "#orba/context"
 import { Navigate, useSearchParams } from "#orba/router"
-import { AdminMessage } from "#orba/ui-context"
 import {
   Tabs,
   TabsContent,
@@ -37,11 +36,8 @@ function SettingsPageView() {
   if (!config && !hosted.length)
     return (
       <p className="text-sm text-muted-foreground">
-        <AdminMessage
-          id={
-            "Settings are the merchant's configuration; your role does not include it."
-          }
-        />
+        Settings are the merchant's configuration; your role does not include
+        it.
       </p>
     )
 
@@ -66,12 +62,12 @@ function SettingsPageView() {
           >
             {config && (
               <TabsTrigger value="merchant" className={LINE_TAB}>
-                <AdminMessage id={"Merchant"} />
+                Merchant
               </TabsTrigger>
             )}
             {usage && (
               <TabsTrigger value="usage" className={LINE_TAB}>
-                <AdminMessage id={"Usage billing"} />
+                Usage billing
               </TabsTrigger>
             )}
             {hosted.map((h) => (

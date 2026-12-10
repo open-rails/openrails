@@ -1,4 +1,3 @@
-import { AdminMessage } from "#orba/ui-context"
 // NoAccess is a merchant page the signed-in staff member may not use: none of
 // the console's areas, or not this one.
 export function NoAccess({ area }: { area?: string }) {
@@ -11,9 +10,7 @@ export function NoAccess({ area }: { area?: string }) {
             : "You don't have access to this merchant's billing"}
         </h1>
         <p className="mt-2 text-sm text-pretty text-muted-foreground">
-          <AdminMessage
-            id={"Ask an administrator for a role that includes it."}
-          />
+          Ask an administrator for a role that includes it.
         </p>
       </div>
     </div>

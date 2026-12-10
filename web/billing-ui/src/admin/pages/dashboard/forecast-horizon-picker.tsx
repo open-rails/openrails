@@ -2,7 +2,6 @@
 // project forward from today and compare against the matching recent trailing
 // window, the same calendar period last year, or no baseline — independent of
 // the historical date range and comparison selectors above.
-import { useAdminUI } from "#orba/ui-context"
 import {
   Select,
   SelectContent,
@@ -23,11 +22,10 @@ import {
 import { useForecastCompare, useForecastHorizon } from "./use-range"
 
 export function ForecastHorizonPicker({ timezone }: { timezone?: string }) {
-  const { text: adminText } = useAdminUI()
   const [horizon, setHorizon] = useForecastHorizon()
   const items = FORECAST_HORIZONS.map((h) => ({
     value: h.value,
-    label: adminText(h.label),
+    label: h.label,
   }))
   return (
     <div className="flex flex-wrap items-center gap-2">
@@ -47,7 +45,7 @@ export function ForecastHorizonPicker({ timezone }: { timezone?: string }) {
         <SelectTrigger
           size="sm"
           className="w-[150px]"
-          aria-label={adminText("Forecast horizon")}
+          aria-label="Forecast horizon"
         >
           <SelectValue />
         </SelectTrigger>
@@ -64,12 +62,11 @@ export function ForecastHorizonPicker({ timezone }: { timezone?: string }) {
 }
 
 export function ForecastComparePicker() {
-  const { text: adminText } = useAdminUI()
   const [horizon] = useForecastHorizon()
   const [compare, setCompare] = useForecastCompare()
   const items = FORECAST_COMPARES.map((value) => ({
     value,
-    label: forecastCompareOptionLabel(value, horizon, adminText),
+    label: forecastCompareOptionLabel(value, horizon),
   }))
   return (
     <Select
@@ -82,7 +79,7 @@ export function ForecastComparePicker() {
       <SelectTrigger
         size="sm"
         className="w-[210px]"
-        aria-label={adminText("Forecast comparison")}
+        aria-label="Forecast comparison"
       >
         <SelectValue />
       </SelectTrigger>

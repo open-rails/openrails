@@ -1,4 +1,4 @@
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
+import { useAdminUI } from "#orba/ui-context"
 import { useAdminServices } from "#orba/context"
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
@@ -79,7 +79,7 @@ function CreditSupport({
   initialCurrency: string
   units: UnitScales
 }) {
-  const { id: adminId, text: adminText } = useAdminUI()
+  const { id: adminId } = useAdminUI()
 
   const { creditQueries, adminQueries } = useAdminServices()
   // The merchant's declared units, so staff grant one the customer holds none
@@ -123,9 +123,7 @@ function CreditSupport({
     <Card>
       <CardHeader className="gap-3">
         <div className="flex items-center justify-between gap-3">
-          <CardTitle className="text-sm">
-            <AdminMessage id={"Credits"} />
-          </CardTitle>
+          <CardTitle className="text-sm">Credits</CardTitle>
           {canUpdate && (
             <Button
               variant="outline"
@@ -133,7 +131,7 @@ function CreditSupport({
               disabled={decimals === undefined}
               onClick={() => setGranting(true)}
             >
-              <AdminMessage id={"Grant credit"} />
+              Grant credit
             </Button>
           )}
         </div>
@@ -146,74 +144,50 @@ function CreditSupport({
           }}
         >
           <div className="grid gap-1">
-            <Label htmlFor={adminId("credit-currency")}>
-              <AdminMessage id={"Currency"} />
-            </Label>
+            <Label htmlFor={adminId("credit-currency")}>Currency</Label>
             <Input
               id={adminId("credit-currency")}
               value={currencyInput}
               onChange={(e) => setCurrencyInput(e.target.value)}
-              placeholder={adminText("USD")}
+              placeholder="USD"
             />
           </div>
           <Button type="submit" variant="outline" size="sm">
-            <AdminMessage id={"View"} />
+            View
           </Button>
         </form>
         {decimals === undefined && (
           <p className="text-xs text-muted-foreground">
-            {currency}
-            <AdminMessage id={" is not a supported currency."} />
+            {currency} is not a supported currency.
           </p>
         )}
       </CardHeader>
       <CardContent className="grid gap-6">
-        <section aria-label={adminText("Wallet grants")}>
-          <h3 className="mb-2 text-sm font-medium">
-            <AdminMessage id={"Grants · "} />
-            {currency}
-          </h3>
+        <section aria-label="Wallet grants">
+          <h3 className="mb-2 text-sm font-medium">Grants · {currency}</h3>
           {grants.isLoading ? (
-            <p className="text-sm text-muted-foreground">
-              <AdminMessage id={"Loading grants…"} />
-            </p>
+            <p className="text-sm text-muted-foreground">Loading grants…</p>
           ) : grants.error ? (
             <p role="alert" className="text-sm text-destructive">
               {errorText(grants.error).text}
             </p>
           ) : !grants.data?.data.length ? (
             <p className="text-sm text-muted-foreground">
-              <AdminMessage id={"No wallet grants in this currency."} />
+              No wallet grants in this currency.
             </p>
           ) : (
             <div className="overflow-x-auto">
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>
-                      <AdminMessage id={"Grant"} />
-                    </TableHead>
-                    <TableHead>
-                      <AdminMessage id={"Original"} />
-                    </TableHead>
-                    <TableHead>
-                      <AdminMessage id={"Remaining"} />
-                    </TableHead>
-                    <TableHead>
-                      <AdminMessage id={"Spent"} />
-                    </TableHead>
-                    <TableHead>
-                      <AdminMessage id={"Expired"} />
-                    </TableHead>
-                    <TableHead>
-                      <AdminMessage id={"Refunded"} />
-                    </TableHead>
-                    <TableHead>
-                      <AdminMessage id={"State"} />
-                    </TableHead>
-                    <TableHead>
-                      <AdminMessage id={"Expires"} />
-                    </TableHead>
+                    <TableHead>Grant</TableHead>
+                    <TableHead>Original</TableHead>
+                    <TableHead>Remaining</TableHead>
+                    <TableHead>Spent</TableHead>
+                    <TableHead>Expired</TableHead>
+                    <TableHead>Refunded</TableHead>
+                    <TableHead>State</TableHead>
+                    <TableHead>Expires</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -258,14 +232,13 @@ function CreditSupport({
             busy={grants.isFetching}
           />
         </section>
-        <section aria-label={adminText("Credit transaction ledger")}>
+        <section aria-label="Credit transaction ledger">
           <h3 className="mb-2 text-sm font-medium">
-            <AdminMessage id={"Transaction ledger · "} />
-            {currency}
+            Transaction ledger · {currency}
           </h3>
           {ledger.isLoading ? (
             <p className="text-sm text-muted-foreground">
-              <AdminMessage id={"Loading transactions…"} />
+              Loading transactions…
             </p>
           ) : ledger.error ? (
             <p role="alert" className="text-sm text-destructive">
@@ -273,24 +246,16 @@ function CreditSupport({
             </p>
           ) : !ledger.data?.data.length ? (
             <p className="text-sm text-muted-foreground">
-              <AdminMessage id={"No transactions in this currency."} />
+              No transactions in this currency.
             </p>
           ) : (
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>
-                    <AdminMessage id={"Date"} />
-                  </TableHead>
-                  <TableHead>
-                    <AdminMessage id={"Type"} />
-                  </TableHead>
-                  <TableHead>
-                    <AdminMessage id={"Amount"} />
-                  </TableHead>
-                  <TableHead>
-                    <AdminMessage id={"Source"} />
-                  </TableHead>
+                  <TableHead>Date</TableHead>
+                  <TableHead>Type</TableHead>
+                  <TableHead>Amount</TableHead>
+                  <TableHead>Source</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -365,13 +330,9 @@ function GrantCreditDialog({
     >
       <DialogContent className={DIALOG_FIT}>
         <DialogHeader>
-          <DialogTitle>
-            <AdminMessage id={"Grant credit"} />
-          </DialogTitle>
+          <DialogTitle>Grant credit</DialogTitle>
           <DialogDescription>
-            <AdminMessage id={"Add credit in "} />
-            {currency}
-            <AdminMessage id={" to this customer."} />
+            Add credit in {currency} to this customer.
           </DialogDescription>
         </DialogHeader>
         <form
@@ -397,10 +358,7 @@ function GrantCreditDialog({
           }}
         >
           <div className="grid gap-1">
-            <Label htmlFor={adminId("grant-amount")}>
-              <AdminMessage id={"Amount ("} />
-              {currency})
-            </Label>
+            <Label htmlFor={adminId("grant-amount")}>Amount ({currency})</Label>
             <Input
               id={adminId("grant-amount")}
               inputMode="decimal"
@@ -410,9 +368,7 @@ function GrantCreditDialog({
             />
           </div>
           <div className="grid gap-1">
-            <Label htmlFor={adminId("grant-expiry")}>
-              <AdminMessage id={"Expires (optional)"} />
-            </Label>
+            <Label htmlFor={adminId("grant-expiry")}>Expires (optional)</Label>
             <Input
               id={adminId("grant-expiry")}
               type="datetime-local"
@@ -422,7 +378,7 @@ function GrantCreditDialog({
           </div>
           <div className="grid gap-1">
             <Label htmlFor={adminId("grant-description")}>
-              <AdminMessage id={"Description (optional)"} />
+              Description (optional)
             </Label>
             <Input
               id={adminId("grant-description")}
@@ -443,7 +399,7 @@ function GrantCreditDialog({
               disabled={mutation.isPending}
               onClick={onClose}
             >
-              <AdminMessage id={"Cancel"} />
+              Cancel
             </Button>
             <Button type="submit" disabled={mutation.isPending}>
               {mutation.isPending ? "Granting…" : "Grant credit"}

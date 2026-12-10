@@ -1,4 +1,4 @@
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
+import { useAdminUI } from "#orba/ui-context"
 import * as React from "react"
 
 import { Button } from "#orba/components/ui/button"
@@ -55,9 +55,8 @@ export function TypedConfirmDialog({
         {children}
         <div className="grid gap-2">
           <Label htmlFor={adminId("typed-confirm")}>
-            <AdminMessage id={"Type "} />
-            <span className="font-semibold">{confirmationWord}</span>
-            <AdminMessage id={" to confirm"} />
+            Type <span className="font-semibold">{confirmationWord}</span> to
+            confirm
           </Label>
           <Input
             id={adminId("typed-confirm")}
@@ -72,7 +71,7 @@ export function TypedConfirmDialog({
             onClick={() => handleOpenChange(false)}
             disabled={busy}
           >
-            <AdminMessage id={"Keep it"} />
+            Keep it
           </Button>
           <Button
             variant="destructive"

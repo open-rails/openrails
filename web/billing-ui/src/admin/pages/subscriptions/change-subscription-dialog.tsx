@@ -1,4 +1,4 @@
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
+import { useAdminUI } from "#orba/ui-context"
 import { useAdminServices } from "#orba/context"
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
@@ -70,7 +70,7 @@ function ChangeSubscriptionForm({
   const { toast, toastApiError, adminMutations, adminQueries } =
     useAdminServices()
 
-  const { id: adminId, text: adminText } = useAdminUI()
+  const { id: adminId } = useAdminUI()
 
   const [open, setOpen] = React.useState(false)
   const [selectedPriceId, setSelectedPriceId] = React.useState("")
@@ -127,13 +127,11 @@ function ChangeSubscriptionForm({
   const reviewed =
     requestKey && reviewedKey === requestKey ? preview.data : undefined
   const blockReason = targets.isPending
-    ? adminText("Loading plans…")
+    ? "Loading plans…"
     : targets.isError
       ? errorText(targets.error).text
       : options.length === 0
-        ? adminText(
-            "No eligible recurring plans share this tier group and currency."
-          )
+        ? "No eligible recurring plans share this tier group and currency."
         : undefined
 
   const handleOpenChange = (next: boolean) => {
@@ -175,29 +173,23 @@ function ChangeSubscriptionForm({
             disabled={Boolean(blockReason) && !change.variables}
             title={blockReason}
           >
-            <AdminMessage id={"Change subscription"} />
+            Change subscription
           </Button>
         }
       />
       <DialogContent className={DIALOG_WIDE}>
         <DialogHeader>
-          <DialogTitle>
-            <AdminMessage id={"Change subscription"} />
-          </DialogTitle>
+          <DialogTitle>Change subscription</DialogTitle>
           <DialogDescription>
-            <AdminMessage
-              id={
-                "Schedule the customer's plan or seats for the next renewal. No card is charged now. Choosing the current plan and seats clears a pending change. The customer is told."
-              }
-            />
+            Schedule the customer's plan or seats for the next renewal. No card
+            is charged now. Choosing the current plan and seats clears a pending
+            change. The customer is told.
           </DialogDescription>
         </DialogHeader>
 
         <div className="grid gap-5">
           <div className="grid gap-1.5">
-            <Label htmlFor={adminId("subscription-tier")}>
-              <AdminMessage id={"New plan"} />
-            </Label>
+            <Label htmlFor={adminId("subscription-tier")}>New plan</Label>
             <Select value={selectedPriceId} onValueChange={handleSelect}>
               <SelectTrigger
                 id={adminId("subscription-tier")}
@@ -220,25 +212,19 @@ function ChangeSubscriptionForm({
             </Select>
             {targets.isSuccess && options.length === 0 && (
               <p className="text-xs text-muted-foreground">
-                <AdminMessage
-                  id={
-                    "No eligible recurring plans share this tier group and currency."
-                  }
-                />
+                No eligible recurring plans share this tier group and currency.
               </p>
             )}
             {targets.isError && (
               <p className="text-xs text-destructive" role="alert">
-                <AdminMessage id={"Could not load the available plans."} />
+                Could not load the available plans.
               </p>
             )}
           </div>
 
           {bounds && (
             <div className="grid gap-1.5">
-              <Label htmlFor={adminId("subscription-seats")}>
-                <AdminMessage id={"Seats"} />
-              </Label>
+              <Label htmlFor={adminId("subscription-seats")}>Seats</Label>
               <Input
                 id={adminId("subscription-seats")}
                 type="number"
@@ -249,36 +235,31 @@ function ChangeSubscriptionForm({
                 onChange={(event) => handleSeats(event.target.value)}
               />
               <p className="text-xs text-muted-foreground">
-                {bounds.min}
-                <AdminMessage id={" to "} />
-                {bounds.max}
-                <AdminMessage id={" seats."} />
+                {bounds.min} to {bounds.max} seats.
               </p>
             </div>
           )}
 
           <div className="grid gap-1.5">
             <Label htmlFor={adminId("subscription-change-reason")}>
-              <AdminMessage id={"Reason"} />
+              Reason
             </Label>
             <Input
               id={adminId("subscription-change-reason")}
               value={reason}
               maxLength={500}
-              placeholder={adminText("What the customer asked for")}
+              placeholder="What the customer asked for"
               onChange={(event) => setReason(event.target.value)}
             />
             <p className="text-xs text-muted-foreground">
-              <AdminMessage id={"Kept with the scheduled change."} />
+              Kept with the scheduled change.
             </p>
           </div>
 
           {reviewed && selected && (
             <div className="grid gap-3" aria-live="polite">
               <div className="flex items-center justify-between gap-4">
-                <span className="text-sm font-medium">
-                  <AdminMessage id={"Review"} />
-                </span>
+                <span className="text-sm font-medium">Review</span>
                 <Badge variant="secondary">
                   {reviewed.effective === "now" ? "Immediate" : "At renewal"}
                 </Badge>
@@ -286,18 +267,14 @@ function ChangeSubscriptionForm({
               <dl className="grid grid-cols-2 gap-x-8 gap-y-3 border-y py-4 text-sm">
                 {reviewed.quantity !== null && (
                   <div className="grid gap-1">
-                    <dt className="text-xs text-muted-foreground">
-                      <AdminMessage id={"Seats"} />
-                    </dt>
+                    <dt className="text-xs text-muted-foreground">Seats</dt>
                     <dd className="font-medium tabular-nums">
                       {reviewed.quantity}
                     </dd>
                   </div>
                 )}
                 <div className="grid gap-1">
-                  <dt className="text-xs text-muted-foreground">
-                    <AdminMessage id={"Due now"} />
-                  </dt>
+                  <dt className="text-xs text-muted-foreground">Due now</dt>
                   <dd className="font-medium tabular-nums">
                     {formatNativeAmount(
                       reviewed.amount_due_now,
@@ -306,9 +283,7 @@ function ChangeSubscriptionForm({
                   </dd>
                 </div>
                 <div className="grid gap-1">
-                  <dt className="text-xs text-muted-foreground">
-                    <AdminMessage id={"Next charge"} />
-                  </dt>
+                  <dt className="text-xs text-muted-foreground">Next charge</dt>
                   <dd className="font-medium tabular-nums">
                     {formatNativeAmount(
                       reviewed.next_charge_amount,
@@ -317,9 +292,7 @@ function ChangeSubscriptionForm({
                   </dd>
                 </div>
                 <div className="grid gap-1">
-                  <dt className="text-xs text-muted-foreground">
-                    <AdminMessage id={"Effective"} />
-                  </dt>
+                  <dt className="text-xs text-muted-foreground">Effective</dt>
                   <dd className="font-medium">
                     {reviewed.effective === "now"
                       ? "Immediately"
@@ -328,7 +301,7 @@ function ChangeSubscriptionForm({
                 </div>
                 <div className="grid gap-1">
                   <dt className="text-xs text-muted-foreground">
-                    <AdminMessage id={"Next billing date"} />
+                    Next billing date
                   </dt>
                   <dd className="font-medium tabular-nums">
                     {formatDate(reviewed.next_charge_date)}
@@ -337,11 +310,7 @@ function ChangeSubscriptionForm({
               </dl>
               {reviewed.is_estimate && (
                 <p className="text-xs text-muted-foreground">
-                  <AdminMessage
-                    id={
-                      "The payment provider calculates the final prorated amount."
-                    }
-                  />
+                  The payment provider calculates the final prorated amount.
                 </p>
               )}
             </div>
@@ -366,7 +335,7 @@ function ChangeSubscriptionForm({
                   rel="noreferrer"
                   className="w-fit font-medium text-primary underline underline-offset-4"
                 >
-                  <AdminMessage id={"Continue with payment provider"} />
+                  Continue with payment provider
                 </a>
               )}
             </div>
@@ -379,7 +348,7 @@ function ChangeSubscriptionForm({
             variant="outline"
             onClick={() => handleOpenChange(false)}
           >
-            <AdminMessage id={"Cancel"} />
+            Cancel
           </Button>
           {!reviewed ? (
             <Button

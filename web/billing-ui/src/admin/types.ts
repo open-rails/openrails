@@ -79,5 +79,4 @@ export interface BillingAdminProps {
   style?: CSSProperties
   queryClient?: QueryClient
   language?: string
-  messages?: Record<string, string>
 }

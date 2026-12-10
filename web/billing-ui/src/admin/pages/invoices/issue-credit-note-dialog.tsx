@@ -1,4 +1,4 @@
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
+import { useAdminUI } from "#orba/ui-context"
 import { useAdminServices } from "#orba/context"
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
@@ -117,10 +117,10 @@ function parseScaledInput(
 function isApplyToInvoiceEligible(invoice?: Invoice): boolean {
   return Boolean(
     invoice &&
-      invoice.status === "open" &&
-      invoice.origin !== "subscription" &&
-      invoice.collection_owner === "engine" &&
-      invoice.payment.status === "requires_payment_method"
+    invoice.status === "open" &&
+    invoice.origin !== "subscription" &&
+    invoice.collection_owner === "engine" &&
+    invoice.payment.status === "requires_payment_method"
   )
 }
 
@@ -328,18 +328,15 @@ function IssueCreditNoteDialogContent({
   return (
     <DialogContent className={`${DIALOG_WIDE} max-h-[90vh] overflow-y-auto`}>
       <DialogHeader>
-        <DialogTitle>
-          <AdminMessage id="Issue credit note" />
-        </DialogTitle>
+        <DialogTitle>Issue credit note</DialogTitle>
         <DialogDescription>
-          <AdminMessage id="Credit notes are immutable GAAP / VAT adjustments against a finalized invoice. Review the live server preview before issuing." />
+          Credit notes are immutable GAAP / VAT adjustments against a finalized
+          invoice. Review the live server preview before issuing.
         </DialogDescription>
       </DialogHeader>
 
       <div className="grid gap-1.5">
-        <Label htmlFor={adminId("cn-invoice-id")}>
-          <AdminMessage id="Invoice" />
-        </Label>
+        <Label htmlFor={adminId("cn-invoice-id")}>Invoice</Label>
         {fixedInvoice ? (
           <Input
             id={adminId("cn-invoice-id")}
@@ -361,9 +358,7 @@ function IssueCreditNoteDialogContent({
           />
         )}
         {!fixedInvoice && fetchedInvoice.isFetching && (
-          <p className="text-xs text-muted-foreground">
-            <AdminMessage id="Loading invoice…" />
-          </p>
+          <p className="text-xs text-muted-foreground">Loading invoice…</p>
         )}
         {!fixedInvoice && fetchedInvoice.error && resolvedInvoiceId && (
           <p className="text-xs text-destructive">
@@ -401,7 +396,7 @@ function CreditNoteFormBody({
   onCreated?: (creditNote: CreditNote) => void
 }) {
   const { adminMutations, previewCreditNote, toast } = useAdminServices()
-  const { id: adminId, text } = useAdminUI()
+  const { id: adminId } = useAdminUI()
   const queryClient = useQueryClient()
   const createMutation = useMutation(
     adminMutations.createCreditNote(queryClient)
@@ -656,7 +651,9 @@ function CreditNoteFormBody({
   const previewLoading = previewState.loading
   const previewError = previewState.error
   const previewIsCurrent = Boolean(
-    preview && currentPayloadKey && previewState.payloadKey === currentPayloadKey
+    preview &&
+    currentPayloadKey &&
+    previewState.payloadKey === currentPayloadKey
   )
   const draftLineTotal = sumDraftTotal(lines, currency, unitScales)
 
@@ -764,9 +761,7 @@ function CreditNoteFormBody({
   return (
     <form onSubmit={handleSubmit} className="grid gap-4">
       <div className="grid gap-1.5">
-        <Label htmlFor={adminId("cn-reason")}>
-          <AdminMessage id="Reason" />
-        </Label>
+        <Label htmlFor={adminId("cn-reason")}>Reason</Label>
         <select
           id={adminId("cn-reason")}
           className="h-9 max-w-xs rounded-md border bg-background px-2 text-sm"
@@ -775,7 +770,7 @@ function CreditNoteFormBody({
         >
           {CREDIT_NOTE_REASONS.map((r) => (
             <option key={r.value} value={r.value}>
-              {text(r.label)}
+              {r.label}
             </option>
           ))}
         </select>
@@ -783,11 +778,9 @@ function CreditNoteFormBody({
 
       <div className="grid gap-2">
         <div className="flex items-center justify-between">
-          <Label>
-            <AdminMessage id="Lines" />
-          </Label>
+          <Label>Lines</Label>
           <Button type="button" size="sm" variant="outline" onClick={addLine}>
-            <AdminMessage id="Add line" />
+            Add line
           </Button>
         </div>
         <div className="grid gap-3">
@@ -796,23 +789,23 @@ function CreditNoteFormBody({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <select
-                    aria-label={`${text("Line")} ${index + 1} ${text("Type")}`}
+                    aria-label={`Line ${index + 1} Type`}
                     className="h-8 rounded-md border bg-background px-2 text-xs"
                     value={line.type}
                     onChange={(e) => {
                       const nextType = e.target.value as DraftLine["type"]
                       const firstLine = invoice?.lines[0]
                       const firstNet = firstLine
-                        ? subDecimals(
+                        ? (subDecimals(
                             firstLine.amount,
                             firstLine.discount_amount ?? "0"
-                          ) ?? firstLine.amount
+                          ) ?? firstLine.amount)
                         : undefined
                       updateLine(line.key, {
                         type: nextType,
                         invoiceLineId:
                           nextType === "invoice_line_item"
-                            ? firstLine?.id ?? ""
+                            ? (firstLine?.id ?? "")
                             : "",
                         description:
                           nextType === "invoice_line_item" && firstLine
@@ -831,19 +824,15 @@ function CreditNoteFormBody({
                       })
                     }}
                   >
-                    <option value="invoice_line_item">
-                      {text("Invoice line item")}
-                    </option>
-                    <option value="custom_line_item">
-                      {text("Custom line item")}
-                    </option>
+                    <option value="invoice_line_item">Invoice line item</option>
+                    <option value="custom_line_item">Custom line item</option>
                   </select>
 
                   {line.type === "invoice_line_item" &&
                   invoice &&
                   invoice.lines.length > 0 ? (
                     <select
-                      aria-label={`${text("Line")} ${index + 1} ${text("Invoice line")}`}
+                      aria-label={`Line ${index + 1} Invoice line`}
                       className="h-8 max-w-xs rounded-md border bg-background px-2 text-xs"
                       value={line.invoiceLineId}
                       onChange={(e) => {
@@ -851,10 +840,10 @@ function CreditNoteFormBody({
                           (il) => il.id === e.target.value
                         )
                         const pickedNet = picked
-                          ? subDecimals(
+                          ? (subDecimals(
                               picked.amount,
                               picked.discount_amount ?? "0"
-                            ) ?? picked.amount
+                            ) ?? picked.amount)
                           : undefined
                         updateLine(line.key, {
                           invoiceLineId: e.target.value,
@@ -869,7 +858,7 @@ function CreditNoteFormBody({
                         })
                       }}
                     >
-                      <option value="">{text("Choose invoice line…")}</option>
+                      <option value="">Choose invoice line…</option>
                       {invoice.lines.map((il) => {
                         const net =
                           subDecimals(il.amount, il.discount_amount ?? "0") ??
@@ -883,7 +872,7 @@ function CreditNoteFormBody({
                     </select>
                   ) : line.type === "invoice_line_item" ? (
                     <Input
-                      aria-label={`${text("Line")} ${index + 1} ${text("Invoice line ID")}`}
+                      aria-label={`Line ${index + 1} Invoice line ID`}
                       className="h-8 w-48 font-mono text-xs"
                       value={line.invoiceLineId}
                       onChange={(e) =>
@@ -902,37 +891,37 @@ function CreditNoteFormBody({
                     variant="ghost"
                     onClick={() => removeLine(line.key)}
                   >
-                    <AdminMessage id="Remove" />
+                    Remove
                   </Button>
                 )}
               </div>
 
               <div className="grid gap-2 sm:grid-cols-[1fr_8rem_8rem]">
                 <Input
-                  aria-label={`${text("Line")} ${index + 1} ${text("Description")}`}
+                  aria-label={`Line ${index + 1} Description`}
                   value={line.description}
                   onChange={(e) =>
                     updateLine(line.key, { description: e.target.value })
                   }
-                  placeholder={text("Line description")}
+                  placeholder="Line description"
                 />
                 <Input
-                  aria-label={`${text("Line")} ${index + 1} ${text("Amount")}`}
+                  aria-label={`Line ${index + 1} Amount`}
                   inputMode="decimal"
                   value={line.amount}
                   onChange={(e) =>
                     updateLine(line.key, { amount: e.target.value })
                   }
-                  placeholder={`${text("Amount")} (${displayCurrency})`}
+                  placeholder={`Amount (${displayCurrency})`}
                 />
                 <Input
-                  aria-label={`${text("Line")} ${index + 1} ${text("Tax")}`}
+                  aria-label={`Line ${index + 1} Tax`}
                   inputMode="decimal"
                   value={line.taxAmount}
                   onChange={(e) =>
                     updateLine(line.key, { taxAmount: e.target.value })
                   }
-                  placeholder={text("Tax (opt.)")}
+                  placeholder="Tax (opt.)"
                 />
               </div>
             </div>
@@ -942,9 +931,7 @@ function CreditNoteFormBody({
 
       <div className="grid gap-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <Label>
-            <AdminMessage id="Allocations" />
-          </Label>
+          <Label>Allocations</Label>
           <div className="flex flex-wrap gap-1">
             <Button
               type="button"
@@ -953,14 +940,14 @@ function CreditNoteFormBody({
               disabled={!canCashRefund}
               title={
                 isMerchantUnit
-                  ? text("Cash refunds are unavailable for merchant unit invoices.")
+                  ? "Cash refunds are unavailable for merchant unit invoices."
                   : refundExhausted
-                    ? text("No refundable payment balance remains on this invoice.")
+                    ? "No refundable payment balance remains on this invoice."
                     : undefined
               }
               onClick={() => assignAllTo("refund")}
             >
-              <AdminMessage id="All to refund" />
+              All to refund
             </Button>
             <Button
               type="button"
@@ -968,7 +955,7 @@ function CreditNoteFormBody({
               variant="ghost"
               onClick={() => assignAllTo("credit")}
             >
-              <AdminMessage id="All to wallet credit" />
+              All to wallet credit
             </Button>
             {canApplyToInvoice && (
               <Button
@@ -977,7 +964,7 @@ function CreditNoteFormBody({
                 variant="ghost"
                 onClick={() => assignAllTo("applied")}
               >
-                <AdminMessage id="All to open invoice" />
+                All to open invoice
               </Button>
             )}
             <Button
@@ -986,14 +973,14 @@ function CreditNoteFormBody({
               variant="ghost"
               onClick={() => assignAllTo("out_of_band")}
             >
-              <AdminMessage id="All out of band" />
+              All out of band
             </Button>
           </div>
         </div>
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <div className="grid gap-1">
             <Label htmlFor={adminId("cn-refund-amount")} className="text-xs">
-              <AdminMessage id="Cash refund" />
+              Cash refund
             </Label>
             <Input
               id={adminId("cn-refund-amount")}
@@ -1006,7 +993,7 @@ function CreditNoteFormBody({
           </div>
           <div className="grid gap-1">
             <Label htmlFor={adminId("cn-credit-amount")} className="text-xs">
-              <AdminMessage id="Wallet credit" />
+              Wallet credit
             </Label>
             <Input
               id={adminId("cn-credit-amount")}
@@ -1018,7 +1005,7 @@ function CreditNoteFormBody({
           </div>
           <div className="grid gap-1">
             <Label htmlFor={adminId("cn-applied-amount")} className="text-xs">
-              <AdminMessage id="Apply to invoice" />
+              Apply to invoice
             </Label>
             <Input
               id={adminId("cn-applied-amount")}
@@ -1027,9 +1014,7 @@ function CreditNoteFormBody({
               disabled={!canApplyToInvoice}
               title={
                 !canApplyToInvoice
-                  ? text(
-                      "Available only for open, engine-collected non-subscription invoices without a payment in progress."
-                    )
+                  ? "Available only for open, engine-collected non-subscription invoices without a payment in progress."
                   : undefined
               }
               onChange={(e) => setAppliedAmount(e.target.value)}
@@ -1038,7 +1023,7 @@ function CreditNoteFormBody({
           </div>
           <div className="grid gap-1">
             <Label htmlFor={adminId("cn-oob-amount")} className="text-xs">
-              <AdminMessage id="Out of band" />
+              Out of band
             </Label>
             <Input
               id={adminId("cn-oob-amount")}
@@ -1052,7 +1037,7 @@ function CreditNoteFormBody({
         {creditAmount.trim() && !isZeroDecimal(creditAmount.trim()) && (
           <div className="grid max-w-xs gap-1">
             <Label htmlFor={adminId("cn-credit-expires")} className="text-xs">
-              <AdminMessage id="Wallet credit expires (optional)" />
+              Wallet credit expires (optional)
             </Label>
             <Input
               id={adminId("cn-credit-expires")}
@@ -1065,15 +1050,13 @@ function CreditNoteFormBody({
       </div>
 
       <div className="grid gap-1.5">
-        <Label htmlFor={adminId("cn-memo")}>
-          <AdminMessage id="Memo (optional)" />
-        </Label>
+        <Label htmlFor={adminId("cn-memo")}>Memo (optional)</Label>
         <Textarea
           id={adminId("cn-memo")}
           value={memo}
           onChange={(e) => setMemo(e.target.value)}
           rows={2}
-          placeholder={text("Customer-visible note or accounting reference")}
+          placeholder="Customer-visible note or accounting reference"
         />
       </div>
 
@@ -1082,9 +1065,7 @@ function CreditNoteFormBody({
         data-testid="credit-note-preview"
       >
         <div className="mb-2 flex items-center justify-between gap-2">
-          <span className="font-medium">
-            <AdminMessage id="Live preview" />
-          </span>
+          <span className="font-medium">Live preview</span>
           <Button
             type="button"
             size="sm"
@@ -1092,7 +1073,7 @@ function CreditNoteFormBody({
             disabled={previewLoading}
             onClick={() => void fetchPreview()}
           >
-            {previewLoading ? text("Calculating…") : text("Refresh preview")}
+            {previewLoading ? "Calculating…" : "Refresh preview"}
           </Button>
         </div>
         {previewError ? (
@@ -1103,25 +1084,19 @@ function CreditNoteFormBody({
           <div className="grid gap-2">
             <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs sm:grid-cols-3">
               <div>
-                <dt className="text-muted-foreground">
-                  <AdminMessage id="Remaining creditable" />
-                </dt>
+                <dt className="text-muted-foreground">Remaining creditable</dt>
                 <dd className="font-medium tabular-nums">
                   {fmtMoney(preview.remaining_creditable, preview.currency)}
                 </dd>
               </div>
               <div>
-                <dt className="text-muted-foreground">
-                  <AdminMessage id="Refundable remaining" />
-                </dt>
+                <dt className="text-muted-foreground">Refundable remaining</dt>
                 <dd className="font-medium tabular-nums">
                   {fmtMoney(preview.refundable_remaining, preview.currency)}
                 </dd>
               </div>
               <div>
-                <dt className="text-muted-foreground">
-                  <AdminMessage id="Invoice amount due" />
-                </dt>
+                <dt className="text-muted-foreground">Invoice amount due</dt>
                 <dd className="font-medium tabular-nums">
                   {fmtMoney(preview.invoice_amount_due, preview.currency)}
                 </dd>
@@ -1129,33 +1104,25 @@ function CreditNoteFormBody({
             </dl>
             <dl className="grid grid-cols-2 gap-x-4 gap-y-1 border-t pt-2 text-xs sm:grid-cols-4">
               <div>
-                <dt className="text-muted-foreground">
-                  <AdminMessage id="Subtotal" />
-                </dt>
+                <dt className="text-muted-foreground">Subtotal</dt>
                 <dd className="font-medium tabular-nums">
                   {fmtMoney(preview.subtotal, preview.currency)}
                 </dd>
               </div>
               <div>
-                <dt className="text-muted-foreground">
-                  <AdminMessage id="Exclusive tax" />
-                </dt>
+                <dt className="text-muted-foreground">Exclusive tax</dt>
                 <dd className="font-medium tabular-nums">
                   {fmtMoney(preview.tax_amount, preview.currency)}
                 </dd>
               </div>
               <div>
-                <dt className="text-muted-foreground">
-                  <AdminMessage id="Inclusive tax" />
-                </dt>
+                <dt className="text-muted-foreground">Inclusive tax</dt>
                 <dd className="font-medium tabular-nums">
                   {fmtMoney(preview.tax_inclusive_amount, preview.currency)}
                 </dd>
               </div>
               <div>
-                <dt className="text-muted-foreground">
-                  <AdminMessage id="Credit note total" />
-                </dt>
+                <dt className="text-muted-foreground">Credit note total</dt>
                 <dd className="text-sm font-semibold tabular-nums">
                   {fmtMoney(preview.total, preview.currency)}
                 </dd>
@@ -1164,7 +1131,8 @@ function CreditNoteFormBody({
           </div>
         ) : (
           <p className="text-xs text-muted-foreground">
-            <AdminMessage id="Enter lines and allocations to preview remaining ceilings and tax reversal." />
+            Enter lines and allocations to preview remaining ceilings and tax
+            reversal.
           </p>
         )}
       </div>
@@ -1182,7 +1150,7 @@ function CreditNoteFormBody({
           disabled={createMutation.isPending}
           onClick={onClose}
         >
-          <AdminMessage id="Cancel" />
+          Cancel
         </Button>
         <Button
           type="submit"
@@ -1193,9 +1161,7 @@ function CreditNoteFormBody({
             !previewIsCurrent
           }
         >
-          {createMutation.isPending
-            ? text("Issuing…")
-            : text("Issue credit note")}
+          {createMutation.isPending ? "Issuing…" : "Issue credit note"}
         </Button>
       </DialogFooter>
     </form>

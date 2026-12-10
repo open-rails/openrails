@@ -2,7 +2,6 @@ import { useQuery } from "@tanstack/react-query"
 
 import { useAdminServices } from "#orba/context"
 import { Link } from "#orba/router"
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
 import type {
   DisputeStanding,
   MetricsPage,
@@ -81,7 +80,6 @@ export function PaymentHealthAlert({
   enabled?: boolean
 } = {}) {
   const { adminQueries } = useAdminServices()
-  const { text: adminText } = useAdminUI()
   const programs = useQuery({
     ...adminQueries.disputePrograms(),
     meta: undefined,
@@ -107,20 +105,20 @@ export function PaymentHealthAlert({
   const severe = tripped.some(isSevere) || processingErrors !== null
   const signals: string[] = tripped.map(
     (s) =>
-      `${pspKey(s.psp_id)} · ${PROGRAMS[s.program]} (${adminText(LEVELS[s.level])} · ${percent(s.ratio)})`
+      `${pspKey(s.psp_id)} · ${PROGRAMS[s.program]} (${LEVELS[s.level]} · ${percent(s.ratio)})`
   )
   if (processingErrors) {
     signals.push(
-      `${percent(processingErrors.rate)} ${adminText("processing error rate in the last 24 hours")}`
+      `${percent(processingErrors.rate)} processing error rate in the last 24 hours`
     )
   }
   if (cardTesters > 0) {
     signals.push(
-      `${cardTesters.toLocaleString()} ${adminText(
+      `${cardTesters.toLocaleString()} ${
         cardTesters === 1
           ? "suspected card tester in the last 7 days"
           : "suspected card testers in the last 7 days"
-      )}`
+      }`
     )
   }
 
@@ -137,16 +135,14 @@ export function PaymentHealthAlert({
       )}
     >
       <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
-        <span className="font-semibold">
-          <AdminMessage id={"Payment health alert:"} />
-        </span>
+        <span className="font-semibold">Payment health alert:</span>
         <span className="tabular-nums">{signals.join(" · ")}</span>
       </div>
       <Link
         to={processingErrors ? "/payments/health?last=24h" : "/payments/health"}
         className="shrink-0 font-medium underline underline-offset-4 hover:opacity-80"
       >
-        <AdminMessage id={"Review payment health"} />
+        Review payment health
       </Link>
     </div>
   )

@@ -1,4 +1,3 @@
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
 import { useAdminContext, useAdminServices } from "#orba/context"
 import { HugeiconsIcon } from "@hugeicons/react"
 import {
@@ -37,8 +36,6 @@ export function BillingNotifications() {
 // operator or by itself, or is acknowledged or snoozed. It is read when the
 // bell opens, on return to the page and on navigation, never on a timer.
 export function NotificationBell() {
-  const { text: adminText } = useAdminUI()
-
   const { adminQueries, queryKeys } = useAdminServices()
   const queryClient = useQueryClient()
 
@@ -96,7 +93,7 @@ export function NotificationBell() {
           <Button
             variant="ghost"
             size="icon"
-            aria-label={adminText("Notifications")}
+            aria-label="Notifications"
             className="relative"
           >
             <HugeiconsIcon icon={Notification01Icon} className="size-4" />
@@ -110,9 +107,7 @@ export function NotificationBell() {
       />
       <DropdownMenuContent align="end" className="w-80 p-0 sm:w-96">
         <div className="flex items-center justify-between border-b px-3 py-2">
-          <span className="text-sm font-medium">
-            <AdminMessage id={"Needs attention"} />
-          </span>
+          <span className="text-sm font-medium">Needs attention</span>
           {(count > items.length || more) && (
             <Button
               variant="ghost"
@@ -123,8 +118,7 @@ export function NotificationBell() {
                 navigate("/ops/incidents?needs_person=1&acknowledged=0")
               }}
             >
-              <AdminMessage id={"View all "} />
-              {count}
+              View all {count}
               {more ? "+" : ""}
             </Button>
           )}
@@ -132,7 +126,7 @@ export function NotificationBell() {
         <div className="max-h-96 overflow-y-auto">
           {loading ? (
             <p className="px-3 py-6 text-center text-sm text-muted-foreground">
-              <AdminMessage id={"Loading…"} />
+              Loading…
             </p>
           ) : items.length === 0 ? (
             <div className="flex flex-col items-center gap-1 px-3 py-8 text-center">
@@ -141,7 +135,7 @@ export function NotificationBell() {
                 className="size-5 text-muted-foreground"
               />
               <p className="text-sm text-muted-foreground">
-                <AdminMessage id={"You're all caught up."} />
+                You're all caught up.
               </p>
             </div>
           ) : (

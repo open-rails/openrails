@@ -1,4 +1,3 @@
-import { AdminMessage } from "#orba/ui-context"
 // A page that failed to render or load. After a deploy the hashed chunk an
 // open tab asks for is gone; only a document reload fetches the new
 // index.html, so that case offers a reload instead of a broken page.
@@ -40,7 +39,7 @@ export function RouteError({ error }: { error: unknown }) {
           to="/"
           className="text-sm text-muted-foreground underline underline-offset-4"
         >
-          <AdminMessage id={"Console home"} />
+          Console home
         </Link>
       </div>
     </div>

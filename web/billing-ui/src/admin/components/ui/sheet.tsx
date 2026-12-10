@@ -1,4 +1,3 @@
-import { AdminMessage } from "#orba/ui-context"
 import { usePortal } from "#orba/ui-context"
 import * as React from "react"
 import { Dialog as SheetPrimitive } from "@base-ui/react/dialog"
@@ -78,9 +77,7 @@ function SheetContent({
             }
           >
             <HugeiconsIcon icon={Cancel01Icon} />
-            <span className="sr-only">
-              <AdminMessage id={"Close"} />
-            </span>
+            <span className="sr-only">Close</span>
           </SheetPrimitive.Close>
         )}
       </SheetPrimitive.Popup>

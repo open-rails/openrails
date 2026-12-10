@@ -1,4 +1,4 @@
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
+import { useAdminUI } from "#orba/ui-context"
 import { useAdminServices } from "#orba/context"
 import { HugeiconsIcon } from "@hugeicons/react"
 import { Add01Icon, ArrowRight01Icon } from "@hugeicons/core-free-icons"
@@ -31,12 +31,7 @@ import {
   TabsTrigger,
 } from "#orba/components/ui/tabs"
 import { DIALOG_FORM } from "#orba/lib/dialog-width"
-import type {
-  Application,
-  ApplyProduct,
-  Price,
-  Product,
-} from "#orck/wire"
+import type { Application, ApplyProduct, Price, Product } from "#orck/wire"
 import {
   currencyScale,
   formatNativeAmount,
@@ -72,7 +67,6 @@ import {
 const CatalogWritesContext = React.createContext(false)
 
 export function CatalogPage() {
-  const { text } = useAdminUI()
   const writesAllowed = useCatalogWrites()
   const fromFile = useCatalogFromFile()
   const [params, setParams] = useSearchParams()
@@ -95,16 +89,10 @@ export function CatalogPage() {
         className="flex flex-col gap-4"
       >
         <div className="flex flex-wrap items-center gap-3">
-          <h1 className="text-2xl font-semibold tracking-tight">
-            <AdminMessage id={"Catalog"} />
-          </h1>
+          <h1 className="text-2xl font-semibold tracking-tight">Catalog</h1>
           <TabsList>
-            <TabsTrigger value="tree">
-              <AdminMessage id={"Tree"} />
-            </TabsTrigger>
-            <TabsTrigger value="yaml">
-              <AdminMessage id={"YAML"} />
-            </TabsTrigger>
+            <TabsTrigger value="tree">Tree</TabsTrigger>
+            <TabsTrigger value="yaml">YAML</TabsTrigger>
           </TabsList>
           {writesAllowed && (
             <div className="ml-auto flex gap-2">
@@ -118,12 +106,8 @@ export function CatalogPage() {
             data-testid="catalog-read-only"
           >
             {fromFile
-              ? text(
-                  "This catalog comes from a file: change the file and apply it. You can still browse products and prices."
-                )
-              : text(
-                  "Catalog updates are unavailable. You can still browse products and prices."
-                )}
+              ? "This catalog comes from a file: change the file and apply it. You can still browse products and prices."
+              : "Catalog updates are unavailable. You can still browse products and prices."}
           </p>
         )}
         <TabsContent value="tree">
@@ -255,7 +239,7 @@ function CatalogTree() {
   if (products.isError || prices.isError)
     return (
       <p role="alert" className="text-sm text-muted-foreground">
-        <AdminMessage id={"The catalog could not be loaded."} />
+        The catalog could not be loaded.
       </p>
     )
   if (!tree)
@@ -272,7 +256,7 @@ function CatalogTree() {
   if (!tree.groups.length && !tree.products.length && !archived)
     return (
       <p className="py-8 text-center text-sm text-muted-foreground">
-        <AdminMessage id={"No products yet."} />
+        No products yet.
       </p>
     )
   return (
@@ -403,7 +387,6 @@ function ArchivedNode({
   count: number
   children: () => React.ReactNode
 }) {
-  const { text } = useAdminUI()
   if (!count) return null
   return (
     <TreeNode
@@ -411,7 +394,7 @@ function ArchivedNode({
       archived
       label={
         <span>
-          {text("Archived")} <span className="tabular-nums">({count})</span>
+          Archived <span className="tabular-nums">({count})</span>
         </span>
       }
     >
@@ -421,7 +404,6 @@ function ArchivedNode({
 }
 
 function TierGroupNode({ group }: { group: TierGroupBranch }) {
-  const { text } = useAdminUI()
   const archived = group.live.length === 0
   const count = group.live.length + group.archived.length
   return (
@@ -433,8 +415,7 @@ function TierGroupNode({ group }: { group: TierGroupBranch }) {
       label={<span className="font-medium">{group.name}</span>}
       facts={
         <span>
-          {text("tier group")} · {count}{" "}
-          {count === 1 ? text("product") : text("products")}
+          tier group · {count} {count === 1 ? "product" : "products"}
         </span>
       }
     >
@@ -463,7 +444,6 @@ function TierGroupNode({ group }: { group: TierGroupBranch }) {
 }
 
 function ProductNode({ branch }: { branch: ProductBranch }) {
-  const { text } = useAdminUI()
   const writesAllowed = React.useContext(CatalogWritesContext)
   const { product, live, archived } = branch
   const grant = product.credit_grant
@@ -484,19 +464,9 @@ function ProductNode({ branch }: { branch: ProductBranch }) {
       }
       facts={
         <>
-          {product.tier_group && (
-            <span>
-              {text("rank")} {product.tier_rank}
-            </span>
-          )}
-          <span>
-            {live.length} {text("on sale")}
-          </span>
-          {product.archived && (
-            <Badge variant="secondary">
-              <AdminMessage id={"archived"} />
-            </Badge>
-          )}
+          {product.tier_group && <span>rank {product.tier_rank}</span>}
+          <span>{live.length} on sale</span>
+          {product.archived && <Badge variant="secondary">archived</Badge>}
         </>
       }
       actions={writesAllowed && <ProductActions product={product} />}
@@ -523,9 +493,9 @@ function ProductNode({ branch }: { branch: ProductBranch }) {
             <FieldLine name="credit_grant">
               {grant.amount
                 ? formatNativeAmount(grant.amount, grant.currency)
-                : `${grant.currency} ${text("from the payment")}`}
+                : `${grant.currency} from the payment`}
               {grant.expires_after_days
-                ? ` · ${text("expires after")} ${grant.expires_after_days} ${text("days")}`
+                ? ` · expires after ${grant.expires_after_days} days`
                 : ""}
             </FieldLine>
           )}
@@ -548,7 +518,6 @@ function ProductNode({ branch }: { branch: ProductBranch }) {
 // ProductActions edit a product where it sits: its fields, archiving, a new
 // price, and a provider's own price mapped to it.
 function ProductActions({ product }: { product: Product }) {
-  const { text } = useAdminUI()
   const { toast, toastApiError, adminMutations } = useAdminServices()
   const config = useMerchantConfig()
   const queryClient = useQueryClient()
@@ -559,7 +528,7 @@ function ProductActions({ product }: { product: Product }) {
       {!product.archived && <PriceDialog product={product} />}
       {!product.archived && config && (
         <Button variant="ghost" size="xs" onClick={() => setMapping(true)}>
-          <AdminMessage id={"Map provider price"} />
+          Map provider price
         </Button>
       )}
       <ProductDialog product={product} />
@@ -575,17 +544,17 @@ function ProductActions({ product }: { product: Product }) {
               revision: product.revision,
             })
             toast.success(
-              text(product.archived ? "Product restored" : "Product archived")
+              product.archived ? "Product restored" : "Product archived"
             )
           } catch (err) {
             toastApiError(
               err,
-              text(product.archived ? "Restore product" : "Archive product")
+              product.archived ? "Restore product" : "Archive product"
             )
           }
         }}
       >
-        {text(product.archived ? "Restore" : "Archive")}
+        {product.archived ? "Restore" : "Archive"}
       </Button>
       {mapping && (
         <MapPriceDialog product={product} onClose={() => setMapping(false)} />
@@ -595,7 +564,6 @@ function ProductActions({ product }: { product: Product }) {
 }
 
 function PriceNode({ price, product }: { price: Price; product: Product }) {
-  const { text } = useAdminUI()
   const writesAllowed = React.useContext(CatalogWritesContext)
   const provider = price.provider
   const recurring = Boolean(
@@ -619,11 +587,7 @@ function PriceNode({ price, product }: { price: Price; product: Product }) {
             {priceAmountLabel(price)}
           </span>
           <span>{priceIntervalLabel(price)}</span>
-          {recurring && ownAccess && (
-            <span>
-              {text("access")} {formatHours(access)}
-            </span>
-          )}
+          {recurring && ownAccess && <span>access {formatHours(access)}</span>}
           {provider && <Badge variant="secondary">{provider.psp}</Badge>}
           {price.archived && <span>v{price.version}</span>}
         </>
@@ -634,7 +598,7 @@ function PriceNode({ price, product }: { price: Price; product: Product }) {
             className={buttonVariants({ variant: "ghost", size: "xs" })}
             to={`/catalog/prices/${encodeURIComponent(price.id)}`}
           >
-            <AdminMessage id={"Details"} />
+            Details
           </Link>
           {writesAllowed &&
             !provider &&
@@ -667,7 +631,7 @@ function PriceNode({ price, product }: { price: Price; product: Product }) {
             <FieldLine name="sell_via">
               {price.fixed?.sell_via?.length
                 ? price.fixed?.sell_via.join(", ")
-                : text("every method")}
+                : "every method"}
             </FieldLine>
           )}
           {provider && (
@@ -676,7 +640,7 @@ function PriceNode({ price, product }: { price: Price; product: Product }) {
               data-key={provider.psp}
               className="flex min-h-7 flex-wrap items-baseline gap-x-2 px-1 py-0.5 pl-6 font-mono text-xs"
             >
-              <span className="text-muted-foreground">{text("provider")}:</span>
+              <span className="text-muted-foreground">provider:</span>
               <span>{provider.psp}</span>
               <span className="text-muted-foreground">{provider.rail}</span>
               {Object.entries(provider.ids ?? {})
@@ -686,11 +650,7 @@ function PriceNode({ price, product }: { price: Price; product: Product }) {
                     {name}={value}
                   </span>
                 ))}
-              {provider.retired && (
-                <Badge variant="secondary">
-                  <AdminMessage id={"retired"} />
-                </Badge>
-              )}
+              {provider.retired && <Badge variant="secondary">retired</Badge>}
             </li>
           )}
         </>
@@ -700,7 +660,6 @@ function PriceNode({ price, product }: { price: Price; product: Product }) {
 }
 
 function PriceActiveButton({ price }: { price: Price }) {
-  const { text } = useAdminUI()
   const { toast, toastApiError, adminMutations } = useAdminServices()
   const queryClient = useQueryClient()
   const setActive = useMutation(adminMutations.setPriceActive(queryClient))
@@ -716,18 +675,13 @@ function PriceActiveButton({ price }: { price: Price }) {
             active: price.archived,
             revision: price.revision,
           })
-          toast.success(
-            text(price.archived ? "Price restored" : "Price archived")
-          )
+          toast.success(price.archived ? "Price restored" : "Price archived")
         } catch (err) {
-          toastApiError(
-            err,
-            text(price.archived ? "Restore price" : "Archive price")
-          )
+          toastApiError(err, price.archived ? "Restore price" : "Archive price")
         }
       }}
     >
-      {text(price.archived ? "Restore" : "Archive")}
+      {price.archived ? "Restore" : "Archive"}
     </Button>
   )
 }
@@ -780,18 +734,15 @@ function CatalogYAML() {
   if (isError)
     return (
       <p role="alert" className="text-sm text-muted-foreground">
-        <AdminMessage id={"The catalog document could not be loaded."} />
+        The catalog document could not be loaded.
       </p>
     )
   if (!data) return <Skeleton className="h-40 w-full" />
   return (
     <div className="flex flex-col gap-2">
       <p className="text-sm text-muted-foreground">
-        <AdminMessage
-          id={
-            "The catalog as the document openrails catalog apply takes, live items first. Applying it changes nothing."
-          }
-        />
+        The catalog as the document openrails catalog apply takes, live items
+        first. Applying it changes nothing.
       </p>
       <pre
         data-testid="catalog-yaml"
@@ -819,7 +770,7 @@ function productFormValues(product?: Product) {
 function ProductDialog({ product }: { product?: Product }) {
   const { toast, toastApiError, adminMutations } = useAdminServices()
 
-  const { text: adminText, id: adminId } = useAdminUI()
+  const { id: adminId } = useAdminUI()
 
   const [open, setOpen] = React.useState(false)
   const queryClient = useQueryClient()
@@ -877,12 +828,11 @@ function ProductDialog({ product }: { product?: Product }) {
         render={
           product ? (
             <Button variant="ghost" size="xs">
-              <AdminMessage id={"Edit"} />
+              Edit
             </Button>
           ) : (
             <Button size="sm">
-              <HugeiconsIcon icon={Add01Icon} className="size-4" />
-              <AdminMessage id={" Product"} />
+              <HugeiconsIcon icon={Add01Icon} className="size-4" /> Product
             </Button>
           )
         }
@@ -891,11 +841,8 @@ function ProductDialog({ product }: { product?: Product }) {
         <DialogHeader>
           <DialogTitle>{product ? "Edit product" : "New product"}</DialogTitle>
           <DialogDescription>
-            <AdminMessage
-              id={
-                "A product is the thing a customer gets. You set what it costs afterwards, by adding a price to it."
-              }
-            />
+            A product is the thing a customer gets. You set what it costs
+            afterwards, by adding a price to it.
           </DialogDescription>
         </DialogHeader>
         <form
@@ -917,7 +864,7 @@ function ProductDialog({ product }: { product?: Product }) {
               >
                 {(field) => (
                   <Field
-                    label={adminText("Key")}
+                    label="Key"
                     id={"p-key"}
                     hint="A short name you use in your own code. It cannot be changed later."
                   >
@@ -928,7 +875,7 @@ function ProductDialog({ product }: { product?: Product }) {
                       onChange={(event) =>
                         field.handleChange(event.target.value)
                       }
-                      placeholder={adminText("premium-monthly")}
+                      placeholder="premium-monthly"
                       aria-invalid={field.state.meta.errors.length > 0}
                     />
                     <FormFieldErrors errors={field.state.meta.errors} />
@@ -945,7 +892,7 @@ function ProductDialog({ product }: { product?: Product }) {
             >
               {(field) => (
                 <Field
-                  label={adminText("Display name")}
+                  label="Display name"
                   id={"p-name"}
                   hint="What customers see on purchase and invoices."
                 >
@@ -962,7 +909,7 @@ function ProductDialog({ product }: { product?: Product }) {
             </form.Field>
             <form.Field name="description">
               {(field) => (
-                <Field label={adminText("Description")} id={"p-desc"}>
+                <Field label="Description" id={"p-desc"}>
                   <Input
                     id={adminId("p-desc")}
                     value={field.state.value}
@@ -976,7 +923,7 @@ function ProductDialog({ product }: { product?: Product }) {
               <form.Field name="tierGroup">
                 {(field) => (
                   <Field
-                    label={adminText("Tier group")}
+                    label="Tier group"
                     id={"p-tg"}
                     hint="Products in one group are upgrades of each other. Leave empty if this stands alone."
                   >
@@ -997,7 +944,7 @@ function ProductDialog({ product }: { product?: Product }) {
               >
                 {(field) => (
                   <Field
-                    label={adminText("Tier rank")}
+                    label="Tier rank"
                     id={"p-tr"}
                     hint="Higher rank means a higher tier in the group."
                   >
@@ -1020,7 +967,7 @@ function ProductDialog({ product }: { product?: Product }) {
             <form.Field name="entitlements">
               {(field) => (
                 <Field
-                  label={adminText("Entitlements")}
+                  label="Entitlements"
                   id={"p-ents"}
                   hint="The access names your product checks. Separate several with commas."
                 >
@@ -1029,7 +976,7 @@ function ProductDialog({ product }: { product?: Product }) {
                     value={field.state.value}
                     onBlur={field.handleBlur}
                     onChange={(event) => field.handleChange(event.target.value)}
-                    placeholder={adminText("premium, downloads")}
+                    placeholder="premium, downloads"
                   />
                 </Field>
               )}
@@ -1053,7 +1000,7 @@ function ProductDialog({ product }: { product?: Product }) {
                     disabled={isSubmitting}
                     onClick={() => setOpen(false)}
                   >
-                    <AdminMessage id={"Cancel"} />
+                    Cancel
                   </Button>
                   <Button
                     type="submit"
@@ -1097,7 +1044,7 @@ const priceFormValues = {
 function PriceDialog({ product }: { product: Product }) {
   const { toast, toastApiError, adminMutations } = useAdminServices()
 
-  const { text: adminText, id: adminId } = useAdminUI()
+  const { id: adminId } = useAdminUI()
 
   const [open, setOpen] = React.useState(false)
   const queryClient = useQueryClient()
@@ -1149,22 +1096,16 @@ function PriceDialog({ product }: { product: Product }) {
         render={
           <Button variant="ghost" size="xs">
             <HugeiconsIcon icon={Add01Icon} className="size-3" />
-            <AdminMessage id={"Add price"} />
+            Add price
           </Button>
         }
       />
       <DialogContent className={DIALOG_FORM}>
         <DialogHeader>
-          <DialogTitle>
-            <AdminMessage id={"New price for "} />
-            {product.display_name}
-          </DialogTitle>
+          <DialogTitle>New price for {product.display_name}</DialogTitle>
           <DialogDescription>
-            <AdminMessage
-              id={
-                "These terms cannot be changed later. To charge a different amount, create another price and archive this one."
-              }
-            />
+            These terms cannot be changed later. To charge a different amount,
+            create another price and archive this one.
           </DialogDescription>
         </DialogHeader>
         <form
@@ -1180,7 +1121,7 @@ function PriceDialog({ product }: { product: Product }) {
                 under one label — two labelled columns pull apart whenever the
                 hint wraps. */}
             <Field
-              label={adminText("Amount")}
+              label="Amount"
               id={"pr-amount"}
               hint="Enter it the way you would write it, such as 19.90."
             >
@@ -1230,7 +1171,7 @@ function PriceDialog({ product }: { product: Product }) {
                   {(field) => (
                     <Input
                       id={adminId("pr-cur")}
-                      aria-label={adminText("Currency")}
+                      aria-label="Currency"
                       className="w-24"
                       // Registered currency codes are normalized to uppercase.
                       value={field.state.value}
@@ -1239,7 +1180,7 @@ function PriceDialog({ product }: { product: Product }) {
                       )}
                       autoCapitalize="characters"
                       spellCheck={false}
-                      placeholder={adminText("USD")}
+                      placeholder="USD"
                       onBlur={field.handleBlur}
                       onChange={(event) =>
                         field.handleChange(event.target.value.toUpperCase())
@@ -1255,13 +1196,13 @@ function PriceDialog({ product }: { product: Product }) {
             >
               {(field) => (
                 <Field
-                  label={adminText("Access duration")}
+                  label="Access duration"
                   id={"pr-dur"}
                   hint="Such as 30 days, 1 week or 12 hours. Leave it empty for access that never expires."
                 >
                   <Input
                     id={adminId("pr-dur")}
-                    placeholder={adminText("Never expires")}
+                    placeholder="Never expires"
                     value={field.state.value}
                     onBlur={field.handleBlur}
                     onChange={(event) => field.handleChange(event.target.value)}
@@ -1279,7 +1220,7 @@ function PriceDialog({ product }: { product: Product }) {
                 <div className="grid gap-3 rounded-md border p-3">
                   <div className="flex items-center justify-between gap-4">
                     <Label htmlFor={adminId("pr-renew")}>
-                      <AdminMessage id={"Recurring billing"} />
+                      Recurring billing
                     </Label>
                     <Switch
                       id={adminId("pr-renew")}
@@ -1291,7 +1232,7 @@ function PriceDialog({ product }: { product: Product }) {
                   </div>
                   {field.state.value ? (
                     <Field
-                      label={adminText("Billing interval")}
+                      label="Billing interval"
                       id={"pr-billing"}
                       hint="Use 30 days for a fixed interval, or 1 month to keep the original billing day (UTC)."
                     >
@@ -1309,7 +1250,7 @@ function PriceDialog({ product }: { product: Product }) {
                     </Field>
                   ) : (
                     <p className="text-xs text-muted-foreground">
-                      <AdminMessage id={"One-time payment."} />
+                      One-time payment.
                     </p>
                   )}
                 </div>
@@ -1322,7 +1263,7 @@ function PriceDialog({ product }: { product: Product }) {
               variant="outline"
               onClick={() => handleOpenChange(false)}
             >
-              <AdminMessage id={"Cancel"} />
+              Cancel
             </Button>
             <form.Subscribe
               selector={(state) =>

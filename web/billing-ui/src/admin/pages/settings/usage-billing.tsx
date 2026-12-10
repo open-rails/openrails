@@ -1,4 +1,4 @@
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
+import { useAdminUI } from "#orba/ui-context"
 import { useAdminServices } from "#orba/context"
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
@@ -62,11 +62,8 @@ export function useUsageBillingShown(): boolean {
 // default credit limit per currency.
 export function UsageBillingTab() {
   const { adminQueries } = useAdminServices()
-  const { text } = useAdminUI()
   const edits = useMerchantConfigEdits()
-  const { data: configuration } = useQuery(
-    adminQueries.merchantConfiguration()
-  )
+  const { data: configuration } = useQuery(adminQueries.merchantConfiguration())
   const [editing, setEditing] = React.useState<UsageBillingCurrency>()
   if (!configuration) return null
   const currencies = configuration.usage_billing?.currencies ?? []
@@ -74,20 +71,15 @@ export function UsageBillingTab() {
     <div className="grid gap-8">
       <section className="grid gap-3" data-section="default-credit-limit">
         <div className="grid gap-1">
-          <h2 className="text-base font-semibold">
-            <AdminMessage id={"Default credit limit"} />
-          </h2>
+          <h2 className="text-base font-semibold">Default credit limit</h2>
           <p className="text-sm text-muted-foreground">
-            <AdminMessage
-              id={
-                "The unpaid usage a customer may run up in each currency, unless its own limit is set on its page."
-              }
-            />
+            The unpaid usage a customer may run up in each currency, unless its
+            own limit is set on its page.
           </p>
         </div>
         {!currencies.length ? (
           <p className="text-sm text-muted-foreground">
-            <AdminMessage id={"No currency is set for usage billing."} />
+            No currency is set for usage billing.
           </p>
         ) : (
           <Table>
@@ -103,7 +95,7 @@ export function UsageBillingTab() {
                   "",
                 ].map((h, i) => (
                   <TableHead key={i} className="text-muted-foreground">
-                    {h && text(h)}
+                    {h && h}
                   </TableHead>
                 ))}
               </TableRow>
@@ -123,12 +115,12 @@ export function UsageBillingTab() {
                     <TableCell className="tabular-nums">
                       {c.collection_threshold != null
                         ? formatSummaryAmount(c.collection_threshold, code)
-                        : text("The credit limit")}
+                        : "The credit limit"}
                     </TableCell>
                     <TableCell className="tabular-nums">
                       {c.delinquency_floor != null
                         ? formatSummaryAmount(c.delinquency_floor, code)
-                        : text("One unit")}
+                        : "One unit"}
                     </TableCell>
                     <TableCell className="tabular-nums">
                       {c.delinquency_grace_days ?? 14}
@@ -140,7 +132,7 @@ export function UsageBillingTab() {
                           variant="outline"
                           onClick={() => setEditing(c)}
                         >
-                          <AdminMessage id={"Edit"} />
+                          Edit
                         </Button>
                       )}
                     </TableCell>
@@ -152,9 +144,8 @@ export function UsageBillingTab() {
         )}
         {configuration.usage_billing && (
           <p className="text-sm text-muted-foreground">
-            <AdminMessage id={"Usage is invoiced on day "} />
-            {configuration.usage_billing.billing_day}
-            <AdminMessage id={" of the month."} />
+            Usage is invoiced on day {configuration.usage_billing.billing_day}{" "}
+            of the month.
           </p>
         )}
       </section>
@@ -181,7 +172,7 @@ function CreditLimitDialog({
   currency: UsageBillingCurrency
   close: () => void
 }) {
-  const { text, id: adminId } = useAdminUI()
+  const { id: adminId } = useAdminUI()
   const edit = useConfigurationEdit(configuration)
   const code = currency.currency.toUpperCase()
   const scale = currencyScale(code)
@@ -200,11 +191,13 @@ function CreditLimitDialog({
         usage_billing: {
           ...usage,
           currencies: usage.currencies.map((c) =>
-            c.currency === currency.currency ? { ...c, credit_limit: parsed } : c
+            c.currency === currency.currency
+              ? { ...c, credit_limit: parsed }
+              : c
           ),
         },
       },
-      `${code} ${text("default credit limit saved")}`,
+      `${code} default credit limit saved`,
       "Edit default credit limit"
     )
     close()
@@ -213,23 +206,14 @@ function CreditLimitDialog({
     <Dialog open onOpenChange={(open) => !open && close()}>
       <DialogContent className={DIALOG_FORM}>
         <DialogHeader>
-          <DialogTitle>
-            {code} <AdminMessage id={"default credit limit"} />
-          </DialogTitle>
+          <DialogTitle>{code} default credit limit</DialogTitle>
           <DialogDescription>
-            <AdminMessage id={"Now "} />
-            {formatSummaryAmount(currency.credit_limit, code)}
-            <AdminMessage
-              id={
-                ". A customer whose own limit is set keeps it."
-              }
-            />
+            Now {formatSummaryAmount(currency.credit_limit, code)}. A customer
+            whose own limit is set keeps it.
           </DialogDescription>
         </DialogHeader>
         <div className="grid gap-1.5">
-          <Label htmlFor={adminId("default-credit-limit")}>
-            <AdminMessage id={"Credit limit"} />
-          </Label>
+          <Label htmlFor={adminId("default-credit-limit")}>Credit limit</Label>
           <Input
             id={adminId("default-credit-limit")}
             inputMode="decimal"
@@ -239,10 +223,10 @@ function CreditLimitDialog({
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={close}>
-            <AdminMessage id={"Cancel"} />
+            Cancel
           </Button>
           <Button disabled={!valid} onClick={() => void save()}>
-            <AdminMessage id={"Save"} />
+            Save
           </Button>
         </DialogFooter>
       </DialogContent>

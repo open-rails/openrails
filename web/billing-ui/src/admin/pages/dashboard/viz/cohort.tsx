@@ -1,6 +1,5 @@
 // Heat-grid visualizations: Cohort retention heatmap and 2-dimension Matrix,
 // sharing sticky-column heat-grid layout and cell shading.
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
 import * as React from "react"
 
 import { Tabs, TabsList, TabsTrigger } from "#orba/components/ui/tabs"
@@ -169,7 +168,6 @@ export function CohortViz({
   currency?: string
   products?: ShownProduct[]
 }) {
-  const { text: adminText } = useAdminUI()
   const [basis, setBasis] = React.useState("subscribers")
   const idx = indexColumns(result.columns)
   const primary = idx.measures[0]
@@ -178,7 +176,7 @@ export function CohortViz({
   const monthAt = at("months_since_start")
   const basisAt = at("basis")
   if (!primary || cohortAt < 0 || monthAt < 0)
-    return <Empty label={adminText("Group by cohort and months since start")} />
+    return <Empty label="Group by cohort and months since start" />
   const product = productDim(idx.dims)
   const grids = new Map<
     string,
@@ -199,8 +197,8 @@ export function CohortViz({
   const drawn = productOrder([...grids.values()], (g) => g.product, products)
   const ktMonth = knownThroughMonthIndex(result.known_through, result.timezone)
   const gatedTitle = result.known_through
-    ? `${adminText("Data through ")}${formatKnownThroughDate(result.known_through, result.timezone)}`
-    : adminText("Awaiting provider history")
+    ? `Data through ${formatKnownThroughDate(result.known_through, result.timezone)}`
+    : "Awaiting provider history"
   const hasUndated = undatedPSPs(result).length > 0
   return (
     <div
@@ -211,7 +209,7 @@ export function CohortViz({
         <Tabs value={basis} onValueChange={(v) => setBasis(String(v))}>
           <TabsList className="h-7">
             <TabsTrigger value="subscribers" className="px-2 text-xs">
-              <AdminMessage id={"Customers"} />
+              Customers
             </TabsTrigger>
             <TabsTrigger value="mrr" className="px-2 text-xs">
               MRR
@@ -221,11 +219,11 @@ export function CohortViz({
       ) : null}
       {drawn.length === 0 ? (
         <Empty
-          label={adminText(
+          label={
             ktMonth !== null || hasUndated
               ? "Awaiting provider history"
               : "no data in range"
-          )}
+          }
         />
       ) : (
         <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto">
@@ -251,7 +249,7 @@ export function CohortViz({
             )
             const columns = Array.from({ length: span }, (_, n) => ({
               key: String(n),
-              label: n === 0 ? adminText("Month 0") : `+${n}`,
+              label: n === 0 ? "Month 0" : `+${n}`,
             }))
             let knownCount = 0
             let gatedCount = 0
@@ -305,19 +303,15 @@ export function CohortViz({
                 ) : null}
                 {knownCount === 0 ? (
                   <Empty
-                    label={adminText(
+                    label={
                       gatedCount > 0 || hasUndated || ktMonth !== null
                         ? "Awaiting provider history"
                         : "no data in range"
-                    )}
+                    }
                   />
                 ) : (
                   <div className="overflow-x-auto">
-                    <HeatGrid
-                      corner={<AdminMessage id={"Cohort"} />}
-                      columns={columns}
-                      rows={rows}
-                    />
+                    <HeatGrid corner="Cohort" columns={columns} rows={rows} />
                   </div>
                 )}
               </section>
@@ -336,15 +330,13 @@ export function MatrixViz({
   result: MetricsResult
   currency?: string
 }) {
-  const { text: adminText } = useAdminUI()
   const units = useUnits()
   const idx = indexColumns(result.columns)
   const [rowDim, colDim] = idx.dims.filter((d) => d.name !== "currency")
   const primary = idx.measures[0]
   if (!primary || !rowDim || !colDim)
-    return <Empty label={adminText("Group by two dimensions")} />
-  if (result.rows.length === 0)
-    return <Empty label={adminText("No data in range")} />
+    return <Empty label="Group by two dimensions" />
+  if (result.rows.length === 0) return <Empty label="No data in range" />
   const cellStr = (r: MetricsResult["rows"][number], at: number) =>
     String(r[at] ?? "")
   const rowKeys = [

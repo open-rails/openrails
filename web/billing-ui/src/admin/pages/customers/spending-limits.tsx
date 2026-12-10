@@ -1,4 +1,3 @@
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
 import { useAdminServices } from "#orba/context"
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
@@ -48,7 +47,6 @@ import type { Customer } from "#orck/wire"
 export function SpendingLimits({ customer }: { customer: Customer }) {
   const { adminQueries, adminMutations, queryKeys, toast, toastApiError } =
     useAdminServices()
-  const { text } = useAdminUI()
   const sells = useCatalogSells()
   const config = useMerchantConfig()
   const canUpdate = useAdminUpdates()
@@ -121,9 +119,7 @@ export function SpendingLimits({ customer }: { customer: Customer }) {
       setAmount("")
       setReason("")
       toast.success(
-        text(
-          inherit ? "Credit limit back to the default" : "Credit limit updated"
-        )
+        inherit ? "Credit limit back to the default" : "Credit limit updated"
       )
     } catch (err) {
       toastApiError(err, "Set credit limit")
@@ -133,23 +129,16 @@ export function SpendingLimits({ customer }: { customer: Customer }) {
   return (
     <Card data-section="spending-limits">
       <CardHeader>
-        <CardTitle className="text-sm">
-          <AdminMessage id={"Spending limits"} />
-        </CardTitle>
+        <CardTitle className="text-sm">Spending limits</CardTitle>
       </CardHeader>
       <CardContent className="grid gap-4">
         <p className="text-xs text-muted-foreground">
-          <AdminMessage
-            id={
-              "The credit limit is how much unpaid usage the customer may run up. Products grant entitlements that raise metered allowances."
-            }
-          />
+          The credit limit is how much unpaid usage the customer may run up.
+          Products grant entitlements that raise metered allowances.
         </p>
         {suspension && (
           <p className="text-sm" data-section="usage-suspension">
-            <span className="font-medium">
-              <AdminMessage id={"Usage suspended"} />
-            </span>{" "}
+            <span className="font-medium">Usage suspended</span>{" "}
             {formatDay(suspension.suspended_at)}: {suspension.reason}
           </p>
         )}
@@ -159,7 +148,7 @@ export function SpendingLimits({ customer }: { customer: Customer }) {
               <TableRow className="hover:bg-transparent">
                 {["Limit", "Own amount"].map((h) => (
                   <TableHead key={h} className="text-muted-foreground">
-                    {text(h)}
+                    {h}
                   </TableHead>
                 ))}
               </TableRow>
@@ -181,7 +170,7 @@ export function SpendingLimits({ customer }: { customer: Customer }) {
                 {["Currency", "Credit limit", "Net paid", "First paid"].map(
                   (h) => (
                     <TableHead key={h} className="text-muted-foreground">
-                      {text(h)}
+                      {h}
                     </TableHead>
                   )
                 )}
@@ -199,7 +188,7 @@ export function SpendingLimits({ customer }: { customer: Customer }) {
                     <TableCell className="tabular-nums">
                       {limit && isPositiveDecimal(limit.amount)
                         ? formatSummaryAmount(limit.amount, code)
-                        : text("None")}
+                        : "None"}
                     </TableCell>
                     <TableCell className="tabular-nums">
                       {formatSummaryAmount(
@@ -236,7 +225,7 @@ export function SpendingLimits({ customer }: { customer: Customer }) {
             >
               <SelectTrigger
                 className="w-28"
-                aria-label={text("Credit limit currency")}
+                aria-label="Credit limit currency"
               >
                 <SelectValue />
               </SelectTrigger>
@@ -254,14 +243,14 @@ export function SpendingLimits({ customer }: { customer: Customer }) {
               step="any"
               min="0"
               placeholder="0.00"
-              aria-label={text("New credit limit")}
+              aria-label="New credit limit"
               value={amount}
               onChange={(event) => setAmount(event.target.value)}
             />
             <Input
               className="w-56"
-              placeholder={text("Why")}
-              aria-label={text("Why the limit changes")}
+              placeholder="Why"
+              aria-label="Why the limit changes"
               value={reason}
               onChange={(event) => setReason(event.target.value)}
             />
@@ -270,7 +259,7 @@ export function SpendingLimits({ customer }: { customer: Customer }) {
               variant="outline"
               disabled={!valid || setLimit.isPending}
             >
-              {text(setLimit.isPending ? "Saving…" : "Set credit limit")}
+              {setLimit.isPending ? "Saving…" : "Set credit limit"}
             </Button>
             {own(chosen) && (
               <Button
@@ -279,11 +268,11 @@ export function SpendingLimits({ customer }: { customer: Customer }) {
                 disabled={setLimit.isPending || reason.trim() === ""}
                 onClick={() => void save({ amount: "0", inherit: true })}
               >
-                <AdminMessage id={"Use the default"} />
+                Use the default
               </Button>
             )}
             <span className="text-xs text-muted-foreground">
-              <AdminMessage id={"0 turns credit off."} />
+              0 turns credit off.
             </span>
           </form>
         )}
@@ -293,7 +282,7 @@ export function SpendingLimits({ customer }: { customer: Customer }) {
               <TableRow className="hover:bg-transparent">
                 {["When", "Who", "Why", "What"].map((h) => (
                   <TableHead key={h} className="text-muted-foreground">
-                    {text(h)}
+                    {h}
                   </TableHead>
                 ))}
               </TableRow>

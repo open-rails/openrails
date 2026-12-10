@@ -1,4 +1,4 @@
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
+import { useAdminUI } from "#orba/ui-context"
 import { useAdminServices } from "#orba/context"
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
@@ -116,29 +116,28 @@ export function termsText(terms: ProviderCatalogTerms | null, rail?: string) {
 
 // ProgressText says where the import's job is.
 export function ProgressText({ imp }: { imp: PSPImport }) {
-  const { text } = useAdminUI()
   const p = importProgress(imp)
   switch (p.phase) {
     case "reading":
-      return <>{text("Reading roster")}</>
+      return <>Reading roster</>
     case "history":
       return (
         <>
-          {text("History through ")}
+          {"History through "}
           {formatDate(p.through)}
           {p.percent !== undefined && ` (${p.percent}%)`}
         </>
       )
     case "linking":
-      return <>{text("Linking")}</>
+      return <>Linking</>
     case "landing":
-      return <>{text("Landing")}</>
+      return <>Landing</>
     case "pulled":
-      return <>{text("Pulled: ready to apply")}</>
+      return <>Pulled: ready to apply</>
     case "applied":
-      return <>{text("Applied")}</>
+      return <>Applied</>
     case "failed":
-      return <>{imp.error ?? text("Failed")}</>
+      return <>{imp.error ?? "Failed"}</>
   }
 }
 
@@ -176,11 +175,10 @@ export function ReadNowDialog({
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className={DIALOG_FORM}>
         <DialogHeader>
-          <DialogTitle>
-            <AdminMessage id="Read now" />
-          </DialogTitle>
+          <DialogTitle>Read now</DialogTitle>
           <DialogDescription>
-            <AdminMessage id="Reads the provider read-only. Verified facts and local updates are recorded; any external provider writes wait in Provider Outbox." />
+            Reads the provider read-only. Verified facts and local updates are
+            recorded; any external provider writes wait in Provider Outbox.
           </DialogDescription>
         </DialogHeader>
         <ReadNowForm psp={initial} onClose={onClose} />
@@ -196,7 +194,7 @@ export function ReadNowForm({
   psp?: string
   onClose: () => void
 }) {
-  const { text: adminText, id: adminId } = useAdminUI()
+  const { id: adminId } = useAdminUI()
   const { importQueries, importMutations, toast, toastApiError } =
     useAdminServices()
   const queryClient = useQueryClient()
@@ -247,7 +245,7 @@ export function ReadNowForm({
           psp: { id: chosen },
           history_since: historySince(history, date),
         })
-        toast.success(adminText("Pull started"))
+        toast.success("Pull started")
         onClose()
         navigate(`/data/provider-imports/${imp.id}`)
         return
@@ -265,49 +263,39 @@ export function ReadNowForm({
       )
       toast.success(
         mode === "window"
-          ? adminText("Reading the window's transactions")
-          : `${queued.subscriptions} ${adminText("subscriptions queued for a read")}`
+          ? "Reading the window's transactions"
+          : `${queued.subscriptions} subscriptions queued for a read`
       )
       onClose()
     } catch (err) {
-      toastApiError(err, adminText("Read now"))
+      toastApiError(err, "Read now")
     }
   }
   return (
     <>
       <div className="grid gap-1.5">
-        <Label htmlFor={adminId("read-mode")}>
-          <AdminMessage id="What to read" />
-        </Label>
+        <Label htmlFor={adminId("read-mode")}>What to read</Label>
         <select
           id={adminId("read-mode")}
           className={selectClass}
           value={mode}
           onChange={(e) => setMode(e.target.value as ReadMode)}
         >
-          <option value="account">{adminText("The whole account")}</option>
-          <option value="window">
-            {adminText("A window of transactions")}
-          </option>
-          <option value="chosen">
-            {adminText("Chosen subscriptions or customers")}
-          </option>
+          <option value="account">The whole account</option>
+          <option value="window">A window of transactions</option>
+          <option value="chosen">Chosen subscriptions or customers</option>
         </select>
       </div>
       <div className="grid gap-1.5">
-        <Label htmlFor={adminId("pull-psp")}>
-          <AdminMessage id="PSP" />
-        </Label>
+        <Label htmlFor={adminId("pull-psp")}>PSP</Label>
         {pspsQuery.error ? (
           <p role="alert" className="text-sm text-destructive">
-            {adminText(errorText(pspsQuery.error).text)}
+            {errorText(pspsQuery.error).text}
           </p>
         ) : pspsLoading ? (
           <div className="grid gap-1.5" role="status" data-skeleton="psps">
             <Skeleton className="h-8 w-full" />
-            <p className="text-sm text-muted-foreground">
-              <AdminMessage id="Loading…" />
-            </p>
+            <p className="text-sm text-muted-foreground">Loading…</p>
           </div>
         ) : (
           <>
@@ -325,7 +313,7 @@ export function ReadNowForm({
             </select>
             {!psps.length && (
               <p className="text-sm text-muted-foreground">
-                <AdminMessage id="No PSP of this merchant is read this way yet." />
+                No PSP of this merchant is read this way yet.
               </p>
             )}
           </>
@@ -334,9 +322,7 @@ export function ReadNowForm({
       {mode === "account" && (
         <>
           <div className="grid gap-1.5">
-            <Label htmlFor={adminId("pull-history")}>
-              <AdminMessage id="History since" />
-            </Label>
+            <Label htmlFor={adminId("pull-history")}>History since</Label>
             <select
               id={adminId("pull-history")}
               className={selectClass}
@@ -345,14 +331,14 @@ export function ReadNowForm({
             >
               {HISTORY.map((h) => (
                 <option key={h.value} value={h.value}>
-                  {adminText(h.label)}
+                  {h.label}
                 </option>
               ))}
             </select>
             {history === "date" && (
               <Input
                 type="date"
-                aria-label={adminText("History start date")}
+                aria-label="History start date"
                 value={date}
                 onChange={(e) => setDate(e.target.value)}
               />
@@ -360,7 +346,7 @@ export function ReadNowForm({
           </div>
           <div className="text-sm">
             <p className="text-muted-foreground">
-              <AdminMessage id="Links by the rules of this PSP's latest import:" />
+              Links by the rules of this PSP's latest import:
             </p>
             <ul className="list-disc pl-5">
               {(latest?.rules ?? [{ fact: "email", via: "directory" }]).map(
@@ -375,9 +361,7 @@ export function ReadNowForm({
       {mode === "window" && (
         <div className="grid grid-cols-2 gap-3">
           <div className="grid gap-1.5">
-            <Label htmlFor={adminId("read-from")}>
-              <AdminMessage id="From" />
-            </Label>
+            <Label htmlFor={adminId("read-from")}>From</Label>
             <Input
               id={adminId("read-from")}
               type="date"
@@ -386,9 +370,7 @@ export function ReadNowForm({
             />
           </div>
           <div className="grid gap-1.5">
-            <Label htmlFor={adminId("read-to")}>
-              <AdminMessage id="Through" />
-            </Label>
+            <Label htmlFor={adminId("read-to")}>Through</Label>
             <Input
               id={adminId("read-to")}
               type="date"
@@ -397,14 +379,15 @@ export function ReadNowForm({
             />
           </div>
           <p className="col-span-2 text-xs text-muted-foreground">
-            <AdminMessage id="At most 92 days; recording what was already recorded changes nothing." />
+            At most 92 days; recording what was already recorded changes
+            nothing.
           </p>
         </div>
       )}
       {mode === "chosen" && (
         <div className="grid gap-1.5">
           <Label htmlFor={adminId("read-ids")}>
-            <AdminMessage id="Subscription or customer ids" />
+            Subscription or customer ids
           </Label>
           <Textarea
             id={adminId("read-ids")}
@@ -413,19 +396,20 @@ export function ReadNowForm({
             onChange={(e) => setIds(e.target.value)}
           />
           <p className="text-xs text-muted-foreground">
-            <AdminMessage id="One per line, at most 100. A customer's subscriptions on this PSP are read." />
+            One per line, at most 100. A customer's subscriptions on this PSP
+            are read.
           </p>
         </div>
       )}
       <DialogFooter>
         <Button variant="outline" onClick={onClose}>
-          <AdminMessage id="Cancel" />
+          Cancel
         </Button>
         <Button
           disabled={!ready || create.isPending || read.isPending}
           onClick={() => void submit()}
         >
-          <AdminMessage id="Read now" />
+          Read now
         </Button>
       </DialogFooter>
     </>
@@ -451,11 +435,11 @@ export function Superseded({ by }: { by: PSPImport }) {
     <p
       role="status"
       data-testid="superseded"
-      className="rounded-md border border-held/40 bg-held-surface p-3 text-sm text-held"
+      className="border-held/40 bg-held-surface text-held rounded-md border p-3 text-sm"
     >
-      <AdminMessage id="A newer import of this PSP supersedes this one: link and apply " />
+      A newer import of this PSP supersedes this one: link and apply{" "}
       <Link className="underline" to={`/data/provider-imports/${by.id}`}>
-        <AdminMessage id="that import" />
+        that import
       </Link>
       .
     </p>

@@ -1,4 +1,4 @@
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
+import { useAdminUI } from "#orba/ui-context"
 import { STAT_TILES_4 } from "#orba/lib/tile-grids"
 import { useAdminServices } from "#orba/context"
 import * as React from "react"
@@ -100,16 +100,19 @@ function PendingActionsView() {
     <div className="flex flex-col gap-4">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">
-          <AdminMessage id="Provider Outbox" />
+          Provider Outbox
         </h1>
         <p className="text-sm text-muted-foreground">
-          <AdminMessage id="Queued outbound PSP writes (charges, provider cancels and deletes, refunds) and held customer notices waiting on writes posture, destructive_armed, or manual approval. Verified local state updates apply automatically; future-day dunning lives under " />
+          Queued outbound PSP writes (charges, provider cancels and deletes,
+          refunds) and held customer notices waiting on writes posture,
+          destructive_armed, or manual approval. Verified local state updates
+          apply automatically; future-day dunning lives under{" "}
           {canReadSupport ? (
             <Link className="underline" to="/subscriptions/dunning">
-              <AdminMessage id="Subscriptions › Dunning" />
+              Subscriptions › Dunning
             </Link>
           ) : (
-            <AdminMessage id="Subscriptions › Dunning" />
+            "Subscriptions › Dunning"
           )}
           {"."}
         </p>
@@ -127,14 +130,11 @@ function PendingActionsView() {
 }
 
 function Controls({ controls }: { controls: PendingActionControls }) {
-  const { text } = useAdminUI()
   const tone = (ok: boolean) => (ok ? openTone : heldTone)
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-sm">
-          <AdminMessage id="Controls now" />
-        </CardTitle>
+        <CardTitle className="text-sm">Controls now</CardTitle>
       </CardHeader>
       <CardContent className="grid gap-2 text-sm">
         <div className="flex flex-wrap gap-2">
@@ -142,30 +142,34 @@ function Controls({ controls }: { controls: PendingActionControls }) {
             variant="secondary"
             className={tone(controls.writes === "full")}
           >
-            {text("Writes")}: {text(controls.writes)}
+            Writes: {controls.writes}
           </Badge>
           <Badge
             variant="secondary"
             className={tone(controls.destructive_armed)}
           >
-            {text("Destructive actions")}:{" "}
-            {text(controls.destructive_armed ? "armed" : "disarmed")}
+            Destructive actions:{" "}
+            {controls.destructive_armed ? "armed" : "disarmed"}
           </Badge>
           <Badge variant="secondary" className={tone(controls.book_armed)}>
-            {text("Book")}: {text(controls.book_armed ? "armed" : "disarmed")}
+            Book: {controls.book_armed ? "armed" : "disarmed"}
           </Badge>
         </div>
         <p className="text-muted-foreground">
-          <AdminMessage id="Every queued outbound write re-checks live provider and billing state before sending and self-cancels if state moved." />
+          Every queued outbound write re-checks live provider and billing state
+          before sending and self-cancels if state moved.
         </p>
         {!controls.book_armed && (
           <p className="text-held">
-            <AdminMessage id="This database is a disarmed copy of the billing book. No outbound write runs until the book is armed." />
+            This database is a disarmed copy of the billing book. No outbound
+            write runs until the book is armed.
           </p>
         )}
         {controls.writes === "readonly" && (
           <p className="text-held">
-            <AdminMessage id="No outbound PSP write or customer notice sends under readonly writes. Pre-approvals stay parked until writes are raised to limited or full. Discard works now." />
+            No outbound PSP write or customer notice sends under readonly
+            writes. Pre-approvals stay parked until writes are raised to limited
+            or full. Discard works now.
           </p>
         )}
       </CardContent>
@@ -188,7 +192,7 @@ function PendingActionsSection({
   canManage: boolean
   psp: (id: string | null) => string
 }) {
-  const { text, id: adminId } = useAdminUI()
+  const { id: adminId } = useAdminUI()
   const { adminMutations } = useAdminServices()
   const queryClient = useQueryClient()
 
@@ -220,7 +224,9 @@ function PendingActionsSection({
     () =>
       CATEGORY_ORDER.filter(
         (c) =>
-          PRIMARY_CATEGORIES.includes(c) || (counts[c] ?? 0) > 0 || category === c
+          PRIMARY_CATEGORIES.includes(c) ||
+          (counts[c] ?? 0) > 0 ||
+          category === c
       ),
     [counts, category]
   )
@@ -305,12 +311,10 @@ function PendingActionsSection({
         )
       } else if (modal === "discard") {
         const res = await discardMutation.mutateAsync({
-          items: discardableSelected
-            .slice(0, MAX_BATCH_ITEMS)
-            .map((it) => ({
-              id: it.id,
-              source: it.source,
-            })),
+          items: discardableSelected.slice(0, MAX_BATCH_ITEMS).map((it) => ({
+            id: it.id,
+            source: it.source,
+          })),
           reason: trimmed,
         })
         setFeedback(
@@ -320,7 +324,7 @@ function PendingActionsSection({
       setSelected(new Set())
       setModal(null)
     } catch (err) {
-      setActionError(text(errorText(err).text))
+      setActionError(errorText(err).text)
     }
   }
 
@@ -335,7 +339,7 @@ function PendingActionsSection({
     <section className="flex flex-col gap-3">
       {pending && (
         <p className="text-xs text-muted-foreground">
-          <AdminMessage id="Nothing here has been sent to a provider. As of " />
+          Nothing here has been sent to a provider. As of{" "}
           {formatDate(pending.at)}.
         </p>
       )}
@@ -346,7 +350,7 @@ function PendingActionsSection({
             <Card key={`${t.category}-${t.currency ?? ""}`}>
               <CardHeader className="pb-1">
                 <CardTitle className="text-xs font-medium text-muted-foreground">
-                  {text(CATEGORIES[t.category])}
+                  {CATEGORIES[t.category]}
                   {t.currency ? ` · ${t.currency}` : ""}
                 </CardTitle>
               </CardHeader>
@@ -369,12 +373,10 @@ function PendingActionsSection({
           onValueChange={(v) => setCategory(v as "all" | Category)}
         >
           <TabsList className="h-auto flex-wrap">
-            <TabsTrigger value="all">
-              {text("All categories")} ({counts.all})
-            </TabsTrigger>
+            <TabsTrigger value="all">All categories ({counts.all})</TabsTrigger>
             {visibleCategories.map((c) => (
               <TabsTrigger key={c} value={c}>
-                {text(CATEGORIES[c])} ({counts[c] ?? 0})
+                {CATEGORIES[c]} ({counts[c] ?? 0})
               </TabsTrigger>
             ))}
           </TabsList>
@@ -388,7 +390,7 @@ function PendingActionsSection({
               disabled={approvableSelected.length === 0 || submitting}
               onClick={() => openModal("approve")}
             >
-              {text("Approve selected")} ({approvableSelected.length})
+              Approve selected ({approvableSelected.length})
             </Button>
             <Button
               size="sm"
@@ -396,7 +398,7 @@ function PendingActionsSection({
               disabled={discardableSelected.length === 0 || submitting}
               onClick={() => openModal("discard")}
             >
-              {text("Discard selected")} ({discardableSelected.length})
+              Discard selected ({discardableSelected.length})
             </Button>
             <Button
               size="sm"
@@ -404,14 +406,14 @@ function PendingActionsSection({
               disabled={submitting}
               onClick={() => setSelected(new Set())}
             >
-              <AdminMessage id="Clear selection" />
+              Clear selection
             </Button>
           </div>
         )}
       </div>
 
       {feedback && (
-        <p role="status" className="text-sm text-settled">
+        <p role="status" className="text-settled text-sm">
           {feedback}
         </p>
       )}
@@ -423,19 +425,17 @@ function PendingActionsSection({
 
       {error ? (
         <p role="alert" className="text-sm text-destructive">
-          {text(errorText(error).text)}
+          {errorText(error).text}
         </p>
       ) : loading ? (
         <p role="status" className="text-sm text-muted-foreground">
-          <AdminMessage id="Loading…" />
+          Loading…
         </p>
       ) : !items.length ? (
         <p className="text-sm text-muted-foreground">
-          {category === "all" ? (
-            <AdminMessage id="No outbound provider writes or held notices are queued." />
-          ) : (
-            <AdminMessage id="No queued items in this category." />
-          )}
+          {category === "all"
+            ? "No outbound provider writes or held notices are queued."
+            : "No queued items in this category."}
         </p>
       ) : (
         <div className="overflow-x-auto rounded-md border">
@@ -446,7 +446,7 @@ function PendingActionsSection({
                   <TableHead className="w-8">
                     <input
                       type="checkbox"
-                      aria-label={text("Select all visible")}
+                      aria-label="Select all visible"
                       checked={allVisibleSelected}
                       disabled={visibleSelectable.length === 0}
                       onChange={toggleAllVisible}
@@ -466,7 +466,7 @@ function PendingActionsSection({
                   "Blockers",
                 ].map((h) => (
                   <TableHead key={h} className="text-muted-foreground">
-                    {text(h)}
+                    {h}
                   </TableHead>
                 ))}
               </TableRow>
@@ -481,7 +481,7 @@ function PendingActionsSection({
                       <TableCell>
                         <input
                           type="checkbox"
-                          aria-label={text("Select item")}
+                          aria-label="Select item"
                           checked={selected.has(key)}
                           disabled={!selectable}
                           onChange={() => toggleItem(key)}
@@ -500,11 +500,11 @@ function PendingActionsSection({
                     <TableCell className="whitespace-nowrap">
                       <div className="flex flex-wrap gap-1">
                         <Badge variant="secondary">
-                          {text(statusLabel(it.status))}
+                          {statusLabel(it.status)}
                         </Badge>
                         {it.approved && (
                           <Badge variant="secondary" className={openTone}>
-                            {text("Preapproved")}
+                            Preapproved
                           </Badge>
                         )}
                       </div>
@@ -554,34 +554,26 @@ function PendingActionsSection({
         <DialogContent>
           <DialogHeader>
             <DialogTitle>
-              {modal === "approve" ? (
-                <AdminMessage id="Approve outbox actions" />
-              ) : (
-                <AdminMessage id="Discard outbox items" />
-              )}
+              {modal === "approve"
+                ? "Approve outbox actions"
+                : "Discard outbox items"}
             </DialogTitle>
             <DialogDescription>
-              {modal === "approve" ? (
-                readOnly ? (
-                  <AdminMessage id="No outbound PSP write or customer notice sends under readonly writes. Pre-approvals stay parked until writes are raised to limited or full. Discard works now." />
-                ) : (
-                  <AdminMessage id="Every queued outbound write re-checks live provider and billing state before sending and self-cancels if state moved." />
-                )
-              ) : (
-                <AdminMessage id="Discarding permanently cancels unsent queued writes or held customer notices and prevents them from re-queuing." />
-              )}
+              {modal === "approve"
+                ? readOnly
+                  ? "No outbound PSP write or customer notice sends under readonly writes. Pre-approvals stay parked until writes are raised to limited or full. Discard works now."
+                  : "Every queued outbound write re-checks live provider and billing state before sending and self-cancels if state moved."
+                : "Discarding permanently cancels unsent queued writes or held customer notices and prevents them from re-queuing."}
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={submitModal} className="grid gap-4">
             <div className="grid gap-2">
-              <Label htmlFor={adminId("pending-actions-reason")}>
-                <AdminMessage id="Reason" />
-              </Label>
+              <Label htmlFor={adminId("pending-actions-reason")}>Reason</Label>
               <Textarea
                 id={adminId("pending-actions-reason")}
                 value={reason}
                 onChange={(e) => setReason(e.target.value)}
-                placeholder={text("Explain why you are taking this action")}
+                placeholder="Explain why you are taking this action"
                 required
                 rows={3}
               />
@@ -597,11 +589,13 @@ function PendingActionsSection({
                     className="mt-0.5"
                   />
                   <span>
-                    <AdminMessage id="Confirm single-action destructive admission for selected destructive items" />
+                    Confirm single-action destructive admission for selected
+                    destructive items
                   </span>
                 </label>
                 <p className="text-xs text-muted-foreground">
-                  <AdminMessage id="Destructive confirmation clears disarmed only for the approved actions you selected." />
+                  Destructive confirmation clears disarmed only for the approved
+                  actions you selected.
                 </p>
               </div>
             )}
@@ -619,7 +613,7 @@ function PendingActionsSection({
                 disabled={submitting}
                 onClick={() => setModal(null)}
               >
-                <AdminMessage id="Cancel" />
+                Cancel
               </Button>
               <Button
                 type="submit"
@@ -631,8 +625,8 @@ function PendingActionsSection({
                 }
               >
                 {modal === "approve"
-                  ? `${text("Approve selected")} (${approvableSelected.length})`
-                  : `${text("Discard selected")} (${discardableSelected.length})`}
+                  ? `Approve selected (${approvableSelected.length})`
+                  : `Discard selected (${discardableSelected.length})`}
               </Button>
             </DialogFooter>
           </form>
@@ -658,13 +652,12 @@ function RecordLink({
 }
 
 function Blockers({ blockers }: { blockers: Blocker[] }) {
-  const { text } = useAdminUI()
   if (!blockers.length) return <span className="text-muted-foreground">—</span>
   return (
     <span className="flex flex-wrap gap-1">
       {blockers.map((b) => (
         <Badge key={b} variant="secondary" className={heldTone}>
-          {text(statusLabel(b))}
+          {statusLabel(b)}
         </Badge>
       ))}
     </span>

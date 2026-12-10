@@ -1,6 +1,5 @@
 // Breakdown and tabular visualizations: Breakdown (total or per-product list),
 // Donut (proportional slices), Funnel (ordered conversion steps), and Table.
-import { useAdminUI } from "#orba/ui-context"
 import * as React from "react"
 import { Cell, Pie, PieChart } from "recharts"
 
@@ -59,10 +58,9 @@ export function BreakdownViz({
   result: MetricsResult
   products?: ShownProduct[]
 }) {
-  const { text: adminText } = useAdminUI()
   const idx = indexColumns(result.columns)
   const measure = idx.measures[0]
-  if (!measure) return <Empty label={adminText("No measure")} />
+  if (!measure) return <Empty label="No measure" />
   const total = (rows: MetricsResult["rows"]) =>
     rows.reduce((sum, row) => sum + Number(row[measure.index] ?? 0), 0)
   const lines = productLines(result, products)
@@ -97,7 +95,6 @@ export function DonutViz({
   products?: ShownProduct[]
   registry: Registry
 }) {
-  const { text: adminText } = useAdminUI()
   const { columns, rows } = result
   const idx = indexColumns(columns)
   const primary = idx.measures[0]
@@ -113,9 +110,8 @@ export function DonutViz({
     const drawn = productSeries(slices, split, products)
     return orderSeriesGroups(drawn, split === "apart", products)
   }, [columns, rows, currency, label, registry, products])
-  if (!primary) return <Empty label={adminText("No measure")} />
-  if (groups.length === 0)
-    return <Empty label={adminText("No data in range")} />
+  if (!primary) return <Empty label="No measure" />
+  if (groups.length === 0) return <Empty label="No data in range" />
   return (
     <div className="flex h-full flex-col gap-4 overflow-auto">
       {groups.map((group) => (
@@ -199,7 +195,6 @@ export function FunnelViz({
   query?: QueryMetricsParams
   registry: Registry
 }) {
-  const { text: adminText } = useAdminUI()
   const dim = indexColumns(result.columns).dims.find(
     (d) => d.name !== "currency"
   )
@@ -208,7 +203,7 @@ export function FunnelViz({
     : []
   const steps = funnelSteps(result, order)
   if (steps.length === 0 || steps[0].value === 0)
-    return <Empty label={adminText("No data in range")} />
+    return <Empty label="No data in range" />
   return (
     <ol className="flex h-full flex-col justify-center gap-2 overflow-auto">
       {steps.map((step) => (
@@ -247,12 +242,10 @@ export function TableViz({
   currency?: string
   products?: ShownProduct[]
 }) {
-  const { text: adminText } = useAdminUI()
   const units = useUnits()
   const pspKey = usePSPKeys(result.columns.some((c) => c.name === "psp"))
   const idx = indexColumns(result.columns)
-  if (result.rows.length === 0)
-    return <Empty label={adminText("No data in range")} />
+  if (result.rows.length === 0) return <Empty label="No data in range" />
   return (
     <div className="h-full overflow-auto [&>[data-slot=table-container]]:overflow-visible">
       <Table>

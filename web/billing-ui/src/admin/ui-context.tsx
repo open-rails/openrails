@@ -2,7 +2,6 @@ import { createContext, useContext } from "react"
 
 export const AdminUIContext = createContext<{
   namespace: string
-  messages?: Record<string, string>
 }>({ namespace: "" })
 
 export function useAdminUI() {
@@ -13,13 +12,8 @@ export function useAdminUI() {
     return value === undefined ? undefined : `${context.namespace}${value}`
   }
   return {
-    text: (message: string) => context.messages?.[message] ?? message,
     id,
   }
-}
-
-export function AdminMessage({ id }: { id: string }) {
-  return useAdminUI().text(id)
 }
 
 // PortalContext is the scope root overlays render into: dialogs, menus,

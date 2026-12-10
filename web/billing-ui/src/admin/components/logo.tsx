@@ -1,19 +1,16 @@
-import { useAdminUI } from "#orba/ui-context"
 // The OpenRails mark and wordmark as one lockup. The mark's two rules are
 // deliberately offset (a vernier reading): never align them. The wordmark is
 // outlined, not live text, so it cannot shift while a font loads; one
 // currentColor ("Rails" at 0.55 opacity) lets it inherit any surface.
 
 export function LogoLockup({ className }: { className?: string }) {
-  const { text: adminText } = useAdminUI()
-
   return (
     <svg
       viewBox="0 0 6590 922"
       fill="currentColor"
       className={className}
       role="img"
-      aria-label={adminText("OpenRails")}
+      aria-label="OpenRails"
     >
       <g transform="translate(-360.0 -619.2) scale(90.0000)">
         <rect x="4" y="8" width="12" height="3" />

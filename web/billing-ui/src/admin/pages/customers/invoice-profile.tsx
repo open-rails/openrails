@@ -1,4 +1,4 @@
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
+import { useAdminUI } from "#orba/ui-context"
 import { useAdminServices } from "#orba/context"
 import { useState } from "react"
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query"
@@ -34,21 +34,17 @@ export function CustomerInvoiceProfileSection({
   return (
     <Card>
       <CardHeader>
-        <CardTitle>
-          <AdminMessage id={"Invoice profile"} />
-        </CardTitle>
+        <CardTitle>Invoice profile</CardTitle>
       </CardHeader>
       <CardContent>
         <Link
           className="text-sm underline"
           to={`/invoices?customer_id=${customerId}&origin=usage`}
         >
-          <AdminMessage id={"View customer usage invoices"} />
+          View customer usage invoices
         </Link>
         {query.isPending ? (
-          <p>
-            <AdminMessage id={"Loading invoice profile…"} />
-          </p>
+          <p>Loading invoice profile…</p>
         ) : query.error ? (
           <p role="alert" className="text-destructive">
             {errorText(query.error).text}
@@ -76,7 +72,7 @@ export function InvoiceProfileEditor({
   // readOnly shows the profile to staff who may not change it.
   readOnly?: boolean
 }) {
-  const { id: adminId, text: adminText } = useAdminUI()
+  const { id: adminId } = useAdminUI()
 
   const { invoiceProfileMutation } = useAdminServices()
 
@@ -112,17 +108,15 @@ export function InvoiceProfileEditor({
       }}
     >
       <p className="text-sm text-muted-foreground">
-        <AdminMessage
-          id={
-            "Terms and billing facts for future usage invoices. Billed invoices keep their original snapshots. Tax details are recorded; no tax is calculated."
-          }
-        />
+        Terms and billing facts for future usage invoices. Billed invoices keep
+        their original snapshots. Tax details are recorded; no tax is
+        calculated.
       </p>
       <fieldset disabled={readOnly || mutation.isPending} className="space-y-4">
         <div className="grid gap-3 sm:grid-cols-2">
           <div>
             <Label htmlFor={adminId("invoice-profile-terms")}>
-              <AdminMessage id={"Payment terms (days)"} />
+              Payment terms (days)
             </Label>
             <Input
               id={adminId("invoice-profile-terms")}
@@ -135,7 +129,7 @@ export function InvoiceProfileEditor({
           </div>
           <div>
             <Label htmlFor={adminId("invoice-profile-method")}>
-              <AdminMessage id={"Collection method"} />
+              Collection method
             </Label>
             <select
               id={adminId("invoice-profile-method")}
@@ -147,19 +141,13 @@ export function InvoiceProfileEditor({
                 })
               }
             >
-              <option value="charge_automatically">
-                <AdminMessage id={"Saved payment method"} />
-              </option>
-              <option value="send_invoice">
-                <AdminMessage id={"Manual remittance"} />
-              </option>
+              <option value="charge_automatically">Saved payment method</option>
+              <option value="send_invoice">Manual remittance</option>
             </select>
           </div>
         </div>
         <div>
-          <Label htmlFor={adminId("invoice-profile-po")}>
-            <AdminMessage id={"Purchase order"} />
-          </Label>
+          <Label htmlFor={adminId("invoice-profile-po")}>Purchase order</Label>
           <Input
             id={adminId("invoice-profile-po")}
             value={values.po}
@@ -167,9 +155,7 @@ export function InvoiceProfileEditor({
           />
         </div>
         <div>
-          <Label htmlFor={adminId("invoice-profile-memo")}>
-            <AdminMessage id={"Invoice memo"} />
-          </Label>
+          <Label htmlFor={adminId("invoice-profile-memo")}>Invoice memo</Label>
           <Input
             id={adminId("invoice-profile-memo")}
             value={values.memo}
@@ -177,14 +163,12 @@ export function InvoiceProfileEditor({
           />
         </div>
         <div className="space-y-2">
-          <p className="text-sm font-medium">
-            <AdminMessage id={"Billing contacts"} />
-          </p>
+          <p className="text-sm font-medium">Billing contacts</p>
           {values.contacts.map((contact, i) => (
             <div key={i} className="flex gap-2">
               <Input
                 aria-label={`Contact ${i + 1} name`}
-                placeholder={adminText("Name")}
+                placeholder="Name"
                 value={contact.name}
                 onChange={(e) =>
                   update({
@@ -197,7 +181,7 @@ export function InvoiceProfileEditor({
               <Input
                 aria-label={`Contact ${i + 1} email`}
                 type="email"
-                placeholder={adminText("Email")}
+                placeholder="Email"
                 value={contact.email}
                 onChange={(e) =>
                   update({
@@ -217,7 +201,7 @@ export function InvoiceProfileEditor({
                   })
                 }
               >
-                <AdminMessage id={"Remove"} />
+                Remove
               </Button>
             </div>
           ))}
@@ -230,18 +214,16 @@ export function InvoiceProfileEditor({
               })
             }
           >
-            <AdminMessage id={"Add contact"} />
+            Add contact
           </Button>
         </div>
         <div className="space-y-2">
-          <p className="text-sm font-medium">
-            <AdminMessage id={"Tax details"} />
-          </p>
+          <p className="text-sm font-medium">Tax details</p>
           {values.tax.map((row, i) => (
             <div key={i} className="flex gap-2">
               <Input
                 aria-label={`Tax detail ${i + 1} name`}
-                placeholder={adminText("Name, such as tax_id")}
+                placeholder="Name, such as tax_id"
                 value={row.key}
                 onChange={(e) =>
                   update({
@@ -253,7 +235,7 @@ export function InvoiceProfileEditor({
               />
               <Input
                 aria-label={`Tax detail ${i + 1} value`}
-                placeholder={adminText("Value")}
+                placeholder="Value"
                 value={row.value}
                 onChange={(e) =>
                   update({
@@ -271,7 +253,7 @@ export function InvoiceProfileEditor({
                   update({ tax: values.tax.filter((_, index) => index !== i) })
                 }
               >
-                <AdminMessage id={"Remove"} />
+                Remove
               </Button>
             </div>
           ))}
@@ -282,7 +264,7 @@ export function InvoiceProfileEditor({
               update({ tax: [...values.tax, { key: "", value: "" }] })
             }
           >
-            <AdminMessage id={"Add tax detail"} />
+            Add tax detail
           </Button>
         </div>
       </fieldset>
@@ -293,9 +275,7 @@ export function InvoiceProfileEditor({
       )}
       {saved && (
         <p role="status" className="text-sm">
-          <AdminMessage
-            id={"Invoice profile saved. Billed invoices were not changed."}
-          />
+          Invoice profile saved. Billed invoices were not changed.
         </p>
       )}
       {!readOnly && (

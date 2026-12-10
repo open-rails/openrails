@@ -2,7 +2,7 @@ import { useForm } from "@tanstack/react-form"
 import { useQuery } from "@tanstack/react-query"
 import type { MerchantConfigurationState } from "#orck/wire"
 import { useAdminServices } from "#orba/context"
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
+import { useAdminUI } from "#orba/ui-context"
 import { FormFieldErrors } from "#orba/components/form-field-errors"
 import { Input } from "#orba/components/ui/input"
 import { useMerchantConfigEdits } from "#orba/lib/capabilities"
@@ -19,12 +19,7 @@ export function MerchantSettingsTab() {
 
   const { data } = useQuery(adminQueries.merchantConfiguration("Load settings"))
   const edits = useMerchantConfigEdits()
-  if (!data)
-    return (
-      <p className="text-sm text-muted-foreground">
-        <AdminMessage id={"Loading…"} />
-      </p>
-    )
+  if (!data) return <p className="text-sm text-muted-foreground">Loading…</p>
   return (
     <div className="grid gap-10">
       <ReadOnlyNotice />
@@ -41,7 +36,7 @@ function MerchantProfileForm({
   configuration: MerchantConfigurationState
   edits: boolean
 }) {
-  const { id: adminId, text: adminText } = useAdminUI()
+  const { id: adminId } = useAdminUI()
 
   // The merchant's one name is the configuration's display_name.
   const profile = configuration.profile
@@ -77,15 +72,9 @@ function MerchantProfileForm({
     <section className="grid gap-5">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="grid gap-1">
-          <h2 className="text-base font-semibold">
-            <AdminMessage id={"Merchant profile"} />
-          </h2>
+          <h2 className="text-base font-semibold">Merchant profile</h2>
           <p className="text-sm text-pretty text-muted-foreground">
-            <AdminMessage
-              id={
-                "Customer-facing merchant details used on invoices and emails."
-              }
-            />
+            Customer-facing merchant details used on invoices and emails.
           </p>
         </div>
         <form.Subscribe
@@ -126,7 +115,7 @@ function MerchantProfileForm({
             }}
           >
             {(field) => (
-              <SettingEditField label={adminText("Display name")} id={"s-name"}>
+              <SettingEditField label="Display name" id={"s-name"}>
                 <div className="grid gap-1.5">
                   <Input
                     id={adminId("s-name")}
@@ -143,7 +132,7 @@ function MerchantProfileForm({
           </form.Field>
           <form.Field name="fromEmail">
             {(field) => (
-              <SettingEditField label={adminText("From email")} id={"s-email"}>
+              <SettingEditField label="From email" id={"s-email"}>
                 <Input
                   id={adminId("s-email")}
                   type="email"
@@ -157,65 +146,56 @@ function MerchantProfileForm({
           </form.Field>
           <form.Field name="supportURL">
             {(field) => (
-              <SettingEditField
-                label={adminText("Support URL")}
-                id={"s-support"}
-              >
+              <SettingEditField label="Support URL" id={"s-support"}>
                 <Input
                   id={adminId("s-support")}
                   type="url"
                   value={field.state.value}
                   onBlur={field.handleBlur}
                   onChange={(event) => field.handleChange(event.target.value)}
-                  placeholder={adminText("https://example.com/support")}
+                  placeholder="https://example.com/support"
                 />
               </SettingEditField>
             )}
           </form.Field>
           <form.Field name="subscribeURL">
             {(field) => (
-              <SettingEditField
-                label={adminText("Subscribe URL")}
-                id={"s-subscribe"}
-              >
+              <SettingEditField label="Subscribe URL" id={"s-subscribe"}>
                 <Input
                   id={adminId("s-subscribe")}
                   type="url"
                   value={field.state.value}
                   onBlur={field.handleBlur}
                   onChange={(event) => field.handleChange(event.target.value)}
-                  placeholder={adminText("https://example.com/subscribe")}
+                  placeholder="https://example.com/subscribe"
                 />
               </SettingEditField>
             )}
           </form.Field>
           <form.Field name="billingURL">
             {(field) => (
-              <SettingEditField
-                label={adminText("Billing URL")}
-                id={"s-billing"}
-              >
+              <SettingEditField label="Billing URL" id={"s-billing"}>
                 <Input
                   id={adminId("s-billing")}
                   type="url"
                   value={field.state.value}
                   onBlur={field.handleBlur}
                   onChange={(event) => field.handleChange(event.target.value)}
-                  placeholder={adminText("https://example.com/account")}
+                  placeholder="https://example.com/account"
                 />
               </SettingEditField>
             )}
           </form.Field>
           <form.Field name="logoURL">
             {(field) => (
-              <SettingEditField label={adminText("Logo URL")} id={"s-logo"}>
+              <SettingEditField label="Logo URL" id={"s-logo"}>
                 <Input
                   id={adminId("s-logo")}
                   type="url"
                   value={field.state.value}
                   onBlur={field.handleBlur}
                   onChange={(event) => field.handleChange(event.target.value)}
-                  placeholder={adminText("https://example.com/logo.png")}
+                  placeholder="https://example.com/logo.png"
                 />
               </SettingEditField>
             )}
@@ -224,29 +204,14 @@ function MerchantProfileForm({
       ) : (
         <dl className="grid gap-4">
           <SettingDetail
-            label={adminText("Display name")}
+            label="Display name"
             value={configuration.display_name}
           />
-          <SettingDetail
-            label={adminText("From email")}
-            value={profile?.from_email}
-          />
-          <SettingDetail
-            label={adminText("Support URL")}
-            value={profile?.support_url}
-          />
-          <SettingDetail
-            label={adminText("Subscribe URL")}
-            value={profile?.subscribe_url}
-          />
-          <SettingDetail
-            label={adminText("Billing URL")}
-            value={profile?.billing_url}
-          />
-          <SettingDetail
-            label={adminText("Logo URL")}
-            value={profile?.logo_url}
-          />
+          <SettingDetail label="From email" value={profile?.from_email} />
+          <SettingDetail label="Support URL" value={profile?.support_url} />
+          <SettingDetail label="Subscribe URL" value={profile?.subscribe_url} />
+          <SettingDetail label="Billing URL" value={profile?.billing_url} />
+          <SettingDetail label="Logo URL" value={profile?.logo_url} />
         </dl>
       )}
     </section>
@@ -263,7 +228,7 @@ function RepriceNoticeWindowForm({
   configuration: MerchantConfigurationState
   edits: boolean
 }) {
-  const { id: adminId, text: adminText } = useAdminUI()
+  const { id: adminId } = useAdminUI()
 
   const days = configuration.reprice_notice_window_days ?? 30
   const edit = useConfigurationEdit(configuration)
@@ -281,15 +246,9 @@ function RepriceNoticeWindowForm({
     <section className="grid gap-5">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="grid max-w-2xl gap-1">
-          <h2 className="text-base font-semibold">
-            <AdminMessage id={"Pricing policies"} />
-          </h2>
+          <h2 className="text-base font-semibold">Pricing policies</h2>
           <p className="text-sm text-pretty text-muted-foreground">
-            <AdminMessage
-              id={
-                "Set how much notice customers receive before a price increase."
-              }
-            />
+            Set how much notice customers receive before a price increase.
           </p>
         </div>
         <form.Subscribe
@@ -334,7 +293,7 @@ function RepriceNoticeWindowForm({
           >
             {(field) => (
               <SettingEditField
-                label={adminText("Notice period (days)")}
+                label="Notice period (days)"
                 id={"s-notice-window"}
               >
                 <div className="grid gap-1.5">
@@ -357,7 +316,7 @@ function RepriceNoticeWindowForm({
       ) : (
         <dl>
           <SettingDetail
-            label={adminText("Notice period")}
+            label="Notice period"
             value={`${days} ${days === 1 ? "day" : "days"}`}
           />
         </dl>

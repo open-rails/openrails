@@ -1,4 +1,3 @@
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
 // Product picker for the dashboard and its explorer: every product, or
 // those picked. The choice lives in the URL beside the range, so a link
 // shows the same products. Hidden while the merchant has no products.
@@ -25,7 +24,6 @@ export function ProductPicker({
   // products are those the page offers, on sale first.
   products?: MetricsPageProduct[]
 }) {
-  const { text: adminText } = useAdminUI()
   const [picked, setPicked] = useDashboardProducts()
   if (!products || products.length === 0) return null
   const colored = products.map((p, i) => ({ ...p, color: chartColor(i) }))
@@ -37,15 +35,15 @@ export function ProductPicker({
     ids.length === 0 || ids[0] === ALL
       ? products.length === 1
         ? products[0].name
-        : adminText("All products")
+        : "All products"
       : ids.length === 1
         ? name(ids[0])
-        : `${ids.length} ${adminText("products")}`
+        : `${ids.length} products`
   return (
     <Select
       multiple
       items={[
-        { value: ALL, label: adminText("All products") },
+        { value: ALL, label: "All products" },
         ...products.map((p) => ({ value: p.id, label: p.name })),
       ]}
       value={value}
@@ -66,15 +64,13 @@ export function ProductPicker({
       <SelectTrigger
         size="sm"
         className="w-[170px]"
-        aria-label={adminText("Products")}
+        aria-label="Products"
         data-product-picker
       >
         <SelectValue>{(ids: string[]) => label(ids)}</SelectValue>
       </SelectTrigger>
       <SelectContent>
-        <SelectItem value={ALL}>
-          <AdminMessage id={"All products"} />
-        </SelectItem>
+        <SelectItem value={ALL}>All products</SelectItem>
         <SelectSeparator />
         {onSale.map((p) => (
           <SelectItem key={p.id} value={p.id} data-product={p.id}>
@@ -90,9 +86,7 @@ export function ProductPicker({
         ))}
         {archived.length ? (
           <SelectGroup>
-            <SelectLabel>
-              <AdminMessage id={"Archived"} />
-            </SelectLabel>
+            <SelectLabel>Archived</SelectLabel>
             {archived.map((p) => (
               <SelectItem key={p.id} value={p.id} data-product={p.id}>
                 <span className="flex min-w-0 items-center gap-2">

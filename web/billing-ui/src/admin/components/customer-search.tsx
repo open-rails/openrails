@@ -10,7 +10,7 @@ import { useAdminServices } from "#orba/context"
 import { CUSTOMER_MATCHES } from "#orba/lib/mutations"
 import { customerLabel } from "#orba/lib/format"
 import type { Customer } from "#orck/wire"
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
+import { useAdminUI } from "#orba/ui-context"
 
 // CustomerSearch narrows a list to one customer. The lists have no free-text
 // search, so the term is resolved to customers first: one match is taken, and
@@ -21,7 +21,7 @@ export function CustomerSearch({
   onPick: (customer: Customer) => void
 }) {
   const { toast, toastApiError, adminMutations } = useAdminServices()
-  const { text, id } = useAdminUI()
+  const { id } = useAdminUI()
   const lookup = useMutation(adminMutations.findCustomers())
   const [input, setInput] = React.useState("")
   const [matches, setMatches] = React.useState<Customer[] | null>(null)
@@ -50,7 +50,7 @@ export function CustomerSearch({
     if (!term) return
     try {
       const found = await lookup.mutateAsync(term)
-      if (!found.length) toast.info(text("No customer matches"))
+      if (!found.length) toast.info("No customer matches")
       else if (found.length === 1) pick(found[0])
       else setMatches(found)
     } catch (err) {
@@ -78,7 +78,7 @@ export function CustomerSearch({
       }}
     >
       <Label htmlFor={id("customer-search")} className="sr-only">
-        <AdminMessage id={"Search customers"} />
+        Search customers
       </Label>
       <div className="relative min-w-0 flex-1 sm:flex-none">
         <HugeiconsIcon
@@ -90,7 +90,7 @@ export function CustomerSearch({
           ref={field}
           id={id("customer-search")}
           className="w-full pr-8 pl-8 sm:w-64"
-          placeholder={text("Customer email, ref, or id")}
+          placeholder="Customer email, ref, or id"
           value={input}
           disabled={lookup.isPending}
           onChange={(event) => {
@@ -104,7 +104,7 @@ export function CustomerSearch({
             variant="ghost"
             size="icon-xs"
             className="absolute top-1/2 right-1 -translate-y-1/2"
-            aria-label={text("Clear search")}
+            aria-label="Clear search"
             onClick={() => {
               setInput("")
               setMatches(null)
@@ -119,7 +119,7 @@ export function CustomerSearch({
         variant="outline"
         disabled={!input.trim() || lookup.isPending}
       >
-        {text(lookup.isPending ? "Searching…" : "Search")}
+        {lookup.isPending ? "Searching…" : "Search"}
       </Button>
       {shown && (
         <div className="absolute top-full right-0 left-0 z-20 mt-1 rounded-lg border bg-popover p-1 text-popover-foreground shadow-md sm:left-auto sm:w-80">
@@ -128,10 +128,8 @@ export function CustomerSearch({
             role="status"
           >
             {matches!.length > CUSTOMER_MATCHES
-              ? text(
-                  "More customers match. Choose one, or search for more of the name or email."
-                )
-              : `${matches!.length} ${text("customers match. Choose one.")}`}
+              ? "More customers match. Choose one, or search for more of the name or email."
+              : `${matches!.length} customers match. Choose one.`}
           </p>
           <ul className="grid gap-0.5">
             {shown.map((customer, index) => (
@@ -143,7 +141,7 @@ export function CustomerSearch({
                   onClick={() => pick(customer)}
                 >
                   <span className="font-medium">
-                    {customerLabel(customer.contact) || text("No contact")}
+                    {customerLabel(customer.contact) || "No contact"}
                   </span>
                   {customer.contact?.username && customer.contact.email && (
                     <span className="text-xs text-muted-foreground">

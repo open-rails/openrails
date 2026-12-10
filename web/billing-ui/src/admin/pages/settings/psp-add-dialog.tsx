@@ -3,7 +3,7 @@ import { useForm } from "@tanstack/react-form"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import type { CardVault, PSP, RailDefinition } from "#orck/wire"
 import { useAdminServices } from "#orba/context"
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
+import { useAdminUI } from "#orba/ui-context"
 import { FormFieldErrors } from "#orba/components/form-field-errors"
 import { Button } from "#orba/components/ui/button"
 import {
@@ -102,7 +102,6 @@ function AddPSPWebhookStep({
   onSave: () => void
   onSkip: () => void
 }) {
-  const { text } = useAdminUI()
   const isCCBill = psp.rail === "ccbill"
   const hasWebhookCredentialInputs = webhookCredentialKeys.length > 0
   const hasEnteredSecret = webhookCredentialKeys.some(
@@ -196,9 +195,7 @@ function AddPSPWebhookStep({
             disabled={saving || revokingWebhookSecretId !== null}
             onClick={onSkip}
           >
-            <AdminMessage
-              id={ccbillTokenConfigured ? "Done" : "Skip for now"}
-            />
+            {ccbillTokenConfigured ? "Done" : "Skip for now"}
           </Button>
         ) : hasWebhookCredentialInputs ? (
           <>
@@ -208,19 +205,15 @@ function AddPSPWebhookStep({
               disabled={saving}
               onClick={onSkip}
             >
-              <AdminMessage
-                id={
-                  webhookCredentialsAlreadyConfigured ? "Done" : "Skip for now"
-                }
-              />
+              {webhookCredentialsAlreadyConfigured ? "Done" : "Skip for now"}
             </Button>
             <Button type="submit" disabled={saving || !hasEnteredSecret}>
-              {saving ? text("Saving…") : text(saveLabel)}
+              {saving ? "Saving…" : saveLabel}
             </Button>
           </>
         ) : (
           <Button type="button" onClick={onSkip}>
-            <AdminMessage id={"Done"} />
+            Done
           </Button>
         )}
       </DialogFooter>
@@ -256,7 +249,7 @@ export function AddPSPDialog({
     selectedMerchant,
   } = useAdminServices()
 
-  const { text: adminText, id: adminId } = useAdminUI()
+  const { id: adminId } = useAdminUI()
 
   const [open, setOpen] = React.useState(false)
   const [webhookStep, setWebhookStep] =
@@ -305,7 +298,7 @@ export function AddPSPDialog({
         const created = await createPSP.mutateAsync(payload)
         if (openSessionRef.current !== session) return
         form.reset(emptyFormValues())
-        toast.success(adminText("PSP added"))
+        toast.success("PSP added")
         if (railSupportsWebhookSetup(created.rail)) {
           const { webhookKeys } = splitPSPCredentialKeys(
             definition?.credential_keys ??
@@ -404,7 +397,7 @@ export function AddPSPDialog({
     if (Object.keys(supplied).length === 0) return
     const session = openSessionRef.current
     const stepPsp = webhookStep.psp
-    const saveActionLabel = adminText(webhookSaveButtonLabel(stepPsp.rail))
+    const saveActionLabel = webhookSaveButtonLabel(stepPsp.rail)
     savingWebhookRef.current = true
     setSavingWebhook(true)
     try {
@@ -418,7 +411,7 @@ export function AddPSPDialog({
         },
       })
       if (openSessionRef.current !== session) return
-      toast.success(adminText(webhookSavedToastMessage(stepPsp.rail)))
+      toast.success(webhookSavedToastMessage(stepPsp.rail))
       savingWebhookRef.current = false
       resetAndClose()
     } catch (err) {
@@ -482,26 +475,15 @@ export function AddPSPDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogTrigger
-        render={
-          <Button size="sm">
-            <AdminMessage id={"Add PSP"} />
-          </Button>
-        }
-      />
+      <DialogTrigger render={<Button size="sm">Add PSP</Button>} />
       <DialogContent className={DIALOG_FORM}>
         {webhookStep ? (
           <>
             <DialogHeader>
-              <DialogTitle>
-                <AdminMessage id={"Set up webhooks"} />
-              </DialogTitle>
+              <DialogTitle>Set up webhooks</DialogTitle>
               <DialogDescription>
-                <AdminMessage id={"PSP "} />
-                <code className="font-mono">{webhookStep.psp.key}</code>
-                <AdminMessage
-                  id={webhookOnboardingSuffix(webhookStep.psp.rail)}
-                />
+                PSP <code className="font-mono">{webhookStep.psp.key}</code>
+                {webhookOnboardingSuffix(webhookStep.psp.rail)}
               </DialogDescription>
             </DialogHeader>
             <AddPSPWebhookStep
@@ -532,15 +514,10 @@ export function AddPSPDialog({
         ) : (
           <>
             <DialogHeader>
-              <DialogTitle>
-                <AdminMessage id={"Add a PSP"} />
-              </DialogTitle>
+              <DialogTitle>Add a PSP</DialogTitle>
               <DialogDescription>
-                <AdminMessage
-                  id={
-                    "Connect the account that will take money for you. Credentials go straight into the secret store and are never shown again."
-                  }
-                />
+                Connect the account that will take money for you. Credentials go
+                straight into the secret store and are never shown again.
               </DialogDescription>
             </DialogHeader>
             <form
@@ -561,15 +538,13 @@ export function AddPSPDialog({
                 >
                   {(field) => (
                     <PSPField
-                      label={adminText("Payment rail")}
+                      label="Payment rail"
                       id={"pv-rail"}
                       info={
                         <p>
-                          <AdminMessage
-                            id={
-                              "The payment processor or network this account runs on (such as NMI, Stripe, CCBill, or Solana). Cannot be changed after creation."
-                            }
-                          />
+                          The payment processor or network this account runs on
+                          (such as NMI, Stripe, CCBill, or Solana). Cannot be
+                          changed after creation.
                         </p>
                       }
                     >
@@ -609,9 +584,7 @@ export function AddPSPDialog({
                           className="w-full"
                           aria-invalid={field.state.meta.errors.length > 0}
                         >
-                          <SelectValue
-                            placeholder={adminText("Pick a rail…")}
-                          />
+                          <SelectValue placeholder="Pick a rail…" />
                         </SelectTrigger>
                         <SelectContent>
                           {railDefinitions.map((definition) => (
@@ -649,27 +622,25 @@ export function AddPSPDialog({
                       >
                         {(field) => (
                           <PSPField
-                            label={adminText("Environment")}
+                            label="Environment"
                             id={"pv-environment"}
-                            hint={adminText(
-                              "Whether this PSP moves real money. It is checked with the provider before the PSP is used."
-                            )}
+                            hint="Whether this PSP moves real money. It is checked with the provider before the PSP is used."
                             info={
                               <p>
-                                <AdminMessage
-                                  id={
-                                    "Live (or Mainnet) moves real customer money. Test, Sandbox, Devnet, and Testnet use the provider's test system where no real money moves. OpenRails verifies that your credentials match the chosen environment."
-                                  }
-                                />
+                                Live (or Mainnet) moves real customer money.
+                                Test, Sandbox, Devnet, and Testnet use the
+                                provider's test system where no real money
+                                moves. OpenRails verifies that your credentials
+                                match the chosen environment.
                               </p>
                             }
                           >
                             <Select
                               items={environments.map((environment) => ({
                                 value: environment,
-                                label: adminText(
-                                  ENVIRONMENT_LABELS[environment] ?? environment
-                                ),
+                                label:
+                                  ENVIRONMENT_LABELS[environment] ??
+                                  environment,
                               }))}
                               value={field.state.value || null}
                               onValueChange={(value) => {
@@ -698,11 +669,7 @@ export function AddPSPDialog({
                                   field.state.meta.errors.length > 0
                                 }
                               >
-                                <SelectValue
-                                  placeholder={adminText(
-                                    "Pick an environment…"
-                                  )}
-                                />
+                                <SelectValue placeholder="Pick an environment…" />
                               </SelectTrigger>
                               <SelectContent>
                                 {environments.map((environment) => (
@@ -710,10 +677,8 @@ export function AddPSPDialog({
                                     key={environment}
                                     value={environment}
                                   >
-                                    {adminText(
-                                      ENVIRONMENT_LABELS[environment] ??
-                                        environment
-                                    )}
+                                    {ENVIRONMENT_LABELS[environment] ??
+                                      environment}
                                   </SelectItem>
                                 ))}
                               </SelectContent>
@@ -738,18 +703,15 @@ export function AddPSPDialog({
                 >
                   {(field) => (
                     <PSPField
-                      label={adminText("Name")}
+                      label="Name"
                       id={"pv-key"}
-                      hint={adminText(
-                        "Your name for this PSP. Internal only; not displayed to customers."
-                      )}
+                      hint="Your name for this PSP. Internal only; not displayed to customers."
                       info={
                         <p>
-                          <AdminMessage
-                            id={
-                              "An internal identifier you choose for this PSP account in OpenRails (for example nmi-main or stripe-live). Customers never see it, and it cannot be renamed later."
-                            }
-                          />
+                          An internal identifier you choose for this PSP account
+                          in OpenRails (for example nmi-main or stripe-live).
+                          Customers never see it, and it cannot be renamed
+                          later.
                         </p>
                       }
                     >
@@ -778,20 +740,18 @@ export function AddPSPDialog({
                               return (
                                 <PSPField
                                   key={name}
-                                  label={adminText(
+                                  label={
                                     ACCOUNT_FIELDS[name]?.label ??
-                                      credentialLabel(name)
-                                  )}
+                                    credentialLabel(name)
+                                  }
                                   id={`pv-account-${name}`}
                                   hint={
                                     ACCOUNT_FIELDS[name]?.hint
-                                      ? adminText(ACCOUNT_FIELDS[name].hint)
+                                      ? ACCOUNT_FIELDS[name].hint
                                       : undefined
                                   }
                                   info={
-                                    infoText ? (
-                                      <p>{adminText(infoText)}</p>
-                                    ) : undefined
+                                    infoText ? <p>{infoText}</p> : undefined
                                   }
                                 >
                                   <Input
@@ -812,11 +772,11 @@ export function AddPSPDialog({
                                   />
                                   {name === "treasury" && (
                                     <p className="text-xs text-muted-foreground">
-                                      <AdminMessage
-                                        id={
-                                          "Treasury addresses cannot be changed for existing subscriptions. A new treasury address applies only to new subscriptions as they are created (and one-time payments immediately)."
-                                        }
-                                      />
+                                      Treasury addresses cannot be changed for
+                                      existing subscriptions. A new treasury
+                                      address applies only to new subscriptions
+                                      as they are created (and one-time payments
+                                      immediately).
                                     </p>
                                   )}
                                 </PSPField>
@@ -952,7 +912,7 @@ export function AddPSPDialog({
                         disabled={isSubmitting}
                         onClick={() => handleOpenChange(false)}
                       >
-                        <AdminMessage id={"Cancel"} />
+                        Cancel
                       </Button>
                       <Button
                         type="submit"
@@ -971,9 +931,7 @@ export function AddPSPDialog({
                           isSubmitting
                         }
                       >
-                        {isSubmitting
-                          ? adminText("Saving…")
-                          : adminText("Add PSP")}
+                        {isSubmitting ? "Saving…" : "Add PSP"}
                       </Button>
                     </>
                   )}

@@ -64,7 +64,9 @@ export function useHistoryNavigation(): BillingAdminNavigation {
   }, [])
   return useMemo<BillingAdminNavigation>(() => {
     const origin =
-      typeof window === "undefined" ? "http://localhost" : window.location.origin
+      typeof window === "undefined"
+        ? "http://localhost"
+        : window.location.origin
     const url = new URL(location, origin)
     return {
       pathname: url.pathname,
@@ -181,7 +183,6 @@ export interface AdminConsoleProps {
   appearance?: BillingAdminProps["appearance"]
   queryClient?: QueryClient
   language?: string
-  messages?: Record<string, string>
   className?: string
 }
 
@@ -266,7 +267,6 @@ function Console({
   appearance,
   queryClient,
   language,
-  messages,
 }: AdminConsoleProps & { navigation: BillingAdminNavigation }) {
   const fetchedAccess = useBillingAdminAccess({
     baseUrl: billingBaseUrl,
@@ -425,7 +425,6 @@ function Console({
       appearance={appearance}
       queryClient={queryClient}
       language={language}
-      messages={messages}
     >
       <BillingShell
         {...shellProps}

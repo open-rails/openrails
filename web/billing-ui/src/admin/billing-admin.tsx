@@ -1,4 +1,4 @@
-import { AdminMessage, AdminUIContext, PortalContext } from "./ui-context"
+import { AdminUIContext, PortalContext } from "./ui-context"
 import {
   Component,
   Fragment,
@@ -82,10 +82,7 @@ export function BillingAdmin(props: BillingAdminProps) {
  * shell around the pages shares them.
  */
 export function BillingAdminProvider(
-  props: Omit<
-    BillingAdminProps,
-    "className" | "style" | "navigationChrome"
-  > & {
+  props: Omit<BillingAdminProps, "className" | "style" | "navigationChrome"> & {
     children: ReactNode
   }
 ) {
@@ -104,10 +101,7 @@ export function BillingAdminProvider(
 }
 
 function ProviderInstance(
-  props: Omit<
-    BillingAdminProps,
-    "className" | "style" | "navigationChrome"
-  > & {
+  props: Omit<BillingAdminProps, "className" | "style" | "navigationChrome"> & {
     children: ReactNode
   }
 ) {
@@ -182,10 +176,7 @@ function ProviderInstance(
     () => ({ host, services, activeMerchant, basePath }),
     [host, services, activeMerchant, basePath]
   )
-  const ui = useMemo(
-    () => ({ namespace, messages: props.messages }),
-    [namespace, props.messages]
-  )
+  const ui = useMemo(() => ({ namespace }), [namespace])
   return (
     <AdminUIContext.Provider value={ui}>
       <AdminContext.Provider value={value}>
@@ -252,7 +243,7 @@ export const BillingAdminPages = memo(function BillingAdminPages() {
       <div role="alert" className="p-6">
         <p>{errorText(permission.error).text}</p>
         <button type="button" onClick={() => void permission.refetch()}>
-          <AdminMessage id="Try again" />
+          Try again
         </button>
       </div>
     )
@@ -264,7 +255,8 @@ export const BillingAdminPages = memo(function BillingAdminPages() {
   )
     return (
       <p role="alert" className="p-6">
-        <AdminMessage id="The authenticated connection is bound to another merchant. Update the host connection before opening this merchant." />
+        The authenticated connection is bound to another merchant. Update the
+        host connection before opening this merchant.
       </p>
     )
   const hostSettings =
@@ -316,7 +308,15 @@ export function areaOf(
     pathname === prefix || pathname.startsWith(prefix + "/")
   if (under("/payments/health"))
     return { name: "payment health", allowed: access.metrics === true }
-  if (["/customers", "/subscriptions", "/payments", "/invoices", "/checkout-sessions"].some(under))
+  if (
+    [
+      "/customers",
+      "/subscriptions",
+      "/payments",
+      "/invoices",
+      "/checkout-sessions",
+    ].some(under)
+  )
     return {
       name: "customer support",
       allowed: access.admin === "read" || access.admin === "update",

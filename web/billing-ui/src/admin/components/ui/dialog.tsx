@@ -1,5 +1,4 @@
 "use client"
-import { AdminMessage } from "#orba/ui-context"
 import { usePortal } from "#orba/ui-context"
 
 import * as React from "react"
@@ -80,9 +79,7 @@ function DialogContent({
             }
           >
             <HugeiconsIcon icon={Cancel01Icon} />
-            <span className="sr-only">
-              <AdminMessage id={"Close"} />
-            </span>
+            <span className="sr-only">Close</span>
           </DialogPrimitive.Close>
         )}
       </DialogPrimitive.Popup>
@@ -120,7 +117,7 @@ function DialogFooter({
       {children}
       {showCloseButton && (
         <DialogPrimitive.Close render={<Button variant="outline" />}>
-          <AdminMessage id={"Close"} />
+          Close
         </DialogPrimitive.Close>
       )}
     </div>

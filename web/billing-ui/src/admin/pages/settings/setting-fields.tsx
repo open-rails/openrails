@@ -1,4 +1,4 @@
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
+import { useAdminUI } from "#orba/ui-context"
 import { useAdminServices } from "#orba/context"
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
@@ -15,11 +15,8 @@ export function ReadOnlyNotice() {
   if (!data || data.capabilities.features?.merchant_config_edits) return null
   return (
     <p className="rounded-md border px-3 py-2 text-sm text-muted-foreground">
-      <AdminMessage
-        id={
-          "Read-only: this merchant's configuration comes from a file. Change it there."
-        }
-      />
+      Read-only: this merchant's configuration comes from a file. Change it
+      there.
     </p>
   )
 }
@@ -48,7 +45,7 @@ export function EditActions({
   if (!editing)
     return (
       <Button type="button" variant="outline" size="sm" onClick={onEdit}>
-        <AdminMessage id={"Edit"} />
+        Edit
       </Button>
     )
   return (
@@ -60,7 +57,7 @@ export function EditActions({
         disabled={saving}
         onClick={onCancel}
       >
-        <AdminMessage id={"Cancel"} />
+        Cancel
       </Button>
       <Button type="submit" size="sm" form={form} disabled={!canSave || saving}>
         {saving ? "Saving…" : "Save"}

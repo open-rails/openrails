@@ -1,4 +1,4 @@
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
+import { useAdminUI } from "#orba/ui-context"
 import { FACT_TILES } from "#orba/lib/tile-grids"
 import { useAdminServices } from "#orba/context"
 import { HugeiconsIcon } from "@hugeicons/react"
@@ -12,10 +12,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Fact } from "#orba/components/fact-card"
 import { MissingRecord } from "#orba/components/missing-record"
 import { FormFieldErrors } from "#orba/components/form-field-errors"
-import {
-  StatusBadge,
-  statusLabel,
-} from "#orba/components/status-badge"
+import { StatusBadge, statusLabel } from "#orba/components/status-badge"
 import { Button } from "#orba/components/ui/button"
 import {
   Card,
@@ -61,15 +58,10 @@ import {
   subDecimals,
 } from "#orba/lib/format"
 
-import {
-  useAdminUpdates,
-  useMerchantConfig,
-} from "#orba/lib/capabilities"
+import { useAdminUpdates, useMerchantConfig } from "#orba/lib/capabilities"
 import { CustomerName } from "#orba/components/customer-name"
 
 export function PaymentDetailPage() {
-  const { text: adminText } = useAdminUI()
-
   const { adminQueries, invoiceQueries } = useAdminServices()
 
   const canUpdate = useAdminUpdates()
@@ -101,12 +93,7 @@ export function PaymentDetailPage() {
     enabled: Boolean(disputePaymentId),
   })
 
-  if (loading)
-    return (
-      <p className="text-sm text-muted-foreground">
-        <AdminMessage id={"Loading…"} />
-      </p>
-    )
+  if (loading) return <p className="text-sm text-muted-foreground">Loading…</p>
   if (!payment)
     return (
       <MissingRecord
@@ -136,7 +123,7 @@ export function PaymentDetailPage() {
           variant="ghost"
           size="icon"
           onClick={() => navigate(-1)}
-          aria-label={adminText("Back")}
+          aria-label="Back"
         >
           <HugeiconsIcon icon={ArrowLeft01Icon} className="size-4" />
         </Button>
@@ -153,7 +140,7 @@ export function PaymentDetailPage() {
           </h1>
           <p className="text-sm text-muted-foreground">
             {[
-              payment.kind === "charge" ? undefined : adminText(statusLabel(payment.kind)),
+              payment.kind === "charge" ? undefined : statusLabel(payment.kind),
               bought,
               customerLabel(customer?.contact) || undefined,
               formatDate(payment.created_at),
@@ -162,10 +149,12 @@ export function PaymentDetailPage() {
               .join(" · ")}
           </p>
           <p className="text-xs [overflow-wrap:anywhere] text-muted-foreground">
-            {payment.rail ? railLabel(payment.rail) : adminText(statusLabel(payment.channel))}
+            {payment.rail
+              ? railLabel(payment.rail)
+              : statusLabel(payment.channel)}
             {pspKey ? ` · ${pspKey}` : ""}
             {payment.transaction_id
-              ? ` · ${adminText("transaction")} ${payment.transaction_id}`
+              ? ` · transaction ${payment.transaction_id}`
               : ""}
             {" · "}
             <span className="font-mono">{payment.id}</span>
@@ -183,84 +172,76 @@ export function PaymentDetailPage() {
       </div>
 
       <div className={FACT_TILES}>
-        <Fact label={adminText("Amount")}>
+        <Fact label="Amount">
           {formatNativeAmount(payment.amount, payment.currency)}
         </Fact>
-        <Fact label={adminText("Refunded")}>
+        <Fact label="Refunded">
           {!isZeroDecimal(payment.amount_refunded)
             ? formatNativeAmount(payment.amount_refunded, payment.currency)
             : "—"}
         </Fact>
-        <Fact label={adminText("Customer")}>
+        <Fact label="Customer">
           <Link className={link} to={`/customers/${payment.customer_id}`}>
             <CustomerName contact={customer?.contact} />
           </Link>
         </Fact>
-        <Fact label={adminText("Subscription")}>
+        <Fact label="Subscription">
           {payment.subscription_id ? (
             <Link
               className={link}
               to={`/subscriptions/${payment.subscription_id}`}
             >
-              {adminText("Open its subscription")}
+              Open its subscription
             </Link>
           ) : (
             "—"
           )}
         </Fact>
-        <Fact label={adminText("Invoice")}>
+        <Fact label="Invoice">
           {payment.invoice_id ? (
             <Link className={link} to={`/invoices/${payment.invoice_id}`}>
-              {bought ?? adminText("Open its invoice")}
+              {bought ?? "Open its invoice"}
             </Link>
           ) : (
             "—"
           )}
         </Fact>
-        <Fact label={adminText("Card")}>{formatCard(payment.card)}</Fact>
-        <Fact label={adminText("Created")}>
-          {formatDate(payment.created_at)}
-        </Fact>
+        <Fact label="Card">{formatCard(payment.card)}</Fact>
+        <Fact label="Created">{formatDate(payment.created_at)}</Fact>
         {payment.refunded_payment_id ? (
-          <Fact label={adminText("Reverses")}>
+          <Fact label="Reverses">
             <Link
               className={link}
               to={`/payments/${payment.refunded_payment_id}`}
             >
-              {adminText("Open the charge")}
+              Open the charge
             </Link>
           </Fact>
         ) : null}
-        {payment.reason ? (
-          <Fact label={adminText("Reason")}>{payment.reason}</Fact>
-        ) : null}
+        {payment.reason ? <Fact label="Reason">{payment.reason}</Fact> : null}
       </div>
 
       {disputes?.data.length ? (
         <Card>
           <CardHeader>
-            <CardTitle className="text-sm">
-              <AdminMessage id={"Disputes"} />
-            </CardTitle>
+            <CardTitle className="text-sm">Disputes</CardTitle>
           </CardHeader>
           <CardContent>
             <Table>
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
+                  <TableHead className="text-muted-foreground">Kind</TableHead>
                   <TableHead className="text-muted-foreground">
-                    <AdminMessage id={"Kind"} />
+                    Status
                   </TableHead>
                   <TableHead className="text-muted-foreground">
-                    <AdminMessage id={"Status"} />
+                    Reason
                   </TableHead>
                   <TableHead className="text-muted-foreground">
-                    <AdminMessage id={"Reason"} />
-                  </TableHead>
-                  <TableHead className="text-muted-foreground">
-                    <AdminMessage id={"Amount"} />
+                    Amount
                   </TableHead>
                   <TableHead className="text-muted-foreground @max-[36rem]/page:hidden">
-                    <AdminMessage id={"Disputed"} />
+                    Disputed
                   </TableHead>
                 </TableRow>
               </TableHeader>
@@ -268,7 +249,7 @@ export function PaymentDetailPage() {
                 {disputes.data.map((d) => (
                   <TableRow key={d.id}>
                     <TableCell className="text-xs">
-                      {adminText(statusLabel(d.kind))}
+                      {statusLabel(d.kind)}
                     </TableCell>
                     <TableCell>
                       <span className="inline-flex flex-wrap items-center gap-1.5">
@@ -279,7 +260,7 @@ export function PaymentDetailPage() {
                       </span>
                     </TableCell>
                     <TableCell className="text-xs">
-                      {adminText(statusLabel(d.reason))}
+                      {statusLabel(d.reason)}
                       {d.reason_code ? ` (${d.reason_code})` : ""}
                     </TableCell>
                     <TableCell>
@@ -300,30 +281,26 @@ export function PaymentDetailPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-sm">
-            <AdminMessage id={"Refunds"} />
-          </CardTitle>
+          <CardTitle className="text-sm">Refunds</CardTitle>
         </CardHeader>
         <CardContent>
           {!payment.refunds?.length ? (
-            <p className="text-sm text-muted-foreground">
-              <AdminMessage id={"No refunds."} />
-            </p>
+            <p className="text-sm text-muted-foreground">No refunds.</p>
           ) : (
             <Table>
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
                   <TableHead className="text-muted-foreground">
-                    <AdminMessage id={"Refund"} />
+                    Refund
                   </TableHead>
                   <TableHead className="text-muted-foreground">
-                    <AdminMessage id={"Status"} />
+                    Status
                   </TableHead>
                   <TableHead className="text-muted-foreground">
-                    <AdminMessage id={"Amount"} />
+                    Amount
                   </TableHead>
                   <TableHead className="text-muted-foreground @max-[36rem]/page:hidden">
-                    <AdminMessage id={"Created"} />
+                    Created
                   </TableHead>
                 </TableRow>
               </TableHeader>
@@ -332,7 +309,7 @@ export function PaymentDetailPage() {
                   <TableRow key={r.id}>
                     <TableCell className="text-xs">
                       <Link className={link} to={`/payments/${r.id}`}>
-                        {adminText(statusLabel(r.kind))}
+                        {statusLabel(r.kind)}
                       </Link>
                     </TableCell>
                     <TableCell>
@@ -399,7 +376,7 @@ function RefundDialog({
 }) {
   const { toast, toastApiError, adminMutations } = useAdminServices()
 
-  const { id: adminId, text: adminText } = useAdminUI()
+  const { id: adminId } = useAdminUI()
 
   const [open, setOpen] = React.useState(false)
   const remaining = subDecimals(payment.amount, payment.amount_refunded) ?? "0"
@@ -511,21 +488,16 @@ function RefundDialog({
         title={disabledNote}
         onClick={() => handleOpenChange(true)}
       >
-        <HugeiconsIcon icon={Undo02Icon} className="size-4" />
-        <AdminMessage id={" Refund"} />
+        <HugeiconsIcon icon={Undo02Icon} className="size-4" /> Refund
       </Button>
       <Dialog open={open} onOpenChange={handleOpenChange}>
         <DialogContent className={DIALOG_FORM}>
           <DialogHeader>
-            <DialogTitle>
-              <AdminMessage id={"Refund payment"} />
-            </DialogTitle>
+            <DialogTitle>Refund payment</DialogTitle>
             <DialogDescription>
-              <AdminMessage id={"The money goes back through "} />
-              {payment.rail}
-              <AdminMessage id={". Up to "} />
-              {formatNativeAmount(remaining, payment.currency)}
-              <AdminMessage id={" can still be refunded."} />
+              The money goes back through {payment.rail}. Up to{" "}
+              {formatNativeAmount(remaining, payment.currency)} can still be
+              refunded.
             </DialogDescription>
           </DialogHeader>
           <form
@@ -557,8 +529,7 @@ function RefundDialog({
                 {(field) => (
                   <div className="grid gap-1.5">
                     <Label htmlFor={adminId("refund-amount")}>
-                      <AdminMessage id={"Amount ("} />
-                      {payment.currency})
+                      Amount ({payment.currency})
                     </Label>
                     <Input
                       id={adminId("refund-amount")}
@@ -582,7 +553,7 @@ function RefundDialog({
                 {(field) => (
                   <div className="grid gap-1.5">
                     <Label htmlFor={adminId("refund-reason")}>
-                      <AdminMessage id={"Reason (optional)"} />
+                      Reason (optional)
                     </Label>
                     <Input
                       id={adminId("refund-reason")}
@@ -604,7 +575,7 @@ function RefundDialog({
                       onCheckedChange={field.handleChange}
                     />
                     <Label htmlFor={adminId("refund-keep")}>
-                      <AdminMessage id={"Keep granted access"} />
+                      Keep granted access
                     </Label>
                   </div>
                 )}
@@ -637,7 +608,7 @@ function RefundDialog({
                         onClick={() => handleOpenChange(false)}
                         disabled={isSubmitting}
                       >
-                        <AdminMessage id={"Close"} />
+                        Close
                       </Button>
                       <Button
                         type="submit"
@@ -645,10 +616,10 @@ function RefundDialog({
                         disabled={!amount || !canSubmit || isSubmitting}
                       >
                         {isSubmitting
-                          ? adminText("Refunding…")
+                          ? "Refunding…"
                           : valid
-                            ? `${adminText("Refund")} ${formatNativeAmount(amount, payment.currency)}`
-                            : adminText("Refund")}
+                            ? `Refund ${formatNativeAmount(amount, payment.currency)}`
+                            : "Refund"}
                       </Button>
                     </>
                   )

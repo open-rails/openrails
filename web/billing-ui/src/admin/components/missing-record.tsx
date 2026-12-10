@@ -4,7 +4,6 @@ import { ArrowLeft01Icon } from "@hugeicons/core-free-icons"
 import { ApiError } from "#orba/lib/api/client"
 import { errorText } from "#orba/lib/error-text"
 import { Link } from "#orba/router"
-import { useAdminUI } from "#orba/ui-context"
 
 // MissingRecord is a detail page whose record did not load: a heading that
 // says so, the reason in a plain sentence (its code apart), and the way back
@@ -22,7 +21,6 @@ export function MissingRecord({
   back: string
   backLabel: string
 }) {
-  const { text } = useAdminUI()
   const missing = !error || (error instanceof ApiError && error.status === 404)
   const reason = error && !missing ? errorText(error) : undefined
   return (
@@ -32,20 +30,18 @@ export function MissingRecord({
         className="inline-flex min-h-10 items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
       >
         <HugeiconsIcon icon={ArrowLeft01Icon} className="size-4" />
-        {text(backLabel)}
+        {backLabel}
       </Link>
       <h1 className="text-2xl font-semibold tracking-tight">
-        {text(missing ? title : "This page couldn't be loaded")}
+        {missing ? title : "This page couldn't be loaded"}
       </h1>
       <p className="max-w-prose text-sm text-muted-foreground" role="alert">
         {reason
-          ? text(reason.text)
-          : text("It may have been removed, or the link may be wrong.")}
+          ? reason.text
+          : "It may have been removed, or the link may be wrong."}
       </p>
       {reason?.code && (
-        <p className="text-xs text-muted-foreground">
-          {text("Code:")} {reason.code}
-        </p>
+        <p className="text-xs text-muted-foreground">Code: {reason.code}</p>
       )}
     </div>
   )

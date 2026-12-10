@@ -43,7 +43,7 @@ import {
   shortId,
 } from "#orba/lib/format"
 import { Link, useParams } from "#orba/router"
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
+import { useAdminUI } from "#orba/ui-context"
 import type { Incident, IncidentActionDone, IncidentItem } from "#orck/wire"
 
 import { IncidentBadges } from "./badges"
@@ -102,11 +102,7 @@ function IncidentDetailLoader() {
     error,
   } = useQuery(adminQueries.incident(id))
   if (isPending)
-    return (
-      <p className="text-sm text-muted-foreground">
-        <AdminMessage id={"Loading…"} />
-      </p>
-    )
+    return <p className="text-sm text-muted-foreground">Loading…</p>
   if (!incident)
     return (
       <MissingRecord
@@ -124,7 +120,6 @@ function IncidentDetailLoader() {
 // raw technical details tucked away. Notices link here.
 function IncidentDetail({ incident }: { incident: Incident }) {
   const { adminQueries } = useAdminServices()
-  const { text } = useAdminUI()
   const canReadOutbox = usePendingActions()
   const open = incident.status === "open"
   const pages = useCursorPages(incident.id, 25)
@@ -202,7 +197,7 @@ function IncidentDetail({ incident }: { incident: Incident }) {
           }
           className="text-sm underline"
         >
-          <AdminMessage id={"← Incidents"} />
+          ← Incidents
         </Link>
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="grid min-w-0 gap-2">
@@ -211,7 +206,7 @@ function IncidentDetail({ incident }: { incident: Incident }) {
                 variant="secondary"
                 className={severityTone[incident.severity] ?? ""}
               >
-                {text(incident.severity)}
+                {incident.severity}
               </Badge>
               <h1 className="text-2xl font-semibold tracking-tight">
                 {incident.label}
@@ -235,8 +230,7 @@ function IncidentDetail({ incident }: { incident: Incident }) {
                 className="text-xs text-muted-foreground"
                 data-testid="incident-acknowledged-note"
               >
-                <AdminMessage id={"Acknowledged by "} />
-                {incident.acknowledged_by ?? "—"} ·{" "}
+                Acknowledged by {incident.acknowledged_by ?? "—"} ·{" "}
                 {formatDate(incident.acknowledged_at)}
               </p>
             )}
@@ -261,7 +255,7 @@ function IncidentDetail({ incident }: { incident: Incident }) {
             {!incident.deployment && incident.hold && canReadOutbox && (
               <p>
                 <Link to="/ops/pending-actions" className="underline">
-                  <AdminMessage id="Review queued writes in Provider Outbox" />
+                  Review queued writes in Provider Outbox
                 </Link>
               </p>
             )}
@@ -271,7 +265,7 @@ function IncidentDetail({ incident }: { incident: Incident }) {
           <dl className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-3">
             {metadataFacts.map(([label, value]) => (
               <div key={label}>
-                <dt className="text-muted-foreground">{text(label)}</dt>
+                <dt className="text-muted-foreground">{label}</dt>
                 <dd className="[overflow-wrap:anywhere]">{value}</dd>
               </div>
             ))}
@@ -283,9 +277,7 @@ function IncidentDetail({ incident }: { incident: Incident }) {
             <TechnicalDetails value={sanitizedEvidence} meta={technicalMeta} />
           ) : (
             <section className="grid gap-2" data-testid="incident-evidence">
-              <h2 className="text-sm font-medium">
-                <AdminMessage id={"What OpenRails saw"} />
-              </h2>
+              <h2 className="text-sm font-medium">What OpenRails saw</h2>
               <Body value={sanitizedEvidence} />
             </section>
           ))}
@@ -318,7 +310,6 @@ function IncidentSummaryCard({
   compact?: boolean
 }) {
   const { adminQueries } = useAdminServices()
-  const { text } = useAdminUI()
   const canReadCustomers = useAdminArea()
   const customerId = facts.customerId ?? ""
   const { data: customer } = useQuery({
@@ -336,9 +327,7 @@ function IncidentSummaryCard({
       {customerDisplay}
     </Link>
   ) : (
-    <span className="font-medium">
-      <AdminMessage id={"A customer"} />
-    </span>
+    <span className="font-medium">A customer</span>
   )
 
   const effectiveCancelAt = facts.canceledAt ?? facts.endedAt
@@ -358,7 +347,7 @@ function IncidentSummaryCard({
     []
   if (customerId) {
     chips.push({
-      label: text("Customer"),
+      label: "Customer",
       to: `/customers/${encodeURIComponent(customerId)}`,
       value:
         customerDisplay !== customerId
@@ -369,7 +358,7 @@ function IncidentSummaryCard({
   }
   if (facts.duplicateSubscriptionId) {
     chips.push({
-      label: text("Duplicate subscription"),
+      label: "Duplicate subscription",
       to: `/subscriptions/${encodeURIComponent(facts.duplicateSubscriptionId)}`,
       value: shortId(facts.duplicateSubscriptionId, 16),
       testId: "chip-duplicate-subscription",
@@ -377,14 +366,14 @@ function IncidentSummaryCard({
   }
   if (facts.keptSubscriptionId) {
     chips.push({
-      label: text("Kept subscription"),
+      label: "Kept subscription",
       to: `/subscriptions/${encodeURIComponent(facts.keptSubscriptionId)}`,
       value: shortId(facts.keptSubscriptionId, 16),
       testId: "chip-kept-subscription",
     })
   } else if (facts.subscriptionId) {
     chips.push({
-      label: text("Subscription"),
+      label: "Subscription",
       to: `/subscriptions/${encodeURIComponent(facts.subscriptionId)}`,
       value: shortId(facts.subscriptionId, 16),
       testId: "chip-subscription",
@@ -392,7 +381,7 @@ function IncidentSummaryCard({
   }
   if (facts.paymentId) {
     chips.push({
-      label: text(isDuplicateRecord(facts) ? "Latest payment" : "Payment"),
+      label: isDuplicateRecord(facts) ? "Latest payment" : "Payment",
       to: `/payments/${encodeURIComponent(facts.paymentId)}`,
       value: shortId(facts.paymentId, 16),
       testId: "chip-payment",
@@ -400,7 +389,7 @@ function IncidentSummaryCard({
   }
   if (facts.invoiceId) {
     chips.push({
-      label: text("Invoice"),
+      label: "Invoice",
       to: `/invoices/${encodeURIComponent(facts.invoiceId)}`,
       value: shortId(facts.invoiceId, 16),
       testId: "chip-invoice",
@@ -445,16 +434,14 @@ function IncidentSummaryCard({
           </p>
           {facts.scheduleActive !== undefined && (
             <p className="text-xs text-muted-foreground">
-              <AdminMessage id={"Provider schedule"} />
+              Provider schedule
               {": "}
               <strong
                 className={
                   facts.scheduleActive ? "text-failed" : "text-settled"
                 }
               >
-                <AdminMessage
-                  id={facts.scheduleActive ? "Still active" : "Stopped"}
-                />
+                {facts.scheduleActive ? "Still active" : "Stopped"}
               </strong>
             </p>
           )}
@@ -508,7 +495,7 @@ function IncidentSummaryCard({
         </p>
       ) : incident.type === "drift.unlinked_schedule" ? (
         <p className="leading-relaxed">
-          <AdminMessage id={"Unlinked provider schedule"} />
+          Unlinked provider schedule
           {railName ? ` (${railName})` : ""}
           {facts.railSubscriptionId ? (
             <>
@@ -549,16 +536,16 @@ function IncidentSummaryCard({
         </p>
       ) : customerId ? (
         <p className="leading-relaxed">
-          <AdminMessage id={"Customer"} />
+          Customer
           {": "}
           {customerNode}
         </p>
       ) : null}
       {compact ? (
         <p className="text-xs text-muted-foreground">
-          {text("Opened")} {formatDate(incident.opened_at)}
+          Opened {formatDate(incident.opened_at)}
           {" · "}
-          {text("Last seen")} {formatDate(incident.last_seen_at)}
+          Last seen {formatDate(incident.last_seen_at)}
         </p>
       ) : (
         chips.length > 0 && (
@@ -619,20 +606,19 @@ function ProviderScheduleDetails({
   ps: ProviderScheduleFacts
   fallbackCurrency?: string
 }) {
-  const { text } = useAdminUI()
   const cadence = formatCadence(ps.intervalMonths, ps.intervalDays)
   const amountFormatted = formatScheduleAmount(ps, fallbackCurrency)
   return (
     <dl className="grid grid-cols-[minmax(5.5rem,auto)_1fr] gap-x-3 gap-y-1">
       {ps.rail && (
         <>
-          <dt className="text-muted-foreground">{text("Rail")}</dt>
+          <dt className="text-muted-foreground">Rail</dt>
           <dd className="font-medium">{railLabel(ps.rail)}</dd>
         </>
       )}
       {ps.railSubscriptionId && (
         <>
-          <dt className="text-muted-foreground">{text("Schedule ID")}</dt>
+          <dt className="text-muted-foreground">Schedule ID</dt>
           <dd className="font-mono [overflow-wrap:anywhere]">
             {ps.railSubscriptionId}
           </dd>
@@ -640,37 +626,37 @@ function ProviderScheduleDetails({
       )}
       {ps.rawStatus && ps.rawStatus !== ps.status && (
         <>
-          <dt className="text-muted-foreground">{text("Provider status")}</dt>
+          <dt className="text-muted-foreground">Provider status</dt>
           <dd className="font-mono">{ps.rawStatus}</dd>
         </>
       )}
       {amountFormatted && (
         <>
-          <dt className="text-muted-foreground">{text("Amount")}</dt>
+          <dt className="text-muted-foreground">Amount</dt>
           <dd className="font-medium">{amountFormatted}</dd>
         </>
       )}
       {cadence && (
         <>
-          <dt className="text-muted-foreground">{text("Cadence")}</dt>
+          <dt className="text-muted-foreground">Cadence</dt>
           <dd>{cadence}</dd>
         </>
       )}
       {ps.nextBillingAt && (
         <>
-          <dt className="text-muted-foreground">{text("Next billing")}</dt>
+          <dt className="text-muted-foreground">Next billing</dt>
           <dd>{formatDate(ps.nextBillingAt)}</dd>
         </>
       )}
       {ps.lastPaidAt && (
         <>
-          <dt className="text-muted-foreground">{text("Last paid")}</dt>
+          <dt className="text-muted-foreground">Last paid</dt>
           <dd>{formatDate(ps.lastPaidAt)}</dd>
         </>
       )}
       {ps.remotePlanId && (
         <>
-          <dt className="text-muted-foreground">{text("Provider plan")}</dt>
+          <dt className="text-muted-foreground">Provider plan</dt>
           <dd className="font-mono [overflow-wrap:anywhere]">
             {ps.remotePlanId}
           </dd>
@@ -678,7 +664,7 @@ function ProviderScheduleDetails({
       )}
       {ps.remoteCustomerRef && (
         <>
-          <dt className="text-muted-foreground">{text("Provider customer")}</dt>
+          <dt className="text-muted-foreground">Provider customer</dt>
           <dd className="font-mono [overflow-wrap:anywhere]">
             {ps.remoteCustomerRef}
           </dd>
@@ -686,7 +672,7 @@ function ProviderScheduleDetails({
       )}
       {ps.observedAt && (
         <>
-          <dt className="text-muted-foreground">{text("Observed")}</dt>
+          <dt className="text-muted-foreground">Observed</dt>
           <dd>
             {formatDate(ps.observedAt)}
             {ps.observationSource ? ` · ${ps.observationSource}` : ""}
@@ -710,7 +696,6 @@ function DriftItemCard({
   hideHeaderStrip?: boolean
 }) {
   const { adminQueries } = useAdminServices()
-  const { text } = useAdminUI()
   const canReadCustomers = useAdminArea()
   const customerId = facts.customerId ?? ""
   const { data: customer } = useQuery({
@@ -728,10 +713,7 @@ function DriftItemCard({
     ? formatCadence(ls.intervalMonths, undefined, ls.intervalHours)
     : null
   const inferredCurrency =
-    ps?.currency ??
-    ls?.currency ??
-    facts.kept?.currency ??
-    facts.currency
+    ps?.currency ?? ls?.currency ?? facts.kept?.currency ?? facts.currency
   const lsAmountFormatted =
     ls?.amount && ls?.currency
       ? formatStoredAmount(ls.amount, ls.currency)
@@ -746,7 +728,7 @@ function DriftItemCard({
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-md bg-muted/30 px-3 py-2">
           {customerId && (
             <div className="flex items-center gap-1.5">
-              <span className="text-muted-foreground">{text("Customer")}:</span>
+              <span className="text-muted-foreground">Customer:</span>
               <Link
                 to={`/customers/${encodeURIComponent(customerId)}`}
                 className="font-medium [overflow-wrap:anywhere] underline-offset-2 hover:underline"
@@ -757,13 +739,13 @@ function DriftItemCard({
           )}
           {facts.productKey && (
             <div className="flex items-center gap-1.5">
-              <span className="text-muted-foreground">{text("Product")}:</span>
+              <span className="text-muted-foreground">Product:</span>
               <span className="font-mono font-medium">{facts.productKey}</span>
             </div>
           )}
           {facts.rail && (
             <div className="flex items-center gap-1.5">
-              <span className="text-muted-foreground">{text("Rail")}:</span>
+              <span className="text-muted-foreground">Rail:</span>
               <span className="font-medium">{railLabel(facts.rail)}</span>
             </div>
           )}
@@ -782,13 +764,13 @@ function DriftItemCard({
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-xs font-semibold tracking-tight">
-                <AdminMessage id={"Duplicate"} />
+                Duplicate
               </h3>
               <Badge
                 variant="secondary"
                 className="bg-failed-surface text-failed"
               >
-                <AdminMessage id={"Will cancel"} />
+                Will cancel
               </Badge>
             </div>
             <div
@@ -797,7 +779,7 @@ function DriftItemCard({
             >
               <div className="flex flex-wrap items-center justify-between gap-1.5">
                 <span className="font-medium text-muted-foreground">
-                  <AdminMessage id={"Local Subscription"} />
+                  Local Subscription
                 </span>
                 {ls?.status && (
                   <Badge
@@ -812,9 +794,7 @@ function DriftItemCard({
                 <dl className="grid grid-cols-[minmax(5.5rem,auto)_1fr] gap-x-3 gap-y-1">
                   {ls.subscriptionId && (
                     <>
-                      <dt className="text-muted-foreground">
-                        {text("Subscription")}
-                      </dt>
+                      <dt className="text-muted-foreground">Subscription</dt>
                       <dd className="min-w-0 [overflow-wrap:anywhere]">
                         <Link
                           to={`/subscriptions/${encodeURIComponent(ls.subscriptionId)}`}
@@ -827,9 +807,7 @@ function DriftItemCard({
                   )}
                   {lsAmountFormatted && (
                     <>
-                      <dt className="text-muted-foreground">
-                        {text("Amount")}
-                      </dt>
+                      <dt className="text-muted-foreground">Amount</dt>
                       <dd className="font-medium" data-field="amount">
                         {lsAmountFormatted}
                       </dd>
@@ -837,9 +815,7 @@ function DriftItemCard({
                   )}
                   {(facts.duplicate?.startedAt ?? ls.startedAt) && (
                     <>
-                      <dt className="text-muted-foreground">
-                        {text("Started")}
-                      </dt>
+                      <dt className="text-muted-foreground">Started</dt>
                       <dd>
                         {formatDay(
                           (facts.duplicate?.startedAt ?? ls.startedAt)!
@@ -849,14 +825,14 @@ function DriftItemCard({
                   )}
                   {ls.endedAt && (
                     <>
-                      <dt className="text-muted-foreground">{text("Ended")}</dt>
+                      <dt className="text-muted-foreground">Ended</dt>
                       <dd>{formatDate(ls.endedAt)}</dd>
                     </>
                   )}
                 </dl>
               ) : (
                 <p className="text-muted-foreground">
-                  <AdminMessage id={"No local subscription linked."} />
+                  No local subscription linked.
                 </p>
               )}
             </div>
@@ -866,7 +842,7 @@ function DriftItemCard({
             >
               <div className="flex flex-wrap items-center justify-between gap-1.5">
                 <span className="font-medium text-muted-foreground">
-                  <AdminMessage id={"Provider Schedule"} />
+                  Provider Schedule
                 </span>
                 {dupProviderSchedule?.status && (
                   <Badge
@@ -886,22 +862,20 @@ function DriftItemCard({
                 <dl className="grid grid-cols-[minmax(5.5rem,auto)_1fr] gap-x-3 gap-y-1">
                   {facts.duplicate.rail && (
                     <>
-                      <dt className="text-muted-foreground">{text("Rail")}</dt>
+                      <dt className="text-muted-foreground">Rail</dt>
                       <dd className="font-medium">
                         {railLabel(facts.duplicate.rail)}
                       </dd>
                     </>
                   )}
-                  <dt className="text-muted-foreground">
-                    {text("Schedule ID")}
-                  </dt>
+                  <dt className="text-muted-foreground">Schedule ID</dt>
                   <dd className="font-mono [overflow-wrap:anywhere]">
                     {facts.duplicate.railSubscriptionId}
                   </dd>
                 </dl>
               ) : (
                 <p className="text-muted-foreground">
-                  <AdminMessage id={"No provider schedule linked."} />
+                  No provider schedule linked.
                 </p>
               )}
             </div>
@@ -913,22 +887,20 @@ function DriftItemCard({
             data-field="kept"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-xs font-semibold tracking-tight">
-                <AdminMessage id={"Kept"} />
-              </h3>
+              <h3 className="text-xs font-semibold tracking-tight">Kept</h3>
               <div className="flex items-center gap-1.5">
                 <Badge
                   variant="secondary"
                   className="bg-settled-surface text-settled"
                 >
-                  <AdminMessage id={"Keep"} />
+                  Keep
                 </Badge>
                 {facts.kept?.status === "ended" && (
                   <Badge
                     variant="secondary"
                     className="bg-held-surface text-held"
                   >
-                    <AdminMessage id={"Will be revived"} />
+                    Will be revived
                   </Badge>
                 )}
               </div>
@@ -936,7 +908,7 @@ function DriftItemCard({
             <div className="grid gap-1.5 rounded border bg-background/70 p-2.5">
               <div className="flex flex-wrap items-center justify-between gap-1.5">
                 <span className="font-medium text-muted-foreground">
-                  <AdminMessage id={"Local Subscription"} />
+                  Local Subscription
                 </span>
                 {facts.kept?.status && (
                   <Badge
@@ -951,9 +923,7 @@ function DriftItemCard({
                 <dl className="grid grid-cols-[minmax(5.5rem,auto)_1fr] gap-x-3 gap-y-1">
                   {facts.kept.subscriptionId && (
                     <>
-                      <dt className="text-muted-foreground">
-                        {text("Subscription")}
-                      </dt>
+                      <dt className="text-muted-foreground">Subscription</dt>
                       <dd className="min-w-0 [overflow-wrap:anywhere]">
                         <Link
                           to={`/subscriptions/${encodeURIComponent(facts.kept.subscriptionId)}`}
@@ -966,9 +936,7 @@ function DriftItemCard({
                   )}
                   {facts.kept.amount && facts.kept.currency && (
                     <>
-                      <dt className="text-muted-foreground">
-                        {text("Amount")}
-                      </dt>
+                      <dt className="text-muted-foreground">Amount</dt>
                       <dd className="font-medium" data-field="amount">
                         {formatStoredAmount(
                           facts.kept.amount,
@@ -979,31 +947,29 @@ function DriftItemCard({
                   )}
                   {facts.kept.rail && (
                     <>
-                      <dt className="text-muted-foreground">{text("Rail")}</dt>
+                      <dt className="text-muted-foreground">Rail</dt>
                       <dd>{railLabel(facts.kept.rail)}</dd>
                     </>
                   )}
                   {facts.kept.startedAt && (
                     <>
-                      <dt className="text-muted-foreground">
-                        {text("Started")}
-                      </dt>
+                      <dt className="text-muted-foreground">Started</dt>
                       <dd>
-                        {text("since ")}
+                        {"since "}
                         {formatDay(facts.kept.startedAt)}
                       </dd>
                     </>
                   )}
                   {facts.kept.endedAt && (
                     <>
-                      <dt className="text-muted-foreground">{text("Ended")}</dt>
+                      <dt className="text-muted-foreground">Ended</dt>
                       <dd>{formatDate(facts.kept.endedAt)}</dd>
                     </>
                   )}
                 </dl>
               ) : (
                 <p className="text-muted-foreground">
-                  <AdminMessage id={"No local subscription linked."} />
+                  No local subscription linked.
                 </p>
               )}
             </div>
@@ -1013,7 +979,7 @@ function DriftItemCard({
             >
               <div className="flex flex-wrap items-center justify-between gap-1.5">
                 <span className="font-medium text-muted-foreground">
-                  <AdminMessage id={"Provider Schedule"} />
+                  Provider Schedule
                 </span>
                 {keptProviderSchedule?.status && (
                   <Badge
@@ -1033,22 +999,20 @@ function DriftItemCard({
                 <dl className="grid grid-cols-[minmax(5.5rem,auto)_1fr] gap-x-3 gap-y-1">
                   {facts.kept.rail && (
                     <>
-                      <dt className="text-muted-foreground">{text("Rail")}</dt>
+                      <dt className="text-muted-foreground">Rail</dt>
                       <dd className="font-medium">
                         {railLabel(facts.kept.rail)}
                       </dd>
                     </>
                   )}
-                  <dt className="text-muted-foreground">
-                    {text("Schedule ID")}
-                  </dt>
+                  <dt className="text-muted-foreground">Schedule ID</dt>
                   <dd className="font-mono [overflow-wrap:anywhere]">
                     {facts.kept.railSubscriptionId}
                   </dd>
                 </dl>
               ) : (
                 <p className="text-muted-foreground">
-                  <AdminMessage id={"No provider schedule linked."} />
+                  No provider schedule linked.
                 </p>
               )}
             </div>
@@ -1065,7 +1029,7 @@ function DriftItemCard({
           >
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-xs font-semibold tracking-tight">
-                <AdminMessage id={"Provider Schedule"} />
+                Provider Schedule
               </h3>
               {ps?.status && (
                 <Badge
@@ -1083,7 +1047,7 @@ function DriftItemCard({
               />
             ) : (
               <p className="text-muted-foreground">
-                <AdminMessage id={"No provider schedule snapshot recorded."} />
+                No provider schedule snapshot recorded.
               </p>
             )}
           </div>
@@ -1094,7 +1058,7 @@ function DriftItemCard({
           >
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-xs font-semibold tracking-tight">
-                <AdminMessage id={"Local Subscription"} />
+                Local Subscription
               </h3>
               {ls?.status && (
                 <Badge
@@ -1109,9 +1073,7 @@ function DriftItemCard({
               <dl className="grid grid-cols-[minmax(5.5rem,auto)_1fr] gap-x-3 gap-y-1">
                 {ls.subscriptionId && (
                   <>
-                    <dt className="text-muted-foreground">
-                      {text("Subscription")}
-                    </dt>
+                    <dt className="text-muted-foreground">Subscription</dt>
                     <dd className="min-w-0 [overflow-wrap:anywhere]">
                       <Link
                         to={`/subscriptions/${encodeURIComponent(ls.subscriptionId)}`}
@@ -1124,29 +1086,25 @@ function DriftItemCard({
                 )}
                 {ls.subStatus && (
                   <>
-                    <dt className="text-muted-foreground">
-                      {text("Sub-status")}
-                    </dt>
+                    <dt className="text-muted-foreground">Sub-status</dt>
                     <dd className="font-mono">{ls.subStatus}</dd>
                   </>
                 )}
                 {cancelTypeLabel && (
                   <>
-                    <dt className="text-muted-foreground">
-                      {text("Cancel type")}
-                    </dt>
+                    <dt className="text-muted-foreground">Cancel type</dt>
                     <dd>{cancelTypeLabel}</dd>
                   </>
                 )}
                 {ls.endedAt && (
                   <>
-                    <dt className="text-muted-foreground">{text("Ended")}</dt>
+                    <dt className="text-muted-foreground">Ended</dt>
                     <dd>{formatDate(ls.endedAt)}</dd>
                   </>
                 )}
                 {lsAmountFormatted && (
                   <>
-                    <dt className="text-muted-foreground">{text("Amount")}</dt>
+                    <dt className="text-muted-foreground">Amount</dt>
                     <dd className="font-medium" data-field="amount">
                       {lsAmountFormatted}
                     </dd>
@@ -1154,22 +1112,20 @@ function DriftItemCard({
                 )}
                 {lsCadence && (
                   <>
-                    <dt className="text-muted-foreground">{text("Cadence")}</dt>
+                    <dt className="text-muted-foreground">Cadence</dt>
                     <dd>{lsCadence}</dd>
                   </>
                 )}
                 {ls.currentPeriodEndsAt && (
                   <>
-                    <dt className="text-muted-foreground">
-                      {text("Period ends")}
-                    </dt>
+                    <dt className="text-muted-foreground">Period ends</dt>
                     <dd>{formatDate(ls.currentPeriodEndsAt)}</dd>
                   </>
                 )}
               </dl>
             ) : (
               <p className="text-muted-foreground">
-                <AdminMessage id={"No local subscription linked."} />
+                No local subscription linked.
               </p>
             )}
           </div>
@@ -1199,7 +1155,6 @@ function BlastRadiusPanel({
   fallbackCurrency?: string
   latestPaymentId?: string
 }) {
-  const { text } = useAdminUI()
   const currency = br?.currency ?? fallbackCurrency
   const totalBilledDisplay =
     br && currency
@@ -1233,11 +1188,9 @@ function BlastRadiusPanel({
         className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/20 px-3 py-2 text-xs"
         data-testid="drift-blast-radius"
       >
-        <span className="font-semibold tracking-tight">
-          <AdminMessage id={"Blast radius"} />
-        </span>
+        <span className="font-semibold tracking-tight">Blast radius</span>
         <span className="text-muted-foreground">
-          <AdminMessage id={"No charges billed"} /> ({zeroDisplay})
+          No charges billed ({zeroDisplay})
         </span>
       </div>
     )
@@ -1249,14 +1202,10 @@ function BlastRadiusPanel({
       data-testid="drift-blast-radius"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-xs font-semibold tracking-tight">
-          <AdminMessage id={"Blast radius"} />
-        </h3>
+        <h3 className="text-xs font-semibold tracking-tight">Blast radius</h3>
         {latestPaymentId && charges.length === 0 && (
           <div className="flex items-center gap-1.5">
-            <span className="text-muted-foreground">
-              {text("Latest payment")}:
-            </span>
+            <span className="text-muted-foreground">Latest payment:</span>
             <Link
               to={`/payments/${encodeURIComponent(latestPaymentId)}`}
               className="font-mono underline-offset-2 hover:underline"
@@ -1269,9 +1218,7 @@ function BlastRadiusPanel({
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         {br && (
           <div className="grid gap-0.5">
-            <span className="text-muted-foreground">
-              {text("Months billed")}
-            </span>
+            <span className="text-muted-foreground">Months billed</span>
             <span
               className="font-medium tabular-nums"
               data-testid="blast-months-billed"
@@ -1282,9 +1229,7 @@ function BlastRadiusPanel({
         )}
         {totalBilledDisplay && (
           <div className="grid gap-0.5">
-            <span className="text-muted-foreground">
-              {text("Total billed")}
-            </span>
+            <span className="text-muted-foreground">Total billed</span>
             <span
               className="font-medium tabular-nums"
               data-testid="blast-total-billed"
@@ -1294,9 +1239,7 @@ function BlastRadiusPanel({
           </div>
         )}
         <div className="grid gap-0.5">
-          <span className="text-muted-foreground">
-            {text("Refund action issues")}
-          </span>
+          <span className="text-muted-foreground">Refund action issues</span>
           <span
             className="font-medium tabular-nums"
             data-field="refundable_totals"
@@ -1306,14 +1249,12 @@ function BlastRadiusPanel({
           </span>
         </div>
         <div className="grid gap-0.5">
-          <span className="text-muted-foreground">
-            {text("No-refund actions issue")}
-          </span>
+          <span className="text-muted-foreground">No-refund actions issue</span>
           <span
             className="font-medium text-muted-foreground tabular-nums"
             data-testid="blast-zero-refund"
           >
-            {zeroDisplay} ({text("no refund")})
+            {zeroDisplay} (no refund)
           </span>
         </div>
       </div>
@@ -1323,24 +1264,20 @@ function BlastRadiusPanel({
           data-testid="blast-refundable-charges"
         >
           <summary className="cursor-pointer font-medium text-muted-foreground select-none hover:text-foreground">
-            {text("Refundable charges")} ({targetedCount} / {charges.length})
+            Refundable charges ({targetedCount} / {charges.length})
           </summary>
           <div className="mt-2 overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead>
                 <tr className="border-b text-muted-foreground">
-                  <th className="py-1 pr-3 font-medium">{text("Date")}</th>
-                  <th className="py-1 pr-3 font-medium">{text("Payment")}</th>
-                  <th className="py-1 pr-3 font-medium">
-                    {text("Transaction")}
-                  </th>
+                  <th className="py-1 pr-3 font-medium">Date</th>
+                  <th className="py-1 pr-3 font-medium">Payment</th>
+                  <th className="py-1 pr-3 font-medium">Transaction</th>
+                  <th className="py-1 pr-3 text-right font-medium">Charged</th>
                   <th className="py-1 pr-3 text-right font-medium">
-                    {text("Charged")}
+                    Refundable
                   </th>
-                  <th className="py-1 pr-3 text-right font-medium">
-                    {text("Refundable")}
-                  </th>
-                  <th className="py-1 font-medium">{text("Status")}</th>
+                  <th className="py-1 font-medium">Status</th>
                 </tr>
               </thead>
               <tbody>
@@ -1382,11 +1319,9 @@ function BlastRadiusPanel({
                             : "bg-inactive-surface text-inactive"
                         }
                       >
-                        {text(
-                          charge.refundable
-                            ? "Included in refund"
-                            : "Not refundable"
-                        )}
+                        {charge.refundable
+                          ? "Included in refund"
+                          : "Not refundable"}
                       </Badge>
                     </td>
                   </tr>
@@ -1414,14 +1349,12 @@ function TechnicalDetails({
       data-testid="technical-details"
     >
       <summary className="cursor-pointer font-medium text-muted-foreground select-none hover:text-foreground">
-        <AdminMessage id={"Technical details"} />
+        Technical details
       </summary>
       <div className="mt-2 grid gap-3">
         <Body value={combined} technical />
         <div className="grid gap-1">
-          <span className="text-muted-foreground">
-            <AdminMessage id={"Raw JSON"} />
-          </span>
+          <span className="text-muted-foreground">Raw JSON</span>
           <pre className="max-h-64 overflow-auto rounded bg-muted/50 p-2 font-mono text-[11px]">
             {JSON.stringify(combined, null, 2)}
           </pre>
@@ -1485,7 +1418,6 @@ type Asked =
 // its cause clears, but for a breaker trip or an erasure hold, which a person
 // resolves.
 function IncidentControls({ incident: f }: { incident: Incident }) {
-  const { text } = useAdminUI()
   const { adminMutations, toast, toastApiError } = useAdminServices()
   const queryClient = useQueryClient()
   const canUpdate = useIncidentUpdates(f)
@@ -1505,9 +1437,9 @@ function IncidentControls({ incident: f }: { incident: Incident }) {
   ) => {
     try {
       await work()
-      toast.success(text(done))
+      toast.success(done)
     } catch (err) {
-      toastApiError(err, text(failed))
+      toastApiError(err, failed)
     }
   }
   const price = unmappedPrice(f)
@@ -1523,9 +1455,7 @@ function IncidentControls({ incident: f }: { incident: Incident }) {
     >
       {canUpdate && open && !f.acknowledged_at && (
         <ActionButtonWithTooltip
-          hint={text(
-            "Marks this ticket as seen/in progress while keeping it open"
-          )}
+          hint="Marks this ticket as seen/in progress while keeping it open"
           button={
             <Button
               variant="outline"
@@ -1539,18 +1469,18 @@ function IncidentControls({ incident: f }: { incident: Incident }) {
                 )
               }
             >
-              <AdminMessage id={"Acknowledge"} />
+              Acknowledge
             </Button>
           }
         />
       )}
       {canUpdate && open && (
         <ActionButtonWithTooltip
-          hint={text(
+          hint={
             f.snoozed_until
               ? "Returns this ticket to the active queue immediately"
               : "Hides for 24h, then returns automatically"
-          )}
+          }
           button={
             <Button
               variant="outline"
@@ -1567,7 +1497,7 @@ function IncidentControls({ incident: f }: { incident: Incident }) {
                 )
               }}
             >
-              <AdminMessage id={f.snoozed_until ? "Wake" : "Snooze a day"} />
+              {f.snoozed_until ? "Wake" : "Snooze a day"}
             </Button>
           }
         />
@@ -1580,12 +1510,12 @@ function IncidentControls({ incident: f }: { incident: Incident }) {
             ...(f.psp_id ? { psp: f.psp_id } : {}),
           })}`}
         >
-          <AdminMessage id={"Map in catalog"} />
+          Map in catalog
         </Link>
       )}
       {hold && open && (
         <span className="text-xs text-muted-foreground">
-          <AdminMessage id={"Lifts when its cause clears"} />
+          Lifts when its cause clears
         </span>
       )}
       {held.map((action) => {
@@ -1593,14 +1523,14 @@ function IncidentControls({ incident: f }: { incident: Incident }) {
         return (
           <ActionButtonWithTooltip
             key={action}
-            hint={does ? text(does) : undefined}
+            hint={does || undefined}
             button={
               <Button
                 size="sm"
                 variant={action === "release_held" ? "default" : "outline"}
                 onClick={() => setAsked({ kind: "action", action })}
               >
-                {text(actionLabel(action, f.type))}
+                {actionLabel(action, f.type)}
               </Button>
             }
           />
@@ -1608,30 +1538,28 @@ function IncidentControls({ incident: f }: { incident: Incident }) {
       })}
       {dismissible && (
         <ActionButtonWithTooltip
-          hint={text(
-            "Not an issue / false positive — suppresses future alerts for this item"
-          )}
+          hint="Not an issue / false positive — suppresses future alerts for this item"
           button={
             <Button
               variant="outline"
               size="sm"
               onClick={() => setAsked({ kind: "dismiss" })}
             >
-              <AdminMessage id={"Dismiss"} />
+              Dismiss
             </Button>
           }
         />
       )}
       {resolvable && (
         <ActionButtonWithTooltip
-          hint={text("Fixed — will reopen if detected again")}
+          hint="Fixed — will reopen if detected again"
           button={
             <Button
               variant="outline"
               size="sm"
               onClick={() => setAsked({ kind: "resolve" })}
             >
-              <AdminMessage id={"Resolve"} />
+              Resolve
             </Button>
           }
         />
@@ -1650,10 +1578,9 @@ function IncidentControls({ incident: f }: { incident: Incident }) {
 function itemActionDisplayLabel(
   action: string,
   incidentType: string,
-  refundAmount: string | null,
-  text: (message: string) => string
+  refundAmount: string | null
 ): string {
-  const base = text(actionLabel(action, incidentType))
+  const base = actionLabel(action, incidentType)
   if (action === "cancel_and_refund" && refundAmount) {
     return `${base} (${refundAmount})`
   }
@@ -1685,7 +1612,6 @@ function IncidentItems({
   singleDriftItem?: boolean
   technicalMeta?: Record<string, unknown>
 }) {
-  const { text } = useAdminUI()
   const canUpdate = useIncidentUpdates(incident)
   const may = useActionGrant()
   const open = incident.status === "open"
@@ -1730,7 +1656,7 @@ function IncidentItems({
       {(!singleDriftItem || showSelect) && (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm font-medium">
-            <AdminMessage id={open ? "Open records" : "Records"} />
+            {open ? "Open records" : "Records"}
           </h2>
           {showSelect && (
             <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground select-none">
@@ -1739,7 +1665,7 @@ function IncidentItems({
                 checked={allSelected}
                 onChange={toggleAll}
               />
-              <AdminMessage id={"Select all"} />
+              Select all
             </label>
           )}
         </div>
@@ -1750,15 +1676,13 @@ function IncidentItems({
           data-testid="incident-items-bulk-bar"
         >
           <div className="flex items-center gap-2">
-            <span className="font-medium">
-              {selectedItems.length} {text("selected")}
-            </span>
+            <span className="font-medium">{selectedItems.length} selected</span>
             <Button
               size="sm"
               variant="ghost"
               onClick={() => setSelectedKeys(new Set())}
             >
-              <AdminMessage id={"Clear"} />
+              Clear
             </Button>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
@@ -1767,7 +1691,7 @@ function IncidentItems({
               return (
                 <ActionButtonWithTooltip
                   key={action}
-                  hint={does ? text(does) : undefined}
+                  hint={does || undefined}
                   button={
                     <Button
                       size="sm"
@@ -1780,7 +1704,7 @@ function IncidentItems({
                         })
                       }
                     >
-                      {text(actionLabel(action, incident.type))} (
+                      {actionLabel(action, incident.type)} (
                       {selectedItems.length})
                     </Button>
                   }
@@ -1791,13 +1715,9 @@ function IncidentItems({
         </div>
       )}
       {isPending ? (
-        <p className="text-sm text-muted-foreground">
-          <AdminMessage id={"Loading…"} />
-        </p>
+        <p className="text-sm text-muted-foreground">Loading…</p>
       ) : !rows.length ? (
-        <p className="text-sm text-muted-foreground">
-          <AdminMessage id={"No open records."} />
-        </p>
+        <p className="text-sm text-muted-foreground">No open records.</p>
       ) : (
         rows.map((item) => {
           const actions = item.actions.filter(may)
@@ -1830,8 +1750,7 @@ function IncidentItems({
             const displayLabel = itemActionDisplayLabel(
               action,
               incident.type,
-              refundAmount,
-              text
+              refundAmount
             )
             const baseVariant =
               recommendedAction && !isRecommended && symmetricDriftBar
@@ -1842,7 +1761,7 @@ function IncidentItems({
             return (
               <ActionButtonWithTooltip
                 key={action}
-                hint={does ? text(does) : undefined}
+                hint={does || undefined}
                 button={
                   <Button
                     size={prominent ? "lg" : "sm"}
@@ -1868,7 +1787,7 @@ function IncidentItems({
                         }
                         data-testid="recommended-badge"
                       >
-                        {text("Recommended")}
+                        Recommended
                       </span>
                     )}
                   </Button>
@@ -1901,9 +1820,9 @@ function IncidentItems({
 
           const hasItemState = Boolean(
             item.dismissed_at ||
-              item.cleared_at ||
-              item.action ||
-              item.action_failed
+            item.cleared_at ||
+            item.action ||
+            item.action_failed
           )
           const showItemHeader =
             !singleDriftItem ||
@@ -1929,7 +1848,7 @@ function IncidentItems({
                     {selectable && (
                       <input
                         type="checkbox"
-                        aria-label={text("Select record")}
+                        aria-label="Select record"
                         className="mt-0.5"
                         checked={selectedKeys.has(item.key)}
                         onChange={() => toggleItem(item.key)}
@@ -1942,9 +1861,9 @@ function IncidentItems({
                             {item.key}
                           </p>
                           <p className="text-xs text-muted-foreground">
-                            {text("First seen ")}
+                            {"First seen "}
                             {formatDate(item.first_seen_at)}
-                            {text(" · last seen ")}
+                            {" · last seen "}
                             {formatDate(item.last_seen_at)}
                           </p>
                         </>
@@ -1959,9 +1878,7 @@ function IncidentItems({
                         {actions.map((action) => renderActionButton(action))}
                         {dismissible && (
                           <ActionButtonWithTooltip
-                            hint={text(
-                              "Not an issue / false positive — suppresses future alerts for this item"
-                            )}
+                            hint="Not an issue / false positive — suppresses future alerts for this item"
                             button={
                               <Button
                                 size="sm"
@@ -1970,7 +1887,7 @@ function IncidentItems({
                                   setAsked({ kind: "dismiss", item })
                                 }
                               >
-                                <AdminMessage id={"Dismiss"} />
+                                Dismiss
                               </Button>
                             }
                           />
@@ -1995,7 +1912,7 @@ function IncidentItems({
                   >
                     <div className="grid gap-1">
                       <h3 className="text-sm font-semibold tracking-tight">
-                        <AdminMessage id={"Action"} />
+                        Action
                       </h3>
                       {(targetLocalId || targetRemoteId) && (
                         <div
@@ -2008,7 +1925,7 @@ function IncidentItems({
                                 {targetLocalId && (
                                   <>
                                     <span className="font-medium text-foreground">
-                                      <AdminMessage id={"Cancel local:"} />
+                                      Cancel local:
                                     </span>{" "}
                                     <span className="font-mono text-foreground">
                                       {targetLocalId}
@@ -2017,23 +1934,25 @@ function IncidentItems({
                                   </>
                                 )}
                                 <span className="font-medium text-foreground">
-                                  <AdminMessage id={"Delete provider schedule:"} />
+                                  Delete provider schedule:
                                 </span>{" "}
                                 {targetRemoteId ? (
                                   <>
-                                    {targetRail ? `${railLabel(targetRail)} ` : ""}
+                                    {targetRail
+                                      ? `${railLabel(targetRail)} `
+                                      : ""}
                                     <span className="font-mono text-foreground">
                                       {targetRemoteId}
                                     </span>
                                   </>
                                 ) : (
-                                  <AdminMessage id={"none linked"} />
+                                  "none linked"
                                 )}
                               </p>
                               {keptLocalId && (
                                 <p>
                                   <span className="font-medium text-foreground">
-                                    <AdminMessage id={"Keep:"} />
+                                    Keep:
                                   </span>{" "}
                                   <span className="font-mono text-foreground">
                                     {keptLocalId}
@@ -2041,7 +1960,9 @@ function IncidentItems({
                                   {keptRemoteId && (
                                     <>
                                       {" · "}
-                                      {keptRail ? `${railLabel(keptRail)} ` : ""}
+                                      {keptRail
+                                        ? `${railLabel(keptRail)} `
+                                        : ""}
                                       <span className="font-mono text-foreground">
                                         {keptRemoteId}
                                       </span>
@@ -2055,7 +1976,7 @@ function IncidentItems({
                               {targetLocalId && (
                                 <>
                                   <span className="font-medium text-foreground">
-                                    <AdminMessage id={"Local:"} />
+                                    Local:
                                   </span>{" "}
                                   <span className="font-mono text-foreground">
                                     {targetLocalId}
@@ -2066,9 +1987,11 @@ function IncidentItems({
                               {targetRemoteId && (
                                 <>
                                   <span className="font-medium text-foreground">
-                                    <AdminMessage id={"Provider schedule:"} />
+                                    Provider schedule:
                                   </span>{" "}
-                                  {targetRail ? `${railLabel(targetRail)} ` : ""}
+                                  {targetRail
+                                    ? `${railLabel(targetRail)} `
+                                    : ""}
                                   <span className="font-mono text-foreground">
                                     {targetRemoteId}
                                   </span>
@@ -2087,7 +2010,7 @@ function IncidentItems({
                             data-action-group="match_psp"
                           >
                             <span className="text-[11px] font-medium text-muted-foreground uppercase">
-                              <AdminMessage id={"Match PSP"} />
+                              Match PSP
                             </span>
                             {matchPspActions.map((action) =>
                               renderActionButton(action, true)
@@ -2100,7 +2023,7 @@ function IncidentItems({
                             data-action-group="match_local"
                           >
                             <span className="text-[11px] font-medium text-muted-foreground uppercase">
-                              <AdminMessage id={"Match Local"} />
+                              Match Local
                             </span>
                             {matchLocalActions.map((action) =>
                               renderActionButton(action, true)
@@ -2117,9 +2040,7 @@ function IncidentItems({
                       </div>
                       {dismissible && (
                         <ActionButtonWithTooltip
-                          hint={text(
-                            "Not an issue / false positive — suppresses future alerts for this item"
-                          )}
+                          hint="Not an issue / false positive — suppresses future alerts for this item"
                           button={
                             <Button
                               size="lg"
@@ -2129,7 +2050,7 @@ function IncidentItems({
                                 setAsked({ kind: "dismiss", item })
                               }
                             >
-                              <AdminMessage id={"Dismiss"} />
+                              Dismiss
                             </Button>
                           }
                         />
@@ -2178,11 +2099,10 @@ function ItemState({
   item: IncidentItem
   incidentType: string
 }) {
-  const { text } = useAdminUI()
   if (item.dismissed_at)
     return (
       <p className="text-xs" data-item-state="dismissed">
-        {text("Dismissed by ")}
+        {"Dismissed by "}
         {item.dismissed_by ?? "—"} · {formatDate(item.dismissed_at)}
       </p>
     )
@@ -2193,24 +2113,22 @@ function ItemState({
           className={`text-xs ${item.action_failed ? "text-destructive" : ""}`}
           data-item-state={item.action_failed ? "failed" : "approved"}
         >
-          {text(actionLabel(item.action, incidentType))}
-          {text(" approved by ")}
+          {actionLabel(item.action, incidentType)}
+          {" approved by "}
           {item.acted_by ?? "—"} · {formatDate(item.acted_at)}
           {!item.cleared_at &&
-            text(
-              !item.action_failed
-                ? ": it clears once its operations have run."
-                : item.actions.length
-                  ? ": its work did not complete. Approve it again, or dismiss it."
-                  : ": its work did not complete. Dismiss it once you have handled it."
-            )}
+            (!item.action_failed
+              ? ": it clears once its operations have run."
+              : item.actions.length
+                ? ": its work did not complete. Approve it again, or dismiss it."
+                : ": its work did not complete. Dismiss it once you have handled it.")}
         </p>
         {!item.cleared_at && item.failed_operation_ids.length > 0 && (
           <p
             className="text-xs [overflow-wrap:anywhere] text-destructive"
             data-testid="failed-operations"
           >
-            {text("Did not succeed: ")}
+            {"Did not succeed: "}
             <span className="font-mono">
               {item.failed_operation_ids.join(", ")}
             </span>
@@ -2221,7 +2139,7 @@ function ItemState({
   if (item.cleared_at)
     return (
       <p className="text-xs text-muted-foreground" data-item-state="cleared">
-        {text("Cleared ")}
+        {"Cleared "}
         {formatDate(item.cleared_at)}
       </p>
     )
@@ -2246,7 +2164,7 @@ function AskedDialog({
   onDone?: () => void
   onClose: () => void
 }) {
-  const { text, id: adminId } = useAdminUI()
+  const { id: adminId } = useAdminUI()
   const { adminMutations, adminQueries, toast, toastApiError } =
     useAdminServices()
   const queryClient = useQueryClient()
@@ -2293,31 +2211,27 @@ function AskedDialog({
   const { title, description, confirm } =
     asked.kind === "action"
       ? {
-          title: `${text(actionLabel(asked.action, f.type))}?`,
-          description: text(actionDoes(asked.action, f.type)),
+          title: `${actionLabel(asked.action, f.type)}?`,
+          description: actionDoes(asked.action, f.type),
           confirm:
             bulkItems.length > 0
-              ? `${text(actionLabel(asked.action, f.type))} (${bulkItems.length})`
-              : text(actionLabel(asked.action, f.type)),
+              ? `${actionLabel(asked.action, f.type)} (${bulkItems.length})`
+              : actionLabel(asked.action, f.type),
         }
       : asked.kind === "dismiss"
         ? {
-            title: text(asked.item ? "Dismiss record" : "Dismiss incident"),
-            description: text(
-              asked.item
-                ? "It clears and is never raised again."
-                : "It is told no more, and resolves when its records clear."
-            ),
-            confirm: text("Dismiss"),
+            title: asked.item ? "Dismiss record" : "Dismiss incident",
+            description: asked.item
+              ? "It clears and is never raised again."
+              : "It is told no more, and resolves when its records clear.",
+            confirm: "Dismiss",
           }
         : {
-            title: text("Resolve incident"),
-            description: text(
-              f.hold
-                ? "Resolving it releases what it holds."
-                : "Mark it resolved once you have handled its cause. If OpenRails sees it again, it opens anew."
-            ),
-            confirm: text("Mark resolved"),
+            title: "Resolve incident",
+            description: f.hold
+              ? "Resolving it releases what it holds."
+              : "Mark it resolved once you have handled its cause. If OpenRails sees it again, it opens anew.",
+            confirm: "Mark resolved",
           }
 
   const submit = async () => {
@@ -2337,7 +2251,7 @@ function AskedDialog({
           expect: holding ? count : undefined,
         })
         const outcome = outcomeText(result.done)
-        const heading = `${text(actionLabel(asked.action, f.type))}: ${text(outcome.title)}`
+        const heading = `${actionLabel(asked.action, f.type)}: ${outcome.title}`
         if (outcome.skipped)
           toast.warning(heading, { description: outcome.skipped })
         else toast.success(heading)
@@ -2347,15 +2261,13 @@ function AskedDialog({
           reason: trimmed,
           item: asked.item?.key,
         })
-        toast.success(
-          text(asked.item ? "Record dismissed" : "Incident dismissed")
-        )
+        toast.success(asked.item ? "Record dismissed" : "Incident dismissed")
       } else {
         await resolution.mutateAsync({
           id: f.id,
           reason: trimmed || undefined,
         })
-        toast.success(text("Incident resolved"))
+        toast.success("Incident resolved")
       }
       onDone?.()
       onClose()
@@ -2388,13 +2300,11 @@ function AskedDialog({
           <p>{description}</p>
           {bulkItems.length > 0 && (
             <p className="font-medium" data-testid="bulk-items-count">
-              {text("Applies to ")}
+              {"Applies to "}
               {bulkItems.length}
-              {text(
-                bulkItems.length === 1
-                  ? " selected record."
-                  : " selected records."
-              )}
+              {bulkItems.length === 1
+                ? " selected record."
+                : " selected records."}
             </p>
           )}
           {asked.kind === "action" && bulkBlast && bulkBlast.itemCount > 0 && (
@@ -2404,16 +2314,14 @@ function AskedDialog({
             >
               {bulkTotalBilled && (
                 <p>
-                  <span className="text-muted-foreground">
-                    {text("Total billed")}:{" "}
-                  </span>
+                  <span className="text-muted-foreground">Total billed: </span>
                   <span className="font-medium">{bulkTotalBilled}</span>
                 </p>
               )}
               {asked.action === "cancel_and_refund" ? (
                 <p>
                   <span className="text-muted-foreground">
-                    {text("Estimated refund")}:{" "}
+                    Estimated refund:{" "}
                   </span>
                   <span className="font-medium">
                     {bulkRefund ?? formatZeroAmount()}
@@ -2425,11 +2333,9 @@ function AskedDialog({
               ) : asked.action === "cancel_provider_schedule" ||
                 asked.action === "adopt_or_revive" ? (
                 <p>
-                  <span className="text-muted-foreground">
-                    {text("Refund issued")}:{" "}
-                  </span>
+                  <span className="text-muted-foreground">Refund issued: </span>
                   <span className="font-medium">
-                    {formatZeroAmount()} ({text("no refund")})
+                    {formatZeroAmount()} (no refund)
                   </span>
                 </p>
               ) : null}
@@ -2445,7 +2351,7 @@ function AskedDialog({
                 {asked.action === "cancel_and_refund" ? (
                   <p>
                     <span className="text-muted-foreground">
-                      {text("Refund to issue")}:{" "}
+                      Refund to issue:{" "}
                     </span>
                     <span className="font-medium">
                       {singleRefund ??
@@ -2459,14 +2365,14 @@ function AskedDialog({
                   asked.action === "adopt_or_revive" ? (
                   <p>
                     <span className="text-muted-foreground">
-                      {text("Refund issued")}:{" "}
+                      Refund issued:{" "}
                     </span>
                     <span className="font-medium">
                       {formatZeroAmount(
                         singleFacts.blastRadius?.currency ??
                           singleFacts.currency
                       )}{" "}
-                      ({text("no refund")})
+                      (no refund)
                     </span>
                   </p>
                 ) : null}
@@ -2474,9 +2380,9 @@ function AskedDialog({
             )}
           {holding && (
             <p className="font-medium" data-testid="held-count">
-              {text("It holds ")}
+              {"It holds "}
               {count}
-              {text(count === 1 ? " operation." : " operations.")}
+              {count === 1 ? " operation." : " operations."}
             </p>
           )}
           {actionRecordBody && (
@@ -2489,26 +2395,21 @@ function AskedDialog({
           )}
           {provider && controls?.writes === "readonly" && (
             <p className="font-medium" data-testid="writes-note">
-              <AdminMessage
-                id={
-                  "This merchant is read-only: its provider writes wait until writes are turned on."
-                }
-              />
+              This merchant is read-only: its provider writes wait until writes
+              are turned on.
             </p>
           )}
           {destructiveProvider && controls?.destructive_armed === false && (
             <p className="font-medium" data-testid="disarmed-note">
-              <AdminMessage
-                id={
-                  "Destructive actions are disarmed for this merchant: external provider cancels, deletes, and refunds wait in Provider Outbox until armed."
-                }
-              />
+              Destructive actions are disarmed for this merchant: external
+              provider cancels, deletes, and refunds wait in Provider Outbox
+              until armed.
             </p>
           )}
         </div>
         <div className="grid gap-1.5">
           <Label htmlFor={adminId("incident-reason")}>
-            <AdminMessage id={required ? "Reason (required)" : "Reason"} />
+            {required ? "Reason (required)" : "Reason"}
           </Label>
           <Textarea
             id={adminId("incident-reason")}
@@ -2522,14 +2423,14 @@ function AskedDialog({
         </div>
         <DialogFooter>
           <Button variant="outline" disabled={busy} onClick={onClose}>
-            <AdminMessage id={"Cancel"} />
+            Cancel
           </Button>
           <Button
             variant={confirmVariant}
             disabled={busy || (required && !trimmed)}
             onClick={() => void submit()}
           >
-            {busy ? text("Working…") : confirm}
+            {busy ? "Working…" : confirm}
           </Button>
         </DialogFooter>
       </DialogContent>

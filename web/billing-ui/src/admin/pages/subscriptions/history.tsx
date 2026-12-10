@@ -1,4 +1,3 @@
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
 import { useAdminServices } from "#orba/context"
 import { useQuery } from "@tanstack/react-query"
 
@@ -19,11 +18,7 @@ import {
   TableRow,
 } from "#orba/components/ui/table"
 import { useUrlCursor } from "#orba/lib/cursor-pages"
-import {
-  formatDate,
-  formatDay,
-  formatNativeAmount,
-} from "#orba/lib/format"
+import { formatDate, formatDay, formatNativeAmount } from "#orba/lib/format"
 import type {
   SubscriptionHistoryEntry,
   SubscriptionHistoryTransition,
@@ -61,7 +56,6 @@ export function SubscriptionRenewals({
   subscriptionId: string
 }) {
   const { adminQueries } = useAdminServices()
-  const { text } = useAdminUI()
   const pages = useUrlCursor(25, "renewals")
   const { data, isFetching } = useQuery(
     adminQueries.cycles(
@@ -84,14 +78,12 @@ export function SubscriptionRenewals({
   return (
     <Card data-section="renewals">
       <CardHeader>
-        <CardTitle className="text-sm">
-          <AdminMessage id={"Renewals"} />
-        </CardTitle>
+        <CardTitle className="text-sm">Renewals</CardTitle>
       </CardHeader>
       <CardContent className="grid gap-3">
         {renewals.length === 0 ? (
           <p className="text-sm text-muted-foreground">
-            <AdminMessage id={"No renewal has come due."} />
+            No renewal has come due.
           </p>
         ) : (
           <Table>
@@ -106,7 +98,7 @@ export function SubscriptionRenewals({
                   "Recovered by",
                 ].map((h) => (
                   <TableHead key={h} className="text-muted-foreground">
-                    {text(h)}
+                    {h}
                   </TableHead>
                 ))}
               </TableRow>
@@ -121,7 +113,8 @@ export function SubscriptionRenewals({
                     {formatNativeAmount(r.amount, r.currency)}
                   </TableCell>
                   <TableCell>
-                    {text(firstOutcome[r.first_outcome] ?? statusLabel(r.first_outcome))}
+                    {firstOutcome[r.first_outcome] ??
+                      statusLabel(r.first_outcome)}
                   </TableCell>
                   <TableCell className="tabular-nums">
                     {Math.max(
@@ -131,11 +124,12 @@ export function SubscriptionRenewals({
                     )}
                   </TableCell>
                   <TableCell>
-                    {text(renewalOutcome[r.outcome] ?? statusLabel(r.outcome))}
+                    {renewalOutcome[r.outcome] ?? statusLabel(r.outcome)}
                   </TableCell>
                   <TableCell>
                     {r.recovered_by
-                      ? text(recoveredBy[r.recovered_by] ?? statusLabel(r.recovered_by))
+                      ? (recoveredBy[r.recovered_by] ??
+                        statusLabel(r.recovered_by))
                       : "—"}
                   </TableCell>
                 </TableRow>
@@ -156,29 +150,28 @@ export function SubscriptionRenewals({
 
 function transitionState(
   status: SubscriptionHistoryTransition["to_status"],
-  subStatus: SubscriptionHistoryTransition["to_sub_status"],
-  text: (m: string) => string
+  subStatus: SubscriptionHistoryTransition["to_sub_status"]
 ): string {
-  const primary = text(primaryStatusLabel(status))
+  const primary = primaryStatusLabel(status)
   const detail = subStatus ? subStatusLabel(subStatus) : null
-  return detail ? `${primary} · ${text(detail)}` : primary
+  return detail ? `${primary} · ${detail}` : primary
 }
 
 // historyLine says in words what one recorded fact was.
-function historyLine(
-  e: SubscriptionHistoryEntry,
-  text: (m: string) => string
-): { what: string; detail: string } {
+function historyLine(e: SubscriptionHistoryEntry): {
+  what: string
+  detail: string
+} {
   if (e.transition) {
     const t = e.transition
-    const to = transitionState(t.to_status, t.to_sub_status, text)
+    const to = transitionState(t.to_status, t.to_sub_status)
     return {
       what: t.from_status
-        ? `${transitionState(t.from_status, t.from_sub_status, text)} → ${to}`
-        : `${text("Recorded as")} ${to}`,
+        ? `${transitionState(t.from_status, t.from_sub_status)} → ${to}`
+        : `Recorded as ${to}`,
       detail: [
-        !t.to_sub_status && t.cancel_type && text(statusLabel(t.cancel_type)),
-        t.to_period_end && `${text("paid through")} ${formatDay(t.to_period_end)}`,
+        !t.to_sub_status && t.cancel_type && statusLabel(t.cancel_type),
+        t.to_period_end && `paid through ${formatDay(t.to_period_end)}`,
       ]
         .filter(Boolean)
         .join(" · "),
@@ -187,10 +180,10 @@ function historyLine(
   if (e.attempt) {
     const a = e.attempt
     return {
-      what: `${text(statusLabel(a.kind))} ${text(statusLabel(a.outcome).toLowerCase())}`,
+      what: `${statusLabel(a.kind)} ${statusLabel(a.outcome).toLowerCase()}`,
       detail: [
         formatNativeAmount(a.amount, a.currency),
-        a.reason && text(statusLabel(a.reason)),
+        a.reason && statusLabel(a.reason),
       ]
         .filter(Boolean)
         .join(" · "),
@@ -198,23 +191,23 @@ function historyLine(
   }
   if (e.change)
     return {
-      what: text(statusLabel(e.change.kind)),
-      detail: e.change.decision ? text(statusLabel(e.change.decision)) : "",
+      what: statusLabel(e.change.kind),
+      detail: e.change.decision ? statusLabel(e.change.decision) : "",
     }
   if (e.operation) {
     const o = e.operation
     return {
-      what: text(statusLabel(o.kind)),
+      what: statusLabel(o.kind),
       detail: [
-        text(statusLabel(o.status)),
-        o.executed_at && `${text("executed")} ${formatDate(o.executed_at)}`,
+        statusLabel(o.status),
+        o.executed_at && `executed ${formatDate(o.executed_at)}`,
         o.reason,
       ]
         .filter(Boolean)
         .join(" · "),
     }
   }
-  return { what: text(statusLabel(e.kind)), detail: "" }
+  return { what: statusLabel(e.kind), detail: "" }
 }
 
 // SubscriptionHistory is what OpenRails recorded of a subscription, newest
@@ -225,7 +218,6 @@ export function SubscriptionHistory({
   subscriptionId: string
 }) {
   const { adminQueries } = useAdminServices()
-  const { text } = useAdminUI()
   const pages = useUrlCursor(25, "history")
   const { data, isFetching } = useQuery(
     adminQueries.subscriptionHistory(
@@ -238,29 +230,25 @@ export function SubscriptionHistory({
   return (
     <Card data-section="history">
       <CardHeader>
-        <CardTitle className="text-sm">
-          <AdminMessage id={"Billing history"} />
-        </CardTitle>
+        <CardTitle className="text-sm">Billing history</CardTitle>
       </CardHeader>
       <CardContent className="grid gap-3">
         {events.length === 0 ? (
-          <p className="text-sm text-muted-foreground">
-            <AdminMessage id={"Nothing recorded yet."} />
-          </p>
+          <p className="text-sm text-muted-foreground">Nothing recorded yet.</p>
         ) : (
           <Table>
             <TableHeader>
               <TableRow className="hover:bg-transparent">
                 {["When", "What happened", "Details"].map((h) => (
                   <TableHead key={h} className="text-muted-foreground">
-                    {text(h)}
+                    {h}
                   </TableHead>
                 ))}
               </TableRow>
             </TableHeader>
             <TableBody>
               {events.map((e) => {
-                const line = historyLine(e, text)
+                const line = historyLine(e)
                 return (
                   <TableRow key={e.id}>
                     <TableCell className="tabular-nums">
@@ -278,11 +266,8 @@ export function SubscriptionHistory({
         )}
         {data?.coverage.gaps.includes("unrecorded_older_changes") && (
           <p className="text-xs text-muted-foreground">
-            <AdminMessage
-              id={
-                "What happened before OpenRails recorded this subscription is not shown."
-              }
-            />
+            What happened before OpenRails recorded this subscription is not
+            shown.
           </p>
         )}
         <CursorPager

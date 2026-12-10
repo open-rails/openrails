@@ -1,4 +1,4 @@
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
+import { useAdminUI } from "#orba/ui-context"
 import { STAT_TILES_4 } from "#orba/lib/tile-grids"
 import { useAdminContext, useAdminServices } from "#orba/context"
 import { HugeiconsIcon } from "@hugeicons/react"
@@ -16,10 +16,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 
 import { FormFieldErrors } from "#orba/components/form-field-errors"
 import { LinkedTableRow } from "#orba/components/linked-table-row"
-import {
-  StatusBadge,
-  statusLabel,
-} from "#orba/components/status-badge"
+import { StatusBadge, statusLabel } from "#orba/components/status-badge"
 import { TotalSpent } from "#orba/components/total-spent"
 import { Badge } from "#orba/components/ui/badge"
 import { Button } from "#orba/components/ui/button"
@@ -69,9 +66,7 @@ import {
   railLabel,
   unitScales,
 } from "#orba/lib/format"
-import type {
-  CustomerContact,
-} from "#orck/wire"
+import type { CustomerContact } from "#orck/wire"
 
 import { DIALOG_FORM } from "#orba/lib/dialog-width"
 import { cn } from "#orba/lib/utils"
@@ -96,8 +91,6 @@ import { useConfirm } from "#orba/lib/confirm"
 import { MissingRecord } from "#orba/components/missing-record"
 
 export function CustomerDetailPage() {
-  const { text: adminText } = useAdminUI()
-
   const { host } = useAdminContext()
   const { adminQueries } = useAdminServices()
 
@@ -111,12 +104,7 @@ export function CustomerDetailPage() {
     error,
   } = useQuery(adminQueries.customer(customerId))
 
-  if (loading)
-    return (
-      <p className="text-sm text-muted-foreground">
-        <AdminMessage id={"Loading…"} />
-      </p>
-    )
+  if (loading) return <p className="text-sm text-muted-foreground">Loading…</p>
   if (!customer)
     return (
       <MissingRecord
@@ -137,13 +125,13 @@ export function CustomerDetailPage() {
           variant="ghost"
           size="icon"
           onClick={() => navigate(-1)}
-          aria-label={adminText("Back")}
+          aria-label="Back"
         >
           <HugeiconsIcon icon={ArrowLeft01Icon} className="size-4" />
         </Button>
         <div className="min-w-0 flex-1">
           <h1 className="text-2xl font-semibold tracking-tight [overflow-wrap:anywhere]">
-            {customerLabel(customer.contact) || adminText("Customer")}
+            {customerLabel(customer.contact) || "Customer"}
           </h1>
           {customer.contact?.username && customer.contact.email && (
             <p className="text-sm [overflow-wrap:anywhere] text-muted-foreground">
@@ -151,8 +139,7 @@ export function CustomerDetailPage() {
             </p>
           )}
           <p className="text-xs [overflow-wrap:anywhere] text-muted-foreground">
-            <AdminMessage id={"Customer since "} />
-            {formatDate(customer.created_at)}
+            Customer since {formatDate(customer.created_at)}
             {" · "}
             <span className="font-mono">{customer.id}</span>
           </p>
@@ -168,7 +155,7 @@ export function CustomerDetailPage() {
       <CustomerContactCard contact={customer.contact} />
       {host.userHref && (
         <a className="underline" href={host.userHref(customer.id)}>
-          <AdminMessage id={"View user account"} />
+          View user account
         </a>
       )}
       {host.customerPanels?.(customer)}
@@ -177,7 +164,7 @@ export function CustomerDetailPage() {
         <Card data-tile="total-spent">
           <CardHeader className="pb-1">
             <CardTitle className="text-xs font-normal text-muted-foreground uppercase">
-              <AdminMessage id={"Total spent"} />
+              Total spent
             </CardTitle>
           </CardHeader>
           <CardContent>
@@ -186,8 +173,7 @@ export function CustomerDetailPage() {
             </p>
             {firstPaid && (
               <p className="text-xs text-muted-foreground">
-                <AdminMessage id={"First paid "} />
-                {formatDate(firstPaid)}
+                First paid {formatDate(firstPaid)}
               </p>
             )}
           </CardContent>
@@ -198,16 +184,17 @@ export function CustomerDetailPage() {
           .filter(
             (b) =>
               sells?.credit ||
-              [b.balance, b.pending_amount, b.receivable?.amount_due ?? "0"].some(
-                (a) => !isZeroDecimal(a)
-              )
+              [
+                b.balance,
+                b.pending_amount,
+                b.receivable?.amount_due ?? "0",
+              ].some((a) => !isZeroDecimal(a))
           )
           .map((b) => (
             <Card key={b.currency}>
               <CardHeader className="pb-1">
                 <CardTitle className="text-xs font-normal text-muted-foreground uppercase">
-                  {b.currency}
-                  <AdminMessage id={" balance"} />
+                  {b.currency} balance
                 </CardTitle>
               </CardHeader>
               <CardContent>
@@ -215,9 +202,7 @@ export function CustomerDetailPage() {
                   {formatBalanceAmount(b.balance, b)}
                 </p>
                 <p className="text-xs text-muted-foreground">
-                  <AdminMessage id={"pending "} />
-                  {formatBalanceAmount(b.pending_amount, b)}
-                  <AdminMessage id={" · owed"} />{" "}
+                  pending {formatBalanceAmount(b.pending_amount, b)} · owed{" "}
                   {formatBalanceAmount(b.receivable?.amount_due ?? "0", b)}
                 </p>
               </CardContent>
@@ -227,13 +212,15 @@ export function CustomerDetailPage() {
 
       <SpendingLimits customer={customer} />
 
-      {customer.credit_balances.some((b) => isPositiveDecimal(b.receivable?.amount_due ?? "0")) && (
+      {customer.credit_balances.some((b) =>
+        isPositiveDecimal(b.receivable?.amount_due ?? "0")
+      ) && (
         <p className="text-sm">
           <Link
             className="underline-offset-2 hover:underline"
             to={`/invoices?customer_id=${customer.id}&origin=usage&overdue=true`}
           >
-            <AdminMessage id={"Overdue usage invoices"} />
+            Overdue usage invoices
           </Link>
         </p>
       )}
@@ -243,7 +230,9 @@ export function CustomerDetailPage() {
       {sells?.credit && (
         <CustomerCreditSupportSection
           customerId={customerId}
-          currencies={customer.credit_balances.map((balance) => balance.currency)}
+          currencies={customer.credit_balances.map(
+            (balance) => balance.currency
+          )}
           units={unitScales(customer.credit_balances)}
         />
       )}
@@ -268,7 +257,6 @@ export function CustomerDetailPage() {
 }
 
 function CustomerSubscriptions({ customerId }: { customerId: string }) {
-  const { text: adminText } = useAdminUI()
   const { adminQueries } = useAdminServices()
 
   const pages = useUrlCursor(25, "subscriptions")
@@ -279,30 +267,22 @@ function CustomerSubscriptions({ customerId }: { customerId: string }) {
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-sm">
-          <AdminMessage id={"Subscriptions"} />
-        </CardTitle>
+        <CardTitle className="text-sm">Subscriptions</CardTitle>
       </CardHeader>
       <CardContent className="grid gap-3">
         {subscriptions.length === 0 ? (
-          <p className="text-sm text-muted-foreground">
-            <AdminMessage id={"No subscriptions."} />
-          </p>
+          <p className="text-sm text-muted-foreground">No subscriptions.</p>
         ) : (
           <Table>
             <TableHeader>
               <TableRow className="hover:bg-transparent">
-                <TableHead className="text-muted-foreground">
-                  <AdminMessage id={"Product"} />
-                </TableHead>
-                <TableHead className="text-muted-foreground">
-                  <AdminMessage id={"Status"} />
-                </TableHead>
+                <TableHead className="text-muted-foreground">Product</TableHead>
+                <TableHead className="text-muted-foreground">Status</TableHead>
                 <TableHead className="text-muted-foreground @max-[36rem]/page:hidden">
-                  <AdminMessage id={"Amount"} />
+                  Amount
                 </TableHead>
                 <TableHead className="text-muted-foreground">
-                  <AdminMessage id={"Period ends"} />
+                  Period ends
                 </TableHead>
               </TableRow>
             </TableHeader>
@@ -314,17 +294,14 @@ function CustomerSubscriptions({ customerId }: { customerId: string }) {
                       className="text-xs underline-offset-2 hover:underline"
                       to={`/subscriptions/${s.id}`}
                     >
-                      {s.product?.display_name ??
-                        adminText("Unknown product")}
+                      {s.product?.display_name ?? "Unknown product"}
                     </Link>
                   </TableCell>
                   <TableCell>
                     <SubscriptionStatus sub={s} dunning />
                   </TableCell>
                   <TableCell className="tabular-nums @max-[36rem]/page:hidden">
-                    {s.terms
-                      ? formatMonthly(s.terms)
-                      : adminText("Pending provider read")}
+                    {s.terms ? formatMonthly(s.terms) : "Pending provider read"}
                   </TableCell>
                   <TableCell className="tabular-nums @max-[36rem]/page:whitespace-normal">
                     {formatDay(
@@ -350,7 +327,6 @@ function CustomerSubscriptions({ customerId }: { customerId: string }) {
 }
 
 function CustomerPayments({ customerId }: { customerId: string }) {
-  const { text: adminText } = useAdminUI()
   const { adminQueries, invoiceQueries } = useAdminServices()
 
   const pages = useUrlCursor(25, "payments")
@@ -369,36 +345,26 @@ function CustomerPayments({ customerId }: { customerId: string }) {
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-sm">
-          <AdminMessage id={"Payments"} />
-        </CardTitle>
+        <CardTitle className="text-sm">Payments</CardTitle>
       </CardHeader>
       <CardContent className="grid gap-3">
         {payments.length === 0 ? (
-          <p className="text-sm text-muted-foreground">
-            <AdminMessage id={"No payments."} />
-          </p>
+          <p className="text-sm text-muted-foreground">No payments.</p>
         ) : (
           <Table>
             <TableHeader>
               <TableRow className="hover:bg-transparent">
-                <TableHead className="text-muted-foreground">
-                  <AdminMessage id={"Payment"} />
-                </TableHead>
-                <TableHead className="text-muted-foreground">
-                  <AdminMessage id={"Status"} />
-                </TableHead>
-                <TableHead className="text-muted-foreground">
-                  <AdminMessage id={"Amount"} />
+                <TableHead className="text-muted-foreground">Payment</TableHead>
+                <TableHead className="text-muted-foreground">Status</TableHead>
+                <TableHead className="text-muted-foreground">Amount</TableHead>
+                <TableHead className="text-muted-foreground @max-[36rem]/page:hidden">
+                  Kind
                 </TableHead>
                 <TableHead className="text-muted-foreground @max-[36rem]/page:hidden">
-                  <AdminMessage id={"Kind"} />
+                  Rail
                 </TableHead>
                 <TableHead className="text-muted-foreground @max-[36rem]/page:hidden">
-                  <AdminMessage id={"Rail"} />
-                </TableHead>
-                <TableHead className="text-muted-foreground @max-[36rem]/page:hidden">
-                  <AdminMessage id={"Purchased"} />
+                  Purchased
                 </TableHead>
               </TableRow>
             </TableHeader>
@@ -411,7 +377,7 @@ function CustomerPayments({ customerId }: { customerId: string }) {
                       to={`/payments/${p.id}`}
                     >
                       {(p.invoice_id && bought.get(p.invoice_id)) ||
-                        adminText(statusLabel(p.kind))}
+                        statusLabel(p.kind)}
                     </Link>
                   </TableCell>
                   <TableCell>
@@ -421,7 +387,7 @@ function CustomerPayments({ customerId }: { customerId: string }) {
                     {formatNativeAmount(p.amount, p.currency)}
                   </TableCell>
                   <TableCell className="@max-[36rem]/page:hidden">
-                    {adminText(statusLabel(p.kind))}
+                    {statusLabel(p.kind)}
                   </TableCell>
                   <TableCell className="@max-[36rem]/page:hidden">
                     {p.rail ? railLabel(p.rail) : statusLabel(p.channel)}
@@ -453,7 +419,6 @@ function CustomerPaymentMethods({ customerId }: { customerId: string }) {
     toast,
     toastApiError,
   } = useAdminServices()
-  const { text: adminText } = useAdminUI()
   const canUpdate = useAdminUpdates()
   const confirm = useConfirm()
 
@@ -486,9 +451,7 @@ function CustomerPaymentMethods({ customerId }: { customerId: string }) {
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-sm">
-          <AdminMessage id={"Payment methods"} />
-        </CardTitle>
+        <CardTitle className="text-sm">Payment methods</CardTitle>
         <Button
           variant="ghost"
           size="sm"
@@ -497,26 +460,22 @@ function CustomerPaymentMethods({ customerId }: { customerId: string }) {
             await queryClient.invalidateQueries({
               queryKey: [...queryKeys.customer(customerId), "payment-methods"],
             })
-            toast.success(adminText("Payment methods are up to date"))
+            toast.success("Payment methods are up to date")
           }}
         >
           <HugeiconsIcon
             icon={Refresh01Icon}
             className={cn("size-3.5", isFetching && "animate-spin")}
           />
-          {adminText(isFetching ? "Refreshing…" : "Refresh payment methods")}
+          {isFetching ? "Refreshing…" : "Refresh payment methods"}
         </Button>
       </CardHeader>
       <CardContent className="grid gap-3">
         {methods.length === 0 ? (
           <p className="text-sm text-muted-foreground">
-            <AdminMessage
-              id={
-                providerBilled
-                  ? "Card pending the provider's read: its provider holds it, and OpenRails shows it once read."
-                  : "No payment methods on file."
-              }
-            />
+            {providerBilled
+              ? "Card pending the provider's read: its provider holds it, and OpenRails shows it once read."
+              : "No payment methods on file."}
           </p>
         ) : (
           <div className="flex flex-wrap gap-3">
@@ -524,9 +483,7 @@ function CustomerPaymentMethods({ customerId }: { customerId: string }) {
               <div key={pm.id} className="rounded-md border p-3 text-sm">
                 <p className="font-medium">{formatCard(pm.card)}</p>
                 <p className="text-xs text-muted-foreground">
-                  {railLabel(pm.rail)}
-                  <AdminMessage id={" · exp "} />
-                  {formatCardExpiry(pm.card)}
+                  {railLabel(pm.rail)} · exp {formatCardExpiry(pm.card)}
                 </p>
                 {pm.default && <DefaultCardBadge />}
                 {pm.sync_status && pm.sync_status !== "verified" && (
@@ -561,7 +518,7 @@ function CustomerPaymentMethods({ customerId }: { customerId: string }) {
                       variant="secondary"
                       className="bg-held-surface text-held mt-1"
                     >
-                      {adminText(statusLabel(pm.health.expiry_status))}
+                      {statusLabel(pm.health.expiry_status)}
                     </Badge>
                   )}
               </div>
@@ -590,20 +547,14 @@ function CustomerEntitlements({ customerId }: { customerId: string }) {
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-sm">
-          <AdminMessage id={"Entitlements"} />
-        </CardTitle>
+        <CardTitle className="text-sm">Entitlements</CardTitle>
       </CardHeader>
       <CardContent className="grid gap-3">
         <p className="text-xs text-muted-foreground">
-          <AdminMessage
-            id={"The keys of the products this customer holds now."}
-          />
+          The keys of the products this customer holds now.
         </p>
         {keys.length === 0 ? (
-          <p className="text-sm text-muted-foreground">
-            <AdminMessage id={"No entitlements."} />
-          </p>
+          <p className="text-sm text-muted-foreground">No entitlements.</p>
         ) : (
           <div className="flex flex-wrap gap-2">
             {keys.map((e) => (
@@ -625,8 +576,6 @@ function CustomerEntitlements({ customerId }: { customerId: string }) {
 }
 
 function CustomerProductAccess({ customerId }: { customerId: string }) {
-  const { text: adminText } = useAdminUI()
-
   const { adminQueries } = useAdminServices()
 
   const canUpdate = useAdminUpdates()
@@ -638,15 +587,11 @@ function CustomerProductAccess({ customerId }: { customerId: string }) {
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-sm">
-          <AdminMessage id={"Product access"} />
-        </CardTitle>
+        <CardTitle className="text-sm">Product access</CardTitle>
       </CardHeader>
       <CardContent className="grid gap-3">
         {grants.length === 0 ? (
-          <p className="text-sm text-muted-foreground">
-            <AdminMessage id={"No product access."} />
-          </p>
+          <p className="text-sm text-muted-foreground">No product access.</p>
         ) : (
           <div className="grid gap-4">
             {grants.map((g) => (
@@ -654,12 +599,12 @@ function CustomerProductAccess({ customerId }: { customerId: string }) {
                 <div className="min-w-0 flex-1">
                   <div className="flex min-w-0 items-center gap-2">
                     <p className="truncate text-sm font-medium">
-                      {g.product_name || adminText("Unknown product")}
+                      {g.product_name || "Unknown product"}
                     </p>
                     <StatusBadge status={g.status} />
                   </div>
                   <p className="mt-1 text-xs text-muted-foreground">
-                    {accessSource(g, adminText)}
+                    {accessSource(g)}
                   </p>
                   <p className="text-xs text-muted-foreground tabular-nums">
                     {`From ${formatDate(g.starts_at)}`}
@@ -673,7 +618,7 @@ function CustomerProductAccess({ customerId }: { customerId: string }) {
                   <RevokeProductAccessButton
                     customerId={customerId}
                     grantId={g.id}
-                    label={adminText("Revoke product access")}
+                    label="Revoke product access"
                   />
                 )}
               </div>
@@ -692,17 +637,18 @@ function CustomerProductAccess({ customerId }: { customerId: string }) {
 }
 
 // accessSource says in words what an access window comes from.
-function accessSource(
-  g: { source_type: string; grant_reason?: string | null; note?: string | null },
-  text: (message: string) => string
-): string {
+function accessSource(g: {
+  source_type: string
+  grant_reason?: string | null
+  note?: string | null
+}): string {
   switch (g.source_type) {
     case "subscription":
-      return text("Subscription")
+      return "Subscription"
     case "grace":
-      return text("Renewal grace")
+      return "Renewal grace"
     case "purchase":
-      return text("Purchase")
+      return "Purchase"
     default: {
       const reasons: Record<string, string> = {
         comp: "Complimentary",
@@ -711,7 +657,7 @@ function accessSource(
         migration: "Carried over",
       }
       const why = reasons[g.grant_reason ?? "staff"] ?? "Granted by staff"
-      return g.note ? `${text(why)}: ${g.note}` : text(why)
+      return g.note ? `${why}: ${g.note}` : why
     }
   }
 }
@@ -750,21 +696,14 @@ function RevokeProductAccessButton({
       />
       <DialogContent className={DIALOG_FORM}>
         <DialogHeader>
-          <DialogTitle>
-            <AdminMessage id={"Take the product back"} />
-          </DialogTitle>
+          <DialogTitle>Take the product back</DialogTitle>
           <DialogDescription>
-            <AdminMessage
-              id={
-                "The customer loses its entitlements now. The grant stays on record with your reason."
-              }
-            />
+            The customer loses its entitlements now. The grant stays on record
+            with your reason.
           </DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-1.5">
-          <Label htmlFor={adminId("revoke-access-reason")}>
-            <AdminMessage id={"Reason"} />
-          </Label>
+          <Label htmlFor={adminId("revoke-access-reason")}>Reason</Label>
           <Input
             id={adminId("revoke-access-reason")}
             value={reason}
@@ -774,7 +713,7 @@ function RevokeProductAccessButton({
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => setOpen(false)}>
-            <AdminMessage id={"Cancel"} />
+            Cancel
           </Button>
           <Button
             variant="destructive"
@@ -805,7 +744,7 @@ export function GrantProductAccessDialog({
   const { toast, toastApiError, adminMutations, adminQueries } =
     useAdminServices()
 
-  const { id: adminId, text: adminText } = useAdminUI()
+  const { id: adminId } = useAdminUI()
 
   const [open, setOpen] = React.useState(false)
   const queryClient = useQueryClient()
@@ -853,22 +792,17 @@ export function GrantProductAccessDialog({
       <DialogTrigger
         render={
           <Button variant="outline" size="sm">
-            <HugeiconsIcon icon={Add01Icon} className="size-4" />
-            <AdminMessage id={" Product access"} />
+            <HugeiconsIcon icon={Add01Icon} className="size-4" /> Product access
           </Button>
         }
       />
       <DialogContent className={DIALOG_FORM}>
         <DialogHeader>
-          <DialogTitle>
-            <AdminMessage id={"Grant product access"} />
-          </DialogTitle>
+          <DialogTitle>Grant product access</DialogTitle>
           <DialogDescription>
-            <AdminMessage
-              id={
-                "Give this customer one of your products without a payment. They hold its keys while the grant lasts, including keys you add to the product later."
-              }
-            />
+            Give this customer one of your products without a payment. They hold
+            its keys while the grant lasts, including keys you add to the
+            product later.
           </DialogDescription>
         </DialogHeader>
         <form
@@ -888,9 +822,7 @@ export function GrantProductAccessDialog({
             >
               {(field) => (
                 <div className="grid gap-1.5">
-                  <Label htmlFor={adminId("pa-product")}>
-                    <AdminMessage id={"Product"} />
-                  </Label>
+                  <Label htmlFor={adminId("pa-product")}>Product</Label>
                   <Select
                     value={field.state.value}
                     onValueChange={(value) => field.handleChange(value ?? "")}
@@ -900,7 +832,7 @@ export function GrantProductAccessDialog({
                       id={adminId("pa-product")}
                       aria-invalid={field.state.meta.errors.length > 0}
                     >
-                      <SelectValue placeholder={adminText("Pick a product")} />
+                      <SelectValue placeholder="Pick a product" />
                     </SelectTrigger>
                     <SelectContent>
                       {(products?.data ?? []).map((p) => (
@@ -918,12 +850,10 @@ export function GrantProductAccessDialog({
               {(field) => (
                 <div className="grid gap-1.5">
                   <Label htmlFor={adminId("pa-duration")}>
-                    <AdminMessage id={"How long it lasts"} />
+                    How long it lasts
                   </Label>
                   <p className="text-[13px] text-muted-foreground">
-                    <AdminMessage
-                      id={"Days are added after any access they already have."}
-                    />
+                    Days are added after any access they already have.
                   </p>
                   <Select
                     items={GRANT_DURATIONS.map((d) => ({
@@ -967,7 +897,7 @@ export function GrantProductAccessDialog({
                     {(field) => (
                       <div className="grid gap-1.5">
                         <Label htmlFor={adminId("pa-until")}>
-                          <AdminMessage id={"Last day (UTC)"} />
+                          Last day (UTC)
                         </Label>
                         <Input
                           id={adminId("pa-until")}
@@ -990,15 +920,13 @@ export function GrantProductAccessDialog({
             <form.Field name="note">
               {(field) => (
                 <div className="grid gap-1.5">
-                  <Label htmlFor={adminId("pa-note")}>
-                    <AdminMessage id={"Note"} />
-                  </Label>
+                  <Label htmlFor={adminId("pa-note")}>Note</Label>
                   <Input
                     id={adminId("pa-note")}
                     value={field.state.value}
                     onBlur={field.handleBlur}
                     onChange={(event) => field.handleChange(event.target.value)}
-                    placeholder={adminText("Why it was granted")}
+                    placeholder="Why it was granted"
                   />
                 </div>
               )}
@@ -1023,7 +951,7 @@ export function GrantProductAccessDialog({
                     disabled={isSubmitting}
                     onClick={() => handleOpenChange(false)}
                   >
-                    <AdminMessage id={"Cancel"} />
+                    Cancel
                   </Button>
                   <Button
                     type="submit"
@@ -1046,42 +974,29 @@ export function GrantProductAccessDialog({
 // CustomerContactCard is who the customer is, from the merchant's directory:
 // read live, or the copy OpenRails keeps.
 function CustomerContactCard({ contact }: { contact: CustomerContact | null }) {
-  const { text: adminText } = useAdminUI()
   return (
     <Card>
       <CardHeader className="pb-1">
-        <CardTitle className="text-sm">
-          <AdminMessage id={"Contact"} />
-        </CardTitle>
+        <CardTitle className="text-sm">Contact</CardTitle>
       </CardHeader>
       <CardContent className="text-sm">
         {!contact ? (
           <p className="text-muted-foreground">
-            <AdminMessage
-              id={"Your directory holds no contact for this customer."}
-            />
+            Your directory holds no contact for this customer.
           </p>
         ) : (
           <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
-            <dt className="text-muted-foreground">
-              <AdminMessage id={"Email"} />
-            </dt>
+            <dt className="text-muted-foreground">Email</dt>
             <dd className="truncate">{contact.email ?? "—"}</dd>
-            <dt className="text-muted-foreground">
-              <AdminMessage id={"Name"} />
-            </dt>
+            <dt className="text-muted-foreground">Name</dt>
             <dd className="truncate">{contact.name ?? "—"}</dd>
-            <dt className="text-muted-foreground">
-              <AdminMessage id={"Username"} />
-            </dt>
+            <dt className="text-muted-foreground">Username</dt>
             <dd className="truncate">{contact.username ?? "—"}</dd>
-            <dt className="text-muted-foreground">
-              <AdminMessage id={"Last updated"} />
-            </dt>
+            <dt className="text-muted-foreground">Last updated</dt>
             <dd className="tabular-nums">
               {contact.synced_at
                 ? formatDate(contact.synced_at)
-                : adminText("Current, read from your directory")}
+                : "Current, read from your directory"}
             </dd>
           </dl>
         )}

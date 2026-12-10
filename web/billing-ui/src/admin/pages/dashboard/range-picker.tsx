@@ -1,4 +1,3 @@
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
 import { useRef, useState } from "react"
 import { HugeiconsIcon } from "@hugeicons/react"
 import { Calendar01Icon } from "@hugeicons/core-free-icons"
@@ -31,8 +30,6 @@ import { useDashboardRange } from "./use-range"
 const CUSTOM = "custom"
 
 export function RangePicker({ dates }: { dates?: CalendarRange }) {
-  const { text: adminText } = useAdminUI()
-
   const [range, setRange] = useDashboardRange()
   const [customOpen, setCustomOpen] = useState(false)
   // A host router can publish its new URL after the next input edit. Read
@@ -71,11 +68,7 @@ export function RangePicker({ dates }: { dates?: CalendarRange }) {
           }
         }}
       >
-        <SelectTrigger
-          size="sm"
-          className="w-[150px]"
-          aria-label={adminText("Date range")}
-        >
+        <SelectTrigger size="sm" className="w-[150px]" aria-label="Date range">
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
@@ -98,7 +91,7 @@ export function RangePicker({ dates }: { dates?: CalendarRange }) {
                 variant="outline"
                 size="sm"
                 className="gap-1.5 font-normal tabular-nums"
-                aria-label={adminText("Custom range")}
+                aria-label="Custom range"
               >
                 <HugeiconsIcon
                   icon={Calendar01Icon}
@@ -115,7 +108,7 @@ export function RangePicker({ dates }: { dates?: CalendarRange }) {
               className="flex flex-col gap-2.5"
             >
               <label className="flex items-center justify-between gap-3 text-xs font-medium">
-                <AdminMessage id={"Start"} />
+                Start
                 <Input
                   ref={startInput}
                   type="date"
@@ -130,7 +123,7 @@ export function RangePicker({ dates }: { dates?: CalendarRange }) {
                 />
               </label>
               <label className="flex items-center justify-between gap-3 text-xs font-medium">
-                <AdminMessage id={"End"} />
+                End
                 <Input
                   ref={endInput}
                   type="date"
@@ -153,7 +146,7 @@ export function RangePicker({ dates }: { dates?: CalendarRange }) {
                     setRange({ preset: DEFAULT_PRESET })
                   }}
                 >
-                  <AdminMessage id={"Reset"} />
+                  Reset
                 </Button>
               </div>
             </div>
