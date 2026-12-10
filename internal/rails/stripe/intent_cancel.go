@@ -166,10 +166,10 @@ func (h *StripeCancelAdapter) classifyCancelWrite(ctx context.Context, intent ge
 		return intents.UnprovenBeforeEffect(intent, "stripe cancel held by sandbox posture gate: "+err.Error())
 	case err != nil:
 		return intents.Ambiguous("stripe cancel outcome unknown: " + err.Error())
-	case status < 300 || status == http.StatusNotFound && code == "resource_missing":
-		// Any other 404 (a misrouted write) falls to permanent 4xx below and
-		// re-probes before failing terminally.
+	case status < 300:
 		return h.stopped(ctx, intent, psid, map[string]any{"rail_subscription_id": psid, "action": op})
+	case status == http.StatusNotFound && code == "resource_missing":
+		return h.stopped(ctx, intent, psid, map[string]any{"rail_subscription_id": psid, "action": op, "found": false})
 	case status == http.StatusTooManyRequests:
 		return intents.Retryable("stripe rate limited: " + msg)
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
@@ -242,7 +242,7 @@ func (h *StripeCancelAdapter) stopped(ctx context.Context, intent gen.BillingAct
 		if s, _ := evidence["stripe_status"].(string); strings.TrimSpace(s) != "" {
 			rawStatus = strings.TrimSpace(s)
 		}
-		if action, _ := evidence["action"].(string); action == "cancel_at_period_end" {
+		if action, _ := evidence["action"].(string); action == "cancel_at_period_end" && evidence["found"] != false {
 			rawStatus = "cancel_at_period_end"
 		} else if cape, _ := evidence["cancel_at_period_end"].(bool); cape && rawStatus != "canceled" && rawStatus != "incomplete_expired" {
 			rawStatus = "cancel_at_period_end"
