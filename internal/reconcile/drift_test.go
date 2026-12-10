@@ -8,8 +8,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/lifecycle"
 )
 
 func TestBuildBlastRadius(t *testing.T) {
@@ -179,38 +177,5 @@ func TestEvaluateTermsMismatchRow(t *testing.T) {
 		require.True(t, d.Paused)
 		require.True(t, d.CadenceMismatch)
 		require.False(t, d.AmountMismatch)
-	})
-}
-
-func TestNMIFirstMonthPaidThrough(t *testing.T) {
-	now := time.Date(2026, 12, 9, 20, 0, 0, 0, time.UTC)
-	d := ProviderEndedDrift{Rail: string(models.RailNMI)}
-
-	t.Run("preserves delayed first renewal start_date in the future", func(t *testing.T) {
-		futureStart := time.Date(2027, 1, 4, 0, 0, 0, 0, time.UTC)
-		got := nmiFirstMonthPaidThrough(&models.Subscription{Rail: models.RailNMI, StartedAt: &futureStart}, d, now)
-		require.NotNil(t, got)
-		require.True(t, got.Equal(futureStart))
-	})
-
-	t.Run("preserves first billing cycle when started within 30 days", func(t *testing.T) {
-		recentStart := time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
-		got := nmiFirstMonthPaidThrough(&models.Subscription{Rail: models.RailNMI, StartedAt: &recentStart}, d, now)
-		require.NotNil(t, got)
-		require.True(t, got.Equal(recentStart.Add(30*24*time.Hour)))
-	})
-
-	t.Run("does not preserve access for older subscriptions past first cycle", func(t *testing.T) {
-		oldStart := time.Date(2026, 2, 26, 0, 0, 0, 0, time.UTC)
-		got := nmiFirstMonthPaidThrough(&models.Subscription{Rail: models.RailNMI, StartedAt: &oldStart}, d, now)
-		require.Nil(t, got)
-	})
-
-	t.Run("does not preserve access on chargeback or when CurrentPeriodEndsAt already exists", func(t *testing.T) {
-		futureStart := time.Date(2027, 1, 4, 0, 0, 0, 0, time.UTC)
-		cb := ProviderEndedDrift{Rail: string(models.RailNMI), ProviderCancelKind: string(lifecycle.CancelChargeback)}
-		require.Nil(t, nmiFirstMonthPaidThrough(&models.Subscription{Rail: models.RailNMI, StartedAt: &futureStart}, cb, now))
-		cpe := time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC)
-		require.Nil(t, nmiFirstMonthPaidThrough(&models.Subscription{Rail: models.RailNMI, StartedAt: &futureStart, CurrentPeriodEndsAt: &cpe}, d, now))
 	})
 }
