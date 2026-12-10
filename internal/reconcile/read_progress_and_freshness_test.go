@@ -212,4 +212,41 @@ func TestPSPFreshnessOfDetectsQuietPSPAfter24Hours(t *testing.T) {
 		}, now)
 		require.True(t, sup.Current)
 	})
+
+	t.Run("unread awaiting_read imports keep PSP catching_up instead of falsely current", func(t *testing.T) {
+		withPull := pspFreshnessOf(gen.ListPSPFreshnessRow{
+			Rail:              "ccbill",
+			LastPullAt:        &recent,
+			LiveSubscriptions: true,
+			HasData:           true,
+		}, 18208, now)
+		require.False(t, withPull.Current)
+		require.Equal(t, billing.PSPCatchingUp, withPull.Cause)
+		require.Equal(t, billing.PSPSeverityInfo, withPull.Severity)
+		require.NotNil(t, withPull.KnownThrough)
+		require.True(t, withPull.KnownThrough.Equal(recent))
+		require.Equal(t, billing.KnownThroughRead, withPull.Source)
+
+		withoutEvidence := pspFreshnessOf(gen.ListPSPFreshnessRow{
+			Rail:              "ccbill",
+			LiveSubscriptions: true,
+			HasData:           true,
+		}, 42, now)
+		require.False(t, withoutEvidence.Current)
+		require.Equal(t, billing.PSPCatchingUp, withoutEvidence.Cause)
+		require.Equal(t, billing.PSPSeverityInfo, withoutEvidence.Severity)
+		require.Nil(t, withoutEvidence.KnownThrough)
+		require.Equal(t, billing.KnownThroughNone, withoutEvidence.Source)
+
+		// Once awaiting_read drains to 0, freshness returns to current.
+		caughtUp := pspFreshnessOf(gen.ListPSPFreshnessRow{
+			Rail:              "ccbill",
+			LastPullAt:        &recent,
+			LiveSubscriptions: true,
+			HasData:           true,
+		}, 0, now)
+		require.True(t, caughtUp.Current)
+		require.Empty(t, caughtUp.Cause)
+		require.Equal(t, billing.KnownThroughNow, caughtUp.Source)
+	})
 }

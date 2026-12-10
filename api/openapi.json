@@ -30502,6 +30502,9 @@
           },
           "total": {
             "$ref": "#/components/schemas/DunningBucket"
+          },
+          "past_due": {
+            "$ref": "#/components/schemas/DunningBucket"
           }
         },
         "required": [
@@ -30509,7 +30512,8 @@
           "this_month",
           "next_60_days",
           "expiring_soon",
-          "total"
+          "total",
+          "past_due"
         ]
       },
       "FinalizeInvoiceParams": {

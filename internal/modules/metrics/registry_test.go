@@ -702,3 +702,40 @@ func TestRiskHasStateOnlyReasons(t *testing.T) {
 		})
 	}
 }
+
+func TestPaymentHealthCardCheckDimsExcludeEmptyValues(t *testing.T) {
+	now := time.Date(2026, time.December, 10, 12, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name     string
+		measures []string
+		by       []string
+		wantExpr string
+	}{
+		{"attempts by card_bin", []string{"attempts", "authorization_rate"}, []string{"card_bin"}, "NULLIF(a.card_bin, '') AS dim_card_bin"},
+		{"attempts by avs_result", []string{"attempts"}, []string{"avs_result", "outcome"}, "NULLIF(a.avs_result, '') AS dim_avs_result"},
+		{"attempts by cvv_result", []string{"attempts"}, []string{"cvv_result", "outcome"}, "NULLIF(a.cvv_result, '') AS dim_cvv_result"},
+		{"rebills by card_bin", []string{"rebills"}, []string{"card_bin"}, "NULLIF(cy.first_card_bin, '') AS dim_card_bin"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			plan, verr := ValidateAt(&Query{
+				Measures: tc.measures,
+				By:       tc.by,
+				Range:    &QueryRange{Last: "30d"},
+			}, now)
+			if verr != nil {
+				t.Fatalf("ValidateAt(%s): %v", tc.name, verr)
+			}
+			stmts, err := compile(plan, uuid.New(), nil, delinquentSet{})
+			if err != nil {
+				t.Fatalf("compile(%s): %v", tc.name, err)
+			}
+			if len(stmts) != 1 {
+				t.Fatalf("compile(%s): got %d stmts, want 1", tc.name, len(stmts))
+			}
+			if !strings.Contains(stmts[0].sql, tc.wantExpr) {
+				t.Errorf("compile(%s) missing %q so NULL/empty rows are dropped:\n%s", tc.name, tc.wantExpr, stmts[0].sql)
+			}
+		})
+	}
+}

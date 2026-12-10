@@ -191,9 +191,23 @@ func PSPFreshness(ctx context.Context, q *gen.Queries, mid uuid.UUID, psp *uuid.
 	if err != nil {
 		return nil, nil, fmt.Errorf("known-through: awaiting: %w", err)
 	}
+	unreadImports := map[uuid.UUID]int64{}
+	if len(rows) > 0 {
+		pspIDs := make([]uuid.UUID, len(rows))
+		for i, row := range rows {
+			pspIDs[i] = row.PspID
+		}
+		progress, err := q.ProviderReadProgress(ctx, gen.ProviderReadProgressParams{MerchantID: mid, PspIds: pspIDs})
+		if err != nil {
+			return nil, nil, fmt.Errorf("known-through: read progress: %w", err)
+		}
+		for _, pr := range progress {
+			unreadImports[pr.PspID] = pr.Waiting
+		}
+	}
 	out := make(map[uuid.UUID]billing.PSPFreshness, len(rows))
 	for _, row := range rows {
-		f := PSPFreshnessOf(row, now)
+		f := pspFreshnessOf(row, unreadImports[row.PspID], now)
 		f.Awaiting = []billing.PSPAwaiting{}
 		for _, a := range awaiting {
 			if a.PspID == row.PspID {
@@ -233,6 +247,10 @@ const quietPSPStaleAfter = 24 * time.Hour
 
 // PSPFreshnessOf is a PSP's known-through at now from its evidence.
 func PSPFreshnessOf(row gen.ListPSPFreshnessRow, now time.Time) billing.PSPFreshness {
+	return pspFreshnessOf(row, 0, now)
+}
+
+func pspFreshnessOf(row gen.ListPSPFreshnessRow, awaitingRead int64, now time.Time) billing.PSPFreshness {
 	f := billing.PSPFreshness{LastReadAt: row.ReadAt, FailingSince: row.FailingSince, StaleSince: row.StaleSince, HasData: row.HasData, Awaiting: []billing.PSPAwaiting{}}
 	if row.HistoryKnownFrom != nil {
 		at := row.HistoryKnownFrom.UTC()
@@ -245,6 +263,12 @@ func PSPFreshnessOf(row gen.ListPSPFreshnessRow, now time.Time) billing.PSPFresh
 		}
 	}
 	if row.StaleSince == nil && row.FailingSince == nil {
+		if awaitingRead > 0 {
+			f.KnownThrough, f.Source = latestEvidence(row)
+			f.Cause = billing.PSPCatchingUp
+			f.Severity = billing.PSPSeverityInfo
+			return f
+		}
 		ev, src := latestEvidence(row)
 		f.Current = true
 		if ev != nil {

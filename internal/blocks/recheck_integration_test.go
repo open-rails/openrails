@@ -153,4 +153,67 @@ func TestPlaceOrphansLinksCustomerFromProviderSchedules(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, in, "ambiguous or unknown vault %s must remain unlinked", vault)
 	}
+
+	// Secondary vault on a multi-vault customer: custMatched already owns
+	// "vault-match-1" in billing.psp_customers (UNIQUE (merchant_id, customer_id, psp_id)).
+	// A second schedule on "vault-secondary-4" uniquely maps to custMatched.
+	_, err = rawPool.Exec(ctx,
+		`INSERT INTO `+tbl("subscriptions")+` (merchant_id, id, customer_id, product_id, psp_id, rail, collection_policy, card_subscription, rail_subscription_id, status, cancel_type, ended_at)
+		 VALUES ($1, $2, $3, $4, $5, 'nmi', 'nmi_schedule', false, 'sched-secondary-4', 'ended', 'unknown', $6)`,
+		mid.UUID(), uuid.New(), custMatched, prodID, pspID, now)
+	require.NoError(t, err)
+	_, err = rawPool.Exec(ctx,
+		`INSERT INTO `+tbl("provider_schedules")+` (merchant_id, psp_id, rail, rail_subscription_id, status, remote_customer_ref, observed_at, observation_source)
+		 VALUES ($1, $2, 'nmi', 'sched-secondary-4', 'canceled', 'vault-secondary-4', $3, 'probe')`,
+		mid.UUID(), pspID, now)
+	require.NoError(t, err)
+
+	// ListPSPVaultCustomers resolves the secondary vault to custMatched while
+	// excluding ambiguous/unknown vaults and preserving the primary psp_customers mapping.
+	vaultRows, err := database.Gen(mctx).ListPSPVaultCustomers(mctx, gen.ListPSPVaultCustomersParams{
+		MerchantID: mid.UUID(),
+		PspID:      pspID,
+		Vaults:     []string{"vault-match-1", "vault-secondary-4", "vault-shared-2", "vault-unknown-3"},
+	})
+	require.NoError(t, err)
+	byVault := map[string]uuid.UUID{}
+	for _, r := range vaultRows {
+		byVault[r.Vault] = r.CustomerID
+	}
+	require.Equal(t, custMatched, byVault["vault-match-1"])
+	require.Equal(t, custMatched, byVault["vault-secondary-4"])
+	require.NotContains(t, byVault, "vault-shared-2")
+	require.NotContains(t, byVault, "vault-unknown-3")
+
+	// InForce is false for the secondary vault (ready for OrphanPlaceWorker) and
+	// PlaceOrphans succeeds without violating psp_customers's 1:1 unique key.
+	inSecondary, err := InForce(mctx, database.Gen(mctx), mid.UUID(), CustomerUnlinked(pspID, "vault-secondary-4"))
+	require.NoError(t, err)
+	require.False(t, inSecondary, "secondary vault uniquely linked via provider_schedules must not stay in force")
+
+	// Seed an existing open orphan.unplaced incident on vault-secondary-4 (e.g.
+	// kept before provider_schedules was mirrored) and verify PlaceOrphans releases it.
+	_, err = incidents.Raise(mctx, database.Gen(mctx), incidents.Incident{
+		Merchant:  mid.UUID(),
+		Type:      incidents.OrphanUnplaced,
+		PSP:       &pspID,
+		Subject:   string(CustomerUnlinked(pspID, "vault-secondary-4")),
+		Severity:  incidents.Low,
+		Repairing: true,
+		Action:    Remedy(CustomerUnlinked(pspID, "vault-secondary-4")),
+	}, incidents.Item{
+		Key:  OrphanSubject(OrphanTransaction, "txn-secondary-4"),
+		Body: []byte(`{"orphan":"transaction","ref":"txn-secondary-4","rail":"nmi","vault":"vault-secondary-4"}`),
+	})
+	require.NoError(t, err)
+	require.NoError(t, PlaceOrphans(ctx, database))
+
+	// Primary psp_customers binding stays intact.
+	primaryRef, err := database.Gen(mctx).GetPSPCustomerRef(mctx, gen.GetPSPCustomerRefParams{
+		MerchantID: mid.UUID(),
+		CustomerID: custMatched,
+		PspID:      pspID,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "vault-match-1", primaryRef)
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/shared/calendarutil"
 )
 
 func isWholeUTCHour(t time.Time) bool {
@@ -576,7 +577,9 @@ func compileCohortRollup(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (s
 	if plan.zone().String() != "UTC" || byDim(plan, "product_group") {
 		return stmt{}, false, nil
 	}
-	if !isUTCMonthStart(plan.From) || !isUTCMonthStart(plan.To) {
+	cohortFrom := calendarutil.BucketStart(plan.From, "month", time.UTC).UTC()
+	curMonthStart := time.Date(plan.AsOf.UTC().Year(), plan.AsOf.UTC().Month(), 1, 0, 0, 0, 0, time.UTC)
+	if !isUTCMonthStart(plan.To) && (plan.To.Before(plan.AsOf) || !plan.To.After(curMonthStart)) {
 		return stmt{}, false, nil
 	}
 	filteredProds, hasProdFilter, prodOK := safeFilteredProducts(plan)
@@ -588,7 +591,6 @@ func compileCohortRollup(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (s
 		return stmt{}, false, nil
 	}
 
-	curMonthStart := time.Date(plan.AsOf.UTC().Year(), plan.AsOf.UTC().Month(), 1, 0, 0, 0, 0, time.UTC)
 	hasPartialMonth := plan.To.After(curMonthStart)
 	if hasPartialMonth && byProducts(plan) {
 		return stmt{}, false, nil
@@ -598,8 +600,12 @@ func compileCohortRollup(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (s
 	zone := b.arg("UTC")
 	merchant := b.arg(merchantID)
 	nilUUID := b.arg(uuid.Nil)
-	fromDate := b.arg(plan.From.UTC().Format("2006-01-02"))
-	toDate := b.arg(plan.To.UTC().Format("2006-01-02"))
+	toMonthBound := plan.To.UTC()
+	if !isUTCMonthStart(toMonthBound) {
+		toMonthBound = time.Date(toMonthBound.Year(), toMonthBound.Month()+1, 1, 0, 0, 0, 0, time.UTC)
+	}
+	fromDate := b.arg(cohortFrom.Format("2006-01-02"))
+	toDate := b.arg(toMonthBound.Format("2006-01-02"))
 	toTS := b.arg(plan.To)
 
 	prodFilter := "c.product_id = " + nilUUID + "::uuid"
@@ -660,7 +666,7 @@ func compileCohortRollup(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (s
 	if hasPartialMonth {
 		curMonthDate := b.arg(curMonthStart.Format("2006-01-02"))
 		curMonthTS := b.arg(curMonthStart)
-		fromTS := b.arg(plan.From)
+		fromTS := b.arg(cohortFrom)
 		asOfTS := b.arg(plan.AsOf)
 		fUpper = "c.activity_month < " + curMonthDate + "::date"
 		fUnion = `

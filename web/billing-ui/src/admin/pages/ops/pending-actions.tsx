@@ -78,6 +78,44 @@ const CATEGORIES: Record<Category, string> = {
   message: "Messages",
 }
 
+const KIND_LABELS: Record<string, string> = {
+  provider_cancel: "Cancel at provider",
+  refund: "Refund",
+  subscription_collection: "Charge renewal",
+  invoice_collection: "Charge invoice",
+  card_sale: "Card charge",
+  subscription_end: "End subscription",
+  period_end_cancel: "Cancel at period end",
+  tier_change: "Change tier",
+  price_migration_push: "Push price migration",
+  price_migration_release: "Release price migration",
+  method_delete: "Delete payment method",
+  nmi_schedule_pause: "Pause NMI schedule",
+  nmi_card_vault: "Update NMI vault",
+  nmi_vault_discard: "Discard NMI vault",
+  nmi_payment_source_update: "Update NMI payment source",
+  nmi_recurring_confirmation: "Confirm NMI schedule",
+  stripe_resume_subscription: "Resume Stripe subscription",
+  stripe_payment_method_domain: "Register Stripe domain",
+  stripe_subscription_item: "Update Stripe item",
+  customer_notice: "Customer notice",
+}
+
+export function kindLabel(kind: string): string {
+  if (KIND_LABELS[kind]) return KIND_LABELS[kind]
+  const cleaned = kind
+    .replace(/^openrails\./, "")
+    .replaceAll(/[._]/g, " ")
+    .trim()
+  return cleaned ? cleaned.charAt(0).toUpperCase() + cleaned.slice(1) : kind
+}
+
+// compactId keeps UUIDv7-prefixed identifiers distinguishable by showing both
+// their prefix and trailing random characters (e.g. sub_01a2…9f02).
+export function compactId(id: string): string {
+  return id.length > 14 ? `${id.slice(0, 8)}…${id.slice(-4)}` : id
+}
+
 const openTone = "bg-settled-surface text-settled"
 const heldTone = "bg-held-surface text-held"
 
@@ -507,9 +545,14 @@ function PendingActionsSection({
                       {formatDate(it.at)}
                     </TableCell>
                     <TableCell className="text-xs whitespace-nowrap">
-                      <span className="font-medium">{it.kind}</span>
-                      <span className="block font-mono text-muted-foreground">
-                        {shortId(it.id, 14)}
+                      <span className="font-medium" title={it.kind}>
+                        {kindLabel(it.kind)}
+                      </span>
+                      <span
+                        className="block font-mono text-muted-foreground"
+                        title={it.id}
+                      >
+                        {compactId(it.id)}
                       </span>
                     </TableCell>
                     <TableCell className="max-w-52 whitespace-normal">
@@ -687,8 +730,8 @@ function CustomerLink({
     )
   }
   return (
-    <Link className="font-mono underline" to={`/customers/${id}`}>
-      {shortId(id, 13)}
+    <Link className="font-mono underline" to={`/customers/${id}`} title={id}>
+      {compactId(id)}
     </Link>
   )
 }
@@ -702,8 +745,8 @@ function RecordLink({
 }) {
   if (!id) return "—"
   return (
-    <Link className="underline" to={`/${kind}/${id}`}>
-      {shortId(id, 13)}
+    <Link className="underline" to={`/${kind}/${id}`} title={id}>
+      {compactId(id)}
     </Link>
   )
 }

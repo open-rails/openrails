@@ -61,6 +61,44 @@ func TestCohortLTVCompileAndLayer3Fallback(t *testing.T) {
 	require.NotNil(t, timeErr)
 }
 
+func TestAlignCohortPlanSnapsOpeningMonthStart(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	mid := uuid.New()
+
+	for _, measure := range []string{"cohort_retention", "cohort_ltv"} {
+		plan, verr := ValidateIn(&Query{
+			Measures: []string{measure},
+			By:       []string{"cohort", "months_since_start"},
+			Range:    &QueryRange{Last: "12m"},
+		}, now, time.UTC)
+		require.Nil(t, verr)
+		require.Equal(t, time.Date(2025, 12, 11, 0, 0, 0, 0, time.UTC), plan.From)
+
+		aligned := alignCohortPlan(plan)
+		require.Equal(t, time.Date(2025, 12, 1, 0, 0, 0, 0, time.UTC), aligned.From, "%s must align opening month to Dec 1", measure)
+		require.Equal(t, plan.To, aligned.To)
+	}
+
+	// compileCohortLTV itself snaps its bound From even if called before alignCohortPlan.
+	ltvPlan, verr := ValidateIn(&Query{
+		Measures: []string{"cohort_ltv"},
+		By:       []string{"cohort", "months_since_start"},
+		Range:    &QueryRange{Last: "12m"},
+	}, now, time.UTC)
+	require.Nil(t, verr)
+	st, err := compileCohortLTV(ltvPlan, mid, measureByName["cohort_ltv"].components())
+	require.NoError(t, err)
+	require.Equal(t, time.Date(2025, 12, 1, 0, 0, 0, 0, time.UTC), st.args[2], "cohort_ltv SQL must bind 1st of opening month")
+
+	// Non-cohort queries are never modified by alignCohortPlan.
+	mrrPlan, verr := ValidateIn(&Query{
+		Measures: []string{"mrr"},
+		Range:    &QueryRange{Last: "12m"},
+	}, now, time.UTC)
+	require.Nil(t, verr)
+	require.Same(t, mrrPlan, alignCohortPlan(mrrPlan))
+}
+
 func TestAtRiskLevelChangesBlanksStateOnlyComparison(t *testing.T) {
 	asOf := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	from := asOf.Add(-30 * 24 * time.Hour)

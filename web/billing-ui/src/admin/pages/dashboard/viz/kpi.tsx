@@ -22,6 +22,7 @@ import {
   changeLine,
   changeOf,
   chartColor,
+  collectedPausedReason,
   collectedRevenue,
   formatMeasure,
   indexColumns,
@@ -447,7 +448,7 @@ export function KpiViz({
             Unmonitored
           </Badge>
           {unmonitoredHint ? (
-            <span className="truncate text-[0.6875rem] text-muted-foreground">
+            <span className="line-clamp-2 text-[0.6875rem] leading-snug text-muted-foreground">
               {unmonitoredHint}
             </span>
           ) : null}
@@ -480,11 +481,11 @@ export function KpiViz({
           )}
         </span>
       ) : null}
-      {drawn ? (
+      {drawn && !unmonitored ? (
         <Sparkline
           data={drawn.data}
           series={sparkSeries}
-          thresholds={sparkMatchesPrimary && !unmonitored ? levels : []}
+          thresholds={sparkMatchesPrimary ? levels : []}
         />
       ) : null}
     </div>
@@ -536,6 +537,10 @@ export function ForecastViz({
     compareWhen !== null && value !== null && collected
       ? changeOf(value, collectedRevenue(collected, psp))
       : null
+  const comparePaused =
+    !change && compareWhen !== null && value !== null && collected
+      ? collectedPausedReason(collected, psp)
+      : null
   const when = compareWhen ?? `collected ${words?.last ?? ""}`.trim()
   return (
     <div className="flex h-full flex-col gap-1">
@@ -551,6 +556,13 @@ export function ForecastViz({
           good={better(registry, primary.name, change.amount)}
           when={when}
         />
+      ) : comparePaused ? (
+        <span
+          className="text-xs text-muted-foreground"
+          data-forecast-compare-paused
+        >
+          {comparePaused}
+        </span>
       ) : null}
       {needs ? (
         <span className="text-xs text-muted-foreground" data-unknown-reason>

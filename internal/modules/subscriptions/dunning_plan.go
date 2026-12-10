@@ -57,7 +57,7 @@ func ResumedBacklogPlan(ctx context.Context, d *db.DB, merchantID uuid.UUID, now
 	if err != nil {
 		return billing.DunningPlan{}, err
 	}
-	resumed, err := q.ListResumedBacklog(ctx, gen.ListResumedBacklogParams{MerchantID: merchantID, RowLimit: dunningPlanLimit + 1})
+	resumed, err := q.ListResumedAutoRetryBacklog(ctx, gen.ListResumedAutoRetryBacklogParams{MerchantID: merchantID, RowLimit: dunningPlanLimit + 1})
 	if err != nil {
 		return billing.DunningPlan{}, err
 	}
@@ -65,12 +65,18 @@ func ResumedBacklogPlan(ctx context.Context, d *db.DB, merchantID uuid.UUID, now
 	if err != nil {
 		return billing.DunningPlan{}, err
 	}
-	plan := billing.DunningPlan{
+	cases, truncated := buildDunningPlanCases(resumed, unread, budget, nowUTC)
+	return billing.DunningPlan{
 		AttemptsPerDay: budget,
-		Cases:          []billing.DunningPlanCase{},
-		Truncated:      len(resumed) > dunningPlanLimit || len(unread) > dunningPlanLimit,
+		Cases:          cases,
+		Truncated:      truncated,
 		Summary:        summary,
-	}
+	}, nil
+}
+
+func buildDunningPlanCases(resumed, unread []gen.BillingSubscription, budget int, nowUTC time.Time) ([]billing.DunningPlanCase, bool) {
+	cases := []billing.DunningPlanCase{}
+	truncated := len(resumed) > dunningPlanLimit || len(unread) > dunningPlanLimit
 	place := 0
 	add := func(row gen.BillingSubscription, awaitingRead bool) {
 		c := billing.DunningPlanCase{SubscriptionID: billing.SubscriptionID(row.ID), CustomerID: billing.CustomerID(row.CustomerID),
@@ -82,7 +88,7 @@ func ResumedBacklogPlan(ctx context.Context, d *db.DB, merchantID uuid.UUID, now
 			c.Day = &day
 			place++
 		}
-		plan.Cases = append(plan.Cases, c)
+		cases = append(cases, c)
 	}
 	for i, row := range resumed {
 		if i < dunningPlanLimit {
@@ -94,7 +100,7 @@ func ResumedBacklogPlan(ctx context.Context, d *db.DB, merchantID uuid.UUID, now
 			add(row, true)
 		}
 	}
-	return plan, nil
+	return cases, truncated
 }
 
 type dunningBucketAcc struct {

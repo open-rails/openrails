@@ -1714,6 +1714,7 @@ export type ExpiringCardsSummary = {
   next_60_days: DunningBucket
   expiring_soon: DunningBucket
   total: DunningBucket
+  past_due: DunningBucket
 }
 
 export type FinalizeInvoiceParams = {

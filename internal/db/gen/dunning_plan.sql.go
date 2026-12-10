@@ -12,6 +12,113 @@ import (
 	"github.com/google/uuid"
 )
 
+const listResumedAutoRetryBacklog = `-- name: ListResumedAutoRetryBacklog :many
+SELECT sub.id, sub.price_id, sub.product_id, sub.status, sub.rail, sub.collection_policy, sub.card_subscription, sub.rail_subscription_id, sub.payment_method_id, sub.current_period_starts_at, sub.current_period_ends_at, sub.started_at, sub.ended_at, sub.canceled_at, sub.cancel_type, sub.created_at, sub.updated_at, sub.tier_group, sub.deletion_scheduled_at, sub.merchant_id, sub.customer_id, sub.psp_id, sub.deleted_at, sub.row_version, sub.access_duration_hours_snapshot, sub.quantity, sub.provider_access_default_snapshot, sub.rail_subscription_key, sub.checkout_session_id, sub.provider_read_at, sub.terms_source, sub.terms_price_id, sub.terms_amount, sub.terms_currency, sub.terms_cadence_hours, sub.terms_cadence_months, sub.terms_anchor_at, sub.terms_due_at, sub.rail_state, sub.pending_from_price_id, sub.pending_price_id, sub.pending_quantity, sub.pending_effective_at, sub.pending_at, sub.tier_change_receipt, sub.calendar_anchor_at, sub.cancel_at_period_end, sub.sub_status FROM billing.subscriptions sub
+JOIN billing.invoices i ON i.merchant_id = sub.merchant_id AND i.subscription_id = sub.id AND i.origin = 'subscription'
+  AND i.subscription_bill_kind = 'renewal' AND i.collection_owner = 'nmi_schedule'
+  AND i.period_starts_at = sub.current_period_ends_at AND i.status = 'open' AND i.dunning_resumed_at IS NOT NULL
+LEFT JOIN billing.customers cu ON cu.merchant_id = sub.merchant_id AND cu.id = sub.customer_id AND sub.payment_method_id IS NULL AND sub.price_id IS NOT NULL AND sub.card_subscription
+LEFT JOIN LATERAL (
+    SELECT pa.action
+    FROM billing.payment_attempts pa
+    WHERE pa.merchant_id = sub.merchant_id
+      AND pa.subscription_id = sub.id
+      AND pa.renewal_due_at = sub.current_period_ends_at
+      AND pa.outcome <> 'approved'
+      AND pa.action IS NOT NULL
+    ORDER BY pa.attempted_at DESC, pa.id DESC
+    LIMIT 1
+) last_decline ON true
+WHERE sub.merchant_id = $1::uuid AND sub.deleted_at IS NULL
+  AND sub.status = 'past_due' AND i.dunning_declines + i.dunning_transient_declines = 0
+  AND COALESCE(sub.sub_status, '') <> 'awaiting_method'
+  AND COALESCE(i.dunning_wait, '') <> 'payment_method'
+  AND COALESCE(last_decline.action, '') NOT IN ('fix_payment_method', 'non_recoverable')
+ORDER BY NOT COALESCE((SELECT pm.account_updater_checked_at >= sub.current_period_ends_at FROM billing.payment_methods pm
+                        WHERE pm.merchant_id = sub.merchant_id
+                          AND pm.id = COALESCE(sub.payment_method_id, cu.default_payment_method_id)), false),
+         sub.current_period_starts_at DESC NULLS LAST, sub.id
+LIMIT $2::int
+`
+
+type ListResumedAutoRetryBacklogParams struct {
+	MerchantID uuid.UUID
+	RowLimit   int32
+}
+
+// A merchant's auto-retrying resumed cases still waiting for their first
+// attempt, in the order its daily budget takes them. Excludes cases waiting on
+// a new payment method or classified non_recoverable so the collection plan
+// matches SummarizeRecoverableDunning's auto-retrying resumed backlog.
+func (q *Queries) ListResumedAutoRetryBacklog(ctx context.Context, arg ListResumedAutoRetryBacklogParams) ([]BillingSubscription, error) {
+	rows, err := q.db.Query(ctx, listResumedAutoRetryBacklog, arg.MerchantID, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingSubscription
+	for rows.Next() {
+		var i BillingSubscription
+		if err := rows.Scan(
+			&i.ID,
+			&i.PriceID,
+			&i.ProductID,
+			&i.Status,
+			&i.Rail,
+			&i.CollectionPolicy,
+			&i.CardSubscription,
+			&i.RailSubscriptionID,
+			&i.PaymentMethodID,
+			&i.CurrentPeriodStartsAt,
+			&i.CurrentPeriodEndsAt,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.CanceledAt,
+			&i.CancelType,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.TierGroup,
+			&i.DeletionScheduledAt,
+			&i.MerchantID,
+			&i.CustomerID,
+			&i.PspID,
+			&i.DeletedAt,
+			&i.RowVersion,
+			&i.AccessDurationHoursSnapshot,
+			&i.Quantity,
+			&i.ProviderAccessDefaultSnapshot,
+			&i.RailSubscriptionKey,
+			&i.CheckoutSessionID,
+			&i.ProviderReadAt,
+			&i.TermsSource,
+			&i.TermsPriceID,
+			&i.TermsAmount,
+			&i.TermsCurrency,
+			&i.TermsCadenceHours,
+			&i.TermsCadenceMonths,
+			&i.TermsAnchorAt,
+			&i.TermsDueAt,
+			&i.RailState,
+			&i.PendingFromPriceID,
+			&i.PendingPriceID,
+			&i.PendingQuantity,
+			&i.PendingEffectiveAt,
+			&i.PendingAt,
+			&i.TierChangeReceipt,
+			&i.CalendarAnchorAt,
+			&i.CancelAtPeriodEnd,
+			&i.SubStatus,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const summarizeNonRecoverableChurn30d = `-- name: SummarizeNonRecoverableChurn30d :many
 WITH latest_nr AS (
     SELECT DISTINCT ON (pa.subscription_id)
@@ -127,9 +234,9 @@ WITH past_due AS (
                AND (s.sub_status = 'resumed_backlog' OR COALESCE(open_inv.resumed_unattempted, false))
            ) AS is_resumed_backlog,
            CASE
-               WHEN EXTRACT(EPOCH FROM ($1::timestamptz - COALESCE(open_inv.opened_at, s.current_period_ends_at, s.updated_at))) < 4 * 86400 THEN '0_3d'
-               WHEN EXTRACT(EPOCH FROM ($1::timestamptz - COALESCE(open_inv.opened_at, s.current_period_ends_at, s.updated_at))) < 8 * 86400 THEN '4_7d'
-               WHEN EXTRACT(EPOCH FROM ($1::timestamptz - COALESCE(open_inv.opened_at, s.current_period_ends_at, s.updated_at))) < 15 * 86400 THEN '8_14d'
+               WHEN aging.overdue_seconds < 4 * 86400 THEN '0_3d'
+               WHEN aging.overdue_seconds < 8 * 86400 THEN '4_7d'
+               WHEN aging.overdue_seconds < 15 * 86400 THEN '8_14d'
                ELSE '15d_plus'
            END AS age_bucket,
            terms.currency,
@@ -137,7 +244,8 @@ WITH past_due AS (
     FROM billing.subscriptions s
     LEFT JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
     LEFT JOIN LATERAL (
-        SELECT min(i.created_at) AS opened_at,
+        SELECT min(COALESCE(i.due_at, i.period_starts_at)) AS overdue_since,
+               min(i.created_at) AS opened_at,
                bool_or(i.dunning_wait = 'payment_method') AS waiting_method,
                bool_or(i.dunning_resumed_at IS NOT NULL AND i.dunning_declines + i.dunning_transient_declines = 0) AS resumed_unattempted
         FROM billing.invoices i
@@ -147,6 +255,14 @@ WITH past_due AS (
           AND i.subscription_bill_kind = 'renewal'
           AND i.status = 'open'
     ) open_inv ON true
+    CROSS JOIN LATERAL (
+        SELECT GREATEST(
+            EXTRACT(EPOCH FROM (
+                $1::timestamptz - COALESCE(open_inv.overdue_since, s.current_period_ends_at, open_inv.opened_at, s.updated_at)
+            )),
+            0
+        ) AS overdue_seconds
+    ) aging
     LEFT JOIN LATERAL (
         SELECT pa.action
         FROM billing.payment_attempts pa

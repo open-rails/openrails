@@ -3801,6 +3801,42 @@ describe("PSP status labels, Takes new payments gate, and CCBill subaccounts", (
       detail: "Webhook signing secret not set",
       tone: "held",
     })
+    // Webhooks off surfaces consistently with Settings even while freshness.cause is catching_up.
+    const mobiusCatchingUpWebhookOffConn = {
+      ...mobiusWebhookOffConn,
+      psp: {
+        ...mobiusWebhookOffConn.psp,
+        freshness: {
+          ...mobiusWebhookOffConn.psp.freshness,
+          current: false,
+          cause: "catching_up",
+          known_through: "2026-12-09T00:00:00Z",
+        },
+      },
+    }
+    assert.deepEqual(connMod.connectionState(mobiusCatchingUpWebhookOffConn), {
+      label: "Webhooks off",
+      detail: "Webhook signing secret not set",
+      tone: "held",
+    })
+    // When webhooks are configured, catching_up still shows Catching up.
+    const mobiusCatchingUpConn = {
+      ...mobiusConn,
+      psp: {
+        ...mobiusConn.psp,
+        freshness: {
+          ...mobiusConn.psp.freshness,
+          current: false,
+          cause: "catching_up",
+          known_through: null,
+        },
+      },
+    }
+    assert.deepEqual(connMod.connectionState(mobiusCatchingUpConn), {
+      label: "Catching up",
+      detail: "Reading provider history.",
+      tone: "muted",
+    })
     assert.deepEqual(connMod.connectionState(baseConnection), {
       label: "Healthy",
       tone: "settled",

@@ -413,6 +413,29 @@ export function collectedRevenue(
   return String(val)
 }
 
+// collectedPausedReason explains why a forecast comparison is paused behind
+// stale provider records when collectedRevenue returns null, or null when a
+// comparison is available (or absent for a non-freshness reason).
+export function collectedPausedReason(
+  collected: MetricsResult,
+  psp?: string
+): string | null {
+  if (collectedRevenue(collected, psp) !== null) return null
+  const stale = (collected.freshness ?? []).filter(
+    (f) => f.has_data && !f.current && (!psp || f.psp_id === psp)
+  )
+  if (stale.length === 1) {
+    return `Comparison paused while ${stale[0].key} catches up`
+  }
+  if (stale.length > 1) {
+    return `Comparison paused while ${stale.map((f) => f.key).join(", ")} catch up`
+  }
+  if (collected.known_through) {
+    return "Comparison paused while provider records catch up"
+  }
+  return null
+}
+
 // One axis (or donut total) may only combine the same measurement unit and
 // currency. Counts do not become money just because a currency dimension exists.
 // With productName, each product's series are a group apart, named by it:

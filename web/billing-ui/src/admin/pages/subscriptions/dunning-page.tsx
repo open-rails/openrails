@@ -410,10 +410,23 @@ export function DunningPage() {
         <>
           <h2 className="text-lg font-medium">When collection runs</h2>
           <p className="text-sm text-muted-foreground">
-            {plan.data?.attempts_per_day} attempts a day: the resumed backlog in
-            the order its first attempts will run. A read decides each overdue
-            renewal first; one last paid more than six months ago ends unpaid
-            without a charge.
+            {plan.data?.attempts_per_day} attempts a day: the auto-retrying
+            resumed backlog in the order its first attempts will run. A read
+            decides each overdue renewal first; one last paid more than six
+            months ago ends unpaid without a charge.
+            {plan.data?.summary &&
+              plan.data.summary.waiting_on_new_card.count > 0 && (
+                <>
+                  {" "}
+                  {plan.data.summary.waiting_on_new_card.count.toLocaleString()}{" "}
+                  waiting on a new card{" "}
+                  {plan.data.summary.waiting_on_new_card.count === 1
+                    ? "is"
+                    : "are"}{" "}
+                  excluded from automatic retry until the customer updates their
+                  card.
+                </>
+              )}
           </p>
           {plan.data?.truncated && (
             <p

@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db/gen"
 )
 
@@ -1141,5 +1142,107 @@ func TestUnpricedLivePSPDoesNotBlankAtRiskOrCohort(t *testing.T) {
 		kt := kLiveAndUnpriced.knownThrough(mixedPlan)
 		require.NotNil(t, kt)
 		require.True(t, kt.Equal(bookAsOf), "mixed mrr + mrr_at_risk keeps mrr's bookAsOf knownThrough")
+	})
+}
+
+func TestFreshnessCutPreservesFullMonthMTDChurnRate(t *testing.T) {
+	now := time.Date(2026, 12, 10, 21, 0, 0, 0, time.UTC)
+	knownThrough := time.Date(2026, 12, 10, 17, 31, 44, 0, time.UTC)
+	pspID := billing.PSPID(uuid.New())
+	stalePSP := billing.PSPKnownThrough{
+		PSPID: pspID,
+		Key:   "mobius",
+		Rail:  billing.RailNMI,
+		PSPFreshness: billing.PSPFreshness{
+			Current:      false,
+			KnownThrough: &knownThrough,
+			Source:       billing.KnownThroughRead,
+			Cause:        billing.PSPCatchingUp,
+			HasData:      true,
+		},
+	}
+	k := &known{
+		list: []billing.PSPKnownThrough{stalePSP},
+		held: []billing.PSPKnownThrough{stalePSP},
+	}
+	var svc Service
+
+	// 148 churned out of 1905 opening subscribers = 7.769% raw MTD churn.
+	const churned, opening int64 = 148, 1905
+	wantRaw := float64(churned) / float64(opening)
+
+	t.Run("full calendar month figure cut mid-month keeps raw MTD churn instead of compounding", func(t *testing.T) {
+		plan, verr := ValidateAt(&Query{
+			Measures: []string{"subscriber_churn_rate"},
+			Filters:  map[string][]string{"currency": {"USD"}},
+			Range:    &QueryRange{From: "2026-12-01", To: "2026-12-31"},
+		}, now)
+		require.Nil(t, verr)
+
+		res := &Result{
+			Columns: columns(plan),
+			Rows:    [][]any{{wantRaw}},
+		}
+		out, err := svc.lastKnownWith(t.Context(), plan, k, res, func(_ context.Context, cutPlan *Plan) (*Result, error) {
+			require.True(t, cutPlan.To.Equal(knownThrough))
+			g := map[string]*group{
+				groupKey(time.Time{}, nil): {
+					vals: map[string]leaf{
+						"churned_subscribers":         {n: churned},
+						"subscribers_at_period_start": {n: opening},
+					},
+				},
+			}
+			rows, err := assemble(cutPlan, g, currency.Registry{})
+			require.NoError(t, err)
+			// Confirm assemble itself compounded the cut window (~22.7%) before rescaling.
+			require.Greater(t, rows[0][0].(float64), 0.20)
+			return &Result{Columns: columns(cutPlan), Rows: rows}, nil
+		})
+		require.NoError(t, err)
+		require.Len(t, out.Rows, 1)
+		require.InDelta(t, wantRaw, out.Rows[0][0].(float64), 1e-12, "MTD churn must not annualize when cut by known_through")
+	})
+
+	t.Run("monthly series bucket cut mid-month keeps raw MTD churn", func(t *testing.T) {
+		plan, verr := ValidateAt(&Query{
+			Measures: []string{"subscriber_churn_rate"},
+			By:       []string{"time"},
+			Grain:    "month",
+			Filters:  map[string][]string{"currency": {"USD"}},
+			Range:    &QueryRange{From: "2026-11-01", To: "2026-12-31"},
+		}, now)
+		require.Nil(t, verr)
+
+		nov := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+		dec := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+		rows := [][]any{
+			{nov.Format(time.RFC3339), 0.05},
+			{dec.Format(time.RFC3339), wantRaw},
+		}
+		err := svc.heldBucketsWith(t.Context(), plan, k, rows, func(_ context.Context, cutPlan *Plan) (*Result, error) {
+			g := map[string]*group{
+				groupKey(nov, nil): {
+					bucket: nov,
+					vals: map[string]leaf{
+						"churned_subscribers":         {n: 50},
+						"subscribers_at_period_start": {n: 1000},
+					},
+				},
+				groupKey(dec, nil): {
+					bucket: dec,
+					vals: map[string]leaf{
+						"churned_subscribers":         {n: churned},
+						"subscribers_at_period_start": {n: opening},
+					},
+				},
+			}
+			cutRows, err := assemble(cutPlan, g, currency.Registry{})
+			require.NoError(t, err)
+			return &Result{Columns: columns(cutPlan), Rows: cutRows}, nil
+		})
+		require.NoError(t, err)
+		require.InDelta(t, 0.05, rows[0][1].(float64), 1e-12)
+		require.InDelta(t, wantRaw, rows[1][1].(float64), 1e-12, "in-progress month bucket must stay at raw MTD churn")
 	})
 }

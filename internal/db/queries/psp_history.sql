@@ -1,13 +1,52 @@
 -- name: ListPSPVaultCustomers :many
 -- The customers holding each named vault at the PSP: through its customer
--- object there, or a card stored on it.
+-- object there, a card stored on it, or a unique provider_schedules ->
+-- subscriptions link (covering secondary vaults on multi-vault customers).
 SELECT c.remote_customer_ref::text AS vault, c.customer_id
 FROM billing.psp_customers c
 WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.psp_id = sqlc.arg(psp_id)::uuid AND c.remote_customer_ref = ANY(sqlc.arg(vaults)::text[])
 UNION
 SELECT m.rail_customer_ref::text, m.customer_id
 FROM billing.payment_methods m
-WHERE m.merchant_id = sqlc.arg(merchant_id)::uuid AND m.psp_id = sqlc.arg(psp_id)::uuid AND m.rail_customer_ref = ANY(sqlc.arg(vaults)::text[]);
+WHERE m.merchant_id = sqlc.arg(merchant_id)::uuid AND m.psp_id = sqlc.arg(psp_id)::uuid AND m.rail_customer_ref = ANY(sqlc.arg(vaults)::text[])
+UNION
+SELECT ps.remote_customer_ref::text AS vault, min(s.customer_id::text)::uuid AS customer_id
+FROM billing.provider_schedules ps
+JOIN billing.subscriptions s
+  ON s.merchant_id = ps.merchant_id
+ AND s.psp_id = ps.psp_id
+ AND s.rail_subscription_key = ps.rail_subscription_key
+WHERE ps.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND ps.psp_id = sqlc.arg(psp_id)::uuid
+  AND ps.remote_customer_ref = ANY(sqlc.arg(vaults)::text[])
+  AND s.deleted_at IS NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.psp_customers c
+      WHERE c.merchant_id = ps.merchant_id AND c.psp_id = ps.psp_id AND c.remote_customer_ref = ps.remote_customer_ref
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.payment_methods m
+      WHERE m.merchant_id = ps.merchant_id AND m.psp_id = ps.psp_id AND m.rail_customer_ref = ps.remote_customer_ref
+  )
+GROUP BY ps.remote_customer_ref
+HAVING count(DISTINCT s.customer_id) = 1;
+
+-- name: ResolveProviderScheduleVaultCustomer :one
+-- The single non-deleted customer owning ref on psp through
+-- billing.provider_schedules -> billing.subscriptions; no row when 0 or 2+
+-- distinct customers match.
+SELECT min(s.customer_id::text)::uuid AS customer_id
+FROM billing.provider_schedules ps
+JOIN billing.subscriptions s
+  ON s.merchant_id = ps.merchant_id
+ AND s.psp_id = ps.psp_id
+ AND s.rail_subscription_key = ps.rail_subscription_key
+WHERE ps.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND ps.psp_id = sqlc.arg(psp_id)::uuid
+  AND ps.remote_customer_ref = sqlc.arg(ref)::text
+  AND s.deleted_at IS NULL
+GROUP BY ps.remote_customer_ref
+HAVING count(DISTINCT s.customer_id) = 1;
 
 -- name: ListCustomerPSPSubscriptions :many
 -- The named customers' subscriptions at the PSP, ended ones included, with

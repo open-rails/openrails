@@ -11,7 +11,7 @@ import type {
   MetricsResult,
   QueryMetricsParams,
 } from "#orba/lib/api/metrics"
-import type { PSP } from "#orck/wire"
+import type { Connection } from "#orck/wire"
 
 import { indexColumns } from "./lib"
 
@@ -23,9 +23,11 @@ const PAYMENTS_BY_PSP_QUERY: QueryMetricsParams = {
 
 const LIVE_ENVIRONMENTS = new Set(["live", "mainnet"])
 
-function activeLivePSPs(psps: PSP[]): PSP[] {
-  const active = psps.filter((p) => !p.archived && p.open_obligations > 0)
-  const live = active.filter((p) => LIVE_ENVIRONMENTS.has(p.environment))
+function activeLiveConnections(connections: Connection[]): Connection[] {
+  const active = connections.filter(
+    (c) => !c.psp.archived && c.active_subscriptions > 0
+  )
+  const live = active.filter((c) => LIVE_ENVIRONMENTS.has(c.psp.environment))
   return live.length > 0 ? live : active
 }
 
@@ -51,20 +53,24 @@ export interface IncompletePSP {
   sharePct: number | null
 }
 
-// findIncompletePSPs identifies active connected PSPs that hold live
-// subscriptions (open_obligations > 0) yet contribute $0 MRR / 0 payments
+// findIncompletePSPs identifies active connected PSPs that hold active
+// subscriptions (active_subscriptions > 0) yet contribute $0 MRR / 0 payments
 // while provider catch-up or sync is incomplete.
 export function findIncompletePSPs(
-  psps: PSP[] | undefined,
+  connections: Connection[] | undefined,
   payments: MetricsResult | undefined
 ): IncompletePSP[] {
-  if (!psps || !payments) return []
-  const candidates = activeLivePSPs(psps)
+  if (!connections || !payments) return []
+  const candidates = activeLiveConnections(connections)
   if (candidates.length === 0) return []
-  const totalSubs = candidates.reduce((sum, p) => sum + p.open_obligations, 0)
+  const totalSubs = candidates.reduce(
+    (sum, c) => sum + c.active_subscriptions,
+    0
+  )
   const paymentCounts = paymentsByPSP(payments)
   const out: IncompletePSP[] = []
-  for (const p of candidates) {
+  for (const c of candidates) {
+    const p = c.psp
     const recordedPayments = paymentCounts.get(p.id) ?? 0
     if (recordedPayments > 0) continue
     const awaitingMRR = (p.freshness.awaiting ?? []).reduce(
@@ -74,15 +80,16 @@ export function findIncompletePSPs(
     if (awaitingMRR > 0) continue
     const syncIncomplete =
       !p.freshness.current || p.freshness.known_through === null
-    const multiPspZeroGap = candidates.length > 1 && totalSubs > p.open_obligations
+    const multiPspZeroGap =
+      candidates.length > 1 && totalSubs > c.active_subscriptions
     if (!syncIncomplete && !multiPspZeroGap) continue
     out.push({
       id: p.id,
       key: p.key,
-      subscriptions: p.open_obligations,
+      subscriptions: c.active_subscriptions,
       sharePct:
-        totalSubs > p.open_obligations
-          ? Math.round((p.open_obligations / totalSubs) * 100)
+        totalSubs > c.active_subscriptions
+          ? Math.round((c.active_subscriptions / totalSubs) * 100)
           : null,
     })
   }
@@ -90,7 +97,7 @@ export function findIncompletePSPs(
 }
 
 // DataCompletenessBanner renders a subtle inline note on Overview and Reports
-// when an active connected PSP holds live subscriptions that are not yet
+// when an active connected PSP holds active subscriptions that are not yet
 // reflected in revenue or MRR totals (0 recorded payments and $0 MRR).
 export function DataCompletenessBanner({
   page,
@@ -101,14 +108,14 @@ export function DataCompletenessBanner({
 }) {
   const { adminQueries } = useAdminServices()
   const readable = useMerchantConfig()
-  const psps = useQuery({
-    ...adminQueries.psps(),
+  const connections = useQuery({
+    ...adminQueries.connections(),
     enabled: readable && enabled,
     meta: undefined,
   })
   const hasCandidate = React.useMemo(
-    () => activeLivePSPs(psps.data?.data ?? []).length > 0,
-    [psps.data]
+    () => activeLiveConnections(connections.data?.data ?? []).length > 0,
+    [connections.data]
   )
   const payments = useQuery({
     ...adminQueries.widgetMetrics(PAYMENTS_BY_PSP_QUERY, page),
@@ -116,14 +123,14 @@ export function DataCompletenessBanner({
     meta: undefined,
   })
   const incomplete = React.useMemo(
-    () => findIncompletePSPs(psps.data?.data, payments.data),
-    [psps.data, payments.data]
+    () => findIncompletePSPs(connections.data?.data, payments.data),
+    [connections.data, payments.data]
   )
   if (incomplete.length === 0) return null
 
   const totalMissing = incomplete.reduce((sum, p) => sum + p.subscriptions, 0)
-  const allSubs = activeLivePSPs(psps.data?.data ?? []).reduce(
-    (sum, p) => sum + p.open_obligations,
+  const allSubs = activeLiveConnections(connections.data?.data ?? []).reduce(
+    (sum, c) => sum + c.active_subscriptions,
     0
   )
   const totalSharePct =
@@ -160,10 +167,10 @@ export function DataCompletenessBanner({
         </p>
       </div>
       <Link
-        to="/settings/psps"
+        to="/ops/connections"
         className="shrink-0 font-medium text-foreground underline underline-offset-4 hover:opacity-80"
       >
-        Payment providers
+        Connections
       </Link>
     </div>
   )

@@ -175,6 +175,27 @@ UNION
 SELECT m.rail_customer_ref::text, m.customer_id
 FROM billing.payment_methods m
 WHERE m.merchant_id = $1::uuid AND m.psp_id = $2::uuid AND m.rail_customer_ref = ANY($3::text[])
+UNION
+SELECT ps.remote_customer_ref::text AS vault, min(s.customer_id::text)::uuid AS customer_id
+FROM billing.provider_schedules ps
+JOIN billing.subscriptions s
+  ON s.merchant_id = ps.merchant_id
+ AND s.psp_id = ps.psp_id
+ AND s.rail_subscription_key = ps.rail_subscription_key
+WHERE ps.merchant_id = $1::uuid
+  AND ps.psp_id = $2::uuid
+  AND ps.remote_customer_ref = ANY($3::text[])
+  AND s.deleted_at IS NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.psp_customers c
+      WHERE c.merchant_id = ps.merchant_id AND c.psp_id = ps.psp_id AND c.remote_customer_ref = ps.remote_customer_ref
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.payment_methods m
+      WHERE m.merchant_id = ps.merchant_id AND m.psp_id = ps.psp_id AND m.rail_customer_ref = ps.remote_customer_ref
+  )
+GROUP BY ps.remote_customer_ref
+HAVING count(DISTINCT s.customer_id) = 1
 `
 
 type ListPSPVaultCustomersParams struct {
@@ -189,7 +210,8 @@ type ListPSPVaultCustomersRow struct {
 }
 
 // The customers holding each named vault at the PSP: through its customer
-// object there, or a card stored on it.
+// object there, a card stored on it, or a unique provider_schedules ->
+// subscriptions link (covering secondary vaults on multi-vault customers).
 func (q *Queries) ListPSPVaultCustomers(ctx context.Context, arg ListPSPVaultCustomersParams) ([]ListPSPVaultCustomersRow, error) {
 	rows, err := q.db.Query(ctx, listPSPVaultCustomers, arg.MerchantID, arg.PspID, arg.Vaults)
 	if err != nil {
@@ -242,4 +264,35 @@ func (q *Queries) ListRecordedPSPTransactions(ctx context.Context, arg ListRecor
 		return nil, err
 	}
 	return items, nil
+}
+
+const resolveProviderScheduleVaultCustomer = `-- name: ResolveProviderScheduleVaultCustomer :one
+SELECT min(s.customer_id::text)::uuid AS customer_id
+FROM billing.provider_schedules ps
+JOIN billing.subscriptions s
+  ON s.merchant_id = ps.merchant_id
+ AND s.psp_id = ps.psp_id
+ AND s.rail_subscription_key = ps.rail_subscription_key
+WHERE ps.merchant_id = $1::uuid
+  AND ps.psp_id = $2::uuid
+  AND ps.remote_customer_ref = $3::text
+  AND s.deleted_at IS NULL
+GROUP BY ps.remote_customer_ref
+HAVING count(DISTINCT s.customer_id) = 1
+`
+
+type ResolveProviderScheduleVaultCustomerParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+	Ref        string
+}
+
+// The single non-deleted customer owning ref on psp through
+// billing.provider_schedules -> billing.subscriptions; no row when 0 or 2+
+// distinct customers match.
+func (q *Queries) ResolveProviderScheduleVaultCustomer(ctx context.Context, arg ResolveProviderScheduleVaultCustomerParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, resolveProviderScheduleVaultCustomer, arg.MerchantID, arg.PspID, arg.Ref)
+	var customer_id uuid.UUID
+	err := row.Scan(&customer_id)
+	return customer_id, err
 }

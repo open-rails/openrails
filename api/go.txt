@@ -3013,6 +3013,7 @@ pkg openrails/billing, type ExpiringCardsSummary struct
 pkg openrails/billing, type ExpiringCardsSummary struct, Expired DunningBucket `json:"expired"`
 pkg openrails/billing, type ExpiringCardsSummary struct, ExpiringSoon DunningBucket `json:"expiring_soon"`
 pkg openrails/billing, type ExpiringCardsSummary struct, Next60Days DunningBucket `json:"next_60_days"`
+pkg openrails/billing, type ExpiringCardsSummary struct, PastDue DunningBucket `json:"past_due"`
 pkg openrails/billing, type ExpiringCardsSummary struct, ThisMonth DunningBucket `json:"this_month"`
 pkg openrails/billing, type ExpiringCardsSummary struct, Total DunningBucket `json:"total"`
 pkg openrails/billing, type FinalizeInvoiceParams struct

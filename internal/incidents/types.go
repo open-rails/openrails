@@ -234,7 +234,7 @@ var registry = []Type{
 		Fix: operator + "ask the customer for a new card; it resolves when one is saved."},
 	{Name: CardUpdater, Label: "Card updates refused or unapplied", Severity: Medium, Audience: AudienceMerchant, Resolver: ByRecovery,
 		Fix: operator + "grant the vault's account updater, or review the update the incident names, then resolve it."},
-	{Name: OperationUnsettled, Label: "Provider operations OpenRails cannot settle", Severity: High, Audience: AudienceMerchant, Resolver: ByCondition,
+	{Name: OperationUnsettled, Label: "Provider operations OpenRails cannot settle", Severity: High, Audience: AudienceMerchant, Resolver: ByCondition, Exclusive: true,
 		Fix:     operator + "check each operation at the provider; a stuck one runs or is canceled (cancel_operation), an unknown one settles from the provider's answer.",
 		Actions: []Action{ActionCancelOperation}},
 	{Name: RenewalStalled, Label: "Renewals not billing", Severity: High, Audience: AudienceMerchant, Resolver: ByCondition,

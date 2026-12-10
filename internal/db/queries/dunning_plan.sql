@@ -20,9 +20,9 @@ WITH past_due AS (
                AND (s.sub_status = 'resumed_backlog' OR COALESCE(open_inv.resumed_unattempted, false))
            ) AS is_resumed_backlog,
            CASE
-               WHEN EXTRACT(EPOCH FROM (sqlc.arg(now)::timestamptz - COALESCE(open_inv.opened_at, s.current_period_ends_at, s.updated_at))) < 4 * 86400 THEN '0_3d'
-               WHEN EXTRACT(EPOCH FROM (sqlc.arg(now)::timestamptz - COALESCE(open_inv.opened_at, s.current_period_ends_at, s.updated_at))) < 8 * 86400 THEN '4_7d'
-               WHEN EXTRACT(EPOCH FROM (sqlc.arg(now)::timestamptz - COALESCE(open_inv.opened_at, s.current_period_ends_at, s.updated_at))) < 15 * 86400 THEN '8_14d'
+               WHEN aging.overdue_seconds < 4 * 86400 THEN '0_3d'
+               WHEN aging.overdue_seconds < 8 * 86400 THEN '4_7d'
+               WHEN aging.overdue_seconds < 15 * 86400 THEN '8_14d'
                ELSE '15d_plus'
            END AS age_bucket,
            terms.currency,
@@ -30,7 +30,8 @@ WITH past_due AS (
     FROM billing.subscriptions s
     LEFT JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
     LEFT JOIN LATERAL (
-        SELECT min(i.created_at) AS opened_at,
+        SELECT min(COALESCE(i.due_at, i.period_starts_at)) AS overdue_since,
+               min(i.created_at) AS opened_at,
                bool_or(i.dunning_wait = 'payment_method') AS waiting_method,
                bool_or(i.dunning_resumed_at IS NOT NULL AND i.dunning_declines + i.dunning_transient_declines = 0) AS resumed_unattempted
         FROM billing.invoices i
@@ -40,6 +41,14 @@ WITH past_due AS (
           AND i.subscription_bill_kind = 'renewal'
           AND i.status = 'open'
     ) open_inv ON true
+    CROSS JOIN LATERAL (
+        SELECT GREATEST(
+            EXTRACT(EPOCH FROM (
+                sqlc.arg(now)::timestamptz - COALESCE(open_inv.overdue_since, s.current_period_ends_at, open_inv.opened_at, s.updated_at)
+            )),
+            0
+        ) AS overdue_seconds
+    ) aging
     LEFT JOIN LATERAL (
         SELECT pa.action
         FROM billing.payment_attempts pa
@@ -157,3 +166,35 @@ WHERE s.deleted_at IS NULL
   AND s.status IN ('ended', 'past_due')
 GROUP BY 1
 ORDER BY 1 NULLS LAST;
+
+-- name: ListResumedAutoRetryBacklog :many
+-- A merchant's auto-retrying resumed cases still waiting for their first
+-- attempt, in the order its daily budget takes them. Excludes cases waiting on
+-- a new payment method or classified non_recoverable so the collection plan
+-- matches SummarizeRecoverableDunning's auto-retrying resumed backlog.
+SELECT sub.* FROM billing.subscriptions sub
+JOIN billing.invoices i ON i.merchant_id = sub.merchant_id AND i.subscription_id = sub.id AND i.origin = 'subscription'
+  AND i.subscription_bill_kind = 'renewal' AND i.collection_owner = 'nmi_schedule'
+  AND i.period_starts_at = sub.current_period_ends_at AND i.status = 'open' AND i.dunning_resumed_at IS NOT NULL
+LEFT JOIN billing.customers cu ON cu.merchant_id = sub.merchant_id AND cu.id = sub.customer_id AND sub.payment_method_id IS NULL AND sub.price_id IS NOT NULL AND sub.card_subscription
+LEFT JOIN LATERAL (
+    SELECT pa.action
+    FROM billing.payment_attempts pa
+    WHERE pa.merchant_id = sub.merchant_id
+      AND pa.subscription_id = sub.id
+      AND pa.renewal_due_at = sub.current_period_ends_at
+      AND pa.outcome <> 'approved'
+      AND pa.action IS NOT NULL
+    ORDER BY pa.attempted_at DESC, pa.id DESC
+    LIMIT 1
+) last_decline ON true
+WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND sub.deleted_at IS NULL
+  AND sub.status = 'past_due' AND i.dunning_declines + i.dunning_transient_declines = 0
+  AND COALESCE(sub.sub_status, '') <> 'awaiting_method'
+  AND COALESCE(i.dunning_wait, '') <> 'payment_method'
+  AND COALESCE(last_decline.action, '') NOT IN ('fix_payment_method', 'non_recoverable')
+ORDER BY NOT COALESCE((SELECT pm.account_updater_checked_at >= sub.current_period_ends_at FROM billing.payment_methods pm
+                        WHERE pm.merchant_id = sub.merchant_id
+                          AND pm.id = COALESCE(sub.payment_method_id, cu.default_payment_method_id)), false),
+         sub.current_period_starts_at DESC NULLS LAST, sub.id
+LIMIT sqlc.arg(row_limit)::int;

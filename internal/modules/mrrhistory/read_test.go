@@ -77,3 +77,13 @@ func TestNowSQLScopesToLevelSubscriptions(t *testing.T) {
 	require.Contains(t, itemsSQL, "OVER (PARTITION BY y.subscription_id)")
 	require.Contains(t, itemsSQL, "WHERE y.kind = 'level'")
 }
+
+func TestRiskNowSQLSuppressesAutoUpdatedExpiredCards(t *testing.T) {
+	riskSQL := RiskNowSQL("mrr_now", "$1", "$2", "$3")
+	require.Contains(t, riskSQL, "AS card_expires_at")
+	require.Contains(t, riskSQL, "FROM billing.payment_attempts pa")
+	require.Contains(t, riskSQL, "AND pa.subscription_id = s.id")
+	require.Contains(t, riskSQL, "AND pa.outcome = 'approved'")
+	require.Contains(t, riskSQL, "AND pa.attempted_at >= exp.card_expires_at")
+	require.NotContains(t, riskSQL, "FROM billing.payments")
+}

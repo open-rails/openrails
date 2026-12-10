@@ -1,8 +1,10 @@
 -- name: SummarizeExpiringCards :many
--- Active and past_due non-canceling subscriptions whose effective saved card is
--- already expired or expires within 60 days, grouped by expiry window and
--- currency.
+-- Active and past_due non-canceling priced subscriptions whose effective saved
+-- card is already expired (with no settled positive payment on or after its
+-- recorded expiry) or expires within 60 days, grouped by expiry window,
+-- subscription status, and currency.
 SELECT w.expiry_window::text AS expiry_window,
+       s.status,
        terms.currency,
        count(*)::int AS subscription_count,
        COALESCE(sum(mrr.monthly_mrr), 0)::bigint AS monthly_mrr
@@ -55,16 +57,38 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   AND s.deleted_at IS NULL
   AND s.status IN ('active', 'past_due')
   AND NOT s.cancel_at_period_end
+  AND (s.terms_amount IS NOT NULL OR s.price_id IS NOT NULL)
   AND pm.status NOT IN ('requires_action', 'removed', 'replaced')
   AND pm.card_exp_month IS NOT NULL
   AND pm.card_exp_year IS NOT NULL
   AND exp.card_expires_at <= sqlc.arg(now)::timestamptz + interval '60 days'
-GROUP BY w.expiry_window, terms.currency
-ORDER BY w.expiry_window, terms.currency NULLS LAST;
+  AND NOT EXISTS (
+      SELECT 1
+      FROM billing.payments pay
+      WHERE pay.merchant_id = s.merchant_id
+        AND pay.subscription_id = s.id
+        AND pay.deleted_at IS NULL
+        AND pay.amount > 0
+        AND pay.reversal_kind IS NULL
+        AND pay.occurred_at >= exp.card_expires_at
+  )
+  AND NOT EXISTS (
+      SELECT 1
+      FROM billing.payments pay
+      WHERE pay.merchant_id = s.merchant_id
+        AND pay.payment_method_id = pm.id
+        AND pay.deleted_at IS NULL
+        AND pay.amount > 0
+        AND pay.reversal_kind IS NULL
+        AND pay.occurred_at >= exp.card_expires_at
+  )
+GROUP BY w.expiry_window, s.status, terms.currency
+ORDER BY w.expiry_window, s.status, terms.currency NULLS LAST;
 
 -- name: ListExpiringCards :many
--- Active and past_due non-canceling subscriptions whose effective saved card is
--- already expired or expires within 60 days, ordered earliest expiry first.
+-- Active and past_due non-canceling priced subscriptions whose effective saved
+-- card is already expired (with no settled positive payment on or after its
+-- recorded expiry) or expires within 60 days, ordered earliest expiry first.
 SELECT s.id AS subscription_id,
        s.customer_id,
        s.status,
@@ -128,10 +152,31 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   AND s.deleted_at IS NULL
   AND s.status IN ('active', 'past_due')
   AND NOT s.cancel_at_period_end
+  AND (s.terms_amount IS NOT NULL OR s.price_id IS NOT NULL)
   AND pm.status NOT IN ('requires_action', 'removed', 'replaced')
   AND pm.card_exp_month IS NOT NULL
   AND pm.card_exp_year IS NOT NULL
   AND exp.card_expires_at <= sqlc.arg(now)::timestamptz + interval '60 days'
+  AND NOT EXISTS (
+      SELECT 1
+      FROM billing.payments pay
+      WHERE pay.merchant_id = s.merchant_id
+        AND pay.subscription_id = s.id
+        AND pay.deleted_at IS NULL
+        AND pay.amount > 0
+        AND pay.reversal_kind IS NULL
+        AND pay.occurred_at >= exp.card_expires_at
+  )
+  AND NOT EXISTS (
+      SELECT 1
+      FROM billing.payments pay
+      WHERE pay.merchant_id = s.merchant_id
+        AND pay.payment_method_id = pm.id
+        AND pay.deleted_at IS NULL
+        AND pay.amount > 0
+        AND pay.reversal_kind IS NULL
+        AND pay.occurred_at >= exp.card_expires_at
+  )
   AND (
       sqlc.narg(expiry_window)::text IS NULL
       OR (sqlc.narg(expiry_window)::text = 'expiring_soon' AND w.expiry_window IN ('this_month', 'next_60_days'))

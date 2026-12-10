@@ -110,4 +110,43 @@ func TestDecidePausedScheduleNeverActivatesOrAdopts(t *testing.T) {
 		require.Equal(t, TransitionNone, d.Kind, "paused schedule past grace must not fall through to TransitionParkUnknown")
 		require.Equal(t, reasonProviderSchedulePaused, d.Reason)
 	})
+
+	t.Run("undated_paused_schedule_without_terms_settles_conclusively", func(t *testing.T) {
+		snap := &RemoteSnapshot{
+			Provider:     ProviderNMI,
+			FetchedAt:    now,
+			Coverage:     SnapshotCoverage{SubscriptionsExhaustive: true},
+			Capabilities: Capabilities{Subscriptions: true, Transactions: true},
+			Subscriptions: []RemoteSubscription{{
+				RailSubscriptionID: "sub_paused_noterms",
+				Status:             SubscriptionStatusActive,
+				Paused:             true,
+			}},
+		}
+		subState := SubscriptionState{
+			CollectionPolicy:   models.CollectionPolicyNMISchedule,
+			Status:             string(models.StatusActive),
+			Rail:               string(models.RailNMI),
+			RailSubscriptionID: "sub_paused_noterms",
+		}
+		d := Decide(subState, EvidenceBundle{Snapshot: snap}, now, DefaultDunningWindow)
+		require.Equal(t, TransitionNone, d.Kind)
+		require.Equal(t, reasonProviderSchedulePaused, d.Reason)
+		require.True(t, d.ReadAt.Equal(now))
+
+		undatedRow := &models.Subscription{
+			Status:              models.StatusActive,
+			CurrentPeriodEndsAt: nil,
+			ProviderTerms:       nil,
+		}
+		require.True(t, decisionConclusive(undatedRow, SubscriptionConvergence{Decision: d}),
+			"confirmed paused schedule without terms or period end must settle conclusively instead of looping in psp_reads {unverified}")
+
+		datedEnd := now.Add(15 * 24 * time.Hour)
+		datedRow := &models.Subscription{
+			Status:              models.StatusActive,
+			CurrentPeriodEndsAt: &datedEnd,
+		}
+		require.True(t, decisionConclusive(datedRow, SubscriptionConvergence{Decision: d}))
+	})
 }

@@ -3,7 +3,11 @@ import { HugeiconsIcon } from "@hugeicons/react"
 import { Download01Icon } from "@hugeicons/core-free-icons"
 import { keepPreviousData, useQuery } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
-import type { ExpiringCard, ExpiringCardsSummary } from "#orck/wire"
+import type {
+  DunningBucket,
+  ExpiringCard,
+  ExpiringCardsSummary,
+} from "#orck/wire"
 
 import { CursorPager } from "#orba/components/cursor-pager"
 import { CustomerName } from "#orba/components/customer-name"
@@ -65,7 +69,15 @@ function windowBadge(window: ExpiringCard["window"]) {
   }
 }
 
-function ExpiringSummaryStrip({ summary }: { summary: ExpiringCardsSummary }) {
+type ExpiringCardsSummaryView = ExpiringCardsSummary & {
+  past_due?: DunningBucket
+}
+
+function ExpiringSummaryStrip({
+  summary,
+}: {
+  summary: ExpiringCardsSummaryView
+}) {
   return (
     <div
       className="grid gap-3 sm:grid-cols-3"
@@ -122,6 +134,21 @@ function ExpiringSummaryStrip({ summary }: { summary: ExpiringCardsSummary }) {
           <span className="text-sm font-medium text-muted-foreground">
             {formatMRRTotals(summary.total.mrr)}
           </span>
+          {summary.past_due && summary.past_due.count > 0 && (
+            <span
+              className="text-xs text-muted-foreground"
+              data-testid="expiring-cards-past-due-note"
+            >
+              Includes {summary.past_due.count.toLocaleString()} past due (
+              {formatMRRTotals(summary.past_due.mrr)}) already in{" "}
+              <Link
+                to="/subscriptions/dunning"
+                className="underline underline-offset-2 hover:text-foreground"
+              >
+                Dunning
+              </Link>
+            </span>
+          )}
         </CardContent>
       </Card>
     </div>
@@ -309,7 +336,7 @@ export function ExpiringCardsPage() {
           </h1>
           <p className="text-sm text-muted-foreground">
             Active and past-due subscriptions whose saved card has already
-            expired or expires within 60 days.
+            expired without a newer successful charge or expires within 60 days.
           </p>
         </div>
         <Button

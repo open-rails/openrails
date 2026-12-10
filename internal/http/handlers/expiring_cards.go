@@ -207,11 +207,14 @@ func (a *expiringBucketAcc) build() (billing.DunningBucket, error) {
 }
 
 func buildExpiringCardsSummary(rows []gen.SummarizeExpiringCardsRow) (billing.ExpiringCardsSummary, error) {
-	var expired, thisMonth, next60, expiringSoon, total expiringBucketAcc
+	var expired, thisMonth, next60, expiringSoon, total, pastDue expiringBucketAcc
 	for _, row := range rows {
 		count := derefInt32(row.SubscriptionCount)
 		mrr := models.DerefInt64(row.MonthlyMrr)
 		total.add(count, row.Currency, mrr)
+		if row.Status == string(billing.SubscriptionPastDue) {
+			pastDue.add(count, row.Currency, mrr)
+		}
 		w := ""
 		if row.ExpiryWindow != nil {
 			w = *row.ExpiryWindow
@@ -242,6 +245,9 @@ func buildExpiringCardsSummary(rows []gen.SummarizeExpiringCardsRow) (billing.Ex
 		return billing.ExpiringCardsSummary{}, err
 	}
 	if out.Total, err = total.build(); err != nil {
+		return billing.ExpiringCardsSummary{}, err
+	}
+	if out.PastDue, err = pastDue.build(); err != nil {
 		return billing.ExpiringCardsSummary{}, err
 	}
 	return out, nil

@@ -670,3 +670,84 @@ func TestListDuePSPReadsDrainsLiveThenNewestEndedCanceled(t *testing.T) {
 	})
 	require.NoError(t, err)
 }
+
+func TestPSPFreshnessMarksUnreadAwaitingReadImportsCatchingUp(t *testing.T) {
+	database, schema := testReconcilePostgres(t, "reconcile_unread_fresh")
+	ctx := t.Context()
+
+	mid := billing.MerchantID(uuid.New())
+	custID := uuid.New()
+	prodID := uuid.New()
+	pspID := uuid.New()
+	impID := uuid.New()
+	subID := uuid.New()
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	lastPull := now.Add(-30 * time.Minute)
+
+	_, err := database.DataPool().Exec(ctx, `INSERT INTO billing.merchants (id, slug, status) VALUES ($1, $2, 'active')`, mid.UUID(), "unread-"+uuid.NewString()[:8])
+	require.NoError(t, err)
+
+	mctx := merchant.WithID(ctx, mid)
+	err = database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := gen.New(tx)
+		_, err := q.RegisterPSP(ctx, gen.RegisterPSPParams{
+			ID: pspID, MerchantID: mid.UUID(), Key: "ccbill-main", Rail: "ccbill", Environment: "test", AccountID: "900001",
+		})
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.customers (merchant_id, id) VALUES ($1, $2)`, mid.UUID(), custID)
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.products (merchant_id, id, key, display_name, tier_rank, archived) VALUES ($1, $2, 'pro', 'Pro', 1, false)`, mid.UUID(), prodID)
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx,
+			`INSERT INTO `+schema+`.subscriptions (merchant_id, id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, customer_id, psp_id)
+			 VALUES ($1, $2, $3, 'active', 'ccbill', 'provider', false, 'cc-sub-1', $4, $5)`,
+			mid.UUID(), subID, prodID, custID, pspID)
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx,
+			`INSERT INTO `+schema+`.psp_sync_state (merchant_id, psp_id, last_pull_at) VALUES ($1, $2, $3)`,
+			mid.UUID(), pspID, lastPull)
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx,
+			`INSERT INTO `+schema+`.imports (merchant_id, id, kind, status, as_of, imported, updated, skipped, blocked)
+			 VALUES ($1, $2, 'book', 'landed', $3, 0, 0, 0, 0)`,
+			mid.UUID(), impID, lastPull)
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx,
+			`INSERT INTO `+schema+`.import_records (merchant_id, import_id, psp_id, kind, source_id, object_id, customer_id, state)
+			 VALUES ($1, $2, $3, 'subscription', 'cc-sub-1', $4, $5, 'awaiting_read')`,
+			mid.UUID(), impID, pspID, subID, custID)
+		require.NoError(t, err)
+		return nil
+	})
+	require.NoError(t, err)
+
+	err = database.RunInMerchantConn(mctx, func(ctx context.Context) error {
+		fresh, _, err := PSPFreshness(ctx, database.Gen(ctx), mid.UUID(), &pspID, now)
+		require.NoError(t, err)
+		f := fresh[pspID]
+		require.False(t, f.Current, "PSP with awaiting_read import records must not report Current=true")
+		require.Equal(t, billing.PSPCatchingUp, f.Cause)
+		require.Equal(t, billing.PSPSeverityInfo, f.Severity)
+		require.Equal(t, billing.KnownThroughRead, f.Source)
+		require.NotNil(t, f.KnownThrough)
+		require.True(t, f.KnownThrough.Equal(lastPull))
+		return nil
+	})
+	require.NoError(t, err)
+
+	_, err = database.DataPool().Exec(ctx,
+		`UPDATE `+schema+`.import_records SET state = 'read', updated_at = $2 WHERE merchant_id = $1 AND import_id = $3`,
+		mid.UUID(), now, impID)
+	require.NoError(t, err)
+
+	err = database.RunInMerchantConn(mctx, func(ctx context.Context) error {
+		fresh, _, err := PSPFreshness(ctx, database.Gen(ctx), mid.UUID(), &pspID, now)
+		require.NoError(t, err)
+		f := fresh[pspID]
+		require.True(t, f.Current, "PSP must become Current=true once all awaiting_read import records settle")
+		require.Empty(t, f.Cause)
+		require.Equal(t, billing.KnownThroughNow, f.Source)
+		return nil
+	})
+	require.NoError(t, err)
+}

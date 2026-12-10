@@ -187,6 +187,17 @@ function Incidents() {
     else setSelectedIds(new Set(selectableRows.map((f) => f.id)))
   }
 
+  const gaugeTypeHref = (targetType: string) => {
+    const next = new URLSearchParams(params)
+    next.delete("status")
+    next.delete("cursor")
+    if (type === targetType) next.delete("type")
+    else next.set("type", targetType)
+    const qs = next.toString()
+    return qs ? `/ops/incidents?${qs}` : "/ops/incidents"
+  }
+  const openGaugeActive = !filtered
+
   return (
     <div className="flex flex-col gap-4">
       <h1 className="text-2xl font-semibold tracking-tight">Incidents</h1>
@@ -198,17 +209,33 @@ function Incidents() {
             label="Open incidents"
             value={gauges.total_open}
             detail={openIncidentsSubtitle(triage)}
+            to="/ops/incidents"
+            active={openGaugeActive}
+            testId="gauge-open-incidents"
           />
           <Gauge
             label="Paying, no access"
             value={gauges.orphaned_members}
             alert
+            to={gaugeTypeHref("access.missing")}
+            active={status === "open" && type === "access.missing"}
+            testId="gauge-paying-no-access"
           />
-          <Gauge label="Access, not paying" value={gauges.freeloaders} alert />
+          <Gauge
+            label="Access, not paying"
+            value={gauges.freeloaders}
+            alert
+            to={gaugeTypeHref("access.unjustified")}
+            active={status === "open" && type === "access.unjustified"}
+            testId="gauge-access-not-paying"
+          />
           <Gauge
             label="Charged twice"
             value={gauges.duplicate_coverage}
             alert
+            to={gaugeTypeHref("drift.duplicate_billing")}
+            active={status === "open" && type === "drift.duplicate_billing"}
+            testId="gauge-charged-twice"
           />
         </div>
       )}
@@ -772,34 +799,49 @@ function Gauge({
   value,
   detail,
   alert,
+  to,
+  active,
+  testId,
 }: {
   label: string
   value: number
   detail?: string
   alert?: boolean
+  to: string
+  active?: boolean
+  testId?: string
 }) {
   return (
-    <Card>
-      <CardHeader className="pb-1">
-        <CardTitle className="text-xs font-normal text-muted-foreground uppercase">
-          {label}
-        </CardTitle>
-      </CardHeader>
-      <CardContent>
-        <p
-          className={`text-2xl font-semibold tabular-nums ${alert && value > 0 ? "text-failed" : ""}`}
-        >
-          {value}
-        </p>
-        {detail && (
+    <Link
+      to={to}
+      aria-current={active ? "true" : undefined}
+      data-testid={testId}
+      className="block rounded-xl focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+    >
+      <Card
+        className={`h-full transition-colors hover:border-primary/50 hover:bg-muted/30 ${active ? "border-primary ring-1 ring-primary/40" : ""}`}
+      >
+        <CardHeader className="pb-1">
+          <CardTitle className="text-xs font-normal text-muted-foreground uppercase">
+            {label}
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
           <p
-            className="mt-1 text-xs text-muted-foreground"
-            data-testid="gauge-detail"
+            className={`text-2xl font-semibold tabular-nums ${alert && value > 0 ? "text-failed" : ""}`}
           >
-            {detail}
+            {value}
           </p>
-        )}
-      </CardContent>
-    </Card>
+          {detail && (
+            <p
+              className="mt-1 text-xs text-muted-foreground"
+              data-testid="gauge-detail"
+            >
+              {detail}
+            </p>
+          )}
+        </CardContent>
+      </Card>
+    </Link>
   )
 }

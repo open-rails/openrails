@@ -53,6 +53,9 @@ type ExpiringCardsSummary struct {
 	ExpiringSoon DunningBucket `json:"expiring_soon"`
 	// Total is Expired + ExpiringSoon (total MRR at risk).
 	Total DunningBucket `json:"total"`
+	// PastDue is the subset of Total whose subscription is already past_due
+	// (and thus already counted in Dunning and Overview past-due risk).
+	PastDue DunningBucket `json:"past_due"`
 }
 
 // ExpiringCardsResponse is one cursor page of expiring or expired card

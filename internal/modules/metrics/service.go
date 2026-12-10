@@ -90,6 +90,7 @@ func (s *Service) zoneAndRegistry(ctx context.Context) (*time.Location, currency
 // figures from the cache (Cache). Every read reports the known-throughs at
 // it, never cached, and what they leave unknown (freshness.go).
 func (s *Service) Execute(ctx context.Context, plan *Plan) (*Result, error) {
+	plan = alignCohortPlan(plan)
 	k, err := s.knownAt(ctx, plan)
 	if err != nil {
 		return nil, err
@@ -160,6 +161,7 @@ func cloneRows(rows [][]any) [][]any {
 // or the result cache). Intended for parity verification against the temp-table
 // execution path.
 func (s *Service) ExecuteCTE(ctx context.Context, plan *Plan) (*Result, error) {
+	plan = alignCohortPlan(plan)
 	k, err := s.knownAt(ctx, plan)
 	if err != nil {
 		return nil, err
@@ -263,6 +265,7 @@ func (s *Service) execute(ctx context.Context, plan *Plan) (*Result, error) {
 }
 
 func (s *Service) executeInSession(ctx context.Context, sess *mrrSession, plan *Plan) (*Result, error) {
+	plan = alignCohortPlan(plan)
 	rows, truncated, err := s.runCutInSession(ctx, sess, plan)
 	if err != nil {
 		return nil, err
@@ -1176,6 +1179,34 @@ func perMonth(p *big.Rat, months float64) *big.Rat {
 		return big.NewRat(1, 1)
 	}
 	return new(big.Rat).SetFloat64(-math.Expm1(math.Log1p(-f) / months))
+}
+
+// rescalePerMonth re-expresses a monthly-normalized rate computed over
+// fromMonths as though the same underlying period rate spanned toMonths:
+// 1 - (1 - r)^(fromMonths/toMonths) = 1 - (1 - p)^(1/toMonths).
+func rescalePerMonth(r, fromMonths, toMonths float64) float64 {
+	if fromMonths <= 0 || toMonths <= 0 || fromMonths == toMonths || r <= 0 || r >= 1 {
+		return r
+	}
+	return -math.Expm1(math.Log1p(-r) * (fromMonths / toMonths))
+}
+
+// rescaleCutCell restores a PerMonth measure cell read from a freshness-cut
+// window (cutMonths) back to the requested period's length (origMonths) so
+// provider staleness never compounds an in-progress month into an annualized
+// rate.
+func rescaleCutCell(m *Measure, cell any, cutMonths, origMonths float64) any {
+	if !m.PerMonth || m.Prior || m.Trailing || cutMonths <= 0 || origMonths <= 0 || cutMonths == origMonths {
+		return cell
+	}
+	f, ok := cell.(float64)
+	if !ok {
+		return cell
+	}
+	if m.Complement {
+		return 1 - rescalePerMonth(1-f, cutMonths, origMonths)
+	}
+	return rescalePerMonth(f, cutMonths, origMonths)
 }
 
 // monthsIn is how many calendar months of zone [start, end) spans: each

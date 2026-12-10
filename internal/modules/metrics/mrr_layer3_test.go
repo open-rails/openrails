@@ -112,3 +112,33 @@ func TestCanUseProjectionSkipsNonProjectedFamilies(t *testing.T) {
 		require.True(t, canUseProjection(plan), "projected measure %s must use projection", name)
 	}
 }
+
+func TestCohortRollupLast12mAlignsOpeningMonthAndKeepsHistoricalMidMonthFallback(t *testing.T) {
+	mid := uuid.New()
+	now := time.Date(2026, 12, 10, 17, 31, 44, 0, time.UTC)
+	leaves := measureByName["cohort_retention"].components()
+
+	// Relative 12m cohort query snaps From (2025-12-11 -> 2025-12-01) and hits Layer-3.
+	plan12m, verr := ValidateAt(&Query{
+		Measures: []string{"cohort_retention"},
+		By:       []string{"cohort", "months_since_start", "basis"},
+		Range:    &QueryRange{Last: "12m"},
+	}, now)
+	require.Nil(t, verr)
+	st, ok, err := compileCohortRollup(alignCohortPlan(plan12m), mid, leaves)
+	require.NoError(t, err)
+	require.True(t, ok, "Last: 12m cohort_retention should use Layer-3 rollup")
+	require.Contains(t, st.args, "2025-12-01")
+	require.Contains(t, st.args, "2027-01-01")
+
+	// Historical mid-month cut (To < AsOf) must still fall back to Layer-2 for exact parity.
+	histCut, verr := ValidateAt(&Query{
+		Measures: []string{"cohort_retention"},
+		By:       []string{"cohort", "months_since_start", "basis"},
+		Range:    &QueryRange{From: "2025-11-01", To: "2026-04-17"},
+	}, now)
+	require.Nil(t, verr)
+	_, ok, err = compileCohortRollup(alignCohortPlan(histCut), mid, leaves)
+	require.NoError(t, err)
+	require.False(t, ok, "historical mid-month To < AsOf must fall back to Layer-2")
+}

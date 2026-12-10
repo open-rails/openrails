@@ -50,7 +50,7 @@ func PlaceOrphans(ctx context.Context, d *db.DB) error {
 				}
 				if in && cause.Kind() == KindCustomerUnlinked {
 					if psp, ok := cause.PSP(); ok {
-						linked, lerr := linkCustomerFromProviderSchedules(ctx, tx, q, f.MerchantID, psp, cause.Ref())
+						linked, lerr := linkCustomerFromProviderSchedules(ctx, q, f.MerchantID, psp, cause.Ref())
 						if lerr != nil {
 							return lerr
 						}
@@ -181,57 +181,46 @@ const (
 // linkCustomerFromProviderSchedules resolves an unlinked provider customer
 // reference (e.g. an NMI vault) when billing.provider_schedules.remote_customer_ref
 // uniquely maps via billing.subscriptions to a single non-deleted customer_id.
-// When found, it claims billing.psp_customers so the cause clears and
-// OrphanPlaceWorker places the kept facts onto that customer.
-func linkCustomerFromProviderSchedules(ctx context.Context, tx pgx.Tx, q *gen.Queries, merchantID, pspID uuid.UUID, ref string) (bool, error) {
-	rows, err := tx.Query(ctx, `
-		SELECT s.customer_id, now()
-		FROM billing.provider_schedules ps
-		JOIN billing.subscriptions s
-		  ON s.merchant_id = ps.merchant_id
-		 AND s.psp_id = ps.psp_id
-		 AND s.rail_subscription_key = ps.rail_subscription_key
-		WHERE ps.merchant_id = $1::uuid
-		  AND ps.psp_id = $2::uuid
-		  AND ps.remote_customer_ref = $3::text
-		  AND s.deleted_at IS NULL
-		GROUP BY s.customer_id
-		LIMIT 2`, merchantID, pspID, ref)
+// When found, it claims billing.psp_customers if the customer has no primary
+// vault on the PSP yet; when the customer already holds a different primary
+// remote_customer_ref in billing.psp_customers (multi-vault customer), the
+// secondary vault still resolves so OrphanPlaceWorker can place its kept facts
+// via ListPSPVaultCustomers without violating psp_customers's 1:1 unique key.
+func linkCustomerFromProviderSchedules(ctx context.Context, q *gen.Queries, merchantID, pspID uuid.UUID, ref string) (bool, error) {
+	customerID, err := q.ResolveProviderScheduleVaultCustomer(ctx, gen.ResolveProviderScheduleVaultCustomerParams{
+		MerchantID: merchantID,
+		PspID:      pspID,
+		Ref:        ref,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
 	if err != nil {
 		return false, fmt.Errorf("lookup provider schedule customer for %s: %w", ref, err)
-	}
-	var customerID uuid.UUID
-	var at time.Time
-	count := 0
-	for rows.Next() {
-		var cid uuid.UUID
-		var ts time.Time
-		if err := rows.Scan(&cid, &ts); err != nil {
-			rows.Close()
-			return false, fmt.Errorf("scan provider schedule customer for %s: %w", ref, err)
-		}
-		customerID = cid
-		at = ts.UTC()
-		count++
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return false, fmt.Errorf("iterate provider schedule customer for %s: %w", ref, err)
-	}
-	if count != 1 {
-		return false, nil
 	}
 	claimed, err := q.ClaimPSPCustomer(ctx, gen.ClaimPSPCustomerParams{
 		MerchantID:        merchantID,
 		CustomerID:        customerID,
 		PspID:             pspID,
 		RemoteCustomerRef: ref,
-		At:                at,
+		At:                time.Now().UTC(),
 	})
 	if err != nil {
 		return false, fmt.Errorf("claim psp customer %s -> %s: %w", ref, customerID, err)
 	}
-	return claimed > 0, nil
+	if claimed > 0 {
+		return true, nil
+	}
+	if _, err := q.GetPSPCustomerRef(ctx, gen.GetPSPCustomerRefParams{
+		MerchantID: merchantID,
+		CustomerID: customerID,
+		PspID:      pspID,
+	}); err == nil {
+		return true, nil
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return false, fmt.Errorf("lookup primary psp customer ref for %s: %w", customerID, err)
+	}
+	return false, nil
 }
 
 // InForce reports whether cause still keeps the merchant's orphans unplaced,
@@ -244,7 +233,26 @@ func InForce(ctx context.Context, q *gen.Queries, mid uuid.UUID, cause Cause) (b
 		return err != nil || !mapped, err
 	case KindCustomerUnlinked:
 		linked, err := q.ProviderCustomerLinked(ctx, gen.ProviderCustomerLinkedParams{MerchantID: mid, PspID: psp, Ref: cause.ref()})
-		return err != nil || !linked, err
+		if err != nil || linked {
+			return err != nil || !linked, err
+		}
+		cid, rerr := q.ResolveProviderScheduleVaultCustomer(ctx, gen.ResolveProviderScheduleVaultCustomerParams{
+			MerchantID: mid, PspID: psp, Ref: cause.ref(),
+		})
+		if errors.Is(rerr, pgx.ErrNoRows) {
+			return true, nil
+		}
+		if rerr != nil {
+			return true, rerr
+		}
+		if _, gerr := q.GetPSPCustomerRef(ctx, gen.GetPSPCustomerRefParams{
+			MerchantID: mid, CustomerID: cid, PspID: psp,
+		}); gerr == nil {
+			return false, nil
+		} else if !errors.Is(gerr, pgx.ErrNoRows) {
+			return true, gerr
+		}
+		return true, nil
 	case KindChargeUnknown:
 		known, err := q.ProviderChargeKnown(ctx, gen.ProviderChargeKnownParams{MerchantID: mid, PspID: psp, Ref: cause.ref()})
 		return err != nil || !known, err

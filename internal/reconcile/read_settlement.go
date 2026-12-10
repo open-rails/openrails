@@ -41,33 +41,7 @@ func applyVerified(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 			continue
 		}
 		database.Log.DebugContext(ctx, "verify: decided from the provider read", "subscription_id", sub.ID, "transition", res.Decision.Kind.String(), "reason", res.Decision.Reason, "applied", res.Applied)
-		switch res.Decision.Kind {
-		case TransitionParkUnknown:
-		case TransitionNone:
-			switch res.Decision.Reason {
-			case "cancel_at_period_end_scheduled",
-				"terminal_or_pending_status",
-				"engine_collection_owned",
-				"roster_past_due_within_paid_period":
-				conclusive[sub.ID] = true
-			case reasonProviderSchedulePaused:
-				if sub.CurrentPeriodEndsAt != nil {
-					conclusive[sub.ID] = true
-				}
-			}
-		case TransitionPastDue:
-			if sub.Status == models.StatusPastDue {
-				conclusive[sub.ID] = true
-			}
-		case TransitionCancel:
-			if sub.Status == models.StatusEnded || (res.Decision.KeepsPaidTime && sub.CancelAtPeriodEnd) {
-				conclusive[sub.ID] = true
-			}
-		case TransitionRenew, TransitionFirstPeriod:
-			if res.Applied {
-				conclusive[sub.ID] = true
-			}
-		default:
+		if decisionConclusive(sub, res) {
 			conclusive[sub.ID] = true
 		}
 		// A cycle without its price is no obligation OpenRails collects.
@@ -98,6 +72,31 @@ func applyVerified(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 		}
 	}
 	return conclusive, failed, nil
+}
+
+func decisionConclusive(sub *models.Subscription, res SubscriptionConvergence) bool {
+	switch res.Decision.Kind {
+	case TransitionParkUnknown:
+		return false
+	case TransitionNone:
+		switch res.Decision.Reason {
+		case "cancel_at_period_end_scheduled",
+			"terminal_or_pending_status",
+			"engine_collection_owned",
+			"roster_past_due_within_paid_period",
+			reasonProviderSchedulePaused:
+			return true
+		}
+		return false
+	case TransitionPastDue:
+		return sub.Status == models.StatusPastDue
+	case TransitionCancel:
+		return sub.Status == models.StatusEnded || (res.Decision.KeepsPaidTime && sub.CancelAtPeriodEnd)
+	case TransitionRenew, TransitionFirstPeriod:
+		return res.Applied
+	default:
+		return true
+	}
 }
 
 func sameTimePtr(a, b *time.Time) bool {

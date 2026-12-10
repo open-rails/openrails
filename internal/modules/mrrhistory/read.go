@@ -640,7 +640,9 @@ func NowItemsSQL(from, where, at string) string {
 // card OpenRails charges expires by its period's end: an engine
 // subscription's own card or its customer's default, an NMI schedule's only
 // when it names one, never an unverified provider-run one's, whose period
-// end is its source's claim), delinquent (its customer in its currency:
+// end is its source's claim, and never an already-expired card with an approved
+// charge attempt on the subscription on or after its recorded expiration date,
+// which indicates network account updater / COF continuity), delinquent (its customer in its currency:
 // customers, currencies and since, the delinquency module's, bound as
 // parallel arrays) or unverified for an engine renewal of its current period
 // whose charge is unknown, which keeps no history (merchant_id,
@@ -664,8 +666,21 @@ func RiskNowSQL(now, customers, currencies, since string) string {
    AND u.status = 'unknown_needs_verify' AND (u.payload ->> 'previous_period_end')::timestamptz = s.current_period_ends_at
   LEFT JOIN billing.psp_reads pr ON pr.merchant_id = s.merchant_id AND pr.subscription_id = s.id
    AND s.collection_policy <> 'engine' AND 'unverified' = ANY(pr.reasons)
-  CROSS JOIN LATERAL (SELECT (make_date(pm.card_exp_year, pm.card_exp_month, 1) + interval '1 month') AT TIME ZONE 'UTC' <= s.current_period_ends_at
-                             AND NOT (s.collection_policy IN ('nmi_schedule', 'provider') AND (s.provider_read_at IS NULL OR pr.subscription_id IS NOT NULL)) AS expiring) c
+  CROSS JOIN LATERAL (SELECT (make_date(pm.card_exp_year, pm.card_exp_month, 1) + interval '1 month') AT TIME ZONE 'UTC' AS card_expires_at) exp
+  LEFT JOIN LATERAL (
+    SELECT 1 AS ok FROM billing.payment_attempts pa
+    WHERE pa.merchant_id = s.merchant_id
+      AND pa.subscription_id IS NOT NULL
+      AND pa.subscription_id = s.id
+      AND pa.outcome = 'approved'
+      AND pa.attempted_at >= exp.card_expires_at
+    ORDER BY pa.attempted_at DESC
+    LIMIT 1
+  ) pa_ok ON exp.card_expires_at <= s.current_period_ends_at
+   AND NOT (s.collection_policy IN ('nmi_schedule', 'provider') AND (s.provider_read_at IS NULL OR pr.subscription_id IS NOT NULL))
+  CROSS JOIN LATERAL (SELECT exp.card_expires_at <= s.current_period_ends_at
+                             AND NOT (s.collection_policy IN ('nmi_schedule', 'provider') AND (s.provider_read_at IS NULL OR pr.subscription_id IS NOT NULL))
+                             AND pa_ok.ok IS NULL AS expiring) c
   CROSS JOIN LATERAL (SELECT array_remove(ARRAY[n.risk_reason, CASE WHEN c.expiring THEN 'card_expiring' END,
                              CASE WHEN d.customer_id IS NOT NULL THEN 'delinquent' END,
                              CASE WHEN (u.id IS NOT NULL OR (pr.last_read_at IS NOT NULL AND pr.last_error IS NULL)) AND n.risk_reason IS DISTINCT FROM 'unverified' THEN 'unverified' END], NULL) AS reasons) rr

@@ -177,16 +177,6 @@ export function connectionState(c: Connection): {
     }
     case "not_configured":
       return { label: "Credentials missing: reads are held", tone: "held" }
-    case "catching_up": {
-      const since = formattedDate(f.known_through)
-      return {
-        label: "Catching up",
-        detail: since
-          ? `Reading what happened since ${since}.`
-          : "Reading provider history.",
-        tone: "muted",
-      }
-    }
     case "webhooks_silent":
       return {
         label: "Webhooks silent",
@@ -211,6 +201,16 @@ export function connectionState(c: Connection): {
       label: "Webhooks off",
       detail: `${credentialLabel(missingWebhook)} not set`,
       tone: "held",
+    }
+  }
+  if ((f.cause as string) === "catching_up") {
+    const since = formattedDate(f.known_through)
+    return {
+      label: "Catching up",
+      detail: since
+        ? `Reading what happened since ${since}.`
+        : "Reading provider history.",
+      tone: "muted",
     }
   }
   return { label: "Healthy", tone: "settled" }

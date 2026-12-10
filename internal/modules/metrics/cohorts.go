@@ -7,8 +7,41 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/open-rails/openrails/internal/shared/calendarutil"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
+
+// isCohortPlan reports whether plan queries only FamCohort measures
+// (cohort_retention, cohort_ltv).
+func isCohortPlan(plan *Plan) bool {
+	if plan == nil || len(plan.Measures) == 0 {
+		return false
+	}
+	for _, m := range plan.Measures {
+		for _, leaf := range m.components() {
+			if leaf.Family != FamCohort {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// alignCohortPlan snaps a cohort query's From bound to the 1st of its opening
+// calendar month in plan.zone() so relative windows like Last:"12m" include the
+// complete opening cohort instead of silently truncating earlier days of that month.
+func alignCohortPlan(plan *Plan) *Plan {
+	if !isCohortPlan(plan) || plan.From.IsZero() {
+		return plan
+	}
+	start := calendarutil.BucketStart(plan.From, "month", plan.zone()).UTC()
+	if start.Equal(plan.From) {
+		return plan
+	}
+	aligned := *plan
+	aligned.From = start
+	return &aligned
+}
 
 // compileCohortLTV computes cumulative settled net cash collected per cohort
 // customer by cohort month and months since start, in the merchant's
@@ -17,7 +50,8 @@ import (
 func compileCohortLTV(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, error) {
 	b := &binder{}
 	zone := b.arg(plan.zone().String())
-	merchant, from, to, asOf := b.arg(merchantID), b.arg(plan.From), b.arg(plan.To), b.arg(plan.AsOf)
+	cohortFrom := calendarutil.BucketStart(plan.From, "month", plan.zone()).UTC()
+	merchant, from, to, asOf := b.arg(merchantID), b.arg(cohortFrom), b.arg(plan.To), b.arg(plan.AsOf)
 
 	source, sc, with := "mrr_mv", productScope{}, ""
 	groupA, groupP := "1, 2", "1, 2, 3"

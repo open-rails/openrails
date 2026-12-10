@@ -707,9 +707,13 @@ func (s *Service) heldBucketsWith(ctx context.Context, plan *Plan, k *known, row
 			return err
 		}
 		known := cut[key(row)]
+		start := later(bucket, plan.From)
+		origEnd := earlier(ends[bucket.UnixNano()], plan.To)
+		cutMonths := monthsIn(start, *at, plan.zone())
+		origMonths := monthsIn(start, origEnd, plan.zone())
 		for _, c := range cols {
 			if known != nil {
-				row[c] = known[c]
+				row[c] = rescaleCutCell(plan.Measures[c-1-len(plan.Dims)], known[c], cutMonths, origMonths)
 			} else {
 				row[c] = nil
 			}
@@ -827,7 +831,8 @@ func (s *Service) lastKnownWith(ctx context.Context, plan *Plan, k *known, res *
 		cuts[at] = res
 		return res, nil
 	}
-	pick := func(rows func(*Result) [][]any) ([][]any, error) {
+	origMonths := monthsIn(plan.From, plan.To, plan.zone())
+	pick := func(rows func(*Result) [][]any, isPrimary bool) ([][]any, error) {
 		key := func(row []any) string { return fmt.Sprint(row[:len(plan.Dims)]) }
 		var out [][]any
 		seen := map[string]bool{}
@@ -854,9 +859,19 @@ func (s *Service) lastKnownWith(ctx context.Context, plan *Plan, k *known, res *
 					if err != nil {
 						return err
 					}
+					cutMonths := 0.0
+					if isPrimary && at.After(plan.From) {
+						cutMonths = monthsIn(plan.From, *at, plan.zone())
+					}
 					for _, r := range rows(cut) {
 						if key(r) != k2 {
 							continue
+						}
+						r = append([]any(nil), r...)
+						if cutMonths > 0 {
+							for _, c := range g.cols {
+								r[c] = rescaleCutCell(plan.Measures[c-len(plan.Dims)], r[c], cutMonths, origMonths)
+							}
 						}
 						if !at.After(plan.From) {
 							for _, c := range g.flows {
@@ -889,13 +904,21 @@ func (s *Service) lastKnownWith(ctx context.Context, plan *Plan, k *known, res *
 					if err != nil {
 						return err
 					}
+					cutMonths := 0.0
+					if isPrimary && at.After(plan.From) {
+						cutMonths = monthsIn(plan.From, *at, plan.zone())
+					}
 					found := false
 					for _, r := range rows(cut) {
 						if key(r) != k2 {
 							continue
 						}
 						for _, c := range g.cols {
-							merged[c] = r[c]
+							cell := r[c]
+							if cutMonths > 0 {
+								cell = rescaleCutCell(plan.Measures[c-len(plan.Dims)], cell, cutMonths, origMonths)
+							}
+							merged[c] = cell
 						}
 						if !at.After(plan.From) {
 							for _, c := range g.flows {
@@ -983,11 +1006,11 @@ func (s *Service) lastKnownWith(ctx context.Context, plan *Plan, k *known, res *
 		}
 		return out, nil
 	}
-	rows, err := pick(func(r *Result) [][]any { return r.Rows })
+	rows, err := pick(func(r *Result) [][]any { return r.Rows }, true)
 	if err != nil {
 		return nil, err
 	}
-	compare, err := pick(func(r *Result) [][]any { return r.CompareRows })
+	compare, err := pick(func(r *Result) [][]any { return r.CompareRows }, false)
 	if err != nil {
 		return nil, err
 	}
