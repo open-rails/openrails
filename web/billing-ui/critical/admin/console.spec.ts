@@ -644,7 +644,7 @@ test("console-plans-section-reads-net-expansion", async ({ page }) => {
   ).toBeVisible()
   const net = page.locator('[data-widget="kpi-net-expansion"]')
   await expect(net.locator("span.uppercase[title]")).toHaveText(
-    "Upgrades less downgrades"
+    "Net expansion MRR"
   )
   await expect(net.locator("[data-change]")).toHaveText("+$15.00 from $0.00")
   await expect(net.locator("[data-change]")).toHaveAttribute(

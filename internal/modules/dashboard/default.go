@@ -193,7 +193,7 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis, products ...billin
 // customers began with.
 func PlanTiles() []Widget {
 	return []Widget{
-		kpi("kpi-net-expansion", "Upgrades less downgrades", "net_expansion_mrr", nil),
+		kpi("kpi-net-expansion", "Net expansion MRR", "net_expansion_mrr", nil),
 		kpi("kpi-entry-arpa", "New customers' average MRR", "entry_arpa", nil),
 	}
 }

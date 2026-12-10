@@ -167,7 +167,7 @@ func TestImportedNMIExpectedRenewalRevenueNotZero(t *testing.T) {
 		require.NoError(t, err)
 		_, err = tx.Exec(ctx,
 			`INSERT INTO `+schema+`.subscription_items (merchant_id, id, subscription_id, customer_id, product_id, price_id, quantity, is_primary)
-			 VALUES ($1, $2, $3, $4, $5, $6, 1, true)`,
+			 VALUES ($1, $2, $3, $4, $5, $6, NULL, true)`,
 			mid.UUID(), itemGood, subGood, custGood, prodID, priceID)
 		require.NoError(t, err)
 		_, err = tx.Exec(ctx,
