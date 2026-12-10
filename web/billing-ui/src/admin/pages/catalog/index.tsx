@@ -8,6 +8,7 @@ import { Link, useSearchParams } from "#orba/router"
 import { useForm } from "@tanstack/react-form"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 
+import { FormField } from "#orba/components/form-field"
 import { FormFieldErrors } from "#orba/components/form-field-errors"
 import { Badge } from "#orba/components/ui/badge"
 import { Button, buttonVariants } from "#orba/components/ui/button"
@@ -863,7 +864,7 @@ function ProductDialog({ product }: { product?: Product }) {
                 }}
               >
                 {(field) => (
-                  <Field
+                  <FormField
                     label="Key"
                     id={"p-key"}
                     hint="A short name you use in your own code. It cannot be changed later."
@@ -879,7 +880,7 @@ function ProductDialog({ product }: { product?: Product }) {
                       aria-invalid={field.state.meta.errors.length > 0}
                     />
                     <FormFieldErrors errors={field.state.meta.errors} />
-                  </Field>
+                  </FormField>
                 )}
               </form.Field>
             )}
@@ -891,7 +892,7 @@ function ProductDialog({ product }: { product?: Product }) {
               }}
             >
               {(field) => (
-                <Field
+                <FormField
                   label="Display name"
                   id={"p-name"}
                   hint="What customers see on purchase and invoices."
@@ -904,25 +905,25 @@ function ProductDialog({ product }: { product?: Product }) {
                     aria-invalid={field.state.meta.errors.length > 0}
                   />
                   <FormFieldErrors errors={field.state.meta.errors} />
-                </Field>
+                </FormField>
               )}
             </form.Field>
             <form.Field name="description">
               {(field) => (
-                <Field label="Description" id={"p-desc"}>
+                <FormField label="Description" id={"p-desc"}>
                   <Input
                     id={adminId("p-desc")}
                     value={field.state.value}
                     onBlur={field.handleBlur}
                     onChange={(event) => field.handleChange(event.target.value)}
                   />
-                </Field>
+                </FormField>
               )}
             </form.Field>
             <div className="grid grid-cols-2 gap-3">
               <form.Field name="tierGroup">
                 {(field) => (
-                  <Field
+                  <FormField
                     label="Tier group"
                     id={"p-tg"}
                     hint="Products in one group are upgrades of each other. Leave empty if this stands alone."
@@ -935,7 +936,7 @@ function ProductDialog({ product }: { product?: Product }) {
                         field.handleChange(event.target.value)
                       }
                     />
-                  </Field>
+                  </FormField>
                 )}
               </form.Field>
               <form.Field
@@ -943,7 +944,7 @@ function ProductDialog({ product }: { product?: Product }) {
                 validators={{ onChange: tierRankError }}
               >
                 {(field) => (
-                  <Field
+                  <FormField
                     label="Tier rank"
                     id={"p-tr"}
                     hint="Higher rank means a higher tier in the group."
@@ -960,13 +961,13 @@ function ProductDialog({ product }: { product?: Product }) {
                       aria-invalid={field.state.meta.errors.length > 0}
                     />
                     <FormFieldErrors errors={field.state.meta.errors} />
-                  </Field>
+                  </FormField>
                 )}
               </form.Field>
             </div>
             <form.Field name="entitlements">
               {(field) => (
-                <Field
+                <FormField
                   label="Entitlements"
                   id={"p-ents"}
                   hint="The access names your product checks. Separate several with commas."
@@ -978,7 +979,7 @@ function ProductDialog({ product }: { product?: Product }) {
                     onChange={(event) => field.handleChange(event.target.value)}
                     placeholder="premium, downloads"
                   />
-                </Field>
+                </FormField>
               )}
             </form.Field>
           </div>
@@ -1120,7 +1121,7 @@ function PriceDialog({ product }: { product: Product }) {
             {/* Amount and currency are one money value, so they sit on one row
                 under one label — two labelled columns pull apart whenever the
                 hint wraps. */}
-            <Field
+            <FormField
               label="Amount"
               id={"pr-amount"}
               hint="Enter it the way you would write it, such as 19.90."
@@ -1189,13 +1190,13 @@ function PriceDialog({ product }: { product: Product }) {
                   )}
                 </form.Field>
               </div>
-            </Field>
+            </FormField>
             <form.Field
               name="accessDuration"
               validators={{ onBlur: durationError }}
             >
               {(field) => (
-                <Field
+                <FormField
                   label="Access duration"
                   id={"pr-dur"}
                   hint="Such as 30 days, 1 week or 12 hours. Leave it empty for access that never expires."
@@ -1209,7 +1210,7 @@ function PriceDialog({ product }: { product: Product }) {
                     aria-invalid={field.state.meta.errors.length > 0}
                   />
                   <FormFieldErrors errors={field.state.meta.errors} />
-                </Field>
+                </FormField>
               )}
             </form.Field>
             <form.Field
@@ -1231,7 +1232,7 @@ function PriceDialog({ product }: { product: Product }) {
                     />
                   </div>
                   {field.state.value ? (
-                    <Field
+                    <FormField
                       label="Billing interval"
                       id={"pr-billing"}
                       hint="Use 30 days for a fixed interval, or 1 month to keep the original billing day (UTC)."
@@ -1247,7 +1248,7 @@ function PriceDialog({ product }: { product: Product }) {
                         aria-invalid={field.state.meta.errors.length > 0}
                       />
                       <FormFieldErrors errors={field.state.meta.errors} />
-                    </Field>
+                    </FormField>
                   ) : (
                     <p className="text-xs text-muted-foreground">
                       One-time payment.
@@ -1303,31 +1304,5 @@ function PriceDialog({ product }: { product: Product }) {
         </form>
       </DialogContent>
     </Dialog>
-  )
-}
-
-// hint carries the invisible constraint: what a value is for, or what happens if
-// it is left empty. Anything the control already says is left out.
-function Field({
-  label,
-  id,
-  hint,
-  children,
-}: {
-  label: string
-  id: string
-  hint?: string
-  children: React.ReactNode
-}) {
-  const { id: adminId } = useAdminUI()
-
-  return (
-    <div className="grid gap-1.5">
-      <Label htmlFor={adminId(id)}>{label}</Label>
-      {hint ? (
-        <p className="text-[13px] text-muted-foreground">{hint}</p>
-      ) : null}
-      {children}
-    </div>
   )
 }

@@ -3,6 +3,7 @@ import * as React from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 
 import { ApiError } from "#orba/lib/api/client"
+import { useRevisionSafeError } from "#orba/lib/revision"
 import type {
   MerchantConfigurationState,
   UpdateMerchantConfigurationParams,
@@ -16,8 +17,8 @@ type Change = Omit<UpdateMerchantConfigurationParams, "expected_revision">
 export function useConfigurationEdit(
   configuration: MerchantConfigurationState | undefined
 ) {
-  const { toast, toastApiError, toastStaleEdit, adminMutations } =
-    useAdminServices()
+  const { toast, adminMutations } = useAdminServices()
+  const handleMutationError = useRevisionSafeError()
 
   const [revision, setRevision] = React.useState<number | null>(null)
   const queryClient = useQueryClient()
@@ -37,13 +38,12 @@ export function useConfigurationEdit(
         toast.success(saved)
         setRevision(null)
       } catch (err) {
-        if (err instanceof ApiError && err.revisionMismatch) {
-          toastStaleEdit("The configuration")
-          setRevision(null)
-          return
-        }
-        toastApiError(err, action)
-        if (err instanceof ApiError && err.merchantConfigReadOnly)
+        const stale = handleMutationError(err, {
+          subject: "The configuration",
+          action,
+          onRevisionMismatch: () => setRevision(null),
+        })
+        if (!stale && err instanceof ApiError && err.merchantConfigReadOnly)
           setRevision(null)
       }
     },

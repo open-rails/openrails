@@ -2,7 +2,7 @@ import * as React from "react"
 import type { UseMutationResult } from "@tanstack/react-query"
 import type { PSP, UpdatePSPParams } from "#orck/wire"
 import { useAdminServices } from "#orba/context"
-import { ApiError } from "#orba/lib/api/client"
+import { useRevisionSafeError } from "#orba/lib/revision"
 import { generateWebhookToken } from "./psp-webhook-setup"
 
 export interface WebhookSecretTarget {
@@ -35,8 +35,8 @@ export function usePSPWebhookSecretActions({
   onSecretRevoked: (updated: PSP) => void
   onRevisionMismatch: (pspKey: string) => void
 }) {
-  const { toast, toastApiError, toastStaleEdit, selectedMerchant } =
-    useAdminServices()
+  const { toast, selectedMerchant } = useAdminServices()
+  const handleMutationError = useRevisionSafeError()
 
   const [rotatingToken, setRotatingToken] = React.useState(false)
   const [revokingSecretId, setRevokingSecretId] = React.useState<string | null>(
@@ -91,16 +91,16 @@ export function usePSPWebhookSecretActions({
       )
     } catch (err) {
       if (getSession() !== session) return
-      if (err instanceof ApiError && err.revisionMismatch) {
-        toastStaleEdit(`PSP ${psp.key}`)
-        rotatingRef.current = false
-        onRevisionMismatch(psp.key)
-        return
-      }
-      toastApiError(
-        err,
-        wasConfigured ? "Rotate webhook token" : "Generate webhook token"
-      )
+      handleMutationError(err, {
+        subject: `PSP ${psp.key}`,
+        action: wasConfigured
+          ? "Rotate webhook token"
+          : "Generate webhook token",
+        onRevisionMismatch: () => {
+          rotatingRef.current = false
+          onRevisionMismatch(psp.key)
+        },
+      })
     } finally {
       rotatingRef.current = false
       setRotatingToken(false)
@@ -143,13 +143,14 @@ export function usePSPWebhookSecretActions({
       )
     } catch (err) {
       if (getSession() !== session) return
-      if (err instanceof ApiError && err.revisionMismatch) {
-        toastStaleEdit(`PSP ${psp.key}`)
-        revokingRef.current = false
-        onRevisionMismatch(psp.key)
-        return
-      }
-      toastApiError(err, "Revoke")
+      handleMutationError(err, {
+        subject: `PSP ${psp.key}`,
+        action: "Revoke",
+        onRevisionMismatch: () => {
+          revokingRef.current = false
+          onRevisionMismatch(psp.key)
+        },
+      })
     } finally {
       revokingRef.current = false
       setRevokingSecretId(null)

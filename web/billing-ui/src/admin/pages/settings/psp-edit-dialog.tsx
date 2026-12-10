@@ -4,6 +4,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query"
 import type { PSP, UpdatePSPParams } from "#orck/wire"
 import { useAdminServices } from "#orba/context"
 import { useAdminUI } from "#orba/ui-context"
+import { FormField } from "#orba/components/form-field"
 import { FormFieldErrors } from "#orba/components/form-field-errors"
 import { Button } from "#orba/components/ui/button"
 import {
@@ -16,7 +17,7 @@ import {
   DialogTrigger,
 } from "#orba/components/ui/dialog"
 import { Input } from "#orba/components/ui/input"
-import { ApiError } from "#orba/lib/api/client"
+import { useRevisionSafeError } from "#orba/lib/revision"
 import { DIALOG_FORM } from "#orba/lib/dialog-width"
 import { environmentLabel, railName } from "#orba/lib/psp-words"
 import { PSPWebhookSetup, pspWebhookAccount } from "./psp-webhook-setup"
@@ -36,7 +37,6 @@ import {
   CCBillWebhookTokenControl,
   PSPCardVaultSelectField,
   PSPCredentialInputs,
-  PSPField,
   PSPSettingFields,
 } from "./psp-fields"
 import { usePSPWebhookSecretActions } from "./use-psp-webhook-secret-actions"
@@ -66,13 +66,8 @@ export function EditPSPDialog({
   outboundIPs?: string[]
   outboundIPsSource?: "configured" | "detected"
 }) {
-  const {
-    toast,
-    toastApiError,
-    toastStaleEdit,
-    adminMutations,
-    selectedMerchant,
-  } = useAdminServices()
+  const { toast, adminMutations, selectedMerchant } = useAdminServices()
+  const handleMutationError = useRevisionSafeError()
 
   const { id: adminId } = useAdminUI()
 
@@ -158,12 +153,11 @@ export function EditPSPDialog({
         toast.success(`${psp.key} saved`)
         close(false)
       } catch (err) {
-        if (err instanceof ApiError && err.revisionMismatch) {
-          toastStaleEdit(`PSP ${psp.key}`)
-          close(false)
-          return
-        }
-        toastApiError(err, "Edit PSP")
+        handleMutationError(err, {
+          subject: `PSP ${psp.key}`,
+          action: "Edit PSP",
+          onRevisionMismatch: () => close(false),
+        })
       } finally {
         updatePSP.reset()
       }
@@ -273,7 +267,7 @@ export function EditPSPDialog({
               }}
             >
               {(field) => (
-                <PSPField
+                <FormField
                   label={ACCOUNT_FIELDS.treasury.label}
                   hint={ACCOUNT_FIELDS.treasury.hint}
                   id={`edit-${psp.id}-treasury`}
@@ -295,7 +289,7 @@ export function EditPSPDialog({
                     address later. Solana provides no ability to migrate
                     existing subscriptions to new treasury addresses.
                   </p>
-                </PSPField>
+                </FormField>
               )}
             </form.Field>
           )}
