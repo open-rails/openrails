@@ -2,11 +2,15 @@ package billingimport
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/rails"
@@ -102,6 +106,19 @@ func (l *landing) purchases(ctx context.Context) error {
 		o := outcome{kind: recordPurchase, source: p.SourceID, psp: psp, providerRef: ref, customer: p.Customer.UUID(), state: stateLanded}
 		if rec, ok := records[p.SourceID]; ok && rec.ObjectID != nil {
 			o.object = *rec.ObjectID
+			for _, line := range p.Lines {
+				grant, err := l.q.GetProductAccessByIdempotencyKey(ctx, gen.GetProductAccessByIdempotencyKeyParams{
+					MerchantID: l.merchant, IdempotencyKey: grantKey(p.SourceID, line.Product.UUID()),
+				})
+				missing := errors.Is(err, pgx.ErrNoRows)
+				if err != nil && !missing {
+					return fmt.Errorf("read purchase %s grant: %w", p.SourceID, err)
+				}
+				end, requested := line.AccessEndsAt, grant.RequestedEndsAt
+				if missing || (end == nil) != (requested == nil) || (end != nil && !end.UTC().Truncate(time.Microsecond).Equal(*requested)) {
+					o.reason = reason(billing.ImportReasonTermsKept, "a landed purchase keeps the lines it landed with")
+				}
+			}
 			l.skipped(o)
 			continue
 		}

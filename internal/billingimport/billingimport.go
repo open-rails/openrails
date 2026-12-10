@@ -582,6 +582,39 @@ func (l *landing) paymentMethods(ctx context.Context) error {
 		})
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
+			if rec := records[pm.SourceID]; rec.ObjectID != nil {
+				card, err := l.q.GetPaymentMethodForUpdate(ctx, gen.GetPaymentMethodForUpdateParams{MerchantID: l.merchant, ID: *rec.ObjectID})
+				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					return fmt.Errorf("lock payment method %s: %w", pm.SourceID, err)
+				}
+				if err == nil && card.Status == payments.CardStatusActive && card.CustomerID == pm.Customer.UUID() &&
+					card.PspID != nil && *card.PspID == psp && card.ErasedAt == nil && card.ErasureOperationID == nil {
+					var methodRef *string
+					if pm.RailMethodRef != "" {
+						methodRef = &pm.RailMethodRef
+					}
+					// It keeps its last known card, so the verify read of the new
+					// vault records any change of card as one (re-consent, reissue);
+					// nothing the old vault drew (a retention date, a contact advice)
+					// carries over.
+					if _, err := l.q.SetPaymentMethodCard(ctx, gen.SetPaymentMethodCardParams{
+						MerchantID: l.merchant, ID: card.ID, UpdatedAt: l.now,
+						RailCustomerRef: &pm.RailCustomerRef, RailMethodRef: methodRef,
+						CardBrand: card.CardBrand, CardLast4: card.CardLast4, CardExpMonth: card.CardExpMonth, CardExpYear: card.CardExpYear, Fingerprint: card.Fingerprint,
+						NetworkTokenID: card.NetworkTokenID, NetworkTokenStatus: card.NetworkTokenStatus, NetworkTokenPar: card.NetworkTokenPar,
+						Status: card.Status, CardChangedAt: card.CardChangedAt, CardChangeSource: card.CardChangeSource,
+					}); err != nil {
+						return fmt.Errorf("move payment method %s: %w", pm.SourceID, err)
+					}
+					if _, err := l.q.MarkPaymentMethodUnverified(ctx, gen.MarkPaymentMethodUnverifiedParams{MerchantID: l.merchant, ID: card.ID, UpdatedAt: l.now}); err != nil {
+						return fmt.Errorf("mark payment method %s unverified: %w", pm.SourceID, err)
+					}
+					o.object = card.ID
+					landed = append(landed, landedVault{psp, pm.RailCustomerRef})
+					l.updated(o)
+					continue
+				}
+			}
 			o.object = uuidutil.NewV7()
 			if _, err := l.q.CreatePaymentMethod(ctx, gen.CreatePaymentMethodParams{
 				ID: o.object, MerchantID: l.merchant, CustomerID: pm.Customer.UUID(), Rail: string(pm.Rail),

@@ -1425,6 +1425,97 @@ func TestImportBook(t *testing.T) {
 		require.Len(t, replay.Skipped, count)
 		require.Empty(t, replay.Blocked, "%v", replay.Reasons)
 	})
+
+	t.Run("OR-J61-S43/a-card-re-sent-with-another-vault-moves-its-card", func(t *testing.T) {
+		c := newClaimWorld(t)
+		vaultA := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+		vaultB := c.p.core.AddVault(nmimock.Card{Brand: "mastercard", Last4: "4444"})
+		pm := billing.DeclaredPaymentMethod{SourceID: "customers_vaults:1", Customer: billing.CustomerID(uuid.New()), Rail: "nmi", RailCustomerRef: vaultA}
+		book := billing.DeclaredBilling{PaymentMethods: []billing.DeclaredPaymentMethod{pm}}
+		res := c.post(t, book)
+		require.Equal(t, []string{pm.SourceID}, res.Imported, "%v", res.Reasons)
+
+		where := " FROM " + pgx.Identifier{c.a.schema, "payment_methods"}.Sanitize() + " WHERE merchant_id = $1 AND customer_id = $2"
+		merchantID, customerID := c.a.alpha.MerchantID().UUID(), pm.Customer.UUID()
+		var firstID uuid.UUID
+		require.NoError(t, c.a.pool.QueryRow(t.Context(), "SELECT id"+where, merchantID, customerID).Scan(&firstID))
+
+		book.PaymentMethods[0].RailCustomerRef = vaultB
+		res = c.post(t, book)
+		require.Equal(t, []string{pm.SourceID}, res.Updated, "%v", res.Reasons)
+		require.Empty(t, res.Imported)
+		require.Equal(t, 1, c.count(t, "payment_methods", "customer_id = $2", customerID))
+		var id uuid.UUID
+		var status, ref, syncStatus string
+		require.NoError(t, c.a.pool.QueryRow(t.Context(), "SELECT id, status, rail_customer_ref, sync_status"+where,
+			merchantID, customerID).Scan(&id, &status, &ref, &syncStatus))
+		require.Equal(t, firstID, id)
+		require.Equal(t, "active", status)
+		require.Equal(t, vaultB, ref)
+		require.Equal(t, "unverified", syncStatus)
+
+		res = c.post(t, book)
+		require.Equal(t, []string{pm.SourceID}, res.Skipped, "%v", res.Reasons)
+	})
+
+	t.Run("OR-J61-S44/a-later-books-other-terms-are-kept-and-said", func(t *testing.T) {
+		c := newClaimWorld(t)
+		m := c.schedule(t, c.now.Add(-claimDay), c.now.Add(6*claimDay))
+		sub := c.subscription(m, "subscriptions:1", nil)
+		book := billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{sub}}
+		res := c.post(t, book)
+		require.Equal(t, []string{sub.SourceID}, res.Imported, "%v", res.Reasons)
+
+		priceQuery := "SELECT price_id FROM " + pgx.Identifier{c.a.schema, "subscriptions"}.Sanitize() + " WHERE merchant_id = $1 AND rail_subscription_id = $2"
+		merchantID := c.a.alpha.MerchantID().UUID()
+		var landedPrice, heldPrice uuid.UUID
+		require.NoError(t, c.a.pool.QueryRow(t.Context(), priceQuery, merchantID, m.schedule).Scan(&landedPrice))
+
+		price19, _ := newMonthlyNMIPrices(t, c)
+		book.Subscriptions[0].Price = price19
+		res = c.post(t, book)
+		require.Equal(t, []string{sub.SourceID}, res.Skipped, "%v", res.Reasons)
+		require.Equal(t, billing.ImportReasonTermsKept, billing.ImportReasonOf(res.Reasons[sub.SourceID]))
+		require.NoError(t, c.a.pool.QueryRow(t.Context(), priceQuery, merchantID, m.schedule).Scan(&heldPrice))
+		require.Equal(t, landedPrice, heldPrice)
+
+		other, err := invoke[*billing.Product](t.Context(), c.a.alpha, "CreateProduct", billing.CreateProductParams{Key: "other-membership", DisplayName: "Other membership", Entitlements: []string{"nmi:other"}})
+		require.NoError(t, err)
+		book.Subscriptions[0].Price = ""
+		book.Subscriptions[0].Product = other.ID
+		res = c.post(t, book)
+		require.Equal(t, []string{sub.SourceID}, res.Skipped, "%v", res.Reasons)
+		require.Equal(t, billing.ImportReasonTermsKept, billing.ImportReasonOf(res.Reasons[sub.SourceID]))
+
+		book.Subscriptions[0] = sub
+		res = c.post(t, book)
+		require.Equal(t, []string{sub.SourceID}, res.Skipped, "%v", res.Reasons)
+		require.NotContains(t, res.Reasons, sub.SourceID)
+
+		end1, end2 := c.now.Add(10*claimDay), c.now.Add(40*claimDay)
+		purchase := billing.DeclaredPurchase{
+			SourceID: "wallet_transactions:1", Customer: billing.CustomerID(uuid.New()), Rail: "nmi",
+			TransactionID: "8000000001", PaidAt: c.now.Add(-2 * claimDay),
+			Lines: []billing.DeclaredPurchaseLine{{Product: onlySubscriptionProduct(t, c), AccessEndsAt: &end1}},
+		}
+		book = billing.DeclaredBilling{Purchases: []billing.DeclaredPurchase{purchase}}
+		res = c.post(t, book)
+		require.Equal(t, []string{purchase.SourceID}, res.Imported, "%v", res.Reasons)
+
+		book.Purchases[0].Lines[0].AccessEndsAt = &end2
+		res = c.post(t, book)
+		require.Equal(t, []string{purchase.SourceID}, res.Skipped, "%v", res.Reasons)
+		require.Equal(t, billing.ImportReasonTermsKept, billing.ImportReasonOf(res.Reasons[purchase.SourceID]))
+		var grantEnd time.Time
+		require.NoError(t, c.a.pool.QueryRow(t.Context(), "SELECT ends_at FROM "+pgx.Identifier{c.a.schema, "product_access"}.Sanitize()+
+			" WHERE merchant_id = $1 AND customer_id = $2 AND source_type = 'grant'", merchantID, purchase.Customer.UUID()).Scan(&grantEnd))
+		sameInstant(t, end1.Truncate(time.Microsecond), grantEnd)
+
+		book.Purchases[0].Lines[0].AccessEndsAt = &end1
+		res = c.post(t, book)
+		require.Equal(t, []string{purchase.SourceID}, res.Skipped, "%v", res.Reasons)
+		require.NotContains(t, res.Reasons, purchase.SourceID)
+	})
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)

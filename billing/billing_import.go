@@ -103,6 +103,7 @@ func (r PSPRef) String() string {
 // customer, idempotent by (psp, rail_customer_ref, rail_method_ref). Its
 // display facts are read from the provider. One another customer holds is
 // refused alone (ImportReasonForeignCustomer), never reassigned.
+// A source id re-sent with other references moves its active card to them.
 type DeclaredPaymentMethod struct {
 	SourceID string     `json:"source_id"`
 	Customer CustomerID `json:"customer"`
@@ -312,6 +313,10 @@ const (
 	// ImportReasonPSPCustomerKept: the customer already maps another customer
 	// object on this PSP, which is kept.
 	ImportReasonPSPCustomerKept ImportReason = "psp_customer_kept"
+	// ImportReasonTermsKept: a later book names other terms than the row
+	// holds (a subscription's price or product, a purchase's lines); they
+	// are kept.
+	ImportReasonTermsKept ImportReason = "terms_kept"
 	// ImportReasonUsernameTaken: another of the merchant's customers holds the
 	// contact's username; the rest of the contact landed.
 	ImportReasonUsernameTaken ImportReason = "username_taken"
