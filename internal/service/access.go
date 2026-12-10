@@ -92,7 +92,7 @@ func (s *Service) AccessTenure(ctx context.Context, customer billing.CustomerID,
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.rt.DB.Gen(ctx).GetAccessTenure(ctx, gen.GetAccessTenureParams{MerchantID: mid.UUID(), CustomerID: customer.UUID(), Entitlements: keys, AtTime: at})
+	rows, err := s.rt.DB.ReadGen(ctx).GetAccessTenure(ctx, gen.GetAccessTenureParams{MerchantID: mid.UUID(), CustomerID: customer.UUID(), Entitlements: keys, AtTime: at})
 	if err != nil {
 		return nil, fmt.Errorf("read access tenure: %w", err)
 	}

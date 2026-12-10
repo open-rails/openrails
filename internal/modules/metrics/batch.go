@@ -496,23 +496,27 @@ func (s *Service) runMRRGroup(ctx context.Context, mid uuid.UUID, schema string,
 		})
 	}
 	if !usedSnapshot {
-		txErr = s.readTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			sess := newMRRSession(tx, mid, g.asOf, del, hasDel, reg, true, false, true)
-			for i, j := range runJobs {
-				if err := ctx.Err(); err != nil {
-					stopIdx, stopErr = i, err
-					return err
+		if s.db.HasReadPool() {
+			txErr = mrrhistory.ErrTempTableUnavailable
+		} else {
+			txErr = s.readTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				sess := newMRRSession(tx, mid, g.asOf, del, hasDel, reg, true, false, true)
+				for i, j := range runJobs {
+					if err := ctx.Err(); err != nil {
+						stopIdx, stopErr = i, err
+						return err
+					}
+					res, err := s.executeInSession(ctx, sess, j.plan)
+					if err != nil {
+						stopIdx, stopErr = i, err
+						return errMRRBatchAbort
+					}
+					ready <- readyJob{job: j, res: res, k: runKs[i]}
+					sent = i + 1
 				}
-				res, err := s.executeInSession(ctx, sess, j.plan)
-				if err != nil {
-					stopIdx, stopErr = i, err
-					return errMRRBatchAbort
-				}
-				ready <- readyJob{job: j, res: res, k: runKs[i]}
-				sent = i + 1
-			}
-			return sess.drop(ctx)
-		})
+				return sess.drop(ctx)
+			})
+		}
 	}
 	finishDeliver()
 
@@ -665,21 +669,25 @@ func (s *Service) runMRRGroup(ctx context.Context, mid uuid.UUID, schema string,
 				})
 			}
 			if !usedCutSnapshot {
-				_ = s.readTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-					sess := newMRRSession(tx, mid, cg.asOf, delCut, hasDelCut, reg, true, false, true)
-					for _, e := range cg.entries {
-						if ctx.Err() != nil {
-							return ctx.Err()
+				if s.db.HasReadPool() {
+					cutErr = mrrhistory.ErrTempTableUnavailable
+				} else {
+					_ = s.readTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+						sess := newMRRSession(tx, mid, cg.asOf, delCut, hasDelCut, reg, true, false, true)
+						for _, e := range cg.entries {
+							if ctx.Err() != nil {
+								return ctx.Err()
+							}
+							res, err := s.executeInSession(ctx, sess, e.plan)
+							if err != nil {
+								cutErr = err
+								return errMRRBatchAbort
+							}
+							computed = append(computed, computedCut{entry: e, res: res})
 						}
-						res, err := s.executeInSession(ctx, sess, e.plan)
-						if err != nil {
-							cutErr = err
-							return errMRRBatchAbort
-						}
-						computed = append(computed, computedCut{entry: e, res: res})
-					}
-					return sess.drop(ctx)
-				})
+						return sess.drop(ctx)
+					})
+				}
 			}
 			if errors.Is(cutErr, mrrhistory.ErrTempTableUnavailable) {
 				tempUnavailable = true

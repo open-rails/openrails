@@ -333,7 +333,7 @@ func (s *EntitlementService) ListProductAccessPage(ctx context.Context, f Produc
 	if err != nil {
 		return nil, false, err
 	}
-	rows, err := s.db.Gen(ctx).ListProductAccessPage(ctx, gen.ListProductAccessPageParams{
+	rows, err := s.db.ReadGen(ctx).ListProductAccessPage(ctx, gen.ListProductAccessPageParams{
 		MerchantID: mid.UUID(), CustomerIds: f.Customers, ProductIds: f.Products, LiveOnly: f.LiveOnly, AtTime: s.now(), AfterID: after, FetchLimit: int32(limit + 1),
 	})
 	if err != nil {
@@ -351,7 +351,7 @@ func (s *EntitlementService) ListProductAccessByIDs(ctx context.Context, ids []u
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.Gen(ctx).ListProductAccessViews(ctx, gen.ListProductAccessViewsParams{MerchantID: mid.UUID(), Ids: ids})
+	rows, err := s.db.ReadGen(ctx).ListProductAccessViews(ctx, gen.ListProductAccessViewsParams{MerchantID: mid.UUID(), Ids: ids})
 	if err != nil {
 		return nil, err
 	}

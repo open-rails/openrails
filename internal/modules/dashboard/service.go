@@ -33,7 +33,7 @@ func (s *Service) Get(ctx context.Context) (*Dashboard, error) {
 		return nil, queryScopeErr
 	}
 
-	q := s.db.Gen(ctx)
+	q := s.db.ReadGen(ctx)
 	row, err := q.GetDashboardConfig(ctx, queryMerchant.UUID())
 	if errors.Is(err, pgx.ErrNoRows) {
 		found, err := q.GetDashboardProfile(ctx, queryMerchant.UUID())

@@ -208,7 +208,7 @@ func (s *Service) execute(ctx context.Context, plan *Plan) (*Result, error) {
 		if err != nil {
 			return nil, err
 		}
-		useTemps := mrrLogExecutions(plan) >= 2
+		useTemps := !s.db.HasReadPool() && mrrLogExecutions(plan) >= 2
 		catchUpReady := canUseProjection(plan) && s.catchUpMRR(ctx, mid.UUID(), plan.AsOf)
 		if catchUpReady || useTemps {
 			var del delinquentSet
@@ -770,10 +770,10 @@ func (s *Service) runCut(ctx context.Context, plan *Plan) ([][]any, bool, error)
 // (watermark check, queue check, checkpoints, rollups, and multi-tile batches)
 // all observe one consistent MVCC snapshot without torn reads.
 func (s *Service) readSnapshotTx(ctx context.Context, fn func(ctx context.Context, tx pgx.Tx) error) error {
-	if s.db == nil || s.db.Pool() == nil {
+	if s.db == nil || s.db.ReadPool() == nil {
 		return errProjectionStale
 	}
-	return s.db.ReadSnapshot(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	return s.db.ReadOnlySnapshot(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SELECT set_config('jit', 'off', true), CASE WHEN pg_size_bytes(current_setting('work_mem')) < 33554432 THEN set_config('work_mem', '32MB', true) END"); err != nil {
 			return err
 		}
@@ -786,7 +786,7 @@ func (s *Service) readSnapshotTx(ctx context.Context, fn func(ctx context.Contex
 // milliseconds (avoiding JIT compilation overhead and disk spills on mrr_log
 // sorts/hash joins, without lowering any higher DBA-configured work_mem).
 func (s *Service) readTx(ctx context.Context, fn func(ctx context.Context, tx pgx.Tx) error) error {
-	return s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	return s.db.ReadMerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SELECT set_config('jit', 'off', true), CASE WHEN pg_size_bytes(current_setting('work_mem')) < 33554432 THEN set_config('work_mem', '32MB', true) END"); err != nil {
 			return err
 		}

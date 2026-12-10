@@ -137,7 +137,7 @@ func (s *EntitlementService) List(ctx context.Context, q Query) ([]Held, bool, e
 	}
 	limit := int32(q.Limit + 1) // #nosec G115 -- limit is bounded above
 	var rows []Held
-	err = s.db.ReadSnapshot(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	err = s.db.ReadOnlySnapshot(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		gq := s.db.NewWithPgxTx(tx).Gen(ctx)
 		if err := customPlans(ctx, gq); err != nil {
 			return err
@@ -272,7 +272,7 @@ func (s *EntitlementService) checkWithCacheMetadata(ctx context.Context, custome
 		return err
 	}
 	at := s.now()
-	return s.db.ReadSnapshot(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	return s.db.ReadOnlySnapshot(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := s.db.NewWithPgxTx(tx).Gen(ctx)
 		if err := customPlans(ctx, q); err != nil {
 			return err
@@ -305,7 +305,7 @@ func (s *EntitlementService) checkWithCacheMetadata(ctx context.Context, custome
 // afterID (uuid.Nil starts), in id order.
 func (s *EntitlementService) listHolders(ctx context.Context, mid uuid.UUID, key string, at time.Time, afterID uuid.UUID, limit int) ([]Held, bool, error) {
 	var holders []gen.ListDerivedEntitlementHoldersRow
-	err := s.db.ReadSnapshot(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	err := s.db.ReadOnlySnapshot(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := s.db.NewWithPgxTx(tx).Gen(ctx)
 		if err := customPlans(ctx, q); err != nil {
 			return err

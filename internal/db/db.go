@@ -18,9 +18,10 @@ import (
 // advisory locks, migrations) dials one: from direct when set, else from the
 // pool's configuration.
 type DB struct {
-	pool  *pgxpool.Pool
-	pgtx  pgx.Tx
-	river *runtimeBinding
+	pool     *pgxpool.Pool
+	readPool *pgxpool.Pool
+	pgtx     pgx.Tx
+	river    *runtimeBinding
 	// direct is the session configuration when pool is a transaction pooler,
 	// copied from the host.
 	direct *pgxpool.Config
@@ -74,6 +75,26 @@ func NewWithPGXPoolAndSessions(logger *slog.Logger, pool *pgxpool.Pool, schema s
 	return &DB{river: &runtimeBinding{}, pool: pool, rw: newSchemaRewriter(schema), direct: direct, Log: logger}, nil
 }
 
+// SetReadPool binds an optional read-replica pool for pure read-only queries.
+// Nil (or the primary pool itself) falls back to the primary pool. The host
+// owns readPool; Close never closes it. Must be called during setup before
+// concurrent use.
+func (d *DB) SetReadPool(readPool *pgxpool.Pool) {
+	if d == nil {
+		return
+	}
+	if readPool == d.pool {
+		d.readPool = nil
+		return
+	}
+	d.readPool = readPool
+}
+
+// HasReadPool reports whether a distinct read-replica pool is configured.
+func (d *DB) HasReadPool() bool {
+	return d != nil && d.readPool != nil
+}
+
 // DataPool returns a schema-aware wrapper over the base pool for the rare
 // hand-written queries that run directly on the pool (admin/CLI tools, the audit
 // checker) instead of through the sqlc Querier. nil when this DB has no pool.
@@ -84,10 +105,33 @@ func (d *DB) DataPool() *Pool {
 	return &Pool{raw: d.pool, rw: d.rw, schema: d.rw.schema(), river: d.river}
 }
 
+// ReadDataPool returns a schema-aware wrapper over the read-replica pool
+// (falling back to the primary pool) for hand-written read-only queries. nil
+// when this DB has no pool.
+func (d *DB) ReadDataPool() *Pool {
+	if d == nil || d.ReadPool() == nil {
+		return nil
+	}
+	return &Pool{raw: d.ReadPool(), scopePool: d.pool, rw: d.rw, schema: d.rw.schema(), river: d.river}
+}
+
 // Pool exposes the pgx pool (nil for tx-scoped wrappers).
 func (d *DB) Pool() *pgxpool.Pool {
 	if d == nil {
 		return nil
+	}
+	return d.pool
+}
+
+// ReadPool exposes the read-replica pool when configured, else the primary
+// pool (nil for tx-scoped wrappers). Callers that may run inside a transaction
+// should use ReadQx or ReadGen so reads stay inside the open transaction.
+func (d *DB) ReadPool() *pgxpool.Pool {
+	if d == nil {
+		return nil
+	}
+	if d.readPool != nil {
+		return d.readPool
 	}
 	return d.pool
 }

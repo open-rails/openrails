@@ -30,7 +30,7 @@ func ListConnections(r *httprequest.Request) {
 		return
 	}
 	since := r.Clock.Now().Truncate(24 * time.Hour).Add(-24 * time.Hour)
-	rows, err := r.State.DB.Gen(ctx).ListPSPConnections(ctx, gen.ListPSPConnectionsParams{MerchantID: id.UUID(), ErrorsSince: since})
+	rows, err := r.State.DB.ReadGen(ctx).ListPSPConnections(ctx, gen.ListPSPConnectionsParams{MerchantID: id.UUID(), ErrorsSince: since})
 	if err != nil {
 		r.InternalError("list connections", err)
 		return

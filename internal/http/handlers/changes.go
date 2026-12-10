@@ -24,7 +24,7 @@ func ListChanges(r *httprequest.Request) {
 		writeRefusal(r, err, "configuration history list failed")
 		return
 	}
-	out, err := history.List(ctx, r.State.DB.Gen(ctx), mid.UUID(), params)
+	out, err := history.List(ctx, r.State.DB.ReadGen(ctx), mid.UUID(), params)
 	if err != nil {
 		writeRefusal(r, err, "configuration history list failed")
 		return
@@ -53,7 +53,7 @@ func ListCustomerChanges(r *httprequest.Request) {
 		writeRefusal(r, err, "customer changes list failed")
 		return
 	}
-	out, err := history.List(ctx, r.State.DB.Gen(ctx), mid.UUID(), billing.LogListParams{PageRequest: page, ObjectType: billing.LogObjectCustomer, ObjectID: customer.String()})
+	out, err := history.List(ctx, r.State.DB.ReadGen(ctx), mid.UUID(), billing.LogListParams{PageRequest: page, ObjectType: billing.LogObjectCustomer, ObjectID: customer.String()})
 	if err != nil {
 		writeRefusal(r, err, "customer changes list failed")
 		return

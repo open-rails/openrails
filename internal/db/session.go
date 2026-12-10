@@ -65,14 +65,21 @@ func (d *DB) WarnUnlessUTC(ctx context.Context, log *slog.Logger) {
 	if d == nil || d.pool == nil {
 		return
 	}
+	warnPoolUnlessUTC(ctx, log, d.pool, "database")
+	if d.readPool != nil && d.readPool != d.pool {
+		warnPoolUnlessUTC(ctx, log, d.readPool, "read-replica database")
+	}
+}
+
+func warnPoolUnlessUTC(ctx context.Context, log *slog.Logger, pool *pgxpool.Pool, name string) {
 	var zone string
 	var utc bool
-	err := d.pool.QueryRow(ctx, `SELECT current_setting('TimeZone'),
+	err := pool.QueryRow(ctx, `SELECT current_setting('TimeZone'),
 		extract(timezone FROM timestamptz '2026-01-15 12:00Z') = 0 AND extract(timezone FROM timestamptz '2026-07-15 12:00Z') = 0`).Scan(&zone, &utc)
 	switch {
 	case err != nil:
-		log.WarnContext(ctx, "could not read the database pool's time zone; OpenRails expects UTC", "error", err)
+		log.WarnContext(ctx, "could not read the "+name+" pool's time zone; OpenRails expects UTC", "error", err)
 	case !utc:
-		log.WarnContext(ctx, "the database pool's sessions are not in UTC: set timezone=UTC in its connection string or as the database's default", "time_zone", zone)
+		log.WarnContext(ctx, "the "+name+" pool's sessions are not in UTC: set timezone=UTC in its connection string or as the database's default", "time_zone", zone)
 	}
 }

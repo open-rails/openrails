@@ -41,6 +41,14 @@ type Deps struct {
 	// tables, which New creates or upgrades. Nothing OpenRails runs on it
 	// outlives its transaction, so it may be a transaction pooler.
 	Postgres *pgxpool.Pool
+	// PostgresRead is an optional read-only replica pool of the same billing
+	// database, owned and closed by the host. When set, OpenRails routes pure
+	// read-only queries (job health checks, metrics/reporting, dashboards,
+	// read-only entitlement checks, and read-only admin listings) through it;
+	// nil falls back to Postgres. Migrations, River workers, transactions,
+	// checkout, webhooks, billing mutations, and read-your-own-write paths
+	// always use Postgres.
+	PostgresRead *pgxpool.Pool
 	// PostgresSession is the direct connection configuration of the same
 	// database and role when Postgres is a transaction pooler (PgBouncer in
 	// transaction mode). Migrations, listeners (River's too) and session locks
@@ -260,6 +268,7 @@ func bootstrapOptions(deps Deps) app.BootstrapOptions {
 	out := app.BootstrapOptions{
 		Logger:               deps.Logger,
 		PGXPool:              deps.Postgres,
+		PGXReadPool:          deps.PostgresRead,
 		PostgresSession:      deps.PostgresSession,
 		Redis:                deps.Redis,
 		Vault:                deps.Vault,

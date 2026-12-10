@@ -19,7 +19,7 @@ func (r *Runtime) JobHealth(ctx context.Context) (riverjobs.Health, error) {
 	if r.riverClosed.Load() {
 		return riverjobs.Health{}, fmt.Errorf("runtime is closed")
 	}
-	return riverjobs.ReadHealth(ctx, r.DB.Pool(), r.riverSchema())
+	return riverjobs.ReadHealth(ctx, r.DB.ReadPool(), r.riverSchema())
 }
 
 // ListWorkerHealth is each OpenRails job kind in its River tables.

@@ -96,7 +96,7 @@ func TestEngineDepsCopiesEveryField(t *testing.T) {
 	defer redisClient.Close()
 	merchant := billing.MerchantID(uuid.New())
 	deps := Deps{
-		Postgres: &pgxpool.Pool{}, PostgresSession: &pgxpool.Config{}, Redis: redisClient, Vault: &vaultapi.Client{}, ClickHouse: clickHouseStub{},
+		Postgres: &pgxpool.Pool{}, PostgresRead: &pgxpool.Pool{}, PostgresSession: &pgxpool.Config{}, Redis: redisClient, Vault: &vaultapi.Client{}, ClickHouse: clickHouseStub{},
 		Email: emailCapture{}, Logger: slog.New(slog.DiscardHandler), UserInfo: stub{},
 		Contacts:                message.ContactsFunc(func(context.Context, message.Scope, []string) (map[string]message.Recipient, error) { return nil, nil }),
 		Notifications:           Notifications(stub{}, merchant, "https://accounts.example"),
