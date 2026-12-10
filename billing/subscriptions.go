@@ -598,11 +598,12 @@ type DunningPlan struct {
 // EndsUnpaid marks one last paid more than six months before, which its read
 // ends without a charge. LastPaidAt is when its last paid period began.
 type DunningPlanCase struct {
-	SubscriptionID SubscriptionID     `json:"subscription_id"`
-	CustomerID     CustomerID         `json:"customer_id"`
-	Status         SubscriptionStatus `json:"status"`
-	LastPaidAt     *time.Time         `json:"last_paid_at"`
-	Day            *int               `json:"day"`
-	AwaitingRead   bool               `json:"awaiting_read"`
-	EndsUnpaid     bool               `json:"ends_unpaid"`
+	SubscriptionID  SubscriptionID     `json:"subscription_id"`
+	CustomerID      CustomerID         `json:"customer_id"`
+	CustomerContact *CustomerContact   `json:"customer_contact,omitempty"`
+	Status          SubscriptionStatus `json:"status"`
+	LastPaidAt      *time.Time         `json:"last_paid_at"`
+	Day             *int               `json:"day"`
+	AwaitingRead    bool               `json:"awaiting_read"`
+	EndsUnpaid      bool               `json:"ends_unpaid"`
 }

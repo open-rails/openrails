@@ -29202,6 +29202,9 @@
           "customer_id": {
             "type": "string"
           },
+          "customer_contact": {
+            "$ref": "#/components/schemas/CustomerContact"
+          },
           "status": {
             "type": "string",
             "enum": [

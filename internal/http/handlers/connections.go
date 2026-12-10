@@ -49,10 +49,36 @@ func ListConnections(r *httprequest.Request) {
 		if row.LastWebhookAt != nil {
 			received = new(row.LastWebhookAt.UTC())
 		}
-		out.Items = append(out.Items, billing.Connection{PSP: p,
+		out.Items = append(out.Items, billing.Connection{PSP: redactPSPWebhookSecretValues(p),
 			Webhooks:            billing.ConnectionWebhooks{LastReceivedAt: received, Errors: row.WebhookErrors, ErrorsSince: since},
 			Reads:               billing.ConnectionReads{Queued: row.QueuedReads},
 			ActiveSubscriptions: row.ActiveSubscriptions})
 	}
 	r.JSON(http.StatusOK, out)
+}
+
+// redactPSPWebhookSecretValues strips raw secret/token values from a PSP view's
+// WebhookSecretRing while keeping entry metadata (ID, Hint, CreatedAt,
+// ExpiresAt) for operational read endpoints that never render copyable webhook
+// URLs.
+func redactPSPWebhookSecretValues(p billing.PSP) billing.PSP {
+	if p.WebhookSecretRing == nil {
+		return p
+	}
+	ring := *p.WebhookSecretRing
+	if ring.Current != nil {
+		cur := *ring.Current
+		cur.Value = ""
+		ring.Current = &cur
+	}
+	if len(ring.Retiring) > 0 {
+		retiring := make([]billing.SecretEntry, len(ring.Retiring))
+		for i, entry := range ring.Retiring {
+			entry.Value = ""
+			retiring[i] = entry
+		}
+		ring.Retiring = retiring
+	}
+	p.WebhookSecretRing = &ring
+	return p
 }

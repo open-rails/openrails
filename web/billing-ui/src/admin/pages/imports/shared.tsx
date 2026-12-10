@@ -422,10 +422,12 @@ export function useSuccessor(imp?: PSPImport) {
   const { importQueries } = useAdminServices()
   const { data } = useQuery({
     ...importQueries.list({ psp: imp?.psp }, 100),
-    enabled: Boolean(imp),
+    enabled: Boolean(imp) && !isBookImport(imp),
     refetchInterval: false,
   })
-  return imp && data ? successor(imp, data.data) : undefined
+  return imp && !isBookImport(imp) && data
+    ? successor(imp, data.data)
+    : undefined
 }
 
 // Superseded says a newer pull of the PSP replaces this import: only that
@@ -455,6 +457,13 @@ export function pspOption(p: PSP, withRail = false) {
   return notes.length ? `${p.key} (${notes.join(", ")})` : p.key
 }
 
+export const ZERO_PSP_ID = "psp_00000000-0000-0000-0000-000000000000"
+
+export function isBookImport(imp?: Pick<PSPImport, "psp">): boolean {
+  return Boolean(imp && (!imp.psp || imp.psp === ZERO_PSP_ID))
+}
+
 export function pspKey(byId: Map<string, PSP>, id: string) {
+  if (!id || id === ZERO_PSP_ID) return "Book import"
   return byId.get(id)?.key ?? id
 }

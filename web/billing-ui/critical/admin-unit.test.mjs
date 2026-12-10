@@ -3676,4 +3676,271 @@ describe("PSP status labels, Takes new payments gate, and CCBill subaccounts", (
       { subaccount: "0001" },
     ])
   })
+
+  it("gates Connections readStatusText/hasReadProgress, Dunning pause summaries, book import labels, and exchange access gating", async () => {
+    const connMod = await ssr.ssrLoadModule(
+      "/src/admin/pages/ops/connections-model.ts"
+    )
+    const dunningMod = await ssr.ssrLoadModule(
+      "/src/admin/pages/subscriptions/dunning.ts"
+    )
+    const importsMod = await ssr.ssrLoadModule(
+      "/src/admin/pages/imports/shared.tsx"
+    )
+    const clientMod = await ssr.ssrLoadModule(
+      "/src/admin/lib/api/client.ts"
+    )
+    const apiMod = await ssr.ssrLoadModule("/src/admin/lib/api/index.ts")
+    const queriesMod = await ssr.ssrLoadModule("/src/admin/lib/queries.ts")
+
+    const baseConnection = {
+      psp: {
+        id: "psp_1",
+        key: "solana-main",
+        rail: "solana",
+        status: "active",
+        archived: false,
+        freshness: {
+          current: true,
+          last_read_at: null,
+          known_through: null,
+          failing_since: null,
+          cause: "",
+        },
+      },
+      webhooks: { last_received_at: null, errors: 0, errors_since: "" },
+      reads: { queued: 0 },
+      active_subscriptions: 0,
+    }
+    const baseRead = {
+      psp: baseConnection.psp,
+      readable: false,
+      catch_up: { read: 0, total: 0, queued: 0, next_at: null, finishes_at: null },
+      daily_read: { through: null, next_at: null, transactions: null },
+    }
+
+    // Never-read Solana never renders "Up to date" and shows unsupported notice.
+    assert.equal(connMod.readStatusText(baseConnection, baseRead), "Nothing read yet")
+    assert.equal(connMod.hasReadProgress(baseConnection, baseRead), false)
+
+    // Mid-catch-up Mobius never renders "Up to date".
+    const mobiusConn = {
+      ...baseConnection,
+      psp: {
+        ...baseConnection.psp,
+        key: "mobius",
+        rail: "nmi",
+        freshness: {
+          current: true,
+          last_read_at: "2026-12-10T07:50:00Z",
+          known_through: "2026-12-10T08:00:00Z",
+          failing_since: null,
+          cause: "",
+        },
+      },
+      reads: { queued: 5467 },
+    }
+    const mobiusRead = {
+      ...baseRead,
+      readable: true,
+      catch_up: { read: 30651, total: 38169, queued: 5467, next_at: null, finishes_at: null },
+    }
+    assert.equal(connMod.readStatusText(mobiusConn, mobiusRead), "Catching up")
+    assert.equal(connMod.hasReadProgress(mobiusConn, mobiusRead), true)
+
+    // Non-readable rail with actual read progress / queued reads shows progress instead of unsupported notice.
+    const ccbillConn = {
+      ...mobiusConn,
+      psp: { ...mobiusConn.psp, key: "ccbill-main", rail: "ccbill" },
+      reads: { queued: 37 },
+    }
+    const ccbillRead = {
+      ...baseRead,
+      readable: false,
+      catch_up: { read: 0, total: 0, queued: 37, next_at: null, finishes_at: null },
+    }
+    assert.equal(connMod.readStatusText(ccbillConn, ccbillRead), "Reads queued")
+    assert.equal(connMod.hasReadProgress(ccbillConn, ccbillRead), true)
+
+    // Healthy caught-up PSP with zero queued reads renders "Up to date".
+    const healthyConn = { ...mobiusConn, reads: { queued: 0 } }
+    const healthyRead = {
+      ...baseRead,
+      readable: true,
+      catch_up: { read: 100, total: 100, queued: 0, next_at: null, finishes_at: null },
+    }
+    assert.equal(connMod.readStatusText(healthyConn, healthyRead), "Up to date")
+
+    // Dunning pause summaries surface pause state instead of stale next_retry_at.
+    assert.equal(
+      dunningMod.dunningSummary({
+        paused: true,
+        pause_reason: "provider_writes_disabled",
+        invoice_id: "in_1",
+        attempts: 1,
+        retries_left: 3,
+        next_retry_at: "2026-12-09T12:00:00Z",
+        final_retry_at: null,
+        waiting_for_new_card: false,
+        last_failure_reason: null,
+        amount: "23",
+        currency: "USD",
+        resumed: true,
+      }),
+      "1 declined · 3 left · Paused (read-only mode)"
+    )
+    assert.match(
+      dunningMod.dunningPauseDescription("provider_writes_disabled"),
+      /provider writes are disabled/
+    )
+
+    // Book import label helper.
+    assert.equal(importsMod.isBookImport({ psp: importsMod.ZERO_PSP_ID }), true)
+    assert.equal(importsMod.pspKey(new Map(), importsMod.ZERO_PSP_ID), "Book import")
+    assert.equal(importsMod.isBookImport({ psp: "psp_1" }), false)
+
+    // Exchange-configured client without merchant disables adminQueries.access().
+    const authStub = { authFetch: async () => new Response("{}") }
+    const unreadyClient = clientMod.createAdminClient({
+      baseUrl: "/v1",
+      auth: authStub,
+      exchange: { resource: "https://example.invalid", scope: "openrails:merchant" },
+    })
+    assert.equal(unreadyClient.canAuthenticate, false)
+    const unreadyQueries = queriesMod.createQueries(
+      unreadyClient,
+      apiMod.createAdminAPI(unreadyClient)
+    )
+    assert.equal(unreadyQueries.adminQueries.access().enabled, false)
+
+    const readyClient = clientMod.createAdminClient({
+      baseUrl: "/v1",
+      auth: { ...authStub, resourceFetch: async () => new Response("{}") },
+      merchant: { id: "mch_1", slug: "shop" },
+      exchange: { resource: "https://example.invalid", scope: "openrails:merchant" },
+    })
+    assert.equal(readyClient.canAuthenticate, true)
+    const readyQueries = queriesMod.createQueries(
+      readyClient,
+      apiMod.createAdminAPI(readyClient)
+    )
+    assert.equal(readyQueries.adminQueries.access().enabled, true)
+  })
+})
+
+describe("Dashboard Reports, Range URL sync, and Net expansion copy", () => {
+  it("snaps monthly renewals queries to full calendar months and resolves revenue product names", async () => {
+    const reportsModel = await ssr.ssrLoadModule(
+      "/src/admin/pages/dashboard/reports-model.ts"
+    )
+    const rangeMod = await ssr.ssrLoadModule(
+      "/src/admin/pages/dashboard/range.ts"
+    )
+    const namesMod = await ssr.ssrLoadModule(
+      "/src/admin/pages/dashboard/names.ts"
+    )
+
+    // 30d ending Dec 10 snaps to Nov 1 .. Dec 31 so Nov isn't truncated and Dec isn't annualized.
+    const dec10 = new Date("2026-12-10T15:00:00Z")
+    assert.deepEqual(
+      reportsModel.monthlyRange({ preset: "30d" }, undefined, dec10, "UTC"),
+      { from: "2026-11-01", to: "2026-12-31" }
+    )
+    assert.deepEqual(
+      reportsModel.monthlyRange(
+        { from: "2026-05-31", to: "2026-06-05" },
+        undefined,
+        dec10,
+        "UTC"
+      ),
+      { from: "2026-05-01", to: "2026-06-30" }
+    )
+    assert.deepEqual(
+      reportsModel.monthlyRange(
+        { from: "2024-02-10", to: "2024-02-15" },
+        undefined,
+        dec10,
+        "UTC"
+      ),
+      { from: "2024-02-01", to: "2024-02-29" }
+    )
+    assert.equal(reportsModel.isCurrentMonth("2026-12", "UTC", dec10), true)
+    assert.equal(reportsModel.isCurrentMonth("2026-11", "UTC", dec10), false)
+
+    // Revenue product name lookup prefers catalog display_name, then offered metrics product, then raw id.
+    assert.equal(
+      reportsModel.revenueProductName(
+        "prod_abc",
+        [{ id: "prod_abc", key: "premium", display_name: "Premium" }],
+        []
+      ),
+      "Premium"
+    )
+    assert.equal(
+      reportsModel.revenueProductName(
+        "prod_key_only",
+        [{ id: "prod_key_only", key: "premium-legacy", display_name: "" }],
+        []
+      ),
+      "premium-legacy"
+    )
+    assert.equal(
+      reportsModel.revenueProductName("prod_abc", [], [
+        { id: "tier_main", name: "Premium", archived: false, product_ids: ["prod_abc"] },
+      ]),
+      "Premium"
+    )
+    assert.equal(
+      reportsModel.revenueProductName("prod_unknown", [], []),
+      "prod_unknown"
+    )
+    assert.equal(reportsModel.revenueProductName(null, [], []), "—")
+
+    // ?range= deep-link parsing accepts both standard presets and valid relative spans like 90d.
+    assert.deepEqual(
+      rangeMod.rangeFromParams(new URLSearchParams("range=90d")),
+      { preset: "90d" }
+    )
+    assert.deepEqual(
+      rangeMod.rangeFromParams(new URLSearchParams("range=3m")),
+      { preset: "3m" }
+    )
+    assert.deepEqual(
+      rangeMod.rangeFromParams(new URLSearchParams("range=1y")),
+      { preset: "1y" }
+    )
+    assert.deepEqual(
+      rangeMod.rangeFromParams(new URLSearchParams("range=0d")),
+      { preset: "30d" }
+    )
+    assert.deepEqual(
+      rangeMod.rangeFromParams(new URLSearchParams("range=bogus")),
+      { preset: "30d" }
+    )
+
+    // Net expansion label and tooltip copy clarify multi-subscription changes.
+    assert.equal(namesMod.MEASURE_NAMES.net_expansion_mrr, "Net expansion MRR")
+    const info = tileInfo(
+      {
+        id: "kpi-net-expansion",
+        title: "Net expansion MRR",
+        viz: "kpi",
+        query: { measures: ["net_expansion_mrr"], range: { last: "30d" } },
+        grid: { x: 0, y: 0, w: 3, h: 3 },
+        fixed_range: false,
+      },
+      undefined,
+      {
+        loaded: true,
+        measure: () => undefined,
+        dims: () => [],
+        direction: () => undefined,
+        thresholds: () => [],
+        values: () => undefined,
+        perProduct: () => false,
+        takesCurrency: () => true,
+      }
+    )
+    assert.match(info.what, /added or canceled subscriptions/)
+  })
 })

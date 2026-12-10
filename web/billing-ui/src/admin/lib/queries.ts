@@ -702,6 +702,7 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
       queryOptions({
         queryKey: [...queryKeys.merchant(), "access"],
         queryFn: ({ signal }) => getAdminAccess(signal),
+        enabled: client.canAuthenticate,
         staleTime: 5 * 60_000,
         meta: { errorAction: "Load your access" },
       }),

@@ -83,8 +83,13 @@ export function useBillingAdminAccess(
   options: Connection & { enabled?: boolean }
 ) {
   const api = useAPI(options)
+  const merchantId =
+    typeof options.merchant === "string"
+      ? options.merchant
+      : options.merchant?.id
   const waiting =
-    options.enabled === false || (!!options.exchange && !options.merchant)
+    options.enabled === false ||
+    (!!options.exchange && (!merchantId || !options.auth.resourceFetch))
   const read = useCallback(
     (signal: AbortSignal) => api.getAdminAccess(signal),
     [api]

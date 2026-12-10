@@ -1135,7 +1135,13 @@ func (s *Service) List(ctx context.Context, filter ListFilter, page billing.Page
 	if err != nil {
 		return billing.ListPage[*Invoice]{}, err
 	}
-	cut := pagination.Cut(rows, limit, func(r gen.BillingInvoice) any { return pagination.TimeID{At: r.CreatedAt, ID: r.ID} })
+	cut := pagination.Cut(rows, limit, func(r gen.BillingInvoice) any {
+		sortAt := r.CreatedAt
+		if r.DueAt != nil {
+			sortAt = *r.DueAt
+		}
+		return pagination.TimeID{At: sortAt, ID: r.ID}
+	})
 	items, err := s.attachLines(ctx, q, mid.UUID(), cut.Items)
 	if err != nil {
 		return billing.ListPage[*Invoice]{}, err

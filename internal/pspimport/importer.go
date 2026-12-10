@@ -308,6 +308,9 @@ func (im *Importer) Update(ctx context.Context, id billing.PSPImportID, p billin
 	if err != nil {
 		return nil, err
 	}
+	if row.Kind != "roster" {
+		return nil, apperr.Conflictf("book imports cannot be updated")
+	}
 	if p.Rules == nil {
 		return im.view(ctx, row)
 	}
@@ -330,6 +333,9 @@ func (im *Importer) Delete(ctx context.Context, id billing.PSPImportID) error {
 	row, err := im.row(ctx, id)
 	if err != nil {
 		return err
+	}
+	if row.Kind != "roster" {
+		return apperr.Conflictf("book imports cannot be deleted")
 	}
 	if busy(row.Status) {
 		return apperr.Conflictf("the import is %s; delete it when its job finishes", row.Status)
@@ -539,14 +545,22 @@ func (im *Importer) Fail(ctx context.Context, id billing.PSPImportID, step Step,
 }
 
 func (im *Importer) view(ctx context.Context, row gen.BillingImport) (*billing.PSPImport, error) {
+	status := billing.PSPImportStatus(row.Status)
+	appliedAt := row.AppliedAt
+	if row.Kind == "book" && row.Status == "landed" {
+		status = billing.PSPImportApplied
+		appliedAt = row.AsOf
+	}
 	out := &billing.PSPImport{ID: billing.PSPImportID(row.ID), PSP: billing.PSPID(pspOf(row)), Rail: billing.Rail(railOf(row)),
-		Status: billing.PSPImportStatus(row.Status), HistorySince: row.HistorySince, HistoryThrough: row.HistoryThrough, PulledAt: row.AsOf, AppliedAt: row.AppliedAt,
-		Error: row.Error, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, Counts: []billing.PSPImportCount{}}
+		Status: status, HistorySince: row.HistorySince, HistoryThrough: row.HistoryThrough, PulledAt: row.AsOf, AppliedAt: appliedAt,
+		Error: row.Error, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, Rules: []billing.PSPImportRule{}, Counts: []billing.PSPImportCount{}}
 	if row.ErrorCode != nil {
 		out.ErrorCode = new(billing.PSPImportErrorCode(*row.ErrorCode))
 	}
-	if err := json.Unmarshal(row.Rules, &out.Rules); err != nil {
-		return nil, err
+	if len(row.Rules) > 0 {
+		if err := json.Unmarshal(row.Rules, &out.Rules); err != nil {
+			return nil, err
+		}
 	}
 	counts, err := im.DB.Gen(ctx).CountPSPImportRecords(ctx, gen.CountPSPImportRecordsParams{MerchantID: row.MerchantID, ImportID: row.ID})
 	if err != nil {

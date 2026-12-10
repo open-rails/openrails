@@ -1459,7 +1459,7 @@ const listInvoicesByIDs = `-- name: ListInvoicesByIDs :many
 SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, collection_id, payment_id, reopens_payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, source_kind, source_key, subtotal, discount_amount, discount_id, discount_code_id, discount_snapshot, finalized_at, metadata, credited_amount, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, external_tax_transaction_id, external_tax_void_reversal_id, tax_address, tax_exempt, customer_tax_id, shipping_address, billing_address, shipping_option, shipping_amount, shipping_provider, tax_provider_key, tax_behavior, tax_valuation FROM billing.invoices
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
   AND (NOT $3::boolean OR NOT (origin = 'merchant' AND status = 'draft'))
-ORDER BY created_at DESC, id DESC
+ORDER BY COALESCE(due_at, created_at) DESC, id DESC
 `
 
 type ListInvoicesByIDsParams struct {
@@ -1579,8 +1579,8 @@ WHERE o.merchant_id = $1::uuid
         SELECT 1 FROM billing.invoice_lines l
         WHERE l.merchant_id = o.merchant_id AND l.invoice_id = o.id AND l.price_id = $8::uuid))
   AND ($9::timestamptz IS NULL
-       OR (o.created_at, o.id) < ($9::timestamptz, $10::uuid))
-ORDER BY o.created_at DESC, o.id DESC
+       OR (COALESCE(o.due_at, o.created_at), o.id) < ($9::timestamptz, $10::uuid))
+ORDER BY COALESCE(o.due_at, o.created_at) DESC, o.id DESC
 LIMIT $11::int
 `
 
@@ -1598,8 +1598,9 @@ type ListInvoicesPageParams struct {
 	RowLimit              int32
 }
 
-// One page of invoices, newest first; every filter is optional. price_id names
-// invoices with a line on that price; overdue_at the open ones due before it.
+// One page of invoices, newest first by due date (falling back to creation
+// date when undated); every filter is optional. price_id names invoices with a
+// line on that price; overdue_at the open ones due before it.
 func (q *Queries) ListInvoicesPage(ctx context.Context, arg ListInvoicesPageParams) ([]BillingInvoice, error) {
 	rows, err := q.db.Query(ctx, listInvoicesPage,
 		arg.MerchantID,

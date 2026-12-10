@@ -4,16 +4,26 @@ import * as React from "react"
 import { useNavigate } from "#orba/router"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
-import type { DunningPlanCase, SubscriptionDunning } from "#orck/wire"
+import type {
+  CustomerContact,
+  DunningPlanCase,
+  SubscriptionDunning,
+} from "#orck/wire"
 
 import { CursorPager } from "#orba/components/cursor-pager"
 import { DataTable } from "#orba/components/data-table"
 import { TypedConfirmDialog } from "#orba/components/typed-confirm-dialog"
+import { Badge } from "#orba/components/ui/badge"
 import { Button } from "#orba/components/ui/button"
 import type { AdminSubscription } from "#orba/lib/api/types"
 import { useAdminUpdates } from "#orba/lib/capabilities"
 import { useCursorPages } from "#orba/lib/cursor-pages"
-import { formatDate, formatNativeAmount, shortId } from "#orba/lib/format"
+import { formatDate, formatNativeAmount } from "#orba/lib/format"
+import { dunningPauseDescription, dunningPauseLabel } from "./dunning"
+
+type DunningPlanCaseRow = DunningPlanCase & {
+  customer_contact?: CustomerContact | null
+}
 
 // dunningAttempt is a case's progress: attempt k of n while OpenRails
 // retries, else what it waits for.
@@ -36,8 +46,9 @@ export function dunningAmountDue(d: SubscriptionDunning): string {
 // DunningSummary is one case in a line: attempt k of n, its next attempt and
 // the amount due.
 export function DunningSummary({ dunning }: { dunning: SubscriptionDunning }) {
-  const next =
-    !dunning.waiting_for_new_card && dunning.next_retry_at
+  const next = dunning.paused
+    ? ` · ${dunningPauseLabel(dunning.pause_reason)}`
+    : !dunning.waiting_for_new_card && dunning.next_retry_at
       ? ` · next ${formatDate(dunning.next_retry_at)}`
       : ""
   return (
@@ -132,15 +143,35 @@ export function DunningPage() {
     },
     {
       header: "Next attempt",
-      cell: ({ row }) => (
-        <span className="text-muted-foreground tabular-nums">
-          {formatDate(
-            row.original.dunning?.waiting_for_new_card
-              ? row.original.dunning.final_retry_at
-              : row.original.dunning?.next_retry_at
-          )}
-        </span>
-      ),
+      cell: ({ row }) => {
+        const d = row.original.dunning
+        const scheduledAt = d?.waiting_for_new_card
+          ? d.final_retry_at
+          : d?.next_retry_at
+        if (d?.paused) {
+          return (
+            <span className="inline-flex flex-wrap items-center gap-1.5 tabular-nums">
+              <Badge
+                variant="secondary"
+                className="bg-held-surface text-held"
+                data-testid="dunning-paused-badge"
+              >
+                {dunningPauseLabel(d.pause_reason)}
+              </Badge>
+              {scheduledAt && (
+                <span className="text-xs text-muted-foreground">
+                  {`Scheduled ${formatDate(scheduledAt)}`}
+                </span>
+              )}
+            </span>
+          )
+        }
+        return (
+          <span className="text-muted-foreground tabular-nums">
+            {formatDate(scheduledAt)}
+          </span>
+        )
+      },
     },
     {
       header: "Last decline",
@@ -164,10 +195,12 @@ export function DunningPage() {
     },
   ]
 
-  const planColumns: ColumnDef<DunningPlanCase, unknown>[] = [
+  const planColumns: ColumnDef<DunningPlanCaseRow, unknown>[] = [
     {
       header: "Customer",
-      cell: ({ row }) => shortId(row.original.customer_id, 13),
+      cell: ({ row }) => (
+        <CustomerName contact={row.original.customer_contact} />
+      ),
     },
     {
       header: "Last paid",
@@ -189,9 +222,20 @@ export function DunningPage() {
     },
   ]
 
+  const pausedRow = (data?.data ?? []).find((row) => row.dunning?.paused)
+
   return (
     <div className="flex flex-col gap-4">
       <h1 className="text-2xl font-semibold tracking-tight">Dunning</h1>
+      {pausedRow?.dunning?.paused && (
+        <p
+          role="status"
+          data-testid="dunning-paused-banner"
+          className="border-held/40 bg-held-surface text-held rounded-md border px-3 py-2 text-sm"
+        >
+          {dunningPauseDescription(pausedRow.dunning.pause_reason)}
+        </p>
+      )}
       <h2 className="text-lg font-medium">In dunning</h2>
       <DataTable
         columns={columns}

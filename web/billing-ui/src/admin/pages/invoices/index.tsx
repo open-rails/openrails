@@ -19,6 +19,7 @@ import {
   formatDate,
   formatDay,
   formatNativeAmount,
+  isPositiveDecimal,
 } from "#orba/lib/format"
 import { CustomerSearch } from "#orba/components/customer-search"
 import { CustomerName } from "#orba/components/customer-name"
@@ -35,9 +36,9 @@ const ORIGINS: Record<string, string> = {
 // picked customer's name for its chip.
 type Shown = InvoiceFilters & { customer?: string }
 
-// dueAt is when an invoice is owed: a usage invoice's or a renewal's due date.
+// dueAt is when an invoice is owed: its due date, or its usage/renewal due date.
 const dueAt = (invoice: Invoice) =>
-  invoice.usage?.due_at ?? invoice.renewal?.due_at ?? null
+  invoice.due_at ?? invoice.usage?.due_at ?? invoice.renewal?.due_at ?? null
 const columns: ColumnDef<Invoice, unknown>[] = [
   {
     header: "Invoice",
@@ -80,13 +81,12 @@ const columns: ColumnDef<Invoice, unknown>[] = [
   },
   {
     header: "Unpaid",
-    cell: ({ row }) =>
-      row.original.usage
-        ? formatNativeAmount(
-            row.original.usage.amount_due,
-            row.original.currency
-          )
-        : "—",
+    cell: ({ row }) => {
+      const unpaid = row.original.amount_due ?? row.original.usage?.amount_due
+      return unpaid && isPositiveDecimal(unpaid)
+        ? formatNativeAmount(unpaid, row.original.currency)
+        : "—"
+    },
   },
   { header: "Due", cell: ({ row }) => formatDate(dueAt(row.original)) },
   { header: "Created", cell: ({ row }) => formatDate(row.original.created_at) },

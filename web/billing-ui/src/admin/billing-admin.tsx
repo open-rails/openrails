@@ -160,7 +160,12 @@ function ProviderInstance(
   // seeded before any page asks (as hydration does), it is not read again.
   const { access } = props
   useMemo(() => {
-    if (access && activeMerchant.id && access.scope_id === activeMerchant.id)
+    if (
+      access &&
+      (!activeMerchant.id ||
+        !access.scope_id ||
+        access.scope_id === activeMerchant.id)
+    )
       queryClient.setQueryData(services.adminQueries.access().queryKey, access)
   }, [access, activeMerchant.id, queryClient, services])
   // A host's render that changes nothing here (a token refresh) re-renders no

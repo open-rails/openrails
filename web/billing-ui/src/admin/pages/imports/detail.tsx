@@ -34,6 +34,8 @@ import {
   ProgressText,
   RECORD_STATES,
   Superseded,
+  isBookImport,
+  pspKey,
   recordStates,
   ruleText,
   termsText,
@@ -61,6 +63,7 @@ function ImportDetail() {
     )
   if (!imp) return <p role="status">Loading…</p>
   const psp = psps.byId.get(imp.psp)
+  const book = isBookImport(imp)
   return (
     <div className="flex flex-col gap-5">
       <Link to="/ops/connections" className="text-sm underline">
@@ -69,8 +72,7 @@ function ImportDetail() {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex flex-col gap-1">
           <h1 className="flex items-center gap-2 text-xl font-semibold">
-            {"Import of "}
-            {psp?.key ?? imp.psp}
+            {book ? "Book import" : `Import of ${pspKey(psps.byId, imp.psp)}`}
             <StatusBadge status={imp.status} />
           </h1>
           <p className="text-sm text-muted-foreground">
@@ -78,13 +80,15 @@ function ImportDetail() {
             {formatDate(imp.created_at)}
             {imp.applied_at && (
               <>
-                {" · applied "}
+                {book ? " · landed " : " · applied "}
                 {formatDate(imp.applied_at)}
               </>
             )}
           </p>
         </div>
-        <ImportActions imp={imp} psp={psp} superseded={Boolean(newer)} />
+        {!book && (
+          <ImportActions imp={imp} psp={psp} superseded={Boolean(newer)} />
+        )}
       </div>
       {newer && <Superseded by={newer} />}
       <Progress imp={imp} />
@@ -142,21 +146,23 @@ function ImportDetail() {
         </CardContent>
       </Card>
       {psp && <Plans imp={imp} psp={psp} />}
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">Linking rules</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <ol className="list-decimal pl-5 text-sm">
-            {imp.rules.map((rule, i) => (
-              <li key={i}>{ruleText(rule)}</li>
-            ))}
-          </ol>
-          <p className="mt-2 text-xs text-muted-foreground">
-            A manual link wins over every rule.
-          </p>
-        </CardContent>
-      </Card>
+      {!book && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Linking rules</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <ol className="list-decimal pl-5 text-sm">
+              {imp.rules.map((rule, i) => (
+                <li key={i}>{ruleText(rule)}</li>
+              ))}
+            </ol>
+            <p className="mt-2 text-xs text-muted-foreground">
+              A manual link wins over every rule.
+            </p>
+          </CardContent>
+        </Card>
+      )}
     </div>
   )
 }

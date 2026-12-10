@@ -249,12 +249,19 @@ function PSPRow({
   const account = pspAccount(psp)
   const solanaHint = solanaPspCapabilityHint(psp, solanaRebillingArmed)
   const tokenizationHint = nmiTokenizationHint(psp)
+  const unarmedReason = takesNewPaymentsBlockedReason(psp)
   const blockedNewPaymentsReason = !psp.takes_new_payments
-    ? takesNewPaymentsBlockedReason(psp)
+    ? unarmedReason
     : undefined
   const blockedNewPaymentsTooltip = blockedNewPaymentsReason
     ? blockedNewPaymentsReason
     : undefined
+  const isUnarmed = psp.armed === false || psp.status !== "active"
+  const unarmedNewPaymentsWarning =
+    psp.takes_new_payments && (unarmedReason || isUnarmed)
+      ? (unarmedReason ??
+        "Not armed: new checkouts are blocked until credentials are configured.")
+      : undefined
 
   // New payments on or off: off, its subscriptions still renew, and refunds
   // and webhooks still work. Turning one off asks first.
@@ -501,20 +508,39 @@ function PSPRow({
         {psp.archived ? (
           <span className="text-sm text-muted-foreground">Off</span>
         ) : (
-          <div
-            className="inline-flex items-center gap-2"
-            title={blockedNewPaymentsTooltip}
-          >
-            <Switch
-              aria-label={`${psp.key} takes new payments`}
-              checked={psp.takes_new_payments}
-              disabled={!edits || busy || Boolean(blockedNewPaymentsTooltip)}
-              title={blockedNewPaymentsTooltip}
-              onCheckedChange={(on) => void setNewPayments(on)}
-            />
-            <span className="text-sm">
-              {psp.takes_new_payments ? "On" : "Off"}
-            </span>
+          <div className="grid gap-1">
+            <div
+              className="inline-flex items-center gap-2"
+              title={blockedNewPaymentsTooltip ?? unarmedNewPaymentsWarning}
+            >
+              <Switch
+                aria-label={`${psp.key} takes new payments`}
+                checked={psp.takes_new_payments}
+                disabled={!edits || busy || Boolean(blockedNewPaymentsTooltip)}
+                title={blockedNewPaymentsTooltip ?? unarmedNewPaymentsWarning}
+                onCheckedChange={(on) => void setNewPayments(on)}
+              />
+              <span className="text-sm">
+                {psp.takes_new_payments ? "On" : "Off"}
+              </span>
+              {unarmedNewPaymentsWarning && (
+                <Badge
+                  variant="secondary"
+                  className="bg-held-surface text-held"
+                  data-testid="psp-new-payments-blocked"
+                >
+                  Blocked
+                </Badge>
+              )}
+            </div>
+            {unarmedNewPaymentsWarning && (
+              <p
+                className="text-held max-w-52 text-xs whitespace-normal"
+                data-testid="psp-new-payments-warning"
+              >
+                {unarmedNewPaymentsWarning}
+              </p>
+            )}
           </div>
         )}
       </TableCell>

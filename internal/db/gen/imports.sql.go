@@ -285,7 +285,7 @@ func (q *Queries) GetLatestPSPImportRules(ctx context.Context, arg GetLatestPSPI
 }
 
 const getPSPImport = `-- name: GetPSPImport :one
-SELECT merchant_id, id, kind, psp_id, rail, status, as_of, imported, updated, skipped, blocked, rules, history_since, history_through, applied_at, apply_requested_by, error, error_code, created_at, updated_at FROM billing.imports WHERE merchant_id = $1::uuid AND id = $2::uuid AND kind = 'roster'
+SELECT merchant_id, id, kind, psp_id, rail, status, as_of, imported, updated, skipped, blocked, rules, history_since, history_through, applied_at, apply_requested_by, error, error_code, created_at, updated_at FROM billing.imports WHERE merchant_id = $1::uuid AND id = $2::uuid
 `
 
 type GetPSPImportParams struct {
@@ -807,7 +807,7 @@ func (q *Queries) ListPSPImportUnlandedSubscriptions(ctx context.Context, arg Li
 }
 
 const listPSPImportsByIDs = `-- name: ListPSPImportsByIDs :many
-SELECT merchant_id, id, kind, psp_id, rail, status, as_of, imported, updated, skipped, blocked, rules, history_since, history_through, applied_at, apply_requested_by, error, error_code, created_at, updated_at FROM billing.imports WHERE merchant_id = $1::uuid AND kind = 'roster' AND id = ANY($2::uuid[])
+SELECT merchant_id, id, kind, psp_id, rail, status, as_of, imported, updated, skipped, blocked, rules, history_since, history_through, applied_at, apply_requested_by, error, error_code, created_at, updated_at FROM billing.imports WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
 ORDER BY created_at DESC, id DESC
 `
 
@@ -859,7 +859,7 @@ func (q *Queries) ListPSPImportsByIDs(ctx context.Context, arg ListPSPImportsByI
 
 const listPSPImportsPage = `-- name: ListPSPImportsPage :many
 SELECT merchant_id, id, kind, psp_id, rail, status, as_of, imported, updated, skipped, blocked, rules, history_since, history_through, applied_at, apply_requested_by, error, error_code, created_at, updated_at FROM billing.imports
-WHERE merchant_id = $1::uuid AND kind = 'roster'
+WHERE merchant_id = $1::uuid
   AND ($2::uuid IS NULL OR psp_id = $2::uuid)
   AND ($3::timestamptz IS NULL OR (created_at, id) < ($3::timestamptz, $4::uuid))
 ORDER BY created_at DESC, id DESC
@@ -874,7 +874,7 @@ type ListPSPImportsPageParams struct {
 	RowLimit   int32
 }
 
-// The merchant's roster imports, newest first.
+// The merchant's roster and book imports, newest first.
 func (q *Queries) ListPSPImportsPage(ctx context.Context, arg ListPSPImportsPageParams) ([]BillingImport, error) {
 	rows, err := q.db.Query(ctx, listPSPImportsPage,
 		arg.MerchantID,

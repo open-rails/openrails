@@ -59,7 +59,7 @@ func ListProviderReads(r *httprequest.Request) {
 		if p.Status == billing.PSPStatusArchived {
 			continue
 		}
-		read, err := providerRead(ctx, q, r.State.Rails, id.UUID(), p, progress[p.ID.UUID()], now)
+		read, err := providerRead(ctx, q, r.State.Rails, id.UUID(), redactPSPWebhookSecretValues(p), progress[p.ID.UUID()], now)
 		if err != nil {
 			r.InternalError("list provider reads", err)
 			return
@@ -101,10 +101,22 @@ func providerRead(ctx context.Context, q *gen.Queries, reg *rails.Registry, merc
 	return out, nil
 }
 
-// readable reports whether OpenRails reads rail's subscriptions and
-// transactions at the provider via a registered ReaderProvider capability.
+// readable reports whether OpenRails reads rail's subscriptions or history at
+// the provider via a registered ReaderProvider or HistoryProvider capability.
 func readable(reg *rails.Registry, rail billing.Rail) bool {
-	_, ok := rails.As[reconcile.ReaderProvider](reg, models.Rail(rail))
+	if _, ok := rails.As[reconcile.ReaderProvider](reg, models.Rail(rail)); ok {
+		return true
+	}
+	if _, ok := rails.As[reconcile.HistoryProvider](reg, models.Rail(rail)); ok {
+		return true
+	}
+	return false
+}
+
+// transactionsReadable reports whether OpenRails reads date-windowed
+// transactions at the provider via a registered TransactionsProvider.
+func transactionsReadable(reg *rails.Registry, rail billing.Rail) bool {
+	_, ok := rails.As[reconcile.TransactionsProvider](reg, models.Rail(rail))
 	return ok
 }
 
@@ -153,6 +165,9 @@ func CreateProviderRead(r *httprequest.Request) {
 		return
 	case window && (req.From == nil || req.To == nil):
 		r.APIError(api.Coded(billing.CodeInvalidParam, "a window needs both from and to").WithParam("from"))
+		return
+	case window && !transactionsReadable(r.State.Rails, billing.Rail(scope.Rail)):
+		r.APIError(api.Coded(billing.CodeInvalidParam, "OpenRails does not read transaction windows for this provider yet").WithParam("from"))
 		return
 	case window && (!req.From.Before(*req.To) || req.From.After(now)):
 		r.APIError(api.Coded(billing.CodeInvalidParam, "from must be before to, and not in the future").WithParam("from"))
