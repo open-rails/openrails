@@ -487,11 +487,14 @@ SELECT clock_timestamp()::timestamptz AS observed_from;
 
 -- name: ListClearedItems :many
 -- Select open items a merchant-wide converge no longer reports (keep = type
--- || chr(31) || key) of the standing it reports in full: patterns of type ||
--- chr(31) || its incidents' subject (LIKE). One another pass saw after this
--- one began to look stays: an overlapping pass that scanned earlier never
--- clears what a later one found. customer_id, given, narrows them to one
--- customer's.
+-- || chr(31) || subject || chr(31) || key) of the standing it reports in full:
+-- patterns of type || chr(31) || its incidents' subject (LIKE). Including the
+-- incident's subject ensures that when a finding moves to a different incident
+-- subject while keeping the same item key (e.g. a duplicate-billing winner
+-- flip), the prior incident's item is cleared rather than kept open alongside
+-- the new one. One another pass saw after this one began to look stays: an
+-- overlapping pass that scanned earlier never clears what a later one found.
+-- customer_id, given, narrows them to one customer's.
 SELECT i.* FROM billing.incident_items i
 JOIN billing.incidents n ON n.id = i.incident_id
  WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid
@@ -499,7 +502,7 @@ JOIN billing.incidents n ON n.id = i.incident_id
    AND i.cleared_at IS NULL
    AND (sqlc.narg(customer_id)::text IS NULL OR i.body->'local'->>'customer_id' = sqlc.narg(customer_id)::text)
    AND i.last_seen_at < sqlc.arg(observed_from)::timestamptz
-   AND NOT ((i.type || chr(31) || i.key) = ANY(sqlc.arg(keep)::text[]));
+   AND NOT ((i.type || chr(31) || n.subject || chr(31) || i.key) = ANY(sqlc.arg(keep)::text[]));
 
 -- CROSS-MERCHANT: the merchants whose health incidents may have changed since
 -- the last hourly pass: health incidents still open, engine renewals past

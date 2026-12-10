@@ -338,7 +338,7 @@ func (e *ConvergeEngine) resolveCleared(ctx context.Context, q *gen.Queries, sco
 	}
 	keep := make([]string, 0, len(reported))
 	for _, f := range reported {
-		keep = append(keep, f.Kind.Type+findingKeySep+f.SubjectKey)
+		keep = append(keep, f.Kind.Type+findingKeySep+f.Kind.Subject+f.Detail+findingKeySep+f.SubjectKey)
 	}
 	var customer *string
 	if scope.Customer != nil {
@@ -356,7 +356,7 @@ func (e *ConvergeEngine) resolveCleared(ctx context.Context, q *gen.Queries, sco
 	return nil
 }
 
-// findingKeySep joins an item's type and key (ListClearedItems).
+// findingKeySep joins an item's type, subject and key (ListClearedItems).
 const findingKeySep = "\x1f"
 
 // remediate decides a finding's ledger status and applies its repair. Local

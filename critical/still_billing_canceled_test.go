@@ -1028,4 +1028,97 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 		require.Equal(t, false, staleCharges[0].(map[string]any)["refundable"])
 		require.Equal(t, []int64{0}, refundedCents(c.p.core, staleSales), "40-day-old charge is untouched")
 	})
+
+	t.Run("OR-J15-S326/winner-flip-clears-prior-still-billing-duplicate-incident", func(t *testing.T) {
+		c := newClaimWorld(t)
+		price19, _ := newMonthlyNMIPrices(t, c)
+		psp := nmiPSPID(t, c)
+		mid := c.a.alpha.MerchantID()
+
+		cust := billing.CustomerID(uuid.New())
+		vaultOld := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "1111"})
+		vaultNew := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "2222"})
+		oldStart := c.now.Add(-90 * claimDay)
+		oldEnded := c.now.Add(-60 * claimDay)
+		newStart := c.now.Add(-45 * claimDay)
+
+		oldSched := c.p.core.AddSchedule(nmimock.Schedule{
+			Vault: vaultOld, Plan: "monthly-19", Amount: "19.00", Months: 1,
+			Created: oldStart, NextBilling: c.now.Add(15 * claimDay), Order: "flip-old-" + vaultOld,
+		})
+		newSched := c.p.core.AddSchedule(nmimock.Schedule{
+			Vault: vaultNew, Plan: "monthly-19", Amount: "19.00", Months: 1,
+			Created: newStart, NextBilling: c.now.Add(20 * claimDay), Order: "flip-new-" + vaultNew,
+		})
+
+		res := c.post(t, billing.DeclaredBilling{
+			Customers: []billing.DeclaredCustomer{{Customer: cust}},
+			PaymentMethods: []billing.DeclaredPaymentMethod{
+				{SourceID: "pm-flip-old", Customer: cust, Rail: "nmi", RailCustomerRef: vaultOld},
+				{SourceID: "pm-flip-new", Customer: cust, Rail: "nmi", RailCustomerRef: vaultNew},
+			},
+			Subscriptions: []billing.DeclaredSubscription{
+				{SourceID: "flip-old", Customer: cust, Price: price19, Rail: "nmi", RailSubscriptionID: oldSched, StartedAt: &oldStart, End: &billing.DeclaredEnd{At: oldEnded}},
+				{SourceID: "flip-new", Customer: cust, Price: price19, Rail: "nmi", RailSubscriptionID: newSched, StartedAt: &newStart},
+			},
+		})
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+
+		oldSub := subIDBySchedule(t, c, oldSched)
+		newSub := subIDBySchedule(t, c, newSched)
+
+		// Pass 1: both schedules are live at NMI with zero observed charges yet.
+		// Winner falls back to older started_at (oldSub), raising still_billing_canceled:<newSub>.
+		require.NoError(t, c.p.persist(t.Context()))
+		verifier := worldVerifier(c.a.world)
+		drainReads(t, verifier, mid, psp.UUID())
+		fleet := quietFleet(t, c.a.world)
+		_, err := fleet.Insert(t.Context(), jobargs.CustomerConvergeArgs{MerchantID: mid.UUID(), CustomerID: cust.UUID()}, nil)
+		require.NoError(t, err)
+		settle(t, fleet, "openrails.customer_converge")
+
+		pass1 := incidentsOf(t, c.a.alpha, incidents.DriftDuplicateBilling, stillBillingSubjectPrefix, "")
+		require.Len(t, pass1, 1)
+		require.Equal(t, stillBillingSubjectPrefix+newSub.UUID().String(), pass1[0].Subject)
+
+		// Pass 2: a recent settled charge lands on newSched while oldSched remains dead.
+		// Winner flips to newSub (HasRecentCharge = true), raising still_billing_canceled:<oldSub>
+		// with the same symmetric duplicate item key; the prior incident must auto-clear.
+		p19Obj, err := invoke[*billing.Price](t.Context(), c.a.alpha, "GetPrice", price19)
+		require.NoError(t, err)
+		productID := p19Obj.ProductID.UUID()
+		var priceID uuid.UUID
+		require.NoError(t, c.a.pool.QueryRow(t.Context(),
+			"SELECT id FROM "+pgx.Identifier{c.a.schema, "prices"}.Sanitize()+" WHERE merchant_id = $1 AND key = $2",
+			mid.UUID(), p19Obj.Key).Scan(&priceID))
+		chargeAt := c.now.Add(-5 * claimDay)
+		newSubUUID := newSub.UUID()
+		recordBill(t, c.a.world, observed.Bill{
+			PSPID: psp.UUID(), CustomerID: cust.UUID(), SubscriptionID: &newSubUUID, Owner: observed.OwnerNMISchedule, Kind: "renewal",
+			SourceKind: observed.SourceHistory, SourceKey: "txn-flip-new-5d", ProviderReference: newSched, Currency: "USD", Total: 19_000_000,
+			PeriodStart: chargeAt, PeriodEnd: chargeAt.Add(30 * claimDay), DueAt: chargeAt,
+			Lines: []observed.Line{{PriceID: &priceID, ProductID: &productID, Description: "Plan", Quantity: ptr(1), UnitAmount: 19_000_000, Amount: 19_000_000, BillingIntervalHours: ptr(720)}},
+			Payment: &gen.BillingPayment{CustomerID: cust.UUID(), SubscriptionID: &newSubUUID, Rail: new(string(models.RailNMI)), TransactionID: "txn-flip-new-5d",
+				Amount: 19_000_000, Currency: "USD", OccurredAt: chargeAt},
+			Settled: true, SettlementSource: "cash",
+		}, c.now)
+		_, err = fleet.Insert(t.Context(), jobargs.CustomerConvergeArgs{MerchantID: mid.UUID(), CustomerID: cust.UUID()}, nil)
+		require.NoError(t, err)
+		settle(t, fleet, "openrails.customer_converge")
+
+		pass2 := incidentsOf(t, c.a.alpha, incidents.DriftDuplicateBilling, stillBillingSubjectPrefix, "")
+		require.Len(t, pass2, 1, "winner flip must auto-clear the prior swapped duplicate incident")
+		require.Equal(t, stillBillingSubjectPrefix+oldSub.UUID().String(), pass2[0].Subject)
+
+		items, err := invoke[*billing.ListPage[billing.IncidentItem]](t.Context(), c.a.alpha, "ListIncidentItems", pass2[0].ID, billing.IncidentItemListParams{})
+		require.NoError(t, err)
+		require.Len(t, items.Items, 1)
+		local := items.Items[0].Body["local"].(map[string]any)
+		require.Equal(t, oldSub.String(), local["subscription_id"])
+		require.Equal(t, newSub.String(), local["kept_subscription_id"])
+		require.Equal(t, "cancel_provider_schedule", local["recommended_action"])
+
+		// Prior incident must be resolved, not left open as a swapped twin.
+		require.Empty(t, incidentsOf(t, c.a.alpha, incidents.DriftDuplicateBilling, stillBillingSubjectPrefix+newSub.UUID().String(), ""))
+	})
 }
