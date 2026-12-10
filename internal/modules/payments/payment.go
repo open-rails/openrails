@@ -212,9 +212,14 @@ func (s *PaymentService) recordRefund(ctx context.Context, originalPaymentID uui
 			return err
 		}
 		if reversalKind == ReversalChargeback {
-			// A refund that has not left yet never will: the chargeback
-			// returns the money.
-			if _, err := transactionDB.Gen(ctx).ReleaseUnsentRefundReservations(ctx, gen.ReleaseUnsentRefundReservationsParams{MerchantID: mid.UUID(), PaymentID: originalPaymentID}); err != nil {
+			// Refunds that have not left yet are released, newest first, as
+			// far as the chargeback needs room; the rest are still sent.
+			if _, err := transactionDB.Gen(ctx).ReleaseUnsentRefundReservations(ctx, gen.ReleaseUnsentRefundReservationsParams{
+				MerchantID:              mid.UUID(),
+				PaymentID:               originalPaymentID,
+				ChargebackAmount:        amount,
+				ChargebackTransactionID: refundTransactionID,
+			}); err != nil {
 				return fmt.Errorf("release unsent refunds of a charged-back payment: %w", err)
 			}
 		}

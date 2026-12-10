@@ -1165,28 +1165,60 @@ func (q *Queries) RecordRefundProviderReceipt(ctx context.Context, arg RecordRef
 }
 
 const releaseUnsentRefundReservations = `-- name: ReleaseUnsentRefundReservations :many
+WITH unsent AS (
+  SELECT r.id,
+         COALESCE(sum(-r.amount) OVER (
+           ORDER BY r.created_at DESC, r.id DESC
+           ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+         ), 0)::bigint AS newer_amount
+  FROM billing.payments r
+  WHERE r.merchant_id = $1::uuid AND r.refunded_payment_id = $2::uuid
+    AND r.reversal_kind = 'refund' AND r.status = 'pending' AND r.deleted_at IS NULL
+    AND EXISTS (
+      SELECT 1 FROM billing.actions i
+      WHERE i.merchant_id = r.merchant_id AND i.payment_id = r.refunded_payment_id
+        AND i.intent_type = 'refund'
+        AND i.payload->>'reservation_id' = r.id::text
+        AND NOT (COALESCE(i.result_evidence, '{}'::jsonb) ? 'refund_sent_at'))
+),
+excess AS (
+  SELECT ($3::bigint + GREATEST(COALESCE((
+    SELECT sum(-p.amount)::bigint
+    FROM billing.payments p
+    WHERE p.merchant_id = c.merchant_id AND p.refunded_payment_id = c.id
+      AND p.deleted_at IS NULL AND COALESCE(p.status, '') <> 'failed'
+      AND NOT (COALESCE(p.reversal_kind, '') = 'chargeback' AND p.transaction_id = $4::text)
+  ), 0), 0) - c.amount)::bigint AS amount
+  FROM billing.payments c
+  WHERE c.merchant_id = $1::uuid AND c.id = $2::uuid
+    AND c.deleted_at IS NULL
+)
 UPDATE billing.payments r SET status = 'failed'
-WHERE r.merchant_id = $1::uuid AND r.refunded_payment_id = $2::uuid
-  AND r.reversal_kind = 'refund' AND r.status = 'pending' AND r.deleted_at IS NULL
-  AND EXISTS (
-    SELECT 1 FROM billing.actions i
-    WHERE i.merchant_id = r.merchant_id AND i.payment_id = r.refunded_payment_id
-      AND i.intent_type = 'refund'
-      AND i.payload->>'reservation_id' = r.id::text
-      AND NOT (COALESCE(i.result_evidence, '{}'::jsonb) ? 'refund_sent_at'))
+FROM unsent u, excess e
+WHERE r.merchant_id = $1::uuid AND r.id = u.id
+  AND u.newer_amount < e.amount
 RETURNING r.id
 `
 
 type ReleaseUnsentRefundReservationsParams struct {
-	MerchantID uuid.UUID
-	PaymentID  uuid.UUID
+	MerchantID              uuid.UUID
+	PaymentID               uuid.UUID
+	ChargebackAmount        int64
+	ChargebackTransactionID string
 }
 
 // A chargeback decides its charge: OpenRails' refunds of it that never left
-// for their provider (no refund_sent_at fence) are released, so the
-// chargeback books and they are never sent. Call under LockPaymentForRefund.
+// for their provider (no refund_sent_at fence) are released, newest first, as
+// far as the chargeback needs room beside its other reversals; the rest are
+// still sent. A booked chargeback's replay releases nothing more. Call under
+// LockPaymentForRefund.
 func (q *Queries) ReleaseUnsentRefundReservations(ctx context.Context, arg ReleaseUnsentRefundReservationsParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, releaseUnsentRefundReservations, arg.MerchantID, arg.PaymentID)
+	rows, err := q.db.Query(ctx, releaseUnsentRefundReservations,
+		arg.MerchantID,
+		arg.PaymentID,
+		arg.ChargebackAmount,
+		arg.ChargebackTransactionID,
+	)
 	if err != nil {
 		return nil, err
 	}
