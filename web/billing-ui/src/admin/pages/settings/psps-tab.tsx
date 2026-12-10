@@ -21,6 +21,7 @@ import {
   TableRow,
 } from "#orba/components/ui/table"
 import { ApiError } from "#orba/lib/api/client"
+import { useRevisionSafeError } from "#orba/lib/revision"
 import {
   useMerchantConfigEdits,
   useSolanaRebillingArmed,
@@ -229,13 +230,9 @@ function PSPRow({
   outboundIPsSource?: "configured" | "detected"
   solanaRebillingArmed: boolean | undefined
 }) {
-  const {
-    toast,
-    toastApiError,
-    toastStaleEdit,
-    adminMutations,
-    selectedMerchant,
-  } = useAdminServices()
+  const { toast, toastApiError, adminMutations, selectedMerchant } =
+    useAdminServices()
+  const handleMutationError = useRevisionSafeError()
 
   const queryClient = useQueryClient()
   const updatePSP = useMutation(adminMutations.updatePSP(queryClient))
@@ -283,11 +280,10 @@ function PSPRow({
           : `${psp.key} takes no new payments`
       )
     } catch (err) {
-      if (err instanceof ApiError && err.revisionMismatch) {
-        toastStaleEdit(`PSP ${psp.key}`)
-        return
-      }
-      toastApiError(err, "Change new payments")
+      handleMutationError(err, {
+        subject: `PSP ${psp.key}`,
+        action: "Change new payments",
+      })
     }
   }
 
@@ -322,11 +318,10 @@ function PSPRow({
         else toastApiError(err, "Archive PSP")
         return
       }
-      if (err instanceof ApiError && err.revisionMismatch) {
-        toastStaleEdit(`PSP ${psp.key}`)
-        return
-      }
-      toastApiError(err, "Archive PSP")
+      handleMutationError(err, {
+        subject: `PSP ${psp.key}`,
+        action: "Archive PSP",
+      })
     }
   }
 
@@ -344,11 +339,10 @@ function PSPRow({
       await updatePSP.mutateAsync(req.mutation)
       toast.success("PSP unarchived")
     } catch (err) {
-      if (err instanceof ApiError && err.revisionMismatch) {
-        toastStaleEdit(`PSP ${psp.key}`)
-        return
-      }
-      toastApiError(err, "Unarchive PSP")
+      handleMutationError(err, {
+        subject: `PSP ${psp.key}`,
+        action: "Unarchive PSP",
+      })
     }
   }
 

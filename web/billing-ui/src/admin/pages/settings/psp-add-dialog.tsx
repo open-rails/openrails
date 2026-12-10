@@ -4,6 +4,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query"
 import type { CardVault, PSP, RailDefinition } from "#orck/wire"
 import { useAdminServices } from "#orba/context"
 import { useAdminUI } from "#orba/ui-context"
+import { FormField } from "#orba/components/form-field"
 import { FormFieldErrors } from "#orba/components/form-field-errors"
 import { Button } from "#orba/components/ui/button"
 import {
@@ -23,7 +24,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "#orba/components/ui/select"
-import { ApiError } from "#orba/lib/api/client"
+import { isRevisionMismatch } from "#orba/lib/revision"
 import { DIALOG_FORM } from "#orba/lib/dialog-width"
 import { credentialLabel } from "#orba/lib/psp-words"
 import {
@@ -52,7 +53,6 @@ import {
   CCBillWebhookTokenControl,
   PSPCardVaultSelectField,
   PSPCredentialInputs,
-  PSPField,
   PSPSettingFields,
 } from "./psp-fields"
 import { usePSPWebhookSecretActions } from "./use-psp-webhook-secret-actions"
@@ -416,7 +416,7 @@ export function AddPSPDialog({
       resetAndClose()
     } catch (err) {
       if (openSessionRef.current !== session) return
-      if (err instanceof ApiError && err.revisionMismatch) {
+      if (isRevisionMismatch(err)) {
         const nextRevision = err.metadata?.revision
         if (typeof nextRevision === "number") {
           void queryClient.invalidateQueries({
@@ -537,7 +537,7 @@ export function AddPSPDialog({
                   }}
                 >
                   {(field) => (
-                    <PSPField
+                    <FormField
                       label="Payment rail"
                       id={"pv-rail"}
                       info={
@@ -601,7 +601,7 @@ export function AddPSPDialog({
                         </SelectContent>
                       </Select>
                       <FormFieldErrors errors={field.state.meta.errors} />
-                    </PSPField>
+                    </FormField>
                   )}
                 </form.Field>
                 <form.Subscribe selector={(state) => state.values.rail}>
@@ -621,7 +621,7 @@ export function AddPSPDialog({
                         }}
                       >
                         {(field) => (
-                          <PSPField
+                          <FormField
                             label="Environment"
                             id={"pv-environment"}
                             hint="Whether this PSP moves real money. It is checked with the provider before the PSP is used."
@@ -684,7 +684,7 @@ export function AddPSPDialog({
                               </SelectContent>
                             </Select>
                             <FormFieldErrors errors={field.state.meta.errors} />
-                          </PSPField>
+                          </FormField>
                         )}
                       </form.Field>
                     )
@@ -702,7 +702,7 @@ export function AddPSPDialog({
                   }}
                 >
                   {(field) => (
-                    <PSPField
+                    <FormField
                       label="Name"
                       id={"pv-key"}
                       hint="Your name for this PSP. Internal only; not displayed to customers."
@@ -725,7 +725,7 @@ export function AddPSPDialog({
                         aria-invalid={field.state.meta.errors.length > 0}
                       />
                       <FormFieldErrors errors={field.state.meta.errors} />
-                    </PSPField>
+                    </FormField>
                   )}
                 </form.Field>
                 <form.Subscribe selector={(state) => state.values.rail}>
@@ -738,7 +738,7 @@ export function AddPSPDialog({
                             ?.account_fields.map((name) => {
                               const infoText = ACCOUNT_FIELDS[name]?.info
                               return (
-                                <PSPField
+                                <FormField
                                   key={name}
                                   label={
                                     ACCOUNT_FIELDS[name]?.label ??
@@ -779,7 +779,7 @@ export function AddPSPDialog({
                                       immediately).
                                     </p>
                                   )}
-                                </PSPField>
+                                </FormField>
                               )
                             })}
                         </>

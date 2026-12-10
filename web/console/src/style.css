@@ -98,73 +98,22 @@ input {
   background: #202124;
 }
 
+/* Palette tokens (--card, --border, --primary, money states, etc.) come from
+   @openrails/billing-ui/admin/styles.css on .orba[data-orba-theme]. Keep only
+   the outer frame canvas and --destructive-foreground (not defined in .orba). */
 .console-shell {
-  --background: #fafafa;
-  --foreground: #202124;
-  --card: #ffffff;
-  --card-foreground: #202124;
-  --popover: #ffffff;
-  --popover-foreground: #202124;
-  --primary: #303134;
-  --primary-foreground: #ffffff;
-  --secondary: #eeeeef;
-  --secondary-foreground: #202124;
-  --muted: #f2f2f3;
-  --muted-foreground: #62646a;
-  --accent: #e7e7ea;
-  --accent-foreground: #202124;
-  --border: #d7d8db;
-  --input: #d7d8db;
-  --ring: #62646a;
-  --destructive: #b42318;
+  --background: oklch(0.987 0.003 248);
+  --foreground: oklch(0.19 0.018 248);
   --destructive-foreground: #ffffff;
-  --radius: 0.625rem;
-  --chart-1: #4373bd;
-  --chart-2: #358579;
-  --chart-3: #a9548a;
-  --chart-4: #a47c29;
-  --chart-5: #638a36;
-  --settled: #267b58;
-  --settled-surface: #e7f5ed;
-  --held: #8e671a;
-  --held-surface: #fcf3df;
-  --failed: #b42318;
-  --failed-surface: #feeeeb;
-  --refunded: #336ea8;
-  --refunded-surface: #eaf2fa;
   min-height: 100vh;
   background: var(--background);
   color: var(--foreground);
   color-scheme: light;
 }
 .console-shell[data-theme="dark"] {
-  --background: #16181c;
-  --foreground: #f0f1f3;
-  --card: #202328;
-  --card-foreground: #f0f1f3;
-  --popover: #202328;
-  --popover-foreground: #f0f1f3;
-  --primary: #e7e8eb;
-  --primary-foreground: #202124;
-  --secondary: #2b2e34;
-  --secondary-foreground: #f0f1f3;
-  --muted: #1c1f24;
-  --muted-foreground: #aeb3bc;
-  --accent: #32363e;
-  --accent-foreground: #f0f1f3;
-  --border: #444951;
-  --input: #444951;
-  --ring: #ced1d7;
-  --destructive: #f58d84;
-  --destructive-foreground: #16181c;
-  --settled: #79d4a8;
-  --settled-surface: #153d2d;
-  --held: #e5c479;
-  --held-surface: #42351b;
-  --failed: #f58d84;
-  --failed-surface: #482822;
-  --refunded: #83bbed;
-  --refunded-surface: #24374b;
+  --background: oklch(0.148 0.008 248);
+  --foreground: oklch(0.965 0.004 248);
+  --destructive-foreground: oklch(0.148 0.008 248);
   color-scheme: dark;
 }
 .console-section {
@@ -536,44 +485,9 @@ select {
   opacity: 0.6;
   cursor: not-allowed;
 }
-.deploy-secret-input {
-  position: relative;
-  display: flex;
-  align-items: center;
-  width: 100%;
-}
-.deploy-secret-input input {
-  width: 100%;
-  box-sizing: border-box;
+/* Preserve room for SecretInput's eye toggle over unlayered .deploy-field padding. */
+.deploy-field input[data-secret-input] {
   padding-right: 2.25rem;
-}
-.deploy-secret-input-toggle {
-  position: absolute;
-  inset: 1px 1px 1px auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 2.125rem;
-  padding: 0;
-  border: 0;
-  border-radius: 0 calc(0.5rem - 1px) calc(0.5rem - 1px) 0;
-  background: transparent;
-  color: var(--muted-foreground);
-  cursor: pointer;
-}
-.deploy-secret-input-toggle:hover:not(:disabled) {
-  color: var(--foreground);
-}
-.deploy-secret-input-toggle:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: -2px;
-}
-.deploy-secret-input-toggle:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-[data-secret-input="masked"] {
-  -webkit-text-security: disc;
 }
 .deploy-checkbox {
   display: inline-flex;

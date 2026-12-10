@@ -1,6 +1,7 @@
 import * as React from "react"
 import type { PSPCredential, SecretRing } from "#orck/wire"
 import { useAdminUI } from "#orba/ui-context"
+import { FormField } from "#orba/components/form-field"
 import { InfoPopover } from "#orba/components/info-popover"
 import { RotatingSecretList } from "#orba/components/rotating-secret-list"
 import { SecretInput } from "#orba/components/secret-input"
@@ -26,37 +27,6 @@ import {
   type CCBillSubaccountDraft,
 } from "./psp-model"
 
-// hint carries the invisible constraint: where a value comes from, or what
-// happens if it is left empty. Anything the control already says is left out.
-export function PSPField({
-  label,
-  id,
-  hint,
-  info,
-  children,
-}: {
-  label: string
-  id: string
-  hint?: string
-  info?: React.ReactNode
-  children: React.ReactNode
-}) {
-  const { id: adminId } = useAdminUI()
-
-  return (
-    <div className="grid gap-1.5">
-      <div className="flex items-center gap-1.5">
-        <Label htmlFor={adminId(id)}>{label}</Label>
-        {info ? <InfoPopover label={label}>{info}</InfoPopover> : null}
-      </div>
-      {hint ? (
-        <p className="text-[13px] text-muted-foreground">{hint}</p>
-      ) : null}
-      {children}
-    </div>
-  )
-}
-
 export function PSPSettingFields({
   idPrefix,
   fieldKeys,
@@ -79,7 +49,7 @@ export function PSPSettingFields({
         const info = meta?.info ? <p>{meta.info}</p> : undefined
         const fieldId = `${idPrefix}-${name}`
         return (
-          <PSPField
+          <FormField
             key={name}
             label={label}
             hint={hint}
@@ -98,7 +68,7 @@ export function PSPSettingFields({
                 })
               }
             />
-          </PSPField>
+          </FormField>
         )
       })}
     </div>
@@ -125,7 +95,7 @@ export function CCBillWebhookTokenControl({
 
   return (
     <div className="grid gap-2" data-testid="ccbill-webhook-token-section">
-      <PSPField
+      <FormField
         id="ccbill-webhook-token"
         label={credentialLabel("webhook_token")}
         info={<p>{CREDENTIAL_INFO.webhook_token}</p>}
@@ -174,7 +144,7 @@ export function CCBillWebhookTokenControl({
             </div>
           </div>
         )}
-      </PSPField>
+      </FormField>
     </div>
   )
 }
@@ -442,7 +412,7 @@ export function PSPCredentialInputs({
                 outboundIPsSource={outboundIPsSource}
               />
             )}
-            <PSPField
+            <FormField
               label={credentialLabel(name)}
               hint={hintText || undefined}
               info={infoText ? <p>{infoText}</p> : undefined}
@@ -511,7 +481,7 @@ export function PSPCredentialInputs({
                     : "Replacing this secret automatically keeps the previous one accepted for 24 hours."}
                 </p>
               )}
-            </PSPField>
+            </FormField>
           </React.Fragment>
         )
       })}
@@ -566,7 +536,7 @@ export function PSPCardVaultSelectField({
   const { id: adminId } = useAdminUI()
   if (!railSupportsCardVaultSelection(rail) || options.length === 0) return null
   return (
-    <PSPField
+    <FormField
       label="Card vault"
       id={id}
       hint={hint}
@@ -597,6 +567,6 @@ export function PSPCardVaultSelectField({
           {singleVaultOptionHint(rail)}
         </p>
       )}
-    </PSPField>
+    </FormField>
   )
 }

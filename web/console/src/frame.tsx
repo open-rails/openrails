@@ -82,7 +82,7 @@ export function ConsoleLoading() {
         navigation={navigation}
         sections={[]}
         loading
-        appearance={BILLING_APPEARANCE}
+        appearance={{ theme: "light" }}
       >
         <PageLoading />
       </AdminShell>

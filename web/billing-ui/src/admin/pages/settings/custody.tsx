@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useAdminServices } from "#orba/context"
 import { useAdminUI } from "#orba/ui-context"
 import { useMerchantConfigEdits } from "#orba/lib/capabilities"
+import { FormField } from "#orba/components/form-field"
 import { InfoPopover } from "#orba/components/info-popover"
 import { Badge } from "#orba/components/ui/badge"
 import { Button } from "#orba/components/ui/button"
@@ -28,7 +29,7 @@ import {
   TableRow,
 } from "#orba/components/ui/table"
 import { DIALOG_FORM } from "#orba/lib/dialog-width"
-import { ApiError } from "#orba/lib/api/client"
+import { useRevisionSafeError } from "#orba/lib/revision"
 import { errorText } from "#orba/lib/error-text"
 import { formatDate } from "#orba/lib/format"
 import {
@@ -389,34 +390,6 @@ export function CustodySettings({
   )
 }
 
-function VaultField({
-  label,
-  id,
-  hint,
-  info,
-  children,
-}: {
-  label: string
-  id: string
-  hint?: string
-  info?: React.ReactNode
-  children: React.ReactNode
-}) {
-  const { id: adminId } = useAdminUI()
-  return (
-    <div className="grid gap-1.5">
-      <div className="flex items-center gap-1.5">
-        <Label htmlFor={adminId(id)}>{label}</Label>
-        {info ? <InfoPopover label={label}>{info}</InfoPopover> : null}
-      </div>
-      {hint ? (
-        <p className="text-[13px] text-muted-foreground">{hint}</p>
-      ) : null}
-      {children}
-    </div>
-  )
-}
-
 function readExtraSettings(
   kind: VaultKind,
   settings: Record<string, unknown> | null | undefined
@@ -523,6 +496,7 @@ function CustodianDialog({
     }
   }
 
+  const handleMutationError = useRevisionSafeError()
   const mutation = useMutation({
     mutationFn: async () => {
       if (merchant !== services.selectedMerchant())
@@ -581,14 +555,11 @@ function CustodianDialog({
       close()
     },
     onError: (error) => {
-      if (error instanceof ApiError && error.revisionMismatch) {
-        services.toastStaleEdit(
-          current ? `Card vault ${current.key}` : "Card vault"
-        )
-        close()
-        return
-      }
-      services.toastApiError(error, "Save vault")
+      handleMutationError(error, {
+        subject: current ? `Card vault ${current.key}` : "Card vault",
+        action: "Save vault",
+        onRevisionMismatch: close,
+      })
     },
   })
 
@@ -631,7 +602,7 @@ function CustodianDialog({
             </section>
           ) : (
             <>
-              <VaultField
+              <FormField
                 label="Vault provider"
                 id="vault-kind"
                 info={
@@ -670,8 +641,8 @@ function CustodianDialog({
                     and appear automatically once wired by your operator.
                   </p>
                 )}
-              </VaultField>
-              <VaultField
+              </FormField>
+              <FormField
                 label="Vault key"
                 id="vault-key"
                 hint="Lowercase letters, digits, - or _. Internal identifier; cannot be renamed later."
@@ -693,8 +664,8 @@ function CustodianDialog({
                   value={vaultKey}
                   onChange={(e) => setVaultKey(e.target.value.toLowerCase())}
                 />
-              </VaultField>
-              <VaultField
+              </FormField>
+              <FormField
                 label="Environment"
                 id="vault-environment"
                 info={
@@ -720,8 +691,8 @@ function CustodianDialog({
                     </option>
                   ))}
                 </select>
-              </VaultField>
-              <VaultField
+              </FormField>
+              <FormField
                 label={meta.accountLabel}
                 id="vault-account-id"
                 hint={meta.accountHint}
@@ -735,10 +706,10 @@ function CustodianDialog({
                   value={accountId}
                   onChange={(e) => setAccountId(e.target.value)}
                 />
-              </VaultField>
+              </FormField>
             </>
           )}
-          <VaultField
+          <FormField
             label={meta.publicKeyLabel}
             id="vault-public-key"
             info={<p>{meta.publicKeyInfo}</p>}
@@ -751,9 +722,9 @@ function CustodianDialog({
               value={publicKey}
               onChange={(e) => setPublicKey(e.target.value)}
             />
-          </VaultField>
+          </FormField>
           {meta.extraStringSettings.map((setting) => (
-            <VaultField
+            <FormField
               key={setting.key}
               label={setting.label}
               id={`vault-setting-${setting.key}`}
@@ -773,9 +744,9 @@ function CustodianDialog({
                   }))
                 }
               />
-            </VaultField>
+            </FormField>
           ))}
-          <VaultField
+          <FormField
             label={meta.privateKeyLabel}
             id="vault-private-key"
             info={<p>{meta.privateKeyInfo}</p>}
@@ -798,7 +769,7 @@ function CustodianDialog({
             <p className="text-xs text-muted-foreground">
               {meta.privateKeyHint}
             </p>
-          </VaultField>
+          </FormField>
           {(meta.supportsNetworkTokens || meta.supportsAccountUpdater) && (
             <div className="grid gap-3 rounded-md border p-3">
               {meta.supportsNetworkTokens && (
@@ -857,7 +828,7 @@ function CustodianDialog({
                     />
                   </div>
                   {accountUpdater && (
-                    <VaultField
+                    <FormField
                       label="Account updater lookahead (days)"
                       id="vault-updater-lookahead"
                       hint="Optional: 1–120 days before renewal. Leave blank for the default of 14 days."
@@ -879,7 +850,7 @@ function CustodianDialog({
                         value={lookaheadDays}
                         onChange={(e) => setLookaheadDays(e.target.value)}
                       />
-                    </VaultField>
+                    </FormField>
                   )}
                 </>
               )}

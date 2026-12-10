@@ -5,6 +5,7 @@ import { useAdminUI } from "#orba/ui-context"
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
 import { useAdminServices } from "#orba/context"
+import { FormField } from "#orba/components/form-field"
 import { Button } from "#orba/components/ui/button"
 import { Input } from "#orba/components/ui/input"
 import { Label } from "#orba/components/ui/label"
@@ -179,23 +180,6 @@ function valuesIn(result: MetricsResult, dim: string): string[] {
   const i = result.columns.findIndex((c) => c.name === dim)
   if (i < 0) return []
   return [...new Set(result.rows.map((row) => String(row[i] ?? "")))]
-}
-
-function Field({
-  id,
-  label,
-  children,
-}: {
-  id: string
-  label: string
-  children: React.ReactNode
-}) {
-  return (
-    <div className="flex flex-col gap-1.5">
-      <Label htmlFor={id}>{label}</Label>
-      {children}
-    </div>
-  )
 }
 
 function Choice({
@@ -390,9 +374,9 @@ export function QueryBuilder({
     <div className="flex flex-col gap-3">
       <div className="grid gap-2 sm:grid-cols-2">
         {draft.measures.map((name, i) => (
-          <Field
+          <FormField
             key={i}
-            id={adminId(`measure-${i}`)}
+            htmlFor={adminId(`measure-${i}`)}
             label={i === 0 ? "Measure" : "And"}
           >
             <div className="flex gap-1">
@@ -419,7 +403,7 @@ export function QueryBuilder({
                 </Button>
               ) : null}
             </div>
-          </Field>
+          </FormField>
         ))}
       </div>
       {multiple && draft.measures.length < 4 ? (
@@ -477,9 +461,9 @@ export function QueryBuilder({
       <div className="grid gap-2 sm:grid-cols-2">
         {[0, 1].map((i) =>
           i <= draft.dims.length ? (
-            <Field
+            <FormField
               key={i}
-              id={adminId(`query-dim-${i}`)}
+              htmlFor={adminId(`query-dim-${i}`)}
               label={i === 0 ? "Split by" : "Then by"}
             >
               <Choice
@@ -488,12 +472,12 @@ export function QueryBuilder({
                 items={dimItems}
                 onChange={(dim) => setDim(i, dim)}
               />
-            </Field>
+            </FormField>
           ) : null
         )}
       </div>
       <div className="grid gap-2 sm:grid-cols-[12rem_1fr]">
-        <Field id={adminId("query-filter")} label="Only where">
+        <FormField htmlFor={adminId("query-filter")} label="Only where">
           <Choice
             id={adminId("query-filter")}
             value={draft.filter?.dim ?? NONE}
@@ -505,7 +489,7 @@ export function QueryBuilder({
               })
             }
           />
-        </Field>
+        </FormField>
         {draft.filter ? (
           options?.length ? (
             <div className="flex flex-wrap items-end gap-1">
@@ -541,8 +525,8 @@ export function QueryBuilder({
               })}
             </div>
           ) : (
-            <Field
-              id={adminId("query-filter-values")}
+            <FormField
+              htmlFor={adminId("query-filter-values")}
               label="Values, comma separated"
             >
               <Input
@@ -561,7 +545,7 @@ export function QueryBuilder({
                   })
                 }
               />
-            </Field>
+            </FormField>
           )
         ) : null}
       </div>

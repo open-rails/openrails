@@ -28,7 +28,7 @@ import { Input } from "#orba/components/ui/input"
 import { Label } from "#orba/components/ui/label"
 import { Skeleton } from "#orba/components/ui/skeleton"
 import { Switch } from "#orba/components/ui/switch"
-import { ApiError } from "#orba/lib/api/client"
+import { useRevisionSafeError } from "#orba/lib/revision"
 import {
   useMerchantConfig,
   useMerchantConfigEdits,
@@ -809,8 +809,8 @@ export function TaxProviderForm({
   onClose: () => void
   onPendingChange?: (pending: boolean) => void
 }) {
-  const { adminMutations, toast, toastApiError, toastStaleEdit } =
-    useAdminServices()
+  const { adminMutations, toast } = useAdminServices()
+  const handleMutationError = useRevisionSafeError()
   const { id: adminId } = useAdminUI()
   const queryClient = useQueryClient()
   const mutation = useMutation(adminMutations.setTaxProvider(queryClient))
@@ -920,14 +920,11 @@ export function TaxProviderForm({
       toast.success(isEdit ? "Tax provider updated" : "Tax provider configured")
       onClose()
     } catch (err) {
-      if (err instanceof ApiError && err.revisionMismatch) {
-        toastStaleEdit(
-          provider ? `Tax provider ${provider.key}` : "Tax provider"
-        )
-        onClose()
-        return
-      }
-      toastApiError(err, isEdit ? "Update tax provider" : "Add tax provider")
+      handleMutationError(err, {
+        subject: provider ? `Tax provider ${provider.key}` : "Tax provider",
+        action: isEdit ? "Update tax provider" : "Add tax provider",
+        onRevisionMismatch: onClose,
+      })
     }
   }
 

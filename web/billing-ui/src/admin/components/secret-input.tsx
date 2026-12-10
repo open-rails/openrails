@@ -17,6 +17,7 @@ const SecretInput = React.forwardRef<
   Omit<React.ComponentProps<"input">, "type">
 >(function SecretInput({ className, disabled, ...props }, ref) {
   const [revealed, setRevealed] = React.useState(false)
+  const label = revealed ? "Hide secret" : "Show secret"
 
   return (
     <div className="relative">
@@ -39,8 +40,9 @@ const SecretInput = React.forwardRef<
       <button
         type="button"
         disabled={disabled}
-        aria-label={revealed ? "Hide value" : "Show value"}
+        aria-label={label}
         aria-pressed={revealed}
+        title={label}
         data-testid="secret-input-toggle"
         onClick={() => setRevealed((prev) => !prev)}
         className="absolute inset-y-0 right-0 flex w-9 items-center justify-center rounded-r-md text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"

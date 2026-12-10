@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react"
-import { ConsoleSecretInput } from "../../components/secret-input"
+import { SecretInput } from "@openrails/billing-ui/admin"
 import {
   CAPTCHA_PROVIDERS,
   type DeploymentDrafts,
@@ -127,7 +127,7 @@ export function CaptchaSection({
                 {state.effective.captcha.secret_key_set ? "Set" : "Not set"}
               </span>
             </span>
-            <ConsoleSecretInput
+            <SecretInput
               aria-label="Captcha secret key"
               value={drafts.captchaSecretKey}
               disabled={!canEdit || locked || drafts.captchaClearSecret}
