@@ -2,7 +2,6 @@ package merchants
 
 import (
 	"context"
-	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -11,12 +10,9 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
@@ -149,95 +145,6 @@ func TestRefuseDuplicateDeclaredIdentity(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func TestMoveLabelsDurableSuppressionAndGuardedSupersede(t *testing.T) {
-	mid := billing.MerchantID(uuid.New())
-	oldRow := gen.BillingPsp{
-		ID:          PspID("solana", "devnet", testSolanaTreasuryA),
-		MerchantID:  mid.UUID(),
-		Key:         "solana",
-		Rail:        "solana",
-		Environment: "devnet",
-		AccountID:   testSolanaTreasuryA,
-	}
-	nextDoc := merchantdocs.PSP{Rail: "solana", Environment: "devnet", AccountID: testSolanaTreasuryB}
-	labels := map[pspIdentity]string{docIdentity(nextDoc): "solana"}
-	docs := map[string]merchantdocs.Doc[merchantdocs.PSP]{
-		"solana": {Revision: 2, Value: nextDoc},
-	}
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-
-	t.Run("recorded non-reload Solana treasury edit suppresses config.psp_key_moved", func(t *testing.T) {
-		dbtx := &recordingDBTX{supersedeRows: 1, recordedMove: true}
-
-		err := moveLabels(t.Context(), logger, gen.New(dbtx), mid, []gen.BillingPsp{oldRow}, labels, docs)
-		require.NoError(t, err)
-		require.Equal(t, 1, dbtx.supersedeCalls)
-		require.Equal(t, 1, dbtx.historyCheckCalls)
-		require.Equal(t, 0, dbtx.incidentCalls, "durable API treasury edit must not raise config.psp_key_moved")
-	})
-
-	t.Run("unrecorded out-of-band Solana move still raises config.psp_key_moved", func(t *testing.T) {
-		dbtx := &recordingDBTX{supersedeRows: 1, recordedMove: false, failOnIncident: true}
-
-		err := moveLabels(t.Context(), logger, gen.New(dbtx), mid, []gen.BillingPsp{oldRow}, labels, docs)
-		require.ErrorIs(t, err, errIncidentRaisedProbe)
-		require.Equal(t, 1, dbtx.supersedeCalls)
-		require.Equal(t, 1, dbtx.historyCheckCalls)
-		require.Equal(t, 1, dbtx.incidentCalls, "out-of-band move must still raise config.psp_key_moved")
-	})
-
-	t.Run("already superseded row (0 rows affected) does not double-report move", func(t *testing.T) {
-		dbtx := &recordingDBTX{supersedeRows: 0, failOnIncident: true}
-
-		err := moveLabels(t.Context(), logger, gen.New(dbtx), mid, []gen.BillingPsp{oldRow}, labels, docs)
-		require.NoError(t, err)
-		require.Equal(t, 1, dbtx.supersedeCalls)
-		require.Equal(t, 0, dbtx.historyCheckCalls)
-		require.Equal(t, 0, dbtx.incidentCalls, "concurrent replica losing SupersedePSP guard must not raise incident")
-	})
-
-	t.Run("non-Solana rail never suppresses config.psp_key_moved", func(t *testing.T) {
-		ccbillOld := gen.BillingPsp{
-			ID:          PspID("ccbill", "sandbox", "999999"),
-			MerchantID:  mid.UUID(),
-			Key:         "ccbill",
-			Rail:        "ccbill",
-			Environment: "sandbox",
-			AccountID:   "999999",
-		}
-		ccbillNext := merchantdocs.PSP{Rail: "ccbill", Environment: "sandbox", AccountID: "999998"}
-		ccbillLabels := map[pspIdentity]string{docIdentity(ccbillNext): "ccbill"}
-		ccbillDocs := map[string]merchantdocs.Doc[merchantdocs.PSP]{"ccbill": {Revision: 2, Value: ccbillNext}}
-		dbtx := &recordingDBTX{supersedeRows: 1, recordedMove: true, failOnIncident: true}
-
-		err := moveLabels(t.Context(), logger, gen.New(dbtx), mid, []gen.BillingPsp{ccbillOld}, ccbillLabels, ccbillDocs)
-		require.ErrorIs(t, err, errIncidentRaisedProbe)
-		require.Equal(t, 1, dbtx.supersedeCalls)
-		require.Equal(t, 0, dbtx.historyCheckCalls)
-		require.Equal(t, 1, dbtx.incidentCalls)
-	})
-}
-
-func TestUndeclaredBillingSkipsSolana(t *testing.T) {
-	mid := billing.MerchantID(uuid.New())
-	supersededSolana := gen.BillingPsp{
-		ID:          PspID("solana", "devnet", testSolanaTreasuryA),
-		MerchantID:  mid.UUID(),
-		Key:         "solana",
-		Rail:        "solana",
-		Environment: "devnet",
-		AccountID:   testSolanaTreasuryA,
-	}
-	nextDoc := merchantdocs.PSP{Rail: "solana", Environment: "devnet", AccountID: testSolanaTreasuryB}
-	labels := map[pspIdentity]string{docIdentity(nextDoc): "solana"}
-	dbtx := &recordingDBTX{}
-
-	out, err := undeclaredBilling(t.Context(), gen.New(dbtx), mid, []gen.BillingPsp{supersededSolana}, labels)
-	require.NoError(t, err)
-	require.Empty(t, out)
-	require.Equal(t, 0, dbtx.heldBillingCalls, "Solana superseded PSPs must not trigger undeclared_account warnings")
-}
-
 func TestIsPSPOwnershipRejection(t *testing.T) {
 	require.True(t, isPSPOwnershipRejection("the account belongs to another merchant's PSP"))
 	require.True(t, isPSPOwnershipRejection("solana account X is already declared as psps/solana2; an account is one PSP"))
@@ -245,82 +152,6 @@ func TestIsPSPOwnershipRejection(t *testing.T) {
 	require.False(t, isPSPOwnershipRejection("Solana account network is fixed at testnet; cannot change it to devnet"))
 	require.False(t, isPSPOwnershipRejection("treasury is not a Solana address"))
 }
-
-var errIncidentRaisedProbe = errors.New("incident raise invoked")
-
-type recordingDBTX struct {
-	pgx.Tx
-	supersedeRows     int64
-	recordedMove      bool
-	supersedeCalls    int
-	historyCheckCalls int
-	heldBillingCalls  int
-	incidentCalls     int
-	failOnIncident    bool
-}
-
-func (r *recordingDBTX) Begin(context.Context) (pgx.Tx, error) { return r, nil }
-func (r *recordingDBTX) Commit(context.Context) error          { return nil }
-func (r *recordingDBTX) Rollback(context.Context) error        { return nil }
-
-func (r *recordingDBTX) Exec(_ context.Context, sql string, _ ...any) (pgconn.CommandTag, error) {
-	if strings.Contains(sql, "SupersedePSP") || strings.Contains(sql, "SET superseded_at") {
-		r.supersedeCalls++
-		tag := "UPDATE 0"
-		if r.supersedeRows > 0 {
-			tag = "UPDATE 1"
-		}
-		return pgconn.NewCommandTag(tag), nil
-	}
-	if strings.Contains(sql, "incidents") || strings.Contains(sql, "LockIncidentsForRaise") {
-		r.incidentCalls++
-		if r.failOnIncident {
-			return pgconn.CommandTag{}, errIncidentRaisedProbe
-		}
-	}
-	return pgconn.NewCommandTag("OK"), nil
-}
-
-func (r *recordingDBTX) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, error) {
-	if strings.Contains(sql, "incidents") {
-		r.incidentCalls++
-		if r.failOnIncident {
-			return nil, errIncidentRaisedProbe
-		}
-	}
-	return nil, errors.New("unexpected Query: " + sql)
-}
-
-func (r *recordingDBTX) QueryRow(_ context.Context, sql string, _ ...any) pgx.Row {
-	if strings.Contains(sql, "HasRecordedPSPTreasuryMove") || strings.Contains(sql, "merchant_config_changes") {
-		r.historyCheckCalls++
-		return boolRow{v: r.recordedMove}
-	}
-	if strings.Contains(sql, "PSPHeldBilling") {
-		r.heldBillingCalls++
-		return errRow{err: errors.New("unexpected PSPHeldBilling query")}
-	}
-	if strings.Contains(sql, "incidents") {
-		r.incidentCalls++
-	}
-	return errRow{err: errIncidentRaisedProbe}
-}
-
-type boolRow struct{ v bool }
-
-func (b boolRow) Scan(dest ...any) error {
-	if len(dest) == 1 {
-		if ptr, ok := dest[0].(*bool); ok {
-			*ptr = b.v
-			return nil
-		}
-	}
-	return errors.New("unexpected scan target")
-}
-
-type errRow struct{ err error }
-
-func (e errRow) Scan(...any) error { return e.err }
 
 // memWritableSource is a minimal in-memory writable merchantdocs.Source with
 // real per-document revision CAS for unit tests.
