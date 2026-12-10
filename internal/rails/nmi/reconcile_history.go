@@ -344,7 +344,7 @@ func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscript
 	repo := subscriptions.NewSubscriptionRepo(d)
 	for _, id := range order {
 		c := byID[id]
-		if c == nil || unknown[strings.TrimSpace(c.raw.SubscriptionID)] != nil {
+		if c == nil || unknown[c.raw.RecurringScheduleID()] != nil {
 			continue
 		}
 		switch {
@@ -526,7 +526,7 @@ func operationOrderRef(order string) (uuid.UUID, bool) {
 func placeNMICharges(ctx context.Context, q *gen.Queries, client *nmiint.NMIClient, merchantID, psp uuid.UUID, byID map[string]*nmiCharge, order []string) (map[string][]string, map[string]uuid.UUID, error) {
 	var named, vaults []string
 	for _, c := range byID {
-		if s := strings.TrimSpace(c.raw.SubscriptionID); s != "" {
+		if s := c.raw.RecurringScheduleID(); s != "" {
 			named = append(named, s)
 		}
 		if v := c.raw.Vault(); v != "" {
@@ -577,7 +577,7 @@ func placeNMICharges(ctx context.Context, q *gen.Queries, client *nmiint.NMIClie
 			continue
 		}
 		c.customer = customerOf[c.raw.Vault()]
-		schedule := strings.TrimSpace(c.raw.SubscriptionID)
+		schedule := c.raw.RecurringScheduleID()
 		switch {
 		case schedule != "" && subOf[schedule] != uuid.Nil:
 			c.sub = subOf[schedule]
@@ -586,6 +586,9 @@ func placeNMICharges(ctx context.Context, q *gen.Queries, client *nmiint.NMIClie
 		case c.customer != uuid.Nil:
 			action, _ := c.raw.Authorization()
 			chargedAt, hasChargedAt := action.At()
+			if !hasChargedAt && len(c.txns) > 0 && !c.txns[0].OccurredAt.IsZero() {
+				chargedAt, hasChargedAt = c.txns[0].OccurredAt, true
+			}
 			var postEndNonTerminal []gen.ListCustomerPSPSubscriptionsRow
 			var preStart []gen.ListCustomerPSPSubscriptionsRow
 			for _, s := range subsOf[c.customer] {

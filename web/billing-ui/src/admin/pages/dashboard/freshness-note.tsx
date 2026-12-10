@@ -1,7 +1,6 @@
 import * as React from "react"
 import { HugeiconsIcon } from "@hugeicons/react"
 import { Alert01Icon, AlertCircleIcon } from "@hugeicons/core-free-icons"
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
 import { Link } from "#orba/router"
 import type { PSPKnownThrough } from "#orba/lib/api/metrics"
 import { formatNativeAmount } from "#orba/lib/format"
@@ -63,7 +62,6 @@ const daysOld = (iso: string, now: number) =>
 // why, the fix and what awaits it. Every widget shows any range; what a PSP
 // has not told is drawn as missing and a figure is its last known value.
 export function FreshnessNote({ freshness }: { freshness: PSPKnownThrough[] }) {
-  const { text } = useAdminUI()
   const [now] = React.useState(() => Date.now())
   const shown = freshness.filter(
     (f) =>
@@ -102,8 +100,7 @@ export function FreshnessNote({ freshness }: { freshness: PSPKnownThrough[] }) {
               aria-hidden="true"
             />
             <span className="truncate">
-              <AdminMessage id={"Out of date: "} />
-              {shown.map((f) => f.key).join(", ")}
+              Out of date: {shown.map((f) => f.key).join(", ")}
             </span>
           </Button>
         }
@@ -118,7 +115,7 @@ export function FreshnessNote({ freshness }: { freshness: PSPKnownThrough[] }) {
             const since =
               f.failing_since &&
               (f.cause === "credentials_refused" || f.cause === "unreachable")
-                ? `${text(" since ")}${day(f.failing_since)}`
+                ? ` since ${day(f.failing_since)}`
                 : ""
             const age = f.known_through ? daysOld(f.known_through, now) : null
             const label =
@@ -140,24 +137,18 @@ export function FreshnessNote({ freshness }: { freshness: PSPKnownThrough[] }) {
                   ": "
                 ) : f.known_through && age !== null ? (
                   <>
-                    <AdminMessage id={": data through "} />
-                    {day(f.known_through)}, {age}
-                    <AdminMessage
-                      id={age === 1 ? " day old; " : " days old; "}
-                    />
+                    : data through {day(f.known_through)}, {age}
+                    {age === 1 ? " day old; " : " days old; "}
                   </>
                 ) : (
-                  <AdminMessage id={": data through an unknown date; "} />
+                  ": data through an unknown date; "
                 )}
-                {text(cause.what)}
-                {since}. {cause.fix ? text(cause.fix) : null}
+                {cause.what}
+                {since}. {cause.fix || null}
                 {f.awaiting.map((a) => (
                   <div key={a.currency} className="text-muted-foreground">
-                    {a.subscriptions}
-                    <AdminMessage id={" subscriptions, "} />
-                    {formatNativeAmount(a.mrr, a.currency)}
-                    <AdminMessage id={" MRR awaiting "} />
-                    {f.key}
+                    {a.subscriptions} subscriptions,{" "}
+                    {formatNativeAmount(a.mrr, a.currency)} MRR awaiting {f.key}
                   </div>
                 ))}
                 {PSP_SETTINGS_CAUSES.has(f.cause) ? (
@@ -166,7 +157,7 @@ export function FreshnessNote({ freshness }: { freshness: PSPKnownThrough[] }) {
                       to="/settings/psps"
                       className="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
                     >
-                      <AdminMessage id={"Settings › Payment providers"} />
+                      Settings › Payment providers
                     </Link>
                   </div>
                 ) : null}

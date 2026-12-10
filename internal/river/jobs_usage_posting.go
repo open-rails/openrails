@@ -10,8 +10,8 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/modules/ledger"
+	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
 const (
@@ -42,7 +42,7 @@ func (w UsagePostingWorker) DueBy(ctx context.Context, at time.Time) (bool, erro
 func (w UsagePostingWorker) Pass(ctx context.Context) error {
 	now := w.Ledger.Clock().Now()
 	args := gen.ListDueUsagePostingsParams{DueAt: now, RowLimit: usagePostingBatch}
-	failed := failures.New("usage postings")
+	failed := apperr.NewTally("usage postings")
 	for {
 		due, err := w.DB.GenDirectory().ListDueUsagePostings(ctx, args)
 		if err != nil {

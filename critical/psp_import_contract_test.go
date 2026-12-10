@@ -54,17 +54,17 @@ type importWorld struct {
 }
 
 func importNMIPSP(gateway, securityKey string, archived bool) billing.PSPConfig {
-	return embedded.NMIPSP{GatewayID: gateway, Environment: billing.EnvironmentTest, SecurityKey: securityKey, WebhookSigningSecret: "critical-import-webhook",
+	return billing.NMIPSP{GatewayID: gateway, Environment: billing.EnvironmentTest, SecurityKey: securityKey, WebhookSigningSecret: "critical-import-webhook",
 		TokenizationKey: "critical-import-collect", Archived: archived}.PSPConfig()
 }
 
 func importStripePSP(secretKey string) billing.PSPConfig {
-	return embedded.StripePSP{AccountID: "acct_import", Environment: billing.EnvironmentTest, SecretKey: secretKey, WebhookSigningSecret: "whsec_import",
+	return billing.StripePSP{AccountID: "acct_import", Environment: billing.EnvironmentTest, SecretKey: secretKey, WebhookSigningSecret: "whsec_import",
 		PublishableKey: "pk_test_import"}.PSPConfig()
 }
 
 func importCCBillPSP(accnum, subacc, password string) billing.PSPConfig {
-	return embedded.CCBillPSP{ClientAccnum: accnum, Subaccounts: []string{subacc}, DefaultSubaccount: subacc, Environment: billing.EnvironmentSandbox, Salts: map[string]string{subacc: "critical-ccbill-salt"},
+	return billing.CCBillPSP{ClientAccnum: accnum, Subaccounts: []string{subacc}, DefaultSubaccount: subacc, Environment: billing.EnvironmentSandbox, Salts: map[string]string{subacc: "critical-ccbill-salt"},
 		DatalinkUsername: "critical-datalink", DatalinkPassword: password}.PSPConfig()
 }
 
@@ -119,7 +119,7 @@ func bootImportWorldDeclaring(t *testing.T, declare bool, configure func(*world)
 				declared[key] = importCCBillPSP("999998", "0001", "critical-datalink-password")
 			case "solana":
 				sandbox.SolanaRPCURL = deadRPC
-				declared[key] = embedded.SolanaPSP{Environment: billing.EnvironmentDevnet, Treasury: solanago.NewWallet().PublicKey().String(), RPCURL: deadRPC}.PSPConfig()
+				declared[key] = billing.SolanaPSP{Environment: billing.EnvironmentDevnet, Treasury: solanago.NewWallet().PublicKey().String(), RPCURL: deadRPC}.PSPConfig()
 				continue
 			}
 		}

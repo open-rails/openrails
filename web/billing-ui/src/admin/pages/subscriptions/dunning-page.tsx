@@ -1,14 +1,10 @@
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
 import { CustomerName } from "#orba/components/customer-name"
 import { useAdminServices } from "#orba/context"
 import * as React from "react"
 import { useNavigate } from "#orba/router"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
-import type {
-  DunningPlanCase,
-  SubscriptionDunning,
-} from "#orck/wire"
+import type { DunningPlanCase, SubscriptionDunning } from "#orck/wire"
 
 import { CursorPager } from "#orba/components/cursor-pager"
 import { DataTable } from "#orba/components/data-table"
@@ -17,11 +13,7 @@ import { Button } from "#orba/components/ui/button"
 import type { AdminSubscription } from "#orba/lib/api/types"
 import { useAdminUpdates } from "#orba/lib/capabilities"
 import { useCursorPages } from "#orba/lib/cursor-pages"
-import {
-  formatDate,
-  formatNativeAmount,
-  shortId,
-} from "#orba/lib/format"
+import { formatDate, formatNativeAmount, shortId } from "#orba/lib/format"
 
 // dunningAttempt is a case's progress: attempt k of n while OpenRails
 // retries, else what it waits for.
@@ -67,7 +59,6 @@ export function StopDunningButton({
   customerId?: string
 }) {
   const { toast, toastApiError, adminMutations } = useAdminServices()
-  const { text: adminText } = useAdminUI()
   const [open, setOpen] = React.useState(false)
   const queryClient = useQueryClient()
   const stop = useMutation(
@@ -83,17 +74,15 @@ export function StopDunningButton({
           setOpen(true)
         }}
       >
-        <AdminMessage id={"Stop dunning"} />
+        Stop dunning
       </Button>
       <TypedConfirmDialog
         open={open}
         onOpenChange={setOpen}
-        title={adminText("Stop dunning?")}
-        description={adminText(
-          "No more attempts are made: the subscription ends now as a failed payment and its access ends."
-        )}
+        title="Stop dunning?"
+        description="No more attempts are made: the subscription ends now as a failed payment and its access ends."
         confirmationWord="STOP"
-        actionLabel={adminText("Stop dunning")}
+        actionLabel="Stop dunning"
         onConfirm={async () => {
           try {
             await stop.mutateAsync({
@@ -116,7 +105,6 @@ export function StopDunningButton({
 // the merchant's daily budget will take it once collection runs.
 export function DunningPage() {
   const { adminQueries } = useAdminServices()
-  const { text: adminText } = useAdminUI()
   const navigate = useNavigate()
   const canUpdate = useAdminUpdates()
   const filters = { dunning: "true" }
@@ -132,18 +120,18 @@ export function DunningPage() {
 
   const columns: ColumnDef<AdminSubscription, unknown>[] = [
     {
-      header: adminText("Customer"),
+      header: "Customer",
       cell: ({ row }) => (
         <CustomerName contact={row.original.customer_contact} />
       ),
     },
     {
-      header: adminText("Attempts"),
+      header: "Attempts",
       cell: ({ row }) =>
         row.original.dunning ? dunningAttempt(row.original.dunning) : "—",
     },
     {
-      header: adminText("Next attempt"),
+      header: "Next attempt",
       cell: ({ row }) => (
         <span className="text-muted-foreground tabular-nums">
           {formatDate(
@@ -155,11 +143,11 @@ export function DunningPage() {
       ),
     },
     {
-      header: adminText("Last decline"),
+      header: "Last decline",
       cell: ({ row }) => row.original.dunning?.last_failure_reason ?? "—",
     },
     {
-      header: adminText("Amount"),
+      header: "Amount",
       cell: ({ row }) =>
         row.original.dunning ? dunningAmountDue(row.original.dunning) : "—",
     },
@@ -178,45 +166,39 @@ export function DunningPage() {
 
   const planColumns: ColumnDef<DunningPlanCase, unknown>[] = [
     {
-      header: adminText("Customer"),
+      header: "Customer",
       cell: ({ row }) => shortId(row.original.customer_id, 13),
     },
     {
-      header: adminText("Last paid"),
+      header: "Last paid",
       cell: ({ row }) => formatDate(row.original.last_paid_at),
     },
     {
-      header: adminText("First attempt"),
+      header: "First attempt",
       cell: ({ row }) =>
         row.original.ends_unpaid
-          ? adminText("Ends unpaid")
+          ? "Ends unpaid"
           : row.original.day === null
             ? "—"
-            : `${adminText("Day ")}${row.original.day + 1}`,
+            : `Day ${row.original.day + 1}`,
     },
     {
-      header: adminText("Status"),
+      header: "Status",
       cell: ({ row }) =>
-        row.original.awaiting_read
-          ? adminText("Awaiting a read")
-          : adminText("Resumed"),
+        row.original.awaiting_read ? "Awaiting a read" : "Resumed",
     },
   ]
 
   return (
     <div className="flex flex-col gap-4">
-      <h1 className="text-2xl font-semibold tracking-tight">
-        <AdminMessage id={"Dunning"} />
-      </h1>
-      <h2 className="text-lg font-medium">
-        <AdminMessage id={"In dunning"} />
-      </h2>
+      <h1 className="text-2xl font-semibold tracking-tight">Dunning</h1>
+      <h2 className="text-lg font-medium">In dunning</h2>
       <DataTable
         columns={columns}
         data={data?.data ?? []}
         loading={loading}
         onRowClick={(row) => navigate(`/subscriptions/${row.id}`)}
-        emptyMessage={adminText("No subscription is in dunning.")}
+        emptyMessage="No subscription is in dunning."
         error={error}
         onRetry={() => void refetch()}
       />
@@ -228,14 +210,12 @@ export function DunningPage() {
       />
       {(plan.data?.cases.length ?? 0) > 0 && (
         <>
-          <h2 className="text-lg font-medium">
-            <AdminMessage id={"When collection runs"} />
-          </h2>
+          <h2 className="text-lg font-medium">When collection runs</h2>
           <p className="text-sm text-muted-foreground">
-            {plan.data?.attempts_per_day}{" "}
-            {adminText(
-              "attempts a day: the resumed backlog in the order its first attempts will run. A read decides each overdue renewal first; one last paid more than six months ago ends unpaid without a charge."
-            )}
+            {plan.data?.attempts_per_day} attempts a day: the resumed backlog in
+            the order its first attempts will run. A read decides each overdue
+            renewal first; one last paid more than six months ago ends unpaid
+            without a charge.
           </p>
           <DataTable
             columns={planColumns}

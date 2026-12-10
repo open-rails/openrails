@@ -9,7 +9,7 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -28,7 +28,7 @@ func refundDesk(t *testing.T, answer string) (*ccbill.DataLinkClient, *[]url.Val
 		_, _ = io.WriteString(w, answer)
 	}))
 	t.Cleanup(server.Close)
-	c := ccbill.NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{ClientAccNum: "945280", Subaccounts: []string{"0001"}, DataLinkUsername: "u", DataLinkPassword: "p"})
+	c := ccbill.NewDataLinkClient(slog.New(slog.DiscardHandler), &billing.CCBillPSP{ClientAccnum: "945280", Subaccounts: []string{"0001"}, DatalinkUsername: "u", DatalinkPassword: "p"})
 	c.BaseURL = server.URL
 	return c, &forms
 }
@@ -101,11 +101,11 @@ func TestSubscriptionManagementAlwaysUsesUsingSubacc(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	c := ccbill.NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
-		ClientAccNum:     "945280",
+	c := ccbill.NewDataLinkClient(slog.New(slog.DiscardHandler), &billing.CCBillPSP{
+		ClientAccnum:     "945280",
 		Subaccounts:      []string{"0001"},
-		DataLinkUsername: "u",
-		DataLinkPassword: "p",
+		DatalinkUsername: "u",
+		DatalinkPassword: "p",
 	})
 	c.BaseURL = server.URL
 	if _, err := c.ViewSubscriptionStatus(t.Context(), "0778899001122334455"); err != nil {
@@ -134,11 +134,11 @@ func TestViewSubscriptionStatusWithSubaccountFallsBackOnMinus4(t *testing.T) {
 		}))
 		t.Cleanup(server.Close)
 
-		c := ccbill.NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
-			ClientAccNum:     "945280",
+		c := ccbill.NewDataLinkClient(slog.New(slog.DiscardHandler), &billing.CCBillPSP{
+			ClientAccnum:     "945280",
 			Subaccounts:      []string{"0000", "0001", "0002"},
-			DataLinkUsername: "fallback-user",
-			DataLinkPassword: "p",
+			DatalinkUsername: "fallback-user",
+			DatalinkPassword: "p",
 		})
 		c.BaseURL = server.URL
 
@@ -164,11 +164,11 @@ func TestViewSubscriptionStatusWithSubaccountFallsBackOnMinus4(t *testing.T) {
 		}))
 		t.Cleanup(server.Close)
 
-		c := ccbill.NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
-			ClientAccNum:     "945280",
+		c := ccbill.NewDataLinkClient(slog.New(slog.DiscardHandler), &billing.CCBillPSP{
+			ClientAccnum:     "945280",
 			Subaccounts:      []string{"0000", "0001"},
-			DataLinkUsername: "all-minus4-user",
-			DataLinkPassword: "p",
+			DatalinkUsername: "all-minus4-user",
+			DatalinkPassword: "p",
 		})
 		c.BaseURL = server.URL
 
@@ -198,11 +198,11 @@ func TestViewSubscriptionStatusWithSubaccountFallsBackOnMinus4(t *testing.T) {
 				}))
 				t.Cleanup(server.Close)
 
-				c := ccbill.NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
-					ClientAccNum:     "945280",
+				c := ccbill.NewDataLinkClient(slog.New(slog.DiscardHandler), &billing.CCBillPSP{
+					ClientAccnum:     "945280",
 					Subaccounts:      []string{"0000", "0001", "0002"},
-					DataLinkUsername: "stop-user-" + tc.code,
-					DataLinkPassword: "p",
+					DatalinkUsername: "stop-user-" + tc.code,
+					DatalinkPassword: "p",
 				})
 				c.BaseURL = server.URL
 
@@ -227,11 +227,11 @@ func TestCancelAndRefundForExplicitSubaccount(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	c := ccbill.NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
-		ClientAccNum:     "945280",
+	c := ccbill.NewDataLinkClient(slog.New(slog.DiscardHandler), &billing.CCBillPSP{
+		ClientAccnum:     "945280",
 		Subaccounts:      []string{"0000", "0002"},
-		DataLinkUsername: "u",
-		DataLinkPassword: "p",
+		DatalinkUsername: "u",
+		DatalinkPassword: "p",
 	})
 	c.BaseURL = server.URL
 
@@ -247,8 +247,8 @@ func TestCancelAndRefundForExplicitSubaccount(t *testing.T) {
 }
 
 func TestValidateWebhookAuthAndClientForSubaccount(t *testing.T) {
-	cfg := &config.CCBillConfig{
-		ClientAccNum:      "945280",
+	cfg := &billing.CCBillPSP{
+		ClientAccnum:      "945280",
 		Subaccounts:       []string{"0000", "0001"},
 		DefaultSubaccount: "0000",
 		Salts:             map[string]string{"0000": "salt-zero", "0001": "salt-one"},

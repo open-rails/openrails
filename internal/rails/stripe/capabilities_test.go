@@ -49,7 +49,7 @@ func newTestStripeRail(t *testing.T) (*Rail, *stripemock.Mock, rails.PSPTarget) 
 				ID:        pspID,
 				Rail:      models.RailStripe,
 				AccountID: acct,
-				Stripe:    &config.StripeRailConfig{SecretKey: key},
+				Stripe:    &billing.StripePSP{SecretKey: key},
 			}}
 		},
 		StripeClients: clients,
@@ -326,7 +326,7 @@ func TestReleaseSubscriptionScheduleBlockedByReadOnlyPosture(t *testing.T) {
 				ID:        pspID,
 				Rail:      models.RailStripe,
 				AccountID: acct,
-				Stripe:    &config.StripeRailConfig{SecretKey: key},
+				Stripe:    &billing.StripePSP{SecretKey: key},
 			}}
 		},
 		StripeClients: clients,

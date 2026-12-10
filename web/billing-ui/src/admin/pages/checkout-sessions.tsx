@@ -27,14 +27,9 @@ import {
 import { useAdminServices } from "#orba/context"
 import { useUrlCursor } from "#orba/lib/cursor-pages"
 import { errorText } from "#orba/lib/error-text"
-import {
-  customerLabel,
-  formatDate,
-  formatNativeAmount,
-} from "#orba/lib/format"
+import { customerLabel, formatDate, formatNativeAmount } from "#orba/lib/format"
 import { FACT_TILES } from "#orba/lib/tile-grids"
 import { Link, useNavigate, useParams, useSearchParams } from "#orba/router"
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
 import type { CheckoutFacts, CheckoutSession } from "#orck/wire"
 
 const STATUS_VALUES = ["open", "complete", "expired"] as const
@@ -54,20 +49,27 @@ const columns: ColumnDef<CheckoutSession, unknown>[] = [
     header: "Checkout",
     cell: ({ row }) => (
       <Link className="underline" to={`/checkout-sessions/${row.original.id}`}>
-        {row.original.lines[0]?.description || formatDate(row.original.created_at)}
+        {row.original.lines[0]?.description ||
+          formatDate(row.original.created_at)}
       </Link>
     ),
   },
   { header: "Customer", cell: ({ row }) => customer(row.original) },
-  { header: "Status", cell: ({ row }) => <StatusBadge status={row.original.status} /> },
-  { header: "Total", cell: ({ row }) => formatNativeAmount(row.original.total, row.original.currency) },
+  {
+    header: "Status",
+    cell: ({ row }) => <StatusBadge status={row.original.status} />,
+  },
+  {
+    header: "Total",
+    cell: ({ row }) =>
+      formatNativeAmount(row.original.total, row.original.currency),
+  },
   { header: "Created", cell: ({ row }) => formatDate(row.original.created_at) },
   { header: "Expires", cell: ({ row }) => formatDate(row.original.expires_at) },
 ]
 
 export function CheckoutSessionsPage() {
   const { invoiceQueries } = useAdminServices()
-  const { text } = useAdminUI()
   const [params, setParams] = useSearchParams()
   const status = params.get("status") ?? ""
   const origin = params.get("origin") ?? ""
@@ -76,7 +78,11 @@ export function CheckoutSessionsPage() {
   const paging = useUrlCursor(25)
   const sessions = useQuery(
     invoiceQueries.checkoutSessions(
-      { status: status || undefined, origin: origin || undefined, customer_id: customerId },
+      {
+        status: status || undefined,
+        origin: origin || undefined,
+        customer_id: customerId,
+      },
       paging.size,
       paging.cursor
     )
@@ -90,17 +96,17 @@ export function CheckoutSessionsPage() {
   }
 
   const statusItems = [
-    { value: "all", label: text("All statuses") },
+    { value: "all", label: "All statuses" },
     ...STATUS_VALUES.map((state) => ({
       value: state,
-      label: text(statusLabel(state)),
+      label: statusLabel(state),
     })),
   ]
   const originItems = [
-    { value: "all", label: text("All origins") },
+    { value: "all", label: "All origins" },
     ...ORIGIN_VALUES.map((item) => ({
       value: item.value,
-      label: text(item.label),
+      label: item.label,
     })),
   ]
 
@@ -108,7 +114,7 @@ export function CheckoutSessionsPage() {
     <div className="flex flex-col gap-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-semibold tracking-tight">
-          <AdminMessage id="Checkout sessions" />
+          Checkout sessions
         </h1>
         <CustomerSearch
           onPick={(picked) => {
@@ -130,8 +136,8 @@ export function CheckoutSessionsPage() {
             setFilter("status", !value || value === "all" ? "" : value)
           }
         >
-          <SelectTrigger className="w-40" aria-label={text("Status")}>
-            <SelectValue placeholder={text("All statuses")} />
+          <SelectTrigger className="w-40" aria-label="Status">
+            <SelectValue placeholder="All statuses" />
           </SelectTrigger>
           <SelectContent>
             {statusItems.map((item) => (
@@ -148,8 +154,8 @@ export function CheckoutSessionsPage() {
             setFilter("origin", !value || value === "all" ? "" : value)
           }
         >
-          <SelectTrigger className="w-40" aria-label={text("Origin")}>
-            <SelectValue placeholder={text("All origins")} />
+          <SelectTrigger className="w-40" aria-label="Origin">
+            <SelectValue placeholder="All origins" />
           </SelectTrigger>
           <SelectContent>
             {originItems.map((item) => (
@@ -164,16 +170,14 @@ export function CheckoutSessionsPage() {
             data-testid="active-customer-filter"
             className="inline-flex items-center gap-1 rounded-md bg-muted py-0.5 pr-1 pl-2"
           >
-            <span className="text-muted-foreground">
-              <AdminMessage id="Customer" />
-            </span>
+            <span className="text-muted-foreground">Customer</span>
             <span className="font-medium">{customerChip || customerId}</span>
             <Button
               type="button"
               variant="ghost"
               size="icon"
               className="size-5"
-              aria-label={text("Clear customer filter")}
+              aria-label="Clear customer filter"
               onClick={() => {
                 const next = new URLSearchParams(params)
                 next.delete("customer_id")
@@ -200,7 +204,7 @@ export function CheckoutSessionsPage() {
             disabled={sessions.isFetching}
             onClick={() => void sessions.refetch()}
           >
-            <AdminMessage id="Retry" />
+            Retry
           </Button>
         </div>
       ) : (
@@ -225,16 +229,15 @@ export function CheckoutSessionsPage() {
 
 export function CheckoutSessionDetailPage() {
   const { invoiceQueries } = useAdminServices()
-  const { text } = useAdminUI()
   const { id = "" } = useParams()
   const navigate = useNavigate()
-  const { data: session, isPending, error } = useQuery(invoiceQueries.checkoutSession(id))
+  const {
+    data: session,
+    isPending,
+    error,
+  } = useQuery(invoiceQueries.checkoutSession(id))
   if (isPending)
-    return (
-      <p className="text-sm text-muted-foreground">
-        <AdminMessage id="Loading checkout…" />
-      </p>
-    )
+    return <p className="text-sm text-muted-foreground">Loading checkout…</p>
   if (!session)
     return (
       <MissingRecord
@@ -261,13 +264,13 @@ export function CheckoutSessionDetailPage() {
           variant="ghost"
           size="icon"
           onClick={() => navigate(-1)}
-          aria-label={text("Back")}
+          aria-label="Back"
         >
           <HugeiconsIcon icon={ArrowLeft01Icon} className="size-4" />
         </Button>
         <div className="min-w-0">
           <h1 className="flex flex-wrap items-center gap-2 text-2xl font-semibold tracking-tight">
-            {session.lines[0]?.description || text("Checkout session")}
+            {session.lines[0]?.description || "Checkout session"}
             <StatusBadge status={session.status} />
           </h1>
           <p className="text-sm text-muted-foreground">
@@ -283,26 +286,26 @@ export function CheckoutSessionDetailPage() {
               to={`/invoices/${session.invoice_id}`}
               className="text-sm underline underline-offset-2"
             >
-              <AdminMessage id="View paid invoice" />
+              View paid invoice
             </Link>
           </div>
         )}
       </div>
 
       <div className={FACT_TILES}>
-        <Fact label={text("Total")}>
+        <Fact label="Total">
           {formatNativeAmount(session.total, session.currency)}
         </Fact>
-        <Fact label={text("Customer")}>
+        <Fact label="Customer">
           <Link className={link} to={`/customers/${session.customer_id}`}>
             <CustomerName contact={session.customer_contact} />
           </Link>
         </Fact>
-        <Fact label={text("Origin")}>{text(statusLabel(session.origin))}</Fact>
+        <Fact label="Origin">{statusLabel(session.origin)}</Fact>
         {dates.flatMap(([label, value]) =>
           value
             ? [
-                <Fact key={label} label={text(label)}>
+                <Fact key={label} label={label}>
                   {formatDate(value)}
                 </Fact>,
               ]
@@ -321,9 +324,7 @@ export function CheckoutSessionDetailPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-sm">
-            <AdminMessage id="Line items" />
-          </CardTitle>
+          <CardTitle className="text-sm">Line items</CardTitle>
         </CardHeader>
         <CardContent className="text-sm">
           {session.lines.map((line, index) => (
@@ -333,13 +334,15 @@ export function CheckoutSessionDetailPage() {
             >
               <span>
                 {line.description}
-                {line.quantity && line.quantity > 1 ? ` × ${line.quantity}` : ""}
+                {line.quantity && line.quantity > 1
+                  ? ` × ${line.quantity}`
+                  : ""}
               </span>
               <span>{formatNativeAmount(line.amount, session.currency)}</span>
             </div>
           ))}
           <div className="flex items-center justify-between border-t pt-3 font-semibold">
-            <AdminMessage id="Total" />
+            Total
             <span>{formatNativeAmount(session.total, session.currency)}</span>
           </div>
         </CardContent>
@@ -355,39 +358,33 @@ export function CheckoutSessionDetailPage() {
 // they got.
 function CheckoutFactsCard({ checkout }: { checkout: CheckoutFacts }) {
   const a = checkout.attribution
-  const attribution = [a.source, a.medium, a.campaign, a.term, a.content, a.referrer, a.affiliate]
+  const attribution = [
+    a.source,
+    a.medium,
+    a.campaign,
+    a.term,
+    a.content,
+    a.referrer,
+    a.affiliate,
+  ]
     .filter(Boolean)
     .join(" · ")
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-sm">
-          <AdminMessage id={"Checkout"} />
-        </CardTitle>
+        <CardTitle className="text-sm">Checkout</CardTitle>
       </CardHeader>
       <CardContent className="grid gap-3 text-sm @min-[40rem]/page:grid-cols-2">
+        <p>Customer type: {checkout.customer_type}</p>
+        <p>Purchase number: {checkout.purchase_number}</p>
         <p>
-          <AdminMessage id={"Customer type: "} />
-          {checkout.customer_type}
-        </p>
-        <p>
-          <AdminMessage id={"Purchase number: "} />
-          {checkout.purchase_number}
-        </p>
-        <p>
-          <AdminMessage id={"Country: "} />
+          Country:{" "}
           {checkout.country
             ? `${checkout.country} (${checkout.country_source})`
             : "—"}
         </p>
-        <p>
-          <AdminMessage id={"Language: "} />
-          {checkout.language ?? "—"}
-        </p>
-        <p>
-          <AdminMessage id={"Attribution: "} />
-          {attribution || "—"}
-        </p>
+        <p>Language: {checkout.language ?? "—"}</p>
+        <p>Attribution: {attribution || "—"}</p>
       </CardContent>
     </Card>
   )

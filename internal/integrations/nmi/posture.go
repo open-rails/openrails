@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/providerposture"
 )
@@ -232,7 +233,7 @@ func parseGatewayTestMode(raw string) (TestModeProbeResult, error) {
 // fixtureDestination (Deps.ProviderEndpoints' loopback gateway only)
 // replaces the destination and skips verification: OpenRails never dials it
 // itself, only the custodian does.
-func ProxyPostureClient(logger *slog.Logger, merchantID, pspID uuid.UUID, accountID string, cfg *config.NMIProviderSettings, fixtureDestination string) (*NMIClient, error) {
+func ProxyPostureClient(logger *slog.Logger, merchantID, pspID uuid.UUID, accountID string, cfg *billing.NMIPSP, fixtureDestination string) (*NMIClient, error) {
 	client, err := NewAccountClient(logger, merchantID, pspID, accountID, cfg)
 	if err != nil {
 		return nil, err

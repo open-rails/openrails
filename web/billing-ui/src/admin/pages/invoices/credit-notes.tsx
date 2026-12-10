@@ -1,4 +1,4 @@
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
+import { useAdminUI } from "#orba/ui-context"
 import { useAdminServices } from "#orba/context"
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
@@ -98,7 +98,6 @@ export function CreditNotesPage() {
 
 function CreditNotesView() {
   const { adminQueries } = useAdminServices()
-  const { text } = useAdminUI()
   const canUpdate = useAdminUpdates()
   const unitScales = useMerchantUnitScales()
 
@@ -156,7 +155,7 @@ function CreditNotesView() {
     },
     {
       header: "Reason",
-      cell: ({ row }) => text(creditNoteReasonLabel(row.original.reason)),
+      cell: ({ row }) => creditNoteReasonLabel(row.original.reason),
     },
     {
       header: "Total",
@@ -187,15 +186,17 @@ function CreditNotesView() {
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">
-            <AdminMessage id="Credit notes" />
+            Credit notes
           </h1>
           <p className="text-sm text-muted-foreground">
-            <AdminMessage id="Immutable credit notes adjusting finalized invoices across cash refunds, wallet credit, invoice reductions, and out-of-band settlement." />
+            Immutable credit notes adjusting finalized invoices across cash
+            refunds, wallet credit, invoice reductions, and out-of-band
+            settlement.
           </p>
         </div>
         {canUpdate && (
           <Button type="button" onClick={() => setIssueOpen(true)}>
-            <AdminMessage id="Issue credit note" />
+            Issue credit note
           </Button>
         )}
       </div>
@@ -224,7 +225,7 @@ function CreditNotesView() {
                 setParams(p, { replace: true, state: { cursors: {} } })
               }}
             >
-              <AdminMessage id="Clear" />
+              Clear
             </Button>
           </span>
         )}
@@ -310,9 +311,7 @@ function CreditNoteInvoiceFilterForm({
       }}
     >
       <div className="grid gap-1.5">
-        <Label htmlFor={adminId("cn-filter-invoice")}>
-          <AdminMessage id="Invoice ID" />
-        </Label>
+        <Label htmlFor={adminId("cn-filter-invoice")}>Invoice ID</Label>
         <Input
           id={adminId("cn-filter-invoice")}
           value={invoiceDraft}
@@ -322,11 +321,11 @@ function CreditNoteInvoiceFilterForm({
         />
       </div>
       <Button type="submit" size="sm">
-        <AdminMessage id="Apply filters" />
+        Apply filters
       </Button>
       {hasFilters && (
         <Button type="button" size="sm" variant="outline" onClick={onClear}>
-          <AdminMessage id="Clear filters" />
+          Clear filters
         </Button>
       )}
     </form>
@@ -343,7 +342,6 @@ function CreditNoteDetailSheet({
   onClose: () => void
 }) {
   const { adminQueries } = useAdminServices()
-  const { text } = useAdminUI()
 
   const detailQuery = useQuery({
     ...adminQueries.creditNote(creditNote?.id ?? ""),
@@ -361,27 +359,21 @@ function CreditNoteDetailSheet({
         if (!open) onClose()
       }}
     >
-      <SheetContent
-        side="right"
-        className="w-full overflow-y-auto sm:max-w-xl"
-      >
+      <SheetContent side="right" className="w-full overflow-y-auto sm:max-w-xl">
         {cn && (
           <>
             <SheetHeader>
               <SheetTitle className="font-mono">{cn.number}</SheetTitle>
               <SheetDescription>
-                <AdminMessage id="Issued " />
-                {formatDate(cn.issued_at)} ·{" "}
-                {text(creditNoteReasonLabel(cn.reason))}
+                Issued {formatDate(cn.issued_at)} ·{" "}
+                {creditNoteReasonLabel(cn.reason)}
               </SheetDescription>
             </SheetHeader>
 
             <div className="flex flex-col gap-5 px-4 pb-6 text-sm">
               <dl className="grid grid-cols-2 gap-3 rounded-md border p-3 text-xs">
                 <div>
-                  <dt className="text-muted-foreground">
-                    <AdminMessage id="Invoice" />
-                  </dt>
+                  <dt className="text-muted-foreground">Invoice</dt>
                   <dd className="mt-0.5 font-medium">
                     <Link
                       className="underline"
@@ -392,9 +384,7 @@ function CreditNoteDetailSheet({
                   </dd>
                 </div>
                 <div>
-                  <dt className="text-muted-foreground">
-                    <AdminMessage id="Customer" />
-                  </dt>
+                  <dt className="text-muted-foreground">Customer</dt>
                   <dd className="mt-0.5 font-mono">
                     <Link
                       className="underline"
@@ -405,24 +395,16 @@ function CreditNoteDetailSheet({
                   </dd>
                 </div>
                 <div>
-                  <dt className="text-muted-foreground">
-                    <AdminMessage id="Reason" />
-                  </dt>
-                  <dd className="mt-0.5">
-                    {text(creditNoteReasonLabel(cn.reason))}
-                  </dd>
+                  <dt className="text-muted-foreground">Reason</dt>
+                  <dd className="mt-0.5">{creditNoteReasonLabel(cn.reason)}</dd>
                 </div>
                 <div>
-                  <dt className="text-muted-foreground">
-                    <AdminMessage id="Currency" />
-                  </dt>
+                  <dt className="text-muted-foreground">Currency</dt>
                   <dd className="mt-0.5 font-medium">{cn.currency}</dd>
                 </div>
                 {cn.memo && (
                   <div className="col-span-2">
-                    <dt className="text-muted-foreground">
-                      <AdminMessage id="Memo" />
-                    </dt>
+                    <dt className="text-muted-foreground">Memo</dt>
                     <dd className="mt-0.5 whitespace-pre-wrap">{cn.memo}</dd>
                   </div>
                 )}
@@ -430,37 +412,29 @@ function CreditNoteDetailSheet({
 
               <div className="grid gap-2">
                 <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-                  <AdminMessage id="Totals" />
+                  Totals
                 </h3>
                 <dl className="grid grid-cols-2 gap-2 rounded-md border p-3 text-xs">
                   <div>
-                    <dt className="text-muted-foreground">
-                      <AdminMessage id="Subtotal" />
-                    </dt>
+                    <dt className="text-muted-foreground">Subtotal</dt>
                     <dd className="mt-0.5 font-medium tabular-nums">
                       {fmt(cn.subtotal, cn.currency)}
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-muted-foreground">
-                      <AdminMessage id="Exclusive tax" />
-                    </dt>
+                    <dt className="text-muted-foreground">Exclusive tax</dt>
                     <dd className="mt-0.5 font-medium tabular-nums">
                       {fmt(cn.tax_amount, cn.currency)}
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-muted-foreground">
-                      <AdminMessage id="Inclusive tax" />
-                    </dt>
+                    <dt className="text-muted-foreground">Inclusive tax</dt>
                     <dd className="mt-0.5 font-medium tabular-nums">
                       {fmt(cn.tax_inclusive_amount, cn.currency)}
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-muted-foreground">
-                      <AdminMessage id="Total" />
-                    </dt>
+                    <dt className="text-muted-foreground">Total</dt>
                     <dd className="mt-0.5 text-sm font-semibold tabular-nums">
                       {fmt(cn.total, cn.currency)}
                     </dd>
@@ -470,13 +444,11 @@ function CreditNoteDetailSheet({
 
               <div className="grid gap-2">
                 <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-                  <AdminMessage id="Allocations" />
+                  Allocations
                 </h3>
                 <dl className="grid grid-cols-2 gap-2 rounded-md border p-3 text-xs">
                   <div>
-                    <dt className="text-muted-foreground">
-                      <AdminMessage id="Cash refund" />
-                    </dt>
+                    <dt className="text-muted-foreground">Cash refund</dt>
                     <dd className="mt-0.5 flex flex-wrap items-center gap-1.5 font-medium tabular-nums">
                       <span>{fmt(cn.refund_amount, cn.currency)}</span>
                       {cn.refund_status && (
@@ -493,9 +465,7 @@ function CreditNoteDetailSheet({
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-muted-foreground">
-                      <AdminMessage id="Wallet credit" />
-                    </dt>
+                    <dt className="text-muted-foreground">Wallet credit</dt>
                     <dd className="mt-0.5 font-medium tabular-nums">
                       {fmt(cn.credit_amount, cn.currency)}
                       {cn.credit_grant_id && (
@@ -507,16 +477,14 @@ function CreditNoteDetailSheet({
                   </div>
                   <div>
                     <dt className="text-muted-foreground">
-                      <AdminMessage id="Applied to invoice" />
+                      Applied to invoice
                     </dt>
                     <dd className="mt-0.5 font-medium tabular-nums">
                       {fmt(cn.applied_to_invoice_amount, cn.currency)}
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-muted-foreground">
-                      <AdminMessage id="Out of band" />
-                    </dt>
+                    <dt className="text-muted-foreground">Out of band</dt>
                     <dd className="mt-0.5 font-medium tabular-nums">
                       {fmt(cn.out_of_band_amount, cn.currency)}
                     </dd>
@@ -526,24 +494,16 @@ function CreditNoteDetailSheet({
 
               <div className="grid gap-2">
                 <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-                  <AdminMessage id="Lines" />
+                  Lines
                 </h3>
                 <div className="overflow-x-auto rounded-md border">
                   <Table>
                     <TableHeader>
                       <TableRow>
-                        <TableHead>
-                          <AdminMessage id="Description" />
-                        </TableHead>
-                        <TableHead>
-                          <AdminMessage id="Qty" />
-                        </TableHead>
-                        <TableHead className="text-right">
-                          <AdminMessage id="Amount" />
-                        </TableHead>
-                        <TableHead className="text-right">
-                          <AdminMessage id="Tax" />
-                        </TableHead>
+                        <TableHead>Description</TableHead>
+                        <TableHead>Qty</TableHead>
+                        <TableHead className="text-right">Amount</TableHead>
+                        <TableHead className="text-right">Tax</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
@@ -555,8 +515,8 @@ function CreditNoteDetailSheet({
                             </span>
                             <span className="block text-muted-foreground">
                               {line.type === "invoice_line_item"
-                                ? text("Invoice line")
-                                : text("Custom line")}
+                                ? "Invoice line"
+                                : "Custom line"}
                             </span>
                           </TableCell>
                           <TableCell className="text-xs tabular-nums">

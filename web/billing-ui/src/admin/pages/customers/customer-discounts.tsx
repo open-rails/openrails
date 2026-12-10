@@ -1,7 +1,7 @@
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
+import { useAdminUI } from "#orba/ui-context"
 import { useAdminServices } from "#orba/context"
 import { CursorPager } from "#orba/components/cursor-pager"
 import { StatusBadge } from "#orba/components/status-badge"
@@ -116,9 +116,7 @@ export function CustomerDiscounts({ customerId }: { customerId: string }) {
   return (
     <Card>
       <CardHeader className="flex flex-row items-center justify-between gap-2">
-        <CardTitle className="text-sm">
-          <AdminMessage id="Attached discounts" />
-        </CardTitle>
+        <CardTitle className="text-sm">Attached discounts</CardTitle>
         {canUpdate && (
           <Button
             type="button"
@@ -126,7 +124,7 @@ export function CustomerDiscounts({ customerId }: { customerId: string }) {
             variant="outline"
             onClick={() => setAttachOpen(true)}
           >
-            <AdminMessage id="Attach discount" />
+            Attach discount
           </Button>
         )}
       </CardHeader>
@@ -137,27 +135,25 @@ export function CustomerDiscounts({ customerId }: { customerId: string }) {
           </p>
         ) : attachments.length === 0 ? (
           <p className="text-sm text-muted-foreground">
-            <AdminMessage id="No attached discounts." />
+            No attached discounts.
           </p>
         ) : (
           <Table>
             <TableHeader>
               <TableRow className="hover:bg-transparent">
                 <TableHead className="text-muted-foreground">
-                  <AdminMessage id="Discount" />
+                  Discount
                 </TableHead>
-                <TableHead className="text-muted-foreground">
-                  <AdminMessage id="Status" />
+                <TableHead className="text-muted-foreground">Status</TableHead>
+                <TableHead className="text-muted-foreground @max-[36rem]/page:hidden">
+                  Source
                 </TableHead>
                 <TableHead className="text-muted-foreground @max-[36rem]/page:hidden">
-                  <AdminMessage id="Source" />
-                </TableHead>
-                <TableHead className="text-muted-foreground @max-[36rem]/page:hidden">
-                  <AdminMessage id="Expires" />
+                  Expires
                 </TableHead>
                 {canUpdate && (
                   <TableHead className="text-muted-foreground">
-                    <AdminMessage id="Actions" />
+                    Actions
                   </TableHead>
                 )}
               </TableRow>
@@ -181,11 +177,7 @@ export function CustomerDiscounts({ customerId }: { customerId: string }) {
                   <TableCell className="@max-[36rem]/page:hidden">
                     <div className="flex flex-wrap items-center gap-1">
                       <Badge variant="outline" className="text-[11px]">
-                        {item.source === "claim_link" ? (
-                          <AdminMessage id="Claim link" />
-                        ) : (
-                          <AdminMessage id="Staff" />
-                        )}
+                        {item.source === "claim_link" ? "Claim link" : "Staff"}
                       </Badge>
                       {item.claimed_via && (
                         <span className="font-mono text-xs text-muted-foreground">
@@ -207,7 +199,7 @@ export function CustomerDiscounts({ customerId }: { customerId: string }) {
                           disabled={revokeMutation.isPending}
                           onClick={() => void handleRevoke(item)}
                         >
-                          <AdminMessage id="Revoke" />
+                          Revoke
                         </Button>
                       ) : (
                         <span className="text-xs text-muted-foreground">—</span>
@@ -247,7 +239,7 @@ function AttachDiscountDialog({
   onOpenChange: (open: boolean) => void
 }) {
   const { adminQueries, adminMutations, toast } = useAdminServices()
-  const { id: adminId, text } = useAdminUI()
+  const { id: adminId } = useAdminUI()
   const canReadCatalog = useCatalogArea()
   const queryClient = useQueryClient()
   const mutation = useMutation(
@@ -318,37 +310,30 @@ function AttachDiscountDialog({
     >
       <DialogContent className={DIALOG_FORM}>
         <DialogHeader>
-          <DialogTitle>
-            <AdminMessage id="Attach discount" />
-          </DialogTitle>
+          <DialogTitle>Attach discount</DialogTitle>
           <DialogDescription>
-            <AdminMessage id="Automatically applies on this customer's next eligible checkout." />
+            Automatically applies on this customer's next eligible checkout.
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={handleSubmit} className="grid gap-4">
           <div className="grid gap-1.5">
             <div className="flex items-center justify-between gap-2">
-              <Label htmlFor={adminId("attach-discount-id")}>
-                <AdminMessage id="Discount" />
-              </Label>
-              {activeDiscounts.length > 0 && (hasMoreDiscounts || manualEntry) && (
-                <button
-                  type="button"
-                  className="text-xs text-muted-foreground underline hover:text-foreground"
-                  onClick={() => {
-                    setManualEntry((prev) => !prev)
-                    setDiscountId("")
-                  }}
-                >
-                  <AdminMessage
-                    id={
-                      manualEntry
-                        ? "Choose from list"
-                        : "Enter discount ID manually"
-                    }
-                  />
-                </button>
-              )}
+              <Label htmlFor={adminId("attach-discount-id")}>Discount</Label>
+              {activeDiscounts.length > 0 &&
+                (hasMoreDiscounts || manualEntry) && (
+                  <button
+                    type="button"
+                    className="text-xs text-muted-foreground underline hover:text-foreground"
+                    onClick={() => {
+                      setManualEntry((prev) => !prev)
+                      setDiscountId("")
+                    }}
+                  >
+                    {manualEntry
+                      ? "Choose from list"
+                      : "Enter discount ID manually"}
+                  </button>
+                )}
             </div>
             {activeDiscounts.length > 0 && !manualEntry ? (
               <select
@@ -358,7 +343,7 @@ function AttachDiscountDialog({
                 onChange={(e) => setDiscountId(e.target.value)}
                 required
               >
-                <option value="">{text("Select a discount…")}</option>
+                <option value="">Select a discount…</option>
                 {activeDiscounts.map((d) => (
                   <option key={d.id} value={d.id}>
                     {`${d.name} (${formatDiscountSummary(d)})`}
@@ -378,7 +363,7 @@ function AttachDiscountDialog({
 
           <div className="grid gap-1.5">
             <Label htmlFor={adminId("attach-discount-expires")}>
-              <AdminMessage id="Expires at (optional)" />
+              Expires at (optional)
             </Label>
             <Input
               id={adminId("attach-discount-expires")}
@@ -404,10 +389,10 @@ function AttachDiscountDialog({
                 onOpenChange(false)
               }}
             >
-              <AdminMessage id="Cancel" />
+              Cancel
             </Button>
             <Button type="submit" disabled={mutation.isPending}>
-              {mutation.isPending ? text("Saving…") : text("Attach discount")}
+              {mutation.isPending ? "Saving…" : "Attach discount"}
             </Button>
           </DialogFooter>
         </form>

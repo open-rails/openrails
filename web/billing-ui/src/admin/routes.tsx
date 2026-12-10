@@ -1,4 +1,3 @@
-import { AdminMessage } from "#orba/ui-context"
 import { lazy, Suspense, type ComponentType } from "react"
 import { PageSkeleton } from "./components/page-skeleton"
 import { RouteParams, useLocation } from "./router"
@@ -90,9 +89,7 @@ const routes = [
   page("/reports", () =>
     import("./pages/dashboard/reports").then((m) => m.ReportsPage)
   ),
-  page("/catalog", () =>
-    import("./pages/catalog").then((m) => m.CatalogPage)
-  ),
+  page("/catalog", () => import("./pages/catalog").then((m) => m.CatalogPage)),
   page("/invoices/credit-notes", () =>
     import("./pages/invoices/credit-notes").then((m) => m.CreditNotesPage)
   ),
@@ -178,18 +175,15 @@ export function matchAdminRoute(pathname: string) {
 export function preloadAdminPage(pathname: string) {
   const clean = stripQueryAndHash(pathname)
   if (!clean) return
-  void matchAdminRoute(clean)?.load().catch(() => {})
+  void matchAdminRoute(clean)
+    ?.load()
+    .catch(() => {})
 }
 
 export function AdminPages() {
   const { pathname } = useLocation()
   const match = matchAdminRoute(pathname)
-  if (!match)
-    return (
-      <p role="status">
-        <AdminMessage id={"This billing page does not exist."} />
-      </p>
-    )
+  if (!match) return <p role="status">This billing page does not exist.</p>
   return (
     <RouteParams params={match.params}>
       <Suspense fallback={<PageSkeleton path={pathname} />}>

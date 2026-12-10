@@ -1,6 +1,8 @@
-// Package basistheory provides the concrete Basis Theory custodian adapter,
-// including inbound Basis Theory webhook ingestion, proxy charging, token
-// capture, account updating, network token provisioning, and card removal.
+// Package basistheory provides the concrete Basis Theory custodian adapter
+// and its outbound Basis Theory HTTP client, including inbound webhook
+// ingestion, proxy charging, token capture, account updating, network token
+// provisioning, and card removal. Readonly mode is enforced in the HTTP
+// transport: mutating requests fail locally with ErrProviderReadOnly.
 package basistheory
 
 import (
@@ -15,7 +17,6 @@ import (
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/models"
-	btint "github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/rails"
@@ -24,12 +25,12 @@ import (
 // maxWebhookBytes caps a delivery: Basis Theory event envelopes are small JSON.
 const maxWebhookBytes int64 = 64 << 10 // 64 KiB
 
-var defaultVerifiers btint.WebhookVerifiers
+var defaultVerifiers WebhookVerifiers
 
 // Deps supplies the runtime collaborators used by the Basis Theory custodian adapter.
 type Deps struct {
 	Transport http.RoundTripper
-	Verifiers *btint.WebhookVerifiers
+	Verifiers *WebhookVerifiers
 	Log       *slog.Logger
 }
 
@@ -37,14 +38,14 @@ type Deps struct {
 type Custodian struct {
 	custodians.StaticAdapter
 	deps      Deps
-	verifiers *btint.WebhookVerifiers
+	verifiers *WebhookVerifiers
 }
 
 // New constructs the Basis Theory custodian adapter.
 func New(deps Deps) *Custodian {
 	verifiers := deps.Verifiers
 	if verifiers == nil && deps.Transport != nil {
-		verifiers = &btint.WebhookVerifiers{Transport: deps.Transport}
+		verifiers = &WebhookVerifiers{Transport: deps.Transport}
 	}
 	return &Custodian{
 		StaticAdapter: custodians.StaticAdapterFor(models.CustodianBasisTheory),
@@ -53,7 +54,7 @@ func New(deps Deps) *Custodian {
 	}
 }
 
-func (c *Custodian) webhookVerifiers() *btint.WebhookVerifiers {
+func (c *Custodian) webhookVerifiers() *WebhookVerifiers {
 	if c != nil && c.verifiers != nil {
 		return c.verifiers
 	}
@@ -64,9 +65,9 @@ func (c *Custodian) webhookVerifiers() *btint.WebhookVerifiers {
 // custodian's money class.
 func WebhookKeyURL(class string) string {
 	if class != config.ClassLive {
-		return btint.TestWebhookKeyURL
+		return TestWebhookKeyURL
 	}
-	return btint.ProdWebhookKeyURL
+	return ProdWebhookKeyURL
 }
 
 func (c *Custodian) WebhookSource() models.EventSource   { return models.EventSourceBasisTheory }
@@ -79,7 +80,7 @@ func (c *Custodian) AllowSource(context.Context, rails.WebhookRequest) *rails.We
 }
 
 func (c *Custodian) ExtractAccountID(req rails.WebhookRequest) (string, any, *rails.WebhookRefusal) {
-	var evt btint.Event
+	var evt Event
 	if err := json.Unmarshal(req.Body, &evt); err != nil {
 		return "", nil, &rails.WebhookRefusal{
 			Code:    billing.CodeInvalidParam,
@@ -97,8 +98,8 @@ func (c *Custodian) ExtractAccountID(req rails.WebhookRequest) (string, any, *ra
 }
 
 func (c *Custodian) CheckCandidate(ctx context.Context, req rails.WebhookRequest, candidate rails.WebhookCandidate) (rails.WebhookCheckResult, error) {
-	sig := req.Headers.Get(btint.SignatureHeader)
-	sigVersion := req.Headers.Get(btint.SignatureVersionHeader)
+	sig := req.Headers.Get(SignatureHeader)
+	sigVersion := req.Headers.Get(SignatureVersionHeader)
 	err := c.webhookVerifiers().For(WebhookKeyURL(candidate.Environment)).Verify(ctx, req.Body, sig, sigVersion)
 	return rails.WebhookCheckResult{
 		Verified: sig,
@@ -122,7 +123,7 @@ func (c *Custodian) MapRefusal(ctx context.Context, _ error) rails.WebhookRefusa
 }
 
 func (c *Custodian) Prepare(_ context.Context, req rails.WebhookRequest, candidate rails.WebhookCandidate, _, verified any) (rails.WebhookDispatchMessage, *rails.WebhookRefusal) {
-	var evt btint.Event
+	var evt Event
 	if err := json.Unmarshal(req.Body, &evt); err != nil || strings.TrimSpace(evt.ID) == "" || strings.TrimSpace(evt.Type) == "" {
 		return rails.WebhookDispatchMessage{}, &rails.WebhookRefusal{
 			Code:    billing.CodeInvalidParam,

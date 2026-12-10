@@ -1,4 +1,3 @@
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
 import { useAdminServices } from "#orba/context"
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
@@ -49,7 +48,6 @@ export function ImportDetailPage() {
 }
 
 function ImportDetail() {
-  const { text } = useAdminUI()
   const { id = "" } = useParams<"id">()
   const { importQueries } = useAdminServices()
   const psps = usePSPs()
@@ -61,31 +59,26 @@ function ImportDetail() {
         {error.message}
       </p>
     )
-  if (!imp)
-    return (
-      <p role="status">
-        <AdminMessage id="Loading…" />
-      </p>
-    )
+  if (!imp) return <p role="status">Loading…</p>
   const psp = psps.byId.get(imp.psp)
   return (
     <div className="flex flex-col gap-5">
       <Link to="/ops/connections" className="text-sm underline">
-        <AdminMessage id="← Connections" />
+        ← Connections
       </Link>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex flex-col gap-1">
           <h1 className="flex items-center gap-2 text-xl font-semibold">
-            {text("Import of ")}
+            {"Import of "}
             {psp?.key ?? imp.psp}
             <StatusBadge status={imp.status} />
           </h1>
           <p className="text-sm text-muted-foreground">
-            {text("Started ")}
+            {"Started "}
             {formatDate(imp.created_at)}
             {imp.applied_at && (
               <>
-                {text(" · applied ")}
+                {" · applied "}
                 {formatDate(imp.applied_at)}
               </>
             )}
@@ -97,9 +90,7 @@ function ImportDetail() {
       <Progress imp={imp} />
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">
-            <AdminMessage id="Records" />
-          </CardTitle>
+          <CardTitle className="text-base">Records</CardTitle>
         </CardHeader>
         <CardContent className="overflow-x-auto">
           <Table>
@@ -110,9 +101,9 @@ function ImportDetail() {
                   <TableHead
                     key={s}
                     className="text-muted-foreground"
-                    title={text(RECORD_STATES[s][1])}
+                    title={RECORD_STATES[s][1]}
                   >
-                    {text(RECORD_STATES[s][0])}
+                    {RECORD_STATES[s][0]}
                   </TableHead>
                 ))}
               </TableRow>
@@ -120,7 +111,7 @@ function ImportDetail() {
             <TableBody>
               {KINDS.map((kind) => (
                 <TableRow key={kind} data-kind={kind}>
-                  <TableCell className="font-medium">{text(kind)}</TableCell>
+                  <TableCell className="font-medium">{kind}</TableCell>
                   {recordStates.map((state) => {
                     const n = recordCount(imp, state, kind)
                     return (
@@ -146,16 +137,14 @@ function ImportDetail() {
             className="mt-3 inline-block text-sm underline"
             to={`/data/provider-imports/${imp.id}/records`}
           >
-            <AdminMessage id="Review records" />
+            Review records
           </Link>
         </CardContent>
       </Card>
       {psp && <Plans imp={imp} psp={psp} />}
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">
-            <AdminMessage id="Linking rules" />
-          </CardTitle>
+          <CardTitle className="text-base">Linking rules</CardTitle>
         </CardHeader>
         <CardContent>
           <ol className="list-decimal pl-5 text-sm">
@@ -164,7 +153,7 @@ function ImportDetail() {
             ))}
           </ol>
           <p className="mt-2 text-xs text-muted-foreground">
-            <AdminMessage id="A manual link wins over every rule." />
+            A manual link wins over every rule.
           </p>
         </CardContent>
       </Card>
@@ -185,21 +174,24 @@ function Progress({ imp }: { imp: PSPImport }) {
         </p>
         {imp.error_code === "psp_credentials_rejected" && (
           <p className="mt-1">
-            <AdminMessage id="The provider refused this PSP's credentials. Correct them in " />
+            The provider refused this PSP's credentials. Correct them in{" "}
             <Link className="underline" to="/settings/psps">
-              <AdminMessage id="Settings › Payment providers" />
+              Settings › Payment providers
             </Link>
-            <AdminMessage id=", then pull again." />
+            , then pull again.
           </p>
         )}
         {imp.error_code === "pull_roster_implausible" && (
           <p className="mt-1">
-            <AdminMessage id="The provider listed far fewer live subscriptions than OpenRails holds, so nothing was staged. Check the PSP's account and pull again." />
+            The provider listed far fewer live subscriptions than OpenRails
+            holds, so nothing was staged. Check the PSP's account and pull
+            again.
           </p>
         )}
         {imp.error_code === "psp_not_readable" && (
           <p className="mt-1">
-            <AdminMessage id="This PSP cannot be read: it is gone, or a credential the pull needs is not declared." />
+            This PSP cannot be read: it is gone, or a credential the pull needs
+            is not declared.
           </p>
         )}
       </div>
@@ -224,7 +216,6 @@ function Progress({ imp }: { imp: PSPImport }) {
 // Plans are the provider prices the import's subscriptions name: each must
 // map to a product before its subscriptions land.
 function Plans({ imp, psp }: { imp: PSPImport; psp: PSP }) {
-  const { text } = useAdminUI()
   const { importQueries } = useAdminServices()
   const canUpdate = useMerchantConfigUpdates()
   const [mapping, setMapping] = React.useState<string>()
@@ -245,21 +236,21 @@ function Plans({ imp, psp }: { imp: PSPImport; psp: PSP }) {
     <Card>
       <CardHeader>
         <CardTitle className="text-base">
-          <AdminMessage id="Plans its subscriptions name" />
+          Plans its subscriptions name
         </CardTitle>
       </CardHeader>
       <CardContent className="overflow-x-auto">
         {plans.error ? (
           <p role="alert" className="text-sm text-destructive">
-            {text(errorText(plans.error).text)}
+            {errorText(plans.error).text}
           </p>
         ) : plansLoading ? (
           <p className="text-sm text-muted-foreground" role="status">
-            <AdminMessage id="Loading…" />
+            Loading…
           </p>
         ) : !plans.data?.data.length ? (
           <p className="text-sm text-muted-foreground">
-            <AdminMessage id="No staged subscription names a plan." />
+            No staged subscription names a plan.
           </p>
         ) : (
           <Table>
@@ -274,7 +265,7 @@ function Plans({ imp, psp }: { imp: PSPImport; psp: PSP }) {
                   "",
                 ].map((h, i) => (
                   <TableHead key={i} className="text-muted-foreground">
-                    {h && text(h)}
+                    {h && h}
                   </TableHead>
                 ))}
               </TableRow>
@@ -295,7 +286,7 @@ function Plans({ imp, psp }: { imp: PSPImport; psp: PSP }) {
                         {shortId(o.price, 14)}
                       </Link>
                     ) : (
-                      <AdminMessage id="Unmapped" />
+                      "Unmapped"
                     )}
                   </TableCell>
                   <TableCell className="text-right">
@@ -331,7 +322,6 @@ function ImportActions({
   psp?: PSP
   superseded: boolean
 }) {
-  const { text } = useAdminUI()
   const { importMutations, toast, toastApiError } = useAdminServices()
   const queryClient = useQueryClient()
   const canUpdate = useMerchantConfigUpdates()
@@ -351,33 +341,33 @@ function ImportActions({
         onClick={async () => {
           try {
             await relink.mutateAsync({ id: imp.id, params: {} })
-            toast.success(text("Re-link requested"))
+            toast.success("Re-link requested")
           } catch (err) {
-            toastApiError(err, text("Re-link"))
+            toastApiError(err, "Re-link")
           }
         }}
       >
-        <AdminMessage id="Re-link" />
+        Re-link
       </Button>
       <Button
         disabled={!ready || apply.isPending}
         onClick={() => setConfirming(true)}
       >
-        {again ? text("Apply again") : text("Apply")}
+        {again ? "Apply again" : "Apply"}
       </Button>
       <TypedConfirmDialog
         open={confirming}
         onOpenChange={setConfirming}
-        title={again ? text("Apply again") : text("Apply import")}
-        description={`${text("Lands the linked records as billing. ")}${recordCount(imp, "linked")}${text(" linked; ")}${recordCount(imp, "blocked")}${text(" blocked and ")}${recordCount(imp, "unmatched") + recordCount(imp, "conflict")}${text(" unmatched or conflicting stay staged.")}`}
+        title={again ? "Apply again" : "Apply import"}
+        description={`Lands the linked records as billing. ${recordCount(imp, "linked")} linked; ${recordCount(imp, "blocked")} blocked and ${recordCount(imp, "unmatched") + recordCount(imp, "conflict")} unmatched or conflicting stay staged.`}
         confirmationWord={word}
-        actionLabel={again ? text("Apply again") : text("Apply")}
+        actionLabel={again ? "Apply again" : "Apply"}
         onConfirm={async () => {
           try {
             await apply.mutateAsync(imp.id)
-            toast.success(text("Apply queued"))
+            toast.success("Apply queued")
           } catch (err) {
-            toastApiError(err, text("Apply import"))
+            toastApiError(err, "Apply import")
           }
         }}
       />

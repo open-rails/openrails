@@ -8,6 +8,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/cardguard"
 	"github.com/open-rails/openrails/internal/db/models"
+	catalogmanage "github.com/open-rails/openrails/internal/modules/catalog/manage"
 	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/shipping"
@@ -43,7 +44,7 @@ func (s *Service) SetDraftLine(ctx context.Context, actor InvoiceActor, price bi
 	defer release()
 	resolved, err := s.rt.PriceService.GetByPublicID(ctx, price)
 	if err != nil {
-		return nil, priceLookup(err)
+		return nil, catalogmanage.PriceLookup(err)
 	}
 	id, err := s.rt.Checkouts.SetDraftLine(ctx, actor.Customer.UUID(), resolved.ID, params.Quantity, params.Amount)
 	if err != nil {

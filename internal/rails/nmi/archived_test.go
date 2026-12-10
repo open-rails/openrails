@@ -9,7 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/railresolve"
 )
@@ -45,7 +44,7 @@ func TestNMIFactoryRefusesArchivedPSP(t *testing.T) {
 	require.ErrorIs(t, err, railresolve.ErrPSPArchived)
 	require.ErrorIs(t, err, railresolve.ErrRailNotArmed)
 
-	_, err = factory.ClientFor(t.Context(), mid, scope, &config.NMIProviderSettings{
+	_, err = factory.ClientFor(t.Context(), mid, scope, &billing.NMIPSP{
 		SecurityKey: "nmi_secret_key",
 		Environment: "test",
 	})

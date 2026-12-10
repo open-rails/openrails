@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -116,41 +115,16 @@ func (s *Service) unitRefusal(ctx context.Context, param, code string) error {
 	return nil
 }
 
-// ownUnit refuses (currency_unsupported, naming param) a code spelled as a
-// merchant's unit that the merchant in ctx does not declare.
-func (s *Service) ownUnit(ctx context.Context, param, code string) error {
-	if !currency.IsUnitCode(code) {
-		return nil
-	}
-	registry, err := merchantconfig.NewStore(s.rt.DB).Registry(ctx)
-	if err != nil {
-		return err
-	}
-	if _, ok := registry.Unit(code); ok {
-		return nil
-	}
-	return fmt.Errorf("%w: %q", ErrCurrencyUnsupported.WithParam(param), moneyutil.NormalizeCurrency(code))
+// merchantUnits is the merchant's currency registry: its own units' scales.
+func (s *Service) merchantUnits(ctx context.Context) (currency.Registry, error) {
+	return merchantconfig.NewStore(s.rt.DB).Registry(ctx)
 }
 
-// checkCatalogUnits refuses (currency_unsupported) a catalog document whose
-// prices or wallet grants name a unit the merchant does not
-// declare. Parsing it already refused any other unknown currency.
-func (s *Service) checkCatalogUnits(ctx context.Context, app catalogwire.Application) error {
-	for _, key := range slices.Sorted(maps.Keys(app.Products)) {
-		product := app.Products[key]
-		if grant := product.CreditGrant; grant.Set && !grant.Null {
-			if err := s.ownUnit(ctx, "products."+key+".credit_grant.currency", string(grant.Value.Currency)); err != nil {
-				return err
-			}
-		}
-		for _, priceKey := range slices.Sorted(maps.Keys(product.Prices)) {
-			if price := product.Prices[priceKey]; price.Currency.Set {
-				if err := s.ownUnit(ctx, "products."+key+".prices."+priceKey+".currency", string(price.Currency.Value)); err != nil {
-					return err
-				}
-			}
-		}
-
+// registryFor is the registry codes are read in: OpenRails' currencies, with
+// the merchant's own units loaded only when a code names one.
+func (s *Service) registryFor(ctx context.Context, codes ...string) (currency.Registry, error) {
+	if !slices.ContainsFunc(codes, currency.IsUnitCode) {
+		return currency.Registry{}, nil
 	}
-	return nil
+	return s.merchantUnits(ctx)
 }

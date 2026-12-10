@@ -683,7 +683,7 @@ type RawCardCharger interface {
 type CardCheckoutAdapter interface {
 	// CheckArmed verifies whether target can be armed for writes. Returns
 	// (false, nil) when no account is declared; returns an error (preserving
-	// *psphold.Held) when declared but unarmable.
+	// *holds.PSPHeld) when declared but unarmable.
 	CheckArmed(ctx context.Context, target PSPTarget) (bool, error)
 	// CheckWritable verifies that target is armed and not in readonly mode.
 	CheckWritable(ctx context.Context, target PSPTarget) error

@@ -1,5 +1,4 @@
 import { Badge } from "#orba/components/ui/badge"
-import { useAdminUI } from "#orba/ui-context"
 import { formatDate, formatDay, railLabel, timeAgo } from "#orba/lib/format"
 import type { Subscription } from "#orck/wire"
 
@@ -107,25 +106,22 @@ export function statusLabel(
     | "cancel_type"
     | "current_period_ends_at"
     | "ended_at"
-  >,
-  text: (message: string) => string = (m) => m
+  >
 ): string {
   if (sub.status === "active" && sub.cancel_at_period_end) {
     return sub.current_period_ends_at
-      ? `${text("Ends on")} ${formatDay(sub.current_period_ends_at)}`
-      : text("Ending")
+      ? `Ends on ${formatDay(sub.current_period_ends_at)}`
+      : "Ending"
   }
   if (sub.status === "past_due") {
     const detail = subStatusLabel(sub.sub_status)
-    return detail
-      ? `${text("Past due")} · ${text(detail)}`
-      : text("Past due")
+    return detail ? `Past due · ${detail}` : "Past due"
   }
   if (sub.status === "ended") {
     const detail = subStatusLabel(sub.sub_status) ?? endReason(sub.cancel_type)
-    return `${text("Ended")} · ${text(detail)}`
+    return `Ended · ${detail}`
   }
-  return text(primaryStatusLabel(sub.status))
+  return primaryStatusLabel(sub.status)
 }
 
 const tones: Record<string, string> = {
@@ -154,7 +150,6 @@ export function SubscriptionStatus({
   >
   dunning?: boolean
 }) {
-  const { text } = useAdminUI()
   const toneKey =
     sub.status === "active" && sub.cancel_at_period_end
       ? "ending"
@@ -170,7 +165,7 @@ export function SubscriptionStatus({
     >
       <span className="flex flex-wrap items-center gap-1.5">
         <Badge variant="secondary" className={tones[toneKey] ?? tones.ended}>
-          {statusLabel(sub, text)}
+          {statusLabel(sub)}
         </Badge>
       </span>
       {dunning && sub.dunning && (
@@ -210,10 +205,9 @@ export function ProviderSyncBadge({
   schedule: ProviderScheduleSyncLike
   compact?: boolean
 }) {
-  const { text } = useAdminUI()
   const observedTitle = schedule.observed_at
-    ? `${text("Last observed")}: ${formatDate(schedule.observed_at)}`
-    : text("Not yet observed at provider")
+    ? `Last observed: ${formatDate(schedule.observed_at)}`
+    : "Not yet observed at provider"
   const observedShort = schedule.observed_at
     ? timeAgo(schedule.observed_at)
     : null
@@ -227,11 +221,11 @@ export function ProviderSyncBadge({
         variant="secondary"
         className={syncTones[schedule.sync_status] ?? syncTones.unconfirmed}
       >
-        {text(syncLabels[schedule.sync_status] ?? "Unconfirmed")}
+        {syncLabels[schedule.sync_status] ?? "Unconfirmed"}
       </Badge>
       {compact && (
         <span className="text-xs text-muted-foreground tabular-nums">
-          {observedShort ?? text("Never observed")}
+          {observedShort ?? "Never observed"}
         </span>
       )}
     </span>

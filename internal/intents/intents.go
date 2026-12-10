@@ -8,7 +8,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/holds"
-	"github.com/open-rails/openrails/internal/psphold"
 )
 
 // Action statuses (billing.actions.status).
@@ -93,7 +92,7 @@ type Outcome struct {
 	// park time fixes: tried again after ParkRetryInterval.
 	Hold holds.Hold
 	// pspHeld is the held PSP a PSP credentials hold came from.
-	pspHeld *psphold.Held
+	pspHeld *holds.PSPHeld
 }
 
 func Succeeded(evidence map[string]any) Outcome {
@@ -126,10 +125,10 @@ func Blocked(h holds.Hold) Outcome {
 }
 
 // ParkedOn is the park of an attempt err stopped before any effect: a PSP
-// held for its credentials (psphold) blocks on them; anything else is tried
+// held for its credentials (holds.PSPHeld) blocks on them; anything else is tried
 // again soon.
 func ParkedOn(reason string, err error) Outcome {
-	if h, ok := psphold.As(err); ok {
+	if h, ok := holds.AsPSPHeld(err); ok {
 		out := Blocked(holds.PSPCredentials(h.MerchantID, h.PSPID, reason))
 		out.pspHeld = h
 		return out

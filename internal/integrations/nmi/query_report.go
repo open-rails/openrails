@@ -73,6 +73,28 @@ func (t QueryTransaction) Vault() string {
 	return strings.TrimSpace(t.CustomerID)
 }
 
+// RecurringScheduleID is the recurring schedule that made the transaction,
+// "" for none. Live NMI transaction reports leave subscription_id empty on
+// recurring engine charges and instead put the schedule id in
+// original_transaction_id alongside a sale or auth action whose source is
+// "recurring"; refunds and voids carry the refunded sale's transaction id in
+// original_transaction_id and never match.
+func (t QueryTransaction) RecurringScheduleID() string {
+	if s := strings.TrimSpace(t.SubscriptionID); s != "" {
+		return s
+	}
+	orig := strings.TrimSpace(t.OriginalTransactionID)
+	if orig == "" {
+		return ""
+	}
+	for _, a := range t.Actions {
+		if (a.Is("sale") || a.Is("auth")) && strings.EqualFold(strings.TrimSpace(a.Source), "recurring") {
+			return orig
+		}
+	}
+	return ""
+}
+
 // QueryAction is one action on a transaction: a sale, validate, refund, void.
 type QueryAction struct {
 	Amount     string `xml:"amount"`

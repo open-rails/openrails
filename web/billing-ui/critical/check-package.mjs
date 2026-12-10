@@ -431,6 +431,7 @@ try {
     "BillingCustomerSummary",
     "BillingNotifications",
     "BillingPageSkeleton",
+    "SecretInput",
     "billingConfirmWarnings",
     "billingNav",
     "billingPermissionHelp",

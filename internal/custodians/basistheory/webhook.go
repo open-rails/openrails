@@ -14,7 +14,6 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/incidents"
-	btint "github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/payments"
@@ -30,7 +29,7 @@ func (c *Custodian) applyWebhook(ctx context.Context, d *webhooks.WebhookDispatc
 	if !webhooks.DispatchSignatureVerified(msg) {
 		return webhooks.MarkWebhookErrorNonRetryable(fmt.Errorf("basistheory webhook signature was not verified at ingestion"))
 	}
-	var evt btint.Event
+	var evt Event
 	if err := json.Unmarshal(msg.Payload, &evt); err != nil {
 		return webhooks.MarkWebhookErrorNonRetryable(fmt.Errorf("parse basistheory webhook payload: %w", err))
 	}
@@ -67,7 +66,7 @@ type webhookService struct {
 // btClient arms the merchant's BT client from the resolved custodian, never a
 // PSP: one custodian may back several, and a token event is about the
 // instrument, not a gateway.
-func (s *webhookService) btClient(ctx context.Context) (*btint.Client, error) {
+func (s *webhookService) btClient(ctx context.Context) (*Client, error) {
 	if s.d.RailConfigs == nil {
 		return nil, fmt.Errorf("basistheory webhook rejected: custodian resolution is not configured")
 	}
@@ -82,7 +81,7 @@ func (s *webhookService) btClient(ctx context.Context) (*btint.Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return Client(ctx, controls.View{DB: s.d.DB}, mid, btint.Config{
+	return ClientForMerchant(ctx, controls.View{DB: s.d.DB}, mid, Config{
 		APIKey:        cc.APIKey,
 		BaseURL:       cc.APIBaseURL,
 		WebhookKeyURL: cc.WebhookKeyURL,
@@ -98,33 +97,33 @@ func custodianScopeIDs(ctx context.Context) (uuid.UUID, uuid.UUID, error) {
 	return mid.UUID(), cid, err
 }
 
-func (s *webhookService) apply(ctx context.Context, evt btint.Event) error {
+func (s *webhookService) apply(ctx context.Context, evt Event) error {
 	switch evt.Type {
-	case btint.EventTokenDeleted, btint.EventTokenExpired:
+	case EventTokenDeleted, EventTokenExpired:
 		return s.cardsGone(ctx, evt)
-	case btint.EventTokenUpdated:
+	case EventTokenUpdated:
 		return s.refreshInstrumentFromToken(ctx, evt)
-	case btint.EventTokenPropertyExpired:
+	case EventTokenPropertyExpired:
 		// Expected post-purchase: the intent/token CVC retention lapse.
 		return nil
-	case btint.EventTokenIntentConverted:
+	case EventTokenIntentConverted:
 		return s.reconcileIntentConversion(ctx, evt)
-	case btint.EventNetworkTokenUpdated:
+	case EventNetworkTokenUpdated:
 		return s.foldNetworkTokenStatus(ctx, evt, "")
-	case btint.EventNetworkTokenDeleted:
-		return s.foldNetworkTokenStatus(ctx, evt, btint.NetworkTokenDeleted)
+	case EventNetworkTokenDeleted:
+		return s.foldNetworkTokenStatus(ctx, evt, NetworkTokenDeleted)
 	default:
 		s.log.DebugContext(ctx, "basistheory webhook: unhandled event type")
 		return nil
 	}
 }
 
-func (s *webhookService) cardsGone(ctx context.Context, evt btint.Event) error {
+func (s *webhookService) cardsGone(ctx context.Context, evt Event) error {
 	mid, cid, err := custodianScopeIDs(ctx)
 	if err != nil {
 		return err
 	}
-	var data btint.TokenEventData
+	var data TokenEventData
 	if err := json.Unmarshal(evt.Data, &data); err != nil || strings.TrimSpace(data.Token.ID) == "" {
 		return webhooks.MarkWebhookErrorNonRetryable(fmt.Errorf("basistheory %s event carries no token id", evt.Type))
 	}
@@ -134,12 +133,12 @@ func (s *webhookService) cardsGone(ctx context.Context, evt btint.Event) error {
 	return nil
 }
 
-func (s *webhookService) refreshInstrumentFromToken(ctx context.Context, evt btint.Event) error {
+func (s *webhookService) refreshInstrumentFromToken(ctx context.Context, evt Event) error {
 	mid, cid, err := custodianScopeIDs(ctx)
 	if err != nil {
 		return err
 	}
-	var data btint.TokenEventData
+	var data TokenEventData
 	if err := json.Unmarshal(evt.Data, &data); err != nil || strings.TrimSpace(data.Token.ID) == "" {
 		return webhooks.MarkWebhookErrorNonRetryable(fmt.Errorf("basistheory token.updated event carries no token id"))
 	}
@@ -149,7 +148,7 @@ func (s *webhookService) refreshInstrumentFromToken(ctx context.Context, evt bti
 	}
 	token, err := client.GetToken(ctx, data.Token.ID)
 	if err != nil {
-		if btint.IsNotFound(err) {
+		if IsNotFound(err) {
 			// Updated-then-deleted race; the delete event removes the card.
 			return nil
 		}
@@ -162,8 +161,8 @@ func (s *webhookService) refreshInstrumentFromToken(ctx context.Context, evt bti
 	return nil
 }
 
-func (s *webhookService) reconcileIntentConversion(ctx context.Context, evt btint.Event) error {
-	var data btint.TokenIntentConvertedData
+func (s *webhookService) reconcileIntentConversion(ctx context.Context, evt Event) error {
+	var data TokenIntentConvertedData
 	if err := json.Unmarshal(evt.Data, &data); err != nil || strings.TrimSpace(data.Token.ID) == "" {
 		return nil // conversion events without a token id carry nothing to reconcile
 	}
@@ -182,12 +181,12 @@ func (s *webhookService) reconcileIntentConversion(ctx context.Context, evt btin
 	return nil
 }
 
-func (s *webhookService) foldNetworkTokenStatus(ctx context.Context, evt btint.Event, forcedStatus string) error {
+func (s *webhookService) foldNetworkTokenStatus(ctx context.Context, evt Event, forcedStatus string) error {
 	mid, cid, err := custodianScopeIDs(ctx)
 	if err != nil {
 		return err
 	}
-	var data btint.NetworkTokenEventData
+	var data NetworkTokenEventData
 	if err := json.Unmarshal(evt.Data, &data); err != nil || strings.TrimSpace(data.NetworkToken.ID) == "" {
 		return webhooks.MarkWebhookErrorNonRetryable(fmt.Errorf("basistheory %s event carries no network token id", evt.Type))
 	}
@@ -215,7 +214,7 @@ func (s *webhookService) foldNetworkTokenStatus(ctx context.Context, evt btint.E
 	return nil
 }
 
-func btCard(c *btint.CardDetails) models.Card {
+func btCard(c *CardDetails) models.Card {
 	if c == nil {
 		return models.Card{}
 	}
@@ -226,7 +225,7 @@ func btCard(c *btint.CardDetails) models.Card {
 	return card
 }
 
-func btCardPtr(c *btint.CardDetails) *models.Card {
+func btCardPtr(c *CardDetails) *models.Card {
 	if c == nil {
 		return nil
 	}

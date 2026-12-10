@@ -3,19 +3,23 @@
 //
 // Every route is declared once, as a Route in its resource's file. The
 // declaration mounts the route (its gates are built from it), and generates
-// api/openapi.json, the TypeScript wire types of billing-ui and the admin
-// console, and the route tables under docs/api (go -C tools run ./contracts
-// -write). A route that is not in the catalog cannot be mounted.
+// api/openapi.json, internal/engine/sdkdispatch_gen.go, the TypeScript wire
+// types of billing-ui and the admin console, and the route tables under
+// docs/api (go -C tools run ./contracts -write). A route that is not in the
+// catalog cannot be mounted.
 package routes
 
 //go:generate go -C ../../../tools run ./contracts -write
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/http/middleware"
@@ -264,6 +268,14 @@ type Route struct {
 	// when it needs more than the request. Exactly one is set.
 	Handler router.Handler
 	Bind    func(*Env) router.Handler
+	// Service is the service method expression the in-process Go SDK
+	// dispatches to (e.g. (*service.Service).CreateProduct or
+	// (*discounts.Service).CreateDiscount). Set on every route exposed through
+	// package openrails; nil on HTTP-only routes.
+	// ServiceTx is the transaction-bound companion (e.g.
+	// (*service.Service).StartRunningChargeTx) for routes allowed on WithTx.
+	Service   any
+	ServiceTx any
 }
 
 // QueryParams lists the route's query parameters, sorted by name.
@@ -454,6 +466,56 @@ func (r Route) validate() error {
 		}
 	default:
 		return fmt.Errorf("unknown pay URL access %s", r.PayURL)
+	}
+	if err := r.validateService(); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (r Route) validateService() error {
+	if r.ServiceTx != nil && r.Service == nil {
+		return fmt.Errorf("ServiceTx requires Service")
+	}
+	if r.Service == nil {
+		return nil
+	}
+	if r.Auth == AuthRoot || (!r.Staff() && r.Auth != AuthApplication && r.Auth != AuthSignedIn) {
+		return fmt.Errorf("only a staff, programmatic or signed-in route declares an in-process SDK Service")
+	}
+	ctxType := reflect.TypeFor[context.Context]()
+	txType := reflect.TypeFor[pgx.Tx]()
+	errType := reflect.TypeFor[error]()
+	isServiceReceiver := func(t reflect.Type) bool {
+		return t.Kind() == reflect.Pointer && t.Elem().Kind() == reflect.Struct && t.Elem().PkgPath() != ""
+	}
+	check := func(label string, fn any, needTx bool) error {
+		t := reflect.TypeOf(fn)
+		if t == nil || t.Kind() != reflect.Func {
+			return fmt.Errorf("%s must be a service method expression", label)
+		}
+		minIn := 2
+		if needTx {
+			minIn = 3
+		}
+		if t.NumIn() < minIn || !isServiceReceiver(t.In(0)) || t.In(1) != ctxType || (needTx && t.In(2) != txType) {
+			return fmt.Errorf("%s has unsupported signature %s", label, t)
+		}
+		if t.NumOut() < 1 || t.Out(t.NumOut()-1) != errType {
+			return fmt.Errorf("%s must return error as its last result, got %s", label, t)
+		}
+		return nil
+	}
+	if err := check("Service", r.Service, false); err != nil {
+		return err
+	}
+	if r.ServiceTx != nil {
+		if err := check("ServiceTx", r.ServiceTx, true); err != nil {
+			return err
+		}
+		if reflect.TypeOf(r.ServiceTx).In(0) != reflect.TypeOf(r.Service).In(0) {
+			return fmt.Errorf("ServiceTx receiver %s differs from Service receiver %s", reflect.TypeOf(r.ServiceTx).In(0), reflect.TypeOf(r.Service).In(0))
+		}
 	}
 	return nil
 }

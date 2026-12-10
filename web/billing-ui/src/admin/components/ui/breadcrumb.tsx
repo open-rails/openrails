@@ -1,4 +1,3 @@
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
 import * as React from "react"
 import { mergeProps } from "@base-ui/react/merge-props"
 import { useRender } from "@base-ui/react/use-render"
@@ -11,11 +10,9 @@ import {
 } from "@hugeicons/core-free-icons"
 
 function Breadcrumb({ className, ...props }: React.ComponentProps<"nav">) {
-  const { text: adminText } = useAdminUI()
-
   return (
     <nav
-      aria-label={adminText("breadcrumb")}
+      aria-label="breadcrumb"
       data-slot="breadcrumb"
       className={cn(className)}
       {...props}
@@ -113,9 +110,7 @@ function BreadcrumbEllipsis({
       {...props}
     >
       <HugeiconsIcon icon={MoreHorizontalIcon} />
-      <span className="sr-only">
-        <AdminMessage id={"More"} />
-      </span>
+      <span className="sr-only">More</span>
     </span>
   )
 }

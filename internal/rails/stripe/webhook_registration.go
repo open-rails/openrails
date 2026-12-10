@@ -217,7 +217,7 @@ func ReconcileManagedStripeWebhook(ctx context.Context, logger *slog.Logger, p M
 		return ManagedStripeWebhookResult{}, fmt.Errorf("credential backend cannot retain generated webhook secret: declare webhook_signing_secret and register endpoint %s out-of-band", webhookURL)
 	}
 
-	rails := railresolve.FixedSet{"stripe": &config.ResolvedPSP{Rail: models.RailStripe, Stripe: &config.StripeRailConfig{SecretKey: secretKey}}}
+	rails := railresolve.FixedSet{"stripe": &config.ResolvedPSP{Rail: models.RailStripe, Stripe: &billing.StripePSP{SecretKey: secretKey}}}
 	svc := &StripeCatalogService{StripeClients: p.StripeClients, Rails: rails, Log: logger}
 	var publish func(context.Context, string, string) error
 	if writable {

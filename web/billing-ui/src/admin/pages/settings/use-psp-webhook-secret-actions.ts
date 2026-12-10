@@ -2,8 +2,7 @@ import * as React from "react"
 import type { UseMutationResult } from "@tanstack/react-query"
 import type { PSP, UpdatePSPParams } from "#orck/wire"
 import { useAdminServices } from "#orba/context"
-import { useAdminUI } from "#orba/ui-context"
-import { ApiError } from "#orba/lib/api/client"
+import { useRevisionSafeError } from "#orba/lib/revision"
 import { generateWebhookToken } from "./psp-webhook-setup"
 
 export interface WebhookSecretTarget {
@@ -36,9 +35,8 @@ export function usePSPWebhookSecretActions({
   onSecretRevoked: (updated: PSP) => void
   onRevisionMismatch: (pspKey: string) => void
 }) {
-  const { toast, toastApiError, toastStaleEdit, selectedMerchant } =
-    useAdminServices()
-  const { text } = useAdminUI()
+  const { toast, selectedMerchant } = useAdminServices()
+  const handleMutationError = useRevisionSafeError()
 
   const [rotatingToken, setRotatingToken] = React.useState(false)
   const [revokingSecretId, setRevokingSecretId] = React.useState<string | null>(
@@ -89,24 +87,20 @@ export function usePSPWebhookSecretActions({
       if (getSession() !== session) return
       onTokenRotated(updated, token)
       toast.success(
-        wasConfigured
-          ? text("Webhook token rotated")
-          : text("Webhook token generated")
+        wasConfigured ? "Webhook token rotated" : "Webhook token generated"
       )
     } catch (err) {
       if (getSession() !== session) return
-      if (err instanceof ApiError && err.revisionMismatch) {
-        toastStaleEdit(`PSP ${psp.key}`)
-        rotatingRef.current = false
-        onRevisionMismatch(psp.key)
-        return
-      }
-      toastApiError(
-        err,
-        wasConfigured
-          ? text("Rotate webhook token")
-          : text("Generate webhook token")
-      )
+      handleMutationError(err, {
+        subject: `PSP ${psp.key}`,
+        action: wasConfigured
+          ? "Rotate webhook token"
+          : "Generate webhook token",
+        onRevisionMismatch: () => {
+          rotatingRef.current = false
+          onRevisionMismatch(psp.key)
+        },
+      })
     } finally {
       rotatingRef.current = false
       setRotatingToken(false)
@@ -144,18 +138,19 @@ export function usePSPWebhookSecretActions({
       onSecretRevoked(updated)
       toast.success(
         psp.rail === "ccbill"
-          ? text("Retiring webhook token revoked")
-          : text("Retiring webhook secret revoked")
+          ? "Retiring webhook token revoked"
+          : "Retiring webhook secret revoked"
       )
     } catch (err) {
       if (getSession() !== session) return
-      if (err instanceof ApiError && err.revisionMismatch) {
-        toastStaleEdit(`PSP ${psp.key}`)
-        revokingRef.current = false
-        onRevisionMismatch(psp.key)
-        return
-      }
-      toastApiError(err, text("Revoke"))
+      handleMutationError(err, {
+        subject: `PSP ${psp.key}`,
+        action: "Revoke",
+        onRevisionMismatch: () => {
+          revokingRef.current = false
+          onRevisionMismatch(psp.key)
+        },
+      })
     } finally {
       revokingRef.current = false
       setRevokingSecretId(null)

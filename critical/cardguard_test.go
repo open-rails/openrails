@@ -23,7 +23,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/cardguard"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -554,7 +553,7 @@ func TestPCIComplianceDirectCard(t *testing.T) {
 			m := cfgMerchant(w.cfg, "alpha")
 			// Explicitly omit TokenizationKey to verify SAQ D direct-card works without Collect.js.
 			m.PSPs = billing.PSPs{
-				"nmi": embedded.NMIPSP{
+				"nmi": billing.NMIPSP{
 					GatewayID:            "critical-gateway",
 					Environment:          billing.EnvironmentTest,
 					SecurityKey:          "critical-nmi-key",
@@ -829,7 +828,7 @@ func TestPCIComplianceDirectCard(t *testing.T) {
 
 	t.Run("saq_d-plain-http-with-live-psp-requires-https", func(t *testing.T) {
 		a := newAccountClassWorld(t, billing.PSPs{
-			"nmi": embedded.NMIPSP{
+			"nmi": billing.NMIPSP{
 				GatewayID:            "live-gateway",
 				Environment:          billing.EnvironmentLive,
 				SecurityKey:          "critical-nmi-key",
@@ -873,7 +872,7 @@ func TestPCIComplianceDirectCard(t *testing.T) {
 					Secrets:     map[string]string{"api_key": "private-merchant"},
 				},
 			}
-			m.PSPs["nmi-custodial"] = embedded.NMIPSP{
+			m.PSPs["nmi-custodial"] = billing.NMIPSP{
 				GatewayID:            "custodial-gw",
 				Environment:          billing.EnvironmentTest,
 				CardVault:            "owned",

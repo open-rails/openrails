@@ -1,6 +1,5 @@
 // Shared visualization primitives: PSP/dimension labels, memoized chart data,
 // tooltips, axis formatting, color/group helpers, and reusable tile/heat cells.
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
 import * as React from "react"
 import type { ComponentProps, CSSProperties } from "react"
 import { useQuery } from "@tanstack/react-query"
@@ -212,7 +211,6 @@ export function MetricTooltip({
   staleBucketFromMs?: number | null
   timeZone?: string
 }) {
-  const { text: adminText } = useAdminUI()
   const units = useUnits()
   const incompleteMs = incompleteFrom ? Date.parse(incompleteFrom) : NaN
   const thresholdMs =
@@ -236,8 +234,7 @@ export function MetricTooltip({
         Number.isFinite(thresholdMs) && staleDate
           ? (value, payload) => {
               const row = payload?.[0]?.payload as
-                | { bucketISO?: unknown }
-                | undefined
+                { bucketISO?: unknown } | undefined
               const iso =
                 typeof row?.bucketISO === "string" ? row.bucketISO : ""
               const rowMs = iso ? Date.parse(iso) : NaN
@@ -246,7 +243,7 @@ export function MetricTooltip({
                   <div className="flex flex-col gap-0.5">
                     <span>{value}</span>
                     <span className="text-[0.6875rem] font-normal text-muted-foreground">
-                      {`${adminText("Stale as of ")}${staleDate}`}
+                      {`Stale as of ${staleDate}`}
                     </span>
                   </div>
                 )
@@ -372,10 +369,7 @@ export function Headline({
         {value}
       </span>
       {more > 0 ? (
-        <span className="text-xs text-muted-foreground">
-          +{more}
-          <AdminMessage id={" more"} />
-        </span>
+        <span className="text-xs text-muted-foreground">+{more} more</span>
       ) : null}
     </div>
   )

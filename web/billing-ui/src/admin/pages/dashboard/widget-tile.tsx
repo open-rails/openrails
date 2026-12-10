@@ -1,4 +1,3 @@
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
 import { useAdminServices } from "#orba/context"
 // One dashboard tile: runs its saved query (POST /v1/metrics/query) under
 // the page's view, renders the viz, and offers edit / delete. A kpi
@@ -120,7 +119,6 @@ function ProgramsTile({
   onEdit,
   onDelete,
 }: TileProps) {
-  const { text: adminText } = useAdminUI()
   const dates = "from" in view.range ? view.range : view.dates
   return (
     <Card
@@ -141,7 +139,7 @@ function ProgramsTile({
                 <PopoverTrigger
                   openOnHover
                   delay={150}
-                  aria-label={`${adminText("About")} ${widget.title}`}
+                  aria-label={`About ${widget.title}`}
                   className="-m-1 flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                   data-tile-info
                 >
@@ -152,11 +150,9 @@ function ProgramsTile({
                 </PopoverTrigger>
                 <PopoverContent data-tile-info-content>
                   <p>
-                    <AdminMessage
-                      id={
-                        "Each card PSP's ratio in each monitoring program for the month the range ends in, projected over the month against the program's levels."
-                      }
-                    />
+                    Each card PSP's ratio in each monitoring program for the
+                    month the range ends in, projected over the month against
+                    the program's levels.
                   </p>
                 </PopoverContent>
               </Popover>
@@ -230,7 +226,6 @@ function QueryTile({
   onDelete,
 }: TileProps) {
   const { adminQueries } = useAdminServices()
-  const { text: adminText } = useAdminUI()
 
   // Apply the toolbar PSP filter to widgets whose measures accept psp and
   // neither filter nor group by it.
@@ -256,9 +251,7 @@ function QueryTile({
   const utcDays = widget.query.measures.some(
     (m) => registry.measure(m)?.utc_days
   )
-  const title = utcDays
-    ? `${widget.title} (${adminText("Days are UTC dates.")})`
-    : widget.title
+  const title = utcDays ? `${widget.title} (Days are UTC dates.)` : widget.title
   const {
     data,
     isPending: loading,
@@ -336,12 +329,7 @@ function QueryTile({
     enabled: !empty && ready && collectedQ !== null,
   })
   const compareWhen = forecast
-    ? forecastComparisonWhen(
-        forecastWindow,
-        forecastCompare,
-        collectedKind,
-        adminText
-      )
+    ? forecastComparisonWhen(forecastWindow, forecastCompare, collectedKind)
     : undefined
   // A churn tile counts the churn of the types it and its twin leave out.
   const split = churnSplitQuery(widget.viz, read)
@@ -358,10 +346,10 @@ function QueryTile({
       key: c.product === undefined ? c.type : `${c.product}:${c.type}`,
       label:
         c.product === undefined
-          ? adminText(label)
-          : `${productName(products, c.product)}: ${adminText(label)}`,
+          ? label
+          : `${productName(products, c.product)}: ${label}`,
       value: formatMeasure(c.rate, "ratio"),
-      tip: tip ? adminText(tip) : undefined,
+      tip: tip || undefined,
     }
   })
   const link = deepLinkFor(widget.query, widget.viz)
@@ -477,7 +465,6 @@ function ExpandedTile({
   registry: Registry
   onClose: () => void
 }) {
-  const { text: adminText } = useAdminUI()
   // Counts by day are bars (a chart of its own, or a flow's figure); a
   // level's or a rate's are lines.
   const counted = (name?: string) => {
@@ -502,7 +489,7 @@ function ExpandedTile({
           <DialogTitle>{widget.title}</DialogTitle>
           <DialogDescription data-expanded-label>
             {dates ? `${rangeLabel(dates)}: ` : ""}
-            {adminText(per)}
+            {per}
           </DialogDescription>
         </DialogHeader>
         <div className="max-h-40 min-h-20 overflow-y-auto">
@@ -523,7 +510,7 @@ function ExpandedTile({
               query={sq}
               label={
                 widget.chart && oneSeries(widget.chart)
-                  ? adminText(widget.chart.label)
+                  ? widget.chart.label
                   : undefined
               }
               products={products}
@@ -572,8 +559,7 @@ function InfoButton({
   extra?: TileInfo["figures"]
   asOf: string | null
 }) {
-  const { text: adminText } = useAdminUI()
-  const info = tileInfo(widget, data, registry, adminText, {
+  const info = tileInfo(widget, data, registry, {
     currency,
     collected,
     psp,
@@ -581,7 +567,7 @@ function InfoButton({
   })
   const notes = [
     ...info.notes,
-    ...productNotes(widget.query, data, view, products, registry, adminText),
+    ...productNotes(widget.query, data, view, products, registry),
   ]
   const figures = [...info.figures, ...extra]
   return (
@@ -589,7 +575,7 @@ function InfoButton({
       <PopoverTrigger
         openOnHover
         delay={150}
-        aria-label={`${adminText("About")} ${widget.title}`}
+        aria-label={`About ${widget.title}`}
         className="-m-1 flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
         data-tile-info
       >
@@ -619,17 +605,12 @@ function InfoButton({
         ) : null}
         {asOf ? (
           <p className="mt-1.5 text-muted-foreground">
-            <AdminMessage id={"Its provider's record runs to "} />
-            {formatAsOfDate(asOf, data?.timezone)}
-            <AdminMessage
-              id={
-                data?.columns.some((c) => c.kind === "time")
-                  ? ": values after that are shaded and unverified."
-                  : data && isProjectedMemberFigure(data)
-                    ? ": this count is projected forward from then after known scheduled ends."
-                    : ": this is the figure as of then."
-              }
-            />
+            Its provider's record runs to {formatAsOfDate(asOf, data?.timezone)}
+            {data?.columns.some((c) => c.kind === "time")
+              ? ": values after that are shaded and unverified."
+              : data && isProjectedMemberFigure(data)
+                ? ": this count is projected forward from then after known scheduled ends."
+                : ": this is the figure as of then."}
           </p>
         ) : null}
         {notes.map((note) => (
@@ -653,7 +634,6 @@ function Toolbar({
   onEdit: () => void
   onDelete: () => void
 }) {
-  const { text: adminText } = useAdminUI()
   if (!editable && !link) return null
   return (
     <div className="-my-1 -mr-1 flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/tile:opacity-100 focus-within:opacity-100 has-aria-expanded:opacity-100">
@@ -668,8 +648,8 @@ function Toolbar({
         <Link
           to={link}
           className="flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
-          title={adminText("Open matching list")}
-          aria-label={adminText("Open matching list")}
+          title="Open matching list"
+          aria-label="Open matching list"
         >
           <HugeiconsIcon icon={ArrowUpRight01Icon} className="size-3.5" />
         </Link>
@@ -682,7 +662,7 @@ function Toolbar({
                 variant="ghost"
                 size="icon"
                 className="size-6"
-                aria-label={adminText("Widget menu")}
+                aria-label="Widget menu"
               >
                 <HugeiconsIcon icon={MoreVerticalIcon} className="size-3.5" />
               </Button>
@@ -691,11 +671,10 @@ function Toolbar({
           <DropdownMenuContent align="end">
             <DropdownMenuItem onClick={onEdit}>
               <HugeiconsIcon icon={PencilIcon} className="size-3.5" />
-              <AdminMessage id={"Edit widget"} />
+              Edit widget
             </DropdownMenuItem>
             <DropdownMenuItem onClick={onDelete} variant="destructive">
-              <HugeiconsIcon icon={Delete02Icon} className="size-3.5" />{" "}
-              <AdminMessage id={"Remove"} />
+              <HugeiconsIcon icon={Delete02Icon} className="size-3.5" /> Remove
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
@@ -732,7 +711,6 @@ function TileBody({
   // onExpand opens the tile large; a tile without it draws in place.
   onExpand?: () => void
 }) {
-  const { text: adminText } = useAdminUI()
   if (loading) {
     return (
       <div className="flex h-full flex-col justify-center gap-2">
@@ -772,7 +750,7 @@ function TileBody({
       type="button"
       onClick={onExpand}
       className="block h-full w-full cursor-zoom-in rounded-md text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-      aria-label={`${adminText("Open")} ${widget.title} ${adminText("by day")}`}
+      aria-label={`Open ${widget.title} by day`}
       data-expand
     >
       {drawn}
@@ -800,9 +778,7 @@ function TileBody({
           />
         ) : null}
         <span>
-          <AdminMessage
-            id={projectedFigure ? "Projected from " : "Stale as of "}
-          />
+          {projectedFigure ? "Projected from " : "Stale as of "}
           {formatAsOfDate(asOf, data.timezone)}
         </span>
       </span>

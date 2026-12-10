@@ -15,12 +15,11 @@ import { Label } from "#orba/components/ui/label"
 import { useAdminServices } from "#orba/context"
 import { DIALOG_FORM } from "#orba/lib/dialog-width"
 import { errorText } from "#orba/lib/error-text"
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
 import type { DeclaredBilling } from "#orck/wire"
 
 export function BookImportDialog({ onClose }: { onClose: () => void }) {
-  const { text } = useAdminUI()
-  const { previewBillingImport, applyBillingImport, queryRoot } = useAdminServices()
+  const { previewBillingImport, applyBillingImport, queryRoot } =
+    useAdminServices()
   const queryClient = useQueryClient()
   const fileInput = React.useId()
   const [file, setFile] = React.useState<File>()
@@ -30,10 +29,10 @@ export function BookImportDialog({ onClose }: { onClose: () => void }) {
       try {
         book = JSON.parse(await selection.text()) as unknown
       } catch {
-        throw new Error(text("Choose a valid JSON file."))
+        throw new Error("Choose a valid JSON file.")
       }
       if (!book || typeof book !== "object" || Array.isArray(book)) {
-        throw new Error(text("Choose a billing book JSON object."))
+        throw new Error("Choose a billing book JSON object.")
       }
       const input = book as DeclaredBilling
       return { input, result: await previewBillingImport(input) }
@@ -52,17 +51,14 @@ export function BookImportDialog({ onClose }: { onClose: () => void }) {
     <Dialog open onOpenChange={(open) => !open && !busy && onClose()}>
       <DialogContent className={DIALOG_FORM}>
         <DialogHeader>
-          <DialogTitle>
-            <AdminMessage id="Import your data" />
-          </DialogTitle>
+          <DialogTitle>Import your data</DialogTitle>
           <DialogDescription>
-            <AdminMessage id="Choose a billing book JSON file and review the changes before applying it." />
+            Choose a billing book JSON file and review the changes before
+            applying it.
           </DialogDescription>
         </DialogHeader>
         <div className="grid gap-2">
-          <Label htmlFor={fileInput}>
-            <AdminMessage id="Billing book" />
-          </Label>
+          <Label htmlFor={fileInput}>Billing book</Label>
           <Input
             id={fileInput}
             type="file"
@@ -96,21 +92,21 @@ export function BookImportDialog({ onClose }: { onClose: () => void }) {
                 { label: "Blocked", count: result.blocked.length },
               ].map(({ label, count }) => (
                 <div key={label}>
-                  <dt className="text-muted-foreground">{text(label)}</dt>
+                  <dt className="text-muted-foreground">{label}</dt>
                   <dd className="font-medium">{count}</dd>
                 </div>
               ))}
             </dl>
             {result.blocked.length > 0 && (
               <details>
-                <summary>
-                  <AdminMessage id="Review blocked items" />
-                </summary>
+                <summary>Review blocked items</summary>
                 <ul className="mt-2 max-h-52 space-y-2 overflow-y-auto">
                   {result.blocked.map((source, index) => (
                     <li key={`${source}:${index}`} className="break-words">
                       <span className="font-medium">{source}</span>
-                      {result.reasons?.[source] && <p>{result.reasons[source]}</p>}
+                      {result.reasons?.[source] && (
+                        <p>{result.reasons[source]}</p>
+                      )}
                     </li>
                   ))}
                 </ul>
@@ -128,11 +124,11 @@ export function BookImportDialog({ onClose }: { onClose: () => void }) {
               preview.mutate(file)
             }}
           >
-            <AdminMessage id={preview.isPending ? "Previewing…" : "Preview import"} />
+            {preview.isPending ? "Previewing…" : "Preview import"}
           </Button>
           {reviewedBook && !apply.isSuccess && (
             <Button disabled={busy} onClick={() => apply.mutate(reviewedBook)}>
-              <AdminMessage id={apply.isPending ? "Applying…" : "Apply import"} />
+              {apply.isPending ? "Applying…" : "Apply import"}
             </Button>
           )}
         </DialogFooter>

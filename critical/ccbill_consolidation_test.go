@@ -22,7 +22,7 @@ import (
 
 func TestCCBillAccountConsolidation(t *testing.T) {
 	t.Run("OR-J28-S31/one-ccbill-psp-routes-multi-subaccount-webhooks-and-signs-checkout-per-subaccount", func(t *testing.T) {
-		a := ccbillTokenWorld(t, func(w *world, psp *embedded.CCBillPSP) {
+		a := ccbillTokenWorld(t, func(w *world, psp *billing.CCBillPSP) {
 			psp.Subaccounts = []string{"0000", "0001"}
 			psp.DefaultSubaccount = "0000"
 			psp.Salts = map[string]string{
@@ -124,7 +124,7 @@ func TestCCBillAccountConsolidation(t *testing.T) {
 		t.Cleanup(dataLink.Close)
 		a := ccbillWebhookWorld(t, func(w *world) {
 			m := cfgMerchant(w.cfg, "alpha")
-			m.PSPs["ccbill"] = embedded.CCBillPSP{
+			m.PSPs["ccbill"] = billing.CCBillPSP{
 				ClientAccnum:      "999999",
 				Subaccounts:       []string{"0000", "0001"},
 				DefaultSubaccount: "0000",

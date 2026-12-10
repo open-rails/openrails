@@ -1,5 +1,5 @@
 import { priceAmountLabel } from "#orba/pages/catalog/price-format"
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
+import { useAdminUI } from "#orba/ui-context"
 import { useAdminServices } from "#orba/context"
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
@@ -64,7 +64,7 @@ export function ImportRecordsPage() {
 }
 
 function Records() {
-  const { text, id: adminId } = useAdminUI()
+  const { id: adminId } = useAdminUI()
   const { id = "" } = useParams<"id">()
   const { importKeys, importQueries } = useAdminServices()
   const queryClient = useQueryClient()
@@ -124,7 +124,7 @@ function Records() {
       <div>
         <div className="mb-2 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
           <Link className="underline" to="/ops/connections">
-            <AdminMessage id="← Connections" />
+            ← Connections
           </Link>
           {imp && (
             <>
@@ -133,46 +133,42 @@ function Records() {
                 className="underline"
                 to={`/data/provider-imports/${imp.id}`}
               >
-                {text("Import of ")}
+                {"Import of "}
                 {pspKey(psps.byId, imp.psp)}
               </Link>
             </>
           )}
         </div>
-        <h1 className="text-xl font-semibold">
-          <AdminMessage id="Import records" />
-        </h1>
+        <h1 className="text-xl font-semibold">Import records</h1>
       </div>
       {newer && <Superseded by={newer} />}
       <div className="flex flex-wrap items-end gap-3">
-        <nav className="flex flex-wrap gap-1" aria-label={text("Record state")}>
+        <nav className="flex flex-wrap gap-1" aria-label="Record state">
           {recordStates.map((s) => (
             <Button
               key={s}
               size="sm"
               variant={s === status ? "secondary" : "ghost"}
               aria-pressed={s === status}
-              title={text(RECORD_STATES[s][1])}
+              title={RECORD_STATES[s][1]}
               onClick={() => set("status", s)}
             >
-              {text(RECORD_STATES[s][0])}
+              {RECORD_STATES[s][0]}
             </Button>
           ))}
         </nav>
         <div className="grid gap-1.5">
-          <Label htmlFor={adminId("records-kind")}>
-            <AdminMessage id="Kind" />
-          </Label>
+          <Label htmlFor={adminId("records-kind")}>Kind</Label>
           <select
             id={adminId("records-kind")}
             className={selectClass}
             value={kind ?? ""}
             onChange={(e) => set("kind", e.target.value)}
           >
-            <option value="">{text("All kinds")}</option>
+            <option value="">All kinds</option>
             {KINDS.map((k) => (
               <option key={k} value={k}>
-                {text(k)}
+                {k}
               </option>
             ))}
           </select>
@@ -185,7 +181,7 @@ function Records() {
               {["Kind", "Provider ref", "Facts", "Customer", "Why", ""].map(
                 (h, i) => (
                   <TableHead key={i} className="text-muted-foreground">
-                    {h && text(h)}
+                    {h && h}
                   </TableHead>
                 )
               )}
@@ -194,20 +190,18 @@ function Records() {
           <TableBody>
             {isPending ? (
               <TableRow>
-                <TableCell colSpan={6}>
-                  <AdminMessage id="Loading…" />
-                </TableCell>
+                <TableCell colSpan={6}>Loading…</TableCell>
               </TableRow>
             ) : !data?.data.length ? (
               <TableRow>
                 <TableCell colSpan={6} className="text-muted-foreground">
-                  <AdminMessage id="No records in this state." />
+                  No records in this state.
                 </TableCell>
               </TableRow>
             ) : (
               data.data.map((r) => (
                 <TableRow key={r.id} data-ref={r.ref}>
-                  <TableCell>{text(r.kind)}</TableCell>
+                  <TableCell>{r.kind}</TableCell>
                   <TableCell className="font-mono text-xs">{r.ref}</TableCell>
                   <TableCell className="text-xs">
                     <Facts record={r} />
@@ -229,13 +223,13 @@ function Records() {
                   <TableCell className="max-w-72 text-xs">
                     {r.linked_via && (
                       <span className="block">
-                        {text("via ")}
+                        {"via "}
                         {r.linked_via}
                       </span>
                     )}
                     {r.manual_price && (
                       <span className="block">
-                        {text("price ")}
+                        {"price "}
                         {shortId(r.manual_price, 14)}
                       </span>
                     )}
@@ -296,7 +290,6 @@ function Facts({ record }: { record: PSPImportRecord }) {
 
 function useLink(imp: PSPImport) {
   const { importMutations, toast, toastApiError } = useAdminServices()
-  const { text } = useAdminUI()
   const queryClient = useQueryClient()
   const link = useMutation(importMutations.link(queryClient))
   return {
@@ -307,7 +300,7 @@ function useLink(imp: PSPImport) {
         toast.success(done)
         return true
       } catch (err) {
-        toastApiError(err, text("Link record"))
+        toastApiError(err, "Link record")
         return false
       }
     },
@@ -325,12 +318,11 @@ function RecordActions({
   onLink: () => void
   onPrice: () => void
 }) {
-  const { text } = useAdminUI()
   const link = useLink(imp)
   return (
     <>
       <Button size="sm" variant="outline" onClick={onLink}>
-        <AdminMessage id="Link to customer" />
+        Link to customer
       </Button>
       {record.linked_via === "manual" && (
         <Button
@@ -340,16 +332,16 @@ function RecordActions({
           onClick={() =>
             void link.send(
               { links: [{ record: record.id, customer: null }] },
-              text("Link removed: re-linking")
+              "Link removed: re-linking"
             )
           }
         >
-          <AdminMessage id="Unlink" />
+          Unlink
         </Button>
       )}
       {imp.rail === "ccbill" && record.kind === "subscription" && (
         <Button size="sm" variant="outline" onClick={onPrice}>
-          <AdminMessage id="Set price" />
+          Set price
         </Button>
       )}
     </>
@@ -367,7 +359,7 @@ function LinkDialog({
   record: PSPImportRecord
   onClose: () => void
 }) {
-  const { text, id: adminId } = useAdminUI()
+  const { id: adminId } = useAdminUI()
   const { importQueries, adminQueries } = useAdminServices()
   const adminRead = useAdminArea()
   const link = useLink(imp)
@@ -386,9 +378,7 @@ function LinkDialog({
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className={DIALOG_FORM}>
         <DialogHeader>
-          <DialogTitle>
-            <AdminMessage id="Link to customer" />
-          </DialogTitle>
+          <DialogTitle>Link to customer</DialogTitle>
           <DialogDescription>
             {record.kind} {record.ref}
           </DialogDescription>
@@ -400,7 +390,7 @@ function LinkDialog({
         {adminRead && (
           <div className="grid gap-1.5">
             <Label htmlFor={adminId("link-search")}>
-              <AdminMessage id="Find a customer with billing" />
+              Find a customer with billing
             </Label>
             <Input
               id={adminId("link-search")}
@@ -420,9 +410,7 @@ function LinkDialog({
           </div>
         )}
         <div className="grid gap-1.5">
-          <Label htmlFor={adminId("link-customer")}>
-            <AdminMessage id="Customer id" />
-          </Label>
+          <Label htmlFor={adminId("link-customer")}>Customer id</Label>
           <Input
             id={adminId("link-customer")}
             value={customer}
@@ -437,7 +425,7 @@ function LinkDialog({
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>
-            <AdminMessage id="Cancel" />
+            Cancel
           </Button>
           <Button
             disabled={!valid || link.pending}
@@ -451,12 +439,12 @@ function LinkDialog({
                     },
                   ],
                 },
-                text("Link saved: re-linking")
+                "Link saved: re-linking"
               )
               if (ok) onClose()
             }}
           >
-            <AdminMessage id="Link" />
+            Link
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -475,7 +463,7 @@ function PriceDialog({
   record: PSPImportRecord
   onClose: () => void
 }) {
-  const { text, id: adminId } = useAdminUI()
+  const { id: adminId } = useAdminUI()
   const { adminQueries } = useAdminServices()
   const catalog = useCatalogArea()
   const link = useLink(imp)
@@ -492,9 +480,7 @@ function PriceDialog({
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className={DIALOG_FORM}>
         <DialogHeader>
-          <DialogTitle>
-            <AdminMessage id="Set price" />
-          </DialogTitle>
+          <DialogTitle>Set price</DialogTitle>
           <DialogDescription>
             {record.ref}
             {record.reason ? ` · ${record.reason}` : ""}
@@ -502,24 +488,22 @@ function PriceDialog({
         </DialogHeader>
         {!catalog ? (
           <p className="text-sm text-muted-foreground">
-            <AdminMessage id="Listing prices needs catalog read." />
+            Listing prices needs catalog read.
           </p>
         ) : (
           <div className="grid gap-1.5">
-            <Label htmlFor={adminId("record-price")}>
-              <AdminMessage id="Provider price" />
-            </Label>
+            <Label htmlFor={adminId("record-price")}>Provider price</Label>
             <select
               id={adminId("record-price")}
               className={selectClass}
               value={price}
               onChange={(e) => setPrice(e.target.value)}
             >
-              <option value="">{text("Choose a price")}</option>
+              <option value="">Choose a price</option>
               {prices?.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.key} · {priceAmountLabel(p)}
-                  {p.archived ? ` (${text("archived")})` : ""}
+                  {p.archived ? " (archived)" : ""}
                 </option>
               ))}
             </select>
@@ -527,7 +511,7 @@ function PriceDialog({
         )}
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>
-            <AdminMessage id="Cancel" />
+            Cancel
           </Button>
           {record.manual_price && (
             <Button
@@ -536,12 +520,12 @@ function PriceDialog({
               onClick={async () => {
                 const ok = await link.send(
                   { prices: [{ record: record.id, price: null }] },
-                  text("Price cleared: re-linking")
+                  "Price cleared: re-linking"
                 )
                 if (ok) onClose()
               }}
             >
-              <AdminMessage id="Clear" />
+              Clear
             </Button>
           )}
           <Button
@@ -549,12 +533,12 @@ function PriceDialog({
             onClick={async () => {
               const ok = await link.send(
                 { prices: [{ record: record.id, price }] },
-                text("Price saved: re-linking")
+                "Price saved: re-linking"
               )
               if (ok) onClose()
             }}
           >
-            <AdminMessage id="Set price" />
+            Set price
           </Button>
         </DialogFooter>
       </DialogContent>

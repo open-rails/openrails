@@ -463,7 +463,7 @@ func TestHostDeps(t *testing.T) {
 		gateway := nmimock.New(nmimock.Options{})
 		t.Cleanup(gateway.Close)
 		nmi := func(environment billing.Environment) billing.PSPs {
-			return billing.PSPs{"nmi": embedded.NMIPSP{Environment: environment, GatewayID: "endpoints", SecurityKey: "critical-endpoints", TokenizationKey: "critical-endpoints-tokenization"}.PSPConfig()}
+			return billing.PSPs{"nmi": billing.NMIPSP{Environment: environment, GatewayID: "endpoints", SecurityKey: "critical-endpoints", TokenizationKey: "critical-endpoints-tokenization"}.PSPConfig()}
 		}
 		w := newWorld(t, func(w *world) {
 			w.deps.ProviderEndpoints = embedded.ProviderEndpoints{NMIGatewayURL: gateway.URL()}

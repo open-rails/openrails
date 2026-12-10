@@ -1,0 +1,406 @@
+import * as React from "react"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+
+import { FormField } from "#orba/components/form-field"
+import { Button } from "#orba/components/ui/button"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "#orba/components/ui/dialog"
+import { Textarea } from "#orba/components/ui/textarea"
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "#orba/components/ui/tooltip"
+import { useAdminServices } from "#orba/context"
+import {
+  useAdminUpdates,
+  useDeploymentIncidentUpdates,
+  useMerchantConfigUpdates,
+  usePendingActionsUpdates,
+} from "#orba/lib/capabilities"
+import { DIALOG_FORM } from "#orba/lib/dialog-width"
+import { useAdminUI } from "#orba/ui-context"
+import type { Incident, IncidentActionDone, IncidentItem } from "#orck/wire"
+
+import { Body } from "./evidence-body"
+import {
+  actionDoes,
+  actionGrant,
+  actionLabel,
+  actionSide,
+  actionWritesProvider,
+  holdAction,
+  type ActionGrant,
+} from "./model"
+import {
+  aggregateBlastRadius,
+  extractFactsFromBody,
+  formatBigIntTotals,
+  formatBlastRefundAmount,
+  formatZeroAmount,
+  sanitizedRecord,
+} from "./summary"
+
+// REASON_BYTES is the longest reason the server takes, in UTF-8 bytes.
+const REASON_BYTES = 1024
+
+export type Asked =
+  | {
+      kind: "action"
+      action: string
+      item?: IncidentItem
+      items?: IncidentItem[]
+    }
+  | { kind: "dismiss"; item?: IncidentItem }
+  | { kind: "resolve" }
+
+export function ActionButtonWithTooltip({
+  hint,
+  button,
+}: {
+  hint?: string
+  button: React.ReactElement<React.ComponentProps<typeof Button>>
+}) {
+  if (!hint) return button
+  const withTitle = React.cloneElement(button, { title: hint })
+  return (
+    <Tooltip>
+      <TooltipTrigger render={withTitle} />
+      <TooltipContent>{hint}</TooltipContent>
+    </Tooltip>
+  )
+}
+
+// useIncidentUpdates reports whether the caller acknowledges, snoozes,
+// dismisses and resolves the incident: a merchant's with configuration's
+// manage, the deployment's with its root: twin.
+export function useIncidentUpdates(incident: Incident): boolean {
+  const merchant = useMerchantConfigUpdates()
+  const deployment = useDeploymentIncidentUpdates()
+  return incident.deployment ? deployment : merchant
+}
+
+// useActionGrant reports whether the caller may approve an action: the
+// incident route's configuration manage and the action's own permission.
+export function useActionGrant(): (action: string) => boolean {
+  const config = useMerchantConfigUpdates()
+  const grants: Record<ActionGrant, boolean> = {
+    customer: useAdminUpdates(),
+    pending: usePendingActionsUpdates(),
+  }
+  return (action) => config && grants[actionGrant(action)]
+}
+
+// AskedDialog asks a person why before they approve an action, dismiss the
+// incident or a record of it, or resolve it; an action first says what it
+// does and shows the record (and blast radius) it acts on, a hold's release or
+// discard how many operations it holds.
+export function AskedDialog({
+  incident: f,
+  asked,
+  onDone,
+  onClose,
+}: {
+  incident: Incident
+  asked: Asked
+  onDone?: () => void
+  onClose: () => void
+}) {
+  const { id: adminId } = useAdminUI()
+  const { adminMutations, adminQueries, toast, toastApiError } =
+    useAdminServices()
+  const queryClient = useQueryClient()
+  const acting = useMutation(adminMutations.actOnIncident(queryClient))
+  const dismissal = useMutation(adminMutations.dismissIncident(queryClient))
+  const resolution = useMutation(adminMutations.resolveIncident(queryClient))
+  const provider = asked.kind === "action" && actionWritesProvider(asked.action)
+  const destructiveProvider =
+    asked.kind === "action" &&
+    (asked.action === "cancel_and_refund" ||
+      asked.action === "refund_charge" ||
+      asked.action === "cancel_provider_schedule")
+  const { data: controls } = useQuery({
+    ...adminQueries.merchantControls(),
+    enabled: provider,
+  })
+  const [reason, setReason] = React.useState("")
+  const trimmed = reason.trim()
+  const busy = acting.isPending || dismissal.isPending || resolution.isPending
+  // A hold's release or discard takes the count the person read.
+  const holding = asked.kind === "action" && holdAction(asked.action)
+  const count = Number(f.evidence?.operations ?? 0)
+  const required = asked.kind !== "resolve" || Boolean(f.hold)
+  const bulkItems = asked.kind === "action" ? (asked.items ?? []) : []
+  const actionRecordBody =
+    asked.kind === "action" && bulkItems.length === 0
+      ? sanitizedRecord(asked.item?.body)
+      : null
+  const singleFacts = actionRecordBody
+    ? extractFactsFromBody(actionRecordBody)
+    : null
+  const singleRefund = singleFacts ? formatBlastRefundAmount(singleFacts) : null
+  const bulkBlast =
+    bulkItems.length > 0
+      ? aggregateBlastRadius(bulkItems.map((item) => item.body))
+      : null
+  const bulkTotalBilled = bulkBlast
+    ? formatBigIntTotals(bulkBlast.totalBilledByCurrency)
+    : null
+  const bulkRefund = bulkBlast
+    ? formatBigIntTotals(bulkBlast.recommendedRefundByCurrency)
+    : null
+
+  const { title, description, confirm } =
+    asked.kind === "action"
+      ? {
+          title: `${actionLabel(asked.action, f.type)}?`,
+          description: actionDoes(asked.action, f.type),
+          confirm:
+            bulkItems.length > 0
+              ? `${actionLabel(asked.action, f.type)} (${bulkItems.length})`
+              : actionLabel(asked.action, f.type),
+        }
+      : asked.kind === "dismiss"
+        ? {
+            title: asked.item ? "Dismiss record" : "Dismiss incident",
+            description: asked.item
+              ? "It clears and is never raised again."
+              : "It is told no more, and resolves when its records clear.",
+            confirm: "Dismiss",
+          }
+        : {
+            title: "Resolve incident",
+            description: f.hold
+              ? "Resolving it releases what it holds."
+              : "Mark it resolved once you have handled its cause. If OpenRails sees it again, it opens anew.",
+            confirm: "Mark resolved",
+          }
+
+  const submit = async () => {
+    try {
+      if (asked.kind === "action") {
+        const targetItems =
+          bulkItems.length > 0
+            ? bulkItems.map((i) => i.key)
+            : asked.item
+              ? [asked.item.key]
+              : undefined
+        const result = await acting.mutateAsync({
+          id: f.id,
+          action: asked.action,
+          reason: trimmed,
+          items: targetItems,
+          expect: holding ? count : undefined,
+        })
+        const outcome = outcomeText(result.done)
+        const heading = `${actionLabel(asked.action, f.type)}: ${outcome.title}`
+        if (outcome.skipped)
+          toast.warning(heading, { description: outcome.skipped })
+        else toast.success(heading)
+      } else if (asked.kind === "dismiss") {
+        await dismissal.mutateAsync({
+          id: f.id,
+          reason: trimmed,
+          item: asked.item?.key,
+        })
+        toast.success(asked.item ? "Record dismissed" : "Incident dismissed")
+      } else {
+        await resolution.mutateAsync({
+          id: f.id,
+          reason: trimmed || undefined,
+        })
+        toast.success("Incident resolved")
+      }
+      onDone?.()
+      onClose()
+    } catch (err) {
+      toastApiError(err, title)
+    }
+  }
+
+  const confirmVariant =
+    asked.kind === "action"
+      ? actionSide(asked.action) === "match_psp" ||
+        asked.action === "grant_access"
+        ? "default"
+        : "destructive"
+      : "default"
+
+  return (
+    <Dialog open onOpenChange={(o) => !o && !busy && onClose()}>
+      <DialogContent className={DIALOG_FORM}>
+        <DialogHeader>
+          <DialogTitle>{title}</DialogTitle>
+          <DialogDescription>
+            {f.label}
+            {asked.kind !== "resolve" && asked.item
+              ? ` · ${asked.item.key}`
+              : ""}
+          </DialogDescription>
+        </DialogHeader>
+        <div className="grid gap-2 text-sm">
+          <p>{description}</p>
+          {bulkItems.length > 0 && (
+            <p className="font-medium" data-testid="bulk-items-count">
+              {"Applies to "}
+              {bulkItems.length}
+              {bulkItems.length === 1
+                ? " selected record."
+                : " selected records."}
+            </p>
+          )}
+          {asked.kind === "action" && bulkBlast && bulkBlast.itemCount > 0 && (
+            <div
+              className="grid gap-1 rounded-md border bg-muted/30 p-2.5 text-xs"
+              data-testid="bulk-blast-radius"
+            >
+              {bulkTotalBilled && (
+                <p>
+                  <span className="text-muted-foreground">Total billed: </span>
+                  <span className="font-medium">{bulkTotalBilled}</span>
+                </p>
+              )}
+              {asked.action === "cancel_and_refund" ? (
+                <p>
+                  <span className="text-muted-foreground">
+                    Estimated refund:{" "}
+                  </span>
+                  <span className="font-medium">
+                    {bulkRefund ?? formatZeroAmount()}
+                    {bulkBlast.refundableChargeCount > 0
+                      ? ` (${bulkBlast.refundableChargeCount})`
+                      : ""}
+                  </span>
+                </p>
+              ) : asked.action === "cancel_provider_schedule" ||
+                asked.action === "adopt_or_revive" ? (
+                <p>
+                  <span className="text-muted-foreground">Refund issued: </span>
+                  <span className="font-medium">
+                    {formatZeroAmount()} (no refund)
+                  </span>
+                </p>
+              ) : null}
+            </div>
+          )}
+          {asked.kind === "action" &&
+            singleFacts &&
+            (singleFacts.blastRadius || singleRefund) && (
+              <div
+                className="rounded-md border bg-muted/30 px-2.5 py-2 text-xs"
+                data-testid="action-blast-summary"
+              >
+                {asked.action === "cancel_and_refund" ? (
+                  <p>
+                    <span className="text-muted-foreground">
+                      Refund to issue:{" "}
+                    </span>
+                    <span className="font-medium">
+                      {singleRefund ??
+                        formatZeroAmount(
+                          singleFacts.blastRadius?.currency ??
+                            singleFacts.currency
+                        )}
+                    </span>
+                  </p>
+                ) : asked.action === "cancel_provider_schedule" ||
+                  asked.action === "adopt_or_revive" ? (
+                  <p>
+                    <span className="text-muted-foreground">
+                      Refund issued:{" "}
+                    </span>
+                    <span className="font-medium">
+                      {formatZeroAmount(
+                        singleFacts.blastRadius?.currency ??
+                          singleFacts.currency
+                      )}{" "}
+                      (no refund)
+                    </span>
+                  </p>
+                ) : null}
+              </div>
+            )}
+          {holding && (
+            <p className="font-medium" data-testid="held-count">
+              {"It holds "}
+              {count}
+              {count === 1 ? " operation." : " operations."}
+            </p>
+          )}
+          {actionRecordBody && (
+            <div
+              className="max-h-64 overflow-y-auto rounded-md border p-2"
+              data-testid="action-record"
+            >
+              <Body value={actionRecordBody} />
+            </div>
+          )}
+          {provider && controls?.writes === "readonly" && (
+            <p className="font-medium" data-testid="writes-note">
+              This merchant is read-only: its provider writes wait until writes
+              are turned on.
+            </p>
+          )}
+          {destructiveProvider && controls?.destructive_armed === false && (
+            <p className="font-medium" data-testid="disarmed-note">
+              Destructive actions are disarmed for this merchant: external
+              provider cancels, deletes, and refunds wait in Provider Outbox
+              until armed.
+            </p>
+          )}
+        </div>
+        <FormField
+          id="incident-reason"
+          label={required ? "Reason (required)" : "Reason"}
+        >
+          <Textarea
+            id={adminId("incident-reason")}
+            value={reason}
+            onChange={(event) => {
+              const next = event.target.value
+              if (new TextEncoder().encode(next).length <= REASON_BYTES)
+                setReason(next)
+            }}
+          />
+        </FormField>
+        <DialogFooter>
+          <Button variant="outline" disabled={busy} onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            variant={confirmVariant}
+            disabled={busy || (required && !trimmed)}
+            onClick={() => void submit()}
+          >
+            {busy ? "Working…" : confirm}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+// outcomeText says what an action did to the records it named: done, queued
+// (a record clears once its operations run) or skipped, with why.
+function outcomeText(done: IncidentActionDone[]) {
+  const count = (o: IncidentActionDone["outcome"]) =>
+    done.filter((d) => d.outcome === o).length
+  const parts = [
+    count("completed") && `${count("completed")} done`,
+    count("queued") && `${count("queued")} queued`,
+    count("skipped") && `${count("skipped")} skipped`,
+  ].filter(Boolean)
+  return {
+    title: parts.join(", ") || "nothing to do",
+    skipped: done
+      .filter((d) => d.outcome === "skipped")
+      .map((d) => `${d.key}: ${d.detail ?? "skipped"}`)
+      .join("; "),
+  }
+}

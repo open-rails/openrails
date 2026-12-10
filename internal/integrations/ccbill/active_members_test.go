@@ -15,7 +15,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/billing"
 )
 
 func TestActiveMembersReadsDocumentedAndCompactProjections(t *testing.T) {
@@ -79,12 +79,12 @@ func TestFetchActiveMembersAccountLevelOmitsSubaccAndFilters(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	client := NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
-		ClientAccNum:     "945280",
+	client := NewDataLinkClient(slog.New(slog.DiscardHandler), &billing.CCBillPSP{
+		ClientAccnum:     "945280",
 		Subaccounts:      []string{"0001"},
-		DataLinkUsername: "all-user",
-		DataLinkPassword: "secret",
-		Sandbox:          true,
+		DatalinkUsername: "all-user",
+		DatalinkPassword: "secret",
+		Environment:      billing.EnvironmentSandbox,
 	})
 	client.BaseURL = server.URL
 	client.LoopbackFixture = true

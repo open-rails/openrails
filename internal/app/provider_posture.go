@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/holds"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/logx"
@@ -24,7 +25,6 @@ import (
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/providerposture"
-	"github.com/open-rails/openrails/internal/psphold"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/retry"
@@ -77,7 +77,7 @@ const heldWatchEvery = time.Minute
 
 // watchHeldPSPs reads again, every heldWatchEvery of the runtime's clock,
 // the configuration of each merchant with a held PSP — noted locally in this
-// process (psphold) or recorded as an open hold.psp_credentials incident in
+// process (holds.PSPHeld) or recorded as an open hold.psp_credentials incident in
 // the database — so credentials added to Vault outside OpenRails wake what
 // waited for them (followPSPPosture) on every replica, even after a restart.
 // It reads nothing from Vault while no PSP is held, and never a file.
@@ -96,7 +96,7 @@ func (r *Runtime) watchHeldPSPs() {
 			if r.DB != nil {
 				q = r.DB.GenDirectory()
 			}
-			ids, err := psphold.OpenHeldMerchants(ctx, q)
+			ids, err := holds.OpenHeldPSPMerchants(ctx, q)
 			if err != nil && ctx.Err() == nil {
 				r.Log.DebugContext(ctx, "held PSP watch: reading open PSP credential holds failed", logx.Err(err))
 			}
@@ -205,10 +205,10 @@ const postureCheckTimeout = 30 * time.Second
 var postureNoted logx.States
 
 // noteCredentials logs why a PSP's credentials cannot be read: a missing one
-// holds it (psphold, one WARN per PSP), any other error logs once per state.
+// holds it (holds.PSPHeld, one WARN per PSP), any other error logs once per state.
 func (r *Runtime) noteCredentials(ctx context.Context, pspID uuid.UUID, fields []any, rail string, err error) {
-	if h, ok := psphold.As(err); ok {
-		psphold.Note(ctx, r.Log, h)
+	if h, ok := holds.AsPSPHeld(err); ok {
+		holds.NotePSPHeld(ctx, r.Log, h)
 		return
 	}
 	if postureNoted.Changed(pspID.String(), "credentials: "+err.Error()) {
@@ -316,7 +316,7 @@ func (r *Runtime) verifyPSPPostureScope(ctx context.Context, mid billing.Merchan
 	}
 	status, check := res.Status, res.Check
 	r.providerPosture.AddPSP(mid.UUID(), pspID, status.Key, check)
-	psphold.Clear(ctx, r.Log, mid.UUID(), pspID)
+	holds.ClearPSPHeld(ctx, r.Log, mid.UUID(), pspID)
 	if !postureNoted.Changed(pspID.String(), "verdict: "+status.Verdict.String()) {
 		return status.Verdict != providerposture.Unknown, status.Armed()
 	}
@@ -399,7 +399,7 @@ func (r *Runtime) followPSPPosture(mid billing.MerchantID, previous, current mer
 	})
 }
 
-// heldKinds are the jobs that park on a held PSP (psphold).
+// heldKinds are the jobs that park on a held PSP (holds.PSPHeld).
 var heldKinds = []string{jobargs.KindPSPReads, reconcile.KindPSPHistory, reconcile.KindPSPVaultHydration, reconcile.KindPSPResidualSweep, reconcile.KindPSPTransactions, riverjobs.KindSubscriptionConverge}
 
 // wakeHeld runs the merchant's work a held PSP held, now that PSPs of it
@@ -413,7 +413,7 @@ func (r *Runtime) wakeHeld(ctx context.Context, mid billing.MerchantID, psps []u
 	err := r.DB.MerchantTx(merchant.WithID(ctx, mid), func(ctx context.Context, tx pgx.Tx) error {
 		txdb := r.DB.NewWithPgxTx(tx)
 		q := txdb.Gen(ctx)
-		if err := psphold.Wake(ctx, q, mid.UUID(), heldKinds...); err != nil {
+		if err := holds.WakePSPHeld(ctx, q, mid.UUID(), psps, heldKinds...); err != nil {
 			return err
 		}
 		now := timeutil.FirstClock(r.Clock).Now()

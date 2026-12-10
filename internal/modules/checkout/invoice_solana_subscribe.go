@@ -99,7 +99,7 @@ func (s *Collector) startSolanaSubscribe(ctx context.Context, target payable, at
 	if treasury == "" {
 		return fmt.Errorf("%w: the Solana PSP has no treasury", ErrCollectionValidation)
 	}
-	cfg, ok := rail.Solana.Tokens[token]
+	cfg, ok := solanatokens.Accepted(string(rail.Solana.Environment))[token]
 	if !ok || strings.TrimSpace(cfg.Mint) == "" {
 		return fmt.Errorf("%w: unsupported token %s", ErrCollectionValidation, token)
 	}

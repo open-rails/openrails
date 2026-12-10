@@ -18,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/booktag"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/decline"
@@ -175,14 +176,14 @@ func (e *CustomerVaultError) Error() string {
 // newClient builds an unbound client. Callers outside this package use
 // NewAccountClient: an NMI client never exists without the merchant, PSP,
 // account and environment its credential belongs to.
-func newClient(logger *slog.Logger, provider string, cfg *config.NMIProviderSettings) (*NMIClient, error) {
+func newClient(logger *slog.Logger, provider string, cfg *billing.NMIPSP) (*NMIClient, error) {
 	if cfg == nil {
 		return nil, errors.New("nmi provider configuration is required")
 	}
 
 	// No warning for a missing webhook secret: clients also serve catalog ops
 	// and credential probes. Webhook verification fails loudly without one.
-	webhookSecret := strings.TrimSpace(cfg.WebhookSecret)
+	webhookSecret := strings.TrimSpace(cfg.WebhookSigningSecret)
 	securityKey := strings.TrimSpace(cfg.SecurityKey)
 	if securityKey == "" {
 		return nil, fmt.Errorf("nmi provider '%s' security key is required", provider)
@@ -192,8 +193,8 @@ func newClient(logger *slog.Logger, provider string, cfg *config.NMIProviderSett
 	queryURL := DefaultQueryAPIURL
 	v5BaseURL := DefaultV5BaseURL
 	switch cfg.Environment {
-	case config.EnvironmentLive, config.EnvironmentTest:
-	case config.EnvironmentSandbox:
+	case billing.EnvironmentLive, billing.EnvironmentTest:
+	case billing.EnvironmentSandbox:
 		directPostURL = SandboxDirectPostURL
 		queryURL = SandboxQueryAPIURL
 		v5BaseURL = SandboxV5BaseURL
@@ -210,7 +211,7 @@ func newClient(logger *slog.Logger, provider string, cfg *config.NMIProviderSett
 		DirectPostURL: directPostURL,
 		QueryURL:      queryURL,
 		V5BaseURL:     v5BaseURL,
-		Environment:   cfg.Environment,
+		Environment:   string(cfg.Environment),
 		httpClient: &http.Client{
 			// Backstop strictly above the longest per-request context deadline
 			// (nmiMutationTimeout / nmiReadTimeout / nmiBulkListTimeout / nmiQueryTimeout)
@@ -607,7 +608,7 @@ func (c *NMIClient) Live() bool { return config.LiveEnvironment("nmi", c.Environ
 // NewAccountClient is the only exported NMI client constructor. It binds the
 // credential to its merchant, PSP, account and environment, which is also the
 // identity its posture verdict is keyed by.
-func NewAccountClient(logger *slog.Logger, merchantID, pspID uuid.UUID, provider string, cfg *config.NMIProviderSettings) (*NMIClient, error) {
+func NewAccountClient(logger *slog.Logger, merchantID, pspID uuid.UUID, provider string, cfg *billing.NMIPSP) (*NMIClient, error) {
 	if merchantID == uuid.Nil || pspID == uuid.Nil {
 		return nil, errors.New("provider account identity is required")
 	}

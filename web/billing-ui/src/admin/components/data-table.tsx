@@ -1,4 +1,3 @@
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
 // Server-paginated data table on @tanstack/react-table v8 + the shadcn Table
 // primitives (shadcn Data Table pattern).
 import { HugeiconsIcon } from "@hugeicons/react"
@@ -61,12 +60,10 @@ export function DataTable<TData>({
   error,
   onRetry,
 }: DataTableProps<TData>) {
-  const { text: adminText } = useAdminUI()
-
   // headerLabel is a column's name for its cells in the card layout; a
   // header rendered by a function has none.
   const headerLabel = (header: unknown) =>
-    typeof header === "string" ? adminText(header) : undefined
+    typeof header === "string" ? header : undefined
 
   // The table is read during render only; nothing memoizes its functions.
   // eslint-disable-next-line react-hooks/incompatible-library
@@ -99,7 +96,7 @@ export function DataTable<TData>({
                     {header.isPlaceholder
                       ? null
                       : typeof header.column.columnDef.header === "string"
-                        ? adminText(header.column.columnDef.header)
+                        ? header.column.columnDef.header
                         : flexRender(
                             header.column.columnDef.header,
                             header.getContext()
@@ -179,7 +176,7 @@ export function DataTable<TData>({
                         className="underline underline-offset-4"
                         onClick={onRetry}
                       >
-                        <AdminMessage id={"Try again"} />
+                        Try again
                       </button>
                     )}
                   </p>
@@ -204,14 +201,13 @@ export function DataTable<TData>({
             {total === 0
               ? "0"
               : `${offset + 1}–${Math.min(offset + limit, total)}`}{" "}
-            <AdminMessage id={"of "} />
-            {total}
+            of {total}
           </span>
           <div className="flex gap-1">
             <Button
               variant="ghost"
               size="icon"
-              aria-label={adminText("Previous page")}
+              aria-label="Previous page"
               disabled={offset <= 0 || loading}
               onClick={() => onPageChange(Math.max(0, offset - limit))}
             >
@@ -220,7 +216,7 @@ export function DataTable<TData>({
             <Button
               variant="ghost"
               size="icon"
-              aria-label={adminText("Next page")}
+              aria-label="Next page"
               disabled={offset + limit >= total || loading}
               onClick={() => onPageChange(offset + limit)}
             >

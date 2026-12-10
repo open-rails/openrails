@@ -17,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/retry"
 )
@@ -68,15 +68,15 @@ type CCBillRecord struct {
 	Email    string `json:"-"`
 }
 
-func NewDataLinkClient(logger *slog.Logger, cfg *config.CCBillConfig) *DataLinkClient {
+func NewDataLinkClient(logger *slog.Logger, cfg *billing.CCBillPSP) *DataLinkClient {
 	cfg = requireConfig(cfg)
 	return &DataLinkClient{
 		BaseURL:      defaultDataLinkBaseURL,
-		ClientAccNum: cfg.ClientAccNum,
+		ClientAccNum: cfg.ClientAccnum,
 		Subaccounts:  slices.Clone(cfg.Subaccounts),
-		Username:     cfg.DataLinkUsername,
-		Password:     cfg.DataLinkPassword,
-		DevMode:      cfg.Sandbox,
+		Username:     cfg.DatalinkUsername,
+		Password:     cfg.DatalinkPassword,
+		DevMode:      cfg.IsSandbox(),
 		HTTPClient: &http.Client{
 			Timeout:       15 * time.Minute,
 			CheckRedirect: noRedirect,

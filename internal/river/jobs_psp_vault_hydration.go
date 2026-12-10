@@ -12,9 +12,9 @@ import (
 	"github.com/riverqueue/river/rivertype"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/holds"
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/logx"
-	"github.com/open-rails/openrails/internal/psphold"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
@@ -25,7 +25,7 @@ const vaultHydrationPartialRetryDelay = 30 * time.Second
 // PSPVaultHydrationWorker streams one PSP's customer vaults page-by-page in
 // bounded runs (reconcile.Verifier.StepVaultHydration), handing off its
 // pagination cursor to a continuation job until the roster completes. A held
-// PSP (psphold) parks until its configuration changes.
+// PSP (holds.PSPHeld) parks until its configuration changes.
 type PSPVaultHydrationWorker struct {
 	WorkerDefaults[reconcile.PSPVaultHydrationArgs]
 	Verifier *reconcile.Verifier
@@ -61,7 +61,7 @@ func (w *PSPVaultHydrationWorker) Work(ctx context.Context, job *river.Job[recon
 		return err
 	}
 	if held != nil {
-		return psphold.Sleep(ctx, job.JobRow)
+		return holds.SleepPSPHeld(ctx, job.JobRow)
 	}
 	res, wait, err := w.Verifier.StepVaultHydration(ctx, mid, psp, job.Args.Cursor, false)
 	if err != nil {

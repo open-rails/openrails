@@ -55,13 +55,13 @@ func (r *Rail) ArmPull(ctx context.Context, mid billing.MerchantID, scope mercha
 	if logger == nil {
 		logger = r.deps.Log
 	}
-	dl := ccbillint.NewDataLinkClient(logger, &config.CCBillConfig{
-		ClientAccNum:      acc,
+	dl := ccbillint.NewDataLinkClient(logger, &billing.CCBillPSP{
+		ClientAccnum:      acc,
 		Subaccounts:       subaccounts,
 		DefaultSubaccount: defaultSubacc,
-		DataLinkUsername:  username,
-		DataLinkPassword:  password,
-		Sandbox:           scope.Environment == config.EnvironmentSandbox,
+		DatalinkUsername:  username,
+		DatalinkPassword:  password,
+		Environment:       billing.Environment(scope.Environment),
 	})
 	dl.ReadOnly = (controls.View{DB: opts.DB}).Posture(ctx, mid.UUID()).ReadOnly()
 	dl.Pacing = r.deps.DataLinkPacing

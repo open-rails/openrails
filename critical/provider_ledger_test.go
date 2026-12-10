@@ -21,7 +21,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/open-rails/authkit"
-	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/stretchr/testify/require"
 )
@@ -249,7 +248,7 @@ func newPaymentWorldWithAuth(t *testing.T, configureAuth func(*authkit.Config), 
 		w.deps.StripeTransport = loopbackWire{target: target, wire: transport}
 		w.posture = "full"
 		declaration := cfgMerchant(w.cfg, "alpha")
-		declaration.PSPs = billing.PSPs{"stripe": embedded.StripePSP{AccountID: "acct_e2e", Environment: billing.EnvironmentTest, SecretKey: "sk_test_critical", WebhookSigningSecret: "whsec_critical_fixture", PublishableKey: "pk_test_critical"}.PSPConfig()}
+		declaration.PSPs = billing.PSPs{"stripe": billing.StripePSP{AccountID: "acct_e2e", Environment: billing.EnvironmentTest, SecretKey: "sk_test_critical", WebhookSigningSecret: "whsec_critical_fixture", PublishableKey: "pk_test_critical"}.PSPConfig()}
 		setCfgMerchant(&w.cfg, "alpha", declaration)
 		for _, change := range configure {
 			change(w)

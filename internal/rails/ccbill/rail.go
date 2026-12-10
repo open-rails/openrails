@@ -18,10 +18,10 @@ import (
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/holds"
 	ccbillint "github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/psphold"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/apperr"
@@ -118,13 +118,13 @@ func (r *Rail) ProbeCredentials(ctx context.Context, req rails.CredentialProbeRe
 	if err != nil {
 		return false, apperr.Invalidf("merchants: validate ccbill subaccounts: %v", err)
 	}
-	client := ccbillint.NewDataLinkClient(r.deps.Log, &config.CCBillConfig{
-		ClientAccNum:      strings.TrimSpace(req.AccountID),
+	client := ccbillint.NewDataLinkClient(r.deps.Log, &billing.CCBillPSP{
+		ClientAccnum:      strings.TrimSpace(req.AccountID),
 		Subaccounts:       subaccounts,
 		DefaultSubaccount: defaultSubacc,
-		DataLinkUsername:  username,
-		DataLinkPassword:  password,
-		Sandbox:           req.Environment == config.EnvironmentSandbox,
+		DatalinkUsername:  username,
+		DatalinkPassword:  password,
+		Environment:       billing.Environment(req.Environment),
 	})
 	if r.deps.DataLinkURL != "" {
 		client.BaseURL, client.LoopbackFixture = r.deps.DataLinkURL, true
@@ -160,7 +160,7 @@ func (r *Rail) ProbeCredentials(ctx context.Context, req rails.CredentialProbeRe
 
 // CheckArmed verifies whether a declared CCBill PSP has its DataLink credentials
 // available. Returns (false, nil) when target is not a CCBill PSP; preserves
-// *psphold.Held when declared credentials are missing.
+// *holds.PSPHeld when declared credentials are missing.
 func (r *Rail) CheckArmed(ctx context.Context, target rails.PSPTarget) (bool, error) {
 	if target.ID == uuid.Nil {
 		return false, nil
@@ -184,7 +184,7 @@ func (r *Rail) CheckArmed(ctx context.Context, target rails.PSPTarget) (bool, er
 			if !scope.Declared {
 				return false, fmt.Errorf("merchant %s: %w", target.MerchantID.String(), scope.ErrUndeclared())
 			}
-			return false, psphold.Missing(target.MerchantID.UUID(), scope.ID, scope.Key, scope.Rail, key)
+			return false, holds.PSPMissing(target.MerchantID.UUID(), scope.ID, scope.Key, scope.Rail, key)
 		}
 	}
 	return true, nil

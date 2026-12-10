@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react"
-import { ConsoleSecretInput } from "../../components/secret-input"
+import { SecretInput } from "@openrails/billing-ui/admin"
 import {
   crankersToInputs,
   DeploymentConfigError,
@@ -48,7 +48,7 @@ export function ManualCrankerCredentialField({
   return (
     <label className="deploy-field">
       <span>Base58 private key (write-only)</span>
-      <ConsoleSecretInput
+      <SecretInput
         aria-label="Base58 private key"
         required
         value={privateKey}

@@ -48,7 +48,7 @@ one ends where the purchase begins and its rest is a new grant whose source is
 `moved:` and the window's public id (`moved:pa_…`). A free timed grant stacks after every live window. A
 subscription period and renewal grace keep their own interval; a replay consults
 only its own source.
-Free grants are `productaccess.Service.GrantProducts`, all or none, once per
+Free grants are `entitlements.EntitlementService.GrantProducts`, all or none, once per
 idempotency key. Revocation ends a started window (`revoked_at`) and removes a
 future one (`deleted_at`): `RevokeAccess`, `RevokeRefundedPaymentAccess`,
 `RevokeSourcesForSubscriptionAsOf`, `BoundSubscriptionAccess`. Ending access
@@ -208,7 +208,7 @@ Checks:
 
 ### 9. Destructive-action safeguards
 Revoking a window is a `revoke_access` destructive command
-(`productaccess.Service.RevokeProductAccessAsOf`, `destructive.RunLocal`), run
+(`entitlements.EntitlementService.RevokeProductAccessAsOf`, `destructive.RunLocal`), run
 under the customer's lock; the window keeps its row and reason. A free grant
 records its actor and reason (`product_access_grant_attribution_check`). Changing or
 replacing a product's keys, or changing an existing allowance (`allowanceEditPlan` for

@@ -1,0 +1,234 @@
+import type { MetricsResult, QueryMetricsParams } from "#orba/lib/api/metrics"
+import {
+  addDecimals,
+  formatDate,
+  formatSummaryAmount,
+  isZeroDecimal,
+} from "#orba/lib/format"
+import { isReadOnlyPSP, pspMissingReason, type Tone } from "#orba/lib/psp-words"
+import type { Connection, ProviderRead } from "#orck/wire"
+
+export const PSP_CHARGES_30D_QUERY: QueryMetricsParams = {
+  measures: ["payments"],
+  by: ["psp"],
+  range: { last: "30d" },
+  filters: { payment_kind: ["sale"] },
+}
+
+export const PSP_VOLUME_30D_QUERY: QueryMetricsParams = {
+  measures: ["cash"],
+  by: ["psp", "currency"],
+  range: { last: "30d" },
+  filters: { cash_kind: ["payment"] },
+}
+
+export function isQueryLoading(query: {
+  isPending: boolean
+  isLoading: boolean
+  isFetching: boolean
+  data: unknown
+  error: unknown
+}): boolean {
+  return (
+    query.isPending ||
+    query.isLoading ||
+    (!query.data && query.isFetching) ||
+    (!query.data && !query.error)
+  )
+}
+
+export function parseChargesByPSP(result?: MetricsResult): Map<string, number> {
+  const out = new Map<string, number>()
+  if (!result) return out
+  const pspCol = result.columns.findIndex((c) => c.name === "psp")
+  const countCol = result.columns.findIndex((c) => c.name === "payments")
+  if (pspCol < 0 || countCol < 0) return out
+  for (const row of result.rows) {
+    const pspId = typeof row[pspCol] === "string" ? row[pspCol] : ""
+    const raw = row[countCol]
+    const n = typeof raw === "number" ? raw : Number(raw)
+    if (pspId && Number.isFinite(n)) {
+      out.set(pspId, (out.get(pspId) ?? 0) + n)
+    }
+  }
+  return out
+}
+
+// formatVolumeAmount formats a gross volume amount with its currency code
+// without duplicating the code when formatSummaryAmount already includes it
+// (for example non-ISO crypto/token codes like USDC or SOL).
+export function formatVolumeAmount(amount: string, currency: string): string {
+  const code = currency.trim().toUpperCase()
+  const formatted = formatSummaryAmount(amount, code)
+  const escaped = code.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+  const hasCode = new RegExp(`(^|[^A-Z0-9])${escaped}([^A-Z0-9]|$)`).test(
+    formatted.toUpperCase()
+  )
+  return hasCode ? formatted : `${formatted} ${code}`
+}
+
+export function parseVolumeByPSP(
+  result?: MetricsResult
+): Map<string, { currency: string; amount: string }[]> {
+  const out = new Map<string, { currency: string; amount: string }[]>()
+  if (!result) return out
+  const pspCol = result.columns.findIndex((c) => c.name === "psp")
+  const currencyCol = result.columns.findIndex((c) => c.name === "currency")
+  const cashCol = result.columns.findIndex((c) => c.name === "cash")
+  if (pspCol < 0 || currencyCol < 0 || cashCol < 0) return out
+  const totals = new Map<string, Map<string, string>>()
+  for (const row of result.rows) {
+    const pspId = typeof row[pspCol] === "string" ? row[pspCol] : ""
+    const currency =
+      typeof row[currencyCol] === "string"
+        ? row[currencyCol].trim().toUpperCase()
+        : ""
+    const raw = row[cashCol]
+    if (!pspId || !currency || raw == null) continue
+    const amount = String(raw)
+    if (isZeroDecimal(amount)) continue
+    let perCurrency = totals.get(pspId)
+    if (!perCurrency) {
+      perCurrency = new Map<string, string>()
+      totals.set(pspId, perCurrency)
+    }
+    const prev = perCurrency.get(currency)
+    const next = prev ? (addDecimals(prev, amount) ?? amount) : amount
+    perCurrency.set(currency, next)
+  }
+  for (const [pspId, perCurrency] of totals) {
+    const list: { currency: string; amount: string }[] = []
+    for (const [currency, amount] of perCurrency) {
+      if (!isZeroDecimal(amount)) list.push({ currency, amount })
+    }
+    if (list.length > 0) {
+      list.sort((a, b) => a.currency.localeCompare(b.currency))
+      out.set(pspId, list)
+    }
+  }
+  return out
+}
+
+function formattedDate(iso?: string | null): string | undefined {
+  const formatted = formatDate(iso)
+  return formatted === "—" ? undefined : formatted
+}
+
+// connectionState is a connection in a sentence: connected, or what holds it and why.
+export function connectionState(c: Connection): {
+  label: string
+  detail?: string
+  tone: Tone
+} {
+  const p = c.psp
+  const f = p.freshness
+  if (p.archived || p.status === "archived") {
+    return {
+      label: "Archived",
+      detail: "Historical only: reads and writes are paused.",
+      tone: "muted",
+    }
+  }
+  switch (p.status) {
+    case "not_configured":
+      if (isReadOnlyPSP(p)) {
+        return {
+          label: "Read-only",
+          detail: pspMissingReason(p),
+          tone: "muted",
+        }
+      }
+      return {
+        label: "Credentials missing: reads and payments are held",
+        detail: pspMissingReason(p),
+        tone: "held",
+      }
+    case "credentials_rejected":
+      return {
+        label: "Credentials rejected: reads and payments are held",
+        detail: p.status_reason ?? undefined,
+        tone: "held",
+      }
+  }
+  switch (f.cause) {
+    case "unreachable": {
+      const since = formattedDate(f.failing_since)
+      return {
+        label: "Provider not answering",
+        detail: since
+          ? `Since ${since}. Reads retry on their own.`
+          : "Reads retry on their own.",
+        tone: "held",
+      }
+    }
+    case "credentials_refused": {
+      const since = formattedDate(f.failing_since)
+      return {
+        label: "Credentials rejected on the last read",
+        detail: since ? `Since ${since}.` : undefined,
+        tone: "held",
+      }
+    }
+    case "not_configured":
+      return { label: "Credentials missing: reads are held", tone: "held" }
+    case "catching_up": {
+      const since = formattedDate(f.known_through)
+      return {
+        label: "Catching up",
+        detail: since
+          ? `Reading what happened since ${since}.`
+          : "Reading provider history.",
+        tone: "muted",
+      }
+    }
+    case "webhooks_silent":
+      return {
+        label: "Webhooks silent",
+        detail:
+          "Reads work but no webhook arrives: register the webhook endpoint at the provider again.",
+        tone: "held",
+      }
+    case "no_recent_updates": {
+      const confirmed = formattedDate(f.known_through)
+      return {
+        label: "No recent updates",
+        detail: confirmed
+          ? `Last confirmed ${confirmed}. Check credentials and webhook delivery.`
+          : "Check credentials and webhook delivery.",
+        tone: "held",
+      }
+    }
+  }
+  return { label: "Connected", tone: "settled" }
+}
+
+// catchUpText is "120 of 400 subscriptions read · about 3 h left".
+export function catchUpText(read: ProviderRead, now: number): string {
+  const up = read.catch_up
+  if (up.total === 0) return "No imported subscription waits for a read."
+  const done = `${up.read} of ${up.total} subscriptions read`
+  if (up.read >= up.total) return `Caught up: ${done}`
+  if (!up.finishes_at) return done
+  return `${done} · about ${timeLeft(up.finishes_at, now)} left`
+}
+
+export function dailyReadText(read: ProviderRead): string {
+  const daily = read.daily_read
+  if (!daily.through) return "Begins once the catch-up is read."
+  return (
+    `Read through ${formatDate(daily.through)}` +
+    (daily.transactions != null
+      ? ` · ${daily.transactions} transactions in its latest read`
+      : "") +
+    (daily.next_at ? ` · next around ${formatDate(daily.next_at)}` : "")
+  )
+}
+
+// timeLeft is the time from now until at, in hours and minutes.
+function timeLeft(at: string, now: number): string {
+  const minutes = Math.max(1, Math.round((Date.parse(at) - now) / 60_000))
+  if (minutes < 60) return `${minutes} min`
+  const hours = Math.floor(minutes / 60)
+  const rest = minutes % 60
+  return rest ? `${hours} h ${rest} min` : `${hours} h`
+}

@@ -30,7 +30,7 @@ func dataLinkForMerchant(ctx context.Context, logger *slog.Logger, readOnly bool
 		return nil, err
 	}
 	c := proc.CCBill
-	if c == nil || strings.TrimSpace(c.DataLinkUsername) == "" || strings.TrimSpace(c.DataLinkPassword) == "" {
+	if c == nil || strings.TrimSpace(c.DatalinkUsername) == "" || strings.TrimSpace(c.DatalinkPassword) == "" {
 		return nil, fmt.Errorf("%w: ccbill account %s", errNoDataLink, proc.EffectiveAccountID())
 	}
 	dl := ccbillint.NewDataLinkClient(logger, c)

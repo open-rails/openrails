@@ -13,7 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/providerposture"
@@ -45,8 +45,8 @@ func TestSaleReversedReadsSignedRefunds(t *testing.T) {
 // destination, a live account's as a test one's.
 func TestProxyCarriesOnlyTheVerifiedCredential(t *testing.T) {
 	const destination = "http://127.0.0.1:9/api/transact.php"
-	for _, environment := range []string{config.EnvironmentLive, config.EnvironmentTest} {
-		posture, err := nmi.ProxyPostureClient(slog.New(slog.DiscardHandler), uuid.New(), uuid.New(), "gateway", &config.NMIProviderSettings{SecurityKey: "key", Environment: environment}, destination)
+	for _, environment := range []billing.Environment{billing.EnvironmentLive, billing.EnvironmentTest} {
+		posture, err := nmi.ProxyPostureClient(slog.New(slog.DiscardHandler), uuid.New(), uuid.New(), "gateway", &billing.NMIPSP{SecurityKey: "key", Environment: environment}, destination)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -69,7 +69,7 @@ func TestConfirmRefundOfAVaultlessSale(t *testing.T) {
 	sale := gateway.AddSale(nmimock.Sale{Vault: vault, OrderID: "order-1", Amount: "10.00", At: time.Now().Add(-time.Hour)})
 	gateway.EditSale(sale.TransactionID, func(s *nmimock.Sale) { s.Vault = "" })
 	refund := gateway.Refund(sale.TransactionID, 1000)
-	client, err := nmi.NewAccountClient(slog.New(slog.DiscardHandler), uuid.New(), uuid.New(), "gateway", &config.NMIProviderSettings{SecurityKey: "key", Environment: config.EnvironmentTest})
+	client, err := nmi.NewAccountClient(slog.New(slog.DiscardHandler), uuid.New(), uuid.New(), "gateway", &billing.NMIPSP{SecurityKey: "key", Environment: billing.EnvironmentTest})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +114,7 @@ func TestConfirmRefundAfterVaultErased(t *testing.T) {
 		})
 	}
 
-	client, err := nmi.NewAccountClient(slog.New(slog.DiscardHandler), uuid.New(), uuid.New(), "gateway", &config.NMIProviderSettings{SecurityKey: "key", Environment: config.EnvironmentTest})
+	client, err := nmi.NewAccountClient(slog.New(slog.DiscardHandler), uuid.New(), uuid.New(), "gateway", &billing.NMIPSP{SecurityKey: "key", Environment: billing.EnvironmentTest})
 	if err != nil {
 		t.Fatal(err)
 	}

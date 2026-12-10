@@ -34,7 +34,7 @@ func ApplyCatalog(r *httprequest.Request) {
 		r.ErrorCode(billing.CodeInvalidRequestBody, err.Error())
 		return
 	}
-	svc, ok := newAdminBillingService(r)
+	svc, ok := catalogManager(r)
 	if !ok {
 		return
 	}
@@ -48,7 +48,7 @@ func ApplyCatalog(r *httprequest.Request) {
 
 // GetCatalogDocument reads the catalog as the document ApplyCatalog takes.
 func GetCatalogDocument(r *httprequest.Request) {
-	svc, ok := newAdminBillingService(r)
+	svc, ok := catalogManager(r)
 	if !ok {
 		return
 	}

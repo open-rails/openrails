@@ -236,13 +236,20 @@ func driftSameProductGroup(a, b driftScheduleCandidate) bool {
 }
 
 // driftWinnerLess orders candidates best-to-keep first:
-//  1. Lowest recurring unit rate when currency is comparable and amounts > 0
+//  1. Actively settling charges (HasRecentCharge == true) win over dead or
+//     declining schedules (HasRecentCharge == false) so operators keep the
+//     working subscription and delete the dead redundant schedule
+//     (owner decision, 2026-12-09).
+//  2. Lowest recurring unit rate when currency is comparable and amounts > 0
 //     (exact cross-multiplication over cadence hours when both cadences are
 //     known, else raw recurring amount).
-//  2. Oldest started_at (fallback created_at) breaks ties so grandfathered /
+//  3. Oldest started_at (fallback created_at) breaks ties so grandfathered /
 //     older schedules win even on equal prices.
-//  3. Lowest UUID for deterministic ordering.
+//  4. Lowest UUID for deterministic ordering.
 func driftWinnerLess(a, b driftScheduleCandidate) bool {
+	if a.HasRecentCharge != b.HasRecentCharge {
+		return a.HasRecentCharge
+	}
 	if a.Amount > 0 && b.Amount > 0 && a.Currency != "" && a.Currency == b.Currency {
 		var cmp int
 		if a.CadenceHours > 0 && b.CadenceHours > 0 {
@@ -299,11 +306,11 @@ func driftComponents(items []driftScheduleCandidate) [][]driftScheduleCandidate 
 // payments against locally ended non-terminal subscriptions:
 //
 //   - Duplicate billing (with live peer on same product/tier/entitlement):
-//     selects the lowest-priced / oldest schedule as kept and raises one
-//     critical drift.duplicate_billing incident per duplicate schedule carrying
-//     both PSP mirror evidence, local_subscription snapshot, and upfront
-//     blast-radius facts, offering cancel_and_refund (scoped to the single most
-//     recent refundable charge) and cancel_provider_schedule.
+//     selects the actively charging / lowest-priced / oldest schedule as kept
+//     and raises one critical drift.duplicate_billing incident per duplicate
+//     schedule carrying both PSP mirror evidence, local_subscription snapshot,
+//     and upfront blast-radius facts, offering cancel_and_refund (scoped to the
+//     single most recent refundable charge) and cancel_provider_schedule.
 //     Detection never auto-cancels or auto-refunds.
 //   - Solo schedule (no live peer):
 //   - If the provider schedule is live (active/past_due) or unverified with a
@@ -624,6 +631,20 @@ func soloStillBillingRecommendedAction(cancelType string, hasRecentCharge bool, 
 	return recommend.ActionCancelProviderSchedule
 }
 
+// duplicateRecommendedAction picks the default operator action for a duplicate
+// subscription finding:
+//   - refundableCount > 0 -> cancel_and_refund (stop the duplicate schedule and
+//     refund its most recent refundable charge within 31d);
+//   - refundableCount == 0 -> cancel_provider_schedule (stop a dead/declining
+//     or $0-refundable duplicate schedule without refunding, while still
+//     offering both actions).
+func duplicateRecommendedAction(refundableCount int) string {
+	if refundableCount > 0 {
+		return recommend.ActionCancelAndRefund
+	}
+	return recommend.ActionCancelProviderSchedule
+}
+
 func driftDuplicateFinding(
 	ctx context.Context,
 	q *gen.Queries,
@@ -668,7 +689,7 @@ func driftDuplicateFinding(
 		amt := dup.Amount
 		dupLocalAmount = &amt
 	}
-	recommendedAction := recommend.ActionCancelAndRefund
+	recommendedAction := duplicateRecommendedAction(blast.RefundableCount)
 	ev := map[string]any{
 		"drift_class":               string(reconcile.DriftClassDuplicateBilling),
 		"customer_id":               dup.CustomerID.String(),

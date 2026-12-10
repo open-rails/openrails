@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/logx"
@@ -25,7 +25,7 @@ type StripeCatalogService struct {
 // stripeRail resolves the ctx merchant's armed Stripe credentials. nil (not
 // armed, or a logged resolution error) makes every caller refuse; it never
 // falls back to another account.
-func (s *StripeCatalogService) stripeRail(ctx context.Context) *config.StripeRailConfig {
+func (s *StripeCatalogService) stripeRail(ctx context.Context) *billing.StripePSP {
 	if s == nil || s.Rails == nil {
 		return nil
 	}

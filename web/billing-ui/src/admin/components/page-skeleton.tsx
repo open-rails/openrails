@@ -1,5 +1,4 @@
 import type { ReactNode } from "react"
-import { AdminMessage } from "#orba/ui-context"
 import { Skeleton } from "#orba/components/ui/skeleton"
 
 // Auto-fit rows, so a few placeholders spread over the row rather than
@@ -15,9 +14,7 @@ export function DashboardSkeleton({ before }: { before?: ReactNode }) {
     <div className="flex flex-col gap-4" data-skeleton="dashboard">
       {before ?? (
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h1 className="text-2xl font-semibold tracking-tight">
-            <AdminMessage id={"Dashboard"} />
-          </h1>
+          <h1 className="text-2xl font-semibold tracking-tight">Dashboard</h1>
           <Skeleton className="h-8 w-64" />
         </div>
       )}

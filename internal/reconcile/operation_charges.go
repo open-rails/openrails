@@ -9,10 +9,10 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
 // OperationReader names the OpenRails provider operation that made a remote
@@ -53,7 +53,7 @@ func (e *Engine) deferOperationCharges(ctx context.Context, provider Provider, p
 	}
 	operations := map[string]uuid.UUID{}
 	var ids []uuid.UUID
-	unreadable := failures.New("charges")
+	unreadable := apperr.NewTally("charges")
 	for _, charge := range candidates {
 		id, err := reader.OperationOf(ctx, charges[charge])
 		if err != nil {

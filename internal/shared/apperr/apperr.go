@@ -2,6 +2,11 @@
 // status and stable wire code a handler answers with, so classification never
 // reads a human message. It is the server-side twin of billing.StatusError
 // and classifies exactly like the StatusError a Client receives for it.
+//
+// It also provides Tally for aggregating a loop's per-row failures into one
+// bounded error: a count per distinct cause and one example id each, however
+// many rows fail. Per-row outcomes belong in findings or records, not in the
+// error a job returns.
 package apperr
 
 import (

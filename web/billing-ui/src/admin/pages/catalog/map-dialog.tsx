@@ -1,4 +1,4 @@
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
+import { useAdminUI } from "#orba/ui-context"
 import { useAdminServices } from "#orba/context"
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
@@ -14,17 +14,10 @@ import {
 } from "#orba/components/ui/dialog"
 import { Input } from "#orba/components/ui/input"
 import { Label } from "#orba/components/ui/label"
-import {
-  useCatalogFromFile,
-  useCatalogWrites,
-} from "#orba/lib/capabilities"
+import { useCatalogFromFile, useCatalogWrites } from "#orba/lib/capabilities"
 import { DIALOG_FORM } from "#orba/lib/dialog-width"
 import type { PSP, Product } from "#orck/wire"
-import {
-  pspOption,
-  selectClass,
-  termsText,
-} from "#orba/pages/imports/shared"
+import { pspOption, selectClass, termsText } from "#orba/pages/imports/shared"
 
 export const CATALOG_MANAGE = "merchant:catalog:manage"
 
@@ -34,7 +27,6 @@ const CATALOG_RAILS = ["nmi", "stripe"]
 // MapButton opens the Map dialog; without catalog manage, or with a catalog
 // that comes from a file, it is disabled and says why.
 export function MapButton({ onClick }: { onClick: () => void }) {
-  const { text } = useAdminUI()
   const allowed = useCatalogWrites()
   const fromFile = useCatalogFromFile()
   return (
@@ -46,12 +38,12 @@ export function MapButton({ onClick }: { onClick: () => void }) {
         allowed
           ? undefined
           : fromFile
-            ? text("The catalog comes from a file")
-            : `${text("Needs ")}${CATALOG_MANAGE}`
+            ? "The catalog comes from a file"
+            : `Needs ${CATALOG_MANAGE}`
       }
       onClick={onClick}
     >
-      <AdminMessage id="Map to product" />
+      Map to product
     </Button>
   )
 }
@@ -72,7 +64,7 @@ export function MapPriceDialog({
   product?: Product
   onClose: () => void
 }) {
-  const { text, id: adminId } = useAdminUI()
+  const { id: adminId } = useAdminUI()
   const { adminQueries, importQueries, importMutations, toast, toastApiError } =
     useAdminServices()
   const queryClient = useQueryClient()
@@ -109,30 +101,24 @@ export function MapPriceDialog({
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className={DIALOG_FORM}>
         <DialogHeader>
-          <DialogTitle>
-            <AdminMessage id="Map provider price" />
-          </DialogTitle>
+          <DialogTitle>Map provider price</DialogTitle>
           <DialogDescription>
             {psp && priceRef
               ? `${psp.key} · ${priceRef}${object?.name ? ` · ${object.name}` : ""}`
-              : text(
-                  "A price the PSP owns and runs, sold under this product's entitlements."
-                )}
+              : "A price the PSP owns and runs, sold under this product's entitlements."}
           </DialogDescription>
         </DialogHeader>
         {!psp ? (
           <p className="text-sm text-muted-foreground">
             {psps.isPending
-              ? text("Loading…")
-              : text("No PSP here has a catalog OpenRails reads.")}
+              ? "Loading…"
+              : "No PSP here has a catalog OpenRails reads."}
           </p>
         ) : (
           <>
             {!fixedPSP && (
               <div className="grid gap-1.5">
-                <Label htmlFor={adminId("map-psp")}>
-                  <AdminMessage id="PSP" />
-                </Label>
+                <Label htmlFor={adminId("map-psp")}>PSP</Label>
                 <select
                   id={adminId("map-psp")}
                   className={selectClass}
@@ -153,9 +139,7 @@ export function MapPriceDialog({
             )}
             {!fixedRef && (
               <div className="grid gap-1.5">
-                <Label htmlFor={adminId("map-price")}>
-                  <AdminMessage id="Provider price" />
-                </Label>
+                <Label htmlFor={adminId("map-price")}>Provider price</Label>
                 <select
                   id={adminId("map-price")}
                   className={selectClass}
@@ -168,9 +152,9 @@ export function MapPriceDialog({
                   <option value="">
                     {unmapped.data
                       ? unmapped.data.data.length
-                        ? text("Choose an unmapped price")
-                        : text("Every price is mapped")
-                      : text("Loading…")}
+                        ? "Choose an unmapped price"
+                        : "Every price is mapped"
+                      : "Loading…"}
                   </option>
                   {unmapped.data?.data.map((o) => (
                     <option key={o.ref} value={o.ref}>
@@ -184,27 +168,22 @@ export function MapPriceDialog({
             )}
             {priceRef && (
               <dl className="grid grid-cols-[8rem_1fr] gap-1 text-sm">
-                <dt className="text-muted-foreground">
-                  <AdminMessage id="Terms" />
-                </dt>
+                <dt className="text-muted-foreground">Terms</dt>
                 <dd data-testid="map-terms">
                   {listed.isPending
                     ? "…"
                     : object
                       ? termsText(object.terms, psp.rail)
                       : listed.isError
-                        ? text(
-                            "The provider did not answer: its terms are read when mapped"
-                          )
-                        : text("Not listed by the provider: read when mapped")}
+                        ? "The provider did not answer: its terms are read when mapped"
+                        : "Not listed by the provider: read when mapped"}
                 </dd>
                 {object?.retired && (
                   <>
-                    <dt className="text-muted-foreground">
-                      <AdminMessage id="Retired" />
-                    </dt>
+                    <dt className="text-muted-foreground">Retired</dt>
                     <dd>
-                      <AdminMessage id="The provider retired it: it keeps billing its subscriptions and is never sold." />
+                      The provider retired it: it keeps billing its
+                      subscriptions and is never sold.
                     </dd>
                   </>
                 )}
@@ -213,9 +192,7 @@ export function MapPriceDialog({
           </>
         )}
         <div className="grid gap-1.5">
-          <Label htmlFor={adminId("map-product")}>
-            <AdminMessage id="Product" />
-          </Label>
+          <Label htmlFor={adminId("map-product")}>Product</Label>
           {fixedProduct ? (
             <p id={adminId("map-product")} className="text-sm">
               {fixedProduct.display_name} ({fixedProduct.key})
@@ -227,7 +204,7 @@ export function MapPriceDialog({
               value={productId}
               onChange={(e) => setProductId(e.target.value)}
             >
-              <option value="">{text("Choose a product")}</option>
+              <option value="">Choose a product</option>
               {products?.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.display_name} ({p.key})
@@ -237,17 +214,15 @@ export function MapPriceDialog({
           )}
           {product && (
             <p className="text-sm" data-testid="map-entitlements">
-              <AdminMessage id="Grants: " />
+              Grants:{" "}
               {product.entitlements.length
                 ? product.entitlements.join(", ")
-                : text("no entitlements")}
+                : "no entitlements"}
             </p>
           )}
         </div>
         <div className="grid gap-1.5">
-          <Label htmlFor={adminId("map-key")}>
-            <AdminMessage id="Price key" />
-          </Label>
+          <Label htmlFor={adminId("map-key")}>Price key</Label>
           <Input
             id={adminId("map-key")}
             value={key}
@@ -260,11 +235,11 @@ export function MapPriceDialog({
             checked={offer}
             onChange={(e) => setOffer(e.target.checked)}
           />
-          <AdminMessage id="Offer as a tier-change target" />
+          Offer as a tier-change target
         </label>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>
-            <AdminMessage id="Cancel" />
+            Cancel
           </Button>
           <Button
             disabled={
@@ -282,14 +257,14 @@ export function MapPriceDialog({
                     : { price_id: priceRef }),
                   archived: !offer,
                 })
-                toast.success(text("Price mapped"))
+                toast.success("Price mapped")
                 onClose()
               } catch (err) {
-                toastApiError(err, text("Map provider price"))
+                toastApiError(err, "Map provider price")
               }
             }}
           >
-            <AdminMessage id="Map" />
+            Map
           </Button>
         </DialogFooter>
       </DialogContent>

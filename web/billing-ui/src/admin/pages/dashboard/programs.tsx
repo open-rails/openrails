@@ -1,4 +1,3 @@
-import { useAdminUI } from "#orba/ui-context"
 import { useAdminServices } from "#orba/context"
 // The dispute program standings (GET /v1/dispute-programs): each card
 // PSP's ratio in each monitoring program for the month holding at, projected
@@ -45,7 +44,6 @@ function levels(standing: DisputeStanding): string {
 }
 
 export function ProgramsView({ at }: { at?: string }) {
-  const { text: adminText } = useAdminUI()
   const { adminQueries } = useAdminServices()
   const { data, isPending, error } = useQuery({
     ...adminQueries.disputePrograms(at),
@@ -73,7 +71,7 @@ export function ProgramsView({ at }: { at?: string }) {
   if (data.data.length === 0)
     return (
       <div className="flex h-full min-h-16 items-center justify-center text-sm text-muted-foreground">
-        {adminText("No card PSP connected")}
+        No card PSP connected
       </div>
     )
   return (
@@ -81,15 +79,11 @@ export function ProgramsView({ at }: { at?: string }) {
       <Table>
         <TableHeader className="sticky top-0 z-10 bg-card [&_th]:bg-card">
           <TableRow className="hover:bg-transparent">
-            <TableHead className="text-xs">{adminText("PSP")}</TableHead>
-            <TableHead className="text-xs">{adminText("Program")}</TableHead>
-            <TableHead className="text-right text-xs">
-              {adminText("So far")}
-            </TableHead>
-            <TableHead className="text-right text-xs">
-              {adminText("Projected")}
-            </TableHead>
-            <TableHead className="text-xs">{adminText("Level")}</TableHead>
+            <TableHead className="text-xs">PSP</TableHead>
+            <TableHead className="text-xs">Program</TableHead>
+            <TableHead className="text-right text-xs">So far</TableHead>
+            <TableHead className="text-right text-xs">Projected</TableHead>
+            <TableHead className="text-xs">Level</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -117,7 +111,7 @@ export function ProgramsView({ at }: { at?: string }) {
                   }
                   className={cn(s.level === "none" && "text-muted-foreground")}
                 >
-                  {adminText(LEVELS[s.level])}
+                  {LEVELS[s.level]}
                 </Badge>
               </TableCell>
             </TableRow>

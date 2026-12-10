@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/allowances"
+	"github.com/open-rails/openrails/internal/modules/idempotency"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -237,7 +238,7 @@ func (s *Service) Consume(ctx context.Context, idempotencyKey string, p billing.
 	case p.Usage == nil || strings.TrimSpace(p.Usage.EventType) == "":
 		return nil, false, apperr.Invalidf("usage.event_type is required").WithParam("usage.event_type")
 	}
-	key, err := requestKey(idempotencyKey)
+	key, err := idempotency.RequireRequestKey(idempotencyKey)
 	if err != nil {
 		return nil, false, err
 	}

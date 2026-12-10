@@ -159,7 +159,7 @@ func ScheduleSales(txns []QueryTransaction, since time.Time) []ScheduleSale {
 			continue
 		}
 		for _, sale := range saleActions(t, since) {
-			out = append(out, ScheduleSale{SaleAction: sale, SubscriptionID: strings.TrimSpace(t.SubscriptionID),
+			out = append(out, ScheduleSale{SaleAction: sale, SubscriptionID: t.RecurringScheduleID(),
 				OrderID: strings.TrimSpace(t.OrderID), VaultID: t.Vault()})
 		}
 	}

@@ -3,6 +3,7 @@ package routes
 import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/http/handlers"
+	"github.com/open-rails/openrails/internal/service"
 )
 
 // meteringRoutes is spend as it happens: a customer's usage report and
@@ -33,7 +34,7 @@ var meteringRoutes = []Route{
 			"deployment keeps raw usage events (billing.CodeUsageEventsExpired); more than billing.MaxUsageBuckets " +
 			"buckets is refused (billing.CodeTooManyBuckets).",
 		Request: billing.QueryMeterParams{}, Responses: []Reply{{200, billing.MeterQueryResult{}}},
-		Errors: codes("invalid_cursor", "invalid_param", "resource_not_found", "too_many_buckets", "usage_events_expired"), Handler: h(handlers.QueryMeter)},
+		Errors: codes("invalid_cursor", "invalid_param", "resource_not_found", "too_many_buckets", "usage_events_expired"), Handler: h(handlers.QueryMeter), Service: (*service.Service).QueryMeter},
 	{Method: POST, Path: "/v1/usage/events", EventStore: true, Group: App, Auth: AuthApplication, Permission: needUsage, Name: "CreateUsageEvents",
 		Doc: "CreateUsageEvents takes a batch of 1 to billing.MaxUsageEvents usage events, at most " +
 			"billing.MaxUsageEventBytes as JSON, all of them or none. An event is (source, id), one event of one " +
@@ -45,7 +46,7 @@ var meteringRoutes = []Route{
 			"events, less a day, is refused usage_expired: an earlier copy may have been stored and dropped since. " +
 			"While the event store is out of reach nothing is stored (service_unavailable).",
 		Request: billing.CreateUsageEventsParams{}, Responses: []Reply{{200, billing.CreateUsageEventsResult{}}},
-		Errors: codes("currency_unsupported", "resource_not_found", "invalid_param", billing.CodeServiceUnavailable, billing.CodeUsageExpired, billing.CodeUsageNotPriced, billing.CodeUsageValueMissing), Handler: h(handlers.CreateUsageEvents)},
+		Errors: codes("currency_unsupported", "resource_not_found", "invalid_param", billing.CodeServiceUnavailable, billing.CodeUsageExpired, billing.CodeUsageNotPriced, billing.CodeUsageValueMissing), Handler: h(handlers.CreateUsageEvents), Service: (*service.Service).CreateUsageEvents},
 	{Method: POST, Path: "/v1/usage/raw", EventStore: true, NoConn: true, Group: App, Auth: AuthApplication, Permission: needUsage, Name: "IngestRawUsage",
 		Doc: "IngestRawUsage accepts a batch of 1 to billing.MaxUsageEvents decoupled raw usage telemetry events " +
 			"(up to billing.MaxUsageEventBytes as JSON) and writes valid rows directly to ClickHouse raw_usage_events " +
@@ -53,12 +54,12 @@ var meteringRoutes = []Route{
 			"currency ('ingest before pricing'), are immediately queryable via POST /v1/meters/{key}/query, and are " +
 			"rated asynchronously into usage_events once a metered price or allowance applies to their event_type.",
 		Request: billing.IngestRawUsageParams{}, Responses: []Reply{{200, billing.IngestRawUsageResult{}}},
-		Errors: codes("currency_unsupported", "invalid_param", billing.CodeServiceUnavailable), Handler: h(handlers.IngestRawUsage)},
+		Errors: codes("currency_unsupported", "invalid_param", billing.CodeServiceUnavailable), Handler: h(handlers.IngestRawUsage), Service: (*service.Service).IngestRawUsage},
 	{Method: GET, Path: "/v1/usage/rating-failures", Group: App, Auth: AuthApplication, Permission: needUsageRead, Name: "ListUsageRatingFailures",
 		Doc: "ListUsageRatingFailures returns one page of dead-letter raw usage rating failures (for example unknown " +
 			"customer_key, missing meter value_property, ambiguous currency, or closed billing period), newest-failed first.",
 		Query: billing.UsageRatingFailureListParams{}, Responses: []Reply{{200, billing.ListPage[billing.UsageRatingFailure]{}}},
-		Errors: codes("invalid_cursor", "invalid_param", "invalid_query"), Handler: h(handlers.ListUsageRatingFailures)},
+		Errors: codes("invalid_cursor", "invalid_param", "invalid_query"), Handler: h(handlers.ListUsageRatingFailures), Service: (*service.Service).ListUsageRatingFailures},
 	{Method: PUT, Path: "/v1/usage/events/{id}", EventStore: true, Group: App, Auth: AuthApplication, Permission: needUsage, IdempotencyKey: true, Name: "AmendUsageEvent",
 		Doc: "AmendUsageEvent replaces mutable fields (properties, timestamp, event_type, invoker, amount, admitted_at) " +
 			"of an active usage event in an open billing period by appending a compensating reversal and a replacement " +
@@ -67,7 +68,7 @@ var meteringRoutes = []Route{
 			"ledger totals return usage_already_posted; voided events return usage_event_voided. Requires Idempotency-Key.",
 		Request: billing.AmendUsageEventParams{}, Responses: []Reply{{200, billing.UsageEventCorrection{}}},
 		Errors:  codes(billing.CodeCurrencyUnsupported, billing.CodeIdempotencyKeyRequired, billing.CodeIdempotencyKeyReused, billing.CodeInvalidParam, billing.CodeResourceNotFound, billing.CodeServiceUnavailable, billing.CodeUsageAlreadyPosted, billing.CodeUsageEventVoided, billing.CodeUsageExpired, billing.CodeUsageNotPriced, billing.CodeUsagePeriodClosed, billing.CodeUsageValueMissing),
-		Handler: h(handlers.AmendUsageEvent)},
+		Handler: h(handlers.AmendUsageEvent), Service: (*service.Service).AmendUsageEvent},
 	{Method: POST, Path: "/v1/usage/events/{id}/void", EventStore: true, Group: App, Auth: AuthApplication, Permission: needUsage, IdempotencyKey: true, Name: "VoidUsageEvent",
 		Doc: "VoidUsageEvent cancels an active usage event in an open billing period by appending a signed compensating " +
 			"reversal row in ClickHouse and an immutable audit record in PostgreSQL. Closed (invoiced) periods return " +
@@ -75,7 +76,7 @@ var meteringRoutes = []Route{
 			"events return usage_event_voided. Requires Idempotency-Key.",
 		Request: billing.VoidUsageEventParams{}, Responses: []Reply{{200, billing.UsageEventCorrection{}}},
 		Errors:  codes(billing.CodeIdempotencyKeyRequired, billing.CodeIdempotencyKeyReused, billing.CodeInvalidParam, billing.CodeResourceNotFound, billing.CodeServiceUnavailable, billing.CodeUsageAlreadyPosted, billing.CodeUsageEventVoided, billing.CodeUsageExpired, billing.CodeUsagePeriodClosed),
-		Handler: h(handlers.VoidUsageEvent)},
+		Handler: h(handlers.VoidUsageEvent), Service: (*service.Service).VoidUsageEvent},
 	{Method: POST, Path: "/v1/usage/backfills", EventStore: true, Group: App, Auth: AuthApplication, Permission: needUsage, IdempotencyKey: true, Name: "CreateUsageBackfill",
 		Doc: "CreateUsageBackfill submits 1 to billing.MaxUsageEvents historical usage events dated up to 35 days back " +
 			"(bypassing the 6-day POST /v1/usage/events cutoff) into open billing periods while refusing any event that " +
@@ -83,32 +84,32 @@ var meteringRoutes = []Route{
 			"(1,000) events run synchronously; larger batches enqueue an asynchronous background job.",
 		Request: billing.CreateUsageBackfillParams{}, Responses: []Reply{{201, billing.UsageBackfill{}}, {200, billing.UsageBackfill{}}},
 		Errors:  codes(billing.CodeCurrencyUnsupported, billing.CodeIdempotencyKeyReused, billing.CodeInvalidParam, billing.CodeResourceNotFound, billing.CodeServiceUnavailable, billing.CodeUsageNotPriced, billing.CodeUsagePeriodClosed, billing.CodeUsageValueMissing),
-		Handler: h(handlers.CreateUsageBackfill)},
+		Handler: h(handlers.CreateUsageBackfill), Service: (*service.Service).CreateUsageBackfill},
 	{Method: GET, Path: "/v1/usage/backfills/{id}", EventStore: true, Group: App, Auth: AuthApplication, Permission: needUsageRead, Name: "GetUsageBackfill",
 		Doc:       "GetUsageBackfill returns the status, counts, and per-event refusal details of a usage backfill job.",
 		Responses: []Reply{{200, billing.UsageBackfill{}}},
 		Errors:    codes(billing.CodeResourceNotFound),
-		Handler:   h(handlers.GetUsageBackfill)},
+		Handler:   h(handlers.GetUsageBackfill), Service: (*service.Service).GetUsageBackfill},
 	{Method: POST, Path: "/v1/usage-sessions", Group: App, Auth: AuthApplication, Permission: needUsage, Name: "StartUsageSession",
 		Doc: "StartUsageSession starts charging a customer at a rate per hour, or answers the session " +
 			"params.Reference already names. A changed term is billing.ErrIdempotencyKeyReused; a MinimumAmount " +
 			"the customer's capacity does not cover is billing.ErrInsufficientCredits, with nothing written.",
 		Request: billing.StartUsageSessionParams{}, Responses: []Reply{{201, billing.UsageSession{}}, {200, billing.UsageSession{}}},
-		Errors: codes("currency_unsupported", "idempotency_key_reused", "insufficient_credits", "invalid_param"), Handler: h(handlers.StartRunningCharge)},
+		Errors: codes("currency_unsupported", "idempotency_key_reused", "insufficient_credits", "invalid_param"), Handler: h(handlers.StartRunningCharge), Service: (*service.Service).StartRunningCharge, ServiceTx: (*service.Service).StartRunningChargeTx},
 	{Method: POST, Path: "/v1/usage-sessions/{reference}/stop", Group: App, Auth: AuthApplication, Permission: needUsage, Name: "StopUsageSession",
 		Doc: "StopUsageSession stops the session reference names and posts the rest of it to the balance: " +
 			"ChargedAmount is final. Stopping it again at the same instant answers it; at another it is " +
 			"billing.ErrIdempotencyKeyReused.",
 		Request: billing.StopUsageSessionParams{}, Responses: []Reply{{200, billing.UsageSession{}}},
-		Errors: codes("idempotency_key_reused", "invalid_param", "resource_not_found"), Handler: h(handlers.StopRunningCharge)},
+		Errors: codes("idempotency_key_reused", "invalid_param", "resource_not_found"), Handler: h(handlers.StopRunningCharge), Service: (*service.Service).StopRunningCharge, ServiceTx: (*service.Service).StopRunningChargeTx},
 	{Method: GET, Path: "/v1/usage-sessions/{reference}", Group: App, Auth: AuthApplication, Permission: needUsageRead, Name: "GetUsageSession",
 		Doc:       "GetUsageSession reads the session reference names, with what it has charged as of now.",
-		Responses: []Reply{{200, billing.UsageSession{}}}, Errors: codes("resource_not_found"), Handler: h(handlers.GetRunningCharge)},
+		Responses: []Reply{{200, billing.UsageSession{}}}, Errors: codes("resource_not_found"), Handler: h(handlers.GetRunningCharge), Service: (*service.Service).GetRunningCharge},
 	{Method: GET, Path: "/v1/usage-sessions", Group: App, Auth: AuthApplication, Permission: needUsageRead, Name: "ListUsageSessions",
 		Doc: "ListUsageSessions is one page of the merchant's usage sessions, newest first: of params.CustomerID " +
 			"and in params.Status when set. With params.Depleted it lists only the usage sessions of customers " +
 			"whose capacity has run out, whether or not the watcher has looked yet: confirm with GetCreditBalance, then " +
 			"stop what they pay for.",
 		Query: billing.UsageSessionListParams{}, Responses: []Reply{{200, billing.ListPage[billing.UsageSession]{}}},
-		Errors: codes("invalid_cursor", "invalid_query"), Handler: h(handlers.ListRunningCharges)},
+		Errors: codes("invalid_cursor", "invalid_query"), Handler: h(handlers.ListRunningCharges), Service: (*service.Service).ListRunningCharges},
 }

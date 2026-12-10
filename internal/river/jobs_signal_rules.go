@@ -13,9 +13,9 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
+	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/signals"
 )
@@ -63,7 +63,7 @@ func (SignalRulesWorker) Kind() string { return KindSignalRules }
 
 func (w SignalRulesWorker) Work(ctx context.Context, _ *river.Job[SignalRulesArgs]) error {
 	now := timeutil.FirstClock(w.Clock).Now()
-	failed := failures.New("merchants")
+	failed := apperr.NewTally("merchants")
 	after := uuid.Nil
 	for {
 		page, err := w.DB.GenDirectory().ListSignalMerchants(ctx, gen.ListSignalMerchantsParams{
@@ -119,7 +119,7 @@ func (FastSignalRulesWorker) Kind() string { return KindFastSignalRules }
 
 func (w FastSignalRulesWorker) Work(ctx context.Context, _ *river.Job[FastSignalRulesArgs]) error {
 	now := timeutil.FirstClock(w.Clock).Now()
-	failed := failures.New("signal_rules_fast")
+	failed := apperr.NewTally("signal_rules_fast")
 	if err := signals.EvaluateDeployment(ctx, w.DB, now); err != nil {
 		failed.Add("deployment", fmt.Errorf("deployment signal rules: %w", err))
 	}

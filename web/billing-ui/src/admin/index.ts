@@ -57,4 +57,5 @@ export type {
   BillingCustomerSummaryProps,
   BillingConfirmWarningsOptions,
 } from "./summary"
+export { SecretInput } from "./components/secret-input"
 export type { AdminAccess } from "#orck/wire"

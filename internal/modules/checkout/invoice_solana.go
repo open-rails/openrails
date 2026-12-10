@@ -19,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	solanamodule "github.com/open-rails/openrails/internal/modules/solana"
+	solanatokens "github.com/open-rails/openrails/internal/modules/solana/tokens"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
@@ -234,7 +235,7 @@ func (s *Collector) quoteSolana(ctx context.Context, total int64, currency, toke
 	if rail.Solana == nil {
 		return nil, time.Time{}, fmt.Errorf("%w: solana rail is not configured", ErrCollectionValidation)
 	}
-	cfg, ok := rail.Solana.Tokens[token]
+	cfg, ok := solanatokens.Accepted(string(rail.Solana.Environment))[token]
 	if !ok {
 		return nil, time.Time{}, fmt.Errorf("%w: unsupported token %s", ErrCollectionValidation, token)
 	}

@@ -14,14 +14,13 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/billingauth"
-	"github.com/open-rails/openrails/internal/cardguard"
 	"github.com/open-rails/openrails/internal/catalogrules"
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
-	"github.com/open-rails/openrails/internal/modules/productaccess"
+	"github.com/open-rails/openrails/internal/modules/idempotency"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -30,38 +29,13 @@ import (
 // RequireIdempotencyKey is a write's Idempotency-Key, trimmed: 1 to 255
 // bytes, never card data. Every keyed write checks its key with it.
 func RequireIdempotencyKey(key string) (string, error) {
-	key, err := requestKey(key)
-	if err == nil && cardguard.ContainsPAN(key) {
-		err = apperr.Invalidf("Idempotency-Key must not contain card data").WithParam("Idempotency-Key")
-	}
-	return key, err
+	return idempotency.RequireKey(key)
 }
 
 // RequireIdempotencyKeyQuery is a GET collection read's idempotency_key query
 // parameter, trimmed: 1 to 255 bytes, never card data.
 func RequireIdempotencyKeyQuery(key string) (string, error) {
-	key = strings.TrimSpace(key)
-	switch {
-	case key == "":
-		return "", apperr.New(http.StatusBadRequest, billing.CodeIdempotencyKeyRequired, "The operation needs an idempotency_key query parameter.").WithParam("idempotency_key")
-	case len(key) > 255:
-		return "", apperr.Invalidf("idempotency_key is 1 to 255 bytes").WithParam("idempotency_key")
-	case cardguard.ContainsPAN(key):
-		return "", apperr.Invalidf("idempotency_key must not contain card data").WithParam("idempotency_key")
-	}
-	return key, nil
-}
-
-// requestKey is a key's length rule alone: a strict admission's request id.
-func requestKey(key string) (string, error) {
-	key = strings.TrimSpace(key)
-	switch {
-	case key == "":
-		return "", apperr.New(http.StatusBadRequest, billing.CodeIdempotencyKeyRequired, "The operation needs an Idempotency-Key header.")
-	case len(key) > 255:
-		return "", apperr.Invalidf("Idempotency-Key is 1 to 255 bytes").WithParam("Idempotency-Key")
-	}
-	return key, nil
+	return idempotency.RequireKeyQuery(key)
 }
 
 // CheckEntitlements is the content gate: which of p.Entitlements the
@@ -211,7 +185,7 @@ func (s *Service) GrantProductAccess(ctx context.Context, key string, items []bi
 		return nil, apperr.New(http.StatusUnauthorized, billing.CodeAuthenticationRequired, "missing admin identity")
 	}
 	now := s.now()
-	batch := make([]productaccess.Grant, len(items))
+	batch := make([]entitlements.Grant, len(items))
 	for i, item := range items {
 		param := func(field string) string { return apperr.ItemParam(i, field) }
 		switch {
@@ -236,7 +210,7 @@ func (s *Service) GrantProductAccess(ctx context.Context, key string, items []bi
 		default:
 			return nil, apperr.Invalidf("reason must be comp, staff or import").WithParam(param("reason"))
 		}
-		batch[i] = productaccess.Grant{
+		batch[i] = entitlements.Grant{
 			CustomerID: item.CustomerID.UUID(), ProductID: item.ProductID.UUID(), Hours: item.Hours,
 			Reason: reason, Note: item.Note, Actor: staff.Subject,
 		}
@@ -321,7 +295,7 @@ func (s *Service) ListProductAccess(ctx context.Context, p billing.EntitlementGr
 	defer release()
 	now := s.now()
 	if ids != nil {
-		rows, err := svc.ListByIDs(ctx, uuidutil.Of(ids))
+		rows, err := svc.ListProductAccessByIDs(ctx, uuidutil.Of(ids))
 		if err != nil {
 			return out, err
 		}
@@ -344,8 +318,8 @@ func (s *Service) ListProductAccess(ctx context.Context, p billing.EntitlementGr
 	if started {
 		afterID = &after
 	}
-	filter := productaccess.Filter{Customers: uuidutil.Of(customers), Products: uuidutil.Of(products), LiveOnly: p.LiveOnly}
-	rows, more, err := svc.ListPage(ctx, filter, afterID, limit)
+	filter := entitlements.ProductAccessFilter{Customers: uuidutil.Of(customers), Products: uuidutil.Of(products), LiveOnly: p.LiveOnly}
+	rows, more, err := svc.ListProductAccessPage(ctx, filter, afterID, limit)
 	if err != nil {
 		return out, err
 	}
@@ -360,11 +334,11 @@ func (s *Service) ListProductAccess(ctx context.Context, p billing.EntitlementGr
 	return out, nil
 }
 
-func (s *Service) productAccess() (*productaccess.Service, error) {
-	if s.rt.ProductAccessService == nil {
-		return nil, errors.New("product access service unavailable")
+func (s *Service) productAccess() (*entitlements.EntitlementService, error) {
+	if s.rt.EntitlementService == nil {
+		return nil, errors.New("entitlement service unavailable")
 	}
-	return s.rt.ProductAccessService, nil
+	return s.rt.EntitlementService, nil
 }
 
 // productAccessGrant is a product-access window on the wire.

@@ -33,7 +33,6 @@ func TestAnalyzers(t *testing.T) {
 			root + "internal/custodians/basistheory",
 			root + "internal/custodians/hyperswitch",
 			root + "internal/custodians/hyperswitch/hsproxy",
-			root + "internal/integrations/hyperswitch",
 			root + "internal/integrations/solana/subscriptions",
 			root + "internal/integrations/vault",
 			root + "internal/stripemock",

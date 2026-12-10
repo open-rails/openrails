@@ -1,4 +1,3 @@
-import { AdminMessage } from "#orba/ui-context"
 import { useAdminServices } from "#orba/context"
 import { useQuery } from "@tanstack/react-query"
 
@@ -145,25 +144,19 @@ export function PriceOwnerCard({
     return (
       <Card>
         <CardHeader>
-          <CardTitle className="text-sm">
-            <AdminMessage id={"Sold by OpenRails"} />
-          </CardTitle>
+          <CardTitle className="text-sm">Sold by OpenRails</CardTitle>
           <CardDescription>
-            <AdminMessage
-              id={
-                "OpenRails bills this price through the PSPs that take new payments, and on Solana. Provider catalogs are not synchronized. Hosted one-time Stripe payments use inline checkout objects."
-              }
-            />
+            OpenRails bills this price through the PSPs that take new payments,
+            and on Solana. Provider catalogs are not synchronized. Hosted
+            one-time Stripe payments use inline checkout objects.
           </CardDescription>
         </CardHeader>
         <CardContent className="grid gap-1 text-sm">
           <p>
-            <AdminMessage id={"Sold via: "} />
-            {price.fixed?.sell_via?.length ? (
-              price.fixed?.sell_via.join(", ")
-            ) : (
-              <AdminMessage id={"every method you have"} />
-            )}
+            Sold via:{" "}
+            {price.fixed?.sell_via?.length
+              ? price.fixed?.sell_via.join(", ")
+              : "every method you have"}
           </p>
         </CardContent>
       </Card>
@@ -172,15 +165,11 @@ export function PriceOwnerCard({
     <Card>
       <CardHeader className="flex flex-row items-start justify-between gap-2">
         <div className="grid gap-1">
-          <CardTitle className="text-sm">
-            <AdminMessage id={"Owned by its provider"} />
-          </CardTitle>
+          <CardTitle className="text-sm">Owned by its provider</CardTitle>
           <CardDescription>
-            <AdminMessage
-              id={
-                "The provider owns and runs this price; OpenRails read its terms and never writes it. Verify asks the provider what it holds now, and changes nothing."
-              }
-            />
+            The provider owns and runs this price; OpenRails read its terms and
+            never writes it. Verify asks the provider what it holds now, and
+            changes nothing.
           </CardDescription>
         </div>
         <Button
@@ -196,17 +185,13 @@ export function PriceOwnerCard({
         <Table>
           <TableHeader>
             <TableRow className="hover:bg-transparent">
+              <TableHead className="text-muted-foreground">Provider</TableHead>
+              <TableHead className="text-muted-foreground">Rail</TableHead>
               <TableHead className="text-muted-foreground">
-                <AdminMessage id={"Provider"} />
+                Still matches
               </TableHead>
               <TableHead className="text-muted-foreground">
-                <AdminMessage id={"Rail"} />
-              </TableHead>
-              <TableHead className="text-muted-foreground">
-                <AdminMessage id={"Still matches"} />
-              </TableHead>
-              <TableHead className="text-muted-foreground">
-                <AdminMessage id={"Their reference"} />
+                Their reference
               </TableHead>
             </TableRow>
           </TableHeader>
@@ -228,10 +213,8 @@ export function PriceOwnerCard({
                     key={d.field}
                     className="mt-1 text-xs text-muted-foreground"
                   >
-                    {d.field}
-                    <AdminMessage id={": yours "} />
-                    {d.openrails_value}
-                    <AdminMessage id={" · theirs"} /> {d.remote_value}
+                    {d.field}: yours {d.openrails_value} · theirs{" "}
+                    {d.remote_value}
                   </p>
                 ))}
               </TableCell>
@@ -269,15 +252,11 @@ export function PSPReadinessCard({ price }: { price: Price }) {
     <Card>
       <CardHeader className="flex flex-row items-start justify-between gap-2">
         <div className="grid gap-1">
-          <CardTitle className="text-sm">
-            <AdminMessage id={"Can this be bought?"} />
-          </CardTitle>
+          <CardTitle className="text-sm">Can this be bought?</CardTitle>
           <CardDescription>
-            <AdminMessage
-              id={
-                "Which provider would take the money if someone bought this right now, and why the others were passed over. This asks the same question a real purchase asks, without starting one."
-              }
-            />
+            Which provider would take the money if someone bought this right
+            now, and why the others were passed over. This asks the same
+            question a real purchase asks, without starting one.
           </CardDescription>
         </div>
         <Button
@@ -299,29 +278,20 @@ export function PSPReadinessCard({ price }: { price: Price }) {
             <p className="text-sm">
               {decision.psp ? (
                 <>
-                  <AdminMessage id={"Money for this price would go to"} />{" "}
+                  Money for this price would go to{" "}
                   <span className="font-medium">{decision.psp}</span>
-                  {decision.rail && (
-                    <>
-                      <AdminMessage id={" on "} />
-                      {decision.rail}
-                    </>
-                  )}
-                  .
+                  {decision.rail && <> on {decision.rail}</>}.
                 </>
               ) : (
                 <span className="text-held">
-                  <AdminMessage
-                    id={
-                      "No provider can take this payment, so nobody can buy this price yet."
-                    }
-                  />
+                  No provider can take this payment, so nobody can buy this
+                  price yet.
                 </span>
               )}
             </p>
             {!decision.candidates.length ? (
               <p className="text-sm text-muted-foreground">
-                <AdminMessage id={"There were no providers to consider."} />
+                There were no providers to consider.
               </p>
             ) : (
               <div className="overflow-x-auto">
@@ -329,16 +299,16 @@ export function PSPReadinessCard({ price }: { price: Price }) {
                   <TableHeader>
                     <TableRow className="hover:bg-transparent">
                       <TableHead className="text-muted-foreground">
-                        <AdminMessage id={"Provider"} />
+                        Provider
                       </TableHead>
                       <TableHead className="text-muted-foreground">
-                        <AdminMessage id={"Rail"} />
+                        Rail
                       </TableHead>
                       <TableHead className="text-muted-foreground">
-                        <AdminMessage id={"Outcome"} />
+                        Outcome
                       </TableHead>
                       <TableHead className="text-muted-foreground">
-                        <AdminMessage id={"Why"} />
+                        Why
                       </TableHead>
                     </TableRow>
                   </TableHeader>
@@ -352,7 +322,7 @@ export function PSPReadinessCard({ price }: { price: Price }) {
                               variant="secondary"
                               className={`ml-2 ${OK_BADGE}`}
                             >
-                              <AdminMessage id={"selected"} />
+                              selected
                             </Badge>
                           )}
                         </TableCell>
@@ -378,11 +348,8 @@ export function PSPReadinessCard({ price }: { price: Price }) {
             )}
             {!!decision.candidates.length && eligible.length === 0 && (
               <p className="text-xs text-muted-foreground">
-                <AdminMessage
-                  id={
-                    "Configure or enable a payment provider under Settings › Payment providers, or update this price's selling methods."
-                  }
-                />
+                Configure or enable a payment provider under Settings › Payment
+                providers, or update this price's selling methods.
               </p>
             )}
           </>

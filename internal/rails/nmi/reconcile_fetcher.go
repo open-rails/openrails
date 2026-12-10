@@ -396,8 +396,10 @@ func normalizeNMITransaction(t nmiint.QueryTransaction) []reconcile.RemoteTransa
 	for _, action := range t.Actions {
 		voided = voided || action.Is("void") && action.Succeeded()
 	}
+	scheduleID := t.RecurringScheduleID()
 	original := strings.TrimSpace(t.OriginalTransactionID)
-	if original == "" {
+	if original == "" || (strings.TrimSpace(t.SubscriptionID) == "" && scheduleID != "" && original == scheduleID) {
+		original = ""
 		for _, action := range t.Actions {
 			if action.Is("sale") && action.Succeeded() {
 				original = strings.TrimSpace(t.TransactionID)
@@ -427,9 +429,10 @@ func normalizeNMITransaction(t nmiint.QueryTransaction) []reconcile.RemoteTransa
 		}
 		txn := reconcile.RemoteTransaction{
 			TransactionID: strings.TrimSpace(t.TransactionID),
-			// Most NMI reports omit schedule identity; preserve it when present
-			// instead of weakening exact attribution into a vault match.
-			SubscriptionID: strings.TrimSpace(t.SubscriptionID),
+			// Preserve schedule identity from subscription_id or recurring
+			// original_transaction_id instead of weakening exact attribution
+			// into a vault match.
+			SubscriptionID: scheduleID,
 			BookID:         t.BookID(),
 			OrderID:        strings.TrimSpace(t.OrderID),
 			CustomerRef:    t.Vault(),

@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/config"
 	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -78,7 +77,7 @@ func nmiAdvisoryPull(t *testing.T, a *authorityWorld, since time.Time) {
 	require.NoError(t, err)
 	require.Len(t, psps.Items, 1)
 	psp := psps.Items[0]
-	client, err := nmi.NewAccountClient(slog.Default(), a.alpha.MerchantID().UUID(), psp.ID.UUID(), psp.GatewayID, &config.NMIProviderSettings{SecurityKey: "critical-nmi-key", Environment: config.EnvironmentTest})
+	client, err := nmi.NewAccountClient(slog.Default(), a.alpha.MerchantID().UUID(), psp.ID.UUID(), psp.GatewayID, &billing.NMIPSP{SecurityKey: "critical-nmi-key", Environment: billing.EnvironmentTest})
 	require.NoError(t, err)
 	client.ReadOnly = true
 	client.UseTransport(a.deps.NMITransport)

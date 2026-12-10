@@ -17,7 +17,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
-	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
@@ -29,6 +28,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
+	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/cadence"
 	"github.com/open-rails/openrails/internal/shared/normalize"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
@@ -244,7 +244,7 @@ func (r *dueRun) merchant(ctx context.Context, mid uuid.UUID) error {
 			dunningNoted.Clear(dunningKey{merchantID.UUID(), "posture"})
 		}
 
-		failed := failures.New("subscriptions")
+		failed := apperr.NewTally("subscriptions")
 		// Resumed cases charge first, in budget order, while the day's
 		// budget lasts; the main pages below leave their charges alone.
 		failed.Add("resumed cases", w.resumedPass(mctx, lifecycle, readOnly, materialize, now))
@@ -328,7 +328,7 @@ func (w *DunningWorker) overdueRenewals(ctx context.Context, now time.Time) erro
 		return errors.New("overdue renewals: lifecycle not wired")
 	}
 	cutoffs := overdueCutoffs{nmi: now.Add(-reconcile.NMIRebillDeadline), other: now.Add(-reconcile.PeriodGrace)}
-	failed := failures.New("merchants")
+	failed := apperr.NewTally("merchants")
 	after := uuid.Nil
 	for {
 		merchantIDs, err := w.DB.GenDirectory().ListOverdueRenewalMerchants(ctx, gen.ListOverdueRenewalMerchantsParams{
@@ -384,7 +384,7 @@ func (w *DunningWorker) overdueMerchantRenewals(ctx context.Context, mid uuid.UU
 // overdue pages mid's overdue renewals at cutoffs, calling fn for each whose
 // PSP is readable. One fn refuses never stops the others.
 func (w *DunningWorker) overdue(ctx context.Context, d *db.DB, mid uuid.UUID, cutoffs overdueCutoffs, readable func(uuid.UUID) bool, fn func(gen.ListOverdueRenewalsRow) error) error {
-	failed := failures.New("overdue renewals")
+	failed := apperr.NewTally("overdue renewals")
 	var afterAt time.Time
 	afterID := uuid.Nil
 	for {
@@ -463,7 +463,7 @@ func (w *DunningWorker) recordSubscriptionOutcome(ctx context.Context, sub *mode
 		_, err := incidents.ClearSubject(ctx, q, sub.MerchantID, incidents.RenewalStalled, DuePassRefused, sub.ID.String())
 		return err
 	}
-	w.noteOnce(ctx, dunningKey{sub.ID, "refused"}, failures.Cause(processErr), slog.LevelError, "Dunning: subscription refused; recorded for review, the pass continues", logx.Err(processErr), "subscription_id", sub.ID)
+	w.noteOnce(ctx, dunningKey{sub.ID, "refused"}, apperr.Cause(processErr), slog.LevelError, "Dunning: subscription refused; recorded for review, the pass continues", logx.Err(processErr), "subscription_id", sub.ID)
 	evidence, _ := json.Marshal(map[string]any{"subscription_id": sub.ID, "collection_policy": sub.CollectionPolicy, "rail": sub.Rail, "status": sub.Status, "error": processErr.Error()})
 	action := fmt.Sprintf("the scheduled due pass could not renew or retry subscription %s (%s). It retries every pass; until the cause is fixed nothing is charged. A renewal past its grace waits for a person to charge it from now or end it: %s", sub.ID, sub.CollectionPolicy, processErr.Error())
 	_, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: sub.MerchantID, Type: incidents.RenewalStalled, Subject: DuePassRefused,
@@ -683,7 +683,7 @@ func (w *DunningWorker) processSubscription(
 		w.noteOnce(ctx, dunningKey{sub.MerchantID, "skip"}, step.Reason, level, "Dunning: "+step.Reason, "rail", sub.Rail, "subscription_id", sub.ID)
 		return dunningOutcomeRefused, nil
 	case DueUnknownCycle:
-		w.noteOnce(ctx, dunningKey{sub.ID, "cycle"}, failures.Cause(step.Cycle), slog.LevelError, "Dunning: subscription has no billing cycle; refusing to rebill", logx.Err(step.Cycle), "subscription_id", sub.ID, "price_id", sub.PriceID)
+		w.noteOnce(ctx, dunningKey{sub.ID, "cycle"}, apperr.Cause(step.Cycle), slog.LevelError, "Dunning: subscription has no billing cycle; refusing to rebill", logx.Err(step.Cycle), "subscription_id", sub.ID, "price_id", sub.PriceID)
 		if ferr := collection.RecordUnknownCycle(ctx, w.DB.Gen(ctx), sub.MerchantID, sub.ID.String(), "subscription", step.Cycle); ferr != nil {
 			return dunningOutcomeRefused, errors.Join(step.Cycle, ferr)
 		}
@@ -784,7 +784,7 @@ func (w *DunningWorker) resumedPass(ctx context.Context, lifecycle *subscription
 		return err
 	}
 	tomorrow := now.UTC().Truncate(24 * time.Hour).Add(24 * time.Hour)
-	failed := failures.New("resumed subscriptions")
+	failed := apperr.NewTally("resumed subscriptions")
 	deferred := 0
 	for i := range rows {
 		sub := &rows[i]
@@ -874,7 +874,7 @@ func (w *DunningWorker) enqueueManualRebill(ctx context.Context, logEntry *slog.
 		return dunningOutcomeFailed, nil
 	}
 	if err != nil {
-		w.noteOnce(ctx, dunningKey{sub.ID, "attempt"}, failures.Cause(err), slog.LevelWarn, "Dunning: subscription has no admissible recurring attempt", logx.Err(err), "subscription_id", sub.ID)
+		w.noteOnce(ctx, dunningKey{sub.ID, "attempt"}, apperr.Cause(err), slog.LevelWarn, "Dunning: subscription has no admissible recurring attempt", logx.Err(err), "subscription_id", sub.ID)
 		return dunningOutcomeRefused, nil
 	}
 	if materialize {

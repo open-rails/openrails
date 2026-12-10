@@ -13,9 +13,9 @@ import (
 	"github.com/riverqueue/river"
 
 	"github.com/open-rails/openrails/internal/db"
-	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/ledger"
+	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
 const (
@@ -75,7 +75,7 @@ type BillingPassWorker struct {
 func (*BillingPassWorker) Kind() string { return KindBillingPass }
 
 func (w *BillingPassWorker) Work(ctx context.Context, _ *river.Job[BillingPassArgs]) error {
-	scans := failures.New("scans")
+	scans := apperr.NewTally("scans")
 	for _, s := range w.Scans {
 		if ctx.Err() != nil {
 			scans.Add(s.Kind, fmt.Errorf("not run: %w", context.Cause(ctx)))

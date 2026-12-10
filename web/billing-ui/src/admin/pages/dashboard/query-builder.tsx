@@ -1,10 +1,11 @@
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
+import { useAdminUI } from "#orba/ui-context"
 // Build a metrics query from the registry: curated business measures, over
 // time at a grain, split by the dimensions its measures share, filtered by
 // one of them. Both the widget editor and the Reports page's explorer use it.
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
 import { useAdminServices } from "#orba/context"
+import { FormField } from "#orba/components/form-field"
 import { Button } from "#orba/components/ui/button"
 import { Input } from "#orba/components/ui/input"
 import { Label } from "#orba/components/ui/label"
@@ -181,23 +182,6 @@ function valuesIn(result: MetricsResult, dim: string): string[] {
   return [...new Set(result.rows.map((row) => String(row[i] ?? "")))]
 }
 
-function Field({
-  id,
-  label,
-  children,
-}: {
-  id: string
-  label: string
-  children: React.ReactNode
-}) {
-  return (
-    <div className="flex flex-col gap-1.5">
-      <Label htmlFor={id}>{label}</Label>
-      {children}
-    </div>
-  )
-}
-
 function Choice({
   id,
   value,
@@ -291,17 +275,17 @@ export function QueryBuilder({
   range?: MetricsRange
   products?: MetricsPageProduct[]
 }) {
-  const { id: adminId, text: adminText } = useAdminUI()
+  const { id: adminId } = useAdminUI()
   const { adminQueries } = useAdminServices()
   const isMerchantMeasure = (name: string) => {
     const m = registry.measure(name)
     return !!m && m.group !== "ops" && m.name !== "open_incidents"
   }
   const measureGroups = MEASURE_GROUPS.map((group) => ({
-    label: adminText(group.label),
+    label: group.label,
     items: group.measures
       .filter(isMerchantMeasure)
-      .map((name) => ({ value: name, label: adminText(measureLabel(name)) })),
+      .map((name) => ({ value: name, label: measureLabel(name) })),
   })).filter((group) => group.items.length > 0)
   // Keep any non-curated business measure already on a saved widget editable.
   const extras = [...new Set(draft.measures)].filter(
@@ -309,18 +293,18 @@ export function QueryBuilder({
   )
   if (extras.length > 0) {
     measureGroups.push({
-      label: adminText("Other"),
+      label: "Other",
       items: extras.map((name) => ({
         value: name,
-        label: adminText(measureLabel(name)),
+        label: measureLabel(name),
       })),
     })
   }
   const measureItems = measureGroups.flatMap((g) => g.items)
   const dims = registry.dims(draft.measures).filter((d) => d !== "currency")
   const dimItems = [
-    { value: NONE, label: adminText("Nothing") },
-    ...dims.map((d) => ({ value: d, label: adminText(measureLabel(d)) })),
+    { value: NONE, label: "Nothing" },
+    ...dims.map((d) => ({ value: d, label: measureLabel(d) })),
   ]
   const keep = (next: Draft): Draft => {
     // Dimensions and the filter follow the measures: one they no longer
@@ -363,17 +347,17 @@ export function QueryBuilder({
   const pspKey = usePSPKeys(filterDim === "psp")
   const word = (dim: string, value: string) =>
     value === ""
-      ? adminText("(none)")
+      ? "(none)"
       : dim === "psp"
         ? pspKey(value)
-        : adminText(dimValueLabel(dim, value))
+        : dimValueLabel(dim, value)
   const options: FilterOption[] | null = !filterDim
     ? null
     : values
       ? values.map((v) => ({ label: word(filterDim, v), values: [v] }))
       : isProductDim(filterDim)
         ? (products ?? []).map((p) => ({
-            label: p.archived ? `${p.name} (${adminText("archived")})` : p.name,
+            label: p.archived ? `${p.name} (archived)` : p.name,
             values: filterDim === "product_group" ? [p.id] : p.product_ids,
           }))
         : open && seen.data
@@ -390,10 +374,10 @@ export function QueryBuilder({
     <div className="flex flex-col gap-3">
       <div className="grid gap-2 sm:grid-cols-2">
         {draft.measures.map((name, i) => (
-          <Field
+          <FormField
             key={i}
-            id={adminId(`measure-${i}`)}
-            label={i === 0 ? adminText("Measure") : adminText("And")}
+            htmlFor={adminId(`measure-${i}`)}
+            label={i === 0 ? "Measure" : "And"}
           >
             <div className="flex gap-1">
               <GroupedChoice
@@ -415,11 +399,11 @@ export function QueryBuilder({
                     )
                   }
                 >
-                  <AdminMessage id={"Remove"} />
+                  Remove
                 </Button>
               ) : null}
             </div>
-          </Field>
+          </FormField>
         ))}
       </div>
       {multiple && draft.measures.length < 4 ? (
@@ -440,22 +424,14 @@ export function QueryBuilder({
             )
           }
         >
-          <AdminMessage id={"Add a measure"} />
+          Add a measure
         </Button>
       ) : null}
       {describe.map((m) => (
         <p key={m.name} className="text-xs text-muted-foreground">
-          <span className="font-medium">
-            {adminText(measureLabel(m.name))}
-          </span>
-          :{" "}
+          <span className="font-medium">{measureLabel(m.name)}</span>:{" "}
           {m.description}
-          {m.utc_days ? (
-            <>
-              {" "}
-              <AdminMessage id={"Days are UTC dates."} />
-            </>
-          ) : null}
+          {m.utc_days ? <> Days are UTC dates.</> : null}
         </p>
       ))}
       <div className="flex flex-wrap items-end gap-3">
@@ -465,19 +441,17 @@ export function QueryBuilder({
             checked={draft.time}
             onCheckedChange={(time) => onChange({ ...draft, time })}
           />
-          <Label htmlFor={adminId("query-time")}>
-            <AdminMessage id={"Over time"} />
-          </Label>
+          <Label htmlFor={adminId("query-time")}>Over time</Label>
         </div>
         {draft.time ? (
           <div className="w-36">
             <Choice
               id={adminId("query-grain")}
-              label={adminText("Grain")}
+              label="Grain"
               value={draft.grain}
               items={GRAINS.map((g) => ({
                 value: g,
-                label: g === "auto" ? adminText("Auto") : measureLabel(g),
+                label: g === "auto" ? "Auto" : measureLabel(g),
               }))}
               onChange={(grain) => onChange({ ...draft, grain })}
             />
@@ -487,10 +461,10 @@ export function QueryBuilder({
       <div className="grid gap-2 sm:grid-cols-2">
         {[0, 1].map((i) =>
           i <= draft.dims.length ? (
-            <Field
+            <FormField
               key={i}
-              id={adminId(`query-dim-${i}`)}
-              label={i === 0 ? adminText("Split by") : adminText("Then by")}
+              htmlFor={adminId(`query-dim-${i}`)}
+              label={i === 0 ? "Split by" : "Then by"}
             >
               <Choice
                 id={adminId(`query-dim-${i}`)}
@@ -498,12 +472,12 @@ export function QueryBuilder({
                 items={dimItems}
                 onChange={(dim) => setDim(i, dim)}
               />
-            </Field>
+            </FormField>
           ) : null
         )}
       </div>
       <div className="grid gap-2 sm:grid-cols-[12rem_1fr]">
-        <Field id={adminId("query-filter")} label={adminText("Only where")}>
+        <FormField htmlFor={adminId("query-filter")} label="Only where">
           <Choice
             id={adminId("query-filter")}
             value={draft.filter?.dim ?? NONE}
@@ -515,7 +489,7 @@ export function QueryBuilder({
               })
             }
           />
-        </Field>
+        </FormField>
         {draft.filter ? (
           options?.length ? (
             <div className="flex flex-wrap items-end gap-1">
@@ -551,9 +525,9 @@ export function QueryBuilder({
               })}
             </div>
           ) : (
-            <Field
-              id={adminId("query-filter-values")}
-              label={adminText("Values, comma separated")}
+            <FormField
+              htmlFor={adminId("query-filter-values")}
+              label="Values, comma separated"
             >
               <Input
                 id={adminId("query-filter-values")}
@@ -571,7 +545,7 @@ export function QueryBuilder({
                   })
                 }
               />
-            </Field>
+            </FormField>
           )
         ) : null}
       </div>

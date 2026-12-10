@@ -102,7 +102,7 @@ func duplicateSubscriptionFinding(ctx context.Context, q *gen.Queries, merchantI
 		latestRefundableID = blast.LatestTargeted.PaymentID
 	}
 	dupID, keptID := billing.SubscriptionID(dup.ID), billing.SubscriptionID(kept.ID)
-	recommendedAction := recommend.ActionCancelAndRefund
+	recommendedAction := duplicateRecommendedAction(blast.RefundableCount)
 	ev := map[string]any{
 		"drift_class": string(reconcile.DriftClassDuplicateBilling),
 		"customer_id": dup.CustomerID.String(), "product_key": dup.ProductKey, "match": match,

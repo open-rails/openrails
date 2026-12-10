@@ -3,6 +3,7 @@ package routes
 import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/http/handlers"
+	"github.com/open-rails/openrails/internal/service"
 )
 
 var (
@@ -86,10 +87,10 @@ var checkoutSessionRoutes = []Route{
 	{Method: POST, Path: "/v1/checkout-sessions", Group: App, Auth: AuthApplication, Permission: needCheckoutSessions,
 		Name: "CreateCheckoutSession", IdempotencyKey: true, Doc: "CreateCheckoutSession prepares a customer's purchase.",
 		Request: billing.CreateCheckoutSessionParams{}, Responses: []Reply{{200, billing.CheckoutSession{}}, {201, billing.CheckoutSession{}}},
-		Errors: merchantCheckoutCreateErrors, Handler: h(handlers.CreateMerchantCheckoutSession)},
+		Errors: merchantCheckoutCreateErrors, Handler: h(handlers.CreateMerchantCheckoutSession), Service: (*service.Service).CreateMerchantCheckoutSession},
 	{Method: POST, Path: "/v1/checkout-sessions/preview", Group: App, Auth: AuthApplication, Permission: needCheckoutSessions,
 		Name: "PreviewCheckoutSession", Level: LevelRead, Doc: "PreviewCheckoutSession prices a customer's purchase before creating it.",
-		Request: billing.PreviewParams{}, Responses: []Reply{{200, billing.Preview{}}}, Errors: checkoutPreviewErrors, Handler: h(handlers.PreviewMerchantCheckoutSession)},
+		Request: billing.PreviewParams{}, Responses: []Reply{{200, billing.Preview{}}}, Errors: checkoutPreviewErrors, Handler: h(handlers.PreviewMerchantCheckoutSession), Service: (*service.Service).PreviewMerchantCheckoutSession},
 	{Method: GET, Path: "/v1/checkout-sessions/{id}/payment-intent", Group: App, Auth: AuthApplication, Permission: needCheckoutSessions,
 		Name:  "GetCheckoutSessionPaymentIntent",
 		Doc:   "GetCheckoutSessionPaymentIntent reads the payment intent the original checkout payment key made, by its idempotency_key query parameter.",
@@ -97,15 +98,15 @@ var checkoutSessionRoutes = []Route{
 		Handler: h(handlers.GetCheckoutSessionCollection)},
 	{Method: POST, Path: "/v1/checkout-sessions/{id}/expire", Group: App, Auth: AuthApplication, Permission: needCheckoutSessions,
 		Name: "ExpireCheckoutSession", Doc: "ExpireCheckoutSession abandons an open purchase.",
-		Responses: []Reply{{200, billing.CheckoutSession{}}}, Errors: checkoutExpireErrors, Handler: h(handlers.ExpireMerchantCheckoutSession)},
+		Responses: []Reply{{200, billing.CheckoutSession{}}}, Errors: checkoutExpireErrors, Handler: h(handlers.ExpireMerchantCheckoutSession), Service: (*service.Service).ExpireCheckoutSession},
 	{Method: PATCH, Path: "/v1/checkout-sessions/{id}", Group: App, Auth: AuthApplication, Permission: needCheckoutSessions,
 		Name: "UpdateCheckoutSession", Doc: "UpdateCheckoutSession binds a customer to a pre-login checkout session or updates its shipping and billing details.",
-		Request: billing.UpdateMerchantCheckoutSessionParams{}, Responses: []Reply{{200, billing.CheckoutSession{}}}, Errors: checkoutUpdateErrors, Handler: h(handlers.UpdateMerchantCheckoutSession)},
+		Request: billing.UpdateMerchantCheckoutSessionParams{}, Responses: []Reply{{200, billing.CheckoutSession{}}}, Errors: checkoutUpdateErrors, Handler: h(handlers.UpdateMerchantCheckoutSession), Service: (*service.Service).UpdateMerchantCheckoutSession},
 	{Method: GET, Path: "/v1/checkout-sessions", Group: Admin, Auth: AuthMerchant, Level: LevelRead,
 		Name: "ListCheckoutSessions", Doc: "ListCheckoutSessions pages the merchant's purchases, newest first.",
 		Query: billing.CheckoutSessionListParams{}, Responses: []Reply{{200, billing.ListPage[billing.CheckoutSession]{}}}, Errors: codes("invalid_param", "invalid_cursor", "invalid_query", "service_unavailable"),
-		Handler: h(handlers.ListCheckoutSessions)},
+		Handler: h(handlers.ListCheckoutSessions), Service: (*service.Service).ListCheckoutSessions},
 	{Method: GET, Path: "/v1/checkout-sessions/{id}", Group: Admin, Auth: AuthMerchant, Level: LevelRead,
 		Name: "GetCheckoutSession", Doc: "GetCheckoutSession reads a customer purchase.",
-		Responses: []Reply{{200, billing.CheckoutSession{}}}, Errors: checkoutReadErrors, Handler: h(handlers.GetCheckoutSession)},
+		Responses: []Reply{{200, billing.CheckoutSession{}}}, Errors: checkoutReadErrors, Handler: h(handlers.GetCheckoutSession), Service: (*service.Service).GetMerchantCheckoutSession},
 }

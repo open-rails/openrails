@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/eventnotice"
+	"github.com/open-rails/openrails/internal/holds"
 	"github.com/open-rails/openrails/internal/incidents"
 	ccbillint "github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/jobargs"
@@ -29,7 +30,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/notice"
-	"github.com/open-rails/openrails/internal/psphold"
 	"github.com/open-rails/openrails/internal/pspimport"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -227,7 +227,7 @@ func TestPSPTransactionsAndConvergeAndCardUpdateOutcomes(t *testing.T) {
 
 type stubHeldRail struct {
 	rails.StaticRail
-	held *psphold.Held
+	held *holds.PSPHeld
 }
 
 func (s *stubHeldRail) CheckArmed(context.Context, rails.PSPTarget) (bool, error) {
@@ -244,7 +244,7 @@ func TestCheckPSPHeldInScopeGeneralizedBeyondNMI(t *testing.T) {
 
 	for _, rail := range []models.Rail{models.RailNMI, models.RailStripe, models.RailCCBill} {
 		t.Run(string(rail), func(t *testing.T) {
-			want := psphold.Missing(mid.UUID(), psp, "primary", string(rail), "secret")
+			want := holds.PSPMissing(mid.UUID(), psp, "primary", string(rail), "secret")
 			reg := rails.NewRegistry(
 				&stubHeldRail{StaticRail: rails.StaticRailFor(models.RailNMI)},
 				&stubHeldRail{StaticRail: rails.StaticRailFor(models.RailStripe)},

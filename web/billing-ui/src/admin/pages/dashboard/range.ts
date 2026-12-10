@@ -501,18 +501,17 @@ const UNIT_LABELS: Record<string, [string, string]> = {
 // forecastSpanLabel formats a forward horizon or custom calendar range as a
 // human-readable span ("30 days", "45 days", "6 months", "1 day").
 export function forecastSpanLabel(
-  window: ForecastHorizon | string | CalendarRange,
-  text: (s: string) => string = (s) => s
+  window: ForecastHorizon | string | CalendarRange
 ): string {
   if (typeof window !== "string") {
     const days = calendarRangeDays(window)
-    return `${days} ${text(days === 1 ? "day" : "days")}`
+    return `${days} ${days === 1 ? "day" : "days"}`
   }
   const m = /^(\d+)([dwmy])$/.exec(window)
-  if (!m) return `30 ${text("days")}`
+  if (!m) return "30 days"
   const count = Number(m[1])
   const [singular, plural] = UNIT_LABELS[m[2]]
-  return `${count} ${text(count === 1 ? singular : plural)}`
+  return `${count} ${count === 1 ? singular : plural}`
 }
 
 const FORECAST_COMPARE_PREVIOUS_LABELS: Partial<Record<string, string>> = {
@@ -526,14 +525,13 @@ const FORECAST_COMPARE_PREVIOUS_LABELS: Partial<Record<string, string>> = {
 // for the active forward horizon or custom range.
 export function forecastCompareOptionLabel(
   compare: ForecastCompare,
-  window: ForecastHorizon | string | CalendarRange = DEFAULT_FORECAST_HORIZON,
-  text: (s: string) => string = (s) => s
+  window: ForecastHorizon | string | CalendarRange = DEFAULT_FORECAST_HORIZON
 ): string {
-  if (compare === "none") return text("No comparison")
-  if (compare === "year") return text("vs same period last year")
+  if (compare === "none") return "No comparison"
+  if (compare === "year") return "vs same period last year"
   if (typeof window === "string" && FORECAST_COMPARE_PREVIOUS_LABELS[window])
-    return text(FORECAST_COMPARE_PREVIOUS_LABELS[window]!)
-  return `${text("vs last")} ${forecastSpanLabel(window, text)}`
+    return FORECAST_COMPARE_PREVIOUS_LABELS[window]!
+  return `vs last ${forecastSpanLabel(window)}`
 }
 
 // forecastComparisonWhen formats the comparison baseline label (`when` prop)
@@ -542,16 +540,13 @@ export function forecastCompareOptionLabel(
 export function forecastComparisonWhen(
   window: ForecastHorizon | string | CalendarRange,
   compare: ForecastCompare = DEFAULT_FORECAST_COMPARE,
-  kind: "renewal" | "initial" = "renewal",
-  text: (s: string) => string = (s) => s
+  kind: "renewal" | "initial" = "renewal"
 ): string | null {
   if (compare === "none") return null
   const what =
-    kind === "initial"
-      ? text("in new sales collected")
-      : text("in renewals collected")
-  if (compare === "year") return `${what} ${text("same period last year")}`
-  return `${what} ${text("last")} ${forecastSpanLabel(window, text)}`
+    kind === "initial" ? "in new sales collected" : "in renewals collected"
+  if (compare === "year") return `${what} same period last year`
+  return `${what} last ${forecastSpanLabel(window)}`
 }
 
 // RangeWords say a page's comparison in words: previous for a flow or a

@@ -178,10 +178,10 @@ func staleAndLive(t *testing.T, stale bool, configure ...func(*world)) (a *autho
 	}
 	a, p := newNMIWorld(t, append([]func(*world){func(w *world) {
 		m := cfgMerchant(w.cfg, "alpha")
-		m.PSPs = billing.PSPs{liveKey: embedded.NMIPSP{GatewayID: "critical-" + liveKey, Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key",
+		m.PSPs = billing.PSPs{liveKey: billing.NMIPSP{GatewayID: "critical-" + liveKey, Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key",
 			WebhookSigningSecret: "critical-nmi-webhook", TokenizationKey: "critical-collect-key"}.PSPConfig()}
 		if stale {
-			m.PSPs["nmi"] = embedded.NMIPSP{GatewayID: "critical-nmi", Environment: billing.EnvironmentTest, SecurityKey: "critical-stale-key",
+			m.PSPs["nmi"] = billing.NMIPSP{GatewayID: "critical-nmi", Environment: billing.EnvironmentTest, SecurityKey: "critical-stale-key",
 				WebhookSigningSecret: "critical-stale-webhook", TokenizationKey: "critical-stale-collect"}.PSPConfig()
 		}
 		setCfgMerchant(&w.cfg, "alpha", m)
@@ -458,9 +458,9 @@ func TestKnownThroughMetrics(t *testing.T) {
 		a, p := newNMIWorld(t, func(w *world) {
 			m := cfgMerchant(w.cfg, "alpha")
 			m.PSPs = billing.PSPs{
-				"nmi": embedded.NMIPSP{GatewayID: "critical-nmi", Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key",
+				"nmi": billing.NMIPSP{GatewayID: "critical-nmi", Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key",
 					WebhookSigningSecret: "critical-nmi-webhook", TokenizationKey: "critical-collect-key"}.PSPConfig(),
-				"legacy": embedded.NMIPSP{GatewayID: "critical-legacy", Environment: billing.EnvironmentTest}.PSPConfig(),
+				"legacy": billing.NMIPSP{GatewayID: "critical-legacy", Environment: billing.EnvironmentTest}.PSPConfig(),
 			}
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})

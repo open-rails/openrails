@@ -153,7 +153,7 @@ func newMigrationReleaseHarness(t *testing.T, writeMode controls.Mode) *migratio
 		ID:        pspID,
 		Rail:      models.RailStripe,
 		AccountID: acct,
-		Stripe:    &config.StripeRailConfig{SecretKey: key},
+		Stripe:    &billing.StripePSP{SecretKey: key},
 	}}
 	seedRail := striperail.New(striperail.Deps{
 		RailConfigsFn: func() railresolve.Source { return cfgSrc },

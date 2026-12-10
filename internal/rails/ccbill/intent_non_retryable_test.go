@@ -11,7 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	ccbillint "github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/intents"
@@ -32,12 +32,12 @@ func TestCCBillCancelClassifyErrorPermanentRefusalAndAuthBounds(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	dl := ccbillint.NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
-		ClientAccNum:     "945280",
+	dl := ccbillint.NewDataLinkClient(slog.New(slog.DiscardHandler), &billing.CCBillPSP{
+		ClientAccnum:     "945280",
 		Subaccounts:      []string{"0001"},
-		DataLinkUsername: "dl-user",
-		DataLinkPassword: "dl-password",
-		Sandbox:          true,
+		DatalinkUsername: "dl-user",
+		DatalinkPassword: "dl-password",
+		Environment:      billing.EnvironmentSandbox,
 	})
 	dl.BaseURL = srv.URL
 	dl.LoopbackFixture = true

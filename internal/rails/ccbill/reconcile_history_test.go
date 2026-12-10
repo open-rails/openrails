@@ -12,7 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/billing"
 	ccbillint "github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/reconcile"
 )
@@ -96,12 +96,12 @@ func TestStepHistoryCapsAtHistoryFloorWithUnknownStart(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	dl := ccbillint.NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
-		ClientAccNum:     "999999",
+	dl := ccbillint.NewDataLinkClient(slog.New(slog.DiscardHandler), &billing.CCBillPSP{
+		ClientAccnum:     "999999",
 		Subaccounts:      []string{"0001"},
-		DataLinkUsername: "history-user",
-		DataLinkPassword: "p",
-		Sandbox:          true,
+		DatalinkUsername: "history-user",
+		DatalinkPassword: "p",
+		Environment:      billing.EnvironmentSandbox,
 	})
 	dl.BaseURL = server.URL
 
@@ -139,12 +139,12 @@ func TestStepHistoryStopsAtEarliestStartAfterHistoryFloor(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	dl := ccbillint.NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
-		ClientAccNum:     "999999",
+	dl := ccbillint.NewDataLinkClient(slog.New(slog.DiscardHandler), &billing.CCBillPSP{
+		ClientAccnum:     "999999",
 		Subaccounts:      []string{"0001"},
-		DataLinkUsername: "history-user-2",
-		DataLinkPassword: "p",
-		Sandbox:          true,
+		DatalinkUsername: "history-user-2",
+		DatalinkPassword: "p",
+		Environment:      billing.EnvironmentSandbox,
 	})
 	dl.BaseURL = server.URL
 

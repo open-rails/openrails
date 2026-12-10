@@ -24,7 +24,7 @@ let scopeMod
 let clientMod
 let DeploymentSettingsPage
 let LockIndicator
-let ConsoleSecretInput
+let SecretInput
 let SaqDConfirmDialog
 let RemoveCrankerConfirmDialog
 let DeploymentErrorAlert
@@ -143,10 +143,14 @@ before(async () => {
     logLevel: "silent",
     server: { middlewareMode: true },
     appType: "custom",
+    ssr: {
+      noExternal: ["@openrails/billing-ui", /^@base-ui\//, /^@hugeicons\//],
+    },
   })
   ;({
     AdminShell,
     EnvironmentToggle,
+    SecretInput,
     selectDefaultMerchant,
     switcherMerchantEntries,
   } = await import("../../billing-ui/dist/admin.js"))
@@ -183,9 +187,6 @@ before(async () => {
   ))
   ;({ DeploymentExportPanel } = await ssr.ssrLoadModule(
     "/src/pages/deployment-settings/export-tab.tsx"
-  ))
-  ;({ ConsoleSecretInput } = await ssr.ssrLoadModule(
-    "/src/components/secret-input.tsx"
   ))
   ;({ DeploymentMerchantsPage } = await ssr.ssrLoadModule(
     "/src/pages/deployment-merchants.tsx"
@@ -1168,8 +1169,8 @@ describe("deployment settings UI and API contract", () => {
   })
 
   it("renders masked secret inputs with eye reveal toggles and zero type=password inputs for deployment secrets", () => {
-    const standaloneHtml = renderToStaticMarkup(
-      React.createElement(ConsoleSecretInput, {
+    const standaloneHtml = renderBillingAdminMarkup(
+      BillingAdminReact.createElement(SecretInput, {
         "aria-label": "Test secret",
         value: "sk_test_123",
         onChange: () => {},
@@ -1186,8 +1187,8 @@ describe("deployment settings UI and API contract", () => {
     assert.ok(standaloneHtml.includes('data-bwignore="true"'))
     assert.ok(standaloneHtml.includes('data-form-type="other"'))
 
-    const disabledHtml = renderToStaticMarkup(
-      React.createElement(ConsoleSecretInput, {
+    const disabledHtml = renderBillingAdminMarkup(
+      BillingAdminReact.createElement(SecretInput, {
         "aria-label": "Disabled secret",
         disabled: true,
         value: "",
@@ -1195,9 +1196,9 @@ describe("deployment settings UI and API contract", () => {
       })
     )
     assert.equal(
-      (disabledHtml.match(/disabled=""/g) ?? []).length,
+      (disabledHtml.match(/\sdisabled=""/g) ?? []).length,
       2,
-      "ConsoleSecretInput must disable both the input and its toggle button when disabled"
+      "SecretInput must disable both the input and its toggle button when disabled"
     )
 
     const unlockedState = {

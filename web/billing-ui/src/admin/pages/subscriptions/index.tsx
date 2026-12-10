@@ -1,4 +1,3 @@
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
 import { useAdminServices } from "#orba/context"
 import { HugeiconsIcon } from "@hugeicons/react"
 import { Cancel01Icon, Download01Icon } from "@hugeicons/core-free-icons"
@@ -73,8 +72,6 @@ function periodEnd(sub: AdminSubscription): string | null {
 
 export function SubscriptionsPage() {
   const { toastApiError, adminMutations, adminQueries } = useAdminServices()
-
-  const { text: adminText } = useAdminUI()
 
   const [params, setParams] = useSearchParams()
   const view = params.get("view") ?? ""
@@ -152,9 +149,7 @@ export function SubscriptionsPage() {
       header: "Product",
       cell: ({ row }) =>
         row.original.product?.display_name ?? (
-          <span className="text-muted-foreground">
-            {adminText("Unknown product")}
-          </span>
+          <span className="text-muted-foreground">Unknown product</span>
         ),
     },
     {
@@ -166,7 +161,7 @@ export function SubscriptionsPage() {
           </span>
         ) : (
           <span className="text-muted-foreground" data-amount="">
-            {adminText("Amount pending provider read")}
+            Amount pending provider read
           </span>
         ),
     },
@@ -180,7 +175,7 @@ export function SubscriptionsPage() {
         <span className="text-muted-foreground tabular-nums">
           {row.original.started_at
             ? formatDay(row.original.started_at)
-            : adminText("Unknown")}
+            : "Unknown"}
         </span>
       ),
     },
@@ -190,7 +185,7 @@ export function SubscriptionsPage() {
         <span className="text-muted-foreground tabular-nums">
           {periodEnd(row.original)
             ? formatDay(periodEnd(row.original))
-            : adminText("Unknown")}
+            : "Unknown"}
         </span>
       ),
     },
@@ -210,7 +205,10 @@ export function SubscriptionsPage() {
       header: "Sync",
       cell: ({ row }) =>
         row.original.provider_schedule ? (
-          <ProviderSyncBadge schedule={row.original.provider_schedule} compact />
+          <ProviderSyncBadge
+            schedule={row.original.provider_schedule}
+            compact
+          />
         ) : (
           <span className="text-muted-foreground">—</span>
         ),
@@ -275,26 +273,24 @@ export function SubscriptionsPage() {
   }
 
   const productItems = [
-    { value: "all", label: adminText("All products") },
+    { value: "all", label: "All products" },
     ...(products?.data ?? []).map((p) => ({
       value: p.id,
       label: p.display_name,
     })),
   ]
   const viewItems = [
-    { value: "none", label: adminText("No saved view") },
+    { value: "none", label: "No saved view" },
     ...Object.entries(subscriptionViews).map(([value, v]) => ({
       value,
-      label: adminText(v.label),
+      label: v.label,
     })),
   ]
 
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-semibold tracking-tight">
-          <AdminMessage id={"Subscriptions"} />
-        </h1>
+        <h1 className="text-2xl font-semibold tracking-tight">Subscriptions</h1>
         <div className="flex w-full flex-wrap items-center gap-3 sm:w-auto">
           <CustomerSearch onPick={pickCustomer} />
           <Button
@@ -335,7 +331,7 @@ export function SubscriptionsPage() {
               value={t.value}
               className="h-8 flex-none px-0 after:inset-x-0 after:bottom-0 after:h-0.5 after:bg-primary pointer-coarse:h-10"
             >
-              {adminText(t.label)}
+              {t.label}
             </TabsTrigger>
           ))}
         </TabsList>
@@ -349,8 +345,8 @@ export function SubscriptionsPage() {
             setFilters({ product_id: !v || v === "all" ? "" : v })
           }
         >
-          <SelectTrigger className="w-48" aria-label={adminText("Product")}>
-            <SelectValue placeholder={adminText("Product")} />
+          <SelectTrigger className="w-48" aria-label="Product">
+            <SelectValue placeholder="Product" />
           </SelectTrigger>
           <SelectContent>
             {productItems.map((p) => (
@@ -362,7 +358,7 @@ export function SubscriptionsPage() {
         </Select>
         <Select
           items={[
-            { value: "all", label: adminText("All providers") },
+            { value: "all", label: "All providers" },
             ...RAILS.map((r) => ({ value: r, label: railLabel(r) })),
           ]}
           value={rail || "all"}
@@ -370,13 +366,11 @@ export function SubscriptionsPage() {
             setFilters({ rail: !v || v === "all" ? "" : v })
           }
         >
-          <SelectTrigger className="w-40" aria-label={adminText("Provider")}>
-            <SelectValue placeholder={adminText("Provider")} />
+          <SelectTrigger className="w-40" aria-label="Provider">
+            <SelectValue placeholder="Provider" />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="all">
-              <AdminMessage id={"All providers"} />
-            </SelectItem>
+            <SelectItem value="all">All providers</SelectItem>
             {RAILS.map((r) => (
               <SelectItem key={r} value={r}>
                 {railLabel(r)}
@@ -385,7 +379,7 @@ export function SubscriptionsPage() {
           </SelectContent>
         </Select>
         <label className="grid gap-1 text-xs text-muted-foreground">
-          <AdminMessage id={"Started from"} />
+          Started from
           <Input
             type="date"
             className="w-40"
@@ -394,7 +388,7 @@ export function SubscriptionsPage() {
           />
         </label>
         <label className="grid gap-1 text-xs text-muted-foreground">
-          <AdminMessage id={"Started to"} />
+          Started to
           <Input
             type="date"
             className="w-40"
@@ -414,8 +408,8 @@ export function SubscriptionsPage() {
             })
           }
         >
-          <SelectTrigger className="w-44" aria-label={adminText("Saved view")}>
-            <SelectValue placeholder={adminText("Saved view")} />
+          <SelectTrigger className="w-44" aria-label="Saved view">
+            <SelectValue placeholder="Saved view" />
           </SelectTrigger>
           <SelectContent>
             {viewItems.map((v) => (
@@ -429,16 +423,14 @@ export function SubscriptionsPage() {
 
       {userId ? (
         <div className="flex items-center gap-2 text-sm">
-          <span className="text-muted-foreground">
-            <AdminMessage id={"Customer"} />
-          </span>
+          <span className="text-muted-foreground">Customer</span>
           <span className="inline-flex items-center gap-1 rounded-md bg-muted py-0.5 pr-1 pl-2 font-medium">
-            {customerChip || adminText("No contact")}
+            {customerChip || "No contact"}
             <Button
               variant="ghost"
               size="icon"
               className="size-5"
-              aria-label={adminText("Clear customer filter")}
+              aria-label="Clear customer filter"
               onClick={() => setFilters({ customer_id: "", customer: "" })}
             >
               <HugeiconsIcon icon={Cancel01Icon} className="size-3" />

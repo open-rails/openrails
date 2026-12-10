@@ -9,6 +9,7 @@ import (
 	"github.com/jonboulle/clockwork"
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/abusestate"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db"
@@ -39,12 +40,12 @@ func TestDataLinkForMerchantWiresPacing(t *testing.T) {
 			Rail:        "ccbill",
 			Environment: config.EnvironmentLive,
 			AccountID:   "945280",
-			CCBill: &config.CCBillConfig{
-				ClientAccNum:      "945280",
+			CCBill: &billing.CCBillPSP{
+				ClientAccnum:      "945280",
 				Subaccounts:       []string{"0001"},
 				DefaultSubaccount: "0001",
-				DataLinkUsername:  "dl-user",
-				DataLinkPassword:  "dl-password",
+				DatalinkUsername:  "dl-user",
+				DatalinkPassword:  "dl-password",
 			},
 		},
 	}

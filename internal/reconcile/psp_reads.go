@@ -21,7 +21,6 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/holds"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/jobargs"
@@ -34,6 +33,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/retry"
+	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
@@ -88,6 +88,12 @@ const bootstrapRows = 100
 // after a batch fails with ErrProviderUnread, preventing remaining due batches
 // from immediately re-running with wait=0 and failing in a tight loop.
 const unreadRetryCooldown = 5 * time.Minute
+
+// pausedEndedReadsSnooze is how long ReadQueued snoozes when only historical
+// ended import rows remain during an initial import whose Phase 2a hot-window
+// history has not yet crossed HotHistoryWindow, giving openrails.psp_history
+// the provider's full pacing budget until Phase 2a finishes and wakes it.
+const pausedEndedReadsSnooze = 5 * time.Minute
 
 // A PSPReader reads one PSP's subscriptions at its provider, as many to a
 // request as the provider allows. It writes nothing.
@@ -573,6 +579,23 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 			roster = append(roster, read...)
 			rows = rows[n:]
 		}
+		// While Phase 2a hot-window history is still running on an initial
+		// import and no live preparatory rows remain, pause background ended
+		// import draining so openrails.psp_history gets the provider's full
+		// pacing budget instead of competing with thousands of historical probes.
+		pausedEndedImport := false
+		if !unread && backoff == nil && credsRefused == nil && hadFull && !hadLiveFull && initialImportBeforeHotWindow {
+			nonImported := make([]gen.ListDuePSPReadsRow, 0, len(full))
+			for _, row := range full {
+				if !row.Imported {
+					nonImported = append(nonImported, row)
+				}
+			}
+			if len(nonImported) < len(full) {
+				pausedEndedImport = true
+				full = nonImported
+			}
+		}
 		// Phase 1 (streaming bootstrap): when the reader supports incremental
 		// roster streaming, settle matched live preparatory rows page-by-page
 		// and land live roster gaps inline before falling back to bounded
@@ -795,6 +818,21 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 			}
 			return nil
 		}
+		if pausedEndedImport {
+			if v.DB.RiverProducerBound() {
+				if err := v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+					_, err := v.DB.NewWithPgxTx(tx).InsertRiverJobTx(ctx, tx, PSPHistoryArgs{MerchantID: mid.UUID(), PSPID: psp}, nil)
+					return err
+				}); err != nil {
+					return err
+				}
+			}
+			floor := now.Add(pausedEndedReadsSnooze)
+			if next == nil || next.Before(floor) {
+				next = &floor
+			}
+			return nil
+		}
 		if !hadFull {
 			return nil
 		}
@@ -878,6 +916,9 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 						}
 					}
 					if deferCatchUp {
+						if floor := now.Add(pausedEndedReadsSnooze); next != nil && next.Before(floor) {
+							next = &floor
+						}
 						return nil
 					}
 				}
@@ -1170,7 +1211,7 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 	if providerUnread != nil && allBatchUnread(subs, reads, charges, chargeErr) {
 		return nil, v.unreadBatch(ctx, mid, psp, due, now, mode, providerUnread)
 	}
-	failed := failures.New("subscriptions")
+	failed := apperr.NewTally("subscriptions")
 	settled := map[uuid.UUID]bool{}
 	for _, row := range gone {
 		settled[row.SubscriptionID] = true

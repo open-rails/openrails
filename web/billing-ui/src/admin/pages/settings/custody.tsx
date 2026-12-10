@@ -1,8 +1,9 @@
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useAdminServices } from "#orba/context"
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
+import { useAdminUI } from "#orba/ui-context"
 import { useMerchantConfigEdits } from "#orba/lib/capabilities"
+import { FormField } from "#orba/components/form-field"
 import { InfoPopover } from "#orba/components/info-popover"
 import { Badge } from "#orba/components/ui/badge"
 import { Button } from "#orba/components/ui/button"
@@ -28,7 +29,7 @@ import {
   TableRow,
 } from "#orba/components/ui/table"
 import { DIALOG_FORM } from "#orba/lib/dialog-width"
-import { ApiError } from "#orba/lib/api/client"
+import { useRevisionSafeError } from "#orba/lib/revision"
 import { errorText } from "#orba/lib/error-text"
 import { formatDate } from "#orba/lib/format"
 import {
@@ -177,7 +178,6 @@ export function CustodySettings({
   pspsLoading?: boolean
 } = {}) {
   const services = useAdminServices()
-  const { text } = useAdminUI()
   const client = useQueryClient()
   const edits = useMerchantConfigEdits()
   const cardVaults = useQuery(services.adminQueries.cardVaults())
@@ -206,17 +206,13 @@ export function CustodySettings({
     hasBuiltInCardVault
   )
   return (
-    <section className="grid gap-5" aria-label={text("Card vaults")}>
+    <section className="grid gap-5" aria-label="Card vaults">
       <div>
-        <h2 className="text-base font-semibold">
-          <AdminMessage id={"Card vaults"} />
-        </h2>
+        <h2 className="text-base font-semibold">Card vaults</h2>
         <p className="text-sm text-muted-foreground">
-          <AdminMessage
-            id={
-              "External card vaults (Basis Theory or HyperSwitch) and each card PSP's built-in self-scoped vault. Choose where new cards are stored in the PSP dialog; existing cards and subscriptions stay where they are."
-            }
-          />
+          External card vaults (Basis Theory or HyperSwitch) and each card PSP's
+          built-in self-scoped vault. Choose where new cards are stored in the
+          PSP dialog; existing cards and subscriptions stay where they are.
         </p>
       </div>
       {cardVaults.error ? (
@@ -224,7 +220,7 @@ export function CustodySettings({
           role="alert"
           className="flex flex-wrap items-center gap-3 text-sm text-destructive"
         >
-          <span>{text(errorText(cardVaults.error).text)}</span>
+          <span>{errorText(cardVaults.error).text}</span>
           <Button
             type="button"
             variant="outline"
@@ -232,14 +228,12 @@ export function CustodySettings({
             disabled={cardVaults.isFetching}
             onClick={() => void cardVaults.refetch()}
           >
-            <AdminMessage id={"Retry"} />
+            Retry
           </Button>
         </div>
       ) : cardVaultsLoading || pspsLoading ? (
         <div className="grid gap-2" role="status" data-skeleton="card-vaults">
-          <span className="sr-only">
-            <AdminMessage id={"Loading…"} />
-          </span>
+          <span className="sr-only">Loading…</span>
           <Skeleton className="h-10 w-full" />
           <Skeleton className="h-10 w-full" />
         </div>
@@ -251,7 +245,7 @@ export function CustodySettings({
                 {["Vault", "Environment", "Credentials", "Status", ""].map(
                   (h, i) => (
                     <TableHead key={i} className="text-muted-foreground">
-                      {h ? text(h) : ""}
+                      {h || ""}
                     </TableHead>
                   )
                 )}
@@ -273,8 +267,7 @@ export function CustodySettings({
                     <TableCell className="py-3">
                       <span className="block font-medium">{vault.key}</span>
                       <span className="block text-xs text-muted-foreground">
-                        {text(providerName)} · {text(accountPrefix)}{" "}
-                        {vault.account_id}
+                        {providerName} · {accountPrefix} {vault.account_id}
                       </span>
                     </TableCell>
                     <TableCell className="py-3">
@@ -291,8 +284,8 @@ export function CustodySettings({
                                 c.configured ? "" : "bg-held-surface text-held"
                               }
                             >
-                              {text(credentialLabel(name))}:{" "}
-                              {text(c.configured ? "Set" : "Not set")}
+                              {credentialLabel(name)}:{" "}
+                              {c.configured ? "Set" : "Not set"}
                             </Badge>
                           )
                         )}
@@ -303,7 +296,7 @@ export function CustodySettings({
                         variant="secondary"
                         className={toneClass[status.tone]}
                       >
-                        {text(status.label)}
+                        {status.label}
                       </Badge>
                     </TableCell>
                     <TableCell className="py-3 text-right">
@@ -315,11 +308,11 @@ export function CustodySettings({
                             variant="outline"
                             onClick={() => setEditing(vault)}
                           >
-                            <AdminMessage id={"Edit"} />
+                            Edit
                           </Button>
                         ) : (
                           <span className="text-xs text-muted-foreground">
-                            <AdminMessage id={"Managed in config"} />
+                            Managed in config
                           </span>
                         ))}
                     </TableCell>
@@ -339,15 +332,13 @@ export function CustodySettings({
                     <TableCell className="py-3">
                       <span className="flex items-center gap-2 font-medium">
                         <span>{psp.key}</span>
-                        <Badge variant="outline">
-                          <AdminMessage id={"Built-in"} />
-                        </Badge>
+                        <Badge variant="outline">Built-in</Badge>
                       </span>
                       <span
                         className="block text-xs text-muted-foreground"
                         title={account.full}
                       >
-                        {text(railName(psp.rail))} · {account.text}
+                        {railName(psp.rail)} · {account.text}
                       </span>
                     </TableCell>
                     <TableCell className="py-3">
@@ -355,7 +346,7 @@ export function CustodySettings({
                     </TableCell>
                     <TableCell className="py-3">
                       <span className="text-xs text-muted-foreground">
-                        <AdminMessage id={"Uses PSP credentials"} />
+                        Uses PSP credentials
                       </span>
                     </TableCell>
                     <TableCell className="py-3">
@@ -363,12 +354,12 @@ export function CustodySettings({
                         variant="secondary"
                         className={toneClass[status.tone]}
                       >
-                        {text(status.label)}
+                        {status.label}
                       </Badge>
                     </TableCell>
                     <TableCell className="py-3 text-right">
                       <span className="text-xs text-muted-foreground">
-                        <AdminMessage id={"Managed on PSP"} />
+                        Managed on PSP
                       </span>
                     </TableCell>
                   </TableRow>
@@ -384,7 +375,7 @@ export function CustodySettings({
           variant="outline"
           onClick={() => setEditing("new")}
         >
-          <AdminMessage id={"Add vault"} />
+          Add vault
         </Button>
       )}
       {editing && (
@@ -396,34 +387,6 @@ export function CustodySettings({
         />
       )}
     </section>
-  )
-}
-
-function VaultField({
-  label,
-  id,
-  hint,
-  info,
-  children,
-}: {
-  label: string
-  id: string
-  hint?: string
-  info?: React.ReactNode
-  children: React.ReactNode
-}) {
-  const { id: adminId } = useAdminUI()
-  return (
-    <div className="grid gap-1.5">
-      <div className="flex items-center gap-1.5">
-        <Label htmlFor={adminId(id)}>{label}</Label>
-        {info ? <InfoPopover label={label}>{info}</InfoPopover> : null}
-      </div>
-      {hint ? (
-        <p className="text-[13px] text-muted-foreground">{hint}</p>
-      ) : null}
-      {children}
-    </div>
   )
 }
 
@@ -478,7 +441,7 @@ function CustodianDialog({
   saved: () => Promise<unknown>
 }) {
   const services = useAdminServices()
-  const { id: adminId, text } = useAdminUI()
+  const { id: adminId } = useAdminUI()
   const [merchant] = React.useState(() => services.selectedMerchant())
 
   const [kind, setKind] = React.useState<VaultKind>(
@@ -533,13 +496,14 @@ function CustodianDialog({
     }
   }
 
+  const handleMutationError = useRevisionSafeError()
   const mutation = useMutation({
     mutationFn: async () => {
       if (merchant !== services.selectedMerchant())
         throw new Error("Merchant changed; reopen this form")
       if (!meta.selfServiceWritable) {
         throw new Error(
-          text("This vault provider is configured by your deployment operator.")
+          "This vault provider is configured by your deployment operator."
         )
       }
       const nextSettings: Record<string, unknown> = {
@@ -563,9 +527,7 @@ function CustodianDialog({
             const parsed = Number(trimmedDays)
             if (!Number.isInteger(parsed) || parsed < 1 || parsed > 120) {
               throw new Error(
-                text(
-                  "Account updater lookahead days must be a whole number between 1 and 120."
-                )
+                "Account updater lookahead days must be a whole number between 1 and 120."
               )
             }
             nextSettings.account_updater_lookahead_days = parsed
@@ -593,14 +555,11 @@ function CustodianDialog({
       close()
     },
     onError: (error) => {
-      if (error instanceof ApiError && error.revisionMismatch) {
-        services.toastStaleEdit(
-          current ? `Card vault ${current.key}` : "Card vault"
-        )
-        close()
-        return
-      }
-      services.toastApiError(error, "Save vault")
+      handleMutationError(error, {
+        subject: current ? `Card vault ${current.key}` : "Card vault",
+        action: "Save vault",
+        onRevisionMismatch: close,
+      })
     },
   })
 
@@ -612,16 +571,9 @@ function CustodianDialog({
       <DialogContent className={DIALOG_FORM}>
         <DialogHeader>
           <DialogTitle>
-            {current ? (
-              <>
-                <AdminMessage id={"Edit "} />
-                {current.key}
-              </>
-            ) : (
-              <AdminMessage id={"Add a card vault"} />
-            )}
+            {current ? <>Edit {current.key}</> : "Add a card vault"}
           </DialogTitle>
-          <DialogDescription>{text(meta.dialogDescription)}</DialogDescription>
+          <DialogDescription>{meta.dialogDescription}</DialogDescription>
         </DialogHeader>
         <form
           id={adminId("custodian-form")}
@@ -634,43 +586,31 @@ function CustodianDialog({
           {current ? (
             <section className="grid gap-2" data-testid="vault-identity">
               <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
-                <dt className="text-muted-foreground">
-                  <AdminMessage id={"Provider"} />
-                </dt>
-                <dd>{text(providerName)}</dd>
-                <dt className="text-muted-foreground">
-                  <AdminMessage id={"Vault key"} />
-                </dt>
+                <dt className="text-muted-foreground">Provider</dt>
+                <dd>{providerName}</dd>
+                <dt className="text-muted-foreground">Vault key</dt>
                 <dd className="font-mono">{current.key}</dd>
-                <dt className="text-muted-foreground">
-                  <AdminMessage id={"Environment"} />
-                </dt>
+                <dt className="text-muted-foreground">Environment</dt>
                 <dd>{environmentLabel(current.environment)}</dd>
-                <dt className="text-muted-foreground">
-                  {text(meta.accountLabel)}
-                </dt>
+                <dt className="text-muted-foreground">{meta.accountLabel}</dt>
                 <dd className="font-mono break-all">{current.account_id}</dd>
               </dl>
               <p className="text-xs text-muted-foreground">
-                <AdminMessage
-                  id={
-                    "To use a different provider, environment, or account, add a new vault."
-                  }
-                />
+                To use a different provider, environment, or account, add a new
+                vault.
               </p>
             </section>
           ) : (
             <>
-              <VaultField
-                label={text("Vault provider")}
+              <FormField
+                label="Vault provider"
                 id="vault-kind"
                 info={
                   <p>
-                    <AdminMessage
-                      id={
-                        "The external card vault vendor that stores tokenized customer cards outside your payment processor. Basis Theory vaults can be added directly here; HyperSwitch vaults are wired by your deployment operator."
-                      }
-                    />
+                    The external card vault vendor that stores tokenized
+                    customer cards outside your payment processor. Basis Theory
+                    vaults can be added directly here; HyperSwitch vaults are
+                    wired by your deployment operator.
                   </p>
                 }
               >
@@ -690,34 +630,27 @@ function CustodianDialog({
                       disabled={!provider.selfServiceWritable}
                     >
                       {provider.selfServiceWritable
-                        ? text(provider.displayName)
-                        : `${text(provider.displayName)} (${text("configured by deployment operator")})`}
+                        ? provider.displayName
+                        : `${provider.displayName} (configured by deployment operator)`}
                     </option>
                   ))}
                 </select>
                 {hasOperatorManagedProviders && (
                   <p className="text-xs text-muted-foreground">
-                    <AdminMessage
-                      id={
-                        "HyperSwitch vaults are configured at the deployment level and appear automatically once wired by your operator."
-                      }
-                    />
+                    HyperSwitch vaults are configured at the deployment level
+                    and appear automatically once wired by your operator.
                   </p>
                 )}
-              </VaultField>
-              <VaultField
-                label={text("Vault key")}
+              </FormField>
+              <FormField
+                label="Vault key"
                 id="vault-key"
-                hint={text(
-                  "Lowercase letters, digits, - or _. Internal identifier; cannot be renamed later."
-                )}
+                hint="Lowercase letters, digits, - or _. Internal identifier; cannot be renamed later."
                 info={
                   <p>
-                    <AdminMessage
-                      id={
-                        "An internal identifier you choose for this card vault (for example bt-live). PSPs reference this key to store new cards here; it cannot be renamed after creation."
-                      }
-                    />
+                    An internal identifier you choose for this card vault (for
+                    example bt-live). PSPs reference this key to store new cards
+                    here; it cannot be renamed after creation.
                   </p>
                 }
               >
@@ -727,23 +660,19 @@ function CustodianDialog({
                   required
                   autoComplete="off"
                   pattern="[a-z0-9][a-z0-9_-]{0,62}"
-                  title={text(
-                    "1 to 63 lowercase letters, digits, hyphens, or underscores"
-                  )}
+                  title="1 to 63 lowercase letters, digits, hyphens, or underscores"
                   value={vaultKey}
                   onChange={(e) => setVaultKey(e.target.value.toLowerCase())}
                 />
-              </VaultField>
-              <VaultField
-                label={text("Environment")}
+              </FormField>
+              <FormField
+                label="Environment"
                 id="vault-environment"
                 info={
                   <p>
-                    <AdminMessage
-                      id={
-                        "Live vaults store real cards for Live PSPs; Test vaults store test cards for Test and Sandbox PSPs. A PSP can only select a vault in the same environment."
-                      }
-                    />
+                    Live vaults store real cards for Live PSPs; Test vaults
+                    store test cards for Test and Sandbox PSPs. A PSP can only
+                    select a vault in the same environment.
                   </p>
                 }
               >
@@ -758,16 +687,16 @@ function CustodianDialog({
                 >
                   {meta.environments.map((env) => (
                     <option key={env} value={env}>
-                      {text(VAULT_ENVIRONMENT_LABELS[env])}
+                      {VAULT_ENVIRONMENT_LABELS[env]}
                     </option>
                   ))}
                 </select>
-              </VaultField>
-              <VaultField
-                label={text(meta.accountLabel)}
+              </FormField>
+              <FormField
+                label={meta.accountLabel}
                 id="vault-account-id"
-                hint={text(meta.accountHint)}
-                info={<p>{text(meta.accountInfo)}</p>}
+                hint={meta.accountHint}
+                info={<p>{meta.accountInfo}</p>}
               >
                 <Input
                   id={adminId("vault-account-id")}
@@ -777,13 +706,13 @@ function CustodianDialog({
                   value={accountId}
                   onChange={(e) => setAccountId(e.target.value)}
                 />
-              </VaultField>
+              </FormField>
             </>
           )}
-          <VaultField
-            label={text(meta.publicKeyLabel)}
+          <FormField
+            label={meta.publicKeyLabel}
             id="vault-public-key"
-            info={<p>{text(meta.publicKeyInfo)}</p>}
+            info={<p>{meta.publicKeyInfo}</p>}
           >
             <Input
               id={adminId("vault-public-key")}
@@ -793,14 +722,14 @@ function CustodianDialog({
               value={publicKey}
               onChange={(e) => setPublicKey(e.target.value)}
             />
-          </VaultField>
+          </FormField>
           {meta.extraStringSettings.map((setting) => (
-            <VaultField
+            <FormField
               key={setting.key}
-              label={text(setting.label)}
+              label={setting.label}
               id={`vault-setting-${setting.key}`}
-              hint={text(setting.hint)}
-              info={<p>{text(setting.info)}</p>}
+              hint={setting.hint}
+              info={<p>{setting.info}</p>}
             >
               <Input
                 id={adminId(`vault-setting-${setting.key}`)}
@@ -815,34 +744,32 @@ function CustodianDialog({
                   }))
                 }
               />
-            </VaultField>
+            </FormField>
           ))}
-          <VaultField
-            label={text(meta.privateKeyLabel)}
+          <FormField
+            label={meta.privateKeyLabel}
             id="vault-private-key"
-            info={<p>{text(meta.privateKeyInfo)}</p>}
+            info={<p>{meta.privateKeyInfo}</p>}
           >
             {current && (
               <p className="text-xs text-muted-foreground">
-                {text(apiKey?.configured ? "Set" : "Not set")}
+                {apiKey?.configured ? "Set" : "Not set"}
                 {apiKey?.validated_at &&
-                  `; ${text(providerName)} ${text("last accepted it ")}${formatDate(apiKey.validated_at)}`}
+                  `; ${providerName} last accepted it ${formatDate(apiKey.validated_at)}`}
               </p>
             )}
             <SecretInput
               id={adminId("vault-private-key")}
               name="private_key"
-              placeholder={text(
-                apiKey?.configured ? "Leave blank to keep" : ""
-              )}
+              placeholder={apiKey?.configured ? "Leave blank to keep" : ""}
               required={!apiKey?.configured}
               value={privateKey}
               onChange={(e) => setPrivateKey(e.target.value)}
             />
             <p className="text-xs text-muted-foreground">
-              {text(meta.privateKeyHint)}
+              {meta.privateKeyHint}
             </p>
-          </VaultField>
+          </FormField>
           {(meta.supportsNetworkTokens || meta.supportsAccountUpdater) && (
             <div className="grid gap-3 rounded-md border p-3">
               {meta.supportsNetworkTokens && (
@@ -850,24 +777,19 @@ function CustodianDialog({
                   <div className="grid gap-1">
                     <div className="flex items-center gap-1.5">
                       <Label htmlFor={adminId("vault-network-tokens")}>
-                        <AdminMessage id={"Network tokens"} />
+                        Network tokens
                       </Label>
-                      <InfoPopover label={text("Network tokens")}>
+                      <InfoPopover label="Network tokens">
                         <p>
-                          <AdminMessage
-                            id={
-                              "Provisions Visa and Mastercard network tokens for saved cards to improve renewal approval rates and keep cards working when physical cards are reissued. Requires the Basis Theory Network Tokens add-on."
-                            }
-                          />
+                          Provisions Visa and Mastercard network tokens for
+                          saved cards to improve renewal approval rates and keep
+                          cards working when physical cards are reissued.
+                          Requires the Basis Theory Network Tokens add-on.
                         </p>
                       </InfoPopover>
                     </div>
                     <p className="text-xs text-muted-foreground">
-                      <AdminMessage
-                        id={
-                          "Provision card-network tokens for new and renewing cards."
-                        }
-                      />
+                      Provision card-network tokens for new and renewing cards.
                     </p>
                   </div>
                   <Switch
@@ -883,24 +805,20 @@ function CustodianDialog({
                     <div className="grid gap-1">
                       <div className="flex items-center gap-1.5">
                         <Label htmlFor={adminId("vault-account-updater")}>
-                          <AdminMessage id={"Account updater"} />
+                          Account updater
                         </Label>
-                        <InfoPopover label={text("Account updater")}>
+                        <InfoPopover label="Account updater">
                           <p>
-                            <AdminMessage
-                              id={
-                                "Automatically checks card networks before upcoming subscription renewals to refresh expired or replaced cards, reducing involuntary churn. Requires the Basis Theory Account Updater add-on."
-                              }
-                            />
+                            Automatically checks card networks before upcoming
+                            subscription renewals to refresh expired or replaced
+                            cards, reducing involuntary churn. Requires the
+                            Basis Theory Account Updater add-on.
                           </p>
                         </InfoPopover>
                       </div>
                       <p className="text-xs text-muted-foreground">
-                        <AdminMessage
-                          id={
-                            "Automatically refresh expired or replaced cards before renewal."
-                          }
-                        />
+                        Automatically refresh expired or replaced cards before
+                        renewal.
                       </p>
                     </div>
                     <Switch
@@ -910,19 +828,15 @@ function CustodianDialog({
                     />
                   </div>
                   {accountUpdater && (
-                    <VaultField
-                      label={text("Account updater lookahead (days)")}
+                    <FormField
+                      label="Account updater lookahead (days)"
                       id="vault-updater-lookahead"
-                      hint={text(
-                        "Optional: 1–120 days before renewal. Leave blank for the default of 14 days."
-                      )}
+                      hint="Optional: 1–120 days before renewal. Leave blank for the default of 14 days."
                       info={
                         <p>
-                          <AdminMessage
-                            id={
-                              "How many days ahead of a scheduled renewal OpenRails queries the card network for updated card details (1–120 days; defaults to 14 days if left blank)."
-                            }
-                          />
+                          How many days ahead of a scheduled renewal OpenRails
+                          queries the card network for updated card details
+                          (1–120 days; defaults to 14 days if left blank).
                         </p>
                       }
                     >
@@ -936,7 +850,7 @@ function CustodianDialog({
                         value={lookaheadDays}
                         onChange={(e) => setLookaheadDays(e.target.value)}
                       />
-                    </VaultField>
+                    </FormField>
                   )}
                 </>
               )}
@@ -950,14 +864,14 @@ function CustodianDialog({
             disabled={mutation.isPending}
             onClick={close}
           >
-            <AdminMessage id={"Cancel"} />
+            Cancel
           </Button>
           <Button
             type="submit"
             form={adminId("custodian-form")}
             disabled={mutation.isPending}
           >
-            {mutation.isPending ? text("Checking…") : text("Save")}
+            {mutation.isPending ? "Checking…" : "Save"}
           </Button>
         </DialogFooter>
       </DialogContent>

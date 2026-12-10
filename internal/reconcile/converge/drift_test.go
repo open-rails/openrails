@@ -19,9 +19,23 @@ func TestDriftWinnerSelection(t *testing.T) {
 	monthly := int64(30 * 24)
 	yearly := int64(12 * 30 * 24)
 
-	t.Run("lower grandfathered price wins over newer active higher price", func(t *testing.T) {
-		oldCheap := driftScheduleCandidate{ID: uuid.New(), IsCanceled: true, Amount: 19_000_000, Currency: "USD", CadenceHours: monthly, StartedAt: oct}
-		newExpensive := driftScheduleCandidate{ID: uuid.New(), IsCanceled: false, Amount: 23_000_000, Currency: "USD", CadenceHours: monthly, StartedAt: jan}
+	t.Run("paying newer higher-priced schedule beats older cheaper dead schedule", func(t *testing.T) {
+		oldCheapDead := driftScheduleCandidate{ID: uuid.New(), IsCanceled: true, HasRecentCharge: false, Amount: 19_000_000, Currency: "USD", CadenceHours: monthly, StartedAt: oct}
+		newExpensivePaying := driftScheduleCandidate{ID: uuid.New(), IsCanceled: false, HasRecentCharge: true, Amount: 23_000_000, Currency: "USD", CadenceHours: monthly, StartedAt: jan}
+		require.True(t, driftWinnerLess(newExpensivePaying, oldCheapDead))
+		require.False(t, driftWinnerLess(oldCheapDead, newExpensivePaying))
+	})
+
+	t.Run("both paying keeps older lower-priced grandfathered schedule", func(t *testing.T) {
+		oldCheap := driftScheduleCandidate{ID: uuid.New(), IsCanceled: true, HasRecentCharge: true, Amount: 19_000_000, Currency: "USD", CadenceHours: monthly, StartedAt: oct}
+		newExpensive := driftScheduleCandidate{ID: uuid.New(), IsCanceled: false, HasRecentCharge: true, Amount: 23_000_000, Currency: "USD", CadenceHours: monthly, StartedAt: jan}
+		require.True(t, driftWinnerLess(oldCheap, newExpensive))
+		require.False(t, driftWinnerLess(newExpensive, oldCheap))
+	})
+
+	t.Run("neither paying keeps older lower-priced grandfathered schedule", func(t *testing.T) {
+		oldCheap := driftScheduleCandidate{ID: uuid.New(), IsCanceled: true, HasRecentCharge: false, Amount: 19_000_000, Currency: "USD", CadenceHours: monthly, StartedAt: oct}
+		newExpensive := driftScheduleCandidate{ID: uuid.New(), IsCanceled: false, HasRecentCharge: false, Amount: 23_000_000, Currency: "USD", CadenceHours: monthly, StartedAt: jan}
 		require.True(t, driftWinnerLess(oldCheap, newExpensive))
 		require.False(t, driftWinnerLess(newExpensive, oldCheap))
 	})
@@ -93,4 +107,16 @@ func TestSoloStillBillingRecommendedAction(t *testing.T) {
 	require.Equal(t, recommend.ActionCancelProviderSchedule,
 		soloStillBillingRecommendedAction(string(models.CancelTypeUser), false, 0),
 		"explicit user cancel with zero post-cancel charges recommends delete schedule (no refund)")
+}
+
+func TestDuplicateRecommendedAction(t *testing.T) {
+	require.Equal(t, recommend.ActionCancelAndRefund,
+		duplicateRecommendedAction(1),
+		"duplicate with refundable charge in last 31d recommends cancel_and_refund")
+	require.Equal(t, recommend.ActionCancelAndRefund,
+		duplicateRecommendedAction(3),
+		"duplicate with multiple refundable charges recommends cancel_and_refund")
+	require.Equal(t, recommend.ActionCancelProviderSchedule,
+		duplicateRecommendedAction(0),
+		"duplicate with zero refundable charges recommends cancel_provider_schedule")
 }

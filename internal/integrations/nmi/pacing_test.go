@@ -11,14 +11,14 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/nmimock"
 )
 
 func pacedClient(t *testing.T, gateway *nmimock.Mock, merchant uuid.UUID) *nmi.NMIClient {
 	t.Helper()
-	client, err := nmi.NewAccountClient(slog.New(slog.DiscardHandler), merchant, uuid.New(), "gateway", &config.NMIProviderSettings{SecurityKey: "key", Environment: config.EnvironmentTest})
+	client, err := nmi.NewAccountClient(slog.New(slog.DiscardHandler), merchant, uuid.New(), "gateway", &billing.NMIPSP{SecurityKey: "key", Environment: billing.EnvironmentTest})
 	if err != nil {
 		t.Fatal(err)
 	}

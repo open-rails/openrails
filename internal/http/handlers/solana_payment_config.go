@@ -18,8 +18,8 @@ import (
 )
 
 // effectiveSolanaRailConfig resolves the ctx merchant's armed Solana rail
-// config: its PSP's network and the tokens it accepts there. nil = not armed.
-func effectiveSolanaRailConfig(r *httprequest.Request) (*config.SolanaRailConfig, error) {
+// config: its PSP's network and treasury. nil = not armed.
+func effectiveSolanaRailConfig(r *httprequest.Request) (*billing.SolanaPSP, error) {
 	if r.State.RailConfigs == nil {
 		return nil, nil
 	}
@@ -36,8 +36,8 @@ func effectiveSolanaRailConfig(r *httprequest.Request) (*config.SolanaRailConfig
 // acceptedSolanaTokens lists the tokens the merchant accepts on its network,
 // dropping any whose mint decimals cannot be read. A token rebills only while
 // the deployment has a cranker.
-func acceptedSolanaTokens(r *httprequest.Request, solanaConf *config.SolanaRailConfig) []billing.SolanaPaymentToken {
-	tokenMap := normalizeTokenMap(solanaConf.Tokens)
+func acceptedSolanaTokens(r *httprequest.Request, solanaConf *billing.SolanaPSP) []billing.SolanaPaymentToken {
+	tokenMap := normalizeTokenMap(solanatokens.Accepted(string(solanaConf.Environment)))
 	symbols := make([]string, 0, len(tokenMap))
 	for symbol := range tokenMap {
 		symbols = append(symbols, symbol)
@@ -76,7 +76,7 @@ func solanaPaymentConfig(r *httprequest.Request) (*billing.SolanaPaymentConfig, 
 	if err != nil || solanaConf == nil {
 		return nil, err
 	}
-	network := normalizeSolanaNetwork(solanaConf.Network)
+	network := normalizeSolanaNetwork(string(solanaConf.Environment))
 	return &billing.SolanaPaymentConfig{Network: network, Chain: "solana:" + network,
 		PreferredToken: solanatokens.PreferredStablecoin, Tokens: acceptedSolanaTokens(r, solanaConf)}, nil
 }

@@ -1,4 +1,4 @@
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
+import { useAdminUI } from "#orba/ui-context"
 import { useAdminServices } from "#orba/context"
 import { useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
@@ -7,10 +7,7 @@ import type { ColumnDef } from "@tanstack/react-table"
 
 import { CursorPager } from "#orba/components/cursor-pager"
 import { DataTable } from "#orba/components/data-table"
-import {
-  StatusBadge,
-  statusLabel,
-} from "#orba/components/status-badge"
+import { StatusBadge, statusLabel } from "#orba/components/status-badge"
 import { MissingRecord } from "#orba/components/missing-record"
 import { errorText } from "#orba/lib/error-text"
 import { Button } from "#orba/components/ui/button"
@@ -31,11 +28,7 @@ import {
   DialogFooter,
 } from "#orba/components/ui/dialog"
 import { useCursorPages } from "#orba/lib/cursor-pages"
-import type {
-  Invoice,
-  InvoiceUsage,
-  Payment,
-} from "#orck/wire"
+import type { Invoice, InvoiceUsage, Payment } from "#orck/wire"
 import type { UsageAction } from "#orba/lib/api/invoice-endpoints"
 
 import { useAdminUpdates } from "#orba/lib/capabilities"
@@ -90,13 +83,12 @@ export function InvoiceDetailPage() {
   const { invoiceQueries } = useAdminServices()
 
   const { id = "" } = useParams()
-  const { data: invoice, isPending, error } = useQuery(invoiceQueries.detail(id))
-  if (isPending)
-    return (
-      <p>
-        <AdminMessage id={"Loading invoice…"} />
-      </p>
-    )
+  const {
+    data: invoice,
+    isPending,
+    error,
+  } = useQuery(invoiceQueries.detail(id))
+  if (isPending) return <p>Loading invoice…</p>
   if (!invoice)
     return (
       <MissingRecord
@@ -108,15 +100,10 @@ export function InvoiceDetailPage() {
     )
   return <InvoiceDetail key={invoice.id} invoice={invoice} />
 }
-const FINALIZED_CREDITABLE_STATUSES = new Set([
-  "open",
-  "paid",
-  "uncollectible",
-])
+const FINALIZED_CREDITABLE_STATUSES = new Set(["open", "paid", "uncollectible"])
 
 export function InvoiceDetail({ invoice }: { invoice: Invoice }) {
   const { invoiceQueries, adminQueries } = useAdminServices()
-  const { text } = useAdminUI()
   const canUpdate = useAdminUpdates()
   const unitScales = useMerchantUnitScales()
   const [creditNoteOpen, setCreditNoteOpen] = useState(false)
@@ -134,7 +121,7 @@ export function InvoiceDetail({ invoice }: { invoice: Invoice }) {
   return (
     <div className="flex flex-col gap-5">
       <Link to="/invoices" className="text-sm underline">
-        <AdminMessage id={"← Invoices"} />
+        ← Invoices
       </Link>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
@@ -150,23 +137,26 @@ export function InvoiceDetail({ invoice }: { invoice: Invoice }) {
             variant="outline"
             onClick={() => setCreditNoteOpen(true)}
           >
-            <AdminMessage id="Issue credit note" />
+            Issue credit note
           </Button>
         )}
       </div>
       <p className="text-sm">
-        <AdminMessage id={"Customer"} />{" "}
+        Customer{" "}
         <Link className="underline" to={`/customers/${invoice.customer_id}`}>
           {invoice.customer_id}
         </Link>{" "}
         · {invoice.origin} · {invoice.currency}
       </p>
       {invoice.checkout_session_id && (
-        <Link to={`/checkout-sessions/${invoice.checkout_session_id}`} className="text-sm underline">
-          <AdminMessage id="View checkout session" />
+        <Link
+          to={`/checkout-sessions/${invoice.checkout_session_id}`}
+          className="text-sm underline"
+        >
+          View checkout session
         </Link>
       )}
-      <div className="grid gap-4 grid-cols-[repeat(auto-fill,minmax(min(100%,max(10rem,calc((100%_-_2rem)/3))),1fr))]">
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,max(10rem,calc((100%_-_2rem)/3))),1fr))] gap-4">
         {[
           ["Total", invoice.total],
           ...(invoice.usage
@@ -192,51 +182,37 @@ export function InvoiceDetail({ invoice }: { invoice: Invoice }) {
       {invoice.renewal && (
         <Card>
           <CardHeader>
-            <CardTitle>
-              <AdminMessage id={"Renewal"} />
-            </CardTitle>
+            <CardTitle>Renewal</CardTitle>
           </CardHeader>
           <CardContent className="grid gap-3 text-sm @min-[40rem]/page:grid-cols-2">
             <p>
-              <AdminMessage id={"Subscription:"} />{" "}
+              Subscription:{" "}
               <Link
                 className="underline"
                 to={`/subscriptions/${invoice.renewal.subscription_id}`}
               >
-                <AdminMessage id={"Open its subscription"} />
+                Open its subscription
               </Link>
             </p>
             <p>
-              <AdminMessage id={"Period: "} />
-              {formatDate(invoice.renewal.period_starts_at)} –{" "}
+              Period: {formatDate(invoice.renewal.period_starts_at)} –{" "}
               {formatDate(invoice.renewal.period_ends_at)}
             </p>
-            <p>
-              <AdminMessage id={"Due: "} />
-              {formatDate(invoice.renewal.due_at)}
-            </p>
+            <p>Due: {formatDate(invoice.renewal.due_at)}</p>
           </CardContent>
         </Card>
       )}
       <Card>
         <CardHeader>
-          <CardTitle>
-            <AdminMessage id={"Lines"} />
-          </CardTitle>
+          <CardTitle>Lines</CardTitle>
         </CardHeader>
         <CardContent>
           <table className="w-full text-sm">
             <thead>
               <tr className="text-left">
-                <th>
-                  <AdminMessage id={"Description"} />
-                </th>
-                <th>
-                  <AdminMessage id={"Quantity"} />
-                </th>
-                <th className="text-right">
-                  <AdminMessage id={"Amount"} />
-                </th>
+                <th>Description</th>
+                <th>Quantity</th>
+                <th className="text-right">Amount</th>
               </tr>
             </thead>
             <tbody>
@@ -258,23 +234,16 @@ export function InvoiceDetail({ invoice }: { invoice: Invoice }) {
               ))}
             </tbody>
           </table>
-          {!invoice.lines.length && (
-            <p>
-              <AdminMessage id={"No lines."} />
-            </p>
-          )}
+          {!invoice.lines.length && <p>No lines.</p>}
         </CardContent>
       </Card>
       <Card>
         <CardHeader>
-          <CardTitle>
-            <AdminMessage id={"Payment"} />
-          </CardTitle>
+          <CardTitle>Payment</CardTitle>
         </CardHeader>
         <CardContent className="space-y-3 text-sm">
           <p>
-            <AdminMessage id={"Status: "} />
-            <StatusBadge status={invoice.payment.status} />
+            Status: <StatusBadge status={invoice.payment.status} />
           </p>
           {invoice.collection_owner !== "engine" && (
             <p>
@@ -288,29 +257,19 @@ export function InvoiceDetail({ invoice }: { invoice: Invoice }) {
               {invoice.source.kind} · {invoice.source.key}
             </p>
           )}
-          {failure && (
-            <p>
-              <AdminMessage id={"Last failure: "} />
-              {failure.message}
-            </p>
-          )}
+          {failure && <p>Last failure: {failure.message}</p>}
           {invoice.usage && <UsageActions invoice={invoice} />}
           {!invoice.usage && invoice.payment.status === "processing" && (
             <p role="status">
-              <AdminMessage
-                id={
-                  "The payment provider hasn't confirmed this invoice's payment yet. It settles once the provider shows the result."
-                }
-              />
+              The payment provider hasn't confirmed this invoice's payment yet.
+              It settles once the provider shows the result.
             </p>
           )}
         </CardContent>
       </Card>
       <Card>
         <CardHeader>
-          <CardTitle>
-            <AdminMessage id={"Payment history"} />
-          </CardTitle>
+          <CardTitle>Payment history</CardTitle>
         </CardHeader>
         <CardContent>
           {history.error ? (
@@ -337,14 +296,12 @@ export function InvoiceDetail({ invoice }: { invoice: Invoice }) {
       </Card>
       <Card>
         <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
-          <CardTitle>
-            <AdminMessage id="Credit notes" />
-          </CardTitle>
+          <CardTitle>Credit notes</CardTitle>
           <Link
             className="text-xs underline"
             to={`/invoices/credit-notes?invoice_id=${encodeURIComponent(invoice.id)}`}
           >
-            <AdminMessage id="View in credit notes" />
+            View in credit notes
           </Link>
         </CardHeader>
         <CardContent>
@@ -353,29 +310,19 @@ export function InvoiceDetail({ invoice }: { invoice: Invoice }) {
               {errorText(creditNotes.error).text}
             </p>
           ) : creditNotes.isPending ? (
-            <p className="text-sm text-muted-foreground">
-              <AdminMessage id="Loading…" />
-            </p>
+            <p className="text-sm text-muted-foreground">Loading…</p>
           ) : !creditNotes.data?.data.length ? (
             <p className="text-sm text-muted-foreground">
-              <AdminMessage id="No credit notes issued for this invoice." />
+              No credit notes issued for this invoice.
             </p>
           ) : (
             <table className="w-full text-sm">
               <thead>
                 <tr className="text-left text-xs text-muted-foreground">
-                  <th className="pb-2">
-                    <AdminMessage id="Number" />
-                  </th>
-                  <th className="pb-2">
-                    <AdminMessage id="Reason" />
-                  </th>
-                  <th className="pb-2">
-                    <AdminMessage id="Issued" />
-                  </th>
-                  <th className="pb-2 text-right">
-                    <AdminMessage id="Total" />
-                  </th>
+                  <th className="pb-2">Number</th>
+                  <th className="pb-2">Reason</th>
+                  <th className="pb-2">Issued</th>
+                  <th className="pb-2 text-right">Total</th>
                 </tr>
               </thead>
               <tbody>
@@ -389,9 +336,7 @@ export function InvoiceDetail({ invoice }: { invoice: Invoice }) {
                         {cn.number}
                       </Link>
                     </td>
-                    <td className="py-2">
-                      {text(creditNoteReasonLabel(cn.reason))}
-                    </td>
+                    <td className="py-2">{creditNoteReasonLabel(cn.reason)}</td>
                     <td className="py-2">{formatDate(cn.issued_at)}</td>
                     <td className="py-2 text-right tabular-nums">
                       {formatScaledAmount(cn.total, cn.currency, unitScales)}
@@ -424,42 +369,25 @@ function UsageFacts({
   return (
     <Card>
       <CardHeader>
-        <CardTitle>
-          <AdminMessage id={"Usage billed"} />
-        </CardTitle>
+        <CardTitle>Usage billed</CardTitle>
       </CardHeader>
       <CardContent className="grid gap-3 text-sm @min-[40rem]/page:grid-cols-2">
         <p>
-          <AdminMessage id={"Period: "} />
-          {formatDate(usage.period_starts_at)} –{" "}
+          Period: {formatDate(usage.period_starts_at)} –{" "}
           {formatDate(usage.period_ends_at)}
         </p>
+        <p>Due: {formatDate(usage.due_at)}</p>
         <p>
-          <AdminMessage id={"Due: "} />
-          {formatDate(usage.due_at)}
-        </p>
-        <p>
-          <AdminMessage id={"Collection:"} />{" "}
+          Collection:{" "}
           {method === "send_invoice"
             ? "Manual remittance"
             : "Saved payment method"}
         </p>
-        <p>
-          <AdminMessage id={"Next attempt: "} />
-          {formatDate(usage.next_collection_attempt_at)}
-        </p>
-        <p>
-          <AdminMessage id={"Purchase order: "} />
-          {usage.po_number ?? "—"}
-        </p>
-        <p>
-          <AdminMessage id={"Memo: "} />
-          {usage.memo ?? "—"}
-        </p>
+        <p>Next attempt: {formatDate(usage.next_collection_attempt_at)}</p>
+        <p>Purchase order: {usage.po_number ?? "—"}</p>
+        <p>Memo: {usage.memo ?? "—"}</p>
         <div>
-          <p className="font-medium">
-            <AdminMessage id={"Billing contacts"} />
-          </p>
+          <p className="font-medium">Billing contacts</p>
           {usage.billing_contacts.length ? (
             usage.billing_contacts.map((c, i) => (
               <p key={i}>
@@ -472,9 +400,7 @@ function UsageFacts({
           )}
         </div>
         <div>
-          <p className="font-medium">
-            <AdminMessage id={"Tax details"} />
-          </p>
+          <p className="font-medium">Tax details</p>
           {Object.entries(usage.tax ?? {}).map(([key, value]) => (
             <p key={key}>
               {key}: {taxDisplay(value)}
@@ -482,11 +408,8 @@ function UsageFacts({
           ))}
         </div>
         <p className="text-muted-foreground @min-[40rem]/page:col-span-2">
-          <AdminMessage
-            id={
-              "These are the customer's invoice profile when the invoice was billed. Editing the profile affects later invoices."
-            }
-          />
+          These are the customer's invoice profile when the invoice was billed.
+          Editing the profile affects later invoices.
         </p>
       </CardContent>
     </Card>
@@ -541,11 +464,8 @@ function UsageActions({ invoice }: { invoice: Invoice }) {
     <>
       {invoice.payment.status === "processing" && (
         <p role="status">
-          <AdminMessage
-            id={
-              "A collection of this invoice is in progress. Other actions wait until its provider answers."
-            }
-          />
+          A collection of this invoice is in progress. Other actions wait until
+          its provider answers.
         </p>
       )}
       <div className="flex flex-wrap gap-2">
@@ -564,11 +484,8 @@ function UsageActions({ invoice }: { invoice: Invoice }) {
       </div>
       {!actions.length && invoice.payment.status !== "processing" && (
         <p className="text-muted-foreground">
-          <AdminMessage
-            id={
-              "No actions are available for your permissions and this invoice's state."
-            }
-          />
+          No actions are available for your permissions and this invoice's
+          state.
         </p>
       )}
       <Dialog
@@ -590,8 +507,7 @@ function UsageActions({ invoice }: { invoice: Invoice }) {
             <div className="space-y-3">
               <div>
                 <Label htmlFor={adminId("invoice-payment-amount")}>
-                  <AdminMessage id={"Amount ("} />
-                  {invoice.currency})
+                  Amount ({invoice.currency})
                 </Label>
                 <Input
                   id={adminId("invoice-payment-amount")}
@@ -602,7 +518,7 @@ function UsageActions({ invoice }: { invoice: Invoice }) {
               </div>
               <div>
                 <Label htmlFor={adminId("invoice-payment-reference")}>
-                  <AdminMessage id={"Payment reference"} />
+                  Payment reference
                 </Label>
                 <Input
                   id={adminId("invoice-payment-reference")}
@@ -624,7 +540,7 @@ function UsageActions({ invoice }: { invoice: Invoice }) {
               disabled={mutation.isPending}
               onClick={() => setAction(null)}
             >
-              <AdminMessage id={"Cancel"} />
+              Cancel
             </Button>
             <Button
               disabled={

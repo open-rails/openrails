@@ -7,11 +7,10 @@ import (
 	"net/http"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/controls"
+	"github.com/open-rails/openrails/internal/holds"
 	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/psphold"
 	"github.com/open-rails/openrails/internal/railresolve"
 )
 
@@ -41,7 +40,7 @@ func (f *NMIFactory) gateway() string {
 
 // Settings reads the PSP's credential set: its security key, the optional
 // webhook secret and the declared environment.
-func (f *NMIFactory) Settings(mid billing.MerchantID, scope merchants.PSPScope) (*config.NMIProviderSettings, error) {
+func (f *NMIFactory) Settings(mid billing.MerchantID, scope merchants.PSPScope) (*billing.NMIPSP, error) {
 	if scope.Archived {
 		return nil, fmt.Errorf("NMI PSP %s: %w: %w", scope.ID, railresolve.ErrPSPArchived, railresolve.ErrRailNotArmed)
 	}
@@ -51,12 +50,13 @@ func (f *NMIFactory) Settings(mid billing.MerchantID, scope merchants.PSPScope) 
 	}
 	if securityKey == "" {
 		// A declared account never falls back to boot rails.
-		return nil, psphold.Missing(mid.UUID(), scope.ID, scope.Key, scope.Rail, "security_key")
+		return nil, holds.PSPMissing(mid.UUID(), scope.ID, scope.Key, scope.Rail, "security_key")
 	}
-	return &config.NMIProviderSettings{
-		SecurityKey:   securityKey,
-		WebhookSecret: scope.Secret("webhook_signing_secret"),
-		Environment:   scope.Environment,
+	return &billing.NMIPSP{
+		GatewayID:            scope.AccountID,
+		SecurityKey:          securityKey,
+		WebhookSigningSecret: scope.Secret("webhook_signing_secret"),
+		Environment:          billing.Environment(scope.Environment),
 	}, nil
 }
 
@@ -75,7 +75,7 @@ func (f *NMIFactory) Client(ctx context.Context, mid billing.MerchantID, scope m
 // ClientFor binds already-read settings to scope (callers that hold the
 // credential set, such as a custodian proxy, still get the same client). The
 // client is readonly when the merchant's write posture is.
-func (f *NMIFactory) ClientFor(ctx context.Context, mid billing.MerchantID, scope merchants.PSPScope, settings *config.NMIProviderSettings) (*nmiint.NMIClient, error) {
+func (f *NMIFactory) ClientFor(ctx context.Context, mid billing.MerchantID, scope merchants.PSPScope, settings *billing.NMIPSP) (*nmiint.NMIClient, error) {
 	if scope.Archived {
 		return nil, fmt.Errorf("NMI PSP %s: %w: %w", scope.ID, railresolve.ErrPSPArchived, railresolve.ErrRailNotArmed)
 	}
@@ -107,6 +107,6 @@ func (f *NMIFactory) Wire(client *nmiint.NMIClient) {
 
 // ProxyPosture is the posture identity of scope's credential forwarded by a
 // custodian proxy: the same identity, environment and destination rules.
-func (f *NMIFactory) ProxyPosture(mid billing.MerchantID, scope merchants.PSPScope, settings *config.NMIProviderSettings) (*nmiint.NMIClient, error) {
+func (f *NMIFactory) ProxyPosture(mid billing.MerchantID, scope merchants.PSPScope, settings *billing.NMIPSP) (*nmiint.NMIClient, error) {
 	return nmiint.ProxyPostureClient(f.Log, mid.UUID(), scope.ID, scope.AccountID, settings, f.gateway())
 }

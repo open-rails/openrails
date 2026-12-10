@@ -13,9 +13,9 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
 const (
@@ -42,7 +42,7 @@ func (w CancelAtPeriodEndWorker) DueBy(ctx context.Context, at time.Time) (bool,
 func (w CancelAtPeriodEndWorker) Pass(ctx context.Context) error {
 	now := workerNow(w.Clock)
 	args := gen.ListDuePeriodEndCancelsParams{Now: now, RowLimit: cancelAtPeriodEndBatch}
-	failed := failures.New("period-end cancels")
+	failed := apperr.NewTally("period-end cancels")
 	for {
 		due, err := w.DB.GenDirectory().ListDuePeriodEndCancels(ctx, args)
 		if err != nil {

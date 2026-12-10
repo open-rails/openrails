@@ -1,6 +1,5 @@
 import * as React from "react"
 
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
 import { Badge } from "#orba/components/ui/badge"
 import { Button } from "#orba/components/ui/button"
 
@@ -205,45 +204,24 @@ export async function copyTextToClipboard(value: string): Promise<boolean> {
 function WebhookPublicUrlWarning({ issue }: { issue: WebhookPublicUrlIssue }) {
   switch (issue.kind) {
     case "unset":
-      return (
-        <AdminMessage
-          id={
-            "Deployment public_url is not set. Configure a publicly reachable HTTPS public_url so payment providers can deliver webhooks."
-          }
-        />
-      )
+      return "Deployment public_url is not set. Configure a publicly reachable HTTPS public_url so payment providers can deliver webhooks."
     case "invalid":
-      return (
-        <AdminMessage
-          id={
-            "Deployment public_url is not a valid URL. Configure a publicly reachable HTTPS public_url so payment providers can deliver webhooks."
-          }
-        />
-      )
+      return "Deployment public_url is not a valid URL. Configure a publicly reachable HTTPS public_url so payment providers can deliver webhooks."
     case "loopback":
       return (
         <>
-          <AdminMessage
-            id={"Deployment public_url points to a loopback address ("}
-          />
+          Deployment public_url points to a loopback address (
           <code className="font-mono break-all">{issue.base}</code>
-          <AdminMessage
-            id={
-              "). Payment providers cannot reach localhost unless exposed through a public HTTPS URL or tunnel."
-            }
-          />
+          ). Payment providers cannot reach localhost unless exposed through a
+          public HTTPS URL or tunnel.
         </>
       )
     case "insecure":
       return (
         <>
-          <AdminMessage id={"Deployment public_url does not use HTTPS ("} />
+          Deployment public_url does not use HTTPS (
           <code className="font-mono break-all">{issue.base}</code>
-          <AdminMessage
-            id={
-              "). Payment providers require a publicly reachable HTTPS webhook URL."
-            }
-          />
+          ). Payment providers require a publicly reachable HTTPS webhook URL.
         </>
       )
   }
@@ -266,7 +244,6 @@ export function PSPWebhookSetup({
   ccbillTokenConfigured?: boolean
   ccbillTokenJustRotated?: boolean
 }) {
-  const { text } = useAdminUI()
   const url = buildPSPWebhookUrl(rail, publicUrl, account, ccbillToken)
   const hasCCBillToken = rail === "ccbill" && Boolean(ccbillToken?.trim())
   const showCCBillRotatedAlert = hasCCBillToken && ccbillTokenJustRotated
@@ -317,9 +294,7 @@ export function PSPWebhookSetup({
       data-rail={rail}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-xs font-medium">
-          <AdminMessage id={"Webhook URL"} />
-        </span>
+        <span className="text-xs font-medium">Webhook URL</span>
         <div className="flex items-center gap-2">
           {rail === "ccbill" && (
             <a
@@ -329,7 +304,7 @@ export function PSPWebhookSetup({
               className="text-xs font-medium underline underline-offset-4 hover:text-foreground"
               data-testid="ccbill-subaccount-admin-link"
             >
-              <AdminMessage id={"CCBill Sub Account Admin"} />
+              CCBill Sub Account Admin
             </a>
           )}
           <Badge variant="secondary" className="font-mono text-[11px]">
@@ -350,7 +325,7 @@ export function PSPWebhookSetup({
           variant="outline"
           onClick={() => void handleCopy()}
         >
-          {copied ? text("Copied") : text("Copy")}
+          {copied ? "Copied" : "Copy"}
         </Button>
       </div>
       {copyFailed && (
@@ -359,11 +334,8 @@ export function PSPWebhookSetup({
           className="text-xs text-destructive"
           data-testid="psp-webhook-copy-error"
         >
-          <AdminMessage
-            id={
-              "Could not copy automatically. Select the URL above and copy it manually."
-            }
-          />
+          Could not copy automatically. Select the URL above and copy it
+          manually.
         </p>
       )}
       {showWarning && issue && (
@@ -379,11 +351,9 @@ export function PSPWebhookSetup({
       {rail === "nmi" && (
         <div className="grid gap-1.5 text-xs text-muted-foreground">
           <p>
-            <AdminMessage
-              id={
-                "In NMI, add a webhook endpoint with this URL, copy its signing key into Webhook signing secret below, and subscribe to all 14 required events:"
-              }
-            />
+            In NMI, add a webhook endpoint with this URL, copy its signing key
+            into Webhook signing secret below, and subscribe to all 14 required
+            events:
           </p>
           <ul
             className="grid grid-cols-1 gap-x-3 gap-y-0.5 font-mono text-[11px] sm:grid-cols-2"
@@ -404,30 +374,24 @@ export function PSPWebhookSetup({
             className="bg-held-surface text-held rounded-md px-2.5 py-1.5 text-xs"
             data-testid="ccbill-webhook-token-revealed"
           >
-            <AdminMessage
-              id={
-                "Action required: paste this new Webhook URL into CCBill Admin › Account Info › Sub Account Admin › Webhooks › Webhook URL (format: JSON, then click Update) for each configured subaccount within 24 hours, or webhooks will stop being accepted once the previous token expires."
-              }
-            />
+            Action required: paste this new Webhook URL into CCBill Admin ›
+            Account Info › Sub Account Admin › Webhooks › Webhook URL (format:
+            JSON, then click Update) for each configured subaccount within 24
+            hours, or webhooks will stop being accepted once the previous token
+            expires.
           </p>
         ) : (
           <p className="text-xs text-muted-foreground">
-            <AdminMessage
-              id={
-                hasCCBillToken || ccbillTokenConfigured
-                  ? "In CCBill Admin (Account Info › Sub Account Admin › Webhooks › Webhook URL, format: JSON), paste this Webhook URL into each configured subaccount and click Update."
-                  : "Generate a webhook token below to get a complete copyable Webhook URL for CCBill Admin."
-              }
-            />
+            {hasCCBillToken || ccbillTokenConfigured
+              ? "In CCBill Admin (Account Info › Sub Account Admin › Webhooks › Webhook URL, format: JSON), paste this Webhook URL into each configured subaccount and click Update."
+              : "Generate a webhook token below to get a complete copyable Webhook URL for CCBill Admin."}
           </p>
         ))}
       {rail === "stripe" && (
         <p className="text-xs text-muted-foreground">
-          <AdminMessage
-            id={
-              "In Vault mode, OpenRails automatically registers and manages this Stripe webhook endpoint and signing secret when public_url is a reachable HTTPS URL."
-            }
-          />
+          In Vault mode, OpenRails automatically registers and manages this
+          Stripe webhook endpoint and signing secret when public_url is a
+          reachable HTTPS URL.
         </p>
       )}
     </section>
@@ -504,7 +468,6 @@ export function CCBillDataLinkSetup({
   outboundIPs?: string[]
   outboundIPsSource?: "configured" | "detected"
 }) {
-  const { text } = useAdminUI()
   const ips = Array.from(
     new Set((outboundIPs ?? []).map((ip) => ip.trim()).filter(Boolean))
   )
@@ -548,7 +511,7 @@ export function CCBillDataLinkSetup({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="text-xs font-medium">
-            <AdminMessage id={"DataLink IP allowlist & setup"} />
+            DataLink IP allowlist & setup
           </span>
           {isDetected && (
             <Badge
@@ -556,7 +519,7 @@ export function CCBillDataLinkSetup({
               className="text-[10px]"
               data-testid="ccbill-datalink-outbound-ip-source"
             >
-              <AdminMessage id={"Detected"} />
+              Detected
             </Badge>
           )}
         </div>
@@ -567,22 +530,16 @@ export function CCBillDataLinkSetup({
           className="text-xs font-medium underline underline-offset-4 hover:text-foreground"
           data-testid="ccbill-datalink-suite-link"
         >
-          <AdminMessage id={"CCBill DataLink Services Suite"} />
+          CCBill DataLink Services Suite
         </a>
       </div>
       <p className="text-xs text-muted-foreground">
-        <AdminMessage
-          id={
-            "Create one account-level DataLink user and password in CCBill DataLink Services Suite (select All subaccounts) so OpenRails can access your CCBill data across all configured subaccounts."
-          }
-        />{" "}
-        <AdminMessage
-          id={
-            ips.length > 0
-              ? "Add the IP address(es) below under Valid IPs (click Enter IP Range for CIDR ranges)."
-              : "Add this server's outbound IP address under Valid IPs (or configure outbound_ips in Deployment Settings to display it here)."
-          }
-        />
+        Create one account-level DataLink user and password in CCBill DataLink
+        Services Suite (select All subaccounts) so OpenRails can access your
+        CCBill data across all configured subaccounts.{" "}
+        {ips.length > 0
+          ? "Add the IP address(es) below under Valid IPs (click Enter IP Range for CIDR ranges)."
+          : "Add this server's outbound IP address under Valid IPs (or configure outbound_ips in Deployment Settings to display it here)."}
       </p>
       {ips.length > 0 && (
         <ul className="grid gap-1.5" data-testid="ccbill-datalink-outbound-ips">
@@ -600,9 +557,9 @@ export function CCBillDataLinkSetup({
                 >
                   <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
                     <span>
-                      <AdminMessage id={"IPv4 range"} />
+                      IPv4 range
                       {" · "}
-                      <AdminMessage id={"Click Enter IP Range in CCBill."} />
+                      Click Enter IP Range in CCBill.
                     </span>
                     <code
                       className="font-mono"
@@ -615,7 +572,7 @@ export function CCBillDataLinkSetup({
                     <div className="flex items-center gap-2 rounded-md border bg-muted/30 px-2 py-1">
                       <div className="min-w-0 flex-1">
                         <div className="text-[10px] text-muted-foreground">
-                          <AdminMessage id={"Start IP"} />
+                          Start IP
                         </div>
                         <code
                           className="font-mono text-xs break-all select-all"
@@ -632,15 +589,13 @@ export function CCBillDataLinkSetup({
                           void handleCopy(startKey, formatted.start)
                         }
                       >
-                        {copiedValue === startKey
-                          ? text("Copied")
-                          : text("Copy")}
+                        {copiedValue === startKey ? "Copied" : "Copy"}
                       </Button>
                     </div>
                     <div className="flex items-center gap-2 rounded-md border bg-muted/30 px-2 py-1">
                       <div className="min-w-0 flex-1">
                         <div className="text-[10px] text-muted-foreground">
-                          <AdminMessage id={"End IP"} />
+                          End IP
                         </div>
                         <code
                           className="font-mono text-xs break-all select-all"
@@ -655,7 +610,7 @@ export function CCBillDataLinkSetup({
                         variant="outline"
                         onClick={() => void handleCopy(endKey, formatted.end)}
                       >
-                        {copiedValue === endKey ? text("Copied") : text("Copy")}
+                        {copiedValue === endKey ? "Copied" : "Copy"}
                       </Button>
                     </div>
                   </div>
@@ -665,11 +620,8 @@ export function CCBillDataLinkSetup({
                       className="text-xs text-destructive"
                       data-testid="ccbill-datalink-copy-error"
                     >
-                      <AdminMessage
-                        id={
-                          "Could not copy automatically. Select the IP above and copy it manually."
-                        }
-                      />
+                      Could not copy automatically. Select the IP above and copy
+                      it manually.
                     </p>
                   )}
                 </li>
@@ -690,13 +642,9 @@ export function CCBillDataLinkSetup({
                       {copyValue}
                     </code>
                     <p className="text-[11px] text-muted-foreground">
-                      <AdminMessage
-                        id={
-                          formatted.kind === "single"
-                            ? "Add under Valid IPs and click Add To Valid IPs."
-                            : "CCBill DataLink requires IPv4 addresses or ranges."
-                        }
-                      />
+                      {formatted.kind === "single"
+                        ? "Add under Valid IPs and click Add To Valid IPs."
+                        : "CCBill DataLink requires IPv4 addresses or ranges."}
                     </p>
                   </div>
                   <Button
@@ -705,7 +653,7 @@ export function CCBillDataLinkSetup({
                     variant="outline"
                     onClick={() => void handleCopy(ip, copyValue)}
                   >
-                    {copied ? text("Copied") : text("Copy")}
+                    {copied ? "Copied" : "Copy"}
                   </Button>
                 </div>
                 {copyFailed && (
@@ -714,11 +662,8 @@ export function CCBillDataLinkSetup({
                     className="text-xs text-destructive"
                     data-testid="ccbill-datalink-copy-error"
                   >
-                    <AdminMessage
-                      id={
-                        "Could not copy automatically. Select the IP above and copy it manually."
-                      }
-                    />
+                    Could not copy automatically. Select the IP above and copy
+                    it manually.
                   </p>
                 )}
               </li>
@@ -731,19 +676,17 @@ export function CCBillDataLinkSetup({
           className="text-xs text-muted-foreground"
           data-testid="ccbill-datalink-detected-note"
         >
-          <AdminMessage
-            id={
-              "Detected from this server's current egress. For production, pin static egress IPs in Deployment Settings › Outbound IPs."
-            }
-          />
+          Detected from this server's current egress. For production, pin static
+          egress IPs in Deployment Settings › Outbound IPs.
         </p>
       )}
       <p className="text-xs text-muted-foreground">
-        <AdminMessage
-          id={
-            "Under Subsystem, enable Datalink Extract and SMS - viewSubscriptionStatus. Refunding, voiding, and canceling subscriptions via DataLink (SMS - cancelSubscription, SMS - refundTransaction, SMS - voidOrRefundTransaction) are optional, but enable them if you can—if any options are unavailable, ask your CCBill account admin or support to enable them."
-          }
-        />
+        Under Subsystem, enable Datalink Extract and SMS -
+        viewSubscriptionStatus. Refunding, voiding, and canceling subscriptions
+        via DataLink (SMS - cancelSubscription, SMS - refundTransaction, SMS -
+        voidOrRefundTransaction) are optional, but enable them if you can—if any
+        options are unavailable, ask your CCBill account admin or support to
+        enable them.
       </p>
     </section>
   )

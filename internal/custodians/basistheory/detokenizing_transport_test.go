@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/open-rails/openrails/internal/custodians"
-	btint "github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 )
 
@@ -126,7 +125,7 @@ func TestDetokenizingTransportForwardFormHeaders(t *testing.T) {
 		raw, _ := io.ReadAll(r.Body)
 		gotBody = string(raw)
 		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set(btint.ProxyDestinationStatusHeader, "200")
+		w.Header().Set(ProxyDestinationStatusHeader, "200")
 		_ = json.NewEncoder(w).Encode(map[string]any{"id": "pi_123", "status": "succeeded"})
 	}))
 	defer srv.Close()
@@ -175,7 +174,7 @@ func TestDetokenizingTransportForwardFormHeaders(t *testing.T) {
 	if !strings.Contains(gotBody, "amount=1000") || !strings.Contains(gotBody, "currency=usd") {
 		t.Fatalf("unexpected body %q", gotBody)
 	}
-	if !transport.IsPreForwardError(&btint.ProxyError{Status: 400}) {
+	if !transport.IsPreForwardError(&ProxyError{Status: 400}) {
 		t.Fatal("expected Basis Theory ProxyError to be pre-forward")
 	}
 	if transport.IsPreForwardError(errors.New("plain error")) {

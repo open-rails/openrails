@@ -3,6 +3,7 @@ package routes
 import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/http/handlers"
+	"github.com/open-rails/openrails/internal/service"
 )
 
 var (
@@ -59,21 +60,21 @@ var customerAddressesRoutes = []Route{
 	{Method: GET, Path: "/v1/customers/{customer_id}/addresses", Group: Admin, Auth: AuthMerchant, Name: "ListCustomerAddresses", Level: LevelRead,
 		Doc:       "ListCustomerAddresses lists a customer's saved postal/shipping addresses in creation order.",
 		Responses: []Reply{{200, billing.ListPage[billing.CustomerAddress]{}}},
-		Errors:    customerAddressReadErrors, Handler: h(handlers.ListCustomerAddresses)},
+		Errors:    customerAddressReadErrors, Handler: h(handlers.ListCustomerAddresses), Service: (*service.Service).ListCustomerAddresses},
 	{Method: POST, Path: "/v1/customers/{customer_id}/addresses", Group: Admin, Auth: AuthMerchant, Name: "CreateCustomerAddress", Level: LevelUpdate,
 		Doc:     "CreateCustomerAddress saves a new postal/shipping address for a customer. The first saved address or one with set_default true becomes the default.",
 		Request: billing.CreateCustomerAddressParams{}, Responses: []Reply{{201, billing.CustomerAddress{}}},
-		Errors: customerAddressWriteErrors, Handler: h(handlers.CreateCustomerAddress)},
+		Errors: customerAddressWriteErrors, Handler: h(handlers.CreateCustomerAddress), Service: (*service.Service).CreateCustomerAddress},
 	{Method: GET, Path: "/v1/customers/{customer_id}/addresses/{address_id}", Group: Admin, Auth: AuthMerchant, Name: "GetCustomerAddress", Level: LevelRead,
 		Doc:       "GetCustomerAddress reads one saved postal/shipping address of a customer.",
 		Responses: []Reply{{200, billing.CustomerAddress{}}},
-		Errors:    customerAddressReadErrors, Handler: h(handlers.GetCustomerAddress)},
+		Errors:    customerAddressReadErrors, Handler: h(handlers.GetCustomerAddress), Service: (*service.Service).GetCustomerAddress},
 	{Method: PATCH, Path: "/v1/customers/{customer_id}/addresses/{address_id}", Group: Admin, Auth: AuthMerchant, Name: "UpdateCustomerAddress", Level: LevelUpdate,
 		Doc:     "UpdateCustomerAddress updates one saved postal/shipping address of a customer.",
 		Request: billing.UpdateCustomerAddressParams{}, Responses: []Reply{{200, billing.CustomerAddress{}}},
-		Errors: customerAddressWriteErrors, Handler: h(handlers.UpdateCustomerAddress)},
+		Errors: customerAddressWriteErrors, Handler: h(handlers.UpdateCustomerAddress), Service: (*service.Service).UpdateCustomerAddress},
 	{Method: DELETE, Path: "/v1/customers/{customer_id}/addresses/{address_id}", Group: Admin, Auth: AuthMerchant, Name: "DeleteCustomerAddress", Level: LevelUpdate,
 		Doc:       "DeleteCustomerAddress deletes one saved postal/shipping address of a customer. Deleting the default address clears default_address_id.",
 		Responses: []Reply{{200, billing.DeleteResult{}}},
-		Errors:    customerAddressWriteErrors, Handler: h(handlers.DeleteCustomerAddress)},
+		Errors:    customerAddressWriteErrors, Handler: h(handlers.DeleteCustomerAddress), Service: (*service.Service).DeleteCustomerAddress},
 }

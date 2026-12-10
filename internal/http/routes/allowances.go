@@ -4,6 +4,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/http/handlers"
 	"github.com/open-rails/openrails/internal/http/middleware"
+	"github.com/open-rails/openrails/internal/service"
 )
 
 // allowanceErrors are the codes of an allowance declaration.
@@ -31,7 +32,7 @@ var allowancesRoutes = []Route{
 		Doc: "ListCustomerAllowances is where the customer stands on each of its lines in its current window, " +
 			"then a balance line per currency, in one page: each allowance on a named meter or rated spend at the amount " +
 			"its levels give the customer (the last level it qualifies for, else the base), one at 0 included: it refuses what it counts.",
-		Responses: []Reply{{200, billing.ListPage[billing.CustomerAllowance]{}}}, Errors: withCustomer(), Handler: h(handlers.ListCustomerAllowances)},
+		Responses: []Reply{{200, billing.ListPage[billing.CustomerAllowance]{}}}, Errors: withCustomer(), Handler: h(handlers.ListCustomerAllowances), Service: (*service.Service).ListCustomerAllowances},
 	{Method: GET, Path: "/v1/me/allowances", Group: Customer, Auth: AuthCustomer,
 		Responses: []Reply{{200, billing.ListPage[billing.CustomerAllowance]{}}}, Handler: h(handlers.ListMyAllowances)},
 	{Method: POST, Path: "/v1/reservations", Group: App, Auth: AuthApplication, Permission: needUsage, Name: "CreateReservation", IdempotencyKey: true,
@@ -46,12 +47,12 @@ var allowancesRoutes = []Route{
 			"idempotency_key_reused. A meter a metered price prices is refused meter_priced. Reverse the " +
 			"reservation if the action fails.",
 		Request: billing.AdmitParams{}, Responses: []Reply{{201, billing.Reservation{}}, {200, billing.Reservation{}}},
-		Errors: withCustomer("idempotency_key_required", "idempotency_key_reused", "invalid_param", billing.CodeMeterPriced, billing.CodeServiceUnavailable), Handler: h(handlers.Consume)},
+		Errors: withCustomer("idempotency_key_required", "idempotency_key_reused", "invalid_param", billing.CodeMeterPriced, billing.CodeServiceUnavailable), Handler: h(handlers.Consume), Service: (*service.Service).Consume},
 	{Method: POST, Path: "/v1/reservations/{id}/reverse", Group: App, Auth: AuthApplication, Permission: needUsage, Name: "ReverseReservation",
 		Doc: "ReverseReservation reverses a reservation when the action it admitted failed: its units go back " +
 			"to each balance whose window they were taken in still lasts, and, once it commits, to each fixed-window counter the take recorded while that window lasts. Reversing it again answers it reversed. " +
 			"The reversal commits whatever happens next: its Allowances are empty when the lines cannot be read.",
-		Responses: []Reply{{200, billing.Reservation{}}}, Errors: codes("invalid_param", billing.CodeResourceNotFound), Handler: h(handlers.ReverseConsumption)},
+		Responses: []Reply{{200, billing.Reservation{}}}, Errors: codes("invalid_param", billing.CodeResourceNotFound), Handler: h(handlers.ReverseConsumption), Service: (*service.Service).ReverseConsumption},
 	{Method: POST, Path: "/v1/usage/sync", EventStore: true, Group: App, Auth: AuthApplication, Permission: needUsage, Name: "SyncUsage",
 		Doc: "SyncUsage syncs one gate's usage stream, the protocol under Gate (hosts call NewGate; batch reporters " +
 			"call CreateUsageEvents). A sync carries usage events (billing.UsageEvent), its gate's usage holds (what it " +
@@ -63,7 +64,7 @@ var allowancesRoutes = []Route{
 			"StreamID creates the stream. Usage posts to the balance at the end of its pricing period, and before " +
 			"any other movement of the customer's balance.",
 		Request: billing.SyncUsageParams{}, Responses: []Reply{{200, billing.SyncUsageResult{}}},
-		Errors: codes("currency_unsupported", "invalid_param", "resource_conflict", billing.CodeResourceNotFound, billing.CodeServiceUnavailable, billing.CodeUsageNotPriced, billing.CodeUsageValueMissing, billing.CodeUsageExpired), Handler: h(handlers.SyncUsage)},
+		Errors: codes("currency_unsupported", "invalid_param", "resource_conflict", billing.CodeResourceNotFound, billing.CodeServiceUnavailable, billing.CodeUsageNotPriced, billing.CodeUsageValueMissing, billing.CodeUsageExpired), Handler: h(handlers.SyncUsage), Service: (*service.Service).SyncUsage},
 	{Method: POST, Path: "/v1/customers/{customer_id}/allowance-refills", Group: Admin, Auth: AuthMerchant, Name: "RefillCustomerAllowance", Level: LevelUpdate, Limit: middleware.AdminOperationGrant,
 		Doc:     "RefillCustomerAllowance refills the customer's metered entitlement on the allowance's meter now, in its current window: to its amount, or with rollover by one refill. It answers the line of the allowance that applies there. Live holds remain. A repeated SourceID returns the current standing without refilling again. params.Reason is why; the staff action audit records it with who asked.",
 		Request: billing.RefillCustomerAllowanceParams{}, Responses: []Reply{{200, billing.CustomerAllowance{}}}, Errors: withCustomer("idempotency_key_reused", "invalid_param", billing.CodeResourceNotFound, billing.CodeAllowanceNotGranted), Handler: h(handlers.RefillCustomerAllowance)},

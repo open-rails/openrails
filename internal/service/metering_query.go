@@ -24,6 +24,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/calendarutil"
@@ -72,7 +73,7 @@ func (s *Service) QueryMeter(ctx context.Context, key string, params billing.Que
 		}
 		meter, err := s.ledgerService().GetUsageMeterDefinition(ctx, key)
 		if err != nil {
-			if errors.Is(err, ErrUsageMeterNotFound) {
+			if errors.Is(err, ledger.ErrUsageMeterNotFound) {
 				return apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, fmt.Sprintf("meter %q not found", key)).WithParam("meter")
 			}
 			return err

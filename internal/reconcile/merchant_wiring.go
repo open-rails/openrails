@@ -12,16 +12,16 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/holds"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/psphold"
 	"github.com/open-rails/openrails/internal/rails"
 )
 
 // The pull plane (provider refresh, the Verifier, per-sub probes,
 // operator pulls) arms per merchant from psps rows and the merchant secret
 // store; a rail with no declared account is not armed. A missing secret holds
-// the PSP (psphold): the rail's fetcher/prober is absent and one WARN per PSP
+// the PSP (holds.PSPHeld): the rail's fetcher/prober is absent and one WARN per PSP
 // names the merchant, rail and secret, never a default-allow. Every other
 // unarmed state logs once per state too. Secrets resolve at use time inside
 // the merchant scope; only a Solana chain's connections outlive the pass.
@@ -213,7 +213,7 @@ func (b MerchantFetcherBuilder) arm(ctx context.Context, mid billing.MerchantID,
 		out.Probers[provider] = armed.Prober
 	}
 	if armed.Fetcher != nil || armed.Prober != nil {
-		psphold.Clear(ctx, b.Log, mid.UUID(), scope.ID)
+		holds.ClearPSPHeld(ctx, b.Log, mid.UUID(), scope.ID)
 		pullNoted.Clear(pullKey{"psp-config", mid, scope.ID.String()})
 		for _, what := range armed.ClearWarnKeys {
 			pullNoted.Clear(pullKey{what, mid, scope.ID.String()})
@@ -296,6 +296,6 @@ func (b MerchantFetcherBuilder) requireSecret(ctx context.Context, mid billing.M
 	if value := scope.Secret(key); value != "" {
 		return value, true
 	}
-	psphold.Note(ctx, b.Log, psphold.Missing(mid.UUID(), scope.ID, scope.Key, scope.Rail, key))
+	holds.NotePSPHeld(ctx, b.Log, holds.PSPMissing(mid.UUID(), scope.ID, scope.Key, scope.Rail, key))
 	return "", false
 }

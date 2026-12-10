@@ -16,14 +16,13 @@ import (
 	"github.com/open-rails/openrails/internal/holds"
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/logx"
-	"github.com/open-rails/openrails/internal/psphold"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
 )
 
 // PSPReadsWorker reads one PSP's due psp_reads rows in its rail's batches
 // (reconcile.Verifier.ReadQueued) and sleeps until its next row is due. A
-// held PSP's (psphold) rows wait on its credentials and the job ends: the
+// held PSP's (holds.PSPHeld) rows wait on its credentials and the job ends: the
 // cause's release wakes it.
 type PSPReadsWorker struct {
 	WorkerDefaults[jobargs.PSPReadsArgs]
@@ -76,7 +75,7 @@ func (w *PSPReadsWorker) Work(ctx context.Context, job *river.Job[jobargs.PSPRea
 		return err
 	}
 	if held != nil {
-		psphold.Note(workCtx, w.Verifier.Log, held)
+		holds.NotePSPHeld(workCtx, w.Verifier.Log, held)
 		if err := w.Verifier.BlockReads(workCtx, holds.PSPCredentials(mid.UUID(), psp, held.Error())); err != nil {
 			if cause := context.Cause(workCtx); errors.Is(cause, errPSPReadLockLost) {
 				logx.Or(w.Verifier.Log).WarnContext(ctx, "psp reads: advisory lock session lost; aborting run",
@@ -111,11 +110,11 @@ func pspReadsErrorOutcome(err error) error {
 
 // pspCredentialsHeld checks whether psp is held for missing credentials across
 // any rail implementing rails.WriteReadinessChecker (NMI, Stripe, CCBill, etc.).
-func pspCredentialsHeld(ctx context.Context, v *reconcile.Verifier, reg *rails.Registry, mid billing.MerchantID, psp uuid.UUID, scopeName string) (*psphold.Held, error) {
+func pspCredentialsHeld(ctx context.Context, v *reconcile.Verifier, reg *rails.Registry, mid billing.MerchantID, psp uuid.UUID, scopeName string) (*holds.PSPHeld, error) {
 	if reg == nil || v == nil || v.DB == nil {
 		return nil, nil
 	}
-	var held *psphold.Held
+	var held *holds.PSPHeld
 	err := v.DB.RunInMerchantScope(ctx, mid, scopeName, func(ctx context.Context) error {
 		held = checkPSPHeldInScope(ctx, v, reg, mid, psp)
 		return nil
@@ -126,7 +125,7 @@ func pspCredentialsHeld(ctx context.Context, v *reconcile.Verifier, reg *rails.R
 	return held, nil
 }
 
-func checkPSPHeldInScope(ctx context.Context, v *reconcile.Verifier, reg *rails.Registry, mid billing.MerchantID, psp uuid.UUID) *psphold.Held {
+func checkPSPHeldInScope(ctx context.Context, v *reconcile.Verifier, reg *rails.Registry, mid billing.MerchantID, psp uuid.UUID) *holds.PSPHeld {
 	if reg == nil {
 		return nil
 	}
@@ -138,7 +137,7 @@ func checkPSPHeldInScope(ctx context.Context, v *reconcile.Verifier, reg *rails.
 			rail := models.Rail(scope.Rail)
 			if checker, ok := rails.As[rails.WriteReadinessChecker](reg, rail); ok {
 				_, err := checker.CheckArmed(ctx, rails.PSPTarget{MerchantID: mid, ID: psp, Rail: rail})
-				held, _ := psphold.As(err)
+				held, _ := holds.AsPSPHeld(err)
 				return held
 			}
 			return nil
@@ -150,7 +149,7 @@ func checkPSPHeldInScope(ctx context.Context, v *reconcile.Verifier, reg *rails.
 			continue
 		}
 		_, err := checker.CheckArmed(ctx, rails.PSPTarget{MerchantID: mid, ID: psp, Rail: r.ID()})
-		if held, ok := psphold.As(err); ok {
+		if held, ok := holds.AsPSPHeld(err); ok {
 			return held
 		}
 	}

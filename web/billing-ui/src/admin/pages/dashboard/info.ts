@@ -161,7 +161,6 @@ export function tileInfo(
   widget: Widget,
   result: MetricsResult | undefined,
   registry: Registry,
-  text: (s: string) => string,
   {
     currency,
     collected,
@@ -190,9 +189,8 @@ export function tileInfo(
           ? dimValue("member_state", state[0])?.tip
           : MEASURE_INFO[first]
   const meta = registry.measure(first)
-  const what = described
-    ? text(described)
-    : (meta?.description.split(/[;:]/)[0] ?? measureLabel(first))
+  const what =
+    described || (meta?.description.split(/[;:]/)[0] ?? measureLabel(first))
   const info: TileInfo = { what, figures: [], notes: [] }
   if (!result) return info
 
@@ -208,19 +206,18 @@ export function tileInfo(
       (Date.parse(result.range.to) - Date.parse(result.range.from)) / 86_400_000
     )
     const isNewSales = first === "expected_new_sales"
-    info.window = `${text("Next")} ${days} ${text("days")}: ${text(isNewSales ? "projected new sales" : "renewals due")} ${d.span(result.range)}.`
+    info.window = `Next ${days} days: ${isNewSales ? "projected new sales" : "renewals due"} ${d.span(result.range)}.`
   } else if (snapshot && !series) {
-    info.window = `${text("At")} ${d.at(result.range.to)}.`
+    info.window = `At ${d.at(result.range.to)}.`
   } else if (series) {
-    info.window = `${text("Window:")} ${d.span(result.range)}.`
+    info.window = `Window: ${d.span(result.range)}.`
   } else if (meta?.class === "median") {
-    info.window = `${text("Median over")} ${d.span(result.range)}.`
+    info.window = `Median over ${d.span(result.range)}.`
   } else if (unit === "ratio") {
-    const suffix =
-      first === "subscriber_churn_rate" ? `, ${text("monthly")}` : ""
-    info.window = `${text("Rate over")} ${d.span(result.range)}${suffix}.`
+    const suffix = first === "subscriber_churn_rate" ? ", monthly" : ""
+    info.window = `Rate over ${d.span(result.range)}${suffix}.`
   } else {
-    info.window = `${text("Total over")} ${d.span(result.range)}.`
+    info.window = `Total over ${d.span(result.range)}.`
   }
 
   const idx = indexColumns(result.columns)
@@ -231,7 +228,7 @@ export function tileInfo(
   }
   const has = (name: string) => idx.measures.some((m) => m.name === name)
   const pushFig = (key: string, label: string, value: string, tip?: string) =>
-    info.figures.push({ key, label: text(label), value, tip })
+    info.figures.push({ key, label, value, tip })
 
   if (widget.viz === "forecast") {
     const isNewSales = first === "expected_new_sales"
@@ -263,19 +260,19 @@ export function tileInfo(
           "expected_new_sales_daily_rate",
           "Daily rate",
           money(cell("expected_new_sales_daily_rate")),
-          `${text("Current daily pace,")} ${months}`
+          `Current daily pace, ${months}`
         )
       if (has("expected_new_sales_trend")) {
         const trend = cell("expected_new_sales_trend")
         const n = trend === null ? NaN : Number(trend)
         const trendText = !Number.isFinite(n)
           ? "—"
-          : `${n > 0 ? "+" : n < 0 ? "−" : ""}${formatMeasure(Math.abs(n), "ratio")} ${text("per 30 days")}`
+          : `${n > 0 ? "+" : n < 0 ? "−" : ""}${formatMeasure(Math.abs(n), "ratio")} per 30 days`
         pushFig(
           "expected_new_sales_trend",
           "Trend",
           trendText,
-          `${text("Linear trend,")} ${months}`
+          `Linear trend, ${months}`
         )
       }
       if (has("expected_new_sales"))
@@ -291,21 +288,17 @@ export function tileInfo(
           "Collected over the range",
           brought === null ? "—" : money(brought),
           brought === null && collected.known_through
-            ? `${text("Provider data ends")} ${d.at(collected.known_through)}.`
+            ? `Provider data ends ${d.at(collected.known_through)}.`
             : brought === null
-              ? text("Waiting for provider history.")
-              : `${text("New sales paid")} ${d.span(collected.range)}`
+              ? "Waiting for provider history."
+              : `New sales paid ${d.span(collected.range)}`
         )
       }
       info.notes.push(
-        text(
-          "Extrapolates daily initial-sale cash and linear trend from the prior three months, clamped at zero per day."
-        )
+        "Extrapolates daily initial-sale cash and linear trend from the prior three months, clamped at zero per day."
       )
       if (!row || cell(first) === null)
-        info.notes.push(
-          text("Needs new-sales history in the prior three months.")
-        )
+        info.notes.push("Needs new-sales history in the prior three months.")
       return info
     }
 
@@ -314,7 +307,7 @@ export function tileInfo(
         "renewals_due",
         "Due",
         money(cell("renewals_due")),
-        text("Dated renewals at current prices.")
+        "Dated renewals at current prices."
       )
     if (has("scheduled_renewal_loss"))
       pushFig(
@@ -341,22 +334,22 @@ export function tileInfo(
       pushFig(
         "expected_cancel_rate",
         "Cancel rate",
-        `${formatMeasure(cancels, "ratio")} ${text("a month")}`,
-        `${text("Unscheduled voluntary churn,")} ${months}`
+        `${formatMeasure(cancels, "ratio")} a month`,
+        `Unscheduled voluntary churn, ${months}`
       )
     if (paid !== null)
       pushFig(
         "expected_rebill_rate",
         "Renewals paid",
         formatMeasure(paid, "ratio"),
-        `${text("Renewal outcomes,")} ${months}`
+        `Renewal outcomes, ${months}`
       )
     else if (has("expected_involuntary_rate"))
       pushFig(
         "expected_involuntary_rate",
         "Failed payments",
-        `${formatMeasure(cell("expected_involuntary_rate"), "ratio")} ${text("a month")}`,
-        `${text("Involuntary churn,")} ${months}`
+        `${formatMeasure(cell("expected_involuntary_rate"), "ratio")} a month`,
+        `Involuntary churn, ${months}`
       )
     if (collected) {
       const brought = collectedRevenue(collected, psp)
@@ -365,24 +358,20 @@ export function tileInfo(
         "Collected over the range",
         brought === null ? "—" : money(brought),
         brought === null && collected.known_through
-          ? `${text("Provider data ends")} ${d.at(collected.known_through)}.`
+          ? `Provider data ends ${d.at(collected.known_through)}.`
           : brought === null
-            ? text("Waiting for provider history.")
-            : `${text("Renewals paid")} ${d.span(collected.range)}`
+            ? "Waiting for provider history."
+            : `Renewals paid ${d.span(collected.range)}`
       )
     }
     info.notes.push(
-      text(
-        "Expected = due − scheduled − expected, projected from recent cancel and renewal rates."
-      )
+      "Expected = due − scheduled − expected, projected from recent cancel and renewal rates."
     )
-    if (!row) info.notes.push(text("Nothing is due in this window."))
+    if (!row) info.notes.push("Nothing is due in this window.")
     else if (cancels === null)
-      info.notes.push(
-        `${text("Needs subscriber history from the start of")} ${months}.`
-      )
+      info.notes.push(`Needs subscriber history from the start of ${months}.`)
     else if (cell(first) === null)
-      info.notes.push(text("Unknown: missing historical rate data."))
+      info.notes.push("Unknown: missing historical rate data.")
     return info
   }
 
@@ -412,7 +401,7 @@ export function tileInfo(
         ]
         for (const v of order)
           if ((own.get(v) ?? 0) > 0) {
-            const name = text(dimValueLabel(dim.name, v))
+            const name = dimValueLabel(dim.name, v)
             info.figures.push({
               key: `${id}:${v}`,
               label:
@@ -421,18 +410,16 @@ export function tileInfo(
                   : name,
               value: formatMeasure(own.get(v) ?? 0, measure.unit),
               tip: dimValue(dim.name, v)?.tip
-                ? text(dimValue(dim.name, v)!.tip)
+                ? dimValue(dim.name, v)!.tip
                 : undefined,
             })
           }
       }
     }
     info.notes.push(
-      text(
-        product
-          ? "States sum to each product's total, counting each member once."
-          : "States sum to the total, counting each member once."
-      )
+      product
+        ? "States sum to each product's total, counting each member once."
+        : "States sum to the total, counting each member once."
     )
   }
 
@@ -441,33 +428,31 @@ export function tileInfo(
     widget.query.filters?.risk_reason &&
     !widget.query.filters.risk_reason.includes("unverified")
   )
-    info.notes.push(text("Excludes subscriptions not yet confirmed by a PSP."))
+    info.notes.push("Excludes subscriptions not yet confirmed by a PSP.")
   if (widget.chart) {
-    const label = text(widget.chart.label)
-    info.notes.push(
-      `${text("Chart:")} ${label.charAt(0).toLowerCase()}${label.slice(1)}.`
-    )
+    const label = widget.chart.label
+    info.notes.push(`Chart: ${label.charAt(0).toLowerCase()}${label.slice(1)}.`)
   }
   if (first === "subscriber_churn_rate" && churn)
     info.notes.push(
-      text("Unattributed and chargeback churn appear below when present.")
+      "Unattributed and chargeback churn appear below when present."
     )
   const term = termOf(first)
-  if (term) info.notes.push(`${text("Its standard name:")} ${text(term)}.`)
+  if (term) info.notes.push(`Its standard name: ${term}.`)
 
   if (widget.viz === "kpi" || widget.viz === "stat") {
     if (widget.query.compare && !series)
       info.notes.push(
         snapshot
-          ? text("Change is net movement over the range, excluding imports.")
-          : text("Change compared with the prior window.")
+          ? "Change is net movement over the range, excluding imports."
+          : "Change compared with the prior window."
       )
     if (meta?.class === "median" && (!row || cell(first) === null))
-      info.notes.push(text("No observations in this window."))
+      info.notes.push("No observations in this window.")
     else if (unit === "ratio" && (!row || cell(first) === null))
-      info.notes.push(text("No denominator in this window."))
+      info.notes.push("No denominator in this window.")
     else if (!row && unit === "money")
-      info.notes.push(text("Nothing recorded in this window."))
+      info.notes.push("Nothing recorded in this window.")
   }
   return info
 }
@@ -477,8 +462,7 @@ export function productNotes(
   result: MetricsResult | undefined,
   view: ProductView,
   products: ShownProduct[],
-  registry: Registry,
-  text: (s: string) => string
+  registry: Registry
 ): string[] {
   const measures = saved.measures
   const names = (d: string) => d === GROUP_DIM || d === PRODUCT_DIM
@@ -486,9 +470,8 @@ export function productNotes(
   const pinned = saved.filters?.[GROUP_DIM]?.length
     ? saved.filters[GROUP_DIM]
     : saved.filters?.[PRODUCT_DIM]
-  const perProductNote = text(
+  const perProductNote =
     "Counted per product: a customer holding two products counts in each."
-  )
   if (Object.keys(saved.filters ?? {}).some(names)) {
     if (!pinned?.length || !registry.perProduct(measures)) return []
     const label = pinned
@@ -499,21 +482,19 @@ export function productNotes(
       )
       .join(", ")
     return (view.offered?.length ?? 0) > 1
-      ? [`${text("For")} ${label} ${text("only.")}`, perProductNote]
-      : [`${text("For")} ${label} ${text("only.")}`]
+      ? [`For ${label} only.`, perProductNote]
+      : [`For ${label} only.`]
   }
   const split = !!result && !!productDim(indexColumns(result.columns).dims)
   if (split && registry.perProduct(measures) && products.length > 1)
     return [perProductNote]
   if (!pickedEntries(view).length) return []
   if (!takesProduct(measures, registry))
-    return [
-      `${text("Not split by product:")} ${text(unsplitReason(measures, registry))}`,
-    ]
+    return [`Not split by product: ${unsplitReason(measures, registry)}`]
   const picked = products.map((p) => p.name).join(", ")
   return [
     products.length === 1
-      ? `${text("For")} ${picked} ${text("only.")}`
-      : `${text("Summed across selected products:")} ${picked}.`,
+      ? `For ${picked} only.`
+      : `Summed across selected products: ${picked}.`,
   ]
 }
