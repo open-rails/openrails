@@ -19,7 +19,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
-	hsint "github.com/open-rails/openrails/internal/integrations/hyperswitch"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
@@ -171,7 +170,7 @@ func (h *MethodDeleteAdapter) Verify(ctx context.Context, in gen.BillingAction) 
 	if err != nil || binding != p.Binding {
 		return intents.Ambiguous("accepted custodian binding changed")
 	}
-	client, err := Client(ctx, cfg, controls.View{DB: h.DB}, billing.MerchantID(current.MerchantID), row)
+	client, err := ClientForCustodian(ctx, cfg, controls.View{DB: h.DB}, billing.MerchantID(current.MerchantID), row)
 	if err != nil {
 		return intents.Ambiguous("accepted custodian credentials are unavailable")
 	}
@@ -179,7 +178,7 @@ func (h *MethodDeleteAdapter) Verify(ctx context.Context, in gen.BillingAction) 
 		return intents.Ambiguous("custodian native deletion contract unavailable")
 	}
 	_, err = client.GetMethod(ctx, p.Instrument.RailMethodRef, p.Instrument.RailCustomerRef)
-	if errors.Is(err, hsint.ErrNotFound) {
+	if errors.Is(err, ErrNotFound) {
 		if err := h.complete(ctx, current, p); err != nil {
 			return intents.Ambiguous("custodian card is absent; local completion pending")
 		}
@@ -193,7 +192,7 @@ func (h *MethodDeleteAdapter) Verify(ctx context.Context, in gen.BillingAction) 
 
 func deletionBinding(row merchants.CustodianScope, cfg *billing.Config) (Binding, error) {
 	if cfg == nil || cfg.HyperSwitch == (billing.HyperSwitchConfig{}) || row.Kind != models.CustodianHyperSwitch || row.Environment == config.ClassLive && config.HyperSwitchFixture(cfg) {
-		return Binding{}, hsint.ErrBinding
+		return Binding{}, ErrBinding
 	}
 	parsed, err := custodians.ParseSettings(row.Kind, row.Settings)
 	if err != nil {
@@ -377,7 +376,7 @@ func (h *MethodDeleteAdapter) Execute(ctx context.Context, in gen.BillingAction)
 	if err != nil || binding != p.Binding {
 		return intents.ParkedBeforeEffect("accepted custodian binding changed")
 	}
-	client, err := Client(ctx, cfg, controls.View{DB: h.DB}, billing.MerchantID(current.MerchantID), row)
+	client, err := ClientForCustodian(ctx, cfg, controls.View{DB: h.DB}, billing.MerchantID(current.MerchantID), row)
 	if err != nil {
 		return intents.ParkedBeforeEffect("accepted custodian credentials are unavailable")
 	}
@@ -385,8 +384,8 @@ func (h *MethodDeleteAdapter) Execute(ctx context.Context, in gen.BillingAction)
 	if err != nil {
 		return intents.ParkedBeforeEffect(err.Error())
 	}
-	if err := client.DeleteMethod(ctx, p.Instrument.RailMethodRef); err != nil && !errors.Is(err, hsint.ErrNotFound) {
-		if errors.Is(err, hsint.ErrUnknown) {
+	if err := client.DeleteMethod(ctx, p.Instrument.RailMethodRef); err != nil && !errors.Is(err, ErrNotFound) {
+		if errors.Is(err, ErrUnknown) {
 			return intents.Ambiguous("exact native deletion outcome unknown; will verify")
 		}
 		return intents.ParkedBeforeEffect("native deletion capability is unavailable")
@@ -490,14 +489,14 @@ func (h *MethodDeleteAdapter) EraseRetiredCredential(ctx context.Context, rc gen
 	if _, err := deletionBinding(row, cfg); err != nil {
 		return err
 	}
-	client, err := Client(ctx, cfg, controls.View{DB: h.DB}, mid, row)
+	client, err := ClientForCustodian(ctx, cfg, controls.View{DB: h.DB}, mid, row)
 	if err != nil {
 		return err
 	}
 	if err := client.CheckDeleteContract(ctx); err != nil {
 		return err
 	}
-	if err := client.DeleteMethod(ctx, methodRef); err != nil && !errors.Is(err, hsint.ErrNotFound) {
+	if err := client.DeleteMethod(ctx, methodRef); err != nil && !errors.Is(err, ErrNotFound) {
 		return err
 	}
 	return nil

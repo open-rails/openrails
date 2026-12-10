@@ -17,8 +17,8 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/holds"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
-	"github.com/open-rails/openrails/internal/psphold"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -54,7 +54,7 @@ func (r *Rail) accountService(ctx context.Context, target rails.PSPTarget) (*Str
 		if !scope.Declared {
 			return nil, fmt.Errorf("merchant %s: %w", target.MerchantID.String(), scope.ErrUndeclared())
 		}
-		return nil, psphold.Missing(target.MerchantID.UUID(), scope.ID, scope.Key, scope.Rail, "secret_key")
+		return nil, holds.PSPMissing(target.MerchantID.UUID(), scope.ID, scope.Key, scope.Rail, "secret_key")
 	}
 	svc := NewAccountStripeService(target.MerchantID.UUID(), scope.ID, scope.AccountID, secret)
 	svc.StripeClients = r.stripeClients()

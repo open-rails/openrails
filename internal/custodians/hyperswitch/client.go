@@ -1,5 +1,3 @@
-// Package hyperswitch is the token-only adapter to the operator's fixed custody
-// deployment. It never requests raw card data and never submits a card number.
 package hyperswitch
 
 import (
@@ -49,7 +47,8 @@ type Client struct {
 
 func (*Client) String() string { return "HyperSwitch scoped client" }
 
-func New(cfg Config) (*Client, error) {
+// NewClient constructs a scoped HyperSwitch HTTP client.
+func NewClient(cfg Config) (*Client, error) {
 	u, err := url.Parse(cfg.BaseURL)
 	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") || cfg.MerchantID == "" || cfg.ProfileID == "" || cfg.APIKey == "" {
 		return nil, ErrBinding

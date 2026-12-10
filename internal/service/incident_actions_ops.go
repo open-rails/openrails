@@ -23,7 +23,6 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
-	"github.com/open-rails/openrails/internal/modules/productaccess"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/modules/tax"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -1053,7 +1052,7 @@ func (s *Service) executeGrantProduct(ctx context.Context, incident gen.BillingI
 	if !ok {
 		return errors.New("missing admin identity")
 	}
-	grant := productaccess.Grant{CustomerID: customerID, ProductID: productID.UUID(), Reason: models.GrantReasonStaff, Actor: admin.Subject, IdempotencyKey: fmt.Sprintf("incident:%s:%d:%s", incident.ID, incident.Episode, item)}
+	grant := entitlements.Grant{CustomerID: customerID, ProductID: productID.UUID(), Reason: models.GrantReasonStaff, Actor: admin.Subject, IdempotencyKey: fmt.Sprintf("incident:%s:%d:%s", incident.ID, incident.Episode, item)}
 	if reason := paramString(params, "reason"); reason != "" {
 		grant.Note = &reason
 		result["reason"] = reason

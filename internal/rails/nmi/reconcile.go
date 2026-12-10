@@ -10,10 +10,10 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/controls"
+	"github.com/open-rails/openrails/internal/holds"
 	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/psphold"
 	"github.com/open-rails/openrails/internal/reconcile"
 )
 
@@ -56,8 +56,8 @@ func (r *Rail) ArmPull(ctx context.Context, mid billing.MerchantID, scope mercha
 			opts.MarkUnavailable(err)
 		}
 		// Fail closed: a declared account never falls back across planes.
-		if h, ok := psphold.As(err); ok {
-			psphold.Note(ctx, logger, h)
+		if h, ok := holds.AsPSPHeld(err); ok {
+			holds.NotePSPHeld(ctx, logger, h)
 			return reconcile.ArmedRail{}
 		}
 		if opts.WarnOnce != nil {

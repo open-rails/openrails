@@ -15,11 +15,11 @@ import (
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/holds"
 	"github.com/open-rails/openrails/internal/identity"
 	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/psphold"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/rails"
 )
@@ -145,7 +145,7 @@ func (r *Rail) CheckHeld(ctx context.Context, target rails.PSPTarget) (bool, err
 		return true, err
 	}
 	if _, err := r.armer().NMIClient(ctx, target.MerchantID, scope); err != nil {
-		if _, held := psphold.As(err); held {
+		if _, held := holds.AsPSPHeld(err); held {
 			return true, nil
 		}
 		return true, err

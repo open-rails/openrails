@@ -12,9 +12,9 @@ import (
 	"github.com/riverqueue/river/rivertype"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/holds"
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/logx"
-	"github.com/open-rails/openrails/internal/psphold"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
@@ -28,7 +28,7 @@ const (
 // PSPResidualSweepWorker runs the Phase 3 post-history residual sweep for one
 // PSP in bounded batches (reconcile.Verifier.StepResidualSweep), handing off
 // its subscription-ID cursor to a continuation job until all candidates are
-// processed. A held PSP (psphold) parks until its configuration changes.
+// processed. A held PSP (holds.PSPHeld) parks until its configuration changes.
 type PSPResidualSweepWorker struct {
 	WorkerDefaults[reconcile.PSPResidualSweepArgs]
 	Verifier *reconcile.Verifier
@@ -64,7 +64,7 @@ func (w *PSPResidualSweepWorker) Work(ctx context.Context, job *river.Job[reconc
 		return err
 	}
 	if held != nil {
-		return psphold.Sleep(ctx, job.JobRow)
+		return holds.SleepPSPHeld(ctx, job.JobRow)
 	}
 	res, wait, err := w.Verifier.StepResidualSweepPass(ctx, mid, psp, job.Args.AfterID, job.Args.IncompletePass, false)
 	nextIncomplete := job.Args.IncompletePass || res.ProbeErrors > 0 || res.SkippedGuard6 > 0

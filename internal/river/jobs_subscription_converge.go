@@ -19,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/holds"
 	"github.com/open-rails/openrails/internal/identity"
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/logx"
@@ -27,7 +28,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
-	"github.com/open-rails/openrails/internal/psphold"
 	"github.com/open-rails/openrails/internal/pspimport"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -148,8 +148,8 @@ func subscriptionConvergeOutcome(ctx context.Context, log *slog.Logger, err erro
 		return nil
 	}
 	// A held PSP waits for its configuration to change, which wakes it.
-	if h, ok := psphold.As(err); ok {
-		return psphold.Park(ctx, log, h)
+	if h, ok := holds.AsPSPHeld(err); ok {
+		return holds.ParkPSPHeld(ctx, log, h)
 	}
 	if reconcile.IsCredentialsRefused(err) {
 		return river.JobCancel(err)

@@ -237,7 +237,7 @@ Checks:
 - Custody and imports: OR-J06-S06 (`TestMerchantCustodyConfiguration`), OR-J38-S36 (`TestCardGuard`).
 - Agreements: OR-J14-S06 (`TestRenewalAgreements`), OR-J17-S04 (`TestCancellationRecoveryContracts`), OR-J26-S58 (`TestUsageBillingContracts`), OR-J16-S02 (`TestDunning`: a healthy card does not revive a terminal decline).
 
-Package tests cover `internal/integrations/basistheory/accountupdater_test.go`, `internal/custodians/basistheory/detokenizing_transport_test.go`, `internal/rails/nmi/raw_card_test.go`, `internal/rails/stripe/raw_card_test.go`, `internal/integrations/hyperswitch/stripe_connector_test.go`, and `billing/card_test.go` (the card's redaction).
+Package tests cover `internal/custodians/basistheory/accountupdater_test.go`, `internal/custodians/basistheory/detokenizing_transport_test.go`, `internal/rails/nmi/raw_card_test.go`, `internal/rails/stripe/raw_card_test.go`, `internal/custodians/hyperswitch/stripe_connector_test.go`, and `billing/card_test.go` (the card's redaction).
 
 Gaps:
 

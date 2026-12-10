@@ -8,14 +8,14 @@ import (
 	"github.com/riverqueue/river"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/psphold"
+	"github.com/open-rails/openrails/internal/holds"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
 )
 
 // PSPHistoryWorker reads one PSP's transaction history back
 // (reconcile.Verifier.ReadHistory) until it is read, a run at a time. A held
-// PSP (psphold) parks it until its configuration changes.
+// PSP (holds.PSPHeld) parks it until its configuration changes.
 type PSPHistoryWorker struct {
 	WorkerDefaults[reconcile.PSPHistoryArgs]
 	Verifier *reconcile.Verifier
@@ -40,7 +40,7 @@ func (w *PSPHistoryWorker) Work(ctx context.Context, job *river.Job[reconcile.PS
 	if held != nil {
 		// The PSP's catch-up reports the hold; this sleeps until a
 		// change of its configuration wakes it.
-		return psphold.Sleep(ctx, job.JobRow)
+		return holds.SleepPSPHeld(ctx, job.JobRow)
 	}
 	wait, err := w.Verifier.ReadHistory(ctx, mid, psp)
 	if err != nil {

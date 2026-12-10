@@ -20,7 +20,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
-	btint "github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
@@ -308,7 +307,7 @@ func (h *MethodDeleteAdapter) resolve(ctx context.Context, in gen.BillingAction,
 	if err != nil || cfg.AccountID != p.TenantID || cfg.Custodian != p.Instrument.Custodian || transport != nil && cfg.Environment != config.ClassTest {
 		return intents.Ambiguous("accepted platform vault binding or credentials are unavailable")
 	}
-	client, err := Client(ctx, controls.View{DB: h.DB}, billing.MerchantID(current.MerchantID), btint.Config{APIKey: cfg.APIKey, BaseURL: cfg.APIBaseURL, Transport: transport})
+	client, err := ClientForMerchant(ctx, controls.View{DB: h.DB}, billing.MerchantID(current.MerchantID), Config{APIKey: cfg.APIKey, BaseURL: cfg.APIBaseURL, Transport: transport})
 	if err != nil {
 		return intents.Ambiguous("platform vault client is unavailable")
 	}
@@ -320,7 +319,7 @@ func (h *MethodDeleteAdapter) resolve(ctx context.Context, in gen.BillingAction,
 		return intents.Ambiguous("platform vault API key belongs to another tenant")
 	}
 	token, err := client.GetToken(ctx, p.Instrument.RailMethodRef)
-	if err != nil && !btint.IsNotFound(err) {
+	if err != nil && !IsNotFound(err) {
 		return intents.Ambiguous("platform vault did not confirm whether the card exists")
 	}
 	if err == nil {
@@ -334,7 +333,7 @@ func (h *MethodDeleteAdapter) resolve(ctx context.Context, in gen.BillingAction,
 		if err != nil {
 			return intents.ParkedBeforeEffect(err.Error())
 		}
-		if err := client.DeleteToken(ctx, token.ID); err != nil && !btint.IsNotFound(err) {
+		if err := client.DeleteToken(ctx, token.ID); err != nil && !IsNotFound(err) {
 			return intents.Ambiguous("platform vault did not confirm card removal")
 		}
 	}
@@ -448,7 +447,7 @@ func (h *MethodDeleteAdapter) EraseRetiredCredential(ctx context.Context, rc gen
 	if cfg.AccountID != tenant || cfg.Custodian != rc.Custodian || (transport != nil && cfg.Environment != config.ClassTest) {
 		return payments.ErrPaymentMethodDeleteUnsafe
 	}
-	client, err := Client(ctx, controls.View{DB: h.DB}, mid, btint.Config{APIKey: cfg.APIKey, BaseURL: cfg.APIBaseURL, Transport: transport})
+	client, err := ClientForMerchant(ctx, controls.View{DB: h.DB}, mid, Config{APIKey: cfg.APIKey, BaseURL: cfg.APIBaseURL, Transport: transport})
 	if err != nil {
 		return err
 	}
@@ -461,7 +460,7 @@ func (h *MethodDeleteAdapter) EraseRetiredCredential(ctx context.Context, rc gen
 	}
 	token, err := client.GetToken(ctx, tokenID)
 	if err != nil {
-		if btint.IsNotFound(err) {
+		if IsNotFound(err) {
 			return nil
 		}
 		return err
@@ -469,7 +468,7 @@ func (h *MethodDeleteAdapter) EraseRetiredCredential(ctx context.Context, rc gen
 	if token.ID != tokenID || token.TenantID != tenant || token.Type != "card" || (cfg.Container != "" && (len(token.Containers) != 1 || token.Containers[0] != cfg.Container)) {
 		return payments.ErrPaymentMethodDeleteUnsafe
 	}
-	if err := client.DeleteToken(ctx, token.ID); err != nil && !btint.IsNotFound(err) {
+	if err := client.DeleteToken(ctx, token.ID); err != nil && !IsNotFound(err) {
 		return err
 	}
 	return nil

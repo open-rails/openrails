@@ -1,7 +1,4 @@
-// Package productaccess grants products for free and reads the products
-// customers hold. A product's keys follow it: a granted holder derives the
-// product's current keys like a buyer.
-package productaccess
+package entitlements
 
 import (
 	"bytes"
@@ -12,25 +9,20 @@ import (
 	"slices"
 	"time"
 
-	"github.com/open-rails/openrails/internal/destructive"
-
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/entitlements"
-	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/apperr"
-	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 // ErrProductNotFound: a grant names no product of the merchant.
@@ -42,18 +34,16 @@ var ErrIdempotencyKeyReused = apperr.New(http.StatusUnprocessableEntity, billing
 // ErrGrantedWindowRemoved: the key's granted window was removed.
 var ErrGrantedWindowRemoved = apperr.New(http.StatusConflict, billing.CodeResourceConflict, "the window granted by this Idempotency-Key was removed; a new grant needs a new key")
 
-// Service owns free product grants and product access reads.
-type Service struct {
-	destructiveAdmissions *destructive.Admissions
-	db                    *db.DB
-	clock                 clockwork.Clock
+// SetDestructiveAdmissions wires the shared staff-command admission boundary.
+func (s *EntitlementService) SetDestructiveAdmissions(a *destructive.Admissions) {
+	s.destructiveAdmissions = a
 }
 
-func NewService(database *db.DB, clocks ...clockwork.Clock) *Service {
-	return &Service{db: database, clock: timeutil.FirstClock(clocks...)}
+// SetOnAccessEnded wires the notification hook invoked when revoking a window
+// closes a customer's last live window of a product.
+func (s *EntitlementService) SetOnAccessEnded(fn AccessEndedFunc) {
+	s.onAccessEnded = fn
 }
-
-func (s *Service) now() time.Time { return timeutil.FirstClock(s.clock).Now() }
 
 // Grant is one free product grant. Exactly one of EndsAt and Hours, or
 // neither for an indefinite grant. Hours extends after the customer's latest
@@ -73,16 +63,16 @@ type Grant struct {
 // GrantProduct records one free grant once per idempotency key, with its
 // customer's convergence. A replay with the same terms returns the recorded
 // window and created=false; a removed window is a conflict.
-func (s *Service) GrantProduct(ctx context.Context, g Grant) (*gen.BillingProductAccess, bool, error) {
+func (s *EntitlementService) GrantProduct(ctx context.Context, g Grant) (*gen.BillingProductAccess, bool, error) {
 	if s == nil || s.db == nil {
-		return nil, false, fmt.Errorf("product access service not initialized")
+		return nil, false, fmt.Errorf("entitlement service not initialized")
 	}
 	if s.db.Tx() == nil {
 		var window *gen.BillingProductAccess
 		var created bool
 		err := s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			window, created, err = NewService(s.db.NewWithPgxTx(tx), s.clock).GrantProduct(ctx, g)
+			window, created, err = NewEntitlementService(s.db.NewWithPgxTx(tx), s.clock).GrantProduct(ctx, g)
 			return err
 		})
 		if err != nil {
@@ -121,7 +111,7 @@ func (s *Service) GrantProduct(ctx context.Context, g Grant) (*gen.BillingProduc
 	if err := db.EnsureCustomerRowQ(ctx, s.db.Gen(ctx), mid.UUID(), g.CustomerID); err != nil {
 		return nil, false, err
 	}
-	p := entitlements.PushAccessParams{
+	p := PushAccessParams{
 		UserID: g.CustomerID.String(), CustomerID: g.CustomerID, ProductID: g.ProductID, NotBefore: g.StartsAt,
 		SourceType: models.AccessSourceGrant, SourceID: g.IdempotencyKey,
 		Actor: g.Actor, GrantReason: g.Reason, Note: g.Note,
@@ -135,8 +125,7 @@ func (s *Service) GrantProduct(ctx context.Context, g Grant) (*gen.BillingProduc
 	default:
 		p.Indefinite = true
 	}
-	ents := entitlements.NewEntitlementService(s.db, s.clock)
-	window, err := ents.PushAccess(ctx, p)
+	window, err := s.PushAccess(ctx, p)
 	if err != nil {
 		return nil, false, err
 	}
@@ -175,15 +164,14 @@ func sameGrantTerms(recorded gen.BillingProductAccess, g Grant) bool {
 // RevokeProductAccess revokes a window as a destructive command, which
 // records who revoked it; a revoked window stays as it is. Not found reports
 // found=false.
-func (s *Service) RevokeProductAccess(ctx context.Context, accessID uuid.UUID, reason models.AccessRevokeReason) (bool, error) {
+func (s *EntitlementService) RevokeProductAccess(ctx context.Context, accessID uuid.UUID, reason models.AccessRevokeReason) (bool, error) {
 	return s.RevokeProductAccessAsOf(ctx, accessID, reason, nil)
 }
 
 // RevokeProductAccessAsOf is the operator finding's explicit effective-time
 // revocation. Its admission time always comes from the command clock.
-func (s *Service) RevokeProductAccessAsOf(ctx context.Context, accessID uuid.UUID, reason models.AccessRevokeReason, asOf *time.Time) (bool, error) {
-	ents := entitlements.NewEntitlementService(s.db, s.clock)
-	window, err := ents.GetAccessByID(ctx, accessID)
+func (s *EntitlementService) RevokeProductAccessAsOf(ctx context.Context, accessID uuid.UUID, reason models.AccessRevokeReason, asOf *time.Time) (bool, error) {
+	window, err := s.GetAccessByID(ctx, accessID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -214,7 +202,8 @@ func (s *Service) RevokeProductAccessAsOf(ctx context.Context, accessID uuid.UUI
 		if _, err := txDB.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: command.MerchantID, ID: window.CustomerID}); err != nil {
 			return false, err
 		}
-		local := entitlements.NewEntitlementService(txDB, s.clock)
+		local := NewEntitlementService(txDB, s.clock)
+		local.onAccessEnded = s.onAccessEnded
 		current, err := local.GetAccessByID(ctx, accessID)
 		if err != nil {
 			return false, err
@@ -222,10 +211,10 @@ func (s *Service) RevokeProductAccessAsOf(ctx context.Context, accessID uuid.UUI
 		if current.RevokedAt != nil || current.DeletedAt != nil || current.EndsAt != nil && !current.EndsAt.After(at) {
 			return false, nil
 		}
-		if err := local.RevokeAccess(ctx, entitlements.RevokeAccessParams{AccessID: &current.ID, Reason: reason, AsOf: asOf}); err != nil {
+		if err := local.RevokeAccess(ctx, RevokeAccessParams{AccessID: &current.ID, Reason: reason, AsOf: asOf}); err != nil {
 			return true, err
 		}
-		if err := tellAccessEnded(ctx, txDB, local, command.MerchantID, accessID, s.now()); err != nil {
+		if err := local.tellAccessEnded(ctx, txDB, command.MerchantID, accessID, s.now()); err != nil {
 			return true, err
 		}
 		if err := incidents.Applied(ctx, txDB.Gen(ctx), command.MerchantID); err != nil {
@@ -253,7 +242,7 @@ func subscriptionAccessRefusal(sub billing.SubscriptionID) error {
 
 // refuseLiveSubscriptionWindow refuses a subscription period's or its renewal
 // grace's window while the subscription is live and not canceled.
-func (s *Service) refuseLiveSubscriptionWindow(ctx context.Context, window *gen.BillingProductAccess) error {
+func (s *EntitlementService) refuseLiveSubscriptionWindow(ctx context.Context, window *gen.BillingProductAccess) error {
 	if window.SourceType != string(models.AccessSourceSubscription) && window.SourceType != string(models.AccessSourceGrace) {
 		return nil
 	}
@@ -261,7 +250,11 @@ func (s *Service) refuseLiveSubscriptionWindow(ctx context.Context, window *gen.
 	if err != nil {
 		return nil
 	}
-	sub, err := subscriptions.NewSubscriptionRepo(s.db).GetByID(ctx, id)
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	sub, err := s.db.Gen(ctx).GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{MerchantID: mid.UUID(), ID: id})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -277,8 +270,11 @@ func (s *Service) refuseLiveSubscriptionWindow(ctx context.Context, window *gen.
 // tellAccessEnded records subscription_ended in the revoke's transaction when the
 // revoked window was the customer's last live window of its product. A window
 // removed before it started never granted access and tells nothing.
-func tellAccessEnded(ctx context.Context, txDB *db.DB, ents *entitlements.EntitlementService, merchantID, accessID uuid.UUID, now time.Time) error {
-	window, err := ents.GetAccessByID(ctx, accessID)
+func (s *EntitlementService) tellAccessEnded(ctx context.Context, txDB *db.DB, merchantID, accessID uuid.UUID, now time.Time) error {
+	if s.onAccessEnded == nil {
+		return nil
+	}
+	window, err := s.GetAccessByID(ctx, accessID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -305,12 +301,12 @@ func tellAccessEnded(ctx context.Context, txDB *db.DB, ents *entitlements.Entitl
 	if window.RevokeReason != nil {
 		revokeReason = models.AccessRevokeReason(*window.RevokeReason)
 	}
-	return subscriptions.RecordAccessEnded(ctx, txDB, window.CustomerID, billing.ProductID(window.ProductID), subscriptionID, window.RevokedAt.UTC(), now, "admin_manual", subscriptions.EndReasonForAccessRevoke(revokeReason))
+	return s.onAccessEnded(ctx, txDB, window.CustomerID, billing.ProductID(window.ProductID), subscriptionID, window.RevokedAt.UTC(), now, revokeReason)
 }
 
 // HasPermanentAccess reports whether the customer holds the product
 // indefinitely now.
-func (s *Service) HasPermanentAccess(ctx context.Context, customer, product uuid.UUID) (bool, error) {
+func (s *EntitlementService) HasPermanentAccess(ctx context.Context, customer, product uuid.UUID) (bool, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return false, err
@@ -318,18 +314,18 @@ func (s *Service) HasPermanentAccess(ctx context.Context, customer, product uuid
 	return s.db.Gen(ctx).HasPermanentProductAccess(ctx, gen.HasPermanentProductAccessParams{MerchantID: mid.UUID(), CustomerID: customer, ProductID: product, AtTime: s.now()})
 }
 
-// Filter selects windows: of these customers and products (nil: any), live
-// now when LiveOnly.
-type Filter struct {
+// ProductAccessFilter selects windows: of these customers and products (nil:
+// any), live now when LiveOnly.
+type ProductAccessFilter struct {
 	Customers []uuid.UUID
 	Products  []uuid.UUID
 	LiveOnly  bool
 }
 
-// ListPage returns one page of windows, newest first: those live now when
-// f.LiveOnly, else every window that was not removed. more: another page
-// follows.
-func (s *Service) ListPage(ctx context.Context, f Filter, after *uuid.UUID, limit int) ([]gen.ListProductAccessPageRow, bool, error) {
+// ListProductAccessPage returns one page of windows, newest first: those live
+// now when f.LiveOnly, else every window that was not removed. more: another
+// page follows.
+func (s *EntitlementService) ListProductAccessPage(ctx context.Context, f ProductAccessFilter, after *uuid.UUID, limit int) ([]gen.ListProductAccessPageRow, bool, error) {
 	if limit < 1 || limit > 500 {
 		return nil, false, errors.New("limit must be between 1 and 500")
 	}
@@ -349,8 +345,8 @@ func (s *Service) ListPage(ctx context.Context, f Filter, after *uuid.UUID, limi
 	return rows, false, nil
 }
 
-// ListByIDs reads named windows, newest first.
-func (s *Service) ListByIDs(ctx context.Context, ids []uuid.UUID) ([]gen.ListProductAccessPageRow, error) {
+// ListProductAccessByIDs reads named windows, newest first.
+func (s *EntitlementService) ListProductAccessByIDs(ctx context.Context, ids []uuid.UUID) ([]gen.ListProductAccessPageRow, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
@@ -370,9 +366,9 @@ func (s *Service) ListByIDs(ctx context.Context, ids []uuid.UUID) ([]gen.ListPro
 // GrantProducts records free grants all or none under key, in one transaction
 // that holds the key's lock, and returns each window with its product and grant
 // attribution, in order. A replay needs the same item count and terms.
-func (s *Service) GrantProducts(ctx context.Context, key string, batch []Grant) ([]gen.ListProductAccessPageRow, error) {
+func (s *EntitlementService) GrantProducts(ctx context.Context, key string, batch []Grant) ([]gen.ListProductAccessPageRow, error) {
 	if s == nil || s.db == nil {
-		return nil, fmt.Errorf("product access service not initialized")
+		return nil, fmt.Errorf("entitlement service not initialized")
 	}
 	mid, err := merchant.Require(ctx)
 	if err != nil {
@@ -383,7 +379,7 @@ func (s *Service) GrantProducts(ctx context.Context, key string, batch []Grant) 
 		if err := gen.New(tx).LockAccessGrantKey(ctx, gen.LockAccessGrantKeyParams{MerchantID: mid.UUID(), IdempotencyKey: key}); err != nil {
 			return err
 		}
-		bound := NewService(s.db.NewWithPgxTx(tx), s.clock)
+		bound := NewEntitlementService(s.db.NewWithPgxTx(tx), s.clock)
 		ids := make([]uuid.UUID, len(batch))
 		createdCount := 0
 		for i, g := range batch {
@@ -429,6 +425,3 @@ func (s *Service) GrantProducts(ctx context.Context, key string, batch []Grant) 
 	})
 	return out, err
 }
-
-// SetDestructiveAdmissions wires the shared staff-command admission boundary.
-func (s *Service) SetDestructiveAdmissions(a *destructive.Admissions) { s.destructiveAdmissions = a }

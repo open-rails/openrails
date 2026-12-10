@@ -23,9 +23,8 @@ import (
 	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/controls"
-	btcust "github.com/open-rails/openrails/internal/custodians/basistheory"
+	"github.com/open-rails/openrails/internal/custodians/basistheory"
 	internalengine "github.com/open-rails/openrails/internal/engine"
-	"github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/solana/recurring"
@@ -293,7 +292,7 @@ func TestReadonlyGates(t *testing.T) {
 		t.Cleanup(server.Close)
 		postures := controls.View{DB: worldDB(t, w)}
 		client := func(id billing.MerchantID) *basistheory.Client {
-			c, err := btcust.Client(t.Context(), postures, id, basistheory.Config{APIKey: "key_test_critical", BaseURL: server.URL})
+			c, err := basistheory.ClientForMerchant(t.Context(), postures, id, basistheory.Config{APIKey: "key_test_critical", BaseURL: server.URL})
 			require.NoError(t, err)
 			return c
 		}
@@ -301,7 +300,7 @@ func TestReadonlyGates(t *testing.T) {
 		require.True(t, readonly.ReadOnly(), "the client of a readonly merchant is readonly")
 		_, err := readonly.UpdateCard(t.Context(), "tok_critical", "readonly-update")
 		require.ErrorIs(t, err, basistheory.ErrProviderReadOnly)
-		unnamed, err := btcust.Client(t.Context(), postures, billing.MerchantID{}, basistheory.Config{APIKey: "key_test_critical", BaseURL: server.URL})
+		unnamed, err := basistheory.ClientForMerchant(t.Context(), postures, billing.MerchantID{}, basistheory.Config{APIKey: "key_test_critical", BaseURL: server.URL})
 		require.NoError(t, err)
 		require.True(t, unnamed.ReadOnly(), "a client for no merchant writes nothing")
 		mu.Lock()

@@ -62,7 +62,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/messages"
 	"github.com/open-rails/openrails/internal/modules/metrics"
 	"github.com/open-rails/openrails/internal/modules/payments"
-	"github.com/open-rails/openrails/internal/modules/productaccess"
 	solanamodule "github.com/open-rails/openrails/internal/modules/solana"
 	"github.com/open-rails/openrails/internal/modules/solana/recurring"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -173,9 +172,8 @@ type Runtime struct {
 	// NoticeChannels are where each merchant's customer notices go.
 	NoticeChannels *notificationinbox.Channels
 
-	EntitlementService   *entitlements.EntitlementService
-	ProductAccessService *productaccess.Service
-	LedgerService        *ledger.Service
+	EntitlementService *entitlements.EntitlementService
+	LedgerService      *ledger.Service
 	// MetricsService is the merchant analytics query engine.
 	MetricsService *metrics.Service
 	// Disputes records disputes and fraud warnings and evaluates the card

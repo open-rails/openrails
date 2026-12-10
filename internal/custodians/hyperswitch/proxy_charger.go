@@ -6,7 +6,6 @@ import (
 	"net/url"
 	"strings"
 
-	provider "github.com/open-rails/openrails/internal/integrations/hyperswitch"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 )
@@ -15,9 +14,9 @@ import (
 // pinned NMI form proxy. The engine sees only opaque card handles; the
 // custodian supplies PAN and expiry from the same vaulted card.
 type Charger struct {
-	Client      *provider.Client
+	Client      *Client
 	Destination string
-	SecurityKey provider.Secret
+	SecurityKey Secret
 	// Posture is the credential's verified NMI identity; nil refuses charges.
 	Posture *nmi.NMIClient
 }
@@ -85,7 +84,7 @@ func (c *Charger) charge(ctx context.Context, req charge.Request) (charge.Result
 		return charge.Result{}, nil, errors.Join(charge.ErrNotDispatched, err)
 	}
 	if method.ID != req.Instrument.MethodRef {
-		return charge.Result{}, nil, errors.Join(charge.ErrNotDispatched, provider.ErrBinding)
+		return charge.Result{}, nil, errors.Join(charge.ErrNotDispatched, ErrBinding)
 	}
 	if err := c.Posture.RequireArmedFor(ctx, c.Destination, string(c.SecurityKey)); err != nil {
 		return charge.Result{}, nil, errors.Join(charge.ErrNotDispatched, err)
@@ -97,21 +96,21 @@ func (c *Charger) charge(ctx context.Context, req charge.Request) (charge.Result
 	response, err := c.Client.ProxyNMI(ctx, c.Destination, req.Instrument.MethodRef, form)
 	done(err)
 	if err != nil {
-		if errors.Is(err, provider.ErrNotDispatched) || errors.Is(err, nmi.ErrNotDispatched) {
+		if errors.Is(err, ErrNotDispatched) || errors.Is(err, nmi.ErrNotDispatched) {
 			return charge.Result{}, nil, errors.Join(charge.ErrNotDispatched, err)
 		}
 		if errors.Is(err, nmi.ErrSaleRefused) {
 			return charge.Result{}, nil, err
 		}
 		if nmi.RequiresVerification(err) {
-			return charge.Result{}, nil, provider.ErrUnknown
+			return charge.Result{}, nil, ErrUnknown
 		}
 		var refusal *nmi.CustomerVaultError
 		if !errors.As(err, &refusal) {
 			return charge.Result{}, nil, err
 		}
 		if !nmi.IsHardDecline(refusal.ResponseCode) {
-			return charge.Result{}, nil, provider.ErrUnknown
+			return charge.Result{}, nil, ErrUnknown
 		}
 		code := nmi.FailureCode(refusal)
 		message := "The payment provider refused the charge"
@@ -124,7 +123,7 @@ func (c *Charger) charge(ctx context.Context, req charge.Request) (charge.Result
 	return result, nil, nil
 }
 
-func saleForm(ctx context.Context, req charge.Request, key provider.Secret, account *nmi.NMIClient) (map[string]provider.Secret, error) {
+func saleForm(ctx context.Context, req charge.Request, key Secret, account *nmi.NMIClient) (map[string]Secret, error) {
 	if req.AmountMinor <= 0 || req.OrderRef == "" || len(req.OrderRef) > 50 || strings.TrimSpace(req.OrderRef) != req.OrderRef {
 		return nil, errors.New("HyperSwitch charge requires a positive amount and exact operation reference")
 	}
@@ -153,9 +152,9 @@ func saleForm(ctx context.Context, req charge.Request, key provider.Secret, acco
 	nmi.ApplyCustomerAddress(ctx, fields, sc)
 	nmi.SettleOnlyInFull(fields)
 	account.TagBook(ctx, fields)
-	form := make(map[string]provider.Secret, len(fields))
+	form := make(map[string]Secret, len(fields))
 	for key, values := range fields {
-		form[key] = provider.Secret(values[0])
+		form[key] = Secret(values[0])
 	}
 	return form, nil
 }

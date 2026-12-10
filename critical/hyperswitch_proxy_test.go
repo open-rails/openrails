@@ -18,8 +18,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
-	hscharge "github.com/open-rails/openrails/internal/custodians/hyperswitch"
-	"github.com/open-rails/openrails/internal/integrations/hyperswitch"
+	"github.com/open-rails/openrails/internal/custodians/hyperswitch"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 )
@@ -103,10 +102,10 @@ func TestHyperSwitchProxy(t *testing.T) {
 		require.NoError(t, err)
 		gateway.UseTransport(a.deps.NMITransport)
 		require.NoError(t, nmi.CheckEnvironmentArm(t.Context(), gateway))
-		custody, err := hyperswitch.New(hyperswitch.Config{BaseURL: hyperSwitchProxy(t, a.deps.NMITransport, gateway.DirectPostURL).URL,
+		custody, err := hyperswitch.NewClient(hyperswitch.Config{BaseURL: hyperSwitchProxy(t, a.deps.NMITransport, gateway.DirectPostURL).URL,
 			MerchantID: "merchant_critical", ProfileID: "pro_critical", APIKey: "snd_critical_private"})
 		require.NoError(t, err)
-		charger := &hscharge.Charger{Client: custody, Destination: gateway.DirectPostURL, SecurityKey: hyperswitch.Secret(gateway.SecurityKey), Posture: gateway}
+		charger := &hyperswitch.Charger{Client: custody, Destination: gateway.DirectPostURL, SecurityKey: hyperswitch.Secret(gateway.SecurityKey), Posture: gateway}
 
 		result, err := charger.Charge(t.Context(), charge.Request{Instrument: charge.Instrument{Rail: "nmi", CustomerRef: "cus_critical", MethodRef: "pm_critical"},
 			AmountMinor: 1000, Currency: "USD", OrderRef: "critical-hyperswitch-sale", Context: charge.Context{Initiator: charge.InitiatorCustomer, Agreement: charge.AgreementUnscheduled}})

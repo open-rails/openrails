@@ -16,7 +16,7 @@ import (
 //     (internal/app, internal/merchantbootstrap), critical integration suites,
 //     tests, and the adapter package itself.
 //  2. Vendor integration clients under internal/integrations/<vendor> (nmi,
-//     stripeapi, ccbill, basistheory, hyperswitch, solana) are imported only by
+//     stripeapi, ccbill, solana) are imported only by
 //     their owning adapter/mock packages (and explicit documented NMI-proxy and
 //     Vault-Transit edges), composition roots, critical integration suites,
 //     tests, and the integration package itself.
@@ -53,7 +53,6 @@ var vendorIntegrationOwners = map[string][]string{
 		// HyperSwitch forwards NMI Direct Post form charges through its
 		// pinned NMI proxy contract and parses sanitized NMI proxy responses.
 		"internal/custodians/hyperswitch",
-		"internal/integrations/hyperswitch",
 	},
 	"stripeapi": {
 		"internal/rails/stripe",
@@ -62,12 +61,6 @@ var vendorIntegrationOwners = map[string][]string{
 	"ccbill": {
 		"internal/rails/ccbill",
 		"internal/ccbillmock",
-	},
-	"basistheory": {
-		"internal/custodians/basistheory",
-	},
-	"hyperswitch": {
-		"internal/custodians/hyperswitch",
 	},
 	"solana": {
 		"internal/rails/solana",

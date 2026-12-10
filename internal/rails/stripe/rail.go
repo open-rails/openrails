@@ -14,9 +14,9 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/holds"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/psphold"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/rails"
 )
@@ -117,7 +117,7 @@ func (r *Rail) ProbeWrites(string) bool { return false }
 func (r *Rail) VerifyPosture(ctx context.Context, target rails.PSPTarget) (rails.PostureResult, error) {
 	secret, err := r.pspSecret(ctx, target, "secret_key")
 	if errors.Is(err, merchants.ErrSecretNotFound) && target.Declared {
-		err = psphold.Missing(target.MerchantID.UUID(), target.ID, target.Key, string(target.Rail), "secret_key")
+		err = holds.PSPMissing(target.MerchantID.UUID(), target.ID, target.Key, string(target.Rail), "secret_key")
 	}
 	if err != nil {
 		return rails.PostureResult{CredentialsUnavailable: true}, err
