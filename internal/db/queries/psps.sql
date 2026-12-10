@@ -2,6 +2,22 @@
 -- (settings, credentials, archived) is its document in a file or Vault; a row
 -- holds the identity history points at and what OpenRails discovers.
 
+-- name: SetPSPLivePostureProof :exec
+UPDATE billing.psps SET live_posture_proof = sqlc.arg(digest)::text
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
+
+-- name: ClearPSPLivePostureProof :exec
+UPDATE billing.psps SET live_posture_proof = NULL
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
+  AND live_posture_proof = sqlc.arg(digest)::text;
+
+-- name: HasPSPLivePostureProof :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.psps
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
+      AND live_posture_proof = sqlc.arg(digest)::text
+);
+
 -- name: RegisterPSP :one
 -- Records a PSP document's identity under its natural-key id, current under
 -- the document's key, with its declared environment: every non-live

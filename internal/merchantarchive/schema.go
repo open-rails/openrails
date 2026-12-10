@@ -78,6 +78,7 @@ var omittedColumns = map[string][]string{
 		"webhook_digest",
 		"credential_fingerprint",
 		"credential_duplicate_at",
+		"live_posture_proof",
 	},
 	// Optimistic concurrency counter starts fresh at the destination.
 	"subscriptions": {

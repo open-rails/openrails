@@ -44,6 +44,23 @@ func (q *Queries) ClearPSPCredentialFingerprint(ctx context.Context, arg ClearPS
 	return err
 }
 
+const clearPSPLivePostureProof = `-- name: ClearPSPLivePostureProof :exec
+UPDATE billing.psps SET live_posture_proof = NULL
+WHERE merchant_id = $1::uuid AND id = $2::uuid
+  AND live_posture_proof = $3::text
+`
+
+type ClearPSPLivePostureProofParams struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+	Digest     string
+}
+
+func (q *Queries) ClearPSPLivePostureProof(ctx context.Context, arg ClearPSPLivePostureProofParams) error {
+	_, err := q.db.Exec(ctx, clearPSPLivePostureProof, arg.MerchantID, arg.ID, arg.Digest)
+	return err
+}
+
 const countPSPOpenObligations = `-- name: CountPSPOpenObligations :many
 SELECT psp.id AS psp_id,
        ((SELECT count(*) FROM billing.subscriptions sub
@@ -201,7 +218,7 @@ func (q *Queries) DeleteProviderSchedulesForPSP(ctx context.Context, arg DeleteP
 }
 
 const getPSP = `-- name: GetPSP :one
-SELECT id, merchant_id, key, rail, environment, account_id, credentials_validated_at, webhook_endpoint_id, created_at, updated_at, credential_fingerprint, credential_duplicate_at, superseded_at, live, webhook_digest FROM billing.psps
+SELECT id, merchant_id, key, rail, environment, account_id, credentials_validated_at, webhook_endpoint_id, created_at, updated_at, credential_fingerprint, credential_duplicate_at, superseded_at, live, webhook_digest, live_posture_proof FROM billing.psps
 WHERE psps.merchant_id = $2::uuid AND id = $1
 `
 
@@ -229,12 +246,13 @@ func (q *Queries) GetPSP(ctx context.Context, arg GetPSPParams) (BillingPsp, err
 		&i.SupersededAt,
 		&i.Live,
 		&i.WebhookDigest,
+		&i.LivePostureProof,
 	)
 	return i, err
 }
 
 const getPSPForCutoverWrite = `-- name: GetPSPForCutoverWrite :one
-SELECT id, merchant_id, key, rail, environment, account_id, credentials_validated_at, webhook_endpoint_id, created_at, updated_at, credential_fingerprint, credential_duplicate_at, superseded_at, live, webhook_digest FROM billing.psps
+SELECT id, merchant_id, key, rail, environment, account_id, credentials_validated_at, webhook_endpoint_id, created_at, updated_at, credential_fingerprint, credential_duplicate_at, superseded_at, live, webhook_digest, live_posture_proof FROM billing.psps
 WHERE id = $1::uuid AND merchant_id = $2::uuid
 FOR SHARE
 `
@@ -263,8 +281,30 @@ func (q *Queries) GetPSPForCutoverWrite(ctx context.Context, arg GetPSPForCutove
 		&i.SupersededAt,
 		&i.Live,
 		&i.WebhookDigest,
+		&i.LivePostureProof,
 	)
 	return i, err
+}
+
+const hasPSPLivePostureProof = `-- name: HasPSPLivePostureProof :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.psps
+    WHERE merchant_id = $1::uuid AND id = $2::uuid
+      AND live_posture_proof = $3::text
+)
+`
+
+type HasPSPLivePostureProofParams struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+	Digest     string
+}
+
+func (q *Queries) HasPSPLivePostureProof(ctx context.Context, arg HasPSPLivePostureProofParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasPSPLivePostureProof, arg.MerchantID, arg.ID, arg.Digest)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const listPSPWebhookDigests = `-- name: ListPSPWebhookDigests :many
@@ -367,7 +407,7 @@ func (q *Queries) ListPSPsDeletable(ctx context.Context, arg ListPSPsDeletablePa
 }
 
 const listPSPsForMerchant = `-- name: ListPSPsForMerchant :many
-SELECT id, merchant_id, key, rail, environment, account_id, credentials_validated_at, webhook_endpoint_id, created_at, updated_at, credential_fingerprint, credential_duplicate_at, superseded_at, live, webhook_digest FROM billing.psps
+SELECT id, merchant_id, key, rail, environment, account_id, credentials_validated_at, webhook_endpoint_id, created_at, updated_at, credential_fingerprint, credential_duplicate_at, superseded_at, live, webhook_digest, live_posture_proof FROM billing.psps
 WHERE merchant_id = $1::uuid
 ORDER BY created_at, id
 `
@@ -399,6 +439,7 @@ func (q *Queries) ListPSPsForMerchant(ctx context.Context, merchantID uuid.UUID)
 			&i.SupersededAt,
 			&i.Live,
 			&i.WebhookDigest,
+			&i.LivePostureProof,
 		); err != nil {
 			return nil, err
 		}
@@ -552,7 +593,6 @@ func (q *Queries) PSPHeldBilling(ctx context.Context, arg PSPHeldBillingParams) 
 }
 
 const registerPSP = `-- name: RegisterPSP :one
-
 INSERT INTO billing.psps (id, merchant_id, key, rail, environment, account_id)
 VALUES ($1::uuid, $2::uuid, $3::text,
         lower($4::text), $5::text, $6::text)
@@ -563,7 +603,7 @@ ON CONFLICT (rail, live, account_id) DO UPDATE SET
     updated_at = now()
 WHERE billing.psps.merchant_id = EXCLUDED.merchant_id
   AND (billing.psps.rail <> 'solana' OR billing.psps.environment = EXCLUDED.environment)
-RETURNING id, merchant_id, key, rail, environment, account_id, credentials_validated_at, webhook_endpoint_id, created_at, updated_at, credential_fingerprint, credential_duplicate_at, superseded_at, live, webhook_digest
+RETURNING id, merchant_id, key, rail, environment, account_id, credentials_validated_at, webhook_endpoint_id, created_at, updated_at, credential_fingerprint, credential_duplicate_at, superseded_at, live, webhook_digest, live_posture_proof
 `
 
 type RegisterPSPParams struct {
@@ -575,9 +615,6 @@ type RegisterPSPParams struct {
 	AccountID   string
 }
 
-// billing.psps: merchant-scoped PSP identities. A PSP's configuration
-// (settings, credentials, archived) is its document in a file or Vault; a row
-// holds the identity history points at and what OpenRails discovers.
 // Records a PSP document's identity under its natural-key id, current under
 // the document's key, with its declared environment: every non-live
 // environment is one money class, so a declaration moving between them
@@ -610,6 +647,7 @@ func (q *Queries) RegisterPSP(ctx context.Context, arg RegisterPSPParams) (Billi
 		&i.SupersededAt,
 		&i.Live,
 		&i.WebhookDigest,
+		&i.LivePostureProof,
 	)
 	return i, err
 }
@@ -706,6 +744,26 @@ type SetPSPCredentialsValidatedParams struct {
 // immediately while leaving stale_since, read_at, and caught_up_at untouched.
 func (q *Queries) SetPSPCredentialsValidated(ctx context.Context, arg SetPSPCredentialsValidatedParams) error {
 	_, err := q.db.Exec(ctx, setPSPCredentialsValidated, arg.ValidatedAt, arg.MerchantID, arg.ID)
+	return err
+}
+
+const setPSPLivePostureProof = `-- name: SetPSPLivePostureProof :exec
+
+UPDATE billing.psps SET live_posture_proof = $1::text
+WHERE merchant_id = $2::uuid AND id = $3::uuid
+`
+
+type SetPSPLivePostureProofParams struct {
+	Digest     string
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// billing.psps: merchant-scoped PSP identities. A PSP's configuration
+// (settings, credentials, archived) is its document in a file or Vault; a row
+// holds the identity history points at and what OpenRails discovers.
+func (q *Queries) SetPSPLivePostureProof(ctx context.Context, arg SetPSPLivePostureProofParams) error {
+	_, err := q.db.Exec(ctx, setPSPLivePostureProof, arg.Digest, arg.MerchantID, arg.ID)
 	return err
 }
 

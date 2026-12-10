@@ -379,7 +379,7 @@ func (q *Queries) ExtendWaitingCollection(ctx context.Context, arg ExtendWaiting
 }
 
 const getCardCaptureAccountsForShare = `-- name: GetCardCaptureAccountsForShare :one
-SELECT p.id, p.merchant_id, p.key, p.rail, p.environment, p.account_id, p.credentials_validated_at, p.webhook_endpoint_id, p.created_at, p.updated_at, p.credential_fingerprint, p.credential_duplicate_at, p.superseded_at, p.live, p.webhook_digest,c.id, c.merchant_id, c.psp_id, c.key, c.kind, c.environment, c.account_id, c.created_at, c.updated_at FROM billing.psps p
+SELECT p.id, p.merchant_id, p.key, p.rail, p.environment, p.account_id, p.credentials_validated_at, p.webhook_endpoint_id, p.created_at, p.updated_at, p.credential_fingerprint, p.credential_duplicate_at, p.superseded_at, p.live, p.webhook_digest, p.live_posture_proof,c.id, c.merchant_id, c.psp_id, c.key, c.kind, c.environment, c.account_id, c.created_at, c.updated_at FROM billing.psps p
 JOIN billing.card_vaults c ON c.merchant_id=p.merchant_id AND c.id=$1::uuid
 WHERE p.merchant_id=$2::uuid AND p.id=$3::uuid
 FOR SHARE OF p,c
@@ -417,6 +417,7 @@ func (q *Queries) GetCardCaptureAccountsForShare(ctx context.Context, arg GetCar
 		&i.BillingPsp.SupersededAt,
 		&i.BillingPsp.Live,
 		&i.BillingPsp.WebhookDigest,
+		&i.BillingPsp.LivePostureProof,
 		&i.BillingCardVault.ID,
 		&i.BillingCardVault.MerchantID,
 		&i.BillingCardVault.PspID,

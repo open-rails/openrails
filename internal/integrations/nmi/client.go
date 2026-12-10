@@ -53,6 +53,8 @@ type NMIClient struct {
 	// Environment is the PSP's declared environment: live and test use the
 	// regular gateway, sandbox sandbox.nmi.com.
 	Environment string
+	// PostureProofs keeps a live key's proven verdict across restarts.
+	PostureProofs PostureProofs
 	// ReadOnly blocks every mutation, classic and v5 non-GET, with
 	// ErrProviderReadOnly; reads stay available.
 	ReadOnly bool

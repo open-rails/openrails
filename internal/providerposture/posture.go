@@ -14,6 +14,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
@@ -92,6 +93,13 @@ func (k Key) expected() Verdict {
 
 func (k Key) String() string {
 	return fmt.Sprintf("%s account %q merchant %s psp %s endpoint %s", k.Rail, k.AccountID, k.MerchantID, k.PSPID, k.Endpoint)
+}
+
+// Digest identifies the exact key without storing its fields.
+func (k Key) Digest() string {
+	sum := Fingerprint(k.Rail, string(k.MerchantID[:]), string(k.PSPID[:]), k.AccountID,
+		k.Endpoint, string(k.Credential[:]), string([]byte{byte(k.Expect)}))
+	return hex.EncodeToString(sum[:])
 }
 
 // Fingerprint hashes credential material without retaining it.

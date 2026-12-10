@@ -5,6 +5,7 @@ sql:
     schema:
       - "internal/migrate/postgres/0001_schema.up.sql"
       - "internal/migrate/postgres/0002_ccbill_account_consolidation.up.sql"
+      - "internal/migrate/postgres/0003_psp_live_posture_proof.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:
