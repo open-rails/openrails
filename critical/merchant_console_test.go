@@ -711,8 +711,7 @@ func TestMerchantConsoleActions(t *testing.T) {
 		require.Equal(t, billing.IncidentActionSkipped, again.Outcome, "approved again it sends nothing")
 		require.NotNil(t, again.Detail)
 		require.Contains(t, *again.Detail, undone.String())
-		refunded := refundedCents(w.p.core, w.secondSales)
-		require.Equal(t, int64(1000), refunded[0]+refunded[1], "nothing more is refunded")
+		require.Equal(t, []int64{0, 0}, refundedCents(w.p.core, w.secondSales), "nothing more is refunded")
 
 		counts := consoleBrowser(t, w.a, map[string]any{"tokens": map[string]string{"staff": consoleOperator(t, w.a, billing.MerchantCustomerManage)},
 			"incident": found[0].ID.String(), "record": records[0].Key, "failed": undone.String()},

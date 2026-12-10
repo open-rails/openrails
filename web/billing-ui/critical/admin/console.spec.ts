@@ -1587,6 +1587,7 @@ test("console-subscriptions-name-product-amount-and-state", async ({
     "Started",
     "Period ends",
     "Billed by",
+    "Sync",
   ])
   await expect(row(fx.unpriced)).toContainText("NMI membership")
   await expect(row(fx.unpriced)).toContainText("Amount pending provider read")
@@ -1846,7 +1847,7 @@ test("console-incident-records-cancel-and-refund-or-dismiss-one-by-one-and-retry
   ).toHaveText("$10.00")
   // It offers the one action its recommendation names.
   await expect(
-    approve.getByRole("button", { name: "Cancel and refund" })
+    approve.getByRole("button", { name: "Cancel, delete schedule & refund" })
   ).toBeVisible()
   await expect(
     approve.getByRole("button", { name: "Refund the charge" })
@@ -1865,21 +1866,28 @@ test("console-incident-records-cancel-and-refund-or-dismiss-one-by-one-and-retry
   // Cancel and refund says what it does, shows the record with what it
   // refunds, and that a read-only merchant holds its writes; the record then
   // names who approved it until its refunds run, and can still be dismissed.
-  await approve.getByRole("button", { name: "Cancel and refund" }).click()
+  await approve
+    .getByRole("button", { name: "Cancel, delete schedule & refund" })
+    .click()
   const confirm = page.getByRole("dialog")
-  await expect(confirm).toContainText("refunds what it charged")
+  await expect(confirm).toContainText("refunds its most recent charge")
   await expect(confirm.getByTestId("action-record")).toContainText("$10.00")
   await expect(confirm.getByTestId("writes-note")).toContainText("read-only")
   await confirm.getByRole("textbox").fill("billed twice")
   await confirm
-    .getByRole("button", { name: "Cancel and refund", exact: true })
+    .getByRole("button", {
+      name: "Cancel, delete schedule & refund",
+      exact: true,
+    })
     .click()
-  await expect(page.getByText("Cancel and refund: 1 queued")).toBeVisible()
+  await expect(
+    page.getByText("Cancel, delete schedule & refund: 1 queued")
+  ).toBeVisible()
   await expect(approve.locator('[data-item-state="approved"]')).toContainText(
-    "Cancel and refund approved by"
+    "Cancel, delete schedule & refund approved by"
   )
   await expect(
-    approve.getByRole("button", { name: "Cancel and refund" })
+    approve.getByRole("button", { name: "Cancel, delete schedule & refund" })
   ).toHaveCount(0)
   await expect(approve.getByRole("button", { name: "Dismiss" })).toBeVisible()
 
@@ -1891,18 +1899,25 @@ test("console-incident-records-cancel-and-refund-or-dismiss-one-by-one-and-retry
     "its work did not complete. Approve it again, or dismiss it."
   )
   await expect(approve.getByRole("button", { name: "Dismiss" })).toBeVisible()
-  await approve.getByRole("button", { name: "Cancel and refund" }).click()
+  await approve
+    .getByRole("button", { name: "Cancel, delete schedule & refund" })
+    .click()
   const retry = page.getByRole("dialog")
   await retry.getByRole("textbox").fill("billed twice, again")
   await retry
-    .getByRole("button", { name: "Cancel and refund", exact: true })
+    .getByRole("button", {
+      name: "Cancel, delete schedule & refund",
+      exact: true,
+    })
     .click()
-  await expect(page.getByText("Cancel and refund: 1 queued")).toBeVisible()
+  await expect(
+    page.getByText("Cancel, delete schedule & refund: 1 queued")
+  ).toBeVisible()
   await expect(approve.locator('[data-item-state="approved"]')).toContainText(
     "it clears once its operations have run"
   )
   await expect(
-    approve.getByRole("button", { name: "Cancel and refund" })
+    approve.getByRole("button", { name: "Cancel, delete schedule & refund" })
   ).toHaveCount(0)
 })
 
@@ -1925,7 +1940,7 @@ test("console-incident-record-partly-done-names-what-did-not-succeed-and-is-dism
   )
   await expect(record.getByTestId("failed-operations")).toContainText(fx.failed)
   await expect(
-    record.getByRole("button", { name: "Cancel and refund" })
+    record.getByRole("button", { name: "Cancel, delete schedule & refund" })
   ).toHaveCount(0)
   await record.getByRole("button", { name: "Dismiss" }).click()
   const why = page.getByRole("dialog")
@@ -1949,7 +1964,7 @@ test("console-incident-record-actions-need-their-own-permission", async ({
   ).toBeVisible()
   await expect(record.getByRole("button", { name: "Dismiss" })).toBeVisible()
   await expect(
-    record.getByRole("button", { name: "Cancel and refund" })
+    record.getByRole("button", { name: "Cancel, delete schedule & refund" })
   ).toHaveCount(0)
   // Read-only staff see the record and no action.
   await open(page, `/ops/incidents/${fx.incident}`, "reader")
