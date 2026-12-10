@@ -1,4 +1,4 @@
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
+import { useAdminUI } from "#orba/ui-context"
 import { useAdminServices } from "#orba/context"
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
@@ -28,10 +28,7 @@ import {
 import { Input } from "#orba/components/ui/input"
 import { Label } from "#orba/components/ui/label"
 import { useConfirm } from "#orba/lib/confirm"
-import {
-  useCatalogAdminUpdates,
-  useCatalogArea,
-} from "#orba/lib/capabilities"
+import { useCatalogAdminUpdates, useCatalogArea } from "#orba/lib/capabilities"
 import { useCursorPages, useUrlCursor } from "#orba/lib/cursor-pages"
 import { DIALOG_FORM } from "#orba/lib/dialog-width"
 import { errorText } from "#orba/lib/error-text"
@@ -66,8 +63,7 @@ function parsePercentToBps(input: string): number | null {
   const trimmed = input.trim()
   const match = /^(\d{1,3})(?:\.(\d{1,2}))?$/.exec(trimmed)
   if (!match) return null
-  const bps =
-    Number(match[1]) * 100 + Number((match[2] ?? "").padEnd(2, "0"))
+  const bps = Number(match[1]) * 100 + Number((match[2] ?? "").padEnd(2, "0"))
   return bps >= 1 && bps <= 10000 ? bps : null
 }
 
@@ -133,7 +129,7 @@ export function DiscountsPage() {
 function DiscountsView() {
   const { adminQueries, adminMutations, toast, toastApiError } =
     useAdminServices()
-  const { text, id: adminId } = useAdminUI()
+  const { id: adminId } = useAdminUI()
   const canUpdate = useCatalogAdminUpdates()
   const confirm = useConfirm()
   const queryClient = useQueryClient()
@@ -145,18 +141,15 @@ function DiscountsView() {
 
   const paging = useUrlCursor(25, "discounts")
   const discountsQuery = useQuery(
-    adminQueries.discounts(
-      status ? { status } : {},
-      paging.size,
-      paging.cursor
-    )
+    adminQueries.discounts(status ? { status } : {}, paging.size, paging.cursor)
   )
 
   const [selectedDiscount, setSelectedDiscount] =
     React.useState<Discount | null>(null)
   const [createOpen, setCreateOpen] = React.useState(false)
-  const [editingDiscount, setEditingDiscount] =
-    React.useState<Discount | null>(null)
+  const [editingDiscount, setEditingDiscount] = React.useState<Discount | null>(
+    null
+  )
 
   const updateDiscount = useMutation(adminMutations.updateDiscount(queryClient))
 
@@ -195,12 +188,12 @@ function DiscountsView() {
               <span className="font-medium">{d.name}</span>
               {d.first_time_only && (
                 <Badge variant="outline" className="text-[11px]">
-                  <AdminMessage id="First-time only" />
+                  First-time only
                 </Badge>
               )}
               {selected && (
                 <Badge variant="secondary" className="text-[11px]">
-                  <AdminMessage id="Selected" />
+                  Selected
                 </Badge>
               )}
             </div>
@@ -222,7 +215,8 @@ function DiscountsView() {
             </span>
             {d.min_subtotal && d.min_subtotal_currency && (
               <span className="text-xs text-muted-foreground">
-                Min {formatNativeAmount(d.min_subtotal, d.min_subtotal_currency)}
+                Min{" "}
+                {formatNativeAmount(d.min_subtotal, d.min_subtotal_currency)}
               </span>
             )}
           </div>
@@ -267,7 +261,7 @@ function DiscountsView() {
               variant={isSelected ? "secondary" : "outline"}
               onClick={() => setSelectedDiscount(isSelected ? null : d)}
             >
-              <AdminMessage id="Promo codes" />
+              Promo codes
             </Button>
             {canUpdate && (
               <>
@@ -277,7 +271,7 @@ function DiscountsView() {
                   variant="outline"
                   onClick={() => setEditingDiscount(d)}
                 >
-                  <AdminMessage id="Edit" />
+                  Edit
                 </Button>
                 {d.status === "active" && (
                   <Button
@@ -287,7 +281,7 @@ function DiscountsView() {
                     disabled={updateDiscount.isPending}
                     onClick={() => void handleArchive(d)}
                   >
-                    <AdminMessage id="Archive" />
+                    Archive
                   </Button>
                 )}
               </>
@@ -302,25 +296,22 @@ function DiscountsView() {
     <div className="flex flex-col gap-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight">
-            <AdminMessage id="Discounts" />
-          </h1>
+          <h1 className="text-2xl font-semibold tracking-tight">Discounts</h1>
           <p className="text-sm text-muted-foreground">
-            <AdminMessage id="Reusable percentage, fixed-amount, and free-shipping discounts and campaign offer codes." />
+            Reusable percentage, fixed-amount, and free-shipping discounts and
+            campaign offer codes.
           </p>
         </div>
         {canUpdate && (
           <Button type="button" onClick={() => setCreateOpen(true)}>
-            <AdminMessage id="Create discount" />
+            Create discount
           </Button>
         )}
       </div>
 
       <div className="flex flex-wrap items-end gap-3">
         <div className="grid gap-1.5">
-          <Label htmlFor={adminId("discount-status-filter")}>
-            <AdminMessage id="Status" />
-          </Label>
+          <Label htmlFor={adminId("discount-status-filter")}>Status</Label>
           <select
             id={adminId("discount-status-filter")}
             className="h-9 rounded-md border bg-background px-2 text-sm"
@@ -333,9 +324,9 @@ function DiscountsView() {
               setParams(p, { replace: true, state: { cursors: {} } })
             }}
           >
-            <option value="">{text("All statuses")}</option>
-            <option value="active">{text("Active")}</option>
-            <option value="archived">{text("Archived")}</option>
+            <option value="">All statuses</option>
+            <option value="active">Active</option>
+            <option value="archived">Archived</option>
           </select>
         </div>
       </div>
@@ -397,7 +388,7 @@ function PromoCodesPanel({
 }) {
   const { adminQueries, adminMutations, toast, toastApiError } =
     useAdminServices()
-  const { text, id: adminId } = useAdminUI()
+  const { id: adminId } = useAdminUI()
   const queryClient = useQueryClient()
 
   const [codeStatus, setCodeStatus] = React.useState<CodeStatusFilter>("")
@@ -476,9 +467,7 @@ function PromoCodesPanel({
             {shortId(row.original.customer_id, 14)}
           </Link>
         ) : (
-          <span className="text-muted-foreground">
-            <AdminMessage id="Any customer" />
-          </span>
+          <span className="text-muted-foreground">Any customer</span>
         ),
     },
     {
@@ -516,7 +505,7 @@ function PromoCodesPanel({
                     variant="outline"
                     onClick={() => setEditingCode(code)}
                   >
-                    <AdminMessage id="Edit" />
+                    Edit
                   </Button>
                   <Button
                     type="button"
@@ -525,9 +514,7 @@ function PromoCodesPanel({
                     disabled={updateCode.isPending}
                     onClick={() => void handleToggleCodeStatus(code)}
                   >
-                    <AdminMessage
-                      id={code.status === "active" ? "Deactivate" : "Activate"}
-                    />
+                    {code.status === "active" ? "Deactivate" : "Activate"}
                   </Button>
                 </div>
               )
@@ -543,11 +530,11 @@ function PromoCodesPanel({
         <div className="grid gap-1">
           <CardTitle>
             {selectedDiscount
-              ? `${text("Promo codes")} · ${selectedDiscount.name}`
-              : text("Promo codes")}
+              ? `Promo codes · ${selectedDiscount.name}`
+              : "Promo codes"}
           </CardTitle>
           <CardDescription>
-            <AdminMessage id="Customer-facing codes that apply a reusable discount at checkout." />
+            Customer-facing codes that apply a reusable discount at checkout.
           </CardDescription>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -558,7 +545,7 @@ function PromoCodesPanel({
               variant="outline"
               onClick={onClearDiscount}
             >
-              <AdminMessage id="Show all promo codes" />
+              Show all promo codes
             </Button>
           )}
           {canUpdate && (
@@ -567,7 +554,7 @@ function PromoCodesPanel({
               size="sm"
               onClick={() => setCreateCodeOpen(true)}
             >
-              <AdminMessage id="Create promo code" />
+              Create promo code
             </Button>
           )}
         </div>
@@ -581,9 +568,7 @@ function PromoCodesPanel({
           }}
         >
           <div className="grid gap-1.5">
-            <Label htmlFor={adminId("promo-code-status")}>
-              <AdminMessage id="Status" />
-            </Label>
+            <Label htmlFor={adminId("promo-code-status")}>Status</Label>
             <select
               id={adminId("promo-code-status")}
               className="h-9 rounded-md border bg-background px-2 text-sm"
@@ -592,25 +577,23 @@ function PromoCodesPanel({
                 setCodeStatus(e.target.value as CodeStatusFilter)
               }
             >
-              <option value="">{text("All statuses")}</option>
-              <option value="active">{text("Active")}</option>
-              <option value="inactive">{text("Inactive")}</option>
+              <option value="">All statuses</option>
+              <option value="active">Active</option>
+              <option value="inactive">Inactive</option>
             </select>
           </div>
           <div className="grid gap-1.5">
-            <Label htmlFor={adminId("promo-code-search")}>
-              <AdminMessage id="Code" />
-            </Label>
+            <Label htmlFor={adminId("promo-code-search")}>Code</Label>
             <Input
               id={adminId("promo-code-search")}
               value={codeSearch}
               onChange={(e) => setCodeSearch(e.target.value)}
-              placeholder={text("Filter by code…")}
+              placeholder="Filter by code…"
               className="w-48"
             />
           </div>
           <Button type="submit" size="sm" variant="outline">
-            <AdminMessage id="Apply filters" />
+            Apply filters
           </Button>
           {(codeStatus || appliedSearch) && (
             <Button
@@ -623,7 +606,7 @@ function PromoCodesPanel({
                 setAppliedSearch("")
               }}
             >
-              <AdminMessage id="Clear filters" />
+              Clear filters
             </Button>
           )}
         </form>
@@ -678,7 +661,7 @@ function CreateDiscountDialog({
   onOpenChange: (open: boolean) => void
 }) {
   const { adminMutations, toast } = useAdminServices()
-  const { id: adminId, text } = useAdminUI()
+  const { id: adminId } = useAdminUI()
   const queryClient = useQueryClient()
   const mutation = useMutation(adminMutations.createDiscount(queryClient))
 
@@ -843,57 +826,50 @@ function CreateDiscountDialog({
     >
       <DialogContent className={DIALOG_FORM}>
         <DialogHeader>
-          <DialogTitle>
-            <AdminMessage id="Create discount" />
-          </DialogTitle>
+          <DialogTitle>Create discount</DialogTitle>
           <DialogDescription>
-            <AdminMessage id="Financial terms (kind, amount/percent, and duration) are immutable once created." />
+            Financial terms (kind, amount/percent, and duration) are immutable
+            once created.
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={handleSubmit} className="grid gap-4">
           <div className="grid gap-1.5">
-            <Label htmlFor={adminId("create-discount-name")}>
-              <AdminMessage id="Name" />
-            </Label>
+            <Label htmlFor={adminId("create-discount-name")}>Name</Label>
             <Input
               id={adminId("create-discount-name")}
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder={text("Launch 20% off")}
+              placeholder="Launch 20% off"
               required
             />
           </div>
 
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="grid gap-1.5">
-              <Label htmlFor={adminId("create-discount-kind")}>
-                <AdminMessage id="Kind" />
-              </Label>
+              <Label htmlFor={adminId("create-discount-kind")}>Kind</Label>
               <select
                 id={adminId("create-discount-kind")}
                 className="h-9 rounded-md border bg-background px-2 text-sm"
                 value={kind}
                 onChange={(e) => {
                   const nextKind = e.target.value as
-                    | "percent"
-                    | "fixed"
-                    | "free_shipping"
+                    "percent" | "fixed" | "free_shipping"
                   setKind(nextKind)
                   if (nextKind === "free_shipping") {
                     setDuration("once")
                   }
                 }}
               >
-                <option value="percent">{text("Percentage")}</option>
-                <option value="fixed">{text("Fixed amount")}</option>
-                <option value="free_shipping">{text("Free shipping")}</option>
+                <option value="percent">Percentage</option>
+                <option value="fixed">Fixed amount</option>
+                <option value="free_shipping">Free shipping</option>
               </select>
             </div>
 
             {kind === "percent" ? (
               <div className="grid gap-1.5">
                 <Label htmlFor={adminId("create-discount-percent")}>
-                  <AdminMessage id="Percent off (%)" />
+                  Percent off (%)
                 </Label>
                 <Input
                   id={adminId("create-discount-percent")}
@@ -908,7 +884,7 @@ function CreateDiscountDialog({
               <div className="grid grid-cols-[1fr_6rem] gap-2">
                 <div className="grid gap-1.5">
                   <Label htmlFor={adminId("create-discount-amount")}>
-                    <AdminMessage id="Amount" />
+                    Amount
                   </Label>
                   <Input
                     id={adminId("create-discount-amount")}
@@ -921,7 +897,7 @@ function CreateDiscountDialog({
                 </div>
                 <div className="grid gap-1.5">
                   <Label htmlFor={adminId("create-discount-currency")}>
-                    <AdminMessage id="Currency" />
+                    Currency
                   </Label>
                   <select
                     id={adminId("create-discount-currency")}
@@ -939,7 +915,7 @@ function CreateDiscountDialog({
               </div>
             ) : (
               <div className="flex items-end pb-1.5 text-xs text-muted-foreground">
-                <AdminMessage id="Waives shipping charges on eligible shippable checkouts." />
+                Waives shipping charges on eligible shippable checkouts.
               </div>
             )}
           </div>
@@ -947,7 +923,7 @@ function CreateDiscountDialog({
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="grid gap-1.5">
               <Label htmlFor={adminId("create-discount-duration")}>
-                <AdminMessage id="Duration" />
+                Duration
               </Label>
               <select
                 id={adminId("create-discount-duration")}
@@ -960,11 +936,11 @@ function CreateDiscountDialog({
                   )
                 }
               >
-                <option value="once">{text("Once")}</option>
+                <option value="once">Once</option>
                 {kind !== "free_shipping" && (
                   <>
-                    <option value="repeating">{text("Repeating")}</option>
-                    <option value="forever">{text("Forever")}</option>
+                    <option value="repeating">Repeating</option>
+                    <option value="forever">Forever</option>
                   </>
                 )}
               </select>
@@ -972,7 +948,7 @@ function CreateDiscountDialog({
             {duration === "repeating" && (
               <div className="grid gap-1.5">
                 <Label htmlFor={adminId("create-discount-cycles")}>
-                  <AdminMessage id="Cycles" />
+                  Cycles
                 </Label>
                 <Input
                   id={adminId("create-discount-cycles")}
@@ -990,7 +966,7 @@ function CreateDiscountDialog({
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="grid gap-1.5">
               <Label htmlFor={adminId("create-discount-max")}>
-                <AdminMessage id="Max redemptions (optional)" />
+                Max redemptions (optional)
               </Label>
               <Input
                 id={adminId("create-discount-max")}
@@ -999,12 +975,12 @@ function CreateDiscountDialog({
                 step={1}
                 value={maxRedemptions}
                 onChange={(e) => setMaxRedemptions(e.target.value)}
-                placeholder={text("Unlimited")}
+                placeholder="Unlimited"
               />
             </div>
             <div className="grid gap-1.5">
               <Label htmlFor={adminId("create-discount-max-per-customer")}>
-                <AdminMessage id="Max per customer (optional)" />
+                Max per customer (optional)
               </Label>
               <Input
                 id={adminId("create-discount-max-per-customer")}
@@ -1013,7 +989,7 @@ function CreateDiscountDialog({
                 step={1}
                 value={maxPerCustomer}
                 onChange={(e) => setMaxPerCustomer(e.target.value)}
-                placeholder={text("Unlimited")}
+                placeholder="Unlimited"
               />
             </div>
           </div>
@@ -1022,7 +998,7 @@ function CreateDiscountDialog({
             <div className="grid grid-cols-[1fr_6rem] gap-2">
               <div className="grid gap-1.5">
                 <Label htmlFor={adminId("create-discount-min-subtotal")}>
-                  <AdminMessage id="Min subtotal (optional)" />
+                  Min subtotal (optional)
                 </Label>
                 <Input
                   id={adminId("create-discount-min-subtotal")}
@@ -1034,7 +1010,7 @@ function CreateDiscountDialog({
               </div>
               <div className="grid gap-1.5">
                 <Label htmlFor={adminId("create-discount-min-currency")}>
-                  <AdminMessage id="Currency" />
+                  Currency
                 </Label>
                 <select
                   id={adminId("create-discount-min-currency")}
@@ -1053,7 +1029,7 @@ function CreateDiscountDialog({
             </div>
             <div className="grid gap-1.5">
               <Label htmlFor={adminId("create-discount-redeem-by")}>
-                <AdminMessage id="Redeem by (optional)" />
+                Redeem by (optional)
               </Label>
               <Input
                 id={adminId("create-discount-redeem-by")}
@@ -1070,7 +1046,7 @@ function CreateDiscountDialog({
               checked={firstTimeOnly}
               onChange={(e) => setFirstTimeOnly(e.target.checked)}
             />
-            <AdminMessage id="First-time customers only" />
+            First-time customers only
           </label>
 
           {error && (
@@ -1089,10 +1065,10 @@ function CreateDiscountDialog({
                 onOpenChange(false)
               }}
             >
-              <AdminMessage id="Cancel" />
+              Cancel
             </Button>
             <Button type="submit" disabled={mutation.isPending}>
-              {mutation.isPending ? text("Saving…") : text("Create discount")}
+              {mutation.isPending ? "Saving…" : "Create discount"}
             </Button>
           </DialogFooter>
         </form>
@@ -1138,7 +1114,7 @@ function EditDiscountDialogContent({
   onClose: () => void
 }) {
   const { adminMutations, toast } = useAdminServices()
-  const { id: adminId, text } = useAdminUI()
+  const { id: adminId } = useAdminUI()
   const queryClient = useQueryClient()
   const mutation = useMutation(adminMutations.updateDiscount(queryClient))
 
@@ -1189,11 +1165,7 @@ function EditDiscountDialogContent({
     }
 
     const maxCustomerChanged = maxPerCustomer.trim() !== initialMaxPerCustomer
-    if (
-      maxCustomerChanged &&
-      initialMaxPerCustomer &&
-      !maxPerCustomer.trim()
-    ) {
+    if (maxCustomerChanged && initialMaxPerCustomer && !maxPerCustomer.trim()) {
       setError(
         "Existing per-customer cap cannot be cleared; enter a positive whole number."
       )
@@ -1253,18 +1225,14 @@ function EditDiscountDialogContent({
   return (
     <DialogContent className={DIALOG_FORM}>
       <DialogHeader>
-        <DialogTitle>
-          <AdminMessage id="Edit discount" />
-        </DialogTitle>
+        <DialogTitle>Edit discount</DialogTitle>
         <DialogDescription>
-          {`${formatDiscountTerms(discount)} · ${formatDuration(discount)}. ${text("Financial terms are immutable.")}`}
+          {`${formatDiscountTerms(discount)} · ${formatDuration(discount)}. Financial terms are immutable.`}
         </DialogDescription>
       </DialogHeader>
       <form onSubmit={handleSubmit} className="grid gap-4">
         <div className="grid gap-1.5">
-          <Label htmlFor={adminId("edit-discount-name")}>
-            <AdminMessage id="Name" />
-          </Label>
+          <Label htmlFor={adminId("edit-discount-name")}>Name</Label>
           <Input
             id={adminId("edit-discount-name")}
             value={name}
@@ -1273,14 +1241,12 @@ function EditDiscountDialogContent({
           />
         </div>
         <div className="grid gap-1.5">
-          <Label htmlFor={adminId("edit-discount-status")}>
-            <AdminMessage id="Status" />
-          </Label>
+          <Label htmlFor={adminId("edit-discount-status")}>Status</Label>
           {discount.status === "archived" ? (
             <div className="flex items-center gap-2 text-sm">
               <StatusBadge status="archived" />
               <span className="text-xs text-muted-foreground">
-                <AdminMessage id="Archived discounts cannot be reactivated." />
+                Archived discounts cannot be reactivated.
               </span>
             </div>
           ) : (
@@ -1292,15 +1258,15 @@ function EditDiscountDialogContent({
                 setStatus(e.target.value as "active" | "archived")
               }
             >
-              <option value="active">{text("Active")}</option>
-              <option value="archived">{text("Archived")}</option>
+              <option value="active">Active</option>
+              <option value="archived">Archived</option>
             </select>
           )}
         </div>
         <div className="grid gap-3 sm:grid-cols-2">
           <div className="grid gap-1.5">
             <Label htmlFor={adminId("edit-discount-max")}>
-              <AdminMessage id="Max redemptions" />
+              Max redemptions
             </Label>
             <Input
               id={adminId("edit-discount-max")}
@@ -1309,12 +1275,12 @@ function EditDiscountDialogContent({
               step={1}
               value={maxRedemptions}
               onChange={(e) => setMaxRedemptions(e.target.value)}
-              placeholder={text("Unlimited")}
+              placeholder="Unlimited"
             />
           </div>
           <div className="grid gap-1.5">
             <Label htmlFor={adminId("edit-discount-max-customer")}>
-              <AdminMessage id="Max per customer" />
+              Max per customer
             </Label>
             <Input
               id={adminId("edit-discount-max-customer")}
@@ -1323,14 +1289,12 @@ function EditDiscountDialogContent({
               step={1}
               value={maxPerCustomer}
               onChange={(e) => setMaxPerCustomer(e.target.value)}
-              placeholder={text("Unlimited")}
+              placeholder="Unlimited"
             />
           </div>
         </div>
         <div className="grid gap-1.5">
-          <Label htmlFor={adminId("edit-discount-redeem-by")}>
-            <AdminMessage id="Redeem by" />
-          </Label>
+          <Label htmlFor={adminId("edit-discount-redeem-by")}>Redeem by</Label>
           <Input
             id={adminId("edit-discount-redeem-by")}
             type="datetime-local"
@@ -1339,7 +1303,8 @@ function EditDiscountDialogContent({
           />
           {(initialMax || initialMaxPerCustomer || initialRedeemBy) && (
             <p className="text-xs text-muted-foreground">
-              <AdminMessage id="Existing caps and expiration dates can be kept or raised, not cleared." />
+              Existing caps and expiration dates can be kept or raised, not
+              cleared.
             </p>
           )}
         </div>
@@ -1355,10 +1320,10 @@ function EditDiscountDialogContent({
             disabled={mutation.isPending}
             onClick={onClose}
           >
-            <AdminMessage id="Cancel" />
+            Cancel
           </Button>
           <Button type="submit" disabled={mutation.isPending}>
-            {mutation.isPending ? text("Saving…") : text("Save changes")}
+            {mutation.isPending ? "Saving…" : "Save changes"}
           </Button>
         </DialogFooter>
       </form>
@@ -1415,7 +1380,7 @@ function CreateDiscountCodeDialogContent({
   onClose: () => void
 }) {
   const { adminQueries, adminMutations, toast } = useAdminServices()
-  const { id: adminId, text } = useAdminUI()
+  const { id: adminId } = useAdminUI()
   const queryClient = useQueryClient()
   const mutation = useMutation(adminMutations.createDiscountCode(queryClient))
 
@@ -1429,8 +1394,7 @@ function CreateDiscountCodeDialogContent({
   }, [activeDiscountsQuery.data?.data, fallbackActiveDiscounts])
 
   const [discountId, setDiscountId] = React.useState(initialDiscountId)
-  const effectiveDiscountId =
-    discountId || activeDiscounts[0]?.id || ""
+  const effectiveDiscountId = discountId || activeDiscounts[0]?.id || ""
   const [code, setCode] = React.useState("")
   const [customerId, setCustomerId] = React.useState("")
   const [maxRedemptions, setMaxRedemptions] = React.useState("")
@@ -1492,18 +1456,14 @@ function CreateDiscountCodeDialogContent({
   return (
     <DialogContent className={DIALOG_FORM}>
       <DialogHeader>
-        <DialogTitle>
-          <AdminMessage id="Create promo code" />
-        </DialogTitle>
+        <DialogTitle>Create promo code</DialogTitle>
         <DialogDescription>
-          <AdminMessage id="Create a customer-facing code pointing to an active discount." />
+          Create a customer-facing code pointing to an active discount.
         </DialogDescription>
       </DialogHeader>
       <form onSubmit={handleSubmit} className="grid gap-4">
         <div className="grid gap-1.5">
-          <Label htmlFor={adminId("create-code-discount")}>
-            <AdminMessage id="Discount" />
-          </Label>
+          <Label htmlFor={adminId("create-code-discount")}>Discount</Label>
           {activeDiscounts.length > 0 ? (
             <select
               id={adminId("create-code-discount")}
@@ -1512,7 +1472,7 @@ function CreateDiscountCodeDialogContent({
               onChange={(e) => setDiscountId(e.target.value)}
               required
             >
-              <option value="">{text("Select a discount…")}</option>
+              <option value="">Select a discount…</option>
               {activeDiscounts.map((d) => (
                 <option key={d.id} value={d.id}>
                   {d.name} ({formatDiscountTerms(d)})
@@ -1531,9 +1491,7 @@ function CreateDiscountCodeDialogContent({
         </div>
 
         <div className="grid gap-1.5">
-          <Label htmlFor={adminId("create-code-value")}>
-            <AdminMessage id="Code" />
-          </Label>
+          <Label htmlFor={adminId("create-code-value")}>Code</Label>
           <Input
             id={adminId("create-code-value")}
             value={code}
@@ -1545,7 +1503,7 @@ function CreateDiscountCodeDialogContent({
 
         <div className="grid gap-1.5">
           <Label htmlFor={adminId("create-code-customer")}>
-            <AdminMessage id="Restrict to customer ID (optional)" />
+            Restrict to customer ID (optional)
           </Label>
           <Input
             id={adminId("create-code-customer")}
@@ -1558,7 +1516,7 @@ function CreateDiscountCodeDialogContent({
         <div className="grid gap-3 sm:grid-cols-2">
           <div className="grid gap-1.5">
             <Label htmlFor={adminId("create-code-max")}>
-              <AdminMessage id="Max redemptions (optional)" />
+              Max redemptions (optional)
             </Label>
             <Input
               id={adminId("create-code-max")}
@@ -1567,12 +1525,12 @@ function CreateDiscountCodeDialogContent({
               step={1}
               value={maxRedemptions}
               onChange={(e) => setMaxRedemptions(e.target.value)}
-              placeholder={text("Unlimited")}
+              placeholder="Unlimited"
             />
           </div>
           <div className="grid gap-1.5">
             <Label htmlFor={adminId("create-code-max-customer")}>
-              <AdminMessage id="Max per customer (optional)" />
+              Max per customer (optional)
             </Label>
             <Input
               id={adminId("create-code-max-customer")}
@@ -1581,14 +1539,14 @@ function CreateDiscountCodeDialogContent({
               step={1}
               value={maxPerCustomer}
               onChange={(e) => setMaxPerCustomer(e.target.value)}
-              placeholder={text("Unlimited")}
+              placeholder="Unlimited"
             />
           </div>
         </div>
 
         <div className="grid gap-1.5">
           <Label htmlFor={adminId("create-code-expires")}>
-            <AdminMessage id="Expires (optional)" />
+            Expires (optional)
           </Label>
           <Input
             id={adminId("create-code-expires")}
@@ -1611,10 +1569,10 @@ function CreateDiscountCodeDialogContent({
             disabled={mutation.isPending}
             onClick={onClose}
           >
-            <AdminMessage id="Cancel" />
+            Cancel
           </Button>
           <Button type="submit" disabled={mutation.isPending}>
-            {mutation.isPending ? text("Saving…") : text("Create promo code")}
+            {mutation.isPending ? "Saving…" : "Create promo code"}
           </Button>
         </DialogFooter>
       </form>
@@ -1659,7 +1617,7 @@ function EditDiscountCodeDialogContent({
   onClose: () => void
 }) {
   const { adminMutations, toast } = useAdminServices()
-  const { id: adminId, text } = useAdminUI()
+  const { id: adminId } = useAdminUI()
   const queryClient = useQueryClient()
   const mutation = useMutation(adminMutations.updateDiscountCode(queryClient))
 
@@ -1701,11 +1659,7 @@ function EditDiscountCodeDialogContent({
     }
 
     const maxCustomerChanged = maxPerCustomer.trim() !== initialMaxPerCustomer
-    if (
-      maxCustomerChanged &&
-      initialMaxPerCustomer &&
-      !maxPerCustomer.trim()
-    ) {
+    if (maxCustomerChanged && initialMaxPerCustomer && !maxPerCustomer.trim()) {
       setError(
         "Existing per-customer cap cannot be cleared; enter a positive whole number."
       )
@@ -1762,35 +1716,27 @@ function EditDiscountCodeDialogContent({
   return (
     <DialogContent className={DIALOG_FORM}>
       <DialogHeader>
-        <DialogTitle>
-          {`${text("Edit promo code")} · ${code.code}`}
-        </DialogTitle>
+        <DialogTitle>{`Edit promo code · ${code.code}`}</DialogTitle>
         <DialogDescription>
-          <AdminMessage id="Update status, redemption caps, or expiration timestamp." />
+          Update status, redemption caps, or expiration timestamp.
         </DialogDescription>
       </DialogHeader>
       <form onSubmit={handleSubmit} className="grid gap-4">
         <div className="grid gap-1.5">
-          <Label htmlFor={adminId("edit-code-status")}>
-            <AdminMessage id="Status" />
-          </Label>
+          <Label htmlFor={adminId("edit-code-status")}>Status</Label>
           <select
             id={adminId("edit-code-status")}
             className="h-9 rounded-md border bg-background px-2 text-sm"
             value={status}
-            onChange={(e) =>
-              setStatus(e.target.value as "active" | "inactive")
-            }
+            onChange={(e) => setStatus(e.target.value as "active" | "inactive")}
           >
-            <option value="active">{text("Active")}</option>
-            <option value="inactive">{text("Inactive")}</option>
+            <option value="active">Active</option>
+            <option value="inactive">Inactive</option>
           </select>
         </div>
         <div className="grid gap-3 sm:grid-cols-2">
           <div className="grid gap-1.5">
-            <Label htmlFor={adminId("edit-code-max")}>
-              <AdminMessage id="Max redemptions" />
-            </Label>
+            <Label htmlFor={adminId("edit-code-max")}>Max redemptions</Label>
             <Input
               id={adminId("edit-code-max")}
               type="number"
@@ -1798,12 +1744,12 @@ function EditDiscountCodeDialogContent({
               step={1}
               value={maxRedemptions}
               onChange={(e) => setMaxRedemptions(e.target.value)}
-              placeholder={text("Unlimited")}
+              placeholder="Unlimited"
             />
           </div>
           <div className="grid gap-1.5">
             <Label htmlFor={adminId("edit-code-max-customer")}>
-              <AdminMessage id="Max per customer" />
+              Max per customer
             </Label>
             <Input
               id={adminId("edit-code-max-customer")}
@@ -1812,14 +1758,12 @@ function EditDiscountCodeDialogContent({
               step={1}
               value={maxPerCustomer}
               onChange={(e) => setMaxPerCustomer(e.target.value)}
-              placeholder={text("Unlimited")}
+              placeholder="Unlimited"
             />
           </div>
         </div>
         <div className="grid gap-1.5">
-          <Label htmlFor={adminId("edit-code-expires")}>
-            <AdminMessage id="Expires" />
-          </Label>
+          <Label htmlFor={adminId("edit-code-expires")}>Expires</Label>
           <Input
             id={adminId("edit-code-expires")}
             type="datetime-local"
@@ -1828,7 +1772,8 @@ function EditDiscountCodeDialogContent({
           />
           {(initialMax || initialMaxPerCustomer || initialExpiresAt) && (
             <p className="text-xs text-muted-foreground">
-              <AdminMessage id="Existing caps and expiration dates can be kept or raised, not cleared." />
+              Existing caps and expiration dates can be kept or raised, not
+              cleared.
             </p>
           )}
         </div>
@@ -1844,10 +1789,10 @@ function EditDiscountCodeDialogContent({
             disabled={mutation.isPending}
             onClick={onClose}
           >
-            <AdminMessage id="Cancel" />
+            Cancel
           </Button>
           <Button type="submit" disabled={mutation.isPending}>
-            {mutation.isPending ? text("Saving…") : text("Save changes")}
+            {mutation.isPending ? "Saving…" : "Save changes"}
           </Button>
         </DialogFooter>
       </form>

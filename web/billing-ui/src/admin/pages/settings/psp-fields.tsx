@@ -1,6 +1,6 @@
 import * as React from "react"
 import type { PSPCredential, SecretRing } from "#orck/wire"
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
+import { useAdminUI } from "#orba/ui-context"
 import { InfoPopover } from "#orba/components/info-popover"
 import { RotatingSecretList } from "#orba/components/rotating-secret-list"
 import { SecretInput } from "#orba/components/secret-input"
@@ -68,15 +68,15 @@ export function PSPSettingFields({
   values: Record<string, string>
   onChange: (next: Record<string, string>) => void
 }) {
-  const { id: adminId, text } = useAdminUI()
+  const { id: adminId } = useAdminUI()
   if (fieldKeys.length === 0) return null
   return (
     <div className="grid gap-3" data-testid="psp-setting-fields">
       {fieldKeys.map((name) => {
         const meta = PSP_SETTING_FIELDS[name]
-        const label = text(meta?.label ?? credentialLabel(name))
-        const hint = meta?.hint ? text(meta.hint) : undefined
-        const info = meta?.info ? <p>{text(meta.info)}</p> : undefined
+        const label = meta?.label ?? credentialLabel(name)
+        const hint = meta?.hint ? meta.hint : undefined
+        const info = meta?.info ? <p>{meta.info}</p> : undefined
         const fieldId = `${idPrefix}-${name}`
         return (
           <PSPField
@@ -120,7 +120,6 @@ export function CCBillWebhookTokenControl({
   onGenerateOrRotate: () => void | Promise<void>
   onRevoke?: (id: string) => void | Promise<void>
 }) {
-  const { text } = useAdminUI()
   const hasCurrent = configured || Boolean(ring?.current)
   const disabled = busy || revokingId !== null
 
@@ -128,8 +127,8 @@ export function CCBillWebhookTokenControl({
     <div className="grid gap-2" data-testid="ccbill-webhook-token-section">
       <PSPField
         id="ccbill-webhook-token"
-        label={text(credentialLabel("webhook_token"))}
-        info={<p>{text(CREDENTIAL_INFO.webhook_token)}</p>}
+        label={credentialLabel("webhook_token")}
+        info={<p>{CREDENTIAL_INFO.webhook_token}</p>}
       >
         {hasCurrent ? (
           <div className="grid gap-2">
@@ -149,22 +148,18 @@ export function CCBillWebhookTokenControl({
                 disabled={disabled}
                 onClick={() => void onGenerateOrRotate()}
               >
-                {busy ? text("Rotating…") : text("Rotate webhook token")}
+                {busy ? "Rotating…" : "Rotate webhook token"}
               </Button>
             </div>
             <p className="text-xs text-muted-foreground">
-              <AdminMessage
-                id={
-                  "Rotating generates a new token and keeps previous tokens accepted for 24 hours. You must update the Webhook URL in CCBill Admin before the old token expires, or webhooks will be rejected."
-                }
-              />
+              Rotating generates a new token and keeps previous tokens accepted
+              for 24 hours. You must update the Webhook URL in CCBill Admin
+              before the old token expires, or webhooks will be rejected.
             </p>
           </div>
         ) : (
           <div className="grid gap-2">
-            <p className="text-xs text-muted-foreground">
-              <AdminMessage id={"Not set"} />
-            </p>
+            <p className="text-xs text-muted-foreground">Not set</p>
             <div className="flex flex-wrap items-center gap-2">
               <Button
                 type="button"
@@ -174,7 +169,7 @@ export function CCBillWebhookTokenControl({
                 disabled={disabled}
                 onClick={() => void onGenerateOrRotate()}
               >
-                {busy ? text("Generating…") : text("Generate webhook token")}
+                {busy ? "Generating…" : "Generate webhook token"}
               </Button>
             </div>
           </div>
@@ -195,7 +190,7 @@ export function CCBillSubaccountsEditor({
   rows: CCBillSubaccountDraft[]
   onChange: (next: CCBillSubaccountDraft[]) => void
 }) {
-  const { id: adminId, text } = useAdminUI()
+  const { id: adminId } = useAdminUI()
 
   const updateRow = (rowId: string, patch: Partial<CCBillSubaccountDraft>) => {
     onChange(rows.map((r) => (r.id === rowId ? { ...r, ...patch } : r)))
@@ -232,14 +227,13 @@ export function CCBillSubaccountsEditor({
     <section className="grid gap-3" data-testid="ccbill-subaccounts-editor">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-1.5">
-          <Label>{text("Subaccounts")}</Label>
-          <InfoPopover label={text("Subaccounts")}>
+          <Label>Subaccounts</Label>
+          <InfoPopover label="Subaccounts">
             <p>
-              <AdminMessage
-                id={
-                  "CCBill subaccounts managed under this client account (for example 0000, 0001). Mark one subaccount as Default for new FlexForm checkouts. Salt is optional — only needed for subaccounts taking new checkouts."
-                }
-              />
+              CCBill subaccounts managed under this client account (for example
+              0000, 0001). Mark one subaccount as Default for new FlexForm
+              checkouts. Salt is optional — only needed for subaccounts taking
+              new checkouts.
             </p>
           </InfoPopover>
         </div>
@@ -250,15 +244,12 @@ export function CCBillSubaccountsEditor({
           className="text-xs font-medium underline underline-offset-4 hover:text-foreground"
           data-testid="ccbill-salt-subaccount-admin-link"
         >
-          <AdminMessage id={"Open CCBill Sub Account Admin"} />
+          Open CCBill Sub Account Admin
         </a>
       </div>
       <p className="text-[13px] text-muted-foreground">
-        <AdminMessage
-          id={
-            "Add one or more CCBill subaccount numbers (digits only). Salt is optional and only needed for subaccounts taking new FlexForm checkouts."
-          }
-        />
+        Add one or more CCBill subaccount numbers (digits only). Salt is
+        optional and only needed for subaccounts taking new FlexForm checkouts.
       </p>
       <div className="grid gap-2.5">
         {rows.map((row, idx) => {
@@ -279,11 +270,11 @@ export function CCBillSubaccountsEditor({
                     htmlFor={adminId(`${rowPrefix}-num`)}
                     className="sr-only"
                   >
-                    {text("Subaccount number")}
+                    Subaccount number
                   </Label>
                   <Input
                     id={adminId(`${rowPrefix}-num`)}
-                    aria-label={text("Subaccount number")}
+                    aria-label="Subaccount number"
                     className="font-mono"
                     placeholder="0000"
                     autoComplete="off"
@@ -308,7 +299,7 @@ export function CCBillSubaccountsEditor({
                   data-testid="ccbill-subaccount-default"
                   onClick={() => setDefault(row.id)}
                 >
-                  {row.isDefault ? text("Default") : text("Set as default")}
+                  {row.isDefault ? "Default" : "Set as default"}
                 </Button>
                 <Button
                   type="button"
@@ -318,12 +309,12 @@ export function CCBillSubaccountsEditor({
                   data-testid="ccbill-subaccount-remove"
                   onClick={() => removeRow(row.id)}
                 >
-                  {text("Remove")}
+                  Remove
                 </Button>
               </div>
               {invalidNum && (
                 <p className="text-xs text-destructive">
-                  <AdminMessage id={"Subaccount must be digits only."} />
+                  Subaccount must be digits only.
                 </p>
               )}
               <div className="grid gap-1.5">
@@ -332,16 +323,16 @@ export function CCBillSubaccountsEditor({
                     htmlFor={adminId(`${rowPrefix}-salt`)}
                     className="text-xs"
                   >
-                    {text("Salt")}
+                    Salt
                   </Label>
                   {mode === "edit" && (
                     <div className="flex items-center gap-2">
                       <span className="text-xs text-muted-foreground">
                         {effectiveClearSalt
-                          ? text("Will be cleared")
+                          ? "Will be cleared"
                           : effectiveSaltConfigured
-                            ? text("Set")
-                            : text("Not set")}
+                            ? "Set"
+                            : "Not set"}
                       </span>
                       {effectiveSaltConfigured && !row.salt.trim() && (
                         <Button
@@ -354,9 +345,7 @@ export function CCBillSubaccountsEditor({
                             updateRow(row.id, { clearSalt: !row.clearSalt })
                           }
                         >
-                          {effectiveClearSalt
-                            ? text("Keep salt")
-                            : text("Clear salt")}
+                          {effectiveClearSalt ? "Keep salt" : "Clear salt"}
                         </Button>
                       )}
                     </div>
@@ -369,8 +358,8 @@ export function CCBillSubaccountsEditor({
                     mode === "edit" &&
                     effectiveSaltConfigured &&
                     !effectiveClearSalt
-                      ? text("Leave blank to keep")
-                      : text("Optional — only needed for new checkouts")
+                      ? "Leave blank to keep"
+                      : "Optional — only needed for new checkouts"
                   }
                   value={row.salt}
                   onChange={(event) =>
@@ -393,7 +382,7 @@ export function CCBillSubaccountsEditor({
           data-testid="ccbill-add-subaccount"
           onClick={addRow}
         >
-          <AdminMessage id={"Add subaccount"} />
+          Add subaccount
         </Button>
       </div>
     </section>
@@ -429,7 +418,7 @@ export function PSPCredentialInputs({
   onChange: (next: Record<string, string>) => void
   showNeverShownNote?: boolean
 }) {
-  const { id: adminId, text } = useAdminUI()
+  const { id: adminId } = useAdminUI()
   const editableKeys = credentialKeys
   const firstDataLinkKey = editableKeys.find(
     (name) => name === "datalink_username" || name === "datalink_password"
@@ -454,22 +443,20 @@ export function PSPCredentialInputs({
               />
             )}
             <PSPField
-              label={text(credentialLabel(name))}
-              hint={hintText ? text(hintText) : undefined}
-              info={infoText ? <p>{text(infoText)}</p> : undefined}
+              label={credentialLabel(name)}
+              hint={hintText || undefined}
+              info={infoText ? <p>{infoText}</p> : undefined}
               id={`${idPrefix}-${name}`}
             >
               {existing && (
                 <p className="text-xs text-muted-foreground">
-                  {text(
-                    set
-                      ? "Set"
-                      : slot?.required
-                        ? "Not set: required"
-                        : "Not set"
-                  )}
+                  {set
+                    ? "Set"
+                    : slot?.required
+                      ? "Not set: required"
+                      : "Not set"}
                   {slot?.validated_at &&
-                    `${text("; the provider last accepted it ")}${formatDate(slot.validated_at)}`}
+                    `; the provider last accepted it ${formatDate(slot.validated_at)}`}
                 </p>
               )}
               {isRotatedWebhookSlot && webhookSecretRing && (
@@ -491,9 +478,7 @@ export function PSPCredentialInputs({
                   autoCapitalize="off"
                   spellCheck={false}
                   placeholder={
-                    existing
-                      ? text(set ? "Leave blank to keep" : "")
-                      : undefined
+                    existing ? (set ? "Leave blank to keep" : "") : undefined
                   }
                   value={values[name] ?? ""}
                   onChange={(event) =>
@@ -508,9 +493,7 @@ export function PSPCredentialInputs({
                   id={adminId(`${idPrefix}-${name}`)}
                   name={name}
                   placeholder={
-                    existing
-                      ? text(set ? "Leave blank to keep" : "")
-                      : undefined
+                    existing ? (set ? "Leave blank to keep" : "") : undefined
                   }
                   value={values[name] ?? ""}
                   onChange={(event) =>
@@ -523,13 +506,9 @@ export function PSPCredentialInputs({
               )}
               {existing && isRotatedWebhookSlot && set && (
                 <p className="text-xs text-muted-foreground">
-                  <AdminMessage
-                    id={
-                      name === "webhook_token"
-                        ? "Replacing this token automatically keeps the previous one accepted for 24 hours."
-                        : "Replacing this secret automatically keeps the previous one accepted for 24 hours."
-                    }
-                  />
+                  {name === "webhook_token"
+                    ? "Replacing this token automatically keeps the previous one accepted for 24 hours."
+                    : "Replacing this secret automatically keeps the previous one accepted for 24 hours."}
                 </p>
               )}
             </PSPField>
@@ -538,7 +517,7 @@ export function PSPCredentialInputs({
       })}
       {showNeverShownNote && (
         <p className="text-xs text-muted-foreground">
-          <AdminMessage id={"Saved values are never shown."} />
+          Saved values are never shown.
         </p>
       )}
     </div>
@@ -549,18 +528,15 @@ function CardVaultInfoContent() {
   return (
     <>
       <p>
-        <AdminMessage
-          id={
-            "Controls where new customer cards captured through this PSP are stored. Self-vaulted cards stay inside this PSP account and can only be charged through it."
-          }
-        />
+        Controls where new customer cards captured through this PSP are stored.
+        Self-vaulted cards stay inside this PSP account and can only be charged
+        through it.
       </p>
       <p>
-        <AdminMessage
-          id={
-            "An external card vault (such as Basis Theory or HyperSwitch) stores cards outside the PSP so you keep portable custody. Switching this setting only affects new cards; existing saved cards and subscriptions stay where they were saved."
-          }
-        />
+        An external card vault (such as Basis Theory or HyperSwitch) stores
+        cards outside the PSP so you keep portable custody. Switching this
+        setting only affects new cards; existing saved cards and subscriptions
+        stay where they were saved.
       </p>
     </>
   )
@@ -587,11 +563,11 @@ export function PSPCardVaultSelectField({
   archivedCurrentVault?: string
   archivedOptionDisabled?: boolean
 }) {
-  const { text: adminText, id: adminId } = useAdminUI()
+  const { id: adminId } = useAdminUI()
   if (!railSupportsCardVaultSelection(rail) || options.length === 0) return null
   return (
     <PSPField
-      label={adminText("Card vault")}
+      label="Card vault"
       id={id}
       hint={hint}
       info={<CardVaultInfoContent />}
@@ -607,18 +583,18 @@ export function PSPCardVaultSelectField({
             value={archivedCurrentVault}
             disabled={archivedOptionDisabled}
           >
-            {`${adminText(cardStorageLabel(rail, archivedCurrentVault, vaultKinds))} (${adminText("Archived")})`}
+            {`${cardStorageLabel(rail, archivedCurrentVault, vaultKinds)} (Archived)`}
           </option>
         )}
         {options.map((option) => (
           <option key={option} value={option}>
-            {adminText(cardStorageLabel(rail, option, vaultKinds))}
+            {cardStorageLabel(rail, option, vaultKinds)}
           </option>
         ))}
       </select>
       {options.length === 1 && !archivedCurrentVault && (
         <p className="text-xs text-muted-foreground">
-          {adminText(singleVaultOptionHint(rail))}
+          {singleVaultOptionHint(rail)}
         </p>
       )}
     </PSPField>

@@ -1,6 +1,5 @@
 // Time-series chart primitive: line, area (signed stacked), and bar (signed
 // stacked with net overlay line), with threshold bands and incomplete-data hatching.
-import { useAdminUI } from "#orba/ui-context"
 import * as React from "react"
 import {
   Area,
@@ -253,7 +252,6 @@ export function TimeSeriesViz({
   products?: ShownProduct[]
   registry: Registry
 }) {
-  const { text: adminText } = useAdminUI()
   const drawn = useDrawn(result)
   const dimLabel = useDimLabel(products)
   const { data, series, apart } = React.useMemo(() => {
@@ -275,7 +273,7 @@ export function TimeSeriesViz({
     [series, apart, products]
   )
   if (data.length === 0 || series.length === 0)
-    return <Empty label={adminText("No data in range")} />
+    return <Empty label="No data in range" />
   if (groups.length === 1)
     return (
       <TimeSeriesChart

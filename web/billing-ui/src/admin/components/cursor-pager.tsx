@@ -1,4 +1,3 @@
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
 // Pager for a cursor list: which rows are on screen (announced), rows per
 // page, and first, previous and next. A single page needs no pager.
 import { HugeiconsIcon } from "@hugeicons/react"
@@ -36,8 +35,6 @@ export function CursorPager({
   busy?: boolean
   sizes?: number[]
 }) {
-  const { text: adminText } = useAdminUI()
-
   if (pages.page === 0 && !nextCursor) return null
   const choices = sizes.includes(pages.size)
     ? sizes
@@ -49,9 +46,7 @@ export function CursorPager({
       </p>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <div className="flex items-center gap-2">
-          <span>
-            <AdminMessage id={"Rows per page"} />
-          </span>
+          <span>Rows per page</span>
           <Select
             items={choices.map((n) => ({ value: String(n), label: String(n) }))}
             value={String(pages.size)}
@@ -59,7 +54,7 @@ export function CursorPager({
               if (value) pages.setSize(Number(value))
             }}
           >
-            <SelectTrigger size="sm" aria-label={adminText("Rows per page")}>
+            <SelectTrigger size="sm" aria-label="Rows per page">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -75,7 +70,7 @@ export function CursorPager({
           <Button
             variant="ghost"
             size="icon"
-            aria-label={adminText("First page")}
+            aria-label="First page"
             disabled={pages.page === 0 || busy}
             onClick={pages.first}
           >
@@ -84,7 +79,7 @@ export function CursorPager({
           <Button
             variant="ghost"
             size="icon"
-            aria-label={adminText("Previous page")}
+            aria-label="Previous page"
             disabled={pages.page === 0 || busy}
             onClick={pages.previous}
           >
@@ -93,7 +88,7 @@ export function CursorPager({
           <Button
             variant="ghost"
             size="icon"
-            aria-label={adminText("Next page")}
+            aria-label="Next page"
             disabled={!nextCursor || busy}
             onClick={() => nextCursor && pages.next(nextCursor)}
           >

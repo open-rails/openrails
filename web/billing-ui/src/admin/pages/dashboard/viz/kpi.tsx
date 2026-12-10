@@ -1,6 +1,5 @@
 // Single-figure and tile visualizations: KPI (headline + delta + sparkline +
 // thresholds), Forecast (projected figure vs collected), and Stat (1-3 rows).
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
 import { HugeiconsIcon } from "@hugeicons/react"
@@ -111,7 +110,6 @@ export function Change({
   when: string
   compact?: boolean
 }) {
-  const { text: adminText } = useAdminUI()
   const units = useUnits()
   const shown = moved(change, unit)
   const direction = change.amount > 0 ? "up" : "down"
@@ -136,7 +134,7 @@ export function Change({
           icon={change.amount > 0 ? ArrowUp02Icon : ArrowDown02Icon}
           strokeWidth={2}
           className="size-3.5 shrink-0"
-          aria-label={adminText(change.amount > 0 ? "Up" : "Down")}
+          aria-label={change.amount > 0 ? "Up" : "Down"}
         />
       )}
       <span className="truncate">{text}</span>
@@ -320,7 +318,6 @@ export function KpiViz({
   products?: ShownProduct[]
   registry: Registry
 }) {
-  const { text: adminText } = useAdminUI()
   const units = useUnits()
   const idx = indexColumns(result.columns)
   const primary = idx.measures[0]
@@ -351,7 +348,7 @@ export function KpiViz({
   )
   const drawn =
     line && sparkSeries.length > 0 && line.data.length > 1 ? line : null
-  if (!primary) return <Empty label={adminText("No measure")} />
+  if (!primary) return <Empty label="No measure" />
   if (split && lines)
     return (
       <div className="flex h-full flex-col justify-between gap-1">
@@ -407,26 +404,23 @@ export function KpiViz({
             "truncate text-[0.6875rem] tabular-nums",
             crossed ? cn("font-medium", tone) : "text-muted-foreground"
           )}
-          title={`${adminText("Levels in force at the range's end: ")}${levels
+          title={`Levels in force at the range's end: ${levels
             .map((t) => `${t.label} ${formatMeasure(t.value, primary.unit)}`)
             .join(" · ")}`}
         >
           {crossed ? (
             <>
-              <AdminMessage id={"Reached "} />
-              {crossed.label} {formatMeasure(crossed.value, primary.unit)}
+              Reached {crossed.label}{" "}
+              {formatMeasure(crossed.value, primary.unit)}
             </>
           ) : passed ? (
             <>
-              <AdminMessage id={"Past "} />
-              {passed.label} {formatMeasure(passed.value, primary.unit)}
-              <AdminMessage id={"; minimums not met"} />
+              Past {passed.label} {formatMeasure(passed.value, primary.unit)};
+              minimums not met
             </>
           ) : (
             <>
-              <AdminMessage
-                id={direction === "up_is_good" ? "Above " : "Below "}
-              />
+              {direction === "up_is_good" ? "Above " : "Below "}
               {ahead!.label} {formatMeasure(ahead!.value, primary.unit)}
             </>
           )}
@@ -456,11 +450,10 @@ export function ForecastViz({
   words?: RangeWords
   registry: Registry
 }) {
-  const { text: adminText } = useAdminUI()
   const units = useUnits()
   const idx = indexColumns(result.columns)
   const primary = idx.measures[0]
-  if (!primary) return <Empty label={adminText("No measure")} />
+  if (!primary) return <Empty label="No measure" />
   const row = result.rows[0]
   const currency = row ? rowCurrency(row, idx, fallback) : fallback
   const cell = (name: string) => {
@@ -485,8 +478,7 @@ export function ForecastViz({
     compareWhen !== null && value !== null && collected
       ? changeOf(value, collectedRevenue(collected, psp))
       : null
-  const when =
-    compareWhen ?? `${adminText("collected")} ${words?.last ?? ""}`.trim()
+  const when = compareWhen ?? `collected ${words?.last ?? ""}`.trim()
   return (
     <div className="flex h-full flex-col gap-1">
       <Headline
@@ -504,7 +496,7 @@ export function ForecastViz({
       ) : null}
       {needs ? (
         <span className="text-xs text-muted-foreground" data-unknown-reason>
-          {adminText(needs)}
+          {needs}
         </span>
       ) : null}
     </div>
@@ -524,11 +516,10 @@ export function StatViz({
   products?: ShownProduct[]
   registry: Registry
 }) {
-  const { text: adminText } = useAdminUI()
   const units = useUnits()
   const idx = indexColumns(result.columns)
   const primary = idx.measures[0]
-  if (!primary) return <Empty label={adminText("No measure")} />
+  if (!primary) return <Empty label="No measure" />
   if (result.rows.length === 0) {
     return (
       <div className="text-2xl font-semibold tabular-nums @min-[12rem]/tile:text-3xl">
@@ -593,8 +584,7 @@ export function StatViz({
       })}
       {result.rows.length > 3 ? (
         <span className="text-xs text-muted-foreground">
-          +{result.rows.length - 3}
-          <AdminMessage id={" more"} />
+          +{result.rows.length - 3} more
         </span>
       ) : null}
     </div>

@@ -1,4 +1,4 @@
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
+import { useAdminUI } from "#orba/ui-context"
 import { useAdminServices } from "#orba/context"
 import { HugeiconsIcon } from "@hugeicons/react"
 import { Add01Icon, Delete02Icon, Edit02Icon } from "@hugeicons/core-free-icons"
@@ -44,7 +44,7 @@ export function MeterFormDialog({
 }) {
   const { toast, toastApiError, adminMutations } = useAdminServices()
 
-  const { id: adminId, text: adminText } = useAdminUI()
+  const { id: adminId } = useAdminUI()
 
   const [open, setOpen] = React.useState(false)
   const [submitError, setSubmitError] = React.useState("")
@@ -78,7 +78,7 @@ export function MeterFormDialog({
     return (
       <Button variant="outline" size="sm" disabled title={locked}>
         <HugeiconsIcon icon={Edit02Icon} className="size-4" />
-        <AdminMessage id={"Edit definition"} />
+        Edit definition
       </Button>
     )
   }
@@ -115,11 +115,8 @@ export function MeterFormDialog({
           <DialogHeader>
             <DialogTitle>{meter ? "Edit meter" : "Create meter"}</DialogTitle>
             <DialogDescription>
-              <AdminMessage
-                id={
-                  "Define the event fields OpenRails will aggregate. Your host still reports each event through the usage API."
-                }
-              />
+              Define the event fields OpenRails will aggregate. Your host still
+              reports each event through the usage API.
             </DialogDescription>
           </DialogHeader>
 
@@ -133,24 +130,18 @@ export function MeterFormDialog({
             >
               {(field) => (
                 <div className="grid gap-1.5">
-                  <Label htmlFor={adminId("meter-key")}>
-                    <AdminMessage id={"Key"} />
-                  </Label>
+                  <Label htmlFor={adminId("meter-key")}>Key</Label>
                   <Input
                     id={adminId("meter-key")}
                     value={field.state.value}
                     onChange={(event) => field.handleChange(event.target.value)}
                     onBlur={field.handleBlur}
                     disabled={Boolean(meter)}
-                    placeholder={adminText("api-tokens")}
+                    placeholder="api-tokens"
                     autoComplete="off"
                   />
                   <p className="text-xs text-muted-foreground">
-                    <AdminMessage
-                      id={
-                        "Stable identifier. It cannot be renamed after creation."
-                      }
-                    />
+                    Stable identifier. It cannot be renamed after creation.
                   </p>
                   <FormFieldErrors errors={field.state.meta.errors} />
                 </div>
@@ -162,7 +153,7 @@ export function MeterFormDialog({
                 {(field) => (
                   <div className="grid gap-1.5">
                     <Label htmlFor={adminId("meter-event-type")}>
-                      <AdminMessage id={"Event type"} />
+                      Event type
                     </Label>
                     <Input
                       id={adminId("meter-event-type")}
@@ -170,11 +161,11 @@ export function MeterFormDialog({
                       onChange={(event) =>
                         field.handleChange(event.target.value)
                       }
-                      placeholder={adminText("token.used")}
+                      placeholder="token.used"
                       autoComplete="off"
                     />
                     <p className="text-xs text-muted-foreground">
-                      <AdminMessage id={"Leave blank to use the meter key."} />
+                      Leave blank to use the meter key.
                     </p>
                   </div>
                 )}
@@ -182,22 +173,18 @@ export function MeterFormDialog({
               <form.Field name="unit">
                 {(field) => (
                   <div className="grid gap-1.5">
-                    <Label htmlFor={adminId("meter-unit")}>
-                      <AdminMessage id={"Unit"} />
-                    </Label>
+                    <Label htmlFor={adminId("meter-unit")}>Unit</Label>
                     <Input
                       id={adminId("meter-unit")}
                       value={field.state.value}
                       onChange={(event) =>
                         field.handleChange(event.target.value)
                       }
-                      placeholder={adminText("tokens")}
+                      placeholder="tokens"
                       autoComplete="off"
                     />
                     <p className="text-xs text-muted-foreground">
-                      <AdminMessage
-                        id={"Human-readable quantity shown in billing."}
-                      />
+                      Human-readable quantity shown in billing.
                     </p>
                   </div>
                 )}
@@ -209,7 +196,7 @@ export function MeterFormDialog({
                 {(field) => (
                   <div className="grid gap-1.5">
                     <Label htmlFor={adminId("meter-aggregation")}>
-                      <AdminMessage id={"Aggregation"} />
+                      Aggregation
                     </Label>
                     <Select
                       value={field.state.value}
@@ -224,12 +211,8 @@ export function MeterFormDialog({
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="sum">
-                          <AdminMessage id={"Sum a numeric field"} />
-                        </SelectItem>
-                        <SelectItem value="count">
-                          <AdminMessage id={"Count events"} />
-                        </SelectItem>
+                        <SelectItem value="sum">Sum a numeric field</SelectItem>
+                        <SelectItem value="count">Count events</SelectItem>
                       </SelectContent>
                     </Select>
                   </div>
@@ -242,7 +225,7 @@ export function MeterFormDialog({
                       {(field) => (
                         <div className="grid gap-1.5">
                           <Label htmlFor={adminId("meter-value-property")}>
-                            <AdminMessage id={"Value property"} />
+                            Value property
                           </Label>
                           <Input
                             id={adminId("meter-value-property")}
@@ -251,15 +234,12 @@ export function MeterFormDialog({
                               field.handleChange(event.target.value)
                             }
                             onBlur={field.handleBlur}
-                            placeholder={adminText("value")}
+                            placeholder="value"
                             autoComplete="off"
                           />
                           <p className="text-xs text-muted-foreground">
-                            <AdminMessage
-                              id={
-                                "A property key or a JSONPath such as $.usage.tokens; value when empty."
-                              }
-                            />
+                            A property key or a JSONPath such as $.usage.tokens;
+                            value when empty.
                           </p>
                           <FormFieldErrors errors={field.state.meta.errors} />
                         </div>
@@ -267,9 +247,7 @@ export function MeterFormDialog({
                     </form.Field>
                   ) : (
                     <div className="self-end rounded-lg bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
-                      <AdminMessage
-                        id={"Count uses one unit for every matching event."}
-                      />
+                      Count uses one unit for every matching event.
                     </div>
                   )
                 }
@@ -281,15 +259,10 @@ export function MeterFormDialog({
                 <fieldset className="grid gap-2">
                   <div className="flex items-center justify-between gap-3">
                     <div>
-                      <Label>
-                        <AdminMessage id={"Dimensions"} />
-                      </Label>
+                      <Label>Dimensions</Label>
                       <p className="text-xs text-muted-foreground">
-                        <AdminMessage
-                          id={
-                            "Register event properties used by filters or matrix rates."
-                          }
-                        />
+                        Register event properties used by filters or matrix
+                        rates.
                       </p>
                     </div>
                     <Button
@@ -299,7 +272,7 @@ export function MeterFormDialog({
                       onClick={() => field.pushValue({ key: "", value: "" })}
                     >
                       <HugeiconsIcon icon={Add01Icon} className="size-4" />
-                      <AdminMessage id={"Add dimension"} />
+                      Add dimension
                     </Button>
                   </div>
                   {field.state.value.map((row, index) => (
@@ -316,7 +289,7 @@ export function MeterFormDialog({
                             event.target.value
                           )
                         }
-                        placeholder={adminText("model")}
+                        placeholder="model"
                         autoComplete="off"
                       />
                       <Input
@@ -328,7 +301,7 @@ export function MeterFormDialog({
                             event.target.value
                           )
                         }
-                        placeholder={adminText("$.model")}
+                        placeholder="$.model"
                         autoComplete="off"
                       />
                       <Button
@@ -358,7 +331,7 @@ export function MeterFormDialog({
               variant="outline"
               onClick={() => setOpen(false)}
             >
-              <AdminMessage id={"Cancel"} />
+              Cancel
             </Button>
             <form.Subscribe selector={(state) => state.isSubmitting}>
               {(submitting) => (

@@ -1,4 +1,4 @@
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
+import { useAdminUI } from "#orba/ui-context"
 import { useAdminServices } from "#orba/context"
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
@@ -23,10 +23,7 @@ import {
   SelectValue,
 } from "#orba/components/ui/select"
 import { Textarea } from "#orba/components/ui/textarea"
-import type {
-  MerchantControls,
-  UpdateMerchantControlsParams,
-} from "#orck/wire"
+import type { MerchantControls, UpdateMerchantControlsParams } from "#orck/wire"
 import { formatDate } from "#orba/lib/format"
 import { DIALOG_FORM } from "#orba/lib/dialog-width"
 import { useMerchantConfigUpdates } from "#orba/lib/capabilities"
@@ -51,7 +48,6 @@ const WRITES: { value: Writes; label: string }[] = [
 // who may change its configuration change them, with a reason.
 export function ControlsCard() {
   const { adminQueries } = useAdminServices()
-  const { text } = useAdminUI()
   const controls = useQuery(adminQueries.merchantControls())
   const updates = useMerchantConfigUpdates()
   if (!controls.data) return null
@@ -65,40 +61,33 @@ export function ControlsCard() {
     >
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="grid gap-1">
-          <h2 className="text-base font-semibold">
-            <AdminMessage id={"Provider access"} />
-          </h2>
+          <h2 className="text-base font-semibold">Provider access</h2>
           <p className="text-sm text-muted-foreground">
-            <AdminMessage
-              id={
-                "What OpenRails may do at this merchant's payment providers, for every account below. A new merchant starts read-only with external provider cancels, deletes, and refunds requiring approval until turned on here."
-              }
-            />
+            What OpenRails may do at this merchant's payment providers, for
+            every account below. A new merchant starts read-only with external
+            provider cancels, deletes, and refunds requiring approval until
+            turned on here.
           </p>
         </div>
         {updates && <ChangeControlsDialog controls={c} />}
       </div>
       <p className="text-sm font-medium" data-testid="provider-access-mode">
-        {text(mode?.label ?? c.writes)}
+        {mode?.label ?? c.writes}
       </p>
       <div className="flex flex-wrap gap-2 text-sm">
         <Badge variant="secondary" data-testid="provider-access-destructive">
-          {text(destructiveBadgeLabel(c))}
+          {destructiveBadgeLabel(c)}
         </Badge>
       </div>
       {!c.book_armed && (
         <p className="text-sm text-muted-foreground">
-          <AdminMessage
-            id={
-              "This database is a copy of the billing book: nothing reaches a provider whatever writes say, until an operator arms it."
-            }
-          />
+          This database is a copy of the billing book: nothing reaches a
+          provider whatever writes say, until an operator arms it.
         </p>
       )}
       {c.changed_at && (
         <p className="text-xs text-muted-foreground">
-          <AdminMessage id={"Last changed "} />
-          {formatDate(c.changed_at)}
+          Last changed {formatDate(c.changed_at)}
           {c.changed_by ? ` · ${c.changed_by}` : ""}
           {c.reason ? `: ${c.reason}` : ""}
         </p>
@@ -109,7 +98,7 @@ export function ControlsCard() {
 
 function ChangeControlsDialog({ controls }: { controls: MerchantControls }) {
   const { toast, toastApiError, adminMutations } = useAdminServices()
-  const { id: adminId, text } = useAdminUI()
+  const { id: adminId } = useAdminUI()
   const queryClient = useQueryClient()
   const update = useMutation(adminMutations.updateMerchantControls(queryClient))
   const [open, setOpen] = React.useState(false)
@@ -146,32 +135,25 @@ function ChangeControlsDialog({ controls }: { controls: MerchantControls }) {
       <DialogTrigger
         render={
           <Button variant="outline" size="sm">
-            <AdminMessage id={"Change"} />
+            Change
           </Button>
         }
       />
       <DialogContent className={DIALOG_FORM}>
         <DialogHeader>
-          <DialogTitle>
-            <AdminMessage id={"Change provider writes"} />
-          </DialogTitle>
+          <DialogTitle>Change provider writes</DialogTitle>
           <DialogDescription>
-            <AdminMessage
-              id={
-                "Each change is recorded in the configuration history with who made it and why."
-              }
-            />
+            Each change is recorded in the configuration history with who made
+            it and why.
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={(event) => void submit(event)} className="grid gap-4">
           <div className="grid gap-1.5">
-            <Label htmlFor={adminId("controls-writes")}>
-              <AdminMessage id={"Writes"} />
-            </Label>
+            <Label htmlFor={adminId("controls-writes")}>Writes</Label>
             <Select
               items={WRITES.map((w) => ({
                 value: w.value,
-                label: text(w.label),
+                label: w.label,
               }))}
               value={writes}
               onValueChange={(value) => value && setWrites(value as Writes)}
@@ -182,7 +164,7 @@ function ChangeControlsDialog({ controls }: { controls: MerchantControls }) {
               <SelectContent>
                 {WRITES.map((w) => (
                   <SelectItem key={w.value} value={w.value}>
-                    {text(w.label)}
+                    {w.label}
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -196,17 +178,14 @@ function ChangeControlsDialog({ controls }: { controls: MerchantControls }) {
               onChange={(event) => setArmed(!event.target.checked)}
             />
             <span className="grid gap-0.5">
-              <AdminMessage
-                id={
-                  "Require approval for external provider cancels, deletes, and refunds"
-                }
-              />
+              Require approval for external provider cancels, deletes, and
+              refunds
               <span className="text-xs text-muted-foreground">
-                <AdminMessage
-                  id={
-                    "When checked, external provider cancels, deletes, and refunds (excluding active Stripe cancels) wait in Provider Outbox until armed or approved. Automated card renewals and dunning retries still run under Full writes, and verified local endings and revocations apply automatically."
-                  }
-                />
+                When checked, external provider cancels, deletes, and refunds
+                (excluding active Stripe cancels) wait in Provider Outbox until
+                armed or approved. Automated card renewals and dunning retries
+                still run under Full writes, and verified local endings and
+                revocations apply automatically.
               </span>
             </span>
           </label>
@@ -215,17 +194,14 @@ function ChangeControlsDialog({ controls }: { controls: MerchantControls }) {
               role="alert"
               className="rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm"
             >
-              <AdminMessage
-                id={
-                  "Full immediately enables automated card renewals and dunning retries (even while external provider cancels, deletes, and refunds require approval), charging real money on a live account. Turn it on only on the one copy of this merchant that stays live."
-                }
-              />
+              Full immediately enables automated card renewals and dunning
+              retries (even while external provider cancels, deletes, and
+              refunds require approval), charging real money on a live account.
+              Turn it on only on the one copy of this merchant that stays live.
             </p>
           )}
           <div className="grid gap-1.5">
-            <Label htmlFor={adminId("controls-reason")}>
-              <AdminMessage id={"Reason"} />
-            </Label>
+            <Label htmlFor={adminId("controls-reason")}>Reason</Label>
             <Textarea
               id={adminId("controls-reason")}
               required
@@ -240,11 +216,7 @@ function ChangeControlsDialog({ controls }: { controls: MerchantControls }) {
               variant={turnsOnFull ? "destructive" : "default"}
               disabled={!changed || !reason.trim() || update.isPending}
             >
-              {turnsOnFull ? (
-                <AdminMessage id={"Turn on full writes"} />
-              ) : (
-                <AdminMessage id={"Save"} />
-              )}
+              {turnsOnFull ? "Turn on full writes" : "Save"}
             </Button>
           </DialogFooter>
         </form>

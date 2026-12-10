@@ -47,7 +47,7 @@ import { formatDate } from "#orba/lib/format"
 import { STAT_TILES_4 } from "#orba/lib/tile-grids"
 import { selectClass } from "#orba/pages/imports/shared"
 import { Link, useSearchParams } from "#orba/router"
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
+import { useAdminUI } from "#orba/ui-context"
 import type { Incident } from "#orck/wire"
 
 import { IncidentBadges } from "./badges"
@@ -85,7 +85,7 @@ export function IncidentsPage() {
 // scope=deployment. A grouped notice links ?type=<type>, the bell's View all
 // needs_person=1&acknowledged=0; each row opens its incident's page.
 function Incidents() {
-  const { text, id: adminId } = useAdminUI()
+  const { id: adminId } = useAdminUI()
   const { adminQueries } = useAdminServices()
   const root = useDeploymentIncidents()
   const metrics = useMetrics()
@@ -174,26 +174,20 @@ function Incidents() {
 
   return (
     <div className="flex flex-col gap-4">
-      <h1 className="text-2xl font-semibold tracking-tight">
-        <AdminMessage id={"Incidents"} />
-      </h1>
+      <h1 className="text-2xl font-semibold tracking-tight">Incidents</h1>
       {gauges && !deployment && (
         <div className={STAT_TILES_4}>
           {/* Each gauge says what is wrong with the money, not what the
               check is called. */}
-          <Gauge label={text("Open incidents")} value={gauges.total_open} />
+          <Gauge label="Open incidents" value={gauges.total_open} />
           <Gauge
-            label={text("Paying, no access")}
+            label="Paying, no access"
             value={gauges.orphaned_members}
             alert
           />
+          <Gauge label="Access, not paying" value={gauges.freeloaders} alert />
           <Gauge
-            label={text("Access, not paying")}
-            value={gauges.freeloaders}
-            alert
-          />
-          <Gauge
-            label={text("Charged twice")}
+            label="Charged twice"
             value={gauges.duplicate_coverage}
             alert
           />
@@ -201,7 +195,7 @@ function Incidents() {
       )}
       <div className="flex flex-wrap items-end gap-3">
         {root && (
-          <div className="flex gap-1" role="group" aria-label={text("Scope")}>
+          <div className="flex gap-1" role="group" aria-label="Scope">
             {[
               ["", "This merchant"],
               ["deployment", "Deployment"],
@@ -213,12 +207,12 @@ function Incidents() {
                 aria-pressed={deployment === !!value}
                 onClick={() => set("scope", value)}
               >
-                {text(label)}
+                {label}
               </Button>
             ))}
           </div>
         )}
-        <div className="flex gap-1" role="group" aria-label={text("State")}>
+        <div className="flex gap-1" role="group" aria-label="State">
           {STATES.map(([value, label]) => (
             <Button
               key={value}
@@ -227,7 +221,7 @@ function Incidents() {
               aria-pressed={status === value}
               onClick={() => set("status", value === "open" ? "" : value)}
             >
-              {text(label)}
+              {label}
             </Button>
           ))}
         </div>
@@ -236,7 +230,7 @@ function Incidents() {
             className="text-xs text-muted-foreground"
             htmlFor={adminId("incident-severity")}
           >
-            <AdminMessage id={"Severity"} />
+            Severity
           </label>
           <select
             id={adminId("incident-severity")}
@@ -244,10 +238,10 @@ function Incidents() {
             value={severity}
             onChange={(event) => set("severity", event.target.value)}
           >
-            <option value="">{text("All severities")}</option>
+            <option value="">All severities</option>
             {SEVERITIES.map((s) => (
               <option key={s} value={s}>
-                {text(s)}
+                {s}
               </option>
             ))}
           </select>
@@ -261,7 +255,7 @@ function Incidents() {
             data-testid="filter-drift"
             onClick={() => set("type", driftFilterActive ? "" : "drift.*")}
           >
-            <AdminMessage id={"Drift"} />
+            Drift
           </Button>
         )}
         <Button
@@ -270,7 +264,7 @@ function Incidents() {
           aria-pressed={needsPerson}
           onClick={() => set("needs_person", needsPerson ? "" : "1")}
         >
-          <AdminMessage id={"Needs a person"} />
+          Needs a person
         </Button>
         <Button
           size="sm"
@@ -278,7 +272,7 @@ function Incidents() {
           aria-pressed={unacknowledged}
           onClick={() => set("acknowledged", unacknowledged ? "" : "0")}
         >
-          <AdminMessage id={"Not acknowledged"} />
+          Not acknowledged
         </Button>
         {status === "open" && (
           <Button
@@ -287,7 +281,7 @@ function Incidents() {
             aria-pressed={snoozed}
             onClick={() => set("snoozed", snoozed ? "" : "1")}
           >
-            <AdminMessage id={snoozed ? "Hide snoozed" : "Show snoozed"} />
+            {snoozed ? "Hide snoozed" : "Show snoozed"}
           </Button>
         )}
       </div>
@@ -295,7 +289,7 @@ function Incidents() {
         <div
           className="flex flex-wrap items-center gap-1.5"
           role="group"
-          aria-label={text("Drift type")}
+          aria-label="Drift type"
           data-testid="drift-type-filters"
         >
           <Button
@@ -304,7 +298,7 @@ function Incidents() {
             aria-pressed={type === "drift.*"}
             onClick={() => set("type", "drift.*")}
           >
-            <AdminMessage id={"All drift"} />
+            All drift
           </Button>
           {DRIFT_TYPES.map((dt) => (
             <Button
@@ -314,28 +308,22 @@ function Incidents() {
               aria-pressed={type === dt}
               onClick={() => set("type", dt)}
             >
-              {text(DRIFT_TYPE_LABELS[dt])}
+              {DRIFT_TYPE_LABELS[dt]}
             </Button>
           ))}
         </div>
       )}
       {error ? (
         <p role="alert" className="text-sm text-destructive">
-          {text(errorText(error).text)}
+          {errorText(error).text}
         </p>
       ) : isPending ? (
-        <p className="text-sm text-muted-foreground">
-          <AdminMessage id={"Loading…"} />
-        </p>
+        <p className="text-sm text-muted-foreground">Loading…</p>
       ) : !rows.length ? (
         <p className="text-sm text-muted-foreground">
-          <AdminMessage
-            id={
-              filtered
-                ? "No incidents match these filters."
-                : "Nothing needs attention right now."
-            }
-          />
+          {filtered
+            ? "No incidents match these filters."
+            : "Nothing needs attention right now."}
         </p>
       ) : (
         <>
@@ -346,14 +334,14 @@ function Incidents() {
             >
               <div className="flex items-center gap-2">
                 <span className="font-medium">
-                  {selectedIncidents.length} {text("selected")}
+                  {selectedIncidents.length} selected
                 </span>
                 <Button
                   size="sm"
                   variant="ghost"
                   onClick={() => setSelectedIds(new Set())}
                 >
-                  <AdminMessage id={"Clear"} />
+                  Clear
                 </Button>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
@@ -364,7 +352,7 @@ function Incidents() {
                     variant={actionButtonVariant(action, sharedBulkActions)}
                     onClick={() => setBulkAction(action)}
                   >
-                    {text(actionLabel(action, sharedType))} (
+                    {actionLabel(action, sharedType)} (
                     {selectedIncidents.length})
                   </Button>
                 ))}
@@ -379,7 +367,7 @@ function Incidents() {
                     <TableHead className="w-8">
                       <input
                         type="checkbox"
-                        aria-label={text("Select all")}
+                        aria-label="Select all"
                         checked={allSelected}
                         onChange={toggleAll}
                       />
@@ -391,7 +379,7 @@ function Incidents() {
                         key={h}
                         className={`text-muted-foreground ${h === "Affected" ? "text-right" : ""}`}
                       >
-                        {text(h)}
+                        {h}
                       </TableHead>
                     )
                   )}
@@ -414,7 +402,7 @@ function Incidents() {
                           {selectable && (
                             <input
                               type="checkbox"
-                              aria-label={text("Select incident")}
+                              aria-label="Select incident"
                               checked={selectedIds.has(f.id)}
                               onChange={() => toggleRow(f.id)}
                             />
@@ -426,7 +414,7 @@ function Incidents() {
                           variant="secondary"
                           className={severityTone[f.severity] ?? ""}
                         >
-                          {text(f.severity)}
+                          {f.severity}
                         </Badge>
                       </TableCell>
                       <TableCell className="min-w-48 whitespace-normal">
@@ -485,7 +473,7 @@ function TypeFilter({
   type: string
   onChange: (type: string) => void
 }) {
-  const { text, id: adminId } = useAdminUI()
+  const { id: adminId } = useAdminUI()
   const [typed, setTyped] = React.useState(type)
   const apply = () => {
     if (typed.trim() !== type) onChange(typed.trim())
@@ -502,13 +490,13 @@ function TypeFilter({
         className="text-xs text-muted-foreground"
         htmlFor={adminId("incident-type")}
       >
-        <AdminMessage id={"Type"} />
+        Type
       </label>
       <Input
         id={adminId("incident-type")}
         className="h-8 w-56"
         value={typed}
-        placeholder={text("Any type, or a prefix like drift.*")}
+        placeholder="Any type, or a prefix like drift.*"
         onChange={(event) => setTyped(event.target.value)}
         onBlur={apply}
       />
@@ -531,7 +519,7 @@ function BulkIncidentsDialog({
   onDone: (failedIds: string[]) => void
   onClose: () => void
 }) {
-  const { text, id: adminId } = useAdminUI()
+  const { id: adminId } = useAdminUI()
   const { adminMutations, adminQueries, toast } = useAdminServices()
   const queryClient = useQueryClient()
   const acting = useMutation(adminMutations.actOnIncident(queryClient))
@@ -547,8 +535,8 @@ function BulkIncidentsDialog({
   const [reason, setReason] = React.useState("")
   const [busy, setBusy] = React.useState(false)
   const trimmed = reason.trim()
-  const label = text(actionLabel(action, incidentType))
-  const description = text(actionDoes(action, incidentType))
+  const label = actionLabel(action, incidentType)
+  const description = actionDoes(action, incidentType)
   const bulkBlast = aggregateBlastRadius(incidents.map((inc) => inc.evidence))
   const bulkTotalBilled = formatBigIntTotals(bulkBlast.totalBilledByCurrency)
   const bulkRefund = formatBigIntTotals(bulkBlast.recommendedRefundByCurrency)
@@ -579,7 +567,7 @@ function BulkIncidentsDialog({
           }
         } catch (err) {
           failedIds.push(inc.id)
-          failures.push(`${inc.id}: ${text(errorText(err).text)}`)
+          failures.push(`${inc.id}: ${errorText(err).text}`)
         }
       }
       const parts = [
@@ -607,13 +595,11 @@ function BulkIncidentsDialog({
         <DialogHeader>
           <DialogTitle>{label}?</DialogTitle>
           <DialogDescription>
-            {text("Applies to ")}
+            {"Applies to "}
             {incidents.length}
-            {text(
-              incidents.length === 1
-                ? " selected incident."
-                : " selected incidents."
-            )}
+            {incidents.length === 1
+              ? " selected incident."
+              : " selected incidents."}
           </DialogDescription>
         </DialogHeader>
         <div className="grid gap-2 text-sm">
@@ -625,16 +611,14 @@ function BulkIncidentsDialog({
             >
               {bulkTotalBilled && (
                 <p>
-                  <span className="text-muted-foreground">
-                    {text("Total billed")}:{" "}
-                  </span>
+                  <span className="text-muted-foreground">Total billed: </span>
                   <span className="font-medium">{bulkTotalBilled}</span>
                 </p>
               )}
               {action === "cancel_and_refund" ? (
                 <p>
                   <span className="text-muted-foreground">
-                    {text("Estimated refund")}:{" "}
+                    Estimated refund:{" "}
                   </span>
                   <span className="font-medium">
                     {bulkRefund ?? formatZeroAmount()}
@@ -646,11 +630,9 @@ function BulkIncidentsDialog({
               ) : action === "cancel_provider_schedule" ||
                 action === "adopt_or_revive" ? (
                 <p>
-                  <span className="text-muted-foreground">
-                    {text("Refund issued")}:{" "}
-                  </span>
+                  <span className="text-muted-foreground">Refund issued: </span>
                   <span className="font-medium">
-                    {formatZeroAmount()} ({text("no refund")})
+                    {formatZeroAmount()} (no refund)
                   </span>
                 </p>
               ) : null}
@@ -658,26 +640,21 @@ function BulkIncidentsDialog({
           )}
           {provider && controls?.writes === "readonly" && (
             <p className="font-medium" data-testid="writes-note">
-              <AdminMessage
-                id={
-                  "This merchant is read-only: its provider writes wait until writes are turned on."
-                }
-              />
+              This merchant is read-only: its provider writes wait until writes
+              are turned on.
             </p>
           )}
           {destructiveProvider && controls?.destructive_armed === false && (
             <p className="font-medium" data-testid="disarmed-note">
-              <AdminMessage
-                id={
-                  "Destructive actions are disarmed for this merchant: external provider cancels, deletes, and refunds wait in Provider Outbox until armed."
-                }
-              />
+              Destructive actions are disarmed for this merchant: external
+              provider cancels, deletes, and refunds wait in Provider Outbox
+              until armed.
             </p>
           )}
         </div>
         <div className="grid gap-1.5">
           <Label htmlFor={adminId("bulk-incident-reason")}>
-            <AdminMessage id={"Reason (required)"} />
+            Reason (required)
           </Label>
           <Textarea
             id={adminId("bulk-incident-reason")}
@@ -691,14 +668,14 @@ function BulkIncidentsDialog({
         </div>
         <DialogFooter>
           <Button variant="outline" disabled={busy} onClick={onClose}>
-            <AdminMessage id={"Cancel"} />
+            Cancel
           </Button>
           <Button
             variant={confirmVariant}
             disabled={busy || !trimmed}
             onClick={() => void submit()}
           >
-            {busy ? text("Working…") : `${label} (${incidents.length})`}
+            {busy ? "Working…" : `${label} (${incidents.length})`}
           </Button>
         </DialogFooter>
       </DialogContent>

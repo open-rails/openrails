@@ -3,7 +3,7 @@ import { useForm } from "@tanstack/react-form"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import type { PSP, UpdatePSPParams } from "#orck/wire"
 import { useAdminServices } from "#orba/context"
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
+import { useAdminUI } from "#orba/ui-context"
 import { FormFieldErrors } from "#orba/components/form-field-errors"
 import { Button } from "#orba/components/ui/button"
 import {
@@ -74,7 +74,7 @@ export function EditPSPDialog({
     selectedMerchant,
   } = useAdminServices()
 
-  const { id: adminId, text } = useAdminUI()
+  const { id: adminId } = useAdminUI()
 
   const [open, setOpen] = React.useState(false)
   const [mutatedPsp, setMutatedPsp] = React.useState<PSP | null>(null)
@@ -224,26 +224,19 @@ export function EditPSPDialog({
       <DialogTrigger
         render={
           <Button variant="outline" size="sm">
-            <AdminMessage id={"Edit"} />
+            Edit
           </Button>
         }
       />
       <DialogContent className={DIALOG_FORM}>
         <DialogHeader>
-          <DialogTitle>
-            <AdminMessage id={"Edit "} />
-            {psp.key}
-          </DialogTitle>
+          <DialogTitle>Edit {psp.key}</DialogTitle>
           <DialogDescription>
-            <AdminMessage
-              id={
-                editableCredentialKeys.length > 0
-                  ? "New credentials are checked with the provider before anything is saved; if the check fails, nothing changes."
-                  : isSolana
-                    ? "Update the Solana wallet address where customer payments are received."
-                    : "Update this PSP's settings."
-              }
-            />
+            {editableCredentialKeys.length > 0
+              ? "New credentials are checked with the provider before anything is saved; if the check fails, nothing changes."
+              : isSolana
+                ? "Update the Solana wallet address where customer payments are received."
+                : "Update this PSP's settings."}
           </DialogDescription>
         </DialogHeader>
         <form
@@ -258,18 +251,14 @@ export function EditPSPDialog({
             <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
               {identity.map(([label, value]) => (
                 <React.Fragment key={label}>
-                  <dt className="text-muted-foreground">{text(label)}</dt>
+                  <dt className="text-muted-foreground">{label}</dt>
                   <dd className="font-mono break-all">{value}</dd>
                 </React.Fragment>
               ))}
             </dl>
             {!isSolana && (
               <p className="text-xs text-muted-foreground">
-                <AdminMessage
-                  id={
-                    "To use a different account, add a new PSP and archive this one."
-                  }
-                />
+                To use a different account, add a new PSP and archive this one.
               </p>
             )}
           </section>
@@ -280,13 +269,13 @@ export function EditPSPDialog({
                 onChange: ({ value }) =>
                   value.trim()
                     ? undefined
-                    : text("Enter a Solana treasury wallet address"),
+                    : "Enter a Solana treasury wallet address",
               }}
             >
               {(field) => (
                 <PSPField
-                  label={text(ACCOUNT_FIELDS.treasury.label)}
-                  hint={text(ACCOUNT_FIELDS.treasury.hint)}
+                  label={ACCOUNT_FIELDS.treasury.label}
+                  hint={ACCOUNT_FIELDS.treasury.hint}
                   id={`edit-${psp.id}-treasury`}
                 >
                   <Input
@@ -300,11 +289,11 @@ export function EditPSPDialog({
                   />
                   <FormFieldErrors errors={field.state.meta.errors} />
                   <p className="text-xs text-muted-foreground">
-                    <AdminMessage
-                      id={
-                        "At the time of their creation, recurring subscriptions are bound to your then-current treasury address, and funds will continue to be sent there even if you change your treasury address later. Solana provides no ability to migrate existing subscriptions to new treasury addresses."
-                      }
-                    />
+                    At the time of their creation, recurring subscriptions are
+                    bound to your then-current treasury address, and funds will
+                    continue to be sent there even if you change your treasury
+                    address later. Solana provides no ability to migrate
+                    existing subscriptions to new treasury addresses.
                   </p>
                 </PSPField>
               )}
@@ -332,9 +321,7 @@ export function EditPSPDialog({
                   value={field.state.value}
                   vaultKinds={vaultKinds}
                   onChange={field.handleChange}
-                  hint={text(
-                    "Changing this moves no saved card; existing cards and subscriptions keep where they are."
-                  )}
+                  hint="Changing this moves no saved card; existing cards and subscriptions keep where they are."
                   archivedCurrentVault={
                     hasArchivedCurrentVault ? storage : undefined
                   }
@@ -466,12 +453,10 @@ export function EditPSPDialog({
                 <DialogFooter>
                   <Button type="submit" disabled={saveDisabled}>
                     {isSubmitting
-                      ? text(
-                          inputCredentialKeys.length > 0
-                            ? "Checking…"
-                            : "Saving…"
-                        )
-                      : text("Save")}
+                      ? inputCredentialKeys.length > 0
+                        ? "Checking…"
+                        : "Saving…"
+                      : "Save"}
                   </Button>
                 </DialogFooter>
               )

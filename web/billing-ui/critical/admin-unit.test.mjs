@@ -324,34 +324,6 @@ async function renderWithServicesAsync(
 }
 
 describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
-  it("resolves admin UI messages via optional messages override with identity fallback", async () => {
-    const { AdminMessage } = await ssr.ssrLoadModule("/src/admin/ui-context.tsx")
-    const fallbackHtml = renderToStaticMarkup(
-      React.createElement(
-        AdminUIContext.Provider,
-        { value: { namespace: "test-" } },
-        React.createElement(AdminMessage, { id: "Provider Outbox" })
-      )
-    )
-    assert.equal(fallbackHtml, "Provider Outbox")
-
-    const overrideHtml = renderToStaticMarkup(
-      React.createElement(
-        AdminUIContext.Provider,
-        {
-          value: {
-            namespace: "test-",
-            messages: { "Provider Outbox": "Custom Outbox" },
-          },
-        },
-        React.createElement(AdminMessage, { id: "Provider Outbox" }),
-        " / ",
-        React.createElement(AdminMessage, { id: "Unchanged Key" })
-      )
-    )
-    assert.equal(overrideHtml, "Custom Outbox / Unchanged Key")
-  })
-
   it("maps admin routes to their required permission area in areaOf and computes confirm warnings", () => {
     const cases = [
       ["/ops/pending-actions", "pending_actions", "the provider outbox"],
@@ -1034,8 +1006,7 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
         }),
         values: () => undefined,
         perProduct: () => true,
-      },
-      (s) => s
+      }
     )
     assert.ok(
       cohortInfo.what.startsWith(

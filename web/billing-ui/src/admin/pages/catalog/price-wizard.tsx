@@ -1,4 +1,4 @@
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
+import { useAdminUI } from "#orba/ui-context"
 import { useAdminServices } from "#orba/context"
 import * as React from "react"
 
@@ -244,7 +244,7 @@ function FixedPriceChangeWizard({
               : "Load the product before changing its price."
         }
       >
-        <AdminMessage id={"Change price"} />
+        Change price
       </Button>
     )
   }
@@ -254,7 +254,7 @@ function FixedPriceChangeWizard({
       <DialogTrigger
         render={
           <Button variant="outline" size="sm">
-            <AdminMessage id={"Change price"} />
+            Change price
           </Button>
         }
       />
@@ -294,13 +294,10 @@ function FixedPriceChangeWizard({
                 <>
                   <DialogHeader>
                     <DialogTitle className="flex items-center gap-2">
-                      <AdminMessage id={"Change price for "} />
-                      {productName}
+                      Change price for {productName}
                     </DialogTitle>
                     <DialogDescription>
-                      <AdminMessage id={"Step "} />
-                      {step}
-                      <AdminMessage id={" of 3:"} />{" "}
+                      Step {step} of 3:{" "}
                       {step === 1
                         ? "new amount"
                         : step === 2
@@ -314,7 +311,7 @@ function FixedPriceChangeWizard({
                       <div className="grid grid-cols-2 gap-3 text-sm">
                         <div>
                           <p className="text-xs text-muted-foreground uppercase">
-                            <AdminMessage id={"Current amount"} />
+                            Current amount
                           </p>
                           <p className="font-medium">
                             {formatNativeAmount(
@@ -325,7 +322,7 @@ function FixedPriceChangeWizard({
                         </div>
                         <div>
                           <p className="text-xs text-muted-foreground uppercase">
-                            <AdminMessage id={"Currency · interval"} />
+                            Currency · interval
                           </p>
                           <p className="font-medium">
                             {price.currency.toUpperCase()} ·{" "}
@@ -351,7 +348,7 @@ function FixedPriceChangeWizard({
                         {(field) => (
                           <div className="grid gap-1.5">
                             <Label htmlFor={adminId("wiz-amount")}>
-                              <AdminMessage id={"New amount (major units)"} />
+                              New amount (major units)
                             </Label>
                             <Input
                               id={adminId("wiz-amount")}
@@ -371,15 +368,12 @@ function FixedPriceChangeWizard({
                       </form.Field>
                       {direction !== "unchanged" && (
                         <p className="text-sm text-muted-foreground">
-                          <AdminMessage id={"This is a price"} />{" "}
+                          This is a price{" "}
                           <span className="font-medium text-foreground">
                             {direction === "increase" ? "increase" : "decrease"}
                           </span>
-                          <AdminMessage
-                            id={
-                              ". Currency and interval stay locked to the current price."
-                            }
-                          />
+                          . Currency and interval stay locked to the current
+                          price.
                         </p>
                       )}
                     </div>
@@ -407,16 +401,12 @@ function FixedPriceChangeWizard({
                               />
                               <span>
                                 <span className="font-medium">
-                                  <AdminMessage id={"Grandfather."} />
+                                  Grandfather.
                                 </span>{" "}
-                                <AdminMessage
-                                  id={
-                                    "Existing subscribers keep the current price."
-                                  }
-                                />
+                                Existing subscribers keep the current price.
                                 {direction === "increase" && (
                                   <Badge variant="secondary" className="ml-2">
-                                    <AdminMessage id={"default"} />
+                                    default
                                   </Badge>
                                 )}
                               </span>
@@ -430,17 +420,12 @@ function FixedPriceChangeWizard({
                                 onChange={() => field.handleChange("migrate")}
                               />
                               <span>
-                                <span className="font-medium">
-                                  <AdminMessage id={"Migrate."} />
-                                </span>{" "}
-                                <AdminMessage
-                                  id={
-                                    "Move everyone to the new price at their first renewal on or after a date you choose."
-                                  }
-                                />
+                                <span className="font-medium">Migrate.</span>{" "}
+                                Move everyone to the new price at their first
+                                renewal on or after a date you choose.
                                 {direction === "decrease" && (
                                   <Badge variant="secondary" className="ml-2">
-                                    <AdminMessage id={"default"} />
+                                    default
                                   </Badge>
                                 )}
                               </span>
@@ -453,7 +438,7 @@ function FixedPriceChangeWizard({
                           {(field) => (
                             <div className="grid gap-1.5">
                               <Label htmlFor={adminId("wiz-effective")}>
-                                <AdminMessage id={"Effective date"} />
+                                Effective date
                               </Label>
                               <Input
                                 id={adminId("wiz-effective")}
@@ -471,21 +456,15 @@ function FixedPriceChangeWizard({
                               />
                               {direction === "increase" ? (
                                 <p className="text-xs text-muted-foreground">
-                                  <AdminMessage id={"Must be at least "} />
-                                  {noticeWindowDays}
-                                  <AdminMessage
-                                    id={
-                                      " days away. Card networks require that much notice before a price goes up. You can change the number in Settings."
-                                    }
-                                  />
+                                  Must be at least {noticeWindowDays} days away.
+                                  Card networks require that much notice before
+                                  a price goes up. You can change the number in
+                                  Settings.
                                 </p>
                               ) : (
                                 <p className="text-xs text-muted-foreground">
-                                  <AdminMessage
-                                    id={
-                                      "A price going down needs no notice, so today is fine."
-                                    }
-                                  />
+                                  A price going down needs no notice, so today
+                                  is fine.
                                 </p>
                               )}
                               {!dateValid && (
@@ -493,15 +472,12 @@ function FixedPriceChangeWizard({
                                   className="text-xs text-destructive"
                                   role="alert"
                                 >
-                                  <AdminMessage id={"Pick a later date."} />
+                                  Pick a later date.
                                 </p>
                               )}
                               <p className="text-xs text-muted-foreground">
-                                <AdminMessage
-                                  id={
-                                    "A reprice_scheduled notice is queued for every affected subscriber as soon as you confirm."
-                                  }
-                                />
+                                A reprice_scheduled notice is queued for every
+                                affected subscriber as soon as you confirm.
                               </p>
                             </div>
                           )}
@@ -541,7 +517,7 @@ function FixedPriceChangeWizard({
                         disabled={isSubmitting}
                         onClick={() => setStep((value) => (value - 1) as 1 | 2)}
                       >
-                        <AdminMessage id={"Back"} />
+                        Back
                       </Button>
                     )}
                     {step === 1 && (
@@ -554,7 +530,7 @@ function FixedPriceChangeWizard({
                         }
                         onClick={enterStep2}
                       >
-                        <AdminMessage id={"Next"} />
+                        Next
                       </Button>
                     )}
                     {step === 2 && (
@@ -563,7 +539,7 @@ function FixedPriceChangeWizard({
                         disabled={!dateValid || previewPriceChange.isPending}
                         onClick={() => setStep(3)}
                       >
-                        <AdminMessage id={"Next"} />
+                        Next
                       </Button>
                     )}
                     {step === 3 && (

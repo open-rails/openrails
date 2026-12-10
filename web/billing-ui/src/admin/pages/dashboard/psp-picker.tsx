@@ -1,4 +1,3 @@
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
 // Top-toolbar PSP filter for the dashboard: every PSP or one narrowed PSP,
 // kept in the URL (?psp=<id>) without mutating saved widget configs.
 // Shown only when the merchant has more than one PSP.
@@ -22,14 +21,13 @@ export interface PSPChoice {
 const ALL = "all"
 
 export function PSPPicker({ psps }: { psps: PSPChoice[] }) {
-  const { text: adminText } = useAdminUI()
   const [psp, setPSP] = useDashboardPSP()
   if (psps.length <= 1) return null
   const value = psp && psps.some((p) => p.psp_id === psp) ? psp : ALL
   return (
     <Select
       items={[
-        { value: ALL, label: adminText("All PSPs") },
+        { value: ALL, label: "All PSPs" },
         ...psps.map((p) => ({ value: p.psp_id, label: p.key })),
       ]}
       value={value}
@@ -38,15 +36,13 @@ export function PSPPicker({ psps }: { psps: PSPChoice[] }) {
       <SelectTrigger
         size="sm"
         className="w-[150px]"
-        aria-label={adminText("PSP")}
+        aria-label="PSP"
         data-psp-picker
       >
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
-        <SelectItem value={ALL}>
-          <AdminMessage id={"All PSPs"} />
-        </SelectItem>
+        <SelectItem value={ALL}>All PSPs</SelectItem>
         <SelectSeparator />
         {psps.map((p) => (
           <SelectItem

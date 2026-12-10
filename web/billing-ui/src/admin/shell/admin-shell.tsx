@@ -16,10 +16,7 @@ import {
   UnfoldMoreIcon,
 } from "@hugeicons/core-free-icons"
 
-import {
-  appearanceStyle,
-  type BillingAppearance,
-} from "#orck/react"
+import { appearanceStyle, type BillingAppearance } from "#orck/react"
 import { AdminContext } from "../context"
 import {
   findPairedMerchant,
@@ -29,7 +26,7 @@ import {
 } from "../lib/environment"
 import { cn } from "../lib/utils"
 import { preloadAdminPage, toAdminRelativePath } from "../routes"
-import { AdminMessage, PortalContext, useAdminUI } from "../ui-context"
+import { PortalContext } from "../ui-context"
 import { useAdminTheme } from "../theme"
 import type { BillingAdminMerchant, BillingAdminNavigation } from "../types"
 import {
@@ -186,9 +183,7 @@ export function AdminShell(props: AdminShellProps) {
                 ) : (
                   sections.map((section) => (
                     <SidebarGroup key={section.label}>
-                      <SidebarGroupLabel>
-                        <AdminMessage id={section.label} />
-                      </SidebarGroupLabel>
+                      <SidebarGroupLabel>{section.label}</SidebarGroupLabel>
                       <SidebarGroupContent>
                         <SidebarMenu>
                           {section.items.map((item) => (
@@ -331,20 +326,17 @@ function NavEntry({
   active?: string
   navigation: BillingAdminNavigation
 }) {
-  const { text } = useAdminUI()
   const open =
     item.href === active || item.items?.some((sub) => sub.href === active)
   return (
     <SidebarMenuItem>
       <SidebarMenuButton
         isActive={open}
-        tooltip={text(item.title)}
+        tooltip={item.title}
         render={
           <ShellLink href={item.href} navigation={navigation}>
             {item.icon && <HugeiconsIcon icon={item.icon} />}
-            <span>
-              <AdminMessage id={item.title} />
-            </span>
+            <span>{item.title}</span>
           </ShellLink>
         }
       />
@@ -356,9 +348,7 @@ function NavEntry({
                 isActive={sub.href === active}
                 render={
                   <ShellLink href={sub.href} navigation={navigation}>
-                    <span>
-                      <AdminMessage id={sub.title} />
-                    </span>
+                    <span>{sub.title}</span>
                   </ShellLink>
                 }
               />
@@ -418,23 +408,19 @@ function Trail({
             <BreadcrumbLink
               render={
                 <ShellLink href={item.href} navigation={navigation}>
-                  <AdminMessage id={item.title} />
+                  {item.title}
                 </ShellLink>
               }
             />
           ) : (
-            <BreadcrumbPage>
-              <AdminMessage id={item.title} />
-            </BreadcrumbPage>
+            <BreadcrumbPage>{item.title}</BreadcrumbPage>
           )}
         </BreadcrumbItem>
         {sub && (
           <>
             <BreadcrumbSeparator />
             <BreadcrumbItem>
-              <BreadcrumbPage>
-                <AdminMessage id={sub.title} />
-              </BreadcrumbPage>
+              <BreadcrumbPage>{sub.title}</BreadcrumbPage>
             </BreadcrumbItem>
           </>
         )}
@@ -461,15 +447,9 @@ function TestModeBanner({
           data-test-mode-badge=""
           className="inline-flex items-center gap-1.5 rounded-full bg-amber-500 px-2 py-0.5 text-[11px] font-semibold tracking-wide text-amber-950 uppercase"
         >
-          <AdminMessage id={"Test mode"} />
+          Test mode
         </span>
-        <span>
-          <AdminMessage
-            id={
-              "Viewing test data. No real money moves in this environment."
-            }
-          />
-        </span>
+        <span>Viewing test data. No real money moves in this environment.</span>
       </div>
       {pairedLive && onSwitch && (
         <button
@@ -478,7 +458,7 @@ function TestModeBanner({
           onClick={() => onSwitch(pairedLive)}
           className="rounded px-2 py-0.5 text-xs font-semibold text-amber-950 underline underline-offset-4 hover:bg-amber-500/20 dark:text-amber-100"
         >
-          <AdminMessage id={"Switch to live"} />
+          Switch to live
         </button>
       )}
     </div>
@@ -494,14 +474,13 @@ export function EnvironmentToggle({
   pairedMerchant: BillingAdminMerchant
   onMerchantChange(merchant: BillingAdminMerchant): void
 }) {
-  const { text } = useAdminUI()
   const testMode = isTestMerchant(merchant)
   const liveMerchant = testMode ? pairedMerchant : merchant
   const testMerchant = testMode ? merchant : pairedMerchant
   return (
     <div
       role="group"
-      aria-label={text("Environment")}
+      aria-label="Environment"
       data-environment-toggle=""
       className="inline-flex items-center rounded-lg border border-border bg-muted p-0.5 text-xs font-medium"
     >
@@ -526,7 +505,7 @@ export function EnvironmentToggle({
             !testMode ? "bg-settled" : "bg-muted-foreground/40"
           )}
         />
-        <AdminMessage id={"Live"} />
+        Live
       </button>
       <button
         type="button"
@@ -549,7 +528,7 @@ export function EnvironmentToggle({
             testMode ? "bg-amber-950" : "bg-amber-500/70"
           )}
         />
-        <AdminMessage id={"Test"} />
+        Test
       </button>
     </div>
   )
@@ -583,7 +562,7 @@ function EnvironmentControl({
           aria-hidden="true"
           className="size-1.5 rounded-full bg-amber-500"
         />
-        <AdminMessage id={"Test mode"} />
+        Test mode
       </span>
     )
   }
@@ -601,11 +580,10 @@ function MerchantSwitcher({
   newMerchantHref,
   navigation,
 }: AdminShellProps) {
-  const { text } = useAdminUI()
   const deploymentActive = !!deployment?.active
   const testMode = !deploymentActive && isTestMerchant(merchant)
-  const deploymentLabel = text("Deployment")
-  const deploymentDetail = deployment?.detail ?? text("Server-wide")
+  const deploymentLabel = "Deployment"
+  const deploymentDetail = deployment?.detail ?? "Server-wide"
   const label = deploymentActive
     ? deploymentLabel
     : merchant?.display_name || merchant?.slug || "Billing"
@@ -636,7 +614,7 @@ function MerchantSwitcher({
           <span className="truncate text-sm font-medium">{label}</span>
           {testMode && (
             <span className="shrink-0 rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-amber-900 uppercase dark:text-amber-200">
-              <AdminMessage id={"Test"} />
+              Test
             </span>
           )}
         </span>
@@ -690,7 +668,7 @@ function MerchantSwitcher({
       </span>
       {entry.testOnly && (
         <span className="shrink-0 rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-amber-900 uppercase dark:text-amber-200">
-          <AdminMessage id={"Test"} />
+          Test
         </span>
       )}
       {entry.active && (
@@ -710,9 +688,7 @@ function MerchantSwitcher({
               <SidebarMenuButton
                 size="lg"
                 tooltip={label}
-                aria-label={
-                  deploymentActive ? deploymentLabel : text("Merchant")
-                }
+                aria-label={deploymentActive ? deploymentLabel : "Merchant"}
                 data-scope={deploymentActive ? "deployment" : "merchant"}
                 className="data-open:bg-sidebar-accent"
               >
@@ -729,7 +705,7 @@ function MerchantSwitcher({
               <>
                 <DropdownMenuGroup>
                   <DropdownMenuLabel className="text-xs text-muted-foreground">
-                    <AdminMessage id={"Scope"} />
+                    Scope
                   </DropdownMenuLabel>
                   <DropdownMenuItem
                     onClick={() => deployment.onSelect()}
@@ -759,13 +735,13 @@ function MerchantSwitcher({
             )}
             <DropdownMenuGroup>
               <DropdownMenuLabel className="text-xs text-muted-foreground">
-                <AdminMessage id={"Merchants"} />
+                Merchants
               </DropdownMenuLabel>
               {entries.length > 0 ? (
                 entries.map(renderMerchantItem)
               ) : (
                 <div className="px-2 py-1.5 text-xs text-muted-foreground">
-                  <AdminMessage id={"No merchants yet"} />
+                  No merchants yet
                 </div>
               )}
             </DropdownMenuGroup>
@@ -779,7 +755,7 @@ function MerchantSwitcher({
                   <span className="flex size-7 shrink-0 items-center justify-center rounded-md border border-dashed border-border">
                     <HugeiconsIcon icon={Add01Icon} className="size-4" />
                   </span>
-                  <AdminMessage id={"New merchant"} />
+                  New merchant
                 </DropdownMenuItem>
               </>
             )}
@@ -803,12 +779,11 @@ function ProfileMenu({
   onThemeChange?(theme: "light" | "dark"): void
   navigation: BillingAdminNavigation
 }) {
-  const { text } = useAdminUI()
   const initials = account.name.slice(0, 2)
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
-        aria-label={text("Account")}
+        aria-label="Account"
         className="flex size-8 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-semibold uppercase hover:bg-accent"
       >
         {initials}
@@ -831,21 +806,19 @@ function ProfileMenu({
           <DropdownMenuItem
             onClick={() => navigation.navigate(account.settingsHref!)}
           >
-            <AdminMessage id={"Account settings"} />
+            Account settings
           </DropdownMenuItem>
         )}
         {onThemeChange && (
           <DropdownMenuItem
             onClick={() => onThemeChange(theme === "dark" ? "light" : "dark")}
           >
-            <AdminMessage
-              id={theme === "dark" ? "Light theme" : "Dark theme"}
-            />
+            {theme === "dark" ? "Light theme" : "Dark theme"}
           </DropdownMenuItem>
         )}
         <DropdownMenuSeparator />
         <DropdownMenuItem onClick={account.onSignOut}>
-          <AdminMessage id={"Sign out"} />
+          Sign out
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

@@ -15,7 +15,13 @@ import {
 } from "#orba/components/ui/select"
 import { Switch } from "#orba/components/ui/switch"
 import { useAdminUI } from "#orba/ui-context"
-import type { Allowance, AllowanceLevel, ListPage, SetAllowanceParams, UsagePeriod } from "#orck/wire"
+import type {
+  Allowance,
+  AllowanceLevel,
+  ListPage,
+  SetAllowanceParams,
+  UsagePeriod,
+} from "#orck/wire"
 
 // What an allowance's amount counts: a meter's units, rated spend in a real
 // currency, or credit in a declared unit.
@@ -64,15 +70,28 @@ const newAllowance: AllowanceDraft = {
 
 const ratedSpendMeter = "rated-spend"
 
-const intervals = ["1 minute", "1 hour", "1 day", "1 week", "1 month", "30 days", "billing_period"]
+const intervals = [
+  "1 minute",
+  "1 hour",
+  "1 day",
+  "1 week",
+  "1 month",
+  "30 days",
+  "billing_period",
+]
 
 // amountPattern is the written form an amount of spends takes.
-const amountPattern = (spends: Spends) => spends === "meter" ? "[0-9]+(\\.[0-9]+)?" : "[0-9]+(\\.[0-9]+)? [A-Za-z][A-Za-z0-9]*"
+const amountPattern = (spends: Spends) =>
+  spends === "meter"
+    ? "[0-9]+(\\.[0-9]+)?"
+    : "[0-9]+(\\.[0-9]+)? [A-Za-z][A-Za-z0-9]*"
 
-const amountPlaceholder = (spends: Spends) => ({ "meter": "10", "rated-spend": "100 USD", "credit": "10 CREDITS" })[spends]
+const amountPlaceholder = (spends: Spends) =>
+  ({ meter: "10", "rated-spend": "100 USD", credit: "10 CREDITS" })[spends]
 
 // zero reads an empty or zero rollover amount as none.
-const zero = (amount: string) => amount.trim() === "" || /^0+(\.0*)?( |$)/.test(amount.trim())
+const zero = (amount: string) =>
+  amount.trim() === "" || /^0+(\.0*)?( |$)/.test(amount.trim())
 
 function spendsOf(allowance: Allowance): Spends {
   if (allowance.meter === null) return "credit"
@@ -97,33 +116,52 @@ function levelParams(level: LevelDraft): AllowanceLevel {
   }
 }
 
-function describePeriod(period: UsagePeriod | null, text: (message: string) => string): string {
-  if (!period) return text("never resets")
+function describePeriod(period: UsagePeriod | null): string {
+  if (!period) return "never resets"
   let out = period.interval
   if (period.kind && period.kind !== "fixed") out += ` ${period.kind}`
   return out
 }
 
-export function CatalogAllowances({ writesAllowed }: { writesAllowed: boolean }) {
-  const { text, id: adminId } = useAdminUI()
+export function CatalogAllowances({
+  writesAllowed,
+}: {
+  writesAllowed: boolean
+}) {
+  const { id: adminId } = useAdminUI()
   const { api, queryRoot, adminQueries } = useAdminServices()
   const [draft, setDraft] = useState<AllowanceDraft>()
   const [formError, setFormError] = useState<string | null>(null)
   const allowances = useQuery({
     queryKey: [...queryRoot(), "catalog", "allowances"],
-    queryFn: ({ signal }) => collectCursorPages(
-      (cursor) => api<ListPage<Allowance>>("/allowances", { query: { limit: 200, cursor }, signal }),
-      signal,
-    ),
+    queryFn: ({ signal }) =>
+      collectCursorPages(
+        (cursor) =>
+          api<ListPage<Allowance>>("/allowances", {
+            query: { limit: 200, cursor },
+            signal,
+          }),
+        signal
+      ),
   })
-  const meters = useQuery({ ...adminQueries.allUsageMeters(), enabled: draft !== undefined })
+  const meters = useQuery({
+    ...adminQueries.allUsageMeters(),
+    enabled: draft !== undefined,
+  })
   const save = useMutation({
     mutationFn: (value: AllowanceDraft) => {
       const body: SetAllowanceParams = {
-        meter: value.spends === "credit" ? undefined : value.spends === "rated-spend" ? ratedSpendMeter : value.meter,
+        meter:
+          value.spends === "credit"
+            ? undefined
+            : value.spends === "rated-spend"
+              ? ratedSpendMeter
+              : value.meter,
         amount: value.amount,
         levels: value.levels.map(levelParams),
-        usage_period: value.resets ? { interval: value.interval, kind: value.kind } : undefined,
+        usage_period: value.resets
+          ? { interval: value.interval, kind: value.kind }
+          : undefined,
         overage: value.overage,
         overrun: value.overrun,
         max_rollover_amount: value.maxRollover || undefined,
@@ -131,7 +169,10 @@ export function CatalogAllowances({ writesAllowed }: { writesAllowed: boolean })
         preserve_overage_at_reset: value.preserveOverage || undefined,
         expected_revision: value.revision,
       }
-      return api<Allowance>(`/allowances/${encodeURIComponent(value.key)}`, { method: "PUT", body })
+      return api<Allowance>(`/allowances/${encodeURIComponent(value.key)}`, {
+        method: "PUT",
+        body,
+      })
     },
     onSuccess: () => {
       setDraft(undefined)
@@ -142,26 +183,40 @@ export function CatalogAllowances({ writesAllowed }: { writesAllowed: boolean })
   const edit = (allowance?: Allowance) => {
     save.reset()
     setFormError(null)
-    setDraft(allowance ? {
-      key: allowance.key,
-      spends: spendsOf(allowance),
-      meter: allowance.meter && allowance.meter !== ratedSpendMeter ? allowance.meter : "",
-      amount: allowance.amount,
-      levels: allowance.levels.map(levelDraft),
-      resets: allowance.usage_period !== null,
-      interval: allowance.usage_period?.interval ?? newAllowance.interval,
-      kind: allowance.usage_period?.kind ?? "fixed",
-      overage: allowance.overage,
-      overrun: allowance.overrun,
-      maxRollover: zero(allowance.max_rollover_amount) ? "" : allowance.max_rollover_amount,
-      minRollover: zero(allowance.min_rollover_amount) ? "" : allowance.min_rollover_amount,
-      preserveOverage: allowance.preserve_overage_at_reset,
-      revision: allowance.revision,
-    } : newAllowance)
+    setDraft(
+      allowance
+        ? {
+            key: allowance.key,
+            spends: spendsOf(allowance),
+            meter:
+              allowance.meter && allowance.meter !== ratedSpendMeter
+                ? allowance.meter
+                : "",
+            amount: allowance.amount,
+            levels: allowance.levels.map(levelDraft),
+            resets: allowance.usage_period !== null,
+            interval: allowance.usage_period?.interval ?? newAllowance.interval,
+            kind: allowance.usage_period?.kind ?? "fixed",
+            overage: allowance.overage,
+            overrun: allowance.overrun,
+            maxRollover: zero(allowance.max_rollover_amount)
+              ? ""
+              : allowance.max_rollover_amount,
+            minRollover: zero(allowance.min_rollover_amount)
+              ? ""
+              : allowance.min_rollover_amount,
+            preserveOverage: allowance.preserve_overage_at_reset,
+            revision: allowance.revision,
+          }
+        : newAllowance
+    )
   }
   const setLevel = (i: number, level: Partial<LevelDraft>) => {
     if (!draft) return
-    setDraft({ ...draft, levels: draft.levels.map((l, j) => j === i ? { ...l, ...level } : l) })
+    setDraft({
+      ...draft,
+      levels: draft.levels.map((l, j) => (j === i ? { ...l, ...level } : l)),
+    })
   }
   const moveLevel = (i: number, by: number) => {
     if (!draft) return
@@ -172,68 +227,94 @@ export function CatalogAllowances({ writesAllowed }: { writesAllowed: boolean })
   }
 
   const spendsItems = [
-    { value: "meter", label: text("A meter's count") },
-    { value: "rated-spend", label: text("Rated spend (a spend cap)") },
-    { value: "credit", label: text("Credit in a declared unit") },
+    { value: "meter", label: "A meter's count" },
+    { value: "rated-spend", label: "Rated spend (a spend cap)" },
+    { value: "credit", label: "Credit in a declared unit" },
   ]
   const meterItems = (meters.data?.data ?? [])
     .filter((m) => m.aggregation === "sum" || m.aggregation === "count")
     .map((m) => ({ value: m.key, label: m.key }))
   const kindItems = [
-    { value: "fixed", label: text("Fixed") },
-    { value: "rolling", label: text("Rolling") },
-    { value: "rate", label: text("Rate (refills continuously)") },
+    { value: "fixed", label: "Fixed" },
+    { value: "rolling", label: "Rolling" },
+    { value: "rate", label: "Rate (refills continuously)" },
   ]
   const overrunItems = [
     {
       value: "require_estimate",
-      label: text("Admitted only when its estimate fits"),
+      label: "Admitted only when its estimate fits",
     },
     {
       value: "admit_while_positive",
-      label: text("Admitted while any remains"),
+      label: "Admitted while any remains",
     },
   ]
 
   return (
     <section className="flex flex-col gap-3 border-t pt-4">
       <div className="flex items-center justify-between gap-3">
-        <h2 className="text-lg font-semibold">{text("Allowances")}</h2>
-        {writesAllowed && !draft && <Button variant="outline" onClick={() => edit()}>{text("Add allowance")}</Button>}
+        <h2 className="text-lg font-semibold">Allowances</h2>
+        {writesAllowed && !draft && (
+          <Button variant="outline" onClick={() => edit()}>
+            Add allowance
+          </Button>
+        )}
       </div>
-      {allowances.isPending && <p>{text("Loading allowances…")}</p>}
+      {allowances.isPending && <p>Loading allowances…</p>}
       {allowances.error && <p role="alert">{allowances.error.message}</p>}
-      {allowances.data?.length === 0 && <p className="text-sm text-muted-foreground">{text("No allowances are configured.")}</p>}
+      {allowances.data?.length === 0 && (
+        <p className="text-sm text-muted-foreground">
+          No allowances are configured.
+        </p>
+      )}
       {allowances.data?.map((allowance) => (
-        <div key={allowance.key} className="flex items-center justify-between gap-3 py-1">
+        <div
+          key={allowance.key}
+          className="flex items-center justify-between gap-3 py-1"
+        >
           <div>
             <div className="font-medium">{allowance.key}</div>
             <div className="text-sm text-muted-foreground">
-              {allowance.amount} · {describePeriod(allowance.usage_period, text)}
-              {allowance.levels.length > 0 && ` · ${allowance.levels.map((l) => `${l.entitlement} ${l.amount}`).join(", ")}`}
-              {!zero(allowance.max_rollover_amount) && ` · ${text("rolls over up to")} ${allowance.max_rollover_amount}`}
-              {` · ${allowance.meter ?? text("credit")}`}
+              {allowance.amount} · {describePeriod(allowance.usage_period)}
+              {allowance.levels.length > 0 &&
+                ` · ${allowance.levels.map((l) => `${l.entitlement} ${l.amount}`).join(", ")}`}
+              {!zero(allowance.max_rollover_amount) &&
+                ` · rolls over up to ${allowance.max_rollover_amount}`}
+              {` · ${allowance.meter ?? "credit"}`}
             </div>
           </div>
-          {writesAllowed && <Button variant="ghost" onClick={() => edit(allowance)}>{text("Edit")}</Button>}
+          {writesAllowed && (
+            <Button variant="ghost" onClick={() => edit(allowance)}>
+              Edit
+            </Button>
+          )}
         </div>
       ))}
       {draft && (
-        <form className="grid gap-3 rounded-md border p-3 sm:grid-cols-2" onSubmit={(event) => {
-          event.preventDefault()
-          if (draft.spends === "meter" && !draft.meter) {
-            setFormError(text("Choose a meter"))
-            return
-          }
-          setFormError(null)
-          save.mutate(draft)
-        }}>
+        <form
+          className="grid gap-3 rounded-md border p-3 sm:grid-cols-2"
+          onSubmit={(event) => {
+            event.preventDefault()
+            if (draft.spends === "meter" && !draft.meter) {
+              setFormError("Choose a meter")
+              return
+            }
+            setFormError(null)
+            save.mutate(draft)
+          }}
+        >
           <label className="grid gap-1 text-sm">
-            {text("Allowance key")}
-            <Input required pattern="[a-z][a-z0-9_-]{0,63}" readOnly={draft.revision > 0} value={draft.key} onChange={(e) => setDraft({ ...draft, key: e.target.value })} />
+            Allowance key
+            <Input
+              required
+              pattern="[a-z][a-z0-9_-]{0,63}"
+              readOnly={draft.revision > 0}
+              value={draft.key}
+              onChange={(e) => setDraft({ ...draft, key: e.target.value })}
+            />
           </label>
           <div className="grid gap-1 text-sm">
-            <Label htmlFor={adminId("allowance-spends")}>{text("Spent by")}</Label>
+            <Label htmlFor={adminId("allowance-spends")}>Spent by</Label>
             <Select
               items={spendsItems}
               value={draft.spends}
@@ -243,7 +324,10 @@ export function CatalogAllowances({ writesAllowed }: { writesAllowed: boolean })
                 setDraft({ ...draft, spends: value as Spends, meter: "" })
               }}
             >
-              <SelectTrigger id={adminId("allowance-spends")} className="w-full">
+              <SelectTrigger
+                id={adminId("allowance-spends")}
+                className="w-full"
+              >
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -257,7 +341,7 @@ export function CatalogAllowances({ writesAllowed }: { writesAllowed: boolean })
           </div>
           {draft.spends === "meter" && (
             <div className="grid gap-1 text-sm">
-              <Label htmlFor={adminId("allowance-meter")}>{text("Meter")}</Label>
+              <Label htmlFor={adminId("allowance-meter")}>Meter</Label>
               <Select
                 items={meterItems}
                 value={draft.meter || null}
@@ -271,7 +355,7 @@ export function CatalogAllowances({ writesAllowed }: { writesAllowed: boolean })
                   className="w-full"
                   aria-invalid={Boolean(formError && !draft.meter) || undefined}
                 >
-                  <SelectValue placeholder={text("Choose a meter")} />
+                  <SelectValue placeholder="Choose a meter" />
                 </SelectTrigger>
                 <SelectContent>
                   {meterItems.map((item) => (
@@ -284,37 +368,63 @@ export function CatalogAllowances({ writesAllowed }: { writesAllowed: boolean })
             </div>
           )}
           <label className="grid gap-1 text-sm">
-            {text("Amount")}
-            <Input required pattern={amountPattern(draft.spends)} placeholder={amountPlaceholder(draft.spends)} value={draft.amount} onChange={(e) => setDraft({ ...draft, amount: e.target.value })} />
+            Amount
+            <Input
+              required
+              pattern={amountPattern(draft.spends)}
+              placeholder={amountPlaceholder(draft.spends)}
+              value={draft.amount}
+              onChange={(e) => setDraft({ ...draft, amount: e.target.value })}
+            />
           </label>
           <div className="flex items-center gap-2 text-sm">
             <Switch
               id={adminId("allowance-resets")}
               checked={draft.resets}
-              onCheckedChange={(checked) => setDraft({ ...draft, resets: checked })}
+              onCheckedChange={(checked) =>
+                setDraft({ ...draft, resets: checked })
+              }
             />
             <Label htmlFor={adminId("allowance-resets")}>
-              {text("Resets each usage period")}
+              Resets each usage period
             </Label>
           </div>
           {draft.resets && (
             <>
               <label className="grid gap-1 text-sm">
-                {text("Interval")}
-                <Input required list={adminId("allowance-intervals")} placeholder="1 week" value={draft.interval} onChange={(e) => setDraft({ ...draft, interval: e.target.value })} />
-                <datalist id={adminId("allowance-intervals")}>{intervals.map((i) => <option key={i} value={i} />)}</datalist>
+                Interval
+                <Input
+                  required
+                  list={adminId("allowance-intervals")}
+                  placeholder="1 week"
+                  value={draft.interval}
+                  onChange={(e) =>
+                    setDraft({ ...draft, interval: e.target.value })
+                  }
+                />
+                <datalist id={adminId("allowance-intervals")}>
+                  {intervals.map((i) => (
+                    <option key={i} value={i} />
+                  ))}
+                </datalist>
               </label>
               <div className="grid gap-1 text-sm">
-                <Label htmlFor={adminId("allowance-kind")}>{text("Window shape")}</Label>
+                <Label htmlFor={adminId("allowance-kind")}>Window shape</Label>
                 <Select
                   items={kindItems}
                   value={draft.kind}
                   onValueChange={(value) => {
                     if (!value) return
-                    setDraft({ ...draft, kind: value as AllowanceDraft["kind"] })
+                    setDraft({
+                      ...draft,
+                      kind: value as AllowanceDraft["kind"],
+                    })
                   }}
                 >
-                  <SelectTrigger id={adminId("allowance-kind")} className="w-full">
+                  <SelectTrigger
+                    id={adminId("allowance-kind")}
+                    className="w-full"
+                  >
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -329,24 +439,31 @@ export function CatalogAllowances({ writesAllowed }: { writesAllowed: boolean })
             </>
           )}
           <div className="grid gap-1 text-sm">
-            <span className="font-medium">{text("When used up")}</span>
+            <span className="font-medium">When used up</span>
             <p className="flex min-h-8 items-center text-muted-foreground">
-              {text("Refuse — further requests are refused once the allowance is exhausted.")}
+              Refuse — further requests are refused once the allowance is
+              exhausted.
             </p>
           </div>
           <div className="grid gap-1 text-sm">
             <Label htmlFor={adminId("allowance-overrun")}>
-              {text("A request that would cross it")}
+              A request that would cross it
             </Label>
             <Select
               items={overrunItems}
               value={draft.overrun}
               onValueChange={(value) => {
                 if (!value) return
-                setDraft({ ...draft, overrun: value as AllowanceDraft["overrun"] })
+                setDraft({
+                  ...draft,
+                  overrun: value as AllowanceDraft["overrun"],
+                })
               }}
             >
-              <SelectTrigger id={adminId("allowance-overrun")} className="w-full">
+              <SelectTrigger
+                id={adminId("allowance-overrun")}
+                className="w-full"
+              >
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -361,12 +478,26 @@ export function CatalogAllowances({ writesAllowed }: { writesAllowed: boolean })
           {draft.spends !== "rated-spend" && draft.kind === "fixed" && (
             <>
               <label className="grid gap-1 text-sm">
-                {text("Carries over at most")}
-                <Input pattern={amountPattern(draft.spends)} placeholder="0" value={draft.maxRollover} onChange={(e) => setDraft({ ...draft, maxRollover: e.target.value })} />
+                Carries over at most
+                <Input
+                  pattern={amountPattern(draft.spends)}
+                  placeholder="0"
+                  value={draft.maxRollover}
+                  onChange={(e) =>
+                    setDraft({ ...draft, maxRollover: e.target.value })
+                  }
+                />
               </label>
               <label className="grid gap-1 text-sm">
-                {text("Carries over at least")}
-                <Input pattern={amountPattern(draft.spends)} placeholder="0" value={draft.minRollover} onChange={(e) => setDraft({ ...draft, minRollover: e.target.value })} />
+                Carries over at least
+                <Input
+                  pattern={amountPattern(draft.spends)}
+                  placeholder="0"
+                  value={draft.minRollover}
+                  onChange={(e) =>
+                    setDraft({ ...draft, minRollover: e.target.value })
+                  }
+                />
               </label>
               <div className="flex items-center gap-2 text-sm">
                 <Switch
@@ -377,40 +508,118 @@ export function CatalogAllowances({ writesAllowed }: { writesAllowed: boolean })
                   }
                 />
                 <Label htmlFor={adminId("allowance-preserve-overage")}>
-                  {text("An overspend carries into the next period")}
+                  An overspend carries into the next period
                 </Label>
               </div>
             </>
           )}
           <fieldset className="grid gap-2 sm:col-span-2">
-            <legend className="text-sm font-medium">{text("Levels (the last one a customer qualifies for applies)")}</legend>
+            <legend className="text-sm font-medium">
+              Levels (the last one a customer qualifies for applies)
+            </legend>
             {draft.levels.map((level, i) => (
-              <div key={i} className="grid items-end gap-2 sm:grid-cols-[1fr_1fr_1fr_1fr_auto]">
+              <div
+                key={i}
+                className="grid items-end gap-2 sm:grid-cols-[1fr_1fr_1fr_1fr_auto]"
+              >
                 <label className="grid gap-1 text-sm">
-                  {text("Entitlement held")}
-                  <Input required value={level.entitlement} onChange={(e) => setLevel(i, { entitlement: e.target.value })} />
+                  Entitlement held
+                  <Input
+                    required
+                    value={level.entitlement}
+                    onChange={(e) =>
+                      setLevel(i, { entitlement: e.target.value })
+                    }
+                  />
                 </label>
                 <label className="grid gap-1 text-sm">
-                  {text("Level amount")}
-                  <Input required pattern={amountPattern(draft.spends)} placeholder={amountPlaceholder(draft.spends)} value={level.amount} onChange={(e) => setLevel(i, { amount: e.target.value })} />
+                  Level amount
+                  <Input
+                    required
+                    pattern={amountPattern(draft.spends)}
+                    placeholder={amountPlaceholder(draft.spends)}
+                    value={level.amount}
+                    onChange={(e) => setLevel(i, { amount: e.target.value })}
+                  />
                 </label>
                 <label className="grid gap-1 text-sm">
-                  {text("Carries over at most")}
-                  <Input pattern={amountPattern(draft.spends)} placeholder={text("as the base")} value={level.maxRollover} onChange={(e) => setLevel(i, { maxRollover: e.target.value })} />
+                  Carries over at most
+                  <Input
+                    pattern={amountPattern(draft.spends)}
+                    placeholder="as the base"
+                    value={level.maxRollover}
+                    onChange={(e) =>
+                      setLevel(i, { maxRollover: e.target.value })
+                    }
+                  />
                 </label>
                 <label className="grid gap-1 text-sm">
-                  {text("Carries over at least")}
-                  <Input pattern={amountPattern(draft.spends)} placeholder={text("as the base")} value={level.minRollover} onChange={(e) => setLevel(i, { minRollover: e.target.value })} />
+                  Carries over at least
+                  <Input
+                    pattern={amountPattern(draft.spends)}
+                    placeholder="as the base"
+                    value={level.minRollover}
+                    onChange={(e) =>
+                      setLevel(i, { minRollover: e.target.value })
+                    }
+                  />
                 </label>
                 <div className="flex gap-1">
-                  <Button type="button" variant="ghost" disabled={i === 0} aria-label={text("Move level up")} onClick={() => moveLevel(i, -1)}>↑</Button>
-                  <Button type="button" variant="ghost" disabled={i === draft.levels.length - 1} aria-label={text("Move level down")} onClick={() => moveLevel(i, 1)}>↓</Button>
-                  <Button type="button" variant="ghost" aria-label={text("Remove level")} onClick={() => setDraft({ ...draft, levels: draft.levels.filter((_, j) => j !== i) })}>×</Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    disabled={i === 0}
+                    aria-label="Move level up"
+                    onClick={() => moveLevel(i, -1)}
+                  >
+                    ↑
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    disabled={i === draft.levels.length - 1}
+                    aria-label="Move level down"
+                    onClick={() => moveLevel(i, 1)}
+                  >
+                    ↓
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    aria-label="Remove level"
+                    onClick={() =>
+                      setDraft({
+                        ...draft,
+                        levels: draft.levels.filter((_, j) => j !== i),
+                      })
+                    }
+                  >
+                    ×
+                  </Button>
                 </div>
               </div>
             ))}
             <div>
-              <Button type="button" variant="outline" onClick={() => setDraft({ ...draft, levels: [...draft.levels, { entitlement: "", amount: "", maxRollover: "", minRollover: "" }] })}>{text("Add level")}</Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() =>
+                  setDraft({
+                    ...draft,
+                    levels: [
+                      ...draft.levels,
+                      {
+                        entitlement: "",
+                        amount: "",
+                        maxRollover: "",
+                        minRollover: "",
+                      },
+                    ],
+                  })
+                }
+              >
+                Add level
+              </Button>
             </div>
           </fieldset>
           {(formError || save.error) && (
@@ -427,9 +636,11 @@ export function CatalogAllowances({ writesAllowed }: { writesAllowed: boolean })
                 setDraft(undefined)
               }}
             >
-              {text("Cancel")}
+              Cancel
             </Button>
-            <Button type="submit" disabled={save.isPending}>{text("Save allowance")}</Button>
+            <Button type="submit" disabled={save.isPending}>
+              Save allowance
+            </Button>
           </div>
         </form>
       )}

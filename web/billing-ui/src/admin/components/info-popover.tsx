@@ -7,7 +7,6 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "#orba/components/ui/popover"
-import { useAdminUI } from "#orba/ui-context"
 
 /**
  * Click-to-toggle plain-English help popover attached to a field label.
@@ -21,8 +20,6 @@ export function InfoPopover({
   label: string
   children: React.ReactNode
 }) {
-  const { text } = useAdminUI()
-
   return (
     <Popover>
       <PopoverTrigger
@@ -34,7 +31,7 @@ export function InfoPopover({
           className="size-3.5"
           aria-hidden="true"
         />
-        <span className="sr-only">{`${text("About")} ${label}`}</span>
+        <span className="sr-only">{`About ${label}`}</span>
       </PopoverTrigger>
       <PopoverContent className="w-80 space-y-1.5 leading-relaxed">
         {children}

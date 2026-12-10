@@ -1,4 +1,3 @@
-import { AdminMessage } from "#orba/ui-context"
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { appearanceStyle } from "#orck/react"
 import type { AdminAccess } from "#orck/wire"
@@ -141,28 +140,24 @@ export function BillingCustomerSummary(props: BillingCustomerSummaryProps) {
     >
       <div className="overflow-hidden rounded-xl bg-card text-sm text-card-foreground shadow-xs ring-1 ring-foreground/10">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b px-5 py-5 sm:px-6">
-          <h2 className="text-base leading-tight font-semibold">
-            <AdminMessage id={"Billing"} />
-          </h2>
+          <h2 className="text-base leading-tight font-semibold">Billing</h2>
           {props.href && (
             <a
               className="inline-flex min-h-10 items-center text-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline sm:min-h-0"
               href={props.href}
             >
-              <AdminMessage id={"View billing details"} />
+              View billing details
             </a>
           )}
         </div>
         <div className="px-5 py-4 sm:px-6">
           {isPending && (
             <p role="status" className="text-muted-foreground">
-              <AdminMessage id={"Loading billing…"} />
+              Loading billing…
             </p>
           )}
           {error && missingCustomer(error) && (
-            <p className="text-muted-foreground">
-              <AdminMessage id={"No billing activity yet."} />
-            </p>
+            <p className="text-muted-foreground">No billing activity yet.</p>
           )}
           {error && !missingCustomer(error) && (
             <p role="alert">
@@ -172,7 +167,7 @@ export function BillingCustomerSummary(props: BillingCustomerSummaryProps) {
                 className="underline underline-offset-4"
                 onClick={refetch}
               >
-                <AdminMessage id={"Try again"} />
+                Try again
               </button>
             </p>
           )}
@@ -226,9 +221,7 @@ export function BillingCustomerSummary(props: BillingCustomerSummaryProps) {
 function SummaryRow({ label, items }: { label: string; items: string[] }) {
   return (
     <>
-      <dt className="pt-2 text-muted-foreground first:pt-0 sm:pt-0">
-        <AdminMessage id={label} />
-      </dt>
+      <dt className="pt-2 text-muted-foreground first:pt-0 sm:pt-0">{label}</dt>
       <dd className="min-w-0">
         {items.length ? (
           <ul className="grid gap-0.5">
@@ -237,9 +230,7 @@ function SummaryRow({ label, items }: { label: string; items: string[] }) {
             ))}
           </ul>
         ) : (
-          <span className="text-muted-foreground">
-            <AdminMessage id={"None"} />
-          </span>
+          <span className="text-muted-foreground">None</span>
         )}
       </dd>
     </>
@@ -319,8 +310,7 @@ const permissionAreas: Record<string, string> = {
   "usage:read":
     "Read usage, allowances, and running charges through the application API.",
   "usage:manage": "Admit and charge usage through the application API.",
-  "events:read":
-    "Read retained billing events through the application API.",
+  "events:read": "Read retained billing events through the application API.",
   "invoices:manage":
     "Preview, create, and withdraw merchant invoices through the application API.",
 }

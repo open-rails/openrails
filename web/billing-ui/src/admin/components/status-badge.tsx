@@ -1,5 +1,4 @@
 import { Badge } from "#orba/components/ui/badge"
-import { useAdminUI } from "#orba/ui-context"
 
 const settled = "bg-settled-surface text-settled"
 const held = "bg-held-surface text-held"
@@ -62,11 +61,10 @@ export function statusLabel(status: string): string {
 }
 
 export function StatusBadge({ status }: { status?: string }) {
-  const { text } = useAdminUI()
   if (!status) return <span className="text-muted-foreground">—</span>
   return (
     <Badge variant="secondary" className={tones[status] ?? inactive}>
-      {text(statusLabel(status))}
+      {statusLabel(status)}
     </Badge>
   )
 }

@@ -7,7 +7,6 @@ import { useBillingNav } from "#orba/navigation"
 import { Link, useLocation } from "#orba/router"
 import { preloadAdminPage } from "#orba/routes"
 import type { AdminNavItem } from "#orba/shell/admin-shell"
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
 import { BillingNotifications } from "./notification-bell"
 
 interface StandaloneNavSubItem {
@@ -65,7 +64,6 @@ function activePath(
  * `<BillingNotifications />` so drop-in hosts work without wiring a custom shell.
  */
 export function StandaloneNavBar() {
-  const { text } = useAdminUI()
   const { host, activeMerchant, basePath } = useAdminContext()
   const access = useAccess()
   const nav = useBillingNav()
@@ -126,20 +124,16 @@ export function StandaloneNavBar() {
             data-test-mode-badge=""
             className="inline-flex items-center rounded-full bg-amber-500 px-2 py-0.5 text-[11px] font-semibold tracking-wide text-amber-950 uppercase"
           >
-            <AdminMessage id={"Test mode"} />
+            Test mode
           </span>
           <span>
-            <AdminMessage
-              id={
-                "Viewing test data. No real money moves in this environment."
-              }
-            />
+            Viewing test data. No real money moves in this environment.
           </span>
         </div>
       )}
       <div className="flex items-center justify-between gap-2 border-b border-border">
         <nav
-          aria-label={text("Billing navigation")}
+          aria-label="Billing navigation"
           className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto"
         >
           {entries.map((entry) => {
@@ -167,9 +161,7 @@ export function StandaloneNavBar() {
                     className="size-4 shrink-0"
                   />
                 )}
-                <span>
-                  <AdminMessage id={entry.title} />
-                </span>
+                <span>{entry.title}</span>
               </Link>
             )
           })}
@@ -180,7 +172,7 @@ export function StandaloneNavBar() {
       </div>
       {subItems && activeEntry && (
         <nav
-          aria-label={text(activeEntry.title)}
+          aria-label={activeEntry.title}
           data-billing-standalone-subnav=""
           className="flex items-center gap-1 overflow-x-auto border-b border-border py-1.5"
         >
@@ -201,7 +193,7 @@ export function StandaloneNavBar() {
                     : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
                 )}
               >
-                <AdminMessage id={sub.title} />
+                {sub.title}
               </Link>
             )
           })}

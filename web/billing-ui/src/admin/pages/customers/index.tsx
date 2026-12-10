@@ -1,4 +1,3 @@
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
 import { useAdminServices } from "#orba/context"
 import { HugeiconsIcon } from "@hugeicons/react"
 import { Download01Icon, Search01Icon } from "@hugeicons/core-free-icons"
@@ -57,8 +56,6 @@ const VIEWS = [
 export function CustomersPage() {
   const { toastApiError, adminMutations, adminQueries } = useAdminServices()
 
-  const { text: adminText } = useAdminUI()
-
   const [params, setParams] = useSearchParams()
   const search = params.get("search") ?? ""
   const members = params.get("members") === "true"
@@ -110,9 +107,7 @@ export function CustomersPage() {
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-semibold tracking-tight">
-          <AdminMessage id={"Customers"} />
-        </h1>
+        <h1 className="text-2xl font-semibold tracking-tight">Customers</h1>
         <div className="flex w-full flex-wrap items-center gap-3 sm:w-auto">
           <form
             className="relative min-w-0 flex-1 sm:flex-none"
@@ -127,8 +122,8 @@ export function CustomersPage() {
             />
             <Input
               className="w-full pl-8 sm:w-72"
-              placeholder={adminText("Search username, email or id")}
-              aria-label={adminText("Search customers")}
+              placeholder="Search username, email or id"
+              aria-label="Search customers"
               value={input}
               onChange={(e) => setInput(e.target.value)}
             />
@@ -160,7 +155,7 @@ export function CustomersPage() {
               value={value}
               className="h-8 flex-none px-0 after:inset-x-0 after:bottom-0 after:h-0.5 after:bg-primary pointer-coarse:h-10"
             >
-              <AdminMessage id={label} />
+              {label}
             </TabsTrigger>
           ))}
         </TabsList>

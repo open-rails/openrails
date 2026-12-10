@@ -1,4 +1,3 @@
-import { AdminMessage } from "#orba/ui-context"
 import { useAdminServices } from "#orba/context"
 import { useQuery } from "@tanstack/react-query"
 
@@ -39,46 +38,32 @@ export function PaymentSetup() {
     <Card data-setup="psp">
       <CardHeader>
         <CardTitle className="text-base font-semibold">
-          <AdminMessage id={"Connect a payment provider to take payments"} />
+          Connect a payment provider to take payments
         </CardTitle>
         <CardDescription>
-          <AdminMessage id={"No PSP is armed, so no customer can pay yet. "} />
+          No PSP is armed, so no customer can pay yet.{" "}
           {edits ? (
-            <AdminMessage
-              id={
-                "Add one with its credentials: OpenRails checks them with the provider before it arms it."
-              }
-            />
+            "Add one with its credentials: OpenRails checks them with the provider before it arms it."
           ) : (
             <>
-              <AdminMessage
-                id={
-                  "This merchant's configuration is read from a file: declare a PSP in it under "
-                }
-              />
-              <code className="whitespace-nowrap">psps.&lt;key&gt;</code>
-              <AdminMessage
-                id={
-                  " (its rail, environment, account and secrets), then restart the server."
-                }
-              />
+              This merchant's configuration is read from a file: declare a PSP
+              in it under{" "}
+              <code className="whitespace-nowrap">psps.&lt;key&gt;</code> (its
+              rail, environment, account and secrets), then restart the server.
             </>
           )}
           {readOnly && (
             <>
               {" "}
-              <AdminMessage
-                id={
-                  "This merchant is read-only until its provider writes are turned on: OpenRails sends nothing to a provider, armed or not."
-                }
-              />
+              This merchant is read-only until its provider writes are turned
+              on: OpenRails sends nothing to a provider, armed or not.
             </>
           )}
         </CardDescription>
         {edits && (
           <CardAction>
             <Button size="sm" onClick={() => navigate("/settings/psps")}>
-              <AdminMessage id={"Connect a payment provider"} />
+              Connect a payment provider
             </Button>
           </CardAction>
         )}
@@ -95,38 +80,26 @@ function NewPaymentsSetup({ edits }: { edits: boolean }) {
     <Card data-setup="new-payments">
       <CardHeader>
         <CardTitle className="text-base font-semibold">
-          <AdminMessage id={"Turn on a payment provider for new payments"} />
+          Turn on a payment provider for new payments
         </CardTitle>
         <CardDescription>
-          <AdminMessage
-            id={
-              "Every PSP is off for new payments, so no new checkout can pay yet. "
-            }
-          />
+          Every PSP is off for new payments, so no new checkout can pay yet.{" "}
           {edits ? (
-            <AdminMessage
-              id={"Turn on Takes new payments for one in Settings › Payment providers."}
-            />
+            "Turn on Takes new payments for one in Settings › Payment providers."
           ) : (
             <>
-              <AdminMessage
-                id={
-                  "This merchant's configuration is read from a file: remove "
-                }
-              />
+              This merchant's configuration is read from a file: remove{" "}
               <code className="whitespace-nowrap">
                 takes_new_payments: false
-              </code>
-              <AdminMessage
-                id={" from a PSP there, then restart the server."}
-              />
+              </code>{" "}
+              from a PSP there, then restart the server.
             </>
           )}
         </CardDescription>
         {edits && (
           <CardAction>
             <Button size="sm" onClick={() => navigate("/settings/psps")}>
-              <AdminMessage id={"Open PSPs"} />
+              Open PSPs
             </Button>
           </CardAction>
         )}
@@ -144,18 +117,15 @@ function WritesSetup() {
     <Card data-setup="writes">
       <CardHeader>
         <CardTitle className="text-base font-semibold">
-          <AdminMessage id={"Turn on provider writes to take payments"} />
+          Turn on provider writes to take payments
         </CardTitle>
         <CardDescription>
-          <AdminMessage
-            id={
-              "This merchant is read-only: OpenRails reads its providers and sends them nothing, so no customer can pay yet."
-            }
-          />
+          This merchant is read-only: OpenRails reads its providers and sends
+          them nothing, so no customer can pay yet.
         </CardDescription>
         <CardAction>
           <Button size="sm" onClick={() => navigate("/settings/psps")}>
-            <AdminMessage id={"Review provider writes"} />
+            Review provider writes
           </Button>
         </CardAction>
       </CardHeader>

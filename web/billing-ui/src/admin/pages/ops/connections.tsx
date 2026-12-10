@@ -1,4 +1,3 @@
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
 import { useAdminContext, useAdminServices } from "#orba/context"
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
@@ -243,7 +242,6 @@ function state(c: Connection): { label: string; detail?: string; tone: Tone } {
 // Connections is each payment account's link to its provider: connection
 // health, webhooks, provider reads (catch-up and daily read), and import runs.
 function Connections() {
-  const { text } = useAdminUI()
   const { adminQueries, importQueries } = useAdminServices()
   const { activeMerchant } = useAdminContext()
   const canUpdate = useMerchantConfigUpdates()
@@ -397,20 +395,19 @@ function Connections() {
     <div className="flex flex-col gap-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight">
-            <AdminMessage id="Connections" />
-          </h1>
+          <h1 className="text-2xl font-semibold tracking-tight">Connections</h1>
           <p className="text-sm text-muted-foreground">
-            <AdminMessage id="Each payment account's link to its provider: connection health, webhooks, provider reads, and import runs." />
+            Each payment account's link to its provider: connection health,
+            webhooks, provider reads, and import runs.
           </p>
         </div>
         {canUpdate && (
           <div className="flex flex-wrap gap-2">
             <Button variant="outline" onClick={() => setBookImport(true)}>
-              <AdminMessage id="Import your data" />
+              Import your data
             </Button>
             <Button onClick={() => setReading({ psp: focusedImportPsp })}>
-              <AdminMessage id="Read now" />
+              Read now
             </Button>
           </div>
         )}
@@ -422,8 +419,7 @@ function Connections() {
           data-testid="connections-psp-filter"
         >
           <span>
-            <AdminMessage id="Filtered to " />
-            <span className="font-medium">{focusLabel}</span>
+            Filtered to <span className="font-medium">{focusLabel}</span>
           </span>
           <Button
             size="sm"
@@ -435,7 +431,7 @@ function Connections() {
               setParams(next)
             }}
           >
-            <AdminMessage id="Show all connections" />
+            Show all connections
           </Button>
         </div>
       )}
@@ -452,7 +448,7 @@ function Connections() {
                 "",
               ].map((h, i) => (
                 <TableHead key={i} className="text-muted-foreground">
-                  {h && text(h)}
+                  {h && h}
                 </TableHead>
               ))}
             </TableRow>
@@ -461,7 +457,7 @@ function Connections() {
             {connections.error ? (
               <TableRow>
                 <TableCell colSpan={5} className="text-destructive">
-                  {text(errorText(connections.error).text)}
+                  {errorText(connections.error).text}
                 </TableCell>
               </TableRow>
             ) : connectionsLoading ? (
@@ -469,13 +465,14 @@ function Connections() {
             ) : !allConnections.length ? (
               <TableRow>
                 <TableCell colSpan={5} className="text-muted-foreground">
-                  <AdminMessage id="No payment account yet: add one in Settings › Payment providers." />
+                  No payment account yet: add one in Settings › Payment
+                  providers.
                 </TableCell>
               </TableRow>
             ) : !visibleConnections.length ? (
               <TableRow>
                 <TableCell colSpan={5} className="text-muted-foreground">
-                  <AdminMessage id="No payment account matches this filter." />
+                  No payment account matches this filter.
                 </TableCell>
               </TableRow>
             ) : (
@@ -503,14 +500,15 @@ function Connections() {
 
       <section
         className="flex flex-col gap-3"
-        aria-label={text("Payment providers (30d activity)")}
+        aria-label="Payment providers (30d activity)"
       >
         <div>
           <h2 className="text-base font-semibold">
-            <AdminMessage id="Payment providers (30d activity)" />
+            Payment providers (30d activity)
           </h2>
           <p className="text-sm text-muted-foreground">
-            <AdminMessage id="Trailing 30-day settled charges, gross volume, and active subscriptions per payment account." />
+            Trailing 30-day settled charges, gross volume, and active
+            subscriptions per payment account.
           </p>
         </div>
         {metricsError && (
@@ -518,12 +516,12 @@ function Connections() {
             role="alert"
             className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive"
           >
-            {text(errorText(metricsError).text)}
+            {errorText(metricsError).text}
           </div>
         )}
         {!canReadMetrics && (
           <p className="text-xs text-muted-foreground">
-            <AdminMessage id="30-day charge and volume metrics require metrics read access." />
+            30-day charge and volume metrics require metrics read access.
           </p>
         )}
         <div className="overflow-x-auto rounded-md border">
@@ -538,7 +536,7 @@ function Connections() {
                   "Active subscriptions",
                 ].map((h) => (
                   <TableHead key={h} className="text-muted-foreground">
-                    {text(h)}
+                    {h}
                   </TableHead>
                 ))}
               </TableRow>
@@ -551,7 +549,7 @@ function Connections() {
                     className="text-destructive"
                     role="alert"
                   >
-                    {text(errorText(connections.error).text)}
+                    {errorText(connections.error).text}
                   </TableCell>
                 </TableRow>
               ) : connectionsLoading ? (
@@ -559,13 +557,13 @@ function Connections() {
               ) : !allConnections.length ? (
                 <TableRow>
                   <TableCell colSpan={5} className="text-muted-foreground">
-                    <AdminMessage id="No payment account activity yet." />
+                    No payment account activity yet.
                   </TableCell>
                 </TableRow>
               ) : !visibleConnections.length ? (
                 <TableRow>
                   <TableCell colSpan={5} className="text-muted-foreground">
-                    <AdminMessage id="No payment account matches this filter." />
+                    No payment account matches this filter.
                   </TableCell>
                 </TableRow>
               ) : (
@@ -591,7 +589,7 @@ function Connections() {
                           variant="secondary"
                           className={toneClass[s.tone]}
                         >
-                          {text(s.label)}
+                          {s.label}
                         </Badge>
                       </TableCell>
                       <TableCell
@@ -646,14 +644,15 @@ function Connections() {
 
       <section
         className="flex flex-col gap-3"
-        aria-label={text("Card vaults (stored cards)")}
+        aria-label="Card vaults (stored cards)"
       >
         <div>
           <h2 className="text-base font-semibold">
-            <AdminMessage id="Card vaults (stored cards)" />
+            Card vaults (stored cards)
           </h2>
           <p className="text-sm text-muted-foreground">
-            <AdminMessage id="Active vaulted cards and unique customers held in each external vault and built-in card PSP vault." />
+            Active vaulted cards and unique customers held in each external
+            vault and built-in card PSP vault.
           </p>
         </div>
         <div className="overflow-x-auto rounded-md border">
@@ -669,7 +668,7 @@ function Connections() {
                   "Status",
                 ].map((h) => (
                   <TableHead key={h} className="text-muted-foreground">
-                    {text(h)}
+                    {h}
                   </TableHead>
                 ))}
               </TableRow>
@@ -682,7 +681,7 @@ function Connections() {
                     className="text-destructive"
                     role="alert"
                   >
-                    {text(errorText(cardVaultStats.error).text)}
+                    {errorText(cardVaultStats.error).text}
                   </TableCell>
                 </TableRow>
               ) : vaultStatsLoading ? (
@@ -690,13 +689,13 @@ function Connections() {
               ) : !allVaultStats.length ? (
                 <TableRow>
                   <TableCell colSpan={6} className="text-muted-foreground">
-                    <AdminMessage id="No card vaults configured yet." />
+                    No card vaults configured yet.
                   </TableCell>
                 </TableRow>
               ) : !visibleVaultStats.length ? (
                 <TableRow>
                   <TableCell colSpan={6} className="text-muted-foreground">
-                    <AdminMessage id="No card vault matches this filter." />
+                    No card vault matches this filter.
                   </TableCell>
                 </TableRow>
               ) : (
@@ -716,10 +715,8 @@ function Connections() {
         </div>
       </section>
 
-      <section className="flex flex-col gap-3" aria-label={text("Import runs")}>
-        <h2 className="text-base font-semibold">
-          <AdminMessage id="Import runs" />
-        </h2>
+      <section className="flex flex-col gap-3" aria-label="Import runs">
+        <h2 className="text-base font-semibold">Import runs</h2>
         <div className="overflow-x-auto rounded-md border">
           <Table>
             <TableHeader>
@@ -733,7 +730,7 @@ function Connections() {
                   "Refused",
                 ].map((h) => (
                   <TableHead key={h} className="text-muted-foreground">
-                    {text(h)}
+                    {h}
                   </TableHead>
                 ))}
               </TableRow>
@@ -742,7 +739,7 @@ function Connections() {
               {imports.error ? (
                 <TableRow>
                   <TableCell colSpan={6} className="text-destructive">
-                    {text(errorText(imports.error).text)}
+                    {errorText(imports.error).text}
                   </TableCell>
                 </TableRow>
               ) : importsLoading ? (
@@ -750,7 +747,7 @@ function Connections() {
               ) : !importRows.length ? (
                 <TableRow>
                   <TableCell colSpan={6} className="text-muted-foreground">
-                    <AdminMessage id="No PSP has been pulled yet." />
+                    No PSP has been pulled yet.
                   </TableCell>
                 </TableRow>
               ) : (
@@ -808,7 +805,6 @@ function Connections() {
 }
 
 function CardVaultStatsRow({ vault }: { vault: CardVaultStats }) {
-  const { text } = useAdminUI()
   const unused = vault.payment_methods_count === 0
   const account = vaultStatsAccountLabel(vault)
   return (
@@ -820,14 +816,14 @@ function CardVaultStatsRow({ vault }: { vault: CardVaultStats }) {
         <span className="block font-medium">{vault.key}</span>
         {account && (
           <span className="block text-xs text-muted-foreground">
-            {text(account.prefix)}
+            {account.prefix}
             {account.value ? ` ${account.value}` : ""}
           </span>
         )}
       </TableCell>
       <TableCell className="py-3">
         <Badge variant={vault.built_in ? "outline" : "secondary"}>
-          {text(vaultStatsKindLabel(vault.kind, vault.built_in))}
+          {vaultStatsKindLabel(vault.kind, vault.built_in)}
         </Badge>
       </TableCell>
       <TableCell className="py-3">
@@ -849,11 +845,11 @@ function CardVaultStatsRow({ vault }: { vault: CardVaultStats }) {
         <span className="flex flex-wrap gap-1">
           {vault.archived ? (
             <Badge variant="secondary" className={toneClass.muted}>
-              {text("Archived")}
+              Archived
             </Badge>
           ) : !unused ? (
             <Badge variant="secondary" className={toneClass.settled}>
-              {text("Active")}
+              Active
             </Badge>
           ) : null}
           {unused && (
@@ -862,7 +858,7 @@ function CardVaultStatsRow({ vault }: { vault: CardVaultStats }) {
               className="text-muted-foreground"
               data-testid="vault-unused"
             >
-              {text("Unused")}
+              Unused
             </Badge>
           )}
         </span>
@@ -910,7 +906,6 @@ function ConnectionRow({
   now: number
   onRead?: () => void
 }) {
-  const { text } = useAdminUI()
   const p = c.psp
   const f = p.freshness
   const s = state(c)
@@ -932,29 +927,27 @@ function ConnectionRow({
           className={toneClass[s.tone]}
           data-testid="connection-state"
         >
-          {text(s.label)}
+          {s.label}
         </Badge>
         {s.detail && (
           <span className="mt-1 block text-xs text-muted-foreground">
-            {text(s.detail)}
+            {s.detail}
           </span>
         )}
       </TableCell>
       <TableCell className="py-3 text-sm" data-testid="connection-webhooks">
         {c.webhooks.last_received_at ? (
           <span title={formatDate(c.webhooks.last_received_at)}>
-            {text("Last received ")}
+            {"Last received "}
             {timeAgo(c.webhooks.last_received_at)}
           </span>
         ) : (
-          <span className="text-muted-foreground">
-            <AdminMessage id="None received yet" />
-          </span>
+          <span className="text-muted-foreground">None received yet</span>
         )}
         {c.webhooks.errors > 0 && (
           <span className="text-held block text-xs">
             {c.webhooks.errors}
-            {text(" refused or out of step since ")}
+            {" refused or out of step since "}
             {new Date(c.webhooks.errors_since).toLocaleDateString()}
           </span>
         )}
@@ -965,58 +958,50 @@ function ConnectionRow({
       >
         {f.last_read_at ? (
           <span title={formatDate(f.last_read_at)}>
-            {text("Last read ")}
+            {"Last read "}
             {timeAgo(f.last_read_at)}
           </span>
         ) : (
-          <span className="text-muted-foreground">
-            <AdminMessage id="Never read" />
-          </span>
+          <span className="text-muted-foreground">Never read</span>
         )}
         <span className="block text-xs text-muted-foreground">
           {f.current && f.cause !== "no_recent_updates"
-            ? text("Up to date")
+            ? "Up to date"
             : f.known_through
-              ? `${text("Complete through ")}${formatDate(f.known_through)}`
-              : text("Nothing read yet")}
+              ? `Complete through ${formatDate(f.known_through)}`
+              : "Nothing read yet"}
         </span>
         {read ? (
           read.readable ? (
             <div className="mt-1.5 space-y-0.5 text-xs text-muted-foreground">
               <div data-testid="catch-up">
-                <span className="font-medium text-foreground">
-                  <AdminMessage id="Catch-up" />:
-                </span>{" "}
-                {catchUpText(read, now, text)}
+                <span className="font-medium text-foreground">Catch-up:</span>{" "}
+                {catchUpText(read, now)}
               </div>
               <div data-testid="daily-read">
-                <span className="font-medium text-foreground">
-                  <AdminMessage id="Daily read" />:
-                </span>{" "}
-                {dailyReadText(read, text)}
+                <span className="font-medium text-foreground">Daily read:</span>{" "}
+                {dailyReadText(read)}
               </div>
               {read.catch_up.queued > 0 ? (
                 <div>
-                  {`${read.catch_up.queued} ${text("reads queued")}`}
+                  {`${read.catch_up.queued} reads queued`}
                   {read.catch_up.next_at &&
                   Date.parse(read.catch_up.next_at) > now
-                    ? ` · ${text("the provider holds them until")} ${formatDate(read.catch_up.next_at)}`
+                    ? ` · the provider holds them until ${formatDate(read.catch_up.next_at)}`
                     : ""}
                 </div>
               ) : (
                 c.reads.queued > 0 && (
                   <div>
                     {c.reads.queued.toLocaleString()}
-                    {text(" subscriptions waiting for a read")}
+                    {" subscriptions waiting for a read"}
                   </div>
                 )
               )}
             </div>
           ) : (
             <span className="mt-1 block text-xs text-muted-foreground">
-              {text(
-                `OpenRails does not read ${railName(p.rail)} accounts yet.`
-              )}
+              {`OpenRails does not read ${railName(p.rail)} accounts yet.`}
             </span>
           )
         ) : readsLoading ? (
@@ -1025,7 +1010,7 @@ function ConnectionRow({
           c.reads.queued > 0 && (
             <span className="block text-xs">
               {c.reads.queued.toLocaleString()}
-              {text(" subscriptions waiting for a read")}
+              {" subscriptions waiting for a read"}
             </span>
           )
         )}
@@ -1033,7 +1018,7 @@ function ConnectionRow({
       <TableCell className="py-3 text-right whitespace-nowrap">
         {onRead && (
           <Button size="sm" variant="outline" onClick={onRead}>
-            <AdminMessage id="Read now" />
+            Read now
           </Button>
         )}
       </TableCell>
@@ -1042,30 +1027,24 @@ function ConnectionRow({
 }
 
 // catchUpText is "120 of 400 subscriptions read · about 3 h left".
-function catchUpText(
-  read: ProviderRead,
-  now: number,
-  text: (s: string) => string
-) {
+function catchUpText(read: ProviderRead, now: number) {
   const up = read.catch_up
-  if (up.total === 0) return text("No imported subscription waits for a read.")
-  const done = `${up.read} ${text("of")} ${up.total} ${text("subscriptions read")}`
-  if (up.read >= up.total) return `${text("Caught up:")} ${done}`
+  if (up.total === 0) return "No imported subscription waits for a read."
+  const done = `${up.read} of ${up.total} subscriptions read`
+  if (up.read >= up.total) return `Caught up: ${done}`
   if (!up.finishes_at) return done
-  return `${done} · ${text("about")} ${timeLeft(up.finishes_at, now)} ${text("left")}`
+  return `${done} · about ${timeLeft(up.finishes_at, now)} left`
 }
 
-function dailyReadText(read: ProviderRead, text: (s: string) => string) {
+function dailyReadText(read: ProviderRead) {
   const daily = read.daily_read
-  if (!daily.through) return text("Begins once the catch-up is read.")
+  if (!daily.through) return "Begins once the catch-up is read."
   return (
-    `${text("Read through")} ${formatDate(daily.through)}` +
+    `Read through ${formatDate(daily.through)}` +
     (daily.transactions != null
-      ? ` · ${daily.transactions} ${text("transactions in its latest read")}`
+      ? ` · ${daily.transactions} transactions in its latest read`
       : "") +
-    (daily.next_at
-      ? ` · ${text("next around")} ${formatDate(daily.next_at)}`
-      : "")
+    (daily.next_at ? ` · next around ${formatDate(daily.next_at)}` : "")
   )
 }
 
@@ -1079,16 +1058,11 @@ function timeLeft(at: string, now: number) {
 }
 
 function CountsText({ imp }: { imp: PSPImport }) {
-  const { text } = useAdminUI()
   const parts = recordStates
     .map((s) => [s, recordCount(imp, s)] as const)
     .filter(([, n]) => n > 0)
   if (!parts.length) return <>—</>
-  return (
-    <>
-      {parts.map(([s, n]) => `${n} ${text(RECORD_STATES[s][0])}`).join(" · ")}
-    </>
-  )
+  return <>{parts.map(([s, n]) => `${n} ${RECORD_STATES[s][0]}`).join(" · ")}</>
 }
 
 // RefusedLink is how many of a run's rows did not land, linking to them.

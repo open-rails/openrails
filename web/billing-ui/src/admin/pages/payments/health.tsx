@@ -1,4 +1,3 @@
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
 import { STAT_TILES_4 } from "#orba/lib/tile-grids"
 import { useAdminServices } from "#orba/context"
 // Payments → Health: decline and rebill-failure health from the metrics API.
@@ -81,8 +80,6 @@ const ownerLabel = (owner: string) =>
   OWNERS.find((o) => o.value === owner)?.label ?? owner
 
 export function PaymentHealthPage() {
-  const { text: adminText } = useAdminUI()
-
   const { adminQueries } = useAdminServices()
 
   const [params, setParams] = useSearchParams()
@@ -104,28 +101,28 @@ export function PaymentHealthPage() {
   const pspKey = (id: string) => psps?.find((p) => p.id === id)?.key ?? id
   const hourly = isHourlyScope(scope)
   const trends = trendQueries(scope)
-  const trendSubtitle = adminText(
-    hourly ? "Last 24 hours, hourly" : "Last 12 weeks, weekly"
-  )
+  const trendSubtitle = hourly
+    ? "Last 24 hours, hourly"
+    : "Last 12 weeks, weekly"
 
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-semibold tracking-tight">
-          <AdminMessage id={"Payment health"} />
+          Payment health
         </h1>
         <div className="flex flex-wrap items-center gap-3">
           <Picker
-            label={adminText("Owner")}
+            label="Owner"
             value={scope.owner}
-            options={OWNERS.map((o) => ({ value: o.value, label: adminText(o.label) }))}
+            options={OWNERS.map((o) => ({ value: o.value, label: o.label }))}
             onChange={(v) => set("owner", v)}
           />
           <Picker
-            label={adminText("PSP")}
+            label="PSP"
             value={pspId}
             options={[
-              { value: "", label: adminText("All PSPs") },
+              { value: "", label: "All PSPs" },
               ...(psps ?? []).map((p) => ({
                 value: p.id,
                 label: `${p.key} · ${p.rail}`,
@@ -134,11 +131,11 @@ export function PaymentHealthPage() {
             onChange={(v) => set("psp_id", v)}
           />
           <Picker
-            label={adminText("Range")}
+            label="Range"
             value={scope.last}
             options={RANGES.map((r) => ({
               value: r.value,
-              label: adminText(r.label),
+              label: r.label,
             }))}
             onChange={(v) => set("last", v === "30d" ? "" : v)}
           />
@@ -148,20 +145,20 @@ export function PaymentHealthPage() {
       <Tiles scope={scope} />
       <div className="grid gap-4 @min-[48rem]/page:grid-cols-2">
         <Trend
-          title={adminText(
+          title={
             hourly
               ? "New-card authorization rate by hour"
               : "New-card authorization rate by week"
-          )}
+          }
           subtitle={trendSubtitle}
           query={trends.newCard}
         />
         <Trend
-          title={adminText(
+          title={
             hourly
               ? "First-try rebill approval by hour"
               : "First-try rebill approval by week"
-          )}
+          }
           subtitle={trendSubtitle}
           query={trends.rebill}
         />
@@ -258,7 +255,6 @@ function Tiles({ scope }: { scope: Scope }) {
 }
 
 function TileCard({ tile, scope }: { tile: Tile; scope: Scope }) {
-  const { text: adminText } = useAdminUI()
   const metrics = useAdminServices().adminQueries.widgetMetrics
 
   const { data, isPending } = useQuery(metrics(tile.query(scope)))
@@ -281,7 +277,7 @@ function TileCard({ tile, scope }: { tile: Tile; scope: Scope }) {
     >
       <CardHeader>
         <CardTitle className="text-xs font-medium tracking-wider text-muted-foreground uppercase">
-          {adminText(tile.title)}
+          {tile.title}
         </CardTitle>
       </CardHeader>
       <CardContent className="flex flex-col gap-1">
@@ -312,7 +308,7 @@ function TileCard({ tile, scope }: { tile: Tile; scope: Scope }) {
             </span>
             {tile.note && (
               <span className="text-[11px] text-muted-foreground">
-                {adminText(tile.note)}
+                {tile.note}
               </span>
             )}
           </>
@@ -365,28 +361,27 @@ function VizPanel({
 }
 
 function DisputeProgramsAndRisk({ scope }: { scope: Scope }) {
-  const { text: adminText } = useAdminUI()
   const queries = riskQueries(scope)
   return (
     <div className="flex flex-col gap-4">
-      <Panel title={adminText("Dispute programs by PSP and network")}>
+      <Panel title="Dispute programs by PSP and network">
         <ProgramsView />
       </Panel>
       <div className="grid gap-4 @min-[64rem]/page:grid-cols-3">
         <VizPanel
-          title={adminText("Card testers")}
+          title="Card testers"
           viz="bar"
           query={queries.cardTesters}
           dataPanel="card-testers"
         />
         <VizPanel
-          title={adminText("Fraud warnings")}
+          title="Fraud warnings"
           viz="bar"
           query={queries.fraudWarnings}
           dataPanel="fraud-warnings"
         />
         <VizPanel
-          title={adminText("Disputes by reason")}
+          title="Disputes by reason"
           viz="table"
           query={queries.disputesByReason}
           dataPanel="disputes-by-reason"
@@ -397,12 +392,11 @@ function DisputeProgramsAndRisk({ scope }: { scope: Scope }) {
 }
 
 function AcquirerBreakdowns({ scope }: { scope: Scope }) {
-  const { text: adminText } = useAdminUI()
   const queries = acquirerQueries(scope)
   return (
     <div className="flex flex-col gap-4">
       <VizPanel
-        title={adminText("Authorization by PSP")}
+        title="Authorization by PSP"
         viz="table"
         query={queries.byPsp}
         dataPanel="authorization-by-psp"
@@ -410,14 +404,14 @@ function AcquirerBreakdowns({ scope }: { scope: Scope }) {
       />
       <div className="grid gap-4 @min-[48rem]/page:grid-cols-2">
         <VizPanel
-          title={adminText("Authorization by brand")}
+          title="Authorization by brand"
           viz="table"
           query={queries.byBrand}
           dataPanel="authorization-by-brand"
           heightClass="max-h-72"
         />
         <VizPanel
-          title={adminText("Authorization by BIN")}
+          title="Authorization by BIN"
           viz="table"
           query={queries.byBin}
           dataPanel="authorization-by-bin"
@@ -461,7 +455,6 @@ const OUTCOME_TONE_CLASS: Record<CheckoutOutcomeTone, string> = {
 }
 
 function CheckoutFriction({ scope }: { scope: Scope }) {
-  const { text: adminText } = useAdminUI()
   const metrics = useAdminServices().adminQueries.widgetMetrics
 
   const queries = checkoutFrictionQueries(scope)
@@ -474,28 +467,26 @@ function CheckoutFriction({ scope }: { scope: Scope }) {
 
   return (
     <Panel
-      title={adminText("Checkout friction (first purchases, excluding card testers)")}
-      subtitle={adminText(
-        "Real buyer checkout outcomes and first-purchase failures, excluding renewals and suspected card testing."
-      )}
+      title="Checkout friction (first purchases, excluding card testers)"
+      subtitle="Real buyer checkout outcomes and first-purchase failures, excluding renewals and suspected card testing."
       dataPanel="checkout-friction"
     >
       <div className="grid gap-6 @min-[48rem]/page:grid-cols-2">
         <div className="flex flex-col gap-3">
           <div className="flex items-baseline justify-between gap-2">
             <h3 className="text-xs font-medium tracking-wider text-muted-foreground uppercase">
-              <AdminMessage id={"Buyer outcomes"} />
+              Buyer outcomes
             </h3>
             {!outcomes.isPending && summary.total > 0 && (
               <span className="text-xs text-muted-foreground tabular-nums">
-                {summary.total.toLocaleString()} {adminText("buyers")}
+                {summary.total.toLocaleString()} buyers
               </span>
             )}
           </div>
           {outcomes.isPending ? (
             <Loading />
           ) : summary.total === 0 ? (
-            <Empty label={adminText("No first-purchase attempts in this range.")} />
+            <Empty label="No first-purchase attempts in this range." />
           ) : (
             <div className="grid grid-cols-2 gap-3">
               {summary.rows.map((row) => (
@@ -504,7 +495,7 @@ function CheckoutFriction({ scope }: { scope: Scope }) {
                   className="flex flex-col gap-0.5 rounded-lg border bg-muted/20 px-3 py-2.5"
                 >
                   <span className="text-xs text-muted-foreground">
-                    {adminText(row.label)}
+                    {row.label}
                   </span>
                   <div className="flex items-baseline justify-between gap-2">
                     <span
@@ -529,25 +520,19 @@ function CheckoutFriction({ scope }: { scope: Scope }) {
 
         <div className="flex flex-col gap-3">
           <h3 className="text-xs font-medium tracking-wider text-muted-foreground uppercase">
-            <AdminMessage id={"Failed first payments by cause"} />
+            Failed first payments by cause
           </h3>
           {failures.isPending ? (
             <Loading />
           ) : failureRows.length === 0 ? (
-            <Empty label={adminText("No failed first payments in this range.")} />
+            <Empty label="No failed first payments in this range." />
           ) : (
             <Table>
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
-                  <TableHead>
-                    <AdminMessage id={"Cause"} />
-                  </TableHead>
-                  <TableHead className="text-right">
-                    <AdminMessage id={"Failures"} />
-                  </TableHead>
-                  <TableHead className="text-right">
-                    <AdminMessage id={"Share"} />
-                  </TableHead>
+                  <TableHead>Cause</TableHead>
+                  <TableHead className="text-right">Failures</TableHead>
+                  <TableHead className="text-right">Share</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -573,7 +558,7 @@ function CheckoutFriction({ scope }: { scope: Scope }) {
                           failures.data?.range
                         )}
                       >
-                        {adminText(row.label)}
+                        {row.label}
                       </Link>
                     </TableCell>
                     <TableCell className="text-right tabular-nums">
@@ -594,8 +579,6 @@ function CheckoutFriction({ scope }: { scope: Scope }) {
 }
 
 function Reasons({ scope }: { scope: Scope }) {
-  const { text: adminText } = useAdminUI()
-
   const metrics = useAdminServices().adminQueries.widgetMetrics
 
   const { data, isPending } = useQuery(metrics(reasonsQuery(scope)))
@@ -603,30 +586,20 @@ function Reasons({ scope }: { scope: Scope }) {
   const link = (filters: Record<string, string[]>) =>
     listURL("attempts", filters, scope, data?.range)
   return (
-    <Panel title={adminText("Decline reasons")}>
+    <Panel title="Decline reasons">
       {isPending ? (
         <Loading />
       ) : groups.length === 0 ? (
-        <Empty label={adminText("No declines in this range.")} />
+        <Empty label="No declines in this range." />
       ) : (
         <Table>
           <TableHeader>
             <TableRow className="hover:bg-transparent">
-              <TableHead>
-                <AdminMessage id={"Category / reason"} />
-              </TableHead>
-              <TableHead>
-                <AdminMessage id={"Code"} />
-              </TableHead>
-              <TableHead className="text-right">
-                <AdminMessage id={"Declines"} />
-              </TableHead>
-              <TableHead className="text-right">
-                <AdminMessage id={"Share"} />
-              </TableHead>
-              <TableHead className="text-right">
-                <AdminMessage id={"Previous period"} />
-              </TableHead>
+              <TableHead>Category / reason</TableHead>
+              <TableHead>Code</TableHead>
+              <TableHead className="text-right">Declines</TableHead>
+              <TableHead className="text-right">Share</TableHead>
+              <TableHead className="text-right">Previous period</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -705,19 +678,17 @@ function Reasons({ scope }: { scope: Scope }) {
 }
 
 function Checks({ scope }: { scope: Scope }) {
-  const { text: adminText } = useAdminUI()
-
   const queries = checkQueries(scope)
   return (
     <div className="grid gap-4 @min-[48rem]/page:grid-cols-2">
       <CheckTable
-        title={adminText("New cards by AVS result")}
+        title="New cards by AVS result"
         dimension="avs_result"
         query={queries.avs}
         scope={scope}
       />
       <CheckTable
-        title={adminText("New cards by CVV result")}
+        title="New cards by CVV result"
         dimension="cvv_result"
         query={queries.cvv}
         scope={scope}
@@ -751,15 +722,9 @@ function CheckTable({
         <Table>
           <TableHeader>
             <TableRow className="hover:bg-transparent">
-              <TableHead>
-                <AdminMessage id={"Result"} />
-              </TableHead>
-              <TableHead className="text-right">
-                <AdminMessage id={"Attempts"} />
-              </TableHead>
-              <TableHead className="text-right">
-                <AdminMessage id={"Declined"} />
-              </TableHead>
+              <TableHead>Result</TableHead>
+              <TableHead className="text-right">Attempts</TableHead>
+              <TableHead className="text-right">Declined</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -808,8 +773,6 @@ function CheckTable({
 }
 
 function Recovery({ scope }: { scope: Scope }) {
-  const { text: adminText } = useAdminUI()
-
   const metrics = useAdminServices().adminQueries.widgetMetrics
 
   const q = recoveryQueries(scope)
@@ -819,9 +782,7 @@ function Recovery({ scope }: { scope: Scope }) {
   const loading = rate.isPending || byAttempt.isPending || byDays.isPending
   return (
     <div className="grid gap-4 @min-[48rem]/page:grid-cols-2">
-      <Panel
-        title={adminText("Dunning recovery by retry (share of failed cycles)")}
-      >
+      <Panel title="Dunning recovery by retry (share of failed cycles)">
         {loading ? (
           <Loading />
         ) : (
@@ -837,9 +798,7 @@ function Recovery({ scope }: { scope: Scope }) {
           />
         )}
       </Panel>
-      <Panel
-        title={adminText("Dunning recovery by days since the first failure")}
-      >
+      <Panel title="Dunning recovery by days since the first failure">
         {loading ? (
           <Loading />
         ) : (
@@ -866,17 +825,12 @@ function CurveTable({
   scope: Scope
   range?: MetricsResult["range"]
 }) {
-  const { text: adminText } = useAdminUI()
-
-  if (curves.length === 0)
-    return <Empty label={adminText("No recovered cycles.")} />
+  if (curves.length === 0) return <Empty label="No recovered cycles." />
   return (
     <Table>
       <TableHeader>
         <TableRow className="hover:bg-transparent">
-          <TableHead>
-            <AdminMessage id={"Owner"} />
-          </TableHead>
+          <TableHead>Owner</TableHead>
           {steps.map((s) => (
             <TableHead key={s} className="text-right">
               {s}
@@ -923,29 +877,23 @@ function Missed({
   scope: Scope
   pspKey: (id: string) => string
 }) {
-  const { text: adminText } = useAdminUI()
-
   const metrics = useAdminServices().adminQueries.widgetMetrics
 
   const { data, isPending } = useQuery(metrics(missedQuery(scope)))
   const rows = missedRows(data)
   return (
-    <Panel title={adminText("Missed rebills")}>
+    <Panel title="Missed rebills">
       {isPending ? (
         <Loading />
       ) : rows.length === 0 ? (
-        <Empty label={adminText("No missed rebills in this range.")} />
+        <Empty label="No missed rebills in this range." />
       ) : (
         <Table>
           <TableHeader>
             <TableRow className="hover:bg-transparent">
-              <TableHead>
-                <AdminMessage id={"Reason"} />
-              </TableHead>
+              <TableHead>Reason</TableHead>
               <TableHead>PSP</TableHead>
-              <TableHead className="text-right">
-                <AdminMessage id={"Cycles"} />
-              </TableHead>
+              <TableHead className="text-right">Cycles</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -983,8 +931,6 @@ function Coverage({
   scope: Scope
   pspKey: (id: string) => string
 }) {
-  const { text: adminText } = useAdminUI()
-
   const metrics = useAdminServices().adminQueries.widgetMetrics
 
   const { data, isPending } = useQuery(metrics(coverageQuery(scope)))
@@ -998,27 +944,19 @@ function Coverage({
       psp || undefined
     )
   return (
-    <Panel title={adminText("Provider charges seen by webhook")}>
+    <Panel title="Provider charges seen by webhook">
       {isPending ? (
         <Loading />
       ) : rows.length === 0 ? (
-        <Empty
-          label={adminText("No provider-scheduled charges in this range.")}
-        />
+        <Empty label="No provider-scheduled charges in this range." />
       ) : (
         <Table>
           <TableHeader>
             <TableRow className="hover:bg-transparent">
               <TableHead>PSP</TableHead>
-              <TableHead className="text-right">
-                <AdminMessage id={"Webhook"} />
-              </TableHead>
-              <TableHead className="text-right">
-                <AdminMessage id={"Pull"} />
-              </TableHead>
-              <TableHead className="text-right">
-                <AdminMessage id={"Coverage"} />
-              </TableHead>
+              <TableHead className="text-right">Webhook</TableHead>
+              <TableHead className="text-right">Pull</TableHead>
+              <TableHead className="text-right">Coverage</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>

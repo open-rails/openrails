@@ -1,4 +1,3 @@
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
 import { useAdminServices } from "#orba/context"
 import { HugeiconsIcon } from "@hugeicons/react"
 import {
@@ -47,8 +46,6 @@ import { CatalogAllowances } from "./allowances"
 const PAGE_SIZE = 200
 
 export function CatalogMeteringPage() {
-  const { text: adminText } = useAdminUI()
-
   const { adminQueries } = useAdminServices()
 
   const [search, setSearch] = React.useState("")
@@ -81,14 +78,11 @@ export function CatalogMeteringPage() {
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="max-w-2xl">
           <h1 className="text-2xl font-semibold tracking-tight text-balance">
-            <AdminMessage id={"Metering"} />
+            Metering
           </h1>
           <p className="mt-1 text-sm text-pretty text-muted-foreground">
-            <AdminMessage
-              id={
-                "Define usage streams and the metered prices charged when usage is recorded. Applications report the events separately."
-              }
-            />
+            Define usage streams and the metered prices charged when usage is
+            recorded. Applications report the events separately.
           </p>
         </div>
         {writesAllowed && state !== "permission" && (
@@ -98,11 +92,8 @@ export function CatalogMeteringPage() {
 
       {data && !writesAllowed && (
         <ReadOnlyNotice>
-          <AdminMessage
-            id={
-              "Catalog updates are disabled. Meter definitions and rates are visible here; changes require the host operator."
-            }
-          />
+          Catalog updates are disabled. Meter definitions and rates are visible
+          here; changes require the host operator.
         </ReadOnlyNotice>
       )}
 
@@ -110,29 +101,23 @@ export function CatalogMeteringPage() {
         <MeteringSkeleton />
       ) : state === "permission" ? (
         <PageMessage
-          title={adminText("Metering access is restricted")}
-          description={adminText(
-            "Your role does not have permission to read the merchant catalog."
-          )}
+          title="Metering access is restricted"
+          description="Your role does not have permission to read the merchant catalog."
         />
       ) : state === "error" ? (
         <PageMessage
-          title={adminText("Metering could not be loaded")}
-          description={adminText(
-            "Try again. If the problem continues, check the OpenRails API logs."
-          )}
+          title="Metering could not be loaded"
+          description="Try again. If the problem continues, check the OpenRails API logs."
           action={
             <Button variant="outline" size="sm" onClick={() => void refetch()}>
-              <AdminMessage id={"Try again"} />
+              Try again
             </Button>
           }
         />
       ) : state === "empty" ? (
         <PageMessage
-          title={adminText("No usage meters yet")}
-          description={adminText(
-            "Create a meter to describe the events your application will report and bill."
-          )}
+          title="No usage meters yet"
+          description="Create a meter to describe the events your application will report and bill."
           action={writesAllowed ? <MeterFormDialog writesAllowed /> : undefined}
         />
       ) : (
@@ -146,39 +131,33 @@ export function CatalogMeteringPage() {
               value={search}
               onChange={(event) => setSearch(event.target.value)}
               className="pl-8"
-              placeholder={adminText("Filter this page…")}
-              aria-label={adminText("Filter meters on this page")}
+              placeholder="Filter this page…"
+              aria-label="Filter meters on this page"
             />
           </div>
           <div className="max-w-full overflow-x-auto">
             <Table>
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
+                  <TableHead className="text-muted-foreground">Meter</TableHead>
+                  <TableHead className="text-muted-foreground">Event</TableHead>
                   <TableHead className="text-muted-foreground">
-                    <AdminMessage id={"Meter"} />
+                    Aggregation
                   </TableHead>
                   <TableHead className="text-muted-foreground">
-                    <AdminMessage id={"Event"} />
+                    Default price
                   </TableHead>
                   <TableHead className="text-muted-foreground">
-                    <AdminMessage id={"Aggregation"} />
+                    Product
                   </TableHead>
                   <TableHead className="text-muted-foreground">
-                    <AdminMessage id={"Default price"} />
+                    Activity
                   </TableHead>
                   <TableHead className="text-muted-foreground">
-                    <AdminMessage id={"Product"} />
-                  </TableHead>
-                  <TableHead className="text-muted-foreground">
-                    <AdminMessage id={"Activity"} />
-                  </TableHead>
-                  <TableHead className="text-muted-foreground">
-                    <AdminMessage id={"Last event"} />
+                    Last event
                   </TableHead>
                   <TableHead>
-                    <span className="sr-only">
-                      <AdminMessage id={"Open"} />
-                    </span>
+                    <span className="sr-only">Open</span>
                   </TableHead>
                 </TableRow>
               </TableHeader>
@@ -192,8 +171,7 @@ export function CatalogMeteringPage() {
                       colSpan={9}
                       className="h-24 text-center text-muted-foreground"
                     >
-                      <AdminMessage id={"No meters on this page match “"} />
-                      {search}”.
+                      No meters on this page match “{search}”.
                     </TableCell>
                   </TableRow>
                 )}
@@ -209,7 +187,9 @@ export function CatalogMeteringPage() {
           />
         </>
       )}
-      {state !== "permission" && <CatalogAllowances writesAllowed={writesAllowed} />}
+      {state !== "permission" && (
+        <CatalogAllowances writesAllowed={writesAllowed} />
+      )}
     </div>
   )
 }
@@ -260,8 +240,6 @@ function MeterRow({ meter }: { meter: Meter }) {
 }
 
 export function MeterDetailPage() {
-  const { text: adminText } = useAdminUI()
-
   const { adminQueries } = useAdminServices()
 
   const { key = "" } = useParams()
@@ -329,7 +307,7 @@ export function MeterDetailPage() {
           variant="ghost"
           size="icon"
           onClick={() => navigate("/catalog/metering")}
-          aria-label={adminText("Back to metering")}
+          aria-label="Back to metering"
         >
           <HugeiconsIcon icon={ArrowLeft01Icon} className="size-4" />
         </Button>
@@ -338,11 +316,7 @@ export function MeterDetailPage() {
             <h1 className="truncate text-xl font-semibold tracking-tight">
               {meter.key}
             </h1>
-            {!writesAllowed && (
-              <Badge variant="secondary">
-                <AdminMessage id={"read-only"} />
-              </Badge>
-            )}
+            {!writesAllowed && <Badge variant="secondary">read-only</Badge>}
           </div>
           <p className="mt-1 text-sm text-muted-foreground">
             {meter.event_type} · {meter.aggregation}
@@ -368,45 +342,33 @@ export function MeterDetailPage() {
 
       {!writesAllowed && (
         <ReadOnlyNotice>
-          <AdminMessage
-            id={"Catalog updates are disabled. The console is read-only."}
-          />
+          Catalog updates are disabled. The console is read-only.
         </ReadOnlyNotice>
       )}
 
       <section className="grid gap-4">
         <div>
-          <h2 className="text-base font-semibold">
-            <AdminMessage id={"Event contract"} />
-          </h2>
+          <h2 className="text-base font-semibold">Event contract</h2>
           <p className="mt-1 max-w-3xl text-sm text-pretty text-muted-foreground">
-            <AdminMessage
-              id={
-                "Creating this meter does not send events. The host application must report idempotent usage to"
-              }
-            />{" "}
-            <code className="text-foreground">
-              <AdminMessage id={"/usage/sync"} />
-            </code>
-            <AdminMessage id={" with this shape."} />
+            Creating this meter does not send events. The host application must
+            report idempotent usage to{" "}
+            <code className="text-foreground">/usage/sync</code> with this
+            shape.
           </p>
         </div>
         <dl className="grid gap-x-8 gap-y-4 border-y py-4 sm:grid-cols-2 lg:grid-cols-4">
+          <ContractFact label="Event type" value={meter.event_type} />
           <ContractFact
-            label={adminText("Event type")}
-            value={meter.event_type}
-          />
-          <ContractFact
-            label={adminText("Aggregation")}
+            label="Aggregation"
             value={
               meter.aggregation === "sum"
                 ? `Sum ${meter.value_property}`
                 : "Count each event"
             }
           />
-          <ContractFact label={adminText("Meter key")} value={meter.key} />
+          <ContractFact label="Meter key" value={meter.key} />
           <ContractFact
-            label={adminText("Billing support")}
+            label="Billing support"
             value={meter.billing_supported ? "Supported" : "Read only"}
           />
           {Object.entries(meter.dimensions ?? {}).map(([name, property]) => (
@@ -445,8 +407,6 @@ function DefaultRateSection({
 }) {
   const { toast, toastApiError, adminMutations } = useAdminServices()
 
-  const { text: adminText } = useAdminUI()
-
   const confirm = useConfirm()
   const queryClient = useQueryClient()
   const remove = useMutation(adminMutations.setPriceActive(queryClient))
@@ -476,11 +436,9 @@ function DefaultRateSection({
     <section className="grid gap-4 border-t pt-7">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h2 className="text-base font-semibold">
-            <AdminMessage id={"Metered price"} />
-          </h2>
+          <h2 className="text-base font-semibold">Metered price</h2>
           <p className="mt-1 text-sm text-muted-foreground">
-            <AdminMessage id={"Used for every customer."} />
+            Used for every customer.
           </p>
         </div>
         {card && writesAllowed && (
@@ -497,36 +455,22 @@ function DefaultRateSection({
       </div>
       {!meter.billing_supported ? (
         <ReadOnlyNotice>
-          <AdminMessage
-            id={
-              "This meter uses an aggregation that the billing engine cannot rate."
-            }
-          />
+          This meter uses an aggregation that the billing engine cannot rate.
         </ReadOnlyNotice>
       ) : !card ? (
         <p className="border-y py-6 text-sm text-muted-foreground">
-          <AdminMessage
-            id={
-              "No metered price. Usage is recorded but is not billed by this meter."
-            }
-          />
+          No metered price. Usage is recorded but is not billed by this meter.
         </p>
       ) : (
         <dl className="grid gap-x-8 gap-y-4 border-y py-4 sm:grid-cols-2 lg:grid-cols-4">
+          <ContractFact label="Price" value={summarizeMeteredPrice(price)} />
+          <ContractFact label="Product" value={price?.product_id ?? ""} />
           <ContractFact
-            label={adminText("Price")}
-            value={summarizeMeteredPrice(price)}
-          />
-          <ContractFact
-            label={adminText("Product")}
-            value={price?.product_id ?? ""}
-          />
-          <ContractFact
-            label={adminText("Model")}
+            label="Model"
             value={card.pricing.model.replace("_", " ")}
           />
           <ContractFact
-            label={adminText("Filter")}
+            label="Filter"
             value={
               Object.keys(card.filter ?? {}).length
                 ? Object.entries(card.filter ?? {})
@@ -535,10 +479,7 @@ function DefaultRateSection({
                 : "All matching events"
             }
           />
-          <ContractFact
-            label={adminText("Updated")}
-            value={formatDate(price?.updated_at)}
-          />
+          <ContractFact label="Updated" value={formatDate(price?.updated_at)} />
         </dl>
       )}
     </section>

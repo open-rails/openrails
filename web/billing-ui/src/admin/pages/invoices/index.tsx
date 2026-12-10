@@ -1,4 +1,4 @@
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
+import { useAdminUI } from "#orba/ui-context"
 import { useAdminServices } from "#orba/context"
 import { useState } from "react"
 import { Button } from "#orba/components/ui/button"
@@ -8,10 +8,7 @@ import type { ColumnDef } from "@tanstack/react-table"
 import { CursorPager } from "#orba/components/cursor-pager"
 import { DataTable } from "#orba/components/data-table"
 import { errorText } from "#orba/lib/error-text"
-import {
-  StatusBadge,
-  statusLabel,
-} from "#orba/components/status-badge"
+import { StatusBadge, statusLabel } from "#orba/components/status-badge"
 import { Label } from "#orba/components/ui/label"
 
 import type { Invoice } from "#orck/wire"
@@ -96,7 +93,6 @@ const columns: ColumnDef<Invoice, unknown>[] = [
 ]
 export function InvoicesPage() {
   const { invoiceQueries } = useAdminServices()
-  const { text } = useAdminUI()
   const [params, setParams] = useSearchParams()
   const shown: Shown = Object.fromEntries(
     ["customer_id", "customer", "origin", "status", "overdue"].flatMap((key) =>
@@ -115,15 +111,10 @@ export function InvoicesPage() {
   return (
     <div className="flex flex-col gap-5">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight">
-          <AdminMessage id={"Invoices"} />
-        </h1>
+        <h1 className="text-2xl font-semibold tracking-tight">Invoices</h1>
         <p className="text-sm text-muted-foreground">
-          <AdminMessage
-            id={
-              "Purchases, subscription renewals and usage billed in arrears: what each owes and how it was paid."
-            }
-          />
+          Purchases, subscription renewals and usage billed in arrears: what
+          each owes and how it was paid.
         </p>
       </div>
       <div className="flex flex-wrap items-center gap-3 text-sm">
@@ -138,7 +129,7 @@ export function InvoicesPage() {
         />
         {shown.customer_id && (
           <span className="inline-flex items-center gap-1 rounded-md bg-muted py-0.5 pr-1 pl-2 font-medium">
-            {shown.customer || text("No contact")}
+            {shown.customer || "No contact"}
             <Button
               variant="ghost"
               size="sm"
@@ -150,7 +141,7 @@ export function InvoicesPage() {
                 setParams(p)
               }}
             >
-              <AdminMessage id={"Clear"} />
+              Clear
             </Button>
           </span>
         )}
@@ -197,7 +188,7 @@ function InvoiceFiltersForm({
   filters: Shown
   onApply: (filters: Shown) => void
 }) {
-  const { id: adminId, text } = useAdminUI()
+  const { id: adminId } = useAdminUI()
 
   const [draft, setDraft] = useState<Shown>(filters)
   const setFilter = (key: string, value: string) =>
@@ -211,47 +202,33 @@ function InvoiceFiltersForm({
       }}
     >
       <div>
-        <Label htmlFor={adminId("invoice-origin")}>
-          <AdminMessage id={"Origin"} />
-        </Label>
+        <Label htmlFor={adminId("invoice-origin")}>Origin</Label>
         <select
           id={adminId("invoice-origin")}
           className="h-9 w-full rounded-md border bg-background px-2"
           value={draft.origin ?? ""}
           onChange={(e) => setFilter("origin", e.target.value)}
         >
-          <option value="">
-            <AdminMessage id={"All origins"} />
-          </option>
+          <option value="">All origins</option>
           {Object.entries(ORIGINS).map(([origin, label]) => (
             <option key={origin} value={origin}>
-              {text(label)}
+              {label}
             </option>
           ))}
         </select>
       </div>
       <div>
-        <Label htmlFor={adminId("invoice-status")}>
-          <AdminMessage id={"Status"} />
-        </Label>
+        <Label htmlFor={adminId("invoice-status")}>Status</Label>
         <select
           id={adminId("invoice-status")}
           className="h-9 w-full rounded-md border bg-background px-2"
           value={draft.status ?? ""}
           onChange={(e) => setFilter("status", e.target.value)}
         >
-          <option value="">
-            <AdminMessage id={"All statuses"} />
-          </option>
-          {[
-            "draft",
-            "open",
-            "paid",
-            "void",
-            "uncollectible",
-          ].map((status) => (
+          <option value="">All statuses</option>
+          {["draft", "open", "paid", "void", "uncollectible"].map((status) => (
             <option key={status} value={status}>
-              {text(statusLabel(status))}
+              {statusLabel(status)}
             </option>
           ))}
         </select>
@@ -262,12 +239,10 @@ function InvoiceFiltersForm({
           checked={draft.overdue === "true"}
           onChange={(e) => setFilter("overdue", e.target.checked ? "true" : "")}
         />
-        <AdminMessage id={"Overdue only: still owed past the due date"} />
+        Overdue only: still owed past the due date
       </label>
       <div className="flex flex-wrap gap-2 @min-[40rem]/page:col-span-3">
-        <Button type="submit">
-          <AdminMessage id={"Apply filters"} />
-        </Button>
+        <Button type="submit">Apply filters</Button>
         <Button
           type="button"
           variant="outline"
@@ -276,7 +251,7 @@ function InvoiceFiltersForm({
             onApply({})
           }}
         >
-          <AdminMessage id={"Clear filters"} />
+          Clear filters
         </Button>
       </div>
     </form>

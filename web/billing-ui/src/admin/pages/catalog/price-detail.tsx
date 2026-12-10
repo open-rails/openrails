@@ -1,4 +1,3 @@
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
 import { useAdminServices } from "#orba/context"
 import { HugeiconsIcon } from "@hugeicons/react"
 import { ArrowLeft01Icon } from "@hugeicons/core-free-icons"
@@ -32,10 +31,7 @@ import {
   priceIntervalLabel,
 } from "#orba/pages/catalog/price-format"
 import { PriceChangeWizard } from "#orba/pages/catalog/price-wizard"
-import {
-  PSPReadinessCard,
-  PriceOwnerCard,
-} from "#orba/pages/catalog/psp-links"
+import { PSPReadinessCard, PriceOwnerCard } from "#orba/pages/catalog/psp-links"
 import { useCatalogWrites } from "#orba/lib/capabilities"
 
 // A price ID can contain its own percent-encoded key bytes. Router params
@@ -54,8 +50,6 @@ function priceIDFromPath(pathname: string): string {
 // for one price key — the wizard's Step 1 entry point ("Change price") also
 // lives here alongside the catalog list row.
 export function PriceDetailPage() {
-  const { text: adminText } = useAdminUI()
-
   const { adminQueries } = useAdminServices()
 
   const id = priceIDFromPath(useLocation().pathname)
@@ -108,18 +102,14 @@ export function PriceDetailPage() {
           variant="ghost"
           size="icon"
           onClick={() => navigate(-1)}
-          aria-label={adminText("Back")}
+          aria-label="Back"
         >
           <HugeiconsIcon icon={ArrowLeft01Icon} className="size-4" />
         </Button>
         <div>
           <h2 className="flex items-center gap-2 text-sm">
             {price.id}
-            {price.archived && (
-              <Badge variant="secondary">
-                <AdminMessage id={"archived"} />
-              </Badge>
-            )}
+            {price.archived && <Badge variant="secondary">archived</Badge>}
           </h2>
           <p className="text-xs text-muted-foreground">
             {product?.display_name}
@@ -137,14 +127,14 @@ export function PriceDetailPage() {
       </div>
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <Fact label={adminText("Product")}>
+        <Fact label="Product">
           <Link className="underline-offset-2 hover:underline" to={`/catalog`}>
             {product?.display_name ?? shortId(price.product_id, 13)}
           </Link>
         </Fact>
-        <Fact label={adminText("Amount")}>{priceAmountLabel(price)}</Fact>
+        <Fact label="Amount">{priceAmountLabel(price)}</Fact>
         {price.metered ? (
-          <Fact label={adminText("Meter")}>
+          <Fact label="Meter">
             <Link
               className="underline-offset-2 hover:underline"
               to={`/catalog/metering/${encodeURIComponent(price.metered.meter)}`}
@@ -153,11 +143,11 @@ export function PriceDetailPage() {
             </Link>
           </Fact>
         ) : (
-          <Fact label={adminText("Renews")}>
+          <Fact label="Renews">
             {price.currency?.toUpperCase()} · {priceIntervalLabel(price)}
           </Fact>
         )}
-        <Fact label={adminText("Created")}>{formatDate(price.created_at)}</Fact>
+        <Fact label="Created">{formatDate(price.created_at)}</Fact>
       </div>
 
       {price.fixed && (
@@ -174,31 +164,21 @@ export function PriceDetailPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-sm">
-            <AdminMessage id={"Price history"} />
-          </CardTitle>
+          <CardTitle className="text-sm">Price history</CardTitle>
         </CardHeader>
         <CardContent>
           {!history?.data?.length ? (
-            <p className="text-sm text-muted-foreground">
-              <AdminMessage id={"No history yet."} />
-            </p>
+            <p className="text-sm text-muted-foreground">No history yet.</p>
           ) : (
             <Table>
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
                   <TableHead className="text-muted-foreground">
-                    <AdminMessage id={"Amount"} />
+                    Amount
                   </TableHead>
-                  <TableHead className="text-muted-foreground">
-                    <AdminMessage id={"Since"} />
-                  </TableHead>
-                  <TableHead className="text-muted-foreground">
-                    <AdminMessage id={"State"} />
-                  </TableHead>
-                  <TableHead className="text-muted-foreground">
-                    <AdminMessage id={"Price"} />
-                  </TableHead>
+                  <TableHead className="text-muted-foreground">Since</TableHead>
+                  <TableHead className="text-muted-foreground">State</TableHead>
+                  <TableHead className="text-muted-foreground">Price</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -208,12 +188,10 @@ export function PriceDetailPage() {
                     <TableCell>{formatDate(entry.effective_at)}</TableCell>
                     <TableCell>
                       {entry.archived ? (
-                        <Badge variant="secondary">
-                          <AdminMessage id={"retired"} />
-                        </Badge>
+                        <Badge variant="secondary">retired</Badge>
                       ) : (
                         <Badge className="bg-settled-surface text-settled">
-                          <AdminMessage id={"offered"} />
+                          offered
                         </Badge>
                       )}
                     </TableCell>
@@ -248,15 +226,12 @@ export function PriceDetailPage() {
           </CardHeader>
           <CardContent className="flex flex-col gap-2 text-sm">
             <p>
-              {latestBatch.applied}
-              <AdminMessage id={" of"} /> {latestBatch.matched}{" "}
-              <AdminMessage id={"moved"} />
+              {latestBatch.applied} of {latestBatch.matched} moved
               {latestBatch.scheduled > 0 &&
                 ` · ${latestBatch.scheduled} waiting for their renewal`}
               {latestBatch.pushed > 0 &&
                 ` · ${latestBatch.pushed} switching at the provider`}
-              {latestBatch.canceled > 0 &&
-                ` · ${latestBatch.canceled} stopped`}
+              {latestBatch.canceled > 0 && ` · ${latestBatch.canceled} stopped`}
               {" · effective "}
               {formatDate(
                 latestBatch.notice_ends_at &&
@@ -267,14 +242,9 @@ export function PriceDetailPage() {
             </p>
             {latestBatch.blocked > 0 && (
               <p className="text-xs text-muted-foreground">
-                {latestBatch.blocked}
-                <AdminMessage id={" subscription"} />
-                {latestBatch.blocked === 1 ? " keeps" : "s keep"}
-                <AdminMessage
-                  id={
-                    " its price: its provider cannot be moved from OpenRails."
-                  }
-                />
+                {latestBatch.blocked} subscription
+                {latestBatch.blocked === 1 ? " keeps" : "s keep"} its price: its
+                provider cannot be moved from OpenRails.
               </p>
             )}
           </CardContent>

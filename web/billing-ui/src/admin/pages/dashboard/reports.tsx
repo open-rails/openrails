@@ -1,4 +1,4 @@
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
+import { useAdminUI } from "#orba/ui-context"
 import { useAdminServices } from "#orba/context"
 // Dashboard › Reports: three URL-synced tabs (?tab=revenue | subscribers |
 // explore) for the accountant revenue close, monthly renewals & daily
@@ -146,9 +146,7 @@ function Reports({ range }: { range: DashboardRange }) {
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-semibold tracking-tight">
-          <AdminMessage id={"Reports"} />
-        </h1>
+        <h1 className="text-2xl font-semibold tracking-tight">Reports</h1>
         {tab !== "revenue" ? <RangePicker dates={dates} /> : null}
       </div>
       <Tabs
@@ -167,13 +165,13 @@ function Reports({ range }: { range: DashboardRange }) {
             className="w-max min-w-full justify-start gap-6 rounded-none p-0"
           >
             <TabsTrigger value="revenue" className={LINE_TAB}>
-              <AdminMessage id={"Revenue"} />
+              Revenue
             </TabsTrigger>
             <TabsTrigger value="subscribers" className={LINE_TAB}>
-              <AdminMessage id={"Subscribers & renewals"} />
+              Subscribers & renewals
             </TabsTrigger>
             <TabsTrigger value="explore" className={LINE_TAB}>
-              <AdminMessage id={"Explore"} />
+              Explore
             </TabsTrigger>
           </TabsList>
         </div>
@@ -236,7 +234,7 @@ function ReportCard({
             disabled={!canDownload}
           >
             <HugeiconsIcon icon={Download01Icon} className="size-4" />
-            <AdminMessage id={"Download CSV"} />
+            Download CSV
           </Button>
         </CardAction>
       </CardHeader>
@@ -272,14 +270,14 @@ function ReportState({
       >
         {failure(error)}
         <Button size="sm" variant="outline" onClick={retry}>
-          <AdminMessage id={"Retry"} />
+          Retry
         </Button>
       </div>
     )
   if (empty)
     return (
       <p className="py-6 text-center text-sm text-muted-foreground">
-        <AdminMessage id={"Nothing in this range. Pick a wider range."} />
+        Nothing in this range. Pick a wider range.
       </p>
     )
   return null
@@ -296,7 +294,7 @@ function Explorer({
   range: DashboardRange
   offeredProducts?: MetricsPageProduct[]
 }) {
-  const { id: adminId, text: adminText } = useAdminUI()
+  const { id: adminId } = useAdminUI()
   const { adminQueries } = useAdminServices()
   const registry = useRegistry()
   const [picked] = useDashboardProducts()
@@ -338,10 +336,8 @@ function Explorer({
         : "table"
   return (
     <ReportCard
-      title={adminText("Explore")}
-      description={adminText(
-        "Chart any measure, split by its dimensions, over the range picked."
-      )}
+      title="Explore"
+      description="Chart any measure, split by its dimensions, over the range picked."
       canDownload={!!result.data?.rows.length}
       onDownload={() => {
         if (!result.data) return
@@ -365,7 +361,7 @@ function Explorer({
           <div className="flex flex-col gap-1.5">
             <ProductPicker products={offeredProducts} />
             <label htmlFor={adminId("explore-viz")} className="text-sm">
-              <AdminMessage id={"Chart type"} />
+              Chart type
             </label>
             <Select
               items={EXPLORE_VIZ.map((v) => ({
@@ -412,8 +408,6 @@ function Explorer({
 }
 
 function DailyReport({ range }: { range: DashboardRange }) {
-  const { text: adminText } = useAdminUI()
-
   const { adminQueries } = useAdminServices()
 
   const tooLong = rangeDays(range) > MAX_DAYS
@@ -436,10 +430,8 @@ function DailyReport({ range }: { range: DashboardRange }) {
   )
   return (
     <ReportCard
-      title={adminText("Daily subscribers")}
-      description={adminText(
-        "Customers who gained recurring revenue (new or back) and who lost all of it each day in the accounting timezone, newest first."
-      )}
+      title="Daily subscribers"
+      description="Customers who gained recurring revenue (new or back) and who lost all of it each day in the accounting timezone, newest first."
       canDownload={rows.length > 0}
       onDownload={() => {
         if (!query.data) return
@@ -453,9 +445,7 @@ function DailyReport({ range }: { range: DashboardRange }) {
     >
       {tooLong ? (
         <p className="py-6 text-center text-sm text-muted-foreground">
-          <AdminMessage id={"The daily report covers at most "} />
-          {MAX_DAYS}
-          <AdminMessage id={" days. Pick a shorter range."} />
+          The daily report covers at most {MAX_DAYS} days. Pick a shorter range.
         </p>
       ) : rows.length === 0 || query.error ? (
         <ReportState
@@ -468,18 +458,10 @@ function DailyReport({ range }: { range: DashboardRange }) {
         <Table>
           <TableHeader>
             <TableRow className="hover:bg-transparent">
-              <TableHead>
-                <AdminMessage id={"Date"} />
-              </TableHead>
-              <TableHead className="text-right">
-                <AdminMessage id={"Gained"} />
-              </TableHead>
-              <TableHead className="text-right">
-                <AdminMessage id={"Lost"} />
-              </TableHead>
-              <TableHead className="text-right">
-                <AdminMessage id={"Net change"} />
-              </TableHead>
+              <TableHead>Date</TableHead>
+              <TableHead className="text-right">Gained</TableHead>
+              <TableHead className="text-right">Lost</TableHead>
+              <TableHead className="text-right">Net change</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -500,9 +482,7 @@ function DailyReport({ range }: { range: DashboardRange }) {
           </TableBody>
           <TableFooter>
             <TableRow>
-              <TableCell>
-                <AdminMessage id={"Total"} />
-              </TableCell>
+              <TableCell>Total</TableCell>
               <TableCell className="text-right tabular-nums">
                 {count(totals.started)}
               </TableCell>
@@ -521,8 +501,6 @@ function DailyReport({ range }: { range: DashboardRange }) {
 }
 
 function MonthlyReport({ range }: { range: DashboardRange }) {
-  const { text: adminText } = useAdminUI()
-
   const { adminQueries } = useAdminServices()
 
   const renewals = useQuery(adminQueries.widgetMetrics(renewalsQuery(range)))
@@ -532,10 +510,8 @@ function MonthlyReport({ range }: { range: DashboardRange }) {
   const error = renewals.error ?? churn.error
   return (
     <ReportCard
-      title={adminText("Monthly renewals")}
-      description={adminText(
-        "Renewals paid (at the first try or after retries) by the month they came due, cancellations and subscriber churn each calendar month in the accounting timezone; churn is the customers who lost all recurring revenue in the month over those who had some when it began."
-      )}
+      title="Monthly renewals"
+      description="Renewals paid (at the first try or after retries) by the month they came due, cancellations and subscriber churn each calendar month in the accounting timezone; churn is the customers who lost all recurring revenue in the month over those who had some when it began."
       canDownload={rows.length > 0}
       onDownload={() => {
         if (!renewals.data) return
@@ -561,18 +537,10 @@ function MonthlyReport({ range }: { range: DashboardRange }) {
         <Table data-report="monthly-renewals">
           <TableHeader>
             <TableRow className="hover:bg-transparent">
-              <TableHead>
-                <AdminMessage id={"Month"} />
-              </TableHead>
-              <TableHead className="text-right">
-                <AdminMessage id={"Renewals paid"} />
-              </TableHead>
-              <TableHead className="text-right">
-                <AdminMessage id={"Canceled"} />
-              </TableHead>
-              <TableHead className="text-right">
-                <AdminMessage id={"Churn"} />
-              </TableHead>
+              <TableHead>Month</TableHead>
+              <TableHead className="text-right">Renewals paid</TableHead>
+              <TableHead className="text-right">Canceled</TableHead>
+              <TableHead className="text-right">Churn</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -607,7 +575,6 @@ function MonthlyReport({ range }: { range: DashboardRange }) {
 // Its months are the accounting zone's, which the page's renewals read
 // names; it waits for the first and keeps it while a new range reloads.
 function RevenueReportCard({ timeZone }: { timeZone?: string }) {
-  const { text: adminText } = useAdminUI()
   const { adminQueries } = useAdminServices()
   const [zone, setZone] = React.useState(timeZone)
   if (timeZone && timeZone !== zone) setZone(timeZone)
@@ -625,10 +592,8 @@ function RevenueReportCard({ timeZone }: { timeZone?: string }) {
   const rows = report.data ? revenueRows(report.data) : []
   return (
     <ReportCard
-      title={adminText("Monthly revenue report")}
-      description={adminText(
-        "An accounting month's recognised revenue by account, deferred revenue, unspent credit and usage owed as it opens and closes, and credits sold, per currency and product, for your accountant. A past month reads the same every time."
-      )}
+      title="Monthly revenue report"
+      description="An accounting month's recognised revenue by account, deferred revenue, unspent credit and usage owed as it opens and closes, and credits sold, per currency and product, for your accountant. A past month reads the same every time."
       canDownload={!!report.data}
       onDownload={() => {
         if (!report.data) return
@@ -638,7 +603,7 @@ function RevenueReportCard({ timeZone }: { timeZone?: string }) {
     >
       <div className="mb-3 w-40">
         <Select value={month} onValueChange={(v) => v && setMonth(v)}>
-          <SelectTrigger aria-label={adminText("Month")}>
+          <SelectTrigger aria-label="Month">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -661,24 +626,12 @@ function RevenueReportCard({ timeZone }: { timeZone?: string }) {
         <Table data-report="revenue">
           <TableHeader>
             <TableRow className="hover:bg-transparent">
-              <TableHead>
-                <AdminMessage id={"Currency"} />
-              </TableHead>
-              <TableHead>
-                <AdminMessage id={"Product"} />
-              </TableHead>
-              <TableHead className="text-right">
-                <AdminMessage id={"Net revenue"} />
-              </TableHead>
-              <TableHead className="text-right">
-                <AdminMessage id={"Deferred revenue"} />
-              </TableHead>
-              <TableHead className="text-right">
-                <AdminMessage id={"Unspent credit"} />
-              </TableHead>
-              <TableHead className="text-right">
-                <AdminMessage id={"Credits sold"} />
-              </TableHead>
+              <TableHead>Currency</TableHead>
+              <TableHead>Product</TableHead>
+              <TableHead className="text-right">Net revenue</TableHead>
+              <TableHead className="text-right">Deferred revenue</TableHead>
+              <TableHead className="text-right">Unspent credit</TableHead>
+              <TableHead className="text-right">Credits sold</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>

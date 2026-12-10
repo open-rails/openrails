@@ -1,4 +1,3 @@
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
 import { FACT_TILES } from "#orba/lib/tile-grids"
 import { useAdminServices } from "#orba/context"
 // A charge that did not succeed: no payment holds it, so its page is its
@@ -32,17 +31,12 @@ import { kindLabel } from "./kinds"
 const link = "text-xs underline-offset-2 hover:underline"
 
 export function AttemptDetailPage() {
-  const { text: adminText } = useAdminUI()
   const { adminQueries } = useAdminServices()
   const navigate = useNavigate()
   const { id = "" } = useParams()
   const { data: a, isPending, error } = useQuery(adminQueries.attempt(id))
   if (isPending)
-    return (
-      <p className="text-sm text-muted-foreground">
-        <AdminMessage id={"Loading…"} />
-      </p>
-    )
+    return <p className="text-sm text-muted-foreground">Loading…</p>
   if (!a)
     return (
       <MissingRecord
@@ -58,7 +52,10 @@ export function AttemptDetailPage() {
     ["Issuer", [a.issuer_code, a.issuer_text].filter(Boolean).join(" ")],
     ["AVS", a.avs_result],
     ["CVV", a.cvv_result],
-    ["Advice", [a.advice_code, a.network_advice_code].filter(Boolean).join(" ")],
+    [
+      "Advice",
+      [a.advice_code, a.network_advice_code].filter(Boolean).join(" "),
+    ],
     ["BIN", a.card_bin],
     ["Transaction", a.transaction_id],
   ] as const
@@ -69,7 +66,7 @@ export function AttemptDetailPage() {
           variant="ghost"
           size="icon"
           onClick={() => navigate(-1)}
-          aria-label={adminText("Back")}
+          aria-label="Back"
         >
           <HugeiconsIcon icon={ArrowLeft01Icon} className="size-4" />
         </Button>
@@ -84,63 +81,61 @@ export function AttemptDetailPage() {
                   : "bg-settled-surface text-settled"
               }
             >
-              {adminText(
-                a.outcome === "refused"
-                  ? "Blocked"
-                  : failed
-                    ? "Failed"
-                    : "Succeeded"
-              )}
+              {a.outcome === "refused"
+                ? "Blocked"
+                : failed
+                  ? "Failed"
+                  : "Succeeded"}
             </Badge>
           </h1>
           <p className="text-xs text-muted-foreground">
-            {adminText(kindLabel(a.kind))} · {railLabel(a.rail)} ·{" "}
+            {kindLabel(a.kind)} · {railLabel(a.rail)} ·{" "}
             {formatDate(a.attempted_at)}
           </p>
         </div>
       </div>
       <div className={FACT_TILES}>
-        <Fact label={adminText("Why")}>
+        <Fact label="Why">
           {failed
             ? [a.reason, a.decline_cause && `${a.decline_cause} decline`]
                 .filter(Boolean)
-                .map((v) => adminText(statusLabel(v as string)))
+                .map((v) => statusLabel(v as string))
                 .join(" · ") || "—"
             : "—"}
         </Fact>
-        <Fact label={adminText("Customer")}>
+        <Fact label="Customer">
           <Link className={link} to={`/customers/${a.customer_id}`}>
             <CustomerName contact={a.customer_contact} />
           </Link>
         </Fact>
-        <Fact label={adminText("Card")}>
+        <Fact label="Card">
           {formatCard(a.card)}
           <span className="block text-xs text-muted-foreground">
-            {adminText(a.card_entry === "new" ? "Entered now" : "Saved card")}
+            {a.card_entry === "new" ? "Entered now" : "Saved card"}
           </span>
         </Fact>
-        <Fact label={adminText("Subscription")}>
+        <Fact label="Subscription">
           {a.subscription_id ? (
             <Link className={link} to={`/subscriptions/${a.subscription_id}`}>
-              {adminText("Open its subscription")}
+              Open its subscription
             </Link>
           ) : (
             "—"
           )}
         </Fact>
-        <Fact label={adminText("Payment")}>
+        <Fact label="Payment">
           {a.payment_id ? (
             <Link className={link} to={`/payments/${a.payment_id}`}>
-              {adminText("Open its payment")}
+              Open its payment
             </Link>
           ) : (
             "—"
           )}
         </Fact>
-        <Fact label={adminText("Invoice")}>
+        <Fact label="Invoice">
           {a.invoice_id ? (
             <Link className={link} to={`/invoices/${a.invoice_id}`}>
-              {adminText("Open its invoice")}
+              Open its invoice
             </Link>
           ) : (
             "—"
@@ -149,17 +144,13 @@ export function AttemptDetailPage() {
       </div>
       <Card>
         <CardHeader>
-          <CardTitle className="text-sm">
-            <AdminMessage id={"The provider's answer"} />
-          </CardTitle>
+          <CardTitle className="text-sm">The provider's answer</CardTitle>
         </CardHeader>
         <CardContent>
           <dl className="grid gap-x-6 gap-y-2 text-sm @min-[32rem]/page:grid-cols-2">
             {answer.map(([label, value]) => (
               <div key={label} className="flex gap-2">
-                <dt className="w-28 shrink-0 text-muted-foreground">
-                  {adminText(label)}
-                </dt>
+                <dt className="w-28 shrink-0 text-muted-foreground">{label}</dt>
                 <dd className="font-mono text-xs break-all">{value || "—"}</dd>
               </div>
             ))}

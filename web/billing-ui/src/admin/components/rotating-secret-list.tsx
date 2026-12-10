@@ -8,7 +8,6 @@ import { Badge } from "#orba/components/ui/badge"
 import { Button } from "#orba/components/ui/button"
 import { formatDate } from "#orba/lib/format"
 import { copyTextToClipboard } from "#orba/pages/settings/psp-webhook-setup"
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
 
 export function activeRetiringSecrets(
   ring: SecretRing | undefined,
@@ -50,7 +49,6 @@ export function RotatingSecretList({
   revokingId = null,
   disabled = false,
 }: RotatingSecretListProps) {
-  const { text } = useAdminUI()
   const [now] = React.useState(() => Date.now())
   const [revealedIds, setRevealedIds] = React.useState<Record<string, boolean>>(
     {}
@@ -119,9 +117,7 @@ export function RotatingSecretList({
             {currentValue && (
               <button
                 type="button"
-                aria-label={
-                  currentRevealed ? text("Hide value") : text("Show value")
-                }
+                aria-label={currentRevealed ? "Hide value" : "Show value"}
                 aria-pressed={currentRevealed}
                 data-testid="rotating-secret-toggle"
                 onClick={() => toggleReveal(ring.current!.id)}
@@ -138,13 +134,12 @@ export function RotatingSecretList({
               variant="secondary"
               className="bg-settled-surface text-settled"
             >
-              <AdminMessage id={"Active"} />
+              Active
             </Badge>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-muted-foreground">
-              <AdminMessage id={"Created "} />
-              {formatDate(ring.current.created_at)}
+              Created {formatDate(ring.current.created_at)}
             </span>
             {currentValue && (
               <Button
@@ -154,7 +149,7 @@ export function RotatingSecretList({
                 data-testid="rotating-secret-copy"
                 onClick={() => void handleCopy(ring.current!.id, currentValue)}
               >
-                {copiedId === ring.current.id ? text("Copied") : text("Copy")}
+                {copiedId === ring.current.id ? "Copied" : "Copy"}
               </Button>
             )}
           </div>
@@ -188,9 +183,7 @@ export function RotatingSecretList({
                   {value && (
                     <button
                       type="button"
-                      aria-label={
-                        revealed ? text("Hide value") : text("Show value")
-                      }
+                      aria-label={revealed ? "Hide value" : "Show value"}
                       aria-pressed={revealed}
                       data-testid="rotating-secret-toggle"
                       onClick={() => toggleReveal(entry.id)}
@@ -203,13 +196,10 @@ export function RotatingSecretList({
                       />
                     </button>
                   )}
-                  <Badge variant="secondary">
-                    <AdminMessage id={"Retiring"} />
-                  </Badge>
+                  <Badge variant="secondary">Retiring</Badge>
                   {entry.expires_at && (
                     <span className="text-muted-foreground">
-                      <AdminMessage id={"Expires "} />
-                      {formatDate(entry.expires_at)}
+                      Expires {formatDate(entry.expires_at)}
                     </span>
                   )}
                 </div>
@@ -223,7 +213,7 @@ export function RotatingSecretList({
                         data-testid="rotating-secret-copy"
                         onClick={() => void handleCopy(entry.id, value)}
                       >
-                        {copiedId === entry.id ? text("Copied") : text("Copy")}
+                        {copiedId === entry.id ? "Copied" : "Copy"}
                       </Button>
                     )}
                     {onRevoke && (
@@ -235,7 +225,7 @@ export function RotatingSecretList({
                         disabled={disabled || revokingId !== null}
                         onClick={() => void onRevoke(entry.id)}
                       >
-                        {isRevoking ? text("Revoking…") : text("Revoke")}
+                        {isRevoking ? "Revoking…" : "Revoke"}
                       </Button>
                     )}
                   </div>

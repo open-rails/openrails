@@ -1,4 +1,4 @@
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
+import { useAdminUI } from "#orba/ui-context"
 import { useAdminServices } from "#orba/context"
 import { HugeiconsIcon } from "@hugeicons/react"
 import {
@@ -76,7 +76,7 @@ export function MeteredPriceEditor({
 }) {
   const { toast, toastApiError, adminMutations } = useAdminServices()
 
-  const { id: adminId, text: adminText } = useAdminUI()
+  const { id: adminId } = useAdminUI()
 
   const [open, setOpen] = React.useState(false)
   const [submitError, setSubmitError] = React.useState<FormIssue | null>(null)
@@ -187,21 +187,16 @@ export function MeteredPriceEditor({
                 {existing ? "Edit metered price" : "Add metered price"}
               </DialogTitle>
               <DialogDescription>
-                <AdminMessage
-                  id={
-                    "Set the price that charges every customer's usage as it is recorded. Money is entered in major currency units."
-                  }
-                />
+                Set the price that charges every customer's usage as it is
+                recorded. Money is entered in major currency units.
               </DialogDescription>
             </DialogHeader>
 
             <section className="grid gap-4">
-              <h3 className="text-sm font-medium">
-                <AdminMessage id={"Product and model"} />
-              </h3>
+              <h3 className="text-sm font-medium">Product and model</h3>
               {productsPending ? (
                 <div className="rounded-lg bg-muted/50 p-3 text-sm text-muted-foreground">
-                  <AdminMessage id={"Loading products…"} />
+                  Loading products…
                 </div>
               ) : productsError ? (
                 <div
@@ -214,14 +209,12 @@ export function MeteredPriceEditor({
                 </div>
               ) : activeProducts.length === 0 ? (
                 <div className="rounded-lg bg-muted/50 p-3 text-sm">
-                  <p>
-                    <AdminMessage id={"No active products are available."} />
-                  </p>
+                  <p>No active products are available.</p>
                   <Link
                     className="text-primary underline underline-offset-3"
                     to="/catalog"
                   >
-                    <AdminMessage id={"Create or activate a product first"} />
+                    Create or activate a product first
                   </Link>
                 </div>
               ) : (
@@ -229,9 +222,7 @@ export function MeteredPriceEditor({
                   <form.Field name="productId">
                     {(field) => (
                       <div className="grid gap-1.5 sm:col-span-2">
-                        <Label htmlFor={adminId("rate-product")}>
-                          <AdminMessage id={"Product"} />
-                        </Label>
+                        <Label htmlFor={adminId("rate-product")}>Product</Label>
                         <Select
                           value={field.state.value || null}
                           onValueChange={(value) =>
@@ -243,9 +234,7 @@ export function MeteredPriceEditor({
                             className="w-full"
                             {...fieldIssueProps("rate-product", submitError)}
                           >
-                            <SelectValue
-                              placeholder={adminText("Select product")}
-                            />
+                            <SelectValue placeholder="Select product" />
                           </SelectTrigger>
                           <SelectContent>
                             {activeProducts.map((product) => (
@@ -263,7 +252,7 @@ export function MeteredPriceEditor({
                     {(field) => (
                       <div className="grid gap-1.5">
                         <Label htmlFor={adminId("rate-currency")}>
-                          <AdminMessage id={"Currency"} />
+                          Currency
                         </Label>
                         <Input
                           id={adminId("rate-currency")}
@@ -272,17 +261,15 @@ export function MeteredPriceEditor({
                             field.handleChange(event.target.value.toUpperCase())
                           }
                           maxLength={12}
-                          placeholder={adminText("USD")}
+                          placeholder="USD"
                           className="uppercase"
                           autoComplete="off"
                           {...fieldIssueProps("rate-currency", submitError)}
                         />
                         <p className="text-xs text-muted-foreground">
-                          <AdminMessage
-                            id={
-                              "A dynamic price may leave it blank to charge each event in its own currency. Enter amounts in major units."
-                            }
-                          />
+                          A dynamic price may leave it blank to charge each
+                          event in its own currency. Enter amounts in major
+                          units.
                         </p>
                         <FieldIssue fieldId="rate-currency" />
                       </div>
@@ -296,9 +283,7 @@ export function MeteredPriceEditor({
             <form.Subscribe selector={(state) => state.values.model}>
               {(model) => (
                 <section className="grid gap-4 border-t pt-5">
-                  <h3 className="text-sm font-medium">
-                    <AdminMessage id={"Rate"} />
-                  </h3>
+                  <h3 className="text-sm font-medium">Rate</h3>
                   {model === "per_unit" && (
                     <PerUnitFields form={form} meter={meter} />
                   )}
@@ -306,11 +291,8 @@ export function MeteredPriceEditor({
                   {model === "package" && <PackageFields form={form} />}
                   {model === "dynamic" && (
                     <p className="text-sm text-muted-foreground">
-                      <AdminMessage
-                        id={
-                          "Charge each event’s stated amount when it reports positive units. Missing amounts or zero units charge nothing."
-                        }
-                      />
+                      Charge each event’s stated amount when it reports positive
+                      units. Missing amounts or zero units charge nothing.
                     </p>
                   )}
                 </section>
@@ -334,7 +316,7 @@ export function MeteredPriceEditor({
                 variant="outline"
                 onClick={() => setOpen(false)}
               >
-                <AdminMessage id={"Cancel"} />
+                Cancel
               </Button>
               <Button
                 type="submit"
@@ -390,9 +372,7 @@ function PricingModelField({
     <form.Field name="model">
       {(field) => (
         <div className="grid gap-1.5 sm:col-span-3">
-          <Label htmlFor={adminId("rate-model")}>
-            <AdminMessage id={"Pricing model"} />
-          </Label>
+          <Label htmlFor={adminId("rate-model")}>Pricing model</Label>
           <Select
             value={field.state.value}
             onValueChange={(value) =>
@@ -405,20 +385,14 @@ function PricingModelField({
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="per_unit">
-                <AdminMessage id={"Per unit"} />
-              </SelectItem>
-              <SelectItem value="tiered">
-                <AdminMessage id={"Tiered"} />
-              </SelectItem>
-              <SelectItem value="package">
-                <AdminMessage id={"Package"} />
-              </SelectItem>
+              <SelectItem value="per_unit">Per unit</SelectItem>
+              <SelectItem value="tiered">Tiered</SelectItem>
+              <SelectItem value="package">Package</SelectItem>
               <SelectItem
                 value="dynamic"
                 disabled={meter.aggregation !== "sum"}
               >
-                <AdminMessage id={"Dynamic (event amount)"} />
+                Dynamic (event amount)
               </SelectItem>
             </SelectContent>
           </Select>
@@ -429,7 +403,7 @@ function PricingModelField({
 }
 
 function PerUnitFields({ form, meter }: { form: MeteringForm; meter: Meter }) {
-  const { id: adminId, text: adminText } = useAdminUI()
+  const { id: adminId } = useAdminUI()
 
   return (
     <>
@@ -437,15 +411,9 @@ function PerUnitFields({ form, meter }: { form: MeteringForm; meter: Meter }) {
         {(field) => (
           <div className="flex items-center justify-between gap-4 rounded-lg bg-muted/50 px-3 py-2.5">
             <div>
-              <Label htmlFor={adminId("rate-matrix")}>
-                <AdminMessage id={"Use matrix rates"} />
-              </Label>
+              <Label htmlFor={adminId("rate-matrix")}>Use matrix rates</Label>
               <p className="text-xs text-muted-foreground">
-                <AdminMessage
-                  id={
-                    "Price each value of one registered dimension separately."
-                  }
-                />
+                Price each value of one registered dimension separately.
               </p>
             </div>
             <Switch
@@ -466,7 +434,7 @@ function PerUnitFields({ form, meter }: { form: MeteringForm; meter: Meter }) {
               {(field) => (
                 <MoneyField
                   id={"rate-unit-amount"}
-                  label={adminText("Price per divisor")}
+                  label="Price per divisor"
                   value={field.state.value}
                   onChange={field.handleChange}
                   placeholder="0.0025"
@@ -481,7 +449,7 @@ function PerUnitFields({ form, meter }: { form: MeteringForm; meter: Meter }) {
           {(field) => (
             <TextField
               id={"rate-divide-by"}
-              label={adminText("Divisor")}
+              label="Divisor"
               value={field.state.value}
               onChange={field.handleChange}
               inputMode="numeric"
@@ -492,9 +460,7 @@ function PerUnitFields({ form, meter }: { form: MeteringForm; meter: Meter }) {
         <form.Field name="round">
           {(field) => (
             <div className="grid gap-1.5">
-              <Label htmlFor={adminId("rate-round")}>
-                <AdminMessage id={"Rounding"} />
-              </Label>
+              <Label htmlFor={adminId("rate-round")}>Rounding</Label>
               <Select
                 value={field.state.value}
                 onValueChange={(value) =>
@@ -505,15 +471,9 @@ function PerUnitFields({ form, meter }: { form: MeteringForm; meter: Meter }) {
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="half_up">
-                    <AdminMessage id={"Nearest"} />
-                  </SelectItem>
-                  <SelectItem value="up">
-                    <AdminMessage id={"Up"} />
-                  </SelectItem>
-                  <SelectItem value="down">
-                    <AdminMessage id={"Down"} />
-                  </SelectItem>
+                  <SelectItem value="half_up">Nearest</SelectItem>
+                  <SelectItem value="up">Up</SelectItem>
+                  <SelectItem value="down">Down</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -523,10 +483,10 @@ function PerUnitFields({ form, meter }: { form: MeteringForm; meter: Meter }) {
           {(field) => (
             <MoneyField
               id={"rate-maximum"}
-              label={adminText("Period maximum")}
+              label="Period maximum"
               value={field.state.value}
               onChange={field.handleChange}
-              placeholder={adminText("No maximum")}
+              placeholder="No maximum"
             />
           )}
         </form.Field>
@@ -536,7 +496,7 @@ function PerUnitFields({ form, meter }: { form: MeteringForm; meter: Meter }) {
 }
 
 function MatrixFields({ form, meter }: { form: MeteringForm; meter: Meter }) {
-  const { id: adminId, text: adminText } = useAdminUI()
+  const { id: adminId } = useAdminUI()
 
   const formIssue = React.useContext(MeteredPriceIssueContext)
   return (
@@ -544,9 +504,7 @@ function MatrixFields({ form, meter }: { form: MeteringForm; meter: Meter }) {
       <form.Field name="matrixDimension">
         {(field) => (
           <div className="grid gap-1.5">
-            <Label htmlFor={adminId("matrix-dimension")}>
-              <AdminMessage id={"Dimension"} />
-            </Label>
+            <Label htmlFor={adminId("matrix-dimension")}>Dimension</Label>
             <Select
               value={field.state.value || null}
               onValueChange={(value) => field.handleChange(value ?? "")}
@@ -556,7 +514,7 @@ function MatrixFields({ form, meter }: { form: MeteringForm; meter: Meter }) {
                 className="w-full"
                 {...fieldIssueProps("matrix-dimension", formIssue)}
               >
-                <SelectValue placeholder={adminText("Select dimension")} />
+                <SelectValue placeholder="Select dimension" />
               </SelectTrigger>
               <SelectContent>
                 {Object.keys(meter.dimensions ?? {}).map((key) => (
@@ -574,9 +532,7 @@ function MatrixFields({ form, meter }: { form: MeteringForm; meter: Meter }) {
         {(field) => (
           <div className="grid gap-2">
             <div className="flex items-center justify-between gap-3">
-              <Label>
-                <AdminMessage id={"Matrix cells"} />
-              </Label>
+              <Label>Matrix cells</Label>
               <Button
                 id={adminId("matrix-add-cell")}
                 type="button"
@@ -591,21 +547,15 @@ function MatrixFields({ form, meter }: { form: MeteringForm; meter: Meter }) {
                 }
               >
                 <HugeiconsIcon icon={Add01Icon} className="size-4" />
-                <AdminMessage id={"Add cell"} />
+                Add cell
               </Button>
             </div>
             <FieldIssue fieldId="matrix-add-cell" />
             {field.state.value.length > 0 && (
               <div className="hidden gap-2 px-0.5 text-xs text-muted-foreground sm:grid sm:grid-cols-[1fr_1fr_1fr_auto]">
-                <span>
-                  <AdminMessage id="Value" />
-                </span>
-                <span>
-                  <AdminMessage id="Unit price" />
-                </span>
-                <span>
-                  <AdminMessage id="Maximum" />
-                </span>
+                <span>Value</span>
+                <span>Unit price</span>
+                <span>Maximum</span>
                 <span className="size-8" aria-hidden="true" />
               </div>
             )}
@@ -616,16 +566,16 @@ function MatrixFields({ form, meter }: { form: MeteringForm; meter: Meter }) {
               >
                 <RowTextField
                   id={`matrix-cell-${index}-value`}
-                  label={adminText("Value")}
+                  label="Value"
                   value={row.key}
                   onChange={(value) =>
                     form.setFieldValue(`matrixCells[${index}].key`, value)
                   }
-                  placeholder={adminText("gpt-5")}
+                  placeholder="gpt-5"
                 />
                 <RowTextField
                   id={`matrix-cell-${index}-unit-price`}
-                  label={adminText("Unit price")}
+                  label="Unit price"
                   value={row.unitAmount}
                   onChange={(value) =>
                     form.setFieldValue(
@@ -634,11 +584,11 @@ function MatrixFields({ form, meter }: { form: MeteringForm; meter: Meter }) {
                     )
                   }
                   inputMode="decimal"
-                  placeholder={adminText("Price")}
+                  placeholder="Price"
                 />
                 <RowTextField
                   id={`matrix-cell-${index}-maximum`}
-                  label={adminText("Maximum")}
+                  label="Maximum"
                   value={row.maximumAmount}
                   onChange={(value) =>
                     form.setFieldValue(
@@ -647,7 +597,7 @@ function MatrixFields({ form, meter }: { form: MeteringForm; meter: Meter }) {
                     )
                   }
                   inputMode="decimal"
-                  placeholder={adminText("Maximum")}
+                  placeholder="Maximum"
                 />
                 <RemoveRowButton
                   label={`Remove matrix cell ${index + 1}`}
@@ -663,7 +613,7 @@ function MatrixFields({ form, meter }: { form: MeteringForm; meter: Meter }) {
 }
 
 function TieredFields({ form }: { form: MeteringForm }) {
-  const { id: adminId, text: adminText } = useAdminUI()
+  const { id: adminId } = useAdminUI()
 
   return (
     <>
@@ -693,13 +643,9 @@ function TieredFields({ form }: { form: MeteringForm }) {
           <div className="grid gap-2">
             <div className="flex items-center justify-between gap-3">
               <div>
-                <Label>
-                  <AdminMessage id={"Tiers"} />
-                </Label>
+                <Label>Tiers</Label>
                 <p className="text-xs text-muted-foreground">
-                  <AdminMessage
-                    id={"Leave the final limit blank for the unbounded tier."}
-                  />
+                  Leave the final limit blank for the unbounded tier.
                 </p>
               </div>
               <Button
@@ -712,21 +658,15 @@ function TieredFields({ form }: { form: MeteringForm }) {
                 }
               >
                 <HugeiconsIcon icon={Add01Icon} className="size-4" />
-                <AdminMessage id={"Add tier"} />
+                Add tier
               </Button>
             </div>
             <FieldIssue fieldId="tier-add" />
             {field.state.value.length > 0 && (
               <div className="hidden gap-2 px-0.5 text-xs text-muted-foreground sm:grid sm:grid-cols-[1fr_1fr_1fr_auto]">
-                <span>
-                  <AdminMessage id={"Upper limit"} />
-                </span>
-                <span>
-                  <AdminMessage id={"Unit price"} />
-                </span>
-                <span>
-                  <AdminMessage id={"Flat amount"} />
-                </span>
+                <span>Upper limit</span>
+                <span>Unit price</span>
+                <span>Flat amount</span>
                 <span className="size-8" aria-hidden="true" />
               </div>
             )}
@@ -737,7 +677,7 @@ function TieredFields({ form }: { form: MeteringForm }) {
               >
                 <RowTextField
                   id={`tier-${index}-limit`}
-                  label={adminText("Upper limit")}
+                  label="Upper limit"
                   value={row.upTo}
                   onChange={(value) =>
                     form.setFieldValue(`tiers[${index}].upTo`, value)
@@ -751,23 +691,23 @@ function TieredFields({ form }: { form: MeteringForm }) {
                 />
                 <RowTextField
                   id={`tier-${index}-unit-price`}
-                  label={adminText("Unit price")}
+                  label="Unit price"
                   value={row.unitAmount}
                   onChange={(value) =>
                     form.setFieldValue(`tiers[${index}].unitAmount`, value)
                   }
                   inputMode="decimal"
-                  placeholder={adminText("Unit price")}
+                  placeholder="Unit price"
                 />
                 <RowTextField
                   id={`tier-${index}-flat-amount`}
-                  label={adminText("Flat amount")}
+                  label="Flat amount"
                   value={row.flatAmount}
                   onChange={(value) =>
                     form.setFieldValue(`tiers[${index}].flatAmount`, value)
                   }
                   inputMode="decimal"
-                  placeholder={adminText("Flat amount")}
+                  placeholder="Flat amount"
                 />
                 <RemoveRowButton
                   label={`Remove tier ${index + 1}`}
@@ -784,15 +724,13 @@ function TieredFields({ form }: { form: MeteringForm }) {
 }
 
 function PackageFields({ form }: { form: MeteringForm }) {
-  const { text: adminText } = useAdminUI()
-
   return (
     <div className="grid gap-4 sm:grid-cols-3">
       <form.Field name="packageAmount">
         {(field) => (
           <MoneyField
             id={"package-amount"}
-            label={adminText("Package price")}
+            label="Package price"
             value={field.state.value}
             onChange={field.handleChange}
             placeholder="10.00"
@@ -803,7 +741,7 @@ function PackageFields({ form }: { form: MeteringForm }) {
         {(field) => (
           <TextField
             id={"package-size"}
-            label={adminText("Units per package")}
+            label="Units per package"
             value={field.state.value}
             onChange={field.handleChange}
             inputMode="decimal"
@@ -815,7 +753,7 @@ function PackageFields({ form }: { form: MeteringForm }) {
         {(field) => (
           <TextField
             id={"package-free"}
-            label={adminText("Free units")}
+            label="Free units"
             value={field.state.value}
             onChange={field.handleChange}
             inputMode="decimal"
@@ -828,21 +766,16 @@ function PackageFields({ form }: { form: MeteringForm }) {
 }
 
 function FilterFields({ form, meter }: { form: MeteringForm; meter: Meter }) {
-  const { id: adminId, text: adminText } = useAdminUI()
+  const { id: adminId } = useAdminUI()
 
   const formIssue = React.useContext(MeteredPriceIssueContext)
   return (
     <section className="grid gap-3 border-t pt-5">
       <div>
-        <h3 className="text-sm font-medium">
-          <AdminMessage id={"Event filters"} />
-        </h3>
+        <h3 className="text-sm font-medium">Event filters</h3>
         <p className="text-xs text-muted-foreground">
-          <AdminMessage
-            id={
-              "Optional. Only events with one of the listed dimension values are rated."
-            }
-          />
+          Optional. Only events with one of the listed dimension values are
+          rated.
         </p>
       </div>
       <form.Field name="filters" mode="array">
@@ -850,12 +783,8 @@ function FilterFields({ form, meter }: { form: MeteringForm; meter: Meter }) {
           <div className="grid gap-2">
             {field.state.value.length > 0 && (
               <div className="hidden gap-2 px-0.5 text-xs text-muted-foreground sm:grid sm:grid-cols-[1fr_2fr_auto]">
-                <span>
-                  <AdminMessage id={"Dimension"} />
-                </span>
-                <span>
-                  <AdminMessage id={"Values"} />
-                </span>
+                <span>Dimension</span>
+                <span>Values</span>
                 <span className="size-8" aria-hidden="true" />
               </div>
             )}
@@ -869,7 +798,7 @@ function FilterFields({ form, meter }: { form: MeteringForm; meter: Meter }) {
                     htmlFor={adminId(`filter-${index}-dimension`)}
                     className="text-xs text-muted-foreground sm:sr-only"
                   >
-                    <AdminMessage id={"Dimension"} />
+                    Dimension
                   </Label>
                   <Select
                     value={row.key || null}
@@ -885,7 +814,7 @@ function FilterFields({ form, meter }: { form: MeteringForm; meter: Meter }) {
                         formIssue
                       )}
                     >
-                      <SelectValue placeholder={adminText("Dimension")} />
+                      <SelectValue placeholder="Dimension" />
                     </SelectTrigger>
                     <SelectContent>
                       {Object.keys(meter.dimensions ?? {}).map((key) => (
@@ -899,12 +828,12 @@ function FilterFields({ form, meter }: { form: MeteringForm; meter: Meter }) {
                 </div>
                 <RowTextField
                   id={`filter-${index}-values`}
-                  label={adminText("Values")}
+                  label="Values"
                   value={row.value}
                   onChange={(value) =>
                     form.setFieldValue(`filters[${index}].value`, value)
                   }
-                  placeholder={adminText("eu, us")}
+                  placeholder="eu, us"
                 />
                 <RemoveRowButton
                   label={`Remove filter ${index + 1}`}
@@ -921,7 +850,7 @@ function FilterFields({ form, meter }: { form: MeteringForm; meter: Meter }) {
               onClick={() => field.pushValue({ key: "", value: "" })}
             >
               <HugeiconsIcon icon={Add01Icon} className="size-4" />
-              <AdminMessage id={"Add filter"} />
+              Add filter
             </Button>
           </div>
         )}
@@ -947,9 +876,7 @@ function RateSummary({ values }: { values: EditorValues }) {
   }
   return (
     <section className="rounded-lg bg-muted/50 px-3 py-2.5" aria-live="polite">
-      <p className="text-xs font-medium text-muted-foreground">
-        <AdminMessage id={"Rate preview"} />
-      </p>
+      <p className="text-xs font-medium text-muted-foreground">Rate preview</p>
       <p className="mt-1 text-sm font-medium tabular-nums">{summary}</p>
     </section>
   )

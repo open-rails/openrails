@@ -1,4 +1,3 @@
-import { useAdminUI } from "#orba/ui-context"
 import { customerLabel, type ContactLike } from "#orba/lib/format"
 
 // CustomerName names a customer by its contact (customerLabel), its email
@@ -12,12 +11,11 @@ export function CustomerName({
   // detail shows the email under the username instead of on hover.
   detail?: boolean
 }) {
-  const { text } = useAdminUI()
   const label = customerLabel(contact)
   if (!label)
     return (
       <span className="text-muted-foreground" data-customer-name="">
-        {text("No contact")}
+        No contact
       </span>
     )
   const email = contact?.username && contact.email ? contact.email : undefined

@@ -1,4 +1,4 @@
-import { AdminMessage, useAdminUI } from "#orba/ui-context"
+import { useAdminUI } from "#orba/ui-context"
 import { useAdminServices } from "#orba/context"
 // The merchant's dashboard: a per-merchant widget grid over the metrics API
 // on react-grid-layout v2 — drag, resize, add, edit, remove; the layout
@@ -422,7 +422,7 @@ function newWidget(widgets: Widget[]): Widget {
 
 function MetricsDashboard() {
   const { toastApiError, adminMutations, adminQueries } = useAdminServices()
-  const { id: adminId, text: adminText } = useAdminUI()
+  const { id: adminId } = useAdminUI()
 
   const queryClient = useQueryClient()
   // The layout is the merchant's configuration, over its metrics: editable
@@ -571,9 +571,7 @@ function MetricsDashboard() {
   const header = (
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div className="flex flex-wrap items-center gap-3">
-        <h1 className="text-2xl font-semibold tracking-tight">
-          <AdminMessage id={"Dashboard"} />
-        </h1>
+        <h1 className="text-2xl font-semibold tracking-tight">Dashboard</h1>
         {freshness ? <FreshnessNote freshness={freshness} /> : null}
       </div>
       <div className="flex flex-wrap items-center gap-2" data-page-controls="">
@@ -587,7 +585,7 @@ function MetricsDashboard() {
               <SelectTrigger
                 size="sm"
                 className="w-[96px]"
-                aria-label={adminText("Currency")}
+                aria-label="Currency"
               >
                 <SelectValue />
               </SelectTrigger>
@@ -614,7 +612,7 @@ function MetricsDashboard() {
             <SelectTrigger
               size="sm"
               className="w-[170px]"
-              aria-label={adminText("Compare with")}
+              aria-label="Compare with"
             >
               <SelectValue />
             </SelectTrigger>
@@ -636,7 +634,7 @@ function MetricsDashboard() {
               setEditing({ widget: newWidget(widgets), added: true })
             }
           >
-            <AdminMessage id={"Add widget"} />
+            Add widget
           </Button>
         ) : null}
       </div>
@@ -712,7 +710,7 @@ function MetricsDashboard() {
               className="underline underline-offset-4"
               onClick={() => void refetch()}
             >
-              <AdminMessage id={"Try again"} />
+              Try again
             </button>
           </p>
         ) : null}
@@ -813,15 +811,15 @@ function MetricsDashboard() {
       <PaymentHealthAlert page={page} enabled={mounted && registry.loaded} />
       {empty ? (
         <p className="text-sm text-muted-foreground">
-          <AdminMessage id={"Nothing to show yet. Add products in "} />
+          Nothing to show yet. Add products in{" "}
           <Link to="/catalog" className="underline underline-offset-2">
-            <AdminMessage id={"Catalog"} />
-          </Link>
-          <AdminMessage id={" and connect a PSP in "} />
+            Catalog
+          </Link>{" "}
+          and connect a PSP in{" "}
           <Link to="/settings/psps" className="underline underline-offset-2">
-            <AdminMessage id={"Settings › Payment providers"} />
-          </Link>
-          <AdminMessage id={" to start taking payments."} />
+            Settings › Payment providers
+          </Link>{" "}
+          to start taking payments.
         </p>
       ) : null}
 
@@ -838,18 +836,15 @@ function MetricsDashboard() {
                   id={adminId("forecast-heading")}
                   className="text-base font-semibold tracking-tight"
                 >
-                  {forecastHeading?.title ?? adminText("Forecast")}
+                  {forecastHeading?.title ?? "Forecast"}
                 </h2>
                 <span className="rounded-full border bg-background px-2 py-0.5 text-[0.6875rem] font-medium text-muted-foreground">
-                  <AdminMessage id={"Forward projection"} />
+                  Forward projection
                 </span>
               </div>
               <p className="text-xs text-muted-foreground">
-                <AdminMessage
-                  id={
-                    "Projects forward from today using scheduled changes and recent rates, independent of the historical date range above."
-                  }
-                />
+                Projects forward from today using scheduled changes and recent
+                rates, independent of the historical date range above.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -874,9 +869,7 @@ function MetricsDashboard() {
       <div ref={containerRef} className="min-h-0 w-full">
         {historicalWidgets.length === 0 && forecastWidgets.length === 0 ? (
           <div className="flex h-48 flex-col items-center justify-center gap-3 rounded-xl border border-dashed">
-            <p className="text-sm text-muted-foreground">
-              <AdminMessage id={"No widgets yet"} />
-            </p>
+            <p className="text-sm text-muted-foreground">No widgets yet</p>
           </div>
         ) : historicalWidgets.length > 0 ? (
           renderGrid(
