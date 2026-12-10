@@ -1233,9 +1233,11 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 		assertWorldInvariants(t, c.a.world)
 
 		// Stage 3: Add a recent settled NMI renewal charge (Visa 4242) + refund,
-		// run history + converge, and verify card_brand, refund linking, and
-		// 100% idempotency on a second converge pass.
-		chargeAt := c.now.Add(-2 * claimDay)
+		// run history, the daily read + converge, and verify card_brand, refund
+		// linking, and 100% idempotency on a second converge pass. The history
+		// may have begun in the background already: NMI dates the charge now,
+		// after it began, so the daily read is the one that finds it then.
+		chargeAt := c.a.clock.Now()
 		sale := c.p.core.AddScheduleSale(delayedSched, chargeAt)
 		c.p.core.Settle(sale.TransactionID)
 		refundTxnID := c.p.core.Refund(sale.TransactionID, 1900)
@@ -1243,6 +1245,7 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 		require.NoError(t, c.p.persist(t.Context()))
 
 		readHistory(t, verifier, mid, pspUUID)
+		runRegistered(t, fleet, "openrails.psp_transactions", 1)
 		convergeCustomers()
 		observeDrift()
 
