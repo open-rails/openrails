@@ -357,10 +357,91 @@ func TestMemoryReplacePrunesExpiredStreams(t *testing.T) {
 	mc := s.mem.customers[[2]uuid.UUID{m, c}]
 	_, deadLease := mc.leases[dead]
 	holdCount := len(mc.holds)
+	_, deadStream := s.mem.streams[[2]uuid.UUID{m, dead}]
 	s.mem.mu.Unlock()
-	if deadLease || holdCount != 1 {
-		t.Fatalf("expired stream not pruned: deadLease=%v holdCount=%d", deadLease, holdCount)
+	if deadLease || holdCount != 1 || deadStream {
+		t.Fatalf("expired stream not pruned: deadLease=%v holdCount=%d deadStream=%v", deadLease, holdCount, deadStream)
 	}
+}
+
+func TestMemorySweepsExpiredStreamsAndEnforcesCaps(t *testing.T) {
+	ctx := t.Context()
+
+	t.Run("sweeps abandoned rotating streams after lease expiry", func(t *testing.T) {
+		s := New(nil)
+		m := uuid.New()
+		for i := range 200 {
+			stream := uuid.New()
+			customer := uuid.New()
+			if err := s.ReplaceHolds(ctx, m, stream, t0.Add(time.Duration(i)*time.Second), []Hold{
+				{Customer: customer, Allowance: "votes", Unit: "votes", Amount: 1},
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Advance past every stream's lease; any subsequent operation sweeps them all.
+		if _, err := s.Read(ctx, t0.Add(200*time.Second+Lease), []ReadRequest{{Merchant: m, Customer: uuid.New()}}); err != nil {
+			t.Fatal(err)
+		}
+		s.mem.mu.Lock()
+		streamCount := len(s.mem.streams)
+		heapCount := len(s.mem.streamHeap)
+		s.mem.mu.Unlock()
+		if streamCount != 0 || heapCount != 0 {
+			t.Fatalf("expired streams lingered: map=%d heap=%d", streamCount, heapCount)
+		}
+	})
+
+	t.Run("enforces hard caps on customers and streams", func(t *testing.T) {
+		const capLimit = 8
+		s := &Store{mem: newMemoryWithLimits(capLimit, capLimit)}
+		m := uuid.New()
+		th := Throttle{Meter: "api", Fixed: true, WindowSeconds: 60}
+
+		customers := make([]uuid.UUID, capLimit+5)
+		for i := range customers {
+			customers[i] = uuid.New()
+			at := t0.Add(time.Duration(i) * time.Millisecond)
+			if err := s.Count(ctx, m, customers[i], at, []Count{{Throttle: th, Capacity: 10, At: at, Units: 1}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		s.mem.mu.Lock()
+		gotCustomers := len(s.mem.customers)
+		gotCustomerHeap := len(s.mem.customerHeap)
+		_, oldestStillPresent := s.mem.customers[[2]uuid.UUID{m, customers[0]}]
+		_, newestStillPresent := s.mem.customers[[2]uuid.UUID{m, customers[len(customers)-1]}]
+		s.mem.mu.Unlock()
+		if gotCustomers != capLimit || gotCustomerHeap != capLimit {
+			t.Fatalf("customers exceeded cap: map=%d heap=%d want=%d", gotCustomers, gotCustomerHeap, capLimit)
+		}
+		if oldestStillPresent || !newestStillPresent {
+			t.Fatalf("expected oldest customer evicted and newest retained: oldest=%v newest=%v", oldestStillPresent, newestStillPresent)
+		}
+
+		// Exceed stream cap within a single Lease window so eviction must trigger.
+		c := customers[len(customers)-1]
+		streams := make([]uuid.UUID, capLimit+5)
+		for i := range streams {
+			streams[i] = uuid.New()
+			at := t0.Add(time.Duration(i) * time.Millisecond)
+			if err := s.ReplaceHolds(ctx, m, streams[i], at, []Hold{{Customer: c, Allowance: "votes", Unit: "votes", Amount: 1}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		s.mem.mu.Lock()
+		gotStreams := len(s.mem.streams)
+		gotStreamHeap := len(s.mem.streamHeap)
+		_, oldestStreamPresent := s.mem.streams[[2]uuid.UUID{m, streams[0]}]
+		_, newestStreamPresent := s.mem.streams[[2]uuid.UUID{m, streams[len(streams)-1]}]
+		s.mem.mu.Unlock()
+		if gotStreams != capLimit || gotStreamHeap != capLimit {
+			t.Fatalf("streams exceeded cap: map=%d heap=%d want=%d", gotStreams, gotStreamHeap, capLimit)
+		}
+		if oldestStreamPresent || !newestStreamPresent {
+			t.Fatalf("expected earliest-expiring stream evicted and newest retained: oldest=%v newest=%v", oldestStreamPresent, newestStreamPresent)
+		}
+	})
 }
 
 type pipelineCountingHook struct {

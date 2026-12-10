@@ -149,26 +149,39 @@ func (p Policy) Dialer(timeout, keepAlive time.Duration) *net.Dialer {
 	return dialer
 }
 
-// Client returns an http.Client that can only reach addresses this policy
-// allows. Enforcement is at the dialer (post-DNS, per connection) so DNS
-// rebinding between retries cannot slip past, and CheckRedirect re-validates
-// every hop. Environment proxies are deliberately ignored: the socket peer
-// would be the proxy, whose DNS/network view this dialer cannot validate.
-func (p Policy) Client(timeout time.Duration) *http.Client {
+// Transport returns an *http.Transport whose DialContext enforces this policy
+// on every resolved destination IP post-DNS. Environment proxies are
+// deliberately ignored: the socket peer would be the proxy, whose DNS/network
+// view this dialer cannot validate. Callers that issue repeated requests with
+// varying per-request timeouts should allocate one Transport and reuse it via
+// ClientWithTransport so idle connections pool instead of leaking transports.
+func (p Policy) Transport(dialTimeout time.Duration) *http.Transport {
+	if dialTimeout <= 0 {
+		dialTimeout = 10 * time.Second
+	}
+	dialer := p.Dialer(dialTimeout, 30*time.Second)
+	return &http.Transport{
+		DialContext:           dialer.DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConnsPerHost:   4,
+		IdleConnTimeout:       30 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: time.Second,
+	}
+}
+
+// ClientWithTransport returns an http.Client enforcing this policy's redirect
+// checks over transport (or a new policy transport when transport is nil).
+func (p Policy) ClientWithTransport(timeout time.Duration, transport http.RoundTripper) *http.Client {
 	if timeout <= 0 {
 		timeout = 10 * time.Second
 	}
-	dialer := p.Dialer(timeout, 30*time.Second)
+	if transport == nil {
+		transport = p.Transport(timeout)
+	}
 	return &http.Client{
-		Timeout: timeout,
-		Transport: &http.Transport{
-			DialContext:           dialer.DialContext,
-			ForceAttemptHTTP2:     true,
-			MaxIdleConnsPerHost:   4,
-			IdleConnTimeout:       30 * time.Second,
-			TLSHandshakeTimeout:   10 * time.Second,
-			ExpectContinueTimeout: time.Second,
-		},
+		Timeout:   timeout,
+		Transport: transport,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= maxRedirects {
 				return fmt.Errorf("httpx: stopped after %d redirects", maxRedirects)
@@ -176,6 +189,15 @@ func (p Policy) Client(timeout time.Duration) *http.Client {
 			return p.validateParsed(req.URL)
 		},
 	}
+}
+
+// Client returns an http.Client that can only reach addresses this policy
+// allows. Enforcement is at the dialer (post-DNS, per connection) so DNS
+// rebinding between retries cannot slip past, and CheckRedirect re-validates
+// every hop. Environment proxies are deliberately ignored: the socket peer
+// would be the proxy, whose DNS/network view this dialer cannot validate.
+func (p Policy) Client(timeout time.Duration) *http.Client {
+	return p.ClientWithTransport(timeout, nil)
 }
 
 // FailureDetail maps an outbound-request error to text safe to hand back to the

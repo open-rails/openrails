@@ -175,6 +175,28 @@ func (e *CustomerVaultError) Error() string {
 	return fmt.Sprintf("%s (%s)", e.Message, strings.Join(extras, ", "))
 }
 
+// NewTransport returns an HTTP transport tuned for NMI's endpoints. Callers
+// that construct short-lived NMIClients (such as NMIFactory) should allocate
+// one transport and share it via UseTransport so TCP/TLS/HTTP2 connections
+// pool cleanly instead of leaking idle transports per call.
+func NewTransport() *http.Transport {
+	return &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          20,
+		MaxIdleConnsPerHost:   10,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
+}
+
+var defaultTransport = NewTransport()
+
+// DefaultTransport returns the package-level shared NMI HTTP transport.
+func DefaultTransport() *http.Transport { return defaultTransport }
+
 // newClient builds an unbound client. Callers outside this package use
 // NewAccountClient: an NMI client never exists without the merchant, PSP,
 // account and environment its credential belongs to.
@@ -220,16 +242,7 @@ func newClient(logger *slog.Logger, provider string, cfg *billing.NMIPSP) (*NMIC
 			// so context.WithTimeout always fires cleanly with context.DeadlineExceeded.
 			Timeout:       nmiClientBackstopTimeout,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-			Transport: &http.Transport{
-				Proxy:                 http.ProxyFromEnvironment,
-				DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-				ForceAttemptHTTP2:     true,
-				MaxIdleConns:          20,
-				MaxIdleConnsPerHost:   10,
-				IdleConnTimeout:       90 * time.Second,
-				TLSHandshakeTimeout:   10 * time.Second,
-				ExpectContinueTimeout: 1 * time.Second,
-			},
+			Transport:     defaultTransport,
 		},
 		Log: logger,
 	}, nil
@@ -241,7 +254,7 @@ func (c *NMIClient) client() *http.Client {
 	if c.httpClient != nil {
 		return c.httpClient
 	}
-	return &http.Client{Timeout: nmiClientBackstopTimeout}
+	return &http.Client{Timeout: nmiClientBackstopTimeout, Transport: defaultTransport}
 }
 
 // newRequest builds every outbound NMI request (direct, query and v5): it
@@ -627,13 +640,22 @@ func NewAccountClient(logger *slog.Logger, merchantID, pspID uuid.UUID, provider
 	return client, nil
 }
 
-// UseTransport replaces the wire (test seam). Unlike LoopbackFixture it
-// exempts nothing: posture is still verified through the same transport.
+// UseTransport replaces the wire (test seam or shared factory transport).
+// Unlike LoopbackFixture it exempts nothing: posture is still verified through
+// the same transport.
 func (c *NMIClient) UseTransport(transport http.RoundTripper) {
 	if c.httpClient == nil {
 		c.httpClient = &http.Client{Timeout: nmiClientBackstopTimeout}
 	}
 	c.httpClient.Transport = transport
+}
+
+// Transport reports the RoundTripper wired onto the client's HTTP client.
+func (c *NMIClient) Transport() http.RoundTripper {
+	if c == nil || c.httpClient == nil {
+		return nil
+	}
+	return c.httpClient.Transport
 }
 
 func (c *NMIClient) AccountIdentity() (uuid.UUID, uuid.UUID) {

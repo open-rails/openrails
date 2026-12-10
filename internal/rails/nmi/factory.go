@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sync"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/controls"
@@ -26,10 +27,28 @@ type NMIFactory struct {
 	// client writes nothing, and so does every client without Postures.
 	Postures controls.Reader
 	Proofs   nmiint.PostureProofs
-	// Transport replaces the wire at the real endpoints (test seam). Unlike
-	// the sandbox gateway it exempts nothing: posture is verified through it.
+	// Transport replaces the wire at the real endpoints (test seam or caller-owned
+	// shared transport). Unlike the sandbox gateway it exempts nothing: posture is
+	// verified through it. When nil, the factory lazily allocates one shared
+	// *http.Transport reused across every client it builds.
 	Transport http.RoundTripper
 	Log       *slog.Logger
+
+	transportOnce    sync.Once
+	defaultTransport http.RoundTripper
+}
+
+func (f *NMIFactory) transport() http.RoundTripper {
+	if f == nil {
+		return nil
+	}
+	if f.Transport != nil {
+		return f.Transport
+	}
+	f.transportOnce.Do(func() {
+		f.defaultTransport = nmiint.NewTransport()
+	})
+	return f.defaultTransport
 }
 
 func (f *NMIFactory) gateway() string {
@@ -102,8 +121,8 @@ func (f *NMIFactory) Wire(client *nmiint.NMIClient) {
 		client.LoopbackFixture = true
 		client.V5BaseURL, client.DirectPostURL, client.QueryURL = gateway, gateway, gateway
 	}
-	if f.Transport != nil {
-		client.UseTransport(f.Transport)
+	if tr := f.transport(); tr != nil {
+		client.UseTransport(tr)
 	}
 }
 

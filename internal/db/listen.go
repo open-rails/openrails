@@ -16,6 +16,8 @@ const (
 	listenPing = 30 * time.Second
 	// listenPingTimeout bounds that ping.
 	listenPingTimeout = 10 * time.Second
+	// listenCloseTimeout bounds closing a listener session on shutdown or reconnect.
+	listenCloseTimeout = 5 * time.Second
 	// listenRetry and listenRetryMax bound the wait before a redial.
 	listenRetry    = time.Second
 	listenRetryMax = 30 * time.Second
@@ -83,7 +85,11 @@ func (d *DB) listenOnce(ctx context.Context, l Listener) (listening bool, err er
 	if err != nil {
 		return false, err
 	}
-	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), listenCloseTimeout)
+		defer cancel()
+		_ = conn.Close(closeCtx)
+	}()
 	listen := "LISTEN " + pgx.Identifier{l.Channel}.Sanitize() //openrails:session runs on a session dialed for the listener
 	if _, err := conn.Exec(ctx, listen); err != nil {
 		return false, err

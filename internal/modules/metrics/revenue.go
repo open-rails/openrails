@@ -671,6 +671,9 @@ func grantMoney(paid, amount int64, before, after int64) int64 {
 // chargeback's loss beyond the debt it reopened too, given back when its
 // dispute is won.
 func (r *revenueRead) foldMoves(ctx context.Context, tx pgx.Tx, groups map[string]*group) error {
+	post := func(currency, product string, at time.Time, account ledger.Account, amount int64) {
+		r.recognize(groups, currency, product, ledger.Posting{At: at, Account: account, Amount: amount})
+	}
 	rows, err := tx.Query(ctx, revenueMovesSQL, r.merchant, r.plan.From, r.plan.To)
 	if err != nil {
 		return err
@@ -687,23 +690,12 @@ func (r *revenueRead) foldMoves(ctx context.Context, tx pgx.Tx, groups map[strin
 		source, product     string
 		before              int64
 	}
-	var moves []move
 	for rows.Next() {
 		var m move
 		if err := rows.Scan(&m.typ, &m.currency, &m.amount, &m.at, &m.paysBill, &m.paysUsage, &m.posted, &m.paid, &m.grantCurrency, &m.face, &m.source, &m.product, &m.before); err != nil {
 			rows.Close()
 			return err
 		}
-		moves = append(moves, m)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	post := func(currency, product string, at time.Time, account ledger.Account, amount int64) {
-		r.recognize(groups, currency, product, ledger.Posting{At: at, Account: account, Amount: amount})
-	}
-	for _, m := range moves {
 		currency := m.grantCurrency
 		if unit.IsUnitCode(currency) {
 			continue
@@ -733,6 +725,10 @@ func (r *revenueRead) foldMoves(ctx context.Context, tx pgx.Tx, groups map[strin
 		case m.typ == "expire":
 			post(currency, m.product, m.at, ledger.BreakageRevenue, money)
 		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
 	}
 
 	rows, err = tx.Query(ctx, revenueUsageLinesSQL, r.merchant, r.plan.From, r.plan.To)

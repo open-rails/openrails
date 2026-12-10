@@ -225,8 +225,11 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 	postures := controls.View{DB: database}
 	stripeClients := stripeapi.NewFactory(stripeTransport, postures)
 	// The ONE PSP-scoped NMI client factory every consumer shares.
-	nmiClients := &nmirail.NMIFactory{Gateway: endpoints.NMIGatewayURL, Postures: postures, Proofs: nmirail.NewPostureProofs(database), Log: logger}
-	nmiClients.Transport = opts.NMITransport
+	nmiTransport := opts.NMITransport
+	if nmiTransport == nil {
+		nmiTransport = nmi.NewTransport()
+	}
+	nmiClients := &nmirail.NMIFactory{Gateway: endpoints.NMIGatewayURL, Postures: postures, Proofs: nmirail.NewPostureProofs(database), Transport: nmiTransport, Log: logger}
 	// The ONE store-armed per-merchant credential builder
 	// (invoice collection adapters, manual-rebill + cancel NMI clients).
 	var custodianTransports custodians.Transports

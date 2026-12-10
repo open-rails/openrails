@@ -48,7 +48,9 @@ func (r *Rail) ArmPull(ctx context.Context, mid billing.MerchantID, scope mercha
 	}
 	factory := &NMIFactory{Postures: controls.View{DB: database}, Proofs: NewPostureProofs(database), Log: logger}
 	if clients := r.nmiClients(); clients != nil {
-		factory.Gateway, factory.Transport = clients.Gateway, clients.Transport
+		factory.Gateway, factory.Transport = clients.Gateway, clients.transport()
+	} else {
+		factory.Transport = nmiint.DefaultTransport()
 	}
 	client, err := factory.Client(ctx, mid, scope)
 	if err != nil {
