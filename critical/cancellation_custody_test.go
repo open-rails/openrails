@@ -65,6 +65,7 @@ func TestCancellationCustody(t *testing.T) {
 		})
 		t.Run("engine", func(t *testing.T) {
 			a, p, sub := nmiEngineMembership(t)
+			armDestructive(t, a, true)
 			p.core.HideSales(1)
 			row := executeEngineRenewal(t, a, sub)
 			require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
