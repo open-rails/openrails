@@ -80,7 +80,7 @@ func publicBrowser(t *testing.T, a *authorityWorld, p *providerLedger, cases ...
 			w.posture = "full"
 			w.deps.ProviderEndpoints = embedded.ProviderEndpoints{NMIGatewayURL: vault.URL()}
 			merchant := cfgMerchant(w.cfg, "alpha")
-			merchant.PSPs = billing.PSPs{"nmi": embedded.NMIPSP{Environment: billing.EnvironmentSandbox, GatewayID: "sdk-vault", SecurityKey: "critical-sdk-vault", TokenizationKey: "critical-sdk-tokenization"}.PSPConfig()}
+			merchant.PSPs = billing.PSPs{"nmi": billing.NMIPSP{Environment: billing.EnvironmentSandbox, GatewayID: "sdk-vault", SecurityKey: "critical-sdk-vault", TokenizationKey: "critical-sdk-tokenization"}.PSPConfig()}
 			setCfgMerchant(&w.cfg, "alpha", merchant)
 		})
 		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), cards.alpha, "ListPSPs", billing.PSPListParams{})

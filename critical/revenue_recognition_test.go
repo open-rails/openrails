@@ -360,7 +360,7 @@ func TestRevenueRecognition(t *testing.T) {
 		a, provider := newPaymentWorld(t, func(w *world) {
 			w.deps.ProviderEndpoints = embedded.ProviderEndpoints{CCBillWebhookSources: []string{"127.0.0.1/32"}}
 			m := cfgMerchant(w.cfg, "alpha")
-			m.PSPs["ccbill"] = embedded.CCBillPSP{ClientAccnum: "999999", Subaccounts: []string{"0000"}, DefaultSubaccount: "0000", Environment: billing.EnvironmentSandbox, Salts: map[string]string{"0000": "critical-ccbill-salt"}}.PSPConfig()
+			m.PSPs["ccbill"] = billing.CCBillPSP{ClientAccnum: "999999", Subaccounts: []string{"0000"}, DefaultSubaccount: "0000", Environment: billing.EnvironmentSandbox, Salts: map[string]string{"0000": "critical-ccbill-salt"}}.PSPConfig()
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "member", DisplayName: "Member", Entitlements: []string{"member:paid"}})

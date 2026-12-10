@@ -15,14 +15,14 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/billing"
 )
 
 func newCustomerPagingTestClient(t *testing.T, fn func(*http.Request) (*http.Response, error)) *NMIClient {
 	t.Helper()
-	client, err := NewAccountClient(slog.New(slog.DiscardHandler), uuid.New(), uuid.New(), "cust-paging", &config.NMIProviderSettings{
+	client, err := NewAccountClient(slog.New(slog.DiscardHandler), uuid.New(), uuid.New(), "cust-paging", &billing.NMIPSP{
 		SecurityKey: "key",
-		Environment: config.EnvironmentTest,
+		Environment: billing.EnvironmentTest,
 	})
 	require.NoError(t, err)
 	client.LoopbackFixture = true

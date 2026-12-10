@@ -182,9 +182,9 @@ func TestProbeCredentialsReadOnlySandboxSkipsAuthMutation(t *testing.T) {
 			require.Equal(t, "transaction", reqs[0].ReportType)
 
 			// Sandbox posture must remain unarmed until writes are enabled.
-			client, err := nmiint.NewAccountClient(slog.New(slog.DiscardHandler), mid.UUID(), pspID, "sandbox-gw", &config.NMIProviderSettings{
+			client, err := nmiint.NewAccountClient(slog.New(slog.DiscardHandler), mid.UUID(), pspID, "sandbox-gw", &billing.NMIPSP{
 				SecurityKey: "good-sandbox-key",
-				Environment: config.EnvironmentSandbox,
+				Environment: billing.EnvironmentSandbox,
 			})
 			require.NoError(t, err)
 			_, known := providerposture.Process().Lookup(client.PostureKey())
@@ -340,9 +340,9 @@ func TestReadOnlyPostureResolutionAndClientGuard(t *testing.T) {
 	// read-only sandbox client, NMIClient blocks POST /payments/auth before any
 	// bytes leave the process.
 	stub := &probeStubTransport{sandboxApprove: true}
-	client, err := nmiint.NewAccountClient(slog.New(slog.DiscardHandler), mid.UUID(), uuid.New(), "sandbox-gw", &config.NMIProviderSettings{
+	client, err := nmiint.NewAccountClient(slog.New(slog.DiscardHandler), mid.UUID(), uuid.New(), "sandbox-gw", &billing.NMIPSP{
 		SecurityKey: "readonly-direct-" + uuid.NewString(),
-		Environment: config.EnvironmentSandbox,
+		Environment: billing.EnvironmentSandbox,
 	})
 	require.NoError(t, err)
 	client.UseTransport(stub)

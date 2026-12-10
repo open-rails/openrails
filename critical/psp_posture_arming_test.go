@@ -12,7 +12,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/providerposture"
@@ -34,7 +33,7 @@ func TestPSPPostureArming(t *testing.T) {
 			gateway.SetTestMode(false)
 			merchantID, pspID := uuid.New(), uuid.New()
 			client := func(securityKey string) *nmi.NMIClient {
-				c, err := nmi.NewAccountClient(slog.Default(), merchantID, pspID, "critical-live-gateway", &config.NMIProviderSettings{SecurityKey: securityKey, Environment: config.EnvironmentLive})
+				c, err := nmi.NewAccountClient(slog.Default(), merchantID, pspID, "critical-live-gateway", &billing.NMIPSP{SecurityKey: securityKey, Environment: billing.EnvironmentLive})
 				require.NoError(t, err)
 				c.UseTransport(gateway)
 				return c

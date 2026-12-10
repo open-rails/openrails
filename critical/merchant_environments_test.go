@@ -19,7 +19,6 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
 )
@@ -214,13 +213,13 @@ func TestMerchantEnvironments(t *testing.T) {
 		// Part A: Declaration-level firewall refuses cross-environment card PSPs and Solana networks.
 		t.Run("declaration-firewall", func(t *testing.T) {
 			a := newAccountClassWorld(t, billing.PSPs{
-				"stripe-live":    embedded.StripePSP{AccountID: "acct_fw", Environment: billing.EnvironmentLive, SecretKey: "sk_live_fw", WebhookSigningSecret: "whsec_live_fw"}.PSPConfig(),
-				"stripe-test":    embedded.StripePSP{AccountID: "acct_fw_bad", Environment: billing.EnvironmentTest, SecretKey: "sk_test_fw", WebhookSigningSecret: "whsec_test_fw"}.PSPConfig(),
-				"nmi-test":       embedded.NMIPSP{GatewayID: "gw_fw_bad", Environment: billing.EnvironmentTest, SecurityKey: "nmi-test-key", WebhookSigningSecret: "nmi-test-wh"}.PSPConfig(),
-				"ccbill-sandbox": embedded.CCBillPSP{ClientAccnum: "999999", Subaccounts: []string{"0000"}, DefaultSubaccount: "0000", Environment: billing.EnvironmentSandbox, Salts: map[string]string{"0000": "critical-salt"}}.PSPConfig(),
-				"solana-mainnet": embedded.SolanaPSP{Environment: billing.EnvironmentMainnet, Treasury: treasuryLive}.PSPConfig(),
-				"solana-devnet":  embedded.SolanaPSP{Environment: billing.EnvironmentDevnet, Treasury: treasuryDev}.PSPConfig(),
-				"solana-testnet": embedded.SolanaPSP{Environment: billing.EnvironmentTestnet, Treasury: treasuryTestnet}.PSPConfig(),
+				"stripe-live":    billing.StripePSP{AccountID: "acct_fw", Environment: billing.EnvironmentLive, SecretKey: "sk_live_fw", WebhookSigningSecret: "whsec_live_fw"}.PSPConfig(),
+				"stripe-test":    billing.StripePSP{AccountID: "acct_fw_bad", Environment: billing.EnvironmentTest, SecretKey: "sk_test_fw", WebhookSigningSecret: "whsec_test_fw"}.PSPConfig(),
+				"nmi-test":       billing.NMIPSP{GatewayID: "gw_fw_bad", Environment: billing.EnvironmentTest, SecurityKey: "nmi-test-key", WebhookSigningSecret: "nmi-test-wh"}.PSPConfig(),
+				"ccbill-sandbox": billing.CCBillPSP{ClientAccnum: "999999", Subaccounts: []string{"0000"}, DefaultSubaccount: "0000", Environment: billing.EnvironmentSandbox, Salts: map[string]string{"0000": "critical-salt"}}.PSPConfig(),
+				"solana-mainnet": billing.SolanaPSP{Environment: billing.EnvironmentMainnet, Treasury: treasuryLive}.PSPConfig(),
+				"solana-devnet":  billing.SolanaPSP{Environment: billing.EnvironmentDevnet, Treasury: treasuryDev}.PSPConfig(),
+				"solana-testnet": billing.SolanaPSP{Environment: billing.EnvironmentTestnet, Treasury: treasuryTestnet}.PSPConfig(),
 			}, nil, func(w *world) {
 				w.cfg.Merchants = append(w.cfg.Merchants, billing.MerchantDeclaration{
 					MerchantDocument: billing.MerchantDocument{
@@ -228,15 +227,15 @@ func TestMerchantEnvironments(t *testing.T) {
 						Environment: billing.MerchantEnvironmentTest,
 						DisplayName: "Alpha Test",
 						PSPs: billing.PSPs{
-							"stripe-live":    embedded.StripePSP{AccountID: "acct_fw_bad_live", Environment: billing.EnvironmentLive, SecretKey: "sk_live_bad", WebhookSigningSecret: "whsec_live_bad"}.PSPConfig(),
-							"nmi-live":       embedded.NMIPSP{GatewayID: "gw_fw_bad_live", Environment: billing.EnvironmentLive, SecurityKey: "nmi-live-key", WebhookSigningSecret: "nmi-live-wh"}.PSPConfig(),
-							"ccbill-live":    embedded.CCBillPSP{ClientAccnum: "999998", Subaccounts: []string{"0000"}, DefaultSubaccount: "0000", Environment: billing.EnvironmentLive, Salts: map[string]string{"0000": "critical-salt"}}.PSPConfig(),
-							"solana-mainnet": embedded.SolanaPSP{Environment: billing.EnvironmentMainnet, Treasury: treasuryLive}.PSPConfig(),
-							"stripe-test":    embedded.StripePSP{AccountID: "acct_fw", Environment: billing.EnvironmentTest, SecretKey: "sk_test_fw", WebhookSigningSecret: "whsec_test_fw"}.PSPConfig(),
-							"nmi-test":       embedded.NMIPSP{GatewayID: "gw_fw_test", Environment: billing.EnvironmentTest, SecurityKey: "nmi-test-key", WebhookSigningSecret: "nmi-test-wh"}.PSPConfig(),
-							"ccbill-sandbox": embedded.CCBillPSP{ClientAccnum: "999999", Subaccounts: []string{"0000"}, DefaultSubaccount: "0000", Environment: billing.EnvironmentSandbox, Salts: map[string]string{"0000": "critical-salt"}}.PSPConfig(),
-							"solana-devnet":  embedded.SolanaPSP{Environment: billing.EnvironmentDevnet, Treasury: treasuryDev}.PSPConfig(),
-							"solana-testnet": embedded.SolanaPSP{Environment: billing.EnvironmentTestnet, Treasury: treasuryTestnet}.PSPConfig(),
+							"stripe-live":    billing.StripePSP{AccountID: "acct_fw_bad_live", Environment: billing.EnvironmentLive, SecretKey: "sk_live_bad", WebhookSigningSecret: "whsec_live_bad"}.PSPConfig(),
+							"nmi-live":       billing.NMIPSP{GatewayID: "gw_fw_bad_live", Environment: billing.EnvironmentLive, SecurityKey: "nmi-live-key", WebhookSigningSecret: "nmi-live-wh"}.PSPConfig(),
+							"ccbill-live":    billing.CCBillPSP{ClientAccnum: "999998", Subaccounts: []string{"0000"}, DefaultSubaccount: "0000", Environment: billing.EnvironmentLive, Salts: map[string]string{"0000": "critical-salt"}}.PSPConfig(),
+							"solana-mainnet": billing.SolanaPSP{Environment: billing.EnvironmentMainnet, Treasury: treasuryLive}.PSPConfig(),
+							"stripe-test":    billing.StripePSP{AccountID: "acct_fw", Environment: billing.EnvironmentTest, SecretKey: "sk_test_fw", WebhookSigningSecret: "whsec_test_fw"}.PSPConfig(),
+							"nmi-test":       billing.NMIPSP{GatewayID: "gw_fw_test", Environment: billing.EnvironmentTest, SecurityKey: "nmi-test-key", WebhookSigningSecret: "nmi-test-wh"}.PSPConfig(),
+							"ccbill-sandbox": billing.CCBillPSP{ClientAccnum: "999999", Subaccounts: []string{"0000"}, DefaultSubaccount: "0000", Environment: billing.EnvironmentSandbox, Salts: map[string]string{"0000": "critical-salt"}}.PSPConfig(),
+							"solana-devnet":  billing.SolanaPSP{Environment: billing.EnvironmentDevnet, Treasury: treasuryDev}.PSPConfig(),
+							"solana-testnet": billing.SolanaPSP{Environment: billing.EnvironmentTestnet, Treasury: treasuryTestnet}.PSPConfig(),
 						},
 					},
 				})

@@ -16,15 +16,15 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/nmimock"
 )
 
 func testBulkClient(t *testing.T, gateway *nmimock.Mock) *NMIClient {
 	t.Helper()
-	client, err := NewAccountClient(slog.New(slog.DiscardHandler), uuid.New(), uuid.New(), "gateway", &config.NMIProviderSettings{
+	client, err := NewAccountClient(slog.New(slog.DiscardHandler), uuid.New(), uuid.New(), "gateway", &billing.NMIPSP{
 		SecurityKey: "key",
-		Environment: config.EnvironmentTest,
+		Environment: billing.EnvironmentTest,
 	})
 	if err != nil {
 		t.Fatal(err)

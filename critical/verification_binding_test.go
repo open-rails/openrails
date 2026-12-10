@@ -89,7 +89,7 @@ func (s *stripeAccounts) count(secret, path string) int {
 // writes immediately and can be re-enabled with automatic catch-up;
 // takes_new_payments=false is the draining control.
 func stripePSP(account, secret string, draining bool) billing.PSPConfig {
-	return embedded.StripePSP{AccountID: account, Environment: billing.EnvironmentTest, SecretKey: secret,
+	return billing.StripePSP{AccountID: account, Environment: billing.EnvironmentTest, SecretKey: secret,
 		WebhookSigningSecret: "whsec_" + account, PublishableKey: "pk_test_" + account, TakesNewPayments: ptr(!draining)}.PSPConfig()
 }
 
@@ -421,7 +421,7 @@ type nmiAccounts struct {
 // writes immediately and can be re-enabled with automatic catch-up;
 // takes_new_payments=false is the draining control.
 func nmiPSP(name string, draining bool) billing.PSPConfig {
-	return embedded.NMIPSP{GatewayID: name + "-gateway", Environment: billing.EnvironmentTest, SecurityKey: "nmi-" + name + "-key",
+	return billing.NMIPSP{GatewayID: name + "-gateway", Environment: billing.EnvironmentTest, SecurityKey: "nmi-" + name + "-key",
 		WebhookSigningSecret: "nmi-" + name + "-webhook", TokenizationKey: "nmi-" + name + "-collect", TakesNewPayments: ptr(!draining)}.PSPConfig()
 }
 

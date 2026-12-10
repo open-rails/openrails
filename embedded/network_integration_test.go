@@ -286,7 +286,7 @@ func TestNetworkShopPayEndToEndAndLifecycleHygiene(t *testing.T) {
 	}
 
 	makeNMI := func(gatewayID string) billing.PSPConfig {
-		return embedded.NMIPSP{
+		return billing.NMIPSP{
 			Environment:          billing.EnvironmentSandbox,
 			GatewayID:            gatewayID,
 			SecurityKey:          "sec_" + gatewayID,

@@ -25,7 +25,6 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/ccbillmock"
-	"github.com/open-rails/openrails/internal/config"
 	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
@@ -52,7 +51,7 @@ func ccbillWebhookWorld(t *testing.T, configure ...func(*world)) *authorityWorld
 	return newAuthorityWorld(t, func(w *world) {
 		w.deps.ProviderEndpoints = embedded.ProviderEndpoints{CCBillWebhookSources: []string{"127.0.0.1/32"}}
 		m := cfgMerchant(w.cfg, "alpha")
-		m.PSPs = billing.PSPs{"ccbill": embedded.CCBillPSP{ClientAccnum: "999999", Subaccounts: []string{"0000"}, DefaultSubaccount: "0000", Environment: billing.EnvironmentSandbox,
+		m.PSPs = billing.PSPs{"ccbill": billing.CCBillPSP{ClientAccnum: "999999", Subaccounts: []string{"0000"}, DefaultSubaccount: "0000", Environment: billing.EnvironmentSandbox,
 			Salts: map[string]string{"0000": "critical-ccbill-salt"}}.PSPConfig()}
 		setCfgMerchant(&w.cfg, "alpha", m)
 		for _, change := range configure {
@@ -1135,7 +1134,7 @@ func TestCCBillIdentity(t *testing.T) {
 		a, provider := newPaymentWorld(t, func(w *world) {
 			w.deps.ProviderEndpoints = embedded.ProviderEndpoints{CCBillWebhookSources: []string{"127.0.0.1/32"}}
 			m := cfgMerchant(w.cfg, "alpha")
-			m.PSPs["ccbill"] = embedded.CCBillPSP{ClientAccnum: "999999", Subaccounts: []string{"0000"}, DefaultSubaccount: "0000", Environment: billing.EnvironmentSandbox, Salts: map[string]string{"0000": "critical-ccbill-salt"}}.PSPConfig()
+			m.PSPs["ccbill"] = billing.CCBillPSP{ClientAccnum: "999999", Subaccounts: []string{"0000"}, DefaultSubaccount: "0000", Environment: billing.EnvironmentSandbox, Salts: map[string]string{"0000": "critical-ccbill-salt"}}.PSPConfig()
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "member", DisplayName: "Member", Entitlements: []string{"member:paid"}})
@@ -1243,7 +1242,7 @@ func ccbillMembership(t *testing.T, configure ...func(*world)) (*authorityWorld,
 	a, provider := newPaymentWorld(t, append([]func(*world){func(w *world) {
 		w.deps.ProviderEndpoints = embedded.ProviderEndpoints{CCBillWebhookSources: []string{"127.0.0.1/32"}}
 		m := cfgMerchant(w.cfg, "alpha")
-		m.PSPs["ccbill"] = embedded.CCBillPSP{ClientAccnum: "999999", Subaccounts: []string{"0000"}, DefaultSubaccount: "0000", Environment: billing.EnvironmentSandbox, Salts: map[string]string{"0000": "critical-ccbill-salt"}}.PSPConfig()
+		m.PSPs["ccbill"] = billing.CCBillPSP{ClientAccnum: "999999", Subaccounts: []string{"0000"}, DefaultSubaccount: "0000", Environment: billing.EnvironmentSandbox, Salts: map[string]string{"0000": "critical-ccbill-salt"}}.PSPConfig()
 		setCfgMerchant(&w.cfg, "alpha", m)
 	}}, configure...)...)
 	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "member", DisplayName: "Member", Entitlements: []string{"member:paid"}})
@@ -1488,8 +1487,8 @@ func ccbillPull(t *testing.T, w *world, feed *httptest.Server, since time.Time, 
 	t.Helper()
 	database, err := producerDB(w.pool, w.schema)
 	require.NoError(t, err)
-	dl := ccbill.NewDataLinkClient(slog.Default(), &config.CCBillConfig{ClientAccNum: "945280", Subaccounts: []string{"0001"}, Sandbox: true,
-		DataLinkUsername: "critical-datalink", DataLinkPassword: "critical-datalink-password"})
+	dl := ccbill.NewDataLinkClient(slog.Default(), &billing.CCBillPSP{ClientAccnum: "945280", Subaccounts: []string{"0001"}, Environment: billing.EnvironmentSandbox,
+		DatalinkUsername: "critical-datalink", DatalinkPassword: "critical-datalink-password"})
 	dl.BaseURL = feed.URL
 	engine := reconcile.NewEngine(database, internalengine.Graph(w.engine).Config, nil, map[reconcile.Provider]reconcile.RailFetcher{reconcile.ProviderCCBill: completeRoster{ccbillrail.NewFetcher(dl)}}, nil)
 	engine.Now = w.clock.Now

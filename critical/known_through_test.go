@@ -40,7 +40,7 @@ type legacyNMIBook struct {
 // of a legacy book leaves it: declared, never connected.
 func unconnectedNMI(w *world) {
 	m := cfgMerchant(w.cfg, "alpha")
-	m.PSPs = billing.PSPs{"nmi": embedded.NMIPSP{GatewayID: "critical-gateway", Environment: billing.EnvironmentTest}.PSPConfig()}
+	m.PSPs = billing.PSPs{"nmi": billing.NMIPSP{GatewayID: "critical-gateway", Environment: billing.EnvironmentTest}.PSPConfig()}
 	setCfgMerchant(&w.cfg, "alpha", m)
 }
 
@@ -194,7 +194,7 @@ func connectNMI(t *testing.T, a *authorityWorld, fleet *river.Client[pgx.Tx]) *r
 	require.NoError(t, fleet.StopAndCancel(ctx))
 	require.NoError(t, a.engine.Close(t.Context()))
 	m := cfgMerchant(a.cfg, "alpha")
-	m.PSPs = billing.PSPs{"nmi": embedded.NMIPSP{GatewayID: "critical-gateway", Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key", WebhookSigningSecret: "critical-nmi-webhook", TokenizationKey: "critical-collect-key"}.PSPConfig()}
+	m.PSPs = billing.PSPs{"nmi": billing.NMIPSP{GatewayID: "critical-gateway", Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key", WebhookSigningSecret: "critical-nmi-webhook", TokenizationKey: "critical-collect-key"}.PSPConfig()}
 	setCfgMerchant(&a.cfg, "alpha", m)
 	var err error
 	a.engine, err = embedded.New(t.Context(), a.cfg, a.deps)

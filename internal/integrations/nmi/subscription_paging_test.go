@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/nmimock"
 )
 
@@ -91,9 +91,9 @@ func TestV5ListTimeoutUsesBulkBoundForBulkAndKeepsSingleReadFast(t *testing.T) {
 
 	// Verify production client construction sets backstop > bulk/query timeouts
 	// and configures an explicit DialContext on its custom http.Transport.
-	realClient, err := newClient(slog.New(slog.DiscardHandler), "gateway", &config.NMIProviderSettings{
+	realClient, err := newClient(slog.New(slog.DiscardHandler), "gateway", &billing.NMIPSP{
 		SecurityKey: "test-key",
-		Environment: config.EnvironmentTest,
+		Environment: billing.EnvironmentTest,
 	})
 	if err != nil {
 		t.Fatal(err)

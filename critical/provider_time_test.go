@@ -21,7 +21,6 @@ import (
 	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/abusestate"
 	"github.com/open-rails/openrails/internal/ccbillmock"
-	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db/gen"
 	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
@@ -51,7 +50,7 @@ func nmiPrune(t *testing.T, a *authorityWorld, since, until time.Time, expect *i
 	require.NoError(t, err)
 	require.Len(t, psps.Items, 1)
 	psp := psps.Items[0]
-	client, err := nmi.NewAccountClient(slog.Default(), a.alpha.MerchantID().UUID(), psp.ID.UUID(), psp.GatewayID, &config.NMIProviderSettings{SecurityKey: "critical-nmi-key", Environment: config.EnvironmentTest})
+	client, err := nmi.NewAccountClient(slog.Default(), a.alpha.MerchantID().UUID(), psp.ID.UUID(), psp.GatewayID, &billing.NMIPSP{SecurityKey: "critical-nmi-key", Environment: billing.EnvironmentTest})
 	require.NoError(t, err)
 	client.ReadOnly = true
 	client.UseTransport(a.deps.NMITransport)
@@ -444,8 +443,8 @@ func TestProviderTime(t *testing.T) {
 		require.Len(t, psps.Items, 1)
 		database, err := producerDB(w.pool, w.schema)
 		require.NoError(t, err)
-		dl := ccbill.NewDataLinkClient(slog.Default(), &config.CCBillConfig{ClientAccNum: "945280", Subaccounts: []string{"0000", "0001"}, Sandbox: true,
-			DataLinkUsername: "critical-datalink", DataLinkPassword: "critical-datalink-password"})
+		dl := ccbill.NewDataLinkClient(slog.Default(), &billing.CCBillPSP{ClientAccnum: "945280", Subaccounts: []string{"0000", "0001"}, Environment: billing.EnvironmentSandbox,
+			DatalinkUsername: "critical-datalink", DatalinkPassword: "critical-datalink-password"})
 		dl.BaseURL = dataLink.URL()
 		binding := reconcile.PSPBinding{ID: psps.Items[0].ID.UUID(), Rail: "ccbill", AccountID: "945280"}
 
@@ -631,7 +630,7 @@ func TestProviderTime(t *testing.T) {
 
 		// Another system's request makes CCBill refuse the next within the
 		// hour: the refresh waits for the hour and reads nothing.
-		other := ccbill.NewDataLinkClient(slog.Default(), &config.CCBillConfig{ClientAccNum: account, Subaccounts: []string{"0001"}, DataLinkUsername: "other", DataLinkPassword: "other"})
+		other := ccbill.NewDataLinkClient(slog.Default(), &billing.CCBillPSP{ClientAccnum: account, Subaccounts: []string{"0001"}, DatalinkUsername: "other", DatalinkPassword: "other"})
 		other.BaseURL, other.Pacing = dataLink.URL(), ccbill.Pacing{Slots: abusestate.New(slog.Default(), nil), Now: w.clock.Now}
 		_, err = other.FetchActiveMembers(t.Context())
 		require.NoError(t, err)

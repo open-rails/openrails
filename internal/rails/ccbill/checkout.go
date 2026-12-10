@@ -85,14 +85,14 @@ func (r *Rail) flexFormClient(ctx context.Context, target rails.PSPTarget, reque
 	if (dlUser == "") != (dlPass == "") {
 		return nil, errors.New("merchant CCBill DataLink requires both datalink_username and datalink_password")
 	}
-	cfg := &config.CCBillConfig{
-		ClientAccNum:      strings.TrimSpace(scope.AccountID),
+	cfg := &billing.CCBillPSP{
+		ClientAccnum:      strings.TrimSpace(scope.AccountID),
 		Subaccounts:       subaccounts,
 		DefaultSubaccount: defaultSubacc,
 		Salts:             map[string]string{subacc: salt},
-		DataLinkUsername:  dlUser,
-		DataLinkPassword:  dlPass,
-		Sandbox:           scope.Environment == config.EnvironmentSandbox,
+		DatalinkUsername:  dlUser,
+		DatalinkPassword:  dlPass,
+		Environment:       billing.Environment(scope.Environment),
 	}
 	client, err := ccbillint.NewClientForSubaccount(cfg, subacc)
 	if err != nil {

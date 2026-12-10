@@ -12,7 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/retry"
 )
 
@@ -37,12 +37,12 @@ func TestStreamDataLinkDoesNotRetryNonTransientHTTPStatuses(t *testing.T) {
 			}))
 			t.Cleanup(srv.Close)
 
-			c := NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
-				ClientAccNum:     "945280",
+			c := NewDataLinkClient(slog.New(slog.DiscardHandler), &billing.CCBillPSP{
+				ClientAccnum:     "945280",
 				Subaccounts:      []string{"0001"},
-				DataLinkUsername: "user-non-retry",
-				DataLinkPassword: "secret-password",
-				Sandbox:          true,
+				DatalinkUsername: "user-non-retry",
+				DatalinkPassword: "secret-password",
+				Environment:      billing.EnvironmentSandbox,
 			})
 			c.BaseURL = srv.URL
 
@@ -70,12 +70,12 @@ func TestStreamDataLinkRetriesHTTP408(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	c := NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
-		ClientAccNum:     "945280",
+	c := NewDataLinkClient(slog.New(slog.DiscardHandler), &billing.CCBillPSP{
+		ClientAccnum:     "945280",
 		Subaccounts:      []string{"0001"},
-		DataLinkUsername: "user-408-retry",
-		DataLinkPassword: "secret-password",
-		Sandbox:          true,
+		DatalinkUsername: "user-408-retry",
+		DatalinkPassword: "secret-password",
+		Environment:      billing.EnvironmentSandbox,
 	})
 	c.BaseURL = srv.URL
 
@@ -155,12 +155,12 @@ func TestStreamDataLink429RetryAfterRespectsContextCancel(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	c := NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
-		ClientAccNum:     "945280",
+	c := NewDataLinkClient(slog.New(slog.DiscardHandler), &billing.CCBillPSP{
+		ClientAccnum:     "945280",
 		Subaccounts:      []string{"0001"},
-		DataLinkUsername: "user-429-cancel",
-		DataLinkPassword: "secret-password",
-		Sandbox:          true,
+		DatalinkUsername: "user-429-cancel",
+		DatalinkPassword: "secret-password",
+		Environment:      billing.EnvironmentSandbox,
 	})
 	c.BaseURL = srv.URL
 

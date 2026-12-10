@@ -11,7 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/models"
 	ccbillint "github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/modules/collection"
@@ -25,11 +25,11 @@ func newCCBillProber(t *testing.T, body string) *railccbill.SubscriptionProber {
 		_, _ = io.WriteString(w, body)
 	}))
 	t.Cleanup(server.Close)
-	client := ccbillint.NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
-		ClientAccNum:     "945280",
+	client := ccbillint.NewDataLinkClient(slog.New(slog.DiscardHandler), &billing.CCBillPSP{
+		ClientAccnum:     "945280",
 		Subaccounts:      []string{"0001"},
-		DataLinkUsername: "probe-" + t.Name(),
-		DataLinkPassword: "p",
+		DatalinkUsername: "probe-" + t.Name(),
+		DatalinkPassword: "p",
 	})
 	client.BaseURL = server.URL
 	return &railccbill.SubscriptionProber{Client: client}

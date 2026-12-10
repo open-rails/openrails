@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 )
 
@@ -62,7 +62,7 @@ func probeWorld(t *testing.T, answers ...string) (*statusReads, func(username st
 	var mu sync.Mutex
 	clock := func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
 	client := func(username string) *ccbill.DataLinkClient {
-		c := ccbill.NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{ClientAccNum: "945280", Subaccounts: []string{"0001"}, DataLinkUsername: username, DataLinkPassword: "p"})
+		c := ccbill.NewDataLinkClient(slog.New(slog.DiscardHandler), &billing.CCBillPSP{ClientAccnum: "945280", Subaccounts: []string{"0001"}, DatalinkUsername: username, DatalinkPassword: "p"})
 		c.BaseURL, c.Pacing = server.URL, ccbill.Pacing{Slots: shared, Now: clock}
 		return c
 	}
@@ -145,11 +145,11 @@ func TestProbeAcceptsMinus2AndSends18DigitSubscriptionID(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	client := ccbill.NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
-		ClientAccNum:     "945280",
+	client := ccbill.NewDataLinkClient(slog.New(slog.DiscardHandler), &billing.CCBillPSP{
+		ClientAccnum:     "945280",
 		Subaccounts:      []string{"0000"},
-		DataLinkUsername: "owner",
-		DataLinkPassword: "secret",
+		DatalinkUsername: "owner",
+		DatalinkPassword: "secret",
 	})
 	client.BaseURL = server.URL
 	if err := client.ProbeCredentials(t.Context()); err != nil {
@@ -173,11 +173,11 @@ func TestProbeAccountLevelSendsUsingSubacc(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	client := ccbill.NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
-		ClientAccNum:     "945280",
+	client := ccbill.NewDataLinkClient(slog.New(slog.DiscardHandler), &billing.CCBillPSP{
+		ClientAccnum:     "945280",
 		Subaccounts:      []string{"0002", "0003"},
-		DataLinkUsername: "all-user",
-		DataLinkPassword: "secret",
+		DatalinkUsername: "all-user",
+		DatalinkPassword: "secret",
 	})
 	client.BaseURL = server.URL
 	if err := client.ProbeCredentials(t.Context()); err != nil {

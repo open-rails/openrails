@@ -146,7 +146,7 @@ func TestRosterGaps(t *testing.T) {
 		require.NoError(t, c.a.engine.Close(context.Background()))
 		readsBefore := c.p.core.Reads()
 		m := cfgMerchant(c.a.cfg, "alpha")
-		m.PSPs = billing.PSPs{"nmi": embedded.NMIPSP{GatewayID: "critical-gateway", Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key",
+		m.PSPs = billing.PSPs{"nmi": billing.NMIPSP{GatewayID: "critical-gateway", Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key",
 			WebhookSigningSecret: "critical-nmi-webhook", TokenizationKey: "critical-collect-key", Archived: true}.PSPConfig()}
 		setCfgMerchant(&c.a.cfg, "alpha", m)
 		var err error

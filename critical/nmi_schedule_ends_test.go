@@ -100,7 +100,7 @@ func (n *nmiEnds) restart(t *testing.T, fleet *river.Client[pgx.Tx], connected b
 	require.NoError(t, fleet.StopAndCancel(ctx))
 	require.NoError(t, n.a.engine.Close(t.Context()))
 	m := cfgMerchant(n.a.cfg, "alpha")
-	m.PSPs = billing.PSPs{"nmi": embedded.NMIPSP{GatewayID: "critical-gateway", Environment: billing.EnvironmentTest}.PSPConfig()}
+	m.PSPs = billing.PSPs{"nmi": billing.NMIPSP{GatewayID: "critical-gateway", Environment: billing.EnvironmentTest}.PSPConfig()}
 	setCfgMerchant(&n.a.cfg, "alpha", m)
 	var err error
 	n.a.engine, err = embedded.New(t.Context(), n.a.cfg, n.a.deps)

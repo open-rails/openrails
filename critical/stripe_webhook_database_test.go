@@ -65,7 +65,7 @@ func TestStripeWebhookDatabase(t *testing.T) {
 			w.cfg.PublicURL = "https://billing-other-deployment.example.test"
 			w.deps.StripeTransport = a.deps.StripeTransport
 			alpha := cfgMerchant(w.cfg, "alpha")
-			alpha.PSPs = billing.PSPs{"stripe": embedded.StripePSP{AccountID: "acct_e2e", Environment: billing.EnvironmentTest, SecretKey: "sk_test_critical",
+			alpha.PSPs = billing.PSPs{"stripe": billing.StripePSP{AccountID: "acct_e2e", Environment: billing.EnvironmentTest, SecretKey: "sk_test_critical",
 				WebhookSigningSecret: "whsec_other_deployment", PublishableKey: "pk_test_critical"}.PSPConfig()}
 			setCfgMerchant(&w.cfg, "alpha", alpha)
 		})
@@ -122,7 +122,7 @@ func TestStripeWebhookDatabase(t *testing.T) {
 		cfg.Merchants = slices.Clone(target.cfg.Merchants)
 		declaration := restoredDeclaration(source.world)
 		declaration.Issuer = alphaSite
-		declaration.PSPs = billing.PSPs{"stripe": embedded.StripePSP{AccountID: "acct_e2e", Environment: billing.EnvironmentTest, SecretKey: "sk_test_critical",
+		declaration.PSPs = billing.PSPs{"stripe": billing.StripePSP{AccountID: "acct_e2e", Environment: billing.EnvironmentTest, SecretKey: "sk_test_critical",
 			WebhookSigningSecret: "whsec_critical_fixture", PublishableKey: "pk_test_critical"}.PSPConfig()}
 		setCfgMerchant(&cfg, "restored-source", declaration)
 		target.engine, err = embedded.New(t.Context(), cfg, target.deps)

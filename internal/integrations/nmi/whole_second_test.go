@@ -7,7 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/nmimock"
 )
@@ -19,7 +19,7 @@ func TestReadsCompareWholeSeconds(t *testing.T) {
 	gateway := nmimock.NewUnstarted(nmimock.Options{Clock: func() time.Time { return at.Add(time.Hour) }})
 	vault := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
 	sale := gateway.AddSale(nmimock.Sale{Vault: vault, OrderID: "order-1", Amount: "10.00", At: at})
-	client, err := nmi.NewAccountClient(slog.Default(), uuid.New(), uuid.New(), "gateway", &config.NMIProviderSettings{SecurityKey: "key", Environment: config.EnvironmentTest})
+	client, err := nmi.NewAccountClient(slog.Default(), uuid.New(), uuid.New(), "gateway", &billing.NMIPSP{SecurityKey: "key", Environment: billing.EnvironmentTest})
 	if err != nil {
 		t.Fatal(err)
 	}

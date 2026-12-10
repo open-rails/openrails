@@ -10,7 +10,7 @@
 //	engine, err := embedded.New(ctx, embedded.Config{
 //		Merchants: []billing.MerchantDeclaration{{MerchantDocument: billing.MerchantDocument{
 //			Slug: "shop", DisplayName: "Shop", PSPs: billing.PSPs{
-//				"stripe": embedded.StripePSP{Environment: billing.EnvironmentTest, AccountID: "acct_test", SecretKey: "sk_test_x", WebhookSigningSecret: "whsec_test"}.PSPConfig(),
+//				"stripe": billing.StripePSP{Environment: billing.EnvironmentTest, AccountID: "acct_test", SecretKey: "sk_test_x", WebhookSigningSecret: "whsec_test"}.PSPConfig(),
 //			},
 //		}}},
 //	}, embedded.Deps{Postgres: pool, Clock: clock, ProviderEndpoints: embedded.ProviderEndpoints{StripeAPIURL: stripe.URL()}})

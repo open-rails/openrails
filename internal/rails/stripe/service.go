@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/railresolve"
 
@@ -301,7 +302,7 @@ func (s *StripeService) ScheduleSubscriptionPriceChange(ctx context.Context, key
 // Receipt reads use the captured credentials, even if the general Rails view is
 // changed by a host after construction.
 func NewAccountStripeService(merchantID, pspID uuid.UUID, accountID, secretKey string) *StripeService {
-	return &StripeService{accountMerchantID: merchantID, accountPSPID: pspID, accountID: accountID, accountSecret: secretKey, Rails: railresolve.FixedSet{"stripe": {Rail: models.RailStripe, AccountID: accountID, Stripe: &config.StripeRailConfig{SecretKey: secretKey}}}}
+	return &StripeService{accountMerchantID: merchantID, accountPSPID: pspID, accountID: accountID, accountSecret: secretKey, Rails: railresolve.FixedSet{"stripe": {Rail: models.RailStripe, AccountID: accountID, Stripe: &billing.StripePSP{SecretKey: secretKey}}}}
 }
 func (s *StripeService) AccountIdentity() (uuid.UUID, uuid.UUID) {
 	return s.accountMerchantID, s.accountPSPID

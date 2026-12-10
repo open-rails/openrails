@@ -21,7 +21,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
-	solanatokens "github.com/open-rails/openrails/internal/modules/solana/tokens"
 	"github.com/open-rails/openrails/internal/rails"
 )
 
@@ -171,10 +170,16 @@ func (s *MerchantsSource) RailConfig(ctx context.Context, rail, accountID string
 		if err != nil {
 			return nil, err
 		}
-		out.Stripe = &config.StripeRailConfig{
+		out.Stripe = &billing.StripePSP{
+			AccountID:                scope.AccountID,
+			Environment:              billing.Environment(scope.Environment),
+			Archived:                 scope.Archived,
+			CardVault:                scope.Custodian,
 			SecretKey:                secretKey,
 			WebhookSigningSecret:     scope.Secret("webhook_signing_secret"),
 			WebhookSigningSecretThin: scope.Secret("webhook_signing_secret_thin"),
+			PublishableKey:           settingString(scope.Settings, "publishable_key"),
+			DisputeRatioLimit:        settingString(scope.Settings, "dispute_ratio_limit"),
 		}
 	case models.RailCCBill:
 		if !scope.Declared {
@@ -202,27 +207,41 @@ func (s *MerchantsSource) RailConfig(ctx context.Context, rail, accountID string
 		if acc := out.EffectiveAccountID(); config.ValidateRailAccountID(models.RailCCBill, acc) == nil {
 			clientAccNum = acc
 		}
-		out.CCBill = &config.CCBillConfig{
-			ClientAccNum:      clientAccNum,
+		out.CCBill = &billing.CCBillPSP{
+			ClientAccnum:      clientAccNum,
 			Subaccounts:       subaccounts,
 			DefaultSubaccount: defaultSubacc,
+			Environment:       billing.Environment(scope.Environment),
+			Archived:          scope.Archived,
 			Salts:             salts,
-			Sandbox:           scope.Environment == config.EnvironmentSandbox,
-			DataLinkUsername:  dlUser,
-			DataLinkPassword:  dlPass,
+			DatalinkUsername:  dlUser,
+			DatalinkPassword:  dlPass,
+			WebhookToken:      scope.Secret("webhook_token"),
+			DisputeRatioLimit: settingString(scope.Settings, "dispute_ratio_limit"),
 		}
 	case models.RailNMI:
 		securityKey, err := requireScopeSecret(scope, "security_key")
 		if err != nil {
 			return nil, err
 		}
-		out.NMI = &config.NMIProviderSettings{
-			Environment:   scope.Environment,
-			SecurityKey:   securityKey,
-			WebhookSecret: scope.Secret("webhook_signing_secret"),
+		out.NMI = &billing.NMIPSP{
+			GatewayID:            scope.AccountID,
+			Environment:          billing.Environment(scope.Environment),
+			Archived:             scope.Archived,
+			CardVault:            scope.Custodian,
+			SecurityKey:          securityKey,
+			WebhookSigningSecret: scope.Secret("webhook_signing_secret"),
+			TokenizationKey:      settingString(scope.Settings, "tokenization_key"),
+			TokenizationURL:      settingString(scope.Settings, "tokenization_url"),
+			DisputeRatioLimit:    settingString(scope.Settings, "dispute_ratio_limit"),
 		}
 	case models.RailSolana:
-		out.Solana = SolanaRailConfig(scope.Environment, scope.Secret(config.SolanaSecretRPCURL))
+		out.Solana = &billing.SolanaPSP{
+			Environment: billing.Environment(scope.Environment),
+			Archived:    scope.Archived,
+			Treasury:    scope.AccountID,
+			RPCURL:      scope.Secret(config.SolanaSecretRPCURL),
+		}
 	default:
 		return nil, fmt.Errorf("rail %s has no typed credential shape", scope.Rail)
 	}
@@ -331,10 +350,9 @@ func (s *MerchantsSource) CustodianConfig(ctx context.Context, kind, accountID s
 	return s.custodianConfig(ctx, mid, custodian)
 }
 
-// SolanaRailConfig is a Solana PSP's runtime configuration: its environment
-// is its network, where it accepts SOL and USDC (SOL alone on testnet).
-func SolanaRailConfig(environment, rpcURL string) *config.SolanaRailConfig {
-	return &config.SolanaRailConfig{Network: environment, RPCURL: rpcURL, Tokens: solanatokens.Accepted(environment)}
+func settingString(settings map[string]any, key string) string {
+	v, _ := settings[key].(string)
+	return v
 }
 
 // FixedSet is a static Source over an in-memory PSPSet — a
@@ -410,23 +428,28 @@ func withPSPKey(proc *config.ResolvedPSP, key string) *config.ResolvedPSP {
 	}
 	if out.NMI != nil && out.NMI.Environment == "" && out.Environment != "" {
 		nmiCopy := *out.NMI
-		nmiCopy.Environment = out.Environment
+		nmiCopy.Environment = billing.Environment(out.Environment)
 		out.NMI = &nmiCopy
 	}
 	if out.CCBill != nil {
 		ccCopy := *out.CCBill
-		if ccCopy.ClientAccNum == "" {
+		if ccCopy.ClientAccnum == "" {
 			if acc := out.EffectiveAccountID(); config.ValidateRailAccountID(models.RailCCBill, acc) == nil {
-				ccCopy.ClientAccNum = acc
+				ccCopy.ClientAccnum = acc
 			}
 		}
-		if !ccCopy.Sandbox && out.Environment == config.EnvironmentSandbox {
-			ccCopy.Sandbox = true
+		if ccCopy.Environment == "" && out.Environment != "" {
+			ccCopy.Environment = billing.Environment(out.Environment)
 		}
 		if strings.TrimSpace(ccCopy.DefaultSubaccount) == "" && len(ccCopy.Subaccounts) == 1 {
 			ccCopy.DefaultSubaccount = ccCopy.Subaccounts[0]
 		}
 		out.CCBill = &ccCopy
+	}
+	if out.Solana != nil && out.Solana.Environment == "" && out.Environment != "" {
+		solCopy := *out.Solana
+		solCopy.Environment = billing.Environment(out.Environment)
+		out.Solana = &solCopy
 	}
 	return &out
 }

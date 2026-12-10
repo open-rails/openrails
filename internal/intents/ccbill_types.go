@@ -96,7 +96,7 @@ func CCBillRefundsReady(ctx context.Context, src railresolve.Source) error {
 		return err
 	}
 	c := proc.CCBill
-	if c == nil || strings.TrimSpace(c.DataLinkUsername) == "" || strings.TrimSpace(c.DataLinkPassword) == "" {
+	if c == nil || strings.TrimSpace(c.DatalinkUsername) == "" || strings.TrimSpace(c.DatalinkPassword) == "" {
 		return fmt.Errorf("no datalink credentials: ccbill account %s", proc.EffectiveAccountID())
 	}
 	return nil

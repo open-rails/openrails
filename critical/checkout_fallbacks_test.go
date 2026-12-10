@@ -21,8 +21,8 @@ func TestCheckoutFallbacks(t *testing.T) {
 			w.deps.ProviderEndpoints = embedded.ProviderEndpoints{CCBillWebhookSources: []string{"127.0.0.1/32"}}
 			m := cfgMerchant(w.cfg, "alpha")
 			// Armed, but without the Collect.js key its card fields need.
-			m.PSPs["nmi"] = embedded.NMIPSP{GatewayID: "critical-gateway", Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key", WebhookSigningSecret: "critical-nmi-webhook"}.PSPConfig()
-			m.PSPs["ccbill"] = embedded.CCBillPSP{ClientAccnum: "999999", Subaccounts: []string{"0000"}, DefaultSubaccount: "0000", Environment: billing.EnvironmentSandbox, Salts: map[string]string{"0000": "critical-ccbill-salt"}}.PSPConfig()
+			m.PSPs["nmi"] = billing.NMIPSP{GatewayID: "critical-gateway", Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key", WebhookSigningSecret: "critical-nmi-webhook"}.PSPConfig()
+			m.PSPs["ccbill"] = billing.CCBillPSP{ClientAccnum: "999999", Subaccounts: []string{"0000"}, DefaultSubaccount: "0000", Environment: billing.EnvironmentSandbox, Salts: map[string]string{"0000": "critical-ccbill-salt"}}.PSPConfig()
 			m.Checkout = &billing.MerchantCheckoutSettings{Fallbacks: map[string]billing.CheckoutFallback{"ccbill": {For: []string{"nmi"}, AfterFailures: 2}}}
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})

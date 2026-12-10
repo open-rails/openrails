@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -34,7 +35,7 @@ func (s stubStripeRailSource) RailConfig(context.Context, string, string) (*conf
 		Rail:        "stripe",
 		Environment: config.EnvironmentSandbox,
 		AccountID:   "acct_test",
-		Stripe:      &config.StripeRailConfig{SecretKey: s.secret},
+		Stripe:      &billing.StripePSP{SecretKey: s.secret},
 	}, nil
 }
 func (s stubStripeRailSource) CustodianConfig(context.Context, string, string) (*config.ResolvedCustodian, error) {

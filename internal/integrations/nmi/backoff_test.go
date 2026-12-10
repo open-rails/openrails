@@ -14,8 +14,8 @@ import (
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/abusestate"
-	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/gatewaybackoff"
 	"github.com/open-rails/openrails/internal/nmimock"
 )
@@ -36,9 +36,9 @@ func (c *countingBackoffStore) Record(ctx context.Context, key string, until tim
 
 func newSharedBackoffTestClient(t *testing.T, gateway *nmimock.Mock, merchant uuid.UUID) *NMIClient {
 	t.Helper()
-	client, err := NewAccountClient(slog.New(slog.DiscardHandler), merchant, uuid.New(), "gateway", &config.NMIProviderSettings{
+	client, err := NewAccountClient(slog.New(slog.DiscardHandler), merchant, uuid.New(), "gateway", &billing.NMIPSP{
 		SecurityKey: "key",
-		Environment: config.EnvironmentTest,
+		Environment: billing.EnvironmentTest,
 	})
 	require.NoError(t, err)
 	client.LoopbackFixture = true

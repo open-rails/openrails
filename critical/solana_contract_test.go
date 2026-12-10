@@ -301,7 +301,7 @@ func newSolanaWorld(t *testing.T, recurring bool, options ...solanaFixtureOption
 			w.cfg.RateLimits.Purchase = &billing.RateLimit{}
 		}
 		m := cfgMerchant(w.cfg, "alpha")
-		m.PSPs = billing.PSPs{"solana": embedded.SolanaPSP{Environment: billing.EnvironmentDevnet, Treasury: s.treasury.PublicKey().String(), RPCURL: s.wire.server.URL}.PSPConfig()}
+		m.PSPs = billing.PSPs{"solana": billing.SolanaPSP{Environment: billing.EnvironmentDevnet, Treasury: s.treasury.PublicKey().String(), RPCURL: s.wire.server.URL}.PSPConfig()}
 		if option.dunning != nil {
 			m.MerchantSettings.DunningPolicy = option.dunning
 		}

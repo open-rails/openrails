@@ -886,7 +886,7 @@ products:
 		cfg := a.cfg
 		cfg.Merchants = slices.Clone(a.cfg.Merchants)
 		declaration := cfgMerchant(cfg, "alpha")
-		declaration.PSPs = billing.PSPs{"stripe": embedded.StripePSP{AccountID: "acct_e2e", Environment: billing.EnvironmentTest, SecretKey: "sk_test_critical", WebhookSigningSecret: "whsec_critical_fixture", PublishableKey: "pk_test_rotated"}.PSPConfig()}
+		declaration.PSPs = billing.PSPs{"stripe": billing.StripePSP{AccountID: "acct_e2e", Environment: billing.EnvironmentTest, SecretKey: "sk_test_critical", WebhookSigningSecret: "whsec_critical_fixture", PublishableKey: "pk_test_rotated"}.PSPConfig()}
 		setCfgMerchant(&cfg, "alpha", declaration)
 		a.server.Close()
 		require.NoError(t, a.engine.Close(t.Context()))

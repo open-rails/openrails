@@ -13,7 +13,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
@@ -80,7 +79,7 @@ func (s *StripeService) engineScoped(p StripeEnginePaymentParams) (*StripeServic
 		return nil, errors.New("Stripe engine account does not match accepted operation")
 	}
 	scoped := *s
-	scoped.Rails = railresolve.FixedSet{"stripe": {Rail: models.RailStripe, AccountID: s.accountID, Stripe: &config.StripeRailConfig{SecretKey: s.accountSecret}}}
+	scoped.Rails = railresolve.FixedSet{"stripe": {Rail: models.RailStripe, AccountID: s.accountID, Stripe: &billing.StripePSP{SecretKey: s.accountSecret}}}
 	return &scoped, nil
 }
 

@@ -9,7 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/nmimock"
 	nmirail "github.com/open-rails/openrails/internal/rails/nmi"
@@ -26,7 +26,7 @@ func TestNMIWindowReadsAVoidByItsOwnDate(t *testing.T) {
 	now = sold.Add(48 * time.Hour)
 	gateway.Void(sale.TransactionID)
 	now = now.Add(time.Hour)
-	client, err := nmi.NewAccountClient(slog.New(slog.DiscardHandler), uuid.New(), uuid.New(), "gateway", &config.NMIProviderSettings{SecurityKey: "key", Environment: config.EnvironmentTest})
+	client, err := nmi.NewAccountClient(slog.New(slog.DiscardHandler), uuid.New(), uuid.New(), "gateway", &billing.NMIPSP{SecurityKey: "key", Environment: billing.EnvironmentTest})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +76,7 @@ func TestNMIPagesReadAShiftedTransactionOnce(t *testing.T) {
 		gateway.Reveal()
 		return serve(), nil
 	})
-	client, err := nmi.NewAccountClient(slog.New(slog.DiscardHandler), uuid.New(), uuid.New(), "gateway", &config.NMIProviderSettings{SecurityKey: "key", Environment: config.EnvironmentTest})
+	client, err := nmi.NewAccountClient(slog.New(slog.DiscardHandler), uuid.New(), uuid.New(), "gateway", &billing.NMIPSP{SecurityKey: "key", Environment: billing.EnvironmentTest})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +120,7 @@ func TestNMIPagesSkipNothingWhenATransactionLeaves(t *testing.T) {
 		settled.Do(func() { gateway.Settle(sales[0]) })
 		return serve(), nil
 	})
-	client, err := nmi.NewAccountClient(slog.New(slog.DiscardHandler), uuid.New(), uuid.New(), "gateway", &config.NMIProviderSettings{SecurityKey: "key", Environment: config.EnvironmentTest})
+	client, err := nmi.NewAccountClient(slog.New(slog.DiscardHandler), uuid.New(), uuid.New(), "gateway", &billing.NMIPSP{SecurityKey: "key", Environment: billing.EnvironmentTest})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +169,7 @@ func TestNMIPagesSkipNothingWhenAPageOfTransactionsLeaves(t *testing.T) {
 		mu.Unlock()
 		return serve(), nil
 	})
-	client, err := nmi.NewAccountClient(slog.New(slog.DiscardHandler), uuid.New(), uuid.New(), "gateway", &config.NMIProviderSettings{SecurityKey: "key", Environment: config.EnvironmentTest})
+	client, err := nmi.NewAccountClient(slog.New(slog.DiscardHandler), uuid.New(), uuid.New(), "gateway", &billing.NMIPSP{SecurityKey: "key", Environment: billing.EnvironmentTest})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +216,7 @@ func TestNMIOpenReadSkipsNothingWhateverTheOrder(t *testing.T) {
 		})
 		return serve(), nil
 	})
-	client, err := nmi.NewAccountClient(slog.New(slog.DiscardHandler), uuid.New(), uuid.New(), "gateway", &config.NMIProviderSettings{SecurityKey: "key", Environment: config.EnvironmentTest})
+	client, err := nmi.NewAccountClient(slog.New(slog.DiscardHandler), uuid.New(), uuid.New(), "gateway", &billing.NMIPSP{SecurityKey: "key", Environment: billing.EnvironmentTest})
 	if err != nil {
 		t.Fatal(err)
 	}

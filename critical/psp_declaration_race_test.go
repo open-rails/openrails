@@ -171,7 +171,7 @@ func pspKeyMoves(t *testing.T) {
 
 // ccbillSandbox is a sandbox CCBill account.
 func ccbillSandbox(accnum string) billing.PSPConfig {
-	return embedded.CCBillPSP{ClientAccnum: accnum, Subaccounts: []string{"0000"}, DefaultSubaccount: "0000", Environment: billing.EnvironmentSandbox, Salts: map[string]string{"0000": "critical-ccbill-salt"}}.PSPConfig()
+	return billing.CCBillPSP{ClientAccnum: accnum, Subaccounts: []string{"0000"}, DefaultSubaccount: "0000", Environment: billing.EnvironmentSandbox, Salts: map[string]string{"0000": "critical-ccbill-salt"}}.PSPConfig()
 }
 
 // declaringCCBill is w's configuration with alpha declaring psp as its
