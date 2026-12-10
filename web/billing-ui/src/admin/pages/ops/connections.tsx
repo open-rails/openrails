@@ -1,242 +1,41 @@
-import { useAdminContext, useAdminServices } from "#orba/context"
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
-import { Link, useSearchParams } from "#orba/router"
 
-import { CursorPager } from "#orba/components/cursor-pager"
-import { StatusBadge } from "#orba/components/status-badge"
-import { Badge } from "#orba/components/ui/badge"
 import { Button } from "#orba/components/ui/button"
-import { Skeleton } from "#orba/components/ui/skeleton"
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "#orba/components/ui/table"
+import { useAdminContext, useAdminServices } from "#orba/context"
 import {
   useMerchantConfig,
   useMerchantConfigUpdates,
   useMetrics,
 } from "#orba/lib/capabilities"
 import { useUrlCursor } from "#orba/lib/cursor-pages"
-import { errorText } from "#orba/lib/error-text"
-import {
-  addDecimals,
-  formatDate,
-  formatSummaryAmount,
-  isZeroDecimal,
-  timeAgo,
-} from "#orba/lib/format"
-import {
-  environmentLabel,
-  isReadOnlyPSP,
-  pspAccount,
-  pspMissingReason,
-  railName,
-  toneClass,
-  vaultStatsAccountLabel,
-  vaultStatsKindLabel,
-  type Tone,
-} from "#orba/lib/psp-words"
-import type { MetricsResult, QueryMetricsParams } from "#orba/lib/api/metrics"
-import type {
-  CardVaultStats,
-  Connection,
-  PSP,
-  PSPImport,
-  ProviderRead,
-} from "#orck/wire"
 import { BookImportDialog } from "#orba/pages/imports/book-import"
-import { recordCount } from "#orba/pages/imports/progress"
+import { ReadNowDialog, pspKey, usePSPs } from "#orba/pages/imports/shared"
+import { useSearchParams } from "#orba/router"
+import type { PSP } from "#orck/wire"
+
 import {
-  ProgressText,
-  RECORD_STATES,
-  ReadNowDialog,
-  pspKey,
-  recordStates,
-  usePSPs,
-} from "#orba/pages/imports/shared"
+  PSP_CHARGES_30D_QUERY,
+  PSP_VOLUME_30D_QUERY,
+  isQueryLoading,
+  parseChargesByPSP,
+  parseVolumeByPSP,
+} from "./connections-model"
+import {
+  CardVaultsSection,
+  ImportRunsSection,
+  PSPActivitySection,
+} from "./connections-activity-sections"
+import { ConnectionsHealthTable } from "./connections-health-table"
 
-export const PSP_CHARGES_30D_QUERY: QueryMetricsParams = {
-  measures: ["payments"],
-  by: ["psp"],
-  range: { last: "30d" },
-  filters: { payment_kind: ["sale"] },
-}
-
-export const PSP_VOLUME_30D_QUERY: QueryMetricsParams = {
-  measures: ["cash"],
-  by: ["psp", "currency"],
-  range: { last: "30d" },
-  filters: { cash_kind: ["payment"] },
-}
-
-function parseChargesByPSP(result?: MetricsResult): Map<string, number> {
-  const out = new Map<string, number>()
-  if (!result) return out
-  const pspCol = result.columns.findIndex((c) => c.name === "psp")
-  const countCol = result.columns.findIndex((c) => c.name === "payments")
-  if (pspCol < 0 || countCol < 0) return out
-  for (const row of result.rows) {
-    const pspId = typeof row[pspCol] === "string" ? row[pspCol] : ""
-    const raw = row[countCol]
-    const n = typeof raw === "number" ? raw : Number(raw)
-    if (pspId && Number.isFinite(n)) {
-      out.set(pspId, (out.get(pspId) ?? 0) + n)
-    }
-  }
-  return out
-}
-
-// formatVolumeAmount formats a gross volume amount with its currency code
-// without duplicating the code when formatSummaryAmount already includes it
-// (for example non-ISO crypto/token codes like USDC or SOL).
-export function formatVolumeAmount(amount: string, currency: string): string {
-  const code = currency.trim().toUpperCase()
-  const formatted = formatSummaryAmount(amount, code)
-  const escaped = code.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-  const hasCode = new RegExp(`(^|[^A-Z0-9])${escaped}([^A-Z0-9]|$)`).test(
-    formatted.toUpperCase()
-  )
-  return hasCode ? formatted : `${formatted} ${code}`
-}
-
-function parseVolumeByPSP(
-  result?: MetricsResult
-): Map<string, { currency: string; amount: string }[]> {
-  const out = new Map<string, { currency: string; amount: string }[]>()
-  if (!result) return out
-  const pspCol = result.columns.findIndex((c) => c.name === "psp")
-  const currencyCol = result.columns.findIndex((c) => c.name === "currency")
-  const cashCol = result.columns.findIndex((c) => c.name === "cash")
-  if (pspCol < 0 || currencyCol < 0 || cashCol < 0) return out
-  const totals = new Map<string, Map<string, string>>()
-  for (const row of result.rows) {
-    const pspId = typeof row[pspCol] === "string" ? row[pspCol] : ""
-    const currency =
-      typeof row[currencyCol] === "string"
-        ? row[currencyCol].trim().toUpperCase()
-        : ""
-    const raw = row[cashCol]
-    if (!pspId || !currency || raw == null) continue
-    const amount = String(raw)
-    if (isZeroDecimal(amount)) continue
-    let perCurrency = totals.get(pspId)
-    if (!perCurrency) {
-      perCurrency = new Map<string, string>()
-      totals.set(pspId, perCurrency)
-    }
-    const prev = perCurrency.get(currency)
-    const next = prev ? (addDecimals(prev, amount) ?? amount) : amount
-    perCurrency.set(currency, next)
-  }
-  for (const [pspId, perCurrency] of totals) {
-    const list: { currency: string; amount: string }[] = []
-    for (const [currency, amount] of perCurrency) {
-      if (!isZeroDecimal(amount)) list.push({ currency, amount })
-    }
-    if (list.length > 0) {
-      list.sort((a, b) => a.currency.localeCompare(b.currency))
-      out.set(pspId, list)
-    }
-  }
-  return out
-}
+export {
+  PSP_CHARGES_30D_QUERY,
+  PSP_VOLUME_30D_QUERY,
+  formatVolumeAmount,
+} from "./connections-model"
 
 export function ConnectionsPage() {
   return useMerchantConfig() ? <Connections /> : null
-}
-
-function formattedDate(iso?: string | null): string | undefined {
-  const formatted = formatDate(iso)
-  return formatted === "—" ? undefined : formatted
-}
-
-// state is a connection in a sentence: connected, or what holds it and why.
-function state(c: Connection): { label: string; detail?: string; tone: Tone } {
-  const p = c.psp
-  const f = p.freshness
-  if (p.archived || p.status === "archived") {
-    return {
-      label: "Archived",
-      detail: "Historical only: reads and writes are paused.",
-      tone: "muted",
-    }
-  }
-  switch (p.status) {
-    case "not_configured":
-      if (isReadOnlyPSP(p)) {
-        return {
-          label: "Read-only",
-          detail: pspMissingReason(p),
-          tone: "muted",
-        }
-      }
-      return {
-        label: "Credentials missing: reads and payments are held",
-        detail: pspMissingReason(p),
-        tone: "held",
-      }
-    case "credentials_rejected":
-      return {
-        label: "Credentials rejected: reads and payments are held",
-        detail: p.status_reason ?? undefined,
-        tone: "held",
-      }
-  }
-  switch (f.cause) {
-    case "unreachable": {
-      const since = formattedDate(f.failing_since)
-      return {
-        label: "Provider not answering",
-        detail: since
-          ? `Since ${since}. Reads retry on their own.`
-          : "Reads retry on their own.",
-        tone: "held",
-      }
-    }
-    case "credentials_refused": {
-      const since = formattedDate(f.failing_since)
-      return {
-        label: "Credentials rejected on the last read",
-        detail: since ? `Since ${since}.` : undefined,
-        tone: "held",
-      }
-    }
-    case "not_configured":
-      return { label: "Credentials missing: reads are held", tone: "held" }
-    case "catching_up": {
-      const since = formattedDate(f.known_through)
-      return {
-        label: "Catching up",
-        detail: since
-          ? `Reading what happened since ${since}.`
-          : "Reading provider history.",
-        tone: "muted",
-      }
-    }
-    case "webhooks_silent":
-      return {
-        label: "Webhooks silent",
-        detail:
-          "Reads work but no webhook arrives: register the webhook endpoint at the provider again.",
-        tone: "held",
-      }
-    case "no_recent_updates": {
-      const confirmed = formattedDate(f.known_through)
-      return {
-        label: "No recent updates",
-        detail: confirmed
-          ? `Last confirmed ${confirmed}. Check credentials and webhook delivery.`
-          : "Check credentials and webhook delivery.",
-        tone: "held",
-      }
-    }
-  }
-  return { label: "Connected", tone: "settled" }
 }
 
 // Connections is each payment account's link to its provider: connection
@@ -295,21 +94,10 @@ function Connections() {
   const [bookImport, setBookImport] = React.useState(false)
   const [now] = React.useState(() => Date.now())
 
-  const connectionsLoading =
-    connections.isPending ||
-    connections.isLoading ||
-    (!connections.data && connections.isFetching) ||
-    (!connections.data && !connections.error)
-  const readsLoading =
-    reads.isPending ||
-    reads.isLoading ||
-    (!reads.data && reads.isFetching) ||
-    (!reads.data && !reads.error)
+  const connectionsLoading = isQueryLoading(connections)
+  const readsLoading = isQueryLoading(reads)
   const importsLoading =
-    imports.isPending ||
-    imports.isLoading ||
-    (!imports.data && imports.isFetching) ||
-    (!imports.data && !imports.error) ||
+    isQueryLoading(imports) ||
     (imports.isPlaceholderData &&
       imports.isFetching &&
       !imports.data?.data.length)
@@ -329,28 +117,15 @@ function Connections() {
   }, [focus, focusedConnection, allConnections, pspById])
 
   const vaultStatsLoading =
-    cardVaultStats.isPending ||
-    cardVaultStats.isLoading ||
-    (!cardVaultStats.data && cardVaultStats.isFetching) ||
-    (!cardVaultStats.data && !cardVaultStats.error) ||
+    isQueryLoading(cardVaultStats) ||
     Boolean(focus && !targetPsp && connectionsLoading)
   const chargesError = canReadMetrics ? charges30d.error : null
   const volumeError = canReadMetrics ? volume30d.error : null
   const metricsError = chargesError ?? volumeError
   const chargesLoading =
-    canReadMetrics &&
-    !chargesError &&
-    (charges30d.isPending ||
-      charges30d.isLoading ||
-      (!charges30d.data && charges30d.isFetching) ||
-      (!charges30d.data && !charges30d.error))
+    canReadMetrics && !chargesError && isQueryLoading(charges30d)
   const volumeLoading =
-    canReadMetrics &&
-    !volumeError &&
-    (volume30d.isPending ||
-      volume30d.isLoading ||
-      (!volume30d.data && volume30d.isFetching) ||
-      (!volume30d.data && !volume30d.error))
+    canReadMetrics && !volumeError && isQueryLoading(volume30d)
 
   const chargesByPSP = React.useMemo(
     () => parseChargesByPSP(charges30d.data),
@@ -436,357 +211,49 @@ function Connections() {
         </div>
       )}
 
-      <div className="overflow-x-auto rounded-md border">
-        <Table>
-          <TableHeader>
-            <TableRow className="hover:bg-transparent">
-              {[
-                "Payment account",
-                "Connection",
-                "Webhooks",
-                "Provider reads",
-                "",
-              ].map((h, i) => (
-                <TableHead key={i} className="text-muted-foreground">
-                  {h && h}
-                </TableHead>
-              ))}
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {connections.error ? (
-              <TableRow>
-                <TableCell colSpan={5} className="text-destructive">
-                  {errorText(connections.error).text}
-                </TableCell>
-              </TableRow>
-            ) : connectionsLoading ? (
-              <TableSkeletonRows columns={5} name="connections" />
-            ) : !allConnections.length ? (
-              <TableRow>
-                <TableCell colSpan={5} className="text-muted-foreground">
-                  No payment account yet: add one in Settings › Payment
-                  providers.
-                </TableCell>
-              </TableRow>
-            ) : !visibleConnections.length ? (
-              <TableRow>
-                <TableCell colSpan={5} className="text-muted-foreground">
-                  No payment account matches this filter.
-                </TableCell>
-              </TableRow>
-            ) : (
-              visibleConnections.map((c) => {
-                const read = readsById.get(c.psp.id)
-                const canRead =
-                  canUpdate && !c.psp.archived && Boolean(read?.readable)
-                return (
-                  <ConnectionRow
-                    key={c.psp.id}
-                    connection={c}
-                    read={read}
-                    readsLoading={readsLoading}
-                    now={now}
-                    onRead={
-                      canRead ? () => setReading({ psp: c.psp.id }) : undefined
-                    }
-                  />
-                )
-              })
-            )}
-          </TableBody>
-        </Table>
-      </div>
+      <ConnectionsHealthTable
+        error={connections.error}
+        loading={connectionsLoading}
+        allConnections={allConnections}
+        visibleConnections={visibleConnections}
+        readsById={readsById}
+        readsLoading={readsLoading}
+        canUpdate={canUpdate}
+        now={now}
+        onRead={(psp) => setReading({ psp })}
+      />
 
-      <section
-        className="flex flex-col gap-3"
-        aria-label="Payment providers (30d activity)"
-      >
-        <div>
-          <h2 className="text-base font-semibold">
-            Payment providers (30d activity)
-          </h2>
-          <p className="text-sm text-muted-foreground">
-            Trailing 30-day settled charges, gross volume, and active
-            subscriptions per payment account.
-          </p>
-        </div>
-        {metricsError && (
-          <div
-            role="alert"
-            className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive"
-          >
-            {errorText(metricsError).text}
-          </div>
-        )}
-        {!canReadMetrics && (
-          <p className="text-xs text-muted-foreground">
-            30-day charge and volume metrics require metrics read access.
-          </p>
-        )}
-        <div className="overflow-x-auto rounded-md border">
-          <Table>
-            <TableHeader>
-              <TableRow className="hover:bg-transparent">
-                {[
-                  "Payment account",
-                  "Status",
-                  "30d charges",
-                  "30d gross volume",
-                  "Active subscriptions",
-                ].map((h) => (
-                  <TableHead key={h} className="text-muted-foreground">
-                    {h}
-                  </TableHead>
-                ))}
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {connections.error ? (
-                <TableRow>
-                  <TableCell
-                    colSpan={5}
-                    className="text-destructive"
-                    role="alert"
-                  >
-                    {errorText(connections.error).text}
-                  </TableCell>
-                </TableRow>
-              ) : connectionsLoading ? (
-                <TableSkeletonRows columns={5} name="psp-activity" />
-              ) : !allConnections.length ? (
-                <TableRow>
-                  <TableCell colSpan={5} className="text-muted-foreground">
-                    No payment account activity yet.
-                  </TableCell>
-                </TableRow>
-              ) : !visibleConnections.length ? (
-                <TableRow>
-                  <TableCell colSpan={5} className="text-muted-foreground">
-                    No payment account matches this filter.
-                  </TableCell>
-                </TableRow>
-              ) : (
-                visibleConnections.map((c) => {
-                  const p = c.psp
-                  const s = state(c)
-                  const account = pspAccount(p)
-                  const charges = chargesByPSP.get(p.id) ?? 0
-                  const volumes = volumeByPSP.get(p.id) ?? []
-                  return (
-                    <TableRow key={p.id} data-psp-activity={p.key}>
-                      <TableCell className="py-3">
-                        <span className="block font-medium">{p.key}</span>
-                        <span
-                          className="block text-xs text-muted-foreground"
-                          title={account.full}
-                        >
-                          {railName(p.rail)} · {account.text}
-                        </span>
-                      </TableCell>
-                      <TableCell className="py-3">
-                        <Badge
-                          variant="secondary"
-                          className={toneClass[s.tone]}
-                        >
-                          {s.label}
-                        </Badge>
-                      </TableCell>
-                      <TableCell
-                        className="py-3 text-sm tabular-nums"
-                        data-testid="psp-30d-charges"
-                      >
-                        {!canReadMetrics || chargesError ? (
-                          <span className="text-muted-foreground">—</span>
-                        ) : chargesLoading ? (
-                          <Skeleton
-                            className="h-4 w-14"
-                            data-skeleton="psp-metrics"
-                          />
-                        ) : (
-                          charges.toLocaleString()
-                        )}
-                      </TableCell>
-                      <TableCell
-                        className="py-3 text-sm tabular-nums"
-                        data-testid="psp-30d-volume"
-                      >
-                        {!canReadMetrics || volumeError ? (
-                          <span className="text-muted-foreground">—</span>
-                        ) : volumeLoading ? (
-                          <Skeleton className="h-4 w-24" />
-                        ) : volumes.length > 0 ? (
-                          <div className="grid gap-0.5">
-                            {volumes.map((v) => (
-                              <span key={v.currency}>
-                                {formatVolumeAmount(v.amount, v.currency)}
-                              </span>
-                            ))}
-                          </div>
-                        ) : (
-                          <span className="text-muted-foreground">—</span>
-                        )}
-                      </TableCell>
-                      <TableCell
-                        className="py-3 text-sm tabular-nums"
-                        data-testid="psp-active-subscriptions"
-                      >
-                        {(c.active_subscriptions ?? 0).toLocaleString()}
-                      </TableCell>
-                    </TableRow>
-                  )
-                })
-              )}
-            </TableBody>
-          </Table>
-        </div>
-      </section>
+      <PSPActivitySection
+        connectionsError={connections.error}
+        connectionsLoading={connectionsLoading}
+        allConnections={allConnections}
+        visibleConnections={visibleConnections}
+        canReadMetrics={canReadMetrics}
+        metricsError={metricsError}
+        chargesError={chargesError}
+        volumeError={volumeError}
+        chargesLoading={chargesLoading}
+        volumeLoading={volumeLoading}
+        chargesByPSP={chargesByPSP}
+        volumeByPSP={volumeByPSP}
+      />
 
-      <section
-        className="flex flex-col gap-3"
-        aria-label="Card vaults (stored cards)"
-      >
-        <div>
-          <h2 className="text-base font-semibold">
-            Card vaults (stored cards)
-          </h2>
-          <p className="text-sm text-muted-foreground">
-            Active vaulted cards and unique customers held in each external
-            vault and built-in card PSP vault.
-          </p>
-        </div>
-        <div className="overflow-x-auto rounded-md border">
-          <Table>
-            <TableHeader>
-              <TableRow className="hover:bg-transparent">
-                {[
-                  "Vault",
-                  "Type",
-                  "Environment",
-                  "Vaulted cards",
-                  "Unique customers",
-                  "Status",
-                ].map((h) => (
-                  <TableHead key={h} className="text-muted-foreground">
-                    {h}
-                  </TableHead>
-                ))}
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {cardVaultStats.error ? (
-                <TableRow>
-                  <TableCell
-                    colSpan={6}
-                    className="text-destructive"
-                    role="alert"
-                  >
-                    {errorText(cardVaultStats.error).text}
-                  </TableCell>
-                </TableRow>
-              ) : vaultStatsLoading ? (
-                <TableSkeletonRows columns={6} name="card-vault-stats" />
-              ) : !allVaultStats.length ? (
-                <TableRow>
-                  <TableCell colSpan={6} className="text-muted-foreground">
-                    No card vaults configured yet.
-                  </TableCell>
-                </TableRow>
-              ) : !visibleVaultStats.length ? (
-                <TableRow>
-                  <TableCell colSpan={6} className="text-muted-foreground">
-                    No card vault matches this filter.
-                  </TableCell>
-                </TableRow>
-              ) : (
-                visibleVaultStats.map((vault) => (
-                  <CardVaultStatsRow
-                    key={
-                      vault.built_in
-                        ? `psp:${vault.psp_id ?? vault.key}`
-                        : `ext:${vault.key}`
-                    }
-                    vault={vault}
-                  />
-                ))
-              )}
-            </TableBody>
-          </Table>
-        </div>
-      </section>
+      <CardVaultsSection
+        error={cardVaultStats.error}
+        loading={vaultStatsLoading}
+        allVaultStats={allVaultStats}
+        visibleVaultStats={visibleVaultStats}
+      />
 
-      <section className="flex flex-col gap-3" aria-label="Import runs">
-        <h2 className="text-base font-semibold">Import runs</h2>
-        <div className="overflow-x-auto rounded-md border">
-          <Table>
-            <TableHeader>
-              <TableRow className="hover:bg-transparent">
-                {[
-                  "Started",
-                  "PSP",
-                  "Status",
-                  "Progress",
-                  "Records",
-                  "Refused",
-                ].map((h) => (
-                  <TableHead key={h} className="text-muted-foreground">
-                    {h}
-                  </TableHead>
-                ))}
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {imports.error ? (
-                <TableRow>
-                  <TableCell colSpan={6} className="text-destructive">
-                    {errorText(imports.error).text}
-                  </TableCell>
-                </TableRow>
-              ) : importsLoading ? (
-                <TableSkeletonRows columns={6} name="imports" />
-              ) : !importRows.length ? (
-                <TableRow>
-                  <TableCell colSpan={6} className="text-muted-foreground">
-                    No PSP has been pulled yet.
-                  </TableCell>
-                </TableRow>
-              ) : (
-                importRows.map((imp) => (
-                  <TableRow key={imp.id} data-import={imp.id}>
-                    <TableCell>
-                      <Link
-                        className="underline"
-                        to={`/data/provider-imports/${imp.id}`}
-                      >
-                        {formatDate(imp.created_at)}
-                      </Link>
-                    </TableCell>
-                    <TableCell>{pspKey(pspById, imp.psp)}</TableCell>
-                    <TableCell>
-                      <StatusBadge status={imp.status} />
-                    </TableCell>
-                    <TableCell className="text-sm">
-                      <ProgressText imp={imp} />
-                    </TableCell>
-                    <TableCell className="text-sm">
-                      <CountsText imp={imp} />
-                    </TableCell>
-                    <TableCell className="text-sm" data-testid="refused">
-                      <RefusedLink imp={imp} />
-                    </TableCell>
-                  </TableRow>
-                ))
-              )}
-            </TableBody>
-          </Table>
-        </div>
-        <CursorPager
-          pages={paging}
-          rows={importRows.length}
-          nextCursor={imports.data?.next_cursor}
-          busy={imports.isFetching}
-        />
-      </section>
+      <ImportRunsSection
+        error={imports.error}
+        loading={importsLoading}
+        rows={importRows}
+        pspById={pspById}
+        paging={paging}
+        nextCursor={imports.data?.next_cursor}
+        busy={imports.isFetching}
+      />
 
       {canUpdate && reading && (
         <ReadNowDialog
@@ -801,280 +268,5 @@ function Connections() {
         />
       )}
     </div>
-  )
-}
-
-function CardVaultStatsRow({ vault }: { vault: CardVaultStats }) {
-  const unused = vault.payment_methods_count === 0
-  const account = vaultStatsAccountLabel(vault)
-  return (
-    <TableRow
-      className={vault.archived ? "opacity-60" : undefined}
-      data-vault-stats={vault.built_in ? `psp:${vault.key}` : vault.key}
-    >
-      <TableCell className="py-3">
-        <span className="block font-medium">{vault.key}</span>
-        {account && (
-          <span className="block text-xs text-muted-foreground">
-            {account.prefix}
-            {account.value ? ` ${account.value}` : ""}
-          </span>
-        )}
-      </TableCell>
-      <TableCell className="py-3">
-        <Badge variant={vault.built_in ? "outline" : "secondary"}>
-          {vaultStatsKindLabel(vault.kind, vault.built_in)}
-        </Badge>
-      </TableCell>
-      <TableCell className="py-3">
-        {environmentLabel(vault.environment)}
-      </TableCell>
-      <TableCell
-        className="py-3 text-sm tabular-nums"
-        data-testid="vault-cards-count"
-      >
-        {vault.payment_methods_count.toLocaleString()}
-      </TableCell>
-      <TableCell
-        className="py-3 text-sm tabular-nums"
-        data-testid="vault-customers-count"
-      >
-        {vault.unique_customers_count.toLocaleString()}
-      </TableCell>
-      <TableCell className="py-3">
-        <span className="flex flex-wrap gap-1">
-          {vault.archived ? (
-            <Badge variant="secondary" className={toneClass.muted}>
-              Archived
-            </Badge>
-          ) : !unused ? (
-            <Badge variant="secondary" className={toneClass.settled}>
-              Active
-            </Badge>
-          ) : null}
-          {unused && (
-            <Badge
-              variant="outline"
-              className="text-muted-foreground"
-              data-testid="vault-unused"
-            >
-              Unused
-            </Badge>
-          )}
-        </span>
-      </TableCell>
-    </TableRow>
-  )
-}
-
-function TableSkeletonRows({
-  columns,
-  name,
-}: {
-  columns: number
-  name: string
-}) {
-  return (
-    <>
-      {Array.from({ length: 3 }, (_, ri) => (
-        <TableRow
-          key={ri}
-          className="hover:bg-transparent"
-          data-skeleton={ri === 0 ? name : undefined}
-        >
-          {Array.from({ length: columns }, (_, ci) => (
-            <TableCell key={ci} className="py-3.5">
-              <Skeleton className="h-4 w-full max-w-28" />
-            </TableCell>
-          ))}
-        </TableRow>
-      ))}
-    </>
-  )
-}
-
-function ConnectionRow({
-  connection: c,
-  read,
-  readsLoading,
-  now,
-  onRead,
-}: {
-  connection: Connection
-  read?: ProviderRead
-  readsLoading: boolean
-  now: number
-  onRead?: () => void
-}) {
-  const p = c.psp
-  const f = p.freshness
-  const s = state(c)
-  const account = pspAccount(p)
-  return (
-    <TableRow data-connection={p.key} data-psp={p.key}>
-      <TableCell className="py-3">
-        <span className="block font-medium">{p.key}</span>
-        <span
-          className="block text-xs text-muted-foreground"
-          title={account.full}
-        >
-          {railName(p.rail)} · {account.text}
-        </span>
-      </TableCell>
-      <TableCell className="max-w-80 py-3 whitespace-normal">
-        <Badge
-          variant="secondary"
-          className={toneClass[s.tone]}
-          data-testid="connection-state"
-        >
-          {s.label}
-        </Badge>
-        {s.detail && (
-          <span className="mt-1 block text-xs text-muted-foreground">
-            {s.detail}
-          </span>
-        )}
-      </TableCell>
-      <TableCell className="py-3 text-sm" data-testid="connection-webhooks">
-        {c.webhooks.last_received_at ? (
-          <span title={formatDate(c.webhooks.last_received_at)}>
-            {"Last received "}
-            {timeAgo(c.webhooks.last_received_at)}
-          </span>
-        ) : (
-          <span className="text-muted-foreground">None received yet</span>
-        )}
-        {c.webhooks.errors > 0 && (
-          <span className="text-held block text-xs">
-            {c.webhooks.errors}
-            {" refused or out of step since "}
-            {new Date(c.webhooks.errors_since).toLocaleDateString()}
-          </span>
-        )}
-      </TableCell>
-      <TableCell
-        className="max-w-96 py-3 text-sm whitespace-normal"
-        data-testid="connection-reads"
-      >
-        {f.last_read_at ? (
-          <span title={formatDate(f.last_read_at)}>
-            {"Last read "}
-            {timeAgo(f.last_read_at)}
-          </span>
-        ) : (
-          <span className="text-muted-foreground">Never read</span>
-        )}
-        <span className="block text-xs text-muted-foreground">
-          {f.current && f.cause !== "no_recent_updates"
-            ? "Up to date"
-            : f.known_through
-              ? `Complete through ${formatDate(f.known_through)}`
-              : "Nothing read yet"}
-        </span>
-        {read ? (
-          read.readable ? (
-            <div className="mt-1.5 space-y-0.5 text-xs text-muted-foreground">
-              <div data-testid="catch-up">
-                <span className="font-medium text-foreground">Catch-up:</span>{" "}
-                {catchUpText(read, now)}
-              </div>
-              <div data-testid="daily-read">
-                <span className="font-medium text-foreground">Daily read:</span>{" "}
-                {dailyReadText(read)}
-              </div>
-              {read.catch_up.queued > 0 ? (
-                <div>
-                  {`${read.catch_up.queued} reads queued`}
-                  {read.catch_up.next_at &&
-                  Date.parse(read.catch_up.next_at) > now
-                    ? ` · the provider holds them until ${formatDate(read.catch_up.next_at)}`
-                    : ""}
-                </div>
-              ) : (
-                c.reads.queued > 0 && (
-                  <div>
-                    {c.reads.queued.toLocaleString()}
-                    {" subscriptions waiting for a read"}
-                  </div>
-                )
-              )}
-            </div>
-          ) : (
-            <span className="mt-1 block text-xs text-muted-foreground">
-              {`OpenRails does not read ${railName(p.rail)} accounts yet.`}
-            </span>
-          )
-        ) : readsLoading ? (
-          <Skeleton className="mt-1.5 h-3 w-40" />
-        ) : (
-          c.reads.queued > 0 && (
-            <span className="block text-xs">
-              {c.reads.queued.toLocaleString()}
-              {" subscriptions waiting for a read"}
-            </span>
-          )
-        )}
-      </TableCell>
-      <TableCell className="py-3 text-right whitespace-nowrap">
-        {onRead && (
-          <Button size="sm" variant="outline" onClick={onRead}>
-            Read now
-          </Button>
-        )}
-      </TableCell>
-    </TableRow>
-  )
-}
-
-// catchUpText is "120 of 400 subscriptions read · about 3 h left".
-function catchUpText(read: ProviderRead, now: number) {
-  const up = read.catch_up
-  if (up.total === 0) return "No imported subscription waits for a read."
-  const done = `${up.read} of ${up.total} subscriptions read`
-  if (up.read >= up.total) return `Caught up: ${done}`
-  if (!up.finishes_at) return done
-  return `${done} · about ${timeLeft(up.finishes_at, now)} left`
-}
-
-function dailyReadText(read: ProviderRead) {
-  const daily = read.daily_read
-  if (!daily.through) return "Begins once the catch-up is read."
-  return (
-    `Read through ${formatDate(daily.through)}` +
-    (daily.transactions != null
-      ? ` · ${daily.transactions} transactions in its latest read`
-      : "") +
-    (daily.next_at ? ` · next around ${formatDate(daily.next_at)}` : "")
-  )
-}
-
-// timeLeft is the time from now until at, in hours and minutes.
-function timeLeft(at: string, now: number) {
-  const minutes = Math.max(1, Math.round((Date.parse(at) - now) / 60_000))
-  if (minutes < 60) return `${minutes} min`
-  const hours = Math.floor(minutes / 60)
-  const rest = minutes % 60
-  return rest ? `${hours} h ${rest} min` : `${hours} h`
-}
-
-function CountsText({ imp }: { imp: PSPImport }) {
-  const parts = recordStates
-    .map((s) => [s, recordCount(imp, s)] as const)
-    .filter(([, n]) => n > 0)
-  if (!parts.length) return <>—</>
-  return <>{parts.map(([s, n]) => `${n} ${RECORD_STATES[s][0]}`).join(" · ")}</>
-}
-
-// RefusedLink is how many of a run's rows did not land, linking to them.
-function RefusedLink({ imp }: { imp: PSPImport }) {
-  const refused = recordCount(imp, "blocked")
-  if (!refused) return <>—</>
-  return (
-    <Link
-      className="underline"
-      to={`/data/provider-imports/${imp.id}/records?status=blocked`}
-    >
-      {refused}
-    </Link>
   )
 }
