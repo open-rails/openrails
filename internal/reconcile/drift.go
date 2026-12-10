@@ -371,30 +371,34 @@ func LoadBlastRadius(
 // ProviderEndedDrift describes a locally live non-engine subscription whose
 // billing.provider_schedules mirror reports canceled, absent, or paused.
 type ProviderEndedDrift struct {
-	SubscriptionID     uuid.UUID
-	CustomerID         uuid.UUID
-	ProductID          uuid.UUID
-	ProductKey         string
-	PSPID              uuid.UUID
-	Rail               string
-	CollectionPolicy   string
-	RailSubscriptionID string
-	LocalStatus        string
-	ProviderStatus     ProviderScheduleStatus
-	ProviderRawStatus  string
-	ProviderCanceledAt *time.Time
-	ProviderCancelKind string
-	ProviderNextBillAt *time.Time
-	ProviderObservedAt time.Time
-	ObservationSource  string
+	SubscriptionID      uuid.UUID
+	CustomerID          uuid.UUID
+	ProductID           uuid.UUID
+	ProductKey          string
+	PSPID               uuid.UUID
+	Rail                string
+	CollectionPolicy    string
+	RailSubscriptionID  string
+	LocalStatus         string
+	SubStatus           string
+	CancelAtPeriodEnd   bool
+	CurrentPeriodEndsAt *time.Time
+	HasActiveAccess     bool
+	ProviderStatus      ProviderScheduleStatus
+	ProviderRawStatus   string
+	ProviderCanceledAt  *time.Time
+	ProviderCancelKind  string
+	ProviderNextBillAt  *time.Time
+	ProviderObservedAt  time.Time
+	ObservationSource   string
 }
 
 // AutoConvergeable reports whether this provider-ended drift can auto-end the
 // local subscription (confirmed provider cancellation post-EvidenceFloor).
-// Paused schedules, unconfirmed absences, and pre-floor observations never
-// auto-end locally.
+// Paused schedules, unconfirmed absences, already-scheduled period-end
+// cancellations, and pre-floor observations never auto-end locally.
 func (d ProviderEndedDrift) AutoConvergeable(evidenceFloor time.Time) bool {
-	if d.ProviderStatus != ProviderScheduleCanceled {
+	if d.ProviderStatus != ProviderScheduleCanceled || d.CancelAtPeriodEnd {
 		return false
 	}
 	if !evidenceFloor.IsZero() && d.ProviderObservedAt.Before(evidenceFloor) {
@@ -404,18 +408,21 @@ func (d ProviderEndedDrift) AutoConvergeable(evidenceFloor time.Time) bool {
 }
 
 // DiffProviderEnded lists locally live non-engine subscriptions whose mirrored
-// provider_schedules row is canceled, absent, or paused.
+// provider_schedules row is canceled, absent, or paused, excluding already-
+// scheduled period-end cancellations whose provider schedule is canceled.
 func DiffProviderEnded(
 	ctx context.Context,
 	q *gen.Queries,
 	merchantID uuid.UUID,
 	pspID, customerID *uuid.UUID,
+	now time.Time,
 	limit int32,
 ) ([]ProviderEndedDrift, error) {
 	if limit <= 0 {
 		limit = defaultDriftScanLimit
 	}
 	rows, err := q.ListDriftProviderEnded(ctx, gen.ListDriftProviderEndedParams{
+		Now:        now.UTC(),
 		MerchantID: merchantID,
 		PspID:      pspID,
 		CustomerID: customerID,
@@ -426,23 +433,31 @@ func DiffProviderEnded(
 	}
 	out := make([]ProviderEndedDrift, 0, len(rows))
 	for _, r := range rows {
+		status := ProviderScheduleStatus(r.ProviderStatus)
+		if r.CancelAtPeriodEnd && status == ProviderScheduleCanceled {
+			continue
+		}
 		out = append(out, ProviderEndedDrift{
-			SubscriptionID:     r.ID,
-			CustomerID:         r.CustomerID,
-			ProductID:          r.ProductID,
-			ProductKey:         r.ProductKey,
-			PSPID:              r.PspID,
-			Rail:               r.Rail,
-			CollectionPolicy:   r.CollectionPolicy,
-			RailSubscriptionID: models.DerefStr(r.RailSubscriptionID),
-			LocalStatus:        r.LocalStatus,
-			ProviderStatus:     ProviderScheduleStatus(r.ProviderStatus),
-			ProviderRawStatus:  models.DerefStr(r.ProviderRawStatus),
-			ProviderCanceledAt: r.ProviderCanceledAt,
-			ProviderCancelKind: models.DerefStr(r.ProviderCancelKind),
-			ProviderNextBillAt: r.ProviderNextBillingAt,
-			ProviderObservedAt: r.ProviderObservedAt.UTC(),
-			ObservationSource:  r.ObservationSource,
+			SubscriptionID:      r.ID,
+			CustomerID:          r.CustomerID,
+			ProductID:           r.ProductID,
+			ProductKey:          r.ProductKey,
+			PSPID:               r.PspID,
+			Rail:                r.Rail,
+			CollectionPolicy:    r.CollectionPolicy,
+			RailSubscriptionID:  models.DerefStr(r.RailSubscriptionID),
+			LocalStatus:         r.LocalStatus,
+			SubStatus:           models.DerefStr(r.SubStatus),
+			CancelAtPeriodEnd:   r.CancelAtPeriodEnd,
+			CurrentPeriodEndsAt: r.CurrentPeriodEndsAt,
+			HasActiveAccess:     r.HasActiveAccess,
+			ProviderStatus:      status,
+			ProviderRawStatus:   models.DerefStr(r.ProviderRawStatus),
+			ProviderCanceledAt:  r.ProviderCanceledAt,
+			ProviderCancelKind:  models.DerefStr(r.ProviderCancelKind),
+			ProviderNextBillAt:  r.ProviderNextBillingAt,
+			ProviderObservedAt:  r.ProviderObservedAt.UTC(),
+			ObservationSource:   r.ObservationSource,
 		})
 	}
 	return out, nil
@@ -466,7 +481,7 @@ func ConvergeProviderEnded(
 		return 0, nil, errors.New("converge provider ended: db and lifecycle are required")
 	}
 	now = now.UTC()
-	rows, err := DiffProviderEnded(ctx, database.Gen(ctx), merchantID, pspID, customerID, limit)
+	rows, err := DiffProviderEnded(ctx, database.Gen(ctx), merchantID, pspID, customerID, now, limit)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -511,7 +526,7 @@ func ConvergeProviderEnded(
 		if aerr != nil {
 			return converged, remaining, fmt.Errorf("converge provider-ended subscription %s: %w", d.SubscriptionID, aerr)
 		}
-		if applied && sub.Status == models.StatusEnded {
+		if applied && (sub.Status == models.StatusEnded || sub.CancelAtPeriodEnd) {
 			converged++
 		} else {
 			remaining = append(remaining, d)
@@ -720,6 +735,78 @@ func evaluateTermsMismatchRow(r gen.ListDriftTermsMismatchRow) (TermsMismatchDri
 		CurrencyMismatch: currencyMismatch,
 		CadenceMismatch:  cadenceMismatch,
 	}, true
+}
+
+// ActiveSubMissingAccessDrift describes an active non-engine local
+// subscription backed by an active mirrored provider schedule whose customer
+// currently holds zero live product_access for the subscription's product.
+type ActiveSubMissingAccessDrift struct {
+	SubscriptionID      uuid.UUID
+	CustomerID          uuid.UUID
+	ProductID           uuid.UUID
+	ProductKey          string
+	PSPID               uuid.UUID
+	Rail                string
+	RailSubscriptionID  string
+	LocalStatus         string
+	CurrentPeriodEndsAt *time.Time
+	Provider            ProviderScheduleSnapshot
+}
+
+// DiffActiveSubMissingAccess lists active non-engine subscriptions backed by
+// an active provider schedule whose customer has zero live product_access.
+func DiffActiveSubMissingAccess(
+	ctx context.Context,
+	q *gen.Queries,
+	merchantID uuid.UUID,
+	customerID *uuid.UUID,
+	now time.Time,
+	limit int32,
+) ([]ActiveSubMissingAccessDrift, error) {
+	if limit <= 0 {
+		limit = defaultDriftScanLimit
+	}
+	rows, err := q.ListDriftActiveSubMissingAccess(ctx, gen.ListDriftActiveSubMissingAccessParams{
+		MerchantID: merchantID,
+		Now:        now.UTC(),
+		CustomerID: customerID,
+		RowLimit:   limit,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("diff active sub missing access: %w", err)
+	}
+	out := make([]ActiveSubMissingAccessDrift, 0, len(rows))
+	for _, r := range rows {
+		obs := r.ProviderObservedAt.UTC()
+		railSubID := models.DerefStr(r.RailSubscriptionID)
+		out = append(out, ActiveSubMissingAccessDrift{
+			SubscriptionID:      r.ID,
+			CustomerID:          r.CustomerID,
+			ProductID:           r.ProductID,
+			ProductKey:          r.ProductKey,
+			PSPID:               r.PspID,
+			Rail:                r.Rail,
+			RailSubscriptionID:  railSubID,
+			LocalStatus:         r.LocalStatus,
+			CurrentPeriodEndsAt: r.CurrentPeriodEndsAt,
+			Provider: ProviderScheduleSnapshot{
+				PSPID:              r.PspID,
+				Rail:               r.Rail,
+				RailSubscriptionID: railSubID,
+				Status:             r.ProviderStatus,
+				RawStatus:          models.DerefStr(r.ProviderRawStatus),
+				Amount:             r.ProviderAmount,
+				RawAmount:          models.DerefStr(r.ProviderRawAmount),
+				Currency:           models.DerefStr(r.ProviderCurrency),
+				IntervalDays:       r.ProviderIntervalDays,
+				IntervalMonths:     r.ProviderIntervalMonths,
+				NextBillingAt:      r.ProviderNextBillingAt,
+				ObservedAt:         &obs,
+				ObservationSource:  r.ProviderObservationSource,
+			},
+		})
+	}
+	return out, nil
 }
 
 // IsNonTerminalCanceled reports whether sub is locally canceled with a

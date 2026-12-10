@@ -22,20 +22,23 @@ import (
 )
 
 // ShouldRecoverStart reports whether a provider-stated start should update
-// sub.StartedAt. Before any provider read has settled the subscription
-// (ProviderReadAt == nil), any existing StartedAt came strictly from a book
-// import, so the provider's start replaces it unconditionally (whether earlier
-// or later). Once settled by a provider read, only a missing start or an
-// earlier provider start updates it.
-func ShouldRecoverStart(sub *models.Subscription, start *time.Time) bool {
-	if sub == nil || start == nil {
+// sub.StartedAt. It never accepts a future start (when now is provided), a
+// start after sub.EndedAt, or a start later than an existing sub.StartedAt:
+// it only fills a missing start or pulls an existing start earlier.
+func ShouldRecoverStart(sub *models.Subscription, start *time.Time, now ...time.Time) bool {
+	if sub == nil || start == nil || start.IsZero() {
+		return false
+	}
+	for _, at := range now {
+		if !at.IsZero() && start.After(at) {
+			return false
+		}
+	}
+	if sub.EndedAt != nil && start.After(*sub.EndedAt) {
 		return false
 	}
 	if sub.StartedAt == nil {
 		return true
-	}
-	if sub.ProviderReadAt == nil {
-		return !sub.StartedAt.Equal(*start)
 	}
 	return start.Before(*sub.StartedAt)
 }
@@ -72,7 +75,7 @@ func FillSubscriptionUnknowns(ctx context.Context, d *db.DB, id uuid.UUID, price
 		}
 		changed = true
 	}
-	if ShouldRecoverStart(sub, start) {
+	if ShouldRecoverStart(sub, start, now) {
 		n, err := subscriptionlog.Write(ctx, q, sub.MerchantID, []uuid.UUID{sub.ID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
 			return q.RecoverSubscriptionStart(ctx, gen.RecoverSubscriptionStartParams{MerchantID: sub.MerchantID, ID: sub.ID, StartedAt: start.UTC(), Now: now})
 		})

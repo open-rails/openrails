@@ -91,10 +91,11 @@ func (w MerchantHealthWorker) Work(ctx context.Context, _ *river.Job[MerchantHea
 	return errors.Join(failed.Err(), observeStillBilling(ctx, w.DB, w.Clock))
 }
 
-// observeStillBilling runs read-only still-billing canceled schedule
-// observation for active merchants that hold an open still-billing incident or
-// have a non-terminal canceled subscription with a recent confirmed rail
-// charge, including merchants whose write posture is readonly.
+// observeStillBilling runs provider-vs-local drift observation (still-billing
+// canceled schedules, provider-ended/paused/absent schedules, unlinked
+// provider schedules, terms mismatches, and active subscriptions missing live
+// access) for active merchants with open drift incidents or drift candidates,
+// including merchants whose write posture is readonly.
 func observeStillBilling(ctx context.Context, database *db.DB, clock clockwork.Clock) error {
 	engine := converge.NewConvergeEngine(database, clock)
 	now := engine.Now()
@@ -104,6 +105,7 @@ func observeStillBilling(ctx context.Context, database *db.DB, clock clockwork.C
 		page, err := database.GenDirectory().ListDriftObserveMerchants(ctx, gen.ListDriftObserveMerchantsParams{
 			AfterMerchantID: after,
 			ActiveSince:     now.Add(-reconcile.StillBillingActiveWindow),
+			Now:             now,
 			MerchantLimit:   healthMerchantPage,
 		})
 		if err != nil {

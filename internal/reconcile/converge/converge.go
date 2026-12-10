@@ -55,6 +55,10 @@ var (
 	KindStillBillingDuplicate     = Kind{"subscription.still_billing_canceled", incidents.DriftDuplicateBilling, "still_billing_canceled"}
 	KindStillBillingCanceled      = Kind{"still_billing_canceled.solo", incidents.DriftStillBillingCanceled, "still_billing_canceled"}
 	KindStillBillingAccessMissing = Kind{"still_billing_canceled.access_missing", incidents.AccessMissing, "still_billing_canceled"}
+	KindActiveSubAccessMissing    = Kind{"active_subscription.access_missing", incidents.AccessMissing, "active_subscription"}
+	KindDriftProviderEnded        = Kind{"drift.provider_ended", incidents.DriftProviderEnded, "subscription"}
+	KindDriftUnlinkedSchedule     = Kind{"drift.unlinked_schedule", incidents.DriftUnlinkedSchedule, ""}
+	KindDriftTermsMismatch        = Kind{"drift.terms_mismatch", incidents.DriftTermsMismatch, "terms_mismatch"}
 	KindRenewalHeld               = Kind{"renewal.held", incidents.RenewalStalled, incidents.RenewalHeld}
 	KindIntentStuck               = Kind{"provider_intent.stuck", incidents.OperationUnsettled, incidents.OperationStuck}
 	KindIntentAbandoned           = Kind{"provider_intent.abandoned", incidents.OperationUnsettled, incidents.OperationAbandoned}
@@ -121,6 +125,18 @@ type ConvergeFinding struct {
 	Repair            func(ctx context.Context) error // AUTO repair; nil = surface only
 }
 
+// incidentSubject returns the incident subject that persist writes and
+// resolveCleared matches on so they can never drift.
+func (f ConvergeFinding) incidentSubject() string {
+	return f.Kind.Subject + f.Detail
+}
+
+// clearKeepKey returns the ListClearedItems keep key for f:
+// type + sep + subject + sep + item key.
+func (f ConvergeFinding) clearKeepKey() string {
+	return f.Kind.Type + findingKeySep + f.incidentSubject() + findingKeySep + f.SubjectKey
+}
+
 // Pass is one diagnostic plane. Converge runs DERIVE then CON, and the
 // NOTIFY stage after their repairs, on the converged state.
 type Pass interface {
@@ -143,6 +159,13 @@ func markTruncated(ctx context.Context, n int, kinds ...Kind) {
 	if n < convergeScanCap {
 		return
 	}
+	skipStanding(ctx, kinds...)
+}
+
+// skipStanding prevents resolveCleared from closing open items of kinds for
+// this run (used when a scan hit convergeScanCap or was skipped for a narrower
+// scope such as customer-scoped converge).
+func skipStanding(ctx context.Context, kinds ...Kind) {
 	if s, ok := ctx.Value(scanStateKey{}).(*scanState); ok {
 		for _, k := range kinds {
 			s.truncated[k] = true
@@ -223,17 +246,27 @@ func (e *ConvergeEngine) Health(ctx context.Context, merchantID billing.Merchant
 	}, &notifyPass{e: e, lookback: accessLapseLookback}, e.health.Standing())
 }
 
-// ObserveStillBilling runs only the read-only still-billing canceled schedule
-// detector for the merchant (duplicate schedules and solo still-billing
-// schedules missing access), persisting new findings and closing those that
-// cleared. Safe under writes = readonly: performs no subscription mutations,
-// no access revocations, no customer notices and no provider writes.
+// ObserveStillBilling runs the provider-vs-local drift detectors for the
+// merchant (still-billing canceled schedules, provider-ended/paused/absent
+// schedules, unlinked provider schedules, terms mismatches, and active
+// subscriptions backed by an active provider schedule with zero live access),
+// persisting new findings and closing those that cleared. Safe under
+// writes = readonly: performs zero subscription mutations, access revocations,
+// customer notices, or provider writes when readonly.
 func (e *ConvergeEngine) ObserveStillBilling(ctx context.Context, merchantID billing.MerchantID) (ConvergeResult, error) {
 	scope := Scope{Merchant: merchantID}
 	cp := &conPass{e: e}
 	return e.run(ctx, scope, func(ctx context.Context) ([]ConvergeFinding, error) {
-		return cp.driftStillBillingFindings(ctx, scope, e.Now())
-	}, nil, []Kind{KindStillBillingDuplicate, KindStillBillingCanceled, KindStillBillingAccessMissing})
+		return cp.driftFindings(ctx, scope, e.Now())
+	}, nil, []Kind{
+		KindStillBillingDuplicate,
+		KindStillBillingCanceled,
+		KindStillBillingAccessMissing,
+		KindActiveSubAccessMissing,
+		KindDriftProviderEnded,
+		KindDriftUnlinkedSchedule,
+		KindDriftTermsMismatch,
+	})
 }
 
 // run persists and remediates what collect reports, then what notify finds
@@ -338,7 +371,10 @@ func (e *ConvergeEngine) resolveCleared(ctx context.Context, q *gen.Queries, sco
 	}
 	keep := make([]string, 0, len(reported))
 	for _, f := range reported {
-		keep = append(keep, f.Kind.Type+findingKeySep+f.Kind.Subject+f.Detail+findingKeySep+f.SubjectKey)
+		if f.Kind.Type == "" {
+			continue
+		}
+		keep = append(keep, f.clearKeepKey())
 	}
 	var customer *string
 	if scope.Customer != nil {
@@ -404,7 +440,7 @@ func (e *ConvergeEngine) persist(ctx context.Context, q *gen.Queries, scope Scop
 	if err != nil {
 		return fmt.Errorf("converge: marshal evidence %s: %w", f.Kind.Name, err)
 	}
-	in := incidents.Incident{Merchant: scope.Merchant.UUID(), Type: f.Kind.Type, PSP: f.PSPID, Subject: f.Kind.Subject + f.Detail,
+	in := incidents.Incident{Merchant: scope.Merchant.UUID(), Type: f.Kind.Type, PSP: f.PSPID, Subject: f.incidentSubject(),
 		Severity: incidents.Severity(f.Severity), Repairing: status == "reconcile_required", Action: f.RecommendedAction, Evidence: evidence, Run: &runID}
 	if _, err := incidents.Raise(ctx, q, in, incidents.Item{Key: f.SubjectKey, Body: evidence, Cleared: status == "auto_fixed"}); err != nil {
 		return fmt.Errorf("converge: raise %s (%s): %w", f.Kind.Name, f.SubjectKey, err)

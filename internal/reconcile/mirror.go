@@ -390,7 +390,7 @@ func buildProviderScheduleParams(
 	// Extract any extra verbatim fields carried in rs.Raw (such as Stripe
 	// pause_collection or recurring interval, or NMI v5 probe plan cadence)
 	// without mutating rs for the existing decider.
-	enriched := enrichFromRaw(rail, rs)
+	enriched := enrichFromRaw(rail, rs, observedAt.UTC())
 
 	status, ok := mirrorScheduleStatus(rail, enriched)
 	if !ok {
@@ -459,8 +459,13 @@ type enrichedRemoteSubscription struct {
 	hasExplicitZeroAmount bool
 }
 
-func enrichFromRaw(rail models.Rail, rs RemoteSubscription) enrichedRemoteSubscription {
+func enrichFromRaw(rail models.Rail, rs RemoteSubscription, observedAt time.Time) enrichedRemoteSubscription {
 	out := enrichedRemoteSubscription{RemoteSubscription: rs}
+	// NMI Recurring v5 start_date is the first scheduled recurring billing date,
+	// not subscription signup: never store a future start_date as started_at.
+	if rail == models.RailNMI && out.StartedAt != nil && !observedAt.IsZero() && out.StartedAt.After(observedAt) {
+		out.StartedAt = nil
+	}
 	if len(rs.Raw) == 0 {
 		return out
 	}
@@ -570,7 +575,9 @@ func enrichFromRaw(rail models.Rail, rs RemoteSubscription) enrichedRemoteSubscr
 			for _, layout := range []string{time.RFC3339, "2006-01-02T15:04:05", "2006-01-02"} {
 				if ts, err := time.ParseInLocation(layout, strings.TrimSpace(wrap.Subscription.StartDate), time.UTC); err == nil {
 					t := ts.UTC()
-					out.StartedAt = &t
+					if observedAt.IsZero() || !t.After(observedAt) {
+						out.StartedAt = &t
+					}
 					break
 				}
 			}

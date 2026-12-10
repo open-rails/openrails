@@ -167,14 +167,31 @@ func TestPSPFreshnessOfDetectsQuietPSPAfter24Hours(t *testing.T) {
 		require.Empty(t, f.Cause)
 	})
 
-	t.Run("brand-new PSP with no timestamps yet stays current", func(t *testing.T) {
+	t.Run("brand-new PSP with no timestamps yet stays current without fabricating KnownThrough", func(t *testing.T) {
 		f := PSPFreshnessOf(gen.ListPSPFreshnessRow{
 			Rail:              "nmi",
 			LiveSubscriptions: true,
 			HasData:           true,
 		}, now)
 		require.True(t, f.Current)
+		require.Nil(t, f.KnownThrough)
+		require.Equal(t, billing.KnownThroughNone, f.Source)
 		require.Empty(t, f.Cause)
+	})
+
+	t.Run("failing PSP without stale_since is not marked current", func(t *testing.T) {
+		unreach := string(PSPUnreachable)
+		f := PSPFreshnessOf(gen.ListPSPFreshnessRow{
+			Rail:         "ccbill",
+			ReadAt:       &recent,
+			FailingSince: &recent,
+			Failure:      &unreach,
+			HasData:      true,
+		}, now)
+		require.False(t, f.Current)
+		require.Equal(t, billing.PSPUnreachable, f.Cause)
+		require.NotNil(t, f.KnownThrough)
+		require.True(t, f.KnownThrough.Equal(recent))
 	})
 
 	t.Run("PSP without live subscriptions or superseded stays current", func(t *testing.T) {

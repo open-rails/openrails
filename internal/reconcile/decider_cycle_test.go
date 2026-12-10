@@ -1,6 +1,7 @@
 package reconcile
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -204,4 +205,137 @@ func TestDecideFirstPartyIgnoresAwaitingMethodAndUnverified(t *testing.T) {
 	if d := Decide(unverified, EvidenceBundle{}, now, DefaultDunningWindow); d.Kind != TransitionNone {
 		t.Fatalf("unverified active past grace must stay TransitionNone, got %+v", d)
 	}
+}
+
+func TestFirstPeriodDecisionDelayedStartAndResumeLastPaid(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	futureNext := time.Date(2027, 1, 5, 0, 0, 0, 0, time.UTC)
+	pastStart := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+
+	t.Run("delayed start NMI schedule settles first period and omits future StatedStart", func(t *testing.T) {
+		sub := SubscriptionState{
+			CycleHours:         720,
+			CollectionPolicy:   models.CollectionPolicyNMISchedule,
+			Status:             string(models.StatusActive),
+			Rail:               string(models.RailNMI),
+			RailSubscriptionID: "sched_delayed",
+		}
+		snap := &RemoteSnapshot{
+			Provider:     ProviderNMI,
+			FetchedAt:    now,
+			Capabilities: Capabilities{Subscriptions: true, Transactions: true},
+			Subscriptions: []RemoteSubscription{{
+				RailSubscriptionID: "sched_delayed",
+				Status:             SubscriptionStatusActive,
+				NextBillingAt:      &futureNext,
+				StartedAt:          &futureNext,
+				IntervalDays:       30,
+				Raw:                json.RawMessage(`{"source":"nmi_recurring_v5","subscription":{"id":"sched_delayed","start_date":"2027-01-05","next_billing_date":"2027-01-05"}}`),
+			}},
+		}
+		d := Decide(sub, EvidenceBundle{Snapshot: snap}, now, DefaultDunningWindow)
+		if d.Kind != TransitionFirstPeriod || d.Reason != "first_read_delayed_start" {
+			t.Fatalf("got %s (%s), want TransitionFirstPeriod (first_read_delayed_start)", d.Kind, d.Reason)
+		}
+		wantStart := futureNext.Add(-30 * 24 * time.Hour)
+		if d.NewPeriodStart == nil || !d.NewPeriodStart.Equal(wantStart) {
+			t.Fatalf("NewPeriodStart = %v, want %v", d.NewPeriodStart, wantStart)
+		}
+		if d.NewPeriodEnd == nil || !d.NewPeriodEnd.Equal(futureNext) {
+			t.Fatalf("NewPeriodEnd = %v, want %v", d.NewPeriodEnd, futureNext)
+		}
+		if d.StatedStart != nil {
+			t.Fatalf("future NMI start_date must not leak into StatedStart, got %v", d.StatedStart)
+		}
+	})
+
+	t.Run("delayed start detected from Raw when StartedAt is nil", func(t *testing.T) {
+		sub := SubscriptionState{
+			CycleHours:         720,
+			CollectionPolicy:   models.CollectionPolicyNMISchedule,
+			Status:             string(models.StatusActive),
+			Rail:               string(models.RailNMI),
+			RailSubscriptionID: "sched_delayed_raw",
+		}
+		snap := &RemoteSnapshot{
+			Provider:     ProviderNMI,
+			FetchedAt:    now,
+			Capabilities: Capabilities{Subscriptions: true, Transactions: true},
+			Subscriptions: []RemoteSubscription{{
+				RailSubscriptionID: "sched_delayed_raw",
+				Status:             SubscriptionStatusActive,
+				NextBillingAt:      &futureNext,
+				IntervalDays:       30,
+				Raw:                json.RawMessage(`{"source":"nmi_recurring_v5","subscription":{"id":"sched_delayed_raw","start_date":"2027-01-05","next_billing_date":"2027-01-05"}}`),
+			}},
+		}
+		d := Decide(sub, EvidenceBundle{Snapshot: snap}, now, DefaultDunningWindow)
+		if d.Kind != TransitionFirstPeriod || d.Reason != "first_read_delayed_start" {
+			t.Fatalf("got %s (%s), want TransitionFirstPeriod (first_read_delayed_start)", d.Kind, d.Reason)
+		}
+	})
+
+	t.Run("past-started NMI schedule with zero attempts stays first_read_no_attempt", func(t *testing.T) {
+		sub := SubscriptionState{
+			CycleHours:         720,
+			CollectionPolicy:   models.CollectionPolicyNMISchedule,
+			Status:             string(models.StatusActive),
+			Rail:               string(models.RailNMI),
+			RailSubscriptionID: "sched_past_empty",
+		}
+		snap := &RemoteSnapshot{
+			Provider:     ProviderNMI,
+			FetchedAt:    now,
+			Capabilities: Capabilities{Subscriptions: true, Transactions: true},
+			Subscriptions: []RemoteSubscription{{
+				RailSubscriptionID: "sched_past_empty",
+				Status:             SubscriptionStatusActive,
+				NextBillingAt:      &futureNext,
+				StartedAt:          &pastStart,
+				IntervalDays:       30,
+			}},
+		}
+		d := Decide(sub, EvidenceBundle{Snapshot: snap}, now, DefaultDunningWindow)
+		if d.Kind != TransitionNone || d.Reason != "first_read_no_attempt" {
+			t.Fatalf("got %s (%s), want TransitionNone (first_read_no_attempt)", d.Kind, d.Reason)
+		}
+	})
+
+	t.Run("first_read_unpaid carries last approved charge in NewPeriodStart", func(t *testing.T) {
+		lastPaid := time.Date(2026, 11, 5, 0, 0, 0, 0, time.UTC)
+		declinedAt := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
+		sub := SubscriptionState{
+			CycleHours:         720,
+			CollectionPolicy:   models.CollectionPolicyNMISchedule,
+			Status:             string(models.StatusActive),
+			Rail:               string(models.RailNMI),
+			RailSubscriptionID: "sched_unpaid",
+		}
+		snap := &RemoteSnapshot{
+			Provider:     ProviderNMI,
+			FetchedAt:    now,
+			Capabilities: Capabilities{Subscriptions: true, Transactions: true},
+			Subscriptions: []RemoteSubscription{{
+				RailSubscriptionID: "sched_unpaid",
+				Status:             SubscriptionStatusActive,
+				NextBillingAt:      &futureNext,
+				StartedAt:          &pastStart,
+				IntervalDays:       30,
+			}},
+			Transactions: []RemoteTransaction{
+				{TransactionID: "tx_ok", SubscriptionID: "sched_unpaid", Type: TransactionTypeSale, Success: true, OccurredAt: lastPaid},
+				{TransactionID: "tx_fail", SubscriptionID: "sched_unpaid", Type: TransactionTypeDecline, Success: false, OccurredAt: declinedAt},
+			},
+		}
+		d := Decide(sub, EvidenceBundle{Snapshot: snap}, now, DefaultDunningWindow)
+		if d.Kind != TransitionResume || d.Reason != "first_read_unpaid" {
+			t.Fatalf("got %s (%s), want TransitionResume (first_read_unpaid)", d.Kind, d.Reason)
+		}
+		if d.NewPeriodStart == nil || !d.NewPeriodStart.Equal(lastPaid) {
+			t.Fatalf("NewPeriodStart = %v, want %v", d.NewPeriodStart, lastPaid)
+		}
+		if d.ResumeDue == nil || !d.ResumeDue.After(*d.NewPeriodStart) {
+			t.Fatalf("ResumeDue = %v must be after NewPeriodStart %v", d.ResumeDue, d.NewPeriodStart)
+		}
+	})
 }

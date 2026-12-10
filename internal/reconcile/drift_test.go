@@ -116,6 +116,12 @@ func TestProviderEndedAutoConvergeable(t *testing.T) {
 		ProviderStatus:     ProviderSchedulePaused,
 		ProviderObservedAt: floor.Add(time.Hour),
 	}).AutoConvergeable(floor), "paused schedule must not auto-converge")
+
+	require.False(t, (ProviderEndedDrift{
+		ProviderStatus:     ProviderScheduleCanceled,
+		CancelAtPeriodEnd:  true,
+		ProviderObservedAt: floor.Add(time.Hour),
+	}).AutoConvergeable(floor), "already scheduled cancel_at_period_end must not auto-end early")
 }
 
 func TestEvaluateTermsMismatchRow(t *testing.T) {

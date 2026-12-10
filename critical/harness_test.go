@@ -58,6 +58,9 @@ type world struct {
 	// limits changes the destructive-action limits of every engine the world
 	// starts, so a scenario trips or clears a hold in a few actions.
 	limits func(*destructive.Limits)
+	// skipInvariants disables automatic end-of-test DB invariant checks for
+	// fault-injection scenarios that intentionally leave malformed rows behind.
+	skipInvariants bool
 }
 
 // criticalSchema is a fresh schema name short enough for its River schema,
@@ -164,6 +167,11 @@ func newWorld(t *testing.T, configure ...func(*world)) *world {
 	w.engine, err = embedded.New(t.Context(), w.cfg, w.deps)
 	require.NoError(t, err)
 	w.applyAllowances()
+	t.Cleanup(func() {
+		if !t.Failed() && !w.skipInvariants {
+			assertWorldInvariants(t, w)
+		}
+	})
 	t.Cleanup(func() { require.NoError(t, w.engine.Close(context.Background())) })
 	w.alpha, err = declaredMerchant(w.engine, "alpha")
 	require.NoError(t, err)
@@ -402,6 +410,83 @@ func criticalClickHouse(t *testing.T, database string) driver.Conn {
 
 // withoutEventStore runs the world without ClickHouse: usage is off.
 func withoutEventStore(w *world) { w.deps.ClickHouse = nil }
+
+// withoutWorldInvariants disables newWorld's automatic end-of-test DB invariant
+// check for scenarios that intentionally seed malformed rows.
+func withoutWorldInvariants(w *world) { w.skipInvariants = true }
+
+// assertWorldInvariants checks universal database invariants that must hold
+// across every passing scenario: no duplicate open incident items across
+// incidents, and no impossible date ordering on non-deleted subscriptions.
+func assertWorldInvariants(t *testing.T, w *world) {
+	t.Helper()
+	if w == nil || w.pool == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	// 1. Zero duplicate open incident items across different incidents.
+	itemsTable := pgx.Identifier{w.schema, "incident_items"}.Sanitize()
+	rows, err := w.pool.Query(ctx, `
+		SELECT COALESCE(merchant_id::text, '<deployment>'), type, key, count(DISTINCT incident_id)
+		FROM `+itemsTable+`
+		WHERE cleared_at IS NULL
+		GROUP BY merchant_id, type, key
+		HAVING count(DISTINCT incident_id) > 1
+		ORDER BY 1, 2, 3
+		LIMIT 20`)
+	require.NoError(t, err, "world invariant query: duplicate open incident items")
+	var dupItems []string
+	for rows.Next() {
+		var mid, typ, key string
+		var n int64
+		require.NoError(t, rows.Scan(&mid, &typ, &key, &n))
+		dupItems = append(dupItems, fmt.Sprintf("merchant=%s type=%s key=%s open_incidents=%d", mid, typ, key, n))
+	}
+	require.NoError(t, rows.Err())
+	rows.Close()
+	require.Empty(t, dupItems, "world invariant violated: duplicate open incident items across different incidents")
+
+	// 2. Zero impossible subscription date ordering on non-deleted subscriptions.
+	maxNow := time.Now().UTC()
+	if w.clock != nil {
+		if clk := w.clock.Now().UTC(); clk.After(maxNow) {
+			maxNow = clk
+		}
+	}
+	futureCutoff := maxNow.Add(5 * time.Minute)
+	subsTable := pgx.Identifier{w.schema, "subscriptions"}.Sanitize()
+	subRows, err := w.pool.Query(ctx, `
+		SELECT merchant_id::text, id::text, started_at, ended_at
+		FROM `+subsTable+`
+		WHERE deleted_at IS NULL
+		  AND started_at IS NOT NULL
+		  AND (
+			(ended_at IS NOT NULL AND ended_at < started_at)
+			OR started_at > $1
+		  )
+		ORDER BY merchant_id, id
+		LIMIT 20`, futureCutoff)
+	require.NoError(t, err, "world invariant query: subscription date ordering")
+	var badSubs []string
+	for subRows.Next() {
+		var mid, subID string
+		var startedAt time.Time
+		var endedAt *time.Time
+		require.NoError(t, subRows.Scan(&mid, &subID, &startedAt, &endedAt))
+		if endedAt != nil && endedAt.Before(startedAt) {
+			badSubs = append(badSubs, fmt.Sprintf("merchant=%s subscription=%s ended_at(%s) < started_at(%s)",
+				mid, subID, endedAt.UTC().Format(time.RFC3339), startedAt.UTC().Format(time.RFC3339)))
+		} else {
+			badSubs = append(badSubs, fmt.Sprintf("merchant=%s subscription=%s future started_at(%s) > cutoff(%s)",
+				mid, subID, startedAt.UTC().Format(time.RFC3339), futureCutoff.Format(time.RFC3339)))
+		}
+	}
+	require.NoError(t, subRows.Err())
+	subRows.Close()
+	require.Empty(t, badSubs, "world invariant violated: non-deleted subscriptions with impossible dates")
+}
 
 // declaredMerchant is the handle of the merchant engine declares under slug.
 func declaredMerchant(engine *embedded.Engine, slug string) (*openrails.Client, error) {

@@ -50,6 +50,9 @@ func selectScheduleAttempts(txns []RemoteTransaction, hasPeriodEnd bool, cutoff 
 		if t.TransactionID == "" || t.OccurredAt.IsZero() || !chargeAttempt(t.Type) {
 			continue
 		}
+		if t.ObservedBill != nil && t.ObservedBill.Kind != "" && t.ObservedBill.Kind != "renewal" {
+			continue
+		}
 		placed := isPlacedRenewal(t)
 		historical := !placed && (isHistoricalRenewal(t) || t.HistoricalRenewalDecline)
 		switch {
@@ -63,10 +66,10 @@ func selectScheduleAttempts(txns []RemoteTransaction, hasPeriodEnd bool, cutoff 
 				charges = append(charges, t)
 			}
 		case !t.Success:
-			// For unverified subscriptions with no known period end yet (Phase 1
-			// deferred bootstrap), record declined attempts so Phase 2a hot-window
-			// settlement can detect unpaid renewals without turning unplaced
-			// initial charges into synthetic rebill attempts.
+			// For unverified or ended subscriptions with no known period end,
+			// record declined attempts so renewal settlement and payment health
+			// see unpaid renewals without turning unplaced initial charges into
+			// synthetic rebill attempts.
 			charges = append(charges, t)
 		}
 	}
@@ -104,9 +107,6 @@ func recordScheduleAttempts(ctx context.Context, q *gen.Queries, sub *models.Sub
 		return nil
 	}
 	hasPeriodEnd := sub.CurrentPeriodEndsAt != nil
-	if !hasPeriodEnd && sub.Status == models.StatusEnded {
-		return nil
-	}
 	var due, anchor, cutoff time.Time
 	steps := 0
 	if hasPeriodEnd {
@@ -135,7 +135,7 @@ func recordScheduleAttempts(ctx context.Context, q *gen.Queries, sub *models.Sub
 		}
 		if hasPeriodEnd {
 			cycleAnchor = due
-		} else if termHours > 0 || termMonths > 0 {
+		} else {
 			termsRows, err := q.ListSubscriptionTerms(ctx, gen.ListSubscriptionTermsParams{
 				MerchantID:      sub.MerchantID,
 				SubscriptionIds: []uuid.UUID{sub.ID},
@@ -143,8 +143,16 @@ func recordScheduleAttempts(ctx context.Context, q *gen.Queries, sub *models.Sub
 			if err != nil {
 				return err
 			}
-			if len(termsRows) > 0 && !termsRows[0].FromDueAt.IsZero() {
-				cycleAnchor = termsRows[0].FromDueAt.UTC()
+			if len(termsRows) > 0 {
+				if termHours == 0 && termMonths == 0 {
+					termHours, termMonths = int(termsRows[0].CadenceHours), int(termsRows[0].CadenceMonths)
+				}
+				if !termsRows[0].FromDueAt.IsZero() {
+					cycleAnchor = termsRows[0].FromDueAt.UTC()
+				}
+			}
+			if cycleAnchor.IsZero() && sub.StartedAt != nil && !sub.StartedAt.IsZero() && (termHours > 0 || termMonths > 0) {
+				cycleAnchor = sub.StartedAt.UTC()
 			}
 		}
 	}

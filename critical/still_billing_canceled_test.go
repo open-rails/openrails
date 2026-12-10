@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/nmimock"
+	"github.com/open-rails/openrails/internal/reconcile/converge"
 	"github.com/open-rails/openrails/internal/reconcile/recommend"
 )
 
@@ -1120,5 +1121,181 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 
 		// Prior incident must be resolved, not left open as a swapped twin.
 		require.Empty(t, incidentsOf(t, c.a.alpha, incidents.DriftDuplicateBilling, stillBillingSubjectPrefix+newSub.UUID().String(), ""))
+	})
+
+	t.Run("OR-J15-S327/staged-nmi-catchup-preserves-start-date-card-brand-and-idempotent-drift", func(t *testing.T) {
+		c := newClaimWorld(t)
+		price19, _ := newMonthlyNMIPrices(t, c)
+		psp := nmiPSPID(t, c)
+		mid := c.a.alpha.MerchantID()
+		pspUUID := psp.UUID()
+
+		// Stage 1: Import:
+		//  - Customer 1 with a delayed-start active NMI subscription whose
+		//    NMI start_date is 25 days in the future (+ delayed_condition=active)
+		//    while its real historical started_at is ~5 days ago.
+		//  - Customer 2 whose local subscription is active while its NMI
+		//    schedule is absent (unheld at NMI).
+		//  - An unlinked active NMI schedule on a vault with no local customer.
+		delayedCust := billing.CustomerID(uuid.New())
+		delayedVault := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+		delayedNext := c.now.Add(25 * claimDay).UTC().Truncate(24 * time.Hour)
+		delayedStart := delayedNext.AddDate(0, -1, 0)
+		delayedSched := c.p.core.AddSchedule(nmimock.Schedule{
+			Vault: delayedVault, Plan: "monthly-19", Amount: "19.00", Months: 1,
+			Created: delayedNext, NextBilling: delayedNext, Order: "staged-delayed-" + delayedVault,
+		})
+
+		absentCust := billing.CustomerID(uuid.New())
+		absentStart := c.now.Add(-40 * claimDay)
+		absentSched := "rsub-staged-absent-1"
+
+		unlinkedVault := c.p.core.AddVault(nmimock.Card{Brand: "mastercard", Last4: "8888"})
+		unlinkedSched := c.p.core.AddSchedule(nmimock.Schedule{
+			Vault: unlinkedVault, Plan: "monthly-19", Amount: "19.00", Months: 1,
+			Created: c.now.Add(-35 * claimDay), NextBilling: c.now.Add(20 * claimDay), Order: "staged-unlinked-" + unlinkedVault,
+		})
+
+		res := c.post(t, billing.DeclaredBilling{
+			Customers: []billing.DeclaredCustomer{
+				{Customer: delayedCust},
+				{Customer: absentCust},
+			},
+			PaymentMethods: []billing.DeclaredPaymentMethod{
+				{SourceID: "pm-staged-delayed", Customer: delayedCust, Rail: "nmi", RailCustomerRef: delayedVault},
+			},
+			Subscriptions: []billing.DeclaredSubscription{
+				{
+					SourceID: "staged-delayed", Customer: delayedCust, Price: price19,
+					Rail: "nmi", RailSubscriptionID: delayedSched, StartedAt: &delayedStart,
+				},
+				{
+					SourceID: "staged-absent", Customer: absentCust, Price: price19,
+					Rail: "nmi", RailSubscriptionID: absentSched, StartedAt: &absentStart,
+				},
+			},
+		})
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		assertWorldInvariants(t, c.a.world)
+
+		delayedSub := subIDBySchedule(t, c, delayedSched)
+		absentSub := subIDBySchedule(t, c, absentSched)
+
+		// Stage 2: Run roster/reads + customer & merchant-wide drift converge.
+		require.NoError(t, c.p.persist(t.Context()))
+		verifier := worldVerifier(c.a.world)
+		drainReads(t, verifier, mid, pspUUID)
+
+		fleet := quietFleet(t, c.a.world)
+		convergeCustomers := func() {
+			t.Helper()
+			_, err := fleet.Insert(t.Context(), jobargs.CustomerConvergeArgs{MerchantID: mid.UUID(), CustomerID: delayedCust.UUID()}, nil)
+			require.NoError(t, err)
+			_, err = fleet.Insert(t.Context(), jobargs.CustomerConvergeArgs{MerchantID: mid.UUID(), CustomerID: absentCust.UUID()}, nil)
+			require.NoError(t, err)
+			settle(t, fleet, "openrails.customer_converge")
+		}
+		rt := internalengine.Graph(c.a.engine).Runtime
+		observeDrift := func() {
+			t.Helper()
+			require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), mid), func(ctx context.Context) error {
+				_, err := converge.NewConvergeEngine(rt.DB, c.a.clock).ObserveStillBilling(ctx, mid)
+				return err
+			}))
+		}
+		convergeCustomers()
+		observeDrift()
+
+		// Delayed-start subscription keeps its real historical started_at,
+		// settles current_period_ends_at to next_billing_date, and clears psp_reads.
+		delayedRow := c.stored(t, claimed{schedule: delayedSched})
+		require.Equal(t, string(billing.SubscriptionActive), delayedRow.Status)
+		require.NotNil(t, delayedRow.Started)
+		sameInstant(t, delayedStart, *delayedRow.Started)
+		require.NotNil(t, delayedRow.PeriodEnd)
+		sameInstant(t, delayedNext, *delayedRow.PeriodEnd)
+		require.Zero(t, c.count(t, "psp_reads", "subscription_id = $2", delayedSub.UUID()), "delayed-start schedule clears psp_reads")
+
+		var mirroredStart *time.Time
+		require.NoError(t, c.a.pool.QueryRow(t.Context(),
+			"SELECT started_at FROM "+pgx.Identifier{c.a.schema, "provider_schedules"}.Sanitize()+
+				" WHERE merchant_id = $1 AND psp_id = $2 AND rail_subscription_id = $3",
+			mid.UUID(), pspUUID, delayedSched).Scan(&mirroredStart))
+		require.Nil(t, mirroredStart, "future NMI start_date must not populate provider_schedules.started_at")
+
+		// drift.provider_ended and drift.unlinked_schedule are surfaced cleanly.
+		providerEnded := incidentsOf(t, c.a.alpha, incidents.DriftProviderEnded, "subscription:"+absentSub.UUID().String(), "")
+		require.Len(t, providerEnded, 1, "locally active subscription absent at NMI surfaces drift.provider_ended")
+		require.Equal(t, string(billing.SubscriptionActive), c.stored(t, claimed{schedule: absentSched}).Status)
+
+		unlinked := incidentsOf(t, c.a.alpha, incidents.DriftUnlinkedSchedule, unlinkedSched, "")
+		require.Len(t, unlinked, 1, "unlinked live NMI schedule surfaces drift.unlinked_schedule")
+		assertWorldInvariants(t, c.a.world)
+
+		// Stage 3: Add a recent settled NMI renewal charge (Visa 4242) + refund,
+		// run history + converge, and verify card_brand, refund linking, and
+		// 100% idempotency on a second converge pass.
+		chargeAt := c.now.Add(-2 * claimDay)
+		sale := c.p.core.AddScheduleSale(delayedSched, chargeAt)
+		c.p.core.Settle(sale.TransactionID)
+		refundTxnID := c.p.core.Refund(sale.TransactionID, 1900)
+		c.a.clock.Advance(2 * time.Second)
+		require.NoError(t, c.p.persist(t.Context()))
+
+		readHistory(t, verifier, mid, pspUUID)
+		convergeCustomers()
+		observeDrift()
+
+		paymentsTable := pgx.Identifier{c.a.schema, "payments"}.Sanitize()
+		var chargePayID uuid.UUID
+		var chargeBrand, chargeLast4 *string
+		var chargeSubID *uuid.UUID
+		require.NoError(t, c.a.pool.QueryRow(t.Context(),
+			"SELECT id, card_brand, card_last4, subscription_id FROM "+paymentsTable+
+				" WHERE merchant_id = $1 AND transaction_id = $2",
+			mid.UUID(), sale.TransactionID).Scan(&chargePayID, &chargeBrand, &chargeLast4, &chargeSubID))
+		require.Equal(t, "visa", models.DerefStr(chargeBrand), "billing.payments.card_brand populated from NMI transaction")
+		require.Equal(t, "4242", models.DerefStr(chargeLast4))
+		require.NotNil(t, chargeSubID)
+		require.Equal(t, delayedSub.UUID(), *chargeSubID)
+
+		var revKind, revStatus, revBrand, revLast4 *string
+		var refundedPayID *uuid.UUID
+		require.NoError(t, c.a.pool.QueryRow(t.Context(),
+			"SELECT reversal_kind, status, refunded_payment_id, card_brand, card_last4 FROM "+paymentsTable+
+				" WHERE merchant_id = $1 AND transaction_id = $2",
+			mid.UUID(), refundTxnID).Scan(&revKind, &revStatus, &refundedPayID, &revBrand, &revLast4))
+		require.Equal(t, "refund", models.DerefStr(revKind))
+		require.Equal(t, "succeeded", models.DerefStr(revStatus))
+		require.NotNil(t, refundedPayID)
+		require.Equal(t, chargePayID, *refundedPayID, "refund row links to its original renewal charge")
+		require.Equal(t, "visa", models.DerefStr(revBrand))
+		require.Equal(t, "4242", models.DerefStr(revLast4))
+
+		// Delayed-start started_at remains untouched after history backfill.
+		delayedAfter := c.stored(t, claimed{schedule: delayedSched})
+		require.NotNil(t, delayedAfter.Started)
+		sameInstant(t, delayedStart, *delayedAfter.Started)
+
+		// Second converge pass is 100% idempotent: zero new incidents, zero
+		// duplicate open incident items, and all world invariants hold.
+		snapshotOpenIncidents := func() map[billing.IncidentID]string {
+			t.Helper()
+			page, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), c.a.alpha, "ListIncidents", billing.IncidentListParams{Status: billing.IncidentOpen})
+			require.NoError(t, err)
+			out := make(map[billing.IncidentID]string, len(page.Items))
+			for _, inc := range page.Items {
+				out[inc.ID] = inc.Type + ":" + inc.Subject
+			}
+			return out
+		}
+		openBefore := snapshotOpenIncidents()
+		convergeCustomers()
+		observeDrift()
+		openAfter := snapshotOpenIncidents()
+		require.Equal(t, openBefore, openAfter, "second converge pass must be 100% idempotent")
+		require.Len(t, incidentsOf(t, c.a.alpha, incidents.DriftProviderEnded, "subscription:"+absentSub.UUID().String(), ""), 1)
+		require.Len(t, incidentsOf(t, c.a.alpha, incidents.DriftUnlinkedSchedule, unlinkedSched, ""), 1)
+		assertWorldInvariants(t, c.a.world)
 	})
 }

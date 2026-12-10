@@ -13,6 +13,8 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
+	"github.com/open-rails/openrails/internal/modules/payments"
+	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
@@ -47,7 +49,10 @@ func recordCustomerPayment(ctx context.Context, database *db.DB, merchantID, psp
 			return err
 		}
 		rail := string(models.RailNMI)
-		if _, err := q.GetPaymentByPSPTransactionID(ctx, gen.GetPaymentByPSPTransactionIDParams{MerchantID: merchantID, PspID: &psp, Channel: string(models.ChannelRail), Rail: &rail, TransactionID: transactionID}); err == nil {
+		if existing, err := q.GetPaymentByPSPTransactionID(ctx, gen.GetPaymentByPSPTransactionIDParams{MerchantID: merchantID, PspID: &psp, Channel: string(models.ChannelRail), Rail: &rail, TransactionID: transactionID}); err == nil {
+			if !at.Before(now.Add(-retention.PaymentAttempts)) {
+				return recordCustomerPaymentAttempt(ctx, q, merchantID, psp, customer, transactionID, sale, amount, currency, at, existing.InvoiceID, &existing.ID, existing.PaymentMethodID)
+			}
 			return nil
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return err
@@ -60,15 +65,79 @@ func recordCustomerPayment(ctx context.Context, database *db.DB, merchantID, psp
 		if err != nil {
 			return err
 		}
-		_, err = observed.Record(ctx, d, observed.Bill{
+		payment := &gen.BillingPayment{
+			CustomerID:    customer,
+			Channel:       string(models.ChannelRail),
+			Rail:          new(string(models.RailNMI)),
+			TransactionID: transactionID,
+			Amount:        amount,
+			Currency:      currency,
+			OccurredAt:    at,
+			CreatedAt:     at,
+			Metadata:      meta,
+		}
+		stampPaymentCard(payment, sale.Answer)
+		if sale.CustomerRef != "" {
+			cards, err := q.ListCustomerCardsByRailCustomerRef(ctx, gen.ListCustomerCardsByRailCustomerRefParams{
+				MerchantID: merchantID, PspID: psp, CustomerID: customer, RailCustomerRef: sale.CustomerRef,
+			})
+			if err != nil {
+				return err
+			}
+			if len(cards) == 1 {
+				payment.PaymentMethodID = &cards[0]
+				if err := fillPaymentCardFromMethod(ctx, q, merchantID, payment); err != nil {
+					return err
+				}
+			}
+		}
+		res, err := observed.Record(ctx, d, observed.Bill{
 			PSPID: psp, CustomerID: customer, Owner: observed.OwnerProvider, Kind: "purchase",
 			SourceKind: customerPaymentSource, SourceKey: transactionID, ProviderReference: transactionID,
 			Currency: currency, Total: amount, DueAt: at,
-			Lines: []observed.Line{{Description: "Historical payment", Source: customerPaymentSource, UnitAmount: amount, Amount: amount}},
-			Payment: &gen.BillingPayment{CustomerID: customer, Channel: string(models.ChannelRail), Rail: new(string(models.RailNMI)),
-				TransactionID: transactionID, Amount: amount, Currency: currency, OccurredAt: at, CreatedAt: at, Metadata: meta},
+			Lines:   []observed.Line{{Description: "Historical payment", Source: customerPaymentSource, UnitAmount: amount, Amount: amount}},
+			Payment: payment,
 			Settled: true, SettlementSource: "cash",
 		}, now)
-		return err
+		if err != nil {
+			return err
+		}
+		if !at.Before(now.Add(-retention.PaymentAttempts)) {
+			var payID, pmID *uuid.UUID
+			if res.Payment != nil {
+				payID, pmID = &res.Payment.ID, res.Payment.PaymentMethodID
+			}
+			return recordCustomerPaymentAttempt(ctx, q, merchantID, psp, customer, transactionID, sale, amount, currency, at, &res.Invoice.ID, payID, pmID)
+		}
+		return nil
+	})
+}
+
+func recordCustomerPaymentAttempt(ctx context.Context, q *gen.Queries, merchantID, psp, customer uuid.UUID, transactionID string, sale *RemoteTransaction, amount int64, currency string, at time.Time, invoiceID, paymentID, paymentMethodID *uuid.UUID) error {
+	if transactionID == "" || at.IsZero() {
+		return nil
+	}
+	if amount < 0 {
+		amount = 0
+	}
+	return payments.RecordAttempt(ctx, q, payments.Attempt{
+		MerchantID:       merchantID,
+		CustomerID:       customer,
+		PSPID:            psp,
+		Rail:             string(models.RailNMI),
+		Kind:             payments.AttemptKindInitial,
+		Owner:            payments.OwnerNone,
+		NewCard:          true,
+		ProviderSchedule: true,
+		ObservedVia:      payments.ObservedFrom(ctx, "pull"),
+		Approved:         true,
+		Answer:           sale.Evidence(string(models.RailNMI)),
+		TransactionID:    transactionID,
+		Amount:           amount,
+		Currency:         currency,
+		At:               at,
+		InvoiceID:        invoiceID,
+		PaymentID:        paymentID,
+		PaymentMethodID:  paymentMethodID,
 	})
 }

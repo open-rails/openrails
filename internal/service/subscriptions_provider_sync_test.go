@@ -196,4 +196,63 @@ func TestDeriveProviderScheduleSync(t *testing.T) {
 		require.Equal(t, billing.ProviderScheduleSyncVerified, got.SyncStatus)
 		require.Equal(t, "canceled", got.Status)
 	})
+
+	t.Run("live subscription with canceled absent or paused provider schedule is unverified", func(t *testing.T) {
+		for _, schedStatus := range []string{"canceled", "absent", "paused"} {
+			for _, subStatus := range []billing.SubscriptionStatus{billing.SubscriptionActive, billing.SubscriptionPastDue} {
+				got := deriveProviderScheduleSync(gen.ListSubscriptionProviderSyncStateRow{
+					SubscriptionID:            uuid.New(),
+					CollectionPolicy:          string(billing.CollectionPolicyNMISchedule),
+					SubscriptionStatus:        string(subStatus),
+					ProviderReadAt:            timePtr(tBefore),
+					CurrentPeriodEndsAt:       timePtr(tFuture),
+					ScheduleStatus:            strPtr(schedStatus),
+					ScheduleObservedAt:        timePtr(tBefore),
+					ScheduleObservationSource: strPtr("probe"),
+				}, now)
+				require.NotNil(t, got)
+				require.Equal(t, billing.ProviderScheduleSyncUnverified, got.SyncStatus, "live %s vs provider %s must be unverified", subStatus, schedStatus)
+				require.Equal(t, schedStatus, got.Status)
+			}
+		}
+	})
+
+	t.Run("ended subscription with live or paused provider schedule is unverified", func(t *testing.T) {
+		for _, schedStatus := range []string{"active", "past_due", "paused"} {
+			got := deriveProviderScheduleSync(gen.ListSubscriptionProviderSyncStateRow{
+				SubscriptionID:            uuid.New(),
+				CollectionPolicy:          string(billing.CollectionPolicyNMISchedule),
+				SubscriptionStatus:        string(billing.SubscriptionEnded),
+				ProviderReadAt:            timePtr(tBefore),
+				CurrentPeriodEndsAt:       timePtr(tPastEnd),
+				ScheduleStatus:            strPtr(schedStatus),
+				ScheduleObservedAt:        timePtr(tBefore),
+				ScheduleObservationSource: strPtr("roster"),
+			}, now)
+			require.NotNil(t, got)
+			require.Equal(t, billing.ProviderScheduleSyncUnverified, got.SyncStatus, "ended vs provider %s must be unverified", schedStatus)
+			require.Equal(t, schedStatus, got.Status)
+		}
+	})
+
+	t.Run("historical ended subscription never observed without pending read omits provider_schedule", func(t *testing.T) {
+		got := deriveProviderScheduleSync(gen.ListSubscriptionProviderSyncStateRow{
+			SubscriptionID:     uuid.New(),
+			CollectionPolicy:   string(billing.CollectionPolicyNMISchedule),
+			SubscriptionStatus: string(billing.SubscriptionEnded),
+			PspStale:           true,
+		}, now)
+		require.Nil(t, got)
+	})
+
+	t.Run("ended subscription awaiting pending read stays unconfirmed", func(t *testing.T) {
+		got := deriveProviderScheduleSync(gen.ListSubscriptionProviderSyncStateRow{
+			SubscriptionID:     uuid.New(),
+			CollectionPolicy:   string(billing.CollectionPolicyNMISchedule),
+			SubscriptionStatus: string(billing.SubscriptionEnded),
+			ReadReasons:        []string{"import"},
+		}, now)
+		require.NotNil(t, got)
+		require.Equal(t, billing.ProviderScheduleSyncUnconfirmed, got.SyncStatus)
+	})
 }
