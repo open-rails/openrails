@@ -648,6 +648,37 @@ func TestWebhookCalculatorSigningAndErrors(t *testing.T) {
 		})
 		require.Error(t, err)
 	})
+
+	t.Run("reuses a single shared transport across calculators", func(t *testing.T) {
+		c1, err := NewWebhookCalculator(billing.ShippingWebhookConfig{
+			URL:            "https://shipping-a.example.com/quote",
+			SigningSecret:  secret,
+			TimeoutSeconds: 3,
+		})
+		require.NoError(t, err)
+		c2, err := NewWebhookCalculator(billing.ShippingWebhookConfig{
+			URL:            "https://shipping-b.example.com/quote",
+			SigningSecret:  secret,
+			TimeoutSeconds: 9,
+		})
+		require.NoError(t, err)
+
+		tr1, ok := c1.client.Transport.(*http.Transport)
+		require.True(t, ok, "expected *http.Transport")
+		tr2, ok := c2.client.Transport.(*http.Transport)
+		require.True(t, ok, "expected *http.Transport")
+		require.Same(t, tr1, tr2, "webhook calculators must share one *http.Transport")
+		require.Equal(t, 3*time.Second, c1.client.Timeout)
+		require.Equal(t, 9*time.Second, c2.client.Timeout)
+
+		custom := &http.Client{Timeout: 4 * time.Second}
+		c3, err := NewWebhookCalculator(billing.ShippingWebhookConfig{
+			URL:           "https://shipping-c.example.com/quote",
+			SigningSecret: secret,
+		}, WithWebhookHTTPClient(custom))
+		require.NoError(t, err)
+		require.Same(t, custom, c3.client)
+	})
 }
 
 type routerTestDriver struct {

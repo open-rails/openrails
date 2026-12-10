@@ -1,6 +1,7 @@
 package admissionstate
 
 import (
+	"container/heap"
 	"math"
 	"slices"
 	"sync"
@@ -9,23 +10,43 @@ import (
 	"github.com/google/uuid"
 )
 
+const (
+	// maxMemoryCustomers and maxMemoryStreams cap the in-memory fallback so
+	// high-cardinality traffic or rotating gate stream UUIDs cannot grow RAM
+	// unboundedly without Redis (matching abusestate's 100k cap).
+	maxMemoryCustomers = 100_000
+	maxMemoryStreams   = 100_000
+)
+
 // memory is the store in one process: the scripts' semantics under one
 // lock, on the callers' clock. A customer's records go a day after their
-// last write.
+// last write, and a stream's index entry goes once its lease lapses.
 type memory struct {
-	mu        sync.Mutex
-	customers map[[2]uuid.UUID]*memCustomer
-	streams   map[[2]uuid.UUID]map[uuid.UUID]bool
-	ops       int
+	mu           sync.Mutex
+	maxCustomers int
+	maxStreams   int
+	customers    map[[2]uuid.UUID]*memCustomer
+	customerHeap memCustomerHeap
+	streams      map[[2]uuid.UUID]*memStream
+	streamHeap   memStreamHeap
 }
 
 type memCustomer struct {
+	key     [2]uuid.UUID
 	takes   map[string]memTake
 	holds   map[memHold]int64
 	leases  map[uuid.UUID]time.Time
 	rolling map[Throttle]map[int64]int64
 	rate    map[Throttle]memRate
 	written time.Time
+	index   int
+}
+
+type memStream struct {
+	key       [2]uuid.UUID
+	customers map[uuid.UUID]bool
+	expires   time.Time
+	index     int
 }
 
 // memTake is a recorded take: its result, instant and the counters it
@@ -57,35 +78,33 @@ type memHold struct {
 }
 
 func newMemory() *memory {
-	return &memory{customers: map[[2]uuid.UUID]*memCustomer{}, streams: map[[2]uuid.UUID]map[uuid.UUID]bool{}}
+	return newMemoryWithLimits(maxMemoryCustomers, maxMemoryStreams)
 }
 
-func (m *memory) customer(merchant, customer uuid.UUID, now time.Time, write bool) *memCustomer {
-	if m.ops++; m.ops%4096 == 0 {
-		for k, c := range m.customers {
-			if now.Sub(c.written) > idle {
-				delete(m.customers, k)
-			}
-		}
+func newMemoryWithLimits(maxCustomers, maxStreams int) *memory {
+	return &memory{
+		maxCustomers: maxCustomers,
+		maxStreams:   maxStreams,
+		customers:    map[[2]uuid.UUID]*memCustomer{},
+		streams:      map[[2]uuid.UUID]*memStream{},
 	}
-	k := [2]uuid.UUID{merchant, customer}
-	c := m.customers[k]
-	if c == nil && write {
-		c = &memCustomer{takes: map[string]memTake{}, holds: map[memHold]int64{}, leases: map[uuid.UUID]time.Time{}, rolling: map[Throttle]map[int64]int64{}, rate: map[Throttle]memRate{}}
-		m.customers[k] = c
-	}
-	if c != nil && write {
-		c.written = now
-	}
-	return c
 }
 
-func (m *memory) replace(merchant, stream uuid.UUID, now time.Time, holds []Hold) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	index := [2]uuid.UUID{merchant, stream}
-	for customer := range m.streams[index] {
-		if c := m.customer(merchant, customer, now, false); c != nil {
+func (m *memory) sweep(now time.Time) {
+	for len(m.streamHeap) > 0 && !m.streamHeap[0].expires.After(now) {
+		m.dropStream(heap.Pop(&m.streamHeap).(*memStream), now)
+	}
+	for len(m.customerHeap) > 0 && now.Sub(m.customerHeap[0].written) > idle {
+		c := heap.Pop(&m.customerHeap).(*memCustomer)
+		delete(m.customers, c.key)
+	}
+}
+
+func (m *memory) dropStream(st *memStream, now time.Time) {
+	delete(m.streams, st.key)
+	merchant, stream := st.key[0], st.key[1]
+	for customer := range st.customers {
+		if c := m.customers[[2]uuid.UUID{merchant, customer}]; c != nil {
 			for h := range c.holds {
 				if h.stream == stream || !c.leases[h.stream].After(now) {
 					delete(c.holds, h)
@@ -99,7 +118,57 @@ func (m *memory) replace(merchant, stream uuid.UUID, now time.Time, holds []Hold
 			}
 		}
 	}
-	delete(m.streams, index)
+}
+
+func (m *memory) customer(merchant, customer uuid.UUID, now time.Time, write bool) *memCustomer {
+	m.sweep(now)
+	k := [2]uuid.UUID{merchant, customer}
+	c := m.customers[k]
+	if c == nil && write {
+		for m.maxCustomers > 0 && len(m.customers) >= m.maxCustomers && len(m.customerHeap) > 0 {
+			evicted := heap.Pop(&m.customerHeap).(*memCustomer)
+			delete(m.customers, evicted.key)
+		}
+		c = &memCustomer{
+			key:     k,
+			takes:   map[string]memTake{},
+			holds:   map[memHold]int64{},
+			leases:  map[uuid.UUID]time.Time{},
+			rolling: map[Throttle]map[int64]int64{},
+			rate:    map[Throttle]memRate{},
+			written: now,
+		}
+		heap.Push(&m.customerHeap, c)
+		m.customers[k] = c
+		return c
+	}
+	if c != nil && write {
+		c.written = now
+		heap.Fix(&m.customerHeap, c.index)
+	}
+	return c
+}
+
+func (m *memory) replace(merchant, stream uuid.UUID, now time.Time, holds []Hold) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.sweep(now)
+	index := [2]uuid.UUID{merchant, stream}
+	if prev, ok := m.streams[index]; ok {
+		heap.Remove(&m.streamHeap, prev.index)
+		m.dropStream(prev, now)
+	}
+	if len(holds) == 0 {
+		return
+	}
+	for m.maxStreams > 0 && len(m.streams) >= m.maxStreams && len(m.streamHeap) > 0 {
+		m.dropStream(heap.Pop(&m.streamHeap).(*memStream), now)
+	}
+	st := &memStream{
+		key:       index,
+		customers: make(map[uuid.UUID]bool, len(holds)),
+		expires:   now.Add(Lease),
+	}
 	pruned := map[uuid.UUID]bool{}
 	for _, h := range holds {
 		c := m.customer(merchant, h.Customer, now, true)
@@ -117,12 +186,11 @@ func (m *memory) replace(merchant, stream uuid.UUID, now time.Time, holds []Hold
 			}
 		}
 		c.holds[memHold{HoldKey{h.Allowance, h.Unit}, stream}] = h.Amount
-		c.leases[stream] = now.Add(Lease)
-		if m.streams[index] == nil {
-			m.streams[index] = map[uuid.UUID]bool{}
-		}
-		m.streams[index][h.Customer] = true
+		c.leases[stream] = st.expires
+		st.customers[h.Customer] = true
 	}
+	heap.Push(&m.streamHeap, st)
+	m.streams[index] = st
 }
 
 func (m *memory) countBatch(now time.Time, reqs []CountRequest) {
@@ -312,4 +380,46 @@ func distinct(takes []Take, at time.Time, sign int64) []Count {
 		}
 	}
 	return out
+}
+
+type memCustomerHeap []*memCustomer
+
+func (h memCustomerHeap) Len() int           { return len(h) }
+func (h memCustomerHeap) Less(i, j int) bool { return h[i].written.Before(h[j].written) }
+func (h memCustomerHeap) Swap(i, j int) {
+	h[i], h[j] = h[j], h[i]
+	h[i].index, h[j].index = i, j
+}
+func (h *memCustomerHeap) Push(x any) {
+	c := x.(*memCustomer)
+	c.index = len(*h)
+	*h = append(*h, c)
+}
+func (h *memCustomerHeap) Pop() any {
+	old := *h
+	c := old[len(old)-1]
+	old[len(old)-1] = nil
+	*h = old[:len(old)-1]
+	return c
+}
+
+type memStreamHeap []*memStream
+
+func (h memStreamHeap) Len() int           { return len(h) }
+func (h memStreamHeap) Less(i, j int) bool { return h[i].expires.Before(h[j].expires) }
+func (h memStreamHeap) Swap(i, j int) {
+	h[i], h[j] = h[j], h[i]
+	h[i].index, h[j].index = i, j
+}
+func (h *memStreamHeap) Push(x any) {
+	s := x.(*memStream)
+	s.index = len(*h)
+	*h = append(*h, s)
+}
+func (h *memStreamHeap) Pop() any {
+	old := *h
+	s := old[len(old)-1]
+	old[len(old)-1] = nil
+	*h = old[:len(old)-1]
+	return s
 }

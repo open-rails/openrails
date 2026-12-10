@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync"
 
 	"github.com/google/uuid"
 
@@ -33,6 +34,9 @@ type NMIArmer struct {
 	// runtime's seams); otherwise a default factory is used.
 	Factory *NMIFactory
 	Log     *slog.Logger
+
+	defaultFactoryOnce sync.Once
+	defaultFactory     *NMIFactory
 }
 
 var _ NMIClientResolver = (*NMIArmer)(nil)
@@ -88,5 +92,8 @@ func (a *NMIArmer) factory() *NMIFactory {
 	if a.Factory != nil {
 		return a.Factory
 	}
-	return &NMIFactory{Log: a.Log}
+	a.defaultFactoryOnce.Do(func() {
+		a.defaultFactory = &NMIFactory{Log: a.Log}
+	})
+	return a.defaultFactory
 }

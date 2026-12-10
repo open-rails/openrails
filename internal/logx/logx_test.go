@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -86,4 +87,64 @@ func TestUnset(t *testing.T) {
 	if got := Unset(root); len(got) != 0 {
 		t.Fatalf("Unset = %v, want none", got)
 	}
+}
+
+func TestStatesBoundedLRU(t *testing.T) {
+	var s States
+	if !s.Changed("hot", "a") {
+		t.Fatal("first Changed for unseen key returned false")
+	}
+	if s.Changed("hot", "a") {
+		t.Fatal("repeated Changed with same state returned true")
+	}
+	if !s.Changed("hot", "b") {
+		t.Fatal("Changed with different state returned false")
+	}
+
+	// Insert well beyond maxStates while touching "hot" periodically; the map
+	// must never exceed maxStates and the hot key must stay resident.
+	for i := range maxStates * 2 {
+		if i%(maxStates/2) == 0 {
+			if s.Changed("hot", "b") {
+				t.Fatalf("hot steady-state key was prematurely evicted at i=%d", i)
+			}
+		}
+		s.Changed(i, "seen")
+	}
+	s.mu.Lock()
+	gotLen := len(s.m)
+	gotOrder := s.order.Len()
+	s.mu.Unlock()
+	if gotLen > maxStates || gotOrder > maxStates || gotLen != gotOrder {
+		t.Fatalf("States exceeded bound: map=%d list=%d max=%d", gotLen, gotOrder, maxStates)
+	}
+	if s.Changed("hot", "b") {
+		t.Fatal("hot key should still be retained after LRU eviction")
+	}
+	if !s.Clear("hot") || s.Clear("hot") {
+		t.Fatal("Clear should report true once and false thereafter")
+	}
+
+	// Concurrent safety under -race.
+	var wg sync.WaitGroup
+	for g := range 8 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := range 200 {
+				key := id*1000 + i
+				s.Changed(key, "s1")
+				s.Changed(key, "s2")
+				if i%3 == 0 {
+					s.Clear(key)
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+	s.mu.Lock()
+	if len(s.m) > maxStates || s.order.Len() != len(s.m) {
+		t.Fatalf("after concurrent writes: map=%d list=%d max=%d", len(s.m), s.order.Len(), maxStates)
+	}
+	s.mu.Unlock()
 }

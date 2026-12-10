@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/open-rails/openrails/billing"
@@ -38,8 +39,23 @@ type WebhookCalculator struct {
 // WebhookOption configures optional test/transport overrides on WebhookCalculator.
 type WebhookOption func(*WebhookCalculator)
 
+var (
+	webhookTransportOnce sync.Once
+	webhookTransport     *http.Transport
+)
+
+// sharedWebhookTransport returns the single SSRF-guarded transport shared by
+// shipping webhook calculators so per-quote PrecomputeExternalShipping calls
+// pool connections instead of leaking idle transports.
+func sharedWebhookTransport() *http.Transport {
+	webhookTransportOnce.Do(func() {
+		webhookTransport = config.EndpointPolicy.Transport(10 * time.Second)
+	})
+	return webhookTransport
+}
+
 // WithWebhookHTTPClient overrides the HTTP client used by WebhookCalculator
-// (defaults to config.EndpointPolicy.Client(timeout) with SSRF protection).
+// (defaults to a client using config.EndpointPolicy over a shared transport).
 func WithWebhookHTTPClient(client *http.Client) WebhookOption {
 	return func(w *WebhookCalculator) {
 		if client != nil {
@@ -69,13 +85,15 @@ func NewWebhookCalculator(cfg billing.ShippingWebhookConfig, opts ...WebhookOpti
 		url:           norm.URL,
 		signingSecret: norm.SigningSecret,
 		timeout:       timeout,
-		client:        config.EndpointPolicy.Client(timeout),
 		now:           time.Now, //openrails:clock default signing timestamp when no clock is supplied
 	}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(w)
 		}
+	}
+	if w.client == nil {
+		w.client = config.EndpointPolicy.ClientWithTransport(timeout, sharedWebhookTransport())
 	}
 	return w, nil
 }
