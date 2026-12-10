@@ -169,6 +169,9 @@ func (h *StripeCancelAdapter) classifyCancelWrite(ctx context.Context, intent ge
 	case status < 300:
 		return h.stopped(ctx, intent, psid, map[string]any{"rail_subscription_id": psid, "action": op})
 	case status == http.StatusNotFound && code == "resource_missing":
+		// Stripe has no such subscription: it ended, so it is not recorded
+		// as a period-end cancel. Any other 404 (a misrouted write) falls to
+		// permanent 4xx below and re-probes before failing terminally.
 		return h.stopped(ctx, intent, psid, map[string]any{"rail_subscription_id": psid, "action": op, "found": false})
 	case status == http.StatusTooManyRequests:
 		return intents.Retryable("stripe rate limited: " + msg)
