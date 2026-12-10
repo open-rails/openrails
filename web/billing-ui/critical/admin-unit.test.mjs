@@ -3404,6 +3404,7 @@ describe("Dashboard Forecast separation and forward horizon", () => {
 describe("PSP status labels, Takes new payments gate, and CCBill subaccounts", () => {
   it("computes Healthy / Webhooks off / Read-only / Not configured / Archived status and Takes new payments gate", async () => {
     const {
+      builtInVaultStatus,
       pspStatus,
       pspMissingReason,
       isReadOnlyPSP,
@@ -3446,6 +3447,7 @@ describe("PSP status labels, Takes new payments gate, and CCBill subaccounts", (
       revision: 2,
     }
     assert.deepEqual(pspStatus(healthyNmiOff), { label: "Webhooks off", tone: "held" })
+    assert.deepEqual(builtInVaultStatus(healthyNmiOff), { label: "Active", tone: "settled" })
     assert.deepEqual(missingPaymentCredentials(healthyNmiOff), [])
     assert.equal(takesNewPaymentsBlockedReason(healthyNmiOff), undefined)
     assert.ok(nmiTokenizationHint(healthyNmiOff)?.includes("Tokenization key not set"))
@@ -3535,6 +3537,18 @@ describe("PSP status labels, Takes new payments gate, and CCBill subaccounts", (
       reason: undefined,
       tone: "held",
     })
+    assert.deepEqual(builtInVaultStatus(nmiUnconfigured), {
+      label: "Not configured",
+      tone: "held",
+    })
+    assert.deepEqual(
+      builtInVaultStatus({ ...healthyNmiOff, archived: true, status: "archived" }),
+      { label: "Archived", tone: "muted" }
+    )
+    assert.deepEqual(
+      builtInVaultStatus({ ...healthyNmiOff, status: "credentials_rejected" }),
+      { label: "Credentials rejected", tone: "held" }
+    )
     assert.equal(pspMissingReason(nmiUnconfigured), "Security key not set")
     assert.equal(
       takesNewPaymentsBlockedReason(nmiUnconfigured),
@@ -3770,6 +3784,99 @@ describe("PSP status labels, Takes new payments gate, and CCBill subaccounts", (
       catch_up: { read: 100, total: 100, queued: 0, next_at: null, finishes_at: null },
     }
     assert.equal(connMod.readStatusText(healthyConn, healthyRead), "Up to date")
+
+    // Unified connectionState matches pspStatus ("Webhooks off" / "Healthy").
+    const mobiusWebhookOffConn = {
+      ...mobiusConn,
+      psp: {
+        ...mobiusConn.psp,
+        credentials: {
+          security_key: { configured: true, required: true, validated_at: null },
+          webhook_signing_secret: { configured: false, required: false, validated_at: null },
+        },
+      },
+    }
+    assert.deepEqual(connMod.connectionState(mobiusWebhookOffConn), {
+      label: "Webhooks off",
+      detail: "Webhook signing secret not set",
+      tone: "held",
+    })
+    assert.deepEqual(connMod.connectionState(baseConnection), {
+      label: "Healthy",
+      tone: "settled",
+    })
+
+    // Stalled / paused catch-up detection when finishes_at is null (done_recently === 0).
+    const nowMs = Date.parse("2026-12-10T12:00:00Z")
+    assert.equal(connMod.isCatchUpStalled(mobiusRead, nowMs), true)
+    assert.match(connMod.catchUpText(mobiusRead, nowMs), /stalled \(0 read in the last hour\)/)
+    const pausedRead = {
+      ...mobiusRead,
+      catch_up: { ...mobiusRead.catch_up, next_at: "2026-12-10T13:00:00Z" },
+    }
+    assert.equal(connMod.isCatchUpStalled(pausedRead, nowMs), false)
+    assert.match(connMod.catchUpText(pausedRead, nowMs), /paused until/)
+    assert.equal(connMod.isCatchUpStalled(healthyRead, nowMs), false)
+
+    // Invoice origin labels distinguish imported and provider-collected merchant invoices.
+    const invoicesMod = await ssr.ssrLoadModule("/src/admin/pages/invoices/index.tsx")
+    assert.equal(
+      invoicesMod.invoiceOriginLabel({
+        origin: "merchant",
+        source: { kind: "import_payment", key: "tx_1" },
+        collection_owner: "engine",
+      }),
+      "Imported"
+    )
+    assert.equal(
+      invoicesMod.invoiceOriginLabel({
+        origin: "merchant",
+        source: null,
+        collection_owner: "provider",
+      }),
+      "Provider"
+    )
+    assert.equal(
+      invoicesMod.invoiceOriginLabel({
+        origin: "merchant",
+        source: null,
+        collection_owner: "engine",
+      }),
+      "Created by you"
+    )
+    assert.equal(
+      invoicesMod.invoiceOriginLabel({
+        origin: "subscription",
+        source: null,
+        collection_owner: "provider",
+      }),
+      "Subscription"
+    )
+
+    // Incident triage breakdown separates needs_person from low-severity orphans and categories.
+    const incidentsModelMod = await ssr.ssrLoadModule("/src/admin/pages/incidents/model.ts")
+    const triage = incidentsModelMod.parseIncidentTriage({
+      columns: [
+        { name: "incident_type", type: "string" },
+        { name: "needs_person", type: "string" },
+        { name: "severity", type: "string" },
+        { name: "open_incidents", type: "number" },
+      ],
+      rows: [
+        ["orphan.unplaced", "false", "low", 48],
+        ["drift.duplicate_billing", "true", "high", 2],
+        ["hold.breaker", "true", "critical", 1],
+      ],
+    })
+    assert.equal(triage.total, 51)
+    assert.equal(triage.needsPerson, 3)
+    assert.equal(triage.repairing, 48)
+    assert.equal(triage.lowSeverityOrphans, 48)
+    assert.equal(triage.driftCount, 2)
+    assert.equal(
+      incidentsModelMod.openIncidentsSubtitle(triage),
+      "3 need a person · 48 low-sev orphans"
+    )
 
     // Dunning pause summaries surface pause state instead of stale next_retry_at.
     assert.equal(

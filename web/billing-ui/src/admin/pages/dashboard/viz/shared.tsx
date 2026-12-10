@@ -3,7 +3,7 @@
 import * as React from "react"
 import type { ComponentProps, CSSProperties } from "react"
 import { useQuery } from "@tanstack/react-query"
-import type { ListPage, PSP } from "#orck/wire"
+import type { ListPage, PSP, Product } from "#orck/wire"
 
 import {
   ChartTooltipContent,
@@ -11,7 +11,8 @@ import {
 } from "#orba/components/ui/chart"
 import type { MetricsResult } from "#orba/lib/api/metrics"
 import { useAdminServices } from "#orba/context"
-import { useMerchantConfig } from "#orba/lib/capabilities"
+import { useAccess, useMerchantConfig } from "#orba/lib/capabilities"
+import { formatSummaryAmount } from "#orba/lib/format"
 import { cn } from "#orba/lib/utils"
 
 import {
@@ -19,6 +20,7 @@ import {
   dimValueLabel,
   exactKey,
   formatMeasure,
+  formatPlanLabel,
   groupSeries,
   indexColumns,
   isProductDim,
@@ -54,11 +56,83 @@ export function usePSPKeys(enabled: boolean): (id: string) => string {
   return React.useCallback((id: string) => keys?.[id] ?? id, [keys])
 }
 
+const PLAN_DIMS = new Set(["plan", "from_plan", "to_plan"])
+
+function cadenceLabel(
+  months: number | null | undefined,
+  hours: number | null | undefined
+): string {
+  if (months === 1) return "Monthly"
+  if (months === 3) return "Quarterly"
+  if (months === 6) return "Semiannual"
+  if (months === 12) return "Annual"
+  if (months && months > 1) return `Every ${months} mo`
+  if (hours === 24) return "Daily"
+  if (hours === 168) return "Weekly"
+  if (hours && hours > 0) return `Every ${hours} hr`
+  return ""
+}
+
+function compactMoney(amount: string, currency: string): string {
+  const formatted = formatSummaryAmount(amount, currency)
+  return formatted.endsWith(".00") ? formatted.slice(0, -3) : formatted
+}
+
+function planLabelsByKey(page: { data: Product[] }): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const product of page.data) {
+    const prodName = product.display_name || formatPlanLabel(product.key)
+    const seen = new Map<string, number>()
+    const candidates: { fullKey: string; base: string; priceKey: string }[] = []
+    for (const price of product.prices ?? []) {
+      const fullKey = `${product.key}:${price.key}`
+      const cadence = cadenceLabel(
+        price.fixed?.billing_interval_months,
+        price.fixed?.billing_interval_hours
+      )
+      const amt =
+        price.fixed?.unit_amount && price.currency
+          ? compactMoney(price.fixed.unit_amount, price.currency)
+          : ""
+      const detail = [cadence, amt].filter(Boolean).join(" ")
+      const base = detail ? `${prodName} · ${detail}` : formatPlanLabel(fullKey)
+      seen.set(base, (seen.get(base) ?? 0) + 1)
+      candidates.push({ fullKey, base, priceKey: price.key })
+    }
+    for (const c of candidates) {
+      out[c.fullKey] =
+        (seen.get(c.base) ?? 0) > 1 ? formatPlanLabel(c.fullKey) : c.base
+    }
+  }
+  return out
+}
+
+// usePlanLabels resolves a plan dimension value ("product:price") to a friendly
+// catalog price label when catalog read access is available, falling back to a
+// humanized slug.
+export function usePlanLabels(enabled: boolean): (raw: string) => string {
+  const { adminQueries } = useAdminServices()
+  const access = useAccess()
+  const canReadCatalog =
+    access?.catalog === "read" || access?.catalog === "update"
+  const labels = useQuery({
+    ...adminQueries.allProducts(),
+    meta: undefined,
+    enabled: canReadCatalog && enabled,
+    select: planLabelsByKey,
+  }).data
+  return React.useCallback(
+    (raw: string) => labels?.[raw] ?? formatPlanLabel(raw),
+    [labels]
+  )
+}
+
 // useDimLabel resolves a dimension cell: product by name, PSP by key when
-// provided, or the standard human-readable label.
+// provided, plan via catalog/humanized label, or the standard human-readable label.
 export function useDimLabel(
   products?: ShownProduct[],
-  pspKey?: (id: string) => string
+  pspKey?: (id: string) => string,
+  planLabel?: (raw: string) => string
 ): DimLabel {
   return React.useCallback(
     (dim, value) =>
@@ -66,8 +140,10 @@ export function useDimLabel(
         ? productName(products, value)
         : dim === "psp" && pspKey && value
           ? pspKey(String(value))
-          : dimValueLabel(dim, value),
-    [products, pspKey]
+          : PLAN_DIMS.has(dim) && value
+            ? (planLabel ? planLabel(String(value)) : formatPlanLabel(String(value)))
+            : dimValueLabel(dim, value),
+    [products, pspKey, planLabel]
   )
 }
 

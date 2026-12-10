@@ -18,7 +18,9 @@ import {
   catchUpText,
   connectionState,
   dailyReadText,
+  formatVolumeAmount,
   hasReadProgress,
+  isCatchUpStalled,
   readStatusText,
 } from "./connections-model"
 
@@ -56,6 +58,14 @@ export function ConnectionsHealthTable({
   readsById,
   readsLoading,
   canUpdate,
+  canReadMetrics,
+  metricsError,
+  chargesError,
+  volumeError,
+  chargesLoading,
+  volumeLoading,
+  chargesByPSP,
+  volumeByPSP,
   now,
   onRead,
 }: {
@@ -66,67 +76,99 @@ export function ConnectionsHealthTable({
   readsById: Map<string, ProviderRead>
   readsLoading: boolean
   canUpdate: boolean
+  canReadMetrics: boolean
+  metricsError: unknown
+  chargesError: unknown
+  volumeError: unknown
+  chargesLoading: boolean
+  volumeLoading: boolean
+  chargesByPSP: Map<string, number>
+  volumeByPSP: Map<string, { currency: string; amount: string }[]>
   now: number
   onRead: (pspId: string) => void
 }) {
   return (
-    <div className="overflow-x-auto rounded-md border">
-      <Table>
-        <TableHeader>
-          <TableRow className="hover:bg-transparent">
-            {[
-              "Payment account",
-              "Connection",
-              "Webhooks",
-              "Provider reads",
-              "",
-            ].map((h, i) => (
-              <TableHead key={i} className="text-muted-foreground">
-                {h && h}
-              </TableHead>
-            ))}
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {error ? (
-            <TableRow>
-              <TableCell colSpan={5} className="text-destructive">
-                {errorText(error).text}
-              </TableCell>
+    <div className="flex flex-col gap-3">
+      {metricsError ? (
+        <div
+          role="alert"
+          className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive"
+        >
+          {errorText(metricsError).text}
+        </div>
+      ) : null}
+      {!canReadMetrics && (
+        <p className="text-xs text-muted-foreground">
+          30-day charge and volume metrics require metrics read access.
+        </p>
+      )}
+      <div className="overflow-x-auto rounded-md border">
+        <Table>
+          <TableHeader>
+            <TableRow className="hover:bg-transparent">
+              {[
+                "Payment account",
+                "Status",
+                "Webhooks",
+                "Provider reads",
+                "30d activity",
+                "",
+              ].map((h, i) => (
+                <TableHead key={i} className="text-muted-foreground">
+                  {h && h}
+                </TableHead>
+              ))}
             </TableRow>
-          ) : loading ? (
-            <TableSkeletonRows columns={5} name="connections" />
-          ) : !allConnections.length ? (
-            <TableRow>
-              <TableCell colSpan={5} className="text-muted-foreground">
-                No payment account yet: add one in Settings › Payment providers.
-              </TableCell>
-            </TableRow>
-          ) : !visibleConnections.length ? (
-            <TableRow>
-              <TableCell colSpan={5} className="text-muted-foreground">
-                No payment account matches this filter.
-              </TableCell>
-            </TableRow>
-          ) : (
-            visibleConnections.map((c) => {
-              const read = readsById.get(c.psp.id)
-              const canRead =
-                canUpdate && !c.psp.archived && Boolean(read?.readable)
-              return (
-                <ConnectionRow
-                  key={c.psp.id}
-                  connection={c}
-                  read={read}
-                  readsLoading={readsLoading}
-                  now={now}
-                  onRead={canRead ? () => onRead(c.psp.id) : undefined}
-                />
-              )
-            })
-          )}
-        </TableBody>
-      </Table>
+          </TableHeader>
+          <TableBody>
+            {error ? (
+              <TableRow>
+                <TableCell colSpan={6} className="text-destructive">
+                  {errorText(error).text}
+                </TableCell>
+              </TableRow>
+            ) : loading ? (
+              <TableSkeletonRows columns={6} name="connections" />
+            ) : !allConnections.length ? (
+              <TableRow>
+                <TableCell colSpan={6} className="text-muted-foreground">
+                  No payment account yet: add one in Settings › Payment
+                  providers.
+                </TableCell>
+              </TableRow>
+            ) : !visibleConnections.length ? (
+              <TableRow>
+                <TableCell colSpan={6} className="text-muted-foreground">
+                  No payment account matches this filter.
+                </TableCell>
+              </TableRow>
+            ) : (
+              visibleConnections.map((c) => {
+                const read = readsById.get(c.psp.id)
+                const canRead =
+                  canUpdate && !c.psp.archived && Boolean(read?.readable)
+                return (
+                  <ConnectionRow
+                    key={c.psp.id}
+                    connection={c}
+                    read={read}
+                    readsLoading={readsLoading}
+                    canReadMetrics={canReadMetrics}
+                    chargesError={chargesError}
+                    volumeError={volumeError}
+                    chargesLoading={chargesLoading}
+                    volumeLoading={volumeLoading}
+                    charges={chargesByPSP.get(c.psp.id) ?? 0}
+                    volumes={volumeByPSP.get(c.psp.id) ?? []}
+                    now={now}
+                    onRead={canRead ? () => onRead(c.psp.id) : undefined}
+                  />
+                )
+              })
+            )}
+          </TableBody>
+        </Table>
+      </div>
     </div>
   )
 }
@@ -135,12 +177,26 @@ function ConnectionRow({
   connection: c,
   read,
   readsLoading,
+  canReadMetrics,
+  chargesError,
+  volumeError,
+  chargesLoading,
+  volumeLoading,
+  charges,
+  volumes,
   now,
   onRead,
 }: {
   connection: Connection
   read?: ProviderRead
   readsLoading: boolean
+  canReadMetrics: boolean
+  chargesError: unknown
+  volumeError: unknown
+  chargesLoading: boolean
+  volumeLoading: boolean
+  charges: number
+  volumes: { currency: string; amount: string }[]
   now: number
   onRead?: () => void
 }) {
@@ -148,6 +204,8 @@ function ConnectionRow({
   const f = p.freshness
   const s = connectionState(c)
   const account = pspAccount(p)
+  const stalled = isCatchUpStalled(read, now)
+  const activeSubs = c.active_subscriptions ?? 0
   return (
     <TableRow data-connection={p.key} data-psp={p.key}>
       <TableCell className="py-3">
@@ -159,7 +217,7 @@ function ConnectionRow({
           {railName(p.rail)} · {account.text}
         </span>
       </TableCell>
-      <TableCell className="max-w-80 py-3 whitespace-normal">
+      <TableCell className="max-w-72 py-3 whitespace-normal">
         <Badge
           variant="secondary"
           className={toneClass[s.tone]}
@@ -202,13 +260,20 @@ function ConnectionRow({
         ) : (
           <span className="text-muted-foreground">Never read</span>
         )}
-        <span className="block text-xs text-muted-foreground" data-testid="read-status">
+        <span
+          className={`block text-xs ${stalled ? "text-held font-medium" : "text-muted-foreground"}`}
+          data-testid="read-status"
+        >
           {readStatusText(c, read)}
+          {stalled ? " · stalled" : ""}
         </span>
         {read ? (
           hasReadProgress(c, read) ? (
             <div className="mt-1.5 space-y-0.5 text-xs text-muted-foreground">
-              <div data-testid="catch-up">
+              <div
+                data-testid="catch-up"
+                className={stalled ? "text-held" : undefined}
+              >
                 <span className="font-medium text-foreground">Catch-up:</span>{" "}
                 {catchUpText(read, now)}
               </div>
@@ -252,6 +317,45 @@ function ConnectionRow({
             </span>
           )
         )}
+      </TableCell>
+      <TableCell className="py-3 text-sm tabular-nums whitespace-nowrap">
+        <div className="grid gap-0.5">
+          <div data-testid="psp-30d-volume" className="font-medium">
+            {!canReadMetrics || volumeError ? (
+              <span className="font-normal text-muted-foreground">—</span>
+            ) : volumeLoading ? (
+              <Skeleton className="h-4 w-20" />
+            ) : volumes.length > 0 ? (
+              <div className="grid gap-0.5">
+                {volumes.map((v) => (
+                  <span key={v.currency}>
+                    {formatVolumeAmount(v.amount, v.currency)}
+                  </span>
+                ))}
+              </div>
+            ) : (
+              <span className="font-normal text-muted-foreground">—</span>
+            )}
+          </div>
+          <div className="text-xs text-muted-foreground">
+            <span data-testid="psp-30d-charges">
+              {!canReadMetrics || chargesError ? (
+                "—"
+              ) : chargesLoading ? (
+                <Skeleton
+                  className="inline-block h-3 w-12 align-middle"
+                  data-skeleton="psp-metrics"
+                />
+              ) : (
+                `${charges.toLocaleString()} ${charges === 1 ? "charge" : "charges"}`
+              )}
+            </span>
+            {" · "}
+            <span data-testid="psp-active-subscriptions">
+              {`${activeSubs.toLocaleString()} active ${activeSubs === 1 ? "sub" : "subs"}`}
+            </span>
+          </div>
+        </div>
       </TableCell>
       <TableCell className="py-3 text-right whitespace-nowrap">
         {onRead && (

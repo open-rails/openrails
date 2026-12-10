@@ -205,6 +205,7 @@ export type OpenRailsErrorCode =
   | "usage_not_priced"
   | "usage_period_closed"
   | "usage_value_missing"
+  | "use_dpop_nonce"
   | "webhook_account_mismatch"
 
 export type OpenRailsErrorType = "api_error" | "authentication_error" | "authorization_error" | "card_error" | "invalid_request_error" | "rate_limit_error"
@@ -418,5 +419,6 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   usage_not_priced: { status: 422, type: "invalid_request_error", meaning: "A priced meter cannot price the usage (no matrix cell for its value, no metered price in its currency, or a meter only plans the customer does not hold price); param names the field." },
   usage_period_closed: { status: 409, type: "invalid_request_error", meaning: "An issued usage invoice already closes the period covering this event; closed periods cannot be mutated." },
   usage_value_missing: { status: 422, type: "invalid_request_error", meaning: "The usage event lacks the property its sum meter reads as its value (value_property, by default value)." },
+  use_dpop_nonce: { status: 401, type: "authentication_error", meaning: "A fresh DPoP nonce is required; retry with the DPoP-Nonce header." },
   webhook_account_mismatch: { status: 400, type: "invalid_request_error", meaning: "The webhook's account does not match its payload." },
 }

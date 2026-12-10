@@ -24,7 +24,6 @@ import {
 import {
   CardVaultsSection,
   ImportRunsSection,
-  PSPActivitySection,
 } from "./connections-activity-sections"
 import { ConnectionsHealthTable } from "./connections-health-table"
 
@@ -219,15 +218,6 @@ function Connections() {
         readsById={readsById}
         readsLoading={readsLoading}
         canUpdate={canUpdate}
-        now={now}
-        onRead={(psp) => setReading({ psp })}
-      />
-
-      <PSPActivitySection
-        connectionsError={connections.error}
-        connectionsLoading={connectionsLoading}
-        allConnections={allConnections}
-        visibleConnections={visibleConnections}
         canReadMetrics={canReadMetrics}
         metricsError={metricsError}
         chargesError={chargesError}
@@ -236,6 +226,8 @@ function Connections() {
         volumeLoading={volumeLoading}
         chargesByPSP={chargesByPSP}
         volumeByPSP={volumeByPSP}
+        now={now}
+        onRead={(psp) => setReading({ psp })}
       />
 
       <CardVaultsSection

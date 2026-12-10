@@ -34,7 +34,12 @@ import {
 import type { Compare, MetricsPage, Widget } from "#orba/lib/api/metrics"
 
 import { deepLinkFor } from "./lib"
-import { metricsRange, resolvedDates, splitDashboardWidgets } from "./range"
+import {
+  metricsRange,
+  resolvedDates,
+  splitDashboardSections,
+} from "./range"
+import { DataCompletenessBanner } from "./data-completeness-banner"
 import {
   ForecastComparePicker,
   ForecastHorizonPicker,
@@ -159,7 +164,8 @@ function balancedColumns(count: number, width: number, min: number) {
   return Math.ceil(count / Math.ceil(count / fit))
 }
 // A reflowed widget's height: a kpi or forecast has room for its figure and change.
-function reflowHeight(widget: Widget): string {
+function reflowHeight(widget: Widget, collapsed = false): string {
+  if (collapsed) return "h-14"
   if (widget.viz === "heading") return "h-9"
   if (widget.viz === "kpi" || widget.viz === "forecast") return "h-[164px]"
   if (widget.viz === "cohort") return "h-auto min-h-[340px]"
@@ -181,7 +187,7 @@ function stackedWidgets<T extends { id: string }>(
 // compactLayout packs filtered widgets row-by-row into COLS columns without
 // horizontal gaps while keeping section headings on their own full-width rows
 // and separating rows of different heights (e.g., tiles vs charts).
-function compactLayout(widgets: Widget[]): Layout {
+function compactLayout(widgets: Widget[], collapsedIds?: Set<string>): Layout {
   const ordered = [...widgets].sort(
     (a, b) => a.grid.y - b.grid.y || a.grid.x - b.grid.x
   )
@@ -190,8 +196,9 @@ function compactLayout(widgets: Widget[]): Layout {
   let y = 0
   let rowH = 0
   for (const w of ordered) {
+    const collapsed = !!collapsedIds?.has(w.id)
     const width = Math.max(1, Math.min(w.grid.w, COLS))
-    const height = w.grid.h
+    const height = collapsed ? 1 : w.grid.h
     if (w.viz === "heading") {
       if (x > 0) {
         y += rowH
@@ -222,7 +229,7 @@ function compactLayout(widgets: Widget[]): Layout {
       w: width,
       h: height,
       minW: 2,
-      minH: 2,
+      minH: collapsed ? 1 : 2,
     })
     x += width
     rowH = Math.max(rowH, height)
@@ -232,38 +239,74 @@ function compactLayout(widgets: Widget[]): Layout {
 
 // normalizeSectionLayout maps a section's widgets into a 0-based grid layout:
 // compacting when filtered, else rebasing y from the section's top row so each
-// section starts flush at y=0.
+// section starts flush at y=0 (and collapsing any empty full-width matrix rows
+// so subsequent sections slide up cleanly without leaving a blank gap).
 export function normalizeSectionLayout(
   widgets: Widget[],
-  filtered: boolean
+  filtered: boolean,
+  collapsedIds?: Set<string>
 ): Layout {
-  if (filtered) return compactLayout(widgets)
+  if (filtered) return compactLayout(widgets, collapsedIds)
   if (widgets.length === 0) return []
   const minY = widgets.reduce((min, w) => Math.min(min, w.grid.y), Infinity)
   const offset = Number.isFinite(minY) ? minY : 0
-  return widgets.map((w) => ({
-    i: w.id,
-    x: w.grid.x,
-    y: Math.max(0, w.grid.y - offset),
-    w: w.grid.w,
-    h: w.grid.h,
-    minW: w.viz === "heading" ? COLS : 2,
-    minH: w.viz === "heading" ? 1 : 2,
-  }))
+  const collapsedFull = collapsedIds?.size
+    ? widgets
+        .filter((w) => collapsedIds.has(w.id) && w.grid.w === COLS && w.grid.h > 1)
+        .map((w) => ({
+          bottom: w.grid.y - offset + w.grid.h,
+          saved: w.grid.h - 1,
+        }))
+    : []
+  return widgets.map((w) => {
+    const relY = Math.max(0, w.grid.y - offset)
+    const shift = collapsedFull.reduce(
+      (sum, c) => (relY >= c.bottom ? sum + c.saved : sum),
+      0
+    )
+    const collapsed = !!collapsedIds?.has(w.id)
+    return {
+      i: w.id,
+      x: w.grid.x,
+      y: Math.max(0, relY - shift),
+      w: w.grid.w,
+      h: collapsed ? 1 : w.grid.h,
+      minW: w.viz === "heading" ? COLS : 2,
+      minH: w.viz === "heading" || collapsed ? 1 : 2,
+    }
+  })
 }
 
-// mergeSectionLayout applies a drag or resize from either the forecast or
-// historical grid back into the full widget list, keeping the forecast heading
-// and forecast widgets anchored cleanly at the top and historical widgets
-// below them without overlapping coordinates.
+// mergeSectionLayout applies a drag or resize from the leading, forecast, or
+// trailing historical grid back into the full widget list, keeping each band
+// anchored cleanly in order without overlapping coordinates.
 export function mergeSectionLayout(
   widgets: Widget[],
-  section: "historical" | "forecast",
+  section: "leading" | "historical" | "forecast",
   layout: Layout
 ): Widget[] | null {
   const byId = new Map(layout.map((l) => [l.i, l]))
-  const { historical, forecast, forecastHeading } =
-    splitDashboardWidgets(widgets)
+  const { leading, forecast, forecastHeading, trailing } =
+    splitDashboardSections(widgets)
+
+  const leadingBaseY =
+    leading.length > 0
+      ? leading.reduce((min, w) => Math.min(min, w.grid.y), Infinity)
+      : 0
+  const leadingUpdated = leading.map((w) => {
+    if (section === "leading") {
+      const l = byId.get(w.id)
+      return l
+        ? { ...w, grid: { x: l.x, y: l.y, w: l.w, h: l.h } }
+        : w
+    }
+    const relY = Math.max(0, w.grid.y - leadingBaseY)
+    return { ...w, grid: { ...w.grid, y: relY } }
+  })
+  const leadingBottom =
+    leadingUpdated.length > 0
+      ? leadingUpdated.reduce((y, w) => Math.max(y, w.grid.y + w.grid.h), 0)
+      : 0
 
   const headingHeight = forecastHeading
     ? Math.max(1, forecastHeading.grid.h)
@@ -278,34 +321,40 @@ export function mergeSectionLayout(
       return l
         ? {
             ...w,
-            grid: { x: l.x, y: headingHeight + l.y, w: l.w, h: l.h },
+            grid: {
+              x: l.x,
+              y: leadingBottom + headingHeight + l.y,
+              w: l.w,
+              h: l.h,
+            },
           }
         : w
     }
     const relY = Math.max(0, w.grid.y - forecastBaseY)
     return {
       ...w,
-      grid: { ...w.grid, y: headingHeight + relY },
+      grid: { ...w.grid, y: leadingBottom + headingHeight + relY },
     }
   })
   const forecastBottom =
     forecastUpdated.length > 0
       ? forecastUpdated.reduce((y, w) => Math.max(y, w.grid.y + w.grid.h), 0)
-      : headingHeight
-  const historicalBaseY =
-    historical.length > 0
-      ? historical.reduce((min, w) => Math.min(min, w.grid.y), Infinity)
+      : leadingBottom + headingHeight
+  const trailingBaseY =
+    trailing.length > 0
+      ? trailing.reduce((min, w) => Math.min(min, w.grid.y), Infinity)
       : 0
 
   const nextById = new Map<string, Widget>()
+  for (const w of leadingUpdated) nextById.set(w.id, w)
   if (forecastHeading) {
     nextById.set(forecastHeading.id, {
       ...forecastHeading,
-      grid: { x: 0, y: 0, w: COLS, h: headingHeight },
+      grid: { x: 0, y: leadingBottom, w: COLS, h: headingHeight },
     })
   }
   for (const w of forecastUpdated) nextById.set(w.id, w)
-  for (const w of historical) {
+  for (const w of trailing) {
     if (section === "historical") {
       const l = byId.get(w.id)
       nextById.set(
@@ -318,7 +367,7 @@ export function mergeSectionLayout(
           : w
       )
     } else {
-      const relY = Math.max(0, w.grid.y - historicalBaseY)
+      const relY = Math.max(0, w.grid.y - trailingBaseY)
       nextById.set(w.id, {
         ...w,
         grid: { ...w.grid, y: forecastBottom + relY },
@@ -445,6 +494,12 @@ function MetricsDashboard() {
     widget: Widget
     added: boolean
   } | null>(null)
+  const {
+    width: leadingWidth,
+    containerRef: leadingContainerRef,
+    mounted: leadingMounted,
+    el: leadingEl,
+  } = useMeasuredWidth()
   const { width, containerRef, mounted, el } = useMeasuredWidth()
   const {
     width: forecastWidth,
@@ -452,6 +507,19 @@ function MetricsDashboard() {
     mounted: forecastMounted,
     el: forecastEl,
   } = useMeasuredWidth()
+  const [emptyMatrices, setEmptyMatrices] = React.useState<Set<string>>(
+    () => new Set()
+  )
+  const onEmptyMatrix = React.useCallback((id: string, isEmpty: boolean) => {
+    setEmptyMatrices((prev) => {
+      const has = prev.has(id)
+      if (has === isEmpty) return prev
+      const next = new Set(prev)
+      if (isEmpty) next.add(id)
+      else next.delete(id)
+      return next
+    })
+  }, [])
   const [view, setView] = useDashboardView()
   const registry = useRegistry()
   const confirm = useConfirm()
@@ -475,8 +543,9 @@ function MetricsDashboard() {
   )
   // Read with the widgets: they are on the page once it is measured and
   // the schema says what they take.
+  const anyMounted = leadingMounted || mounted || forecastMounted
   const { currencies, currency, freshness, products, dates, timezone } =
-    usePage(page, !!widgets && (mounted || forecastMounted) && registry.loaded)
+    usePage(page, !!widgets && anyMounted && registry.loaded)
   const shown = React.useMemo(
     () => ({ ...view, currency, dates, timezone, offered: products }),
     [view, currency, dates, timezone, products]
@@ -529,7 +598,7 @@ function MetricsDashboard() {
   // grid's own compaction of a board on first view is not, so a board nobody
   // changed is never saved and keeps following the overview's defaults.
   const onSectionMoved =
-    (section: "historical" | "forecast") =>
+    (section: "leading" | "historical" | "forecast") =>
     (
       nextLayout: Layout,
       before: Layout[number] | null,
@@ -643,19 +712,31 @@ function MetricsDashboard() {
   )
 
   const {
-    historical: historicalWidgets,
+    leading: leadingWidgets,
+    trailing: historicalWidgets,
     forecast: forecastWidgets,
     forecastHeading,
   } = React.useMemo(
     () =>
       visibleWidgets
-        ? splitDashboardWidgets(visibleWidgets)
-        : { historical: [], forecast: [], forecastHeading: null },
+        ? splitDashboardSections(visibleWidgets)
+        : { leading: [], trailing: [], forecast: [], forecastHeading: null },
     [visibleWidgets]
   )
 
   // The saved grid needs room for each tile label; the reflow also keeps
   // room for a four-digit amount, and never less than the widest label.
+  const leadingLabels = React.useMemo(
+    () =>
+      leadingEl
+        ? labelRoom(
+            leadingWidgets,
+            getComputedStyle(leadingEl).fontFamily,
+            editable
+          )
+        : 0,
+    [leadingEl, leadingWidgets, editable]
+  )
   const historicalLabels = React.useMemo(
     () =>
       el
@@ -678,9 +759,13 @@ function MetricsDashboard() {
         : 0,
     [forecastEl, forecastWidgets, editable]
   )
+  const leadingLayout = React.useMemo<Layout>(
+    () => normalizeSectionLayout(leadingWidgets, filtered, emptyMatrices),
+    [leadingWidgets, filtered, emptyMatrices]
+  )
   const historicalLayout = React.useMemo<Layout>(
-    () => normalizeSectionLayout(historicalWidgets, filtered),
-    [historicalWidgets, filtered]
+    () => normalizeSectionLayout(historicalWidgets, filtered, emptyMatrices),
+    [historicalWidgets, filtered, emptyMatrices]
   )
   const forecastLayout = React.useMemo<Layout>(
     () => normalizeSectionLayout(forecastWidgets, filtered),
@@ -727,13 +812,14 @@ function MetricsDashboard() {
       psp={view.psp}
       empty={empty}
       editable={editable}
+      onEmptyMatrix={onEmptyMatrix}
       onEdit={() => setEditing({ widget: w, added: false })}
       onDelete={() => void removeWidget(w)}
     />
   )
 
   const renderGrid = (
-    section: "historical" | "forecast",
+    section: "leading" | "historical" | "forecast",
     sectionWidgets: Widget[],
     sectionLayout: Layout,
     sectionWidth: number,
@@ -772,7 +858,10 @@ function MetricsDashboard() {
               }}
             >
               {run.widgets.map((w) => (
-                <div key={w.id} className={reflowHeight(w)}>
+                <div
+                  key={w.id}
+                  className={reflowHeight(w, emptyMatrices.has(w.id))}
+                >
                   {tile(w)}
                 </div>
               ))}
@@ -809,7 +898,11 @@ function MetricsDashboard() {
     <div className="flex flex-col gap-4">
       {header}
       <PaymentSetup />
-      <PaymentHealthAlert page={page} enabled={mounted && registry.loaded} />
+      <PaymentHealthAlert page={page} enabled={anyMounted && registry.loaded} />
+      <DataCompletenessBanner
+        page={page}
+        enabled={anyMounted && registry.loaded}
+      />
       {empty ? (
         <p className="text-sm text-muted-foreground">
           Nothing to show yet. Add products in{" "}
@@ -822,6 +915,24 @@ function MetricsDashboard() {
           </Link>{" "}
           to start taking payments.
         </p>
+      ) : null}
+
+      {leadingWidgets.length > 0 ? (
+        <div
+          ref={leadingContainerRef}
+          data-dashboard-section="overview"
+          className="min-h-0 w-full"
+        >
+          {renderGrid(
+            "leading",
+            leadingWidgets,
+            leadingLayout,
+            leadingWidth,
+            leadingMounted,
+            leadingEl,
+            leadingLabels
+          )}
+        </div>
       ) : null}
 
       {forecastWidgets.length > 0 ? (
@@ -868,7 +979,9 @@ function MetricsDashboard() {
       ) : null}
 
       <div ref={containerRef} className="min-h-0 w-full">
-        {historicalWidgets.length === 0 && forecastWidgets.length === 0 ? (
+        {leadingWidgets.length === 0 &&
+        historicalWidgets.length === 0 &&
+        forecastWidgets.length === 0 ? (
           <div className="flex h-48 flex-col items-center justify-center gap-3 rounded-xl border border-dashed">
             <p className="text-sm text-muted-foreground">No widgets yet</p>
           </div>

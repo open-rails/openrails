@@ -481,6 +481,107 @@ export function exactKey(seriesKey: string): string {
   return `${seriesKey}:exact`
 }
 
+const PLAN_DIMS = new Set(["plan", "from_plan", "to_plan"])
+
+// Trailing PSP / rail tags that often appear at the end of legacy plan slugs.
+const PLAN_PROVIDER_SUFFIXES = new Set([
+  "mobius",
+  "nmi",
+  "stripe",
+  "ccbill",
+  "solana",
+  "provider",
+  "psp",
+])
+
+const PLAN_ACRONYMS: Record<string, string> = {
+  vip: "VIP",
+  usd: "USD",
+  eur: "EUR",
+  gbp: "GBP",
+  api: "API",
+  pro: "Pro",
+  hd: "HD",
+}
+
+const DURATION_UNITS = new Set([
+  "h",
+  "hr",
+  "hrs",
+  "hour",
+  "hours",
+  "d",
+  "day",
+  "days",
+  "w",
+  "wk",
+  "wks",
+  "week",
+  "weeks",
+  "m",
+  "mo",
+  "mos",
+  "month",
+  "months",
+  "y",
+  "yr",
+  "yrs",
+  "year",
+  "years",
+  "seat",
+  "seats",
+  "pack",
+  "tier",
+])
+
+function humanizePlanSlug(slug: string): string {
+  const rawTokens = slug.split(/[-_\s]+/).filter(Boolean)
+  if (rawTokens.length === 0) return slug
+  const tokens = [...rawTokens]
+  while (
+    tokens.length > 1 &&
+    PLAN_PROVIDER_SUFFIXES.has(tokens[tokens.length - 1].toLowerCase())
+  ) {
+    tokens.pop()
+  }
+  return tokens
+    .map((tok, i) => {
+      const lower = tok.toLowerCase()
+      const next = tokens[i + 1]?.toLowerCase()
+      if (
+        /^\d+(?:\.\d{1,2})?$/.test(tok) &&
+        (!next || !DURATION_UNITS.has(next))
+      ) {
+        return `$${tok}`
+      }
+      if (PLAN_ACRONYMS[lower]) return PLAN_ACRONYMS[lower]
+      return lower.charAt(0).toUpperCase() + lower.slice(1)
+    })
+    .join(" ")
+}
+
+// formatPlanLabel turns a raw plan key ("product:premium-monthly-legacy-19-mobius"
+// or "basic:basic-plan") into a concise merchant-friendly label.
+export function formatPlanLabel(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return ""
+  const colon = trimmed.indexOf(":")
+  if (colon < 0) return humanizePlanSlug(trimmed)
+  const prod = trimmed.slice(0, colon).trim()
+  const price = trimmed.slice(colon + 1).trim()
+  if (!price) return humanizePlanSlug(prod)
+  const prodLower = prod.toLowerCase()
+  const priceLower = price.toLowerCase()
+  const redundant =
+    !prodLower ||
+    prodLower === "product" ||
+    priceLower === prodLower ||
+    priceLower.startsWith(`${prodLower}-`) ||
+    priceLower.startsWith(`${prodLower}_`)
+  if (redundant) return humanizePlanSlug(price)
+  return `${humanizePlanSlug(prod)} · ${humanizePlanSlug(price)}`
+}
+
 // IDENTIFIER_DIMS hold identifiers, shown as they are; any other dimension's
 // values are words (needs_payment_method reads "needs payment method").
 const IDENTIFIER_DIMS = new Set([
@@ -488,9 +589,6 @@ const IDENTIFIER_DIMS = new Set([
   "product_id",
   "product_group",
   "price_id",
-  "from_plan",
-  "to_plan",
-  "plan",
   "customer",
   "card_bin",
   "currency",
@@ -501,6 +599,7 @@ export function dimValueLabel(dim: string, value: MetricsCell): string {
   const text = String(value ?? "")
   const own = dimValue(dim, value)
   if (own) return own.label
+  if (PLAN_DIMS.has(dim)) return formatPlanLabel(text)
   return IDENTIFIER_DIMS.has(dim) ? text : text.replaceAll("_", " ")
 }
 

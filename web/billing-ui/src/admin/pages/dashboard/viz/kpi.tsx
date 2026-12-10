@@ -6,12 +6,17 @@ import { HugeiconsIcon } from "@hugeicons/react"
 import { ArrowDown02Icon, ArrowUp02Icon } from "@hugeicons/core-free-icons"
 import { Line, LineChart, ReferenceLine, YAxis } from "recharts"
 
+import { Badge } from "#orba/components/ui/badge"
 import { ChartContainer } from "#orba/components/ui/chart"
 import type { MetricsResult, MetricsThreshold } from "#orba/lib/api/metrics"
 import { useAdminServices } from "#orba/context"
 import { cn } from "#orba/lib/utils"
 
 import { inForce, nearest, reached, severest } from "../levels"
+import {
+  isDisputeStandingUnmonitored,
+  unmonitoredReason,
+} from "../programs"
 import {
   changeAmount,
   changeLine,
@@ -141,7 +146,11 @@ export function Change({
   )
 }
 
-function useMonitorLevel(program: string | undefined, at: string) {
+function useMonitorStanding(
+  program: string | undefined,
+  at: string,
+  psp?: string
+) {
   const { adminQueries } = useAdminServices()
   const { data } = useQuery({
     ...adminQueries.disputePrograms(at),
@@ -149,11 +158,23 @@ function useMonitorLevel(program: string | undefined, at: string) {
     meta: undefined,
   })
   const order = ["warning", "excessive", "high_excessive"]
-  return (data?.data ?? [])
-    .filter((s) => s.program === program && s.level !== "none")
+  const standings = (data?.data ?? []).filter(
+    (s) => s.program === program && (!psp || s.psp_id === psp)
+  )
+  const level = standings
+    .filter((s) => s.level !== "none")
     .map((s) => s.level)
     .sort((a, b) => order.indexOf(a) - order.indexOf(b))
     .at(-1)
+  const unmonitoredList = standings.filter(isDisputeStandingUnmonitored)
+  const unmonitored =
+    !level && standings.length > 0 && unmonitoredList.length > 0
+  const unmonitoredHint = unmonitored
+    ? unmonitoredList.length === standings.length
+      ? unmonitoredReason(unmonitoredList[0])
+      : "Dispute feed off on some PSPs"
+    : undefined
+  return { level, unmonitored, unmonitoredHint }
 }
 
 function sparkLines(
@@ -161,25 +182,36 @@ function sparkLines(
   lines: ProductLine[] | null,
   measure: string | undefined,
   currency: string | undefined
-): { key: string; color: string }[] {
-  if (!line || !measure) return []
+): { series: { key: string; color: string }[]; matchesPrimary: boolean } {
+  if (!line || !measure || line.series.length === 0)
+    return { series: [], matchesPrimary: false }
+  const matchesPrimary = line.series.some((s) => s.measure === measure)
+  const target = matchesPrimary ? measure : line.series[0]?.measure
+  if (!target) return { series: [], matchesPrimary: false }
   if (lines && lines.length > 1)
-    return productOrder(
-      line.series.filter((s) => s.measure === measure),
-      (s) => s.product,
-      lines.map((l) => l.product)
-    ).map((s) => ({
-      key: s.key,
-      color:
-        lines.find((l) => l.product.id === s.product)?.product.color ??
-        chartColor(0),
-    }))
-  const own = line.series.find(
-    (s) =>
-      s.measure === measure &&
-      (!currency || !s.currency || s.currency === currency)
-  )
-  return own ? [{ key: own.key, color: chartColor(0) }] : []
+    return {
+      series: productOrder(
+        line.series.filter((s) => s.measure === target),
+        (s) => s.product,
+        lines.map((l) => l.product)
+      ).map((s) => ({
+        key: s.key,
+        color:
+          lines.find((l) => l.product.id === s.product)?.product.color ??
+          chartColor(0),
+      })),
+      matchesPrimary,
+    }
+  const own =
+    line.series.find(
+      (s) =>
+        s.measure === target &&
+        (!currency || !s.currency || s.currency === currency)
+    ) ?? line.series.find((s) => s.measure === target)
+  return {
+    series: own ? [{ key: own.key, color: chartColor(0) }] : [],
+    matchesPrimary,
+  }
 }
 
 const Sparkline = React.memo(function Sparkline({
@@ -304,6 +336,7 @@ export function KpiViz({
   result,
   spark,
   currency: fallback,
+  psp,
   words,
   products,
   registry,
@@ -311,6 +344,7 @@ export function KpiViz({
   result: MetricsResult
   spark?: MetricsResult
   currency?: string
+  psp?: string
   words?: RangeWords
   products?: ShownProduct[]
   registry: Registry
@@ -328,7 +362,11 @@ export function KpiViz({
   const program = primary ? registry.measure(primary.name)?.program : undefined
   const last = Date.parse(result.range.to) - 1
   const end = new Date(last).toISOString()
-  const monitor = useMonitorLevel(program, end)
+  const {
+    level: monitor,
+    unmonitored,
+    unmonitoredHint,
+  } = useMonitorStanding(program, end, psp)
   const measure = result.columns.find((c) => c.kind === "measure")?.name
   const levels = React.useMemo(
     () => (measure ? inForce(registry.thresholds(measure), last) : []),
@@ -339,10 +377,11 @@ export function KpiViz({
     () => (sparkDrawn ? pivotTimeSeries(sparkDrawn, fallback) : undefined),
     [sparkDrawn, fallback]
   )
-  const sparkSeries = React.useMemo(
-    () => sparkLines(line, lines, primary?.name, currency),
-    [line, lines, primary?.name, currency]
-  )
+  const { series: sparkSeries, matchesPrimary: sparkMatchesPrimary } =
+    React.useMemo(
+      () => sparkLines(line, lines, primary?.name, currency),
+      [line, lines, primary?.name, currency]
+    )
   const drawn =
     line && sparkSeries.length > 0 && line.data.length > 1 ? line : null
   if (!primary) return <Empty label="No measure" />
@@ -386,7 +425,7 @@ export function KpiViz({
         tone={tone}
         more={!lines ? result.rows.length - 1 : 0}
       />
-      {change !== null ? (
+      {change !== null && !unmonitored ? (
         <Change
           change={change}
           unit={primary.unit}
@@ -395,7 +434,25 @@ export function KpiViz({
           when={whenOf(registry, primary.name, words)}
         />
       ) : null}
-      {levels.length > 0 ? (
+      {unmonitored ? (
+        <div
+          className="flex min-w-0 flex-wrap items-center gap-1.5"
+          data-dispute-unmonitored="true"
+          title={unmonitoredHint}
+        >
+          <Badge
+            variant="outline"
+            className="h-4 shrink-0 border-amber-500/40 bg-amber-500/10 px-1.5 text-[0.625rem] text-amber-700 dark:text-amber-400"
+          >
+            Unmonitored
+          </Badge>
+          {unmonitoredHint ? (
+            <span className="truncate text-[0.6875rem] text-muted-foreground">
+              {unmonitoredHint}
+            </span>
+          ) : null}
+        </div>
+      ) : levels.length > 0 ? (
         <span
           className={cn(
             "truncate text-[0.6875rem] tabular-nums",
@@ -424,7 +481,11 @@ export function KpiViz({
         </span>
       ) : null}
       {drawn ? (
-        <Sparkline data={drawn.data} series={sparkSeries} thresholds={levels} />
+        <Sparkline
+          data={drawn.data}
+          series={sparkSeries}
+          thresholds={sparkMatchesPrimary && !unmonitored ? levels : []}
+        />
       ) : null}
     </div>
   )

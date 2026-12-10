@@ -74,6 +74,9 @@ const routes = [
   page("/customers/shared-cards", () =>
     import("./pages/customers/shared-cards").then((m) => m.SharedCardsPage)
   ),
+  page("/customers/expiring-cards", () =>
+    import("./pages/customers/expiring-cards").then((m) => m.ExpiringCardsPage)
+  ),
   page("/payments", () =>
     import("./pages/payments").then((m) => m.PaymentsPage)
   ),

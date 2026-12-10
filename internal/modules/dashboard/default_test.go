@@ -21,10 +21,10 @@ func TestDefaultWidgetsValidateForEveryProfile(t *testing.T) {
 			first := map[billing.AccountingBasis]string{billing.AccountingAccrual: "recognized_revenue", billing.AccountingCash: "cash"}[basis]
 			lead := widgets[1]
 			if p.Subscriptions || Empty(p) {
-				if widgets[0].ID != "section-forecast" || widgets[0].Viz != Heading {
-					t.Errorf("%+v %s: expected section-forecast at index 0, got %s (%s)", p, basis, widgets[0].ID, widgets[0].Viz)
+				if widgets[0].ID != "section-overview" || widgets[0].Viz != Heading {
+					t.Errorf("%+v %s: expected section-overview at index 0, got %s (%s)", p, basis, widgets[0].ID, widgets[0].Viz)
 				}
-				first = "expected_renewal_revenue"
+				first = "mrr"
 			}
 			if len(lead.Query.Measures) == 0 || lead.Query.Measures[0] != first {
 				t.Errorf("%+v %s: the overview leads with %s", p, basis, lead.ID)
@@ -70,39 +70,39 @@ func TestDefaultWidgetsValidateForEveryProfile(t *testing.T) {
 
 func TestDefaultWidgetsTrimmedLayout(t *testing.T) {
 	empty := DefaultWidgets(Profile{}, billing.AccountingAccrual)
-	if len(empty) != 7 {
-		t.Fatalf("empty merchant: got %d widgets, want 7", len(empty))
+	if len(empty) != 8 {
+		t.Fatalf("empty merchant: got %d widgets, want 8", len(empty))
 	}
-	if empty[0].ID != "section-forecast" || empty[0].Viz != Heading || empty[0].Grid.Y != 0 {
-		t.Errorf("empty[0]: got %+v, want section-forecast heading at Y=0", empty[0])
+	if empty[0].ID != "section-overview" || empty[0].Viz != Heading || empty[0].Grid.Y != 0 {
+		t.Errorf("empty[0]: got %+v, want section-overview heading at Y=0", empty[0])
 	}
-	if empty[1].ID != "kpi-expected-renewals" || empty[1].Viz != Forecast || empty[1].Grid.W != chartW {
-		t.Errorf("empty[1]: got %+v, want kpi-expected-renewals forecast tile W=%d", empty[1], chartW)
-	}
-	if empty[2].ID != "kpi-expected-new-sales" || empty[2].Viz != Forecast || empty[2].Grid.W != chartW {
-		t.Errorf("empty[2]: got %+v, want kpi-expected-new-sales forecast tile W=%d", empty[2], chartW)
-	}
-	if empty[3].ID != "section-overview" || empty[3].Viz != Heading {
-		t.Errorf("empty[3]: got %+v, want section-overview heading", empty[3])
-	}
-	for i, wantID := range []string{"kpi-mrr", "kpi-members", "kpi-new-customers"} {
-		w := empty[4+i]
+	for i, wantID := range []string{"kpi-mrr", "kpi-cash", "kpi-members", "kpi-new-customers"} {
+		w := empty[1+i]
 		if w.ID != wantID {
-			t.Errorf("empty[%d]: got %s, want %s", 4+i, w.ID, wantID)
+			t.Errorf("empty[%d]: got %s, want %s", 1+i, w.ID, wantID)
 		}
 		if w.Grid.W != tileW {
-			t.Errorf("empty[%d] (%s): got grid %+v, want W=%d", 4+i, w.ID, w.Grid, tileW)
+			t.Errorf("empty[%d] (%s): got grid %+v, want W=%d", 1+i, w.ID, w.Grid, tileW)
 		}
+	}
+	if empty[5].ID != "section-forecast" || empty[5].Viz != Heading {
+		t.Errorf("empty[5]: got %+v, want section-forecast heading", empty[5])
+	}
+	if empty[6].ID != "kpi-expected-renewals" || empty[6].Viz != Forecast || empty[6].Grid.W != chartW {
+		t.Errorf("empty[6]: got %+v, want kpi-expected-renewals forecast tile W=%d", empty[6], chartW)
+	}
+	if empty[7].ID != "kpi-expected-new-sales" || empty[7].Viz != Forecast || empty[7].Grid.W != chartW {
+		t.Errorf("empty[7]: got %+v, want kpi-expected-new-sales forecast tile W=%d", empty[7], chartW)
 	}
 
 	emptyCash := DefaultWidgets(Profile{}, billing.AccountingCash)
-	if len(emptyCash) != 8 || emptyCash[7].ID != "kpi-cash" {
-		t.Errorf("empty cash: got len=%d last=%s, want len=8 kpi-cash", len(emptyCash), emptyCash[len(emptyCash)-1].ID)
+	if len(emptyCash) != 8 || emptyCash[2].ID != "kpi-cash" {
+		t.Errorf("empty cash: got len=%d id[2]=%s, want len=8 kpi-cash", len(emptyCash), emptyCash[2].ID)
 	}
 
 	subCard := DefaultWidgets(Profile{Subscriptions: true, CardPayments: true}, billing.AccountingAccrual)
-	if subCard[0].ID != "section-forecast" || subCard[0].Viz != Heading {
-		t.Fatalf("lead section: got %s (%s), want section-forecast heading", subCard[0].ID, subCard[0].Viz)
+	if subCard[0].ID != "section-overview" || subCard[0].Viz != Heading {
+		t.Fatalf("lead section: got %s (%s), want section-overview heading", subCard[0].ID, subCard[0].Viz)
 	}
 	var content int
 	byID := map[string]Widget{}
@@ -117,8 +117,15 @@ func TestDefaultWidgetsTrimmedLayout(t *testing.T) {
 		content++
 		sectionIDs[curSection] = append(sectionIDs[curSection], w.ID)
 	}
-	if content != 16 {
-		t.Errorf("subscriptions+cards default overview: got %d content widgets, want 16", content)
+	if content != 17 {
+		t.Errorf("subscriptions+cards default overview: got %d content widgets, want 17", content)
+	}
+	wantOverview := []string{
+		"kpi-mrr", "kpi-cash", "kpi-members", "kpi-new-customers",
+		"kpi-voluntary-churn", "kpi-involuntary-churn", "kpi-nrr", "kpi-at-risk",
+	}
+	if !slices.Equal(sectionIDs["section-overview"], wantOverview) {
+		t.Errorf("overview historical tiles: got %v, want %v", sectionIDs["section-overview"], wantOverview)
 	}
 	wantForecast := []string{
 		"kpi-expected-renewals", "kpi-expected-new-sales",
@@ -126,13 +133,6 @@ func TestDefaultWidgetsTrimmedLayout(t *testing.T) {
 	}
 	if !slices.Equal(sectionIDs["section-forecast"], wantForecast) {
 		t.Errorf("forecast section: got %v, want %v", sectionIDs["section-forecast"], wantForecast)
-	}
-	wantOverview := []string{
-		"kpi-mrr", "kpi-members", "kpi-new-customers",
-		"kpi-voluntary-churn", "kpi-involuntary-churn", "kpi-nrr", "kpi-at-risk",
-	}
-	if !slices.Equal(sectionIDs["section-overview"], wantOverview) {
-		t.Errorf("overview historical tiles: got %v, want %v", sectionIDs["section-overview"], wantOverview)
 	}
 	wantMembersRev := []string{"members-by-day", "mrr-movements"}
 	if !slices.Equal(sectionIDs["section-members-revenue"], wantMembersRev) {

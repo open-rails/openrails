@@ -3,6 +3,7 @@ import { type CursorEnvelope, type PageRequest } from "./client"
 
 import type {
   DunningPlan,
+  ExpiringCardsResponse,
   AdminAccess,
   Application,
   Connection,
@@ -96,6 +97,12 @@ export interface CustomerFilter {
   search?: string
   members?: boolean
 }
+
+export type ExpiringCardWindowFilter =
+  | "expired"
+  | "this_month"
+  | "next_60_days"
+  | "expiring_soon"
 
 // --- Subscriptions ---
 
@@ -270,6 +277,23 @@ export function createEndpoints(client: AdminClient) {
   ) =>
     api<ListPage<SharedCard>>("/shared-cards", {
       query: { ...filter, limit, cursor },
+      signal,
+    })
+
+  // listExpiringCards pages active and past_due subscriptions whose saved card
+  // is already expired or expires within 60 days, alongside summary totals.
+  const listExpiringCards = (
+    filter: { window?: ExpiringCardWindowFilter },
+    limit: number,
+    cursor?: string,
+    signal?: AbortSignal
+  ) =>
+    api<ExpiringCardsResponse>("/customers/expiring-cards", {
+      query: {
+        ...(filter.window ? { window: filter.window } : {}),
+        limit,
+        ...(cursor ? { cursor } : {}),
+      },
       signal,
     })
 
@@ -845,6 +869,7 @@ export function createEndpoints(client: AdminClient) {
   return {
     listCustomers,
     listSharedCards,
+    listExpiringCards,
     getCustomer,
     listCustomerChanges,
     listCustomerEntitlements,

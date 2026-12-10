@@ -28,15 +28,15 @@ const (
 )
 
 // DefaultWidgets is the health overview served while a merchant has saved no
-// layout. For a subscription or empty business, forward-looking projections
-// lead at the top in their own Forecast section (expected renewal revenue and
-// expected new sales, plus renewals due over time and scheduled cancels and
-// downgrades for subscription businesses), driven by an independent forward
-// horizon rather than the historical date selector. Below Forecast, the
-// Overview section holds the current and historical executive tiles over the
-// page's past range against the period before it: MRR, members, new customers,
-// Cash (on the cash accounting basis), voluntary and involuntary churn, net
-// revenue retention, and at-risk MRR. Recognised revenue, scheduled renewal
+// layout. For a subscription or empty business, core current and historical
+// executive KPIs lead at the top in the Overview section over the page's past
+// range against the period before it: MRR, Cash collected, members, new
+// customers, voluntary and involuntary churn, net revenue retention, and
+// at-risk MRR. Immediately below Overview, forward-looking projections sit in
+// their own Forecast section (expected renewal revenue and expected new sales,
+// plus renewals due over time and scheduled cancels and downgrades for
+// subscription businesses), driven by an independent forward horizon rather
+// than the historical date selector. Recognised revenue, scheduled renewal
 // loss, revenue still to recognise, renewals due KPI, unconfirmed MRR, and
 // finer breakdown tiles remain available via Add widget. Then balanced
 // historical sections, each its tiles then its charts: Members and revenue
@@ -44,12 +44,12 @@ const (
 // non-subscription business gets Revenue with recognised revenue and cash),
 // Retention (cohort retention heatmap), Plans (more than one recurring plan),
 // Payment health, Checkout and customers, and Credits and usage.
-// Sections without data are left out; an empty merchant gets the Forecast
-// preview section above the core Overview preview tiles.
+// Sections without data are left out; an empty merchant gets the core Overview
+// preview tiles above the Forecast preview section.
 // A historical widget follows the range the viewer picks (its saved range, the
 // last 30 days, is the default) at a grain that fits it, unless fixed_range is
 // set. basis picks which view of revenue leads a non-subscription business's
-// Revenue charts and includes Cash in Overview on the cash basis.
+// Revenue charts.
 func DefaultWidgets(p Profile, basis billing.AccountingBasis, products ...billing.MetricsPageProduct) []Widget {
 	var l layout
 	memberTiles := func() []Widget {
@@ -64,14 +64,14 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis, products ...billin
 		return out
 	}
 	if Empty(p) {
-		l.section("forecast", "Forecast", []Widget{ExpectedRenewals(), ExpectedNewSales()})
-		top := []Widget{kpi("kpi-mrr", "MRR", "mrr", nil)}
+		top := []Widget{
+			kpi("kpi-mrr", "MRR", "mrr", nil),
+			kpi("kpi-cash", "Cash collected", "cash", nil),
+		}
 		top = append(top, memberTiles()...)
 		top = append(top, kpi("kpi-new-customers", "New customers", "subscriber_movements", map[string][]string{"movement": {"new"}}))
-		if basis == billing.AccountingCash {
-			top = append(top, kpi("kpi-cash", "Cash", "cash", nil))
-		}
 		l.section("overview", "Overview", top)
+		l.section("forecast", "Forecast", []Widget{ExpectedRenewals(), ExpectedNewSales()})
 		return l.widgets
 	}
 	revenue := []string{"recognized_revenue", "cash"}
@@ -80,6 +80,19 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis, products ...billin
 	}
 
 	if p.Subscriptions {
+		top := []Widget{
+			kpi("kpi-mrr", "MRR", "mrr", nil),
+			kpi("kpi-cash", "Cash collected", "cash", nil),
+		}
+		top = append(top, memberTiles()...)
+		top = append(top,
+			kpi("kpi-new-customers", "New customers", "subscriber_movements", map[string][]string{"movement": {"new"}}),
+			charted(kpi("kpi-voluntary-churn", "Voluntary churn", "subscriber_churn_rate", map[string][]string{"churn_type": {"voluntary"}}), VoluntaryCancels),
+			charted(kpi("kpi-involuntary-churn", "Involuntary churn", "subscriber_churn_rate", map[string][]string{"churn_type": {"involuntary"}}), FailedPaymentEnds),
+			kpi("kpi-nrr", "Net revenue retention", "nrr", nil),
+			charted(kpi("kpi-at-risk", "At-risk MRR", "mrr_at_risk", map[string][]string{"risk_reason": AtRiskReasons}), AtRiskByReason),
+		)
+		l.section("overview", "Overview", top)
 		l.section("forecast", "Forecast",
 			[]Widget{
 				ExpectedRenewals(),
@@ -88,21 +101,6 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis, products ...billin
 			forecastChart("renewals-due", "Renewals due over time", "bar", series([]string{"renewals_due"})),
 			forecastChart("scheduled-mrr", "Scheduled cancels and downgrades", "bar", series([]string{"scheduled_mrr"}, "movement")),
 		)
-		top := []Widget{
-			kpi("kpi-mrr", "MRR", "mrr", nil),
-		}
-		top = append(top, memberTiles()...)
-		top = append(top, kpi("kpi-new-customers", "New customers", "subscriber_movements", map[string][]string{"movement": {"new"}}))
-		if basis == billing.AccountingCash {
-			top = append(top, kpi("kpi-cash", "Cash", "cash", nil))
-		}
-		top = append(top,
-			charted(kpi("kpi-voluntary-churn", "Voluntary churn", "subscriber_churn_rate", map[string][]string{"churn_type": {"voluntary"}}), VoluntaryCancels),
-			charted(kpi("kpi-involuntary-churn", "Involuntary churn", "subscriber_churn_rate", map[string][]string{"churn_type": {"involuntary"}}), FailedPaymentEnds),
-			kpi("kpi-nrr", "Net revenue retention", "nrr", nil),
-			charted(kpi("kpi-at-risk", "At-risk MRR", "mrr_at_risk", map[string][]string{"risk_reason": AtRiskReasons}), AtRiskByReason),
-		)
-		l.section("overview", "Overview", top)
 		l.section("members-revenue", "Members and revenue", nil,
 			chart("members-by-day", "Members by state over time", "area", series([]string{"members"}, "member_state")),
 			chart("mrr-movements", "MRR movements over time", "bar", series([]string{"mrr_movements"}, "movement")),

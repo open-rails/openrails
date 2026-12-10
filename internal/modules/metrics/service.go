@@ -344,19 +344,15 @@ func (s *Service) levelChangesInSession(ctx context.Context, sess *mrrSession, p
 			continue
 		}
 		if m.Name == "mrr_at_risk" {
-			hasStateOnly, hasHistorical := riskHasStateOnlyReasons(plan)
-			if hasStateOnly && !hasHistorical {
-				// State-only risk reasons (card_expiring, delinquent) have no
-				// historical episodes; blank compare instead of fabricating one.
-				blank = append(blank, i)
-				continue
-			}
+			hasStateOnly, _ := riskHasStateOnlyReasons(plan)
 			if hasStateOnly {
-				// RiskNowSQL includes card_expiring and delinquent while
-				// net_new_mrr_at_risk tracks status reasons only; subtracting
-				// net_new_mrr_at_risk from current would fabricate today's
-				// card_expiring/delinquent as a prior-period baseline. Keep
-				// the prior-period snapshot from CompareRows instead.
+				// RiskNowSQL includes state-only reasons (card_expiring,
+				// delinquent) that mrr_rk and net_new_mrr_at_risk do not track
+				// historically. Comparing live RiskNowSQL against historical
+				// mrr_rk (or subtracting status-only net_new_mrr_at_risk) is
+				// apples-to-oranges and fabricates jumps from $0.00; blank the
+				// comparison instead.
+				blank = append(blank, i)
 				continue
 			}
 		}

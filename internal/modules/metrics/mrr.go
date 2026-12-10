@@ -546,6 +546,9 @@ FROM ` + from
 // members for basis subscribers, its MRR at the end of its own month for
 // basis mrr. The cohorts are the months the range starts.
 func compileCohort(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, error) {
+	if isCohortLTVLeaves(leaves) {
+		return compileCohortLTV(plan, merchantID, leaves)
+	}
 	b := &binder{}
 	zone := b.arg(plan.zone().String())
 	merchant, from, to, asOf := b.arg(merchantID), b.arg(plan.From), b.arg(plan.To), b.arg(plan.AsOf)

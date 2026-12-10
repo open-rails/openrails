@@ -32,6 +32,23 @@ const ORIGINS: Record<string, string> = {
   merchant: "Created by you",
 }
 
+// invoiceOriginLabel names what an invoice bills, distinguishing imported or
+// provider-collected rows from invoices created directly by the merchant.
+export function invoiceOriginLabel(
+  invoice: Pick<Invoice, "origin" | "source" | "collection_owner">
+): string {
+  if (invoice.origin === "merchant") {
+    const sourceKind = invoice.source?.kind ?? ""
+    if (sourceKind === "import_payment" || sourceKind.startsWith("import_")) {
+      return "Imported"
+    }
+    if (invoice.collection_owner === "provider") {
+      return "Provider"
+    }
+  }
+  return ORIGINS[invoice.origin] ?? statusLabel(invoice.origin)
+}
+
 // Shown is a list's filters as its URL keeps them: the API's, and the
 // picked customer's name for its chip.
 type Shown = InvoiceFilters & { customer?: string }
@@ -61,8 +78,7 @@ const columns: ColumnDef<Invoice, unknown>[] = [
   },
   {
     header: "Origin",
-    cell: ({ row }) =>
-      ORIGINS[row.original.origin] ?? statusLabel(row.original.origin),
+    cell: ({ row }) => invoiceOriginLabel(row.original),
   },
   {
     header: "Status",

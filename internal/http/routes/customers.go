@@ -14,6 +14,11 @@ var customersRoutes = []Route{
 		Doc:   "ListCustomers lists the merchant's customers, newest first.",
 		Query: billing.CustomerListParams{}, Responses: []Reply{{200, billing.ListPage[billing.Customer]{}}},
 		Errors: codes("invalid_cursor", "invalid_param", "service_unavailable"), Handler: h(handlers.ListCustomers), Service: (*service.Service).ListCustomers},
+	{Method: GET, Path: "/v1/customers/expiring-cards", Group: Admin, Auth: AuthMerchant, Name: "ListExpiringCards", Level: LevelRead,
+		Doc: "ListExpiringCards lists active and past-due non-canceling subscriptions whose saved card is already expired " +
+			"or expires within 60 days, earliest expiry first, alongside merchant-wide summary totals.",
+		Query: billing.ExpiringCardListParams{}, Responses: []Reply{{200, billing.ExpiringCardsResponse{}}},
+		Errors: codes("invalid_cursor", "invalid_param", "invalid_query", "service_unavailable"), Handler: h(handlers.ListExpiringCards)},
 	{Method: GET, Path: "/v1/customers/{customer_id}", Group: Admin, Auth: AuthMerchant, Name: "GetCustomer", Level: LevelRead,
 		Doc: "GetCustomer reads one customer: its key, its contact, its settings, its default card, and per currency its " +
 			"balance and payment summary.",

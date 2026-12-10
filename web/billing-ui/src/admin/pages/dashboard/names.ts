@@ -41,6 +41,7 @@ export const MEASURE_NAMES: Record<string, string> = {
   nrr: "Net revenue retention (NRR)",
   grr: "Gross revenue retention (GRR)",
   cohort_retention: "Retention by cohort",
+  cohort_ltv: "Cohort LTV (cumulative cash per customer)",
   members: "Members",
   net_new_members: "Net new members",
   mrr_at_risk: "MRR at risk",

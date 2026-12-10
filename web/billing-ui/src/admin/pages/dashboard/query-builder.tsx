@@ -67,6 +67,7 @@ const MEASURE_GROUPS: readonly {
       "nrr",
       "grr",
       "cohort_retention",
+      "cohort_ltv",
       "net_expansion_mrr",
       "plan_moves",
       "arpa",

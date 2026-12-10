@@ -579,16 +579,84 @@ const CodeCustomerActionRequired ErrorCode = "customer_action_required"
 // on the subscription's active provider account.
 const CodePaymentMethodPSPMismatch ErrorCode = "payment_method_psp_mismatch"
 
-// DunningPlan is the resumed dunning backlog as the merchant's daily budget
-// will take it, for an operator to audit before collection runs: the resumed
-// cases waiting for a first attempt in budget order, then the overdue NMI
-// renewals no provider read has settled.
+// CurrencyAmount is a recurring or summary money total in one currency.
+type CurrencyAmount struct {
+	Amount   catalog.Decimal  `json:"amount"`
+	Currency catalog.Currency `json:"currency"`
+}
+
+// DunningAgeBucket classifies how long a past_due subscription has been in dunning.
+type DunningAgeBucket string
+
+const (
+	DunningAge0To3Days  DunningAgeBucket = "0_3d"
+	DunningAge4To7Days  DunningAgeBucket = "4_7d"
+	DunningAge8To14Days DunningAgeBucket = "8_14d"
+	DunningAge15Plus    DunningAgeBucket = "15d_plus"
+)
+
+// DunningAgeBuckets is every DunningAgeBucket in display order.
+func DunningAgeBuckets() []DunningAgeBucket {
+	return []DunningAgeBucket{
+		DunningAge0To3Days,
+		DunningAge4To7Days,
+		DunningAge8To14Days,
+		DunningAge15Plus,
+	}
+}
+
+// DunningBucket counts subscriptions and their normalized monthly recurring
+// revenue per currency.
+type DunningBucket struct {
+	Count int              `json:"count"`
+	MRR   []CurrencyAmount `json:"mrr"`
+}
+
+// DunningAgingBucket is one age slice of live recoverable past_due subscriptions.
+type DunningAgingBucket struct {
+	Bucket DunningAgeBucket `json:"bucket"`
+	Count  int              `json:"count"`
+	MRR    []CurrencyAmount `json:"mrr"`
+}
+
+// DunningSummary splits live recoverable dunning from non-recoverable
+// involuntary churn along the 3-way decline action model (retry,
+// fix_payment_method, non_recoverable).
+type DunningSummary struct {
+	// Recoverable is all live recoverable past_due subscriptions
+	// (AutoRetrying + WaitingOnNewCard).
+	Recoverable DunningBucket `json:"recoverable"`
+	// AutoRetrying is live past_due subscriptions being retried automatically,
+	// including ResumedBacklog cases awaiting their first retry.
+	AutoRetrying DunningBucket `json:"auto_retrying"`
+	// ResumedBacklog is the subset of AutoRetrying awaiting their first
+	// resumed collection attempt.
+	ResumedBacklog DunningBucket `json:"resumed_backlog"`
+	// WaitingOnNewCard is live past_due subscriptions waiting on a replacement
+	// card (fix_payment_method / awaiting_method).
+	WaitingOnNewCard DunningBucket `json:"waiting_on_new_card"`
+	// Aging breaks down live recoverable past_due subscriptions by age:
+	// 0-3d, 4-7d, 8-14d, 15d+.
+	Aging []DunningAgingBucket `json:"aging"`
+	// NonRecoverable30d is involuntary churn in the last 30 days caused by a
+	// non_recoverable decline (stolen_card, fraudulent, stop_recurring),
+	// reported separately from the recoverable dunning pool.
+	NonRecoverable30d DunningBucket `json:"non_recoverable_30d"`
+}
+
+// DunningPlan is the merchant's dunning summary and resumed dunning backlog as
+// the merchant's daily budget will take it, for an operator to audit before
+// collection runs: the resumed cases waiting for a first attempt in budget
+// order, then the overdue NMI renewals no provider read has settled.
 type DunningPlan struct {
 	// AttemptsPerDay is the merchant's resumed_attempts_per_day.
 	AttemptsPerDay int               `json:"attempts_per_day"`
 	Cases          []DunningPlanCase `json:"cases"`
 	// Truncated means more cases wait than the plan lists.
 	Truncated bool `json:"truncated"`
+	// Summary breaks down live recoverable dunning and recent non-recoverable
+	// involuntary churn.
+	Summary DunningSummary `json:"summary"`
 }
 
 // DunningPlanCase is one subscription of the backlog. Day is the budget day of

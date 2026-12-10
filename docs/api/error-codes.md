@@ -210,4 +210,5 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `usage_not_priced` | 422 | `invalid_request_error` | A priced meter cannot price the usage (no matrix cell for its value, no metered price in its currency, or a meter only plans the customer does not hold price); param names the field. |
 | `usage_period_closed` | 409 | `invalid_request_error` | An issued usage invoice already closes the period covering this event; closed periods cannot be mutated. |
 | `usage_value_missing` | 422 | `invalid_request_error` | The usage event lacks the property its sum meter reads as its value (value_property, by default value). |
+| `use_dpop_nonce` | 401 | `authentication_error` | A fresh DPoP nonce is required; retry with the DPoP-Nonce header. |
 | `webhook_account_mismatch` | 400 | `invalid_request_error` | The webhook's account does not match its payload. |
