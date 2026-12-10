@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math/big"
 	"net/http"
 	"net/url"
 	"testing"
@@ -763,9 +764,15 @@ func railPSP(t *testing.T, w *world, rail string) uuid.UUID {
 	if rail == "solana" {
 		environment = "devnet"
 	}
+	account := uuid.New()
+	accountID := account.String()
+	if rail == "ccbill" {
+		// A CCBill account is its client account number: digits only.
+		accountID = new(big.Int).SetBytes(account[:]).String()
+	}
 	var id uuid.UUID
 	require.NoError(t, w.pool.QueryRow(t.Context(), "INSERT INTO "+booksTable(w, "psps")+" (merchant_id, key, rail, environment, account_id) VALUES ($1, $2, $3, $4, $5) RETURNING id",
-		w.alpha.MerchantID().UUID(), "books-"+rail, rail, environment, uuid.NewString()).Scan(&id))
+		w.alpha.MerchantID().UUID(), "books-"+rail, rail, environment, accountID).Scan(&id))
 	return id
 }
 
