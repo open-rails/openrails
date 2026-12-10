@@ -6,7 +6,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/api"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
-	billingservice "github.com/open-rails/openrails/internal/service"
+	"github.com/open-rails/openrails/internal/modules/discounts"
 )
 
 // CreateDiscount handles POST /v1/discounts.
@@ -15,7 +15,7 @@ func CreateDiscount(r *httprequest.Request) {
 	if !r.BindJSON(&req) {
 		return
 	}
-	answerDiscount(r, http.StatusCreated, func(svc *billingservice.Service) (*billing.Discount, error) {
+	answerDiscount(r, http.StatusCreated, func(svc *discounts.Service) (*billing.Discount, error) {
 		return svc.CreateDiscount(r.Request.Context(), req)
 	})
 }
@@ -26,7 +26,7 @@ func ListDiscounts(r *httprequest.Request) {
 	if !bindList(r, &params, &params.PageRequest) {
 		return
 	}
-	answerDiscount(r, http.StatusOK, func(svc *billingservice.Service) (billing.ListPage[billing.Discount], error) {
+	answerDiscount(r, http.StatusOK, func(svc *discounts.Service) (billing.ListPage[billing.Discount], error) {
 		return svc.ListDiscounts(r.Request.Context(), params)
 	})
 }
@@ -37,7 +37,7 @@ func GetDiscount(r *httprequest.Request) {
 	if !ok {
 		return
 	}
-	answerDiscount(r, http.StatusOK, func(svc *billingservice.Service) (*billing.Discount, error) {
+	answerDiscount(r, http.StatusOK, func(svc *discounts.Service) (*billing.Discount, error) {
 		return svc.GetDiscount(r.Request.Context(), id)
 	})
 }
@@ -52,7 +52,7 @@ func UpdateDiscount(r *httprequest.Request) {
 	if !r.BindJSON(&req) {
 		return
 	}
-	answerDiscount(r, http.StatusOK, func(svc *billingservice.Service) (*billing.Discount, error) {
+	answerDiscount(r, http.StatusOK, func(svc *discounts.Service) (*billing.Discount, error) {
 		return svc.UpdateDiscount(r.Request.Context(), id, req)
 	})
 }
@@ -63,7 +63,7 @@ func CreateDiscountCode(r *httprequest.Request) {
 	if !r.BindJSON(&req) {
 		return
 	}
-	answerDiscount(r, http.StatusCreated, func(svc *billingservice.Service) (*billing.DiscountCode, error) {
+	answerDiscount(r, http.StatusCreated, func(svc *discounts.Service) (*billing.DiscountCode, error) {
 		return svc.CreateDiscountCode(r.Request.Context(), req)
 	})
 }
@@ -74,7 +74,7 @@ func ListDiscountCodes(r *httprequest.Request) {
 	if !bindList(r, &params, &params.PageRequest) {
 		return
 	}
-	answerDiscount(r, http.StatusOK, func(svc *billingservice.Service) (billing.ListPage[billing.DiscountCode], error) {
+	answerDiscount(r, http.StatusOK, func(svc *discounts.Service) (billing.ListPage[billing.DiscountCode], error) {
 		return svc.ListDiscountCodes(r.Request.Context(), params)
 	})
 }
@@ -85,7 +85,7 @@ func GetDiscountCode(r *httprequest.Request) {
 	if !ok {
 		return
 	}
-	answerDiscount(r, http.StatusOK, func(svc *billingservice.Service) (*billing.DiscountCode, error) {
+	answerDiscount(r, http.StatusOK, func(svc *discounts.Service) (*billing.DiscountCode, error) {
 		return svc.GetDiscountCode(r.Request.Context(), id)
 	})
 }
@@ -100,13 +100,21 @@ func UpdateDiscountCode(r *httprequest.Request) {
 	if !r.BindJSON(&req) {
 		return
 	}
-	answerDiscount(r, http.StatusOK, func(svc *billingservice.Service) (*billing.DiscountCode, error) {
+	answerDiscount(r, http.StatusOK, func(svc *discounts.Service) (*billing.DiscountCode, error) {
 		return svc.UpdateDiscountCode(r.Request.Context(), id, req)
 	})
 }
 
-func answerDiscount[T any](r *httprequest.Request, status int, op func(*billingservice.Service) (T, error)) {
-	svc, ok := billingService(r)
+func discountService(r *httprequest.Request) (*discounts.Service, bool) {
+	if r.State == nil || r.State.Discounts == nil {
+		r.ErrorCode(billing.CodeServiceUnavailable, "discounts unavailable")
+		return nil, false
+	}
+	return r.State.Discounts, true
+}
+
+func answerDiscount[T any](r *httprequest.Request, status int, op func(*discounts.Service) (T, error)) {
+	svc, ok := discountService(r)
 	if !ok {
 		return
 	}
@@ -155,7 +163,7 @@ func CreateCustomerDiscount(r *httprequest.Request) {
 	if !r.BindJSON(&req) {
 		return
 	}
-	svc, ok := billingService(r)
+	svc, ok := discountService(r)
 	if !ok {
 		return
 	}
@@ -181,7 +189,7 @@ func ListCustomerDiscounts(r *httprequest.Request) {
 	if !bindList(r, &params, &params.PageRequest) {
 		return
 	}
-	answerDiscount(r, http.StatusOK, func(svc *billingservice.Service) (billing.ListPage[billing.CustomerDiscount], error) {
+	answerDiscount(r, http.StatusOK, func(svc *discounts.Service) (billing.ListPage[billing.CustomerDiscount], error) {
 		return svc.ListCustomerDiscounts(r.Request.Context(), customer, params)
 	})
 }
@@ -196,7 +204,7 @@ func RevokeCustomerDiscount(r *httprequest.Request) {
 	if !ok {
 		return
 	}
-	answerDiscount(r, http.StatusOK, func(svc *billingservice.Service) (*billing.DeleteResult, error) {
+	answerDiscount(r, http.StatusOK, func(svc *discounts.Service) (*billing.DeleteResult, error) {
 		return svc.RevokeCustomerDiscount(r.Request.Context(), customer, id)
 	})
 }
@@ -211,7 +219,7 @@ func ClaimMyDiscount(r *httprequest.Request) {
 	if !r.BindJSON(&req) {
 		return
 	}
-	svc, ok := billingService(r)
+	svc, ok := discountService(r)
 	if !ok {
 		return
 	}
@@ -237,7 +245,7 @@ func ListMyDiscounts(r *httprequest.Request) {
 	if !bindList(r, &params, &params.PageRequest) {
 		return
 	}
-	answerDiscount(r, http.StatusOK, func(svc *billingservice.Service) (billing.ListPage[billing.CustomerDiscount], error) {
+	answerDiscount(r, http.StatusOK, func(svc *discounts.Service) (billing.ListPage[billing.CustomerDiscount], error) {
 		return svc.ListCustomerDiscounts(r.Request.Context(), customer, params)
 	})
 }

@@ -16,7 +16,7 @@ func ListAllowances(r *httprequest.Request) {
 	if !ok {
 		return
 	}
-	svc, ok := newAdminBillingService(r)
+	svc, ok := catalogManager(r)
 	if !ok {
 		return
 	}
@@ -30,7 +30,7 @@ func ListAllowances(r *httprequest.Request) {
 
 // GetAllowance reads the allowance under the path's key.
 func GetAllowance(r *httprequest.Request) {
-	svc, ok := newAdminBillingService(r)
+	svc, ok := catalogManager(r)
 	if !ok {
 		return
 	}
@@ -48,7 +48,7 @@ func SetAllowance(r *httprequest.Request) {
 	if !r.BindJSON(&params) {
 		return
 	}
-	svc, ok := newAdminBillingService(r)
+	svc, ok := catalogManager(r)
 	if !ok {
 		return
 	}

@@ -10,7 +10,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/http/routes"
-	"github.com/open-rails/openrails/internal/service"
+	catalogmanage "github.com/open-rails/openrails/internal/modules/catalog/manage"
 )
 
 func TestSDKDispatchGeneration(t *testing.T) {
@@ -62,7 +62,7 @@ func TestSDKDispatchRefusesUnboundRoute(t *testing.T) {
 			Method:    "GET",
 			Path:      "/v1/products/{id}/{extra}",
 			Responses: []routes.Reply{{Status: 200, Body: billing.Product{}}},
-			Service:   (*service.Service).GetProduct,
+			Service:   (*catalogmanage.Service).GetProduct,
 		},
 	}
 	if _, err := sdkDispatchGo(fsys, bad); err == nil {

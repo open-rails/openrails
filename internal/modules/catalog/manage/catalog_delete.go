@@ -1,0 +1,92 @@
+package manage
+
+import (
+	"context"
+	"errors"
+	"net/http"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/catalog"
+	"github.com/open-rails/openrails/internal/shared/apperr"
+)
+
+// ErrProductInUse refuses to delete a product a record refers to: a purchase
+// keeps naming its product, so it is only ever archived.
+var ErrProductInUse = apperr.New(http.StatusConflict, billing.CodeProductInUse, "records refer to the product; archive it instead")
+
+// DeleteProduct deletes a product nothing ever referred to, with its prices.
+// A product a purchase, subscription, grant, access, purchase, migration,
+// provider write or PSP link refers to is refused (ErrProductInUse):
+// archive it instead.
+// A stale params.ExpectedRevision is refused with revision_mismatch.
+func (s *Service) DeleteProduct(ctx context.Context, id billing.ProductID, params billing.DeleteProductParams) error {
+	_, err := catalogCommand(ctx, s, "product/"+id.String(), struct {
+		Operation string
+		ID        billing.ProductID
+	}{"delete", id}, "", deleteProductPlan(id, params.ExpectedRevision), func(ctx context.Context, s *Service) (struct{}, error) {
+		return struct{}{}, s.deleteProductCommand(ctx, id, params.ExpectedRevision)
+	})
+	return err
+}
+
+func (s *Service) deleteProductCommand(ctx context.Context, id billing.ProductID, expected *int64) error {
+	_, err := catalogMutation(ctx, s, func(ctx context.Context, scoped *Service) (struct{}, error) {
+		if id.IsZero() {
+			return struct{}{}, apperr.Invalidf("product_id required")
+		}
+		if expected != nil {
+			obj, _, err := catalogObjectWithProductID(scoped.catalog.before, id)
+			if err != nil {
+				return struct{}{}, err
+			}
+			if err := scoped.expectCatalogRevision(obj, expected); err != nil {
+				return struct{}{}, err
+			}
+		}
+		return struct{}{}, scoped.deleteProduct(ctx, id.UUID())
+	})
+	return err
+}
+
+// deleteProduct deletes the product, or refuses with ErrProductInUse. Within
+// a catalog mutation.
+func (s *Service) deleteProduct(ctx context.Context, productID uuid.UUID) error {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	q := s.catalogDatabase().Gen(ctx)
+	if _, err := q.LockProductForDelete(ctx, gen.LockProductForDeleteParams{MerchantID: mid.UUID(), ID: productID}); errors.Is(err, pgx.ErrNoRows) {
+		return ErrProductNotFound
+	} else if err != nil {
+		return err
+	}
+	referenced, err := q.ProductHoldsReferences(ctx, gen.ProductHoldsReferencesParams{MerchantID: mid.UUID(), ProductID: productID})
+	if err != nil {
+		return err
+	}
+	priceIDs, err := q.ListProductPriceIDs(ctx, gen.ListProductPriceIDsParams{MerchantID: mid.UUID(), ProductID: productID})
+	if err != nil {
+		return err
+	}
+	if !referenced && len(priceIDs) > 0 {
+		if referenced, err = q.PricesHoldReferences(ctx, gen.PricesHoldReferencesParams{MerchantID: mid.UUID(), PriceIds: priceIDs}); err != nil {
+			return err
+		}
+	}
+	if referenced {
+		return ErrProductInUse
+	}
+	if err := q.DeleteProductPrices(ctx, gen.DeleteProductPricesParams{MerchantID: mid.UUID(), ProductID: productID}); err != nil {
+		return err
+	}
+	if _, err := q.DeleteProduct(ctx, gen.DeleteProductParams{MerchantID: mid.UUID(), ID: productID}); err != nil {
+		return err
+	}
+	return catalog.Authored(ctx, q, mid.UUID())
+}

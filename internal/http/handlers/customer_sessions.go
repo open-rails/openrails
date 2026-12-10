@@ -5,7 +5,8 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
-	billingservice "github.com/open-rails/openrails/internal/service"
+	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/customersessions"
 )
 
 // CreateCustomerSession handles POST /v1/customer-sessions.
@@ -14,8 +15,8 @@ func CreateCustomerSession(r *httprequest.Request) {
 	if !r.BindJSON(&req) {
 		return
 	}
-	answerCustomerSession(r, http.StatusCreated, func(svc *billingservice.Service) (*billing.CustomerSession, error) {
-		return svc.CreateCustomerSession(r.Request.Context(), req)
+	answerCustomerSession(r, http.StatusCreated, func(svc *customersessions.Service, mid billing.MerchantID) (*billing.CustomerSession, error) {
+		return svc.Create(r.Request.Context(), mid, req)
 	})
 }
 
@@ -25,17 +26,22 @@ func RevokeCustomerSession(r *httprequest.Request) {
 	if err != nil {
 		id = billing.CustomerSessionID{}
 	}
-	answerCustomerSession(r, http.StatusOK, func(svc *billingservice.Service) (*billing.DeleteResult, error) {
-		return svc.RevokeCustomerSession(r.Request.Context(), id)
+	answerCustomerSession(r, http.StatusOK, func(svc *customersessions.Service, mid billing.MerchantID) (*billing.DeleteResult, error) {
+		return svc.Revoke(r.Request.Context(), mid, id)
 	})
 }
 
-func answerCustomerSession[T any](r *httprequest.Request, status int, op func(*billingservice.Service) (T, error)) {
-	svc, ok := billingService(r)
-	if !ok {
+func answerCustomerSession[T any](r *httprequest.Request, status int, op func(*customersessions.Service, billing.MerchantID) (T, error)) {
+	if r.State == nil || r.State.CustomerSessions == nil {
+		r.ErrorCode(billing.CodeServiceUnavailable, "customer sessions unavailable")
 		return
 	}
-	out, err := op(svc)
+	mid, err := merchant.Require(r.Request.Context())
+	if err != nil {
+		writeRefusal(r, err, "customer session operation failed")
+		return
+	}
+	out, err := op(r.State.CustomerSessions, mid)
 	if err != nil {
 		writeRefusal(r, err, "customer session operation failed")
 		return

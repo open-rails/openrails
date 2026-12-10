@@ -63,9 +63,15 @@ func WriteResult(outPtr any, value any) error {
 		return nil
 	}
 	src := reflect.ValueOf(normalized)
-	if !src.Type().AssignableTo(elem.Type()) {
-		return fmt.Errorf("openrails: sdktransport: cannot assign %T to %T", normalized, outPtr)
+	if src.Type().AssignableTo(elem.Type()) {
+		elem.Set(src)
+		return nil
 	}
-	elem.Set(src)
-	return nil
+	if elem.Kind() == reflect.Pointer && src.Type().AssignableTo(elem.Type().Elem()) {
+		ptr := reflect.New(src.Type())
+		ptr.Elem().Set(src)
+		elem.Set(ptr)
+		return nil
+	}
+	return fmt.Errorf("openrails: sdktransport: cannot assign %T to %T", normalized, outPtr)
 }

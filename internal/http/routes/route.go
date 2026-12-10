@@ -26,7 +26,6 @@ import (
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/http/router"
 	"github.com/open-rails/openrails/internal/http/wireform"
-	"github.com/open-rails/openrails/internal/service"
 )
 
 const (
@@ -269,9 +268,10 @@ type Route struct {
 	// when it needs more than the request. Exactly one is set.
 	Handler router.Handler
 	Bind    func(*Env) router.Handler
-	// Service is the *service.Service method expression the in-process Go SDK
-	// dispatches to (e.g. (*service.Service).CreateProduct). Set on every route
-	// exposed through package openrails; nil on HTTP-only routes.
+	// Service is the service method expression the in-process Go SDK
+	// dispatches to (e.g. (*service.Service).CreateProduct or
+	// (*discounts.Service).CreateDiscount). Set on every route exposed through
+	// package openrails; nil on HTTP-only routes.
 	// ServiceTx is the transaction-bound companion (e.g.
 	// (*service.Service).StartRunningChargeTx) for routes allowed on WithTx.
 	Service   any
@@ -483,20 +483,22 @@ func (r Route) validateService() error {
 	if r.Auth == AuthRoot || (!r.Staff() && r.Auth != AuthApplication && r.Auth != AuthSignedIn) {
 		return fmt.Errorf("only a staff, programmatic or signed-in route declares an in-process SDK Service")
 	}
-	svcType := reflect.TypeFor[*service.Service]()
 	ctxType := reflect.TypeFor[context.Context]()
 	txType := reflect.TypeFor[pgx.Tx]()
 	errType := reflect.TypeFor[error]()
+	isServiceReceiver := func(t reflect.Type) bool {
+		return t.Kind() == reflect.Pointer && t.Elem().Kind() == reflect.Struct && t.Elem().PkgPath() != ""
+	}
 	check := func(label string, fn any, needTx bool) error {
 		t := reflect.TypeOf(fn)
 		if t == nil || t.Kind() != reflect.Func {
-			return fmt.Errorf("%s must be a *service.Service method expression", label)
+			return fmt.Errorf("%s must be a service method expression", label)
 		}
 		minIn := 2
 		if needTx {
 			minIn = 3
 		}
-		if t.NumIn() < minIn || t.In(0) != svcType || t.In(1) != ctxType || (needTx && t.In(2) != txType) {
+		if t.NumIn() < minIn || !isServiceReceiver(t.In(0)) || t.In(1) != ctxType || (needTx && t.In(2) != txType) {
 			return fmt.Errorf("%s has unsupported signature %s", label, t)
 		}
 		if t.NumOut() < 1 || t.Out(t.NumOut()-1) != errType {
@@ -510,6 +512,9 @@ func (r Route) validateService() error {
 	if r.ServiceTx != nil {
 		if err := check("ServiceTx", r.ServiceTx, true); err != nil {
 			return err
+		}
+		if reflect.TypeOf(r.ServiceTx).In(0) != reflect.TypeOf(r.Service).In(0) {
+			return fmt.Errorf("ServiceTx receiver %s differs from Service receiver %s", reflect.TypeOf(r.ServiceTx).In(0), reflect.TypeOf(r.Service).In(0))
 		}
 	}
 	return nil

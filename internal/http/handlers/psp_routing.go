@@ -5,7 +5,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
-	billingservice "github.com/open-rails/openrails/internal/service"
 )
 
 // PreviewPSPRouting handles POST /v1/psps/routing-preview: which PSP a
@@ -16,12 +15,11 @@ func PreviewPSPRouting(r *httprequest.Request) {
 	if !r.BindJSON(&req) {
 		return
 	}
-	svc, err := billingservice.New(r.Log, r.State)
-	if err != nil {
+	if r.State == nil || r.State.Collector == nil {
 		r.ErrorCode(billing.CodeServiceUnavailable, "billing service unavailable")
 		return
 	}
-	out, err := svc.PreviewPSPRouting(r.Request.Context(), req)
+	out, err := r.State.Collector.PreviewPSPRouting(r.Request.Context(), req)
 	if err != nil {
 		writeRefusal(r, err, "PSP routing preview failed")
 		return

@@ -66,7 +66,7 @@ func ApplyMerchantCatalog(ctx context.Context, logger *slog.Logger, opts Catalog
 	if err != nil {
 		return nil, err
 	}
-	rt, svc, cleanup, err := catalogRuntime(ctx, logger, opts)
+	rt, cleanup, err := catalogRuntime(ctx, logger, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -75,5 +75,5 @@ func ApplyMerchantCatalog(ctx context.Context, logger *slog.Logger, opts Catalog
 	if err != nil {
 		return nil, err
 	}
-	return svc.ApplyOperatorCatalog(ctx, *params)
+	return rt.CatalogManager().ApplyOperatorCatalog(ctx, *params)
 }

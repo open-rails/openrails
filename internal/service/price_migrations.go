@@ -38,7 +38,7 @@ func (s *Service) CreatePriceMigration(ctx context.Context, p billing.CreatePric
 	ctx = context.WithoutCancel(ctx)
 	var warnings []string
 	for _, id := range pending.Archive {
-		if _, err := s.UpdatePrice(ctx, id, billing.UpdatePriceParams{Archived: catalog.Value(true)}); err != nil {
+		if _, err := s.rt.CatalogManager().UpdatePrice(ctx, id, billing.UpdatePriceParams{Archived: catalog.Value(true)}); err != nil {
 			warnings = append(warnings, fmt.Sprintf("price %s is still on sale: archiving it failed (%v); archive it, then migrate its new subscribers", id, err))
 		}
 	}

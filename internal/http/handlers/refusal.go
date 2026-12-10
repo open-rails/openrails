@@ -11,6 +11,7 @@ import (
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/merchants"
+	catalogmanage "github.com/open-rails/openrails/internal/modules/catalog/manage"
 	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/ledger"
@@ -40,7 +41,7 @@ func Refusal(err error) *api.APIError {
 	var refused *payments.PaymentMethodError
 	var lastActive *merchants.LastActivePSPError
 	var limited *merchants.ProbeLimitedError
-	var catalogFailed *service.CatalogApplyError
+	var catalogFailed *catalogmanage.CatalogApplyError
 	switch {
 	case err == nil:
 		return nil

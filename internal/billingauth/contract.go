@@ -222,6 +222,15 @@ func StaffFromContext(ctx context.Context) (Staff, bool) {
 	return s, ok && s.Subject != "" && !s.Merchant.IsZero()
 }
 
+// ActorIdentity is who acted: the admitted staff member's subject, person or
+// machine, or "unknown" when no staff identity is bound.
+func ActorIdentity(ctx context.Context) string {
+	if staff, ok := StaffFromContext(ctx); ok {
+		return staff.Subject
+	}
+	return "unknown"
+}
+
 // RootFromContext is a root-tier route's admitted identity.
 func RootFromContext(ctx context.Context) (Root, bool) {
 	if ctx == nil {

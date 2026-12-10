@@ -9,7 +9,7 @@ import (
 	"github.com/open-rails/openrails/internal/catalogrules"
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
-	billingservice "github.com/open-rails/openrails/internal/service"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 )
 
 func ListMeters(r *httprequest.Request) {
@@ -17,11 +17,11 @@ func ListMeters(r *httprequest.Request) {
 	if !ok {
 		return
 	}
-	svc, ok := newAdminBillingService(r)
-	if !ok {
+	if r.State == nil || r.State.LedgerService == nil {
+		r.ErrorCode(billing.CodeInternalError, "billing service unavailable")
 		return
 	}
-	out, err := svc.ListUsageMeters(r.Request.Context(), page)
+	out, err := r.State.LedgerService.ListUsageMeters(r.Request.Context(), page)
 	if err != nil {
 		writeMeteringError(r, err)
 		return
@@ -75,7 +75,7 @@ func SetMeter(r *httprequest.Request) {
 		writeMeteringValidationError(r, billing.CodeUsageMeterInvalid, err)
 		return
 	}
-	svc, ok := newAdminBillingService(r)
+	svc, ok := catalogManager(r)
 	if !ok {
 		return
 	}
@@ -83,7 +83,7 @@ func SetMeter(r *httprequest.Request) {
 		writeMeteringError(r, err)
 		return
 	}
-	stored, err := svc.GetUsageMeter(r.Request.Context(), meter.Key)
+	stored, err := r.State.LedgerService.GetUsageMeter(r.Request.Context(), meter.Key)
 	if err != nil {
 		writeMeteringError(r, err)
 		return
@@ -105,11 +105,11 @@ func loadMeter(r *httprequest.Request) (*billing.Meter, bool) {
 	if !ok {
 		return nil, false
 	}
-	svc, ok := newAdminBillingService(r)
-	if !ok {
+	if r.State == nil || r.State.LedgerService == nil {
+		r.ErrorCode(billing.CodeInternalError, "billing service unavailable")
 		return nil, false
 	}
-	meter, err := svc.GetUsageMeter(r.Request.Context(), key)
+	meter, err := r.State.LedgerService.GetUsageMeter(r.Request.Context(), key)
 	if err != nil {
 		writeMeteringError(r, err)
 		return nil, false
@@ -125,12 +125,12 @@ func writeMeteringError(r *httprequest.Request, err error) {
 	var status int
 	var code billing.ErrorCode
 	switch {
-	case errors.Is(err, billingservice.ErrUsageMeterNotFound):
+	case errors.Is(err, ledger.ErrUsageMeterNotFound):
 		r.APIError(api.NewAPIError(http.StatusNotFound, billing.ErrorTypeInvalidRequest, billing.CodeResourceNotFound, err.Error()).WithParam("usage_meter"))
 		return
-	case errors.Is(err, billingservice.ErrMeterInUse):
+	case errors.Is(err, ledger.ErrMeterInUse):
 		status, code = http.StatusConflict, billing.CodeMeterInUse
-	case errors.Is(err, billingservice.ErrMeterPriceConflict):
+	case errors.Is(err, ledger.ErrMeterPriceConflict):
 		status, code = http.StatusConflict, billing.CodeMeterPriceConflict
 	default:
 		writeRefusal(r, err, "metering operation failed")
