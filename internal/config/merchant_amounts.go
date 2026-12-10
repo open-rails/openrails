@@ -111,16 +111,6 @@ func readAmounts(tree map[string]any) error {
 // its settings encode to (major-unit decimals), as a document writes them:
 // each with its entry's currency, which the entry then does not name.
 func WriteMerchantAmounts(tree map[string]any) error {
-	return writeAmounts(tree, func(text string, scale int) (int64, error) { return catalog.Decimal(text).ParseInt64(scale) })
-}
-
-// WriteStoredMerchantAmounts is WriteMerchantAmounts of a document an earlier
-// build stored, its amounts native units of their currencies.
-func WriteStoredMerchantAmounts(tree map[string]any) error {
-	return writeAmounts(tree, func(text string, _ int) (int64, error) { return strconv.ParseInt(text, 10, 64) })
-}
-
-func writeAmounts(tree map[string]any, native func(text string, scale int) (int64, error)) error {
 	units, err := declaredUnits(tree)
 	if err != nil {
 		return err
@@ -153,7 +143,7 @@ func writeAmounts(tree map[string]any, native func(text string, scale int) (int6
 					return fmt.Errorf("%s: %w", field, err)
 				}
 			}
-			n, err := native(strings.TrimSpace(fmt.Sprint(value)), scale)
+			n, err := catalog.Decimal(strings.TrimSpace(fmt.Sprint(value))).ParseInt64(scale)
 			if err != nil {
 				return fmt.Errorf("%s: %w", field, err)
 			}
