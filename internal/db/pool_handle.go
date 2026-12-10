@@ -48,12 +48,22 @@ func acquire(ctx context.Context, pool *pgxpool.Pool) (*pgxpool.Conn, error) {
 // schema. directory ignores the scope: platform directory reads run as no
 // merchant.
 type pooledDBTX struct {
-	pool      *pgxpool.Pool
+	pool *pgxpool.Pool
+	// scopePool is the primary pool recorded in merchantScope when pool is a
+	// read-replica pool; nil defaults to pool.
+	scopePool *pgxpool.Pool
 	schema    string
 	directory bool
 	// river is the DB's producer: a transaction Atomic begins on the pool
 	// queues its jobs through it.
 	river *runtimeBinding
+}
+
+func (p pooledDBTX) scopeMatchPool() *pgxpool.Pool {
+	if p.scopePool != nil {
+		return p.scopePool
+	}
+	return p.pool
 }
 
 // scoped is the merchant the context scopes statements on this pool to.
@@ -62,7 +72,7 @@ func (p pooledDBTX) scoped(ctx context.Context) (string, bool) {
 		return "", false
 	}
 	scope, ok := scopeOf(ctx)
-	if !ok || scope.pool != p.pool || scope.schema != p.schema {
+	if !ok || scope.pool != p.scopeMatchPool() || scope.schema != p.schema {
 		return "", false
 	}
 	if mid, ok := merchant.FromContext(ctx); !ok || mid.String() != scope.tenantID {

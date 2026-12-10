@@ -43,7 +43,7 @@ func ListPaymentAttempts(r *httprequest.Request) {
 		return
 	}
 	if ids != nil {
-		rows, err := r.State.DB.Gen(r.Request.Context()).ListPaymentAttemptsByIDs(r.Request.Context(), gen.ListPaymentAttemptsByIDsParams{MerchantID: mid, Ids: uuidutil.Of(ids)})
+		rows, err := r.State.DB.ReadGen(r.Request.Context()).ListPaymentAttemptsByIDs(r.Request.Context(), gen.ListPaymentAttemptsByIDsParams{MerchantID: mid, Ids: uuidutil.Of(ids)})
 		if err != nil {
 			r.InternalError("payment attempts could not be listed", err)
 			return
@@ -68,7 +68,7 @@ func ListPaymentAttempts(r *httprequest.Request) {
 		return
 	}
 	params.RowLimit = pagination.Fetch(limit)
-	rows, err := r.State.DB.Gen(r.Request.Context()).ListPaymentAttempts(r.Request.Context(), params)
+	rows, err := r.State.DB.ReadGen(r.Request.Context()).ListPaymentAttempts(r.Request.Context(), params)
 	if err != nil {
 		r.InternalError("payment attempts could not be listed", err)
 		return
@@ -109,7 +109,7 @@ func GetPaymentAttempt(r *httprequest.Request) {
 		r.APIError(api.Coded(billing.CodeInvalidParam, "invalid payment attempt id").WithParam("id"))
 		return
 	}
-	row, err := r.State.DB.Gen(r.Request.Context()).GetPaymentAttempt(r.Request.Context(), gen.GetPaymentAttemptParams{MerchantID: mid, ID: id.UUID()})
+	row, err := r.State.DB.ReadGen(r.Request.Context()).GetPaymentAttempt(r.Request.Context(), gen.GetPaymentAttemptParams{MerchantID: mid, ID: id.UUID()})
 	if errors.Is(err, pgx.ErrNoRows) {
 		r.ErrorCode(billing.CodeResourceNotFound, "payment attempt not found")
 		return
@@ -159,7 +159,7 @@ func ListRenewals(r *httprequest.Request) {
 			named[id.String()] = true
 			subs, dues = append(subs, id.Subscription.UUID()), append(dues, id.DueAt)
 		}
-		rows, err := r.State.DB.Gen(r.Request.Context()).ListRenewals(r.Request.Context(), gen.ListRenewalsParams{
+		rows, err := r.State.DB.ReadGen(r.Request.Context()).ListRenewals(r.Request.Context(), gen.ListRenewalsParams{
 			MerchantID: mid, SubscriptionIds: subs, Dues: dues, Now: r.Clock.Now(), EngineDeadlineSeconds: engineRenewalDeadline, SolanaDeadlineSeconds: solanaRenewalDeadline,
 			RowLimit: billing.MaxBatchItems * billing.MaxBatchItems,
 		})
@@ -201,7 +201,7 @@ func ListRenewals(r *httprequest.Request) {
 		return
 	}
 	params.RowLimit = pagination.Fetch(limit)
-	rows, err := r.State.DB.Gen(r.Request.Context()).ListRenewals(r.Request.Context(), params)
+	rows, err := r.State.DB.ReadGen(r.Request.Context()).ListRenewals(r.Request.Context(), params)
 	if err != nil {
 		r.InternalError("renewals could not be listed", err)
 		return
@@ -229,7 +229,7 @@ func GetRenewal(r *httprequest.Request) {
 		return
 	}
 	ctx := r.Request.Context()
-	q := r.State.DB.Gen(ctx)
+	q := r.State.DB.ReadGen(ctx)
 	now := r.Clock.Now()
 	rows, err := q.ListRenewals(ctx, gen.ListRenewalsParams{
 		MerchantID: mid, SubscriptionIds: []uuid.UUID{id.Subscription.UUID()}, Dues: []time.Time{id.DueAt}, Now: now,

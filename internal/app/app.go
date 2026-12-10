@@ -55,6 +55,7 @@ type BootstrapOptions struct {
 	// seam).
 	ProviderEndpoints billing.ProviderEndpoints
 	PGXPool           *pgxpool.Pool
+	PGXReadPool       *pgxpool.Pool
 	PostgresSession   *pgxpool.Config
 	Redis             redis.UniversalClient
 	Clock             clockwork.Clock
@@ -127,6 +128,7 @@ func BootstrapWithOptions(ctx context.Context, cfg *billing.Config, opts *Bootst
 	if err != nil {
 		return nil, fmt.Errorf("use pgx pool: %w", err)
 	}
+	database.SetReadPool(opts.PGXReadPool)
 
 	runtime, err := buildRuntime(ctx, cfg, database, opts)
 	if err != nil {

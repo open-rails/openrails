@@ -174,10 +174,11 @@ func (r schemaRewriter) wrapTx(tx pgx.Tx) pgx.Tx {
 // *pgxpool.Pool that those call sites use; reach for Raw() when a raw pool is
 // required (River, AuthKit, health pings).
 type Pool struct {
-	raw    *pgxpool.Pool
-	rw     schemaRewriter
-	schema string
-	river  *runtimeBinding
+	raw       *pgxpool.Pool
+	scopePool *pgxpool.Pool
+	rw        schemaRewriter
+	schema    string
+	river     *runtimeBinding
 }
 
 // WrapPool wraps a raw pool for the configured schema; it is a pass-through for
@@ -212,7 +213,9 @@ func (p *Pool) Schema() string {
 
 // Pool statements reuse the request's pinned connection when it is idle, and
 // otherwise wait a bounded time for a pooled one.
-func (p *Pool) handle() pooledDBTX { return pooledDBTX{pool: p.raw, schema: p.rw.schema()} }
+func (p *Pool) handle() pooledDBTX {
+	return pooledDBTX{pool: p.raw, scopePool: p.scopePool, schema: p.rw.schema()}
+}
 
 func (p *Pool) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 	return schemaDBTX{p.handle(), p.rw}.Exec(ctx, sql, args...)

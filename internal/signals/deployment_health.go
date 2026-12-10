@@ -126,7 +126,7 @@ func DeploymentPaymentHealth(ctx context.Context, d *db.DB, now time.Time, last 
 	if d == nil {
 		return billing.DeploymentPaymentHealth{}, fmt.Errorf("signals: deployment payment health requires a database")
 	}
-	return DeploymentPaymentHealthWithQueries(ctx, d.GenDirectory(), now, last)
+	return DeploymentPaymentHealthWithQueries(ctx, d.ReadGenDirectory(), now, last)
 }
 
 // DeploymentPaymentHealthWithQueries runs the deployment payment health rollup

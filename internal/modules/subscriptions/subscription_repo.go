@@ -399,6 +399,10 @@ func callerName(skip int) string {
 
 // attachSubscriptionRelations stitches Price and PaymentMethod onto subs.
 func (r *SubscriptionRepo) attachSubscriptionRelations(ctx context.Context, subs []*models.Subscription) error {
+	return r.attachSubscriptionRelationsWith(ctx, r.db.Gen(ctx), subs)
+}
+
+func (r *SubscriptionRepo) attachSubscriptionRelationsWith(ctx context.Context, q *gen.Queries, subs []*models.Subscription) error {
 	if len(subs) == 0 {
 		return nil
 	}
@@ -411,7 +415,6 @@ func (r *SubscriptionRepo) attachSubscriptionRelations(ctx context.Context, subs
 		}
 	}
 
-	q := r.db.Gen(ctx)
 	prices := map[uuid.UUID]*models.Price{}
 	if len(priceIDs) > 0 {
 		scopeMerchantID, scopeErr := merchant.Require(ctx)
@@ -490,11 +493,15 @@ func (r *SubscriptionRepo) oneWithDetails(ctx context.Context, row gen.BillingSu
 }
 
 func (r *SubscriptionRepo) manyWithDetails(ctx context.Context, rows []gen.BillingSubscription) ([]*models.Subscription, error) {
+	return r.manyWithDetailsWith(ctx, r.db.Gen(ctx), rows)
+}
+
+func (r *SubscriptionRepo) manyWithDetailsWith(ctx context.Context, q *gen.Queries, rows []gen.BillingSubscription) ([]*models.Subscription, error) {
 	subs, err := models.SubscriptionsFromGen(rows)
 	if err != nil {
 		return nil, err
 	}
-	if err := r.attachSubscriptionRelations(ctx, subs); err != nil {
+	if err := r.attachSubscriptionRelationsWith(ctx, q, subs); err != nil {
 		return nil, err
 	}
 	return subs, nil
@@ -665,7 +672,7 @@ func (r *SubscriptionRepo) ListPage(ctx context.Context, f SubscriptionFilters, 
 	if err != nil {
 		return nil, err
 	}
-	q := r.db.Gen(ctx)
+	q := r.db.ReadGen(ctx)
 	// At risk or with a scheduled change: those subscriptions, from their MRR
 	// facts.
 	var only []uuid.UUID
@@ -712,7 +719,7 @@ func (r *SubscriptionRepo) ListPage(ctx context.Context, f SubscriptionFilters, 
 	if err != nil {
 		return nil, err
 	}
-	return r.manyWithDetails(ctx, rows)
+	return r.manyWithDetailsWith(ctx, q, rows)
 }
 
 // atRiskSQL is the merchant's ($1) subscriptions at risk at $2, for reason $6
@@ -733,7 +740,7 @@ SELECT x.subscription_id FROM ` + mrrhistory.ScheduledChangesSQL("ni", "$1") + `
 // narrowed is the subscriptions a list's at-risk and scheduled-change
 // filters admit at f.At.
 func (r *SubscriptionRepo) narrowed(ctx context.Context, merchantID uuid.UUID, f SubscriptionFilters) ([]uuid.UUID, error) {
-	q := r.db.Gen(ctx).DBTX()
+	q := r.db.ReadGen(ctx).DBTX()
 	ids := func(sql string, args ...any) (map[uuid.UUID]bool, error) {
 		rows, err := q.Query(ctx, sql, args...)
 		if err != nil {

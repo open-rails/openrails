@@ -69,7 +69,7 @@ func ListExpiringCards(r *httprequest.Request) {
 	if present {
 		arg.AfterExpYear, arg.AfterExpMonth, arg.AfterID = &after.Year, &after.Month, &after.ID
 	}
-	q := r.State.DB.Gen(ctx)
+	q := r.State.DB.ReadGen(ctx)
 	rows, err := q.ListExpiringCards(ctx, arg)
 	if err != nil {
 		r.InternalError("list expiring cards", err)

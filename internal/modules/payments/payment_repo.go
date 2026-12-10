@@ -435,7 +435,7 @@ func (s *PaymentService) ListPage(ctx context.Context, p billing.PaymentListPara
 		return out, err
 	}
 	if p.IDs != nil {
-		rows, err := s.db.Gen(ctx).ListPaymentsByIDs(ctx, gen.ListPaymentsByIDsParams{MerchantID: mid.UUID(), Ids: uuidutil.Of(p.IDs)})
+		rows, err := s.db.ReadGen(ctx).ListPaymentsByIDs(ctx, gen.ListPaymentsByIDsParams{MerchantID: mid.UUID(), Ids: uuidutil.Of(p.IDs)})
 		if err != nil {
 			return out, err
 		}
@@ -477,7 +477,7 @@ func (s *PaymentService) ListPage(ctx context.Context, p billing.PaymentListPara
 		kind := string(p.Kind)
 		params.Kind = &kind
 	}
-	rows, err := s.db.Gen(ctx).ListPaymentsPage(ctx, params)
+	rows, err := s.db.ReadGen(ctx).ListPaymentsPage(ctx, params)
 	if err != nil {
 		return out, err
 	}

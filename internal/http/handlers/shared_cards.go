@@ -57,7 +57,7 @@ func ListSharedCards(r *httprequest.Request) {
 	if present {
 		arg.AfterAt, arg.AfterKey = &after.At, &after.Key
 	}
-	q := r.State.DB.Gen(ctx)
+	q := r.State.DB.ReadGen(ctx)
 	rows, err := q.ListSharedCards(ctx, arg)
 	if err != nil {
 		r.InternalError("list shared cards", err)

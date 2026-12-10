@@ -1128,7 +1128,7 @@ func (s *Service) List(ctx context.Context, filter ListFilter, page billing.Page
 	if err != nil {
 		return billing.ListPage[*Invoice]{}, err
 	}
-	q := s.DB.Gen(ctx)
+	q := s.DB.ReadGen(ctx)
 	rows, err := q.ListInvoicesPage(ctx, gen.ListInvoicesPageParams{MerchantID: mid.UUID(), CustomerID: filter.CustomerID, PriceID: filter.PriceID, Status: filter.Status,
 		Origin: filter.Origin, ExcludeMerchantDrafts: filter.ExcludeMerchantDrafts, SubscriptionID: filter.SubscriptionID, OverdueAt: filter.OverdueAt,
 		AfterCreatedAt: at, AfterID: after, RowLimit: pagination.Fetch(limit)})

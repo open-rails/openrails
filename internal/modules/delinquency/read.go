@@ -205,7 +205,7 @@ func Read(ctx context.Context, d *db.DB, customers []uuid.UUID, at time.Time) (m
 	if err != nil {
 		return nil, err
 	}
-	accounts, err := loadAll(ctx, d.Gen(ctx), mid.UUID(), s, customers, at)
+	accounts, err := loadAll(ctx, d.ReadGen(ctx), mid.UUID(), s, customers, at)
 	if err != nil {
 		return nil, err
 	}

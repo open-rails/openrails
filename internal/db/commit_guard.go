@@ -80,3 +80,27 @@ func (d *DB) ReadSnapshot(ctx context.Context, fn func(ctx context.Context, tx p
 	}
 	return tx.Commit(ctx)
 }
+
+// ReadOnlySnapshot runs fn in a read-only REPEATABLE READ transaction on the
+// read-replica pool when configured, else the primary pool (or the open
+// transaction when d is tx-scoped). Every read in fn sees one snapshot.
+func (d *DB) ReadOnlySnapshot(ctx context.Context, fn func(ctx context.Context, tx pgx.Tx) error) error {
+	if d != nil && d.pgtx != nil {
+		return fn(transactionContext(ctx), d.pgtx)
+	}
+	tx, err := d.pgxBeginRead(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := tx.Exec(ctx, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"); err != nil {
+		return err
+	}
+	if err := d.bindScopedMerchant(ctx, tx); err != nil {
+		return err
+	}
+	if err := fn(transactionContext(ctx), tx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}

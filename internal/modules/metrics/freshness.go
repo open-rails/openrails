@@ -251,7 +251,7 @@ func (s *Service) knownAt(ctx context.Context, plan *Plan) (*known, error) {
 		return nil, err
 	}
 	k := &known{}
-	err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	err = s.db.ReadMerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		list, pspRows, err := reconcile.KnownThroughs(ctx, s.db.NewWithPgxTx(tx).Gen(ctx), mid.UUID(), plan.AsOf)
 		if err != nil {
 			return err

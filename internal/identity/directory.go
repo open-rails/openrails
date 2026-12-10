@@ -596,7 +596,7 @@ func (k Kept) Search(ctx context.Context, merchantID billing.MerchantID, query s
 	if limit > maxSearch {
 		limit = maxSearch
 	}
-	rows, err := k.DB.Gen(ctx).SearchCustomerContacts(ctx, gen.SearchCustomerContactsParams{
+	rows, err := k.DB.ReadGen(ctx).SearchCustomerContacts(ctx, gen.SearchCustomerContactsParams{
 		MerchantID: merchantID.UUID(), Pattern: "%" + likeEscaper.Replace(query) + "%", Query: query, RowLimit: int32(limit),
 	})
 	if err != nil {
@@ -616,7 +616,7 @@ func (k Kept) SearchCustomers(ctx context.Context, merchantID billing.MerchantID
 	if query == "" || limit < 1 {
 		return nil, nil
 	}
-	rows, err := k.DB.Gen(ctx).SearchCustomerContactsOfCustomers(ctx, gen.SearchCustomerContactsOfCustomersParams{
+	rows, err := k.DB.ReadGen(ctx).SearchCustomerContactsOfCustomers(ctx, gen.SearchCustomerContactsOfCustomersParams{
 		MerchantID: merchantID.UUID(), Pattern: "%" + likeEscaper.Replace(query) + "%", Query: query, RowLimit: int32(min(limit, maxSearch)), // #nosec G115 -- bounded by maxSearch
 	})
 	if err != nil {

@@ -39,6 +39,10 @@ var errDirectoryUnavailable = apperr.New(http.StatusServiceUnavailable, billing.
 // customers builds the customer objects of rows, in order: their contacts in
 // one directory lookup, and each billing section in one read for every row.
 func (s *Service) customers(ctx context.Context, mid billing.MerchantID, rows []gen.BillingCustomer) ([]billing.Customer, error) {
+	return s.customersWith(ctx, s.rt.DB.Gen(ctx), mid, rows)
+}
+
+func (s *Service) customersWith(ctx context.Context, q *gen.Queries, mid billing.MerchantID, rows []gen.BillingCustomer) ([]billing.Customer, error) {
 	ids := make([]uuid.UUID, len(rows))
 	for i, row := range rows {
 		ids[i] = row.ID
@@ -55,7 +59,7 @@ func (s *Service) customers(ctx context.Context, mid billing.MerchantID, rows []
 	if err != nil {
 		return nil, err
 	}
-	settings, err := customerSettings(ctx, s.rt.DB.Gen(ctx), mid.UUID(), ids, merchantSettings)
+	settings, err := customerSettings(ctx, q, mid.UUID(), ids, merchantSettings)
 	if err != nil {
 		return nil, err
 	}
@@ -63,7 +67,7 @@ func (s *Service) customers(ctx context.Context, mid billing.MerchantID, rows []
 	if err != nil {
 		return nil, err
 	}
-	summaries, err := customerPaymentSummaries(ctx, s.rt.DB.Gen(ctx), mid.UUID(), ids)
+	summaries, err := customerPaymentSummaries(ctx, q, mid.UUID(), ids)
 	if err != nil {
 		return nil, err
 	}
@@ -191,13 +195,13 @@ func (s *Service) ListCustomers(ctx context.Context, params billing.CustomerList
 	if err != nil {
 		return page, err
 	}
-	q := s.rt.DB.Gen(ctx)
+	q := s.rt.DB.ReadGen(ctx)
 	if params.IDs != nil {
 		rows, err := q.ListCustomersByIDs(ctx, gen.ListCustomersByIDsParams{MerchantID: mid.UUID(), Ids: uuidutil.Of(params.IDs)})
 		if err != nil {
 			return page, err
 		}
-		page.Items, err = s.customers(ctx, mid, rows)
+		page.Items, err = s.customersWith(ctx, q, mid, rows)
 		return page, err
 	}
 	limit, err := pagination.Limit(params.PageRequest)
@@ -226,7 +230,7 @@ func (s *Service) ListCustomers(ctx context.Context, params billing.CustomerList
 			}
 		}
 		slices.SortStableFunc(rows, func(a, b gen.BillingCustomer) int { return rank[a.ID] - rank[b.ID] })
-		page.Items, err = s.customers(ctx, mid, rows[:min(len(rows), limit)])
+		page.Items, err = s.customersWith(ctx, q, mid, rows[:min(len(rows), limit)])
 		return page, err
 	}
 	afterAt, afterID, err := pagination.After(params.Cursor)
@@ -247,7 +251,7 @@ func (s *Service) ListCustomers(ctx context.Context, params billing.CustomerList
 	})
 	page.HasMore = cut.HasMore
 	page.Next = cut.Next
-	page.Items, err = s.customers(ctx, mid, cut.Items)
+	page.Items, err = s.customersWith(ctx, q, mid, cut.Items)
 	return page, err
 }
 
@@ -259,7 +263,7 @@ func (s *Service) searchCustomers(ctx context.Context, mid billing.MerchantID, s
 	if id, err := uuid.Parse(search); err == nil {
 		ids = append(ids, id)
 	} else if lo, hi, ok := idPrefix(search); ok {
-		rows, err := s.rt.DB.Gen(ctx).ListCustomersByIDRange(ctx, gen.ListCustomersByIDRangeParams{MerchantID: mid.UUID(), Lo: lo, Hi: hi, RowLimit: int32(limit)}) // #nosec G115 -- a page's limit
+		rows, err := s.rt.DB.ReadGen(ctx).ListCustomersByIDRange(ctx, gen.ListCustomersByIDRangeParams{MerchantID: mid.UUID(), Lo: lo, Hi: hi, RowLimit: int32(limit)}) // #nosec G115 -- a page's limit
 		if err != nil {
 			return nil, err
 		}
