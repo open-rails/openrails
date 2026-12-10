@@ -4,7 +4,9 @@ package critical_test
 
 import (
 	"context"
+	"net/http"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -14,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/providerposture"
+	"github.com/open-rails/openrails/internal/stripemock"
 )
 
 func TestRefundSendFence(t *testing.T) {
@@ -69,6 +72,76 @@ func TestRefundSendFence(t *testing.T) {
 			require.False(t, r.Kind == billing.PaymentRefund && r.Status == billing.PaymentSucceeded, "the charged-back sale is not refunded too")
 		}
 		require.Equal(t, decUSD(10_000_000), reversed.AmountRefunded, "the chargeback alone")
+	})
+
+	t.Run("OR-J20-S218/a-partial-chargeback-keeps-a-held-refund-that-still-fits-and-the-refund-is-sent", func(t *testing.T) {
+		a, p, sub := nmiEngineMembership(t)
+		armDestructive(t, a, true)
+		paid, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID})
+		require.NoError(t, err)
+		require.Len(t, paid.Items, 1)
+		charge := paid.Items[0]
+
+		setWritePosture(t, a.world, "readonly", a.alpha.MerchantID())
+		refund, err := a.alpha.Payments().Refund(t.Context(), charge.ID, billing.RefundPaymentParams{Amount: decUSD(3_000_000), Reason: "Customer asked"}, openrails.WithIdempotencyKey("held"))
+		require.NoError(t, err)
+		require.Equal(t, billing.PaymentPending, refund.Status)
+		operation := operationOf(t, a.world, intents.TypeRefund, charge.ID)
+
+		// The issuer charges back the $7 the held $3 refund leaves.
+		status, body := nmiSignedDelivery(t, a, map[string]any{"event_id": "partial-chargeback", "event_type": "chargeback.batch.complete", "event_body": map[string]any{
+			"merchant": map[string]string{"id": "critical-gateway"}, "count": 1,
+			"chargebacks": []map[string]string{{"id": "partial-chargeback", "date": charge.CreatedAt.UTC().Format(time.DateOnly), "cc_number": "************4242", "amount": "7.00", "reason_code": "10.4", "reason": "Fraud"}}}}, "partial-chargeback")
+		require.Equal(t, http.StatusOK, status, body)
+		cases, err := invoke[*billing.ListPage[billing.Dispute]](t.Context(), a.alpha, "ListDisputes", billing.DisputeListParams{})
+		require.NoError(t, err)
+		require.Len(t, cases.Items, 1)
+		require.NotNil(t, cases.Items[0].ReversalPaymentID, "the chargeback is booked")
+		kept, err := a.alpha.Payments().Get(t.Context(), refund.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.PaymentPending, kept.Status, "the refund still fits beside the chargeback")
+
+		setWritePosture(t, a.world, "full", a.alpha.MerchantID())
+		runToEnd(t, a.world, operation, intents.StatusSucceeded)
+		var refunded int64
+		for _, entry := range p.core.Ledger("") {
+			refunded += entry.RefundedCents
+		}
+		require.EqualValues(t, 300, refunded, "NMI refunds the $3")
+		reversed, err := a.alpha.Payments().Get(t.Context(), charge.ID)
+		require.NoError(t, err)
+		require.Equal(t, decUSD(10_000_000), reversed.AmountRefunded, "the refund and the chargeback")
+	})
+
+	t.Run("OR-J20-S219/a-partial-chargeback-releases-the-newest-held-refunds-until-the-rest-fit", func(t *testing.T) {
+		s := newSales(t)
+		paid := s.buy(t, "s20-219-sale")
+		setWritePosture(t, s.a.world, "readonly", s.a.alpha.MerchantID())
+		older, err := s.a.alpha.Payments().Refund(t.Context(), paid.ID, billing.RefundPaymentParams{Amount: decUSD(1_000_000), Reason: "Customer asked"}, openrails.WithIdempotencyKey("s20-219-older"))
+		require.NoError(t, err)
+		require.Equal(t, billing.PaymentPending, older.Status)
+		newer, err := s.a.alpha.Payments().Refund(t.Context(), paid.ID, billing.RefundPaymentParams{Amount: decUSD(5_000_000), Reason: "Customer asked"}, openrails.WithIdempotencyKey("s20-219-newer"))
+		require.NoError(t, err)
+		require.Equal(t, billing.PaymentPending, newer.Status)
+
+		// A $7 dispute of the $10 charge: releasing the newer $5 refund
+		// makes room; the older $1 still fits.
+		ch := s.charges[paid.ID]
+		dispute := stripemock.Object{"id": "dp_s20_219", "object": "dispute", "amount": int64(700), "currency": "usd", "charge": ch[0], "payment_intent": ch[1],
+			"status": "needs_response", "reason": "fraudulent", "created": s.a.clock.Now().Unix(),
+			"payment_method_details": map[string]any{"type": "card", "card": map[string]any{"brand": "visa", "case_type": "chargeback", "network_reason_code": "10.4"}}}
+		notice := stripeNotice(t, "evt_dp_s20_219", "charge.dispute.created", dispute)
+		status, raw := callback(t, s.a, "acct_e2e", notice, stripeSignature(notice, "whsec_critical_fixture"))
+		require.Equal(t, http.StatusOK, status, raw)
+		read, err := s.a.alpha.Payments().Get(t.Context(), paid.ID)
+		require.NoError(t, err)
+		require.Equal(t, decUSD(7_000_000), read.AmountRefunded, "the chargeback is booked")
+		released, err := s.a.alpha.Payments().Get(t.Context(), newer.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.PaymentFailed, released.Status, "the newer refund is released")
+		kept, err := s.a.alpha.Payments().Get(t.Context(), older.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.PaymentPending, kept.Status, "the older refund still fits")
 	})
 
 	t.Run("OR-J20-S216/an-nmi-chargeback-that-could-not-be-booked-stops-later-refunds-of-the-charge", func(t *testing.T) {
