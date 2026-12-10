@@ -6,6 +6,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/api"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
+	catalogmanage "github.com/open-rails/openrails/internal/modules/catalog/manage"
 	billingservice "github.com/open-rails/openrails/internal/service"
 )
 
@@ -21,6 +22,14 @@ func newAdminBillingService(r *httprequest.Request) (*billingservice.Service, bo
 	return svc, true
 }
 
+func catalogManager(r *httprequest.Request) (*catalogmanage.Service, bool) {
+	if r.State == nil {
+		r.ErrorCode(billing.CodeInternalError, "catalog service unavailable")
+		return nil, false
+	}
+	return r.State.CatalogManager(), true
+}
+
 // -- Products ----------------------------------------------------------------
 
 func CreateProduct(r *httprequest.Request) {
@@ -28,7 +37,7 @@ func CreateProduct(r *httprequest.Request) {
 	if !r.BindJSON(&params) {
 		return
 	}
-	svc, ok := newAdminBillingService(r)
+	svc, ok := catalogManager(r)
 	if !ok {
 		return
 	}
@@ -45,7 +54,7 @@ func ListProducts(r *httprequest.Request) {
 	if !bindList(r, &params, &params.PageRequest) {
 		return
 	}
-	svc, ok := newAdminBillingService(r)
+	svc, ok := catalogManager(r)
 	if !ok {
 		return
 	}
@@ -62,7 +71,7 @@ func GetProduct(r *httprequest.Request) {
 	if !ok {
 		return
 	}
-	svc, ok := newAdminBillingService(r)
+	svc, ok := catalogManager(r)
 	if !ok {
 		return
 	}
@@ -83,7 +92,7 @@ func UpdateProduct(r *httprequest.Request) {
 	if !r.BindJSON(&params) {
 		return
 	}
-	svc, ok := newAdminBillingService(r)
+	svc, ok := catalogManager(r)
 	if !ok {
 		return
 	}
@@ -106,7 +115,7 @@ func DeleteProduct(r *httprequest.Request) {
 	if !r.BindQuery(&params) {
 		return
 	}
-	svc, ok := newAdminBillingService(r)
+	svc, ok := catalogManager(r)
 	if !ok {
 		return
 	}
@@ -127,7 +136,7 @@ func productIDParam(r *httprequest.Request) (billing.ProductID, bool) {
 }
 
 // writeProduct answers a product with its current prices.
-func writeProduct(r *httprequest.Request, svc *billingservice.Service, status int, product *billing.Product) {
+func writeProduct(r *httprequest.Request, svc *catalogmanage.Service, status int, product *billing.Product) {
 	products := []billing.Product{*product}
 	if err := svc.HydratePrices(r.Request.Context(), products); err != nil {
 		writeRefusal(r, err, "catalog operation failed")
@@ -143,7 +152,7 @@ func CreatePrice(r *httprequest.Request) {
 	if !r.BindJSON(&params) {
 		return
 	}
-	svc, ok := newAdminBillingService(r)
+	svc, ok := catalogManager(r)
 	if !ok {
 		return
 	}
@@ -162,7 +171,7 @@ func CreateProviderPrice(r *httprequest.Request) {
 	if !r.BindJSON(&params) {
 		return
 	}
-	svc, ok := newAdminBillingService(r)
+	svc, ok := catalogManager(r)
 	if !ok {
 		return
 	}
@@ -179,7 +188,7 @@ func ListPrices(r *httprequest.Request) {
 	if !bindList(r, &params, &params.PageRequest) {
 		return
 	}
-	svc, ok := newAdminBillingService(r)
+	svc, ok := catalogManager(r)
 	if !ok {
 		return
 	}
@@ -197,7 +206,7 @@ func GetPrice(r *httprequest.Request) {
 	if !ok {
 		return
 	}
-	svc, ok := newAdminBillingService(r)
+	svc, ok := catalogManager(r)
 	if !ok {
 		return
 	}
@@ -216,7 +225,7 @@ func VerifyPrice(r *httprequest.Request) {
 	if !ok {
 		return
 	}
-	svc, ok := newAdminBillingService(r)
+	svc, ok := catalogManager(r)
 	if !ok {
 		return
 	}
@@ -239,7 +248,7 @@ func ListPriceHistory(r *httprequest.Request) {
 	if !ok {
 		return
 	}
-	svc, ok := newAdminBillingService(r)
+	svc, ok := catalogManager(r)
 	if !ok {
 		return
 	}
@@ -260,7 +269,7 @@ func UpdatePrice(r *httprequest.Request) {
 	if !r.BindJSON(&params) {
 		return
 	}
-	svc, ok := newAdminBillingService(r)
+	svc, ok := catalogManager(r)
 	if !ok {
 		return
 	}

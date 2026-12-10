@@ -4,6 +4,7 @@ package engine
 
 import (
 	"context"
+	"net/http"
 
 	"github.com/google/uuid"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/sdktransport"
 	"github.com/open-rails/openrails/internal/service"
+	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
 var sdkDispatchTable = map[string]sdkDispatchFunc{
@@ -159,38 +161,58 @@ var sdkDispatchTable = map[string]sdkDispatchFunc{
 		}
 		return s.GetMerchantCheckoutSession(ctx, id)
 	},
-	"POST /v1/catalog/apply": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+	"POST /v1/catalog/apply": func(ctx context.Context, t *SDKTransport, _ *service.Service, req sdktransport.Request) (any, error) {
 		p, err := sdktransport.DecodeParams[catalog.Application](req.In)
 		if err != nil {
 			return nil, err
 		}
-		return s.ApplyCatalogWithKey(ctx, req.IdempotencyKey, p)
+		svc := t.eng.App.Runtime.CatalogManager()
+		if svc == nil {
+			return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "catalog service unavailable")
+		}
+		return svc.ApplyCatalogWithKey(ctx, req.IdempotencyKey, p)
 	},
-	"GET /v1/catalog/document": func(ctx context.Context, _ *SDKTransport, s *service.Service, _ sdktransport.Request) (any, error) {
-		return s.CatalogDocument(ctx)
+	"GET /v1/catalog/document": func(ctx context.Context, t *SDKTransport, _ *service.Service, _ sdktransport.Request) (any, error) {
+		svc := t.eng.App.Runtime.CatalogManager()
+		if svc == nil {
+			return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "catalog service unavailable")
+		}
+		return svc.CatalogDocument(ctx)
 	},
-	"POST /v1/products": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+	"POST /v1/products": func(ctx context.Context, t *SDKTransport, _ *service.Service, req sdktransport.Request) (any, error) {
 		p, err := sdktransport.DecodeParams[billing.CreateProductParams](req.In)
 		if err != nil {
 			return nil, err
 		}
-		return s.CreateProduct(ctx, p)
+		svc := t.eng.App.Runtime.CatalogManager()
+		if svc == nil {
+			return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "catalog service unavailable")
+		}
+		return svc.CreateProduct(ctx, p)
 	},
-	"GET /v1/products": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+	"GET /v1/products": func(ctx context.Context, t *SDKTransport, _ *service.Service, req sdktransport.Request) (any, error) {
 		p, err := sdktransport.DecodeParams[billing.ProductListParams](req.In)
 		if err != nil {
 			return nil, err
 		}
-		return s.ListProducts(ctx, p)
+		svc := t.eng.App.Runtime.CatalogManager()
+		if svc == nil {
+			return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "catalog service unavailable")
+		}
+		return svc.ListProducts(ctx, p)
 	},
-	"GET /v1/products/{id}": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+	"GET /v1/products/{id}": func(ctx context.Context, t *SDKTransport, _ *service.Service, req sdktransport.Request) (any, error) {
 		id, err := billing.ParseProductID(req.Args[0])
 		if err != nil {
 			return nil, sdktransport.InvalidErr(err.Error())
 		}
-		return s.GetProduct(ctx, id)
+		svc := t.eng.App.Runtime.CatalogManager()
+		if svc == nil {
+			return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "catalog service unavailable")
+		}
+		return svc.GetProduct(ctx, id)
 	},
-	"PATCH /v1/products/{id}": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+	"PATCH /v1/products/{id}": func(ctx context.Context, t *SDKTransport, _ *service.Service, req sdktransport.Request) (any, error) {
 		id, err := billing.ParseProductID(req.Args[0])
 		if err != nil {
 			return nil, sdktransport.InvalidErr(err.Error())
@@ -199,9 +221,13 @@ var sdkDispatchTable = map[string]sdkDispatchFunc{
 		if err != nil {
 			return nil, err
 		}
-		return s.UpdateProduct(ctx, id, p)
+		svc := t.eng.App.Runtime.CatalogManager()
+		if svc == nil {
+			return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "catalog service unavailable")
+		}
+		return svc.UpdateProduct(ctx, id, p)
 	},
-	"DELETE /v1/products/{id}": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+	"DELETE /v1/products/{id}": func(ctx context.Context, t *SDKTransport, _ *service.Service, req sdktransport.Request) (any, error) {
 		id, err := billing.ParseProductID(req.Args[0])
 		if err != nil {
 			return nil, sdktransport.InvalidErr(err.Error())
@@ -210,57 +236,89 @@ var sdkDispatchTable = map[string]sdkDispatchFunc{
 		if err != nil {
 			return nil, err
 		}
-		if err := s.DeleteProduct(ctx, id, p); err != nil {
+		svc := t.eng.App.Runtime.CatalogManager()
+		if svc == nil {
+			return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "catalog service unavailable")
+		}
+		if err := svc.DeleteProduct(ctx, id, p); err != nil {
 			return nil, err
 		}
 		return &billing.DeleteResult{ID: id.String(), Deleted: true}, nil
 	},
-	"POST /v1/prices": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+	"POST /v1/prices": func(ctx context.Context, t *SDKTransport, _ *service.Service, req sdktransport.Request) (any, error) {
 		p, err := sdktransport.DecodeParams[billing.CreatePriceParams](req.In)
 		if err != nil {
 			return nil, err
 		}
-		return s.CreatePrice(ctx, p)
+		svc := t.eng.App.Runtime.CatalogManager()
+		if svc == nil {
+			return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "catalog service unavailable")
+		}
+		return svc.CreatePrice(ctx, p)
 	},
-	"GET /v1/prices": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+	"GET /v1/prices": func(ctx context.Context, t *SDKTransport, _ *service.Service, req sdktransport.Request) (any, error) {
 		p, err := sdktransport.DecodeParams[billing.PriceListParams](req.In)
 		if err != nil {
 			return nil, err
 		}
-		return s.ListPrices(ctx, p)
+		svc := t.eng.App.Runtime.CatalogManager()
+		if svc == nil {
+			return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "catalog service unavailable")
+		}
+		return svc.ListPrices(ctx, p)
 	},
-	"GET /v1/prices/{id}": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
-		return s.GetPrice(ctx, billing.PriceID(req.Args[0]))
+	"GET /v1/prices/{id}": func(ctx context.Context, t *SDKTransport, _ *service.Service, req sdktransport.Request) (any, error) {
+		svc := t.eng.App.Runtime.CatalogManager()
+		if svc == nil {
+			return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "catalog service unavailable")
+		}
+		return svc.GetPrice(ctx, billing.PriceID(req.Args[0]))
 	},
-	"PATCH /v1/prices/{id}": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+	"PATCH /v1/prices/{id}": func(ctx context.Context, t *SDKTransport, _ *service.Service, req sdktransport.Request) (any, error) {
 		p, err := sdktransport.DecodeParams[billing.UpdatePriceParams](req.In)
 		if err != nil {
 			return nil, err
 		}
-		return s.UpdatePrice(ctx, billing.PriceID(req.Args[0]), p)
+		svc := t.eng.App.Runtime.CatalogManager()
+		if svc == nil {
+			return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "catalog service unavailable")
+		}
+		return svc.UpdatePrice(ctx, billing.PriceID(req.Args[0]), p)
 	},
-	"POST /v1/discounts": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+	"POST /v1/discounts": func(ctx context.Context, t *SDKTransport, _ *service.Service, req sdktransport.Request) (any, error) {
 		p, err := sdktransport.DecodeParams[billing.CreateDiscountParams](req.In)
 		if err != nil {
 			return nil, err
 		}
-		return s.CreateDiscount(ctx, p)
+		svc := t.eng.App.Runtime.Discounts
+		if svc == nil {
+			return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "discounts unavailable")
+		}
+		return svc.CreateDiscount(ctx, p)
 	},
-	"GET /v1/discounts": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+	"GET /v1/discounts": func(ctx context.Context, t *SDKTransport, _ *service.Service, req sdktransport.Request) (any, error) {
 		p, err := sdktransport.DecodeParams[billing.DiscountListParams](req.In)
 		if err != nil {
 			return nil, err
 		}
-		return s.ListDiscounts(ctx, p)
+		svc := t.eng.App.Runtime.Discounts
+		if svc == nil {
+			return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "discounts unavailable")
+		}
+		return svc.ListDiscounts(ctx, p)
 	},
-	"GET /v1/discounts/{id}": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+	"GET /v1/discounts/{id}": func(ctx context.Context, t *SDKTransport, _ *service.Service, req sdktransport.Request) (any, error) {
 		id, err := billing.ParseDiscountID(req.Args[0])
 		if err != nil {
 			return nil, sdktransport.InvalidErr(err.Error())
 		}
-		return s.GetDiscount(ctx, id)
+		svc := t.eng.App.Runtime.Discounts
+		if svc == nil {
+			return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "discounts unavailable")
+		}
+		return svc.GetDiscount(ctx, id)
 	},
-	"PATCH /v1/discounts/{id}": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+	"PATCH /v1/discounts/{id}": func(ctx context.Context, t *SDKTransport, _ *service.Service, req sdktransport.Request) (any, error) {
 		id, err := billing.ParseDiscountID(req.Args[0])
 		if err != nil {
 			return nil, sdktransport.InvalidErr(err.Error())
@@ -269,30 +327,46 @@ var sdkDispatchTable = map[string]sdkDispatchFunc{
 		if err != nil {
 			return nil, err
 		}
-		return s.UpdateDiscount(ctx, id, p)
+		svc := t.eng.App.Runtime.Discounts
+		if svc == nil {
+			return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "discounts unavailable")
+		}
+		return svc.UpdateDiscount(ctx, id, p)
 	},
-	"POST /v1/discount-codes": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+	"POST /v1/discount-codes": func(ctx context.Context, t *SDKTransport, _ *service.Service, req sdktransport.Request) (any, error) {
 		p, err := sdktransport.DecodeParams[billing.CreateDiscountCodeParams](req.In)
 		if err != nil {
 			return nil, err
 		}
-		return s.CreateDiscountCode(ctx, p)
+		svc := t.eng.App.Runtime.Discounts
+		if svc == nil {
+			return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "discounts unavailable")
+		}
+		return svc.CreateDiscountCode(ctx, p)
 	},
-	"GET /v1/discount-codes": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+	"GET /v1/discount-codes": func(ctx context.Context, t *SDKTransport, _ *service.Service, req sdktransport.Request) (any, error) {
 		p, err := sdktransport.DecodeParams[billing.DiscountCodeListParams](req.In)
 		if err != nil {
 			return nil, err
 		}
-		return s.ListDiscountCodes(ctx, p)
+		svc := t.eng.App.Runtime.Discounts
+		if svc == nil {
+			return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "discounts unavailable")
+		}
+		return svc.ListDiscountCodes(ctx, p)
 	},
-	"GET /v1/discount-codes/{id}": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+	"GET /v1/discount-codes/{id}": func(ctx context.Context, t *SDKTransport, _ *service.Service, req sdktransport.Request) (any, error) {
 		id, err := billing.ParseDiscountCodeID(req.Args[0])
 		if err != nil {
 			return nil, sdktransport.InvalidErr(err.Error())
 		}
-		return s.GetDiscountCode(ctx, id)
+		svc := t.eng.App.Runtime.Discounts
+		if svc == nil {
+			return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "discounts unavailable")
+		}
+		return svc.GetDiscountCode(ctx, id)
 	},
-	"PATCH /v1/discount-codes/{id}": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+	"PATCH /v1/discount-codes/{id}": func(ctx context.Context, t *SDKTransport, _ *service.Service, req sdktransport.Request) (any, error) {
 		id, err := billing.ParseDiscountCodeID(req.Args[0])
 		if err != nil {
 			return nil, sdktransport.InvalidErr(err.Error())
@@ -301,9 +375,13 @@ var sdkDispatchTable = map[string]sdkDispatchFunc{
 		if err != nil {
 			return nil, err
 		}
-		return s.UpdateDiscountCode(ctx, id, p)
+		svc := t.eng.App.Runtime.Discounts
+		if svc == nil {
+			return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "discounts unavailable")
+		}
+		return svc.UpdateDiscountCode(ctx, id, p)
 	},
-	"POST /v1/customers/{customer_id}/discounts": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+	"POST /v1/customers/{customer_id}/discounts": func(ctx context.Context, t *SDKTransport, _ *service.Service, req sdktransport.Request) (any, error) {
 		id, err := billing.ParseCustomerID(req.Args[0])
 		if err != nil {
 			return nil, sdktransport.InvalidErr(err.Error())
@@ -312,10 +390,14 @@ var sdkDispatchTable = map[string]sdkDispatchFunc{
 		if err != nil {
 			return nil, err
 		}
-		out, _, err := s.AttachCustomerDiscount(ctx, id, p)
+		svc := t.eng.App.Runtime.Discounts
+		if svc == nil {
+			return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "discounts unavailable")
+		}
+		out, _, err := svc.AttachCustomerDiscount(ctx, id, p)
 		return out, err
 	},
-	"GET /v1/customers/{customer_id}/discounts": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+	"GET /v1/customers/{customer_id}/discounts": func(ctx context.Context, t *SDKTransport, _ *service.Service, req sdktransport.Request) (any, error) {
 		id, err := billing.ParseCustomerID(req.Args[0])
 		if err != nil {
 			return nil, sdktransport.InvalidErr(err.Error())
@@ -324,9 +406,13 @@ var sdkDispatchTable = map[string]sdkDispatchFunc{
 		if err != nil {
 			return nil, err
 		}
-		return s.ListCustomerDiscounts(ctx, id, p)
+		svc := t.eng.App.Runtime.Discounts
+		if svc == nil {
+			return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "discounts unavailable")
+		}
+		return svc.ListCustomerDiscounts(ctx, id, p)
 	},
-	"DELETE /v1/customers/{customer_id}/discounts/{attachment_id}": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+	"DELETE /v1/customers/{customer_id}/discounts/{attachment_id}": func(ctx context.Context, t *SDKTransport, _ *service.Service, req sdktransport.Request) (any, error) {
 		id0, err := billing.ParseCustomerID(req.Args[0])
 		if err != nil {
 			return nil, sdktransport.InvalidErr(err.Error())
@@ -335,27 +421,55 @@ var sdkDispatchTable = map[string]sdkDispatchFunc{
 		if err != nil {
 			return nil, sdktransport.InvalidErr(err.Error())
 		}
-		return s.RevokeCustomerDiscount(ctx, id0, id1)
+		svc := t.eng.App.Runtime.Discounts
+		if svc == nil {
+			return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "discounts unavailable")
+		}
+		return svc.RevokeCustomerDiscount(ctx, id0, id1)
 	},
-	"GET /v1/tax-providers": func(ctx context.Context, _ *SDKTransport, s *service.Service, _ sdktransport.Request) (any, error) {
-		return s.ListTaxProviders(ctx)
+	"GET /v1/tax-providers": func(ctx context.Context, t *SDKTransport, _ *service.Service, _ sdktransport.Request) (any, error) {
+		svc := t.eng.App.Runtime.Merchants
+		if svc == nil {
+			return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "Merchant configuration unavailable")
+		}
+		out, err := svc.TaxProviderConfigurations(ctx, t.merchant)
+		if err != nil {
+			return nil, err
+		}
+		return billing.ListPage[billing.TaxProviderConfig]{Items: out}, nil
 	},
-	"PUT /v1/tax-providers/{key}": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+	"PUT /v1/tax-providers/{key}": func(ctx context.Context, t *SDKTransport, _ *service.Service, req sdktransport.Request) (any, error) {
 		p, err := sdktransport.DecodeParams[billing.SetTaxProviderParams](req.In)
 		if err != nil {
 			return nil, err
 		}
-		return s.SetTaxProvider(ctx, req.Args[0], p)
+		svc := t.eng.App.Runtime.Merchants
+		if svc == nil {
+			return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "Merchant configuration unavailable")
+		}
+		return svc.SetTaxProviderConfiguration(ctx, t.merchant, req.Args[0], p)
 	},
-	"GET /v1/shipping-providers": func(ctx context.Context, _ *SDKTransport, s *service.Service, _ sdktransport.Request) (any, error) {
-		return s.ListShippingProviders(ctx)
+	"GET /v1/shipping-providers": func(ctx context.Context, t *SDKTransport, _ *service.Service, _ sdktransport.Request) (any, error) {
+		svc := t.eng.App.Runtime.Merchants
+		if svc == nil {
+			return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "Merchant configuration unavailable")
+		}
+		out, err := svc.ShippingProviderConfigurations(ctx, t.merchant)
+		if err != nil {
+			return nil, err
+		}
+		return billing.ListPage[billing.ShippingProviderConfig]{Items: out}, nil
 	},
-	"PUT /v1/shipping-providers/{key}": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+	"PUT /v1/shipping-providers/{key}": func(ctx context.Context, t *SDKTransport, _ *service.Service, req sdktransport.Request) (any, error) {
 		p, err := sdktransport.DecodeParams[billing.SetShippingProviderParams](req.In)
 		if err != nil {
 			return nil, err
 		}
-		return s.SetShippingProvider(ctx, req.Args[0], p)
+		svc := t.eng.App.Runtime.Merchants
+		if svc == nil {
+			return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "Merchant configuration unavailable")
+		}
+		return svc.SetShippingProviderConfiguration(ctx, t.merchant, req.Args[0], p)
 	},
 	"POST /v1/shipping-rates": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
 		p, err := sdktransport.DecodeParams[billing.CreateShippingRateParams](req.In)
@@ -665,19 +779,27 @@ var sdkDispatchTable = map[string]sdkDispatchFunc{
 		}
 		return s.DeleteCustomerAddress(ctx, id0, id1)
 	},
-	"POST /v1/customer-sessions": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+	"POST /v1/customer-sessions": func(ctx context.Context, t *SDKTransport, _ *service.Service, req sdktransport.Request) (any, error) {
 		p, err := sdktransport.DecodeParams[billing.CreateCustomerSessionParams](req.In)
 		if err != nil {
 			return nil, err
 		}
-		return s.CreateCustomerSession(ctx, p)
+		svc := t.eng.App.Runtime.CustomerSessions
+		if svc == nil {
+			return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "customer sessions unavailable")
+		}
+		return svc.Create(ctx, t.merchant, p)
 	},
-	"DELETE /v1/customer-sessions/{id}": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+	"DELETE /v1/customer-sessions/{id}": func(ctx context.Context, t *SDKTransport, _ *service.Service, req sdktransport.Request) (any, error) {
 		id, err := billing.ParseCustomerSessionID(req.Args[0])
 		if err != nil {
 			return nil, sdktransport.InvalidErr(err.Error())
 		}
-		return s.RevokeCustomerSession(ctx, id)
+		svc := t.eng.App.Runtime.CustomerSessions
+		if svc == nil {
+			return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "customer sessions unavailable")
+		}
+		return svc.Revoke(ctx, t.merchant, id)
 	},
 	"POST /v1/credit-grants": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
 		p, err := sdktransport.DecodeParams[billing.CreateCreditGrantParams](req.In)

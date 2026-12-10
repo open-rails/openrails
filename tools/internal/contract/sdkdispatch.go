@@ -20,28 +20,92 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/http/routes"
+	"github.com/open-rails/openrails/internal/merchants"
+	catalogmanage "github.com/open-rails/openrails/internal/modules/catalog/manage"
+	"github.com/open-rails/openrails/internal/modules/customersessions"
+	"github.com/open-rails/openrails/internal/modules/discounts"
 	"github.com/open-rails/openrails/internal/sdktransport"
 	"github.com/open-rails/openrails/internal/service"
 )
 
-const serviceMethodPrefix = module + "/internal/service.(*Service)."
+type sdkTarget struct {
+	recvType   reflect.Type
+	prefix     string
+	dir        string
+	typeName   string
+	recvExpr   string
+	unwiredMsg string
+	usesT      bool
+	usesS      bool
+}
+
+var sdkTargets = []sdkTarget{
+	{
+		recvType: reflect.TypeFor[*service.Service](),
+		prefix:   module + "/internal/service.(*Service).",
+		dir:      "internal/service",
+		typeName: "Service",
+		recvExpr: "s",
+		usesS:    true,
+	},
+	{
+		recvType:   reflect.TypeFor[*discounts.Service](),
+		prefix:     module + "/internal/modules/discounts.(*Service).",
+		dir:        "internal/modules/discounts",
+		typeName:   "Service",
+		recvExpr:   "t.eng.App.Runtime.Discounts",
+		unwiredMsg: "discounts unavailable",
+		usesT:      true,
+	},
+	{
+		recvType:   reflect.TypeFor[*customersessions.Service](),
+		prefix:     module + "/internal/modules/customersessions.(*Service).",
+		dir:        "internal/modules/customersessions",
+		typeName:   "Service",
+		recvExpr:   "t.eng.App.Runtime.CustomerSessions",
+		unwiredMsg: "customer sessions unavailable",
+		usesT:      true,
+	},
+	{
+		recvType:   reflect.TypeFor[*merchants.Service](),
+		prefix:     module + "/internal/merchants.(*Service).",
+		dir:        "internal/merchants",
+		typeName:   "Service",
+		recvExpr:   "t.eng.App.Runtime.Merchants",
+		unwiredMsg: "Merchant configuration unavailable",
+		usesT:      true,
+	},
+	{
+		recvType:   reflect.TypeFor[*catalogmanage.Service](),
+		prefix:     module + "/internal/modules/catalog/manage.(*Service).",
+		dir:        "internal/modules/catalog/manage",
+		typeName:   "Service",
+		recvExpr:   "t.eng.App.Runtime.CatalogManager()",
+		unwiredMsg: "catalog service unavailable",
+		usesT:      true,
+	},
+}
 
 var (
-	sdkServiceType      = reflect.TypeFor[*service.Service]()
 	sdkContextType      = reflect.TypeFor[context.Context]()
 	sdkTxType           = reflect.TypeFor[pgx.Tx]()
 	sdkUUIDType         = reflect.TypeFor[uuid.UUID]()
+	sdkMerchantIDType   = reflect.TypeFor[billing.MerchantID]()
 	sdkAllowFuncType    = reflect.TypeFor[func(billing.CustomerID) bool]()
 	sdkDeleteResultType = reflect.TypeFor[billing.DeleteResult]()
 	sdkErrorType        = reflect.TypeFor[error]()
 )
 
 // sdkDispatchGo generates internal/engine/sdkdispatch_gen.go from every route
-// in catalog that declares a *service.Service method expression.
+// in catalog that declares a service method expression.
 func sdkDispatchGo(fsys fs.FS, catalog []routes.Route) ([]byte, error) {
-	paramNames, err := loadServiceParamNames(fsys)
-	if err != nil {
-		return nil, err
+	paramNames := make(map[reflect.Type]map[string][]string, len(sdkTargets))
+	for _, target := range sdkTargets {
+		names, err := loadTargetParamNames(fsys, target.dir, target.typeName)
+		if err != nil {
+			return nil, err
+		}
+		paramNames[target.recvType] = names
 	}
 
 	imports := map[string]string{
@@ -83,13 +147,13 @@ func sdkDispatchGo(fsys fs.FS, catalog []routes.Route) ([]byte, error) {
 	return formatted, nil
 }
 
-// loadServiceParamNames reads every (*Service) method's parameter names from
-// internal/service/*.go so string parameters (e.g. idempotencyKey vs eventID)
+// loadTargetParamNames reads every exported (*typeName) method's parameter
+// names from dir/*.go so string parameters (e.g. idempotencyKey vs eventID)
 // are bound unambiguously.
-func loadServiceParamNames(fsys fs.FS) (map[string][]string, error) {
-	dirEntries, err := fs.ReadDir(fsys, "internal/service")
+func loadTargetParamNames(fsys fs.FS, dir, typeName string) (map[string][]string, error) {
+	dirEntries, err := fs.ReadDir(fsys, dir)
 	if err != nil {
-		return nil, fmt.Errorf("read internal/service: %w", err)
+		return nil, fmt.Errorf("read %s: %w", dir, err)
 	}
 	fset := token.NewFileSet()
 	out := make(map[string][]string)
@@ -98,13 +162,13 @@ func loadServiceParamNames(fsys fs.FS) (map[string][]string, error) {
 		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 			continue
 		}
-		raw, err := fs.ReadFile(fsys, "internal/service/"+name)
+		raw, err := fs.ReadFile(fsys, dir+"/"+name)
 		if err != nil {
-			return nil, fmt.Errorf("read internal/service/%s: %w", name, err)
+			return nil, fmt.Errorf("read %s/%s: %w", dir, name, err)
 		}
-		file, err := parser.ParseFile(fset, "internal/service/"+name, raw, 0)
+		file, err := parser.ParseFile(fset, dir+"/"+name, raw, 0)
 		if err != nil {
-			return nil, fmt.Errorf("parse internal/service/%s: %w", name, err)
+			return nil, fmt.Errorf("parse %s/%s: %w", dir, name, err)
 		}
 		for _, decl := range file.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
@@ -116,7 +180,7 @@ func loadServiceParamNames(fsys fs.FS) (map[string][]string, error) {
 				continue
 			}
 			ident, ok := star.X.(*ast.Ident)
-			if !ok || ident.Name != "Service" {
+			if !ok || ident.Name != typeName {
 				continue
 			}
 			var names []string
@@ -137,21 +201,22 @@ func loadServiceParamNames(fsys fs.FS) (map[string][]string, error) {
 	return out, nil
 }
 
-func serviceMethodName(fn any) (string, error) {
+func resolveTargetMethod(fn any) (sdkTarget, string, error) {
 	v := reflect.ValueOf(fn)
 	if !v.IsValid() || v.Kind() != reflect.Func {
-		return "", fmt.Errorf("expected *service.Service method expression, got %T", fn)
+		return sdkTarget{}, "", fmt.Errorf("expected service method expression, got %T", fn)
 	}
 	f := runtime.FuncForPC(v.Pointer())
 	if f == nil {
-		return "", fmt.Errorf("cannot resolve function name for %T", fn)
+		return sdkTarget{}, "", fmt.Errorf("cannot resolve function name for %T", fn)
 	}
 	full := strings.TrimSuffix(f.Name(), "-fm")
-	method, ok := strings.CutPrefix(full, serviceMethodPrefix)
-	if !ok || method == "" || strings.ContainsAny(method, "./() ") {
-		return "", fmt.Errorf("method %q is not on *service.Service", f.Name())
+	for _, target := range sdkTargets {
+		if method, ok := strings.CutPrefix(full, target.prefix); ok && method != "" && !strings.ContainsAny(method, "./() ") {
+			return target, method, nil
+		}
 	}
-	return method, nil
+	return sdkTarget{}, "", fmt.Errorf("method %q is not on a registered SDK service target", f.Name())
 }
 
 func pathWildcards(p string) []string {
@@ -246,18 +311,29 @@ func isBillingIDType(t reflect.Type) bool {
 	return t.PkgPath() == module+"/billing" && strings.HasSuffix(t.Name(), "ID")
 }
 
-func renderSDKDispatchEntry(r routes.Route, paramNames map[string][]string, imports map[string]string) (string, error) {
-	method, err := serviceMethodName(r.Service)
+func isListPageSliceMatch(respType, retType reflect.Type) (reflect.Type, bool) {
+	if respType == nil || respType.PkgPath() != module+"/billing" || !strings.HasPrefix(respType.Name(), "ListPage[") {
+		return nil, false
+	}
+	itemsField, ok := respType.FieldByName("Items")
+	if !ok || itemsField.Type.Kind() != reflect.Slice || retType != itemsField.Type {
+		return nil, false
+	}
+	return itemsField.Type.Elem(), true
+}
+
+func renderSDKDispatchEntry(r routes.Route, allParamNames map[reflect.Type]map[string][]string, imports map[string]string) (string, error) {
+	target, method, err := resolveTargetMethod(r.Service)
 	if err != nil {
 		return "", err
 	}
 	ft := reflect.TypeOf(r.Service)
-	if ft.Kind() != reflect.Func || ft.NumIn() < 2 || ft.In(0) != sdkServiceType || ft.In(1) != sdkContextType {
+	if ft.Kind() != reflect.Func || ft.NumIn() < 2 || ft.In(0) != target.recvType || ft.In(1) != sdkContextType {
 		return "", fmt.Errorf("Service %s has unsupported signature %s", method, ft)
 	}
-	names, ok := paramNames[method]
+	names, ok := allParamNames[target.recvType][method]
 	if !ok {
-		return "", fmt.Errorf("Service method %s not found in internal/service", method)
+		return "", fmt.Errorf("Service method %s not found in %s", method, target.dir)
 	}
 	if len(names) != ft.NumIn()-1 {
 		return "", fmt.Errorf("Service method %s parameter count mismatch: AST=%d reflect=%d", method, len(names), ft.NumIn()-1)
@@ -265,12 +341,16 @@ func renderSDKDispatchEntry(r routes.Route, paramNames map[string][]string, impo
 
 	var txMethod string
 	if r.ServiceTx != nil {
-		txMethod, err = serviceMethodName(r.ServiceTx)
+		txTarget, name, err := resolveTargetMethod(r.ServiceTx)
 		if err != nil {
 			return "", err
 		}
+		if txTarget.recvType != target.recvType {
+			return "", fmt.Errorf("ServiceTx %s receiver %s differs from Service %s receiver %s", name, txTarget.recvType, method, target.recvType)
+		}
+		txMethod = name
 		tft := reflect.TypeOf(r.ServiceTx)
-		if err := verifyTxCompanion(ft, tft); err != nil {
+		if err := verifyTxCompanion(target.recvType, ft, tft); err != nil {
 			return "", fmt.Errorf("ServiceTx %s: %w", txMethod, err)
 		}
 	}
@@ -285,6 +365,8 @@ func renderSDKDispatchEntry(r routes.Route, paramNames map[string][]string, impo
 		callArgs           []string
 		parsedIDVars       []string
 		argIdx             int
+		usedT              = target.usesT || r.ServiceTx != nil
+		usedS              = target.usesS
 		usedReq            bool
 		usedIdempotencyKey bool
 		unpackedField      reflect.StructField
@@ -312,6 +394,9 @@ func renderSDKDispatchEntry(r routes.Route, paramNames map[string][]string, impo
 	remWildcards := len(wildcards)
 	for i := 1; i < ft.NumIn(); i++ {
 		pt := ft.In(i)
+		if pt == sdkMerchantIDType {
+			continue
+		}
 		if isBillingIDType(pt) && remWildcards > 0 {
 			remWildcards--
 			if pt.Kind() != reflect.String {
@@ -332,6 +417,9 @@ func renderSDKDispatchEntry(r routes.Route, paramNames map[string][]string, impo
 		switch {
 		case pt == sdkContextType:
 			callArgs = append(callArgs, "ctx")
+		case pt == sdkMerchantIDType:
+			usedT = true
+			callArgs = append(callArgs, "t.merchant")
 		case pt == sdkAllowFuncType:
 			imports[module+"/billing"] = "billing"
 			callArgs = append(callArgs, "func(billing.CustomerID) bool { return true }")
@@ -414,8 +502,21 @@ func renderSDKDispatchEntry(r routes.Route, paramNames map[string][]string, impo
 		return "", fmt.Errorf("route declares IdempotencyKey: true but %s did not bind it", method)
 	}
 
+	callTarget := target.recvExpr
+	var receiverGuard string
+	if target.unwiredMsg != "" {
+		imports["net/http"] = "http"
+		imports[module+"/billing"] = "billing"
+		imports[module+"/internal/shared/apperr"] = "apperr"
+		callTarget = "svc"
+		receiverGuard = fmt.Sprintf(
+			"\t\tsvc := %s\n\t\tif svc == nil {\n\t\t\treturn nil, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, %q)\n\t\t}\n",
+			target.recvExpr, target.unwiredMsg,
+		)
+	}
+
 	renderCall := func(name string, args []string, indent string) (string, error) {
-		invocation := fmt.Sprintf("s.%s(%s)", name, strings.Join(args, ", "))
+		invocation := fmt.Sprintf("%s.%s(%s)", callTarget, name, strings.Join(args, ", "))
 		switch ft.NumOut() {
 		case 1:
 			if ft.Out(0) != sdkErrorType {
@@ -447,6 +548,17 @@ func renderSDKDispatchEntry(r routes.Route, paramNames map[string][]string, impo
 			if ft.Out(1) != sdkErrorType {
 				return "", fmt.Errorf("method %s must return (T, error), got %s", name, ft)
 			}
+			if elemType, ok := isListPageSliceMatch(respType, ft.Out(0)); ok {
+				imports[module+"/billing"] = "billing"
+				elemExpr, err := goTypeExpr(elemType, imports)
+				if err != nil {
+					return "", err
+				}
+				return fmt.Sprintf(
+					"%sout, err := %s\n%sif err != nil {\n%s\treturn nil, err\n%s}\n%sreturn billing.ListPage[%s]{Items: out}, nil\n",
+					indent, invocation, indent, indent, indent, indent, elemExpr,
+				), nil
+			}
 			if rf, ok := singleExportedField(respType); ok && rf.Type == ft.Out(0) {
 				respExpr, err := goTypeExpr(respType, imports)
 				if err != nil {
@@ -469,8 +581,12 @@ func renderSDKDispatchEntry(r routes.Route, paramNames map[string][]string, impo
 	}
 
 	tParam := "_"
-	if r.ServiceTx != nil {
+	if usedT {
 		tParam = "t"
+	}
+	sParam := "_"
+	if usedS {
+		sParam = "s"
 	}
 	reqParam := "_"
 	if usedReq {
@@ -478,11 +594,12 @@ func renderSDKDispatchEntry(r routes.Route, paramNames map[string][]string, impo
 	}
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "\t%q: func(ctx context.Context, %s *SDKTransport, s *service.Service, %s sdktransport.Request) (any, error) {\n", r.Key(), tParam, reqParam)
+	fmt.Fprintf(&b, "\t%q: func(ctx context.Context, %s *SDKTransport, %s *service.Service, %s sdktransport.Request) (any, error) {\n", r.Key(), tParam, sParam, reqParam)
 	for _, stmt := range parseStmts {
 		b.WriteString(stmt)
 	}
 	b.WriteString(decodeStmt)
+	b.WriteString(receiverGuard)
 	if r.ServiceTx != nil {
 		txArgs := make([]string, 0, len(callArgs)+1)
 		txArgs = append(txArgs, callArgs[0], "t.tx")
@@ -504,12 +621,12 @@ func renderSDKDispatchEntry(r routes.Route, paramNames map[string][]string, impo
 	return b.String(), nil
 }
 
-func verifyTxCompanion(base, tx reflect.Type) error {
+func verifyTxCompanion(recvType, base, tx reflect.Type) error {
 	if tx.Kind() != reflect.Func || tx.NumIn() != base.NumIn()+1 || tx.NumOut() != base.NumOut() {
 		return fmt.Errorf("signature %s does not match %s with pgx.Tx inserted after context.Context", tx, base)
 	}
-	if tx.In(0) != sdkServiceType || tx.In(1) != sdkContextType || tx.In(2) != sdkTxType {
-		return fmt.Errorf("must start with (*service.Service, context.Context, pgx.Tx), got %s", tx)
+	if tx.In(0) != recvType || tx.In(1) != sdkContextType || tx.In(2) != sdkTxType {
+		return fmt.Errorf("must start with (%s, context.Context, pgx.Tx), got %s", recvType, tx)
 	}
 	for i := 2; i < base.NumIn(); i++ {
 		if tx.In(i+1) != base.In(i) {

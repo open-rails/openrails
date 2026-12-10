@@ -17,26 +17,25 @@ import (
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	solanamodule "github.com/open-rails/openrails/internal/modules/solana"
 	"github.com/open-rails/openrails/internal/railresolve"
-	"github.com/open-rails/openrails/internal/service"
 )
 
-func catalogRuntime(ctx context.Context, logger *slog.Logger, opts CatalogApplyOptions) (*app.Runtime, *service.Service, func(), error) {
+func catalogRuntime(ctx context.Context, logger *slog.Logger, opts CatalogApplyOptions) (*app.Runtime, func(), error) {
 	cfg := opts.Config
 	if cfg == nil {
-		return nil, nil, nil, fmt.Errorf("catalog runtime configuration is required")
+		return nil, nil, fmt.Errorf("catalog runtime configuration is required")
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	database, err := openEmbeddedDB(logger, cfg, opts.PGXPool)
 	if err != nil {
 		cancel()
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 	// A mapped provider price wakes the subscriptions parked on it, and a
 	// billing fact queues its customer message, each in the change's
 	// transaction.
 	if err := bindRiverProducer(ctx, cfg, database); err != nil {
 		cancel()
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 	collector := checkout.NewCollector(checkout.Deps{DB: database})
 	rt := &app.Runtime{DB: database, Config: cfg, EventStore: opts.EventStore, ProductService: catalogmodule.NewProductService(database), PriceService: catalogmodule.NewPriceService(database), LedgerService: ledger.NewService(database, collector.CanCollectUsage), Collector: collector, EntitlementService: entitlements.NewEntitlementService(database), Log: logger}
@@ -46,7 +45,7 @@ func catalogRuntime(ctx context.Context, logger *slog.Logger, opts CatalogApplyO
 			logger.ErrorContext(ctx, "catalog runtime cleanup failed", logx.Err(err))
 		}
 	}
-	fail := func(err error) (*app.Runtime, *service.Service, func(), error) { cleanup(); return nil, nil, nil, err }
+	fail := func(err error) (*app.Runtime, func(), error) { cleanup(); return nil, nil, err }
 	directory, err := merchants.NewDirectoryService(logger, database.DataPool())
 	if err != nil {
 		return fail(err)
@@ -70,11 +69,7 @@ func catalogRuntime(ctx context.Context, logger *slog.Logger, opts CatalogApplyO
 	if err := rt.WireOneOffDestructiveAdmissions(ctx); err != nil {
 		return fail(err)
 	}
-	svc, err := service.New(logger, rt)
-	if err != nil {
-		return fail(err)
-	}
-	return rt, svc, cleanup, nil
+	return rt, cleanup, nil
 }
 
 func catalogMerchantContext(ctx context.Context, directory *merchants.Service, name string) (context.Context, string, error) {

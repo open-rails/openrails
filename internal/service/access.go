@@ -14,13 +14,13 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/billingauth"
-	"github.com/open-rails/openrails/internal/cardguard"
 	"github.com/open-rails/openrails/internal/catalogrules"
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
+	"github.com/open-rails/openrails/internal/modules/idempotency"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -29,38 +29,13 @@ import (
 // RequireIdempotencyKey is a write's Idempotency-Key, trimmed: 1 to 255
 // bytes, never card data. Every keyed write checks its key with it.
 func RequireIdempotencyKey(key string) (string, error) {
-	key, err := requestKey(key)
-	if err == nil && cardguard.ContainsPAN(key) {
-		err = apperr.Invalidf("Idempotency-Key must not contain card data").WithParam("Idempotency-Key")
-	}
-	return key, err
+	return idempotency.RequireKey(key)
 }
 
 // RequireIdempotencyKeyQuery is a GET collection read's idempotency_key query
 // parameter, trimmed: 1 to 255 bytes, never card data.
 func RequireIdempotencyKeyQuery(key string) (string, error) {
-	key = strings.TrimSpace(key)
-	switch {
-	case key == "":
-		return "", apperr.New(http.StatusBadRequest, billing.CodeIdempotencyKeyRequired, "The operation needs an idempotency_key query parameter.").WithParam("idempotency_key")
-	case len(key) > 255:
-		return "", apperr.Invalidf("idempotency_key is 1 to 255 bytes").WithParam("idempotency_key")
-	case cardguard.ContainsPAN(key):
-		return "", apperr.Invalidf("idempotency_key must not contain card data").WithParam("idempotency_key")
-	}
-	return key, nil
-}
-
-// requestKey is a key's length rule alone: a strict admission's request id.
-func requestKey(key string) (string, error) {
-	key = strings.TrimSpace(key)
-	switch {
-	case key == "":
-		return "", apperr.New(http.StatusBadRequest, billing.CodeIdempotencyKeyRequired, "The operation needs an Idempotency-Key header.")
-	case len(key) > 255:
-		return "", apperr.Invalidf("Idempotency-Key is 1 to 255 bytes").WithParam("Idempotency-Key")
-	}
-	return key, nil
+	return idempotency.RequireKeyQuery(key)
 }
 
 // CheckEntitlements is the content gate: which of p.Entitlements the

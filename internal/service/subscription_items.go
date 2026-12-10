@@ -96,7 +96,7 @@ func (s *Service) AddSubscriptionItem(
 	params billing.AddSubscriptionItemParams,
 	idempotencyKey string,
 ) (*billing.SubscriptionItemChange, error) {
-	return s.addSubscriptionItem(ctx, nil, subID, true, actorIdentity(ctx), nil, params, idempotencyKey)
+	return s.addSubscriptionItem(ctx, nil, subID, true, billingauth.ActorIdentity(ctx), nil, params, idempotencyKey)
 }
 
 // AddCustomerSubscriptionItem adds a recurring add-on item to one of the
@@ -185,7 +185,7 @@ func (s *Service) UpdateSubscriptionItem(
 	params billing.UpdateSubscriptionItemParams,
 	idempotencyKey string,
 ) (*billing.SubscriptionItemChange, error) {
-	return s.updateSubscriptionItem(ctx, nil, subID, itemID, true, actorIdentity(ctx), nil, params, idempotencyKey)
+	return s.updateSubscriptionItem(ctx, nil, subID, itemID, true, billingauth.ActorIdentity(ctx), nil, params, idempotencyKey)
 }
 
 // UpdateCustomerSubscriptionItem updates a subscription item's price, seats, or
@@ -281,7 +281,7 @@ func (s *Service) RemoveSubscriptionItem(
 	params billing.RemoveSubscriptionItemParams,
 	idempotencyKey string,
 ) (*billing.SubscriptionItemChange, error) {
-	return s.removeSubscriptionItem(ctx, nil, subID, itemID, true, actorIdentity(ctx), params, idempotencyKey)
+	return s.removeSubscriptionItem(ctx, nil, subID, itemID, true, billingauth.ActorIdentity(ctx), params, idempotencyKey)
 }
 
 // RemoveCustomerSubscriptionItem schedules removal of a non-primary
@@ -363,7 +363,7 @@ func (s *Service) PreviewSubscriptionItemChange(
 	subID billing.SubscriptionID,
 	params billing.PreviewSubscriptionItemChangeParams,
 ) (*billing.SubscriptionItemChangePreview, error) {
-	return s.previewSubscriptionItemChange(ctx, nil, subID, true, actorIdentity(ctx), params)
+	return s.previewSubscriptionItemChange(ctx, nil, subID, true, billingauth.ActorIdentity(ctx), params)
 }
 
 // PreviewCustomerSubscriptionItemChange quotes adding, updating, or removing a

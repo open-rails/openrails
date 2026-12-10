@@ -62,6 +62,14 @@ func TestDecodeParamsAndWriteResult(t *testing.T) {
 		t.Fatalf("WriteResult typed got %+v", out)
 	}
 
+	var outPtr *billing.Product
+	if err := WriteResult(&outPtr, *in); err != nil {
+		t.Fatalf("WriteResult value to pointer: %v", err)
+	}
+	if outPtr == nil || outPtr.Key != "pro" || outPtr.CreatedAt.Location() != time.UTC {
+		t.Fatalf("WriteResult value to pointer got %+v", outPtr)
+	}
+
 	var raw json.RawMessage
 	if err := WriteResult(&raw, in); err != nil {
 		t.Fatalf("WriteResult json.RawMessage: %v", err)

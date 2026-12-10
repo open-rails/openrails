@@ -17,7 +17,7 @@ const publicPricingMaxAge = "public, max-age=60"
 // credential: only active non-archived products and buyer-safe fixed prices
 // for the active merchant named by slug.
 func GetPublicPricing(r *httprequest.Request) {
-	svc, ok := billingService(r)
+	svc, ok := catalogManager(r)
 	if !ok {
 		return
 	}

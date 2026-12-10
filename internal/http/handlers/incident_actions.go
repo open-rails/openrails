@@ -9,6 +9,8 @@ import (
 	"github.com/open-rails/openrails/internal/api"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/modules/incidentactions"
+	billingservice "github.com/open-rails/openrails/internal/service"
 )
 
 // ActOnIncident handles POST /v1/incidents/{id}/actions/{action}: a
@@ -57,7 +59,22 @@ func ActOnIncident(root RootCan, can PermCan, staff StaffCan) func(r *httpreques
 		if !ok {
 			return
 		}
-		res, err := svc.ActOnIncident(r.Request.Context(), row, mid, action, req)
+		actions := incidentactions.New(r.Log, incidentactions.Deps{
+			DB:                           r.State.DB,
+			Clock:                        r.State.Clock,
+			Config:                       r.State.Config,
+			DestructiveAdmissions:        r.State.DestructiveAdmissions,
+			SubscriptionRepo:             r.State.SubscriptionRepo,
+			PriceService:                 r.State.PriceService,
+			PaymentService:               r.State.PaymentService,
+			AdminSubscriptionService:     r.State.AdminSubscriptionService,
+			EntitlementService:           r.State.EntitlementService,
+			SubscriptionLifecycleService: r.State.SubscriptionLifecycleService,
+			PullClients:                  r.State.PullClients,
+			Refunds:                      svc,
+			RefusalOf:                    billingservice.RefusalOf,
+		})
+		res, err := actions.ActOnIncident(r.Request.Context(), row, mid, action, req)
 		if err != nil {
 			writeRefusal(r, err, "incident action failed")
 			return
