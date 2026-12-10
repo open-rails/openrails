@@ -4,6 +4,7 @@
 migration 0001_schema.up.sql sha256:87ae862edf8d665d0289e38b4ce662083ae4cbaba95c6b2d68a90020b5abfab0
 migration 0002_ccbill_account_consolidation.up.sql sha256:31c217291a3c3e41f2db9a7953ab642fffb2aa4a51bb69a426ce19fe3d5def12
 migration 0003_backfill_cards_and_nmi_starts.up.sql sha256:07773900aa1c6ac2c28fa1fc5255dece0e1feec444485ade47575e55f39c31e7
+migration 0004_psp_live_posture_proof.up.sql sha256:6f5e1fc61d0a79a4ae1a8f64b08391dc08cca895d609bc75ccd369549ea243cb
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -2803,10 +2804,12 @@ table billing.psps
   column superseded_at timestamp with time zone
   column live boolean NOT NULL GENERATED ALWAYS AS ((environment = ANY (ARRAY['live'::text, 'mainnet'::text]))) STORED
   column webhook_digest text
+  column live_posture_proof text
   constraint psps_ccbill_account_id_check CHECK (((rail <> 'ccbill'::text) OR (account_id ~ '^[0-9]+$'::text)))
   constraint psps_credential_fingerprint_check CHECK ((credential_fingerprint ~ '^[0-9a-f]{64}$'::text))
   constraint psps_environment_check CHECK ( CASE WHEN (rail = 'solana'::text) THEN (environment = ANY (ARRAY['mainnet'::text, 'devnet'::text, 'testnet'::text])) ELSE (environment = ANY (ARRAY['live'::text, 'test'::text, 'sandbox'::text])) END)
   constraint psps_id_rail_key UNIQUE (merchant_id, id, rail)
+  constraint psps_live_posture_proof_check CHECK ((live_posture_proof ~ '^[0-9a-f]{64}$'::text))
   constraint psps_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
   constraint psps_nonempty_check CHECK (((btrim(key) <> ''::text) AND (btrim(account_id) <> ''::text)))
   constraint psps_pkey PRIMARY KEY (merchant_id, id)

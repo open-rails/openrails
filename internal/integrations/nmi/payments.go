@@ -39,6 +39,7 @@ type SaleParams struct {
 
 type SaleResponse struct {
 	TransactionID string
+	ResponseCode  string
 	// NetworkTransactionID is the scheme transaction ID (Visa TID, Mastercard
 	// Trace ID) when reported by the processor on an approved sale.
 	NetworkTransactionID string

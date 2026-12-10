@@ -5,16 +5,22 @@ package critical_test
 import (
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/providerposture"
+	nmirail "github.com/open-rails/openrails/internal/rails/nmi"
 	"github.com/open-rails/openrails/internal/vaulttest"
 	"github.com/stretchr/testify/require"
 )
@@ -168,5 +174,55 @@ func TestPSPPostureArming(t *testing.T) {
 			journal.money(t, 2, 1998)
 			require.Len(t, journal.core.Sales(), 2)
 		})
+	})
+	t.Run("OR-J06-S189/a-proven-live-verdict-survives-a-restart-while-the-query-api-is-down", func(t *testing.T) {
+		// A restarted process starts with no verdict in memory: a live NMI key
+		// proven before the restart stays armed while NMI's Query API cannot
+		// prove it again. A later answer that disagrees ends the proof, and a
+		// key never proven is not armed by another's proof.
+		a, _ := newNMIWorld(t)
+		rt := internalengine.Graph(a.engine).Runtime
+		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
+		var pspID uuid.UUID
+		require.NoError(t, a.pool.QueryRow(ctx, "SELECT id FROM "+pgx.Identifier{a.schema, "psps"}.Sanitize()+" WHERE merchant_id = $1 AND rail = 'nmi'", a.alpha.MerchantID().UUID()).Scan(&pspID))
+		// A live PSP never runs beside a fake provider in an engine, so its
+		// client is driven directly against the gateway fixture.
+		gateway := nmimock.NewUnstarted(nmimock.Options{Clock: a.clock.Now})
+		gateway.SetTestMode(false)
+		queryDown := false
+		gateway.Intercept(func(r *http.Request) bool { return strings.HasSuffix(r.URL.Path, "/query.php") }, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+			if !queryDown {
+				return serve(), nil
+			}
+			response := httptest.NewRecorder()
+			response.WriteHeader(http.StatusServiceUnavailable)
+			return response.Result(), nil
+		})
+		client := func(securityKey string) *nmi.NMIClient {
+			c, err := nmi.NewAccountClient(slog.Default(), a.alpha.MerchantID().UUID(), pspID, "critical-live-gateway", &billing.NMIPSP{SecurityKey: securityKey, Environment: billing.EnvironmentLive})
+			require.NoError(t, err)
+			c.UseTransport(gateway)
+			c.PostureProofs = nmirail.NewPostureProofs(rt.DB)
+			return c
+		}
+		restarted := func(c *nmi.NMIClient) error {
+			t.Helper()
+			return providerposture.NewRegistry(func(int) time.Duration { return time.Minute }).Require(ctx, c.PostureKey(), c.PostureCheck())
+		}
+		live := client("critical-live-key-proven")
+		require.Equal(t, providerposture.Live, live.VerifyPosture(ctx).Verdict)
+
+		queryDown = true
+		require.NoError(t, restarted(live), "a restart during a Query API outage keeps the proven live verdict")
+		require.ErrorIs(t, restarted(client("critical-live-key-unproven")), providerposture.ErrDisarmed, "a proof arms only its own key")
+
+		// NMI answers that the account is in test mode: the proof ends, and a
+		// restart during the next outage is disarmed.
+		queryDown = false
+		gateway.SetTestMode(true)
+		require.Equal(t, providerposture.Simulated, live.VerifyPosture(ctx).Verdict)
+		queryDown = true
+		require.ErrorIs(t, restarted(live), providerposture.ErrDisarmed)
+		require.Empty(t, gateway.Unexpected())
 	})
 }

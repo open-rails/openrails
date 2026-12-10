@@ -25,6 +25,7 @@ type NMIFactory struct {
 	// Postures is each merchant's write posture: a readonly merchant's
 	// client writes nothing, and so does every client without Postures.
 	Postures controls.Reader
+	Proofs   nmiint.PostureProofs
 	// Transport replaces the wire at the real endpoints (test seam). Unlike
 	// the sandbox gateway it exempts nothing: posture is verified through it.
 	Transport http.RoundTripper
@@ -94,6 +95,7 @@ func (f *NMIFactory) Wire(client *nmiint.NMIClient) {
 	if f == nil || client == nil {
 		return
 	}
+	client.PostureProofs = f.Proofs
 	if gateway := f.gateway(); gateway != "" {
 		// Loopback fake gateways only: the client refuses any mutation whose
 		// destination is not a literal loopback IP.

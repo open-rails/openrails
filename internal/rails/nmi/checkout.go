@@ -140,6 +140,7 @@ func (r *Rail) SubmitCardSale(ctx context.Context, target rails.PSPTarget, param
 	}
 	out := rails.CardSaleResult{
 		TransactionID:        strings.TrimSpace(sale.TransactionID),
+		Approved:             sale.ResponseCode == "100",
 		NetworkTransactionID: strings.TrimSpace(sale.NetworkTransactionID),
 		CustomerVaultID:      strings.TrimSpace(sale.CustomerVaultID),
 	}

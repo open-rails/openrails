@@ -1045,9 +1045,12 @@ func newCardBilling(d *billing.BillingDetails, user *CustomerIdentity) *payments
 
 // afterCardCharge records an unfinished charge on its document: a Stripe
 // payment awaiting authentication requires the customer's action, anything
-// else in flight is processing. A finished charge settled the invoice in its
-// own transaction.
+// else in flight is processing. A booked charge settled the invoice in its
+// own transaction, even if its read-back is pending.
 func (s *Collector) afterCardCharge(ctx context.Context, target payable, attemptID uuid.UUID, intent gen.BillingAction) (InvoiceCharge, error) {
+	if intents.EvidenceBool(intent, "answer_booked") {
+		return InvoiceCharge{}, nil
+	}
 	switch intent.Status {
 	case intents.StatusSucceeded:
 		return InvoiceCharge{}, nil

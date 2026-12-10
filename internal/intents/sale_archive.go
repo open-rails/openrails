@@ -27,6 +27,8 @@ func ValidateNMISaleTerminal(in gen.BillingAction) error {
 		RequestRefused bool      `json:"request_refused"`
 		Submitted      bool      `json:"sale_submitted"`
 		Released       bool      `json:"released_unconfirmed"`
+		AnswerBooked   bool      `json:"answer_booked"`
+		AnswerChecked  string    `json:"answer_checked"`
 	}
 	if err := json.Unmarshal(in.ResultEvidence, &evidence); err != nil {
 		return err
@@ -35,6 +37,16 @@ func ValidateNMISaleTerminal(in gen.BillingAction) error {
 	case StatusSucceeded:
 		if !paid || evidence.Declined || evidence.NotExecuted || evidence.RequestRefused || evidence.Released || evidence.PaymentID == uuid.Nil || evidence.TransactionID != receipt.TransactionID() {
 			return errors.New("sale terminal result contradicts its qualified payment")
+		}
+		if receipt.FromAnswer() {
+			if !evidence.AnswerBooked {
+				return errors.New("sale answer has no completed booking")
+			}
+			switch evidence.AnswerChecked {
+			case "confirmed", "missing", "disagrees":
+			default:
+				return errors.New("sale answer has no completed read-back")
+			}
 		}
 	case StatusFailedTerminal:
 		if paid || (!evidence.Declined && !evidence.NotExecuted && !evidence.RequestRefused && !evidence.Released) || (evidence.NotExecuted && evidence.Submitted) {

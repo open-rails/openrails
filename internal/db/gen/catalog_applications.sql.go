@@ -45,7 +45,7 @@ func (q *Queries) GetCatalogSource(ctx context.Context, merchantID uuid.UUID) (s
 }
 
 const lockCatalogApplicationPSP = `-- name: LockCatalogApplicationPSP :one
-SELECT id, merchant_id, key, rail, environment, account_id, credentials_validated_at, webhook_endpoint_id, created_at, updated_at, credential_fingerprint, credential_duplicate_at, superseded_at, live, webhook_digest FROM billing.psps WHERE merchant_id=$1::uuid AND id=$2::uuid FOR SHARE NOWAIT
+SELECT id, merchant_id, key, rail, environment, account_id, credentials_validated_at, webhook_endpoint_id, created_at, updated_at, credential_fingerprint, credential_duplicate_at, superseded_at, live, webhook_digest, live_posture_proof FROM billing.psps WHERE merchant_id=$1::uuid AND id=$2::uuid FOR SHARE NOWAIT
 `
 
 type LockCatalogApplicationPSPParams struct {
@@ -72,6 +72,7 @@ func (q *Queries) LockCatalogApplicationPSP(ctx context.Context, arg LockCatalog
 		&i.SupersededAt,
 		&i.Live,
 		&i.WebhookDigest,
+		&i.LivePostureProof,
 	)
 	return i, err
 }

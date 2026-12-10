@@ -9,15 +9,23 @@ import (
 	"log/slog"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/providerposture"
 )
 
 type probeContextKey struct{}
+
+// PostureProofs stores the last live verdict for an exact NMI posture key.
+type PostureProofs interface {
+	Proven(ctx context.Context, key providerposture.Key) (bool, error)
+	Record(ctx context.Context, key providerposture.Key, live bool) error
+}
 
 // PostureKey binds a posture verdict to this client's exact merchant, PSP
 // account, environment, endpoints and security key.
@@ -50,7 +58,33 @@ func (c *NMIClient) VerifyPosture(ctx context.Context) providerposture.Status {
 // test account answers the regular gateway's read-only test_mode_status, a
 // sandbox account the sandbox's qualification probe.
 func (c *NMIClient) PostureCheck() providerposture.Check {
-	return c.CheckPosture
+	key := c.PostureKey()
+	if key.Expect != providerposture.Live || c.PostureProofs == nil || c.LoopbackFixture {
+		return c.CheckPosture
+	}
+	// A live key's answer is kept, so a restart while NMI cannot answer keeps
+	// the verdict it last proved.
+	return func(ctx context.Context) (providerposture.Verdict, error) {
+		verdict, err := c.CheckPosture(ctx)
+		// The check may have used up ctx waiting on NMI.
+		proofCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer cancel()
+		if verdict != providerposture.Unknown {
+			if recordErr := c.PostureProofs.Record(proofCtx, key, verdict == providerposture.Live && err == nil); recordErr != nil {
+				c.Log.WarnContext(ctx, "NMI posture proof update failed", "psp_id", key.PSPID, logx.Err(recordErr))
+			}
+			return verdict, err
+		}
+		proven, proofErr := c.PostureProofs.Proven(proofCtx, key)
+		if proofErr != nil {
+			c.Log.WarnContext(ctx, "NMI posture proof read failed", "psp_id", key.PSPID, logx.Err(proofErr))
+		}
+		if !proven {
+			return verdict, err
+		}
+		c.Log.WarnContext(ctx, "NMI cannot prove its live posture; the proven verdict stands", "psp_id", key.PSPID, logx.Err(err))
+		return providerposture.Live, nil
+	}
 }
 
 // CheckPosture asks NMI whether the account moves real money and refuses an
@@ -116,7 +150,7 @@ func (c *NMIClient) requireArmed(ctx context.Context, target string) error {
 		if c.LoopbackFixture {
 			return nil
 		}
-		return providerposture.Process().Require(ctx, c.PostureKey(), c.CheckPosture)
+		return providerposture.Process().Require(ctx, c.PostureKey(), c.PostureCheck())
 	}
 	if c.LoopbackFixture {
 		if err := config.ValidateLoopbackGatewayURL(target); err != nil {
@@ -124,7 +158,7 @@ func (c *NMIClient) requireArmed(ctx context.Context, target string) error {
 		}
 		return nil
 	}
-	return providerposture.Process().Require(ctx, c.PostureKey(), c.CheckPosture)
+	return providerposture.Process().Require(ctx, c.PostureKey(), c.PostureCheck())
 }
 
 // readGatewayTestMode uses the regular gateway's read-only Query contract.

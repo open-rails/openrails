@@ -1893,6 +1893,8 @@ type BillingPsp struct {
 	Live bool
 	// SHA-256 of the Stripe API version, event types and URL the managed endpoint was last settled at.
 	WebhookDigest *string
+	// Digest of the NMI posture key last proven live. Cleared when NMI answers otherwise.
+	LivePostureProof *string
 }
 
 // A customer's own customer record at a PSP (e.g. a Stripe cus_ id), one row per customer and PSP; two PSPs on the same rail keep separate records.
