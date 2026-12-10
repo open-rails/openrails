@@ -113,7 +113,8 @@ func (w *SettingsFollowWorker) followMerchant(ctx context.Context, args merchant
 // from their next step, when it differs from the policy before the change: in
 // whatever order follow-ups run, and however often, the cases end on the
 // current one. An unknown before re-derives everything. A held-renewal edit
-// then re-derives active engine members' access, each in its own transaction.
+// then re-derives active engine members' access, each in its own transaction;
+// a created document has no member on an older rule.
 func (w *SettingsFollowWorker) replanDunning(ctx context.Context, args merchants.SettingsFollowArgs, before *merchantconfig.Settings) error {
 	var was *collection.Policy
 	var current collection.Policy
@@ -133,7 +134,7 @@ func (w *SettingsFollowWorker) replanDunning(ctx context.Context, args merchants
 	}); err != nil {
 		return err
 	}
-	if was == nil || was.SuspendWhenHeld != current.SuspendWhenHeld {
+	if before != nil && (was == nil || was.SuspendWhenHeld != current.SuspendWhenHeld) {
 		return subscriptions.ReapplyHeldRenewalAccess(ctx, w.DB, args.MerchantID, args.ChangedAt)
 	}
 	return nil
