@@ -860,6 +860,12 @@ WHERE s.merchant_id = $1::uuid
         AND ((pi.status = 'pending' AND pi.last_failure_reason IS NULL AND pi.next_attempt_at <= $2::timestamptz)
           OR ((pi.status = 'failed_retryable' OR pi.status = 'pending' AND pi.last_failure_reason IS NOT NULL) AND pi.created_at <= $2::timestamptz)
           OR (pi.status IN ('in_flight', 'unknown_needs_verify') AND pi.created_at <= $3::timestamptz))
+        AND NOT EXISTS (
+            SELECT 1 FROM billing.incident_items ii
+            JOIN billing.incidents i ON i.id = ii.incident_id
+            WHERE ii.merchant_id = s.merchant_id AND ii.type = 'operation.unsettled'
+              AND ii.key = s.key AND ii.cleared_at IS NULL AND i.subject <> 'stuck'
+        )
   )
 `
 

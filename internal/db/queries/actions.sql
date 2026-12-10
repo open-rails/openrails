@@ -421,7 +421,14 @@ SELECT * FROM billing.actions
 WHERE actions.merchant_id = sqlc.arg(merchant_id)::uuid AND blocked_by IS NULL AND ( (status = 'pending' AND last_failure_reason IS NULL AND next_attempt_at <= sqlc.arg(action_cutoff)::timestamptz)
    OR ((status = 'failed_retryable' OR status = 'pending' AND last_failure_reason IS NOT NULL) AND created_at <= sqlc.arg(action_cutoff)::timestamptz)
    OR (status IN ('in_flight', 'unknown_needs_verify') AND created_at <= sqlc.arg(verify_cutoff)::timestamptz)
-) ORDER BY created_at, id
+)
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.incident_items ii
+      JOIN billing.incidents i ON i.id = ii.incident_id
+      WHERE ii.merchant_id = actions.merchant_id AND ii.type = 'operation.unsettled'
+        AND ii.key = actions.id::text AND ii.cleared_at IS NULL AND i.subject <> 'stuck'
+  )
+ORDER BY created_at, id
 LIMIT sqlc.arg(row_limit)::int;
 
 -- name: GetAction :one

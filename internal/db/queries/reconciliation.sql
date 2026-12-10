@@ -53,6 +53,12 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
         AND ((pi.status = 'pending' AND pi.last_failure_reason IS NULL AND pi.next_attempt_at <= sqlc.arg(action_cutoff)::timestamptz)
           OR ((pi.status = 'failed_retryable' OR pi.status = 'pending' AND pi.last_failure_reason IS NOT NULL) AND pi.created_at <= sqlc.arg(action_cutoff)::timestamptz)
           OR (pi.status IN ('in_flight', 'unknown_needs_verify') AND pi.created_at <= sqlc.arg(verify_cutoff)::timestamptz))
+        AND NOT EXISTS (
+            SELECT 1 FROM billing.incident_items ii
+            JOIN billing.incidents i ON i.id = ii.incident_id
+            WHERE ii.merchant_id = s.merchant_id AND ii.type = 'operation.unsettled'
+              AND ii.key = s.key AND ii.cleared_at IS NULL AND i.subject <> 'stuck'
+        )
   );
 
 -- A failed action: its error is appended to the reason; the incident stays
