@@ -171,9 +171,12 @@ func (h *SubscriptionCollectionHandler) unresolved(ctx context.Context, in gen.B
 		if in.Rail == "nmi" {
 			action += fmt.Sprintf(": `openrails intents resolve --intent %s --receipt <transaction id>` if charged, `--not-executed` once NMI shows the order declined or empty", in.ID)
 		}
-		if _, err := incidents.Raise(ctx, h.DB.Gen(ctx), incidents.Incident{Merchant: in.MerchantID, Type: incidents.OperationUnsettled, Subject: SubmissionUnresolved,
+		q := h.DB.Gen(ctx)
+		if _, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: in.MerchantID, Type: incidents.OperationUnsettled, Subject: SubmissionUnresolved,
 			Action: action, Evidence: evidence}, incidents.Item{Key: in.ID.String(), Body: evidence}); err != nil {
 			h.Log.ErrorContext(ctx, "engine collection: could not record the unresolved-submission finding", logx.Err(err), "operation_id", in.ID)
+		} else if _, err := incidents.ClearSubject(ctx, q, in.MerchantID, incidents.OperationUnsettled, incidents.OperationStuck, in.ID.String()); err != nil {
+			h.Log.ErrorContext(ctx, "engine collection: could not clear the stuck-operation finding", logx.Err(err), "operation_id", in.ID)
 		}
 		if err := h.keepUnresolvedRenewalAccess(ctx, in, p); err != nil {
 			return intents.Ambiguous("keep access while the sent renewal is unresolved: " + err.Error())

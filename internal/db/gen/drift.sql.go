@@ -1047,6 +1047,7 @@ WHERE s.merchant_id = $2::uuid
   AND s.status IN ('active', 'past_due')
   AND ps.status IN ('canceled', 'absent', 'paused')
   AND NOT (s.cancel_at_period_end AND ps.status = 'canceled')
+  AND NOT (ps.status = 'canceled' AND ps.raw_status IS NOT DISTINCT FROM 'cancel_at_period_end')
   AND ($3::uuid IS NULL OR s.psp_id = $3::uuid)
   AND ($4::uuid IS NULL OR s.customer_id = $4::uuid)
 ORDER BY s.customer_id, s.id
@@ -1092,6 +1093,7 @@ type ListDriftProviderEndedRow struct {
 // are merchant-scoped and compare against engine-clock timestamps passed in.
 // Locally live non-engine subscriptions whose mirrored provider schedule is
 // canceled, absent, or paused.
+// A recorded Stripe period-end cancel is not an end: a resume undoes it.
 func (q *Queries) ListDriftProviderEnded(ctx context.Context, arg ListDriftProviderEndedParams) ([]ListDriftProviderEndedRow, error) {
 	rows, err := q.db.Query(ctx, listDriftProviderEnded,
 		arg.Now,

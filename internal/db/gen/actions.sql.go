@@ -2891,7 +2891,14 @@ SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id
 WHERE actions.merchant_id = $1::uuid AND blocked_by IS NULL AND ( (status = 'pending' AND last_failure_reason IS NULL AND next_attempt_at <= $2::timestamptz)
    OR ((status = 'failed_retryable' OR status = 'pending' AND last_failure_reason IS NOT NULL) AND created_at <= $2::timestamptz)
    OR (status IN ('in_flight', 'unknown_needs_verify') AND created_at <= $3::timestamptz)
-) ORDER BY created_at, id
+)
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.incident_items ii
+      JOIN billing.incidents i ON i.id = ii.incident_id
+      WHERE ii.merchant_id = actions.merchant_id AND ii.type = 'operation.unsettled'
+        AND ii.key = actions.id::text AND ii.cleared_at IS NULL AND i.subject <> 'stuck'
+  )
+ORDER BY created_at, id
 LIMIT $4::int
 `
 
