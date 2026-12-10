@@ -146,9 +146,8 @@ type Descriptor struct {
 	CredentialKeys []CredentialKey
 
 	// SettingKeys are the rail's other non-secret PSP fields, flat beside
-	// rail and environment in a PSP document. The root package's typed
-	// declarations (embedded.NMIPSP, ...) cover exactly these, Fields and
-	// CredentialKeys.
+	// rail and environment in a PSP document. The typed declarations
+	// (billing.NMIPSP, ...) cover exactly these, Fields and CredentialKeys.
 	SettingKeys []string
 
 	// OneOffSale: purchase can sell a one-time price on this rail.

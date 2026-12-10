@@ -11,7 +11,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/railresolve"
 
@@ -357,7 +357,7 @@ func (s *StripeService) GetCollectedInvoice(ctx context.Context, invoiceID strin
 		return StripeCollectionReceipt{}, false, errors.New("Stripe receipt reader has no resolved account")
 	}
 	scoped := *s
-	scoped.Rails = railresolve.FixedSet{"stripe": {Rail: models.RailStripe, AccountID: s.accountID, Stripe: &config.StripeRailConfig{SecretKey: s.accountSecret}}}
+	scoped.Rails = railresolve.FixedSet{"stripe": {Rail: models.RailStripe, AccountID: s.accountID, Stripe: &billing.StripePSP{SecretKey: s.accountSecret}}}
 	s = &scoped
 
 	invoiceID = strings.TrimSpace(invoiceID)

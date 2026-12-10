@@ -13,7 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
@@ -33,8 +33,8 @@ func (s stubNMIResolver) ResolveNMIClient(context.Context, uuid.UUID, *uuid.UUID
 
 func newTestVaultDiscardClient(t *testing.T, rt stubNMIRoundTripper) *nmiint.NMIClient {
 	t.Helper()
-	c, err := nmiint.NewAccountClient(slog.New(slog.DiscardHandler), uuid.New(), uuid.New(), "nmi-test", &config.NMIProviderSettings{
-		Environment: config.EnvironmentSandbox,
+	c, err := nmiint.NewAccountClient(slog.New(slog.DiscardHandler), uuid.New(), uuid.New(), "nmi-test", &billing.NMIPSP{
+		Environment: billing.EnvironmentSandbox,
 		SecurityKey: "test_sec_key_" + uuid.NewString(),
 	})
 	require.NoError(t, err)

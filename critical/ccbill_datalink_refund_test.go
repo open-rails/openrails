@@ -16,7 +16,6 @@ import (
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/ccbillmock"
 	"github.com/open-rails/openrails/internal/db/gen"
 	internalengine "github.com/open-rails/openrails/internal/engine"
@@ -43,7 +42,7 @@ func ccbillDataLinkWorld(t *testing.T) (*authorityWorld, *ccbillmock.Mock, []bil
 	t.Cleanup(func() { require.Empty(t, dataLink.Unexpected()) })
 	a, _, lines, page := ccbillMembership(t, func(w *world) {
 		m := cfgMerchant(w.cfg, "alpha")
-		m.PSPs["ccbill"] = embedded.CCBillPSP{ClientAccnum: "999999", Subaccounts: []string{"0000"}, DefaultSubaccount: "0000", Environment: billing.EnvironmentSandbox, Salts: map[string]string{"0000": "critical-ccbill-salt"},
+		m.PSPs["ccbill"] = billing.CCBillPSP{ClientAccnum: "999999", Subaccounts: []string{"0000"}, DefaultSubaccount: "0000", Environment: billing.EnvironmentSandbox, Salts: map[string]string{"0000": "critical-ccbill-salt"},
 			DatalinkUsername: "critical-datalink", DatalinkPassword: "critical-datalink-password"}.PSPConfig()
 		setCfgMerchant(&w.cfg, "alpha", m)
 		w.deps.ProviderEndpoints.CCBillDataLinkURL = dataLink.URL()

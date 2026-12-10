@@ -1,30 +1,27 @@
-package embedded
+package billing
 
 import (
 	"slices"
 	"strings"
-
-	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/rails"
 )
 
-// The typed PSP declarations: one struct per rail whose fields are the rail's
-// slots, so a misspelled secret or setting fails to compile. Each field's psp
-// tag names the declaration key it fills. PSPConfig returns the same value the
-// YAML parses to; an empty field is an omitted key. Environment is the rail's
-// own; omitted, it is the rail's real-money one (live, or Solana's mainnet).
+// The canonical per-rail PSP configuration structs: one struct per rail whose
+// fields are the rail's slots, so a misspelled secret or setting fails to
+// compile. Each field's psp tag names the declaration key it fills. PSPConfig
+// returns the same value the YAML parses to; an empty field is an omitted key.
+// Environment is the rail's own; omitted, it is the rail's real-money one
+// (live, or Solana's mainnet).
 //
 // A slot tagged required is not checked here: as in YAML, a PSP declared
 // without one exists but is not armed until the credential is supplied.
 
-// NMIPSP declares a PSP on the nmi rail.
+// NMIPSP is a PSP's configuration on the nmi rail.
 type NMIPSP struct {
 	// GatewayID is the NMI dashboard's Gateway ID: the PSP's account.
 	GatewayID string `psp:"gateway_id"`
 	// Environment is live (the default), test (a gateway account in test
 	// mode) or sandbox (a sandbox.nmi.com account).
-	Environment billing.Environment `psp:"environment"`
+	Environment Environment `psp:"environment"`
 	// Archived drains the PSP: its subscriptions stay, it takes no new work.
 	Archived bool `psp:"archived"`
 	// TakesNewPayments (absent: on) false keeps new checkouts off the PSP;
@@ -40,7 +37,7 @@ type NMIPSP struct {
 	// WebhookSigningSecret verifies NMI's webhooks.
 	WebhookSigningSecret string `psp:"secrets.webhook_signing_secret,required"`
 	// RetiringWebhookSecrets are rotated-out webhook signing secrets; each verifies only until its ExpiresAt.
-	RetiringWebhookSecrets []billing.RetiringSecret `psp:"retiring_webhook_secrets"`
+	RetiringWebhookSecrets []RetiringSecret `psp:"retiring_webhook_secrets"`
 
 	// TokenizationKey is the public Collect.js key the browser's card fields use.
 	TokenizationKey string `psp:"tokenization_key"`
@@ -53,9 +50,9 @@ type NMIPSP struct {
 }
 
 // PSPConfig returns the declaration.
-func (p NMIPSP) PSPConfig() billing.PSPConfig {
-	return billing.PSPConfig{
-		Rail: billing.RailNMI, Environment: p.Environment, AccountID: p.GatewayID, Archived: p.Archived, TakesNewPayments: p.TakesNewPayments, CardVault: p.CardVault,
+func (p NMIPSP) PSPConfig() PSPConfig {
+	return PSPConfig{
+		Rail: RailNMI, Environment: p.Environment, AccountID: p.GatewayID, Archived: p.Archived, TakesNewPayments: p.TakesNewPayments, CardVault: p.CardVault,
 		Secrets: secretSlots(map[string]string{
 			"security_key":           p.SecurityKey,
 			"webhook_signing_secret": p.WebhookSigningSecret,
@@ -69,13 +66,13 @@ func (p NMIPSP) PSPConfig() billing.PSPConfig {
 	}
 }
 
-// StripePSP declares a PSP on the stripe rail.
+// StripePSP is a PSP's configuration on the stripe rail.
 type StripePSP struct {
 	// AccountID is the Stripe account, acct_….
 	AccountID string `psp:"account_id"`
 	// Environment is live (the default) or test, as the secret key's prefix
 	// says.
-	Environment billing.Environment `psp:"environment"`
+	Environment Environment `psp:"environment"`
 	// Archived drains the PSP: its subscriptions stay, it takes no new work.
 	Archived bool `psp:"archived"`
 	// TakesNewPayments (absent: on) false keeps new checkouts off the PSP;
@@ -94,7 +91,7 @@ type StripePSP struct {
 	// WebhookSigningSecretThin verifies the thin-event endpoint.
 	WebhookSigningSecretThin string `psp:"secrets.webhook_signing_secret_thin"`
 	// RetiringWebhookSecrets are rotated-out webhook signing secrets; each verifies only until its ExpiresAt.
-	RetiringWebhookSecrets []billing.RetiringSecret `psp:"retiring_webhook_secrets"`
+	RetiringWebhookSecrets []RetiringSecret `psp:"retiring_webhook_secrets"`
 
 	// PublishableKey (pk_…) enables embedded Elements; without it purchase
 	// redirects to Stripe Checkout.
@@ -106,9 +103,9 @@ type StripePSP struct {
 }
 
 // PSPConfig returns the declaration.
-func (p StripePSP) PSPConfig() billing.PSPConfig {
-	return billing.PSPConfig{
-		Rail: billing.RailStripe, Environment: p.Environment, AccountID: p.AccountID, Archived: p.Archived, TakesNewPayments: p.TakesNewPayments, CardVault: p.CardVault,
+func (p StripePSP) PSPConfig() PSPConfig {
+	return PSPConfig{
+		Rail: RailStripe, Environment: p.Environment, AccountID: p.AccountID, Archived: p.Archived, TakesNewPayments: p.TakesNewPayments, CardVault: p.CardVault,
 		Secrets: secretSlots(map[string]string{
 			"secret_key":                  p.SecretKey,
 			"webhook_signing_secret":      p.WebhookSigningSecret,
@@ -122,7 +119,7 @@ func (p StripePSP) PSPConfig() billing.PSPConfig {
 	}
 }
 
-// CCBillPSP declares a PSP on the ccbill rail.
+// CCBillPSP is a PSP's configuration on the ccbill rail.
 type CCBillPSP struct {
 	// ClientAccnum is the CCBill client account number, like 945280: the PSP's account.
 	ClientAccnum string `psp:"client_accnum"`
@@ -131,7 +128,7 @@ type CCBillPSP struct {
 	// DefaultSubaccount is the subaccount used for new FlexForm checkouts; omitted when Subaccounts has one entry.
 	DefaultSubaccount string `psp:"default_subaccount"`
 	// Environment is live (the default) or sandbox (CCBill's sandbox).
-	Environment billing.Environment `psp:"environment"`
+	Environment Environment `psp:"environment"`
 	// Archived drains the PSP: its subscriptions stay, it takes no new work.
 	Archived bool `psp:"archived"`
 	// TakesNewPayments (absent: on) false keeps new checkouts off the PSP;
@@ -149,7 +146,7 @@ type CCBillPSP struct {
 	// A-Z, a-z, 0-9, _ and -. Declared, a delivery without it is refused.
 	WebhookToken string `psp:"secrets.webhook_token"`
 	// RetiringWebhookSecrets are rotated-out webhook tokens; each verifies only until its ExpiresAt.
-	RetiringWebhookSecrets []billing.RetiringSecret `psp:"retiring_webhook_secrets"`
+	RetiringWebhookSecrets []RetiringSecret `psp:"retiring_webhook_secrets"`
 	// RequireWebhookToken false still accepts a delivery to the tokenless URL
 	// while the URL in CCBill is changed; a wrong token is always refused.
 	// Unset is true.
@@ -161,7 +158,7 @@ type CCBillPSP struct {
 }
 
 // PSPConfig returns the declaration.
-func (p CCBillPSP) PSPConfig() billing.PSPConfig {
+func (p CCBillPSP) PSPConfig() PSPConfig {
 	secrets := map[string]string{
 		"datalink_username": p.DatalinkUsername,
 		"datalink_password": p.DatalinkPassword,
@@ -170,33 +167,58 @@ func (p CCBillPSP) PSPConfig() billing.PSPConfig {
 	for subacc, salt := range p.Salts {
 		subacc = strings.TrimSpace(subacc)
 		if subacc != "" && salt != "" {
-			secrets[rails.CCBillSubaccountSaltKey(subacc)] = salt
+			secrets["salt."+subacc] = salt
 		}
 	}
 	settings := map[string]any{
 		"default_subaccount":    p.DefaultSubaccount,
-		"require_webhook_token": optional(p.RequireWebhookToken),
+		"require_webhook_token": optionalBool(p.RequireWebhookToken),
 		"dispute_ratio_limit":   p.DisputeRatioLimit,
 	}
 	if len(p.Subaccounts) > 0 {
 		settings["subaccounts"] = slices.Clone(p.Subaccounts)
 	}
-	return billing.PSPConfig{
-		Rail: billing.RailCCBill, Environment: p.Environment, Archived: p.Archived, TakesNewPayments: p.TakesNewPayments,
-		AccountID:              rails.Account(models.RailCCBill, map[string]string{"client_accnum": p.ClientAccnum}),
+	return PSPConfig{
+		Rail: RailCCBill, Environment: p.Environment, Archived: p.Archived, TakesNewPayments: p.TakesNewPayments,
+		AccountID:              strings.TrimSpace(p.ClientAccnum),
 		Secrets:                secretSlots(secrets),
 		RetiringWebhookSecrets: p.RetiringWebhookSecrets,
 		Settings:               settingSlots(settings),
 	}
 }
 
-// SolanaPSP declares a Solana PSP: the merchant's treasury on the network its
-// environment names. It holds no key: the deployment's cranker
-// (Config.Solana.Crankers) publishes plans and pulls renewals into the
-// treasury.
+// IsSandbox reports whether this CCBill PSP targets CCBill's sandbox environment.
+func (p *CCBillPSP) IsSandbox() bool {
+	return p != nil && p.Environment == EnvironmentSandbox
+}
+
+// SaltFor returns the configured FlexForm salt for subacc, or "".
+func (p *CCBillPSP) SaltFor(subacc string) string {
+	if p == nil || len(p.Salts) == 0 {
+		return ""
+	}
+	return strings.TrimSpace(p.Salts[strings.TrimSpace(subacc)])
+}
+
+// DefaultSalt returns the FlexForm salt for the default checkout subaccount, or "".
+func (p *CCBillPSP) DefaultSalt() string {
+	if p == nil {
+		return ""
+	}
+	subacc := strings.TrimSpace(p.DefaultSubaccount)
+	if subacc == "" && len(p.Subaccounts) == 1 {
+		subacc = p.Subaccounts[0]
+	}
+	return p.SaltFor(subacc)
+}
+
+// SolanaPSP is a PSP's configuration on the solana rail: the merchant's
+// treasury on the network its environment names. It holds no key: the
+// deployment's cranker (Config.Solana.Crankers) publishes plans and pulls
+// renewals into the treasury.
 type SolanaPSP struct {
 	// Environment is mainnet (the default), devnet or testnet.
-	Environment billing.Environment `psp:"environment"`
+	Environment Environment `psp:"environment"`
 	// Archived drains the PSP: its subscriptions stay, it takes no new work.
 	Archived bool `psp:"archived"`
 	// TakesNewPayments (absent: on) false keeps new checkouts off the PSP;
@@ -212,15 +234,15 @@ type SolanaPSP struct {
 }
 
 // PSPConfig returns the declaration.
-func (p SolanaPSP) PSPConfig() billing.PSPConfig {
-	return billing.PSPConfig{
-		Rail: billing.RailSolana, Environment: p.Environment, AccountID: p.Treasury, Archived: p.Archived, TakesNewPayments: p.TakesNewPayments,
+func (p SolanaPSP) PSPConfig() PSPConfig {
+	return PSPConfig{
+		Rail: RailSolana, Environment: p.Environment, AccountID: p.Treasury, Archived: p.Archived, TakesNewPayments: p.TakesNewPayments,
 		Secrets: secretSlots(map[string]string{"rpc_url": p.RPCURL}),
 	}
 }
 
-// optional is an unset flag as an omitted key.
-func optional(v *bool) any {
+// optionalBool is an unset flag as an omitted key.
+func optionalBool(v *bool) any {
 	if v == nil {
 		return ""
 	}

@@ -154,7 +154,7 @@ func newEndpointWorld(t *testing.T) (*solanaWorld, *endpointFront) {
 		w.cfg.RateLimits.Purchase = &billing.RateLimit{}
 		w.deps.ProviderEndpoints = embedded.ProviderEndpoints{SolanaRPCURL: front.server.URL}
 		m := cfgMerchant(w.cfg, "alpha")
-		m.PSPs = billing.PSPs{"solana": embedded.SolanaPSP{Environment: billing.EnvironmentDevnet, Treasury: s.treasury.PublicKey().String(), RPCURL: front.server.URL + merchantEndpoint}.PSPConfig()}
+		m.PSPs = billing.PSPs{"solana": billing.SolanaPSP{Environment: billing.EnvironmentDevnet, Treasury: s.treasury.PublicKey().String(), RPCURL: front.server.URL + merchantEndpoint}.PSPConfig()}
 		setCfgMerchant(&w.cfg, "alpha", m)
 	})
 	s.server.Client().Timeout = 30 * time.Second

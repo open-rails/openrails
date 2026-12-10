@@ -8,7 +8,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/rails"
 )
 
@@ -38,7 +38,7 @@ type FlexFormResponse struct {
 }
 
 type CCBillClient struct {
-	config          *config.CCBillConfig
+	config          *billing.CCBillPSP
 	subaccount      string
 	salt            string
 	flexFormBaseURL string
@@ -51,7 +51,7 @@ type CCBillClient struct {
 // readonly.
 var ErrReadOnly = rails.Sentinel("ccbill: no FlexForm link is signed while the merchant's provider writes are readonly", rails.ErrProviderReadOnly)
 
-func requireConfig(cfg *config.CCBillConfig) *config.CCBillConfig {
+func requireConfig(cfg *billing.CCBillPSP) *billing.CCBillPSP {
 	if cfg == nil {
 		panic("ccbill config is required")
 	}
@@ -68,14 +68,14 @@ const (
 var ErrMissingSalt = rails.Sentinel("ccbill salt is required to sign FlexForm links", rails.ErrMissingSalt)
 
 // NewClient creates a CCBill FlexForm client for cfg's default subaccount;
-// a sandbox PSP (cfg.Sandbox) uses sandbox-api.ccbill.com over api.ccbill.com.
-func NewClient(cfg *config.CCBillConfig) (*CCBillClient, error) {
+// a sandbox PSP (cfg.IsSandbox()) uses sandbox-api.ccbill.com over api.ccbill.com.
+func NewClient(cfg *billing.CCBillPSP) (*CCBillClient, error) {
 	return NewClientForSubaccount(cfg, "")
 }
 
 // NewClientForSubaccount creates a CCBill FlexForm client bound to subacc
 // (or cfg.DefaultSubaccount when empty) and its corresponding per-subaccount salt.
-func NewClientForSubaccount(cfg *config.CCBillConfig, subacc string) (*CCBillClient, error) {
+func NewClientForSubaccount(cfg *billing.CCBillPSP, subacc string) (*CCBillClient, error) {
 	cfg = requireConfig(cfg)
 	subacc = strings.TrimSpace(subacc)
 	if subacc == "" {
@@ -88,7 +88,7 @@ func NewClientForSubaccount(cfg *config.CCBillConfig, subacc string) (*CCBillCli
 		return nil, fmt.Errorf("ccbill subaccount is required to sign FlexForm links")
 	}
 	if len(cfg.Subaccounts) > 0 && !slices.Contains(cfg.Subaccounts, subacc) {
-		return nil, fmt.Errorf("ccbill subaccount %q is not configured for account %s", subacc, cfg.ClientAccNum)
+		return nil, fmt.Errorf("ccbill subaccount %q is not configured for account %s", subacc, cfg.ClientAccnum)
 	}
 	salt := cfg.SaltFor(subacc)
 	if salt == "" {
@@ -96,7 +96,7 @@ func NewClientForSubaccount(cfg *config.CCBillConfig, subacc string) (*CCBillCli
 	}
 
 	baseURL := prodFlexFormBase
-	if cfg.Sandbox {
+	if cfg.IsSandbox() {
 		baseURL = sandboxFlexFormBase
 	}
 
@@ -213,7 +213,7 @@ func validateFlexFormIdentity(username, email, flexID string) error {
 // The FlexForm is the flex_id in the path; formName is legacy signup.cgi only.
 func (c *CCBillClient) baseFlexFormQuery(username, email, currencyCode string) url.Values {
 	q := url.Values{
-		"clientAccnum": {c.config.ClientAccNum},
+		"clientAccnum": {c.config.ClientAccnum},
 		"clientSubacc": {c.subaccount},
 		"language":     {defaultLanguage},
 		"currencyCode": {currencyCode},

@@ -8,6 +8,7 @@ import (
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/solana/recurring"
+	solanatokens "github.com/open-rails/openrails/internal/modules/solana/tokens"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -105,14 +106,18 @@ func (s *Collector) railSkipReason(price *models.Price, product *models.Product,
 		}
 		return ""
 	case models.RailSolana:
-		if providerConfig.Solana == nil || len(providerConfig.Solana.Tokens) == 0 {
+		if providerConfig.Solana == nil {
+			return models.PSPRoutingSkipCredentialsMissing
+		}
+		tokens := solanatokens.Accepted(string(providerConfig.Solana.Environment))
+		if len(tokens) == 0 {
 			return models.PSPRoutingSkipCredentialsMissing
 		}
 		if units, ok := moneyutil.LookupCurrency(price.Currency); ok && units.Kind == "crypto" {
 			if subscription {
 				return models.PSPRoutingSkipCurrencyUnsupported
 			}
-			if _, ok := providerConfig.Solana.Tokens[units.Code]; !ok {
+			if _, ok := tokens[units.Code]; !ok {
 				return models.PSPRoutingSkipCurrencyUnsupported
 			}
 		}
@@ -124,7 +129,7 @@ func (s *Collector) railSkipReason(price *models.Price, product *models.Product,
 				return models.PSPRoutingSkipModeUnsupported
 			}
 			hasStablecoin := false
-			for sym := range providerConfig.Solana.Tokens {
+			for sym := range tokens {
 				if recurring.IsRecurringStablecoinSymbol(sym) {
 					hasStablecoin = true
 					break

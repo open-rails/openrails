@@ -17,7 +17,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/custodians/hyperswitch"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
@@ -98,7 +97,7 @@ func TestHyperSwitchProxy(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 1)
 		gateway, err := nmi.NewAccountClient(slog.Default(), a.alpha.MerchantID().UUID(), psps.Items[0].ID.UUID(), psps.Items[0].GatewayID,
-			&config.NMIProviderSettings{SecurityKey: "critical-nmi-key", Environment: config.EnvironmentTest})
+			&billing.NMIPSP{SecurityKey: "critical-nmi-key", Environment: billing.EnvironmentTest})
 		require.NoError(t, err)
 		gateway.UseTransport(a.deps.NMITransport)
 		require.NoError(t, nmi.CheckEnvironmentArm(t.Context(), gateway))

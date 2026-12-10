@@ -60,17 +60,6 @@ func ValidateSolanaRPCURL(environment, raw string) error {
 	return errors.New("secrets.rpc_url must be https (http only on a loopback host of a non-live PSP)")
 }
 
-// SolanaRailConfig is a Solana PSP's runtime configuration.
-type SolanaRailConfig struct {
-	// Network is the PSP's environment: mainnet, devnet or testnet.
-	Network string
-	// RPCURL is the PSP's own RPC endpoint, tried before the network's public
-	// one. A secret.
-	RPCURL string
-	// Tokens are the tokens the PSP accepts on Network, by symbol.
-	Tokens map[string]TokenConfig
-}
-
 // Cranker modes.
 const (
 	CrankerVaultTransit = "vault_transit"

@@ -203,7 +203,7 @@ func TestPSPControls(t *testing.T) {
 	t.Run("OR-J06-S128/a-psp-re-armed-after-a-duplicate-clears-its-incident", func(t *testing.T) {
 		a, _ := newNMIWorld(t, func(w *world) {
 			m := cfgMerchant(w.cfg, "alpha")
-			m.PSPs["second"] = embedded.NMIPSP{GatewayID: "second-gateway", Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key"}.PSPConfig()
+			m.PSPs["second"] = billing.NMIPSP{GatewayID: "second-gateway", Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key"}.PSPConfig()
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
 		incident := duplicateAccount(t, a.world)
@@ -272,7 +272,7 @@ func TestPSPControls(t *testing.T) {
 						if configuration == "file" {
 							a, _ = newNMIWorld(t, func(w *world) {
 								m := cfgMerchant(w.cfg, "alpha")
-								m.PSPs["second"] = embedded.NMIPSP{GatewayID: "second-gateway", Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key"}.PSPConfig()
+								m.PSPs["second"] = billing.NMIPSP{GatewayID: "second-gateway", Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key"}.PSPConfig()
 								setCfgMerchant(&w.cfg, "alpha", m)
 							})
 						} else {

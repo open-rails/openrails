@@ -17,7 +17,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db/gen"
 	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
@@ -46,7 +45,7 @@ func TestNMICollectionRefusal(t *testing.T) {
 				require.NoError(t, err)
 				require.Len(t, psps.Items, 1)
 				psp := psps.Items[0]
-				client, err := nmi.NewAccountClient(slog.Default(), a.alpha.MerchantID().UUID(), psp.ID.UUID(), psp.GatewayID, &config.NMIProviderSettings{SecurityKey: "critical-nmi-key", Environment: config.EnvironmentTest})
+				client, err := nmi.NewAccountClient(slog.Default(), a.alpha.MerchantID().UUID(), psp.ID.UUID(), psp.GatewayID, &billing.NMIPSP{SecurityKey: "critical-nmi-key", Environment: billing.EnvironmentTest})
 				require.NoError(t, err)
 				key := client.PostureKey()
 				restore := func() {

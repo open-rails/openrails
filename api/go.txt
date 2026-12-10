@@ -1226,6 +1226,9 @@ pkg openrails/billing, func SubscriptionSubStatuses() []SubscriptionSubStatus
 pkg openrails/billing, func TeamRoles() []TeamRole
 pkg openrails/billing, func ValidateMerchantSlug(string) error
 pkg openrails/billing, method (*AddressID) UnmarshalText([]byte) error
+pkg openrails/billing, method (*CCBillPSP) DefaultSalt() string
+pkg openrails/billing, method (*CCBillPSP) IsSandbox() bool
+pkg openrails/billing, method (*CCBillPSP) SaltFor(string) string
 pkg openrails/billing, method (*Card) BIN() string
 pkg openrails/billing, method (*Card) Brand() string
 pkg openrails/billing, method (*Card) Expiry() string
@@ -1288,6 +1291,7 @@ pkg openrails/billing, method (AddressID) IsZero() bool
 pkg openrails/billing, method (AddressID) MarshalText() ([]byte, error)
 pkg openrails/billing, method (AddressID) String() string
 pkg openrails/billing, method (AddressID) UUID() uuid.UUID
+pkg openrails/billing, method (CCBillPSP) PSPConfig() PSPConfig
 pkg openrails/billing, method (Card) Format(fmt.State, rune)
 pkg openrails/billing, method (Card) GoString() string
 pkg openrails/billing, method (Card) LogValue() slog.Value
@@ -1394,6 +1398,7 @@ pkg openrails/billing, method (MerchantID) MarshalText() ([]byte, error)
 pkg openrails/billing, method (MerchantID) String() string
 pkg openrails/billing, method (MerchantID) UUID() uuid.UUID
 pkg openrails/billing, method (MerchantProfile) NotificationURL(string) string
+pkg openrails/billing, method (NMIPSP) PSPConfig() PSPConfig
 pkg openrails/billing, method (NotificationID) IsZero() bool
 pkg openrails/billing, method (NotificationID) MarshalText() ([]byte, error)
 pkg openrails/billing, method (NotificationID) String() string
@@ -1476,6 +1481,8 @@ pkg openrails/billing, method (ShippingRateID) IsZero() bool
 pkg openrails/billing, method (ShippingRateID) MarshalText() ([]byte, error)
 pkg openrails/billing, method (ShippingRateID) String() string
 pkg openrails/billing, method (ShippingRateID) UUID() uuid.UUID
+pkg openrails/billing, method (SolanaPSP) PSPConfig() PSPConfig
+pkg openrails/billing, method (StripePSP) PSPConfig() PSPConfig
 pkg openrails/billing, method (SubscriptionDiscountID) IsZero() bool
 pkg openrails/billing, method (SubscriptionDiscountID) MarshalText() ([]byte, error)
 pkg openrails/billing, method (SubscriptionDiscountID) String() string
@@ -1642,6 +1649,20 @@ pkg openrails/billing, type BillingImportResult struct, Updated []string `json:"
 pkg openrails/billing, type BillingMode string
 pkg openrails/billing, type BookStatus struct
 pkg openrails/billing, type BookStatus struct, Armed bool `json:"armed"`
+pkg openrails/billing, type CCBillPSP struct
+pkg openrails/billing, type CCBillPSP struct, Archived bool `psp:"archived"`
+pkg openrails/billing, type CCBillPSP struct, ClientAccnum string `psp:"client_accnum"`
+pkg openrails/billing, type CCBillPSP struct, DatalinkPassword string `psp:"secrets.datalink_password"`
+pkg openrails/billing, type CCBillPSP struct, DatalinkUsername string `psp:"secrets.datalink_username"`
+pkg openrails/billing, type CCBillPSP struct, DefaultSubaccount string `psp:"default_subaccount"`
+pkg openrails/billing, type CCBillPSP struct, DisputeRatioLimit string `psp:"dispute_ratio_limit"`
+pkg openrails/billing, type CCBillPSP struct, Environment Environment `psp:"environment"`
+pkg openrails/billing, type CCBillPSP struct, RequireWebhookToken *bool `psp:"require_webhook_token"`
+pkg openrails/billing, type CCBillPSP struct, RetiringWebhookSecrets []RetiringSecret `psp:"retiring_webhook_secrets"`
+pkg openrails/billing, type CCBillPSP struct, Salts map[string]string `psp:"secrets.salt.<subaccount>"`
+pkg openrails/billing, type CCBillPSP struct, Subaccounts []string `psp:"subaccounts"`
+pkg openrails/billing, type CCBillPSP struct, TakesNewPayments *bool `psp:"takes_new_payments"`
+pkg openrails/billing, type CCBillPSP struct, WebhookToken string `psp:"secrets.webhook_token"`
 pkg openrails/billing, type CCBillSubaccount struct
 pkg openrails/billing, type CCBillSubaccount struct, Default bool `json:"default"`
 pkg openrails/billing, type CCBillSubaccount struct, SaltConfigured bool `json:"salt_configured"`
@@ -3599,6 +3620,18 @@ pkg openrails/billing, type MetricsThreshold struct, Until *time.Time `json:"unt
 pkg openrails/billing, type MetricsThreshold struct, Value float64 `json:"value"`
 pkg openrails/billing, type MyCheckoutPayURLParams struct
 pkg openrails/billing, type MyCheckoutPayURLParams struct, Embedded bool `json:"embedded"`
+pkg openrails/billing, type NMIPSP struct
+pkg openrails/billing, type NMIPSP struct, Archived bool `psp:"archived"`
+pkg openrails/billing, type NMIPSP struct, CardVault string `psp:"card_vault"`
+pkg openrails/billing, type NMIPSP struct, DisputeRatioLimit string `psp:"dispute_ratio_limit"`
+pkg openrails/billing, type NMIPSP struct, Environment Environment `psp:"environment"`
+pkg openrails/billing, type NMIPSP struct, GatewayID string `psp:"gateway_id"`
+pkg openrails/billing, type NMIPSP struct, RetiringWebhookSecrets []RetiringSecret `psp:"retiring_webhook_secrets"`
+pkg openrails/billing, type NMIPSP struct, SecurityKey string `psp:"secrets.security_key,required"`
+pkg openrails/billing, type NMIPSP struct, TakesNewPayments *bool `psp:"takes_new_payments"`
+pkg openrails/billing, type NMIPSP struct, TokenizationKey string `psp:"tokenization_key"`
+pkg openrails/billing, type NMIPSP struct, TokenizationURL string `psp:"tokenization_url"`
+pkg openrails/billing, type NMIPSP struct, WebhookSigningSecret string `psp:"secrets.webhook_signing_secret,required"`
 pkg openrails/billing, type NamingConfig struct
 pkg openrails/billing, type NamingConfig struct, Enabled *bool `yaml:"enabled"`
 pkg openrails/billing, type NetworkConfig struct
@@ -4943,6 +4976,12 @@ pkg openrails/billing, type SolanaCrankerInput struct, Key string `json:"key,omi
 pkg openrails/billing, type SolanaCrankerInput struct, Mode string `json:"mode"`
 pkg openrails/billing, type SolanaCrankerInput struct, PrivateKey string `json:"private_key,omitempty"`
 pkg openrails/billing, type SolanaCrankerInput struct, PublicKey string `json:"public_key,omitempty"`
+pkg openrails/billing, type SolanaPSP struct
+pkg openrails/billing, type SolanaPSP struct, Archived bool `psp:"archived"`
+pkg openrails/billing, type SolanaPSP struct, Environment Environment `psp:"environment"`
+pkg openrails/billing, type SolanaPSP struct, RPCURL string `psp:"secrets.rpc_url"`
+pkg openrails/billing, type SolanaPSP struct, TakesNewPayments *bool `psp:"takes_new_payments"`
+pkg openrails/billing, type SolanaPSP struct, Treasury string `psp:"treasury"`
 pkg openrails/billing, type SolanaPatch struct
 pkg openrails/billing, type SolanaPatch struct, Crankers *[]SolanaCrankerInput `json:"crankers,omitempty"`
 pkg openrails/billing, type SolanaPatch struct, Owners *[]SolanaCrankerInput `json:"owners,omitempty"`
@@ -4973,6 +5012,18 @@ pkg openrails/billing, type StatusError struct, Status int
 pkg openrails/billing, type StatusError struct, embedded ErrorDetails
 pkg openrails/billing, type StopUsageSessionParams struct
 pkg openrails/billing, type StopUsageSessionParams struct, StoppedAt *time.Time `json:"stopped_at,omitempty"`
+pkg openrails/billing, type StripePSP struct
+pkg openrails/billing, type StripePSP struct, AccountID string `psp:"account_id"`
+pkg openrails/billing, type StripePSP struct, Archived bool `psp:"archived"`
+pkg openrails/billing, type StripePSP struct, CardVault string `psp:"card_vault"`
+pkg openrails/billing, type StripePSP struct, DisputeRatioLimit string `psp:"dispute_ratio_limit"`
+pkg openrails/billing, type StripePSP struct, Environment Environment `psp:"environment"`
+pkg openrails/billing, type StripePSP struct, PublishableKey string `psp:"publishable_key"`
+pkg openrails/billing, type StripePSP struct, RetiringWebhookSecrets []RetiringSecret `psp:"retiring_webhook_secrets"`
+pkg openrails/billing, type StripePSP struct, SecretKey string `psp:"secrets.secret_key,required"`
+pkg openrails/billing, type StripePSP struct, TakesNewPayments *bool `psp:"takes_new_payments"`
+pkg openrails/billing, type StripePSP struct, WebhookSigningSecret string `psp:"secrets.webhook_signing_secret,required"`
+pkg openrails/billing, type StripePSP struct, WebhookSigningSecretThin string `psp:"secrets.webhook_signing_secret_thin"`
 pkg openrails/billing, type Subscription struct
 pkg openrails/billing, type Subscription struct, Access *SubscriptionAccess `json:"access,omitempty"`
 pkg openrails/billing, type Subscription struct, CancelAtPeriodEnd bool `json:"cancel_at_period_end"`
@@ -6229,24 +6280,6 @@ pkg openrails/embedded, method (*Engine) ResolveCustomer(context.Context, auth.A
 pkg openrails/embedded, method (*Engine) Routes(Routes) ([]Route, error)
 pkg openrails/embedded, method (*Engine) Start(context.Context) error
 pkg openrails/embedded, method (*NotificationChannel) Channel(billing.MerchantID) *NotificationChannel
-pkg openrails/embedded, method (CCBillPSP) PSPConfig() billing.PSPConfig
-pkg openrails/embedded, method (NMIPSP) PSPConfig() billing.PSPConfig
-pkg openrails/embedded, method (SolanaPSP) PSPConfig() billing.PSPConfig
-pkg openrails/embedded, method (StripePSP) PSPConfig() billing.PSPConfig
-pkg openrails/embedded, type CCBillPSP struct
-pkg openrails/embedded, type CCBillPSP struct, Archived bool `psp:"archived"`
-pkg openrails/embedded, type CCBillPSP struct, ClientAccnum string `psp:"client_accnum"`
-pkg openrails/embedded, type CCBillPSP struct, DatalinkPassword string `psp:"secrets.datalink_password"`
-pkg openrails/embedded, type CCBillPSP struct, DatalinkUsername string `psp:"secrets.datalink_username"`
-pkg openrails/embedded, type CCBillPSP struct, DefaultSubaccount string `psp:"default_subaccount"`
-pkg openrails/embedded, type CCBillPSP struct, DisputeRatioLimit string `psp:"dispute_ratio_limit"`
-pkg openrails/embedded, type CCBillPSP struct, Environment billing.Environment `psp:"environment"`
-pkg openrails/embedded, type CCBillPSP struct, RequireWebhookToken *bool `psp:"require_webhook_token"`
-pkg openrails/embedded, type CCBillPSP struct, RetiringWebhookSecrets []billing.RetiringSecret `psp:"retiring_webhook_secrets"`
-pkg openrails/embedded, type CCBillPSP struct, Salts map[string]string `psp:"secrets.salt.<subaccount>"`
-pkg openrails/embedded, type CCBillPSP struct, Subaccounts []string `psp:"subaccounts"`
-pkg openrails/embedded, type CCBillPSP struct, TakesNewPayments *bool `psp:"takes_new_payments"`
-pkg openrails/embedded, type CCBillPSP struct, WebhookToken string `psp:"secrets.webhook_token"`
 pkg openrails/embedded, type Config = billing.Config
 pkg openrails/embedded, type CustomerBinding = billing.CustomerBinding
 pkg openrails/embedded, type CustomerProof = billing.CustomerProof
@@ -6282,18 +6315,6 @@ pkg openrails/embedded, type Deps struct, TaxCalculator billing.TaxCalculator
 pkg openrails/embedded, type Deps struct, UserInfo userinfo.Lookup
 pkg openrails/embedded, type Deps struct, Vault *api.Client
 pkg openrails/embedded, type Engine struct
-pkg openrails/embedded, type NMIPSP struct
-pkg openrails/embedded, type NMIPSP struct, Archived bool `psp:"archived"`
-pkg openrails/embedded, type NMIPSP struct, CardVault string `psp:"card_vault"`
-pkg openrails/embedded, type NMIPSP struct, DisputeRatioLimit string `psp:"dispute_ratio_limit"`
-pkg openrails/embedded, type NMIPSP struct, Environment billing.Environment `psp:"environment"`
-pkg openrails/embedded, type NMIPSP struct, GatewayID string `psp:"gateway_id"`
-pkg openrails/embedded, type NMIPSP struct, RetiringWebhookSecrets []billing.RetiringSecret `psp:"retiring_webhook_secrets"`
-pkg openrails/embedded, type NMIPSP struct, SecurityKey string `psp:"secrets.security_key,required"`
-pkg openrails/embedded, type NMIPSP struct, TakesNewPayments *bool `psp:"takes_new_payments"`
-pkg openrails/embedded, type NMIPSP struct, TokenizationKey string `psp:"tokenization_key"`
-pkg openrails/embedded, type NMIPSP struct, TokenizationURL string `psp:"tokenization_url"`
-pkg openrails/embedded, type NMIPSP struct, WebhookSigningSecret string `psp:"secrets.webhook_signing_secret,required"`
 pkg openrails/embedded, type NetworkDeps = network.Deps
 pkg openrails/embedded, type NotificationChannel struct
 pkg openrails/embedded, type NotificationChannel struct, Issuers []string
@@ -6315,24 +6336,6 @@ pkg openrails/embedded, type Routes struct
 pkg openrails/embedded, type Routes struct, Auth auth.Authenticator
 pkg openrails/embedded, type Routes struct, Prefix string
 pkg openrails/embedded, type Routes struct, RouteGroups RouteGroups
-pkg openrails/embedded, type SolanaPSP struct
-pkg openrails/embedded, type SolanaPSP struct, Archived bool `psp:"archived"`
-pkg openrails/embedded, type SolanaPSP struct, Environment billing.Environment `psp:"environment"`
-pkg openrails/embedded, type SolanaPSP struct, RPCURL string `psp:"secrets.rpc_url"`
-pkg openrails/embedded, type SolanaPSP struct, TakesNewPayments *bool `psp:"takes_new_payments"`
-pkg openrails/embedded, type SolanaPSP struct, Treasury string `psp:"treasury"`
-pkg openrails/embedded, type StripePSP struct
-pkg openrails/embedded, type StripePSP struct, AccountID string `psp:"account_id"`
-pkg openrails/embedded, type StripePSP struct, Archived bool `psp:"archived"`
-pkg openrails/embedded, type StripePSP struct, CardVault string `psp:"card_vault"`
-pkg openrails/embedded, type StripePSP struct, DisputeRatioLimit string `psp:"dispute_ratio_limit"`
-pkg openrails/embedded, type StripePSP struct, Environment billing.Environment `psp:"environment"`
-pkg openrails/embedded, type StripePSP struct, PublishableKey string `psp:"publishable_key"`
-pkg openrails/embedded, type StripePSP struct, RetiringWebhookSecrets []billing.RetiringSecret `psp:"retiring_webhook_secrets"`
-pkg openrails/embedded, type StripePSP struct, SecretKey string `psp:"secrets.secret_key,required"`
-pkg openrails/embedded, type StripePSP struct, TakesNewPayments *bool `psp:"takes_new_payments"`
-pkg openrails/embedded, type StripePSP struct, WebhookSigningSecret string `psp:"secrets.webhook_signing_secret,required"`
-pkg openrails/embedded, type StripePSP struct, WebhookSigningSecretThin string `psp:"secrets.webhook_signing_secret_thin"`
 pkg openrails/embedded, var ErrContactsRequired error
 pkg openrails/network, const DefaultSchema string = "billing_network"
 pkg openrails/network, const LinkMethodCheckout LinkMethod = "checkout"

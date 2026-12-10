@@ -245,7 +245,7 @@ func newWebhookService(ctx context.Context, d *webhooks.WebhookDispatcher, accou
 		return nil, fmt.Errorf("ccbill webhook rejected: %w", err)
 	}
 	ccbillConfig := proc.CCBill
-	if ccbillConfig == nil || ccbillConfig.ClientAccNum == "" || len(ccbillConfig.Subaccounts) == 0 {
+	if ccbillConfig == nil || ccbillConfig.ClientAccnum == "" || len(ccbillConfig.Subaccounts) == 0 {
 		return nil, fmt.Errorf("ccbill webhook rejected: armed account %q is missing client_accnum or configured subaccounts", proc.EffectiveAccountID())
 	}
 	data.EventBody = canonicalCCBillTransaction(data.EventBody)

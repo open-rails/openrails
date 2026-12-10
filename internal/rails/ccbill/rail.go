@@ -118,13 +118,13 @@ func (r *Rail) ProbeCredentials(ctx context.Context, req rails.CredentialProbeRe
 	if err != nil {
 		return false, apperr.Invalidf("merchants: validate ccbill subaccounts: %v", err)
 	}
-	client := ccbillint.NewDataLinkClient(r.deps.Log, &config.CCBillConfig{
-		ClientAccNum:      strings.TrimSpace(req.AccountID),
+	client := ccbillint.NewDataLinkClient(r.deps.Log, &billing.CCBillPSP{
+		ClientAccnum:      strings.TrimSpace(req.AccountID),
 		Subaccounts:       subaccounts,
 		DefaultSubaccount: defaultSubacc,
-		DataLinkUsername:  username,
-		DataLinkPassword:  password,
-		Sandbox:           req.Environment == config.EnvironmentSandbox,
+		DatalinkUsername:  username,
+		DatalinkPassword:  password,
+		Environment:       billing.Environment(req.Environment),
 	})
 	if r.deps.DataLinkURL != "" {
 		client.BaseURL, client.LoopbackFixture = r.deps.DataLinkURL, true

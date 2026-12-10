@@ -34,13 +34,13 @@ func (r *Rail) NewImportSource(ctx context.Context, target rails.PSPTarget, opts
 	if err != nil {
 		return nil, err
 	}
-	dl := ccbillint.NewDataLinkClient(r.deps.Log, &config.CCBillConfig{
-		ClientAccNum:      acc,
+	dl := ccbillint.NewDataLinkClient(r.deps.Log, &billing.CCBillPSP{
+		ClientAccnum:      acc,
 		Subaccounts:       subaccounts,
 		DefaultSubaccount: defaultSubacc,
-		DataLinkUsername:  username,
-		DataLinkPassword:  password,
-		Sandbox:           target.Environment == config.EnvironmentSandbox,
+		DatalinkUsername:  username,
+		DatalinkPassword:  password,
+		Environment:       billing.Environment(target.Environment),
 	})
 	dl.ReadOnly, dl.Pacing = true, r.deps.DataLinkPacing
 	if r.deps.DataLinkURL != "" {

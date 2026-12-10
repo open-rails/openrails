@@ -16,7 +16,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/stretchr/testify/require"
@@ -128,7 +127,7 @@ func TestPaymentMethodContracts(t *testing.T) {
 	t.Run("OR-J12-S85/a-default-change-is-refused-when-a-following-subscription-is-on-another-psp-account", func(t *testing.T) {
 		a, journal := newNMIWorld(t, func(w *world) {
 			m := cfgMerchant(w.cfg, "alpha")
-			m.PSPs["second"] = embedded.NMIPSP{GatewayID: "second-gateway", Environment: billing.EnvironmentTest, SecurityKey: "critical-second-nmi-key",
+			m.PSPs["second"] = billing.NMIPSP{GatewayID: "second-gateway", Environment: billing.EnvironmentTest, SecurityKey: "critical-second-nmi-key",
 				WebhookSigningSecret: "critical-second-nmi-webhook", TokenizationKey: "critical-second-collect-key"}.PSPConfig()
 			// Both accounts sell: the rail kind alone names only the account keyed "nmi".
 			m.PSPRouting = &[]billing.PSPRoutingRule{{Prefer: []string{"nmi", "second"}}}
@@ -358,7 +357,7 @@ func TestPaymentMethodContracts(t *testing.T) {
 			merchant := cfgMerchant(w.cfg, "alpha")
 			merchant.CardVaults = billing.CardVaults{"hs": {Kind: billing.CardVaultHyperSwitch, Environment: billing.EnvironmentTest, AccountID: "merchant_critical",
 				Settings: map[string]any{"public_api_key": "pk_snd_critical", "profile_id": "pro_critical"}, Secrets: map[string]string{"api_key": "snd_critical_private"}}}
-			merchant.PSPs["hs"] = embedded.NMIPSP{GatewayID: "critical-hyperswitch", Environment: billing.EnvironmentTest, CardVault: "hs", SecurityKey: "critical-hs-key", WebhookSigningSecret: "critical-hs-webhook"}.PSPConfig()
+			merchant.PSPs["hs"] = billing.NMIPSP{GatewayID: "critical-hyperswitch", Environment: billing.EnvironmentTest, CardVault: "hs", SecurityKey: "critical-hs-key", WebhookSigningSecret: "critical-hs-webhook"}.PSPConfig()
 			setCfgMerchant(&w.cfg, "alpha", merchant)
 		})
 		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})

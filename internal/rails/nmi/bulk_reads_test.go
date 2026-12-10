@@ -20,7 +20,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
@@ -31,9 +30,9 @@ import (
 
 func newMockNMIClient(t *testing.T, gateway *nmimock.Mock) *nmiint.NMIClient {
 	t.Helper()
-	client, err := nmiint.NewAccountClient(slog.New(slog.DiscardHandler), uuid.New(), uuid.New(), "gateway", &config.NMIProviderSettings{
+	client, err := nmiint.NewAccountClient(slog.New(slog.DiscardHandler), uuid.New(), uuid.New(), "gateway", &billing.NMIPSP{
 		SecurityKey: "key",
-		Environment: config.EnvironmentTest,
+		Environment: billing.EnvironmentTest,
 	})
 	require.NoError(t, err)
 	client.LoopbackFixture = true

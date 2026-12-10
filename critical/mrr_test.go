@@ -19,7 +19,6 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -638,8 +637,8 @@ func TestMRR(t *testing.T) {
 		// CCBill's roster lists only the kept member: a prune removes the other.
 		database, err := producerDB(w.pool, w.schema)
 		require.NoError(t, err)
-		dl := ccbill.NewDataLinkClient(slog.Default(), &config.CCBillConfig{ClientAccNum: "945280", Subaccounts: []string{"0001"}, Sandbox: true,
-			DataLinkUsername: "critical-datalink", DataLinkPassword: "critical-datalink-password"})
+		dl := ccbill.NewDataLinkClient(slog.Default(), &billing.CCBillPSP{ClientAccnum: "945280", Subaccounts: []string{"0001"}, Environment: billing.EnvironmentSandbox,
+			DatalinkUsername: "critical-datalink", DatalinkPassword: "critical-datalink-password"})
 		dl.BaseURL = feed.URL
 		binding := reconcile.PSPBinding{ID: psps.Items[0].ID.UUID(), Rail: "ccbill", AccountID: "945280"}
 		one := 1

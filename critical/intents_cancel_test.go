@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/embedded"
 	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -25,7 +24,7 @@ func TestIntentsCancel(t *testing.T) {
 	t.Run("OR-J43-S15/an-operator-cancels-queued-provider-intents-that-never-ran", func(t *testing.T) {
 		a, _ := newNMIWorld(t, func(w *world) {
 			m := cfgMerchant(w.cfg, "beta")
-			m.PSPs = billing.PSPs{"nmi": embedded.NMIPSP{GatewayID: "critical-beta-gateway", Environment: billing.EnvironmentTest}.PSPConfig()}
+			m.PSPs = billing.PSPs{"nmi": billing.NMIPSP{GatewayID: "critical-beta-gateway", Environment: billing.EnvironmentTest}.PSPConfig()}
 			setCfgMerchant(&w.cfg, "beta", m)
 		})
 		const blind = "billing-import terminal cancel, remote may be alive"

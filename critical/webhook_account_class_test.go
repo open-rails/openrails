@@ -124,7 +124,7 @@ func woken(t *testing.T, fleet *river.Client[pgx.Tx], kind string) map[string]uu
 func TestWebhookAccountClasses(t *testing.T) {
 	t.Run("OR-J28-S06/another-merchants-claim-in-the-other-class-is-refused-and-the-owners-webhooks-keep-working", func(t *testing.T) {
 		a := newAccountClassWorld(t, billing.PSPs{
-			"stripe": embedded.StripePSP{AccountID: "acct_owned", Environment: billing.EnvironmentLive, SecretKey: "sk_live_owner", WebhookSigningSecret: "whsec_owner"}.PSPConfig(),
+			"stripe": billing.StripePSP{AccountID: "acct_owned", Environment: billing.EnvironmentLive, SecretKey: "sk_live_owner", WebhookSigningSecret: "whsec_owner"}.PSPConfig(),
 		}, nil, func(w *world) {
 			declaration := cfgMerchant(w.cfg, "alpha")
 			declaration.CardVaults = billing.CardVaults{"cards": {Kind: "basis_theory", Environment: "live", AccountID: "00000000-0000-4000-8000-0000000000c1",
@@ -144,7 +144,7 @@ func TestWebhookAccountClasses(t *testing.T) {
 		a.restartWith(t, func(cfg *embedded.Config) {
 			declaration := cfgMerchant(*cfg, "beta")
 			declaration.Environment = billing.MerchantEnvironmentTest
-			declaration.PSPs = billing.PSPs{"squat": embedded.StripePSP{AccountID: "acct_owned", Environment: billing.EnvironmentTest, SecretKey: "sk_test_squat", WebhookSigningSecret: "whsec_squat"}.PSPConfig()}
+			declaration.PSPs = billing.PSPs{"squat": billing.StripePSP{AccountID: "acct_owned", Environment: billing.EnvironmentTest, SecretKey: "sk_test_squat", WebhookSigningSecret: "whsec_squat"}.PSPConfig()}
 			declaration.CardVaults = billing.CardVaults{"cards": {Kind: "basis_theory", Environment: "test", AccountID: "00000000-0000-4000-8000-0000000000c1",
 				Settings: map[string]any{"public_api_key": "public-squat"}, Secrets: map[string]string{"api_key": "private-squat"}}}
 			setCfgMerchant(cfg, "beta", declaration)
@@ -172,14 +172,14 @@ func TestWebhookAccountClasses(t *testing.T) {
 	t.Run("OR-J28-S07/one-merchants-live-and-test-psps-on-one-account-each-receive-their-own-events", func(t *testing.T) {
 		t.Run("stripe", func(t *testing.T) {
 			a := newAccountClassWorld(t, billing.PSPs{
-				"stripe-live": embedded.StripePSP{AccountID: "acct_classes", Environment: billing.EnvironmentLive, SecretKey: "sk_live_classes", WebhookSigningSecret: "whsec_live_classes"}.PSPConfig(),
-				"one-live":    embedded.StripePSP{AccountID: "acct_one_secret", Environment: billing.EnvironmentLive, SecretKey: "sk_live_one", WebhookSigningSecret: "whsec_one_secret"}.PSPConfig(),
+				"stripe-live": billing.StripePSP{AccountID: "acct_classes", Environment: billing.EnvironmentLive, SecretKey: "sk_live_classes", WebhookSigningSecret: "whsec_live_classes"}.PSPConfig(),
+				"one-live":    billing.StripePSP{AccountID: "acct_one_secret", Environment: billing.EnvironmentLive, SecretKey: "sk_live_one", WebhookSigningSecret: "whsec_one_secret"}.PSPConfig(),
 			}, nil, func(w *world) {
 				w.cfg.Merchants = append(w.cfg.Merchants, billing.MerchantDeclaration{MerchantDocument: billing.MerchantDocument{
 					Slug: "alpha", Environment: billing.MerchantEnvironmentTest, DisplayName: "Alpha Test",
 					PSPs: billing.PSPs{
-						"stripe-test": embedded.StripePSP{AccountID: "acct_classes", Environment: billing.EnvironmentTest, SecretKey: "sk_test_classes", WebhookSigningSecret: "whsec_test_classes"}.PSPConfig(),
-						"one-test":    embedded.StripePSP{AccountID: "acct_one_secret", Environment: billing.EnvironmentTest, SecretKey: "sk_test_one", WebhookSigningSecret: "whsec_one_secret"}.PSPConfig(),
+						"stripe-test": billing.StripePSP{AccountID: "acct_classes", Environment: billing.EnvironmentTest, SecretKey: "sk_test_classes", WebhookSigningSecret: "whsec_test_classes"}.PSPConfig(),
+						"one-test":    billing.StripePSP{AccountID: "acct_one_secret", Environment: billing.EnvironmentTest, SecretKey: "sk_test_one", WebhookSigningSecret: "whsec_one_secret"}.PSPConfig(),
 					},
 				}})
 			})
@@ -220,12 +220,12 @@ func TestWebhookAccountClasses(t *testing.T) {
 		})
 		t.Run("nmi", func(t *testing.T) {
 			a := newAccountClassWorld(t, billing.PSPs{
-				"nmi-live": embedded.NMIPSP{GatewayID: "classes-gateway", Environment: billing.EnvironmentLive, SecurityKey: "live-security-key", WebhookSigningSecret: "nmi-live-secret"}.PSPConfig(),
+				"nmi-live": billing.NMIPSP{GatewayID: "classes-gateway", Environment: billing.EnvironmentLive, SecurityKey: "live-security-key", WebhookSigningSecret: "nmi-live-secret"}.PSPConfig(),
 			}, nil, func(w *world) {
 				w.cfg.Merchants = append(w.cfg.Merchants, billing.MerchantDeclaration{MerchantDocument: billing.MerchantDocument{
 					Slug: "alpha", Environment: billing.MerchantEnvironmentTest, DisplayName: "Alpha Test",
 					PSPs: billing.PSPs{
-						"nmi-test": embedded.NMIPSP{GatewayID: "classes-gateway", Environment: billing.EnvironmentTest, SecurityKey: "test-security-key", WebhookSigningSecret: "nmi-test-secret"}.PSPConfig(),
+						"nmi-test": billing.NMIPSP{GatewayID: "classes-gateway", Environment: billing.EnvironmentTest, SecurityKey: "test-security-key", WebhookSigningSecret: "nmi-test-secret"}.PSPConfig(),
 					},
 				}})
 			})
@@ -287,7 +287,7 @@ func TestWebhookAccountClasses(t *testing.T) {
 		// still holding the CCBill account against another merchant;
 		// takes_new_payments=false is the draining control.
 		owned := func(accnum string, archived bool, takesNew *bool) billing.PSPConfig {
-			return embedded.CCBillPSP{ClientAccnum: accnum, Subaccounts: []string{"0000"}, DefaultSubaccount: "0000", Environment: billing.EnvironmentLive, Salts: map[string]string{"0000": "critical-ccbill-salt"}, Archived: archived, TakesNewPayments: takesNew}.PSPConfig()
+			return billing.CCBillPSP{ClientAccnum: accnum, Subaccounts: []string{"0000"}, DefaultSubaccount: "0000", Environment: billing.EnvironmentLive, Salts: map[string]string{"0000": "critical-ccbill-salt"}, Archived: archived, TakesNewPayments: takesNew}.PSPConfig()
 		}
 		for name, release := range map[string]billing.PSPs{
 			// Alpha drains it: its members' postbacks still come.
@@ -311,7 +311,7 @@ func TestWebhookAccountClasses(t *testing.T) {
 				a.restartWith(t, func(cfg *embedded.Config) {
 					declaration := cfgMerchant(*cfg, "beta")
 					declaration.Environment = billing.MerchantEnvironmentTest
-					declaration.PSPs = billing.PSPs{"squat": embedded.CCBillPSP{ClientAccnum: "999999", Subaccounts: []string{"0000"}, DefaultSubaccount: "0000", Environment: billing.EnvironmentSandbox, Salts: map[string]string{"0000": "critical-ccbill-squat"}}.PSPConfig()}
+					declaration.PSPs = billing.PSPs{"squat": billing.CCBillPSP{ClientAccnum: "999999", Subaccounts: []string{"0000"}, DefaultSubaccount: "0000", Environment: billing.EnvironmentSandbox, Salts: map[string]string{"0000": "critical-ccbill-squat"}}.PSPConfig()}
 					setCfgMerchant(cfg, "beta", declaration)
 				})
 				betaTest, err := declaredMerchant(a.engine, "beta:test")

@@ -9,7 +9,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/rails"
@@ -45,7 +45,7 @@ func (s *StripeService) ReadEngineSetup(ctx context.Context, p StripeEngineSetup
 		return StripeEngineSetup{}, false, err
 	}
 	scoped := *s
-	scoped.Rails = railresolve.FixedSet{"stripe": {Rail: models.RailStripe, AccountID: s.accountID, Stripe: &config.StripeRailConfig{SecretKey: s.accountSecret}}}
+	scoped.Rails = railresolve.FixedSet{"stripe": {Rail: models.RailStripe, AccountID: s.accountID, Stripe: &billing.StripePSP{SecretKey: s.accountSecret}}}
 	s = &scoped
 	if reference == "" {
 		count := 0
@@ -185,7 +185,7 @@ func (s *StripeService) ConfirmEngineSetup(ctx context.Context, p StripeEngineSe
 		return StripeEngineSetup{}, errors.New("invalid Stripe payment method identity")
 	}
 	scoped := *s
-	scoped.Rails = railresolve.FixedSet{"stripe": {Rail: models.RailStripe, AccountID: s.accountID, Stripe: &config.StripeRailConfig{SecretKey: s.accountSecret}}}
+	scoped.Rails = railresolve.FixedSet{"stripe": {Rail: models.RailStripe, AccountID: s.accountID, Stripe: &billing.StripePSP{SecretKey: s.accountSecret}}}
 	s = &scoped
 	v := url.Values{"customer": {p.CustomerRef}, "usage": {"off_session"}, "payment_method_types[]": {"card"}, "payment_method": {methodRef}, "confirm": {"true"}}
 	for k, value := range p.metadata() {

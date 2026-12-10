@@ -142,7 +142,7 @@ func restoreSolanaBook(t *testing.T, s *solanaWorld, archive []byte) (*world, *o
 	// The restored merchant keeps its issuer: its return URLs' origin.
 	declaration := restoredDeclaration(s.world)
 	declaration.Issuer = alphaSite
-	declaration.PSPs = billing.PSPs{"solana": embedded.SolanaPSP{Environment: billing.EnvironmentDevnet, Treasury: s.treasury.PublicKey().String(), RPCURL: s.wire.server.URL}.PSPConfig()}
+	declaration.PSPs = billing.PSPs{"solana": billing.SolanaPSP{Environment: billing.EnvironmentDevnet, Treasury: s.treasury.PublicKey().String(), RPCURL: s.wire.server.URL}.PSPConfig()}
 	setCfgMerchant(&cfg, "restored-source", declaration)
 	target.engine, err = embedded.New(t.Context(), cfg, target.deps)
 	require.NoError(t, err)
@@ -560,7 +560,7 @@ func TestBillingArchive(t *testing.T) {
 		// The restored merchant keeps its issuer: its return URLs' origin.
 		declaration := restoredDeclaration(source.world)
 		declaration.Issuer = alphaSite
-		declaration.PSPs = billing.PSPs{"stripe": embedded.StripePSP{AccountID: "acct_e2e", Environment: billing.EnvironmentTest, SecretKey: "sk_test_critical", WebhookSigningSecret: "whsec_critical_fixture", PublishableKey: "pk_test_critical"}.PSPConfig()}
+		declaration.PSPs = billing.PSPs{"stripe": billing.StripePSP{AccountID: "acct_e2e", Environment: billing.EnvironmentTest, SecretKey: "sk_test_critical", WebhookSigningSecret: "whsec_critical_fixture", PublishableKey: "pk_test_critical"}.PSPConfig()}
 		setCfgMerchant(&cfg, "restored-source", declaration)
 		deps := target.deps
 		page := declareCheckoutPage(t, &cfg, &deps)
@@ -711,7 +711,7 @@ func TestBillingArchive(t *testing.T) {
 			merchant := cfgMerchant(w.cfg, "alpha")
 			merchant.CardVaults = billing.CardVaults{"hs": {Kind: billing.CardVaultHyperSwitch, Environment: billing.EnvironmentTest, AccountID: "merchant_critical",
 				Settings: map[string]any{"public_api_key": "pk_snd_critical", "profile_id": "pro_critical"}, Secrets: map[string]string{"api_key": "snd_critical_private"}}}
-			merchant.PSPs["hs"] = embedded.NMIPSP{GatewayID: "critical-hyperswitch", Environment: billing.EnvironmentTest, CardVault: "hs", SecurityKey: "critical-hs-key", WebhookSigningSecret: "critical-hs-webhook"}.PSPConfig()
+			merchant.PSPs["hs"] = billing.NMIPSP{GatewayID: "critical-hyperswitch", Environment: billing.EnvironmentTest, CardVault: "hs", SecurityKey: "critical-hs-key", WebhookSigningSecret: "critical-hs-webhook"}.PSPConfig()
 			setCfgMerchant(&w.cfg, "alpha", merchant)
 		})
 		mid := a.alpha.MerchantID().UUID()

@@ -183,9 +183,9 @@ func (r *Rail) ProbeCredentials(ctx context.Context, req rails.CredentialProbeRe
 			logger = slog.New(slog.DiscardHandler)
 		}
 	}
-	client, err := nmiint.NewAccountClient(logger, req.MerchantID.UUID(), req.PSPID, req.AccountID, &config.NMIProviderSettings{
+	client, err := nmiint.NewAccountClient(logger, req.MerchantID.UUID(), req.PSPID, req.AccountID, &billing.NMIPSP{
 		SecurityKey: securityKey,
-		Environment: req.Environment,
+		Environment: billing.Environment(req.Environment),
 	})
 	if err != nil {
 		return false, fmt.Errorf("merchants: build nmi credential probe: %w", err)

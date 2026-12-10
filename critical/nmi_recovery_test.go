@@ -22,7 +22,6 @@ import (
 	"github.com/open-rails/authkit"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/db/gen"
 	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
@@ -100,7 +99,7 @@ func newNMIWorldWithAuth(t *testing.T, configureAuth func(*authkit.Config), conf
 		w.deps.NMITransport = loopbackWire{target: target, wire: wire}
 		w.posture = "full"
 		merchant := cfgMerchant(w.cfg, "alpha")
-		merchant.PSPs = billing.PSPs{"nmi": embedded.NMIPSP{GatewayID: "critical-gateway", Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key", WebhookSigningSecret: "critical-nmi-webhook", TokenizationKey: "critical-collect-key"}.PSPConfig()}
+		merchant.PSPs = billing.PSPs{"nmi": billing.NMIPSP{GatewayID: "critical-gateway", Environment: billing.EnvironmentTest, SecurityKey: "critical-nmi-key", WebhookSigningSecret: "critical-nmi-webhook", TokenizationKey: "critical-collect-key"}.PSPConfig()}
 		setCfgMerchant(&w.cfg, "alpha", merchant)
 		for _, change := range configure {
 			change(w)

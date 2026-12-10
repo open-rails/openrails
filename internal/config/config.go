@@ -231,12 +231,12 @@ type ResolvedPSP struct {
 	// provider events, but excludes it from new purchase/subscription work.
 	Archived bool
 
-	// Exactly one provider block is set, matching Type. Credentials live ONLY in
+	// Exactly one provider block is set, matching Rail. Credentials live ONLY in
 	// the typed block — there is no flat fallback.
-	NMI    *NMIProviderSettings
-	CCBill *CCBillConfig
-	Stripe *StripeRailConfig
-	Solana *SolanaRailConfig
+	NMI    *billing.NMIPSP
+	CCBill *billing.CCBillPSP
+	Stripe *billing.StripePSP
+	Solana *billing.SolanaPSP
 
 	// Custodian names the declared custodian (custodians.<key>) holding the
 	// instruments charged through this PSP. "" = the PSP holds its own.
@@ -247,16 +247,6 @@ type ResolvedPSP struct {
 	// the PSP holds its own instruments. A third-party custodian holds the
 	// card and proxies it into THIS PSP's gateway.
 	Custody *ResolvedCustodian
-}
-
-// StripeRailConfig — programmatic-only. Field names match the store/manifest
-// canonical secret keys.
-type StripeRailConfig struct {
-	SecretKey            string
-	WebhookSigningSecret string
-	// WebhookSigningSecretThin is the signing secret of a Stripe "thin" Event
-	// Destination; when set, webhooks verify against either secret.
-	WebhookSigningSecretThin string
 }
 
 // ResolvedCustodian is the RESOLVED runtime shape of a
@@ -436,49 +426,6 @@ func ValidatePSPAccount(psp, rail, account string) error {
 		return fmt.Errorf("psps.%s: %w", psp, err)
 	}
 	return nil
-}
-
-// NMIProviderSettings is a resolved NMI PSP's runtime configuration: the
-// credential pair and the PSP's environment, which selects the gateway.
-type NMIProviderSettings struct {
-	Environment   string
-	SecurityKey   string
-	WebhookSecret string
-}
-
-// CCBillConfig is a resolved CCBill PSP's runtime configuration: client_accnum,
-// configured subaccounts, default checkout subaccount, optional per-subaccount
-// salts, sandbox flag, and account-level DataLink credentials.
-type CCBillConfig struct {
-	ClientAccNum      string
-	Subaccounts       []string
-	DefaultSubaccount string
-	Salts             map[string]string
-	// Sandbox selects CCBill's sandbox (a sandbox PSP).
-	Sandbox bool
-
-	DataLinkUsername string
-	DataLinkPassword string
-}
-
-// SaltFor returns the configured FlexForm salt for subacc, or "".
-func (c *CCBillConfig) SaltFor(subacc string) string {
-	if c == nil || len(c.Salts) == 0 {
-		return ""
-	}
-	return strings.TrimSpace(c.Salts[strings.TrimSpace(subacc)])
-}
-
-// DefaultSalt returns the FlexForm salt for the default checkout subaccount, or "".
-func (c *CCBillConfig) DefaultSalt() string {
-	if c == nil {
-		return ""
-	}
-	subacc := strings.TrimSpace(c.DefaultSubaccount)
-	if subacc == "" && len(c.Subaccounts) == 1 {
-		subacc = c.Subaccounts[0]
-	}
-	return c.SaltFor(subacc)
 }
 
 // TokenConfig defines configuration for a specific Solana token.

@@ -11,7 +11,7 @@
 //	engine, err := embedded.New(ctx, embedded.Config{
 //		Merchants: []billing.MerchantDeclaration{{MerchantDocument: billing.MerchantDocument{
 //			Slug: "shop", DisplayName: "Shop", PSPs: billing.PSPs{
-//				"nmi": embedded.NMIPSP{Environment: billing.EnvironmentSandbox, GatewayID: "test", SecurityKey: "test", WebhookSigningSecret: "test", TokenizationKey: "test"}.PSPConfig(),
+//				"nmi": billing.NMIPSP{Environment: billing.EnvironmentSandbox, GatewayID: "test", SecurityKey: "test", WebhookSigningSecret: "test", TokenizationKey: "test"}.PSPConfig(),
 //			},
 //		}}},
 //	}, embedded.Deps{Postgres: pool, Clock: clock, ProviderEndpoints: embedded.ProviderEndpoints{NMIGatewayURL: gateway.URL()}})

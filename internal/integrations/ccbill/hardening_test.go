@@ -15,7 +15,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/billing"
 )
 
 func TestViewSubscriptionStatusDedicatedTimeout(t *testing.T) {
@@ -31,11 +31,11 @@ func TestViewSubscriptionStatusDedicatedTimeout(t *testing.T) {
 	t.Cleanup(server.Close)
 	t.Cleanup(func() { close(release) })
 
-	c := NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
-		ClientAccNum:     "945280",
+	c := NewDataLinkClient(slog.New(slog.DiscardHandler), &billing.CCBillPSP{
+		ClientAccnum:     "945280",
 		Subaccounts:      []string{"0001"},
-		DataLinkUsername: "timeout-user",
-		DataLinkPassword: "p",
+		DatalinkUsername: "timeout-user",
+		DatalinkPassword: "p",
 	})
 	// Confirm HTTPClient keeps the 15-minute bulk CSV export timeout, while
 	// ViewSubscriptionStatus enforces its own short timeout.
@@ -80,11 +80,11 @@ func TestViewSubscriptionStatusRejectsRedirects(t *testing.T) {
 		"caller-supplied client without CheckRedirect": {Timeout: 15 * time.Minute},
 	} {
 		t.Run(name, func(t *testing.T) {
-			c := NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
-				ClientAccNum:     "945280",
+			c := NewDataLinkClient(slog.New(slog.DiscardHandler), &billing.CCBillPSP{
+				ClientAccnum:     "945280",
 				Subaccounts:      []string{"0001"},
-				DataLinkUsername: "redirect-user",
-				DataLinkPassword: "secret-password",
+				DatalinkUsername: "redirect-user",
+				DatalinkPassword: "secret-password",
 			})
 			c.BaseURL = redirect.URL
 			c.Pacing = Pacing{Slots: &memorySlots{next: map[string]time.Time{}}}
@@ -126,11 +126,11 @@ func TestViewSubscriptionStatusPacingAndConcurrencyCap(t *testing.T) {
 	shared := &memorySlots{next: map[string]time.Time{}}
 
 	newClient := func() *DataLinkClient {
-		c := NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
-			ClientAccNum:     "945281",
+		c := NewDataLinkClient(slog.New(slog.DiscardHandler), &billing.CCBillPSP{
+			ClientAccnum:     "945281",
 			Subaccounts:      []string{"0001"},
-			DataLinkUsername: "pace-user",
-			DataLinkPassword: "p",
+			DatalinkUsername: "pace-user",
+			DatalinkPassword: "p",
 		})
 		c.BaseURL = server.URL
 		c.Pacing = Pacing{Slots: shared}
@@ -183,11 +183,11 @@ func TestViewSubscriptionStatusPacingRespectsContextCancel(t *testing.T) {
 
 	shared := &memorySlots{next: map[string]time.Time{}}
 	newClient := func() *DataLinkClient {
-		c := NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
-			ClientAccNum:     "945282",
+		c := NewDataLinkClient(slog.New(slog.DiscardHandler), &billing.CCBillPSP{
+			ClientAccnum:     "945282",
 			Subaccounts:      []string{"0001"},
-			DataLinkUsername: "cancel-user",
-			DataLinkPassword: "p",
+			DatalinkUsername: "cancel-user",
+			DatalinkPassword: "p",
 		})
 		c.BaseURL = server.URL
 		c.Pacing = Pacing{Slots: shared}
@@ -246,11 +246,11 @@ func TestViewSubscriptionStatusAuthLockoutCircuitBreaker(t *testing.T) {
 			shared := &memorySlots{next: map[string]time.Time{}}
 
 			client := func(username string) *DataLinkClient {
-				c := NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
-					ClientAccNum:     "945290",
+				c := NewDataLinkClient(slog.New(slog.DiscardHandler), &billing.CCBillPSP{
+					ClientAccnum:     "945290",
 					Subaccounts:      []string{"0001"},
-					DataLinkUsername: username,
-					DataLinkPassword: "p",
+					DatalinkUsername: username,
+					DatalinkPassword: "p",
 				})
 				c.BaseURL = server.URL
 				c.Pacing = Pacing{Slots: shared, Now: clock}
@@ -320,11 +320,11 @@ func TestViewSubscriptionStatusAuthLockoutCircuitBreaker(t *testing.T) {
 		t.Cleanup(server.Close)
 
 		now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
-		c := NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
-			ClientAccNum:     "945291",
+		c := NewDataLinkClient(slog.New(slog.DiscardHandler), &billing.CCBillPSP{
+			ClientAccnum:     "945291",
 			Subaccounts:      []string{"0001"},
-			DataLinkUsername: "locked-user",
-			DataLinkPassword: "p",
+			DatalinkUsername: "locked-user",
+			DatalinkPassword: "p",
 		})
 		c.BaseURL = server.URL
 		c.Pacing = Pacing{Slots: &memorySlots{next: map[string]time.Time{}}, Now: func() time.Time { return now }}
@@ -351,11 +351,11 @@ func TestViewSubscriptionStatusAuthLockoutCircuitBreaker(t *testing.T) {
 		t.Cleanup(server.Close)
 
 		now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
-		c := NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
-			ClientAccNum:     "945292",
+		c := NewDataLinkClient(slog.New(slog.DiscardHandler), &billing.CCBillPSP{
+			ClientAccnum:     "945292",
 			Subaccounts:      []string{"0001"},
-			DataLinkUsername: "shared-budget-user",
-			DataLinkPassword: "p",
+			DatalinkUsername: "shared-budget-user",
+			DatalinkPassword: "p",
 		})
 		c.BaseURL = server.URL
 		c.Pacing = Pacing{Slots: &memorySlots{next: map[string]time.Time{}}, Now: func() time.Time { return now }}
@@ -383,11 +383,11 @@ func TestViewSubscriptionStatusAuthLockoutCircuitBreaker(t *testing.T) {
 		}))
 		t.Cleanup(server.Close)
 
-		c := NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
-			ClientAccNum:     "945299",
+		c := NewDataLinkClient(slog.New(slog.DiscardHandler), &billing.CCBillPSP{
+			ClientAccnum:     "945299",
 			Subaccounts:      []string{"0001"},
-			DataLinkUsername: t.Name(),
-			DataLinkPassword: "p",
+			DatalinkUsername: t.Name(),
+			DatalinkPassword: "p",
 		})
 		c.BaseURL = server.URL
 		c.smsMinSpacing = -1
@@ -418,11 +418,11 @@ func TestViewSubscriptionStatusAuthLockoutCircuitBreaker(t *testing.T) {
 		}))
 		t.Cleanup(server.Close)
 
-		c := NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
-			ClientAccNum:     "945293",
+		c := NewDataLinkClient(slog.New(slog.DiscardHandler), &billing.CCBillPSP{
+			ClientAccnum:     "945293",
 			Subaccounts:      []string{"0001"},
-			DataLinkUsername: "non-auth-user",
-			DataLinkPassword: "p",
+			DatalinkUsername: "non-auth-user",
+			DatalinkPassword: "p",
 		})
 		c.BaseURL = server.URL
 		c.Pacing = Pacing{Slots: &memorySlots{next: map[string]time.Time{}}}
@@ -471,12 +471,12 @@ func TestDataLinkStreamingLargeActiveMembersCSV(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	c := NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
-		ClientAccNum:     "999999",
+	c := NewDataLinkClient(slog.New(slog.DiscardHandler), &billing.CCBillPSP{
+		ClientAccnum:     "999999",
 		Subaccounts:      []string{"0001"},
-		DataLinkUsername: "stream-user",
-		DataLinkPassword: "p",
-		Sandbox:          true,
+		DatalinkUsername: "stream-user",
+		DatalinkPassword: "p",
+		Environment:      billing.EnvironmentSandbox,
 	})
 	c.BaseURL = server.URL
 	c.Pacing = Pacing{Slots: &memorySlots{next: map[string]time.Time{}}}
@@ -493,12 +493,12 @@ func TestDataLinkStreamingLargeActiveMembersCSV(t *testing.T) {
 
 func TestDataLinkStreamingErrorDetectionAndSafetyCeiling(t *testing.T) {
 	newClient := func(url string) *DataLinkClient {
-		c := NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
-			ClientAccNum:     "999999",
+		c := NewDataLinkClient(slog.New(slog.DiscardHandler), &billing.CCBillPSP{
+			ClientAccnum:     "999999",
 			Subaccounts:      []string{"0001"},
-			DataLinkUsername: "datalink-err-user",
-			DataLinkPassword: "p",
-			Sandbox:          true,
+			DatalinkUsername: "datalink-err-user",
+			DatalinkPassword: "p",
+			Environment:      billing.EnvironmentSandbox,
 		})
 		c.BaseURL = url
 		c.Pacing = Pacing{Slots: &memorySlots{next: map[string]time.Time{}}}
@@ -590,11 +590,11 @@ func TestMutationPermissionRefusalCodeMinus9DoesNotTripLoginLockout(t *testing.T
 
 	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
 	shared := &memorySlots{next: map[string]time.Time{}}
-	c := NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
-		ClientAccNum:     "945295",
+	c := NewDataLinkClient(slog.New(slog.DiscardHandler), &billing.CCBillPSP{
+		ClientAccnum:     "945295",
 		Subaccounts:      []string{"0001"},
-		DataLinkUsername: "readonly-login",
-		DataLinkPassword: "p",
+		DatalinkUsername: "readonly-login",
+		DatalinkPassword: "p",
 	})
 	c.BaseURL = server.URL
 	c.Pacing = Pacing{Slots: shared, Now: func() time.Time { return now }}

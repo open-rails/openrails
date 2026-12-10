@@ -11,6 +11,7 @@ import (
 	"github.com/open-rails/openrails/internal/config"
 	solanarpc "github.com/open-rails/openrails/internal/integrations/solana"
 	"github.com/open-rails/openrails/internal/merchant"
+	solanatokens "github.com/open-rails/openrails/internal/modules/solana/tokens"
 	"github.com/open-rails/openrails/internal/railresolve"
 )
 
@@ -105,7 +106,7 @@ func ResolveTokenMint(ctx context.Context, src railresolve.Source, symbol string
 	if proc.Solana == nil {
 		return "", fmt.Errorf("solana rail is not configured")
 	}
-	tok, ok := proc.Solana.Tokens[sym]
+	tok, ok := solanatokens.Accepted(string(proc.Solana.Environment))[sym]
 	if !ok {
 		return "", fmt.Errorf("solana: token %s is not configured for this merchant", sym)
 	}

@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/billing"
 )
 
 func TestDataLinkWindowsAreADayAtMostAndContiguous(t *testing.T) {
@@ -72,12 +72,12 @@ func TestFetchTransactionExportAccountLevelOmitsSubaccAndFilters(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	client := NewDataLinkClient(slog.New(slog.DiscardHandler), &config.CCBillConfig{
-		ClientAccNum:     "945280",
+	client := NewDataLinkClient(slog.New(slog.DiscardHandler), &billing.CCBillPSP{
+		ClientAccnum:     "945280",
 		Subaccounts:      []string{"0002"},
-		DataLinkUsername: "all-user",
-		DataLinkPassword: "secret",
-		Sandbox:          true,
+		DatalinkUsername: "all-user",
+		DatalinkPassword: "secret",
+		Environment:      billing.EnvironmentSandbox,
 	})
 	client.BaseURL = server.URL
 	client.LoopbackFixture = true

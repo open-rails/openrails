@@ -20,7 +20,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/embedded"
 	internalconfig "github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/shippingproviders"
@@ -230,7 +229,7 @@ func envExample(settings []hostconfig.Setting, d docs) ([]byte, error) {
 
 // pspTypes are the typed PSP declarations, one per rail, whose psp tags are
 // exactly a PSP's fields.
-var pspTypes = []reflect.Type{reflect.TypeFor[embedded.NMIPSP](), reflect.TypeFor[embedded.StripePSP](), reflect.TypeFor[embedded.CCBillPSP](), reflect.TypeFor[embedded.SolanaPSP]()}
+var pspTypes = []reflect.Type{reflect.TypeFor[billing.NMIPSP](), reflect.TypeFor[billing.StripePSP](), reflect.TypeFor[billing.CCBillPSP](), reflect.TypeFor[billing.SolanaPSP]()}
 
 // merchantExample renders config/merchant.example.yaml.
 func merchantExample(d docs) ([]byte, error) {

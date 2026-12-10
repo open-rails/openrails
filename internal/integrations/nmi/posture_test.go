@@ -10,7 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/providerposture"
 )
 
@@ -20,8 +20,8 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { retu
 
 func TestCheckPostureClassifiesPermanentRefusalsAsRefused(t *testing.T) {
 	newClient := func(rt roundTripFunc) *NMIClient {
-		c, err := NewAccountClient(slog.New(slog.DiscardHandler), uuid.New(), uuid.New(), "nmi-live", &config.NMIProviderSettings{
-			Environment: config.EnvironmentLive,
+		c, err := NewAccountClient(slog.New(slog.DiscardHandler), uuid.New(), uuid.New(), "nmi-live", &billing.NMIPSP{
+			Environment: billing.EnvironmentLive,
 			SecurityKey: "dead_key_" + uuid.NewString(),
 		})
 		require.NoError(t, err)
