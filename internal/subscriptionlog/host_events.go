@@ -108,12 +108,17 @@ func recordHostEvents(ctx context.Context, q *gen.Queries, old, s *gen.BillingSu
 // renewed reports an advanced paid period. A plan change starting inside the
 // previous paid period is an update.
 func renewed(old, s *gen.BillingSubscription, decision string) bool {
+	if !periodAdvanced(old, s, decision) {
+		return false
+	}
+	return !(s.CurrentPeriodStartsAt != nil && s.CurrentPeriodStartsAt.Before(*old.CurrentPeriodEndsAt) && termsChanged(old, s))
+}
+
+func periodAdvanced(old, s *gen.BillingSubscription, decision string) bool {
 	if old == nil || s.DeletedAt != nil || decision == lifecycle.Name(lifecycle.RenewalReanchored{}) {
 		return false
 	}
-	advanced := old.CurrentPeriodEndsAt != nil && s.CurrentPeriodEndsAt != nil && s.CurrentPeriodEndsAt.After(*old.CurrentPeriodEndsAt)
-	restarted := advanced && s.CurrentPeriodStartsAt != nil && s.CurrentPeriodStartsAt.Before(*old.CurrentPeriodEndsAt) && termsChanged(old, s)
-	return advanced && !restarted
+	return old.CurrentPeriodEndsAt != nil && s.CurrentPeriodEndsAt != nil && s.CurrentPeriodEndsAt.After(*old.CurrentPeriodEndsAt)
 }
 
 func termsChanged(old, s *gen.BillingSubscription) bool {

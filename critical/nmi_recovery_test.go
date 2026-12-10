@@ -864,6 +864,59 @@ func TestRecordedRenewals(t *testing.T) {
 		}
 	})
 
+	t.Run("OR-J60-S55/an-nmi-rebill-on-another-plan-starting-early-after-a-full-refund-is-raised-for-review", func(t *testing.T) {
+		a, p, sub := nmiMembership(t)
+		armDestructive(t, a, true)
+		first := onlyCharge(t, a, sub)
+		a.clock.Advance(time.Hour)
+		refundInFull(t, a, first)
+
+		p.core.AddPlan(nmimock.Plan{ID: "weekly-basic", Name: "Weekly basic", Amount: "9.00", Days: 7})
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{
+			ProductID: sub.ProductID, Key: "nmi-weekly-basic", PSP: "nmi", PlanID: "weekly-basic", Currency: "USD",
+		})
+		require.NoError(t, err)
+		due := *sub.CurrentPeriodEndsAt
+		early := due.Add(-24 * time.Hour)
+		next := early.Add(7 * 24 * time.Hour)
+		schedule := *sub.RailSubscriptionID
+		p.core.EditSchedule(schedule, func(s *nmimock.Schedule) {
+			s.Plan, s.Amount, s.NextBilling = "weekly-basic", "9.00", early
+		})
+
+		// Seed the accepted schedule change. The decision read bills those terms
+		// and applies the pending price when it accepts the rebill.
+		database := internalengine.Graph(a.engine).Runtime.DB
+		mid := a.alpha.MerchantID()
+		require.NoError(t, database.MerchantTx(merchant.WithID(t.Context(), mid), func(ctx context.Context, tx pgx.Tx) error {
+			q := database.NewWithPgxTx(tx).Gen(ctx)
+			priceID, err := q.LookupPriceStorageID(ctx, gen.LookupPriceStorageIDParams{MerchantID: mid.UUID(), PublicID: price.ID.String()})
+			if err != nil {
+				return err
+			}
+			if _, err = tx.Exec(ctx, "UPDATE "+booksTable(a.world, "subscriptions")+
+				" SET terms_price_id = $3, terms_amount = 9000000, terms_anchor_at = $4, terms_due_at = $4 WHERE merchant_id = $1 AND id = $2",
+				mid.UUID(), sub.ID.UUID(), priceID, early); err != nil {
+				return err
+			}
+			_, err = q.SetPendingChange(ctx, gen.SetPendingChangeParams{MerchantID: mid.UUID(), SubscriptionID: sub.ID.UUID(),
+				PriceID: &priceID, EffectiveAt: &early, Now: a.clock.Now(), Decision: "scheduled"})
+			return err
+		}))
+
+		p.core.AddScheduleSale(schedule, early.Add(time.Hour))
+		p.core.EditSchedule(schedule, func(s *nmimock.Schedule) { s.NextBilling = next })
+		require.NoError(t, p.persist(t.Context()))
+		a.clock.advanceTo(due.Add(25 * time.Hour))
+		runRegistered(t, quietFleet(t, a.world), "openrails.billing_pass", 2)
+		eventually(t, func() bool {
+			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+			return err == nil && current.CurrentPeriodStartsAt != nil && current.CurrentPeriodStartsAt.Equal(early) &&
+				current.CurrentPeriodEndsAt != nil && current.CurrentPeriodEndsAt.Equal(next) && current.PriceID != nil && *current.PriceID == price.ID
+		}, 20*time.Second, 20*time.Millisecond, "the read accepts the early rebill on the new price")
+		requireRenewalAfterRefund(t, a, sub, first, true)
+	})
+
 	t.Run("OR-J15-S122/a-payment-recorded-since-the-period-end-is-no-renewal-the-due-pass-asks-nmi", func(t *testing.T) {
 		a, p, sub := nmiMembership(t)
 		schedule, started, due := *sub.RailSubscriptionID, sub.CurrentPeriodStartsAt.UTC(), sub.CurrentPeriodEndsAt.UTC()

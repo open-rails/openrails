@@ -51,6 +51,7 @@ WITH renewal AS (
     JOIN billing.invoices i ON i.merchant_id = p.merchant_id AND i.id = p.invoice_id AND i.subscription_id = p.subscription_id
     WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.subscription_id = sqlc.arg(subscription_id)::uuid
       AND i.period_ends_at > sqlc.arg(previous_period_ends_at)::timestamptz
+      AND i.subscription_bill_kind IS DISTINCT FROM 'adjustment'
       AND p.refunded_payment_id IS NULL AND p.amount > 0 AND p.deleted_at IS NULL
     ORDER BY p.occurred_at DESC, p.created_at DESC, p.id DESC
     LIMIT 1

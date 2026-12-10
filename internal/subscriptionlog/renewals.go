@@ -15,11 +15,12 @@ import (
 	"github.com/open-rails/openrails/internal/incidents"
 )
 
-// raiseRenewalAfterRefund raises renewal.after_refund when the write renews
-// s on a charge (its latest on a bill ending past the old paid-through)
-// whose previous charge was fully refunded at or before it.
+// raiseRenewalAfterRefund raises renewal.after_refund when the write advances
+// s's paid period on a charge (its latest on a renewal bill ending past the
+// old paid-through), a plan change starting early included, whose previous
+// charge was fully refunded at or before it.
 func raiseRenewalAfterRefund(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, decision string) error {
-	if !renewed(old, s, decision) {
+	if !periodAdvanced(old, s, decision) {
 		return nil
 	}
 	payment, err := q.GetRenewalAfterRefund(ctx, gen.GetRenewalAfterRefundParams{

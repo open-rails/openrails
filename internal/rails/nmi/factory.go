@@ -110,5 +110,10 @@ func (f *NMIFactory) Wire(client *nmiint.NMIClient) {
 // ProxyPosture is the posture identity of scope's credential forwarded by a
 // custodian proxy: the same identity, environment and destination rules.
 func (f *NMIFactory) ProxyPosture(mid billing.MerchantID, scope merchants.PSPScope, settings *billing.NMIPSP) (*nmiint.NMIClient, error) {
-	return nmiint.ProxyPostureClient(f.Log, mid.UUID(), scope.ID, scope.AccountID, settings, f.gateway())
+	client, err := nmiint.ProxyPostureClient(f.Log, mid.UUID(), scope.ID, scope.AccountID, settings, f.gateway())
+	if err != nil {
+		return nil, err
+	}
+	client.PostureProofs = f.Proofs
+	return client, nil
 }

@@ -571,6 +571,9 @@ func (l *landing) heldOutcome(f subFact, sub gen.BillingSubscription, note strin
 	if unresolved && note == "" {
 		note = reason(billing.ImportReasonUnresolved, why)
 	}
+	if note == "" && (f.product != sub.ProductID || (f.price != nil && sub.PriceID != nil && *sub.PriceID != f.price.ID)) {
+		note = reason(billing.ImportReasonTermsKept, "a book does not change its price or product")
+	}
 	state, ref := stateAwaitingRead, models.DerefStr(sub.RailSubscriptionID)
 	switch {
 	case sub.RailSubscriptionID == nil:

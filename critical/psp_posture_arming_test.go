@@ -18,6 +18,7 @@ import (
 	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/providerposture"
 	nmirail "github.com/open-rails/openrails/internal/rails/nmi"
@@ -224,5 +225,36 @@ func TestPSPPostureArming(t *testing.T) {
 		queryDown = true
 		require.ErrorIs(t, restarted(live), providerposture.ErrDisarmed)
 		require.Empty(t, gateway.Unexpected())
+	})
+	t.Run("OR-J06-S190/a-custodian-proxy-keeps-a-proven-live-verdict-across-a-restart", func(t *testing.T) {
+		a, _ := newNMIWorld(t)
+		rt := internalengine.Graph(a.engine).Runtime
+		mid := a.alpha.MerchantID()
+		ctx := merchant.WithID(t.Context(), mid)
+		var pspID uuid.UUID
+		require.NoError(t, a.pool.QueryRow(ctx, "SELECT id FROM "+pgx.Identifier{a.schema, "psps"}.Sanitize()+" WHERE merchant_id = $1 AND rail = 'nmi'", mid.UUID()).Scan(&pspID))
+
+		gateway := nmimock.NewUnstarted(nmimock.Options{Clock: a.clock.Now})
+		gateway.SetTestMode(false)
+		const accountID = "critical-live-gateway"
+		settings := &billing.NMIPSP{SecurityKey: "critical-live-key-proven", Environment: billing.EnvironmentLive}
+		direct, err := nmi.NewAccountClient(slog.Default(), mid.UUID(), pspID, accountID, settings)
+		require.NoError(t, err)
+		direct.UseTransport(gateway)
+		direct.PostureProofs = nmirail.NewPostureProofs(rt.DB)
+		require.Equal(t, providerposture.Live, direct.VerifyPosture(ctx).Verdict)
+
+		factory := &nmirail.NMIFactory{Proofs: nmirail.NewPostureProofs(rt.DB), Log: slog.Default()}
+		proxy, err := factory.ProxyPosture(mid, merchants.PSPScope{ID: pspID, AccountID: accountID}, settings)
+		require.NoError(t, err)
+		proxy.UseTransport(gateway)
+		require.Equal(t, direct.PostureKey(), proxy.PostureKey())
+		gateway.Intercept(func(r *http.Request) bool { return strings.HasSuffix(r.URL.Path, "/query.php") }, func(*http.Request, func() *http.Response) (*http.Response, error) {
+			response := httptest.NewRecorder()
+			response.WriteHeader(http.StatusServiceUnavailable)
+			return response.Result(), nil
+		})
+		restarted := providerposture.NewRegistry(func(int) time.Duration { return time.Minute })
+		require.NoError(t, restarted.Require(ctx, proxy.PostureKey(), proxy.PostureCheck()))
 	})
 }
