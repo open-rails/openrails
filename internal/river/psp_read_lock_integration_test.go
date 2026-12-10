@@ -17,13 +17,16 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 	"github.com/riverqueue/river/rivermigrate"
+	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/jobargs"
+	"github.com/open-rails/openrails/internal/reconcile"
 )
 
 func openPSPReadLockIntegrationDB(t *testing.T) (*pgxpool.Pool, *db.DB, string, *slog.Logger) {
@@ -303,4 +306,94 @@ func TestPSPReadLockBrokenSessionReleaseDoesNotLeakLock(t *testing.T) {
 	var one int
 	require.NoError(t, rawPool.QueryRow(ctx, "SELECT 1").Scan(&one))
 	require.Equal(t, 1, one)
+}
+
+func TestPSPHistoryLockConcurrencyAndIsolationFromReadLock(t *testing.T) {
+	rawPool, database, schemaA, logger := openPSPReadLockIntegrationDB(t)
+	ctx := t.Context()
+
+	midA := billing.MerchantID(uuid.New())
+	midB := billing.MerchantID(uuid.New())
+	pspA := uuid.New()
+	pspB := uuid.New()
+
+	// Concurrent openrails.psp_history callers for the same (schema, merchant, psp)
+	// serialize: exactly one acquires and the second returns acquired=false.
+	var errs [2]error
+	var acquired [2]bool
+	var releases [2]func()
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := range 2 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			_, rel, ok, err := acquirePSPHistoryLock(ctx, database, midA, pspA)
+			errs[idx] = err
+			acquired[idx] = ok
+			releases[idx] = rel
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	for i := range releases {
+		if releases[i] != nil {
+			t.Cleanup(releases[i])
+		}
+	}
+
+	wins := 0
+	var winnerRelease func()
+	for i := range errs {
+		require.NoError(t, errs[i])
+		if acquired[i] {
+			wins++
+			winnerRelease = releases[i]
+		}
+	}
+	require.Equal(t, 1, wins, "exactly one concurrent history worker must hold the lock")
+	require.NotNil(t, winnerRelease)
+
+	// A second PSPHistoryWorker.Work call while the lock is held snoozes cleanly.
+	worker := &PSPHistoryWorker{Verifier: &reconcile.Verifier{DB: database, Log: logger}}
+	workErr := worker.Work(ctx, &river.Job[reconcile.PSPHistoryArgs]{
+		JobRow: &rivertype.JobRow{ID: 42, Kind: reconcile.KindPSPHistory},
+		Args:   reconcile.PSPHistoryArgs{MerchantID: midA.UUID(), PSPID: pspA},
+	})
+	var snooze *rivertype.JobSnoozeError
+	require.ErrorAs(t, workErr, &snooze)
+	require.Equal(t, pspReadLockContentionSnooze, snooze.Duration)
+
+	// Holding the history lock must NOT block acquirePSPReadLock for the same PSP.
+	_, relRead, ok, err := acquirePSPReadLock(ctx, database, midA, pspA)
+	require.NoError(t, err)
+	require.True(t, ok, "psp_history lock must not block psp_reads / psp_catch_up for the same PSP")
+	t.Cleanup(relRead)
+
+	// Independent PSP, merchant, and schema each acquire independently.
+	_, relOtherPSP, ok, err := acquirePSPHistoryLock(ctx, database, midA, pspB)
+	require.NoError(t, err)
+	require.True(t, ok)
+	t.Cleanup(relOtherPSP)
+
+	_, relOtherMerchant, ok, err := acquirePSPHistoryLock(ctx, database, midB, pspA)
+	require.NoError(t, err)
+	require.True(t, ok)
+	t.Cleanup(relOtherMerchant)
+
+	dbOtherSchema, err := db.NewWithPGXPool(logger, rawPool, schemaA+"_other")
+	require.NoError(t, err)
+	_, relOtherSchema, ok, err := acquirePSPHistoryLock(ctx, dbOtherSchema, midA, pspA)
+	require.NoError(t, err)
+	require.True(t, ok)
+	t.Cleanup(relOtherSchema)
+
+	// Releasing lets the next history worker acquire immediately.
+	winnerRelease()
+	_, relNext, ok, err := acquirePSPHistoryLock(ctx, database, midA, pspA)
+	require.NoError(t, err)
+	require.True(t, ok)
+	relNext()
 }

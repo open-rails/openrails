@@ -2,7 +2,6 @@ package holds
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -176,24 +175,20 @@ func SleepPSPHeld(ctx context.Context, job *rivertype.JobRow) error {
 	return river.JobSnooze(PSPRecheck)
 }
 
-// WakePSPHeld makes merchantID's parked jobs of kinds run now, in the
-// transaction q runs in: one sleeping is made available, one running queued
-// again beside it, since it may have read the configuration before the change.
-func WakePSPHeld(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, kinds ...string) error {
-	params := river.NewJobListParams().Kinds(kinds...).States(rivertype.JobStateScheduled, rivertype.JobStateRunning).
-		Where("args->>'merchant_id' = @merchant_id", river.NamedArgs{"merchant_id": merchantID.String()})
-	return db.WakeRiverJobsWith(ctx, q, params, func(job *rivertype.JobRow) error {
-		_, err := db.InsertRiverJobWith(ctx, q, copied{kind: job.Kind, args: job.EncodedArgs},
-			&river.InsertOpts{Queue: job.Queue, MaxAttempts: job.MaxAttempts, Priority: job.Priority})
-		return err
-	})
+// WakePSPHeld makes merchantID's parked jobs for psps of kinds run now, in the
+// transaction q runs in: sleeping (scheduled) jobs are made available in place
+// so River's unique_key and unique_states remain intact. Running jobs are left
+// untouched rather than cloned without UniqueOpts.
+func WakePSPHeld(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, psps []uuid.UUID, kinds ...string) error {
+	if len(psps) == 0 || len(kinds) == 0 {
+		return nil
+	}
+	pspIDs := make([]string, len(psps))
+	for i, psp := range psps {
+		pspIDs[i] = psp.String()
+	}
+	params := river.NewJobListParams().Kinds(kinds...).States(rivertype.JobStateScheduled).
+		Where("args->>'merchant_id' = @merchant_id AND args->>'psp_id' = ANY(@psp_ids::text[])",
+			river.NamedArgs{"merchant_id": merchantID.String(), "psp_ids": pspIDs})
+	return db.WakeRiverJobsWith(ctx, q, params, func(*rivertype.JobRow) error { return nil })
 }
-
-// copied is a job's args, queued again as they were.
-type copied struct {
-	kind string
-	args json.RawMessage
-}
-
-func (c copied) Kind() string                 { return c.kind }
-func (c copied) MarshalJSON() ([]byte, error) { return c.args, nil }

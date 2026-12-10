@@ -311,6 +311,7 @@ func TestEndedPreparatoryReadsDoNotBlockPSPHistoryOrCatchUp(t *testing.T) {
 	wait, err := verifier.ReadQueued(ctx, mid, pspID)
 	require.NoError(t, err)
 	require.NotNil(t, wait, "ended rows still queued must keep ReadQueued scheduled to drain them in the background")
+	require.Equal(t, pausedEndedReadsSnooze, *wait, "Phase 1 must snooze past due ended rows while Phase 2a hot-window history runs")
 
 	var remainingReads int
 	require.NoError(t, database.DataPool().QueryRow(ctx, `SELECT count(*) FROM `+schema+`.psp_reads WHERE merchant_id = $1 AND psp_id = $2`, mid.UUID(), pspID).Scan(&remainingReads))
@@ -329,6 +330,28 @@ func TestEndedPreparatoryReadsDoNotBlockPSPHistoryOrCatchUp(t *testing.T) {
 	require.Equal(t, 1, riverCount(KindPSPHistory), "ReadQueued must enqueue openrails.psp_history immediately once live preparatory reads finish")
 	require.Zero(t, riverCount(KindPSPCatchUp), "ReadQueued must defer CatchUp to Phase 2a hot-window settlement")
 
+	// 2b. While Phase 2a hot-window history has NOT yet crossed HotHistoryWindow,
+	// a subsequent ended-only ReadQueued pass must pause ended draining (zero
+	// provider Read calls), ensure openrails.psp_history is queued with River
+	// uniqueness intact, and snooze so Phase 2a gets 100% of provider pacing.
+	_, err = database.DataPool().Exec(ctx, `DELETE FROM `+schema+`.river_job`)
+	require.NoError(t, err)
+	fakeReader.readCalls.Store(0)
+
+	wait, err = verifier.ReadQueued(ctx, mid, pspID)
+	require.NoError(t, err)
+	require.NotNil(t, wait)
+	require.Equal(t, pausedEndedReadsSnooze, *wait, "ended-only ReadQueued must snooze while Phase 2a hot-window history is incomplete")
+	require.Zero(t, fakeReader.readCalls.Load(), "ended-only ReadQueued must not probe ended rows while Phase 2a hot-window history is incomplete")
+	require.NoError(t, database.DataPool().QueryRow(ctx, `SELECT count(*) FROM `+schema+`.psp_reads WHERE merchant_id = $1 AND psp_id = $2`, mid.UUID(), pspID).Scan(&remainingReads))
+	require.Equal(t, 3, remainingReads, "all 3 ended rows must remain paused in psp_reads until Phase 2a finishes")
+	require.Equal(t, 1, riverCount(KindPSPHistory), "paused ended-only ReadQueued must ensure openrails.psp_history is queued")
+	var nullUniqueHistory int
+	require.NoError(t, database.DataPool().QueryRow(ctx,
+		`SELECT count(*) FROM `+schema+`.river_job WHERE kind = $1 AND (unique_key IS NULL OR unique_states IS NULL)`,
+		KindPSPHistory).Scan(&nullUniqueHistory))
+	require.Zero(t, nullUniqueHistory, "queued openrails.psp_history job must have non-NULL unique_key and unique_states")
+
 	// 3. CatchUp must ALSO enqueue openrails.psp_history (not WakePSPReads or
 	// per-subscription Verify) when only ended rows remain in billing.psp_reads
 	// and live subscriptions have HasHotWindowUnsettledSubscriptions.
@@ -341,7 +364,10 @@ func TestEndedPreparatoryReadsDoNotBlockPSPHistoryOrCatchUp(t *testing.T) {
 	require.Zero(t, fakeReader.verifyCalls.Load(), "CatchUp must not fire per-subscription Verify while Phase 2a hot-window history is pending")
 
 	// 4. Phase 2a hot-window completion (tryCompleteHotWindowCatchUp -> completeCatchUp)
-	// must close stale_since even while the 3 ended rows still sit in billing.psp_reads.
+	// must close stale_since even while the 3 ended rows still sit in billing.psp_reads,
+	// and must wake openrails.psp_reads so paused ended draining resumes cleanly.
+	_, err = database.DataPool().Exec(ctx, `DELETE FROM `+schema+`.river_job`)
+	require.NoError(t, err)
 	_, err = database.DataPool().Exec(ctx,
 		`UPDATE `+schema+`.subscriptions
 		 SET status = 'active', sub_status = NULL, current_period_starts_at = $2, current_period_ends_at = $3
@@ -366,6 +392,7 @@ func TestEndedPreparatoryReadsDoNotBlockPSPHistoryOrCatchUp(t *testing.T) {
 		require.NotNil(t, rows[0].CaughtUpAt)
 		return nil
 	}))
+	require.Equal(t, 1, riverCount(jobargs.KindPSPReads), "Phase 2a completion must wake paused openrails.psp_reads when ended rows are due")
 
 	// 5. Background ReadQueued passes still drain the 3 ended rows without
 	// re-walking the roster or enqueuing redundant history / catch-up jobs.

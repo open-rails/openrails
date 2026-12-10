@@ -295,6 +295,13 @@ func (v *Verifier) completeCatchUp(ctx context.Context, mid, psp uuid.UUID, prov
 					}
 				}
 			}
+			if dueAt, err := q.NextPSPReadDue(ctx, gen.NextPSPReadDueParams{MerchantID: mid, PspID: psp}); err == nil && !dueAt.After(through) {
+				if err := jobargs.WakePSPReads(ctx, q, mid, psp); err != nil {
+					return err
+				}
+			} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
 		}
 		v.Log.InfoContext(ctx, "known-through: PSP caught up", "psp_id", psp, "from", from, "through", through,
 			"renewed", summary.Renewed, "failed", summary.Failed, "canceled", summary.Canceled, "unconfirmed", summary.Unconfirmed)

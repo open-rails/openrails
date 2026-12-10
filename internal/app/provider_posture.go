@@ -413,7 +413,7 @@ func (r *Runtime) wakeHeld(ctx context.Context, mid billing.MerchantID, psps []u
 	err := r.DB.MerchantTx(merchant.WithID(ctx, mid), func(ctx context.Context, tx pgx.Tx) error {
 		txdb := r.DB.NewWithPgxTx(tx)
 		q := txdb.Gen(ctx)
-		if err := holds.WakePSPHeld(ctx, q, mid.UUID(), heldKinds...); err != nil {
+		if err := holds.WakePSPHeld(ctx, q, mid.UUID(), psps, heldKinds...); err != nil {
 			return err
 		}
 		now := timeutil.FirstClock(r.Clock).Now()
