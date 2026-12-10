@@ -226,10 +226,11 @@ func expectedRenewals(t *testing.T) {
 	require.EqualValues(t, held, whole(t, cells["mrr"]))
 	require.EqualValues(t, held-10_000_000, whole(t, cells["cmrr"]), "Dave's cancel is committed")
 
-	// Forecast leads the dashboard above the historical Overview section.
+	// Overview KPIs lead the dashboard above the Forecast section.
 	board, err := invoke[*ops.Dashboard](t.Context(), a.alpha, "GetDashboard")
 	require.NoError(t, err)
-	require.Equal(t, "section-forecast", board.Widgets[0].ID)
+	require.Equal(t, "section-overview", board.Widgets[0].ID)
+	require.Equal(t, "section-forecast", widget(t, board.Widgets, "section-forecast").ID)
 	forecast := widget(t, board.Widgets, "kpi-expected-renewals")
 	require.Equal(t, "forecast", forecast.Viz)
 	require.Equal(t, []string{"kpi-expected-renewals", "kpi-expected-new-sales", "renewals-due", "scheduled-mrr"}, sectionWidgets(board, "Forecast"))

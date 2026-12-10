@@ -60,9 +60,12 @@ import {
   actionWritesProvider,
   DRIFT_TYPE_LABELS,
   DRIFT_TYPES,
+  INCIDENT_TRIAGE_QUERY,
   incidentBulkActions,
   incidentPath,
   isDriftType,
+  openIncidentsSubtitle,
+  parseIncidentTriage,
   SEVERITIES,
   severityTone,
   STATES,
@@ -130,6 +133,18 @@ function Incidents() {
     ...adminQueries.incidentGauges(),
     enabled: metrics && !deployment,
   })
+  const { data: triageResult } = useQuery({
+    ...adminQueries.widgetMetrics(INCIDENT_TRIAGE_QUERY),
+    enabled: metrics && !deployment,
+  })
+  const triage = React.useMemo(
+    () => parseIncidentTriage(triageResult),
+    [triageResult]
+  )
+  const triageCategories = React.useMemo(
+    () => (triage?.categories ?? []).filter((c) => c.prefix !== "drift"),
+    [triage]
+  )
   const set = (key: string, value: string) => {
     const next = new URLSearchParams(params)
     if (value) next.set(key, value)
@@ -179,7 +194,11 @@ function Incidents() {
         <div className={STAT_TILES_4}>
           {/* Each gauge says what is wrong with the money, not what the
               check is called. */}
-          <Gauge label="Open incidents" value={gauges.total_open} />
+          <Gauge
+            label="Open incidents"
+            value={gauges.total_open}
+            detail={openIncidentsSubtitle(triage)}
+          />
           <Gauge
             label="Paying, no access"
             value={gauges.orphaned_members}
@@ -193,6 +212,61 @@ function Incidents() {
           />
         </div>
       )}
+      {!deployment &&
+        status === "open" &&
+        triage &&
+        triage.total > 0 &&
+        triageCategories.length > 0 && (
+          <div
+            className="flex flex-wrap items-center gap-1.5 rounded-md border bg-muted/30 px-3 py-2 text-xs"
+            role="group"
+            aria-label="Incident triage breakdown"
+            data-testid="incidents-triage-strip"
+          >
+            <span className="mr-1 font-medium text-muted-foreground">
+              Open by category:
+            </span>
+            {triageCategories.map((cat) => {
+              const active =
+                type === cat.filterType ||
+                (cat.filterType.endsWith(".*") &&
+                  type.startsWith(`${cat.prefix}.`))
+              return (
+                <Button
+                  key={cat.prefix}
+                  size="sm"
+                  variant={active ? "default" : "outline"}
+                  aria-pressed={active}
+                  className="h-7 px-2.5 text-xs"
+                  onClick={() => set("type", active ? "" : cat.filterType)}
+                >
+                  {cat.label}
+                  <span className="ml-1.5 tabular-nums opacity-75">
+                    {cat.count.toLocaleString()}
+                  </span>
+                </Button>
+              )
+            })}
+            {triage.needsPerson > 0 &&
+              triage.needsPerson < triage.total &&
+              !needsPerson && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="ml-auto h-7 px-2.5 text-xs"
+                  onClick={() => {
+                    const next = new URLSearchParams(params)
+                    next.set("needs_person", "1")
+                    next.delete("type")
+                    next.delete("cursor")
+                    setParams(next)
+                  }}
+                >
+                  Focus actionable ({triage.needsPerson.toLocaleString()})
+                </Button>
+              )}
+          </div>
+        )}
       <div className="flex flex-wrap items-end gap-3">
         {root && (
           <div className="flex gap-1" role="group" aria-label="Scope">
@@ -256,6 +330,11 @@ function Incidents() {
             onClick={() => set("type", driftFilterActive ? "" : "drift.*")}
           >
             Drift
+            {triage && triage.driftCount > 0 && (
+              <span className="ml-1.5 tabular-nums opacity-75">
+                {triage.driftCount.toLocaleString()}
+              </span>
+            )}
           </Button>
         )}
         <Button
@@ -265,6 +344,11 @@ function Incidents() {
           onClick={() => set("needs_person", needsPerson ? "" : "1")}
         >
           Needs a person
+          {triage && triage.needsPerson > 0 && (
+            <span className="ml-1.5 tabular-nums opacity-75">
+              {triage.needsPerson.toLocaleString()}
+            </span>
+          )}
         </Button>
         <Button
           size="sm"
@@ -686,10 +770,12 @@ function BulkIncidentsDialog({
 function Gauge({
   label,
   value,
+  detail,
   alert,
 }: {
   label: string
   value: number
+  detail?: string
   alert?: boolean
 }) {
   return (
@@ -701,10 +787,18 @@ function Gauge({
       </CardHeader>
       <CardContent>
         <p
-          className={`text-2xl font-semibold ${alert && value > 0 ? "text-failed" : ""}`}
+          className={`text-2xl font-semibold tabular-nums ${alert && value > 0 ? "text-failed" : ""}`}
         >
           {value}
         </p>
+        {detail && (
+          <p
+            className="mt-1 text-xs text-muted-foreground"
+            data-testid="gauge-detail"
+          >
+            {detail}
+          </p>
+        )}
       </CardContent>
     </Card>
   )

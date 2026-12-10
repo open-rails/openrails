@@ -370,7 +370,8 @@ func healthOverview(t *testing.T) {
 	require.Equal(t, map[string]bool{"Forecast": true, "Overview": true, "Members and revenue": true, "Retention": true, "Payment health": true, "Checkout and customers": true}, sections,
 		"no credits or usage section without credits or usage")
 	require.Equal(t, dashboard.Heading, board.Widgets[0].Viz)
-	require.Equal(t, "section-forecast", board.Widgets[0].ID, "a subscription business leads with its Forecast section")
+	require.Equal(t, "section-overview", board.Widgets[0].ID, "a subscription business leads with its Overview section")
+	require.Equal(t, "section-forecast", widget(t, board.Widgets, "section-forecast").ID, "a subscription business includes its Forecast section")
 	mrrWidget := widget(t, board.Widgets, "kpi-mrr")
 	require.Equal(t, "kpi", mrrWidget.Viz)
 	require.Equal(t, "mrr", mrrWidget.Query.Measures[0], "a subscription business leads its historical overview with MRR")
@@ -405,13 +406,13 @@ func healthOverview(t *testing.T) {
 		}
 	}
 
-	// An empty merchant's overview is its Forecast preview section above its
-	// core historical preview tiles, and every one of them answers.
+	// An empty merchant's overview is its core historical preview tiles above
+	// its Forecast preview section, and every one of them answers.
 	empty, err := invoke[*ops.Dashboard](t.Context(), a.beta, "GetDashboard")
 	require.NoError(t, err)
 	require.True(t, empty.IsDefault)
 	require.Equal(t, &ops.DashboardProfile{}, empty.Profile)
-	require.Len(t, empty.Widgets, 7)
+	require.Len(t, empty.Widgets, 8)
 	for _, w := range empty.Widgets {
 		require.Contains(t, []string{"kpi", dashboard.Heading, dashboard.Forecast}, w.Viz, w.ID)
 	}

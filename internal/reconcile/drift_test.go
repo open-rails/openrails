@@ -185,3 +185,47 @@ func TestEvaluateTermsMismatchRow(t *testing.T) {
 		require.False(t, d.AmountMismatch)
 	})
 }
+
+func TestResolveHistoricalEndedAt(t *testing.T) {
+	observed := time.Date(2026, 12, 9, 20, 22, 0, 0, time.UTC)
+
+	t.Run("prefers past CurrentPeriodEndsAt over later signals", func(t *testing.T) {
+		pastPeriodEnd := time.Date(2026, 5, 15, 0, 0, 0, 0, time.UTC)
+		lastPay := time.Date(2026, 4, 15, 0, 0, 0, 0, time.UTC)
+		termsDue := time.Date(2026, 6, 15, 0, 0, 0, 0, time.UTC)
+		got := resolveHistoricalEndedAt(observed, &pastPeriodEnd, &lastPay, 1, 0, &termsDue)
+		require.True(t, got.Equal(pastPeriodEnd), "got %s want %s", got, pastPeriodEnd)
+	})
+
+	t.Run("uses last settled payment plus billing interval when undated", func(t *testing.T) {
+		lastPay := time.Date(2026, 6, 9, 12, 0, 0, 0, time.UTC)
+		want := time.Date(2026, 7, 9, 12, 0, 0, 0, time.UTC)
+		got := resolveHistoricalEndedAt(observed, nil, &lastPay, 1, 0, nil)
+		require.True(t, got.Equal(want), "got %s want %s", got, want)
+	})
+
+	t.Run("falls back to past terms_due_at when undated and no payments exist", func(t *testing.T) {
+		termsDue := time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)
+		got := resolveHistoricalEndedAt(observed, nil, nil, 0, 0, &termsDue)
+		require.True(t, got.Equal(termsDue), "got %s want %s", got, termsDue)
+	})
+
+	t.Run("does not backdate when CurrentPeriodEndsAt is in the future", func(t *testing.T) {
+		futureEnd := observed.Add(15 * 24 * time.Hour)
+		oldPay := observed.AddDate(0, -6, 0)
+		got := resolveHistoricalEndedAt(observed, &futureEnd, &oldPay, 1, 0, nil)
+		require.True(t, got.Equal(observed), "got %s want %s", got, observed)
+	})
+
+	t.Run("does not backdate to stale terms_due_at when recent payment period is still active", func(t *testing.T) {
+		recentPay := observed.Add(-10 * 24 * time.Hour)
+		staleTermsDue := observed.AddDate(0, -6, 0)
+		got := resolveHistoricalEndedAt(observed, nil, &recentPay, 1, 0, &staleTermsDue)
+		require.True(t, got.Equal(observed), "got %s want %s", got, observed)
+	})
+
+	t.Run("falls back to ProviderObservedAt when no earlier boundary exists", func(t *testing.T) {
+		got := resolveHistoricalEndedAt(observed, nil, nil, 0, 0, nil)
+		require.True(t, got.Equal(observed), "got %s want %s", got, observed)
+	})
+}

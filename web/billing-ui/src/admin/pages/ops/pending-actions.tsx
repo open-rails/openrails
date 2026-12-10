@@ -41,19 +41,24 @@ import {
 } from "#orba/lib/capabilities"
 import { errorText } from "#orba/lib/error-text"
 import {
+  customerLabel,
   formatCard,
   formatDate,
   formatNativeAmount,
   shortId,
 } from "#orba/lib/format"
 import type {
+  CustomerContact,
   PendingActionControls,
   PendingActionItem,
   PendingActions,
 } from "#orck/wire"
 
+type PendingActionRow = PendingActionItem & {
+  customer_contact?: CustomerContact | null
+}
+
 type Category = PendingActionItem["category"]
-type Blocker = PendingActionItem["blockers"][number]
 
 const PRIMARY_CATEGORIES: Category[] = ["charge", "provider_write", "message"]
 
@@ -231,12 +236,23 @@ function PendingActionsSection({
     [counts, category]
   )
 
-  const items = React.useMemo(
+  const items = React.useMemo<PendingActionRow[]>(
     () =>
       category === "all"
         ? allItems
         : allItems.filter((it) => it.category === category),
     [allItems, category]
+  )
+  const hasAnyAmount = React.useMemo(
+    () => items.some((it) => it.amount !== null && Boolean(it.currency)),
+    [items]
+  )
+  const hasAnyMethod = React.useMemo(
+    () =>
+      items.some((it) =>
+        Boolean(it.payment_method?.last4 || it.payment_method?.wallet)
+      ),
+    [items]
   )
 
   const selectedItems = React.useMemo(
@@ -459,11 +475,10 @@ function PendingActionsSection({
                   "Status",
                   "Customer",
                   "Subscription",
-                  "Amount",
-                  "Method",
+                  ...(hasAnyAmount ? ["Amount"] : []),
+                  ...(hasAnyMethod ? ["Method"] : []),
                   "PSP",
                   "Reason",
-                  "Blockers",
                 ].map((h) => (
                   <TableHead key={h} className="text-muted-foreground">
                     {h}
@@ -478,7 +493,7 @@ function PendingActionsSection({
                 return (
                   <TableRow key={key} data-category={it.category}>
                     {canManage && (
-                      <TableCell>
+                      <TableCell className="w-8">
                         <input
                           type="checkbox"
                           aria-label="Select item"
@@ -488,16 +503,16 @@ function PendingActionsSection({
                         />
                       </TableCell>
                     )}
-                    <TableCell className="whitespace-nowrap tabular-nums">
+                    <TableCell className="text-xs whitespace-nowrap tabular-nums">
                       {formatDate(it.at)}
                     </TableCell>
-                    <TableCell className="text-xs">
+                    <TableCell className="text-xs whitespace-nowrap">
                       <span className="font-medium">{it.kind}</span>
                       <span className="block font-mono text-muted-foreground">
-                        {shortId(it.id, 16)}
+                        {shortId(it.id, 14)}
                       </span>
                     </TableCell>
-                    <TableCell className="whitespace-nowrap">
+                    <TableCell className="max-w-52 whitespace-normal">
                       <div className="flex flex-wrap gap-1">
                         <Badge variant="secondary">
                           {statusLabel(it.status)}
@@ -507,35 +522,48 @@ function PendingActionsSection({
                             Preapproved
                           </Badge>
                         )}
+                        {it.blockers.map((b) => (
+                          <Badge
+                            key={b}
+                            variant="secondary"
+                            className={heldTone}
+                          >
+                            {statusLabel(b)}
+                          </Badge>
+                        ))}
                       </div>
                     </TableCell>
-                    <TableCell className="font-mono text-xs">
-                      <RecordLink kind="customers" id={it.customer_id} />
+                    <TableCell className="max-w-44 truncate text-xs">
+                      <CustomerLink
+                        id={it.customer_id}
+                        contact={it.customer_contact}
+                      />
                     </TableCell>
-                    <TableCell className="font-mono text-xs">
+                    <TableCell className="font-mono text-xs whitespace-nowrap">
                       <RecordLink
                         kind="subscriptions"
                         id={it.subscription_id}
                       />
                     </TableCell>
-                    <TableCell className="whitespace-nowrap tabular-nums">
-                      {money(it.amount, it.currency)}
-                    </TableCell>
-                    <TableCell className="whitespace-nowrap">
-                      {it.payment_method?.last4
-                        ? formatCard(it.payment_method)
-                        : it.payment_method?.wallet
-                          ? shortId(it.payment_method.wallet, 10)
-                          : "—"}
-                    </TableCell>
-                    <TableCell>
+                    {hasAnyAmount && (
+                      <TableCell className="text-xs whitespace-nowrap tabular-nums">
+                        {money(it.amount, it.currency)}
+                      </TableCell>
+                    )}
+                    {hasAnyMethod && (
+                      <TableCell className="text-xs whitespace-nowrap">
+                        {it.payment_method?.last4
+                          ? formatCard(it.payment_method)
+                          : it.payment_method?.wallet
+                            ? shortId(it.payment_method.wallet, 10)
+                            : "—"}
+                      </TableCell>
+                    )}
+                    <TableCell className="text-xs whitespace-nowrap">
                       {it.psp_id ? psp(it.psp_id) : (it.rail ?? "—")}
                     </TableCell>
-                    <TableCell className="min-w-48 text-xs [overflow-wrap:anywhere] whitespace-normal">
+                    <TableCell className="min-w-44 text-xs [overflow-wrap:anywhere] whitespace-normal">
                       {it.reason}
-                    </TableCell>
-                    <TableCell>
-                      <Blockers blockers={it.blockers} />
                     </TableCell>
                   </TableRow>
                 )
@@ -636,6 +664,35 @@ function PendingActionsSection({
   )
 }
 
+function CustomerLink({
+  id,
+  contact,
+}: {
+  id: string | null
+  contact?: CustomerContact | null
+}) {
+  if (!id) return <>—</>
+  const label = customerLabel(contact)
+  const emailHint =
+    contact?.username && contact.email ? contact.email : undefined
+  if (label) {
+    return (
+      <Link
+        className="font-medium underline"
+        to={`/customers/${id}`}
+        title={emailHint}
+      >
+        {label}
+      </Link>
+    )
+  }
+  return (
+    <Link className="font-mono underline" to={`/customers/${id}`}>
+      {shortId(id, 13)}
+    </Link>
+  )
+}
+
 function RecordLink({
   kind,
   id,
@@ -648,18 +705,5 @@ function RecordLink({
     <Link className="underline" to={`/${kind}/${id}`}>
       {shortId(id, 13)}
     </Link>
-  )
-}
-
-function Blockers({ blockers }: { blockers: Blocker[] }) {
-  if (!blockers.length) return <span className="text-muted-foreground">—</span>
-  return (
-    <span className="flex flex-wrap gap-1">
-      {blockers.map((b) => (
-        <Badge key={b} variant="secondary" className={heldTone}>
-          {statusLabel(b)}
-        </Badge>
-      ))}
-    </span>
   )
 }

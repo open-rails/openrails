@@ -33,11 +33,11 @@ import { useRevisionSafeError } from "#orba/lib/revision"
 import { errorText } from "#orba/lib/error-text"
 import { formatDate } from "#orba/lib/format"
 import {
+  builtInVaultStatus,
   credentialLabel,
   environmentLabel,
   hasBuiltInCardVault,
   pspAccount,
-  pspStatus,
   railName,
   toneClass,
   vaultKindLabel,
@@ -320,7 +320,7 @@ export function CustodySettings({
                 )
               })}
               {builtInVaultPSPs.map((psp) => {
-                const status = pspStatus(psp)
+                const status = builtInVaultStatus(psp)
                 const account = pspAccount(psp)
                 return (
                   <TableRow

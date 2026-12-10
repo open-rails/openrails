@@ -481,6 +481,7 @@ pkg openrails/billing, const CodeUsageMeterInvalid ErrorCode = "usage_meter_inva
 pkg openrails/billing, const CodeUsageNotPriced ErrorCode = "usage_not_priced"
 pkg openrails/billing, const CodeUsagePeriodClosed ErrorCode = "usage_period_closed"
 pkg openrails/billing, const CodeUsageValueMissing ErrorCode = "usage_value_missing"
+pkg openrails/billing, const CodeUseDPoPNonce ErrorCode = "use_dpop_nonce"
 pkg openrails/billing, const CodeWebhookAccountMismatch ErrorCode = "webhook_account_mismatch"
 pkg openrails/billing, const CollectChargeAutomatically InvoiceCollectionMethod = "charge_automatically"
 pkg openrails/billing, const CollectSendInvoice InvoiceCollectionMethod = "send_invoice"
@@ -631,6 +632,10 @@ pkg openrails/billing, const DisputeUnreported DisputeStatus = "unreported"
 pkg openrails/billing, const DisputeWon DisputeStatus = "won"
 pkg openrails/billing, const DunningAccessKeep DunningAccess = "keep"
 pkg openrails/billing, const DunningAccessSuspend DunningAccess = "suspend"
+pkg openrails/billing, const DunningAge0To3Days DunningAgeBucket = "0_3d"
+pkg openrails/billing, const DunningAge15Plus DunningAgeBucket = "15d_plus"
+pkg openrails/billing, const DunningAge4To7Days DunningAgeBucket = "4_7d"
+pkg openrails/billing, const DunningAge8To14Days DunningAgeBucket = "8_14d"
 pkg openrails/billing, const EntitlementGrantSourceBookHistory EntitlementGrantSourceType = "book_history"
 pkg openrails/billing, const EntitlementGrantSourceGrace EntitlementGrantSourceType = "grace"
 pkg openrails/billing, const EntitlementGrantSourceGrant EntitlementGrantSourceType = "grant"
@@ -649,6 +654,13 @@ pkg openrails/billing, const ErrorTypeCard ErrorType = "card_error"
 pkg openrails/billing, const ErrorTypeInvalidRequest ErrorType = "invalid_request_error"
 pkg openrails/billing, const ErrorTypeRateLimit ErrorType = "rate_limit_error"
 pkg openrails/billing, const EventLogUpdated EventNoticeType = "event_log.updated"
+pkg openrails/billing, const ExpiringCardFilterExpired ExpiringCardFilter = "expired"
+pkg openrails/billing, const ExpiringCardFilterExpiringSoon ExpiringCardFilter = "expiring_soon"
+pkg openrails/billing, const ExpiringCardFilterNext60Days ExpiringCardFilter = "next_60_days"
+pkg openrails/billing, const ExpiringCardFilterThisMonth ExpiringCardFilter = "this_month"
+pkg openrails/billing, const ExpiringCardWindowExpired ExpiringCardWindow = "expired"
+pkg openrails/billing, const ExpiringCardWindowNext60Days ExpiringCardWindow = "next_60_days"
+pkg openrails/billing, const ExpiringCardWindowThisMonth ExpiringCardWindow = "this_month"
 pkg openrails/billing, const FraudWarningRecord FraudWarningRefund = "record"
 pkg openrails/billing, const FraudWarningRefundCharge FraudWarningRefund = "refund"
 pkg openrails/billing, const FreeShippingBasisPostDiscount FreeShippingBasis = "post_discount"
@@ -1156,6 +1168,7 @@ pkg openrails/billing, func DeclineReasonFrom(error) (DeclineReason, bool)
 pkg openrails/billing, func DeclineReasons() []DeclineReason
 pkg openrails/billing, func DefaultConfig() Config
 pkg openrails/billing, func DefaultPSPImportRules() []PSPImportRule
+pkg openrails/billing, func DunningAgeBuckets() []DunningAgeBucket
 pkg openrails/billing, func ErrorCodeFrom(error) (ErrorCode, bool)
 pkg openrails/billing, func ErrorCodes() []ErrorCodeInfo
 pkg openrails/billing, func HostEventTypes() []HostEventType
@@ -2321,6 +2334,9 @@ pkg openrails/billing, type CreditTransactionListParams struct, Currency catalog
 pkg openrails/billing, type CreditTransactionListParams struct, IDs []CreditTransactionID `form:"ids,comma"`
 pkg openrails/billing, type CreditTransactionListParams struct, embedded PageRequest
 pkg openrails/billing, type CreditTransactionType string
+pkg openrails/billing, type CurrencyAmount struct
+pkg openrails/billing, type CurrencyAmount struct, Amount catalog.Decimal `json:"amount"`
+pkg openrails/billing, type CurrencyAmount struct, Currency catalog.Currency `json:"currency"`
 pkg openrails/billing, type Customer struct
 pkg openrails/billing, type Customer struct, Contact *CustomerContact `json:"contact"`
 pkg openrails/billing, type Customer struct, CreatedAt time.Time `json:"created_at"`
@@ -2790,9 +2806,18 @@ pkg openrails/billing, type DriftField struct, Field string `json:"field"`
 pkg openrails/billing, type DriftField struct, OpenRailsValue string `json:"openrails_value"`
 pkg openrails/billing, type DriftField struct, RemoteValue string `json:"remote_value"`
 pkg openrails/billing, type DunningAccess string
+pkg openrails/billing, type DunningAgeBucket string
+pkg openrails/billing, type DunningAgingBucket struct
+pkg openrails/billing, type DunningAgingBucket struct, Bucket DunningAgeBucket `json:"bucket"`
+pkg openrails/billing, type DunningAgingBucket struct, Count int `json:"count"`
+pkg openrails/billing, type DunningAgingBucket struct, MRR []CurrencyAmount `json:"mrr"`
+pkg openrails/billing, type DunningBucket struct
+pkg openrails/billing, type DunningBucket struct, Count int `json:"count"`
+pkg openrails/billing, type DunningBucket struct, MRR []CurrencyAmount `json:"mrr"`
 pkg openrails/billing, type DunningPlan struct
 pkg openrails/billing, type DunningPlan struct, AttemptsPerDay int `json:"attempts_per_day"`
 pkg openrails/billing, type DunningPlan struct, Cases []DunningPlanCase `json:"cases"`
+pkg openrails/billing, type DunningPlan struct, Summary DunningSummary `json:"summary"`
 pkg openrails/billing, type DunningPlan struct, Truncated bool `json:"truncated"`
 pkg openrails/billing, type DunningPlanCase struct
 pkg openrails/billing, type DunningPlanCase struct, AwaitingRead bool `json:"awaiting_read"`
@@ -2809,6 +2834,13 @@ pkg openrails/billing, type DunningPolicy struct, AccessWhileRenewalHeld Dunning
 pkg openrails/billing, type DunningPolicy struct, CustomerRetries *int `json:"customer_retries,omitempty"`
 pkg openrails/billing, type DunningPolicy struct, Tiers []DunningTier `json:"tiers"`
 pkg openrails/billing, type DunningPolicy struct, TransientRetryMinutes *[]int `json:"transient_retry_minutes,omitempty"`
+pkg openrails/billing, type DunningSummary struct
+pkg openrails/billing, type DunningSummary struct, Aging []DunningAgingBucket `json:"aging"`
+pkg openrails/billing, type DunningSummary struct, AutoRetrying DunningBucket `json:"auto_retrying"`
+pkg openrails/billing, type DunningSummary struct, NonRecoverable30d DunningBucket `json:"non_recoverable_30d"`
+pkg openrails/billing, type DunningSummary struct, Recoverable DunningBucket `json:"recoverable"`
+pkg openrails/billing, type DunningSummary struct, ResumedBacklog DunningBucket `json:"resumed_backlog"`
+pkg openrails/billing, type DunningSummary struct, WaitingOnNewCard DunningBucket `json:"waiting_on_new_card"`
 pkg openrails/billing, type DunningTier struct
 pkg openrails/billing, type DunningTier struct, MaxCycleHours int `json:"max_cycle_hours,omitempty"`
 pkg openrails/billing, type DunningTier struct, RetryAfterHours []int `json:"retry_after_hours,omitempty"`
@@ -2955,6 +2987,34 @@ pkg openrails/billing, type EventPage struct, RetentionSeconds int64 `json:"rete
 pkg openrails/billing, type EventSubject struct
 pkg openrails/billing, type EventSubject struct, ID string `json:"id"`
 pkg openrails/billing, type EventSubject struct, Type string `json:"type"`
+pkg openrails/billing, type ExpiringCard struct
+pkg openrails/billing, type ExpiringCard struct, Card CardDetails `json:"card"`
+pkg openrails/billing, type ExpiringCard struct, Currency *catalog.Currency `json:"currency"`
+pkg openrails/billing, type ExpiringCard struct, CustomerContact *CustomerContact `json:"customer_contact"`
+pkg openrails/billing, type ExpiringCard struct, CustomerID CustomerID `json:"customer_id"`
+pkg openrails/billing, type ExpiringCard struct, MonthlyAmount *catalog.Decimal `json:"monthly_amount"`
+pkg openrails/billing, type ExpiringCard struct, NextBillingAt *time.Time `json:"next_billing_at"`
+pkg openrails/billing, type ExpiringCard struct, ProductID ProductID `json:"product_id"`
+pkg openrails/billing, type ExpiringCard struct, ProductName string `json:"product_name"`
+pkg openrails/billing, type ExpiringCard struct, Status SubscriptionStatus `json:"status"`
+pkg openrails/billing, type ExpiringCard struct, SubscriptionID SubscriptionID `json:"subscription_id"`
+pkg openrails/billing, type ExpiringCard struct, Window ExpiringCardWindow `json:"window"`
+pkg openrails/billing, type ExpiringCardFilter string
+pkg openrails/billing, type ExpiringCardListParams struct
+pkg openrails/billing, type ExpiringCardListParams struct, Window ExpiringCardFilter `form:"window"`
+pkg openrails/billing, type ExpiringCardListParams struct, embedded PageRequest
+pkg openrails/billing, type ExpiringCardWindow string
+pkg openrails/billing, type ExpiringCardsResponse struct
+pkg openrails/billing, type ExpiringCardsResponse struct, Data []ExpiringCard `json:"data"`
+pkg openrails/billing, type ExpiringCardsResponse struct, HasMore bool `json:"has_more"`
+pkg openrails/billing, type ExpiringCardsResponse struct, NextCursor *string `json:"next_cursor"`
+pkg openrails/billing, type ExpiringCardsResponse struct, Summary ExpiringCardsSummary `json:"summary"`
+pkg openrails/billing, type ExpiringCardsSummary struct
+pkg openrails/billing, type ExpiringCardsSummary struct, Expired DunningBucket `json:"expired"`
+pkg openrails/billing, type ExpiringCardsSummary struct, ExpiringSoon DunningBucket `json:"expiring_soon"`
+pkg openrails/billing, type ExpiringCardsSummary struct, Next60Days DunningBucket `json:"next_60_days"`
+pkg openrails/billing, type ExpiringCardsSummary struct, ThisMonth DunningBucket `json:"this_month"`
+pkg openrails/billing, type ExpiringCardsSummary struct, Total DunningBucket `json:"total"`
 pkg openrails/billing, type FinalizeInvoiceParams struct
 pkg openrails/billing, type FinalizeInvoiceParams struct, PayURL *InvoicePayURLParams `json:"pay_url,omitempty"`
 pkg openrails/billing, type FixedPriceTerms struct
@@ -4187,6 +4247,7 @@ pkg openrails/billing, type PendingActionItem struct, CanApprove bool `json:"can
 pkg openrails/billing, type PendingActionItem struct, CanDiscard bool `json:"can_discard"`
 pkg openrails/billing, type PendingActionItem struct, Category PendingActionCategory `json:"category"`
 pkg openrails/billing, type PendingActionItem struct, Currency *catalog.Currency `json:"currency"`
+pkg openrails/billing, type PendingActionItem struct, CustomerContact *CustomerContact `json:"customer_contact,omitempty"`
 pkg openrails/billing, type PendingActionItem struct, CustomerID *CustomerID `json:"customer_id"`
 pkg openrails/billing, type PendingActionItem struct, ID string `json:"id"`
 pkg openrails/billing, type PendingActionItem struct, InvoiceID *InvoiceID `json:"invoice_id"`

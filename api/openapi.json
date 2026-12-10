@@ -6941,7 +6941,7 @@
           "admin"
         ],
         "operationId": "GetDunningPlan",
-        "description": "GetDunningPlan returns the resumed dunning backlog as the merchant's daily budget will take it: resumed cases waiting for a first attempt, then overdue NMI renewals no read has settled, each with its budget day.",
+        "description": "GetDunningPlan returns the merchant's dunning recoverability and aging summary alongside the resumed dunning backlog as the merchant's daily budget will take it.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -10704,6 +10704,88 @@
           "root": "root:customer:manage"
         },
         "x-openrails-errors": [
+          "invalid_param",
+          "invalid_query",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
+    "/v1/customers/expiring-cards": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "ListExpiringCards",
+        "description": "ListExpiringCards lists active and past-due non-canceling subscriptions whose saved card is already expired or expires within 60 days, earliest expiry first, alongside merchant-wide summary totals.",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "window",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "expired",
+                "expiring_soon",
+                "next_60_days",
+                "this_month"
+              ]
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExpiringCardsResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:read",
+          "root": "root:customer:read"
+        },
+        "x-openrails-errors": [
+          "invalid_cursor",
           "invalid_param",
           "invalid_query",
           "service_unavailable"
@@ -26612,6 +26694,22 @@
           "created_at"
         ]
       },
+      "CurrencyAmount": {
+        "type": "object",
+        "properties": {
+          "amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "currency": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "amount",
+          "currency"
+        ]
+      },
       "CurrencyUnits": {
         "type": "object",
         "properties": {
@@ -29171,6 +29269,52 @@
           "remote_value"
         ]
       },
+      "DunningAgingBucket": {
+        "type": "object",
+        "properties": {
+          "bucket": {
+            "type": "string",
+            "enum": [
+              "0_3d",
+              "15d_plus",
+              "4_7d",
+              "8_14d"
+            ]
+          },
+          "count": {
+            "type": "integer"
+          },
+          "mrr": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CurrencyAmount"
+            }
+          }
+        },
+        "required": [
+          "bucket",
+          "count",
+          "mrr"
+        ]
+      },
+      "DunningBucket": {
+        "type": "object",
+        "properties": {
+          "count": {
+            "type": "integer"
+          },
+          "mrr": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CurrencyAmount"
+            }
+          }
+        },
+        "required": [
+          "count",
+          "mrr"
+        ]
+      },
       "DunningPlan": {
         "type": "object",
         "properties": {
@@ -29185,12 +29329,16 @@
           },
           "truncated": {
             "type": "boolean"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/DunningSummary"
           }
         },
         "required": [
           "attempts_per_day",
           "cases",
-          "truncated"
+          "truncated",
+          "summary"
         ]
       },
       "DunningPlanCase": {
@@ -29286,6 +29434,40 @@
         },
         "required": [
           "tiers"
+        ]
+      },
+      "DunningSummary": {
+        "type": "object",
+        "properties": {
+          "recoverable": {
+            "$ref": "#/components/schemas/DunningBucket"
+          },
+          "auto_retrying": {
+            "$ref": "#/components/schemas/DunningBucket"
+          },
+          "resumed_backlog": {
+            "$ref": "#/components/schemas/DunningBucket"
+          },
+          "waiting_on_new_card": {
+            "$ref": "#/components/schemas/DunningBucket"
+          },
+          "aging": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DunningAgingBucket"
+            }
+          },
+          "non_recoverable_30d": {
+            "$ref": "#/components/schemas/DunningBucket"
+          }
+        },
+        "required": [
+          "recoverable",
+          "auto_retrying",
+          "resumed_backlog",
+          "waiting_on_new_card",
+          "aging",
+          "non_recoverable_30d"
         ]
       },
       "DunningTier": {
@@ -30047,6 +30229,7 @@
               "usage_not_priced",
               "usage_period_closed",
               "usage_value_missing",
+              "use_dpop_nonce",
               "webhook_account_mismatch"
             ]
           },
@@ -30176,6 +30359,157 @@
         "required": [
           "type",
           "id"
+        ]
+      },
+      "ExpiringCard": {
+        "type": "object",
+        "properties": {
+          "subscription_id": {
+            "type": "string"
+          },
+          "customer_id": {
+            "type": "string"
+          },
+          "customer_contact": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CustomerContact"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "ended",
+              "past_due"
+            ]
+          },
+          "product_id": {
+            "type": "string"
+          },
+          "product_name": {
+            "type": "string"
+          },
+          "monthly_amount": {
+            "oneOf": [
+              {
+                "type": "string",
+                "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "currency": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "card": {
+            "$ref": "#/components/schemas/CardDetails"
+          },
+          "window": {
+            "type": "string",
+            "enum": [
+              "expired",
+              "next_60_days",
+              "this_month"
+            ]
+          },
+          "next_billing_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "subscription_id",
+          "customer_id",
+          "customer_contact",
+          "status",
+          "product_id",
+          "product_name",
+          "monthly_amount",
+          "currency",
+          "card",
+          "window",
+          "next_billing_at"
+        ]
+      },
+      "ExpiringCardsResponse": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExpiringCard"
+            }
+          },
+          "has_more": {
+            "type": "boolean"
+          },
+          "next_cursor": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "summary": {
+            "$ref": "#/components/schemas/ExpiringCardsSummary"
+          }
+        },
+        "required": [
+          "data",
+          "has_more",
+          "next_cursor",
+          "summary"
+        ]
+      },
+      "ExpiringCardsSummary": {
+        "type": "object",
+        "properties": {
+          "expired": {
+            "$ref": "#/components/schemas/DunningBucket"
+          },
+          "this_month": {
+            "$ref": "#/components/schemas/DunningBucket"
+          },
+          "next_60_days": {
+            "$ref": "#/components/schemas/DunningBucket"
+          },
+          "expiring_soon": {
+            "$ref": "#/components/schemas/DunningBucket"
+          },
+          "total": {
+            "$ref": "#/components/schemas/DunningBucket"
+          }
+        },
+        "required": [
+          "expired",
+          "this_month",
+          "next_60_days",
+          "expiring_soon",
+          "total"
         ]
       },
       "FinalizeInvoiceParams": {
@@ -36141,6 +36475,9 @@
                 "type": "null"
               }
             ]
+          },
+          "customer_contact": {
+            "$ref": "#/components/schemas/CustomerContact"
           },
           "subscription_id": {
             "oneOf": [
@@ -43766,6 +44103,7 @@
               "usage_not_priced",
               "usage_period_closed",
               "usage_value_missing",
+              "use_dpop_nonce",
               "webhook_account_mismatch"
             ]
           },
@@ -44670,6 +45008,7 @@
               "usage_not_priced",
               "usage_period_closed",
               "usage_value_missing",
+              "use_dpop_nonce",
               "webhook_account_mismatch"
             ]
           },
@@ -45874,6 +46213,11 @@
       "status": 422,
       "type": "invalid_request_error",
       "meaning": "The usage event lacks the property its sum meter reads as its value (value_property, by default value)."
+    },
+    "use_dpop_nonce": {
+      "status": 401,
+      "type": "authentication_error",
+      "meaning": "A fresh DPoP nonce is required; retry with the DPoP-Nonce header."
     },
     "webhook_account_mismatch": {
       "status": 400,

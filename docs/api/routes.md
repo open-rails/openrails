@@ -2,7 +2,7 @@
 
 # Routes
 
-Every route of the HTTP API (291), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
+Every route of the HTTP API (292), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
 
 **Tier** is what the route checks before its handler: `public` (nothing), `customer`, `merchant` (a credential the host's Auth admits for the route's permission, on the request's merchant), `root` (a credential the host's Auth admits for the route's `root:` permission in the Auth's root scope, cross-merchant and never bound to a merchant), `signed_in` (any person or application the host's Auth admits, on the request's merchant), `application` (an application the host's Auth admits, never a person, on the request's merchant), `provider_signature`. Every route of a tier that checks a permission names one; the route catalog refuses one that does not.
 
@@ -146,6 +146,7 @@ Staff work on customers, with `RouteGroups.Admin`: staff, machines and the Go cl
 | POST | `/v1/entitlement-grants/batch` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `CreateEntitlementGrantBatchParams` | 201 `CreateEntitlementGrantBatchResult` | limit `grant`; `Idempotency-Key` |
 | POST | `/v1/entitlement-grants/{id}/revoke` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `RevokeEntitlementGrantParams` | 200 `DeleteResult` |  |
 | GET | `/v1/customers` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<Customer>` |  |
+| GET | `/v1/customers/expiring-cards` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ExpiringCardsResponse` |  |
 | GET | `/v1/customers/{customer_id}` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `Customer` |  |
 | GET | `/v1/customers/{customer_id}/changes` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<LogEntry>` |  |
 | PATCH | `/v1/customers/{customer_id}` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `UpdateCustomerParams` | 200 `CustomerSettingsResult` | limit `grant` |

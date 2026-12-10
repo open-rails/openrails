@@ -60,6 +60,9 @@ function WidgetVizBody({
           result={result}
           spark={spark}
           currency={currency}
+          psp={
+            query?.filters?.psp?.length === 1 ? query.filters.psp[0] : undefined
+          }
           words={words}
           products={products}
           registry={registry}
@@ -119,7 +122,12 @@ function WidgetVizBody({
       )
     case "cohort":
       return (
-        <CohortViz result={result} currency={currency} products={products} />
+        <CohortViz
+          result={result}
+          query={query}
+          currency={currency}
+          products={products}
+        />
       )
     case "matrix":
       return <MatrixViz result={result} currency={currency} />

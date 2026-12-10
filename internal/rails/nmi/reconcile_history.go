@@ -27,6 +27,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/reconcile"
+	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/shared/calendarutil"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -365,6 +366,12 @@ func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscript
 				return err
 			}
 		default:
+			if !hasMoneyMovement(c.txns) {
+				// Declined/failed attempts and authorizations with no vault or
+				// uniquely matched customer moved no money and have no customer
+				// or subscription to record on.
+				continue
+			}
 			if err := noteHistory(ctx, q, merchantID, psp, reconcile.HistoryUnplaced, "transaction:"+id, map[string]any{"transaction_id": id},
 				"NMI holds this charge on no vault: it is recorded nowhere."); err != nil {
 				return err
@@ -544,7 +551,18 @@ func placeNMICharges(ctx context.Context, q *gen.Queries, client *nmiint.NMIClie
 		}
 	}
 	customerOf := map[string]uuid.UUID{}
+	seenCustomer := map[uuid.UUID]struct{}{}
 	var customers []uuid.UUID
+	addCustomer := func(id uuid.UUID) {
+		if id == uuid.Nil {
+			return
+		}
+		if _, ok := seenCustomer[id]; ok {
+			return
+		}
+		seenCustomer[id] = struct{}{}
+		customers = append(customers, id)
+	}
 	if len(vaults) > 0 {
 		rows, err := q.ListPSPVaultCustomers(ctx, gen.ListPSPVaultCustomersParams{MerchantID: merchantID, PspID: psp, Vaults: vaults})
 		if err != nil {
@@ -553,8 +571,38 @@ func placeNMICharges(ctx context.Context, q *gen.Queries, client *nmiint.NMIClie
 		for _, r := range rows {
 			if _, held := customerOf[r.Vault]; !held {
 				customerOf[r.Vault] = r.CustomerID
-				customers = append(customers, r.CustomerID)
+				addCustomer(r.CustomerID)
 			}
+		}
+	}
+	// Vaultless standalone charges (e.g. Day-0 signup sales before vaulting)
+	// attribute deterministically only when their email uniquely matches one
+	// customer in billing.customer_contacts; 0 or 2+ matches never guess.
+	emailCustomerOf := map[string]uuid.UUID{}
+	seenEmail := map[string]struct{}{}
+	for _, id := range order {
+		c := byID[id]
+		if c == nil || c.raw.Vault() != "" {
+			continue
+		}
+		if s := c.raw.RecurringScheduleID(); s != "" && subOf[s] != uuid.Nil {
+			continue
+		}
+		email := strings.ToLower(strings.TrimSpace(c.raw.Email))
+		if email == "" {
+			continue
+		}
+		if _, checked := seenEmail[email]; checked {
+			continue
+		}
+		seenEmail[email] = struct{}{}
+		matched, err := q.ListCustomersByEmail(ctx, gen.ListCustomersByEmailParams{MerchantID: merchantID, Email: email})
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(matched) == 1 {
+			emailCustomerOf[email] = matched[0]
+			addCustomer(matched[0])
 		}
 	}
 	subsOf := map[uuid.UUID][]gen.ListCustomerPSPSubscriptionsRow{}
@@ -577,6 +625,11 @@ func placeNMICharges(ctx context.Context, q *gen.Queries, client *nmiint.NMIClie
 			continue
 		}
 		c.customer = customerOf[c.raw.Vault()]
+		if c.customer == uuid.Nil && c.raw.Vault() == "" {
+			if email := strings.ToLower(strings.TrimSpace(c.raw.Email)); email != "" {
+				c.customer = emailCustomerOf[email]
+			}
+		}
 		schedule := c.raw.RecurringScheduleID()
 		switch {
 		case schedule != "" && subOf[schedule] != uuid.Nil:
@@ -1113,14 +1166,26 @@ func recordUnplacedCharge(ctx context.Context, d *db.DB, merchantID, psp uuid.UU
 		txdb := d.NewWithPgxTx(tx)
 		for i := range c.txns {
 			t := &c.txns[i]
-			if t.Success && t.Type == reconcile.TransactionTypeSale {
+			switch {
+			case t.Success && t.Type == reconcile.TransactionTypeSale:
 				if err := reconcile.RecordCustomerPayment(ctx, txdb, merchantID, psp, c.customer, id, t, nil, now); err != nil {
 					return fmt.Errorf("record %s as a customer payment: %w", id, err)
 				}
+			case !t.Success && t.Type == reconcile.TransactionTypeDecline && !t.OccurredAt.Before(now.Add(-retention.PaymentAttempts)):
+				if err := reconcile.RecordCustomerDeclineAttempt(payments.ObservedVia(ctx, "pull"), txdb.Gen(ctx), merchantID, psp, c.customer, id, t); err != nil {
+					return fmt.Errorf("record %s as a customer decline attempt: %w", id, err)
+				}
 			}
 		}
+		if c.raw.Vault() == "" && !hasMoneyMovement(c.txns) {
+			return nil
+		}
+		evidence := map[string]any{"transaction_id": id, "customer_id": billing.CustomerID(c.customer).String()}
+		if v := c.raw.Vault(); v != "" {
+			evidence["vault"] = v
+		}
 		return noteHistory(ctx, txdb.Gen(ctx), merchantID, psp, reconcile.HistoryUnplaced, "transaction:"+id,
-			map[string]any{"transaction_id": id, "customer_id": billing.CustomerID(c.customer).String(), "vault": c.raw.Vault()},
+			evidence,
 			"NMI holds this charge on the customer's vault and no subscription of theirs it can be placed on: an approved one is recorded as the customer's payment.")
 	})
 }

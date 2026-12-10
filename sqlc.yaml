@@ -7,6 +7,7 @@ sql:
       - "internal/migrate/postgres/0002_ccbill_account_consolidation.up.sql"
       - "internal/migrate/postgres/0003_backfill_cards_and_nmi_starts.up.sql"
       - "internal/migrate/postgres/0004_psp_live_posture_proof.up.sql"
+      - "internal/migrate/postgres/0005_backfill_payment_attempts_and_historical_invoices.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:

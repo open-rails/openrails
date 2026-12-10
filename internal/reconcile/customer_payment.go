@@ -91,14 +91,18 @@ func recordCustomerPayment(ctx context.Context, database *db.DB, merchantID, psp
 				}
 			}
 		}
+		billAt := at
+		if billAt.IsZero() {
+			billAt = now
+		}
 		res, err := observed.Record(ctx, d, observed.Bill{
 			PSPID: psp, CustomerID: customer, Owner: observed.OwnerProvider, Kind: "purchase",
 			SourceKind: customerPaymentSource, SourceKey: transactionID, ProviderReference: transactionID,
-			Currency: currency, Total: amount, DueAt: at,
+			Currency: currency, Total: amount, DueAt: billAt,
 			Lines:   []observed.Line{{Description: "Historical payment", Source: customerPaymentSource, UnitAmount: amount, Amount: amount}},
 			Payment: payment,
 			Settled: true, SettlementSource: "cash",
-		}, now)
+		}, billAt)
 		if err != nil {
 			return err
 		}
@@ -110,6 +114,41 @@ func recordCustomerPayment(ctx context.Context, database *db.DB, merchantID, psp
 			return recordCustomerPaymentAttempt(ctx, q, merchantID, psp, customer, transactionID, sale, amount, currency, at, &res.Invoice.ID, payID, pmID)
 		}
 		return nil
+	})
+}
+
+// RecordCustomerDeclineAttempt records a declined provider-observed standalone
+// charge attempt attributed to customer (no subscription) as kind='initial'
+// so Checkout Friction and Payments analytics reflect real Day-0 declines.
+func RecordCustomerDeclineAttempt(ctx context.Context, q *gen.Queries, merchantID, psp, customer uuid.UUID, transactionID string, sale *RemoteTransaction) error {
+	if sale == nil || transactionID == "" || sale.OccurredAt.IsZero() {
+		return nil
+	}
+	currency := moneyutil.NormalizeCurrency(sale.Currency)
+	var amount int64
+	if currency != "" {
+		if n, err := sale.nativeIn(currency); err == nil && n >= 0 {
+			amount = n
+		} else {
+			currency = ""
+		}
+	}
+	return payments.RecordAttempt(ctx, q, payments.Attempt{
+		MerchantID:       merchantID,
+		CustomerID:       customer,
+		PSPID:            psp,
+		Rail:             string(models.RailNMI),
+		Kind:             payments.AttemptKindInitial,
+		Owner:            payments.OwnerNone,
+		NewCard:          true,
+		ProviderSchedule: true,
+		ObservedVia:      payments.ObservedFrom(ctx, "pull"),
+		Approved:         false,
+		Answer:           sale.Evidence(string(models.RailNMI)),
+		TransactionID:    transactionID,
+		Amount:           amount,
+		Currency:         currency,
+		At:               sale.OccurredAt.UTC(),
 	})
 }
 

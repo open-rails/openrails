@@ -118,18 +118,43 @@ type fault string
 
 func (f fault) Error() string { return string(f) }
 
+// isDPoPNonceChallenge reports whether an auth refusal carries an RFC 9449
+// DPoP nonce refresh challenge (DPoP-Nonce header or use_dpop_nonce error).
+func isDPoPNonceChallenge(h http.Header) bool {
+	if h == nil {
+		return false
+	}
+	if strings.TrimSpace(h.Get("DPoP-Nonce")) != "" {
+		return true
+	}
+	for _, v := range h.Values("WWW-Authenticate") {
+		if strings.Contains(v, "use_dpop_nonce") {
+			return true
+		}
+	}
+	return false
+}
+
 // refuse answers err from st in OpenRails' envelope, with the status and
 // challenge every consumer gives (auth.Refuse): an OpenRails refusal keeps
 // its code, a host's is classified. Logs never carry credentials or emails,
 // nor the provider's text at any status but an outage.
 func refuse(r *httprequest.Request, route Route, a any, st step, err error) {
+	authRefusal := auth.Refuse(r.Request, err)
 	var gate billingauth.GateError
 	if !errors.As(err, &gate) || gate.Code == "" {
-		gate = billingauth.Refusal(codeFor(st, err))
-		gate.Metadata = auth.Refuse(r.Request, err).Metadata
+		switch {
+		case errors.Is(err, auth.ErrSenderProofRequired) && isDPoPNonceChallenge(authRefusal.Header):
+			gate = billingauth.Refusal(billing.CodeUseDPoPNonce)
+		case errors.Is(err, auth.ErrSenderProofRequired):
+			gate = billingauth.Refusal(billing.CodeAuthenticationRequired, "A valid DPoP sender proof is required.")
+		default:
+			gate = billingauth.Refusal(codeFor(st, err))
+		}
+		gate.Metadata = authRefusal.Metadata
 	}
 	if gate.Status == http.StatusUnauthorized {
-		for name, values := range auth.Refuse(r.Request, err).Header {
+		for name, values := range authRefusal.Header {
 			r.SetHeader(name, strings.Join(values, ", "))
 		}
 	}
@@ -140,6 +165,8 @@ func refuse(r *httprequest.Request, route Route, a any, st step, err error) {
 		entry.ErrorContext(r.Request.Context(), "openrails: "+f.Error())
 	case gate.Status >= http.StatusInternalServerError:
 		entry.WarnContext(r.Request.Context(), "openrails: route gate could not decide", logx.Err(err))
+	case gate.Code == billing.CodeUseDPoPNonce:
+		entry.DebugContext(r.Request.Context(), "openrails: route gate issued dpop nonce challenge")
 	default:
 		entry.InfoContext(r.Request.Context(), "openrails: route gate refused")
 	}

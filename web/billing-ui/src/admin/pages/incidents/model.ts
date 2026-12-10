@@ -1,4 +1,120 @@
+import type { MetricsResult, QueryMetricsParams } from "#orba/lib/api/metrics"
 import type { Incident } from "#orck/wire"
+
+export const INCIDENT_TRIAGE_QUERY: QueryMetricsParams = {
+  measures: ["open_incidents"],
+  by: ["incident_type", "needs_person", "severity"],
+  range: { last: "1d" },
+}
+
+const TRIAGE_CATEGORY_LABELS: Record<string, string> = {
+  drift: "Drift",
+  orphan: "Orphans",
+  hold: "Holds",
+  operation: "Operations",
+  webhook: "Webhooks",
+  config: "Config",
+  pull: "Provider reads",
+}
+
+export interface IncidentTriageCategory {
+  prefix: string
+  label: string
+  filterType: string
+  count: number
+  needsPerson: number
+}
+
+export interface IncidentTriageSummary {
+  total: number
+  needsPerson: number
+  repairing: number
+  lowSeverityOrphans: number
+  driftCount: number
+  categories: IncidentTriageCategory[]
+}
+
+export function parseIncidentTriage(
+  result?: MetricsResult
+): IncidentTriageSummary | undefined {
+  if (!result) return undefined
+  const typeCol = result.columns.findIndex((c) => c.name === "incident_type")
+  const needCol = result.columns.findIndex((c) => c.name === "needs_person")
+  const sevCol = result.columns.findIndex((c) => c.name === "severity")
+  const countCol = result.columns.findIndex((c) => c.name === "open_incidents")
+  if (typeCol < 0 || needCol < 0 || sevCol < 0 || countCol < 0) {
+    return undefined
+  }
+  let total = 0
+  let needsPerson = 0
+  let repairing = 0
+  let lowSeverityOrphans = 0
+  let driftCount = 0
+  const byPrefix = new Map<string, IncidentTriageCategory>()
+  for (const row of result.rows) {
+    const rawType = typeof row[typeCol] === "string" ? row[typeCol] : ""
+    const rawNeed = String(row[needCol] ?? "") === "true"
+    const rawSev = typeof row[sevCol] === "string" ? row[sevCol] : ""
+    const n = Number(row[countCol] ?? 0)
+    if (!Number.isFinite(n) || n <= 0) continue
+    total += n
+    if (rawNeed) needsPerson += n
+    else repairing += n
+    if (rawType.startsWith("orphan.") && rawSev === "low") {
+      lowSeverityOrphans += n
+    }
+    const prefix = rawType.includes(".")
+      ? rawType.slice(0, rawType.indexOf("."))
+      : rawType || "other"
+    if (prefix === "drift") driftCount += n
+    const existing = byPrefix.get(prefix)
+    if (existing) {
+      existing.count += n
+      if (rawNeed) existing.needsPerson += n
+    } else {
+      const label =
+        TRIAGE_CATEGORY_LABELS[prefix] ??
+        prefix.charAt(0).toUpperCase() + prefix.slice(1).replaceAll("_", " ")
+      byPrefix.set(prefix, {
+        prefix,
+        label,
+        filterType: rawType.includes(".") ? `${prefix}.*` : rawType,
+        count: n,
+        needsPerson: rawNeed ? n : 0,
+      })
+    }
+  }
+  const categories = Array.from(byPrefix.values()).sort(
+    (a, b) => b.count - a.count || a.label.localeCompare(b.label)
+  )
+  return {
+    total,
+    needsPerson,
+    repairing,
+    lowSeverityOrphans,
+    driftCount,
+    categories,
+  }
+}
+
+export function openIncidentsSubtitle(
+  triage?: IncidentTriageSummary
+): string | undefined {
+  if (!triage || triage.total === 0) return undefined
+  const parts: string[] = []
+  if (triage.needsPerson > 0) {
+    parts.push(`${triage.needsPerson.toLocaleString()} need a person`)
+  }
+  if (triage.lowSeverityOrphans > 0) {
+    parts.push(
+      `${triage.lowSeverityOrphans.toLocaleString()} low-sev ${triage.lowSeverityOrphans === 1 ? "orphan" : "orphans"}`
+    )
+  } else if (triage.repairing > 0) {
+    parts.push(`${triage.repairing.toLocaleString()} repairing`)
+  }
+  if (parts.length === 0) return undefined
+  return parts.join(" · ")
+}
 
 export const SEVERITIES = ["critical", "high", "medium", "low"] as const
 

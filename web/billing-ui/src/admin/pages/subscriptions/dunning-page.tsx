@@ -1,5 +1,11 @@
 import { CustomerName } from "#orba/components/customer-name"
 import { useAdminServices } from "#orba/context"
+import { HugeiconsIcon } from "@hugeicons/react"
+import {
+  ArrowLeft01Icon,
+  ArrowLeftDoubleIcon,
+  ArrowRight01Icon,
+} from "@hugeicons/core-free-icons"
 import * as React from "react"
 import { useNavigate } from "#orba/router"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
@@ -7,6 +13,7 @@ import type { ColumnDef } from "@tanstack/react-table"
 import type {
   CustomerContact,
   DunningPlanCase,
+  DunningSummary as DunningSummaryData,
   SubscriptionDunning,
 } from "#orck/wire"
 
@@ -15,15 +22,35 @@ import { DataTable } from "#orba/components/data-table"
 import { TypedConfirmDialog } from "#orba/components/typed-confirm-dialog"
 import { Badge } from "#orba/components/ui/badge"
 import { Button } from "#orba/components/ui/button"
+import {
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+} from "#orba/components/ui/card"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "#orba/components/ui/select"
 import type { AdminSubscription } from "#orba/lib/api/types"
 import { useAdminUpdates } from "#orba/lib/capabilities"
 import { useCursorPages } from "#orba/lib/cursor-pages"
 import { formatDate, formatNativeAmount } from "#orba/lib/format"
-import { dunningPauseDescription, dunningPauseLabel } from "./dunning"
+import {
+  dunningAgeBucketLabel,
+  dunningPauseDescription,
+  dunningPauseLabel,
+  formatMRRTotals,
+} from "./dunning"
 
 type DunningPlanCaseRow = DunningPlanCase & {
   customer_contact?: CustomerContact | null
 }
+
+const PLAN_PAGE_SIZES = [25, 50, 100]
 
 // dunningAttempt is a case's progress: attempt k of n while OpenRails
 // retries, else what it waits for.
@@ -112,6 +139,124 @@ export function StopDunningButton({
   )
 }
 
+function DunningSummaryStrip({ summary }: { summary: DunningSummaryData }) {
+  return (
+    <div className="flex flex-col gap-3" data-testid="dunning-summary-strip">
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <Card data-testid="dunning-recoverable-card">
+          <CardHeader className="pb-1">
+            <CardTitle className="text-xs font-normal text-muted-foreground uppercase">
+              In dunning (recoverable)
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-0.5 tabular-nums">
+            <span className="text-xl font-semibold">
+              {summary.recoverable.count.toLocaleString()}
+            </span>
+            <span className="text-sm font-medium text-muted-foreground">
+              {formatMRRTotals(summary.recoverable.mrr)}
+            </span>
+          </CardContent>
+        </Card>
+
+        <Card data-testid="dunning-auto-retrying-card">
+          <CardHeader className="pb-1">
+            <CardTitle className="text-xs font-normal text-muted-foreground uppercase">
+              Auto-retrying
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-0.5 tabular-nums">
+            <span className="text-xl font-semibold">
+              {summary.auto_retrying.count.toLocaleString()}
+            </span>
+            <span className="text-sm font-medium text-muted-foreground">
+              {formatMRRTotals(summary.auto_retrying.mrr)}
+            </span>
+            {summary.resumed_backlog.count > 0 && (
+              <span className="text-xs text-muted-foreground">
+                Includes {summary.resumed_backlog.count.toLocaleString()}{" "}
+                resumed backlog ({formatMRRTotals(summary.resumed_backlog.mrr)})
+              </span>
+            )}
+          </CardContent>
+        </Card>
+
+        <Card data-testid="dunning-waiting-card">
+          <CardHeader className="pb-1">
+            <CardTitle className="text-xs font-normal text-muted-foreground uppercase">
+              Waiting on new card
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-0.5 tabular-nums">
+            <span className="text-xl font-semibold">
+              {summary.waiting_on_new_card.count.toLocaleString()}
+            </span>
+            <span className="text-sm font-medium text-muted-foreground">
+              {formatMRRTotals(summary.waiting_on_new_card.mrr)}
+            </span>
+            <span className="text-xs text-muted-foreground">
+              Expired, lost, or invalid card
+            </span>
+          </CardContent>
+        </Card>
+
+        <Card
+          className="border-dashed bg-muted/30"
+          data-testid="dunning-non-recoverable-card"
+        >
+          <CardHeader className="pb-1">
+            <CardTitle className="text-xs font-normal text-muted-foreground uppercase">
+              Non-recoverable churn (30d)
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-0.5 tabular-nums">
+            <span className="text-xl font-semibold">
+              {summary.non_recoverable_30d.count.toLocaleString()}
+            </span>
+            <span className="text-sm font-medium text-muted-foreground">
+              {formatMRRTotals(summary.non_recoverable_30d.mrr)}
+            </span>
+            <span className="text-xs text-muted-foreground">
+              Stolen, fraud, or stop recurring · excluded from recoverable
+            </span>
+          </CardContent>
+        </Card>
+      </div>
+
+      {summary.aging.length > 0 && (
+        <Card data-testid="dunning-aging-card">
+          <CardHeader className="pb-2">
+            <CardTitle className="text-xs font-normal text-muted-foreground uppercase">
+              Recoverable dunning aging
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              {summary.aging.map((bucket) => (
+                <div
+                  key={bucket.bucket}
+                  className="flex flex-col gap-0.5 rounded-md border px-3 py-2 tabular-nums"
+                  data-aging-bucket={bucket.bucket}
+                >
+                  <span className="text-xs font-medium text-muted-foreground">
+                    {dunningAgeBucketLabel(bucket.bucket)}
+                  </span>
+                  <span className="text-base font-semibold">
+                    {bucket.count.toLocaleString()}
+                  </span>
+                  <span className="text-xs text-muted-foreground">
+                    {formatMRRTotals(bucket.mrr)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </CardContent>
+        </Card>
+      )}
+    </div>
+  )
+}
+
 // DunningPage lists every subscription in dunning, and the resumed backlog as
 // the merchant's daily budget will take it once collection runs.
 export function DunningPage() {
@@ -128,6 +273,14 @@ export function DunningPage() {
     refetch,
   } = useQuery(adminQueries.subscriptions(filters, pages.size, pages.cursor))
   const plan = useQuery(adminQueries.dunningPlan())
+
+  const [planPage, setPlanPage] = React.useState(0)
+  const [planPageSize, setPlanPageSize] = React.useState(25)
+  const planCases = plan.data?.cases ?? []
+  const planPageCount = Math.max(1, Math.ceil(planCases.length / planPageSize))
+  const safePlanPage = Math.min(planPage, planPageCount - 1)
+  const planStart = safePlanPage * planPageSize
+  const visiblePlanCases = planCases.slice(planStart, planStart + planPageSize)
 
   const columns: ColumnDef<AdminSubscription, unknown>[] = [
     {
@@ -236,6 +389,7 @@ export function DunningPage() {
           {dunningPauseDescription(pausedRow.dunning.pause_reason)}
         </p>
       )}
+      {plan.data?.summary && <DunningSummaryStrip summary={plan.data.summary} />}
       <h2 className="text-lg font-medium">In dunning</h2>
       <DataTable
         columns={columns}
@@ -252,7 +406,7 @@ export function DunningPage() {
         nextCursor={data?.next_cursor}
         busy={isFetching}
       />
-      {(plan.data?.cases.length ?? 0) > 0 && (
+      {planCases.length > 0 && (
         <>
           <h2 className="text-lg font-medium">When collection runs</h2>
           <p className="text-sm text-muted-foreground">
@@ -261,14 +415,98 @@ export function DunningPage() {
             renewal first; one last paid more than six months ago ends unpaid
             without a charge.
           </p>
+          {plan.data?.truncated && (
+            <p
+              role="note"
+              data-testid="dunning-plan-truncated-notice"
+              className="rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+            >
+              Showing the first {planCases.length.toLocaleString()} queued cases;
+              more resumed or overdue schedules wait beyond this preview.
+            </p>
+          )}
           <DataTable
             columns={planColumns}
-            data={plan.data?.cases ?? []}
+            data={visiblePlanCases}
             loading={plan.isPending}
             onRowClick={(row) =>
               navigate(`/subscriptions/${row.subscription_id}`)
             }
           />
+          {planCases.length > PLAN_PAGE_SIZES[0] && (
+            <div
+              className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 text-sm text-muted-foreground"
+              data-testid="dunning-plan-pager"
+            >
+              <p className="tabular-nums" aria-live="polite">
+                Showing {(planStart + 1).toLocaleString()}–
+                {(planStart + visiblePlanCases.length).toLocaleString()} of{" "}
+                {planCases.length.toLocaleString()}
+              </p>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                <div className="flex items-center gap-2">
+                  <span>Rows per page</span>
+                  <Select
+                    items={PLAN_PAGE_SIZES.map((n) => ({
+                      value: String(n),
+                      label: String(n),
+                    }))}
+                    value={String(planPageSize)}
+                    onValueChange={(value) => {
+                      if (!value) return
+                      setPlanPageSize(Number(value))
+                      setPlanPage(0)
+                    }}
+                  >
+                    <SelectTrigger size="sm" aria-label="Plan rows per page">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {PLAN_PAGE_SIZES.map((n) => (
+                        <SelectItem key={n} value={String(n)}>
+                          {n}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="flex gap-1">
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label="First plan page"
+                    disabled={safePlanPage === 0}
+                    onClick={() => setPlanPage(0)}
+                  >
+                    <HugeiconsIcon
+                      icon={ArrowLeftDoubleIcon}
+                      className="size-4"
+                    />
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label="Previous plan page"
+                    disabled={safePlanPage === 0}
+                    onClick={() => setPlanPage((p) => Math.max(0, p - 1))}
+                  >
+                    <HugeiconsIcon icon={ArrowLeft01Icon} className="size-4" />
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label="Next plan page"
+                    disabled={safePlanPage + 1 >= planPageCount}
+                    onClick={() =>
+                      setPlanPage((p) => Math.min(planPageCount - 1, p + 1))
+                    }
+                  >
+                    <HugeiconsIcon icon={ArrowRight01Icon} className="size-4" />
+                  </Button>
+                </div>
+              </div>
+            </div>
+          )}
         </>
       )}
     </div>

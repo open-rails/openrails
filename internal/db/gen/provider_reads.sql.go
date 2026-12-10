@@ -168,10 +168,33 @@ func (q *Queries) LockPSPVaultHydrationState(ctx context.Context, arg LockPSPVau
 const providerReadProgress = `-- name: ProviderReadProgress :many
 WITH import_progress AS (
     SELECT r.psp_id,
-        count(DISTINCT r.object_id) FILTER (WHERE r.state IN ('awaiting_schedule', 'awaiting_read'))::bigint AS waiting,
-        count(DISTINCT r.object_id) FILTER (WHERE r.state IN ('read', 'unresolved'))::bigint AS done,
-        count(DISTINCT r.object_id) FILTER (WHERE r.state IN ('read', 'unresolved') AND r.updated_at >= now() - interval '1 hour')::bigint AS done_recently
+        count(DISTINCT r.object_id) FILTER (
+            WHERE r.state IN ('awaiting_schedule', 'awaiting_read')
+              AND NOT (
+                  s.id IS NOT NULL
+                  AND (
+                      s.deleted_at IS NOT NULL
+                      OR (
+                          s.status = 'ended'
+                          AND s.rail_subscription_id IS NULL
+                          AND (
+                              r.state = 'awaiting_read'
+                              OR NOT EXISTS (
+                                  SELECT 1 FROM billing.psp_reads pr
+                                  WHERE pr.merchant_id = r.merchant_id
+                                    AND pr.subscription_id = r.object_id
+                              )
+                          )
+                      )
+                  )
+              )
+        )::bigint AS waiting,
+        count(DISTINCT r.object_id) FILTER (WHERE r.state = 'read')::bigint AS done,
+        count(DISTINCT r.object_id) FILTER (WHERE r.state = 'read' AND r.updated_at >= now() - interval '1 hour')::bigint AS done_recently
     FROM billing.import_records r
+    LEFT JOIN billing.subscriptions s
+      ON s.merchant_id = r.merchant_id
+     AND s.id = r.object_id
     WHERE r.merchant_id = $1::uuid
       AND r.psp_id = ANY($2::uuid[])
       AND r.kind = 'subscription'
@@ -212,8 +235,9 @@ type ProviderReadProgressRow struct {
 }
 
 // Each named PSP's catch-up: its imported subscriptions still waiting for a
-// read of its provider and those read (done_recently in the last hour, on the
-// database clock that stamps a record's updated_at), and all subscriptions
+// read of its provider and those actually read (excluding unresolved rows from
+// done, and excluding soft-deleted or already-ended unlinked subscriptions that
+// have no queued schedule-resolution read from waiting), plus all subscriptions
 // whose reads are queued (aligned with ListPSPConnections).
 func (q *Queries) ProviderReadProgress(ctx context.Context, arg ProviderReadProgressParams) ([]ProviderReadProgressRow, error) {
 	rows, err := q.db.Query(ctx, providerReadProgress, arg.MerchantID, arg.PspIds)

@@ -98,6 +98,7 @@ type PendingActionItem struct {
 	At                         time.Time                   `json:"at"`
 	NextAttemptAt              *time.Time                  `json:"next_attempt_at"`
 	CustomerID                 *CustomerID                 `json:"customer_id"`
+	CustomerContact            *CustomerContact            `json:"customer_contact,omitempty"`
 	SubscriptionID             *SubscriptionID             `json:"subscription_id"`
 	InvoiceID                  *InvoiceID                  `json:"invoice_id"`
 	PSPID                      *PSPID                      `json:"psp_id"`

@@ -39,8 +39,8 @@ var subscriptionsRoutes = []Route{
 		Doc:   "ListSubscriptions returns one page of the merchant's subscriptions matching params, newest first.",
 		Query: billing.SubscriptionListParams{}, Responses: []Reply{{200, billing.ListPage[billing.Subscription]{}}}, Errors: codes("invalid_cursor", "invalid_param", "invalid_query"), Handler: h(handlers.GetAdminSubscriptions), Service: (*service.Service).ListSubscriptions},
 	{Method: GET, Path: "/v1/subscriptions/dunning-plan", Group: Admin, Auth: AuthMerchant, Name: "GetDunningPlan", Level: LevelRead,
-		Doc: "GetDunningPlan returns the resumed dunning backlog as the merchant's daily budget will take it: resumed cases " +
-			"waiting for a first attempt, then overdue NMI renewals no read has settled, each with its budget day.",
+		Doc: "GetDunningPlan returns the merchant's dunning recoverability and aging summary alongside the resumed " +
+			"dunning backlog as the merchant's daily budget will take it.",
 		Responses: []Reply{{200, billing.DunningPlan{}}}, Errors: codes(), Handler: h(handlers.GetDunningPlan)},
 	{Method: GET, Path: "/v1/subscriptions/{id}", Group: Admin, Auth: AuthMerchant, Name: "GetSubscription", Level: LevelRead,
 		Doc:       "GetSubscription reads one subscription.",

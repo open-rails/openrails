@@ -53,6 +53,7 @@ import {
   type WidgetViz,
 } from "#orba/lib/api/metrics"
 
+import { DataCompletenessBanner } from "./data-completeness-banner"
 import { ProductPicker } from "./product-picker"
 import { awaitsProducts, productsInView } from "./products"
 import { draftOf, QueryBuilder, queryOf, type Draft } from "./query-builder"
@@ -154,6 +155,7 @@ function Reports({ range }: { range: DashboardRange }) {
         <h1 className="text-2xl font-semibold tracking-tight">Reports</h1>
         {tab !== "revenue" ? <RangePicker dates={dates} /> : null}
       </div>
+      <DataCompletenessBanner />
       <Tabs
         value={tab}
         onValueChange={(next) => {

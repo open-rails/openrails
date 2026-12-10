@@ -5,7 +5,13 @@ import {
   formatSummaryAmount,
   isZeroDecimal,
 } from "#orba/lib/format"
-import { isReadOnlyPSP, pspMissingReason, type Tone } from "#orba/lib/psp-words"
+import {
+  credentialLabel,
+  isReadOnlyPSP,
+  missingWebhookCredential,
+  pspMissingReason,
+  type Tone,
+} from "#orba/lib/psp-words"
 import type { Connection, ProviderRead } from "#orck/wire"
 
 export const PSP_CHARGES_30D_QUERY: QueryMetricsParams = {
@@ -150,7 +156,7 @@ export function connectionState(c: Connection): {
         tone: "held",
       }
   }
-  switch (f.cause) {
+  switch (f.cause as string) {
     case "unreachable": {
       const since = formattedDate(f.failing_since)
       return {
@@ -199,7 +205,15 @@ export function connectionState(c: Connection): {
       }
     }
   }
-  return { label: "Connected", tone: "settled" }
+  const missingWebhook = missingWebhookCredential(p)
+  if (missingWebhook) {
+    return {
+      label: "Webhooks off",
+      detail: `${credentialLabel(missingWebhook)} not set`,
+      tone: "held",
+    }
+  }
+  return { label: "Healthy", tone: "settled" }
 }
 
 // readStatusText describes a connection's read freshness without falsely
@@ -250,14 +264,37 @@ export function hasReadProgress(c: Connection, read?: ProviderRead): boolean {
   )
 }
 
-// catchUpText is "120 of 400 subscriptions read · about 3 h left".
+// isCatchUpStalled reports when a readable PSP still has imported
+// subscriptions waiting for catch-up, is not held by a future provider
+// rate-limit window, and completed zero reads in the last hour.
+export function isCatchUpStalled(
+  read?: ProviderRead,
+  now = Date.now()
+): boolean {
+  if (!read?.readable) return false
+  const up = read.catch_up
+  if (up.total <= 0 || up.read >= up.total) return false
+  if (up.finishes_at) return false
+  if (up.next_at && Date.parse(up.next_at) > now) return false
+  return true
+}
+
+// catchUpText is "120 of 400 subscriptions read · about 3 h left", or a
+// paused/stalled note when nothing completed in the last hour.
 export function catchUpText(read: ProviderRead, now: number): string {
   const up = read.catch_up
   if (up.total === 0) return "No imported subscription waits for a read."
-  const done = `${up.read} of ${up.total} subscriptions read`
+  const done = `${up.read.toLocaleString()} of ${up.total.toLocaleString()} subscriptions read`
   if (up.read >= up.total) return `Caught up: ${done}`
-  if (!up.finishes_at) return done
-  return `${done} · about ${timeLeft(up.finishes_at, now)} left`
+  if (up.finishes_at) {
+    return `${done} · about ${timeLeft(up.finishes_at, now)} left`
+  }
+  if (up.next_at && Date.parse(up.next_at) > now) {
+    return `${done} · paused until ${formatDate(up.next_at)}`
+  }
+  return up.queued > 0
+    ? `${done} · stalled (0 read in the last hour)`
+    : `${done} · stalled (no reads queued)`
 }
 
 export function dailyReadText(read: ProviderRead): string {

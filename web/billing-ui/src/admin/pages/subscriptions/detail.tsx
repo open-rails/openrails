@@ -140,7 +140,9 @@ export function SubscriptionDetailPage() {
           <p className="text-sm text-muted-foreground" data-terms="">
             {sub.terms
               ? formatCycle(sub.terms)
-              : "Amount pending provider read"}
+              : sub.status === "ended" || !sub.rail_subscription_id
+                ? "—"
+                : "Amount pending provider read"}
           </p>
           <p className="text-xs [overflow-wrap:anywhere] text-muted-foreground">
             {railLabel(sub.rail)}
@@ -204,6 +206,8 @@ export function SubscriptionDetailPage() {
                   : "Its price"}
               </span>
             </span>
+          ) : sub.status === "ended" || !sub.rail_subscription_id ? (
+            <span className="text-muted-foreground">—</span>
           ) : (
             <span className="text-muted-foreground">Pending provider read</span>
           )}
@@ -250,7 +254,9 @@ export function SubscriptionDetailPage() {
                 Expires {formatCardExpiry(sub.card)}
               </span>
             </span>
-          ) : sub.collection_policy !== "engine" ? (
+          ) : sub.collection_policy !== "engine" &&
+            sub.status !== "ended" &&
+            Boolean(sub.rail_subscription_id) ? (
             <span className="text-muted-foreground">Pending provider read</span>
           ) : (
             "—"

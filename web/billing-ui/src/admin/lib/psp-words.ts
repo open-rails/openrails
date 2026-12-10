@@ -222,6 +222,24 @@ export function pspStatus(psp: PSP): {
   return { label: psp.status, tone: "muted" }
 }
 
+// builtInVaultStatus reports readiness of a direct-card PSP's built-in card
+// vault based on vault/payment credential readiness, never webhook state.
+export function builtInVaultStatus(psp: PSP): { label: string; tone: Tone } {
+  if (psp.archived || psp.status === "archived") {
+    return { label: "Archived", tone: "muted" }
+  }
+  if (psp.status === "credentials_rejected") {
+    return { label: "Credentials rejected", tone: "held" }
+  }
+  if (
+    psp.status === "not_configured" ||
+    missingPaymentCredentials(psp).length > 0
+  ) {
+    return { label: "Not configured", tone: "held" }
+  }
+  return { label: "Active", tone: "settled" }
+}
+
 export const toneClass: Record<Tone, string> = {
   settled: "bg-settled-surface text-settled",
   held: "bg-held-surface text-held",

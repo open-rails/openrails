@@ -27,9 +27,11 @@ type placementStubDB struct {
 	gen.DBTX
 	byRail         map[string]uuid.UUID
 	vaultCustomers map[string]uuid.UUID
+	emailCustomers map[string][]uuid.UUID
 	customerSubs   map[uuid.UUID][]gen.ListCustomerPSPSubscriptionsRow
 	queriedRailIDs []string
 	queriedVaults  []string
+	queriedEmails  []string
 	queriedCusts   []uuid.UUID
 }
 
@@ -53,6 +55,14 @@ func (db *placementStubDB) Query(_ context.Context, sql string, args ...any) (pg
 			if cid, ok := db.vaultCustomers[v]; ok {
 				rows = append(rows, []any{v, cid})
 			}
+		}
+		return &sliceRows{rows: rows}, nil
+	case strings.Contains(sql, "ListCustomersByEmail"):
+		email := strings.ToLower(strings.TrimSpace(args[1].(string)))
+		db.queriedEmails = append(db.queriedEmails, email)
+		var rows [][]any
+		for _, cid := range db.emailCustomers[email] {
+			rows = append(rows, []any{cid})
 		}
 		return &sliceRows{rows: rows}, nil
 	case strings.Contains(sql, "ListCustomerPSPSubscriptions"):
@@ -386,4 +396,150 @@ func TestPlaceNMIChargesRecurringOriginalTransactionIDAndRefunds(t *testing.T) {
 	require.Equal(t, "12829570369", refundCharge.txns[0].OriginalTransactionID)
 	require.Nil(t, unknown["12829570369"])
 	require.False(t, slices.Contains(stub.queriedRailIDs, "12829570369"), "refund original_transaction_id must never be queried as a rail_subscription_id")
+}
+
+func TestPlaceNMIChargesVaultlessEmailAttribution(t *testing.T) {
+	merchantID, pspID := uuid.New(), uuid.New()
+	custSpan, custNoSub, custAmbigA, custAmbigB, custUnlinked := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	subSpan := uuid.New()
+
+	started := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	day0At := started.Add(-10 * time.Minute)
+	at := day0At.Format(nmiint.QueryTimeFormat)
+
+	stub := &placementStubDB{
+		byRail:         map[string]uuid.UUID{},
+		vaultCustomers: map[string]uuid.UUID{},
+		emailCustomers: map[string][]uuid.UUID{
+			"alice@example.com":    {custSpan},
+			"oneoff@example.com":   {custNoSub},
+			"shared@example.com":   {custAmbigA, custAmbigB},
+			"unlinked@example.com": {custUnlinked},
+		},
+		customerSubs: map[uuid.UUID][]gen.ListCustomerPSPSubscriptionsRow{
+			custSpan: {
+				{
+					ID:                 subSpan,
+					CustomerID:         custSpan,
+					RailSubscriptionID: ptrStr("sched_span"),
+					Status:             string(models.StatusActive),
+					StartedAt:          ptrTime(started),
+					TermsAmount:        ptrInt64(23_000_000),
+					TermsCurrency:      ptrStr("USD"),
+					TermsCadenceHours:  ptrInt32(720),
+				},
+			},
+		},
+	}
+
+	makeRawCharge := func(raw nmiint.QueryTransaction) *nmiCharge {
+		require.NoError(t, qualifyNMITransaction(raw))
+		txns := normalizeNMITransaction(raw)
+		require.NotEmpty(t, txns)
+		return &nmiCharge{raw: raw, txns: txns}
+	}
+
+	// 1. Vaultless Day-0 sale matching unique email + spanning subscription.
+	day0Span := makeRawCharge(nmiint.QueryTransaction{
+		TransactionID: "tx_day0_span",
+		Email:         "  ALICE@Example.com ",
+		Condition:     "complete",
+		Currency:      "USD",
+		Actions: []nmiint.QueryAction{
+			{Amount: "23.00", ActionType: "sale", Date: at, Success: "1", Source: "api"},
+		},
+	})
+	// 2. Vaultless standalone purchase matching unique email with no subscription.
+	oneOff := makeRawCharge(nmiint.QueryTransaction{
+		TransactionID: "tx_oneoff",
+		Email:         "oneoff@example.com",
+		Condition:     "complete",
+		Currency:      "USD",
+		Actions: []nmiint.QueryAction{
+			{Amount: "9.99", ActionType: "sale", Date: at, Success: "1", Source: "api"},
+		},
+	})
+	// 3. Vaultless Day-0 decline on same unique email + spanning subscription.
+	day0Decline := makeRawCharge(nmiint.QueryTransaction{
+		TransactionID: "tx_day0_decl",
+		Email:         "alice@example.com",
+		Condition:     "failed",
+		Currency:      "USD",
+		Actions: []nmiint.QueryAction{
+			{Amount: "23.00", ActionType: "sale", Date: at, Success: "0", Source: "api", ResponseCode: "200"},
+		},
+	})
+	// 4. Ambiguous email (2 customers share email): must never guess.
+	ambig := makeRawCharge(nmiint.QueryTransaction{
+		TransactionID: "tx_ambig",
+		Email:         "shared@example.com",
+		Condition:     "complete",
+		Currency:      "USD",
+		Actions: []nmiint.QueryAction{
+			{Amount: "23.00", ActionType: "sale", Date: at, Success: "1", Source: "api"},
+		},
+	})
+	// 5. Unknown email: stays unplaced.
+	unknownEmail := makeRawCharge(nmiint.QueryTransaction{
+		TransactionID: "tx_unknown_email",
+		Email:         "nobody@example.com",
+		Condition:     "complete",
+		Currency:      "USD",
+		Actions: []nmiint.QueryAction{
+			{Amount: "23.00", ActionType: "sale", Date: at, Success: "1", Source: "api"},
+		},
+	})
+	// 6. Charge WITH an unlinked vault must NOT fall back to email (preserves CustomerUnlinked orphan flow).
+	unlinkedVault := makeRawCharge(nmiint.QueryTransaction{
+		TransactionID: "tx_unlinked_vault",
+		CustomerID:    "vault_missing",
+		Email:         "unlinked@example.com",
+		Condition:     "complete",
+		Currency:      "USD",
+		Actions: []nmiint.QueryAction{
+			{Amount: "23.00", ActionType: "sale", Date: at, Success: "1", Source: "api"},
+		},
+	})
+
+	byID := map[string]*nmiCharge{
+		"tx_day0_span":      day0Span,
+		"tx_oneoff":         oneOff,
+		"tx_day0_decl":      day0Decline,
+		"tx_ambig":          ambig,
+		"tx_unknown_email":  unknownEmail,
+		"tx_unlinked_vault": unlinkedVault,
+	}
+	order := []string{"tx_day0_span", "tx_oneoff", "tx_day0_decl", "tx_ambig", "tx_unknown_email", "tx_unlinked_vault"}
+
+	client, tr := newZeroCallNMIClient(t)
+	_, _, err := placeNMICharges(t.Context(), gen.New(stub), client, merchantID, pspID, byID, order)
+	require.NoError(t, err)
+	require.Zero(t, tr.calls.Load())
+
+	require.Equal(t, custSpan, day0Span.customer)
+	require.Equal(t, subSpan, day0Span.sub)
+
+	require.Equal(t, custSpan, day0Decline.customer)
+	require.Equal(t, subSpan, day0Decline.sub)
+
+	require.Equal(t, custNoSub, oneOff.customer)
+	require.Equal(t, uuid.Nil, oneOff.sub)
+
+	require.Equal(t, uuid.Nil, ambig.customer)
+	require.Equal(t, uuid.Nil, ambig.sub)
+
+	require.Equal(t, uuid.Nil, unknownEmail.customer)
+	require.Equal(t, uuid.Nil, unknownEmail.sub)
+
+	require.Equal(t, uuid.Nil, unlinkedVault.customer)
+	require.Equal(t, uuid.Nil, unlinkedVault.sub)
+	require.False(t, slices.Contains(stub.queriedEmails, "unlinked@example.com"))
+	// alice@example.com was deduplicated across tx_day0_span and tx_day0_decl.
+	aliceQueries := 0
+	for _, e := range stub.queriedEmails {
+		if e == "alice@example.com" {
+			aliceQueries++
+		}
+	}
+	require.Equal(t, 1, aliceQueries)
 }

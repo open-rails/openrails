@@ -100,8 +100,33 @@ func TestProviderReadProgressSinglePassParity(t *testing.T) {
 		import2 = import1
 
 		objA1, objA2, objA3, objA4, objA5 := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+		objAEndedUnlinked := uuid.New()
+		objAEndedQueued := uuid.New()
 		objB1, objB2 := uuid.New(), uuid.New()
 		objExcluded := uuid.New()
+
+		// Ended unlinked subscription without any queued psp_reads row must be
+		// excluded from waiting; one with a queued resolve_schedule read stays waiting.
+		for _, spec := range []struct {
+			id     uuid.UUID
+			queued bool
+		}{
+			{objAEndedUnlinked, false},
+			{objAEndedQueued, true},
+		} {
+			_, err = tx.Exec(ctx,
+				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, product_id, status, cancel_type, ended_at, rail, collection_policy, card_subscription, customer_id, psp_id)
+				 VALUES ($1, $2, $3, 'ended', 'unknown', now() - interval '30 days', 'nmi', 'nmi_schedule', false, $4, $5)`,
+				mid.UUID(), spec.id, prodID, custID, pspA)
+			require.NoError(t, err)
+			if spec.queued {
+				_, err = tx.Exec(ctx,
+					`INSERT INTO `+schema+`.psp_reads (merchant_id, subscription_id, psp_id, reasons, due_at)
+					 VALUES ($1, $2, $3, '{resolve_schedule}', now())`,
+					mid.UUID(), spec.id, pspA)
+				require.NoError(t, err)
+			}
+		}
 
 		type rec struct {
 			impID    uuid.UUID
@@ -116,11 +141,13 @@ func TestProviderReadProgressSinglePassParity(t *testing.T) {
 		}
 		reasonText := "unmapped plan"
 		records := []rec{
-			// pspA waiting: objA1 (duplicated across awaiting_schedule and awaiting_read -> 1 distinct), objA2 (awaiting_read) => 2 waiting
+			// pspA waiting: objA1 (duplicated across awaiting_schedule and awaiting_read -> 1 distinct), objA2 (awaiting_read), objAEndedQueued (ended unlinked WITH queued resolve_schedule) => 3 waiting; objAEndedUnlinked (ended unlinked without queued read) is excluded!
 			{import1, pspA, "subscription", "a1-sched", &objA1, &custID, "awaiting_schedule", nil, "30 minutes"},
 			{import2, pspA, "subscription", "a1-read", &objA1, &custID, "awaiting_read", nil, "20 minutes"},
 			{import1, pspA, "subscription", "a2-wait", &objA2, &custID, "awaiting_read", nil, "10 minutes"},
-			// pspA done: objA3 (read recent + read old -> 1 done, 1 done_recently), objA4 (unresolved old -> 1 done, 0 recent), objA5 (unresolved recent -> 1 done, 1 recent) => 3 done, 2 recent
+			{import1, pspA, "subscription", "a-ended-unlinked-sched", &objAEndedUnlinked, &custID, "awaiting_schedule", nil, "10 minutes"},
+			{import1, pspA, "subscription", "a-ended-queued-sched", &objAEndedQueued, &custID, "awaiting_schedule", nil, "10 minutes"},
+			// pspA done: objA3 (read recent + read old -> 1 done, 1 done_recently); objA4 & objA5 (unresolved -> NOT counted as read!) => 1 done, 1 recent
 			{import1, pspA, "subscription", "a3-recent", &objA3, &custID, "read", nil, "15 minutes"},
 			{import2, pspA, "subscription", "a3-old", &objA3, &custID, "read", nil, "3 hours"},
 			{import1, pspA, "subscription", "a4-old-unres", &objA4, &custID, "unresolved", &reasonText, "2 hours"},
@@ -172,15 +199,18 @@ func TestProviderReadProgressSinglePassParity(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, got, 3)
 
-		// Compare directly against the original 3-correlated-subquery SQL to verify 100% parity.
+		// Compare directly against the correlated-subquery reference SQL to verify 100% parity.
 		refRows, err := tx.Query(ctx, `
 			SELECT p.id AS psp_id,
+			    (SELECT count(DISTINCT r.object_id) FROM `+schema+`.import_records r
+			        LEFT JOIN `+schema+`.subscriptions s ON s.merchant_id = r.merchant_id AND s.id = r.object_id
+			        WHERE r.merchant_id = p.merchant_id AND r.psp_id = p.id
+			        AND r.kind = 'subscription' AND r.state IN ('awaiting_schedule', 'awaiting_read')
+			        AND NOT (s.id IS NOT NULL AND (s.deleted_at IS NOT NULL OR (s.status = 'ended' AND s.rail_subscription_id IS NULL AND (r.state = 'awaiting_read' OR NOT EXISTS (SELECT 1 FROM `+schema+`.psp_reads pr WHERE pr.merchant_id = r.merchant_id AND pr.subscription_id = r.object_id))))))::bigint AS waiting,
 			    (SELECT count(DISTINCT r.object_id) FROM `+schema+`.import_records r WHERE r.merchant_id = p.merchant_id AND r.psp_id = p.id
-			        AND r.kind = 'subscription' AND r.state IN ('awaiting_schedule', 'awaiting_read'))::bigint AS waiting,
+			        AND r.kind = 'subscription' AND r.state = 'read')::bigint AS done,
 			    (SELECT count(DISTINCT r.object_id) FROM `+schema+`.import_records r WHERE r.merchant_id = p.merchant_id AND r.psp_id = p.id
-			        AND r.kind = 'subscription' AND r.state IN ('read', 'unresolved'))::bigint AS done,
-			    (SELECT count(DISTINCT r.object_id) FROM `+schema+`.import_records r WHERE r.merchant_id = p.merchant_id AND r.psp_id = p.id
-			        AND r.kind = 'subscription' AND r.state IN ('read', 'unresolved') AND r.updated_at >= now() - interval '1 hour')::bigint AS done_recently,
+			        AND r.kind = 'subscription' AND r.state = 'read' AND r.updated_at >= now() - interval '1 hour')::bigint AS done_recently,
 			    (SELECT count(*) FROM `+schema+`.psp_reads q WHERE q.merchant_id = p.merchant_id AND q.psp_id = p.id)::bigint AS queued
 			FROM `+schema+`.psps p
 			WHERE p.merchant_id = $1 AND p.id = ANY($2::uuid[])
@@ -194,13 +224,13 @@ func TestProviderReadProgressSinglePassParity(t *testing.T) {
 			wantRef = append(wantRef, row)
 		}
 		require.NoError(t, refRows.Err())
-		require.Equal(t, wantRef, got, "single-pass CTE must match 3-subquery baseline identically")
+		require.Equal(t, wantRef, got, "single-pass CTE must match reference baseline identically")
 
 		byPSP := map[uuid.UUID]gen.ProviderReadProgressRow{}
 		for _, row := range got {
 			byPSP[row.PspID] = row
 		}
-		require.Equal(t, gen.ProviderReadProgressRow{PspID: pspA, Waiting: 2, Done: 3, DoneRecently: 2, Queued: 3}, byPSP[pspA])
+		require.Equal(t, gen.ProviderReadProgressRow{PspID: pspA, Waiting: 3, Done: 1, DoneRecently: 1, Queued: 4}, byPSP[pspA])
 		require.Equal(t, gen.ProviderReadProgressRow{PspID: pspB, Waiting: 1, Done: 2, DoneRecently: 1, Queued: 1}, byPSP[pspB])
 		require.Equal(t, gen.ProviderReadProgressRow{PspID: pspEmpty, Waiting: 0, Done: 0, DoneRecently: 0, Queued: 0}, byPSP[pspEmpty])
 		return nil

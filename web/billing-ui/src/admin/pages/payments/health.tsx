@@ -7,6 +7,7 @@ import * as React from "react"
 import { Link, useSearchParams } from "#orba/router"
 import { useQuery } from "@tanstack/react-query"
 
+import { Badge } from "#orba/components/ui/badge"
 import {
   Card,
   CardContent,
@@ -37,7 +38,11 @@ import type {
 
 import { cn } from "#orba/lib/utils"
 import { formatMeasure } from "#orba/pages/dashboard/lib"
-import { ProgramsView } from "#orba/pages/dashboard/programs"
+import {
+  isDisputeStandingUnmonitored,
+  ProgramsView,
+  unmonitoredReason,
+} from "#orba/pages/dashboard/programs"
 import { WidgetVizView } from "#orba/pages/dashboard/widget-viz"
 
 import {
@@ -277,9 +282,38 @@ function DunningRecoveryKPIs({ scope }: { scope: Scope }) {
 }
 
 function TileCard({ tile, scope }: { tile: Tile; scope: Scope }) {
-  const metrics = useAdminServices().adminQueries.widgetMetrics
+  const { adminQueries } = useAdminServices()
+  const metrics = adminQueries.widgetMetrics
 
   const { data, isPending } = useQuery(metrics(tile.query(scope)))
+  const isVamp = tile.measure === "vamp_ratio"
+  const programs = useQuery({
+    ...adminQueries.disputePrograms(),
+    enabled: isVamp,
+    meta: undefined,
+  })
+  const vampStandings = isVamp
+    ? (programs.data?.data ?? []).filter(
+        (s) =>
+          s.program === "visa_vamp" &&
+          (!scope.psp || s.psp_id === scope.psp.id)
+      )
+    : []
+  const vampUnmonitoredList = vampStandings.filter(
+    isDisputeStandingUnmonitored
+  )
+  const vampTripped = vampStandings.some((s) => s.level !== "none")
+  const vampUnmonitored =
+    isVamp &&
+    !vampTripped &&
+    vampStandings.length > 0 &&
+    vampUnmonitoredList.length > 0
+  const vampUnmonitoredHint = vampUnmonitored
+    ? vampUnmonitoredList.length === vampStandings.length
+      ? unmonitoredReason(vampUnmonitoredList[0])
+      : "Dispute feed off on some PSPs"
+    : undefined
+
   const value = tileValue(data, tile)
   const numeric =
     value && value.value !== null ? Number(value.value) : Number.NaN
@@ -294,7 +328,8 @@ function TileCard({ tile, scope }: { tile: Tile; scope: Scope }) {
         "h-full gap-2",
         tile.list && "transition-colors hover:bg-muted/40",
         nonZeroAlert === "error" && "border-failed/40 bg-failed-surface/30",
-        nonZeroAlert === "warn" && "border-held/40 bg-held-surface/20"
+        nonZeroAlert === "warn" && "border-held/40 bg-held-surface/20",
+        vampUnmonitored && "border-amber-500/40 bg-amber-500/5"
       )}
     >
       <CardHeader>
@@ -307,15 +342,26 @@ function TileCard({ tile, scope }: { tile: Tile; scope: Scope }) {
           <Skeleton className="h-8 w-20" />
         ) : (
           <>
-            <span
-              className={cn(
-                "text-2xl font-semibold tabular-nums",
-                nonZeroAlert === "error" && "text-failed",
-                nonZeroAlert === "warn" && "text-held"
-              )}
-            >
-              {formatMeasure(value.value, value.unit, value.currency)}
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className={cn(
+                  "text-2xl font-semibold tabular-nums",
+                  nonZeroAlert === "error" && "text-failed",
+                  nonZeroAlert === "warn" && "text-held"
+                )}
+              >
+                {formatMeasure(value.value, value.unit, value.currency)}
+              </span>
+              {vampUnmonitored ? (
+                <Badge
+                  variant="outline"
+                  data-dispute-unmonitored="true"
+                  className="border-amber-500/40 bg-amber-500/10 text-[11px] text-amber-700 dark:text-amber-400"
+                >
+                  Unmonitored
+                </Badge>
+              ) : null}
+            </div>
             {value.extraCurrencies && value.extraCurrencies.length > 0 && (
               <span className="text-xs text-muted-foreground tabular-nums">
                 {value.extraCurrencies
@@ -325,18 +371,24 @@ function TileCard({ tile, scope }: { tile: Tile; scope: Scope }) {
                   .join(" · ")}
               </span>
             )}
-            <span
-              className={cn(
-                "text-xs",
-                value.change === null || value.change === 0
-                  ? "text-muted-foreground"
-                  : value.worse
-                    ? "text-failed"
-                    : "text-settled"
-              )}
-            >
-              {formatChange(value)}
-            </span>
+            {vampUnmonitored ? (
+              <span className="text-xs text-muted-foreground">
+                {vampUnmonitoredHint}
+              </span>
+            ) : (
+              <span
+                className={cn(
+                  "text-xs",
+                  value.change === null || value.change === 0
+                    ? "text-muted-foreground"
+                    : value.worse
+                      ? "text-failed"
+                      : "text-settled"
+                )}
+              >
+                {formatChange(value)}
+              </span>
+            )}
             {tile.note && (
               <span className="text-[11px] text-muted-foreground">
                 {tile.note}

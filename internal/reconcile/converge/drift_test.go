@@ -275,4 +275,72 @@ func TestMirrorDriftFindingBuilders(t *testing.T) {
 		require.Equal(t, billing.CustomerID(custID).String(), params["customer_id"])
 		require.Equal(t, billing.ProductID(prodID).String(), params["product_id"])
 	})
+
+	t.Run("filterProviderEndedFindings skips paused schedules and keeps absent or canceled", func(t *testing.T) {
+		subPaused, subAbsent, subCanceled := uuid.New(), uuid.New(), uuid.New()
+		findings := filterProviderEndedFindings([]reconcile.ProviderEndedDrift{
+			{
+				SubscriptionID:     subPaused,
+				CustomerID:         custID,
+				ProductID:          prodID,
+				ProductKey:         "pro",
+				PSPID:              pspID,
+				Rail:               "nmi",
+				RailSubscriptionID: "nmi-paused-1",
+				LocalStatus:        "active",
+				HasActiveAccess:    true,
+				ProviderStatus:     reconcile.ProviderSchedulePaused,
+				ProviderObservedAt: now,
+			},
+			{
+				SubscriptionID:     subAbsent,
+				CustomerID:         custID,
+				ProductID:          prodID,
+				ProductKey:         "pro",
+				PSPID:              pspID,
+				Rail:               "nmi",
+				RailSubscriptionID: "nmi-absent-1",
+				LocalStatus:        "active",
+				HasActiveAccess:    true,
+				ProviderStatus:     reconcile.ProviderScheduleAbsent,
+				ProviderObservedAt: now,
+			},
+			{
+				SubscriptionID:     subCanceled,
+				CustomerID:         custID,
+				ProductID:          prodID,
+				ProductKey:         "pro",
+				PSPID:              pspID,
+				Rail:               "nmi",
+				RailSubscriptionID: "nmi-canceled-1",
+				LocalStatus:        "active",
+				HasActiveAccess:    true,
+				ProviderStatus:     reconcile.ProviderScheduleCanceled,
+				ProviderObservedAt: now,
+			},
+		})
+		require.Len(t, findings, 2)
+		require.Equal(t, "subscription:"+subAbsent.String(), findings[0].SubjectKey)
+		require.Equal(t, "subscription:"+subCanceled.String(), findings[1].SubjectKey)
+	})
+
+	t.Run("soloPaidPeriodStillLive requires the post-cancel charge cycle to still cover now", func(t *testing.T) {
+		monthly := int64(30 * 24)
+		recent := driftScheduleCandidate{
+			HasRecentCharge: true,
+			LatestChargedAt: now.Add(-10 * 24 * time.Hour),
+			CadenceHours:    monthly,
+		}
+		require.True(t, soloPaidPeriodStillLive(recent, now))
+
+		expired := driftScheduleCandidate{
+			HasRecentCharge: true,
+			LatestChargedAt: now.Add(-45 * 24 * time.Hour),
+			CadenceHours:    monthly,
+		}
+		require.False(t, soloPaidPeriodStillLive(expired, now))
+
+		noCharge := driftScheduleCandidate{HasRecentCharge: false, CadenceHours: monthly}
+		require.False(t, soloPaidPeriodStillLive(noCharge, now))
+	})
 }

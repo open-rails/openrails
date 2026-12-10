@@ -196,3 +196,50 @@ func TestCycleDueForAttemptDailyPlanAcrossRetention(t *testing.T) {
 	got := cycleDueForAttempt(anchor, want.Add(2*time.Hour), 24, 0)
 	require.True(t, got.Equal(want), "daily cycle 400 days back=%s want=%s", got, want)
 }
+
+func TestSelectAndResolveScheduleAttemptsSymmetryAndPaymentLink(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	anchor := now.Add(-30 * 24 * time.Hour)
+	placedInv := uuid.New()
+	placedPay := uuid.New()
+	existingPay := uuid.New()
+
+	txns := []RemoteTransaction{
+		// Placed cycle renewal with HistoricalRenewalPayment links payment_id.
+		{TransactionID: "placed_with_pay", Type: TransactionTypeSale, Success: true, OccurredAt: anchor.Add(time.Hour),
+			PlacedInvoice: &placedInv, HistoricalRenewalPayment: &placedPay,
+			ObservedBill: &observed.Bill{Kind: "renewal", PeriodStart: anchor, PeriodEnd: now}},
+		// Already-recorded historical renewal (payment without invoice) must still be admitted.
+		{TransactionID: "existing_pay_only", Type: TransactionTypeSale, Success: true, OccurredAt: anchor.Add(2 * time.Hour),
+			HistoricalRenewalPayment: &existingPay},
+		// Observed renewal bill without PlacedInvoice (e.g. SourceUnpricedRenewal) must not be dropped.
+		{TransactionID: "unpriced_renewal", Type: TransactionTypeSale, Success: true, OccurredAt: anchor.Add(3 * time.Hour),
+			ObservedBill: &observed.Bill{Kind: "renewal", PeriodStart: anchor, PeriodEnd: now}},
+		// Decline on same ended subscription.
+		{TransactionID: "ended_decline", Type: TransactionTypeSale, Success: false, OccurredAt: anchor.Add(4 * time.Hour)},
+	}
+
+	got, needAnchor := selectScheduleAttempts(txns, false, time.Time{})
+	require.True(t, needAnchor)
+	ids := make([]string, len(got))
+	for i, c := range got {
+		ids[i] = c.TransactionID
+	}
+	require.Equal(t, []string{"placed_with_pay", "existing_pay_only", "unpriced_renewal", "ended_decline"}, ids)
+
+	_, inv0, pay0, placed0, _ := resolveAttemptRenewal(got[0], false, time.Time{}, anchor, 720, 0)
+	require.True(t, placed0)
+	require.NotNil(t, inv0)
+	require.Equal(t, placedInv, *inv0)
+	require.NotNil(t, pay0)
+	require.Equal(t, placedPay, *pay0)
+
+	_, inv1, pay1, _, hist1 := resolveAttemptRenewal(got[1], false, time.Time{}, anchor, 720, 0)
+	require.True(t, hist1)
+	require.Nil(t, inv1)
+	require.NotNil(t, pay1)
+	require.Equal(t, existingPay, *pay1)
+
+	_, _, _, _, hist2 := resolveAttemptRenewal(got[2], false, time.Time{}, anchor, 720, 0)
+	require.True(t, hist2)
+}

@@ -1,0 +1,149 @@
+-- name: SummarizeExpiringCards :many
+-- Active and past_due non-canceling subscriptions whose effective saved card is
+-- already expired or expires within 60 days, grouped by expiry window and
+-- currency.
+SELECT w.expiry_window::text AS expiry_window,
+       terms.currency,
+       count(*)::int AS subscription_count,
+       COALESCE(sum(mrr.monthly_mrr), 0)::bigint AS monthly_mrr
+FROM billing.subscriptions s
+JOIN billing.customers cu ON cu.merchant_id = s.merchant_id AND cu.id = s.customer_id
+JOIN billing.payment_methods pm
+  ON pm.merchant_id = s.merchant_id
+ AND pm.id = COALESCE(s.payment_method_id, CASE WHEN s.card_subscription THEN cu.default_payment_method_id END)
+LEFT JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
+CROSS JOIN LATERAL (
+    SELECT (make_date(pm.card_exp_year::int, pm.card_exp_month::int, 1) + interval '1 month') AT TIME ZONE 'UTC' AS card_expires_at
+) exp
+CROSS JOIN LATERAL (
+    SELECT CASE
+               WHEN exp.card_expires_at <= sqlc.arg(now)::timestamptz THEN 'expired'
+               WHEN exp.card_expires_at <= (date_trunc('month', sqlc.arg(now)::timestamptz AT TIME ZONE 'UTC') + interval '1 month') AT TIME ZONE 'UTC' THEN 'this_month'
+               ELSE 'next_60_days'
+           END AS expiry_window
+) w
+CROSS JOIN LATERAL (
+    SELECT (s.terms_price_id IS NOT NULL AND s.terms_price_id = s.price_id AND s.terms_amount IS NOT NULL AND s.terms_currency IS NOT NULL) AS use_terms,
+           GREATEST(COALESCE(s.quantity, 1), 1)::numeric AS seats
+) m_sel
+CROSS JOIN LATERAL (
+    SELECT CASE WHEN m_sel.use_terms THEN s.terms_currency ELSE pr.currency END AS currency,
+           CASE WHEN m_sel.use_terms THEN s.terms_amount::numeric ELSE COALESCE(pr.amount, 0)::numeric * m_sel.seats END AS cycle_amount,
+           CASE WHEN m_sel.use_terms THEN COALESCE(s.terms_cadence_months, 0)
+                WHEN pr.provider_snapshot ? 'provider_billing_interval_months' THEN substring(pr.provider_snapshot->>'provider_billing_interval_months' FROM '^[0-9]{1,4}$')::integer
+                ELSE COALESCE(pr.billing_interval_months, 0) END AS raw_months,
+           CASE WHEN m_sel.use_terms THEN COALESCE(s.terms_cadence_hours, 0)
+                WHEN pr.provider_snapshot ? 'provider_billing_interval_hours' THEN substring(pr.provider_snapshot->>'provider_billing_interval_hours' FROM '^[0-9]{1,9}$')::integer
+                ELSE COALESCE(pr.billing_interval_hours, 0) END AS raw_hours
+) terms
+CROSS JOIN LATERAL (
+    SELECT COALESCE(NULLIF(terms.raw_months, 0),
+                    CASE terms.raw_hours WHEN 720 THEN 1 WHEN 2160 THEN 3 WHEN 4320 THEN 6 WHEN 8760 THEN 12 END) AS months,
+           terms.raw_hours AS hours
+) cy
+CROSS JOIN LATERAL (
+    SELECT least(round(
+        CASE
+            WHEN cy.months > 0 THEN terms.cycle_amount / cy.months
+            WHEN cy.hours = 168 THEN terms.cycle_amount * 52 / 12
+            WHEN cy.hours > 0 THEN terms.cycle_amount * 730.485 / cy.hours
+            ELSE 0
+        END
+    ), 1000000000000000)::bigint AS monthly_mrr
+) mrr
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND s.deleted_at IS NULL
+  AND s.status IN ('active', 'past_due')
+  AND NOT s.cancel_at_period_end
+  AND pm.status NOT IN ('requires_action', 'removed', 'replaced')
+  AND pm.card_exp_month IS NOT NULL
+  AND pm.card_exp_year IS NOT NULL
+  AND exp.card_expires_at <= sqlc.arg(now)::timestamptz + interval '60 days'
+GROUP BY w.expiry_window, terms.currency
+ORDER BY w.expiry_window, terms.currency NULLS LAST;
+
+-- name: ListExpiringCards :many
+-- Active and past_due non-canceling subscriptions whose effective saved card is
+-- already expired or expires within 60 days, ordered earliest expiry first.
+SELECT s.id AS subscription_id,
+       s.customer_id,
+       s.status,
+       p.id AS product_id,
+       p.display_name AS product_name,
+       terms.currency,
+       CASE WHEN terms.currency IS NOT NULL THEN mrr.monthly_mrr END AS monthly_mrr,
+       pm.card_brand,
+       pm.card_last4,
+       pm.card_exp_month,
+       pm.card_exp_year,
+       w.expiry_window::text AS expiry_window,
+       s.current_period_ends_at AS next_billing_at
+FROM billing.subscriptions s
+JOIN billing.customers cu ON cu.merchant_id = s.merchant_id AND cu.id = s.customer_id
+JOIN billing.products p ON p.merchant_id = s.merchant_id AND p.id = s.product_id
+JOIN billing.payment_methods pm
+  ON pm.merchant_id = s.merchant_id
+ AND pm.id = COALESCE(s.payment_method_id, CASE WHEN s.card_subscription THEN cu.default_payment_method_id END)
+LEFT JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
+CROSS JOIN LATERAL (
+    SELECT (make_date(pm.card_exp_year::int, pm.card_exp_month::int, 1) + interval '1 month') AT TIME ZONE 'UTC' AS card_expires_at
+) exp
+CROSS JOIN LATERAL (
+    SELECT CASE
+               WHEN exp.card_expires_at <= sqlc.arg(now)::timestamptz THEN 'expired'
+               WHEN exp.card_expires_at <= (date_trunc('month', sqlc.arg(now)::timestamptz AT TIME ZONE 'UTC') + interval '1 month') AT TIME ZONE 'UTC' THEN 'this_month'
+               ELSE 'next_60_days'
+           END AS expiry_window
+) w
+CROSS JOIN LATERAL (
+    SELECT (s.terms_price_id IS NOT NULL AND s.terms_price_id = s.price_id AND s.terms_amount IS NOT NULL AND s.terms_currency IS NOT NULL) AS use_terms,
+           GREATEST(COALESCE(s.quantity, 1), 1)::numeric AS seats
+) m_sel
+CROSS JOIN LATERAL (
+    SELECT CASE WHEN m_sel.use_terms THEN s.terms_currency ELSE pr.currency END AS currency,
+           CASE WHEN m_sel.use_terms THEN s.terms_amount::numeric ELSE COALESCE(pr.amount, 0)::numeric * m_sel.seats END AS cycle_amount,
+           CASE WHEN m_sel.use_terms THEN COALESCE(s.terms_cadence_months, 0)
+                WHEN pr.provider_snapshot ? 'provider_billing_interval_months' THEN substring(pr.provider_snapshot->>'provider_billing_interval_months' FROM '^[0-9]{1,4}$')::integer
+                ELSE COALESCE(pr.billing_interval_months, 0) END AS raw_months,
+           CASE WHEN m_sel.use_terms THEN COALESCE(s.terms_cadence_hours, 0)
+                WHEN pr.provider_snapshot ? 'provider_billing_interval_hours' THEN substring(pr.provider_snapshot->>'provider_billing_interval_hours' FROM '^[0-9]{1,9}$')::integer
+                ELSE COALESCE(pr.billing_interval_hours, 0) END AS raw_hours
+) terms
+CROSS JOIN LATERAL (
+    SELECT COALESCE(NULLIF(terms.raw_months, 0),
+                    CASE terms.raw_hours WHEN 720 THEN 1 WHEN 2160 THEN 3 WHEN 4320 THEN 6 WHEN 8760 THEN 12 END) AS months,
+           terms.raw_hours AS hours
+) cy
+CROSS JOIN LATERAL (
+    SELECT least(round(
+        CASE
+            WHEN cy.months > 0 THEN terms.cycle_amount / cy.months
+            WHEN cy.hours = 168 THEN terms.cycle_amount * 52 / 12
+            WHEN cy.hours > 0 THEN terms.cycle_amount * 730.485 / cy.hours
+            ELSE 0
+        END
+    ), 1000000000000000)::bigint AS monthly_mrr
+) mrr
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND s.deleted_at IS NULL
+  AND s.status IN ('active', 'past_due')
+  AND NOT s.cancel_at_period_end
+  AND pm.status NOT IN ('requires_action', 'removed', 'replaced')
+  AND pm.card_exp_month IS NOT NULL
+  AND pm.card_exp_year IS NOT NULL
+  AND exp.card_expires_at <= sqlc.arg(now)::timestamptz + interval '60 days'
+  AND (
+      sqlc.narg(expiry_window)::text IS NULL
+      OR (sqlc.narg(expiry_window)::text = 'expiring_soon' AND w.expiry_window IN ('this_month', 'next_60_days'))
+      OR w.expiry_window = sqlc.narg(expiry_window)::text
+  )
+  AND (
+      sqlc.narg(after_exp_year)::smallint IS NULL
+      OR (pm.card_exp_year, pm.card_exp_month, s.id) > (
+          sqlc.narg(after_exp_year)::smallint,
+          sqlc.narg(after_exp_month)::smallint,
+          sqlc.narg(after_id)::uuid
+      )
+  )
+ORDER BY pm.card_exp_year ASC, pm.card_exp_month ASC, s.id ASC
+LIMIT sqlc.arg(row_limit)::int;

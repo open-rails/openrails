@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -44,8 +45,22 @@ func PlaceOrphans(ctx context.Context, d *db.DB) error {
 			err = d.MerchantTx(merchant.WithID(ctx, billing.MerchantID(f.MerchantID)), func(ctx context.Context, tx pgx.Tx) error {
 				q := d.NewWithPgxTx(tx).Gen(ctx)
 				in, err := InForce(ctx, q, f.MerchantID, cause)
-				if err != nil || in {
+				if err != nil {
 					return err
+				}
+				if in && cause.Kind() == KindCustomerUnlinked {
+					if psp, ok := cause.PSP(); ok {
+						linked, lerr := linkCustomerFromProviderSchedules(ctx, tx, q, f.MerchantID, psp, cause.Ref())
+						if lerr != nil {
+							return lerr
+						}
+						if linked {
+							in = false
+						}
+					}
+				}
+				if in {
+					return nil
 				}
 				return ReleaseOrphans(ctx, q, f.MerchantID, cause)
 			})
@@ -162,6 +177,62 @@ const (
 	incidentsPage  = 200
 	pruneItemsPage = 500
 )
+
+// linkCustomerFromProviderSchedules resolves an unlinked provider customer
+// reference (e.g. an NMI vault) when billing.provider_schedules.remote_customer_ref
+// uniquely maps via billing.subscriptions to a single non-deleted customer_id.
+// When found, it claims billing.psp_customers so the cause clears and
+// OrphanPlaceWorker places the kept facts onto that customer.
+func linkCustomerFromProviderSchedules(ctx context.Context, tx pgx.Tx, q *gen.Queries, merchantID, pspID uuid.UUID, ref string) (bool, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT s.customer_id, now()
+		FROM billing.provider_schedules ps
+		JOIN billing.subscriptions s
+		  ON s.merchant_id = ps.merchant_id
+		 AND s.psp_id = ps.psp_id
+		 AND s.rail_subscription_key = ps.rail_subscription_key
+		WHERE ps.merchant_id = $1::uuid
+		  AND ps.psp_id = $2::uuid
+		  AND ps.remote_customer_ref = $3::text
+		  AND s.deleted_at IS NULL
+		GROUP BY s.customer_id
+		LIMIT 2`, merchantID, pspID, ref)
+	if err != nil {
+		return false, fmt.Errorf("lookup provider schedule customer for %s: %w", ref, err)
+	}
+	var customerID uuid.UUID
+	var at time.Time
+	count := 0
+	for rows.Next() {
+		var cid uuid.UUID
+		var ts time.Time
+		if err := rows.Scan(&cid, &ts); err != nil {
+			rows.Close()
+			return false, fmt.Errorf("scan provider schedule customer for %s: %w", ref, err)
+		}
+		customerID = cid
+		at = ts.UTC()
+		count++
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return false, fmt.Errorf("iterate provider schedule customer for %s: %w", ref, err)
+	}
+	if count != 1 {
+		return false, nil
+	}
+	claimed, err := q.ClaimPSPCustomer(ctx, gen.ClaimPSPCustomerParams{
+		MerchantID:        merchantID,
+		CustomerID:        customerID,
+		PspID:             pspID,
+		RemoteCustomerRef: ref,
+		At:                at,
+	})
+	if err != nil {
+		return false, fmt.Errorf("claim psp customer %s -> %s: %w", ref, customerID, err)
+	}
+	return claimed > 0, nil
+}
 
 // InForce reports whether cause still keeps the merchant's orphans unplaced,
 // read where its truth lives.

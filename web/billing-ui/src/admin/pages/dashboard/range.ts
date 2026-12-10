@@ -160,6 +160,34 @@ export function splitDashboardWidgets(widgets: Widget[]): {
   return { historical, forecast, forecastHeading }
 }
 
+// splitDashboardSections further divides historical widgets around the forecast
+// section based on grid Y position: leading widgets (Overview KPIs at the top)
+// render above Forecast, while trailing widgets (charts, Retention, Plans,
+// Payment health) render below Forecast. When Forecast starts at the top (e.g.
+// saved legacy layouts), leading is empty and all historical widgets trail.
+export function splitDashboardSections(widgets: Widget[]): {
+  leading: Widget[]
+  forecast: Widget[]
+  forecastHeading: Widget | null
+  trailing: Widget[]
+} {
+  const { historical, forecast, forecastHeading } =
+    splitDashboardWidgets(widgets)
+  if (forecast.length === 0) {
+    return { leading: [], forecast, forecastHeading, trailing: historical }
+  }
+  const forecastTopY = forecastHeading
+    ? forecastHeading.grid.y
+    : forecast.reduce((min, w) => Math.min(min, w.grid.y), Infinity)
+  const leading: Widget[] = []
+  const trailing: Widget[] = []
+  for (const w of historical) {
+    if (w.grid.y < forecastTopY) leading.push(w)
+    else trailing.push(w)
+  }
+  return { leading, forecast, forecastHeading, trailing }
+}
+
 export interface CalendarRange {
   from: string
   to: string

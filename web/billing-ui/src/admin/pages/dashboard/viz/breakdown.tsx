@@ -47,6 +47,7 @@ import {
   seriesColor,
   unnamed,
   useDimLabel,
+  usePlanLabels,
   usePSPKeys,
 } from "./shared"
 
@@ -98,7 +99,13 @@ export function DonutViz({
   const idx = indexColumns(columns)
   const primary = idx.measures[0]
   const pspKey = usePSPKeys(idx.dims.some((d) => d.name === "psp"))
-  const label = useDimLabel(products, pspKey)
+  const planLabel = usePlanLabels(
+    idx.dims.some(
+      (d) =>
+        d.name === "plan" || d.name === "from_plan" || d.name === "to_plan"
+    )
+  )
+  const label = useDimLabel(products, pspKey, planLabel)
   const groups = React.useMemo(() => {
     const split = perProductSplit(columns, registry)
     const slices = donutSlices(
@@ -241,6 +248,13 @@ export function TableViz({
 }) {
   const units = useUnits()
   const pspKey = usePSPKeys(result.columns.some((c) => c.name === "psp"))
+  const planLabel = usePlanLabels(
+    result.columns.some(
+      (c) =>
+        c.name === "plan" || c.name === "from_plan" || c.name === "to_plan"
+    )
+  )
+  const dimLabel = useDimLabel(products, pspKey, planLabel)
   const idx = indexColumns(result.columns)
   if (result.rows.length === 0) return <Empty label="No data in range" />
   return (
@@ -280,6 +294,13 @@ export function TableViz({
                   rendered = pspKey(String(cell))
                 else if (isProductDim(c.name) && cell)
                   rendered = productName(products, cell)
+                else if (
+                  (c.name === "plan" ||
+                    c.name === "from_plan" ||
+                    c.name === "to_plan") &&
+                  cell
+                )
+                  rendered = dimLabel(c.name, cell)
                 else
                   rendered = cell === null || cell === "" ? "—" : String(cell)
                 return (

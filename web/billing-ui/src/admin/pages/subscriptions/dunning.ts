@@ -1,5 +1,31 @@
-import type { SubscriptionDunning } from "#orck/wire"
-import { formatDate } from "#orba/lib/format"
+import type {
+  CurrencyAmount,
+  DunningAgingBucket,
+  SubscriptionDunning,
+} from "#orck/wire"
+import { formatDate, formatMoneyCode } from "#orba/lib/format"
+
+export function formatMRRTotals(mrr: CurrencyAmount[] | undefined): string {
+  if (!mrr || mrr.length === 0) return "$0 / mo"
+  return mrr
+    .map((entry) => `${formatMoneyCode(entry.amount, entry.currency)} / mo`)
+    .join(" · ")
+}
+
+export function dunningAgeBucketLabel(
+  bucket: DunningAgingBucket["bucket"]
+): string {
+  switch (bucket) {
+    case "0_3d":
+      return "0–3d"
+    case "4_7d":
+      return "4–7d"
+    case "8_14d":
+      return "8–14d"
+    case "15d_plus":
+      return "15d+"
+  }
+}
 
 export function dunningPauseLabel(pauseReason?: string): string {
   switch (pauseReason) {

@@ -54,6 +54,7 @@ const billing: Entry[] = [
     items: [
       { title: "All customers", path: "/customers" },
       { title: "Shared cards", path: "/customers/shared-cards" },
+      { title: "Expiring cards", path: "/customers/expiring-cards" },
     ],
   },
   {

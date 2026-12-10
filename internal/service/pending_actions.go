@@ -117,6 +117,8 @@ func (s *Service) ListPendingActions(ctx context.Context, params billing.Pending
 		return a.ID < b.ID
 	})
 
+	s.populatePendingActionContacts(ctx, items)
+
 	totals, err := pendingActionTotals(items)
 	if err != nil {
 		return nil, err
@@ -208,6 +210,24 @@ func (s *Service) pendingActionFromRow(
 		item.PaymentMethod = loadPendingMethod(ctx, q, mid, *row.PaymentMethodID, methods)
 	}
 	return item, nil
+}
+
+func (s *Service) populatePendingActionContacts(ctx context.Context, items []billing.PendingActionItem) {
+	var customerIDs []billing.CustomerID
+	for _, it := range items {
+		if it.CustomerID != nil && !it.CustomerID.IsZero() {
+			customerIDs = append(customerIDs, *it.CustomerID)
+		}
+	}
+	if len(customerIDs) == 0 {
+		return
+	}
+	contacts := s.CustomerContacts(ctx, customerIDs)
+	for i := range items {
+		if items[i].CustomerID != nil {
+			items[i].CustomerContact = contacts[*items[i].CustomerID]
+		}
+	}
 }
 
 func loadPendingMethod(ctx context.Context, q *gen.Queries, mid, id uuid.UUID, cache map[uuid.UUID]*billing.PendingActionPaymentMethod) *billing.PendingActionPaymentMethod {

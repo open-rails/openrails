@@ -659,6 +659,74 @@ func TestMerchantCardRemoval(t *testing.T) {
 		require.Len(t, journal.core.Vaults(), 1, "the schedule's vault stays")
 	})
 
+	importScheduledCard := func(t *testing.T, c *claimWorld) claimed {
+		t.Helper()
+		start := c.now.Add(-20 * claimDay)
+		m := c.schedule(t, start, c.now.Add(2*claimDay))
+		m.customer = customerOf(c.a.alice)
+		c.p.core.AddScheduleSale(m.schedule, start)
+		res := c.post(t, billing.DeclaredBilling{
+			Customers:      []billing.DeclaredCustomer{{Customer: m.customer}},
+			PaymentMethods: []billing.DeclaredPaymentMethod{{SourceID: "vault-" + m.vault, Customer: m.customer, Rail: "nmi", RailCustomerRef: m.vault, RailMethodRef: c.p.core.Vault(m.vault).BillingID}},
+			Subscriptions:  []billing.DeclaredSubscription{c.subscription(m, "legacy-"+m.schedule, nil)},
+		})
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		return m
+	}
+	importedCardID := func(t *testing.T, c *claimWorld, vault string) uuid.UUID {
+		t.Helper()
+		var id uuid.UUID
+		methods := pgx.Identifier{c.a.schema, "payment_methods"}.Sanitize()
+		require.NoError(t, c.a.pool.QueryRow(t.Context(), "SELECT id FROM "+methods+" WHERE merchant_id = $1 AND rail_customer_ref = $2", c.a.alpha.MerchantID().UUID(), vault).Scan(&id))
+		return id
+	}
+
+	t.Run("OR-J12-S231/an-imported-card-an-unread-nmi-schedule-may-bill-is-kept", func(t *testing.T) {
+		c := newClaimWorld(t)
+		m := importScheduledCard(t, c)
+		id := importedCardID(t, c, m.vault)
+		require.Equal(t, 1, c.count(t, "subscriptions", "rail_subscription_id = $2 AND payment_method_id IS NULL AND provider_read_at IS NULL", m.schedule))
+		for _, request := range []struct{ path, token string }{
+			{"/v1/me/payment-methods/" + billing.PaymentMethodID(id).String(), c.a.aliceToken},
+			{"/v1/customers/" + m.customer.String() + "/payment-methods/" + billing.PaymentMethodID(id).String(), c.a.alphaKey.Secret},
+		} {
+			status, raw := c.a.request(t, http.MethodDelete, request.path, request.token, nil)
+			require.Equal(t, http.StatusConflict, status, string(raw))
+			require.Contains(t, string(raw), "add a new card first")
+		}
+		require.NotNil(t, c.p.core.Vault(m.vault))
+		require.True(t, c.p.core.ScheduleLive(m.schedule))
+		require.Empty(t, c.p.core.CallsTo(http.MethodDelete, "/customers/", nil))
+		require.Equal(t, 1, c.count(t, "payment_methods", "id = $2 AND status = 'active'", id))
+	})
+
+	t.Run("OR-J12-S232/after-its-first-read-the-schedules-card-is-kept-as-its-subscriptions", func(t *testing.T) {
+		c := newClaimWorld(t)
+		m := importScheduledCard(t, c)
+		c.readAll(t, m)
+		id := importedCardID(t, c, m.vault)
+		require.Equal(t, 1, c.count(t, "subscriptions", "rail_subscription_id = $2 AND payment_method_id = $3", m.schedule, id))
+		status, raw := c.a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+billing.PaymentMethodID(id).String(), c.a.aliceToken, nil)
+		require.Equal(t, http.StatusConflict, status, string(raw))
+		require.Contains(t, string(raw), "add a new card first")
+		require.NotNil(t, c.p.core.Vault(m.vault))
+	})
+
+	t.Run("OR-J12-S233/an-imported-card-with-no-schedule-is-removed", func(t *testing.T) {
+		c := newClaimWorld(t)
+		customer := customerOf(c.a.alice)
+		vault := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+		res := c.post(t, billing.DeclaredBilling{
+			Customers:      []billing.DeclaredCustomer{{Customer: customer}},
+			PaymentMethods: []billing.DeclaredPaymentMethod{{SourceID: "vault-" + vault, Customer: customer, Rail: "nmi", RailCustomerRef: vault, RailMethodRef: c.p.core.Vault(vault).BillingID}},
+		})
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		id := importedCardID(t, c, vault)
+		status, raw := c.a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+billing.PaymentMethodID(id).String(), c.a.aliceToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.Nil(t, c.p.core.Vault(vault))
+	})
+
 	t.Run("OR-J12-S222/owner-delete-stamps-erasure-columns-and-reconcile-skips-erased-cards", func(t *testing.T) {
 		a, journal := newNMIWorld(t)
 		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})

@@ -951,13 +951,29 @@ func computeItemGrace(
 	if baseEnd == nil {
 		return time.Time{}, nil, false
 	}
-	baseStart := baseEnd.UTC()
+	periodEnd := baseEnd.UTC()
+	baseStart := periodEnd
 
 	// Never emit grace after the last paid boundary at or before baseStart (a
 	// re-anchor moves baseStart past it) when a refund, chargeback or admin
 	// revocation took that boundary's access.
 	if graceSuppressedByRevocation(subWindows, paidPeriods, it.ProductID, baseStart) {
 		return time.Time{}, nil, false
+	}
+
+	// If an active, already-started subscription has a future period end but no
+	// live subscription window covers now (e.g. a delayed-start or shortened
+	// window that left [now, periodEnd) uncovered), anchor grace at
+	// latestPaidEnd (when already past) or now so the customer is never
+	// stranded with only a future-dated grace row and zero live access today.
+	if sub.Status == models.StatusActive && baseStart.After(now) &&
+		(sub.StartedAt == nil || !sub.StartedAt.After(now)) &&
+		!coveredByLiveSub(subWindows, now) {
+		if latestPaidEnd != nil && !latestPaidEnd.After(now) {
+			baseStart = *latestPaidEnd
+		} else {
+			baseStart = now
+		}
 	}
 
 	// If a prior grace row for this subscription/product was revoked for
@@ -981,7 +997,7 @@ func computeItemGrace(
 	if sub.Status == models.StatusActive {
 		if sub.CollectionPolicy == models.CollectionPolicyEngine && policy.SuspendWhenHeld && !sub.HasInFlightCollection {
 			dur := RenewalGraceDuration(itemPeriodSpan(sub, it))
-			graceEnd := baseStart.Add(dur)
+			graceEnd := periodEnd.Add(dur)
 			if !graceEnd.After(now) {
 				return time.Time{}, nil, false
 			}
@@ -1193,11 +1209,16 @@ func hasCoveringSubWindow(projected []ProjectedWindow, existing []ExistingAccess
 		return true
 	}
 	for _, e := range existing {
-		// Any non-superseded window overlapping [start, end) counts as recorded.
+		// Any non-superseded window reaching end covers [start, end); an earlier
+		// period overlapping start by renewal alignment slack does not.
 		if e.RevokedAt != nil && e.RevokeReason != nil && *e.RevokeReason == models.AccessRevokeSuperseded {
 			continue
 		}
-		if (end == nil || e.StartsAt.Before(*end)) && (e.EndsAt == nil || e.EndsAt.After(start)) {
+		reachesEnd := e.EndsAt == nil || (end != nil && !e.EndsAt.Before(*end))
+		if !reachesEnd && e.RevokedAt != nil {
+			reachesEnd = e.GrantedEndsAt == nil || (end != nil && !e.GrantedEndsAt.Before(*end))
+		}
+		if reachesEnd && (end == nil || e.StartsAt.Before(*end)) && (e.EndsAt == nil || e.EndsAt.After(start)) {
 			return true
 		}
 	}

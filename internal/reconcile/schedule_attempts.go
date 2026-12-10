@@ -41,7 +41,13 @@ func isPlacedRenewal(t RemoteTransaction) bool {
 }
 
 func isHistoricalRenewal(t RemoteTransaction) bool {
-	return t.Success && t.HistoricalRenewalInvoice != nil
+	if !t.Success {
+		return false
+	}
+	if t.HistoricalRenewalInvoice != nil || t.HistoricalRenewalPayment != nil {
+		return true
+	}
+	return t.ObservedBill != nil && t.ObservedBill.Kind == "renewal"
 }
 
 func selectScheduleAttempts(txns []RemoteTransaction, hasPeriodEnd bool, cutoff time.Time) (charges []RemoteTransaction, needCycleAnchor bool) {
@@ -81,7 +87,7 @@ func resolveAttemptRenewal(t RemoteTransaction, hasPeriodEnd bool, due, cycleAnc
 	historical = !placed && (isHistoricalRenewal(t) || t.HistoricalRenewalDecline)
 	switch {
 	case placed:
-		return t.ObservedBill.PeriodStart.UTC(), t.PlacedInvoice, nil, true, false
+		return t.ObservedBill.PeriodStart.UTC(), t.PlacedInvoice, t.HistoricalRenewalPayment, true, false
 	case historical:
 		if !cycleAnchor.IsZero() && (termHours > 0 || termMonths > 0) {
 			renewal = cycleDueForAttempt(cycleAnchor, t.OccurredAt.UTC(), termHours, termMonths)

@@ -36,11 +36,107 @@ export const LEVELS: Record<DisputeStanding["level"], string> = {
 
 const percent = (ratio: number) => `${(ratio * 100).toFixed(2)}%`
 
+// isDisputeStandingUnmonitored reports when a "none" standing cannot be treated
+// as healthy because the PSP has never reported disputes (e.g. webhooks off) or,
+// for Mastercard EFM, the rail does not pass through issuer fraud reports.
+export function isDisputeStandingUnmonitored(s: DisputeStanding): boolean {
+  if (s.level !== "none") return false
+  if (!s.disputes_reported) return true
+  if (s.program === "mastercard_efm" && !s.fraud_reports_visible) return true
+  return false
+}
+
+export function unmonitoredReason(s: DisputeStanding): string {
+  if (!s.disputes_reported) {
+    return "Webhooks off — chargebacks not reported yet"
+  }
+  return "Fraud reports not passed by this rail"
+}
+
+function formatEFMAmount(raw: string): string {
+  const n = Number(raw)
+  if (!Number.isFinite(n)) return `$${raw}`
+  const hasCents = Math.round(n * 100) % 100 !== 0
+  return new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency: "USD",
+    minimumFractionDigits: hasCents ? 2 : 0,
+    maximumFractionDigits: hasCents ? 2 : 0,
+  }).format(n)
+}
+
+function formatCount(raw: string): string {
+  const n = Number(raw)
+  return Number.isFinite(n) ? n.toLocaleString() : raw
+}
+
+// formatProgramFraction renders the numerator/denominator in the program's
+// native units: USD currency for Mastercard EFM (FraudAmount), transaction
+// counts for every other monitoring program.
+export function formatProgramFraction(s: DisputeStanding): string {
+  if (s.program === "mastercard_efm") {
+    return `${formatEFMAmount(s.count)} / ${formatEFMAmount(s.denominator)}`
+  }
+  return `${formatCount(s.count)} / ${formatCount(s.denominator)}`
+}
+
+// formatProgramWindow names the numerator and denominator windows so merchants
+// can tell why Visa VAMP (same-month txns), Mastercard ECM (prior-month txns),
+// and Mastercard EFM (prior-month USD volume) have different denominators.
+export function formatProgramWindow(
+  s: DisputeStanding,
+  now = new Date()
+): { label: string; detail: string } {
+  const d = new Date(s.month)
+  if (Number.isNaN(d.getTime())) {
+    if (s.program === "mastercard_efm") {
+      return { label: "Prior month", detail: "Prior month USD" }
+    }
+    if (s.program === "mastercard_ecp") {
+      return { label: "Prior month", detail: "Prior month sales" }
+    }
+    return { label: "Same month", detail: "Same month sales" }
+  }
+  const year = d.getUTCFullYear()
+  const monthIdx = d.getUTCMonth()
+  const isCurrent =
+    year === now.getUTCFullYear() && monthIdx === now.getUTCMonth()
+  const fmtMonth = (date: Date) =>
+    date.toLocaleDateString("en-US", { month: "short", timeZone: "UTC" })
+  const curName = fmtMonth(d)
+  const curLabel = isCurrent ? `${curName} MTD` : curName
+  const priorDate = new Date(Date.UTC(year, monthIdx - 1, 1))
+  const priorName = fmtMonth(priorDate)
+  if (s.program === "mastercard_efm") {
+    return {
+      label: `${curLabel} / ${priorName}`,
+      detail: "Prior month USD",
+    }
+  }
+  if (s.program === "mastercard_ecp") {
+    return {
+      label: `${curLabel} / ${priorName}`,
+      detail: "Prior month sales",
+    }
+  }
+  return {
+    label: curLabel,
+    detail: "Same month",
+  }
+}
+
 // The program's levels and their ratios.
 function levels(standing: DisputeStanding): string {
-  return standing.thresholds
+  const base = standing.thresholds
     .map((t) => `${LEVELS[t.level]} ${percent(t.ratio)}`)
     .join(" · ")
+  if (isDisputeStandingUnmonitored(standing)) {
+    return `${unmonitoredReason(standing)}${base ? ` · ${base}` : ""}`
+  }
+  if (standing.program === "visa_vamp" && !standing.fraud_reports_visible) {
+    return `Lower bound (issuer fraud reports not visible on this rail)${base ? ` · ${base}` : ""}`
+  }
+  return base
 }
 
 export function ProgramsView({ at }: { at?: string }) {
@@ -81,41 +177,69 @@ export function ProgramsView({ at }: { at?: string }) {
           <TableRow className="hover:bg-transparent">
             <TableHead className="text-xs">PSP</TableHead>
             <TableHead className="text-xs">Program</TableHead>
+            <TableHead className="text-xs">Window</TableHead>
             <TableHead className="text-right text-xs">So far</TableHead>
             <TableHead className="text-right text-xs">Projected</TableHead>
             <TableHead className="text-xs">Level</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
-          {data.data.map((s) => (
-            <TableRow key={`${s.psp_id}:${s.program}`} title={levels(s)}>
-              <TableCell className="text-xs">{pspKey(s.psp_id)}</TableCell>
-              <TableCell className="text-xs">{PROGRAMS[s.program]}</TableCell>
-              <TableCell className="text-right text-xs tabular-nums">
-                {percent(s.ratio)}{" "}
-                <span className="text-muted-foreground">
-                  ({s.count}/{s.denominator})
-                </span>
-              </TableCell>
-              <TableCell className="text-right text-xs tabular-nums">
-                {percent(s.projected_ratio)}
-              </TableCell>
-              <TableCell className="text-xs">
-                <Badge
-                  variant={
-                    s.level === "none"
-                      ? "outline"
-                      : s.level === "warning"
-                        ? "secondary"
-                        : "destructive"
-                  }
-                  className={cn(s.level === "none" && "text-muted-foreground")}
-                >
-                  {LEVELS[s.level]}
-                </Badge>
-              </TableCell>
-            </TableRow>
-          ))}
+          {data.data.map((s) => {
+            const unmonitored = isDisputeStandingUnmonitored(s)
+            const windowInfo = formatProgramWindow(s)
+            return (
+              <TableRow key={`${s.psp_id}:${s.program}`} title={levels(s)}>
+                <TableCell className="text-xs">{pspKey(s.psp_id)}</TableCell>
+                <TableCell className="text-xs">{PROGRAMS[s.program]}</TableCell>
+                <TableCell className="text-xs">
+                  <span className="whitespace-nowrap">{windowInfo.label}</span>
+                  <span className="block text-[11px] text-muted-foreground">
+                    {windowInfo.detail}
+                  </span>
+                </TableCell>
+                <TableCell className="text-right text-xs tabular-nums">
+                  {percent(s.ratio)}{" "}
+                  <span className="text-muted-foreground">
+                    ({formatProgramFraction(s)})
+                  </span>
+                </TableCell>
+                <TableCell className="text-right text-xs tabular-nums">
+                  {percent(s.projected_ratio)}
+                </TableCell>
+                <TableCell className="text-xs">
+                  {unmonitored ? (
+                    <div className="flex flex-col items-start gap-0.5">
+                      <Badge
+                        variant="outline"
+                        data-dispute-unmonitored="true"
+                        className="border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400"
+                      >
+                        Unmonitored
+                      </Badge>
+                      <span className="text-[11px] text-muted-foreground">
+                        {unmonitoredReason(s)}
+                      </span>
+                    </div>
+                  ) : (
+                    <Badge
+                      variant={
+                        s.level === "none"
+                          ? "outline"
+                          : s.level === "warning"
+                            ? "secondary"
+                            : "destructive"
+                      }
+                      className={cn(
+                        s.level === "none" && "text-muted-foreground"
+                      )}
+                    >
+                      {LEVELS[s.level]}
+                    </Badge>
+                  )}
+                </TableCell>
+              </TableRow>
+            )
+          })}
         </TableBody>
       </Table>
     </div>

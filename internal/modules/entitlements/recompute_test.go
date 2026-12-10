@@ -608,4 +608,92 @@ func TestComputeCustomerAccess_BookHistoryAndImports(t *testing.T) {
 		require.Empty(t, findWindows(got, models.AccessSourceSubscription))
 		require.Empty(t, findWindows(got, models.AccessSourceGrace))
 	})
+
+	t.Run("overlapping prior period from alignment slack does not suppress current period window", func(t *testing.T) {
+		now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+		priorStart := time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)
+		priorEnd := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC) // ended 12h ago
+		curStart := time.Date(2026, 12, 9, 18, 0, 0, 0, time.UTC) // overlaps priorEnd by 6h
+		curEnd := time.Date(2027, 1, 9, 0, 0, 0, 0, time.UTC)
+		subID := uuid.New()
+
+		sub := SubscriptionFact{
+			ID:                            subID,
+			ProductID:                     prodID,
+			Status:                        models.StatusActive,
+			CollectionPolicy:              models.CollectionPolicyNMISchedule,
+			StartedAt:                     ptrTime(priorStart),
+			CurrentPeriodStartsAt:         ptrTime(curStart),
+			CurrentPeriodEndsAt:           ptrTime(curEnd),
+			ProviderAccessDefaultSnapshot: true,
+		}
+		priorRow := ExistingAccessRow{
+			ID:            uuid.New(),
+			ProductID:     prodID,
+			SourceType:    models.AccessSourceSubscription,
+			SourceID:      subID.String(),
+			StartsAt:      priorStart,
+			EndsAt:        ptrTime(priorEnd),
+			GrantedEndsAt: ptrTime(priorEnd),
+		}
+		futureGrace := ExistingAccessRow{
+			ID:         uuid.New(),
+			ProductID:  prodID,
+			SourceType: models.AccessSourceGrace,
+			SourceID:   subID.String(),
+			StartsAt:   curEnd,
+			EndsAt:     nil,
+		}
+
+		got := ComputeCustomerAccess(RecomputeInput{
+			Subscriptions: []SubscriptionFact{sub},
+			Existing:      []ExistingAccessRow{priorRow, futureGrace},
+			Now:           now,
+		})
+		subs := findWindows(got, models.AccessSourceSubscription)
+		require.Len(t, subs, 2, "must materialize current period window alongside expired prior period")
+		require.True(t, coveredByLiveSub(subs, now), "customer must have live subscription access today")
+		graces := findWindows(got, models.AccessSourceGrace)
+		require.Len(t, graces, 1)
+		require.True(t, graces[0].StartsAt.Equal(curEnd))
+	})
+
+	t.Run("active subscription with uncovered gap before future period end anchors grace to cover today", func(t *testing.T) {
+		now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+		startedAt := time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC)
+		futureEnd := time.Date(2027, 1, 9, 0, 0, 0, 0, time.UTC)
+		subID := uuid.New()
+
+		// Simulate a degenerate active subscription whose CurrentPeriodStartsAt
+		// equals CurrentPeriodEndsAt (so no subscription window can be derived),
+		// leaving [now, futureEnd) uncovered.
+		sub := SubscriptionFact{
+			ID:                            subID,
+			ProductID:                     prodID,
+			Status:                        models.StatusActive,
+			CollectionPolicy:              models.CollectionPolicyNMISchedule,
+			StartedAt:                     ptrTime(startedAt),
+			CurrentPeriodStartsAt:         ptrTime(futureEnd),
+			CurrentPeriodEndsAt:           ptrTime(futureEnd),
+			ProviderAccessDefaultSnapshot: true,
+		}
+		staleFutureGrace := ExistingAccessRow{
+			ID:         uuid.New(),
+			ProductID:  prodID,
+			SourceType: models.AccessSourceGrace,
+			SourceID:   subID.String(),
+			StartsAt:   futureEnd,
+			EndsAt:     nil,
+		}
+
+		got := ComputeCustomerAccess(RecomputeInput{
+			Subscriptions: []SubscriptionFact{sub},
+			Existing:      []ExistingAccessRow{staleFutureGrace},
+			Now:           now,
+		})
+		graces := findWindows(got, models.AccessSourceGrace)
+		require.Len(t, graces, 1)
+		require.True(t, !graces[0].StartsAt.After(now), "grace must cover today (%s), got starts_at=%s", now, graces[0].StartsAt)
+		require.Nil(t, graces[0].EndsAt)
+	})
 }

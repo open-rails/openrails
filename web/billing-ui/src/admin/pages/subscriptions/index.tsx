@@ -159,6 +159,11 @@ export function SubscriptionsPage() {
           <span className="tabular-nums" data-amount="">
             {formatMonthly(row.original.terms)}
           </span>
+        ) : row.original.status === "ended" ||
+          !row.original.rail_subscription_id ? (
+          <span className="text-muted-foreground" data-amount="">
+            —
+          </span>
         ) : (
           <span className="text-muted-foreground" data-amount="">
             Amount pending provider read

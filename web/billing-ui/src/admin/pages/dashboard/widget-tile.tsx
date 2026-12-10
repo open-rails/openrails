@@ -37,6 +37,7 @@ import {
   DialogTitle,
 } from "#orba/components/ui/dialog"
 import { ApiError } from "#orba/lib/api/client"
+import { useMerchantConfig } from "#orba/lib/capabilities"
 import { errorText } from "#orba/lib/error-text"
 import {
   type MetricsPage,
@@ -100,6 +101,9 @@ interface TileProps {
   page?: MetricsPage
   // editable shows the drag handle and the edit and remove menu.
   editable?: boolean
+  // onEmptyMatrix reports whether a matrix widget loaded zero rows so the
+  // dashboard can collapse it into a compact 1-line bar.
+  onEmptyMatrix?: (id: string, empty: boolean) => void
   onEdit: () => void
   onDelete: () => void
 }
@@ -223,10 +227,12 @@ function QueryTile({
   empty = false,
   page,
   editable = true,
+  onEmptyMatrix,
   onEdit,
   onDelete,
 }: TileProps) {
   const { adminQueries } = useAdminServices()
+  const canReadConfig = useMerchantConfig()
 
   // Apply the toolbar PSP filter to widgets whose measures accept psp and
   // neither filter nor group by it.
@@ -284,9 +290,20 @@ function QueryTile({
     )
   const drawn = (q: QueryMetricsParams, paged: boolean) =>
     chart && oneSeries(chart) ? charted(q, paged) : sparkQuery(q, rate)
+  const isAtRiskTile =
+    widget.viz === "kpi" && widget.query.measures[0] === "mrr_at_risk"
+  // State-only risk reasons (card_expiring, delinquent) are point-in-time only;
+  // past days read status-only history, which would draw a misleading vertical
+  // cliff sparkline on the last day.
+  const atRiskHasStateOnly =
+    isAtRiskTile &&
+    (!widget.query.filters?.risk_reason?.length ||
+      widget.query.filters.risk_reason.some(
+        (r) => r === "card_expiring" || r === "delinquent"
+      ))
   const spark = useQuery({
     ...adminQueries.widgetMetrics(drawn(read, onPage), page),
-    enabled: !empty && ready && widget.viz === "kpi",
+    enabled: !empty && ready && widget.viz === "kpi" && !atRiskHasStateOnly,
   })
   const [expanded, setExpanded] = React.useState(false)
   const apart = !!chart && !oneSeries(chart)
@@ -355,85 +372,147 @@ function QueryTile({
   })
   // On the At-risk MRR KPI tile, pair a compact dunning recovery summary & link
   // so operators can see revenue/subscriptions saved beside MRR at risk.
-  const isAtRiskTile =
-    widget.viz === "kpi" && widget.query.measures[0] === "mrr_at_risk"
-  const recoveryQ: QueryMetricsParams | null =
-    isAtRiskTile && registry.measure("recovered_revenue")
-      ? {
-          measures: [
-            "dunning_recovery_rate",
-            "recovered_subscriptions",
-            "recovered_revenue",
-          ],
-          range: read.range,
-          filters: (() => {
-            const f: Record<string, string[]> = {}
-            const cur = filteredCurrency(read)
-            if (cur) f.currency = [cur]
-            if (narrowable && psp) f.psp = [psp]
-            return Object.keys(f).length ? f : undefined
-          })(),
-        }
-      : null
+  const controls = useQuery({
+    ...adminQueries.merchantControls(),
+    enabled: isAtRiskTile && canReadConfig,
+    meta: undefined,
+  })
+  const readOnly = controls.data?.writes === "readonly"
+  const hasRecoveredRevenue = Boolean(registry.measure("recovered_revenue"))
+  const readCurrency = filteredCurrency(read)
+  const recoveryQ = React.useMemo<QueryMetricsParams | null>(() => {
+    if (!isAtRiskTile || !hasRecoveredRevenue) return null
+    const f: Record<string, string[]> = {}
+    if (readCurrency) f.currency = [readCurrency]
+    if (narrowable && psp) f.psp = [psp]
+    return {
+      measures: [
+        "dunning_recovery_rate",
+        "recovered_subscriptions",
+        "recovered_revenue",
+      ],
+      range: read.range,
+      filters: Object.keys(f).length ? f : undefined,
+    }
+  }, [isAtRiskTile, hasRecoveredRevenue, readCurrency, narrowable, psp, read.range])
   const recovery = useQuery({
     ...adminQueries.widgetMetrics(recoveryQ ?? read, page),
     enabled: !empty && ready && recoveryQ !== null,
   })
   const recoverySummary = React.useMemo(() => {
-    if (!recoveryQ || !recovery.data) return null
-    const idx = indexColumns(recovery.data.columns)
-    const rateIdx =
-      idx.measures.find((m) => m.name === "dunning_recovery_rate")?.index ?? -1
-    const subsIdx =
-      idx.measures.find((m) => m.name === "recovered_subscriptions")?.index ??
-      -1
-    const revIdx =
-      idx.measures.find((m) => m.name === "recovered_revenue")?.index ?? -1
-    const curIdx = idx.dims.find((d) => d.name === "currency")?.index ?? -1
-    const preferredCur = filteredCurrency(query)
-    const row =
-      (curIdx >= 0 && preferredCur
-        ? recovery.data.rows.find((r) => String(r[curIdx]) === preferredCur)
-        : undefined) ?? recovery.data.rows[0]
-    const rate = row && rateIdx >= 0 ? row[rateIdx] : null
-    const subs = row && subsIdx >= 0 ? Number(row[subsIdx] ?? 0) : 0
-    const rev = row && revIdx >= 0 ? row[revIdx] : null
-    const currency =
-      (row && curIdx >= 0 ? String(row[curIdx] ?? "") : "") || preferredCur
+    if (!isAtRiskTile) return null
     const figures: TileInfo["figures"] = []
-    if (rate !== null) {
-      figures.push({
-        key: "dunning_recovery_rate",
-        label: "Dunning recovery rate",
-        value: formatMeasure(rate, "ratio"),
-      })
+    let label = readOnly ? "Dunning paused (read-only)" : "View dunning"
+    if (recoveryQ && recovery.data) {
+      const idx = indexColumns(recovery.data.columns)
+      const rateIdx =
+        idx.measures.find((m) => m.name === "dunning_recovery_rate")?.index ??
+        -1
+      const subsIdx =
+        idx.measures.find((m) => m.name === "recovered_subscriptions")?.index ??
+        -1
+      const revIdx =
+        idx.measures.find((m) => m.name === "recovered_revenue")?.index ?? -1
+      const curIdx = idx.dims.find((d) => d.name === "currency")?.index ?? -1
+      const preferredCur = filteredCurrency(query)
+      const row =
+        (curIdx >= 0 && preferredCur
+          ? recovery.data.rows.find((r) => String(r[curIdx]) === preferredCur)
+          : undefined) ?? recovery.data.rows[0]
+      const rate = row && rateIdx >= 0 ? row[rateIdx] : null
+      const subs = row && subsIdx >= 0 ? Number(row[subsIdx] ?? 0) : 0
+      const rev = row && revIdx >= 0 ? row[revIdx] : null
+      const currency =
+        (row && curIdx >= 0 ? String(row[curIdx] ?? "") : "") || preferredCur
+      if (rate !== null) {
+        figures.push({
+          key: "dunning_recovery_rate",
+          label: "Dunning recovery rate",
+          value: formatMeasure(rate, "ratio"),
+        })
+      }
+      if (subs > 0) {
+        figures.push({
+          key: "recovered_subscriptions",
+          label: "Subscriptions recovered",
+          value: subs.toLocaleString(),
+        })
+      }
+      if (rev !== null && Number(rev) > 0) {
+        figures.push({
+          key: "recovered_revenue",
+          label: "Revenue saved by dunning",
+          value: formatMeasure(rev, "money", currency),
+        })
+      }
+      if (!readOnly) {
+        label =
+          subs > 0 || (rev !== null && Number(rev) > 0)
+            ? `Saved ${formatMeasure(rev ?? 0, "money", currency)} (${subs.toLocaleString()} ${subs === 1 ? "sub" : "subs"}${rate !== null ? ` · ${formatMeasure(rate, "ratio")}` : ""})`
+            : rate !== null
+              ? `Dunning recovery: ${formatMeasure(rate, "ratio")}`
+              : "View dunning"
+      }
+    } else if (!readOnly) {
+      return null
     }
-    if (subs > 0) {
-      figures.push({
-        key: "recovered_subscriptions",
-        label: "Subscriptions recovered",
-        value: subs.toLocaleString(),
-      })
-    }
-    if (rev !== null && Number(rev) > 0) {
-      figures.push({
-        key: "recovered_revenue",
-        label: "Revenue saved by dunning",
-        value: formatMeasure(rev, "money", currency),
-      })
-    }
-    const label =
-      subs > 0 || (rev !== null && Number(rev) > 0)
-        ? `Saved ${formatMeasure(rev ?? 0, "money", currency)} (${subs.toLocaleString()} ${subs === 1 ? "sub" : "subs"}${rate !== null ? ` · ${formatMeasure(rate, "ratio")}` : ""})`
-        : rate !== null
-          ? `Dunning recovery: ${formatMeasure(rate, "ratio")}`
-          : "View dunning recovery"
-    return { figures, label }
-  }, [recoveryQ, recovery.data, query])
+    return { figures, label, to: "/subscriptions/dunning" }
+  }, [isAtRiskTile, readOnly, recoveryQ, recovery.data, query])
   const extraFigures = recoverySummary
     ? [...churn, ...recoverySummary.figures]
     : churn
   const link = deepLinkFor(widget.query, widget.viz)
+  const isEmptyMatrix =
+    widget.viz === "matrix" &&
+    !empty &&
+    !loading &&
+    !error &&
+    !!data &&
+    data.rows.length === 0
+  React.useEffect(() => {
+    if (widget.viz === "matrix") {
+      onEmptyMatrix?.(widget.id, isEmptyMatrix)
+    }
+  }, [widget.viz, widget.id, isEmptyMatrix, onEmptyMatrix])
+
+  if (isEmptyMatrix) {
+    return (
+      <Card
+        className="group/tile @container/tile relative h-full justify-center py-0"
+        data-widget={widget.id}
+        data-empty-matrix="true"
+      >
+        <CardContent className="flex items-center justify-between gap-3 py-2.5">
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="truncate text-sm font-medium" title={title}>
+              {widget.title}
+            </span>
+            <InfoButton
+              widget={widget}
+              data={data}
+              view={view}
+              products={products}
+              collected={collectedQ !== null ? collected.data : undefined}
+              registry={registry}
+              currency={filteredCurrency(query)}
+              psp={narrowable ? psp : undefined}
+              extra={extraFigures}
+              asOf={data ? staleAsOf(data) : null}
+            />
+            <span className="truncate text-xs text-muted-foreground">
+              No plan moves in this range.
+            </span>
+          </div>
+          <Toolbar
+            editable={editable}
+            link={link}
+            onEdit={onEdit}
+            onDelete={onDelete}
+          />
+        </CardContent>
+      </Card>
+    )
+  }
 
   return (
     <Card
@@ -485,7 +564,7 @@ function QueryTile({
               error={error}
               widget={widget}
               data={data ?? null}
-              spark={spark.data}
+              spark={atRiskHasStateOnly ? undefined : spark.data}
               collected={collectedQ !== null ? collected.data : undefined}
               compareWhen={compareWhen}
               words={words}
@@ -502,11 +581,15 @@ function QueryTile({
         </div>
         {!empty && recoverySummary ? (
           <Link
-            to="/payments/health#dunning-recovery"
+            to={recoverySummary.to}
             data-at-risk-recovery=""
-            className="truncate text-[11px] text-muted-foreground tabular-nums hover:text-foreground hover:underline"
+            title={recoverySummary.label}
+            className="flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground tabular-nums hover:text-foreground hover:underline"
           >
-            {recoverySummary.label} →
+            <span className="truncate">{recoverySummary.label}</span>
+            <span className="shrink-0" aria-hidden="true">
+              →
+            </span>
           </Link>
         ) : null}
       </CardContent>
