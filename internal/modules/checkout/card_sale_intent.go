@@ -308,6 +308,30 @@ func (h *CardSaleIntentHandler) Execute(ctx context.Context, in gen.BillingActio
 	if response.TransactionID == "" {
 		return intents.Ambiguous("sale response has no transaction candidate")
 	}
+	// A new card kept for this purchase only is named by NMI's read alone:
+	// its payment waits for the read to show which card paid.
+	if response.Approved && (!p.NewCard || saleParams.SaveCard || p.Card != nil) {
+		facts := rails.SaleEvidence{
+			TransactionID: response.TransactionID, OrderReference: saleParams.OrderRef,
+			Amount: minor, Currency: p.Currency, Approved: true, FromAnswer: true,
+			NetworkTransactionID: response.NetworkTransactionID,
+		}
+		if saleParams.SaveCard {
+			facts.CustomerVaultID = response.CustomerVaultID
+		} else if !p.NewCard {
+			facts.CustomerVaultID = p.Instrument.RailCustomerRef
+		}
+		if p.Card != nil {
+			facts.CardBrand, facts.CardLast4 = p.Card.Brand, p.Card.Last4
+		}
+		if receipt, err := intents.QualifyNMICollectionReceipt(in, facts); err == nil {
+			receipt, err = intents.NewStore(h.database()).RetainCollectedReceipt(ctx, in, receipt)
+			if err != nil {
+				return intents.Ambiguous("cannot retain sale receipt: " + err.Error())
+			}
+			return h.complete(ctx, in, &receipt, intents.Succeeded(nil))
+		}
+	}
 	return h.collect(ctx, in, response.TransactionID)
 }
 
@@ -482,6 +506,9 @@ func (h *CardSaleIntentHandler) Verify(ctx context.Context, in gen.BillingAction
 		return intents.Ambiguous(err.Error())
 	}
 	if found {
+		if receipt.FromAnswer() && intents.EvidenceString(current, "answer_checked") == "" {
+			return h.verifySaleAnswer(ctx, current, receipt)
+		}
 		return h.complete(ctx, current, &receipt, intents.Succeeded(nil))
 	}
 	var evidence map[string]any
@@ -513,6 +540,54 @@ func (h *CardSaleIntentHandler) Verify(ctx context.Context, in gen.BillingAction
 	return h.collect(ctx, current, intents.EvidenceString(current, "transaction_id"))
 }
 
+// verifySaleAnswer checks a retained approval without replacing its receipt.
+func (h *CardSaleIntentHandler) verifySaleAnswer(ctx context.Context, in gen.BillingAction, receipt intents.CollectedReceipt) intents.Outcome {
+	read, found, err := intents.ReadNMICollectionReceipt(ctx, in, h.Collector.deps.railsRegistry, receipt.TransactionID())
+	outcome := intents.Succeeded(nil)
+	switch {
+	case err != nil && !errors.Is(err, rails.ErrReceiptMismatch):
+	case err == nil && found && read.TransactionID() == receipt.TransactionID():
+		if err := h.confirmSaleAnswer(ctx, in); err != nil {
+			return intents.Ambiguous("cannot confirm sale read-back: " + err.Error())
+		}
+	default:
+		if history, historyErr := intents.LoadSubmissionHistory(in); historyErr == nil && history.Settled(h.Collector.now()) {
+			check := "disagrees"
+			if err == nil && !found {
+				check = "missing"
+			}
+			outcome.Evidence = map[string]any{"answer_checked": check}
+		}
+	}
+	return h.complete(ctx, in, &receipt, outcome)
+}
+
+func (h *CardSaleIntentHandler) confirmSaleAnswer(ctx context.Context, in gen.BillingAction) error {
+	ctx, cancel := intents.LedgerWriteContext(ctx)
+	defer cancel()
+	progress := map[string]any{"answer_checked": "confirmed"}
+	if record := intents.OperatorResolutionRecord(ctx); record != nil {
+		progress["operator_resolution"] = record
+	}
+	return intents.NewStore(h.database()).RecordProgress(ctx, in.ID, progress)
+}
+
+func raiseSaleUnconfirmed(ctx context.Context, q *gen.Queries, in gen.BillingAction, p payments.NMISalePayload, transaction, check string) error {
+	reason := "NMI's records disagree with the approved sale"
+	if check == "missing" {
+		reason = "NMI's records show no such sale"
+	}
+	reference := payments.NMISaleOrderReference(in.ID, p.E2ERunID)
+	kind, id := salePayable(p)
+	evidence := map[string]any{"operation_id": in.ID.String(), "customer_id": p.UserID, "order_reference": reference, "transaction_id": transaction, "reason": reason, kind + "_id": id}
+	raw, _ := json.Marshal(evidence)
+	action := fmt.Sprintf("OpenRails booked the sale from NMI's approval, but %s. Nothing is resent. Check order reference %s and transaction %s at NMI. If the sale was charged incorrectly, refund or void it in NMI's dashboard.", reason, reference, transaction)
+	_, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: in.MerchantID, Type: incidents.OperationUnsettled,
+		Subject: SaleUnconfirmed, Action: action, Evidence: raw}, incidents.Item{Key: in.ID.String(), Body: raw})
+	return err
+}
+
+// collect reads a sale without an approval that qualifies on its own.
 func (h *CardSaleIntentHandler) collect(ctx context.Context, in gen.BillingAction, reference string) intents.Outcome {
 	receipt, found, err := intents.ReadNMICollectionReceipt(ctx, in, h.Collector.deps.railsRegistry, reference)
 	if err != nil || !found {
@@ -529,6 +604,10 @@ func (h *CardSaleIntentHandler) collect(ctx context.Context, in gen.BillingActio
 // outcome NMI's reads cannot settle. The invoice stays processing, and its
 // customer cannot pay it again, until the sale is resolved.
 const SaleUnresolved = incidents.OperationSale
+
+// SaleUnconfirmed is the operation.unsettled subject of booked approvals
+// that NMI's records cannot confirm.
+const SaleUnconfirmed = "sale_unconfirmed"
 
 // SaleReleased is the operation.unsettled subject of releases without proof
 // of nonexecution.
@@ -667,6 +746,17 @@ func (h *CardSaleIntentHandler) Resolve(ctx context.Context, in gen.BillingActio
 	if err != nil || !found {
 		return intents.Outcome{}, intents.RejectResolution("exact sale receipt is unavailable or contradicts accepted terms")
 	}
+	if retained, _, err := intents.LoadCollectedReceipt(in); err != nil {
+		return intents.Outcome{}, err
+	} else if retained.FromAnswer() {
+		if retained.TransactionID() != receipt.TransactionID() {
+			return intents.Outcome{}, intents.RejectResolution("exact sale receipt names a different transaction than NMI's approval")
+		}
+		if err := h.confirmSaleAnswer(ctx, in); err != nil {
+			return intents.Outcome{}, err
+		}
+		return h.complete(ctx, in, &retained, intents.Succeeded(nil)), nil
+	}
 	receipt, err = intents.NewStore(h.database()).RetainCollectedReceipt(ctx, in, receipt)
 	if err != nil {
 		return intents.Outcome{}, err
@@ -687,11 +777,12 @@ func (h *CardSaleIntentHandler) complete(ctx context.Context, in gen.BillingActi
 	ctx = db.WithPSPID(ctx, *in.PspID)
 	var saved *models.PaymentMethod
 	var storageErr error
-	if outcome.Class == intents.OutcomeSucceeded {
+	if outcome.Class == intents.OutcomeSucceeded && !intents.EvidenceBool(in, "answer_booked") {
 		if saved, err = h.newCardMethod(ctx, in, p, receipt); err != nil {
 			storageErr = err
 		}
 	}
+	answerPending := false
 	err = h.database().MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := h.database().NewWithPgxTx(tx)
 		customer, _ := uuid.Parse(p.UserID)
@@ -754,19 +845,33 @@ func (h *CardSaleIntentHandler) complete(ctx context.Context, in gen.BillingActi
 			return intents.ErrClaimLost
 		}
 		now := h.Collector.now()
-		if _, err := incidents.ClearSubject(ctx, d.Gen(ctx), in.MerchantID, incidents.OperationUnsettled, SaleUnresolved, in.ID.String()); err != nil {
-			return err
-		}
-		if success && !p.NewCard {
-			if _, err := incidents.ClearSubject(ctx, d.Gen(ctx), in.MerchantID, incidents.CardMissing, SaleVaultMissing, p.PaymentMethodID.String()); err != nil {
+		answerBooked := evidence["answer_booked"] == true
+		if !answerBooked {
+			if _, err := incidents.ClearSubject(ctx, d.Gen(ctx), in.MerchantID, incidents.OperationUnsettled, SaleUnresolved, in.ID.String()); err != nil {
+				return err
+			}
+			if success && !p.NewCard {
+				if _, err := incidents.ClearSubject(ctx, d.Gen(ctx), in.MerchantID, incidents.CardMissing, SaleVaultMissing, p.PaymentMethodID.String()); err != nil {
+					return err
+				}
+			}
+			if err := h.completeCardSale(ctx, d, in, p, customer, receipt, success, evidence, outcome, now, saved); err != nil {
 				return err
 			}
 		}
-		if err := h.completeCardSale(ctx, d, in, p, customer, receipt, success, evidence, outcome, now, saved); err != nil {
-			return err
-		}
 		if record := intents.OperatorResolutionRecord(ctx); record != nil {
 			evidence["operator_resolution"] = record
+		}
+		if check := evidenceText(outcome.Evidence, "answer_checked"); check != "" {
+			if err := raiseSaleUnconfirmed(ctx, d.Gen(ctx), in, p, retained.TransactionID(), check); err != nil {
+				return err
+			}
+			evidence["answer_checked"] = check
+			if storageErr != nil {
+				if err := intents.NewStore(d).RecordProgress(ctx, in.ID, outcome.Evidence); err != nil {
+					return err
+				}
+			}
 		}
 		kind, id := salePayable(p)
 		if outcome.Evidence["released_unconfirmed"] == true {
@@ -808,8 +913,35 @@ func (h *CardSaleIntentHandler) complete(ctx context.Context, in gen.BillingActi
 			// for card conversion while committing the invoice's paid access.
 			return nil
 		}
-		if _, err := incidents.ClearSubject(ctx, d.Gen(ctx), in.MerchantID, incidents.CardMissing, SaleCardNotSaved, in.ID.String()); err != nil {
-			return err
+		if !answerBooked {
+			if _, err := incidents.ClearSubject(ctx, d.Gen(ctx), in.MerchantID, incidents.CardMissing, SaleCardNotSaved, in.ID.String()); err != nil {
+				return err
+			}
+		}
+		if retained.FromAnswer() {
+			evidence["answer_booked"] = true
+			if _, checked := evidence["answer_checked"]; !checked {
+				answerPending = true
+				if answerBooked {
+					return nil
+				}
+				progress, err := json.Marshal(map[string]any{
+					"answer_booked": true, "transaction_id": evidence["transaction_id"], "payment_id": evidence["payment_id"],
+				})
+				if err != nil {
+					return err
+				}
+				n, err := d.Gen(ctx).RecordActionProgress(ctx, gen.RecordActionProgressParams{
+					MerchantID: in.MerchantID, ID: in.ID, Status: current.Status, ClaimToken: claimToken, Progress: progress,
+				})
+				if err != nil {
+					return err
+				}
+				if n != 1 {
+					return intents.ErrClaimLost
+				}
+				return nil
+			}
 		}
 		raw, err := json.Marshal(evidence)
 		if err != nil {
@@ -843,6 +975,9 @@ func (h *CardSaleIntentHandler) complete(ctx context.Context, in gen.BillingActi
 		if _, ok := custodians.As[custodians.NetworkTokenProvider](custodiansRegistryOrDefault(h.Collector.custodiansRegistry()), saved.Custodian); ok {
 			h.provisionNetworkToken(ctx, in, p, saved)
 		}
+	}
+	if answerPending {
+		return intents.Ambiguous("sale booked from NMI's approval; its read-back is pending")
 	}
 	return outcome
 }

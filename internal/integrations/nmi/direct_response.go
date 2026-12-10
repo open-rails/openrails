@@ -41,8 +41,9 @@ func ParseSaleResponse(raw string, amount moneyutil.Cents, currency string) (*Sa
 
 // fullApproval refuses an approval for less than amount: NMI's
 // amount_authorized differs from it, or a partial_payment_balance remains.
-// Without either field the exact readback decides. A verification (amount 0)
-// takes nothing.
+// Without either field the requested amount stands: every sale sends
+// payment_in_full, and its read-back checks the amount. A verification
+// (amount 0) takes nothing.
 func fullApproval(output url.Values, amount moneyutil.Cents, currency string) error {
 	if amount == 0 {
 		return nil
@@ -78,6 +79,7 @@ func partialBalance(raw string) bool {
 func saleResponse(output url.Values, raw string) *SaleResponse {
 	return &SaleResponse{
 		TransactionID:        output.Get("transactionid"),
+		ResponseCode:         strings.TrimSpace(output.Get("response_code")),
 		NetworkTransactionID: strings.TrimSpace(output.Get("network_transaction_id")),
 		CustomerVaultID:      strings.TrimSpace(output.Get("customer_vault_id")),
 		Authcode:             output.Get("authcode"),

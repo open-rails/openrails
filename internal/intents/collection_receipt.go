@@ -140,8 +140,8 @@ func intentPSPTarget(in gen.BillingAction) (rails.PSPTarget, error) {
 	}, nil
 }
 
-// QualifyNMICollectionReceipt binds and validates sale evidence already read
-// from the accepted account against the immutable operation terms.
+// QualifyNMICollectionReceipt binds evidence from the accepted account to the
+// immutable operation terms.
 func QualifyNMICollectionReceipt(in gen.BillingAction, facts rails.SaleEvidence) (CollectedReceipt, error) {
 	binding, err := collectionBinding(in)
 	if err != nil {
@@ -256,6 +256,9 @@ func (r CollectedReceipt) Validate(in gen.BillingAction) error {
 			return errors.New("qualified collection receipt has wrong provider family")
 		}
 		facts := r.data.NMI
+		if facts.FromAnswer && (in.IntentType != payments.TypeCardSale || p.Instrument.Proxied()) {
+			return fmt.Errorf("%w: a sale answer only qualifies for a direct card sale", rails.ErrReceiptMismatch)
+		}
 		if engineCollectionOperation(in) && !p.Instrument.Proxied() && (facts.VaultBillingID == "" || facts.VaultBillingID != p.Instrument.RailMethodRef) {
 			return fmt.Errorf("%w: sale does not match frozen billing entry", rails.ErrReceiptMismatch)
 		}
@@ -279,8 +282,12 @@ func (r CollectedReceipt) Validate(in gen.BillingAction) error {
 	return nil
 }
 
-// NMICard is the brand and last four of the card an NMI sale charged, as
-// its order search reported them.
+// FromAnswer reports whether NMI's sale answer supplied the receipt.
+func (r CollectedReceipt) FromAnswer() bool {
+	return r.data.NMI != nil && r.data.NMI.FromAnswer
+}
+
+// NMICard is the reported brand and last four of the card an NMI sale charged.
 func (r CollectedReceipt) NMICard() models.Card {
 	if r.data.NMI == nil {
 		return models.Card{}

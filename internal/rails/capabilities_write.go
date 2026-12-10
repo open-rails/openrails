@@ -210,6 +210,7 @@ type SaleEvidence struct {
 	Amount               moneyutil.Cents `json:"amount,string"`
 	Currency             string          `json:"currency"`
 	Approved             bool            `json:"approved"`
+	FromAnswer           bool            `json:"from_answer,omitempty"`
 	CardBrand            string          `json:"card_brand,omitempty"`
 	CardLast4            string          `json:"card_last4,omitempty"`
 	NetworkTransactionID string          `json:"network_transaction_id,omitempty"`
@@ -621,6 +622,7 @@ type CardSaleParams struct {
 // CardSaleResult is the provider's synchronous response to a card sale.
 type CardSaleResult struct {
 	TransactionID        string
+	Approved             bool
 	NetworkTransactionID string
 	CustomerVaultID      string
 	BillingID            string

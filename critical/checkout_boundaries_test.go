@@ -444,6 +444,22 @@ func payNMICheckout(t *testing.T, a *authorityWorld, invoice billing.Invoice, to
 	return *current
 }
 
+// payNMISession opens a checkout of price for alice and pays it with a new
+// card token, answering the session as it stands after the payment.
+func payNMISession(t *testing.T, a *authorityWorld, price billing.PriceID, token string, save bool, key string) billing.CheckoutSession {
+	t.Helper()
+	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}}})
+	require.Contains(t, []int{http.StatusOK, http.StatusCreated}, status, string(raw))
+	session := readCheckout(t, raw)
+	status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+session.ID.String()+"/pay", a.aliceToken,
+		billing.PayParams{ExpectedTotal: session.Total, Payment: billing.PaymentParams{Token: token, BillingDetails: billedTo("US", "10001")}, Reusable: ptr(save)},
+		map[string]string{"Idempotency-Key": key})
+	require.Equal(t, http.StatusOK, status, string(raw))
+	current, err := a.alpha.Checkouts().Get(t.Context(), session.ID)
+	require.NoError(t, err)
+	return *current
+}
+
 func nmiCheckoutOperation(t *testing.T, a *authorityWorld, invoice billing.Invoice, verify bool) gen.BillingAction {
 	t.Helper()
 	return nmiCheckoutOperationFor(t, a, invoice.ID.UUID(), verify)
@@ -1017,6 +1033,107 @@ func testNMISaleBoundaries(t *testing.T) {
 			require.Len(t, methods.Items[0].Mandates, len(options.Items[0].Mandates))
 			p.money(t, 1, 500)
 		}
+	})
+	t.Run("OR-J09-S91/an-approved-sale-is-booked-from-nmis-answer-while-its-query-api-is-down", func(t *testing.T) {
+		// NMI's answer approving the exact sale (response 1, code 100, its
+		// transaction id, no partial amount) books it at once: the customer has
+		// access while NMI's Query API is down, and the read-back confirms it
+		// once the Query API answers. Nothing is resent.
+		a, p := newNMIWorld(t)
+		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
+		price := nmiCheckoutPrice(t, a, "booked-from-answer", false)
+		p.core.QueryUnavailable(true)
+		session := payNMISession(t, a, price, p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), true, "booked-from-answer")
+		require.Equal(t, billing.CheckoutSessionComplete, session.Status)
+		require.Equal(t, billing.PaymentIntentSucceeded, session.Payment.Status)
+		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"booked-from-answer:owned"}})
+		require.NoError(t, err)
+		require.True(t, access.Entitlements["booked-from-answer:owned"])
+		methods, err := invoke[*billing.ListPage[billing.PaymentMethod]](t.Context(), a.alpha, "ListPaymentMethods", customer, billing.PaymentMethodListParams{})
+		require.NoError(t, err)
+		require.Len(t, methods.Items, 1, "the new card is saved from its vault")
+		require.Equal(t, intents.StatusUnknownNeedsVerify, nmiCheckoutOperationFor(t, a, session.ID.UUID(), false).Status, "the read-back is still to run")
+		a.clock.Advance(6 * time.Minute)
+		require.Equal(t, intents.StatusUnknownNeedsVerify, nmiCheckoutOperationFor(t, a, session.ID.UUID(), true).Status, "no read-back while the Query API is down")
+		p.core.QueryUnavailable(false)
+		a.clock.Advance(6 * time.Minute)
+		require.Equal(t, intents.StatusSucceeded, nmiCheckoutOperationFor(t, a, session.ID.UUID(), true).Status)
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.OperationUnsettled, "", ""), "a confirmed sale raises nothing")
+		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: customer})
+		require.NoError(t, err)
+		require.Len(t, payments.Items, 1)
+		require.Len(t, p.core.Attempts(), 1, "the sale is never resent")
+		p.money(t, 1, 500)
+	})
+	t.Run("OR-J09-S92/an-unclear-answer-with-the-query-api-down-stays-processing", func(t *testing.T) {
+		// A sale whose answer is lost is not booked: with the Query API down it
+		// stays processing, and settles from NMI's record once it answers.
+		a, p := newNMIWorld(t)
+		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
+		price := nmiCheckoutPrice(t, a, "unclear-answer", false)
+		p.core.QueryUnavailable(true)
+		p.core.DropSaleResponses(1)
+		session := payNMISession(t, a, price, p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), false, "unclear-answer")
+		unbooked := func() {
+			t.Helper()
+			current, err := a.alpha.Checkouts().Get(t.Context(), session.ID)
+			require.NoError(t, err)
+			require.Equal(t, billing.CheckoutSessionOpen, current.Status)
+			require.Equal(t, billing.PaymentIntentProcessing, current.Payment.Status)
+			access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"unclear-answer:owned"}})
+			require.NoError(t, err)
+			require.False(t, access.Entitlements["unclear-answer:owned"])
+		}
+		unbooked()
+		a.clock.Advance(6 * time.Minute)
+		require.Equal(t, intents.StatusUnknownNeedsVerify, nmiCheckoutOperationFor(t, a, session.ID.UUID(), true).Status)
+		unbooked()
+		p.core.QueryUnavailable(false)
+		a.clock.Advance(6 * time.Minute)
+		require.Equal(t, intents.StatusSucceeded, nmiCheckoutOperationFor(t, a, session.ID.UUID(), true).Status)
+		current, err := a.alpha.Checkouts().Get(t.Context(), session.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.CheckoutSessionComplete, current.Status)
+		require.Len(t, p.core.Attempts(), 1, "the sale is never resent")
+		p.money(t, 1, 500)
+	})
+	t.Run("OR-J09-S93/a-booked-sale-nmi-does-not-show-raises-an-incident", func(t *testing.T) {
+		// A sale booked from NMI's approval stays booked when the read-back
+		// later finds no such sale, or a sale of other terms: staff get an
+		// incident naming it, and the operation finishes.
+		a, p := newNMIWorld(t)
+		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
+		booked := func(key string, change func(*nmimock.Sale)) billing.CheckoutSession {
+			t.Helper()
+			price := nmiCheckoutPrice(t, a, key, false)
+			session := payNMISession(t, a, price, p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), true, key)
+			require.Equal(t, billing.CheckoutSessionComplete, session.Status)
+			p.core.EditSale(p.core.LastSale().TransactionID, change)
+			a.clock.Advance(6 * time.Minute)
+			require.Equal(t, intents.StatusSucceeded, nmiCheckoutOperationFor(t, a, session.ID.UUID(), true).Status, "a checked sale stops verifying")
+			current, err := a.alpha.Checkouts().Get(t.Context(), session.ID)
+			require.NoError(t, err)
+			require.Equal(t, billing.CheckoutSessionComplete, current.Status, "the booking stands for staff to decide")
+			access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{key + ":owned"}})
+			require.NoError(t, err)
+			require.True(t, access.Entitlements[key+":owned"])
+			return session
+		}
+		missing := booked("booked-missing", func(s *nmimock.Sale) { s.Hidden = true })
+		other := booked("booked-other-terms", func(s *nmimock.Sale) { s.Amount = "4.00" })
+		raised := incidentsOf(t, a.alpha, incidents.OperationUnsettled, checkout.SaleUnconfirmed, "")
+		require.Len(t, raised, 1)
+		require.Equal(t, "high", raised[0].Severity)
+		require.True(t, raised[0].NeedsPerson)
+		page, err := invoke[*billing.ListPage[billing.IncidentItem]](t.Context(), a.alpha, "ListIncidentItems", raised[0].ID, billing.IncidentItemListParams{PageRequest: billing.PageRequest{Limit: 100}})
+		require.NoError(t, err)
+		require.Len(t, page.Items, 2)
+		var sessions []any
+		for _, item := range page.Items {
+			sessions = append(sessions, item.Body["checkout_session_id"])
+		}
+		require.ElementsMatch(t, []any{missing.ID.String(), other.ID.String()}, sessions)
+		require.Len(t, p.core.Attempts(), 2, "neither sale is resent")
 	})
 	t.Run("OR-J09-S77/sub-cent-card-total-is-refused-before-any-charge", func(t *testing.T) {
 		a, p := newNMIWorld(t)

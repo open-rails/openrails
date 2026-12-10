@@ -27,6 +27,9 @@
 //   - Sales send partial_payments=payment_in_full; an answer whose
 //     amount_authorized differs, or with a partial_payment_balance, is not a
 //     payment and stays unknown for the operator.
+//   - A direct checkout sale answered response=1, response_code=100 with a
+//     transaction id is booked from that answer, and read back afterwards;
+//     a new card kept for that purchase alone waits for the read.
 //
 // Pacing (pacing.go): NMI rate-limits without publishing its limits, so every
 // request is paced per account in the process, and across instances through

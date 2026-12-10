@@ -116,7 +116,7 @@ var operationShapes = func() map[string]shape {
 		"binding": binding,
 		"stripe_engine": keys("one_time customer_initiated refunded_amount_minor:amount refunded disputed payment_intent_id charge_id customer_ref method_ref " +
 			"amount_minor:amount currency merchant_id psp_id customer_id operation_id initial renewal_terms_sha256:digest network_transaction_id"),
-		"nmi": keys("transaction_id order_reference customer_vault_id:vault vault_billing_id:vault amount:amount currency approved card_brand card_last4 network_transaction_id"),
+		"nmi": keys("transaction_id order_reference customer_vault_id:vault vault_billing_id:vault amount:amount currency approved card_brand card_last4 network_transaction_id from_answer"),
 		"stripe": keys("invoice_id status customer_id payment_method_id amount_paid:amount currency charge_id payment_intent_id collection_key " +
 			"charged_amount:amount charge_currency charge_customer_id charge_paid charge_captured charge_status charge_invoice_id charge_payment_intent_id"),
 	})
@@ -210,7 +210,7 @@ var operationShapes = func() map[string]shape {
 			}),
 		"card_sale.result_evidence": keys("stripe_payment_intent_id authentication_required decline_code sale_submitted submitted_at submitted_db_at transaction_id payment_id " +
 			"delayed_start declined not_executed reenter_card request_refused response_code localization_id duplicate_refused gateway_refused failure_code resolved_absent " +
-			"released_unconfirmed release_reason avs_response cvv_response decline_transaction_id card_brand card_last4 resend_armed").
+			"released_unconfirmed release_reason avs_response cvv_response decline_transaction_id card_brand card_last4 resend_armed answer_booked answer_checked").
 			with(map[string]shape{"qualified_receipt": receipt, "operator_resolution": resolution}),
 		"initial_membership.payload": keys("request_fingerprint:digest purchase_idempotency_key psp email e2e_run_id requested_price item_request_digest:digest").with(map[string]shape{
 			"terms": keys("rail collection_policy subscription_id payment_id customer_id psp_id product_id price_id payment_method_id own_card awaiting_method product_name quantity " +
