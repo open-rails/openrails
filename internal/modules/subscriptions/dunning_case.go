@@ -223,3 +223,21 @@ func ReplanDunningPolicy(ctx context.Context, d *db.DB, merchantID uuid.UUID, be
 	}
 	return nil
 }
+
+// ReapplyHeldRenewalAccess re-derives the access of every active engine
+// member after access_while_renewal_held changed: its renewal grace reads it.
+// Each member is recomputed in its own transaction, so no lock outlives one
+// member. Bounded by the merchant's active engine members.
+func ReapplyHeldRenewalAccess(ctx context.Context, d *db.DB, merchantID uuid.UUID, now time.Time) error {
+	customers, err := d.Gen(ctx).ListHeldRenewalCustomers(ctx, merchantID)
+	if err != nil {
+		return fmt.Errorf("list held renewal customers: %w", err)
+	}
+	ent := entitlements.NewEntitlementService(d)
+	for _, customerID := range customers {
+		if err := ent.RecomputeCustomerAccessAt(ctx, customerID, now); err != nil {
+			return fmt.Errorf("recompute access for customer %s: %w", customerID, err)
+		}
+	}
+	return nil
+}
