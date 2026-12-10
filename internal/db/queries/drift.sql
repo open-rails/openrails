@@ -5,6 +5,7 @@
 -- name: ListDriftProviderEnded :many
 -- Locally live non-engine subscriptions whose mirrored provider schedule is
 -- canceled, absent, or paused.
+-- A recorded Stripe period-end cancel is not an end: a resume undoes it.
 SELECT s.id,
        s.customer_id,
        s.product_id,
@@ -52,6 +53,7 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   AND s.status IN ('active', 'past_due')
   AND ps.status IN ('canceled', 'absent', 'paused')
   AND NOT (s.cancel_at_period_end AND ps.status = 'canceled')
+  AND NOT (ps.status = 'canceled' AND ps.raw_status IS NOT DISTINCT FROM 'cancel_at_period_end')
   AND (sqlc.narg(psp_id)::uuid IS NULL OR s.psp_id = sqlc.narg(psp_id)::uuid)
   AND (sqlc.narg(customer_id)::uuid IS NULL OR s.customer_id = sqlc.narg(customer_id)::uuid)
 ORDER BY s.customer_id, s.id
