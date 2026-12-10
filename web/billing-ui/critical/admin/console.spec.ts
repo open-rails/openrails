@@ -1587,6 +1587,7 @@ test("console-subscriptions-name-product-amount-and-state", async ({
     "Started",
     "Period ends",
     "Billed by",
+    "Sync",
   ])
   await expect(row(fx.unpriced)).toContainText("NMI membership")
   await expect(row(fx.unpriced)).toContainText("Amount pending provider read")
