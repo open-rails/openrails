@@ -324,6 +324,20 @@ WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid AND pm.id = ANY(sqlc.arg(paym
   AND sub.deleted_at IS NULL
   AND COALESCE(sub.payment_method_id, cu.default_payment_method_id) = pm.id;
 
+-- name: CountUnreadNMISchedulesForPaymentMethod :one
+-- Until its first read, OpenRails doesn't know which vault an NMI schedule
+-- bills, so it may bill this card.
+SELECT count(*) FROM billing.payment_methods pm
+JOIN billing.subscriptions sub ON sub.merchant_id = pm.merchant_id AND sub.customer_id = pm.customer_id AND sub.psp_id = pm.psp_id
+WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid AND pm.id = sqlc.arg(payment_method_id)::uuid
+  AND pm.custodian = 'nmi'
+  AND sub.collection_policy = 'nmi_schedule'
+  AND sub.payment_method_id IS NULL
+  AND sub.provider_read_at IS NULL
+  AND sub.status IN ('active', 'past_due')
+  AND NOT sub.cancel_at_period_end
+  AND sub.deleted_at IS NULL;
+
 -- name: ResolveSubscriptionPaymentMethodID :one
 -- The card a subscription with these facts charges: its own, else the default
 -- a priced card subscription follows.
