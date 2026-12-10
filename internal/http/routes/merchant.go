@@ -5,6 +5,7 @@ import (
 	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/internal/billingimport"
 	"github.com/open-rails/openrails/internal/http/handlers"
+	"github.com/open-rails/openrails/internal/service"
 )
 
 // merchantRoutes is the merchant itself: its configuration, outbound
@@ -13,26 +14,26 @@ var merchantRoutes = []Route{
 	{Method: GET, Path: "/v1/configuration", Group: MerchantConfig, Level: LevelRead, Auth: AuthMerchant, Name: "GetMerchantConfiguration", NoConn: true,
 		Doc: "GetMerchantConfiguration reads the merchant's configuration, never its credentials, and its " +
 			"revision.",
-		Responses: []Reply{{200, billing.MerchantConfigurationState{}}}, Handler: h(handlers.GetMerchantConfiguration)},
+		Responses: []Reply{{200, billing.MerchantConfigurationState{}}}, Handler: h(handlers.GetMerchantConfiguration), Service: (*service.Service).GetMerchantConfigurationState},
 	// Merchant configuration changes only where Vault holds it: a file is
 	// read-only.
 	{Method: PATCH, Path: "/v1/configuration", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "UpdateMerchantConfiguration", When: FeatureMerchantConfigManages, NoConn: true,
 		Doc: "UpdateMerchantConfiguration merges params into the merchant's configuration and returns it. It needs " +
 			"merchant configuration held in Vault: a configuration read from a file is read-only.",
-		Request: billing.UpdateMerchantConfigurationParams{}, Responses: []Reply{{200, billing.MerchantConfigurationState{}}}, Errors: codes("event_store_required", "invalid_param", "merchant_unit_unsupported", "resource_conflict", "revision_mismatch", "service_unavailable"), Handler: h(handlers.UpdateMerchantConfiguration)},
+		Request: billing.UpdateMerchantConfigurationParams{}, Responses: []Reply{{200, billing.MerchantConfigurationState{}}}, Errors: codes("event_store_required", "invalid_param", "merchant_unit_unsupported", "resource_conflict", "revision_mismatch", "service_unavailable"), Handler: h(handlers.UpdateMerchantConfiguration), Service: (*service.Service).UpdateMerchantConfiguration},
 
 	// The operator controls: provider writes and destructive arming. They live
 	// in the database, so they change wherever the configuration is read from.
 	{Method: GET, Path: "/v1/controls", Group: MerchantConfig, Level: LevelRead, Auth: AuthMerchant, Name: "GetMerchantControls",
 		Doc: "GetMerchantControls reads the merchant's operator controls: its provider writes, whether its destructive " +
 			"actions are armed, and the last change. A new merchant is readonly and disarmed.",
-		Responses: []Reply{{200, ops.MerchantControls{}}}, Errors: codes("service_unavailable"), Handler: h(handlers.GetMerchantControls)},
+		Responses: []Reply{{200, ops.MerchantControls{}}}, Errors: codes("service_unavailable"), Handler: h(handlers.GetMerchantControls), Service: (*service.Service).MerchantControls},
 	{Method: PATCH, Path: "/v1/controls", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "UpdateMerchantControls", Person: true,
 		Doc: "UpdateMerchantControls changes the merchant's operator controls and records the change, with its reason, " +
 			"in the configuration history; a control already at its value records nothing. Writes full lets OpenRails " +
 			"charge, refund and cancel at the merchant's providers. Only a person signed in, or the in-process host, " +
 			"changes them.",
-		Request: ops.UpdateMerchantControlsParams{}, Responses: []Reply{{200, ops.MerchantControls{}}}, Errors: codes("invalid_param", "person_required", "service_unavailable"), Handler: h(handlers.UpdateMerchantControls)},
+		Request: ops.UpdateMerchantControlsParams{}, Responses: []Reply{{200, ops.MerchantControls{}}}, Errors: codes("invalid_param", "person_required", "service_unavailable"), Handler: h(handlers.UpdateMerchantControls), Service: (*service.Service).UpdateMerchantControls},
 
 	// What changed in the catalog and the configuration, and who changed it.
 	{Method: GET, Path: "/v1/changes", Group: MerchantConfig, Level: LevelRead, Auth: AuthMerchant, Name: "ListChanges",
@@ -68,7 +69,7 @@ var merchantRoutes = []Route{
 			"provider subscriptions and how they ended, comps and one-off sales' access. It is keyed by source ids: " +
 			"what is new is created, what the book owns is updated, and a fact a read of the provider established is " +
 			"never changed. It records no money and cancels nothing; new subscriptions are read from their provider.",
-		Request: billingimport.DeclaredBilling{}, Responses: []Reply{{200, billingimport.Result{}}}, Errors: codes("as_of_required", "invalid_param", "invalid_psp_reference", "rate_limit_exceeded", "resource_conflict"), Handler: h(handlers.ImportDeclaredBilling)},
+		Request: billingimport.DeclaredBilling{}, Responses: []Reply{{200, billingimport.Result{}}}, Errors: codes("as_of_required", "invalid_param", "invalid_psp_reference", "rate_limit_exceeded", "resource_conflict"), Handler: h(handlers.ImportDeclaredBilling), Service: (*service.Service).ImportBilling},
 	{Method: POST, Path: "/v1/billing-import/preview", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "PreviewBillingImport", NoConn: true,
 		Doc: "PreviewBillingImport evaluates a book with the normal import rules and rolls back the result. " +
 			"It reports the source rows that would be created, updated, skipped or blocked. Apply rechecks the current billing state.",

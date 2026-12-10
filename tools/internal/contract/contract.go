@@ -1,8 +1,8 @@
 // Package contract renders the route catalog and the error-code registry as
-// the files other tools read: the OpenAPI document, the TypeScript wire types
-// of the browser SDK and the console, and the route and error-code tables of
-// the API reference. They are committed; Verify fails
-// when one is stale.
+// the files other tools read: the OpenAPI document, the in-process SDK
+// dispatch table, the TypeScript wire types of the browser SDK and the
+// console, and the route and error-code tables of the API reference. They are
+// committed; Verify fails when one is stale.
 package contract
 
 import (
@@ -18,9 +18,10 @@ import (
 
 // Where each generated file lives, relative to the repository.
 const (
-	OpenAPIFile = "api/openapi.json"
-	RoutesDoc   = "docs/api/routes.md"
-	CodesDoc    = "docs/api/error-codes.md"
+	OpenAPIFile     = "api/openapi.json"
+	RoutesDoc       = "docs/api/routes.md"
+	CodesDoc        = "docs/api/error-codes.md"
+	SDKDispatchFile = "internal/engine/sdkdispatch_gen.go"
 
 	billingUIDir = "web/billing-ui/src/client/generated/"
 )
@@ -37,10 +38,15 @@ func Files(fsys fs.FS) (map[string][]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	sdkDispatch, err := sdkDispatchGo(fsys, routes.Catalog())
+	if err != nil {
+		return nil, err
+	}
 	return map[string][]byte{
 		OpenAPIFile:                     openapi,
 		RoutesDoc:                       all.routesMD(),
 		CodesDoc:                        errorCodesMD(),
+		SDKDispatchFile:                 sdkDispatch,
 		billingUIDir + "wire.ts":        all.wireTS(),
 		billingUIDir + "error-codes.ts": errorCodesTS(),
 		billingUIDir + "currencies.ts":  currenciesTS(),

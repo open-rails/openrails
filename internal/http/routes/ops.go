@@ -5,6 +5,7 @@ import (
 	"github.com/open-rails/openrails/billing/ops"
 	"github.com/open-rails/openrails/internal/http/handlers"
 	"github.com/open-rails/openrails/internal/http/router"
+	"github.com/open-rails/openrails/internal/service"
 )
 
 // opsRoutes is how a merchant watches its books: incidents, worker health,
@@ -12,7 +13,7 @@ import (
 var opsRoutes = []Route{
 	{Method: GET, Path: "/v1/events", Group: App, Auth: AuthApplication, Permission: needEvents, Name: "ListEvents", Query: billing.EventListParams{}, Responses: []Reply{{200, billing.EventPage{}}}, Errors: codes("invalid_cursor", "invalid_query", "invalid_param", "event_cursor_expired"), Handler: h(handlers.ListEvents),
 		Doc: "ListEvents reads retained facts of the handle's merchant. Reading starts no worker and changes no " +
-			"delivery state. Persist NextCursor after processing."},
+			"delivery state. Persist NextCursor after processing.", Service: (*service.Service).ListEvents},
 	{Method: GET, Path: "/v1/access", Group: Access, Auth: AuthSignedIn, Name: "GetAdminAccess",
 		Doc: "GetAdminAccess reports what the caller may use of each staff route group at the merchant and its " +
 			"effective programmatic permissions. An engine's handle is the merchant's owner and holds every " +
