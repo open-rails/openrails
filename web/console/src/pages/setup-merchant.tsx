@@ -3,6 +3,7 @@ import { Link, useNavigate } from "react-router-dom"
 import type { AuthClient } from "@openrails/auth-ui/client"
 import type { BillingAdminMerchant } from "@openrails/billing-ui/admin"
 import { consoleURL } from "@/lib/session"
+import { transportErrorMessage } from "@/lib/recovery"
 
 // useConfigurationEdits reports whether merchant configuration can change
 // here (Vault holds it): only then does a merchant take a display name from
@@ -71,6 +72,7 @@ export function SetupMerchantPage({
       if (!response.ok || !body?.id) {
         setError(
           body?.error?.message ??
+            transportErrorMessage({ status: response.status }) ??
             `The merchant could not be created (${response.status}).`
         )
         return
@@ -78,7 +80,10 @@ export function SetupMerchantPage({
       onCreated(body)
       void navigate("/billing")
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : String(failure))
+      setError(
+        transportErrorMessage(failure) ??
+          (failure instanceof Error ? failure.message : String(failure))
+      )
     } finally {
       setBusy(false)
     }

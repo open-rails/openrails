@@ -5,7 +5,10 @@ import "@openrails/billing-ui/admin/styles.css"
 import "./style.css"
 import { ConsoleErrorBoundary } from "./components/error-boundary"
 import { bootstrapURL } from "./lib/mount"
-import { installPreloadErrorRecovery } from "./lib/recovery"
+import {
+  installPreloadErrorRecovery,
+  transportErrorMessage,
+} from "./lib/recovery"
 import { ConsoleApp, ConsoleBoot } from "./app"
 import type { BootstrapConfig } from "./config"
 
@@ -33,19 +36,24 @@ class BootError extends Error {
   }
 }
 
+const UNAVAILABLE_MESSAGE =
+  "The server isn't responding right now — it may be restarting or updating. Wait a moment and try again."
+
 async function readBootError(response: Response): Promise<BootErrorInfo> {
-  const fallback = `Console configuration failed (${response.status})`
+  const fallback = UNAVAILABLE_MESSAGE
+  const fallbackHint = `Status ${response.status}`
   try {
     const body = (await response.json()) as BootErrorPayload | null
     if (body && typeof body === "object") {
-      const message =
-        typeof body.error === "string" && body.error.trim()
-          ? body.error.trim()
-          : fallback
+      const hasExplicitError =
+        typeof body.error === "string" && body.error.trim().length > 0
+      const message = hasExplicitError ? body.error.trim() : fallback
       const hint =
         typeof body.hint === "string" && body.hint.trim()
           ? body.hint.trim()
-          : undefined
+          : hasExplicitError
+            ? undefined
+            : fallbackHint
       const detail =
         typeof body.detail === "string" && body.detail.trim()
           ? body.detail.trimEnd()
@@ -55,7 +63,7 @@ async function readBootError(response: Response): Promise<BootErrorInfo> {
   } catch {
     // Non-JSON response (for example a plain-text reverse-proxy error).
   }
-  return { message: fallback }
+  return { message: fallback, hint: fallbackHint }
 }
 
 function toBootErrorInfo(error: unknown): BootErrorInfo {
@@ -66,8 +74,14 @@ function toBootErrorInfo(error: unknown): BootErrorInfo {
       detail: error.detail,
     }
   }
+  const transport = transportErrorMessage(error)
+  if (transport) {
+    return { message: transport }
+  }
+  const detail = error instanceof Error ? error.message : String(error)
   return {
-    message: error instanceof Error ? error.message : String(error),
+    message: UNAVAILABLE_MESSAGE,
+    hint: detail && detail !== UNAVAILABLE_MESSAGE ? detail : undefined,
   }
 }
 
@@ -76,7 +90,7 @@ function renderBootError(error: BootErrorInfo): ReactNode {
     <div role="alert" className="console-boot-error">
       <div className="console-boot-error-card">
         <h1 className="console-boot-error-title">
-          Admin console failed to start:
+          Couldn&apos;t connect to OpenRails
         </h1>
         <p className="console-boot-error-message">{error.message}</p>
         {error.hint && <p className="console-boot-error-hint">{error.hint}</p>}

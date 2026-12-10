@@ -10,7 +10,7 @@ tmp_dir = "tmp"
 # air key that names the built artifact — `entrypoint` is not an air key, so
 # air silently fell back to its ./tmp/main default and could never have
 # launched a ./tmp/main.exe build. Both halves were broken (#886).
-cmd = "cd server && go build -buildvcs=false -o ../tmp/openrails ./cmd/openrails"
+cmd = "cd server && go build -buildvcs=false -o ../tmp/openrails.new ./cmd/openrails && mv -f ../tmp/openrails.new ../tmp/openrails"
 bin = "./tmp/openrails"
 args_bin = ["run-server"]
 
@@ -54,14 +54,14 @@ log = "air.log"
 # It's not necessary to trigger build each time file changes if it's too frequent.
 delay = 1000 # ms
 
-# Stop running old binary when build errors occur.
-stop_on_error = true
+# Keep the last working binary serving while fixing compile errors.
+stop_on_error = false
 
-# Send Interrupt signal before killing process (windows does not support this feature)
-send_interrupt = false
+# Send SIGINT before killing so River workers drain instead of orphaning running jobs.
+send_interrupt = true
 
-# Delay after sending Interrupt signal
-kill_delay = 500 # ms
+# Allow graceful shutdown before force-kill.
+kill_delay = 2000 # ms
 
 [log]
   # Show log time

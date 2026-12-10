@@ -1,4 +1,5 @@
 import type { AuthClient } from "@openrails/auth-ui/client"
+import { transportErrorMessage } from "./recovery"
 
 export type PCICompliance = "saq_a" | "saq_d"
 
@@ -470,6 +471,22 @@ function deploymentUrl(apiBaseUrl: string, suffix: string): string {
   return `${base}/deployment/configuration${suffix}`
 }
 
+async function sendDeploymentRequest(
+  auth: Pick<AuthClient, "authFetch">,
+  url: string,
+  init?: RequestInit
+): Promise<Response> {
+  try {
+    return await auth.authFetch(url, init)
+  } catch (error) {
+    const transport = transportErrorMessage(error)
+    if (transport) {
+      throw new DeploymentConfigError(0, transport)
+    }
+    throw error
+  }
+}
+
 async function parseError(
   response: Response,
   fallback: string
@@ -477,7 +494,10 @@ async function parseError(
   const payload = (await response
     .json()
     .catch(() => null)) as DeploymentConfigErrorPayload | null
-  const message = payload?.error?.message || `${fallback} (${response.status}).`
+  const message =
+    payload?.error?.message ||
+    transportErrorMessage({ status: response.status }) ||
+    `${fallback} (${response.status}).`
   return new DeploymentConfigError(response.status, message, payload?.error)
 }
 
@@ -486,9 +506,11 @@ export async function getDeploymentConfiguration(
   apiBaseUrl: string,
   signal?: AbortSignal
 ): Promise<DeploymentConfigurationState> {
-  const response = await auth.authFetch(deploymentUrl(apiBaseUrl, ""), {
-    signal,
-  })
+  const response = await sendDeploymentRequest(
+    auth,
+    deploymentUrl(apiBaseUrl, ""),
+    { signal }
+  )
   if (!response.ok) {
     throw await parseError(response, "Failed to load deployment configuration")
   }
@@ -500,11 +522,15 @@ export async function updateDeploymentConfiguration(
   apiBaseUrl: string,
   params: UpdateDeploymentConfigurationParams
 ): Promise<DeploymentConfigurationState> {
-  const response = await auth.authFetch(deploymentUrl(apiBaseUrl, ""), {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(params),
-  })
+  const response = await sendDeploymentRequest(
+    auth,
+    deploymentUrl(apiBaseUrl, ""),
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(params),
+    }
+  )
   if (!response.ok) {
     throw await parseError(
       response,
@@ -519,7 +545,8 @@ export async function generateSolanaCranker(
   apiBaseUrl: string,
   params: GenerateSolanaCrankerParams = {}
 ): Promise<DeploymentConfigurationState> {
-  const response = await auth.authFetch(
+  const response = await sendDeploymentRequest(
+    auth,
     deploymentUrl(apiBaseUrl, "/solana-cranker/generate"),
     {
       method: "POST",
@@ -539,7 +566,8 @@ export async function listDeploymentConfigurationHistory(
   limit = 20,
   signal?: AbortSignal
 ): Promise<DeploymentConfigHistoryPage> {
-  const response = await auth.authFetch(
+  const response = await sendDeploymentRequest(
+    auth,
     deploymentUrl(apiBaseUrl, `/history?limit=${encodeURIComponent(limit)}`),
     { signal }
   )
@@ -559,9 +587,11 @@ export async function exportDeploymentConfigurationYAML(
   signal?: AbortSignal
 ): Promise<string> {
   const suffix = clean ? "/export?clean=true" : "/export"
-  const response = await auth.authFetch(deploymentUrl(apiBaseUrl, suffix), {
-    signal,
-  })
+  const response = await sendDeploymentRequest(
+    auth,
+    deploymentUrl(apiBaseUrl, suffix),
+    { signal }
+  )
   if (!response.ok) {
     throw await parseError(
       response,

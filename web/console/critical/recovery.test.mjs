@@ -93,6 +93,25 @@ describe("console stale-chunk and render error recovery", () => {
     assert.equal(recoveryMod.isChunkLoadError(""), false)
   })
 
+  it("maps unreachable server and gateway errors to plain-language copy", () => {
+    assert.equal(
+      recoveryMod.transportErrorMessage(new TypeError("Failed to fetch")),
+      "Couldn't reach the server. Check your connection and try again."
+    )
+    assert.equal(
+      recoveryMod.transportErrorMessage({ status: 503 }),
+      "The server isn't responding right now. Please try again in a moment."
+    )
+    assert.equal(
+      recoveryMod.transportErrorMessage({ status: 502 }),
+      "The server isn't responding right now. Please try again in a moment."
+    )
+    assert.equal(
+      recoveryMod.transportErrorMessage({ status: 400 }),
+      undefined
+    )
+  })
+
   it("tryReloadOnce reloads once, blocks repeat reloads within cooldown, and allows reload after cooldown", () => {
     const storage = makeMemoryStorage()
     let now = 1_000_000

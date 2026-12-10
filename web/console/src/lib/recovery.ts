@@ -1,5 +1,17 @@
+import { transportFailure } from "@openrails/billing-ui/client"
+import { en } from "@openrails/billing-ui/locales/en"
+
 export const RELOAD_COOLDOWN_MS = 10_000
 export const RELOAD_STORAGE_KEY = "openrails:console:last-chunk-reload-at"
+
+/**
+ * Returns a plain-language message when OpenRails never answered (network error,
+ * timeout, or 502/503/504/52x gateway response), matching billing-ui's wording.
+ */
+export function transportErrorMessage(error: unknown): string | undefined {
+  const failure = transportFailure(error)
+  return failure ? en.errors[failure] : undefined
+}
 
 const CHUNK_LOAD_ERROR_PATTERNS = [
   /failed to fetch dynamically imported module/i,

@@ -72,11 +72,11 @@ func TestAlignCohortPlanSnapsOpeningMonthStart(t *testing.T) {
 			Range:    &QueryRange{Last: "12m"},
 		}, now, time.UTC)
 		require.Nil(t, verr)
-		require.Equal(t, time.Date(2025, 12, 11, 0, 0, 0, 0, time.UTC), plan.From)
+		require.True(t, plan.From.Equal(time.Date(2025, 12, 11, 0, 0, 0, 0, time.UTC)), "got %v", plan.From)
 
 		aligned := alignCohortPlan(plan)
-		require.Equal(t, time.Date(2025, 12, 1, 0, 0, 0, 0, time.UTC), aligned.From, "%s must align opening month to Dec 1", measure)
-		require.Equal(t, plan.To, aligned.To)
+		require.True(t, aligned.From.Equal(time.Date(2025, 12, 1, 0, 0, 0, 0, time.UTC)), "%s must align opening month to Dec 1, got %v", measure, aligned.From)
+		require.True(t, aligned.To.Equal(plan.To), "got %v want %v", aligned.To, plan.To)
 	}
 
 	// compileCohortLTV itself snaps its bound From even if called before alignCohortPlan.
@@ -88,7 +88,9 @@ func TestAlignCohortPlanSnapsOpeningMonthStart(t *testing.T) {
 	require.Nil(t, verr)
 	st, err := compileCohortLTV(ltvPlan, mid, measureByName["cohort_ltv"].components())
 	require.NoError(t, err)
-	require.Equal(t, time.Date(2025, 12, 1, 0, 0, 0, 0, time.UTC), st.args[2], "cohort_ltv SQL must bind 1st of opening month")
+	boundFrom, ok := st.args[2].(time.Time)
+	require.True(t, ok, "expected time.Time arg at index 2")
+	require.True(t, boundFrom.Equal(time.Date(2025, 12, 1, 0, 0, 0, 0, time.UTC)), "cohort_ltv SQL must bind 1st of opening month, got %v", boundFrom)
 
 	// Non-cohort queries are never modified by alignCohortPlan.
 	mrrPlan, verr := ValidateIn(&Query{

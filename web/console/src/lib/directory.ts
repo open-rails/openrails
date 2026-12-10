@@ -2,6 +2,7 @@ import { useEffect, useState } from "react"
 import type { BillingAdminMerchant } from "@openrails/billing-ui/admin"
 import type { DeploymentConfigAccess, MerchantPage } from "../config"
 import type { AuthClient } from "@openrails/auth-ui/client"
+import { transportErrorMessage } from "./recovery"
 import { consoleURL } from "./session"
 
 function normalizeDeploymentAccess(
@@ -37,7 +38,10 @@ export function useMerchantDirectory(auth: AuthClient, subject: string) {
           signal: abort.signal,
         })
         if (!response.ok)
-          throw new Error(`Merchant directory failed (${response.status}).`)
+          throw new Error(
+            transportErrorMessage({ status: response.status }) ??
+              `Merchant directory failed (${response.status}).`
+          )
         const page = (await response.json()) as MerchantPage
         merchants.push(...page.data)
         root = page.root
@@ -58,7 +62,8 @@ export function useMerchantDirectory(auth: AuthClient, subject: string) {
         })
     }
     void read().catch((error: unknown) => {
-      if (!abort.signal.aborted)
+      if (!abort.signal.aborted) {
+        const transport = transportErrorMessage(error)
         setResult({
           auth,
           subject,
@@ -66,8 +71,13 @@ export function useMerchantDirectory(auth: AuthClient, subject: string) {
           merchants: [],
           root: false,
           deploymentConfig: "none",
-          error: error instanceof Error ? error : new Error(String(error)),
+          error: transport
+            ? new Error(transport)
+            : error instanceof Error
+              ? error
+              : new Error(String(error)),
         })
+      }
     })
     return () => abort.abort()
   }, [auth, subject, attempt])
