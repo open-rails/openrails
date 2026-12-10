@@ -45,13 +45,13 @@ async function readBootError(response: Response): Promise<BootErrorInfo> {
   try {
     const body = (await response.json()) as BootErrorPayload | null
     if (body && typeof body === "object") {
-      const hasExplicitError =
-        typeof body.error === "string" && body.error.trim().length > 0
-      const message = hasExplicitError ? body.error.trim() : fallback
+      const explicitError =
+        typeof body.error === "string" ? body.error.trim() : ""
+      const message = explicitError || fallback
       const hint =
         typeof body.hint === "string" && body.hint.trim()
           ? body.hint.trim()
-          : hasExplicitError
+          : explicitError
             ? undefined
             : fallbackHint
       const detail =
