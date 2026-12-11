@@ -142,10 +142,13 @@ export const DRIFT_TYPE_LABELS: Record<DriftType, string> = {
   "drift.terms_mismatch": "Terms mismatch",
 }
 
-export const isDriftType = (type: string | undefined | null): type is DriftType =>
-  typeof type === "string" && type.startsWith("drift.")
+export const isDriftType = (
+  type: string | undefined | null
+): type is DriftType => typeof type === "string" && type.startsWith("drift.")
 
-export const driftBadgeLabel = (type: string | undefined | null): string | null =>
+export const driftBadgeLabel = (
+  type: string | undefined | null
+): string | null =>
   typeof type === "string" && Object.hasOwn(DRIFT_TYPE_LABELS, type)
     ? DRIFT_TYPE_LABELS[type as DriftType]
     : isDriftType(type)
@@ -213,7 +216,11 @@ export function actionButtonVariant(
   availableActions: string[],
   recommendedAction?: string
 ): "default" | "outline" | "destructive" {
-  if (actionSide(action) === "match_psp" || action === "grant_access") {
+  if (
+    actionSide(action) === "match_psp" ||
+    action === "grant_access" ||
+    action === "confirm_sale"
+  ) {
     return "default"
   }
   if (recommendedAction && action === recommendedAction) {
@@ -263,6 +270,14 @@ export const ACTIONS: Record<string, ActionMeta> = {
   release_held: {
     label: "Release what it holds",
     does: "Releases every operation this hold holds: each runs as your request. Nothing is released if it holds another number by then.",
+  },
+  confirm_sale: {
+    label: "It was charged",
+    does: "Reads the NMI transaction you name back at NMI. If it is this sale's approved charge, the purchase completes and the customer gets access; nothing is charged again.",
+  },
+  release_sale: {
+    label: "It wasn't charged",
+    does: "Releases this sale as not charged. NMI's order search must show no charge under it; nothing is sent to NMI.",
   },
   discard_held: {
     label: "Discard what it holds",
