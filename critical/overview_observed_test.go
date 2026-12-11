@@ -286,7 +286,7 @@ func membersByState(t *testing.T) {
 	require.Empty(t, daily[first.Add(-day).Format(time.RFC3339)], "nobody held access as the day before ended")
 
 	// The overview leads with the historical executive tiles in order,
-	// then Members and revenue, Retention, and a separate Forecast section.
+	// then the Forecast section, Members and revenue, and Retention.
 	// Over its range, the last 30 days, all but Erin are new customers and Carol came back.
 	board, err := invoke[*ops.Dashboard](t.Context(), a.alpha, "GetDashboard")
 	require.NoError(t, err)
@@ -299,9 +299,9 @@ func membersByState(t *testing.T) {
 	}
 	otherID, weeklyID := productOf(t, a, other), productOf(t, a, plan)
 	otherMembers, weeklyMembers := "kpi-members:"+otherID, "kpi-members:"+weeklyID
-	require.Equal(t, []string{"Forecast", "Overview", "Members and revenue", "Retention"}, sections[:4])
+	require.Equal(t, []string{"Overview", "Forecast", "Members and revenue", "Retention"}, sections[:4])
 	require.Equal(t, []string{"kpi-expected-renewals", "kpi-expected-new-sales", "renewals-due", "scheduled-mrr"}, sectionWidgets(board, "Forecast"))
-	require.Equal(t, []string{"kpi-mrr", otherMembers, weeklyMembers, "kpi-new-customers",
+	require.Equal(t, []string{"kpi-mrr", "kpi-cash", otherMembers, weeklyMembers, "kpi-new-customers",
 		"kpi-voluntary-churn", "kpi-involuntary-churn", "kpi-nrr", "kpi-at-risk"}, sectionWidgets(board, "Overview"))
 	require.Equal(t, "Members · members-other", widget(t, board.Widgets, otherMembers).Title)
 	require.Equal(t, "Members · members-weekly", widget(t, board.Widgets, weeklyMembers).Title)
