@@ -243,9 +243,13 @@ func (s *Service) CustodianRoutePSPs(ctx context.Context, id billing.MerchantID,
 	if err != nil {
 		return nil, err
 	}
+	return j.routePSPs(rail, custodianID), nil
+}
+
+func (j joined) routePSPs(rail string, custodianID uuid.UUID) []uuid.UUID {
 	custodian, ok := j.custodianByID(custodianID)
 	if !ok {
-		return nil, nil
+		return nil
 	}
 	var out []uuid.UUID
 	for _, p := range j.psps {
@@ -253,5 +257,39 @@ func (s *Service) CustodianRoutePSPs(ctx context.Context, id billing.MerchantID,
 			out = append(out, p.ID)
 		}
 	}
-	return out, nil
+	return out
+}
+
+// CustodianRouter caches one merchant's PSP and custodian routing snapshot
+// across a single request so multi-card views load it at most once.
+type CustodianRouter struct {
+	svc    *Service
+	loaded bool
+	id     billing.MerchantID
+	j      joined
+}
+
+// NewCustodianRouter returns a per-request router backed by s. It loads
+// nothing until a neutral-vault card actually queries CustodianRoutePSPs.
+func (s *Service) NewCustodianRouter() *CustodianRouter {
+	if s == nil {
+		return nil
+	}
+	return &CustodianRouter{svc: s}
+}
+
+// CustodianRoutePSPs resolves live PSPs reaching custodianID on rail using the
+// cached snapshot for id, loading it once on first call.
+func (r *CustodianRouter) CustodianRoutePSPs(ctx context.Context, id billing.MerchantID, rail string, custodianID uuid.UUID) ([]uuid.UUID, error) {
+	if r == nil || r.svc == nil {
+		return nil, nil
+	}
+	if !r.loaded || r.id != id {
+		j, err := r.svc.load(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		r.j, r.id, r.loaded = j, id, true
+	}
+	return r.j.routePSPs(rail, custodianID), nil
 }

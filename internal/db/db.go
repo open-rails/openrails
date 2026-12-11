@@ -112,7 +112,7 @@ func (d *DB) ReadDataPool() *Pool {
 	if d == nil || d.ReadPool() == nil {
 		return nil
 	}
-	return &Pool{raw: d.ReadPool(), scopePool: d.pool, rw: d.rw, schema: d.rw.schema(), river: d.river}
+	return &Pool{raw: d.ReadPool(), rw: d.rw, schema: d.rw.schema(), river: d.river}
 }
 
 // Pool exposes the pgx pool (nil for tx-scoped wrappers).

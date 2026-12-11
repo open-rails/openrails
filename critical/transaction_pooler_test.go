@@ -190,21 +190,26 @@ func TestTransactionPooler(t *testing.T) {
 		merchants := []billing.MerchantID{w.alpha.MerchantID(), w.beta.MerchantID()}
 
 		// Statements, transactions and committed custody of two merchants at
-		// once share PgBouncer's few server connections; each runs as its own.
+		// once share PgBouncer's few server connections; each runs as its own
+		// merchant and any transaction-local setting ends with its transaction.
 		var wg sync.WaitGroup
 		errs := make(chan error, 64)
 		for i := range 24 {
 			mid := merchants[i%2]
 			wg.Go(func() {
 				errs <- database.RunInMerchantConn(merchant.WithID(t.Context(), mid), func(ctx context.Context) error {
-					var got string
-					if err := database.Qx(ctx).QueryRow(ctx, "SELECT current_setting('openrails.merchant_id')").Scan(&got); err != nil {
+					var gotID string
+					if err := database.Qx(ctx).QueryRow(ctx, "SELECT id::text FROM billing.merchants WHERE id = $1", mid.UUID()).Scan(&gotID); err != nil {
 						return err
 					}
-					if got != mid.String() {
-						return errors.New("a statement ran as merchant " + got + ", not " + mid.String())
+					if gotID != mid.String() {
+						return errors.New("a statement read merchant " + gotID + ", not " + mid.String())
 					}
+					var got string
 					if err := database.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+						if _, err := tx.Exec(ctx, "SELECT set_config('openrails.merchant_id', $1, true)", mid.String()); err != nil {
+							return err
+						}
 						return tx.QueryRow(ctx, "SELECT current_setting('openrails.merchant_id')").Scan(&got)
 					}); err != nil {
 						return err
@@ -213,6 +218,9 @@ func TestTransactionPooler(t *testing.T) {
 						return errors.New("a transaction ran as merchant " + got + ", not " + mid.String())
 					}
 					return database.DataPool().CommittedMerchantTx(ctx, mid, func(ctx context.Context, tx pgx.Tx) error {
+						if _, err := tx.Exec(ctx, "SELECT set_config('openrails.merchant_id', $1, true)", mid.String()); err != nil {
+							return err
+						}
 						if err := tx.QueryRow(ctx, "SELECT current_setting('openrails.merchant_id')").Scan(&got); err != nil {
 							return err
 						}

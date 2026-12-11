@@ -64,17 +64,11 @@ func (d *DB) SeparatePool(ctx context.Context, maxConns int32) (*DB, error) {
 // ReadSnapshot runs fn in a read-only REPEATABLE READ transaction: every read
 // in fn sees one snapshot.
 func (d *DB) ReadSnapshot(ctx context.Context, fn func(ctx context.Context, tx pgx.Tx) error) error {
-	tx, err := d.pgxBegin(ctx)
+	tx, err := d.pgxBeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if _, err := tx.Exec(ctx, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"); err != nil {
-		return err
-	}
-	if err := d.bindScopedMerchant(ctx, tx); err != nil {
-		return err
-	}
 	if err := fn(transactionContext(ctx), tx); err != nil {
 		return err
 	}
@@ -88,17 +82,11 @@ func (d *DB) ReadOnlySnapshot(ctx context.Context, fn func(ctx context.Context, 
 	if d != nil && d.pgtx != nil {
 		return fn(transactionContext(ctx), d.pgtx)
 	}
-	tx, err := d.pgxBeginRead(ctx)
+	tx, err := d.pgxBeginReadTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if _, err := tx.Exec(ctx, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"); err != nil {
-		return err
-	}
-	if err := d.bindScopedMerchant(ctx, tx); err != nil {
-		return err
-	}
 	if err := fn(transactionContext(ctx), tx); err != nil {
 		return err
 	}

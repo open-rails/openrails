@@ -174,11 +174,10 @@ func (r schemaRewriter) wrapTx(tx pgx.Tx) pgx.Tx {
 // *pgxpool.Pool that those call sites use; reach for Raw() when a raw pool is
 // required (River, AuthKit, health pings).
 type Pool struct {
-	raw       *pgxpool.Pool
-	scopePool *pgxpool.Pool
-	rw        schemaRewriter
-	schema    string
-	river     *runtimeBinding
+	raw    *pgxpool.Pool
+	rw     schemaRewriter
+	schema string
+	river  *runtimeBinding
 }
 
 // WrapPool wraps a raw pool for the configured schema; it is a pass-through for
@@ -214,7 +213,7 @@ func (p *Pool) Schema() string {
 // Pool statements reuse the request's pinned connection when it is idle, and
 // otherwise wait a bounded time for a pooled one.
 func (p *Pool) handle() pooledDBTX {
-	return pooledDBTX{pool: p.raw, scopePool: p.scopePool, schema: p.rw.schema()}
+	return pooledDBTX{pool: p.raw, schema: p.rw.schema()}
 }
 
 func (p *Pool) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
@@ -237,21 +236,21 @@ func (p *Pool) Begin(ctx context.Context) (pgx.Tx, error) {
 	return p.rw.ownedTx(tx, p.river), nil
 }
 
-// MerchantTx runs hand-written pool queries inside a transaction whose
-// openrails.merchant_id GUC is pinned to the target merchant. Use this for direct Pool
-// stores that touch merchant-owned tables but do not have a *DB.
+// MerchantTx runs hand-written pool queries inside a transaction scoped in ctx
+// to the target merchant. Use this for direct Pool stores that touch
+// merchant-owned tables but do not have a *DB.
 func (p *Pool) MerchantTx(ctx context.Context, id billing.MerchantID, fn func(context.Context, pgx.Tx) error) error {
 	if p == nil {
 		return errors.New("db: MerchantTx on nil Pool")
+	}
+	if id.IsZero() {
+		return errors.New("db: MerchantTx requires a non-zero merchant id")
 	}
 	tx, err := p.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if err := setMerchantLocalGUCPgx(ctx, tx, id); err != nil {
-		return err
-	}
 	ctx = merchant.WithID(ctx, id)
 	if err := fn(transactionContext(ctx), tx); err != nil {
 		return err

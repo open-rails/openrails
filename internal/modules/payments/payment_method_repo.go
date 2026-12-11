@@ -196,49 +196,28 @@ func (r *PaymentMethodRepo) attachPaymentMethodSubscriptions(ctx context.Context
 	for _, m := range methods {
 		ids = append(ids, m.ID)
 	}
-	q := r.db.Gen(ctx)
+	q := r.db.ReadGen(ctx)
 	paid, err := q.ListSubscriptionsPaidByMethods(ctx, gen.ListSubscriptionsPaidByMethodsParams{MerchantID: queryMerchant.UUID(), PaymentMethodIds: ids})
 	if err != nil {
 		return err
 	}
-	subs := make([]*models.Subscription, 0, len(paid))
-	paidBy := make(map[uuid.UUID]uuid.UUID, len(paid))
+	products := make(map[uuid.UUID]*models.Product, len(paid))
+	byPM := make(map[uuid.UUID][]*models.Subscription, len(methods))
 	for _, row := range paid {
 		sub, err := models.SubscriptionFromGen(row.BillingSubscription)
 		if err != nil {
 			return err
 		}
-		subs = append(subs, sub)
-		paidBy[sub.ID] = row.PaidBy
-	}
-
-	productIDs := make([]uuid.UUID, 0, len(subs))
-	seen := map[uuid.UUID]bool{}
-	for _, s := range subs {
-		if !seen[s.ProductID] {
-			seen[s.ProductID] = true
-			productIDs = append(productIDs, s.ProductID)
+		prod, ok := products[sub.ProductID]
+		if !ok {
+			prod, err = models.ProductFromGen(row.BillingProduct)
+			if err != nil {
+				return err
+			}
+			products[sub.ProductID] = prod
 		}
-	}
-	products := map[uuid.UUID]*models.Product{}
-	if len(productIDs) > 0 {
-		rows, err := q.ListProductsByIDs(ctx, gen.ListProductsByIDsParams{MerchantID: queryMerchant.UUID(), Ids: productIDs})
-		if err != nil {
-			return err
-		}
-		loaded, err := models.ProductsFromGen(rows)
-		if err != nil {
-			return err
-		}
-		for _, p := range loaded {
-			products[p.ID] = p
-		}
-	}
-
-	byPM := map[uuid.UUID][]*models.Subscription{}
-	for _, s := range subs {
-		s.Product = products[s.ProductID]
-		byPM[paidBy[s.ID]] = append(byPM[paidBy[s.ID]], s)
+		sub.Product = prod
+		byPM[row.PaidBy] = append(byPM[row.PaidBy], sub)
 	}
 	for _, m := range methods {
 		m.Subscriptions = byPM[m.ID]

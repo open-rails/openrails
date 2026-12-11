@@ -27,6 +27,9 @@ import (
 // returns what differs deployment-wide ("" when nothing).
 func Check(ctx context.Context, d *db.DB) (string, error) {
 	q := d.GenDirectory()
+	if _, err := q.DeleteStaleReplicas(ctx); err != nil {
+		return "", fmt.Errorf("delete stale replicas: %w", err)
+	}
 	set, err := q.ReplicaSetDisagreement(ctx)
 	if err != nil {
 		return "", fmt.Errorf("replica set: %w", err)

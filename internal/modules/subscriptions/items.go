@@ -37,7 +37,7 @@ func LoadSubscriptionItems(ctx context.Context, d *db.DB, subs []*models.Subscri
 	if len(subIDs) == 0 {
 		return nil
 	}
-	q := d.Gen(ctx)
+	q := d.ReadGen(ctx)
 	rows, err := q.ListLiveSubscriptionItemsBySubscriptions(ctx, gen.ListLiveSubscriptionItemsBySubscriptionsParams{
 		MerchantID:      mid.UUID(),
 		SubscriptionIds: subIDs,

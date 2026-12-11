@@ -33,28 +33,25 @@ func (e *ErrUnscopedMerchantWork) Error() string {
 		e.Op, e.Got, e.Want, MerchantGUC)
 }
 
-// AssertMerchantScope verifies that the handle Qx(ctx) resolves to carries the
-// openrails.merchant_id GUC, naming the context's merchant when there is one.
-// A read that depends on the GUC and lacks it returns nothing and no error;
-// one round trip at the top of unattended work (River workers, in-process
-// seams) turns that silence into a failure. It checks the session, not the
-// context value.
+// AssertMerchantScope verifies that ctx carries a merchant scope matching this
+// DB and the context's merchant. It runs in-process without a database round trip.
 func (d *DB) AssertMerchantScope(ctx context.Context, op string) error {
 	if d == nil {
 		return fmt.Errorf("db: AssertMerchantScope on nil DB")
 	}
-	got, err := d.Gen(ctx).CurrentSetting(ctx, MerchantGUC)
-	if err != nil {
-		return fmt.Errorf("db: %s could not read %s: %w", op, MerchantGUC, err)
+	want, ok := merchant.FromContext(ctx)
+	if !ok || want.IsZero() {
+		return &ErrUnscopedMerchantWork{Op: op, Want: want}
 	}
-	// The session scopes the statement; some callers carry only that. When the
-	// context names a merchant too, they must agree.
-	want, _ := merchant.FromContext(ctx)
-	if got == "" {
-		return &ErrUnscopedMerchantWork{Op: op, Want: want, Got: got}
+	if d.pgtx != nil {
+		return nil
 	}
-	if !want.IsZero() && got != want.String() {
-		return &ErrUnscopedMerchantWork{Op: op, Want: want, Got: got}
+	scope, ok := scopeOf(ctx)
+	if !ok || scope.pool != d.pool || scope.schema != d.rw.schema() {
+		return &ErrUnscopedMerchantWork{Op: op, Want: want}
+	}
+	if scope.tenantID != want.String() {
+		return &ErrUnscopedMerchantWork{Op: op, Want: want, Got: scope.tenantID}
 	}
 	return nil
 }

@@ -219,9 +219,9 @@ func declaredOnly(v any) any {
 	return v
 }
 
-// Beat renews this member's row: its Redis's id read again (set when the
-// Redis has none), and the stale rows of replicas that died deleted. A Redis
-// that does not answer keeps the id last read.
+// Beat renews this member's row, rereading its Redis id (setting one when the
+// Redis has none). Stale rows of dead replicas are cleaned up by Check. A
+// Redis that does not answer keeps the id last read.
 func (m *Member) Beat(ctx context.Context, q *gen.Queries) error {
 	redisID := m.readRedis(ctx)
 	m.mu.Lock()
@@ -237,9 +237,6 @@ func (m *Member) Beat(ctx context.Context, q *gen.Queries) error {
 	if err := q.BeatReplica(ctx, gen.BeatReplicaParams{ID: m.ID, Version: m.Version, Redis: redisID, EventStore: m.EventStore,
 		MerchantConfigs: configs, MerchantConfigDefault: m.MerchantConfigDefault, PublicUrl: publicURL}); err != nil {
 		return fmt.Errorf("replica heartbeat: %w", err)
-	}
-	if _, err := q.DeleteStaleReplicas(ctx); err != nil {
-		return fmt.Errorf("delete stale replicas: %w", err)
 	}
 	return nil
 }

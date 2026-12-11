@@ -129,9 +129,26 @@ func applyRiver(ctx context.Context, logger *slog.Logger, pool *pgxpool.Pool, sc
 		if err != nil {
 			return fmt.Errorf("run River migrations: %w", err)
 		}
+		if err := EnsureRiverHealthIndexes(ctx, pool, schema); err != nil {
+			return fmt.Errorf("create River health indexes: %w", err)
+		}
 		logger.InfoContext(ctx, "River migrations applied", "schema", schema, "count", len(res.Versions))
 		return nil
 	})
+}
+
+// EnsureRiverHealthIndexes creates the partial indexes ReadHealth uses so
+// periodic completion and billing-pass lookups never scan all completed rows
+// in river_job. Idempotent; safe to run on existing schemas.
+func EnsureRiverHealthIndexes(ctx context.Context, pool *pgxpool.Pool, schema string) error {
+	jobs := pgx.Identifier{schema, "river_job"}.Sanitize()
+	if _, err := pool.Exec(ctx, `CREATE INDEX IF NOT EXISTS openrails_river_job_kind_finalized_at_idx ON `+jobs+` (kind, finalized_at DESC) INCLUDE (state) WHERE state IN ('completed', 'discarded') AND finalized_at IS NOT NULL`); err != nil {
+		return err
+	}
+	if _, err := pool.Exec(ctx, `CREATE INDEX IF NOT EXISTS openrails_river_job_billing_pass_created_at_idx ON `+jobs+` (created_at) WHERE kind = 'openrails.billing_pass'`); err != nil {
+		return err
+	}
+	return nil
 }
 
 // ClickHouseLock serializes the event store's migration of a ClickHouse

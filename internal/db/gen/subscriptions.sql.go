@@ -2821,9 +2821,10 @@ func (q *Queries) ListSubscriptionsPageByStart(ctx context.Context, arg ListSubs
 }
 
 const listSubscriptionsPaidByMethods = `-- name: ListSubscriptionsPaidByMethods :many
-SELECT sub.id, sub.price_id, sub.product_id, sub.status, sub.rail, sub.collection_policy, sub.card_subscription, sub.rail_subscription_id, sub.payment_method_id, sub.current_period_starts_at, sub.current_period_ends_at, sub.started_at, sub.ended_at, sub.canceled_at, sub.cancel_type, sub.created_at, sub.updated_at, sub.tier_group, sub.deletion_scheduled_at, sub.merchant_id, sub.customer_id, sub.psp_id, sub.deleted_at, sub.row_version, sub.access_duration_hours_snapshot, sub.quantity, sub.provider_access_default_snapshot, sub.rail_subscription_key, sub.checkout_session_id, sub.provider_read_at, sub.terms_source, sub.terms_price_id, sub.terms_amount, sub.terms_currency, sub.terms_cadence_hours, sub.terms_cadence_months, sub.terms_anchor_at, sub.terms_due_at, sub.rail_state, sub.pending_from_price_id, sub.pending_price_id, sub.pending_quantity, sub.pending_effective_at, sub.pending_at, sub.tier_change_receipt, sub.calendar_anchor_at, sub.cancel_at_period_end, sub.sub_status, pm.id AS paid_by
+SELECT sub.id, sub.price_id, sub.product_id, sub.status, sub.rail, sub.collection_policy, sub.card_subscription, sub.rail_subscription_id, sub.payment_method_id, sub.current_period_starts_at, sub.current_period_ends_at, sub.started_at, sub.ended_at, sub.canceled_at, sub.cancel_type, sub.created_at, sub.updated_at, sub.tier_group, sub.deletion_scheduled_at, sub.merchant_id, sub.customer_id, sub.psp_id, sub.deleted_at, sub.row_version, sub.access_duration_hours_snapshot, sub.quantity, sub.provider_access_default_snapshot, sub.rail_subscription_key, sub.checkout_session_id, sub.provider_read_at, sub.terms_source, sub.terms_price_id, sub.terms_amount, sub.terms_currency, sub.terms_cadence_hours, sub.terms_cadence_months, sub.terms_anchor_at, sub.terms_due_at, sub.rail_state, sub.pending_from_price_id, sub.pending_price_id, sub.pending_quantity, sub.pending_effective_at, sub.pending_at, sub.tier_change_receipt, sub.calendar_anchor_at, sub.cancel_at_period_end, sub.sub_status, p.id, p.key, p.display_name, p.description, p.tier_group, p.tier_rank, p.archived, p.created_at, p.updated_at, p.merchant_id, p.revision, p.credit_grant, p.ownership, p.deleted_at, p.required_entitlements, p.entitlements, p.tax_code, p.shipping_profile, p.shipping_spec, pm.id AS paid_by
 FROM billing.payment_methods pm
 JOIN billing.subscriptions sub ON sub.merchant_id = pm.merchant_id AND sub.customer_id = pm.customer_id
+JOIN billing.products p ON p.merchant_id = sub.merchant_id AND p.id = sub.product_id
 LEFT JOIN billing.customers cu ON cu.merchant_id = sub.merchant_id AND cu.id = sub.customer_id AND sub.payment_method_id IS NULL AND sub.price_id IS NOT NULL AND sub.card_subscription
 WHERE pm.merchant_id = $1::uuid AND pm.id = ANY($2::uuid[])
   AND sub.deleted_at IS NULL
@@ -2837,11 +2838,12 @@ type ListSubscriptionsPaidByMethodsParams struct {
 
 type ListSubscriptionsPaidByMethodsRow struct {
 	BillingSubscription BillingSubscription
+	BillingProduct      BillingProduct
 	PaidBy              uuid.UUID
 }
 
-// The subscriptions the cards pay: as their own card, or as the customer's
-// default they follow.
+// The subscriptions the cards pay, with their product: as their own card, or
+// as the customer's default they follow.
 func (q *Queries) ListSubscriptionsPaidByMethods(ctx context.Context, arg ListSubscriptionsPaidByMethodsParams) ([]ListSubscriptionsPaidByMethodsRow, error) {
 	rows, err := q.db.Query(ctx, listSubscriptionsPaidByMethods, arg.MerchantID, arg.PaymentMethodIds)
 	if err != nil {
@@ -2900,6 +2902,25 @@ func (q *Queries) ListSubscriptionsPaidByMethods(ctx context.Context, arg ListSu
 			&i.BillingSubscription.CalendarAnchorAt,
 			&i.BillingSubscription.CancelAtPeriodEnd,
 			&i.BillingSubscription.SubStatus,
+			&i.BillingProduct.ID,
+			&i.BillingProduct.Key,
+			&i.BillingProduct.DisplayName,
+			&i.BillingProduct.Description,
+			&i.BillingProduct.TierGroup,
+			&i.BillingProduct.TierRank,
+			&i.BillingProduct.Archived,
+			&i.BillingProduct.CreatedAt,
+			&i.BillingProduct.UpdatedAt,
+			&i.BillingProduct.MerchantID,
+			&i.BillingProduct.Revision,
+			&i.BillingProduct.CreditGrant,
+			&i.BillingProduct.Ownership,
+			&i.BillingProduct.DeletedAt,
+			&i.BillingProduct.RequiredEntitlements,
+			&i.BillingProduct.Entitlements,
+			&i.BillingProduct.TaxCode,
+			&i.BillingProduct.ShippingProfile,
+			&i.BillingProduct.ShippingSpec,
 			&i.PaidBy,
 		); err != nil {
 			return nil, err

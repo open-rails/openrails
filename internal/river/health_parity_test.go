@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/migrate"
 )
 
 // legacyReadHealthKinds executes the pre-rewrite ReadHealth query (with
@@ -97,6 +98,7 @@ func TestReadHealthParityAndPlan(t *testing.T) {
 	require.NoError(t, err)
 	_, err = migrator.Migrate(ctx, rivermigrate.DirectionUp, nil)
 	require.NoError(t, err)
+	require.NoError(t, migrate.EnsureRiverHealthIndexes(ctx, pool, schema))
 
 	jobsTable := pgx.Identifier{schema, "river_job"}.Sanitize()
 	leaderTable := pgx.Identifier{schema, "river_leader"}.Sanitize()
@@ -254,8 +256,8 @@ func TestReadHealthParityAndPlan(t *testing.T) {
 	require.NotNil(t, byKind[nonPeriodicKind].LastError)
 	require.Equal(t, "terminal boom", *byKind[nonPeriodicKind].LastError)
 
-	// Verify EXPLAIN (ANALYZE, BUFFERS) improvement: new single-grouped query
-	// eliminates all per-kind SubPlans over river_job.
+	// Verify EXPLAIN (ANALYZE, BUFFERS) improvement: indexed LATERAL + unfinished
+	// split eliminates full completed-row scans on river_job.
 	names := Kinds()
 	timeouts := make([]float64, len(names))
 	periodic := make([]bool, len(names))
@@ -263,9 +265,9 @@ func TestReadHealthParityAndPlan(t *testing.T) {
 		timeouts[i] = Timeout(kind).Seconds()
 		periodic[i] = periodicSet[kind]
 	}
-	explainStats := func(q string) (execMs float64, bufHits int64, subPlans int) {
+	explainStats := func(q string, args ...any) (execMs float64, bufHits int64, seqScans int) {
 		var raw []byte
-		require.NoError(t, pool.QueryRow(ctx, "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "+q, names, timeouts, periodic).Scan(&raw))
+		require.NoError(t, pool.QueryRow(ctx, "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "+q, args...).Scan(&raw))
 		var parsed []struct {
 			ExecTime float64        `json:"Execution Time"`
 			Plan     map[string]any `json:"Plan"`
@@ -273,8 +275,10 @@ func TestReadHealthParityAndPlan(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &parsed))
 		var walk func(n map[string]any)
 		walk = func(n map[string]any) {
-			if p, ok := n["Parent Relationship"].(string); ok && p == "SubPlan" {
-				subPlans++
+			if nt, _ := n["Node Type"].(string); nt == "Seq Scan" {
+				if rel, _ := n["Relation Name"].(string); rel == "river_job" {
+					seqScans++
+				}
 			}
 			if h, ok := n["Shared Hit Blocks"].(float64); ok && bufHits == 0 {
 				bufHits = int64(h)
@@ -288,28 +292,9 @@ func TestReadHealthParityAndPlan(t *testing.T) {
 			}
 		}
 		walk(parsed[0].Plan)
-		return parsed[0].ExecTime, bufHits, subPlans
+		return parsed[0].ExecTime, bufHits, seqScans
 	}
-	oldQ := `WITH k AS (SELECT * FROM unnest($1::text[], $2::float8[], $3::bool[]) AS k(kind, timeout_secs, periodic)),
-unfinished AS (
-    SELECT j.kind,
-           count(*) FILTER (WHERE j.state = 'running' AND j.attempted_at < now() - make_interval(secs => k.timeout_secs)) AS overrunning,
-           count(*) FILTER (WHERE j.state = 'retryable') AS retryable,
-           count(*) FILTER (WHERE j.state = 'discarded') AS discarded
-    FROM ` + jobsTable + ` j JOIN k ON k.kind = j.kind
-    WHERE j.state IN ('running', 'retryable', 'discarded')
-    GROUP BY j.kind
-)
-SELECT k.kind, coalesce(u.overrunning, 0), coalesce(u.retryable, 0), coalesce(u.discarded, 0),
-       CASE WHEN k.periodic THEN (SELECT max(j.finalized_at) FROM ` + jobsTable + ` j WHERE j.kind = k.kind AND j.state = 'completed') END,
-       (SELECT j.errors[array_upper(j.errors, 1)] ->> 'error' FROM ` + jobsTable + ` j
-         WHERE j.kind = k.kind AND j.state IN ('retryable', 'discarded') AND cardinality(j.errors) > 0
-         ORDER BY j.attempted_at DESC NULLS LAST LIMIT 1),
-       now(),
-       (SELECT l.elected_at FROM ` + leaderTable + ` l WHERE l.expires_at > now() LIMIT 1)
-FROM k LEFT JOIN unfinished u ON u.kind = k.kind
-ORDER BY k.kind`
-	newQ := `WITH k AS (SELECT * FROM unnest($1::text[], $2::float8[], $3::bool[]) AS k(kind, timeout_secs, periodic)),
+	prevScanQ := `WITH k AS (SELECT * FROM unnest($1::text[], $2::float8[], $3::bool[]) AS k(kind, timeout_secs, periodic)),
 stats AS (
     SELECT j.kind,
            count(*) FILTER (WHERE j.state = 'running' AND j.attempted_at < now() - make_interval(secs => k.timeout_secs)) AS overrunning,
@@ -331,11 +316,10 @@ SELECT k.kind, coalesce(s.overrunning, 0), coalesce(s.retryable, 0), coalesce(s.
        s.last_completed_at, s.last_error, now(), (SELECT elected_at FROM ldr)
 FROM k LEFT JOIN stats s ON s.kind = k.kind
 ORDER BY k.kind`
-	oldMs, oldBuf, oldSub := explainStats(oldQ)
-	newMs, newBuf, newSub := explainStats(newQ)
-	t.Logf("ReadHealth EXPLAIN: OLD=%.2fms buffers=%d subplans=%d | NEW=%.2fms buffers=%d subplans=%d",
-		oldMs, oldBuf, oldSub, newMs, newBuf, newSub)
-	require.Greater(t, oldSub, 0)
-	require.Equal(t, 0, newSub)
+	oldMs, oldBuf, oldSeq := explainStats(prevScanQ, names, timeouts, periodic)
+	newMs, newBuf, newSeq := explainStats(readHealthSQL(jobsTable, leaderTable), names, timeouts, periodic, KindBillingPass)
+	t.Logf("ReadHealth EXPLAIN: OLD=%.2fms buffers=%d seqScans=%d | NEW=%.2fms buffers=%d seqScans=%d",
+		oldMs, oldBuf, oldSeq, newMs, newBuf, newSeq)
+	require.Equal(t, 0, newSeq, "ReadHealth must not Seq Scan river_job")
 	require.Less(t, newBuf, oldBuf)
 }

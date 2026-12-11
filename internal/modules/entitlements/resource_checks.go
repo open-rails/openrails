@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -90,13 +91,26 @@ func (q Query) validate() error {
 	return nil
 }
 
-// customPlans plans each derived read for its own customer. A generic plan
-// prices a customer holding three products and one holding fifty thousand
-// alike, and its key-range scan per held product is O(held x catalog) for
-// the latter.
-func customPlans(ctx context.Context, q *gen.Queries) error {
-	_, err := q.SetConfig(ctx, gen.SetConfigParams{Setting: "plan_cache_mode", Value: "force_custom_plan", IsLocal: true})
-	return err
+// customPlanDBTX forces PostgreSQL's unnamed-statement protocol
+// (pgx.QueryExecModeCacheDescribe) on every read so each derived query is
+// planned for its own customer without a SET LOCAL plan_cache_mode round trip.
+// A generic plan prices a customer holding three products and one holding
+// fifty thousand alike, and its key-range scan per held product is
+// O(held x catalog) for the latter.
+type customPlanDBTX struct {
+	inner gen.DBTX
+}
+
+func (c customPlanDBTX) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	return c.inner.Exec(ctx, sql, append([]any{pgx.QueryExecModeCacheDescribe}, args...)...)
+}
+
+func (c customPlanDBTX) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	return c.inner.Query(ctx, sql, append([]any{pgx.QueryExecModeCacheDescribe}, args...)...)
+}
+
+func (c customPlanDBTX) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	return c.inner.QueryRow(ctx, sql, append([]any{pgx.QueryExecModeCacheDescribe}, args...)...)
 }
 
 // List answers which keys customers hold at q.At, in (customer, key) byte
@@ -138,10 +152,7 @@ func (s *EntitlementService) List(ctx context.Context, q Query) ([]Held, bool, e
 	limit := int32(q.Limit + 1) // #nosec G115 -- limit is bounded above
 	var rows []Held
 	err = s.db.ReadOnlySnapshot(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		gq := s.db.NewWithPgxTx(tx).Gen(ctx)
-		if err := customPlans(ctx, gq); err != nil {
-			return err
-		}
+		gq := gen.New(customPlanDBTX{s.db.NewWithPgxTx(tx).Qx(ctx)})
 		granted, err := gq.ListGrantKeys(ctx, gen.ListGrantKeysParams{MerchantID: mid.UUID(), Keys: append([]string{}, keys...), LowKey: q.Prefix, BeforeKey: before})
 		if err != nil {
 			return err
@@ -228,42 +239,99 @@ func (s *EntitlementService) Check(ctx context.Context, customer uuid.UUID, para
 		err := s.checkWithCacheMetadata(ctx, customer, keys, &out)
 		return out, err
 	}
-	if len(keys) > 0 {
-		rows, _, err := s.List(ctx, Query{Customers: customers, Keys: keys, At: params.At, Limit: len(keys)})
-		if err != nil {
-			return out, err
-		}
-		for _, row := range rows {
-			out.Entitlements[row.Key], out.Quantities[row.Key] = true, row.Seats
-		}
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return out, err
+	}
+	at := params.At
+	if at.IsZero() {
+		at = s.now()
 	}
 	limit := params.PrefixLimit
 	if limit == 0 {
 		limit = billing.DefaultHeldEntitlements
 	}
-	for _, prefix := range params.Prefixes {
-		held := billing.HeldEntitlements{Keys: []string{}}
-		var after Held
-		for {
-			rows, more, err := s.List(ctx, Query{Customers: customers, Prefix: prefix, At: params.At, After: after, Limit: min(limit-len(held.Keys), MaxEntitlementPage)})
-			if err != nil {
-				return out, err
-			}
-			for _, row := range rows {
-				held.Keys = append(held.Keys, row.Key)
-			}
-			if !more {
-				break
-			}
-			if len(held.Keys) == limit {
-				held.Truncated = true
-				break
-			}
-			after = rows[len(rows)-1]
-		}
-		out.Held[prefix] = held
+	grantParams := gen.ListGrantKeysParams{MerchantID: mid.UUID(), Keys: []string{}}
+	switch {
+	case len(params.Prefixes) == 0:
+		grantParams.Keys = append(grantParams.Keys, keys...)
+	case len(keys) == 0 && len(params.Prefixes) == 1:
+		grantParams.LowKey = params.Prefixes[0]
+		grantParams.BeforeKey = prefixUpper(params.Prefixes[0])
 	}
-	return out, nil
+	err = s.db.ReadOnlySnapshot(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		gq := gen.New(customPlanDBTX{s.db.NewWithPgxTx(tx).Qx(ctx)})
+		granted, err := gq.ListGrantKeys(ctx, grantParams)
+		if err != nil {
+			return err
+		}
+		if len(keys) > 0 {
+			for _, g := range granted {
+				if _, want := out.Entitlements[g]; want {
+					out.Entitlements[g] = true
+				}
+			}
+			found, err := gq.CheckDerivedEntitlements(ctx, gen.CheckDerivedEntitlementsParams{
+				MerchantID: mid.UUID(), CustomerIds: customers, Entitlements: keys, AtTime: at, RowLimit: int32(len(keys)), // #nosec G115 -- bounded by MaxBatchItems
+			})
+			if err != nil {
+				return err
+			}
+			for _, f := range found {
+				out.Entitlements[f.Entitlement], out.Quantities[f.Entitlement] = true, models.SeatsOf(f.Quantity)
+			}
+		}
+		for _, prefix := range params.Prefixes {
+			before := prefixUpper(prefix)
+			var prefixGranted []string
+			for _, g := range granted {
+				if g >= prefix && g < before {
+					prefixGranted = append(prefixGranted, g)
+				}
+			}
+			held := billing.HeldEntitlements{Keys: []string{}}
+			var afterKey string
+			for {
+				pageLimit := min(limit-len(held.Keys), MaxEntitlementPage)
+				found, err := gq.ListDerivedEntitlementsPage(ctx, gen.ListDerivedEntitlementsPageParams{
+					MerchantID: mid.UUID(), CustomerIds: customers, AfterCustomer: customer, AfterKey: afterKey,
+					LowKey: prefix, BeforeKey: before, AtTime: at, RowLimit: int32(pageLimit + 1), // #nosec G115 -- bounded above
+				})
+				if err != nil {
+					return err
+				}
+				pageKeys := make([]string, 0, len(found)+len(prefixGranted))
+				for _, g := range prefixGranted {
+					if g > afterKey {
+						pageKeys = append(pageKeys, g)
+					}
+				}
+				for _, f := range found {
+					if f.Entitlement > afterKey {
+						pageKeys = append(pageKeys, f.Entitlement)
+					}
+				}
+				slices.Sort(pageKeys)
+				pageKeys = slices.Compact(pageKeys)
+				more := len(pageKeys) > pageLimit
+				if more {
+					pageKeys = pageKeys[:pageLimit]
+				}
+				held.Keys = append(held.Keys, pageKeys...)
+				if !more {
+					break
+				}
+				if len(held.Keys) == limit {
+					held.Truncated = true
+					break
+				}
+				afterKey = pageKeys[len(pageKeys)-1]
+			}
+			out.Held[prefix] = held
+		}
+		return nil
+	})
+	return out, err
 }
 
 func (s *EntitlementService) checkWithCacheMetadata(ctx context.Context, customer uuid.UUID, keys []string, out *billing.EntitlementCheck) error {
@@ -273,10 +341,7 @@ func (s *EntitlementService) checkWithCacheMetadata(ctx context.Context, custome
 	}
 	at := s.now()
 	return s.db.ReadOnlySnapshot(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		q := s.db.NewWithPgxTx(tx).Gen(ctx)
-		if err := customPlans(ctx, q); err != nil {
-			return err
-		}
+		q := gen.New(customPlanDBTX{s.db.NewWithPgxTx(tx).Qx(ctx)})
 		rows, err := q.CheckDerivedEntitlementsWithBoundary(ctx, gen.CheckDerivedEntitlementsWithBoundaryParams{
 			MerchantID: mid.UUID(), CustomerID: customer, Entitlements: keys, AtTime: at,
 		})
@@ -304,17 +369,9 @@ func (s *EntitlementService) checkWithCacheMetadata(ctx context.Context, custome
 // listHolders is the reverse lookup: customers holding key at at, after
 // afterID (uuid.Nil starts), in id order.
 func (s *EntitlementService) listHolders(ctx context.Context, mid uuid.UUID, key string, at time.Time, afterID uuid.UUID, limit int) ([]Held, bool, error) {
-	var holders []gen.ListDerivedEntitlementHoldersRow
-	err := s.db.ReadOnlySnapshot(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		q := s.db.NewWithPgxTx(tx).Gen(ctx)
-		if err := customPlans(ctx, q); err != nil {
-			return err
-		}
-		var err error
-		holders, err = q.ListDerivedEntitlementHolders(ctx, gen.ListDerivedEntitlementHoldersParams{
-			MerchantID: mid, Entitlement: key, AtTime: at, AfterID: afterID, RowLimit: int32(limit + 1), // #nosec G115 -- bounded above
-		})
-		return err
+	q := gen.New(customPlanDBTX{s.db.ReadQx(ctx)})
+	holders, err := q.ListDerivedEntitlementHolders(ctx, gen.ListDerivedEntitlementHoldersParams{
+		MerchantID: mid, Entitlement: key, AtTime: at, AfterID: afterID, RowLimit: int32(limit + 1), // #nosec G115 -- bounded above
 	})
 	if err != nil {
 		return nil, false, err

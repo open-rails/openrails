@@ -595,7 +595,7 @@ func MigrationMoves(ctx context.Context, d *db.DB, subs []*models.Subscription) 
 	byID := map[uuid.UUID]*models.Subscription{}
 	ids := make([]uuid.UUID, 0, len(subs))
 	for _, sub := range subs {
-		if sub != nil && sub.PriceID != uuid.Nil {
+		if sub != nil && sub.PriceID != uuid.Nil && (sub.Status == models.StatusActive || sub.Status == models.StatusPastDue) && !sub.CancelAtPeriodEnd {
 			byID[sub.ID] = sub
 			ids = append(ids, sub.ID)
 		}
@@ -607,7 +607,7 @@ func MigrationMoves(ctx context.Context, d *db.DB, subs []*models.Subscription) 
 	if err != nil {
 		return nil, err
 	}
-	rows, err := d.Gen(ctx).ListSubscriptionMigrations(ctx, gen.ListSubscriptionMigrationsParams{MerchantID: mid.UUID(), SubscriptionIds: ids})
+	rows, err := d.ReadGen(ctx).ListSubscriptionMigrations(ctx, gen.ListSubscriptionMigrationsParams{MerchantID: mid.UUID(), SubscriptionIds: ids})
 	if err != nil || len(rows) == 0 {
 		return out, err
 	}

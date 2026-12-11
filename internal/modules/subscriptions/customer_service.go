@@ -161,8 +161,11 @@ func (s *CustomerSubscriptionService) ListCustomerSubscriptions(ctx context.Cont
 // enrichSubscriptionResponses loads every current and scheduled price, with its
 // product, in one batch; access uses one batch of current entitlement windows.
 func (s *CustomerSubscriptionService) enrichSubscriptionResponses(ctx context.Context, responses []*CustomerSubscriptionResponse) error {
+	if len(responses) == 0 {
+		return nil
+	}
 	at := s.now()
-	if s.EntitlementService != nil && len(responses) > 0 {
+	if s.EntitlementService != nil {
 		ids := make([]uuid.UUID, 0, len(responses))
 		for _, response := range responses {
 			ids = append(ids, response.ID)

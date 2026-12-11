@@ -148,12 +148,12 @@ func (s *Service) PaymentMethodViews(ctx context.Context, customer billing.Custo
 	for i, pm := range methods {
 		ids[i] = pm.ID
 	}
-	agreements, err := payments.MandatesForPaymentMethods(ctx, s.rt.DB.Gen(ctx), mid.UUID(), ids, ended)
+	agreements, err := payments.MandatesForPaymentMethods(ctx, s.rt.DB.ReadGen(ctx), mid.UUID(), ids, ended)
 	if err != nil {
 		return nil, err
 	}
 	now := time.Now().UTC() //openrails:clock card expiry follows the real calendar
-	custody := payments.CustodyOf(s.rt.DB)
+	custody := payments.CustodyOf(s.rt.DB).NewCustodianRouter()
 	for _, pm := range methods {
 		var latest *models.PaymentMethodCharge
 		if c, ok := charges[pm.ID]; ok {

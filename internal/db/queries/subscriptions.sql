@@ -314,11 +314,12 @@ ORDER BY COALESCE(sub.started_at, sub.created_at) DESC, sub.id DESC
 LIMIT sqlc.arg(row_limit)::int;
 
 -- name: ListSubscriptionsPaidByMethods :many
--- The subscriptions the cards pay: as their own card, or as the customer's
--- default they follow.
-SELECT sqlc.embed(sub), pm.id AS paid_by
+-- The subscriptions the cards pay, with their product: as their own card, or
+-- as the customer's default they follow.
+SELECT sqlc.embed(sub), sqlc.embed(p), pm.id AS paid_by
 FROM billing.payment_methods pm
 JOIN billing.subscriptions sub ON sub.merchant_id = pm.merchant_id AND sub.customer_id = pm.customer_id
+JOIN billing.products p ON p.merchant_id = sub.merchant_id AND p.id = sub.product_id
 LEFT JOIN billing.customers cu ON cu.merchant_id = sub.merchant_id AND cu.id = sub.customer_id AND sub.payment_method_id IS NULL AND sub.price_id IS NOT NULL AND sub.card_subscription
 WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid AND pm.id = ANY(sqlc.arg(payment_method_ids)::uuid[])
   AND sub.deleted_at IS NULL
