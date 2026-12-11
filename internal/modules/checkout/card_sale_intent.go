@@ -689,7 +689,7 @@ func (h *CardSaleIntentHandler) unresolvedSale(ctx context.Context, in gen.Billi
 	evidence := map[string]any{"operation_id": in.ID.String(), "customer_id": p.UserID, "order_reference": reference, "reason": reason, kind + "_id": id}
 	subject := "the card sale for " + kind + " " + id
 	raw, _ := json.Marshal(evidence)
-	action := fmt.Sprintf("NMI cannot confirm %s (customer %s): %s. Nothing is resent, and the customer cannot pay for it again while this stands. Look up order reference %s at NMI, then run `openrails intents resolve --intent %s --receipt <transaction id>` if it was charged; `--not-executed` accepts NMI's definitive decline or an empty order search with an actor and reason attesting release without proof.", subject, p.UserID, reason, reference, in.ID)
+	action := fmt.Sprintf("NMI cannot confirm %s (customer %s): %s. Nothing is resent, and while this stands the customer cannot pay %s %s again; their other purchases are not held. Look up order reference %s at NMI. If it was charged, confirm it with the NMI transaction id: the record's confirm_sale action, or `openrails intents resolve --intent %s --receipt <transaction id>`. If it was not, release it with a reason: the record's release_sale action, or `--not-executed` with an actor and reason; NMI's definitive decline or an empty order search is accepted as release without proof.", subject, p.UserID, reason, kind, id, reference, in.ID)
 	wctx, cancel := intents.LedgerWriteContext(ctx)
 	defer cancel()
 	if _, err := incidents.Raise(wctx, h.database().Gen(wctx), incidents.Incident{Merchant: in.MerchantID, Type: incidents.OperationUnsettled,

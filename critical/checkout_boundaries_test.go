@@ -896,7 +896,9 @@ func testNMISaleBoundaries(t *testing.T) {
 		found, items := unsettledSales(t, a.alpha, waiting.ID.String())
 		require.Len(t, items, 1)
 		require.Subset(t, items[0].Actions, []string{string(incidents.ActionConfirmSale), string(incidents.ActionReleaseSale)})
+		require.Contains(t, *found.Action, "confirm_sale")
 		require.Contains(t, *found.Action, "openrails intents resolve")
+		require.NotContains(t, *found.Action, "cannot pay for it again")
 		confirm := func(token, txn string) (int, []byte) {
 			return actOn(t, a, token, found.ID, incidents.ActionConfirmSale, billing.IncidentActionParams{Items: []string{items[0].Key}, TransactionID: txn, Reason: "found it at NMI"})
 		}
