@@ -49,7 +49,8 @@ import { ProductPicker } from "./product-picker"
 import { pickedEntries, widgetMatchesProducts } from "./products"
 import { PSPPicker, type PSPChoice } from "./psp-picker"
 import { RangePicker } from "./range-picker"
-import { useRegistry } from "./registry"
+import { useRegistry, type Registry } from "./registry"
+import { applyTileToggle, tileToggleSpec } from "./tile-toggle"
 import { useDashboardView } from "./use-range"
 import { WidgetEditor, type WidgetDraft } from "./widget-editor"
 import { displayWidgetTitle, isTile, WidgetTile } from "./widget-tile"
@@ -86,9 +87,10 @@ function useMeasuredWidth() {
 
 // A tile's label is uppercase 12px medium text at 0.05em tracking, clamped
 // to two lines; it needs its best two-line break (the split whose longer
-// line is shortest), its info icon beside it, its inline toolbar controls and
-// the tile's 16px padding on each side. The saved grid is kept wherever every
-// tile has that room; narrower, the dashboard reflows instead of cutting labels.
+// line is shortest), its info icon beside it, any unit toggle and inline
+// toolbar controls, and the tile's 16px padding on each side. The saved grid
+// is kept wherever every tile has that room; narrower, the dashboard reflows
+// instead of cutting labels.
 const TILE_PADDING = 32 + 20
 const MARGIN = 12
 let measuring: CanvasRenderingContext2D | null | undefined
@@ -96,33 +98,52 @@ function labelRoom(
   widgets: Widget[],
   font: string,
   editable: boolean,
+  registry: Registry,
   offered?: { id: string }[]
 ): number {
   measuring ??= document.createElement("canvas").getContext("2d")
   const context = measuring
   if (!context) return 0
-  context.font = `500 12px ${font}`
   const line = (words: string[]) => {
     const text = words.join(" ")
     return context.measureText(text).width + text.length * 0.6
   }
-  let widest = 0
-  for (const widget of widgets) {
-    if (!isTile(widget)) continue
-    const words = displayWidgetTitle(widget, offered)
-      .toUpperCase()
-      .split(/\s+/)
-      .filter(Boolean)
+  const bestBreak = (title: string) => {
+    const words = title.toUpperCase().split(/\s+/).filter(Boolean)
     let best = line(words)
     for (let i = 1; i < words.length; i++)
       best = Math.min(
         best,
         Math.max(line(words.slice(0, i)), line(words.slice(i)))
       )
+    return best
+  }
+  let widest = 0
+  for (const widget of widgets) {
+    if (!isTile(widget)) continue
+    const spec = tileToggleSpec(widget, registry)
+    context.font = `500 12px ${font}`
+    let best = bestBreak(displayWidgetTitle(widget, offered))
+    let toggle = 0
+    if (spec) {
+      // Its count title, and the toggle: two padded buttons in a bordered
+      // group, a gap before the toolbar.
+      best = Math.max(
+        best,
+        bestBreak(displayWidgetTitle(applyTileToggle(widget, "count"), offered))
+      )
+      context.font = `500 11px ${font}`
+      toggle =
+        context.measureText(spec.moneyLabel).width +
+        context.measureText(spec.countLabel).width +
+        2 * 12 +
+        6 +
+        4
+    }
     const hasLink = deepLinkFor(widget.query, widget.viz) !== null
     const icons = (editable ? 2 : 0) + (hasLink ? 1 : 0)
     const toolbar = icons > 0 ? icons * 24 + (icons - 1) * 2 + 4 : 0
-    widest = Math.max(widest, best + TILE_PADDING + toolbar)
+    widest = Math.max(widest, best + TILE_PADDING + toggle + toolbar)
   }
   return Math.ceil(widest)
 }
@@ -799,10 +820,11 @@ function MetricsDashboard() {
             leadingWidgets,
             getComputedStyle(leadingEl).fontFamily,
             editable,
+            registry,
             products
           )
         : 0,
-    [leadingEl, leadingWidgets, editable, products]
+    [leadingEl, leadingWidgets, editable, registry, products]
   )
   const historicalLabels = React.useMemo(
     () =>
@@ -811,10 +833,11 @@ function MetricsDashboard() {
             historicalWidgets,
             getComputedStyle(el).fontFamily,
             editable,
+            registry,
             products
           )
         : 0,
-    [el, historicalWidgets, editable, products]
+    [el, historicalWidgets, editable, registry, products]
   )
   const forecastLabels = React.useMemo(
     () =>
@@ -823,10 +846,11 @@ function MetricsDashboard() {
             forecastWidgets,
             getComputedStyle(forecastEl).fontFamily,
             editable,
+            registry,
             products
           )
         : 0,
-    [forecastEl, forecastWidgets, editable, products]
+    [forecastEl, forecastWidgets, editable, registry, products]
   )
   const compactHistorical = filtered || hiddenSingleProductIds.size > 0
   const leadingLayout = React.useMemo<Layout>(
