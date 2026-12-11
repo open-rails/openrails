@@ -184,10 +184,11 @@ func TestDueWork(t *testing.T) {
 		require.Equal(t, "verified", subscriptionReadState(t, a.world, held.ID), "a stale PSP's renewal keeps its last known state")
 		sameInstant(t, due, *held.CurrentPeriodEndsAt)
 		require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:member"), "a stale PSP keeps access")
-		// NMI answers again: the catch-up reads the renewal, a day past its
-		// period and unpaid.
+		// NMI answers again: once the catch-up has read the gap, the due pass
+		// resumes and the renewal, a day past its period and unpaid, is read.
 		down.Store(false)
 		nmiCaughtUp(t, a, fleet)
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		subscriptionSyncState(t, a, sub.ID, "unconfirmed")
 		require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:member"), "unverified keeps access")
 	})
