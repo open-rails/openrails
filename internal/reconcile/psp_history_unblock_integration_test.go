@@ -420,9 +420,9 @@ func TestEndedPreparatoryReadsDoNotBlockPSPHistoryOrCatchUp(t *testing.T) {
 	require.Zero(t, riverCount(KindPSPCatchUp), "ended-only background drain must not enqueue no-op catch-up once PSP is current")
 }
 
-// A failed history read records its failure on psp_sync_state, but only a
-// refused credential opens the stale episode the overdue detector skips.
-func TestFailedHistoryReadOpensStaleEpisodeOnlyOnRefusal(t *testing.T) {
+// A failed history read records its failure on psp_sync_state and opens the
+// stale episode the overdue detector skips, whatever the failure (#1429).
+func TestFailedHistoryReadOpensStaleEpisode(t *testing.T) {
 	database, _ := testReconcilePostgresWithRiver(t, "reconcile_hist_fail")
 	ctx := t.Context()
 	now := time.Date(2026, 12, 9, 18, 0, 0, 0, time.UTC)
@@ -432,10 +432,9 @@ func TestFailedHistoryReadOpensStaleEpisodeOnlyOnRefusal(t *testing.T) {
 		name    string
 		err     error
 		failure PSPFailure
-		stale   bool
 	}{
-		{"unavailable", errors.New("nmi query: status 503"), PSPUnreachable, false},
-		{"refused", fmt.Errorf("nmi query: %w", rails.ErrKeyRefused), PSPCredentialsRefused, true},
+		{"unavailable", errors.New("nmi query: status 503"), PSPUnreachable},
+		{"refused", fmt.Errorf("nmi query: %w", rails.ErrKeyRefused), PSPCredentialsRefused},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mid := billing.MerchantID(uuid.New())
@@ -475,7 +474,7 @@ func TestFailedHistoryReadOpensStaleEpisodeOnlyOnRefusal(t *testing.T) {
 				require.Len(t, rows, 1)
 				require.NotNil(t, rows[0].Failure, "the failure is recorded")
 				require.Equal(t, string(tc.failure), *rows[0].Failure)
-				require.Equal(t, tc.stale, rows[0].StaleSince != nil, "stale episode")
+				require.NotNil(t, rows[0].StaleSince, "the failed read opens a stale episode")
 				return nil
 			}))
 		})

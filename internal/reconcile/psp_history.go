@@ -75,13 +75,8 @@ func (v *Verifier) ReadHistory(ctx context.Context, mid billing.MerchantID, psp 
 			Now:        now,
 		})
 		if err != nil {
-			// Only a refused credential opens a stale episode: the overdue
-			// detector skips a stale PSP, and a transient outage must not stop
-			// it marking the PSP's late renewals unverified.
 			if shouldRecordHistoryFailure(err) {
-				if recErr := recordPSPRead(ctx, v.DB, mid.UUID(), psp, now, err, isCredentialsRefused(err)); recErr != nil {
-					v.DB.Log.WarnContext(ctx, "known-through: could not record the PSP read", logx.Err(recErr), "psp_id", psp)
-				}
+				recordPSPReads(ctx, v.DB, mid.UUID(), psp, now, err)
 			}
 			return err
 		}

@@ -643,13 +643,24 @@ func TestMerchantCardRemoval(t *testing.T) {
 
 	t.Run("OR-J12-S73/a-card-an-unverified-membership-bills-is-kept", func(t *testing.T) {
 		a, journal, sub := nmiMembership(t)
-		// NMI cannot be read when the renewal falls due: a day on it is
-		// unverified, still on its card.
+		// NMI cannot be read when the renewal falls due: its PSP is stale and
+		// the renewal is held, still on its card.
 		journal.core.QueryUnavailable(true)
 		a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(25 * time.Hour))
 		fleet := quietFleet(t, a.world)
+		nmiStale(t, a, fleet)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		subscriptionSyncState(t, a, sub.ID, "unverified")
+		held, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.SubscriptionActive, held.Status, "a stale PSP's renewal keeps its last known state")
+		require.Equal(t, "verified", subscriptionReadState(t, a.world, held.ID), "a stale PSP's renewal keeps its last known state")
+		require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:member"), "a stale PSP keeps access")
+		// NMI answers again: once the catch-up has read the gap, the due pass
+		// resumes and the unpaid renewal stays unverified on its card.
+		journal.core.QueryUnavailable(false)
+		nmiCaughtUp(t, a, fleet)
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		subscriptionSyncState(t, a, sub.ID, "unconfirmed")
 		methods, err := invoke[*billing.ListPage[billing.PaymentMethod]](t.Context(), a.alpha, "ListPaymentMethods", sub.CustomerID, billing.PaymentMethodListParams{})
 		require.NoError(t, err)
 		require.Len(t, methods.Items, 1)

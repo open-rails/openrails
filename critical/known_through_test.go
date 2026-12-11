@@ -185,6 +185,26 @@ func catchUpsSettled(t *testing.T, fleet *river.Client[pgx.Tx]) {
 	}, 20*time.Second, 20*time.Millisecond, "every PSP catch-up settles")
 }
 
+// nmiStale waits until a failed read of NMI has opened alpha's NMI PSP's
+// stale episode: the overdue detector holds its renewals, which keep their
+// last known state, until a catch-up reads the gap.
+func nmiStale(t *testing.T, a *authorityWorld, fleet *river.Client[pgx.Tx]) {
+	t.Helper()
+	wakeJobs(t, fleet, "openrails.psp_history")
+	eventually(t, func() bool { return pspFreshness(t, a.alpha, "nmi").Cause == billing.PSPUnreachable }, 20*time.Second, 20*time.Millisecond,
+		"the failed read makes the PSP stale")
+}
+
+// nmiCaughtUp runs the billing pass an hour on, when a stale PSP is tried
+// again, and waits for its catch-up to read the gap: NMI answers again.
+func nmiCaughtUp(t *testing.T, a *authorityWorld, fleet *river.Client[pgx.Tx]) {
+	t.Helper()
+	a.clock.Advance(time.Hour)
+	runRegistered(t, fleet, "openrails.billing_pass", 1)
+	eventually(t, func() bool { return pspFreshness(t, a.alpha, "nmi").Current }, 20*time.Second, 20*time.Millisecond, "the catch-up reads the gap")
+	catchUpsSettled(t, fleet)
+}
+
 // connectNMI restarts alpha's engine with its NMI PSP's credentials, as an
 // operator connecting it does, and starts a fleet on it.
 func connectNMI(t *testing.T, a *authorityWorld, fleet *river.Client[pgx.Tx]) *river.Client[pgx.Tx] {
