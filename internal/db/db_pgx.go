@@ -51,7 +51,7 @@ func (d *DB) Gen(ctx context.Context) *gen.Queries {
 // ReadQx returns the handle pure read-only sqlc queries use: the open
 // transaction this DB is scoped to (NewWithPgxTx), else the read-replica pool
 // when configured, else the primary pool. Statements outside a transaction
-// honor the context's merchant scope.
+// verify the context's merchant scope.
 func (d *DB) ReadQx(ctx context.Context) gen.DBTX {
 	if d == nil {
 		return errDBTX{fmt.Errorf("db: ReadQx on nil DB")}
@@ -63,7 +63,7 @@ func (d *DB) ReadQx(ctx context.Context) gen.DBTX {
 		return errDBTX{err}
 	}
 	if rp := d.ReadPool(); rp != nil {
-		return d.rw.wrapDBTX(pooledDBTX{pool: rp, scopePool: d.pool, schema: d.rw.schema(), river: d.river})
+		return d.rw.wrapDBTX(pooledDBTX{pool: rp, schema: d.rw.schema(), river: d.river})
 	}
 	return errDBTX{fmt.Errorf("db: no pgx handle available on this DB")}
 }
@@ -81,7 +81,7 @@ func (d *DB) GenDirectory() *gen.Queries {
 	if d == nil || d.pool == nil {
 		return gen.New(errDBTX{fmt.Errorf("db: GenDirectory requires a pool-backed DB")})
 	}
-	return gen.New(d.rw.wrapDBTX(pooledDBTX{pool: d.pool, directory: true, river: d.river}))
+	return gen.New(d.rw.wrapDBTX(pooledDBTX{pool: d.pool, schema: d.rw.schema(), river: d.river}))
 }
 
 // ReadGenDirectory returns a sqlc query catalog bound to the read-replica pool
@@ -91,10 +91,14 @@ func (d *DB) ReadGenDirectory() *gen.Queries {
 	if d == nil || d.ReadPool() == nil {
 		return gen.New(errDBTX{fmt.Errorf("db: ReadGenDirectory requires a pool-backed DB")})
 	}
-	return gen.New(d.rw.wrapDBTX(pooledDBTX{pool: d.ReadPool(), directory: true, river: d.river}))
+	return gen.New(d.rw.wrapDBTX(pooledDBTX{pool: d.ReadPool(), schema: d.rw.schema(), river: d.river}))
 }
 
 func (d *DB) pgxBegin(ctx context.Context) (pgx.Tx, error) {
+	return d.pgxBeginTx(ctx, pgx.TxOptions{})
+}
+
+func (d *DB) pgxBeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
 	if d == nil {
 		return nil, fmt.Errorf("db: transaction on nil DB")
 	}
@@ -108,7 +112,7 @@ func (d *DB) pgxBegin(ctx context.Context) (pgx.Tx, error) {
 		return nil, err
 	}
 	if d.pool != nil {
-		tx, err := pooledDBTX{pool: d.pool, directory: true}.Begin(ctx)
+		tx, err := pooledDBTX{pool: d.pool}.BeginTx(ctx, opts)
 		if err != nil {
 			return nil, err
 		}
@@ -117,7 +121,7 @@ func (d *DB) pgxBegin(ctx context.Context) (pgx.Tx, error) {
 	return nil, fmt.Errorf("db: no pgx handle available to begin transaction")
 }
 
-func (d *DB) pgxBeginRead(ctx context.Context) (pgx.Tx, error) {
+func (d *DB) pgxBeginReadTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
 	if d == nil {
 		return nil, fmt.Errorf("db: transaction on nil DB")
 	}
@@ -128,7 +132,7 @@ func (d *DB) pgxBeginRead(ctx context.Context) (pgx.Tx, error) {
 		return nil, err
 	}
 	if rp := d.ReadPool(); rp != nil {
-		tx, err := pooledDBTX{pool: rp, scopePool: d.pool, directory: true}.Begin(ctx)
+		tx, err := pooledDBTX{pool: rp}.BeginTx(ctx, opts)
 		if err != nil {
 			return nil, err
 		}
@@ -138,27 +142,25 @@ func (d *DB) pgxBeginRead(ctx context.Context) (pgx.Tx, error) {
 }
 
 // RunInTx runs fn in a transaction for work that uses explicit merchant_id
-// predicates. Within a merchant scope it sets the merchant locally.
+// predicates.
 func (d *DB) RunInTx(ctx context.Context, fn func(ctx context.Context, tx pgx.Tx) error) error {
 	tx, err := d.pgxBegin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if err := d.bindScopedMerchant(ctx, tx); err != nil {
-		return err
-	}
 	if err := fn(transactionContext(ctx), tx); err != nil {
 		return err
 	}
 	return commit(ctx, tx)
 }
 
-// MerchantTx runs fn in a transaction with the context's merchant set as a
-// transaction-local GUC.
+// MerchantTx runs fn in a transaction after requiring a merchant in ctx.
+// Tenant isolation is enforced by explicit merchant_id predicates and
+// composite keys; callers that invoke SQL reading current_merchant_id()
+// (such as archive restore guards) set MerchantGUC locally themselves.
 func (d *DB) MerchantTx(ctx context.Context, fn func(ctx context.Context, tx pgx.Tx) error) error {
-	id, err := merchant.Require(ctx)
-	if err != nil {
+	if _, err := merchant.Require(ctx); err != nil {
 		return err
 	}
 	tx, err := d.pgxBegin(ctx)
@@ -166,37 +168,24 @@ func (d *DB) MerchantTx(ctx context.Context, fn func(ctx context.Context, tx pgx
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if err := setMerchantLocalGUCPgx(ctx, tx, id); err != nil {
-		return err
-	}
 	if err := fn(transactionContext(ctx), tx); err != nil {
 		return err
 	}
 	return commit(ctx, tx)
 }
 
-// ReadMerchantTx runs fn in a merchant-scoped transaction on the read-replica
-// pool when configured, else the primary pool (or a savepoint on d.pgtx when d
-// is tx-scoped). When a read-replica pool is configured, the transaction is
-// marked READ ONLY.
+// ReadMerchantTx runs fn in a merchant-scoped read-only transaction on the
+// read-replica pool when configured, else the primary pool (or a savepoint on
+// d.pgtx when d is tx-scoped).
 func (d *DB) ReadMerchantTx(ctx context.Context, fn func(ctx context.Context, tx pgx.Tx) error) error {
-	id, err := merchant.Require(ctx)
-	if err != nil {
+	if _, err := merchant.Require(ctx); err != nil {
 		return err
 	}
-	tx, err := d.pgxBeginRead(ctx)
+	tx, err := d.pgxBeginReadTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if d.pgtx == nil && d.readPool != nil {
-		if _, err := tx.Exec(ctx, "SET TRANSACTION READ ONLY"); err != nil {
-			return err
-		}
-	}
-	if err := setMerchantLocalGUCPgx(ctx, tx, id); err != nil {
-		return err
-	}
 	if err := fn(transactionContext(ctx), tx); err != nil {
 		return err
 	}
@@ -214,20 +203,6 @@ func setMerchantLocalGUCPgx(ctx context.Context, tx pgx.Tx, id billing.MerchantI
 		return fmt.Errorf("db: set %s GUC: %w", MerchantGUC, err)
 	}
 	return nil
-}
-
-// bindScopedMerchant sets the context's merchant scope locally in tx.
-// Snapshot callers must set their transaction mode before this first query.
-func (d *DB) bindScopedMerchant(ctx context.Context, tx pgx.Tx) error {
-	scope, err := d.merchantScope(ctx)
-	if err != nil || scope == nil {
-		return err
-	}
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return err
-	}
-	return setMerchantLocalGUCPgx(ctx, tx, mid)
 }
 
 // BindMerchantTx scopes a caller-owned transaction to one merchant without

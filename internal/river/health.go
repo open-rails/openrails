@@ -3,7 +3,6 @@ package riverjobs
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"time"
 
@@ -57,43 +56,21 @@ func ReadHealth(ctx context.Context, pool *pgxpool.Pool, schema string) (Health,
 		_, periodic[i] = every[kind]
 	}
 	jobs, leader := pgx.Identifier{schema, "river_job"}.Sanitize(), pgx.Identifier{schema, "river_leader"}.Sanitize()
-	rows, err := pool.Query(ctx, `
-WITH k AS (SELECT * FROM unnest($1::text[], $2::float8[], $3::bool[]) AS k(kind, timeout_secs, periodic)),
-stats AS (
-    SELECT j.kind,
-           count(*) FILTER (WHERE j.state = 'running' AND j.attempted_at < now() - make_interval(secs => k.timeout_secs)) AS overrunning,
-           count(*) FILTER (WHERE j.state = 'retryable') AS retryable,
-           count(*) FILTER (WHERE j.state = 'discarded') AS discarded,
-           max(j.finalized_at) FILTER (WHERE k.periodic AND j.state = 'completed') AS last_completed_at,
-           (array_agg(j.errors[array_upper(j.errors, 1)] ->> 'error' ORDER BY j.attempted_at DESC NULLS LAST, j.id DESC)
-               FILTER (WHERE j.state IN ('retryable', 'discarded') AND cardinality(j.errors) > 0))[1] AS last_error
-    FROM `+jobs+` j
-    JOIN k ON k.kind = j.kind
-    WHERE j.state IN ('running', 'retryable', 'discarded')
-       OR (k.periodic AND j.state = 'completed')
-    GROUP BY j.kind
-),
-ldr AS (
-    SELECT l.elected_at FROM `+leader+` l WHERE l.expires_at > now() LIMIT 1
-)
-SELECT k.kind,
-       coalesce(s.overrunning, 0),
-       coalesce(s.retryable, 0),
-       coalesce(s.discarded, 0),
-       s.last_completed_at,
-       s.last_error,
-       now(),
-       (SELECT elected_at FROM ldr)
-FROM k LEFT JOIN stats s ON s.kind = k.kind
-ORDER BY k.kind`, names, timeouts, periodic)
+	rows, err := pool.Query(ctx, readHealthSQL(jobs, leader), names, timeouts, periodic, KindBillingPass)
 	if err != nil {
 		return Health{}, fmt.Errorf("job health: read %s: %w", jobs, err)
 	}
 	defer rows.Close()
 	var h Health
+	var passFinishedAt *time.Time
+	var passOutput []byte
 	for rows.Next() {
 		var k billing.WorkerHealth
-		if err := rows.Scan(&k.Kind, &k.Overrunning, &k.Retryable, &k.Discarded, &k.LastCompletedAt, &k.LastError, &h.CheckedAt, &h.LeaderElectedAt); err != nil {
+		if err := rows.Scan(
+			&k.Kind, &k.Overrunning, &k.Retryable, &k.Discarded,
+			&k.LastCompletedAt, &k.LastError, &h.CheckedAt, &h.LeaderElectedAt,
+			&passFinishedAt, &passOutput, &h.PassQueuedAt,
+		); err != nil {
 			return Health{}, fmt.Errorf("job health: %w", err)
 		}
 		k.TimeoutSeconds = int64(Timeout(k.Kind) / time.Second)
@@ -106,28 +83,71 @@ ORDER BY k.kind`, names, timeouts, periodic)
 	if err := rows.Err(); err != nil {
 		return Health{}, fmt.Errorf("job health: %w", err)
 	}
-	var run PassRun
-	var output []byte
-	err = pool.QueryRow(ctx, `SELECT j.finalized_at, j.metadata -> 'output' FROM `+jobs+` j
-WHERE j.kind = $1 AND j.state IN ('completed', 'discarded') AND j.metadata ? 'output'
-ORDER BY j.finalized_at DESC LIMIT 1`, KindBillingPass).Scan(&run.FinishedAt, &output)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-	case err != nil:
-		return Health{}, fmt.Errorf("job health: last billing pass: %w", err)
-	default:
-		if err := json.Unmarshal(output, &run.PassReport); err != nil {
+	if passFinishedAt != nil && len(passOutput) > 0 {
+		run := PassRun{FinishedAt: *passFinishedAt}
+		if err := json.Unmarshal(passOutput, &run.PassReport); err != nil {
 			return Health{}, fmt.Errorf("job health: last billing pass report: %w", err)
 		}
 		h.LastPass = &run
 	}
-	var after *time.Time
-	if h.LastPass != nil {
-		after = &h.LastPass.FinishedAt
-	}
-	if err := pool.QueryRow(ctx, `SELECT min(j.created_at) FROM `+jobs+` j
-WHERE j.kind = $1 AND ($2::timestamptz IS NULL OR j.created_at > $2)`, KindBillingPass, after).Scan(&h.PassQueuedAt); err != nil {
-		return Health{}, fmt.Errorf("job health: queued billing passes: %w", err)
-	}
 	return h, nil
+}
+
+// readHealthSQL returns the single indexed health query over river_job and
+// river_leader: unfinished states use river_job_prioritized_fetching_index,
+// while periodic completions and billing-pass lookups use the partial indexes
+// created by migrate.EnsureRiverHealthIndexes so retained completed rows are
+// never scanned.
+func readHealthSQL(jobs, leader string) string {
+	return `
+WITH k AS (SELECT * FROM unnest($1::text[], $2::float8[], $3::bool[]) AS k(kind, timeout_secs, periodic)),
+unfinished AS (
+    SELECT j.kind,
+           count(*) FILTER (WHERE j.state = 'running' AND j.attempted_at < now() - make_interval(secs => k.timeout_secs)) AS overrunning,
+           count(*) FILTER (WHERE j.state = 'retryable') AS retryable,
+           count(*) FILTER (WHERE j.state = 'discarded') AS discarded,
+           (array_agg(j.errors[array_upper(j.errors, 1)] ->> 'error' ORDER BY j.attempted_at DESC NULLS LAST, j.id DESC)
+               FILTER (WHERE j.state IN ('retryable', 'discarded') AND cardinality(j.errors) > 0))[1] AS last_error
+    FROM ` + jobs + ` j
+    JOIN k ON k.kind = j.kind
+    WHERE j.state IN ('running', 'retryable', 'discarded')
+    GROUP BY j.kind
+),
+ldr AS (
+    SELECT l.elected_at FROM ` + leader + ` l WHERE l.expires_at > now() LIMIT 1
+),
+last_pass AS (
+    SELECT j.finalized_at, j.metadata -> 'output' AS output
+    FROM ` + jobs + ` j
+    WHERE j.kind = $4 AND j.state IN ('completed', 'discarded') AND j.finalized_at IS NOT NULL AND j.metadata ? 'output'
+    ORDER BY j.finalized_at DESC
+    LIMIT 1
+),
+next_pass AS (
+    SELECT min(j.created_at) AS queued_at
+    FROM ` + jobs + ` j
+    WHERE j.kind = $4
+      AND ((SELECT finalized_at FROM last_pass) IS NULL OR j.created_at > (SELECT finalized_at FROM last_pass))
+)
+SELECT k.kind,
+       coalesce(u.overrunning, 0),
+       coalesce(u.retryable, 0),
+       coalesce(u.discarded, 0),
+       done.finalized_at,
+       u.last_error,
+       now(),
+       (SELECT elected_at FROM ldr),
+       (SELECT finalized_at FROM last_pass),
+       (SELECT output FROM last_pass),
+       (SELECT queued_at FROM next_pass)
+FROM k
+LEFT JOIN unfinished u ON u.kind = k.kind
+LEFT JOIN LATERAL (
+    SELECT j.finalized_at
+    FROM ` + jobs + ` j
+    WHERE k.periodic AND j.kind = k.kind AND j.state = 'completed' AND j.finalized_at IS NOT NULL
+    ORDER BY j.finalized_at DESC
+    LIMIT 1
+) done ON true
+ORDER BY k.kind`
 }

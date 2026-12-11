@@ -1,11 +1,16 @@
 package db_test
 
 import (
+	"context"
+	"errors"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/merchant"
 )
 
 func TestDBReadPoolAccessorsAndNilSafety(t *testing.T) {
@@ -68,5 +73,38 @@ func TestDBReadPoolAccessorsAndNilSafety(t *testing.T) {
 	}
 	if d.ReadPool() != primary {
 		t.Fatal("ReadPool must fall back to primary after clear")
+	}
+}
+
+func TestAssertMerchantScopeInProcess(t *testing.T) {
+	primary := &pgxpool.Pool{}
+	d, err := db.NewWithPGXPool(nil, primary, "billing")
+	if err != nil {
+		t.Fatalf("NewWithPGXPool: %v", err)
+	}
+	mid1 := billing.MerchantID(uuid.New())
+	mid2 := billing.MerchantID(uuid.New())
+
+	var unscoped *db.ErrUnscopedMerchantWork
+	if err := d.AssertMerchantScope(context.Background(), "op"); !errors.As(err, &unscoped) {
+		t.Fatalf("expected ErrUnscopedMerchantWork without merchant, got %v", err)
+	}
+	if err := d.AssertMerchantScope(merchant.WithID(context.Background(), mid1), "op"); !errors.As(err, &unscoped) {
+		t.Fatalf("expected ErrUnscopedMerchantWork without scope, got %v", err)
+	}
+
+	scopedCtx, release, err := d.WithMerchantConn(merchant.WithID(context.Background(), mid1))
+	if err != nil {
+		t.Fatalf("WithMerchantConn: %v", err)
+	}
+	defer release()
+
+	if err := d.AssertMerchantScope(scopedCtx, "op"); err != nil {
+		t.Fatalf("expected matching scope to pass, got %v", err)
+	}
+	if err := d.AssertMerchantScope(merchant.WithID(scopedCtx, mid2), "op"); !errors.As(err, &unscoped) {
+		t.Fatalf("expected ErrUnscopedMerchantWork on mismatched merchant, got %v", err)
+	} else if unscoped.Got != mid1.String() {
+		t.Fatalf("expected Got=%s, got %q", mid1, unscoped.Got)
 	}
 }

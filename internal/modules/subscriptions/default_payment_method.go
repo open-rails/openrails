@@ -18,7 +18,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/rails"
@@ -141,7 +140,7 @@ var errDefaultNeedsPayment = apperr.New(http.StatusBadRequest, billing.CodeDefau
 // can be charged now, its rail charges saved cards, one PSP routes it, and
 // cite finds on that PSP an agreement of kinds the customer's unscheduled
 // collection cites. A card that fails is ErrDefaultPaymentMethodInvalid.
-func DefaultCandidate(ctx context.Context, custody *merchants.Service, merchantID uuid.UUID, card *models.PaymentMethod, cite func(psp uuid.UUID, kinds []string) (*charge.Mandate, error)) (uuid.UUID, *charge.Mandate, error) {
+func DefaultCandidate(ctx context.Context, custody payments.CardCustody, merchantID uuid.UUID, card *models.PaymentMethod, cite func(psp uuid.UUID, kinds []string) (*charge.Mandate, error)) (uuid.UUID, *charge.Mandate, error) {
 	if !card.Chargeable() {
 		return uuid.Nil, nil, fmt.Errorf("%w: the card cannot be charged", ErrDefaultPaymentMethodInvalid)
 	}

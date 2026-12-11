@@ -124,9 +124,6 @@ func (r *syncRun) views(ctx context.Context) error {
 	// then immediately release the connection before calling ClickHouse or Redis.
 	err := r.DB.ReadSnapshot(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
-		if _, err := q.SetConfig(ctx, gen.SetConfigParams{Setting: db.MerchantGUC, Value: r.merchant.String(), IsLocal: true}); err != nil {
-			return err
-		}
 		d := r.DB.NewWithPgxTx(tx)
 		v.ctx, v.db, v.q, v.ledger = ctx, d, q, r.Ledger.WithDatabase(d)
 		var err error

@@ -14,7 +14,6 @@ import (
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -74,19 +73,24 @@ func reaches(vault gen.BillingCardVault, custodian custodians.Custodian, psp gen
 	return vault.Environment != nil && custodian.Reaches(models.Rail(psp.Rail)) && config.EnvironmentClass(psp.Rail, psp.Environment) == *vault.Environment
 }
 
+// CardCustody resolves the live PSPs on a rail that reach a neutral custodian.
+type CardCustody interface {
+	CustodianRoutePSPs(ctx context.Context, id billing.MerchantID, rail string, custodianID uuid.UUID) ([]uuid.UUID, error)
+}
+
 // RoutePSP picks the PSP a charge on method goes through when no obligation
 // names one: the PSP whose own vault holds it, else the one live PSP of its
 // rail that names its vault for new cards.
-func RoutePSP(ctx context.Context, custody *merchants.Service, method gen.BillingPaymentMethod) (uuid.UUID, error) {
+func RoutePSP(ctx context.Context, custody CardCustody, method gen.BillingPaymentMethod) (uuid.UUID, error) {
 	return route(ctx, custody, method.MerchantID, method.Rail, method.PspID, method.CardVaultID)
 }
 
 // RouteCard is RoutePSP for a card already read.
-func RouteCard(ctx context.Context, custody *merchants.Service, merchantID uuid.UUID, card *models.PaymentMethod) (uuid.UUID, error) {
+func RouteCard(ctx context.Context, custody CardCustody, merchantID uuid.UUID, card *models.PaymentMethod) (uuid.UUID, error) {
 	return route(ctx, custody, merchantID, string(card.Rail), card.PspID, card.CustodianID)
 }
 
-func route(ctx context.Context, custody *merchants.Service, merchantID uuid.UUID, rail string, pspID *uuid.UUID, custodianID uuid.UUID) (uuid.UUID, error) {
+func route(ctx context.Context, custody CardCustody, merchantID uuid.UUID, rail string, pspID *uuid.UUID, custodianID uuid.UUID) (uuid.UUID, error) {
 	if pspID != nil {
 		return *pspID, nil
 	}

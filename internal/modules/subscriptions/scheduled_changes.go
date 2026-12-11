@@ -156,17 +156,26 @@ func PriceUnitMRR(ctx context.Context, q *gen.Queries, merchant, priceID uuid.UU
 // LoadScheduledChanges fills each subscription's ScheduledChange for the
 // wire: its own change, else its price migration's move.
 func LoadScheduledChanges(ctx context.Context, d *db.DB, subs []*models.Subscription) error {
+	if len(subs) == 0 {
+		return nil
+	}
 	var priceIDs []uuid.UUID
+	var withoutPending []*models.Subscription
 	for _, sub := range subs {
-		if sub != nil && sub.Pending != nil {
+		if sub == nil {
+			continue
+		}
+		if sub.Pending != nil {
 			priceIDs = append(priceIDs, sub.Pending.PriceID)
+		} else {
+			withoutPending = append(withoutPending, sub)
 		}
 	}
-	refs, err := db.PriceReferences(ctx, d.Gen(ctx), priceIDs)
+	refs, err := db.PriceReferences(ctx, d.ReadGen(ctx), priceIDs)
 	if err != nil {
 		return err
 	}
-	moves, err := MigrationMoves(ctx, d, subs)
+	moves, err := MigrationMoves(ctx, d, withoutPending)
 	if err != nil {
 		return err
 	}

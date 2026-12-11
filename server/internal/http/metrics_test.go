@@ -4,12 +4,16 @@ import (
 	"bytes"
 	"context"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+
+	"github.com/open-rails/openrails/billing"
 )
 
 // The engine's instruments read as Prometheus series: a counter as _total,
@@ -43,5 +47,55 @@ func TestInstrumentsRenderAsPrometheus(t *testing.T) {
 		if !strings.Contains(out.String(), line+"\n") {
 			t.Errorf("missing %q in\n%s", line, out.String())
 		}
+	}
+}
+
+func TestWorkerHealthCacheCoalescesAndCaches(t *testing.T) {
+	var cache workerHealthCache
+	var calls atomic.Int32
+	gate := make(chan struct{})
+	fetch := func(context.Context) ([]billing.WorkerHealth, error) {
+		calls.Add(1)
+		<-gate
+		return []billing.WorkerHealth{{Kind: "openrails.billing_pass"}}, nil
+	}
+
+	var wg sync.WaitGroup
+	results := make([][]billing.WorkerHealth, 4)
+	errs := make([]error, 4)
+	for i := range results {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			results[idx], errs[idx] = cache.get(context.Background(), fetch)
+		}(i)
+	}
+	close(gate)
+	wg.Wait()
+
+	if calls.Load() != 1 {
+		t.Fatalf("expected concurrent scrapes to coalesce into 1 fetch, got %d", calls.Load())
+	}
+	for i := range results {
+		if errs[i] != nil {
+			t.Fatalf("caller %d error: %v", i, errs[i])
+		}
+		if len(results[i]) != 1 || results[i][0].Kind != "openrails.billing_pass" {
+			t.Fatalf("caller %d unexpected result: %+v", i, results[i])
+		}
+	}
+
+	got, err := cache.get(context.Background(), func(context.Context) ([]billing.WorkerHealth, error) {
+		calls.Add(1)
+		return nil, nil
+	})
+	if err != nil {
+		t.Fatalf("cached get: %v", err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("expected cached hit within TTL without refetch, got %d calls", calls.Load())
+	}
+	if len(got) != 1 || got[0].Kind != "openrails.billing_pass" {
+		t.Fatalf("unexpected cached result: %+v", got)
 	}
 }

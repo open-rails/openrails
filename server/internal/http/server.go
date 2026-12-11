@@ -63,7 +63,8 @@ type Server struct {
 	draining atomic.Bool
 	// noted is the readiness and job-health failures last logged: a probe
 	// or scrape logs one only when it changes.
-	noted logx.States
+	noted        logx.States
+	workerHealth workerHealthCache
 	// auth is AuthKit's Authenticator: who every request is.
 	auth         billingauth.Authenticator
 	controlPlane *controlplane.ControlPlane

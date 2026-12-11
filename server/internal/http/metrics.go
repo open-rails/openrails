@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
@@ -48,7 +49,7 @@ func (s *Server) serveMetrics(w http.ResponseWriter, r *http.Request) {
 	var workers []billing.WorkerHealth
 	if runtime != nil && runtime.DB != nil {
 		var err error
-		if workers, err = runtime.ListWorkerHealth(ctx); err != nil {
+		if workers, err = s.workerHealth.get(ctx, runtime.ListWorkerHealth); err != nil {
 			if s.noted.Changed(noteJobHealth, err.Error()) {
 				s.Log.WarnContext(ctx, "metrics: job health", logx.Err(err))
 			}
@@ -69,6 +70,56 @@ func (s *Server) serveMetrics(w http.ResponseWriter, r *http.Request) {
 		s.noted.Clear(noteSignals)
 	}
 	writeInstruments(w, rm)
+}
+
+const workerHealthCacheTTL = 5 * time.Second
+
+// workerHealthCache coalesces concurrent /metrics scrapes and serves cached
+// worker health for workerHealthCacheTTL so scrape bursts do not hammer River.
+type workerHealthCache struct {
+	mu      sync.Mutex
+	expires time.Time
+	workers []billing.WorkerHealth
+	wait    chan struct{}
+	lastErr error
+}
+
+func (c *workerHealthCache) get(ctx context.Context, fetch func(context.Context) ([]billing.WorkerHealth, error)) ([]billing.WorkerHealth, error) {
+	now := time.Now()
+	c.mu.Lock()
+	if c.workers != nil && now.Before(c.expires) {
+		out := c.workers
+		c.mu.Unlock()
+		return out, nil
+	}
+	if wait := c.wait; wait != nil {
+		c.mu.Unlock()
+		select {
+		case <-wait:
+			c.mu.Lock()
+			out, err := c.workers, c.lastErr
+			c.mu.Unlock()
+			return out, err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	wait := make(chan struct{})
+	c.wait = wait
+	c.mu.Unlock()
+
+	workers, err := fetch(ctx)
+
+	c.mu.Lock()
+	c.lastErr = err
+	if err == nil {
+		c.workers = workers
+		c.expires = time.Now().Add(workerHealthCacheTTL)
+	}
+	c.wait = nil
+	close(wait)
+	c.mu.Unlock()
+	return workers, err
 }
 
 // writeInstruments writes what the engine's instruments read (its signals

@@ -57,9 +57,6 @@ func (p *Pool) CommittedMerchantTx(ctx context.Context, id billing.MerchantID, f
 	}
 	tx := p.rw.ownedTx(raw, nil)
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if err = setMerchantLocalGUCPgx(ctx, tx, id); err != nil {
-		return err
-	}
 	if err = fn(transactionContext(merchant.WithID(ctx, id)), tx); err != nil {
 		return err
 	}

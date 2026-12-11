@@ -121,55 +121,65 @@ func TestDBReadPoolRoutingAndTxIsolation(t *testing.T) {
 	require.NoError(t, err)
 	defer release()
 
-	t.Run("ReadGen and ReadDataPool route to readPool and honor merchant scope", func(t *testing.T) {
+	t.Run("ReadGen and ReadDataPool route to readPool without set_config batching", func(t *testing.T) {
 		primaryTracer.reset()
 		readTracer.reset()
 
-		gotGUC, err := database.ReadGen(scopedCtx).CurrentSetting(scopedCtx, db.MerchantGUC)
-		require.NoError(t, err)
-		require.Equal(t, mid.String(), gotGUC)
+		require.NoError(t, database.AssertMerchantScope(scopedCtx, "read_test"))
+		require.Empty(t, primaryTracer.snapshot(), "AssertMerchantScope must run in-process with zero queries")
+		require.Empty(t, readTracer.snapshot(), "AssertMerchantScope must run in-process with zero queries")
 
 		var txRO string
 		err = database.ReadDataPool().QueryRow(scopedCtx, `SELECT current_setting('transaction_read_only')`).Scan(&txRO)
 		require.NoError(t, err)
 		require.Equal(t, "on", txRO)
 
+		_, err = database.ReadGen(scopedCtx).GetMerchantDirectoryByID(scopedCtx, mid.UUID())
+		require.NoError(t, err)
+
 		_, err = database.ReadGenDirectory().GetMerchantDirectoryByID(ctx, mid.UUID())
 		require.NoError(t, err)
 
 		require.Empty(t, primaryTracer.snapshot(), "read helpers must not hit primary pool")
-		require.NotEmpty(t, readTracer.snapshot(), "read helpers must hit readPool")
+		readQueries := readTracer.snapshot()
+		require.Len(t, readQueries, 3, "each read must execute as a single statement without set_config batching")
+		for _, q := range readQueries {
+			require.NotContains(t, q, "set_config", "normal reads must not run set_config: %s", q)
+		}
 	})
 
-	t.Run("ReadOnlySnapshot and ReadMerchantTx route to readPool", func(t *testing.T) {
+	t.Run("ReadOnlySnapshot and ReadMerchantTx route to readPool with single-RT tx options", func(t *testing.T) {
 		primaryTracer.reset()
 		readTracer.reset()
 
 		err := database.ReadOnlySnapshot(scopedCtx, func(ctx context.Context, tx pgx.Tx) error {
-			var ro, iso, guc string
-			if err := tx.QueryRow(ctx, `SELECT current_setting('transaction_read_only'), current_setting('transaction_isolation'), current_setting($1, true)`, db.MerchantGUC).Scan(&ro, &iso, &guc); err != nil {
+			var ro, iso string
+			if err := tx.QueryRow(ctx, `SELECT current_setting('transaction_read_only'), current_setting('transaction_isolation')`).Scan(&ro, &iso); err != nil {
 				return err
 			}
 			require.Equal(t, "on", ro)
 			require.Equal(t, "repeatable read", iso)
-			require.Equal(t, mid.String(), guc)
 			return nil
 		})
 		require.NoError(t, err)
 
 		err = database.ReadMerchantTx(scopedCtx, func(ctx context.Context, tx pgx.Tx) error {
-			var ro, guc string
-			if err := tx.QueryRow(ctx, `SELECT current_setting('transaction_read_only'), current_setting($1, true)`, db.MerchantGUC).Scan(&ro, &guc); err != nil {
+			var ro string
+			if err := tx.QueryRow(ctx, `SELECT current_setting('transaction_read_only')`).Scan(&ro); err != nil {
 				return err
 			}
 			require.Equal(t, "on", ro)
-			require.Equal(t, mid.String(), guc)
 			return nil
 		})
 		require.NoError(t, err)
 
 		require.Empty(t, primaryTracer.snapshot(), "ReadOnlySnapshot and ReadMerchantTx must not hit primary pool")
-		require.NotEmpty(t, readTracer.snapshot(), "ReadOnlySnapshot and ReadMerchantTx must hit readPool")
+		readQueries := readTracer.snapshot()
+		require.NotEmpty(t, readQueries, "ReadOnlySnapshot and ReadMerchantTx must hit readPool")
+		for _, q := range readQueries {
+			require.NotContains(t, q, "set_config", "ReadOnlySnapshot/ReadMerchantTx must not run set_config: %s", q)
+			require.NotContains(t, q, "SET TRANSACTION", "ReadOnlySnapshot/ReadMerchantTx must pass pgx.TxOptions to BEGIN: %s", q)
+		}
 	})
 
 	t.Run("tx-scoped DB keeps all Read helpers inside primary transaction", func(t *testing.T) {

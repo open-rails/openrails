@@ -10,7 +10,7 @@ VALUES (sqlc.arg(id)::uuid, sqlc.arg(version)::text, sqlc.narg(redis)::text,
 ON CONFLICT (id) DO UPDATE SET
     redis = EXCLUDED.redis,
     redis_since = CASE WHEN billing.replicas.redis IS NOT DISTINCT FROM EXCLUDED.redis THEN billing.replicas.redis_since ELSE EXCLUDED.redis_since END,
-    merchant_configs = EXCLUDED.merchant_configs,
+    merchant_configs = CASE WHEN billing.replicas.merchant_configs IS DISTINCT FROM EXCLUDED.merchant_configs THEN EXCLUDED.merchant_configs ELSE billing.replicas.merchant_configs END,
     seen_at = now();
 
 -- name: ForgetReplica :exec
