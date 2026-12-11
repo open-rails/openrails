@@ -21,6 +21,7 @@ import {
   formatVolumeAmount,
   hasReadProgress,
   isCatchUpStalled,
+  readHeadlineText,
   readStatusText,
 } from "./connections-model"
 
@@ -205,6 +206,7 @@ function ConnectionRow({
   const s = connectionState(c)
   const account = pspAccount(p)
   const stalled = isCatchUpStalled(read, now)
+  const headline = readHeadlineText(c, read)
   const activeSubs = c.active_subscriptions ?? 0
   return (
     <TableRow data-connection={p.key} data-psp={p.key}>
@@ -253,12 +255,14 @@ function ConnectionRow({
         data-testid="connection-reads"
       >
         {f.last_read_at ? (
-          <span title={formatDate(f.last_read_at)}>
+          <span title={headline.title}>
             {"Last read "}
             {timeAgo(f.last_read_at)}
           </span>
         ) : (
-          <span className="text-muted-foreground">Never read</span>
+          <span className={headline.muted ? "text-muted-foreground" : undefined}>
+            {headline.text}
+          </span>
         )}
         <span
           className={`block text-xs ${stalled ? "text-held font-medium" : "text-muted-foreground"}`}

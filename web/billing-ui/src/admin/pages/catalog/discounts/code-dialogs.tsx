@@ -87,6 +87,7 @@ function CreateDiscountCodeDialogContent({
   }, [activeDiscountsQuery.data?.data, fallbackActiveDiscounts])
 
   const [discountId, setDiscountId] = React.useState(initialDiscountId)
+  const [manualEntry, setManualEntry] = React.useState(false)
   const effectiveDiscountId = discountId || activeDiscounts[0]?.id || ""
   const [code, setCode] = React.useState("")
   const [customerId, setCustomerId] = React.useState("")
@@ -169,6 +170,24 @@ function CreateDiscountCodeDialogContent({
               </option>
             ))}
           </select>
+        ) : !activeDiscountsQuery.isPending && !manualEntry ? (
+          <div className="grid gap-1.5 rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+            <p>
+              No active discounts exist yet. Create an active discount first
+              using{" "}
+              <span className="font-medium text-foreground">
+                Create discount
+              </span>{" "}
+              before creating a promo code.
+            </p>
+            <button
+              type="button"
+              className="w-fit underline hover:text-foreground"
+              onClick={() => setManualEntry(true)}
+            >
+              Enter discount ID manually
+            </button>
+          </div>
         ) : (
           <Input
             id={adminId("create-code-discount")}
@@ -198,7 +217,7 @@ function CreateDiscountCodeDialogContent({
           id={adminId("create-code-customer")}
           value={customerId}
           onChange={(e) => setCustomerId(e.target.value)}
-          placeholder="cus_..."
+          placeholder="00000000-0000-0000-0000-000000000000"
         />
       </FormField>
 

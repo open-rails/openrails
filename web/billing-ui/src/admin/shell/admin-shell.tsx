@@ -397,7 +397,7 @@ function Trail({
     )
   if (!item) return null
   const sub = item.items?.find(
-    (entry) => entry.href === active && entry.href !== item.href
+    (entry) => entry.href === active && entry.title !== item.title
   )
   const deeper = active !== navigation.pathname
   return (

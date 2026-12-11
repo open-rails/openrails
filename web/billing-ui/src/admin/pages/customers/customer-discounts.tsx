@@ -37,6 +37,7 @@ import { useUrlCursor } from "#orba/lib/cursor-pages"
 import { DIALOG_FORM } from "#orba/lib/dialog-width"
 import { errorText } from "#orba/lib/error-text"
 import { formatDate, formatNativeAmount, shortId } from "#orba/lib/format"
+import { Link } from "#orba/router"
 import type {
   CreateCustomerDiscountParams,
   CustomerDiscount,
@@ -319,21 +320,26 @@ function AttachDiscountDialog({
           <div className="grid gap-1.5">
             <div className="flex items-center justify-between gap-2">
               <Label htmlFor={adminId("attach-discount-id")}>Discount</Label>
-              {activeDiscounts.length > 0 &&
-                (hasMoreDiscounts || manualEntry) && (
-                  <button
-                    type="button"
-                    className="text-xs text-muted-foreground underline hover:text-foreground"
-                    onClick={() => {
-                      setManualEntry((prev) => !prev)
-                      setDiscountId("")
-                    }}
-                  >
-                    {manualEntry
+              {((activeDiscounts.length > 0 &&
+                (hasMoreDiscounts || manualEntry)) ||
+                (canReadCatalog &&
+                  !activeDiscountsQuery.isPending &&
+                  activeDiscounts.length === 0)) && (
+                <button
+                  type="button"
+                  className="text-xs text-muted-foreground underline hover:text-foreground"
+                  onClick={() => {
+                    setManualEntry((prev) => !prev)
+                    setDiscountId("")
+                  }}
+                >
+                  {manualEntry
+                    ? activeDiscounts.length > 0
                       ? "Choose from list"
-                      : "Enter discount ID manually"}
-                  </button>
-                )}
+                      : "Back to catalog hint"
+                    : "Enter discount ID manually"}
+                </button>
+              )}
             </div>
             {activeDiscounts.length > 0 && !manualEntry ? (
               <select
@@ -350,6 +356,21 @@ function AttachDiscountDialog({
                   </option>
                 ))}
               </select>
+            ) : canReadCatalog &&
+              !activeDiscountsQuery.isPending &&
+              activeDiscounts.length === 0 &&
+              !manualEntry ? (
+              <p className="rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+                No active discounts exist yet.{" "}
+                <Link
+                  to="/catalog/discounts"
+                  className="font-medium text-foreground underline underline-offset-2"
+                  onClick={() => onOpenChange(false)}
+                >
+                  Create a discount in Catalog › Discounts
+                </Link>{" "}
+                first.
+              </p>
             ) : (
               <Input
                 id={adminId("attach-discount-id")}
@@ -391,7 +412,16 @@ function AttachDiscountDialog({
             >
               Cancel
             </Button>
-            <Button type="submit" disabled={mutation.isPending}>
+            <Button
+              type="submit"
+              disabled={
+                mutation.isPending ||
+                (canReadCatalog &&
+                  !activeDiscountsQuery.isPending &&
+                  activeDiscounts.length === 0 &&
+                  !manualEntry)
+              }
+            >
               {mutation.isPending ? "Saving…" : "Attach discount"}
             </Button>
           </DialogFooter>

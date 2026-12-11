@@ -65,9 +65,14 @@ function dayThrough(day: string): string {
   return `${last}.999999Z`
 }
 
-// periodEnd is when a subscription's paid access ends or ended.
-function periodEnd(sub: AdminSubscription): string | null {
-  return sub.status === "ended" ? sub.ended_at : sub.current_period_ends_at
+// periodEnd is when a subscription's paid access ends or ended, falling back
+// to the mirrored provider schedule's next billing date when absent locally.
+export function periodEnd(sub: AdminSubscription): string | null {
+  return sub.status === "ended"
+    ? sub.ended_at
+    : (sub.current_period_ends_at ??
+        sub.provider_schedule?.next_billing_at ??
+        null)
 }
 
 export function SubscriptionsPage() {
@@ -160,7 +165,8 @@ export function SubscriptionsPage() {
             {formatMonthly(row.original.terms)}
           </span>
         ) : row.original.status === "ended" ||
-          !row.original.rail_subscription_id ? (
+          !row.original.rail_subscription_id ||
+          Boolean(row.original.provider_schedule?.observed_at) ? (
           <span className="text-muted-foreground" data-amount="">
             —
           </span>
@@ -265,7 +271,7 @@ export function SubscriptionsPage() {
           r.terms?.monthly_amount,
           r.terms?.source,
           r.started_at,
-          r.current_period_ends_at,
+          periodEnd(r),
           r.ended_at,
           r.canceled_at,
           r.rail,

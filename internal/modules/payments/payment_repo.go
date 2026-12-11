@@ -481,7 +481,13 @@ func (s *PaymentService) ListPage(ctx context.Context, p billing.PaymentListPara
 	if err != nil {
 		return out, err
 	}
-	out = pagination.Cut(rows, limit, func(p gen.BillingPayment) any { return pagination.TimeID{At: p.CreatedAt, ID: p.ID} })
+	out = pagination.Cut(rows, limit, func(p gen.BillingPayment) any {
+		at := p.OccurredAt
+		if at.IsZero() {
+			at = p.CreatedAt
+		}
+		return pagination.TimeID{At: at, ID: p.ID}
+	})
 	return out, nil
 }
 

@@ -97,27 +97,33 @@ export function isCurrentMonth(
 export function renewalsQuery(
   range: DashboardRange,
   dates?: CalendarRange,
-  timeZone?: string
+  timeZone?: string,
+  psp?: string
 ): QueryMetricsParams {
   return {
     measures: ["rebills"],
     by: ["time"],
     grain: "month",
     range: monthlyRange(range, dates, undefined, timeZone),
-    filters: { outcome: ["approved", "recovered"] },
+    filters: {
+      outcome: ["approved", "recovered"],
+      ...(psp ? { psp: [psp] } : {}),
+    },
   }
 }
 
 export function churnQuery(
   range: DashboardRange,
   dates?: CalendarRange,
-  timeZone?: string
+  timeZone?: string,
+  psp?: string
 ): QueryMetricsParams {
   return {
     measures: ["cancellations", "subscriber_churn_rate"],
     by: ["time"],
     grain: "month",
     range: monthlyRange(range, dates, undefined, timeZone),
+    ...(psp ? { filters: { psp: [psp] } } : {}),
   }
 }
 
@@ -168,6 +174,40 @@ export function dailyRows(result: MetricsResult): DailyRow[] {
     canceled: numberCell(cells.subscribers_lost),
     net: numberCell(cells.subscriber_net_change),
   }))
+}
+
+export interface DailyTotals {
+  started: number | null
+  canceled: number | null
+  net: number | null
+  partial: boolean
+  missingDays: number
+}
+
+// dailyTotals sums all non-null days per column so a trailing day awaiting
+// provider data produces a clearly marked partial total instead of blanking
+// the entire footer row. A column stays null only when every day is null.
+export function dailyTotals(rows: DailyRow[]): DailyTotals {
+  let started: number | null = null
+  let canceled: number | null = null
+  let net: number | null = null
+  let missingDays = 0
+  for (const r of rows) {
+    if (r.started !== null) started = (started ?? 0) + r.started
+    if (r.canceled !== null) canceled = (canceled ?? 0) + r.canceled
+    if (r.net !== null) net = (net ?? 0) + r.net
+    if (r.started === null || r.canceled === null || r.net === null) {
+      missingDays++
+    }
+  }
+  const hasAny = started !== null || canceled !== null || net !== null
+  return {
+    started,
+    canceled,
+    net,
+    partial: missingDays > 0 && hasAny,
+    missingDays,
+  }
 }
 
 // monthlyRows joins renewals with cancellations and churn, oldest month first.
@@ -274,6 +314,58 @@ export function revenueRows(report: RevenueReport): RevenueRow[] {
     }
   }
   return [...rows.values()]
+}
+
+export interface RevenueTotalRow {
+  currency: string
+  net: string
+  deferred_revenue_opening: string
+  deferred_revenue_closing: string
+  credit_closing: string
+  credits_sold: string
+}
+
+// revenueTotals sums revenueRows per currency using exact decimal arithmetic.
+export function revenueTotals(rows: RevenueRow[]): RevenueTotalRow[] {
+  const byCurrency = new Map<string, RevenueTotalRow>()
+  const sum = (cur: string, a: string, b: string | undefined) => {
+    const next = addDecimals(a, b ?? "0")
+    if (next === null)
+      throw new Error(`${cur} amount ${b ?? "0"} cannot be summed exactly`)
+    return next
+  }
+  for (const r of rows) {
+    let t = byCurrency.get(r.currency)
+    if (!t) {
+      t = {
+        currency: r.currency,
+        net: "0",
+        deferred_revenue_opening: "0",
+        deferred_revenue_closing: "0",
+        credit_closing: "0",
+        credits_sold: "0",
+      }
+      byCurrency.set(r.currency, t)
+    }
+    t.net = sum(r.currency, t.net, r.net)
+    t.deferred_revenue_opening = sum(
+      r.currency,
+      t.deferred_revenue_opening,
+      r.figures.deferred_revenue_opening
+    )
+    t.deferred_revenue_closing = sum(
+      r.currency,
+      t.deferred_revenue_closing,
+      r.figures.deferred_revenue_closing
+    )
+    t.credit_closing = sum(
+      r.currency,
+      t.credit_closing,
+      r.figures.credit_closing
+    )
+    t.credits_sold = sum(r.currency, t.credits_sold, r.figures.credits_sold)
+  }
+  return [...byCurrency.values()]
 }
 
 // revenueDecimal is an exact major-unit decimal; an amount that cannot be

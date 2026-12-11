@@ -104,9 +104,10 @@ export function PaymentDetailPage() {
       />
     )
 
+  const isCharge = payment.kind === "charge"
   const railRefunds = REFUNDABLE_RAILS.includes(payment.rail ?? "")
   const refundable =
-    payment.kind === "charge" &&
+    isCharge &&
     railRefunds &&
     (payment.status === "succeeded" || payment.status === "partially_refunded")
   const refundNote = !payment.rail
@@ -160,10 +161,11 @@ export function PaymentDetailPage() {
             <span className="font-mono">{payment.id}</span>
           </p>
         </div>
-        {canUpdate && (
+        {canUpdate && isCharge && (
           <div className="sm:ml-auto">
             <RefundDialog
               payment={payment}
+              pspKey={pspKey}
               disabled={!refundable}
               disabledNote={refundNote}
             />
@@ -175,11 +177,13 @@ export function PaymentDetailPage() {
         <Fact label="Amount">
           {formatNativeAmount(payment.amount, payment.currency)}
         </Fact>
-        <Fact label="Refunded">
-          {!isZeroDecimal(payment.amount_refunded)
-            ? formatNativeAmount(payment.amount_refunded, payment.currency)
-            : "—"}
-        </Fact>
+        {isCharge && (
+          <Fact label="Refunded">
+            {!isZeroDecimal(payment.amount_refunded)
+              ? formatNativeAmount(payment.amount_refunded, payment.currency)
+              : "—"}
+          </Fact>
+        )}
         <Fact label="Customer">
           <Link className={link} to={`/customers/${payment.customer_id}`}>
             <CustomerName contact={customer?.contact} />
@@ -279,55 +283,57 @@ export function PaymentDetailPage() {
         </Card>
       ) : null}
 
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-sm">Refunds</CardTitle>
-        </CardHeader>
-        <CardContent>
-          {!payment.refunds?.length ? (
-            <p className="text-sm text-muted-foreground">No refunds.</p>
-          ) : (
-            <Table>
-              <TableHeader>
-                <TableRow className="hover:bg-transparent">
-                  <TableHead className="text-muted-foreground">
-                    Refund
-                  </TableHead>
-                  <TableHead className="text-muted-foreground">
-                    Status
-                  </TableHead>
-                  <TableHead className="text-muted-foreground">
-                    Amount
-                  </TableHead>
-                  <TableHead className="text-muted-foreground @max-[36rem]/page:hidden">
-                    Created
-                  </TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {payment.refunds.map((r) => (
-                  <TableRow key={r.id}>
-                    <TableCell className="text-xs">
-                      <Link className={link} to={`/payments/${r.id}`}>
-                        {statusLabel(r.kind)}
-                      </Link>
-                    </TableCell>
-                    <TableCell>
-                      <StatusBadge status={r.status} />
-                    </TableCell>
-                    <TableCell>
-                      {formatNativeAmount(r.amount, r.currency)}
-                    </TableCell>
-                    <TableCell className="@max-[36rem]/page:hidden">
-                      {formatDate(r.created_at)}
-                    </TableCell>
+      {isCharge && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-sm">Refunds</CardTitle>
+          </CardHeader>
+          <CardContent>
+            {!payment.refunds?.length ? (
+              <p className="text-sm text-muted-foreground">No refunds.</p>
+            ) : (
+              <Table>
+                <TableHeader>
+                  <TableRow className="hover:bg-transparent">
+                    <TableHead className="text-muted-foreground">
+                      Refund
+                    </TableHead>
+                    <TableHead className="text-muted-foreground">
+                      Status
+                    </TableHead>
+                    <TableHead className="text-muted-foreground">
+                      Amount
+                    </TableHead>
+                    <TableHead className="text-muted-foreground @max-[36rem]/page:hidden">
+                      Created
+                    </TableHead>
                   </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          )}
-        </CardContent>
-      </Card>
+                </TableHeader>
+                <TableBody>
+                  {payment.refunds.map((r) => (
+                    <TableRow key={r.id}>
+                      <TableCell className="text-xs">
+                        <Link className={link} to={`/payments/${r.id}`}>
+                          {statusLabel(r.kind)}
+                        </Link>
+                      </TableCell>
+                      <TableCell>
+                        <StatusBadge status={r.status} />
+                      </TableCell>
+                      <TableCell>
+                        {formatNativeAmount(r.amount, r.currency)}
+                      </TableCell>
+                      <TableCell className="@max-[36rem]/page:hidden">
+                        {formatDate(r.created_at)}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            )}
+          </CardContent>
+        </Card>
+      )}
     </div>
   )
 }
@@ -365,22 +371,44 @@ function pendingRefundKey(paymentId: string) {
   }
 }
 
+export function formatRefundChannel(
+  rail: string | null | undefined,
+  channel: string,
+  pspKey?: string
+): string {
+  if (rail) {
+    const label = railLabel(rail)
+    return pspKey ? `${pspKey} (${label})` : label
+  }
+  return statusLabel(channel)
+}
+
 function RefundDialog({
   payment,
+  pspKey,
   disabled,
   disabledNote,
 }: {
   payment: Payment
+  pspKey?: string
   disabled: boolean
   disabledNote?: string
 }) {
-  const { toast, toastApiError, adminMutations } = useAdminServices()
+  const { toast, toastApiError, adminMutations, adminQueries } =
+    useAdminServices()
+  const canReadConfig = useMerchantConfig()
 
   const { id: adminId } = useAdminUI()
 
   const [open, setOpen] = React.useState(false)
   const remaining = subDecimals(payment.amount, payment.amount_refunded) ?? "0"
   const queryClient = useQueryClient()
+  const { data: controls } = useQuery({
+    ...adminQueries.merchantControls(),
+    enabled: open && canReadConfig,
+  })
+  const providerHeld =
+    controls?.writes === "readonly" || controls?.destructive_armed === false
   // One refund keeps one key until billing settles it, whatever is edited
   // meanwhile and across reloads: a retry after a lost answer replays it,
   // never refunds again.
@@ -495,8 +523,9 @@ function RefundDialog({
           <DialogHeader>
             <DialogTitle>Refund payment</DialogTitle>
             <DialogDescription>
-              The money goes back through {payment.rail}. Up to{" "}
-              {formatNativeAmount(remaining, payment.currency)} can still be
+              The money goes back through{" "}
+              {formatRefundChannel(payment.rail, payment.channel, pspKey)}. Up
+              to {formatNativeAmount(remaining, payment.currency)} can still be
               refunded.
             </DialogDescription>
           </DialogHeader>
@@ -508,6 +537,17 @@ function RefundDialog({
             }}
             className="grid gap-4"
           >
+            {providerHeld && (
+              <p
+                role="status"
+                data-testid="refund-posture-warning"
+                className="border-held/40 bg-held-surface text-held rounded-md border px-3 py-2 text-xs"
+              >
+                {controls?.writes === "readonly"
+                  ? "This merchant is in read-only mode: this refund waits in Provider Outbox and will not be sent to the provider until writes are enabled."
+                  : "Destructive provider actions are disarmed: this refund waits in Provider Outbox and will not be sent to the provider until armed."}
+              </p>
+            )}
             <div className="grid gap-3">
               <form.Field
                 name="amount"

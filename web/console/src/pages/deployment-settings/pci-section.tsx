@@ -47,6 +47,7 @@ export function PciComplianceSection({
   const locks = state.locks ?? {}
   const locked = Boolean(locks.pci_compliance)
   const anyMutationBusy = busySection !== null
+  const isDirty = drafts.pciCompliance !== state.effective.pci_compliance
 
   const setDialogOpen = (open: boolean) => {
     setSaqDDialogOpen(open)
@@ -162,7 +163,7 @@ export function PciComplianceSection({
           </div>
           <SectionSaveAction
             testId="save-pci-btn"
-            disabled={!canEdit || locked || anyMutationBusy}
+            disabled={!canEdit || locked || anyMutationBusy || !isDirty}
             saving={busySection === "pci"}
             label="Save PCI compliance"
           />

@@ -85,13 +85,21 @@ export function CustomerSubscriptions({ customerId }: { customerId: string }) {
                     <SubscriptionStatus sub={s} dunning />
                   </TableCell>
                   <TableCell className="tabular-nums @max-[36rem]/page:hidden">
-                    {s.terms ? formatMonthly(s.terms) : "Pending provider read"}
+                    {s.terms
+                      ? formatMonthly(s.terms)
+                      : s.status === "ended" ||
+                          !s.rail_subscription_id ||
+                          Boolean(s.provider_schedule?.observed_at)
+                        ? "—"
+                        : "Pending provider read"}
                   </TableCell>
                   <TableCell className="tabular-nums @max-[36rem]/page:whitespace-normal">
                     {formatDay(
                       s.status === "ended"
                         ? s.ended_at
-                        : s.current_period_ends_at
+                        : (s.current_period_ends_at ??
+                            s.provider_schedule?.next_billing_at ??
+                            null)
                     )}
                   </TableCell>
                 </LinkedTableRow>
@@ -200,7 +208,6 @@ export function CustomerPaymentMethods({ customerId }: { customerId: string }) {
     adminQueries,
     queryKeys,
     deleteCustomerPaymentMethod,
-    toast,
     toastApiError,
   } = useAdminServices()
   const canUpdate = useAdminUpdates()
@@ -216,7 +223,7 @@ export function CustomerPaymentMethods({ customerId }: { customerId: string }) {
     onError: (error) => toastApiError(error, "Remove payment method"),
   })
   const pages = useUrlCursor(25, "cards")
-  const { data, isFetching } = useQuery(
+  const { data, isFetching, refetch } = useQuery(
     adminQueries.customerPaymentMethodsPage(
       customerId,
       pages.size,
@@ -234,24 +241,19 @@ export function CustomerPaymentMethods({ customerId }: { customerId: string }) {
   )
   return (
     <Card>
-      <CardHeader>
+      <CardHeader className="flex flex-row items-center justify-between gap-2">
         <CardTitle className="text-sm">Payment methods</CardTitle>
         <Button
           variant="ghost"
           size="sm"
           disabled={isFetching}
-          onClick={async () => {
-            await queryClient.invalidateQueries({
-              queryKey: [...queryKeys.customer(customerId), "payment-methods"],
-            })
-            toast.success("Payment methods are up to date")
-          }}
+          onClick={() => void refetch()}
         >
           <HugeiconsIcon
             icon={Refresh01Icon}
             className={cn("size-3.5", isFetching && "animate-spin")}
           />
-          {isFetching ? "Refreshing…" : "Refresh payment methods"}
+          {isFetching ? "Reloading…" : "Reload"}
         </Button>
       </CardHeader>
       <CardContent className="grid gap-3">

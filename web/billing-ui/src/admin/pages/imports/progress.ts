@@ -52,13 +52,69 @@ export function successor(imp: PSPImport, imports: PSPImport[]) {
     .sort((a, b) => a.created_at.localeCompare(b.created_at))[0]
 }
 
+const BASE_RECORD_KINDS = ["customer", "subscription", "transaction"] as const
+
+const RECORD_KIND_ORDER = [
+  "customer",
+  "subscription",
+  "transaction",
+  "payment_method",
+  "grant",
+  "purchase",
+] as const
+
+export function recordKindLabel(kind: string): string {
+  switch (kind) {
+    case "payment_method":
+      return "payment method"
+    default:
+      return kind.replaceAll("_", " ")
+  }
+}
+
+// importKinds returns every record kind reported in imp.counts (including book
+// import kinds such as payment_method, grant, and purchase) together with the
+// standard provider-import kinds.
+export function importKinds(imp?: Pick<PSPImport, "counts">): string[] {
+  const seen = new Set<string>(BASE_RECORD_KINDS)
+  if (imp) {
+    for (const c of imp.counts) {
+      if (c.kind) seen.add(c.kind as string)
+    }
+  }
+  const ordered: string[] = []
+  for (const k of RECORD_KIND_ORDER) {
+    if (seen.has(k)) {
+      ordered.push(k)
+      seen.delete(k)
+    }
+  }
+  for (const k of Array.from(seen).sort()) {
+    ordered.push(k)
+  }
+  return ordered
+}
+
 // recordCount is how many staged records are in state, of kind when set.
 export function recordCount(
   imp: PSPImport,
   state: PSPImport["counts"][number]["status"],
-  kind?: PSPImport["counts"][number]["kind"]
+  kind?: string
 ) {
   return imp.counts
-    .filter((c) => c.status === state && (!kind || c.kind === kind))
+    .filter((c) => c.status === state && (!kind || (c.kind as string) === kind))
     .reduce((sum, c) => sum + c.records, 0)
+}
+
+// defaultRecordsStatus picks the best initial filter when opening Review
+// records: unmatched when unmatched rows exist, else "all" when records exist
+// in other states so the table never opens blank on a completed import.
+export function defaultRecordsStatus(
+  imp?: PSPImport
+): PSPImport["counts"][number]["status"] | "all" {
+  if (!imp) return "unmatched"
+  if (recordCount(imp, "unmatched") > 0) return "unmatched"
+  const total = imp.counts.reduce((sum, c) => sum + c.records, 0)
+  if (total > 0) return "all"
+  return "unmatched"
 }

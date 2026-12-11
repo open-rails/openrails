@@ -42,6 +42,7 @@ export const MEASURE_NAMES: Record<string, string> = {
   grr: "Gross revenue retention (GRR)",
   cohort_retention: "Retention by cohort",
   cohort_ltv: "Cohort LTV (cumulative cash per customer)",
+  cohort_members: "Cohort size",
   members: "Members",
   net_new_members: "Net new members",
   mrr_at_risk: "MRR at risk",
@@ -181,7 +182,6 @@ const TERMS = new Map<string, string>([
   ["first_try_rebill_approval_rate", "first-try rebill approval rate"],
   ["entry_arpa", "entry ARPA (average revenue per account)"],
   ["issuer_discretion_decline_rate", "issuer-discretion decline rate"],
-  ["net_expansion_mrr", "net expansion MRR"],
   ["dunning_recovery_rate", "dunning recovery rate"],
 ])
 

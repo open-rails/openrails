@@ -6,6 +6,7 @@ import { Link, useParams } from "#orba/router"
 import type { ColumnDef } from "@tanstack/react-table"
 
 import { CursorPager } from "#orba/components/cursor-pager"
+import { CustomerName } from "#orba/components/customer-name"
 import { DataTable } from "#orba/components/data-table"
 import { StatusBadge, statusLabel } from "#orba/components/status-badge"
 import { MissingRecord } from "#orba/components/missing-record"
@@ -52,6 +53,18 @@ import {
   creditNoteReasonLabel,
   useMerchantUnitScales,
 } from "./issue-credit-note-dialog"
+import { invoiceOriginLabel } from "./index"
+
+const SOURCE_KIND_LABELS: Record<string, string> = {
+  import_payment: "Imported payment",
+  provider_renewal: "Provider renewal",
+  provider_charge: "Provider charge",
+  checkout_session: "Checkout session",
+}
+
+export function invoiceSourceLabel(kind: string): string {
+  return SOURCE_KIND_LABELS[kind] ?? statusLabel(kind)
+}
 
 const historyColumns: ColumnDef<Payment, unknown>[] = [
   {
@@ -108,6 +121,11 @@ export function InvoiceDetail({ invoice }: { invoice: Invoice }) {
   const unitScales = useMerchantUnitScales()
   const [creditNoteOpen, setCreditNoteOpen] = useState(false)
 
+  const { data: customer } = useQuery({
+    ...adminQueries.customer(invoice.customer_id),
+    enabled: !invoice.customer_contact,
+  })
+  const customerContact = invoice.customer_contact ?? customer?.contact
   const paging = useCursorPages(invoice.id, 25)
   const history = useQuery(
     invoiceQueries.payments(invoice.id, paging.size, paging.cursor)
@@ -144,9 +162,9 @@ export function InvoiceDetail({ invoice }: { invoice: Invoice }) {
       <p className="text-sm">
         Customer{" "}
         <Link className="underline" to={`/customers/${invoice.customer_id}`}>
-          {invoice.customer_id}
+          <CustomerName contact={customerContact} detail />
         </Link>{" "}
-        · {invoice.origin} · {invoice.currency}
+        · {invoiceOriginLabel(invoice)} · {invoice.currency}
       </p>
       {invoice.checkout_session_id && (
         <Link
@@ -253,8 +271,8 @@ export function InvoiceDetail({ invoice }: { invoice: Invoice }) {
             </p>
           )}
           {invoice.source && (
-            <p>
-              {invoice.source.kind} · {invoice.source.key}
+            <p className="text-muted-foreground">
+              Source: {invoiceSourceLabel(invoice.source.kind)}
             </p>
           )}
           {failure && <p>Last failure: {failure.message}</p>}

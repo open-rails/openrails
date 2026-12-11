@@ -19,6 +19,7 @@ import type {
 
 import { CursorPager } from "#orba/components/cursor-pager"
 import { DataTable } from "#orba/components/data-table"
+import { statusLabel } from "#orba/components/status-badge"
 import { TypedConfirmDialog } from "#orba/components/typed-confirm-dialog"
 import { Badge } from "#orba/components/ui/badge"
 import { Button } from "#orba/components/ui/button"
@@ -36,7 +37,7 @@ import {
   SelectValue,
 } from "#orba/components/ui/select"
 import type { AdminSubscription } from "#orba/lib/api/types"
-import { useAdminUpdates } from "#orba/lib/capabilities"
+import { useAdminUpdates, useMerchantConfig } from "#orba/lib/capabilities"
 import { useCursorPages } from "#orba/lib/cursor-pages"
 import { formatDate, formatNativeAmount } from "#orba/lib/format"
 import {
@@ -55,10 +56,21 @@ const PLAN_PAGE_SIZES = [25, 50, 100]
 // dunningAttempt is a case's progress: attempt k of n while OpenRails
 // retries, else what it waits for.
 export function dunningAttempt(d: SubscriptionDunning): string {
-  if (d.waiting_for_new_card)
-    return `${d.attempts} declined · needs a new card by ${formatDate(d.final_retry_at)}`
+  if (d.waiting_for_new_card) {
+    if (d.final_retry_at) {
+      return d.attempts > 0
+        ? `${d.attempts} declined · waiting on new card by ${formatDate(d.final_retry_at)}`
+        : `Waiting on new card · by ${formatDate(d.final_retry_at)}`
+    }
+    return d.attempts > 0
+      ? `${d.attempts} declined · waiting on new card`
+      : "Waiting on new card"
+  }
   if (d.retries_left === null)
     return `${d.attempts} declined · provider retries`
+  if (d.attempts === 0 && d.retries_left === 0) {
+    return "Skipped near next billing"
+  }
   return `attempt ${d.attempts} of ${d.attempts + d.retries_left}`
 }
 
@@ -96,12 +108,20 @@ export function StopDunningButton({
   id: string
   customerId?: string
 }) {
-  const { toast, toastApiError, adminMutations } = useAdminServices()
+  const { toast, toastApiError, adminMutations, adminQueries } =
+    useAdminServices()
+  const canReadConfig = useMerchantConfig()
   const [open, setOpen] = React.useState(false)
   const queryClient = useQueryClient()
   const stop = useMutation(
     adminMutations.cancelSubscription(queryClient, id, customerId)
   )
+  const { data: controls } = useQuery({
+    ...adminQueries.merchantControls(),
+    enabled: open && canReadConfig,
+  })
+  const providerHeld =
+    controls?.writes === "readonly" || controls?.destructive_armed === false
   return (
     <>
       <Button
@@ -134,7 +154,19 @@ export function StopDunningButton({
             throw err
           }
         }}
-      />
+      >
+        {providerHeld && (
+          <p
+            role="status"
+            data-testid="stop-dunning-posture-warning"
+            className="border-held/40 bg-held-surface text-held rounded-md border px-3 py-2 text-xs"
+          >
+            {controls?.writes === "readonly"
+              ? "This merchant is in read-only mode: the subscription ends locally now, while provider_cancel stays held in Provider Outbox so the external schedule is not stopped yet."
+              : "Destructive provider actions are disarmed: the subscription ends locally now, while provider_cancel stays held in Provider Outbox so the external schedule is not stopped yet."}
+          </p>
+        )}
+      </TypedConfirmDialog>
     </>
   )
 }
@@ -328,7 +360,10 @@ export function DunningPage() {
     },
     {
       header: "Last decline",
-      cell: ({ row }) => row.original.dunning?.last_failure_reason ?? "—",
+      cell: ({ row }) =>
+        row.original.dunning?.last_failure_reason
+          ? statusLabel(row.original.dunning.last_failure_reason)
+          : "—",
     },
     {
       header: "Amount",

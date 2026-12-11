@@ -17,6 +17,7 @@ import {
   formatCadence,
   formatCancelType,
   formatHydratedCustomer,
+  formatProviderRawStatus,
   formatRefundableTotals,
   formatZeroAmount,
   isDuplicateRecord,
@@ -85,7 +86,9 @@ function ProviderScheduleDetails({
       {ps.rawStatus && ps.rawStatus !== ps.status && (
         <>
           <dt className="text-muted-foreground">Provider status</dt>
-          <dd className="font-mono">{ps.rawStatus}</dd>
+          <dd data-testid="provider-raw-status">
+            {formatProviderRawStatus(ps.rawStatus, ps.rail)}
+          </dd>
         </>
       )}
       {amountFormatted && (
@@ -204,17 +207,20 @@ export function DriftItemCard({
   facts,
   deployment,
   hideHeaderStrip = false,
+  hideCustomer = false,
 }: {
   facts: IncidentFacts
   deployment: boolean
   hideHeaderStrip?: boolean
+  hideCustomer?: boolean
 }) {
   const { adminQueries } = useAdminServices()
   const canReadCustomers = useAdminArea()
   const customerId = facts.customerId ?? ""
+  const showCustomerInStrip = !hideHeaderStrip && !hideCustomer && Boolean(customerId)
   const { data: customer } = useQuery({
     ...adminQueries.customer(customerId),
-    enabled: Boolean(customerId) && canReadCustomers && !deployment,
+    enabled: showCustomerInStrip && canReadCustomers && !deployment,
     retry: false,
   })
   const customerDisplay = formatHydratedCustomer(customer, customerId)
@@ -238,9 +244,10 @@ export function DriftItemCard({
 
   return (
     <div className="grid gap-3 text-xs" data-testid="drift-item-card">
-      {!hideHeaderStrip && (customerId || facts.productKey || facts.rail) && (
+      {!hideHeaderStrip &&
+        (showCustomerInStrip || facts.productKey || facts.rail) && (
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-md bg-muted/30 px-3 py-2">
-          {customerId && (
+          {showCustomerInStrip && (
             <div className="flex items-center gap-1.5">
               <span className="text-muted-foreground">Customer:</span>
               <Link

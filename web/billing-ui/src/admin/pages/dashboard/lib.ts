@@ -220,6 +220,28 @@ export const DIM_VALUES: Record<string, DimValue[]> = {
       color: "var(--inactive)",
     },
   ],
+  owner: [
+    {
+      value: "engine",
+      label: "OpenRails-owned",
+      tip: "Subscriptions billed on OpenRails' own schedule.",
+    },
+    {
+      value: "nmi_schedule",
+      label: "NMI-owned",
+      tip: "Subscriptions billed on NMI's recurring schedule.",
+    },
+    {
+      value: "provider",
+      label: "Provider-owned",
+      tip: "Subscriptions billed by the payment provider.",
+    },
+    {
+      value: "none",
+      label: "No subscription",
+      tip: "One-time purchases or card verifications without a subscription.",
+    },
+  ],
 }
 
 // dimValue is a dimension value's own words, when it has them.

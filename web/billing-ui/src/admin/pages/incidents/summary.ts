@@ -1,12 +1,13 @@
 import {
   cycleLabel,
+  formatDate,
   formatDay,
   formatStoredAmount,
   railLabel,
 } from "#orba/lib/format"
 import type { Customer, Incident } from "#orck/wire"
 
-import { isDriftType } from "./model"
+import { actionLabel, isDriftType } from "./model"
 
 export interface DuplicateLegFacts {
   subscriptionId?: string
@@ -936,4 +937,157 @@ export function incidentListSubtitle(
   return incident.subject
     ? `${incident.type} · ${incident.subject}`
     : incident.type
+}
+
+const CCBILL_RAW_STATUS_LABELS: Record<string, string> = {
+  "2": "Active (recurring)",
+  "1": "Active (not rebilling)",
+  "0": "Inactive / expired",
+}
+
+// formatProviderRawStatus translates opaque rail-native status codes (such as
+// CCBill's numeric subscriptionStatus 0/1/2) into plain operator labels.
+export function formatProviderRawStatus(
+  rawStatus: string,
+  rail?: string
+): string {
+  const trimmed = rawStatus.trim()
+  if (!trimmed) return rawStatus
+  if (rail?.trim().toLowerCase() === "ccbill") {
+    return CCBILL_RAW_STATUS_LABELS[trimmed] ?? trimmed
+  }
+  return trimmed
+}
+
+const AUDIENCE_PREFIX_RE =
+  /^(?:The merchant's operator|The deployment's operator|Engineering):\s*/i
+
+const PAREN_ACTION_CODE_RE =
+  /\s*\((?:grant_access|revoke_access|refund_charge|cancel_and_refund|cancel_provider_schedule|adopt_or_revive|release_held|discard_held|cancel_operation|charge_from_now|end_subscription)\)/g
+
+const INLINE_ACTION_CODE_RE =
+  /\b(grant_access|revoke_access|refund_charge|cancel_and_refund|cancel_provider_schedule|adopt_or_revive|release_held|discard_held|cancel_operation)\b/g
+
+// humanizeIncidentText strips internal persona prefixes ("The merchant's
+// operator:") and raw action identifiers like "(grant_access)" from backend
+// incident guidance text.
+export function humanizeIncidentText(text: string): string {
+  let out = text.trim()
+  if (!out) return ""
+  out = out.replace(AUDIENCE_PREFIX_RE, "")
+  out = out.replace(PAREN_ACTION_CODE_RE, "")
+  out = out.replace(INLINE_ACTION_CODE_RE, (code) => actionLabel(code))
+  out = out.replace(/\s{2,}/g, " ").trim()
+  if (out.length > 0) {
+    out = out.charAt(0).toUpperCase() + out.slice(1)
+  }
+  return out
+}
+
+export interface ConfirmSummaryBullet {
+  label: string
+  value: string
+  mono?: boolean
+}
+
+const SKIPPED_CONFIRM_SCALAR_KEYS = new Set([
+  "actions",
+  "recommended_action",
+  "local",
+  "remote",
+  "provider_schedule",
+  "local_subscription",
+  "blast_radius",
+  "duplicate",
+  "kept",
+  "kept_subscription",
+  "charges",
+  "refundable_totals",
+  "currency",
+])
+
+// actionConfirmSummaryBullets distills an incident item's evidence into
+// concise human-readable bullets for confirmation dialogs, stripping raw
+// nested `local`/`remote` JSON dumps so warnings and the reason field stay
+// immediately visible.
+export function actionConfirmSummaryBullets(
+  facts: IncidentFacts,
+  rawBody: Record<string, unknown>
+): ConfirmSummaryBullet[] {
+  const bullets: ConfirmSummaryBullet[] = []
+  const seen = new Set<string>()
+  const push = (label: string, value?: string | null, mono = false) => {
+    const clean = value?.trim()
+    if (!clean) return
+    const key = `${label}:${clean}`
+    if (seen.has(key)) return
+    seen.add(key)
+    bullets.push({ label, value: clean, mono })
+  }
+
+  if (facts.productKey) push("Product", facts.productKey, true)
+  if (facts.rail) push("Provider", railLabel(facts.rail))
+
+  const subId = facts.duplicateSubscriptionId ?? facts.subscriptionId
+  if (subId) {
+    push(
+      facts.duplicateSubscriptionId ? "Duplicate subscription" : "Subscription",
+      subId,
+      true
+    )
+  }
+  if (facts.keptSubscriptionId) {
+    push("Kept subscription", facts.keptSubscriptionId, true)
+  }
+  if (facts.railSubscriptionId) {
+    push("Provider schedule", facts.railSubscriptionId, true)
+  }
+  if (facts.paymentId) push("Payment", facts.paymentId, true)
+  if (facts.transactionId) push("Transaction", facts.transactionId, true)
+  if (facts.invoiceId) push("Invoice", facts.invoiceId, true)
+
+  const refundable = formatBlastRefundAmount(facts)
+  const currency =
+    facts.currency ??
+    facts.blastRadius?.currency ??
+    facts.duplicate?.currency ??
+    facts.providerSchedule?.currency ??
+    facts.localSubscription?.currency
+  const rawAmount =
+    facts.amount ??
+    facts.duplicate?.amount ??
+    facts.providerSchedule?.amount ??
+    facts.localSubscription?.amount
+  if (refundable) {
+    push("Refundable", refundable)
+  } else if (rawAmount && currency) {
+    push("Amount", formatStoredAmountWithCode(rawAmount, currency))
+  }
+  if (facts.chargedAt) push("Charged", formatDate(facts.chargedAt))
+  const cancelAt = facts.canceledAt ?? facts.endedAt
+  if (cancelAt) push("Canceled", formatDate(cancelAt))
+
+  // Fallback for non-drift / generic records without recognized structured facts:
+  // surface top-level primitive fields only, never raw nested JSON trees.
+  if (bullets.length === 0) {
+    const ownCurrency =
+      typeof rawBody.currency === "string" ? rawBody.currency : ""
+    for (const [k, v] of Object.entries(rawBody)) {
+      if (SKIPPED_CONFIRM_SCALAR_KEYS.has(k)) continue
+      if (v === null || v === undefined || v === "") continue
+      if (typeof v === "object") continue
+      const text = String(v)
+      const label =
+        k.charAt(0).toUpperCase() + k.slice(1).replaceAll("_", " ")
+      if (ownCurrency && /(^|_)amount$/.test(k) && /^-?\d+$/.test(text)) {
+        push(label, formatStoredAmount(text, ownCurrency))
+      } else if (k.endsWith("_at")) {
+        push(label, formatDate(text))
+      } else {
+        push(label, text, k.endsWith("_id") || k === "key")
+      }
+      if (bullets.length >= 6) break
+    }
+  }
+  return bullets
 }

@@ -5,19 +5,17 @@
 WITH past_due AS (
     SELECT s.id,
            CASE
-               WHEN s.sub_status = 'awaiting_method'
+               WHEN COALESCE(s.sub_status, '') = 'awaiting_method'
                  OR COALESCE(open_inv.waiting_method, false)
-                 OR last_decline.action = 'fix_payment_method'
+                 OR COALESCE(last_decline.action, '') = 'fix_payment_method'
                THEN 'fix_payment_method'
                ELSE 'retry'
            END AS category,
            (
-               NOT (
-                   s.sub_status = 'awaiting_method'
-                   OR COALESCE(open_inv.waiting_method, false)
-                   OR last_decline.action = 'fix_payment_method'
-               )
-               AND (s.sub_status = 'resumed_backlog' OR COALESCE(open_inv.resumed_unattempted, false))
+               COALESCE(s.sub_status, '') <> 'awaiting_method'
+               AND NOT COALESCE(open_inv.waiting_method, false)
+               AND COALESCE(last_decline.action, '') <> 'fix_payment_method'
+               AND (COALESCE(s.sub_status, '') = 'resumed_backlog' OR COALESCE(open_inv.resumed_unattempted, false))
            ) AS is_resumed_backlog,
            CASE
                WHEN aging.overdue_seconds < 4 * 86400 THEN '0_3d'

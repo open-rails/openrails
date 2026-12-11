@@ -1,9 +1,14 @@
+import * as React from "react"
+import { HugeiconsIcon } from "@hugeicons/react"
+import { Download01Icon } from "@hugeicons/core-free-icons"
 import { useAdminServices } from "#orba/context"
 import { useQuery } from "@tanstack/react-query"
 import { Link } from "#orba/router"
 
 import { CursorPager } from "#orba/components/cursor-pager"
 import { CustomerName } from "#orba/components/customer-name"
+import { StatusBadge } from "#orba/components/status-badge"
+import { Badge } from "#orba/components/ui/badge"
 import { Button } from "#orba/components/ui/button"
 import {
   Card,
@@ -19,6 +24,7 @@ import {
   TableHeader,
   TableRow,
 } from "#orba/components/ui/table"
+import { downloadCsv } from "#orba/lib/csv"
 import { useUrlCursor } from "#orba/lib/cursor-pages"
 import { errorText } from "#orba/lib/error-text"
 import {
@@ -32,19 +38,106 @@ import type { SharedCard, SharedCardSubscription } from "#orck/wire"
 // SharedCardsPage lists the cards two or more customers hold, each with a
 // live subscription: separate accounts that may be one person's.
 export function SharedCardsPage() {
-  const { adminQueries } = useAdminServices()
+  const { adminQueries, listSharedCards, toastApiError } = useAdminServices()
   const pages = useUrlCursor(25)
   const query = useQuery(adminQueries.sharedCards({}, pages.size, pages.cursor))
   const groups = query.data?.data ?? []
+  const [exporting, setExporting] = React.useState(false)
+
+  const exportCsv = async () => {
+    setExporting(true)
+    try {
+      const all: SharedCard[] = []
+      let cursor: string | undefined
+      for (;;) {
+        const page = await listSharedCards({}, 200, cursor)
+        all.push(...page.data)
+        if (!page.next_cursor || page.data.length === 0) break
+        cursor = page.next_cursor
+      }
+      const csvRows: (string | number | null | undefined)[][] = []
+      for (const group of all) {
+        for (const customer of group.customers) {
+          for (const sub of customer.subscriptions) {
+            csvRows.push([
+              group.card.brand ?? "",
+              group.card.last4 ?? "",
+              group.card.exp_month ?? "",
+              group.card.exp_year ?? "",
+              group.match,
+              group.customer_count,
+              customer.id,
+              customer.contact?.username ?? "",
+              customer.contact?.email ?? "",
+              sub.id,
+              sub.status,
+              sub.product_name,
+              sub.amount ?? "",
+              sub.currency ?? "",
+              sub.started_at ?? "",
+            ])
+          }
+        }
+      }
+      downloadCsv(
+        `shared-cards-${new Date().toISOString().slice(0, 10)}.csv`,
+        [
+          "card_brand",
+          "card_last4",
+          "exp_month",
+          "exp_year",
+          "match",
+          "customer_count",
+          "customer_id",
+          "username",
+          "email",
+          "subscription_id",
+          "subscription_status",
+          "product",
+          "amount",
+          "currency",
+          "started_at",
+        ],
+        csvRows
+      )
+    } catch (err) {
+      toastApiError(err, "Export shared cards")
+    } finally {
+      setExporting(false)
+    }
+  }
+
   return (
     <div className="flex flex-col gap-4">
-      <div className="grid gap-1">
-        <h1 className="text-2xl font-semibold tracking-tight">Shared cards</h1>
-        <p className="text-sm text-muted-foreground">
-          Cards that two or more customers with a live subscription hold.
-          Separate accounts are allowed; one may also be a person paying twice
-          without knowing it.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="grid gap-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-2xl font-semibold tracking-tight">
+              Shared cards
+            </h1>
+            {!query.isPending && !query.error && (
+              <Badge variant="secondary" className="tabular-nums">
+                {groups.length}
+                {query.data?.next_cursor ? "+" : ""}{" "}
+                {groups.length === 1 ? "group" : "groups"}
+              </Badge>
+            )}
+          </div>
+          <p className="text-sm text-muted-foreground">
+            Cards that two or more customers with a live subscription hold.
+            Separate accounts are allowed; one may also be a person paying twice
+            without knowing it.
+          </p>
+        </div>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => void exportCsv()}
+          disabled={exporting || query.isPending || groups.length === 0}
+        >
+          <HugeiconsIcon icon={Download01Icon} className="size-4" />
+          {exporting ? "Exporting…" : "Export CSV"}
+        </Button>
       </div>
       {query.isPending ? (
         <p className="text-sm text-muted-foreground">Loading…</p>
@@ -94,6 +187,8 @@ function SharedCardGroup({ group }: { group: SharedCard }) {
           <span>{formatCard(group.card)}</span>
           <span className="font-normal text-muted-foreground">
             expires {formatCardExpiry(group.card)}
+            {" · "}
+            {group.customer_count} customers
             {" · "}
             {group.match === "fingerprint"
               ? "same card fingerprint"
@@ -147,18 +242,21 @@ function SharedCardGroup({ group }: { group: SharedCard }) {
 
 function SharedCardSubscriptionLine({ sub }: { sub: SharedCardSubscription }) {
   return (
-    <Link
-      className="underline-offset-2 hover:underline"
-      to={`/subscriptions/${sub.id}`}
-    >
-      {sub.product_name}
-      {" · "}
-      {sub.amount && sub.currency
-        ? formatNativeAmount(sub.amount, sub.currency)
-        : "—"}
-      {" · "}
-      since {formatDay(sub.started_at)}
-    </Link>
+    <span className="inline-flex flex-wrap items-center gap-1.5">
+      <StatusBadge status={sub.status} />
+      <Link
+        className="underline-offset-2 hover:underline"
+        to={`/subscriptions/${sub.id}`}
+      >
+        {sub.product_name}
+        {" · "}
+        {sub.amount && sub.currency
+          ? formatNativeAmount(sub.amount, sub.currency)
+          : "—"}
+        {" · "}
+        since {formatDay(sub.started_at)}
+      </Link>
+    </span>
   )
 }
 

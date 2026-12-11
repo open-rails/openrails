@@ -11,6 +11,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/api"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/logx"
@@ -153,13 +154,36 @@ func (s *Service) PaymentMethodViews(ctx context.Context, customer billing.Custo
 		return nil, err
 	}
 	now := time.Now().UTC() //openrails:clock card expiry follows the real calendar
+	var expiredIDs []uuid.UUID
+	for _, pm := range methods {
+		if expires := pm.Card.ExpiresAt(); !expires.IsZero() && !now.Before(expires) {
+			expiredIDs = append(expiredIDs, pm.ID)
+		}
+	}
+	latestApproved := map[uuid.UUID]time.Time{}
+	if len(expiredIDs) > 0 {
+		rows, err := s.rt.DB.ReadGen(ctx).ListLatestApprovedActivityByPaymentMethodIDs(ctx, gen.ListLatestApprovedActivityByPaymentMethodIDsParams{
+			MerchantID: mid.UUID(),
+			Ids:        expiredIDs,
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			latestApproved[row.PaymentMethodID] = row.LatestAt
+		}
+	}
 	custody := payments.CustodyOf(s.rt.DB).NewCustodianRouter()
 	for _, pm := range methods {
 		var latest *models.PaymentMethodCharge
 		if c, ok := charges[pm.ID]; ok {
 			latest = &c
 		}
-		view := paymentMethodView(pm, latest, def != nil && *def == pm.ID, now, ended)
+		var approvedAt *time.Time
+		if at, ok := latestApproved[pm.ID]; ok {
+			approvedAt = &at
+		}
+		view := paymentMethodView(pm, latest, approvedAt, def != nil && *def == pm.ID, now, ended)
 		for _, row := range agreements[pm.ID] {
 			m := payments.MandateView(row)
 			view.Mandates = append(view.Mandates, m)
@@ -179,7 +203,7 @@ func (s *Service) PaymentMethodViews(ctx context.Context, customer billing.Custo
 
 // paymentMethodView is a stored card on the wire; def: it is its customer's
 // default; admin: expose erasure metadata and ended history.
-func paymentMethodView(pm *models.PaymentMethod, latest *models.PaymentMethodCharge, def bool, now time.Time, admin bool) billing.PaymentMethod {
+func paymentMethodView(pm *models.PaymentMethod, latest *models.PaymentMethodCharge, latestApprovedAt *time.Time, def bool, now time.Time, admin bool) billing.PaymentMethod {
 	subs := make([]billing.PaymentMethodSubscription, 0, len(pm.Subscriptions))
 	for _, s := range pm.Subscriptions {
 		if s == nil || s.CancelAtPeriodEnd || (s.Status != models.StatusActive && s.Status != models.StatusPastDue) {
@@ -199,7 +223,7 @@ func paymentMethodView(pm *models.PaymentMethod, latest *models.PaymentMethodCha
 		SyncStatus:          models.NormalizeSyncStatus(string(pm.SyncStatus)),
 		Card:                pm.Card.Details(),
 		BillingDetails:      pm.BillingDetails,
-		Health:              paymentMethodHealth(pm.Card, latest, now),
+		Health:              paymentMethodHealth(pm.Card, latest, latestApprovedAt, now),
 		ContactCardholderAt: pm.ContactCardholderAt,
 		Mandates:            []billing.Mandate{},
 		Subscriptions:       subs,
@@ -233,16 +257,19 @@ func paymentMethodView(pm *models.PaymentMethod, latest *models.PaymentMethodCha
 }
 
 // paymentMethodHealth derives the card's standing: active unless it expired
+// (without newer approved billing proving network account-updater continuity)
 // or its most recent charge failed.
-func paymentMethodHealth(card models.Card, latest *models.PaymentMethodCharge, now time.Time) billing.PaymentMethodHealth {
+func paymentMethodHealth(card models.Card, latest *models.PaymentMethodCharge, latestApprovedAt *time.Time, now time.Time) billing.PaymentMethodHealth {
 	h := billing.PaymentMethodHealth{Active: true}
 	if expires := card.ExpiresAt(); !expires.IsZero() {
 		status := billing.CardExpiryValid
+		autoUpdated := (latest != nil && latest.Status == "succeeded" && !latest.LastChargedAt.Before(expires)) ||
+			(latestApprovedAt != nil && !latestApprovedAt.Before(expires))
 		switch {
-		case !now.Before(expires):
+		case !now.Before(expires) && !autoUpdated:
 			status = billing.CardExpiryExpired
 			h.Active = false
-		case now.AddDate(0, 0, 60).After(expires):
+		case now.Before(expires) && now.AddDate(0, 0, 60).After(expires):
 			status = billing.CardExpiryExpiringSoon
 		}
 		h.ExpiryStatus = &status

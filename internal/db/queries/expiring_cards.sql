@@ -12,7 +12,7 @@ FROM billing.subscriptions s
 JOIN billing.customers cu ON cu.merchant_id = s.merchant_id AND cu.id = s.customer_id
 JOIN billing.payment_methods pm
   ON pm.merchant_id = s.merchant_id
- AND pm.id = COALESCE(s.payment_method_id, CASE WHEN s.card_subscription THEN cu.default_payment_method_id END)
+ AND pm.id = COALESCE(s.payment_method_id, CASE WHEN s.collection_policy = 'engine' AND s.card_subscription THEN cu.default_payment_method_id END)
 LEFT JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
 CROSS JOIN LATERAL (
     SELECT (make_date(pm.card_exp_year::int, pm.card_exp_month::int, 1) + interval '1 month') AT TIME ZONE 'UTC' AS card_expires_at
@@ -62,6 +62,7 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   AND pm.card_exp_month IS NOT NULL
   AND pm.card_exp_year IS NOT NULL
   AND exp.card_expires_at <= sqlc.arg(now)::timestamptz + interval '60 days'
+  AND NOT (s.status = 'active' AND s.current_period_starts_at IS NOT NULL AND s.current_period_starts_at >= exp.card_expires_at)
   AND NOT EXISTS (
       SELECT 1
       FROM billing.payments pay
@@ -81,6 +82,33 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
         AND pay.amount > 0
         AND pay.reversal_kind IS NULL
         AND pay.occurred_at >= exp.card_expires_at
+  )
+  AND NOT EXISTS (
+      SELECT 1
+      FROM billing.payment_attempts pa
+      WHERE pa.merchant_id = s.merchant_id
+        AND pa.subscription_id = s.id
+        AND pa.outcome = 'approved'
+        AND pa.kind <> 'verify'
+        AND pa.attempted_at >= exp.card_expires_at
+  )
+  AND NOT EXISTS (
+      SELECT 1
+      FROM billing.payment_attempts pa
+      WHERE pa.merchant_id = s.merchant_id
+        AND pa.payment_method_id = pm.id
+        AND pa.outcome = 'approved'
+        AND pa.kind <> 'verify'
+        AND pa.attempted_at >= exp.card_expires_at
+  )
+  AND NOT EXISTS (
+      SELECT 1
+      FROM billing.provider_schedules ps
+      WHERE ps.merchant_id = s.merchant_id
+        AND ps.psp_id = s.psp_id
+        AND ps.rail = s.rail
+        AND ps.rail_subscription_id = s.rail_subscription_id
+        AND ps.last_billed_at >= exp.card_expires_at
   )
 GROUP BY w.expiry_window, s.status, terms.currency
 ORDER BY w.expiry_window, s.status, terms.currency NULLS LAST;
@@ -107,7 +135,7 @@ JOIN billing.customers cu ON cu.merchant_id = s.merchant_id AND cu.id = s.custom
 JOIN billing.products p ON p.merchant_id = s.merchant_id AND p.id = s.product_id
 JOIN billing.payment_methods pm
   ON pm.merchant_id = s.merchant_id
- AND pm.id = COALESCE(s.payment_method_id, CASE WHEN s.card_subscription THEN cu.default_payment_method_id END)
+ AND pm.id = COALESCE(s.payment_method_id, CASE WHEN s.collection_policy = 'engine' AND s.card_subscription THEN cu.default_payment_method_id END)
 LEFT JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
 CROSS JOIN LATERAL (
     SELECT (make_date(pm.card_exp_year::int, pm.card_exp_month::int, 1) + interval '1 month') AT TIME ZONE 'UTC' AS card_expires_at
@@ -157,6 +185,7 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   AND pm.card_exp_month IS NOT NULL
   AND pm.card_exp_year IS NOT NULL
   AND exp.card_expires_at <= sqlc.arg(now)::timestamptz + interval '60 days'
+  AND NOT (s.status = 'active' AND s.current_period_starts_at IS NOT NULL AND s.current_period_starts_at >= exp.card_expires_at)
   AND NOT EXISTS (
       SELECT 1
       FROM billing.payments pay
@@ -176,6 +205,33 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
         AND pay.amount > 0
         AND pay.reversal_kind IS NULL
         AND pay.occurred_at >= exp.card_expires_at
+  )
+  AND NOT EXISTS (
+      SELECT 1
+      FROM billing.payment_attempts pa
+      WHERE pa.merchant_id = s.merchant_id
+        AND pa.subscription_id = s.id
+        AND pa.outcome = 'approved'
+        AND pa.kind <> 'verify'
+        AND pa.attempted_at >= exp.card_expires_at
+  )
+  AND NOT EXISTS (
+      SELECT 1
+      FROM billing.payment_attempts pa
+      WHERE pa.merchant_id = s.merchant_id
+        AND pa.payment_method_id = pm.id
+        AND pa.outcome = 'approved'
+        AND pa.kind <> 'verify'
+        AND pa.attempted_at >= exp.card_expires_at
+  )
+  AND NOT EXISTS (
+      SELECT 1
+      FROM billing.provider_schedules ps
+      WHERE ps.merchant_id = s.merchant_id
+        AND ps.psp_id = s.psp_id
+        AND ps.rail = s.rail
+        AND ps.rail_subscription_id = s.rail_subscription_id
+        AND ps.last_billed_at >= exp.card_expires_at
   )
   AND (
       sqlc.narg(expiry_window)::text IS NULL

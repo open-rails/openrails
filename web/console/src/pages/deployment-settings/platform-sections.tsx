@@ -24,6 +24,11 @@ export function CardVaultSection({
   const locks = state.locks ?? {}
   const locked = Boolean(locks.card_vault)
   const anyMutationBusy = busySection !== null
+  const isDirty =
+    drafts.cardVaultTenantId.trim() !==
+      (state.effective.card_vault.tenant_id || "") ||
+    drafts.cardVaultKvMount.trim() !==
+      (state.effective.card_vault.kv_mount || "")
 
   const handleSave = async (event: FormEvent) => {
     event.preventDefault()
@@ -93,7 +98,7 @@ export function CardVaultSection({
         />
         <SectionSaveAction
           testId="save-card-vault-btn"
-          disabled={!canEdit || locked || anyMutationBusy}
+          disabled={!canEdit || locked || anyMutationBusy || !isDirty}
           saving={busySection === "card_vault"}
           label="Save card vault"
         />
@@ -114,6 +119,10 @@ export function HyperSwitchSection({
   const locks = state.locks ?? {}
   const locked = Boolean(locks.hyperswitch)
   const anyMutationBusy = busySection !== null
+  const isDirty =
+    drafts.hsApiBaseUrl.trim() !==
+      (state.effective.hyperswitch.api_base_url || "") ||
+    drafts.hsSdkUrl.trim() !== (state.effective.hyperswitch.sdk_url || "")
 
   const handleSave = async (event: FormEvent) => {
     event.preventDefault()
@@ -185,7 +194,7 @@ export function HyperSwitchSection({
         />
         <SectionSaveAction
           testId="save-hyperswitch-btn"
-          disabled={!canEdit || locked || anyMutationBusy}
+          disabled={!canEdit || locked || anyMutationBusy || !isDirty}
           saving={busySection === "hyperswitch"}
           label="Save HyperSwitch"
         />

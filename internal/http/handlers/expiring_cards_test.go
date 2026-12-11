@@ -258,6 +258,26 @@ func TestExpiringCardsQueries_AutoUpdatedAndUnpricedExclusion(t *testing.T) {
 	cust5, pm5, subAutoUpdatedPM := seed("active", true, 7, 2024)
 	addPay(cust5, nil, &pm5, nil, nil, time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC))
 
+	// Excluded: expired (07/2024) active sub whose approved payment_attempt occurred after expiry (even without a payment row).
+	cust6, pm6, subAutoUpdatedAttempt := seed("active", true, 7, 2024)
+	require.NoError(t, database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE billing.subscriptions SET current_period_starts_at = $3 WHERE merchant_id = $1 AND id = $2`,
+			mid.UUID(), subAutoUpdatedAttempt, time.Date(2024, 7, 1, 0, 0, 0, 0, time.UTC))
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO billing.payment_attempts (
+			merchant_id, id, customer_id, subscription_id, payment_method_id, psp_id, rail, kind, owner, card_entry, source, observed_via,
+			amount, currency, attempted_at, renewal_due_at, step, outcome
+		) VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'rebill', 'nmi_schedule', 'saved', 'provider_schedule', 'pull',
+			20000000, 'USD', $7, $7, '', 'approved')`,
+			mid.UUID(), uuid.New(), cust6, subAutoUpdatedAttempt, pm6, pspID, time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC))
+		return err
+	}))
+
+	// Excluded: expired (07/2024) active sub whose current paid period started on or after card expiry.
+	_, _, subAutoUpdatedPeriod := seed("active", true, 7, 2024)
+
 	// Excluded: unpriced subscription (terms_amount IS NULL AND price_id IS NULL).
 	_, _, subUnpriced := seed("active", false, 11, 2026)
 
@@ -280,6 +300,8 @@ func TestExpiringCardsQueries_AutoUpdatedAndUnpricedExclusion(t *testing.T) {
 	require.True(t, gotIDs[subThisMonth])
 	require.False(t, gotIDs[subAutoUpdatedSub])
 	require.False(t, gotIDs[subAutoUpdatedPM])
+	require.False(t, gotIDs[subAutoUpdatedAttempt])
+	require.False(t, gotIDs[subAutoUpdatedPeriod])
 	require.False(t, gotIDs[subUnpriced])
 
 	summaryRows, err := q.SummarizeExpiringCards(mctx, gen.SummarizeExpiringCardsParams{

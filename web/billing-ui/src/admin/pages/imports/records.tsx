@@ -42,9 +42,14 @@ import type {
   PSPImportRecord,
 } from "#orck/wire"
 import {
+  defaultRecordsStatus,
+  importKinds,
+  recordKindLabel,
+} from "./progress"
+import {
   RECORD_STATES,
   Superseded,
-  pspKey,
+  importTitle,
   recordStates,
   selectClass,
   staged,
@@ -52,11 +57,6 @@ import {
   useSuccessor,
 } from "./shared"
 
-const KINDS: PSPImportRecord["kind"][] = [
-  "customer",
-  "subscription",
-  "transaction",
-]
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export function ImportRecordsPage() {
@@ -72,17 +72,22 @@ function Records() {
   const adminRead = useAdminArea()
   const psps = usePSPs()
   const [params, setParams] = useSearchParams()
-  const status = (params.get("status") ??
-    "unmatched") as PSPImportRecord["status"]
-  const kind = (params.get("kind") || undefined) as
-    PSPImportRecord["kind"] | undefined
   const paging = useUrlCursor(50)
   const imp = useQuery(importQueries.detail(id)).data
+  const rawStatus = params.get("status")
+  const status = (rawStatus ??
+    defaultRecordsStatus(imp)) as PSPImportRecord["status"] | "all"
+  const queryStatus =
+    status === "all" ? undefined : (status as PSPImportRecord["status"])
+  const kind = (params.get("kind") || undefined) as
+    | PSPImportRecord["kind"]
+    | undefined
+  const kinds = importKinds(imp)
   const newer = useSuccessor(imp)
   const { data, isPending, isFetching } = useQuery(
     importQueries.records(
       id,
-      { status, kind },
+      { status: queryStatus, kind },
       paging.size,
       paging.cursor || undefined
     )
@@ -131,10 +136,9 @@ function Records() {
               <span aria-hidden="true">/</span>
               <Link
                 className="underline"
-                to={`/data/provider-imports/${imp.id}`}
+                to={`/ops/connections/imports/${imp.id}`}
               >
-                {"Import of "}
-                {pspKey(psps.byId, imp.psp)}
+                {importTitle(psps.byId, imp)}
               </Link>
             </>
           )}
@@ -144,6 +148,15 @@ function Records() {
       {newer && <Superseded by={newer} />}
       <div className="flex flex-wrap items-end gap-3">
         <nav className="flex flex-wrap gap-1" aria-label="Record state">
+          <Button
+            size="sm"
+            variant={status === "all" ? "secondary" : "ghost"}
+            aria-pressed={status === "all"}
+            title="All records in this import."
+            onClick={() => set("status", "all")}
+          >
+            all
+          </Button>
           {recordStates.map((s) => (
             <Button
               key={s}
@@ -166,9 +179,9 @@ function Records() {
             onChange={(e) => set("kind", e.target.value)}
           >
             <option value="">All kinds</option>
-            {KINDS.map((k) => (
+            {kinds.map((k) => (
               <option key={k} value={k}>
-                {k}
+                {recordKindLabel(k)}
               </option>
             ))}
           </select>
@@ -201,7 +214,7 @@ function Records() {
             ) : (
               data.data.map((r) => (
                 <TableRow key={r.id} data-ref={r.ref}>
-                  <TableCell>{r.kind}</TableCell>
+                  <TableCell>{recordKindLabel(r.kind)}</TableCell>
                   <TableCell className="font-mono text-xs">{r.ref}</TableCell>
                   <TableCell className="text-xs">
                     <Facts record={r} />

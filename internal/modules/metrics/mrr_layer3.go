@@ -595,6 +595,12 @@ func compileCohortRollup(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (s
 	if hasPartialMonth && byProducts(plan) {
 		return stmt{}, false, nil
 	}
+	wantsMRR := slices.Contains(plan.Dims, "basis") || slices.Contains(plan.Filters["basis"], "mrr")
+	if wantsMRR && byProducts(plan) {
+		// billing.mrr_cohort_monthly tracks net mrr_delta, not per-product gross
+		// starting MRR; fall back to Layer-2 lineMovements for exact parity.
+		return stmt{}, false, nil
+	}
 
 	b := &binder{}
 	zone := b.arg("UTC")
@@ -656,18 +662,23 @@ func compileCohortRollup(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (s
 			sel = append(sel, "CASE WHEN "+basis+" = 'mrr' THEN g.cum_amount ELSE g.cum_logos END AS m_cohort_value")
 		case "cohort_size":
 			sel = append(sel, "CASE WHEN "+basis+" = 'mrr' THEN g.mrr_size ELSE g.sub_size END AS m_cohort_size")
+		case "cohort_members":
+			sel = append(sel, "g.sub_size AS m_cohort_members")
 		default:
 			return stmt{}, false, nil
 		}
 	}
 
+	var fromTS, asOfTS string
+	if hasPartialMonth || wantsMRR {
+		fromTS = b.arg(cohortFrom)
+		asOfTS = b.arg(plan.AsOf)
+	}
 	fUpper := "c.activity_month < " + toDate + "::date"
 	fUnion := ""
 	if hasPartialMonth {
 		curMonthDate := b.arg(curMonthStart.Format("2006-01-02"))
 		curMonthTS := b.arg(curMonthStart)
-		fromTS := b.arg(cohortFrom)
-		asOfTS := b.arg(plan.AsOf)
 		fUpper = "c.activity_month < " + curMonthDate + "::date"
 		fUnion = `
 	UNION ALL
@@ -681,6 +692,22 @@ func compileCohortRollup(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (s
 	  AND m.cohort_at >= ` + fromTS + `::timestamptz AND m.cohort_at < ` + toTS + `::timestamptz
 	  AND m.occurred_at >= ` + curMonthTS + `::timestamptz AND m.occurred_at < ` + toTS + `::timestamptz AND m.occurred_at <= ` + asOfTS + `::timestamptz
 	GROUP BY 1, 2, 3`
+	}
+	smCTE, smJoin, mrrSizeExpr := "", "", "0::bigint"
+	if wantsMRR {
+		smCTE = `, sm AS (
+	SELECT m.currency,
+	       date_trunc('month', m.cohort_at, 'UTC') AS cohort,
+	       SUM(m.delta)::bigint AS start_mrr
+	FROM billing.mrr_movements m
+	WHERE m.merchant_id = ` + merchant + `
+	  AND m.cohort_at >= ` + fromTS + `::timestamptz AND m.cohort_at < ` + toTS + `::timestamptz
+	  AND m.occurred_at = m.cohort_at
+	  AND m.occurred_at <= ` + asOfTS + `::timestamptz
+	GROUP BY 1, 2
+)`
+		smJoin = "\n\tLEFT JOIN sm ON sm.currency = g.currency AND sm.cohort = g.cohort"
+		mrrSizeExpr = "COALESCE(sm.start_mrr, 0)::bigint"
 	}
 
 	gProdUnit := ""
@@ -714,7 +741,7 @@ func compileCohortRollup(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (s
 	  AND c.activity_month = c.cohort_month
 	GROUP BY c.currency` + prodGroup + `, c.cohort_month
 	HAVING SUM(c.cohort_members) > 0
-), g0 AS (
+)` + smCTE + `, g0 AS (
 	SELECT k.currency` + kProdUnit + `, k.cohort, to_char(k.cohort AT TIME ZONE ` + zone + `, 'YYYY-MM') AS cohort_label, mm.n,
 	       ((k.cohort AT TIME ZONE ` + zone + `) + make_interval(months => mm.n)) AT TIME ZONE ` + zone + ` AS month
 	FROM (SELECT currency` + prodUnit + `, cohort FROM f UNION SELECT currency` + prodUnit + `, cohort FROM a) k
@@ -726,11 +753,11 @@ func compileCohortRollup(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (s
 	SELECT g.currency` + gProdUnit + `, g.cohort, g.cohort_label, g.n, g.month,
 	       SUM(COALESCE(f.logos, 0)) OVER (PARTITION BY ` + part + ` ORDER BY g.n ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)::bigint AS cum_logos,
 	       SUM(COALESCE(f.amount, 0)) OVER (PARTITION BY ` + part + ` ORDER BY g.n ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)::bigint AS cum_amount,
-	       COALESCE(MAX(f.amount) FILTER (WHERE g.n = 0) OVER (PARTITION BY ` + part + `), 0)::bigint AS mrr_size,
+	       ` + mrrSizeExpr + ` AS mrr_size,
 	       COALESCE(a.members, 0)::bigint AS sub_size
 	FROM g0 g
 	LEFT JOIN f ON f.currency = g.currency AND f.cohort = g.cohort` + prodSame + ` AND f.month = g.month
-	LEFT JOIN a ON a.currency = g.currency AND a.cohort = g.cohort` + aProdSame + `
+	LEFT JOIN a ON a.currency = g.currency AND a.cohort = g.cohort` + aProdSame + smJoin + `
 )
 SELECT ` + strings.Join(sel, ",\n       ") + `
 FROM g CROSS JOIN ` + bases + ` b(basis)`

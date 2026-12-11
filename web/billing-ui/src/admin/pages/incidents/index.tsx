@@ -58,18 +58,22 @@ import {
   actionLabel,
   actionSide,
   actionWritesProvider,
+  compareIncidents,
   DRIFT_TYPE_LABELS,
   DRIFT_TYPES,
+  INCIDENT_GAUGE_GROUPS,
   INCIDENT_TRIAGE_QUERY,
   incidentBulkActions,
   incidentPath,
   isDriftType,
   openIncidentsSubtitle,
+  parseIncidentGaugeGroup,
   parseIncidentTriage,
   SEVERITIES,
   severityTone,
   STATES,
   type ActionGrant,
+  type IncidentGaugeGroup,
 } from "./model"
 import {
   aggregateBlastRadius,
@@ -89,7 +93,8 @@ export function IncidentsPage() {
 // needs_person=1&acknowledged=0; each row opens its incident's page.
 function Incidents() {
   const { id: adminId } = useAdminUI()
-  const { adminQueries } = useAdminServices()
+  const { adminQueries, queryKeys } = useAdminServices()
+  const queryClient = useQueryClient()
   const root = useDeploymentIncidents()
   const metrics = useMetrics()
   const configUpdates = useMerchantConfigUpdates()
@@ -112,6 +117,8 @@ function Incidents() {
     "open") as Incident["status"]
   const severity = params.get("severity") ?? ""
   const type = params.get("type") ?? ""
+  const group: IncidentGaugeGroup | "" =
+    !deployment && !type ? parseIncidentGaugeGroup(params.get("group")) : ""
   const driftFilterActive = type === "drift.*" || isDriftType(type)
   const needsPerson = params.get("needs_person") === "1"
   const unacknowledged = params.get("acknowledged") === "0"
@@ -126,9 +133,67 @@ function Incidents() {
     include_snoozed: snoozed || undefined,
   }
   const pages = useUrlCursor(25)
-  const { data, isPending, isFetching, error } = useQuery(
-    adminQueries.incidents(filter, { limit: pages.size, cursor: pages.cursor })
-  )
+  const listQuery = useQuery({
+    ...adminQueries.incidents(filter, { limit: pages.size, cursor: pages.cursor }),
+    enabled: !group,
+  })
+  const groupOffset =
+    group && pages.cursor && /^\d+$/.test(pages.cursor)
+      ? Number.parseInt(pages.cursor, 10)
+      : 0
+  const groupQuery = useQuery({
+    queryKey: [
+      ...queryKeys.ops(),
+      "incidents",
+      "group",
+      group,
+      filter,
+      pages.size,
+      groupOffset,
+    ],
+    enabled: Boolean(group),
+    queryFn: async () => {
+      const def = INCIDENT_GAUGE_GROUPS[group as IncidentGaugeGroup]
+      const targetCount = groupOffset + pages.size + 1
+      let anyMore = false
+      const perType = await Promise.all(
+        def.types.map(async ({ type: targetType }) => {
+          const matched: Incident[] = []
+          let cursor = ""
+          let typeHasMore = false
+          const maxPages = 10
+          for (let page = 0; page < maxPages; page++) {
+            const res = await queryClient.fetchQuery(
+              adminQueries.incidents(
+                { ...filter, type: targetType },
+                { limit: 100, cursor }
+              )
+            )
+            for (const inc of res.data) {
+              if (def.matches(inc)) matched.push(inc)
+            }
+            if (!res.next_cursor) {
+              typeHasMore = false
+              break
+            }
+            typeHasMore = true
+            if (matched.length >= targetCount) break
+            cursor = res.next_cursor
+          }
+          if (typeHasMore) anyMore = true
+          return matched
+        })
+      )
+      const merged = perType.flat().sort(compareIncidents)
+      const slice = merged.slice(groupOffset, groupOffset + pages.size)
+      const hasMore = merged.length > groupOffset + pages.size || anyMore
+      return {
+        data: slice,
+        next_cursor: hasMore ? String(groupOffset + pages.size) : null,
+      }
+    },
+  })
+  const { data, isPending, isFetching, error } = group ? groupQuery : listQuery
   const { data: gauges } = useQuery({
     ...adminQueries.incidentGauges(),
     enabled: metrics && !deployment,
@@ -142,19 +207,26 @@ function Incidents() {
     [triageResult]
   )
   const triageCategories = React.useMemo(
-    () => (triage?.categories ?? []).filter((c) => c.prefix !== "drift"),
+    () => triage?.categories ?? [],
     [triage]
   )
   const set = (key: string, value: string) => {
     const next = new URLSearchParams(params)
     if (value) next.set(key, value)
     else next.delete(key)
+    if (key === "type" || key === "scope") next.delete("group")
+    if (key === "group") next.delete("type")
     next.delete("cursor")
     setParams(next)
   }
   const rows = data?.data ?? []
   const filtered =
-    severity || type || needsPerson || unacknowledged || status !== "open"
+    severity ||
+    type ||
+    group ||
+    needsPerson ||
+    unacknowledged ||
+    status !== "open"
   const selectableActions = (f: Incident) => incidentBulkActions(f).filter(may)
   const selectableRows = rows.filter((f) => selectableActions(f).length > 0)
   const showSelect =
@@ -190,9 +262,20 @@ function Incidents() {
   const gaugeTypeHref = (targetType: string) => {
     const next = new URLSearchParams(params)
     next.delete("status")
+    next.delete("group")
     next.delete("cursor")
     if (type === targetType) next.delete("type")
     else next.set("type", targetType)
+    const qs = next.toString()
+    return qs ? `/ops/incidents?${qs}` : "/ops/incidents"
+  }
+  const gaugeGroupHref = (targetGroup: IncidentGaugeGroup) => {
+    const next = new URLSearchParams(params)
+    next.delete("status")
+    next.delete("type")
+    next.delete("cursor")
+    if (group === targetGroup) next.delete("group")
+    else next.set("group", targetGroup)
     const qs = next.toString()
     return qs ? `/ops/incidents?${qs}` : "/ops/incidents"
   }
@@ -217,16 +300,16 @@ function Incidents() {
             label="Paying, no access"
             value={gauges.orphaned_members}
             alert
-            to={gaugeTypeHref("access.missing")}
-            active={status === "open" && type === "access.missing"}
+            to={gaugeGroupHref("orphaned")}
+            active={status === "open" && group === "orphaned"}
             testId="gauge-paying-no-access"
           />
           <Gauge
             label="Access, not paying"
             value={gauges.freeloaders}
             alert
-            to={gaugeTypeHref("access.unjustified")}
-            active={status === "open" && type === "access.unjustified"}
+            to={gaugeGroupHref("freeloader")}
+            active={status === "open" && group === "freeloader"}
             testId="gauge-access-not-paying"
           />
           <Gauge
@@ -285,6 +368,7 @@ function Incidents() {
                     const next = new URLSearchParams(params)
                     next.set("needs_person", "1")
                     next.delete("type")
+                    next.delete("group")
                     next.delete("cursor")
                     setParams(next)
                   }}
@@ -396,6 +480,38 @@ function Incidents() {
           </Button>
         )}
       </div>
+      {!deployment && group && (
+        <div
+          className="flex flex-wrap items-center gap-1.5"
+          role="group"
+          aria-label={INCIDENT_GAUGE_GROUPS[group].label}
+          data-testid="gauge-group-filters"
+        >
+          <span className="mr-1 text-xs font-medium text-muted-foreground">
+            {INCIDENT_GAUGE_GROUPS[group].label}:
+          </span>
+          <Button size="sm" variant="default" aria-pressed>
+            All matching
+          </Button>
+          {INCIDENT_GAUGE_GROUPS[group].types.map((entry) => (
+            <Button
+              key={entry.type}
+              size="sm"
+              variant="outline"
+              onClick={() => set("type", entry.type)}
+            >
+              {entry.label}
+            </Button>
+          ))}
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => set("group", "")}
+          >
+            Clear
+          </Button>
+        </div>
+      )}
       {!deployment && driftFilterActive && (
         <div
           className="flex flex-wrap items-center gap-1.5"

@@ -116,6 +116,7 @@ func (s *Service) finalizeFreshness(ctx context.Context, plan *Plan, k *known, r
 			return nil, err
 		}
 	}
+	k.gateCohortLTV(plan, res)
 	res.Freshness, res.KnownThrough = slices.Clone(k.list), utcPtr(k.knownThrough(plan))
 	return res, nil
 }
@@ -1199,8 +1200,17 @@ func rescaleCutCell(m *Measure, cell any, cutMonths, origMonths float64) any {
 	if !m.PerMonth || m.Prior || m.Trailing || cutMonths <= 0 || origMonths <= 0 || cutMonths == origMonths {
 		return cell
 	}
-	f, ok := cell.(float64)
-	if !ok {
+	var f float64
+	switch v := cell.(type) {
+	case float64:
+		f = v
+	case json.Number:
+		var err error
+		f, err = v.Float64()
+		if err != nil {
+			return cell
+		}
+	default:
 		return cell
 	}
 	if m.Complement {

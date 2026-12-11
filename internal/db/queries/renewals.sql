@@ -76,6 +76,19 @@ WITH due AS (
                 WHEN w.kind = 'customer_retry' THEN 'customer_retry'
                 ELSE 'dunning_retry' END::text AS recovered_by,
            CASE WHEN w.id IS NOT NULL THEN 'collected'
+                WHEN s.deleted_at IS NULL AND s.status = 'past_due' AND s.canceled_at IS NULL AND NOT s.cancel_at_period_end
+                     AND (
+                         s.current_period_ends_at = d.due_at
+                         OR EXISTS (
+                             SELECT 1 FROM billing.invoices i
+                             WHERE i.merchant_id = s.merchant_id
+                               AND i.subscription_id = s.id
+                               AND i.origin = 'subscription'
+                               AND i.subscription_bill_kind = 'renewal'
+                               AND i.period_starts_at = d.due_at
+                               AND i.status = 'open'
+                         )
+                     ) THEN 'open'
                 WHEN LEAST(CASE WHEN s.deleted_at IS NULL AND s.canceled_at IS NOT NULL THEN GREATEST(s.canceled_at, d.due_at) END,
                            d.due_at + interval '360 hours') <= sqlc.arg(now)::timestamptz THEN 'lost'
                 ELSE 'open' END::text AS outcome
@@ -124,7 +137,8 @@ WITH due AS (
            LEAST(CASE WHEN s.canceled_at IS NOT NULL THEN GREATEST(s.canceled_at, s.current_period_ends_at) END,
                  s.current_period_ends_at + interval '360 hours')::timestamptz,
            ''::text,
-           CASE WHEN LEAST(CASE WHEN s.canceled_at IS NOT NULL THEN GREATEST(s.canceled_at, s.current_period_ends_at) END,
+           CASE WHEN s.status = 'past_due' AND s.canceled_at IS NULL THEN 'open'
+                WHEN LEAST(CASE WHEN s.canceled_at IS NOT NULL THEN GREATEST(s.canceled_at, s.current_period_ends_at) END,
                            s.current_period_ends_at + interval '360 hours') <= sqlc.arg(now)::timestamptz THEN 'lost'
                 ELSE 'open' END::text
       FROM billing.subscriptions s
@@ -160,18 +174,47 @@ ORDER BY cf.due_at DESC, cf.subscription_id DESC
 LIMIT sqlc.arg(row_limit)::int;
 
 -- name: ListRenewalDeclines :many
--- Each named subscription's declines of its renewal due then, attempted from
--- its case's start on, excluding engine NMI merchant refusals: how many, and
--- the latest one's reason. One row per subscription bounds row_limit.
-SELECT k.subscription_id::uuid AS subscription_id, d.declines, d.reason
+-- Each named subscription's declines of its renewal due then: declines counts
+-- attempts from its case's start on (excluding engine NMI merchant refusals),
+-- while reason and last_action reflect the latest declined attempt for that
+-- renewal cycle (even before dunning_resumed_at), falling back to the latest
+-- declined attempt on the subscription when the cycle has none.
+SELECT k.subscription_id::uuid AS subscription_id,
+       d.declines::int AS declines,
+       COALESCE(cycle_last.reason, sub_last.reason, '')::text AS reason,
+       COALESCE(cycle_last.action, '')::text AS last_action
 FROM unnest(sqlc.arg(subscription_ids)::uuid[], sqlc.arg(due_ats)::timestamptz[], sqlc.arg(case_starts)::timestamptz[]) AS k(subscription_id, due_at, case_start)
 CROSS JOIN LATERAL (
-    SELECT count(*) FILTER (WHERE NOT (pa.owner = 'engine' AND pa.kind = 'customer_retry' AND pa.action = 'retry'))::int AS declines,
-           (array_agg(pa.reason ORDER BY pa.attempted_at DESC, pa.id DESC))[1]::text AS reason
+    SELECT count(*) FILTER (WHERE NOT (pa.owner = 'engine' AND pa.kind = 'customer_retry' AND pa.action = 'retry'))::int AS declines
     FROM billing.payment_attempts pa
     WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.subscription_id = k.subscription_id AND pa.renewal_due_at = k.due_at
       AND pa.attempted_at >= k.case_start AND pa.outcome <> 'approved'
       AND NOT (pa.owner = 'engine' AND pa.rail = 'nmi' AND pa.response_code IN ('410', '411', '440', '441', '460'))
 ) d
+LEFT JOIN LATERAL (
+    SELECT pa.reason, pa.action
+    FROM billing.payment_attempts pa
+    WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND pa.subscription_id = k.subscription_id
+      AND pa.renewal_due_at = k.due_at
+      AND pa.outcome <> 'approved'
+      AND NOT (pa.owner = 'engine' AND pa.rail = 'nmi' AND pa.response_code IN ('410', '411', '440', '441', '460'))
+    ORDER BY pa.attempted_at DESC, pa.id DESC
+    LIMIT 1
+) cycle_last ON true
+LEFT JOIN LATERAL (
+    SELECT pa.reason
+    FROM billing.payment_attempts pa
+    WHERE cycle_last.reason IS NULL
+      AND pa.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND pa.subscription_id = k.subscription_id
+      AND pa.outcome <> 'approved'
+      AND pa.reason IS NOT NULL
+    ORDER BY pa.attempted_at DESC, pa.id DESC
+    LIMIT 1
+) sub_last ON true
 WHERE d.declines > 0
+   OR cycle_last.reason IS NOT NULL
+   OR cycle_last.action IS NOT NULL
+   OR sub_last.reason IS NOT NULL
 LIMIT sqlc.arg(row_limit)::int;

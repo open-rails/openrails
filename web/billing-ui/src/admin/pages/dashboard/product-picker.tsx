@@ -25,7 +25,7 @@ export function ProductPicker({
   products?: MetricsPageProduct[]
 }) {
   const [picked, setPicked] = useDashboardProducts()
-  if (!products || products.length === 0) return null
+  if (!products || products.length <= 1) return null
   const colored = products.map((p, i) => ({ ...p, color: chartColor(i) }))
   const onSale = colored.filter((p) => !p.archived)
   const archived = colored.filter((p) => p.archived)

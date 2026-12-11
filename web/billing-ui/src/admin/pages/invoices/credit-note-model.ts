@@ -106,6 +106,25 @@ export function isApplyToInvoiceEligible(invoice?: Invoice): boolean {
   )
 }
 
+export function applyToInvoiceDisabledReason(
+  invoice?: Invoice
+): string | undefined {
+  if (!invoice || isApplyToInvoiceEligible(invoice)) return undefined
+  if (invoice.status !== "open") {
+    return "Apply to invoice is only available for open invoices."
+  }
+  if (invoice.collection_owner === "nmi_schedule") {
+    return "Apply to invoice is unavailable on open NMI-scheduled invoices because NMI owns the billing schedule."
+  }
+  if (invoice.collection_owner !== "engine") {
+    return "Apply to invoice is unavailable on provider-collected invoices."
+  }
+  if (invoice.origin === "subscription") {
+    return "Apply to invoice is unavailable on subscription invoices."
+  }
+  return "Apply to invoice is unavailable while a payment is in progress."
+}
+
 export interface DraftLine {
   key: string
   type: "invoice_line_item" | "custom_line_item"

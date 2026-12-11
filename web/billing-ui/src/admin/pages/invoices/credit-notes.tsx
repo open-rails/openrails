@@ -316,7 +316,7 @@ function CreditNoteInvoiceFilterForm({
           id={adminId("cn-filter-invoice")}
           value={invoiceDraft}
           onChange={(e) => setInvoiceDraft(e.target.value)}
-          placeholder="inv_..."
+          placeholder="in_..."
           className="w-64 font-mono text-xs"
         />
       </div>

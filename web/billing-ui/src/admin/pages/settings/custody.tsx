@@ -1,8 +1,9 @@
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { useAdminServices } from "#orba/context"
+import { useAdminContext, useAdminServices } from "#orba/context"
 import { useAdminUI } from "#orba/ui-context"
 import { useMerchantConfigEdits } from "#orba/lib/capabilities"
+import { merchantEnvironment } from "#orba/lib/environment"
 import { FormField } from "#orba/components/form-field"
 import { InfoPopover } from "#orba/components/info-popover"
 import { Badge } from "#orba/components/ui/badge"
@@ -44,6 +45,7 @@ import {
   type Tone,
 } from "#orba/lib/psp-words"
 import type { CardVault, PSP } from "#orck/wire"
+import type { BillingAdminMerchant } from "#orba/types"
 
 type VaultKind = CardVault["kind"]
 
@@ -447,6 +449,46 @@ const DEFAULT_WRITABLE_VAULT_KIND: VaultKind =
   CARD_VAULT_PROVIDER_LIST.find((p) => p.selfServiceWritable)?.kind ??
   "basis_theory"
 
+const VAULT_KEY_RE = /^[a-z0-9][a-z0-9_-]{0,62}$/
+
+// defaultVaultEnvironment mirrors the active merchant's environment when
+// adding a new card vault (live in a live merchant, test in a test merchant).
+export function defaultVaultEnvironment(
+  current?: Pick<CardVault, "environment">,
+  activeMerchant?: Pick<BillingAdminMerchant, "environment">
+): "test" | "live" {
+  if (current) {
+    return current.environment === "live" ? "live" : "test"
+  }
+  return merchantEnvironment(activeMerchant) === "test" ? "test" : "live"
+}
+
+export function isVaultFormReady(input: {
+  isEdit: boolean
+  kind: VaultKind
+  vaultKey: string
+  accountId: string
+  publicKey: string
+  privateKey: string
+  apiKeyConfigured: boolean
+  extraSettings: Record<string, string>
+}): boolean {
+  const meta = CARD_VAULT_PROVIDERS[input.kind]
+  if (!meta?.selfServiceWritable) return false
+  if (!input.isEdit) {
+    if (!VAULT_KEY_RE.test(input.vaultKey.trim())) return false
+    if (!input.accountId.trim()) return false
+  }
+  if (!input.publicKey.trim()) return false
+  for (const field of meta.extraStringSettings) {
+    if (field.required && !(input.extraSettings[field.key] ?? "").trim()) {
+      return false
+    }
+  }
+  if (!input.apiKeyConfigured && !input.privateKey.trim()) return false
+  return true
+}
+
 // CustodianDialog adds or edits a card vault: its provider, key, environment,
 // and account identity are entered on add and fixed after; its public settings
 // and optional add-ons are editable; its private API key is write-only.
@@ -459,6 +501,7 @@ function CustodianDialog({
   close: () => void
   saved: () => Promise<unknown>
 }) {
+  const { activeMerchant } = useAdminContext()
   const services = useAdminServices()
   const { id: adminId } = useAdminUI()
   const [merchant] = React.useState(() => services.selectedMerchant())
@@ -467,8 +510,8 @@ function CustodianDialog({
     current?.kind ?? DEFAULT_WRITABLE_VAULT_KIND
   )
   const [vaultKey, setVaultKey] = React.useState(current?.key ?? "")
-  const [environment, setEnvironment] = React.useState<"test" | "live">(
-    current?.environment === "live" ? "live" : "test"
+  const [environment, setEnvironment] = React.useState<"test" | "live">(() =>
+    defaultVaultEnvironment(current, activeMerchant)
   )
   const [accountId, setAccountId] = React.useState(current?.account_id ?? "")
   const [publicKey, setPublicKey] = React.useState(
@@ -498,6 +541,16 @@ function CustodianDialog({
   const meta = CARD_VAULT_PROVIDERS[kind]
   const providerName = vaultKindLabel(kind)
   const apiKey = current?.credentials?.api_key
+  const formReady = isVaultFormReady({
+    isEdit: Boolean(current),
+    kind,
+    vaultKey,
+    accountId,
+    publicKey,
+    privateKey,
+    apiKeyConfigured: Boolean(apiKey?.configured),
+    extraSettings,
+  })
   const hasOperatorManagedProviders = CARD_VAULT_PROVIDER_LIST.some(
     (p) => !p.selfServiceWritable
   )
@@ -888,7 +941,7 @@ function CustodianDialog({
           <Button
             type="submit"
             form={adminId("custodian-form")}
-            disabled={mutation.isPending}
+            disabled={mutation.isPending || !formReady}
           >
             {mutation.isPending ? "Checking…" : "Save"}
           </Button>

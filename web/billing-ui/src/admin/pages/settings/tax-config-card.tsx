@@ -46,6 +46,12 @@ export function MerchantTaxConfigCard({
     tax?.default_tax_code ?? ""
   )
   const [saving, setSaving] = React.useState(false)
+  const dirty =
+    mode !== (tax?.mode ?? "none") ||
+    behavior !== (tax?.default_behavior ?? "exclusive") ||
+    requireAddress !== Boolean(tax?.require_address) ||
+    fallback !== (tax?.fallback_on_error ?? "fail_closed") ||
+    defaultTaxCode.trim() !== (tax?.default_tax_code ?? "")
 
   const syncFromConfig = () => {
     setMode(tax?.mode ?? "none")
@@ -94,6 +100,7 @@ export function MerchantTaxConfigCard({
           editing={edit.editing}
           form={adminId("tax-settings-form")}
           saving={saving}
+          canSave={dirty}
           onEdit={() => {
             syncFromConfig()
             edit.open()

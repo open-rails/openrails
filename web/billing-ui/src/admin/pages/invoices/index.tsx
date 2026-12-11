@@ -37,14 +37,12 @@ const ORIGINS: Record<string, string> = {
 export function invoiceOriginLabel(
   invoice: Pick<Invoice, "origin" | "source" | "collection_owner">
 ): string {
-  if (invoice.origin === "merchant") {
-    const sourceKind = invoice.source?.kind ?? ""
-    if (sourceKind === "import_payment" || sourceKind.startsWith("import_")) {
-      return "Imported"
-    }
-    if (invoice.collection_owner === "provider") {
-      return "Provider"
-    }
+  const sourceKind = invoice.source?.kind ?? ""
+  if (sourceKind === "import_payment" || sourceKind.startsWith("import_")) {
+    return "Imported"
+  }
+  if (invoice.origin === "merchant" && invoice.collection_owner === "provider") {
+    return "Provider"
   }
   return ORIGINS[invoice.origin] ?? statusLabel(invoice.origin)
 }

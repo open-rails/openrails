@@ -52,7 +52,7 @@ import { RangePicker } from "./range-picker"
 import { useRegistry } from "./registry"
 import { useDashboardView } from "./use-range"
 import { WidgetEditor, type WidgetDraft } from "./widget-editor"
-import { isTile, WidgetTile } from "./widget-tile"
+import { displayWidgetTitle, isTile, WidgetTile } from "./widget-tile"
 import { PaymentHealthAlert } from "./payment-health-alert"
 import { PaymentSetup } from "./payment-setup"
 
@@ -92,7 +92,12 @@ function useMeasuredWidth() {
 const TILE_PADDING = 32 + 20
 const MARGIN = 12
 let measuring: CanvasRenderingContext2D | null | undefined
-function labelRoom(widgets: Widget[], font: string, editable: boolean): number {
+function labelRoom(
+  widgets: Widget[],
+  font: string,
+  editable: boolean,
+  offered?: { id: string }[]
+): number {
   measuring ??= document.createElement("canvas").getContext("2d")
   const context = measuring
   if (!context) return 0
@@ -104,7 +109,10 @@ function labelRoom(widgets: Widget[], font: string, editable: boolean): number {
   let widest = 0
   for (const widget of widgets) {
     if (!isTile(widget)) continue
-    const words = widget.title.toUpperCase().split(/\s+/).filter(Boolean)
+    const words = displayWidgetTitle(widget, offered)
+      .toUpperCase()
+      .split(/\s+/)
+      .filter(Boolean)
     let best = line(words)
     for (let i = 1; i < words.length; i++)
       best = Math.min(
@@ -507,19 +515,14 @@ function MetricsDashboard() {
     mounted: forecastMounted,
     el: forecastEl,
   } = useMeasuredWidth()
-  const [emptyMatrices, setEmptyMatrices] = React.useState<Set<string>>(
-    () => new Set()
-  )
-  const onEmptyMatrix = React.useCallback((id: string, isEmpty: boolean) => {
-    setEmptyMatrices((prev) => {
-      const has = prev.has(id)
-      if (has === isEmpty) return prev
-      const next = new Set(prev)
-      if (isEmpty) next.add(id)
-      else next.delete(id)
-      return next
-    })
-  }, [])
+  const [emptyMatricesState, setEmptyMatricesState] = React.useState<{
+    scope: string
+    ids: Set<string>
+  }>(() => ({ scope: "", ids: new Set() }))
+  const [singleSliceState, setSingleSliceState] = React.useState<{
+    scope: string
+    ids: Set<string>
+  }>(() => ({ scope: "", ids: new Set() }))
   const [view, setView] = useDashboardView()
   const registry = useRegistry()
   const confirm = useConfirm()
@@ -550,11 +553,74 @@ function MetricsDashboard() {
     () => ({ ...view, currency, dates, timezone, offered: products }),
     [view, currency, dates, timezone, products]
   )
+  const scopeKey = React.useMemo(
+    () => JSON.stringify([page, view.psp ?? ""]),
+    [page, view.psp]
+  )
+  const emptyMatrices = React.useMemo(
+    () =>
+      emptyMatricesState.scope === scopeKey
+        ? emptyMatricesState.ids
+        : new Set<string>(),
+    [emptyMatricesState, scopeKey]
+  )
+  const singleSliceDonuts = React.useMemo(
+    () =>
+      singleSliceState.scope === scopeKey
+        ? singleSliceState.ids
+        : new Set<string>(),
+    [singleSliceState, scopeKey]
+  )
+  const onEmptyMatrix = React.useCallback(
+    (id: string, isEmpty: boolean) => {
+      setEmptyMatricesState((prev) => {
+        const base =
+          prev.scope === scopeKey ? prev.ids : new Set<string>()
+        const has = base.has(id)
+        if (prev.scope === scopeKey && has === isEmpty) return prev
+        const next = new Set(base)
+        if (isEmpty) next.add(id)
+        else next.delete(id)
+        return { scope: scopeKey, ids: next }
+      })
+    },
+    [scopeKey]
+  )
+  const onSingleSliceDonut = React.useCallback(
+    (id: string, isSingle: boolean) => {
+      setSingleSliceState((prev) => {
+        const base =
+          prev.scope === scopeKey ? prev.ids : new Set<string>()
+        const has = base.has(id)
+        if (prev.scope === scopeKey && has === isSingle) return prev
+        const next = new Set(base)
+        if (isSingle) next.add(id)
+        else next.delete(id)
+        return { scope: scopeKey, ids: next }
+      })
+    },
+    [scopeKey]
+  )
   const filtered = pickedEntries(shown).length > 0
+  const isSingleProductDefault =
+    Boolean(data?.is_default) && products !== undefined && products.length <= 1
+  const hiddenSingleProductIds = React.useMemo(() => {
+    if (!isSingleProductDefault) return new Set<string>()
+    const hidden = new Set<string>()
+    if (emptyMatrices.has("plan-moves")) hidden.add("plan-moves")
+    if (singleSliceDonuts.has("entry-plans")) hidden.add("entry-plans")
+    return hidden
+  }, [isSingleProductDefault, emptyMatrices, singleSliceDonuts])
   const visibleWidgets = React.useMemo(
     () =>
-      widgets ? widgets.filter((w) => widgetMatchesProducts(w, shown)) : null,
-    [widgets, shown]
+      widgets
+        ? widgets.filter(
+            (w) =>
+              widgetMatchesProducts(w, shown) &&
+              !hiddenSingleProductIds.has(w.id)
+          )
+        : null,
+    [widgets, shown, hiddenSingleProductIds]
   )
   // The same PSPs while they hold, though each read tells a moved
   // freshness.
@@ -732,10 +798,11 @@ function MetricsDashboard() {
         ? labelRoom(
             leadingWidgets,
             getComputedStyle(leadingEl).fontFamily,
-            editable
+            editable,
+            products
           )
         : 0,
-    [leadingEl, leadingWidgets, editable]
+    [leadingEl, leadingWidgets, editable, products]
   )
   const historicalLabels = React.useMemo(
     () =>
@@ -743,10 +810,11 @@ function MetricsDashboard() {
         ? labelRoom(
             historicalWidgets,
             getComputedStyle(el).fontFamily,
-            editable
+            editable,
+            products
           )
         : 0,
-    [el, historicalWidgets, editable]
+    [el, historicalWidgets, editable, products]
   )
   const forecastLabels = React.useMemo(
     () =>
@@ -754,18 +822,25 @@ function MetricsDashboard() {
         ? labelRoom(
             forecastWidgets,
             getComputedStyle(forecastEl).fontFamily,
-            editable
+            editable,
+            products
           )
         : 0,
-    [forecastEl, forecastWidgets, editable]
+    [forecastEl, forecastWidgets, editable, products]
   )
+  const compactHistorical = filtered || hiddenSingleProductIds.size > 0
   const leadingLayout = React.useMemo<Layout>(
     () => normalizeSectionLayout(leadingWidgets, filtered, emptyMatrices),
     [leadingWidgets, filtered, emptyMatrices]
   )
   const historicalLayout = React.useMemo<Layout>(
-    () => normalizeSectionLayout(historicalWidgets, filtered, emptyMatrices),
-    [historicalWidgets, filtered, emptyMatrices]
+    () =>
+      normalizeSectionLayout(
+        historicalWidgets,
+        compactHistorical,
+        emptyMatrices
+      ),
+    [historicalWidgets, compactHistorical, emptyMatrices]
   )
   const forecastLayout = React.useMemo<Layout>(
     () => normalizeSectionLayout(forecastWidgets, filtered),
@@ -813,6 +888,7 @@ function MetricsDashboard() {
       empty={empty}
       editable={editable}
       onEmptyMatrix={onEmptyMatrix}
+      onSingleSliceDonut={onSingleSliceDonut}
       onEdit={() => setEditing({ widget: w, added: false })}
       onDelete={() => void removeWidget(w)}
     />

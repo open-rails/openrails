@@ -233,14 +233,7 @@ export function ImportRunsSection({
         <Table>
           <TableHeader>
             <TableRow className="hover:bg-transparent">
-              {[
-                "Started",
-                "PSP",
-                "Status",
-                "Progress",
-                "Records",
-                "Refused",
-              ].map((h) => (
+              {["Started", "PSP", "Status", "Records", "Refused"].map((h) => (
                 <TableHead key={h} className="text-muted-foreground">
                   {h}
                 </TableHead>
@@ -250,15 +243,15 @@ export function ImportRunsSection({
           <TableBody>
             {error ? (
               <TableRow>
-                <TableCell colSpan={6} className="text-destructive">
+                <TableCell colSpan={5} className="text-destructive">
                   {errorText(error).text}
                 </TableCell>
               </TableRow>
             ) : loading ? (
-              <TableSkeletonRows columns={6} name="imports" />
+              <TableSkeletonRows columns={5} name="imports" />
             ) : !rows.length ? (
               <TableRow>
-                <TableCell colSpan={6} className="text-muted-foreground">
+                <TableCell colSpan={5} className="text-muted-foreground">
                   No PSP has been pulled yet.
                 </TableCell>
               </TableRow>
@@ -268,7 +261,7 @@ export function ImportRunsSection({
                   <TableCell>
                     <Link
                       className="underline"
-                      to={`/data/provider-imports/${imp.id}`}
+                      to={`/ops/connections/imports/${imp.id}`}
                     >
                       {formatDate(imp.created_at)}
                     </Link>
@@ -276,14 +269,19 @@ export function ImportRunsSection({
                   <TableCell>{pspKey(pspById, imp.psp)}</TableCell>
                   <TableCell>
                     <StatusBadge status={imp.status} />
+                    {imp.status !== "applied" && (
+                      <span className="mt-1 block text-xs text-muted-foreground">
+                        <ProgressText imp={imp} />
+                      </span>
+                    )}
                   </TableCell>
-                  <TableCell className="text-sm">
-                    <ProgressText imp={imp} />
-                  </TableCell>
-                  <TableCell className="text-sm">
+                  <TableCell className="text-sm tabular-nums">
                     <CountsText imp={imp} />
                   </TableCell>
-                  <TableCell className="text-sm" data-testid="refused">
+                  <TableCell
+                    className="text-sm tabular-nums"
+                    data-testid="refused"
+                  >
                     <RefusedLink imp={imp} />
                   </TableCell>
                 </TableRow>
@@ -307,7 +305,13 @@ function CountsText({ imp }: { imp: PSPImport }) {
     .map((s) => [s, recordCount(imp, s)] as const)
     .filter(([, n]) => n > 0)
   if (!parts.length) return <>—</>
-  return <>{parts.map(([s, n]) => `${n} ${RECORD_STATES[s][0]}`).join(" · ")}</>
+  return (
+    <>
+      {parts
+        .map(([s, n]) => `${n.toLocaleString()} ${RECORD_STATES[s][0]}`)
+        .join(" · ")}
+    </>
+  )
 }
 
 // RefusedLink is how many of a run's rows did not land, linking to them.
@@ -317,9 +321,9 @@ function RefusedLink({ imp }: { imp: PSPImport }) {
   return (
     <Link
       className="underline"
-      to={`/data/provider-imports/${imp.id}/records?status=blocked`}
+      to={`/ops/connections/imports/${imp.id}/records?status=blocked`}
     >
-      {refused}
+      {refused.toLocaleString()}
     </Link>
   )
 }

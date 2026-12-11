@@ -24,6 +24,7 @@ import {
   isProductDim,
   productDim,
   rowCurrency,
+  undatedPSPs,
 } from "./lib"
 import {
   pickedEntries,
@@ -156,12 +157,11 @@ function dates(result: MetricsResult) {
   return {
     span: (r: { from: string; to: string }) => {
       const end = last(r.to)
-      const sameYear =
-        yearOf(r.from) === yearOf(result.range.from) &&
-        yearOf(end) === yearOf(last(result.range.to))
+      const sameYear = yearOf(r.from) === yearOf(end)
       return `${day(r.from, !sameYear)} – ${day(end, !sameYear)}`
     },
     at: (iso: string) => day(last(iso)),
+    on: (iso: string) => day(iso),
   }
 }
 
@@ -216,7 +216,12 @@ export function tileInfo(
     const isNewSales = first === "expected_new_sales"
     info.window = `Next ${days} days: ${isNewSales ? "projected new sales" : "renewals due"} ${d.span(result.range)}.`
   } else if (snapshot && !series) {
-    info.window = `At ${d.at(result.range.to)}.`
+    const knownBeforeEnd =
+      result.known_through &&
+      Date.parse(result.known_through) < Date.parse(result.range.to)
+    info.window = knownBeforeEnd
+      ? `At ${d.on(result.known_through!)}.`
+      : `At ${d.at(result.range.to)}.`
   } else if (series) {
     info.window = `Window: ${d.span(result.range)}.`
   } else if (meta?.class === "median") {
@@ -224,6 +229,12 @@ export function tileInfo(
   } else if (unit === "ratio") {
     const suffix = first === "subscriber_churn_rate" ? ", monthly" : ""
     info.window = `Rate over ${d.span(result.range)}${suffix}.`
+  } else if (
+    meta?.class === "ratio" ||
+    first === "entry_arpa" ||
+    first === "arpa"
+  ) {
+    info.window = `Average over ${d.span(result.range)}.`
   } else {
     info.window = `Total over ${d.span(result.range)}.`
   }
@@ -431,13 +442,19 @@ export function tileInfo(
     )
   }
 
+  const atRiskStateOnly =
+    first === "mrr_at_risk" &&
+    (!widget.query.filters?.risk_reason?.length ||
+      widget.query.filters.risk_reason.some(
+        (r) => r === "card_expiring" || r === "delinquent"
+      ))
   if (
     first === "mrr_at_risk" &&
     widget.query.filters?.risk_reason &&
     !widget.query.filters.risk_reason.includes("unverified")
   )
     info.notes.push("Excludes subscriptions not yet confirmed by a PSP.")
-  if (widget.chart) {
+  if (widget.chart && !atRiskStateOnly) {
     const label = widget.chart.label
     info.notes.push(`Chart: ${label.charAt(0).toLowerCase()}${label.slice(1)}.`)
   }
@@ -446,16 +463,26 @@ export function tileInfo(
       "Unattributed and chargeback churn appear below when present."
     )
   const term = termOf(first)
-  if (term) info.notes.push(`Its standard name: ${term}.`)
+  if (term && widget.title.trim().toLowerCase() !== term.trim().toLowerCase())
+    info.notes.push(`Its standard name: ${term}.`)
 
   if (widget.viz === "kpi" || widget.viz === "stat") {
-    if (widget.query.compare && !series)
+    const primaryIdx = idx.measures.find((m) => m.name === first)?.index ?? -1
+    const hasCompare =
+      !result.compare_rows ||
+      primaryIdx < 0 ||
+      result.compare_rows.some((r) => r[primaryIdx] !== null)
+    if (widget.query.compare && !series && !atRiskStateOnly && hasCompare)
       info.notes.push(
         snapshot
           ? "Change is net movement over the range, excluding imports."
           : "Change compared with the prior window."
       )
-    if (meta?.class === "median" && (!row || cell(first) === null))
+    const heldByFreshness =
+      undatedPSPs(result).length > 0 && !result.known_through
+    if ((!row || cell(first) === null) && heldByFreshness)
+      info.notes.push("Waiting for provider history.")
+    else if (meta?.class === "median" && (!row || cell(first) === null))
       info.notes.push("No observations in this window.")
     else if (unit === "ratio" && (!row || cell(first) === null))
       info.notes.push("No denominator in this window.")

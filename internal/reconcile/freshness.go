@@ -251,7 +251,7 @@ func PSPFreshnessOf(row gen.ListPSPFreshnessRow, now time.Time) billing.PSPFresh
 }
 
 func pspFreshnessOf(row gen.ListPSPFreshnessRow, awaitingRead int64, now time.Time) billing.PSPFreshness {
-	f := billing.PSPFreshness{LastReadAt: row.ReadAt, FailingSince: row.FailingSince, StaleSince: row.StaleSince, HasData: row.HasData, Awaiting: []billing.PSPAwaiting{}}
+	f := billing.PSPFreshness{LastReadAt: latestReadAt(row), FailingSince: row.FailingSince, StaleSince: row.StaleSince, HasData: row.HasData, Awaiting: []billing.PSPAwaiting{}}
 	if row.HistoryKnownFrom != nil {
 		at := row.HistoryKnownFrom.UTC()
 		f.HistoryKnownFrom = &at
@@ -291,6 +291,20 @@ func pspFreshnessOf(row gen.ListPSPFreshnessRow, awaitingRead int64, now time.Ti
 	f.Cause = staleCause(row)
 	f.Severity = staleSeverity(row, f.Cause, now)
 	return f
+}
+
+// latestReadAt is the latest successful provider read timestamp recorded for
+// the PSP across incremental reads, pulls, and completed catch-ups. It never
+// fabricates a timestamp when none was recorded.
+func latestReadAt(row gen.ListPSPFreshnessRow) *time.Time {
+	var at *time.Time
+	for _, candidate := range []*time.Time{row.ReadAt, row.LastPullAt, row.CaughtUpAt} {
+		if candidate != nil && (at == nil || candidate.After(*at)) {
+			v := candidate.UTC()
+			at = &v
+		}
+	}
+	return at
 }
 
 // latestEvidence is the latest instant something told us of the PSP.

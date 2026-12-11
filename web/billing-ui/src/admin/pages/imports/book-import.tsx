@@ -93,7 +93,9 @@ export function BookImportDialog({ onClose }: { onClose: () => void }) {
               ].map(({ label, count }) => (
                 <div key={label}>
                   <dt className="text-muted-foreground">{label}</dt>
-                  <dd className="font-medium">{count}</dd>
+                  <dd className="font-medium tabular-nums">
+                    {count.toLocaleString()}
+                  </dd>
                 </div>
               ))}
             </dl>
@@ -115,6 +117,14 @@ export function BookImportDialog({ onClose }: { onClose: () => void }) {
           </div>
         )}
         <DialogFooter>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={busy}
+            onClick={onClose}
+          >
+            {apply.isSuccess ? "Close" : "Cancel"}
+          </Button>
           <Button
             variant={preview.isSuccess ? "outline" : "default"}
             disabled={busy || !file}

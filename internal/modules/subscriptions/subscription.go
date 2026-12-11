@@ -109,10 +109,21 @@ func (r *SubscriptionRepo) ListSubscribers(ctx context.Context, f GetSubscriptio
 	}
 	position := func(sub *models.Subscription) any { return pagination.TimeID{At: sub.CreatedAt, ID: sub.ID} }
 	var afterAt *time.Time
+	var afterCreatedAt *time.Time
 	var afterID *uuid.UUID
 	switch f.Sort {
 	case "", billing.SubscriptionSortCreatedAt:
 		afterAt, afterID, err = pagination.After(page.Cursor)
+	case billing.SubscriptionSortStartedAt:
+		afterAt, afterCreatedAt, afterID, err = decodeStartedCursor(page.Cursor)
+		position = func(sub *models.Subscription) any {
+			return startedCursor{
+				Sort:      string(billing.SubscriptionSortStartedAt),
+				StartedAt: sub.StartedAt,
+				CreatedAt: sub.CreatedAt,
+				ID:        sub.ID,
+			}
+		}
 	default:
 		afterAt, afterID, err = pagination.AfterSorted(page.Cursor, string(f.Sort))
 		position = func(sub *models.Subscription) any {
@@ -129,11 +140,32 @@ func (r *SubscriptionRepo) ListSubscribers(ctx context.Context, f GetSubscriptio
 	if err != nil {
 		return billing.ListPage[*models.Subscription]{}, err
 	}
-	rows, err := r.ListPage(ctx, filter, pagination.Fetch(limit), afterAt, afterID)
+	rows, err := r.listPage(ctx, filter, pagination.Fetch(limit), afterAt, afterCreatedAt, afterID)
 	if err != nil {
 		return billing.ListPage[*models.Subscription]{}, err
 	}
 	return pagination.Cut(rows, limit, position), nil
+}
+
+// startedCursor is the keyset position for SubscriptionSortStartedAt:
+// ORDER BY started_at DESC NULLS LAST, created_at DESC, id DESC.
+type startedCursor struct {
+	Sort      string     `json:"sort"`
+	StartedAt *time.Time `json:"started_at,omitempty"`
+	CreatedAt time.Time  `json:"created_at"`
+	ID        uuid.UUID  `json:"id"`
+}
+
+func decodeStartedCursor(cursor string) (*time.Time, *time.Time, *uuid.UUID, error) {
+	var pos startedCursor
+	present, err := pagination.Decode(cursor, &pos)
+	if err != nil || !present {
+		return nil, nil, nil, err
+	}
+	if pos.Sort != string(billing.SubscriptionSortStartedAt) || pos.CreatedAt.IsZero() || pos.ID == uuid.Nil {
+		return nil, nil, nil, pagination.ErrInvalidCursor
+	}
+	return pos.StartedAt, &pos.CreatedAt, &pos.ID, nil
 }
 
 // ErrInvalidSubscriptionSort is a sort the subscription list does not offer.

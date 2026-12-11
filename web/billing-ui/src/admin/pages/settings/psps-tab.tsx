@@ -104,6 +104,9 @@ export function PSPsTab() {
 
   return (
     <div className="grid gap-6">
+      <h1 className="text-2xl font-semibold tracking-tight">
+        Payment providers
+      </h1>
       <ReadOnlyNotice />
       <ControlsCard />
       <section className="grid gap-5">
@@ -270,13 +273,6 @@ function PSPRow({
     psp.takes_new_payments && (unarmedReason || isUnarmed)
       ? (unarmedReason ??
         "Not armed: new checkouts are blocked until credentials are configured.")
-      : undefined
-  const nmiCheckoutOffWarning =
-    psp.takes_new_payments &&
-    !unarmedNewPaymentsWarning &&
-    psp.rail === "nmi" &&
-    !psp.tokenization_key?.trim()
-      ? "Browser card checkout off — set tokenization key."
       : undefined
   const readOnlyPausedNote =
     psp.takes_new_payments && !unarmedNewPaymentsWarning && merchantReadOnly
@@ -576,14 +572,6 @@ function PSPRow({
                 data-testid="psp-new-payments-warning"
               >
                 {unarmedNewPaymentsWarning}
-              </p>
-            )}
-            {nmiCheckoutOffWarning && (
-              <p
-                className="text-held max-w-52 text-xs whitespace-normal"
-                data-testid="psp-new-payments-nmi-warning"
-              >
-                {nmiCheckoutOffWarning}
               </p>
             )}
             {readOnlyPausedNote && (

@@ -8,6 +8,7 @@ import { Link, useSearchParams } from "#orba/router"
 import { useQuery } from "@tanstack/react-query"
 
 import { Badge } from "#orba/components/ui/badge"
+import { Button } from "#orba/components/ui/button"
 import {
   Card,
   CardContent,
@@ -32,12 +33,15 @@ import {
 } from "#orba/components/ui/table"
 import type {
   MetricsResult,
+  PSPKnownThrough,
   QueryMetricsParams,
   WidgetViz,
 } from "#orba/lib/api/metrics"
 
 import { cn } from "#orba/lib/utils"
-import { formatMeasure } from "#orba/pages/dashboard/lib"
+import { DataCompletenessBanner } from "#orba/pages/dashboard/data-completeness-banner"
+import { FreshnessNote } from "#orba/pages/dashboard/freshness-note"
+import { formatMeasure, undatedPSPs } from "#orba/pages/dashboard/lib"
 import {
   isDisputeStandingUnmonitored,
   ProgramsView,
@@ -53,12 +57,15 @@ import {
   checkoutOutcomeSummary,
   coverageQuery,
   coverageRows,
+  declineCauseLabel,
   DUNNING_TILES,
   FAILED_OUTCOMES,
   FIRST_FAILED,
   firstPaymentFailureRows,
   formatChange,
+  humanizeCode,
   isHourlyScope,
+  isResultHeld,
   listURL,
   missedQuery,
   missedRows,
@@ -106,6 +113,31 @@ export function PaymentHealthPage() {
     setParams(p)
   }
   const pspKey = (id: string) => psps?.find((p) => p.id === id)?.key ?? id
+  const freshness = React.useMemo<PSPKnownThrough[]>(
+    () =>
+      (psps ?? []).map((p) => ({
+        psp_id: p.id,
+        key: p.key,
+        rail: p.rail,
+        ...p.freshness,
+      })),
+    [psps]
+  )
+  const undatedKeys = React.useMemo(
+    () =>
+      freshness
+        .filter((f) => f.has_data && !f.current && !f.known_through)
+        .map((f) => f.key),
+    [freshness]
+  )
+  const syncedPsps = React.useMemo(
+    () =>
+      (psps ?? [])
+        .filter((p) => !p.archived && p.freshness.current && p.freshness.has_data)
+        .map((p) => ({ id: p.id, key: p.key })),
+    [psps]
+  )
+  const selectPsp = (id: string) => set("psp_id", id)
   const hourly = isHourlyScope(scope)
   const trends = trendQueries(scope)
   const trendSubtitle = hourly
@@ -115,9 +147,12 @@ export function PaymentHealthPage() {
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-semibold tracking-tight">
-          Payment health
-        </h1>
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="text-2xl font-semibold tracking-tight">
+            Payment health
+          </h1>
+          {freshness.length > 0 ? <FreshnessNote freshness={freshness} /> : null}
+        </div>
         <div className="flex flex-wrap items-center gap-3">
           <Picker
             label="Owner"
@@ -149,6 +184,42 @@ export function PaymentHealthPage() {
         </div>
       </div>
 
+      <DataCompletenessBanner />
+      {!scope.psp && undatedKeys.length > 0 ? (
+        <div
+          role="status"
+          data-testid="payment-health-held-banner"
+          className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-lg border border-amber-500/40 bg-amber-500/5 px-3.5 py-2 text-xs text-muted-foreground"
+        >
+          <p className="leading-relaxed">
+            <span className="font-medium text-foreground">
+              Combined PSP figures held:
+            </span>{" "}
+            {undatedKeys.join(", ")}{" "}
+            {undatedKeys.length === 1 ? "has" : "have"} no synced provider
+            history yet, so combined totals are blanked instead of understated.
+            {syncedPsps.length > 0
+              ? " Filter to a synced PSP to inspect live payment health."
+              : ""}
+          </p>
+          {syncedPsps.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {syncedPsps.map((sp) => (
+                <Button
+                  key={sp.id}
+                  size="sm"
+                  variant="outline"
+                  className="h-6 px-2 text-xs"
+                  onClick={() => selectPsp(sp.id)}
+                >
+                  View {sp.key}
+                </Button>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
       <Tiles scope={scope} />
       <DunningRecoveryKPIs scope={scope} />
       <div className="grid gap-4 @min-[48rem]/page:grid-cols-2">
@@ -171,15 +242,41 @@ export function PaymentHealthPage() {
           query={trends.rebill}
         />
       </div>
-      <CheckoutFriction scope={scope} />
+      <CheckoutFriction
+        scope={scope}
+        syncedPsps={syncedPsps}
+        onSelectPsp={selectPsp}
+      />
       <DisputeProgramsAndRisk scope={scope} />
       <AcquirerBreakdowns scope={scope} />
-      <Reasons scope={scope} />
-      <Checks scope={scope} />
-      <Recovery scope={scope} />
+      <Reasons
+        scope={scope}
+        syncedPsps={syncedPsps}
+        onSelectPsp={selectPsp}
+      />
+      <Checks
+        scope={scope}
+        syncedPsps={syncedPsps}
+        onSelectPsp={selectPsp}
+      />
+      <Recovery
+        scope={scope}
+        syncedPsps={syncedPsps}
+        onSelectPsp={selectPsp}
+      />
       <div className="grid gap-4 @min-[48rem]/page:grid-cols-2">
-        <Missed scope={scope} pspKey={pspKey} />
-        <Coverage scope={scope} pspKey={pspKey} />
+        <Missed
+          scope={scope}
+          pspKey={pspKey}
+          syncedPsps={syncedPsps}
+          onSelectPsp={selectPsp}
+        />
+        <Coverage
+          scope={scope}
+          pspKey={pspKey}
+          syncedPsps={syncedPsps}
+          onSelectPsp={selectPsp}
+        />
       </div>
     </div>
   )
@@ -252,6 +349,54 @@ function Empty({ label = "Nothing in this range." }: { label?: string }) {
   return <p className="text-sm text-muted-foreground">{label}</p>
 }
 
+interface SyncedPSP {
+  id: string
+  key: string
+}
+
+function HeldNotice({
+  result,
+  scope,
+  syncedPsps,
+  onSelectPsp,
+}: {
+  result?: MetricsResult
+  scope: Scope
+  syncedPsps: SyncedPSP[]
+  onSelectPsp: (id: string) => void
+}) {
+  const undated = result ? undatedPSPs(result) : []
+  const who = undated.length > 0 ? undated.join(", ") : "a payment provider"
+  return (
+    <div
+      data-freshness-held="true"
+      className="flex flex-wrap items-center justify-between gap-2 text-sm text-muted-foreground"
+    >
+      <span>
+        Held while {who} catches up
+        {!scope.psp && syncedPsps.length > 0
+          ? " — filter to a synced PSP to inspect live data."
+          : "."}
+      </span>
+      {!scope.psp && syncedPsps.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {syncedPsps.map((sp) => (
+            <Button
+              key={sp.id}
+              size="sm"
+              variant="outline"
+              className="h-6 px-2 text-xs"
+              onClick={() => onSelectPsp(sp.id)}
+            >
+              View {sp.key}
+            </Button>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
 function Tiles({ scope }: { scope: Scope }) {
   return (
     <div className={STAT_TILES_4}>
@@ -321,12 +466,15 @@ function TileCard({ tile, scope }: { tile: Tile; scope: Scope }) {
     tile.highlightNonZero && Number.isFinite(numeric) && numeric > 0
       ? tile.highlightNonZero
       : null
+  const canLink =
+    Boolean(tile.list) &&
+    !(tile.id === "missed" && (value?.value === null || Number(value?.value) === 0))
   const card = (
     <Card
       data-tile={tile.id}
       className={cn(
         "h-full gap-2",
-        tile.list && "transition-colors hover:bg-muted/40",
+        canLink && "transition-colors hover:bg-muted/40",
         nonZeroAlert === "error" && "border-failed/40 bg-failed-surface/30",
         nonZeroAlert === "warn" && "border-held/40 bg-held-surface/20",
         vampUnmonitored && "border-amber-500/40 bg-amber-500/5"
@@ -350,7 +498,9 @@ function TileCard({ tile, scope }: { tile: Tile; scope: Scope }) {
                   nonZeroAlert === "warn" && "text-held"
                 )}
               >
-                {formatMeasure(value.value, value.unit, value.currency)}
+                {vampUnmonitored
+                  ? "—"
+                  : formatMeasure(value.value, value.unit, value.currency)}
               </span>
               {vampUnmonitored ? (
                 <Badge
@@ -399,7 +549,7 @@ function TileCard({ tile, scope }: { tile: Tile; scope: Scope }) {
       </CardContent>
     </Card>
   )
-  if (!tile.list) return card
+  if (!canLink || !tile.list) return card
   return (
     <Link
       to={listURL(tile.list, tile.listFilters ?? {}, scope, data?.range)}
@@ -448,7 +598,7 @@ function DisputeProgramsAndRisk({ scope }: { scope: Scope }) {
   return (
     <div className="flex flex-col gap-4">
       <Panel title="Dispute programs by PSP and network">
-        <ProgramsView />
+        <ProgramsView pspId={scope.psp?.id} />
       </Panel>
       <div className="grid gap-4 @min-[64rem]/page:grid-cols-3">
         <VizPanel
@@ -537,7 +687,15 @@ const OUTCOME_TONE_CLASS: Record<CheckoutOutcomeTone, string> = {
   muted: "text-muted-foreground",
 }
 
-function CheckoutFriction({ scope }: { scope: Scope }) {
+function CheckoutFriction({
+  scope,
+  syncedPsps,
+  onSelectPsp,
+}: {
+  scope: Scope
+  syncedPsps: SyncedPSP[]
+  onSelectPsp: (id: string) => void
+}) {
   const metrics = useAdminServices().adminQueries.widgetMetrics
 
   const queries = checkoutFrictionQueries(scope)
@@ -546,6 +704,7 @@ function CheckoutFriction({ scope }: { scope: Scope }) {
 
   const summary = checkoutOutcomeSummary(outcomes.data)
   const failureRows = firstPaymentFailureRows(failures.data)
+  const failuresHeld = isResultHeld(failures.data, "failed_first_payments")
   const failureScope: Scope = { ...scope, owner: "" }
 
   return (
@@ -560,7 +719,7 @@ function CheckoutFriction({ scope }: { scope: Scope }) {
             <h3 className="text-xs font-medium tracking-wider text-muted-foreground uppercase">
               Buyer outcomes
             </h3>
-            {!outcomes.isPending && summary.total > 0 && (
+            {!outcomes.isPending && summary.total !== null && summary.total > 0 && (
               <span className="text-xs text-muted-foreground tabular-nums">
                 {summary.total.toLocaleString()} buyers
               </span>
@@ -568,7 +727,14 @@ function CheckoutFriction({ scope }: { scope: Scope }) {
           </div>
           {outcomes.isPending ? (
             <Loading />
-          ) : summary.total === 0 ? (
+          ) : summary.held ? (
+            <HeldNotice
+              result={outcomes.data}
+              scope={scope}
+              syncedPsps={syncedPsps}
+              onSelectPsp={onSelectPsp}
+            />
+          ) : (summary.total ?? 0) === 0 ? (
             <Empty label="No first-purchase attempts in this range." />
           ) : (
             <div className="grid grid-cols-2 gap-3">
@@ -607,6 +773,13 @@ function CheckoutFriction({ scope }: { scope: Scope }) {
           </h3>
           {failures.isPending ? (
             <Loading />
+          ) : failuresHeld ? (
+            <HeldNotice
+              result={failures.data}
+              scope={scope}
+              syncedPsps={syncedPsps}
+              onSelectPsp={onSelectPsp}
+            />
           ) : failureRows.length === 0 ? (
             <Empty label="No failed first payments in this range." />
           ) : (
@@ -661,17 +834,33 @@ function CheckoutFriction({ scope }: { scope: Scope }) {
   )
 }
 
-function Reasons({ scope }: { scope: Scope }) {
+function Reasons({
+  scope,
+  syncedPsps,
+  onSelectPsp,
+}: {
+  scope: Scope
+  syncedPsps: SyncedPSP[]
+  onSelectPsp: (id: string) => void
+}) {
   const metrics = useAdminServices().adminQueries.widgetMetrics
 
   const { data, isPending } = useQuery(metrics(reasonsQuery(scope)))
   const groups = reasonGroups(data)
+  const held = isResultHeld(data)
   const link = (filters: Record<string, string[]>) =>
     listURL("attempts", filters, scope, data?.range)
   return (
     <Panel title="Decline reasons">
       {isPending ? (
         <Loading />
+      ) : held ? (
+        <HeldNotice
+          result={data}
+          scope={scope}
+          syncedPsps={syncedPsps}
+          onSelectPsp={onSelectPsp}
+        />
       ) : groups.length === 0 ? (
         <Empty label="No declines in this range." />
       ) : (
@@ -694,11 +883,11 @@ function Reasons({ scope }: { scope: Scope }) {
                       className="hover:underline"
                       to={link({ decline_cause: [g.cause] })}
                     >
-                      {g.cause}
+                      {declineCauseLabel(g.cause)}
                     </Link>
                   </TableCell>
                   <TableCell className="text-right tabular-nums">
-                    {g.count}
+                    {g.count.toLocaleString()}
                   </TableCell>
                   <TableCell className="text-right tabular-nums">
                     {pct(g.share)}
@@ -710,12 +899,13 @@ function Reasons({ scope }: { scope: Scope }) {
                     <TableCell className="pl-6">
                       <Link
                         className="hover:underline"
+                        title={r.reason || undefined}
                         to={link({
                           decline_cause: [r.cause],
                           reason: r.reason ? [r.reason] : [],
                         })}
                       >
-                        {r.reason || "—"}
+                        {r.reason ? humanizeCode(r.reason) : "—"}
                       </Link>
                     </TableCell>
                     <TableCell>
@@ -734,7 +924,7 @@ function Reasons({ scope }: { scope: Scope }) {
                       )}
                     </TableCell>
                     <TableCell className="text-right tabular-nums">
-                      {r.count}
+                      {r.count.toLocaleString()}
                     </TableCell>
                     <TableCell className="text-right tabular-nums">
                       {pct(r.share)}
@@ -742,12 +932,12 @@ function Reasons({ scope }: { scope: Scope }) {
                     <TableCell
                       className={cn(
                         "text-right tabular-nums",
-                        r.count > r.previous
+                        r.previous !== null && r.count > r.previous
                           ? "text-failed"
                           : "text-muted-foreground"
                       )}
                     >
-                      {r.previous}
+                      {r.previous === null ? "—" : r.previous.toLocaleString()}
                     </TableCell>
                   </TableRow>
                 ))}
@@ -760,7 +950,15 @@ function Reasons({ scope }: { scope: Scope }) {
   )
 }
 
-function Checks({ scope }: { scope: Scope }) {
+function Checks({
+  scope,
+  syncedPsps,
+  onSelectPsp,
+}: {
+  scope: Scope
+  syncedPsps: SyncedPSP[]
+  onSelectPsp: (id: string) => void
+}) {
   const queries = checkQueries(scope)
   return (
     <div className="grid gap-4 @min-[48rem]/page:grid-cols-2">
@@ -769,12 +967,16 @@ function Checks({ scope }: { scope: Scope }) {
         dimension="avs_result"
         query={queries.avs}
         scope={scope}
+        syncedPsps={syncedPsps}
+        onSelectPsp={onSelectPsp}
       />
       <CheckTable
         title="New cards by CVV result"
         dimension="cvv_result"
         query={queries.cvv}
         scope={scope}
+        syncedPsps={syncedPsps}
+        onSelectPsp={onSelectPsp}
       />
     </div>
   )
@@ -785,20 +987,32 @@ function CheckTable({
   dimension,
   query,
   scope,
+  syncedPsps,
+  onSelectPsp,
 }: {
   title: string
   dimension: "avs_result" | "cvv_result"
   query: ReturnType<typeof checkQueries>["avs"]
   scope: Scope
+  syncedPsps: SyncedPSP[]
+  onSelectPsp: (id: string) => void
 }) {
   const metrics = useAdminServices().adminQueries.widgetMetrics
 
   const { data, isPending } = useQuery(metrics(query))
   const rows = checkRows(data)
+  const held = isResultHeld(data, "attempts")
   return (
     <Panel title={title}>
       {isPending ? (
         <Loading />
+      ) : held ? (
+        <HeldNotice
+          result={data}
+          scope={scope}
+          syncedPsps={syncedPsps}
+          onSelectPsp={onSelectPsp}
+        />
       ) : rows.length === 0 ? (
         <Empty />
       ) : (
@@ -813,8 +1027,15 @@ function CheckTable({
           <TableBody>
             {rows.map((r) => (
               <TableRow key={r.result}>
-                <TableCell className="font-mono text-xs">
-                  {r.result || "none"}
+                <TableCell
+                  className={cn(
+                    r.result && /^[A-Z0-9]{1,3}$/.test(r.result)
+                      ? "font-mono text-xs"
+                      : "text-sm"
+                  )}
+                  title={r.result || undefined}
+                >
+                  {r.result ? humanizeCode(r.result) : "Not reported"}
                 </TableCell>
                 <TableCell className="text-right tabular-nums">
                   <Link
@@ -826,7 +1047,7 @@ function CheckTable({
                       data?.range
                     )}
                   >
-                    {r.attempts}
+                    {r.attempts.toLocaleString()}
                   </Link>
                 </TableCell>
                 <TableCell className="text-right tabular-nums">
@@ -855,7 +1076,15 @@ function CheckTable({
   )
 }
 
-function Recovery({ scope }: { scope: Scope }) {
+function Recovery({
+  scope,
+  syncedPsps,
+  onSelectPsp,
+}: {
+  scope: Scope
+  syncedPsps: SyncedPSP[]
+  onSelectPsp: (id: string) => void
+}) {
   const metrics = useAdminServices().adminQueries.widgetMetrics
 
   const q = recoveryQueries(scope)
@@ -865,12 +1094,24 @@ function Recovery({ scope }: { scope: Scope }) {
   const byChannel = useQuery(metrics(q.byChannel))
   const channelRows = recoveryChannelRows(byChannel.data)
   const loading = rate.isPending || byAttempt.isPending || byDays.isPending
+  const curvesHeld =
+    isResultHeld(rate.data) ||
+    isResultHeld(byAttempt.data) ||
+    isResultHeld(byDays.data)
+  const channelHeld = isResultHeld(byChannel.data)
   return (
     <div className="flex flex-col gap-4">
       <div className="grid gap-4 @min-[48rem]/page:grid-cols-2">
         <Panel title="Dunning recovery by retry (share of failed cycles)">
           {loading ? (
             <Loading />
+          ) : curvesHeld ? (
+            <HeldNotice
+              result={rate.data ?? byAttempt.data}
+              scope={scope}
+              syncedPsps={syncedPsps}
+              onSelectPsp={onSelectPsp}
+            />
           ) : (
             <CurveTable
               curves={recoveryCurves(
@@ -887,6 +1128,13 @@ function Recovery({ scope }: { scope: Scope }) {
         <Panel title="Dunning recovery by days since the first failure">
           {loading ? (
             <Loading />
+          ) : curvesHeld ? (
+            <HeldNotice
+              result={rate.data ?? byDays.data}
+              scope={scope}
+              syncedPsps={syncedPsps}
+              onSelectPsp={onSelectPsp}
+            />
           ) : (
             <CurveTable
               curves={recoveryCurves(rate.data, byDays.data, "days_to_recover")}
@@ -904,6 +1152,13 @@ function Recovery({ scope }: { scope: Scope }) {
       >
         {byChannel.isPending ? (
           <Loading />
+        ) : channelHeld ? (
+          <HeldNotice
+            result={byChannel.data}
+            scope={scope}
+            syncedPsps={syncedPsps}
+            onSelectPsp={onSelectPsp}
+          />
         ) : channelRows.length === 0 ? (
           <Empty label="No recovered renewals in this range." />
         ) : (
@@ -1001,18 +1256,30 @@ function CurveTable({
 function Missed({
   scope,
   pspKey,
+  syncedPsps,
+  onSelectPsp,
 }: {
   scope: Scope
   pspKey: (id: string) => string
+  syncedPsps: SyncedPSP[]
+  onSelectPsp: (id: string) => void
 }) {
   const metrics = useAdminServices().adminQueries.widgetMetrics
 
   const { data, isPending } = useQuery(metrics(missedQuery(scope)))
   const rows = missedRows(data)
+  const held = isResultHeld(data)
   return (
     <Panel title="Missed rebills">
       {isPending ? (
         <Loading />
+      ) : held ? (
+        <HeldNotice
+          result={data}
+          scope={scope}
+          syncedPsps={syncedPsps}
+          onSelectPsp={onSelectPsp}
+        />
       ) : rows.length === 0 ? (
         <Empty label="No missed rebills in this range." />
       ) : (
@@ -1027,7 +1294,7 @@ function Missed({
           <TableBody>
             {rows.map((r) => (
               <TableRow key={`${r.reason}|${r.psp}`}>
-                <TableCell>{r.reason}</TableCell>
+                <TableCell title={r.reason}>{humanizeCode(r.reason)}</TableCell>
                 <TableCell className="text-xs">{pspKey(r.psp)}</TableCell>
                 <TableCell className="text-right tabular-nums">
                   <Link
@@ -1040,7 +1307,7 @@ function Missed({
                       r.psp || undefined
                     )}
                   >
-                    {r.count}
+                    {r.count.toLocaleString()}
                   </Link>
                 </TableCell>
               </TableRow>
@@ -1055,14 +1322,19 @@ function Missed({
 function Coverage({
   scope,
   pspKey,
+  syncedPsps,
+  onSelectPsp,
 }: {
   scope: Scope
   pspKey: (id: string) => string
+  syncedPsps: SyncedPSP[]
+  onSelectPsp: (id: string) => void
 }) {
   const metrics = useAdminServices().adminQueries.widgetMetrics
 
   const { data, isPending } = useQuery(metrics(coverageQuery(scope)))
   const rows = coverageRows(data)
+  const held = isResultHeld(data)
   const link = (psp: string, via: string) =>
     listURL(
       "attempts",
@@ -1075,6 +1347,13 @@ function Coverage({
     <Panel title="Provider charges seen by webhook">
       {isPending ? (
         <Loading />
+      ) : held ? (
+        <HeldNotice
+          result={data}
+          scope={scope}
+          syncedPsps={syncedPsps}
+          onSelectPsp={onSelectPsp}
+        />
       ) : rows.length === 0 ? (
         <Empty label="No provider-scheduled charges in this range." />
       ) : (

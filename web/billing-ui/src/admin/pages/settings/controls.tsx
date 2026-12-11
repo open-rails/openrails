@@ -120,6 +120,8 @@ function ChangeControlsDialog({ controls }: { controls: MerchantControls }) {
   }
   const changed = Object.keys(change).length > 1
   const turnsOnFull = writes === "full" && controls.writes !== "full"
+  const armsDestructive = armed && !controls.destructive_armed
+  const dangerousChange = turnsOnFull || armsDestructive
   const submit = async (event: React.FormEvent) => {
     event.preventDefault()
     try {
@@ -192,12 +194,24 @@ function ChangeControlsDialog({ controls }: { controls: MerchantControls }) {
           {turnsOnFull && (
             <p
               role="alert"
-              className="rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm"
+              className="rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm text-destructive"
+              data-testid="turns-on-full-warning"
             >
               Full immediately enables automated card renewals and dunning
               retries (even while external provider cancels, deletes, and
               refunds require approval), charging real money on a live account.
               Turn it on only on the one copy of this merchant that stays live.
+            </p>
+          )}
+          {armsDestructive && (
+            <p
+              role="alert"
+              className="rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm text-destructive"
+              data-testid="arms-destructive-warning"
+            >
+              {writes === "full"
+                ? "Unchecking this immediately arms destructive external provider writes: cancels, deletes, and refunds will execute directly against payment providers without waiting in Provider Outbox."
+                : `Unchecking this arms destructive external provider writes (cancels, deletes, and refunds). While writes are ${writes === "readonly" ? "read-only" : "limited"} they stay held, and they will execute automatically against payment providers as soon as writes are raised to Full.`}
             </p>
           )}
           <div className="grid gap-1.5">
@@ -212,11 +226,23 @@ function ChangeControlsDialog({ controls }: { controls: MerchantControls }) {
           </div>
           <DialogFooter>
             <Button
+              type="button"
+              variant="outline"
+              disabled={update.isPending}
+              onClick={() => reset(false)}
+            >
+              Cancel
+            </Button>
+            <Button
               type="submit"
-              variant={turnsOnFull ? "destructive" : "default"}
+              variant={dangerousChange ? "destructive" : "default"}
               disabled={!changed || !reason.trim() || update.isPending}
             >
-              {turnsOnFull ? "Turn on full writes" : "Save"}
+              {turnsOnFull
+                ? "Turn on full writes"
+                : armsDestructive
+                  ? "Arm destructive writes"
+                  : "Save"}
             </Button>
           </DialogFooter>
         </form>

@@ -664,6 +664,10 @@ func (r *SubscriptionRepo) filterArgs(f SubscriptionFilters) (customer *uuid.UUI
 // f.Sort's order, with their details: up to fetch rows after (afterAt,
 // afterID).
 func (r *SubscriptionRepo) ListPage(ctx context.Context, f SubscriptionFilters, fetch int32, afterAt *time.Time, afterID *uuid.UUID) ([]*models.Subscription, error) {
+	return r.listPage(ctx, f, fetch, afterAt, nil, afterID)
+}
+
+func (r *SubscriptionRepo) listPage(ctx context.Context, f SubscriptionFilters, fetch int32, afterAt, afterCreatedAt *time.Time, afterID *uuid.UUID) ([]*models.Subscription, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
@@ -697,7 +701,7 @@ func (r *SubscriptionRepo) ListPage(ctx context.Context, f SubscriptionFilters, 
 			CreatedAfter: f.CreatedAfter, CreatedBefore: f.CreatedBefore, CanceledAfter: f.CanceledAfter,
 			CanceledBefore: f.CanceledBefore, ExpiresBefore: f.ExpiresBefore, Dunning: f.Dunning,
 			ProductID: f.ProductID, StartedAfter: f.StartedAfter, StartedBefore: f.StartedBefore, CancelAtPeriodEnd: f.CancelAtPeriodEnd,
-			AfterAt: afterAt, AfterID: afterID, Ids: only, RowLimit: fetch,
+			AfterStartedAt: afterAt, AfterCreatedAt: afterCreatedAt, AfterID: afterID, Ids: only, RowLimit: fetch,
 		})
 	case billing.SubscriptionSortCanceledAt:
 		rows, err = q.ListSubscriptionsPageByCanceledAt(ctx, gen.ListSubscriptionsPageByCanceledAtParams{

@@ -185,6 +185,7 @@ export function CreditNoteAllocationsSection({
   refundExhausted,
   canCashRefund,
   canApplyToInvoice,
+  applyDisabledReason,
   refundAmount,
   creditAmount,
   appliedAmount,
@@ -201,6 +202,7 @@ export function CreditNoteAllocationsSection({
   refundExhausted: boolean
   canCashRefund: boolean
   canApplyToInvoice: boolean
+  applyDisabledReason?: string
   refundAmount: string
   creditAmount: string
   appliedAmount: string
@@ -301,7 +303,8 @@ export function CreditNoteAllocationsSection({
             disabled={!canApplyToInvoice}
             title={
               !canApplyToInvoice
-                ? "Available only for open, engine-collected non-subscription invoices without a payment in progress."
+                ? (applyDisabledReason ??
+                  "Available only for open, engine-collected non-subscription invoices without a payment in progress.")
                 : undefined
             }
             onChange={(e) => onAppliedChange(e.target.value)}
@@ -321,6 +324,9 @@ export function CreditNoteAllocationsSection({
           />
         </div>
       </div>
+      {!canApplyToInvoice && applyDisabledReason && (
+        <p className="text-xs text-muted-foreground">{applyDisabledReason}</p>
+      )}
       {creditAmount.trim() && !isZeroDecimal(creditAmount.trim()) && (
         <div className="grid max-w-xs gap-1">
           <Label htmlFor={adminId("cn-credit-expires")} className="text-xs">

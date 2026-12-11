@@ -739,3 +739,39 @@ func TestPaymentHealthCardCheckDimsExcludeEmptyValues(t *testing.T) {
 		})
 	}
 }
+
+func TestBuyersAndCardTestersSupportPSP(t *testing.T) {
+	now := time.Date(2026, time.December, 10, 12, 0, 0, 0, time.UTC)
+	pspFilter := "psp_" + uuid.New().String()
+	for _, tc := range []struct {
+		name     string
+		measures []string
+		by       []string
+	}{
+		{"buyers", []string{"buyers"}, []string{"checkout_outcome", "psp"}},
+		{"checkout_loss_rate", []string{"checkout_loss_rate"}, []string{"psp"}},
+		{"card_testers", []string{"card_testers"}, []string{"psp"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plan, verr := ValidateAt(&Query{
+				Measures: tc.measures,
+				By:       tc.by,
+				Filters:  map[string][]string{"psp": {pspFilter}},
+				Range:    &QueryRange{Last: "30d"},
+			}, now)
+			if verr != nil {
+				t.Fatalf("ValidateAt(%s with psp): %v", tc.name, verr)
+			}
+			stmts, err := compile(plan, uuid.New(), nil, delinquentSet{})
+			if err != nil {
+				t.Fatalf("compile(%s with psp): %v", tc.name, err)
+			}
+			if len(stmts) != 1 {
+				t.Fatalf("compile(%s): got %d stmts, want 1", tc.name, len(stmts))
+			}
+			if !strings.Contains(stmts[0].sql, "COALESCE('psp_' || x.psp_id::text, '')") {
+				t.Errorf("compile(%s) missing psp dim/filter expression:\n%s", tc.name, stmts[0].sql)
+			}
+		})
+	}
+}

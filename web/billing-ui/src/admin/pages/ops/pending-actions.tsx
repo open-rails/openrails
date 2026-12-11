@@ -121,6 +121,25 @@ const money = (amount: string | null, currency: string | null) =>
 const itemKey = (it: Pick<PendingActionItem, "source" | "id">) =>
   `${it.source}:${it.id}`
 
+// approveModalDescription explains whether approved actions run immediately
+// or stay parked, distinguishing a disarmed billing book from read-only writes.
+export function approveModalDescription(
+  controls?: PendingActionControls
+): string {
+  const bookDisarmed = controls?.book_armed === false
+  const readOnlyWrites = controls?.writes === "readonly"
+  if (bookDisarmed && readOnlyWrites) {
+    return "This database is a disarmed copy of the billing book and writes are read-only. Pre-approvals stay parked until the book is armed and writes are raised to limited or full. Discard works now."
+  }
+  if (bookDisarmed) {
+    return "This database is a disarmed copy of the billing book. Pre-approvals stay parked until the book is armed. Discard works now."
+  }
+  if (readOnlyWrites) {
+    return "No outbound PSP write or customer notice sends under readonly writes. Pre-approvals stay parked until writes are raised to limited or full. Discard works now."
+  }
+  return "Every queued outbound write re-checks live provider and billing state before sending and self-cancels if state moved."
+}
+
 export function PendingActionsPage() {
   return usePendingActions() ? <PendingActionsView /> : null
 }
@@ -143,9 +162,10 @@ function PendingActionsView() {
         </h1>
         <p className="text-sm text-muted-foreground">
           Queued outbound PSP writes (charges, provider cancels and deletes,
-          refunds) and held customer notices waiting on writes posture,
-          destructive_armed, or manual approval. Verified local state updates
-          apply automatically; future-day dunning lives under{" "}
+          refunds) and held customer notices waiting on writes posture, approval
+          required for cancels, deletes, and refunds, or manual review. Verified
+          local state updates apply automatically; future-day dunning lives
+          under{" "}
           {canReadSupport ? (
             <Link className="underline" to="/subscriptions/dunning">
               Subscriptions › Dunning
@@ -379,8 +399,6 @@ function PendingActionsSection({
   }
 
   const submitting = approveMutation.isPending || discardMutation.isPending
-  const readOnly =
-    pending?.controls.writes === "readonly" || !pending?.controls.book_armed
   const modalSelectionEmpty =
     (modal === "approve" && approvableSelected.length === 0) ||
     (modal === "discard" && discardableSelected.length === 0)
@@ -627,9 +645,7 @@ function PendingActionsSection({
             </DialogTitle>
             <DialogDescription>
               {modal === "approve"
-                ? readOnly
-                  ? "No outbound PSP write or customer notice sends under readonly writes. Pre-approvals stay parked until writes are raised to limited or full. Discard works now."
-                  : "Every queued outbound write re-checks live provider and billing state before sending and self-cancels if state moved."
+                ? approveModalDescription(pending?.controls)
                 : "Discarding permanently cancels unsent queued writes or held customer notices and prevents them from re-queuing."}
             </DialogDescription>
           </DialogHeader>

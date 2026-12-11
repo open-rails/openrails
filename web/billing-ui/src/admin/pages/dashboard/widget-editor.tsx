@@ -36,8 +36,14 @@ import {
 } from "#orba/lib/api/metrics"
 
 import { cn } from "#orba/lib/utils"
-import { ownRange } from "./lib"
-import { draftOf, QueryBuilder, queryOf, type Draft } from "./query-builder"
+import { indexColumns, ownRange, undatedPSPs } from "./lib"
+import {
+  draftOf,
+  isCohortMeasure,
+  QueryBuilder,
+  queryOf,
+  type Draft,
+} from "./query-builder"
 import { awaitsProducts, productsInView } from "./products"
 import {
   DEFAULT_FORECAST_HORIZON,
@@ -47,13 +53,13 @@ import {
   widgetQuery,
   type DashboardView,
 } from "./range"
-import type { Registry } from "./registry"
+import { measureLabel, type Registry } from "./registry"
 import { WidgetVizView } from "./widget-viz"
 
 export const VIZ_LABELS: Record<WidgetViz, string> = {
-  kpi: "KPI tile (value, change, sparkline)",
-  forecast: "Forecast (a figure and the measures that reach it)",
-  breakdown: "Breakdown (a count and its parts)",
+  kpi: "KPI tile",
+  forecast: "Forecast",
+  breakdown: "Breakdown",
   stat: "Single number",
   line: "Line chart",
   area: "Area chart",
@@ -61,8 +67,8 @@ export const VIZ_LABELS: Record<WidgetViz, string> = {
   donut: "Donut chart",
   table: "Table",
   cohort: "Cohort heatmap",
-  matrix: "Matrix (a measure by two dimensions)",
-  funnel: "Funnel (a count by ordered steps)",
+  matrix: "Matrix",
+  funnel: "Funnel",
   heading: "Section heading",
   programs: "Dispute programs",
 }
@@ -72,9 +78,75 @@ export const VIZ_LABELS: Record<WidgetViz, string> = {
 // breakdown take no time grouping either.
 const scalar = (viz: WidgetViz) => viz === "kpi" || viz === "stat"
 const untimed = (viz: WidgetViz) =>
-  scalar(viz) || viz === "forecast" || viz === "breakdown"
+  scalar(viz) ||
+  viz === "forecast" ||
+  viz === "breakdown" ||
+  viz === "cohort" ||
+  viz === "matrix" ||
+  viz === "funnel" ||
+  viz === "donut"
 const series = (viz: WidgetViz) =>
   viz === "line" || viz === "area" || viz === "bar"
+
+// widgetCompatibilityError returns a human explanation when viz and draft
+// cannot be combined meaningfully, or null when compatible.
+export function widgetCompatibilityError(
+  viz: WidgetViz,
+  draft: Draft
+): string | null {
+  if (queryless(viz)) return null
+  const hasCohort = draft.measures.some(
+    (m) => m === "cohort_retention" || m === "cohort_ltv"
+  )
+  const hasAnyUntimed = draft.measures.some(isCohortMeasure)
+  const hasForecast = draft.measures.some(
+    (m) => m === "expected_renewal_revenue" || m === "expected_new_sales"
+  )
+  if (viz === "cohort") {
+    if (!hasCohort)
+      return "Cohort heatmap requires Retention by cohort or Cohort LTV."
+    if (
+      !draft.dims.includes("cohort") ||
+      !draft.dims.includes("months_since_start")
+    )
+      return "Cohort heatmap requires splitting by Cohort and Months since starting."
+    return null
+  }
+  if (viz === "forecast") {
+    if (!hasForecast)
+      return "Forecast requires Expected renewal revenue or Expected new sales."
+    return null
+  }
+  if (series(viz)) {
+    if (hasAnyUntimed)
+      return "Cohort measures cannot be charted over time. Switch Chart type to Cohort heatmap or Table."
+    if (!draft.time)
+      return "Time-series charts require Over time to be turned on."
+    return null
+  }
+  if (viz === "matrix") {
+    if (draft.time) return "Matrix requires Over time to be turned off."
+    if (draft.dims.length < 2)
+      return "Matrix requires splitting by two dimensions."
+    return null
+  }
+  if (viz === "funnel") {
+    if (draft.time) return "Funnel requires Over time to be turned off."
+    if (draft.dims.length < 1)
+      return "Funnel requires splitting by a dimension."
+    return null
+  }
+  if (viz === "donut") {
+    if (draft.time) return "Donut chart requires Over time to be turned off."
+    if (draft.dims.length < 1)
+      return "Donut chart requires splitting by a dimension."
+    return null
+  }
+  if (scalar(viz) && hasAnyUntimed) {
+    return "Cohort measures need a Cohort heatmap or Table."
+  }
+  return null
+}
 
 export type WidgetDraft = Pick<
   Widget,
@@ -104,6 +176,7 @@ export function WidgetEditor({
   // A queryless widget (a heading, the dispute programs) has a title only.
   const heading = queryless(initial.viz)
   const [title, setTitle] = React.useState(initial.title)
+  const [titleTouched, setTitleTouched] = React.useState(!added)
   const [fixedRange, setFixedRange] = React.useState(
     initial.fixed_range ?? false
   )
@@ -111,10 +184,31 @@ export function WidgetEditor({
   const [draft, setDraft] = React.useState<Draft>(() => draftOf(initial.query))
   const changeViz = (next: WidgetViz) => {
     setViz(next)
-    // Tiles are one figure; charts of a series run over time.
+    // Tiles and non-series charts take no time grouping; series run over time.
     if (untimed(next)) setDraft((d) => ({ ...d, time: false }))
-    if (series(next)) setDraft((d) => ({ ...d, time: true }))
+    if (series(next))
+      setDraft((d) =>
+        d.measures.some(isCohortMeasure) ? d : { ...d, time: true }
+      )
   }
+  const changeDraft = (next: Draft) => {
+    const firstChanged = next.measures[0] !== draft.measures[0]
+    if (!titleTouched && added && firstChanged && next.measures[0]) {
+      setTitle(measureLabel(next.measures[0]))
+    }
+    const nextIsCohort = next.measures.some(
+      (m) => m === "cohort_retention" || m === "cohort_ltv"
+    )
+    if (nextIsCohort && viz !== "cohort" && viz !== "table") {
+      setViz("cohort")
+    } else if (!nextIsCohort && viz === "cohort") {
+      setViz("line")
+      setDraft({ ...next, time: true })
+      return
+    }
+    setDraft(next)
+  }
+  const compatError = heading ? null : widgetCompatibilityError(viz, draft)
   // A saved query without a comparison reads back as "". Forecast widgets never
   // attach a historical prior-period comparison and default to a forward range.
   const forecast = isForecastWidget({
@@ -151,17 +245,33 @@ export function WidgetEditor({
     refetch: refreshPreview,
   } = useQuery({
     ...adminQueries.widgetMetrics(shown),
-    enabled: !heading && !waiting,
+    enabled: !heading && !waiting && compatError === null,
   })
   const spark = useQuery({
     ...adminQueries.widgetMetrics(sparkQuery(shown)),
-    enabled: !heading && !waiting && viz === "kpi",
+    enabled: !heading && !waiting && compatError === null && viz === "kpi",
   })
-  const previewError = previewQueryError
-    ? previewQueryError instanceof ApiError
-      ? previewQueryError.message
-      : "query failed"
-    : null
+  const previewError =
+    compatError ??
+    (previewQueryError
+      ? previewQueryError instanceof ApiError
+        ? previewQueryError.message
+        : "query failed"
+      : null)
+  const previewHeld = React.useMemo(() => {
+    if (!preview) return false
+    const idx = indexColumns(preview.columns)
+    if (idx.measures.length === 0) return false
+    const allNull =
+      preview.rows.length > 0 &&
+      preview.rows.every((r) => idx.measures.every((m) => r[m.index] === null))
+    return (
+      allNull ||
+      (preview.rows.length === 0 &&
+        undatedPSPs(preview).length > 0 &&
+        !preview.known_through)
+    )
+  }, [preview])
 
   return (
     <Dialog open onOpenChange={onOpenChange}>
@@ -178,13 +288,16 @@ export function WidgetEditor({
           </DialogDescription>
         </DialogHeader>
         <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
-          <div className="grid gap-2 sm:grid-cols-[1fr_16rem]">
+          <div className="grid gap-2 sm:grid-cols-[1fr_14rem]">
             <div className="flex flex-col gap-1.5">
               <Label htmlFor={adminId("widget-title")}>Title</Label>
               <Input
                 id={adminId("widget-title")}
                 value={title}
-                onChange={(e) => setTitle(e.target.value)}
+                onChange={(e) => {
+                  setTitleTouched(true)
+                  setTitle(e.target.value)
+                }}
                 placeholder="Widget title"
               />
             </div>
@@ -199,10 +312,13 @@ export function WidgetEditor({
                   value={viz}
                   onValueChange={(v) => v && changeViz(v as WidgetViz)}
                 >
-                  <SelectTrigger id={adminId("widget-viz")} className="w-full">
+                  <SelectTrigger
+                    id={adminId("widget-viz")}
+                    className="w-full [&_[data-slot=select-value]]:truncate"
+                  >
                     <SelectValue />
                   </SelectTrigger>
-                  <SelectContent>
+                  <SelectContent className="w-auto min-w-(--anchor-width)">
                     {CHART_VIZ.map((v) => (
                       <SelectItem key={v} value={v}>
                         {VIZ_LABELS[v]}
@@ -217,7 +333,7 @@ export function WidgetEditor({
             <>
               <QueryBuilder
                 draft={draft}
-                onChange={setDraft}
+                onChange={changeDraft}
                 registry={registry}
                 range={shown.range}
                 products={view.offered}
@@ -266,13 +382,18 @@ export function WidgetEditor({
                     Refresh
                   </Button>
                 </div>
-                <div className="min-h-0 flex-1">
+                <div className="h-56 w-full">
                   {previewError ? (
                     <p
-                      className="text-xs whitespace-pre-wrap text-destructive"
+                      className="flex h-full items-center justify-center text-center text-xs whitespace-pre-wrap text-destructive"
                       role="alert"
                     >
                       {previewError}
+                    </p>
+                  ) : previewHeld ? (
+                    <p className="flex h-full items-center justify-center text-center text-xs text-muted-foreground">
+                      Preview held while provider history catches up. Filter to
+                      a synced PSP or save to view once caught up.
                     </p>
                   ) : preview ? (
                     <WidgetVizView
@@ -285,7 +406,7 @@ export function WidgetEditor({
                     />
                   ) : (
                     <p className="flex h-full items-center justify-center text-xs text-muted-foreground">
-                      {previewing ? "Running…" : "No preview yet"}
+                      {previewing || waiting ? "Loading preview…" : "No preview yet"}
                     </p>
                   )}
                 </div>
@@ -307,7 +428,10 @@ export function WidgetEditor({
               })
               onOpenChange(false)
             }}
-            disabled={!title.trim() || (!heading && previewError !== null)}
+            disabled={
+              !title.trim() ||
+              (!heading && (compatError !== null || previewError !== null))
+            }
           >
             {added ? "Add widget" : "Save changes"}
           </Button>

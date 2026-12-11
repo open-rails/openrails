@@ -28,7 +28,6 @@ import { DIALOG_FORM } from "#orba/lib/dialog-width"
 import { useAdminUI } from "#orba/ui-context"
 import type { Incident, IncidentActionDone, IncidentItem } from "#orck/wire"
 
-import { Body } from "./evidence-body"
 import {
   actionDoes,
   actionGrant,
@@ -39,6 +38,7 @@ import {
   type ActionGrant,
 } from "./model"
 import {
+  actionConfirmSummaryBullets,
   aggregateBlastRadius,
   extractFactsFromBody,
   formatBigIntTotals,
@@ -144,6 +144,10 @@ export function AskedDialog({
   const singleFacts = actionRecordBody
     ? extractFactsFromBody(actionRecordBody)
     : null
+  const singleSummaryBullets =
+    actionRecordBody && singleFacts
+      ? actionConfirmSummaryBullets(singleFacts, actionRecordBody)
+      : []
   const singleRefund = singleFacts ? formatBlastRefundAmount(singleFacts) : null
   const bulkBlast =
     bulkItems.length > 0
@@ -333,13 +337,29 @@ export function AskedDialog({
               {count === 1 ? " operation." : " operations."}
             </p>
           )}
-          {actionRecordBody && (
-            <div
-              className="max-h-64 overflow-y-auto rounded-md border p-2"
+          {singleSummaryBullets.length > 0 && (
+            <ul
+              className="grid gap-1 rounded-md border bg-muted/20 px-3 py-2 text-xs"
               data-testid="action-record"
             >
-              <Body value={actionRecordBody} />
-            </div>
+              {singleSummaryBullets.map((bullet) => (
+                <li
+                  key={`${bullet.label}:${bullet.value}`}
+                  className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5"
+                >
+                  <span className="text-muted-foreground">{bullet.label}</span>
+                  <span
+                    className={
+                      bullet.mono
+                        ? "font-mono font-medium [overflow-wrap:anywhere]"
+                        : "font-medium [overflow-wrap:anywhere]"
+                    }
+                  >
+                    {bullet.value}
+                  </span>
+                </li>
+              ))}
+            </ul>
           )}
           {provider && controls?.writes === "readonly" && (
             <p className="font-medium" data-testid="writes-note">

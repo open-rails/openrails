@@ -422,8 +422,8 @@ export function KpiViz({
   return (
     <div className="flex h-full flex-col justify-between gap-1">
       <Headline
-        value={value}
-        tone={tone}
+        value={unmonitored ? "—" : value}
+        tone={unmonitored ? undefined : tone}
         more={!lines ? result.rows.length - 1 : 0}
       />
       {change !== null && !unmonitored ? (

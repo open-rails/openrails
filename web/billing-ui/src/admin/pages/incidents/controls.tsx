@@ -29,7 +29,13 @@ import {
 // their cause (an unmapped price is mapped in the catalog). A hold lifts when
 // its cause clears, but for a breaker trip or an erasure hold, which a person
 // resolves.
-export function IncidentControls({ incident: f }: { incident: Incident }) {
+export function IncidentControls({
+  incident: f,
+  hideDismiss = false,
+}: {
+  incident: Incident
+  hideDismiss?: boolean
+}) {
   const { adminMutations, toast, toastApiError } = useAdminServices()
   const queryClient = useQueryClient()
   const canUpdate = useIncidentUpdates(f)
@@ -58,7 +64,8 @@ export function IncidentControls({ incident: f }: { incident: Incident }) {
   const held = holdActions(f).filter(may)
   const hold = Boolean(f.hold) && !personReset(f)
   const resolvable = canUpdate && !kept(f) && !hold && f.status !== "resolved"
-  const dismissible = canUpdate && open && !kept(f) && !f.hold
+  const dismissible =
+    canUpdate && open && !kept(f) && !f.hold && !hideDismiss
 
   return (
     <div

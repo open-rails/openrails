@@ -24,7 +24,12 @@ export function OutboundIPsSection({
   const locks = state.locks ?? {}
   const locked = Boolean(locks.outbound_ips)
   const anyMutationBusy = busySection !== null
-  const configuredCount = state.effective.outbound_ips?.length ?? 0
+  const currentIPs = state.effective.outbound_ips ?? []
+  const configuredCount = currentIPs.length
+  const nextIPs = parseOutboundIPsInput(drafts.outboundIPs)
+  const isDirty =
+    nextIPs.length !== currentIPs.length ||
+    nextIPs.some((ip, i) => ip !== currentIPs[i])
 
   const handleSave = async (event: FormEvent) => {
     event.preventDefault()
@@ -93,7 +98,7 @@ export function OutboundIPsSection({
         />
         <SectionSaveAction
           testId="save-outbound-ips-btn"
-          disabled={!canEdit || locked || anyMutationBusy}
+          disabled={!canEdit || locked || anyMutationBusy || !isDirty}
           saving={busySection === "outbound_ips"}
           label="Save outbound IPs"
         />

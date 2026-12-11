@@ -1,0 +1,163 @@
+import assert from "node:assert/strict"
+import path from "node:path"
+import { after, before, describe, it } from "node:test"
+import { createServer } from "vite"
+
+const root = path.resolve(import.meta.dirname, "../../../..")
+
+let ssr
+let healthModel
+let dashLib
+
+before(async () => {
+  ssr = await createServer({
+    root,
+    configFile: path.join(root, "vite.config.ts"),
+    logLevel: "silent",
+    server: { middlewareMode: true },
+    appType: "custom",
+  })
+  healthModel = await ssr.ssrLoadModule("/src/admin/pages/payments/health-model.ts")
+  dashLib = await ssr.ssrLoadModule("/src/admin/pages/dashboard/lib.ts")
+})
+
+after(async () => {
+  await ssr?.close()
+})
+
+describe("Payment Health model fixes", () => {
+  it("passes psp filter to buyers (outcomes) and card_testers queries", () => {
+    const scope = { owner: "", psp: { id: "psp_mobius" }, last: "30d" }
+    const risk = healthModel.riskQueries(scope)
+    assert.deepEqual(risk.cardTesters.filters, { psp: ["psp_mobius"] })
+
+    const friction = healthModel.checkoutFrictionQueries(scope)
+    assert.deepEqual(friction.outcomes.filters, { psp: ["psp_mobius"] })
+    assert.deepEqual(friction.failuresByCause.filters, { psp: ["psp_mobius"] })
+  })
+
+  it("never coerces freshness-nulled counts to 0 in reasons, checks, or checkout outcomes", () => {
+    const undatedFreshness = [
+      {
+        psp_id: "psp_ccbill",
+        key: "ccbill",
+        rail: "ccbill",
+        current: false,
+        has_data: true,
+        known_through: null,
+        source: "none",
+        cause: "not_configured",
+        severity: "info",
+        awaiting: [],
+      },
+    ]
+
+    // 1. Decline reasons: 25+ codes all nulled by freshness -> returns [] and isResultHeld=true.
+    const reasonsRes = {
+      range: { from: "2026-11-11T00:00:00Z", to: "2026-12-11T00:00:00Z" },
+      known_through: null,
+      freshness: undatedFreshness,
+      columns: [
+        { name: "decline_cause", kind: "dimension" },
+        { name: "reason", kind: "dimension" },
+        { name: "response_code", kind: "dimension" },
+        { name: "attempts", kind: "measure", unit: "count" },
+      ],
+      rows: [
+        ["issuer", "do_not_honor", "200", null],
+        ["customer", "insufficient_funds", "201", null],
+      ],
+      compare_rows: [
+        ["issuer", "do_not_honor", "200", null],
+        ["customer", "insufficient_funds", "201", null],
+      ],
+    }
+    assert.equal(healthModel.isResultHeld(reasonsRes), true)
+    assert.deepEqual(healthModel.reasonGroups(reasonsRes), [])
+
+    // 2. AVS/CVV checks: nulled rows -> returns [] and isResultHeld=true.
+    const checksRes = {
+      range: { from: "2026-11-11T00:00:00Z", to: "2026-12-11T00:00:00Z" },
+      known_through: null,
+      freshness: undatedFreshness,
+      columns: [
+        { name: "avs_result", kind: "dimension" },
+        { name: "outcome", kind: "dimension" },
+        { name: "attempts", kind: "measure", unit: "count" },
+      ],
+      rows: [
+        ["Y", "approved", null],
+        ["N", "declined", null],
+      ],
+    }
+    assert.equal(healthModel.isResultHeld(checksRes, "attempts"), true)
+    assert.deepEqual(healthModel.checkRows(checksRes), [])
+
+    // 3. Checkout outcomes: nulled buyers -> held=true, total=null (never 0).
+    const buyersRes = {
+      range: { from: "2026-11-11T00:00:00Z", to: "2026-12-11T00:00:00Z" },
+      known_through: null,
+      freshness: undatedFreshness,
+      columns: [
+        { name: "checkout_outcome", kind: "dimension" },
+        { name: "buyers", kind: "measure", unit: "count" },
+      ],
+      rows: [
+        ["paid_first_try", null],
+        ["lost", null],
+      ],
+    }
+    const summary = healthModel.checkoutOutcomeSummary(buyersRes)
+    assert.equal(summary.held, true)
+    assert.equal(summary.total, null)
+    assert.deepEqual(summary.rows, [])
+
+    // 4. Compare rows null -> ReasonRow.previous stays null (not coerced to 0).
+    const knownWithNullCompare = {
+      ...reasonsRes,
+      known_through: "2026-12-10T00:00:00Z",
+      rows: [["issuer", "do_not_honor", "200", 12]],
+      compare_rows: [["issuer", "do_not_honor", "200", null]],
+    }
+    const groups = healthModel.reasonGroups(knownWithNullCompare)
+    assert.equal(groups.length, 1)
+    assert.equal(groups[0].rows[0].count, 12)
+    assert.equal(groups[0].rows[0].previous, null)
+  })
+
+  it("links Missed rebills to failed rebills rather than all rebills", () => {
+    const scope = { owner: "", psp: { id: "psp_mobius" }, last: "30d" }
+    const url = healthModel.listURL(
+      "cycles",
+      { first_outcome: ["missed"] },
+      scope,
+      { from: "2026-11-11T00:00:00Z", to: "2026-12-11T00:00:00Z" }
+    )
+    const params = new URL(url, "https://example.test").searchParams
+    assert.equal(params.get("kind"), "rebill")
+    assert.equal(params.get("tab"), "failed")
+    assert.equal(params.get("outcome"), "declined,refused,error")
+    assert.equal(params.get("psp_id"), "psp_mobius")
+  })
+
+  it("humanizes snake_case decline codes and owner legend labels", () => {
+    assert.equal(
+      healthModel.humanizeCode("insufficient_funds"),
+      "Insufficient funds"
+    )
+    assert.equal(healthModel.humanizeCode("do_not_honor"), "Do not honor")
+    assert.equal(healthModel.humanizeCode("cvv_mismatch"), "CVV mismatch")
+    assert.equal(healthModel.humanizeCode("Y"), "Y")
+    assert.equal(healthModel.declineCauseLabel("issuer"), "Issuer")
+    assert.equal(
+      healthModel.declineCauseLabel("processing"),
+      "Processing error"
+    )
+
+    // Owner legend labels in dashboard/lib.ts
+    assert.equal(dashLib.dimValueLabel("owner", "nmi_schedule"), "NMI-owned")
+    assert.equal(dashLib.dimValueLabel("owner", "engine"), "OpenRails-owned")
+    assert.equal(dashLib.dimValueLabel("owner", "provider"), "Provider-owned")
+    assert.equal(dashLib.dimValueLabel("owner", "none"), "No subscription")
+  })
+})

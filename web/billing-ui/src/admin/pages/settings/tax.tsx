@@ -136,6 +136,7 @@ function TaxSettingsView() {
 
   return (
     <div className="grid gap-6">
+      <h1 className="text-2xl font-semibold tracking-tight">Tax</h1>
       {!canEditConfig && <ReadOnlyNotice />}
 
       {configQuery.error ? (

@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -1244,5 +1245,76 @@ func TestFreshnessCutPreservesFullMonthMTDChurnRate(t *testing.T) {
 		require.NoError(t, err)
 		require.InDelta(t, 0.05, rows[0][1].(float64), 1e-12)
 		require.InDelta(t, wantRaw, rows[1][1].(float64), 1e-12, "in-progress month bucket must stay at raw MTD churn")
+	})
+
+	t.Run("warm resultCache json.Number cut cells still rescale to raw MTD churn", func(t *testing.T) {
+		var cachedSvc Service
+		cachedSvc.Cache(nil, func() time.Time { return now }, nil, nil)
+		plan, verr := ValidateAt(&Query{
+			Measures: []string{"subscriber_churn_rate"},
+			Filters:  map[string][]string{"currency": {"USD"}},
+			Range:    &QueryRange{From: "2026-12-01", To: "2026-12-31"},
+		}, now)
+		require.Nil(t, verr)
+
+		res := &Result{
+			Columns: columns(plan),
+			Rows:    [][]any{{wantRaw}},
+		}
+		out, err := cachedSvc.lastKnownWith(t.Context(), plan, k, res, func(ctx context.Context, cutPlan *Plan) (*Result, error) {
+			g := map[string]*group{
+				groupKey(time.Time{}, nil): {
+					vals: map[string]leaf{
+						"churned_subscribers":         {n: churned},
+						"subscribers_at_period_start": {n: opening},
+					},
+				},
+			}
+			rows, err := assemble(cutPlan, g, currency.Registry{})
+			require.NoError(t, err)
+			cachedSvc.cache.put(ctx, "cut-key", &Result{Columns: columns(cutPlan), Rows: rows})
+			cached, ok := cachedSvc.cache.get(ctx, "cut-key")
+			require.True(t, ok)
+			// Verify cache.get decoded the ratio cell as json.Number.
+			_, isNum := cached.Rows[0][0].(json.Number)
+			require.True(t, isNum, "expected json.Number from resultCache.get, got %T", cached.Rows[0][0])
+			return cached, nil
+		})
+		require.NoError(t, err)
+		require.Len(t, out.Rows, 1)
+		require.InDelta(t, wantRaw, out.Rows[0][0].(float64), 1e-12, "warm-cache json.Number must still rescale to raw MTD churn")
+	})
+
+	t.Run("buyers and card_testers filtered to current PSP are not held back by undated PSP", func(t *testing.T) {
+		mobiusID := billing.PSPID(uuid.New())
+		ccbillID := billing.PSPID(uuid.New())
+		mobius := billing.PSPKnownThrough{
+			PSPID: mobiusID, Key: "mobius", Rail: billing.RailNMI,
+			PSPFreshness: billing.PSPFreshness{Current: true, KnownThrough: &now, Source: billing.KnownThroughNow, HasData: true},
+		}
+		ccbill := billing.PSPKnownThrough{
+			PSPID: ccbillID, Key: "ccbill", Rail: billing.RailCCBill,
+			PSPFreshness: billing.PSPFreshness{Current: false, KnownThrough: nil, Source: billing.KnownThroughNone, Cause: billing.PSPNotConfigured, HasData: true},
+		}
+		km := &known{
+			list: []billing.PSPKnownThrough{mobius, ccbill},
+			held: []billing.PSPKnownThrough{ccbill},
+		}
+		for _, measure := range []string{"buyers", "checkout_loss_rate", "card_testers"} {
+			plan, verr := ValidateAt(&Query{
+				Measures: []string{measure},
+				Filters:  map[string][]string{"psp": {mobiusID.String()}},
+				Range:    &QueryRange{Last: "30d"},
+			}, now)
+			require.Nil(t, verr, measure)
+			res := &Result{Columns: columns(plan), Rows: [][]any{{int64(42)}}}
+			out, err := svc.lastKnownWith(t.Context(), plan, km, res, func(context.Context, *Plan) (*Result, error) {
+				t.Fatalf("%s filtered to current PSP must not cut", measure)
+				return nil, nil
+			})
+			require.NoError(t, err)
+			require.Equal(t, int64(42), out.Rows[0][0], "%s must not be nulled by undated ccbill", measure)
+			require.Nil(t, km.knownThrough(plan))
+		}
 	})
 }

@@ -674,10 +674,102 @@ func (q *Queries) LinkRefundedPayment(ctx context.Context, arg LinkRefundedPayme
 	return result.RowsAffected(), nil
 }
 
+const listLatestApprovedActivityByPaymentMethodIDs = `-- name: ListLatestApprovedActivityByPaymentMethodIDs :many
+WITH method_ids AS (
+    SELECT unnest($1::uuid[]) AS payment_method_id
+),
+method_subs AS (
+    SELECT pm.id AS payment_method_id, s.id AS subscription_id
+    FROM billing.payment_methods pm
+    JOIN method_ids m ON m.payment_method_id = pm.id
+    JOIN billing.subscriptions s
+      ON s.merchant_id = pm.merchant_id
+     AND s.customer_id = pm.customer_id
+     AND s.deleted_at IS NULL
+    LEFT JOIN billing.customers cu
+      ON cu.merchant_id = s.merchant_id
+     AND cu.id = s.customer_id
+     AND s.collection_policy = 'engine'
+     AND s.payment_method_id IS NULL
+     AND s.card_subscription
+    WHERE pm.merchant_id = $2::uuid
+      AND COALESCE(s.payment_method_id, cu.default_payment_method_id) = pm.id
+),
+activity AS (
+    SELECT p.payment_method_id AS payment_method_id, p.occurred_at AS at
+    FROM billing.payments p
+    JOIN method_ids m ON m.payment_method_id = p.payment_method_id
+    WHERE p.merchant_id = $2::uuid
+      AND p.deleted_at IS NULL
+      AND p.amount > 0
+      AND p.reversal_kind IS NULL
+    UNION ALL
+    SELECT ms.payment_method_id, p.occurred_at AS at
+    FROM method_subs ms
+    JOIN billing.payments p
+      ON p.merchant_id = $2::uuid
+     AND p.subscription_id = ms.subscription_id
+     AND p.deleted_at IS NULL
+     AND p.amount > 0
+     AND p.reversal_kind IS NULL
+    UNION ALL
+    SELECT pa.payment_method_id AS payment_method_id, pa.attempted_at AS at
+    FROM billing.payment_attempts pa
+    JOIN method_ids m ON m.payment_method_id = pa.payment_method_id
+    WHERE pa.merchant_id = $2::uuid
+      AND pa.outcome = 'approved'
+      AND pa.kind <> 'verify'
+    UNION ALL
+    SELECT ms.payment_method_id, pa.attempted_at AS at
+    FROM method_subs ms
+    JOIN billing.payment_attempts pa
+      ON pa.merchant_id = $2::uuid
+     AND pa.subscription_id = ms.subscription_id
+     AND pa.outcome = 'approved'
+     AND pa.kind <> 'verify'
+)
+SELECT payment_method_id::uuid AS payment_method_id, max(at)::timestamptz AS latest_at
+FROM activity
+GROUP BY payment_method_id
+`
+
+type ListLatestApprovedActivityByPaymentMethodIDsParams struct {
+	Ids        []uuid.UUID
+	MerchantID uuid.UUID
+}
+
+type ListLatestApprovedActivityByPaymentMethodIDsRow struct {
+	PaymentMethodID uuid.UUID
+	LatestAt        time.Time
+}
+
+// Latest settled positive payment or approved non-verify charge attempt for
+// each payment method (directly or via a live subscription paid by it), used
+// to detect network auto-updated cards still actively billing past stored expiry.
+func (q *Queries) ListLatestApprovedActivityByPaymentMethodIDs(ctx context.Context, arg ListLatestApprovedActivityByPaymentMethodIDsParams) ([]ListLatestApprovedActivityByPaymentMethodIDsRow, error) {
+	rows, err := q.db.Query(ctx, listLatestApprovedActivityByPaymentMethodIDs, arg.Ids, arg.MerchantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListLatestApprovedActivityByPaymentMethodIDsRow
+	for rows.Next() {
+		var i ListLatestApprovedActivityByPaymentMethodIDsRow
+		if err := rows.Scan(&i.PaymentMethodID, &i.LatestAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPaymentsByIDs = `-- name: ListPaymentsByIDs :many
 SELECT id, channel, rail, transaction_id, amount, currency, status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, reversal_kind, token_type, deleted_at, invoice_id, checkout_session_id, refund_reason, payment_method_id, receivable_change, receivable_change_at, recovery_held, tax_reversed_amount, external_tax_reversal_id FROM billing.payments
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[]) AND deleted_at IS NULL
-ORDER BY created_at DESC, id DESC
+ORDER BY COALESCE(occurred_at, created_at) DESC, id DESC
 `
 
 type ListPaymentsByIDsParams struct {
@@ -756,8 +848,8 @@ WHERE p.merchant_id = $1::uuid
               WHERE r.merchant_id = p.merchant_id AND r.refunded_payment_id = p.id AND r.status = 'succeeded' AND r.deleted_at IS NULL)
       END)
   AND ($9::timestamptz IS NULL
-       OR (p.created_at, p.id) < ($9::timestamptz, $10::uuid))
-ORDER BY p.created_at DESC, p.id DESC
+       OR (COALESCE(p.occurred_at, p.created_at), p.id) < ($9::timestamptz, $10::uuid))
+ORDER BY COALESCE(p.occurred_at, p.created_at) DESC, p.id DESC
 LIMIT $11::int
 `
 
@@ -775,8 +867,9 @@ type ListPaymentsPageParams struct {
 	RowLimit       int32
 }
 
-// One page of payments, newest first, after a (created_at, id) cursor; every
-// filter is optional. kind is charge, refund, chargeback or dispute_reversal.
+// One page of payments, newest first by when the payment occurred (falling back
+// to created_at), after an (occurred_at, id) cursor; every filter is optional.
+// kind is charge, refund, chargeback or dispute_reversal.
 func (q *Queries) ListPaymentsPage(ctx context.Context, arg ListPaymentsPageParams) ([]BillingPayment, error) {
 	rows, err := q.db.Query(ctx, listPaymentsPage,
 		arg.MerchantID,

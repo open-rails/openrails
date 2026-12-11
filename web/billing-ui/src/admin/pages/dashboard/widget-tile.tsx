@@ -52,6 +52,7 @@ import {
   GROUP_DIM,
   churnSplitQuery,
   deepLinkFor,
+  donutSlices,
   filteredCurrency,
   formatMeasure,
   indexColumns,
@@ -104,8 +105,28 @@ interface TileProps {
   // onEmptyMatrix reports whether a matrix widget loaded zero rows so the
   // dashboard can collapse it into a compact 1-line bar.
   onEmptyMatrix?: (id: string, empty: boolean) => void
+  // onSingleSliceDonut reports whether a donut widget loaded <= 1 non-zero
+  // slice so single-product default dashboards can hide redundant 1-slice pies.
+  onSingleSliceDonut?: (id: string, single: boolean) => void
   onEdit: () => void
   onDelete: () => void
+}
+
+// displayWidgetTitle drops the redundant " · <Product>" suffix on the default
+// Members KPI tile when the merchant only has a single product.
+export function displayWidgetTitle(
+  widget: Pick<Widget, "id" | "title">,
+  offered?: { id: string }[]
+): string {
+  if (
+    widget.id.startsWith("kpi-members:") &&
+    offered !== undefined &&
+    offered.length <= 1 &&
+    widget.title.startsWith("Members · ")
+  ) {
+    return "Members"
+  }
+  return widget.title
 }
 
 export function WidgetTile(props: TileProps) {
@@ -119,12 +140,14 @@ export function WidgetTile(props: TileProps) {
 function ProgramsTile({
   widget,
   view,
+  psp: toolbarPSP,
   empty = false,
   editable = true,
   onEdit,
   onDelete,
 }: TileProps) {
   const dates = "from" in view.range ? view.range : view.dates
+  const psp = toolbarPSP ?? view.psp
   return (
     <Card
       className="group/tile @container/tile relative h-full gap-2"
@@ -169,7 +192,7 @@ function ProgramsTile({
           {empty ? (
             <div className="text-2xl font-semibold tabular-nums">—</div>
           ) : dates ? (
-            <ProgramsView at={`${dates.to}T00:00:00Z`} />
+            <ProgramsView at={`${dates.to}T00:00:00Z`} pspId={psp} />
           ) : (
             <Skeleton className="h-6 w-2/3" />
           )}
@@ -228,6 +251,7 @@ function QueryTile({
   page,
   editable = true,
   onEmptyMatrix,
+  onSingleSliceDonut,
   onEdit,
   onDelete,
 }: TileProps) {
@@ -238,6 +262,8 @@ function QueryTile({
   // neither filter nor group by it.
   const psp = toolbarPSP ?? view.psp
   const narrowable = pspNarrowable(widget.query, registry.dims)
+  const pspIgnored = Boolean(psp) && registry.loaded && !narrowable
+  const shownTitle = displayWidgetTitle(widget, view.offered)
   const narrowed = (q: QueryMetricsParams) =>
     narrowable && psp && pspNarrowable(q, registry.dims)
       ? { ...q, filters: { ...q.filters, psp: [psp] } }
@@ -258,7 +284,7 @@ function QueryTile({
   const utcDays = widget.query.measures.some(
     (m) => registry.measure(m)?.utc_days
   )
-  const title = utcDays ? `${widget.title} (Days are UTC dates.)` : widget.title
+  const title = utcDays ? `${shownTitle} (Days are UTC dates.)` : shownTitle
   const {
     data,
     isPending: loading,
@@ -474,6 +500,16 @@ function QueryTile({
       onEmptyMatrix?.(widget.id, isEmptyMatrix)
     }
   }, [widget.viz, widget.id, isEmptyMatrix, onEmptyMatrix])
+  const isSingleSliceDonut = React.useMemo(() => {
+    if (widget.viz !== "donut" || empty || loading || error || !data)
+      return false
+    return donutSlices(data, filteredCurrency(query)).length <= 1
+  }, [widget.viz, empty, loading, error, data, query])
+  React.useEffect(() => {
+    if (widget.viz === "donut") {
+      onSingleSliceDonut?.(widget.id, isSingleSliceDonut)
+    }
+  }, [widget.viz, widget.id, isSingleSliceDonut, onSingleSliceDonut])
 
   if (isEmptyMatrix) {
     return (
@@ -485,8 +521,17 @@ function QueryTile({
         <CardContent className="flex items-center justify-between gap-3 py-2.5">
           <div className="flex min-w-0 items-center gap-2">
             <span className="truncate text-sm font-medium" title={title}>
-              {widget.title}
+              {shownTitle}
             </span>
+            {pspIgnored ? (
+              <span
+                data-psp-unfiltered="true"
+                title="This metric covers all PSPs and cannot be filtered by provider."
+                className="shrink-0 rounded border px-1.5 py-0.5 text-[0.625rem] font-normal text-muted-foreground"
+              >
+                All PSPs
+              </span>
+            ) : null}
             <InfoButton
               widget={widget}
               data={data}
@@ -531,8 +576,17 @@ function QueryTile({
               )}
               title={title}
             >
-              {widget.title}
+              {shownTitle}
             </span>
+            {pspIgnored ? (
+              <span
+                data-psp-unfiltered="true"
+                title="This metric covers all PSPs and cannot be filtered by provider."
+                className="mt-0.5 shrink-0 rounded border px-1 py-0.25 text-[0.625rem] leading-tight font-normal text-muted-foreground"
+              >
+                All PSPs
+              </span>
+            ) : null}
             {empty ? null : (
               <InfoButton
                 widget={widget}

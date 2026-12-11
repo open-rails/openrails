@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -141,4 +142,56 @@ func TestCohortRollupLast12mAlignsOpeningMonthAndKeepsHistoricalMidMonthFallback
 	_, ok, err = compileCohortRollup(alignCohortPlan(histCut), mid, leaves)
 	require.NoError(t, err)
 	require.False(t, ok, "historical mid-month To < AsOf must fall back to Layer-2")
+}
+
+func TestCohortMRRUsesGrossStartingCohortMRR(t *testing.T) {
+	mid := uuid.New()
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	leaves := measureByName["cohort_retention"].components()
+
+	// Both Layer-2 (compileCohort) and Layer-3 (compileCohortRollup) must use
+	// gross starting MRR (occurred_at = cohort_at), never net end-of-Month-0 MRR.
+	plan, verr := ValidateAt(&Query{
+		Measures: []string{"cohort_retention"},
+		By:       []string{"cohort", "months_since_start", "basis"},
+		Range:    &QueryRange{From: "2026-01-01", To: "2026-11-30"},
+	}, now)
+	require.Nil(t, verr)
+
+	l2, err := compileCohort(plan, mid, leaves)
+	require.NoError(t, err)
+	require.Contains(t, l2.sql, "FILTER (WHERE m.occurred_at = m.cohort_at)")
+	require.Contains(t, l2.sql, "COALESCE(a.start_mrr, 0)::bigint AS mrr_size")
+	require.NotContains(t, l2.sql, "MAX(f.amount) FILTER (WHERE g.n = 0)")
+
+	l3, ok, err := compileCohortRollup(plan, mid, leaves)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Contains(t, l3.sql, "m.occurred_at = m.cohort_at")
+	require.Contains(t, l3.sql, "COALESCE(sm.start_mrr, 0)::bigint AS mrr_size")
+	require.NotContains(t, l3.sql, "MAX(f.amount) FILTER (WHERE g.n = 0)")
+
+	// Per-product cohort_retention with basis=mrr falls back cleanly to Layer-2 for exact parity.
+	prodMRRPlan, verr := ValidateAt(&Query{
+		Measures: []string{"cohort_retention"},
+		By:       []string{"cohort", "months_since_start", "basis", "product_id"},
+		Range:    &QueryRange{From: "2026-01-01", To: "2026-11-30"},
+	}, now)
+	require.Nil(t, verr)
+	_, ok, err = compileCohortRollup(prodMRRPlan, mid, leaves)
+	require.NoError(t, err)
+	require.False(t, ok, "per-product MRR cohort_retention must fall back to Layer-2")
+
+	// Per-product subscribers-only cohort_retention and cohort_members stay on Layer-3.
+	prodSubPlan, verr := ValidateAt(&Query{
+		Measures: []string{"cohort_retention", "cohort_members"},
+		By:       []string{"cohort", "months_since_start", "product_id"},
+		Range:    &QueryRange{From: "2026-01-01", To: "2026-11-30"},
+	}, now)
+	require.Nil(t, verr)
+	subLeaves := append(slices.Clone(leaves), measureByName["cohort_members"])
+	l3Sub, ok, err := compileCohortRollup(prodSubPlan, mid, subLeaves)
+	require.NoError(t, err)
+	require.True(t, ok, "per-product subscribers cohort query should stay on Layer-3")
+	require.Contains(t, l3Sub.sql, "g.sub_size AS m_cohort_members")
 }

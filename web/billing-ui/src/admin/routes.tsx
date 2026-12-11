@@ -109,10 +109,10 @@ const routes = [
     import("./pages/imports").then((m) => m.ImportsPage)
   ),
   page("/data/provider-imports/:id", () =>
-    import("./pages/imports/detail").then((m) => m.ImportDetailPage)
+    import("./pages/imports").then((m) => m.ImportDetailRedirectPage)
   ),
   page("/data/provider-imports/:id/records", () =>
-    import("./pages/imports/records").then((m) => m.ImportRecordsPage)
+    import("./pages/imports").then((m) => m.ImportRecordsRedirectPage)
   ),
   page("/ops/incidents", () =>
     import("./pages/incidents").then((m) => m.IncidentsPage)
@@ -122,6 +122,12 @@ const routes = [
   ),
   page("/ops/pending-actions", () =>
     import("./pages/ops/pending-actions").then((m) => m.PendingActionsPage)
+  ),
+  page("/ops/connections/imports/:id/records", () =>
+    import("./pages/imports/records").then((m) => m.ImportRecordsPage)
+  ),
+  page("/ops/connections/imports/:id", () =>
+    import("./pages/imports/detail").then((m) => m.ImportDetailPage)
   ),
   page("/ops/connections", () =>
     import("./pages/ops/connections").then((m) => m.ConnectionsPage)

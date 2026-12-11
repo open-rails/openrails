@@ -65,7 +65,7 @@ function windowBadge(window: ExpiringCard["window"]) {
         </Badge>
       )
     case "next_60_days":
-      return <Badge variant="secondary">Next 60 days</Badge>
+      return <Badge variant="secondary">Days 31–60</Badge>
   }
 }
 
@@ -115,7 +115,7 @@ function ExpiringSummaryStrip({
           {summary.expiring_soon.count > 0 && (
             <span className="text-xs text-muted-foreground">
               {summary.this_month.count.toLocaleString()} this month ·{" "}
-              {summary.next_60_days.count.toLocaleString()} next 60 days
+              {summary.next_60_days.count.toLocaleString()} days 31–60
             </span>
           )}
         </CardContent>

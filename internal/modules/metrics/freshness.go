@@ -258,6 +258,7 @@ func (s *Service) knownAt(ctx context.Context, plan *Plan) (*known, error) {
 		}
 		for i := range list {
 			list[i].KnownThrough = utcPtr(list[i].KnownThrough)
+			list[i].HistoryKnownFrom = utcPtr(list[i].HistoryKnownFrom)
 		}
 		k.list = list
 		k.testExcluded = excludedTestPSPs(pspRows)
@@ -1271,6 +1272,80 @@ func isMemberMeasure(m *Measure) bool {
 		}
 	}
 	return false
+}
+
+// cohortLTVKnownFrom returns the latest non-nil HistoryKnownFrom across
+// admitted live-money PSPs holding data. Payment history before this instant is
+// incomplete, so cumulative cohort LTV for cohorts starting before it cannot be
+// stated reliably.
+func (k *known) cohortLTVKnownFrom(plan *Plan) *time.Time {
+	if k == nil {
+		return nil
+	}
+	var latest *time.Time
+	for _, f := range k.list {
+		if k.testExcluded[f.PSPID] || !f.HasData || !plan.admits(f) || f.HistoryKnownFrom == nil {
+			continue
+		}
+		if latest == nil || f.HistoryKnownFrom.After(*latest) {
+			t := f.HistoryKnownFrom.UTC()
+			latest = &t
+		}
+	}
+	return latest
+}
+
+// gateCohortLTV nulls cohort_ltv cells for cohorts whose opening month begins
+// before the latest admitted PSP's HistoryKnownFrom while keeping the rows so
+// callers can render them as unknown/gated.
+func (k *known) gateCohortLTV(plan *Plan, res *Result) {
+	if k == nil || plan == nil || res == nil {
+		return
+	}
+	cohortIdx := slices.Index(plan.Dims, "cohort")
+	if cohortIdx < 0 {
+		return
+	}
+	offset := 0
+	if plan.HasTime {
+		offset = 1
+	}
+	var ltvCols []int
+	for i, m := range plan.Measures {
+		if isCohortLTVMeasure(m) {
+			ltvCols = append(ltvCols, offset+len(plan.Dims)+i)
+		}
+	}
+	if len(ltvCols) == 0 {
+		return
+	}
+	from := k.cohortLTVKnownFrom(plan)
+	if from == nil {
+		return
+	}
+	zone := plan.zone()
+	gateRows := func(rows [][]any) {
+		for _, row := range rows {
+			if offset+cohortIdx >= len(row) {
+				continue
+			}
+			label, ok := row[offset+cohortIdx].(string)
+			if !ok {
+				continue
+			}
+			cohortStart, ok := parseCohortStart(label, zone)
+			if !ok || !cohortStart.Before(*from) {
+				continue
+			}
+			for _, c := range ltvCols {
+				if c < len(row) {
+					row[c] = nil
+				}
+			}
+		}
+	}
+	gateRows(res.Rows)
+	gateRows(res.CompareRows)
 }
 
 // pastKnownThrough is SQL true when the row's instant at falls after the

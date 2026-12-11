@@ -9,7 +9,7 @@ import {
   TabsTrigger,
 } from "#orba/components/ui/tabs"
 import { useAdminServices } from "#orba/context"
-import { useCatalogFromFile, useCatalogWrites } from "#orba/lib/capabilities"
+import { useCatalogWrites } from "#orba/lib/capabilities"
 import { toYAML } from "#orba/lib/yaml"
 import { MapPriceDialog } from "#orba/pages/catalog/map-dialog"
 import { useSearchParams } from "#orba/router"
@@ -17,6 +17,7 @@ import type { Application, ApplyProduct } from "#orck/wire"
 
 import { CatalogTree } from "./catalog-tree"
 import { ProductDialog } from "./product-dialog"
+import { CatalogReadOnlyBanner } from "./read-only-banner"
 
 // The catalog is one page shaped like its document: tier groups, their
 // products, each product's prices and under each price its provider. Every
@@ -25,7 +26,6 @@ import { ProductDialog } from "./product-dialog"
 // document itself, read-only.
 export function CatalogPage() {
   const writesAllowed = useCatalogWrites()
-  const fromFile = useCatalogFromFile()
   const [params, setParams] = useSearchParams()
   const view = params.get("view") === "yaml" ? "yaml" : "tree"
   const mapRef = params.get("map")
@@ -57,16 +57,7 @@ export function CatalogPage() {
             </div>
           )}
         </div>
-        {!writesAllowed && (
-          <p
-            className="text-sm text-muted-foreground"
-            data-testid="catalog-read-only"
-          >
-            {fromFile
-              ? "This catalog comes from a file: change the file and apply it. You can still browse products and prices."
-              : "Catalog updates are unavailable. You can still browse products and prices."}
-          </p>
-        )}
+        {!writesAllowed && <CatalogReadOnlyBanner />}
         <TabsContent value="tree">
           <CatalogTree writesAllowed={writesAllowed} />
         </TabsContent>

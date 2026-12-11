@@ -35,6 +35,12 @@ export function RateLimitsSection({
   const shadowed = state.vault_shadowed
   const anyMutationBusy = busySection !== null
   const allLocked = RATE_LIMIT_BUCKETS.every((b) => Boolean(locks[b.lockKey]))
+  const previewPatch = buildRateLimitsPatch(
+    state.effective.rate_limits,
+    drafts.rateLimits,
+    state.locks
+  )
+  const isDirty = Boolean(previewPatch.patch || previewPatch.error)
 
   const handleSave = async (event: FormEvent) => {
     event.preventDefault()
@@ -124,7 +130,7 @@ export function RateLimitsSection({
         />
         <SectionSaveAction
           testId="save-rate-limits-btn"
-          disabled={!canEdit || allLocked || anyMutationBusy}
+          disabled={!canEdit || allLocked || anyMutationBusy || !isDirty}
           saving={busySection === "rate_limits"}
           label="Save rate limits"
         />

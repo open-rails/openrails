@@ -18,7 +18,6 @@ import {
 } from "#orba/components/ui/dialog"
 import { Input } from "#orba/components/ui/input"
 import { useRevisionSafeError } from "#orba/lib/revision"
-import { DIALOG_FORM } from "#orba/lib/dialog-width"
 import { environmentLabel, railName } from "#orba/lib/psp-words"
 import { PSPWebhookSetup, pspWebhookAccount } from "./psp-webhook-setup"
 import {
@@ -222,8 +221,8 @@ export function EditPSPDialog({
           </Button>
         }
       />
-      <DialogContent className={DIALOG_FORM}>
-        <DialogHeader>
+      <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden sm:max-w-xl">
+        <DialogHeader className="shrink-0">
           <DialogTitle>Edit {psp.key}</DialogTitle>
           <DialogDescription>
             {editableCredentialKeys.length > 0
@@ -234,12 +233,13 @@ export function EditPSPDialog({
           </DialogDescription>
         </DialogHeader>
         <form
+          id={adminId(`edit-psp-${psp.id}-form`)}
           onSubmit={(event) => {
             event.preventDefault()
             event.stopPropagation()
             void form.handleSubmit()
           }}
-          className="grid gap-5"
+          className="grid min-h-0 flex-1 gap-5 overflow-y-auto pr-1"
         >
           <section className="grid gap-2" data-testid="psp-identity">
             <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
@@ -396,67 +396,78 @@ export function EditPSPDialog({
               )}
             </form.Field>
           )}
-          <form.Subscribe
-            selector={(state) =>
-              [
-                state.values.treasury,
-                state.values.credentials,
-                state.values.settings,
-                state.values.subaccounts,
-                state.values.storage,
-                state.isSubmitting,
-              ] as const
-            }
-          >
-            {([
-              treasuryValue,
-              values,
-              settingsValues,
-              subaccountsValue,
-              storageValue,
-              isSubmitting,
-            ]) => {
-              const treasuryTrimmed = treasuryValue.trim()
-              const treasuryInvalid = isSolana && !treasuryTrimmed
-              const treasuryDirty =
-                isSolana && treasuryTrimmed !== currentTreasury
-              const settingsDirty = settingKeys.some(
-                (key) =>
-                  (settingsValues[key] ?? "").trim() !==
-                  (currentSettings[key] ?? "")
-              )
-              const subaccountsDirty =
-                isCCBill &&
-                ccbillSubaccountsDirty(livePsp.subaccounts, subaccountsValue)
-              const subaccountsInvalid =
-                isCCBill && !ccbillSubaccountsValid(subaccountsValue)
-              const dirty =
-                treasuryDirty ||
-                Object.values(values).some((value) => value.trim()) ||
-                settingsDirty ||
-                subaccountsDirty ||
-                (!isCCBill && storageValue !== storage)
-              const saveDisabled =
-                isSubmitting ||
-                webhookActions.rotatingToken ||
-                webhookActions.revokingSecretId !== null ||
-                treasuryInvalid ||
-                subaccountsInvalid ||
-                !dirty
-              return (
-                <DialogFooter>
-                  <Button type="submit" disabled={saveDisabled}>
-                    {isSubmitting
-                      ? inputCredentialKeys.length > 0
-                        ? "Checking…"
-                        : "Saving…"
-                      : "Save"}
-                  </Button>
-                </DialogFooter>
-              )
-            }}
-          </form.Subscribe>
         </form>
+        <form.Subscribe
+          selector={(state) =>
+            [
+              state.values.treasury,
+              state.values.credentials,
+              state.values.settings,
+              state.values.subaccounts,
+              state.values.storage,
+              state.isSubmitting,
+            ] as const
+          }
+        >
+          {([
+            treasuryValue,
+            values,
+            settingsValues,
+            subaccountsValue,
+            storageValue,
+            isSubmitting,
+          ]) => {
+            const treasuryTrimmed = treasuryValue.trim()
+            const treasuryInvalid = isSolana && !treasuryTrimmed
+            const treasuryDirty =
+              isSolana && treasuryTrimmed !== currentTreasury
+            const settingsDirty = settingKeys.some(
+              (key) =>
+                (settingsValues[key] ?? "").trim() !==
+                (currentSettings[key] ?? "")
+            )
+            const subaccountsDirty =
+              isCCBill &&
+              ccbillSubaccountsDirty(livePsp.subaccounts, subaccountsValue)
+            const subaccountsInvalid =
+              isCCBill && !ccbillSubaccountsValid(subaccountsValue)
+            const dirty =
+              treasuryDirty ||
+              Object.values(values).some((value) => value.trim()) ||
+              settingsDirty ||
+              subaccountsDirty ||
+              (!isCCBill && storageValue !== storage)
+            const actionBusy =
+              isSubmitting ||
+              webhookActions.rotatingToken ||
+              webhookActions.revokingSecretId !== null
+            const saveDisabled =
+              actionBusy || treasuryInvalid || subaccountsInvalid || !dirty
+            return (
+              <DialogFooter className="shrink-0">
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={actionBusy}
+                  onClick={() => close(false)}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="submit"
+                  form={adminId(`edit-psp-${psp.id}-form`)}
+                  disabled={saveDisabled}
+                >
+                  {isSubmitting
+                    ? inputCredentialKeys.length > 0
+                      ? "Checking…"
+                      : "Saving…"
+                    : "Save"}
+                </Button>
+              </DialogFooter>
+            )
+          }}
+        </form.Subscribe>
       </DialogContent>
     </Dialog>
   )

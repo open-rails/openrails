@@ -217,15 +217,50 @@ export function connectionState(c: Connection): {
   return { label: "Healthy", tone: "settled" }
 }
 
+// readHeadlineText is the primary line in the Provider reads cell: the last
+// read timestamp when recorded, or active catch-up subscription progress when
+// reads have already completed without a persisted last_read_at timestamp.
+export function readHeadlineText(
+  c: Connection,
+  read?: ProviderRead
+): { text: string; muted: boolean; title?: string } {
+  const f = c.psp.freshness
+  if (f.last_read_at) {
+    return {
+      text: "",
+      muted: false,
+      title: formatDate(f.last_read_at),
+    }
+  }
+  if (read && read.catch_up.total > 0 && read.catch_up.read > 0) {
+    const done = read.catch_up.read.toLocaleString()
+    const total = read.catch_up.total.toLocaleString()
+    return {
+      text:
+        read.catch_up.read < read.catch_up.total
+          ? `Reading subscriptions (${done} of ${total})`
+          : `Subscriptions read (${done} of ${total})`,
+      muted: false,
+    }
+  }
+  if (
+    read &&
+    read.catch_up.total > 0 &&
+    (read.catch_up.queued > 0 || c.reads.queued > 0)
+  ) {
+    return {
+      text: `Catching up (${read.catch_up.read.toLocaleString()} of ${read.catch_up.total.toLocaleString()})`,
+      muted: false,
+    }
+  }
+  return { text: "Never read", muted: true }
+}
+
 // readStatusText describes a connection's read freshness without falsely
-// claiming "Up to date" when never read, catching up, failing, or queued.
+// claiming "Up to date" or "Nothing read yet" when catching up, failing, or
+// queued.
 export function readStatusText(c: Connection, read?: ProviderRead): string {
   const f = c.psp.freshness
-  if (!f.last_read_at) {
-    return f.known_through
-      ? `Complete through ${formatDate(f.known_through)}`
-      : "Nothing read yet"
-  }
   if (f.failing_since) {
     return f.known_through
       ? `Complete through ${formatDate(f.known_through)}`
@@ -241,6 +276,18 @@ export function readStatusText(c: Connection, read?: ProviderRead): string {
   const queued = Math.max(read?.catch_up.queued ?? 0, c.reads.queued)
   if (queued > 0) {
     return "Reads queued"
+  }
+  if (!f.last_read_at) {
+    if (read && read.catch_up.total > 0 && read.catch_up.read > 0) {
+      return f.known_through
+        ? `Complete through ${formatDate(f.known_through)}`
+        : f.cause === "catching_up"
+          ? "Catching up"
+          : "Subscriptions read"
+    }
+    return f.known_through
+      ? `Complete through ${formatDate(f.known_through)}`
+      : "Nothing read yet"
   }
   if (f.current && f.cause !== "no_recent_updates") {
     return "Up to date"

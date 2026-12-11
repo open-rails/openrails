@@ -244,7 +244,24 @@ export function PSPReadinessCard({ price }: { price: Price }) {
     data: decision,
     isFetching: busy,
     refetch: reload,
-  } = useQuery(adminQueries.pspRouting(price.id))
+  } = useQuery({
+    ...adminQueries.pspRouting(price.id),
+    enabled: !price.archived,
+  })
+
+  if (price.archived) {
+    return (
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-sm">Can this be bought?</CardTitle>
+          <CardDescription>
+            This price is archived and cannot be purchased by new customers.
+            Existing subscriptions continue under their current terms.
+          </CardDescription>
+        </CardHeader>
+      </Card>
+    )
+  }
 
   const eligible = decision?.candidates.filter((c) => !c.skip) ?? []
 

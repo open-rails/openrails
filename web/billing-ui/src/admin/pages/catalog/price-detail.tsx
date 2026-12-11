@@ -32,6 +32,7 @@ import {
 } from "#orba/pages/catalog/price-format"
 import { PriceChangeWizard } from "#orba/pages/catalog/price-wizard"
 import { PSPReadinessCard, PriceOwnerCard } from "#orba/pages/catalog/psp-links"
+import { CatalogReadOnlyBanner } from "#orba/pages/catalog/read-only-banner"
 import { useCatalogWrites } from "#orba/lib/capabilities"
 
 // A price ID can contain its own percent-encoded key bytes. Router params
@@ -95,6 +96,15 @@ export function PriceDetailPage() {
     !latestBatch.canceled_at &&
     latestBatch.scheduled + latestBatch.pushed > 0
 
+  const isRecurring = Boolean(
+    price.fixed?.billing_interval_months || price.fixed?.billing_interval_hours
+  )
+  const intervalText = priceIntervalLabel(price)
+  const formattedInterval =
+    !isRecurring && intervalText
+      ? intervalText.charAt(0).toUpperCase() + intervalText.slice(1)
+      : intervalText
+
   return (
     <div className="flex flex-col gap-4">
       <div className="flex items-center gap-3">
@@ -126,6 +136,8 @@ export function PriceDetailPage() {
         </div>
       </div>
 
+      {!writesAllowed && <CatalogReadOnlyBanner />}
+
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <Fact label="Product">
           <Link className="underline-offset-2 hover:underline" to={`/catalog`}>
@@ -143,8 +155,8 @@ export function PriceDetailPage() {
             </Link>
           </Fact>
         ) : (
-          <Fact label="Renews">
-            {price.currency?.toUpperCase()} · {priceIntervalLabel(price)}
+          <Fact label={isRecurring ? "Renews" : "Billing"}>
+            {price.currency?.toUpperCase()} · {formattedInterval}
           </Fact>
         )}
         <Fact label="Created">{formatDate(price.created_at)}</Fact>

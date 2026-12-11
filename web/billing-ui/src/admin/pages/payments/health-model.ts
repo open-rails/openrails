@@ -7,7 +7,11 @@ import type {
   QueryMetricsParams,
   MetricsResult,
 } from "#orba/lib/api/metrics"
-import { formatMeasure, indexColumns } from "#orba/pages/dashboard/lib"
+import {
+  formatMeasure,
+  indexColumns,
+  undatedPSPs,
+} from "#orba/pages/dashboard/lib"
 
 export const OWNERS = [
   { value: "", label: "All owners" },
@@ -207,12 +211,13 @@ export const DUNNING_TILES: Tile[] = [
 export const riskQueries = (scope: Scope) => {
   const grain = isHourlyScope(scope) ? "hour" : "auto"
   return {
-    // card_testers takes no psp or owner dimensions.
+    // card_testers supports psp (not owner).
     cardTesters: {
       measures: ["card_testers"],
       by: ["time"],
       grain,
       range: { last: scope.last },
+      filters: scopedPspOnly(scope),
     } satisfies QueryMetricsParams,
     fraudWarnings: {
       measures: ["fraud_warnings"],
@@ -287,7 +292,9 @@ export function tileValue(
     }
     const curMap = byCurrency(result.rows)
     const prevMap = byCurrency(result.compare_rows)
-    if (curMap.size === 0 && prevMap.size === 0) {
+    const allCurrentNull =
+      result.rows.length > 0 && result.rows.every((r) => r[m.index] === null)
+    if (allCurrentNull || (curMap.size === 0 && prevMap.size === 0)) {
       return { value: null, unit: m.unit, change: null, worse: false }
     }
     const entries = [...curMap.entries()].sort(
@@ -391,14 +398,71 @@ export const DECLINE_CAUSE_LABELS: Record<string, string> = {
   unknown: "Unknown",
 }
 
+const CODE_ACRONYMS: Record<string, string> = {
+  avs: "AVS",
+  cvv: "CVV",
+  cvc: "CVC",
+  bin: "BIN",
+  psp: "PSP",
+  nmi: "NMI",
+  pin: "PIN",
+  api: "API",
+  id: "ID",
+  "3ds": "3DS",
+}
+
+// humanizeCode formats raw snake_case codes ("insufficient_funds", "do_not_honor")
+// into readable labels ("Insufficient funds", "Do not honor") while leaving
+// short uppercase gateway codes ("Y", "N", "M") untouched.
+export function humanizeCode(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return ""
+  if (/^[A-Z0-9]{1,3}$/.test(trimmed)) return trimmed
+  const words = trimmed
+    .split(/[_-]+/)
+    .filter(Boolean)
+    .map((word, index) => {
+      const lower = word.toLowerCase()
+      if (CODE_ACRONYMS[lower]) return CODE_ACRONYMS[lower]
+      return index === 0
+        ? lower.charAt(0).toUpperCase() + lower.slice(1)
+        : lower
+    })
+  return words.join(" ")
+}
+
+export function declineCauseLabel(cause: string): string {
+  return DECLINE_CAUSE_LABELS[cause] ?? humanizeCode(cause)
+}
+
+// isResultHeld reports when provider freshness blanked a metrics result's
+// figures (all rows null for the measure, or an empty result held back by an
+// undated PSP) so panels show a freshness notice rather than fake zeros.
+export function isResultHeld(
+  result: MetricsResult | undefined,
+  measureName?: string
+): boolean {
+  if (!result) return false
+  const idx = indexColumns(result.columns)
+  const target = measureName
+    ? idx.measures.find((m) => m.name === measureName)
+    : idx.measures[0]
+  if (!target) return false
+  if (result.rows.length > 0) {
+    return result.rows.every((r) => r[target.index] === null)
+  }
+  return undatedPSPs(result).length > 0 && !result.known_through
+}
+
 // checkoutFrictionQueries reads clean first-purchase buyer outcomes and failed
 // first-payment causes with suspected card testers and renewals excluded.
 export const checkoutFrictionQueries = (scope: Scope) => ({
-  // buyers takes no psp or owner dimension (merchant-wide real buyers).
+  // buyers supports psp (not owner).
   outcomes: {
     measures: ["buyers"],
     by: ["checkout_outcome"],
     range: { last: scope.last },
+    filters: scopedPspOnly(scope),
   } satisfies QueryMetricsParams,
   // failed_first_payments supports psp (not owner).
   failuresByCause: {
@@ -419,23 +483,29 @@ export interface CheckoutOutcomeRow {
 }
 
 export interface CheckoutOutcomeSummary {
-  total: number
+  total: number | null
   rows: CheckoutOutcomeRow[]
+  held: boolean
 }
 
 export function checkoutOutcomeSummary(
   result: MetricsResult | undefined
 ): CheckoutOutcomeSummary {
-  if (!result) return { total: 0, rows: [] }
+  if (!result) return { total: 0, rows: [], held: false }
   const idx = indexColumns(result.columns)
   const outcomeIdx =
     idx.dims.find((d) => d.name === "checkout_outcome")?.index ?? -1
   const countIdx = idx.measures.find((m) => m.name === "buyers")?.index ?? -1
-  if (outcomeIdx < 0 || countIdx < 0) return { total: 0, rows: [] }
+  if (outcomeIdx < 0 || countIdx < 0) return { total: 0, rows: [], held: false }
+  if (isResultHeld(result, "buyers")) {
+    return { total: null, rows: [], held: true }
+  }
   const counts = new Map<string, number>()
   for (const r of result.rows) {
+    const raw = r[countIdx]
+    if (raw === null || raw === undefined) continue
     const k = String(r[outcomeIdx] ?? "")
-    const n = Number(r[countIdx] ?? 0)
+    const n = Number(raw)
     if (Number.isFinite(n) && n > 0) counts.set(k, (counts.get(k) ?? 0) + n)
   }
   const total = CHECKOUT_OUTCOMES.reduce(
@@ -444,6 +514,7 @@ export function checkoutOutcomeSummary(
   )
   return {
     total,
+    held: false,
     rows: CHECKOUT_OUTCOMES.map((o) => {
       const count = counts.get(o.key) ?? 0
       return {
@@ -476,8 +547,10 @@ export function firstPaymentFailureRows(
   if (causeIdx < 0 || countIdx < 0) return []
   const rows: { cause: string; count: number }[] = []
   for (const r of result.rows) {
+    const raw = r[countIdx]
+    if (raw === null || raw === undefined) continue
     const cause = String(r[causeIdx] ?? "")
-    const count = Number(r[countIdx] ?? 0)
+    const count = Number(raw)
     if (cause && Number.isFinite(count) && count > 0)
       rows.push({ cause, count })
   }
@@ -486,7 +559,7 @@ export function firstPaymentFailureRows(
     .sort((a, b) => b.count - a.count)
     .map((r) => ({
       cause: r.cause,
-      label: DECLINE_CAUSE_LABELS[r.cause] ?? r.cause,
+      label: declineCauseLabel(r.cause),
       count: r.count,
       share: total > 0 ? r.count / total : 0,
     }))
@@ -506,8 +579,8 @@ export interface ReasonRow {
   code: string
   count: number
   share: number
-  // previous is the count in the previous period (0 when absent).
-  previous: number
+  // previous is the count in the previous period (null when freshness held it).
+  previous: number | null
 }
 
 export interface ReasonGroup {
@@ -518,7 +591,7 @@ export interface ReasonGroup {
 }
 
 // reasonGroups nests cause → reason → code, largest first; share is of all
-// failed attempts in the range.
+// failed attempts in the range. Null cells (freshness-held) are never coerced to 0.
 export function reasonGroups(result: MetricsResult | undefined): ReasonGroup[] {
   if (!result) return []
   const idx = indexColumns(result.columns)
@@ -531,18 +604,39 @@ export function reasonGroups(result: MetricsResult | undefined): ReasonGroup[] {
   ]
   const measure = idx.measures[0]?.index ?? -1
   if (cat < 0 || rsn < 0 || code < 0 || measure < 0) return []
+  if (isResultHeld(result)) return []
   const key = (r: MetricsCell[]) => JSON.stringify([r[cat], r[rsn], r[code]])
-  const previous = new Map<string, number>()
-  for (const r of result.compare_rows ?? [])
-    previous.set(key(r), Number(r[measure] ?? 0))
-  const rows: ReasonRow[] = result.rows.map((r) => ({
-    cause: String(r[cat] ?? ""),
-    reason: String(r[rsn] ?? ""),
-    code: String(r[code] ?? ""),
-    count: Number(r[measure] ?? 0),
-    share: 0,
-    previous: previous.get(key(r)) ?? 0,
-  }))
+  const compareHeld =
+    (result.compare_rows?.length ?? 0) > 0 &&
+    (result.compare_rows ?? []).every((r) => r[measure] === null)
+  const previous = new Map<string, number | null>()
+  for (const r of result.compare_rows ?? []) {
+    const raw = r[measure]
+    previous.set(key(r), raw === null || raw === undefined ? null : Number(raw))
+  }
+  const rows: ReasonRow[] = []
+  for (const r of result.rows) {
+    const raw = r[measure]
+    if (raw === null || raw === undefined) continue
+    const n = Number(raw)
+    if (!Number.isFinite(n)) continue
+    const k = key(r)
+    const prev = compareHeld
+      ? null
+      : previous.has(k)
+        ? (previous.get(k) ?? null)
+        : result.compare_rows !== undefined
+          ? 0
+          : null
+    rows.push({
+      cause: String(r[cat] ?? ""),
+      reason: String(r[rsn] ?? ""),
+      code: String(r[code] ?? ""),
+      count: n,
+      share: 0,
+      previous: prev,
+    })
+  }
   const total = rows.reduce((sum, r) => sum + r.count, 0)
   const groups = new Map<string, ReasonGroup>()
   for (const r of rows) {
@@ -581,7 +675,8 @@ export interface CheckRow {
 }
 
 // checkRows folds attempts by a check's result and outcome into each
-// result's attempts and the share that failed.
+// result's attempts and the share that failed. Null cells (freshness-held) are
+// never coerced to 0.
 export function checkRows(result: MetricsResult | undefined): CheckRow[] {
   if (!result) return []
   const idx = indexColumns(result.columns)
@@ -589,10 +684,14 @@ export function checkRows(result: MetricsResult | undefined): CheckRow[] {
   const outcome = idx.dims.find((d) => d.name === "outcome")?.index ?? -1
   const count = idx.measures.find((m) => m.name === "attempts")?.index ?? -1
   if (dim < 0 || outcome < 0 || count < 0) return []
+  if (isResultHeld(result, "attempts")) return []
   const byResult = new Map<string, { attempts: number; failed: number }>()
   for (const r of result.rows) {
+    const raw = r[count]
+    if (raw === null || raw === undefined) continue
+    const n = Number(raw)
+    if (!Number.isFinite(n)) continue
     const key = String(r[dim] ?? "")
-    const n = Number(r[count] ?? 0)
     const row = byResult.get(key) ?? { attempts: 0, failed: 0 }
     row.attempts += n
     if (FAILED_OUTCOMES.includes(String(r[outcome]))) row.failed += n
@@ -669,13 +768,15 @@ export function recoveryChannelRows(
   if (chanIdx < 0 || subIdx < 0 || revIdx < 0) return []
   const rows: RecoveryChannelRow[] = []
   for (const r of result.rows) {
-    const channel = String(r[chanIdx] ?? "")
-    const subscriptions = Number(r[subIdx] ?? 0)
+    const rawSubs = r[subIdx]
     const revenue = r[revIdx] ?? null
+    if (rawSubs === null && revenue === null) continue
+    const channel = String(r[chanIdx] ?? "")
+    const subscriptions = Number(rawSubs ?? 0)
     if (!channel || (subscriptions <= 0 && Number(revenue ?? 0) <= 0)) continue
     rows.push({
       channel,
-      label: RECOVERED_BY_LABELS[channel] ?? channel,
+      label: RECOVERED_BY_LABELS[channel] ?? humanizeCode(channel),
       currency: curIdx >= 0 ? String(r[curIdx] ?? "") : "",
       subscriptions,
       revenue,
@@ -754,19 +855,20 @@ export interface MissedRow {
 }
 
 export function missedRows(result: MetricsResult | undefined): MissedRow[] {
-  if (!result) return []
+  if (!result || isResultHeld(result)) return []
   const idx = indexColumns(result.columns)
   const reason = idx.dims.find((d) => d.name === "miss_reason")?.index ?? -1
   const psp = idx.dims.find((d) => d.name === "psp")?.index ?? -1
   const count = idx.measures[0]?.index ?? -1
   if (reason < 0 || psp < 0 || count < 0) return []
   return result.rows
+    .filter((r) => r[count] !== null && r[count] !== undefined)
     .map((r) => ({
       reason: String(r[reason] ?? ""),
       psp: String(r[psp] ?? ""),
-      count: Number(r[count] ?? 0),
+      count: Number(r[count]),
     }))
-    .filter((r) => r.reason !== "" && r.count > 0)
+    .filter((r) => r.reason !== "" && Number.isFinite(r.count) && r.count > 0)
     .sort((a, b) => b.count - a.count)
 }
 
@@ -787,7 +889,7 @@ export interface CoverageRow {
 }
 
 export function coverageRows(result: MetricsResult | undefined): CoverageRow[] {
-  if (!result) return []
+  if (!result || isResultHeld(result)) return []
   const idx = indexColumns(result.columns)
   const psp = idx.dims.find((d) => d.name === "psp")?.index ?? -1
   const via = idx.dims.find((d) => d.name === "observed_via")?.index ?? -1
@@ -795,13 +897,16 @@ export function coverageRows(result: MetricsResult | undefined): CoverageRow[] {
   if (psp < 0 || via < 0 || count < 0) return []
   const rows = new Map<string, CoverageRow>()
   for (const r of result.rows) {
+    const raw = r[count]
+    if (raw === null || raw === undefined) continue
+    const n = Number(raw)
+    if (!Number.isFinite(n)) continue
     const key = String(r[psp] ?? "")
     let row = rows.get(key)
     if (!row) {
       row = { psp: key, webhook: 0, pull: 0, coverage: null }
       rows.set(key, row)
     }
-    const n = Number(r[count] ?? 0)
     if (r[via] === "webhook") row.webhook += n
     else if (r[via] === "pull") row.pull += n
   }
@@ -839,11 +944,13 @@ export function listURL(
 
 // renewalAttempts are the Payments list's filters for a renewal figure: its
 // renewals' charges, failed at the first try, or the retries that collected
-// them. A renewal nothing attempted has no charge to list.
+// them. Missed/failed cycles always filter to failed attempts rather than
+// opening all approved renewals.
 function renewalAttempts(filters: Filters): Filters {
-  const failedFirst = filters.first_outcome?.some((o) => o !== "missed")
+  const failedFirst = (filters.first_outcome?.length ?? 0) > 0
   if (failedFirst && filters.outcome?.includes("collected"))
     return { kind: ["dunning_retry", "customer_retry"], outcome: ["approved"] }
-  if (failedFirst) return { kind: ["rebill"], outcome: FAILED_OUTCOMES }
+  if (failedFirst)
+    return { tab: ["failed"], kind: ["rebill"], outcome: FAILED_OUTCOMES }
   return { kind: ["rebill"] }
 }

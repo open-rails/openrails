@@ -44,56 +44,59 @@ function SettingsPageView() {
   const showTabs = usage || hosted.length > 0
 
   return (
-    <Tabs
-      value={tab}
-      onValueChange={(next) => {
-        const updated = new URLSearchParams(params)
-        if (!next || next === first) updated.delete("tab")
-        else updated.set("tab", next)
-        setParams(updated)
-      }}
-      className="flex flex-col gap-4"
-    >
-      {showTabs && (
-        <div className="overflow-x-auto">
-          <TabsList
-            variant="line"
-            className="w-max min-w-full justify-start gap-6 rounded-none p-0"
-          >
-            {config && (
-              <TabsTrigger value="merchant" className={LINE_TAB}>
-                Merchant
-              </TabsTrigger>
-            )}
-            {usage && (
-              <TabsTrigger value="usage" className={LINE_TAB}>
-                Usage billing
-              </TabsTrigger>
-            )}
-            {hosted.map((h) => (
-              <TabsTrigger key={h.value} value={h.value} className={LINE_TAB}>
-                {h.title}
-              </TabsTrigger>
-            ))}
-          </TabsList>
-        </div>
-      )}
-      {config && (
-        <TabsContent value="merchant">
-          <MerchantSettingsTab />
-        </TabsContent>
-      )}
-      {usage && (
-        <TabsContent value="usage">
-          <UsageBillingTab />
-        </TabsContent>
-      )}
-      {hosted.map((h) => (
-        <TabsContent key={h.value} value={h.value}>
-          {h.element}
-        </TabsContent>
-      ))}
-    </Tabs>
+    <div className="flex flex-col gap-4">
+      <h1 className="text-2xl font-semibold tracking-tight">General</h1>
+      <Tabs
+        value={tab}
+        onValueChange={(next) => {
+          const updated = new URLSearchParams(params)
+          if (!next || next === first) updated.delete("tab")
+          else updated.set("tab", next)
+          setParams(updated)
+        }}
+        className="flex flex-col gap-4"
+      >
+        {showTabs && (
+          <div className="overflow-x-auto">
+            <TabsList
+              variant="line"
+              className="w-max min-w-full justify-start gap-6 rounded-none p-0"
+            >
+              {config && (
+                <TabsTrigger value="merchant" className={LINE_TAB}>
+                  Merchant
+                </TabsTrigger>
+              )}
+              {usage && (
+                <TabsTrigger value="usage" className={LINE_TAB}>
+                  Usage billing
+                </TabsTrigger>
+              )}
+              {hosted.map((h) => (
+                <TabsTrigger key={h.value} value={h.value} className={LINE_TAB}>
+                  {h.title}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </div>
+        )}
+        {config && (
+          <TabsContent value="merchant">
+            <MerchantSettingsTab />
+          </TabsContent>
+        )}
+        {usage && (
+          <TabsContent value="usage">
+            <UsageBillingTab />
+          </TabsContent>
+        )}
+        {hosted.map((h) => (
+          <TabsContent key={h.value} value={h.value}>
+            {h.element}
+          </TabsContent>
+        ))}
+      </Tabs>
+    </div>
   )
 }
 

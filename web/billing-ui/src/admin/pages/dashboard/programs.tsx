@@ -139,7 +139,7 @@ function levels(standing: DisputeStanding): string {
   return base
 }
 
-export function ProgramsView({ at }: { at?: string }) {
+export function ProgramsView({ at, pspId }: { at?: string; pspId?: string }) {
   const { adminQueries } = useAdminServices()
   const { data, isPending, error } = useQuery({
     ...adminQueries.disputePrograms(at),
@@ -164,10 +164,13 @@ export function ProgramsView({ at }: { at?: string }) {
         {errorText(error).text}
       </div>
     )
-  if (data.data.length === 0)
+  const rows = pspId
+    ? data.data.filter((s) => s.psp_id === pspId)
+    : data.data
+  if (rows.length === 0)
     return (
       <div className="flex h-full min-h-16 items-center justify-center text-sm text-muted-foreground">
-        No card PSP connected
+        {pspId ? "No dispute programs for this PSP" : "No card PSP connected"}
       </div>
     )
   return (
@@ -184,7 +187,7 @@ export function ProgramsView({ at }: { at?: string }) {
           </TableRow>
         </TableHeader>
         <TableBody>
-          {data.data.map((s) => {
+          {rows.map((s) => {
             const unmonitored = isDisputeStandingUnmonitored(s)
             const windowInfo = formatProgramWindow(s)
             return (
@@ -198,13 +201,23 @@ export function ProgramsView({ at }: { at?: string }) {
                   </span>
                 </TableCell>
                 <TableCell className="text-right text-xs tabular-nums">
-                  {percent(s.ratio)}{" "}
-                  <span className="text-muted-foreground">
-                    ({formatProgramFraction(s)})
-                  </span>
+                  {unmonitored ? (
+                    <span className="text-muted-foreground">—</span>
+                  ) : (
+                    <>
+                      {percent(s.ratio)}{" "}
+                      <span className="text-muted-foreground">
+                        ({formatProgramFraction(s)})
+                      </span>
+                    </>
+                  )}
                 </TableCell>
                 <TableCell className="text-right text-xs tabular-nums">
-                  {percent(s.projected_ratio)}
+                  {unmonitored ? (
+                    <span className="text-muted-foreground">—</span>
+                  ) : (
+                    percent(s.projected_ratio)
+                  )}
                 </TableCell>
                 <TableCell className="text-xs">
                   {unmonitored ? (

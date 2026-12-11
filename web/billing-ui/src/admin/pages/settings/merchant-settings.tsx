@@ -78,15 +78,19 @@ function MerchantProfileForm({
           </p>
         </div>
         <form.Subscribe
-          selector={(state) => [state.canSubmit, state.isSubmitting]}
+          selector={(state) => [
+            state.canSubmit,
+            state.isSubmitting,
+            state.isDirty,
+          ]}
         >
-          {([canSubmit, isSubmitting]) => (
+          {([canSubmit, isSubmitting, isDirty]) => (
             <EditActions
               edits={edits}
               editing={edit.editing}
               form={adminId("merchant-profile-form")}
               saving={isSubmitting}
-              canSave={canSubmit}
+              canSave={canSubmit && isDirty}
               onEdit={() => {
                 form.reset(current())
                 edit.open()
@@ -252,15 +256,19 @@ function RepriceNoticeWindowForm({
           </p>
         </div>
         <form.Subscribe
-          selector={(state) => [state.canSubmit, state.isSubmitting]}
+          selector={(state) => [
+            state.canSubmit,
+            state.isSubmitting,
+            state.isDirty,
+          ]}
         >
-          {([canSubmit, isSubmitting]) => (
+          {([canSubmit, isSubmitting, isDirty]) => (
             <EditActions
               edits={edits}
               editing={edit.editing}
               form={adminId("notice-window-form")}
               saving={isSubmitting}
-              canSave={canSubmit}
+              canSave={canSubmit && isDirty}
               onEdit={() => {
                 form.reset({ days: String(days) })
                 edit.open()

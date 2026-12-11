@@ -316,6 +316,8 @@ func TestResumedBacklogPlan_AgingAndWaitingOnNewCardConsistency(t *testing.T) {
 	sub4to7 := seedResumed(now.Add(-5*24*time.Hour), "resumed_backlog", "", "retry")
 	sub8to14 := seedResumed(now.Add(-10*24*time.Hour), "resumed_backlog", "", "retry")
 	sub15Plus := seedResumed(now.Add(-20*24*time.Hour), "resumed_backlog", "", "retry")
+	// Resumed backlog subscription with NO decline attempt yet (last_decline.action IS NULL).
+	subNoDecline := seedResumed(now.Add(-3*24*time.Hour), "resumed_backlog", "", "")
 	subFixCard := seedResumed(now.Add(-18*24*time.Hour), "resumed_backlog", "", "fix_payment_method")
 	subWaitCard := seedResumed(now.Add(-6*24*time.Hour), "resumed_backlog", "payment_method", "retry")
 	subNonRec := seedResumed(now.Add(-9*24*time.Hour), "resumed_backlog", "", "non_recoverable")
@@ -323,13 +325,13 @@ func TestResumedBacklogPlan_AgingAndWaitingOnNewCardConsistency(t *testing.T) {
 	plan, err := ResumedBacklogPlan(mctx, database, mid.UUID(), now)
 	require.NoError(t, err)
 
-	// Summary counts: 5 auto-retrying resumed + 2 waiting on new card = 7 recoverable (non_recoverable excluded).
-	require.Equal(t, 7, plan.Summary.Recoverable.Count)
-	require.Equal(t, 5, plan.Summary.AutoRetrying.Count)
-	require.Equal(t, 5, plan.Summary.ResumedBacklog.Count)
+	// Summary counts: 6 auto-retrying resumed (including NULL last_decline.action) + 2 waiting on new card = 8 recoverable (non_recoverable excluded).
+	require.Equal(t, 8, plan.Summary.Recoverable.Count)
+	require.Equal(t, 6, plan.Summary.AutoRetrying.Count)
+	require.Equal(t, 6, plan.Summary.ResumedBacklog.Count)
 	require.Equal(t, 2, plan.Summary.WaitingOnNewCard.Count)
 
-	// "When collection runs" schedules ONLY the 5 auto-retrying resumed cases.
+	// "When collection runs" schedules ONLY the 6 auto-retrying resumed cases.
 	require.Len(t, plan.Cases, plan.Summary.ResumedBacklog.Count)
 	scheduledIDs := map[uuid.UUID]bool{}
 	for _, c := range plan.Cases {
@@ -340,6 +342,7 @@ func TestResumedBacklogPlan_AgingAndWaitingOnNewCardConsistency(t *testing.T) {
 	require.True(t, scheduledIDs[sub4to7])
 	require.True(t, scheduledIDs[sub8to14])
 	require.True(t, scheduledIDs[sub15Plus])
+	require.True(t, scheduledIDs[subNoDecline], "resumed sub with NULL last_decline.action must be counted in resumed_backlog")
 	require.False(t, scheduledIDs[subFixCard], "fix_payment_method sub must not be scheduled for auto-retry")
 	require.False(t, scheduledIDs[subWaitCard], "dunning_wait=payment_method sub must not be scheduled for auto-retry")
 	require.False(t, scheduledIDs[subNonRec], "non_recoverable sub must not be scheduled for auto-retry")
@@ -350,7 +353,7 @@ func TestResumedBacklogPlan_AgingAndWaitingOnNewCardConsistency(t *testing.T) {
 	for _, b := range plan.Summary.Aging {
 		agingByBucket[b.Bucket] = b.Count
 	}
-	require.Equal(t, 2, agingByBucket[billing.DunningAge0To3Days], "1d overdue + future-clamped")
+	require.Equal(t, 3, agingByBucket[billing.DunningAge0To3Days], "1d overdue + 3d overdue (NULL action) + future-clamped")
 	require.Equal(t, 2, agingByBucket[billing.DunningAge4To7Days], "5d overdue + 6d waiting card")
 	require.Equal(t, 1, agingByBucket[billing.DunningAge8To14Days], "10d overdue")
 	require.Equal(t, 2, agingByBucket[billing.DunningAge15Plus], "20d overdue + 18d fix_payment_method")

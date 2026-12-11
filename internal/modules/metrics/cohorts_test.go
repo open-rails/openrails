@@ -171,3 +171,98 @@ func TestBusinessMeasureDescriptionsAvoidRawInternalIdentifiers(t *testing.T) {
 		}
 	}
 }
+
+func TestCohortLTVHistoryKnownFromGating(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	midApr := time.Date(2026, 4, 15, 0, 0, 0, 0, time.UTC)
+	jan1 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	mobiusID := billing.PSPID(uuid.New())
+	testID := billing.PSPID(uuid.New())
+
+	k := &known{
+		list: []billing.PSPKnownThrough{
+			{
+				PSPID: mobiusID, Key: "mobius", Rail: billing.RailNMI,
+				PSPFreshness: billing.PSPFreshness{
+					Current:          true,
+					KnownThrough:     &now,
+					HistoryKnownFrom: &midApr,
+					HasData:          true,
+				},
+			},
+			{
+				PSPID: testID, Key: "sandbox", Rail: billing.RailStripe,
+				PSPFreshness: billing.PSPFreshness{
+					Current:          true,
+					KnownThrough:     &now,
+					HistoryKnownFrom: &now,
+					HasData:          true,
+				},
+			},
+		},
+		testExcluded: map[billing.PSPID]bool{testID: true},
+	}
+
+	plan, verr := ValidateIn(&Query{
+		Measures: []string{"cohort_ltv", "cohort_members"},
+		By:       []string{"cohort", "months_since_start"},
+		Range:    &QueryRange{Last: "12m"},
+	}, now, time.UTC)
+	require.Nil(t, verr)
+
+	// Compile check: cohort_ltv + cohort_members compiles together via compileCohortLTV.
+	stmts, err := compileRaw(plan, uuid.New(), nil, delinquentSet{})
+	require.NoError(t, err)
+	require.Len(t, stmts, 1)
+	require.Contains(t, stmts[0].sql, "AS m_cohort_cash")
+	require.Contains(t, stmts[0].sql, "AS m_cohort_members")
+
+	res := &Result{
+		Columns: columns(plan),
+		Rows: [][]any{
+			{"2026-03", "0", "USD", MoneyCell{Amount: 1_200_000, Scale: 6}, int64(50)},
+			{"2026-04", "0", "USD", MoneyCell{Amount: 4_500_000, Scale: 6}, int64(60)},
+			{"2026-05", "0", "USD", MoneyCell{Amount: 19_990_000, Scale: 6}, int64(70)},
+		},
+	}
+	var svc Service
+	out, err := svc.finalizeFreshness(t.Context(), plan, k, res, nil)
+	require.NoError(t, err)
+	require.Len(t, out.Rows, 3)
+	// March and April start before Apr 15 HistoryKnownFrom -> LTV nulled, cohort_members kept.
+	require.Nil(t, out.Rows[0][3], "2026-03 cohort_ltv must be nulled before HistoryKnownFrom")
+	require.Equal(t, int64(50), out.Rows[0][4])
+	require.Nil(t, out.Rows[1][3], "2026-04 cohort_ltv starts Apr 1 < Apr 15 HistoryKnownFrom and must be nulled")
+	require.Equal(t, int64(60), out.Rows[1][4])
+	// May starts May 1 >= Apr 15 -> kept (and excluded test PSP with HistoryKnownFrom=now ignored).
+	require.Equal(t, MoneyCell{Amount: 19_990_000, Scale: 6}, out.Rows[2][3])
+	require.Equal(t, int64(70), out.Rows[2][4])
+
+	// cohort_retention is NOT gated by payment HistoryKnownFrom.
+	retPlan, verr := ValidateIn(&Query{
+		Measures: []string{"cohort_retention"},
+		By:       []string{"cohort", "months_since_start"},
+		Range:    &QueryRange{Last: "12m"},
+	}, now, time.UTC)
+	require.Nil(t, verr)
+	retRes := &Result{
+		Columns: columns(retPlan),
+		Rows:    [][]any{{"2026-03", "0", "USD", 0.95}},
+	}
+	k.gateCohortLTV(retPlan, retRes)
+	require.Equal(t, 0.95, retRes.Rows[0][3])
+
+	// HistoryKnownFrom = Jan 1 keeps Jan cohort (start == HistoryKnownFrom).
+	kJan := &known{
+		list: []billing.PSPKnownThrough{{
+			PSPID: mobiusID, Key: "mobius", Rail: billing.RailNMI,
+			PSPFreshness: billing.PSPFreshness{Current: true, KnownThrough: &now, HistoryKnownFrom: &jan1, HasData: true},
+		}},
+	}
+	resJan := &Result{
+		Columns: columns(plan),
+		Rows:    [][]any{{"2026-01", "0", "USD", MoneyCell{Amount: 19_990_000, Scale: 6}, int64(40)}},
+	}
+	kJan.gateCohortLTV(plan, resJan)
+	require.Equal(t, MoneyCell{Amount: 19_990_000, Scale: 6}, resJan.Rows[0][3])
+}

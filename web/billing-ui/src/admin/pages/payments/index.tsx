@@ -117,12 +117,12 @@ export function PaymentsPage() {
     kind: linked.kind ?? CHARGES,
     ...(OUTCOMES[tab] ? { outcome: OUTCOMES[tab] } : {}),
   }
-  // The money that came back: refunded charges, and chargebacks.
+  // The money that came back: refunds (full and partial), and chargebacks.
   const paymentFilters: PaymentFilters = {
     customer_id: linked.customer_id,
     transaction_id: linked.transaction_id,
     ...(tab === "refunded"
-      ? { status: "refunded" as const }
+      ? { kind: "refund" as const, status: "succeeded" as const }
       : { kind: "chargeback" as const }),
   }
   const attempts = useQuery({
@@ -298,7 +298,11 @@ export function PaymentsPage() {
         return (
           <span className="inline-flex flex-wrap items-center gap-1.5">
             <Badge variant="secondary" className={toneClass.refunded}>
-              {row.original.kind === "chargeback" ? "Disputed" : "Refunded"}
+              {row.original.kind === "chargeback"
+                ? "Disputed"
+                : row.original.status === "partially_refunded"
+                  ? "Partially refunded"
+                  : "Refunded"}
             </Badge>
             {dispute?.sync_status && dispute.sync_status !== "verified" && (
               <StatusBadge status={dispute.sync_status} />

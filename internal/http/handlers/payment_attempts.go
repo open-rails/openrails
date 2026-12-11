@@ -123,6 +123,9 @@ func GetPaymentAttempt(r *httprequest.Request) {
 		r.InternalError("failed to show the payment attempt", err)
 		return
 	}
+	if contacts := customerContacts(r, []billing.CustomerID{out.CustomerID}); contacts != nil {
+		out.CustomerContact = contacts[out.CustomerID]
+	}
 	r.JSON(http.StatusOK, out)
 }
 

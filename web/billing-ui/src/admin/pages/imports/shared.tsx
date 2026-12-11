@@ -19,7 +19,7 @@ import { Skeleton } from "#orba/components/ui/skeleton"
 import { Textarea } from "#orba/components/ui/textarea"
 import { DIALOG_FORM } from "#orba/lib/dialog-width"
 import { errorText } from "#orba/lib/error-text"
-import { formatDate } from "#orba/lib/format"
+import { formatDate, railLabel } from "#orba/lib/format"
 import type {
   PSP,
   PSPImport,
@@ -148,11 +148,39 @@ const HISTORY = [
   { value: "full", label: "Full history" },
 ]
 
-// READABLE_RAILS are the rails OpenRails reads subscriptions and
-// transactions of at the provider.
-const READABLE_RAILS = ["nmi"]
+// CHOSEN_READ_RAILS are the rails that support targeted subscription/customer
+// reads via POST /v1/provider-reads (ReaderProvider or HistoryProvider).
+export const CHOSEN_READ_RAILS = ["nmi", "ccbill"]
 
-type ReadMode = "account" | "window" | "chosen"
+// WINDOW_READ_RAILS are the rails that support transaction date-window reads
+// via POST /v1/provider-reads (TransactionsProvider).
+export const WINDOW_READ_RAILS = ["nmi"]
+
+export type ReadMode = "account" | "window" | "chosen"
+
+// readModeUnsupportedReason reports why the selected PSP rail cannot run the
+// chosen manual reconcile mode, or null when supported. Keeping the PSP
+// selected and explaining unsupported modes prevents silently targeting a
+// different PSP when switching modes.
+export function readModeUnsupportedReason(
+  mode: ReadMode,
+  rail?: string
+): string | null {
+  if (!rail) return null
+  const label = railLabel(rail)
+  if (mode === "account" && !IMPORT_RAILS.includes(rail)) {
+    return `Full account reconciliation is not supported for ${label} yet.`
+  }
+  if (mode === "window" && !WINDOW_READ_RAILS.includes(rail)) {
+    return CHOSEN_READ_RAILS.includes(rail)
+      ? `Transaction window reads are not supported for ${label} yet. Choose "The whole account" or "Chosen subscriptions or customers" instead.`
+      : `Transaction window reads are not supported for ${label} yet. Choose "The whole account" instead.`
+  }
+  if (mode === "chosen" && !CHOSEN_READ_RAILS.includes(rail)) {
+    return `Targeted subscription or customer reads are not supported for ${label} yet. Choose "The whole account" instead.`
+  }
+  return null
+}
 
 // ReadNowDialog is the console's one manual refresh of a provider, read-only:
 // the whole account (a new import: it stages what OpenRails does not hold
@@ -207,16 +235,15 @@ export function ReadNowForm({
     pspsQuery.isLoading ||
     (!pspsQuery.data && pspsQuery.isFetching) ||
     (!pspsQuery.data && !pspsQuery.error)
+  // Keep all non-archived importable PSPs in the dropdown regardless of mode
+  // so switching modes never silently resets the selected PSP to another account.
   const psps = pspsQuery.list.filter(
-    (p) =>
-      !p.archived &&
-      (mode === "account"
-        ? IMPORT_RAILS.includes(p.rail)
-        : READABLE_RAILS.includes(p.rail))
+    (p) => !p.archived && IMPORT_RAILS.includes(p.rail)
   )
   const [psp, setPSP] = React.useState(initial ?? "")
-  const chosen =
-    psps.find((p) => p.id === psp || p.key === psp)?.id ?? psps[0]?.id ?? ""
+  const chosenPSP = psps.find((p) => p.id === psp || p.key === psp) ?? psps[0]
+  const chosen = chosenPSP?.id ?? ""
+  const modeUnsupportedReason = readModeUnsupportedReason(mode, chosenPSP?.rail)
   const [history, setHistory] = React.useState("90")
   const [date, setDate] = React.useState("")
   const [from, setFrom] = React.useState("")
@@ -234,6 +261,7 @@ export function ReadNowForm({
   const customers = named.filter((id) => !id.startsWith("sub_"))
   const ready =
     !!chosen &&
+    !modeUnsupportedReason &&
     (mode === "account"
       ? history !== "date" || !!date
       : mode === "window"
@@ -248,7 +276,7 @@ export function ReadNowForm({
         })
         toast.success("Pull started")
         onClose()
-        navigate(`/data/provider-imports/${imp.id}`)
+        navigate(`/ops/connections/imports/${imp.id}`)
         return
       }
       const queued = await read.mutateAsync(
@@ -317,10 +345,19 @@ export function ReadNowForm({
                 No PSP of this merchant is read this way yet.
               </p>
             )}
+            {modeUnsupportedReason && (
+              <p
+                role="status"
+                className="rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+                data-testid="read-mode-unsupported"
+              >
+                {modeUnsupportedReason}
+              </p>
+            )}
           </>
         )}
       </div>
-      {mode === "account" && (
+      {mode === "account" && !modeUnsupportedReason && (
         <>
           <div className="grid gap-1.5">
             <Label htmlFor={adminId("pull-history")}>History since</Label>
@@ -359,7 +396,7 @@ export function ReadNowForm({
           </div>
         </>
       )}
-      {mode === "window" && (
+      {mode === "window" && !modeUnsupportedReason && (
         <div className="grid grid-cols-2 gap-3">
           <div className="grid gap-1.5">
             <Label htmlFor={adminId("read-from")}>From</Label>
@@ -385,7 +422,7 @@ export function ReadNowForm({
           </p>
         </div>
       )}
-      {mode === "chosen" && (
+      {mode === "chosen" && !modeUnsupportedReason && (
         <div className="grid gap-1.5">
           <Label htmlFor={adminId("read-ids")}>
             Subscription or customer ids
@@ -441,7 +478,7 @@ export function Superseded({ by }: { by: PSPImport }) {
       className="border-held/40 bg-held-surface text-held rounded-md border p-3 text-sm"
     >
       A newer import of this PSP supersedes this one: link and apply{" "}
-      <Link className="underline" to={`/data/provider-imports/${by.id}`}>
+      <Link className="underline" to={`/ops/connections/imports/${by.id}`}>
         that import
       </Link>
       .
@@ -467,4 +504,11 @@ export function isBookImport(imp?: Pick<PSPImport, "psp">): boolean {
 export function pspKey(byId: Map<string, PSP>, id: string) {
   if (!id || id === ZERO_PSP_ID) return "Book import"
   return byId.get(id)?.key ?? id
+}
+
+export function importTitle(
+  byId: Map<string, PSP>,
+  imp: Pick<PSPImport, "psp">
+) {
+  return isBookImport(imp) ? "Book import" : `Import of ${pspKey(byId, imp.psp)}`
 }

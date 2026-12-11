@@ -2663,11 +2663,32 @@ WHERE sub.merchant_id = $1::uuid AND ($2::uuid IS NULL OR sub.customer_id = $2::
   AND ($14::timestamptz IS NULL OR sub.started_at >= $14::timestamptz)
   AND ($15::timestamptz IS NULL OR sub.started_at <= $15::timestamptz)
   AND ($16::boolean IS NULL OR sub.cancel_at_period_end = $16::boolean)
-  AND ($17::timestamptz IS NULL OR (COALESCE(sub.started_at, sub.created_at), sub.id) < ($17::timestamptz, $18::uuid))
-  AND ($19::uuid[] IS NULL OR sub.id = ANY($19::uuid[]))
+  AND (
+      $17::uuid IS NULL
+      OR (
+          $18::timestamptz IS NOT NULL
+          AND (
+              sub.started_at IS NULL
+              OR (sub.started_at, sub.created_at, sub.id) < (
+                  $18::timestamptz,
+                  $19::timestamptz,
+                  $17::uuid
+              )
+          )
+      )
+      OR (
+          $18::timestamptz IS NULL
+          AND sub.started_at IS NULL
+          AND (sub.created_at, sub.id) < (
+              $19::timestamptz,
+              $17::uuid
+          )
+      )
+  )
+  AND ($20::uuid[] IS NULL OR sub.id = ANY($20::uuid[]))
   AND sub.deleted_at IS NULL
-ORDER BY COALESCE(sub.started_at, sub.created_at) DESC, sub.id DESC
-LIMIT $20::int
+ORDER BY sub.started_at DESC NULLS LAST, sub.created_at DESC, sub.id DESC
+LIMIT $21::int
 `
 
 type ListSubscriptionsPageByStartParams struct {
@@ -2687,14 +2708,16 @@ type ListSubscriptionsPageByStartParams struct {
 	StartedAfter      *time.Time
 	StartedBefore     *time.Time
 	CancelAtPeriodEnd *bool
-	AfterAt           *time.Time
 	AfterID           *uuid.UUID
+	AfterStartedAt    *time.Time
+	AfterCreatedAt    *time.Time
 	Ids               []uuid.UUID
 	RowLimit          int32
 }
 
-// The latest start first: one no read has dated sorts at when OpenRails
-// recorded it.
+// The latest start first, with rows whose start was never dated placed last
+// (ordered by created_at DESC, id DESC) so imported ended rows without a start
+// date never bury active subscriptions.
 func (q *Queries) ListSubscriptionsPageByStart(ctx context.Context, arg ListSubscriptionsPageByStartParams) ([]BillingSubscription, error) {
 	rows, err := q.db.Query(ctx, listSubscriptionsPageByStart,
 		arg.MerchantID,
@@ -2713,8 +2736,9 @@ func (q *Queries) ListSubscriptionsPageByStart(ctx context.Context, arg ListSubs
 		arg.StartedAfter,
 		arg.StartedBefore,
 		arg.CancelAtPeriodEnd,
-		arg.AfterAt,
 		arg.AfterID,
+		arg.AfterStartedAt,
+		arg.AfterCreatedAt,
 		arg.Ids,
 		arg.RowLimit,
 	)

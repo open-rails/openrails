@@ -66,6 +66,7 @@ import {
 
 import { ChangeSubscriptionDialog } from "#orba/pages/subscriptions/change-subscription-dialog"
 import { dunningSummary } from "#orba/pages/subscriptions/dunning"
+import { StopDunningButton } from "#orba/pages/subscriptions/dunning-page"
 import { useAdminUpdates, useMerchantConfig } from "#orba/lib/capabilities"
 import { SubscriptionHistory, SubscriptionRenewals } from "./history"
 import {
@@ -108,15 +109,30 @@ export function SubscriptionDetailPage() {
     )
 
   const cancellable = sub.status !== "ended"
+  const canStopDunning = sub.status === "past_due" && !sub.cancel_at_period_end
   // What the server changes: the plan and card of an active or past-due
   // subscription, or the card of a renewal OpenRails can resume, when
   // OpenRails charges an NMI or Stripe card or NMI runs the schedule.
-  const changeable = sub.status === "active" || sub.status === "past_due"
+  // CCBill and Solana require customer-initiated flows for plan changes.
+  const changeable =
+    (sub.status === "active" || sub.status === "past_due") &&
+    !sub.cancel_at_period_end &&
+    sub.rail !== "ccbill" &&
+    sub.rail !== "solana"
   const cardChangeable =
     sub.collection_policy === "engine"
       ? (sub.rail === "nmi" || sub.rail === "stripe") &&
-        (changeable || sub.resumable)
-      : sub.rail === "nmi" && changeable
+        (sub.status === "active" || sub.status === "past_due" || sub.resumable)
+      : sub.rail === "nmi" &&
+        (sub.status === "active" || sub.status === "past_due")
+  const effectivePeriodEnd =
+    sub.current_period_ends_at ??
+    sub.provider_schedule?.next_billing_at ??
+    null
+  const pendingProviderRead =
+    sub.status !== "ended" &&
+    Boolean(sub.rail_subscription_id) &&
+    !sub.provider_schedule?.observed_at
   const customerNamed = customerLabel(customer?.contact) || undefined
   const planName = sub.product?.display_name
   const pspKey = psps?.data.find((p) => p.id === sub.psp_id)?.key
@@ -140,9 +156,9 @@ export function SubscriptionDetailPage() {
           <p className="text-sm text-muted-foreground" data-terms="">
             {sub.terms
               ? formatCycle(sub.terms)
-              : sub.status === "ended" || !sub.rail_subscription_id
-                ? "—"
-                : "Amount pending provider read"}
+              : pendingProviderRead
+                ? "Amount pending provider read"
+                : "—"}
           </p>
           <p className="text-xs [overflow-wrap:anywhere] text-muted-foreground">
             {railLabel(sub.rail)}
@@ -175,13 +191,20 @@ export function SubscriptionDetailPage() {
               rail={sub.rail}
             />
           )}
+          {canUpdate && canStopDunning && (
+            <StopDunningButton id={sub.id} customerId={sub.customer_id} />
+          )}
           {canUpdate && cancellable && (
             <CancelDialog
               id={sub.id}
               customerId={sub.customer_id}
               customer={customerNamed}
               plan={planName}
-              periodEnd={sub.current_period_ends_at}
+              status={sub.status}
+              rail={sub.rail}
+              collectionPolicy={sub.collection_policy}
+              hasRailSubscription={Boolean(sub.rail_subscription_id)}
+              periodEnd={effectivePeriodEnd}
             />
           )}
         </div>
@@ -206,10 +229,10 @@ export function SubscriptionDetailPage() {
                   : "Its price"}
               </span>
             </span>
-          ) : sub.status === "ended" || !sub.rail_subscription_id ? (
-            <span className="text-muted-foreground">—</span>
-          ) : (
+          ) : pendingProviderRead ? (
             <span className="text-muted-foreground">Pending provider read</span>
+          ) : (
+            <span className="text-muted-foreground">—</span>
           )}
         </Fact>
         <Fact label="Status">
@@ -239,10 +262,10 @@ export function SubscriptionDetailPage() {
             )
           ) : (
             <>
-              {sub.current_period_starts_at || !sub.current_period_ends_at
+              {sub.current_period_starts_at || !effectivePeriodEnd
                 ? formatDay(sub.current_period_starts_at)
                 : "Unknown"}{" "}
-              → {formatDay(sub.current_period_ends_at)}
+              → {effectivePeriodEnd ? formatDay(effectivePeriodEnd) : "Unknown"}
             </>
           )}
         </Fact>
@@ -254,9 +277,9 @@ export function SubscriptionDetailPage() {
                 Expires {formatCardExpiry(sub.card)}
               </span>
             </span>
-          ) : sub.collection_policy !== "engine" &&
-            sub.status !== "ended" &&
-            Boolean(sub.rail_subscription_id) ? (
+          ) : sub.rail === "ccbill" ? (
+            <span className="text-muted-foreground">Managed by CCBill</span>
+          ) : sub.collection_policy !== "engine" && pendingProviderRead ? (
             <span className="text-muted-foreground">Pending provider read</span>
           ) : (
             "—"
@@ -324,20 +347,22 @@ export function SubscriptionDetailPage() {
           </Fact>
         )}
         {/* Who canceled is known even when no source dated the decision. */}
-        <Fact label="Canceled">
-          {sub.canceled_at || sub.cancel_type ? (
-            <span className="flex flex-col">
-              {sub.canceled_at && <span>{formatDay(sub.canceled_at)}</span>}
-              {sub.cancel_type && (
-                <span className="text-xs text-muted-foreground">
-                  {canceledBy[sub.cancel_type] ?? "Unknown reason"}
-                </span>
-              )}
-            </span>
-          ) : (
-            "—"
-          )}
-        </Fact>
+        {(sub.canceled_at || sub.cancel_type || sub.cancel_at_period_end) && (
+          <Fact label="Canceled">
+            {sub.canceled_at || sub.cancel_type ? (
+              <span className="flex flex-col">
+                {sub.canceled_at && <span>{formatDay(sub.canceled_at)}</span>}
+                {sub.cancel_type && (
+                  <span className="text-xs text-muted-foreground">
+                    {canceledBy[sub.cancel_type] ?? "Unknown reason"}
+                  </span>
+                )}
+              </span>
+            ) : (
+              "—"
+            )}
+          </Fact>
+        )}
       </div>
 
       <Card>
@@ -420,20 +445,63 @@ const riskReason: Record<string, string> = {
   delinquent: "Customer is delinquent",
 }
 
+export function cancelMembershipDescription({
+  who,
+  access,
+  revokeAccess,
+  status,
+  periodEnd,
+  now = new Date(),
+}: {
+  who: string
+  access: string
+  revokeAccess: boolean
+  status: string
+  periodEnd: string | null
+  now?: Date
+}): string {
+  const prefix = "Renewal stops now and can't be restarted from here. "
+  if (revokeAccess) {
+    return `${prefix}${who} loses ${access} now. No refund is made.`
+  }
+  const periodEndMs = periodEnd ? Date.parse(periodEnd) : Number.NaN
+  const periodPassed =
+    status === "past_due" ||
+    (!Number.isNaN(periodEndMs) && periodEndMs <= now.getTime())
+  if (periodPassed) {
+    return periodEnd
+      ? `${prefix}The paid period ended on ${formatDay(periodEnd)}; ${who} keeps any remaining grace access until the subscription closes.`
+      : `${prefix}${who} keeps any remaining grace access until the subscription closes.`
+  }
+  return `${prefix}${who} keeps ${access} ${
+    periodEnd ? `until ${formatDay(periodEnd)}.` : "until the current period ends."
+  }`
+}
+
 function CancelDialog({
   id,
   customerId,
   customer,
   plan,
+  status,
+  rail,
+  collectionPolicy,
+  hasRailSubscription,
   periodEnd,
 }: {
   id: string
   customerId?: string
   customer?: string
   plan?: string
+  status: string
+  rail: string
+  collectionPolicy: string
+  hasRailSubscription: boolean
   periodEnd: string | null
 }) {
-  const { toast, toastApiError, adminMutations } = useAdminServices()
+  const { toast, toastApiError, adminMutations, adminQueries } =
+    useAdminServices()
+  const canReadConfig = useMerchantConfig()
 
   const { id: adminId } = useAdminUI()
 
@@ -442,6 +510,10 @@ function CancelDialog({
   const cancel = useMutation(
     adminMutations.cancelSubscription(queryClient, id, customerId)
   )
+  const { data: controls } = useQuery({
+    ...adminQueries.merchantControls(),
+    enabled: open && canReadConfig,
+  })
   const form = useForm({
     defaultValues: { reason: "", revokeAccess: false },
   })
@@ -451,6 +523,11 @@ function CancelDialog({
   )
   const who = customer ?? "The customer"
   const access = plan ?? "their access"
+  const providerSchedule = collectionPolicy !== "engine" && hasRailSubscription
+  const providerHeld =
+    providerSchedule &&
+    (controls?.writes === "readonly" || controls?.destructive_armed === false)
+  const isNmiSchedule = rail === "nmi" && providerSchedule
 
   const handleOpenChange = (next: boolean) => {
     setOpen(next)
@@ -469,15 +546,13 @@ function CancelDialog({
         open={open}
         onOpenChange={handleOpenChange}
         title="Cancel this membership?"
-        description={`Renewal stops now and can't be restarted from here. ${
-          revokeAccess
-            ? `${who} ${"loses"} ${access} ${"now. No refund is made."}`
-            : `${who} ${"keeps"} ${access} ${
-                periodEnd
-                  ? `${"until"} ${formatDay(periodEnd)}.`
-                  : "until the current period ends."
-              }`
-        }`}
+        description={cancelMembershipDescription({
+          who,
+          access,
+          revokeAccess,
+          status,
+          periodEnd,
+        })}
         confirmationWord="CANCEL"
         actionLabel="Cancel membership"
         onConfirm={async () => {
@@ -491,6 +566,24 @@ function CancelDialog({
         }}
       >
         <div className="grid gap-3">
+          {providerHeld && (
+            <p
+              role="status"
+              data-testid="cancel-posture-warning"
+              className="border-held/40 bg-held-surface text-held rounded-md border px-3 py-2 text-xs"
+            >
+              {controls?.writes === "readonly"
+                ? "This merchant is in read-only mode: local cancellation runs immediately, while deleting the provider schedule waits in Provider Outbox until provider writes are enabled."
+                : "Destructive provider actions are disarmed: local cancellation runs immediately, while deleting the provider schedule waits in Provider Outbox until armed."}
+            </p>
+          )}
+          {isNmiSchedule && (
+            <p className="text-xs text-muted-foreground">
+              Staff cancellation deletes the NMI schedule immediately once
+              provider writes are armed (customer self-service cancels hold the
+              NMI delete for 48 hours).
+            </p>
+          )}
           <form.Field name="reason">
             {(field) => (
               <div className="grid gap-1.5">
@@ -564,6 +657,7 @@ function ChangePaymentMethodDialog({
 }) {
   const { toast, toastApiError, adminMutations, adminQueries } =
     useAdminServices()
+  const canReadConfig = useMerchantConfig()
 
   const { id: adminId } = useAdminUI()
 
@@ -579,6 +673,10 @@ function ChangePaymentMethodDialog({
   const { data: pms } = useQuery(
     adminQueries.customerPaymentMethods(open ? customerId : undefined)
   )
+  const { data: controls } = useQuery({
+    ...adminQueries.merchantControls(),
+    enabled: open && canReadConfig,
+  })
   const form = useForm({
     defaultValues: { paymentMethodId: "" },
     onSubmit: async ({ value }) => {
@@ -629,45 +727,63 @@ function ChangePaymentMethodDialog({
           }}
           className="grid gap-4"
         >
+          {controls?.writes === "readonly" && (
+            <p
+              role="status"
+              data-testid="change-pm-readonly-warning"
+              className="border-held/40 bg-held-surface text-held rounded-md border px-3 py-2 text-xs"
+            >
+              This merchant is in read-only mode: changes that require updating
+              the payment provider are held or refused until provider writes are
+              enabled.
+            </p>
+          )}
           <form.Field
             name="paymentMethodId"
             validators={{
-              onChange: ({ value }) =>
+              onSubmit: ({ value }) =>
                 value ? undefined : "Pick a stored payment method",
             }}
           >
-            {(field) => (
-              <div className="grid gap-1.5">
-                <Label htmlFor={adminId("subscription-payment-method")}>
-                  Payment method
-                </Label>
-                <Select
-                  value={field.state.value}
-                  onValueChange={(value) => field.handleChange(value ?? "")}
-                >
-                  <SelectTrigger
-                    className="w-full"
-                    id={adminId("subscription-payment-method")}
-                    aria-invalid={field.state.meta.errors.length > 0}
+            {(field) => {
+              const showErrors =
+                (field.state.meta.isTouched || form.state.submissionAttempts > 0) &&
+                field.state.meta.errors.length > 0
+              return (
+                <div className="grid gap-1.5">
+                  <Label htmlFor={adminId("subscription-payment-method")}>
+                    Payment method
+                  </Label>
+                  <Select
+                    value={field.state.value}
+                    onValueChange={(value) => field.handleChange(value ?? "")}
                   >
-                    <SelectValue placeholder="Pick a stored payment method" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value={FOLLOW_DEFAULT}>
-                      The customer's default card
-                    </SelectItem>
-                    {(pms ?? [])
-                      .filter((pm) => pm.rail === rail)
-                      .map((pm) => (
-                        <SelectItem key={pm.id} value={pm.id}>
-                          {formatCard(pm.card)} ({pm.rail})
-                        </SelectItem>
-                      ))}
-                  </SelectContent>
-                </Select>
-                <FormFieldErrors errors={field.state.meta.errors} />
-              </div>
-            )}
+                    <SelectTrigger
+                      className="w-full"
+                      id={adminId("subscription-payment-method")}
+                      aria-invalid={showErrors || undefined}
+                    >
+                      <SelectValue placeholder="Pick a stored payment method" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={FOLLOW_DEFAULT}>
+                        The customer's default card
+                      </SelectItem>
+                      {(pms ?? [])
+                        .filter((pm) => pm.rail === rail)
+                        .map((pm) => (
+                          <SelectItem key={pm.id} value={pm.id}>
+                            {formatCard(pm.card)} ({pm.rail})
+                          </SelectItem>
+                        ))}
+                    </SelectContent>
+                  </Select>
+                  {showErrors && (
+                    <FormFieldErrors errors={field.state.meta.errors} />
+                  )}
+                </div>
+              )
+            }}
           </form.Field>
           <DialogFooter>
             <form.Subscribe
@@ -680,12 +796,22 @@ function ChangePaymentMethodDialog({
               }
             >
               {([paymentMethodId, canSubmit, isSubmitting]) => (
-                <Button
-                  type="submit"
-                  disabled={!paymentMethodId || !canSubmit || isSubmitting}
-                >
-                  {isSubmitting ? "Updating…" : "Update"}
-                </Button>
+                <>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={isSubmitting}
+                    onClick={() => handleOpenChange(false)}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    type="submit"
+                    disabled={!paymentMethodId || !canSubmit || isSubmitting}
+                  >
+                    {isSubmitting ? "Updating…" : "Update"}
+                  </Button>
+                </>
               )}
             </form.Subscribe>
           </DialogFooter>

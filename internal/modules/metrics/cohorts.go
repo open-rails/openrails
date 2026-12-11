@@ -3,7 +3,9 @@ package metrics
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -110,6 +112,8 @@ func compileCohortLTV(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt
 			sel = append(sel, "g.cum_cash AS m_cohort_cash")
 		case "cohort_size":
 			sel = append(sel, "g.sub_size AS m_cohort_size")
+		case "cohort_members":
+			sel = append(sel, "g.sub_size AS m_cohort_members")
 		default:
 			return stmt{}, fmt.Errorf("metrics: cohort_ltv has no leaf %s (registry bug)", m.Name)
 		}
@@ -161,4 +165,25 @@ FROM g`
 
 func isCohortLTVLeaves(leaves []*Measure) bool {
 	return slices.ContainsFunc(leaves, func(m *Measure) bool { return m.Name == "cohort_cash" })
+}
+
+func isCohortLTVMeasure(m *Measure) bool {
+	return slices.ContainsFunc(m.components(), func(leaf *Measure) bool { return leaf.Name == "cohort_cash" })
+}
+
+// parseCohortStart parses a YYYY-MM cohort label into the opening instant of
+// that calendar month in zone.
+func parseCohortStart(label string, zone *time.Location) (time.Time, bool) {
+	if len(label) != 7 || label[4] != '-' {
+		return time.Time{}, false
+	}
+	year, err := strconv.Atoi(label[:4])
+	if err != nil {
+		return time.Time{}, false
+	}
+	month, err := strconv.Atoi(label[5:7])
+	if err != nil || month < 1 || month > 12 {
+		return time.Time{}, false
+	}
+	return calendarutil.DayStart(year, time.Month(month), 1, zone), true
 }

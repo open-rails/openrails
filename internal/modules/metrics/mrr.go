@@ -543,8 +543,9 @@ FROM ` + from
 // compileCohort reads the movements by the cohort month (their cohort_at)
 // and the months since it, in the merchant's zone: a cohort's value at the
 // end of month k is its movements through that month. Its size is its
-// members for basis subscribers, its MRR at the end of its own month for
-// basis mrr. The cohorts are the months the range starts.
+// gross starting members for basis subscribers, and the gross starting MRR of
+// cohort starters at cohort_at for basis mrr. The cohorts are the months the
+// range starts.
 func compileCohort(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, error) {
 	if isCohortLTVLeaves(leaves) {
 		return compileCohortLTV(plan, merchantID, leaves)
@@ -592,6 +593,8 @@ func compileCohort(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, e
 			sel = append(sel, "CASE WHEN "+basis+" = 'mrr' THEN g.cum_amount ELSE g.cum_logos END AS m_cohort_value")
 		case "cohort_size":
 			sel = append(sel, "CASE WHEN "+basis+" = 'mrr' THEN g.mrr_size ELSE g.sub_size END AS m_cohort_size")
+		case "cohort_members":
+			sel = append(sel, "g.sub_size AS m_cohort_members")
 		default:
 			return stmt{}, fmt.Errorf("metrics: cohort has no leaf %s (registry bug)", m.Name)
 		}
@@ -609,7 +612,9 @@ func compileCohort(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, e
 	WHERE m.merchant_id = ` + merchant + ` AND m.cohort_at >= ` + from + ` AND m.cohort_at < ` + to + ` AND m.occurred_at < ` + to + ` AND m.occurred_at <= ` + asOf + `
 	GROUP BY ` + groupF + `
 ), a AS (
-	SELECT m.currency` + sc.unit("m") + `, date_trunc('month', m.cohort_at, ` + zone + `) AS cohort, count(DISTINCT m.customer_id)::bigint AS members
+	SELECT m.currency` + sc.unit("m") + `, date_trunc('month', m.cohort_at, ` + zone + `) AS cohort,
+	       count(DISTINCT m.customer_id)::bigint AS members,
+	       COALESCE(SUM(m.delta) FILTER (WHERE m.occurred_at = m.cohort_at), 0)::bigint AS start_mrr
 	FROM ` + source + ` m
 	WHERE m.merchant_id = ` + merchant + ` AND m.cohort_at >= ` + from + ` AND m.cohort_at < ` + to + ` AND m.occurred_at <= ` + asOf + `
 	GROUP BY ` + groupA + `
@@ -625,7 +630,7 @@ func compileCohort(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, e
 	SELECT g.currency` + sc.unit("g") + `, g.cohort, g.cohort_label, g.n, g.month,
 	       SUM(COALESCE(f.logos, 0)) OVER (PARTITION BY ` + part + ` ORDER BY g.n ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)::bigint AS cum_logos,
 	       SUM(COALESCE(f.amount, 0)) OVER (PARTITION BY ` + part + ` ORDER BY g.n ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)::bigint AS cum_amount,
-	       COALESCE(MAX(f.amount) FILTER (WHERE g.n = 0) OVER (PARTITION BY ` + part + `), 0)::bigint AS mrr_size,
+	       COALESCE(a.start_mrr, 0)::bigint AS mrr_size,
 	       COALESCE(a.members, 0)::bigint AS sub_size
 	FROM g0 g
 	LEFT JOIN f ON f.currency = g.currency AND f.cohort = g.cohort` + sc.same("f", "g") + ` AND f.month = g.month

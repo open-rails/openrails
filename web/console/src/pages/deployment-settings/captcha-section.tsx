@@ -27,6 +27,11 @@ export function CaptchaSection({
   const locks = state.locks ?? {}
   const locked = Boolean(locks.captcha)
   const anyMutationBusy = busySection !== null
+  const isDirty =
+    drafts.captchaProvider.trim() !== (state.effective.captcha.provider || "") ||
+    drafts.captchaSiteKey.trim() !== (state.effective.captcha.site_key || "") ||
+    drafts.captchaSecretKey.trim() !== "" ||
+    drafts.captchaClearSecret
   const hasUnknownProvider =
     drafts.captchaProvider !== "" &&
     !KNOWN_CAPTCHA_PROVIDERS.has(drafts.captchaProvider)
@@ -170,7 +175,7 @@ export function CaptchaSection({
         )}
         <SectionSaveAction
           testId="save-captcha-btn"
-          disabled={!canEdit || locked || anyMutationBusy}
+          disabled={!canEdit || locked || anyMutationBusy || !isDirty}
           saving={busySection === "captcha"}
           label="Save captcha"
         />

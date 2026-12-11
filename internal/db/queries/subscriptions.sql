@@ -289,8 +289,9 @@ ORDER BY sub.canceled_at DESC, sub.id DESC
 LIMIT sqlc.arg(row_limit)::int;
 
 -- name: ListSubscriptionsPageByStart :many
--- The latest start first: one no read has dated sorts at when OpenRails
--- recorded it.
+-- The latest start first, with rows whose start was never dated placed last
+-- (ordered by created_at DESC, id DESC) so imported ended rows without a start
+-- date never bury active subscriptions.
 SELECT * FROM billing.subscriptions sub
 WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND (sqlc.narg(customer_id)::uuid IS NULL OR sub.customer_id = sqlc.narg(customer_id)::uuid)
   AND (sqlc.narg(status)::text IS NULL OR sub.status::text = sqlc.narg(status)::text)
@@ -307,10 +308,31 @@ WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND (sqlc.narg(customer_id):
   AND (sqlc.narg(started_after)::timestamptz IS NULL OR sub.started_at >= sqlc.narg(started_after)::timestamptz)
   AND (sqlc.narg(started_before)::timestamptz IS NULL OR sub.started_at <= sqlc.narg(started_before)::timestamptz)
   AND (sqlc.narg(cancel_at_period_end)::boolean IS NULL OR sub.cancel_at_period_end = sqlc.narg(cancel_at_period_end)::boolean)
-  AND (sqlc.narg(after_at)::timestamptz IS NULL OR (COALESCE(sub.started_at, sub.created_at), sub.id) < (sqlc.narg(after_at)::timestamptz, sqlc.narg(after_id)::uuid))
+  AND (
+      sqlc.narg(after_id)::uuid IS NULL
+      OR (
+          sqlc.narg(after_started_at)::timestamptz IS NOT NULL
+          AND (
+              sub.started_at IS NULL
+              OR (sub.started_at, sub.created_at, sub.id) < (
+                  sqlc.narg(after_started_at)::timestamptz,
+                  sqlc.narg(after_created_at)::timestamptz,
+                  sqlc.narg(after_id)::uuid
+              )
+          )
+      )
+      OR (
+          sqlc.narg(after_started_at)::timestamptz IS NULL
+          AND sub.started_at IS NULL
+          AND (sub.created_at, sub.id) < (
+              sqlc.narg(after_created_at)::timestamptz,
+              sqlc.narg(after_id)::uuid
+          )
+      )
+  )
   AND (sqlc.narg(ids)::uuid[] IS NULL OR sub.id = ANY(sqlc.narg(ids)::uuid[]))
   AND sub.deleted_at IS NULL
-ORDER BY COALESCE(sub.started_at, sub.created_at) DESC, sub.id DESC
+ORDER BY sub.started_at DESC NULLS LAST, sub.created_at DESC, sub.id DESC
 LIMIT sqlc.arg(row_limit)::int;
 
 -- name: ListSubscriptionsPaidByMethods :many

@@ -12,6 +12,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/collection"
@@ -87,8 +88,20 @@ func DunningViews(ctx context.Context, d *db.DB, postures controls.View, subs []
 		// The counters miss a card-fix decline and the recorded attempts miss
 		// imported history: each undercounts, so the case has made the larger.
 		view.Attempts = max(view.Attempts, int(row.Declines))
-		reason := billing.DeclineReason(row.Reason)
-		view.LastFailureReason = &reason
+		if row.Reason != "" {
+			reason := billing.DeclineReason(row.Reason)
+			view.LastFailureReason = &reason
+		}
+		if row.LastAction == string(decline.FixPaymentMethod) {
+			view.WaitingForNewCard = true
+			view.NextRetryAt = nil
+			if c, ok := cases[row.SubscriptionID]; ok && c.EndsAt != nil {
+				deadline := c.EndsAt.UTC()
+				view.FinalRetryAt = &deadline
+			} else {
+				view.FinalRetryAt = nil
+			}
+		}
 	}
 	return out, nil
 }
@@ -98,7 +111,9 @@ func DunningViews(ctx context.Context, d *db.DB, postures controls.View, subs []
 // schedules), on their renewal invoice; a provider runs its own retries and
 // OpenRails holds none of them.
 func dunningOf(policy collection.Policy, sub *models.Subscription, c collection.Case, ok bool, price *models.Price) (*billing.SubscriptionDunning, error) {
-	out := &billing.SubscriptionDunning{WaitingForNewCard: sub.IsAwaitingMethod()}
+	out := &billing.SubscriptionDunning{
+		WaitingForNewCard: sub.IsAwaitingMethod() || (ok && c.Wait == collection.WaitPaymentMethod),
+	}
 	if price != nil && price.ID == sub.PriceID {
 		if amount, err := SeatAmount(price.Amount, sub.Quantity); err == nil {
 			currency := catalogwire.Currency(price.Currency)
@@ -115,7 +130,7 @@ func dunningOf(policy collection.Policy, sub *models.Subscription, c collection.
 	invoice := billing.InvoiceID(c.InvoiceID)
 	out.InvoiceID, out.Attempts, out.Resumed = &invoice, c.Declines+c.TransientDeclines, c.ResumedAt != nil
 	var next time.Time
-	if sub.Status == models.StatusPastDue && !sub.IsAwaitingMethod() && c.NextAttemptAt != nil {
+	if sub.Status == models.StatusPastDue && !out.WaitingForNewCard && c.NextAttemptAt != nil {
 		next = c.NextAttemptAt.UTC()
 		if sub.CollectionPolicy == models.CollectionPolicyNMISchedule && !c.PeriodEnd.IsZero() && collection.WithinNMIDunningCutoff(next, c.PeriodEnd) {
 			none := 0

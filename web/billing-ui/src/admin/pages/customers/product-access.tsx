@@ -86,54 +86,111 @@ export function CustomerEntitlements({ customerId }: { customerId: string }) {
   )
 }
 
+const GRANT_STATUS_RANK: Record<string, number> = {
+  active: 0,
+  scheduled: 1,
+  expired: 2,
+  revoked: 3,
+}
+
+// sortProductAccessGrants places active grants above expired and revoked rows
+// while preserving each status tier's original order.
+export function sortProductAccessGrants<T extends { status: string }>(
+  grants: readonly T[]
+): T[] {
+  return [...grants].sort(
+    (a, b) =>
+      (GRANT_STATUS_RANK[a.status] ?? 4) - (GRANT_STATUS_RANK[b.status] ?? 4)
+  )
+}
+
+// isNoisyGraceGrant identifies open-ended or inactive renewal grace rows that
+// clutter Customer Detail Product access and belong behind a secondary toggle.
+export function isNoisyGraceGrant(g: {
+  source_type: string
+  ends_at?: string | null
+  status: string
+}): boolean {
+  return g.source_type === "grace" && (!g.ends_at || g.status !== "active")
+}
+
 export function CustomerProductAccess({ customerId }: { customerId: string }) {
   const { adminQueries } = useAdminServices()
 
   const canUpdate = useAdminUpdates()
   const pages = useUrlCursor(25, "access")
+  const [showGrace, setShowGrace] = React.useState(false)
   const { data, isFetching } = useQuery(
     adminQueries.customerProductAccess(customerId, pages.size, pages.cursor)
   )
-  const grants = data?.data ?? []
+  const sorted = React.useMemo(
+    () => sortProductAccessGrants(data?.data ?? []),
+    [data?.data]
+  )
+  const primaryGrants = sorted.filter((g) => !isNoisyGraceGrant(g))
+  const graceGrants = sorted.filter((g) => isNoisyGraceGrant(g))
+  const visibleGrants = showGrace ? sorted : primaryGrants
+
   return (
     <Card>
-      <CardHeader>
+      <CardHeader className="flex flex-row items-center justify-between gap-2">
         <CardTitle className="text-sm">Product access</CardTitle>
+        {graceGrants.length > 0 && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => setShowGrace((prev) => !prev)}
+          >
+            {showGrace
+              ? "Hide renewal grace"
+              : `Show ${graceGrants.length} renewal grace ${graceGrants.length === 1 ? "entry" : "entries"}`}
+          </Button>
+        )}
       </CardHeader>
       <CardContent className="grid gap-3">
-        {grants.length === 0 ? (
+        {sorted.length === 0 ? (
           <p className="text-sm text-muted-foreground">No product access.</p>
+        ) : visibleGrants.length === 0 ? (
+          <p className="text-sm text-muted-foreground">
+            No active or scheduled product grants. {graceGrants.length} renewal
+            grace {graceGrants.length === 1 ? "entry is" : "entries are"}{" "}
+            hidden.
+          </p>
         ) : (
           <div className="grid gap-4">
-            {grants.map((g) => (
-              <div key={g.id} className="flex min-w-0 items-start gap-3">
-                <div className="min-w-0 flex-1">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <p className="truncate text-sm font-medium">
-                      {g.product_name || "Unknown product"}
+            {visibleGrants.map((g) => {
+              const revocable = g.status !== "expired" && g.status !== "revoked"
+              return (
+                <div key={g.id} className="flex min-w-0 items-start gap-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <p className="truncate text-sm font-medium">
+                        {g.product_name || "Unknown product"}
+                      </p>
+                      <StatusBadge status={g.status} />
+                    </div>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {accessSource(g)}
                     </p>
-                    <StatusBadge status={g.status} />
+                    <p className="text-xs text-muted-foreground tabular-nums">
+                      {`From ${formatDate(g.starts_at)}`}
+                      {" · "}
+                      {g.ends_at
+                        ? `Ends ${formatDate(g.ends_at)}`
+                        : "No end date"}
+                    </p>
                   </div>
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    {accessSource(g)}
-                  </p>
-                  <p className="text-xs text-muted-foreground tabular-nums">
-                    {`From ${formatDate(g.starts_at)}`}
-                    {" · "}
-                    {g.ends_at
-                      ? `Ends ${formatDate(g.ends_at)}`
-                      : "No end date"}
-                  </p>
+                  {canUpdate && revocable && (
+                    <RevokeProductAccessButton
+                      customerId={customerId}
+                      grantId={g.id}
+                      label="Revoke product access"
+                    />
+                  )}
                 </div>
-                {canUpdate && (
-                  <RevokeProductAccessButton
-                    customerId={customerId}
-                    grantId={g.id}
-                    label="Revoke product access"
-                  />
-                )}
-              </div>
-            ))}
+              )
+            })}
           </div>
         )}
         <CursorPager
@@ -148,7 +205,7 @@ export function CustomerProductAccess({ customerId }: { customerId: string }) {
 }
 
 // accessSource says in words what an access window comes from.
-function accessSource(g: {
+export function accessSource(g: {
   source_type: string
   grant_reason?: string | null
   note?: string | null
@@ -160,11 +217,14 @@ function accessSource(g: {
       return "Renewal grace"
     case "purchase":
       return "Purchase"
+    case "book_history":
+      return g.note ? `Imported history: ${g.note}` : "Imported history"
     default: {
       const reasons: Record<string, string> = {
         comp: "Complimentary",
         staff: "Granted by staff",
         import: "Imported",
+        book_history: "Imported history",
         migration: "Carried over",
       }
       const why = reasons[g.grant_reason ?? "staff"] ?? "Granted by staff"

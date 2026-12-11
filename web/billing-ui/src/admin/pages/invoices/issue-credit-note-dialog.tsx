@@ -14,6 +14,7 @@ import {
 import { Input } from "#orba/components/ui/input"
 import { Textarea } from "#orba/components/ui/textarea"
 import { useAdminServices } from "#orba/context"
+import { useMerchantConfig } from "#orba/lib/capabilities"
 import { DIALOG_WIDE } from "#orba/lib/dialog-width"
 import { errorText } from "#orba/lib/error-text"
 import {
@@ -26,6 +27,7 @@ import { useAdminUI } from "#orba/ui-context"
 import type { CreditNote, CreditNotePreview, Invoice } from "#orck/wire"
 
 import {
+  applyToInvoiceDisabledReason,
   buildCreditNotePayload,
   computeInitialDraft,
   CREDIT_NOTE_REASONS,
@@ -135,7 +137,7 @@ function IssueCreditNoteDialogContent({
             id={adminId("cn-invoice-id")}
             value={invoiceIdInput}
             onChange={(e) => setInvoiceIdInput(e.target.value)}
-            placeholder="inv_..."
+            placeholder="in_..."
             required
           />
         )}
@@ -177,15 +179,22 @@ function CreditNoteFormBody({
   onClose: () => void
   onCreated?: (creditNote: CreditNote) => void
 }) {
-  const { adminMutations, previewCreditNote, toast } = useAdminServices()
+  const { adminMutations, adminQueries, previewCreditNote, toast } =
+    useAdminServices()
   const { id: adminId } = useAdminUI()
+  const canReadConfig = useMerchantConfig()
   const queryClient = useQueryClient()
   const createMutation = useMutation(
     adminMutations.createCreditNote(queryClient)
   )
+  const { data: controls } = useQuery({
+    ...adminQueries.merchantControls(),
+    enabled: canReadConfig,
+  })
 
   const currency = invoice?.currency
   const canApplyToInvoice = isApplyToInvoiceEligible(invoice)
+  const applyDisabledReason = applyToInvoiceDisabledReason(invoice)
   const isMerchantUnit = Boolean(
     currency && currencyScale(currency) === undefined
   )
@@ -467,6 +476,7 @@ function CreditNoteFormBody({
         refundExhausted={refundExhausted}
         canCashRefund={canCashRefund}
         canApplyToInvoice={canApplyToInvoice}
+        applyDisabledReason={applyDisabledReason}
         refundAmount={refundAmount}
         creditAmount={creditAmount}
         appliedAmount={appliedAmount}
@@ -479,6 +489,21 @@ function CreditNoteFormBody({
         onCreditExpiresChange={setCreditExpiresAt}
         onAssignAll={assignAllTo}
       />
+
+      {refundAmount.trim() &&
+        !isZeroDecimal(refundAmount.trim()) &&
+        (controls?.writes === "readonly" ||
+          controls?.destructive_armed === false) && (
+          <p
+            role="status"
+            data-testid="credit-note-refund-posture-warning"
+            className="border-held/40 bg-held-surface text-held rounded-md border px-3 py-2 text-xs"
+          >
+            {controls?.writes === "readonly"
+              ? "This merchant is in read-only mode: the credit note records locally, while the cash refund waits in Provider Outbox until provider writes are enabled."
+              : "Destructive provider actions are disarmed: the credit note records locally, while the cash refund waits in Provider Outbox until armed."}
+          </p>
+        )}
 
       <FormField label="Memo (optional)" id="cn-memo">
         <Textarea

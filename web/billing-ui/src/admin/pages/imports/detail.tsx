@@ -29,21 +29,25 @@ import { errorText } from "#orba/lib/error-text"
 import { formatDate, shortId } from "#orba/lib/format"
 import type { PSP, PSPImport } from "#orck/wire"
 import { MapButton, MapPriceDialog } from "#orba/pages/catalog/map-dialog"
-import { importProgress, recordCount } from "./progress"
+import {
+  defaultRecordsStatus,
+  importKinds,
+  importProgress,
+  recordCount,
+  recordKindLabel,
+} from "./progress"
 import {
   ProgressText,
   RECORD_STATES,
   Superseded,
+  importTitle,
   isBookImport,
-  pspKey,
   recordStates,
   ruleText,
   termsText,
   usePSPs,
   useSuccessor,
 } from "./shared"
-
-const KINDS = ["customer", "subscription", "transaction"] as const
 
 export function ImportDetailPage() {
   return useMerchantConfig() ? <ImportDetail /> : null
@@ -64,6 +68,8 @@ function ImportDetail() {
   if (!imp) return <p role="status">Loading…</p>
   const psp = psps.byId.get(imp.psp)
   const book = isBookImport(imp)
+  const kinds = importKinds(imp)
+  const reviewStatus = defaultRecordsStatus(imp)
   return (
     <div className="flex flex-col gap-5">
       <Link to="/ops/connections" className="text-sm underline">
@@ -72,7 +78,7 @@ function ImportDetail() {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex flex-col gap-1">
           <h1 className="flex items-center gap-2 text-xl font-semibold">
-            {book ? "Book import" : `Import of ${pspKey(psps.byId, imp.psp)}`}
+            {importTitle(psps.byId, imp)}
             <StatusBadge status={imp.status} />
           </h1>
           <p className="text-sm text-muted-foreground">
@@ -113,19 +119,25 @@ function ImportDetail() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {KINDS.map((kind) => (
+              {kinds.map((kind) => (
                 <TableRow key={kind} data-kind={kind}>
-                  <TableCell className="font-medium">{kind}</TableCell>
+                  <TableCell className="font-medium">
+                    {recordKindLabel(kind)}
+                  </TableCell>
                   {recordStates.map((state) => {
                     const n = recordCount(imp, state, kind)
                     return (
-                      <TableCell key={state} data-state={state}>
+                      <TableCell
+                        key={state}
+                        data-state={state}
+                        className="tabular-nums"
+                      >
                         {n ? (
                           <Link
                             className="underline"
-                            to={`/data/provider-imports/${imp.id}/records?status=${state}&kind=${kind}`}
+                            to={`/ops/connections/imports/${imp.id}/records?status=${state}&kind=${kind}`}
                           >
-                            {n}
+                            {n.toLocaleString()}
                           </Link>
                         ) : (
                           "0"
@@ -139,7 +151,7 @@ function ImportDetail() {
           </Table>
           <Link
             className="mt-3 inline-block text-sm underline"
-            to={`/data/provider-imports/${imp.id}/records`}
+            to={`/ops/connections/imports/${imp.id}/records?status=${reviewStatus}`}
           >
             Review records
           </Link>
@@ -282,7 +294,9 @@ function Plans({ imp, psp }: { imp: PSPImport; psp: PSP }) {
                   <TableCell className="font-mono text-xs">{o.ref}</TableCell>
                   <TableCell>{o.name ?? "—"}</TableCell>
                   <TableCell>{termsText(o.terms, psp.rail)}</TableCell>
-                  <TableCell>{o.subscriptions}</TableCell>
+                  <TableCell className="tabular-nums">
+                    {o.subscriptions.toLocaleString()}
+                  </TableCell>
                   <TableCell>
                     {o.price ? (
                       <Link
@@ -365,7 +379,7 @@ function ImportActions({
         open={confirming}
         onOpenChange={setConfirming}
         title={again ? "Apply again" : "Apply import"}
-        description={`Lands the linked records as billing. ${recordCount(imp, "linked")} linked; ${recordCount(imp, "blocked")} blocked and ${recordCount(imp, "unmatched") + recordCount(imp, "conflict")} unmatched or conflicting stay staged.`}
+        description={`Lands the linked records as billing. ${recordCount(imp, "linked").toLocaleString()} linked; ${recordCount(imp, "blocked").toLocaleString()} blocked and ${(recordCount(imp, "unmatched") + recordCount(imp, "conflict")).toLocaleString()} unmatched or conflicting stay staged.`}
         confirmationWord={word}
         actionLabel={again ? "Apply again" : "Apply"}
         onConfirm={async () => {

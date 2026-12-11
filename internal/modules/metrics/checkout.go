@@ -159,7 +159,7 @@ func compileBuyers(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, e
 	sc := bindProducts(plan, b)
 	unit := "ia.customer_id" + sc.unit("ia")
 	sql := cardAttempts(m, lo, hi, asOf, byProducts(plan)) + `, ia AS MATERIALIZED (
-  SELECT ca.id, ca.customer_id, ca.at, ca.ok` + sc.keyCol("ca") + ` FROM ca
+  SELECT ca.id, ca.customer_id, ca.at, ca.ok, ca.psp_id` + sc.keyCol("ca") + ` FROM ca
   WHERE ca.kind = 'initial' AND NOT ` + testedOn("ca") + sc.in("ca") + `
 ), j AS (
   SELECT ia.*,
@@ -167,7 +167,7 @@ func compileBuyers(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, e
          min(ia.at) FILTER (WHERE ia.ok) OVER (PARTITION BY ` + unit + ` ORDER BY ia.at, ia.id ROWS BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING) AS next_paid
   FROM ia
 ), x AS (
-  SELECT j.at, j.customer_id` + sc.unit("j") + `,
+  SELECT j.at, j.customer_id, j.psp_id` + sc.unit("j") + `,
          CASE WHEN j.ok THEN 'paid_first_try'
               WHEN j.next_paid <= j.at + ` + patience + ` THEN 'paid_after_failure'
               WHEN j.at + ` + patience + ` <= ` + asOf + ` THEN 'lost'
@@ -192,7 +192,7 @@ func compileCardTesting(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (st
 	from, to, asOf := b.arg(plan.From), b.arg(plan.To), b.arg(plan.AsOf)
 	lo, hi := b.arg(plan.From.Add(-24*time.Hour)), b.arg(plan.To.Add(24*time.Hour))
 	sql := cardAttempts(m, lo, hi, asOf, false) + `, x AS (
-  SELECT ca.at, ca.customer_id, ca.ok, ` + testedOn("ca") + ` AS tester FROM ca
+  SELECT ca.at, ca.customer_id, ca.psp_id, ca.ok, ` + testedOn("ca") + ` AS tester FROM ca
 )`
 	q, err := checkoutQuery(plan, b, FamCardTesting, families[FamCardTesting], leaves, from, to, asOf)
 	if err != nil {

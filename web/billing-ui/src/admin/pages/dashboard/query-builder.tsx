@@ -105,6 +105,13 @@ const MEASURE_GROUPS: readonly {
 
 const CURATED_MEASURES = new Set(MEASURE_GROUPS.flatMap((g) => g.measures))
 
+export const COHORT_MEASURES = new Set([
+  "cohort_retention",
+  "cohort_ltv",
+  "cohort_members",
+])
+export const isCohortMeasure = (name: string) => COHORT_MEASURES.has(name)
+
 // Draft is a query being built: its measures, whether it runs over time
 // and at what grain, up to two dimensions to split by, and one filter.
 export interface Draft {
@@ -312,7 +319,7 @@ export function QueryBuilder({
   const keep = (next: Draft): Draft => {
     // Dimensions and the filter follow the measures: one they no longer
     // share is dropped, and a measure read per a dimension (a balance per
-    // account) is split by it.
+    // account) is split by it. Untimed cohort measures cannot group by time.
     const shared = registry.dims(next.measures)
     const filter =
       next.filter && shared.includes(next.filter.dim) ? next.filter : undefined
@@ -322,7 +329,18 @@ export function QueryBuilder({
       if (per && !dims.includes(per) && filter?.dim !== per)
         dims = [...dims, per]
     }
-    return { ...next, dims, filter }
+    const untimed = next.measures.some(isCohortMeasure)
+    const time = untimed ? false : next.time
+    if (
+      untimed &&
+      next.measures.some(
+        (m) => m === "cohort_retention" || m === "cohort_ltv"
+      ) &&
+      dims.length === 0
+    ) {
+      dims = ["cohort", "months_since_start"].filter((d) => shared.includes(d))
+    }
+    return { ...next, time, dims, filter }
   }
   const setMeasure = (i: number, name: string) => {
     const measures = [...draft.measures]
@@ -437,15 +455,21 @@ export function QueryBuilder({
           {m.utc_days ? <> Days are UTC dates.</> : null}
         </p>
       ))}
-      <div className="flex flex-wrap items-end gap-3">
+      <div className="flex flex-wrap items-center gap-3">
         <div className="flex items-center gap-2">
           <Switch
             id={adminId("query-time")}
             checked={draft.time}
+            disabled={draft.measures.some(isCohortMeasure)}
             onCheckedChange={(time) => onChange({ ...draft, time })}
           />
           <Label htmlFor={adminId("query-time")}>Over time</Label>
         </div>
+        {draft.measures.some(isCohortMeasure) ? (
+          <span className="text-xs text-muted-foreground">
+            Cohort measures group by cohort month rather than time.
+          </span>
+        ) : null}
         {draft.time ? (
           <div className="w-36">
             <Choice

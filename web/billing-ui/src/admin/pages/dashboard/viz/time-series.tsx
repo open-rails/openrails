@@ -48,6 +48,8 @@ import {
   unnamed,
   useDimLabel,
   useDrawn,
+  usePlanLabels,
+  usePSPKeys,
 } from "./shared"
 
 type NetSeries = PivotSeries & { parts: PivotSeries[] }
@@ -252,7 +254,14 @@ export function TimeSeriesViz({
   registry: Registry
 }) {
   const drawn = useDrawn(result)
-  const dimLabel = useDimLabel(products)
+  const pspKey = usePSPKeys(drawn.columns.some((c) => c.name === "psp"))
+  const planLabel = usePlanLabels(
+    drawn.columns.some(
+      (c) =>
+        c.name === "plan" || c.name === "from_plan" || c.name === "to_plan"
+    )
+  )
+  const dimLabel = useDimLabel(products, pspKey, planLabel)
   const { data, series, apart } = React.useMemo(() => {
     const split = perProductSplit(drawn.columns, registry)
     const pivoted = pivotTimeSeries(

@@ -29,7 +29,7 @@ import {
   TableRow,
 } from "#orba/components/ui/table"
 import { ApiError } from "#orba/lib/api/client"
-import type { Meter, Price } from "#orck/wire"
+import type { Meter, Price, Product } from "#orck/wire"
 import { formatDate } from "#orba/lib/format"
 
 import { useCatalogWrites } from "#orba/lib/capabilities"
@@ -42,8 +42,34 @@ import {
 } from "./metering-model"
 import { MeteredPriceEditor } from "./metered-price-editor"
 import { CatalogAllowances } from "./allowances"
+import { CatalogReadOnlyBanner } from "./read-only-banner"
 
 const PAGE_SIZE = 200
+
+// meterProductName resolves the human-readable product display name for a
+// meter's default (or first plan) metered price, avoiding raw price IDs in
+// the Product column.
+export function meterProductName(
+  meter: Pick<Meter, "price_id" | "plan_price_ids">,
+  priceById: Map<string, Pick<Price, "id" | "product_id">>,
+  productById: Map<string, Pick<Product, "id" | "key" | "display_name">>,
+  productByKey: Map<string, Pick<Product, "id" | "key" | "display_name">>
+): string {
+  const priceId = meter.price_id ?? meter.plan_price_ids[0]
+  if (!priceId) return "—"
+  const price = priceById.get(priceId)
+  if (price) {
+    const product = productById.get(price.product_id)
+    if (product?.display_name) return product.display_name
+  }
+  const sep = priceId.indexOf(":")
+  if (sep > 0) {
+    const key = priceId.slice(0, sep)
+    const product = productByKey.get(key)
+    if (product?.display_name) return product.display_name
+  }
+  return "—"
+}
 
 export function CatalogMeteringPage() {
   const { adminQueries } = useAdminServices()
@@ -53,8 +79,22 @@ export function CatalogMeteringPage() {
   const { data, isPending, error, refetch } = useQuery(
     adminQueries.usageMeters(pages.size, pages.cursor)
   )
+  const { data: productsData } = useQuery(adminQueries.allProducts())
+  const { data: pricesData } = useQuery(adminQueries.allPrices())
   const writesAllowed = useCatalogWrites()
   const meters = data?.data ?? []
+  const priceById = React.useMemo(
+    () => new Map((pricesData?.data ?? []).map((p) => [p.id, p])),
+    [pricesData?.data]
+  )
+  const productById = React.useMemo(
+    () => new Map((productsData?.data ?? []).map((p) => [p.id, p])),
+    [productsData?.data]
+  )
+  const productByKey = React.useMemo(
+    () => new Map((productsData?.data ?? []).map((p) => [p.key, p])),
+    [productsData?.data]
+  )
   const normalizedSearch = search.trim().toLowerCase()
   const filtered = normalizedSearch
     ? meters.filter((meter) =>
@@ -64,6 +104,7 @@ export function CatalogMeteringPage() {
           meter.aggregation,
           meter.unit,
           meter.price_id,
+          meterProductName(meter, priceById, productById, productByKey),
         ].some((value) => value?.toLowerCase().includes(normalizedSearch))
       )
     : meters
@@ -90,12 +131,7 @@ export function CatalogMeteringPage() {
         )}
       </div>
 
-      {data && !writesAllowed && (
-        <ReadOnlyNotice>
-          Catalog updates are disabled. Meter definitions and rates are visible
-          here; changes require the host operator.
-        </ReadOnlyNotice>
-      )}
+      {data && !writesAllowed && <CatalogReadOnlyBanner />}
 
       {state === "loading" ? (
         <MeteringSkeleton />
@@ -163,7 +199,16 @@ export function CatalogMeteringPage() {
               </TableHeader>
               <TableBody>
                 {filtered.map((meter) => (
-                  <MeterRow key={meter.key} meter={meter} />
+                  <MeterRow
+                    key={meter.key}
+                    meter={meter}
+                    productName={meterProductName(
+                      meter,
+                      priceById,
+                      productById,
+                      productByKey
+                    )}
+                  />
                 ))}
                 {filtered.length === 0 && (
                   <TableRow>
@@ -194,7 +239,13 @@ export function CatalogMeteringPage() {
   )
 }
 
-function MeterRow({ meter }: { meter: Meter }) {
+function MeterRow({
+  meter,
+  productName,
+}: {
+  meter: Meter
+  productName: string
+}) {
   return (
     <LinkedTableRow to={`/catalog/metering/${encodeURIComponent(meter.key)}`}>
       <TableCell>
@@ -217,7 +268,7 @@ function MeterRow({ meter }: { meter: Meter }) {
           ? "Metered"
           : "Not priced"}
       </TableCell>
-      <TableCell>{meter.price_id ?? "—"}</TableCell>
+      <TableCell>{productName}</TableCell>
       <TableCell>
         <span className="inline-flex items-center gap-1.5 text-sm">
           <span
@@ -340,11 +391,7 @@ export function MeterDetailPage() {
         </div>
       </header>
 
-      {!writesAllowed && (
-        <ReadOnlyNotice>
-          Catalog updates are disabled. The console is read-only.
-        </ReadOnlyNotice>
-      )}
+      {!writesAllowed && <CatalogReadOnlyBanner />}
 
       <section className="grid gap-4">
         <div>
@@ -390,6 +437,7 @@ export function MeterDetailPage() {
       <DefaultRateSection
         meter={meter}
         price={price}
+        products={productsQuery.data?.data ?? []}
         writesAllowed={writesAllowed}
       />
     </div>
@@ -399,10 +447,12 @@ export function MeterDetailPage() {
 function DefaultRateSection({
   meter,
   price,
+  products,
   writesAllowed,
 }: {
   meter: Meter
   price?: Price
+  products: Product[]
   writesAllowed: boolean
 }) {
   const { toast, toastApiError, adminMutations } = useAdminServices()
@@ -464,7 +514,15 @@ function DefaultRateSection({
       ) : (
         <dl className="grid gap-x-8 gap-y-4 border-y py-4 sm:grid-cols-2 lg:grid-cols-4">
           <ContractFact label="Price" value={summarizeMeteredPrice(price)} />
-          <ContractFact label="Product" value={price?.product_id ?? ""} />
+          <ContractFact
+            label="Product"
+            value={
+              (price?.product_id &&
+                products.find((p) => p.id === price.product_id)
+                  ?.display_name) ||
+              "—"
+            }
+          />
           <ContractFact
             label="Model"
             value={card.pricing.model.replace("_", " ")}

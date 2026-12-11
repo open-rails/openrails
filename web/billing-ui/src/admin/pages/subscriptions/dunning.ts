@@ -54,7 +54,17 @@ export function dunningPauseDescription(pauseReason?: string): string {
 export function dunningSummary(d: SubscriptionDunning): string {
   const declined = `${d.attempts} declined`
   if (d.waiting_for_new_card) {
-    const base = `${declined} · needs a new card by ${formatDate(d.final_retry_at)}`
+    const wait = d.final_retry_at
+      ? `waiting on new card by ${formatDate(d.final_retry_at)}`
+      : "waiting on new card"
+    const base =
+      d.attempts > 0
+        ? `${declined} · ${wait}`
+        : wait.charAt(0).toUpperCase() + wait.slice(1)
+    return d.paused ? `${base} · ${dunningPauseLabel(d.pause_reason)}` : base
+  }
+  if (d.retries_left === 0 && d.attempts === 0) {
+    const base = "Skipped near next billing"
     return d.paused ? `${base} · ${dunningPauseLabel(d.pause_reason)}` : base
   }
   const left =

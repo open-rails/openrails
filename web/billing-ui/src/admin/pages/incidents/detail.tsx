@@ -20,6 +20,7 @@ import {
   evidenceMatches,
   extractIncidentFacts,
   hasTicketSummary,
+  humanizeIncidentText,
   sanitizedRecord,
 } from "./summary"
 import { IncidentSummaryCard } from "./summary-card"
@@ -74,6 +75,11 @@ function IncidentDetail({ incident }: { incident: Incident }) {
   const compactDrift = isDrift && showSummary
   const singleDriftItem =
     compactDrift && rows.length === 1 && incident.open_items <= 1
+  const singleOpenItemDismiss =
+    open &&
+    !incident.hold &&
+    Boolean(singleItem && !singleItem.cleared_at) &&
+    incident.open_items <= 1
   const sanitizedEvidence = sanitizedRecord(incident.evidence)
   const evidenceDuplicated = Boolean(
     singleItem &&
@@ -170,7 +176,10 @@ function IncidentDetail({ incident }: { incident: Incident }) {
               </p>
             )}
           </div>
-          <IncidentControls incident={incident} />
+          <IncidentControls
+            incident={incident}
+            hideDismiss={singleOpenItemDismiss}
+          />
         </div>
         {showSummary && (
           <IncidentSummaryCard
@@ -181,12 +190,10 @@ function IncidentDetail({ incident }: { incident: Incident }) {
         )}
         {!compactDrift && (
           <section className="grid max-w-prose gap-1 text-sm">
-            <p data-testid="incident-fix">{incident.fix}</p>
-            {incident.action && (
-              <p className="[overflow-wrap:anywhere] text-muted-foreground">
-                {incident.action}
-              </p>
-            )}
+            <p data-testid="incident-fix">
+              {humanizeIncidentText(incident.fix)}
+            </p>
+            {incident.action && <IncidentActionNote incident={incident} />}
             {!incident.deployment && incident.hold && canReadOutbox && (
               <p>
                 <Link to="/ops/pending-actions" className="underline">
@@ -225,9 +232,76 @@ function IncidentDetail({ incident }: { incident: Incident }) {
           pages={pages}
           collapseBody={evidenceDuplicated || showSummary}
           singleDriftItem={singleDriftItem}
+          summaryCustomerId={showSummary ? facts.customerId : undefined}
           technicalMeta={technicalMeta}
         />
       </div>
     </TooltipProvider>
+  )
+}
+
+function IncidentActionNote({ incident }: { incident: Incident }) {
+  if (incident.type === "hold.controls" && !incident.deployment) {
+    const providerAccessLink = (
+      <Link to="/settings/psps#provider-access" className="underline">
+        Settings › Payment providers
+      </Link>
+    )
+    const subject = incident.subject ?? ""
+    const raw = incident.action ?? ""
+    if (
+      subject === "readonly" ||
+      raw.includes("openrails merchant writes limited")
+    ) {
+      return (
+        <p
+          className="[overflow-wrap:anywhere] text-muted-foreground"
+          data-testid="incident-action-note"
+        >
+          Provider operations wait while writes are read-only. Raise writes to
+          Limited (for person-requested actions) or Full (for all automated
+          billing) in {providerAccessLink} once it is safe; waiting operations
+          then run automatically.
+        </p>
+      )
+    }
+    if (
+      subject === "limited" ||
+      raw.includes("openrails merchant writes full")
+    ) {
+      return (
+        <p
+          className="[overflow-wrap:anywhere] text-muted-foreground"
+          data-testid="incident-action-note"
+        >
+          Automated operations wait while writes are Limited. Switch writes to
+          Full in {providerAccessLink}, or release them using the controls
+          above once it is safe.
+        </p>
+      )
+    }
+    if (
+      subject === "destructive" ||
+      raw.includes("openrails merchant destructive arm")
+    ) {
+      return (
+        <p
+          className="[overflow-wrap:anywhere] text-muted-foreground"
+          data-testid="incident-action-note"
+        >
+          Destructive provider operations wait while approval is required.
+          Review them in Provider Outbox or update approval settings in{" "}
+          {providerAccessLink}.
+        </p>
+      )
+    }
+  }
+  return (
+    <p
+      className="[overflow-wrap:anywhere] text-muted-foreground"
+      data-testid="incident-action-note"
+    >
+      {humanizeIncidentText(incident.action ?? "")}
+    </p>
   )
 }

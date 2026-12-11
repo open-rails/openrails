@@ -62,9 +62,11 @@ export function IncidentSummaryCard({
   const refundableSummary = formatBlastRefundAmount(facts)
   const railName = facts.rail ? railLabel(facts.rail) : null
 
+  const sentenceShowsCustomer =
+    Boolean(customerId) && incident.type !== "drift.unlinked_schedule"
   const chips: { label: string; to: string; value: string; testId: string }[] =
     []
-  if (customerId) {
+  if (customerId && !sentenceShowsCustomer) {
     chips.push({
       label: "Customer",
       to: `/customers/${encodeURIComponent(customerId)}`,

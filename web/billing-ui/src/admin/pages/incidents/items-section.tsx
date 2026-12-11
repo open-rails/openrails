@@ -21,7 +21,8 @@ import {
   actionLabel,
   actionSide,
   isDriftType,
-  parseActionOffers,
+  orderActionsWithRecommended,
+  resolveRecommendedAction,
 } from "./model"
 import {
   extractFactsFromBody,
@@ -56,6 +57,7 @@ export function IncidentItems({
   pages,
   collapseBody,
   singleDriftItem = false,
+  summaryCustomerId,
   technicalMeta,
 }: {
   incident: Incident
@@ -66,6 +68,7 @@ export function IncidentItems({
   pages: ReturnType<typeof useCursorPages>
   collapseBody: boolean
   singleDriftItem?: boolean
+  summaryCustomerId?: string
   technicalMeta?: Record<string, unknown>
 }) {
   const canUpdate = useIncidentUpdates(incident)
@@ -176,26 +179,35 @@ export function IncidentItems({
         <p className="text-sm text-muted-foreground">No open records.</p>
       ) : (
         rows.map((item) => {
-          const actions = item.actions.filter(may)
-          const offers = parseActionOffers(item.body, incident.evidence)
-          const recommendedAction =
-            incident.type === "drift.duplicate_billing" &&
-            actions.includes("cancel_and_refund")
-              ? "cancel_and_refund"
-              : offers?.recommendedAction
+          const rawActions = item.actions.filter(may)
+          const recommendedAction = resolveRecommendedAction(
+            incident.type,
+            rawActions,
+            item.body,
+            incident.evidence
+          )
+          const actions = orderActionsWithRecommended(
+            rawActions,
+            recommendedAction
+          )
           const sanitizedBody = sanitizedRecord(item.body)
           const itemFacts = extractFactsFromBody(sanitizedBody)
           const driftCard = hasDriftComparison(incident.type, itemFacts)
           const refundAmount = formatBlastRefundAmount(itemFacts)
           const selectable =
             showSelect && !item.cleared_at && actions.length > 0
-          const matchPspActions = actions.filter(
-            (a) => actionSide(a) === "match_psp"
+          const matchPspActions = orderActionsWithRecommended(
+            actions.filter((a) => actionSide(a) === "match_psp"),
+            recommendedAction
           )
-          const matchLocalActions = actions.filter(
-            (a) => actionSide(a) === "match_local"
+          const matchLocalActions = orderActionsWithRecommended(
+            actions.filter((a) => actionSide(a) === "match_local"),
+            recommendedAction
           )
-          const otherActions = actions.filter((a) => actionSide(a) === "other")
+          const otherActions = orderActionsWithRecommended(
+            actions.filter((a) => actionSide(a) === "other"),
+            recommendedAction
+          )
           const symmetricDriftBar =
             isDriftType(incident.type) &&
             (matchPspActions.length > 0 || matchLocalActions.length > 0)
@@ -211,9 +223,9 @@ export function IncidentItems({
             const baseVariant =
               recommendedAction && !isRecommended && symmetricDriftBar
                 ? "outline"
-                : actionButtonVariant(action, actions)
+                : actionButtonVariant(action, actions, recommendedAction)
             const strongDestructive =
-              prominent && isRecommended && baseVariant === "destructive"
+              isRecommended && baseVariant === "destructive"
             return (
               <ActionButtonWithTooltip
                 key={action}
@@ -227,7 +239,9 @@ export function IncidentItems({
                         ? strongDestructive
                           ? "h-10 bg-destructive px-4 text-sm font-medium text-white hover:bg-destructive/90"
                           : "h-10 px-4 text-sm font-medium"
-                        : undefined
+                        : strongDestructive
+                          ? "bg-destructive font-medium text-white hover:bg-destructive/90"
+                          : undefined
                     }
                     data-action={action}
                     data-recommended={isRecommended ? "true" : undefined}
@@ -357,6 +371,10 @@ export function IncidentItems({
                   facts={itemFacts}
                   deployment={incident.deployment}
                   hideHeaderStrip={singleDriftItem}
+                  hideCustomer={Boolean(
+                    summaryCustomerId &&
+                      itemFacts.customerId === summaryCustomerId
+                  )}
                 />
               )}
               {!item.cleared_at &&
@@ -366,34 +384,86 @@ export function IncidentItems({
                     className="grid gap-3 rounded-lg border bg-card p-4"
                     data-testid="drift-action-bar"
                   >
-                    <div className="grid gap-1">
-                      <h3 className="text-sm font-semibold tracking-tight">
-                        Action
-                      </h3>
-                      {(targetLocalId || targetRemoteId) && (
-                        <div
-                          className="grid gap-0.5 text-xs text-muted-foreground"
-                          data-testid="drift-action-target"
-                        >
-                          {isDup ? (
-                            <>
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="grid gap-1">
+                        <h3 className="text-sm font-semibold tracking-tight">
+                          Action
+                        </h3>
+                        {(targetLocalId || targetRemoteId) && (
+                          <div
+                            className="grid gap-0.5 text-xs text-muted-foreground"
+                            data-testid="drift-action-target"
+                          >
+                            {isDup ? (
+                              <>
+                                <p>
+                                  {targetLocalId && (
+                                    <>
+                                      <span className="font-medium text-foreground">
+                                        Cancel local:
+                                      </span>{" "}
+                                      <span className="font-mono text-foreground">
+                                        {targetLocalId}
+                                      </span>
+                                      {" · "}
+                                    </>
+                                  )}
+                                  <span className="font-medium text-foreground">
+                                    Delete provider schedule:
+                                  </span>{" "}
+                                  {targetRemoteId ? (
+                                    <>
+                                      {targetRail
+                                        ? `${railLabel(targetRail)} `
+                                        : ""}
+                                      <span className="font-mono text-foreground">
+                                        {targetRemoteId}
+                                      </span>
+                                    </>
+                                  ) : (
+                                    "none linked"
+                                  )}
+                                </p>
+                                {keptLocalId && (
+                                  <p>
+                                    <span className="font-medium text-foreground">
+                                      Keep:
+                                    </span>{" "}
+                                    <span className="font-mono text-foreground">
+                                      {keptLocalId}
+                                    </span>
+                                    {keptRemoteId && (
+                                      <>
+                                        {" · "}
+                                        {keptRail
+                                          ? `${railLabel(keptRail)} `
+                                          : ""}
+                                        <span className="font-mono text-foreground">
+                                          {keptRemoteId}
+                                        </span>
+                                      </>
+                                    )}
+                                  </p>
+                                )}
+                              </>
+                            ) : (
                               <p>
                                 {targetLocalId && (
                                   <>
                                     <span className="font-medium text-foreground">
-                                      Cancel local:
+                                      Local:
                                     </span>{" "}
                                     <span className="font-mono text-foreground">
                                       {targetLocalId}
                                     </span>
-                                    {" · "}
+                                    {targetRemoteId ? " · " : ""}
                                   </>
                                 )}
-                                <span className="font-medium text-foreground">
-                                  Delete provider schedule:
-                                </span>{" "}
-                                {targetRemoteId ? (
+                                {targetRemoteId && (
                                   <>
+                                    <span className="font-medium text-foreground">
+                                      Provider schedule:
+                                    </span>{" "}
                                     {targetRail
                                       ? `${railLabel(targetRail)} `
                                       : ""}
@@ -401,95 +471,8 @@ export function IncidentItems({
                                       {targetRemoteId}
                                     </span>
                                   </>
-                                ) : (
-                                  "none linked"
                                 )}
                               </p>
-                              {keptLocalId && (
-                                <p>
-                                  <span className="font-medium text-foreground">
-                                    Keep:
-                                  </span>{" "}
-                                  <span className="font-mono text-foreground">
-                                    {keptLocalId}
-                                  </span>
-                                  {keptRemoteId && (
-                                    <>
-                                      {" · "}
-                                      {keptRail
-                                        ? `${railLabel(keptRail)} `
-                                        : ""}
-                                      <span className="font-mono text-foreground">
-                                        {keptRemoteId}
-                                      </span>
-                                    </>
-                                  )}
-                                </p>
-                              )}
-                            </>
-                          ) : (
-                            <p>
-                              {targetLocalId && (
-                                <>
-                                  <span className="font-medium text-foreground">
-                                    Local:
-                                  </span>{" "}
-                                  <span className="font-mono text-foreground">
-                                    {targetLocalId}
-                                  </span>
-                                  {targetRemoteId ? " · " : ""}
-                                </>
-                              )}
-                              {targetRemoteId && (
-                                <>
-                                  <span className="font-medium text-foreground">
-                                    Provider schedule:
-                                  </span>{" "}
-                                  {targetRail
-                                    ? `${railLabel(targetRail)} `
-                                    : ""}
-                                  <span className="font-mono text-foreground">
-                                    {targetRemoteId}
-                                  </span>
-                                </>
-                              )}
-                            </p>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div className="flex flex-wrap items-center gap-3">
-                        {matchPspActions.length > 0 && (
-                          <div
-                            className="flex flex-wrap items-center gap-2"
-                            data-action-group="match_psp"
-                          >
-                            <span className="text-[11px] font-medium text-muted-foreground uppercase">
-                              Match PSP
-                            </span>
-                            {matchPspActions.map((action) =>
-                              renderActionButton(action, true)
-                            )}
-                          </div>
-                        )}
-                        {matchLocalActions.length > 0 && (
-                          <div
-                            className="flex flex-wrap items-center gap-2"
-                            data-action-group="match_local"
-                          >
-                            <span className="text-[11px] font-medium text-muted-foreground uppercase">
-                              Match Local
-                            </span>
-                            {matchLocalActions.map((action) =>
-                              renderActionButton(action, true)
-                            )}
-                          </div>
-                        )}
-                        {otherActions.length > 0 && (
-                          <div className="flex flex-wrap items-center gap-2">
-                            {otherActions.map((action) =>
-                              renderActionButton(action, true)
                             )}
                           </div>
                         )}
@@ -499,9 +482,9 @@ export function IncidentItems({
                           hint="Not an issue / false positive — suppresses future alerts for this item"
                           button={
                             <Button
-                              size="lg"
+                              size="sm"
                               variant="ghost"
-                              className="h-10 px-4 text-sm"
+                              className="shrink-0"
                               onClick={() =>
                                 setAsked({ kind: "dismiss", item })
                               }
@@ -510,6 +493,41 @@ export function IncidentItems({
                             </Button>
                           }
                         />
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3">
+                      {matchPspActions.length > 0 && (
+                        <div
+                          className="flex flex-wrap items-center gap-2"
+                          data-action-group="match_psp"
+                        >
+                          <span className="text-[11px] font-medium text-muted-foreground uppercase">
+                            Match PSP
+                          </span>
+                          {matchPspActions.map((action) =>
+                            renderActionButton(action, true)
+                          )}
+                        </div>
+                      )}
+                      {matchLocalActions.length > 0 && (
+                        <div
+                          className="flex flex-wrap items-center gap-2"
+                          data-action-group="match_local"
+                        >
+                          <span className="text-[11px] font-medium text-muted-foreground uppercase">
+                            Match Local
+                          </span>
+                          {matchLocalActions.map((action) =>
+                            renderActionButton(action, true)
+                          )}
+                        </div>
+                      )}
+                      {otherActions.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          {otherActions.map((action) =>
+                            renderActionButton(action, true)
+                          )}
+                        </div>
                       )}
                     </div>
                   </section>

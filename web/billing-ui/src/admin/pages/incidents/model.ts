@@ -142,11 +142,11 @@ export const DRIFT_TYPE_LABELS: Record<DriftType, string> = {
   "drift.terms_mismatch": "Terms mismatch",
 }
 
-export const isDriftType = (type: string): type is DriftType =>
-  type.startsWith("drift.")
+export const isDriftType = (type: string | undefined | null): type is DriftType =>
+  typeof type === "string" && type.startsWith("drift.")
 
-export const driftBadgeLabel = (type: string): string | null =>
-  Object.hasOwn(DRIFT_TYPE_LABELS, type)
+export const driftBadgeLabel = (type: string | undefined | null): string | null =>
+  typeof type === "string" && Object.hasOwn(DRIFT_TYPE_LABELS, type)
     ? DRIFT_TYPE_LABELS[type as DriftType]
     : isDriftType(type)
       ? "Drift"
@@ -184,13 +184,13 @@ export function actionGrant(action: string): ActionGrant {
 
 // actionWritesProvider reports whether approving action queues or releases
 // outbound provider operations (which pause while merchant writes are read-only).
+// Discard is local-only and executes immediately without contacting a provider.
 export function actionWritesProvider(action: string): boolean {
   return [
     "refund_charge",
     "cancel_and_refund",
     "cancel_provider_schedule",
     "release_held",
-    "discard_held",
   ].includes(action)
 }
 
@@ -210,10 +210,14 @@ export function actionSide(action: string): ActionSide {
 
 export function actionButtonVariant(
   action: string,
-  availableActions: string[]
+  availableActions: string[],
+  recommendedAction?: string
 ): "default" | "outline" | "destructive" {
   if (actionSide(action) === "match_psp" || action === "grant_access") {
     return "default"
+  }
+  if (recommendedAction && action === recommendedAction) {
+    return "destructive"
   }
   if (
     action === "cancel_provider_schedule" &&
@@ -374,6 +378,170 @@ export function parseActionOffers(
     return { actions, recommendedAction }
   }
   return null
+}
+
+// resolveRecommendedAction honors the backend's `recommended_action` hint from
+// item body or incident evidence (top-level or nested under `local`). It only
+// falls back to `cancel_and_refund` on legacy `drift.duplicate_billing` items
+// that carry no backend recommendation.
+export function resolveRecommendedAction(
+  incidentType: string,
+  actions: readonly string[],
+  ...records: (Record<string, unknown> | null | undefined)[]
+): string | undefined {
+  const offers = parseActionOffers(...records)
+  let rawRecommended = offers?.recommendedAction
+  if (!rawRecommended) {
+    for (const raw of records) {
+      const rec = asPlainRecord(raw)
+      if (!rec) continue
+      const direct =
+        typeof rec.recommended_action === "string" &&
+        rec.recommended_action.trim() !== ""
+          ? rec.recommended_action.trim()
+          : undefined
+      if (direct) {
+        rawRecommended = direct
+        break
+      }
+      const local = asPlainRecord(rec.local)
+      const nested =
+        local &&
+        typeof local.recommended_action === "string" &&
+        local.recommended_action.trim() !== ""
+          ? local.recommended_action.trim()
+          : undefined
+      if (nested) {
+        rawRecommended = nested
+        break
+      }
+    }
+  }
+  if (rawRecommended) {
+    return actions.includes(rawRecommended) ? rawRecommended : undefined
+  }
+  if (
+    incidentType === "drift.duplicate_billing" &&
+    actions.includes("cancel_and_refund")
+  ) {
+    return "cancel_and_refund"
+  }
+  return undefined
+}
+
+// orderActionsWithRecommended places recommendedAction first while preserving
+// the relative order of all other actions.
+export function orderActionsWithRecommended(
+  actions: readonly string[],
+  recommendedAction?: string
+): string[] {
+  if (!recommendedAction || !actions.includes(recommendedAction)) {
+    return [...actions]
+  }
+  return [
+    recommendedAction,
+    ...actions.filter((action) => action !== recommendedAction),
+  ]
+}
+
+export type IncidentGaugeGroup = "orphaned" | "freeloader"
+
+export interface IncidentGaugeGroupDef {
+  label: string
+  types: readonly { type: string; label: string }[]
+  matches: (incident: Pick<Incident, "type" | "evidence">) => boolean
+}
+
+// INCIDENT_GAUGE_GROUPS mirrors internal/modules/metrics/registry.go's
+// incidentGroup SQL expression so clicking the Paying, no access or Access,
+// not paying gauges drills into the exact incidents those gauges count.
+export const INCIDENT_GAUGE_GROUPS: Record<
+  IncidentGaugeGroup,
+  IncidentGaugeGroupDef
+> = {
+  orphaned: {
+    label: "Paying, no access",
+    types: [
+      { type: "access.missing", label: "Paid without access" },
+      { type: "drift.unlinked_schedule", label: "Unlinked schedule" },
+      {
+        type: "drift.still_billing_canceled",
+        label: "Still billing canceled",
+      },
+    ],
+    matches: (incident) => {
+      if (
+        incident.type === "access.missing" ||
+        incident.type === "drift.unlinked_schedule"
+      ) {
+        return true
+      }
+      if (incident.type === "drift.still_billing_canceled") {
+        const local = asPlainRecord(incident.evidence?.local)
+        const hasActiveAccess = local?.has_active_access
+        return hasActiveAccess !== true && String(hasActiveAccess) !== "true"
+      }
+      return false
+    },
+  },
+  freeloader: {
+    label: "Access, not paying",
+    types: [
+      { type: "access.unjustified", label: "Access without paid source" },
+      { type: "access.refunded", label: "Refunded access" },
+      { type: "drift.provider_ended", label: "Ended at provider" },
+    ],
+    matches: (incident) => {
+      if (
+        incident.type === "access.unjustified" ||
+        incident.type === "access.refunded"
+      ) {
+        return true
+      }
+      if (incident.type === "drift.provider_ended") {
+        const local = asPlainRecord(incident.evidence?.local)
+        const hasActiveAccess = local?.has_active_access
+        return (
+          hasActiveAccess === undefined ||
+          hasActiveAccess === null ||
+          hasActiveAccess === true ||
+          String(hasActiveAccess) === "true"
+        )
+      }
+      return false
+    },
+  },
+}
+
+export function parseIncidentGaugeGroup(
+  value: string | null
+): IncidentGaugeGroup | "" {
+  return value === "orphaned" || value === "freeloader" ? value : ""
+}
+
+const SEVERITY_RANK: Record<string, number> = {
+  critical: 0,
+  high: 1,
+  medium: 2,
+  low: 3,
+}
+
+export function severityRank(severity: string): number {
+  return SEVERITY_RANK[severity] ?? 3
+}
+
+export function compareIncidents(
+  a: Pick<Incident, "severity" | "opened_at" | "id">,
+  b: Pick<Incident, "severity" | "opened_at" | "id">
+): number {
+  const rankDiff = severityRank(a.severity) - severityRank(b.severity)
+  if (rankDiff !== 0) return rankDiff
+  const aMs = Date.parse(a.opened_at)
+  const bMs = Date.parse(b.opened_at)
+  if (!Number.isNaN(aMs) && !Number.isNaN(bMs) && aMs !== bMs) {
+    return aMs - bMs
+  }
+  return a.id.localeCompare(b.id)
 }
 
 // incidentBulkActions are the item actions a single-item open merchant incident

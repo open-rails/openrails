@@ -4,10 +4,16 @@ import { useAdminServices } from "#orba/context"
 // explore) for the accountant revenue close, monthly renewals & daily
 // subscribers, and the ad-hoc business measure explorer.
 import { HugeiconsIcon } from "@hugeicons/react"
-import { Download01Icon } from "@hugeicons/core-free-icons"
+import { Download01Icon, PlusSignIcon } from "@hugeicons/core-free-icons"
 import * as React from "react"
 import { Navigate, useSearchParams } from "#orba/router"
-import { keepPreviousData, useQuery } from "@tanstack/react-query"
+import {
+  keepPreviousData,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query"
+import { toast } from "sonner"
 
 import { Button } from "#orba/components/ui/button"
 import {
@@ -35,7 +41,7 @@ import {
   TabsTrigger,
 } from "#orba/components/ui/tabs"
 import { ApiError } from "#orba/lib/api/client"
-import { useAccess } from "#orba/lib/capabilities"
+import { useAccess, useDashboardLayout } from "#orba/lib/capabilities"
 import { downloadCsv } from "#orba/lib/csv"
 import { currencyScale, formatSummaryAmount } from "#orba/lib/format"
 
@@ -50,13 +56,22 @@ import {
   CHART_VIZ,
   type MetricsPageProduct,
   type MetricsResult,
+  type Widget,
   type WidgetViz,
 } from "#orba/lib/api/metrics"
 
 import { DataCompletenessBanner } from "./data-completeness-banner"
+import { pspNarrowable } from "./lib"
 import { ProductPicker } from "./product-picker"
 import { awaitsProducts, productsInView } from "./products"
-import { draftOf, QueryBuilder, queryOf, type Draft } from "./query-builder"
+import { PSPPicker, type PSPChoice } from "./psp-picker"
+import {
+  draftOf,
+  isCohortMeasure,
+  QueryBuilder,
+  queryOf,
+  type Draft,
+} from "./query-builder"
 import {
   metricsRange,
   rangeDays,
@@ -66,15 +81,20 @@ import {
   type DashboardRange,
 } from "./range"
 import { RangePicker } from "./range-picker"
-import { useRegistry } from "./registry"
+import { measureLabel, useRegistry } from "./registry"
 import { useUnits } from "./units"
-import { useDashboardProducts, useDashboardRange } from "./use-range"
+import {
+  useDashboardProducts,
+  useDashboardPSP,
+  useDashboardRange,
+} from "./use-range"
 import {
   MAX_DAYS,
   churnQuery,
   dailyCsv,
   dailyQuery,
   dailyRows,
+  dailyTotals,
   isCurrentMonth,
   monthlyCsv,
   monthlyRows,
@@ -85,8 +105,14 @@ import {
   revenueDecimal,
   revenueProductName,
   revenueRows,
+  revenueTotals,
 } from "./reports-model"
-import { VIZ_LABELS } from "./widget-editor"
+import {
+  VIZ_LABELS,
+  widgetCompatibilityError,
+  WidgetEditor,
+  type WidgetDraft,
+} from "./widget-editor"
 import { WidgetVizView } from "./widget-viz"
 
 const utcDay = (date: string) =>
@@ -108,9 +134,6 @@ const count = (n: number | null) => n?.toLocaleString() ?? "—"
 
 const signed = (n: number | null) =>
   n !== null && n > 0 ? `+${count(n)}` : count(n)
-
-const add = (a: number | null, b: number | null) =>
-  a === null || b === null ? null : a + b
 
 const percent = (ratio: number | null) =>
   ratio === null
@@ -143,17 +166,31 @@ export function ReportsPage() {
 function Reports({ range }: { range: DashboardRange }) {
   const { adminQueries } = useAdminServices()
   const [params, setParams] = useSearchParams()
+  const [psp] = useDashboardPSP()
   const tab = reportsTab(params.get("tab"))
   const page = useQuery({
     ...adminQueries.metricsPage({ range: metricsRange(range), currency: "" }),
     placeholderData: keepPreviousData,
   })
   const dates = page.data ? resolvedDates(page.data) : undefined
+  const pspList = JSON.stringify(
+    (page.data?.freshness ?? []).map(({ psp_id, key }) => ({ psp_id, key }))
+  )
+  const psps = React.useMemo<PSPChoice[]>(
+    () => JSON.parse(pspList) as PSPChoice[],
+    [pspList]
+  )
+  const activePsp = psp && psps.some((p) => p.psp_id === psp) ? psp : undefined
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-semibold tracking-tight">Reports</h1>
-        {tab !== "revenue" ? <RangePicker dates={dates} /> : null}
+        {tab !== "revenue" ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <PSPPicker psps={psps} />
+            <RangePicker dates={dates} />
+          </div>
+        ) : null}
       </div>
       <DataCompletenessBanner />
       <Tabs
@@ -201,14 +238,19 @@ function Reports({ range }: { range: DashboardRange }) {
                 timeZone={
                   page.data?.timezone ?? (page.isError ? "UTC" : undefined)
                 }
+                psp={activePsp}
               />
-              <DailyReport range={range} />
+              <DailyReport range={range} psp={activePsp} />
             </>
           ) : null}
         </TabsContent>
         <TabsContent value="explore">
           {tab === "explore" ? (
-            <Explorer range={range} offeredProducts={page.data?.products} />
+            <Explorer
+              range={range}
+              offeredProducts={page.data?.products}
+              psp={activePsp}
+            />
           ) : null}
         </TabsContent>
       </Tabs>
@@ -224,13 +266,17 @@ function failure(error: unknown) {
 
 function ReportCard({
   title,
+  badge,
   description,
+  extraAction,
   onDownload,
   canDownload,
   children,
 }: {
   title: string
+  badge?: React.ReactNode
   description: string
+  extraAction?: React.ReactNode
   onDownload: () => void
   canDownload: boolean
   children: React.ReactNode
@@ -238,18 +284,24 @@ function ReportCard({
   return (
     <Card>
       <CardHeader>
-        <CardTitle>{title}</CardTitle>
+        <CardTitle className="flex flex-wrap items-center gap-2">
+          <span>{title}</span>
+          {badge}
+        </CardTitle>
         <CardDescription>{description}</CardDescription>
         <CardAction>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={onDownload}
-            disabled={!canDownload}
-          >
-            <HugeiconsIcon icon={Download01Icon} className="size-4" />
-            Download CSV
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            {extraAction}
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={onDownload}
+              disabled={!canDownload}
+            >
+              <HugeiconsIcon icon={Download01Icon} className="size-4" />
+              Download CSV
+            </Button>
+          </div>
         </CardAction>
       </CardHeader>
       <CardContent className="overflow-x-auto">{children}</CardContent>
@@ -304,17 +356,21 @@ const EXPLORE_VIZ = CHART_VIZ.filter((v) => v !== "kpi" && v !== "stat")
 function Explorer({
   range,
   offeredProducts,
+  psp,
 }: {
   range: DashboardRange
   offeredProducts?: MetricsPageProduct[]
+  psp?: string
 }) {
   const { id: adminId } = useAdminUI()
-  const { adminQueries } = useAdminServices()
+  const { adminQueries, adminMutations, toastApiError } = useAdminServices()
+  const queryClient = useQueryClient()
+  const editable = useDashboardLayout()
   const registry = useRegistry()
   const [picked] = useDashboardProducts()
   const view = React.useMemo(
-    () => ({ range, products: picked, offered: offeredProducts }),
-    [range, picked, offeredProducts]
+    () => ({ range, products: picked, offered: offeredProducts, psp }),
+    [range, picked, offeredProducts, psp]
   )
   const products = React.useMemo(() => productsInView(undefined, view), [view])
   const [draft, setDraft] = React.useState<Draft>(() =>
@@ -326,32 +382,129 @@ function Explorer({
     })
   )
   const [viz, setViz] = React.useState<WidgetViz>("bar")
-  const query = widgetQuery(
+  const [savingWidget, setSavingWidget] = React.useState<Widget | null>(null)
+  const dashboard = useQuery({
+    ...adminQueries.dashboard(),
+    enabled: editable && savingWidget !== null,
+  })
+  const { mutate: saveDashboard } = useMutation(
+    adminMutations.saveDashboard(queryClient)
+  )
+
+  const handleDraftChange = (next: Draft) => {
+    const nextIsCohort = next.measures.some(
+      (m) => m === "cohort_retention" || m === "cohort_ltv"
+    )
+    if (nextIsCohort && viz !== "cohort" && viz !== "table") {
+      setViz("cohort")
+    } else if (!nextIsCohort && viz === "cohort") {
+      setViz("bar")
+      setDraft({ ...next, time: true })
+      return
+    }
+    setDraft(next)
+  }
+
+  const baseQuery = queryOf(draft, { measures: [], range: { last: "30d" } })
+  const narrowable = pspNarrowable(baseQuery, registry.dims)
+  const pspIgnored = Boolean(psp) && registry.loaded && !narrowable
+  const scopedQuery = widgetQuery(
     {
       id: "explore",
       title: "",
       viz,
-      query: queryOf(draft, { measures: [], range: { last: "30d" } }),
+      query: baseQuery,
       grid: { x: 0, y: 0, w: 1, h: 1 },
       fixed_range: false,
     },
     view,
     registry
   )
-  const result = useQuery({
-    ...adminQueries.widgetMetrics(query),
-    enabled: registry.loaded && !awaitsProducts(query.measures, view, registry),
-  })
+  const query =
+    psp && narrowable && pspNarrowable(scopedQuery, registry.dims)
+      ? { ...scopedQuery, filters: { ...scopedQuery.filters, psp: [psp] } }
+      : scopedQuery
+
   const drawn: WidgetViz =
     draft.time || viz === "table"
       ? viz
-      : viz === "donut" || viz === "funnel"
+      : viz === "donut" ||
+          viz === "funnel" ||
+          viz === "cohort" ||
+          viz === "matrix"
         ? viz
         : "table"
+  const compatError = widgetCompatibilityError(
+    draft.measures.some(isCohortMeasure) && viz !== "table" ? viz : drawn,
+    draft
+  )
+  const result = useQuery({
+    ...adminQueries.widgetMetrics(query),
+    enabled:
+      registry.loaded &&
+      !awaitsProducts(query.measures, view, registry) &&
+      compatError === null,
+  })
+
+  const openSaveDialog = () => {
+    const first = draft.measures[0] ?? "cash"
+    const w = drawn === "cohort" ? 12 : 6
+    const h = drawn === "cohort" ? 6 : 4
+    setSavingWidget({
+      id: `widget-${Date.now().toString(36)}`,
+      title: measureLabel(first),
+      viz: drawn,
+      query: baseQuery,
+      grid: { x: 0, y: 0, w, h },
+      fixed_range: false,
+    })
+  }
+
+  const handleSaveToDashboard = (saved: WidgetDraft) => {
+    const existing = dashboard.data?.widgets ?? []
+    const bottom = existing.reduce((y, w) => Math.max(y, w.grid.y + w.grid.h), 0)
+    const width = saved.viz === "cohort" ? 12 : 6
+    const height = saved.viz === "cohort" ? 6 : 4
+    const nextWidget: Widget = {
+      id: savingWidget?.id ?? `widget-${Date.now().toString(36)}`,
+      ...saved,
+      grid: { x: 0, y: bottom, w: width, h: height },
+    }
+    saveDashboard([...existing, nextWidget], {
+      onSuccess: () => toast.success(`Added "${saved.title}" to Dashboard`),
+      onError: (err) => toastApiError(err, "Save to dashboard"),
+    })
+  }
+
   return (
     <ReportCard
       title="Explore"
+      badge={
+        pspIgnored ? (
+          <span
+            data-psp-unfiltered="true"
+            title="This measure covers all PSPs and cannot be filtered by provider."
+            className="rounded border px-1.5 py-0.5 text-[0.6875rem] font-normal text-muted-foreground"
+          >
+            All PSPs
+          </span>
+        ) : null
+      }
       description="Chart any measure, split by its dimensions, over the range picked."
+      extraAction={
+        editable ? (
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={openSaveDialog}
+            disabled={compatError !== null}
+            data-save-to-dashboard
+          >
+            <HugeiconsIcon icon={PlusSignIcon} className="size-4" />
+            Save to dashboard
+          </Button>
+        ) : null
+      }
       canDownload={!!result.data?.rows.length}
       onDownload={() => {
         if (!result.data) return
@@ -367,7 +520,7 @@ function Explorer({
         <div className="grid gap-4 lg:grid-cols-[1fr_12rem]">
           <QueryBuilder
             draft={draft}
-            onChange={setDraft}
+            onChange={handleDraftChange}
             registry={registry}
             range={metricsRange(range)}
             products={offeredProducts}
@@ -383,12 +536,31 @@ function Explorer({
                 label: VIZ_LABELS[v],
               }))}
               value={viz}
-              onValueChange={(v) => v && setViz(v as WidgetViz)}
+              onValueChange={(v) => {
+                if (!v) return
+                const nextViz = v as WidgetViz
+                setViz(nextViz)
+                if (
+                  nextViz === "cohort" ||
+                  nextViz === "matrix" ||
+                  nextViz === "funnel" ||
+                  nextViz === "donut"
+                ) {
+                  setDraft((d) => ({ ...d, time: false }))
+                } else if (
+                  (nextViz === "line" ||
+                    nextViz === "area" ||
+                    nextViz === "bar") &&
+                  !draft.measures.some(isCohortMeasure)
+                ) {
+                  setDraft((d) => ({ ...d, time: true }))
+                }
+              }}
             >
               <SelectTrigger id={adminId("explore-viz")} className="w-full">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent className="w-auto min-w-(--anchor-width)">
                 {EXPLORE_VIZ.map((v) => (
                   <SelectItem key={v} value={v}>
                     {VIZ_LABELS[v]}
@@ -398,8 +570,15 @@ function Explorer({
             </Select>
           </div>
         </div>
-        <div className="h-72">
-          {result.data ? (
+        <div className={drawn === "cohort" ? "min-h-72" : "h-72"}>
+          {compatError ? (
+            <p
+              role="alert"
+              className="flex h-full items-center justify-center text-center text-sm text-destructive"
+            >
+              {compatError}
+            </p>
+          ) : result.data ? (
             <WidgetVizView
               viz={drawn}
               result={result.data}
@@ -417,11 +596,29 @@ function Explorer({
           )}
         </div>
       </div>
+      {savingWidget ? (
+        <WidgetEditor
+          onOpenChange={(open) => {
+            if (!open) setSavingWidget(null)
+          }}
+          initial={savingWidget}
+          added
+          view={view}
+          registry={registry}
+          onSave={handleSaveToDashboard}
+        />
+      ) : null}
     </ReportCard>
   )
 }
 
-function DailyReport({ range }: { range: DashboardRange }) {
+function DailyReport({
+  range,
+  psp,
+}: {
+  range: DashboardRange
+  psp?: string
+}) {
   const { adminQueries } = useAdminServices()
 
   const tooLong = rangeDays(range) > MAX_DAYS
@@ -430,21 +627,21 @@ function DailyReport({ range }: { range: DashboardRange }) {
     enabled: !tooLong,
   })
   const rows = query.data ? dailyRows(query.data) : []
-  const totals = rows.reduce<{
-    started: number | null
-    canceled: number | null
-    net: number | null
-  }>(
-    (t, r) => ({
-      started: add(t.started, r.started),
-      canceled: add(t.canceled, r.canceled),
-      net: add(t.net, r.net),
-    }),
-    { started: 0, canceled: 0, net: 0 }
-  )
+  const totals = dailyTotals(rows)
   return (
     <ReportCard
       title="Daily subscribers"
+      badge={
+        psp ? (
+          <span
+            data-psp-unfiltered="true"
+            title="Daily subscriber movements are tracked across all PSPs."
+            className="rounded border px-1.5 py-0.5 text-[0.6875rem] font-normal text-muted-foreground"
+          >
+            All PSPs
+          </span>
+        ) : null
+      }
       description="Customers who gained recurring revenue (new or back) and who lost all of it each day in the accounting timezone, newest first."
       canDownload={rows.length > 0}
       onDownload={() => {
@@ -495,8 +692,21 @@ function DailyReport({ range }: { range: DashboardRange }) {
             ))}
           </TableBody>
           <TableFooter>
-            <TableRow>
-              <TableCell>Total</TableCell>
+            <TableRow data-daily-total>
+              <TableCell>
+                <span className="inline-flex items-center gap-1.5">
+                  <span>Total</span>
+                  {totals.partial ? (
+                    <span
+                      data-partial-total="true"
+                      className="rounded border px-1.5 py-0.5 text-[0.6875rem] font-normal text-muted-foreground"
+                      title={`Partial total: excludes ${totals.missingDays} ${totals.missingDays === 1 ? "day" : "days"} awaiting provider data.`}
+                    >
+                      partial
+                    </span>
+                  ) : null}
+                </span>
+              </TableCell>
               <TableCell className="text-right tabular-nums">
                 {count(totals.started)}
               </TableCell>
@@ -518,20 +728,22 @@ function MonthlyReport({
   range,
   dates,
   timeZone,
+  psp,
 }: {
   range: DashboardRange
   dates?: CalendarRange
   timeZone?: string
+  psp?: string
 }) {
   const { adminQueries } = useAdminServices()
 
   const ready = "from" in range || !!dates || !!timeZone
   const renewals = useQuery({
-    ...adminQueries.widgetMetrics(renewalsQuery(range, dates, timeZone)),
+    ...adminQueries.widgetMetrics(renewalsQuery(range, dates, timeZone, psp)),
     enabled: ready,
   })
   const churn = useQuery({
-    ...adminQueries.widgetMetrics(churnQuery(range, dates, timeZone)),
+    ...adminQueries.widgetMetrics(churnQuery(range, dates, timeZone, psp)),
     enabled: ready,
   })
   const rows =
@@ -653,7 +865,22 @@ function RevenueReportCard({
     placeholderData: keepPreviousData,
     enabled: !!month,
   })
-  const rows = report.data ? revenueRows(report.data) : []
+  const rows = React.useMemo(
+    () => (report.data ? revenueRows(report.data) : []),
+    [report.data]
+  )
+  const totals = React.useMemo(() => revenueTotals(rows), [rows])
+  const monthItems = React.useMemo(
+    () => months.map((m) => ({ value: m, label: utcMonth(m) })),
+    [months]
+  )
+  const isMtd = Boolean(month && zone && isCurrentMonth(month, zone))
+  const showUnspentCredit = rows.some(
+    (r) => Number(r.figures.credit_closing ?? 0) !== 0
+  )
+  const showCreditsSold = rows.some(
+    (r) => Number(r.figures.credits_sold ?? 0) !== 0
+  )
   return (
     <ReportCard
       title="Monthly revenue report"
@@ -665,19 +892,34 @@ function RevenueReportCard({
         downloadCsv(`revenue-${report.data.month}.csv`, csv.header, csv.rows)
       }}
     >
-      <div className="mb-3 w-40">
-        <Select value={month} onValueChange={(v) => v && setMonth(v)}>
-          <SelectTrigger aria-label="Month">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {months.map((m) => (
-              <SelectItem key={m} value={m}>
-                {utcMonth(m)}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <div className="w-40">
+          <Select
+            items={monthItems}
+            value={month}
+            onValueChange={(v) => v && setMonth(v)}
+          >
+            <SelectTrigger aria-label="Month">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {monthItems.map((m) => (
+                <SelectItem key={m.value} value={m.value}>
+                  {m.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        {isMtd ? (
+          <span
+            data-revenue-mtd="true"
+            className="rounded border px-1.5 py-0.5 text-[0.6875rem] font-normal text-muted-foreground"
+            title="Month in progress; revenue recognition posts at period end."
+          >
+            MTD · recognition posts at period end
+          </span>
+        ) : null}
       </div>
       {rows.length === 0 || report.error ? (
         <ReportState
@@ -699,18 +941,31 @@ function RevenueReportCard({
               <TableHead className="text-right">
                 Closing deferred revenue
               </TableHead>
-              <TableHead className="text-right">Unspent credit</TableHead>
-              <TableHead className="text-right">Credits sold</TableHead>
+              {showUnspentCredit ? (
+                <TableHead className="text-right">Unspent credit</TableHead>
+              ) : null}
+              {showCreditsSold ? (
+                <TableHead className="text-right">Credits sold</TableHead>
+              ) : null}
             </TableRow>
           </TableHeader>
           <TableBody>
             {rows.map((r) => {
-              const productLabel = revenueProductName(
-                r.product,
-                catalogProducts.data?.data,
-                offeredProducts
-              )
+              const productLabel = r.product
+                ? revenueProductName(
+                    r.product,
+                    catalogProducts.data?.data,
+                    offeredProducts
+                  )
+                : "One-time / unattributed"
               const hasScale = currencyScale(r.currency) !== undefined
+              const cells = [
+                r.net,
+                r.figures.deferred_revenue_opening,
+                r.figures.deferred_revenue_closing,
+                ...(showUnspentCredit ? [r.figures.credit_closing] : []),
+                ...(showCreditsSold ? [r.figures.credits_sold] : []),
+              ]
               return (
                 <TableRow key={`${r.currency}|${r.product ?? ""}`}>
                   <TableCell>{r.currency}</TableCell>
@@ -722,13 +977,7 @@ function RevenueReportCard({
                   >
                     {productLabel}
                   </TableCell>
-                  {[
-                    r.net,
-                    r.figures.deferred_revenue_opening,
-                    r.figures.deferred_revenue_closing,
-                    r.figures.credit_closing,
-                    r.figures.credits_sold,
-                  ].map((v, i) => {
+                  {cells.map((v, i) => {
                     const raw = v ?? "0"
                     return (
                       <TableCell
@@ -746,6 +995,35 @@ function RevenueReportCard({
               )
             })}
           </TableBody>
+          <TableFooter>
+            {totals.map((t) => {
+              const hasScale = currencyScale(t.currency) !== undefined
+              const cells = [
+                t.net,
+                t.deferred_revenue_opening,
+                t.deferred_revenue_closing,
+                ...(showUnspentCredit ? [t.credit_closing] : []),
+                ...(showCreditsSold ? [t.credits_sold] : []),
+              ]
+              return (
+                <TableRow key={`total-${t.currency}`} data-revenue-total={t.currency}>
+                  <TableCell>{t.currency}</TableCell>
+                  <TableCell>Total</TableCell>
+                  {cells.map((raw, i) => (
+                    <TableCell
+                      key={i}
+                      className="text-right tabular-nums"
+                      title={
+                        hasScale ? revenueDecimal(raw, t.currency) : undefined
+                      }
+                    >
+                      {formatSummaryAmount(raw, t.currency, units)}
+                    </TableCell>
+                  ))}
+                </TableRow>
+              )
+            })}
+          </TableFooter>
         </Table>
       )}
     </ReportCard>
