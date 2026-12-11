@@ -538,11 +538,18 @@ func TestIncidentConsole(t *testing.T) {
 
 	t.Run("OR-J38-S158/console-incident-dismissed-with-a-reason", func(t *testing.T) {
 		a := newAuthorityWorld(t)
-		id := raised(t, a, incidents.Incident{Type: incidents.MessagesRateLimited})
+		// Two open records: the incident itself is dismissed. One open
+		// record is dismissed as that record, with no incident-level Dismiss.
+		id := raised(t, a, incidents.Incident{Type: incidents.MessagesRateLimited},
+			incidents.Item{Key: "message:" + uuid.NewString(), Body: []byte(`{}`)}, incidents.Item{Key: "message:" + uuid.NewString(), Body: []byte(`{}`)})
+		single := raised(t, a, incidents.Incident{Type: incidents.RenewalStalled, Subject: incidents.RenewalRefused},
+			incidents.Item{Key: "subscription:" + uuid.NewString(), Body: []byte(`{}`)})
 		staff := consoleStaff(t, a, "console-dismiss", billing.MerchantConfigRead, billing.MerchantConfigManage)
-		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff}, "incident": id.String()},
+		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff}, "incident": id.String(), "single": single.String()},
 			nil, "console-incident-dismissed-with-a-reason")
 		require.Equal(t, 1, counts["POST /v1/incidents/"+id.String()+"/dismiss"], "a blank reason sends nothing")
+		require.Zero(t, counts["POST /v1/incidents/"+single.String()+"/dismiss"])
+		require.Equal(t, billing.IncidentOpen, incidentByID(t, a.alpha, single).Status)
 		f := incidentByID(t, a.alpha, id)
 		require.Equal(t, billing.IncidentDismissed, f.Status)
 		require.NotNil(t, f.Reason)
