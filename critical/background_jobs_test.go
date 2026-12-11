@@ -370,7 +370,7 @@ func TestBackgroundJobs(t *testing.T) {
 			return failed
 		}
 		a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(25 * time.Hour))
-		// Two workers wait on the held reads; two run the pass and its read.
+		// Up to two workers wait on the held reads; two run the pass and its read.
 		fleet := quietFleet(t, a.world, 4)
 		down.Store(true)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
@@ -380,8 +380,8 @@ func TestBackgroundJobs(t *testing.T) {
 		}, 20*time.Second, 20*time.Millisecond, "a failed read leaves the verification queued")
 		failed := reads.Load()
 		require.NotZero(t, failed)
-		// A read NMI answers during the episode clears the failure: the
-		// catch-up reads the verification again within the hour.
+		// A read NMI answers during the episode clears the failure, so the next
+		// pass's catch-up reads the verification again within the hour.
 		other.Release()
 		eventually(t, func() bool { return !pspFailed() }, 20*time.Second, 20*time.Millisecond, "a read NMI answers clears the failure")
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
