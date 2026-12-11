@@ -28,8 +28,7 @@ import (
 
 // Known-through per PSP: the instant through which OpenRails' record of a
 // PSP is complete. A PSP whose reads succeed is current (complete through
-// now). A failed read opens a stale episode (a failed history read only when
-// the provider refuses the credentials): the overdue detector and the
+// now). A failed read opens a stale episode: the overdue detector and the
 // passes that infer from absence skip the PSP's subscriptions, which keep
 // their last known state, until a catch-up reads its gap. The evidence is
 // psp_sync_state; nothing is configured.
@@ -125,17 +124,11 @@ type CatchUpArgs = jobargs.PSPCatchUpArgs
 // success. A failure opens a stale episode; a success clears the failure
 // and, while stale, queues the catch-up. Merchant-scoped.
 func RecordPSPRead(ctx context.Context, database *db.DB, mid, psp uuid.UUID, at time.Time, readErr error) error {
-	return recordPSPRead(ctx, database, mid, psp, at, readErr, true)
-}
-
-// recordPSPRead is RecordPSPRead; a failure opens a stale episode only when
-// opensEpisode.
-func recordPSPRead(ctx context.Context, database *db.DB, mid, psp uuid.UUID, at time.Time, readErr error, opensEpisode bool) error {
 	return database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := database.NewWithPgxTx(tx)
 		q := txdb.Gen(ctx)
 		if readErr != nil {
-			if _, err := q.RecordPSPReadFailed(ctx, gen.RecordPSPReadFailedParams{MerchantID: mid, PspID: psp, FailedAt: at.UTC(), Failure: string(ReadFailureOf(readErr)), OpensEpisode: opensEpisode}); err != nil {
+			if _, err := q.RecordPSPReadFailed(ctx, gen.RecordPSPReadFailedParams{MerchantID: mid, PspID: psp, FailedAt: at.UTC(), Failure: string(ReadFailureOf(readErr))}); err != nil {
 				return err
 			}
 			return notifyPSPStale(ctx, txdb, mid, psp, at, readErr)
