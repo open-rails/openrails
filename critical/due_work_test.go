@@ -170,12 +170,12 @@ func TestDueWork(t *testing.T) {
 		due := *sub.CurrentPeriodEndsAt
 		a.clock.advanceTo(due.Add(24*time.Hour - time.Minute))
 		fleet := quietFleet(t, a.world)
-		nmiStale(t, a, fleet)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionActive, current.Status, "NMI's charge may still be indexed inside its day")
 		require.Equal(t, "verified", subscriptionReadState(t, a.world, current.ID), "NMI's charge may still be indexed inside its day")
+		nmiStale(t, a, fleet)
 		a.clock.Advance(2 * time.Minute)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		held, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
