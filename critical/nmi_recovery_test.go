@@ -638,7 +638,7 @@ func TestNMIRecovery(t *testing.T) {
 				p.core.Reveal()
 				p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
 				if profile == "unavailable-query" {
-					// The catch-up reads the gap, and the charge in it.
+					// NMI answers again: the gap is read, and the charge in it.
 					nmiCaughtUp(t, a, fleet)
 				} else {
 					// NMI's notice of the moved schedule is what reads the charge again.
