@@ -93,6 +93,8 @@ export function IncidentItems({
           .filter((a) =>
             selectedItems.every((item) => item.actions.includes(a))
           )
+          // A transaction confirms one sale.
+          .filter((a) => a !== "confirm_sale")
       : []
   const allSelected =
     actionableRows.length > 0 &&
@@ -373,7 +375,7 @@ export function IncidentItems({
                   hideHeaderStrip={singleDriftItem}
                   hideCustomer={Boolean(
                     summaryCustomerId &&
-                      itemFacts.customerId === summaryCustomerId
+                    itemFacts.customerId === summaryCustomerId
                   )}
                 />
               )}

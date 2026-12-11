@@ -142,13 +142,10 @@ export const DRIFT_TYPE_LABELS: Record<DriftType, string> = {
   "drift.terms_mismatch": "Terms mismatch",
 }
 
-export const isDriftType = (
-  type: string | undefined | null
-): type is DriftType => typeof type === "string" && type.startsWith("drift.")
+export const isDriftType = (type: string | undefined | null): type is DriftType =>
+  typeof type === "string" && type.startsWith("drift.")
 
-export const driftBadgeLabel = (
-  type: string | undefined | null
-): string | null =>
+export const driftBadgeLabel = (type: string | undefined | null): string | null =>
   typeof type === "string" && Object.hasOwn(DRIFT_TYPE_LABELS, type)
     ? DRIFT_TYPE_LABELS[type as DriftType]
     : isDriftType(type)
@@ -277,7 +274,7 @@ export const ACTIONS: Record<string, ActionMeta> = {
   },
   release_sale: {
     label: "It wasn't charged",
-    does: "Releases this sale as not charged. NMI's order search must show no charge under it; nothing is sent to NMI.",
+    does: "Releases this sale as not charged. NMI's order search is read first and must show no charge under it, or NMI's decline; nothing changes at NMI.",
   },
   discard_held: {
     label: "Discard what it holds",
@@ -603,7 +600,11 @@ export function incidentBulkActions(incident: Incident): string[] {
   ) {
     return []
   }
-  const itemActions = incident.actions.filter((a) => !holdAction(a))
+  // A stuck sale is settled on its record, which asks for its transaction or
+  // warns of a second payment.
+  const itemActions = incident.actions.filter(
+    (a) => !holdAction(a) && a !== "confirm_sale" && a !== "release_sale"
+  )
   const offers = parseActionOffers(incident.evidence)
   if (offers) {
     return itemActions.filter((a) => Object.hasOwn(offers.actions, a))
