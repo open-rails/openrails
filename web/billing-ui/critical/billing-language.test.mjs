@@ -303,9 +303,8 @@ before(async () => {
   ;({ CheckoutPayment } = await ssr.ssrLoadModule("/src/invoice-payment.tsx"))
   localeBundles = {}
   for (const code of ["en", "de", "es", "ja", "ko", "zh"]) {
-    localeBundles[code] = (
-      await ssr.ssrLoadModule(`/src/locales/${code}.ts`)
-    )[code]
+    const bundle = await ssr.ssrLoadModule(`/src/locales/${code}.ts`)
+    localeBundles[code] = bundle[code]
   }
 })
 
@@ -889,6 +888,24 @@ describe("@openrails/billing-ui built-in language & lazy locale loading", () => 
         ["authenticate", "confirm"],
       ],
       [session("complete", { status: "succeeded" }), ["complete"]],
+      [
+        session("open", {
+          status: "requires_action",
+          next_action: { type: "solana_pay", url: "solana:test" },
+        }),
+        ["waitingForWallet", "scanWithWallet", "openInWallet"],
+      ],
+      [
+        session("open", {
+          status: "requires_action",
+          next_action: {
+            type: "redirect_to_url",
+            url: "https://psp.test/pay",
+            psp_id: "psp_test",
+          },
+        }),
+        ["redirectWaitingPage", "continueToPage"],
+      ],
     ]
     for (const [code, bundle] of Object.entries(localeBundles)) {
       for (const [payable, keys] of cases) {

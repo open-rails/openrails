@@ -173,11 +173,19 @@ const PROCESSING_POLL_MS = 10000
 const PROCESSING_POLL_MAX_MS = 60000
 
 // Fills a translated message's {slots} with elements, in the message's own
-// word order.
+// word order; an unknown slot stays as written, as in interpolate.
 const fill = (template: string, parts: Record<string, React.ReactNode>) =>
-  template.split(/\{(\w+)\}/).map((piece, index) =>
-    index % 2 ? <React.Fragment key={index}>{parts[piece]}</React.Fragment> : piece
-  )
+  template
+    .split(/\{(\w+)\}/)
+    .map((piece, index) =>
+      index % 2 === 0 ? (
+        piece
+      ) : Object.hasOwn(parts, piece) ? (
+        <React.Fragment key={index}>{parts[piece]}</React.Fragment>
+      ) : (
+        `{${piece}}`
+      )
+    )
 
 /** Pays one invoice. Requires `BillingProvider`. */
 export function InvoicePayment({ invoiceId, invoice, ...props }: InvoicePaymentProps) {

@@ -329,7 +329,7 @@ export const zh: BillingUiMessageBundle = {
     collectedByProvider: "此账单由支付服务商收取，无需在此付款。",
     processing:
       "我们正在向支付服务商确认这笔付款。您不会被重复扣款，服务商答复后此页面会自动更新。",
-    checkoutExpired: "此结账已过期。",
+    checkoutExpired: "本次结账已过期。",
     invoiceClosed: "此账单已无法支付。",
     redirectWaiting: "您的付款尚需在 {name} 完成。",
     redirectWaitingPage: "您的付款尚需在付款页面完成。",
