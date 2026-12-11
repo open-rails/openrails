@@ -260,7 +260,7 @@ SELECT count(*) FROM billing.payment_methods pm
 CROSS JOIN LATERAL (
     SELECT sub.id FROM billing.subscriptions sub
     WHERE sub.merchant_id = pm.merchant_id AND sub.customer_id = pm.customer_id AND sub.psp_id = pm.psp_id
-      AND sub.provider_read_at IS NULL
+      AND sub.provider_read_at IS NULL AND sub.deleted_at IS NULL
       AND NOT EXISTS (SELECT 1 FROM billing.provider_schedules ps
                       WHERE ps.merchant_id = sub.merchant_id AND ps.psp_id = sub.psp_id
                         AND ps.rail_subscription_key = sub.rail_subscription_key AND ps.remote_customer_ref IS NOT NULL)
