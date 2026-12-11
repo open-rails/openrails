@@ -510,15 +510,15 @@ func TestDataLinkStreamingErrorDetectionAndSafetyCeiling(t *testing.T) {
 
 	t.Run("plain-text error payloads and empty responses", func(t *testing.T) {
 		for _, tc := range []struct {
-			name        string
-			body        string
-			wantErr     string
-			wantDetail  string
-			wantIs      error
-			wantNotIs   error
-			wantPaced   bool
-			wantTrans   bool
-			wantNil     bool
+			name       string
+			body       string
+			wantErr    string
+			wantDetail string
+			wantIs     error
+			wantNotIs  error
+			wantPaced  bool
+			wantTrans  bool
+			wantNil    bool
 		}{
 			{
 				name:       "error prefix preserves reason",

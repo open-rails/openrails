@@ -61,27 +61,27 @@ func TestListProductAccessPage_ActiveFirstPagination(t *testing.T) {
 	mkID := func(n byte) uuid.UUID {
 		return uuid.UUID{0x01, 0x9d, 0x00, 0x00, 0x00, 0x00, 0x70, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, n}
 	}
-	idActiveOld := mkID(1)    // active (indefinite), oldest ID
-	idActiveNew := mkID(2)    // active (bounded), newer ID
-	idSchedOld := mkID(3)     // scheduled
-	idSchedNew := mkID(4)     // scheduled
-	idExpired1 := mkID(5)     // expired, newer ID than active & scheduled
-	idExpired2 := mkID(6)     // expired
-	idRevoked1 := mkID(7)     // revoked, even newer ID
-	idExpired3 := mkID(8)     // expired, newest ID overall
-	idDeleted := mkID(9)      // soft-deleted, must never appear
+	idActiveOld := mkID(1) // active (indefinite), oldest ID
+	idActiveNew := mkID(2) // active (bounded), newer ID
+	idSchedOld := mkID(3)  // scheduled
+	idSchedNew := mkID(4)  // scheduled
+	idExpired1 := mkID(5)  // expired, newer ID than active & scheduled
+	idExpired2 := mkID(6)  // expired
+	idRevoked1 := mkID(7)  // revoked, even newer ID
+	idExpired3 := mkID(8)  // expired, newest ID overall
+	idDeleted := mkID(9)   // soft-deleted, must never appear
 
 	tPtr := func(ts time.Time) *time.Time { return &ts }
 	sPtr := func(s string) *string { return &s }
 
 	type grantRow struct {
-		id         uuid.UUID
-		sourceID   string
-		startsAt   time.Time
-		endsAt     *time.Time
-		revokedAt  *time.Time
-		revokeWhy  *string
-		deletedAt  *time.Time
+		id        uuid.UUID
+		sourceID  string
+		startsAt  time.Time
+		endsAt    *time.Time
+		revokedAt *time.Time
+		revokeWhy *string
+		deletedAt *time.Time
 	}
 	rowsToSeed := []grantRow{
 		{id: idActiveOld, sourceID: "grant-active-old", startsAt: now.Add(-48 * time.Hour), endsAt: nil},
