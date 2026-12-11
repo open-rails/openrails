@@ -22,6 +22,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/embedded"
 	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/redis/go-redis/v9"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
@@ -339,38 +340,68 @@ func TestBackgroundJobs(t *testing.T) {
 		s.clock.advanceTo(due.Add(3*time.Hour + time.Minute))
 		require.Zero(t, missed(), "the period's pull operation, still owed, decides its cycle")
 	})
-	t.Run("OR-J15-S30/a-failed-nmi-verification-read-waits-for-the-hourly-retry", func(t *testing.T) {
+	t.Run("OR-J15-S30/a-failed-nmi-verification-read-waits-for-the-hourly-retry-unless-nmi-answers-another-read", func(t *testing.T) {
 		a, p, sub := nmiMembership(t)
-		var down atomic.Bool
+		var down, silent atomic.Bool
 		var reads atomic.Int32
+		// NMI's history and transaction reads name no sale or schedule; the
+		// verifier's does.
+		byID := func(r *http.Request) bool {
+			_ = r.ParseForm()
+			return r.Form.Get("order_id") != "" || r.Form.Get("subscription_id") != ""
+		}
 		p.core.FailRequests(func(r *http.Request) bool {
 			if !down.Load() || !strings.HasSuffix(r.URL.Path, "/query.php") {
 				return false
 			}
-			// NMI's history read names no sale or schedule; the verifier's does.
-			_ = r.ParseForm()
-			if r.Form.Get("order_id") == "" && r.Form.Get("subscription_id") == "" {
-				return false
+			if !byID(r) {
+				return silent.Load()
 			}
 			reads.Add(1)
 			return true
 		}, http.StatusServiceUnavailable, 1_000_000)
+		// NMI's other reads answer only once the verification read has failed.
+		other := p.core.Hold(func(r *http.Request) bool {
+			return strings.HasSuffix(r.URL.Path, "/query.php") && !byID(r)
+		}, nmimock.HoldRequest)
+		pspFailed := func() bool {
+			var failed bool
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT EXISTS (SELECT 1 FROM "+pgx.Identifier{a.schema, "psp_sync_state"}.Sanitize()+" WHERE stale_since IS NOT NULL AND failed_at IS NOT NULL)").Scan(&failed))
+			return failed
+		}
 		a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(25 * time.Hour))
-		fleet := quietFleet(t, a.world)
+		// Up to two workers wait on the held reads; two run the pass and its read.
+		fleet := quietFleet(t, a.world, 4)
 		down.Store(true)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		eventually(t, func() bool {
 			n, failed := verificationRead(t, a, sub.ID)
-			return n == 1 && failed != ""
+			return n == 1 && failed != "" && pspFailed()
 		}, 20*time.Second, 20*time.Millisecond, "a failed read leaves the verification queued")
 		failed := reads.Load()
 		require.NotZero(t, failed)
+		// A read NMI answers during the episode clears the failure, so the next
+		// pass's catch-up reads the verification again within the hour.
+		other.Release()
+		eventually(t, func() bool { return !pspFailed() }, 20*time.Second, 20*time.Millisecond, "a read NMI answers clears the failure")
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		eventually(t, func() bool {
+			wakeJobs(t, fleet, "openrails.psp_catch_up")
+			n, failed := verificationRead(t, a, sub.ID)
+			return n == 2 && failed != ""
+		}, 20*time.Second, 100*time.Millisecond, "the catch-up reads the verification again within the hour")
+		require.Greater(t, reads.Load(), failed)
+		// While NMI answers nothing, the failed read waits for the hourly retry.
+		silent.Store(true)
+		eventually(t, pspFailed, 20*time.Second, 20*time.Millisecond, "the catch-up's failed read is recorded")
+		failed = reads.Load()
 		for _, wait := range []time.Duration{0, 59 * time.Minute} {
 			a.clock.Advance(wait)
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
 			wakeJobs(t, fleet, "openrails.psp_reads")
 			holds(t, func() bool { return reads.Load() == failed }, time.Second, 20*time.Millisecond, "a failed read waits for the hourly retry")
 		}
+		silent.Store(false)
 		down.Store(false)
 		a.clock.Advance(time.Minute)
 		wakeJobs(t, fleet, "openrails.psp_reads")
