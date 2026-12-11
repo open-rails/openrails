@@ -108,8 +108,11 @@ export function DataCompletenessBanner({
 }) {
   const { adminQueries } = useAdminServices()
   const readable = useMerchantConfig()
+  // Unlike Ops -> Connections, the banner does not poll: an idle dashboard
+  // redraws nothing.
   const connections = useQuery({
     ...adminQueries.connections(),
+    refetchInterval: false,
     enabled: readable && enabled,
     meta: undefined,
   })

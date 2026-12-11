@@ -558,11 +558,14 @@ func TestDunning(t *testing.T) {
 		require.EqualValues(t, 1, retry.Attempts, "nor tried again")
 		require.Len(t, p.core.Calls(), mutations, "nothing is sent to NMI; its reads change nothing")
 		// Its case ends: the due pass no longer waits on the retry, and
-		// queues no other.
+		// queues no other. NMI's next rebill is within 72 hours, so the
+		// missed period is passed over: the row is active again through
+		// that rebill, access kept.
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		eventually(t, func() bool {
-			return subscriptionReadState(t, a.world, sub.ID) != "verified"
-		}, 20*time.Second, 20*time.Millisecond, "subscription must enter provider verification")
+		passed := subscriptionState(t, a, sub.ID, "active")
+		require.NotNil(t, passed.CurrentPeriodEndsAt)
+		sameInstant(t, sub.CurrentPeriodEndsAt.Add(7*24*time.Hour), *passed.CurrentPeriodEndsAt)
+		require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:member"), "access is kept while NMI's next rebill is awaited")
 		require.Len(t, p.charges(), charges, "the card is never charged after the window")
 		var retries int
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+

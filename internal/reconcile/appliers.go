@@ -60,8 +60,14 @@ func (w *PGLocalWriter) BackfillPayment(ctx context.Context, a BackfillPaymentAc
 		if a.AmountMicros != nil {
 			return errors.New("historical amount-only import requires explicit accepted bill evidence")
 		}
-		count, err := backfillSubscriptionPayments(ctx, d, sub, []RemoteTransaction{txn}, w.now(), historyLookback)
+		txns := []RemoteTransaction{txn}
+		count, err := backfillSubscriptionPayments(ctx, d, sub, txns, w.now(), historyLookback)
 		if err != nil {
+			return err
+		}
+		// Its charge is the provider schedule's attempt too, as the
+		// converge path records it.
+		if err := recordScheduleAttempts(ctx, d.Gen(ctx), sub, txns); err != nil {
 			return err
 		}
 		changed = count > 0

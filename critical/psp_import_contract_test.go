@@ -333,7 +333,7 @@ func requireLanded(t *testing.T, r billing.PSPImportRecord) {
 }
 
 // converge has Stripe announce a subscription, as its webhook does, and waits
-// until OpenRails holds it active.
+// until OpenRails holds it active with the period Stripe's read settled.
 func (iw *importWorld) converge(t *testing.T, customer billing.CustomerID, sub string) {
 	t.Helper()
 	body := stripeNotice(t, "evt_converge_"+sub, "customer.subscription.updated", stripemock.Object{"id": sub, "object": "subscription"})
@@ -342,7 +342,7 @@ func (iw *importWorld) converge(t *testing.T, customer billing.CustomerID, sub s
 	eventually(t, func() bool {
 		for _, s := range iw.subscriptions(t, customer) {
 			if s.RailSubscriptionID != nil && *s.RailSubscriptionID == sub {
-				return s.Status == billing.SubscriptionActive
+				return s.Status == billing.SubscriptionActive && s.CurrentPeriodEndsAt != nil
 			}
 		}
 		return false
