@@ -951,7 +951,10 @@ func testNMISaleBoundaries(t *testing.T) {
 		paid, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: customerOf(a.alice)})
 		require.NoError(t, err)
 		require.Len(t, paid.Items, 2, "the confirmed sale and the other purchase")
-		require.Len(t, incidentsOf(t, a.alpha, incidents.OperationUnsettled, checkout.SaleUnresolved, billing.IncidentResolved), 1)
+		closed := incidentsOf(t, a.alpha, incidents.OperationUnsettled, checkout.SaleUnresolved, billing.IncidentResolved)
+		require.Len(t, closed, 1)
+		require.NotNil(t, closed[0].ResolvedBy)
+		require.Equal(t, record["actor"], *closed[0].ResolvedBy, "closed as the person's")
 
 		// Settled, it is confirmed no more.
 		status, raw = confirm(staff, charged)
@@ -1001,7 +1004,10 @@ func testNMISaleBoundaries(t *testing.T) {
 		require.Equal(t, "NMI shows nothing under the order", record["reason"])
 		require.Equal(t, true, record["not_executed"])
 		require.NotContains(t, []any{nil, "", "unknown"}, record["actor"])
-		require.Len(t, incidentsOf(t, a.alpha, incidents.OperationUnsettled, checkout.SaleUnresolved, billing.IncidentResolved), 1)
+		closed := incidentsOf(t, a.alpha, incidents.OperationUnsettled, checkout.SaleUnresolved, billing.IncidentResolved)
+		require.Len(t, closed, 1)
+		require.NotNil(t, closed[0].ResolvedBy)
+		require.Equal(t, record["actor"], *closed[0].ResolvedBy, "closed as the person's")
 
 		// Released, the customer pays for the same purchase again.
 		again := payNMISession(t, a, price, p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), false, "paid-after-release")

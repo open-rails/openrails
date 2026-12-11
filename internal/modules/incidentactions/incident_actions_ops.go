@@ -1009,7 +1009,8 @@ func (s *Service) confirmSale(ctx context.Context, _ gen.BillingIncident, item g
 
 // releaseSale releases the unresolved NMI card sale item names as not
 // charged, through the operator resolution `openrails intents resolve
-// --not-executed` runs: NMI's order search must show no sale.
+// --not-executed` runs: NMI's order search must show no sale, or its
+// definitive decline.
 func (s *Service) releaseSale(ctx context.Context, _ gen.BillingIncident, item gen.BillingIncidentItem, _ map[string]any, reason string) (itemWork, error) {
 	return s.settleSale(ctx, item, intents.Resolution{NotExecuted: true, Reason: reason})
 }
@@ -1026,18 +1027,27 @@ func (s *Service) settleSale(ctx context.Context, item gen.BillingIncidentItem, 
 	if sale.IntentType != payments.TypeCardSale || sale.Rail != string(models.RailNMI) {
 		return nil, paramErrorf("operation %s is no NMI card sale", item.Key)
 	}
+	if sale.Status != intents.StatusUnknownNeedsVerify {
+		return nil, factsMovedf("sale %s is %s", item.Key, sale.Status)
+	}
 	resolution.Actor = billingauth.ActorIdentity(ctx)
 	return func(workCtx context.Context) (actionDone, error) {
 		settled, err := s.rt.Intents().Resolve(workCtx, id, resolution)
 		switch {
 		case errors.Is(err, intents.ErrResolutionNotUnknown), errors.Is(err, intents.ErrResolutionBusy):
-			return actionDone{}, factsMovedf("the sale is no longer awaiting a person: %v", err)
+			return actionDone{}, factsMovedf("the sale is settled or being read at NMI: %v", err)
 		case errors.Is(err, intents.ErrResolutionRejected):
 			return actionDone{}, paramErrorf("%v", err)
 		case err != nil:
 			return actionDone{}, err
 		case settled.Status != intents.StatusSucceeded && settled.Status != intents.StatusFailedTerminal:
-			return actionDone{}, fmt.Errorf("the sale is still %s", settled.Status)
+			// Booked with work left (a card still to store), or not settled:
+			// the operation says which; the record clears only when it booked.
+			why := ""
+			if settled.LastFailureReason != nil {
+				why = ": " + *settled.LastFailureReason
+			}
+			return actionDone{skipped: fmt.Sprintf("the sale is %s%s", settled.Status, why)}, nil
 		}
 		return actionDone{execution: map[string]any{"operation_id": billing.ProviderOperationID(id).String(), "status": settled.Status}}, nil
 	}, nil

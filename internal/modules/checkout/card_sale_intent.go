@@ -847,6 +847,10 @@ func (h *CardSaleIntentHandler) complete(ctx context.Context, in gen.BillingActi
 		now := h.Collector.now()
 		answerBooked := evidence["answer_booked"] == true
 		if !answerBooked {
+			// A person's confirm_sale or release_sale clears its record as theirs.
+			if err := incidents.Applied(ctx, d.Gen(ctx), in.MerchantID); err != nil {
+				return err
+			}
 			if _, err := incidents.ClearSubject(ctx, d.Gen(ctx), in.MerchantID, incidents.OperationUnsettled, SaleUnresolved, in.ID.String()); err != nil {
 				return err
 			}

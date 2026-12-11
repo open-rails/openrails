@@ -151,8 +151,9 @@ const (
 	// ActionConfirmSale settles an unresolved NMI card sale from the
 	// transaction a person names, read back at NMI and matched to the sale.
 	ActionConfirmSale Action = "confirm_sale"
-	// ActionReleaseSale releases an unresolved NMI card sale NMI's order
-	// search shows nothing of, as a person attests nothing was charged.
+	// ActionReleaseSale releases an unresolved NMI card sale as a person
+	// attests nothing was charged: NMI's order search must show no sale, or
+	// its definitive decline.
 	ActionReleaseSale Action = "release_sale"
 )
 
