@@ -2,6 +2,7 @@ package incidentactions
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -23,6 +24,7 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/modules/tax"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -996,6 +998,58 @@ func (s *Service) cancelOperation(_ context.Context, _ gen.BillingIncident, item
 		}
 		return actionDone{execution: map[string]any{"operation_id": op, "canceled": true}}, nil
 	}, nil
+}
+
+// confirmSale settles the unresolved NMI card sale item names as charged by
+// the transaction a person names, through the operator resolution `openrails
+// intents resolve --receipt` runs: NMI must show it as the sale's approval.
+func (s *Service) confirmSale(ctx context.Context, _ gen.BillingIncident, item gen.BillingIncidentItem, params map[string]any, reason string) (itemWork, error) {
+	return s.settleSale(ctx, item, intents.Resolution{ProviderReference: paramString(params, "transaction_id"), Reason: reason})
+}
+
+// releaseSale releases the unresolved NMI card sale item names as not
+// charged, through the operator resolution `openrails intents resolve
+// --not-executed` runs: NMI's order search must show no sale.
+func (s *Service) releaseSale(ctx context.Context, _ gen.BillingIncident, item gen.BillingIncidentItem, _ map[string]any, reason string) (itemWork, error) {
+	return s.settleSale(ctx, item, intents.Resolution{NotExecuted: true, Reason: reason})
+}
+
+func (s *Service) settleSale(ctx context.Context, item gen.BillingIncidentItem, resolution intents.Resolution) (itemWork, error) {
+	id, err := uuid.Parse(item.Key)
+	if err != nil {
+		return nil, paramErrorf("item %s names no provider operation", item.Key)
+	}
+	sale, err := intents.NewStore(s.rt.DB).Get(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("load operation %s: %w", item.Key, err)
+	}
+	if sale.IntentType != payments.TypeCardSale || sale.Rail != string(models.RailNMI) {
+		return nil, paramErrorf("operation %s is no NMI card sale", item.Key)
+	}
+	resolution.Actor = billingauth.ActorIdentity(ctx)
+	return func(workCtx context.Context) (actionDone, error) {
+		settled, err := s.rt.Intents().Resolve(workCtx, id, resolution)
+		switch {
+		case errors.Is(err, intents.ErrResolutionNotUnknown), errors.Is(err, intents.ErrResolutionBusy):
+			return actionDone{}, factsMovedf("the sale is no longer awaiting a person: %v", err)
+		case errors.Is(err, intents.ErrResolutionRejected):
+			return actionDone{}, paramErrorf("%v", err)
+		case err != nil:
+			return actionDone{}, err
+		case settled.Status != intents.StatusSucceeded && settled.Status != intents.StatusFailedTerminal:
+			return actionDone{}, fmt.Errorf("the sale is still %s", settled.Status)
+		}
+		return actionDone{execution: map[string]any{"operation_id": billing.ProviderOperationID(id).String(), "status": settled.Status}}, nil
+	}, nil
+}
+
+// nmiSaleItem reports whether an unresolved sale item is an NMI sale's,
+// whose evidence names its NMI order reference.
+func nmiSaleItem(item gen.BillingIncidentItem) bool {
+	var body struct {
+		OrderReference string `json:"order_reference"`
+	}
+	return json.Unmarshal(item.Body, &body) == nil && body.OrderReference != ""
 }
 
 // executeRevokeProductAccess revokes one product-access window as of a time.

@@ -191,11 +191,13 @@ type ResolveIncidentParams struct {
 // an item action acts on the incident's one open item.
 // Operations names the operations for release_held and discard_held. With
 // no Operations, they act on every held operation, which must number Expect.
+// TransactionID is the PSP transaction confirm_sale names, and only it.
 type IncidentActionParams struct {
-	Reason     string                `json:"reason"`
-	Items      []string              `json:"items,omitzero"`
-	Operations []ProviderOperationID `json:"operations,omitzero"`
-	Expect     *int                  `json:"expect,omitzero"`
+	Reason        string                `json:"reason"`
+	Items         []string              `json:"items,omitzero"`
+	Operations    []ProviderOperationID `json:"operations,omitzero"`
+	Expect        *int                  `json:"expect,omitzero"`
+	TransactionID string                `json:"transaction_id,omitzero"`
 }
 
 // IncidentActionResult is the incident after an approved action and what

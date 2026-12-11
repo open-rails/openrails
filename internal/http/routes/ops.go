@@ -103,6 +103,10 @@ var opsRoutes = []Route{
 			"and schedules a renewal from now; end_subscription cancels as the merchant, ends access now and counts against the destructive breaker. " +
 			"Both need merchant:customer:manage, skip stale items and accept params.Expect with no params.Items to act on every open item " +
 			"(expected_count_mismatch acts on none and returns metadata.count). " +
+			"On an unresolved NMI card sale (operation.unsettled, subject sale) confirm_sale books the one sale its item names from " +
+			"params.TransactionID, which NMI must show as that sale's approval, and release_sale releases it when NMI's order search shows " +
+			"no sale; both run the operator resolution of `openrails intents resolve`, recording the person and params.Reason, and need " +
+			"merchant:customer:manage. " +
 			"cancel_operation acts on the operations its items name, release_held and " +
 			"discard_held on the operations a hold holds (those params.Operations names, else every one it holds, which must number " +
 			"params.Expect: expected_count_mismatch, acting on none, when they do not), and need " +

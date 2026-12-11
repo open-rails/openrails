@@ -11,7 +11,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -877,6 +879,134 @@ func testNMISaleBoundaries(t *testing.T) {
 		paid, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: customerOf(a.alice)})
 		require.NoError(t, err)
 		require.Len(t, paid.Items, 1)
+		p.money(t, 1, 500)
+	})
+	t.Run("OR-J09-S94/staff-confirm-a-hidden-nmi-checkout-sale-once-from-its-transaction", func(t *testing.T) {
+		a, p := newNMIWorld(t)
+		price := nmiCheckoutPrice(t, a, "confirmed", false)
+		p.core.HideSales(1)
+		waiting := payNMISession(t, a, price, p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), false, "confirmed-hidden")
+		require.Equal(t, billing.PaymentIntentProcessing, waiting.Payment.Status)
+		charged := p.core.LastSale().TransactionID
+		other := payNMISession(t, a, nmiCheckoutPrice(t, a, "visible", false), p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), false, "visible-sale")
+		require.Equal(t, billing.CheckoutSessionComplete, other.Status)
+		unrelated := p.core.LastSale().TransactionID
+		a.clock.Advance(6 * time.Minute)
+		require.Equal(t, intents.StatusUnknownNeedsVerify, nmiCheckoutOperationFor(t, a, waiting.ID.UUID(), true).Status)
+		found, items := unsettledSales(t, a.alpha, waiting.ID.String())
+		require.Len(t, items, 1)
+		require.Subset(t, items[0].Actions, []string{string(incidents.ActionConfirmSale), string(incidents.ActionReleaseSale)})
+		require.Contains(t, *found.Action, "openrails intents resolve")
+		confirm := func(token, txn string) (int, []byte) {
+			return actOn(t, a, token, found.ID, incidents.ActionConfirmSale, billing.IncidentActionParams{Items: []string{items[0].Key}, TransactionID: txn, Reason: "found it at NMI"})
+		}
+
+		// Staff without customer support's manage settle nothing.
+		status, raw := confirm(consoleStaff(t, a, "config-only", billing.MerchantConfigManage), charged)
+		require.Equal(t, http.StatusForbidden, status, string(raw))
+		// A transaction that is not this sale's is refused, sending nothing.
+		staff := consoleStaff(t, a, "sale-settler", billing.MerchantConfigManage, billing.MerchantCustomerManage)
+		for _, txn := range []string{unrelated, "9999999999"} {
+			status, raw = confirm(staff, txn)
+			require.Equal(t, http.StatusBadRequest, status, string(raw))
+			require.Contains(t, string(raw), `"code":"invalid_param"`)
+		}
+		require.Equal(t, intents.StatusUnknownNeedsVerify, nmiCheckoutOperationFor(t, a, waiting.ID.UUID(), false).Status)
+
+		// Hidden from NMI's reads, even its own transaction is refused.
+		status, raw = confirm(staff, charged)
+		require.Equal(t, http.StatusBadRequest, status, string(raw))
+
+		// Once NMI reads it back, submitted twice at once, the sale is booked
+		// once.
+		p.core.Reveal()
+		statuses := make([]int, 2)
+		var wg sync.WaitGroup
+		for i := range statuses {
+			wg.Go(func() {
+				statuses[i], _, _ = a.do(t.Context(), http.MethodPost, "/v1/incidents/"+found.ID.String()+"/actions/"+string(incidents.ActionConfirmSale), staff,
+					billing.IncidentActionParams{Items: []string{items[0].Key}, TransactionID: charged, Reason: "found it at NMI"})
+			})
+		}
+		wg.Wait()
+		slices.Sort(statuses)
+		require.Equal(t, http.StatusOK, statuses[0], "%v", statuses)
+		require.NotEqual(t, http.StatusOK, statuses[1], "%v", statuses)
+		row := nmiCheckoutOperationFor(t, a, waiting.ID.UUID(), false)
+		require.Equal(t, intents.StatusSucceeded, row.Status)
+		var evidence map[string]any
+		require.NoError(t, json.Unmarshal(row.ResultEvidence, &evidence))
+		record := evidence["operator_resolution"].(map[string]any)
+		require.Equal(t, "found it at NMI", record["reason"])
+		require.Equal(t, charged, record["provider_reference"])
+		require.NotContains(t, []any{nil, "", "unknown"}, record["actor"], "the person who confirmed it")
+		current, err := a.alpha.Checkouts().Get(t.Context(), waiting.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.CheckoutSessionComplete, current.Status)
+		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customerOf(a.alice), Entitlements: []string{"confirmed:owned"}})
+		require.NoError(t, err)
+		require.True(t, access.Entitlements["confirmed:owned"])
+		paid, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: customerOf(a.alice)})
+		require.NoError(t, err)
+		require.Len(t, paid.Items, 2, "the confirmed sale and the other purchase")
+		require.Len(t, incidentsOf(t, a.alpha, incidents.OperationUnsettled, checkout.SaleUnresolved, billing.IncidentResolved), 1)
+
+		// Settled, it is confirmed no more.
+		status, raw = confirm(staff, charged)
+		require.Equal(t, http.StatusConflict, status, string(raw))
+		p.money(t, 2, 1000)
+	})
+	t.Run("OR-J09-S95/staff-release-an-uncharged-nmi-checkout-sale-and-the-customer-pays-again", func(t *testing.T) {
+		a, p := newNMIWorld(t)
+		price := nmiCheckoutPrice(t, a, "released-by-staff", false)
+		p.core.FailRequests(nmiSaleRequest, http.StatusBadGateway, 1)
+		waiting := payNMISession(t, a, price, p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), false, "never-charged")
+		require.Equal(t, billing.PaymentIntentProcessing, waiting.Payment.Status)
+		a.clock.Advance(6 * time.Minute)
+		row := nmiCheckoutOperationFor(t, a, waiting.ID.UUID(), true)
+		require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
+		found, items := unsettledSales(t, a.alpha, waiting.ID.String())
+		require.Len(t, items, 1)
+		staff := consoleStaff(t, a, "sale-releaser", billing.MerchantConfigManage, billing.MerchantCustomerManage)
+		release := func(params billing.IncidentActionParams) (int, []byte) {
+			params.Items = []string{items[0].Key}
+			return actOn(t, a, staff, found.ID, incidents.ActionReleaseSale, params)
+		}
+
+		// Another subject's incident offers neither action.
+		refund := uuid.NewString()
+		raise(t, a.world, incidentDB(t, a.world), incidents.Incident{Type: incidents.OperationUnsettled, Subject: intents.RefundUnresolved, Action: "check the refund"},
+			incidents.Item{Key: refund, Body: []byte(`{}`)})
+		refunds := incidentsOf(t, a.alpha, incidents.OperationUnsettled, intents.RefundUnresolved, "")
+		require.Len(t, refunds, 1)
+		status, raw := actOn(t, a, staff, refunds[0].ID, incidents.ActionReleaseSale, billing.IncidentActionParams{Items: []string{refund}, Reason: "not a sale"})
+		require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))
+		require.Contains(t, string(raw), `"code":"incident_not_actionable"`)
+		// It says why, and names no transaction.
+		status, raw = release(billing.IncidentActionParams{})
+		require.Equal(t, http.StatusBadRequest, status, string(raw))
+		status, raw = release(billing.IncidentActionParams{Reason: "NMI shows nothing", TransactionID: "1"})
+		require.Equal(t, http.StatusBadRequest, status, string(raw))
+
+		status, raw = release(billing.IncidentActionParams{Reason: "NMI shows nothing under the order"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		row = nmiCheckoutOperationFor(t, a, waiting.ID.UUID(), false)
+		require.Equal(t, intents.StatusFailedTerminal, row.Status)
+		var evidence map[string]any
+		require.NoError(t, json.Unmarshal(row.ResultEvidence, &evidence))
+		require.Equal(t, true, evidence["released_unconfirmed"])
+		record := evidence["operator_resolution"].(map[string]any)
+		require.Equal(t, "NMI shows nothing under the order", record["reason"])
+		require.Equal(t, true, record["not_executed"])
+		require.NotContains(t, []any{nil, "", "unknown"}, record["actor"])
+		require.Len(t, incidentsOf(t, a.alpha, incidents.OperationUnsettled, checkout.SaleUnresolved, billing.IncidentResolved), 1)
+
+		// Released, the customer pays for the same purchase again.
+		again := payNMISession(t, a, price, p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), false, "paid-after-release")
+		require.Equal(t, billing.CheckoutSessionComplete, again.Status)
+		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customerOf(a.alice), Entitlements: []string{"released-by-staff:owned"}})
+		require.NoError(t, err)
+		require.True(t, access.Entitlements["released-by-staff:owned"])
 		p.money(t, 1, 500)
 	})
 	t.Run("OR-J09-S75/operator-attests-an-empty-order-release", func(t *testing.T) {
