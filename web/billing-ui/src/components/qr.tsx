@@ -3,6 +3,7 @@
 import * as React from "react"
 
 import { buttonVariants } from "#orck/components/ui/button"
+import { useMessages } from "#orck/i18n/context"
 import { cn } from "cn"
 
 // Keep the official renderer's full quiet zone. Cropping it makes the tile
@@ -18,6 +19,7 @@ export function SolanaBody({
   payload?: string
   statusLine: string
 }) {
+  const m = useMessages()
   const qrRef = React.useRef<HTMLDivElement | null>(null)
   const [qrState, setQrState] = React.useState<"loading" | "ready" | "failed">(
     "loading"
@@ -51,7 +53,7 @@ export function SolanaBody({
         {payload ? (
           <div
             role="img"
-            aria-label="Solana Pay QR code"
+            aria-label={m.t("checkout.solanaQrLabel")}
             className="relative overflow-hidden rounded-lg"
             style={{ width: QR_SIZE, height: QR_SIZE }}
           >
@@ -64,7 +66,7 @@ export function SolanaBody({
             ) : null}
             {qrState === "failed" ? (
               <div className="absolute inset-0 grid place-items-center text-center text-xs text-zinc-600">
-                QR code unavailable
+                {m.t("checkout.qrUnavailable")}
               </div>
             ) : null}
           </div>
@@ -77,7 +79,7 @@ export function SolanaBody({
         )}
       </div>
       <div className="text-[13px] font-medium text-balance">
-        Scan with a Solana wallet
+        {m.t("checkout.scanWithWallet")}
       </div>
       <div
         className="text-center text-[12.5px] text-pretty text-muted-foreground tabular-nums"
@@ -93,7 +95,7 @@ export function SolanaBody({
             "h-9 w-full max-w-56"
           )}
         >
-          Open in wallet
+          {m.t("checkout.openInWallet")}
         </a>
       ) : null}
     </div>

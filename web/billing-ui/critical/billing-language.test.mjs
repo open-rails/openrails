@@ -251,6 +251,8 @@ let enMessages
 let jaMessages
 let zhMessages
 let deMessages
+let CheckoutPayment
+let localeBundles
 
 const savedGlobals = {}
 
@@ -298,6 +300,12 @@ before(async () => {
   ;({ ja: jaMessages } = await ssr.ssrLoadModule("/src/locales/ja.ts"))
   ;({ zh: zhMessages } = await ssr.ssrLoadModule("/src/locales/zh.ts"))
   ;({ de: deMessages } = await ssr.ssrLoadModule("/src/locales/de.ts"))
+  ;({ CheckoutPayment } = await ssr.ssrLoadModule("/src/invoice-payment.tsx"))
+  localeBundles = {}
+  for (const code of ["en", "de", "es", "ja", "ko", "zh"]) {
+    const bundle = await ssr.ssrLoadModule(`/src/locales/${code}.ts`)
+    localeBundles[code] = bundle[code]
+  }
 })
 
 beforeEach(() => {
@@ -845,6 +853,90 @@ describe("@openrails/billing-ui built-in language & lazy locale loading", () => 
       )
     } finally {
       await mountedFallback.unmount()
+    }
+  })
+
+  it("renders the checkout payment form's status and action texts in each built-in locale", () => {
+    const escape = (text) =>
+      text
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;")
+        .replaceAll("'", "&#x27;")
+    const session = (status, payment) => ({
+      id: "cs_test",
+      status,
+      currency: "USD",
+      total: "10.00",
+      invoice_id: null,
+      payment_options: [],
+      lines: [{ description: "Plan", amount: "10.00", price_id: "price_test" }],
+      payment,
+    })
+    const cases = [
+      [session("open", { status: "processing" }), ["processing"]],
+      [
+        session("expired", { status: "requires_payment_method" }),
+        ["checkoutExpired"],
+      ],
+      [
+        session("open", {
+          status: "requires_action",
+          next_action: { type: "authenticate", psp_id: "psp_test" },
+        }),
+        ["authenticate", "confirm"],
+      ],
+      [session("complete", { status: "succeeded" }), ["complete"]],
+      [
+        session("open", {
+          status: "requires_action",
+          next_action: { type: "solana_pay", url: "solana:test" },
+        }),
+        ["waitingForWallet", "scanWithWallet", "openInWallet"],
+      ],
+      [
+        session("open", {
+          status: "requires_action",
+          next_action: {
+            type: "redirect_to_url",
+            url: "https://psp.test/pay",
+            psp_id: "psp_test",
+          },
+        }),
+        ["redirectWaitingPage", "continueToPage"],
+      ],
+    ]
+    for (const [code, bundle] of Object.entries(localeBundles)) {
+      for (const [payable, keys] of cases) {
+        const html = renderToStaticMarkup(
+          React.createElement(
+            BillingProvider,
+            { clientSecret: "test", messages: bundle },
+            React.createElement(CheckoutPayment, {
+              sessionId: payable.id,
+              session: payable,
+            })
+          )
+        )
+        for (const text of [
+          bundle.cart.total,
+          ...keys.map((key) => bundle.checkout[key]),
+        ]) {
+          assert.ok(
+            html.includes(escape(text)),
+            `${code}: expected ${JSON.stringify(text)} in ${html}`
+          )
+        }
+        if (code !== "en") {
+          for (const key of keys) {
+            assert.ok(
+              !html.includes(escape(enMessages.checkout[key])),
+              `${code}: English checkout.${key} leaked into ${html}`
+            )
+          }
+        }
+      }
     }
   })
 

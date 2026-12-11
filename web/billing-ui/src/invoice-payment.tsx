@@ -172,6 +172,21 @@ const ENDED = new Set(["failed", "expired", "canceled"])
 const PROCESSING_POLL_MS = 10000
 const PROCESSING_POLL_MAX_MS = 60000
 
+// Fills a translated message's {slots} with elements, in the message's own
+// word order; an unknown slot stays as written, as in interpolate.
+const fill = (template: string, parts: Record<string, React.ReactNode>) =>
+  template
+    .split(/\{(\w+)\}/)
+    .map((piece, index) =>
+      index % 2 === 0 ? (
+        piece
+      ) : Object.hasOwn(parts, piece) ? (
+        <React.Fragment key={index}>{parts[piece]}</React.Fragment>
+      ) : (
+        `{${piece}}`
+      )
+    )
+
 /** Pays one invoice. Requires `BillingProvider`. */
 export function InvoicePayment({ invoiceId, invoice, ...props }: InvoicePaymentProps) {
   return (
@@ -639,24 +654,37 @@ function CollectionPayment<T extends Payable>({
   )
 
   // A usage payable is paid for what it still owes; a written-off one too.
-  const payLabel = recurring ? "Subscribe" : "Pay"
+  const payLabel = m.t(recurring ? "checkout.subscribe" : "checkout.pay")
   const profile = merchant?.merchant
+  const link = (href: string, label: string) => (
+    <a href={href} target="_blank" rel="noreferrer" className="underline">
+      {label}
+    </a>
+  )
+  const termsLink =
+    profile?.terms_url &&
+    link(profile.terms_url, m.t("checkout.termsOfService"))
+  const privacyLink =
+    profile?.privacy_url &&
+    link(profile.privacy_url, m.t("checkout.privacyPolicy"))
+  const documents =
+    termsLink && privacyLink
+      ? "checkout.agreeBoth"
+      : termsLink
+        ? "checkout.agreeTerms"
+        : "checkout.agreePrivacy"
   const terms =
-    profile?.terms_url || profile?.privacy_url ? (
+    termsLink || privacyLink ? (
       <>
-        By {recurring ? "subscribing" : "paying"}, you agree to our{" "}
-        {profile.terms_url ? (
-          <a href={profile.terms_url} target="_blank" rel="noreferrer" className="underline">
-            Terms of Service
-          </a>
-        ) : null}
-        {profile.terms_url && profile.privacy_url ? " and " : null}
-        {profile.privacy_url ? (
-          <a href={profile.privacy_url} target="_blank" rel="noreferrer" className="underline">
-            Privacy Policy
-          </a>
-        ) : null}
-        .
+        {fill(
+          m.t(recurring ? "checkout.agreeSubscribe" : "checkout.agreePay"),
+          {
+            documents: fill(m.t(documents), {
+              terms: termsLink,
+              privacy: privacyLink,
+            }),
+          }
+        )}
       </>
     ) : undefined
   const open =
@@ -710,35 +738,36 @@ function CollectionPayment<T extends Payable>({
         {hasShippingSummary ? (
           <div className="flex items-start justify-between gap-4 py-1.5 text-[13.5px] text-muted-foreground">
             <span>
-              Shipping
               {payable.shipping_option?.display_name
-                ? ` (${payable.shipping_option.display_name})`
-                : ""}
+                ? m.t("shipping.labelWithOption", {
+                    option: payable.shipping_option.display_name,
+                  })
+                : m.t("shipping.label")}
             </span>
             <span className="whitespace-nowrap tabular-nums">
               {payable.shipping_amount && !isZeroDecimal(payable.shipping_amount)
                 ? money(payable.shipping_amount)
-                : "Free"}
+                : m.t("discount.free")}
             </span>
           </div>
         ) : null}
         {hasTaxSummary ? (
           <div className="flex items-start justify-between gap-4 py-1.5 text-[13.5px] text-muted-foreground">
-            <span>Tax</span>
+            <span>{m.t("checkout.tax")}</span>
             <span className="whitespace-nowrap tabular-nums">
               {money(payable.tax_amount!)}
             </span>
           </div>
         ) : null}
         <div className="flex items-start justify-between gap-4 border-t border-border pt-3 text-[13.5px] font-semibold">
-          <span>Total</span>
+          <span>{m.t("cart.total")}</span>
           <span className="whitespace-nowrap tabular-nums">
             {money(payable.total)}
           </span>
         </div>
         {usage && !isZeroDecimal(usage.amount_paid) && (
           <div className="flex items-start justify-between gap-4 pt-1 text-[13.5px]">
-            <span>Due</span>
+            <span>{m.t("checkout.due")}</span>
             <span className="whitespace-nowrap tabular-nums">
               {money(usage.amount_due)}
             </span>
@@ -765,24 +794,27 @@ function CollectionPayment<T extends Payable>({
         <SolanaBody
           amountLabel={`${payable.payment.next_action?.payload?.token_amount ?? ""} ${payable.payment.next_action?.payload?.token_symbol ?? ""}`.trim()}
           payload={payable.payment.next_action?.url ?? undefined}
-          statusLine="Waiting for your wallet's payment"
+          statusLine={m.t("checkout.waitingForWallet")}
         />
       ) : paid(payable) ? (
         <p role="status" className="text-sm font-semibold">
-          Payment complete
+          {m.t("checkout.complete")}
         </p>
       ) : !collectible ? (
         <p role="status" className="text-sm text-muted-foreground">
-          This bill is collected by the payment provider. No payment is needed here.
+          {m.t("checkout.collectedByProvider")}
         </p>
       ) : payable.payment.status === "processing" ? (
         <p role="status" className="text-sm text-muted-foreground">
-          We're confirming this payment with the payment provider. You won't be
-          charged twice, and this page updates once the provider answers.
+          {m.t("checkout.processing")}
         </p>
       ) : payable.status !== "open" ? (
         <p role="status" className="text-sm text-muted-foreground">
-          {"invoice_id" in payable ? "This checkout has expired." : "This invoice can no longer be paid."}
+          {m.t(
+            "invoice_id" in payable
+              ? "checkout.checkoutExpired"
+              : "checkout.invoiceClosed"
+          )}
         </p>
       ) : awaitingRedirect ? (
         <form
@@ -793,11 +825,18 @@ function CollectionPayment<T extends Payable>({
           }}
         >
           <p className="text-sm text-muted-foreground">
-            Your payment is waiting on{" "}
-            {redirectPsp?.display_name ?? "the payment page"}.
+            {redirectPsp
+              ? m.t("checkout.redirectWaiting", {
+                  name: redirectPsp.display_name,
+                })
+              : m.t("checkout.redirectWaitingPage")}
           </p>
           <PayButton
-            label={`Continue to ${redirectPsp?.display_name ?? "the payment page"}`}
+            label={
+              redirectPsp
+                ? m.t("checkout.continueTo", { name: redirectPsp.display_name })
+                : m.t("checkout.continueToPage")
+            }
             processing={false}
           />
         </form>
@@ -810,9 +849,9 @@ function CollectionPayment<T extends Payable>({
           }}
         >
           <p className="text-sm text-muted-foreground">
-            Your bank asks you to confirm this payment.
+            {m.t("checkout.authenticate")}
           </p>
-          <PayButton label="Confirm payment" processing={busy} />
+          <PayButton label={m.t("checkout.confirm")} processing={busy} />
           {error ? (
             <p role="alert" className="text-sm text-destructive">
               {error}
@@ -839,7 +878,7 @@ function CollectionPayment<T extends Payable>({
           ) : null}
           {!pendingSaved && walletShown && walletPsp && walletAmount ? (
             <p className="text-center text-[13px] text-muted-foreground">
-              or pay another way
+              {m.t("checkout.payAnotherWay")}
             </p>
           ) : null}
           {saved.length > 0 ? (
@@ -883,7 +922,7 @@ function CollectionPayment<T extends Payable>({
               }}
             >
               <PayButton
-                label={pendingSaved ? "Retry payment" : payLabel}
+                label={pendingSaved ? m.t("cardForm.retryPayment") : payLabel}
                 processing={busy}
                 disabled={!open}
               />
@@ -892,7 +931,7 @@ function CollectionPayment<T extends Payable>({
             <>
               {cardPsps.length > 1 ? (
                 <select
-                  aria-label="Pay with"
+                  aria-label={m.t("checkout.payWithLabel")}
                   className="h-9 rounded-md border border-border bg-transparent px-2 text-sm"
                   value={psp.psp_id}
                   onChange={(event) => setPspID(event.target.value)}
@@ -1021,7 +1060,10 @@ function CollectionPayment<T extends Payable>({
                 }}
               >
                 <PayButton
-                  label={`${payLabel} with ${item.display_name}`}
+                  label={m.t(
+                    recurring ? "checkout.subscribeWith" : "checkout.payWith",
+                    { name: item.display_name }
+                  )}
                   processing={busy}
                   disabled={!open || !!pendingSaved || blocked}
                 />
@@ -1050,7 +1092,7 @@ function CollectionPayment<T extends Payable>({
             >
               {cardPsps.length > 0 || saved.length > 0 ? (
                 <p className="text-[13px] text-muted-foreground">
-                  Card payment isn&apos;t working?
+                  {m.t("checkout.cardNotWorking")}
                 </p>
               ) : null}
               {revealed.map((item) => {
@@ -1075,7 +1117,7 @@ function CollectionPayment<T extends Payable>({
                         }))
                       }
                     >
-                      Pay with {item.display_name}
+                      {m.t("checkout.payWith", { name: item.display_name })}
                     </button>
                     {blocked ? (
                       <p id={reason} className="text-[13px] text-muted-foreground">
@@ -1108,7 +1150,7 @@ function CollectionPayment<T extends Payable>({
                     }))
                   }
                 >
-                  Pay with {token.symbol} on Solana
+                  {m.t("checkout.payWithSolana", { token: token.symbol })}
                 </button>
               ))}
             </div>
