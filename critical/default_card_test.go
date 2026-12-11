@@ -5,6 +5,7 @@ package critical_test
 import (
 	"net/http"
 	"net/url"
+	"slices"
 	"testing"
 	"time"
 
@@ -363,6 +364,29 @@ func TestDefaultCard(t *testing.T) {
 		require.Nil(t, ownCard(t, a, sub.ID))
 		agreed, _ := agreementOf(t, a, sub.ID)
 		require.Equal(t, previous.ID, agreed)
+	})
+
+	t.Run("OR-J12-S239/the-card-an-nmi-schedule-switched-off-is-removed-before-its-next-read", func(t *testing.T) {
+		a, j := newNMIWorld(t)
+		sub, current := followingSchedule(t, a, j)
+		require.Equal(t, []string{"succeeded"}, scheduleSwaps(t, a, sub.ID))
+		methods, err := invoke[*billing.ListPage[billing.PaymentMethod]](t.Context(), a.alpha, "ListPaymentMethods", sub.CustomerID, billing.PaymentMethodListParams{})
+		require.NoError(t, err)
+		i := slices.IndexFunc(methods.Items, func(m billing.PaymentMethod) bool { return m.ID != current.ID })
+		require.GreaterOrEqual(t, i, 0)
+		old := methods.Items[i]
+		var vault string
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT rail_customer_ref FROM "+pgx.Identifier{a.schema, "payment_methods"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
+			a.alpha.MerchantID().UUID(), old.ID.UUID()).Scan(&vault))
+		var recorded string
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT remote_customer_ref FROM "+pgx.Identifier{a.schema, "provider_schedules"}.Sanitize()+" WHERE merchant_id = $1 AND rail_subscription_id = $2",
+			a.alpha.MerchantID().UUID(), *sub.RailSubscriptionID).Scan(&recorded))
+		require.Equal(t, vault, recorded, "NMI was last read billing the old card")
+
+		status, raw := a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+old.ID.String(), a.aliceToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.Nil(t, j.core.Vault(vault))
+		require.Equal(t, vaultHolding(t, j, "1881"), j.core.Schedule(*sub.RailSubscriptionID).Vault)
 	})
 
 	t.Run("OR-J12-S215/billing-ui-offers-keeping-the-default-and-sends-keep-default", func(t *testing.T) {

@@ -727,6 +727,107 @@ func TestMerchantCardRemoval(t *testing.T) {
 		require.Nil(t, c.p.core.Vault(vault))
 	})
 
+	// refusedKeepingVault: removing the card is refused and its NMI vault
+	// stays, the schedule on it live.
+	refusedKeepingVault := func(t *testing.T, c *claimWorld, id uuid.UUID, m claimed) {
+		t.Helper()
+		status, raw := c.a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+billing.PaymentMethodID(id).String(), c.a.aliceToken, nil)
+		require.Equal(t, http.StatusConflict, status, string(raw))
+		require.Contains(t, string(raw), "add a new card first")
+		require.NotNil(t, c.p.core.Vault(m.vault))
+		require.True(t, c.p.core.ScheduleLive(m.schedule))
+		require.Empty(t, c.p.core.CallsTo(http.MethodDelete, "/customers/", nil))
+	}
+
+	t.Run("OR-J12-S234/a-card-a-streamed-imports-read-left-unlinked-is-kept", func(t *testing.T) {
+		c := newClaimWorld(t)
+		start := c.now.Add(-20 * claimDay)
+		var book billing.DeclaredBilling
+		var ms []claimed
+		for i := range 120 {
+			m := c.schedule(t, start, c.now.Add(2*claimDay))
+			c.p.core.AddScheduleSale(m.schedule, start)
+			if i == 0 {
+				m.customer = customerOf(c.a.alice)
+			}
+			ms = append(ms, m)
+			book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: m.customer})
+			book.PaymentMethods = append(book.PaymentMethods, billing.DeclaredPaymentMethod{SourceID: "vault-" + m.vault, Customer: m.customer, Rail: "nmi", RailCustomerRef: m.vault, RailMethodRef: c.p.core.Vault(m.vault).BillingID})
+			book.Subscriptions = append(book.Subscriptions, c.subscription(m, "legacy-"+m.schedule, nil))
+		}
+		// Alice changed cards once: a second vault, as legacy books keep.
+		older := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "1111"})
+		book.PaymentMethods = append(book.PaymentMethods, billing.DeclaredPaymentMethod{SourceID: "vault-" + older, Customer: ms[0].customer, Rail: "nmi", RailCustomerRef: older, RailMethodRef: c.p.core.Vault(older).BillingID})
+		res := c.post(t, book)
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		c.readAll(t, ms...)
+
+		alice := ms[0]
+		require.Equal(t, 1, c.count(t, "subscriptions", "rail_subscription_id = $2 AND status = 'active' AND payment_method_id IS NULL AND provider_read_at IS NOT NULL", alice.schedule),
+			"the streamed read settles the schedule without reading its card")
+		require.Equal(t, 1, c.count(t, "provider_schedules", "rail_subscription_id = $2 AND remote_customer_ref = $3", alice.schedule, alice.vault), "the roster records the vault it bills")
+		refusedKeepingVault(t, c, importedCardID(t, c, alice.vault), alice)
+	})
+
+	// importScheduleOn imports alice's card on vault and, for customer, a
+	// live schedule billing it, then reads the schedule.
+	importScheduleOn := func(t *testing.T, c *claimWorld, vault string, customer billing.CustomerID) claimed {
+		t.Helper()
+		start := c.now.Add(-20 * claimDay)
+		id := c.p.core.AddSchedule(nmimock.Schedule{Vault: vault, Plan: "weekly", Amount: "10.00", Days: 7, Created: start, NextBilling: c.now.Add(2 * claimDay), Order: "legacy-" + vault})
+		c.p.core.AddScheduleSale(id, start)
+		m := claimed{customer: customer, schedule: id, vault: vault, start: start, end: start.Add(7 * claimDay)}
+		alice := customerOf(c.a.alice)
+		res := c.post(t, billing.DeclaredBilling{
+			Customers:      []billing.DeclaredCustomer{{Customer: alice}, {Customer: customer}},
+			PaymentMethods: []billing.DeclaredPaymentMethod{{SourceID: "vault-" + vault, Customer: alice, Rail: "nmi", RailCustomerRef: vault, RailMethodRef: c.p.core.Vault(vault).BillingID}},
+			Subscriptions:  []billing.DeclaredSubscription{c.subscription(m, "legacy-"+id, nil)},
+		})
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		c.readAll(t, m)
+		require.Equal(t, 1, c.count(t, "subscriptions", "rail_subscription_id = $2 AND status = 'active' AND payment_method_id IS NULL", id), "the read links no card")
+		require.Equal(t, 1, c.count(t, "provider_schedules", "rail_subscription_id = $2 AND remote_customer_ref = $3", id, vault), "the read records the vault it bills")
+		return m
+	}
+
+	t.Run("OR-J12-S235/a-card-whose-schedules-read-found-no-complete-card-is-kept", func(t *testing.T) {
+		c := newClaimWorld(t)
+		vault := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "--"})
+		m := importScheduleOn(t, c, vault, customerOf(c.a.alice))
+		refusedKeepingVault(t, c, importedCardID(t, c, vault), m)
+	})
+
+	t.Run("OR-J12-S236/a-card-another-members-schedule-bills-is-kept", func(t *testing.T) {
+		c := newClaimWorld(t)
+		vault := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+		m := importScheduleOn(t, c, vault, billing.CustomerID(uuid.New()))
+		refusedKeepingVault(t, c, importedCardID(t, c, vault), m)
+	})
+
+	t.Run("OR-J12-S237/a-card-no-schedule-bills-is-removed-beside-one-on-another-vault", func(t *testing.T) {
+		c := newClaimWorld(t)
+		billed := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "--"})
+		importScheduleOn(t, c, billed, customerOf(c.a.alice))
+		spare := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "1111"})
+		res := c.post(t, billing.DeclaredBilling{PaymentMethods: []billing.DeclaredPaymentMethod{{SourceID: "vault-" + spare, Customer: customerOf(c.a.alice), Rail: "nmi", RailCustomerRef: spare, RailMethodRef: c.p.core.Vault(spare).BillingID}}})
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		status, raw := c.a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+billing.PaymentMethodID(importedCardID(t, c, spare)).String(), c.a.aliceToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.Nil(t, c.p.core.Vault(spare))
+		require.NotNil(t, c.p.core.Vault(billed))
+	})
+
+	t.Run("OR-J12-S238/a-card-whose-schedule-ended-is-removed", func(t *testing.T) {
+		c := newClaimWorld(t)
+		m := importScheduledCard(t, c)
+		c.p.core.DeleteSchedule(m.schedule)
+		c.readAll(t, m)
+		require.Equal(t, 1, c.count(t, "subscriptions", "rail_subscription_id = $2 AND status = 'ended'", m.schedule))
+		status, raw := c.a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+billing.PaymentMethodID(importedCardID(t, c, m.vault)).String(), c.a.aliceToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.Nil(t, c.p.core.Vault(m.vault))
+	})
+
 	t.Run("OR-J12-S222/owner-delete-stamps-erasure-columns-and-reconcile-skips-erased-cards", func(t *testing.T) {
 		a, journal := newNMIWorld(t)
 		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
