@@ -745,7 +745,7 @@ export function CohortViz({
               activeBasis,
               currency,
               // The LTV read carries its own sizes, read beside it.
-              basis === "ltv" ? undefined : externalSizes
+              basis === "ltv" && ltvResult ? undefined : externalSizes
             )
             if (!csv.header.length) return
             const suffix =
