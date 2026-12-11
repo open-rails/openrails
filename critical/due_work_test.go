@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -161,11 +162,15 @@ func TestDueWork(t *testing.T) {
 	})
 	t.Run("OR-J15-S70/an-nmi-renewal-unpaid-a-day-past-its-period-is-unverified-access-kept", func(t *testing.T) {
 		a, p, sub := nmiMembership(t)
-		// NMI answers no read: only the due pass's deadline moves the row.
-		p.core.FailRequests(func(r *http.Request) bool { return strings.HasSuffix(r.URL.Path, "/query.php") }, http.StatusServiceUnavailable, 1_000_000)
+		// NMI answers no read: its PSP is stale, and the due pass holds the
+		// renewal until a catch-up reads the gap.
+		var down atomic.Bool
+		down.Store(true)
+		p.core.FailRequests(func(r *http.Request) bool { return down.Load() && strings.HasSuffix(r.URL.Path, "/query.php") }, http.StatusServiceUnavailable, 1_000_000)
 		due := *sub.CurrentPeriodEndsAt
 		a.clock.advanceTo(due.Add(24*time.Hour - time.Minute))
 		fleet := quietFleet(t, a.world)
+		nmiStale(t, a, fleet)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
@@ -173,7 +178,17 @@ func TestDueWork(t *testing.T) {
 		require.Equal(t, "verified", subscriptionReadState(t, a.world, current.ID), "NMI's charge may still be indexed inside its day")
 		a.clock.Advance(2 * time.Minute)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		subscriptionSyncState(t, a, sub.ID, "unverified")
+		held, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.SubscriptionActive, held.Status, "a stale PSP's renewal keeps its last known state")
+		require.Equal(t, "verified", subscriptionReadState(t, a.world, held.ID), "a stale PSP's renewal keeps its last known state")
+		sameInstant(t, due, *held.CurrentPeriodEndsAt)
+		require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:member"), "a stale PSP keeps access")
+		// NMI answers again: the catch-up reads the renewal, a day past its
+		// period and unpaid.
+		down.Store(false)
+		nmiCaughtUp(t, a, fleet)
+		subscriptionSyncState(t, a, sub.ID, "unconfirmed")
 		require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:member"), "unverified keeps access")
 	})
 	t.Run("OR-J16-S71/an-overdue-nmi-renewal-is-unverified-before-nmi-is-read", func(t *testing.T) {

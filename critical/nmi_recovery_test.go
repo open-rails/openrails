@@ -617,21 +617,19 @@ func TestNMIRecovery(t *testing.T) {
 				// Only the billing pass runs: a provider pull on start would record
 				// the revealed charge itself.
 				fleet := quietFleet(t, a.world)
-				runRegistered(t, fleet, "openrails.billing_pass", 2)
 				if profile == "unavailable-query" {
-					eventually(t, func() bool {
-						_, failed := verificationRead(t, a, sub.ID)
-						return failed != ""
-					}, 20*time.Second, 20*time.Millisecond, "the verifier's read of the overdue renewal failed")
+					nmiStale(t, a, fleet)
+				}
+				runRegistered(t, fleet, "openrails.billing_pass", 2)
+				wantSync := "unconfirmed"
+				if profile == "unavailable-query" {
+					// The stale PSP's renewal keeps its last known state.
+					wantSync = "verified"
 				} else {
 					eventually(t, func() bool { return renewalMiss(t, a, sub.ID) == "provider_stalled" }, 20*time.Second, 20*time.Millisecond,
 						"the read found nothing: the cycle is missed, not collected")
 				}
 				p.money(t, 2, 2000)
-				wantSync := "unconfirmed"
-				if profile == "unavailable-query" {
-					wantSync = "unverified"
-				}
 				current := subscriptionSyncState(t, a, sub.ID, wantSync)
 				require.Equal(t, billing.SubscriptionActive, current.Status)
 				sameInstant(t, due, *current.CurrentPeriodEndsAt)
@@ -640,14 +638,8 @@ func TestNMIRecovery(t *testing.T) {
 				p.core.Reveal()
 				p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
 				if profile == "unavailable-query" {
-					// A failed read waits for the hourly verification retry, which
-					// reads the charge.
-					a.clock.Advance(time.Hour)
-					eventually(t, func() bool {
-						wakeJobs(t, fleet, "openrails.psp_reads")
-						current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
-						return err == nil && current.CurrentPeriodEndsAt.Equal(due.Add(7*24*time.Hour))
-					}, 20*time.Second, 100*time.Millisecond, "the due job reads the revealed charge")
+					// The catch-up reads the gap, and the charge in it.
+					nmiCaughtUp(t, a, fleet)
 				} else {
 					// NMI's notice of the moved schedule is what reads the charge again.
 					nmiScheduleNotice(t, a, "evt_lagging_index", *sub.RailSubscriptionID)
