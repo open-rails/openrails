@@ -255,28 +255,46 @@ func (q *Queries) CountPriceCohort(ctx context.Context, arg CountPriceCohortPara
 	return items, nil
 }
 
-const countUnreadNMISchedulesForPaymentMethod = `-- name: CountUnreadNMISchedulesForPaymentMethod :one
+const countUnlinkedNMISchedulesBillingPaymentMethod = `-- name: CountUnlinkedNMISchedulesBillingPaymentMethod :one
 SELECT count(*) FROM billing.payment_methods pm
-JOIN billing.subscriptions sub ON sub.merchant_id = pm.merchant_id AND sub.customer_id = pm.customer_id AND sub.psp_id = pm.psp_id
+CROSS JOIN LATERAL (
+    SELECT sub.id FROM billing.subscriptions sub
+    WHERE sub.merchant_id = pm.merchant_id AND sub.customer_id = pm.customer_id AND sub.psp_id = pm.psp_id
+      AND sub.provider_read_at IS NULL
+      AND NOT EXISTS (SELECT 1 FROM billing.provider_schedules ps
+                      WHERE ps.merchant_id = sub.merchant_id AND ps.psp_id = sub.psp_id
+                        AND ps.rail_subscription_key = sub.rail_subscription_key AND ps.remote_customer_ref IS NOT NULL)
+    UNION
+    SELECT sub.id FROM billing.provider_schedules ps
+    JOIN billing.subscriptions sub ON sub.merchant_id = ps.merchant_id AND sub.psp_id = ps.psp_id
+      AND sub.rail_subscription_key = ps.rail_subscription_key AND sub.deleted_at IS NULL
+    WHERE ps.merchant_id = pm.merchant_id AND ps.psp_id = pm.psp_id AND ps.remote_customer_ref = pm.rail_customer_ref
+      AND NOT EXISTS (SELECT 1 FROM billing.actions a
+                      WHERE a.merchant_id = sub.merchant_id AND a.subscription_id = sub.id
+                        AND a.intent_type = 'nmi_payment_source_update' AND a.status = 'succeeded'
+                        AND a.executed_at >= ps.observed_at)
+) candidate
+JOIN billing.subscriptions sub ON sub.merchant_id = pm.merchant_id AND sub.id = candidate.id
 WHERE pm.merchant_id = $1::uuid AND pm.id = $2::uuid
   AND pm.custodian = 'nmi'
   AND sub.collection_policy = 'nmi_schedule'
   AND sub.payment_method_id IS NULL
-  AND sub.provider_read_at IS NULL
   AND sub.status IN ('active', 'past_due')
   AND NOT sub.cancel_at_period_end
   AND sub.deleted_at IS NULL
 `
 
-type CountUnreadNMISchedulesForPaymentMethodParams struct {
+type CountUnlinkedNMISchedulesBillingPaymentMethodParams struct {
 	MerchantID      uuid.UUID
 	PaymentMethodID uuid.UUID
 }
 
-// Until its first read, OpenRails doesn't know which vault an NMI schedule
-// bills, so it may bill this card.
-func (q *Queries) CountUnreadNMISchedulesForPaymentMethod(ctx context.Context, arg CountUnreadNMISchedulesForPaymentMethodParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countUnreadNMISchedulesForPaymentMethod, arg.MerchantID, arg.PaymentMethodID)
+// Live NMI schedules with no card linked that may bill this card: its
+// customer's unread ones while no provider record names the vault they bill,
+// and anyone's the provider record names as billing this card's vault. A
+// record no newer than the schedule's latest completed card switch is stale.
+func (q *Queries) CountUnlinkedNMISchedulesBillingPaymentMethod(ctx context.Context, arg CountUnlinkedNMISchedulesBillingPaymentMethodParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countUnlinkedNMISchedulesBillingPaymentMethod, arg.MerchantID, arg.PaymentMethodID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
