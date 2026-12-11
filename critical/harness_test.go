@@ -491,10 +491,13 @@ func assertWorldInvariants(t *testing.T, w *world) {
 	// 3. Every settled card subscription renewal charge within attempt retention
 	// (on an engine-collected bill, a subscription with attempt history, or a
 	// PSP that ran history pull) must have a linked approved payment_attempts row.
+	// Payments a billing restore carried in are exempt: the archive moves no
+	// attempts.
 	paymentsTable := pgx.Identifier{w.schema, "payments"}.Sanitize()
 	invoicesTable := pgx.Identifier{w.schema, "invoices"}.Sanitize()
 	attemptsTable := pgx.Identifier{w.schema, "payment_attempts"}.Sanitize()
 	watermarksTable := pgx.Identifier{w.schema, "psp_refresh_watermarks"}.Sanitize()
+	runsTable := pgx.Identifier{w.schema, "maintenance_runs"}.Sanitize()
 	attemptCutoff := maxNow.Add(-retention.PaymentAttempts)
 	attRows, err := w.pool.Query(ctx, `
 		SELECT p.merchant_id::text, p.id::text, p.subscription_id::text, p.rail, p.transaction_id, p.occurred_at
@@ -509,6 +512,15 @@ func assertWorldInvariants(t *testing.T, w *world) {
 		  AND p.rail IN ('nmi', 'stripe', 'ccbill')
 		  AND p.occurred_at >= $1
 		  AND i.subscription_bill_kind = 'renewal'
+		  -- A billing restore carries payments but never attempts (the
+		  -- archive excludes payment_attempts): a payment minted before the
+		  -- merchant's restore began came in with it.
+		  AND NOT EXISTS (
+			SELECT 1 FROM `+runsTable+` r
+			WHERE r.merchant_id = p.merchant_id
+			  AND r.kind = 'billing_restore'
+			  AND uuid_extract_timestamp(p.id) < r.started_at
+		  )
 		  AND (
 			i.collection_owner = 'engine'
 			OR EXISTS (

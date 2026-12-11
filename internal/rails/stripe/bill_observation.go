@@ -16,7 +16,9 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/reconcile"
+	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
@@ -267,6 +269,11 @@ func RecordStripeBill(ctx context.Context, d *db.DB, sub *models.Subscription, i
 		if result, err = observed.Record(ctx, d, bill, now); err != nil {
 			return result, err
 		}
+		if bill.Kind == "renewal" && !result.Payment.OccurredAt.Before(now.Add(-retention.PaymentAttempts)) {
+			if err := recordRenewalAttempt(ctx, d.Gen(ctx), sub, bill, result); err != nil {
+				return result, err
+			}
+		}
 		created = created || result.Created
 		paymentCreated = paymentCreated || result.PaymentCreated
 		completed = completed || result.Completed
@@ -277,6 +284,19 @@ func RecordStripeBill(ctx context.Context, d *db.DB, sub *models.Subscription, i
 	result.PaymentCreated = result.PaymentCreated || paymentCreated
 	result.Completed = result.Completed || completed
 	return result, err
+}
+
+// recordRenewalAttempt records the approved rebill attempt of a renewal charge
+// Stripe collected on its own schedule, linked to its payment. A replayed
+// charge records nothing.
+func recordRenewalAttempt(ctx context.Context, q *gen.Queries, sub *models.Subscription, bill observed.Bill, result observed.Result) error {
+	p := result.Payment
+	return payments.RecordAttempt(ctx, q, payments.Attempt{
+		MerchantID: sub.MerchantID, CustomerID: sub.CustomerID, PSPID: sub.PspID, Rail: string(models.RailStripe),
+		Kind: payments.AttemptKindRebill, Owner: payments.OwnerProvider, ProviderSchedule: true, ObservedVia: payments.ObservedFrom(ctx, "pull"),
+		Approved: true, TransactionID: p.TransactionID, Amount: p.Amount, Currency: p.Currency, At: p.OccurredAt,
+		Renewal: &payments.RenewalAttempt{SubscriptionID: sub.ID, DueAt: bill.PeriodStart}, InvoiceID: &result.Invoice.ID, PaymentID: &p.ID, PaymentMethodID: p.PaymentMethodID,
+	})
 }
 
 // matchStripeBillSubscriptionItem resolves the subscription_items row for one
