@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/payments"
@@ -47,6 +48,8 @@ type Deps struct {
 	PullClients                  func() reconcile.MerchantFetcherBuilder
 	Refunds                      Refunds
 	RefusalOf                    func(error) *api.APIError
+	// Intents builds the runner whose operator resolution settles a sale.
+	Intents func() *intents.Runner
 }
 
 // Service executes operator-approved actions against open incidents.

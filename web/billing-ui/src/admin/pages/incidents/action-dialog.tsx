@@ -11,6 +11,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "#orba/components/ui/dialog"
+import { Input } from "#orba/components/ui/input"
 import { Textarea } from "#orba/components/ui/textarea"
 import {
   Tooltip,
@@ -131,6 +132,11 @@ export function AskedDialog({
   })
   const [reason, setReason] = React.useState("")
   const trimmed = reason.trim()
+  // Confirming an unresolved sale names the NMI transaction that charged it.
+  const confirmingSale =
+    asked.kind === "action" && asked.action === "confirm_sale"
+  const [transaction, setTransaction] = React.useState("")
+  const transactionId = transaction.trim()
   const busy = acting.isPending || dismissal.isPending || resolution.isPending
   // A hold's release or discard takes the count the person read.
   const holding = asked.kind === "action" && holdAction(asked.action)
@@ -201,6 +207,7 @@ export function AskedDialog({
           reason: trimmed,
           items: targetItems,
           expect: holding ? count : undefined,
+          transaction_id: confirmingSale ? transactionId : undefined,
         })
         const outcome = outcomeText(result.done)
         const heading = `${actionLabel(asked.action, f.type)}: ${outcome.title}`
@@ -231,7 +238,8 @@ export function AskedDialog({
   const confirmVariant =
     asked.kind === "action"
       ? actionSide(asked.action) === "match_psp" ||
-        asked.action === "grant_access"
+        asked.action === "grant_access" ||
+        confirmingSale
         ? "default"
         : "destructive"
       : "default"
@@ -367,6 +375,16 @@ export function AskedDialog({
               are turned on.
             </p>
           )}
+          {asked.kind === "action" && asked.action === "release_sale" && (
+            <p
+              className="rounded-md border border-amber-500/40 bg-amber-500/15 px-2.5 py-2 text-xs font-medium text-amber-950 dark:border-amber-400/30 dark:bg-amber-500/20 dark:text-amber-100"
+              data-testid="release-sale-warning"
+            >
+              The customer can then pay for this purchase again. Release it only
+              if NMI shows no charge: if this sale was charged after all, they
+              will have paid twice.
+            </p>
+          )}
           {destructiveProvider && controls?.destructive_armed === false && (
             <p className="font-medium" data-testid="disarmed-note">
               Destructive actions are disarmed for this merchant: external
@@ -375,6 +393,21 @@ export function AskedDialog({
             </p>
           )}
         </div>
+        {confirmingSale && (
+          <FormField
+            id="incident-transaction"
+            label="NMI transaction id (required)"
+          >
+            <Input
+              id={adminId("incident-transaction")}
+              value={transaction}
+              autoComplete="off"
+              spellCheck={false}
+              className="font-mono"
+              onChange={(event) => setTransaction(event.target.value)}
+            />
+          </FormField>
+        )}
         <FormField
           id="incident-reason"
           label={required ? "Reason (required)" : "Reason"}
@@ -395,7 +428,11 @@ export function AskedDialog({
           </Button>
           <Button
             variant={confirmVariant}
-            disabled={busy || (required && !trimmed)}
+            disabled={
+              busy ||
+              (required && !trimmed) ||
+              (confirmingSale && !transactionId)
+            }
             onClick={() => void submit()}
           >
             {busy ? "Working…" : confirm}

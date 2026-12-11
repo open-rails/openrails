@@ -1928,6 +1928,64 @@ test("console-incident-records-cancel-and-refund-or-dismiss-one-by-one-and-retry
   ).toHaveCount(0)
 })
 
+test("console-settles-a-stuck-nmi-sale-from-its-incident", async ({ page }) => {
+  const fx = await fixture<{
+    incident: string
+    charged: string
+    released: string
+    transaction: string
+    other: string
+    otherItem: string
+  }>(page)
+  await open(page, `/ops/incidents/${fx.incident}`)
+  const records = page.getByTestId("incident-items")
+  const charged = records.locator(`[data-item="${fx.charged}"]`)
+  const released = records.locator(`[data-item="${fx.released}"]`)
+
+  // It was charged: the person names the NMI transaction and says why.
+  await charged.getByRole("button", { name: "It was charged" }).click()
+  const confirm = page.getByRole("dialog")
+  const book = confirm.getByRole("button", {
+    name: "It was charged",
+    exact: true,
+  })
+  await confirm.getByLabel("Reason (required)").fill("Found it at NMI")
+  await expect(book).toBeDisabled()
+  await confirm.getByLabel("NMI transaction id (required)").fill(fx.transaction)
+  await book.click()
+  await expect(page.getByText("It was charged: 1 done")).toBeVisible()
+  await expect(charged).toHaveCount(0)
+
+  // It wasn't charged: no transaction, a reason, and a warning that the
+  // customer can pay again.
+  await released.getByRole("button", { name: "It wasn't charged" }).click()
+  const release = page.getByRole("dialog")
+  await expect(release.getByTestId("release-sale-warning")).toContainText(
+    "The customer can then pay for this purchase again"
+  )
+  await expect(release.getByLabel("NMI transaction id (required)")).toHaveCount(
+    0
+  )
+  const free = release.getByRole("button", {
+    name: "It wasn't charged",
+    exact: true,
+  })
+  await expect(free).toBeDisabled()
+  await release.getByLabel("Reason (required)").fill("NMI shows nothing")
+  await free.click()
+  await expect(page.getByText("It wasn't charged: 1 done")).toBeVisible()
+
+  // Another unsettled operation's incident offers neither.
+  await open(page, `/ops/incidents/${fx.other}`)
+  const other = page
+    .getByTestId("incident-items")
+    .locator(`[data-item="${fx.otherItem}"]`)
+  await expect(other).toBeVisible()
+  await expect(
+    other.getByRole("button", { name: /^It (was|wasn't) charged$/ })
+  ).toHaveCount(0)
+})
+
 test("console-incident-record-partly-done-names-what-did-not-succeed-and-is-dismissed", async ({
   page,
 }) => {

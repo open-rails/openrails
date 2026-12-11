@@ -148,6 +148,13 @@ const (
 	// ActionDiscardHeld cancels the operations a hold holds (those named,
 	// else all) that never reached their provider.
 	ActionDiscardHeld Action = "discard_held"
+	// ActionConfirmSale settles an unresolved NMI card sale from the
+	// transaction a person names, read back at NMI and matched to the sale.
+	ActionConfirmSale Action = "confirm_sale"
+	// ActionReleaseSale releases an unresolved NMI card sale as a person
+	// attests nothing was charged: NMI's order search must show no sale, or
+	// its definitive decline.
+	ActionReleaseSale Action = "release_sale"
 )
 
 // Target is what an action acts on.
@@ -180,6 +187,8 @@ var actionSpecs = map[Action]ActionSpec{
 	ActionEndSubscription:        {billing.MerchantCustomerManage, billing.RootCustomerManage, OnItems},
 	ActionReleaseHeld:            {billing.MerchantPendingActionsManage, billing.RootPendingActionsManage, OnOperations},
 	ActionDiscardHeld:            {billing.MerchantPendingActionsManage, billing.RootPendingActionsManage, OnOperations},
+	ActionConfirmSale:            {billing.MerchantCustomerManage, billing.RootCustomerManage, OnItems},
+	ActionReleaseSale:            {billing.MerchantCustomerManage, billing.RootCustomerManage, OnItems},
 }
 
 // IsRenewalRecovery reports whether a decides an elapsed engine renewal:
@@ -197,6 +206,9 @@ func Spec(action Action) (ActionSpec, bool) {
 // Offers reports whether a type offers action for subject.
 func (t Type) Offers(action Action, subject string) bool {
 	if t.Name == RenewalStalled && subject == RenewalHeld && action.IsRenewalRecovery() {
+		return false
+	}
+	if (action == ActionConfirmSale || action == ActionReleaseSale) && subject != OperationSale {
 		return false
 	}
 	return slices.Contains(t.Actions, action)

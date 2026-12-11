@@ -73,6 +73,7 @@ func ActOnIncident(root RootCan, can PermCan, staff StaffCan) func(r *httpreques
 			PullClients:                  r.State.PullClients,
 			Refunds:                      svc,
 			RefusalOf:                    billingservice.RefusalOf,
+			Intents:                      r.State.IntentRunner,
 		})
 		res, err := actions.ActOnIncident(r.Request.Context(), row, mid, action, req)
 		if err != nil {

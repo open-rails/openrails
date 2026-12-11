@@ -1803,6 +1803,7 @@ export type IncidentActionParams = {
   items?: string[]
   operations?: string[]
   expect?: number
+  transaction_id?: string
 }
 
 export type IncidentActionResult = {

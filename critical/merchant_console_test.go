@@ -36,6 +36,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/stripemock"
@@ -721,6 +722,44 @@ func TestMerchantConsoleActions(t *testing.T) {
 		require.Len(t, resolved, 1, "its one record dismissed, it resolved")
 		require.NotNil(t, resolved[0].ResolvedBy, "as the person's")
 		require.NotNil(t, items[0].DismissedAt)
+	})
+
+	t.Run("OR-J38-S168/console-settles-a-stuck-nmi-sale-from-its-incident", func(t *testing.T) {
+		a, p := newNMIWorld(t)
+		chargedPrice, releasedPrice := nmiCheckoutPrice(t, a, "console-charged", false), nmiCheckoutPrice(t, a, "console-released", false)
+		p.core.HideSales(1)
+		charged := payNMISession(t, a, chargedPrice, p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), false, "console-charged")
+		transaction := p.core.LastSale().TransactionID
+		p.core.FailRequests(nmiSaleRequest, http.StatusBadGateway, 1)
+		released := payNMISession(t, a, releasedPrice, p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), false, "console-released")
+		a.clock.Advance(6 * time.Minute)
+		for _, session := range []billing.CheckoutSession{charged, released} {
+			require.Equal(t, intents.StatusUnknownNeedsVerify, nmiCheckoutOperationFor(t, a, session.ID.UUID(), true).Status)
+		}
+		// NMI's reads show the charged sale by now.
+		p.core.Reveal()
+		found, chargedItems := unsettledSales(t, a.alpha, charged.ID.String())
+		_, releasedItems := unsettledSales(t, a.alpha, released.ID.String())
+		require.Len(t, chargedItems, 1)
+		require.Len(t, releasedItems, 1)
+		refund := uuid.NewString()
+		raise(t, a.world, incidentDB(t, a.world), incidents.Incident{Type: incidents.OperationUnsettled, Subject: intents.RefundUnresolved, Action: "check the refund"},
+			incidents.Item{Key: refund, Body: []byte(`{}`)})
+		other := incidentsOf(t, a.alpha, incidents.OperationUnsettled, intents.RefundUnresolved, "")
+		require.Len(t, other, 1)
+
+		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": consoleOperator(t, a, billing.MerchantCustomerManage)},
+			"incident": found.ID.String(), "charged": chargedItems[0].Key, "released": releasedItems[0].Key, "transaction": transaction,
+			"other": other[0].ID.String(), "otherItem": refund}, nil, "console-settles-a-stuck-nmi-sale-from-its-incident")
+		require.Equal(t, 1, counts["POST /v1/incidents/"+found.ID.String()+"/actions/confirm_sale"])
+		require.Equal(t, 1, counts["POST /v1/incidents/"+found.ID.String()+"/actions/release_sale"])
+		require.Equal(t, intents.StatusSucceeded, nmiCheckoutOperationFor(t, a, charged.ID.UUID(), false).Status)
+		require.Equal(t, intents.StatusFailedTerminal, nmiCheckoutOperationFor(t, a, released.ID.UUID(), false).Status)
+		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customerOf(a.alice), Entitlements: []string{"console-charged:owned", "console-released:owned"}})
+		require.NoError(t, err)
+		require.True(t, access.Entitlements["console-charged:owned"])
+		require.False(t, access.Entitlements["console-released:owned"])
+		p.money(t, 1, 500)
 	})
 
 	t.Run("OR-J38-S123/console-incident-record-actions-need-their-own-permission", func(t *testing.T) {

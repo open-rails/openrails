@@ -963,7 +963,7 @@ const AUDIENCE_PREFIX_RE =
   /^(?:The merchant's operator|The deployment's operator|Engineering):\s*/i
 
 const PAREN_ACTION_CODE_RE =
-  /\s*\((?:grant_access|revoke_access|refund_charge|cancel_and_refund|cancel_provider_schedule|adopt_or_revive|release_held|discard_held|cancel_operation|charge_from_now|end_subscription)\)/g
+  /\s*\((?:grant_access|revoke_access|refund_charge|cancel_and_refund|cancel_provider_schedule|adopt_or_revive|release_held|discard_held|cancel_operation|charge_from_now|end_subscription|confirm_sale|release_sale)\)/g
 
 const INLINE_ACTION_CODE_RE =
   /\b(grant_access|revoke_access|refund_charge|cancel_and_refund|cancel_provider_schedule|adopt_or_revive|release_held|discard_held|cancel_operation)\b/g
@@ -1077,8 +1077,7 @@ export function actionConfirmSummaryBullets(
       if (v === null || v === undefined || v === "") continue
       if (typeof v === "object") continue
       const text = String(v)
-      const label =
-        k.charAt(0).toUpperCase() + k.slice(1).replaceAll("_", " ")
+      const label = k.charAt(0).toUpperCase() + k.slice(1).replaceAll("_", " ")
       if (ownCurrency && /(^|_)amount$/.test(k) && /^-?\d+$/.test(text)) {
         push(label, formatStoredAmount(text, ownCurrency))
       } else if (k.endsWith("_at")) {

@@ -3156,6 +3156,7 @@ pkg openrails/billing, type IncidentActionParams struct, Expect *int `json:"expe
 pkg openrails/billing, type IncidentActionParams struct, Items []string `json:"items,omitzero"`
 pkg openrails/billing, type IncidentActionParams struct, Operations []ProviderOperationID `json:"operations,omitzero"`
 pkg openrails/billing, type IncidentActionParams struct, Reason string `json:"reason"`
+pkg openrails/billing, type IncidentActionParams struct, TransactionID string `json:"transaction_id,omitzero"`
 pkg openrails/billing, type IncidentActionResult struct
 pkg openrails/billing, type IncidentActionResult struct, Done []IncidentActionDone `json:"done"`
 pkg openrails/billing, type IncidentActionResult struct, Incident Incident `json:"incident"`

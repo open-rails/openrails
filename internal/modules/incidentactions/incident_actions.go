@@ -40,6 +40,10 @@ func (s *Service) ActOnIncident(ctx context.Context, row gen.BillingIncident, mi
 		return billing.IncidentActionResult{}, api.Coded(billing.CodeIncidentNotActionable, "a "+row.Type+" incident offers no action "+string(action))
 	case row.State != incidents.StateOpen:
 		return billing.IncidentActionResult{}, api.Coded(billing.CodeResourceConflict, "the incident is "+row.State)
+	case (action == incidents.ActionConfirmSale) != (strings.TrimSpace(req.TransactionID) != ""):
+		return billing.IncidentActionResult{}, api.Coded(billing.CodeInvalidParam, "confirm_sale, and only it, names the sale's transaction").WithParam("transaction_id")
+	case action == incidents.ActionConfirmSale && len(req.Items) > 1:
+		return billing.IncidentActionResult{}, api.Coded(billing.CodeInvalidParam, "confirm_sale confirms one sale").WithParam("items")
 	}
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
@@ -113,6 +117,8 @@ var itemActions = map[incidents.Action]itemAction{
 	incidents.ActionCancelOperation:        {(*Service).cancelOperation, false, true},
 	incidents.ActionChargeFromNow:          {(*Service).chargeFromNow, false, true},
 	incidents.ActionEndSubscription:        {(*Service).endSubscription, false, true},
+	incidents.ActionConfirmSale:            {(*Service).confirmSale, false, true},
+	incidents.ActionReleaseSale:            {(*Service).releaseSale, false, true},
 }
 
 // actOnItems re-checks every named item's facts, else the incident's one
@@ -167,6 +173,9 @@ func (s *Service) actOnItems(ctx context.Context, row gen.BillingIncident, mid u
 			return nil, api.Coded(billing.CodeInvalidParam, "the incident holds no open item "+item.Key).WithParam("items")
 		}
 		params, recommended := itemParams(row, item, action)
+		if action == incidents.ActionConfirmSale {
+			params = map[string]any{"transaction_id": req.TransactionID}
+		}
 		if act.recommended && !recommended {
 			return nil, api.Coded(billing.CodeIncidentNotActionable, "item "+item.Key+" offers no "+string(action)+"; nothing was sent").WithParam("items")
 		}
@@ -452,6 +461,9 @@ func ItemOffers(row gen.BillingIncident, item gen.BillingIncidentItem, retry boo
 			continue
 		}
 		if _, recommended := itemParams(row, item, action); act.recommended && !recommended {
+			continue
+		}
+		if (action == incidents.ActionConfirmSale || action == incidents.ActionReleaseSale) && !nmiSaleItem(item) {
 			continue
 		}
 		out = append(out, string(action))
