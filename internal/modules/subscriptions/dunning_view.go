@@ -92,9 +92,9 @@ func DunningViews(ctx context.Context, d *db.DB, postures controls.View, subs []
 			reason := billing.DeclineReason(row.Reason)
 			view.LastFailureReason = &reason
 		}
-		if row.LastAction == string(decline.FixPaymentMethod) {
+		// A scheduled retry means the case is no longer waiting on a card (a reissued card resumed it).
+		if row.LastAction == string(decline.FixPaymentMethod) && view.NextRetryAt == nil {
 			view.WaitingForNewCard = true
-			view.NextRetryAt = nil
 			if c, ok := cases[row.SubscriptionID]; ok && c.EndsAt != nil {
 				deadline := c.EndsAt.UTC()
 				view.FinalRetryAt = &deadline
