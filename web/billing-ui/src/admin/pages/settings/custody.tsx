@@ -173,9 +173,11 @@ function vaultStatus(vault: CardVault): { label: string; tone: Tone } {
 export function CustodySettings({
   psps: pspsProp,
   pspsLoading: pspsLoadingProp,
+  merchantReadOnly = false,
 }: {
   psps?: PSP[]
   pspsLoading?: boolean
+  merchantReadOnly?: boolean
 } = {}) {
   const services = useAdminServices()
   const client = useQueryClient()
@@ -298,6 +300,11 @@ export function CustodySettings({
                       >
                         {status.label}
                       </Badge>
+                      {merchantReadOnly && !vault.archived && (
+                        <p className="mt-1 max-w-64 text-xs whitespace-normal text-muted-foreground">
+                          Paused while Provider access is Read-only.
+                        </p>
+                      )}
                     </TableCell>
                     <TableCell className="py-3 text-right">
                       {edits &&
@@ -356,6 +363,18 @@ export function CustodySettings({
                       >
                         {status.label}
                       </Badge>
+                      {status.reason && (
+                        <p className="mt-1 max-w-64 text-xs whitespace-normal text-muted-foreground">
+                          {status.reason}
+                        </p>
+                      )}
+                      {merchantReadOnly &&
+                        !psp.archived &&
+                        psp.status !== "archived" && (
+                          <p className="mt-1 max-w-64 text-xs whitespace-normal text-muted-foreground">
+                            Paused while Provider access is Read-only.
+                          </p>
+                        )}
                     </TableCell>
                     <TableCell className="py-3 text-right">
                       <span className="text-xs text-muted-foreground">

@@ -63,6 +63,8 @@ export function PSPsTab() {
   const vaults = useQuery(adminQueries.cardVaults())
   const publicConfig = useQuery(adminQueries.config())
   const merchantConfig = useQuery(adminQueries.merchantConfiguration())
+  const controls = useQuery(adminQueries.merchantControls())
+  const merchantReadOnly = controls.data?.writes === "readonly"
   const publicUrl = publicConfig.data?.public_url
   const outboundIPs = merchantConfig.data?.outbound_ips
   const outboundIPsSource = merchantConfig.data?.outbound_ips_source
@@ -193,6 +195,7 @@ export function PSPsTab() {
                   railDefinitions={railDefinitions}
                   vaultKinds={vaultKinds}
                   edits={edits}
+                  merchantReadOnly={merchantReadOnly}
                   publicUrl={publicUrl}
                   publicUrlLoading={publicConfig.isPending}
                   outboundIPs={outboundIPs}
@@ -204,7 +207,11 @@ export function PSPsTab() {
           </Table>
         )}
       </section>
-      <CustodySettings psps={psps.data?.data ?? []} pspsLoading={pspsLoading} />
+      <CustodySettings
+        psps={psps.data?.data ?? []}
+        pspsLoading={pspsLoading}
+        merchantReadOnly={merchantReadOnly}
+      />
     </div>
   )
 }
@@ -214,6 +221,7 @@ function PSPRow({
   railDefinitions,
   vaultKinds,
   edits,
+  merchantReadOnly,
   publicUrl,
   publicUrlLoading,
   outboundIPs,
@@ -224,6 +232,7 @@ function PSPRow({
   railDefinitions: RailDefinition[]
   vaultKinds: Record<string, string>
   edits: boolean
+  merchantReadOnly: boolean
   publicUrl?: string
   publicUrlLoading?: boolean
   outboundIPs?: string[]
@@ -261,6 +270,17 @@ function PSPRow({
     psp.takes_new_payments && (unarmedReason || isUnarmed)
       ? (unarmedReason ??
         "Not armed: new checkouts are blocked until credentials are configured.")
+      : undefined
+  const nmiCheckoutOffWarning =
+    psp.takes_new_payments &&
+    !unarmedNewPaymentsWarning &&
+    psp.rail === "nmi" &&
+    !psp.tokenization_key?.trim()
+      ? "Browser card checkout off — set tokenization key."
+      : undefined
+  const readOnlyPausedNote =
+    psp.takes_new_payments && !unarmedNewPaymentsWarning && merchantReadOnly
+      ? "Paused while Provider access is Read-only."
       : undefined
 
   // New payments on or off: off, its subscriptions still renew, and refunds
@@ -532,13 +552,46 @@ function PSPRow({
                   Blocked
                 </Badge>
               )}
+              {readOnlyPausedNote && (
+                <Badge
+                  variant="secondary"
+                  className="text-muted-foreground"
+                  data-testid="psp-new-payments-paused"
+                >
+                  Paused
+                </Badge>
+              )}
             </div>
+            {blockedNewPaymentsReason && (
+              <p
+                className="max-w-52 text-xs whitespace-normal text-muted-foreground"
+                data-testid="psp-new-payments-disabled-reason"
+              >
+                {blockedNewPaymentsReason}
+              </p>
+            )}
             {unarmedNewPaymentsWarning && (
               <p
                 className="text-held max-w-52 text-xs whitespace-normal"
                 data-testid="psp-new-payments-warning"
               >
                 {unarmedNewPaymentsWarning}
+              </p>
+            )}
+            {nmiCheckoutOffWarning && (
+              <p
+                className="text-held max-w-52 text-xs whitespace-normal"
+                data-testid="psp-new-payments-nmi-warning"
+              >
+                {nmiCheckoutOffWarning}
+              </p>
+            )}
+            {readOnlyPausedNote && (
+              <p
+                className="max-w-52 text-xs whitespace-normal text-muted-foreground"
+                data-testid="psp-new-payments-paused-note"
+              >
+                {readOnlyPausedNote}
               </p>
             )}
           </div>

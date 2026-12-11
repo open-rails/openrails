@@ -3447,7 +3447,11 @@ describe("PSP status labels, Takes new payments gate, and CCBill subaccounts", (
       revision: 2,
     }
     assert.deepEqual(pspStatus(healthyNmiOff), { label: "Webhooks off", tone: "held" })
-    assert.deepEqual(builtInVaultStatus(healthyNmiOff), { label: "Active", tone: "settled" })
+    assert.deepEqual(builtInVaultStatus(healthyNmiOff), {
+      label: "Existing cards only",
+      reason: "Tokenization key not set: cannot vault new cards in browser",
+      tone: "held",
+    })
     assert.deepEqual(missingPaymentCredentials(healthyNmiOff), [])
     assert.equal(takesNewPaymentsBlockedReason(healthyNmiOff), undefined)
     assert.ok(nmiTokenizationHint(healthyNmiOff)?.includes("Tokenization key not set"))
@@ -3461,6 +3465,7 @@ describe("PSP status labels, Takes new payments gate, and CCBill subaccounts", (
       },
     }
     assert.deepEqual(pspStatus(fullyConfiguredNmi), { label: "Healthy", tone: "settled" })
+    assert.deepEqual(builtInVaultStatus(fullyConfiguredNmi), { label: "Active", tone: "settled" })
     assert.equal(nmiTokenizationHint(fullyConfiguredNmi), undefined)
 
     // Archived PSP with open obligations or catching_up freshness stays Archived, never Catching up or Draining.
@@ -3504,7 +3509,11 @@ describe("PSP status labels, Takes new payments gate, and CCBill subaccounts", (
       revision: 3,
     }
     assert.equal(isReadOnlyPSP(ccbillReadOnly), true)
-    assert.deepEqual(pspStatus(ccbillReadOnly), { label: "Read-only", tone: "muted" })
+    assert.deepEqual(pspStatus(ccbillReadOnly), {
+      label: "Sync only",
+      reason: "Missing Salt (0000) for checkout",
+      tone: "muted",
+    })
     assert.deepEqual(missingPaymentCredentials(ccbillReadOnly), ["salt"])
     assert.equal(
       takesNewPaymentsBlockedReason(ccbillReadOnly),

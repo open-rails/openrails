@@ -139,7 +139,7 @@ export function connectionState(c: Connection): {
     case "not_configured":
       if (isReadOnlyPSP(p)) {
         return {
-          label: "Read-only",
+          label: "Sync only",
           detail: pspMissingReason(p),
           tone: "muted",
         }

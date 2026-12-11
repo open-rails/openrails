@@ -195,7 +195,15 @@ export function pspStatus(psp: PSP): {
       return { label: "Healthy", tone: "settled" }
     case "not_configured": {
       if (isReadOnlyPSP(psp)) {
-        return { label: "Read-only", tone: "muted" }
+        const defaultSub = (psp.subaccounts ?? []).find((s) => s.default)
+        const saltLabel = defaultSub
+          ? `Salt (${defaultSub.subaccount})`
+          : "Salt"
+        return {
+          label: "Sync only",
+          reason: `Missing ${saltLabel} for checkout`,
+          tone: "muted",
+        }
       }
       const missing = psp.status_reason
       const reason =
@@ -223,8 +231,13 @@ export function pspStatus(psp: PSP): {
 }
 
 // builtInVaultStatus reports readiness of a direct-card PSP's built-in card
-// vault based on vault/payment credential readiness, never webhook state.
-export function builtInVaultStatus(psp: PSP): { label: string; tone: Tone } {
+// vault based on vault/payment credential readiness (including browser card
+// tokenization on NMI), never webhook state.
+export function builtInVaultStatus(psp: PSP): {
+  label: string
+  reason?: string
+  tone: Tone
+} {
   if (psp.archived || psp.status === "archived") {
     return { label: "Archived", tone: "muted" }
   }
@@ -236,6 +249,13 @@ export function builtInVaultStatus(psp: PSP): { label: string; tone: Tone } {
     missingPaymentCredentials(psp).length > 0
   ) {
     return { label: "Not configured", tone: "held" }
+  }
+  if (psp.rail === "nmi" && !psp.tokenization_key?.trim()) {
+    return {
+      label: "Existing cards only",
+      reason: "Tokenization key not set: cannot vault new cards in browser",
+      tone: "held",
+    }
   }
   return { label: "Active", tone: "settled" }
 }
