@@ -65,8 +65,8 @@ func (w *PGLocalWriter) BackfillPayment(ctx context.Context, a BackfillPaymentAc
 		if err != nil {
 			return err
 		}
-		// Its charge is the provider schedule's attempt too, as on every
-		// other backfill path.
+		// Its charge is the provider schedule's attempt too, as the
+		// converge path records it.
 		if err := recordScheduleAttempts(ctx, d.Gen(ctx), sub, txns); err != nil {
 			return err
 		}
