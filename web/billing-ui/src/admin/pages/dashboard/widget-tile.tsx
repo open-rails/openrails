@@ -93,6 +93,7 @@ import {
   writeTileUnitMode,
   type TileUnitMode,
 } from "./tile-toggle"
+import { cohortSizesQuery } from "./viz/cohort"
 import { WidgetVizView } from "./widget-viz"
 
 interface TileProps {
@@ -470,6 +471,15 @@ function QueryTile({
     ...adminQueries.widgetMetrics(recoveryQ ?? read, page),
     enabled: !empty && ready && recoveryQ !== null,
   })
+  // Cohort sizes read beside the tile so they batch under the same page.
+  const sizesQ =
+    widget.viz === "cohort" && !widget.query.measures.includes("cohort_members")
+      ? cohortSizesQuery(read)
+      : null
+  const sizes = useQuery({
+    ...adminQueries.widgetMetrics(sizesQ ?? read, page),
+    enabled: !empty && ready && sizesQ !== null,
+  })
   const recoverySummary = React.useMemo(() => {
     if (!isAtRiskTile) return null
     const figures: TileInfo["figures"] = []
@@ -702,6 +712,7 @@ function QueryTile({
               data={data ?? null}
               spark={atRiskHasStateOnly ? undefined : spark.data}
               collected={collectedQ !== null ? collected.data : undefined}
+              sizes={sizesQ ? { result: sizes.data } : undefined}
               compareWhen={compareWhen}
               words={words}
               registry={registry}
@@ -999,6 +1010,7 @@ function TileBody({
   data,
   spark,
   collected,
+  sizes,
   compareWhen,
   words,
   registry,
@@ -1012,6 +1024,7 @@ function TileBody({
   data: MetricsResult | null
   spark?: MetricsResult
   collected?: MetricsResult
+  sizes?: { result?: MetricsResult }
   compareWhen?: string | null
   words: RangeWords
   registry: Registry
@@ -1047,6 +1060,7 @@ function TileBody({
       query={query}
       spark={spark}
       collected={collected}
+      sizes={sizes}
       compareWhen={compareWhen}
       words={words}
       products={products}

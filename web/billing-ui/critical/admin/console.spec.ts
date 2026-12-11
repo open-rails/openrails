@@ -279,7 +279,7 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
   // Titles name no window: the page's range is every tile's.
   await expect(
     page.locator('[data-widget^="kpi-members:"] span.uppercase[title]')
-  ).toHaveText(/^Members · /)
+  ).toHaveText("Members")
   for (const [tile, title] of [
     ["kpi-new-customers", "New customers"],
     ["kpi-voluntary-churn", "Voluntary churn"],
@@ -658,7 +658,7 @@ test("console-plans-section-reads-net-expansion", async ({ page }) => {
     "—"
   )
   for (const [tile, says] of [
-    ["kpi-net-expansion", "Its standard name: net expansion MRR."],
+    ["kpi-net-expansion", "Net MRR change among existing paying customers"],
     ["kpi-entry-arpa", "Its standard name: entry ARPA"],
   ]) {
     await page.locator(`[data-widget="${tile}"] [data-tile-info]`).hover()
@@ -1190,11 +1190,14 @@ test("console-product-picker-narrows-the-dashboard-to-a-product", async ({
   expect(picked(page)).toEqual([])
   await expect(mrr).toHaveText(figure(fx.mrr))
 
-  // A merchant selling one product still sees its product in the picker.
+  // A merchant selling one product has nothing to pick: once its one
+  // product is read (its Members tile drops the product name), no picker.
   await open(page, "/", "single")
   await expect(page.locator("[data-admin-shell]")).toBeVisible()
-  await expect(picker).toBeVisible()
-  await expect(picker).toContainText("Single")
+  await expect(
+    page.locator('[data-widget^="kpi-members:"] span.uppercase[title]')
+  ).toHaveText("Members")
+  await expect(picker).toHaveCount(0)
 })
 
 // Members count each product's holders apart: a customer holding both
@@ -1833,11 +1836,13 @@ test("console-incident-records-cancel-and-refund-or-dismiss-one-by-one-and-retry
   const records = page.getByTestId("incident-items")
   const approve = records.locator(`[data-item="${fx.approve}"]`)
   const dismiss = records.locator(`[data-item="${fx.dismiss}"]`)
-  // Each record shows what it was seen with: its customer, both
-  // subscriptions, their amounts and what it would refund, linking each.
-  await expect(
-    approve.locator(`a[href$="/customers/${fx.customer}"]`).first()
-  ).toBeVisible()
+  // The incident names its customer once, in its summary, and each record
+  // shows both subscriptions, their amounts and what it would refund.
+  await expect(page.getByTestId("summary-customer-link")).toHaveAttribute(
+    "href",
+    new RegExp(`/customers/${fx.customer}$`)
+  )
+  await expect(page.getByTestId("summary-customer-link")).toBeVisible()
   await expect(
     approve.locator('[data-field="duplicate"] [data-field="amount"]')
   ).toHaveText("$10.00")

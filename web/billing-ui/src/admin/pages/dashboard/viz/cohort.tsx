@@ -659,14 +659,16 @@ export function CohortViz({
   query,
   currency,
   products,
+  sizes,
 }: {
   result: MetricsResult
   query?: QueryMetricsParams
   currency?: string
   products?: ShownProduct[]
+  sizes?: { result?: MetricsResult }
 }) {
   const [basis, setBasis] = React.useState("subscribers")
-  const [externalSizes, setExternalSizes] = React.useState<
+  const [loadedSizes, setLoadedSizes] = React.useState<
     Map<string, number> | undefined
   >(undefined)
   const [ltvResult, setLtvResult] = React.useState<MetricsResult | undefined>(
@@ -680,10 +682,17 @@ export function CohortViz({
   const basisAt = at("basis")
   const hasInlineSizes = idx.measures.some((m) => m.name === "cohort_members")
   const ltvQuery = React.useMemo(() => cohortLtvQuery(query), [query])
+  const hasSizesProp = sizes !== undefined
+  const sizesResult = sizes?.result
   const sizesQuery = React.useMemo(
-    () => (hasInlineSizes ? null : cohortSizesQuery(query)),
-    [hasInlineSizes, query]
+    () => (hasInlineSizes || hasSizesProp ? null : cohortSizesQuery(query)),
+    [hasInlineSizes, hasSizesProp, query]
   )
+  const providedSizes = React.useMemo(
+    () => (sizesResult ? extractCohortSizes(sizesResult, currency) : undefined),
+    [sizesResult, currency]
+  )
+  const externalSizes = hasSizesProp ? providedSizes : loadedSizes
   if (!primary || cohortAt < 0 || monthAt < 0)
     return <Empty label="Group by cohort and months since start" />
 
@@ -700,7 +709,7 @@ export function CohortViz({
         <CohortSizesLoader
           query={sizesQuery}
           currency={currency}
-          onSizes={setExternalSizes}
+          onSizes={setLoadedSizes}
         />
       ) : null}
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -735,7 +744,8 @@ export function CohortViz({
               activeResult,
               activeBasis,
               currency,
-              externalSizes
+              // The LTV read carries its own sizes, read beside it.
+              basis === "ltv" && ltvResult ? undefined : externalSizes
             )
             if (!csv.header.length) return
             const suffix =

@@ -27,6 +27,8 @@ export interface WidgetVizProps {
   words?: RangeWords
   label?: string
   collected?: MetricsResult
+  // Cohort sizes its tile read beside it.
+  sizes?: { result?: MetricsResult }
   compareWhen?: string | null
   registry?: Registry
 }
@@ -46,6 +48,7 @@ function WidgetVizBody({
   query,
   spark,
   collected,
+  sizes,
   compareWhen,
   words,
   label,
@@ -128,6 +131,7 @@ function WidgetVizBody({
           query={query}
           currency={currency}
           products={products}
+          sizes={sizes}
         />
       )
     case "matrix":
