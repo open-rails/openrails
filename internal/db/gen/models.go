@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-// Durable side-effect outbox of external operations OpenRails runs against a PSP or card vault (charge, refund, cancel, update a card), each written before it is tried, run once per idempotency key and tracked to a verified result. Retention: finished operational actions that did not move or refuse money, enroll a membership, confirm a recurring mandate, erase a saved card, register a checkout origin, or act as a durable migration/suppression guard (cancel, update, vault, vault discard, account updater, price migration release) are deleted 25 months (761 days) after they last changed; all other actions are permanent.
+// Durable side-effect outbox of external operations OpenRails runs against a PSP or card vault (charge, refund, cancel, update a card), each written before it is tried, run once per idempotency key and tracked to a verified result. Retention: finished operational actions that did not move or refuse money, enroll a membership, confirm a recurring mandate, erase a saved card, register a checkout origin, or act as a durable migration/suppression guard (cancel, update, vault, vault discard, account updater, price migration release) are deleted 90 days after they last changed; all other actions are permanent.
 type BillingAction struct {
 	ID         uuid.UUID
 	MerchantID uuid.UUID
@@ -247,7 +247,7 @@ type BillingCatalogMeter struct {
 	Revision int64
 }
 
-// A purchase in progress: a draft the customer edits (their cart, one per customer, priced on every read), then frozen terms once they start to pay. Settlement makes a paid invoice. Retention: a draft is deleted 30 days after its last change (expires_at); an expired session with no collection or payment is deleted 397 days after expiry; all other sessions are permanent.
+// A purchase in progress: a draft the customer edits (their cart, one per customer, priced on every read), then frozen terms once they start to pay. Settlement makes a paid invoice. Retention: a draft is deleted 30 days after its last change (expires_at); an expired session with no collection or payment is deleted 90 days after expiry; all other sessions are permanent.
 type BillingCheckoutSession struct {
 	MerchantID uuid.UUID
 	ID         uuid.UUID
@@ -1511,7 +1511,7 @@ type BillingPayment struct {
 	ExternalTaxReversalID *string
 }
 
-// Every authorization a PSP answered (card checks, first charges, renewals, retries), approved or declined, with its response codes; never the card number or CVV. Retention: rows are deleted 25 months (761 days) after attempted_at.
+// Every authorization a PSP answered (card checks, first charges, renewals, retries), approved or declined, with its response codes; never the card number or CVV. Retention: permanent, never pruned.
 type BillingPaymentAttempt struct {
 	ID             uuid.UUID
 	MerchantID     uuid.UUID
@@ -2209,7 +2209,7 @@ type BillingSubscription struct {
 	SubStatus *string
 }
 
-// Append-only subscription change log, written by internal/subscriptionlog in the writer's transaction: status and paid-period transitions (kind status; from_status NULL = row creation), a change of the card it renews on (kind card_selection: its own card; default_card: the customer's default it follows), price changes (kind price; price_migration_id the migration that moved it), and a provider read's shortening of access a book supplied (kind access: from_grace_ends_at the book's end, NULL when open-ended; to_grace_ends_at the read's), an NMI renewal decided missed (kind renewal_missed: from_current_period_ends_at its due, decision why; once per due), a price migration's move that cannot be made (kind price_migration_blocked: price_migration_id the migration, from_price_id the price it stays on, decision why; once per migration), new provider terms (kind terms, written with them by observed.AcceptTerms: the from_ columns are the terms they replaced, in force until to_due_at, the first due of the new ones), and a pending change set or cleared (kind pending_change, written with it: decision scheduled, canceled or applied; a set one's from_price_id, to_price_id, to_quantity and to_due_at are the subscription's pending_ columns, reason a staff member's). Before/after values are snapshots, not charging instructions. Retention: rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only; terms and pending changes are permanent.
+// Append-only subscription change log, written by internal/subscriptionlog in the writer's transaction: status and paid-period transitions (kind status; from_status NULL = row creation), a change of the card it renews on (kind card_selection: its own card; default_card: the customer's default it follows), price changes (kind price; price_migration_id the migration that moved it), and a provider read's shortening of access a book supplied (kind access: from_grace_ends_at the book's end, NULL when open-ended; to_grace_ends_at the read's), an NMI renewal decided missed (kind renewal_missed: from_current_period_ends_at its due, decision why; once per due), a price migration's move that cannot be made (kind price_migration_blocked: price_migration_id the migration, from_price_id the price it stays on, decision why; once per migration), new provider terms (kind terms, written with them by observed.AcceptTerms: the from_ columns are the terms they replaced, in force until to_due_at, the first due of the new ones), and a pending change set or cleared (kind pending_change, written with it: decision scheduled, canceled or applied; a set one's from_price_id, to_price_id, to_quantity and to_due_at are the subscription's pending_ columns, reason a staff member's). Before/after values are snapshots, not charging instructions. Retention: permanent, never pruned.
 type BillingSubscriptionChange struct {
 	MerchantID     uuid.UUID
 	ID             uuid.UUID

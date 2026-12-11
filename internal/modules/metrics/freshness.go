@@ -416,11 +416,31 @@ func (k *known) hasOtherMRR(covers func(billing.PSPKnownThrough) bool) bool {
 }
 
 func (k *known) skipsUnpriced(f billing.PSPKnownThrough, mode throughMode, hasOtherMRR bool) bool {
-	if mode != throughLiveRisk || !hasOtherMRR || f.KnownThrough != nil {
+	if !mode.usesOtherMRR() || !hasOtherMRR || f.KnownThrough != nil {
 		return false
 	}
 	_, ok := k.bookUnpriced[f.PSPID]
 	return ok
+}
+
+// hasSynced reports whether at least one covered PSP with data (excluding
+// test-excluded PSPs when mode excludes them) has provider freshness evidence.
+// Owner decision (2026-12-11): when at least one PSP is synced and another is
+// undated, combined All-PSPs views compute from synced PSPs rather than
+// blanking to null while result.Freshness reports the undated PSP(s).
+func (k *known) hasSynced(covers func(billing.PSPKnownThrough) bool, mode throughMode) bool {
+	for _, f := range k.list {
+		if mode.excludesTest() && k.testExcluded[f.PSPID] {
+			continue
+		}
+		if !covers(f) || !f.HasData {
+			continue
+		}
+		if f.Current || f.KnownThrough != nil {
+			return true
+		}
+	}
+	return false
 }
 
 func (k *known) pspThrough(f billing.PSPKnownThrough, mode throughMode, hasOtherMRR bool) *time.Time {
@@ -467,6 +487,7 @@ func (k *known) pspThrough(f billing.PSPKnownThrough, mode throughMode, hasOther
 
 func (k *known) throughFor(covers func(billing.PSPKnownThrough) bool, mode throughMode) (at *time.Time, held bool) {
 	otherMRR := mode.usesOtherMRR() && k.hasOtherMRR(covers)
+	synced := k.hasSynced(covers, mode)
 	for _, f := range k.held {
 		if mode.excludesTest() && k.testExcluded[f.PSPID] {
 			continue
@@ -479,6 +500,13 @@ func (k *known) throughFor(covers func(billing.PSPKnownThrough) bool, mode throu
 		}
 		kt := k.pspThrough(f, mode, otherMRR)
 		if kt == nil {
+			// Skip undated PSPs when another covered PSP has synced provider
+			// data so combined views emit partial/lower-bound figures instead
+			// of blanking; cohort_retention still blocks on incomplete priced
+			// book imports to prevent survivorship bias.
+			if synced && !(mode == throughBookCohort && k.bookIncomplete[f.PSPID]) {
+				continue
+			}
 			return nil, true
 		}
 		if at == nil || kt.Before(*at) {
@@ -569,6 +597,26 @@ type pspColumns struct {
 
 func (c pspColumns) empty() bool {
 	return len(c.provider) == 0 && len(c.liveMoney) == 0 && len(c.liveRisk) == 0 && len(c.bookMRR) == 0 && len(c.bookCohort) == 0
+}
+
+func (c pspColumns) modes() []throughMode {
+	var modes []throughMode
+	if len(c.provider) > 0 {
+		modes = append(modes, throughProvider)
+	}
+	if len(c.liveMoney) > 0 {
+		modes = append(modes, throughLiveMoney)
+	}
+	if len(c.liveRisk) > 0 {
+		modes = append(modes, throughLiveRisk)
+	}
+	if len(c.bookCohort) > 0 {
+		modes = append(modes, throughBookCohort)
+	}
+	if len(c.bookMRR) > 0 {
+		modes = append(modes, throughBookMRR)
+	}
+	return modes
 }
 
 // splitPSPColumns partitions the row positions of the plan's PSP-gated
@@ -1022,12 +1070,14 @@ func (s *Service) lastKnownWith(ctx context.Context, plan *Plan, k *known, res *
 	return res, nil
 }
 
-// cutAt is the plan read at at: its range ends there and its state is as of
-// it. A range starting after at keeps its length, ending at at: only its
-// snapshots are then the range's (lastKnown nulls its flows).
+// cutAt is the plan read through at: its range ends there while keeping p.AsOf
+// so backdated facts already recorded by p.AsOf with effective dates before at
+// stay visible and Layer-3 MRR rollups remain eligible. A range starting after
+// at keeps its length, ending at at: only its snapshots are then the range's
+// (lastKnown nulls its flows).
 func (p *Plan) cutAt(at time.Time) *Plan {
 	c := *p
-	c.AsOf, c.To = at, at
+	c.To = at
 	if !at.After(p.From) {
 		c.From = at.Add(-p.To.Sub(p.From))
 	}
@@ -1041,23 +1091,16 @@ func needsFreshnessCut(plan *Plan, k *known) bool {
 		return false
 	}
 	cols := plan.splitPSPColumns(0)
-	if len(cols.provider) > 0 {
-		return true
-	}
 	if cols.empty() {
 		return false
 	}
-	riskOnly := len(cols.liveMoney) == 0 && len(cols.bookMRR) == 0 && len(cols.bookCohort) == 0 &&
-		!slices.Contains(plan.Dims, "psp") && !slices.Contains(plan.Dims, "rail")
-	otherMRR := riskOnly && k.hasOtherMRR(plan.admits)
-	for _, f := range k.held {
-		if k.testExcluded[f.PSPID] {
-			continue
-		}
-		if riskOnly && k.skipsUnpriced(f, throughLiveRisk, otherMRR) {
-			continue
-		}
+	if slices.Contains(plan.Dims, "psp") || slices.Contains(plan.Dims, "rail") {
 		return true
+	}
+	for _, mode := range cols.modes() {
+		if _, held := k.throughFor(plan.admits, mode); held {
+			return true
+		}
 	}
 	return false
 }

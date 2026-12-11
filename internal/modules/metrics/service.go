@@ -344,21 +344,21 @@ func (s *Service) levelChangesInSession(ctx context.Context, sess *mrrSession, p
 	var changes []*Measure
 	var blank []int
 	for i, m := range plan.Measures {
-		if m.Change == "" {
-			continue
-		}
-		if m.Name == "mrr_at_risk" {
+		if m.Name == "mrr_at_risk" || m.Name == "subscribers_at_risk" {
 			hasStateOnly, _ := riskHasStateOnlyReasons(plan)
 			if hasStateOnly {
 				// RiskNowSQL includes state-only reasons (card_expiring,
 				// delinquent) that mrr_rk and net_new_mrr_at_risk do not track
 				// historically. Comparing live RiskNowSQL against historical
 				// mrr_rk (or subtracting status-only net_new_mrr_at_risk) is
-				// apples-to-oranges and fabricates jumps from $0.00; blank the
-				// comparison instead.
+				// apples-to-oranges and fabricates jumps from $0.00 / 0 users;
+				// blank the comparison instead.
 				blank = append(blank, i)
 				continue
 			}
+		}
+		if m.Change == "" {
+			continue
 		}
 		c := measureByName[m.Change]
 		takes := !slices.ContainsFunc(plan.Dims, func(d string) bool { return !c.allowsDim(d) })

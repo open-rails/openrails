@@ -436,11 +436,13 @@ export function declineCauseLabel(cause: string): string {
 }
 
 // isResultHeld reports when provider freshness blanked a metrics result's
-// figures (all rows null for the measure, or an empty result held back by an
-// undated PSP) so panels show a freshness notice rather than fake zeros.
+// figures (all rows null for the measure, or an empty result held back when
+// zero in-scope PSPs are synced) so panels show a freshness notice rather than
+// fake zeros. Passing pspId scopes freshness checks to the selected PSP.
 export function isResultHeld(
   result: MetricsResult | undefined,
-  measureName?: string
+  measureName?: string,
+  pspId?: string
 ): boolean {
   if (!result) return false
   const idx = indexColumns(result.columns)
@@ -451,7 +453,13 @@ export function isResultHeld(
   if (result.rows.length > 0) {
     return result.rows.every((r) => r[target.index] === null)
   }
-  return undatedPSPs(result).length > 0 && !result.known_through
+  const inScope = (result.freshness ?? []).filter(
+    (f) => f.has_data && (!pspId || f.psp_id === pspId)
+  )
+  if (inScope.some((f) => f.current || Boolean(f.known_through))) {
+    return false
+  }
+  return undatedPSPs(result, pspId).length > 0 && !result.known_through
 }
 
 // checkoutFrictionQueries reads clean first-purchase buyer outcomes and failed
@@ -489,7 +497,8 @@ export interface CheckoutOutcomeSummary {
 }
 
 export function checkoutOutcomeSummary(
-  result: MetricsResult | undefined
+  result: MetricsResult | undefined,
+  pspId?: string
 ): CheckoutOutcomeSummary {
   if (!result) return { total: 0, rows: [], held: false }
   const idx = indexColumns(result.columns)
@@ -497,7 +506,7 @@ export function checkoutOutcomeSummary(
     idx.dims.find((d) => d.name === "checkout_outcome")?.index ?? -1
   const countIdx = idx.measures.find((m) => m.name === "buyers")?.index ?? -1
   if (outcomeIdx < 0 || countIdx < 0) return { total: 0, rows: [], held: false }
-  if (isResultHeld(result, "buyers")) {
+  if (isResultHeld(result, "buyers", pspId)) {
     return { total: null, rows: [], held: true }
   }
   const counts = new Map<string, number>()

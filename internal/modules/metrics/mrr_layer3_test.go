@@ -82,6 +82,14 @@ func TestLayer3SentinelAndEmptyFilterGuards(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, ok)
 
+	// Per-PSP subscriber counts must fall back from Layer-3 to Layer-2 so
+	// multi-subscription customers on a single PSP count once (matching compileMRRBase).
+	validPSP := billing.PSPID(uuid.New()).String()
+	pPSPSubs := basePlan(map[string][]string{"psp": {validPSP}}, []string{"currency"})
+	_, ok, err = compileMRRRollup(pPSPSubs, mid, []*Measure{measureByName["subscribers_at_period_start"]})
+	require.NoError(t, err)
+	require.False(t, ok, "by-PSP subscribers_at_period_start must fall back to customer-level Layer-2")
+
 	// Multi-value churn_type filter without churn_type dim must fall back (ok=false).
 	pMultiChurn := basePlan(map[string][]string{"churn_type": {"voluntary", "involuntary"}}, []string{"currency"})
 	_, ok, err = compileMRRRollup(pMultiChurn, mid, []*Measure{measureByName["subscribers_at_period_start"]})

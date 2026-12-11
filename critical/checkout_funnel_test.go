@@ -532,7 +532,7 @@ func TestCheckoutFunnel(t *testing.T) {
 		}
 		require.Equal(t, "50%off", *firstCampaign(t, a, customer, merchantPrice.ID, "50%off"), "a lone % stays as written")
 	})
-	t.Run("OR-J47-S09/an-unpaid-checkout-keeps-its-facts-for-397-days", func(t *testing.T) {
+	t.Run("OR-J47-S09/an-unpaid-checkout-keeps-its-facts-for-90-days", func(t *testing.T) {
 		a, _ := newPaymentWorld(t, behindCloudflare)
 		w := a.world
 		fleet := quietFleet(t, w)
@@ -542,10 +542,10 @@ func TestCheckoutFunnel(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, string(raw))
 		w.clock.Advance(25 * time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		w.clock.Advance(91 * 24 * time.Hour)
+		w.clock.Advance(89 * 24 * time.Hour)
 		runRegistered(t, fleet, "openrails.cleanup_expired_data", 1)
 		facts := checkoutOf(t, a, invoice.ID)
-		require.NotNil(t, facts.OpenedAt, "an abandoned checkout outlives 90 days")
+		require.NotNil(t, facts.OpenedAt, "an abandoned checkout is kept for 90 days")
 		require.Equal(t, "JP", *facts.Country)
 		require.Equal(t, "ja", *facts.Language)
 		require.Equal(t, "retained", *facts.Attribution.Campaign)
@@ -556,10 +556,10 @@ func TestCheckoutFunnel(t *testing.T) {
 		moved, err := restored.Checkouts().Get(t.Context(), invoice.ID)
 		require.NoError(t, err)
 		same(t, facts, moved.Facts)
-		w.clock.Advance(306 * 24 * time.Hour)
+		w.clock.Advance(2 * 24 * time.Hour)
 		runRegistered(t, fleet, "openrails.cleanup_expired_data", 1)
 		_, err = a.alpha.Checkouts().Get(t.Context(), invoice.ID)
-		require.ErrorIs(t, err, billing.ErrNotFound, "397 days after it closed it is gone")
+		require.ErrorIs(t, err, billing.ErrNotFound, "90 days after it closed it is gone")
 	})
 	t.Run("OR-J47-S08/renewals-name-the-checkout-that-bought-their-subscription", func(t *testing.T) {
 		a, p := newPaymentWorld(t, behindCloudflare)

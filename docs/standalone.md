@@ -979,11 +979,11 @@ Periods are constants, the same for every merchant. Each table's comment states 
 
 | Table | Deleted |
 |---|---|
-| `subscription_changes`, `payment_attempts` | 25 months; a subscription's `terms` and `pending_change` changes are permanent |
-| `provider_intents` | Stripe Checkout page and Solana Pay collections that expired with nothing paid 90 days after `expires_at` (a CCBill FlexForm collection stays: its link never expires); instruction-only operations 25 months after they last changed; the rest are permanent |
+| `subscription_changes`, `payment_attempts` | permanent, never pruned |
+| `provider_intents` | Stripe Checkout page and Solana Pay collections that expired with nothing paid 90 days after `expires_at` (a CCBill FlexForm collection stays: its link never expires); instruction-only operational actions 90 days after they last changed; the rest are permanent |
 | `incidents` | resolved ones, 12 months after resolved and last seen |
 | kept provider facts (an orphan record's event or charge body) | dropped when placed; 540 days after last seen otherwise |
-| `checkout_sessions`, `checkout_session_lines` | a draft 30 days after its last change; expired checkout sessions with no payment and no collection, 397 days after `expired_at` |
+| `checkout_sessions`, `checkout_session_lines` | a draft 30 days after its last change; expired checkout sessions with no payment and no collection, 90 days after `expired_at` |
 | the event log | 90 days |
 | `webhook_events` | 90 days after completion |
 | `idempotency_keys` | at expiry |
@@ -993,7 +993,7 @@ Periods are constants, the same for every merchant. Each table's comment states 
 
 The event store's tables expire by their own TTLs: raw usage events `clickhouse.events_kept_days` (7) after they were ingested, a day's partition at a time, an allowance's usage 40 days after its window ends, and a meter's charged usage (what allowances with `overage: charge` are judged over, per price line, in buckets of at most 15 minutes) 180 days after its bucket ends. Usage periods and history have no TTL; a merchant purge deletes their rows.
 
-The hourly cleanup deletes 1,000 rows per statement and at most 50,000 per merchant per pass. `subscription_changes` refuses other deletes (`billing.guard_retention_delete`). What integrators see: usage may be dated up to 35 days back by a gate's first send, and on the events route up to the raw event retention less a day; a usage stream answers resends for 61 days after its last sync, and usage settled after its allowance window ended counts toward none; usage reports and series read all of history, and by invoker the raw events' 90 days.
+The hourly cleanup deletes 1,000 rows per statement and at most 50,000 per merchant per pass. `subscription_changes` is append-only (`billing.reject_immutable_billing_fact`). What integrators see: usage may be dated up to 35 days back by a gate's first send, and on the events route up to the raw event retention less a day; a usage stream answers resends for 61 days after its last sync, and usage settled after its allowance window ended counts toward none; usage reports and series read all of history, and by invoker the raw events' 90 days.
 
 ### Stored card credential retention (PCI DSS v4 3.2.1)
 

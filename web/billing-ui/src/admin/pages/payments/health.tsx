@@ -41,7 +41,15 @@ import type {
 import { cn } from "#orba/lib/utils"
 import { DataCompletenessBanner } from "#orba/pages/dashboard/data-completeness-banner"
 import { FreshnessNote } from "#orba/pages/dashboard/freshness-note"
-import { formatMeasure, undatedPSPs } from "#orba/pages/dashboard/lib"
+import {
+  formatMeasure,
+  partialBoundKind,
+  partialBoundLabel,
+  partialBoundNote,
+  partialExcludedPSPs,
+  undatedPSPs,
+  type PartialBoundKind,
+} from "#orba/pages/dashboard/lib"
 import {
   isDisputeStandingUnmonitored,
   ProgramsView,
@@ -192,15 +200,29 @@ export function PaymentHealthPage() {
           className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-lg border border-amber-500/40 bg-amber-500/5 px-3.5 py-2 text-xs text-muted-foreground"
         >
           <p className="leading-relaxed">
-            <span className="font-medium text-foreground">
-              Combined PSP figures held:
-            </span>{" "}
-            {undatedKeys.join(", ")}{" "}
-            {undatedKeys.length === 1 ? "has" : "have"} no synced provider
-            history yet, so combined totals are blanked instead of understated.
-            {syncedPsps.length > 0
-              ? " Filter to a synced PSP to inspect live payment health."
-              : ""}
+            {syncedPsps.length > 0 ? (
+              <>
+                <span className="font-medium text-foreground">
+                  Showing synced PSPs only:
+                </span>{" "}
+                {undatedKeys.join(", ")}{" "}
+                {undatedKeys.length === 1 ? "has" : "have"} no synced provider
+                history yet and{" "}
+                {undatedKeys.length === 1 ? "is" : "are"} excluded from combined
+                figures (lower bounds on totals; partial rates). Filter to a
+                synced PSP for single-provider figures.
+              </>
+            ) : (
+              <>
+                <span className="font-medium text-foreground">
+                  Combined PSP figures held:
+                </span>{" "}
+                {undatedKeys.join(", ")}{" "}
+                {undatedKeys.length === 1 ? "has" : "have"} no synced provider
+                history yet, so combined totals are blanked instead of
+                understated.
+              </>
+            )}
           </p>
           {syncedPsps.length > 0 ? (
             <div className="flex flex-wrap items-center gap-1.5">
@@ -315,14 +337,37 @@ function Picker({
   )
 }
 
+function PartialBadge({
+  excluded,
+  kind,
+  unit,
+}: {
+  excluded: string[]
+  kind: PartialBoundKind
+  unit?: string
+}) {
+  if (excluded.length === 0) return null
+  return (
+    <span
+      data-partial-bound={kind}
+      title={partialBoundNote(excluded, kind, unit)}
+      className="rounded border px-1.5 py-0.5 text-[0.6875rem] font-normal text-muted-foreground"
+    >
+      {partialBoundLabel(excluded, kind)}
+    </span>
+  )
+}
+
 function Panel({
   title,
+  badge,
   subtitle,
   dataPanel,
   children,
   className,
 }: {
   title: string
+  badge?: React.ReactNode
   subtitle?: string
   dataPanel?: string
   children: React.ReactNode
@@ -331,7 +376,10 @@ function Panel({
   return (
     <Card className={className} data-panel={dataPanel}>
       <CardHeader className="gap-1">
-        <CardTitle className="text-sm">{title}</CardTitle>
+        <CardTitle className="flex flex-wrap items-center gap-2 text-sm">
+          <span>{title}</span>
+          {badge}
+        </CardTitle>
         {subtitle && (
           <p className="text-xs text-muted-foreground">{subtitle}</p>
         )}
@@ -365,7 +413,7 @@ function HeldNotice({
   syncedPsps: SyncedPSP[]
   onSelectPsp: (id: string) => void
 }) {
-  const undated = result ? undatedPSPs(result) : []
+  const undated = result ? undatedPSPs(result, scope.psp?.id) : []
   const who = undated.length > 0 ? undated.join(", ") : "a payment provider"
   return (
     <div
@@ -460,6 +508,17 @@ function TileCard({ tile, scope }: { tile: Tile; scope: Scope }) {
     : undefined
 
   const value = tileValue(data, tile)
+  const partialExcluded = partialExcludedPSPs(data, scope.psp?.id)
+  const boundKind =
+    !vampUnmonitored &&
+    value &&
+    value.value !== null &&
+    partialExcluded.length > 0
+      ? partialBoundKind(tile.measure, value.unit)
+      : null
+  const formattedValue = value
+    ? formatMeasure(value.value, value.unit, value.currency)
+    : "—"
   const numeric =
     value && value.value !== null ? Number(value.value) : Number.NaN
   const nonZeroAlert =
@@ -500,7 +559,9 @@ function TileCard({ tile, scope }: { tile: Tile; scope: Scope }) {
               >
                 {vampUnmonitored
                   ? "—"
-                  : formatMeasure(value.value, value.unit, value.currency)}
+                  : boundKind === "lower_bound"
+                    ? `≥ ${formattedValue}`
+                    : formattedValue}
               </span>
               {vampUnmonitored ? (
                 <Badge
@@ -512,6 +573,15 @@ function TileCard({ tile, scope }: { tile: Tile; scope: Scope }) {
                 </Badge>
               ) : null}
             </div>
+            {boundKind ? (
+              <span
+                className="truncate text-[0.6875rem] text-muted-foreground"
+                data-partial-bound={boundKind}
+                title={partialBoundNote(partialExcluded, boundKind, value.unit)}
+              >
+                {partialBoundLabel(partialExcluded, boundKind)}
+              </span>
+            ) : null}
             {value.extraCurrencies && value.extraCurrencies.length > 0 && (
               <span className="text-xs text-muted-foreground tabular-nums">
                 {value.extraCurrencies
@@ -702,14 +772,31 @@ function CheckoutFriction({
   const outcomes = useQuery(metrics(queries.outcomes))
   const failures = useQuery(metrics(queries.failuresByCause))
 
-  const summary = checkoutOutcomeSummary(outcomes.data)
+  const pspId = scope.psp?.id
+  const summary = checkoutOutcomeSummary(outcomes.data, pspId)
   const failureRows = firstPaymentFailureRows(failures.data)
-  const failuresHeld = isResultHeld(failures.data, "failed_first_payments")
+  const failuresHeld = isResultHeld(
+    failures.data,
+    "failed_first_payments",
+    pspId
+  )
+  const partialExcluded =
+    partialExcludedPSPs(outcomes.data, pspId).length > 0
+      ? partialExcludedPSPs(outcomes.data, pspId)
+      : partialExcludedPSPs(failures.data, pspId)
   const failureScope: Scope = { ...scope, owner: "" }
 
   return (
     <Panel
       title="Checkout friction (first purchases, excluding card testers)"
+      badge={
+        !summary.held &&
+        !failuresHeld &&
+        partialExcluded.length > 0 &&
+        ((summary.total ?? 0) > 0 || failureRows.length > 0) ? (
+          <PartialBadge excluded={partialExcluded} kind="lower_bound" />
+        ) : null
+      }
       subtitle="Real buyer checkout outcomes and first-purchase failures, excluding renewals and suspected card testing."
       dataPanel="checkout-friction"
     >
@@ -847,11 +934,19 @@ function Reasons({
 
   const { data, isPending } = useQuery(metrics(reasonsQuery(scope)))
   const groups = reasonGroups(data)
-  const held = isResultHeld(data)
+  const held = isResultHeld(data, undefined, scope.psp?.id)
+  const partialExcluded = partialExcludedPSPs(data, scope.psp?.id)
   const link = (filters: Record<string, string[]>) =>
     listURL("attempts", filters, scope, data?.range)
   return (
-    <Panel title="Decline reasons">
+    <Panel
+      title="Decline reasons"
+      badge={
+        !held && groups.length > 0 ? (
+          <PartialBadge excluded={partialExcluded} kind="lower_bound" />
+        ) : null
+      }
+    >
       {isPending ? (
         <Loading />
       ) : held ? (
@@ -1001,9 +1096,17 @@ function CheckTable({
 
   const { data, isPending } = useQuery(metrics(query))
   const rows = checkRows(data)
-  const held = isResultHeld(data, "attempts")
+  const held = isResultHeld(data, "attempts", scope.psp?.id)
+  const partialExcluded = partialExcludedPSPs(data, scope.psp?.id)
   return (
-    <Panel title={title}>
+    <Panel
+      title={title}
+      badge={
+        !held && rows.length > 0 ? (
+          <PartialBadge excluded={partialExcluded} kind="lower_bound" />
+        ) : null
+      }
+    >
       {isPending ? (
         <Loading />
       ) : held ? (
@@ -1094,15 +1197,29 @@ function Recovery({
   const byChannel = useQuery(metrics(q.byChannel))
   const channelRows = recoveryChannelRows(byChannel.data)
   const loading = rate.isPending || byAttempt.isPending || byDays.isPending
+  const pspId = scope.psp?.id
   const curvesHeld =
-    isResultHeld(rate.data) ||
-    isResultHeld(byAttempt.data) ||
-    isResultHeld(byDays.data)
-  const channelHeld = isResultHeld(byChannel.data)
+    isResultHeld(rate.data, undefined, pspId) ||
+    isResultHeld(byAttempt.data, undefined, pspId) ||
+    isResultHeld(byDays.data, undefined, pspId)
+  const channelHeld = isResultHeld(byChannel.data, undefined, pspId)
+  const partialCurves = partialExcludedPSPs(rate.data ?? byAttempt.data, pspId)
+  const partialChannel = partialExcludedPSPs(byChannel.data, pspId)
   return (
     <div className="flex flex-col gap-4">
       <div className="grid gap-4 @min-[48rem]/page:grid-cols-2">
-        <Panel title="Dunning recovery by retry (share of failed cycles)">
+        <Panel
+          title="Dunning recovery by retry (share of failed cycles)"
+          badge={
+            !curvesHeld && (rate.data?.rows.length ?? 0) > 0 ? (
+              <PartialBadge
+                excluded={partialCurves}
+                kind="partial"
+                unit="ratio"
+              />
+            ) : null
+          }
+        >
           {loading ? (
             <Loading />
           ) : curvesHeld ? (
@@ -1125,7 +1242,18 @@ function Recovery({
             />
           )}
         </Panel>
-        <Panel title="Dunning recovery by days since the first failure">
+        <Panel
+          title="Dunning recovery by days since the first failure"
+          badge={
+            !curvesHeld && (rate.data?.rows.length ?? 0) > 0 ? (
+              <PartialBadge
+                excluded={partialCurves}
+                kind="partial"
+                unit="ratio"
+              />
+            ) : null
+          }
+        >
           {loading ? (
             <Loading />
           ) : curvesHeld ? (
@@ -1147,6 +1275,11 @@ function Recovery({
       </div>
       <Panel
         title="Recovery by channel"
+        badge={
+          !channelHeld && channelRows.length > 0 ? (
+            <PartialBadge excluded={partialChannel} kind="lower_bound" />
+          ) : null
+        }
         subtitle="Recovered subscriptions and revenue saved, split by how payment was collected."
         dataPanel="dunning-recovery-by-channel"
       >
@@ -1268,9 +1401,17 @@ function Missed({
 
   const { data, isPending } = useQuery(metrics(missedQuery(scope)))
   const rows = missedRows(data)
-  const held = isResultHeld(data)
+  const held = isResultHeld(data, undefined, scope.psp?.id)
+  const partialExcluded = partialExcludedPSPs(data, scope.psp?.id)
   return (
-    <Panel title="Missed rebills">
+    <Panel
+      title="Missed rebills"
+      badge={
+        !held && rows.length > 0 ? (
+          <PartialBadge excluded={partialExcluded} kind="lower_bound" />
+        ) : null
+      }
+    >
       {isPending ? (
         <Loading />
       ) : held ? (
@@ -1334,7 +1475,8 @@ function Coverage({
 
   const { data, isPending } = useQuery(metrics(coverageQuery(scope)))
   const rows = coverageRows(data)
-  const held = isResultHeld(data)
+  const held = isResultHeld(data, undefined, scope.psp?.id)
+  const partialExcluded = partialExcludedPSPs(data, scope.psp?.id)
   const link = (psp: string, via: string) =>
     listURL(
       "attempts",
@@ -1344,7 +1486,14 @@ function Coverage({
       psp || undefined
     )
   return (
-    <Panel title="Provider charges seen by webhook">
+    <Panel
+      title="Provider charges seen by webhook"
+      badge={
+        !held && rows.length > 0 ? (
+          <PartialBadge excluded={partialExcluded} kind="lower_bound" />
+        ) : null
+      }
+    >
       {isPending ? (
         <Loading />
       ) : held ? (

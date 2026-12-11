@@ -170,9 +170,16 @@ export function connectionState(c: Connection): {
     }
     case "credentials_refused": {
       const since = formattedDate(f.failing_since)
+      const reason = p.status_reason?.trim()
       return {
         label: "Credentials rejected on the last read",
-        detail: since ? `Since ${since}.` : undefined,
+        detail: reason
+          ? since
+            ? `${reason} (since ${since}).`
+            : reason
+          : since
+            ? `Since ${since}. Check credentials and allowlisted IPs in Settings › Payment providers.`
+            : "Check credentials and allowlisted IPs in Settings › Payment providers.",
         tone: "held",
       }
     }
@@ -256,14 +263,85 @@ export function readHeadlineText(
   return { text: "Never read", muted: true }
 }
 
+type FreshnessWithOptionalFailure = Connection["psp"]["freshness"] & {
+  failure?: string | null
+}
+
+// readFailureText returns a concise failure reason when provider reads
+// (including history backfill) are currently failing, so Ops › Connections
+// surfaces why reads stopped right under catch-up instead of hiding it behind
+// "Catching up · stalled".
+export function readFailureText(c: Connection): string | null {
+  const p = c.psp
+  if (p.archived || p.status === "archived") return null
+  const f = p.freshness as FreshnessWithOptionalFailure
+  const rawFailure = typeof f.failure === "string" ? f.failure.trim() : ""
+  const cause = (f.cause as string) || ""
+  const effectiveCause =
+    cause ||
+    (rawFailure === "credentials_refused" ||
+    rawFailure === "unreachable" ||
+    rawFailure === "not_configured"
+      ? rawFailure
+      : "")
+  const hasReadFailure = Boolean(
+    f.failing_since ||
+    rawFailure ||
+    effectiveCause === "credentials_refused" ||
+    effectiveCause === "unreachable" ||
+    effectiveCause === "not_configured" ||
+    p.status === "credentials_rejected"
+  )
+  if (!hasReadFailure) return null
+
+  const since = formattedDate(f.failing_since)
+  const statusReason = p.status_reason?.trim() || ""
+  const explicitMessage =
+    rawFailure &&
+    rawFailure !== "credentials_refused" &&
+    rawFailure !== "unreachable" &&
+    rawFailure !== "not_configured"
+      ? rawFailure
+      : statusReason
+
+  if (
+    effectiveCause === "credentials_refused" ||
+    p.status === "credentials_rejected"
+  ) {
+    if (explicitMessage) {
+      return since ? `${explicitMessage} (since ${since})` : explicitMessage
+    }
+    return since
+      ? `Credentials or outbound IP rejected since ${since} — check Settings › Payment providers.`
+      : "Credentials or outbound IP rejected — check Settings › Payment providers."
+  }
+  if (effectiveCause === "unreachable") {
+    if (explicitMessage) {
+      return since ? `${explicitMessage} (since ${since})` : explicitMessage
+    }
+    return since
+      ? `Provider returned an error or did not answer since ${since}; retrying automatically.`
+      : "Provider returned an error or did not answer; retrying automatically."
+  }
+  if (effectiveCause === "not_configured") {
+    return since
+      ? `Provider credentials missing since ${since} — add them in Settings › Payment providers.`
+      : "Provider credentials missing — add them in Settings › Payment providers."
+  }
+  if (explicitMessage) {
+    return since ? `${explicitMessage} (since ${since})` : explicitMessage
+  }
+  return since ? `Provider reads failing since ${since}.` : "Provider reads failing."
+}
+
 // readStatusText describes a connection's read freshness without falsely
 // claiming "Up to date" or "Nothing read yet" when catching up, failing, or
 // queued.
 export function readStatusText(c: Connection, read?: ProviderRead): string {
   const f = c.psp.freshness
-  if (f.failing_since) {
+  if (f.failing_since || readFailureText(c)) {
     return f.known_through
-      ? `Complete through ${formatDate(f.known_through)}`
+      ? `Reads failing · complete through ${formatDate(f.known_through)}`
       : "Reads failing"
   }
   if (
@@ -328,8 +406,12 @@ export function isCatchUpStalled(
 }
 
 // catchUpText is "120 of 400 subscriptions read · about 3 h left", or a
-// paused/stalled note when nothing completed in the last hour.
-export function catchUpText(read: ProviderRead, now: number): string {
+// paused/failing/stalled note when nothing completed in the last hour.
+export function catchUpText(
+  read: ProviderRead,
+  now: number,
+  failure?: string | null
+): string {
   const up = read.catch_up
   if (up.total === 0) return "No imported subscription waits for a read."
   const done = `${up.read.toLocaleString()} of ${up.total.toLocaleString()} subscriptions read`
@@ -339,6 +421,9 @@ export function catchUpText(read: ProviderRead, now: number): string {
   }
   if (up.next_at && Date.parse(up.next_at) > now) {
     return `${done} · paused until ${formatDate(up.next_at)}`
+  }
+  if (failure) {
+    return `${done} · failing`
   }
   return up.queued > 0
     ? `${done} · stalled (0 read in the last hour)`

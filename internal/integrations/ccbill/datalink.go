@@ -12,10 +12,13 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/logx"
@@ -53,7 +56,13 @@ const (
 	defaultDataLinkBaseURL       = "https://datalink.ccbill.com"
 	maxDataLinkResponseBytes     = 256 << 20
 	maxDataLinkErrorSnippetBytes = 64 << 10
+	maxDataLinkErrorSummaryRunes = 200
 	maxDataLinkRetryAfter        = 30 * time.Second
+)
+
+var (
+	dataLinkKVSecretRe = regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|token|api[_-]?key|security[_-]?key)\s*=\s*[^\s&;,'"]+`)
+	dataLinkAuthHdrRe  = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}`)
 )
 
 type CCBillRecord struct {
@@ -309,22 +318,10 @@ func (c *DataLinkClient) streamDataLink(ctx context.Context, extra url.Values, p
 		if bounded.over {
 			return bounded.limitErr()
 		}
-		lower := strings.ToLower(string(snippet))
-		trimmedLower := strings.TrimSpace(lower)
-		if strings.Contains(lower, "within the last 60 minutes") {
-			return &PacedError{Until: slot, Wait: slot.Sub(c.now())}
+		if err, classified := c.classifyDataLinkError(ctx, snippet, slot); classified {
+			return err
 		}
-		if strings.Contains(lower, "authentication failed") ||
-			strings.Contains(lower, "access denied") ||
-			strings.Contains(lower, "invalid username") {
-			authErr := fmt.Errorf("%w: it answered an authentication error", ErrDataLinkAuth)
-			return c.recordAndWrapAuthFailure(ctx, authErr, false)
-		}
-		if strings.HasPrefix(trimmedLower, "error") || strings.HasPrefix(trimmedLower, "invalid") {
-			c.log().ErrorContext(ctx, "Error response from CCBill", "response_length", len(snippet))
-			return fmt.Errorf("ccbill api returned an error payload")
-		}
-		if trimmedLower == "" {
+		if strings.TrimSpace(string(snippet)) == "" {
 			if rest, err := br.Peek(1); len(rest) == 0 && err == io.EOF {
 				return nil // whitespace-only empty response
 			}
@@ -342,6 +339,111 @@ func (c *DataLinkClient) streamDataLink(ctx context.Context, extra url.Values, p
 		return bounded.limitErr()
 	}
 	return nil
+}
+
+// sanitizeDataLinkError extracts a concise single-line plain-text error message
+// from a CCBill DataLink response snippet, stripping control characters,
+// collapsing whitespace, redacting accidental echoed credentials/tokens, and
+// capping length to maxDataLinkErrorSummaryRunes runes.
+func sanitizeDataLinkError(snippet []byte) string {
+	if len(snippet) == 0 {
+		return ""
+	}
+	cleaned := strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\r' {
+			return '\n'
+		}
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, string(snippet))
+
+	var first, second string
+	for _, rawLine := range strings.Split(cleaned, "\n") {
+		line := strings.Join(strings.Fields(rawLine), " ")
+		if line == "" {
+			continue
+		}
+		if first == "" {
+			first = line
+			lowerFirst := strings.ToLower(strings.TrimRight(first, ":.- "))
+			if lowerFirst != "error" && lowerFirst != "invalid" {
+				break
+			}
+			continue
+		}
+		second = line
+		break
+	}
+	msg := first
+	if second != "" {
+		msg = first + " " + second
+	}
+	if msg == "" {
+		return ""
+	}
+	msg = dataLinkKVSecretRe.ReplaceAllString(msg, "$1=[REDACTED]")
+	msg = dataLinkAuthHdrRe.ReplaceAllString(msg, "$1 [REDACTED]")
+	if utf8.RuneCountInString(msg) > maxDataLinkErrorSummaryRunes {
+		runes := []rune(msg)
+		msg = strings.TrimRight(string(runes[:maxDataLinkErrorSummaryRunes-3]), " ") + "..."
+	}
+	return msg
+}
+
+func (c *DataLinkClient) sanitizeErrorMessage(snippet []byte) string {
+	msg := sanitizeDataLinkError(snippet)
+	if len(c.Password) >= 6 && strings.Contains(msg, c.Password) {
+		msg = strings.ReplaceAll(msg, c.Password, "[REDACTED]")
+	}
+	return msg
+}
+
+func (c *DataLinkClient) classifyDataLinkError(ctx context.Context, snippet []byte, slot time.Time) (error, bool) {
+	lower := strings.ToLower(string(snippet))
+	trimmedLower := strings.TrimSpace(lower)
+	if trimmedLower == "" {
+		return nil, false
+	}
+	msg := c.sanitizeErrorMessage(snippet)
+
+	if containsAny(lower, "within the last 60 minutes", "once per hour", "rate limit") {
+		c.log().InfoContext(ctx, "CCBill DataLink request paced", "error_summary", msg, "response_length", len(snippet), "next_slot", slot)
+		return &PacedError{Until: slot, Wait: slot.Sub(c.now()), Reason: msg}, true
+	}
+
+	if containsAny(lower, "authentication failed", "access denied", "invalid username", "not authorized", "ip address", "not allowed", "whitelist") {
+		c.log().WarnContext(ctx, "CCBill DataLink authentication or access refused", "error_summary", msg, "response_length", len(snippet))
+		authErr := fmt.Errorf("%w: %s", ErrDataLinkAuth, msg)
+		return c.recordAndWrapAuthFailure(ctx, authErr, false), true
+	}
+
+	if containsAny(lower, "too many", "exceeded") {
+		c.log().InfoContext(ctx, "CCBill DataLink request rate-limited", "error_summary", msg, "response_length", len(snippet), "next_slot", slot)
+		return &PacedError{Until: slot, Wait: slot.Sub(c.now()), Reason: msg}, true
+	}
+
+	if containsAny(lower, "maintenance", "temporarily unavailable", "try again later") {
+		c.log().WarnContext(ctx, "CCBill DataLink temporarily unavailable", "error_summary", msg, "response_length", len(snippet))
+		return fmt.Errorf("ccbill datalink temporarily unavailable: %s: %w", msg, retry.ErrUnavailable), true
+	}
+
+	if strings.HasPrefix(trimmedLower, "error") || strings.HasPrefix(trimmedLower, "invalid") {
+		c.log().ErrorContext(ctx, "Error response from CCBill", "error_summary", msg, "response_length", len(snippet))
+		return fmt.Errorf("ccbill api returned an error payload: %s", msg), true
+	}
+
+	return nil, false
+}
+
+func containsAny(s string, needles ...string) bool {
+	for _, needle := range needles {
+		if strings.Contains(s, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *DataLinkClient) ProcessCSVData(ctx context.Context, csvData string) ([]CCBillRecord, error) {

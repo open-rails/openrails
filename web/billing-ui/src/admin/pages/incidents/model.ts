@@ -519,6 +519,40 @@ export function parseIncidentGaugeGroup(
   return value === "orphaned" || value === "freeloader" ? value : ""
 }
 
+// resolveIncidentGaugeGroup keeps a gauge group active when no type is set or
+// when type is one of the group's constituent types so sub-pill filtering
+// preserves the group's predicate (e.g. has_active_access !== true on
+// Paying, no access). An unrelated type exits the group.
+export function resolveIncidentGaugeGroup(
+  rawGroup: string | null,
+  type: string,
+  deployment = false
+): { group: IncidentGaugeGroup | ""; groupType: string } {
+  if (deployment) return { group: "", groupType: "" }
+  const parsed = parseIncidentGaugeGroup(rawGroup)
+  if (!parsed) return { group: "", groupType: "" }
+  if (!type) return { group: parsed, groupType: "" }
+  const def = INCIDENT_GAUGE_GROUPS[parsed]
+  if (def.types.some((entry) => entry.type === type)) {
+    return { group: parsed, groupType: type }
+  }
+  return { group: "", groupType: "" }
+}
+
+// incidentGaugeGroupTypes returns the constituent types to fetch for a gauge
+// group, narrowed to groupType when a sub-pill is active.
+export function incidentGaugeGroupTypes(
+  group: IncidentGaugeGroup,
+  groupType?: string
+): readonly { type: string; label: string }[] {
+  const def = INCIDENT_GAUGE_GROUPS[group]
+  if (groupType) {
+    const match = def.types.filter((entry) => entry.type === groupType)
+    if (match.length > 0) return match
+  }
+  return def.types
+}
+
 const SEVERITY_RANK: Record<string, number> = {
   critical: 0,
   high: 1,

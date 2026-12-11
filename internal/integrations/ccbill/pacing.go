@@ -50,15 +50,22 @@ var ErrDataLinkPaced = errors.New("ccbill datalink answers a live account once a
 // coming within the hour: Until is when the account's next slot opens, Wait
 // how long that was from the refusal.
 type PacedError struct {
-	Until time.Time
-	Wait  time.Duration
+	Until  time.Time
+	Wait   time.Duration
+	Reason string
 }
 
 func (e *PacedError) Error() string {
+	if e.Reason != "" {
+		return fmt.Sprintf("%v: %s (next request at %s)", ErrDataLinkPaced, e.Reason, e.Until.UTC().Format(time.RFC3339))
+	}
 	return fmt.Sprintf("%v: next request at %s", ErrDataLinkPaced, e.Until.UTC().Format(time.RFC3339))
 }
 
 func (e *PacedError) Unwrap() error { return ErrDataLinkPaced }
+
+// BackoffUntil reports when the account's next DataLink slot opens.
+func (e *PacedError) BackoffUntil() time.Time { return e.Until }
 
 // PacedWait reports how long this pacing hold waits before the next request.
 func (e *PacedError) PacedWait() time.Duration { return max(e.Wait, time.Second) }

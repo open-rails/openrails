@@ -63,6 +63,7 @@ function WidgetVizBody({
           psp={
             query?.filters?.psp?.length === 1 ? query.filters.psp[0] : undefined
           }
+          filters={query?.filters}
           words={words}
           products={products}
           registry={registry}

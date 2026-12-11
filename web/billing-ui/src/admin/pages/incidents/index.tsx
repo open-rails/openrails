@@ -64,11 +64,12 @@ import {
   INCIDENT_GAUGE_GROUPS,
   INCIDENT_TRIAGE_QUERY,
   incidentBulkActions,
+  incidentGaugeGroupTypes,
   incidentPath,
   isDriftType,
   openIncidentsSubtitle,
-  parseIncidentGaugeGroup,
   parseIncidentTriage,
+  resolveIncidentGaugeGroup,
   SEVERITIES,
   severityTone,
   STATES,
@@ -117,9 +118,12 @@ function Incidents() {
     "open") as Incident["status"]
   const severity = params.get("severity") ?? ""
   const type = params.get("type") ?? ""
-  const group: IncidentGaugeGroup | "" =
-    !deployment && !type ? parseIncidentGaugeGroup(params.get("group")) : ""
-  const driftFilterActive = type === "drift.*" || isDriftType(type)
+  const { group, groupType } = resolveIncidentGaugeGroup(
+    params.get("group"),
+    type,
+    deployment
+  )
+  const driftFilterActive = !group && (type === "drift.*" || isDriftType(type))
   const needsPerson = params.get("needs_person") === "1"
   const unacknowledged = params.get("acknowledged") === "0"
   const snoozed = status === "open" && params.get("snoozed") === "1"
@@ -147,6 +151,7 @@ function Incidents() {
       "incidents",
       "group",
       group,
+      groupType,
       filter,
       pages.size,
       groupOffset,
@@ -154,10 +159,14 @@ function Incidents() {
     enabled: Boolean(group),
     queryFn: async () => {
       const def = INCIDENT_GAUGE_GROUPS[group as IncidentGaugeGroup]
+      const targetTypes = incidentGaugeGroupTypes(
+        group as IncidentGaugeGroup,
+        groupType
+      )
       const targetCount = groupOffset + pages.size + 1
       let anyMore = false
       const perType = await Promise.all(
-        def.types.map(async ({ type: targetType }) => {
+        targetTypes.map(async ({ type: targetType }) => {
           const matched: Incident[] = []
           let cursor = ""
           let typeHasMore = false
@@ -216,6 +225,13 @@ function Incidents() {
     else next.delete(key)
     if (key === "type" || key === "scope") next.delete("group")
     if (key === "group") next.delete("type")
+    next.delete("cursor")
+    setParams(next)
+  }
+  const setGroupType = (targetType: string) => {
+    const next = new URLSearchParams(params)
+    if (targetType) next.set("type", targetType)
+    else next.delete("type")
     next.delete("cursor")
     setParams(next)
   }
@@ -338,9 +354,10 @@ function Incidents() {
             </span>
             {triageCategories.map((cat) => {
               const active =
-                type === cat.filterType ||
-                (cat.filterType.endsWith(".*") &&
-                  type.startsWith(`${cat.prefix}.`))
+                !group &&
+                (type === cat.filterType ||
+                  (cat.filterType.endsWith(".*") &&
+                    type.startsWith(`${cat.prefix}.`)))
               return (
                 <Button
                   key={cat.prefix}
@@ -490,15 +507,23 @@ function Incidents() {
           <span className="mr-1 text-xs font-medium text-muted-foreground">
             {INCIDENT_GAUGE_GROUPS[group].label}:
           </span>
-          <Button size="sm" variant="default" aria-pressed>
+          <Button
+            size="sm"
+            variant={!groupType ? "default" : "outline"}
+            aria-pressed={!groupType}
+            onClick={() => setGroupType("")}
+          >
             All matching
           </Button>
           {INCIDENT_GAUGE_GROUPS[group].types.map((entry) => (
             <Button
               key={entry.type}
               size="sm"
-              variant="outline"
-              onClick={() => set("type", entry.type)}
+              variant={groupType === entry.type ? "default" : "outline"}
+              aria-pressed={groupType === entry.type}
+              onClick={() =>
+                setGroupType(groupType === entry.type ? "" : entry.type)
+              }
             >
               {entry.label}
             </Button>

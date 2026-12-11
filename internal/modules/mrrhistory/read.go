@@ -637,15 +637,17 @@ func NowItemsSQL(from, where, at string) string {
 
 // RiskNowSQL is what is at risk now, from state: each subscription of now
 // (NowSQL's rows) adding MRR at its instant with its status reason, card_expiring (the
-// card OpenRails charges expires by its period's end: an engine
+// card OpenRails charges expires by its period's end or is already expired: an engine
 // subscription's own card or its customer's default, an NMI schedule's only
 // when it names one, never an unverified provider-run one's, whose period
-// end is its source's claim, and never an already-expired card with an approved
-// charge attempt on the subscription on or after its recorded expiration date,
-// which indicates network account updater / COF continuity), delinquent (its customer in its currency:
-// customers, currencies and since, the delinquency module's, bound as
-// parallel arrays) or unverified for an engine renewal of its current period
-// whose charge is unknown, which keeps no history (merchant_id,
+// end is its source's claim, and never an already-expired card with post-expiry
+// billing continuity — a settled positive payment or approved non-verify charge
+// attempt on the subscription or payment method, a provider schedule billed on or
+// after expiry, or an active subscription whose current period started on or after
+// expiry or whose next billing date is at least one billing cadence past expiry),
+// delinquent (its customer in its currency: customers, currencies and since, the
+// delinquency module's, bound as parallel arrays) or unverified for an engine renewal
+// of its current period whose charge is unknown, which keeps no history (merchant_id,
 // subscription_id, customer_id, currency, product_id, mrr, reasons, since:
 // when the state reasons began, else when its status reason was recorded).
 func RiskNowSQL(now, customers, currencies, since string) string {
@@ -659,6 +661,9 @@ func RiskNowSQL(now, customers, currencies, since string) string {
    AND s.collection_policy = 'engine' AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.rail IN ('nmi', 'stripe')
   LEFT JOIN billing.payment_methods pm ON pm.merchant_id = s.merchant_id
    AND pm.id = CASE WHEN s.collection_policy IN ('engine', 'nmi_schedule') THEN COALESCE(s.payment_method_id, cust.default_payment_method_id) END
+  LEFT JOIN billing.prices price ON price.merchant_id = s.merchant_id AND price.id = s.price_id
+  LEFT JOIN LATERAL ` + PriceCycleSQL("price") + ` pcy ON price.id IS NOT NULL
+  LEFT JOIN billing.provider_schedules ps ON ps.merchant_id = s.merchant_id AND ps.psp_id = s.psp_id AND ps.rail_subscription_key = s.rail_subscription_key
   LEFT JOIN unnest(` + customers + `::uuid[], ` + currencies + `::text[], ` + since + `::timestamptz[]) AS d (customer_id, currency, since)
    ON d.customer_id = n.customer_id AND d.currency = n.currency
   LEFT JOIN billing.actions u ON u.merchant_id = s.merchant_id AND u.subscription_id = s.id AND s.collection_policy = 'engine'
@@ -667,18 +672,67 @@ func RiskNowSQL(now, customers, currencies, since string) string {
   LEFT JOIN billing.psp_reads pr ON pr.merchant_id = s.merchant_id AND pr.subscription_id = s.id
    AND s.collection_policy <> 'engine' AND 'unverified' = ANY(pr.reasons)
   CROSS JOIN LATERAL (SELECT (make_date(pm.card_exp_year, pm.card_exp_month, 1) + interval '1 month') AT TIME ZONE 'UTC' AS card_expires_at) exp
+  CROSS JOIN LATERAL (
+    SELECT CASE
+      WHEN s.terms_price_id IS NOT NULL AND s.terms_price_id = s.price_id AND s.terms_amount IS NOT NULL AND s.terms_currency IS NOT NULL
+       AND COALESCE(NULLIF(s.terms_cadence_months, 0), CASE s.terms_cadence_hours WHEN 720 THEN 1 WHEN 2160 THEN 3 WHEN 4320 THEN 6 WHEN 8760 THEN 12 END) > 0
+      THEN make_interval(months => COALESCE(NULLIF(s.terms_cadence_months, 0), CASE s.terms_cadence_hours WHEN 720 THEN 1 WHEN 2160 THEN 3 WHEN 4320 THEN 6 WHEN 8760 THEN 12 END))
+      WHEN s.terms_price_id IS NOT NULL AND s.terms_price_id = s.price_id AND s.terms_amount IS NOT NULL AND s.terms_currency IS NOT NULL
+       AND s.terms_cadence_hours > 0
+      THEN make_interval(hours => s.terms_cadence_hours)
+      WHEN pcy.months > 0 THEN make_interval(months => pcy.months)
+      WHEN pcy.hours > 0 THEN make_interval(hours => pcy.hours)
+      WHEN ps.interval_months > 0 THEN make_interval(months => ps.interval_months)
+      WHEN ps.interval_days > 0 THEN make_interval(days => ps.interval_days)
+      ELSE interval '1 month'
+    END AS cadence
+  ) cad
   LEFT JOIN LATERAL (
-    SELECT 1 AS ok FROM billing.payment_attempts pa
-    WHERE pa.merchant_id = s.merchant_id
-      AND pa.subscription_id IS NOT NULL
-      AND pa.subscription_id = s.id
-      AND pa.outcome = 'approved'
-      AND pa.attempted_at >= exp.card_expires_at
-    ORDER BY pa.attempted_at DESC
-    LIMIT 1
-  ) pa_ok ON exp.card_expires_at <= s.current_period_ends_at
+    SELECT 1 AS ok WHERE
+      (s.status = 'active' AND (
+        (s.current_period_starts_at IS NOT NULL AND s.current_period_starts_at >= exp.card_expires_at)
+        OR (COALESCE(s.current_period_ends_at, ps.next_billing_at) IS NOT NULL
+            AND COALESCE(s.current_period_ends_at, ps.next_billing_at) >= exp.card_expires_at + cad.cadence)
+      ))
+      OR (ps.last_billed_at IS NOT NULL AND ps.last_billed_at >= exp.card_expires_at)
+      OR EXISTS (
+        SELECT 1 FROM billing.payments pay
+        WHERE pay.merchant_id = s.merchant_id
+          AND pay.subscription_id = s.id
+          AND pay.deleted_at IS NULL
+          AND pay.amount > 0
+          AND pay.reversal_kind IS NULL
+          AND pay.occurred_at >= exp.card_expires_at
+      )
+      OR EXISTS (
+        SELECT 1 FROM billing.payments pay
+        WHERE pay.merchant_id = s.merchant_id
+          AND pay.payment_method_id = pm.id
+          AND pay.deleted_at IS NULL
+          AND pay.amount > 0
+          AND pay.reversal_kind IS NULL
+          AND pay.occurred_at >= exp.card_expires_at
+      )
+      OR EXISTS (
+        SELECT 1 FROM billing.payment_attempts pa
+        WHERE pa.merchant_id = s.merchant_id
+          AND pa.subscription_id IS NOT NULL
+          AND pa.subscription_id = s.id
+          AND pa.outcome = 'approved'
+          AND pa.kind <> 'verify'
+          AND pa.attempted_at >= exp.card_expires_at
+      )
+      OR EXISTS (
+        SELECT 1 FROM billing.payment_attempts pa
+        WHERE pa.merchant_id = s.merchant_id
+          AND pa.payment_method_id = pm.id
+          AND pa.outcome = 'approved'
+          AND pa.kind <> 'verify'
+          AND pa.attempted_at >= exp.card_expires_at
+      )
+  ) pa_ok ON exp.card_expires_at <= GREATEST(COALESCE(s.current_period_ends_at, ps.next_billing_at), now())
    AND NOT (s.collection_policy IN ('nmi_schedule', 'provider') AND (s.provider_read_at IS NULL OR pr.subscription_id IS NOT NULL))
-  CROSS JOIN LATERAL (SELECT exp.card_expires_at <= s.current_period_ends_at
+  CROSS JOIN LATERAL (SELECT exp.card_expires_at <= GREATEST(COALESCE(s.current_period_ends_at, ps.next_billing_at), now())
                              AND NOT (s.collection_policy IN ('nmi_schedule', 'provider') AND (s.provider_read_at IS NULL OR pr.subscription_id IS NOT NULL))
                              AND pa_ok.ok IS NULL AS expiring) c
   CROSS JOIN LATERAL (SELECT array_remove(ARRAY[n.risk_reason, CASE WHEN c.expiring THEN 'card_expiring' END,

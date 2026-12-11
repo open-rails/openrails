@@ -24,6 +24,7 @@ import {
   groupSeries,
   indexColumns,
   isProductDim,
+  partialExcludedPSPs,
   productDim,
   undatedPSPs,
   type DimLabel,
@@ -202,16 +203,25 @@ export function orderSeriesGroups<T extends PivotSeries>(
 
 // useDrawn returns a referentially stable chart payload when refetches return
 // identical figures, preventing redundant chart redraws.
-export function useDrawn(result: MetricsResult): Drawn
-export function useDrawn(result?: MetricsResult): Drawn | undefined
-export function useDrawn(result?: MetricsResult): Drawn | undefined {
+export function useDrawn(result: MetricsResult, psp?: string): Drawn
+export function useDrawn(
+  result?: MetricsResult,
+  psp?: string
+): Drawn | undefined
+export function useDrawn(
+  result?: MetricsResult,
+  psp?: string
+): Drawn | undefined {
   const columns = result?.columns
   const rows = result?.rows
   const grain = result?.grain
   const timezone = result?.timezone
   const range = result?.range
   const knownThrough = result?.known_through
-  const undated = result ? undatedPSPs(result).length > 0 : false
+  const undated = result
+    ? undatedPSPs(result, psp).length > 0 &&
+      partialExcludedPSPs(result, psp).length === 0
+    : false
   return React.useMemo(
     () =>
       columns && rows && range

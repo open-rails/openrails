@@ -160,4 +160,97 @@ describe("Payment Health model fixes", () => {
     assert.equal(dashLib.dimValueLabel("owner", "provider"), "Provider-owned")
     assert.equal(dashLib.dimValueLabel("owner", "none"), "No subscription")
   })
+
+  it("scopes undatedPSPs and isResultHeld to the selected PSP and handles partial-PSP bounds (#1733, #1728)", () => {
+    const mixedFreshness = [
+      {
+        psp_id: "psp_mobius",
+        key: "mobius",
+        rail: "nmi",
+        current: true,
+        has_data: true,
+        known_through: "2026-12-11T00:00:00Z",
+        source: "now",
+        cause: "",
+        severity: "info",
+        awaiting: [],
+      },
+      {
+        psp_id: "psp_ccbill",
+        key: "ccbill",
+        rail: "ccbill",
+        current: false,
+        has_data: true,
+        known_through: null,
+        source: "none",
+        cause: "not_configured",
+        severity: "info",
+        awaiting: [],
+      },
+    ]
+
+    const emptyMobiusPanel = {
+      range: { from: "2026-11-11T00:00:00Z", to: "2026-12-11T00:00:00Z" },
+      known_through: null,
+      freshness: mixedFreshness,
+      columns: [
+        { name: "miss_reason", kind: "dimension" },
+        { name: "psp", kind: "dimension" },
+        { name: "rebills", kind: "measure", unit: "count" },
+      ],
+      rows: [],
+    }
+
+    // Filtered to mobius: empty panel is genuinely empty, NEVER held by undated ccbill.
+    assert.deepEqual(dashLib.undatedPSPs(emptyMobiusPanel, "psp_mobius"), [])
+    assert.equal(
+      healthModel.isResultHeld(emptyMobiusPanel, undefined, "psp_mobius"),
+      false
+    )
+    assert.deepEqual(
+      dashLib.partialExcludedPSPs(emptyMobiusPanel, "psp_mobius"),
+      []
+    )
+
+    // Filtered to ccbill alone: 0 synced PSPs in scope -> held!
+    assert.deepEqual(dashLib.undatedPSPs(emptyMobiusPanel, "psp_ccbill"), [
+      "ccbill",
+    ])
+    assert.equal(
+      healthModel.isResultHeld(emptyMobiusPanel, undefined, "psp_ccbill"),
+      true
+    )
+
+    // All PSPs with mobius synced + ccbill undated: NOT held, partial excludes ccbill.
+    assert.equal(healthModel.isResultHeld(emptyMobiusPanel), false)
+    assert.deepEqual(dashLib.partialExcludedPSPs(emptyMobiusPanel), ["ccbill"])
+
+    // Zero synced PSPs: partialExcludedPSPs is [] and empty result stays held.
+    const zeroSyncedEmpty = {
+      ...emptyMobiusPanel,
+      freshness: [mixedFreshness[1]],
+    }
+    assert.deepEqual(dashLib.partialExcludedPSPs(zeroSyncedEmpty), [])
+    assert.equal(healthModel.isResultHeld(zeroSyncedEmpty), true)
+
+    // checkoutOutcomeSummary also respects pspId on empty mobius result.
+    const emptyBuyers = {
+      range: { from: "2026-11-11T00:00:00Z", to: "2026-12-11T00:00:00Z" },
+      known_through: null,
+      freshness: mixedFreshness,
+      columns: [
+        { name: "checkout_outcome", kind: "dimension" },
+        { name: "buyers", kind: "measure", unit: "count" },
+      ],
+      rows: [],
+    }
+    assert.equal(
+      healthModel.checkoutOutcomeSummary(emptyBuyers, "psp_mobius").held,
+      false
+    )
+    assert.equal(
+      healthModel.checkoutOutcomeSummary(emptyBuyers, "psp_ccbill").held,
+      true
+    )
+  })
 })

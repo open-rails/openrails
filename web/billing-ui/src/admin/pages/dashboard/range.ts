@@ -53,7 +53,9 @@ export const DEFAULT_FORECAST_COMPARE: ForecastCompare = "previous"
 
 export const FORECAST_MEASURES = new Set([
   "expected_renewal_revenue",
+  "expected_renewals",
   "expected_new_sales",
+  "expected_new_sales_count",
   "expected_new_sales_daily_rate",
   "expected_new_sales_trend",
   "renewals_due",
@@ -500,7 +502,8 @@ export function collectedQuery(
   view: ForecastCollectedView,
   currency?: string,
   kind: "renewal" | "initial" = "renewal",
-  now = new Date()
+  now = new Date(),
+  unit: "money" | "count" = "money"
 ): QueryMetricsParams | null {
   const compare = view.forecastCompare ?? DEFAULT_FORECAST_COMPARE
   if (compare === "none") return null
@@ -519,6 +522,18 @@ export function collectedQuery(
     range = { last: `${calendarRangeDays(view.forecastRange)}d` }
   } else {
     range = { last: horizon }
+  }
+
+  if (unit === "count") {
+    return {
+      measures: ["payments"],
+      range,
+      filters: {
+        kind: [kind],
+        payment_kind: ["sale"],
+        ...(currency ? { currency: [currency] } : {}),
+      },
+    }
   }
 
   return {

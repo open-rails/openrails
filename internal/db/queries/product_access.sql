@@ -430,12 +430,36 @@ SELECT EXISTS (
 );
 
 -- name: ListProductAccessPage :many
--- One keyset page of windows, newest first, of the named customers and
--- products (null: any): live at at_time when live_only, else every window
--- that was not removed.
+-- One keyset page of windows, active first, then scheduled, then expired or
+-- revoked, newest first within each group, of the named customers and products
+-- (null: any): live at at_time when live_only, else every window that was not
+-- removed.
 SELECT pa.*, p.key AS product_key, p.display_name AS product_name
 FROM billing.product_access pa
 JOIN billing.products p ON p.merchant_id = pa.merchant_id AND p.id = pa.product_id
+LEFT JOIN billing.product_access cur
+  ON sqlc.narg(after_id)::uuid IS NOT NULL
+ AND cur.merchant_id = sqlc.arg(merchant_id)::uuid
+ AND cur.id = sqlc.narg(after_id)::uuid
+CROSS JOIN LATERAL (
+    SELECT CASE
+               WHEN pa.revoked_at IS NULL
+                AND pa.starts_at <= sqlc.arg(at_time)::timestamptz
+                AND (pa.ends_at IS NULL OR pa.ends_at > sqlc.arg(at_time)::timestamptz) THEN 0
+               WHEN pa.revoked_at IS NULL
+                AND pa.starts_at > sqlc.arg(at_time)::timestamptz THEN 1
+               ELSE 2
+           END AS rank,
+           CASE
+               WHEN cur.id IS NULL THEN NULL::int
+               WHEN cur.revoked_at IS NULL
+                AND cur.starts_at <= sqlc.arg(at_time)::timestamptz
+                AND (cur.ends_at IS NULL OR cur.ends_at > sqlc.arg(at_time)::timestamptz) THEN 0
+               WHEN cur.revoked_at IS NULL
+                AND cur.starts_at > sqlc.arg(at_time)::timestamptz THEN 1
+               ELSE 2
+           END AS cur_rank
+) r
 WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid
   AND (sqlc.narg(customer_ids)::uuid[] IS NULL OR pa.customer_id = ANY (sqlc.narg(customer_ids)::uuid[]))
   AND (sqlc.narg(product_ids)::uuid[] IS NULL OR pa.product_id = ANY (sqlc.narg(product_ids)::uuid[]))
@@ -443,8 +467,10 @@ WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid
   AND (NOT sqlc.arg(live_only)::boolean OR (pa.revoked_at IS NULL
        AND pa.starts_at <= sqlc.arg(at_time)::timestamptz
        AND (pa.ends_at IS NULL OR pa.ends_at > sqlc.arg(at_time)::timestamptz)))
-  AND (sqlc.narg(after_id)::uuid IS NULL OR pa.id < sqlc.narg(after_id)::uuid)
-ORDER BY pa.id DESC
+  AND (sqlc.narg(after_id)::uuid IS NULL
+       OR (r.cur_rank IS NOT NULL AND (r.rank > r.cur_rank OR (r.rank = r.cur_rank AND pa.id < sqlc.narg(after_id)::uuid)))
+       OR (r.cur_rank IS NULL AND pa.id < sqlc.narg(after_id)::uuid))
+ORDER BY r.rank ASC, pa.id DESC
 LIMIT sqlc.arg(fetch_limit)::int;
 
 -- name: ListProductAccessViews :many

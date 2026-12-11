@@ -3,6 +3,7 @@ import path from "node:path"
 import { after, before, describe, it } from "node:test"
 import React from "react"
 import { renderToStaticMarkup } from "react-dom/server"
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { createServer } from "vite"
 
 const root = path.resolve(import.meta.dirname, "../../../..")
@@ -15,6 +16,11 @@ let editorMod
 let widgetTileMod
 let productPickerMod
 let routerMod
+let kpiMod
+let tileToggleMod
+let rangeMod
+let libMod
+let adminContextMod
 
 before(async () => {
   ssr = await createServer({
@@ -39,6 +45,13 @@ before(async () => {
     "/src/admin/pages/dashboard/product-picker.tsx"
   )
   routerMod = await ssr.ssrLoadModule("/src/admin/router.tsx")
+  kpiMod = await ssr.ssrLoadModule("/src/admin/pages/dashboard/viz/kpi.tsx")
+  tileToggleMod = await ssr.ssrLoadModule(
+    "/src/admin/pages/dashboard/tile-toggle.ts"
+  )
+  rangeMod = await ssr.ssrLoadModule("/src/admin/pages/dashboard/range.ts")
+  libMod = await ssr.ssrLoadModule("/src/admin/pages/dashboard/lib.ts")
+  adminContextMod = await ssr.ssrLoadModule("/src/admin/context.tsx")
 })
 
 after(async () => {
@@ -470,5 +483,312 @@ describe("Dashboard Pass-4 fixes", () => {
       ),
       ""
     )
+  })
+
+  it("renders partial-PSP lower bounds and partial rate qualifiers (#1728)", () => {
+    const mixedFreshness = [
+      {
+        psp_id: "psp_mobius",
+        key: "mobius",
+        rail: "nmi",
+        current: true,
+        has_data: true,
+        known_through: "2026-12-11T00:00:00Z",
+        source: "now",
+        cause: "",
+        severity: "info",
+        awaiting: [],
+      },
+      {
+        psp_id: "psp_ccbill",
+        key: "ccbill",
+        rail: "ccbill",
+        current: false,
+        has_data: true,
+        known_through: null,
+        source: "none",
+        cause: "not_configured",
+        severity: "info",
+        awaiting: [],
+      },
+    ]
+
+    assert.equal(libMod.partialBoundKind("cash", "money"), "lower_bound")
+    assert.equal(libMod.partialBoundKind("mrr", "money"), "lower_bound")
+    assert.equal(
+      libMod.partialBoundKind("subscriber_movements", "count", {
+        movement: ["new"],
+      }),
+      "lower_bound"
+    )
+    assert.equal(
+      libMod.partialBoundKind("authorization_rate", "ratio"),
+      "partial"
+    )
+    assert.equal(libMod.partialBoundKind("nrr", "ratio"), "partial")
+    assert.equal(libMod.partialBoundKind("expected_renewal_revenue", "money"), null)
+
+    // Monotonic total (cash) shows lower-bound qualifier in KpiViz & info popover.
+    const cashResult = {
+      timezone: "UTC",
+      range: { from: "2026-11-11T00:00:00Z", to: "2026-12-11T00:00:00Z" },
+      known_through: null,
+      freshness: mixedFreshness,
+      columns: [
+        { name: "currency", kind: "dimension" },
+        { name: "cash", kind: "measure", unit: "money" },
+      ],
+      rows: [["USD", "72720.00"]],
+    }
+    const cashReg = makeRegistry({
+      cash: { name: "cash", class: "additive", unit: "money" },
+    })
+    const renderKpi = (props) => {
+      const qc = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      })
+      try {
+        return renderToStaticMarkup(
+          React.createElement(
+            QueryClientProvider,
+            { client: qc },
+            React.createElement(
+              adminContextMod.AdminContext.Provider,
+              {
+                value: {
+                  host: {},
+                  services: {
+                    adminQueries: {
+                      disputePrograms: () => ({
+                        queryKey: ["dispute-programs"],
+                        queryFn: async () => ({ data: [] }),
+                      }),
+                    },
+                  },
+                  activeMerchant: { id: "m_1", slug: "test" },
+                  basePath: "/admin",
+                },
+              },
+              React.createElement(kpiMod.KpiViz, props)
+            )
+          )
+        )
+      } finally {
+        qc.clear()
+      }
+    }
+
+    const cashHtml = renderKpi({
+      result: cashResult,
+      currency: "USD",
+      registry: cashReg,
+    })
+    assert.ok(cashHtml.includes("≥ $72,720.00"), `expected lower bound, got: ${cashHtml}`)
+    assert.ok(cashHtml.includes("Excludes ccbill"))
+    assert.ok(cashHtml.includes('data-partial-bound="lower_bound"'))
+
+    // Filtered to mobius omits partial qualifier.
+    const mobiusHtml = renderKpi({
+      result: cashResult,
+      currency: "USD",
+      psp: "psp_mobius",
+      registry: cashReg,
+    })
+    assert.equal(mobiusHtml.includes("≥"), false)
+    assert.equal(mobiusHtml.includes("Excludes ccbill"), false)
+
+    // Ratio (authorization_rate) shows Partial · excludes ccbill without ≥ prefix.
+    const authResult = {
+      timezone: "UTC",
+      range: { from: "2026-11-11T00:00:00Z", to: "2026-12-11T00:00:00Z" },
+      known_through: null,
+      freshness: mixedFreshness,
+      columns: [
+        { name: "authorization_rate", kind: "measure", unit: "ratio" },
+      ],
+      rows: [[0.7707]],
+    }
+    const authReg = makeRegistry({
+      authorization_rate: {
+        name: "authorization_rate",
+        class: "ratio",
+        unit: "ratio",
+      },
+    })
+    const authHtml = renderKpi({
+      result: authResult,
+      registry: authReg,
+    })
+    assert.ok(authHtml.includes("77.1%") || authHtml.includes("77.07%"))
+    assert.equal(authHtml.includes("≥"), false)
+    assert.ok(authHtml.includes("Partial · excludes ccbill"))
+    assert.ok(authHtml.includes('data-partial-bound="partial"'))
+
+    // Info popovers explain exact lower-bound and partial-rate semantics.
+    const cashInfo = infoMod.tileInfo(
+      {
+        id: "kpi-cash",
+        title: "Cash collected",
+        viz: "kpi",
+        query: { measures: ["cash"], range: { last: "30d" } },
+        grid: { x: 0, y: 0, w: 3, h: 3 },
+      },
+      cashResult,
+      cashReg
+    )
+    assert.ok(
+      cashInfo.notes.some((n) =>
+        n.includes("Lower bound from synced PSPs; true total is higher once ccbill finishes syncing.")
+      )
+    )
+    const authInfo = infoMod.tileInfo(
+      {
+        id: "kpi-auth",
+        title: "Authorization rate",
+        viz: "kpi",
+        query: { measures: ["authorization_rate"], range: { last: "30d" } },
+        grid: { x: 0, y: 0, w: 3, h: 3 },
+      },
+      authResult,
+      authReg
+    )
+    assert.ok(
+      authInfo.notes.some((n) =>
+        n.includes("Computed from synced PSPs only; combined rate may move higher or lower once ccbill finishes syncing.")
+      )
+    )
+  })
+
+  it("supports independent per-tile $ / Users and $ / # toggles on Overview and Forecast tiles (#1730)", () => {
+    const reg = makeRegistry({
+      mrr: { name: "mrr", class: "snapshot", unit: "money" },
+      subscribers: { name: "subscribers", class: "snapshot", unit: "count" },
+      cash: { name: "cash", class: "additive", unit: "money" },
+      payments: { name: "payments", class: "additive", unit: "count" },
+      mrr_at_risk: { name: "mrr_at_risk", class: "snapshot", unit: "money" },
+      subscribers_at_risk: {
+        name: "subscribers_at_risk",
+        class: "snapshot",
+        unit: "count",
+      },
+      expected_renewal_revenue: {
+        name: "expected_renewal_revenue",
+        class: "additive",
+        unit: "money",
+      },
+      expected_renewals: {
+        name: "expected_renewals",
+        class: "additive",
+        unit: "count",
+      },
+      expected_new_sales: {
+        name: "expected_new_sales",
+        class: "additive",
+        unit: "money",
+      },
+      expected_new_sales_count: {
+        name: "expected_new_sales_count",
+        class: "additive",
+        unit: "count",
+      },
+      nrr: { name: "nrr", class: "ratio", unit: "ratio" },
+    })
+
+    const mrrWidget = {
+      id: "kpi-mrr",
+      title: "MRR",
+      viz: "kpi",
+      query: { measures: ["mrr"], range: { last: "30d" }, compare: "previous_period" },
+      grid: { x: 0, y: 0, w: 3, h: 3 },
+    }
+    const cashWidget = {
+      id: "kpi-cash",
+      title: "Cash collected",
+      viz: "kpi",
+      query: { measures: ["cash"], filters: { cash_kind: ["payment"] }, range: { last: "30d" } },
+      grid: { x: 3, y: 0, w: 3, h: 3 },
+    }
+    const atRiskWidget = {
+      id: "kpi-at-risk",
+      title: "At-risk MRR",
+      viz: "kpi",
+      query: {
+        measures: ["mrr_at_risk"],
+        filters: { risk_reason: ["past_due", "card_expiring"] },
+        range: { last: "30d" },
+      },
+      grid: { x: 6, y: 0, w: 3, h: 3 },
+    }
+    const renewWidget = {
+      id: "forecast-renewals",
+      title: "Expected renewals",
+      viz: "forecast",
+      query: {
+        measures: ["expected_renewal_revenue", "renewals_due"],
+        range: { next: "30d" },
+      },
+      grid: { x: 0, y: 3, w: 6, h: 3 },
+    }
+    const newSalesWidget = {
+      id: "forecast-new-sales",
+      title: "Expected new sales",
+      viz: "forecast",
+      query: {
+        measures: ["expected_new_sales", "expected_new_sales_daily_rate", "expected_new_sales_trend"],
+        range: { next: "30d" },
+      },
+      grid: { x: 6, y: 3, w: 6, h: 3 },
+    }
+    const nrrWidget = {
+      id: "kpi-nrr",
+      title: "NRR",
+      viz: "kpi",
+      query: { measures: ["nrr"], range: { last: "30d" } },
+      grid: { x: 0, y: 6, w: 3, h: 3 },
+    }
+
+    assert.equal(tileToggleMod.tileToggleSpec(mrrWidget, reg)?.countLabel, "Users")
+    assert.equal(tileToggleMod.tileToggleSpec(cashWidget, reg)?.countLabel, "#")
+    assert.equal(tileToggleMod.tileToggleSpec(atRiskWidget, reg)?.countLabel, "Users")
+    assert.equal(tileToggleMod.tileToggleSpec(renewWidget, reg)?.countLabel, "#")
+    assert.equal(tileToggleMod.tileToggleSpec(newSalesWidget, reg)?.countLabel, "#")
+    assert.equal(tileToggleMod.tileToggleSpec(nrrWidget, reg), null)
+
+    // Default "money" mode leaves widgets untouched.
+    assert.equal(tileToggleMod.applyTileToggle(mrrWidget, "money"), mrrWidget)
+
+    // Toggling to "count" switches only that widget's measure, title, and filters cleanly.
+    const mrrUsers = tileToggleMod.applyTileToggle(mrrWidget, "count")
+    assert.deepEqual(mrrUsers.query.measures, ["subscribers"])
+    assert.equal(mrrUsers.title, "Paying subscribers")
+
+    const cashCount = tileToggleMod.applyTileToggle(cashWidget, "count")
+    assert.deepEqual(cashCount.query.measures, ["payments"])
+    assert.deepEqual(cashCount.query.filters, { payment_kind: ["sale"] })
+
+    const atRiskUsers = tileToggleMod.applyTileToggle(atRiskWidget, "count")
+    assert.deepEqual(atRiskUsers.query.measures, ["subscribers_at_risk"])
+    assert.deepEqual(atRiskUsers.query.filters, { risk_reason: ["past_due", "card_expiring"] })
+
+    const renewCount = tileToggleMod.applyTileToggle(renewWidget, "count")
+    assert.equal(renewCount.query.measures[0], "expected_renewals")
+
+    const newSalesCount = tileToggleMod.applyTileToggle(newSalesWidget, "count")
+    assert.equal(newSalesCount.query.measures[0], "expected_new_sales_count")
+
+    // Forecast collectedQuery supports count mode (payments with payment_kind=sale).
+    const cqCount = rangeMod.collectedQuery(
+      { forecastHorizon: "30d", forecastCompare: "previous" },
+      "USD",
+      "renewal",
+      new Date("2026-12-11T00:00:00Z"),
+      "count"
+    )
+    assert.deepEqual(cqCount.measures, ["payments"])
+    assert.deepEqual(cqCount.filters, {
+      kind: ["renewal"],
+      payment_kind: ["sale"],
+      currency: ["USD"],
+    })
   })
 })

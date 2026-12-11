@@ -598,7 +598,11 @@ func (im *Importer) recordViews(ctx context.Context, rows []gen.BillingImportRec
 }
 
 func recordView(r gen.BillingImportRecord) billing.PSPImportRecord {
-	out := billing.PSPImportRecord{ID: billing.PSPImportRecordID(r.ID), Import: billing.PSPImportID(r.ImportID), Kind: billing.PSPImportRecordKind(r.Kind), Ref: refOf(r),
+	ref := refOf(r)
+	if ref == "" {
+		ref = r.SourceID
+	}
+	out := billing.PSPImportRecord{ID: billing.PSPImportRecordID(r.ID), Import: billing.PSPImportID(r.ImportID), Kind: billing.PSPImportRecordKind(r.Kind), Ref: ref,
 		CustomerRef: r.CustomerRef, SubscriptionRef: r.SubscriptionRef, OccurredAt: r.OccurredAt, Status: billing.PSPImportRecordStatus(r.State),
 		LinkedVia: r.LinkedVia, Reason: r.Reason, UpdatedAt: r.UpdatedAt, Facts: []billing.PSPImportFact{}}
 	if r.CustomerID != nil {

@@ -22,6 +22,9 @@ import {
   formatMeasure,
   indexColumns,
   isProductDim,
+  partialBoundKind,
+  partialBoundNote,
+  partialExcludedPSPs,
   productDim,
   rowCurrency,
   undatedPSPs,
@@ -47,13 +50,18 @@ export interface TileInfo {
 const MEASURE_INFO: Record<string, string> = {
   expected_renewal_revenue:
     "Expected renewal revenue after scheduled changes and projected churn.",
+  expected_renewals:
+    "Expected number of upcoming renewals after scheduled cancellations and projected churn.",
   expected_new_sales:
     "Projected new sales cash based on recent daily rate and linear trend.",
+  expected_new_sales_count:
+    "Projected number of new sales based on recent daily sale count and linear trend.",
   expected_new_sales_daily_rate:
     "Current daily new sales run rate fitted over the lookback window.",
   expected_new_sales_trend:
     "30-day linear trend in daily new sales over the lookback window.",
   mrr: "Monthly recurring revenue from active subscriptions.",
+  subscribers: "Unique customers with active monthly recurring revenue.",
   cmrr: "Committed MRR after scheduled cancellations and downgrades.",
   renewals_due: "Total renewal charges due in the window at current prices.",
   scheduled_renewal_loss:
@@ -65,6 +73,8 @@ const MEASURE_INFO: Record<string, string> = {
   scheduled_revenue:
     "Paid deferred revenue scheduled to be recognised over the window.",
   mrr_at_risk: "MRR in dunning, delinquent accounts, or with expiring cards.",
+  subscribers_at_risk:
+    "Unique customers with subscriptions in dunning, delinquent accounts, or expiring cards.",
   unconfirmed_mrr:
     "MRR from subscriptions not yet confirmed by their provider.",
   mrr_movements:
@@ -83,6 +93,7 @@ const MEASURE_INFO: Record<string, string> = {
     "Groups customers by the month they first started paying and shows the cumulative net cash collected per customer after 0, 1, 2+ months.",
   recognized_revenue: "Revenue earned during the window.",
   cash: "Net cash collected after refunds and chargebacks.",
+  payments: "Settled sale payments recorded in the window.",
   members:
     "Unique customers with active access from a subscription, grant, comp, or purchase.",
   subscriber_churn_rate:
@@ -213,7 +224,8 @@ export function tileInfo(
     const days = Math.round(
       (Date.parse(result.range.to) - Date.parse(result.range.from)) / 86_400_000
     )
-    const isNewSales = first === "expected_new_sales"
+    const isNewSales =
+      first === "expected_new_sales" || first === "expected_new_sales_count"
     info.window = `Next ${days} days: ${isNewSales ? "projected new sales" : "renewals due"} ${d.span(result.range)}.`
   } else if (snapshot && !series) {
     const knownBeforeEnd =
@@ -250,13 +262,18 @@ export function tileInfo(
     info.figures.push({ key, label, value, tip })
 
   if (widget.viz === "forecast") {
-    const isNewSales = first === "expected_new_sales"
+    const isNewSales =
+      first === "expected_new_sales" || first === "expected_new_sales_count"
+    const isCountForecast =
+      first === "expected_renewals" || first === "expected_new_sales_count"
     const period = idx.measures
       .map((m) => result.columns[m.index]?.period)
       .find(Boolean)
     const months = period ? d.span(period) : ""
     const money = (v: MetricsCell) =>
       formatMeasure(v, "money", rowCurrency(row ?? [], idx, currency))
+    const fmtForecast = (v: MetricsCell) =>
+      isCountForecast ? formatMeasure(v, "count") : money(v)
     const deduct = (name: string) => {
       const v = cell(name)
       if (v === null) return "—"
@@ -300,12 +317,18 @@ export function tileInfo(
           "Expected",
           money(cell("expected_new_sales"))
         )
+      if (has("expected_new_sales_count"))
+        pushFig(
+          "expected_new_sales_count",
+          "Expected",
+          formatMeasure(cell("expected_new_sales_count"), "count")
+        )
       if (collected) {
         const brought = collectedRevenue(collected, psp)
         pushFig(
           "collected",
-          "Collected over the range",
-          brought === null ? "—" : money(brought),
+          isCountForecast ? "Sales over the range" : "Collected over the range",
+          brought === null ? "—" : fmtForecast(brought),
           brought === null && collected.known_through
             ? `Provider data ends ${d.at(collected.known_through)}.`
             : brought === null
@@ -314,7 +337,9 @@ export function tileInfo(
         )
       }
       info.notes.push(
-        "Extrapolates daily initial-sale cash and linear trend from the prior three months, clamped at zero per day."
+        isCountForecast
+          ? "Extrapolates daily initial-sale count and linear trend from the prior three months, clamped at zero per day."
+          : "Extrapolates daily initial-sale cash and linear trend from the prior three months, clamped at zero per day."
       )
       if (!row || cell(first) === null)
         info.notes.push("Needs new-sales history in the prior three months.")
@@ -346,6 +371,12 @@ export function tileInfo(
         "Expected",
         money(cell("expected_renewal_revenue"))
       )
+    if (has("expected_renewals"))
+      pushFig(
+        "expected_renewals",
+        "Expected",
+        formatMeasure(cell("expected_renewals"), "count")
+      )
 
     const cancels = cell("expected_cancel_rate")
     const paid = cell("expected_rebill_rate")
@@ -374,8 +405,10 @@ export function tileInfo(
       const brought = collectedRevenue(collected, psp)
       pushFig(
         "collected",
-        "Collected over the range",
-        brought === null ? "—" : money(brought),
+        isCountForecast
+          ? "Renewals paid over the range"
+          : "Collected over the range",
+        brought === null ? "—" : fmtForecast(brought),
         brought === null && collected.known_through
           ? `Provider data ends ${d.at(collected.known_through)}.`
           : brought === null
@@ -384,7 +417,9 @@ export function tileInfo(
       )
     }
     info.notes.push(
-      "Expected = due − scheduled − expected, projected from recent cancel and renewal rates."
+      isCountForecast
+        ? "Projected from upcoming renewals after scheduled cancellations and recent cancel and renewal rates."
+        : "Expected = due − scheduled − expected, projected from recent cancel and renewal rates."
     )
     if (!row) info.notes.push("Nothing is due in this window.")
     else if (cancels === null)
@@ -443,13 +478,13 @@ export function tileInfo(
   }
 
   const atRiskStateOnly =
-    first === "mrr_at_risk" &&
+    (first === "mrr_at_risk" || first === "subscribers_at_risk") &&
     (!widget.query.filters?.risk_reason?.length ||
       widget.query.filters.risk_reason.some(
         (r) => r === "card_expiring" || r === "delinquent"
       ))
   if (
-    first === "mrr_at_risk" &&
+    (first === "mrr_at_risk" || first === "subscribers_at_risk") &&
     widget.query.filters?.risk_reason &&
     !widget.query.filters.risk_reason.includes("unverified")
   )
@@ -478,8 +513,18 @@ export function tileInfo(
           ? "Change is net movement over the range, excluding imports."
           : "Change compared with the prior window."
       )
+    const partialExcluded = partialExcludedPSPs(result, psp)
+    const boundKind =
+      partialExcluded.length > 0 && row && cell(first) !== null
+        ? partialBoundKind(first, unit, widget.query.filters)
+        : null
+    if (boundKind) {
+      info.notes.push(partialBoundNote(partialExcluded, boundKind, unit))
+    }
     const heldByFreshness =
-      undatedPSPs(result).length > 0 && !result.known_through
+      undatedPSPs(result, psp).length > 0 &&
+      !result.known_through &&
+      partialExcluded.length === 0
     if ((!row || cell(first) === null) && heldByFreshness)
       info.notes.push("Waiting for provider history.")
     else if (meta?.class === "median" && (!row || cell(first) === null))

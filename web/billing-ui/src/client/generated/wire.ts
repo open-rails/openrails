@@ -2472,7 +2472,7 @@ export type PSPImport = {
 }
 
 export type PSPImportCount = {
-  kind: "customer" | "subscription" | "transaction"
+  kind: "customer" | "grant" | "payment_method" | "purchase" | "subscription" | "transaction"
   status: "awaiting_read" | "awaiting_schedule" | "blocked" | "conflict" | "landed" | "linked" | "read" | "unmatched" | "unresolved"
   records: number
 }
@@ -2503,7 +2503,7 @@ export type PSPImportPriceLink = {
 export type PSPImportRecord = {
   id: string
   import: string
-  kind: "customer" | "subscription" | "transaction"
+  kind: "customer" | "grant" | "payment_method" | "purchase" | "subscription" | "transaction"
   ref: string
   customer_ref: string | null
   subscription_ref: string | null

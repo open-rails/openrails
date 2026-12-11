@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -128,7 +131,7 @@ func RecordPSPRead(ctx context.Context, database *db.DB, mid, psp uuid.UUID, at 
 			if _, err := q.RecordPSPReadFailed(ctx, gen.RecordPSPReadFailedParams{MerchantID: mid, PspID: psp, FailedAt: at.UTC(), Failure: string(ReadFailureOf(readErr))}); err != nil {
 				return err
 			}
-			return notifyPSPStale(ctx, txdb, mid, psp, at)
+			return notifyPSPStale(ctx, txdb, mid, psp, at, readErr)
 		}
 		stale, err := q.RecordPSPReadSucceeded(ctx, gen.RecordPSPReadSucceededParams{MerchantID: mid, PspID: psp, ReadAt: at.UTC()})
 		if err != nil {
@@ -360,7 +363,7 @@ func staleSeverity(row gen.ListPSPFreshnessRow, cause billing.PSPStaleCause, now
 // notifyPSPStale queues the stale episode's psp.stale event and alert once,
 // when its severity first reaches warning or critical. In the caller's
 // transaction.
-func notifyPSPStale(ctx context.Context, txdb *db.DB, mid, psp uuid.UUID, now time.Time) error {
+func notifyPSPStale(ctx context.Context, txdb *db.DB, mid, psp uuid.UUID, now time.Time, readErr error) error {
 	q := txdb.Gen(ctx)
 	_, rows, err := PSPFreshness(ctx, q, mid, &psp, now)
 	if err != nil || len(rows) != 1 {
@@ -368,23 +371,30 @@ func notifyPSPStale(ctx context.Context, txdb *db.DB, mid, psp uuid.UUID, now ti
 	}
 	row := rows[0]
 	f := PSPFreshnessOf(row, now)
-	if row.StaleSince == nil || row.NotifiedAt != nil || f.Severity == billing.PSPSeverityInfo {
+	if row.StaleSince == nil || f.Severity == billing.PSPSeverityInfo {
+		return nil
+	}
+	detail := pspFailureDetail(readErr)
+	if row.NotifiedAt != nil {
+		if f.Cause == billing.PSPCredentialsRefused && detail != "" {
+			return raisePSPStaleIncident(ctx, q, mid, row, f, detail)
+		}
 		return nil
 	}
 	if n, err := q.MarkPSPStaleNotified(ctx, gen.MarkPSPStaleNotifiedParams{MerchantID: mid, PspID: psp, StaleSince: *row.StaleSince, NotifiedAt: now.UTC()}); err != nil || n == 0 {
 		return err
 	}
-	return queuePSPNotice(ctx, txdb, mid, row, f, billing.HostEventPSPStale, now)
+	return queuePSPNoticeWithDetail(ctx, txdb, mid, row, f, billing.HostEventPSPStale, now, detail)
 }
 
 // queuePSPNotice writes the crossing's host event and raises the PSP's
 // psp.stale incident, or resolves it once the PSP is caught up.
 func queuePSPNotice(ctx context.Context, txdb *db.DB, mid uuid.UUID, row gen.ListPSPFreshnessRow, f billing.PSPFreshness, kind billing.HostEventType, at time.Time) error {
-	event := billing.PSPHostEvent{PSPID: billing.PSPID(row.PspID), Key: row.Key, Rail: billing.Rail(row.Rail), Cause: f.Cause, Severity: f.Severity,
-		KnownThrough: f.KnownThrough, CatchUp: f.CatchUp}
-	if row.StaleSince != nil {
-		event.StaleSince = row.StaleSince.UTC()
-	}
+	return queuePSPNoticeWithDetail(ctx, txdb, mid, row, f, kind, at, "")
+}
+
+func queuePSPNoticeWithDetail(ctx context.Context, txdb *db.DB, mid uuid.UUID, row gen.ListPSPFreshnessRow, f billing.PSPFreshness, kind billing.HostEventType, at time.Time, detail string) error {
+	event := pspStaleEvent(row, f)
 	data, err := json.Marshal(event)
 	if err != nil {
 		return err
@@ -398,17 +408,72 @@ func queuePSPNotice(ctx context.Context, txdb *db.DB, mid uuid.UUID, row gen.Lis
 		_, err := incidents.Resolve(ctx, q, mid, incidents.PSPStale, &row.PspID, "")
 		return err
 	}
+	return raisePSPStaleIncident(ctx, q, mid, row, f, detail)
+}
+
+func pspStaleEvent(row gen.ListPSPFreshnessRow, f billing.PSPFreshness) billing.PSPHostEvent {
+	event := billing.PSPHostEvent{PSPID: billing.PSPID(row.PspID), Key: row.Key, Rail: billing.Rail(row.Rail), Cause: f.Cause, Severity: f.Severity,
+		KnownThrough: f.KnownThrough, CatchUp: f.CatchUp}
+	if row.StaleSince != nil {
+		event.StaleSince = row.StaleSince.UTC()
+	}
+	return event
+}
+
+func pspStaleIncidentEvidence(event billing.PSPHostEvent, detail string) ([]byte, error) {
+	if detail == "" {
+		return json.Marshal(event)
+	}
+	return json.Marshal(struct {
+		billing.PSPHostEvent
+		Error string `json:"error"`
+	}{
+		PSPHostEvent: event,
+		Error:        detail,
+	})
+}
+
+func raisePSPStaleIncident(ctx context.Context, q *gen.Queries, mid uuid.UUID, row gen.ListPSPFreshnessRow, f billing.PSPFreshness, detail string) error {
+	evidence, err := pspStaleIncidentEvidence(pspStaleEvent(row, f), detail)
+	if err != nil {
+		return err
+	}
 	severity := incidents.High
 	if f.Severity == billing.PSPSeverityCritical {
 		severity = incidents.Critical
 	}
 	_, err = incidents.Raise(ctx, q, incidents.Incident{Merchant: mid, Type: incidents.PSPStale, PSP: &row.PspID, Severity: severity,
-		Action: pspStaleAction(row, f), Evidence: data})
+		Action: pspStaleAction(row, f, detail), Evidence: evidence})
 	return err
 }
 
+const maxPSPFailureDetailRunes = 240
+
+// pspFailureDetail extracts a concise, single-line diagnostic reason from a
+// provider read error for operator incidents, skipping bare sentinel errors.
+func pspFailureDetail(err error) string {
+	if err == nil || err == ErrPSPNotArmed || err == ErrProviderUnread {
+		return ""
+	}
+	cleaned := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, err.Error())
+	msg := strings.Join(strings.Fields(cleaned), " ")
+	if msg == "" {
+		return ""
+	}
+	if utf8.RuneCountInString(msg) > maxPSPFailureDetailRunes {
+		runes := []rune(msg)
+		msg = strings.TrimRight(string(runes[:maxPSPFailureDetailRunes-3]), " ") + "..."
+	}
+	return msg
+}
+
 // pspStaleAction tells what is known of a PSP, since when, why, and the fix.
-func pspStaleAction(row gen.ListPSPFreshnessRow, f billing.PSPFreshness) string {
+func pspStaleAction(row gen.ListPSPFreshnessRow, f billing.PSPFreshness, detail string) string {
 	name := fmt.Sprintf("%s (%s)", row.Key, row.Rail)
 	through := "nothing yet"
 	if f.KnownThrough != nil {
@@ -417,11 +482,19 @@ func pspStaleAction(row gen.ListPSPFreshnessRow, f billing.PSPFreshness) string 
 	fix := "its gap is being read."
 	switch f.Cause {
 	case billing.PSPCredentialsRefused:
-		fix = "the provider refuses its credentials. Update them."
+		if detail != "" {
+			fix = fmt.Sprintf("the provider refuses its credentials (%s). Check its credentials and allowlisted outbound IPs in Settings › Payment providers.", detail)
+		} else {
+			fix = "the provider refuses its credentials. Check its credentials and allowlisted outbound IPs in Settings › Payment providers."
+		}
 	case billing.PSPNotConfigured:
-		fix = "it has no credentials to read with. Add them."
+		fix = "it has no credentials to read with. Add them in Settings › Payment providers."
 	case billing.PSPUnreachable:
-		fix = "the provider is not answering. Catch-up is automatic once it does."
+		if detail != "" {
+			fix = fmt.Sprintf("the provider returned an error or is not answering (%s). Catch-up is automatic once it answers again.", detail)
+		} else {
+			fix = "the provider is not answering. Catch-up is automatic once it does."
+		}
 	case billing.PSPNoRecentUpdates:
 		fix = "no reads, pulls, or webhooks have succeeded in over 24 hours. Check its credentials and webhook delivery."
 	}

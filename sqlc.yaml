@@ -10,6 +10,7 @@ sql:
       - "internal/migrate/postgres/0005_backfill_payment_attempts_and_historical_invoices.up.sql"
       - "internal/migrate/postgres/0006_backfill_attempt_bins_and_repair_grace.up.sql"
       - "internal/migrate/postgres/0007_remove_local_actions.up.sql"
+      - "internal/migrate/postgres/0008_update_retention_policy.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:

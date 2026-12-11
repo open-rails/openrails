@@ -1365,25 +1365,50 @@ const listProductAccessPage = `-- name: ListProductAccessPage :many
 SELECT pa.id, pa.merchant_id, pa.customer_id, pa.product_id, pa.source_type, pa.source_id, pa.payment_id, pa.starts_at, pa.ends_at, pa.granted_ends_at, pa.requested_ends_at, pa.revoked_at, pa.revoke_reason, pa.deleted_at, pa.created_at, pa.updated_at, pa.quantity, pa.actor, pa.grant_reason, pa.note, p.key AS product_key, p.display_name AS product_name
 FROM billing.product_access pa
 JOIN billing.products p ON p.merchant_id = pa.merchant_id AND p.id = pa.product_id
-WHERE pa.merchant_id = $1::uuid
-  AND ($2::uuid[] IS NULL OR pa.customer_id = ANY ($2::uuid[]))
-  AND ($3::uuid[] IS NULL OR pa.product_id = ANY ($3::uuid[]))
+LEFT JOIN billing.product_access cur
+  ON $1::uuid IS NOT NULL
+ AND cur.merchant_id = $2::uuid
+ AND cur.id = $1::uuid
+CROSS JOIN LATERAL (
+    SELECT CASE
+               WHEN pa.revoked_at IS NULL
+                AND pa.starts_at <= $3::timestamptz
+                AND (pa.ends_at IS NULL OR pa.ends_at > $3::timestamptz) THEN 0
+               WHEN pa.revoked_at IS NULL
+                AND pa.starts_at > $3::timestamptz THEN 1
+               ELSE 2
+           END AS rank,
+           CASE
+               WHEN cur.id IS NULL THEN NULL::int
+               WHEN cur.revoked_at IS NULL
+                AND cur.starts_at <= $3::timestamptz
+                AND (cur.ends_at IS NULL OR cur.ends_at > $3::timestamptz) THEN 0
+               WHEN cur.revoked_at IS NULL
+                AND cur.starts_at > $3::timestamptz THEN 1
+               ELSE 2
+           END AS cur_rank
+) r
+WHERE pa.merchant_id = $2::uuid
+  AND ($4::uuid[] IS NULL OR pa.customer_id = ANY ($4::uuid[]))
+  AND ($5::uuid[] IS NULL OR pa.product_id = ANY ($5::uuid[]))
   AND pa.deleted_at IS NULL
-  AND (NOT $4::boolean OR (pa.revoked_at IS NULL
-       AND pa.starts_at <= $5::timestamptz
-       AND (pa.ends_at IS NULL OR pa.ends_at > $5::timestamptz)))
-  AND ($6::uuid IS NULL OR pa.id < $6::uuid)
-ORDER BY pa.id DESC
+  AND (NOT $6::boolean OR (pa.revoked_at IS NULL
+       AND pa.starts_at <= $3::timestamptz
+       AND (pa.ends_at IS NULL OR pa.ends_at > $3::timestamptz)))
+  AND ($1::uuid IS NULL
+       OR (r.cur_rank IS NOT NULL AND (r.rank > r.cur_rank OR (r.rank = r.cur_rank AND pa.id < $1::uuid)))
+       OR (r.cur_rank IS NULL AND pa.id < $1::uuid))
+ORDER BY r.rank ASC, pa.id DESC
 LIMIT $7::int
 `
 
 type ListProductAccessPageParams struct {
+	AfterID     *uuid.UUID
 	MerchantID  uuid.UUID
+	AtTime      time.Time
 	CustomerIds []uuid.UUID
 	ProductIds  []uuid.UUID
 	LiveOnly    bool
-	AtTime      time.Time
-	AfterID     *uuid.UUID
 	FetchLimit  int32
 }
 
@@ -1412,17 +1437,18 @@ type ListProductAccessPageRow struct {
 	ProductName     string
 }
 
-// One keyset page of windows, newest first, of the named customers and
-// products (null: any): live at at_time when live_only, else every window
-// that was not removed.
+// One keyset page of windows, active first, then scheduled, then expired or
+// revoked, newest first within each group, of the named customers and products
+// (null: any): live at at_time when live_only, else every window that was not
+// removed.
 func (q *Queries) ListProductAccessPage(ctx context.Context, arg ListProductAccessPageParams) ([]ListProductAccessPageRow, error) {
 	rows, err := q.db.Query(ctx, listProductAccessPage,
+		arg.AfterID,
 		arg.MerchantID,
+		arg.AtTime,
 		arg.CustomerIds,
 		arg.ProductIds,
 		arg.LiveOnly,
-		arg.AtTime,
-		arg.AfterID,
 		arg.FetchLimit,
 	)
 	if err != nil {

@@ -178,7 +178,7 @@ func (s *Service) runNewSalesForecast(ctx context.Context, tx pgx.Tx, plan *Plan
 	var args []any
 	arg := func(v any) string { args = append(args, v); return fmt.Sprintf("$%d", len(args)) }
 
-	sel := make([]string, 0, len(plan.Dims)+2)
+	sel := make([]string, 0, len(plan.Dims)+3)
 	groupCols := make([]string, 0, len(plan.Dims)+1)
 	for _, d := range plan.Dims {
 		expr, ok := spec.DimExprs[d]
@@ -191,7 +191,7 @@ func (s *Service) runNewSalesForecast(ctx context.Context, tx pgx.Tx, plan *Plan
 	zoneArg := arg(zone.String())
 	sel = append(sel, fmt.Sprintf("date_trunc('day', p.occurred_at, %s) AS day_start", zoneArg))
 	groupCols = append(groupCols, fmt.Sprintf("%d", len(sel)))
-	sel = append(sel, "COALESCE(SUM(p.amount), 0)::bigint AS amount")
+	sel = append(sel, "COALESCE(SUM(p.amount), 0)::bigint AS amount", "COUNT(*)::bigint AS sale_count")
 
 	fromClause := "billing.payments p\n" + checkoutOf
 	if needsPrice {
@@ -229,22 +229,24 @@ func (s *Service) runNewSalesForecast(ctx context.Context, tx pgx.Tx, plan *Plan
 	defer rows.Close()
 
 	type seriesEntry struct {
-		dims  []string
-		daily []int64
+		dims       []string
+		daily      []int64
+		dailyCount []int64
 	}
 	byKey := map[string]*seriesEntry{}
 	var order []string
 	nDims := len(plan.Dims)
 	for rows.Next() {
-		dest := make([]any, nDims+2)
+		dest := make([]any, nDims+3)
 		dimVals := make([]*string, nDims)
 		for i := range dimVals {
 			dest[i] = &dimVals[i]
 		}
 		var dayStart time.Time
-		var amount int64
+		var amount, saleCount int64
 		dest[nDims] = &dayStart
 		dest[nDims+1] = &amount
+		dest[nDims+2] = &saleCount
 		if err := rows.Scan(dest...); err != nil {
 			return err
 		}
@@ -257,12 +259,17 @@ func (s *Service) runNewSalesForecast(ctx context.Context, tx pgx.Tx, plan *Plan
 		k := strings.Join(dims, "\x00")
 		entry, ok := byKey[k]
 		if !ok {
-			entry = &seriesEntry{dims: dims, daily: make([]int64, len(lookbackDays))}
+			entry = &seriesEntry{
+				dims:       dims,
+				daily:      make([]int64, len(lookbackDays)),
+				dailyCount: make([]int64, len(lookbackDays)),
+			}
 			byKey[k] = entry
 			order = append(order, k)
 		}
 		if idx, ok := dayIndex[dayStart.UTC().UnixNano()]; ok {
 			entry.daily[idx] += amount
+			entry.dailyCount[idx] += saleCount
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -277,28 +284,43 @@ func (s *Service) runNewSalesForecast(ctx context.Context, tx pgx.Tx, plan *Plan
 			return err
 		}
 		fit := fitNewSalesOLS(entry.daily, hasEarlier)
-		if !fit.ok {
+		fitCount := fitNewSalesOLS(entry.dailyCount, hasEarlier)
+		if !fit.ok && !fitCount.ok {
 			continue
 		}
 		populated[k] = true
 		if plan.HasTime {
 			bucketTotals := map[int64]float64{}
+			bucketCounts := map[int64]float64{}
 			for j, slot := range horizon {
 				b := bucketForDay(plan.Buckets, slot.start)
-				bucketTotals[b.UTC().UnixNano()] += fit.projectDay(j) * slot.weight
+				bk := b.UTC().UnixNano()
+				if fit.ok {
+					bucketTotals[bk] += fit.projectDay(j) * slot.weight
+				}
+				if fitCount.ok {
+					bucketCounts[bk] += fitCount.projectDay(j) * slot.weight
+				}
 			}
 			for _, b := range plan.Buckets {
 				g := ensureGroup(groups, b, entry.dims)
-				total := int64(math.Round(bucketTotals[b.UTC().UnixNano()]))
-				setNewSalesLeaves(g, leaves, total, fit.currentDaily, fit.trend30d)
+				bk := b.UTC().UnixNano()
+				total := int64(math.Round(bucketTotals[bk]))
+				countTotal := int64(math.Round(bucketCounts[bk]))
+				setNewSalesLeaves(g, leaves, total, countTotal, fit.currentDaily, fit.trend30d)
 			}
 		} else {
-			var total float64
+			var total, countTotal float64
 			for j, slot := range horizon {
-				total += fit.projectDay(j) * slot.weight
+				if fit.ok {
+					total += fit.projectDay(j) * slot.weight
+				}
+				if fitCount.ok {
+					countTotal += fitCount.projectDay(j) * slot.weight
+				}
 			}
 			g := ensureGroup(groups, time.Time{}, entry.dims)
-			setNewSalesLeaves(g, leaves, int64(math.Round(total)), fit.currentDaily, fit.trend30d)
+			setNewSalesLeaves(g, leaves, int64(math.Round(total)), int64(math.Round(countTotal)), fit.currentDaily, fit.trend30d)
 		}
 	}
 
@@ -338,11 +360,13 @@ func hasEarlierInitialSale(ctx context.Context, tx pgx.Tx, merchantID uuid.UUID,
 	return exists, nil
 }
 
-func setNewSalesLeaves(g *group, leaves []*Measure, total, dailyRate int64, trend float64) {
+func setNewSalesLeaves(g *group, leaves []*Measure, total, countTotal, dailyRate int64, trend float64) {
 	for _, l := range leaves {
 		switch l.Name {
 		case "expected_new_sales":
 			g.vals[l.Name] = leaf{n: total}
+		case "expected_new_sales_count":
+			g.vals[l.Name] = leaf{n: countTotal}
 		case "expected_new_sales_daily_rate":
 			g.vals[l.Name] = leaf{n: dailyRate}
 		case "expected_new_sales_trend":

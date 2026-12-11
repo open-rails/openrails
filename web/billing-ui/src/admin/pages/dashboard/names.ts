@@ -46,6 +46,7 @@ export const MEASURE_NAMES: Record<string, string> = {
   members: "Members",
   net_new_members: "Net new members",
   mrr_at_risk: "MRR at risk",
+  subscribers_at_risk: "At-risk subscribers",
   net_new_mrr_at_risk: "Change in MRR at risk",
   // Plans
   net_expansion_mrr: "Net expansion MRR",
@@ -60,8 +61,10 @@ export const MEASURE_NAMES: Record<string, string> = {
   expected_involuntary_rate: "Expected failed-payment rate",
   expected_rebill_rate: "Expected renewal success rate",
   expected_renewal_revenue: "Expected renewal revenue",
+  expected_renewals: "Expected renewals",
   expected_renewal_loss: "Renewals expected to be lost",
   expected_new_sales: "Expected new sales",
+  expected_new_sales_count: "Expected new sales count",
   expected_new_sales_daily_rate: "Expected new sales daily rate",
   expected_new_sales_trend: "Expected new sales 30-day trend",
   rebills: "Renewals",

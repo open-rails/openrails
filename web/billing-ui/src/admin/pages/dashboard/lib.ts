@@ -653,11 +653,122 @@ export function dimValueLabel(dim: string, value: MetricsCell): string {
 export type DimLabel = (dim: string, value: MetricsCell) => string
 
 // undatedPSPs is the keys of the stale PSPs with data and no known-through:
-// the result is incomplete over its whole range for them.
-export function undatedPSPs(result: MetricsResult): string[] {
+// when pspId is given, only that PSP is evaluated so PSP-filtered queries are
+// never treated as held by another unrelated undated PSP.
+export function undatedPSPs(result: MetricsResult, pspId?: string): string[] {
   return (result.freshness ?? [])
+    .filter(
+      (f) =>
+        f.has_data &&
+        !f.current &&
+        !f.known_through &&
+        (!pspId || f.psp_id === pspId)
+    )
+    .map((f) => f.key)
+}
+
+export type PartialBoundKind = "lower_bound" | "partial"
+
+const NON_PSP_MEASURES = new Set([
+  "usage_units",
+  "usage_charged",
+  "active_customers",
+  "customers_at_depletion_risk",
+  "open_incidents",
+  "webhook_silence_age_seconds",
+  "webhook_rejects",
+  "webhook_drift_events",
+  "scheduled_mrr",
+  "scheduled_revenue",
+  "renewals_due",
+  "scheduled_renewal_loss",
+  "expected_renewal_revenue",
+  "expected_renewals",
+  "expected_renewal_loss",
+  "expected_new_sales",
+  "expected_new_sales_count",
+  "expected_new_sales_daily_rate",
+  "expected_new_sales_trend",
+  "unconfirmed_mrr",
+  "checkouts",
+  "checkout_conversion_rate",
+])
+
+// Signed net-change or average measures can move higher or lower when an
+// excluded PSP finishes syncing, so they carry a "partial" qualifier rather
+// than a monotonic lower bound ("≥").
+const NON_MONOTONIC_MEASURES = new Set([
+  "arpa",
+  "entry_arpa",
+  "ltv",
+  "cohort_ltv",
+  "net_new_mrr",
+  "net_expansion_mrr",
+  "mrr_movements",
+  "subscriber_net_change",
+  "net_new_members",
+  "net_new_mrr_at_risk",
+])
+
+// partialExcludedPSPs returns the keys of undated active PSPs excluded from a
+// combined ("All PSPs") result when at least one other PSP is synced. Returns
+// [] when filtered to a single PSP, when no PSP is undated, or when zero PSPs
+// are synced (where the result stays blank / held).
+export function partialExcludedPSPs(
+  result: MetricsResult | undefined,
+  pspId?: string
+): string[] {
+  if (!result || pspId) return []
+  const list = result.freshness ?? []
+  const hasSynced = list.some(
+    (f) => f.has_data && (f.current || Boolean(f.known_through))
+  )
+  if (!hasSynced) return []
+  return list
     .filter((f) => f.has_data && !f.current && !f.known_through)
     .map((f) => f.key)
+}
+
+// partialBoundKind classifies how a partial-PSP figure should be qualified:
+// "lower_bound" for monotonic counts & totals (prefixed with "≥"), "partial"
+// for rates, ratios, averages, and signed net movements, or null for measures
+// unaffected by PSP history.
+export function partialBoundKind(
+  measure: string,
+  unit?: string,
+  filters?: Record<string, string[]> | null
+): PartialBoundKind | null {
+  if (!measure || NON_PSP_MEASURES.has(measure)) return null
+  if (unit === "ratio" || NON_MONOTONIC_MEASURES.has(measure)) return "partial"
+  if (measure === "subscriber_movements") {
+    const mv = filters?.movement ?? []
+    const onlyPositive =
+      mv.length > 0 && mv.every((v) => v === "new" || v === "reactivation")
+    return onlyPositive ? "lower_bound" : "partial"
+  }
+  return "lower_bound"
+}
+
+export function partialBoundLabel(
+  excluded: string[],
+  kind: PartialBoundKind
+): string {
+  const who = excluded.join(", ")
+  return kind === "lower_bound" ? `Excludes ${who}` : `Partial · excludes ${who}`
+}
+
+export function partialBoundNote(
+  excluded: string[],
+  kind: PartialBoundKind,
+  unit?: string
+): string {
+  const who = excluded.join(", ")
+  const verb = excluded.length === 1 ? "finishes" : "finish"
+  if (kind === "lower_bound") {
+    return `Lower bound from synced PSPs; true total is higher once ${who} ${verb} syncing.`
+  }
+  const noun = unit === "ratio" ? "combined rate" : "combined figure"
+  return `Computed from synced PSPs only; ${noun} may move higher or lower once ${who} ${verb} syncing.`
 }
 
 // PROJECTED_MEASURES keep server-projected values past known_through (shading

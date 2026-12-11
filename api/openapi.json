@@ -19052,6 +19052,9 @@
               "type": "string",
               "enum": [
                 "customer",
+                "grant",
+                "payment_method",
+                "purchase",
                 "subscription",
                 "transaction"
               ]
@@ -34503,6 +34506,9 @@
             "type": "string",
             "enum": [
               "customer",
+              "grant",
+              "payment_method",
+              "purchase",
               "subscription",
               "transaction"
             ]
@@ -34643,6 +34649,9 @@
             "type": "string",
             "enum": [
               "customer",
+              "grant",
+              "payment_method",
+              "purchase",
               "subscription",
               "transaction"
             ]

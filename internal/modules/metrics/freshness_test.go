@@ -737,7 +737,7 @@ func TestTestPSPFreshnessGating(t *testing.T) {
 		require.Nil(t, k.knownThrough(cohortPlan))
 	})
 
-	t.Run("members still exposes bookAsOf and operational PSP measures remain gated by stale non-live PSP", func(t *testing.T) {
+	t.Run("members still exposes bookAsOf; mixed synced+undated operational queries keep synced data while undated PSP alone stays nil", func(t *testing.T) {
 		memPlan, verr := ValidateAt(&Query{
 			Measures: []string{"members"},
 			By:       []string{"time"},
@@ -749,6 +749,9 @@ func TestTestPSPFreshnessGating(t *testing.T) {
 		require.NotNil(t, kt)
 		require.True(t, kt.Equal(bookAsOf), "members includes product_access from non-live PSPs and keeps bookAsOf projection cutoff")
 
+		// Owner decision (2026-12-11): when at least one PSP is synced (mobius)
+		// and another is undated (ccbill), combined All-PSPs operational queries
+		// keep the synced PSP's values while Freshness reports ccbill as undated.
 		attemptsPlan, verr := ValidateAt(&Query{
 			Measures: []string{"attempts", "authorization_rate"},
 			By:       []string{"time"},
@@ -761,10 +764,29 @@ func TestTestPSPFreshnessGating(t *testing.T) {
 			{d8, int64(12), 0.92},
 		}
 		k.markSeries(attemptsPlan, attemptRows)
-		require.Nil(t, attemptRows[0][1])
-		require.Nil(t, attemptRows[0][2])
-		require.Nil(t, attemptRows[1][1])
-		require.Nil(t, attemptRows[1][2])
+		require.Equal(t, int64(10), attemptRows[0][1])
+		require.Equal(t, 0.9, attemptRows[0][2])
+		require.Equal(t, int64(12), attemptRows[1][1])
+		require.Equal(t, 0.92, attemptRows[1][2])
+
+		// Filtering specifically to the undated PSP alone (0 synced PSPs) still blanks to nil.
+		ccbillOnlyPlan, verr := ValidateAt(&Query{
+			Measures: []string{"attempts", "authorization_rate"},
+			By:       []string{"time"},
+			Grain:    "day",
+			Filters:  map[string][]string{"psp": {ccbillID.String()}},
+			Range:    &QueryRange{Last: "7d"},
+		}, now)
+		require.Nil(t, verr)
+		ccbillRows := [][]any{
+			{d4, int64(10), 0.9},
+			{d8, int64(12), 0.92},
+		}
+		k.markSeries(ccbillOnlyPlan, ccbillRows)
+		require.Nil(t, ccbillRows[0][1])
+		require.Nil(t, ccbillRows[0][2])
+		require.Nil(t, ccbillRows[1][1])
+		require.Nil(t, ccbillRows[1][2])
 	})
 
 	t.Run("stale second live PSP still gates live MRR and cash while excluded test PSP does not blank them", func(t *testing.T) {
@@ -1040,7 +1062,7 @@ func TestUnpricedLivePSPDoesNotBlankAtRiskOrCohort(t *testing.T) {
 		require.True(t, kt.Equal(dec6))
 	})
 
-	t.Run("unpriced live PSP does not blank cohort_retention when another live PSP has MRR", func(t *testing.T) {
+	t.Run("unpriced live PSP does not blank or rewind cohort_retention or live MRR when another live PSP is current", func(t *testing.T) {
 		cohortPlan, verr := ValidateAt(&Query{
 			Measures: []string{"cohort_retention"},
 			By:       []string{"cohort", "months_since_start", "basis"},
@@ -1048,9 +1070,8 @@ func TestUnpricedLivePSPDoesNotBlankAtRiskOrCohort(t *testing.T) {
 		}, now)
 		require.Nil(t, verr)
 
-		cuts := plannedCutPlans(cohortPlan, kLiveAndUnpriced)
-		require.Len(t, cuts, 1)
-		require.True(t, cuts[0].To.Equal(bookAsOf))
+		require.False(t, needsFreshnessCut(cohortPlan, kLiveAndUnpriced))
+		require.Empty(t, plannedCutPlans(cohortPlan, kLiveAndUnpriced))
 
 		res := &Result{
 			Columns: columns(cohortPlan),
@@ -1060,24 +1081,25 @@ func TestUnpricedLivePSPDoesNotBlankAtRiskOrCohort(t *testing.T) {
 				{"2026-12", "0", "subscribers", "USD", 1.0},
 			},
 		}
-		var cutTo time.Time
-		out, err := svc.lastKnownWith(t.Context(), cohortPlan, kLiveAndUnpriced, res, func(_ context.Context, cutPlan *Plan) (*Result, error) {
-			cutTo = cutPlan.To
-			return &Result{
-				Columns: columns(cutPlan),
-				Rows: [][]any{
-					{"2026-09", "0", "subscribers", "USD", 1.0},
-					{"2026-09", "1", "subscribers", "USD", 0.85},
-				},
-			}, nil
+		out, err := svc.lastKnownWith(t.Context(), cohortPlan, kLiveAndUnpriced, res, func(context.Context, *Plan) (*Result, error) {
+			t.Fatal("unpriced zero-MRR PSP must not rewind current cohort_retention back to bookAsOf")
+			return nil, nil
 		})
 		require.NoError(t, err)
-		require.True(t, cutTo.Equal(bookAsOf))
-		require.Len(t, out.Rows, 2)
+		require.Len(t, out.Rows, 3)
 		require.Equal(t, 0.85, out.Rows[1][4])
-		kt := kLiveAndUnpriced.knownThrough(cohortPlan)
-		require.NotNil(t, kt)
-		require.True(t, kt.Equal(bookAsOf))
+		require.Nil(t, kLiveAndUnpriced.knownThrough(cohortPlan))
+
+		// Live MRR, churn, cancellations, and subscribers are also not truncated by ccbill's older bookAsOf.
+		for _, m := range []string{"mrr", "subscribers", "subscriber_churn_rate", "cancellations"} {
+			p, verr := ValidateAt(&Query{
+				Measures: []string{m},
+				Range:    &QueryRange{Last: "30d"},
+			}, now)
+			require.Nil(t, verr, m)
+			require.False(t, needsFreshnessCut(p, kLiveAndUnpriced), "unpriced zero-MRR PSP must not trigger cut for %s", m)
+			require.Nil(t, kLiveAndUnpriced.knownThrough(p), "unpriced zero-MRR PSP must not truncate %s at bookAsOf", m)
+		}
 	})
 
 	t.Run("unpriced live PSP alone still nulls cohort_retention and priced bookIncomplete still blocks cohort_retention", func(t *testing.T) {
@@ -1135,14 +1157,28 @@ func TestUnpricedLivePSPDoesNotBlankAtRiskOrCohort(t *testing.T) {
 	})
 
 	t.Run("mixed mrr and mrr_at_risk query reports earliest knownThrough across active modes", func(t *testing.T) {
+		dec6 := time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC)
+		mobiusDated := mobiusCurrent
+		mobiusDated.Current = false
+		mobiusDated.KnownThrough = &dec6
+		mobiusDated.Source = billing.KnownThroughRead
+		mobiusDated.Cause = billing.PSPUnreachable
+		kDatedAndUnpriced := &known{
+			list:           []billing.PSPKnownThrough{mobiusDated, ccbillUnpriced},
+			held:           []billing.PSPKnownThrough{mobiusDated, ccbillUnpriced},
+			bookUnpriced:   map[billing.PSPID]time.Time{ccbillID: bookAsOf},
+			bookAsOf:       map[billing.PSPID]time.Time{ccbillID: bookAsOf},
+			bookIncomplete: map[billing.PSPID]bool{ccbillID: true},
+		}
 		mixedPlan, verr := ValidateAt(&Query{
 			Measures: []string{"mrr", "mrr_at_risk"},
 			Range:    &QueryRange{Last: "30d"},
 		}, now)
 		require.Nil(t, verr)
-		kt := kLiveAndUnpriced.knownThrough(mixedPlan)
+		kt := kDatedAndUnpriced.knownThrough(mixedPlan)
 		require.NotNil(t, kt)
-		require.True(t, kt.Equal(bookAsOf), "mixed mrr + mrr_at_risk keeps mrr's bookAsOf knownThrough")
+		require.True(t, kt.Equal(dec6), "mixed mrr + mrr_at_risk cuts at dated priced PSP (dec6), not unpriced bookAsOf (dec5)")
+		require.Nil(t, kLiveAndUnpriced.knownThrough(mixedPlan), "current priced PSP + unpriced zero-MRR PSP stays current")
 	})
 }
 
@@ -1317,4 +1353,157 @@ func TestFreshnessCutPreservesFullMonthMTDChurnRate(t *testing.T) {
 			require.Nil(t, km.knownThrough(plan))
 		}
 	})
+}
+
+func TestPlanCutAtPreservesAsOf(t *testing.T) {
+	now := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+	from := time.Date(2026, 11, 11, 0, 0, 0, 0, time.UTC)
+	cut := time.Date(2026, 12, 10, 23, 29, 37, 0, time.UTC)
+
+	p := &Plan{From: from, To: now, AsOf: now}
+	c := p.cutAt(cut)
+	require.True(t, c.To.Equal(cut), "cutAt must clamp To to cut instant")
+	require.True(t, c.AsOf.Equal(now), "cutAt must preserve p.AsOf so backdated rows and Layer-3 rollups remain eligible")
+	require.True(t, c.From.Equal(from), "cutAt keeps From when cut > From")
+
+	earlier := from.Add(-24 * time.Hour)
+	c2 := p.cutAt(earlier)
+	require.True(t, c2.To.Equal(earlier))
+	require.True(t, c2.AsOf.Equal(now), "cutAt must preserve p.AsOf even when cut <= From")
+	require.True(t, c2.From.Equal(earlier.Add(-now.Sub(from))))
+}
+
+func TestPartialPSPFreshnessBounds(t *testing.T) {
+	// Owner decision (2026-12-11): when at least one active PSP is synced and
+	// another active PSP is undated, combined All-PSPs queries compute from
+	// synced PSPs rather than blanking to null while result.Freshness reports
+	// the undated PSP(s). Filtering to an undated PSP alone still blanks to nil.
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	dec6 := time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC)
+	mobiusID := billing.PSPID(uuid.New())
+	ccbillID := billing.PSPID(uuid.New())
+
+	mobiusCurrent := billing.PSPKnownThrough{
+		PSPID: mobiusID, Key: "mobius", Rail: billing.RailNMI,
+		PSPFreshness: billing.PSPFreshness{Current: true, KnownThrough: &now, Source: billing.KnownThroughNow, HasData: true},
+	}
+	mobiusStale := billing.PSPKnownThrough{
+		PSPID: mobiusID, Key: "mobius", Rail: billing.RailNMI,
+		PSPFreshness: billing.PSPFreshness{Current: false, KnownThrough: &dec6, Source: billing.KnownThroughRead, Cause: billing.PSPUnreachable, HasData: true},
+	}
+	ccbillUndated := billing.PSPKnownThrough{
+		PSPID: ccbillID, Key: "ccbill", Rail: billing.RailCCBill,
+		PSPFreshness: billing.PSPFreshness{Current: false, KnownThrough: nil, Source: billing.KnownThroughNone, Cause: billing.PSPNotConfigured, HasData: true},
+	}
+
+	var svc Service
+
+	t.Run("all-PSPs cash and authorization_rate keep synced mobius figures while undated ccbill stays in Freshness", func(t *testing.T) {
+		k := &known{
+			list: []billing.PSPKnownThrough{mobiusCurrent, ccbillUndated},
+			held: []billing.PSPKnownThrough{ccbillUndated},
+		}
+		for _, tc := range []struct {
+			measure string
+			row     []any
+		}{
+			{"cash", []any{"USD", MoneyCell{Amount: 72720_000_000}}},
+			{"authorization_rate", []any{0.7707}},
+			{"rebills", []any{int64(410)}},
+			{"rebill_rate", []any{0.84}},
+		} {
+			plan, verr := ValidateAt(&Query{
+				Measures: []string{tc.measure},
+				Range:    &QueryRange{Last: "30d"},
+			}, now)
+			require.Nil(t, verr, tc.measure)
+			require.False(t, needsFreshnessCut(plan, k), "%s with synced+undated PSPs needs no cut", tc.measure)
+			res := &Result{Columns: columns(plan), Rows: [][]any{append([]any(nil), tc.row...)}}
+			out, err := svc.lastKnownWith(t.Context(), plan, k, res, func(context.Context, *Plan) (*Result, error) {
+				t.Fatalf("%s must not issue cut query when synced PSP is current", tc.measure)
+				return nil, nil
+			})
+			require.NoError(t, err)
+			require.Equal(t, tc.row[len(tc.row)-1], out.Rows[0][len(tc.row)-1], "%s must preserve synced PSP value", tc.measure)
+			require.Nil(t, k.knownThrough(plan))
+		}
+		// Freshness list preserves undated ccbill for UI partial-bound badges.
+		require.Nil(t, k.list[1].KnownThrough)
+		require.True(t, k.list[1].HasData)
+		require.False(t, k.list[1].Current)
+	})
+
+	t.Run("stale-dated synced PSP plus undated PSP cuts at synced PSP known_through instead of blanking", func(t *testing.T) {
+		k := &known{
+			list: []billing.PSPKnownThrough{mobiusStale, ccbillUndated},
+			held: []billing.PSPKnownThrough{mobiusStale, ccbillUndated},
+		}
+		plan, verr := ValidateAt(&Query{
+			Measures: []string{"cash"},
+			Range:    &QueryRange{Last: "30d"},
+		}, now)
+		require.Nil(t, verr)
+		require.True(t, needsFreshnessCut(plan, k))
+		kt := k.knownThrough(plan)
+		require.NotNil(t, kt)
+		require.True(t, kt.Equal(dec6), "must cut at mobius known_through (dec6) rather than blanking to nil")
+	})
+
+	t.Run("filtering to undated PSP alone or having zero synced PSPs still blanks to nil", func(t *testing.T) {
+		kMixed := &known{
+			list: []billing.PSPKnownThrough{mobiusCurrent, ccbillUndated},
+			held: []billing.PSPKnownThrough{ccbillUndated},
+		}
+		planCCBill, verr := ValidateAt(&Query{
+			Measures: []string{"authorization_rate"},
+			Filters:  map[string][]string{"psp": {ccbillID.String()}},
+			Range:    &QueryRange{Last: "30d"},
+		}, now)
+		require.Nil(t, verr)
+		res := &Result{Columns: columns(planCCBill), Rows: [][]any{{0.77}}}
+		out, err := svc.lastKnownWith(t.Context(), planCCBill, kMixed, res, func(context.Context, *Plan) (*Result, error) {
+			t.Fatal("undated PSP alone must not issue cut query")
+			return nil, nil
+		})
+		require.NoError(t, err)
+		require.Nil(t, out.Rows[0][0], "filtering to undated ccbill alone must still return nil")
+
+		// Grouped by PSP: synced mobius row stays intact, undated ccbill row is nulled.
+		planByPSP, verr := ValidateAt(&Query{
+			Measures: []string{"authorization_rate"},
+			By:       []string{"psp"},
+			Range:    &QueryRange{Last: "30d"},
+		}, now)
+		require.Nil(t, verr)
+		resByPSP := &Result{
+			Columns: columns(planByPSP),
+			Rows: [][]any{
+				{mobiusID.String(), 0.77},
+				{ccbillID.String(), 0.50},
+			},
+		}
+		outByPSP, err := svc.lastKnownWith(t.Context(), planByPSP, kMixed, resByPSP, func(context.Context, *Plan) (*Result, error) {
+			t.Fatal("by-psp query with current mobius and undated ccbill must not cut")
+			return nil, nil
+		})
+		require.NoError(t, err)
+		require.Equal(t, 0.77, outByPSP.Rows[0][1])
+		require.Nil(t, outByPSP.Rows[1][1])
+	})
+}
+
+func TestSubscribersAtRiskAndForecastCountClassification(t *testing.T) {
+	subRisk := measureByName["subscribers_at_risk"]
+	require.NotNil(t, subRisk)
+	require.True(t, fromLiveRisk(subRisk))
+	require.True(t, fromLiveMoney(subRisk))
+	require.False(t, fromBookMRR(subRisk))
+
+	for _, name := range []string{"expected_renewals", "expected_new_sales_count"} {
+		m := measureByName[name]
+		require.NotNil(t, m, name)
+		require.False(t, fromPSPs(m), "%s is forward-looking and must not be PSP-gated", name)
+		require.False(t, fromLiveMoney(m))
+		require.False(t, fromBookMRR(m))
+	}
 }

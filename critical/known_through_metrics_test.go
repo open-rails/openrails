@@ -483,15 +483,23 @@ func TestKnownThroughMetrics(t *testing.T) {
 
 		now := a.clock.Now().UTC()
 		window := &billing.MetricsRange{From: legacy.asOf.Add(-30 * 24 * time.Hour).Format(time.RFC3339), To: now.Add(time.Second).Format(time.RFC3339)}
-		// What the undated PSP sums is unknown throughout, and dated by no
-		// instant, never a zero one.
-		for _, res := range undatedReads(t, a.alpha, window, nil) {
+		// Filtering to the undated PSP alone yields unknown throughout, dated by
+		// no instant (never a zero instant).
+		legacyOnly := map[string][]string{"psp": {pspIDOf(t, a.alpha, "legacy").String()}}
+		for _, res := range undatedReads(t, a.alpha, window, legacyOnly) {
 			require.Nil(t, freshnessOf(t, res, "legacy").KnownThrough)
 			require.Nil(t, res.KnownThrough, "no zero instant: %v", res.KnownThrough)
-			require.NotEmpty(t, measureCells(res))
 			for _, cell := range measureCells(res) {
-				require.Nil(t, cell, "the undated PSP's share is unknown, so is the total")
+				require.Nil(t, cell, "the undated PSP alone is unknown")
 			}
+		}
+		// Combined All PSPs with one dated PSP (nmi) and one undated PSP (legacy)
+		// computes the partial bound from nmi through nmi's known-through while
+		// reporting legacy's nil KnownThrough in Freshness (Owner decision 2026-12-11).
+		for _, res := range undatedReads(t, a.alpha, window, nil) {
+			require.Nil(t, freshnessOf(t, res, "legacy").KnownThrough)
+			require.NotNil(t, res.KnownThrough)
+			require.True(t, res.KnownThrough.Equal(b.asOf), "partial bound dated by nmi's known-through, not %v", res.KnownThrough)
 		}
 		// The dated PSP alone is known through its own as_of.
 		nmi := map[string][]string{"psp": {pspIDOf(t, a.alpha, "nmi").String()}}

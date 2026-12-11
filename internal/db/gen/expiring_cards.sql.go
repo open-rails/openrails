@@ -33,6 +33,10 @@ JOIN billing.payment_methods pm
   ON pm.merchant_id = s.merchant_id
  AND pm.id = COALESCE(s.payment_method_id, CASE WHEN s.collection_policy = 'engine' AND s.card_subscription THEN cu.default_payment_method_id END)
 LEFT JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
+LEFT JOIN billing.provider_schedules ps
+  ON ps.merchant_id = s.merchant_id
+ AND ps.psp_id = s.psp_id
+ AND ps.rail_subscription_key = s.rail_subscription_key
 CROSS JOIN LATERAL (
     SELECT (make_date(pm.card_exp_year::int, pm.card_exp_month::int, 1) + interval '1 month') AT TIME ZONE 'UTC' AS card_expires_at
 ) exp
@@ -63,6 +67,15 @@ CROSS JOIN LATERAL (
            terms.raw_hours AS hours
 ) cy
 CROSS JOIN LATERAL (
+    SELECT CASE
+               WHEN cy.months > 0 THEN make_interval(months => cy.months)
+               WHEN cy.hours > 0 THEN make_interval(hours => cy.hours)
+               WHEN ps.interval_months > 0 THEN make_interval(months => ps.interval_months)
+               WHEN ps.interval_days > 0 THEN make_interval(days => ps.interval_days)
+               ELSE interval '1 month'
+           END AS cadence
+) cad
+CROSS JOIN LATERAL (
     SELECT least(round(
         CASE
             WHEN cy.months > 0 THEN terms.cycle_amount / cy.months
@@ -81,7 +94,14 @@ WHERE s.merchant_id = $2::uuid
   AND pm.card_exp_month IS NOT NULL
   AND pm.card_exp_year IS NOT NULL
   AND exp.card_expires_at <= $1::timestamptz + interval '60 days'
-  AND NOT (s.status = 'active' AND s.current_period_starts_at IS NOT NULL AND s.current_period_starts_at >= exp.card_expires_at)
+  AND NOT (
+      s.status = 'active'
+      AND (
+          (s.current_period_starts_at IS NOT NULL AND s.current_period_starts_at >= exp.card_expires_at)
+          OR (COALESCE(s.current_period_ends_at, ps.next_billing_at) IS NOT NULL
+              AND COALESCE(s.current_period_ends_at, ps.next_billing_at) >= exp.card_expires_at + cad.cadence)
+      )
+  )
   AND NOT EXISTS (
       SELECT 1
       FROM billing.payments pay
@@ -120,15 +140,7 @@ WHERE s.merchant_id = $2::uuid
         AND pa.kind <> 'verify'
         AND pa.attempted_at >= exp.card_expires_at
   )
-  AND NOT EXISTS (
-      SELECT 1
-      FROM billing.provider_schedules ps
-      WHERE ps.merchant_id = s.merchant_id
-        AND ps.psp_id = s.psp_id
-        AND ps.rail = s.rail
-        AND ps.rail_subscription_id = s.rail_subscription_id
-        AND ps.last_billed_at >= exp.card_expires_at
-  )
+  AND (ps.last_billed_at IS NULL OR ps.last_billed_at < exp.card_expires_at)
   AND (
       $3::text IS NULL
       OR ($3::text = 'expiring_soon' AND w.expiry_window IN ('this_month', 'next_60_days'))
@@ -229,6 +241,10 @@ JOIN billing.payment_methods pm
   ON pm.merchant_id = s.merchant_id
  AND pm.id = COALESCE(s.payment_method_id, CASE WHEN s.collection_policy = 'engine' AND s.card_subscription THEN cu.default_payment_method_id END)
 LEFT JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
+LEFT JOIN billing.provider_schedules ps
+  ON ps.merchant_id = s.merchant_id
+ AND ps.psp_id = s.psp_id
+ AND ps.rail_subscription_key = s.rail_subscription_key
 CROSS JOIN LATERAL (
     SELECT (make_date(pm.card_exp_year::int, pm.card_exp_month::int, 1) + interval '1 month') AT TIME ZONE 'UTC' AS card_expires_at
 ) exp
@@ -259,6 +275,15 @@ CROSS JOIN LATERAL (
            terms.raw_hours AS hours
 ) cy
 CROSS JOIN LATERAL (
+    SELECT CASE
+               WHEN cy.months > 0 THEN make_interval(months => cy.months)
+               WHEN cy.hours > 0 THEN make_interval(hours => cy.hours)
+               WHEN ps.interval_months > 0 THEN make_interval(months => ps.interval_months)
+               WHEN ps.interval_days > 0 THEN make_interval(days => ps.interval_days)
+               ELSE interval '1 month'
+           END AS cadence
+) cad
+CROSS JOIN LATERAL (
     SELECT least(round(
         CASE
             WHEN cy.months > 0 THEN terms.cycle_amount / cy.months
@@ -277,7 +302,14 @@ WHERE s.merchant_id = $2::uuid
   AND pm.card_exp_month IS NOT NULL
   AND pm.card_exp_year IS NOT NULL
   AND exp.card_expires_at <= $1::timestamptz + interval '60 days'
-  AND NOT (s.status = 'active' AND s.current_period_starts_at IS NOT NULL AND s.current_period_starts_at >= exp.card_expires_at)
+  AND NOT (
+      s.status = 'active'
+      AND (
+          (s.current_period_starts_at IS NOT NULL AND s.current_period_starts_at >= exp.card_expires_at)
+          OR (COALESCE(s.current_period_ends_at, ps.next_billing_at) IS NOT NULL
+              AND COALESCE(s.current_period_ends_at, ps.next_billing_at) >= exp.card_expires_at + cad.cadence)
+      )
+  )
   AND NOT EXISTS (
       SELECT 1
       FROM billing.payments pay
@@ -316,15 +348,7 @@ WHERE s.merchant_id = $2::uuid
         AND pa.kind <> 'verify'
         AND pa.attempted_at >= exp.card_expires_at
   )
-  AND NOT EXISTS (
-      SELECT 1
-      FROM billing.provider_schedules ps
-      WHERE ps.merchant_id = s.merchant_id
-        AND ps.psp_id = s.psp_id
-        AND ps.rail = s.rail
-        AND ps.rail_subscription_id = s.rail_subscription_id
-        AND ps.last_billed_at >= exp.card_expires_at
-  )
+  AND (ps.last_billed_at IS NULL OR ps.last_billed_at < exp.card_expires_at)
 GROUP BY w.expiry_window, s.status, terms.currency
 ORDER BY w.expiry_window, s.status, terms.currency NULLS LAST
 `

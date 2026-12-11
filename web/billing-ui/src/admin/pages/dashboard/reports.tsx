@@ -61,7 +61,12 @@ import {
 } from "#orba/lib/api/metrics"
 
 import { DataCompletenessBanner } from "./data-completeness-banner"
-import { pspNarrowable } from "./lib"
+import {
+  partialBoundLabel,
+  partialBoundNote,
+  partialExcludedPSPs,
+  pspNarrowable,
+} from "./lib"
 import { ProductPicker } from "./product-picker"
 import { awaitsProducts, productsInView } from "./products"
 import { PSPPicker, type PSPChoice } from "./psp-picker"
@@ -751,9 +756,24 @@ function MonthlyReport({
   const error = renewals.error ?? churn.error
   const activeZone =
     renewals.data?.timezone ?? churn.data?.timezone ?? timeZone ?? "UTC"
+  const partialRenewals = partialExcludedPSPs(renewals.data, psp)
+  const partialChurn = partialExcludedPSPs(churn.data, psp)
+  const partialExcluded =
+    partialRenewals.length > 0 ? partialRenewals : partialChurn
   return (
     <ReportCard
       title="Monthly renewals"
+      badge={
+        partialExcluded.length > 0 ? (
+          <span
+            data-partial-bound="lower_bound"
+            title={partialBoundNote(partialExcluded, "lower_bound")}
+            className="rounded border px-1.5 py-0.5 text-[0.6875rem] font-normal text-muted-foreground"
+          >
+            {partialBoundLabel(partialExcluded, "lower_bound")}
+          </span>
+        ) : null
+      }
       description="Renewals paid (at the first try or after retries) by the month they came due, cancellations and subscriber churn across full calendar months in the accounting timezone; churn is the customers who lost all recurring revenue in the month over those who had some when it began. An in-progress month shows month-to-date figures."
       canDownload={rows.length > 0}
       onDownload={() => {
@@ -811,13 +831,36 @@ function MonthlyReport({
                   <TableCell
                     className="text-right tabular-nums"
                     data-cell="renewals"
+                    title={
+                      partialRenewals.length > 0 && r.renewals !== null
+                        ? partialBoundNote(partialRenewals, "lower_bound")
+                        : undefined
+                    }
                   >
-                    {count(r.renewals)}
+                    {partialRenewals.length > 0 && r.renewals !== null
+                      ? `≥ ${count(r.renewals)}`
+                      : count(r.renewals)}
                   </TableCell>
-                  <TableCell className="text-right tabular-nums">
-                    {count(r.canceled)}
+                  <TableCell
+                    className="text-right tabular-nums"
+                    title={
+                      partialChurn.length > 0 && r.canceled !== null
+                        ? partialBoundNote(partialChurn, "lower_bound")
+                        : undefined
+                    }
+                  >
+                    {partialChurn.length > 0 && r.canceled !== null
+                      ? `≥ ${count(r.canceled)}`
+                      : count(r.canceled)}
                   </TableCell>
-                  <TableCell className="text-right tabular-nums">
+                  <TableCell
+                    className="text-right tabular-nums"
+                    title={
+                      partialChurn.length > 0 && r.churn !== null
+                        ? partialBoundNote(partialChurn, "partial", "ratio")
+                        : undefined
+                    }
+                  >
                     {percent(r.churn)}
                   </TableCell>
                 </TableRow>

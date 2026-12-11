@@ -18,15 +18,6 @@ WHERE (sqlc.narg(after)::uuid IS NULL OR m.id > sqlc.narg(after)::uuid)
         WHERE we.merchant_id = m.id AND we.completed_at < sqlc.arg(webhook_cutoff)::timestamptz
     )
     OR EXISTS (
-        SELECT 1 FROM billing.payment_attempts pa
-        WHERE pa.merchant_id = m.id AND pa.attempted_at < sqlc.arg(attempt_cutoff)::timestamptz
-    )
-    OR EXISTS (
-        SELECT 1 FROM billing.subscription_changes sc
-        WHERE sc.merchant_id = m.id AND sc.occurred_at < sqlc.arg(subscription_change_cutoff)::timestamptz
-          AND sc.kind NOT IN ('terms', 'pending_change')
-    )
-    OR EXISTS (
         SELECT 1 FROM billing.payment_collections pc
         WHERE pc.merchant_id = m.id
           AND pc.status = 'expired' AND pc.collection_type IN ('stripe_checkout', 'solana_pay')
@@ -134,24 +125,6 @@ LIMIT sqlc.arg(merchant_limit)::int;
 
 -- Row retention. Each statement deletes one bounded batch, oldest first, of
 -- one merchant's rows past their period; the cleanup worker loops.
-
--- Tables that refuse ad-hoc deletes take them only from a transaction that
--- named the table here, and only for rows past the period their trigger
--- declares (billing.guard_retention_delete). Their sweeps count the period on
--- the database clock, the one the trigger reads.
--- name: DeclareRetentionSweep :exec
-SELECT set_config('openrails.retention_table', sqlc.arg(table_name)::text, true);
-
--- name: DeleteSubscriptionChangesPastRetention :execrows
-DELETE FROM billing.subscription_changes
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND id IN (
-    SELECT sc.id FROM billing.subscription_changes sc
-    WHERE sc.merchant_id = sqlc.arg(merchant_id)::uuid
-      AND sc.occurred_at < ((now() AT TIME ZONE 'UTC') - make_interval(days => sqlc.arg(retention_days)::int)) AT TIME ZONE 'UTC' AND sc.kind NOT IN ('terms', 'pending_change')
-    ORDER BY sc.occurred_at
-    LIMIT sqlc.arg(row_limit)::int
-);
 
 -- An incident still being seen is kept however long ago it was resolved: a
 -- dismissed one that persists must not come back as new.

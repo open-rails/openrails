@@ -28,6 +28,10 @@ import {
   indexColumns,
   isProductDim,
   moved,
+  partialBoundKind,
+  partialBoundLabel,
+  partialBoundNote,
+  partialExcludedPSPs,
   pivotTimeSeries,
   rowCurrency,
   statChange,
@@ -338,6 +342,7 @@ export function KpiViz({
   spark,
   currency: fallback,
   psp,
+  filters,
   words,
   products,
   registry,
@@ -346,6 +351,7 @@ export function KpiViz({
   spark?: MetricsResult
   currency?: string
   psp?: string
+  filters?: Record<string, string[]> | null
   words?: RangeWords
   products?: ShownProduct[]
   registry: Registry
@@ -406,6 +412,17 @@ export function KpiViz({
     currency,
     units
   )
+  const partialExcluded = partialExcludedPSPs(result, psp)
+  const hasReading = Boolean(row && row[primary.index] !== null && !unmonitored)
+  const boundKind =
+    hasReading && partialExcluded.length > 0
+      ? partialBoundKind(primary.name, primary.unit, filters)
+      : null
+  const displayValue = unmonitored
+    ? "—"
+    : boundKind === "lower_bound"
+      ? `≥ ${value}`
+      : value
   const change = row ? statChange(result, row, primary.index) : null
   const direction = registry.direction(primary.name)
   const reading = row ? Number(row[primary.index] ?? NaN) : NaN
@@ -422,10 +439,19 @@ export function KpiViz({
   return (
     <div className="flex h-full flex-col justify-between gap-1">
       <Headline
-        value={unmonitored ? "—" : value}
+        value={displayValue}
         tone={unmonitored ? undefined : tone}
         more={!lines ? result.rows.length - 1 : 0}
       />
+      {boundKind ? (
+        <span
+          className="truncate text-[0.6875rem] text-muted-foreground"
+          data-partial-bound={boundKind}
+          title={partialBoundNote(partialExcluded, boundKind, primary.unit)}
+        >
+          {partialBoundLabel(partialExcluded, boundKind)}
+        </span>
+      ) : null}
       {change !== null && !unmonitored ? (
         <Change
           change={change}
@@ -521,7 +547,9 @@ export function ForecastViz({
   }
   const value = cell(primary.name)
   const has = (name: string) => idx.measures.some((m) => m.name === name)
-  const isNewSales = primary.name === "expected_new_sales"
+  const isNewSales =
+    primary.name === "expected_new_sales" ||
+    primary.name === "expected_new_sales_count"
   const needs = !row
     ? isNewSales
       ? "Needs new-sales history"

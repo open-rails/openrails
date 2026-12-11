@@ -141,13 +141,16 @@ WHERE n.merchant_id = sqlc.arg(merchant_id)::uuid AND n.psp_id = sqlc.arg(psp_id
 ORDER BY n.created_at LIMIT 1;
 
 -- name: CountPSPImportRecords :many
--- A roster's staged records: what its landing recorded of other kinds (the
--- payment methods a customer record carried) is not one.
-SELECT kind, state, count(*)::int AS records FROM billing.import_records
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND import_id = sqlc.arg(import_id)::uuid
-  AND kind IN ('customer', 'subscription', 'transaction')
-GROUP BY kind, state
-ORDER BY kind, state;
+-- An import's records: a roster pull counts only its staged provider objects
+-- (customer, subscription, transaction), while a book import counts every kind
+-- it recorded (including payment_method, grant and purchase).
+SELECT r.kind, r.state, count(*)::int AS records
+FROM billing.import_records r
+JOIN billing.imports i ON i.merchant_id = r.merchant_id AND i.id = r.import_id
+WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.import_id = sqlc.arg(import_id)::uuid
+  AND (i.kind = 'book' OR r.kind IN ('customer', 'subscription', 'transaction'))
+GROUP BY r.kind, r.state
+ORDER BY r.kind, r.state;
 
 -- name: UpsertPSPImportRecords :exec
 -- A pull stages each provider object by its PSP and ref: a re-pull refreshes
@@ -190,20 +193,25 @@ ORDER BY id
 LIMIT sqlc.arg(row_limit)::int;
 
 -- name: ListPSPImportRecordsPage :many
-SELECT * FROM billing.import_records
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND import_id = sqlc.arg(import_id)::uuid
-  AND kind IN ('customer', 'subscription', 'transaction')
-  AND (sqlc.narg(state)::text IS NULL OR state = sqlc.narg(state)::text)
-  AND (sqlc.narg(kind)::text IS NULL OR kind = sqlc.narg(kind)::text)
-  AND id > sqlc.arg(after_id)::uuid
-ORDER BY id
+SELECT r.*
+FROM billing.import_records r
+JOIN billing.imports i ON i.merchant_id = r.merchant_id AND i.id = r.import_id
+WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.import_id = sqlc.arg(import_id)::uuid
+  AND (i.kind = 'book' OR r.kind IN ('customer', 'subscription', 'transaction'))
+  AND (sqlc.narg(state)::text IS NULL OR r.state = sqlc.narg(state)::text)
+  AND (sqlc.narg(kind)::text IS NULL OR r.kind = sqlc.narg(kind)::text)
+  AND r.id > sqlc.arg(after_id)::uuid
+ORDER BY r.id
 LIMIT sqlc.arg(row_limit)::int;
 
 -- name: ListPSPImportRecordsByIDs :many
-SELECT * FROM billing.import_records
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND import_id = sqlc.arg(import_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[])
-  AND kind IN ('customer', 'subscription', 'transaction')
-ORDER BY id;
+SELECT r.*
+FROM billing.import_records r
+JOIN billing.imports i ON i.merchant_id = r.merchant_id AND i.id = r.import_id
+WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.import_id = sqlc.arg(import_id)::uuid
+  AND r.id = ANY(sqlc.arg(ids)::uuid[])
+  AND (i.kind = 'book' OR r.kind IN ('customer', 'subscription', 'transaction'))
+ORDER BY r.id;
 
 -- name: SetPSPImportRecordLinks :exec
 -- Rules decided these records; landed ones keep their outcome.

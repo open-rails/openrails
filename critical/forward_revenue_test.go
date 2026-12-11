@@ -57,7 +57,7 @@ func pendingChangeKept(t *testing.T) {
 		return n
 	}
 	require.Equal(t, 1, old("pending_change"), "a pending change is permanent")
-	require.Zero(t, old("card_selection"), "a routine change past 25 months is deleted")
+	require.Equal(t, 1, old("card_selection"), "subscription_changes rows are permanent (never pruned)")
 
 	// An hour on: the purchase's MRR lies before the range's end.
 	a.clock.Advance(time.Hour)

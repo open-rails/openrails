@@ -8,6 +8,7 @@ migration 0004_psp_live_posture_proof.up.sql sha256:6f5e1fc61d0a79a4ae1a8f64b083
 migration 0005_backfill_payment_attempts_and_historical_invoices.up.sql sha256:46701a15da0ef1a653a89827d528242efd23eb808b7c16ad2cb8811dede5e810
 migration 0006_backfill_attempt_bins_and_repair_grace.up.sql sha256:99e639be9bfd8d9d3648e7272a7a41b6086244c06909fa00d915f5e610a05345
 migration 0007_remove_local_actions.up.sql sha256:2235e22bce4c197f66ec0afb04fc1797f651d4c001f2dd04db32b89cc42e0779
+migration 0008_update_retention_policy.up.sql sha256:13f803b82efb3f0b85176ff85551302ad149fe9c7e78788f5b49bd546cee7abb
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -3087,7 +3088,6 @@ table billing.subscription_changes
   constraint subscription_changes_to_status_check CHECK ((to_status = ANY (ARRAY['active'::text, 'past_due'::text, 'ended'::text])))
   constraint subscription_changes_to_sub_status_check CHECK ((to_sub_status = ANY (ARRAY['retrying'::text, 'awaiting_method'::text, 'resumed_backlog'::text, 'issuer_deferred'::text, 'user_cancel'::text, 'merchant_cancel'::text, 'dunning_exhausted'::text, 'unpaid_cutoff'::text, 'provider_ended'::text, 'chargeback'::text, 'refund'::text, 'upgrade'::text, 'legacy_unknown'::text])))
   index CREATE INDEX subscription_changes_customer_cancel_idx ON billing.subscription_changes USING btree (occurred_at, merchant_id) WHERE ((kind = 'status'::text) AND (to_status = 'ended'::text) AND (origin = 'user'::text))
-  index CREATE INDEX subscription_changes_occurred_at_idx ON billing.subscription_changes USING btree (merchant_id, occurred_at) WHERE (kind <> ALL (ARRAY['terms'::text, 'pending_change'::text]))
   index CREATE INDEX subscription_changes_pending_change_from_price_id_idx ON billing.subscription_changes USING btree (merchant_id, from_price_id) WHERE (kind = 'pending_change'::text)
   index CREATE INDEX subscription_changes_pending_change_idx ON billing.subscription_changes USING btree (merchant_id, subscription_id, id) WHERE (kind = 'pending_change'::text)
   index CREATE INDEX subscription_changes_pending_change_to_price_id_idx ON billing.subscription_changes USING btree (merchant_id, to_price_id) WHERE (kind = 'pending_change'::text)
@@ -3098,8 +3098,8 @@ table billing.subscription_changes
   index CREATE UNIQUE INDEX subscription_changes_renewal_missed_key ON billing.subscription_changes USING btree (merchant_id, subscription_id, from_current_period_ends_at) WHERE (kind = 'renewal_missed'::text)
   index CREATE INDEX subscription_changes_subscription_id_occurred_at_idx ON billing.subscription_changes USING btree (merchant_id, subscription_id, occurred_at, id)
   index CREATE INDEX subscription_changes_terms_idx ON billing.subscription_changes USING btree (merchant_id, subscription_id, to_due_at) WHERE (kind = 'terms'::text)
-  trigger CREATE TRIGGER immutable_subscription_changes BEFORE UPDATE ON billing.subscription_changes FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact()
-  trigger CREATE TRIGGER retained_subscription_changes BEFORE DELETE ON billing.subscription_changes FOR EACH ROW EXECUTE FUNCTION billing.guard_retention_delete('occurred_at', '761 days')
+  trigger CREATE TRIGGER immutable_subscription_changes BEFORE DELETE OR UPDATE ON billing.subscription_changes FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact()
+  trigger CREATE TRIGGER immutable_subscription_changes_truncate BEFORE TRUNCATE ON billing.subscription_changes FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact()
 
 table billing.subscription_discounts
   column merchant_id uuid NOT NULL
@@ -3892,21 +3892,6 @@ function billing.guard_receivable()
           RAISE EXCEPTION 'receivable facts in % cannot be rewritten', TG_TABLE_NAME USING ERRCODE = '23514';
       END IF;
       RETURN NEW;
-  END;
-  $function$
-
-function billing.guard_retention_delete()
-  CREATE OR REPLACE FUNCTION billing.guard_retention_delete()
-   RETURNS trigger
-   LANGUAGE plpgsql
-   SET search_path TO 'pg_catalog', 'billing', 'pg_temp'
-  AS $function$
-  BEGIN
-      IF current_setting('openrails.retention_table', true) IS NOT DISTINCT FROM TG_TABLE_NAME::text
-         AND (to_jsonb(OLD)->>TG_ARGV[0])::timestamptz < ((now() AT TIME ZONE 'UTC') - TG_ARGV[1]::interval) AT TIME ZONE 'UTC' THEN
-          RETURN OLD;
-      END IF;
-      RAISE EXCEPTION '% rows are deleted only by retention, % after %', TG_TABLE_NAME, TG_ARGV[1], TG_ARGV[0] USING ERRCODE='23514';
   END;
   $function$
 

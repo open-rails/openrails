@@ -15,7 +15,9 @@ type SubscriptionHistory struct {
 
 // SubscriptionHistoryCoverage describes what this reader can establish.
 // Missing history is not evidence that an action never happened. RetentionDays
-// is the pruning policy, not a guarantee of continuous coverage: imports,
+// is the pruning policy in days for subscription changes and payment attempts
+// (0 means permanent, never pruned; finished operational provider writes are
+// pruned after 90 days), not a guarantee of continuous coverage: imports,
 // archival and late observations can leave gaps.
 type SubscriptionHistoryCoverage struct {
 	Sources       []string `json:"sources"`

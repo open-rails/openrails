@@ -96,6 +96,15 @@ func compileMRRRollup(plan *Plan, merchantID uuid.UUID, leaves []*Measure) ([]st
 	if !pspOK {
 		return nil, false, nil
 	}
+	// Per-PSP subscriber counts use customer-level PSP movements on Layer-2 so
+	// multi-subscription customers on one PSP count once, matching compileMRRBase.
+	if byPSP(plan) {
+		for _, l := range leaves {
+			if l.Name == "subscribers" || l.Name == "subscribers_at_period_start" {
+				return nil, false, nil
+			}
+		}
+	}
 
 	edges := snapshotEdges(plan, leaves)
 	if len(edges) == 0 {

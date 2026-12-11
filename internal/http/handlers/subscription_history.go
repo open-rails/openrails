@@ -83,13 +83,17 @@ func GetSubscriptionHistory(r *httprequest.Request) {
 		return
 	}
 	r.SuccessJSON(billing.SubscriptionHistory{
-		Events: events,
-		Coverage: billing.SubscriptionHistoryCoverage{
-			Sources:       []string{"subscription_transition", "payment_attempt", "provider_operation", "subscription_billing_change"},
-			RetentionDays: 761,
-			Gaps:          []string{"unrecorded_older_changes", "unavailable_attribution"},
-		},
+		Events:   events,
+		Coverage: subscriptionHistoryCoverage(),
 	})
+}
+
+func subscriptionHistoryCoverage() billing.SubscriptionHistoryCoverage {
+	return billing.SubscriptionHistoryCoverage{
+		Sources:       []string{"subscription_transition", "payment_attempt", "provider_operation", "subscription_billing_change"},
+		RetentionDays: 0,
+		Gaps:          []string{"unrecorded_older_changes", "unavailable_attribution"},
+	}
 }
 
 func subscriptionHistoryEntry(subscription billing.SubscriptionID, row gen.ListSubscriptionHistoryRow) (billing.SubscriptionHistoryEntry, error) {

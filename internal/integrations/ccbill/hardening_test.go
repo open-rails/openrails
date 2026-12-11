@@ -1,6 +1,7 @@
 package ccbill
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -16,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/retry"
 )
 
 func TestViewSubscriptionStatusDedicatedTimeout(t *testing.T) {
@@ -507,18 +510,131 @@ func TestDataLinkStreamingErrorDetectionAndSafetyCeiling(t *testing.T) {
 
 	t.Run("plain-text error payloads and empty responses", func(t *testing.T) {
 		for _, tc := range []struct {
-			name    string
-			body    string
-			wantErr string
-			wantIs  error
-			wantNil bool
+			name        string
+			body        string
+			wantErr     string
+			wantDetail  string
+			wantIs      error
+			wantNotIs   error
+			wantPaced   bool
+			wantTrans   bool
+			wantNil     bool
 		}{
-			{name: "error prefix", body: "Error: invalid clientAccnum", wantErr: "ccbill api returned an error payload"},
-			{name: "invalid prefix", body: "Invalid request parameters", wantErr: "ccbill api returned an error payload"},
-			{name: "auth failed", body: "Authentication failed for user", wantIs: ErrDataLinkAuth},
-			{name: "access denied", body: "Access denied from IP", wantIs: ErrDataLinkAuth},
-			{name: "invalid username", body: "Invalid username or password", wantIs: ErrDataLinkAuth},
-			{name: "paced 60 min", body: "You have requested data within the last 60 minutes", wantIs: ErrDataLinkPaced},
+			{
+				name:       "error prefix preserves reason",
+				body:       "Error: invalid clientAccnum",
+				wantErr:    "ccbill api returned an error payload",
+				wantDetail: "Error: invalid clientAccnum",
+				wantNotIs:  ErrDataLinkAuth,
+			},
+			{
+				name:       "invalid prefix preserves reason",
+				body:       "Invalid request parameters",
+				wantErr:    "ccbill api returned an error payload",
+				wantDetail: "Invalid request parameters",
+				wantNotIs:  ErrDataLinkAuth,
+			},
+			{
+				name:       "auth failed",
+				body:       "Authentication failed for user",
+				wantIs:     ErrDataLinkAuth,
+				wantDetail: "Authentication failed for user",
+			},
+			{
+				name:       "access denied",
+				body:       "Access denied from IP",
+				wantIs:     ErrDataLinkAuth,
+				wantDetail: "Access denied from IP",
+			},
+			{
+				name:       "invalid username",
+				body:       "Invalid username or password",
+				wantIs:     ErrDataLinkAuth,
+				wantDetail: "Invalid username or password",
+			},
+			{
+				name:       "not authorized",
+				body:       "Error: Account is not authorized for DataLink extract",
+				wantIs:     ErrDataLinkAuth,
+				wantDetail: "Error: Account is not authorized for DataLink extract",
+			},
+			{
+				name:       "ip address not allowed",
+				body:       "Error: IP address 203.0.113.5 is not allowed",
+				wantIs:     ErrDataLinkAuth,
+				wantDetail: "Error: IP address 203.0.113.5 is not allowed",
+			},
+			{
+				name:       "ip whitelist rejection",
+				body:       "Error: Requesting IP is not on the whitelist",
+				wantIs:     ErrDataLinkAuth,
+				wantDetail: "Error: Requesting IP is not on the whitelist",
+			},
+			{
+				name:       "access denied with too many attempts stays auth",
+				body:       "Access denied: too many failed login attempts",
+				wantIs:     ErrDataLinkAuth,
+				wantDetail: "Access denied: too many failed login attempts",
+			},
+			{
+				name:       "paced 60 min",
+				body:       "You have requested data within the last 60 minutes",
+				wantIs:     ErrDataLinkPaced,
+				wantDetail: "You have requested data within the last 60 minutes",
+				wantPaced:  true,
+			},
+			{
+				name:       "paced once per hour",
+				body:       "Error: DataLink extract may only be called once per hour",
+				wantIs:     ErrDataLinkPaced,
+				wantDetail: "Error: DataLink extract may only be called once per hour",
+				wantPaced:  true,
+			},
+			{
+				name:       "paced rate limit",
+				body:       "Error: Rate limit exceeded for this account",
+				wantIs:     ErrDataLinkPaced,
+				wantDetail: "Error: Rate limit exceeded for this account",
+				wantPaced:  true,
+			},
+			{
+				name:       "paced too many requests",
+				body:       "Error: Too many requests, try again later",
+				wantIs:     ErrDataLinkPaced,
+				wantDetail: "Error: Too many requests, try again later",
+				wantPaced:  true,
+			},
+			{
+				name:       "paced daily quota exceeded",
+				body:       "Error: Daily extract quota exceeded",
+				wantIs:     ErrDataLinkPaced,
+				wantDetail: "Error: Daily extract quota exceeded",
+				wantPaced:  true,
+			},
+			{
+				name:       "maintenance is transient without auth error",
+				body:       "Error: DataLink is currently down for scheduled maintenance",
+				wantIs:     retry.ErrUnavailable,
+				wantNotIs:  ErrDataLinkAuth,
+				wantDetail: "Error: DataLink is currently down for scheduled maintenance",
+				wantTrans:  true,
+			},
+			{
+				name:       "temporarily unavailable is transient",
+				body:       "Service temporarily unavailable",
+				wantIs:     retry.ErrUnavailable,
+				wantNotIs:  ErrDataLinkAuth,
+				wantDetail: "Service temporarily unavailable",
+				wantTrans:  true,
+			},
+			{
+				name:       "try again later is transient",
+				body:       "Error: System busy, please try again later",
+				wantIs:     retry.ErrUnavailable,
+				wantNotIs:  ErrDataLinkAuth,
+				wantDetail: "Error: System busy, please try again later",
+				wantTrans:  true,
+			},
 			{name: "empty body", body: "", wantNil: true},
 			{name: "whitespace only", body: "   \r\n  ", wantNil: true},
 			{name: "wrong CSV type", body: `"REBILL","999999","0001","0123","2026-11-28","0425","10.00"`, wantErr: "expected ACTIVEMEMBERS data"},
@@ -540,11 +656,69 @@ func TestDataLinkStreamingErrorDetectionAndSafetyCeiling(t *testing.T) {
 				if tc.wantIs != nil {
 					require.ErrorIs(t, err, tc.wantIs)
 				}
+				if tc.wantNotIs != nil {
+					require.NotErrorIs(t, err, tc.wantNotIs)
+				}
 				if tc.wantErr != "" {
 					require.Contains(t, err.Error(), tc.wantErr)
 				}
+				if tc.wantDetail != "" {
+					require.Contains(t, err.Error(), tc.wantDetail)
+				}
+				if tc.wantPaced {
+					var paced *PacedError
+					require.True(t, errors.As(err, &paced), "expected *PacedError")
+					require.Contains(t, paced.Reason, tc.wantDetail)
+					require.False(t, paced.BackoffUntil().IsZero())
+				}
+				if tc.wantTrans {
+					require.True(t, retry.IsTransient(err), "maintenance/outage payload must be transient")
+				}
 			})
 		}
+	})
+
+	t.Run("logs error_summary and redacts echoed credentials", func(t *testing.T) {
+		var logBuf bytes.Buffer
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, "Error: bad subaccount for password=supersecret999&token=tok_abc123456\nignored footer line")
+		}))
+		t.Cleanup(server.Close)
+
+		c := NewDataLinkClient(slog.New(slog.NewTextHandler(&logBuf, nil)), &billing.CCBillPSP{
+			ClientAccnum:     "999999",
+			Subaccounts:      []string{"0001"},
+			DatalinkUsername: "datalink-err-user",
+			DatalinkPassword: "supersecret999",
+			Environment:      billing.EnvironmentSandbox,
+		})
+		c.BaseURL = server.URL
+		c.Pacing = Pacing{Slots: &memorySlots{next: map[string]time.Time{}}}
+
+		_, err := c.FetchActiveMembers(t.Context())
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "ccbill api returned an error payload:")
+		require.Contains(t, err.Error(), "Error: bad subaccount")
+		require.NotContains(t, err.Error(), "supersecret999")
+		require.NotContains(t, err.Error(), "tok_abc123456")
+		require.NotContains(t, err.Error(), "ignored footer line")
+		require.Contains(t, logBuf.String(), "error_summary=")
+		require.Contains(t, logBuf.String(), "response_length=")
+		require.NotContains(t, logBuf.String(), "supersecret999")
+	})
+
+	t.Run("sanitizeDataLinkError normalizes whitespace, control chars, length, and secrets", func(t *testing.T) {
+		require.Equal(t, "", sanitizeDataLinkError(nil))
+		require.Equal(t, "", sanitizeDataLinkError([]byte("  \r\n\t\x00  ")))
+		require.Equal(t, "Error: IP address 203.0.113.5 is not allowed",
+			sanitizeDataLinkError([]byte("Error:\n\t  IP\x00address   203.0.113.5 is not allowed \r\nsecond detail")))
+		require.Equal(t, "Error: password=[REDACTED]&api_key=[REDACTED] Bearer [REDACTED]",
+			sanitizeDataLinkError([]byte("Error: password=myPass123&api_key=k_987654 Bearer eyJhbGciOiJIUzI1NiJ9")))
+
+		longBody := "Error: " + strings.Repeat("a", 250)
+		capped := sanitizeDataLinkError([]byte(longBody))
+		require.Len(t, []rune(capped), maxDataLinkErrorSummaryRunes)
+		require.True(t, strings.HasSuffix(capped, "..."))
 	})
 
 	t.Run("enforces streaming byte ceiling on active members and exports", func(t *testing.T) {

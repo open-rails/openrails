@@ -1,7 +1,6 @@
 package retention
 
 import (
-	"math"
 	"time"
 )
 
@@ -18,27 +17,24 @@ const (
 	UsageClockSkew = 5 * time.Minute
 )
 
-// Row periods. Where a table refuses ad-hoc deletes, its trigger in the
-// baseline declares the same number of days.
+// Row periods.
 const (
 	// EventLog is the event log's lifetime, independent of readers.
 	EventLog = 90 * Day
-	// SubscriptionChanges keeps a subscription's change log 25 months.
-	SubscriptionChanges = 761 * Day
-	// ProviderWrites keeps a finished outbox intent (OutboxIntentTypes) 25
-	// months.
-	ProviderWrites = 761 * Day
-	// PaymentAttempts keeps payment attempts, and so the renewals they make,
-	// and NMI history months 25 months.
+	// ProviderWrites keeps a finished outbox intent (OutboxIntentTypes) 90
+	// days.
+	ProviderWrites = 90 * Day
+	// PaymentAttempts is retained only for historical provider-backfill callers
+	// outside retention cleanup; billing.payment_attempts rows are permanent
+	// and never pruned.
 	PaymentAttempts = 761 * Day
 	// AbandonedCollections keeps a Stripe page or Solana wallet collection
 	// (AbandonedCollectionTypes) that expired with nothing paid 90 days past
 	// its expiry.
 	AbandonedCollections = 90 * Day
 	// AbandonedCheckouts keeps an expired checkout session with no payment and
-	// no collection 397 days past its expiry: the checkout funnel
-	// compares a month with the same month a year before.
-	AbandonedCheckouts = 397 * Day
+	// no collection 90 days past its expiry.
+	AbandonedCheckouts = 90 * Day
 	// SignalCounts keeps a counted signal's hourly count 90 days: a rule's
 	// baseline reaches back 28.
 	SignalCounts = 90 * Day
@@ -142,18 +138,6 @@ func CardExpiryAt(year, month int) (time.Time, bool) {
 // months) in UTC.
 func ExpiredCardDueAt(anchor time.Time) time.Time {
 	return anchor.UTC().AddDate(0, ExpiredCardRetentionMonths, 0)
-}
-
-// Days is a period as the whole days the sweep statements take.
-func Days(period time.Duration) int32 {
-	days := period / Day
-	if days < 0 {
-		return 0
-	}
-	if days > math.MaxInt32 {
-		return math.MaxInt32
-	}
-	return int32(days)
 }
 
 // AbandonedCollectionTypes are the waiting collections that, expired with

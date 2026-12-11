@@ -86,6 +86,13 @@ import {
 } from "./range"
 import { productNotes, tileInfo, type TileInfo } from "./info"
 import type { Registry } from "./registry"
+import {
+  applyTileToggle,
+  readTileUnitMode,
+  tileToggleSpec,
+  writeTileUnitMode,
+  type TileUnitMode,
+} from "./tile-toggle"
 import { WidgetVizView } from "./widget-viz"
 
 interface TileProps {
@@ -243,7 +250,7 @@ function HeadingTile({ widget, editable = true, onEdit, onDelete }: TileProps) {
 }
 
 function QueryTile({
-  widget,
+  widget: rawWidget,
   view,
   registry,
   psp: toolbarPSP,
@@ -257,6 +264,28 @@ function QueryTile({
 }: TileProps) {
   const { adminQueries } = useAdminServices()
   const canReadConfig = useMerchantConfig()
+
+  const toggleSpec = tileToggleSpec(rawWidget, registry)
+  const [unitModeState, setUnitModeState] = React.useState<{
+    id: string
+    mode: TileUnitMode
+  }>(() => ({ id: rawWidget.id, mode: readTileUnitMode(rawWidget.id) }))
+  const unitMode: TileUnitMode =
+    unitModeState.id === rawWidget.id
+      ? unitModeState.mode
+      : readTileUnitMode(rawWidget.id)
+  const activeUnitMode: TileUnitMode = toggleSpec ? unitMode : "money"
+  const setUnitMode = React.useCallback(
+    (next: TileUnitMode) => {
+      setUnitModeState({ id: rawWidget.id, mode: next })
+      writeTileUnitMode(rawWidget.id, next)
+    },
+    [rawWidget.id]
+  )
+  const widget = React.useMemo(
+    () => applyTileToggle(rawWidget, activeUnitMode),
+    [rawWidget, activeUnitMode]
+  )
 
   // Apply the toolbar PSP filter to widgets whose measures accept psp and
   // neither filter nor group by it.
@@ -317,7 +346,9 @@ function QueryTile({
   const drawn = (q: QueryMetricsParams, paged: boolean) =>
     chart && oneSeries(chart) ? charted(q, paged) : sparkQuery(q, rate)
   const isAtRiskTile =
-    widget.viz === "kpi" && widget.query.measures[0] === "mrr_at_risk"
+    widget.viz === "kpi" &&
+    (widget.query.measures[0] === "mrr_at_risk" ||
+      widget.query.measures[0] === "subscribers_at_risk")
   // State-only risk reasons (card_expiring, delinquent) are point-in-time only;
   // past days read status-only history, which would draw a misleading vertical
   // cliff sparkline on the last day.
@@ -359,9 +390,23 @@ function QueryTile({
   // range and comparison selectors.
   const forecast = widget.viz === "forecast" && !widget.fixed_range
   const collectedKind =
-    widget.query.measures[0] === "expected_new_sales" ? "initial" : "renewal"
+    widget.query.measures[0] === "expected_new_sales" ||
+    widget.query.measures[0] === "expected_new_sales_count"
+      ? "initial"
+      : "renewal"
+  const collectedUnit: "money" | "count" =
+    widget.query.measures[0] === "expected_renewals" ||
+    widget.query.measures[0] === "expected_new_sales_count"
+      ? "count"
+      : "money"
   const collectedQ = forecast
-    ? collectedQuery(view, filteredCurrency(read), collectedKind)
+    ? collectedQuery(
+        view,
+        filteredCurrency(read),
+        collectedKind,
+        undefined,
+        collectedUnit
+      )
     : null
   const collected = useQuery({
     ...adminQueries.widgetMetrics(
@@ -602,12 +647,49 @@ function QueryTile({
               />
             )}
           </div>
-          <Toolbar
-            editable={editable}
-            link={link}
-            onEdit={onEdit}
-            onDelete={onDelete}
-          />
+          <div className="flex shrink-0 items-center gap-1">
+            {toggleSpec && !empty ? (
+              <div
+                role="group"
+                aria-label={`${shownTitle} unit`}
+                data-tile-unit-toggle={rawWidget.id}
+                className="inline-flex shrink-0 items-center rounded-md border bg-muted/40 p-0.5 text-[11px] leading-none"
+              >
+                <button
+                  type="button"
+                  aria-pressed={activeUnitMode === "money"}
+                  onClick={() => setUnitMode("money")}
+                  className={cn(
+                    "cursor-pointer rounded-[4px] px-1.5 py-0.5 font-medium transition-colors",
+                    activeUnitMode === "money"
+                      ? "bg-background text-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground"
+                  )}
+                >
+                  {toggleSpec.moneyLabel}
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={activeUnitMode === "count"}
+                  onClick={() => setUnitMode("count")}
+                  className={cn(
+                    "cursor-pointer rounded-[4px] px-1.5 py-0.5 font-medium transition-colors",
+                    activeUnitMode === "count"
+                      ? "bg-background text-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground"
+                  )}
+                >
+                  {toggleSpec.countLabel}
+                </button>
+              </div>
+            ) : null}
+            <Toolbar
+              editable={editable}
+              link={link}
+              onEdit={onEdit}
+              onDelete={onDelete}
+            />
+          </div>
         </div>
         <div className="min-h-0 flex-1">
           {empty ? (

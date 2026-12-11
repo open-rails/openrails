@@ -775,3 +775,94 @@ func TestBuyersAndCardTestersSupportPSP(t *testing.T) {
 		})
 	}
 }
+
+func TestPerPSPSubscriberChurnUsesCustomerUnit(t *testing.T) {
+	now := time.Date(2026, time.December, 11, 12, 0, 0, 0, time.UTC)
+	pspFilter := "psp_" + uuid.New().String()
+	plan, verr := ValidateAt(&Query{
+		Measures: []string{"subscriber_churn_rate"},
+		Filters:  map[string][]string{"psp": {pspFilter}, "currency": {"USD"}},
+		Range:    &QueryRange{From: "2026-11-01", To: "2026-11-30"},
+	}, now)
+	if verr != nil {
+		t.Fatalf("ValidateAt(subscriber_churn_rate with psp): %v", verr)
+	}
+	stmts, err := compile(plan, uuid.New(), nil, delinquentSet{})
+	if err != nil {
+		t.Fatalf("compile(subscriber_churn_rate with psp): %v", err)
+	}
+	var sawBase, sawSnap bool
+	for _, st := range stmts {
+		switch st.family {
+		case FamMRRBase:
+			sawBase = true
+			if !strings.Contains(st.sql, "(l.customer_id, l.psp_id) AS unit") {
+				t.Errorf("FamMRRBase by PSP must use customer+psp unit, not subscription_id:\n%s", st.sql)
+			}
+			if !strings.Contains(st.sql, "GROUP BY l.merchant_id, l.customer_id, l.currency, l.occurred_at, s.psp_id") {
+				t.Errorf("pspUnitLines must collapse at customer+psp grain:\n%s", st.sql)
+			}
+		case FamMRR:
+			sawSnap = true
+			if !strings.Contains(st.sql, "GROUP BY l.merchant_id, l.customer_id, l.currency, l.occurred_at, s.psp_id") {
+				t.Errorf("FamMRR by PSP must count opening customers per PSP:\n%s", st.sql)
+			}
+		}
+	}
+	if !sawBase || !sawSnap {
+		t.Fatalf("expected both FamMRRBase and FamMRR statements, got base=%v snap=%v", sawBase, sawSnap)
+	}
+}
+
+func TestToggleCountMeasuresCompile(t *testing.T) {
+	now := time.Date(2026, time.December, 11, 12, 0, 0, 0, time.UTC)
+	mid := uuid.New()
+
+	// subscribers_at_risk compiles for both live/now and historical time-series edges.
+	riskPlan, verr := ValidateAt(&Query{
+		Measures: []string{"subscribers_at_risk"},
+		By:       []string{"time"},
+		Grain:    "day",
+		Filters:  map[string][]string{"risk_reason": {"past_due", "card_expiring"}},
+		Range:    &QueryRange{Last: "7d"},
+	}, now)
+	if verr != nil {
+		t.Fatalf("ValidateAt(subscribers_at_risk): %v", verr)
+	}
+	riskStmts, err := compile(riskPlan, mid, nil, delinquentSet{})
+	if err != nil {
+		t.Fatalf("compile(subscribers_at_risk): %v", err)
+	}
+	if len(riskStmts) != 1 || !strings.Contains(riskStmts[0].sql, "COUNT(DISTINCT x.customer_id)::bigint AS m_subscribers_at_risk") ||
+		!strings.Contains(riskStmts[0].sql, "COUNT(c.customer_id)::bigint AS m_subscribers_at_risk") {
+		t.Errorf("subscribers_at_risk must count distinct customers on both past and now edges:\n%s", riskStmts[0].sql)
+	}
+
+	// expected_renewals compiles cleanly on FamForecast.
+	renPlan, verr := ValidateAt(&Query{
+		Measures: []string{"expected_renewals"},
+		Range:    &QueryRange{Next: "30d"},
+	}, now)
+	if verr != nil {
+		t.Fatalf("ValidateAt(expected_renewals): %v", verr)
+	}
+	renSt, err := compileFlow(renPlan, mid, FamForecast, families[FamForecast], []*Measure{measureByName["expected_renewals"]})
+	if err != nil {
+		t.Fatalf("compileFlow(expected_renewals): %v", err)
+	}
+	if !strings.Contains(renSt.sql, "si.is_primary") || !strings.Contains(renSt.sql, "m_expected_renewals") {
+		t.Errorf("expected_renewals SQL missing expected projection:\n%s", renSt.sql)
+	}
+
+	// expected_new_sales_count validates cleanly for forward ranges.
+	nsPlan, verr := ValidateAt(&Query{
+		Measures: []string{"expected_new_sales_count"},
+		Range:    &QueryRange{Next: "30d"},
+	}, now)
+	if verr != nil {
+		t.Fatalf("ValidateAt(expected_new_sales_count): %v", verr)
+	}
+	if len(nsPlan.Measures) != 1 || nsPlan.Measures[0].Unit != "count" {
+		t.Fatalf("expected_new_sales_count unexpected plan: %+v", nsPlan.Measures)
+	}
+}

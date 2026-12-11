@@ -322,9 +322,10 @@ type ProductAccessFilter struct {
 	LiveOnly  bool
 }
 
-// ListProductAccessPage returns one page of windows, newest first: those live
-// now when f.LiveOnly, else every window that was not removed. more: another
-// page follows.
+// ListProductAccessPage returns one page of windows, active first, then
+// scheduled, then expired or revoked (newest first within each group): those
+// live now when f.LiveOnly, else every window that was not removed. more:
+// another page follows.
 func (s *EntitlementService) ListProductAccessPage(ctx context.Context, f ProductAccessFilter, after *uuid.UUID, limit int) ([]gen.ListProductAccessPageRow, bool, error) {
 	if limit < 1 || limit > 500 {
 		return nil, false, errors.New("limit must be between 1 and 500")

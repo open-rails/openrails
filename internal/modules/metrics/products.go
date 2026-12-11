@@ -229,10 +229,10 @@ func lineSource(plan *Plan, b *binder, merchant string, hi any) snapshotSource {
 }
 
 // pspUnitLines collapses item-level mrr_ln rows into one row per
-// (subscription, [product], currency, movement_id, occurred_at), carrying the
-// subscription's PSP, exact running mrr_before, and unit-scoped
-// subscriber_delta (+1 on entry, -1 on exit within the subscription or
-// subscription-product unit).
+// (customer, [product], currency, psp, occurred_at), carrying the customer's
+// running mrr_before on that PSP and customer-scoped subscriber_delta (+1 when
+// the customer gains recurring revenue from none on that PSP, -1 when they lose
+// all recurring revenue on that PSP).
 func pspUnitLines(sc productScope, merchant, hi, asOf string) string {
 	key, products, in := sc.keyCol("l"), "", sc.in("l")
 	if sc.by == "product_group" || sc.groups != "" {
@@ -242,28 +242,30 @@ func pspUnitLines(sc productScope, merchant, hi, asOf string) string {
 			key = ", " + group + " AS product"
 		}
 	}
-	unit := "g.subscription_id" + sc.unit("g")
-	return `SELECT x.merchant_id, x.id, x.subscription_id, x.movement_id, x.currency` + sc.unit("x") + `, x.occurred_at,
+	unit := "g.customer_id" + sc.unit("g")
+	return `SELECT x.merchant_id, x.id, x.customer_id, x.movement_id, x.currency` + sc.unit("x") + `, x.occurred_at,
        x.delta, x.mrr_before,
        ((x.mrr_before + x.delta) > 0)::int - (x.mrr_before > 0)::int AS subscriber_delta,
        x.cause, x.psp_id
   FROM (
     SELECT g.*,
-           COALESCE(sum(g.delta) OVER (PARTITION BY ` + unit + `, g.currency ORDER BY g.occurred_at, g.id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0)::bigint AS mrr_before
+           COALESCE(sum(g.delta) OVER (PARTITION BY ` + unit + `, g.currency, g.psp_id ORDER BY g.occurred_at, g.id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0)::bigint AS mrr_before
     FROM (
       SELECT l.merchant_id,
-             COALESCE(l.movement_id, (array_agg(l.id ORDER BY l.id))[1]) AS id,
-             l.subscription_id, l.movement_id, l.currency` + sc.unit("l") + `, l.occurred_at,
+             COALESCE((array_agg(l.movement_id ORDER BY l.movement_id) FILTER (WHERE l.movement_id IS NOT NULL))[1], (array_agg(l.id ORDER BY l.id))[1]) AS id,
+             l.customer_id,
+             (array_agg(l.movement_id ORDER BY l.movement_id) FILTER (WHERE l.movement_id IS NOT NULL))[1] AS movement_id,
+             l.currency` + sc.unit("l") + `, l.occurred_at,
              sum(l.delta)::bigint AS delta,
-             (array_agg(l.cause ORDER BY l.cause = 'upgrade' DESC, abs(l.delta) DESC, l.subscription_item_id))[1] AS cause,
+             (array_agg(l.cause ORDER BY l.cause = 'upgrade' DESC, abs(l.delta) DESC, l.subscription_id, l.subscription_item_id))[1] AS cause,
              s.psp_id
       FROM (
-        SELECT l.merchant_id, l.id, l.subscription_id, l.subscription_item_id, l.movement_id, l.currency, l.occurred_at, l.delta, l.cause` + key + `
+        SELECT l.merchant_id, l.id, l.subscription_id, l.subscription_item_id, l.customer_id, l.movement_id, l.currency, l.occurred_at, l.delta, l.cause` + key + `
         FROM mrr_ln l` + products + `
         WHERE l.merchant_id = ` + merchant + ` AND l.occurred_at < ` + hi + ` AND l.occurred_at <= ` + asOf + in + `
       ) l
       JOIN billing.subscriptions s ON s.merchant_id = l.merchant_id AND s.id = l.subscription_id
-      GROUP BY l.merchant_id, l.subscription_id, l.movement_id, l.currency` + sc.unit("l") + `, l.occurred_at, s.psp_id
+      GROUP BY l.merchant_id, l.customer_id, l.currency` + sc.unit("l") + `, l.occurred_at, s.psp_id
       HAVING sum(l.delta) <> 0
     ) g
   ) x`

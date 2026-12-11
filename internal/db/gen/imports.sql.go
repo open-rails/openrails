@@ -64,11 +64,13 @@ func (q *Queries) CountLiveLinkedSubscriptionsForPSP(ctx context.Context, arg Co
 }
 
 const countPSPImportRecords = `-- name: CountPSPImportRecords :many
-SELECT kind, state, count(*)::int AS records FROM billing.import_records
-WHERE merchant_id = $1::uuid AND import_id = $2::uuid
-  AND kind IN ('customer', 'subscription', 'transaction')
-GROUP BY kind, state
-ORDER BY kind, state
+SELECT r.kind, r.state, count(*)::int AS records
+FROM billing.import_records r
+JOIN billing.imports i ON i.merchant_id = r.merchant_id AND i.id = r.import_id
+WHERE r.merchant_id = $1::uuid AND r.import_id = $2::uuid
+  AND (i.kind = 'book' OR r.kind IN ('customer', 'subscription', 'transaction'))
+GROUP BY r.kind, r.state
+ORDER BY r.kind, r.state
 `
 
 type CountPSPImportRecordsParams struct {
@@ -82,8 +84,9 @@ type CountPSPImportRecordsRow struct {
 	Records int32
 }
 
-// A roster's staged records: what its landing recorded of other kinds (the
-// payment methods a customer record carried) is not one.
+// An import's records: a roster pull counts only its staged provider objects
+// (customer, subscription, transaction), while a book import counts every kind
+// it recorded (including payment_method, grant and purchase).
 func (q *Queries) CountPSPImportRecords(ctx context.Context, arg CountPSPImportRecordsParams) ([]CountPSPImportRecordsRow, error) {
 	rows, err := q.db.Query(ctx, countPSPImportRecords, arg.MerchantID, arg.ImportID)
 	if err != nil {
@@ -545,10 +548,13 @@ func (q *Queries) ListPSPImportLinkedPlans(ctx context.Context, arg ListPSPImpor
 }
 
 const listPSPImportRecordsByIDs = `-- name: ListPSPImportRecordsByIDs :many
-SELECT merchant_id, id, import_id, kind, source_id, psp_id, provider_ref, customer_id, object_id, state, reason, customer_ref, subscription_ref, occurred_at, facts, data, linked_via, manual_customer_id, manual_price_id, pending_end, applied_as_of, created_at, updated_at FROM billing.import_records
-WHERE merchant_id = $1::uuid AND import_id = $2::uuid AND id = ANY($3::uuid[])
-  AND kind IN ('customer', 'subscription', 'transaction')
-ORDER BY id
+SELECT r.merchant_id, r.id, r.import_id, r.kind, r.source_id, r.psp_id, r.provider_ref, r.customer_id, r.object_id, r.state, r.reason, r.customer_ref, r.subscription_ref, r.occurred_at, r.facts, r.data, r.linked_via, r.manual_customer_id, r.manual_price_id, r.pending_end, r.applied_as_of, r.created_at, r.updated_at
+FROM billing.import_records r
+JOIN billing.imports i ON i.merchant_id = r.merchant_id AND i.id = r.import_id
+WHERE r.merchant_id = $1::uuid AND r.import_id = $2::uuid
+  AND r.id = ANY($3::uuid[])
+  AND (i.kind = 'book' OR r.kind IN ('customer', 'subscription', 'transaction'))
+ORDER BY r.id
 `
 
 type ListPSPImportRecordsByIDsParams struct {
@@ -669,13 +675,15 @@ func (q *Queries) ListPSPImportRecordsByKind(ctx context.Context, arg ListPSPImp
 }
 
 const listPSPImportRecordsPage = `-- name: ListPSPImportRecordsPage :many
-SELECT merchant_id, id, import_id, kind, source_id, psp_id, provider_ref, customer_id, object_id, state, reason, customer_ref, subscription_ref, occurred_at, facts, data, linked_via, manual_customer_id, manual_price_id, pending_end, applied_as_of, created_at, updated_at FROM billing.import_records
-WHERE merchant_id = $1::uuid AND import_id = $2::uuid
-  AND kind IN ('customer', 'subscription', 'transaction')
-  AND ($3::text IS NULL OR state = $3::text)
-  AND ($4::text IS NULL OR kind = $4::text)
-  AND id > $5::uuid
-ORDER BY id
+SELECT r.merchant_id, r.id, r.import_id, r.kind, r.source_id, r.psp_id, r.provider_ref, r.customer_id, r.object_id, r.state, r.reason, r.customer_ref, r.subscription_ref, r.occurred_at, r.facts, r.data, r.linked_via, r.manual_customer_id, r.manual_price_id, r.pending_end, r.applied_as_of, r.created_at, r.updated_at
+FROM billing.import_records r
+JOIN billing.imports i ON i.merchant_id = r.merchant_id AND i.id = r.import_id
+WHERE r.merchant_id = $1::uuid AND r.import_id = $2::uuid
+  AND (i.kind = 'book' OR r.kind IN ('customer', 'subscription', 'transaction'))
+  AND ($3::text IS NULL OR r.state = $3::text)
+  AND ($4::text IS NULL OR r.kind = $4::text)
+  AND r.id > $5::uuid
+ORDER BY r.id
 LIMIT $6::int
 `
 

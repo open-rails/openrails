@@ -84,15 +84,18 @@ const (
 	PSPImportRosterImplausible PSPImportErrorCode = "pull_roster_implausible"
 )
 
-// PSPImportRecordKind is what a staged provider object is.
+// PSPImportRecordKind is what an import record represents.
 type PSPImportRecordKind string
 
 const (
 	// PSPImportCustomer is a provider customer (an NMI vault, a Stripe
 	// customer) with its saved cards.
-	PSPImportCustomer     PSPImportRecordKind = "customer"
-	PSPImportSubscription PSPImportRecordKind = "subscription"
-	PSPImportTransaction  PSPImportRecordKind = "transaction"
+	PSPImportCustomer      PSPImportRecordKind = "customer"
+	PSPImportSubscription  PSPImportRecordKind = "subscription"
+	PSPImportTransaction   PSPImportRecordKind = "transaction"
+	PSPImportPaymentMethod PSPImportRecordKind = "payment_method"
+	PSPImportGrant         PSPImportRecordKind = "grant"
+	PSPImportPurchase      PSPImportRecordKind = "purchase"
 )
 
 // PSPImportRecordStatus is how far a staged object got.

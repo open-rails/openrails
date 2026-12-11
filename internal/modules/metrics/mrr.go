@@ -175,9 +175,10 @@ func compileMRR(plan *Plan, merchantID uuid.UUID, leaves []*Measure) ([]stmt, er
 // base's unless its customer gained MRR from none earlier in the period. A
 // period is a bucket, or the range without time; the read starts at the
 // first bucket's start so a gain there is seen. By PSP the base is each
-// PSP's subscriptions, from the lines: a line is the base's unless its
-// subscription gained MRR from none earlier in the period, and a loss is
-// churn unless its movement replaced it (on any PSP).
+// PSP's customers, from the lines: a movement is the base's unless its
+// customer gained MRR from none on that PSP earlier in the period, and a loss
+// is churn only when the customer's MRR on that PSP drops to zero and its
+// movement did not replace it on another PSP.
 func compileMRRBase(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, error) {
 	b := &binder{}
 	m := b.arg(merchantID)
@@ -188,17 +189,17 @@ func compileMRRBase(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, 
 		if byProducts(plan) {
 			sc = bindProducts(plan, b)
 		}
-		a, unit, gain = "l", "l.subscription_id", "l.subscriber_delta = 1"
+		a, unit, gain = "l", "(l.customer_id, l.psp_id)", "l.subscriber_delta = 1"
 		cols = `l.currency, CASE WHEN l.cause = 'prune' THEN 'correction'
-           WHEN l.subscriber_delta = -1 AND l.movement_id IS NOT NULL
-            AND NOT bool_or(l.subscriber_delta = 1) OVER (PARTITION BY l.movement_id) THEN 'churn'
+           WHEN l.subscriber_delta = -1
+            AND NOT (l.movement_id IS NOT NULL AND bool_or(l.subscriber_delta = 1) OVER (PARTITION BY l.movement_id)) THEN 'churn'
            WHEN l.mrr_before > 0 AND l.delta > 0 THEN 'expansion'
            WHEN l.mrr_before > 0 AND l.delta < 0 THEN 'contraction' END AS kind,
          l.delta, l.subscriber_delta AS logo_delta, l.cause IN ('canceled', 'merchant_canceled') AS voluntary, l.cause,
          'psp_' || l.psp_id::text AS psp, `
 		source = "(" + pspUnitLines(sc, m, b.arg(plan.To), b.arg(plan.AsOf)) + ") l"
 		if sc.by != "" {
-			unit = "(l.subscription_id, l.product)"
+			unit = "(l.customer_id, l.psp_id, l.product)"
 			cols += "l.product, "
 		}
 	} else if byProducts(plan) {
@@ -647,14 +648,25 @@ FROM g CROSS JOIN ` + bases + ` b(basis)`
 // riskCols are the columns of at-risk MRR's rows read now, by dimension.
 var riskCols = map[string]string{"currency": "x.currency", "risk_reason": "x.reason", "product_id": "x.product_id", "product_group": "x.product_group"}
 
-// compileRisk is at-risk MRR at each edge: before the as-of instant, the
-// episodes open there (reason any counts a subscription once); from it on,
-// what state says now. Grouped by risk_reason, each reason apart; filtered
-// to reasons, each subscription once among them (its status reasons are
-// exclusive, and card_expiring and delinquent are read now only).
+// compileRisk is at-risk MRR and at-risk subscribers at each edge: before the
+// as-of instant, the episodes open there (reason any counts a subscription
+// once); from it on, what state says now. Grouped by risk_reason, each reason
+// apart; filtered to reasons, each subscription/customer once among them (its
+// status reasons are exclusive, and card_expiring and delinquent are read now
+// only).
 func compileRisk(plan *Plan, merchantID uuid.UUID, leaves []*Measure, del delinquentSet) (stmt, error) {
-	if len(leaves) != 1 || leaves[0].Name != "mrr_at_risk" {
-		return stmt{}, fmt.Errorf("metrics: risk compiles mrr_at_risk alone (registry bug)")
+	if len(leaves) == 0 {
+		return stmt{}, fmt.Errorf("metrics: risk has no leaves (registry bug)")
+	}
+	hasSubs := false
+	for _, l := range leaves {
+		switch l.Name {
+		case "mrr_at_risk":
+		case "subscribers_at_risk":
+			hasSubs = true
+		default:
+			return stmt{}, fmt.Errorf("metrics: risk has no leaf %s (registry bug)", l.Name)
+		}
 	}
 	byReason := slices.Contains(plan.Dims, "risk_reason") || plan.Filters["risk_reason"] != nil
 	var past, now []time.Time
@@ -674,22 +686,32 @@ func compileRisk(plan *Plan, merchantID uuid.UUID, leaves []*Measure, del delinq
 			reason = "e.reason <> 'any'"
 		}
 		last := b.arg(past[len(past)-1])
-		src := snapshotSource{
-			from: `(SELECT e.merchant_id, e.subscription_id, e.currency, e.product_id, e.reason, e.at, e.amount FROM mrr_rk e
-    WHERE e.merchant_id = ` + m + ` AND e.at < ` + last + ` AND ` + reason + `) x`,
-			merchant: "x.merchant_id", at: "x.at",
-			dims: map[string]string{"currency": "x.currency", "risk_reason": "x.reason", "product_id": "'prod_' || x.product_id::text", "product_group": productGroupKey("x")},
+		pastDims := map[string]string{"currency": "x.currency", "risk_reason": "x.reason", "product_id": "'prod_' || x.product_id::text", "product_group": productGroupKey("x")}
+		fromSub := `(SELECT e.merchant_id, e.subscription_id, e.customer_id, e.currency, e.product_id, e.reason, e.at, e.amount FROM mrr_rk e
+    WHERE e.merchant_id = ` + m + ` AND e.at < ` + last + ` AND ` + reason + `) x`
+		if !hasSubs {
+			src := snapshotSource{
+				from:     fromSub,
+				merchant: "x.merchant_id", at: "x.at",
+				dims: pastDims,
+			}
+			sql, err := snapshotSQL(plan, b, m, src, leaves, func(l *Measure) string { return l.Expr }, past)
+			if err != nil {
+				return stmt{}, err
+			}
+			parts = append(parts, sql)
+		} else {
+			sql, err := compileRiskPastWithSubscribers(plan, b, m, fromSub, pastDims, leaves, past)
+			if err != nil {
+				return stmt{}, err
+			}
+			parts = append(parts, sql)
 		}
-		sql, err := snapshotSQL(plan, b, m, src, leaves, func(l *Measure) string { return l.Expr }, past)
-		if err != nil {
-			return stmt{}, err
-		}
-		parts = append(parts, sql)
 	}
 	if len(now) > 0 {
 		risk := mrrhistory.RiskNowSQL("mrr_now_items", b.arg(del.customers), b.arg(del.currencies), b.arg(del.since))
 		grouped := slices.Contains(plan.Dims, "risk_reason")
-		cols, product := "r.currency", ""
+		cols, product := "r.customer_id, r.currency", ""
 		if byProducts(plan) {
 			cols += ", 'prod_' || r.product_id::text AS product_id, " + productGroupKey("r") + " AS product_group"
 		}
@@ -713,7 +735,14 @@ func compileRisk(plan *Plan, merchantID uuid.UUID, leaves []*Measure, del delinq
 			col := riskCols[d]
 			where = append(where, col+" = ANY("+b.arg(plan.Filters[d])+")")
 		}
-		sel = append(sel, "COALESCE(sum(x.amount), 0)::bigint AS m_mrr_at_risk")
+		for _, l := range leaves {
+			switch l.Name {
+			case "mrr_at_risk":
+				sel = append(sel, "COALESCE(sum(x.amount), 0)::bigint AS m_mrr_at_risk")
+			case "subscribers_at_risk":
+				sel = append(sel, "COUNT(DISTINCT x.customer_id)::bigint AS m_subscribers_at_risk")
+			}
+		}
 		on := "true"
 		if len(where) > 0 {
 			on = strings.Join(where, " AND ")
@@ -735,4 +764,70 @@ func compileRisk(plan *Plan, merchantID uuid.UUID, leaves []*Measure, del delinq
 		sql = "(" + strings.Join(parts, ")\nUNION ALL\n(") + ")"
 	}
 	return stmt{family: FamRisk, sql: sql, args: b.args, leaves: leaves, hasTime: true, snapshot: true}, nil
+}
+
+// compileRiskPastWithSubscribers evaluates past risk edges at customer grain so
+// subscribers_at_risk counts distinct customers with net positive at-risk MRR
+// at each edge (and mrr_at_risk sums their MRR when requested alongside it).
+func compileRiskPastWithSubscribers(plan *Plan, b *binder, merchant, fromSub string, dims map[string]string, leaves []*Measure, edges []time.Time) (string, error) {
+	e := b.arg(edges)
+	where := []string{"x.merchant_id = " + merchant, "x.at < " + b.arg(edges[len(edges)-1]), "x.at <= " + b.arg(plan.AsOf)}
+	for _, d := range sortedFilterDims(plan.Filters) {
+		expr, ok := dims[d]
+		if !ok {
+			return "", fmt.Errorf("metrics: risk lacks filter dimension %s (registry bug)", d)
+		}
+		where = append(where, expr+" = ANY("+b.arg(plan.Filters[d])+")")
+	}
+	gsel := []string{"x.customer_id"}
+	gby := []string{"1"}
+	csel := []string{"e.edge", "g.customer_id"}
+	cby := []string{"1", "2"}
+	var dsel, cOn, osel, oby []string
+	cOn = append(cOn, "c.edge = e.edge")
+	for _, d := range plan.Dims {
+		expr, ok := dims[d]
+		if !ok {
+			return "", fmt.Errorf("metrics: risk lacks dimension %s (registry bug)", d)
+		}
+		n := len(dsel)
+		col := fmt.Sprintf("d%d", n)
+		gsel = append(gsel, fmt.Sprintf("%s AS %s", expr, col))
+		gby = append(gby, fmt.Sprint(len(gsel)))
+		csel = append(csel, "g."+col)
+		cby = append(cby, fmt.Sprint(len(csel)))
+		dsel = append(dsel, col)
+		cOn = append(cOn, fmt.Sprintf("c.%s = d.%s", col, col))
+		osel = append(osel, fmt.Sprintf("d.%s AS dim_%s", col, d))
+		oby = append(oby, "d."+col)
+	}
+	gsel = append(gsel, "width_bucket(x.at, "+e+"::timestamptz[]) AS k")
+	gby = append(gby, fmt.Sprint(len(gsel)))
+	gsel = append(gsel, "sum(x.amount) AS amt")
+	csel = append(csel, "sum(g.amt) AS mrr")
+	for _, l := range leaves {
+		switch l.Name {
+		case "mrr_at_risk":
+			osel = append(osel, "COALESCE(sum(c.mrr), 0)::bigint AS m_mrr_at_risk")
+		case "subscribers_at_risk":
+			osel = append(osel, "COUNT(c.customer_id)::bigint AS m_subscribers_at_risk")
+		}
+	}
+	d := "(SELECT 1 AS one) d"
+	if len(dsel) > 0 {
+		d = "(SELECT DISTINCT " + strings.Join(dsel, ", ") + " FROM g) d"
+	}
+	return "WITH g AS (\n  SELECT " + strings.Join(gsel, ", ") +
+		"\n  FROM " + fromSub +
+		"\n  WHERE " + strings.Join(where, " AND ") +
+		"\n  GROUP BY " + strings.Join(gby, ", ") +
+		"\n), c AS (\n  SELECT " + strings.Join(csel, ", ") +
+		"\n  FROM unnest(" + e + "::timestamptz[]) WITH ORDINALITY AS e(edge, k)" +
+		"\n  JOIN g ON g.k < e.k" +
+		"\n  GROUP BY " + strings.Join(cby, ", ") +
+		"\n  HAVING sum(g.amt) > 0\n)" +
+		"\nSELECT " + strings.Join(append([]string{"e.edge AS bucket"}, osel...), ", ") +
+		"\nFROM unnest(" + e + "::timestamptz[]) AS e(edge)\nCROSS JOIN " + d +
+		"\nLEFT JOIN c ON " + strings.Join(cOn, " AND ") +
+		"\nGROUP BY " + strings.Join(append([]string{"e.edge"}, oby...), ", "), nil
 }

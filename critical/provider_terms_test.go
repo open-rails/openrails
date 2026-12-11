@@ -112,8 +112,8 @@ func TestProviderTermVersions(t *testing.T) {
 
 		runRegistered(t, fleet, "openrails.cleanup_expired_data", 1)
 		require.Equal(t, 1, c.count(t, "subscription_changes", "subscription_id = $2 AND kind = 'terms'", id), "a terms change is permanent")
-		require.Zero(t, c.count(t, "subscription_changes", "subscription_id = $2 AND kind <> 'terms' AND occurred_at < now() - interval '761 days'", id),
-			"every other change past 25 months is deleted")
+		require.Equal(t, 1, c.count(t, "subscription_changes", "subscription_id = $2 AND kind <> 'terms' AND occurred_at < now() - interval '761 days'", id),
+			"subscription_changes rows are permanent (never pruned)")
 
 		// A read restates its history: its old period at the terms in force then.
 		_, err = invoke[*billing.ProviderReadRequest](t.Context(), c.a.alpha, "CreateProviderRead", billing.CreateProviderReadParams{PSP: readOf(t, c, "nmi").PSP.ID, Subscriptions: []billing.SubscriptionID{sub.ID}})

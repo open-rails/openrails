@@ -3,20 +3,19 @@
 // Each table's comment in the
 // baseline states its class (tables.go lists them):
 //   - permanent: wallet transactions (owed usage included), wallet grants,
-//     payments, invoices (usage invoices included), receipts, operation
+//     payments, payment_attempts, subscription_changes, invoices (usage
+//     invoices included), receipts, operation
 //     authorizations, refusals, running charges,
 //     maintenance runs, allowance and catalog grant revisions; also a collection that reached a provider, and a cost
 //     observation while its operation is open;
 //   - rows: deleted by the hourly cleanup;
 //   - state: one row per thing that exists.
 //
-// Row periods: subscription_changes (but terms and pending changes) and payment_attempts 25 months;
-// instruction-only
-// actions 25 months after they last changed, and Stripe page or
-// Solana wallet collections that expired with nothing paid 90 days past
-// expiry (the rest are permanent); resolved incidents 12 months, a kept provider
-// fact's body in an orphan item 540 days past its last sighting; expired
-// checkout sessions with no collection 397 days;
+// Row periods: instruction-only actions 90 days after they last changed, and
+// Stripe page or Solana wallet collections that expired with nothing paid 90
+// days past expiry (the rest are permanent); resolved incidents 12 months, a
+// kept provider fact's body in an orphan item 540 days past its last sighting;
+// expired checkout sessions with no collection 90 days;
 // draft checkout sessions 30 days idle;
 // the event log 90 days; webhook_events
 // 90 days after completion; idempotency_keys at expiry; allowance_log 90 days;
@@ -35,9 +34,9 @@
 // The usage delivery payload is state and is deleted after acknowledgment.
 //
 // The cleanup job (openrails.cleanup_expired_data) deletes 1,000 rows per
-// statement and at most 50,000 per merchant per pass. subscription_changes refuses other
-// deletes (billing.guard_retention_delete, keyed on the
-// openrails.retention_table setting).
+// statement and at most 50,000 per merchant per pass. subscription_changes is
+// append-only and refuses updates, deletes, and truncates
+// (immutable_subscription_changes).
 //
 // Vault card credential retention (PCI DSS v4 3.2.1): dead stored card
 // credentials are erased from their vault by the hourly openrails.card_retention

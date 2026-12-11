@@ -216,7 +216,7 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         ],
         queryFn: ({ signal }) =>
           listSubscriptions(
-            { customer_id: id },
+            { customer_id: id, sort: "started_at" },
             limit,
             cursor || undefined,
             signal

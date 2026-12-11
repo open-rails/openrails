@@ -55,10 +55,6 @@ type CleanupConfig struct {
 	// WebhookEventRetention is how long completed webhook dedup marks
 	// (webhook_events) are kept. Default: 90 days.
 	WebhookEventRetention time.Duration
-
-	// PaymentAttemptRetention is how long payment attempts, rebill cycles and
-	// NMI history months are kept. Default: 25 months.
-	PaymentAttemptRetention time.Duration
 }
 
 // clampInt32 narrows a small positive row/batch budget to sqlc's int32
@@ -78,14 +74,11 @@ func clampInt32(v int) int32 {
 func DefaultCleanupConfig() CleanupConfig {
 	return CleanupConfig{
 		WebhookEventRetention: webhooks.WebhookEventRetention,
-
-		PaymentAttemptRetention: retention.PaymentAttempts,
 	}
 }
 
 func (c CleanupConfig) validate() error {
-	if c.WebhookEventRetention <= 0 ||
-		c.PaymentAttemptRetention <= 0 {
+	if c.WebhookEventRetention <= 0 {
 		return fmt.Errorf("cleanup worker config requires positive retentions (wire DefaultCleanupConfig()): %+v", c)
 	}
 	return nil
@@ -127,8 +120,6 @@ type CleanupResult struct {
 	IdempotencyKeys          int64
 	CustomerSessions         int64
 	WebhookEvents            int64
-	PaymentAttempts          int64
-	SubscriptionChanges      int64
 	AbandonedCollections     int64
 	AbandonedCheckouts       int64
 	AllowanceLog             int64
@@ -196,8 +187,6 @@ func (w CleanupExpiredDataWorker) sweep(ctx context.Context, after *uuid.UUID) (
 		return directory.ListRetentionWorkMerchants(ctx, gen.ListRetentionWorkMerchantsParams{
 			EventLogCutoff:            now.Add(-retention.EventLog),
 			WebhookCutoff:             now.Add(-config.WebhookEventRetention),
-			AttemptCutoff:             now.Add(-config.PaymentAttemptRetention),
-			SubscriptionChangeCutoff:  now.Add(-retention.SubscriptionChanges),
 			AbandonedCollectionCutoff: now.Add(-retention.AbandonedCollections),
 			AbandonedCheckoutCutoff:   now.Add(-retention.AbandonedCheckouts),
 			SignalCutoff:              now.Add(-retention.SignalCounts),
@@ -243,7 +232,7 @@ func (w CleanupExpiredDataWorker) sweep(ctx context.Context, after *uuid.UUID) (
 	if result == (CleanupResult{}) && cleanupErr == nil && next == nil {
 		level = slog.LevelDebug
 	}
-	logx.EmitMetricAt(ctx, w.Log, level, logx.MetricRetentionSweep, []any{"worker", KindCleanupExpiredData, "merchants_with_work", len(merchantIDs), "merchants_budget_capped", result.MerchantsBudgetCapped, "continued", after != nil, "more_work_queued", next != nil, "duration_ms", clock.Now().Sub(started).Milliseconds(), "checkout_drafts", result.CheckoutDrafts, "idempotency_keys", result.IdempotencyKeys, "customer_sessions", result.CustomerSessions, "event_log", result.EventLog, "webhook_events", result.WebhookEvents, "payment_attempts", result.PaymentAttempts, "subscription_changes", result.SubscriptionChanges, "abandoned_collections", result.AbandonedCollections, "abandoned_checkouts", result.AbandonedCheckouts, "allowance_log", result.AllowanceLog, "usage_streams", result.UsageStreams, "usage_totals", result.UsageTotals, "usage_rating_failures", result.UsageRatingFailures, "usage_backfill_jobs", result.UsageBackfillJobs, "expired_customer_discounts", result.ExpiredCustomerDiscounts, "customer_discounts", result.CustomerDiscounts, "import_record_payloads", result.ImportRecordPayloads, "signal_counts", result.SignalCounts, "incidents", result.Incidents, "provider_intents", result.ProviderIntents, "kept_facts", result.KeptFacts})
+	logx.EmitMetricAt(ctx, w.Log, level, logx.MetricRetentionSweep, []any{"worker", KindCleanupExpiredData, "merchants_with_work", len(merchantIDs), "merchants_budget_capped", result.MerchantsBudgetCapped, "continued", after != nil, "more_work_queued", next != nil, "duration_ms", clock.Now().Sub(started).Milliseconds(), "checkout_drafts", result.CheckoutDrafts, "idempotency_keys", result.IdempotencyKeys, "customer_sessions", result.CustomerSessions, "event_log", result.EventLog, "webhook_events", result.WebhookEvents, "abandoned_collections", result.AbandonedCollections, "abandoned_checkouts", result.AbandonedCheckouts, "allowance_log", result.AllowanceLog, "usage_streams", result.UsageStreams, "usage_totals", result.UsageTotals, "usage_rating_failures", result.UsageRatingFailures, "usage_backfill_jobs", result.UsageBackfillJobs, "expired_customer_discounts", result.ExpiredCustomerDiscounts, "customer_discounts", result.CustomerDiscounts, "import_record_payloads", result.ImportRecordPayloads, "signal_counts", result.SignalCounts, "incidents", result.Incidents, "provider_intents", result.ProviderIntents, "kept_facts", result.KeptFacts})
 
 	if cleanupErr != nil {
 		return next, fmt.Errorf("cleanup expired data: %w", cleanupErr)
@@ -353,32 +342,6 @@ func (w CleanupExpiredDataWorker) sweepMerchant(
 			MerchantID: mid, Cutoff: now.Add(-config.WebhookEventRetention), RowLimit: limit,
 		})
 	})
-
-	// Payment attempts, and the renewals they make.
-	sweep("delete payment attempts", &result.PaymentAttempts, func(ctx context.Context, q *gen.Queries, limit int32) (int64, error) {
-		return q.DeletePaymentAttemptsBefore(ctx, gen.DeletePaymentAttemptsBeforeParams{
-			MerchantID: mid, Cutoff: now.Add(-config.PaymentAttemptRetention), RowLimit: limit,
-		})
-	})
-
-	// guarded names the table for billing.guard_retention_delete: the one
-	// path that deletes an append-only fact, and only past its period.
-	guarded := func(table string, fn func(ctx context.Context, q *gen.Queries, limit int32) (int64, error)) func(context.Context, *gen.Queries, int32) (int64, error) {
-		return func(ctx context.Context, q *gen.Queries, limit int32) (int64, error) {
-			if err := q.DeclareRetentionSweep(ctx, table); err != nil {
-				return 0, err
-			}
-			return fn(ctx, q, limit)
-		}
-	}
-
-	// Subscription change log.
-	sweep("delete subscription changes", &result.SubscriptionChanges, guarded("subscription_changes",
-		func(ctx context.Context, q *gen.Queries, limit int32) (int64, error) {
-			return q.DeleteSubscriptionChangesPastRetention(ctx, gen.DeleteSubscriptionChangesPastRetentionParams{
-				MerchantID: mid, RetentionDays: retention.Days(retention.SubscriptionChanges), RowLimit: limit,
-			})
-		}))
 
 	// Payment pages and wallets that expired without reaching a provider,
 	// closed unpaid card-charge collection locks, then the expired checkouts

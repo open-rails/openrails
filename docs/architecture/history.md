@@ -14,7 +14,7 @@ Append-only history of what changed, who changed it and how: configuration histo
 
 A price change that moves its key adds `move: {price_id, archived}` to its fields payload. A movement with no other price change has a standalone `move` entry with `version`, `revision`, `price_id` and `archived`. `GET /v1/prices/{id}/history` reads both payloads.
 
-**Reading.** `GET /v1/changes` (`history.List`) pages one merchant's configuration history newest first, by object and time (`billing.LogListParams`). `GET /v1/prices/{id}/history` reads a price key's moves (`billing.PriceKeyMovement`). `GET /v1/subscriptions/{id}/history` merges a subscription's transitions, payment attempts, billing changes and provider writes; its `terms` changes are kept permanently, beyond the 761 days its coverage states. `openrails intents --merchant M --status all --format json` lists the provider writes with who asked, when each executed and the provider's answer.
+**Reading.** `GET /v1/changes` (`history.List`) pages one merchant's configuration history newest first, by object and time (`billing.LogListParams`). `GET /v1/prices/{id}/history` reads a price key's moves (`billing.PriceKeyMovement`). `GET /v1/subscriptions/{id}/history` merges a subscription's transitions, payment attempts, billing changes and provider writes; `subscription_changes` and `payment_attempts` are kept permanently, while finished operational provider writes are pruned after 90 days. `openrails intents --merchant M --status all --format json` lists the provider writes with who asked, when each executed and the provider's answer.
 
 ## Interfaces
 

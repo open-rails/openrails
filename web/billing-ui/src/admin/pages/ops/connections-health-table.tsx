@@ -21,6 +21,7 @@ import {
   formatVolumeAmount,
   hasReadProgress,
   isCatchUpStalled,
+  readFailureText,
   readHeadlineText,
   readStatusText,
 } from "./connections-model"
@@ -205,7 +206,8 @@ function ConnectionRow({
   const f = p.freshness
   const s = connectionState(c)
   const account = pspAccount(p)
-  const stalled = isCatchUpStalled(read, now)
+  const failureText = readFailureText(c)
+  const stalled = !failureText && isCatchUpStalled(read, now)
   const headline = readHeadlineText(c, read)
   const activeSubs = c.active_subscriptions ?? 0
   return (
@@ -265,7 +267,7 @@ function ConnectionRow({
           </span>
         )}
         <span
-          className={`block text-xs ${stalled ? "text-held font-medium" : "text-muted-foreground"}`}
+          className={`block text-xs ${stalled || failureText ? "text-held font-medium" : "text-muted-foreground"}`}
           data-testid="read-status"
         >
           {readStatusText(c, read)}
@@ -276,11 +278,19 @@ function ConnectionRow({
             <div className="mt-1.5 space-y-0.5 text-xs text-muted-foreground">
               <div
                 data-testid="catch-up"
-                className={stalled ? "text-held" : undefined}
+                className={stalled || failureText ? "text-held" : undefined}
               >
                 <span className="font-medium text-foreground">Catch-up:</span>{" "}
-                {catchUpText(read, now)}
+                {catchUpText(read, now, failureText)}
               </div>
+              {failureText && (
+                <div
+                  data-testid="read-failure"
+                  className="text-held font-medium"
+                >
+                  {failureText}
+                </div>
+              )}
               {read.readable && (
                 <div data-testid="daily-read">
                   <span className="font-medium text-foreground">
@@ -307,19 +317,39 @@ function ConnectionRow({
               )}
             </div>
           ) : (
-            <span className="mt-1 block text-xs text-muted-foreground">
-              {`OpenRails does not read ${railName(p.rail)} accounts yet.`}
-            </span>
+            <>
+              {failureText && (
+                <div
+                  data-testid="read-failure"
+                  className="text-held mt-1 text-xs font-medium"
+                >
+                  {failureText}
+                </div>
+              )}
+              <span className="mt-1 block text-xs text-muted-foreground">
+                {`OpenRails does not read ${railName(p.rail)} accounts yet.`}
+              </span>
+            </>
           )
         ) : readsLoading ? (
           <Skeleton className="mt-1.5 h-3 w-40" />
         ) : (
-          c.reads.queued > 0 && (
-            <span className="block text-xs">
-              {c.reads.queued.toLocaleString()}
-              {" subscriptions waiting for a read"}
-            </span>
-          )
+          <>
+            {failureText && (
+              <div
+                data-testid="read-failure"
+                className="text-held mt-1 text-xs font-medium"
+              >
+                {failureText}
+              </div>
+            )}
+            {c.reads.queued > 0 && (
+              <span className="block text-xs">
+                {c.reads.queued.toLocaleString()}
+                {" subscriptions waiting for a read"}
+              </span>
+            )}
+          </>
         )}
       </TableCell>
       <TableCell className="py-3 text-sm tabular-nums whitespace-nowrap">

@@ -64,6 +64,7 @@ func (v *Verifier) ReadHistory(ctx context.Context, mid billing.MerchantID, psp 
 		if !ok {
 			return nil
 		}
+		beforeCursor, hadBeforeCursor, _ := HistoryMark(ctx, v.DB.Gen(ctx), mid.UUID(), psp, HistoryCursor)
 		var err error
 		wait, err = hp.StepHistory(ctx, HistoryStepRequest{
 			Armed:      armed,
@@ -74,10 +75,14 @@ func (v *Verifier) ReadHistory(ctx context.Context, mid billing.MerchantID, psp 
 			Now:        now,
 		})
 		if err != nil {
-			if isCredentialsRefused(err) {
+			if shouldRecordHistoryFailure(err) {
 				recordPSPReads(ctx, v.DB, mid.UUID(), psp, now, err)
 			}
 			return err
+		}
+		afterCursor, hasAfterCursor, markErr := HistoryMark(ctx, v.DB.Gen(ctx), mid.UUID(), psp, HistoryCursor)
+		if markErr == nil && historyStepProgressed(beforeCursor, hadBeforeCursor, afterCursor, hasAfterCursor, wait) {
+			recordPSPReadProgress(ctx, v.DB, mid.UUID(), psp, now)
 		}
 		if err := v.finishHistoryStep(ctx, mid, psp, provider, now, wait); err != nil {
 			return err
@@ -90,6 +95,41 @@ func (v *Verifier) ReadHistory(ctx context.Context, mid billing.MerchantID, psp 
 	return historyReadOutcome(wait, err, v.Clock.Now())
 }
 
+// shouldRecordHistoryFailure reports whether a failed history step should be
+// recorded on psp_sync_state (credentials refusals and provider/API errors are
+// recorded; pure provider pacing holds and caller cancellations are not).
+func shouldRecordHistoryFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	if isCredentialsRefused(err) {
+		return true
+	}
+	if errors.Is(err, context.Canceled) {
+		return false
+	}
+	if _, ok := BackoffUntil(err); ok {
+		return false
+	}
+	if _, ok := PacedWait(err); ok {
+		return false
+	}
+	return true
+}
+
+// historyStepProgressed reports whether StepHistory actually completed a
+// history window (cursor moved or history finished) rather than returning early
+// on a pacing hold without making a successful provider read.
+func historyStepProgressed(before time.Time, hadBefore bool, after time.Time, hasAfter bool, wait time.Duration) bool {
+	if wait == 0 {
+		return true
+	}
+	if !hasAfter {
+		return false
+	}
+	return !hadBefore || !after.Equal(before)
+}
+
 func historyReadOutcome(wait time.Duration, err error, now time.Time) (time.Duration, error) {
 	if isCredentialsRefused(err) {
 		return 0, err
@@ -97,6 +137,9 @@ func historyReadOutcome(wait time.Duration, err error, now time.Time) (time.Dura
 	if until, ok := BackoffUntil(err); ok {
 		// The provider's pacing holds the account: read again once it may.
 		return max(until.Sub(now), time.Second), nil
+	}
+	if pacedWait, ok := PacedWait(err); ok {
+		return max(pacedWait, time.Second), nil
 	}
 	return wait, err
 }

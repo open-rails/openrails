@@ -318,3 +318,154 @@ func TestExpiringCardsQueries_AutoUpdatedAndUnpricedExclusion(t *testing.T) {
 	require.Equal(t, 1, summary.PastDue.Count)
 	require.Equal(t, []billing.CurrencyAmount{{Amount: catalog.Decimal("20"), Currency: catalog.Currency("USD")}}, summary.PastDue.MRR)
 }
+
+func TestExpiringCardsQueries_LongExpiredActiveCadenceSuppression(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("OPENRAILS_CRITICAL_DSN"))
+	if dsn == "" {
+		t.Skip("OPENRAILS_CRITICAL_DSN is not set")
+	}
+
+	ctx := t.Context()
+	rawPool, err := pgxpool.New(ctx, dsn)
+	require.NoError(t, err)
+	t.Cleanup(rawPool.Close)
+
+	schema := "exp_cad_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	require.NoError(t, migrate.Apply(ctx, rawPool, migrate.Options{Schema: schema, Logger: logger}))
+	t.Cleanup(func() {
+		_, _ = rawPool.Exec(context.Background(), fmt.Sprintf("DROP SCHEMA IF EXISTS %s CASCADE", pgx.Identifier{schema}.Sanitize()))
+	})
+
+	database, err := db.NewWithPGXPool(logger, rawPool, schema)
+	require.NoError(t, err)
+
+	mid := billing.MerchantID(uuid.New())
+	mctx := merchant.WithID(ctx, mid)
+	pspID := uuid.New()
+	vaultID := uuid.New()
+	prodID := uuid.New()
+	monthlyPriceID := uuid.New()
+	annualPriceID := uuid.New()
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	_, err = database.DataPool().Exec(ctx, `INSERT INTO billing.merchants (id, slug, status) VALUES ($1, $2, 'active')`,
+		mid.UUID(), "ecad-"+uuid.NewString()[:8])
+	require.NoError(t, err)
+
+	err = database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `INSERT INTO billing.psps (merchant_id, id, key, rail, environment, account_id)
+			VALUES ($1, $2, 'nmi-1', 'nmi', 'test', 'acct_1')`, mid.UUID(), pspID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO billing.card_vaults (merchant_id, id, psp_id, kind)
+			VALUES ($1, $2, $3, 'nmi')`, mid.UUID(), vaultID, pspID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO billing.products (merchant_id, id, key, display_name, tier_group, tier_rank, archived)
+			VALUES ($1, $2, 'prod-1', 'Pro', 'core', 1, false)`, mid.UUID(), prodID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO billing.prices (merchant_id, id, product_id, key, public_id, kind, amount, currency, billing_interval_months, archived, revision, edits)
+			VALUES ($1, $2, $3, 'p-m', 'prod-1:p-m', 'fixed', 20000000, 'USD', 1, false, 1, 0)`,
+			mid.UUID(), monthlyPriceID, prodID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO billing.prices (merchant_id, id, product_id, key, public_id, kind, amount, currency, billing_interval_months, archived, revision, edits)
+			VALUES ($1, $2, $3, 'p-y', 'prod-1:p-y', 'fixed', 240000000, 'USD', 12, false, 1, 0)`,
+			mid.UUID(), annualPriceID, prodID)
+		return err
+	})
+	require.NoError(t, err)
+
+	tPtr := func(ts time.Time) *time.Time { return &ts }
+	sPtr := func(s string) *string { return &s }
+
+	seedSub := func(status string, priceID uuid.UUID, expM, expY int16, start, end *time.Time, railSubID *string) uuid.UUID {
+		t.Helper()
+		custID := uuid.New()
+		pmID := uuid.New()
+		subID := uuid.New()
+		err := database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `INSERT INTO billing.customers (merchant_id, id) VALUES ($1, $2)`, mid.UUID(), custID); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO billing.payment_methods (
+				merchant_id, id, customer_id, psp_id, rail, custodian, card_vault_id, charge_via, status, card_brand, card_last4, card_exp_month, card_exp_year
+			) VALUES ($1, $2, $3, $4, 'nmi', 'nmi', $5, 'pan_proxy', 'active', 'visa', '4242', $6, $7)`,
+				mid.UUID(), pmID, custID, pspID, vaultID, expM, expY); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `INSERT INTO billing.subscriptions (
+				merchant_id, id, customer_id, psp_id, product_id, price_id, payment_method_id, status, rail, collection_policy, card_subscription,
+				rail_subscription_id, current_period_starts_at, current_period_ends_at, started_at, created_at, updated_at
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'nmi', 'nmi_schedule', true, $9, $10, $11, $12, $12, $12)`,
+				mid.UUID(), subID, custID, pspID, prodID, priceID, pmID, status, railSubID, start, end, time.Date(2023, 1, 1, 0, 0, 0, 0, time.UTC))
+			return err
+		})
+		require.NoError(t, err)
+		return subID
+	}
+
+	addSched := func(railSubID string, nextBillingAt *time.Time) {
+		t.Helper()
+		require.NoError(t, database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `INSERT INTO billing.provider_schedules (
+				merchant_id, psp_id, rail, rail_subscription_id, status, next_billing_at, observed_at, observation_source
+			) VALUES ($1, $2, 'nmi', $3, 'active', $4, $5, 'roster')`,
+				mid.UUID(), pspID, railSubID, nextBillingAt, now)
+			return err
+		}))
+	}
+
+	dec20 := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
+
+	// Excluded: active monthly NMI schedule, exp 07/2024, NULL start, next billing Dec 2026 (>= 2024-08-01 + 1m).
+	subNullStartLongExpired := seedSub("active", monthlyPriceID, 7, 2024, nil, &dec20, sPtr("nmi-1"))
+	// Excluded: active monthly NMI schedule, exp 07/2024, stale start 2024-07-01, next billing Dec 2026.
+	subStaleStartLongExpired := seedSub("active", monthlyPriceID, 7, 2024, tPtr(time.Date(2024, 7, 1, 0, 0, 0, 0, time.UTC)), &dec20, sPtr("nmi-2"))
+	// Excluded: active monthly NMI schedule, exp 07/2024, NULL start & end, provider_schedules.next_billing_at in Dec 2026.
+	subSchedNextLongExpired := seedSub("active", monthlyPriceID, 7, 2024, nil, nil, sPtr("nmi-3"))
+	addSched("nmi-3", &dec20)
+	// Excluded: active annual plan, exp 11/2024, NULL start, next billing Jun 2027 (>= 2024-12-01 + 12m).
+	subAnnualLongExpired := seedSub("active", annualPriceID, 11, 2024, nil, tPtr(time.Date(2027, 6, 1, 0, 0, 0, 0, time.UTC)), sPtr("nmi-4"))
+
+	// Included: active monthly plan, exp 11/2026 (2026-12-01), NULL start, next billing Dec 20 2026 (< 2027-01-01).
+	subRecentlyExpired := seedSub("active", monthlyPriceID, 11, 2026, nil, &dec20, sPtr("nmi-5"))
+	// Included: active annual plan, exp 11/2026 (2026-12-01), NULL start, next billing Jun 2027 (< 2027-12-01).
+	subAnnualRecentlyExpired := seedSub("active", annualPriceID, 11, 2026, nil, tPtr(time.Date(2027, 6, 1, 0, 0, 0, 0, time.UTC)), sPtr("nmi-6"))
+	// Included: past_due monthly plan, exp 07/2024, NULL start, next billing Dec 20 2026 (cadence suppression applies to active only).
+	subPastDueLongExpired := seedSub("past_due", monthlyPriceID, 7, 2024, nil, &dec20, sPtr("nmi-7"))
+
+	q := database.Gen(mctx)
+	rows, err := q.ListExpiringCards(mctx, gen.ListExpiringCardsParams{
+		MerchantID: mid.UUID(),
+		Now:        now,
+		RowLimit:   100,
+	})
+	require.NoError(t, err)
+
+	gotIDs := map[uuid.UUID]bool{}
+	for _, r := range rows {
+		gotIDs[r.SubscriptionID] = true
+	}
+	require.Len(t, rows, 3)
+	require.True(t, gotIDs[subRecentlyExpired])
+	require.True(t, gotIDs[subAnnualRecentlyExpired])
+	require.True(t, gotIDs[subPastDueLongExpired])
+	require.False(t, gotIDs[subNullStartLongExpired])
+	require.False(t, gotIDs[subStaleStartLongExpired])
+	require.False(t, gotIDs[subSchedNextLongExpired])
+	require.False(t, gotIDs[subAnnualLongExpired])
+
+	summaryRows, err := q.SummarizeExpiringCards(mctx, gen.SummarizeExpiringCardsParams{
+		MerchantID: mid.UUID(),
+		Now:        now,
+	})
+	require.NoError(t, err)
+	summary, err := buildExpiringCardsSummary(summaryRows)
+	require.NoError(t, err)
+	require.Equal(t, 3, summary.Expired.Count)
+	require.Equal(t, 3, summary.Total.Count)
+	require.Equal(t, 1, summary.PastDue.Count)
+}
