@@ -127,7 +127,8 @@ function labelRoom(
     let toggle = 0
     if (spec) {
       // Its count title, and the toggle: two padded buttons in a bordered
-      // group, a gap before the toolbar.
+      // group, then the header's gap (the toolbar's own term counts it when
+      // the toolbar shows).
       best = Math.max(
         best,
         bestBreak(displayWidgetTitle(applyTileToggle(widget, "count"), offered))
@@ -143,7 +144,8 @@ function labelRoom(
     const hasLink = deepLinkFor(widget.query, widget.viz) !== null
     const icons = (editable ? 2 : 0) + (hasLink ? 1 : 0)
     const toolbar = icons > 0 ? icons * 24 + (icons - 1) * 2 + 4 : 0
-    widest = Math.max(widest, best + TILE_PADDING + toggle + toolbar)
+    const gap = toggle && !toolbar ? 4 : 0
+    widest = Math.max(widest, best + TILE_PADDING + toggle + toolbar + gap)
   }
   return Math.ceil(widest)
 }
