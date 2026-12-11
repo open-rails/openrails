@@ -5,6 +5,7 @@ package reconcile
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"sync/atomic"
@@ -37,6 +38,7 @@ func (noopRailFetcher) Fetch(_ context.Context, _ FetchParams) (*RemoteSnapshot,
 type unblockTestRail struct {
 	reader        *unblockTestReader
 	lastBootstrap atomic.Bool
+	historyErr    error
 }
 
 func (r *unblockTestRail) ID() models.Rail { return models.RailNMI }
@@ -52,7 +54,7 @@ func (r *unblockTestRail) NewPSPReader(req ReaderRequest) PSPReader {
 	return r.reader
 }
 func (r *unblockTestRail) StepHistory(_ context.Context, _ HistoryStepRequest) (time.Duration, error) {
-	return 0, nil
+	return 0, r.historyErr
 }
 
 var (
@@ -416,4 +418,66 @@ func TestEndedPreparatoryReadsDoNotBlockPSPHistoryOrCatchUp(t *testing.T) {
 	require.Zero(t, fakeReader.walkRosterCalls.Load(), "ended-only background drain must not re-walk roster after Phase 1 already walked it")
 	require.Zero(t, riverCount(KindPSPHistory), "ended-only background drain must not re-queue or wake already-started history")
 	require.Zero(t, riverCount(KindPSPCatchUp), "ended-only background drain must not enqueue no-op catch-up once PSP is current")
+}
+
+// A failed history read records its failure on psp_sync_state, but only a
+// refused credential opens the stale episode the overdue detector skips.
+func TestFailedHistoryReadOpensStaleEpisodeOnlyOnRefusal(t *testing.T) {
+	database, _ := testReconcilePostgresWithRiver(t, "reconcile_hist_fail")
+	ctx := t.Context()
+	now := time.Date(2026, 12, 9, 18, 0, 0, 0, time.UTC)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	for _, tc := range []struct {
+		name    string
+		err     error
+		failure PSPFailure
+		stale   bool
+	}{
+		{"unavailable", errors.New("nmi query: status 503"), PSPUnreachable, false},
+		{"refused", fmt.Errorf("nmi query: %w", rails.ErrKeyRefused), PSPCredentialsRefused, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mid := billing.MerchantID(uuid.New())
+			accountID := "gw_hist_" + mid.UUID().String()[:8]
+			_, err := database.DataPool().Exec(ctx, `INSERT INTO billing.merchants (id, slug, status) VALUES ($1, $2, 'active')`, mid.UUID(), "hist-"+mid.UUID().String()[:8])
+			require.NoError(t, err)
+			fs := merchantdocs.NewFileSource()
+			fs.Put(mid, merchantdocs.Set{
+				HasMerchant: true,
+				Merchant:    merchantdocs.Doc[merchantdocs.Merchant]{Value: merchantdocs.Merchant{DisplayName: "History Failure"}},
+				PSPs: map[string]merchantdocs.Doc[merchantdocs.PSP]{
+					"nmi": {Value: merchantdocs.PSP{Rail: "nmi", Environment: "live", AccountID: accountID, Secrets: map[string]string{"security_key": "nmi_sec_hist"}}},
+				},
+			})
+			cache := merchantdocs.NewCache(logger, fs)
+			t.Cleanup(cache.Close)
+			svc, err := merchants.NewService(logger, database.DataPool(), cache, &billing.Config{})
+			require.NoError(t, err)
+			svc.WithRails(rails.DefaultStatic())
+			cache.SetSync(svc.SyncConfig)
+			_, err = cache.Reload(ctx, mid)
+			require.NoError(t, err)
+			pspID := merchants.PspID("nmi", "live", accountID)
+
+			verifier := &Verifier{
+				DB:      database,
+				Builder: MerchantFetcherBuilder{DB: database, Merchants: svc, Rails: rails.NewRegistry(&unblockTestRail{historyErr: tc.err}), Log: logger},
+				Clock:   clockwork.NewFakeClockAt(now),
+				Log:     logger,
+			}
+			_, err = verifier.ReadHistory(ctx, mid, pspID)
+			require.Error(t, err)
+
+			require.NoError(t, database.RunInMerchantConn(merchant.WithID(ctx, mid), func(ctx context.Context) error {
+				_, rows, err := PSPFreshness(ctx, database.Gen(ctx), mid.UUID(), &pspID, now)
+				require.NoError(t, err)
+				require.Len(t, rows, 1)
+				require.NotNil(t, rows[0].Failure, "the failure is recorded")
+				require.Equal(t, string(tc.failure), *rows[0].Failure)
+				require.Equal(t, tc.stale, rows[0].StaleSince != nil, "stale episode")
+				return nil
+			}))
+		})
+	}
 }
