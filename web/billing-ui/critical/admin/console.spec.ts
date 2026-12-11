@@ -1190,12 +1190,13 @@ test("console-product-picker-narrows-the-dashboard-to-a-product", async ({
   expect(picked(page)).toEqual([])
   await expect(mrr).toHaveText(figure(fx.mrr))
 
-  // A merchant selling one product has nothing to pick: no picker.
+  // A merchant selling one product has nothing to pick: once its one
+  // product is read (its Members tile drops the product name), no picker.
   await open(page, "/", "single")
   await expect(page.locator("[data-admin-shell]")).toBeVisible()
   await expect(
-    page.locator('[data-widget="kpi-mrr"] [data-headline]')
-  ).toBeVisible()
+    page.locator('[data-widget^="kpi-members:"] span.uppercase[title]')
+  ).toHaveText("Members")
   await expect(picker).toHaveCount(0)
 })
 
