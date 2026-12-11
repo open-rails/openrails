@@ -868,6 +868,8 @@ func TestStreamBootstrapPagesIncrementallyAndSkipsBulkCustomers(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, streamRes2.Handled)
 	require.True(t, streamRes2.DeferredTransactions)
+	require.True(t, reader2.skipTransactions, "warm cache after deferred streaming must skip HistoryFloor transaction reads for mismatch probes")
+	require.True(t, reader2.skipCards, "warm cache after deferred streaming must skip inline GetCustomer card reads for mismatch probes")
 	require.True(t, reader2.streamCards, "warm cache after streaming must keep streamCards enabled for mismatch probing")
 	require.Equal(t, beforeSecond, gateway.Reads(), "warm cache must issue zero HTTP requests")
 }
@@ -1623,4 +1625,212 @@ func TestVerifyReadsV5ForUnacceptedSchedulePreservingPausedAndTerms(t *testing.T
 	require.Nil(t, got[acceptedSub.ID].Terms)
 	require.Len(t, got[acceptedSub.ID].Snapshot.Subscriptions, 1)
 	require.Equal(t, 2, gateway.Reads()["v5:subscriptions/{id}"], "only the two unaccepted schedules read v5")
+}
+
+func TestStreamBootstrapWarmCacheMismatchSkipsTransactionsAndCards(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	start := now.Add(-60 * 24 * time.Hour).Truncate(24 * time.Hour)
+	gateway := nmimock.NewUnstarted(nmimock.Options{Clock: func() time.Time { return now }})
+	gateway.AddPlan(nmimock.Plan{ID: "monthly", Name: "Monthly", Amount: "10.00", Days: 30})
+
+	priceID := uuid.New()
+	liveVault := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+	liveSched := gateway.AddSchedule(nmimock.Schedule{Vault: liveVault, Plan: "monthly", Amount: "10.00", Days: 30, Created: start, NextBilling: now.Add(10 * 24 * time.Hour)})
+	gateway.AddScheduleSale(liveSched, start)
+
+	tombVault := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "1111"})
+	tombSched := gateway.AddSchedule(nmimock.Schedule{Vault: tombVault, Plan: "monthly", Amount: "10.00", Days: 30, Created: start, NextBilling: now.Add(10 * 24 * time.Hour)})
+	gateway.AddScheduleSale(tombSched, start)
+	gateway.DeleteSchedule(tombSched)
+
+	mid, psp := uuid.New(), uuid.New()
+	rosters := &vaultRosters{}
+	client := newMockNMIClient(t, gateway)
+
+	// Run 1: Phase 1 streaming warms rosterCache with DeferTransactions=true.
+	reader1 := NewPSPReader(client, nil, rosters, mid, psp, true, func() time.Time { return now }).(*nmiPSPReader)
+	res1, err := reader1.StreamBootstrap(t.Context(), reconcile.StreamingBootstrapOptions{DeferTransactions: true}, func([]string, reconcile.PSPReader) error {
+		return nil
+	})
+	require.NoError(t, err)
+	require.True(t, res1.Handled)
+	require.True(t, res1.DeferredTransactions)
+
+	// Run 2 (deferred mismatch probing): must probe tombstone via v5 GET only,
+	// issuing zero query.php searches and zero GetCustomer vault calls even when
+	// the customer has stored payment methods on file.
+	tombSub := &models.Subscription{ID: uuid.New(), MerchantID: mid, PspID: psp, RailSubscriptionID: tombSched, Status: models.StatusActive, PriceID: priceID}
+	reader2 := NewPSPReader(client, nil, rosters, mid, psp, true, func() time.Time { return now }).(*nmiPSPReader)
+	reader2.vaultLookup = func(context.Context, []*models.Subscription) (map[uuid.UUID]string, error) {
+		return map[uuid.UUID]string{tombSub.ID: tombVault}, nil
+	}
+	reader2.methodsLookup = func(context.Context, *models.Subscription, string) ([]gen.BillingPaymentMethod, error) {
+		return []gen.BillingPaymentMethod{{ID: uuid.New(), RailCustomerRef: &tombVault}}, nil
+	}
+	res2, err := reader2.StreamBootstrap(t.Context(), reconcile.StreamingBootstrapOptions{DeferTransactions: true}, func([]string, reconcile.PSPReader) error {
+		t.Fatal("warm cache must not re-stream")
+		return nil
+	})
+	require.NoError(t, err)
+	require.False(t, res2.Handled)
+	require.True(t, res2.DeferredTransactions)
+
+	got2 := reader2.Read(t.Context(), []*models.Subscription{tombSub}, now)
+	require.NoError(t, got2[tombSub.ID].Err)
+	require.Equal(t, reconcile.SubscriptionStatusExpired, got2[tombSub.ID].Terms.Status)
+	require.Equal(t, 1, gateway.Reads()["v5:subscriptions/{id}"])
+	require.Zero(t, gateway.Reads()["v5:customers/{id}"], "deferred mismatch probe must skip GetCustomer vault reads")
+	require.Empty(t, gateway.Searches(), "deferred mismatch probe must skip query.php HistoryFloor searches")
+
+	// Run 3 (non-deferred, e.g. post-catch-up manual read): still reads
+	// transactions and cards normally on the warm cache.
+	reader3 := NewPSPReader(client, nil, rosters, mid, psp, true, func() time.Time { return now }).(*nmiPSPReader)
+	reader3.vaultLookup = reader2.vaultLookup
+	reader3.methodsLookup = reader2.methodsLookup
+	res3, err := reader3.StreamBootstrap(t.Context(), reconcile.StreamingBootstrapOptions{DeferTransactions: false}, func([]string, reconcile.PSPReader) error {
+		t.Fatal("warm cache must not re-stream")
+		return nil
+	})
+	require.NoError(t, err)
+	require.False(t, res3.Handled)
+	require.False(t, res3.DeferredTransactions)
+
+	got3 := reader3.Read(t.Context(), []*models.Subscription{tombSub}, now)
+	require.NoError(t, got3[tombSub.ID].Err)
+	require.NotEmpty(t, got3[tombSub.ID].Snapshot.Transactions, "non-deferred read must still pull schedule transactions")
+	require.NotEmpty(t, got3[tombSub.ID].Cards, "non-deferred read must still read card metadata")
+	require.Equal(t, 1, gateway.Reads()["v5:customers/{id}"])
+	require.NotEmpty(t, gateway.Searches())
+}
+
+func TestSearchSchedulesUsesRecurringScheduleIDAndParallelAloneFallback(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	start := now.Add(-30 * 24 * time.Hour).Truncate(24 * time.Hour)
+
+	t.Run("attributes_recurring_original_transaction_id_without_alone_fallback", func(t *testing.T) {
+		gateway := nmimock.NewUnstarted(nmimock.Options{Clock: func() time.Time { return now }})
+		var refs []nmiScheduleRef
+		for i := range 10 {
+			vault := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+			sched := gateway.AddSchedule(nmimock.Schedule{Vault: vault, Plan: "monthly", Amount: "10.00", Days: 30, Created: start, NextBilling: now.Add(15 * 24 * time.Hour)})
+			refs = append(refs, nmiScheduleRef{ID: sched, Vault: vault})
+			_ = i
+		}
+		// Return one live-NMI-shaped recurring transaction for refs[0] with empty
+		// <subscription_id>, an unrecognized vault, and schedule ID in
+		// <original_transaction_id> with source="recurring". The other 9 schedules
+		// have zero transactions: none should fall back to alone!
+		gateway.Intercept(func(r *http.Request) bool {
+			return strings.HasSuffix(r.URL.Path, "/query.php")
+		}, func(r *http.Request, _ func() *http.Response) (*http.Response, error) {
+			xmlBody := `<?xml version="1.0" encoding="UTF-8"?><nm_response><transaction>` +
+				`<transaction_id>txn_rec_1</transaction_id>` +
+				`<original_transaction_id>` + refs[0].ID + `</original_transaction_id>` +
+				`<customerid>unrecognized-rotated-vault</customerid>` +
+				`<condition>complete</condition><currency>USD</currency>` +
+				`<action><amount>10.00</amount><action_type>sale</action_type><date>20261110120000</date><success>1</success><source>recurring</source></action>` +
+				`</transaction></nm_response>`
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"text/xml"}},
+				Body:       io.NopCloser(strings.NewReader(xmlBody)),
+				Request:    r,
+			}, nil
+		})
+
+		client := newMockNMIClient(t, gateway)
+		var counts nmiReadCounts
+		txns, failed := searchSchedules(nmiint.Bulk(t.Context()), client, refs, func(string) time.Time { return start.Add(-time.Hour) }, &counts)
+
+		require.Empty(t, failed)
+		require.Equal(t, 1, counts.searches)
+		require.Zero(t, counts.alone, "RecurringScheduleID match must not trigger unplaced alone fallback")
+		require.Len(t, txns[refs[0].ID], 1)
+		require.Equal(t, "txn_rec_1", txns[refs[0].ID][0].TransactionID)
+	})
+
+	t.Run("parallel_alone_fallback_runs_concurrently_within_bound", func(t *testing.T) {
+		gateway := nmimock.NewUnstarted(nmimock.Options{Clock: func() time.Time { return now }})
+		var refs []nmiScheduleRef
+		for range 8 {
+			vault := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+			sched := gateway.AddSchedule(nmimock.Schedule{Vault: vault, Plan: "monthly", Amount: "10.00", Days: 30, Created: start, NextBilling: now.Add(15 * 24 * time.Hour)})
+			gateway.AddScheduleSale(sched, start)
+			// Vault == "" routes directly into alone.
+			refs = append(refs, nmiScheduleRef{ID: sched})
+		}
+
+		var inFlight, peakInFlight atomic.Int32
+		gateway.Intercept(func(r *http.Request) bool {
+			return strings.HasSuffix(r.URL.Path, "/query.php")
+		}, func(_ *http.Request, serve func() *http.Response) (*http.Response, error) {
+			cur := inFlight.Add(1)
+			for {
+				prev := peakInFlight.Load()
+				if cur <= prev || peakInFlight.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			defer inFlight.Add(-1)
+			// Exceed NMI's 100ms bulkSpacing so overlapping workers stay in flight concurrently.
+			time.Sleep(250 * time.Millisecond)
+			return serve(), nil
+		})
+
+		client := newMockNMIClient(t, gateway)
+		var counts nmiReadCounts
+		txns, failed := searchSchedules(nmiint.Bulk(t.Context()), client, refs, func(string) time.Time { return start.Add(-time.Hour) }, &counts)
+
+		require.Empty(t, failed)
+		require.Zero(t, counts.searches)
+		require.Equal(t, len(refs), counts.alone)
+		require.GreaterOrEqual(t, peakInFlight.Load(), int32(2), "alone fallback must execute concurrently")
+		require.LessOrEqual(t, peakInFlight.Load(), int32(maxConcurrentScheduleReads))
+		for _, ref := range refs {
+			require.Len(t, txns[ref.ID], 1, "schedule %s must keep its transaction", ref.ID)
+		}
+	})
+
+	t.Run("parallel_alone_fallback_aborts_on_backoff_and_marks_remaining_failed", func(t *testing.T) {
+		gateway := nmimock.NewUnstarted(nmimock.Options{Clock: func() time.Time { return now }})
+		var refs []nmiScheduleRef
+		for range 16 {
+			vault := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+			sched := gateway.AddSchedule(nmimock.Schedule{Vault: vault, Plan: "monthly", Amount: "10.00", Days: 30, Created: start, NextBilling: now.Add(15 * 24 * time.Hour)})
+			refs = append(refs, nmiScheduleRef{ID: sched})
+		}
+
+		gateway.TooManyRequests(func(r *http.Request) bool {
+			return strings.HasSuffix(r.URL.Path, "/query.php")
+		}, 1, 10*time.Minute)
+
+		client := newMockNMIClient(t, gateway)
+		var counts nmiReadCounts
+		_, failed := searchSchedules(nmiint.Bulk(t.Context()), client, refs, func(string) time.Time { return start.Add(-time.Hour) }, &counts)
+
+		require.Less(t, counts.alone, len(refs), "alone fallback must abort promptly on backoff")
+		require.Len(t, failed, len(refs), "every incomplete schedule must be marked failed with backoff")
+		for _, ref := range refs {
+			_, isBackoff := reconcile.BackoffUntil(failed[ref.ID])
+			require.True(t, isBackoff, "schedule %s must carry backoff error, got %v", ref.ID, failed[ref.ID])
+		}
+	})
+
+	t.Run("parallel_alone_fallback_aborts_on_context_cancel", func(t *testing.T) {
+		gateway := nmimock.NewUnstarted(nmimock.Options{Clock: func() time.Time { return now }})
+		refs := []nmiScheduleRef{{ID: "alone-c1"}, {ID: "alone-c2"}, {ID: "alone-c3"}}
+
+		ctx, cancel := context.WithCancel(nmiint.Bulk(t.Context()))
+		cancel()
+
+		client := newMockNMIClient(t, gateway)
+		var counts nmiReadCounts
+		_, failed := searchSchedules(ctx, client, refs, func(string) time.Time { return start.Add(-time.Hour) }, &counts)
+
+		require.Zero(t, counts.alone, "canceled context must issue zero alone queries")
+		require.Len(t, failed, len(refs))
+		for _, ref := range refs {
+			require.ErrorIs(t, failed[ref.ID], context.Canceled)
+		}
+	})
 }

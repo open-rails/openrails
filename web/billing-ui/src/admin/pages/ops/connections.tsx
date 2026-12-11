@@ -181,7 +181,7 @@ function Connections() {
               Import your data
             </Button>
             <Button onClick={() => setReading({ psp: focusedImportPsp })}>
-              Read now
+              Reconcile now
             </Button>
           </div>
         )}
@@ -235,6 +235,7 @@ function Connections() {
         loading={vaultStatsLoading}
         allVaultStats={allVaultStats}
         visibleVaultStats={visibleVaultStats}
+        pspById={pspById}
       />
 
       <ImportRunsSection

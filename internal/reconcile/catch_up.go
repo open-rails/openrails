@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/jobargs"
@@ -113,7 +114,7 @@ func (v *Verifier) CatchUp(ctx context.Context, mid billing.MerchantID, psp uuid
 		// reads to bulk history scans, let Phase 2a's hot-window history settle
 		// those live subscriptions and close the stale episode instead of
 		// firing thousands of per-subscription Verify calls here.
-		if isInitialImportStaleEpisode(rows[0]) && !historyCrossedHotWindow(rows[0], now) {
+		if rows[0].CaughtUpAt == nil && !historyCrossedHotWindow(rows[0], now) {
 			if _, ok := rails.As[HistoryProvider](v.Builder.Rails, models.Rail(provider)); ok {
 				hasDeferred, err := v.DB.Gen(ctx).HasHotWindowUnsettledSubscriptions(ctx, gen.HasHotWindowUnsettledSubscriptionsParams{MerchantID: mid.UUID(), PspID: psp})
 				if err != nil {
@@ -263,15 +264,9 @@ func (v *Verifier) completeCatchUp(ctx context.Context, mid, psp uuid.UUID, prov
 		if _, err := q.CompletePSPCatchUp(ctx, gen.CompletePSPCatchUpParams{MerchantID: mid, PspID: psp, StaleSince: episode, Through: through, CatchUp: data}); err != nil {
 			return err
 		}
-		wokenIDs, err := q.WakeDeferredLocalActionsForPSP(ctx, gen.WakeDeferredLocalActionsForPSPParams{MerchantID: mid, PspID: psp, Now: through})
-		if err != nil {
-			return err
-		}
 		if txdb.RiverProducerBound() {
-			for _, actionID := range wokenIDs {
-				if _, err := txdb.InsertRiverJobTx(ctx, tx, jobargs.ProviderOperationArgs{MerchantID: mid, IntentID: actionID}, jobargs.ProviderOperationOpts(through)); err != nil {
-					return err
-				}
+			if err := controls.QueueDue(ctx, q, mid); err != nil {
+				return err
 			}
 			if _, ok := rails.As[TransactionsProvider](v.Builder.Rails, models.Rail(provider)); ok {
 				if _, err := txdb.InsertRiverJob(ctx, PSPTransactionsArgs{MerchantID: mid, PSPID: psp}, nil); err != nil {

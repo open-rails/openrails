@@ -218,6 +218,90 @@ func (s *SubscriptionLifecycleService) DeferResumedAttempt(ctx context.Context, 
 	})
 }
 
+// PassOverNMIDunningNearNextBill gives up on collecting the current missed
+// renewal period of an nmi_schedule subscription when NMI's next scheduled
+// rebill is within collection.NMIDunningCutoffBeforeNextBill (72 hours).
+// It supersedes any unsubmitted system manual_rebill for the missed period,
+// voids its open renewal invoice, and returns the subscription to active
+// (sub_status = NULL, current_period_ends_at = nextBillingAt) without ending
+// the subscription, revoking access, or queuing a provider cancel, so NMI's
+// scheduled rebill runs fresh on the next period. Reports whether the
+// subscription transitioned.
+func (s *SubscriptionLifecycleService) PassOverNMIDunningNearNextBill(ctx context.Context, dbb *db.DB, sub *models.Subscription) (bool, error) {
+	belief := sub.CurrentPeriodEndsAt
+	if belief == nil {
+		return false, nil
+	}
+	passedOver := false
+	err := withLockedSubscription(ctx, dbb, sub, func(ctx context.Context, dbb *db.DB, sub *models.Subscription) error {
+		if sub.CollectionPolicy != models.CollectionPolicyNMISchedule || sub.Status != models.StatusPastDue || sub.CancelAtPeriodEnd || sub.IsAwaitingMethod() || !samePeriodEnd(belief, sub.CurrentPeriodEndsAt) {
+			return nil
+		}
+		c, ok, err := LockCase(ctx, dbb, sub)
+		if err != nil || !ok || c.Wait != collection.WaitNone {
+			return err
+		}
+		now := s.now()
+		nextBillingAt, err := NMINextBillingAt(ctx, dbb, sub, belief.UTC(), c.PeriodEnd)
+		if err != nil || nextBillingAt.IsZero() || !nextBillingAt.After(belief.UTC()) || !collection.WithinNMIDunningCutoff(now, nextBillingAt) {
+			return err
+		}
+		// Supersede any parked/unsubmitted system manual_rebill; if one is
+		// already submitted/in-flight or customer-initiated, let it finish.
+		active, err := dbb.Gen(ctx).GetUnresolvedManualRebill(ctx, gen.GetUnresolvedManualRebillParams{
+			MerchantID:     sub.MerchantID,
+			SubscriptionID: sub.ID,
+		})
+		if err == nil {
+			reason := "nmi dunning skipped within 72h of next scheduled rebill"
+			n, serr := dbb.Gen(ctx).SupersedeUnsubmittedSystemAction(ctx, gen.SupersedeUnsubmittedSystemActionParams{
+				MerchantID: sub.MerchantID,
+				ID:         active.ID,
+				Reason:     reason,
+			})
+			if serr != nil {
+				return serr
+			}
+			if n == 0 {
+				return nil
+			}
+			if _, cerr := dbb.Gen(ctx).CloseActionCollection(ctx, gen.CloseActionCollectionParams{
+				MerchantID: sub.MerchantID,
+				ActionID:   active.ID,
+				Status:     "superseded",
+				Reason:     &reason,
+				Now:        &now,
+			}); cerr != nil {
+				return cerr
+			}
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		next := nextBillingAt.UTC()
+		sub.Status = models.StatusActive
+		sub.SubStatus = nil
+		sub.CurrentPeriodEndsAt = &next
+		sub.MarkLifecycleDecision(lifecycle.Name(lifecycle.RenewalReanchored{}))
+		if err := subscriptionlog.VoidPassedOverRenewals(ctx, dbb.Gen(ctx), gen.VoidPassedOverRenewalsParams{
+			Now:            now,
+			MerchantID:     sub.MerchantID,
+			SubscriptionID: sub.ID,
+			Due:            next,
+		}); err != nil {
+			return err
+		}
+		if err := NewSubscriptionRepo(dbb).UpdateAt(ctx, sub, now); err != nil {
+			return err
+		}
+		if err := s.newLifecycleEntitlementService(dbb).RecomputeCustomerAccess(ctx, sub.CustomerID); err != nil {
+			return err
+		}
+		passedOver = true
+		return nil
+	})
+	return passedOver, err
+}
+
 // TerminalHeld is the renewal.stalled subject of terminal declines whose
 // cancellation was refused, an item each.
 const TerminalHeld = incidents.RenewalEndingsHeld

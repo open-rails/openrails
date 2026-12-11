@@ -35,7 +35,8 @@ func (noopRailFetcher) Fetch(_ context.Context, _ FetchParams) (*RemoteSnapshot,
 }
 
 type unblockTestRail struct {
-	reader *unblockTestReader
+	reader        *unblockTestReader
+	lastBootstrap atomic.Bool
 }
 
 func (r *unblockTestRail) ID() models.Rail { return models.RailNMI }
@@ -46,7 +47,8 @@ func (r *unblockTestRail) Descriptor() rails.Descriptor {
 func (r *unblockTestRail) ArmPull(_ context.Context, _ billing.MerchantID, _ merchants.PSPScope, _ ArmOptions) ArmedRail {
 	return ArmedRail{Fetcher: noopRailFetcher{}}
 }
-func (r *unblockTestRail) NewPSPReader(_ ReaderRequest) PSPReader {
+func (r *unblockTestRail) NewPSPReader(req ReaderRequest) PSPReader {
+	r.lastBootstrap.Store(req.Bootstrap)
 	return r.reader
 }
 func (r *unblockTestRail) StepHistory(_ context.Context, _ HistoryStepRequest) (time.Duration, error) {
@@ -260,7 +262,8 @@ func TestEndedPreparatoryReadsDoNotBlockPSPHistoryOrCatchUp(t *testing.T) {
 		now:      now,
 		liveKeys: []string{"nmi_live_active", "nmi_live_past_due"},
 	}
-	reg := rails.NewRegistry(&unblockTestRail{reader: fakeReader})
+	testRail := &unblockTestRail{reader: fakeReader}
+	reg := rails.NewRegistry(testRail)
 	verifier := &Verifier{
 		DB: database,
 		Builder: MerchantFetcherBuilder{
@@ -310,6 +313,7 @@ func TestEndedPreparatoryReadsDoNotBlockPSPHistoryOrCatchUp(t *testing.T) {
 	// ended {import}/{resolve_schedule} rows remain queued in billing.psp_reads.
 	wait, err := verifier.ReadQueued(ctx, mid, pspID)
 	require.NoError(t, err)
+	require.False(t, testRail.lastBootstrap.Load(), "small import pass (len(full) <= bootstrapRows) must not force Bootstrap")
 	require.NotNil(t, wait, "ended rows still queued must keep ReadQueued scheduled to drain them in the background")
 	require.Equal(t, pausedEndedReadsSnooze, *wait, "Phase 1 must snooze past due ended rows while Phase 2a hot-window history runs")
 
@@ -403,6 +407,7 @@ func TestEndedPreparatoryReadsDoNotBlockPSPHistoryOrCatchUp(t *testing.T) {
 
 	wait, err = verifier.ReadQueued(ctx, mid, pspID)
 	require.NoError(t, err)
+	require.False(t, testRail.lastBootstrap.Load(), "post-catch-up small ended pass must not enable Bootstrap")
 	require.Nil(t, wait, "all ended rows drained; no further ReadQueued run needed")
 	require.Greater(t, fakeReader.readCalls.Load(), int32(0), "ended rows must still drain in the background")
 

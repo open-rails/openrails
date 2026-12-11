@@ -250,3 +250,40 @@ func TestPSPFreshnessOfDetectsQuietPSPAfter24Hours(t *testing.T) {
 		require.Equal(t, billing.KnownThroughNow, caughtUp.Source)
 	})
 }
+
+func TestShouldDeferInitialImportReads(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	stale := now.Add(-2 * time.Hour)
+	prior := now.Add(-time.Hour)
+	beforeHot := now.Add(-14 * 24 * time.Hour)
+	pastHot := now.Add(-61 * 24 * time.Hour)
+	failure := string(PSPNotConfigured)
+
+	pure := gen.ListPSPFreshnessRow{StaleSince: &stale}
+	require.True(t, shouldDeferInitialImportReads(pure, true, now))
+	require.True(t, shouldDeferInitialImportReads(pure, false, now))
+
+	// A prior credential/transient failure, webhook, or empty-PSP read while
+	// caught_up_at is still NULL must still defer Phase 1 imported reads so
+	// StreamBootstrap skips slow per-subscription transaction/card probes,
+	// without deferring non-imported live outage reads.
+	for _, tc := range []struct {
+		name string
+		row  gen.ListPSPFreshnessRow
+	}{
+		{"prior_failure", gen.ListPSPFreshnessRow{StaleSince: &stale, Failure: &failure, FailingSince: &prior, FailedAt: &prior}},
+		{"prior_read", gen.ListPSPFreshnessRow{StaleSince: &stale, ReadAt: &prior}},
+		{"prior_webhook", gen.ListPSPFreshnessRow{StaleSince: &stale, LastWebhookAt: &prior}},
+		{"prior_pull", gen.ListPSPFreshnessRow{StaleSince: &stale, LastPullAt: &prior}},
+		{"within_hot_window", gen.ListPSPFreshnessRow{StaleSince: &stale, ReadAt: &prior, HistoryKnownFrom: &beforeHot}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.True(t, shouldDeferInitialImportReads(tc.row, true, now), "imported initial pull before catch-up must defer")
+			require.False(t, shouldDeferInitialImportReads(tc.row, false, now), "non-imported live outage must not defer")
+		})
+	}
+
+	require.False(t, shouldDeferInitialImportReads(gen.ListPSPFreshnessRow{StaleSince: &stale, CaughtUpAt: &prior}, true, now), "caught-up PSP must never defer")
+	require.False(t, shouldDeferInitialImportReads(gen.ListPSPFreshnessRow{StaleSince: &stale, HistoryKnownFrom: &pastHot}, true, now), "PSP past HotHistoryWindow must never defer")
+	require.False(t, shouldDeferInitialImportReads(gen.ListPSPFreshnessRow{}, true, now), "non-stale PSP must never defer")
+}

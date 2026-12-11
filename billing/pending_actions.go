@@ -19,7 +19,7 @@ const (
 	BlockerLimited PendingActionBlocker = "writes_limited"
 	// BlockerDestructiveDisarmed: destructive actions are disarmed, and the
 	// action is destructive (a provider schedule's stop, a card's delete,
-	// a local subscription end, a reconcile retraction).
+	// a refund).
 	BlockerDestructiveDisarmed PendingActionBlocker = "destructive_disarmed"
 )
 
@@ -30,9 +30,6 @@ const (
 	// PendingActionCharge moves a customer's money: a renewal, retry,
 	// recovery, usage/merchant invoice collection, or on-chain pull.
 	PendingActionCharge PendingActionCategory = "charge"
-	// PendingActionEnd ends a subscription locally (dunning expiry,
-	// policy spent, awaiting-method expiry, or period-end cancel).
-	PendingActionEnd PendingActionCategory = "end"
 	// PendingActionReconcile applies a held reconciliation overwrite,
 	// convergence retraction, or provider-confirmed ending.
 	PendingActionReconcile PendingActionCategory = "reconcile"
@@ -47,7 +44,6 @@ const (
 func PendingActionCategories() []PendingActionCategory {
 	return []PendingActionCategory{
 		PendingActionCharge,
-		PendingActionEnd,
 		PendingActionReconcile,
 		PendingActionProviderWrite,
 		PendingActionMessage,

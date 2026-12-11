@@ -72,7 +72,7 @@ type EnqueueParams struct {
 	PspID uuid.UUID
 	// CustodianID addresses the write to a custodian instead (the batch account
 	// updater uploads to a custodian that backs many PSPs). Per
-	// actions_addressed_check, non-local actions require psp_id or card_vault_id.
+	// actions_addressed_check, every action requires psp_id or card_vault_id.
 	CustodianID    uuid.UUID
 	Payload        any
 	IdempotencyKey string
@@ -341,21 +341,18 @@ func (s *Store) enqueue(ctx context.Context, p EnqueueParams) (gen.BillingAction
 	if p.IntentType == "" || p.IdempotencyKey == "" {
 		return gen.BillingAction{}, fmt.Errorf("intents: enqueue requires intent_type and idempotency_key")
 	}
-	// The action names the account it will execute against: a PSP, a
-	// custodian for writes addressed to one, or rail='local' for local-only
-	// actions. An explicit value wins; otherwise the PSP the caller already
+	// The action names the external account it will execute against: a PSP or
+	// a custodian. An explicit value wins; otherwise the PSP the caller already
 	// pinned on ctx.
-	if p.Provider != RailLocal {
-		if p.CustodianID == uuid.Nil {
-			p.CustodianID = db.CustodianIDFromContext(ctx)
+	if p.CustodianID == uuid.Nil {
+		p.CustodianID = db.CustodianIDFromContext(ctx)
+	}
+	if p.PspID == uuid.Nil && p.CustodianID == uuid.Nil {
+		psp, err := db.RequirePSPID(ctx)
+		if err != nil {
+			return gen.BillingAction{}, fmt.Errorf("intents: enqueue %s: %w", p.IntentType, err)
 		}
-		if p.PspID == uuid.Nil && p.CustodianID == uuid.Nil {
-			psp, err := db.RequirePSPID(ctx)
-			if err != nil {
-				return gen.BillingAction{}, fmt.Errorf("intents: enqueue %s: %w", p.IntentType, err)
-			}
-			p.PspID = psp
-		}
+		p.PspID = psp
 	}
 	var payload []byte
 	if p.Payload != nil {

@@ -150,6 +150,41 @@ func CaseFor(ctx context.Context, d *db.DB, sub *models.Subscription) (collectio
 	return c, ok, err
 }
 
+// NMINextBillingAt returns NMI's next scheduled rebill instant for an
+// nmi_schedule subscription currently dunning the period starting at
+// periodStart. It prefers the earlier of the open renewal invoice's periodEnd
+// and the live mirrored billing.provider_schedules.next_billing_at, ignoring
+// any stale mirrored date at or before periodStart.
+func NMINextBillingAt(ctx context.Context, d *db.DB, sub *models.Subscription, periodStart, periodEnd time.Time) (time.Time, error) {
+	var next time.Time
+	startUTC := periodStart.UTC()
+	if !periodEnd.IsZero() && (periodStart.IsZero() || periodEnd.UTC().After(startUTC)) {
+		next = periodEnd.UTC()
+	}
+	if sub == nil || sub.CollectionPolicy != models.CollectionPolicyNMISchedule || sub.RailSubscriptionID == "" || d == nil {
+		return next, nil
+	}
+	ps, err := d.Gen(ctx).GetProviderSchedule(ctx, gen.GetProviderScheduleParams{
+		MerchantID:         sub.MerchantID,
+		PspID:              sub.PspID,
+		Rail:               string(sub.Rail),
+		RailSubscriptionID: sub.RailSubscriptionID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return next, nil
+	}
+	if err != nil {
+		return time.Time{}, fmt.Errorf("read provider schedule for %s: %w", sub.ID, err)
+	}
+	if (ps.Status == "active" || ps.Status == "past_due") && ps.NextBillingAt != nil && !ps.NextBillingAt.IsZero() {
+		psNext := ps.NextBillingAt.UTC()
+		if (periodStart.IsZero() || psNext.After(startUTC)) && (next.IsZero() || psNext.Before(next)) {
+			next = psNext
+		}
+	}
+	return next, nil
+}
+
 // DueInstant is when sub came due for the due pass, as its query orders it:
 // its case's wait end, its next attempt, else its period's end.
 func DueInstant(sub *models.Subscription, c collection.Case, ok bool) time.Time {

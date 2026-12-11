@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-// Durable side-effect outbox of operations OpenRails runs against a PSP, card vault, or locally (charge, refund, cancel, update a card, end a subscription), each written before it is tried, run once per idempotency key and tracked to a verified result. Retention: finished operational actions that did not move or refuse money, enroll a membership, confirm a recurring mandate, erase a saved card, register a checkout origin, or act as a durable migration/suppression guard (cancel, update, vault, vault discard, account updater, price migration release) are deleted 25 months (761 days) after they last changed; all other actions are permanent.
+// Durable side-effect outbox of external operations OpenRails runs against a PSP or card vault (charge, refund, cancel, update a card), each written before it is tried, run once per idempotency key and tracked to a verified result. Retention: finished operational actions that did not move or refuse money, enroll a membership, confirm a recurring mandate, erase a saved card, register a checkout origin, or act as a durable migration/suppression guard (cancel, update, vault, vault discard, account updater, price migration release) are deleted 25 months (761 days) after they last changed; all other actions are permanent.
 type BillingAction struct {
 	ID         uuid.UUID
 	MerchantID uuid.UUID
@@ -82,7 +82,7 @@ type BillingAction struct {
 	ClaimToken int32
 	// Whether the action is an irreversible provider write counted by the destructive-action breaker (intents.IsIrreversibleIntentType).
 	Irreversible bool
-	// Derived operator-facing category of the action: charge, end, or provider_write.
+	// Derived operator-facing category of the action: charge or provider_write.
 	Category string
 }
 

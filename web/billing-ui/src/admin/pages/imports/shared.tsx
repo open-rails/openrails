@@ -175,10 +175,11 @@ export function ReadNowDialog({
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className={DIALOG_FORM}>
         <DialogHeader>
-          <DialogTitle>Read now</DialogTitle>
+          <DialogTitle>Reconcile now</DialogTitle>
           <DialogDescription>
-            Reads the provider read-only. Verified facts and local updates are
-            recorded; any external provider writes wait in Provider Outbox.
+            Pulls read-only truth from the provider, updates local records, and
+            surfaces drift; any external provider writes wait in Provider
+            Outbox.
           </DialogDescription>
         </DialogHeader>
         <ReadNowForm psp={initial} onClose={onClose} />
@@ -268,7 +269,7 @@ export function ReadNowForm({
       )
       onClose()
     } catch (err) {
-      toastApiError(err, "Read now")
+      toastApiError(err, "Reconcile now")
     }
   }
   return (
@@ -409,7 +410,7 @@ export function ReadNowForm({
           disabled={!ready || create.isPending || read.isPending}
           onClick={() => void submit()}
         >
-          Read now
+          Reconcile now
         </Button>
       </DialogFooter>
     </>

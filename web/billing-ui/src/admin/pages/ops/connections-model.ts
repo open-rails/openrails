@@ -6,13 +6,14 @@ import {
   isZeroDecimal,
 } from "#orba/lib/format"
 import {
+  builtInVaultStatus,
   credentialLabel,
   isReadOnlyPSP,
   missingWebhookCredential,
   pspMissingReason,
   type Tone,
 } from "#orba/lib/psp-words"
-import type { Connection, ProviderRead } from "#orck/wire"
+import type { CardVaultStats, Connection, PSP, ProviderRead } from "#orck/wire"
 
 export const PSP_CHARGES_30D_QUERY: QueryMetricsParams = {
   measures: ["payments"],
@@ -307,6 +308,26 @@ export function dailyReadText(read: ProviderRead): string {
       : "") +
     (daily.next_at ? ` · next around ${formatDate(daily.next_at)}` : "")
   )
+}
+
+// cardVaultRowStatus reports the operational status badge and optional reason
+// for a Card vaults row on Connections, keeping built-in card vaults in sync
+// with Settings › Payment providers via builtInVaultStatus.
+export function cardVaultRowStatus(
+  vault: Pick<CardVaultStats, "built_in" | "archived" | "payment_methods_count">,
+  psp?: PSP
+): { label: string; reason?: string; tone: Tone } | null {
+  const unused = vault.payment_methods_count === 0
+  if (vault.built_in && psp) {
+    const status = builtInVaultStatus(
+      vault.archived ? { ...psp, archived: true } : psp
+    )
+    if (unused && status.tone === "settled") return null
+    return status
+  }
+  if (vault.archived) return { label: "Archived", tone: "muted" }
+  if (!unused) return { label: "Active", tone: "settled" }
+  return null
 }
 
 // timeLeft is the time from now until at, in hours and minutes.

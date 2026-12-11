@@ -75,6 +75,7 @@ func TestProviderOperationWorkerPerPSPInFlightCapSnoozes(t *testing.T) {
 	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
 	mid := uuid.New()
 	psp := uuid.New()
+	vault := uuid.New()
 
 	_, err = database.DataPool().Exec(ctx,
 		`INSERT INTO billing.merchants (id, slug, status, writes, destructive_armed) VALUES ($1, $2, 'active', 'full', true)`,
@@ -83,6 +84,10 @@ func TestProviderOperationWorkerPerPSPInFlightCapSnoozes(t *testing.T) {
 	_, err = database.DataPool().Exec(ctx,
 		`INSERT INTO billing.psps (id, merchant_id, key, rail, environment, account_id) VALUES ($1, $2, 'nmi-main', 'nmi', 'test', '579145')`,
 		psp, mid)
+	require.NoError(t, err)
+	_, err = database.DataPool().Exec(ctx,
+		`INSERT INTO billing.card_vaults (id, merchant_id, key, kind, environment, account_id) VALUES ($1, $2, 'hs-main', 'hyperswitch', 'test', 'hs-acct-1')`,
+		vault, mid)
 	require.NoError(t, err)
 
 	resetInFlight := func(count int) {
@@ -101,15 +106,15 @@ func TestProviderOperationWorkerPerPSPInFlightCapSnoozes(t *testing.T) {
 		}
 	}
 
-	insertPending := func(rail, intentType string, pspID *uuid.UUID) uuid.UUID {
+	insertPending := func(rail, intentType string, pspID, vaultID *uuid.UUID) uuid.UUID {
 		t.Helper()
 		id := uuid.New()
 		_, err := database.DataPool().Exec(ctx, `
 			INSERT INTO billing.actions (
-				id, merchant_id, rail, intent_type, psp_id, idempotency_key,
+				id, merchant_id, rail, intent_type, psp_id, card_vault_id, idempotency_key,
 				status, attempts, next_attempt_at, origin
-			) VALUES ($1, $2, $3, $4, $5, $6, 'pending', 0, $7, 'system')
-		`, id, mid, rail, intentType, pspID, "pending-"+id.String(), now.Add(-time.Second))
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', 0, $8, 'system')
+		`, id, mid, rail, intentType, pspID, vaultID, "pending-"+id.String(), now.Add(-time.Second))
 		require.NoError(t, err)
 		return id
 	}
@@ -147,7 +152,7 @@ func TestProviderOperationWorkerPerPSPInFlightCapSnoozes(t *testing.T) {
 
 	// 1. At default cap (3 in_flight on the PSP): snoozes by 2s+jitter without claiming or incrementing attempts.
 	resetInFlight(DefaultMaxInFlightPerPSP)
-	cappedID := insertPending("nmi", intents.TypeProviderCancel, &psp)
+	cappedID := insertPending("nmi", intents.TypeProviderCancel, &psp, nil)
 	h1 := &probeIntentHandler{intentType: intents.TypeProviderCancel}
 	err = runWorker(cappedID, 0, h1)
 	var snooze *river.JobSnoozeError
@@ -161,7 +166,7 @@ func TestProviderOperationWorkerPerPSPInFlightCapSnoozes(t *testing.T) {
 
 	// 2. Below cap (2 < 3): passes cap check and enters Runner.ExecuteDueByID.
 	resetInFlight(DefaultMaxInFlightPerPSP - 1)
-	belowID := insertPending("nmi", intents.TypeProviderCancel, &psp)
+	belowID := insertPending("nmi", intents.TypeProviderCancel, &psp, nil)
 	h2 := &probeIntentHandler{intentType: intents.TypeProviderCancel}
 	require.NoError(t, runWorker(belowID, 0, h2))
 	require.Equal(t, int32(1), h2.executed.Load(), "below cap must pass PSP cap check into ExecuteDueByID")
@@ -169,24 +174,25 @@ func TestProviderOperationWorkerPerPSPInFlightCapSnoozes(t *testing.T) {
 	require.Equal(t, intents.StatusSucceeded, st2)
 	require.Equal(t, int32(1), att2)
 
-	// 3. Local action (psp_id IS NULL): bypasses per-PSP cap even when PSP has >=3 in-flight actions.
+	// 3. Custodian-addressed action (psp_id IS NULL, card_vault_id IS NOT NULL):
+	// bypasses per-PSP cap even when PSP has >=3 in-flight actions.
 	resetInFlight(DefaultMaxInFlightPerPSP + 2)
-	localID := insertPending(intents.RailLocal, intents.TypeSubscriptionEnd, nil)
-	h3 := &probeIntentHandler{intentType: intents.TypeSubscriptionEnd}
-	require.NoError(t, runWorker(localID, 0, h3))
-	require.Equal(t, int32(1), h3.executed.Load(), "local actions (psp_id IS NULL) must proceed directly into ExecuteDueByID")
-	st3, _ := actionState(localID)
+	custodianID := insertPending("hyperswitch", TypeAccountUpdater, nil, &vault)
+	h3 := &probeIntentHandler{intentType: TypeAccountUpdater}
+	require.NoError(t, runWorker(custodianID, 0, h3))
+	require.Equal(t, int32(1), h3.executed.Load(), "custodian actions (psp_id IS NULL) must proceed directly into ExecuteDueByID")
+	st3, _ := actionState(custodianID)
 	require.Equal(t, intents.StatusSucceeded, st3)
 
 	// 4. Custom configurable cap (MaxInFlightPerPSP = 5): 4 executes, 5 snoozes.
 	resetInFlight(4)
-	customPassID := insertPending("nmi", intents.TypeProviderCancel, &psp)
+	customPassID := insertPending("nmi", intents.TypeProviderCancel, &psp, nil)
 	h4a := &probeIntentHandler{intentType: intents.TypeProviderCancel}
 	require.NoError(t, runWorker(customPassID, 5, h4a))
 	require.Equal(t, int32(1), h4a.executed.Load())
 
 	resetInFlight(5)
-	customCapID := insertPending("nmi", intents.TypeProviderCancel, &psp)
+	customCapID := insertPending("nmi", intents.TypeProviderCancel, &psp, nil)
 	h4b := &probeIntentHandler{intentType: intents.TypeProviderCancel}
 	err4b := runWorker(customCapID, 5, h4b)
 	var snooze4b *river.JobSnoozeError

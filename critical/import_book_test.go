@@ -355,7 +355,7 @@ func TestImportBook(t *testing.T) {
 		eventually(t, func() bool {
 			return c.p.core.Reads()["v5:subscriptions/{id}"] >= reads+1
 		}, time.Minute, 100*time.Millisecond, "its provider is read again")
-		require.Zero(t, c.count(t, "actions", "rail <> 'local'"), "nothing is stopped at NMI")
+		require.Zero(t, c.count(t, "actions", "true"), "nothing is stopped at NMI")
 		require.Empty(t, c.p.core.Calls())
 	})
 
@@ -1036,7 +1036,7 @@ func TestImportBook(t *testing.T) {
 			require.Equal(t, "active", c.stored(t, live).Status, "the book's end cancels nothing while NMI still bills it")
 			require.True(t, entitled(t, c.a.alpha, live.customer, "nmi:member"), "the paid period a read recorded stands, a chargeback's included")
 		}
-		require.Zero(t, c.count(t, "actions", "rail <> 'local'"), "nothing is stopped at NMI")
+		require.Zero(t, c.count(t, "actions", "true"), "nothing is stopped at NMI")
 		require.Empty(t, c.p.core.Calls())
 		require.False(t, destructiveArmed(t, c.a.world, c.a.alpha.MerchantID()), "the book never arms destructive actions")
 

@@ -23,10 +23,6 @@ const (
 	StatusExpired            = "expired"
 )
 
-// RailLocal is the rail for local-only staged actions (subscription_end,
-// period_end_cancel) that require neither a PSP nor a custodian.
-const RailLocal = "local"
-
 // Origin identifies who wanted the mutation; it gates execution under the
 // merchant's write posture: user/admin-origin intents are reactive
 // completions and execute under limited, system-origin intents require full,

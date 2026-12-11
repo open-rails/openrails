@@ -55,6 +55,24 @@ const (
 // instead: a charge so long after the last invites disputes.
 const ResumeCutoffMonths = 6
 
+// NMIDunningCutoffBeforeNextBill is how close to NMI's next scheduled rebill
+// OpenRails stops attempting recovery charges for the prior period: within
+// 3 days of the next scheduled rebill, OpenRails gives up on collecting the
+// missed period without ending the subscription or revoking access, waits for
+// NMI's scheduled rebill on the next period, and starts dunning fresh if that
+// rebill declines.
+const NMIDunningCutoffBeforeNextBill = 72 * time.Hour
+
+// WithinNMIDunningCutoff reports whether now is within
+// NMIDunningCutoffBeforeNextBill of — or already at/past — NMI's next scheduled
+// rebill at nextBillingAt.
+func WithinNMIDunningCutoff(now, nextBillingAt time.Time) bool {
+	if nextBillingAt.IsZero() {
+		return false
+	}
+	return !now.UTC().Add(NMIDunningCutoffBeforeNextBill).Before(nextBillingAt.UTC())
+}
+
 const (
 	// DefaultCustomerRetries applies when a policy names none.
 	DefaultCustomerRetries = 3
@@ -213,6 +231,33 @@ func (p Policy) Outlook(cycleHours, failures int, next time.Time) (left int, fin
 		if err != nil || !ok {
 			return left, final, err
 		}
+		final = at
+	}
+	return left, final, nil
+}
+
+// OutlookBefore is Outlook capped strictly before cutoff: attempts at or after
+// cutoff (e.g. inside NMIDunningCutoffBeforeNextBill) are omitted.
+func (p Policy) OutlookBefore(cycleHours, failures int, next, cutoff time.Time) (left int, final time.Time, err error) {
+	most, err := p.MaxFailures(cycleHours)
+	if err != nil {
+		return 0, time.Time{}, err
+	}
+	f := max(failures, 0)
+	if f >= most || !next.Before(cutoff) {
+		return 0, time.Time{}, nil
+	}
+	left = 1
+	final = next
+	for f++; f < most; f++ {
+		at, ok, err := p.NextAttemptAt(cycleHours, f, final)
+		if err != nil || !ok {
+			return left, final, err
+		}
+		if !at.Before(cutoff) {
+			break
+		}
+		left++
 		final = at
 	}
 	return left, final, nil

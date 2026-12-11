@@ -360,7 +360,7 @@ function ConnectionRow({
       <TableCell className="py-3 text-right whitespace-nowrap">
         {onRead && (
           <Button size="sm" variant="outline" onClick={onRead}>
-            Read now
+            Reconcile now
           </Button>
         )}
       </TableCell>

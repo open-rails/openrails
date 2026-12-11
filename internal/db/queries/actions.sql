@@ -1185,50 +1185,6 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
 ORDER BY created_at DESC, id DESC
 LIMIT 1;
 
--- Bumps last_seen_at on an open holding incident when a periodic pass observes
--- the held work again.
--- name: TouchOpenIncidentLastSeen :exec
-UPDATE billing.incidents
-SET last_seen_at = GREATEST(last_seen_at, sqlc.arg(now)::timestamptz),
-    updated_at = GREATEST(updated_at, sqlc.arg(now)::timestamptz)
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND id = sqlc.arg(id)::uuid
-  AND state = 'open';
-
--- CROSS-MERCHANT: bumps last_seen_at on open hold.controls/disarmed incidents
--- that hold pending awaiting_method_expired subscription_end actions when the
--- periodic dunning pass runs (past_due held_outcome cases are not re-taken).
--- name: TouchHeldSubscriptionEndIncidents :exec
-UPDATE billing.incidents h
-SET last_seen_at = GREATEST(h.last_seen_at, sqlc.arg(now)::timestamptz),
-    updated_at = GREATEST(h.updated_at, sqlc.arg(now)::timestamptz)
-WHERE h.state = 'open'
-  AND h.type = 'hold.controls'
-  AND h.subject = 'disarmed'
-  AND EXISTS (
-      SELECT 1 FROM billing.actions a
-      WHERE a.merchant_id = h.merchant_id
-        AND a.blocked_by = h.id
-        AND a.intent_type = 'subscription_end'
-        AND a.payload->>'end_kind' = 'awaiting_method_expired'
-        AND a.status = 'pending'
-  );
-
--- CROSS-MERCHANT: reports whether a pending subscription_end action has been
--- parked on hold.controls/disarmed since at or before cutoff (for dunning job progress).
--- name: HasOverdueHeldSubscriptionEnd :one
-SELECT EXISTS (
-    SELECT 1
-    FROM billing.actions a
-    JOIN billing.incidents h ON h.merchant_id = a.merchant_id AND h.id = a.blocked_by
-    WHERE a.intent_type = 'subscription_end'
-      AND a.status = 'pending'
-      AND a.next_attempt_at <= sqlc.arg(cutoff)::timestamptz
-      AND h.state = 'open'
-      AND h.type = 'hold.controls'
-      AND h.subject = 'disarmed'
-)::boolean;
-
 -- Binds a deferred renewal invoice_id onto an action when execution opens it.
 -- name: SetActionInvoiceID :exec
 UPDATE billing.actions
@@ -1268,21 +1224,3 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND psp_id = sqlc.arg(psp_id)::uuid
   AND status = 'in_flight'
   AND (lease_expires_at IS NULL OR lease_expires_at > now());
-
--- Wakes pending local subscription_end actions deferred waiting on a stale PSP
--- once that PSP's catch-up completes.
--- name: WakeDeferredLocalActionsForPSP :many
-UPDATE billing.actions a
-SET next_attempt_at = LEAST(a.next_attempt_at, sqlc.arg(now)::timestamptz),
-    updated_at = now()
-FROM billing.subscriptions s
-WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid
-  AND a.rail = 'local'
-  AND a.intent_type = 'subscription_end'
-  AND a.status = 'pending'
-  AND a.blocked_by IS NULL
-  AND a.next_attempt_at > sqlc.arg(now)::timestamptz
-  AND s.merchant_id = a.merchant_id
-  AND s.id = a.subscription_id
-  AND s.psp_id = sqlc.arg(psp_id)::uuid
-RETURNING a.id;

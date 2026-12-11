@@ -123,3 +123,43 @@ func TestSubHourUsageInvoiceCycleHoursAndDecline(t *testing.T) {
 		}
 	}
 }
+
+func TestWithinNMIDunningCutoffAndOutlookBefore(t *testing.T) {
+	nextBill := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+
+	if WithinNMIDunningCutoff(nextBill.Add(-5*24*time.Hour), nextBill) {
+		t.Fatal("5 days before next bill must be outside cutoff")
+	}
+	if WithinNMIDunningCutoff(nextBill.Add(-NMIDunningCutoffBeforeNextBill-time.Second), nextBill) {
+		t.Fatal("72h+1s before next bill must be outside cutoff")
+	}
+	if !WithinNMIDunningCutoff(nextBill.Add(-NMIDunningCutoffBeforeNextBill), nextBill) {
+		t.Fatal("exact 72h boundary must be inside cutoff")
+	}
+	if !WithinNMIDunningCutoff(nextBill.Add(-48*time.Hour), nextBill) {
+		t.Fatal("2 days before next bill must be inside cutoff")
+	}
+	if !WithinNMIDunningCutoff(nextBill.Add(time.Hour), nextBill) {
+		t.Fatal("past next bill must be inside cutoff")
+	}
+	if WithinNMIDunningCutoff(nextBill, time.Time{}) {
+		t.Fatal("zero next bill must not trigger cutoff")
+	}
+
+	cutoff := nextBill.Add(-NMIDunningCutoffBeforeNextBill) // Feb 26 12:00
+	// Monthly offsets: +2d, +4d, +6d, +9d (gaps 2d, 2d, 2d, 3d).
+	// Starting at Feb 23 12:00 with 1 decline: retries at Feb 23 (+2d->Feb 25, +2d->Feb 27 >= Feb 26).
+	left, final, err := DefaultPolicy.OutlookBefore(30*24, 1, time.Date(2026, 2, 23, 12, 0, 0, 0, time.UTC), cutoff)
+	if err != nil {
+		t.Fatalf("OutlookBefore: %v", err)
+	}
+	if left != 2 || !final.Equal(time.Date(2026, 2, 25, 12, 0, 0, 0, time.UTC)) {
+		t.Fatalf("OutlookBefore = (%d, %v), want (2, 2026-02-25 12:00)", left, final)
+	}
+
+	// Next attempt already at/past cutoff leaves 0 retries.
+	left, final, err = DefaultPolicy.OutlookBefore(30*24, 1, cutoff, cutoff)
+	if err != nil || left != 0 || !final.IsZero() {
+		t.Fatalf("OutlookBefore at cutoff = (%d, %v, %v), want (0, zero, nil)", left, final, err)
+	}
+}

@@ -21192,7 +21192,6 @@
               "type": "string",
               "enum": [
                 "charge",
-                "end",
                 "message",
                 "provider_write",
                 "reconcile"
@@ -36437,7 +36436,6 @@
             "type": "string",
             "enum": [
               "charge",
-              "end",
               "message",
               "provider_write",
               "reconcile"
@@ -36754,7 +36752,6 @@
             "type": "string",
             "enum": [
               "charge",
-              "end",
               "message",
               "provider_write",
               "reconcile"

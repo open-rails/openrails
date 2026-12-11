@@ -66,13 +66,11 @@ const CATEGORY_ORDER: Category[] = [
   "charge",
   "provider_write",
   "message",
-  "end",
   "reconcile",
 ]
 
 const CATEGORIES: Record<Category, string> = {
   charge: "Charges",
-  end: "Ends",
   reconcile: "Reconcile",
   provider_write: "Provider writes",
   message: "Messages",
@@ -84,8 +82,6 @@ const KIND_LABELS: Record<string, string> = {
   subscription_collection: "Charge renewal",
   invoice_collection: "Charge invoice",
   card_sale: "Card charge",
-  subscription_end: "End subscription",
-  period_end_cancel: "Cancel at period end",
   tier_change: "Change tier",
   price_migration_push: "Push price migration",
   price_migration_release: "Release price migration",

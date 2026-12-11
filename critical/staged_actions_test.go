@@ -220,7 +220,7 @@ func TestStagedActions(t *testing.T) {
 
 		// 1. Engine-billed renewal subscription (subscription_collection)
 		renewalSub := buyNMIEngine(t, a, p, a.aliceToken, "stage-renewal", "1111")
-		// 2. Period-end cancel subscription (period_end_cancel)
+		// 2. Period-end cancel subscription (finalized directly in Postgres without entering billing.actions)
 		cancelSub := buyNMIEngine(t, a, p, a.bobToken, "stage-period-end", "2222")
 		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+cancelSub.ID.String()+"/cancel", a.bobToken, map[string]any{})
 		require.Equal(t, http.StatusOK, status, string(raw))
@@ -277,19 +277,19 @@ func TestStagedActions(t *testing.T) {
 		})
 		require.NoError(t, err)
 
-		// Advance past period end for both subscriptions and run billing pass, period_end_cancel, and usage collection workers!
+		// Advance past period end for both subscriptions and run billing pass and usage collection workers!
 		a.clock.advanceTo(renewalSub.CurrentPeriodEndsAt.Add(time.Hour))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		runRegistered(t, fleet, "openrails.usage_invoices", 1)
 		settleOperations(t, fleet)
 
 		// ASSERT: ZERO external provider writes under ReadOnly, while local
-		// endings (period_end_cancel) execute immediately!
+		// period-end cancellations finalize directly in Postgres!
 		require.Equal(t, baselineSales, len(p.core.Sales()), "ReadOnly must emit zero NMI sales")
 		require.Zero(t, p.core.ScheduleDeletes("sched-readonly-hold"), "ReadOnly must emit zero NMI schedule deletes")
 		endedCancel, err := a.alpha.Subscriptions().Get(t.Context(), cancelSub.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.SubscriptionEnded, endedCancel.Status, "local period_end_cancel executes immediately under ReadOnly")
+		require.Equal(t, billing.SubscriptionEnded, endedCancel.Status, "period-end cancel executes directly under ReadOnly")
 		stillActiveRenewal, err := a.alpha.Subscriptions().Get(t.Context(), renewalSub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionActive, stillActiveRenewal.Status, "renewal subscription must stay active under ReadOnly")
@@ -328,7 +328,13 @@ func TestStagedActions(t *testing.T) {
 		require.Contains(t, kinds, "subscription_collection")
 		require.Contains(t, kinds, intents.TypeInvoiceCollection)
 		require.Contains(t, kinds, intents.TypeProviderCancel)
-		require.NotContains(t, kinds, intents.TypePeriodEndCancel, "local period_end_cancel must not stay parked in Pending Actions")
+		require.NotContains(t, kinds, "period_end_cancel", "period-end cancel must never enter billing.actions")
+		var cancelActions int
+		require.NoError(t, a.pool.QueryRow(t.Context(),
+			"SELECT count(*) FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
+				" WHERE merchant_id = $1 AND subscription_id = $2",
+			a.alpha.MerchantID().UUID(), cancelSub.ID.UUID()).Scan(&cancelActions))
+		require.Zero(t, cancelActions, "local period-end cancel must not create any billing.actions row")
 		require.GreaterOrEqual(t, sources[billing.PendingActionSourceMessage], 1, "held customer notice must appear under ReadOnly")
 
 		// Check direct indexed columns populated on staged charge.
@@ -624,10 +630,10 @@ func TestStagedActions(t *testing.T) {
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		settleOperations(t, fleet)
 		require.Equal(t, baselineSales, len(p.core.Sales()))
-		// Local period_end_cancel already executed immediately under ReadOnly!
+		// Local period-end cancel already finalized directly under ReadOnly!
 		bobSub, err := a.alpha.Subscriptions().Get(t.Context(), subCancel.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.SubscriptionEnded, bobSub.Status, "local period_end_cancel executes immediately under ReadOnly")
+		require.Equal(t, billing.SubscriptionEnded, bobSub.Status, "period-end cancel executes directly under ReadOnly")
 
 		// Flip to Full + DestructiveArmed: staged external renewal charge drains cleanly!
 		full := ops.ProviderWritesFull
@@ -839,7 +845,7 @@ func TestStagedActions(t *testing.T) {
 		pending := getPendingActionsHTTP(t, n.a, n.a.aliceToken)
 		var cancelItems []billing.PendingActionItem
 		for _, it := range pending.Items {
-			require.NotEqual(t, intents.TypeSubscriptionEnd, it.Kind, "no local subscription_end may clutter Pending Actions")
+			require.NotEqual(t, "subscription_end", it.Kind, "no local subscription_end may clutter Pending Actions")
 			if it.Kind == intents.TypeProviderCancel {
 				cancelItems = append(cancelItems, it)
 			}

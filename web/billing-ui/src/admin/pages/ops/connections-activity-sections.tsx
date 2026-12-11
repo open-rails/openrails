@@ -29,17 +29,35 @@ import { Link } from "#orba/router"
 import type { CardVaultStats, PSP, PSPImport } from "#orck/wire"
 
 import { TableSkeletonRows } from "./connections-health-table"
+import { cardVaultRowStatus } from "./connections-model"
+
+function findVaultPSP(
+  vault: CardVaultStats,
+  pspById?: Map<string, PSP>
+): PSP | undefined {
+  if (!vault.built_in || !pspById) return undefined
+  if (vault.psp_id) {
+    const byId = pspById.get(vault.psp_id)
+    if (byId) return byId
+  }
+  for (const p of pspById.values()) {
+    if (p.key === vault.key) return p
+  }
+  return undefined
+}
 
 export function CardVaultsSection({
   error,
   loading,
   allVaultStats,
   visibleVaultStats,
+  pspById,
 }: {
   error: unknown
   loading: boolean
   allVaultStats: CardVaultStats[]
   visibleVaultStats: CardVaultStats[]
+  pspById?: Map<string, PSP>
 }) {
   return (
     <section
@@ -105,6 +123,7 @@ export function CardVaultsSection({
                       : `ext:${vault.key}`
                   }
                   vault={vault}
+                  psp={findVaultPSP(vault, pspById)}
                 />
               ))
             )}
@@ -115,9 +134,16 @@ export function CardVaultsSection({
   )
 }
 
-function CardVaultStatsRow({ vault }: { vault: CardVaultStats }) {
+function CardVaultStatsRow({
+  vault,
+  psp,
+}: {
+  vault: CardVaultStats
+  psp?: PSP
+}) {
   const unused = vault.payment_methods_count === 0
   const account = vaultStatsAccountLabel(vault)
+  const status = cardVaultRowStatus(vault, psp)
   return (
     <TableRow
       className={vault.archived ? "opacity-60" : undefined}
@@ -154,15 +180,15 @@ function CardVaultStatsRow({ vault }: { vault: CardVaultStats }) {
       </TableCell>
       <TableCell className="py-3">
         <span className="flex flex-wrap gap-1">
-          {vault.archived ? (
-            <Badge variant="secondary" className={toneClass.muted}>
-              Archived
+          {status && (
+            <Badge
+              variant="secondary"
+              className={toneClass[status.tone]}
+              data-testid="vault-status"
+            >
+              {status.label}
             </Badge>
-          ) : !unused ? (
-            <Badge variant="secondary" className={toneClass.settled}>
-              Active
-            </Badge>
-          ) : null}
+          )}
           {unused && (
             <Badge
               variant="outline"
@@ -173,6 +199,11 @@ function CardVaultStatsRow({ vault }: { vault: CardVaultStats }) {
             </Badge>
           )}
         </span>
+        {status?.reason && (
+          <p className="mt-1 max-w-64 text-xs whitespace-normal text-muted-foreground">
+            {status.reason}
+          </p>
+        )}
       </TableCell>
     </TableRow>
   )

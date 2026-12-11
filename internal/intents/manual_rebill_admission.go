@@ -43,6 +43,7 @@ func ResumedRecoveryReason(at time.Time) string {
 
 var (
 	ErrRebillNotRetryable = errors.New("subscription is not retryable")
+	ErrRebillNearNextBill = errors.New("scheduled rebill is within 72 hours of NMI's next scheduled rebill")
 	ErrRebillInProgress   = errors.New("subscription has an unresolved payment operation")
 	ErrRebillKeyConflict  = errors.New("retry key belongs to a different accepted request")
 	ErrRebillUnsupported  = errors.New("customer-present retry is unsupported for this subscription")
@@ -64,6 +65,7 @@ func EnqueueCustomerManualRebill(ctx context.Context, database *db.DB, clock clo
 func enqueueManualRebill(ctx context.Context, database *db.DB, clock clockwork.Clock, subscriptionID, customerID uuid.UUID, customerKey string, requestedMethod *uuid.UUID) (gen.BillingAction, bool, error) {
 	var accepted gen.BillingAction
 	replayed := false
+	nearNextBill := false
 	customer := customerKey != ""
 	now := timeutil.FirstClock(clock).Now()
 	mid, err := merchant.Require(ctx)
@@ -116,6 +118,43 @@ func enqueueManualRebill(ctx context.Context, database *db.DB, clock clockwork.C
 					return ErrRebillInProgress
 				}
 			} else {
+				// If a previously parked unsubmitted system rebill aged into the
+				// 72h cutoff before NMI's next scheduled rebill, supersede it
+				// instead of reusing it.
+				if sub.CurrentPeriodEndsAt != nil {
+					if c, ok, cerr := subscriptions.LockCase(ctx, d, sub); cerr != nil {
+						return cerr
+					} else if ok {
+						nextBillingAt, nerr := subscriptions.NMINextBillingAt(ctx, d, sub, sub.CurrentPeriodEndsAt.UTC(), c.PeriodEnd)
+						if nerr != nil {
+							return nerr
+						}
+						if !nextBillingAt.IsZero() && collection.WithinNMIDunningCutoff(now, nextBillingAt) {
+							reason := "nmi dunning skipped within 72h of next scheduled rebill"
+							n, serr := d.Gen(ctx).SupersedeUnsubmittedSystemAction(ctx, gen.SupersedeUnsubmittedSystemActionParams{
+								MerchantID: mid.UUID(),
+								ID:         active.ID,
+								Reason:     reason,
+							})
+							if serr != nil {
+								return serr
+							}
+							if n == 1 {
+								if _, cerr := d.Gen(ctx).CloseActionCollection(ctx, gen.CloseActionCollectionParams{
+									MerchantID: mid.UUID(),
+									ActionID:   active.ID,
+									Status:     StatusSuperseded,
+									Reason:     &reason,
+									Now:        &now,
+								}); cerr != nil {
+									return cerr
+								}
+								nearNextBill = true
+								return nil
+							}
+						}
+					}
+				}
 				accepted = active
 				return nil
 			}
@@ -128,8 +167,8 @@ func enqueueManualRebill(ctx context.Context, database *db.DB, clock clockwork.C
 		}
 		if !customer && c.ResumedAt != nil && !c.Attempted() {
 			// A resumed case's window runs from its first own attempt; do not
-			// advance it while readonly holds execution.
-			if !(controls.View{DB: d}).Posture(ctx, mid.UUID()).ReadOnly() {
+			// advance it while readonly or limited writes hold execution.
+			if !(controls.View{DB: d}).Posture(ctx, mid.UUID()).Limited() {
 				at := now
 				c.ResumedAt = &at
 				if err := subscriptions.SaveCase(ctx, d, sub.MerchantID, c, now); err != nil {
@@ -193,6 +232,9 @@ func enqueueManualRebill(ctx context.Context, database *db.DB, clock clockwork.C
 		}
 		return nil
 	})
+	if err == nil && nearNextBill {
+		return gen.BillingAction{}, false, ErrRebillNearNextBill
+	}
 	return accepted, replayed, err
 }
 
@@ -251,6 +293,20 @@ func quoteRebill(ctx context.Context, d *db.DB, sub *models.Subscription, now ti
 	if err != nil {
 		return quote, err
 	}
+	var nextBillingAt time.Time
+	if !customer {
+		periodEnd := terms.PeriodEnd
+		if hasCase && !c.PeriodEnd.IsZero() && c.PeriodEnd.Before(periodEnd) {
+			periodEnd = c.PeriodEnd
+		}
+		nextBillingAt, err = subscriptions.NMINextBillingAt(ctx, d, sub, terms.PeriodStart, periodEnd)
+		if err != nil {
+			return quote, err
+		}
+		if !nextBillingAt.IsZero() && collection.WithinNMIDunningCutoff(now, nextBillingAt) {
+			return quote, ErrRebillNearNextBill
+		}
+	}
 	// The retry pays the cycle's own invoice, the case's: its total is the
 	// terms in force for that cycle, what NMI's schedule charges, never the
 	// catalog's price now.
@@ -308,6 +364,14 @@ func quoteRebill(ctx context.Context, d *db.DB, sub *models.Subscription, now ti
 	windowEnd, err := c.End(policy)
 	if err != nil {
 		return quote, err
+	}
+	if !customer && !nextBillingAt.IsZero() {
+		// Cap the action's relevance window at 72h before NMI's next scheduled
+		// rebill so even a parked action expires instead of firing inside the
+		// proximity cutoff once writes flip to full.
+		if cutoff := nextBillingAt.Add(-collection.NMIDunningCutoffBeforeNextBill); cutoff.Before(windowEnd) {
+			windowEnd = cutoff
+		}
 	}
 	if !windowEnd.After(now) {
 		return quote, ErrRebillNotRetryable

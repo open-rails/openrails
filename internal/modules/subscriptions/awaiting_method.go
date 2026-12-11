@@ -3,13 +3,11 @@ package subscriptions
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -115,56 +113,11 @@ func (s *SubscriptionLifecycleService) EndDue(ctx context.Context, d *db.DB, sub
 	return s.Decide(ctx, d, sub.ID, ev, opts, premise)
 }
 
-// CheckDueEndRelevance re-checks e's premise and stale-record guard on the
-// locked subscription row at now without mutating it.
-func (s *SubscriptionLifecycleService) CheckDueEndRelevance(ctx context.Context, d *db.DB, subID uuid.UUID, e DueEnd, now time.Time) (applicable bool, staleHold TerminalHold, err error) {
-	err = d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		txdb := d.NewWithPgxTx(tx)
-		sub, err := NewSubscriptionRepo(txdb).GetByIDForUpdate(ctx, subID)
-		if err != nil {
-			if db.IsNotFound(err) {
-				applicable = false
-				return nil
-			}
-			return err
-		}
-		ev, _, premise := e.decision(now)
-		dec, err := decide(ctx, txdb, sub, ev, premise, now)
-		if err != nil {
-			return err
-		}
-		if dec.Held.Reason != "" {
-			applicable = true
-			staleHold = dec.Held
-			return nil
-		}
-		if !dec.Applies {
-			applicable = false
-			return nil
-		}
-		if err := checkRecordKnown(ctx, txdb, sub, now); err != nil {
-			if errors.Is(err, ErrRecordStale) {
-				hold, herr := StaleRecord(ctx, txdb.Gen(ctx), sub, now)
-				if herr != nil {
-					return herr
-				}
-				applicable = true
-				staleHold = hold
-				if staleHold.Reason == "" {
-					staleHold.Reason = err.Error()
-				}
-				return nil
-			}
-			return err
-		}
-		applicable = true
-		return nil
-	})
-	return applicable, staleHold, err
-}
-
-// ApplyDueEnd applies e to subID unconditionally (control gates are enforced by
-// the action runner before calling this).
+// ApplyDueEnd applies e to subID in one atomic transaction (subscription row
+// lock, premise re-check, stale-record guard, lifecycle transition,
+// product_access recomputation, and enqueuing any follow-up external
+// provider_cancel in billing.actions). Local subscription endings execute
+// regardless of writes=readonly or destructive_armed=false.
 func (s *SubscriptionLifecycleService) ApplyDueEnd(ctx context.Context, d *db.DB, subID uuid.UUID, e DueEnd) (bool, error) {
 	now := s.now()
 	ev, opts, premise := e.decision(now)

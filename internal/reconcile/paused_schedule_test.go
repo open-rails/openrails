@@ -139,8 +139,8 @@ func TestDecidePausedScheduleNeverActivatesOrAdopts(t *testing.T) {
 			CurrentPeriodEndsAt: nil,
 			ProviderTerms:       nil,
 		}
-		require.True(t, decisionConclusive(undatedRow, SubscriptionConvergence{Decision: d}),
-			"confirmed paused schedule without terms or period end must settle conclusively instead of looping in psp_reads {unverified}")
+		require.False(t, decisionConclusive(undatedRow, SubscriptionConvergence{Decision: d}),
+			"undated paused schedule stays unconfirmed in psp_reads until a paid period is established")
 
 		datedEnd := now.Add(15 * 24 * time.Hour)
 		datedRow := &models.Subscription{

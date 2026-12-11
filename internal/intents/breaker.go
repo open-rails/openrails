@@ -57,9 +57,9 @@ var armedIntentTypes = map[string]struct{}{
 }
 
 // isArmedIntent reports whether the merchant's destructive arming applies to
-// in. Local convergence actions (rail='local') and active Stripe cancels do
-// not wait on destructive arming; external provider cancels, deletes, and
-// refunds do.
+// in. Active Stripe cancels use reversible cancel_at_period_end and do not
+// wait on destructive arming; external provider cancels, deletes, and refunds
+// do.
 func isArmedIntent(in gen.BillingAction) bool {
 	switch in.IntentType {
 	case TypeMethodDelete, TypeRefund:

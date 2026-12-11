@@ -496,9 +496,17 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 			}
 		}
 		imported := slices.ContainsFunc(full, func(r gen.ListDuePSPReadsRow) bool { return r.Imported })
+		_, hasHistoryProvider := rails.As[HistoryProvider](v.Builder.Rails, models.Rail(provider))
+		initialImportBeforeHotWindow := false
+		if hasHistoryProvider {
+			if _, syncRows, fErr := PSPFreshness(ctx, q, mid.UUID(), &psp, now); fErr == nil && len(syncRows) == 1 {
+				initialImportBeforeHotWindow = shouldDeferInitialImportReads(syncRows[0], imported, now)
+			}
+		}
 		// A run of many full reads is a bootstrap's: its reader may read the
 		// provider's rosters whole, once, rather than a record at a time.
-		reader := v.pspReaderWith(provider, armed, mid.UUID(), psp, len(full) > bootstrapRows, imported)
+		bootstrap := len(full) > bootstrapRows
+		reader := v.pspReaderWith(provider, armed, mid.UUID(), psp, bootstrap, imported)
 		if reader == nil {
 			v.Log.WarnContext(ctx, "psp reads: the PSP's rail has no reader; its rows wait", "psp_id", psp, "rail", provider)
 			at := now.Add(time.Hour)
@@ -509,13 +517,6 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 		var roster []RemoteSubscription
 		unread := false
 		var credsRefused error
-		_, hasHistoryProvider := rails.As[HistoryProvider](v.Builder.Rails, models.Rail(provider))
-		initialImportBeforeHotWindow := false
-		if hasHistoryProvider {
-			if _, syncRows, fErr := PSPFreshness(ctx, q, mid.UUID(), &psp, now); fErr == nil && len(syncRows) == 1 {
-				initialImportBeforeHotWindow = isInitialImportStaleEpisode(syncRows[0]) && !historyCrossedHotWindow(syncRows[0], now)
-			}
-		}
 		// While Phase 2a hot-window history is still running on an initial
 		// import, skip decision-verify reads for Phase-1 deferred rows
 		// (provider_read_at IS NOT NULL, awaiting_provider) so a slow history
@@ -908,7 +909,7 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 				if !hadLiveFull && (len(syncRows) != 1 || syncRows[0].StaleSince == nil) {
 					return nil
 				}
-				if hasHistoryProvider && len(syncRows) == 1 && isInitialImportStaleEpisode(syncRows[0]) && !historyCrossedHotWindow(syncRows[0], now) {
+				if hasHistoryProvider && len(syncRows) == 1 && shouldDeferInitialImportReads(syncRows[0], imported, now) {
 					deferCatchUp := streamDeferredTxns
 					if !deferCatchUp {
 						if deferCatchUp, err = txdb.Gen(ctx).HasHotWindowUnsettledSubscriptions(ctx, gen.HasHotWindowUnsettledSubscriptionsParams{MerchantID: mid.UUID(), PspID: psp}); err != nil {

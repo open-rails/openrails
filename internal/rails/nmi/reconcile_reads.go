@@ -149,8 +149,11 @@ func (n *nmiPSPReader) StreamBootstrap(ctx context.Context, opts reconcile.Strea
 			res.RosterWalked = walked
 			res.DeferredTransactions = opts.DeferTransactions && streamed
 			if res.DeferredTransactions {
-				// Warm-cache mismatch probing after Phase 1 streaming must not
-				// trigger a full /v5/customers dump.
+				// Warm-cache mismatch probing after Phase 1 streaming defers
+				// per-subscription transaction and card reads to bulk
+				// psp_history and StepVaultHydration.
+				n.skipTransactions = true
+				n.skipCards = true
 				n.streamCards = true
 			}
 			return res, nil
@@ -235,6 +238,12 @@ func (n *nmiPSPReader) StreamBootstrap(ctx context.Context, opts reconcile.Strea
 		}
 		if errors.Is(err, nmiint.ErrSubscriptionPaginationIncomplete) && !shouldAbortRead(ctx, err) {
 			n.subsFallback = true
+			if opts.DeferTransactions {
+				n.skipTransactions = true
+				n.skipCards = true
+				n.streamCards = true
+				res.DeferredTransactions = true
+			}
 			if n.db != nil && n.db.Log != nil {
 				n.db.Log.WarnContext(ctx, "psp reads: NMI bootstrap subscription roster truncated during streaming; falling back to per-subscription reads",
 					"psp_id", n.pspID, "pages", pages, "live_subscriptions", len(liveSubs), logx.Err(err))
@@ -274,6 +283,8 @@ func (n *nmiPSPReader) StreamBootstrap(ctx context.Context, opts reconcile.Strea
 		}
 	}
 	if opts.DeferTransactions {
+		n.skipTransactions = true
+		n.skipCards = true
 		n.streamCards = true
 	}
 	res.Handled = true
@@ -1222,7 +1233,7 @@ func searchSchedules(ctx context.Context, client *nmiint.NMIClient, refs []nmiSc
 		}
 		unplaced := false
 		for _, t := range txns {
-			switch id := strings.TrimSpace(t.SubscriptionID); {
+			switch id := t.RecurringScheduleID(); {
 			case named[id]:
 				out[id] = append(out[id], t)
 			case b.vaults[t.Vault()] != "":
@@ -1239,23 +1250,73 @@ func searchSchedules(ctx context.Context, client *nmiint.NMIClient, refs []nmiSc
 			}
 		}
 	}
-	for _, id := range alone {
+	if len(alone) > 0 {
 		if err := ctx.Err(); err != nil {
 			failRemaining(err)
 			return out, failed
 		}
-		counts.alone++
-		txns, err := client.ScheduleTransactions(ctx, []string{id}, since(id))
-		if err != nil {
-			failed[id] = err
-			if shouldAbortRead(ctx, err) {
-				failRemaining(err)
-				return out, failed
-			}
-			continue
+		type aloneJob struct {
+			id   string
+			from time.Time
 		}
-		out[id] = txns
-		completed[id] = true
+		fetchCtx, cancelFetch := context.WithCancel(ctx)
+		defer cancelFetch()
+		jobs := make(chan aloneJob, len(alone))
+		for _, id := range alone {
+			jobs <- aloneJob{id: id, from: since(id)}
+		}
+		close(jobs)
+		var (
+			mu        sync.Mutex
+			wg        sync.WaitGroup
+			abortErr  error
+			callCount int
+		)
+		workers := min(maxConcurrentScheduleReads, len(alone))
+		for range workers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for job := range jobs {
+					if fetchCtx.Err() != nil {
+						return
+					}
+					txns, err := client.ScheduleTransactions(fetchCtx, []string{job.id}, job.from)
+					mu.Lock()
+					if err != nil {
+						if abortErr != nil && fetchCtx.Err() != nil && ctx.Err() == nil {
+							mu.Unlock()
+							return
+						}
+						callCount++
+						failed[job.id] = err
+						if shouldAbortRead(ctx, err) {
+							if abortErr == nil {
+								abortErr = err
+							}
+							cancelFetch()
+							mu.Unlock()
+							return
+						}
+					} else {
+						callCount++
+						out[job.id] = txns
+						completed[job.id] = true
+					}
+					mu.Unlock()
+				}
+			}()
+		}
+		wg.Wait()
+		counts.alone += callCount
+		if abortErr != nil {
+			failRemaining(abortErr)
+			return out, failed
+		}
+		if err := ctx.Err(); err != nil {
+			failRemaining(err)
+			return out, failed
+		}
 	}
 	return out, failed
 }

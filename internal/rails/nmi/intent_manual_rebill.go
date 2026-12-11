@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/failpoint"
 	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -187,6 +188,9 @@ func (h *ManualRebillHandler) validateAndFence(ctx context.Context, in gen.Billi
 		}
 		if in.ExpiresAt != nil && !h.now().Before(*in.ExpiresAt) {
 			return fmt.Errorf("%w: its relevance window passed", errRebillSuperseded)
+		}
+		if p.Initiator == charge.InitiatorMerchant && collection.WithinNMIDunningCutoff(h.now(), p.Renewal.PeriodEnd) {
+			return fmt.Errorf("%w: within NMI next-rebill cutoff", errRebillSuperseded)
 		}
 		failures := c.Declines
 		charged, err := subscriptions.PaymentMethodOf(ctx, d.Gen(ctx), sub)

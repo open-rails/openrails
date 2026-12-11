@@ -74,14 +74,14 @@ test("console-pull-link-map-apply-lands-once", async ({ page }) => {
   await expect(page.getByText("No PSP has been pulled yet.")).toBeVisible()
   // Each readable account shows its catch-up and daily read.
   await expect(page.locator('[data-psp="nmi"]')).toContainText("Catch-up")
-  // Read now of the whole account is a new import.
+  // Reconcile now of the whole account is a new import.
   await page
-    .getByRole("button", { name: "Read now", exact: true })
+    .getByRole("button", { name: "Reconcile now", exact: true })
     .first()
     .click()
   await page
     .getByRole("dialog")
-    .getByRole("button", { name: "Read now", exact: true })
+    .getByRole("button", { name: "Reconcile now", exact: true })
     .click()
   await expect(page.getByText("Pull started")).toBeVisible()
   await expect(page.getByRole("heading", { level: 1 })).toContainText(
@@ -543,7 +543,9 @@ test("console-failed-pull-and-read-only-access", async ({ page }) => {
   await expect(
     page.locator(`tr[data-import="${fx.stripeImport}"]`)
   ).toContainText("Failed")
-  await expect(page.getByRole("button", { name: "Read now" })).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "Reconcile now" })).toHaveCount(
+    0
+  )
 
   await open(page, `/data/provider-imports/${fx.stripeImport}`, "reader")
   const failure = page.getByRole("alert")
@@ -586,7 +588,7 @@ test("console-failed-pull-and-read-only-access", async ({ page }) => {
   await expect(map).toHaveAttribute("title", "Needs merchant:catalog:manage")
   await open(page, "/data/provider-imports", "config")
   await expect(
-    page.getByRole("button", { name: "Read now", exact: true }).first()
+    page.getByRole("button", { name: "Reconcile now", exact: true }).first()
   ).toBeVisible()
 })
 

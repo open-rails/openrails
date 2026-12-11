@@ -2801,7 +2801,7 @@ export type PendingActionControls = {
 export type PendingActionItem = {
   id: string
   source: "action" | "message"
-  category: "charge" | "end" | "message" | "provider_write" | "reconcile"
+  category: "charge" | "message" | "provider_write" | "reconcile"
   kind: string
   status: string
   origin: string
@@ -2847,7 +2847,7 @@ export type PendingActionSkip = {
 }
 
 export type PendingActionTotal = {
-  category: "charge" | "end" | "message" | "provider_write" | "reconcile"
+  category: "charge" | "message" | "provider_write" | "reconcile"
   count: number
   currency: string | null
   amount: string | null

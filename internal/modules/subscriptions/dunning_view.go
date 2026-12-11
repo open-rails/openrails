@@ -117,9 +117,21 @@ func dunningOf(policy collection.Policy, sub *models.Subscription, c collection.
 	var next time.Time
 	if sub.Status == models.StatusPastDue && !sub.IsAwaitingMethod() && c.NextAttemptAt != nil {
 		next = c.NextAttemptAt.UTC()
+		if sub.CollectionPolicy == models.CollectionPolicyNMISchedule && !c.PeriodEnd.IsZero() && collection.WithinNMIDunningCutoff(next, c.PeriodEnd) {
+			none := 0
+			out.RetriesLeft = &none
+			return out, nil
+		}
 		out.NextRetryAt = &next
 	}
-	left, final, err := policy.Outlook(c.CycleHours(), c.Declines, next)
+	var left int
+	var final time.Time
+	var err error
+	if sub.CollectionPolicy == models.CollectionPolicyNMISchedule && !c.PeriodEnd.IsZero() && out.NextRetryAt != nil {
+		left, final, err = policy.OutlookBefore(c.CycleHours(), c.Declines, next, c.PeriodEnd.Add(-collection.NMIDunningCutoffBeforeNextBill))
+	} else {
+		left, final, err = policy.Outlook(c.CycleHours(), c.Declines, next)
+	}
 	if err != nil {
 		return out, nil
 	}

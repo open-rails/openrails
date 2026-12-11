@@ -121,6 +121,102 @@ func (q *Queries) ListReadableSubscriptions(ctx context.Context, arg ListReadabl
 	return items, nil
 }
 
+const liveProviderReadProgress = `-- name: LiveProviderReadProgress :many
+WITH import_progress AS (
+    SELECT r.psp_id,
+        count(DISTINCT r.object_id) FILTER (
+            WHERE r.state IN ('awaiting_schedule', 'awaiting_read')
+        )::bigint AS waiting,
+        count(DISTINCT r.object_id) FILTER (
+            WHERE r.state = 'read'
+        )::bigint AS done,
+        count(DISTINCT r.object_id) FILTER (
+            WHERE r.state = 'read'
+              AND r.updated_at >= now() - interval '1 hour'
+        )::bigint AS done_recently
+    FROM billing.import_records r
+    JOIN billing.subscriptions s
+      ON s.merchant_id = r.merchant_id
+     AND s.id = r.object_id
+    WHERE r.merchant_id = $1::uuid
+      AND r.psp_id = ANY($2::uuid[])
+      AND r.kind = 'subscription'
+      AND r.state IN ('awaiting_schedule', 'awaiting_read', 'read', 'unresolved')
+      AND s.deleted_at IS NULL
+      AND s.status IN ('active', 'past_due')
+    GROUP BY r.psp_id
+),
+queued_reads AS (
+    SELECT q.psp_id,
+        count(*)::bigint AS queued
+    FROM billing.psp_reads q
+    JOIN billing.subscriptions s
+      ON s.merchant_id = q.merchant_id
+     AND s.id = q.subscription_id
+    WHERE q.merchant_id = $1::uuid
+      AND q.psp_id = ANY($2::uuid[])
+      AND s.deleted_at IS NULL
+      AND (s.status IN ('active', 'past_due') OR 'requested' = ANY(q.reasons))
+    GROUP BY q.psp_id
+)
+SELECT p.id AS psp_id,
+    COALESCE(ip.waiting, 0)::bigint AS waiting,
+    COALESCE(ip.done, 0)::bigint AS done,
+    COALESCE(ip.done_recently, 0)::bigint AS done_recently,
+    COALESCE(qr.queued, 0)::bigint AS queued
+FROM billing.psps p
+LEFT JOIN import_progress ip ON ip.psp_id = p.id
+LEFT JOIN queued_reads qr ON qr.psp_id = p.id
+WHERE p.merchant_id = $1::uuid AND p.id = ANY($2::uuid[])
+ORDER BY p.id
+`
+
+type LiveProviderReadProgressParams struct {
+	MerchantID uuid.UUID
+	PspIds     []uuid.UUID
+}
+
+type LiveProviderReadProgressRow struct {
+	PspID        uuid.UUID
+	Waiting      int64
+	Done         int64
+	DoneRecently int64
+	Queued       int64
+}
+
+// Each named PSP's live catch-up progress for GET /v1/provider-reads:
+// imported live/active subscriptions still waiting for a read, those read
+// (and how many in the last hour), plus live (or explicitly operator-requested)
+// queued reads (aligned with ListPSPConnections). Historical ended subscriptions
+// that are skipped from per-subscription reads or settled in bulk by psp_history
+// are excluded so Catch-up progress and ETA reflect active subscriptions being
+// verified.
+func (q *Queries) LiveProviderReadProgress(ctx context.Context, arg LiveProviderReadProgressParams) ([]LiveProviderReadProgressRow, error) {
+	rows, err := q.db.Query(ctx, liveProviderReadProgress, arg.MerchantID, arg.PspIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []LiveProviderReadProgressRow
+	for rows.Next() {
+		var i LiveProviderReadProgressRow
+		if err := rows.Scan(
+			&i.PspID,
+			&i.Waiting,
+			&i.Done,
+			&i.DoneRecently,
+			&i.Queued,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockPSPResidualSweepState = `-- name: LockPSPResidualSweepState :one
 INSERT INTO billing.psp_sync_state (merchant_id, psp_id)
 VALUES ($1::uuid, $2::uuid)

@@ -83,9 +83,10 @@ func decisionConclusive(sub *models.Subscription, res SubscriptionConvergence) b
 		case "cancel_at_period_end_scheduled",
 			"terminal_or_pending_status",
 			"engine_collection_owned",
-			"roster_past_due_within_paid_period",
-			reasonProviderSchedulePaused:
+			"roster_past_due_within_paid_period":
 			return true
+		case reasonProviderSchedulePaused:
+			return sub.CurrentPeriodEndsAt != nil
 		}
 		return false
 	case TransitionPastDue:

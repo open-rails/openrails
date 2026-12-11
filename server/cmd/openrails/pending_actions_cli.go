@@ -161,7 +161,7 @@ func newMerchantPendingActionsCmd() *cobra.Command {
 	cmd.Flags().StringVar(&slug, "merchant", "", "merchant public name or id:<uuid> (required)")
 	_ = cmd.MarkFlagRequired("merchant")
 	cmd.Flags().StringVar(&format, "format", "table", "output format: table or json")
-	cmd.Flags().StringVar(&category, "category", "", "filter by category: charge, end, reconcile, provider_write, message")
+	cmd.Flags().StringVar(&category, "category", "", "filter by category: charge, reconcile, provider_write, message")
 	cmd.Flags().StringSliceVar(&approveIDs, "approve", nil, "comma-separated pending action IDs to approve")
 	cmd.Flags().StringSliceVar(&discardIDs, "discard", nil, "comma-separated pending action IDs to discard")
 	cmd.Flags().StringVar(&source, "source", "action", "item source for --discard: action or message")

@@ -317,7 +317,14 @@ SELECT p.id AS psp_id, w.last_webhook_at,
        COALESCE((SELECT sum(c.count) FROM billing.signal_counts c
                  WHERE c.merchant_id = p.merchant_id AND c.signal IN ('webhook.rejected', 'webhook.drift') AND c.subject = 'psp_' || p.id::text
                    AND c.hour_at >= sqlc.arg(errors_since)::timestamptz), 0)::bigint AS webhook_errors,
-       (SELECT count(*) FROM billing.psp_reads r WHERE r.merchant_id = p.merchant_id AND r.psp_id = p.id)::bigint AS queued_reads,
+       (SELECT count(*) FROM billing.psp_reads r
+        JOIN billing.subscriptions s
+          ON s.merchant_id = r.merchant_id
+         AND s.id = r.subscription_id
+        WHERE r.merchant_id = p.merchant_id
+          AND r.psp_id = p.id
+          AND s.deleted_at IS NULL
+          AND (s.status IN ('active', 'past_due') OR 'requested' = ANY(r.reasons)))::bigint AS queued_reads,
        COALESCE(a.active_subscriptions, 0)::bigint AS active_subscriptions
 FROM billing.psps p
 LEFT JOIN billing.psp_sync_state w ON w.merchant_id = p.merchant_id AND w.psp_id = p.id

@@ -170,26 +170,57 @@ func TestResumedCollection(t *testing.T) {
 	})
 
 	t.Run("OR-J16-S84/a-resumed-backlog-drains-under-the-daily-budget-most-recently-paid-first", func(t *testing.T) {
-		n := newResumedEnds(t, resumedBudget(1))
-		start := n.a.clock.Now() // UTC midnight
-		n.a.clock.Advance(5 * 24 * time.Hour)
-		bob, bobVault := n.importBob(t) // paid five days after alice
+		// Use a 21-day cycle (<28d, same +1d/+2d 3-attempt ladder as weekly)
+		// so both bob's and alice's 3 daily-budgeted retries complete well
+		// outside the 72h NMI next-rebill proximity cutoff.
+		a, p := newNMIWorld(t, resumedBudget(1))
+		p.core.AddPlan(nmimock.Plan{ID: "triweekly", Name: "Triweekly", Amount: "10.00", Days: 21})
+		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "nmi-membership", DisplayName: "NMI membership", Entitlements: []string{"nmi:member"}})
+		require.NoError(t, err)
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-triweekly", PSP: "nmi", PlanID: "triweekly", Currency: "USD"})
+		require.NoError(t, err)
+		armDestructive(t, a, true)
+
+		start := a.clock.Now() // UTC midnight
+		triweeklyMember := func(customer billing.CustomerID, source string) (billing.Subscription, string, string) {
+			started := a.clock.Now()
+			book := billing.DeclaredBilling{AsOf: started, DefaultPSP: billing.PSPRef{Key: "nmi"}}
+			sched, _ := nmiMember(t, p, &book, price.ID, customer, source, func(s *nmimock.Schedule) {
+				s.Plan = "triweekly"
+				s.Days = 21
+				s.NextBilling = started.Add(21 * 24 * time.Hour)
+			})
+			imported, err := a.alpha.Merchant().Import(t.Context(), book)
+			require.NoError(t, err)
+			require.Empty(t, imported.Blocked, "%+v", imported.Reasons)
+			settleImport(t, a.world)
+			sub := onlySubscription(t, a.alpha, customer)
+			require.Equal(t, billing.SubscriptionActive, sub.Status)
+			return sub, sched, p.core.Schedule(sched).Vault
+		}
+
+		aliceSub, aliceSched, aliceVault := triweeklyMember(billing.CustomerID(uuid.MustParse(a.alice.ID)), "alice-nmi-membership")
+		n := &nmiEnds{a: a, p: p, sub: &aliceSub, schedule: aliceSched, vault: aliceVault, due: *aliceSub.CurrentPeriodEndsAt}
+		a.clock.Advance(5 * 24 * time.Hour)
+		bobSub, _, bobVault := triweeklyMember(billing.CustomerID(uuid.MustParse(a.bob.ID)), "bob-nmi-membership") // paid five days after alice
+		bob := &bobSub
+
 		n.card("202")
-		n.p.core.EditVault(bobVault, func(v *nmimock.Vault) { v.Card.Decline = "202" })
-		n.a.clock.advanceTo(start.Add(36*24*time.Hour + time.Hour))
-		require.Len(t, n.p.core.RunDue(), 9, "NMI declines both schedules through the pause")
-		require.NoError(t, n.p.persist(t.Context()))
-		fleet := startFleet(t, n.a.world)
+		p.core.EditVault(bobVault, func(v *nmimock.Vault) { v.Card.Decline = "202" })
+		a.clock.advanceTo(start.Add(48*24*time.Hour + time.Hour))
+		require.Len(t, p.core.RunDue(), 4, "NMI declines both schedules through the pause")
+		require.NoError(t, p.persist(t.Context()))
+		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		subscriptionState(t, n.a, n.sub.ID, "past_due")
-		subscriptionState(t, n.a, bob.ID, "past_due")
+		subscriptionState(t, a, n.sub.ID, "past_due")
+		subscriptionState(t, a, bob.ID, "past_due")
 
 		// One resumed attempt a day: bob, paid more recently, first; his
 		// retries keep their days ahead of alice's first attempt, which waits
 		// and then gets her whole schedule from it.
 		want := [][2]int{{0, 1}, {0, 2}, {0, 3}, {1, 3}, {2, 3}, {3, 3}}
 		for day, counts := range want {
-			n.a.clock.advanceTo(start.Add(time.Duration(36+day)*24*time.Hour + 2*time.Hour))
+			a.clock.advanceTo(start.Add(time.Duration(48+day)*24*time.Hour + 2*time.Hour))
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
 			wakeOperations(t, fleet)
 			eventually(t, func() bool {
@@ -197,10 +228,10 @@ func TestResumedCollection(t *testing.T) {
 			}, 20*time.Second, 20*time.Millisecond, "day %d: alice %d, bob %d attempts", day, counts[0], counts[1])
 			settleOperations(t, fleet)
 		}
-		subscriptionState(t, n.a, bob.ID, "ended")
-		ended := subscriptionState(t, n.a, n.sub.ID, "ended")
-		require.False(t, ended.EndedAt.Before(start.Add(41*24*time.Hour+2*time.Hour)), "alice's case ran its whole schedule from her first attempt")
-		require.Len(t, n.p.charges(), 6, "one attempt a day, never more")
+		subscriptionState(t, a, bob.ID, "ended")
+		ended := subscriptionState(t, a, n.sub.ID, "ended")
+		require.False(t, ended.EndedAt.Before(start.Add(53*24*time.Hour+2*time.Hour)), "alice's case ran its whole schedule from her first attempt")
+		require.Len(t, p.charges(), 6, "one attempt a day, never more")
 	})
 
 	t.Run("OR-J16-S91/a-dunning-quote-owns-only-the-pending-change-it-quoted", func(t *testing.T) {
@@ -259,5 +290,30 @@ func TestResumedCollection(t *testing.T) {
 		n.a.clock.Advance(time.Minute)
 		pend()
 		require.NoError(t, owned(), "a quote of an applied change locks no later one")
+	})
+
+	t.Run("OR-J16-S92/an-nmi-dunning-attempt-within-three-days-of-the-next-rebill-passes-over-the-missed-period", func(t *testing.T) {
+		n := newResumedEnds(t)
+		nextDue := n.pause(t, 4, "202").Add(7 * 24 * time.Hour)
+		fleet := startFleet(t, n.a.world)
+		// First let overdueRenewals + psp_reads observe the missed renewal and enter past_due.
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		subscriptionState(t, n.a, n.sub.ID, "past_due")
+
+		// Now advance inside the 72h proximity cutoff (2 days before NMI's next scheduled rebill).
+		n.a.clock.advanceTo(nextDue.Add(-48 * time.Hour))
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		settleOperations(t, fleet)
+
+		// No manual_rebill is attempted; period A is passed over, the
+		// subscription stays active with entitlement intact, and NMI's
+		// schedule is not canceled.
+		sub := subscriptionState(t, n.a, n.sub.ID, "active")
+		require.NotNil(t, sub.CurrentPeriodEndsAt)
+		sameInstant(t, nextDue, *sub.CurrentPeriodEndsAt)
+		require.Zero(t, n.rebills(t, n.sub.ID), "no manual_rebill inside 72h of next scheduled rebill")
+		require.Empty(t, n.p.charges(), "no NMI charge sent inside 72h cutoff")
+		require.Zero(t, n.intents(t, "provider_cancel", ""), "NMI schedule must not be canceled on proximity pass-over")
+		require.True(t, entitled(t, n.a.alpha, n.sub.CustomerID, "nmi:member"), "customer keeps access while awaiting NMI's imminent rebill")
 	})
 }

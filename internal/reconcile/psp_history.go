@@ -232,6 +232,23 @@ func isInitialImportStaleEpisode(row gen.ListPSPFreshnessRow) bool {
 		row.FailedAt == nil
 }
 
+// shouldDeferInitialImportReads reports whether a HistoryProvider PSP should
+// defer per-subscription transaction and card reads to Phase 2a/2b bulk
+// history and vault hydration before HotHistoryWindow is crossed.
+//
+// Allowing imported initial runs whenever caught_up_at IS NULL (even if a prior
+// credential/transient failure, webhook, or empty-PSP read touched
+// psp_sync_state before the import ran) keeps Phase 1 on the fast streaming
+// path instead of falling back to slow per-subscription transaction and card
+// reads. Once caught_up_at is set or HotHistoryWindow is crossed, deferral
+// turns off permanently.
+func shouldDeferInitialImportReads(row gen.ListPSPFreshnessRow, imported bool, now time.Time) bool {
+	if row.StaleSince == nil || row.CaughtUpAt != nil || historyCrossedHotWindow(row, now) {
+		return false
+	}
+	return isInitialImportStaleEpisode(row) || imported
+}
+
 // historyCrossedHotWindow reports whether the PSP's history cursor has already
 // covered the hot window [now - HotHistoryWindow, now].
 func historyCrossedHotWindow(row gen.ListPSPFreshnessRow, now time.Time) bool {

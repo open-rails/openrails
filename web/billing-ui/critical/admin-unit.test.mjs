@@ -3863,6 +3863,111 @@ describe("PSP status labels, Takes new payments gate, and CCBill subaccounts", (
     assert.match(connMod.catchUpText(pausedRead, nowMs), /paused until/)
     assert.equal(connMod.isCatchUpStalled(healthyRead, nowMs), false)
 
+    // Live-scoped catch-up text renders accurate ETA for CCBill (380/418) and Mobius (750/3,100).
+    const ccbillLiveRead = {
+      ...baseRead,
+      readable: true,
+      catch_up: {
+        read: 380,
+        total: 418,
+        queued: 38,
+        next_at: null,
+        finishes_at: "2026-12-10T12:06:00Z",
+      },
+    }
+    assert.equal(
+      connMod.catchUpText(ccbillLiveRead, nowMs),
+      "380 of 418 subscriptions read · about 6 min left"
+    )
+    const mobiusLiveRead = {
+      ...baseRead,
+      readable: true,
+      catch_up: {
+        read: 750,
+        total: 3100,
+        queued: 2350,
+        next_at: null,
+        finishes_at: "2026-12-10T15:08:00Z",
+      },
+    }
+    assert.equal(
+      connMod.catchUpText(mobiusLiveRead, nowMs),
+      "750 of 3,100 subscriptions read · about 3 h 8 min left"
+    )
+
+    // Connections Card vaults status stays in sync with Settings -> Payment providers via builtInVaultStatus.
+    const nmiNoTokPsp = {
+      ...mobiusConn.psp,
+      rail: "nmi",
+      status: "active",
+      archived: false,
+      tokenization_key: "",
+      credentials: {
+        security_key: { configured: true, required: true, validated_at: null },
+      },
+    }
+    const nmiWithTokPsp = {
+      ...nmiNoTokPsp,
+      tokenization_key: "tok_live_abc",
+    }
+    assert.deepEqual(
+      connMod.cardVaultRowStatus(
+        { built_in: true, archived: false, payment_methods_count: 142 },
+        nmiNoTokPsp
+      ),
+      {
+        label: "Existing cards only",
+        reason: "Tokenization key not set: cannot vault new cards in browser",
+        tone: "held",
+      }
+    )
+    assert.deepEqual(
+      connMod.cardVaultRowStatus(
+        { built_in: true, archived: false, payment_methods_count: 0 },
+        nmiNoTokPsp
+      ),
+      {
+        label: "Existing cards only",
+        reason: "Tokenization key not set: cannot vault new cards in browser",
+        tone: "held",
+      }
+    )
+    assert.deepEqual(
+      connMod.cardVaultRowStatus(
+        { built_in: true, archived: false, payment_methods_count: 142 },
+        nmiWithTokPsp
+      ),
+      { label: "Active", tone: "settled" }
+    )
+    assert.equal(
+      connMod.cardVaultRowStatus(
+        { built_in: true, archived: false, payment_methods_count: 0 },
+        nmiWithTokPsp
+      ),
+      null
+    )
+    assert.deepEqual(
+      connMod.cardVaultRowStatus(
+        { built_in: true, archived: true, payment_methods_count: 5 },
+        nmiWithTokPsp
+      ),
+      { label: "Archived", tone: "muted" }
+    )
+    assert.deepEqual(
+      connMod.cardVaultRowStatus(
+        { built_in: false, archived: false, payment_methods_count: 10 },
+        undefined
+      ),
+      { label: "Active", tone: "settled" }
+    )
+    assert.equal(
+      connMod.cardVaultRowStatus(
+        { built_in: false, archived: false, payment_methods_count: 0 },
+        undefined
+      ),
+      null
+    )
+
     // Invoice origin labels distinguish imported and provider-collected merchant invoices.
     const invoicesMod = await ssr.ssrLoadModule("/src/admin/pages/invoices/index.tsx")
     assert.equal(

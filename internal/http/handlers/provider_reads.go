@@ -45,12 +45,12 @@ func ListProviderReads(r *httprequest.Request) {
 		}
 	}
 	q := r.State.DB.Gen(ctx)
-	rows, err := q.ProviderReadProgress(ctx, gen.ProviderReadProgressParams{MerchantID: id.UUID(), PspIds: ids})
+	rows, err := q.LiveProviderReadProgress(ctx, gen.LiveProviderReadProgressParams{MerchantID: id.UUID(), PspIds: ids})
 	if err != nil {
 		r.InternalError("list provider reads", err)
 		return
 	}
-	progress := make(map[uuid.UUID]gen.ProviderReadProgressRow, len(rows))
+	progress := make(map[uuid.UUID]gen.LiveProviderReadProgressRow, len(rows))
 	for _, row := range rows {
 		progress[row.PspID] = row
 	}
@@ -69,23 +69,20 @@ func ListProviderReads(r *httprequest.Request) {
 	r.JSON(http.StatusOK, out)
 }
 
-// providerRead is one PSP's catch-up, from its counts, and its daily read.
-func providerRead(ctx context.Context, q *gen.Queries, reg *rails.Registry, merchantID uuid.UUID, p billing.PSP, row gen.ProviderReadProgressRow, now time.Time) (billing.ProviderRead, error) {
+// providerRead is one PSP's catch-up, from its live counts, and its daily read.
+func providerRead(ctx context.Context, q *gen.Queries, reg *rails.Registry, merchantID uuid.UUID, p billing.PSP, row gen.LiveProviderReadProgressRow, now time.Time) (billing.ProviderRead, error) {
 	out := billing.ProviderRead{PSP: p, Readable: readable(reg, p.Rail)}
-	out.CatchUp = billing.ProviderCatchUp{Read: row.Done, Total: row.Done + row.Waiting, Queued: row.Queued}
+	var nextAt *time.Time
 	if row.Queued > 0 {
 		next, err := q.NextPreparatoryPSPReadDue(ctx, gen.NextPreparatoryPSPReadDueParams{MerchantID: merchantID, PspID: p.ID.UUID()})
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return out, err
 		}
 		if err == nil {
-			out.CatchUp.NextAt = new(next.UTC())
+			nextAt = new(next.UTC())
 		}
 	}
-	if row.Waiting > 0 && row.DoneRecently > 0 {
-		left := time.Duration(float64(time.Hour) * float64(row.Waiting) / float64(row.DoneRecently))
-		out.CatchUp.FinishesAt = new(now.Add(left).Truncate(time.Minute))
-	}
+	out.CatchUp = providerCatchUp(row, nextAt, now)
 	mark, err := q.GetPSPTransactionsMark(ctx, gen.GetPSPTransactionsMarkParams{MerchantID: merchantID, PspID: p.ID.UUID()})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return out, nil
@@ -99,6 +96,22 @@ func providerRead(ctx context.Context, q *gen.Queries, reg *rails.Registry, merc
 		out.DailyRead.Transactions = new(int64(*mark.RowsRead))
 	}
 	return out, nil
+}
+
+// providerCatchUp computes catch-up progress and ETA from a PSP's live read
+// progress counts.
+func providerCatchUp(row gen.LiveProviderReadProgressRow, nextAt *time.Time, now time.Time) billing.ProviderCatchUp {
+	out := billing.ProviderCatchUp{
+		Read:   row.Done,
+		Total:  row.Done + row.Waiting,
+		Queued: row.Queued,
+		NextAt: nextAt,
+	}
+	if row.Waiting > 0 && row.DoneRecently > 0 {
+		left := time.Duration(float64(time.Hour) * float64(row.Waiting) / float64(row.DoneRecently))
+		out.FinishesAt = new(now.Add(left).Truncate(time.Minute))
+	}
+	return out
 }
 
 // readable reports whether OpenRails reads rail's subscriptions or history at

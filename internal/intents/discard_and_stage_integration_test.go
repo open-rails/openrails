@@ -264,26 +264,37 @@ func TestStoreDiscardAndNoReviveOnReenqueue(t *testing.T) {
 	require.Equal(t, StatusPending, persistedStatus)
 }
 
-func TestStageTimeBlockedByControlMatchingAndLocalRail(t *testing.T) {
+func TestStageTimeBlockedByControlMatchingAndDisallowedLocalRail(t *testing.T) {
 	pg := newDiscardStagePG(t)
 
 	limitedID := pg.openHold(t, incidents.ControlLimited)
 	_ = pg.openHold(t, incidents.ControlDisarmed)
 
-	// Local convergence action (rail=local) requires no PSP and is NOT blocked by
-	// writes=limited or destructive_armed=false -> unblocked + immediate River job.
-	localRow, err := pg.store.Enqueue(pg.ctx, EnqueueParams{
+	// Unaddressed / rail='local' actions are refused by Store.Enqueue and by
+	// Postgres actions_addressed_check — Provider Outbox accepts only external
+	// PSP or card-vault actions.
+	_, err := pg.store.Enqueue(pg.ctx, EnqueueParams{
 		MerchantID:     pg.mid,
-		Provider:       RailLocal,
-		IntentType:     TypeSubscriptionEnd,
+		Provider:       "local",
+		IntentType:     "subscription_end",
 		IdempotencyKey: "local-end-1",
 		NextAttemptAt:  time.Now().UTC(),
 		Origin:         OriginSystem,
 	})
-	require.NoError(t, err)
-	require.Nil(t, localRow.PspID, "rail=local requires no PSP")
-	require.Nil(t, localRow.BlockedBy, "local subscription_end must not wait on limited or disarmed")
-	require.Len(t, pg.river.jobs, 1)
+	require.Error(t, err, "rail=local without PSP or custodian must be refused")
+	_, dbErr := pg.db.DataPool().Exec(t.Context(), `
+		INSERT INTO billing.actions (
+			merchant_id, rail, intent_type, idempotency_key, status, next_attempt_at, origin
+		) VALUES ($1, 'local', 'subscription_end', 'local-raw-1', 'pending', now(), 'system')
+	`, pg.mid)
+	require.Error(t, dbErr, "actions_addressed_check must forbid rail='local'")
+	_, dbErr2 := pg.db.DataPool().Exec(t.Context(), `
+		INSERT INTO billing.actions (
+			merchant_id, rail, psp_id, intent_type, idempotency_key, status, next_attempt_at, origin
+		) VALUES ($1, 'nmi', $2, 'period_end_cancel', 'local-raw-2', 'pending', now(), 'system')
+	`, pg.mid, pg.pspNMI)
+	require.Error(t, dbErr2, "actions_addressed_check must forbid period_end_cancel")
+	require.Empty(t, pg.river.jobs)
 
 	// External system-origin PSP write matches limited hold -> blocked at stage time, zero new River jobs.
 	sysRow, err := pg.store.Enqueue(pg.ctx, EnqueueParams{
@@ -298,7 +309,7 @@ func TestStageTimeBlockedByControlMatchingAndLocalRail(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, sysRow.BlockedBy)
 	require.Equal(t, limitedID, *sysRow.BlockedBy)
-	require.Len(t, pg.river.jobs, 1)
+	require.Empty(t, pg.river.jobs)
 
 	// User-origin non-destructive action does NOT match limited or disarmed -> unblocked + River job queued.
 	userRow, err := pg.store.Enqueue(pg.ctx, EnqueueParams{
@@ -312,7 +323,7 @@ func TestStageTimeBlockedByControlMatchingAndLocalRail(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Nil(t, userRow.BlockedBy)
-	require.Len(t, pg.river.jobs, 2)
+	require.Len(t, pg.river.jobs, 1)
 
 	// Bounded expiry external action held at stage time schedules ONLY an expiry wake at ExpiresAt (not immediate).
 	exp := time.Now().UTC().Add(6 * time.Hour).Truncate(time.Microsecond)
@@ -328,23 +339,8 @@ func TestStageTimeBlockedByControlMatchingAndLocalRail(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NotNil(t, expRow.BlockedBy)
-	require.Len(t, pg.river.jobs, 3)
-	require.True(t, pg.river.jobs[2].InsertOpts.ScheduledAt.Equal(exp))
-
-	// Local convergence actions remain unblocked even when ControlReadonly is open.
-	pg.openHold(t, incidents.ControlReadonly)
-	for _, intentType := range []string{TypeSubscriptionEnd, TypePeriodEndCancel} {
-		row, err := pg.store.Enqueue(pg.ctx, EnqueueParams{
-			MerchantID:     pg.mid,
-			Provider:       RailLocal,
-			IntentType:     intentType,
-			IdempotencyKey: "local-readonly-" + intentType,
-			NextAttemptAt:  time.Now().UTC(),
-			Origin:         OriginSystem,
-		})
-		require.NoError(t, err)
-		require.Nil(t, row.BlockedBy, "rail=local %s must not be blocked by readonly/limited/disarmed", intentType)
-	}
+	require.Len(t, pg.river.jobs, 2)
+	require.True(t, pg.river.jobs[1].InsertOpts.ScheduledAt.Equal(exp))
 }
 
 func TestStageTimeDisarmedDoesNotParkCustomerCancelOrChargebackStop(t *testing.T) {
