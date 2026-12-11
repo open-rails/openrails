@@ -2484,7 +2484,9 @@ test("console-incident-dismissed-with-a-reason", async ({ page }) => {
   const controls = page.getByTestId("incident-controls")
   // One open record is dismissed as that record, not as the incident.
   await open(page, `/ops/incidents/${fx.single}`)
-  await expect(controls).toBeVisible()
+  await expect(
+    page.getByTestId("incident-items").getByRole("button", { name: "Dismiss" })
+  ).toBeVisible()
   await expect(controls.getByRole("button", { name: "Dismiss" })).toHaveCount(0)
   await open(page, `/ops/incidents/${fx.incident}`)
   await controls.getByRole("button", { name: "Dismiss" }).click()
