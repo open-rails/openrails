@@ -32,11 +32,12 @@ ON CONFLICT (merchant_id, psp_id, card_vault_id) DO UPDATE SET
     failing_since = NULL, failed_at = NULL, failure = NULL, updated_at = now()
 RETURNING stale_since;
 
--- A provider read of the PSP failed at failed_at: the failure is recorded and
--- a stale episode opens, unless one is open.
+-- A provider read of the PSP failed at failed_at: the failure is recorded and,
+-- when opens_episode, a stale episode opens, unless one is open.
 -- name: RecordPSPReadFailed :one
 INSERT INTO billing.psp_sync_state (merchant_id, psp_id, failing_since, failed_at, failure, stale_since)
-VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(psp_id)::uuid, sqlc.arg(failed_at)::timestamptz, sqlc.arg(failed_at)::timestamptz, sqlc.arg(failure)::text, sqlc.arg(failed_at)::timestamptz)
+VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(psp_id)::uuid, sqlc.arg(failed_at)::timestamptz, sqlc.arg(failed_at)::timestamptz, sqlc.arg(failure)::text,
+        CASE WHEN sqlc.arg(opens_episode)::boolean THEN sqlc.arg(failed_at)::timestamptz END)
 ON CONFLICT (merchant_id, psp_id, card_vault_id) DO UPDATE SET
     failing_since = COALESCE(psp_sync_state.failing_since, EXCLUDED.failing_since),
     failed_at = greatest(psp_sync_state.failed_at, EXCLUDED.failed_at),

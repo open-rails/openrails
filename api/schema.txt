@@ -9,6 +9,7 @@ migration 0005_backfill_payment_attempts_and_historical_invoices.up.sql sha256:4
 migration 0006_backfill_attempt_bins_and_repair_grace.up.sql sha256:99e639be9bfd8d9d3648e7272a7a41b6086244c06909fa00d915f5e610a05345
 migration 0007_remove_local_actions.up.sql sha256:2235e22bce4c197f66ec0afb04fc1797f651d4c001f2dd04db32b89cc42e0779
 migration 0008_update_retention_policy.up.sql sha256:13f803b82efb3f0b85176ff85551302ad149fe9c7e78788f5b49bd546cee7abb
+migration 0009_payment_attempts_payment_method_attempted_at_idx.up.sql sha256:1ee773edee5d1abe1d73571f11bdc123bf645391b8e9cebe289b42678a3b11f0
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -2194,7 +2195,7 @@ table billing.payment_attempts
   index CREATE INDEX payment_attempts_invoice_id_attempted_at_idx ON billing.payment_attempts USING btree (merchant_id, invoice_id, attempted_at) WHERE (invoice_id IS NOT NULL)
   index CREATE INDEX payment_attempts_merchant_renewal_due_at_idx ON billing.payment_attempts USING btree (merchant_id, renewal_due_at, subscription_id) WHERE (renewal_due_at IS NOT NULL)
   index CREATE INDEX payment_attempts_payment_id_idx ON billing.payment_attempts USING btree (merchant_id, payment_id) WHERE (payment_id IS NOT NULL)
-  index CREATE INDEX payment_attempts_payment_method_id_idx ON billing.payment_attempts USING btree (merchant_id, payment_method_id) WHERE (payment_method_id IS NOT NULL)
+  index CREATE INDEX payment_attempts_payment_method_id_attempted_at_idx ON billing.payment_attempts USING btree (merchant_id, payment_method_id, attempted_at) WHERE (payment_method_id IS NOT NULL)
   index CREATE UNIQUE INDEX payment_attempts_pkey ON billing.payment_attempts USING btree (merchant_id, id)
   index CREATE UNIQUE INDEX payment_attempts_psp_id_transaction_id_key ON billing.payment_attempts USING btree (merchant_id, psp_id, transaction_id) WHERE (transaction_id IS NOT NULL)
   index CREATE INDEX payment_attempts_purchase_id_attempted_at_idx ON billing.payment_attempts USING btree (merchant_id, purchase_id, attempted_at) WHERE (purchase_id IS NOT NULL)

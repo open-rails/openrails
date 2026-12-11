@@ -253,7 +253,7 @@ func TestBackgroundJobs(t *testing.T) {
 		runToEnd(t, w, challenge, "failed_terminal")
 		require.Equal(t, "failed_terminal", attempt())
 
-		w.clock.Advance(89 * 24 * time.Hour)
+		w.clock.Advance(88 * 24 * time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		_, err = a.alphaRemote.Checkouts().Get(t.Context(), unpaid.ID)
 		require.NoError(t, err, "the invoice expiry deletes nothing")

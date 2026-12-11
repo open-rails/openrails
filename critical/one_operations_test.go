@@ -370,8 +370,8 @@ func TestOneOperationsTable(t *testing.T) {
 		a.clock.Advance(2 * 24 * time.Hour)
 		runRegistered(t, fleet, "openrails.cleanup_expired_data", 1)
 		require.Empty(t, collectionsOf(t, a.world, "checkout_session_id", abandoned.ID.UUID()), "a Stripe page that expired with nothing paid is deleted")
-		require.Equal(t, 1, recoveryCount(t, a.world, "checkout_sessions", "id = $2 AND status = 'expired' AND collection_id IS NULL", abandoned.ID.UUID()),
-			"its session stays, forgetting it")
+		require.Zero(t, recoveryCount(t, a.world, "checkout_sessions", "id = $2", abandoned.ID.UUID()),
+			"its session, left with nothing paid, follows it")
 		settled := collectionsOf(t, a.world, "checkout_session_id", paid.ID.UUID())
 		require.Len(t, settled, 1, "a settled collection is permanent")
 		require.Equal(t, kept[0].ID, settled[0].ID)
