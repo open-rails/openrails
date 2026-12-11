@@ -8,6 +8,7 @@ import { cardBrandLabel } from "#orck/lib/card-brands"
 
 import { Label } from "#orck/components/ui/label"
 import { RadioGroup, RadioGroupItem } from "#orck/components/ui/radio-group"
+import { useMessages } from "#orck/i18n/context"
 import { cn } from "cn"
 import type { SavedPaymentMethod } from "#orck/types"
 
@@ -26,11 +27,6 @@ const BRAND_PLATE: Record<string, string> = {
 function brandPlate(brand?: string | null): string {
   const key = brand?.trim().toLowerCase() ?? ""
   return BRAND_PLATE[key] ?? "CARD"
-}
-
-// The plate is decorative; assistive tech gets the spoken brand instead.
-function brandName(brand?: string | null): string {
-  return cardBrandLabel(brand) ?? "Card"
 }
 
 function expiryLabel(method: SavedPaymentMethod): string | undefined {
@@ -53,6 +49,10 @@ export function SavedMethods({
   disabled?: boolean
   idPrefix: string
 }) {
+  const m = useMessages()
+  // The plate is decorative; assistive tech gets the spoken brand instead.
+  const brandName = (brand?: string | null) =>
+    cardBrandLabel(brand) ?? m.t("paymentMethods.fallbackBrand")
   return (
     <RadioGroup
       value={value}
@@ -60,7 +60,7 @@ export function SavedMethods({
         if (typeof next === "string" && next) onChange(next)
       }}
       disabled={disabled}
-      aria-label="Saved cards"
+      aria-label={m.t("checkout.savedCards")}
       className="grid gap-0"
     >
       {methods.map((method) => {
@@ -90,8 +90,16 @@ export function SavedMethods({
               )}
             >
               <span className="sr-only">
-                {brandName(brand)} card ending {last4}
-                {expires ? `, expires ${expires}` : ""}
+                {expires
+                  ? m.t("checkout.savedCardExpires", {
+                      brand: brandName(brand),
+                      last4: last4 ?? "",
+                      date: expires,
+                    })
+                  : m.t("checkout.savedCard", {
+                      brand: brandName(brand),
+                      last4: last4 ?? "",
+                    })}
               </span>
               <span aria-hidden>
                 {brandName(brand)} •••• {last4 ?? "····"}
@@ -125,7 +133,7 @@ export function SavedMethods({
         >
           <HugeiconsIcon icon={Add01Icon} className="size-3.5" />
         </span>
-        Use a new card
+        {m.t("checkout.useNewCard")}
       </Label>
     </RadioGroup>
   )

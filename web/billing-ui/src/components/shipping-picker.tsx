@@ -158,7 +158,9 @@ export function ShippingPicker({
     <div className="grid gap-4 rounded-xl border border-border p-4">
       <div className="grid gap-2.5">
         <div className="flex items-center justify-between gap-2">
-          <h3 className="text-sm font-semibold text-foreground">Shipping address</h3>
+          <h3 className="text-sm font-semibold text-foreground">
+            {m.t("shipping.address")}
+          </h3>
           {session.shipping_address && !editingAddress && savedAddresses.length === 0 ? (
             <button
               type="button"
@@ -166,7 +168,7 @@ export function ShippingPicker({
               disabled={isDisabled}
               onClick={() => setEditingAddress(true)}
             >
-              Change
+              {m.t("shipping.change")}
             </button>
           ) : null}
         </div>
@@ -178,7 +180,7 @@ export function ShippingPicker({
               if (typeof next === "string" && next) handleSavedAddressChange(next)
             }}
             disabled={isDisabled}
-            aria-label="Saved shipping addresses"
+            aria-label={m.t("shipping.savedAddresses")}
             className="grid gap-1.5"
           >
             {savedAddresses.map((saved) => {
@@ -225,7 +227,7 @@ export function ShippingPicker({
               )}
             >
               <RadioGroupItem id={`${idPrefix}-addr-new`} value={NEW_ADDRESS_VALUE} />
-              Ship to a new address
+              {m.t("shipping.newAddress")}
             </Label>
           </RadioGroup>
         ) : session.shipping_address && !editingAddress ? (
@@ -239,7 +241,7 @@ export function ShippingPicker({
             <BillingTextField
               id={`${idPrefix}-recipient`}
               name="recipient_name"
-              label="Full name"
+              label={m.t("cardForm.fullNameLabel")}
               value={recipientName}
               onChange={setRecipientName}
               autoComplete="shipping name"
@@ -248,7 +250,7 @@ export function ShippingPicker({
             <BillingTextField
               id={`${idPrefix}-line1`}
               name="line1"
-              label="Address line 1"
+              label={m.t("shipping.addressLine1")}
               value={line1}
               onChange={setLine1}
               autoComplete="shipping address-line1"
@@ -258,7 +260,9 @@ export function ShippingPicker({
             <BillingTextField
               id={`${idPrefix}-line2`}
               name="line2"
-              label="Address line 2 (optional)"
+              label={m.t("cardForm.optionalField", {
+                label: m.t("shipping.addressLine2"),
+              })}
               value={line2}
               onChange={setLine2}
               autoComplete="shipping address-line2"
@@ -268,7 +272,7 @@ export function ShippingPicker({
               <BillingTextField
                 id={`${idPrefix}-city`}
                 name="city"
-                label="City"
+                label={m.t("shipping.city")}
                 value={city}
                 onChange={setCity}
                 autoComplete="shipping address-level2"
@@ -278,7 +282,7 @@ export function ShippingPicker({
               <BillingTextField
                 id={`${idPrefix}-state`}
                 name="state"
-                label="State / Region"
+                label={m.t("shipping.region")}
                 value={stateCode}
                 onChange={setStateCode}
                 autoComplete="shipping address-level1"
@@ -289,7 +293,7 @@ export function ShippingPicker({
               <BillingTextField
                 id={`${idPrefix}-postal`}
                 name="postal_code"
-                label="Postal code"
+                label={m.t("cardForm.postalCode")}
                 value={postalCode}
                 onChange={setPostalCode}
                 autoComplete="shipping postal-code"
@@ -306,7 +310,9 @@ export function ShippingPicker({
             <BillingTextField
               id={`${idPrefix}-phone`}
               name="phone"
-              label="Phone (optional)"
+              label={m.t("cardForm.optionalField", {
+                label: m.t("shipping.phone"),
+              })}
               value={phone}
               onChange={setPhone}
               autoComplete="shipping tel"
@@ -315,7 +321,9 @@ export function ShippingPicker({
             />
             <div className="flex items-center gap-2 pt-1">
               <Button type="submit" size="sm" disabled={isDisabled}>
-                {busy ? "Calculating shipping…" : "Use this address"}
+                {busy
+                  ? m.t("shipping.calculating")
+                  : m.t("shipping.useAddress")}
               </Button>
               {session.shipping_address ? (
                 <Button
@@ -325,7 +333,7 @@ export function ShippingPicker({
                   disabled={isDisabled}
                   onClick={() => setEditingAddress(false)}
                 >
-                  Cancel
+                  {m.t("common.cancel")}
                 </Button>
               ) : null}
             </div>
@@ -335,14 +343,16 @@ export function ShippingPicker({
 
       {shippingOptions.length > 0 ? (
         <div className="grid gap-2 border-t border-border pt-3">
-          <h3 className="text-sm font-semibold text-foreground">Shipping method</h3>
+          <h3 className="text-sm font-semibold text-foreground">
+            {m.t("shipping.method")}
+          </h3>
           <RadioGroup
             value={selectedOptionId}
             onValueChange={(next) => {
               if (typeof next === "string" && next) handleOptionChange(next)
             }}
             disabled={isDisabled}
-            aria-label="Shipping method"
+            aria-label={m.t("shipping.method")}
             className="grid gap-1.5"
           >
             {shippingOptions.map((opt) => {

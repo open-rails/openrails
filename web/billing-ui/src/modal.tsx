@@ -17,6 +17,7 @@ import {
   EmbeddedPayment,
   type EmbeddedPaymentProps,
 } from "#orck/embedded-payment"
+import { useMessages } from "#orck/i18n/context"
 import { CheckoutPayment, type CheckoutPaymentProps } from "#orck/invoice-payment"
 
 interface DialogProps {
@@ -30,6 +31,7 @@ function PayDialog({
   appearance,
   children,
 }: DialogProps & { appearance?: BillingAppearance; children: ReactNode }) {
+  const m = useMessages()
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
@@ -38,9 +40,11 @@ function PayDialog({
         style={appearanceStyle(appearance)}
         showCloseButton
       >
-        <DialogTitle className="sr-only">Payment</DialogTitle>
+        <DialogTitle className="sr-only">
+          {m.t("embeddedPayment.title")}
+        </DialogTitle>
         <DialogDescription className="sr-only">
-          Complete your payment
+          {m.t("checkout.dialogDescription")}
         </DialogDescription>
         <div className="max-h-[calc(100dvh-5rem)] min-h-0 touch-pan-y [scrollbar-width:none] overflow-y-auto overscroll-contain pt-7 pr-6 [-webkit-overflow-scrolling:touch] [&::-webkit-scrollbar]:hidden">
           {children}

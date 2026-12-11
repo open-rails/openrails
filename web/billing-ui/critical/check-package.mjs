@@ -388,7 +388,13 @@ try {
       pathToFileURL(path.join(packed, `dist/locales/${code}.js`)).href
     )
     const bundle = mod[code]
-    for (const section of ["cart", "embeddedPayment", "cardForm"]) {
+    for (const section of [
+      "cart",
+      "embeddedPayment",
+      "checkout",
+      "shipping",
+      "cardForm",
+    ]) {
       for (const leaf of collectLeaves(enLocale[section], section)) {
         const value = leaf.split(".").reduce((acc, part) => acc?.[part], bundle)
         assert.equal(
