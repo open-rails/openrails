@@ -651,6 +651,9 @@ func NowItemsSQL(from, where, at string) string {
 // subscription_id, customer_id, currency, product_id, mrr, reasons, since:
 // when the state reasons began, else when its status reason was recorded).
 func RiskNowSQL(now, customers, currencies, since string) string {
+	// An approved attempt since expiry is read as the first one, not EXISTS:
+	// EXISTS drops the order, and with it the planner's reason to read an
+	// attempted_at range.
 	return `(SELECT n.merchant_id, n.subscription_id, n.customer_id, n.currency, n.product_id, n.mrr, rr.reasons,
        COALESCE(least(CASE WHEN c.expiring THEN s.current_period_starts_at END, d.since, CASE WHEN u.id IS NOT NULL THEN s.current_period_ends_at END,
                       CASE WHEN pr.last_read_at IS NOT NULL AND pr.last_error IS NULL THEN pr.last_read_at END),
@@ -713,23 +716,25 @@ func RiskNowSQL(now, customers, currencies, since string) string {
           AND pay.reversal_kind IS NULL
           AND pay.occurred_at >= exp.card_expires_at
       )
-      OR EXISTS (
-        SELECT 1 FROM billing.payment_attempts pa
+      OR (
+        SELECT pa.attempted_at FROM billing.payment_attempts pa
         WHERE pa.merchant_id = s.merchant_id
           AND pa.subscription_id IS NOT NULL
           AND pa.subscription_id = s.id
           AND pa.outcome = 'approved'
           AND pa.kind <> 'verify'
           AND pa.attempted_at >= exp.card_expires_at
-      )
-      OR EXISTS (
-        SELECT 1 FROM billing.payment_attempts pa
+        ORDER BY pa.attempted_at LIMIT 1
+      ) IS NOT NULL
+      OR (
+        SELECT pa.attempted_at FROM billing.payment_attempts pa
         WHERE pa.merchant_id = s.merchant_id
           AND pa.payment_method_id = pm.id
           AND pa.outcome = 'approved'
           AND pa.kind <> 'verify'
           AND pa.attempted_at >= exp.card_expires_at
-      )
+        ORDER BY pa.attempted_at LIMIT 1
+      ) IS NOT NULL
   ) pa_ok ON exp.card_expires_at <= GREATEST(COALESCE(s.current_period_ends_at, ps.next_billing_at), now())
    AND NOT (s.collection_policy IN ('nmi_schedule', 'provider') AND (s.provider_read_at IS NULL OR pr.subscription_id IS NOT NULL))
   CROSS JOIN LATERAL (SELECT exp.card_expires_at <= GREATEST(COALESCE(s.current_period_ends_at, ps.next_billing_at), now())

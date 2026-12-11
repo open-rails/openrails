@@ -799,7 +799,8 @@ func (q *Queries) PSPCatchUpSummary(ctx context.Context, arg PSPCatchUpSummaryPa
 
 const recordPSPReadFailed = `-- name: RecordPSPReadFailed :one
 INSERT INTO billing.psp_sync_state (merchant_id, psp_id, failing_since, failed_at, failure, stale_since)
-VALUES ($1::uuid, $2::uuid, $3::timestamptz, $3::timestamptz, $4::text, $3::timestamptz)
+VALUES ($1::uuid, $2::uuid, $3::timestamptz, $3::timestamptz, $4::text,
+        CASE WHEN $5::boolean THEN $3::timestamptz END)
 ON CONFLICT (merchant_id, psp_id, card_vault_id) DO UPDATE SET
     failing_since = COALESCE(psp_sync_state.failing_since, EXCLUDED.failing_since),
     failed_at = greatest(psp_sync_state.failed_at, EXCLUDED.failed_at),
@@ -810,20 +811,22 @@ RETURNING stale_since
 `
 
 type RecordPSPReadFailedParams struct {
-	MerchantID uuid.UUID
-	PspID      uuid.UUID
-	FailedAt   time.Time
-	Failure    string
+	MerchantID   uuid.UUID
+	PspID        uuid.UUID
+	FailedAt     time.Time
+	Failure      string
+	OpensEpisode bool
 }
 
-// A provider read of the PSP failed at failed_at: the failure is recorded and
-// a stale episode opens, unless one is open.
+// A provider read of the PSP failed at failed_at: the failure is recorded and,
+// when opens_episode, a stale episode opens, unless one is open.
 func (q *Queries) RecordPSPReadFailed(ctx context.Context, arg RecordPSPReadFailedParams) (*time.Time, error) {
 	row := q.db.QueryRow(ctx, recordPSPReadFailed,
 		arg.MerchantID,
 		arg.PspID,
 		arg.FailedAt,
 		arg.Failure,
+		arg.OpensEpisode,
 	)
 	var stale_since *time.Time
 	err := row.Scan(&stale_since)

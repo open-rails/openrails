@@ -2480,9 +2480,15 @@ test("console-hold-discards-the-count-it-holds", async ({ page }) => {
 })
 
 test("console-incident-dismissed-with-a-reason", async ({ page }) => {
-  const fx = await fixture<{ incident: string }>(page)
-  await open(page, `/ops/incidents/${fx.incident}`)
+  const fx = await fixture<{ incident: string; single: string }>(page)
   const controls = page.getByTestId("incident-controls")
+  // One open record is dismissed as that record, not as the incident.
+  await open(page, `/ops/incidents/${fx.single}`)
+  await expect(
+    page.getByTestId("incident-items").getByRole("button", { name: "Dismiss" })
+  ).toBeVisible()
+  await expect(controls.getByRole("button", { name: "Dismiss" })).toHaveCount(0)
+  await open(page, `/ops/incidents/${fx.incident}`)
   await controls.getByRole("button", { name: "Dismiss" }).click()
   const why = page.getByRole("dialog")
   await expect(why).toContainText(
