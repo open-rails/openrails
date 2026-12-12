@@ -46,6 +46,10 @@ export const ja: BillingUiMessageBundle = {
     previous: "前へ",
     next: "次へ",
     notAvailable: "—",
+    loadMore: "さらに読み込む",
+    loadingMore: "さらに読み込み中...",
+    save: "保存",
+    saving: "保存中...",
   },
   status: {
     active: "有効",
@@ -65,12 +69,21 @@ export const ja: BillingUiMessageBundle = {
     expiring_soon: "まもなく期限切れ",
     needs_attention: "要確認",
     default: "デフォルト",
+    unconfirmed: "未確認",
+    paid: "支払い済み",
+    draft: "下書き",
+    open: "未払い",
+    void: "無効",
+    uncollectible: "回収不能",
+    revoked: "取り消し済み",
+    requires_reconsent: "再同意が必要",
   },
   interval: {
     every: {
       hour: { "1": "毎時", other: "{count}時間ごと" },
       day: { "1": "毎日", other: "{count}日ごと" },
       week: { "1": "毎週", other: "{count}週間ごと" },
+      month: { "1": "毎月", other: "{count}か月ごと" },
     },
     per: {
       hour: { "1": "/時間", other: "/{count}時間" },
@@ -183,6 +196,9 @@ export const ja: BillingUiMessageBundle = {
     signing: "ウォレットで承認してください...",
     confirming: "解約を記録中...",
     done: "解約を受け付けました。",
+    reasonPrompt: "解約の理由を教えてください（任意）",
+    commentLabel: "詳細（任意）",
+    commentPlaceholder: "簡単にご記入ください...",
   },
   paymentMethods: {
     title: "支払い方法",
@@ -468,6 +484,8 @@ export const ja: BillingUiMessageBundle = {
     verification: "認証",
     verificationPrompt:
       "続行するには、ロボットではないことを確認してください。",
+    challengeLoadError: "認証を読み込めませんでした。",
+    challengeError: "認証に失敗しました。",
   },
   checkout: {
     dialogDescription: "お支払いを完了してください",
@@ -559,6 +577,7 @@ export const ja: BillingUiMessageBundle = {
     platformPaymentUnconfirmed:
       "支払い結果が確認されていません。再試行して同じ支払いを確認してください。",
     checkCardDetails: "カード情報を確認してもう一度お試しください。",
+    fieldsLoadError: "カード入力欄を読み込めませんでした",
     validation: {
       fullNameRequired: "氏名を入力してください",
       fullNameTooLong: "氏名が長すぎます",

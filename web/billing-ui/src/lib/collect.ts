@@ -154,7 +154,7 @@ export function useCollectJS(config: {
   ready: boolean
   preview: boolean
   brand?: string
-  loadError?: string
+  loadFailed: boolean
   /** Every field reported valid by the gateway. */
   valid: boolean
   fieldErrors: CollectFieldErrors
@@ -163,7 +163,7 @@ export function useCollectJS(config: {
   const preview =
     config.enabled && isPreviewTokenizationKey(config.tokenizationKey)
   const [ready, setReady] = React.useState(false)
-  const [loadError, setLoadError] = React.useState<string>()
+  const [loadFailed, setLoadFailed] = React.useState(false)
   // The card brand Collect.js detects once the number is valid.
   const [brand, setBrand] = React.useState<string>()
   // Validity per field as Collect.js reports it on edit and blur.
@@ -201,7 +201,7 @@ export function useCollectJS(config: {
     if (!scriptURL) {
       void Promise.resolve().then(() => {
         setReady(false)
-        setLoadError("Card fields failed to load")
+        setLoadFailed(true)
         onFailureRef.current?.("elements_script_failed")
       })
       return
@@ -233,7 +233,7 @@ export function useCollectJS(config: {
       const collect = window.CollectJS
       if (!collect) {
         settle(() => {
-          setLoadError("Card fields failed to load")
+          setLoadFailed(true)
           onFailureRef.current?.("elements_script_failed")
         })
         return
@@ -243,7 +243,7 @@ export function useCollectJS(config: {
         // Replacing stale hosted iframes invalidates readiness until NMI
         // confirms that every new field is available.
         setReady(false)
-        setLoadError(undefined)
+        setLoadFailed(false)
         setValidity({})
       })
       // The hosted iframes cannot inherit the page theme: hand them the
@@ -357,14 +357,14 @@ export function useCollectJS(config: {
         mountTimer = window.setTimeout(() => {
           mountTimer = undefined
           settle(() => {
-            setLoadError("Card fields failed to load")
+            setLoadFailed(true)
             onFailureRef.current?.("elements_mount_timeout")
           })
         }, MOUNT_TIMEOUT_MS)
       } catch {
         clearMountTimer()
         settle(() => {
-          setLoadError("Card fields failed to load")
+          setLoadFailed(true)
           onFailureRef.current?.("elements_mount_failed")
         })
       }
@@ -394,7 +394,7 @@ export function useCollectJS(config: {
       }
       if (collectScriptStates.get(existing) === "loaded") {
         settle(() => {
-          setLoadError("Card fields failed to load")
+          setLoadFailed(true)
           onFailureRef.current?.("elements_script_failed")
         })
         return () => {
@@ -404,7 +404,7 @@ export function useCollectJS(config: {
       }
       const failed = () =>
         settle(() => {
-          setLoadError("Card fields failed to load")
+          setLoadFailed(true)
           onFailureRef.current?.("elements_script_failed")
         })
       existing.addEventListener("load", configure)
@@ -429,7 +429,7 @@ export function useCollectJS(config: {
     script.onerror = () => {
       collectScriptStates.set(script, "failed")
       settle(() => {
-        setLoadError("Card fields failed to load")
+        setLoadFailed(true)
         onFailureRef.current?.("elements_script_failed")
       })
     }
@@ -495,7 +495,7 @@ export function useCollectJS(config: {
     ready: ready || preview,
     preview,
     brand,
-    loadError,
+    loadFailed,
     valid,
     fieldErrors,
     tokenize,

@@ -48,6 +48,10 @@ export const es: BillingUiMessageBundle = {
     previous: "Anterior",
     next: "Siguiente",
     notAvailable: "—",
+    loadMore: "Cargar más",
+    loadingMore: "Cargando más...",
+    save: "Guardar",
+    saving: "Guardando...",
   },
   status: {
     active: "Activa",
@@ -67,12 +71,21 @@ export const es: BillingUiMessageBundle = {
     expiring_soon: "Caduca pronto",
     needs_attention: "Revisar",
     default: "Predeterminada",
+    unconfirmed: "Sin confirmar",
+    paid: "Pagada",
+    draft: "Borrador",
+    open: "Abierta",
+    void: "Anulada",
+    uncollectible: "Incobrable",
+    revoked: "Revocada",
+    requires_reconsent: "Requiere nuevo consentimiento",
   },
   interval: {
     every: {
       hour: { one: "cada hora", other: "cada {count} horas" },
       day: { one: "cada día", other: "cada {count} días" },
       week: { one: "cada semana", other: "cada {count} semanas" },
+      month: { one: "al mes", other: "cada {count} meses" },
     },
     per: {
       hour: { one: "/ hora", other: "/ {count} horas" },
@@ -185,6 +198,9 @@ export const es: BillingUiMessageBundle = {
     signing: "Confirma en tu billetera...",
     confirming: "Registrando la cancelación...",
     done: "Cancelación solicitada.",
+    reasonPrompt: "¿Por qué cancelas? (opcional)",
+    commentLabel: "Más detalles (opcional)",
+    commentPlaceholder: "Escribe una nota breve...",
   },
   paymentMethods: {
     title: "Métodos de pago",
@@ -470,6 +486,8 @@ export const es: BillingUiMessageBundle = {
     back: "Volver",
     verification: "Verificación",
     verificationPrompt: "Confirma que no eres un robot para continuar.",
+    challengeLoadError: "No se pudo cargar la verificación.",
+    challengeError: "La verificación falló.",
   },
   checkout: {
     dialogDescription: "Completa tu pago",
@@ -562,6 +580,7 @@ export const es: BillingUiMessageBundle = {
     platformPaymentUnconfirmed:
       "No se confirmó el resultado del pago. Reintenta para comprobar el mismo pago.",
     checkCardDetails: "Revisa los datos de tu tarjeta e inténtalo de nuevo.",
+    fieldsLoadError: "No se pudieron cargar los campos de la tarjeta",
     validation: {
       fullNameRequired: "El nombre completo es obligatorio",
       fullNameTooLong: "El nombre completo es demasiado largo",

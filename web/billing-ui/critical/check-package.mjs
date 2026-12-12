@@ -499,6 +499,9 @@ try {
       "pricing",
       "account",
       "payPage",
+      "common",
+      "status",
+      "cancel",
     ]) {
       for (const leaf of collectLeaves(enLocale[section], section)) {
         const value = leaf.split(".").reduce((acc, part) => acc?.[part], bundle)

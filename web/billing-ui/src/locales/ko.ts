@@ -45,6 +45,10 @@ export const ko: BillingUiMessageBundle = {
     previous: "이전",
     next: "다음",
     notAvailable: "—",
+    loadMore: "더 보기",
+    loadingMore: "더 불러오는 중...",
+    save: "저장",
+    saving: "저장 중...",
   },
   status: {
     active: "활성",
@@ -64,12 +68,21 @@ export const ko: BillingUiMessageBundle = {
     expiring_soon: "곧 만료",
     needs_attention: "확인 필요",
     default: "기본",
+    unconfirmed: "미확인",
+    paid: "결제 완료",
+    draft: "초안",
+    open: "미결제",
+    void: "무효",
+    uncollectible: "회수 불가",
+    revoked: "철회됨",
+    requires_reconsent: "재동의 필요",
   },
   interval: {
     every: {
       hour: { "1": "매시간", other: "{count}시간마다" },
       day: { "1": "매일", other: "{count}일마다" },
       week: { "1": "매주", other: "{count}주마다" },
+      month: { "1": "매월", other: "{count}개월마다" },
     },
     per: {
       hour: { "1": "/시간", other: "/{count}시간" },
@@ -180,6 +193,9 @@ export const ko: BillingUiMessageBundle = {
     signing: "지갑에서 승인하세요...",
     confirming: "해지를 기록하는 중...",
     done: "해지가 요청되었습니다.",
+    reasonPrompt: "해지하는 이유를 알려 주세요 (선택)",
+    commentLabel: "추가 내용 (선택)",
+    commentPlaceholder: "간단히 적어 주세요...",
   },
   paymentMethods: {
     title: "결제 수단",
@@ -453,6 +469,8 @@ export const ko: BillingUiMessageBundle = {
     back: "뒤로",
     verification: "보안 확인",
     verificationPrompt: "계속하려면 로봇이 아님을 확인하세요.",
+    challengeLoadError: "보안 확인을 불러오지 못했습니다.",
+    challengeError: "보안 확인에 실패했습니다.",
   },
   checkout: {
     dialogDescription: "결제를 완료하세요",
@@ -544,6 +562,7 @@ export const ko: BillingUiMessageBundle = {
     platformPaymentUnconfirmed:
       "결제 결과가 확인되지 않았습니다. 다시 시도하여 동일한 결제를 확인하세요.",
     checkCardDetails: "카드 정보를 확인하고 다시 시도하세요.",
+    fieldsLoadError: "카드 입력란을 불러오지 못했습니다",
     validation: {
       fullNameRequired: "성명을 입력하세요",
       fullNameTooLong: "성명이 너무 깁니다",

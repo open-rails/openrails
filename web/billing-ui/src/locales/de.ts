@@ -48,6 +48,10 @@ export const de: BillingUiMessageBundle = {
     previous: "Zurück",
     next: "Weiter",
     notAvailable: "—",
+    loadMore: "Mehr laden",
+    loadingMore: "Weitere werden geladen...",
+    save: "Speichern",
+    saving: "Wird gespeichert...",
   },
   status: {
     active: "Aktiv",
@@ -67,12 +71,21 @@ export const de: BillingUiMessageBundle = {
     expiring_soon: "Läuft bald ab",
     needs_attention: "Prüfen",
     default: "Standard",
+    unconfirmed: "Unbestätigt",
+    paid: "Bezahlt",
+    draft: "Entwurf",
+    open: "Offen",
+    void: "Storniert",
+    uncollectible: "Uneinbringlich",
+    revoked: "Widerrufen",
+    requires_reconsent: "Erneute Zustimmung nötig",
   },
   interval: {
     every: {
       hour: { one: "stündlich", other: "alle {count} Stunden" },
       day: { one: "täglich", other: "alle {count} Tage" },
       week: { one: "wöchentlich", other: "alle {count} Wochen" },
+      month: { one: "monatlich", other: "alle {count} Monate" },
     },
     per: {
       hour: { one: "/ Stunde", other: "/ {count} Stunden" },
@@ -187,6 +200,9 @@ export const de: BillingUiMessageBundle = {
     signing: "In deiner Wallet bestätigen...",
     confirming: "Kündigung wird erfasst...",
     done: "Kündigung angefordert.",
+    reasonPrompt: "Warum kündigst du? (optional)",
+    commentLabel: "Weitere Details (optional)",
+    commentPlaceholder: "Kurze Anmerkung hinzufügen...",
   },
   paymentMethods: {
     title: "Zahlungsmethoden",
@@ -478,6 +494,8 @@ export const de: BillingUiMessageBundle = {
     verification: "Sicherheitsprüfung",
     verificationPrompt:
       "Bestätige, dass du kein Roboter bist, um fortzufahren.",
+    challengeLoadError: "Die Sicherheitsprüfung konnte nicht geladen werden.",
+    challengeError: "Die Sicherheitsprüfung ist fehlgeschlagen.",
   },
   checkout: {
     dialogDescription: "Schließe deine Zahlung ab",
@@ -571,6 +589,7 @@ export const de: BillingUiMessageBundle = {
     platformPaymentUnconfirmed:
       "Das Zahlungsergebnis ist nicht bestätigt. Versuche es erneut, um dieselbe Zahlung zu prüfen.",
     checkCardDetails: "Prüfe deine Kartendaten und versuche es erneut.",
+    fieldsLoadError: "Die Kartenfelder konnten nicht geladen werden",
     validation: {
       fullNameRequired: "Vollständiger Name ist erforderlich",
       fullNameTooLong: "Vollständiger Name ist zu lang",

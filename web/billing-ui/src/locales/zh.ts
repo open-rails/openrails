@@ -41,6 +41,10 @@ export const zh: BillingUiMessageBundle = {
     previous: "上一页",
     next: "下一页",
     notAvailable: "—",
+    loadMore: "加载更多",
+    loadingMore: "正在加载更多...",
+    save: "保存",
+    saving: "正在保存...",
   },
   status: {
     active: "有效",
@@ -60,12 +64,21 @@ export const zh: BillingUiMessageBundle = {
     expiring_soon: "即将过期",
     needs_attention: "需要处理",
     default: "默认",
+    unconfirmed: "未确认",
+    paid: "已支付",
+    draft: "草稿",
+    open: "待支付",
+    void: "已作废",
+    uncollectible: "无法收款",
+    revoked: "已撤销",
+    requires_reconsent: "需要重新授权",
   },
   interval: {
     every: {
       hour: { "1": "每小时", other: "每 {count} 小时" },
       day: { "1": "每天", other: "每 {count} 天" },
       week: { "1": "每周", other: "每 {count} 周" },
+      month: { "1": "每月", other: "每 {count} 个月" },
     },
     per: {
       hour: { "1": "/ 小时", other: "/ {count} 小时" },
@@ -171,6 +184,9 @@ export const zh: BillingUiMessageBundle = {
     signing: "请在钱包中确认...",
     confirming: "正在记录取消...",
     done: "已提交取消请求。",
+    reasonPrompt: "取消原因是什么？（选填）",
+    commentLabel: "补充说明（选填）",
+    commentPlaceholder: "简单写几句...",
   },
   paymentMethods: {
     title: "付款方式",
@@ -430,6 +446,8 @@ export const zh: BillingUiMessageBundle = {
     back: "返回",
     verification: "人机验证",
     verificationPrompt: "请确认你不是机器人，然后继续。",
+    challengeLoadError: "人机验证无法加载。",
+    challengeError: "人机验证失败。",
   },
   checkout: {
     dialogDescription: "完成付款",
@@ -516,6 +534,7 @@ export const zh: BillingUiMessageBundle = {
     platformSaveUnconfirmed: "尚未确认保存银行卡。请重试以确认同一张银行卡。",
     platformPaymentUnconfirmed: "尚未确认付款结果。请重试以确认同一笔付款。",
     checkCardDetails: "请检查您的银行卡信息后重试。",
+    fieldsLoadError: "银行卡输入框加载失败",
     validation: {
       fullNameRequired: "请输入姓名",
       fullNameTooLong: "姓名过长",

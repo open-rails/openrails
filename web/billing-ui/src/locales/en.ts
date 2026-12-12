@@ -245,6 +245,8 @@ export const en = {
     back: "Back",
     verification: "Verification",
     verificationPrompt: "Confirm you are not a robot to continue.",
+    challengeLoadError: "The challenge could not load.",
+    challengeError: "The challenge failed.",
   },
   checkout: {
     dialogDescription: "Complete your payment",
@@ -336,6 +338,7 @@ export const en = {
     platformPaymentUnconfirmed:
       "The payment result is not confirmed. Retry to check the same payment.",
     checkCardDetails: "Check your card details and try again.",
+    fieldsLoadError: "Card fields failed to load",
     validation: {
       fullNameRequired: "Full name is required",
       fullNameTooLong: "Full name is too long",
