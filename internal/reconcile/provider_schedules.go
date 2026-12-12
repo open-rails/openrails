@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -421,7 +422,8 @@ func (w *PGLocalWriter) replaySubscriptionReceipts(ctx context.Context, a accept
 		txns = append(txns, t)
 	}
 	unresolved := map[string]bool{}
-	for pending := txns; ; {
+	pending := txns
+	for {
 		_, err := backfillSubscriptionPayments(ctx, w.DB, a.sub, pending, now, historyLookback)
 		var unplaced *UnresolvedReceiptError
 		if !errors.As(err, &unplaced) {
@@ -442,6 +444,13 @@ func (w *PGLocalWriter) replaySubscriptionReceipts(ctx context.Context, a accept
 			return 0, err
 		}
 		pending = kept
+	}
+	current, err := subscriptions.NewSubscriptionRepo(w.DB).GetByID(ctx, a.sub.ID)
+	if err != nil {
+		return 0, err
+	}
+	if err := recordScheduleAttempts(payments.ObservedVia(ctx, "pull"), q, current, pending); err != nil {
+		return 0, fmt.Errorf("record attempts: %w", err)
 	}
 	placed := 0
 	for _, r := range rows {

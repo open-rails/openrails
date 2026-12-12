@@ -5,6 +5,8 @@ package critical_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -21,10 +23,14 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/reconcile"
+	riverjobs "github.com/open-rails/openrails/internal/river"
 )
 
 // What OpenRails reads of an import's NMI schedules is queued and read in
@@ -760,6 +766,70 @@ func TestReadLinksCardAndAcceptsTerms(t *testing.T) {
 			return c.count(t, "subscriptions", "id = $2 AND terms_source IS NOT NULL", id) == 1
 		}, time.Minute, 100*time.Millisecond, "NMI's recurring terms are accepted")
 		require.Empty(t, c.p.core.Calls(), "no Direct Post and no v5 write")
+	})
+	t.Run("OR-J60-S56/a-receipt-replayed-when-nmis-terms-are-accepted-records-its-approved-attempt", func(t *testing.T) {
+		c := newClaimWorld(t)
+		start := c.now.Add(-20 * claimDay)
+		m := c.schedule(t, start, c.now.Add(2*claimDay))
+		c.p.core.AddScheduleSale(m.schedule, start)
+		declared := c.subscription(m, "legacy-"+m.schedule, nil)
+		declared.StartedAt = &start
+		res := c.post(t, billing.DeclaredBilling{Customers: []billing.DeclaredCustomer{{Customer: m.customer}},
+			Subscriptions: []billing.DeclaredSubscription{declared}})
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		sub := onlySubscription(t, c.a.alpha, m.customer)
+		id := uuid.UUID(sub.ID)
+		require.Zero(t, c.count(t, "subscriptions", "id = $2 AND terms_source IS NOT NULL", id))
+
+		sale := c.p.core.AddScheduleSale(m.schedule, start.Add(7*claimDay))
+		require.NoError(t, c.p.persist(t.Context()))
+
+		mid := c.a.alpha.MerchantID()
+		pspUUID := pspIDOf(t, c.a.alpha, "nmi").UUID()
+		rt := internalengine.Graph(c.a.world.engine).Runtime
+		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), mid), func(ctx context.Context) error {
+			q := rt.DB.Gen(ctx)
+			ev, err := json.Marshal(map[string]any{
+				"transaction_id":  sale.TransactionID,
+				"subscription_id": sub.ID.String(),
+				"error":           observed.ReasonScheduleVersionUnproven,
+			})
+			if err != nil {
+				return err
+			}
+			_, err = incidents.Raise(ctx, q, incidents.Incident{
+				Merchant: mid.UUID(), PSP: &pspUUID, Type: incidents.PullBillUnresolved,
+				Subject: "receipt:" + sale.TransactionID, Action: "Resolve the accepted provider bill or cycle evidence, then replay this observation.", Evidence: ev,
+			})
+			return err
+		}))
+
+		verifier := worldVerifier(c.a.world)
+		refresh := &riverjobs.ProviderRefreshWorker{
+			Rails: rt.Rails, DB: rt.DB, Config: rt.Config, Clock: c.a.world.clock,
+			Merchants: rt.Merchants, DeferDelete: rt.DeferredDeletes, Contacts: rt.Contacts,
+			Verifier: verifier, Log: slog.Default(),
+		}
+		job := &river.Job[riverjobs.ProviderRefreshRequestArgs]{
+			JobRow: &rivertype.JobRow{},
+			Args:   riverjobs.ProviderRefreshRequestArgs{MerchantID: mid.UUID()},
+		}
+		refreshed := false
+		for range 60 {
+			err := refresh.Work(t.Context(), job)
+			var snooze *rivertype.JobSnoozeError
+			if !errors.As(err, &snooze) {
+				require.NoError(t, err)
+				refreshed = true
+				break
+			}
+		}
+		require.True(t, refreshed, "the provider refresh still snoozes after 60 runs")
+
+		require.Equal(t, 1, c.count(t, "subscriptions", "id = $2 AND terms_source IS NOT NULL", id))
+		require.Zero(t, c.count(t, "incidents", "type = $2 AND subject = $3 AND state = 'open'", incidents.PullBillUnresolved, "receipt:"+sale.TransactionID))
+		require.Equal(t, 1, c.count(t, "payments", "transaction_id = $2", sale.TransactionID))
+		require.Equal(t, 1, c.count(t, "payment_attempts", "transaction_id = $2 AND outcome = 'approved'", sale.TransactionID))
 	})
 }
 
