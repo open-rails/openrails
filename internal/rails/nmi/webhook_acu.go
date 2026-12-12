@@ -2,6 +2,7 @@ package nmi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -14,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/payments"
@@ -195,6 +197,10 @@ func (s *NMIWebhookService) scheduleCard(ctx context.Context, merchantID, psp uu
 	return m, m.Rail == s.Rail && m.PspID != nil && *m.PspID == psp && models.DerefStr(m.RailCustomerRef) != "", nil
 }
 
+// UpdaterVaultMissing is the card.missing subject of stored cards whose
+// vault NMI's account updater named and NMI answers missing.
+const UpdaterVaultMissing = "updater_vault"
+
 // NMICardUpdater reads one vault an Account Updater summary named and gives
 // each card OpenRails stores on it the details NMI now holds, through
 // ApplyCardLifecycle: a reissued card wakes the renewals waiting on it.
@@ -230,7 +236,16 @@ func (u *NMICardUpdater) Apply(ctx context.Context, args webhooks.NMICardUpdateA
 	logger := u.Log.With("vault_id", args.Vault, "notice", args.Notice)
 	if !found {
 		logger.WarnContext(ctx, "NMI account updater named a vault NMI no longer has")
-		return nil
+		evidence, _ := json.Marshal(map[string]any{"vault_id": args.Vault, "psp_id": args.PSPID, "notice": args.Notice})
+		action := fmt.Sprintf("NMI's account updater named vault %s, which NMI answers missing under this PSP's current key; check the PSP credentials, then ask the customer to add a new card", args.Vault)
+		items := make([]incidents.Item, 0, len(methods))
+		for _, m := range methods {
+			items = append(items, incidents.Item{Key: m.ID.String(), Body: evidence})
+		}
+		return u.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := incidents.Raise(ctx, u.DB.NewWithPgxTx(tx).Gen(ctx), incidents.Incident{Merchant: args.MerchantID, Type: incidents.CardMissing, PSP: &args.PSPID, Subject: UpdaterVaultMissing, Action: action, Evidence: evidence}, items...)
+			return err
+		})
 	}
 	now := u.Clock.Now()
 	return u.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {

@@ -12,7 +12,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/nmimock"
+	nmirail "github.com/open-rails/openrails/internal/rails/nmi"
 	"github.com/stretchr/testify/require"
 )
 
@@ -183,6 +185,25 @@ func TestNMIAccountUpdater(t *testing.T) {
 		holds(t, func() bool {
 			return storedCard(t, a, sub).Status == billing.PaymentMethodActive && noticeCount(t, a, "payment_method_update_required") == 0
 		}, 3*time.Second, 50*time.Millisecond, "the schedule's current card stays active and the customer is not asked")
+		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.SubscriptionActive, current.Status)
+	})
+	t.Run("OR-J12-S242/an-nmi-updater-notice-for-a-vault-nmi-no-longer-has-raises-card-missing", func(t *testing.T) {
+		a, p, sub := nmiMembership(t)
+		quietFleet(t, a.world)
+		vault := p.core.Vault(p.core.Schedule(*sub.RailSubscriptionID).Vault)
+		card := storedCard(t, a, sub)
+		summary := p.core.RunAccountUpdater("critical-gateway", uuid.NewString(), nmimock.ACUUpdated, nmimock.ACUCard{Vault: vault.ID, BillingID: vault.BillingID, Exp: "0931"})
+		// The vault is deleted at NMI before the notice is processed.
+		p.core.RemoveVault(vault.ID)
+		deliverACU(t, a, summary)
+		eventually(t, func() bool {
+			return len(incidentsOf(t, a.alpha, incidents.CardMissing, nmirail.UpdaterVaultMissing, "")) == 1
+		}, 20*time.Second, 20*time.Millisecond, "staff are told the updater named a vault NMI no longer has")
+		missing := incidentsOf(t, a.alpha, incidents.CardMissing, nmirail.UpdaterVaultMissing, "")
+		require.Contains(t, incidentItems(t, a.alpha, missing[0].ID), card.ID.UUID().String())
+		require.Equal(t, billing.PaymentMethodActive, storedCard(t, a, sub).Status, "the card is not parked or closed")
 		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionActive, current.Status)
