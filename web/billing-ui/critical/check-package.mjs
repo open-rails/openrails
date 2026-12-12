@@ -45,6 +45,11 @@ try {
     "sideEffects must stay CSS-only for tree-shaking"
   )
   assert.equal(
+    "./notifications" in manifest.exports,
+    true,
+    "./notifications subpath export must be present"
+  )
+  assert.equal(
     "./admin" in manifest.exports,
     true,
     "./admin subpath export must be present"
@@ -174,6 +179,7 @@ try {
     "dist/index.js",
     "dist/client.js",
     "dist/react.js",
+    "dist/notifications.js",
     "dist/wire.js",
     ...["en", "de", "es", "ja", "ko", "zh"].map((l) => `dist/locales/${l}.js`),
   ]
@@ -206,6 +212,72 @@ try {
     }
   }
   for (const entry of customerEntryFiles) walkCustomerDist(entry)
+
+  // Tree-shaking & bundle-isolation proof (1b): buyer build preserves modules
+  // (thin barrel index.js, externalized Basis Theory), and ./notifications stays
+  // strictly isolated from heavy buyer checkout/client/style/locale modules.
+  const indexStat = fs.statSync(path.join(packed, "dist/index.js"))
+  assert.ok(
+    indexStat.size < 10_000,
+    `dist/index.js must remain a preserved-modules barrel (< 10 kB), got ${indexStat.size} B`
+  )
+  assert.equal(
+    fs.existsSync(path.join(packed, "dist/node_modules")),
+    false,
+    "dist must not contain a node_modules directory"
+  )
+  const platformCardFormCode = fs.readFileSync(
+    path.join(packed, "dist/components/platform-card-form.js"),
+    "utf8"
+  )
+  assert.equal(
+    /from\s*["']@basis-theory\/web-elements["']/.test(platformCardFormCode),
+    false,
+    "PlatformCardForm must dynamically import @basis-theory/web-elements rather than statically importing it"
+  )
+  assert.ok(
+    /import\s*\(\s*["']@basis-theory\/web-elements["']\s*\)/.test(
+      platformCardFormCode
+    ),
+    "PlatformCardForm must dynamically import external @basis-theory/web-elements"
+  )
+
+  const forbiddenInNotifications = [
+    "zod",
+    "@basis-theory/web-elements",
+    "@stripe/stripe-js",
+    "@base-ui/react",
+    'from "cn"',
+    "from 'cn'",
+    "orck-collect-field",
+    "invoice-payment",
+    "save-payment-method",
+    "client/client.js",
+    "locales/en.js",
+  ]
+  const staticImportRe = /from\s*["'](\.[^"']+)["']/g
+  const visitedNotifFiles = new Set()
+  function walkNotificationsDist(relPath) {
+    if (visitedNotifFiles.has(relPath)) return
+    visitedNotifFiles.add(relPath)
+    const full = path.join(packed, relPath)
+    assert.ok(fs.existsSync(full), `missing notification dist file ${relPath}`)
+    const code = fs.readFileSync(full, "utf8")
+    for (const forbidden of forbiddenInNotifications) {
+      assert.equal(
+        code.includes(forbidden),
+        false,
+        `./notifications graph file ${relPath} must not pull ${forbidden}`
+      )
+    }
+    for (const match of code.matchAll(staticImportRe)) {
+      const target = path.posix.normalize(
+        path.posix.join(path.posix.dirname(relPath), match[1])
+      )
+      if (target.endsWith(".js")) walkNotificationsDist(target)
+    }
+  }
+  walkNotificationsDist("dist/notifications.js")
 
   // Tree-shaking & bundle-isolation proof (2): verify consumer fixture bundles
   // built from @openrails/billing-ui contain zero admin code, while the admin
@@ -295,6 +367,33 @@ try {
     )
   }
   assert.equal("_setBillingLocaleLoadersForTest" in reactEntry, false)
+
+  const notificationsEntry = await import(
+    pathToFileURL(path.join(packed, "dist/notifications.js")).href
+  )
+  for (const name of [
+    "BillingNotification",
+    "isBillingNotification",
+    "billingNotificationAction",
+    "billingNotificationContent",
+    "billingNotificationField",
+  ]) {
+    assert.equal(
+      typeof notificationsEntry[name],
+      "function",
+      `notifications entry must export ${name}`
+    )
+  }
+  assert.equal(
+    notificationsEntry.isBillingNotification({
+      kind: "openrails.payment_method_failed",
+    }),
+    true
+  )
+  assert.equal(
+    notificationsEntry.isBillingNotification({ kind: "openrails.incident" }),
+    false
+  )
 
   const mainEntry = await import(
     pathToFileURL(path.join(packed, "dist/index.js")).href

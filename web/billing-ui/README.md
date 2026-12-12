@@ -9,6 +9,7 @@ never enters your app. How it fits an integration: the [client guide](https://gi
 |---|---|
 | `@openrails/billing-ui/client` | the typed client for `/v1/me` and `BillingError`, framework-free |
 | `@openrails/billing-ui/react` | `BillingProvider` and headless hooks, no styles |
+| `@openrails/billing-ui/notifications` | lightweight `BillingNotification` renderer and customer notice helpers |
 | `@openrails/billing-ui/wire` | generated wire types, error codes and currency scales |
 | `@openrails/billing-ui` | the provider, styled purchase and account components, i18n |
 | `@openrails/billing-ui/locales/*` | `en de es ja ko zh` |

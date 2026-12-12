@@ -1,7 +1,6 @@
 import type { ComponentProps } from "react"
 
 import type { BillingAppearance } from "./appearance"
-import { cn } from "cn"
 import { useScopeProps } from "./scope-props"
 
 /** Styling root for in-page billing surfaces. */
@@ -15,7 +14,9 @@ export function BillingUiRoot({
   return (
     <div
       data-orck-theme={scope["data-orck-theme"]}
-      className={cn(scope.className, className)}
+      className={
+        className ? `${scope.className} ${className}` : scope.className
+      }
       style={{ ...scope.style, ...style }}
       {...props}
     />

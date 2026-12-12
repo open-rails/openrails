@@ -1,5 +1,8 @@
 import { isBillingError, transportFailure } from "../client/errors"
 import { en } from "../locales/en.ts"
+import { interpolate, type MessageVars } from "./interpolate.ts"
+
+export { interpolate, type MessageVars }
 
 /**
  * A count-dependent message: CLDR plural categories for the locale, with
@@ -54,8 +57,6 @@ export type MessageKey = Paths<BillingUiMessages>
 /** Dotted key of a count-dependent message, e.g. `interval.every.day`. */
 export type PluralKey = PluralPaths<BillingUiMessages>
 
-export type MessageVars = Record<string, string | number>
-
 /**
  * Host translation hook. Receives the bare key (`subscriptions.title`,
  * `errors.not_found`); return nothing or the key itself to use ours.
@@ -100,13 +101,6 @@ export function resolveMessages(
   let tree = en as unknown as Tree
   for (const bundle of list) tree = mergeInto(tree, bundle as Tree)
   return tree as unknown as BillingUiMessages
-}
-
-export function interpolate(template: string, vars?: MessageVars): string {
-  if (!vars) return template
-  return template.replace(/\{(\w+)\}/g, (match, name: string) =>
-    name in vars ? String(vars[name]) : match
-  )
 }
 
 function lookup(messages: BillingUiMessages, key: string): string | undefined {

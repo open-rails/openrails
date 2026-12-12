@@ -22,7 +22,12 @@ import { useMessages } from "#orck/i18n/context"
 import { usePaymentMethods } from "#orck/react/hooks"
 import { useCustomerConfig } from "#orck/react/config"
 import { canSavePaymentMethod, routedPsps } from "#orck/psp"
-import { SavePaymentMethod } from "#orck/save-payment-method"
+
+const SavePaymentMethod = React.lazy(() =>
+  import("#orck/save-payment-method").then((m) => ({
+    default: m.SavePaymentMethod,
+  }))
+)
 import { useScopeProps } from "#orck/scope-props"
 import { cardText, RESET } from "./format"
 import { ErrorState, ListSkeleton } from "./section"
@@ -377,13 +382,21 @@ function ResumeCardEntry({
           </select>
         </label>
       ) : null}
-      <SavePaymentMethod
-        key={psp.psp_id}
-        psp={psp}
-        serverCardEntry={serverCardEntry}
-        appearance={appearance}
-        onSaved={onSaved}
-      />
+      <React.Suspense
+        fallback={
+          <div className="flex justify-center py-6">
+            <Spinner />
+          </div>
+        }
+      >
+        <SavePaymentMethod
+          key={psp.psp_id}
+          psp={psp}
+          serverCardEntry={serverCardEntry}
+          appearance={appearance}
+          onSaved={onSaved}
+        />
+      </React.Suspense>
     </div>
   )
 }

@@ -38,8 +38,13 @@ import {
   routedPsps,
 } from "#orck/psp"
 import { visibleDelay } from "#orck/lib/visible"
-import { SavePaymentMethod } from "#orck/save-payment-method"
 import { cardText, RESET } from "./format"
+
+const SavePaymentMethod = React.lazy(() =>
+  import("#orck/save-payment-method").then((m) => ({
+    default: m.SavePaymentMethod,
+  }))
+)
 import { EmptyState, ErrorState, ListSkeleton, Section } from "./section"
 import { useNotice } from "./notice"
 import { BillingStatusBadge } from "./status-badge"
@@ -399,17 +404,25 @@ export function PaymentMethodsPanel({
                 </select>
               </label>
             ) : null}
-            <SavePaymentMethod
-              key={psp.psp_id}
-              psp={psp}
-              serverCardEntry={serverCardEntry}
-              defaultCountry={defaultCountry}
-              appearance={appearance}
-              onSaved={() => {
-                setAdding(false)
-                announce(t("paymentMethods.added"))
-              }}
-            />
+            <React.Suspense
+              fallback={
+                <div className="flex justify-center py-6">
+                  <Spinner />
+                </div>
+              }
+            >
+              <SavePaymentMethod
+                key={psp.psp_id}
+                psp={psp}
+                serverCardEntry={serverCardEntry}
+                defaultCountry={defaultCountry}
+                appearance={appearance}
+                onSaved={() => {
+                  setAdding(false)
+                  announce(t("paymentMethods.added"))
+                }}
+              />
+            </React.Suspense>
           </DialogContent>
         </Dialog>
       ) : null}
