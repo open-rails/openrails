@@ -188,8 +188,12 @@ func TestPSPImportHistory(t *testing.T) {
 			}
 			exports++
 			// The pull's history, or the read dating what it landed, which
-			// reads chargebacks too.
-			require.Contains(t, []string{"NEW,REBILL,CANCELLATION,EXPIRE", "NEW,REBILL,CANCELLATION,EXPIRE,CHARGEBACK"}, r.Types)
+			// reads chargebacks (and refunds under psp_history) too.
+			require.Contains(t, []string{
+				"NEW,REBILL,CANCELLATION,EXPIRE",
+				"NEW,REBILL,CANCELLATION,EXPIRE,CHARGEBACK",
+				"NEW,REBILL,CANCELLATION,EXPIRE,REFUND,CHARGEBACK",
+			}, r.Types)
 			require.LessOrEqual(t, r.End.Sub(r.Start), day-time.Second)
 		}
 		require.Positive(t, exports)
