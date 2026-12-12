@@ -25,6 +25,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
+	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/stretchr/testify/require"
@@ -605,5 +606,25 @@ func TestMerchantConfigEdits(t *testing.T) {
 		status, raw := a.request(t, http.MethodPatch, "/v1/configuration", a.alphaKey.Secret, map[string]any{"expected_revision": before["revision"], "display_name": "Stale"})
 		require.Equal(t, http.StatusConflict, status, string(raw))
 		require.Contains(t, string(raw), `"code":"revision_mismatch"`)
+	})
+
+	t.Run("OR-J06-S191/an-edit-that-waits-out-the-edit-lock-answers-retry-not-internal-error", func(t *testing.T) {
+		a, _ := newPSPWorld(t)
+		rt := internalengine.Graph(a.engine).Runtime
+		release, err := rt.DB.LockMerchantConfiguration(t.Context(), a.alpha.MerchantID())
+		require.NoError(t, err)
+		t.Cleanup(release)
+
+		client := &http.Client{Timeout: 60 * time.Second}
+		status, raw, err := a.doWith(t.Context(), client, http.MethodPatch, "/v1/configuration", a.alphaKey.Secret, map[string]any{"display_name": "Waited"})
+		require.NoError(t, err)
+		require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
+		require.Contains(t, string(raw), `"code":"service_unavailable"`)
+
+		release()
+		status, raw, err = a.doWith(t.Context(), client, http.MethodPatch, "/v1/configuration", a.alphaKey.Secret, map[string]any{"display_name": "Waited"})
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.Equal(t, "Waited", merchantConfigState(t, a)["display_name"])
 	})
 }

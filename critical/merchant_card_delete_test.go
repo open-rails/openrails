@@ -19,12 +19,15 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/billing/ops"
 	internalengine "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/reconcile"
+	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/vaulttest"
 	"github.com/stretchr/testify/require"
 )
@@ -837,6 +840,45 @@ func TestMerchantCardRemoval(t *testing.T) {
 		status, raw := c.a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+billing.PaymentMethodID(importedCardID(t, c, m.vault)).String(), c.a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Nil(t, c.p.core.Vault(m.vault))
+	})
+
+	t.Run("OR-J12-S240/a-dead-card-an-unlinked-nmi-schedule-bills-is-held-by-retention-not-refused", func(t *testing.T) {
+		c := newClaimWorld(t)
+		vault := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "--"})
+		m := importScheduleOn(t, c, vault, customerOf(c.a.alice))
+		id := importedCardID(t, c, vault)
+		armRetentionMerchant(t, c.a, ops.ProviderWritesFull, true)
+
+		rt := internalengine.Graph(c.a.engine).Runtime
+		mid := c.a.alpha.MerchantID()
+		require.NoError(t, rt.DB.RunInMerchantScope(t.Context(), mid, "close-unlinked-schedule-card", func(ctx context.Context) error {
+			q := rt.DB.Gen(ctx)
+			_, err := payments.ApplyCardLifecycle(ctx, q, payments.CardEvent{
+				MerchantID: mid.UUID(), PaymentMethodID: id, Source: payments.SourceNMIACU, Advice: payments.AdviceClosed, At: c.a.clock.Now().UTC(),
+			})
+			require.NoError(t, err)
+			return nil
+		}))
+
+		c.a.clock.Advance(46 * 24 * time.Hour)
+		passAt := c.a.clock.Now().UTC()
+		preview, err := payments.PreviewCardRetention(t.Context(), rt.DB, mid, c.a.clock.Now())
+		require.NoError(t, err)
+		require.Equal(t, 1, preview.BlockedByReason["unlinked_nmi_schedule"])
+		require.Zero(t, preview.TotalDue)
+
+		st, err := rt.CardRetentionWorker(c.a.clock).Pass(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, 1, st.Blocked)
+		require.Zero(t, st.AdmissionRefusals)
+		require.Zero(t, st.ErasedCards)
+
+		erasedAt, _, _, dueAt, _ := readErasureRow(t, c.a, id)
+		require.Nil(t, erasedAt)
+		require.NotNil(t, dueAt)
+		sameInstant(t, passAt.Add(retention.CardRetentionBlockedRecheck), *dueAt)
+		require.NotNil(t, c.p.core.Vault(m.vault))
+		require.True(t, c.p.core.ScheduleLive(m.schedule))
 	})
 
 	t.Run("OR-J12-S222/owner-delete-stamps-erasure-columns-and-reconcile-skips-erased-cards", func(t *testing.T) {

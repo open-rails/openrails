@@ -680,6 +680,26 @@ func TestPublicEntitlements(t *testing.T) {
 			renewedAt(t, a, fleet, sub.ID, next, next)
 			require.Empty(t, incidentsOf(t, a.alpha, incidents.RenewalAfterRefund, "", ""), "only a refund of the immediately preceding charge qualifies")
 		})
+		t.Run("a-refunded-upgrade-charge-is-not-the-renewals-previous-charge", func(t *testing.T) {
+			a, _, sub := purchasedMembership(t)
+			armDestructive(t, a, true)
+			initial := membershipPayment(t, a, sub)
+			higher := upgradePrice(t, a, sub)
+			a.clock.Advance(12 * time.Hour)
+			status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/change", a.aliceToken, map[string]any{"price_id": higher.ID}, map[string]string{"Idempotency-Key": "s04-upgrade"})
+			require.Equal(t, http.StatusOK, status, string(raw))
+			charges, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID, Kind: billing.PaymentCharge})
+			require.NoError(t, err)
+			require.Len(t, charges.Items, 2)
+			upgrade := charges.Items[0]
+			require.NotEqual(t, initial, upgrade.ID)
+			_, err = a.alpha.Payments().Refund(t.Context(), upgrade.ID, billing.RefundPaymentParams{Full: true, KeepAccess: true, Reason: "Upgrade by mistake"}, openrails.WithIdempotencyKey("s04-upgrade-refund"))
+			require.NoError(t, err)
+			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+			require.NoError(t, err)
+			renewedAt(t, a, startFleet(t, a.world), sub.ID, *current.CurrentPeriodEndsAt, *current.CurrentPeriodEndsAt)
+			require.Empty(t, incidentsOf(t, a.alpha, incidents.RenewalAfterRefund, "", ""), "a refunded upgrade charge is no previous charge")
+		})
 	})
 	t.Run("OR-J27-S24/a-tier-change-and-a-staff-recorded-payment-need-the-products-required-entitlements", func(t *testing.T) {
 		t.Run("tier-change", func(t *testing.T) {

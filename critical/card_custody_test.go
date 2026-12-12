@@ -375,6 +375,24 @@ func TestCardCustody(t *testing.T) {
 			a.alpha.MerchantID().UUID(), card.ID.UUID()).Scan(&stored))
 		require.Equal(t, map[string]any{"name": "Alice Buyer", "email": "alice@example.test", "phone": "+15555550100",
 			"address": map[string]any{"line1": "1 Main St", "city": "Springfield", "state": "IL", "postal_code": "62702", "country": "US"}}, stored, "the column holds the typed details, an absent field left out")
+
+		// NMI's answer to the next edit is lost: the outcome is unknown, and the stored details stay.
+		journal.core.FailRequests(func(r *http.Request) bool {
+			return r.Method == http.MethodPatch && strings.Contains(r.URL.Path, "/customers/")
+		}, http.StatusBadGateway, 1)
+		status, raw = a.request(t, http.MethodPatch, "/v1/me/payment-methods/"+card.ID.String(), a.aliceToken, billing.UpdatePaymentMethodParams{
+			BillingDetails: &billing.BillingDetails{Address: &billing.BillingAddress{PostalCode: ptr("62703")}}})
+		require.Equal(t, http.StatusConflict, status, string(raw))
+		var refusal struct {
+			Error billing.ErrorDetails `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal(raw, &refusal))
+		require.Equal(t, billing.CodeProviderOutcomeUnknown, refusal.Error.Code)
+		require.Equal(t, "The payment provider did not confirm whether the change was made. Refresh your payment methods before trying again.", refusal.Error.Message)
+		var after map[string]any
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT billing_details FROM "+pgx.Identifier{a.schema, "payment_methods"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
+			a.alpha.MerchantID().UUID(), card.ID.UUID()).Scan(&after))
+		require.Equal(t, stored, after, "a lost answer leaves the stored details unchanged")
 	})
 
 	t.Run("OR-J12-S94/a-removal-set-aside-keeps-a-platform-card-from-export-until-a-retry-erases-it", func(t *testing.T) {

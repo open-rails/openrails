@@ -2,9 +2,11 @@ package nmi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -13,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/payments"
@@ -28,8 +31,9 @@ var acuAdvice = map[string]payments.CardAdvice{
 }
 
 // handleACUEvent applies an NMI Account Updater summary to the stored cards
-// it names, a vault's billing entry or the card a named schedule charges,
-// through ApplyCardLifecycle:
+// it names, a vault's billing entry or the card a named schedule charges
+// (for advice, only while the schedule still charges the card the notice
+// names by last four), through ApplyCardLifecycle:
 //   - updated: each named vault is read in its own job (NMICardUpdater) and
 //     its cards take the details NMI now holds. A same-brand reissue wakes
 //     the renewals waiting on the card; another brand holds its mandates for
@@ -57,7 +61,8 @@ func (s *NMIWebhookService) handleACUEvent(ctx context.Context) error {
 		return err
 	}
 	entries := body.Entries()
-	cards, err := s.acuCards(ctx, mid.UUID(), psp, entries)
+	advice, isAdvice := acuAdvice[s.Data.EventType]
+	cards, err := s.acuCards(ctx, mid.UUID(), psp, entries, isAdvice)
 	if err != nil {
 		return err
 	}
@@ -66,7 +71,6 @@ func (s *NMIWebhookService) handleACUEvent(ctx context.Context) error {
 		logger.InfoContext(ctx, "NMI account updater notice names no stored card here")
 		return nil
 	}
-	advice, isAdvice := acuAdvice[s.Data.EventType]
 	now := s.now()
 	err = s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := s.DB.NewWithPgxTx(tx)
@@ -100,7 +104,7 @@ func (s *NMIWebhookService) handleACUEvent(ctx context.Context) error {
 }
 
 // acuCards are the stored cards a summary's entries name, once each.
-func (s *NMIWebhookService) acuCards(ctx context.Context, merchantID, psp uuid.UUID, entries []NMIACUEntry) ([]gen.BillingPaymentMethod, error) {
+func (s *NMIWebhookService) acuCards(ctx context.Context, merchantID, psp uuid.UUID, entries []NMIACUEntry, advice bool) ([]gen.BillingPaymentMethod, error) {
 	q := s.DB.Gen(ctx)
 	seen := map[uuid.UUID]bool{}
 	var out []gen.BillingPaymentMethod
@@ -121,9 +125,16 @@ func (s *NMIWebhookService) acuCards(ctx context.Context, merchantID, psp uuid.U
 			if err != nil {
 				return nil, err
 			}
-			if ok {
-				add(m)
+			if !ok {
+				continue
 			}
+			if advice {
+				if noticeLast4, cardLast4 := maskedLast4(e.CCNumber.Trimmed()), models.DerefStr(m.CardLast4); noticeLast4 != "" && cardLast4 != "" && noticeLast4 != cardLast4 {
+					s.Log.InfoContext(ctx, "NMI account updater advice names a card the schedule no longer charges", "schedule", schedule, "payment_method_id", m.ID)
+					continue
+				}
+			}
+			add(m)
 			continue
 		}
 		methods, cached := vaults[vault]
@@ -141,6 +152,25 @@ func (s *NMIWebhookService) acuCards(ctx context.Context, merchantID, psp uuid.U
 		}
 	}
 	return out, nil
+}
+
+// maskedLast4 is the last four digits of a masked card number, or "" when it
+// does not end in four digits.
+func maskedLast4(masked string) string {
+	i := strings.LastIndexByte(masked, '*')
+	if i < 0 {
+		return ""
+	}
+	tail := masked[i+1:]
+	if len(tail) != 4 {
+		return ""
+	}
+	for j := 0; j < 4; j++ {
+		if tail[j] < '0' || tail[j] > '9' {
+			return ""
+		}
+	}
+	return tail
 }
 
 // scheduleCard is the stored card an NMI schedule OpenRails holds charges,
@@ -166,6 +196,10 @@ func (s *NMIWebhookService) scheduleCard(ctx context.Context, merchantID, psp uu
 	}
 	return m, m.Rail == s.Rail && m.PspID != nil && *m.PspID == psp && models.DerefStr(m.RailCustomerRef) != "", nil
 }
+
+// UpdaterVaultMissing is the card.missing subject of stored cards whose
+// vault NMI's account updater named and NMI answers missing.
+const UpdaterVaultMissing = "updater_vault"
 
 // NMICardUpdater reads one vault an Account Updater summary named and gives
 // each card OpenRails stores on it the details NMI now holds, through
@@ -202,7 +236,16 @@ func (u *NMICardUpdater) Apply(ctx context.Context, args webhooks.NMICardUpdateA
 	logger := u.Log.With("vault_id", args.Vault, "notice", args.Notice)
 	if !found {
 		logger.WarnContext(ctx, "NMI account updater named a vault NMI no longer has")
-		return nil
+		evidence, _ := json.Marshal(map[string]any{"vault_id": args.Vault, "psp_id": args.PSPID, "notice": args.Notice})
+		action := fmt.Sprintf("NMI's account updater named vault %s, which NMI answers missing under this PSP's current key; check the PSP credentials, then ask the customer to add a new card", args.Vault)
+		items := make([]incidents.Item, 0, len(methods))
+		for _, m := range methods {
+			items = append(items, incidents.Item{Key: m.ID.String(), Body: evidence})
+		}
+		return u.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := incidents.Raise(ctx, u.DB.NewWithPgxTx(tx).Gen(ctx), incidents.Incident{Merchant: args.MerchantID, Type: incidents.CardMissing, PSP: &args.PSPID, Subject: UpdaterVaultMissing, Action: action, Evidence: evidence}, items...)
+			return err
+		})
 	}
 	now := u.Clock.Now()
 	return u.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {

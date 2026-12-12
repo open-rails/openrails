@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
 	"time"
 
@@ -28,6 +29,8 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/rails"
+	"github.com/open-rails/openrails/internal/retry"
+	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
@@ -37,6 +40,8 @@ import (
 // finishes the work out-of-band; the client may retry with the SAME
 // idempotency key to observe the final result. It is never a decline.
 var ErrPurchaseProcessing = errors.New("payment is processing; retry with the same idempotency key to check the result")
+
+var errNMIUnavailable = apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "NMI cannot be read now; retry")
 
 func NMISaleIdempotencyKey(key string) string {
 	return payments.TypeCardSale + ":" + strings.TrimSpace(key)
@@ -728,6 +733,9 @@ func (h *CardSaleIntentHandler) Resolve(ctx context.Context, in gen.BillingActio
 		}
 		order, err := checkoutRail.ReadOrderAttempts(ctx, target, payments.NMISaleOrderReference(in.ID, p.E2ERunID), "", 0, "", "", "", false)
 		if err != nil {
+			if retry.IsTransient(err) {
+				return intents.Outcome{}, fmt.Errorf("%w: %v", errNMIUnavailable, err)
+			}
 			return intents.Outcome{}, intents.RejectResolution("NMI transaction search is unavailable: %v", err)
 		}
 		if order.Transactions == 0 {
@@ -743,6 +751,9 @@ func (h *CardSaleIntentHandler) Resolve(ctx context.Context, in gen.BillingActio
 		return h.complete(ctx, in, nil, intents.TerminalWithEvidence("NMI declined this sale; nothing was charged", evidence)), nil
 	}
 	receipt, found, err := intents.ReadNMICollectionReceipt(ctx, in, h.Collector.deps.railsRegistry, resolution.ProviderReference)
+	if err != nil && !found && retry.IsTransient(err) {
+		return intents.Outcome{}, fmt.Errorf("%w: %v", errNMIUnavailable, err)
+	}
 	if err != nil || !found {
 		return intents.Outcome{}, intents.RejectResolution("exact sale receipt is unavailable or contradicts accepted terms")
 	}

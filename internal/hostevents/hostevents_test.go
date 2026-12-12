@@ -1,8 +1,10 @@
 package hostevents
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -13,7 +15,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/eventlog"
 )
 
 type issuerRow struct{ issuer string }
@@ -133,4 +138,214 @@ func TestEventDropsDuplicateAccountIDAndPrefixesSubjects(t *testing.T) {
 	require.Equal(t, "https://accounts.example", decoded["account_issuer"])
 	require.NotContains(t, decoded, "account_id", "duplicate account_id must not be emitted")
 	require.Equal(t, "sub_"+subID.String(), decoded["subscription_id"])
+}
+
+func TestStoredPayloadsDecodeIntoTheirPublicTypes(t *testing.T) {
+	now := time.Date(2026, 6, 15, 12, 30, 0, 0, time.UTC)
+	later := now.Add(time.Hour)
+	usd := catalog.Currency("USD")
+	amount := int64(1_250_000)
+	invNum := int64(42)
+	country := "US"
+	attrSource := "newsletter"
+
+	custID := billing.CustomerID(uuid.New())
+	invID := billing.InvoiceID(uuid.New())
+	payID := billing.PaymentID(uuid.New())
+	refundedPayID := billing.PaymentID(uuid.New())
+	attID := billing.PaymentAttemptID(uuid.New())
+	subID := billing.SubscriptionID(uuid.New())
+	csID := billing.CheckoutSessionID(uuid.New())
+	prodID := billing.ProductID(uuid.New())
+	dispID := billing.DisputeID(uuid.New())
+	cgID := billing.CreditGrantID(uuid.New())
+	cnID := billing.CreditNoteID(uuid.New())
+	opID := billing.ProviderOperationID(uuid.New())
+
+	cases := []struct {
+		name string
+		twin any
+		out  any
+	}{
+		{
+			name: "Balance",
+			twin: Balance{
+				CustomerID:         custID,
+				Currency:           usd,
+				AvailableAmount:    amount,
+				OwedAmount:         500_000,
+				AccrualRatePerHour: 100_000,
+				LowBalanceAmount:   250_000,
+				AsOf:               now,
+				DepletesAt:         &later,
+			},
+			out: new(billing.BalanceHostEvent),
+		},
+		{
+			name: "Receivable",
+			twin: Receivable{
+				CustomerID:  custID,
+				Currency:    usd,
+				AmountDue:   amount,
+				AlertAmount: 1_000_000,
+				AsOf:        now,
+			},
+			out: new(billing.ReceivableHostEvent),
+		},
+		{
+			name: "Invoice",
+			twin: Invoice{
+				InvoiceID:        invID,
+				CustomerID:       custID,
+				Status:           billing.InvoicePaid,
+				PaymentStatus:    billing.PaymentIntentSucceeded,
+				Amount:           amount,
+				Currency:         usd,
+				Number:           &invNum,
+				PaymentID:        &payID,
+				Reason:           billing.DeclineInsufficientFunds,
+				SettlementSource: "provider_webhook",
+			},
+			out: new(billing.InvoiceHostEvent),
+		},
+		{
+			name: "CheckoutSession",
+			twin: CheckoutSession{
+				CheckoutSessionID: csID,
+				CustomerID:        custID,
+				InvoiceID:         &invID,
+				Amount:            amount,
+				Currency:          usd,
+				OpenedAt:          &now,
+				SubmittedAt:       &later,
+				ProductIDs:        []billing.ProductID{prodID},
+				Country:           &country,
+				Attribution:       &billing.Attribution{Source: &attrSource},
+				Livemode:          true,
+			},
+			out: new(billing.CheckoutSessionHostEvent),
+		},
+		{
+			name: "PaymentSettled",
+			twin: PaymentSettled{
+				PaymentID:         payID,
+				CustomerID:        custID,
+				InvoiceID:         &invID,
+				SubscriptionID:    &subID,
+				CheckoutSessionID: &csID,
+				Amount:            amount,
+				Currency:          usd,
+			},
+			out: new(billing.PaymentSettledEvent),
+		},
+		{
+			name: "PaymentRefunded",
+			twin: PaymentRefunded{
+				PaymentID:         payID,
+				RefundedPaymentID: &refundedPayID,
+				CustomerID:        custID,
+				InvoiceID:         &invID,
+				SubscriptionID:    &subID,
+				CheckoutSessionID: &csID,
+				Amount:            amount,
+				Currency:          usd,
+				Reason:            billing.RefundRequestedByCustomer,
+			},
+			out: new(billing.PaymentRefundedEvent),
+		},
+		{
+			name: "PaymentFailed",
+			twin: PaymentFailed{
+				PaymentAttemptID:  attID,
+				CustomerID:        custID,
+				InvoiceID:         &invID,
+				SubscriptionID:    &subID,
+				CheckoutSessionID: &csID,
+				Amount:            &amount,
+				Currency:          usd,
+				DeclineCause:      billing.DeclineCauseIssuer,
+				Reason:            billing.DeclineInsufficientFunds,
+			},
+			out: new(billing.PaymentFailedEvent),
+		},
+		{
+			name: "Dispute",
+			twin: Dispute{
+				DisputeID:  dispID,
+				CustomerID: &custID,
+				PaymentID:  &payID,
+				Kind:       billing.DisputeChargeback,
+				Status:     billing.DisputeOpen,
+				Reason:     billing.DisputeFraud,
+				Network:    billing.NetworkVisa,
+				Amount:     &amount,
+				Currency:   usd,
+				ClosedAt:   &later,
+			},
+			out: new(billing.DisputeHostEvent),
+		},
+		{
+			name: "CreditGrant",
+			twin: CreditGrant{
+				CreditGrantID: cgID,
+				CustomerID:    custID,
+				Currency:      usd,
+				Amount:        amount,
+				FundingSource: billing.CreditFundingGrant,
+				ProductID:     &prodID,
+				PaymentID:     &payID,
+				EffectiveAt:   &now,
+				ExpiresAt:     &later,
+			},
+			out: new(billing.CreditGrantHostEvent),
+		},
+		{
+			name: "CreditNote",
+			twin: CreditNote{
+				CreditNoteID:           cnID,
+				Number:                 "CN-0001",
+				InvoiceID:              invID,
+				InvoiceNumber:          invNum,
+				CustomerID:             custID,
+				Currency:               usd,
+				Subtotal:               1_000_000,
+				TaxAmount:              250_000,
+				Total:                  amount,
+				RefundAmount:           500_000,
+				CreditAmount:           400_000,
+				AppliedToInvoiceAmount: 200_000,
+				OutOfBandAmount:        150_000,
+				RefundPaymentID:        &payID,
+				RefundActionID:         &opID,
+				CreditGrantID:          &cgID,
+				Reason:                 billing.CreditNoteReasonGoodwill,
+				IssuedAt:               now,
+			},
+			out: new(billing.CreditNoteHostEvent),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := json.Marshal(tc.twin)
+			require.NoError(t, err)
+
+			wire, err := eventlog.WireData(currency.Registry{}, raw)
+			require.NoError(t, err)
+
+			dec := json.NewDecoder(bytes.NewReader(wire))
+			dec.DisallowUnknownFields()
+			require.NoError(t, dec.Decode(tc.out))
+
+			v := reflect.ValueOf(tc.out).Elem()
+			typ := v.Type()
+			for i := range v.NumField() {
+				f := typ.Field(i)
+				if !f.IsExported() {
+					continue
+				}
+				require.False(t, v.Field(i).IsZero(), "%s.%s", typ.Name(), f.Name)
+			}
+		})
+	}
 }

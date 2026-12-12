@@ -408,8 +408,8 @@ func (s *RailPaymentMethodService) pspScope(ctx context.Context, mid billing.Mer
 	return s.ProviderSecrets.PSPScopeByID(ctx, mid, pspID)
 }
 
-// vaultCard vaults a card the server received through its durable intent and
-// reads the vault for the billing entry the gateway recorded.
+// vaultCard vaults a card the server received through its durable intent. The
+// billing id comes from the intent; the read adds the card's display details.
 func (s *RailPaymentMethodService) vaultCard(ctx context.Context, vault rails.CardVaultAdapter, target rails.PSPTarget, userID string, methodID uuid.UUID, rail string, pspID uuid.UUID, billingData rails.CardVaultBilling, req *CreatePaymentMethodRequest) (rails.VaultedCardResult, error) {
 	card := req.Card
 	if s.CardVaults == nil {
@@ -421,9 +421,8 @@ func (s *RailPaymentMethodService) vaultCard(ctx context.Context, vault rails.Ca
 	}
 	switch {
 	case out.VaultID != "":
-		resp := rails.VaultedCardResult{CustomerRef: out.VaultID, Card: models.Card{Brand: card.Brand()}}
+		resp := rails.VaultedCardResult{CustomerRef: out.VaultID, MethodRef: out.BillingID, Card: models.Card{Brand: card.Brand()}}
 		if read, found, err := vault.ReadVaultedCard(ctx, target, out.VaultID); err == nil && found {
-			resp.MethodRef = read.MethodRef
 			resp.Card = read.Card
 			resp.CardBIN = read.CardBIN
 		}

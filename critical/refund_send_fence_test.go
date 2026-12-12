@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails"
@@ -142,6 +143,103 @@ func TestRefundSendFence(t *testing.T) {
 		kept, err := s.a.alpha.Payments().Get(t.Context(), older.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentPending, kept.Status, "the older refund still fits")
+	})
+
+	t.Run("OR-J20-S220/a-chargeback-whose-case-link-fails-books-nothing-and-a-kept-refund-is-still-sent", func(t *testing.T) {
+		t.Run("nmi", func(t *testing.T) {
+			a, p, sub := nmiEngineMembership(t)
+			armDestructive(t, a, true)
+			paid, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID})
+			require.NoError(t, err)
+			require.Len(t, paid.Items, 1)
+			charge := paid.Items[0]
+
+			setWritePosture(t, a.world, "readonly", a.alpha.MerchantID())
+			refund, err := a.alpha.Payments().Refund(t.Context(), charge.ID, billing.RefundPaymentParams{Amount: decUSD(3_000_000), Reason: "Customer asked"}, openrails.WithIdempotencyKey("s20-220-nmi-held"))
+			require.NoError(t, err)
+			require.Equal(t, billing.PaymentPending, refund.Status)
+			operation := operationOf(t, a.world, intents.TypeRefund, charge.ID)
+
+			fn, table := pgx.Identifier{a.schema, "critical_refuse_nmi_dispute_link"}.Sanitize(), pgx.Identifier{a.schema, "disputes"}.Sanitize()
+			_, err = a.pool.Exec(t.Context(), "CREATE FUNCTION "+fn+"() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'critical dispute link fault'; END $$; "+
+				"CREATE TRIGGER critical_refuse_nmi_dispute_link BEFORE UPDATE ON "+table+" FOR EACH ROW WHEN (OLD.reversal_payment_id IS NULL AND NEW.reversal_payment_id IS NOT NULL) EXECUTE FUNCTION "+fn+"()")
+			require.NoError(t, err)
+			remove := func(ctx context.Context) error {
+				_, err := a.pool.Exec(ctx, "DROP TRIGGER IF EXISTS critical_refuse_nmi_dispute_link ON "+table+"; DROP FUNCTION IF EXISTS "+fn+"()")
+				return err
+			}
+			t.Cleanup(func() { require.NoError(t, remove(context.Background())) })
+
+			batch := map[string]any{"event_id": "s220-chargeback", "event_type": "chargeback.batch.complete", "event_body": map[string]any{
+				"merchant": map[string]string{"id": "critical-gateway"}, "count": 1,
+				"chargebacks": []map[string]string{{"id": "s220-chargeback", "date": charge.CreatedAt.UTC().Format(time.DateOnly), "cc_number": "************4242", "amount": "7.00", "reason_code": "10.4", "reason": "Fraud"}}}}
+			status, body := nmiSignedDelivery(t, a, batch, "s220-chargeback")
+			require.NotEqual(t, http.StatusOK, status, body)
+
+			setWritePosture(t, a.world, "full", a.alpha.MerchantID())
+			runToEnd(t, a.world, operation, intents.StatusSucceeded)
+			var refunded int64
+			for _, entry := range p.core.Ledger("") {
+				refunded += entry.RefundedCents
+			}
+			require.EqualValues(t, 300, refunded, "NMI refunds the $3")
+
+			require.NoError(t, remove(t.Context()))
+			status, body = nmiSignedDelivery(t, a, batch, "s220-chargeback")
+			require.Equal(t, http.StatusOK, status, body)
+			cases, err := invoke[*billing.ListPage[billing.Dispute]](t.Context(), a.alpha, "ListDisputes", billing.DisputeListParams{})
+			require.NoError(t, err)
+			require.Len(t, cases.Items, 1)
+			require.NotNil(t, cases.Items[0].ReversalPaymentID, "the chargeback is booked")
+			reversed, err := a.alpha.Payments().Get(t.Context(), charge.ID)
+			require.NoError(t, err)
+			require.Equal(t, decUSD(10_000_000), reversed.AmountRefunded, "the refund and the chargeback")
+		})
+
+		t.Run("stripe", func(t *testing.T) {
+			s := newSales(t)
+			paid := s.buy(t, "s20-220-sale")
+			setWritePosture(t, s.a.world, "readonly", s.a.alpha.MerchantID())
+			refund, err := s.a.alpha.Payments().Refund(t.Context(), paid.ID, billing.RefundPaymentParams{Amount: decUSD(3_000_000), Reason: "Customer asked"}, openrails.WithIdempotencyKey("s20-220-stripe-held"))
+			require.NoError(t, err)
+			require.Equal(t, billing.PaymentPending, refund.Status)
+			operation := operationOf(t, s.a.world, intents.TypeRefund, paid.ID)
+
+			fn, table := pgx.Identifier{s.a.schema, "critical_refuse_stripe_dispute_link"}.Sanitize(), pgx.Identifier{s.a.schema, "disputes"}.Sanitize()
+			_, err = s.a.pool.Exec(t.Context(), "CREATE FUNCTION "+fn+"() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'critical dispute link fault'; END $$; "+
+				"CREATE TRIGGER critical_refuse_stripe_dispute_link BEFORE UPDATE ON "+table+" FOR EACH ROW WHEN (OLD.reversal_payment_id IS NULL AND NEW.reversal_payment_id IS NOT NULL) EXECUTE FUNCTION "+fn+"()")
+			require.NoError(t, err)
+			remove := func(ctx context.Context) error {
+				_, err := s.a.pool.Exec(ctx, "DROP TRIGGER IF EXISTS critical_refuse_stripe_dispute_link ON "+table+"; DROP FUNCTION IF EXISTS "+fn+"()")
+				return err
+			}
+			t.Cleanup(func() { require.NoError(t, remove(context.Background())) })
+
+			ch := s.charges[paid.ID]
+			dispute := stripemock.Object{"id": "dp_s20_220", "object": "dispute", "amount": int64(700), "currency": "usd", "charge": ch[0], "payment_intent": ch[1],
+				"status": "needs_response", "reason": "fraudulent", "created": s.a.clock.Now().Unix(),
+				"payment_method_details": map[string]any{"type": "card", "card": map[string]any{"brand": "visa", "case_type": "chargeback", "network_reason_code": "10.4"}}}
+			notice := stripeNotice(t, "evt_dp_s20_220", "charge.dispute.created", dispute)
+			status, raw := callback(t, s.a, "acct_e2e", notice, stripeSignature(notice, "whsec_critical_fixture"))
+			require.NotEqual(t, http.StatusOK, status, raw)
+
+			setWritePosture(t, s.a.world, "full", s.a.alpha.MerchantID())
+			runToEnd(t, s.a.world, operation, intents.StatusSucceeded)
+			sent, err := s.a.alpha.Payments().Get(t.Context(), refund.ID)
+			require.NoError(t, err)
+			require.Equal(t, billing.PaymentSucceeded, sent.Status)
+
+			require.NoError(t, remove(t.Context()))
+			status, raw = callback(t, s.a, "acct_e2e", notice, stripeSignature(notice, "whsec_critical_fixture"))
+			require.Equal(t, http.StatusOK, status, raw)
+			cases, err := invoke[*billing.ListPage[billing.Dispute]](t.Context(), s.a.alpha, "ListDisputes", billing.DisputeListParams{})
+			require.NoError(t, err)
+			require.Len(t, cases.Items, 1)
+			require.NotNil(t, cases.Items[0].ReversalPaymentID, "the chargeback is booked")
+			read, err := s.a.alpha.Payments().Get(t.Context(), paid.ID)
+			require.NoError(t, err)
+			require.Equal(t, decUSD(10_000_000), read.AmountRefunded, "the refund and the chargeback")
+		})
 	})
 
 	t.Run("OR-J20-S216/an-nmi-chargeback-that-could-not-be-booked-stops-later-refunds-of-the-charge", func(t *testing.T) {

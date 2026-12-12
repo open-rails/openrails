@@ -10,6 +10,7 @@ import (
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/payments"
+	"github.com/open-rails/openrails/internal/rails"
 	billingservice "github.com/open-rails/openrails/internal/service"
 )
 
@@ -57,6 +58,10 @@ func UpdatePaymentMethod(r *httprequest.Request) {
 	ctx, cancel := r.Budget(editPaymentMethodTimeout)
 	defer cancel()
 	if err := svc.EditPaymentMethod(ctx, customer.UUID(), methodID.UUID(), body); err != nil {
+		if rails.IsTransportAmbiguous(err) {
+			r.APIError(api.Coded(billing.CodeProviderOutcomeUnknown, "The payment provider did not confirm whether the change was made. Refresh your payment methods before trying again."))
+			return
+		}
 		writePaymentMethodChangeError(r, err)
 		return
 	}

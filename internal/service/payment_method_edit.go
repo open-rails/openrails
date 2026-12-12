@@ -154,6 +154,9 @@ func (s *Service) pushCardEdit(ctx context.Context, method gen.BillingPaymentMet
 			if errors.Is(err, rails.ErrAccountNotArmed) {
 				return fmt.Errorf("%w: %v", payments.ErrPaymentMethodProviderUnavailable, err)
 			}
+			if rails.IsTransportAmbiguous(err) {
+				return fmt.Errorf("card edit outcome unknown: %w", err)
+			}
 			return fmt.Errorf("%w: %v", ErrPaymentMethodEditRefused, err)
 		}
 		return nil

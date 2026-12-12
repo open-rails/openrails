@@ -1120,6 +1120,8 @@ func (s *Service) lastKnownWith(ctx context.Context, plan *Plan, k *known, res *
 // (lastKnown nulls its flows).
 func (p *Plan) cutAt(at time.Time) *Plan {
 	c := *p
+	// A cut covers its own span, so it keys by From and To.
+	c.Window = ""
 	c.To = at
 	if !at.After(p.From) {
 		c.From = at.Add(-p.To.Sub(p.From))

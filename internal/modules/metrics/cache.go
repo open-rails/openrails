@@ -92,9 +92,10 @@ func cached(plan *Plan) bool {
 }
 
 // cacheKey is the schema, the merchant and a hash of what the plan answers:
-// its measures, dimensions, filters, grain, range, zone, comparison, order
-// and limit; never the instant it is asked at. A restored merchant keeps its
-// id in another schema: the schema keeps their results apart.
+// its measures, dimensions, filters, grain, range (an hour-based relative
+// window by what was asked), zone, comparison, order and limit; never the
+// instant it is asked at. A restored merchant keeps its id in another schema:
+// the schema keeps their results apart.
 func cacheKey(schema string, merchantID uuid.UUID, plan *Plan) string {
 	names := make([]string, len(plan.Measures))
 	for i, m := range plan.Measures {
@@ -104,6 +105,10 @@ func cacheKey(schema string, merchantID uuid.UUID, plan *Plan) string {
 	for _, d := range sortedFilterDims(plan.Filters) {
 		filters = append(filters, append([]string{d}, plan.Filters[d]...))
 	}
+	from, to := plan.From.UTC(), plan.To.UTC()
+	if plan.Window != "" {
+		from, to = time.Time{}, time.Time{}
+	}
 	body, _ := json.Marshal(struct {
 		Measures []string
 		Dims     []string
@@ -111,11 +116,12 @@ func cacheKey(schema string, merchantID uuid.UUID, plan *Plan) string {
 		HasTime  bool
 		Grain    string
 		From, To time.Time
+		Window   string `json:",omitempty"`
 		Zone     string
 		Compare  string
 		Order    []OrderTerm
 		Limit    int
-	}{names, plan.Dims, filters, plan.HasTime, plan.Grain, plan.From.UTC(), plan.To.UTC(), plan.zone().String(), plan.Compare, plan.Order, plan.Limit})
+	}{names, plan.Dims, filters, plan.HasTime, plan.Grain, from, to, plan.Window, plan.zone().String(), plan.Compare, plan.Order, plan.Limit})
 	sum := sha256.Sum256(body)
 	return "openrails:metrics:" + schema + ":" + merchantID.String() + ":" + hex.EncodeToString(sum[:])
 }

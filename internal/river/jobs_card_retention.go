@@ -273,6 +273,10 @@ func (w *CardRetentionWorker) processMerchantCards(ctx context.Context, mid uuid
 	for _, f := range facts {
 		stats.Evaluated++
 		dec := payments.EvaluateCardRetention(f, now)
+		dec, err = payments.HoldForUnlinkedNMISchedule(ctx, q, f, dec, now)
+		if err != nil {
+			return fmt.Errorf("check nmi schedule guard: %w", err)
+		}
 		switch dec.Action {
 		case payments.CardRetentionSkip:
 			stats.Skipped++

@@ -674,6 +674,7 @@ WHERE m.status = 'active'
             AND s.status IN ('active', 'past_due')
             AND ps.status IN ('canceled', 'absent', 'paused')
             AND NOT (s.cancel_at_period_end AND ps.status IN ('canceled', 'absent'))
+            AND NOT (ps.status = 'canceled' AND ps.raw_status IS NOT DISTINCT FROM 'cancel_at_period_end')
       )
       OR EXISTS (
           SELECT 1

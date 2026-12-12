@@ -882,6 +882,11 @@ func (s *NMIWebhookService) applyNMIChargeback(ctx context.Context, rail string,
 		}
 	} else {
 		if existing, lookupErr := s.PaymentService.GetByPSPTransactionID(ctx, models.Rail(rail), chargebackTransactionID); lookupErr == nil && existing != nil {
+			if recorded != nil && recorded.ReversalPaymentID == nil {
+				if err := s.disputes().Link(ctx, s.DB, *recorded, &existing.ID, nil); err != nil {
+					return fmt.Errorf("link NMI chargeback reversal: %w", err)
+				}
+			}
 			cbMetadata["chargeback_payment_status"] = "already_recorded"
 		} else if lookupErr != nil && !db.IsNotFound(lookupErr) {
 			effects.reconcileErrors++
@@ -894,7 +899,20 @@ func (s *NMIWebhookService) applyNMIChargeback(ctx context.Context, rail string,
 			}
 		} else {
 			// Book the chargeback's own amount. Refund refuses more than the charge has left.
-			if reversal, refundErr := s.PaymentService.Refund(ctx, match.PaymentID, chargebackTransactionID, match.Chargeback, payments.ReversalChargeback); refundErr != nil {
+			var refundErr error
+			err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				d := s.DB.NewWithPgxTx(tx)
+				reversal, err := payments.NewPaymentService(d, s.PaymentService.Clock()).Refund(ctx, match.PaymentID, chargebackTransactionID, match.Chargeback, payments.ReversalChargeback)
+				if err != nil {
+					refundErr = err
+					return err
+				}
+				if recorded != nil {
+					return s.disputes().Link(ctx, d, *recorded, &reversal.ID, nil)
+				}
+				return nil
+			})
+			if refundErr != nil {
 				var refunded int64
 				if errors.Is(refundErr, payments.ErrRefundExceedsPayment) {
 					mid, err := merchant.Require(ctx)
@@ -923,14 +941,11 @@ func (s *NMIWebhookService) applyNMIChargeback(ctx context.Context, rail string,
 						s.Log.ErrorContext(ctx, "Failed to record NMI chargeback reversal; continuing entitlement revocation", logx.Err(effects.ledgerErr))
 					}
 				}
+			} else if err != nil {
+				return fmt.Errorf("link NMI chargeback reversal: %w", err)
 			} else {
 				cbMetadata["chargeback_payment_status"] = "recorded"
 				cbMetadata["chargeback_payment_transaction_id"] = chargebackTransactionID
-				if recorded != nil {
-					if err := s.disputes().Link(ctx, s.DB, *recorded, &reversal.ID, nil); err != nil {
-						return fmt.Errorf("link NMI chargeback reversal: %w", err)
-					}
-				}
 			}
 		}
 	}
