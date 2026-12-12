@@ -91,6 +91,9 @@ func voluntaryCancelsByDay(t *testing.T) {
 		at  *time.Time
 	}{{c.now.Add(-10 * day), &decided}, {benEnd, nil}} {
 		member := c.schedule(t, c.now.Add(-60*day), m.end)
+		for at := member.start; at.Before(m.end); at = at.Add(7 * day) {
+			c.p.core.AddScheduleSale(member.schedule, at)
+		}
 		c.p.core.DeleteSchedule(member.schedule)
 		book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: member.customer})
 		book.Subscriptions = append(book.Subscriptions, c.subscription(member, "legacy-"+member.schedule, &billing.DeclaredEnd{At: m.end, CanceledAt: m.at, CancelType: billing.CancelTypeUser}))

@@ -680,8 +680,11 @@ func (h *SubscriptionCollectionHandler) completePaid(ctx context.Context, in gen
 		if err := h.renewMembership(ctx, d, current, p, retained, params, sub); err != nil {
 			return err
 		}
-		if err := h.renewalInvoicePaid(ctx, d, in, p, retained.TransactionID(), params.KeepCanceled); err != nil || retained.ReversalKind() != "refund" {
+		if err := h.renewalInvoicePaid(ctx, d, in, p, retained.TransactionID(), params.KeepCanceled); err != nil {
 			return err
+		}
+		if retained.ReversalKind() != "refund" {
+			return entitlements.NewEntitlementService(d, h.Clock).RecomputeCustomerAccess(ctx, sub.CustomerID)
 		}
 		return h.refundedRenewalAccess(ctx, d, in, retained, params)
 	})

@@ -11,6 +11,7 @@ import { useNavigate } from "#orba/router"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { ColumnDef } from "@tanstack/react-table"
 import type {
+  CurrencyAmount,
   CustomerContact,
   DunningPlanCase,
   DunningSummary as DunningSummaryData,
@@ -39,7 +40,13 @@ import { Tabs, TabsList, TabsTrigger } from "#orba/components/ui/tabs"
 import type { AdminSubscription } from "#orba/lib/api/types"
 import { useAdminUpdates, useMerchantConfig } from "#orba/lib/capabilities"
 import { useCursorPages } from "#orba/lib/cursor-pages"
-import { formatDate, formatNativeAmount } from "#orba/lib/format"
+import {
+  addDecimals,
+  formatDate,
+  formatNativeAmount,
+  isPositiveDecimal,
+  subDecimals,
+} from "#orba/lib/format"
 import {
   dunningAgeBucketLabel,
   dunningAttempt,
@@ -153,7 +160,43 @@ export function StopDunningButton({
   )
 }
 
+export function dunningSkippedSummary(summary: DunningSummaryData): {
+  count: number
+  mrr: CurrencyAmount[]
+} {
+  const count = Math.max(
+    0,
+    summary.recoverable.count -
+      summary.auto_retrying.count -
+      summary.waiting_on_new_card.count
+  )
+  if (count === 0) return { count: 0, mrr: [] }
+  const subtract = new Map<string, string>()
+  for (const bucket of [
+    summary.auto_retrying.mrr,
+    summary.waiting_on_new_card.mrr,
+  ]) {
+    for (const entry of bucket ?? []) {
+      const prev = subtract.get(entry.currency)
+      subtract.set(
+        entry.currency,
+        prev ? (addDecimals(prev, entry.amount) ?? prev) : entry.amount
+      )
+    }
+  }
+  const mrr: CurrencyAmount[] = []
+  for (const entry of summary.recoverable.mrr ?? []) {
+    const sub = subtract.get(entry.currency)
+    const diff = sub ? subDecimals(entry.amount, sub) : entry.amount
+    if (diff && isPositiveDecimal(diff)) {
+      mrr.push({ currency: entry.currency, amount: diff })
+    }
+  }
+  return { count, mrr }
+}
+
 function DunningSummaryStrip({ summary }: { summary: DunningSummaryData }) {
+  const skipped = dunningSkippedSummary(summary)
   return (
     <div className="flex flex-col gap-3" data-testid="dunning-summary-strip">
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -170,6 +213,18 @@ function DunningSummaryStrip({ summary }: { summary: DunningSummaryData }) {
             <span className="text-sm font-medium text-muted-foreground">
               {formatMRRTotals(summary.recoverable.mrr)}
             </span>
+            {skipped.count > 0 && (
+              <span
+                className="text-xs text-muted-foreground"
+                data-testid="dunning-skipped-caption"
+              >
+                Includes {skipped.count.toLocaleString()} skipped near next
+                billing
+                {skipped.mrr.length > 0
+                  ? ` (${formatMRRTotals(skipped.mrr)})`
+                  : ""}
+              </span>
+            )}
           </CardContent>
         </Card>
 

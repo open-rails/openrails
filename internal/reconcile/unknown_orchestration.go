@@ -133,6 +133,9 @@ func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *mod
 					return err
 				}
 				t.ObservedBill, done = &bill, true
+				if !t.Success && result.Invoice.Status != "open" {
+					t.CycleAlreadyPaid = true
+				}
 				if t.Success && result.Payment != nil && !result.Payment.OccurredAt.Before(now.Add(-retention.PaymentAttempts)) {
 					if bill.Kind == "renewal" || bill.Kind == "" {
 						t.HistoricalRenewalInvoice = &result.Invoice.ID
@@ -264,6 +267,9 @@ func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *mod
 					t.PlacedInvoice = &result.Invoice.ID
 					if t.Success && result.Payment != nil {
 						t.HistoricalRenewalPayment = &result.Payment.ID
+					}
+					if !t.Success && result.Invoice.Status != "open" {
+						t.CycleAlreadyPaid = true
 					}
 				} else if t.Success && withinAttemptRetention && (bill.Kind == "renewal" || bill.Kind == "") {
 					t.HistoricalRenewalInvoice = &result.Invoice.ID
@@ -568,7 +574,7 @@ func relinkPendingSubscriptionReversals(ctx context.Context, database *db.DB, su
 				}
 			}
 		}
-		if int32(len(rows)) < pageLimit {
+		if len(rows) < int(pageLimit) {
 			return relinked, nil
 		}
 		last := rows[len(rows)-1]

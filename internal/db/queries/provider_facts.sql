@@ -56,30 +56,81 @@ RETURNING s.*;
 -- explicit cancels keep ended_at >= canceled_at; discovery-ended rows
 -- (provider_ended, unpaid_cutoff) whose canceled_at was stamped at ended_at
 -- backdate both ended_at and canceled_at to paid-through (clamped >= started_at).
+-- Scheduled period-end cancels (status = 'active' AND cancel_at_period_end)
+-- shorten current_period_ends_at to paid-through, staying active +
+-- cancel_at_period_end while paid-through > now and transitioning to ended once
+-- paid-through <= now.
+WITH target AS (
+    SELECT s.merchant_id, s.id,
+        CASE
+            WHEN s.status = 'ended'
+             AND s.sub_status IN ('provider_ended', 'unpaid_cutoff')
+             AND (s.canceled_at IS NULL OR s.canceled_at = s.ended_at)
+            THEN GREATEST(sqlc.arg(ended_at)::timestamptz, COALESCE(s.started_at, sqlc.arg(ended_at)::timestamptz))
+            ELSE GREATEST(sqlc.arg(ended_at)::timestamptz, COALESCE(s.canceled_at, sqlc.arg(ended_at)::timestamptz))
+        END AS new_end
+    FROM billing.subscriptions s
+    WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND s.id = sqlc.arg(id)::uuid
+      AND s.deleted_at IS NULL
+      AND ((s.status = 'ended' AND s.ended_at IS NOT NULL)
+           OR (s.status = 'active' AND s.cancel_at_period_end AND s.current_period_ends_at IS NOT NULL))
+)
 UPDATE billing.subscriptions s
-SET ended_at = CASE
-        WHEN s.sub_status IN ('provider_ended', 'unpaid_cutoff')
-         AND (s.canceled_at IS NULL OR s.canceled_at = s.ended_at)
-        THEN GREATEST(sqlc.arg(ended_at)::timestamptz, COALESCE(s.started_at, sqlc.arg(ended_at)::timestamptz))
-        ELSE GREATEST(sqlc.arg(ended_at)::timestamptz, COALESCE(s.canceled_at, sqlc.arg(ended_at)::timestamptz))
+SET status = CASE
+        WHEN s.status = 'active' AND s.cancel_at_period_end AND t.new_end <= sqlc.arg(now)::timestamptz
+        THEN 'ended'
+        ELSE s.status
+    END,
+    sub_status = CASE
+        WHEN s.status = 'active' AND s.cancel_at_period_end AND t.new_end <= sqlc.arg(now)::timestamptz
+        THEN CASE s.cancel_type
+            WHEN 'user' THEN 'user_cancel'
+            WHEN 'merchant' THEN 'merchant_cancel'
+            WHEN 'expired' THEN 'dunning_exhausted'
+            WHEN 'chargeback' THEN 'chargeback'
+            WHEN 'upgrade' THEN 'upgrade'
+            WHEN 'provider' THEN 'provider_ended'
+            WHEN 'abandoned' THEN 'unpaid_cutoff'
+            ELSE 'legacy_unknown'
+        END
+        ELSE s.sub_status
+    END,
+    cancel_at_period_end = CASE
+        WHEN s.status = 'active' AND s.cancel_at_period_end AND t.new_end <= sqlc.arg(now)::timestamptz
+        THEN false
+        ELSE s.cancel_at_period_end
+    END,
+    ended_at = CASE
+        WHEN s.status = 'ended' THEN t.new_end
+        WHEN s.status = 'active' AND s.cancel_at_period_end AND t.new_end <= sqlc.arg(now)::timestamptz THEN t.new_end
+        ELSE s.ended_at
+    END,
+    current_period_ends_at = CASE
+        WHEN s.status = 'active' AND s.cancel_at_period_end THEN t.new_end
+        ELSE s.current_period_ends_at
+    END,
+    current_period_starts_at = CASE
+        WHEN s.status = 'active' AND s.cancel_at_period_end
+         AND s.current_period_starts_at IS NOT NULL
+         AND s.current_period_starts_at >= t.new_end
+        THEN NULL
+        ELSE s.current_period_starts_at
     END,
     canceled_at = CASE
-        WHEN s.sub_status IN ('provider_ended', 'unpaid_cutoff')
+        WHEN s.status = 'ended'
+         AND s.sub_status IN ('provider_ended', 'unpaid_cutoff')
          AND s.canceled_at IS NOT NULL
          AND s.canceled_at = s.ended_at
-        THEN LEAST(s.canceled_at, GREATEST(sqlc.arg(ended_at)::timestamptz, COALESCE(s.started_at, sqlc.arg(ended_at)::timestamptz)))
+        THEN LEAST(s.canceled_at, t.new_end)
         ELSE s.canceled_at
     END,
     row_version = s.row_version + 1,
     updated_at = GREATEST(s.updated_at, sqlc.arg(now)::timestamptz)
-WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = sqlc.arg(id)::uuid
-  AND s.status = 'ended' AND s.deleted_at IS NULL
-  AND s.ended_at > CASE
-        WHEN s.sub_status IN ('provider_ended', 'unpaid_cutoff')
-         AND (s.canceled_at IS NULL OR s.canceled_at = s.ended_at)
-        THEN GREATEST(sqlc.arg(ended_at)::timestamptz, COALESCE(s.started_at, sqlc.arg(ended_at)::timestamptz))
-        ELSE GREATEST(sqlc.arg(ended_at)::timestamptz, COALESCE(s.canceled_at, sqlc.arg(ended_at)::timestamptz))
-    END
+FROM target t
+WHERE s.merchant_id = t.merchant_id AND s.id = t.id
+  AND ((s.status = 'ended' AND s.ended_at > t.new_end)
+       OR (s.status = 'active' AND s.cancel_at_period_end AND s.current_period_ends_at > t.new_end))
 RETURNING s.*;
 
 -- name: GetLatestPaidBill :one

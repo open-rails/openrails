@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/billing"
 	catalogwire "github.com/open-rails/openrails/catalog"
@@ -17,12 +18,13 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 // DunningViews reads the dunning of each subscription past_due or
 // awaiting_method, by subscription id, from its case on the due's renewal
 // invoice. prices holds the subscriptions' current prices by price id.
-func DunningViews(ctx context.Context, d *db.DB, postures controls.View, subs []*models.Subscription, prices map[uuid.UUID]*models.Price) (map[uuid.UUID]*billing.SubscriptionDunning, error) {
+func DunningViews(ctx context.Context, d *db.DB, postures controls.View, subs []*models.Subscription, prices map[uuid.UUID]*models.Price, clocks ...clockwork.Clock) (map[uuid.UUID]*billing.SubscriptionDunning, error) {
 	out := map[uuid.UUID]*billing.SubscriptionDunning{}
 	var dunned []*models.Subscription
 	for _, sub := range subs {
@@ -45,13 +47,14 @@ func DunningViews(ctx context.Context, d *db.DB, postures controls.View, subs []
 	if err != nil {
 		return nil, err
 	}
+	now := timeutil.FirstClock(clocks...).Now()
 	var ids []uuid.UUID
 	var dues, starts []time.Time
 	subByID := make(map[uuid.UUID]*models.Subscription, len(dunned))
 	for _, sub := range dunned {
 		subByID[sub.ID] = sub
 		c, ok := cases[sub.ID]
-		if out[sub.ID], err = dunningOf(policy, sub, c, ok, prices[sub.PriceID]); err != nil {
+		if out[sub.ID], err = dunningOf(policy, sub, c, ok, prices[sub.PriceID], now); err != nil {
 			return nil, err
 		}
 		if sub.CurrentPeriodEndsAt != nil {
@@ -126,7 +129,7 @@ func applyRenewalDecline(view *billing.SubscriptionDunning, sub *models.Subscrip
 // OpenRails knows the schedule of the cases it collects (engine and NMI
 // schedules), on their renewal invoice; a provider runs its own retries and
 // OpenRails holds none of them.
-func dunningOf(policy collection.Policy, sub *models.Subscription, c collection.Case, ok bool, price *models.Price) (*billing.SubscriptionDunning, error) {
+func dunningOf(policy collection.Policy, sub *models.Subscription, c collection.Case, ok bool, price *models.Price, now time.Time) (*billing.SubscriptionDunning, error) {
 	out := &billing.SubscriptionDunning{
 		WaitingForNewCard: sub.IsAwaitingMethod() || (ok && c.Wait == collection.WaitPaymentMethod),
 	}
@@ -145,15 +148,25 @@ func dunningOf(policy collection.Policy, sub *models.Subscription, c collection.
 	}
 	invoice := billing.InvoiceID(c.InvoiceID)
 	out.InvoiceID, out.Attempts, out.Resumed = &invoice, c.Declines+c.TransientDeclines, c.ResumedAt != nil
+	nowUTC := now.UTC()
 	var next time.Time
-	if sub.Status == models.StatusPastDue && !out.WaitingForNewCard && c.NextAttemptAt != nil {
-		next = c.NextAttemptAt.UTC()
-		if sub.CollectionPolicy == models.CollectionPolicyNMISchedule && !c.PeriodEnd.IsZero() && collection.WithinNMIDunningCutoff(next, c.PeriodEnd) {
+	if sub.Status == models.StatusPastDue && !out.WaitingForNewCard {
+		if c.NextAttemptAt != nil {
+			next = c.NextAttemptAt.UTC()
+			if !nowUTC.IsZero() && nowUTC.After(next) {
+				next = nowUTC
+			}
+			if sub.CollectionPolicy == models.CollectionPolicyNMISchedule && !c.PeriodEnd.IsZero() && collection.WithinNMIDunningCutoff(next, c.PeriodEnd) {
+				none := 0
+				out.RetriesLeft = &none
+				return out, nil
+			}
+			out.NextRetryAt = &next
+		} else if !nowUTC.IsZero() && sub.CollectionPolicy == models.CollectionPolicyNMISchedule && !c.PeriodEnd.IsZero() && collection.WithinNMIDunningCutoff(nowUTC, c.PeriodEnd) {
 			none := 0
 			out.RetriesLeft = &none
 			return out, nil
 		}
-		out.NextRetryAt = &next
 	}
 	var left int
 	var final time.Time

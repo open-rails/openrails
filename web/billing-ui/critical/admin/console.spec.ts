@@ -32,12 +32,20 @@ async function confirmTyped(page: Page, word: string, action: string) {
 const cell = (page: Page, kind: string, state: string) =>
   page.locator(`tr[data-kind="${kind}"] [data-state="${state}"]`)
 
+// cellCount reads a matrix cell's count; the compact import matrix omits
+// columns whose counts are zero across every visible kind.
+async function cellCount(page: Page, kind: string, state: string) {
+  const loc = cell(page, kind, state)
+  if ((await loc.count()) === 0) return 0
+  return Number(((await loc.textContent()) ?? "0").replaceAll(",", ""))
+}
+
 // applied counts a kind's records an apply landed: each awaits a read of its
 // provider, which the running fleet makes, or one has settled it.
 async function applied(page: Page, kind: string) {
   let n = 0
   for (const state of ["awaiting_read", "read"])
-    n += Number(await cell(page, kind, state).textContent())
+    n += await cellCount(page, kind, state)
   return n
 }
 
@@ -155,7 +163,10 @@ test("console-pull-link-map-apply-lands-once", async ({ page }) => {
   await page.getByRole("button", { name: "Apply", exact: true }).click()
   await confirmTyped(page, "nmi", "Apply")
   await expect.poll(() => applied(page, "subscription")).toBe(3)
-  await expect(cell(page, "subscription", "unmatched")).toHaveText("0")
+  await expect(page.locator('tr[data-kind="subscription"]')).toBeVisible()
+  await expect
+    .poll(() => cellCount(page, "subscription", "unmatched"))
+    .toBe(0)
   await page.getByRole("button", { name: "Apply again" }).click()
   await confirmTyped(page, "nmi", "Apply again")
   await expect.poll(() => applied(page, "subscription")).toBe(3)
@@ -796,7 +807,7 @@ test("console-dashboard-notes-what-is-out-of-date", async ({ page }) => {
   await note.click()
   const psp = page.locator('[data-psp="nmi"]')
   await expect(psp).toContainText(": data through ")
-  await expect(psp).toContainText("no credentials")
+  await expect(psp).toContainText("credentials missing")
   await expect(psp).toContainText("MRR awaiting nmi")
   await expect(page.locator('[data-psp="live"]')).toHaveCount(0)
   await page.keyboard.press("Escape")
@@ -1630,8 +1641,22 @@ test("console-payments-list-every-charge", async ({ page }) => {
     page
   )
   const row = (who: string) => page.locator("tbody tr", { hasText: who })
-  // One list of every charge: what, for whom, and how it ended.
+  // Settled payments appear under All; failed attempts appear under Failed.
   await open(page, "/payments")
+  await expect(page.getByRole("columnheader")).toHaveText([
+    "Amount",
+    "Status",
+    "Description",
+    "Customer",
+    "Provider",
+    "Card",
+    "Date",
+  ])
+  await expect(row(fx.paid)).toContainText("Succeeded")
+  await expect(row(fx.paid)).toContainText("Membership")
+  // Failed keeps the failures, in the URL.
+  await page.getByRole("tab", { name: "Failed", exact: true }).click()
+  await expect(page).toHaveURL(/tab=failed/)
   await expect(page.getByRole("columnheader")).toHaveText([
     "Amount",
     "Status",
@@ -1641,16 +1666,11 @@ test("console-payments-list-every-charge", async ({ page }) => {
     "Card",
     "Date",
   ])
-  await expect(row(fx.paid)).toContainText("Succeeded")
-  await expect(row(fx.paid)).toContainText("Membership")
+  await expect(page.locator("tbody tr")).toHaveCount(1)
+  await expect(row(fx.declined)).toBeVisible()
   await expect(row(fx.declined)).toContainText("Failed")
   await expect(row(fx.declined)).toContainText("Insufficient funds")
   await expect(row(fx.declined)).toContainText("Signup")
-  // Failed keeps the failures, in the URL.
-  await page.getByRole("tab", { name: "Failed", exact: true }).click()
-  await expect(page).toHaveURL(/tab=failed/)
-  await expect(page.locator("tbody tr")).toHaveCount(1)
-  await expect(row(fx.declined)).toBeVisible()
   // Attempts and Renewals are no lists of their own.
   for (const gone of ["Attempts", "Renewals"])
     await expect(
@@ -1677,7 +1697,7 @@ test("console-invoices-name-their-origin-and-find-a-customer", async ({
   await expect(row).toContainText("Paid")
   // A customer is found by name, never typed in as an id.
   await expect(page.getByLabel("Customer ID")).toHaveCount(0)
-  await page.getByPlaceholder("Customer email, ref, or id").fill(fx.buyer)
+  await page.getByPlaceholder("Search username, email, or ID").fill(fx.buyer)
   await page.getByRole("button", { name: "Search", exact: true }).click()
   await expect(page).toHaveURL(new RegExp(`customer_id=${fx.customer}`))
   await expect(page.locator("tbody tr")).toHaveCount(1)
@@ -1775,7 +1795,10 @@ test("console-catalog-tree-folds-archived-and-shows-the-document", async ({
       url.pathname ===
       `/console/catalog/prices/${encodeURIComponent(fx.monthly)}`
   )
-  await expect(page.locator("h2", { hasText: fx.monthly })).toBeVisible()
+  await expect(page.getByRole("heading", { level: 1 })).toContainText(
+    "Gold · $20.00"
+  )
+  await expect(page.locator("code", { hasText: fx.monthly })).toBeVisible()
 
   // YAML is the live catalog as the document openrails catalog apply takes.
   await open(page, "/catalog")

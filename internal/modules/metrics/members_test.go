@@ -141,6 +141,7 @@ func TestCompileMembersFastPathAndSegmentsSQL(t *testing.T) {
 				require.Contains(t, s.sql, "m AS MATERIALIZED (")
 				require.Contains(t, s.sql, "w.subscription_id IS NOT NULL")
 				require.Contains(t, s.sql, "s.method IS NOT NULL")
+				require.Contains(t, s.sql, "pa.source_type NOT IN ('subscription', 'grace', 'book_history')")
 				require.Contains(t, s.sql, "(SELECT cust.default_payment_method_id FROM billing.customers cust")
 			})
 		}

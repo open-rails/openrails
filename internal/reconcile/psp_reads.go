@@ -1788,7 +1788,8 @@ func settleReadEndedBooksAndRecompute(ctx context.Context, d *db.DB, merchantID 
 			if err != nil {
 				return err
 			}
-			if fullRead && cur.Status == models.StatusEnded && cur.EndedAt != nil {
+			if fullRead && ((cur.Status == models.StatusEnded && cur.EndedAt != nil) ||
+				(cur.Status == models.StatusActive && cur.CancelAtPeriodEnd && cur.CurrentPeriodEndsAt != nil)) {
 				if _, err := subscriptions.SettleEndedBookPeriod(ctx, txdb, cur, charged, nil, now); err != nil {
 					return err
 				}

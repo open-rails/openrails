@@ -302,7 +302,7 @@ func TestStripeInvoiceCollectionEnginePI(t *testing.T) {
 			require.NoError(t, err)
 			_, err = a.pool.Exec(t.Context(),
 				"UPDATE "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
-					" SET status='unknown_needs_verify', result_evidence=$1, updated_at=$2 WHERE merchant_id=$3 AND id=$4",
+					" SET status='unknown_needs_verify', blocked_by=NULL, last_failure_reason=NULL, result_evidence=$1, updated_at=$2 WHERE merchant_id=$3 AND id=$4",
 				ev, now, a.alpha.MerchantID().UUID(), opID)
 			require.NoError(t, err)
 

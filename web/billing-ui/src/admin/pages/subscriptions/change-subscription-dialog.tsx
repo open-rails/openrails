@@ -169,7 +169,7 @@ function ChangeSubscriptionForm({
     <Dialog open={open} onOpenChange={handleOpenChange}>
       {triggerDisabled ? (
         <span title={blockReason} className="inline-flex">
-          <Button variant="outline" size="sm" disabled>
+          <Button variant="outline" size="sm" disabled title={blockReason}>
             Change subscription
           </Button>
         </span>

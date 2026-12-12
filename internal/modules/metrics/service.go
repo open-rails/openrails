@@ -95,11 +95,15 @@ func (s *Service) Execute(ctx context.Context, plan *Plan) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	res, err := s.figures(ctx, plan)
+	figuresFn := s.figures
+	if k.hasUndatedHeld(plan) {
+		figuresFn = s.execute
+	}
+	res, err := figuresFn(ctx, plan)
 	if err != nil {
 		return nil, err
 	}
-	return s.finalizeFreshness(ctx, plan, k, res, s.figures)
+	return s.finalizeFreshness(ctx, plan, k, res, figuresFn)
 }
 
 func (s *Service) finalizeFreshness(ctx context.Context, plan *Plan, k *known, res *Result, figures func(context.Context, *Plan) (*Result, error)) (*Result, error) {

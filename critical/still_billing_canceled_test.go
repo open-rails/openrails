@@ -1032,7 +1032,7 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 
 	t.Run("OR-J15-S326/winner-flip-clears-prior-still-billing-duplicate-incident", func(t *testing.T) {
 		c := newClaimWorld(t)
-		price19, _ := newMonthlyNMIPrices(t, c)
+		price19, price23 := newMonthlyNMIPrices(t, c)
 		psp := nmiPSPID(t, c)
 		mid := c.a.alpha.MerchantID()
 
@@ -1048,7 +1048,7 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 			Created: oldStart, NextBilling: c.now.Add(15 * claimDay), Order: "flip-old-" + vaultOld,
 		})
 		newSched := c.p.core.AddSchedule(nmimock.Schedule{
-			Vault: vaultNew, Plan: "monthly-19", Amount: "19.00", Months: 1,
+			Vault: vaultNew, Plan: "monthly-23", Amount: "23.00", Months: 1,
 			Created: newStart, NextBilling: c.now.Add(20 * claimDay), Order: "flip-new-" + vaultNew,
 		})
 
@@ -1060,7 +1060,7 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 			},
 			Subscriptions: []billing.DeclaredSubscription{
 				{SourceID: "flip-old", Customer: cust, Price: price19, Rail: "nmi", RailSubscriptionID: oldSched, StartedAt: &oldStart, End: &billing.DeclaredEnd{At: oldEnded}},
-				{SourceID: "flip-new", Customer: cust, Price: price19, Rail: "nmi", RailSubscriptionID: newSched, StartedAt: &newStart},
+				{SourceID: "flip-new", Customer: cust, Price: price23, Rail: "nmi", RailSubscriptionID: newSched, StartedAt: &newStart},
 			},
 		})
 		require.Empty(t, res.Blocked, "%v", res.Reasons)
@@ -1069,7 +1069,7 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 		newSub := subIDBySchedule(t, c, newSched)
 
 		// Pass 1: both schedules are live at NMI with zero observed charges yet.
-		// Winner falls back to older started_at (oldSub), raising still_billing_canceled:<newSub>.
+		// Lower recurring rate ($19 < $23) picks oldSub, raising still_billing_canceled:<newSub>.
 		require.NoError(t, c.p.persist(t.Context()))
 		verifier := worldVerifier(c.a.world)
 		drainReads(t, verifier, mid, psp.UUID())
@@ -1085,22 +1085,22 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 		// Pass 2: a recent settled charge lands on newSched while oldSched remains dead.
 		// Winner flips to newSub (HasRecentCharge = true), raising still_billing_canceled:<oldSub>
 		// with the same symmetric duplicate item key; the prior incident must auto-clear.
-		p19Obj, err := invoke[*billing.Price](t.Context(), c.a.alpha, "GetPrice", price19)
+		p23Obj, err := invoke[*billing.Price](t.Context(), c.a.alpha, "GetPrice", price23)
 		require.NoError(t, err)
-		productID := p19Obj.ProductID.UUID()
+		productID := p23Obj.ProductID.UUID()
 		var priceID uuid.UUID
 		require.NoError(t, c.a.pool.QueryRow(t.Context(),
 			"SELECT id FROM "+pgx.Identifier{c.a.schema, "prices"}.Sanitize()+" WHERE merchant_id = $1 AND key = $2",
-			mid.UUID(), p19Obj.Key).Scan(&priceID))
+			mid.UUID(), p23Obj.Key).Scan(&priceID))
 		chargeAt := c.now.Add(-5 * claimDay)
 		newSubUUID := newSub.UUID()
 		recordBill(t, c.a.world, observed.Bill{
 			PSPID: psp.UUID(), CustomerID: cust.UUID(), SubscriptionID: &newSubUUID, Owner: observed.OwnerNMISchedule, Kind: "renewal",
-			SourceKind: observed.SourceHistory, SourceKey: "txn-flip-new-5d", ProviderReference: newSched, Currency: "USD", Total: 19_000_000,
+			SourceKind: observed.SourceHistory, SourceKey: "txn-flip-new-5d", ProviderReference: newSched, Currency: "USD", Total: 23_000_000,
 			PeriodStart: chargeAt, PeriodEnd: chargeAt.Add(30 * claimDay), DueAt: chargeAt,
-			Lines: []observed.Line{{PriceID: &priceID, ProductID: &productID, Description: "Plan", Quantity: ptr(1), UnitAmount: 19_000_000, Amount: 19_000_000, BillingIntervalHours: ptr(720)}},
+			Lines: []observed.Line{{PriceID: &priceID, ProductID: &productID, Description: "Plan", Quantity: ptr(1), UnitAmount: 23_000_000, Amount: 23_000_000, BillingIntervalHours: ptr(720)}},
 			Payment: &gen.BillingPayment{CustomerID: cust.UUID(), SubscriptionID: &newSubUUID, Rail: new(string(models.RailNMI)), TransactionID: "txn-flip-new-5d",
-				Amount: 19_000_000, Currency: "USD", OccurredAt: chargeAt},
+				Amount: 23_000_000, Currency: "USD", OccurredAt: chargeAt},
 			Settled: true, SettlementSource: "cash",
 		}, c.now)
 		_, err = fleet.Insert(t.Context(), jobargs.CustomerConvergeArgs{MerchantID: mid.UUID(), CustomerID: cust.UUID()}, nil)

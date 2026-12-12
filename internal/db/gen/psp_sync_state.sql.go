@@ -44,6 +44,55 @@ func (q *Queries) CompletePSPCatchUp(ctx context.Context, arg CompletePSPCatchUp
 	return result.RowsAffected(), nil
 }
 
+const enqueueMissingLivePSPReads = `-- name: EnqueueMissingLivePSPReads :execrows
+INSERT INTO billing.psp_reads (merchant_id, subscription_id, psp_id, reasons, due_at)
+SELECT s.merchant_id, s.id, s.psp_id, ARRAY[$1::text], $2::timestamptz
+FROM billing.subscriptions s
+WHERE s.merchant_id = $3::uuid
+  AND s.psp_id = $4::uuid
+  AND s.deleted_at IS NULL
+  AND s.collection_policy <> 'engine'
+  AND s.rail_subscription_id IS NOT NULL
+  AND s.status IN ('active', 'past_due')
+  AND s.provider_read_at IS NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.psp_reads r
+      WHERE r.merchant_id = s.merchant_id
+        AND r.subscription_id = s.id
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.import_records r
+      WHERE r.merchant_id = s.merchant_id
+        AND r.kind = 'subscription'
+        AND r.object_id = s.id
+        AND r.state = 'unresolved'
+  )
+ON CONFLICT (merchant_id, subscription_id) DO NOTHING
+`
+
+type EnqueueMissingLivePSPReadsParams struct {
+	Reason     string
+	DueAt      time.Time
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+}
+
+// Enqueue missing preparatory provider reads for live provider-run
+// subscriptions that have never been read (provider_read_at IS NULL), have no
+// existing psp_reads row, and are not marked unresolved in import_records.
+func (q *Queries) EnqueueMissingLivePSPReads(ctx context.Context, arg EnqueueMissingLivePSPReadsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, enqueueMissingLivePSPReads,
+		arg.Reason,
+		arg.DueAt,
+		arg.MerchantID,
+		arg.PspID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const getPSPKnownThrough = `-- name: GetPSPKnownThrough :one
 SELECT (f.stale_since IS NULL)::boolean AS current,
        (GREATEST(f.read_at, f.last_webhook_at, f.last_pull_at) IS NOT NULL)::boolean AS has_evidence,

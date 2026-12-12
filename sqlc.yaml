@@ -15,6 +15,7 @@ sql:
       - "internal/migrate/postgres/0010_normalize_future_ended_subscriptions.up.sql"
       - "internal/migrate/postgres/0011_psp_lookup_indexes.up.sql"
       - "internal/migrate/postgres/0012_enforce_access_and_ended_invariants.up.sql"
+      - "internal/migrate/postgres/0013_repair_pre_pass6_access_and_decline_reasons.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:

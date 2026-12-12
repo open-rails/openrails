@@ -412,15 +412,18 @@ func TestExpiringCardsQueries_RequiresConfirmedPostExpiryBillingEvidence(t *test
 		return custID, pmID, subID
 	}
 
-	addSched := func(railSubID string, nextBillingAt, lastBilledAt *time.Time) {
+	addSchedStatus := func(railSubID, status string, nextBillingAt, lastBilledAt *time.Time) {
 		t.Helper()
 		require.NoError(t, database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
 			_, err := tx.Exec(ctx, `INSERT INTO billing.provider_schedules (
 				merchant_id, psp_id, rail, rail_subscription_id, status, next_billing_at, last_billed_at, observed_at, observation_source
-			) VALUES ($1, $2, 'nmi', $3, 'active', $4, $5, $6, 'roster')`,
-				mid.UUID(), pspID, railSubID, nextBillingAt, lastBilledAt, now)
+			) VALUES ($1, $2, 'nmi', $3, $4, $5, $6, $7, 'roster')`,
+				mid.UUID(), pspID, railSubID, status, nextBillingAt, lastBilledAt, now)
 			return err
 		}))
+	}
+	addSched := func(railSubID string, nextBillingAt, lastBilledAt *time.Time) {
+		addSchedStatus(railSubID, "active", nextBillingAt, lastBilledAt)
 	}
 
 	addExpiredDecline := func(custID, subID, pmID uuid.UUID, at time.Time) {
@@ -460,6 +463,10 @@ func TestExpiringCardsQueries_RequiresConfirmedPostExpiryBillingEvidence(t *test
 	// Included: active annual plan with recently expired card (11/2026).
 	_, _, subAnnualRecentlyExpired := seedSub("active", annualPriceID, 11, 2026, nil, tPtr(time.Date(2027, 6, 1, 0, 0, 0, 0, time.UTC)), sPtr("nmi-5"))
 
+	// Excluded: paused NMI provider schedule with an old expired card (05/2022).
+	_, _, subPausedSchedule := seedSub("active", monthlyPriceID, 5, 2022, nil, nil, sPtr("nmi-6"))
+	addSchedStatus("nmi-6", "paused", nil, nil)
+
 	q := database.Gen(mctx)
 	rows, err := q.ListExpiringCards(mctx, gen.ListExpiringCardsParams{
 		MerchantID: mid.UUID(),
@@ -478,6 +485,7 @@ func TestExpiringCardsQueries_RequiresConfirmedPostExpiryBillingEvidence(t *test
 	require.True(t, gotIDs[subLastBilledThenDeclined])
 	require.True(t, gotIDs[subAnnualRecentlyExpired])
 	require.False(t, gotIDs[subConfirmedLastBilled])
+	require.False(t, gotIDs[subPausedSchedule], "paused provider schedule must be excluded from expiring cards")
 
 	summaryRows, err := q.SummarizeExpiringCards(mctx, gen.SummarizeExpiringCardsParams{
 		MerchantID: mid.UUID(),

@@ -67,10 +67,10 @@ SELECT EXISTS(
 ) AS has_grant;
 
 -- name: PaymentHasProtectedDependents :one
--- A payment that feeds access or a wallet grant, reverses a grant's payment, or backs a refund or an operation is
--- retracted through convergence, never pruned.
+-- A payment that feeds non-subscription access or a wallet grant, reverses a grant's payment, or backs a refund or an operation is
+-- retracted through convergence, never pruned. Subscription/grace access is owned by its subscription (SubscriptionHasGrant).
 SELECT
-  EXISTS(SELECT 1 FROM billing.product_access WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND payment_id = sqlc.arg(payment_id)::uuid)
+  EXISTS(SELECT 1 FROM billing.product_access WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND payment_id = sqlc.arg(payment_id)::uuid AND source_type NOT IN ('subscription', 'grace'))
   OR EXISTS(SELECT 1 FROM billing.credit_grants WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND payment_id = sqlc.arg(payment_id)::uuid)
   OR EXISTS(SELECT 1 FROM billing.payments r JOIN billing.credit_grants c ON c.merchant_id = r.merchant_id AND c.payment_id = r.refunded_payment_id
       WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.id = sqlc.arg(payment_id)::uuid)

@@ -128,7 +128,7 @@ func ApplyHistory(ctx context.Context, database *db.DB, merchantID, psp uuid.UUI
 				restateSet[subID] = struct{}{}
 			}
 		}
-		paidChanged, latestPaidAt, perr := recordHistoryPayments(ctx, database, subID, subRows, now)
+		paidChanged, latestPaidAt, perr := recordHistoryPayments(ctx, database, lc, subID, subRows, now)
 		if perr != nil {
 			errs = errors.Join(errs, fmt.Errorf("record DataLink payments for %s: %w", billing.SubscriptionID(subID), perr))
 		}
@@ -536,7 +536,7 @@ type datedExportRow struct {
 // invoices) for one subscription. Charges run before reversals so inline
 // refunds/chargebacks find their settled charge, and USD accounting amounts
 // are never recorded onto non-USD subscriptions.
-func recordHistoryPayments(ctx context.Context, database *db.DB, subID uuid.UUID, rows []ccbillint.DataLinkExportRow, now time.Time) (bool, *time.Time, error) {
+func recordHistoryPayments(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, subID uuid.UUID, rows []ccbillint.DataLinkExportRow, now time.Time) (bool, *time.Time, error) {
 	var charges, reversals []datedExportRow
 	for _, row := range rows {
 		switch row.TransactionType {
@@ -588,7 +588,7 @@ func recordHistoryPayments(ctx context.Context, database *db.DB, subID uuid.UUID
 	for _, item := range charges {
 		switch item.row.TransactionType {
 		case ccbillint.DataLinkTxnNew:
-			created, err := recordCCBillHistorySignup(ctx, database, subID, price, item.row, item.at, now)
+			created, err := recordCCBillHistorySignup(ctx, database, lc, subID, price, item.row, item.at, now)
 			if err != nil {
 				return changed, latestPaidAt, err
 			}
@@ -597,7 +597,7 @@ func recordHistoryPayments(ctx context.Context, database *db.DB, subID uuid.UUID
 			}
 			latestPaidAt = laterTime(latestPaidAt, &item.at)
 		case ccbillint.DataLinkTxnRebill:
-			created, err := recordCCBillHistoryRebill(ctx, database, subID, price, item.row, item.at, now)
+			created, err := recordCCBillHistoryRebill(ctx, database, lc, subID, price, item.row, item.at, now)
 			if err != nil {
 				return changed, latestPaidAt, err
 			}
@@ -712,7 +712,7 @@ func buildCCBillHistoryLine(ctx context.Context, q *gen.Queries, sub *models.Sub
 	return line, nil
 }
 
-func recordCCBillHistorySignup(ctx context.Context, database *db.DB, subID uuid.UUID, price *models.Price, row ccbillint.DataLinkExportRow, at, now time.Time) (bool, error) {
+func recordCCBillHistorySignup(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, subID uuid.UUID, price *models.Price, row ccbillint.DataLinkExportRow, at, now time.Time) (bool, error) {
 	signup, ok := row.Signup()
 	if !ok {
 		return false, nil
@@ -731,6 +731,8 @@ func recordCCBillHistorySignup(ctx context.Context, database *db.DB, subID uuid.
 		return false, err
 	}
 	created := false
+	var paidInv *gen.BillingInvoice
+	var paidBill *observed.Bill
 	err = database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := database.NewWithPgxTx(tx)
 		q := txdb.Gen(ctx)
@@ -739,9 +741,16 @@ func recordCCBillHistorySignup(ctx context.Context, database *db.DB, subID uuid.
 			return err
 		}
 		rail := string(models.RailCCBill)
-		if _, err := q.GetPaymentByPSPTransactionID(ctx, gen.GetPaymentByPSPTransactionIDParams{
+		if existingPay, err := q.GetPaymentByPSPTransactionID(ctx, gen.GetPaymentByPSPTransactionIDParams{
 			MerchantID: cur.MerchantID, PspID: &cur.PspID, Channel: string(models.ChannelRail), Rail: &rail, TransactionID: txnID,
 		}); err == nil {
+			if existingPay.InvoiceID != nil {
+				if inv, ierr := q.GetInvoice(ctx, gen.GetInvoiceParams{MerchantID: cur.MerchantID, ID: *existingPay.InvoiceID}); ierr == nil {
+					paidInv = &inv
+				} else if !db.IsNotFound(ierr) {
+					return ierr
+				}
+			}
 			return nil
 		} else if !db.IsNotFound(err) {
 			return err
@@ -758,6 +767,13 @@ func recordCCBillHistorySignup(ctx context.Context, database *db.DB, subID uuid.
 		for i := range existing {
 			p := &existing[i]
 			if p.ReversalKind == nil && p.Amount > 0 && p.OccurredAt.UTC().Sub(at).Abs() <= 24*time.Hour {
+				if p.InvoiceID != nil {
+					if inv, ierr := q.GetInvoice(ctx, gen.GetInvoiceParams{MerchantID: cur.MerchantID, ID: *p.InvoiceID}); ierr == nil {
+						paidInv = &inv
+					} else if !db.IsNotFound(ierr) {
+						return ierr
+					}
+				}
 				return nil
 			}
 		}
@@ -811,12 +827,19 @@ func recordCCBillHistorySignup(ctx context.Context, database *db.DB, subID uuid.
 			return err
 		}
 		created = res.PaymentCreated
+		inv := res.Invoice
+		paidInv = &inv
+		paidBill = &bill
 		return nil
 	})
-	return created, err
+	if err != nil {
+		return created, err
+	}
+	advanced, err := advanceCCBillPaidPeriod(ctx, database, lc, subID, paidInv, paidBill, now)
+	return created || advanced, err
 }
 
-func recordCCBillHistoryRebill(ctx context.Context, database *db.DB, subID uuid.UUID, price *models.Price, row ccbillint.DataLinkExportRow, at, now time.Time) (bool, error) {
+func recordCCBillHistoryRebill(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, subID uuid.UUID, price *models.Price, row ccbillint.DataLinkExportRow, at, now time.Time) (bool, error) {
 	txnID := row.TransactionID()
 	if txnID == "" {
 		return false, nil
@@ -830,6 +853,8 @@ func recordCCBillHistoryRebill(ctx context.Context, database *db.DB, subID uuid.
 		return false, err
 	}
 	created := false
+	var paidInv *gen.BillingInvoice
+	var paidBill *observed.Bill
 	err = database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := database.NewWithPgxTx(tx)
 		q := txdb.Gen(ctx)
@@ -838,9 +863,19 @@ func recordCCBillHistoryRebill(ctx context.Context, database *db.DB, subID uuid.
 			return err
 		}
 		rail := string(models.RailCCBill)
-		if _, err := q.GetPaymentByPSPTransactionID(ctx, gen.GetPaymentByPSPTransactionIDParams{
+		if existingPay, err := q.GetPaymentByPSPTransactionID(ctx, gen.GetPaymentByPSPTransactionIDParams{
 			MerchantID: cur.MerchantID, PspID: &cur.PspID, Channel: string(models.ChannelRail), Rail: &rail, TransactionID: txnID,
 		}); err == nil {
+			if existingPay.InvoiceID != nil {
+				if inv, ierr := q.GetInvoice(ctx, gen.GetInvoiceParams{MerchantID: cur.MerchantID, ID: *existingPay.InvoiceID}); ierr == nil {
+					paidInv = &inv
+					if aerr := recordCCBillRebillAttempt(ctx, q, cur, &inv, &existingPay, txnID, amount, at); aerr != nil {
+						return aerr
+					}
+				} else if !db.IsNotFound(ierr) {
+					return ierr
+				}
+			}
 			return nil
 		} else if !db.IsNotFound(err) {
 			return err
@@ -930,9 +965,118 @@ func recordCCBillHistoryRebill(ctx context.Context, database *db.DB, subID uuid.
 			return err
 		}
 		created = res.PaymentCreated
+		inv := res.Invoice
+		paidInv = &inv
+		paidBill = &bill
+		if err := recordCCBillRebillAttempt(ctx, q, cur, &inv, res.Payment, txnID, amount, at); err != nil {
+			return err
+		}
 		return nil
 	})
-	return created, err
+	if err != nil {
+		return created, err
+	}
+	advanced, err := advanceCCBillPaidPeriod(ctx, database, lc, subID, paidInv, paidBill, now)
+	return created || advanced, err
+}
+
+// recordCCBillRebillAttempt idempotently records the approved rebill attempt
+// backing a settled CCBill DataLink renewal payment so payment_attempts stays
+// consistent with billing.payments across history and daily refreshes.
+func recordCCBillRebillAttempt(ctx context.Context, q *gen.Queries, sub *models.Subscription, inv *gen.BillingInvoice, pay *gen.BillingPayment, txnID string, amount int64, at time.Time) error {
+	if sub == nil || inv == nil || inv.Status != "paid" {
+		return nil
+	}
+	dueAt := at.UTC()
+	if inv.PeriodStartsAt != nil && !inv.PeriodStartsAt.IsZero() {
+		dueAt = inv.PeriodStartsAt.UTC()
+	}
+	charged, err := subscriptions.PaymentMethodOf(ctx, q, sub)
+	if err != nil {
+		return err
+	}
+	invID := inv.ID
+	var payID *uuid.UUID
+	if pay != nil && pay.ID != uuid.Nil {
+		id := pay.ID
+		payID = &id
+	}
+	return payments.RecordAttempt(ctx, q, payments.Attempt{
+		MerchantID:       sub.MerchantID,
+		CustomerID:       sub.CustomerID,
+		PSPID:            sub.PspID,
+		Rail:             string(models.RailCCBill),
+		Kind:             payments.AttemptKindRebill,
+		Owner:            payments.OwnerOf(sub.CollectionPolicy),
+		ProviderSchedule: true,
+		ObservedVia:      payments.ObservedFrom(ctx, "pull"),
+		Approved:         true,
+		TransactionID:    txnID,
+		Amount:           amount,
+		Currency:         ccbillint.DataLinkAccountingCurrency,
+		At:               at.UTC(),
+		Renewal:          &payments.RenewalAttempt{SubscriptionID: sub.ID, DueAt: dueAt},
+		InvoiceID:        &invID,
+		PaymentID:        payID,
+		PaymentMethodID:  charged,
+	})
+}
+
+// advanceCCBillPaidPeriod advances an active CCBill subscription's current
+// billing period from an observed paid invoice covering a live period (> now).
+func advanceCCBillPaidPeriod(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, subID uuid.UUID, inv *gen.BillingInvoice, bill *observed.Bill, now time.Time) (bool, error) {
+	if lc == nil || inv == nil || inv.Status != "paid" || inv.PeriodStartsAt == nil || inv.PeriodEndsAt == nil {
+		return false, nil
+	}
+	periodStart := inv.PeriodStartsAt.UTC()
+	periodEnd := inv.PeriodEndsAt.UTC()
+	if !periodEnd.After(periodStart) || !periodEnd.After(now) {
+		return false, nil
+	}
+	sub, err := subscriptions.NewSubscriptionRepo(database).GetByID(ctx, subID)
+	if err != nil {
+		return false, err
+	}
+	if sub.Status != models.StatusActive || sub.CancelAtPeriodEnd {
+		return false, nil
+	}
+	if sub.CurrentPeriodEndsAt != nil && !periodEnd.After(*sub.CurrentPeriodEndsAt) {
+		return false, nil
+	}
+	if sub.CurrentPeriodEndsAt == nil {
+		return reconcile.ApplyDecision(ctx, database, lc, sub, reconcile.Decision{
+			Kind:             reconcile.TransitionFirstPeriod,
+			NewPeriodStart:   &periodStart,
+			NewPeriodEnd:     &periodEnd,
+			DecidedStatus:    string(sub.Status),
+			DecidedPeriodEnd: nil,
+			Reason:           "ccbill_history_paid_period",
+		}, now)
+	}
+	renewalBill := bill
+	if renewalBill == nil || !renewalBill.Settled || renewalBill.PeriodEnd.IsZero() {
+		kind := models.DerefStr(inv.SubscriptionBillKind)
+		if kind == "" {
+			kind = "renewal"
+		}
+		renewalBill = &observed.Bill{
+			Kind:        kind,
+			Settled:     true,
+			Total:       inv.Total,
+			Currency:    inv.Currency,
+			PeriodStart: periodStart,
+			PeriodEnd:   periodEnd,
+		}
+	}
+	return reconcile.ApplyDecision(ctx, database, lc, sub, reconcile.Decision{
+		Kind:             reconcile.TransitionRenew,
+		Backfill:         []reconcile.RemoteTransaction{{ObservedBill: renewalBill}},
+		NewPeriodStart:   &periodStart,
+		NewPeriodEnd:     &periodEnd,
+		DecidedStatus:    string(sub.Status),
+		DecidedPeriodEnd: sub.CurrentPeriodEndsAt,
+		Reason:           "ccbill_history_paid_renewal",
+	}, now)
 }
 
 func recordCCBillHistoryReversal(ctx context.Context, database *db.DB, sub *models.Subscription, row ccbillint.DataLinkExportRow, at, now time.Time) (bool, error) {
@@ -1047,8 +1191,10 @@ func recordCCBillHistoryReversalStatus(ctx context.Context, database *db.DB, sub
 
 // boundCCBillSchedulePeriod populates current_period_starts_at and
 // current_period_ends_at on an active CCBill subscription whose mirrored
-// provider_schedules row states a future next_billing_at (> now) and whose
-// local current_period_ends_at is still NULL.
+// provider_schedules row states a fresh future next_billing_at (> now) and
+// whose local current_period_ends_at is still NULL. Stale pre-renewal probes
+// observed before or at the latest paid renewal (or leaving a <48h span after
+// a same-day renewal) are never applied.
 func boundCCBillSchedulePeriod(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, subID uuid.UUID, key string, latestPaidAt *time.Time, now time.Time) (bool, error) {
 	sub, err := subscriptions.NewSubscriptionRepo(database).GetByID(ctx, subID)
 	if err != nil {
@@ -1057,7 +1203,39 @@ func boundCCBillSchedulePeriod(ctx context.Context, database *db.DB, lc *subscri
 	if sub.Status != models.StatusActive || sub.CancelAtPeriodEnd || sub.CurrentPeriodEndsAt != nil {
 		return false, nil
 	}
-	ps, err := database.Gen(ctx).GetProviderSchedule(ctx, gen.GetProviderScheduleParams{
+	q := database.Gen(ctx)
+	effectivePaidAt := latestPaidAt
+	chargeKind := "charge"
+	recentCharges, err := q.ListPaymentsPage(ctx, gen.ListPaymentsPageParams{
+		MerchantID:     sub.MerchantID,
+		SubscriptionID: &sub.ID,
+		Kind:           &chargeKind,
+		RowLimit:       5,
+	})
+	if err != nil {
+		return false, err
+	}
+	for i := range recentCharges {
+		p := &recentCharges[i]
+		if p.ReversalKind != nil || p.Amount <= 0 {
+			continue
+		}
+		paidAt := p.OccurredAt.UTC()
+		effectivePaidAt = laterTime(effectivePaidAt, &paidAt)
+		if p.InvoiceID != nil {
+			if inv, ierr := q.GetInvoice(ctx, gen.GetInvoiceParams{MerchantID: sub.MerchantID, ID: *p.InvoiceID}); ierr == nil {
+				if advanced, aerr := advanceCCBillPaidPeriod(ctx, database, lc, sub.ID, &inv, nil, now); aerr != nil {
+					return false, aerr
+				} else if advanced {
+					return true, nil
+				}
+			} else if !db.IsNotFound(ierr) {
+				return false, ierr
+			}
+		}
+		break
+	}
+	ps, err := q.GetProviderSchedule(ctx, gen.GetProviderScheduleParams{
 		MerchantID:         sub.MerchantID,
 		PspID:              sub.PspID,
 		Rail:               string(sub.Rail),
@@ -1072,13 +1250,16 @@ func boundCCBillSchedulePeriod(ctx context.Context, database *db.DB, lc *subscri
 	if ps.Status != "active" || ps.NextBillingAt == nil || !ps.NextBillingAt.After(now) {
 		return false, nil
 	}
+	if effectivePaidAt != nil && (ps.ObservedAt.IsZero() || !ps.ObservedAt.UTC().After(effectivePaidAt.UTC())) {
+		return false, nil
+	}
 	to := ps.NextBillingAt.UTC()
 	var from time.Time
 	switch {
-	case latestPaidAt != nil && latestPaidAt.Before(to) && !latestPaidAt.After(now):
-		from = latestPaidAt.UTC()
+	case effectivePaidAt != nil && effectivePaidAt.Before(to) && !effectivePaidAt.After(now):
+		from = effectivePaidAt.UTC()
 	case sub.PriceID != uuid.Nil:
-		if row, perr := database.Gen(ctx).GetPriceByID(ctx, gen.GetPriceByIDParams{MerchantID: sub.MerchantID, ID: sub.PriceID}); perr == nil && row.BillingIntervalHours != nil && *row.BillingIntervalHours > 0 {
+		if row, perr := q.GetPriceByID(ctx, gen.GetPriceByIDParams{MerchantID: sub.MerchantID, ID: sub.PriceID}); perr == nil && row.BillingIntervalHours != nil && *row.BillingIntervalHours > 0 {
 			cand := to.Add(-time.Duration(*row.BillingIntervalHours) * time.Hour)
 			if sub.StartedAt != nil && sub.StartedAt.After(cand) && sub.StartedAt.Before(to) {
 				cand = sub.StartedAt.UTC()
@@ -1101,6 +1282,9 @@ func boundCCBillSchedulePeriod(ctx context.Context, database *db.DB, lc *subscri
 	}
 	if from.IsZero() {
 		from = now.UTC()
+	}
+	if effectivePaidAt != nil && (to.Sub(from) < 48*time.Hour || to.Sub(effectivePaidAt.UTC()) < 48*time.Hour) {
+		return false, nil
 	}
 	readAt := ps.ObservedAt.UTC()
 	if readAt.IsZero() {

@@ -304,12 +304,23 @@ func historyCrossedHotWindow(row gen.ListPSPFreshnessRow, now time.Time) bool {
 // tryCompleteHotWindowCatchUp completes an initial import's stale episode once
 // the hot window is covered, all live subscriptions have been verified and
 // settled, and no overdue/dunning/unconfirmed subscriptions remain for
-// CatchUp.Verify. When any remainder still requires CatchUp.Verify (or an
-// already-live PSP had deferred rows settled while stale), it queues
-// CatchUpArgs for that remainder instead of completing catch-up prematurely or
-// stranding stale_since.
+// CatchUp.Verify. When unread live subscriptions have no queued psp_reads row
+// (for example rows restored from ended to active cancel_at_period_end), it
+// enqueues and wakes their provider reads so they cannot strand catch-up. When
+// any remainder still requires CatchUp.Verify (or an already-live PSP had
+// deferred rows settled while stale), it queues CatchUpArgs for that remainder
+// instead of completing catch-up prematurely or stranding stale_since.
 func (v *Verifier) tryCompleteHotWindowCatchUp(ctx context.Context, mid billing.MerchantID, psp uuid.UUID, provider Provider, now time.Time, hadDeferred bool) error {
 	q := v.DB.Gen(ctx)
+	unreadLive, err := q.HasUnreadLiveSubscriptions(ctx, gen.HasUnreadLiveSubscriptionsParams{MerchantID: mid.UUID(), PspID: psp})
+	if err != nil {
+		return err
+	}
+	if unreadLive {
+		if _, err := v.enqueueMissingLivePSPReads(ctx, mid.UUID(), psp, now); err != nil {
+			return err
+		}
+	}
 	_, rows, err := PSPFreshness(ctx, q, mid.UUID(), &psp, now)
 	if err != nil || len(rows) != 1 {
 		return err
@@ -329,9 +340,8 @@ func (v *Verifier) tryCompleteHotWindowCatchUp(ctx context.Context, mid billing.
 	if _, err := q.NextPreparatoryPSPReadDue(ctx, gen.NextPreparatoryPSPReadDueParams{MerchantID: mid.UUID(), PspID: psp}); !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
-	unreadLive, err := q.HasUnreadLiveSubscriptions(ctx, gen.HasUnreadLiveSubscriptionsParams{MerchantID: mid.UUID(), PspID: psp})
-	if err != nil || unreadLive {
-		return err
+	if unreadLive {
+		return nil
 	}
 	unsettledHot, err := q.HasHotWindowUnsettledSubscriptions(ctx, gen.HasHotWindowUnsettledSubscriptionsParams{MerchantID: mid.UUID(), PspID: psp})
 	if err != nil || unsettledHot {
@@ -363,6 +373,31 @@ func (v *Verifier) tryCompleteHotWindowCatchUp(ctx context.Context, mid billing.
 		start = *from
 	}
 	return v.completeCatchUp(ctx, mid.UUID(), psp, provider, episode, start, now)
+}
+
+func (v *Verifier) enqueueMissingLivePSPReads(ctx context.Context, mid, psp uuid.UUID, now time.Time) (int64, error) {
+	var enqueued int64
+	err := v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		txq := v.DB.NewWithPgxTx(tx).Gen(ctx)
+		n, err := txq.EnqueueMissingLivePSPReads(ctx, gen.EnqueueMissingLivePSPReadsParams{
+			MerchantID: mid,
+			PspID:      psp,
+			Reason:     PSPReadImport,
+			DueAt:      now,
+		})
+		if err != nil {
+			return err
+		}
+		enqueued = n
+		if n == 0 {
+			return nil
+		}
+		if err := jobargs.WakePSPReads(ctx, txq, mid, psp); err != nil && !errors.Is(err, db.ErrNoRiverProducer) {
+			return err
+		}
+		return nil
+	})
+	return enqueued, err
 }
 
 // settleHotWindowSubscriptions settles live imported subscriptions verified

@@ -82,7 +82,8 @@ const listCCBillEndedBookSubs = `-- name: ListCCBillEndedBookSubs :many
 SELECT s.id, s.rail_subscription_key FROM billing.subscriptions s
 WHERE s.merchant_id = $1::uuid AND s.psp_id = $2::uuid AND s.rail = 'ccbill'
   AND s.rail_subscription_key = ANY($3::text[]) AND s.deleted_at IS NULL
-  AND s.status = 'ended' AND s.ended_at IS NOT NULL
+  AND ((s.status = 'ended' AND s.ended_at IS NOT NULL)
+       OR (s.status = 'active' AND s.cancel_at_period_end AND s.current_period_ends_at IS NOT NULL))
 `
 
 type ListCCBillEndedBookSubsParams struct {
@@ -96,8 +97,9 @@ type ListCCBillEndedBookSubsRow struct {
 	RailSubscriptionKey *string
 }
 
-// The PSP's ended CCBill subscriptions among keys (billing.rail_subscription_key)
-// with an ended_at that DataLink expiry/rebill evidence may shorten to paid-through.
+// The PSP's canceled CCBill subscriptions among keys (billing.rail_subscription_key)
+// with an ended_at or scheduled cancel_at_period_end boundary that DataLink
+// expiry/rebill evidence may shorten to paid-through.
 func (q *Queries) ListCCBillEndedBookSubs(ctx context.Context, arg ListCCBillEndedBookSubsParams) ([]ListCCBillEndedBookSubsRow, error) {
 	rows, err := q.db.Query(ctx, listCCBillEndedBookSubs, arg.MerchantID, arg.PspID, arg.Keys)
 	if err != nil {

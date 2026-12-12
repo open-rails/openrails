@@ -587,6 +587,40 @@ export function isMultiRecordAggregate(
   return true
 }
 
+// sharedItemsCustomerId returns the one customer_id every loaded item shares
+// when the full item list is in view (no cursor paging, no dropped items, and
+// at least all open items loaded); otherwise undefined so multi-customer or
+// partially loaded aggregate incidents never attribute to a single customer.
+export function sharedItemsCustomerId(
+  rows: readonly { body?: Record<string, unknown> | null }[],
+  opts: {
+    hasMore?: boolean
+    hasPrev?: boolean
+    itemsDropped?: number
+    openItems?: number
+  } = {}
+): string | undefined {
+  if (
+    rows.length === 0 ||
+    opts.hasMore ||
+    opts.hasPrev ||
+    (opts.itemsDropped ?? 0) > 0
+  ) {
+    return undefined
+  }
+  if (opts.openItems !== undefined && rows.length < opts.openItems) {
+    return undefined
+  }
+  let shared: string | undefined
+  for (const row of rows) {
+    const cid = extractFactsFromBody(row.body).customerId
+    if (!cid) return undefined
+    if (shared === undefined) shared = cid
+    else if (shared !== cid) return undefined
+  }
+  return shared
+}
+
 export function extractIncidentFacts(
   incident: Pick<Incident, "evidence"> & {
     type?: string

@@ -309,3 +309,108 @@ func TestBatchCachingProjectedParallelAndPSPFreshness(t *testing.T) {
 	refreshed := runBatch()
 	require.Equal(t, MoneyCell{Amount: 8000, Scale: 6}, refreshed["cash"].Rows[0][0])
 }
+
+func TestBatchPageWarmCacheFractionalCashAndCurrencySort(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("OPENRAILS_CRITICAL_DSN"))
+	if dsn == "" {
+		t.Skip("OPENRAILS_CRITICAL_DSN is not set")
+	}
+	ctx := t.Context()
+	rawPool, err := pgxpool.New(ctx, dsn)
+	require.NoError(t, err)
+	t.Cleanup(rawPool.Close)
+
+	schema := "metrics_page_cache_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	require.NoError(t, migrate.Apply(ctx, rawPool, migrate.Options{Schema: schema, Logger: logger}))
+	t.Cleanup(func() {
+		_, _ = rawPool.Exec(context.Background(), fmt.Sprintf("DROP SCHEMA IF EXISTS %s CASCADE", pgx.Identifier{schema}.Sanitize()))
+	})
+
+	database, err := db.NewWithPGXPool(logger, rawPool, schema)
+	require.NoError(t, err)
+
+	mid := billing.MerchantID(uuid.New())
+	custID := uuid.New()
+	pspID := uuid.New()
+	now := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+
+	_, err = database.DataPool().Exec(ctx, `INSERT INTO billing.merchants (id, slug, status) VALUES ($1, $2, 'active')`, mid.UUID(), "mpagecache-"+uuid.NewString()[:8])
+	require.NoError(t, err)
+
+	mctx := merchant.WithID(ctx, mid)
+	err = database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `INSERT INTO `+schema+`.psps (merchant_id, id, key, rail, environment, account_id) VALUES ($1, $2, 'stripe-main', 'stripe', 'test', 'acct_page_cache')`, mid.UUID(), pspID)
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.customers (merchant_id, id) VALUES ($1, $2)`, mid.UUID(), custID)
+		require.NoError(t, err)
+
+		// Seed fractional-cent USD ($73,080.60 -> "73080.6"), whole-dollar GBP (£72,892 -> "72892"),
+		// scale-4 JPY (¥60,000 -> "60000"), and EUR (€50,000 -> "50000").
+		type seed struct {
+			currency string
+			amount   int64
+			num      int64
+			txID     string
+		}
+		for _, s := range []seed{
+			{"USD", 73_080_600_000, 1001, "ch_usd_frac"},
+			{"GBP", 72_892_000_000, 1002, "ch_gbp_whole"},
+			{"JPY", 600_000_000, 1003, "ch_jpy_scale4"},
+			{"EUR", 50_000_000_000, 1004, "ch_eur_whole"},
+		} {
+			invID := uuid.New()
+			_, err = tx.Exec(ctx,
+				`INSERT INTO `+schema+`.invoices (merchant_id, id, customer_id, psp_id, origin, status, currency, subtotal, total, number, payment_status, collection_method, collection_owner, finalized_at, completed_at)
+				 VALUES ($1, $2, $3, $4, 'merchant', 'paid', $5, $6, $6, $7, 'succeeded', 'charge_automatically', 'provider', $8, $8)`,
+				mid.UUID(), invID, custID, pspID, s.currency, s.amount, s.num, now.Add(-24*time.Hour))
+			require.NoError(t, err)
+			_, err = tx.Exec(ctx,
+				`INSERT INTO `+schema+`.payments (merchant_id, id, customer_id, psp_id, invoice_id, channel, rail, transaction_id, amount, currency, occurred_at)
+				 VALUES ($1, $2, $3, $4, $5, 'rail', 'stripe', $6, $7, $8, $9)`,
+				mid.UUID(), uuid.New(), custID, pspID, invID, s.txID, s.amount, s.currency, now.Add(-24*time.Hour))
+			require.NoError(t, err)
+		}
+		return nil
+	})
+	require.NoError(t, err)
+
+	svc := NewService(database)
+	svc.Cache(nil, func() time.Time { return now }, nil, nil)
+	allow := func(p *Plan) error {
+		if p.ReadsUsage() {
+			return eventstore.ErrUnavailable
+		}
+		return nil
+	}
+	pageReq := &billing.MetricsPage{Range: billing.MetricsRange{Last: "30d"}}
+	queries := []billing.MetricsBatchQuery{
+		{ID: "cash", Query: billing.QueryMetricsParams{Measures: []string{"cash"}, Range: &billing.MetricsRange{Last: "30d"}}},
+	}
+
+	run := func() (Page, map[string]BatchAnswer) {
+		var settled Page
+		answers := map[string]BatchAnswer{}
+		err := svc.Batch(mctx, now, pageReq, queries, allow, func(p Page) { settled = p }, func(a BatchAnswer) {
+			require.NoError(t, a.Err, a.ID)
+			require.Nil(t, a.Invalid, a.ID)
+			answers[a.ID] = a
+		})
+		require.NoError(t, err)
+		return settled, answers
+	}
+
+	wantOrder := []string{"USD", "GBP", "JPY", "EUR"}
+
+	// First call: cold cache (live MoneyCell values).
+	coldPage, coldAnswers := run()
+	require.Equal(t, wantOrder, coldPage.Currencies)
+	require.Equal(t, "USD", coldPage.Currency)
+	require.Equal(t, MoneyCell{Amount: 73_080_600_000, Scale: 6}, coldAnswers["cash"].Result.Rows[0][0])
+
+	// Second call: warm cache (JSON-decoded major-unit decimal strings "73080.6", "72892", "60000", "50000").
+	warmPage, warmAnswers := run()
+	require.Equal(t, wantOrder, warmPage.Currencies, "warm cache must preserve currency sort order without crashing or double-scaling")
+	require.Equal(t, "USD", warmPage.Currency)
+	require.Equal(t, "73080.6", warmAnswers["cash"].Result.Rows[0][0])
+}

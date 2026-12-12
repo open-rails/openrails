@@ -436,14 +436,26 @@ func (s *SubscriptionLifecycleService) FinalizePeriodEndCancel(ctx context.Conte
 	})
 }
 
-// SettleEndedBookPeriod shortens an ended imported subscription's ended_at to
-// the latest paid-through proven by provider reads (latest paid bill, latest
-// charge + cycle, or provider-stated expiry), logs the shortening, restates
-// MRR history, and recomputes the customer's access projection. Returns the
-// dated paid-through (nil when undated). The caller owns the transaction and
-// the subscription's lock.
+// SettleEndedBookPeriod shortens a canceled imported subscription's recorded
+// end (ended_at when already ended, or current_period_ends_at when active with
+// cancel_at_period_end) to the latest paid-through proven by provider reads
+// (latest paid bill, latest charge + cycle, or provider-stated expiry), logs
+// the shortening, restates MRR history, and recomputes the customer's access
+// projection. Returns the dated paid-through (nil when undated). The caller
+// owns the transaction and the subscription's lock.
 func SettleEndedBookPeriod(ctx context.Context, d *db.DB, sub *models.Subscription, charged, stated *time.Time, now time.Time) (*time.Time, error) {
-	if sub == nil || sub.Status != models.StatusEnded || sub.EndedAt == nil {
+	if sub == nil {
+		return nil, nil
+	}
+	var oldEnd time.Time
+	scheduledCancel := false
+	switch {
+	case sub.Status == models.StatusEnded && sub.EndedAt != nil:
+		oldEnd = sub.EndedAt.UTC()
+	case sub.Status == models.StatusActive && sub.CancelAtPeriodEnd && sub.CurrentPeriodEndsAt != nil:
+		oldEnd = sub.CurrentPeriodEndsAt.UTC()
+		scheduledCancel = true
+	default:
 		return nil, nil
 	}
 	var through *time.Time
@@ -475,15 +487,16 @@ func SettleEndedBookPeriod(ctx context.Context, d *db.DB, sub *models.Subscripti
 		later(chargePaysThrough(sub, *charged))
 	}
 	later(stated)
-	if sub.ProviderReadAt != nil {
+	if !scheduledCancel && sub.ProviderReadAt != nil {
 		later(sub.CurrentPeriodEndsAt)
 	}
 	if through == nil {
 		return nil, nil
 	}
-	later(sub.CurrentPeriodEndsAt)
+	if !scheduledCancel {
+		later(sub.CurrentPeriodEndsAt)
+	}
 
-	oldEnd := sub.EndedAt.UTC()
 	q := d.Gen(ctx)
 	by := subscriptionlog.By(ctx, DecisionProviderPaidThrough)
 	moved, err := subscriptionlog.Write(ctx, q, sub.MerchantID, []uuid.UUID{sub.ID}, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
@@ -492,13 +505,22 @@ func SettleEndedBookPeriod(ctx context.Context, d *db.DB, sub *models.Subscripti
 	if err != nil {
 		return through, err
 	}
-	if len(moved) > 0 && moved[0].EndedAt != nil {
-		newEnd := moved[0].EndedAt.UTC()
-		if err := subscriptionlog.AccessShortened(ctx, q, sub.MerchantID, sub.ID, &oldEnd, newEnd, now.UTC(), by); err != nil {
-			return through, err
+	if len(moved) > 0 {
+		var newEnd *time.Time
+		if moved[0].EndedAt != nil {
+			t := moved[0].EndedAt.UTC()
+			newEnd = &t
+		} else if moved[0].CancelAtPeriodEnd && moved[0].CurrentPeriodEndsAt != nil {
+			t := moved[0].CurrentPeriodEndsAt.UTC()
+			newEnd = &t
 		}
-		if err := mrrhistory.Restate(ctx, q, sub.MerchantID, []uuid.UUID{sub.ID}, now); err != nil {
-			return through, err
+		if newEnd != nil {
+			if err := subscriptionlog.AccessShortened(ctx, q, sub.MerchantID, sub.ID, &oldEnd, *newEnd, now.UTC(), by); err != nil {
+				return through, err
+			}
+			if err := mrrhistory.Restate(ctx, q, sub.MerchantID, []uuid.UUID{sub.ID}, now); err != nil {
+				return through, err
+			}
 		}
 	}
 	if err := entitlements.NewEntitlementService(d).RecomputeCustomerAccessAt(ctx, sub.CustomerID, now); err != nil {

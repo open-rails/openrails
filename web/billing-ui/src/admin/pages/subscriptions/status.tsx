@@ -96,14 +96,23 @@ export function endSeen(sub: Pick<Subscription, "cancel_type" | "rail">) {
 }
 
 // isFutureEnded is a UI defense-in-depth guard for a row whose status is
-// "ended" while its ended_at timestamp is still in the future.
+// "ended" while its ended_at timestamp is still in the future relative to
+// both the local clock and its own cancellation timestamp (preventing server
+// vs browser clock skew on immediate cancellations from looking future-dated).
 export function isFutureEnded(
-  sub: Pick<Subscription, "status" | "ended_at">,
+  sub: Pick<Subscription, "status" | "ended_at"> & {
+    canceled_at?: string | null
+  },
   now = new Date()
 ): boolean {
   if (sub.status !== "ended" || !sub.ended_at) return false
-  const ms = Date.parse(sub.ended_at)
-  return !Number.isNaN(ms) && ms > now.getTime()
+  const endMs = Date.parse(sub.ended_at)
+  if (Number.isNaN(endMs) || endMs <= now.getTime()) return false
+  if (sub.canceled_at) {
+    const canceledMs = Date.parse(sub.canceled_at)
+    if (!Number.isNaN(canceledMs) && endMs <= canceledMs) return false
+  }
+  return true
 }
 
 // statusLabel is a subscription's status in words: "Ends on Dec 3, 2026",
@@ -117,7 +126,7 @@ export function statusLabel(
     | "cancel_type"
     | "current_period_ends_at"
     | "ended_at"
-  >,
+  > & { canceled_at?: string | null },
   now = new Date()
 ): string {
   if (sub.status === "active" && sub.cancel_at_period_end) {
@@ -162,7 +171,7 @@ export function SubscriptionStatus({
     | "current_period_ends_at"
     | "ended_at"
     | "dunning"
-  >
+  > & { canceled_at?: string | null }
   dunning?: boolean
 }) {
   const toneKey =

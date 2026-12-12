@@ -297,6 +297,67 @@ describe("Iteration-5 Ops, Incidents, Outbox, Bell, Connections, Imports, Settin
     assert.ok(unappliedHtml.includes("23.00") && unappliedHtml.includes("USD"))
     assert.ok(unappliedHtml.includes("vlt_999"))
 
+    // 1b. Multi-item incident where all loaded items belong to one customer shows summary-customer-link.
+    const dupIncident = {
+      id: "inc_dup_1",
+      deployment: false,
+      type: "billing.duplicate",
+      label: "Duplicate billing",
+      severity: "high",
+      status: "open",
+      needs_person: true,
+      subject: "subscription",
+      fix: "Review duplicate subscriptions.",
+      action: null,
+      evidence: null,
+      actions: [],
+      open_items: 2,
+      items_dropped: 0,
+      opened_at: "2026-12-01T00:00:00Z",
+      last_seen_at: "2026-12-10T00:00:00Z",
+    }
+    const dupHtml = renderWithServices(React.createElement(IncidentDetailPage), {
+      pathname: "/admin/billing/ops/incidents/inc_dup_1",
+      params: { id: "inc_dup_1" },
+      seed: (qc, services) => {
+        qc.setQueryData(services.adminQueries.incident("inc_dup_1").queryKey, dupIncident)
+        qc.setQueryData(
+          services.adminQueries.incidentItems("inc_dup_1", { limit: 25, cursor: "" }, false).queryKey,
+          {
+            data: [
+              {
+                key: "sub_dup_1",
+                first_seen_at: "2026-12-01T00:00:00Z",
+                last_seen_at: "2026-12-10T00:00:00Z",
+                actions: [],
+                failed_operation_ids: [],
+                body: { customer_id: "cus_same_1" },
+              },
+              {
+                key: "sub_dup_2",
+                first_seen_at: "2026-12-01T00:00:00Z",
+                last_seen_at: "2026-12-10T00:00:00Z",
+                actions: [],
+                failed_operation_ids: [],
+                body: { customer_id: "cus_same_1" },
+              },
+            ],
+            next_cursor: null,
+          }
+        )
+      },
+    })
+    assert.ok(dupHtml.includes('data-testid="summary-customer-link"'))
+    assert.ok(dupHtml.includes("/customers/cus_same_1"))
+
+    assert.equal(
+      summaryMod.sharedItemsCustomerId(
+        [{ body: { customer_id: "cus_a" } }, { body: { customer_id: "cus_b" } }],
+        { openItems: 2 }
+      ),
+      undefined
+    )
+
     // 2. access.missing list subtitle must not fall back to raw access.missing · active_subscription:<uuid>.
     const accessSub = summaryMod.incidentListSubtitle({
       type: "access.missing",

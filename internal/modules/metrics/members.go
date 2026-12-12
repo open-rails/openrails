@@ -322,7 +322,7 @@ func memberSegments(edges, asOf, lo, hi string, sc productScope, delinquent, sin
   LEFT JOIN (
     SELECT pa.customer_id` + sc.keyCol("pa") + `, min(pa.starts_at) AS first_at
     FROM billing.product_access pa
-    WHERE pa.merchant_id = @m AND pa.deleted_at IS NULL` + sc.in("pa") + `
+    WHERE pa.merchant_id = @m AND pa.deleted_at IS NULL AND pa.source_type NOT IN ('subscription', 'grace', 'book_history')` + sc.in("pa") + `
       AND pa.customer_id IN (SELECT m.customer_id FROM m)
     GROUP BY 1` + unitGroup + `
   ) fa ON fa.customer_id = m.customer_id` + sc.same("fa", "m") + `

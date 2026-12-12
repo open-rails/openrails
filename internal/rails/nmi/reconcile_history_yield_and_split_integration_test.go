@@ -278,4 +278,78 @@ func TestNMIHistoryWallClockYieldTimeoutBisectionAndReadNewTransactionsEndedSett
 		wantEndedAt := saleAt.Add(30 * 24 * time.Hour)
 		require.True(t, gotEndedAt.UTC().Equal(wantEndedAt), "ReadNewTransactions path (skipRecorded=false) must settle discovery-ended ended_at to %s, got %s", wantEndedAt, gotEndedAt.UTC())
 	})
+
+	t.Run("inner_budget_yield_stops_inside_tieCharges_before_window_completes", func(t *testing.T) {
+		require.Equal(t, 15*time.Minute, nmiHistoryRunBudget)
+		require.Equal(t, 10*time.Minute, nmiHistoryWindowTimeout)
+
+		mid, pspID, prodID, priceID := seedBase(t, "innerbudget")
+		mctx := merchant.WithID(t.Context(), mid)
+
+		gateway := nmimock.NewUnstarted(nmimock.Options{Clock: func() time.Time { return now }})
+		vault := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+		// Three overlapping schedules force multiple filtered TransactionReport calls inside tieCharges.
+		sched1 := gateway.AddSchedule(nmimock.Schedule{Vault: vault, Plan: "monthly", Amount: "19.00", Days: 30, Created: now.Add(-60 * 24 * time.Hour), NextBilling: now.Add(20 * 24 * time.Hour)})
+		sched2 := gateway.AddSchedule(nmimock.Schedule{Vault: vault, Plan: "monthly", Amount: "19.00", Days: 30, Created: now.Add(-60 * 24 * time.Hour), NextBilling: now.Add(20 * 24 * time.Hour)})
+		sched3 := gateway.AddSchedule(nmimock.Schedule{Vault: vault, Plan: "monthly", Amount: "19.00", Days: 30, Created: now.Add(-60 * 24 * time.Hour), NextBilling: now.Add(20 * 24 * time.Hour)})
+		gateway.AddSale(nmimock.Sale{Vault: vault, ScheduleID: sched1, Amount: "19.00", At: now.Add(-2 * 24 * time.Hour)})
+
+		cid := uuid.New()
+		require.NoError(t, database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `INSERT INTO `+schema+`.customers (merchant_id, id) VALUES ($1, $2)`, mid.UUID(), cid); err != nil {
+				return err
+			}
+			if _, err := database.NewWithPgxTx(tx).Gen(ctx).CreatePaymentMethod(ctx, gen.CreatePaymentMethodParams{
+				ID: uuid.New(), MerchantID: mid.UUID(), CustomerID: cid, Rail: string(models.RailNMI),
+				RailCustomerRef: vault, RailMethodRef: gateway.Vault(vault).BillingID, PspID: &pspID, CreatedAt: now, UpdatedAt: now,
+			}); err != nil {
+				return err
+			}
+			for _, sched := range []string{sched1, sched2, sched3} {
+				subID := uuid.New()
+				if _, err := tx.Exec(ctx, `INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription, rail_subscription_id, status, started_at, provider_read_at, provider_access_default_snapshot)
+					VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', true, $7, 'active', $8, $9, true)`,
+					mid.UUID(), subID, cid, prodID, priceID, pspID, sched, now.Add(-60*24*time.Hour), now); err != nil {
+					return err
+				}
+			}
+			return nil
+		}))
+
+		wallNow := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+		var budgetElapsed atomic.Bool
+		origClock := nmiHistoryWallClock
+		t.Cleanup(func() { nmiHistoryWallClock = origClock })
+		nmiHistoryWallClock = func() time.Time {
+			if budgetElapsed.Load() {
+				return wallNow.Add(nmiHistoryRunBudget + time.Minute)
+			}
+			return wallNow
+		}
+
+		var filteredCalls atomic.Int32
+		gateway.Intercept(func(r *http.Request) bool {
+			return strings.HasSuffix(r.URL.Path, "/query.php")
+		}, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
+			body, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			form, _ := url.ParseQuery(string(body))
+			if form.Get("subscription_id") != "" {
+				if filteredCalls.Add(1) == 1 {
+					// Expire the wall-clock budget during the very first filtered report.
+					budgetElapsed.Store(true)
+				}
+			}
+			return serve(), nil
+		})
+
+		client := newMockNMIClient(t, gateway)
+		require.NoError(t, database.RunInMerchantConn(mctx, func(ctx context.Context) error {
+			wait, err := StepHistory(ctx, database, nil, client, mid.UUID(), pspID, now)
+			require.NoError(t, err, "inner wall-clock budget expiration must yield cleanly rather than returning an error")
+			require.Equal(t, time.Second, wait)
+			return nil
+		}))
+		require.Equal(t, int32(1), filteredCalls.Load(), "tieCharges must yield immediately after budget expires instead of running all 3 filtered schedule reports")
+	})
 }

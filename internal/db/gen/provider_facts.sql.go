@@ -184,36 +184,83 @@ func (q *Queries) RecoverSubscriptionStart(ctx context.Context, arg RecoverSubsc
 }
 
 const settleBookEnd = `-- name: SettleBookEnd :many
+WITH target AS (
+    SELECT s.merchant_id, s.id,
+        CASE
+            WHEN s.status = 'ended'
+             AND s.sub_status IN ('provider_ended', 'unpaid_cutoff')
+             AND (s.canceled_at IS NULL OR s.canceled_at = s.ended_at)
+            THEN GREATEST($2::timestamptz, COALESCE(s.started_at, $2::timestamptz))
+            ELSE GREATEST($2::timestamptz, COALESCE(s.canceled_at, $2::timestamptz))
+        END AS new_end
+    FROM billing.subscriptions s
+    WHERE s.merchant_id = $3::uuid
+      AND s.id = $4::uuid
+      AND s.deleted_at IS NULL
+      AND ((s.status = 'ended' AND s.ended_at IS NOT NULL)
+           OR (s.status = 'active' AND s.cancel_at_period_end AND s.current_period_ends_at IS NOT NULL))
+)
 UPDATE billing.subscriptions s
-SET ended_at = CASE
-        WHEN s.sub_status IN ('provider_ended', 'unpaid_cutoff')
-         AND (s.canceled_at IS NULL OR s.canceled_at = s.ended_at)
-        THEN GREATEST($1::timestamptz, COALESCE(s.started_at, $1::timestamptz))
-        ELSE GREATEST($1::timestamptz, COALESCE(s.canceled_at, $1::timestamptz))
+SET status = CASE
+        WHEN s.status = 'active' AND s.cancel_at_period_end AND t.new_end <= $1::timestamptz
+        THEN 'ended'
+        ELSE s.status
+    END,
+    sub_status = CASE
+        WHEN s.status = 'active' AND s.cancel_at_period_end AND t.new_end <= $1::timestamptz
+        THEN CASE s.cancel_type
+            WHEN 'user' THEN 'user_cancel'
+            WHEN 'merchant' THEN 'merchant_cancel'
+            WHEN 'expired' THEN 'dunning_exhausted'
+            WHEN 'chargeback' THEN 'chargeback'
+            WHEN 'upgrade' THEN 'upgrade'
+            WHEN 'provider' THEN 'provider_ended'
+            WHEN 'abandoned' THEN 'unpaid_cutoff'
+            ELSE 'legacy_unknown'
+        END
+        ELSE s.sub_status
+    END,
+    cancel_at_period_end = CASE
+        WHEN s.status = 'active' AND s.cancel_at_period_end AND t.new_end <= $1::timestamptz
+        THEN false
+        ELSE s.cancel_at_period_end
+    END,
+    ended_at = CASE
+        WHEN s.status = 'ended' THEN t.new_end
+        WHEN s.status = 'active' AND s.cancel_at_period_end AND t.new_end <= $1::timestamptz THEN t.new_end
+        ELSE s.ended_at
+    END,
+    current_period_ends_at = CASE
+        WHEN s.status = 'active' AND s.cancel_at_period_end THEN t.new_end
+        ELSE s.current_period_ends_at
+    END,
+    current_period_starts_at = CASE
+        WHEN s.status = 'active' AND s.cancel_at_period_end
+         AND s.current_period_starts_at IS NOT NULL
+         AND s.current_period_starts_at >= t.new_end
+        THEN NULL
+        ELSE s.current_period_starts_at
     END,
     canceled_at = CASE
-        WHEN s.sub_status IN ('provider_ended', 'unpaid_cutoff')
+        WHEN s.status = 'ended'
+         AND s.sub_status IN ('provider_ended', 'unpaid_cutoff')
          AND s.canceled_at IS NOT NULL
          AND s.canceled_at = s.ended_at
-        THEN LEAST(s.canceled_at, GREATEST($1::timestamptz, COALESCE(s.started_at, $1::timestamptz)))
+        THEN LEAST(s.canceled_at, t.new_end)
         ELSE s.canceled_at
     END,
     row_version = s.row_version + 1,
-    updated_at = GREATEST(s.updated_at, $2::timestamptz)
-WHERE s.merchant_id = $3::uuid AND s.id = $4::uuid
-  AND s.status = 'ended' AND s.deleted_at IS NULL
-  AND s.ended_at > CASE
-        WHEN s.sub_status IN ('provider_ended', 'unpaid_cutoff')
-         AND (s.canceled_at IS NULL OR s.canceled_at = s.ended_at)
-        THEN GREATEST($1::timestamptz, COALESCE(s.started_at, $1::timestamptz))
-        ELSE GREATEST($1::timestamptz, COALESCE(s.canceled_at, $1::timestamptz))
-    END
+    updated_at = GREATEST(s.updated_at, $1::timestamptz)
+FROM target t
+WHERE s.merchant_id = t.merchant_id AND s.id = t.id
+  AND ((s.status = 'ended' AND s.ended_at > t.new_end)
+       OR (s.status = 'active' AND s.cancel_at_period_end AND s.current_period_ends_at > t.new_end))
 RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.cancel_type, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at, s.tier_change_receipt, s.calendar_anchor_at, s.cancel_at_period_end, s.sub_status
 `
 
 type SettleBookEndParams struct {
-	EndedAt    time.Time
 	Now        time.Time
+	EndedAt    time.Time
 	MerchantID uuid.UUID
 	ID         uuid.UUID
 }
@@ -222,10 +269,14 @@ type SettleBookEndParams struct {
 // explicit cancels keep ended_at >= canceled_at; discovery-ended rows
 // (provider_ended, unpaid_cutoff) whose canceled_at was stamped at ended_at
 // backdate both ended_at and canceled_at to paid-through (clamped >= started_at).
+// Scheduled period-end cancels (status = 'active' AND cancel_at_period_end)
+// shorten current_period_ends_at to paid-through, staying active +
+// cancel_at_period_end while paid-through > now and transitioning to ended once
+// paid-through <= now.
 func (q *Queries) SettleBookEnd(ctx context.Context, arg SettleBookEndParams) ([]BillingSubscription, error) {
 	rows, err := q.db.Query(ctx, settleBookEnd,
-		arg.EndedAt,
 		arg.Now,
+		arg.EndedAt,
 		arg.MerchantID,
 		arg.ID,
 	)

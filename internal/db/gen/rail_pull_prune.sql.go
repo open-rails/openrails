@@ -357,7 +357,7 @@ func (q *Queries) ListPSPSubscriptionCandidates(ctx context.Context, arg ListPSP
 
 const paymentHasProtectedDependents = `-- name: PaymentHasProtectedDependents :one
 SELECT
-  EXISTS(SELECT 1 FROM billing.product_access WHERE merchant_id = $1::uuid AND payment_id = $2::uuid)
+  EXISTS(SELECT 1 FROM billing.product_access WHERE merchant_id = $1::uuid AND payment_id = $2::uuid AND source_type NOT IN ('subscription', 'grace'))
   OR EXISTS(SELECT 1 FROM billing.credit_grants WHERE merchant_id = $1::uuid AND payment_id = $2::uuid)
   OR EXISTS(SELECT 1 FROM billing.payments r JOIN billing.credit_grants c ON c.merchant_id = r.merchant_id AND c.payment_id = r.refunded_payment_id
       WHERE r.merchant_id = $1::uuid AND r.id = $2::uuid)
@@ -372,8 +372,8 @@ type PaymentHasProtectedDependentsParams struct {
 	PaymentID  uuid.UUID
 }
 
-// A payment that feeds access or a wallet grant, reverses a grant's payment, or backs a refund or an operation is
-// retracted through convergence, never pruned.
+// A payment that feeds non-subscription access or a wallet grant, reverses a grant's payment, or backs a refund or an operation is
+// retracted through convergence, never pruned. Subscription/grace access is owned by its subscription (SubscriptionHasGrant).
 func (q *Queries) PaymentHasProtectedDependents(ctx context.Context, arg PaymentHasProtectedDependentsParams) (*bool, error) {
 	row := q.db.QueryRow(ctx, paymentHasProtectedDependents, arg.MerchantID, arg.PaymentID)
 	var protected *bool

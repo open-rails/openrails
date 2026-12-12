@@ -82,6 +82,7 @@ WHERE s.merchant_id = $2::uuid
   AND s.deleted_at IS NULL
   AND s.status IN ('active', 'past_due')
   AND NOT s.cancel_at_period_end
+  AND COALESCE(ps.status, '') <> 'paused'
   AND (s.terms_amount IS NOT NULL OR s.price_id IS NOT NULL)
   AND pm.status NOT IN ('requires_action', 'removed', 'replaced')
   AND pm.card_exp_month IS NOT NULL
@@ -287,6 +288,7 @@ WHERE s.merchant_id = $2::uuid
   AND s.deleted_at IS NULL
   AND s.status IN ('active', 'past_due')
   AND NOT s.cancel_at_period_end
+  AND COALESCE(ps.status, '') <> 'paused'
   AND (s.terms_amount IS NOT NULL OR s.price_id IS NOT NULL)
   AND pm.status NOT IN ('requires_action', 'removed', 'replaced')
   AND pm.card_exp_month IS NOT NULL

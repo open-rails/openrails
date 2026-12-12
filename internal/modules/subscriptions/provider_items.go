@@ -886,7 +886,7 @@ func hasCoveringLiveItemAccess(ctx context.Context, q *gen.Queries, sub *models.
 	if row.EndsAt != nil && row.EndsAt.Before(end) {
 		return false, false, nil
 	}
-	qtyMatches := SameQuantity(models.DerefIntPtr(row.Quantity), models.DerefIntPtr(item.Quantity))
+	qtyMatches := SeatCount(models.DerefIntPtr(row.Quantity)) == SeatCount(models.DerefIntPtr(item.Quantity))
 	return true, qtyMatches, nil
 }
 

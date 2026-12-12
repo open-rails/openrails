@@ -480,3 +480,177 @@ func TestFailedHistoryReadOpensStaleEpisode(t *testing.T) {
 		})
 	}
 }
+
+type strandedFutureCancelCCBillRail struct {
+	prober SubscriptionProber
+}
+
+func (r *strandedFutureCancelCCBillRail) ID() models.Rail { return models.RailCCBill }
+func (r *strandedFutureCancelCCBillRail) Descriptor() rails.Descriptor {
+	d, _ := rails.Lookup(models.RailCCBill)
+	return d
+}
+func (r *strandedFutureCancelCCBillRail) ArmPull(_ context.Context, _ billing.MerchantID, _ merchants.PSPScope, _ ArmOptions) ArmedRail {
+	return ArmedRail{Prober: r.prober}
+}
+func (r *strandedFutureCancelCCBillRail) StepHistory(_ context.Context, _ HistoryStepRequest) (time.Duration, error) {
+	return 0, nil
+}
+
+func TestStrandedUnreadFutureCancelLiveSubAutoEnqueuedAndCompletesHotWindowCatchUp(t *testing.T) {
+	database, schema := testReconcilePostgresWithRiver(t, "reconcile_stranded_cap")
+	ctx := t.Context()
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	bookAsOf := now.Add(-2 * time.Hour)
+	futureEnd := now.Add(14 * 24 * time.Hour)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	mid := billing.MerchantID(uuid.New())
+	accountID := "945280"
+	_, err := database.DataPool().Exec(ctx, `INSERT INTO billing.merchants (id, slug, status) VALUES ($1, $2, 'active')`, mid.UUID(), "strand-"+mid.UUID().String()[:8])
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = database.DataPool().Exec(context.Background(), `DELETE FROM billing.psps WHERE merchant_id = $1`, mid.UUID())
+		_, _ = database.DataPool().Exec(context.Background(), `DELETE FROM billing.merchants WHERE id = $1`, mid.UUID())
+	})
+
+	fs := merchantdocs.NewFileSource()
+	fs.Put(mid, merchantdocs.Set{
+		HasMerchant: true,
+		Merchant:    merchantdocs.Doc[merchantdocs.Merchant]{Value: merchantdocs.Merchant{DisplayName: "Stranded Future Cancel"}},
+		PSPs: map[string]merchantdocs.Doc[merchantdocs.PSP]{
+			"ccbill": {
+				Value: merchantdocs.PSP{
+					Rail:        "ccbill",
+					Environment: "live",
+					AccountID:   accountID,
+					Settings:    map[string]any{"subaccounts": []string{"0000"}, "default_subaccount": "0000"},
+					Secrets:     map[string]string{"salt.0000": "salt-0000", "datalink_username": "u", "datalink_password": "p"},
+				},
+			},
+		},
+	})
+	cache := merchantdocs.NewCache(logger, fs)
+	t.Cleanup(cache.Close)
+
+	svc, err := merchants.NewService(logger, database.DataPool(), cache, &billing.Config{})
+	require.NoError(t, err)
+	svc.WithRails(rails.DefaultStatic())
+	cache.SetSync(svc.SyncConfig)
+	_, err = cache.Reload(ctx, mid)
+	require.NoError(t, err)
+
+	pspID := merchants.PspID("ccbill", "live", accountID)
+	prodID, custID, subID, impID := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	mctx := merchant.WithID(ctx, mid)
+
+	err = database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
+		txdb := database.NewWithPgxTx(tx)
+		q := txdb.Gen(ctx)
+		_, err := tx.Exec(ctx, `INSERT INTO `+schema+`.products (merchant_id, id, key, display_name, tier_rank, archived) VALUES ($1, $2, 'pro', 'Pro', 0, false)`, mid.UUID(), prodID)
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.customers (merchant_id, id) VALUES ($1, $2)`, mid.UUID(), custID)
+		require.NoError(t, err)
+		// Exact migration-normalized shape: active + cancel_at_period_end=true, future current_period_ends_at,
+		// provider_read_at IS NULL, import_records.state='awaiting_read', and ZERO rows in billing.psp_reads.
+		_, err = tx.Exec(ctx,
+			`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, status, cancel_at_period_end, cancel_type, canceled_at, started_at, current_period_starts_at, current_period_ends_at, rail, collection_policy, card_subscription, rail_subscription_id, psp_id, provider_read_at)
+			 VALUES ($1, $2, $3, $4, 'active', true, 'user', $5, $6, $7, $8, 'ccbill', 'provider', false, '0551234', $9, NULL)`,
+			mid.UUID(), subID, custID, prodID, now.Add(-24*time.Hour), now.Add(-45*24*time.Hour), now.Add(-16*24*time.Hour), futureEnd, pspID)
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx,
+			`INSERT INTO `+schema+`.imports (merchant_id, id, kind, status, as_of, imported, updated, skipped, blocked)
+			 VALUES ($1, $2, 'book', 'landed', $3, 1, 0, 0, 0)`,
+			mid.UUID(), impID, bookAsOf)
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx,
+			`INSERT INTO `+schema+`.import_records (merchant_id, import_id, psp_id, kind, source_id, object_id, customer_id, state)
+			 VALUES ($1, $2, $3, 'subscription', 'cc-cap-1', $4, $5, 'awaiting_read')`,
+			mid.UUID(), impID, pspID, subID, custID)
+		require.NoError(t, err)
+		if err := q.UpsertPSPHistoryMark(ctx, gen.UpsertPSPHistoryMarkParams{
+			MerchantID: mid.UUID(), PspID: pspID, EventDomain: HistoryCursor, WatermarkAt: now.Add(-40 * 24 * time.Hour),
+		}); err != nil {
+			return err
+		}
+		return q.OpenImportedPSPEpisodes(ctx, gen.OpenImportedPSPEpisodesParams{
+			MerchantID: mid.UUID(), PspIds: []uuid.UUID{pspID}, AsOf: bookAsOf,
+		})
+	})
+	require.NoError(t, err)
+
+	prober := &seqProber{fn: func(_ int, subj ProbeSubject) (*RemoteSnapshot, error) {
+		return &RemoteSnapshot{
+			Provider:  ProviderCCBill,
+			FetchedAt: now,
+			Subscriptions: []RemoteSubscription{{
+				RailSubscriptionID: subj.RailSubscriptionID,
+				Status:             SubscriptionStatusCanceled,
+				RawStatus:          "0",
+				NextBillingAt:      &futureEnd,
+			}},
+		}, nil
+	}}
+	verifier := &Verifier{
+		DB: database,
+		Builder: MerchantFetcherBuilder{
+			DB:        database,
+			Merchants: svc,
+			Rails:     rails.NewRegistry(&strandedFutureCancelCCBillRail{prober: prober}),
+			Log:       logger,
+		},
+		Clock: clockwork.NewFakeClockAt(now),
+		Log:   logger,
+	}
+
+	// 1. Hot-window finish detects the stranded unread live sub, enqueues it into
+	// billing.psp_reads, wakes openrails.psp_reads, and keeps stale_since open until read.
+	require.NoError(t, database.RunInMerchantConn(mctx, func(ctx context.Context) error {
+		q := database.Gen(ctx)
+		prog, err := q.LiveProviderReadProgress(ctx, gen.LiveProviderReadProgressParams{MerchantID: mid.UUID(), PspIds: []uuid.UUID{pspID}})
+		require.NoError(t, err)
+		require.Equal(t, int64(1), prog[0].Waiting)
+		require.Equal(t, int64(0), prog[0].Queued)
+
+		require.NoError(t, verifier.finishHistoryStep(ctx, mid, pspID, ProviderCCBill, now, time.Second))
+
+		prog, err = q.LiveProviderReadProgress(ctx, gen.LiveProviderReadProgressParams{MerchantID: mid.UUID(), PspIds: []uuid.UUID{pspID}})
+		require.NoError(t, err)
+		require.Equal(t, int64(1), prog[0].Queued, "stranded unread live subscription must be auto-enqueued into billing.psp_reads")
+
+		_, rows, err := PSPFreshness(ctx, q, mid.UUID(), &pspID, now)
+		require.NoError(t, err)
+		require.NotNil(t, rows[0].StaleSince, "stale_since must stay open until the auto-enqueued live sub is read")
+		return nil
+	}))
+	var readJobs int
+	require.NoError(t, database.DataPool().QueryRow(ctx, `SELECT count(*) FROM `+schema+`.river_job WHERE kind = $1`, jobargs.KindPSPReads).Scan(&readJobs))
+	require.Equal(t, 1, readJobs, "auto-enqueue must wake openrails.psp_reads")
+
+	// 2. ReadQueued reads the auto-enqueued subscription, setting provider_read_at and settling import_records.
+	wait, err := verifier.ReadQueued(ctx, mid, pspID)
+	require.NoError(t, err)
+	require.Nil(t, wait)
+
+	// 3. Next hot-window check sees HasUnreadLiveSubscriptions=false, clears stale_since, and PSPFreshness becomes Current=true.
+	require.NoError(t, database.RunInMerchantConn(mctx, func(ctx context.Context) error {
+		q := database.Gen(ctx)
+		unread, err := q.HasUnreadLiveSubscriptions(ctx, gen.HasUnreadLiveSubscriptionsParams{MerchantID: mid.UUID(), PspID: pspID})
+		require.NoError(t, err)
+		require.False(t, unread)
+
+		require.NoError(t, verifier.finishHistoryStep(ctx, mid, pspID, ProviderCCBill, now, time.Second))
+
+		prog, err := q.LiveProviderReadProgress(ctx, gen.LiveProviderReadProgressParams{MerchantID: mid.UUID(), PspIds: []uuid.UUID{pspID}})
+		require.NoError(t, err)
+		require.Equal(t, int64(0), prog[0].Waiting)
+		require.Equal(t, int64(0), prog[0].Queued)
+
+		fresh, rows, err := PSPFreshness(ctx, q, mid.UUID(), &pspID, now)
+		require.NoError(t, err)
+		require.True(t, fresh[pspID].Current, "PSPFreshness must report Current=true once stranded future-cancel sub is read and hot-window catch-up completes")
+		require.Nil(t, rows[0].StaleSince)
+		require.NotNil(t, rows[0].CaughtUpAt)
+		return nil
+	}))
+}

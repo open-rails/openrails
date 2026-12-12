@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -138,4 +139,41 @@ func TestNeedsUnprojectedMRRLogClassification(t *testing.T) {
 	if !canUseProjection(mixed) || !needsUnprojectedMRRLog(mixed) {
 		t.Errorf("mixed plan: canUseProjection=%v needsUnprojectedMRRLog=%v, want true/true", canUseProjection(mixed), needsUnprojectedMRRLog(mixed))
 	}
+}
+
+func TestRankPageCurrenciesWarmCacheDecimalAndMultiScale(t *testing.T) {
+	ctx := t.Context()
+	now := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+
+	svc := &Service{}
+	svc.Cache(nil, func() time.Time { return now }, nil, nil)
+
+	live := &Result{
+		Columns: []Column{{Name: "currency"}, {Name: "cash"}, {Name: "mrr"}},
+		Rows: [][]any{
+			{"EUR", MoneyCell{Amount: 50_000_000_000, Scale: 6}, MoneyCell{Amount: 0, Scale: 6}},
+			{"JPY", MoneyCell{Amount: 600_000_000, Scale: 4}, MoneyCell{Amount: 0, Scale: 4}},
+			{"GBP", MoneyCell{Amount: 72_892_000_000, Scale: 6}, MoneyCell{Amount: 0, Scale: 6}},
+			{"USD", MoneyCell{Amount: 73_080_600_000, Scale: 6}, MoneyCell{Amount: 0, Scale: 6}},
+			{"CAD", nil, MoneyCell{Amount: 1_000_000, Scale: 6}},
+		},
+	}
+
+	wantOrder := []string{"USD", "GBP", "JPY", "EUR", "CAD"}
+	gotLive, err := rankPageCurrencies(live)
+	require.NoError(t, err)
+	require.Equal(t, wantOrder, gotLive)
+
+	svc.cache.putTTL(ctx, "page-activity-key", live, CacheTTL)
+	cached, ok := svc.cache.getTTL(ctx, "page-activity-key", CacheTTL)
+	require.True(t, ok)
+	require.Equal(t, "73080.6", cached.Rows[3][1])
+	require.Equal(t, "72892", cached.Rows[2][1])
+
+	gotCached, err := rankPageCurrencies(cached)
+	require.NoError(t, err)
+	require.Equal(t, wantOrder, gotCached, "warm-cache decimal and whole-dollar strings must sort identically to live MoneyCell values")
+
+	_, err = cellMajorAmount("not-a-decimal", "USD")
+	require.Error(t, err)
 }

@@ -98,6 +98,7 @@ func (c *claimWorld) post(t *testing.T, book billing.DeclaredBilling) *billing.B
 // stored is what OpenRails records of the member's subscription.
 type stored struct {
 	Status, CancelType, SyncStatus            string
+	CancelAtPeriodEnd                         bool
 	SubStatus                                 *string
 	Started, Ended, Canceled, PeriodEnd, Read *time.Time
 	RowVersion                                int64
@@ -109,7 +110,7 @@ func (c *claimWorld) stored(t *testing.T, m claimed) stored {
 	var s stored
 	var cancelType *string
 	require.NoError(t, c.a.pool.QueryRow(t.Context(), `
-		SELECT s.status, s.sub_status,
+		SELECT s.status, s.cancel_at_period_end, s.sub_status,
 			CASE
 				WHEN pr.subscription_id IS NOT NULL AND pr.last_read_at IS NOT NULL AND pr.last_error IS NULL THEN 'unconfirmed'
 				WHEN pr.subscription_id IS NOT NULL OR (s.status <> 'ended' AND s.collection_policy <> 'engine' AND s.provider_read_at IS NULL AND s.current_period_ends_at IS NULL) THEN 'unverified'
@@ -120,7 +121,7 @@ func (c *claimWorld) stored(t *testing.T, m claimed) stored {
 		LEFT JOIN `+pgx.Identifier{c.a.schema, "psp_reads"}.Sanitize()+` pr
 		  ON pr.merchant_id = s.merchant_id AND pr.subscription_id = s.id AND 'unverified' = ANY(pr.reasons)
 		WHERE s.merchant_id = $1 AND s.rail_subscription_id = $2`,
-		c.a.alpha.MerchantID().UUID(), m.schedule).Scan(&s.Status, &s.SubStatus, &s.SyncStatus, &cancelType, &s.Started, &s.Ended, &s.Canceled, &s.PeriodEnd, &s.Read, &s.RowVersion, &s.UpdatedAt))
+		c.a.alpha.MerchantID().UUID(), m.schedule).Scan(&s.Status, &s.CancelAtPeriodEnd, &s.SubStatus, &s.SyncStatus, &cancelType, &s.Started, &s.Ended, &s.Canceled, &s.PeriodEnd, &s.Read, &s.RowVersion, &s.UpdatedAt))
 	if cancelType != nil {
 		s.CancelType = *cancelType
 	}
@@ -1129,9 +1130,11 @@ func TestImportBook(t *testing.T) {
 		res := c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{c.subscription(ann, "sub-ann", &billing.DeclaredEnd{At: end, CanceledAt: &decided, CancelType: billing.CancelTypeUser})}})
 		require.Equal(t, []string{"sub-ann"}, res.Imported, "a first book can state a future end: %v", res.Reasons)
 		s := c.stored(t, ann)
-		require.Equal(t, "ended", s.Status, "the first book records the cancel")
-		require.NotNil(t, s.Ended, "the first book dates the end")
-		require.True(t, end.Equal(*s.Ended), "the future end stands: got %s, want %s", *s.Ended, end)
+		require.Equal(t, "active", s.Status, "the first book records a future cancel as active with cancel_at_period_end")
+		require.True(t, s.CancelAtPeriodEnd, "the first book schedules cancel_at_period_end")
+		require.Nil(t, s.Ended, "a future cancel leaves ended_at unset until period end")
+		require.NotNil(t, s.PeriodEnd, "the first book dates the scheduled end")
+		require.True(t, end.Equal(*s.PeriodEnd), "the future end stands: got %s, want %s", *s.PeriodEnd, end)
 		require.True(t, entitled(t, c.a.alpha, ann.customer, "nmi:member"), "the future end keeps access now")
 		c.accessUntil(t, ann, end)
 		end = c.now.Add(5 * claimDay)
@@ -1149,9 +1152,11 @@ func TestImportBook(t *testing.T) {
 		res = c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{c.subscription(bea, "sub-bea", &billing.DeclaredEnd{At: end, CancelType: billing.CancelTypeUser})}})
 		require.Equal(t, []string{"sub-bea"}, res.Updated, "the later book ends the unread row: %v", res.Reasons)
 		s = c.stored(t, bea)
-		require.Equal(t, "ended", s.Status, "the later book records the cancel")
-		require.NotNil(t, s.Ended, "the later book dates the end")
-		require.True(t, end.Equal(*s.Ended), "the later book's end stands: got %s, want %s", *s.Ended, end)
+		require.Equal(t, "active", s.Status, "the later book records a future cancel as active with cancel_at_period_end")
+		require.True(t, s.CancelAtPeriodEnd, "the later book schedules cancel_at_period_end")
+		require.Nil(t, s.Ended, "a future cancel leaves ended_at unset until period end")
+		require.NotNil(t, s.PeriodEnd, "the later book dates the scheduled end")
+		require.True(t, end.Equal(*s.PeriodEnd), "the later book's end stands: got %s, want %s", *s.PeriodEnd, end)
 		require.True(t, entitled(t, c.a.alpha, bea.customer, "nmi:member"), "ending an unread row in the future keeps access now")
 		c.accessUntil(t, bea, end)
 		fleet := quietFleet(t, c.a.world)

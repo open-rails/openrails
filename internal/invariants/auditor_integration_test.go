@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/google/uuid"
@@ -24,10 +26,13 @@ import (
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/holds"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/migrate"
+	postgresmigrations "github.com/open-rails/openrails/internal/migrate/postgres"
+	"github.com/open-rails/openrails/internal/sqlschema"
 )
 
 type testFixture struct {
@@ -285,6 +290,27 @@ func TestAuditorAllEightInvariants(t *testing.T) {
 			VALUES ($1, $2, $3, $4, $5, 'subscription', 'open', 'requires_payment_method', 'charge_automatically', 'engine', 'renewal', 'USD', 10000000, 10000000, $6, $7, $8, $7, $7, 1, 0)`,
 			uuid.New(), f.mid, f.custID, subID, f.pspTest, f.nextInvNumber(), cycleEnd, cycleEnd.Add(30*24*time.Hour))
 		require.Equal(t, int64(0), f.resultsByName(f.now)[CheckDeclinedActiveSubscription].ViolationCount)
+
+		// A paused NMI provider schedule with an in-cycle declined rebill must NOT trip the invariant.
+		pausedCust := f.newCustomer("cust-paused-nmi")
+		pausedSub := uuid.New()
+		f.exec(`INSERT INTO `+f.schema+`.subscriptions (id, merchant_id, customer_id, product_id, price_id, psp_id, rail, rail_subscription_id, status, collection_policy, card_subscription, started_at, current_period_starts_at, current_period_ends_at)
+			VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi-paused-1', 'active', 'nmi_schedule', true, $7, $7, $8)`,
+			pausedSub, f.mid, pausedCust, f.prodID, f.priceID, f.pspTest, cycleStart, cycleEnd)
+		f.exec(`INSERT INTO `+f.schema+`.provider_schedules (merchant_id, psp_id, rail, rail_subscription_id, status, observed_at, observation_source)
+			VALUES ($1, $2, 'nmi', 'nmi-paused-1', 'paused', $3, 'roster')`,
+			f.mid, f.pspTest, f.now)
+		f.exec(`INSERT INTO `+f.schema+`.payment_attempts (id, merchant_id, customer_id, psp_id, rail, kind, owner, card_entry, source, observed_via, outcome, decline_cause, reason, action, amount, currency, attempted_at, subscription_id, renewal_due_at, step)
+			VALUES ($1, $2, $3, $4, 'nmi', 'rebill', 'nmi_schedule', 'saved', 'provider_schedule', 'pull', 'declined', 'issuer', 'insufficient_funds', 'retry', 10000000, 'USD', $5, $6, $7, '')`,
+			uuid.New(), f.mid, pausedCust, f.pspTest, f.now.Add(-1*time.Hour), pausedSub, cycleEnd)
+		require.Equal(t, int64(0), f.resultsByName(f.now)[CheckDeclinedActiveSubscription].ViolationCount, "paused provider schedule must be excluded")
+
+		// Unpausing the schedule makes the violation surface immediately.
+		f.exec(`UPDATE `+f.schema+`.provider_schedules SET status = 'active' WHERE merchant_id = $1 AND psp_id = $2 AND rail_subscription_id = 'nmi-paused-1'`,
+			f.mid, f.pspTest)
+		r = f.resultsByName(f.now)[CheckDeclinedActiveSubscription]
+		require.Equal(t, int64(1), r.ViolationCount)
+		require.Equal(t, []string{pausedSub.String()}, r.SampleIDs)
 	})
 
 	t.Run("5_ended_missing_ended_at", func(t *testing.T) {
@@ -524,4 +550,205 @@ func TestAuditAllSkipsDeletedMerchants(t *testing.T) {
 	require.Len(t, reports, 1)
 	require.Equal(t, f.mid, reports[0].MerchantID)
 	require.Len(t, reports[0].Results, 8)
+}
+
+func TestMigration0013RepairPrePass6AccessAndDeclineReasons(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("OPENRAILS_CRITICAL_DSN"))
+	if dsn == "" {
+		t.Skip("OPENRAILS_CRITICAL_DSN is not set")
+	}
+	ctx := t.Context()
+	rawPool, err := pgxpool.New(ctx, dsn)
+	require.NoError(t, err)
+	t.Cleanup(rawPool.Close)
+
+	schema := "mig0013_test_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	// Build a pre-0013 migration chain (0001..0012).
+	pre0013 := fstest.MapFS{}
+	entries, err := fs.ReadDir(postgresmigrations.FS, ".")
+	require.NoError(t, err)
+	for _, e := range entries {
+		if e.IsDir() || strings.HasPrefix(e.Name(), "0013_") {
+			continue
+		}
+		b, rerr := fs.ReadFile(postgresmigrations.FS, e.Name())
+		require.NoError(t, rerr)
+		pre0013[e.Name()] = &fstest.MapFile{Data: b}
+	}
+	require.NoError(t, migrate.Apply(ctx, rawPool, migrate.Options{Schema: schema, Chain: pre0013, Logger: logger}))
+	t.Cleanup(func() {
+		_, _ = rawPool.Exec(context.Background(), fmt.Sprintf("DROP SCHEMA IF EXISTS %s CASCADE", pgx.Identifier{schema}.Sanitize()))
+	})
+
+	database, err := db.NewWithPGXPool(logger, rawPool, schema)
+	require.NoError(t, err)
+
+	now := time.Date(2026, time.December, 12, 12, 0, 0, 0, time.UTC)
+	mid := uuid.New()
+	pspNMI := uuid.New()
+	pspCCBill := uuid.New()
+	prodID := uuid.New()
+	priceID := uuid.New()
+	custID := uuid.New()
+
+	exec := func(query string, args ...any) {
+		t.Helper()
+		_, err := rawPool.Exec(ctx, query, args...)
+		require.NoError(t, err)
+	}
+
+	exec(`INSERT INTO `+schema+`.merchants (id, slug, status, writes, destructive_armed) VALUES ($1, $2, 'active', 'full', false)`,
+		mid, "mig0013-"+mid.String()[:8])
+	exec(`INSERT INTO `+schema+`.psps (id, merchant_id, key, rail, environment, account_id) VALUES ($1, $2, 'mobius', 'nmi', 'live', 'acct-nmi')`,
+		pspNMI, mid)
+	exec(`INSERT INTO `+schema+`.psps (id, merchant_id, key, rail, environment, account_id) VALUES ($1, $2, 'ccbill', 'ccbill', 'live', '900001')`,
+		pspCCBill, mid)
+	exec(`INSERT INTO `+schema+`.products (id, merchant_id, key, display_name, tier_rank, archived) VALUES ($1, $2, 'pro', 'Pro', 1, false)`,
+		prodID, mid)
+	exec(`INSERT INTO `+schema+`.prices (id, merchant_id, product_id, key, public_id, kind, amount, currency, billing_interval_months, archived, revision, edits)
+		VALUES ($1, $2, $3, 'monthly', 'pro:monthly', 'fixed', 19990000, 'USD', 1, false, 1, 0)`,
+		priceID, mid, prodID)
+	exec(`INSERT INTO `+schema+`.customers (id, merchant_id, key) VALUES ($1, $2, 'cust-1')`, custID, mid)
+
+	// 1. Two ended subscriptions with live unrevoked subscription product_access:
+	//    (a) straddling ended_at (starts_at < ended_at < ends_at) -> clamped to ended_at
+	//    (b) starting at/after ended_at (ended_at <= starts_at < ends_at) -> revoked at ended_at
+	endedAt := now.Add(-24 * time.Hour)
+	subStraddle, paStraddle := uuid.New(), uuid.New()
+	exec(`INSERT INTO `+schema+`.subscriptions (id, merchant_id, customer_id, product_id, price_id, psp_id, rail, status, sub_status, collection_policy, card_subscription, started_at, canceled_at, cancel_type, ended_at)
+		VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'ended', 'user_cancel', 'nmi_schedule', true, $7, $8, 'user', $8)`,
+		subStraddle, mid, custID, prodID, priceID, pspNMI, endedAt.Add(-20*24*time.Hour), endedAt)
+	exec(`INSERT INTO `+schema+`.product_access (id, merchant_id, customer_id, product_id, source_type, source_id, starts_at, ends_at, granted_ends_at)
+		VALUES ($1, $2, $3, $4, 'subscription', $5, $6, $7, $7)`,
+		paStraddle, mid, custID, prodID, subStraddle.String(), endedAt.Add(-20*24*time.Hour), now.Add(10*24*time.Hour))
+
+	subPostStart, paPostStart := uuid.New(), uuid.New()
+	exec(`INSERT INTO `+schema+`.subscriptions (id, merchant_id, customer_id, product_id, price_id, psp_id, rail, status, sub_status, collection_policy, card_subscription, started_at, canceled_at, cancel_type, ended_at)
+		VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'ended', 'user_cancel', 'nmi_schedule', true, $7, $8, 'user', $8)`,
+		subPostStart, mid, custID, prodID, priceID, pspNMI, endedAt.Add(-20*24*time.Hour), endedAt)
+	exec(`INSERT INTO `+schema+`.product_access (id, merchant_id, customer_id, product_id, source_type, source_id, starts_at, ends_at, granted_ends_at)
+		VALUES ($1, $2, $3, $4, 'subscription', $5, $6, $7, $7)`,
+		paPostStart, mid, custID, prodID, subPostStart.String(), endedAt.Add(time.Hour), now.Add(10*24*time.Hour))
+
+	// Confirm CheckEndedSubLiveAccess reports 2 violations BEFORE migration 0013.
+	beforeResults, err := NewAuditor(database).AuditMerchant(ctx, mid, now)
+	require.NoError(t, err)
+	for _, r := range beforeResults {
+		if r.Name == CheckEndedSubLiveAccess {
+			require.Equal(t, int64(2), r.ViolationCount)
+		}
+	}
+
+	// 2. Corrupted 1-day CCBill active subscription with a paid renewal invoice extending past it.
+	subCCBill := uuid.New()
+	shortStart := now.Add(-10 * 24 * time.Hour)
+	shortEnd := shortStart.Add(24 * time.Hour)
+	renStart := shortEnd
+	renEnd := renStart.Add(30 * 24 * time.Hour)
+	exec(`INSERT INTO `+schema+`.subscriptions (id, merchant_id, customer_id, product_id, price_id, psp_id, rail, status, collection_policy, card_subscription, started_at, current_period_starts_at, current_period_ends_at)
+		VALUES ($1, $2, $3, $4, $5, $6, 'ccbill', 'active', 'provider', true, $7, $7, $8)`,
+		subCCBill, mid, custID, prodID, priceID, pspCCBill, shortStart, shortEnd)
+	exec(`INSERT INTO `+schema+`.invoices (id, merchant_id, customer_id, subscription_id, psp_id, origin, status, payment_status, collection_method, collection_owner, subscription_bill_kind, currency, subtotal, total, number, period_starts_at, period_ends_at, due_at, finalized_at, completed_at)
+		VALUES ($1, $2, $3, $4, $5, 'subscription', 'paid', 'succeeded', 'charge_automatically', 'provider', 'renewal', 'USD', 19990000, 19990000, 1, $6, $7, $6, $6, $6)`,
+		uuid.New(), mid, custID, subCCBill, pspCCBill, renStart, renEnd)
+
+	// 3. Pre-Pass-6 misclassified NMI incorrect_cvc attempts + control rows that must remain unchanged.
+	type attemptCase struct {
+		id         uuid.UUID
+		code       string
+		adv        string
+		expectKeep bool
+	}
+	cases := []attemptCase{
+		{id: uuid.New(), code: "202"},
+		{id: uuid.New(), code: "202", adv: "03"},
+		{id: uuid.New(), code: "204"},
+		{id: uuid.New(), code: "221"},
+		{id: uuid.New(), code: "222"},
+		{id: uuid.New(), code: "223"},
+		{id: uuid.New(), code: "240"},
+		{id: uuid.New(), code: "261"},
+		{id: uuid.New(), code: "400"},
+		{id: uuid.New(), code: "410"},
+		{id: uuid.New(), code: "440"},
+		{id: uuid.New(), code: "441"},
+		{id: uuid.New(), code: "225", expectKeep: true},
+		{id: uuid.New(), code: "200", expectKeep: true},
+		{id: uuid.New(), code: "201", expectKeep: true},
+		{id: uuid.New(), code: "220", expectKeep: true},
+		{id: uuid.New(), code: "299", expectKeep: true},
+	}
+	for i, tc := range cases {
+		var netAdv *string
+		if tc.adv != "" {
+			v := tc.adv
+			netAdv = &v
+		}
+		exec(`INSERT INTO `+schema+`.payment_attempts (
+			id, merchant_id, customer_id, psp_id, rail, kind, owner, card_entry, source, observed_via,
+			outcome, decline_cause, reason, action, response_code, cvv_result, network_advice_code, amount, currency, attempted_at, step
+		) VALUES ($1, $2, $3, $4, 'nmi', 'initial', 'engine', 'new', 'openrails', 'response',
+			'declined', 'customer', 'incorrect_cvc', 'fix_payment_method', $5, 'N', $6, 19990000, 'USD', $7, '')`,
+			tc.id, mid, custID, pspNMI, tc.code, netAdv, now.Add(-time.Duration(i+1)*time.Hour))
+	}
+
+	// Apply full chain (runs migration 0013).
+	require.NoError(t, migrate.Apply(ctx, rawPool, migrate.Options{Schema: schema, Logger: logger}))
+
+	// Verify 1: CheckEndedSubLiveAccess is now 0, straddle clamped, post-start revoked.
+	afterResults, err := NewAuditor(database).AuditMerchant(ctx, mid, now)
+	require.NoError(t, err)
+	for _, r := range afterResults {
+		if r.Name == CheckEndedSubLiveAccess {
+			require.Equal(t, int64(0), r.ViolationCount)
+		}
+	}
+	var gotEnd time.Time
+	var gotRevoked *time.Time
+	var gotReason *string
+	require.NoError(t, rawPool.QueryRow(ctx, `SELECT ends_at, revoked_at, revoke_reason FROM `+schema+`.product_access WHERE merchant_id = $1 AND id = $2`, mid, paStraddle).Scan(&gotEnd, &gotRevoked, &gotReason))
+	require.True(t, gotEnd.Equal(endedAt), "straddling access must be clamped to ended_at")
+	require.Nil(t, gotRevoked)
+
+	require.NoError(t, rawPool.QueryRow(ctx, `SELECT ends_at, revoked_at, revoke_reason FROM `+schema+`.product_access WHERE merchant_id = $1 AND id = $2`, mid, paPostStart).Scan(&gotEnd, &gotRevoked, &gotReason))
+	require.NotNil(t, gotRevoked)
+	require.True(t, gotRevoked.Equal(endedAt))
+	require.NotNil(t, gotReason)
+	require.Equal(t, "subscription_ended", *gotReason)
+
+	// Verify 2: Corrupted CCBill 1-day period advanced to paid renewal invoice window.
+	var gotStart, gotPeriodEnd time.Time
+	require.NoError(t, rawPool.QueryRow(ctx, `SELECT current_period_starts_at, current_period_ends_at FROM `+schema+`.subscriptions WHERE merchant_id = $1 AND id = $2`, mid, subCCBill).Scan(&gotStart, &gotPeriodEnd))
+	require.True(t, gotStart.Equal(renStart))
+	require.True(t, gotPeriodEnd.Equal(renEnd))
+
+	// Verify 3: Every payment_attempt matches decline.ClassifyEvidence 100%.
+	for _, tc := range cases {
+		var reason, cause, action, outcome string
+		require.NoError(t, rawPool.QueryRow(ctx,
+			`SELECT reason, decline_cause, action, outcome FROM `+schema+`.payment_attempts WHERE merchant_id = $1 AND id = $2`,
+			mid, tc.id).Scan(&reason, &cause, &action, &outcome))
+		want := decline.ClassifyEvidence(decline.Evidence{
+			Rail:          "nmi",
+			Code:          tc.code,
+			CVV:           "N",
+			NetworkAdvice: tc.adv,
+		})
+		if tc.expectKeep {
+			require.Equal(t, "incorrect_cvc", reason, "code %s must stay incorrect_cvc", tc.code)
+		}
+		require.Equal(t, string(want.Reason), reason, "code %s reason mismatch", tc.code)
+		require.Equal(t, string(want.Cause), cause, "code %s cause mismatch", tc.code)
+		require.Equal(t, string(want.Action), action, "code %s action mismatch", tc.code)
+		require.Equal(t, string(want.Outcome()), outcome, "code %s outcome mismatch", tc.code)
+	}
+
+	// Verify idempotency: executing 0013 SQL a second time succeeds cleanly with no errors or drift.
+	raw0013, err := fs.ReadFile(postgresmigrations.FS, "0013_repair_pre_pass6_access_and_decline_reasons.up.sql")
+	require.NoError(t, err)
+	rewritten, err := sqlschema.Rewrite(string(raw0013), schema)
+	require.NoError(t, err)
+	exec(rewritten)
 }

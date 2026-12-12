@@ -39,12 +39,14 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::u
   AND (price_id IS NULL OR started_at IS NULL OR provider_read_at IS NULL OR rail_subscription_key = ANY(sqlc.arg(signed)::text[]) OR status = 'ended' AND cancel_type = 'unknown');
 
 -- name: ListCCBillEndedBookSubs :many
--- The PSP's ended CCBill subscriptions among keys (billing.rail_subscription_key)
--- with an ended_at that DataLink expiry/rebill evidence may shorten to paid-through.
+-- The PSP's canceled CCBill subscriptions among keys (billing.rail_subscription_key)
+-- with an ended_at or scheduled cancel_at_period_end boundary that DataLink
+-- expiry/rebill evidence may shorten to paid-through.
 SELECT s.id, s.rail_subscription_key FROM billing.subscriptions s
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.psp_id = sqlc.arg(psp_id)::uuid AND s.rail = 'ccbill'
   AND s.rail_subscription_key = ANY(sqlc.arg(keys)::text[]) AND s.deleted_at IS NULL
-  AND s.status = 'ended' AND s.ended_at IS NOT NULL;
+  AND ((s.status = 'ended' AND s.ended_at IS NOT NULL)
+       OR (s.status = 'active' AND s.cancel_at_period_end AND s.current_period_ends_at IS NOT NULL));
 
 -- name: CCBillHistoryFloor :one
 -- The earliest known start among the PSP's subscriptions still waiting for

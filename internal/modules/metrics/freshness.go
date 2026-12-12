@@ -587,6 +587,42 @@ func (k *known) knownThrough(plan *Plan) *time.Time {
 	return nil
 }
 
+// hasUndatedHeld reports whether any freshness mode affecting plan is held by
+// an unread PSP (known through no instant yet). Results computed while an
+// affecting PSP is unread must not be written to the result cache, or stale
+// pre-sync zeros would be served after that PSP catches up.
+func (k *known) hasUndatedHeld(plan *Plan) bool {
+	if k == nil || len(k.held) == 0 {
+		return false
+	}
+	cols := plan.splitPSPColumns(0)
+	var modes []throughMode
+	if len(cols.provider) > 0 {
+		modes = append(modes, throughProvider)
+	}
+	if len(cols.liveMoney) > 0 {
+		modes = append(modes, throughLiveMoney)
+	}
+	if len(cols.liveRisk) > 0 {
+		modes = append(modes, throughLiveRisk)
+	}
+	if len(cols.bookCohort) > 0 {
+		modes = append(modes, throughBookCohort)
+	}
+	if len(cols.bookMRR) > 0 {
+		modes = append(modes, throughBookMRR)
+	}
+	if len(modes) == 0 && plan.hasMemberMeasure() {
+		modes = append(modes, throughMembers)
+	}
+	for _, mode := range modes {
+		if at, held := k.throughFor(plan.admits, mode); held && at == nil {
+			return true
+		}
+	}
+	return false
+}
+
 type pspColumns struct {
 	provider   []int
 	liveMoney  []int

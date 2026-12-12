@@ -581,11 +581,14 @@ func TestCCBillRecovery(t *testing.T) {
 		require.Equal(t, prices["option-1495"].String(), *sub.price, "the recurring 14.95 every 30 days, not the first charge's 19.95")
 		require.Zero(t, recoveryCount(t, w, "incident_items", "type = 'import.review' AND cleared_at IS NULL AND key = $2",
 			"subscription:"+sub.id.String()), "no operator is asked to pick its price")
-		// The first charge is no term of the price: DataLink's signup names
-		// no transaction, so nothing records it as a payment either.
+		// DataLink's signup records the actual $19.95 initial cash collected
+		// under a deterministic synthetic key without changing the recurring
+		// price assignment ($14.95 every 30 days).
 		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), w.alpha, "ListPayments", billing.PaymentListParams{CustomerID: customer})
 		require.NoError(t, err)
-		require.Empty(t, payments.Items)
+		require.Len(t, payments.Items, 1)
+		require.Equal(t, decUSD(19_950_000), payments.Items[0].Amount)
+		require.Equal(t, billing.PaymentSucceeded, payments.Items[0].Status)
 		require.Empty(t, dataLink.Mutations(), "nothing is written to CCBill")
 		require.Empty(t, dataLink.Unexpected())
 	})

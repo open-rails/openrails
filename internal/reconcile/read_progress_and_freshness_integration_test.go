@@ -681,8 +681,10 @@ func TestPSPFreshnessMarksUnreadAwaitingReadImportsCatchingUp(t *testing.T) {
 	pspID := uuid.New()
 	impID := uuid.New()
 	subID := uuid.New()
+	subEndedID := uuid.New()
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	lastPull := now.Add(-30 * time.Minute)
+	endedAt := now.Add(-30 * 24 * time.Hour)
 
 	_, err := database.DataPool().Exec(ctx, `INSERT INTO billing.merchants (id, slug, status) VALUES ($1, $2, 'active')`, mid.UUID(), "unread-"+uuid.NewString()[:8])
 	require.NoError(t, err)
@@ -704,6 +706,11 @@ func TestPSPFreshnessMarksUnreadAwaitingReadImportsCatchingUp(t *testing.T) {
 			mid.UUID(), subID, prodID, custID, pspID)
 		require.NoError(t, err)
 		_, err = tx.Exec(ctx,
+			`INSERT INTO `+schema+`.subscriptions (merchant_id, id, product_id, status, sub_status, cancel_type, started_at, ended_at, rail, collection_policy, card_subscription, rail_subscription_id, customer_id, psp_id)
+			 VALUES ($1, $2, $3, 'ended', 'user_cancel', 'user', $6, $7, 'ccbill', 'provider', false, 'cc-sub-ended', $4, $5)`,
+			mid.UUID(), subEndedID, prodID, custID, pspID, endedAt.Add(-30*24*time.Hour), endedAt)
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx,
 			`INSERT INTO `+schema+`.psp_sync_state (merchant_id, psp_id, last_pull_at) VALUES ($1, $2, $3)`,
 			mid.UUID(), pspID, lastPull)
 		require.NoError(t, err)
@@ -714,8 +721,9 @@ func TestPSPFreshnessMarksUnreadAwaitingReadImportsCatchingUp(t *testing.T) {
 		require.NoError(t, err)
 		_, err = tx.Exec(ctx,
 			`INSERT INTO `+schema+`.import_records (merchant_id, import_id, psp_id, kind, source_id, object_id, customer_id, state)
-			 VALUES ($1, $2, $3, 'subscription', 'cc-sub-1', $4, $5, 'awaiting_read')`,
-			mid.UUID(), impID, pspID, subID, custID)
+			 VALUES ($1, $2, $3, 'subscription', 'cc-sub-1', $4, $5, 'awaiting_read'),
+			        ($1, $2, $3, 'subscription', 'cc-sub-ended', $6, $5, 'awaiting_read')`,
+			mid.UUID(), impID, pspID, subID, custID, subEndedID)
 		require.NoError(t, err)
 		return nil
 	})
@@ -725,7 +733,7 @@ func TestPSPFreshnessMarksUnreadAwaitingReadImportsCatchingUp(t *testing.T) {
 		fresh, _, err := PSPFreshness(ctx, database.Gen(ctx), mid.UUID(), &pspID, now)
 		require.NoError(t, err)
 		f := fresh[pspID]
-		require.False(t, f.Current, "PSP with awaiting_read import records must not report Current=true")
+		require.False(t, f.Current, "PSP with live awaiting_read import records must not report Current=true")
 		require.Equal(t, billing.PSPCatchingUp, f.Cause)
 		require.Equal(t, billing.PSPSeverityInfo, f.Severity)
 		require.Equal(t, billing.KnownThroughRead, f.Source)
@@ -735,16 +743,17 @@ func TestPSPFreshnessMarksUnreadAwaitingReadImportsCatchingUp(t *testing.T) {
 	})
 	require.NoError(t, err)
 
+	// Mark ONLY the live subscription read; leave the historical ended row in awaiting_read.
 	_, err = database.DataPool().Exec(ctx,
-		`UPDATE `+schema+`.import_records SET state = 'read', updated_at = $2 WHERE merchant_id = $1 AND import_id = $3`,
-		mid.UUID(), now, impID)
+		`UPDATE `+schema+`.import_records SET state = 'read', updated_at = $2 WHERE merchant_id = $1 AND import_id = $3 AND object_id = $4`,
+		mid.UUID(), now, impID, subID)
 	require.NoError(t, err)
 
 	err = database.RunInMerchantConn(mctx, func(ctx context.Context) error {
 		fresh, _, err := PSPFreshness(ctx, database.Gen(ctx), mid.UUID(), &pspID, now)
 		require.NoError(t, err)
 		f := fresh[pspID]
-		require.True(t, f.Current, "PSP must become Current=true once all awaiting_read import records settle")
+		require.True(t, f.Current, "PSP must become Current=true once live awaiting_read import records settle, even when historical ended rows remain awaiting_read")
 		require.Empty(t, f.Cause)
 		require.Equal(t, billing.KnownThroughNow, f.Source)
 		return nil

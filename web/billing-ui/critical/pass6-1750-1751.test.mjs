@@ -320,6 +320,76 @@ describe("Pass-6 #1750 & #1751 billing-ui fixes", () => {
     assert.equal(incomplete.length, 1)
     assert.equal(incomplete[0].key, "ccbill")
     assert.equal(incomplete[0].hasAwaitingMRR, true)
+    assert.equal(incomplete[0].paymentsUnknown, false)
+
+    // When PAYMENTS_BY_PSP returns null for a syncing PSP (already landing real
+    // payments), the banner reports syncing history instead of "0 recorded payments".
+    const syncingPayments = {
+      columns: [
+        { name: "psp", kind: "dimension" },
+        { name: "payments", kind: "measure", unit: "count" },
+      ],
+      rows: [
+        ["psp_mobius", 5000],
+        ["psp_ccbill", null],
+      ],
+    }
+    const incompleteSyncing = bannerMod.findIncompletePSPs(
+      connections,
+      syncingPayments
+    )
+    assert.equal(incompleteSyncing.length, 1)
+    assert.equal(incompleteSyncing[0].paymentsUnknown, true)
+
+    const bannerSyncingHtml = renderAdmin(
+      React.createElement(bannerMod.DataCompletenessBanner),
+      {
+        pathname: "/admin/billing",
+        seed: (qc, services) => {
+          qc.setQueryData(services.adminQueries.connections().queryKey, {
+            data: connections,
+          })
+          qc.setQueryData(
+            services.adminQueries.widgetMetrics({
+              measures: ["payments"],
+              by: ["psp"],
+              range: { last: "12m" },
+            }).queryKey,
+            syncingPayments
+          )
+        },
+      }
+    )
+    assert.ok(bannerSyncingHtml.includes("history is still syncing"))
+    assert.ok(
+      bannerSyncingHtml.includes(
+        "totals are partial until provider catch-up completes"
+      )
+    )
+    assert.equal(bannerSyncingHtml.includes("0 recorded payments"), false)
+    assert.equal(bannerSyncingHtml.includes("exclude this PSP"), false)
+
+    const bannerZeroHtml = renderAdmin(
+      React.createElement(bannerMod.DataCompletenessBanner),
+      {
+        pathname: "/admin/billing",
+        seed: (qc, services) => {
+          qc.setQueryData(services.adminQueries.connections().queryKey, {
+            data: connections,
+          })
+          qc.setQueryData(
+            services.adminQueries.widgetMetrics({
+              measures: ["payments"],
+              by: ["psp"],
+              range: { last: "12m" },
+            }).queryKey,
+            payments
+          )
+        },
+      }
+    )
+    assert.ok(bannerZeroHtml.includes("0 recorded payments"))
+    assert.equal(bannerZeroHtml.includes("exclude this PSP"), false)
 
     assert.equal(
       libMod.partialBoundLabel(["ccbill"], "partial_syncing"),
@@ -327,10 +397,14 @@ describe("Pass-6 #1750 & #1751 billing-ui fixes", () => {
     )
     assert.equal(
       libMod.partialBoundLabel(["ccbill"], "lower_bound"),
-      "Excludes ccbill"
+      "Partial · ccbill syncing"
+    )
+    assert.equal(
+      libMod.partialBoundLabel(["ccbill"], "partial"),
+      "Partial · ccbill syncing"
     )
 
-    // Monthly revenue report renders completeness warning when an undated PSP exists.
+    // Monthly revenue report renders partial-syncing warning when an undated PSP exists.
     const html = renderAdmin(React.createElement(reportsMod.ReportsPage), {
       pathname: "/admin/billing/reports",
       search: "",
@@ -371,7 +445,11 @@ describe("Pass-6 #1750 & #1751 billing-ui fixes", () => {
       },
     })
     assert.ok(html.includes('data-testid="revenue-completeness-warning"'))
-    assert.ok(html.includes("Excludes ccbill"))
+    assert.ok(html.includes("Partial · ccbill syncing"))
+    assert.ok(
+      html.includes("Recognized and deferred revenue are partial while")
+    )
+    assert.equal(html.includes("Excludes ccbill"), false)
   })
 
   it("routes Payments All/Succeeded to /v1/payments while keeping Failed and Health deep-links on attempts", () => {
@@ -443,6 +521,65 @@ describe("Pass-6 #1750 & #1751 billing-ui fixes", () => {
       }),
       "Attempt 1 of 6 · Paused (read-only mode)"
     )
+
+    const skipped = dunningPageMod.dunningSkippedSummary({
+      recoverable: {
+        count: 421,
+        mrr: [{ currency: "USD", amount: "8420" }],
+      },
+      auto_retrying: {
+        count: 327,
+        mrr: [{ currency: "USD", amount: "6540" }],
+      },
+      resumed_backlog: {
+        count: 327,
+        mrr: [{ currency: "USD", amount: "6540" }],
+      },
+      waiting_on_new_card: {
+        count: 43,
+        mrr: [{ currency: "USD", amount: "860" }],
+      },
+      non_recoverable_30d: { count: 0, mrr: [] },
+      aging: [],
+    })
+    assert.equal(skipped.count, 51)
+    assert.deepEqual(skipped.mrr, [{ currency: "USD", amount: "1020" }])
+
+    const dunningHtml = renderAdmin(
+      React.createElement(dunningPageMod.DunningPage),
+      {
+        pathname: "/admin/billing/dunning",
+        seed: (qc, services) => {
+          qc.setQueryData(services.adminQueries.dunningPlan().queryKey, {
+            attempts_per_day: 25,
+            cases: [],
+            truncated: false,
+            summary: {
+              recoverable: {
+                count: 421,
+                mrr: [{ currency: "USD", amount: "8420" }],
+              },
+              auto_retrying: {
+                count: 327,
+                mrr: [{ currency: "USD", amount: "6540" }],
+              },
+              resumed_backlog: {
+                count: 327,
+                mrr: [{ currency: "USD", amount: "6540" }],
+              },
+              waiting_on_new_card: {
+                count: 43,
+                mrr: [{ currency: "USD", amount: "860" }],
+              },
+              non_recoverable_30d: { count: 0, mrr: [] },
+              aging: [],
+            },
+          })
+        },
+      }
+    )
+    assert.ok(dunningHtml.includes('data-testid="dunning-skipped-caption"'))
+    assert.ok(dunningHtml.includes("Includes 51 skipped near next billing"))
   })
 
   it("filters reversed/upgrade cancellations and flags mixed MTD cutoffs on Monthly renewals", () => {

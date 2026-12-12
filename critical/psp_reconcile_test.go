@@ -369,7 +369,11 @@ func TestDeclaredAdminGrantImport(t *testing.T) {
 		require.NoError(t, database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			access := entitlements.NewAccess(database.NewWithPgxTx(tx).Gen(ctx), a.alpha.MerchantID().UUID(), nil)
 			for _, source := range []models.AccessSourceType{models.AccessSourcePurchase, models.AccessSourceSubscription} {
-				if _, _, err := access.Grant(ctx, entitlements.GrantInput{Customer: customer.UUID(), Product: product.ID.UUID(), Source: source, SourceID: "legacy-comp", StartsAt: start}); err != nil {
+				var endsAt *time.Time
+				if source == models.AccessSourceSubscription {
+					endsAt = ptr(start.Add(48 * time.Hour))
+				}
+				if _, _, err := access.Grant(ctx, entitlements.GrantInput{Customer: customer.UUID(), Product: product.ID.UUID(), Source: source, SourceID: "legacy-comp", StartsAt: start, EndsAt: endsAt}); err != nil {
 					return err
 				}
 			}

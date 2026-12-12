@@ -297,6 +297,13 @@ func (s *Service) settle(ctx context.Context, d *db.DB, invoice *Invoice, charge
 	if err := servicelog.Record(ctx, q, invoice.MerchantID, invoice.ID, services); err != nil {
 		return "", err
 	}
+	if invoice.HasRecurring() {
+		// Reproject access after SetInvoiceLineProduced and servicelog.Record
+		// so subscription access windows link their payment_id immediately.
+		if err := entitlements.NewEntitlementService(d, s.Clock).RecomputeCustomerAccessAt(ctx, invoice.CustomerID, now); err != nil {
+			return "", err
+		}
+	}
 	if err := s.collected(ctx, q, invoice, charge, now); err != nil {
 		return "", err
 	}

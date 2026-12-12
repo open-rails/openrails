@@ -26,7 +26,7 @@ func TestDashboardReports(t *testing.T) {
 		_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "gold-monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(10_000_000),
 			BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
 		require.NoError(t, err)
-		staff := consoleStaff(t, a, "console-widget-editor", billing.MerchantMetricsRead, billing.MerchantConfigManage)
+		staff := consoleStaff(t, a, "console-widget-editor", billing.MerchantMetricsRead, billing.MerchantConfigRead, billing.MerchantConfigManage)
 		consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff}, "product": "Gold membership"}, nil,
 			"console-widget-editor-reads-plain-names-and-picks-a-product-by-name")
 	})

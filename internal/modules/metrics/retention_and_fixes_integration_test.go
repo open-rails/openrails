@@ -666,3 +666,124 @@ func TestRestatePreservesReturnedFlagAcrossStartedAtPullback(t *testing.T) {
 	require.True(t, gotAt.Equal(pulledBackStart), "restate must pull occurred_at back to StartedAt")
 	require.True(t, gotReturned, "restate must preserve returned=true across StartedAt pullback")
 }
+
+func TestMembersNewVsReturningMidnightAnchoredProductAccess(t *testing.T) {
+	env := newParityEnv(t)
+	ctx := env.mctx
+	mid := env.mid.UUID()
+
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	custNewMidnight := env.custA
+	custReturning := env.custB
+	custPriorGrant := uuid.New()
+
+	subNew := uuid.New()
+	subRetOld := uuid.New()
+	subRetNew := uuid.New()
+	subAfterGrant := uuid.New()
+
+	dec5Midnight := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
+	dec5Afternoon := time.Date(2026, 12, 5, 14, 30, 0, 0, time.UTC)
+	jan5Midnight := time.Date(2027, 1, 5, 0, 0, 0, 0, time.UTC)
+	oct1 := time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC)
+	nov1 := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
+	nov15 := time.Date(2026, 11, 15, 0, 0, 0, 0, time.UTC)
+
+	err := env.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		nmiPSP := uuid.New()
+		_, err := tx.Exec(ctx, `INSERT INTO billing.psps (merchant_id, id, key, rail, environment, account_id)
+			VALUES ($1, $2, 'nmi-mid', 'nmi', 'test', 'acct_nmi_mid')`, mid, nmiPSP)
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx, `UPDATE billing.products SET entitlements = ARRAY['member'] WHERE merchant_id = $1 AND id = $2`, mid, env.prodA)
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx, `INSERT INTO billing.customers (merchant_id, id) VALUES ($1, $2)`, mid, custPriorGrant)
+		require.NoError(t, err)
+
+		// 1. Brand-new single-subscription NMI customer: subscriptions.started_at has exact time-of-day (14:30Z),
+		// while its own product_access.starts_at is anchored at UTC midnight (00:00Z). Must classify as "new".
+		_, err = tx.Exec(ctx, `INSERT INTO billing.subscriptions (
+			merchant_id, id, customer_id, psp_id, product_id, price_id, status, rail, collection_policy, card_subscription,
+			started_at, current_period_starts_at, current_period_ends_at, provider_read_at, created_at, updated_at
+		) VALUES ($1,$2,$3,$4,$5,$6,'active','nmi','nmi_schedule',true,$7,$8,$9,$10,$7,$10)`,
+			mid, subNew, custNewMidnight, nmiPSP, env.prodA, env.priceA, dec5Afternoon, dec5Midnight, jan5Midnight, now)
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx, `INSERT INTO billing.product_access (
+			merchant_id, id, customer_id, product_id, source_type, source_id, starts_at, ends_at, created_at, updated_at
+		) VALUES ($1,$2,$3,$4,'subscription',$5,$6,$7,$6,$6)`,
+			mid, uuid.Must(uuid.NewV7()), custNewMidnight, env.prodA, subNew.String(), dec5Midnight, jan5Midnight)
+		require.NoError(t, err)
+
+		// 2. Genuine returning customer: prior ended subscription in Oct..Nov, new active NMI sub on Dec 5.
+		_, err = tx.Exec(ctx, `INSERT INTO billing.subscriptions (
+			merchant_id, id, customer_id, psp_id, product_id, price_id, status, cancel_type, rail, collection_policy, card_subscription,
+			started_at, ended_at, current_period_starts_at, current_period_ends_at, provider_read_at, created_at, updated_at
+		) VALUES
+			($1,$2,$3,$4,$5,$6,'ended','user','nmi','nmi_schedule',true,$7,$8,$7,$8,$9,$7,$8),
+			($1,$10,$3,$4,$5,$6,'active',NULL,'nmi','nmi_schedule',true,$11,NULL,$12,$13,$9,$11,$9)`,
+			mid, subRetOld, custReturning, nmiPSP, env.prodA, env.priceA, oct1, nov1, now, subRetNew, dec5Afternoon, dec5Midnight, jan5Midnight)
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx, `INSERT INTO billing.product_access (
+			merchant_id, id, customer_id, product_id, source_type, source_id, starts_at, ends_at, created_at, updated_at
+		) VALUES
+			($1,$2,$3,$4,'subscription',$5,$6,$7,$6,$6),
+			($1,$8,$3,$4,'subscription',$9,$10,$11,$10,$10)`,
+			mid, uuid.Must(uuid.NewV7()), custReturning, env.prodA, subRetOld.String(), oct1, nov1,
+			uuid.Must(uuid.NewV7()), subRetNew.String(), dec5Midnight, jan5Midnight)
+		require.NoError(t, err)
+
+		// 3. Returning customer via prior non-subscription comp grant in Nov, followed by new NMI sub on Dec 5.
+		_, err = tx.Exec(ctx, `INSERT INTO billing.product_access (
+			merchant_id, id, customer_id, product_id, source_type, source_id, grant_reason, actor, starts_at, ends_at, created_at, updated_at
+		) VALUES ($1,$2,$3,$4,'grant','comp-1','comp','staff:test',$5,$6,$5,$5)`,
+			mid, uuid.Must(uuid.NewV7()), custPriorGrant, env.prodA, nov1, nov15)
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx, `INSERT INTO billing.subscriptions (
+			merchant_id, id, customer_id, psp_id, product_id, price_id, status, rail, collection_policy, card_subscription,
+			started_at, current_period_starts_at, current_period_ends_at, provider_read_at, created_at, updated_at
+		) VALUES ($1,$2,$3,$4,$5,$6,'active','nmi','nmi_schedule',true,$7,$8,$9,$10,$7,$10)`,
+			mid, subAfterGrant, custPriorGrant, nmiPSP, env.prodA, env.priceA, dec5Afternoon, dec5Midnight, jan5Midnight, now)
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx, `INSERT INTO billing.product_access (
+			merchant_id, id, customer_id, product_id, source_type, source_id, starts_at, ends_at, created_at, updated_at
+		) VALUES ($1,$2,$3,$4,'subscription',$5,$6,$7,$6,$6)`,
+			mid, uuid.Must(uuid.NewV7()), custPriorGrant, env.prodA, subAfterGrant.String(), dec5Midnight, jan5Midnight)
+		require.NoError(t, err)
+
+		_, err = tx.Exec(ctx, `INSERT INTO billing.psp_sync_state (merchant_id, psp_id, stale_since, read_at)
+			VALUES ($1, $2, NULL, $4), ($1, $3, NULL, $4)`, mid, env.pspID, nmiPSP, now)
+		require.NoError(t, err)
+		return nil
+	})
+	require.NoError(t, err)
+
+	env.db.SetMerchantConfig(stubForecastMerchantConfig{})
+	svc := NewService(env.db)
+
+	plan, verr := ValidateAt(&Query{
+		Measures: []string{"members"},
+		By:       []string{"time", "member_state"},
+		Grain:    "day",
+		Range:    &QueryRange{From: "2026-12-05", To: "2026-12-06"},
+	}, now)
+	require.Nil(t, verr)
+
+	res, err := svc.Execute(ctx, plan)
+	require.NoError(t, err)
+
+	byDayState := map[string]map[string]int64{}
+	for _, r := range res.Rows {
+		day := r[0].(string)[:10]
+		st := r[1].(string)
+		n := r[2].(int64)
+		if byDayState[day] == nil {
+			byDayState[day] = map[string]int64{}
+		}
+		byDayState[day][st] = n
+	}
+
+	for _, day := range []string{"2026-12-05", "2026-12-06"} {
+		require.Equal(t, int64(1), byDayState[day]["new"], "%s: brand-new subscriber with midnight-anchored product_access must classify as 'new'", day)
+		require.Equal(t, int64(2), byDayState[day]["returning"], "%s: prior-sub and prior-grant subscribers must classify as 'returning'", day)
+		require.Equal(t, int64(0), byDayState[day]["stable"], "%s: first-period subscribers must not classify as 'stable'", day)
+	}
+}

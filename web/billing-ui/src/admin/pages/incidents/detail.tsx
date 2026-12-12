@@ -23,6 +23,7 @@ import {
   hasTicketSummary,
   humanizeIncidentText,
   sanitizedRecord,
+  sharedItemsCustomerId,
 } from "./summary"
 import { IncidentSummaryCard } from "./summary-card"
 
@@ -69,10 +70,25 @@ function IncidentDetail({ incident }: { incident: Incident }) {
   )
   const rows = itemsQuery.data?.data ?? []
   const singleItem =
-    rows.length === 1 && !itemsQuery.data?.next_cursor ? rows[0] : undefined
-  const facts = extractIncidentFacts(incident, singleItem?.body)
+    rows.length === 1 && !itemsQuery.data?.next_cursor && !pages.cursor
+      ? rows[0]
+      : undefined
+  const sharedCustomerId = singleItem
+    ? undefined
+    : sharedItemsCustomerId(rows, {
+        hasMore: Boolean(itemsQuery.data?.next_cursor),
+        hasPrev: Boolean(pages.cursor),
+        itemsDropped: incident.items_dropped,
+        openItems: open ? incident.open_items : undefined,
+      })
+  const baseFacts = extractIncidentFacts(incident, singleItem?.body)
+  const facts =
+    !baseFacts.customerId && sharedCustomerId
+      ? { ...baseFacts, customerId: sharedCustomerId }
+      : baseFacts
   const isDrift = isDriftType(incident.type)
-  const showSummary = hasTicketSummary(incident, facts)
+  const showSummary =
+    hasTicketSummary(incident, facts) || Boolean(sharedCustomerId)
   const compactDrift = isDrift && showSummary
   const singleDriftItem =
     compactDrift && rows.length === 1 && incident.open_items <= 1

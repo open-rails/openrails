@@ -62,7 +62,11 @@ const (
 	// nmiHistoryRunBudget bounds wall-clock time spent in one StepHistory run
 	// so slow sweeps yield cleanly to a fresh River job well before
 	// KindPSPHistory's 1h timeout expires.
-	nmiHistoryRunBudget = 20 * time.Minute
+	nmiHistoryRunBudget = 15 * time.Minute
+	// nmiHistoryWindowTimeout bounds any single history window's HTTP/processing
+	// duration so one dense or slow window bisects or yields cleanly well before
+	// River's 1h timeout rescues the job.
+	nmiHistoryWindowTimeout = 10 * time.Minute
 	// nmiHistoryMaxSplitsPerRun bounds total bisection splits in a single run
 	// so persistently failing windows cannot spin indefinitely.
 	nmiHistoryMaxSplitsPerRun = 32
@@ -91,6 +95,22 @@ type historySegment struct {
 
 // nmiHistoryWallClock reads wall time for StepHistory's yield budget. Overridden in tests.
 var nmiHistoryWallClock = func() time.Time { return time.Now() } //openrails:clock wall-clock yield budget before River job timeout
+
+var errHistoryBudgetExceeded = errors.New("nmi history run budget exceeded")
+
+type historyBudgetKey struct{}
+
+func withHistoryBudget(ctx context.Context, expired func() bool) context.Context {
+	if expired == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, historyBudgetKey{}, expired)
+}
+
+func historyBudgetExpired(ctx context.Context) bool {
+	fn, ok := ctx.Value(historyBudgetKey{}).(func() bool)
+	return ok && fn != nil && fn()
+}
 
 // nmiProviderFetchError marks an outbound NMI HTTP error raised while placing
 // a streamed page inside recordNMIHistory (filtered report or schedule read)
@@ -193,8 +213,11 @@ func streamNMITransactions(ctx context.Context, d *db.DB, lc *subscriptions.Subs
 		if len(page) == 0 {
 			return nil
 		}
+		if historyBudgetExpired(ctx) {
+			return errHistoryBudgetExceeded
+		}
 		if rerr := recordNMIHistory(ctx, d, lc, client, merchantID, psp, page, skipRecorded, endedToSettle, now); rerr != nil {
-			if !isProviderFetchError(rerr) {
+			if !isProviderFetchError(rerr) && !errors.Is(rerr, errHistoryBudgetExceeded) {
 				recordErr = rerr
 			}
 			return rerr
@@ -246,13 +269,23 @@ func StepHistory(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLi
 	window := nmiHistoryWindow
 	var pending []historySegment
 	runStarted := nmiHistoryWallClock()
+	budgetExpired := func() bool {
+		return nmiHistoryWallClock().Sub(runStarted) >= nmiHistoryRunBudget
+	}
 	completed, splits := 0, 0
 	for completed < nmiHistoryRunWindows {
 		if err := ctx.Err(); err != nil {
 			return 0, err
 		}
-		if completed > 0 && nmiHistoryWallClock().Sub(runStarted) >= nmiHistoryRunBudget {
-			return time.Second, nil
+		windowTimeout := nmiHistoryWindowTimeout
+		if completed > 0 {
+			elapsed := nmiHistoryWallClock().Sub(runStarted)
+			if elapsed >= nmiHistoryRunBudget {
+				return time.Second, nil
+			}
+			if rem := nmiHistoryRunBudget - elapsed; rem < windowTimeout {
+				windowTimeout = rem
+			}
 		}
 		var seg historySegment
 		if len(pending) > 0 {
@@ -276,10 +309,17 @@ func StepHistory(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLi
 			}
 			seg = historySegment{from: from, to: cursor}
 		}
-		stats, recordErr, err := streamNMITransactions(ctx, d, lc, client, merchantID, psp, seg.from, seg.to, true, now)
+		winCtx, cancel := context.WithTimeout(withHistoryBudget(ctx, budgetExpired), windowTimeout)
+		stats, recordErr, err := streamNMITransactions(winCtx, d, lc, client, merchantID, psp, seg.from, seg.to, true, now)
+		winTimedOut := winCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil
+		cancel()
 		if err != nil {
+			if errors.Is(err, errHistoryBudgetExceeded) {
+				return time.Second, nil
+			}
 			span := seg.to.Sub(seg.from)
-			if recordErr == nil && shouldSplitHistoryWindow(ctx, err) && span >= 2*nmiHistoryMinSplitWindow && splits < nmiHistoryMaxSplitsPerRun {
+			canSplit := recordErr == nil || (winTimedOut && errors.Is(recordErr, context.DeadlineExceeded))
+			if canSplit && shouldSplitHistoryWindow(ctx, err) && span >= 2*nmiHistoryMinSplitWindow && splits < nmiHistoryMaxSplitsPerRun {
 				mid := seg.from.Add(span / 2).Truncate(time.Second)
 				if mid.After(seg.from) && mid.Before(seg.to) {
 					splits++
@@ -296,6 +336,9 @@ func StepHistory(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLi
 					}
 					continue
 				}
+			}
+			if winTimedOut && budgetExpired() {
+				return time.Second, nil
 			}
 			return 0, fmt.Errorf("nmi history [%s, %s): %w", seg.from.Format(time.RFC3339), seg.to.Format(time.RFC3339), err)
 		}
@@ -403,6 +446,9 @@ func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscript
 	if len(byID) == 0 {
 		return nil
 	}
+	if historyBudgetExpired(ctx) {
+		return errHistoryBudgetExceeded
+	}
 	unknown, unknownCustomer, err := placeNMICharges(ctx, q, client, merchantID, psp, byID, order)
 	if err != nil {
 		return err
@@ -449,6 +495,9 @@ func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscript
 	// with it; one whose plan is unmapped keeps its charges until it is
 	// mapped; one NMI's record cannot land otherwise is a finding naming them.
 	for schedule, ids := range unknown {
+		if historyBudgetExpired(ctx) {
+			return errHistoryBudgetExceeded
+		}
 		var charges []reconcile.RemoteTransaction
 		for _, id := range ids {
 			charges = append(charges, byID[id].txns...)
@@ -478,6 +527,9 @@ func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscript
 	var settled []uuid.UUID
 	var localEnded map[uuid.UUID]struct{}
 	for sub, txns := range bySub {
+		if historyBudgetExpired(ctx) {
+			return errHistoryBudgetExceeded
+		}
 		current, err := repo.GetByID(ctx, sub)
 		if err != nil {
 			return err
@@ -1436,6 +1488,9 @@ func tieCharges(ctx context.Context, client *nmiint.NMIClient, candidates map[st
 	ties := map[string]string{}
 	for schedule, charges := range bySchedule {
 		for len(charges) > 0 {
+			if historyBudgetExpired(ctx) {
+				return ties, errHistoryBudgetExceeded
+			}
 			n := min(len(charges), nmiint.MaxQueryIDs)
 			report, err := client.TransactionReport(nmiint.Bulk(ctx), nmiint.QueryFilter{TransactionID: strings.Join(charges[:n], ","), SubscriptionID: schedule})
 			if err != nil {

@@ -42,14 +42,24 @@ func bookWindowOf(t *testing.T, w *world, subscription uuid.UUID) bookWindow {
 	return b
 }
 
-// endedAt is when the subscription ends as recorded.
+// endedAt is when the canceled subscription ends as recorded: ended_at when
+// already ended, or current_period_ends_at when active with cancel_at_period_end
+// (future-dated cancellations stay active + cancel_at_period_end until then).
 func endedAt(t *testing.T, w *world, subscription uuid.UUID) time.Time {
 	t.Helper()
-	var at *time.Time
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT ended_at FROM "+pgx.Identifier{w.schema, "subscriptions"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
-		w.alpha.MerchantID().UUID(), subscription).Scan(&at))
-	require.NotNil(t, at)
-	return *at
+	var status string
+	var cancelAtPeriodEnd bool
+	var ended, periodEnd *time.Time
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT status, cancel_at_period_end, ended_at, current_period_ends_at FROM "+pgx.Identifier{w.schema, "subscriptions"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
+		w.alpha.MerchantID().UUID(), subscription).Scan(&status, &cancelAtPeriodEnd, &ended, &periodEnd))
+	if status == "active" && cancelAtPeriodEnd {
+		require.Nil(t, ended, "scheduled period-end cancel keeps ended_at unset")
+		require.NotNil(t, periodEnd)
+		return *periodEnd
+	}
+	require.Equal(t, "ended", status)
+	require.NotNil(t, ended)
+	return *ended
 }
 
 // churnAt is when the customer's MRR churns, of its one churn movement.

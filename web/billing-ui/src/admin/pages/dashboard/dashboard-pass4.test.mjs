@@ -606,7 +606,8 @@ describe("Dashboard Pass-4 fixes", () => {
       registry: cashReg,
     })
     assert.ok(cashHtml.includes("≥ $72,720.00"), `expected lower bound, got: ${cashHtml}`)
-    assert.ok(cashHtml.includes("Excludes ccbill"))
+    assert.ok(cashHtml.includes("Partial · ccbill syncing"))
+    assert.equal(cashHtml.includes("Excludes ccbill"), false)
     assert.ok(cashHtml.includes('data-partial-bound="lower_bound"'))
 
     // Filtered to mobius omits partial qualifier.
@@ -617,9 +618,9 @@ describe("Dashboard Pass-4 fixes", () => {
       registry: cashReg,
     })
     assert.equal(mobiusHtml.includes("≥"), false)
-    assert.equal(mobiusHtml.includes("Excludes ccbill"), false)
+    assert.equal(mobiusHtml.includes("Partial · ccbill syncing"), false)
 
-    // Ratio (authorization_rate) shows Partial · excludes ccbill without ≥ prefix.
+    // Ratio (authorization_rate) shows Partial · ccbill syncing without ≥ prefix.
     const authResult = {
       timezone: "UTC",
       range: { from: "2026-11-11T00:00:00Z", to: "2026-12-11T00:00:00Z" },
@@ -643,7 +644,7 @@ describe("Dashboard Pass-4 fixes", () => {
     })
     assert.ok(authHtml.includes("77.1%") || authHtml.includes("77.07%"))
     assert.equal(authHtml.includes("≥"), false)
-    assert.ok(authHtml.includes("Partial · excludes ccbill"))
+    assert.ok(authHtml.includes("Partial · ccbill syncing"))
     assert.ok(authHtml.includes('data-partial-bound="partial"'))
 
     // Info popovers explain exact lower-bound and partial-rate semantics.
@@ -660,7 +661,7 @@ describe("Dashboard Pass-4 fixes", () => {
     )
     assert.ok(
       cashInfo.notes.some((n) =>
-        n.includes("Lower bound from synced PSPs; true total is higher once ccbill finishes syncing.")
+        n.includes("Lower bound while ccbill finishes syncing; true total is higher once provider catch-up completes.")
       )
     )
     const authInfo = infoMod.tileInfo(
@@ -676,7 +677,7 @@ describe("Dashboard Pass-4 fixes", () => {
     )
     assert.ok(
       authInfo.notes.some((n) =>
-        n.includes("Computed from synced PSPs only; combined rate may move higher or lower once ccbill finishes syncing.")
+        n.includes("Partial while ccbill finishes syncing; combined rate may move higher or lower once provider catch-up completes.")
       )
     )
   })

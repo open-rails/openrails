@@ -1558,3 +1558,39 @@ func TestSubscribersAtRiskAndForecastCountClassification(t *testing.T) {
 		require.False(t, fromBookMRR(m))
 	}
 }
+
+func TestHasUndatedHeld(t *testing.T) {
+	now := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
+	plan, verr := ValidateAt(&Query{
+		Measures: []string{"cancellations"},
+		By:       []string{"time"},
+		Grain:    "day",
+		Range:    &QueryRange{Last: "30d"},
+	}, now)
+	require.Nil(t, verr)
+
+	nmiID := billing.PSPID(uuid.New())
+	unread := billing.PSPKnownThrough{
+		PSPID: nmiID,
+		Key:   "nmi",
+		Rail:  billing.RailNMI,
+		PSPFreshness: billing.PSPFreshness{
+			Current:      false,
+			KnownThrough: nil,
+			Source:       billing.KnownThroughNone,
+			Cause:        billing.PSPCatchingUp,
+			HasData:      true,
+		},
+	}
+	dated := unread
+	datedAt := now.Add(-24 * time.Hour)
+	dated.KnownThrough = &datedAt
+	dated.Source = billing.KnownThroughRead
+
+	require.True(t, (&known{list: []billing.PSPKnownThrough{unread}, held: []billing.PSPKnownThrough{unread}}).hasUndatedHeld(plan),
+		"unread PSP must bypass result cache until first sync")
+	require.False(t, (&known{list: []billing.PSPKnownThrough{dated}, held: []billing.PSPKnownThrough{dated}}).hasUndatedHeld(plan),
+		"dated stale PSP does not bypass result cache")
+	require.False(t, (&known{}).hasUndatedHeld(plan),
+		"fresh PSPs use result cache")
+}

@@ -47,7 +47,11 @@ import {
 import type { MetricsPageProduct, MetricsResult } from "#orba/lib/api/metrics"
 
 import { DataCompletenessBanner } from "./data-completeness-banner"
-import { partialBoundNote, partialExcludedPSPs } from "./lib"
+import {
+  partialBoundLabel,
+  partialBoundNote,
+  partialExcludedPSPs,
+} from "./lib"
 import { PSPPicker, type PSPChoice } from "./psp-picker"
 import {
   metricsRange,
@@ -672,7 +676,7 @@ function RevenueReportCard({
             title={partialBoundNote(excludedPSPs, "lower_bound")}
             className="rounded border px-1.5 py-0.5 text-[0.6875rem] font-normal text-muted-foreground"
           >
-            Excludes {excludedWho}
+            {partialBoundLabel(excludedPSPs, "lower_bound")}
           </span>
         ) : null
       }
@@ -690,9 +694,9 @@ function RevenueReportCard({
           data-testid="revenue-completeness-warning"
           className="mb-3 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
         >
-          Recognized and deferred revenue exclude{" "}
+          Recognized and deferred revenue are partial while{" "}
           <span className="font-medium text-foreground">{excludedWho}</span>{" "}
-          while its payment history {excludedVerb} syncing.
+          {excludedVerb} syncing.
         </p>
       ) : null}
       <div className="mb-3 flex flex-wrap items-center gap-2">

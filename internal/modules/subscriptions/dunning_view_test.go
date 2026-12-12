@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jonboulle/clockwork"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
@@ -38,6 +39,7 @@ func TestDunningOf_NMIScheduleRespectsThreeDayCutoff(t *testing.T) {
 	}
 
 	// Next retry 2 days before NMI's next scheduled rebill: 0 retries shown.
+	nowEarly := periodStart.Add(10 * 24 * time.Hour)
 	nearNext := periodEnd.Add(-48 * time.Hour)
 	view, err := dunningOf(collection.DefaultPolicy, sub, collection.Case{
 		InvoiceID:     uuid.New(),
@@ -47,7 +49,7 @@ func TestDunningOf_NMIScheduleRespectsThreeDayCutoff(t *testing.T) {
 		Renewal:       true,
 		Declines:      1,
 		NextAttemptAt: &nearNext,
-	}, true, nil)
+	}, true, nil, nowEarly)
 	require.NoError(t, err)
 	require.Nil(t, view.NextRetryAt)
 	require.NotNil(t, view.RetriesLeft)
@@ -65,7 +67,7 @@ func TestDunningOf_NMIScheduleRespectsThreeDayCutoff(t *testing.T) {
 		Renewal:       true,
 		Declines:      1,
 		NextAttemptAt: &fiveDaysBefore,
-	}, true, nil)
+	}, true, nil, nowEarly)
 	require.NoError(t, err)
 	require.NotNil(t, view.NextRetryAt)
 	require.True(t, view.NextRetryAt.Equal(fiveDaysBefore))
@@ -73,6 +75,63 @@ func TestDunningOf_NMIScheduleRespectsThreeDayCutoff(t *testing.T) {
 	require.Equal(t, 1, *view.RetriesLeft)
 	require.NotNil(t, view.FinalRetryAt)
 	require.True(t, view.FinalRetryAt.Equal(fiveDaysBefore))
+
+	// Stale past NextAttemptAt (10 days before periodEnd) while now is 48h before
+	// periodEnd (inside 72h cutoff): clamps to now and reports 0 retries, matching
+	// isWithinNMIDunningCutoff in DunningSummary and Collection schedule.
+	staleNext := periodEnd.Add(-10 * 24 * time.Hour)
+	nowInCutoff := periodEnd.Add(-48 * time.Hour)
+	view, err = dunningOf(collection.DefaultPolicy, sub, collection.Case{
+		InvoiceID:     uuid.New(),
+		Due:           periodStart,
+		PeriodStart:   periodStart,
+		PeriodEnd:     periodEnd,
+		Renewal:       true,
+		Declines:      0,
+		NextAttemptAt: &staleNext,
+	}, true, nil, nowInCutoff)
+	require.NoError(t, err)
+	require.Nil(t, view.NextRetryAt)
+	require.NotNil(t, view.RetriesLeft)
+	require.Equal(t, 0, *view.RetriesLeft)
+	require.Nil(t, view.FinalRetryAt)
+	require.True(t, isWithinNMIDunningCutoff(string(sub.CollectionPolicy), &staleNext, &periodEnd, nowInCutoff))
+
+	// Stale past NextAttemptAt (10 days before periodEnd) while now is 5 days
+	// before periodEnd (outside 72h cutoff): clamps next to now and projects
+	// outlook from now instead of the stale past timestamp.
+	nowFiveBefore := periodEnd.Add(-5 * 24 * time.Hour)
+	view, err = dunningOf(collection.DefaultPolicy, sub, collection.Case{
+		InvoiceID:     uuid.New(),
+		Due:           periodStart,
+		PeriodStart:   periodStart,
+		PeriodEnd:     periodEnd,
+		Renewal:       true,
+		Declines:      1,
+		NextAttemptAt: &staleNext,
+	}, true, nil, nowFiveBefore)
+	require.NoError(t, err)
+	require.NotNil(t, view.NextRetryAt)
+	require.True(t, view.NextRetryAt.Equal(nowFiveBefore))
+	require.NotNil(t, view.RetriesLeft)
+	require.Equal(t, 1, *view.RetriesLeft)
+	require.NotNil(t, view.FinalRetryAt)
+	require.True(t, view.FinalRetryAt.Equal(nowFiveBefore))
+
+	// Nil NextAttemptAt inside 72h cutoff also reports 0 retries.
+	view, err = dunningOf(collection.DefaultPolicy, sub, collection.Case{
+		InvoiceID:   uuid.New(),
+		Due:         periodStart,
+		PeriodStart: periodStart,
+		PeriodEnd:   periodEnd,
+		Renewal:     true,
+		Declines:    0,
+	}, true, nil, nowInCutoff)
+	require.NoError(t, err)
+	require.Nil(t, view.NextRetryAt)
+	require.NotNil(t, view.RetriesLeft)
+	require.Equal(t, 0, *view.RetriesLeft)
+	require.Nil(t, view.FinalRetryAt)
 }
 
 func TestDunningOf_CaseWaitPaymentMethodSetsWaitingForNewCard(t *testing.T) {
@@ -95,7 +154,7 @@ func TestDunningOf_CaseWaitPaymentMethodSetsWaitingForNewCard(t *testing.T) {
 		Renewal:     true,
 		Wait:        collection.WaitPaymentMethod,
 		EndsAt:      &deadline,
-	}, true, nil)
+	}, true, nil, periodStart.Add(5*24*time.Hour))
 	require.NoError(t, err)
 	require.True(t, view.WaitingForNewCard)
 	require.Nil(t, view.NextRetryAt)
@@ -135,7 +194,7 @@ func TestApplyRenewalDecline_ResumedBacklogVsReissuedCard(t *testing.T) {
 		NextAttemptAt: &resumedAt,
 		ResumedAt:     &resumedAt,
 	}
-	resumedView, err := dunningOf(collection.DefaultPolicy, resumedSub, resumedCase, true, nil)
+	resumedView, err := dunningOf(collection.DefaultPolicy, resumedSub, resumedCase, true, nil, resumedAt)
 	require.NoError(t, err)
 	require.NotNil(t, resumedView.NextRetryAt, "dunningOf initially schedules NextRetryAt before decline overlay")
 
@@ -166,7 +225,7 @@ func TestApplyRenewalDecline_ResumedBacklogVsReissuedCard(t *testing.T) {
 		Declines:      1,
 		NextAttemptAt: &resumedAt,
 	}
-	reissuedView, err := dunningOf(collection.DefaultPolicy, reissuedSub, reissuedCase, true, nil)
+	reissuedView, err := dunningOf(collection.DefaultPolicy, reissuedSub, reissuedCase, true, nil, resumedAt)
 	require.NoError(t, err)
 
 	applyRenewalDecline(reissuedView, reissuedSub, reissuedCase, true, gen.ListRenewalDeclinesRow{
@@ -182,7 +241,7 @@ func TestApplyRenewalDecline_ResumedBacklogVsReissuedCard(t *testing.T) {
 	nearCutoff := periodEnd.Add(-48 * time.Hour)
 	cutoffCase := reissuedCase
 	cutoffCase.NextAttemptAt = &nearCutoff
-	cutoffView, err := dunningOf(collection.DefaultPolicy, reissuedSub, cutoffCase, true, nil)
+	cutoffView, err := dunningOf(collection.DefaultPolicy, reissuedSub, cutoffCase, true, nil, resumedAt)
 	require.NoError(t, err)
 	require.Nil(t, cutoffView.NextRetryAt)
 
@@ -338,7 +397,7 @@ func TestDunningViews_PreResumeDeclinesRenewalsAndStartedSort(t *testing.T) {
 	sRetry, err := repo.GetByID(mctx, subRetry)
 	require.NoError(t, err)
 
-	views, err := DunningViews(mctx, database, controls.View{DB: database}, []*models.Subscription{sFix, sRetry}, nil)
+	views, err := DunningViews(mctx, database, controls.View{DB: database}, []*models.Subscription{sFix, sRetry}, nil, clockwork.NewFakeClockAt(now))
 	require.NoError(t, err)
 
 	vFix := views[subFix]

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"math/big"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -864,32 +863,11 @@ func (s *Service) page(ctx context.Context, now time.Time, zone *time.Location, 
 		return Page{}, err
 	}
 
-	type row struct {
-		currency string
-		cash     *big.Rat
+	currencies, err := rankPageCurrencies(activityRes)
+	if err != nil {
+		return Page{}, err
 	}
-	cash := slices.IndexFunc(activityRes.Columns, func(c Column) bool { return c.Name == "cash" })
-	rows := make([]row, 0, len(activityRes.Rows))
-	for _, r := range activityRes.Rows {
-		code, _ := r[0].(string)
-		amount := new(big.Rat)
-		if cash >= 0 {
-			n, err := cellInt(r[cash])
-			if err != nil {
-				return Page{}, err
-			}
-			amount.SetInt64(n)
-		}
-		if scale, ok := moneyutil.CurrencyScale(code); ok {
-			amount.Quo(amount, new(big.Rat).SetInt(new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(scale)), nil)))
-		}
-		rows = append(rows, row{code, amount})
-	}
-	slices.SortStableFunc(rows, func(a, b row) int { return b.cash.Cmp(a.cash) })
-	out := Page{Range: activityRes.Range, Timezone: activityRes.Timezone, Freshness: activityRes.Freshness, Products: products}
-	for _, r := range rows {
-		out.Currencies = append(out.Currencies, r.currency)
-	}
+	out := Page{Range: activityRes.Range, Timezone: activityRes.Timezone, Freshness: activityRes.Freshness, Products: products, Currencies: currencies}
 	if heldRes != nil {
 		for _, r := range heldRes.Rows {
 			if code, _ := r[0].(string); code != "" && !slices.Contains(out.Currencies, code) {
@@ -1021,22 +999,77 @@ func withFilter(filters map[string][]string, dim string, values ...string) map[s
 	return out
 }
 
-// cellInt is a money or count cell's integer: 0 for an empty cell, an error
-// for one that is not an integer.
-func cellInt(v any) (int64, error) {
+// rankPageCurrencies orders activityRes's currencies by descending cash in
+// major units, handling both live MoneyCell values and JSON-cached decimal
+// strings without double-scaling.
+func rankPageCurrencies(activityRes *Result) ([]string, error) {
+	type row struct {
+		currency string
+		cash     *big.Rat
+	}
+	cash := slices.IndexFunc(activityRes.Columns, func(c Column) bool { return c.Name == "cash" })
+	rows := make([]row, 0, len(activityRes.Rows))
+	for _, r := range activityRes.Rows {
+		code, _ := r[0].(string)
+		amount := new(big.Rat)
+		if cash >= 0 {
+			var err error
+			amount, err = cellMajorAmount(r[cash], code)
+			if err != nil {
+				return nil, err
+			}
+		}
+		rows = append(rows, row{code, amount})
+	}
+	slices.SortStableFunc(rows, func(a, b row) int { return b.cash.Cmp(a.cash) })
+	var out []string
+	if len(rows) > 0 {
+		out = make([]string, 0, len(rows))
+		for _, r := range rows {
+			out = append(out, r.currency)
+		}
+	}
+	return out, nil
+}
+
+// cellMajorAmount is a money cell's exact major-unit amount: 0 for an empty
+// cell, scaling native-unit MoneyCell/int64 values by their decimal scale and
+// parsing JSON-cached decimal strings directly as major units.
+func cellMajorAmount(v any, currency string) (*big.Rat, error) {
 	switch c := v.(type) {
 	case nil:
-		return 0, nil
+		return new(big.Rat), nil
 	case MoneyCell:
-		return c.Amount, nil
-	case int64:
-		return c, nil
+		return scaleDownRat(new(big.Rat).SetInt64(c.Amount), c.Scale), nil
 	case string:
-		n, err := strconv.ParseInt(c, 10, 64)
-		if err != nil {
-			return 0, fmt.Errorf("metrics: cell %q is not an integer: %w", c, err)
+		r, ok := new(big.Rat).SetString(c)
+		if !ok {
+			return nil, fmt.Errorf("metrics: cell %q is not a decimal", c)
 		}
-		return n, nil
+		return r, nil
+	case int64:
+		r := new(big.Rat).SetInt64(c)
+		if scale, ok := moneyutil.CurrencyScale(currency); ok {
+			return scaleDownRat(r, scale), nil
+		}
+		return r, nil
+	case json.Number:
+		r, ok := new(big.Rat).SetString(string(c))
+		if !ok {
+			return nil, fmt.Errorf("metrics: cell %q is not a number", c)
+		}
+		if scale, ok := moneyutil.CurrencyScale(currency); ok {
+			return scaleDownRat(r, scale), nil
+		}
+		return r, nil
 	}
-	return 0, fmt.Errorf("metrics: cell of type %T is not an integer", v)
+	return nil, fmt.Errorf("metrics: cell of type %T is not a money amount", v)
+}
+
+func scaleDownRat(r *big.Rat, scale int) *big.Rat {
+	if scale <= 0 {
+		return r
+	}
+	denom := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(scale)), nil)
+	return r.Quo(r, new(big.Rat).SetInt(denom))
 }

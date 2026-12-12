@@ -170,6 +170,34 @@ SELECT EXISTS (
       )
 )::boolean;
 
+-- Enqueue missing preparatory provider reads for live provider-run
+-- subscriptions that have never been read (provider_read_at IS NULL), have no
+-- existing psp_reads row, and are not marked unresolved in import_records.
+-- name: EnqueueMissingLivePSPReads :execrows
+INSERT INTO billing.psp_reads (merchant_id, subscription_id, psp_id, reasons, due_at)
+SELECT s.merchant_id, s.id, s.psp_id, ARRAY[sqlc.arg(reason)::text], sqlc.arg(due_at)::timestamptz
+FROM billing.subscriptions s
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND s.psp_id = sqlc.arg(psp_id)::uuid
+  AND s.deleted_at IS NULL
+  AND s.collection_policy <> 'engine'
+  AND s.rail_subscription_id IS NOT NULL
+  AND s.status IN ('active', 'past_due')
+  AND s.provider_read_at IS NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.psp_reads r
+      WHERE r.merchant_id = s.merchant_id
+        AND r.subscription_id = s.id
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.import_records r
+      WHERE r.merchant_id = s.merchant_id
+        AND r.kind = 'subscription'
+        AND r.object_id = s.id
+        AND r.state = 'unresolved'
+  )
+ON CONFLICT (merchant_id, subscription_id) DO NOTHING;
+
 -- Whether any live imported subscription verified during Phase 1 streaming
 -- bootstrap still awaits hot-window history settlement.
 -- name: HasHotWindowUnsettledSubscriptions :one

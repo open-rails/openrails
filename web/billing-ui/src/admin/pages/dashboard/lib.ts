@@ -861,11 +861,11 @@ export function partialBoundKind(
 
 export function partialBoundLabel(
   excluded: string[],
-  kind: PartialBoundKind
+  kind?: PartialBoundKind
 ): string {
+  void kind
   const who = excluded.join(", ")
-  if (kind === "partial_syncing") return `Partial · ${who} syncing`
-  return kind === "lower_bound" ? `Excludes ${who}` : `Partial · excludes ${who}`
+  return `Partial · ${who} syncing`
 }
 
 export function partialBoundNote(
@@ -879,10 +879,10 @@ export function partialBoundNote(
     return `Includes priced subscriptions from ${who}; figure is partial while remaining ${who} subscriptions finish syncing.`
   }
   if (kind === "lower_bound") {
-    return `Lower bound from synced PSPs; true total is higher once ${who} ${verb} syncing.`
+    return `Lower bound while ${who} ${verb} syncing; true total is higher once provider catch-up completes.`
   }
   const noun = unit === "ratio" ? "combined rate" : "combined figure"
-  return `Computed from synced PSPs only; ${noun} may move higher or lower once ${who} ${verb} syncing.`
+  return `Partial while ${who} ${verb} syncing; ${noun} may move higher or lower once provider catch-up completes.`
 }
 
 // PROJECTED_MEASURES keep server-projected values past known_through (shading

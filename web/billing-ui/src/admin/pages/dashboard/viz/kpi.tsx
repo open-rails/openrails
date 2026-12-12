@@ -232,10 +232,13 @@ function sparkLines(
   }
 }
 
+const EMPTY_THRESHOLDS: MetricsThreshold[] = []
+const SPARKLINE_MARGIN = { left: 0, right: 0, top: 2, bottom: 2 }
+
 const Sparkline = React.memo(function Sparkline({
   data,
   series,
-  thresholds = [],
+  thresholds = EMPTY_THRESHOLDS,
   incompleteIndex = -1,
   holdLastComplete = false,
 }: {
@@ -245,7 +248,7 @@ const Sparkline = React.memo(function Sparkline({
   incompleteIndex?: number
   holdLastComplete?: boolean
 }) {
-  const config = buildChartConfig(series)
+  const config = React.useMemo(() => buildChartConfig(series), [series])
   const prepared = React.useMemo(
     () =>
       prepareSparklineData(data, series, incompleteIndex, holdLastComplete),
@@ -265,10 +268,7 @@ const Sparkline = React.memo(function Sparkline({
       data-sparkline
       data-sparkline-incomplete={prepared.hasTail ? "true" : undefined}
     >
-      <LineChart
-        data={prepared.data}
-        margin={{ left: 0, right: 0, top: 2, bottom: 2 }}
-      >
+      <LineChart data={prepared.data} margin={SPARKLINE_MARGIN}>
         <YAxis hide domain={domain} />
         {thresholds.map((t) => (
           <ReferenceLine
@@ -386,8 +386,9 @@ export function KpiViz({
   const idx = indexColumns(result.columns)
   const primary = idx.measures[0]
   const lines = React.useMemo(
-    () => productLines(result, products),
-    [result, products]
+    () =>
+      productLines({ columns: result.columns, rows: result.rows }, products),
+    [result.columns, result.rows, products]
   )
   const split = !!lines && lines.length > 1
   const row = lines ? lines[0]?.rows[0] : result.rows[0]
@@ -576,7 +577,7 @@ export function KpiViz({
         <Sparkline
           data={drawn.data}
           series={sparkSeries}
-          thresholds={sparkMatchesPrimary ? levels : []}
+          thresholds={sparkMatchesPrimary ? levels : EMPTY_THRESHOLDS}
           incompleteIndex={sparkIncompleteIndex}
           holdLastComplete={sparkHoldLast}
         />

@@ -200,7 +200,7 @@ func PSPFreshness(ctx context.Context, q *gen.Queries, mid uuid.UUID, psp *uuid.
 		for i, row := range rows {
 			pspIDs[i] = row.PspID
 		}
-		progress, err := q.ProviderReadProgress(ctx, gen.ProviderReadProgressParams{MerchantID: mid, PspIds: pspIDs})
+		progress, err := q.LiveProviderReadProgress(ctx, gen.LiveProviderReadProgressParams{MerchantID: mid, PspIds: pspIDs})
 		if err != nil {
 			return nil, nil, fmt.Errorf("known-through: read progress: %w", err)
 		}

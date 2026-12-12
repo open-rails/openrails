@@ -126,6 +126,10 @@ FROM violations`,
 WITH violations AS (
 	SELECT s.id::text AS sample_id
 	FROM billing.subscriptions s
+	LEFT JOIN billing.provider_schedules ps
+	  ON ps.merchant_id = s.merchant_id
+	 AND ps.psp_id = s.psp_id
+	 AND ps.rail_subscription_key = s.rail_subscription_key
 	JOIN LATERAL (
 		SELECT pa.outcome, pa.attempted_at
 		FROM billing.payment_attempts pa
@@ -148,6 +152,7 @@ WITH violations AS (
 	  AND s.status = 'active'
 	  AND NOT s.cancel_at_period_end
 	  AND s.deleted_at IS NULL
+	  AND COALESCE(ps.status, '') <> 'paused'
 	  AND la.outcome = 'declined'
 	  AND (lp.occurred_at IS NULL OR la.attempted_at > lp.occurred_at)
 	  AND (s.current_period_starts_at IS NULL OR la.attempted_at >= s.current_period_starts_at)

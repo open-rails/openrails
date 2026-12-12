@@ -293,6 +293,9 @@ func TestRoutePermissions(t *testing.T) {
 	})
 	t.Run("OR-J01-S23/an-incident-approval-spends-its-actions-operation-limit", func(t *testing.T) {
 		a := newAuthorityWorld(t)
+		// Windows are minute-aligned: count them on the world's clock, which
+		// stands still.
+		internalengine.Graph(a.engine).Runtime.AbuseState.SetClock(a.clock.Now)
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "limited", DisplayName: "Limited"})
 		require.NoError(t, err)
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))

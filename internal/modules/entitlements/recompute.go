@@ -87,6 +87,7 @@ type PaidPeriodFact struct {
 	StartsAt            *time.Time
 	EndsAt              *time.Time
 	Quantity            *int
+	AccessDurationHours *int
 	RefundAccessRevoked bool
 }
 
@@ -291,7 +292,7 @@ func ComputeCustomerAccess(in RecomputeInput) []ProjectedWindow {
 					if !winStart.Before(endedAt) {
 						continue // retract window starting at or after terminal ended_at
 					}
-					if !isUpgradeEnded(sub) && eEnd.After(endedAt) {
+					if !preservesAccessPastEnd(sub, &pp) && eEnd.After(endedAt) {
 						eEnd = endedAt
 					}
 				}
@@ -347,7 +348,7 @@ func ComputeCustomerAccess(in RecomputeInput) []ProjectedWindow {
 				if !start.Before(endedAt) {
 					continue
 				}
-				if !isUpgradeEnded(sub) && eEnd.After(endedAt) {
+				if !preservesAccessPastEnd(sub, &pp) && eEnd.After(endedAt) {
 					eEnd = endedAt
 				}
 			}
@@ -393,7 +394,8 @@ func ComputeCustomerAccess(in RecomputeInput) []ProjectedWindow {
 		}
 
 		isBacked := e.PaymentID != nil || e.ReferencedByInvoiceLine
-		if !isBacked && !matchesCurrentSubPeriod(sub, e) {
+		isProviderRead := sub != nil && sub.CollectionPolicy != models.CollectionPolicyEngine
+		if !isBacked && isProviderRead && !matchesCurrentSubPeriod(sub, e) {
 			continue
 		}
 		matchedExistingSub[e.ID] = true
@@ -420,12 +422,12 @@ func ComputeCustomerAccess(in RecomputeInput) []ProjectedWindow {
 				at := cbAt
 				w.EndsAt = &at
 			}
-		} else if sub != nil && sub.Status == models.StatusEnded && sub.EndedAt != nil && w.RevokedAt == nil {
+		} else if sub != nil && sub.Status == models.StatusEnded && sub.EndedAt != nil && w.RevokedAt == nil && (isBacked || isProviderRead) {
 			endedAt := sub.EndedAt.UTC()
 			if !w.StartsAt.Before(endedAt) {
 				continue
 			}
-			if !isUpgradeEnded(sub) && (w.EndsAt == nil || w.EndsAt.After(endedAt)) {
+			if !preservesAccessPastEnd(sub, nil) && (w.EndsAt == nil || w.EndsAt.After(endedAt)) {
 				at := endedAt
 				w.EndsAt = &at
 			}
@@ -1061,6 +1063,29 @@ func resolvePaidPeriod(r gen.ListCustomerPaidSubscriptionPeriodsRow) PaidPeriodF
 			end = afterStart(r.TermsDueAt)
 		}
 	}
+	// A prorated mid-cycle adjustment (period strictly shorter than a full
+	// billing cycle) pays only through its prorated period end, never a full
+	// AccessDurationHours cycle. Fresh-period upgrades spanning a full cycle
+	// (e.g. a 28-day Feb calendar month with 720h explicit access) keep their
+	// explicit duration.
+	if r.BillKind == "adjustment" && start != nil && end != nil {
+		pe := afterStart(r.PeriodEndsAt)
+		if pe == nil {
+			pe = afterStart(r.ServiceEndsAt)
+		}
+		if pe != nil && end.After(*pe) {
+			prorated := true
+			switch {
+			case r.BillingIntervalHours != nil && *r.BillingIntervalHours > 0:
+				prorated = pe.Before(start.Add(time.Duration(*r.BillingIntervalHours) * time.Hour))
+			case r.BillingIntervalMonths != nil && *r.BillingIntervalMonths > 0:
+				prorated = pe.Before(calendarutil.AddMonths(*start, int(*r.BillingIntervalMonths)))
+			}
+			if prorated {
+				end = pe
+			}
+		}
+	}
 	return PaidPeriodFact{
 		SubscriptionID:      r.SubscriptionID,
 		ProductID:           r.ProductID,
@@ -1069,6 +1094,7 @@ func resolvePaidPeriod(r gen.ListCustomerPaidSubscriptionPeriodsRow) PaidPeriodF
 		StartsAt:            start,
 		EndsAt:              end,
 		Quantity:            models.DerefIntPtr(r.Quantity),
+		AccessDurationHours: models.DerefIntPtr(r.AccessDurationHours),
 		RefundAccessRevoked: r.RefundAccessRevoked,
 	}
 }
@@ -1319,6 +1345,26 @@ func isChargebackEnded(sub *SubscriptionFact) bool {
 
 func isUpgradeEnded(sub *SubscriptionFact) bool {
 	return sub.Status == models.StatusEnded && sub.CancelType != nil && *sub.CancelType == models.CancelTypeUpgrade
+}
+
+// preservesAccessPastEnd reports whether an ended subscription's paid access
+// window may legitimately run past ended_at: either an upgrade ended the old
+// subscription row, or a non-immediate period-end cancel kept a paid period
+// whose explicit access duration extends beyond the billing period boundary.
+func preservesAccessPastEnd(sub *SubscriptionFact, pp *PaidPeriodFact) bool {
+	if isUpgradeEnded(sub) {
+		return true
+	}
+	if sub == nil || sub.EndedAt == nil || sub.CurrentPeriodEndsAt == nil {
+		return false
+	}
+	if sub.EndedAt.UTC().Before(sub.CurrentPeriodEndsAt.UTC()) {
+		return false
+	}
+	if pp != nil {
+		return pp.AccessDurationHours != nil && *pp.AccessDurationHours > 0
+	}
+	return sub.AccessDurationHoursSnapshot != nil && *sub.AccessDurationHoursSnapshot > 0
 }
 
 func chargebackBound(sub *SubscriptionFact, now time.Time) time.Time {

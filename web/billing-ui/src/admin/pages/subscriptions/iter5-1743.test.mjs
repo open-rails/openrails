@@ -239,6 +239,20 @@ describe("Iteration-5 #1743 & #1745 item 2", () => {
       ),
       false
     )
+    // Immediate cancel under server-vs-browser clock skew (ended_at === canceled_at > browser now)
+    // is already ended, never "Ends on ...".
+    const immediateWithClockSkew = {
+      ...futureEnded,
+      sub_status: "merchant_cancel",
+      cancel_type: "merchant",
+      canceled_at: "2026-12-12T13:00:00Z",
+      ended_at: "2026-12-12T13:00:00Z",
+    }
+    assert.equal(subStatus.isFutureEnded(immediateWithClockSkew, now), false)
+    assert.equal(
+      subStatus.statusLabel(immediateWithClockSkew, now),
+      "Ended · Merchant canceled"
+    )
   })
 
   it("aligns invoice origin filter, source labels, line sources, and payment descriptions", () => {
