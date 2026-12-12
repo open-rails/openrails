@@ -1388,3 +1388,31 @@ func (q *Queries) SnapshotPaymentCards(ctx context.Context, arg SnapshotPaymentC
 	}
 	return items, nil
 }
+
+const sumReversalsKeptBesideChargeback = `-- name: SumReversalsKeptBesideChargeback :one
+SELECT COALESCE(sum(-r.amount), 0)::bigint AS kept
+FROM billing.payments r
+WHERE r.merchant_id = $1::uuid AND r.refunded_payment_id = $2::uuid
+  AND r.deleted_at IS NULL AND COALESCE(r.status, '') <> 'failed'
+  AND NOT (r.reversal_kind = 'refund' AND r.status = 'pending' AND EXISTS (
+    SELECT 1 FROM billing.actions i
+    WHERE i.merchant_id = r.merchant_id AND i.payment_id = r.refunded_payment_id
+      AND i.intent_type = 'refund'
+      AND i.payload->>'reservation_id' = r.id::text
+      AND NOT (COALESCE(i.result_evidence, '{}'::jsonb) ? 'refund_sent_at')))
+`
+
+type SumReversalsKeptBesideChargebackParams struct {
+	MerchantID uuid.UUID
+	PaymentID  uuid.UUID
+}
+
+// What a chargeback's booking leaves standing of a charge's reversals:
+// all but failed ones and the refunds that have not left, which
+// ReleaseUnsentRefundReservations releases as far as it needs room.
+func (q *Queries) SumReversalsKeptBesideChargeback(ctx context.Context, arg SumReversalsKeptBesideChargebackParams) (int64, error) {
+	row := q.db.QueryRow(ctx, sumReversalsKeptBesideChargeback, arg.MerchantID, arg.PaymentID)
+	var kept int64
+	err := row.Scan(&kept)
+	return kept, err
+}

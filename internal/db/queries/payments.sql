@@ -245,6 +245,21 @@ WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.id = u.id
   AND u.newer_amount < e.amount
 RETURNING r.id;
 
+-- name: SumReversalsKeptBesideChargeback :one
+-- What a chargeback's booking leaves standing of a charge's reversals:
+-- all but failed ones and the refunds that have not left, which
+-- ReleaseUnsentRefundReservations releases as far as it needs room.
+SELECT COALESCE(sum(-r.amount), 0)::bigint AS kept
+FROM billing.payments r
+WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.refunded_payment_id = sqlc.arg(payment_id)::uuid
+  AND r.deleted_at IS NULL AND COALESCE(r.status, '') <> 'failed'
+  AND NOT (r.reversal_kind = 'refund' AND r.status = 'pending' AND EXISTS (
+    SELECT 1 FROM billing.actions i
+    WHERE i.merchant_id = r.merchant_id AND i.payment_id = r.refunded_payment_id
+      AND i.intent_type = 'refund'
+      AND i.payload->>'reservation_id' = r.id::text
+      AND NOT (COALESCE(i.result_evidence, '{}'::jsonb) ? 'refund_sent_at')));
+
 -- name: ListPaymentsPage :many
 -- One page of payments, newest first by when the payment occurred (falling back
 -- to created_at), after an (occurred_at, id) cursor; every filter is optional.
