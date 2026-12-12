@@ -546,7 +546,7 @@ func TestPCIComplianceDirectCard(t *testing.T) {
 
 	t.Run("saq_d-nmi-without-tokenization-key-end-to-end-and-negative-pci-audit", func(t *testing.T) {
 		logs := &syncedBuffer{}
-		a, _ := newNMIWorld(t, func(w *world) {
+		a, journal := newNMIWorld(t, func(w *world) {
 			w.cfg.PCICompliance = billing.PCIComplianceSAQD
 			w.cfg.RateLimits = paymentLimitOnly
 			w.deps.Logger = slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
@@ -706,6 +706,30 @@ func TestPCIComplianceDirectCard(t *testing.T) {
 		var paidInv billing.Invoice
 		require.NoError(t, json.Unmarshal(raw, &paidInv))
 		require.Equal(t, billing.InvoicePaid, paidInv.Status)
+
+		// 5b. NMI's read after the vault is created fails once: the card keeps the billing id the vault intent created.
+		journal.core.FailRequests(func(r *http.Request) bool {
+			return r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/customers/")
+		}, http.StatusBadGateway, 1)
+		status, raw = a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, map[string]any{
+			"psp_id":          pspCfg.PSPID,
+			"card":            cardBody(visaPAN, visaCVC),
+			"billing_details": billedTo("US", "10001"),
+		}, map[string]string{"Idempotency-Key": "saqd-save-read-lost"})
+		recordResp(raw)
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		var lostRead billing.PaymentMethod
+		require.NoError(t, json.Unmarshal(raw, &lostRead))
+		var vaultRef, methodRef *string
+		require.NoError(t, a.pool.QueryRow(t.Context(),
+			"SELECT rail_customer_ref, rail_method_ref FROM "+pgx.Identifier{a.schema, "payment_methods"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
+			a.alpha.MerchantID().UUID(), lostRead.ID.UUID()).Scan(&vaultRef, &methodRef))
+		require.NotNil(t, vaultRef)
+		require.NotNil(t, methodRef)
+		vault := journal.core.Vault(*vaultRef)
+		require.NotNil(t, vault)
+		require.NotEmpty(t, *methodRef)
+		require.Equal(t, vault.BillingID, *methodRef)
 
 		// 6. PAN firewall STILL enforced on non-card fields under saq_d.
 		status, raw = a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, map[string]any{
