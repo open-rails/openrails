@@ -1,4 +1,5 @@
 import type { SubscriptionFilters } from "#orba/lib/api/endpoints"
+import type { AdminSubscription } from "#orba/lib/api/types"
 
 // Views are named filters relative to today, kept in the URL as ?view=.
 export const subscriptionViews = {
@@ -12,6 +13,30 @@ type SubscriptionView = keyof typeof subscriptionViews
 
 const utcDay = (days: number, now = new Date()) =>
   new Date(now.getTime() + days * 86_400_000).toISOString().slice(0, 10)
+
+// isUpcomingRenewal excludes active rows whose current_period_ends_at already
+// passed so Renewing soon only surfaces upcoming renewals.
+export function isUpcomingRenewal(
+  sub: Pick<AdminSubscription, "current_period_ends_at">,
+  now = new Date()
+): boolean {
+  if (!sub.current_period_ends_at) return false
+  const endMs = Date.parse(sub.current_period_ends_at)
+  const todayStartMs = Date.parse(`${utcDay(0, now)}T00:00:00Z`)
+  return !Number.isNaN(endMs) && endMs >= todayStartMs
+}
+
+// isAwaitingPaymentMethod matches both explicit awaiting_method rows and
+// resumed-backlog cases whose latest decline requires a new payment method.
+export function isAwaitingPaymentMethod(
+  sub: Pick<AdminSubscription, "status" | "sub_status" | "dunning">
+): boolean {
+  return (
+    sub.status === "past_due" &&
+    (sub.sub_status === "awaiting_method" ||
+      Boolean(sub.dunning?.waiting_for_new_card))
+  )
+}
 
 // viewFilters is a view's filters on the day it is opened (UTC dates, as the
 // API takes them).
@@ -36,7 +61,7 @@ export function viewFilters(
     case "awaiting_method":
       return {
         status: "past_due",
-        sub_status: "awaiting_method",
+        dunning: "true",
       }
     case "recently_canceled":
       return {

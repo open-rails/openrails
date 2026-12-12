@@ -1,15 +1,25 @@
 import { useAdminUI } from "#orba/ui-context"
 import { useAdminServices } from "#orba/context"
+import { HugeiconsIcon } from "@hugeicons/react"
+import { Cancel01Icon } from "@hugeicons/core-free-icons"
 import { useState } from "react"
 import { Button } from "#orba/components/ui/button"
-import { useQuery } from "@tanstack/react-query"
-import { Link, useSearchParams } from "#orba/router"
+import { keepPreviousData, useQuery } from "@tanstack/react-query"
+import { Link, useNavigate, useSearchParams } from "#orba/router"
 import type { ColumnDef } from "@tanstack/react-table"
 import { CursorPager } from "#orba/components/cursor-pager"
 import { DataTable } from "#orba/components/data-table"
 import { errorText } from "#orba/lib/error-text"
 import { StatusBadge, statusLabel } from "#orba/components/status-badge"
 import { Label } from "#orba/components/ui/label"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "#orba/components/ui/select"
+import { Switch } from "#orba/components/ui/switch"
 
 import type { Invoice } from "#orck/wire"
 import type { InvoiceFilters } from "#orba/lib/api/invoice-endpoints"
@@ -26,11 +36,14 @@ import { CustomerName } from "#orba/components/customer-name"
 
 // ORIGINS name what an invoice bills.
 const ORIGINS: Record<string, string> = {
+  imported: "Imported",
   checkout: "Purchase",
   subscription: "Subscription",
   usage: "Usage",
   merchant: "Created by you",
 }
+
+const STATUSES = ["draft", "open", "paid", "void", "uncollectible"] as const
 
 // invoiceOriginLabel names what an invoice bills, distinguishing imported or
 // provider-collected rows from invoices created directly by the merchant.
@@ -47,6 +60,20 @@ export function invoiceOriginLabel(
   return ORIGINS[invoice.origin] ?? statusLabel(invoice.origin)
 }
 
+// matchesOriginFilter aligns the Origin dropdown with invoiceOriginLabel so
+// "Imported" filters imported invoices and "Purchase"/"Created by you" never
+// leak imported rows under the wrong label.
+export function matchesOriginFilter(
+  invoice: Pick<Invoice, "origin" | "source" | "collection_owner">,
+  originFilter?: string
+): boolean {
+  if (!originFilter) return true
+  const label = invoiceOriginLabel(invoice)
+  if (originFilter === "imported") return label === "Imported"
+  const expected = ORIGINS[originFilter]
+  return expected ? label === expected : invoice.origin === originFilter
+}
+
 // Shown is a list's filters as its URL keeps them: the API's, and the
 // picked customer's name for its chip.
 type Shown = InvoiceFilters & { customer?: string }
@@ -58,7 +85,11 @@ const columns: ColumnDef<Invoice, unknown>[] = [
   {
     header: "Invoice",
     cell: ({ row }) => (
-      <Link className="underline" to={`/invoices/${row.original.id}`}>
+      <Link
+        className="underline"
+        to={`/invoices/${row.original.id}`}
+        onClick={(e) => e.stopPropagation()}
+      >
         {row.original.number != null
           ? `#${row.original.number}`
           : row.original.lines[0]?.description ||
@@ -69,7 +100,11 @@ const columns: ColumnDef<Invoice, unknown>[] = [
   {
     header: "Customer",
     cell: ({ row }) => (
-      <Link to={`/customers/${row.original.customer_id}`}>
+      <Link
+        className="underline-offset-2 hover:underline"
+        to={`/customers/${row.original.customer_id}`}
+        onClick={(e) => e.stopPropagation()}
+      >
         <CustomerName contact={row.original.customer_contact} />
       </Link>
     ),
@@ -105,72 +140,228 @@ const columns: ColumnDef<Invoice, unknown>[] = [
   { header: "Due", cell: ({ row }) => formatDate(dueAt(row.original)) },
   { header: "Created", cell: ({ row }) => formatDate(row.original.created_at) },
 ]
+
 export function InvoicesPage() {
-  const { invoiceQueries } = useAdminServices()
+  const { invoiceQueries, listInvoices, queryRoot } = useAdminServices()
+  const { id: adminId } = useAdminUI()
+  const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
+  const [searchKey, setSearchKey] = useState(0)
+
   const shown: Shown = Object.fromEntries(
     ["customer_id", "customer", "origin", "status", "overdue"].flatMap((key) =>
       params.get(key) ? [[key, params.get(key)!]] : []
     )
   )
+  const hasFilters = Boolean(
+    shown.customer_id || shown.origin || shown.status || shown.overdue
+  )
+  const originFilter = shown.origin
+  // "imported" is distinguished by source.kind rather than a DB origin enum;
+  // "checkout" and "merchant" also filter client-side against imported rows so
+  // the Origin filter matches the displayed Origin column 1-to-1.
+  const clientOriginScan =
+    originFilter === "imported" ||
+    originFilter === "checkout" ||
+    originFilter === "merchant"
   // The chip's name is the console's, not the API's.
-  const filters: InvoiceFilters = Object.fromEntries(
-    Object.entries(shown).filter(([key]) => key !== "customer")
+  const apiFilters: InvoiceFilters = Object.fromEntries(
+    Object.entries(shown).filter(
+      ([key, value]) =>
+        key !== "customer" && !(key === "origin" && value === "imported")
+    )
   )
   const paging = useUrlCursor(25)
-  const { data, isPending, isFetching, error } = useQuery(
-    invoiceQueries.list(filters, paging.size, paging.cursor)
-  )
+  const directQuery = useQuery({
+    ...invoiceQueries.list(apiFilters, paging.size, paging.cursor),
+    enabled: !clientOriginScan,
+  })
+  const scannedQuery = useQuery({
+    queryKey: [
+      ...queryRoot(),
+      "invoices",
+      "origin-filtered",
+      {
+        originFilter,
+        apiFilters,
+        limit: paging.size,
+        cursor: paging.cursor,
+      },
+    ],
+    queryFn: async ({ signal }) => {
+      const matched: Invoice[] = []
+      let cursor: string | undefined = paging.cursor || undefined
+      let nextCursor: string | null = null
+      const batchLimit = Math.max(paging.size, 100)
+      for (let scan = 0; scan < 10; scan++) {
+        const page = await listInvoices(
+          apiFilters,
+          { limit: cursor ? paging.size : batchLimit, cursor },
+          signal
+        )
+        for (const item of page.data) {
+          if (matchesOriginFilter(item, originFilter)) matched.push(item)
+        }
+        nextCursor = page.next_cursor ?? null
+        if (
+          matched.length >= paging.size ||
+          !nextCursor ||
+          page.data.length === 0
+        ) {
+          break
+        }
+        cursor = nextCursor
+      }
+      return { data: matched, next_cursor: nextCursor }
+    },
+    enabled: clientOriginScan,
+    placeholderData: keepPreviousData,
+    meta: { errorAction: "Load invoices" },
+  })
+  const { data, isPending, isFetching, error } = clientOriginScan
+    ? scannedQuery
+    : directQuery
+
+  const setFilters = (updates: Record<string, string>) => {
+    const p = new URLSearchParams(params)
+    for (const [key, value] of Object.entries(updates)) {
+      if (value) p.set(key, value)
+      else p.delete(key)
+    }
+    p.delete("cursor")
+    setParams(p)
+  }
+
+  const clearAll = () => {
+    setSearchKey((k) => k + 1)
+    setParams(new URLSearchParams())
+  }
+
+  const originItems = [
+    { value: "all", label: "All origins" },
+    ...Object.entries(ORIGINS).map(([value, label]) => ({ value, label })),
+  ]
+  const statusItems = [
+    { value: "all", label: "All statuses" },
+    ...STATUSES.map((status) => ({ value: status, label: statusLabel(status) })),
+  ]
 
   return (
     <div className="flex flex-col gap-5">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Invoices</h1>
-        <p className="text-sm text-muted-foreground">
-          Purchases, subscription renewals and usage billed in arrears: what
-          each owes and how it was paid.
-        </p>
-      </div>
-      <div className="flex flex-wrap items-center gap-3 text-sm">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">Invoices</h1>
+          <p className="text-sm text-muted-foreground">
+            Purchases, subscription renewals and usage billed in arrears: what
+            each owes and how it was paid.
+          </p>
+        </div>
         <CustomerSearch
-          onPick={(c) => {
-            const p = new URLSearchParams(params)
-            p.set("customer_id", c.id)
-            p.set("customer", customerLabel(c.contact))
-            p.delete("cursor")
-            setParams(p)
-          }}
+          key={searchKey}
+          onPick={(c) =>
+            setFilters({
+              customer_id: c.id,
+              customer: customerLabel(c.contact),
+            })
+          }
         />
+      </div>
+
+      <div className="flex flex-wrap items-center gap-3 text-sm">
+        <Select
+          items={originItems}
+          value={shown.origin || "all"}
+          onValueChange={(value) =>
+            setFilters({ origin: !value || value === "all" ? "" : value })
+          }
+        >
+          <SelectTrigger
+            id={adminId("invoice-origin")}
+            className="w-44"
+            aria-label="Origin"
+          >
+            <SelectValue placeholder="All origins" />
+          </SelectTrigger>
+          <SelectContent>
+            {originItems.map((item) => (
+              <SelectItem key={item.value} value={item.value}>
+                {item.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+
+        <Select
+          items={statusItems}
+          value={shown.status || "all"}
+          onValueChange={(value) =>
+            setFilters({ status: !value || value === "all" ? "" : value })
+          }
+        >
+          <SelectTrigger
+            id={adminId("invoice-status")}
+            className="w-40"
+            aria-label="Status"
+          >
+            <SelectValue placeholder="All statuses" />
+          </SelectTrigger>
+          <SelectContent>
+            {statusItems.map((item) => (
+              <SelectItem key={item.value} value={item.value}>
+                {item.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+
+        <div className="flex items-center gap-2">
+          <Switch
+            id={adminId("invoice-overdue")}
+            checked={shown.overdue === "true"}
+            onCheckedChange={(checked) =>
+              setFilters({ overdue: checked ? "true" : "" })
+            }
+          />
+          <Label
+            htmlFor={adminId("invoice-overdue")}
+            className="cursor-pointer font-normal"
+          >
+            Overdue only
+          </Label>
+        </div>
+
         {shown.customer_id && (
           <span className="inline-flex items-center gap-1 rounded-md bg-muted py-0.5 pr-1 pl-2 font-medium">
-            {shown.customer || "No contact"}
+            <span className="text-muted-foreground">Customer</span>
+            <span>{shown.customer || "No contact"}</span>
             <Button
+              type="button"
               variant="ghost"
-              size="sm"
+              size="icon"
+              className="size-5"
+              aria-label="Clear customer filter"
               onClick={() => {
-                const p = new URLSearchParams(params)
-                p.delete("customer_id")
-                p.delete("customer")
-                p.delete("cursor")
-                setParams(p)
+                setSearchKey((k) => k + 1)
+                setFilters({ customer_id: "", customer: "" })
               }}
             >
-              Clear
+              <HugeiconsIcon icon={Cancel01Icon} className="size-3" />
             </Button>
           </span>
         )}
+
+        {hasFilters && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={clearAll}
+          >
+            Clear
+          </Button>
+        )}
       </div>
-      <InvoiceFiltersForm
-        key={JSON.stringify(shown)}
-        filters={shown}
-        onApply={(next) => {
-          const p = new URLSearchParams()
-          for (const [key, value] of Object.entries(next)) {
-            if (value?.trim()) p.set(key, value.trim())
-          }
-          setParams(p)
-        }}
-      />
+
       {error ? (
         <p role="alert" className="text-destructive">
           {errorText(error).text}
@@ -181,7 +372,12 @@ export function InvoicesPage() {
             columns={columns}
             data={data?.data ?? []}
             loading={isPending}
-            emptyMessage="No invoices match these filters."
+            onRowClick={(row) => navigate(`/invoices/${row.id}`)}
+            emptyMessage={
+              hasFilters
+                ? "No invoices match these filters."
+                : "No invoices yet."
+            }
           />
           <CursorPager
             pages={paging}
@@ -192,82 +388,5 @@ export function InvoicesPage() {
         </>
       )}
     </div>
-  )
-}
-
-function InvoiceFiltersForm({
-  filters,
-  onApply,
-}: {
-  filters: Shown
-  onApply: (filters: Shown) => void
-}) {
-  const { id: adminId } = useAdminUI()
-
-  const [draft, setDraft] = useState<Shown>(filters)
-  const setFilter = (key: string, value: string) =>
-    setDraft((old) => ({ ...old, [key]: value }))
-  return (
-    <form
-      className="grid gap-3 @min-[40rem]/page:grid-cols-3"
-      onSubmit={(event) => {
-        event.preventDefault()
-        onApply(draft)
-      }}
-    >
-      <div>
-        <Label htmlFor={adminId("invoice-origin")}>Origin</Label>
-        <select
-          id={adminId("invoice-origin")}
-          className="h-9 w-full rounded-md border bg-background px-2"
-          value={draft.origin ?? ""}
-          onChange={(e) => setFilter("origin", e.target.value)}
-        >
-          <option value="">All origins</option>
-          {Object.entries(ORIGINS).map(([origin, label]) => (
-            <option key={origin} value={origin}>
-              {label}
-            </option>
-          ))}
-        </select>
-      </div>
-      <div>
-        <Label htmlFor={adminId("invoice-status")}>Status</Label>
-        <select
-          id={adminId("invoice-status")}
-          className="h-9 w-full rounded-md border bg-background px-2"
-          value={draft.status ?? ""}
-          onChange={(e) => setFilter("status", e.target.value)}
-        >
-          <option value="">All statuses</option>
-          {["draft", "open", "paid", "void", "uncollectible"].map((status) => (
-            <option key={status} value={status}>
-              {statusLabel(status)}
-            </option>
-          ))}
-        </select>
-      </div>
-      <label className="flex items-center gap-2 text-sm @min-[40rem]/page:col-span-3">
-        <input
-          type="checkbox"
-          checked={draft.overdue === "true"}
-          onChange={(e) => setFilter("overdue", e.target.checked ? "true" : "")}
-        />
-        Overdue only: still owed past the due date
-      </label>
-      <div className="flex flex-wrap gap-2 @min-[40rem]/page:col-span-3">
-        <Button type="submit">Apply filters</Button>
-        <Button
-          type="button"
-          variant="outline"
-          onClick={() => {
-            setDraft({})
-            onApply({})
-          }}
-        >
-          Clear filters
-        </Button>
-      </div>
-    </form>
   )
 }

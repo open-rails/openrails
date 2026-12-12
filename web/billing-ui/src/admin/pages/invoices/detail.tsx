@@ -1,8 +1,10 @@
 import { useAdminUI } from "#orba/ui-context"
 import { useAdminServices } from "#orba/context"
+import { HugeiconsIcon } from "@hugeicons/react"
+import { ArrowLeft01Icon } from "@hugeicons/core-free-icons"
 import { useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Link, useParams } from "#orba/router"
+import { Link, useNavigate, useParams } from "#orba/router"
 import type { ColumnDef } from "@tanstack/react-table"
 
 import { CursorPager } from "#orba/components/cursor-pager"
@@ -57,6 +59,8 @@ import { invoiceOriginLabel } from "./index"
 
 const SOURCE_KIND_LABELS: Record<string, string> = {
   import_payment: "Imported payment",
+  provider_pre_schedule: "Imported history",
+  provider_cycle: "Provider renewal",
   provider_renewal: "Provider renewal",
   provider_charge: "Provider charge",
   checkout_session: "Checkout session",
@@ -64,6 +68,15 @@ const SOURCE_KIND_LABELS: Record<string, string> = {
 
 export function invoiceSourceLabel(kind: string): string {
   return SOURCE_KIND_LABELS[kind] ?? statusLabel(kind)
+}
+
+// invoiceLineSourceLabel hides noisy raw import_payment tokens under
+// "Historical payment" while humanizing other distinct line sources.
+export function invoiceLineSourceLabel(
+  source: string | null | undefined
+): string | null {
+  if (!source || source === "import_payment") return null
+  return invoiceSourceLabel(source)
 }
 
 const historyColumns: ColumnDef<Payment, unknown>[] = [
@@ -117,6 +130,7 @@ const FINALIZED_CREDITABLE_STATUSES = new Set(["open", "paid", "uncollectible"])
 
 export function InvoiceDetail({ invoice }: { invoice: Invoice }) {
   const { invoiceQueries, adminQueries } = useAdminServices()
+  const navigate = useNavigate()
   const canUpdate = useAdminUpdates()
   const unitScales = useMerchantUnitScales()
   const [creditNoteOpen, setCreditNoteOpen] = useState(false)
@@ -124,6 +138,12 @@ export function InvoiceDetail({ invoice }: { invoice: Invoice }) {
   const { data: customer } = useQuery({
     ...adminQueries.customer(invoice.customer_id),
     enabled: !invoice.customer_contact,
+  })
+  const { data: renewalSub } = useQuery({
+    ...adminQueries.subscription(invoice.renewal?.subscription_id ?? ""),
+    enabled: Boolean(
+      invoice.renewal?.subscription_id && invoice.status === "open"
+    ),
   })
   const customerContact = invoice.customer_contact ?? customer?.contact
   const paging = useCursorPages(invoice.id, 25)
@@ -136,18 +156,51 @@ export function InvoiceDetail({ invoice }: { invoice: Invoice }) {
   const canIssueCreditNote =
     canUpdate && FINALIZED_CREDITABLE_STATUSES.has(invoice.status)
   const failure = invoice.payment.last_payment_error
+  const renewalDeclineReason = renewalSub?.dunning?.last_failure_reason ?? null
+  const renewalWaitingOnCard = Boolean(
+    renewalSub?.dunning?.waiting_for_new_card
+  )
+  const showDeclinedStatus =
+    invoice.status === "open" &&
+    invoice.payment.status === "requires_payment_method" &&
+    Boolean(renewalDeclineReason) &&
+    !renewalWaitingOnCard
   return (
     <div className="flex flex-col gap-5">
-      <Link to="/invoices" className="text-sm underline">
-        ← Invoices
-      </Link>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-3">
-          <h1 className="text-2xl font-semibold tracking-tight">
-            {invoice.number != null ? `#${invoice.number}` : invoice.id}
-          </h1>
-          <StatusBadge status={invoice.status} />
-          {invoice.usage?.delinquent && <StatusBadge status="delinquent" />}
+      <div className="flex flex-wrap items-center gap-3">
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          onClick={() => navigate(-1)}
+          aria-label="Back"
+        >
+          <HugeiconsIcon icon={ArrowLeft01Icon} className="size-4" />
+        </Button>
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-2xl font-semibold tracking-tight">
+              {invoice.number != null ? `#${invoice.number}` : invoice.id}
+            </h1>
+            <StatusBadge status={invoice.status} />
+            {invoice.usage?.delinquent && <StatusBadge status="delinquent" />}
+          </div>
+          <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-sm text-muted-foreground">
+            <span>Customer</span>
+            <Link
+              className="font-medium text-foreground underline-offset-2 hover:underline"
+              to={`/customers/${invoice.customer_id}`}
+            >
+              <CustomerName contact={customerContact} />
+            </Link>
+            {customerContact?.username && customerContact.email && (
+              <span>({customerContact.email})</span>
+            )}
+            <span>·</span>
+            <span>{invoiceOriginLabel(invoice)}</span>
+            <span>·</span>
+            <span>{invoice.currency}</span>
+          </div>
         </div>
         {canIssueCreditNote && (
           <Button
@@ -159,13 +212,6 @@ export function InvoiceDetail({ invoice }: { invoice: Invoice }) {
           </Button>
         )}
       </div>
-      <p className="text-sm">
-        Customer{" "}
-        <Link className="underline" to={`/customers/${invoice.customer_id}`}>
-          <CustomerName contact={customerContact} detail />
-        </Link>{" "}
-        · {invoiceOriginLabel(invoice)} · {invoice.currency}
-      </p>
       {invoice.checkout_session_id && (
         <Link
           to={`/checkout-sessions/${invoice.checkout_session_id}`}
@@ -209,7 +255,7 @@ export function InvoiceDetail({ invoice }: { invoice: Invoice }) {
                 className="underline"
                 to={`/subscriptions/${invoice.renewal.subscription_id}`}
               >
-                Open its subscription
+                View subscription
               </Link>
             </p>
             <p>
@@ -234,22 +280,25 @@ export function InvoiceDetail({ invoice }: { invoice: Invoice }) {
               </tr>
             </thead>
             <tbody>
-              {invoice.lines.map((line) => (
-                <tr key={line.id}>
-                  <td className="py-2">
-                    {line.description}
-                    {line.source && (
-                      <p className="text-xs text-muted-foreground">
-                        {line.source}
-                      </p>
-                    )}
-                  </td>
-                  <td>{line.quantity ?? "—"}</td>
-                  <td className="text-right">
-                    {formatNativeAmount(line.amount, invoice.currency)}
-                  </td>
-                </tr>
-              ))}
+              {invoice.lines.map((line) => {
+                const lineSource = invoiceLineSourceLabel(line.source)
+                return (
+                  <tr key={line.id}>
+                    <td className="py-2">
+                      {line.description}
+                      {lineSource && (
+                        <p className="text-xs text-muted-foreground">
+                          {lineSource}
+                        </p>
+                      )}
+                    </td>
+                    <td>{line.quantity ?? "—"}</td>
+                    <td className="text-right">
+                      {formatNativeAmount(line.amount, invoice.currency)}
+                    </td>
+                  </tr>
+                )
+              })}
             </tbody>
           </table>
           {!invoice.lines.length && <p>No lines.</p>}
@@ -260,8 +309,13 @@ export function InvoiceDetail({ invoice }: { invoice: Invoice }) {
           <CardTitle>Payment</CardTitle>
         </CardHeader>
         <CardContent className="space-y-3 text-sm">
-          <p>
-            Status: <StatusBadge status={invoice.payment.status} />
+          <p className="flex flex-wrap items-center gap-2">
+            <span>Status:</span>
+            <StatusBadge
+              status={
+                showDeclinedStatus ? "declined" : invoice.payment.status
+              }
+            />
           </p>
           {invoice.collection_owner !== "engine" && (
             <p>
@@ -275,7 +329,13 @@ export function InvoiceDetail({ invoice }: { invoice: Invoice }) {
               Source: {invoiceSourceLabel(invoice.source.kind)}
             </p>
           )}
-          {failure && <p>Last failure: {failure.message}</p>}
+          {failure ? (
+            <p>Last failure: {failure.message}</p>
+          ) : (
+            renewalDeclineReason && (
+              <p>Last decline: {statusLabel(renewalDeclineReason)}</p>
+            )
+          )}
           {invoice.usage && <UsageActions invoice={invoice} />}
           {!invoice.usage && invoice.payment.status === "processing" && (
             <p role="status">
@@ -300,6 +360,7 @@ export function InvoiceDetail({ invoice }: { invoice: Invoice }) {
                 columns={historyColumns}
                 data={history.data?.data ?? []}
                 loading={history.isPending}
+                onRowClick={(row) => navigate(`/payments/${row.id}`)}
                 emptyMessage="No payments recorded."
               />
               <CursorPager

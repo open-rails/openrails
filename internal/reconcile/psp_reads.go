@@ -32,6 +32,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/rails"
+	"github.com/open-rails/openrails/internal/reconcile/recommend"
 	"github.com/open-rails/openrails/internal/retry"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -245,7 +246,7 @@ func isPermanentPSPReadError(err error) bool {
 	if err == nil {
 		return false
 	}
-	if retry.IsTransient(err) || isCredentialsRefused(err) || errors.Is(err, ErrProviderUnread) {
+	if retry.IsTransient(err) || isCredentialsRefused(err) || errors.Is(err, ErrProviderUnread) || IsWrongAccount(err) {
 		return false
 	}
 	if _, ok := BackoffUntil(err); ok {
@@ -302,7 +303,7 @@ func shouldAbandonPSPRead(err error, attempts int32) bool {
 	if err == nil {
 		return false
 	}
-	if retry.IsTransient(err) || isCredentialsRefused(err) || errors.Is(err, ErrProviderUnread) {
+	if retry.IsTransient(err) || isCredentialsRefused(err) || errors.Is(err, ErrProviderUnread) || IsWrongAccount(err) {
 		return false
 	}
 	if _, ok := BackoffUntil(err); ok {
@@ -362,6 +363,54 @@ func recordPSPReadUnreadable(ctx context.Context, q *gen.Queries, sub *models.Su
 		PSP:      &sub.PspID,
 		Type:     incidents.ProviderUnapplied,
 		Subject:  pspReadUnreadableSubject,
+		Action:   action,
+		Evidence: evidence,
+	}, incidents.Item{Key: subscriptionRecord(sub.ID), Body: evidence})
+	return err
+}
+
+// recordWrongAccountSubscription records a deduped merchant drift.wrong_account
+// incident item for a live subscription whose provider answered that it does
+// not belong to this configured account or subaccount (such as CCBill DataLink
+// results="-4"). It never auto-cancels the subscription; it offers
+// end_subscription (default) and, when the subscription has zero recorded
+// payments, soft_delete_subscription.
+func recordWrongAccountSubscription(ctx context.Context, q *gen.Queries, sub *models.Subscription, cause error) error {
+	pays, err := q.ListPaymentsPage(ctx, gen.ListPaymentsPageParams{
+		MerchantID:     sub.MerchantID,
+		SubscriptionID: &sub.ID,
+		RowLimit:       1,
+	})
+	if err != nil {
+		return fmt.Errorf("check payments for wrong-account subscription %s: %w", billing.SubscriptionID(sub.ID), err)
+	}
+	hasPayments := len(pays) > 0
+	reason := truncate(cause.Error(), 400)
+	ev := map[string]any{
+		"subscription_id":      billing.SubscriptionID(sub.ID).String(),
+		"customer_id":          billing.CustomerID(sub.CustomerID).String(),
+		"psp_id":               billing.PSPID(sub.PspID).String(),
+		"rail":                 string(sub.Rail),
+		"rail_subscription_id": sub.RailSubscriptionID,
+		"error":                reason,
+		"has_payments":         hasPayments,
+	}
+	recommend.WrongAccountOffers(
+		billing.SubscriptionID(sub.ID),
+		billing.PSPID(sub.PspID),
+		sub.RailSubscriptionID,
+		!hasPayments,
+	).Apply(ev)
+	evidence, err := json.Marshal(ev)
+	if err != nil {
+		return err
+	}
+	action := fmt.Sprintf("Provider %s reported subscription %s is not on this configured account or subaccount (%s). Check whether it belongs to another subaccount in Settings › Payment providers (re-reading after adding the subaccount resolves it automatically), end the subscription as provider_ended to preserve history and revoke stale access, or soft-delete it if it is a zero-payment legacy import error.",
+		sub.Rail, sub.RailSubscriptionID, reason)
+	_, err = incidents.Raise(ctx, q, incidents.Incident{
+		Merchant: sub.MerchantID,
+		PSP:      &sub.PspID,
+		Type:     incidents.DriftWrongAccount,
 		Action:   action,
 		Evidence: evidence,
 	}, incidents.Item{Key: subscriptionRecord(sub.ID), Body: evidence})
@@ -1275,7 +1324,9 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 			sub, read.Err = acceptReadTerms(ctx, w, repo, sub, read.Terms)
 		}
 		if read.Err != nil {
-			failed.Add(billing.SubscriptionID(sub.ID).String(), read.Err)
+			if !IsWrongAccount(read.Err) {
+				failed.Add(billing.SubscriptionID(sub.ID).String(), read.Err)
+			}
 			continue
 		}
 		settled[sub.ID] = true
@@ -1353,8 +1404,13 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 		cause     error
 		permanent bool
 	}
-	var done, inconclusive, abandoned []uuid.UUID
+	type wrongAccountRow struct {
+		sub   *models.Subscription
+		cause error
+	}
+	var done, inconclusive, abandoned, wrongAccount []uuid.UUID
 	var abandonedRows []abandonedRow
+	var wrongAccountRows []wrongAccountRow
 	for _, row := range due {
 		id := row.SubscriptionID
 		cause, charge := resolving[id]
@@ -1386,6 +1442,16 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 		default:
 			cause = errors.New("the provider read failed")
 		}
+		if !settleFail && IsWrongAccount(cause) {
+			wrongAccount = append(wrongAccount, id)
+			if sub := subByID[id]; sub != nil {
+				wrongAccountRows = append(wrongAccountRows, wrongAccountRow{
+					sub:   sub,
+					cause: cause,
+				})
+			}
+			continue
+		}
 		if !settleFail && shouldAbandonPSPRead(cause, row.Attempts) {
 			abandoned = append(abandoned, id)
 			if sub := subByID[id]; sub != nil {
@@ -1403,6 +1469,29 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 			MerchantID: mid.UUID(), Ids: []uuid.UUID{id}, FullRead: full}); err != nil {
 			return nil, err
 		}
+	}
+	if len(wrongAccount) > 0 {
+		if err := v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			q := v.DB.NewWithPgxTx(tx).Gen(ctx)
+			for _, w := range wrongAccountRows {
+				if liveStatus(w.sub.Status) {
+					if err := recordWrongAccountSubscription(ctx, q, w.sub, w.cause); err != nil {
+						return err
+					}
+					if err := subscriptions.StampUnheldProviderRead(ctx, q, w.sub.MerchantID, w.sub.ID, now); err != nil {
+						return err
+					}
+				} else {
+					if err := subscriptions.StampProviderRead(ctx, q, w.sub.MerchantID, w.sub.ID, now); err != nil {
+						return err
+					}
+				}
+			}
+			return q.DeletePSPReads(ctx, gen.DeletePSPReadsParams{MerchantID: mid.UUID(), Ids: wrongAccount})
+		}); err != nil {
+			return nil, err
+		}
+		v.Log.WarnContext(ctx, "psp reads: isolated wrong-account subscriptions into incident", "psp_id", psp, "rows", len(wrongAccount))
 	}
 	if len(abandoned) > 0 {
 		if err := v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -1422,6 +1511,12 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 		// Its customer converges on what the read settled: a duplicate pair
 		// waits for both reads (ConDuplicateSubscriptions).
 		customers := map[uuid.UUID]bool{}
+		var wrongAccountCleared []string
+		for _, sub := range subs {
+			if settled[sub.ID] && reads[sub.ID] != nil && reads[sub.ID].Err == nil && !reads[sub.ID].Unheld {
+				wrongAccountCleared = append(wrongAccountCleared, subscriptionRecord(sub.ID))
+			}
+		}
 		for _, sub := range append(subs, charged...) {
 			if slices.Contains(done, sub.ID) || slices.Contains(inconclusive, sub.ID) {
 				customers[sub.CustomerID] = true
@@ -1454,6 +1549,11 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 					return err
 				}
 			}
+			if len(wrongAccountCleared) > 0 {
+				if _, err := incidents.Clear(ctx, q, mid.UUID(), incidents.DriftWrongAccount, wrongAccountCleared...); err != nil {
+					return err
+				}
+			}
 			for customer := range customers {
 				if err := jobargs.QueueCustomerConverge(ctx, txdb, mid, customer); err != nil {
 					return err
@@ -1475,7 +1575,7 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 	if mode == readVerify {
 		recordPSPReads(ctx, v.DB, mid.UUID(), psp, now, nil)
 	}
-	if mode == readFull && batchProviderSettled(subs, settled, resolved, charges) > 0 {
+	if mode == readFull && (batchProviderSettled(subs, settled, resolved, charges) > 0 || len(wrongAccount) > 0) {
 		recordPSPReadProgress(ctx, v.DB, mid.UUID(), psp, now)
 	}
 	return roster, nil
@@ -1654,8 +1754,9 @@ func liveStatus(s models.SubscriptionStatus) bool { return s != models.StatusEnd
 // import.subscription.unreadable finding.
 func settlePSPRead(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLifecycleService, sub *models.Subscription, read *PSPRead, now time.Time) error {
 	if read.Unheld {
-		// An ended subscription its provider no longer holds is history: read.
-		if !liveStatus(sub.Status) {
+		// An ended subscription (or one already scheduled to cancel at period
+		// end) its provider no longer holds is history / already canceled: read.
+		if !liveStatus(sub.Status) || sub.CancelAtPeriodEnd {
 			return d.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 				return subscriptions.StampProviderRead(ctx, d.NewWithPgxTx(tx).Gen(ctx), sub.MerchantID, sub.ID, now)
 			})

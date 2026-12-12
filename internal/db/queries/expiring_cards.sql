@@ -141,7 +141,7 @@ SELECT s.id AS subscription_id,
        pm.card_exp_month,
        pm.card_exp_year,
        w.expiry_window::text AS expiry_window,
-       s.current_period_ends_at AS next_billing_at
+       COALESCE(s.current_period_ends_at, ps.next_billing_at) AS next_billing_at
 FROM billing.subscriptions s
 JOIN billing.customers cu ON cu.merchant_id = s.merchant_id AND cu.id = s.customer_id
 JOIN billing.products p ON p.merchant_id = s.merchant_id AND p.id = s.product_id

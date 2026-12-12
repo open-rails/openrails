@@ -111,7 +111,7 @@ export function PSPsTab() {
       <ControlsCard />
       <section className="grid gap-5">
         <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="grid gap-1">
+          <div className="grid min-w-0 flex-1 gap-1">
             <h2 className="text-base font-semibold">PSPs</h2>
             <p className="text-sm text-muted-foreground">
               The accounts this merchant takes payments through, one or more per
@@ -277,6 +277,10 @@ function PSPRow({
   const readOnlyPausedNote =
     psp.takes_new_payments && !unarmedNewPaymentsWarning && merchantReadOnly
       ? "Paused while Provider access is Read-only."
+      : undefined
+  const apiOnlyCheckoutNote =
+    psp.takes_new_payments && !unarmedNewPaymentsWarning && tokenizationHint
+      ? "API/recurring only — tokenization key needed for browser checkout."
       : undefined
 
   // New payments on or off: off, its subscriptions still renew, and refunds
@@ -527,13 +531,21 @@ function PSPRow({
           <div className="grid gap-1">
             <div
               className="inline-flex items-center gap-2"
-              title={blockedNewPaymentsTooltip ?? unarmedNewPaymentsWarning}
+              title={
+                blockedNewPaymentsTooltip ??
+                unarmedNewPaymentsWarning ??
+                apiOnlyCheckoutNote
+              }
             >
               <Switch
                 aria-label={`${psp.key} takes new payments`}
                 checked={psp.takes_new_payments}
                 disabled={!edits || busy || Boolean(blockedNewPaymentsTooltip)}
-                title={blockedNewPaymentsTooltip ?? unarmedNewPaymentsWarning}
+                title={
+                  blockedNewPaymentsTooltip ??
+                  unarmedNewPaymentsWarning ??
+                  apiOnlyCheckoutNote
+                }
                 onCheckedChange={(on) => void setNewPayments(on)}
               />
               <span className="text-sm">
@@ -580,6 +592,14 @@ function PSPRow({
                 data-testid="psp-new-payments-paused-note"
               >
                 {readOnlyPausedNote}
+              </p>
+            )}
+            {apiOnlyCheckoutNote && (
+              <p
+                className="max-w-52 text-xs whitespace-normal text-muted-foreground"
+                data-testid="psp-new-payments-api-only"
+              >
+                {apiOnlyCheckoutNote}
               </p>
             )}
           </div>

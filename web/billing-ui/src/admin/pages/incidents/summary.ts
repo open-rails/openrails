@@ -4,6 +4,7 @@ import {
   formatDay,
   formatStoredAmount,
   railLabel,
+  shortId,
 } from "#orba/lib/format"
 import type { Customer, Incident } from "#orck/wire"
 
@@ -597,10 +598,36 @@ export function extractFactsFromBody(
   }
 }
 
+export function isMultiRecordAggregate(
+  incident: Pick<Incident, "type"> & {
+    open_items?: number
+    subject?: string | null
+  }
+): boolean {
+  if ((incident.open_items ?? 0) <= 1) return false
+  if (incident.subject?.startsWith("customer:")) return false
+  return true
+}
+
 export function extractIncidentFacts(
-  incident: Pick<Incident, "evidence">,
+  incident: Pick<Incident, "evidence"> & {
+    type?: string
+    open_items?: number
+    subject?: string | null
+  },
   singleItemBody?: Record<string, unknown> | null
 ): IncidentFacts {
+  if (
+    !singleItemBody &&
+    incident.type &&
+    isMultiRecordAggregate({
+      type: incident.type,
+      open_items: incident.open_items,
+      subject: incident.subject,
+    })
+  ) {
+    return {}
+  }
   const fromEvidence = extractFactsFromBody(incident.evidence)
   if (!singleItemBody) return fromEvidence
   const fromItem = extractFactsFromBody(singleItemBody)
@@ -660,9 +687,13 @@ export function hasDriftComparison(
 }
 
 export function hasTicketSummary(
-  incident: Pick<Incident, "type">,
+  incident: Pick<Incident, "type"> & {
+    open_items?: number
+    subject?: string | null
+  },
   facts: IncidentFacts
 ): boolean {
+  if (isMultiRecordAggregate(incident)) return false
   if (incident.type === "pull.charge.after_cancel") return true
   if (hasDriftComparison(incident.type, facts)) return true
   if (facts.customerId) return true
@@ -756,7 +787,7 @@ export function formatAfterCancelGap(
     return label === "1" ? "1 hour" : `${label} hours`
   }
   const days = Math.round(hours / 24)
-  return days === 1 ? "1 day" : `${days} days`
+  return days === 1 ? "1 day" : `${days.toLocaleString()} days`
 }
 
 const CANCEL_TYPE_LABELS: Record<string, string> = {
@@ -934,6 +965,74 @@ export function incidentListSubtitle(
     }
     if (parts.length > 0) return parts.join(" · ")
   }
+  if (
+    incident.type === "access.missing" ||
+    incident.type === "access.unjustified" ||
+    incident.type === "access.refunded"
+  ) {
+    const parts: string[] = []
+    if (facts.productKey) parts.push(facts.productKey)
+    if (facts.rail) parts.push(railLabel(facts.rail))
+    if (facts.railSubscriptionId) {
+      parts.push(facts.railSubscriptionId)
+    } else if (facts.subscriptionId) {
+      parts.push(`Subscription ${shortId(facts.subscriptionId, 16)}`)
+    } else if (facts.customerId) {
+      parts.push(`Customer ${shortId(facts.customerId, 12)}`)
+    }
+    if (facts.amount && facts.currency) {
+      parts.push(formatStoredAmountWithCode(facts.amount, facts.currency))
+    }
+    if (parts.length > 0) return parts.join(" · ")
+    if (incident.subject?.startsWith("active_subscription:")) {
+      return "Active subscription missing access"
+    }
+    if (incident.subject?.startsWith("still_billing_canceled:")) {
+      return "Still billing after cancellation without access"
+    }
+  }
+  if (incident.type === "hold.controls") {
+    const labelBySubject: Record<string, string> = {
+      readonly: "Merchant writes are read-only",
+      limited: "Merchant writes are limited",
+      disarmed: "Destructive actions require approval",
+      destructive: "Destructive actions require approval",
+    }
+    const base =
+      (incident.subject && labelBySubject[incident.subject]) ||
+      "Merchant controls hold"
+    const ops = nonNegativeInt(asRecord(incident.evidence)?.operations)
+    if (ops !== undefined && ops > 0) {
+      return `${base} · ${ops.toLocaleString()} held ${ops === 1 ? "operation" : "operations"}`
+    }
+    return base
+  }
+  if (incident.type === "provider.unapplied") {
+    const subjectLabels: Record<string, string> = {
+      unplaced: "Unplaced provider transactions",
+      psp_read_unreadable: "Unreadable provider subscriptions",
+      ccbill_reactivation: "CCBill reactivation could not be applied",
+      psp_wrong_key_suspected: "Provider credentials may belong to another account",
+    }
+    if (incident.subject && subjectLabels[incident.subject]) {
+      return subjectLabels[incident.subject]
+    }
+  }
+  if (incident.type === "pull.reversal.unlinked") {
+    if (facts.transactionId) {
+      return facts.rail
+        ? `${railLabel(facts.rail)} transaction ${facts.transactionId}`
+        : `Transaction ${facts.transactionId}`
+    }
+    if (incident.subject) {
+      const colon = incident.subject.indexOf(":")
+      if (colon > 0) {
+        const rail = incident.subject.slice(0, colon)
+        const txId = incident.subject.slice(colon + 1)
+        return `${railLabel(rail)} transaction ${txId}`
+      }
+    }
+  }
   return incident.subject
     ? `${incident.type} · ${incident.subject}`
     : incident.type
@@ -963,10 +1062,39 @@ const AUDIENCE_PREFIX_RE =
   /^(?:The merchant's operator|The deployment's operator|Engineering):\s*/i
 
 const PAREN_ACTION_CODE_RE =
-  /\s*\((?:grant_access|revoke_access|refund_charge|cancel_and_refund|cancel_provider_schedule|adopt_or_revive|release_held|discard_held|cancel_operation|charge_from_now|end_subscription|confirm_sale|release_sale)\)/g
+  /\s*\((?:grant_access|revoke_access|refund_charge|cancel_and_refund|cancel_provider_schedule|adopt_or_revive|release_held|discard_held|cancel_operation|charge_from_now|end_subscription|soft_delete_subscription|confirm_sale|release_sale)\)/g
 
 const INLINE_ACTION_CODE_RE =
-  /\b(grant_access|revoke_access|refund_charge|cancel_and_refund|cancel_provider_schedule|adopt_or_revive|release_held|discard_held|cancel_operation)\b/g
+  /\b(grant_access|revoke_access|refund_charge|cancel_and_refund|cancel_provider_schedule|adopt_or_revive|release_held|discard_held|cancel_operation|end_subscription|soft_delete_subscription)\b/g
+
+const CANCEL_TYPE_PAREN_RE =
+  /\bafter cancellation \((user|merchant|chargeback|upgrade|provider|abandoned|expired)\)/gi
+
+// formatUnlinkedReversalText rewrites legacy pull.reversal.unlinked action copy
+// so refund amounts are displayed positively ($23.00 USD, not -23.00 USD) and
+// the guidance matches the available Dismiss/Resolve actions.
+export function formatUnlinkedReversalText(text: string): string {
+  let out = text.trim()
+  if (!out) return ""
+  // Format signed amounts like "-23.00 USD" or "23.00 USD" positively as "$23.00 USD".
+  out = out.replace(
+    /\bof\s+-?(\d+(?:\.\d{1,2})?)\s+([A-Z]{3})\b/g,
+    (_, amt: string, cur: string) =>
+      cur === "USD" ? `of $${amt} USD` : `of ${amt} ${cur}`
+  )
+  out = out.replace(
+    /without its original sale;\s*record it against the sale it reverses\.?$/i,
+    "without a matching local sale. Review this reversal at the provider, then dismiss or resolve this incident once verified."
+  )
+  out = out.replace(
+    /;\s*record it against the sale it reverses\.?$/i,
+    ". Review this reversal at the provider, then dismiss or resolve this incident once verified."
+  )
+  if (out.length > 0) {
+    out = out.charAt(0).toUpperCase() + out.slice(1)
+  }
+  return out
+}
 
 // humanizeIncidentText strips internal persona prefixes ("The merchant's
 // operator:") and raw action identifiers like "(grant_access)" from backend
@@ -977,6 +1105,10 @@ export function humanizeIncidentText(text: string): string {
   out = out.replace(AUDIENCE_PREFIX_RE, "")
   out = out.replace(PAREN_ACTION_CODE_RE, "")
   out = out.replace(INLINE_ACTION_CODE_RE, (code) => actionLabel(code))
+  out = out.replace(CANCEL_TYPE_PAREN_RE, (_, rawType: string) => {
+    const label = formatCancelType(rawType.toLowerCase()) ?? rawType
+    return `after cancellation (canceled by ${label})`
+  })
   out = out.replace(/\s{2,}/g, " ").trim()
   if (out.length > 0) {
     out = out.charAt(0).toUpperCase() + out.slice(1)

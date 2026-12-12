@@ -129,6 +129,27 @@ input {
 .console-shell .console-section > .console-description {
   margin: 0 0 1.25rem;
 }
+.console-section-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1rem;
+}
+.console-section-header > div:first-child {
+  flex: 1 1 20rem;
+  min-width: 0;
+}
+.console-shell .console-section-header h1 {
+  margin: 0 0 0.25rem;
+  font-size: 1.5rem;
+  font-weight: 600;
+  line-height: 1.25;
+}
+.console-section-header .console-description {
+  margin: 0;
+}
 .console-sign-in {
   display: grid;
   gap: 1rem;
@@ -256,6 +277,10 @@ select {
   justify-content: space-between;
   gap: 1rem;
 }
+.telemetry-header > div:first-child {
+  flex: 1 1 20rem;
+  min-width: 0;
+}
 .console-shell .telemetry-header h1 {
   margin: 0 0 0.25rem;
   font-size: 1.5rem;
@@ -267,6 +292,7 @@ select {
 }
 .telemetry-controls {
   display: flex;
+  flex-shrink: 0;
   flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;

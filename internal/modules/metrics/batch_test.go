@@ -80,3 +80,62 @@ func TestAllLogStatementsReferenceKnownTempTables(t *testing.T) {
 		}
 	}
 }
+
+func TestNeedsUnprojectedMRRLogClassification(t *testing.T) {
+	now := time.Date(2026, 12, 12, 4, 0, 0, 0, time.UTC)
+	rng := &billing.MetricsRange{Last: "90d"}
+	next := &billing.MetricsRange{Next: "12w"}
+
+	mustPlan := func(q billing.QueryMetricsParams) *Plan {
+		t.Helper()
+		p, invalid := ValidateIn(&q, now, time.UTC)
+		if invalid != nil {
+			t.Fatalf("%+v: unexpected validation error: %+v", q.Measures, invalid)
+		}
+		return p
+	}
+
+	// Purely projected MRR measures can run in parallel on the worker pool once caught up.
+	for _, q := range []billing.QueryMetricsParams{
+		{Measures: []string{"mrr"}, Range: rng, Compare: "previous_period"},
+		{Measures: []string{"mrr", "subscribers"}, By: []string{"time"}, Grain: "day", Range: rng},
+		{Measures: []string{"mrr_movements"}, By: []string{"time", "movement"}, Grain: "day", Range: rng},
+		{Measures: []string{"nrr", "grr"}, By: []string{"time"}, Grain: "month", Range: rng},
+		{Measures: []string{"net_expansion_mrr"}, Range: rng},
+		{Measures: []string{"cohort_retention"}, By: []string{"cohort", "months_since_start"}, Range: rng},
+		{Measures: []string{"cancellations"}, Range: rng},
+		{Measures: []string{"cmrr"}, Range: rng},
+		{Measures: []string{"unconfirmed_mrr"}, Range: rng},
+	} {
+		p := mustPlan(q)
+		if !canUseProjection(p) {
+			t.Errorf("%v: expected canUseProjection=true", q.Measures)
+		}
+		if needsUnprojectedMRRLog(p) {
+			t.Errorf("%v: expected needsUnprojectedMRRLog=false", q.Measures)
+		}
+	}
+
+	// Non-projected MRR measures need live mrr_rk/mrr_now state and stay eligible for shared temp tables.
+	for _, q := range []billing.QueryMetricsParams{
+		{Measures: []string{"mrr_at_risk"}, Range: rng},
+		{Measures: []string{"net_new_mrr_at_risk"}, Range: rng},
+		{Measures: []string{"scheduled_mrr"}, Range: next},
+		{Measures: []string{"renewals_due"}, Range: next},
+		{Measures: []string{"expected_renewal_revenue"}, Range: next},
+	} {
+		p := mustPlan(q)
+		if !needsMRRLog(p) {
+			t.Errorf("%v: expected needsMRRLog=true", q.Measures)
+		}
+		if !needsUnprojectedMRRLog(p) {
+			t.Errorf("%v: expected needsUnprojectedMRRLog=true", q.Measures)
+		}
+	}
+
+	// Mixed plans combining projected and unprojected measures stay in the unprojected group.
+	mixed := mustPlan(billing.QueryMetricsParams{Measures: []string{"mrr", "mrr_at_risk"}, Range: rng})
+	if !canUseProjection(mixed) || !needsUnprojectedMRRLog(mixed) {
+		t.Errorf("mixed plan: canUseProjection=%v needsUnprojectedMRRLog=%v, want true/true", canUseProjection(mixed), needsUnprojectedMRRLog(mixed))
+	}
+}

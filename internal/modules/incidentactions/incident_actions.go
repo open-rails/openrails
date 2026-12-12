@@ -117,6 +117,7 @@ var itemActions = map[incidents.Action]itemAction{
 	incidents.ActionCancelOperation:        {(*Service).cancelOperation, false, true},
 	incidents.ActionChargeFromNow:          {(*Service).chargeFromNow, false, true},
 	incidents.ActionEndSubscription:        {(*Service).endSubscription, false, true},
+	incidents.ActionSoftDeleteSubscription: {(*Service).softDeleteSubscription, true, true},
 	incidents.ActionConfirmSale:            {(*Service).confirmSale, false, true},
 	incidents.ActionReleaseSale:            {(*Service).releaseSale, false, true},
 }

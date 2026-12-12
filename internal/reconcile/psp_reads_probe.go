@@ -54,10 +54,31 @@ func (r probePSPReader) Read(ctx context.Context, subs []*models.Subscription, n
 	return out
 }
 
+// ErrWrongProviderAccount marks a per-subscription provider answer stating
+// that the subscription does not belong to the configured provider account
+// or subaccount (such as CCBill DataLink viewSubscriptionStatus results="-4").
+// It is never a provider-wide outage and never auto-cancels the subscription;
+// instead, reads isolate the affected subscription into a drift.wrong_account
+// merchant incident so catch-up can complete cleanly.
+var ErrWrongProviderAccount = errors.New("subscription not on this provider account")
+
+// IsWrongAccount reports whether err indicates that a specific subscription
+// does not belong to the configured provider account or subaccount.
+func IsWrongAccount(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrWrongProviderAccount) {
+		return true
+	}
+	var wa interface{ WrongProviderAccount() bool }
+	return errors.As(err, &wa) && wa.WrongProviderAccount()
+}
+
 // isProviderReadOutage reports whether err represents a provider-wide
 // transport/outage/auth/rate-limit failure rather than a per-subscription error.
 func isProviderReadOutage(err error) bool {
-	if err == nil {
+	if err == nil || IsWrongAccount(err) {
 		return false
 	}
 	if _, ok := BackoffUntil(err); ok {
@@ -95,7 +116,7 @@ func (r probePSPReader) Verify(ctx context.Context, subs []*models.Subscription,
 		if firstErr == nil {
 			firstErr = read.Err
 		}
-		if !isPermanentPSPReadError(read.Err) {
+		if !isPermanentPSPReadError(read.Err) && !IsWrongAccount(read.Err) {
 			allPermanent = false
 			if firstOutage == nil && isProviderReadOutage(read.Err) {
 				firstOutage = read.Err

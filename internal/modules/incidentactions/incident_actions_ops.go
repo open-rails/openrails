@@ -35,7 +35,10 @@ func (s *Service) chargeFromNow(_ context.Context, _ gen.BillingIncident, item g
 	return s.recoverRenewal(item.Key, reason, true), nil
 }
 
-func (s *Service) endSubscription(_ context.Context, _ gen.BillingIncident, item gen.BillingIncidentItem, _ map[string]any, reason string) (itemWork, error) {
+func (s *Service) endSubscription(ctx context.Context, row gen.BillingIncident, item gen.BillingIncidentItem, params map[string]any, reason string) (itemWork, error) {
+	if row.Type == incidents.DriftWrongAccount {
+		return s.endWrongAccountSubscription(ctx, row, item, params)
+	}
 	return s.recoverRenewal(item.Key, reason, false), nil
 }
 

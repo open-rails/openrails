@@ -216,6 +216,7 @@ export function AdminShell(props: AdminShellProps) {
                   sections={sections}
                   active={active}
                   navigation={navigation}
+                  account={props.account}
                 />
                 <div className="ml-auto flex items-center gap-2">
                   {!deploymentActive && props.merchant && (
@@ -379,30 +380,81 @@ function NavSkeleton() {
   )
 }
 
-// Trail is where the page sits: its sidebar entry and sub-page.
+// Trail is where the page sits: its sidebar section (for non-Billing groups),
+// entry, and sub-page, or Account when viewing account settings.
 function Trail({
   sections,
   active,
   navigation,
+  account,
 }: {
   sections: AdminNavSection[]
   active?: string
   navigation: BillingAdminNavigation
+  account?: AdminShellAccount
 }) {
-  const item = sections
-    .flatMap((section) => section.items)
-    .find(
+  let matchedSection: AdminNavSection | undefined
+  let item: AdminNavItem | undefined
+  for (const section of sections) {
+    const found = section.items.find(
       (entry) =>
         entry.href === active || entry.items?.some((sub) => sub.href === active)
     )
-  if (!item) return null
+    if (found) {
+      matchedSection = section
+      item = found
+      break
+    }
+  }
+  if (!item) {
+    if (
+      account?.settingsHref &&
+      within(navigation.pathname, account.settingsHref)
+    ) {
+      return (
+        <Breadcrumb>
+          <BreadcrumbList>
+            <BreadcrumbItem>
+              <BreadcrumbPage>Account</BreadcrumbPage>
+            </BreadcrumbItem>
+          </BreadcrumbList>
+        </Breadcrumb>
+      )
+    }
+    return null
+  }
   const sub = item.items?.find(
     (entry) => entry.href === active && entry.title !== item.title
   )
   const deeper = active !== navigation.pathname
+  const showSection =
+    Boolean(matchedSection) &&
+    matchedSection!.label !== "Billing" &&
+    matchedSection!.label !== item.title
+  const sectionFirstHref = matchedSection?.items[0]?.href
   return (
     <Breadcrumb>
       <BreadcrumbList>
+        {showSection && matchedSection && (
+          <>
+            <BreadcrumbItem>
+              {sectionFirstHref && sectionFirstHref !== active ? (
+                <BreadcrumbLink
+                  render={
+                    <ShellLink href={sectionFirstHref} navigation={navigation}>
+                      {matchedSection.label}
+                    </ShellLink>
+                  }
+                />
+              ) : (
+                <span className="text-muted-foreground">
+                  {matchedSection.label}
+                </span>
+              )}
+            </BreadcrumbItem>
+            <BreadcrumbSeparator />
+          </>
+        )}
         <BreadcrumbItem>
           {sub || deeper ? (
             <BreadcrumbLink

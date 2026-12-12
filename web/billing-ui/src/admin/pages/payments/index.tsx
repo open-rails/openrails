@@ -86,6 +86,27 @@ const toneClass: Record<string, string> = {
   refunded: "bg-refunded-surface text-refunded",
 }
 
+// formatPaymentDescription drops generic "Historical payment" placeholders and
+// avoids duplicating the Kind column label (e.g. "Renewal" in both Description
+// and Kind) when the table already renders a separate Kind column.
+export function formatPaymentDescription(
+  description: string | undefined | null,
+  kind: string,
+  { hasKindColumn = false }: { hasKindColumn?: boolean } = {}
+): string {
+  const cleaned = description?.trim() ?? ""
+  const kindText = kindLabel(kind)
+  const isGenericHistorical = cleaned.toLowerCase() === "historical payment"
+  if (
+    cleaned &&
+    !isGenericHistorical &&
+    (!hasKindColumn || cleaned.toLowerCase() !== kindText.toLowerCase())
+  ) {
+    return cleaned
+  }
+  return hasKindColumn ? "—" : kindText
+}
+
 // csvAmount exports an exact major-unit decimal; an amount that cannot be
 // represented exactly aborts the export rather than writing a wrong figure.
 function csvAmount(amount: string, currency: string): string {
@@ -188,13 +209,20 @@ export function PaymentsPage() {
   const bought = new Map(
     (invoices?.data ?? []).map((o) => [o.id, o.lines[0]?.description])
   )
-  const describe = (r: {
-    invoice_id: string | null
-    payment_id?: string | null
-    kind: string
-  }) => {
+  const describe = (
+    r: {
+      invoice_id: string | null
+      payment_id?: string | null
+      kind: string
+    },
+    hasKindColumn: boolean
+  ) => {
     const id = invoiceOf(r)
-    return (id && bought.get(id)) || kindLabel(r.kind)
+    return formatPaymentDescription(
+      id ? bought.get(id) : undefined,
+      r.kind,
+      { hasKindColumn }
+    )
   }
 
   const setFilters = (values: Record<string, string>) => {
@@ -242,7 +270,17 @@ export function PaymentsPage() {
         )
       },
     },
-    { header: "Description", cell: ({ row }) => describe(row.original) },
+    {
+      header: "Description",
+      cell: ({ row }) => {
+        const text = describe(row.original, true)
+        return text === "—" ? (
+          <span className="text-muted-foreground">—</span>
+        ) : (
+          text
+        )
+      },
+    },
     {
       header: "Customer",
       cell: ({ row }) => (
@@ -311,7 +349,10 @@ export function PaymentsPage() {
         )
       },
     },
-    { header: "Description", cell: ({ row }) => describe(row.original) },
+    {
+      header: "Description",
+      cell: ({ row }) => describe(row.original, false),
+    },
     {
       header: "Customer",
       cell: ({ row }) => (

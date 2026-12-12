@@ -261,7 +261,11 @@ function DiscountsView() {
             columns={columns}
             data={discountsQuery.data?.data ?? []}
             loading={discountsQuery.isPending}
-            emptyMessage="No discounts match these filters."
+            emptyMessage={
+              status
+                ? "No discounts match these filters."
+                : "No discounts yet."
+            }
           />
           <CursorPager
             pages={paging}
@@ -539,7 +543,11 @@ function PromoCodesPanel({
               columns={columns}
               data={codesQuery.data?.data ?? []}
               loading={codesQuery.isPending}
-              emptyMessage="No promo codes found."
+              emptyMessage={
+                selectedDiscount || codeStatus || appliedSearch
+                  ? "No promo codes match these filters."
+                  : "No promo codes yet."
+              }
             />
             <CursorPager
               pages={paging}

@@ -60,7 +60,7 @@ export function ControlsCard() {
       data-controls={c.writes}
     >
       <div className="flex flex-wrap items-start justify-between gap-4">
-        <div className="grid gap-1">
+        <div className="grid min-w-0 flex-1 gap-1">
           <h2 className="text-base font-semibold">Provider access</h2>
           <p className="text-sm text-muted-foreground">
             What OpenRails may do at this merchant's payment providers, for
@@ -145,8 +145,8 @@ function ChangeControlsDialog({ controls }: { controls: MerchantControls }) {
         <DialogHeader>
           <DialogTitle>Change provider writes</DialogTitle>
           <DialogDescription>
-            Each change is recorded in the configuration history with who made
-            it and why.
+            Choose what OpenRails may send to this merchant&apos;s payment
+            providers and provide a brief reason.
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={(event) => void submit(event)} className="grid gap-4">

@@ -174,7 +174,7 @@ function TaxSettingsView() {
 
       <Card>
         <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-4">
-          <div className="grid gap-1">
+          <div className="grid min-w-0 flex-1 gap-1">
             <CardTitle>External tax providers</CardTitle>
             <CardDescription>
               {configLoading ? (

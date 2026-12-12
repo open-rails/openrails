@@ -4377,6 +4377,7 @@ pkg openrails/billing, type Price struct, Metered *catalog.MeteredPrice `json:"m
 pkg openrails/billing, type Price struct, ProductID ProductID `json:"product_id"`
 pkg openrails/billing, type Price struct, Provider *PriceProvider `json:"provider"`
 pkg openrails/billing, type Price struct, Revision int64 `json:"revision"`
+pkg openrails/billing, type Price struct, Subscribers *PriceSubscribers `json:"subscribers,omitempty"`
 pkg openrails/billing, type Price struct, UpdatedAt time.Time `json:"updated_at"`
 pkg openrails/billing, type Price struct, Version int64 `json:"version"`
 pkg openrails/billing, type Price struct, embedded *FixedPriceTerms
@@ -4449,6 +4450,10 @@ pkg openrails/billing, type PriceProvider struct, PSPID PSPID `json:"psp_id"`
 pkg openrails/billing, type PriceProvider struct, Rail Rail `json:"rail"`
 pkg openrails/billing, type PriceProvider struct, Retired bool `json:"retired"`
 pkg openrails/billing, type PriceProvider struct, SyncStatus SyncStatus `json:"sync_status"`
+pkg openrails/billing, type PriceSubscribers struct
+pkg openrails/billing, type PriceSubscribers struct, Active int64 `json:"active"`
+pkg openrails/billing, type PriceSubscribers struct, MRR *catalog.Decimal `json:"mrr,omitempty"`
+pkg openrails/billing, type PriceSubscribers struct, PastDue int64 `json:"past_due"`
 pkg openrails/billing, type PricingUnit struct
 pkg openrails/billing, type PricingUnit struct, Code catalog.Currency `json:"code"`
 pkg openrails/billing, type PricingUnit struct, Name string `json:"name"`

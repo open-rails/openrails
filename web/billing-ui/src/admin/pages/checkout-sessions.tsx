@@ -213,7 +213,11 @@ export function CheckoutSessionsPage() {
             columns={columns}
             data={sessions.data?.data ?? []}
             loading={sessions.isPending}
-            emptyMessage="No checkout sessions match these filters."
+            emptyMessage={
+              status || origin || customerId
+                ? "No checkout sessions match these filters."
+                : "No checkout sessions yet."
+            }
           />
           <CursorPager
             pages={paging}

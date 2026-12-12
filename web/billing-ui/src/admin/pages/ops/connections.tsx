@@ -11,7 +11,7 @@ import {
 import { useUrlCursor } from "#orba/lib/cursor-pages"
 import { BookImportDialog } from "#orba/pages/imports/book-import"
 import { ReadNowDialog, pspKey, usePSPs } from "#orba/pages/imports/shared"
-import { useSearchParams } from "#orba/router"
+import { Link, useSearchParams } from "#orba/router"
 import type { PSP } from "#orck/wire"
 
 import {
@@ -21,10 +21,7 @@ import {
   parseChargesByPSP,
   parseVolumeByPSP,
 } from "./connections-model"
-import {
-  CardVaultsSection,
-  ImportRunsSection,
-} from "./connections-activity-sections"
+import { ImportRunsSection } from "./connections-activity-sections"
 import { ConnectionsHealthTable } from "./connections-health-table"
 
 export {
@@ -50,7 +47,6 @@ function Connections() {
 
   const connections = useQuery(adminQueries.connections())
   const reads = useQuery(importQueries.providerReads())
-  const cardVaultStats = useQuery(adminQueries.cardVaultStats())
   const charges30d = useQuery({
     ...adminQueries.widgetMetrics(PSP_CHARGES_30D_QUERY),
     enabled: canReadMetrics,
@@ -100,24 +96,6 @@ function Connections() {
     (imports.isPlaceholderData &&
       imports.isFetching &&
       !imports.data?.data.length)
-  const targetPsp = React.useMemo(() => {
-    if (!focus) return undefined
-    if (focusedConnection?.psp) return focusedConnection.psp
-    const byConn = allConnections.find(
-      (c) => c.psp.id === focus || c.psp.key === focus
-    )?.psp
-    if (byConn) return byConn
-    const byId = pspById.get(focus)
-    if (byId) return byId
-    for (const p of pspById.values()) {
-      if (p.key === focus) return p
-    }
-    return undefined
-  }, [focus, focusedConnection, allConnections, pspById])
-
-  const vaultStatsLoading =
-    isQueryLoading(cardVaultStats) ||
-    Boolean(focus && !targetPsp && connectionsLoading)
   const chargesError = canReadMetrics ? charges30d.error : null
   const volumeError = canReadMetrics ? volume30d.error : null
   const metricsError = chargesError ?? volumeError
@@ -138,27 +116,6 @@ function Connections() {
   const visibleConnections = focus
     ? allConnections.filter((c) => c.psp.id === focus || c.psp.key === focus)
     : allConnections
-  const allVaultStats = React.useMemo(
-    () => cardVaultStats.data?.data ?? [],
-    [cardVaultStats.data]
-  )
-  const visibleVaultStats = React.useMemo(() => {
-    if (!focus) return allVaultStats
-    if (targetPsp) {
-      const selectedVaultKey = targetPsp.card_vault?.trim().toLowerCase()
-      return allVaultStats.filter(
-        (v) =>
-          v.psp_id === targetPsp.id ||
-          (!v.built_in &&
-            Boolean(selectedVaultKey) &&
-            v.key.toLowerCase() === selectedVaultKey)
-      )
-    }
-    const focusLower = focus.toLowerCase()
-    return allVaultStats.filter(
-      (v) => v.psp_id === focus || v.key.toLowerCase() === focusLower
-    )
-  }, [allVaultStats, focus, targetPsp])
   const importRows = imports.data?.data ?? []
   const focusLabel =
     focusedConnection?.psp.key ??
@@ -230,13 +187,13 @@ function Connections() {
         onRead={(psp) => setReading({ psp })}
       />
 
-      <CardVaultsSection
-        error={cardVaultStats.error}
-        loading={vaultStatsLoading}
-        allVaultStats={allVaultStats}
-        visibleVaultStats={visibleVaultStats}
-        pspById={pspById}
-      />
+      <p className="text-xs text-muted-foreground">
+        Card vaults and provider credentials are configured in{" "}
+        <Link to="/settings/psps" className="underline">
+          Settings › Payment providers
+        </Link>
+        .
+      </p>
 
       <ImportRunsSection
         error={imports.error}

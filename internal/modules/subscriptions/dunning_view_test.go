@@ -103,6 +103,97 @@ func TestDunningOf_CaseWaitPaymentMethodSetsWaitingForNewCard(t *testing.T) {
 	require.True(t, view.FinalRetryAt.Equal(deadline))
 }
 
+func TestApplyRenewalDecline_ResumedBacklogVsReissuedCard(t *testing.T) {
+	t.Parallel()
+
+	due := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	periodEnd := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	resumedAt := time.Date(2026, 12, 10, 11, 0, 0, 0, time.UTC)
+	fixRow := gen.ListRenewalDeclinesRow{
+		Declines:   0,
+		Reason:     "expired_card",
+		LastAction: "fix_payment_method",
+	}
+
+	// 1. Resumed backlog case with non-nil NextAttemptAt set by ResumeCollection
+	// whose pre-resume decline is fix_payment_method must show WaitingForNewCard
+	// and clear NextRetryAt.
+	resumedStatus := models.SubStatusResumedBacklog
+	resumedSub := &models.Subscription{
+		ID:               uuid.New(),
+		Status:           models.StatusPastDue,
+		SubStatus:        &resumedStatus,
+		Rail:             models.RailNMI,
+		CollectionPolicy: models.CollectionPolicyNMISchedule,
+	}
+	resumedCase := collection.Case{
+		InvoiceID:     uuid.New(),
+		Due:           due,
+		PeriodStart:   due,
+		PeriodEnd:     periodEnd,
+		Renewal:       true,
+		NextAttemptAt: &resumedAt,
+		ResumedAt:     &resumedAt,
+	}
+	resumedView, err := dunningOf(collection.DefaultPolicy, resumedSub, resumedCase, true, nil)
+	require.NoError(t, err)
+	require.NotNil(t, resumedView.NextRetryAt, "dunningOf initially schedules NextRetryAt before decline overlay")
+
+	applyRenewalDecline(resumedView, resumedSub, resumedCase, true, fixRow)
+	require.True(t, resumedView.WaitingForNewCard)
+	require.Nil(t, resumedView.NextRetryAt, "waiting-on-card case must not show a scheduled auto-retry")
+	require.Nil(t, resumedView.FinalRetryAt)
+	require.NotNil(t, resumedView.LastFailureReason)
+	require.Equal(t, billing.DeclineReason("expired_card"), *resumedView.LastFailureReason)
+
+	// 2. Live case whose card was reissued/replaced (sub_status=retrying,
+	// NextAttemptAt != nil, not resumed_backlog) keeps its scheduled retry and
+	// does NOT flip back to WaitingForNewCard.
+	retryingStatus := models.SubStatusRetrying
+	reissuedSub := &models.Subscription{
+		ID:               uuid.New(),
+		Status:           models.StatusPastDue,
+		SubStatus:        &retryingStatus,
+		Rail:             models.RailNMI,
+		CollectionPolicy: models.CollectionPolicyNMISchedule,
+	}
+	reissuedCase := collection.Case{
+		InvoiceID:     uuid.New(),
+		Due:           due,
+		PeriodStart:   due,
+		PeriodEnd:     periodEnd,
+		Renewal:       true,
+		Declines:      1,
+		NextAttemptAt: &resumedAt,
+	}
+	reissuedView, err := dunningOf(collection.DefaultPolicy, reissuedSub, reissuedCase, true, nil)
+	require.NoError(t, err)
+
+	applyRenewalDecline(reissuedView, reissuedSub, reissuedCase, true, gen.ListRenewalDeclinesRow{
+		Declines:   1,
+		Reason:     "expired_card",
+		LastAction: "fix_payment_method",
+	})
+	require.False(t, reissuedView.WaitingForNewCard)
+	require.NotNil(t, reissuedView.NextRetryAt)
+
+	// 3. Reissued card inside NMI's 3-day cutoff still keeps WaitingForNewCard=false
+	// because c.NextAttemptAt is non-nil on the case.
+	nearCutoff := periodEnd.Add(-48 * time.Hour)
+	cutoffCase := reissuedCase
+	cutoffCase.NextAttemptAt = &nearCutoff
+	cutoffView, err := dunningOf(collection.DefaultPolicy, reissuedSub, cutoffCase, true, nil)
+	require.NoError(t, err)
+	require.Nil(t, cutoffView.NextRetryAt)
+
+	applyRenewalDecline(cutoffView, reissuedSub, cutoffCase, true, gen.ListRenewalDeclinesRow{
+		Declines:   1,
+		Reason:     "expired_card",
+		LastAction: "fix_payment_method",
+	})
+	require.False(t, cutoffView.WaitingForNewCard)
+}
+
 func TestDunningViews_PreResumeDeclinesRenewalsAndStartedSort(t *testing.T) {
 	dsn := strings.TrimSpace(os.Getenv("OPENRAILS_CRITICAL_DSN"))
 	if dsn == "" {
@@ -178,10 +269,10 @@ func TestDunningViews_PreResumeDeclinesRenewalsAndStartedSort(t *testing.T) {
 		if _, err := tx.Exec(ctx, `INSERT INTO billing.invoices (
 			merchant_id, id, customer_id, subscription_id, number, origin, subscription_bill_kind, collection_owner,
 			status, payment_status, collection_method, currency, subtotal, total,
-			period_starts_at, period_ends_at, due_at, dunning_declines, dunning_transient_declines, dunning_resumed_at, finalized_at, created_at, updated_at
+			period_starts_at, period_ends_at, due_at, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_resumed_at, finalized_at, created_at, updated_at
 		) VALUES ($1, $2, $3, $4, 1, 'subscription', 'renewal', 'nmi_schedule',
 			'open', 'requires_payment_method', 'charge_automatically', 'USD', 20000000, 20000000,
-			$5, $6, $5, 0, 0, $7, $7, $7, $7)`,
+			$5, $6, $5, $7, 0, 0, $7, $7, $7, $7)`,
 			mid.UUID(), invFix, custFix, subFix, dueAt, nextPeriodEnd, resumedAt); err != nil {
 			return err
 		}
@@ -255,6 +346,7 @@ func TestDunningViews_PreResumeDeclinesRenewalsAndStartedSort(t *testing.T) {
 	require.NotNil(t, vFix.LastFailureReason)
 	require.Equal(t, billing.DeclineReason("expired_card"), *vFix.LastFailureReason)
 	require.True(t, vFix.WaitingForNewCard, "fix_payment_method decline must classify as WaitingForNewCard")
+	require.Nil(t, vFix.NextRetryAt, "waiting-on-card resumed case must not expose a scheduled auto-retry")
 	require.Equal(t, 0, vFix.Attempts, "pre-resume provider declines do not spend resumed case attempts")
 
 	vRetry := views[subRetry]

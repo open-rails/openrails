@@ -3,7 +3,8 @@ import * as React from "react"
 import { CursorPager } from "#orba/components/cursor-pager"
 import { Button } from "#orba/components/ui/button"
 import type { useCursorPages } from "#orba/lib/cursor-pages"
-import { formatDate, railLabel } from "#orba/lib/format"
+import { formatDate, railLabel, shortId } from "#orba/lib/format"
+import { Link } from "#orba/router"
 import type { Incident, IncidentItem } from "#orck/wire"
 
 import {
@@ -27,6 +28,7 @@ import {
 import {
   extractFactsFromBody,
   formatBlastRefundAmount,
+  formatStoredAmountWithCode,
   hasDriftComparison,
   isDuplicateRecord,
   sanitizedRecord,
@@ -304,6 +306,34 @@ export function IncidentItems({
               !symmetricDriftBar &&
               (actions.length > 0 || dismissible))
 
+          const isUnappliedItem =
+            incident.type === "provider.unapplied" && !driftCard
+          const unappliedAmount =
+            itemFacts.amount && itemFacts.currency
+              ? formatStoredAmountWithCode(itemFacts.amount, itemFacts.currency)
+              : null
+          const unappliedDate =
+            itemFacts.chargedAt ??
+            (typeof sanitizedBody?.occurred_at === "string"
+              ? sanitizedBody.occurred_at
+              : undefined) ??
+            (typeof sanitizedBody?.created_at === "string"
+              ? sanitizedBody.created_at
+              : undefined)
+          const unappliedVault =
+            typeof sanitizedBody?.vault === "string" && sanitizedBody.vault
+              ? sanitizedBody.vault
+              : undefined
+          const hasUnappliedSummary =
+            isUnappliedItem &&
+            Boolean(
+              itemFacts.customerId ||
+              itemFacts.subscriptionId ||
+              unappliedAmount ||
+              unappliedDate ||
+              unappliedVault
+            )
+
           return (
             <div
               key={item.key}
@@ -332,6 +362,53 @@ export function IncidentItems({
                           <p className="font-mono text-xs [overflow-wrap:anywhere]">
                             {item.key}
                           </p>
+                          {hasUnappliedSummary && (
+                            <p
+                              className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground"
+                              data-testid="unapplied-item-summary"
+                            >
+                              {itemFacts.customerId && (
+                                <span>
+                                  Customer:{" "}
+                                  <Link
+                                    to={`/customers/${encodeURIComponent(itemFacts.customerId)}`}
+                                    className="font-mono text-foreground underline underline-offset-2"
+                                    title={itemFacts.customerId}
+                                  >
+                                    {shortId(itemFacts.customerId, 16)}
+                                  </Link>
+                                </span>
+                              )}
+                              {itemFacts.subscriptionId && (
+                                <span>
+                                  Subscription:{" "}
+                                  <Link
+                                    to={`/subscriptions/${encodeURIComponent(itemFacts.subscriptionId)}`}
+                                    className="font-mono text-foreground underline underline-offset-2"
+                                    title={itemFacts.subscriptionId}
+                                  >
+                                    {shortId(itemFacts.subscriptionId, 16)}
+                                  </Link>
+                                </span>
+                              )}
+                              {unappliedAmount && (
+                                <span className="font-medium text-foreground">
+                                  {unappliedAmount}
+                                </span>
+                              )}
+                              {unappliedDate && (
+                                <span>{formatDate(unappliedDate)}</span>
+                              )}
+                              {unappliedVault && (
+                                <span>
+                                  Vault:{" "}
+                                  <span className="font-mono">
+                                    {unappliedVault}
+                                  </span>
+                                </span>
+                              )}
+                            </p>
+                          )}
                           <p className="text-xs text-muted-foreground">
                             {"First seen "}
                             {formatDate(item.first_seen_at)}
@@ -535,7 +612,7 @@ export function IncidentItems({
                   </section>
                 )}
               {sanitizedBody &&
-                (driftCard || collapseBody ? (
+                (driftCard || collapseBody || hasUnappliedSummary ? (
                   <TechnicalDetails
                     value={sanitizedBody}
                     meta={singleDriftItem ? technicalMeta : undefined}

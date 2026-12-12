@@ -22,6 +22,7 @@ import { recordCount } from "#orba/pages/imports/progress"
 import {
   ProgressText,
   RECORD_STATES,
+  importDisplayStatus,
   pspKey,
   recordStates,
 } from "#orba/pages/imports/shared"
@@ -256,36 +257,41 @@ export function ImportRunsSection({
                 </TableCell>
               </TableRow>
             ) : (
-              rows.map((imp) => (
-                <TableRow key={imp.id} data-import={imp.id}>
-                  <TableCell>
-                    <Link
-                      className="underline"
-                      to={`/ops/connections/imports/${imp.id}`}
+              rows.map((imp) => {
+                const displayStatus = importDisplayStatus(imp)
+                return (
+                  <TableRow key={imp.id} data-import={imp.id}>
+                    <TableCell>
+                      <Link
+                        className="underline"
+                        to={`/ops/connections/imports/${imp.id}`}
+                      >
+                        {formatDate(imp.created_at)}
+                      </Link>
+                    </TableCell>
+                    <TableCell>{pspKey(pspById, imp.psp)}</TableCell>
+                    <TableCell>
+                      <StatusBadge status={displayStatus} />
+                      {displayStatus !== "applied" &&
+                        displayStatus !== "landed" &&
+                        displayStatus !== "catching_up" && (
+                          <span className="mt-1 block text-xs text-muted-foreground">
+                            <ProgressText imp={imp} />
+                          </span>
+                        )}
+                    </TableCell>
+                    <TableCell className="text-sm tabular-nums">
+                      <CountsText imp={imp} />
+                    </TableCell>
+                    <TableCell
+                      className="text-sm tabular-nums"
+                      data-testid="refused"
                     >
-                      {formatDate(imp.created_at)}
-                    </Link>
-                  </TableCell>
-                  <TableCell>{pspKey(pspById, imp.psp)}</TableCell>
-                  <TableCell>
-                    <StatusBadge status={imp.status} />
-                    {imp.status !== "applied" && (
-                      <span className="mt-1 block text-xs text-muted-foreground">
-                        <ProgressText imp={imp} />
-                      </span>
-                    )}
-                  </TableCell>
-                  <TableCell className="text-sm tabular-nums">
-                    <CountsText imp={imp} />
-                  </TableCell>
-                  <TableCell
-                    className="text-sm tabular-nums"
-                    data-testid="refused"
-                  >
-                    <RefusedLink imp={imp} />
-                  </TableCell>
-                </TableRow>
-              ))
+                      <RefusedLink imp={imp} />
+                    </TableCell>
+                  </TableRow>
+                )
+              })
             )}
           </TableBody>
         </Table>

@@ -24,9 +24,10 @@ import {
   TableHeader,
   TableRow,
 } from "#orba/components/ui/table"
-import { formatDate, shortId } from "#orba/lib/format"
+import { formatDate, formatSummaryAmount, shortId } from "#orba/lib/format"
 
 import {
+  formatSubscriberCount,
   priceAmountLabel,
   priceIntervalLabel,
 } from "#orba/pages/catalog/price-format"
@@ -105,9 +106,18 @@ export function PriceDetailPage() {
       ? intervalText.charAt(0).toUpperCase() + intervalText.slice(1)
       : intervalText
 
+  const subs = price.subscribers
+  const headingTitle = product?.display_name
+    ? `${product.display_name} · ${priceAmountLabel(price)}`
+    : `${price.key} · ${priceAmountLabel(price)}`
+  const mrrDisplay =
+    subs?.mrr !== undefined && price.currency
+      ? `${formatSummaryAmount(subs.mrr, price.currency)}/mo`
+      : null
+
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-start gap-3">
         <Button
           variant="ghost"
           size="icon"
@@ -116,13 +126,25 @@ export function PriceDetailPage() {
         >
           <HugeiconsIcon icon={ArrowLeft01Icon} className="size-4" />
         </Button>
-        <div>
-          <h2 className="flex items-center gap-2 text-sm">
-            {price.id}
-            {price.archived && <Badge variant="secondary">archived</Badge>}
-          </h2>
-          <p className="text-xs text-muted-foreground">
-            {product?.display_name}
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-2xl font-semibold tracking-tight">
+              {headingTitle}
+            </h1>
+            {price.archived ? (
+              <Badge variant="secondary">Archived</Badge>
+            ) : (
+              <Badge className="bg-settled-surface text-settled">Offered</Badge>
+            )}
+          </div>
+          <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+            <code className="font-mono">{price.id}</code>
+            {formattedInterval && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>{formattedInterval}</span>
+              </>
+            )}
           </p>
         </div>
         <div className="ml-auto">
@@ -162,6 +184,43 @@ export function PriceDetailPage() {
         <Fact label="Created">{formatDate(price.created_at)}</Fact>
       </div>
 
+      {subs && (
+        <div
+          data-testid="price-subscribers-summary"
+          className={`grid gap-3 sm:grid-cols-2 ${mrrDisplay ? "lg:grid-cols-3" : ""}`}
+        >
+          <Fact label="Active subscribers">
+            {subs.active > 0 ? (
+              <Link
+                className="tabular-nums underline-offset-2 hover:underline"
+                to={`/subscriptions?product_id=${encodeURIComponent(price.product_id)}&status=active`}
+              >
+                {formatSubscriberCount(subs.active)}
+              </Link>
+            ) : (
+              <span className="tabular-nums">0</span>
+            )}
+          </Fact>
+          <Fact label="Past-due subscribers">
+            {subs.past_due > 0 ? (
+              <Link
+                className="text-held tabular-nums underline-offset-2 hover:underline"
+                to={`/subscriptions?product_id=${encodeURIComponent(price.product_id)}&status=past_due`}
+              >
+                {formatSubscriberCount(subs.past_due)}
+              </Link>
+            ) : (
+              <span className="tabular-nums">0</span>
+            )}
+          </Fact>
+          {mrrDisplay && (
+            <Fact label="MRR">
+              <span className="tabular-nums">{mrrDisplay}</span>
+            </Fact>
+          )}
+        </div>
+      )}
+
       {price.fixed && (
         <>
           <PriceOwnerCard
@@ -200,10 +259,10 @@ export function PriceDetailPage() {
                     <TableCell>{formatDate(entry.effective_at)}</TableCell>
                     <TableCell>
                       {entry.archived ? (
-                        <Badge variant="secondary">retired</Badge>
+                        <Badge variant="secondary">Retired</Badge>
                       ) : (
                         <Badge className="bg-settled-surface text-settled">
-                          offered
+                          Offered
                         </Badge>
                       )}
                     </TableCell>

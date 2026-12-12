@@ -144,12 +144,18 @@ function CreateDiscountCodeDialogContent({
     }
   }
 
+  const noActiveDiscounts =
+    !activeDiscountsQuery.isPending && activeDiscounts.length === 0
+  const submitDisabled =
+    noActiveDiscounts && (!manualEntry || !effectiveDiscountId.trim())
+
   return (
     <DiscountDialogForm
       title="Create promo code"
       description="Create a customer-facing code pointing to an active discount."
       submitLabel="Create promo code"
       pending={mutation.isPending}
+      submitDisabled={submitDisabled}
       error={error}
       onCancel={onClose}
       onSubmit={handleSubmit}

@@ -22,6 +22,7 @@ import {
   formatMeasure,
   indexColumns,
   isProductDim,
+  isProjectedMeasure,
   partialBoundKind,
   partialBoundNote,
   partialExcludedPSPs,
@@ -172,7 +173,7 @@ function dates(result: MetricsResult) {
       return `${day(r.from, !sameYear)} – ${day(end, !sameYear)}`
     },
     at: (iso: string) => day(last(iso)),
-    on: (iso: string) => day(iso),
+    on: (iso: string, withYear = false) => day(iso, withYear),
   }
 }
 
@@ -231,9 +232,13 @@ export function tileInfo(
     const knownBeforeEnd =
       result.known_through &&
       Date.parse(result.known_through) < Date.parse(result.range.to)
-    info.window = knownBeforeEnd
-      ? `At ${d.on(result.known_through!)}.`
-      : `At ${d.at(result.range.to)}.`
+    if (knownBeforeEnd && isProjectedMeasure(first)) {
+      info.window = `Projected from ${d.on(result.known_through!, true)} (last full provider snapshot).`
+    } else {
+      info.window = knownBeforeEnd
+        ? `At ${d.on(result.known_through!)}.`
+        : `At ${d.at(result.range.to)}.`
+    }
   } else if (series) {
     info.window = `Window: ${d.span(result.range)}.`
   } else if (meta?.class === "median") {
@@ -343,6 +348,14 @@ export function tileInfo(
       )
       if (!row || cell(first) === null)
         info.notes.push("Needs new-sales history in the prior three months.")
+      else {
+        const partial = partialExcludedPSPs(result, psp)
+        const excluded =
+          partial.length > 0 ? partial : partialExcludedPSPs(collected, psp)
+        const bound =
+          excluded.length > 0 ? partialBoundKind(first, unit) : null
+        if (bound) info.notes.push(partialBoundNote(excluded, bound, unit))
+      }
       return info
     }
 
@@ -426,6 +439,14 @@ export function tileInfo(
       info.notes.push(`Needs subscriber history from the start of ${months}.`)
     else if (cell(first) === null)
       info.notes.push("Unknown: missing historical rate data.")
+    else {
+      const partial = partialExcludedPSPs(result, psp)
+      const excluded =
+        partial.length > 0 ? partial : partialExcludedPSPs(collected, psp)
+      const bound =
+        excluded.length > 0 ? partialBoundKind(first, unit) : null
+      if (bound) info.notes.push(partialBoundNote(excluded, bound, unit))
+    }
     return info
   }
 

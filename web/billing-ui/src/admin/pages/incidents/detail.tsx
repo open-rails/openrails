@@ -19,6 +19,7 @@ import { isDriftType, severityTone } from "./model"
 import {
   evidenceMatches,
   extractIncidentFacts,
+  formatUnlinkedReversalText,
   hasTicketSummary,
   humanizeIncidentText,
   sanitizedRecord,
@@ -92,13 +93,16 @@ function IncidentDetail({ incident }: { incident: Incident }) {
     metadataFacts.push(
       ["Opened", formatDate(incident.opened_at)],
       ["Last seen", formatDate(incident.last_seen_at)],
-      ["Open records", incident.open_items]
+      ["Open records", incident.open_items.toLocaleString()]
     )
   } else if (incident.open_items > 1) {
-    metadataFacts.push(["Open records", incident.open_items])
+    metadataFacts.push(["Open records", incident.open_items.toLocaleString()])
   }
   if (incident.items_dropped > 0)
-    metadataFacts.push(["Not kept past its cap", incident.items_dropped])
+    metadataFacts.push([
+      "Not kept past its cap",
+      incident.items_dropped.toLocaleString(),
+    ])
   if (incident.hold) metadataFacts.push(["Holds", incident.hold])
   if (incident.expires_at)
     metadataFacts.push(["Ends by itself", formatDate(incident.expires_at)])
@@ -190,10 +194,17 @@ function IncidentDetail({ incident }: { incident: Incident }) {
         )}
         {!compactDrift && (
           <section className="grid max-w-prose gap-1 text-sm">
-            <p data-testid="incident-fix">
-              {humanizeIncidentText(incident.fix)}
-            </p>
-            {incident.action && <IncidentActionNote incident={incident} />}
+            {!(
+              incident.type === "pull.reversal.unlinked" && incident.action
+            ) && (
+              <p data-testid="incident-fix">
+                {humanizeIncidentText(incident.fix)}
+              </p>
+            )}
+            {incident.action &&
+              !(
+                incident.type === "pull.charge.after_cancel" && showSummary
+              ) && <IncidentActionNote incident={incident} />}
             {!incident.deployment && incident.hold && canReadOutbox && (
               <p>
                 <Link to="/ops/pending-actions" className="underline">
@@ -295,6 +306,30 @@ function IncidentActionNote({ incident }: { incident: Incident }) {
         </p>
       )
     }
+  }
+  if (incident.type === "pull.reversal.unlinked" && incident.action) {
+    const formatted = formatUnlinkedReversalText(incident.action)
+    const parts = formatted.split(/(sub_[0-9a-fA-F-]{8,})/g)
+    return (
+      <p
+        className="[overflow-wrap:anywhere] text-muted-foreground"
+        data-testid="incident-action-note"
+      >
+        {parts.map((part, i) =>
+          /^sub_[0-9a-fA-F-]{8,}$/.test(part) ? (
+            <Link
+              key={i}
+              to={`/subscriptions/${encodeURIComponent(part)}`}
+              className="font-mono text-foreground underline underline-offset-2"
+            >
+              {part}
+            </Link>
+          ) : (
+            <React.Fragment key={i}>{part}</React.Fragment>
+          )
+        )}
+      </p>
+    )
   }
   return (
     <p

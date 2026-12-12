@@ -19,6 +19,10 @@ import (
 // when read, and a change counts at most this late. Writes do not clear it.
 const CacheTTL = 10 * time.Minute
 
+// BooksCacheTTL is how long a dashboard batch result of a books, payments,
+// attempts, or health plan is served again before re-reading PostgreSQL.
+const BooksCacheTTL = 2 * time.Minute
+
 // memoryEntries bounds the process cache: past it, expired entries go, then
 // all.
 const memoryEntries = 1024
@@ -44,8 +48,16 @@ type resultCache struct {
 const redisOpTimeout = 500 * time.Millisecond
 
 type cachedResult struct {
-	At   time.Time
-	Body json.RawMessage
+	At   time.Time       `json:"At"`
+	TTL  time.Duration   `json:"TTL,omitempty"`
+	Body json.RawMessage `json:"Body"`
+}
+
+func (e cachedResult) effectiveTTL() time.Duration {
+	if e.TTL > 0 {
+		return e.TTL
+	}
+	return CacheTTL
 }
 
 type flight struct {
@@ -65,12 +77,13 @@ func (s *Service) Cache(rdb redis.UniversalClient, now func() time.Time, redisUp
 // cached reports a plan any of whose measures reads the MRR facts, the
 // members or runs the live revenue schedules forward: reads that grow with
 // subscriptions.
-// The books' rollups are read by day and answer at once uncached.
+// The books' rollups are cached in dashboard batches for BooksCacheTTL and
+// remain uncached on direct single-query reads.
 func cached(plan *Plan) bool {
 	for _, m := range plan.Measures {
 		for _, leaf := range m.components() {
 			switch leaf.Family {
-			case FamMRR, FamMRRFlows, FamMRRBase, FamExpansion, FamPlanMoves, FamEntries, FamMRRTrailing, FamScheduled, FamCommitted, FamUnconfirmed, FamMembers, FamMemberMoves, FamCohort, FamRisk, FamRiskMoves, FamRunoff, FamRenewalsDue, FamForecast, FamNewSalesForecast:
+			case FamMRR, FamMRRFlows, FamMRRBase, FamExpansion, FamPlanMoves, FamEntries, FamMRRTrailing, FamScheduled, FamCommitted, FamUnconfirmed, FamMembers, FamMemberMoves, FamCohort, FamCancellations, FamRisk, FamRiskMoves, FamRunoff, FamRenewalsDue, FamForecast, FamNewSalesForecast:
 				return true
 			}
 		}
@@ -107,10 +120,17 @@ func cacheKey(schema string, merchantID uuid.UUID, plan *Plan) string {
 	return "openrails:metrics:" + schema + ":" + merchantID.String() + ":" + hex.EncodeToString(sum[:])
 }
 
-// fresh reports an entry computed less than CacheTTL before now.
-func (c *resultCache) fresh(e cachedResult) bool {
+// fresh reports an entry computed less than ttl before now.
+func (c *resultCache) freshFor(e cachedResult, ttl time.Duration) bool {
+	if ttl <= 0 {
+		return false
+	}
 	age := c.now().Sub(e.At)
-	return age >= 0 && age < CacheTTL
+	return age >= 0 && age < ttl
+}
+
+func (c *resultCache) fresh(e cachedResult) bool {
+	return c.freshFor(e, e.effectiveTTL())
 }
 
 func (c *resultCache) redisAvailable() bool {
@@ -126,8 +146,13 @@ func (c *resultCache) reportRedisErr(parentCtx context.Context, err error) {
 	}
 }
 
-// get is key's fresh result, if any.
+// get is key's fresh result under CacheTTL, if any.
 func (c *resultCache) get(ctx context.Context, key string) (*Result, bool) {
+	return c.getTTL(ctx, key, CacheTTL)
+}
+
+// getTTL is key's fresh result under ttl, if any.
+func (c *resultCache) getTTL(ctx context.Context, key string, ttl time.Duration) (*Result, bool) {
 	var e cachedResult
 	if c.redisAvailable() {
 		opCtx, cancel := context.WithTimeout(ctx, redisOpTimeout)
@@ -141,12 +166,12 @@ func (c *resultCache) get(ctx context.Context, key string) (*Result, bool) {
 			c.reportRedisErr(ctx, err)
 		}
 	}
-	if e.Body == nil || !c.fresh(e) {
+	if e.Body == nil || !c.freshFor(e, ttl) {
 		c.mu.Lock()
 		e = c.memory[key]
 		c.mu.Unlock()
 	}
-	if e.Body == nil || !c.fresh(e) {
+	if e.Body == nil || !c.freshFor(e, ttl) {
 		return nil, false
 	}
 	// Numbers stay as written: a count is not read back as a float.
@@ -162,15 +187,24 @@ func (c *resultCache) get(ctx context.Context, key string) (*Result, bool) {
 // put keeps res under key for CacheTTL; a cache that refuses it costs only
 // the next computation.
 func (c *resultCache) put(ctx context.Context, key string, res *Result) {
+	c.putTTL(ctx, key, res, CacheTTL)
+}
+
+// putTTL keeps res under key for ttl; a cache that refuses it costs only the
+// next computation.
+func (c *resultCache) putTTL(ctx context.Context, key string, res *Result, ttl time.Duration) {
+	if ttl <= 0 {
+		return
+	}
 	body, err := json.Marshal(res)
 	if err != nil {
 		return
 	}
-	e := cachedResult{At: c.now(), Body: body}
+	e := cachedResult{At: c.now(), TTL: ttl, Body: body}
 	if c.redisAvailable() {
 		if raw, err := json.Marshal(e); err == nil {
 			opCtx, cancel := context.WithTimeout(ctx, redisOpTimeout)
-			err = c.rdb.Set(opCtx, key, raw, CacheTTL).Err()
+			err = c.rdb.Set(opCtx, key, raw, ttl).Err()
 			cancel()
 			if err == nil {
 				return
@@ -211,12 +245,17 @@ if redis.call('GET', KEYS[1]) == ARGV[1] then
 end
 return 0`)
 
-// do answers key from the cache, or computes it once: a caller finding the
-// key computing in this process waits for it, and with Redis one finding it
-// computing elsewhere waits until it lands or the lock lapses. A waiter
-// whose computation's caller went away computes it itself.
+// do answers key from the cache under CacheTTL, or computes it once.
 func (c *resultCache) do(ctx context.Context, key string, compute func(context.Context) (*Result, error)) (*Result, error) {
-	if res, ok := c.get(ctx, key); ok {
+	return c.doTTL(ctx, key, CacheTTL, compute)
+}
+
+// doTTL answers key from the cache under ttl, or computes it once: a caller
+// finding the key computing in this process waits for it, and with Redis one
+// finding it computing elsewhere waits until it lands or the lock lapses. A
+// waiter whose computation's caller went away computes it itself.
+func (c *resultCache) doTTL(ctx context.Context, key string, ttl time.Duration, compute func(context.Context) (*Result, error)) (*Result, error) {
+	if res, ok := c.getTTL(ctx, key, ttl); ok {
 		return res, nil
 	}
 	c.mu.Lock()
@@ -225,7 +264,7 @@ func (c *resultCache) do(ctx context.Context, key string, compute func(context.C
 		select {
 		case <-f.done:
 			if f.err != nil && ctx.Err() == nil && (errors.Is(f.err, context.Canceled) || errors.Is(f.err, context.DeadlineExceeded)) {
-				return c.do(ctx, key, compute)
+				return c.doTTL(ctx, key, ttl, compute)
 			}
 			return f.res, f.err
 		case <-ctx.Done():
@@ -241,12 +280,12 @@ func (c *resultCache) do(ctx context.Context, key string, compute func(context.C
 		c.mu.Unlock()
 		close(f.done)
 	}()
-	f.res, f.err = c.computeOnce(ctx, key, compute)
+	f.res, f.err = c.computeOnce(ctx, key, ttl, compute)
 	return f.res, f.err
 }
 
 // computeOnce computes key under its Redis lock when there is one.
-func (c *resultCache) computeOnce(ctx context.Context, key string, compute func(context.Context) (*Result, error)) (*Result, error) {
+func (c *resultCache) computeOnce(ctx context.Context, key string, ttl time.Duration, compute func(context.Context) (*Result, error)) (*Result, error) {
 	if c.redisAvailable() {
 		lock := key + ":computing"
 		token := uuid.NewString()
@@ -277,11 +316,11 @@ func (c *resultCache) computeOnce(ctx context.Context, key string, compute func(
 				return nil, ctx.Err()
 			case <-time.After(lockPoll):
 			}
-			if res, ok := c.get(ctx, key); ok {
+			if res, ok := c.getTTL(ctx, key, ttl); ok {
 				return res, nil
 			}
 		}
-		if res, ok := c.get(ctx, key); ok {
+		if res, ok := c.getTTL(ctx, key, ttl); ok {
 			return res, nil
 		}
 	}
@@ -289,7 +328,7 @@ func (c *resultCache) computeOnce(ctx context.Context, key string, compute func(
 	if err != nil {
 		return nil, err
 	}
-	c.put(ctx, key, res)
+	c.putTTL(ctx, key, res, ttl)
 	return res, nil
 }
 
@@ -302,7 +341,25 @@ func (c *resultCache) inFlight(key string) bool {
 	return ok
 }
 
-// cacheable reports whether plan's results are cached for merchantID.
+// cacheTTL returns the cache TTL for plan under merchantID. Direct Execute
+// calls cache MRR/members/forecast/cohort/cancellations plans for CacheTTL;
+// dashboard Batch calls also cache books/payments/health plans for
+// BooksCacheTTL so warm reloads avoid re-scanning payments and attempts.
+func (s *Service) cacheTTL(plan *Plan, merchantID uuid.UUID, batch bool) time.Duration {
+	if s.cache == nil || merchantID == uuid.Nil {
+		return 0
+	}
+	if cached(plan) {
+		return CacheTTL
+	}
+	if batch {
+		return BooksCacheTTL
+	}
+	return 0
+}
+
+// cacheable reports whether plan's results are cached for merchantID on direct
+// Execute reads.
 func (s *Service) cacheable(plan *Plan, merchantID uuid.UUID) bool {
-	return s.cache != nil && merchantID != uuid.Nil && cached(plan)
+	return s.cacheTTL(plan, merchantID, false) > 0
 }

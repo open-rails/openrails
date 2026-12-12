@@ -34,6 +34,37 @@ export function TechnicalDetails({
   )
 }
 
+const HUMAN_EVIDENCE_LABELS: Record<string, string> = {
+  operations: "Held operations",
+  by_type: "By operation type",
+  reads: "Held reads",
+  manual_rebill: "Manual rebill",
+  provider_cancel: "Cancel at provider",
+  subscription_collection: "Charge renewal",
+  invoice_collection: "Charge invoice",
+  card_sale: "Card charge",
+  refund: "Refund",
+  tier_change: "Change tier",
+  price_migration_push: "Push price migration",
+  price_migration_release: "Release price migration",
+  method_delete: "Delete payment method",
+  nmi_schedule_pause: "Pause NMI schedule",
+  nmi_card_vault: "Update NMI vault",
+  nmi_vault_discard: "Discard NMI vault",
+  nmi_payment_source_update: "Update NMI payment source",
+  nmi_recurring_confirmation: "Confirm NMI schedule",
+  stripe_resume_subscription: "Resume Stripe subscription",
+  stripe_payment_method_domain: "Register Stripe domain",
+  stripe_subscription_item: "Update Stripe item",
+  solana_pull: "Solana renewal",
+  customer_notice: "Customer notice",
+}
+
+function evidenceKeyLabel(name: string, technical: boolean): string {
+  if (technical) return name
+  return HUMAN_EVIDENCE_LABELS[name] ?? name
+}
+
 // Body is a record's redacted body or an incident's evidence, as fields: an
 // amount as money in its currency (a <prefix>_amount's <prefix>_currency
 // beside it, else its object's currency, else the nearest enclosing one), a
@@ -66,7 +97,9 @@ export function Body({
           : undefined
         return (
           <React.Fragment key={name}>
-            <dt className="text-muted-foreground">{name}</dt>
+            <dt className="text-muted-foreground">
+              {evidenceKeyLabel(name, technical)}
+            </dt>
             <dd
               className="min-w-0 [overflow-wrap:anywhere]"
               data-field={technical ? undefined : name}
@@ -136,5 +169,8 @@ function EvidenceField({
         {text}
       </Link>
     )
+  if (!technical && typeof value === "number" && Number.isInteger(value)) {
+    return <span className="tabular-nums">{value.toLocaleString()}</span>
+  }
   return <span className="font-mono">{text}</span>
 }

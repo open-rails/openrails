@@ -19,25 +19,28 @@ const PSP_SETTINGS_CAUSES = new Set([
   "no_recent_updates",
 ])
 
-// What a stale PSP's cause means, and what fixes it.
+// What a stale PSP's cause means, and what fixes it — aligned with Ops › Connections.
 const CAUSES: Record<string, { what: string; fix: string }> = {
-  not_configured: { what: "no credentials", fix: "Add its credentials." },
+  not_configured: {
+    what: "credentials missing",
+    fix: "Add credentials to resume reads.",
+  },
   credentials_refused: {
-    what: "the provider refuses its credentials",
-    fix: "Update its credentials.",
+    what: "credentials rejected on the last read",
+    fix: "Check credentials and allowlisted IPs.",
   },
   unreachable: {
-    what: "the provider is not answering",
-    fix: "Catch-up is automatic once it answers.",
+    what: "provider not answering",
+    fix: "Reads retry automatically once it answers.",
   },
-  catching_up: { what: "reading the gap now", fix: "" },
+  catching_up: { what: "catching up — reading provider history", fix: "" },
   webhooks_silent: {
     what: "webhooks silent while reads succeed",
-    fix: "Register its webhook endpoint again.",
+    fix: "Register the webhook endpoint at the provider again.",
   },
   no_recent_updates: {
-    what: "no successful updates in over 24 hours",
-    fix: "Check its credentials and webhook delivery.",
+    what: "no recent updates",
+    fix: "Check credentials and webhook delivery.",
   },
 }
 
@@ -147,20 +150,26 @@ export function FreshnessNote({ freshness }: { freshness: PSPKnownThrough[] }) {
                 {since}. {cause.fix || null}
                 {f.awaiting.map((a) => (
                   <div key={a.currency} className="text-muted-foreground">
-                    {a.subscriptions} subscriptions,{" "}
+                    {a.subscriptions.toLocaleString()} subscriptions,{" "}
                     {formatNativeAmount(a.mrr, a.currency)} MRR awaiting {f.key}
                   </div>
                 ))}
-                {PSP_SETTINGS_CAUSES.has(f.cause) ? (
-                  <div className="mt-1">
+                <div className="mt-1 flex flex-wrap gap-3">
+                  <Link
+                    to={`/ops/connections?psp=${encodeURIComponent(f.key)}`}
+                    className="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
+                  >
+                    Ops › Connections
+                  </Link>
+                  {PSP_SETTINGS_CAUSES.has(f.cause) ? (
                     <Link
                       to="/settings/psps"
                       className="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
                     >
                       Settings › Payment providers
                     </Link>
-                  </div>
-                ) : null}
+                  ) : null}
+                </div>
               </div>
             )
           })}

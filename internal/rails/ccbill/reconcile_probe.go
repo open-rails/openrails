@@ -3,6 +3,7 @@ package ccbill
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/google/uuid"
@@ -43,6 +44,9 @@ func (p *SubscriptionProber) ProbeSubscription(ctx context.Context, subj reconci
 				Coverage:     reconcile.SnapshotCoverage{SubscriptionsExhaustive: true},
 				Capabilities: reconcile.Capabilities{Subscriptions: true},
 			}, nil
+		}
+		if errors.Is(err, ccbillint.ErrSubscriptionWrongAccount) {
+			return nil, fmt.Errorf("%w: %w", reconcile.ErrWrongProviderAccount, err)
 		}
 		return nil, err
 	}

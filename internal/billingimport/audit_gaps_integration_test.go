@@ -558,6 +558,102 @@ func TestImportProvisionalGraceAnchorsAtBookAsOf(t *testing.T) {
 	require.True(t, futStart.Equal(asOf), "future scheduled cancel must bridge [asOf, end.At)")
 	require.NotNil(t, futEnd)
 	require.True(t, futEnd.Equal(futureEnd))
+
+	// Verify canonical status: future-dated cancel lands active + cancel_at_period_end = true
+	// with current_period_ends_at = futureEnd and ended_at IS NULL, while past-ended mid-gap
+	// cancel lands ended with ended_at = midGapEnd.
+	var futStatus string
+	var futSubStatus, futCancelType *string
+	var futCAPE bool
+	var futPeriodEnd, futEndedAt, futCanceledAt *time.Time
+	require.NoError(t, database.DataPool().QueryRow(t.Context(),
+		`SELECT status, sub_status, cancel_at_period_end, current_period_ends_at, ended_at, canceled_at, cancel_type
+		 FROM `+schema+`.subscriptions WHERE merchant_id = $1 AND rail_subscription_id = 'sched_future_cancel'`,
+		mid.UUID()).Scan(&futStatus, &futSubStatus, &futCAPE, &futPeriodEnd, &futEndedAt, &futCanceledAt, &futCancelType))
+	require.Equal(t, "active", futStatus)
+	require.Nil(t, futSubStatus)
+	require.True(t, futCAPE)
+	require.NotNil(t, futPeriodEnd)
+	require.True(t, futPeriodEnd.Equal(futureEnd))
+	require.Nil(t, futEndedAt)
+	require.NotNil(t, futCanceledAt)
+	require.NotNil(t, futCancelType)
+	require.Equal(t, "user", *futCancelType)
+
+	// Verify MRR log records active level + scheduled churn at futureEnd.
+	var mrrLevelCount int
+	var mrrCancelEndsAt *time.Time
+	require.NoError(t, database.DataPool().QueryRow(t.Context(),
+		`SELECT count(*) FILTER (WHERE kind = 'level' AND mrr > 0),
+		        max(ends_at) FILTER (WHERE kind = 'cancel')
+		 FROM `+schema+`.mrr_log
+		 WHERE merchant_id = $1 AND customer_id = $2`,
+		mid.UUID(), custFutureCancel.UUID()).Scan(&mrrLevelCount, &mrrCancelEndsAt))
+	require.GreaterOrEqual(t, mrrLevelCount, 1)
+	require.NotNil(t, mrrCancelEndsAt)
+	require.True(t, mrrCancelEndsAt.Equal(futureEnd))
+
+	var midStatus string
+	var midCAPE bool
+	var midEndedAt *time.Time
+	require.NoError(t, database.DataPool().QueryRow(t.Context(),
+		`SELECT status, cancel_at_period_end, ended_at
+		 FROM `+schema+`.subscriptions WHERE merchant_id = $1 AND rail_subscription_id = 'sched_midgap_cancel'`,
+		mid.UUID()).Scan(&midStatus, &midCAPE, &midEndedAt))
+	require.Equal(t, "ended", midStatus)
+	require.False(t, midCAPE)
+	require.NotNil(t, midEndedAt)
+	require.True(t, midEndedAt.Equal(midGapEnd))
+
+	// Re-importing the same book must remain idempotent without flagging live_at_provider conflict,
+	// and landing a future-dated cancel on an unread live subscription must transition it to
+	// active + cancel_at_period_end = true rather than ended.
+	res2, err := billingimport.Import(t.Context(), slog.New(slog.NewTextHandler(io.Discard, nil)), billingimport.Options{
+		DB:         database,
+		Rails:      reg,
+		MerchantID: mid,
+		Clock:      clockwork.NewFakeClockAt(now),
+		Book: billingimport.DeclaredBilling{
+			AsOf:       asOf.Add(time.Hour),
+			DefaultPSP: billing.PSPRef{Key: "nmi-main"},
+			Customers: []billing.DeclaredCustomer{
+				{Customer: custFutureCancel},
+				{Customer: custLive},
+			},
+			Subscriptions: []billing.DeclaredSubscription{
+				{
+					SourceID: "sub-future-cancel", Customer: custFutureCancel, Price: priceA1Pub, Rail: billing.RailNMI, RailSubscriptionID: "sched_future_cancel",
+					StartedAt: &histStart,
+					End:       &billing.DeclaredEnd{At: futureEnd, CancelType: billing.CancelTypeUser},
+					History:   []billing.DeclaredAccessWindow{{StartsAt: histStart, EndsAt: asOf}},
+				},
+				{
+					SourceID: "sub-live", Customer: custLive, Price: priceA1Pub, Rail: billing.RailNMI, RailSubscriptionID: "sched_live_asof",
+					StartedAt: &histStart,
+					End:       &billing.DeclaredEnd{At: futureEnd, CancelType: billing.CancelTypeUser},
+					History:   []billing.DeclaredAccessWindow{{StartsAt: histStart, EndsAt: asOf}},
+				},
+			},
+		},
+	})
+	require.NoError(t, err)
+	require.Empty(t, res2.Blocked, "%+v", res2.Reasons)
+	require.NotContains(t, res2.Reasons, "sub-future-cancel")
+
+	var liveNowStatus string
+	var liveNowSubStatus *string
+	var liveNowCAPE bool
+	var liveNowPeriodEnd, liveNowEndedAt *time.Time
+	require.NoError(t, database.DataPool().QueryRow(t.Context(),
+		`SELECT status, sub_status, cancel_at_period_end, current_period_ends_at, ended_at
+		 FROM `+schema+`.subscriptions WHERE merchant_id = $1 AND rail_subscription_id = 'sched_live_asof'`,
+		mid.UUID()).Scan(&liveNowStatus, &liveNowSubStatus, &liveNowCAPE, &liveNowPeriodEnd, &liveNowEndedAt))
+	require.Equal(t, "active", liveNowStatus)
+	require.Nil(t, liveNowSubStatus)
+	require.True(t, liveNowCAPE)
+	require.NotNil(t, liveNowPeriodEnd)
+	require.True(t, liveNowPeriodEnd.Equal(futureEnd))
+	require.Nil(t, liveNowEndedAt)
 }
 
 func TestImportExpiredHistorySkipsProvisionalGrace(t *testing.T) {

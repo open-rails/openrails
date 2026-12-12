@@ -28,6 +28,7 @@ import { addDecimals } from "#orba/lib/format"
 
 import {
   firstStaleBucketIndex,
+  isSnapshotOnly,
   splitSeriesTail,
   tailKey,
   trailingIncomplete,
@@ -69,6 +70,53 @@ type NetSeries = PivotSeries & { parts: PivotSeries[] }
 export const AREA_FILL_OPACITY = 0.55
 
 export { firstStaleBucketIndex, trailingIncompleteIndex }
+
+// incompleteOverlayMode chooses between a vertical dashed ReferenceLine for a
+// single final incomplete bucket (preventing a towering full-height phantom bar
+// on bar charts) and a subtle background ReferenceArea for multi-bucket tails.
+export function incompleteOverlayMode(
+  incompleteIndex: number,
+  dataLength: number
+): "none" | "line" | "area" {
+  if (incompleteIndex < 0 || dataLength === 0) return "none"
+  return incompleteIndex === dataLength - 1 ? "line" : "area"
+}
+
+// snapshotLineDomain fits a padded, clean-step [low, high] Y-axis domain for
+// snapshot balance line charts (such as MRR or Members) so modest movements
+// over a large balance are not flattened into a straight line against 0.
+export function snapshotLineDomain(
+  data: Record<string, number | string | null>[],
+  keys: string[]
+): [number, number] | undefined {
+  let min = Infinity
+  let max = -Infinity
+  for (const row of data) {
+    for (const key of keys) {
+      const v = row[key]
+      if (typeof v === "number" && Number.isFinite(v)) {
+        if (v < min) min = v
+        if (v > max) max = v
+      }
+    }
+  }
+  if (!Number.isFinite(min) || !Number.isFinite(max)) return undefined
+  if (min === 0 && max === 0) return [0, 1]
+  if (min === max) {
+    const pad = Math.abs(min) * 0.05
+    const step = 10 ** Math.floor(Math.log10(Math.max(pad, 1)))
+    const low = Math.floor((min - pad) / step) * step
+    const high = Math.ceil((max + pad) / step) * step
+    return [min >= 0 ? Math.max(0, low) : low, high]
+  }
+  const span = max - min
+  const pad = span * 0.15
+  const step = 10 ** Math.floor(Math.log10(Math.max(span / 2, 1e-6)))
+  const rawLow = min >= 0 ? Math.max(0, min - pad) : min - pad
+  const low = Math.floor(rawLow / step) * step
+  const high = Math.ceil((max + pad) / step) * step
+  return [min >= 0 ? Math.max(0, low) : low, high]
+}
 
 function buildThresholds(
   data: Pivoted["data"],
@@ -458,59 +506,64 @@ const TimeSeriesChart = React.memo(function TimeSeriesChart({
       bottom: 0,
     },
   }
-  const singleFinalBucket =
-    incompleteIndex >= 0 &&
-    incompleteIndex === data.length - 1 &&
-    viz !== "bar"
+  const overlayMode = incompleteOverlayMode(incompleteIndex, data.length)
   const hatch =
-    incompleteIndex >= 0 && data.length > 0 ? (
-      singleFinalBucket ? (
-        <ReferenceLine
-          x={data[incompleteIndex].bucket as string}
+    overlayMode === "line" ? (
+      <ReferenceLine
+        x={data[incompleteIndex].bucket as string}
+        stroke="var(--muted-foreground)"
+        strokeOpacity={0.65}
+        strokeDasharray="3 3"
+        ifOverflow="extendDomain"
+      />
+    ) : overlayMode === "area" ? (
+      <>
+        <defs>
+          <pattern
+            id={hatchId}
+            width="6"
+            height="6"
+            patternUnits="userSpaceOnUse"
+            patternTransform="rotate(45)"
+          >
+            <rect
+              width="6"
+              height="6"
+              fill="var(--muted-foreground)"
+              fillOpacity={0.35}
+            />
+            <line
+              x1="0"
+              y1="0"
+              x2="0"
+              y2="6"
+              stroke="var(--muted-foreground)"
+              strokeOpacity={0.85}
+            />
+          </pattern>
+        </defs>
+        <ReferenceArea
+          x1={data[incompleteIndex].bucket as string}
+          x2={data[data.length - 1].bucket as string}
+          fill={`url(#${hatchId})`}
+          fillOpacity={0.22}
           stroke="var(--muted-foreground)"
-          strokeOpacity={0.65}
+          strokeOpacity={0.22}
           strokeDasharray="3 3"
           ifOverflow="extendDomain"
         />
-      ) : (
-        <>
-          <defs>
-            <pattern
-              id={hatchId}
-              width="6"
-              height="6"
-              patternUnits="userSpaceOnUse"
-              patternTransform="rotate(45)"
-            >
-              <rect
-                width="6"
-                height="6"
-                fill="var(--muted-foreground)"
-                fillOpacity={0.12}
-              />
-              <line
-                x1="0"
-                y1="0"
-                x2="0"
-                y2="6"
-                stroke="var(--muted-foreground)"
-                strokeOpacity={0.28}
-              />
-            </pattern>
-          </defs>
-          <ReferenceArea
-            x1={data[incompleteIndex].bucket as string}
-            x2={data[data.length - 1].bucket as string}
-            fill={`url(#${hatchId})`}
-            fillOpacity={1}
-            stroke="var(--muted-foreground)"
-            strokeOpacity={0.35}
-            strokeDasharray="3 3"
-            ifOverflow="extendDomain"
-          />
-        </>
-      )
+      </>
     ) : null
+  const snapshotDomain =
+    viz === "line" &&
+    unit !== "ratio" &&
+    !thresholds.hasLevels &&
+    isSnapshotOnly(measures, registry)
+      ? snapshotLineDomain(
+          data,
+          series.map((s) => s.key)
+        )
+      : undefined
   const axes = (
     <>
       {hatch}
@@ -533,7 +586,7 @@ const TimeSeriesChart = React.memo(function TimeSeriesChart({
             ? thresholds.hasLevels
               ? [0, thresholds.top]
               : [0, (max: number) => (max > 0 ? rateAxisTop(max) : 1)]
-            : undefined
+            : snapshotDomain
         }
       />
     </>

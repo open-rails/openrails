@@ -696,6 +696,21 @@ export function oneSeries(chart: WidgetChart): boolean {
   return chart.measures.length === 1 && !chart.by?.length
 }
 
+// chartDropsPsp reports when a KPI's paired chart measure cannot accept an
+// active PSP filter that the primary query honors, preventing an unfiltered
+// All-PSPs sparkline from rendering beneath a single-PSP headline.
+export function chartDropsPsp(
+  query: QueryMetricsParams,
+  chart: WidgetChart | null | undefined,
+  registry: Pick<Registry, "loaded" | "dims">
+): boolean {
+  if (!chart || !registry.loaded || !query.filters?.psp?.length) return false
+  return (
+    registry.dims(query.measures).includes("psp") &&
+    !registry.dims(chart.measures).includes("psp")
+  )
+}
+
 // queryDays is how many days a query's range spans, near enough to pick a
 // grain.
 function queryDays(query: QueryMetricsParams): number {

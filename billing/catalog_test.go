@@ -116,4 +116,13 @@ func TestBuyerPricesDeduplicatesCCBillStandIns(t *testing.T) {
 	if gotMulti[0].Key != "pro-monthly" || gotMulti[1].Key != "other-ccbill" {
 		t.Fatalf("unexpected multi-product buyer prices: %q, %q", gotMulti[0].Key, gotMulti[1].Key)
 	}
+
+	// BuyerPrices must strip internal subscriber counts and MRR.
+	mrr := catalog.Decimal("199.90")
+	withSubs := ownCard
+	withSubs.Subscribers = &PriceSubscribers{Active: 10, PastDue: 2, MRR: &mrr}
+	gotStripped := BuyerPrices([]Price{withSubs})
+	if len(gotStripped) != 1 || gotStripped[0].Subscribers != nil {
+		t.Fatalf("expected BuyerPrices to strip Subscribers, got %+v", gotStripped)
+	}
 }

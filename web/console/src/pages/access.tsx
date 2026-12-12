@@ -6,9 +6,13 @@ import {
   type AdminNavigation,
 } from "@openrails/auth-ui/admin"
 import { StepUpProvider, useStepUpGuard } from "@openrails/auth-ui"
-import { Route, Routes } from "react-router-dom"
+import { Link, Route, Routes, useLocation } from "react-router-dom"
 import type { AuthClient } from "@openrails/auth-ui/client"
 import { Redirect } from "@/lib/redirect"
+import {
+  MERCHANT_MEMBERS_MESSAGES,
+  TeamRoleLabelNormalizer,
+} from "@/lib/team-members"
 
 interface AccessPageProps {
   auth: AuthClient
@@ -30,6 +34,7 @@ export function AccessPage(props: AccessPageProps) {
 
 function Access({ auth, baseUrl, navigation, group, access }: AccessPageProps) {
   const guard = useStepUpGuard()
+  const location = useLocation()
   if (access.status === "loading")
     return (
       <p role="status" className="console-empty">
@@ -65,47 +70,64 @@ function Access({ auth, baseUrl, navigation, group, access }: AccessPageProps) {
       </p>
     )
   const props = { auth, baseUrl, navigation, group, guard }
+  const onMembersList =
+    (location.pathname === "/access/members" ||
+      location.pathname === "/access/members/") &&
+    access.invite
   return (
     <section className="console-section">
-      <h1>Team</h1>
-      <Routes>
-        <Route index element={<Redirect to={sections[0].key} />} />
-        <Route
-          path="members/*"
-          element={
-            sections.some((s) => s.key === "members") ? (
-              <MembersAdmin {...props} basePath="/admin/access/members" />
-            ) : (
-              <p>No access to people.</p>
-            )
-          }
-        />
-        <Route
-          path="keys/*"
-          element={
-            access.credentials.read ? (
-              <ApiKeysAdmin {...props} basePath="/admin/access/keys" />
-            ) : (
-              <p>No access to API keys.</p>
-            )
-          }
-        />
-        <Route
-          path="applications/*"
-          element={
-            access.credentials.read ? (
-              <RemoteApplicationsAdmin
-                {...props}
-                basePath="/admin/access/applications"
-                scope="openrails:self"
-              />
-            ) : (
-              <p>No access to signing keys.</p>
-            )
-          }
-        />
-        <Route path="*" element={<p>That access page does not exist.</p>} />
-      </Routes>
+      <div className="console-section-header">
+        <h1>Team</h1>
+        {onMembersList && (
+          <Link className="telemetry-btn" to="/access/members/invitations">
+            Invite member
+          </Link>
+        )}
+      </div>
+      <TeamRoleLabelNormalizer>
+        <Routes>
+          <Route index element={<Redirect to={sections[0].key} />} />
+          <Route
+            path="members/*"
+            element={
+              sections.some((s) => s.key === "members") ? (
+                <MembersAdmin
+                  {...props}
+                  basePath="/admin/access/members"
+                  messages={MERCHANT_MEMBERS_MESSAGES}
+                />
+              ) : (
+                <p>No access to people.</p>
+              )
+            }
+          />
+          <Route
+            path="keys/*"
+            element={
+              access.credentials.read ? (
+                <ApiKeysAdmin {...props} basePath="/admin/access/keys" />
+              ) : (
+                <p>No access to API keys.</p>
+              )
+            }
+          />
+          <Route
+            path="applications/*"
+            element={
+              access.credentials.read ? (
+                <RemoteApplicationsAdmin
+                  {...props}
+                  basePath="/admin/access/applications"
+                  scope="openrails:self"
+                />
+              ) : (
+                <p>No access to signing keys.</p>
+              )
+            }
+          />
+          <Route path="*" element={<p>That access page does not exist.</p>} />
+        </Routes>
+      </TeamRoleLabelNormalizer>
     </section>
   )
 }

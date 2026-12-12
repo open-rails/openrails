@@ -155,9 +155,20 @@ type Price struct {
 	*FixedPriceTerms `json:"fixed,omitempty"`
 	Metered          *catalog.MeteredPrice `json:"metered,omitempty"`
 	// Provider applies only to fixed prices.
-	Provider  *PriceProvider `json:"provider"`
-	CreatedAt time.Time      `json:"created_at"`
-	UpdatedAt time.Time      `json:"updated_at"`
+	Provider *PriceProvider `json:"provider"`
+	// Subscribers summarizes active and past-due subscriptions on this price
+	// and their monthly-normalized MRR; omitted on buyer views.
+	Subscribers *PriceSubscribers `json:"subscribers,omitempty"`
+	CreatedAt   time.Time         `json:"created_at"`
+	UpdatedAt   time.Time         `json:"updated_at"`
+}
+
+// PriceSubscribers summarizes active and past-due subscriptions on a price and
+// their monthly-normalized recurring revenue in the price's currency.
+type PriceSubscribers struct {
+	Active  int64            `json:"active"`
+	PastDue int64            `json:"past_due"`
+	MRR     *catalog.Decimal `json:"mrr,omitempty"`
 }
 
 // FixedPriceTerms are the terms used for checkout and fixed renewals.
@@ -219,6 +230,7 @@ func BuyerPrices(prices []Price) []Price {
 			}
 			p.Provider = &PriceProvider{PSP: p.Provider.PSP, PSPID: p.Provider.PSPID, Rail: p.Provider.Rail, AccessDurationDefault: p.Provider.AccessDurationDefault, IDs: map[string]string{}, SyncStatus: SyncStatusUnknown, Drift: []DriftField{}}
 		}
+		p.Subscribers = nil
 		out = append(out, p)
 	}
 	return out

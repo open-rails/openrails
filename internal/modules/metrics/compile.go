@@ -285,6 +285,29 @@ func canUseProjection(plan *Plan) bool {
 	return false
 }
 
+// needsUnprojectedMRRLog reports whether plan executes any MRR-log family that
+// is not backed by persisted Layer-2/Layer-3 tables (FamRisk, FamRiskMoves,
+// FamScheduled, FamRenewalsDue, FamForecast).
+func needsUnprojectedMRRLog(plan *Plan) bool {
+	for _, m := range plan.Measures {
+		for _, leaf := range m.components() {
+			if logFamilies[leaf.Family] && !projectedFamilies[leaf.Family] {
+				return true
+			}
+		}
+		if plan.Compare != "" && !plan.HasTime && m.Change != "" {
+			if c := measureByName[m.Change]; c != nil {
+				for _, leaf := range c.components() {
+					if logFamilies[leaf.Family] && !projectedFamilies[leaf.Family] {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
 // onLog is st after the CTEs reading the merchant's MRR log by asOf: one
 // index-only scan of it, whatever the statement derives from it.
 func onLog(st stmt, merchantID uuid.UUID, asOf time.Time) stmt {

@@ -134,7 +134,7 @@ export function Change({
   return (
     <span
       className={cn(
-        "flex items-center gap-1 text-xs font-medium",
+        "flex shrink-0 items-center gap-1 text-xs leading-tight font-medium",
         !shown || good === null
           ? "text-muted-foreground"
           : good
@@ -260,7 +260,7 @@ const Sparkline = React.memo(function Sparkline({
   return (
     <ChartContainer
       config={config}
-      className="pointer-events-none aspect-auto h-10 w-full"
+      className="pointer-events-none aspect-auto h-8 min-h-5 w-full shrink"
       aria-hidden
       data-sparkline
       data-sparkline-incomplete={prepared.hasTail ? "true" : undefined}
@@ -418,8 +418,15 @@ export function KpiViz({
     () => sparkLines(line, lines, primary?.name, currency),
     [line, lines, primary?.name, currency]
   )
+  const sparkDropsPsp =
+    Boolean(psp) &&
+    registry.loaded &&
+    Boolean(primary && registry.dims([primary.name]).includes("psp")) &&
+    Boolean(sparkMeasure && !registry.dims([sparkMeasure]).includes("psp"))
   const drawn =
-    line && sparkSeries.length > 0 && line.data.length > 1 ? line : null
+    !sparkDropsPsp && line && sparkSeries.length > 0 && line.data.length > 1
+      ? line
+      : null
   const sparkMeasures = React.useMemo(
     () => (sparkMeasure ? [sparkMeasure] : []),
     [sparkMeasure]
@@ -481,10 +488,13 @@ export function KpiViz({
   const change = row ? statChange(result, row, primary.index) : null
   const direction = registry.direction(primary.name)
   const reading = row ? Number(row[primary.index] ?? NaN) : NaN
-  const passed = reached(levels, reading, direction)
-  const crossed = program
-    ? levels.find((l) => l.label === monitor?.replaceAll("_", " "))
-    : passed
+  const hasNumericReading = hasReading && Number.isFinite(reading)
+  const passed = hasNumericReading ? reached(levels, reading, direction) : null
+  const crossed = !hasNumericReading
+    ? undefined
+    : program
+      ? levels.find((l) => l.label === monitor?.replaceAll("_", " "))
+      : passed
   const tone = crossed
     ? crossed === severest(levels, direction)
       ? "text-failed"
@@ -492,7 +502,7 @@ export function KpiViz({
     : undefined
   const ahead = nearest(levels, direction)
   return (
-    <div className="flex h-full flex-col justify-between gap-1">
+    <div className="flex h-full flex-col justify-between gap-0.5">
       <Headline
         value={displayValue}
         tone={unmonitored ? undefined : tone}
@@ -500,7 +510,7 @@ export function KpiViz({
       />
       {boundKind ? (
         <span
-          className="truncate text-[0.6875rem] text-muted-foreground"
+          className="shrink-0 truncate text-[0.6875rem] leading-tight text-muted-foreground"
           data-partial-bound={boundKind}
           title={partialBoundNote(partialExcluded, boundKind, primary.unit)}
         >
@@ -518,7 +528,7 @@ export function KpiViz({
       ) : null}
       {unmonitored ? (
         <div
-          className="flex min-w-0 flex-wrap items-center gap-1.5"
+          className="flex min-w-0 shrink-0 flex-wrap items-center gap-1.5"
           data-dispute-unmonitored="true"
           title={unmonitoredHint}
         >
@@ -534,10 +544,10 @@ export function KpiViz({
             </span>
           ) : null}
         </div>
-      ) : levels.length > 0 ? (
+      ) : levels.length > 0 && hasNumericReading ? (
         <span
           className={cn(
-            "truncate text-[0.6875rem] tabular-nums",
+            "shrink-0 truncate text-[0.6875rem] leading-tight tabular-nums",
             crossed ? cn("font-medium", tone) : "text-muted-foreground"
           )}
           title={`Levels in force at the range's end: ${levels
@@ -627,12 +637,28 @@ export function ForecastViz({
       ? collectedPausedReason(collected, psp)
       : null
   const when = compareWhen ?? `collected ${words?.last ?? ""}`.trim()
+  const partialOwn = partialExcludedPSPs(result, psp)
+  const partialExcluded =
+    partialOwn.length > 0 ? partialOwn : partialExcludedPSPs(collected, psp)
+  const boundKind =
+    value !== null && partialExcluded.length > 0
+      ? partialBoundKind(primary.name, primary.unit)
+      : null
+  const formattedValue = formatMeasure(value, primary.unit, currency, units)
+  const displayValue =
+    boundKind === "lower_bound" ? `≥ ${formattedValue}` : formattedValue
   return (
     <div className="flex h-full flex-col gap-1">
-      <Headline
-        value={formatMeasure(value, primary.unit, currency, units)}
-        more={result.rows.length - 1}
-      />
+      <Headline value={displayValue} more={result.rows.length - 1} />
+      {boundKind ? (
+        <span
+          className="shrink-0 truncate text-[0.6875rem] leading-tight text-muted-foreground"
+          data-partial-bound={boundKind}
+          title={partialBoundNote(partialExcluded, boundKind, primary.unit)}
+        >
+          {partialBoundLabel(partialExcluded, boundKind)}
+        </span>
+      ) : null}
       {change ? (
         <Change
           change={change}
@@ -643,14 +669,17 @@ export function ForecastViz({
         />
       ) : comparePaused ? (
         <span
-          className="text-xs text-muted-foreground"
+          className="shrink-0 text-xs text-muted-foreground"
           data-forecast-compare-paused
         >
           {comparePaused}
         </span>
       ) : null}
       {needs ? (
-        <span className="text-xs text-muted-foreground" data-unknown-reason>
+        <span
+          className="shrink-0 text-xs text-muted-foreground"
+          data-unknown-reason
+        >
           {needs}
         </span>
       ) : null}

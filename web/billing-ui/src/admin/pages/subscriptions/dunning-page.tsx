@@ -21,7 +21,6 @@ import { CursorPager } from "#orba/components/cursor-pager"
 import { DataTable } from "#orba/components/data-table"
 import { statusLabel } from "#orba/components/status-badge"
 import { TypedConfirmDialog } from "#orba/components/typed-confirm-dialog"
-import { Badge } from "#orba/components/ui/badge"
 import { Button } from "#orba/components/ui/button"
 import {
   Card,
@@ -36,6 +35,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "#orba/components/ui/select"
+import { Tabs, TabsList, TabsTrigger } from "#orba/components/ui/tabs"
 import type { AdminSubscription } from "#orba/lib/api/types"
 import { useAdminUpdates, useMerchantConfig } from "#orba/lib/capabilities"
 import { useCursorPages } from "#orba/lib/cursor-pages"
@@ -53,8 +53,9 @@ type DunningPlanCaseRow = DunningPlanCase & {
 
 const PLAN_PAGE_SIZES = [25, 50, 100]
 
-// dunningAttempt is a case's progress: attempt k of n while OpenRails
-// retries, else what it waits for.
+// dunningAttempt is a case's progress: Attempt k of n (counting total billing
+// attempts including the initial declined bill) while OpenRails retries, else
+// what it waits for.
 export function dunningAttempt(d: SubscriptionDunning): string {
   if (d.waiting_for_new_card) {
     if (d.final_retry_at) {
@@ -71,7 +72,8 @@ export function dunningAttempt(d: SubscriptionDunning): string {
   if (d.attempts === 0 && d.retries_left === 0) {
     return "Skipped near next billing"
   }
-  return `attempt ${d.attempts} of ${d.attempts + d.retries_left}`
+  const completed = d.resumed ? d.attempts + 1 : Math.max(d.attempts, 1)
+  return `Attempt ${completed} of ${completed + d.retries_left}`
 }
 
 // dunningAmountDue is the renewal a case collects, "—" when its price is
@@ -162,8 +164,8 @@ export function StopDunningButton({
             className="border-held/40 bg-held-surface text-held rounded-md border px-3 py-2 text-xs"
           >
             {controls?.writes === "readonly"
-              ? "This merchant is in read-only mode: the subscription ends locally now, while provider_cancel stays held in Provider Outbox so the external schedule is not stopped yet."
-              : "Destructive provider actions are disarmed: the subscription ends locally now, while provider_cancel stays held in Provider Outbox so the external schedule is not stopped yet."}
+              ? "This merchant is in read-only mode: the subscription ends locally now, while canceling the provider schedule stays held in Provider Outbox until provider writes are enabled."
+              : "Destructive provider actions are disarmed: the subscription ends locally now, while canceling the provider schedule stays held in Provider Outbox until armed."}
           </p>
         )}
       </TypedConfirmDialog>
@@ -306,6 +308,9 @@ export function DunningPage() {
   } = useQuery(adminQueries.subscriptions(filters, pages.size, pages.cursor))
   const plan = useQuery(adminQueries.dunningPlan())
 
+  const [activeTab, setActiveTab] = React.useState<"dunning" | "schedule">(
+    "dunning"
+  )
   const [planPage, setPlanPage] = React.useState(0)
   const [planPageSize, setPlanPageSize] = React.useState(25)
   const planCases = plan.data?.cases ?? []
@@ -313,6 +318,8 @@ export function DunningPage() {
   const safePlanPage = Math.min(planPage, planPageCount - 1)
   const planStart = safePlanPage * planPageSize
   const visiblePlanCases = planCases.slice(planStart, planStart + planPageSize)
+  const effectiveTab =
+    activeTab === "schedule" && planCases.length > 0 ? "schedule" : "dunning"
 
   const columns: ColumnDef<AdminSubscription, unknown>[] = [
     {
@@ -323,8 +330,20 @@ export function DunningPage() {
     },
     {
       header: "Attempts",
-      cell: ({ row }) =>
-        row.original.dunning ? dunningAttempt(row.original.dunning) : "—",
+      cell: ({ row }) => {
+        const d = row.original.dunning
+        if (!d) return "—"
+        const label = dunningAttempt(d)
+        if (d.paused && !d.waiting_for_new_card) {
+          return (
+            <span className="tabular-nums">
+              {label}
+              <span className="text-muted-foreground"> · paused</span>
+            </span>
+          )
+        }
+        return <span className="tabular-nums">{label}</span>
+      },
     },
     {
       header: "Next attempt",
@@ -333,21 +352,10 @@ export function DunningPage() {
         const scheduledAt = d?.waiting_for_new_card
           ? d.final_retry_at
           : d?.next_retry_at
-        if (d?.paused) {
+        if (d?.paused && !d.waiting_for_new_card) {
           return (
-            <span className="inline-flex flex-wrap items-center gap-1.5 tabular-nums">
-              <Badge
-                variant="secondary"
-                className="bg-held-surface text-held"
-                data-testid="dunning-paused-badge"
-              >
-                {dunningPauseLabel(d.pause_reason)}
-              </Badge>
-              {scheduledAt && (
-                <span className="text-xs text-muted-foreground">
-                  {`Scheduled ${formatDate(scheduledAt)}`}
-                </span>
-              )}
+            <span className="text-muted-foreground tabular-nums">
+              {scheduledAt ? `Paused (${formatDate(scheduledAt)})` : "Paused"}
             </span>
           )
         }
@@ -425,25 +433,54 @@ export function DunningPage() {
         </p>
       )}
       {plan.data?.summary && <DunningSummaryStrip summary={plan.data.summary} />}
-      <h2 className="text-lg font-medium">In dunning</h2>
-      <DataTable
-        columns={columns}
-        data={data?.data ?? []}
-        loading={loading}
-        onRowClick={(row) => navigate(`/subscriptions/${row.id}`)}
-        emptyMessage="No subscription is in dunning."
-        error={error}
-        onRetry={() => void refetch()}
-      />
-      <CursorPager
-        pages={pages}
-        rows={data?.data?.length ?? 0}
-        nextCursor={data?.next_cursor}
-        busy={isFetching}
-      />
-      {planCases.length > 0 && (
+      {planCases.length > 0 ? (
+        <Tabs
+          value={effectiveTab}
+          onValueChange={(value) =>
+            setActiveTab(value === "schedule" ? "schedule" : "dunning")
+          }
+        >
+          <TabsList
+            variant="line"
+            className="w-full justify-start gap-6 overflow-x-auto rounded-none p-0"
+          >
+            <TabsTrigger
+              value="dunning"
+              className="h-8 flex-none px-0 after:inset-x-0 after:bottom-0 after:h-0.5 after:bg-primary pointer-coarse:h-10"
+            >
+              In dunning
+            </TabsTrigger>
+            <TabsTrigger
+              value="schedule"
+              className="h-8 flex-none px-0 after:inset-x-0 after:bottom-0 after:h-0.5 after:bg-primary pointer-coarse:h-10"
+            >
+              Collection schedule ({planCases.length.toLocaleString()})
+            </TabsTrigger>
+          </TabsList>
+        </Tabs>
+      ) : (
+        <h2 className="text-lg font-medium">In dunning</h2>
+      )}
+      {effectiveTab === "dunning" ? (
         <>
-          <h2 className="text-lg font-medium">When collection runs</h2>
+          <DataTable
+            columns={columns}
+            data={data?.data ?? []}
+            loading={loading}
+            onRowClick={(row) => navigate(`/subscriptions/${row.id}`)}
+            emptyMessage="No subscription is in dunning."
+            error={error}
+            onRetry={() => void refetch()}
+          />
+          <CursorPager
+            pages={pages}
+            rows={data?.data?.length ?? 0}
+            nextCursor={data?.next_cursor}
+            busy={isFetching}
+          />
+        </>
+      ) : (
+        <>
           <p className="text-sm text-muted-foreground">
             {plan.data?.attempts_per_day} attempts a day: the auto-retrying
             resumed backlog in the order its first attempts will run. A read

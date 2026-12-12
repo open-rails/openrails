@@ -113,6 +113,9 @@ const (
 	// DriftTermsMismatch: both local subscription and provider schedule are
 	// live, but recurring amount, currency, cadence, or status disagree.
 	DriftTermsMismatch = "drift.terms_mismatch"
+	// DriftWrongAccount: one or more local subscriptions do not belong to the
+	// configured provider account or subaccount (e.g., CCBill results="-4").
+	DriftWrongAccount = "drift.wrong_account"
 	// AccessMissing: a customer paid and holds no access.
 	AccessMissing = "access.missing"
 	// AccessUnjustified: access whose paid source is gone, refunded or out of
@@ -264,6 +267,9 @@ var registry = []Type{
 	{Name: DriftTermsMismatch, Label: "Provider schedule differs from local terms", Severity: High, Audience: AudienceMerchant, Resolver: ByCondition,
 		Fix:     operator + "adopt the provider schedule's recurring terms locally (adopt_or_revive), stop the provider schedule (cancel_provider_schedule), or dismiss the item saying why.",
 		Actions: []Action{ActionAdoptOrRevive, ActionCancelProviderSchedule}},
+	{Name: DriftWrongAccount, Label: "Subscriptions not on configured provider account", Severity: High, Audience: AudienceMerchant, Resolver: ByCondition,
+		Fix:     operator + "check whether these subscriptions belong to another subaccount in Settings › Payment providers; once added, re-reading resolves them automatically. Otherwise end each subscription as provider_ended (end_subscription) to preserve history and revoke stale access, or soft-delete zero-payment legacy import errors (soft_delete_subscription).",
+		Actions: []Action{ActionEndSubscription, ActionSoftDeleteSubscription}},
 	{Name: AccessMissing, Label: "Paid without access", Severity: Critical, Audience: AudienceMerchant, Resolver: ByCondition,
 		Fix:     operator + "grant the access paid for (grant_access); OpenRails repairs what it can prove and leaves the rest here.",
 		Actions: []Action{ActionGrantAccess}},

@@ -22,6 +22,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "#orba/components/ui/dialog"
+import { Input } from "#orba/components/ui/input"
 import { Label } from "#orba/components/ui/label"
 import {
   Table,
@@ -78,6 +79,7 @@ const CATEGORIES: Record<Category, string> = {
 
 const KIND_LABELS: Record<string, string> = {
   provider_cancel: "Cancel at provider",
+  manual_rebill: "Manual rebill",
   refund: "Refund",
   subscription_collection: "Charge renewal",
   invoice_collection: "Charge invoice",
@@ -110,6 +112,38 @@ export function kindLabel(kind: string): string {
 // their prefix and trailing random characters (e.g. sub_01a2…9f02).
 export function compactId(id: string): string {
   return id.length > 14 ? `${id.slice(0, 8)}…${id.slice(-4)}` : id
+}
+
+// humanizeOutboxReason turns internal worker/scheduler reason strings into
+// concise operator-facing copy.
+export function humanizeOutboxReason(reason: string | null | undefined): string {
+  const raw = (reason ?? "").trim()
+  if (!raw) return "—"
+  const resumed = raw.match(
+    /^resumed recurring recovery,\s*budget day\s+(\d{4}-\d{2}-\d{2})$/i
+  )
+  if (resumed) return `Resumed dunning retry (${resumed[1]})`
+  if (/^resumed recurring recovery\b/i.test(raw)) return "Resumed dunning retry"
+  if (
+    /^terminal lifecycle outcome;\s*the provider schedule must stop billing$/i.test(
+      raw
+    )
+  ) {
+    return "Subscription ended — stop recurring billing at provider"
+  }
+  if (
+    /^user cancellation;\s*the provider schedule must stop billing$/i.test(raw)
+  ) {
+    return "Customer canceled — stop recurring billing at provider"
+  }
+  if (
+    /^merchant cancellation;\s*the provider schedule must stop billing$/i.test(
+      raw
+    )
+  ) {
+    return "Merchant canceled — stop recurring billing at provider"
+  }
+  return raw
 }
 
 const openTone = "bg-settled-surface text-settled"
@@ -161,11 +195,9 @@ function PendingActionsView() {
           Provider Outbox
         </h1>
         <p className="text-sm text-muted-foreground">
-          Queued outbound PSP writes (charges, provider cancels and deletes,
-          refunds) and held customer notices waiting on writes posture, approval
-          required for cancels, deletes, and refunds, or manual review. Verified
-          local state updates apply automatically; future-day dunning lives
-          under{" "}
+          Outbound PSP writes and held customer notices waiting on writes mode
+          or approval required for cancels, deletes, and refunds. Future dunning
+          retries live under{" "}
           {canReadSupport ? (
             <Link className="underline" to="/subscriptions/dunning">
               Subscriptions › Dunning
@@ -176,7 +208,9 @@ function PendingActionsView() {
           {"."}
         </p>
       </div>
-      {pending.data && <Controls controls={pending.data.controls} />}
+      {pending.data && (
+        <Controls controls={pending.data.controls} canReadConfig={config} />
+      )}
       <PendingActionsSection
         pending={pending.data}
         loading={pending.isPending}
@@ -188,8 +222,21 @@ function PendingActionsView() {
   )
 }
 
-function Controls({ controls }: { controls: PendingActionControls }) {
+function Controls({
+  controls,
+  canReadConfig,
+}: {
+  controls: PendingActionControls
+  canReadConfig: boolean
+}) {
   const tone = (ok: boolean) => (ok ? openTone : heldTone)
+  const providerAccessLink = canReadConfig ? (
+    <Link to="/settings/psps#provider-access" className="underline">
+      Settings › Payment providers
+    </Link>
+  ) : (
+    "Settings › Payment providers"
+  )
   return (
     <Card>
       <CardHeader>
@@ -228,7 +275,7 @@ function Controls({ controls }: { controls: PendingActionControls }) {
           <p className="text-held">
             No outbound PSP write or customer notice sends under readonly
             writes. Pre-approvals stay parked until writes are raised to limited
-            or full. Discard works now.
+            or full in {providerAccessLink}. Discard works now.
           </p>
         )}
       </CardContent>
@@ -256,6 +303,9 @@ function PendingActionsSection({
   const queryClient = useQueryClient()
 
   const [category, setCategory] = React.useState<"all" | Category>("all")
+  const [search, setSearch] = React.useState("")
+  const [page, setPage] = React.useState(0)
+  const [pageSize, setPageSize] = React.useState<25 | 50>(25)
   const [selected, setSelected] = React.useState<Set<string>>(() => new Set())
   const [modal, setModal] = React.useState<ModalMode>(null)
   const [reason, setReason] = React.useState("")
@@ -290,13 +340,47 @@ function PendingActionsSection({
     [counts, category]
   )
 
-  const items = React.useMemo<PendingActionRow[]>(
+  const categoryItems = React.useMemo<PendingActionRow[]>(
     () =>
       category === "all"
         ? allItems
         : allItems.filter((it) => it.category === category),
     [allItems, category]
   )
+  const trimmedSearch = search.trim().toLowerCase()
+  const items = React.useMemo<PendingActionRow[]>(() => {
+    if (!trimmedSearch) return categoryItems
+    return categoryItems.filter((it) => {
+      const pspName = it.psp_id ? psp(it.psp_id) : (it.rail ?? "")
+      const contact = it.customer_contact
+      const haystack = [
+        it.id,
+        it.kind,
+        kindLabel(it.kind),
+        it.status,
+        it.customer_id ?? "",
+        contact?.name ?? "",
+        contact?.username ?? "",
+        contact?.email ?? "",
+        it.subscription_id ?? "",
+        pspName,
+        it.reason ?? "",
+        humanizeOutboxReason(it.reason),
+      ]
+        .join(" ")
+        .toLowerCase()
+      return haystack.includes(trimmedSearch)
+    })
+  }, [categoryItems, trimmedSearch, psp])
+
+  const pageCount = Math.max(1, Math.ceil(items.length / pageSize))
+  const safePage = Math.min(page, pageCount - 1)
+  const pageStart = safePage * pageSize
+  const pagedItems = React.useMemo(
+    () => items.slice(pageStart, pageStart + pageSize),
+    [items, pageStart, pageSize]
+  )
+
   const hasAnyAmount = React.useMemo(
     () => items.some((it) => it.amount !== null && Boolean(it.currency)),
     [items]
@@ -309,9 +393,11 @@ function PendingActionsSection({
     [items]
   )
 
+  // Scope selection strictly to currently visible items so switching tabs or
+  // filtering never leaves stale out-of-category items selected.
   const selectedItems = React.useMemo(
-    () => allItems.filter((it) => selected.has(itemKey(it))),
-    [allItems, selected]
+    () => items.filter((it) => selected.has(itemKey(it))),
+    [items, selected]
   )
   const approvableSelected = selectedItems.filter(
     (it) => it.source === "action" && it.can_approve
@@ -322,7 +408,7 @@ function PendingActionsSection({
   )
 
   const MAX_BATCH_ITEMS = 500
-  const visibleSelectable = items.filter(
+  const visibleSelectable = pagedItems.filter(
     (it) => it.can_approve || it.can_discard
   )
   const visibleBatch = visibleSelectable.slice(0, MAX_BATCH_ITEMS)
@@ -423,7 +509,9 @@ function PendingActionsSection({
                 </CardTitle>
               </CardHeader>
               <CardContent>
-                <p className="text-2xl font-semibold tabular-nums">{t.count}</p>
+                <p className="text-2xl font-semibold tabular-nums">
+                  {t.count.toLocaleString()}
+                </p>
                 {t.amount !== null && t.currency && (
                   <p className="text-sm text-muted-foreground tabular-nums">
                     {formatNativeAmount(t.amount, t.currency)}
@@ -438,13 +526,19 @@ function PendingActionsSection({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <Tabs
           value={category}
-          onValueChange={(v) => setCategory(v as "all" | Category)}
+          onValueChange={(v) => {
+            setCategory(v as "all" | Category)
+            setSelected(new Set())
+            setPage(0)
+          }}
         >
           <TabsList className="h-auto flex-wrap">
-            <TabsTrigger value="all">All categories ({counts.all})</TabsTrigger>
+            <TabsTrigger value="all">
+              All categories ({counts.all.toLocaleString()})
+            </TabsTrigger>
             {visibleCategories.map((c) => (
               <TabsTrigger key={c} value={c}>
-                {CATEGORIES[c]} ({counts[c] ?? 0})
+                {CATEGORIES[c]} ({(counts[c] ?? 0).toLocaleString()})
               </TabsTrigger>
             ))}
           </TabsList>
@@ -480,6 +574,38 @@ function PendingActionsSection({
         )}
       </div>
 
+      {allItems.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Input
+            type="search"
+            aria-label="Filter outbox items"
+            className="h-8 w-full max-w-sm"
+            value={search}
+            placeholder="Filter by customer, subscription, kind, PSP, or reason..."
+            onChange={(e) => {
+              setSearch(e.target.value)
+              setSelected(new Set())
+              setPage(0)
+            }}
+          />
+          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+            <label htmlFor={adminId("outbox-page-size")}>Per page</label>
+            <select
+              id={adminId("outbox-page-size")}
+              className="h-8 rounded-md border bg-background px-2 text-xs text-foreground"
+              value={pageSize}
+              onChange={(e) => {
+                setPageSize(Number(e.target.value) === 50 ? 50 : 25)
+                setPage(0)
+              }}
+            >
+              <option value={25}>25</option>
+              <option value={50}>50</option>
+            </select>
+          </div>
+        </div>
+      )}
+
       {feedback && (
         <p role="status" className="text-settled text-sm">
           {feedback}
@@ -501,45 +627,48 @@ function PendingActionsSection({
         </p>
       ) : !items.length ? (
         <p className="text-sm text-muted-foreground">
-          {category === "all"
-            ? "No outbound provider writes or held notices are queued."
-            : "No queued items in this category."}
+          {trimmedSearch
+            ? "No queued items match this filter."
+            : category === "all"
+              ? "No outbound provider writes or held notices are queued."
+              : "No queued items in this category."}
         </p>
       ) : (
-        <div className="overflow-x-auto rounded-md border">
-          <Table>
-            <TableHeader>
-              <TableRow className="hover:bg-transparent">
-                {canManage && (
-                  <TableHead className="w-8">
-                    <input
-                      type="checkbox"
-                      aria-label="Select all visible"
-                      checked={allVisibleSelected}
-                      disabled={visibleSelectable.length === 0}
-                      onChange={toggleAllVisible}
-                    />
-                  </TableHead>
-                )}
-                {[
-                  "When",
-                  "Kind",
-                  "Status",
-                  "Customer",
-                  "Subscription",
-                  ...(hasAnyAmount ? ["Amount"] : []),
-                  ...(hasAnyMethod ? ["Method"] : []),
-                  "PSP",
-                  "Reason",
-                ].map((h) => (
-                  <TableHead key={h} className="text-muted-foreground">
-                    {h}
-                  </TableHead>
-                ))}
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {items.map((it) => {
+        <>
+          <div className="overflow-x-auto rounded-md border">
+            <Table>
+              <TableHeader>
+                <TableRow className="hover:bg-transparent">
+                  {canManage && (
+                    <TableHead className="w-8">
+                      <input
+                        type="checkbox"
+                        aria-label="Select all visible"
+                        checked={allVisibleSelected}
+                        disabled={visibleSelectable.length === 0}
+                        onChange={toggleAllVisible}
+                      />
+                    </TableHead>
+                  )}
+                  {[
+                    "When",
+                    "Kind",
+                    "Status",
+                    "Customer",
+                    "Subscription",
+                    ...(hasAnyAmount ? ["Amount"] : []),
+                    ...(hasAnyMethod ? ["Method"] : []),
+                    "PSP",
+                    "Reason",
+                  ].map((h) => (
+                    <TableHead key={h} className="text-muted-foreground">
+                      {h}
+                    </TableHead>
+                  ))}
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {pagedItems.map((it) => {
                 const key = itemKey(it)
                 const selectable = it.can_approve || it.can_discard
                 return (
@@ -619,15 +748,52 @@ function PendingActionsSection({
                     <TableCell className="text-xs whitespace-nowrap">
                       {it.psp_id ? psp(it.psp_id) : (it.rail ?? "—")}
                     </TableCell>
-                    <TableCell className="min-w-44 text-xs [overflow-wrap:anywhere] whitespace-normal">
-                      {it.reason}
-                    </TableCell>
-                  </TableRow>
-                )
-              })}
-            </TableBody>
-          </Table>
-        </div>
+                      <TableCell
+                        className="min-w-44 text-xs [overflow-wrap:anywhere] whitespace-normal"
+                        title={it.reason ?? undefined}
+                      >
+                        {humanizeOutboxReason(it.reason)}
+                      </TableCell>
+                    </TableRow>
+                  )
+                })}
+              </TableBody>
+            </Table>
+          </div>
+          {items.length > pageSize && (
+            <div
+              className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground"
+              data-testid="outbox-pagination"
+            >
+              <span>
+                Showing {(pageStart + 1).toLocaleString()}–
+                {Math.min(pageStart + pageSize, items.length).toLocaleString()}{" "}
+                of {items.length.toLocaleString()}
+              </span>
+              <div className="flex items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={safePage === 0}
+                  onClick={() => setPage((p) => Math.max(0, p - 1))}
+                >
+                  Previous
+                </Button>
+                <span className="tabular-nums">
+                  Page {safePage + 1} of {pageCount}
+                </span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={safePage + 1 >= pageCount}
+                  onClick={() => setPage((p) => Math.min(pageCount - 1, p + 1))}
+                >
+                  Next
+                </Button>
+              </div>
+            </div>
+          )}
+        </>
       )}
 
       <Dialog

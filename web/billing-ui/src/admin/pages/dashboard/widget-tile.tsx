@@ -70,6 +70,7 @@ import { ProgramsView } from "./programs"
 import {
   DEFAULT_FORECAST_COMPARE,
   DEFAULT_FORECAST_HORIZON,
+  chartDropsPsp,
   chartQuery,
   oneSeries,
   collectedQuery,
@@ -163,36 +164,36 @@ function ProgramsTile({
     >
       <CardContent className="flex min-h-0 flex-1 flex-col gap-2">
         <div className="flex items-start justify-between gap-2">
-          <div className="flex min-w-0 items-start gap-1">
+          <div className="min-w-0">
             <span
               className="line-clamp-2 text-sm font-medium"
               title={widget.title}
             >
               {widget.title}
+              {empty ? null : (
+                <Popover>
+                  <PopoverTrigger
+                    openOnHover
+                    delay={150}
+                    aria-label={`About ${widget.title}`}
+                    className="ml-1 inline-flex size-4 shrink-0 items-center justify-center rounded-full align-text-bottom text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                    data-tile-info
+                  >
+                    <HugeiconsIcon
+                      icon={InformationCircleIcon}
+                      className="size-3.5"
+                    />
+                  </PopoverTrigger>
+                  <PopoverContent data-tile-info-content>
+                    <p>
+                      Each card PSP's ratio in each monitoring program for the
+                      month the range ends in, projected over the month against
+                      the program's levels.
+                    </p>
+                  </PopoverContent>
+                </Popover>
+              )}
             </span>
-            {empty ? null : (
-              <Popover>
-                <PopoverTrigger
-                  openOnHover
-                  delay={150}
-                  aria-label={`About ${widget.title}`}
-                  className="-m-1 flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                  data-tile-info
-                >
-                  <HugeiconsIcon
-                    icon={InformationCircleIcon}
-                    className="size-3.5"
-                  />
-                </PopoverTrigger>
-                <PopoverContent data-tile-info-content>
-                  <p>
-                    Each card PSP's ratio in each monitoring program for the
-                    month the range ends in, projected over the month against
-                    the program's levels.
-                  </p>
-                </PopoverContent>
-              </Popover>
-            )}
           </div>
           <Toolbar editable={editable} onEdit={onEdit} onDelete={onDelete} />
         </div>
@@ -359,19 +360,38 @@ function QueryTile({
       widget.query.filters.risk_reason.some(
         (r) => r === "card_expiring" || r === "delinquent"
       ))
+  const sparkDropsPsp = chartDropsPsp(
+    read,
+    chart && oneSeries(chart) ? chart : null,
+    registry
+  )
+  const bigDropsPsp = chartDropsPsp(read, chart, registry)
   const spark = useQuery({
     ...adminQueries.widgetMetrics(drawn(read, onPage), page),
-    enabled: !empty && ready && widget.viz === "kpi" && !atRiskHasStateOnly,
+    enabled:
+      !empty &&
+      ready &&
+      widget.viz === "kpi" &&
+      !atRiskHasStateOnly &&
+      !sparkDropsPsp,
   })
   const [expanded, setExpanded] = React.useState(false)
-  const apart = !!chart && !oneSeries(chart)
-  const bigQ = apart ? charted(query, onPage) : drawn(query, onPage)
+  const effectiveChart = bigDropsPsp ? null : chart
+  const apart = !!effectiveChart && !oneSeries(effectiveChart)
+  const needsSeparateBig = apart || sparkDropsPsp
+  const bigQ = apart
+    ? charted(query, onPage)
+    : effectiveChart && oneSeries(effectiveChart)
+      ? charted(query, onPage)
+      : sparkQuery(query, rate)
+  const bigRead = apart
+    ? charted(read, onPage)
+    : effectiveChart && oneSeries(effectiveChart)
+      ? charted(read, onPage)
+      : sparkQuery(read, rate)
   const big = useQuery({
-    ...adminQueries.widgetMetrics(
-      apart ? charted(read, onPage) : drawn(read, onPage),
-      page
-    ),
-    enabled: !empty && ready && apart && expanded,
+    ...adminQueries.widgetMetrics(bigRead, page),
+    enabled: !empty && ready && needsSeparateBig && expanded,
   })
   const isForecast = isForecastWidget(widget)
   const forecastCompare = view.forecastCompare ?? DEFAULT_FORECAST_COMPARE
@@ -621,7 +641,7 @@ function QueryTile({
     >
       <CardContent className="flex min-h-0 flex-1 flex-col gap-2">
         <div className="flex items-start justify-between gap-2">
-          <div className="flex min-w-0 items-start gap-1">
+          <div className="min-w-0">
             <span
               className={cn(
                 "line-clamp-2",
@@ -632,30 +652,31 @@ function QueryTile({
               title={title}
             >
               {shownTitle}
+              {pspIgnored ? (
+                <span
+                  data-psp-unfiltered="true"
+                  title="This metric covers all PSPs and cannot be filtered by provider."
+                  className="ml-1.5 inline-flex shrink-0 items-center rounded border px-1 py-0.25 align-middle text-[0.625rem] leading-tight font-normal tracking-normal text-muted-foreground normal-case"
+                >
+                  All PSPs
+                </span>
+              ) : null}
+              {empty ? null : (
+                <InfoButton
+                  inline
+                  widget={widget}
+                  data={data}
+                  view={view}
+                  products={products}
+                  collected={collectedQ !== null ? collected.data : undefined}
+                  registry={registry}
+                  currency={filteredCurrency(query)}
+                  psp={narrowable ? psp : undefined}
+                  extra={extraFigures}
+                  asOf={data ? staleAsOf(data) : null}
+                />
+              )}
             </span>
-            {pspIgnored ? (
-              <span
-                data-psp-unfiltered="true"
-                title="This metric covers all PSPs and cannot be filtered by provider."
-                className="mt-0.5 shrink-0 rounded border px-1 py-0.25 text-[0.625rem] leading-tight font-normal text-muted-foreground"
-              >
-                All PSPs
-              </span>
-            ) : null}
-            {empty ? null : (
-              <InfoButton
-                widget={widget}
-                data={data}
-                view={view}
-                products={products}
-                collected={collectedQ !== null ? collected.data : undefined}
-                registry={registry}
-                currency={filteredCurrency(query)}
-                psp={narrowable ? psp : undefined}
-                extra={extraFigures}
-                asOf={data ? staleAsOf(data) : null}
-              />
-            )}
           </div>
           <div className="flex shrink-0 items-center gap-1">
             {toggleSpec && !empty ? (
@@ -710,7 +731,9 @@ function QueryTile({
               error={error}
               widget={widget}
               data={data ?? null}
-              spark={atRiskHasStateOnly ? undefined : spark.data}
+              spark={
+                atRiskHasStateOnly || sparkDropsPsp ? undefined : spark.data
+              }
               collected={collectedQ !== null ? collected.data : undefined}
               sizes={sizesQ ? { result: sizes.data } : undefined}
               compareWhen={compareWhen}
@@ -742,10 +765,10 @@ function QueryTile({
       </CardContent>
       {expanded && data ? (
         <ExpandedTile
-          widget={widget}
+          widget={bigDropsPsp ? { ...widget, chart: undefined } : widget}
           data={data}
-          spark={apart ? big.data : spark.data}
-          sparkError={apart ? big.error : spark.error}
+          spark={needsSeparateBig ? big.data : spark.data}
+          sparkError={needsSeparateBig ? big.error : spark.error}
           sparkQuery={bigQ}
           query={query}
           words={words}
@@ -865,6 +888,7 @@ function InfoButton({
   psp,
   extra = [],
   asOf,
+  inline = false,
 }: {
   widget: Widget
   data?: MetricsResult
@@ -878,6 +902,7 @@ function InfoButton({
   // causes).
   extra?: TileInfo["figures"]
   asOf: string | null
+  inline?: boolean
 }) {
   const info = tileInfo(widget, data, registry, {
     currency,
@@ -896,7 +921,11 @@ function InfoButton({
         openOnHover
         delay={150}
         aria-label={`About ${widget.title}`}
-        className="-m-1 flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        className={
+          inline
+            ? "ml-1 inline-flex size-4 shrink-0 items-center justify-center rounded-full align-text-bottom text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            : "-m-1 flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        }
         data-tile-info
       >
         <HugeiconsIcon icon={InformationCircleIcon} className="size-3.5" />
@@ -1091,7 +1120,7 @@ function TileBody({
     <div className="flex h-full flex-col gap-1">
       <div className="min-h-0 flex-1">{view}</div>
       <span
-        className="flex items-center gap-1.5 text-xs text-muted-foreground"
+        className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground"
         data-as-of={asOf}
       >
         {isSeries ? (

@@ -19,6 +19,8 @@ import {
   TableRow,
 } from "#orba/components/ui/table"
 import type { PSPRoutingSkip } from "#orba/lib/api/types"
+import { useMerchantConfig } from "#orba/lib/capabilities"
+import { railLabel } from "#orba/lib/format"
 import type { Price } from "#orck/wire"
 
 // A price is ours (OpenRails bills it, by card through the merchant's card
@@ -59,23 +61,23 @@ const SKIP_LABELS: Record<PSPRoutingSkip, string> = {
 // The engine names each outcome for its own logs. These are the same outcomes
 // as a sentence you can act on.
 const SKIP_HEADLINES: Record<PSPRoutingSkip, string> = {
-  unknown_selector: "unknown provider",
-  ambiguous_selector: "more than one match",
-  not_armed: "not set up",
-  credentials_missing: "credentials missing",
-  link_missing: "nothing to sell on",
-  not_sold_via: "not sold this way",
-  not_taking_new_payments: "not taking new payments",
-  provider_price: "provider's price",
-  mode_unsupported: "cannot take this payment",
-  currency_unsupported: "currency not supported",
-  posture_disarmed: "credentials failed check",
-  service_unavailable: "connection not running",
-  resolve_failed: "could not be worked out",
+  unknown_selector: "Unknown provider",
+  ambiguous_selector: "More than one match",
+  not_armed: "Not set up",
+  credentials_missing: "Credentials missing",
+  link_missing: "Nothing to sell on",
+  not_sold_via: "Not sold this way",
+  not_taking_new_payments: "Not taking new payments",
+  provider_price: "Provider's price",
+  mode_unsupported: "Cannot take this payment",
+  currency_unsupported: "Currency not supported",
+  posture_disarmed: "Credentials failed check",
+  service_unavailable: "Connection not running",
+  resolve_failed: "Could not be worked out",
 }
 
 function skipHeadline(skip?: string | null): string {
-  if (!skip) return "ready"
+  if (!skip) return "Ready"
   return SKIP_HEADLINES[skip as PSPRoutingSkip] ?? skip
 }
 
@@ -125,6 +127,14 @@ function providerIDs(ids?: Record<string, string> | null) {
     })
 }
 
+function formatRailList(rails: readonly string[]): string {
+  const unique = [...new Set(rails.filter(Boolean).map((r) => railLabel(r)))]
+  if (unique.length === 0) return ""
+  if (unique.length === 1) return unique[0]
+  if (unique.length === 2) return `${unique[0]} and ${unique[1]}`
+  return `${unique.slice(0, -1).join(", ")}, and ${unique[unique.length - 1]}`
+}
+
 // PriceOwnerCard shows who runs the price's billing: OpenRails, through the
 // methods it sells by, or the provider that owns it, whose terms Verify reads
 // again.
@@ -139,16 +149,27 @@ export function PriceOwnerCard({
   verified: boolean
   onVerify: () => void
 }) {
+  const { adminQueries } = useAdminServices()
+  const configReadable = useMerchantConfig()
   const provider = price.provider
-  if (!provider)
+  const pspsQuery = useQuery({
+    ...adminQueries.psps(),
+    enabled: !provider && configReadable,
+  })
+
+  if (!provider) {
+    const activeRails = (pspsQuery.data?.data ?? [])
+      .filter((p) => !p.archived)
+      .map((p) => p.rail)
+    const railSummary = formatRailList(activeRails)
     return (
       <Card>
         <CardHeader>
           <CardTitle className="text-sm">Sold by OpenRails</CardTitle>
           <CardDescription>
-            OpenRails bills this price through the PSPs that take new payments,
-            and on Solana. Provider catalogs are not synchronized. Hosted
-            one-time Stripe payments use inline checkout objects.
+            {railSummary
+              ? `OpenRails bills this price directly through your configured ${railSummary} providers.`
+              : "OpenRails bills this price directly through your configured payment providers."}
           </CardDescription>
         </CardHeader>
         <CardContent className="grid gap-1 text-sm">
@@ -156,20 +177,20 @@ export function PriceOwnerCard({
             Sold via:{" "}
             {price.fixed?.sell_via?.length
               ? price.fixed?.sell_via.join(", ")
-              : "every method you have"}
+              : "Every method you have"}
           </p>
         </CardContent>
       </Card>
     )
+  }
   return (
     <Card>
       <CardHeader className="flex flex-row items-start justify-between gap-2">
         <div className="grid gap-1">
           <CardTitle className="text-sm">Owned by its provider</CardTitle>
           <CardDescription>
-            The provider owns and runs this price; OpenRails read its terms and
-            never writes it. Verify asks the provider what it holds now, and
-            changes nothing.
+            Owned and billed by {provider.psp} ({railLabel(provider.rail)}).
+            OpenRails reads its terms without editing the provider catalog.
           </CardDescription>
         </div>
         <Button
@@ -200,13 +221,15 @@ export function PriceOwnerCard({
               <TableCell className="font-mono text-xs">
                 {provider.psp}
               </TableCell>
-              <TableCell className="text-xs">{provider.rail}</TableCell>
+              <TableCell className="text-xs">
+                {railLabel(provider.rail)}
+              </TableCell>
               <TableCell>
                 <Badge
                   variant="secondary"
                   className={syncStatusClass(provider.sync_status)}
                 >
-                  {verified ? provider.sync_status : "unknown"}
+                  {verified ? provider.sync_status : "Unknown"}
                 </Badge>
                 {provider.drift?.map((d) => (
                   <p
@@ -239,6 +262,7 @@ export function PriceOwnerCard({
 // why?" with the routing preview, so the console and purchase never disagree.
 export function PSPReadinessCard({ price }: { price: Price }) {
   const { adminQueries } = useAdminServices()
+  const configReadable = useMerchantConfig()
 
   const {
     data: decision,
@@ -248,6 +272,11 @@ export function PSPReadinessCard({ price }: { price: Price }) {
     ...adminQueries.pspRouting(price.id),
     enabled: !price.archived,
   })
+  const controlsQuery = useQuery({
+    ...adminQueries.merchantControls(),
+    enabled: !price.archived && configReadable,
+  })
+  const providerWritesReadOnly = controlsQuery.data?.writes === "readonly"
 
   if (price.archived) {
     return (
@@ -271,9 +300,8 @@ export function PSPReadinessCard({ price }: { price: Price }) {
         <div className="grid gap-1">
           <CardTitle className="text-sm">Can this be bought?</CardTitle>
           <CardDescription>
-            Which provider would take the money if someone bought this right
-            now, and why the others were passed over. This asks the same
-            question a real purchase asks, without starting one.
+            Shows which provider would process a purchase right now without
+            starting a charge.
           </CardDescription>
         </div>
         <Button
@@ -286,6 +314,17 @@ export function PSPReadinessCard({ price }: { price: Price }) {
         </Button>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
+        {providerWritesReadOnly && (
+          <p
+            role="status"
+            data-testid="price-readiness-readonly"
+            className="rounded-md bg-muted/50 px-3 py-2 text-xs text-muted-foreground"
+          >
+            Provider writes are currently read-only. Routing below shows which
+            provider would handle this price once writes are enabled, while live
+            checkout calls remain blocked.
+          </p>
+        )}
         {!decision ? (
           <p className="text-sm text-muted-foreground">
             {busy ? "Checking…" : "This check could not be run."}
@@ -297,7 +336,7 @@ export function PSPReadinessCard({ price }: { price: Price }) {
                 <>
                   Money for this price would go to{" "}
                   <span className="font-medium">{decision.psp}</span>
-                  {decision.rail && <> on {decision.rail}</>}.
+                  {decision.rail && <> on {railLabel(decision.rail)}</>}.
                 </>
               ) : (
                 <span className="text-held">
@@ -339,12 +378,12 @@ export function PSPReadinessCard({ price }: { price: Price }) {
                               variant="secondary"
                               className={`ml-2 ${OK_BADGE}`}
                             >
-                              selected
+                              Selected
                             </Badge>
                           )}
                         </TableCell>
                         <TableCell className="text-xs">
-                          {c.rail || "—"}
+                          {railLabel(c.rail)}
                         </TableCell>
                         <TableCell>
                           <Badge

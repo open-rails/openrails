@@ -253,4 +253,117 @@ describe("Payment Health model fixes", () => {
       true
     )
   })
+
+  it("clamps near-zero pp deltas, gates processing error border, and provides AVS/CVV/gateway/KPI labels (#1742)", () => {
+    const procTile = healthModel.TILES.find(
+      (t) => t.id === "processing-error-rate"
+    )
+    const refusalTile = healthModel.TILES.find(
+      (t) => t.id === "merchant-refusal-rate"
+    )
+    assert.ok(procTile?.info)
+    assert.ok(refusalTile?.info)
+    assert.ok(
+      healthModel.TILES.find((t) => t.id === "first-try-rebill")?.info?.includes(
+        "Renewals paid"
+      )
+    )
+    assert.ok(
+      healthModel.TILES.find((t) => t.id === "rebill-rate")?.info?.includes(
+        "First-try rebill approval"
+      )
+    )
+
+    // Near-zero ratio deltas clamp to "No change vs previous period" and worse=false.
+    const nearZeroDown = {
+      value: 0.0005,
+      unit: "ratio",
+      change: -0.0001,
+      worse: false,
+    }
+    assert.equal(healthModel.isSignificantChange(nearZeroDown), false)
+    assert.equal(
+      healthModel.formatChange(nearZeroDown),
+      "No change vs previous period"
+    )
+    assert.equal(healthModel.formatChange(nearZeroDown).includes("-0.0"), false)
+
+    const nearZeroUp = {
+      value: 0.0005,
+      unit: "ratio",
+      change: 0.0002,
+      worse: false,
+    }
+    assert.equal(healthModel.isSignificantChange(nearZeroUp), false)
+    assert.equal(
+      healthModel.formatChange(nearZeroUp),
+      "No change vs previous period"
+    )
+    assert.equal(healthModel.formatChange(nearZeroUp).includes("+0.0"), false)
+
+    const tileValTinyRise = healthModel.tileValue(
+      {
+        range: { from: "2026-11-12T00:00:00Z", to: "2026-12-12T00:00:00Z" },
+        columns: [
+          { name: "processing_error_rate", kind: "measure", unit: "ratio" },
+        ],
+        rows: [[0.0005]],
+        compare_rows: [[0.0003]],
+      },
+      procTile
+    )
+    assert.equal(tileValTinyRise.worse, false)
+    assert.equal(
+      healthModel.formatChange(tileValTinyRise),
+      "No change vs previous period"
+    )
+
+    // Significant ratio delta still formats cleanly with pp.
+    const sigRise = { value: 0.025, unit: "ratio", change: 0.012, worse: true }
+    assert.equal(healthModel.isSignificantChange(sigRise), true)
+    assert.equal(
+      healthModel.formatChange(sigRise),
+      "+1.2 pp vs previous period"
+    )
+
+    // Processing error alert tone: neutral at 0.05%, warn at 0.5%, error at >= 1%.
+    assert.equal(healthModel.tileAlertTone(procTile, 0.0005), null)
+    assert.equal(healthModel.tileAlertTone(procTile, 0.005), "warn")
+    assert.equal(healthModel.tileAlertTone(procTile, 0.012), "error")
+    assert.equal(healthModel.tileAlertTone(refusalTile, 0.004), null)
+    assert.equal(healthModel.tileAlertTone(refusalTile, 0.015), "warn")
+
+    // AVS & CVV human meanings.
+    assert.equal(
+      healthModel.checkCodeMeaning("avs_result", "Z"),
+      "ZIP matches (address no match)"
+    )
+    assert.equal(
+      healthModel.checkCodeMeaning("avs_result", "Y"),
+      "Address + ZIP match"
+    )
+    assert.equal(
+      healthModel.checkCodeMeaning("avs_result", "N"),
+      "Neither address nor ZIP matches"
+    )
+    assert.equal(healthModel.checkCodeMeaning("cvv_result", "M"), "Match")
+    assert.equal(healthModel.checkCodeMeaning("cvv_result", "N"), "No match")
+    assert.equal(
+      healthModel.checkCodeMeaning("cvv_result", "P"),
+      "Not processed"
+    )
+
+    // Gateway response code descriptions distinguish rows sharing a normalized reason.
+    assert.equal(
+      healthModel.gatewayCodeLabel("225"),
+      "Invalid card security code"
+    )
+    assert.equal(healthModel.gatewayCodeLabel("201"), "Do not honor")
+    assert.equal(
+      healthModel.gatewayCodeLabel("222"),
+      "No card number on file with issuer"
+    )
+    assert.equal(healthModel.gatewayCodeLabel("202"), "Insufficient funds")
+    assert.equal(healthModel.gatewayCodeLabel("440"), "Processor format error")
+  })
 })

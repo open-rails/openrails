@@ -367,7 +367,7 @@ export function MeterDetailPage() {
             <h1 className="truncate text-xl font-semibold tracking-tight">
               {meter.key}
             </h1>
-            {!writesAllowed && <Badge variant="secondary">read-only</Badge>}
+            {!writesAllowed && <Badge variant="secondary">Read-only</Badge>}
           </div>
           <p className="mt-1 text-sm text-muted-foreground">
             {meter.event_type} · {meter.aggregation}
@@ -397,12 +397,42 @@ export function MeterDetailPage() {
         <div>
           <h2 className="text-base font-semibold">Event contract</h2>
           <p className="mt-1 max-w-3xl text-sm text-pretty text-muted-foreground">
-            Creating this meter does not send events. The host application must
-            report idempotent usage to{" "}
-            <code className="text-foreground">/usage/sync</code> with this
-            shape.
+            Creating this meter does not send events. Your application reports
+            idempotent usage events to{" "}
+            <code className="text-foreground">POST /v1/usage/events</code> (or
+            via gate <code className="text-foreground">/v1/usage/sync</code>):
           </p>
         </div>
+        <pre
+          data-testid="meter-event-example"
+          className="overflow-x-auto rounded-md border bg-muted/30 p-3 font-mono text-xs leading-relaxed"
+        >
+          {JSON.stringify(
+            {
+              events: [
+                {
+                  id: "evt_01J...",
+                  source: "app",
+                  customer_id: "cus_...",
+                  event_type: meter.event_type,
+                  properties: {
+                    ...(meter.aggregation === "sum" && meter.value_property
+                      ? { [meter.value_property]: 1 }
+                      : {}),
+                    ...Object.fromEntries(
+                      Object.values(meter.dimensions ?? {}).map((prop) => [
+                        prop,
+                        "value",
+                      ])
+                    ),
+                  },
+                },
+              ],
+            },
+            null,
+            2
+          )}
+        </pre>
         <dl className="grid gap-x-8 gap-y-4 border-y py-4 sm:grid-cols-2 lg:grid-cols-4">
           <ContractFact label="Event type" value={meter.event_type} />
           <ContractFact
@@ -487,9 +517,11 @@ function DefaultRateSection({
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h2 className="text-base font-semibold">Metered price</h2>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Used for every customer.
-          </p>
+          {card && (
+            <p className="mt-1 text-sm text-muted-foreground">
+              Used for every customer.
+            </p>
+          )}
         </div>
         {card && writesAllowed && (
           <Button

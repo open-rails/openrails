@@ -163,20 +163,25 @@ function ChangeSubscriptionForm({
   const responseMessage = change.data?.message
   const responseURL = change.data?.next_action?.url ?? undefined
 
+  const triggerDisabled = Boolean(blockReason) && !change.variables
+
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogTrigger
-        render={
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={Boolean(blockReason) && !change.variables}
-            title={blockReason}
-          >
+      {triggerDisabled ? (
+        <span title={blockReason} className="inline-flex">
+          <Button variant="outline" size="sm" disabled>
             Change subscription
           </Button>
-        }
-      />
+        </span>
+      ) : (
+        <DialogTrigger
+          render={
+            <Button variant="outline" size="sm">
+              Change subscription
+            </Button>
+          }
+        />
+      )}
       <DialogContent className={DIALOG_WIDE}>
         <DialogHeader>
           <DialogTitle>Change subscription</DialogTitle>

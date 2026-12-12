@@ -51,6 +51,7 @@ import {
   resolveActiveScope,
   type ConsoleScope,
 } from "./lib/scope"
+import { KeyIcon, ShieldKeyIcon, UserGroupIcon } from "./lib/icons"
 import {
   ConsoleFrame,
   ConsoleLoading,
@@ -330,13 +331,25 @@ function Workspace({
     items: hasAccess
       ? [
           access.members.read || access.invite
-            ? { title: "People", href: "/admin/access/members" }
+            ? {
+                title: "People",
+                href: "/admin/access/members",
+                icon: UserGroupIcon,
+              }
             : null,
           access.credentials.read
-            ? { title: "API keys", href: "/admin/access/keys" }
+            ? {
+                title: "API keys",
+                href: "/admin/access/keys",
+                icon: KeyIcon,
+              }
             : null,
           access.credentials.read
-            ? { title: "Signing keys", href: "/admin/access/applications" }
+            ? {
+                title: "Signing keys",
+                href: "/admin/access/applications",
+                icon: ShieldKeyIcon,
+              }
             : null,
         ].filter((item) => item !== null)
       : [],

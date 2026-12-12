@@ -113,6 +113,8 @@ func TestSubscriptionProberNotFoundVsWrongAccount(t *testing.T) {
 			require.Nil(t, snap)
 			require.ErrorIs(t, err, ccbillint.ErrSubscriptionWrongAccount)
 			require.ErrorIs(t, err, ccbillint.ErrStatusUnanswered)
+			require.ErrorIs(t, err, reconcile.ErrWrongProviderAccount)
+			require.True(t, reconcile.IsWrongAccount(err))
 			require.NotErrorIs(t, err, ccbillint.ErrSubscriptionNotFound)
 		})
 	}
@@ -135,6 +137,7 @@ func TestSubscriptionProberNotFoundVsWrongAccount(t *testing.T) {
 			require.Nil(t, snap)
 			require.ErrorIs(t, err, tc.want)
 			require.NotErrorIs(t, err, ccbillint.ErrSubscriptionNotFound)
+			require.False(t, reconcile.IsWrongAccount(err))
 		}
 	})
 }

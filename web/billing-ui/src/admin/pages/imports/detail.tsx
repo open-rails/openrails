@@ -40,6 +40,7 @@ import {
   ProgressText,
   RECORD_STATES,
   Superseded,
+  importDisplayStatus,
   importTitle,
   isBookImport,
   recordStates,
@@ -48,6 +49,10 @@ import {
   usePSPs,
   useSuccessor,
 } from "./shared"
+
+function titleCaseLabel(label: string): string {
+  return label ? label.charAt(0).toUpperCase() + label.slice(1) : label
+}
 
 export function ImportDetailPage() {
   return useMerchantConfig() ? <ImportDetail /> : null
@@ -68,8 +73,22 @@ function ImportDetail() {
   if (!imp) return <p role="status">Loading…</p>
   const psp = psps.byId.get(imp.psp)
   const book = isBookImport(imp)
-  const kinds = importKinds(imp)
+  const allKinds = importKinds(imp)
+  const nonZeroKinds = allKinds.filter((kind) =>
+    recordStates.some((state) => recordCount(imp, state, kind) > 0)
+  )
+  const visibleKinds = nonZeroKinds.length > 0 ? nonZeroKinds : allKinds
+  const nonZeroStates = recordStates.filter((state) =>
+    visibleKinds.some((kind) => recordCount(imp, state, kind) > 0)
+  )
+  const visibleStates = nonZeroStates.length > 0 ? nonZeroStates : recordStates
+  const displayStatus = importDisplayStatus(imp)
   const reviewStatus = defaultRecordsStatus(imp)
+  const showProgressBlock =
+    imp.status === "failed" ||
+    (displayStatus !== "applied" &&
+      displayStatus !== "landed" &&
+      displayStatus !== "catching_up")
   return (
     <div className="flex flex-col gap-5">
       <Link to="/ops/connections" className="text-sm underline">
@@ -79,7 +98,7 @@ function ImportDetail() {
         <div className="flex flex-col gap-1">
           <h1 className="flex items-center gap-2 text-xl font-semibold">
             {importTitle(psps.byId, imp)}
-            <StatusBadge status={imp.status} />
+            <StatusBadge status={displayStatus} />
           </h1>
           <p className="text-sm text-muted-foreground">
             {"Started "}
@@ -97,7 +116,7 @@ function ImportDetail() {
         )}
       </div>
       {newer && <Superseded by={newer} />}
-      <Progress imp={imp} />
+      {showProgressBlock && <Progress imp={imp} />}
       <Card>
         <CardHeader>
           <CardTitle className="text-base">Records</CardTitle>
@@ -106,25 +125,25 @@ function ImportDetail() {
           <Table>
             <TableHeader>
               <TableRow className="hover:bg-transparent">
-                <TableHead />
-                {recordStates.map((s) => (
+                <TableHead className="text-muted-foreground">Type</TableHead>
+                {visibleStates.map((s) => (
                   <TableHead
                     key={s}
                     className="text-muted-foreground"
                     title={RECORD_STATES[s][1]}
                   >
-                    {RECORD_STATES[s][0]}
+                    {titleCaseLabel(RECORD_STATES[s][0])}
                   </TableHead>
                 ))}
               </TableRow>
             </TableHeader>
             <TableBody>
-              {kinds.map((kind) => (
+              {visibleKinds.map((kind) => (
                 <TableRow key={kind} data-kind={kind}>
                   <TableCell className="font-medium">
-                    {recordKindLabel(kind)}
+                    {titleCaseLabel(recordKindLabel(kind))}
                   </TableCell>
-                  {recordStates.map((state) => {
+                  {visibleStates.map((state) => {
                     const n = recordCount(imp, state, kind)
                     return (
                       <TableCell

@@ -360,7 +360,7 @@ export function GrantProductAccessDialog({
       <DialogTrigger
         render={
           <Button variant="outline" size="sm">
-            <HugeiconsIcon icon={Add01Icon} className="size-4" /> Product access
+            <HugeiconsIcon icon={Add01Icon} className="size-4" /> Grant access
           </Button>
         }
       />

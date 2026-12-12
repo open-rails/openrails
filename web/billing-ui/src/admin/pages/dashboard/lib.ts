@@ -242,6 +242,38 @@ export const DIM_VALUES: Record<string, DimValue[]> = {
       tip: "One-time purchases or card verifications without a subscription.",
     },
   ],
+  movement: [
+    {
+      value: "new",
+      label: "New",
+      tip: "MRR from customers starting their first subscription.",
+    },
+    {
+      value: "expansion",
+      label: "Expansion",
+      tip: "MRR added by existing customers upgrading or adding subscriptions.",
+    },
+    {
+      value: "reactivation",
+      label: "Reactivation",
+      tip: "MRR from returning customers who started a subscription after a gap.",
+    },
+    {
+      value: "contraction",
+      label: "Contraction",
+      tip: "MRR lost from downgrades or reduced subscriptions while still paying.",
+    },
+    {
+      value: "churn",
+      label: "Churn",
+      tip: "MRR lost from customers whose subscriptions ended.",
+    },
+    {
+      value: "correction",
+      label: "Correction",
+      tip: "MRR adjustment from a reconciliation or import correction.",
+    },
+  ],
 }
 
 // dimValue is a dimension value's own words, when it has them.
@@ -640,11 +672,42 @@ const IDENTIFIER_DIMS = new Set([
   "cohort",
 ])
 
+const CARD_BRAND_LABELS: Record<string, string> = {
+  visa: "Visa",
+  mastercard: "Mastercard",
+  amex: "Amex",
+  american_express: "Amex",
+  discover: "Discover",
+  diners: "Diners Club",
+  diners_club: "Diners Club",
+  jcb: "JCB",
+  unionpay: "UnionPay",
+  maestro: "Maestro",
+  elo: "Elo",
+  mir: "Mir",
+  rupay: "RuPay",
+  cartes_bancaires: "Cartes Bancaires",
+  unknown: "Unknown",
+}
+
+export function formatCardBrand(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return ""
+  const lower = trimmed.toLowerCase()
+  if (CARD_BRAND_LABELS[lower]) return CARD_BRAND_LABELS[lower]
+  return lower
+    .split(/[_-\s]+/)
+    .filter(Boolean)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(" ")
+}
+
 export function dimValueLabel(dim: string, value: MetricsCell): string {
   const text = String(value ?? "")
   const own = dimValue(dim, value)
   if (own) return own.label
   if (PLAN_DIMS.has(dim)) return formatPlanLabel(text)
+  if (dim === "card_brand") return formatCardBrand(text)
   return IDENTIFIER_DIMS.has(dim) ? text : text.replaceAll("_", " ")
 }
 
@@ -669,7 +732,13 @@ export function undatedPSPs(result: MetricsResult, pspId?: string): string[] {
 
 export type PartialBoundKind = "lower_bound" | "partial"
 
+// NON_PSP_MEASURES read from provider-independent tables across all PSPs
+// (product_access, subscriptions, usage/incidents, checkouts) and therefore do
+// not exclude undated PSPs like CCBill.
 const NON_PSP_MEASURES = new Set([
+  "members",
+  "net_new_members",
+  "cancellations",
   "usage_units",
   "usage_charged",
   "active_customers",
@@ -680,13 +749,8 @@ const NON_PSP_MEASURES = new Set([
   "webhook_drift_events",
   "scheduled_mrr",
   "scheduled_revenue",
-  "renewals_due",
   "scheduled_renewal_loss",
-  "expected_renewal_revenue",
-  "expected_renewals",
   "expected_renewal_loss",
-  "expected_new_sales",
-  "expected_new_sales_count",
   "expected_new_sales_daily_rate",
   "expected_new_sales_trend",
   "unconfirmed_mrr",
@@ -773,7 +837,11 @@ export function partialBoundNote(
 
 // PROJECTED_MEASURES keep server-projected values past known_through (shading
 // the trailing window grey) rather than nulling trailing buckets.
-const PROJECTED_MEASURES = new Set(["members", "net_new_members"])
+export const PROJECTED_MEASURES = new Set(["members", "net_new_members"])
+
+export function isProjectedMeasure(measure: string): boolean {
+  return PROJECTED_MEASURES.has(measure)
+}
 
 // pivotTimeSeries turns tabular rows into recharts rows keyed by bucket, one
 // series per measure × dimension-value combination. Server-zero-filled

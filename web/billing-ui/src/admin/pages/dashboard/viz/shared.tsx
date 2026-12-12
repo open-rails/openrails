@@ -500,10 +500,10 @@ export function Headline({
   tone?: string
 }) {
   return (
-    <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+    <div className="flex shrink-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
       <span
         className={cn(
-          "text-2xl font-semibold tabular-nums @min-[12rem]/tile:text-3xl",
+          "text-2xl leading-tight font-semibold tabular-nums @min-[12rem]/tile:text-3xl",
           tone
         )}
         data-headline

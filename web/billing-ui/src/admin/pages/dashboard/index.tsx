@@ -194,11 +194,12 @@ function balancedColumns(count: number, width: number, min: number) {
   const fit = Math.max(1, Math.floor((width + MARGIN) / (min + MARGIN)))
   return Math.ceil(count / Math.ceil(count / fit))
 }
-// A reflowed widget's height: a kpi or forecast has room for its figure and change.
+// A reflowed widget's height: a kpi or forecast has room for its figure,
+// partial-bound note, delta, and sparkline without vertical clipping.
 function reflowHeight(widget: Widget, collapsed = false): string {
   if (collapsed) return "h-14"
   if (widget.viz === "heading") return "h-9"
-  if (widget.viz === "kpi" || widget.viz === "forecast") return "h-[164px]"
+  if (widget.viz === "kpi" || widget.viz === "forecast") return "min-h-[184px]"
   if (widget.viz === "cohort") return "h-auto min-h-[340px]"
   return widget.viz === "stat" ? "h-[124px]" : "h-64"
 }

@@ -124,15 +124,21 @@ func (s *Service) finalizeFreshness(ctx context.Context, plan *Plan, k *known, r
 // figures is the plan's result, from the cache when it may answer: a copy
 // the caller may change.
 func (s *Service) figures(ctx context.Context, plan *Plan) (*Result, error) {
+	return s.figuresWith(ctx, plan, false, s.catchUpMRR)
+}
+
+func (s *Service) figuresWith(ctx context.Context, plan *Plan, batch bool, catchUp func(context.Context, uuid.UUID, time.Time) bool) (*Result, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if s.cacheable(plan, mid.UUID()) {
-		res, err := s.cache.do(ctx, cacheKey(s.db.DataPool().Schema(), mid.UUID(), plan), func(ctx context.Context) (*Result, error) { return s.execute(ctx, plan) })
+	if ttl := s.cacheTTL(plan, mid.UUID(), batch); ttl > 0 {
+		res, err := s.cache.doTTL(ctx, cacheKey(s.db.DataPool().Schema(), mid.UUID(), plan), ttl, func(ctx context.Context) (*Result, error) {
+			return s.executeWithCatchUp(ctx, plan, catchUp)
+		})
 		return clone(res), err
 	}
-	return s.execute(ctx, plan)
+	return s.executeWithCatchUp(ctx, plan, catchUp)
 }
 
 // clone is a copy of res whose rows the caller may change: a computation
@@ -175,12 +181,18 @@ func (s *Service) ExecuteCTE(ctx context.Context, plan *Plan) (*Result, error) {
 }
 
 func (s *Service) figuresCTE(ctx context.Context, plan *Plan) (*Result, error) {
+	return s.figuresCTEWith(ctx, plan, false)
+}
+
+func (s *Service) figuresCTEWith(ctx context.Context, plan *Plan, batch bool) (*Result, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if s.cacheable(plan, mid.UUID()) {
-		res, err := s.cache.do(ctx, cacheKey(s.db.DataPool().Schema(), mid.UUID(), plan), func(ctx context.Context) (*Result, error) { return s.executeCTE(ctx, plan) })
+	if ttl := s.cacheTTL(plan, mid.UUID(), batch); ttl > 0 {
+		res, err := s.cache.doTTL(ctx, cacheKey(s.db.DataPool().Schema(), mid.UUID(), plan), ttl, func(ctx context.Context) (*Result, error) {
+			return s.executeCTE(ctx, plan)
+		})
 		return clone(res), err
 	}
 	return s.executeCTE(ctx, plan)
@@ -204,13 +216,20 @@ func (s *Service) catchUpMRR(ctx context.Context, merchantID uuid.UUID, asOf tim
 }
 
 func (s *Service) execute(ctx context.Context, plan *Plan) (*Result, error) {
+	return s.executeWithCatchUp(ctx, plan, s.catchUpMRR)
+}
+
+func (s *Service) executeWithCatchUp(ctx context.Context, plan *Plan, catchUp func(context.Context, uuid.UUID, time.Time) bool) (*Result, error) {
+	if catchUp == nil {
+		catchUp = s.catchUpMRR
+	}
 	if !usesEventStore(plan) && needsMRRLog(plan) {
 		mid, err := merchant.Require(ctx)
 		if err != nil {
 			return nil, err
 		}
 		useTemps := !s.db.HasReadPool() && mrrLogExecutions(plan) >= 2
-		catchUpReady := canUseProjection(plan) && s.catchUpMRR(ctx, mid.UUID(), plan.AsOf)
+		catchUpReady := canUseProjection(plan) && catchUp(ctx, mid.UUID(), plan.AsOf)
 		if catchUpReady || useTemps {
 			var del delinquentSet
 			hasDel := false

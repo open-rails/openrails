@@ -265,6 +265,11 @@ export function TableViz({
             {result.columns.map((c) => (
               <TableHead
                 key={c.name}
+                title={
+                  c.name === "issuer_discretion_decline_rate"
+                    ? "Issuer + Fraud declines as a share of issuer-answered charges."
+                    : undefined
+                }
                 className={cn(
                   "text-xs whitespace-nowrap",
                   c.kind === "measure" && "text-right"
@@ -297,7 +302,8 @@ export function TableViz({
                 else if (
                   (c.name === "plan" ||
                     c.name === "from_plan" ||
-                    c.name === "to_plan") &&
+                    c.name === "to_plan" ||
+                    c.name === "card_brand") &&
                   cell
                 )
                   rendered = dimLabel(c.name, cell)

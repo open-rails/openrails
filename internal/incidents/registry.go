@@ -138,9 +138,14 @@ const (
 	// ActionChargeFromNow passes over an elapsed engine renewal's periods
 	// unbilled and collects the renewal from now through the normal path.
 	ActionChargeFromNow Action = "charge_from_now"
-	// ActionEndSubscription ends a subscription whose engine renewal elapsed
-	// as a merchant cancel, its access now.
+	// ActionEndSubscription ends a subscription locally: as a merchant cancel
+	// when its engine renewal elapsed (renewal.stalled), or as provider_ended
+	// when its provider reports it is not on this account (drift.wrong_account).
 	ActionEndSubscription Action = "end_subscription"
+	// ActionSoftDeleteSubscription soft-deletes a zero-payment subscription
+	// (deleted_at = now) and revokes its stale access; refused when the
+	// subscription has recorded payments.
+	ActionSoftDeleteSubscription Action = "soft_delete_subscription"
 	// ActionReleaseHeld makes the system operations a hold holds (those
 	// named, else all) the approver's requests: what holds only the system's
 	// work then lets them run.
@@ -185,6 +190,7 @@ var actionSpecs = map[Action]ActionSpec{
 	ActionCancelOperation:        {billing.MerchantPendingActionsManage, billing.RootPendingActionsManage, OnItems},
 	ActionChargeFromNow:          {billing.MerchantCustomerManage, billing.RootCustomerManage, OnItems},
 	ActionEndSubscription:        {billing.MerchantCustomerManage, billing.RootCustomerManage, OnItems},
+	ActionSoftDeleteSubscription: {billing.MerchantCustomerManage, billing.RootCustomerManage, OnItems},
 	ActionReleaseHeld:            {billing.MerchantPendingActionsManage, billing.RootPendingActionsManage, OnOperations},
 	ActionDiscardHeld:            {billing.MerchantPendingActionsManage, billing.RootPendingActionsManage, OnOperations},
 	ActionConfirmSale:            {billing.MerchantCustomerManage, billing.RootCustomerManage, OnItems},

@@ -95,6 +95,17 @@ export function endSeen(sub: Pick<Subscription, "cancel_type" | "rail">) {
     : null
 }
 
+// isFutureEnded is a UI defense-in-depth guard for a row whose status is
+// "ended" while its ended_at timestamp is still in the future.
+export function isFutureEnded(
+  sub: Pick<Subscription, "status" | "ended_at">,
+  now = new Date()
+): boolean {
+  if (sub.status !== "ended" || !sub.ended_at) return false
+  const ms = Date.parse(sub.ended_at)
+  return !Number.isNaN(ms) && ms > now.getTime()
+}
+
 // statusLabel is a subscription's status in words: "Ends on Dec 3, 2026",
 // "Past due · Awaiting payment method", "Ended · User canceled".
 export function statusLabel(
@@ -106,7 +117,8 @@ export function statusLabel(
     | "cancel_type"
     | "current_period_ends_at"
     | "ended_at"
-  >
+  >,
+  now = new Date()
 ): string {
   if (sub.status === "active" && sub.cancel_at_period_end) {
     return sub.current_period_ends_at
@@ -118,6 +130,9 @@ export function statusLabel(
     return detail ? `Past due · ${detail}` : "Past due"
   }
   if (sub.status === "ended") {
+    if (isFutureEnded(sub, now)) {
+      return `Ends on ${formatDay(sub.ended_at)}`
+    }
     const detail = subStatusLabel(sub.sub_status) ?? endReason(sub.cancel_type)
     return `Ended · ${detail}`
   }
@@ -151,7 +166,7 @@ export function SubscriptionStatus({
   dunning?: boolean
 }) {
   const toneKey =
-    sub.status === "active" && sub.cancel_at_period_end
+    (sub.status === "active" && sub.cancel_at_period_end) || isFutureEnded(sub)
       ? "ending"
       : sub.status === "past_due" && sub.sub_status === "awaiting_method"
         ? "awaiting_method"

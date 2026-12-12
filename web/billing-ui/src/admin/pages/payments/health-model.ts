@@ -71,6 +71,8 @@ export interface Tile {
   // problem excluded from authorization_rate (processing errors or refusals).
   highlightNonZero?: "error" | "warn"
   note?: string
+  // info explains the KPI in an inline popover tooltip.
+  info?: string
   query: (scope: Scope) => QueryMetricsParams
   list?: "attempts" | "cycles"
   listFilters?: Filters
@@ -105,6 +107,7 @@ export const TILES: Tile[] = [
     title: "Authorization rate",
     measure: "authorization_rate",
     better: "higher",
+    info: "Share of issuer-answered payment attempts that were approved. Excludes processing errors and merchant/gateway refusals.",
     query: (scope) => compared(["authorization_rate"], scope),
     list: "attempts",
     listFilters: {},
@@ -116,6 +119,7 @@ export const TILES: Tile[] = [
     better: "lower",
     highlightNonZero: "error",
     note: "Excluded from authorization rate",
+    info: "Share of payment attempts that failed from PSP, network, or gateway processing errors before an issuer decision. Excluded from authorization rate.",
     query: (scope) => compared(["processing_error_rate"], scope),
     list: "attempts",
     listFilters: { outcome: ["error"] },
@@ -127,6 +131,7 @@ export const TILES: Tile[] = [
     better: "lower",
     highlightNonZero: "warn",
     note: "Excluded from authorization rate",
+    info: "Share of payment attempts blocked by merchant or gateway rules (AVS, CVV, velocity, fraud filters) before reaching the card's bank. Excluded from authorization rate.",
     query: (scope) => compared(["merchant_refusal_rate"], scope),
     list: "attempts",
     listFilters: { outcome: ["refused"] },
@@ -136,6 +141,7 @@ export const TILES: Tile[] = [
     title: "First-try rebill approval",
     measure: "first_try_rebill_approval_rate",
     better: "higher",
+    info: "Share of attempted subscription renewals approved on the first try, before any dunning retries. Compare with Renewals paid to see dunning lift.",
     query: (scope) => compared(["first_try_rebill_approval_rate"], scope),
     list: "cycles",
     listFilters: {},
@@ -145,6 +151,7 @@ export const TILES: Tile[] = [
     title: "Renewals paid",
     measure: "rebill_rate",
     better: "higher",
+    info: "Share of due subscription renewals eventually paid, including recoveries from dunning retries and card updates. Compare with First-try rebill approval.",
     query: (scope) => compared(["rebill_rate"], scope),
     list: "cycles",
     listFilters: {},
@@ -154,6 +161,7 @@ export const TILES: Tile[] = [
     title: "Visa chargeback ratio (VAMP)",
     measure: "vamp_ratio",
     better: "lower",
+    info: "Visa's combined fraud and dispute monitoring ratio (TC40 fraud warnings plus TC15 disputes over settled Visa sales).",
     query: (scope) => comparedPspOnly(["vamp_ratio"], scope),
   },
   {
@@ -161,6 +169,7 @@ export const TILES: Tile[] = [
     title: "Refund rate",
     measure: "refund_rate",
     better: "lower",
+    info: "Settled refunds as a share of settled sales in the selected window.",
     query: (scope) => comparedPspOnly(["refund_rate"], scope),
   },
   {
@@ -168,6 +177,7 @@ export const TILES: Tile[] = [
     title: "Missed rebills",
     measure: "rebills",
     better: "lower",
+    info: "Due subscription renewal cycles where no charge attempt was recorded in the selected window.",
     query: (scope) =>
       compared(["rebills"], scope, { first_outcome: ["missed"] }),
     list: "cycles",
@@ -184,6 +194,7 @@ export const DUNNING_TILES: Tile[] = [
     title: "Dunning recovery rate",
     measure: "dunning_recovery_rate",
     better: "higher",
+    info: "Share of failed or missed renewal cycles later collected through retries or card updates.",
     query: (scope) => compared(["dunning_recovery_rate"], scope),
     list: "cycles",
     listFilters: { first_outcome: FIRST_FAILED },
@@ -193,6 +204,7 @@ export const DUNNING_TILES: Tile[] = [
     title: "Subscriptions recovered",
     measure: "recovered_subscriptions",
     better: "higher",
+    info: "Distinct subscriptions saved by dunning recovery in the selected window.",
     query: (scope) => compared(["recovered_subscriptions"], scope),
     list: "cycles",
     listFilters: { first_outcome: FIRST_FAILED, outcome: ["collected"] },
@@ -202,6 +214,7 @@ export const DUNNING_TILES: Tile[] = [
     title: "Revenue saved by dunning",
     measure: "recovered_revenue",
     better: "higher",
+    info: "Settled revenue collected from renewals recovered after a failed or missed first try.",
     query: (scope) => compared(["recovered_revenue"], scope),
     list: "cycles",
     listFilters: { first_outcome: FIRST_FAILED, outcome: ["collected"] },
@@ -325,9 +338,10 @@ export function tileValue(
       change = Number(current) - Number(previous)
       if (!Number.isFinite(change)) change = null
     }
+    const significant = isSignificantChange({ change, unit: m.unit })
     const worse =
+      significant &&
       change !== null &&
-      change !== 0 &&
       (tile.better === "lower" ? change > 0 : change < 0)
     return {
       value: current,
@@ -345,21 +359,51 @@ export function tileValue(
     change = Number(current) - Number(previous)
     if (!Number.isFinite(change)) change = null
   }
+  const significant = isSignificantChange({ change, unit: m.unit })
   const worse =
+    significant &&
     change !== null &&
-    change !== 0 &&
     (tile.better === "lower" ? change > 0 : change < 0)
   return { value: current, unit: m.unit, change, worse }
 }
 
+// isSignificantChange clamps near-zero deltas that would otherwise display as
+// "-0.0 pp" (green) or "+0.0 pp" (red) when rounded to one decimal place.
+export function isSignificantChange(
+  v: Pick<TileValue, "change" | "unit">
+): boolean {
+  if (v.change === null || !Number.isFinite(v.change)) return false
+  if (v.unit === "ratio") return Math.abs(v.change * 100) >= 0.05
+  if (v.unit === "money") return Math.abs(v.change) >= 0.005
+  return Math.round(v.change) !== 0
+}
+
+// tileAlertTone avoids turning the whole Processing error rate card bright red
+// for trace rates like 0.05%: >= 1% is red, >= 0.2% is subtle amber, < 0.2% is
+// neutral; Merchant refusal rate warns at >= 1%.
+export function tileAlertTone(
+  tile: Pick<Tile, "highlightNonZero">,
+  numeric: number
+): "error" | "warn" | null {
+  if (!tile.highlightNonZero || !Number.isFinite(numeric) || numeric <= 0)
+    return null
+  if (tile.highlightNonZero === "error") {
+    if (numeric >= 0.01) return "error"
+    if (numeric >= 0.002) return "warn"
+    return null
+  }
+  return numeric >= 0.01 ? "warn" : null
+}
+
 export function formatChange(v: TileValue): string {
   if (v.change === null) return "no previous period"
-  const sign = v.change > 0 ? "+" : v.change < 0 ? "-" : ""
+  if (!isSignificantChange(v)) return "No change vs previous period"
+  const sign = v.change > 0 ? "+" : "-"
   if (v.unit === "ratio")
-    return `${v.change > 0 ? "+" : ""}${(v.change * 100).toFixed(1)} pp vs previous period`
+    return `${sign}${(Math.abs(v.change) * 100).toFixed(1)} pp vs previous period`
   if (v.unit === "money")
     return `${sign}${formatMeasure(Math.abs(v.change), "money", v.currency)} vs previous period`
-  return `${v.change > 0 ? "+" : ""}${v.change.toLocaleString()} vs previous period`
+  return `${sign}${Math.abs(v.change).toLocaleString()} vs previous period`
 }
 
 export const trendQueries = (scope: Scope) => {
@@ -433,6 +477,98 @@ export function humanizeCode(raw: string): string {
 
 export function declineCauseLabel(cause: string): string {
   return DECLINE_CAUSE_LABELS[cause] ?? humanizeCode(cause)
+}
+
+// GATEWAY_CODE_LABELS maps published NMI/gateway response codes to concise
+// meanings so rows sharing a normalized decline reason remain distinguishable.
+export const GATEWAY_CODE_LABELS: Record<string, string> = {
+  "200": "Declined by processor",
+  "201": "Do not honor",
+  "202": "Insufficient funds",
+  "203": "Over limit",
+  "204": "Transaction not allowed",
+  "220": "Incorrect payment information",
+  "221": "No such card issuer",
+  "222": "No card number on file with issuer",
+  "223": "Expired card",
+  "224": "Invalid expiration date",
+  "225": "Invalid card security code",
+  "226": "Invalid PIN",
+  "240": "Call issuer",
+  "250": "Pick up card",
+  "251": "Lost card",
+  "252": "Stolen card",
+  "253": "Fraudulent card",
+  "260": "Declined (see response text)",
+  "261": "Stop all recurring payments",
+  "262": "Stop this recurring program",
+  "263": "Update cardholder data available",
+  "264": "Retry in a few days",
+  "300": "Rejected by gateway",
+  "400": "Transaction error at processor",
+  "410": "Invalid merchant configuration",
+  "411": "Merchant account inactive",
+  "420": "Communication error",
+  "421": "Communication error with issuer",
+  "430": "Duplicate transaction",
+  "440": "Processor format error",
+  "441": "Invalid transaction information",
+  "460": "Processor feature not available",
+  "461": "Unsupported card type",
+}
+
+export function gatewayCodeLabel(code: string): string | null {
+  const trimmed = code.trim()
+  if (!trimmed) return null
+  return GATEWAY_CODE_LABELS[trimmed] ?? null
+}
+
+export const AVS_RESULT_LABELS: Record<string, string> = {
+  Y: "Address + ZIP match",
+  X: "Exact match (address + 9-digit ZIP)",
+  D: "Address + postal code match (intl)",
+  F: "Address + postal code match (UK)",
+  M: "Address + postal code match (intl)",
+  Z: "ZIP matches (address no match)",
+  W: "9-digit ZIP matches (address no match)",
+  P: "Postal code matches (address not checked)",
+  A: "Address matches (ZIP no match)",
+  B: "Address matches (postal code not checked)",
+  N: "Neither address nor ZIP matches",
+  C: "Neither matches (intl)",
+  I: "Address not verified (intl)",
+  U: "Address unavailable",
+  S: "AVS not supported by issuer",
+  G: "Non-US issuer does not participate",
+  R: "Retry — issuer unavailable",
+  E: "AVS error / invalid data",
+  "0": "AVS not checked",
+  O: "No AVS response",
+  K: "Cardholder name matches",
+  L: "Cardholder name + ZIP match",
+  H: "Cardholder name + address + ZIP match",
+}
+
+export const CVV_RESULT_LABELS: Record<string, string> = {
+  M: "Match",
+  Y: "Match",
+  N: "No match",
+  P: "Not processed",
+  S: "Should be on card, not provided",
+  U: "Issuer unable to process",
+  X: "No response from issuer",
+  I: "Invalid / failed",
+}
+
+export function checkCodeMeaning(
+  dimension: "avs_result" | "cvv_result",
+  code: string
+): string | null {
+  const key = code.trim().toUpperCase()
+  if (!key) return null
+  return dimension === "avs_result"
+    ? (AVS_RESULT_LABELS[key] ?? null)
+    : (CVV_RESULT_LABELS[key] ?? null)
 }
 
 // isResultHeld reports when provider freshness blanked a metrics result's

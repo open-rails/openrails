@@ -10,6 +10,8 @@ migration 0006_backfill_attempt_bins_and_repair_grace.up.sql sha256:99e639be9bfd
 migration 0007_remove_local_actions.up.sql sha256:2235e22bce4c197f66ec0afb04fc1797f651d4c001f2dd04db32b89cc42e0779
 migration 0008_update_retention_policy.up.sql sha256:13f803b82efb3f0b85176ff85551302ad149fe9c7e78788f5b49bd546cee7abb
 migration 0009_payment_attempts_payment_method_attempted_at_idx.up.sql sha256:1ee773edee5d1abe1d73571f11bdc123bf645391b8e9cebe289b42678a3b11f0
+migration 0010_psp_lookup_indexes.up.sql sha256:da3d6fde3e39133ecdcc96e3cfb4ff4d8f5d530d55c9906c89cff76ad73876f1
+migration 0011_normalize_future_ended_subscriptions.up.sql sha256:7f02f0948fa6b1dc91aa11661281117450d86a4978924544b2de6fd885e919c5
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -3300,6 +3302,8 @@ table billing.subscriptions
   index CREATE UNIQUE INDEX subscriptions_customer_id_tier_group_key ON billing.subscriptions USING btree (merchant_id, customer_id, tier_group) WHERE ((collection_policy = 'engine'::text) AND (tier_group IS NOT NULL) AND (deleted_at IS NULL) AND ((status = ANY (ARRAY['active'::text, 'past_due'::text])) OR (deletion_scheduled_at IS NOT NULL)))
   index CREATE INDEX subscriptions_destructive_scale_idx ON billing.subscriptions USING btree (merchant_id, customer_id, price_id) WHERE ((status = ANY (ARRAY['active'::text, 'past_due'::text])) AND (deleted_at IS NULL))
   index CREATE INDEX subscriptions_ended_at_idx ON billing.subscriptions USING btree (merchant_id, ended_at) WHERE (ended_at IS NOT NULL)
+  index CREATE INDEX subscriptions_merchant_psp_active_idx ON billing.subscriptions USING btree (merchant_id, psp_id, id) WHERE (deleted_at IS NULL)
+  index CREATE INDEX subscriptions_merchant_psp_live_idx ON billing.subscriptions USING btree (merchant_id, psp_id, id) WHERE ((deleted_at IS NULL) AND (collection_policy <> 'engine'::text) AND (status = ANY (ARRAY['active'::text, 'past_due'::text])))
   index CREATE INDEX subscriptions_payment_method_id_current_period_ends_at_idx ON billing.subscriptions USING btree (merchant_id, payment_method_id, current_period_ends_at) WHERE ((deleted_at IS NULL) AND (payment_method_id IS NOT NULL) AND (status = ANY (ARRAY['active'::text, 'past_due'::text])))
   index CREATE INDEX subscriptions_payment_method_id_idx ON billing.subscriptions USING btree (merchant_id, payment_method_id) WHERE (payment_method_id IS NOT NULL)
   index CREATE INDEX subscriptions_pending_price_id_idx ON billing.subscriptions USING btree (merchant_id, pending_price_id) WHERE (pending_price_id IS NOT NULL)

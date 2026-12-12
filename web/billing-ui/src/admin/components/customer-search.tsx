@@ -90,7 +90,7 @@ export function CustomerSearch({
           ref={field}
           id={id("customer-search")}
           className="w-full pr-8 pl-8 sm:w-64"
-          placeholder="Customer email, ref, or id"
+          placeholder="Search username, email, or ID"
           value={input}
           disabled={lookup.isPending}
           onChange={(event) => {

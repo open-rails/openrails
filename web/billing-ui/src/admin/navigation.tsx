@@ -8,6 +8,7 @@ import {
   RepeatIcon,
   Settings01Icon,
   ShoppingCart01Icon,
+  TaxesIcon,
   UserGroupIcon,
   Wrench01Icon,
 } from "@hugeicons/core-free-icons"
@@ -73,7 +74,7 @@ const billing: Entry[] = [
     icon: CreditCardIcon,
     grant: support,
     items: [
-      { title: "Payments", path: "/payments" },
+      { title: "All payments", path: "/payments" },
       { title: "Health", path: "/payments/health", grant: metrics },
     ],
   },
@@ -89,7 +90,7 @@ const billing: Entry[] = [
     icon: Invoice01Icon,
     grant: support,
     items: [
-      { title: "Invoices", path: "/invoices" },
+      { title: "All invoices", path: "/invoices" },
       { title: "Credit notes", path: "/invoices/credit-notes" },
     ],
   },
@@ -130,10 +131,25 @@ export function billingNav(
   access: AdminAccess,
   basePath: string,
   usage = true
-): { items: AdminNavItem[]; settings: AdminNavItem } {
+): {
+  items: AdminNavItem[]
+  settings: AdminNavItem
+  settingsItems: AdminNavItem[]
+} {
   const base = basePath.replace(/\/$/, "")
   const href = (path: string) => (path === "/" ? base || "/" : base + path)
   const allowed = (grant?: Grant) => !grant || grant(access, usage)
+  const settingsItems: AdminNavItem[] = allowed(config)
+    ? [
+        { title: "General", href: href("/settings"), icon: Settings01Icon },
+        {
+          title: "Payment providers",
+          href: href("/settings/psps"),
+          icon: CreditCardIcon,
+        },
+        { title: "Tax", href: href("/settings/tax"), icon: TaxesIcon },
+      ]
+    : [{ title: "General", href: href("/settings"), icon: Settings01Icon }]
   return {
     items: billing
       .filter((entry) => allowed(entry.grant))
@@ -156,14 +172,14 @@ export function billingNav(
       icon: Settings01Icon,
       ...(allowed(config)
         ? {
-            items: [
-              { title: "General", href: href("/settings") },
-              { title: "Payment providers", href: href("/settings/psps") },
-              { title: "Tax", href: href("/settings/tax") },
-            ],
+            items: settingsItems.map(({ title, href: itemHref }) => ({
+              title,
+              href: itemHref,
+            })),
           }
         : {}),
     },
+    settingsItems,
   }
 }
 
@@ -174,6 +190,7 @@ export function billingNav(
 export function useBillingNav(): {
   items: AdminNavItem[]
   settings: AdminNavItem
+  settingsItems: AdminNavItem[]
 } | null {
   const { services, basePath } = useAdminContext()
   const access = useQuery(services.adminQueries.access()).data

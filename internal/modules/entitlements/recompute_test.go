@@ -276,6 +276,62 @@ func TestComputeCustomerAccess_DecoupledDurationAndCanceled(t *testing.T) {
 		require.Empty(t, diff.SoftDeletes)
 	})
 
+	t.Run("imported cancel_at_period_end without paid window preserves book-bridge grace", func(t *testing.T) {
+		bookAsOf := now.Add(-24 * time.Hour)
+		sub := SubscriptionFact{
+			ID:                            subID,
+			ProductID:                     prodID,
+			Status:                        models.StatusActive,
+			CollectionPolicy:              models.CollectionPolicyNMISchedule,
+			CancelAtPeriodEnd:             true,
+			CanceledAt:                    ptrTime(bookAsOf),
+			CurrentPeriodEndsAt:           ptrTime(periodEnd),
+			ProviderReadAt:                ptrTime(now.Add(-time.Hour)),
+			BookAsOf:                      ptrTime(bookAsOf),
+			ProviderAccessDefaultSnapshot: true,
+		}
+		got := ComputeCustomerAccess(RecomputeInput{
+			Subscriptions: []SubscriptionFact{sub},
+			Now:           now,
+		})
+		graces := findWindows(got, models.AccessSourceGrace)
+		require.Len(t, graces, 1)
+		require.True(t, graces[0].StartsAt.Equal(bookAsOf))
+		require.NotNil(t, graces[0].EndsAt)
+		require.True(t, graces[0].EndsAt.Equal(periodEnd))
+	})
+
+	t.Run("imported cancel_at_period_end covered by paid window adds no redundant grace", func(t *testing.T) {
+		bookAsOf := now.Add(-24 * time.Hour)
+		sub := SubscriptionFact{
+			ID:                            subID,
+			ProductID:                     prodID,
+			Status:                        models.StatusActive,
+			CollectionPolicy:              models.CollectionPolicyNMISchedule,
+			CancelAtPeriodEnd:             true,
+			CanceledAt:                    ptrTime(bookAsOf),
+			CurrentPeriodEndsAt:           ptrTime(periodEnd),
+			BookAsOf:                      ptrTime(bookAsOf),
+			ProviderAccessDefaultSnapshot: true,
+		}
+		paidRow := ExistingAccessRow{
+			ID:            uuid.New(),
+			ProductID:     prodID,
+			SourceType:    models.AccessSourceSubscription,
+			SourceID:      subID.String(),
+			StartsAt:      periodStart,
+			EndsAt:        ptrTime(periodEnd),
+			GrantedEndsAt: ptrTime(periodEnd),
+		}
+		got := ComputeCustomerAccess(RecomputeInput{
+			Subscriptions: []SubscriptionFact{sub},
+			Existing:      []ExistingAccessRow{paidRow},
+			Now:           now,
+		})
+		require.Len(t, findWindows(got, models.AccessSourceSubscription), 1)
+		require.Empty(t, findWindows(got, models.AccessSourceGrace))
+	})
+
 	t.Run("chargeback ended bounds live subscription window at canceled_at", func(t *testing.T) {
 		cbAt := now.Add(-time.Hour)
 		sub := SubscriptionFact{

@@ -91,7 +91,7 @@ func TestDeclaredSubscriptionDatesValidation(t *testing.T) {
 			},
 			psp:     uuid.New(),
 			product: uuid.New(),
-		})
+		}, asOf, now)
 		require.NotNil(t, row.StartedAt)
 		require.Equal(t, time.UTC, row.StartedAt.Location())
 		require.True(t, row.StartedAt.Equal(before))
@@ -105,8 +105,98 @@ func TestDeclaredSubscriptionDatesValidation(t *testing.T) {
 			},
 			psp:     uuid.New(),
 			product: uuid.New(),
-		})
+		}, asOf, now)
 		require.Nil(t, undated.StartedAt)
+	})
+
+	t.Run("newLandRow lands future-dated cancels as active with cancel_at_period_end", func(t *testing.T) {
+		futureEnd := now.Add(14 * 24 * time.Hour)
+		canceledAt := now.Add(-24 * time.Hour)
+		earlierAsOf := now.Add(-48 * time.Hour)
+
+		// Future-dated cancel with explicit canceled_at.
+		future := newLandRow(0, subFact{
+			d: billing.DeclaredSubscription{
+				SourceID:           "sub-future",
+				Customer:           billing.CustomerID(uuid.New()),
+				Rail:               billing.RailNMI,
+				RailSubscriptionID: "sched_future",
+				End:                &billing.DeclaredEnd{At: futureEnd, CanceledAt: &canceledAt, CancelType: billing.CancelTypeUser},
+			},
+			psp:     uuid.New(),
+			product: uuid.New(),
+		}, earlierAsOf, now)
+		require.Equal(t, "active", future.Status)
+		require.Nil(t, future.SubStatus)
+		require.True(t, future.CancelAtPeriodEnd)
+		require.NotNil(t, future.CurrentPeriodEndsAt)
+		require.True(t, future.CurrentPeriodEndsAt.Equal(futureEnd))
+		require.Nil(t, future.EndedAt)
+		require.NotNil(t, future.CanceledAt)
+		require.True(t, future.CanceledAt.Equal(canceledAt))
+		require.NotNil(t, future.CancelType)
+		require.Equal(t, "user", *future.CancelType)
+
+		// Future-dated cancel without canceled_at coalesces to min(asOf, now).
+		noCanceledAt := newLandRow(1, subFact{
+			d: billing.DeclaredSubscription{
+				SourceID:           "sub-future-no-canceled-at",
+				Customer:           billing.CustomerID(uuid.New()),
+				Rail:               billing.RailCCBill,
+				RailSubscriptionID: "cc_future",
+				End:                &billing.DeclaredEnd{At: futureEnd},
+			},
+			psp:     uuid.New(),
+			product: uuid.New(),
+		}, earlierAsOf, now)
+		require.Equal(t, "active", noCanceledAt.Status)
+		require.Nil(t, noCanceledAt.SubStatus)
+		require.True(t, noCanceledAt.CancelAtPeriodEnd)
+		require.NotNil(t, noCanceledAt.CurrentPeriodEndsAt)
+		require.True(t, noCanceledAt.CurrentPeriodEndsAt.Equal(futureEnd))
+		require.Nil(t, noCanceledAt.EndedAt)
+		require.NotNil(t, noCanceledAt.CanceledAt)
+		require.True(t, noCanceledAt.CanceledAt.Equal(earlierAsOf))
+		require.NotNil(t, noCanceledAt.CancelType)
+		require.Equal(t, "unknown", *noCanceledAt.CancelType)
+
+		// Past-ended cancel stays ended.
+		past := newLandRow(2, subFact{
+			d: billing.DeclaredSubscription{
+				SourceID:           "sub-past",
+				Customer:           billing.CustomerID(uuid.New()),
+				Rail:               billing.RailNMI,
+				RailSubscriptionID: "sched_past",
+				End:                &billing.DeclaredEnd{At: mid, CancelType: billing.CancelTypeUser},
+			},
+			psp:     uuid.New(),
+			product: uuid.New(),
+		}, earlierAsOf, now)
+		require.Equal(t, "ended", past.Status)
+		require.NotNil(t, past.SubStatus)
+		require.Equal(t, "user_cancel", *past.SubStatus)
+		require.False(t, past.CancelAtPeriodEnd)
+		require.Nil(t, past.CurrentPeriodEndsAt)
+		require.NotNil(t, past.EndedAt)
+		require.True(t, past.EndedAt.Equal(mid))
+
+		// Chargeback never stays active even with future end.at.
+		cb := newLandRow(3, subFact{
+			d: billing.DeclaredSubscription{
+				SourceID:           "sub-cb",
+				Customer:           billing.CustomerID(uuid.New()),
+				Rail:               billing.RailNMI,
+				RailSubscriptionID: "sched_cb",
+				End:                &billing.DeclaredEnd{At: futureEnd, CancelType: billing.CancelTypeChargeback},
+			},
+			psp:     uuid.New(),
+			product: uuid.New(),
+		}, earlierAsOf, now)
+		require.Equal(t, "ended", cb.Status)
+		require.NotNil(t, cb.SubStatus)
+		require.Equal(t, "chargeback", *cb.SubStatus)
+		require.False(t, cb.CancelAtPeriodEnd)
+		require.NotNil(t, cb.EndedAt)
 	})
 
 	t.Run("dedupHistoryRows collapses duplicate starts_at per subscription", func(t *testing.T) {

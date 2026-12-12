@@ -11,7 +11,13 @@ import {
 } from "#orba/components/ui/table"
 import { errorText } from "#orba/lib/error-text"
 import { formatDate, timeAgo } from "#orba/lib/format"
-import { pspAccount, railName, toneClass } from "#orba/lib/psp-words"
+import {
+  credentialLabel,
+  missingWebhookCredential,
+  pspAccount,
+  railName,
+  toneClass,
+} from "#orba/lib/psp-words"
 import type { Connection, ProviderRead } from "#orck/wire"
 
 import {
@@ -210,6 +216,13 @@ function ConnectionRow({
   const stalled = !failureText && isCatchUpStalled(read, now)
   const headline = readHeadlineText(c, read)
   const activeSubs = c.active_subscriptions ?? 0
+  const missingWebhook = missingWebhookCredential(p)
+  const showReadProgress = Boolean(read && hasReadProgress(c, read))
+  const isUnreadableRail = Boolean(read && !showReadProgress)
+  const catchUpShowsProgress =
+    showReadProgress &&
+    !f.last_read_at &&
+    Boolean(read && read.catch_up.total > 0)
   return (
     <TableRow data-connection={p.key} data-psp={p.key}>
       <TableCell className="py-3">
@@ -236,10 +249,21 @@ function ConnectionRow({
         )}
       </TableCell>
       <TableCell className="py-3 text-sm" data-testid="connection-webhooks">
-        {c.webhooks.last_received_at ? (
+        {p.rail === "solana" ? (
+          <span className="text-muted-foreground">Not used (on-chain)</span>
+        ) : c.webhooks.last_received_at ? (
           <span title={formatDate(c.webhooks.last_received_at)}>
             {"Last received "}
             {timeAgo(c.webhooks.last_received_at)}
+          </span>
+        ) : missingWebhook &&
+          p.status !== "not_configured" &&
+          c.webhooks.errors === 0 ? (
+          <span
+            className="text-muted-foreground"
+            title={`${credentialLabel(missingWebhook)} not set`}
+          >
+            Off
           </span>
         ) : (
           <span className="text-muted-foreground">None received yet</span>
@@ -256,98 +280,104 @@ function ConnectionRow({
         className="max-w-96 py-3 text-sm whitespace-normal"
         data-testid="connection-reads"
       >
-        {f.last_read_at ? (
-          <span title={headline.title}>
-            {"Last read "}
-            {timeAgo(f.last_read_at)}
-          </span>
-        ) : (
-          <span className={headline.muted ? "text-muted-foreground" : undefined}>
-            {headline.text}
-          </span>
-        )}
-        <span
-          className={`block text-xs ${stalled || failureText ? "text-held font-medium" : "text-muted-foreground"}`}
-          data-testid="read-status"
-        >
-          {readStatusText(c, read)}
-          {stalled ? " · stalled" : ""}
-        </span>
-        {read ? (
-          hasReadProgress(c, read) ? (
-            <div className="mt-1.5 space-y-0.5 text-xs text-muted-foreground">
-              <div
-                data-testid="catch-up"
-                className={stalled || failureText ? "text-held" : undefined}
-              >
-                <span className="font-medium text-foreground">Catch-up:</span>{" "}
-                {catchUpText(read, now, failureText)}
-              </div>
-              {failureText && (
-                <div
-                  data-testid="read-failure"
-                  className="text-held font-medium"
-                >
-                  {failureText}
-                </div>
-              )}
-              {read.readable && (
-                <div data-testid="daily-read">
-                  <span className="font-medium text-foreground">
-                    Daily read:
-                  </span>{" "}
-                  {dailyReadText(read)}
-                </div>
-              )}
-              {read.catch_up.queued > 0 ? (
-                <div>
-                  {`${read.catch_up.queued.toLocaleString()} reads queued`}
-                  {read.catch_up.next_at &&
-                  Date.parse(read.catch_up.next_at) > now
-                    ? ` · the provider holds them until ${formatDate(read.catch_up.next_at)}`
-                    : ""}
-                </div>
-              ) : (
-                c.reads.queued > 0 && (
-                  <div>
-                    {c.reads.queued.toLocaleString()}
-                    {" subscriptions waiting for a read"}
-                  </div>
-                )
-              )}
-            </div>
-          ) : (
-            <>
-              {failureText && (
-                <div
-                  data-testid="read-failure"
-                  className="text-held mt-1 text-xs font-medium"
-                >
-                  {failureText}
-                </div>
-              )}
-              <span className="mt-1 block text-xs text-muted-foreground">
-                {`OpenRails does not read ${railName(p.rail)} accounts yet.`}
-              </span>
-            </>
-          )
-        ) : readsLoading ? (
-          <Skeleton className="mt-1.5 h-3 w-40" />
-        ) : (
+        {isUnreadableRail ? (
           <>
             {failureText && (
               <div
                 data-testid="read-failure"
-                className="text-held mt-1 text-xs font-medium"
+                className="text-held text-xs font-medium"
               >
                 {failureText}
               </div>
             )}
-            {c.reads.queued > 0 && (
-              <span className="block text-xs">
-                {c.reads.queued.toLocaleString()}
-                {" subscriptions waiting for a read"}
+            <span className="block text-xs text-muted-foreground">
+              {`OpenRails does not poll ${railName(p.rail)} accounts yet.`}
+            </span>
+          </>
+        ) : (
+          <>
+            {f.last_read_at ? (
+              <span title={headline.title}>
+                {"Last read "}
+                {timeAgo(f.last_read_at)}
               </span>
+            ) : !catchUpShowsProgress ? (
+              <span
+                className={
+                  headline.muted ? "text-muted-foreground" : undefined
+                }
+              >
+                {headline.text}
+              </span>
+            ) : null}
+            <span
+              className={`block text-xs ${stalled || failureText ? "text-held font-medium" : "text-muted-foreground"}`}
+              data-testid="read-status"
+            >
+              {readStatusText(c, read)}
+              {stalled && !showReadProgress ? " · stalled" : ""}
+            </span>
+            {read ? (
+              <div className="mt-1.5 space-y-0.5 text-xs text-muted-foreground">
+                <div
+                  data-testid="catch-up"
+                  className={stalled || failureText ? "text-held" : undefined}
+                >
+                  <span className="font-medium text-foreground">Catch-up:</span>{" "}
+                  {catchUpText(read, now, failureText)}
+                </div>
+                {failureText && (
+                  <div
+                    data-testid="read-failure"
+                    className="text-held font-medium"
+                  >
+                    {failureText}
+                  </div>
+                )}
+                {read.readable && (
+                  <div data-testid="daily-read">
+                    <span className="font-medium text-foreground">
+                      Daily read:
+                    </span>{" "}
+                    {dailyReadText(read)}
+                  </div>
+                )}
+                {read.catch_up.queued > 0 ? (
+                  <div>
+                    {`${read.catch_up.queued.toLocaleString()} reads queued`}
+                    {read.catch_up.next_at &&
+                    Date.parse(read.catch_up.next_at) > now
+                      ? ` · the provider holds them until ${formatDate(read.catch_up.next_at)}`
+                      : ""}
+                  </div>
+                ) : (
+                  c.reads.queued > 0 && (
+                    <div>
+                      {c.reads.queued.toLocaleString()}
+                      {" subscriptions waiting for a read"}
+                    </div>
+                  )
+                )}
+              </div>
+            ) : readsLoading ? (
+              <Skeleton className="mt-1.5 h-3 w-40" />
+            ) : (
+              <>
+                {failureText && (
+                  <div
+                    data-testid="read-failure"
+                    className="text-held mt-1 text-xs font-medium"
+                  >
+                    {failureText}
+                  </div>
+                )}
+                {c.reads.queued > 0 && (
+                  <span className="block text-xs">
+                    {c.reads.queued.toLocaleString()}
+                    {" subscriptions waiting for a read"}
+                  </span>
+                )}
+              </>
             )}
           </>
         )}

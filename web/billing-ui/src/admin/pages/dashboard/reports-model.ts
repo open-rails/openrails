@@ -230,7 +230,7 @@ export function monthlyRows(
 }
 
 export const dailyCsv = (rows: DailyRow[]) => ({
-  header: ["date", "new_subscribers", "churned_subscribers", "net_change"],
+  header: ["date", "gained_subscribers", "churned_subscribers", "net_change"],
   rows: rows.map((r) => [
     r.date,
     r.started ?? "",

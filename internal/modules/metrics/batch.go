@@ -29,8 +29,19 @@ import (
 const MaxBatch = 256
 
 // batchParallel is how many workers run a batch's queries, in order: a
-// batch holds at most this many of the pool's connections.
-const batchParallel = 4
+// batch holds at most this many of the pool's connections (capped to the
+// pool's MaxConns in batchWorkers).
+const batchParallel = 8
+
+func (s *Service) batchWorkers() int {
+	workers := batchParallel
+	if s.db != nil && s.db.ReadPool() != nil && s.db.ReadPool().Config() != nil {
+		if maxConns := int(s.db.ReadPool().Config().MaxConns); maxConns > 0 && maxConns < workers {
+			workers = maxConns
+		}
+	}
+	return max(1, workers)
+}
 
 // BatchAnswer is one query's answer, by its id: its result or why it has
 // none. Currency is the page's currency when it was applied, Products the
@@ -82,9 +93,9 @@ type mrrBatchGroup struct {
 
 var errMRRBatchAbort = errors.New("metrics: abort shared mrr batch transaction")
 
-// batchMemo deduplicates identical per-batch freshness (knownAt) and
-// delinquency reads within a single Batch call without caching across HTTP
-// requests.
+// batchMemo deduplicates identical per-batch freshness (knownAt), delinquency,
+// and MRR projection catch-up reads within a single Batch call without caching
+// across HTTP requests.
 type batchMemo struct {
 	s *Service
 
@@ -93,10 +104,18 @@ type batchMemo struct {
 
 	delMu sync.Mutex
 	dels  map[time.Time]*delFlight
+
+	catchUpMu sync.Mutex
+	catchUps  map[catchUpKey]*catchUpFlight
 }
 
 type knownKey struct {
 	from, to, asOf time.Time
+}
+
+type catchUpKey struct {
+	merchantID uuid.UUID
+	asOf       time.Time
 }
 
 type knownFlight struct {
@@ -109,6 +128,12 @@ type delFlight struct {
 	done chan struct{}
 	del  delinquentSet
 	err  error
+}
+
+type catchUpFlight struct {
+	done     chan struct{}
+	ready    bool
+	canceled bool
 }
 
 func (m *batchMemo) knownOf(ctx context.Context, plan *Plan) (*known, error) {
@@ -157,16 +182,49 @@ func (m *batchMemo) delOf(ctx context.Context, asOf time.Time) (delinquentSet, e
 	return f.del, f.err
 }
 
+func (m *batchMemo) catchUpOf(ctx context.Context, merchantID uuid.UUID, asOf time.Time) bool {
+	key := catchUpKey{merchantID: merchantID, asOf: asOf.UTC()}
+	m.catchUpMu.Lock()
+	if f, ok := m.catchUps[key]; ok {
+		m.catchUpMu.Unlock()
+		select {
+		case <-f.done:
+			if f.canceled && ctx.Err() == nil {
+				return m.s.catchUpMRR(ctx, merchantID, asOf)
+			}
+			return f.ready
+		case <-ctx.Done():
+			return false
+		}
+	}
+	f := &catchUpFlight{done: make(chan struct{})}
+	m.catchUps[key] = f
+	m.catchUpMu.Unlock()
+	defer close(f.done)
+	f.ready = m.s.catchUpMRR(ctx, merchantID, asOf)
+	f.canceled = ctx.Err() != nil
+	return f.ready
+}
+
+func (m *batchMemo) figures(ctx context.Context, plan *Plan) (*Result, error) {
+	return m.s.figuresWith(ctx, plan, true, m.catchUpOf)
+}
+
+func (m *batchMemo) figuresCTE(ctx context.Context, plan *Plan) (*Result, error) {
+	return m.s.figuresCTEWith(ctx, plan, true)
+}
+
 func (m *batchMemo) execute(ctx context.Context, plan *Plan) (*Result, error) {
+	plan = alignCohortPlan(plan)
 	k, err := m.knownOf(ctx, plan)
 	if err != nil {
 		return nil, err
 	}
-	res, err := m.s.figures(ctx, plan)
+	res, err := m.figures(ctx, plan)
 	if err != nil {
 		return nil, err
 	}
-	return m.s.finalizeFreshness(ctx, plan, k, res, m.s.figures)
+	return m.s.finalizeFreshness(ctx, plan, k, res, m.figures)
 }
 
 func (s *Service) Batch(ctx context.Context, now time.Time, page *billing.MetricsPage, queries []billing.MetricsBatchQuery,
@@ -175,7 +233,12 @@ func (s *Service) Batch(ctx context.Context, now time.Time, page *billing.Metric
 	if err != nil {
 		return err
 	}
-	memo := &batchMemo{s: s, knowns: map[knownKey]*knownFlight{}, dels: map[time.Time]*delFlight{}}
+	memo := &batchMemo{
+		s:        s,
+		knowns:   map[knownKey]*knownFlight{},
+		dels:     map[time.Time]*delFlight{},
+		catchUps: map[catchUpKey]*catchUpFlight{},
+	}
 	currency, picked, productIDs, inView := "", []string(nil), []string(nil), 0
 	if page != nil {
 		p, err := s.page(ctx, now, zone, page, allow, memo)
@@ -214,6 +277,9 @@ func (s *Service) Batch(ctx context.Context, now time.Time, page *billing.Metric
 			products = picked
 		}
 		plan, invalid := ValidateIn(&query, now, zone)
+		if invalid == nil {
+			plan = alignCohortPlan(plan)
+		}
 		if invalid == nil && split {
 			// Its rows are each product's: the cap is each product's.
 			plan.Limit *= inView
@@ -262,23 +328,23 @@ func (s *Service) Batch(ctx context.Context, now time.Time, page *billing.Metric
 		}
 		res := clone(cachedRes)
 		if res == nil {
-			res, err = s.figures(ctx, plan)
+			res, err = memo.figures(ctx, plan)
 			if err != nil {
 				return nil, err
 			}
 		}
-		return s.finalizeFreshness(ctx, plan, k, res, s.figures)
+		return s.finalizeFreshness(ctx, plan, k, res, memo.figures)
 	}
 	executeJobCTE := func(ctx context.Context, plan *Plan) (*Result, error) {
 		k, err := memo.knownOf(ctx, plan)
 		if err != nil {
 			return nil, err
 		}
-		res, err := s.figuresCTE(ctx, plan)
+		res, err := memo.figuresCTE(ctx, plan)
 		if err != nil {
 			return nil, err
 		}
-		return s.finalizeFreshness(ctx, plan, k, res, s.figuresCTE)
+		return s.finalizeFreshness(ctx, plan, k, res, memo.figuresCTE)
 	}
 
 	var mid uuid.UUID
@@ -290,14 +356,15 @@ func (s *Service) Batch(ctx context.Context, now time.Time, page *billing.Metric
 		schema = s.db.DataPool().Schema()
 	}
 
-	// Partition jobs: cache-missed pure-Postgres MRR-log jobs share one
+	// Partition jobs: cache-missed Layer-1 MRR-log jobs share one
 	// transaction-local ON COMMIT DROP temp-table snapshot per as-of instant,
-	// while cache hits, in-flight keys, event-store, and non-MRR jobs run on
-	// the parallel worker pool. Cold-cache batch jobs intentionally do not
-	// acquire per-key s.cache.pending or Redis compute locks while holding
-	// readTx open, avoiding multi-key lock-ordering and pool-exhaustion
-	// deadlocks across concurrent batches; each result is written via
-	// s.cache.put as soon as it finishes.
+	// while cache hits, in-flight keys, purely projected Layer-2/Layer-3 MRR
+	// jobs (which need no temp tables once caught up), event-store, and
+	// non-MRR jobs run on the parallel worker pool. Cold-cache batch jobs in
+	// runMRRGroup intentionally do not acquire per-key s.cache.pending or Redis
+	// compute locks while holding readTx open, avoiding multi-key lock-ordering
+	// and pool-exhaustion deadlocks across concurrent batches; each result is
+	// written via s.cache.putTTL as soon as it finishes.
 	var poolJobs []*batchJob
 	var mrrGroupOrder []*mrrBatchGroup
 	mrrByAsOf := map[time.Time]*mrrBatchGroup{}
@@ -306,9 +373,9 @@ func (s *Service) Batch(ctx context.Context, now time.Time, page *billing.Metric
 			poolJobs = append(poolJobs, j)
 			continue
 		}
-		if s.cacheable(j.plan, mid) {
+		if ttl := s.cacheTTL(j.plan, mid, true); ttl > 0 {
 			ck := cacheKey(schema, mid, j.plan)
-			if hitRes, hit := s.cache.get(ctx, ck); hit {
+			if hitRes, hit := s.cache.getTTL(ctx, ck, ttl); hit {
 				j.cachedRes = hitRes
 				poolJobs = append(poolJobs, j)
 				continue
@@ -317,6 +384,10 @@ func (s *Service) Batch(ctx context.Context, now time.Time, page *billing.Metric
 				poolJobs = append(poolJobs, j)
 				continue
 			}
+		}
+		if canUseProjection(j.plan) && !needsUnprojectedMRRLog(j.plan) && memo.catchUpOf(ctx, mid, j.plan.AsOf) {
+			poolJobs = append(poolJobs, j)
+			continue
 		}
 		key := j.plan.AsOf.UTC()
 		g, ok := mrrByAsOf[key]
@@ -352,7 +423,7 @@ func (s *Service) Batch(ctx context.Context, now time.Time, page *billing.Metric
 	}
 
 	if len(poolJobs) > 0 {
-		workers := batchParallel
+		workers := s.batchWorkers()
 		if len(mrrGroups) > 0 && workers > 1 {
 			workers--
 		}
@@ -443,11 +514,11 @@ func (s *Service) runMRRGroup(ctx context.Context, mid uuid.UUID, schema string,
 	go func() {
 		defer deliverWG.Done()
 		for rj := range ready {
-			if s.cacheable(rj.job.plan, mid) {
-				s.cache.put(ctx, cacheKey(schema, mid, rj.job.plan), rj.res)
+			if ttl := s.cacheTTL(rj.job.plan, mid, true); ttl > 0 {
+				s.cache.putTTL(ctx, cacheKey(schema, mid, rj.job.plan), rj.res, ttl)
 			}
 			if !needsFreshnessCut(rj.job.plan, rj.k) {
-				res, err := s.finalizeFreshness(ctx, rj.job.plan, rj.k, rj.res, s.figures)
+				res, err := s.finalizeFreshness(ctx, rj.job.plan, rj.k, rj.res, memo.figures)
 				emit(rj.job, res, err)
 				continue
 			}
@@ -464,7 +535,8 @@ func (s *Service) runMRRGroup(ctx context.Context, mid uuid.UUID, schema string,
 	defer finishDeliver()
 
 	anyProjected := slices.ContainsFunc(runJobs, func(j *batchJob) bool { return canUseProjection(j.plan) })
-	catchUpReady := anyProjected && s.catchUpMRR(ctx, mid, g.asOf)
+	anyUnprojected := slices.ContainsFunc(runJobs, func(j *batchJob) bool { return needsUnprojectedMRRLog(j.plan) })
+	catchUpReady := anyProjected && (!anyUnprojected || s.db.HasReadPool()) && memo.catchUpOf(ctx, mid, g.asOf)
 
 	stopIdx := -1
 	var stopErr error
@@ -593,8 +665,8 @@ func (s *Service) runMRRGroup(ctx context.Context, mid uuid.UUID, schema string,
 					continue
 				}
 				cacheK := cacheKey(schema, mid, cp)
-				if s.cacheable(cp, mid) {
-					if cachedRes, hit := s.cache.get(ctx, cacheK); hit {
+				if ttl := s.cacheTTL(cp, mid, true); ttl > 0 {
+					if cachedRes, hit := s.cache.getTTL(ctx, cacheK, ttl); hit {
 						precomputed[ck] = cachedRes
 						continue
 					}
@@ -642,7 +714,8 @@ func (s *Service) runMRRGroup(ctx context.Context, mid uuid.UUID, schema string,
 				res   *Result
 			}
 			anyCutProjected := slices.ContainsFunc(cg.entries, func(e cutEntry) bool { return canUseProjection(e.plan) })
-			cutCatchUpReady := anyCutProjected && s.catchUpMRR(ctx, mid, cg.asOf)
+			anyCutUnprojected := slices.ContainsFunc(cg.entries, func(e cutEntry) bool { return needsUnprojectedMRRLog(e.plan) })
+			cutCatchUpReady := anyCutProjected && (!anyCutUnprojected || s.db.HasReadPool()) && memo.catchUpOf(ctx, mid, cg.asOf)
 			var computed []computedCut
 			var cutErr error
 			usedCutSnapshot := false
@@ -694,16 +767,16 @@ func (s *Service) runMRRGroup(ctx context.Context, mid uuid.UUID, schema string,
 			}
 			for _, c := range computed {
 				precomputed[c.entry.cutKey] = c.res
-				if s.cacheable(c.entry.plan, mid) {
-					s.cache.put(ctx, c.entry.cacheKey, c.res)
+				if ttl := s.cacheTTL(c.entry.plan, mid, true); ttl > 0 {
+					s.cache.putTTL(ctx, c.entry.cacheKey, c.res, ttl)
 				}
 			}
 		}
 	}
 
-	fallbackFigures := s.figures
+	fallbackFigures := memo.figures
 	if tempUnavailable {
-		fallbackFigures = s.figuresCTE
+		fallbackFigures = memo.figuresCTE
 	}
 	figuresFn := func(ctx context.Context, p *Plan) (*Result, error) {
 		if res, ok := precomputed[cutKeyOf(p)]; ok {

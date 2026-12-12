@@ -9,12 +9,15 @@ import { Skeleton } from "#orba/components/ui/skeleton"
 import { useAdminServices } from "#orba/context"
 import { useMerchantConfig } from "#orba/lib/capabilities"
 import { formatHours } from "#orba/lib/duration"
-import { formatNativeAmount } from "#orba/lib/format"
+import { formatNativeAmount, railLabel } from "#orba/lib/format"
 import { cn } from "#orba/lib/utils"
 import { MapPriceDialog } from "#orba/pages/catalog/map-dialog"
 import {
+  formatPriceSubscribers,
+  formatSubscriberCount,
   priceAmountLabel,
   priceIntervalLabel,
+  sumPriceSubscribers,
 } from "#orba/pages/catalog/price-format"
 import { PriceChangeWizard } from "#orba/pages/catalog/price-wizard"
 import { Link } from "#orba/router"
@@ -234,22 +237,26 @@ function TreeNode({
   )
 }
 
-// FieldLine is one field of a node, written as the document writes it.
-function FieldLine({
-  name,
+// MetaLine renders one human-readable metadata row beneath a tree node.
+function MetaLine({
+  label,
+  dataKey,
   children,
 }: {
-  name: string
+  label?: string
+  dataKey?: string
   children: React.ReactNode
 }) {
   return (
     <li
       data-node="field"
-      data-key={name}
-      className="flex min-h-7 items-baseline gap-2 px-1 py-0.5 pl-6 font-mono text-xs"
+      data-key={dataKey}
+      className="flex min-h-7 flex-wrap items-center gap-x-2 gap-y-1 px-1 py-0.5 pl-6 text-xs text-muted-foreground"
     >
-      <span className="shrink-0 text-muted-foreground">{name}:</span>
-      <span className="min-w-0 [overflow-wrap:anywhere]">{children}</span>
+      {label && <span className="shrink-0">{label}</span>}
+      <span className="flex min-w-0 flex-wrap items-center gap-1.5 text-foreground [overflow-wrap:anywhere]">
+        {children}
+      </span>
     </li>
   )
 }
@@ -257,9 +264,11 @@ function FieldLine({
 // ArchivedNode folds a level's archived items away, closed until opened.
 function ArchivedNode({
   count,
+  facts,
   children,
 }: {
   count: number
+  facts?: React.ReactNode
   children: () => React.ReactNode
 }) {
   if (!count) return null
@@ -272,6 +281,7 @@ function ArchivedNode({
           Archived <span className="tabular-nums">({count})</span>
         </span>
       }
+      facts={facts}
     >
       {children}
     </TreeNode>
@@ -322,6 +332,7 @@ function ProductNode({ branch }: { branch: ProductBranch }) {
   const writesAllowed = React.useContext(CatalogWritesContext)
   const { product, live, archived } = branch
   const grant = product.credit_grant
+  const archivedSubs = sumPriceSubscribers(archived)
   return (
     <TreeNode
       kind="product"
@@ -339,9 +350,9 @@ function ProductNode({ branch }: { branch: ProductBranch }) {
       }
       facts={
         <>
-          {product.tier_group && <span>rank {product.tier_rank}</span>}
+          {product.tier_group && <span>Rank {product.tier_rank}</span>}
           <span>{live.length} on sale</span>
-          {product.archived && <Badge variant="secondary">archived</Badge>}
+          {product.archived && <Badge variant="secondary">Archived</Badge>}
         </>
       }
       actions={writesAllowed && <ProductActions product={product} />}
@@ -349,35 +360,76 @@ function ProductNode({ branch }: { branch: ProductBranch }) {
       {() => (
         <>
           {product.description && (
-            <FieldLine name="description">{product.description}</FieldLine>
+            <li
+              data-node="field"
+              data-key="description"
+              className="px-1 py-0.5 pl-6 text-xs text-muted-foreground"
+            >
+              {product.description}
+            </li>
           )}
-          <FieldLine name="entitlements">
-            {product.entitlements.length
-              ? product.entitlements.join(", ")
-              : "[]"}
-          </FieldLine>
+          {product.entitlements.length > 0 && (
+            <MetaLine label="Grants" dataKey="entitlements">
+              {product.entitlements.map((key) => (
+                <Badge
+                  key={key}
+                  variant="outline"
+                  className="font-mono text-[11px] font-normal"
+                >
+                  {key}
+                </Badge>
+              ))}
+            </MetaLine>
+          )}
           {product.required_entitlements.length > 0 && (
-            <FieldLine name="required_entitlements">
-              {product.required_entitlements.join(", ")}
-            </FieldLine>
+            <MetaLine label="Requires" dataKey="required_entitlements">
+              {product.required_entitlements.map((key) => (
+                <Badge
+                  key={key}
+                  variant="outline"
+                  className="font-mono text-[11px] font-normal"
+                >
+                  {key}
+                </Badge>
+              ))}
+            </MetaLine>
           )}
           {product.ownership && (
-            <FieldLine name="ownership">{product.ownership}</FieldLine>
+            <MetaLine label="Ownership" dataKey="ownership">
+              {product.ownership.charAt(0).toUpperCase() +
+                product.ownership.slice(1)}
+            </MetaLine>
           )}
           {grant && (
-            <FieldLine name="credit_grant">
+            <MetaLine label="Credit grant" dataKey="credit_grant">
               {grant.amount
                 ? formatNativeAmount(grant.amount, grant.currency)
                 : `${grant.currency} from the payment`}
               {grant.expires_after_days
                 ? ` · expires after ${grant.expires_after_days} days`
                 : ""}
-            </FieldLine>
+            </MetaLine>
           )}
           {live.map((price) => (
             <PriceNode key={price.id} price={price} product={product} />
           ))}
-          <ArchivedNode count={archived.length}>
+          <ArchivedNode
+            count={archived.length}
+            facts={
+              archivedSubs.total > 0 ? (
+                <span className="tabular-nums">
+                  {archivedSubs.active > 0 &&
+                    `${formatSubscriberCount(archivedSubs.active)} active`}
+                  {archivedSubs.active > 0 && archivedSubs.pastDue > 0 && " · "}
+                  {archivedSubs.pastDue > 0 && (
+                    <span className="text-held">
+                      {formatSubscriberCount(archivedSubs.pastDue)} past due
+                    </span>
+                  )}
+                </span>
+              ) : undefined
+            }
+          >
             {() =>
               archived.map((price) => (
                 <PriceNode key={price.id} price={price} product={product} />
@@ -449,6 +501,7 @@ function PriceNode({ price, product }: { price: Price; product: Product }) {
   // states another.
   const ownAccess =
     access > 0 && (!recurring || access !== price.fixed?.billing_interval_hours)
+  const subs = formatPriceSubscribers(price)
   return (
     <TreeNode
       kind="price"
@@ -465,6 +518,41 @@ function PriceNode({ price, product }: { price: Price; product: Product }) {
           {recurring && ownAccess && <span>access {formatHours(access)}</span>}
           {provider && <Badge variant="secondary">{provider.psp}</Badge>}
           {price.archived && <span>v{price.version}</span>}
+          {subs && (
+            <span
+              data-testid="price-subscribers"
+              className="flex flex-wrap items-center gap-x-1.5 tabular-nums"
+            >
+              <span aria-hidden="true">·</span>
+              {subs.total === 0 ? (
+                <span className="text-muted-foreground/75">0 subscribers</span>
+              ) : (
+                <>
+                  {subs.active > 0 && (
+                    <span className="text-foreground">
+                      {formatSubscriberCount(subs.active)} active
+                    </span>
+                  )}
+                  {subs.active > 0 && subs.pastDue > 0 && (
+                    <span aria-hidden="true">·</span>
+                  )}
+                  {subs.pastDue > 0 && (
+                    <span className="text-held">
+                      {formatSubscriberCount(subs.pastDue)} past due
+                    </span>
+                  )}
+                  {subs.mrrText && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-medium text-foreground">
+                        {subs.mrrText}
+                      </span>
+                    </>
+                  )}
+                </>
+              )}
+            </span>
+          )}
         </>
       }
       actions={
@@ -493,39 +581,48 @@ function PriceNode({ price, product }: { price: Price; product: Product }) {
     >
       {() => (
         <>
-          <FieldLine name="id">{price.id}</FieldLine>
+          <MetaLine label="Price ID" dataKey="id">
+            <code className="font-mono text-xs">{price.id}</code>
+          </MetaLine>
           {ownAccess && (
-            <FieldLine name="access_duration">{formatHours(access)}</FieldLine>
+            <MetaLine label="Access" dataKey="access_duration">
+              {formatHours(access)}
+            </MetaLine>
           )}
           {price.fixed?.quantity && (
-            <FieldLine name="quantity">
+            <MetaLine label="Quantity" dataKey="quantity">
               {price.fixed?.quantity.min}–{price.fixed?.quantity.max}
-            </FieldLine>
+            </MetaLine>
           )}
           {!provider && (
-            <FieldLine name="sell_via">
+            <MetaLine label="Sold via" dataKey="sell_via">
               {price.fixed?.sell_via?.length
                 ? price.fixed?.sell_via.join(", ")
-                : "every method"}
-            </FieldLine>
+                : "Every method"}
+            </MetaLine>
           )}
           {provider && (
             <li
               data-node="provider"
               data-key={provider.psp}
-              className="flex min-h-7 flex-wrap items-baseline gap-x-2 px-1 py-0.5 pl-6 font-mono text-xs"
+              className="flex min-h-7 flex-wrap items-center gap-x-2 px-1 py-0.5 pl-6 text-xs"
             >
-              <span className="text-muted-foreground">provider:</span>
-              <span>{provider.psp}</span>
-              <span className="text-muted-foreground">{provider.rail}</span>
+              <span className="text-muted-foreground">Provider</span>
+              <span className="font-mono">{provider.psp}</span>
+              <span className="text-muted-foreground">
+                {railLabel(provider.rail)}
+              </span>
               {Object.entries(provider.ids ?? {})
                 .filter(([, value]) => value)
                 .map(([name, value]) => (
-                  <span key={name} className="[overflow-wrap:anywhere]">
+                  <code
+                    key={name}
+                    className="font-mono text-xs [overflow-wrap:anywhere]"
+                  >
                     {name}={value}
-                  </span>
+                  </code>
                 ))}
-              {provider.retired && <Badge variant="secondary">retired</Badge>}
+              {provider.retired && <Badge variant="secondary">Retired</Badge>}
             </li>
           )}
         </>

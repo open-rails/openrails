@@ -20,9 +20,11 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/migrate"
+	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 )
 
 func TestBatchPagePreflightParallel(t *testing.T) {
@@ -141,4 +143,169 @@ func TestBatchPagePreflightParallel(t *testing.T) {
 	cancel()
 	err = svc.Batch(canceledCtx, now, pageReq, queries, allow, func(Page) {}, func(BatchAnswer) {})
 	require.ErrorIs(t, err, context.Canceled)
+}
+
+func TestBatchCachingProjectedParallelAndPSPFreshness(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("OPENRAILS_CRITICAL_DSN"))
+	if dsn == "" {
+		t.Skip("OPENRAILS_CRITICAL_DSN is not set")
+	}
+	ctx := t.Context()
+	rawPool, err := pgxpool.New(ctx, dsn)
+	require.NoError(t, err)
+	t.Cleanup(rawPool.Close)
+
+	schema := "metrics_perf_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:20]
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	require.NoError(t, migrate.Apply(ctx, rawPool, migrate.Options{Schema: schema, Logger: logger}))
+	t.Cleanup(func() {
+		_, _ = rawPool.Exec(context.Background(), fmt.Sprintf("DROP SCHEMA IF EXISTS %s CASCADE", pgx.Identifier{schema}.Sanitize()))
+	})
+
+	database, err := db.NewWithPGXPool(logger, rawPool, schema)
+	require.NoError(t, err)
+
+	mid := billing.MerchantID(uuid.New())
+	custID := uuid.New()
+	pspSub := uuid.New()
+	pspPayOnly := uuid.New()
+	pspEmpty := uuid.New()
+	prodID := uuid.New()
+	priceID := uuid.New()
+	subID := uuid.New()
+	itemID := uuid.New()
+	now := time.Date(2026, 12, 12, 4, 0, 0, 0, time.UTC)
+
+	_, err = database.DataPool().Exec(ctx, `INSERT INTO billing.merchants (id, slug, status) VALUES ($1, $2, 'active')`, mid.UUID(), "mperf-"+uuid.NewString()[:8])
+	require.NoError(t, err)
+
+	mctx := merchant.WithID(ctx, mid)
+	err = database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx,
+			`INSERT INTO `+schema+`.psps (merchant_id, id, key, rail, environment, account_id)
+			 VALUES ($1, $2, 'stripe-sub', 'stripe', 'test', 'acct_sub'),
+			        ($1, $3, 'stripe-pay', 'stripe', 'test', 'acct_pay'),
+			        ($1, $4, 'solana-empty', 'solana', 'devnet', 'acct_sol')`,
+			mid.UUID(), pspSub, pspPayOnly, pspEmpty)
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.customers (merchant_id, id) VALUES ($1, $2)`, mid.UUID(), custID)
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.products (merchant_id, id, key, display_name, tier_rank, archived) VALUES ($1, $2, 'pro', 'Pro', 0, false)`, mid.UUID(), prodID)
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx,
+			`INSERT INTO `+schema+`.prices (merchant_id, id, product_id, key, public_id, kind, amount, currency, billing_interval_months, archived, revision, edits)
+			 VALUES ($1, $2, $3, 'pro-usd', 'pro:pro-usd', 'fixed', 2000, 'USD', 1, false, 1, 0)`,
+			mid.UUID(), priceID, prodID)
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx,
+			`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, psp_id, product_id, price_id, status, rail, collection_policy, card_subscription, started_at, created_at, updated_at)
+			 VALUES ($1, $2, $3, $4, $5, $6, 'active', 'stripe', 'provider', true, $7, $7, $7)`,
+			mid.UUID(), subID, custID, pspSub, prodID, priceID, now.Add(-48*time.Hour))
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx,
+			`INSERT INTO `+schema+`.subscription_items (merchant_id, id, subscription_id, customer_id, product_id, price_id, is_primary, quantity, created_at, updated_at)
+			 VALUES ($1, $2, $3, $4, $5, $6, true, 1, $7, $7)`,
+			mid.UUID(), itemID, subID, custID, prodID, priceID, now.Add(-48*time.Hour))
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx,
+			`INSERT INTO `+schema+`.mrr_log (merchant_id, subscription_id, subscription_item_id, customer_id, kind, occurred_at, change_id, currency, product_id, price_id, mrr_before, mrr, cause, imported, returned)
+			 VALUES ($1, $2, $3, $4, 'level', $5, $6, 'USD', $7, $8, 0, 2000, 'subscribed', false, false)`,
+			mid.UUID(), subID, itemID, custID, now.Add(-48*time.Hour), uuid.New(), prodID, priceID)
+		require.NoError(t, err)
+		invID := uuid.New()
+		_, err = tx.Exec(ctx,
+			`INSERT INTO `+schema+`.invoices (merchant_id, id, customer_id, psp_id, origin, status, currency, subtotal, total, number, payment_status, collection_method, collection_owner, finalized_at, completed_at)
+			 VALUES ($1, $2, $3, $4, 'merchant', 'paid', 'USD', 5000, 5000, 1001, 'succeeded', 'charge_automatically', 'provider', $5, $5)`,
+			mid.UUID(), invID, custID, pspPayOnly, now.Add(-24*time.Hour))
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx,
+			`INSERT INTO `+schema+`.payments (merchant_id, id, customer_id, psp_id, invoice_id, channel, rail, transaction_id, amount, currency, occurred_at)
+			 VALUES ($1, $2, $3, $4, $5, 'rail', 'stripe', 'ch_pay_only', 5000, 'USD', $6)`,
+			mid.UUID(), uuid.New(), custID, pspPayOnly, invID, now.Add(-24*time.Hour))
+		require.NoError(t, err)
+		return nil
+	})
+	require.NoError(t, err)
+
+	// 1. Verify ListPSPFreshness LATERAL index-only query matches exact PSP flags.
+	err = database.ReadMerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := database.NewWithPgxTx(tx).Gen(ctx).ListPSPFreshness(ctx, gen.ListPSPFreshnessParams{MerchantID: mid.UUID()})
+		require.NoError(t, err)
+		byKey := map[string]gen.ListPSPFreshnessRow{}
+		for _, r := range rows {
+			byKey[r.Key] = r
+		}
+		require.Len(t, byKey, 3)
+		require.True(t, byKey["stripe-sub"].LiveSubscriptions)
+		require.True(t, byKey["stripe-sub"].HasData)
+		require.False(t, byKey["stripe-pay"].LiveSubscriptions)
+		require.True(t, byKey["stripe-pay"].HasData)
+		require.False(t, byKey["solana-empty"].LiveSubscriptions)
+		require.False(t, byKey["solana-empty"].HasData)
+		return nil
+	})
+	require.NoError(t, err)
+
+	// 2. Backfill Layer-2/Layer-3 projection so projected MRR queries decouple onto the parallel worker pool.
+	_, err = mrrhistory.BackfillMerchant(ctx, database.DataPool(), mid.UUID())
+	require.NoError(t, err)
+
+	clockNow := now
+	svc := NewService(database)
+	svc.Cache(nil, func() time.Time { return clockNow }, nil, nil)
+	allow := func(*Plan) error { return nil }
+	rng := &billing.MetricsRange{Last: "30d"}
+	usd := map[string][]string{"currency": {"USD"}}
+	queries := []billing.MetricsBatchQuery{
+		{ID: "mrr", Query: billing.QueryMetricsParams{Measures: []string{"mrr"}, Filters: usd, Range: rng}},
+		{ID: "mrr_moves", Query: billing.QueryMetricsParams{Measures: []string{"mrr_movements"}, Filters: usd, Range: rng}},
+		{ID: "scheduled_mrr", Query: billing.QueryMetricsParams{Measures: []string{"scheduled_mrr"}, Filters: usd, Range: &billing.MetricsRange{Next: "12w"}}},
+		{ID: "renewals_due", Query: billing.QueryMetricsParams{Measures: []string{"renewals_due"}, Filters: usd, Range: &billing.MetricsRange{Next: "12w"}}},
+		{ID: "cash", Query: billing.QueryMetricsParams{Measures: []string{"cash"}, Filters: usd, Range: rng}},
+	}
+	runBatch := func() map[string]*Result {
+		out := map[string]*Result{}
+		err := svc.Batch(mctx, clockNow, nil, queries, allow, func(Page) {}, func(a BatchAnswer) {
+			require.NoError(t, a.Err, a.ID)
+			require.Nil(t, a.Invalid, a.ID)
+			out[a.ID] = a.Result
+		})
+		require.NoError(t, err)
+		return out
+	}
+
+	first := runBatch()
+	require.Equal(t, MoneyCell{Amount: 2000, Scale: 6}, first["mrr"].Rows[0][0])
+	require.Equal(t, MoneyCell{Amount: 5000, Scale: 6}, first["cash"].Rows[0][0])
+
+	// Insert a second payment without advancing the clock.
+	err = database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
+		invID := uuid.New()
+		_, err := tx.Exec(ctx,
+			`INSERT INTO `+schema+`.invoices (merchant_id, id, customer_id, psp_id, origin, status, currency, subtotal, total, number, payment_status, collection_method, collection_owner, finalized_at, completed_at)
+			 VALUES ($1, $2, $3, $4, 'merchant', 'paid', 'USD', 3000, 3000, 1002, 'succeeded', 'charge_automatically', 'provider', $5, $5)`,
+			mid.UUID(), invID, custID, pspPayOnly, now.Add(-1*time.Hour))
+		require.NoError(t, err)
+		_, err = tx.Exec(ctx,
+			`INSERT INTO `+schema+`.payments (merchant_id, id, customer_id, psp_id, invoice_id, channel, rail, transaction_id, amount, currency, occurred_at)
+			 VALUES ($1, $2, $3, $4, $5, 'rail', 'stripe', 'ch_pay_second', 3000, 'USD', $6)`,
+			mid.UUID(), uuid.New(), custID, pspPayOnly, invID, now.Add(-1*time.Hour))
+		return err
+	})
+	require.NoError(t, err)
+
+	// Direct Execute reads live cash (8000), while warm Batch serves cached cash (5000 -> "0.005") within BooksCacheTTL.
+	cashPlan, invalid := ValidateIn(&billing.QueryMetricsParams{Measures: []string{"cash"}, Filters: usd, Range: rng}, clockNow, time.UTC)
+	require.Nil(t, invalid)
+	directCash, err := svc.Execute(mctx, cashPlan)
+	require.NoError(t, err)
+	require.Equal(t, MoneyCell{Amount: 8000, Scale: 6}, directCash.Rows[0][0])
+
+	warm := runBatch()
+	require.Equal(t, "0.005", warm["cash"].Rows[0][0])
+
+	// Past BooksCacheTTL (2m): Batch recomputes cash (8000).
+	clockNow = clockNow.Add(BooksCacheTTL)
+	refreshed := runBatch()
+	require.Equal(t, MoneyCell{Amount: 8000, Scale: 6}, refreshed["cash"].Rows[0][0])
 }

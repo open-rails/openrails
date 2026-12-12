@@ -73,6 +73,7 @@ import {
   ProviderSyncBadge,
   SubscriptionStatus,
   endSeen,
+  isFutureEnded,
   statusLabel as subscriptionStatusLabel,
 } from "./status"
 import { CustomerName } from "#orba/components/customer-name"
@@ -88,9 +89,10 @@ export function SubscriptionDetailPage() {
     isPending: loading,
     error,
   } = useQuery(adminQueries.subscription(id))
-  const { data: paymentPage } = useQuery(
-    adminQueries.payments({ subscription_id: id }, 20)
-  )
+  const { data: paymentPage } = useQuery({
+    ...adminQueries.payments({ subscription_id: id }, 20),
+    enabled: Boolean(sub),
+  })
   const payments = paymentPage?.data ?? []
   const { data: customer } = useQuery(
     adminQueries.customer(sub?.customer_id ?? "")
@@ -164,7 +166,7 @@ export function SubscriptionDetailPage() {
             {railLabel(sub.rail)}
             {pspKey ? ` · ${pspKey}` : ""}
             {sub.rail_subscription_id
-              ? ` · its id there ${sub.rail_subscription_id}`
+              ? ` · Provider ID ${sub.rail_subscription_id}`
               : ""}
             {" · "}
             <span className="font-mono">{sub.id}</span>
@@ -226,7 +228,7 @@ export function SubscriptionDetailPage() {
               <span className="text-xs text-muted-foreground">
                 {sub.terms.source === "provider"
                   ? `As ${railLabel(sub.rail)} states it`
-                  : "Its price"}
+                  : "Plan / Price"}
               </span>
             </span>
           ) : pendingProviderRead ? (
@@ -253,7 +255,15 @@ export function SubscriptionDetailPage() {
         <Fact label="Started">
           {sub.started_at ? formatDay(sub.started_at) : "Unknown"}
         </Fact>
-        <Fact label={sub.status === "ended" ? "Ended" : "Current period"}>
+        <Fact
+          label={
+            sub.status === "ended"
+              ? isFutureEnded(sub)
+                ? "Ends"
+                : "Ended"
+              : "Current period"
+          }
+        >
           {sub.status === "ended" ? (
             sub.ended_at ? (
               formatDay(sub.ended_at)
@@ -286,7 +296,24 @@ export function SubscriptionDetailPage() {
           )}
         </Fact>
         <Fact label="MRR">
-          {sub.mrr ? formatMoneyCode(sub.mrr.amount, sub.mrr.currency) : "—"}
+          {sub.mrr ? (
+            <span className="flex flex-col">
+              <span>{formatMoneyCode(sub.mrr.amount, sub.mrr.currency)}</span>
+              {sub.mrr.scheduled && (
+                <span className="text-xs text-muted-foreground">
+                  {sub.mrr.scheduled.kind === "churn"
+                    ? `Scheduled churn on ${formatDay(sub.mrr.scheduled.effective_at)}`
+                    : `${
+                        sub.mrr.scheduled.kind === "expansion"
+                          ? "Scheduled expansion"
+                          : "Scheduled contraction"
+                      } (${formatMoneyCode(sub.mrr.scheduled.amount, sub.mrr.currency)}) on ${formatDay(sub.mrr.scheduled.effective_at)}`}
+                </span>
+              )}
+            </span>
+          ) : (
+            "—"
+          )}
         </Fact>
         <Fact label="At risk">
           {sub.mrr_risk

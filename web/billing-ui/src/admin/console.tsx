@@ -469,7 +469,7 @@ function BillingShell({
             ? [{ label: "Billing", items: billing.items }]
             : []),
           ...(showSettings
-            ? [{ label: "Settings", items: [billing.settings] }]
+            ? [{ label: "Settings", items: billing.settingsItems }]
             : []),
         ]
       : []),

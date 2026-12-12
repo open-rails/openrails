@@ -130,6 +130,7 @@ export const DRIFT_TYPES = [
   "drift.unlinked_schedule",
   "drift.provider_ended",
   "drift.terms_mismatch",
+  "drift.wrong_account",
 ] as const
 
 export type DriftType = (typeof DRIFT_TYPES)[number]
@@ -140,6 +141,7 @@ export const DRIFT_TYPE_LABELS: Record<DriftType, string> = {
   "drift.unlinked_schedule": "Unlinked schedule",
   "drift.provider_ended": "Ended at provider",
   "drift.terms_mismatch": "Terms mismatch",
+  "drift.wrong_account": "Wrong account",
 }
 
 export const isDriftType = (type: string | undefined | null): type is DriftType =>
@@ -266,7 +268,7 @@ export const ACTIONS: Record<string, ActionMeta> = {
   },
   release_held: {
     label: "Release what it holds",
-    does: "Releases every operation this hold holds: each runs as your request. Nothing is released if it holds another number by then.",
+    does: "Pre-approves every operation this hold holds as your request. While merchant writes are read-only, released operations stay parked until writes are raised to Limited or Full in Settings › Payment providers.",
   },
   confirm_sale: {
     label: "It was charged",
@@ -280,9 +282,23 @@ export const ACTIONS: Record<string, ActionMeta> = {
     label: "Discard what it holds",
     does: "Cancels every operation this hold holds that never reached its provider; a renewal or a bill's payment is owed and stays. Nothing is discarded if it holds another number by then.",
   },
+  end_subscription: {
+    label: "End subscription",
+    does: "Ends the local subscription and recomputes customer access.",
+  },
+  soft_delete_subscription: {
+    label: "Soft-delete legacy import error",
+    does: "Soft-deletes a zero-payment subscription record, revokes its stale access, and resolves this item. Refused if the subscription has recorded payments.",
+  },
 }
 
 const ACTION_OVERRIDES: Record<string, Record<string, ActionMeta>> = {
+  end_subscription: {
+    "drift.wrong_account": {
+      label: "End as provider ended",
+      does: "Ends the local subscription as provider_ended to preserve historical records, revokes stale access, and resolves this item.",
+    },
+  },
   adopt_or_revive: {
     "drift.still_billing_canceled": {
       label: "Revive local subscription",

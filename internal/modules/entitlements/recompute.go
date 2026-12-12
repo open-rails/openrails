@@ -314,9 +314,12 @@ func ComputeCustomerAccess(in RecomputeInput) []ProjectedWindow {
 		// For provider-billed active subscriptions with a confirmed paid period
 		// (from a provider read or webhook) whose current period has no paid
 		// invoice window yet, ensure the current period's subscription window
-		// is projected.
+		// is projected. Imported scheduled-cancel rows without a verified
+		// period start carry only their book-declared end date and bridge
+		// access via bookBridgeGrace instead so [book.AsOf, now) has no gap.
 		if sub.CollectionPolicy != models.CollectionPolicyEngine && sub.Status == models.StatusActive &&
-			sub.CurrentPeriodEndsAt != nil {
+			sub.CurrentPeriodEndsAt != nil &&
+			!(sub.CancelAtPeriodEnd && sub.BookAsOf != nil && sub.CurrentPeriodStartsAt == nil) {
 			for _, it := range targetItems(sub) {
 				startPtr, endPtr, ok := itemSubscriptionWindow(sub, it)
 				if !ok {
@@ -892,37 +895,19 @@ func computeItemGrace(
 		// (accessStart < ended_at <= now) still bridge [accessStart, ended_at)
 		// once so MEMBERS charts show zero valley between book.AsOf and now.
 		if sub.BookAsOf != nil && sub.EndedAt != nil {
-			accessStart := bookAccessStart(*sub.BookAsOf, now)
-			endAt := sub.EndedAt.UTC()
-			if !endAt.After(accessStart) {
-				return time.Time{}, nil, false
-			}
-			graceStart := accessStart
-			if latestPaidEnd != nil && latestPaidEnd.After(graceStart) {
-				graceStart = *latestPaidEnd
-			}
-			if !endAt.After(graceStart) {
-				return time.Time{}, nil, false
-			}
-			if !endAt.After(now) {
-				// Already in the past: only materialize once for an unread import
-				// if no closed grace row already covers [graceStart, endAt).
-				if sub.ProviderReadAt != nil {
-					return time.Time{}, nil, false
-				}
-				for _, cg := range closedGraces {
-					if cg.SourceID == sub.ID.String() && cg.ProductID == it.ProductID && cg.StartsAt.Equal(graceStart) && sameTimePtr(cg.EndsAt, &endAt) {
-						return time.Time{}, nil, false
-					}
-				}
-			}
-			return graceStart, &endAt, true
+			return bookBridgeGrace(sub, it, latestPaidEnd, closedGraces, sub.EndedAt.UTC(), now)
 		}
 		return time.Time{}, nil, false
 	}
 
 	// Case 2: Scheduled period-end cancellation or already canceled.
 	if sub.CancelAtPeriodEnd || sub.CanceledAt != nil {
+		// Imported future-dated cancel normalized to active + cancel_at_period_end
+		// keeps its book-bridge grace window through current_period_ends_at when no
+		// paid subscription window already covers it.
+		if sub.Status == models.StatusActive && sub.CancelAtPeriodEnd && sub.BookAsOf != nil && sub.CurrentPeriodEndsAt != nil {
+			return bookBridgeGrace(sub, it, latestPaidEnd, closedGraces, sub.CurrentPeriodEndsAt.UTC(), now)
+		}
 		return time.Time{}, nil, false
 	}
 
@@ -1007,6 +992,40 @@ func computeItemGrace(
 	}
 
 	return time.Time{}, nil, false
+}
+
+func bookBridgeGrace(
+	sub *SubscriptionFact,
+	it SubscriptionItemFact,
+	latestPaidEnd *time.Time,
+	closedGraces []ExistingAccessRow,
+	endAt time.Time,
+	now time.Time,
+) (start time.Time, end *time.Time, want bool) {
+	accessStart := bookAccessStart(*sub.BookAsOf, now)
+	if !endAt.After(accessStart) {
+		return time.Time{}, nil, false
+	}
+	graceStart := accessStart
+	if latestPaidEnd != nil && latestPaidEnd.After(graceStart) {
+		graceStart = *latestPaidEnd
+	}
+	if !endAt.After(graceStart) {
+		return time.Time{}, nil, false
+	}
+	if !endAt.After(now) {
+		// Already in the past: only materialize once for an unread import
+		// if no closed grace row already covers [graceStart, endAt).
+		if sub.ProviderReadAt != nil {
+			return time.Time{}, nil, false
+		}
+		for _, cg := range closedGraces {
+			if cg.SourceID == sub.ID.String() && cg.ProductID == it.ProductID && cg.StartsAt.Equal(graceStart) && sameTimePtr(cg.EndsAt, &endAt) {
+				return time.Time{}, nil, false
+			}
+		}
+	}
+	return graceStart, &endAt, true
 }
 
 func targetItems(sub *SubscriptionFact) []SubscriptionItemFact {

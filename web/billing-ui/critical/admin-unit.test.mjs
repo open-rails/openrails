@@ -4720,5 +4720,278 @@ describe("Dashboard Reports, Range URL sync, and Net expansion copy", () => {
       monthlyFlowHtml.includes(`data-incomplete-from="${monthStart.toISOString()}"`),
       "monthly flow chart containing current month must mark trailing incomplete month"
     )
+    assert.equal(
+      monthlyFlowHtml.includes("incomplete-hatch-"),
+      false,
+      "single final incomplete bar must not render a full-height hatched ReferenceArea wall"
+    )
+  })
+
+  it("verifies #1742 Reports monthly cancellations scope, Payment Health SSR, and bar-chart incomplete tails", async () => {
+    const { ReportsPage } = await ssr.ssrLoadModule(
+      "/src/admin/pages/dashboard/reports.tsx"
+    )
+    const { renewalsQuery, churnQuery } = await ssr.ssrLoadModule(
+      "/src/admin/pages/dashboard/reports-model.ts"
+    )
+    const { PaymentHealthPage } = await ssr.ssrLoadModule(
+      "/src/admin/pages/payments/health.tsx"
+    )
+    const { checkQueries, coverageQuery, reasonsQuery } = await ssr.ssrLoadModule(
+      "/src/admin/pages/payments/health-model.ts"
+    )
+    const { TimeSeriesViz, incompleteOverlayMode } = await ssr.ssrLoadModule(
+      "/src/admin/pages/dashboard/viz/time-series.tsx"
+    )
+    const { registry } = await ssr.ssrLoadModule(
+      "/src/admin/pages/dashboard/registry.ts"
+    )
+
+    const mixedFreshness = [
+      {
+        psp_id: "psp_mobius",
+        key: "mobius",
+        rail: "nmi",
+        current: true,
+        has_data: true,
+        known_through: "2026-12-12T00:00:00Z",
+        source: "now",
+        cause: "",
+        severity: "info",
+        awaiting: [],
+      },
+      {
+        psp_id: "psp_ccbill",
+        key: "ccbill",
+        rail: "ccbill",
+        current: false,
+        has_data: true,
+        known_through: null,
+        source: "none",
+        cause: "not_configured",
+        severity: "info",
+        awaiting: [],
+      },
+    ]
+
+    // 1. Single final incomplete bucket uses a vertical dashed ReferenceLine ("line"),
+    // while multi-bucket stale tails use a subtle background ReferenceArea ("area").
+    assert.equal(incompleteOverlayMode(-1, 10), "none")
+    assert.equal(incompleteOverlayMode(9, 10), "line")
+    assert.equal(incompleteOverlayMode(7, 10), "area")
+
+    const reg = registry({
+      measures: [{ name: "cash", class: "additive", unit: "money", dims: [] }],
+      dimensions: [],
+    })
+    const staleBarHtml = renderWithServices(
+      React.createElement(TimeSeriesViz, {
+        viz: "bar",
+        result: {
+          grain: "day",
+          timezone: "UTC",
+          known_through: "2026-12-09T00:00:00Z",
+          range: { from: "2026-12-08T00:00:00Z", to: "2026-12-12T00:00:00Z" },
+          columns: [
+            { name: "time", kind: "time" },
+            { name: "currency", kind: "dimension" },
+            { name: "cash", kind: "measure", unit: "money" },
+          ],
+          rows: [
+            ["2026-12-08T00:00:00Z", "USD", "1000.00"],
+            ["2026-12-09T00:00:00Z", "USD", "1200.00"],
+            ["2026-12-10T00:00:00Z", "USD", "900.00"],
+            ["2026-12-11T00:00:00Z", "USD", "0.00"],
+          ],
+        },
+        currency: "USD",
+        registry: reg,
+      })
+    )
+    assert.ok(staleBarHtml.includes('data-incomplete-from="2026-12-09T00:00:00Z"'))
+    assert.ok(staleBarHtml.includes('data-unknown-from="2026-12-09T00:00:00Z"'))
+
+    // 2. Reports > Monthly renewals: Canceled cell has NO ">=" prefix while Renewals paid keeps ">=".
+    const range = { from: "2026-11-01", to: "2026-11-30" }
+    const reportsHtml = renderWithServices(React.createElement(ReportsPage), {
+      pathname: "/admin/billing/reports",
+      search: "?tab=subscribers&from=2026-11-01&to=2026-11-30",
+      access: { metrics: true, merchant_config: "read" },
+      seed: (qc, services) => {
+        qc.setQueryData(
+          services.adminQueries.metricsPage({
+            range: { from: "2026-11-01", to: "2026-11-30" },
+            currency: "",
+          }).queryKey,
+          {
+            range: { from: "2026-11-01T00:00:00Z", to: "2026-12-01T00:00:00Z" },
+            timezone: "UTC",
+            currencies: ["USD"],
+            currency: "USD",
+            freshness: mixedFreshness,
+            products: [],
+          }
+        )
+        qc.setQueryData(
+          services.adminQueries.widgetMetrics(
+            renewalsQuery(range, range, "UTC")
+          ).queryKey,
+          {
+            range: { from: "2026-11-01T00:00:00Z", to: "2026-12-01T00:00:00Z" },
+            timezone: "UTC",
+            freshness: mixedFreshness,
+            columns: [
+              { name: "time", kind: "time" },
+              { name: "rebills", kind: "measure", unit: "count" },
+            ],
+            rows: [["2026-11-01T00:00:00Z", 1420]],
+          }
+        )
+        qc.setQueryData(
+          services.adminQueries.widgetMetrics(churnQuery(range, range, "UTC"))
+            .queryKey,
+          {
+            range: { from: "2026-11-01T00:00:00Z", to: "2026-12-01T00:00:00Z" },
+            timezone: "UTC",
+            freshness: mixedFreshness,
+            columns: [
+              { name: "time", kind: "time" },
+              { name: "cancellations", kind: "measure", unit: "count" },
+              { name: "subscriber_churn_rate", kind: "measure", unit: "ratio" },
+            ],
+            rows: [["2026-11-01T00:00:00Z", 310, 0.082]],
+          }
+        )
+      },
+    })
+    assert.ok(reportsHtml.includes("Renewals &amp; churn exclude ccbill"))
+    assert.match(reportsHtml, /data-cell="renewals"[^>]*>≥ 1,420</)
+    assert.match(reportsHtml, /data-cell="canceled"[^>]*>310</)
+    assert.equal(reportsHtml.includes("≥ 310"), false)
+
+    // 3. PaymentHealthPage: no DataCompletenessBanner, Dunning paused badge in read-only mode,
+    // overflow-y-auto on BIN table, formatted webhook count, AVS/CVV & gateway code meanings.
+    const scope = { owner: "", last: "30d" }
+    const healthHtml = renderWithServices(
+      React.createElement(PaymentHealthPage),
+      {
+        pathname: "/admin/billing/payments/health",
+        access: { metrics: true, merchant_config: "read" },
+        seed: (qc, services) => {
+          qc.setQueryData(services.adminQueries.psps().queryKey, {
+            data: [
+              {
+                id: "psp_mobius",
+                key: "mobius",
+                rail: "nmi",
+                environment: "live",
+                archived: false,
+                freshness: {
+                  current: true,
+                  has_data: true,
+                  known_through: "2026-12-12T00:00:00Z",
+                  awaiting: [],
+                },
+              },
+              {
+                id: "psp_ccbill",
+                key: "ccbill",
+                rail: "ccbill",
+                environment: "live",
+                archived: false,
+                freshness: {
+                  current: false,
+                  has_data: true,
+                  known_through: null,
+                  awaiting: [],
+                },
+              },
+            ],
+          })
+          qc.setQueryData(services.adminQueries.merchantControls().queryKey, {
+            writes: "readonly",
+          })
+          qc.setQueryData(
+            services.adminQueries.widgetMetrics(reasonsQuery(scope)).queryKey,
+            {
+              range: { from: "2026-11-12T00:00:00Z", to: "2026-12-12T00:00:00Z" },
+              freshness: mixedFreshness,
+              columns: [
+                { name: "decline_cause", kind: "dimension" },
+                { name: "reason", kind: "dimension" },
+                { name: "response_code", kind: "dimension" },
+                { name: "attempts", kind: "measure", unit: "count" },
+              ],
+              rows: [
+                ["customer", "incorrect_cvc", "225", 45],
+                ["customer", "incorrect_cvc", "201", 12],
+              ],
+              compare_rows: [
+                ["customer", "incorrect_cvc", "225", 30],
+                ["customer", "incorrect_cvc", "201", 20],
+              ],
+            }
+          )
+          const cq = checkQueries(scope)
+          qc.setQueryData(
+            services.adminQueries.widgetMetrics(cq.avs).queryKey,
+            {
+              range: { from: "2026-11-12T00:00:00Z", to: "2026-12-12T00:00:00Z" },
+              freshness: mixedFreshness,
+              columns: [
+                { name: "avs_result", kind: "dimension" },
+                { name: "outcome", kind: "dimension" },
+                { name: "attempts", kind: "measure", unit: "count" },
+              ],
+              rows: [["Z", "approved", 120]],
+            }
+          )
+          qc.setQueryData(
+            services.adminQueries.widgetMetrics(cq.cvv).queryKey,
+            {
+              range: { from: "2026-11-12T00:00:00Z", to: "2026-12-12T00:00:00Z" },
+              freshness: mixedFreshness,
+              columns: [
+                { name: "cvv_result", kind: "dimension" },
+                { name: "outcome", kind: "dimension" },
+                { name: "attempts", kind: "measure", unit: "count" },
+              ],
+              rows: [["M", "approved", 200]],
+            }
+          )
+          qc.setQueryData(
+            services.adminQueries.widgetMetrics(coverageQuery(scope)).queryKey,
+            {
+              range: { from: "2026-11-12T00:00:00Z", to: "2026-12-12T00:00:00Z" },
+              freshness: mixedFreshness,
+              columns: [
+                { name: "psp", kind: "dimension" },
+                { name: "observed_via", kind: "dimension" },
+                { name: "attempts", kind: "measure", unit: "count" },
+              ],
+              rows: [
+                ["psp_mobius", "webhook", 4233],
+                ["psp_mobius", "pull", 1200],
+              ],
+            }
+          )
+        },
+      }
+    )
+    assert.equal(
+      healthHtml.includes('data-testid="data-completeness-banner"'),
+      false,
+      "Payment Health must not render the redundant DataCompletenessBanner"
+    )
+    assert.ok(healthHtml.includes('data-dunning-paused="true"'))
+    assert.ok(healthHtml.includes("Dunning paused (read-only)"))
+    assert.ok(healthHtml.includes("max-h-72 overflow-y-auto"))
+    assert.ok(healthHtml.includes(">4,233<"))
+    assert.ok(healthHtml.includes(">1,200<"))
+    assert.ok(healthHtml.includes("ZIP matches (address no match)"))
+    assert.ok(healthHtml.includes("Invalid card security code"))
+    assert.ok(healthHtml.includes("Do not honor"))
+    assert.ok(healthHtml.includes("↑ +15"))
+    assert.ok(healthHtml.includes("↓ −8"))
   })
 })

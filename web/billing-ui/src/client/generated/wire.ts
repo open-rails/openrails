@@ -3000,6 +3000,7 @@ export type Price = {
   fixed?: FixedPriceTerms
   metered?: MeteredPrice
   provider: PriceProvider | null
+  subscribers?: PriceSubscribers
   created_at: string
   updated_at: string
 }
@@ -3068,6 +3069,12 @@ export type PriceProvider = {
   retired: boolean
   sync_status: "drifted" | "in_sync" | "missing" | "sync_disabled" | "unknown"
   drift: DriftField[]
+}
+
+export type PriceSubscribers = {
+  active: number
+  past_due: number
+  mrr?: string
 }
 
 export type PricingUnit = {

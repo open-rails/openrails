@@ -290,6 +290,37 @@ func TestProbePSPReaderVerifyClassifiesOutageVsPermanentPerSubError(t *testing.T
 		require.Error(t, err)
 	})
 
+	t.Run("all_wrong_account_errors_stay_per_subscription_not_outage", func(t *testing.T) {
+		wrongErr := fmt.Errorf("ccbill probe: %w", ErrWrongProviderAccount)
+		prober := &seqProber{fn: func(int, ProbeSubject) (*RemoteSnapshot, error) {
+			return nil, wrongErr
+		}}
+		reader := probePSPReader{provider: ProviderCCBill, psp: uuid.New(), prober: prober}
+		subs := makeSubs(3)
+
+		reads, err := reader.Verify(t.Context(), subs, now)
+		require.NoError(t, err, "wrong-account (-4) batch must never become a provider-wide outage")
+		require.Len(t, reads, 3)
+		for _, s := range subs {
+			require.True(t, IsWrongAccount(reads[s.ID].Err))
+		}
+	})
+
+	t.Run("mixed_wrong_account_and_outage_with_zero_successes_fails_closed", func(t *testing.T) {
+		prober := &seqProber{fn: func(call int, _ ProbeSubject) (*RemoteSnapshot, error) {
+			if call == 1 {
+				return nil, ErrWrongProviderAccount
+			}
+			return nil, retry.ErrUnavailable
+		}}
+		reader := probePSPReader{provider: ProviderCCBill, psp: uuid.New(), prober: prober}
+		subs := makeSubs(2)
+
+		reads, err := reader.Verify(t.Context(), subs, now)
+		require.Nil(t, reads)
+		require.ErrorIs(t, err, retry.ErrUnavailable)
+	})
+
 	t.Run("all_not_found_exhaustive_snapshots_succeed_without_batch_error", func(t *testing.T) {
 		prober := &seqProber{fn: func(_ int, subj ProbeSubject) (*RemoteSnapshot, error) {
 			return &RemoteSnapshot{
@@ -365,11 +396,18 @@ func TestIsPermanentPSPReadErrorAndShouldAbandon(t *testing.T) {
 		stubHTTPStatusErr{status: http.StatusTooManyRequests},
 		stubHTTPStatusErr{status: http.StatusServiceUnavailable},
 		ErrProviderUnread,
+		ErrWrongProviderAccount,
+		fmt.Errorf("ccbill probe: %w", ErrWrongProviderAccount),
 	}
 	for _, err := range neverAbandon {
 		require.False(t, isPermanentPSPReadError(err), "must never be permanent: %v", err)
 		require.False(t, shouldAbandonPSPRead(err, 100), "must never be abandoned even after 100 attempts: %v", err)
 	}
+	require.True(t, IsWrongAccount(ErrWrongProviderAccount))
+	require.True(t, IsWrongAccount(fmt.Errorf("ccbill probe: %w", ErrWrongProviderAccount)))
+	require.False(t, IsWrongAccount(nil))
+	require.False(t, IsWrongAccount(retry.ErrUnavailable))
+	require.False(t, isProviderReadOutage(ErrWrongProviderAccount))
 
 	// Canonical reason dedupes distinct XML syntax line numbers onto the same cause string.
 	r1 := canonicalPSPReadUnreadableReason(fmt.Errorf("sched-1: %w", &xml.SyntaxError{Msg: "unexpected EOF", Line: 12}), true)

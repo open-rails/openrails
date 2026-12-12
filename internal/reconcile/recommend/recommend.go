@@ -38,6 +38,12 @@ const (
 	// ActionGrantAccess grants a product free (makes freeloader access
 	// legitimate or restores access for a paid period).
 	ActionGrantAccess = "grant_access"
+	// ActionEndSubscription ends a subscription locally (as provider_ended on
+	// drift.wrong_account, or merchant cancel on renewal.stalled).
+	ActionEndSubscription = "end_subscription"
+	// ActionSoftDeleteSubscription soft-deletes a zero-payment subscription
+	// (deleted_at = now) and revokes its stale access.
+	ActionSoftDeleteSubscription = "soft_delete_subscription"
 )
 
 const (
@@ -345,4 +351,20 @@ func GrantAccessOffer(customerID billing.CustomerID, productID billing.ProductID
 		params["reason"] = reason
 	}
 	return Single(ActionGrantAccess, params)
+}
+
+// WrongAccountOffers builds offers for a subscription whose provider reports
+// it does not belong to the configured account or subaccount: end_subscription
+// is always offered as the default/recommended action, and
+// soft_delete_subscription is offered only when the subscription has zero
+// recorded payments.
+func WrongAccountOffers(subID billing.SubscriptionID, pspID billing.PSPID, railSubID string, canSoftDelete bool) Offers {
+	params := AdoptOrReviveParams(subID, pspID, railSubID)
+	actions := map[string]ActionOffer{
+		ActionEndSubscription: params,
+	}
+	if canSoftDelete {
+		actions[ActionSoftDeleteSubscription] = params
+	}
+	return NewOffers(ActionEndSubscription, actions)
 }

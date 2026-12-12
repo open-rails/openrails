@@ -4,6 +4,8 @@ import { useAdminServices } from "#orba/context"
 // Every tile and cell opens the matching attempt or cycle list.
 import { useMerchantConfig } from "#orba/lib/capabilities"
 import * as React from "react"
+import { HugeiconsIcon } from "@hugeicons/react"
+import { InformationCircleIcon } from "@hugeicons/core-free-icons"
 import { Link, useSearchParams } from "#orba/router"
 import { useQuery } from "@tanstack/react-query"
 
@@ -15,6 +17,11 @@ import {
   CardHeader,
   CardTitle,
 } from "#orba/components/ui/card"
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "#orba/components/ui/popover"
 import {
   Select,
   SelectContent,
@@ -39,7 +46,6 @@ import type {
 } from "#orba/lib/api/metrics"
 
 import { cn } from "#orba/lib/utils"
-import { DataCompletenessBanner } from "#orba/pages/dashboard/data-completeness-banner"
 import { FreshnessNote } from "#orba/pages/dashboard/freshness-note"
 import {
   formatMeasure,
@@ -59,6 +65,7 @@ import { WidgetVizView } from "#orba/pages/dashboard/widget-viz"
 
 import {
   acquirerQueries,
+  checkCodeMeaning,
   checkQueries,
   checkRows,
   checkoutFrictionQueries,
@@ -71,9 +78,11 @@ import {
   FIRST_FAILED,
   firstPaymentFailureRows,
   formatChange,
+  gatewayCodeLabel,
   humanizeCode,
   isHourlyScope,
   isResultHeld,
+  isSignificantChange,
   listURL,
   missedQuery,
   missedRows,
@@ -88,6 +97,7 @@ import {
   recoveryCurves,
   recoveryQueries,
   riskQueries,
+  tileAlertTone,
   TILES,
   tileValue,
   trendQueries,
@@ -107,6 +117,12 @@ export function PaymentHealthPage() {
   const [params, setParams] = useSearchParams()
   const config = useMerchantConfig()
   const psps = useQuery({ ...adminQueries.psps(), enabled: config }).data?.data
+  const controls = useQuery({
+    ...adminQueries.merchantControls(),
+    enabled: config,
+    meta: undefined,
+  })
+  const readOnly = controls.data?.writes === "readonly"
   const pspId = params.get("psp_id") ?? ""
   const psp = psps?.find((p) => p.id === pspId)
   const scope: Scope = {
@@ -192,7 +208,6 @@ export function PaymentHealthPage() {
         </div>
       </div>
 
-      <DataCompletenessBanner />
       {!scope.psp && undatedKeys.length > 0 ? (
         <div
           role="status"
@@ -243,7 +258,7 @@ export function PaymentHealthPage() {
       ) : null}
 
       <Tiles scope={scope} />
-      <DunningRecoveryKPIs scope={scope} />
+      <DunningRecoveryKPIs scope={scope} readOnly={readOnly} />
       <div className="grid gap-4 @min-[48rem]/page:grid-cols-2">
         <Trend
           title={
@@ -283,23 +298,16 @@ export function PaymentHealthPage() {
       />
       <Recovery
         scope={scope}
+        readOnly={readOnly}
         syncedPsps={syncedPsps}
         onSelectPsp={selectPsp}
       />
-      <div className="grid gap-4 @min-[48rem]/page:grid-cols-2">
-        <Missed
-          scope={scope}
-          pspKey={pspKey}
-          syncedPsps={syncedPsps}
-          onSelectPsp={selectPsp}
-        />
-        <Coverage
-          scope={scope}
-          pspKey={pspKey}
-          syncedPsps={syncedPsps}
-          onSelectPsp={selectPsp}
-        />
-      </div>
+      <MissedAndCoverage
+        scope={scope}
+        pspKey={pspKey}
+        syncedPsps={syncedPsps}
+        onSelectPsp={selectPsp}
+      />
     </div>
   )
 }
@@ -455,17 +463,70 @@ function Tiles({ scope }: { scope: Scope }) {
   )
 }
 
-function DunningRecoveryKPIs({ scope }: { scope: Scope }) {
+function InfoTip({ label, text }: { label: string; text: string }) {
+  return (
+    <Popover>
+      <PopoverTrigger
+        openOnHover
+        delay={150}
+        type="button"
+        aria-label={`About ${label}`}
+        onClick={(e) => {
+          e.preventDefault()
+          e.stopPropagation()
+        }}
+        className="ml-1 inline-flex size-4 shrink-0 items-center justify-center rounded-full align-text-bottom text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        data-health-info
+      >
+        <HugeiconsIcon icon={InformationCircleIcon} className="size-3.5" />
+      </PopoverTrigger>
+      <PopoverContent
+        onClick={(e) => {
+          e.preventDefault()
+          e.stopPropagation()
+        }}
+        className="w-72 text-xs leading-relaxed font-normal tracking-normal normal-case"
+      >
+        <p>{text}</p>
+      </PopoverContent>
+    </Popover>
+  )
+}
+
+function DunningRecoveryKPIs({
+  scope,
+  readOnly = false,
+}: {
+  scope: Scope
+  readOnly?: boolean
+}) {
   return (
     <section
       id="dunning-recovery"
       data-panel="dunning-recovery-kpis"
       className="flex flex-col gap-2"
     >
-      <h2 className="text-xs font-medium tracking-wider text-muted-foreground uppercase">
-        Dunning recovery ROI
-      </h2>
-      <div className="grid gap-3 grid-cols-[minmax(0,1fr)] @min-[31.5rem]/page:grid-cols-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 className="text-xs font-medium tracking-wider text-muted-foreground uppercase">
+          Dunning recovery ROI
+        </h2>
+        {readOnly ? (
+          <Badge
+            variant="outline"
+            data-dunning-paused="true"
+            className="border-amber-500/40 bg-amber-500/10 text-[11px] font-normal text-amber-700 dark:text-amber-400"
+          >
+            Dunning paused (read-only)
+          </Badge>
+        ) : null}
+      </div>
+      {readOnly ? (
+        <p className="text-xs text-muted-foreground">
+          Provider writes are in read-only mode, so OpenRails is not running
+          automatic dunning retries.
+        </p>
+      ) : null}
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-3 @min-[31.5rem]/page:grid-cols-3">
         {DUNNING_TILES.map((tile) => (
           <TileCard key={tile.id} tile={tile} scope={scope} />
         ))}
@@ -521,10 +582,7 @@ function TileCard({ tile, scope }: { tile: Tile; scope: Scope }) {
     : "—"
   const numeric =
     value && value.value !== null ? Number(value.value) : Number.NaN
-  const nonZeroAlert =
-    tile.highlightNonZero && Number.isFinite(numeric) && numeric > 0
-      ? tile.highlightNonZero
-      : null
+  const nonZeroAlert = tileAlertTone(tile, numeric)
   const canLink =
     Boolean(tile.list) &&
     !(tile.id === "missed" && (value?.value === null || Number(value?.value) === 0))
@@ -542,6 +600,7 @@ function TileCard({ tile, scope }: { tile: Tile; scope: Scope }) {
       <CardHeader>
         <CardTitle className="text-xs font-medium tracking-wider text-muted-foreground uppercase">
           {tile.title}
+          {tile.info ? <InfoTip label={tile.title} text={tile.info} /> : null}
         </CardTitle>
       </CardHeader>
       <CardContent className="flex flex-col gap-1">
@@ -599,7 +658,7 @@ function TileCard({ tile, scope }: { tile: Tile; scope: Scope }) {
               <span
                 className={cn(
                   "text-xs",
-                  value.change === null || value.change === 0
+                  !isSignificantChange(value)
                     ? "text-muted-foreground"
                     : value.worse
                       ? "text-failed"
@@ -632,12 +691,14 @@ function TileCard({ tile, scope }: { tile: Tile; scope: Scope }) {
 
 function VizPanel({
   title,
+  info,
   viz,
   query,
   dataPanel,
   heightClass = "h-56",
 }: {
   title: string
+  info?: string
   viz: WidgetViz
   query: QueryMetricsParams
   dataPanel?: string
@@ -648,7 +709,10 @@ function VizPanel({
   return (
     <Card data-panel={dataPanel}>
       <CardHeader>
-        <CardTitle className="text-sm">{title}</CardTitle>
+        <CardTitle className="text-sm">
+          {title}
+          {info ? <InfoTip label={title} text={info} /> : null}
+        </CardTitle>
       </CardHeader>
       <CardContent>
         <div className={heightClass}>
@@ -694,31 +758,37 @@ function DisputeProgramsAndRisk({ scope }: { scope: Scope }) {
   )
 }
 
+const BANK_DECLINES_INFO =
+  "Authorization rate is approved charges over issuer-answered charges. Declines by the card's bank combines Issuer declines (e.g. Do not honor, Insufficient funds) and Fraud declines as a share of issuer-answered charges."
+
 function AcquirerBreakdowns({ scope }: { scope: Scope }) {
   const queries = acquirerQueries(scope)
   return (
     <div className="flex flex-col gap-4">
       <VizPanel
         title="Authorization by PSP"
+        info={BANK_DECLINES_INFO}
         viz="table"
         query={queries.byPsp}
         dataPanel="authorization-by-psp"
-        heightClass="max-h-72"
+        heightClass="max-h-72 overflow-y-auto"
       />
       <div className="grid gap-4 @min-[48rem]/page:grid-cols-2">
         <VizPanel
           title="Authorization by brand"
+          info={BANK_DECLINES_INFO}
           viz="table"
           query={queries.byBrand}
           dataPanel="authorization-by-brand"
-          heightClass="max-h-72"
+          heightClass="max-h-72 overflow-y-auto"
         />
         <VizPanel
           title="Authorization by BIN"
+          info={BANK_DECLINES_INFO}
           viz="table"
           query={queries.byBin}
           dataPanel="authorization-by-bin"
-          heightClass="max-h-72"
+          heightClass="max-h-72 overflow-y-auto"
         />
       </div>
     </div>
@@ -989,53 +1059,75 @@ function Reasons({
                   </TableCell>
                   <TableCell />
                 </TableRow>
-                {g.rows.map((r) => (
-                  <TableRow key={`${r.reason}|${r.code}`}>
-                    <TableCell className="pl-6">
-                      <Link
-                        className="hover:underline"
-                        title={r.reason || undefined}
-                        to={link({
-                          decline_cause: [r.cause],
-                          reason: r.reason ? [r.reason] : [],
-                        })}
-                      >
-                        {r.reason ? humanizeCode(r.reason) : "—"}
-                      </Link>
-                    </TableCell>
-                    <TableCell>
-                      {r.code ? (
+                {g.rows.map((r) => {
+                  const codeMeaning = gatewayCodeLabel(r.code)
+                  const delta =
+                    r.previous !== null ? r.count - r.previous : null
+                  return (
+                    <TableRow key={`${r.reason}|${r.code}`}>
+                      <TableCell className="pl-6">
                         <Link
-                          className="font-mono text-xs hover:underline"
+                          className="hover:underline"
+                          title={r.reason || undefined}
                           to={link({
                             decline_cause: [r.cause],
-                            response_code: [r.code],
+                            reason: r.reason ? [r.reason] : [],
                           })}
                         >
-                          {r.code}
+                          {r.reason ? humanizeCode(r.reason) : "—"}
                         </Link>
-                      ) : (
-                        "—"
-                      )}
-                    </TableCell>
-                    <TableCell className="text-right tabular-nums">
-                      {r.count.toLocaleString()}
-                    </TableCell>
-                    <TableCell className="text-right tabular-nums">
-                      {pct(r.share)}
-                    </TableCell>
-                    <TableCell
-                      className={cn(
-                        "text-right tabular-nums",
-                        r.previous !== null && r.count > r.previous
-                          ? "text-failed"
-                          : "text-muted-foreground"
-                      )}
-                    >
-                      {r.previous === null ? "—" : r.previous.toLocaleString()}
-                    </TableCell>
-                  </TableRow>
-                ))}
+                      </TableCell>
+                      <TableCell>
+                        {r.code ? (
+                          <Link
+                            className="inline-flex items-baseline gap-1.5 hover:underline"
+                            to={link({
+                              decline_cause: [r.cause],
+                              response_code: [r.code],
+                            })}
+                          >
+                            <span className="font-mono text-xs">{r.code}</span>
+                            {codeMeaning ? (
+                              <span className="text-xs text-muted-foreground">
+                                {codeMeaning}
+                              </span>
+                            ) : null}
+                          </Link>
+                        ) : (
+                          "—"
+                        )}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        {r.count.toLocaleString()}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        {pct(r.share)}
+                      </TableCell>
+                      <TableCell className="text-right text-muted-foreground tabular-nums">
+                        {r.previous === null ? (
+                          "—"
+                        ) : (
+                          <span className="inline-flex items-baseline justify-end gap-1.5">
+                            <span>{r.previous.toLocaleString()}</span>
+                            {delta !== null && delta !== 0 ? (
+                              <span
+                                className={cn(
+                                  "text-[11px]",
+                                  delta > 0 ? "text-failed" : "text-settled"
+                                )}
+                                title={`${delta > 0 ? "Up" : "Down"} ${Math.abs(delta).toLocaleString()} vs previous period`}
+                              >
+                                {delta > 0
+                                  ? `↑ +${delta.toLocaleString()}`
+                                  : `↓ −${Math.abs(delta).toLocaleString()}`}
+                              </span>
+                            ) : null}
+                          </span>
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  )
+                })}
               </React.Fragment>
             ))}
           </TableBody>
@@ -1128,50 +1220,77 @@ function CheckTable({
             </TableRow>
           </TableHeader>
           <TableBody>
-            {rows.map((r) => (
-              <TableRow key={r.result}>
-                <TableCell
-                  className={cn(
-                    r.result && /^[A-Z0-9]{1,3}$/.test(r.result)
-                      ? "font-mono text-xs"
-                      : "text-sm"
-                  )}
-                  title={r.result || undefined}
-                >
-                  {r.result ? humanizeCode(r.result) : "Not reported"}
-                </TableCell>
-                <TableCell className="text-right tabular-nums">
-                  <Link
-                    className="hover:underline"
-                    to={listURL(
-                      "attempts",
-                      { ...NEW_CARD, [dimension]: r.result ? [r.result] : [] },
-                      scope,
-                      data?.range
-                    )}
+            {rows.map((r) => {
+              const meaning = r.result
+                ? checkCodeMeaning(dimension, r.result)
+                : null
+              return (
+                <TableRow key={r.result}>
+                  <TableCell
+                    title={
+                      meaning
+                        ? `${r.result}: ${meaning}`
+                        : r.result || undefined
+                    }
                   >
-                    {r.attempts.toLocaleString()}
-                  </Link>
-                </TableCell>
-                <TableCell className="text-right tabular-nums">
-                  <Link
-                    className="hover:underline"
-                    to={listURL(
-                      "attempts",
-                      {
-                        ...NEW_CARD,
-                        [dimension]: r.result ? [r.result] : [],
-                        outcome: FAILED_OUTCOMES,
-                      },
-                      scope,
-                      data?.range
+                    {r.result ? (
+                      meaning ? (
+                        <span className="inline-flex items-baseline gap-2">
+                          <span className="font-mono text-xs font-medium">
+                            {r.result}
+                          </span>
+                          <span className="text-xs text-muted-foreground">
+                            {meaning}
+                          </span>
+                        </span>
+                      ) : (
+                        <span
+                          className={cn(
+                            /^[A-Z0-9]{1,3}$/.test(r.result)
+                              ? "font-mono text-xs"
+                              : "text-sm"
+                          )}
+                        >
+                          {humanizeCode(r.result)}
+                        </span>
+                      )
+                    ) : (
+                      "Not reported"
                     )}
-                  >
-                    {pct(r.failureRate)}
-                  </Link>
-                </TableCell>
-              </TableRow>
-            ))}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">
+                    <Link
+                      className="hover:underline"
+                      to={listURL(
+                        "attempts",
+                        { ...NEW_CARD, [dimension]: r.result ? [r.result] : [] },
+                        scope,
+                        data?.range
+                      )}
+                    >
+                      {r.attempts.toLocaleString()}
+                    </Link>
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">
+                    <Link
+                      className="hover:underline"
+                      to={listURL(
+                        "attempts",
+                        {
+                          ...NEW_CARD,
+                          [dimension]: r.result ? [r.result] : [],
+                          outcome: FAILED_OUTCOMES,
+                        },
+                        scope,
+                        data?.range
+                      )}
+                    >
+                      {pct(r.failureRate)}
+                    </Link>
+                  </TableCell>
+                </TableRow>
+              )
+            })}
           </TableBody>
         </Table>
       )}
@@ -1181,20 +1300,45 @@ function CheckTable({
 
 function Recovery({
   scope,
+  readOnly = false,
   syncedPsps,
   onSelectPsp,
 }: {
   scope: Scope
+  readOnly?: boolean
   syncedPsps: SyncedPSP[]
   onSelectPsp: (id: string) => void
 }) {
   const metrics = useAdminServices().adminQueries.widgetMetrics
 
   const q = recoveryQueries(scope)
-  const rate = useQuery(metrics(q.rate))
-  const byAttempt = useQuery(metrics(q.byAttempt))
-  const byDays = useQuery(metrics(q.byDays))
-  const byChannel = useQuery(metrics(q.byChannel))
+  const rate = useQuery({ ...metrics(q.rate), enabled: !readOnly })
+  const byAttempt = useQuery({ ...metrics(q.byAttempt), enabled: !readOnly })
+  const byDays = useQuery({ ...metrics(q.byDays), enabled: !readOnly })
+  const byChannel = useQuery({ ...metrics(q.byChannel), enabled: !readOnly })
+
+  if (readOnly) {
+    return (
+      <Card
+        data-panel="dunning-recovery-paused"
+        className="border-dashed bg-muted/30"
+      >
+        <CardContent className="flex flex-wrap items-center justify-between gap-3 py-4 text-sm text-muted-foreground">
+          <p>
+            Dunning recovery charts will populate once provider writes are
+            enabled and automatic retries run.
+          </p>
+          <Link
+            to="/subscriptions/dunning"
+            className="font-medium text-foreground underline underline-offset-2 hover:text-primary"
+          >
+            Subscriptions › Dunning
+          </Link>
+        </CardContent>
+      </Card>
+    )
+  }
+
   const channelRows = recoveryChannelRows(byChannel.data)
   const loading = rate.isPending || byAttempt.isPending || byDays.isPending
   const pspId = scope.psp?.id
@@ -1386,7 +1530,7 @@ function CurveTable({
   )
 }
 
-function Missed({
+function MissedAndCoverage({
   scope,
   pspKey,
   syncedPsps,
@@ -1398,10 +1542,62 @@ function Missed({
   onSelectPsp: (id: string) => void
 }) {
   const metrics = useAdminServices().adminQueries.widgetMetrics
-
   const { data, isPending } = useQuery(metrics(missedQuery(scope)))
   const rows = missedRows(data)
   const held = isResultHeld(data, undefined, scope.psp?.id)
+  const showMissed = isPending || held || rows.length > 0
+
+  if (!showMissed) {
+    return (
+      <Coverage
+        scope={scope}
+        pspKey={pspKey}
+        syncedPsps={syncedPsps}
+        onSelectPsp={onSelectPsp}
+      />
+    )
+  }
+  return (
+    <div className="grid gap-4 @min-[48rem]/page:grid-cols-2">
+      <Missed
+        data={data}
+        isPending={isPending}
+        rows={rows}
+        held={held}
+        scope={scope}
+        pspKey={pspKey}
+        syncedPsps={syncedPsps}
+        onSelectPsp={onSelectPsp}
+      />
+      <Coverage
+        scope={scope}
+        pspKey={pspKey}
+        syncedPsps={syncedPsps}
+        onSelectPsp={onSelectPsp}
+      />
+    </div>
+  )
+}
+
+function Missed({
+  data,
+  isPending,
+  rows,
+  held,
+  scope,
+  pspKey,
+  syncedPsps,
+  onSelectPsp,
+}: {
+  data?: MetricsResult
+  isPending: boolean
+  rows: ReturnType<typeof missedRows>
+  held: boolean
+  scope: Scope
+  pspKey: (id: string) => string
+  syncedPsps: SyncedPSP[]
+  onSelectPsp: (id: string) => void
+}) {
   const partialExcluded = partialExcludedPSPs(data, scope.psp?.id)
   return (
     <Panel
@@ -1521,12 +1717,12 @@ function Coverage({
                 <TableCell className="text-xs">{pspKey(r.psp)}</TableCell>
                 <TableCell className="text-right tabular-nums">
                   <Link className="hover:underline" to={link(r.psp, "webhook")}>
-                    {r.webhook}
+                    {r.webhook.toLocaleString()}
                   </Link>
                 </TableCell>
                 <TableCell className="text-right tabular-nums">
                   <Link className="hover:underline" to={link(r.psp, "pull")}>
-                    {r.pull}
+                    {r.pull.toLocaleString()}
                   </Link>
                 </TableCell>
                 <TableCell className="text-right tabular-nums">

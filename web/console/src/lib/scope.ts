@@ -4,6 +4,13 @@ import type {
   useBillingNav,
 } from "@openrails/billing-ui/admin"
 import type { DeploymentConfigAccess } from "../config"
+import {
+  CreditCardIcon,
+  SettingsIcon,
+  StoreIcon,
+  TaxesIcon,
+  UserShieldIcon,
+} from "./icons"
 
 export type ConsoleScope = "deployment" | "merchant"
 
@@ -102,15 +109,45 @@ export function buildDeploymentSections(options: {
 }): AdminNavSection[] {
   const items: AdminNavItem[] = []
   if (canAccessDeploymentConfig(options.deploymentConfig)) {
-    items.push({ title: "Settings", href: "/admin/deployment/settings" })
+    items.push({
+      title: "Settings",
+      href: "/admin/deployment/settings",
+      icon: SettingsIcon,
+    })
   }
   if (options.operators) {
-    items.push({ title: "Operators", href: "/admin/deployment/operators" })
+    items.push({
+      title: "Operators",
+      href: "/admin/deployment/operators",
+      icon: UserShieldIcon,
+    })
   }
   if (options.root) {
-    items.push({ title: "Merchants", href: "/admin/deployment/merchants" })
+    items.push({
+      title: "Merchants",
+      href: "/admin/deployment/merchants",
+      icon: StoreIcon,
+    })
   }
   return items.length ? [{ label: "Deployment", items }] : []
+}
+
+function flattenedSettingsItems(
+  billing: NonNullable<ReturnType<typeof useBillingNav>>
+): AdminNavItem[] {
+  if (billing.settingsItems?.length) return billing.settingsItems
+  if (billing.settings.items?.length) {
+    return billing.settings.items.map((sub) => ({
+      title: sub.title,
+      href: sub.href,
+      icon: sub.href.endsWith("/psps")
+        ? CreditCardIcon
+        : sub.href.endsWith("/tax")
+          ? TaxesIcon
+          : SettingsIcon,
+    }))
+  }
+  return [billing.settings]
 }
 
 export function buildMerchantSections(
@@ -120,6 +157,8 @@ export function buildMerchantSections(
   return [
     ...(billing ? [{ label: "Billing", items: billing.items }] : []),
     ...(team.items.length ? [team] : []),
-    ...(billing ? [{ label: "Settings", items: [billing.settings] }] : []),
+    ...(billing
+      ? [{ label: "Settings", items: flattenedSettingsItems(billing) }]
+      : []),
   ]
 }

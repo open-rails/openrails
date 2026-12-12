@@ -352,12 +352,18 @@ func decide(sub SubscriptionState, ev EvidenceBundle, now time.Time, dunningWind
 
 	if sub.CancelAtPeriodEnd {
 		// Scheduled to cancel at period end: never renew, enter dunning, or
-		// park unverified on the clock. Only a provider-confirmed death ends
-		// it ahead of the period-end finalization sweeper.
+		// park unverified on the clock. While paid time still remains, a
+		// provider reporting the schedule canceled or absent is expected (NMI
+		// deletes schedules on cancel, and imported future-dated cancels land
+		// active + cancel_at_period_end); only a chargeback ends it ahead of
+		// the period-end finalization sweeper.
 		if ev.Snapshot != nil && sub.RailSubscriptionID != "" {
 			cycle := billingCycle{sub.CycleHours, sub.CycleMonths}
 			d := decideFromSnapshot(sub.Rail, sub.RailSubscriptionID, sub.PeriodStart, sub.PeriodEnd, cycle, periodEnd, caseStart(sub, periodEnd), ev.Snapshot, now, dunningWindow)
 			if d.Kind == TransitionCancel {
+				if sub.PeriodEnd != nil && sub.PeriodEnd.After(now) && d.ProviderKind != lifecycle.CancelChargeback {
+					return Decision{Kind: TransitionNone, Backfill: d.Backfill, RemoteCustomerID: d.RemoteCustomerID, Reason: "cancel_at_period_end_scheduled"}
+				}
 				return gateCancelCertainty(d, ev)
 			}
 			return Decision{Kind: TransitionNone, Backfill: d.Backfill, RemoteCustomerID: d.RemoteCustomerID, Reason: "cancel_at_period_end_scheduled"}

@@ -21,6 +21,8 @@ let tileToggleMod
 let rangeMod
 let libMod
 let adminContextMod
+let timeSeriesMod
+let breakdownMod
 
 before(async () => {
   ssr = await createServer({
@@ -52,6 +54,12 @@ before(async () => {
   rangeMod = await ssr.ssrLoadModule("/src/admin/pages/dashboard/range.ts")
   libMod = await ssr.ssrLoadModule("/src/admin/pages/dashboard/lib.ts")
   adminContextMod = await ssr.ssrLoadModule("/src/admin/context.tsx")
+  timeSeriesMod = await ssr.ssrLoadModule(
+    "/src/admin/pages/dashboard/viz/time-series.tsx"
+  )
+  breakdownMod = await ssr.ssrLoadModule(
+    "/src/admin/pages/dashboard/viz/breakdown.tsx"
+  )
 })
 
 after(async () => {
@@ -526,7 +534,17 @@ describe("Dashboard Pass-4 fixes", () => {
       "partial"
     )
     assert.equal(libMod.partialBoundKind("nrr", "ratio"), "partial")
-    assert.equal(libMod.partialBoundKind("expected_renewal_revenue", "money"), null)
+    assert.equal(
+      libMod.partialBoundKind("expected_renewal_revenue", "money"),
+      "lower_bound"
+    )
+    assert.equal(
+      libMod.partialBoundKind("expected_new_sales", "money"),
+      "lower_bound"
+    )
+    assert.equal(libMod.partialBoundKind("members", "count"), null)
+    assert.equal(libMod.partialBoundKind("cancellations", "count"), null)
+    assert.equal(libMod.partialBoundKind("usage_units", "count"), null)
 
     // Monotonic total (cash) shows lower-bound qualifier in KpiViz & info popover.
     const cashResult = {
@@ -790,5 +808,309 @@ describe("Dashboard Pass-4 fixes", () => {
       payment_kind: ["sale"],
       currency: ["USD"],
     })
+  })
+
+  it("fixes Iteration-5 Overview, Reports, and chart accuracy bugs (#1742)", () => {
+    const mixedFreshness = [
+      {
+        psp_id: "psp_mobius",
+        key: "mobius",
+        rail: "nmi",
+        current: true,
+        has_data: true,
+        known_through: "2026-12-10T17:31:44Z",
+        source: "now",
+        cause: "",
+        severity: "info",
+        awaiting: [],
+      },
+      {
+        psp_id: "psp_ccbill",
+        key: "ccbill",
+        rail: "ccbill",
+        current: false,
+        has_data: true,
+        known_through: null,
+        source: "none",
+        cause: "not_configured",
+        severity: "info",
+        awaiting: [],
+      },
+    ]
+
+    const renderWithProviders = (element) => {
+      const qc = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      })
+      try {
+        return renderToStaticMarkup(
+          React.createElement(
+            QueryClientProvider,
+            { client: qc },
+            React.createElement(
+              adminContextMod.AdminContext.Provider,
+              {
+                value: {
+                  host: {},
+                  services: {
+                    adminQueries: {
+                      access: () => ({
+                        queryKey: ["access"],
+                        queryFn: async () => ({}),
+                      }),
+                      disputePrograms: () => ({
+                        queryKey: ["dispute-programs"],
+                        queryFn: async () => ({ data: [] }),
+                      }),
+                      psps: () => ({
+                        queryKey: ["psps"],
+                        queryFn: async () => ({ data: [] }),
+                      }),
+                      allProducts: () => ({
+                        queryKey: ["products"],
+                        queryFn: async () => ({ data: [] }),
+                      }),
+                    },
+                  },
+                  activeMerchant: { id: "m_1", slug: "test" },
+                  basePath: "/admin",
+                },
+              },
+              element
+            )
+          )
+        )
+      } finally {
+        qc.clear()
+      }
+    }
+
+    // 1. MEMBERS does not show >= or Excludes ccbill, and info.ts says Projected from Dec 10, 2026.
+    const membersResult = {
+      timezone: "UTC",
+      range: { from: "2026-11-12T00:00:00Z", to: "2026-12-13T00:00:00Z" },
+      known_through: "2026-12-10T17:31:44Z",
+      freshness: mixedFreshness,
+      columns: [{ name: "members", kind: "measure", unit: "count" }],
+      rows: [[3602]],
+    }
+    const membersReg = makeRegistry({
+      members: { name: "members", class: "snapshot", unit: "count" },
+    })
+    const membersHtml = renderWithProviders(
+      React.createElement(kpiMod.KpiViz, {
+        result: membersResult,
+        registry: membersReg,
+      })
+    )
+    assert.ok(membersHtml.includes("3,602"))
+    assert.equal(membersHtml.includes("≥"), false)
+    assert.equal(membersHtml.includes("Excludes ccbill"), false)
+    assert.equal(membersHtml.includes("data-partial-bound"), false)
+
+    const membersInfo = infoMod.tileInfo(
+      {
+        id: "kpi-members",
+        title: "Members",
+        viz: "kpi",
+        query: { measures: ["members"], range: { last: "30d" } },
+        grid: { x: 0, y: 0, w: 3, h: 3 },
+      },
+      membersResult,
+      membersReg
+    )
+    assert.equal(
+      membersInfo.window,
+      "Projected from Dec 10, 2026 (last full provider snapshot)."
+    )
+    assert.equal(membersInfo.window.startsWith("At "), false)
+
+    // 2. ForecastViz qualifies combined totals with >= and Excludes ccbill.
+    const forecastResult = {
+      timezone: "UTC",
+      range: { from: "2026-12-12T00:00:00Z", to: "2027-01-11T00:00:00Z" },
+      freshness: mixedFreshness,
+      columns: [
+        { name: "currency", kind: "dimension" },
+        { name: "expected_renewal_revenue", kind: "measure", unit: "money" },
+      ],
+      rows: [["USD", "48983.50"]],
+    }
+    const forecastReg = makeRegistry({
+      expected_renewal_revenue: {
+        name: "expected_renewal_revenue",
+        class: "additive",
+        unit: "money",
+      },
+    })
+    const forecastHtml = renderWithProviders(
+      React.createElement(kpiMod.ForecastViz, {
+        result: forecastResult,
+        currency: "USD",
+        registry: forecastReg,
+      })
+    )
+    assert.ok(forecastHtml.includes("≥ $48,983.50"))
+    assert.ok(forecastHtml.includes("Excludes ccbill"))
+    assert.ok(forecastHtml.includes('data-partial-bound="lower_bound"'))
+
+    const forecastFilteredHtml = renderWithProviders(
+      React.createElement(kpiMod.ForecastViz, {
+        result: forecastResult,
+        currency: "USD",
+        psp: "psp_mobius",
+        registry: forecastReg,
+      })
+    )
+    assert.equal(forecastFilteredHtml.includes("≥"), false)
+    assert.equal(forecastFilteredHtml.includes("Excludes ccbill"), false)
+
+    // 3. VAMP with null / empty reading (e.g. solana) never prints "Below warning 0.5%".
+    const vampReg = {
+      ...makeRegistry({
+        vamp_ratio: {
+          name: "vamp_ratio",
+          class: "ratio",
+          unit: "ratio",
+          direction: "down_is_good",
+          thresholds: [
+            { label: "warning", value: 0.005, effective_from: "2025-01-01T00:00:00Z" },
+          ],
+        },
+      }),
+      direction: () => "down_is_good",
+      thresholds: () => [
+        { label: "warning", value: 0.005, effective_from: "2025-01-01T00:00:00Z" },
+      ],
+    }
+    const vampEmptyHtml = renderWithProviders(
+      React.createElement(kpiMod.KpiViz, {
+        result: {
+          timezone: "UTC",
+          range: { from: "2026-11-12T00:00:00Z", to: "2026-12-12T00:00:00Z" },
+          columns: [{ name: "vamp_ratio", kind: "measure", unit: "ratio" }],
+          rows: [[null]],
+        },
+        psp: "psp_solana",
+        registry: vampReg,
+      })
+    )
+    assert.ok(vampEmptyHtml.includes("—"))
+    assert.equal(vampEmptyHtml.includes("Below warning"), false)
+
+    // 4. Involuntary churn under a single PSP suppresses unfiltered All-PSPs subscribers_lost sparkline.
+    const churnReg = {
+      ...makeRegistry({
+        subscriber_churn_rate: {
+          name: "subscriber_churn_rate",
+          class: "ratio",
+          unit: "ratio",
+        },
+        subscribers_lost: {
+          name: "subscribers_lost",
+          class: "additive",
+          unit: "count",
+        },
+      }),
+      dims: (ms) =>
+        ms.every((m) => m === "subscriber_churn_rate")
+          ? ["psp", "churn_type"]
+          : ["churn_type"],
+    }
+    assert.equal(
+      rangeMod.chartDropsPsp(
+        {
+          measures: ["subscriber_churn_rate"],
+          filters: { psp: ["psp_solana"], churn_type: ["involuntary"] },
+          range: { last: "30d" },
+        },
+        { measures: ["subscribers_lost"], label: "Lost customers" },
+        churnReg
+      ),
+      true
+    )
+    const churnHtml = renderWithProviders(
+      React.createElement(kpiMod.KpiViz, {
+        result: {
+          timezone: "UTC",
+          range: { from: "2026-11-12T00:00:00Z", to: "2026-12-12T00:00:00Z" },
+          columns: [
+            { name: "subscriber_churn_rate", kind: "measure", unit: "ratio" },
+          ],
+          rows: [[null]],
+        },
+        spark: {
+          timezone: "UTC",
+          grain: "day",
+          range: { from: "2026-11-12T00:00:00Z", to: "2026-12-12T00:00:00Z" },
+          columns: [
+            { name: "time", kind: "time" },
+            { name: "subscribers_lost", kind: "measure", unit: "count" },
+          ],
+          rows: [
+            ["2026-12-08T00:00:00Z", 5],
+            ["2026-12-09T00:00:00Z", 8],
+          ],
+        },
+        psp: "psp_solana",
+        registry: churnReg,
+      })
+    )
+    assert.equal(churnHtml.includes("data-sparkline"), false)
+
+    // 5. snapshotLineDomain zooms in on snapshot balance range instead of forcing 0 baseline.
+    const domain = timeSeriesMod.snapshotLineDomain(
+      [
+        { bucket: "Dec 1", "series-0": 71250 },
+        { bucket: "Dec 10", "series-0": 71673 },
+      ],
+      ["series-0"]
+    )
+    assert.ok(domain && domain[0] >= 71000 && domain[0] < 71250, `got domain ${JSON.stringify(domain)}`)
+    assert.ok(domain && domain[1] > 71673 && domain[1] <= 72000, `got domain ${JSON.stringify(domain)}`)
+
+    // 6. Movement legend labels are Title-cased and card brands are capitalized.
+    assert.equal(libMod.dimValueLabel("movement", "churn"), "Churn")
+    assert.equal(libMod.dimValueLabel("movement", "contraction"), "Contraction")
+    assert.equal(libMod.dimValueLabel("movement", "expansion"), "Expansion")
+    assert.equal(libMod.dimValueLabel("movement", "new"), "New")
+    assert.equal(libMod.dimValueLabel("movement", "reactivation"), "Reactivation")
+    assert.equal(libMod.dimValueLabel("card_brand", "visa"), "Visa")
+    assert.equal(libMod.dimValueLabel("card_brand", "mastercard"), "Mastercard")
+    assert.equal(libMod.dimValueLabel("card_brand", "amex"), "Amex")
+
+    const brandTableHtml = renderWithProviders(
+      React.createElement(breakdownMod.TableViz, {
+        result: {
+          range: { from: "2026-11-12T00:00:00Z", to: "2026-12-12T00:00:00Z" },
+          columns: [
+            { name: "card_brand", kind: "dimension" },
+            { name: "attempts", kind: "measure", unit: "count" },
+            {
+              name: "issuer_discretion_decline_rate",
+              kind: "measure",
+              unit: "ratio",
+            },
+          ],
+          rows: [
+            ["visa", 1200, 0.08],
+            ["mastercard", 400, 0.11],
+          ],
+        },
+      })
+    )
+    assert.ok(brandTableHtml.includes(">Visa<"))
+    assert.ok(brandTableHtml.includes(">Mastercard<"))
+
+    // 7. Daily subscribers CSV header uses gained_subscribers.
+    const csv = reportsModel.dailyCsv([
+      { date: "2026-12-10", started: 389, canceled: 120, net: 269 },
+    ])
+    assert.deepEqual(csv.header, [
+      "date",
+      "gained_subscribers",
+      "churned_subscribers",
+      "net_change",
+    ])
   })
 })

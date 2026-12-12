@@ -211,13 +211,26 @@ export function CustodySettings({
   )
   return (
     <section className="grid gap-5" aria-label="Card vaults">
-      <div>
-        <h2 className="text-base font-semibold">Card vaults</h2>
-        <p className="text-sm text-muted-foreground">
-          External card vaults (Basis Theory or HyperSwitch) and each card PSP's
-          built-in self-scoped vault. Choose where new cards are stored in the
-          PSP dialog; existing cards and subscriptions stay where they are.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="grid min-w-0 flex-1 gap-1">
+          <h2 className="text-base font-semibold">Card vaults</h2>
+          <p className="text-sm text-muted-foreground">
+            External card vaults (Basis Theory or HyperSwitch) and each card
+            PSP&apos;s built-in self-scoped vault. Choose where new cards are
+            stored in the PSP dialog; existing cards and subscriptions stay
+            where they are.
+          </p>
+        </div>
+        {edits && !cardVaults.error && !cardVaultsLoading && !pspsLoading && (
+          <Button
+            className="shrink-0"
+            variant="outline"
+            size="sm"
+            onClick={() => setEditing("new")}
+          >
+            Add vault
+          </Button>
+        )}
       </div>
       {cardVaults.error ? (
         <div
@@ -389,15 +402,6 @@ export function CustodySettings({
             </TableBody>
           </Table>
         )
-      )}
-      {edits && !cardVaults.error && !cardVaultsLoading && !pspsLoading && (
-        <Button
-          className="justify-self-start"
-          variant="outline"
-          onClick={() => setEditing("new")}
-        >
-          Add vault
-        </Button>
       )}
       {editing && (
         <CustodianDialog

@@ -47,7 +47,9 @@ func DunningViews(ctx context.Context, d *db.DB, postures controls.View, subs []
 	}
 	var ids []uuid.UUID
 	var dues, starts []time.Time
+	subByID := make(map[uuid.UUID]*models.Subscription, len(dunned))
 	for _, sub := range dunned {
+		subByID[sub.ID] = sub
 		c, ok := cases[sub.ID]
 		if out[sub.ID], err = dunningOf(policy, sub, c, ok, prices[sub.PriceID]); err != nil {
 			return nil, err
@@ -84,28 +86,40 @@ func DunningViews(ctx context.Context, d *db.DB, postures controls.View, subs []
 		return nil, err
 	}
 	for _, row := range rows {
-		view := out[row.SubscriptionID]
-		// The counters miss a card-fix decline and the recorded attempts miss
-		// imported history: each undercounts, so the case has made the larger.
-		view.Attempts = max(view.Attempts, int(row.Declines))
-		if row.Reason != "" {
-			reason := billing.DeclineReason(row.Reason)
-			view.LastFailureReason = &reason
-		}
-		// A case with a next attempt is no longer waiting on a card: a
-		// reissued card resumed it.
 		c, ok := cases[row.SubscriptionID]
-		if row.LastAction == string(decline.FixPaymentMethod) && (!ok || c.NextAttemptAt == nil) {
-			view.WaitingForNewCard = true
-			if ok && c.EndsAt != nil {
-				deadline := c.EndsAt.UTC()
-				view.FinalRetryAt = &deadline
-			} else {
-				view.FinalRetryAt = nil
-			}
-		}
+		applyRenewalDecline(out[row.SubscriptionID], subByID[row.SubscriptionID], c, ok, row)
 	}
 	return out, nil
+}
+
+// applyRenewalDecline overlays the latest renewal decline row onto a
+// subscription's dunning view. A live case with a scheduled NextAttemptAt is no
+// longer waiting on a card once a reissued card resumed it (sub_status=retrying),
+// whereas an unattempted resumed backlog case still holds the initial
+// NextAttemptAt ResumeCollection wrote even when its latest pre-resume decline
+// requires a new payment method.
+func applyRenewalDecline(view *billing.SubscriptionDunning, sub *models.Subscription, c collection.Case, hasCase bool, row gen.ListRenewalDeclinesRow) {
+	if view == nil {
+		return
+	}
+	// The counters miss a card-fix decline and the recorded attempts miss
+	// imported history: each undercounts, so the case has made the larger.
+	view.Attempts = max(view.Attempts, int(row.Declines))
+	if row.Reason != "" {
+		reason := billing.DeclineReason(row.Reason)
+		view.LastFailureReason = &reason
+	}
+	resumedUnattempted := (sub != nil && sub.SubStatus != nil && *sub.SubStatus == models.SubStatusResumedBacklog) || (hasCase && c.ResumedAt != nil && !c.Attempted())
+	if row.LastAction == string(decline.FixPaymentMethod) && (!hasCase || c.NextAttemptAt == nil || resumedUnattempted) {
+		view.WaitingForNewCard = true
+		view.NextRetryAt = nil
+		if hasCase && c.EndsAt != nil {
+			deadline := c.EndsAt.UTC()
+			view.FinalRetryAt = &deadline
+		} else {
+			view.FinalRetryAt = nil
+		}
+	}
 }
 
 // dunningOf is one case's dunning under the merchant's current policy.

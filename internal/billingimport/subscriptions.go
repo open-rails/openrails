@@ -116,7 +116,7 @@ func (l *landing) subscriptions(ctx context.Context) error {
 				delete(held, key) // pruned meanwhile
 				continue
 			}
-			sub.Status, sub.ProviderReadAt, sub.CurrentPeriodEndsAt, sub.StartedAt, sub.EndedAt, sub.PriceID, sub.ProductID = c.Status, c.ProviderReadAt, c.CurrentPeriodEndsAt, c.StartedAt, c.EndedAt, c.PriceID, c.ProductID
+			sub.Status, sub.SubStatus, sub.CancelAtPeriodEnd, sub.ProviderReadAt, sub.CurrentPeriodEndsAt, sub.StartedAt, sub.EndedAt, sub.PriceID, sub.ProductID = c.Status, c.SubStatus, c.CancelAtPeriodEnd, c.ProviderReadAt, c.CurrentPeriodEndsAt, c.StartedAt, c.EndedAt, c.PriceID, c.ProductID
 			held[key] = sub
 		}
 	}
@@ -220,7 +220,7 @@ func (l *landing) subscriptions(ctx context.Context) error {
 		case older && (!exists || f.d.End == nil):
 			// A newer declaration landed first; this one adds nothing.
 			l.res.Skipped = append(l.res.Skipped, f.d.SourceID)
-		case older && sub.Status == string(models.StatusEnded):
+		case older && isCanceledRow(sub):
 			e := newEndRow(sub.ID, f.d.End)
 			e.Older = true
 			fills = append(fills, e)
@@ -231,11 +231,11 @@ func (l *landing) subscriptions(ctx context.Context) error {
 				return err
 			}
 		case !exists:
-			row := newLandRow(len(fresh), f)
+			row := newLandRow(len(fresh), f, l.book.AsOf, l.now)
 			fresh = append(fresh, row)
 			freshFacts[row.ID] = f
 		case f.d.End == nil:
-			if sub.Status != string(models.StatusEnded) && sub.ProviderReadAt == nil && sub.CurrentPeriodEndsAt == nil {
+			if !isCanceledRow(sub) && sub.ProviderReadAt == nil && sub.CurrentPeriodEndsAt == nil {
 				l.markAccessCustomer(sub.CustomerID)
 			}
 			queuePrice(sub, f.price)
@@ -246,15 +246,20 @@ func (l *landing) subscriptions(ctx context.Context) error {
 			}
 			queueHistory(sub.ID, sub.CustomerID, sub.ProductID, f.d.History)
 			keptHeld = append(keptHeld, heldSub{f: f, sub: sub})
-		case sub.Status != string(models.StatusEnded) && sub.ProviderReadAt == nil && sub.CurrentPeriodEndsAt == nil:
-			ends = append(ends, newEndRow(sub.ID, f.d.End))
+		case !isCanceledRow(sub) && sub.ProviderReadAt == nil && sub.CurrentPeriodEndsAt == nil:
+			e := newEndRow(sub.ID, f.d.End)
+			if e.EndedAt != nil && e.EndedAt.After(l.now) && e.CancelType != string(models.CancelTypeChargeback) && e.CanceledAt == nil {
+				at := scheduledCancelAt(l.book.AsOf, l.now)
+				e.CanceledAt = &at
+			}
+			ends = append(ends, e)
 			endFacts[sub.ID] = f
 			queuePrice(sub, f.price)
 			if sub.StartedAt == nil && f.d.StartedAt != nil {
 				starts = append(starts, startRow{ID: sub.ID, StartedAt: f.d.StartedAt.UTC()})
 			}
 			queueHistory(sub.ID, sub.CustomerID, sub.ProductID, f.d.History)
-		case sub.Status == string(models.StatusEnded):
+		case isCanceledRow(sub):
 			fills = append(fills, newEndRow(sub.ID, f.d.End))
 			endFacts[sub.ID] = f
 			queuePrice(sub, f.price)
@@ -643,6 +648,8 @@ type landRow struct {
 	ProviderAccessDefaultSnapshot bool       `json:"provider_access_default_snapshot"`
 	Status                        string     `json:"status"`
 	SubStatus                     *string    `json:"sub_status"`
+	CancelAtPeriodEnd             bool       `json:"cancel_at_period_end"`
+	CurrentPeriodEndsAt           *time.Time `json:"current_period_ends_at"`
 	StartedAt                     *time.Time `json:"started_at"`
 	EndedAt                       *time.Time `json:"ended_at"`
 	Rail                          string     `json:"rail"`
@@ -678,7 +685,32 @@ type historyRow struct {
 	EndsAt         time.Time `json:"ends_at"`
 }
 
-func newLandRow(ord int, f subFact) landRow {
+func isCanceledRow(sub gen.BillingSubscription) bool {
+	return sub.Status == string(models.StatusEnded) || sub.CancelAtPeriodEnd
+}
+
+func effectiveEnd(sub gen.BillingSubscription) *time.Time {
+	if sub.EndedAt != nil {
+		return sub.EndedAt
+	}
+	if sub.CancelAtPeriodEnd {
+		return sub.CurrentPeriodEndsAt
+	}
+	return nil
+}
+
+// scheduledCancelAt picks a non-null canceled_at when a book declares a
+// future-dated cancel without a cancel timestamp (required by
+// subscriptions_cancel_at_period_end_check).
+func scheduledCancelAt(asOf, now time.Time) time.Time {
+	at := now.UTC()
+	if !asOf.IsZero() && asOf.Before(at) {
+		at = asOf.UTC()
+	}
+	return at
+}
+
+func newLandRow(ord int, f subFact, asOf, now time.Time) landRow {
 	rail := strings.ToLower(string(f.d.Rail))
 	r := landRow{Ord: ord, ID: uuidutil.NewV7(), CustomerID: f.d.Customer.UUID(), ProductID: f.product,
 		Status: string(models.StatusActive),
@@ -696,8 +728,23 @@ func newLandRow(ord int, f subFact) landRow {
 	}
 	if e := f.d.End; e != nil {
 		end := newEndRow(r.ID, e)
-		ss := string(models.EndedSubStatusForCancelType(models.CancelType(end.CancelType)))
-		r.Status, r.SubStatus, r.EndedAt, r.CanceledAt, r.CancelType = string(models.StatusEnded), &ss, end.EndedAt, end.CanceledAt, &end.CancelType
+		if end.EndedAt != nil && end.EndedAt.After(now) && end.CancelType != string(models.CancelTypeChargeback) {
+			canceledAt := end.CanceledAt
+			if canceledAt == nil {
+				at := scheduledCancelAt(asOf, now)
+				canceledAt = &at
+			}
+			r.Status = string(models.StatusActive)
+			r.SubStatus = nil
+			r.CancelAtPeriodEnd = true
+			r.CurrentPeriodEndsAt = end.EndedAt
+			r.EndedAt = nil
+			r.CanceledAt = canceledAt
+			r.CancelType = &end.CancelType
+		} else {
+			ss := string(models.EndedSubStatusForCancelType(models.CancelType(end.CancelType)))
+			r.Status, r.SubStatus, r.EndedAt, r.CanceledAt, r.CancelType = string(models.StatusEnded), &ss, end.EndedAt, end.CanceledAt, &end.CancelType
+		}
 	}
 	return r
 }
@@ -881,7 +928,7 @@ func (l *landing) applyFillCancels(ctx context.Context, rows []endRow, facts map
 		targets = append(targets, r.ID)
 	}
 	changed, err := subscriptionlog.WriteIDs(mrrhistory.ForRestate(ctx), l.q, l.merchant, targets, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]uuid.UUID, error) {
-		return q.FillImportedCancels(ctx, gen.FillImportedCancelsParams{MerchantID: l.merchant, Rows: body})
+		return q.FillImportedCancels(ctx, gen.FillImportedCancelsParams{MerchantID: l.merchant, Rows: body, Now: l.now})
 	})
 	if err != nil {
 		return nil, fmt.Errorf("fill in the book's cancels: %w", err)
@@ -893,7 +940,8 @@ func (l *landing) applyFillCancels(ctx context.Context, rows []endRow, facts map
 		if sub.ProviderReadAt == nil && c.PriceID != nil && c.StartedAt != nil {
 			l.mrrIDs = append(l.mrrIDs, c.ID)
 		}
-		if sub.ProviderReadAt == nil && c.EndedAt != nil && (sub.EndedAt == nil || !sub.EndedAt.Equal(*c.EndedAt)) {
+		newEnd, oldEnd := effectiveEnd(c), effectiveEnd(sub)
+		if sub.ProviderReadAt == nil && newEnd != nil && (oldEnd == nil || !oldEnd.Equal(*newEnd)) {
 			l.markAccessCustomer(sub.CustomerID)
 		}
 	}
@@ -905,7 +953,8 @@ func (l *landing) recordFillCancelOutcomes(rows []endRow, facts map[uuid.UUID]su
 		f := facts[r.ID]
 		sub := held[r.ID]
 		note := ""
-		switch moved := r.EndedAt != nil && (sub.EndedAt == nil || !sub.EndedAt.Equal(*r.EndedAt)); {
+		curEnd := effectiveEnd(sub)
+		switch moved := r.EndedAt != nil && (curEnd == nil || !curEnd.Equal(*r.EndedAt)); {
 		case r.Older && moved:
 			note = reason(billing.ImportReasonSuperseded, supersededEndedDetail)
 		case sub.ProviderReadAt != nil && moved:

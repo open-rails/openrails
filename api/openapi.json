@@ -37375,6 +37375,9 @@
               }
             ]
           },
+          "subscribers": {
+            "$ref": "#/components/schemas/PriceSubscribers"
+          },
           "created_at": {
             "type": "string",
             "format": "date-time"
@@ -37739,6 +37742,25 @@
           "retired",
           "sync_status",
           "drift"
+        ]
+      },
+      "PriceSubscribers": {
+        "type": "object",
+        "properties": {
+          "active": {
+            "type": "integer"
+          },
+          "past_due": {
+            "type": "integer"
+          },
+          "mrr": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          }
+        },
+        "required": [
+          "active",
+          "past_due"
         ]
       },
       "PricingUnit": {

@@ -296,6 +296,12 @@ function Incidents() {
     return qs ? `/ops/incidents?${qs}` : "/ops/incidents"
   }
   const openGaugeActive = !filtered
+  const showOpenTriageCounts = !deployment && status === "open" && Boolean(triage)
+  const showTriageStrip =
+    showOpenTriageCounts &&
+    Boolean(triage && triage.total > 0 && triageCategories.length > 0)
+  const hasTriageDriftChip =
+    showTriageStrip && triageCategories.some((cat) => cat.prefix === "drift")
 
   return (
     <div className="flex flex-col gap-4">
@@ -338,81 +344,68 @@ function Incidents() {
           />
         </div>
       )}
-      {!deployment &&
-        status === "open" &&
-        triage &&
-        triage.total > 0 &&
-        triageCategories.length > 0 && (
-          <div
-            className="flex flex-wrap items-center gap-1.5 rounded-md border bg-muted/30 px-3 py-2 text-xs"
-            role="group"
-            aria-label="Incident triage breakdown"
-            data-testid="incidents-triage-strip"
-          >
-            <span className="mr-1 font-medium text-muted-foreground">
-              Open by category:
-            </span>
-            {triageCategories.map((cat) => {
-              const active =
-                !group &&
-                (type === cat.filterType ||
-                  (cat.filterType.endsWith(".*") &&
-                    type.startsWith(`${cat.prefix}.`)))
-              return (
-                <Button
-                  key={cat.prefix}
-                  size="sm"
-                  variant={active ? "default" : "outline"}
-                  aria-pressed={active}
-                  className="h-7 px-2.5 text-xs"
-                  onClick={() => set("type", active ? "" : cat.filterType)}
-                >
-                  {cat.label}
-                  <span className="ml-1.5 tabular-nums opacity-75">
-                    {cat.count.toLocaleString()}
-                  </span>
-                </Button>
-              )
-            })}
-            {triage.needsPerson > 0 &&
-              triage.needsPerson < triage.total &&
-              !needsPerson && (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  className="ml-auto h-7 px-2.5 text-xs"
-                  onClick={() => {
-                    const next = new URLSearchParams(params)
-                    next.set("needs_person", "1")
-                    next.delete("type")
-                    next.delete("group")
-                    next.delete("cursor")
-                    setParams(next)
-                  }}
-                >
-                  Focus actionable ({triage.needsPerson.toLocaleString()})
-                </Button>
-              )}
-          </div>
-        )}
+      {showTriageStrip && (
+        <div
+          className="flex flex-wrap items-center gap-1.5 rounded-md border bg-muted/30 px-3 py-2 text-xs"
+          role="group"
+          aria-label="Incident triage breakdown"
+          data-testid="incidents-triage-strip"
+        >
+          <span className="mr-1 font-medium text-muted-foreground">
+            Open by category:
+          </span>
+          {triageCategories.map((cat) => {
+            const active =
+              !group &&
+              (type === cat.filterType ||
+                (cat.filterType.endsWith(".*") &&
+                  type.startsWith(`${cat.prefix}.`)))
+            return (
+              <Button
+                key={cat.prefix}
+                size="sm"
+                variant={active ? "default" : "outline"}
+                aria-pressed={active}
+                data-testid={
+                  cat.prefix === "drift" ? "filter-drift" : undefined
+                }
+                className="h-7 px-2.5 text-xs"
+                onClick={() => set("type", active ? "" : cat.filterType)}
+              >
+                {cat.label}
+                <span className="ml-1.5 tabular-nums opacity-75">
+                  {cat.count.toLocaleString()}
+                </span>
+              </Button>
+            )
+          })}
+        </div>
+      )}
       <div className="flex flex-wrap items-end gap-3">
         {root && (
-          <div className="flex gap-1" role="group" aria-label="Scope">
-            {[
-              ["", "This merchant"],
-              ["deployment", "Deployment"],
-            ].map(([value, label]) => (
-              <Button
-                key={label}
-                size="sm"
-                variant={deployment === !!value ? "default" : "outline"}
-                aria-pressed={deployment === !!value}
-                onClick={() => set("scope", value)}
-              >
-                {label}
-              </Button>
-            ))}
-          </div>
+          <>
+            <div className="flex gap-1" role="group" aria-label="Scope">
+              {[
+                ["", "This merchant"],
+                ["deployment", "Deployment"],
+              ].map(([value, label]) => (
+                <Button
+                  key={label}
+                  size="sm"
+                  variant={deployment === !!value ? "default" : "outline"}
+                  aria-pressed={deployment === !!value}
+                  onClick={() => set("scope", value)}
+                >
+                  {label}
+                </Button>
+              ))}
+            </div>
+            <div
+              className="mb-1 h-6 w-px bg-border"
+              aria-hidden="true"
+              data-testid="incidents-scope-divider"
+            />
+          </>
         )}
         <div className="flex gap-1" role="group" aria-label="State">
           {STATES.map(([value, label]) => (
@@ -449,7 +442,7 @@ function Incidents() {
           </select>
         </div>
         <TypeFilter key={type} type={type} onChange={(t) => set("type", t)} />
-        {!deployment && (
+        {!deployment && !hasTriageDriftChip && (
           <Button
             size="sm"
             variant={driftFilterActive ? "default" : "outline"}
@@ -458,7 +451,7 @@ function Incidents() {
             onClick={() => set("type", driftFilterActive ? "" : "drift.*")}
           >
             Drift
-            {triage && triage.driftCount > 0 && (
+            {showOpenTriageCounts && triage && triage.driftCount > 0 && (
               <span className="ml-1.5 tabular-nums opacity-75">
                 {triage.driftCount.toLocaleString()}
               </span>
@@ -469,10 +462,11 @@ function Incidents() {
           size="sm"
           variant={needsPerson ? "default" : "outline"}
           aria-pressed={needsPerson}
+          data-testid="filter-needs-person"
           onClick={() => set("needs_person", needsPerson ? "" : "1")}
         >
           Needs a person
-          {triage && triage.needsPerson > 0 && (
+          {showOpenTriageCounts && triage && triage.needsPerson > 0 && (
             <span className="ml-1.5 tabular-nums opacity-75">
               {triage.needsPerson.toLocaleString()}
             </span>
@@ -681,7 +675,7 @@ function Incidents() {
                         </p>
                       </TableCell>
                       <TableCell className="text-right tabular-nums">
-                        {f.open_items}
+                        {f.open_items.toLocaleString()}
                       </TableCell>
                       <TableCell>
                         <IncidentBadges incident={f} />
@@ -716,6 +710,27 @@ function Incidents() {
   )
 }
 
+const INCIDENT_TYPE_SUGGESTIONS: [string, string][] = [
+  ["drift.*", "All drift issues"],
+  ["drift.duplicate_billing", "Customer billed twice"],
+  ["drift.still_billing_canceled", "Canceled subscription still billing"],
+  ["drift.unlinked_schedule", "Unlinked provider schedule"],
+  ["drift.provider_ended", "Ended at provider"],
+  ["drift.terms_mismatch", "Recurring terms mismatch"],
+  ["drift.wrong_account", "Wrong provider account"],
+  ["access.*", "All access issues"],
+  ["access.missing", "Paid without access"],
+  ["access.unjustified", "Access without a paid source"],
+  ["access.refunded", "Refunded payment access not revoked"],
+  ["pull.*", "All provider read issues"],
+  ["pull.charge.after_cancel", "Charged after cancellation"],
+  ["pull.reversal.unlinked", "Reversal of an unknown sale"],
+  ["hold.*", "All holds"],
+  ["hold.controls", "Held by merchant controls"],
+  ["provider.unapplied", "Unapplied provider facts"],
+  ["orphan.unplaced", "Unplaced provider facts"],
+]
+
 // TypeFilter takes one incident type, or a prefix ending in ".*", applied on
 // Enter or on leaving the field.
 function TypeFilter({
@@ -727,6 +742,7 @@ function TypeFilter({
 }) {
   const { id: adminId } = useAdminUI()
   const [typed, setTyped] = React.useState(type)
+  const listId = adminId("incident-type-options")
   const apply = () => {
     if (typed.trim() !== type) onChange(typed.trim())
   }
@@ -742,16 +758,22 @@ function TypeFilter({
         className="text-xs text-muted-foreground"
         htmlFor={adminId("incident-type")}
       >
-        Type
+        Issue type
       </label>
       <Input
         id={adminId("incident-type")}
+        list={listId}
         className="h-8 w-56"
         value={typed}
-        placeholder="Any type, or a prefix like drift.*"
+        placeholder="Filter by issue type..."
         onChange={(event) => setTyped(event.target.value)}
         onBlur={apply}
       />
+      <datalist id={listId}>
+        {INCIDENT_TYPE_SUGGESTIONS.map(([value, label]) => (
+          <option key={value} value={value} label={label} />
+        ))}
+      </datalist>
     </form>
   )
 }
@@ -971,7 +993,7 @@ function Gauge({
           <p
             className={`text-2xl font-semibold tabular-nums ${alert && value > 0 ? "text-failed" : ""}`}
           >
-            {value}
+            {value.toLocaleString()}
           </p>
           {detail && (
             <p

@@ -9,9 +9,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/abusestate"
 )
 
@@ -115,4 +117,86 @@ func TestResultCacheIgnoresCanceledCallerContext(t *testing.T) {
 	_, ok := svc.cache.get(canceled, "openrails:metrics:test:k2")
 	require.False(t, ok)
 	require.NoError(t, abuse.RedisErr(), "a canceled caller context must not mark Redis down")
+}
+
+func TestCacheTTLDirectVsBatchAndBooksExpiration(t *testing.T) {
+	ctx := t.Context()
+	now := time.Date(2026, 12, 12, 4, 0, 0, 0, time.UTC)
+	mid := uuid.New()
+
+	svc := &Service{}
+	svc.Cache(nil, func() time.Time { return now }, nil, nil)
+
+	mustPlan := func(q billing.QueryMetricsParams) *Plan {
+		t.Helper()
+		p, invalid := ValidateIn(&q, now, time.UTC)
+		require.Nil(t, invalid, "%+v", invalid)
+		return p
+	}
+	rng := &billing.MetricsRange{Last: "30d"}
+
+	for _, name := range []string{"mrr", "mrr_movements", "cancellations", "members", "mrr_at_risk"} {
+		p := mustPlan(billing.QueryMetricsParams{Measures: []string{name}, Range: rng})
+		require.Equal(t, CacheTTL, svc.cacheTTL(p, mid, false), "%s direct TTL", name)
+		require.Equal(t, CacheTTL, svc.cacheTTL(p, mid, true), "%s batch TTL", name)
+	}
+	for _, name := range []string{"cash", "payments", "authorization_rate", "card_testers", "processing_error_rate", "dunning_recovery_rate", "vamp_ratio"} {
+		p := mustPlan(billing.QueryMetricsParams{Measures: []string{name}, Range: rng})
+		require.Zero(t, svc.cacheTTL(p, mid, false), "%s stays uncached on direct Execute", name)
+		require.Equal(t, BooksCacheTTL, svc.cacheTTL(p, mid, true), "%s uses BooksCacheTTL in Batch", name)
+	}
+
+	// Books entries expire after BooksCacheTTL while MRR entries stay fresh until CacheTTL.
+	booksKey := cacheKey("billing", mid, mustPlan(billing.QueryMetricsParams{Measures: []string{"cash"}, Range: rng}))
+	mrrKey := cacheKey("billing", mid, mustPlan(billing.QueryMetricsParams{Measures: []string{"mrr"}, Range: rng}))
+
+	booksComputes, mrrComputes := 0, 0
+	_, err := svc.cache.doTTL(ctx, booksKey, BooksCacheTTL, func(context.Context) (*Result, error) {
+		booksComputes++
+		return &Result{Rows: [][]any{{int64(100)}}}, nil
+	})
+	require.NoError(t, err)
+	_, err = svc.cache.doTTL(ctx, mrrKey, CacheTTL, func(context.Context) (*Result, error) {
+		mrrComputes++
+		return &Result{Rows: [][]any{{int64(200)}}}, nil
+	})
+	require.NoError(t, err)
+
+	// 1 minute later: both hit cache.
+	now = now.Add(time.Minute)
+	_, err = svc.cache.doTTL(ctx, booksKey, BooksCacheTTL, func(context.Context) (*Result, error) {
+		booksComputes++
+		return &Result{Rows: [][]any{{int64(101)}}}, nil
+	})
+	require.NoError(t, err)
+	_, err = svc.cache.doTTL(ctx, mrrKey, CacheTTL, func(context.Context) (*Result, error) {
+		mrrComputes++
+		return &Result{Rows: [][]any{{int64(201)}}}, nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, booksComputes)
+	require.Equal(t, 1, mrrComputes)
+
+	// Past BooksCacheTTL (2m total): books recomputes, MRR still hits cache.
+	now = now.Add(time.Minute)
+	_, err = svc.cache.doTTL(ctx, booksKey, BooksCacheTTL, func(context.Context) (*Result, error) {
+		booksComputes++
+		return &Result{Rows: [][]any{{int64(102)}}}, nil
+	})
+	require.NoError(t, err)
+	_, err = svc.cache.doTTL(ctx, mrrKey, CacheTTL, func(context.Context) (*Result, error) {
+		mrrComputes++
+		return &Result{Rows: [][]any{{int64(202)}}}, nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, 2, booksComputes)
+	require.Equal(t, 1, mrrComputes)
+
+	// cutAt plans keep a stable cache key across changing AsOf instants.
+	cutAt := time.Date(2026, 12, 10, 23, 55, 16, 860054000, time.UTC)
+	p1, invalid := ValidateIn(&billing.QueryMetricsParams{Measures: []string{"cash"}, Range: rng}, now, time.UTC)
+	require.Nil(t, invalid)
+	p2, invalid := ValidateIn(&billing.QueryMetricsParams{Measures: []string{"cash"}, Range: rng}, now.Add(30*time.Second), time.UTC)
+	require.Nil(t, invalid)
+	require.Equal(t, cacheKey("billing", mid, p1.cutAt(cutAt)), cacheKey("billing", mid, p2.cutAt(cutAt)))
 }

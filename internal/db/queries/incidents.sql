@@ -250,7 +250,7 @@ RETURNING *;
 -- name: ListIncidents :many
 -- A merchant's incidents, open unless a state is named, snoozed ones only
 -- when asked, most severe first, then oldest; keyset-paged. needs_person
--- keeps the open ones that need a person; acknowledged, those a person did
+-- keeps those that need a person; acknowledged, those a person did
 -- or did not acknowledge.
 SELECT * FROM billing.incidents n
 WHERE n.merchant_id = sqlc.arg(merchant_id)::uuid
@@ -260,7 +260,7 @@ WHERE n.merchant_id = sqlc.arg(merchant_id)::uuid
   AND (sqlc.narg(severity)::text IS NULL OR n.severity = sqlc.narg(severity)::text)
   AND (sqlc.narg(psp_id)::uuid IS NULL OR n.psp_id = sqlc.narg(psp_id)::uuid)
   AND (sqlc.arg(include_snoozed)::boolean OR n.state <> 'open' OR n.snoozed_until IS NULL OR n.snoozed_until <= sqlc.arg(now)::timestamptz)
-  AND (NOT sqlc.arg(needs_person)::boolean OR (n.state = 'open' AND n.needs_person))
+  AND (NOT sqlc.arg(needs_person)::boolean OR n.needs_person)
   AND (sqlc.narg(acknowledged)::boolean IS NULL OR (n.acknowledged_at IS NOT NULL) = sqlc.narg(acknowledged)::boolean)
   AND (sqlc.narg(after_rank)::int IS NULL
        OR (CASE n.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, n.created_at, n.id)
@@ -276,7 +276,7 @@ WHERE n.merchant_id IS NULL
   AND (sqlc.narg(type)::text IS NULL OR n.type = sqlc.narg(type)::text OR (right(sqlc.narg(type)::text, 2) = '.*' AND n.type LIKE left(sqlc.narg(type)::text, -1) || '%'))
   AND (sqlc.narg(severity)::text IS NULL OR n.severity = sqlc.narg(severity)::text)
   AND (sqlc.arg(include_snoozed)::boolean OR n.state <> 'open' OR n.snoozed_until IS NULL OR n.snoozed_until <= sqlc.arg(now)::timestamptz)
-  AND (NOT sqlc.arg(needs_person)::boolean OR (n.state = 'open' AND n.needs_person))
+  AND (NOT sqlc.arg(needs_person)::boolean OR n.needs_person)
   AND (sqlc.narg(acknowledged)::boolean IS NULL OR (n.acknowledged_at IS NOT NULL) = sqlc.narg(acknowledged)::boolean)
   AND (sqlc.narg(after_rank)::int IS NULL
        OR (CASE n.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, n.created_at, n.id)

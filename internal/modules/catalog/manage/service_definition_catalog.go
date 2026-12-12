@@ -801,7 +801,11 @@ func (s *Service) priceView(ctx context.Context, p *models.Price) (*billing.Pric
 	if err != nil {
 		return nil, err
 	}
-	return &v, nil
+	views := []billing.Price{v}
+	if err := s.hydratePriceSubscribers(ctx, []*models.Price{p}, views, reg); err != nil {
+		return nil, err
+	}
+	return &views[0], nil
 }
 
 // registryFor is the registry codes are read in: OpenRails' currencies, with

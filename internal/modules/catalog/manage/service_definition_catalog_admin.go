@@ -135,9 +135,13 @@ func (s *Service) HydratePrices(ctx context.Context, products []billing.Product)
 	}
 	var reg currency.Registry
 	loadedUnits := false
+	allRaws := make([]*models.Price, 0, len(products)*2)
+	allViews := make([]billing.Price, 0, len(products)*2)
+	counts := make([]int, len(products))
 	for i := range products {
-		products[i].Prices = make([]billing.Price, 0, len(current[ids[i]]))
-		for _, p := range current[ids[i]] {
+		list := current[ids[i]]
+		counts[i] = len(list)
+		for _, p := range list {
 			if !loadedUnits && currency.IsUnitCode(p.Currency) {
 				if reg, err = s.merchantUnits(ctx); err != nil {
 					return err
@@ -148,8 +152,19 @@ func (s *Service) HydratePrices(ctx context.Context, products []billing.Product)
 			if err != nil {
 				return err
 			}
-			products[i].Prices = append(products[i].Prices, price)
+			allRaws = append(allRaws, p)
+			allViews = append(allViews, price)
 		}
+	}
+	if err := s.hydratePriceSubscribers(ctx, allRaws, allViews, reg); err != nil {
+		return err
+	}
+	offset := 0
+	for i := range products {
+		n := counts[i]
+		products[i].Prices = make([]billing.Price, n)
+		copy(products[i].Prices, allViews[offset:offset+n])
+		offset += n
 	}
 	return nil
 }
@@ -278,6 +293,7 @@ func (s *Service) ListPricesByProduct(ctx context.Context, id billing.ProductID,
 	}
 	var reg currency.Registry
 	loadedUnits := false
+	filteredRaws := make([]*models.Price, 0, len(raws))
 	out := make([]billing.Price, 0, len(raws))
 	for _, p := range raws {
 		if activeOnly && p.Archived {
@@ -293,7 +309,11 @@ func (s *Service) ListPricesByProduct(ctx context.Context, id billing.ProductID,
 		if err != nil {
 			return nil, err
 		}
+		filteredRaws = append(filteredRaws, p)
 		out = append(out, price)
+	}
+	if err := s.hydratePriceSubscribers(ctx, filteredRaws, out, reg); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -342,7 +362,14 @@ func (s *Service) ListPrices(ctx context.Context, params billing.PriceListParams
 			break
 		}
 	}
-	return pagination.MapErr(page, func(p *models.Price) (billing.Price, error) { return p.View(reg) })
+	out, err := pagination.MapErr(page, func(p *models.Price) (billing.Price, error) { return p.View(reg) })
+	if err != nil {
+		return billing.ListPage[billing.Price]{}, err
+	}
+	if err := s.hydratePriceSubscribers(ctx, page.Items, out.Items, reg); err != nil {
+		return billing.ListPage[billing.Price]{}, err
+	}
+	return out, nil
 }
 
 // ActivatePrice un-archives a price. For a price that was ARCHIVED, this

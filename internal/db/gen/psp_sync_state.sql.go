@@ -485,17 +485,37 @@ SELECT p.id AS psp_id, p.key, p.rail, p.live, p.superseded_at,
        f.read_at, f.failing_since, f.failed_at, f.failure, f.stale_since, f.notified_at, f.caught_up_at, f.catch_up,
        f.last_webhook_at, f.last_pull_at,
        h.watermark_at AS history_known_from,
-       EXISTS (SELECT 1 FROM billing.subscriptions s
-                WHERE s.merchant_id = p.merchant_id AND s.psp_id = p.id AND s.deleted_at IS NULL
-                  AND s.collection_policy <> 'engine' AND s.status IN ('active', 'past_due'))::boolean AS live_subscriptions,
+       (live_s.hit IS NOT NULL)::boolean AS live_subscriptions,
        EXISTS (SELECT 1 FROM billing.incidents r
                 WHERE r.merchant_id = p.merchant_id AND r.type = 'psp.webhooks' AND r.psp_id = p.id
                   AND left(r.subject, 7) = 'silent:' AND r.state = 'open')::boolean AS webhooks_silent,
-       (EXISTS (SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = p.merchant_id AND s.psp_id = p.id AND s.deleted_at IS NULL)
-        OR EXISTS (SELECT 1 FROM billing.payments y WHERE y.merchant_id = p.merchant_id AND y.psp_id = p.id AND y.deleted_at IS NULL))::boolean AS has_data
+       (any_s.hit IS NOT NULL OR any_y.hit IS NOT NULL)::boolean AS has_data
 FROM billing.psps p
 LEFT JOIN billing.psp_sync_state f ON f.merchant_id = p.merchant_id AND f.psp_id = p.id
 LEFT JOIN billing.psp_refresh_watermarks h ON h.merchant_id = p.merchant_id AND h.psp_id = p.id AND h.event_domain = 'history'
+LEFT JOIN LATERAL (
+    SELECT 1 AS hit
+    FROM billing.subscriptions s
+    WHERE s.merchant_id = p.merchant_id AND s.psp_id = p.id AND s.deleted_at IS NULL
+      AND s.collection_policy <> 'engine' AND s.status IN ('active', 'past_due')
+    ORDER BY s.id
+    LIMIT 1
+) live_s ON true
+LEFT JOIN LATERAL (
+    SELECT 1 AS hit
+    FROM billing.subscriptions s
+    WHERE s.merchant_id = p.merchant_id AND s.psp_id = p.id AND s.deleted_at IS NULL
+    ORDER BY s.id
+    LIMIT 1
+) any_s ON true
+LEFT JOIN LATERAL (
+    SELECT 1 AS hit
+    FROM billing.payments y
+    WHERE any_s.hit IS NULL
+      AND y.merchant_id = p.merchant_id AND y.psp_id = p.id AND y.psp_id IS NOT NULL AND y.deleted_at IS NULL
+    ORDER BY y.occurred_at
+    LIMIT 1
+) any_y ON true
 WHERE p.merchant_id = $1::uuid
   AND ($2::uuid IS NULL OR p.id = $2::uuid)
 ORDER BY p.created_at, p.id

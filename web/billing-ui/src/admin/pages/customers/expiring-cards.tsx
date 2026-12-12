@@ -42,7 +42,7 @@ const WINDOW_TABS: {
   { value: "", label: "All" },
   { value: "expired", label: "Expired" },
   { value: "this_month", label: "This month" },
-  { value: "expiring_soon", label: "Expiring soon" },
+  { value: "next_60_days", label: "Next 60 days" },
 ]
 
 function isWindowFilter(v: string): v is ExpiringCardWindowFilter {
@@ -65,7 +65,7 @@ function windowBadge(window: ExpiringCard["window"]) {
         </Badge>
       )
     case "next_60_days":
-      return <Badge variant="secondary">Days 31–60</Badge>
+      return <Badge variant="secondary">Within 60 days</Badge>
   }
 }
 
@@ -115,7 +115,7 @@ function ExpiringSummaryStrip({
           {summary.expiring_soon.count > 0 && (
             <span className="text-xs text-muted-foreground">
               {summary.this_month.count.toLocaleString()} this month ·{" "}
-              {summary.next_60_days.count.toLocaleString()} days 31–60
+              {summary.next_60_days.count.toLocaleString()} next 60 days
             </span>
           )}
         </CardContent>
@@ -168,7 +168,7 @@ export function ExpiringCardsPage() {
     ? rawWindow
     : undefined
   const activeTab =
-    windowFilter === "next_60_days" ? "expiring_soon" : (windowFilter ?? "")
+    windowFilter === "expiring_soon" ? "" : (windowFilter ?? "")
 
   const pages = useUrlCursor(25)
   const [exporting, setExporting] = React.useState(false)

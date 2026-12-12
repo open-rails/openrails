@@ -415,7 +415,7 @@ export function catchUpText(
   const up = read.catch_up
   if (up.total === 0) return "No imported subscription waits for a read."
   const done = `${up.read.toLocaleString()} of ${up.total.toLocaleString()} subscriptions read`
-  if (up.read >= up.total) return `Caught up: ${done}`
+  if (up.read >= up.total) return `Caught up (${done})`
   if (up.finishes_at) {
     return `${done} · about ${timeLeft(up.finishes_at, now)} left`
   }

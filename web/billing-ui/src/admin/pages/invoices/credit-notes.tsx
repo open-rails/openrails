@@ -260,7 +260,11 @@ function CreditNotesView() {
             columns={columns}
             data={listQuery.data?.data ?? []}
             loading={listQuery.isPending}
-            emptyMessage="No credit notes match these filters."
+            emptyMessage={
+              invoiceId || customerId
+                ? "No credit notes match these filters."
+                : "No credit notes yet."
+            }
           />
           <CursorPager
             pages={paging}

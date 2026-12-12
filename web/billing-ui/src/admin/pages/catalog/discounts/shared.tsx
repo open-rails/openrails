@@ -21,6 +21,7 @@ export function DiscountDialogForm({
   description,
   submitLabel,
   pending,
+  submitDisabled = false,
   error,
   onCancel,
   onSubmit,
@@ -30,6 +31,7 @@ export function DiscountDialogForm({
   description: string
   submitLabel: string
   pending: boolean
+  submitDisabled?: boolean
   error: string | null
   onCancel: () => void
   onSubmit: (e: React.FormEvent) => void
@@ -57,7 +59,7 @@ export function DiscountDialogForm({
           >
             Cancel
           </Button>
-          <Button type="submit" disabled={pending}>
+          <Button type="submit" disabled={pending || submitDisabled}>
             {pending ? "Saving…" : submitLabel}
           </Button>
         </DialogFooter>

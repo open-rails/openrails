@@ -27,7 +27,7 @@ import type {
   PSPImportRule,
   ProviderCatalogTerms,
 } from "#orck/wire"
-import { importProgress, successor } from "./progress"
+import { importProgress, recordCount, successor } from "./progress"
 
 export const selectClass = "h-8 w-full rounded-md border bg-background px-2"
 
@@ -114,8 +114,24 @@ export function termsText(terms: ProviderCatalogTerms | null, rail?: string) {
   return every ? `${amount} / ${every}` : amount
 }
 
+// importDisplayStatus resolves the status badge shown for an import run:
+// landed book imports (or imports without applied_at) show "landed" or
+// "catching_up" instead of repeating "Applied".
+export function importDisplayStatus(imp: PSPImport): string {
+  const raw = imp.status as string
+  if (raw === "landed" || (raw === "applied" && !imp.applied_at)) {
+    const waiting =
+      recordCount(imp, "awaiting_read") + recordCount(imp, "awaiting_schedule")
+    return waiting > 0 ? "catching_up" : "landed"
+  }
+  return imp.status
+}
+
 // ProgressText says where the import's job is.
 export function ProgressText({ imp }: { imp: PSPImport }) {
+  const display = importDisplayStatus(imp)
+  if (display === "landed") return <>Landed</>
+  if (display === "catching_up") return <>Catching up</>
   const p = importProgress(imp)
   switch (p.phase) {
     case "reading":

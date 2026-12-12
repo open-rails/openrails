@@ -22,7 +22,7 @@ import {
   TableRow,
 } from "#orba/components/ui/table"
 import { useAdminServices } from "#orba/context"
-import { useAdminUpdates } from "#orba/lib/capabilities"
+import { useAdminUpdates, useMerchantConfig } from "#orba/lib/capabilities"
 import { useConfirm } from "#orba/lib/confirm"
 import { useUrlCursor } from "#orba/lib/cursor-pages"
 import {
@@ -211,7 +211,13 @@ export function CustomerPaymentMethods({ customerId }: { customerId: string }) {
     toastApiError,
   } = useAdminServices()
   const canUpdate = useAdminUpdates()
+  const canReadConfig = useMerchantConfig()
   const confirm = useConfirm()
+  const { data: controls } = useQuery({
+    ...adminQueries.merchantControls(),
+    enabled: canUpdate && canReadConfig,
+  })
+  const isReadOnly = controls?.writes === "readonly"
 
   const queryClient = useQueryClient()
   const remove = useMutation({
@@ -287,8 +293,27 @@ export function CustomerPaymentMethods({ customerId }: { customerId: string }) {
                       if (
                         await confirm({
                           title: "Remove this saved card?",
-                          description:
-                            "The vault will remove the card once no active subscription or payment uses it. Transaction history remains.",
+                          description: isReadOnly ? (
+                            <span className="flex flex-col gap-2">
+                              <span>
+                                The vault will remove the card once no active
+                                subscription or payment uses it. Transaction
+                                history remains.
+                              </span>
+                              <span
+                                role="status"
+                                data-testid="remove-card-readonly-warning"
+                                className="border-held/40 bg-held-surface text-held block rounded-md border px-3 py-2 text-xs"
+                              >
+                                This merchant is in read-only mode: removing a
+                                saved card from the payment provider vault is
+                                held or refused until provider writes are
+                                enabled.
+                              </span>
+                            </span>
+                          ) : (
+                            "The vault will remove the card once no active subscription or payment uses it. Transaction history remains."
+                          ),
                           confirmLabel: "Remove saved card",
                         })
                       )

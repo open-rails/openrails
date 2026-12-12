@@ -6,17 +6,20 @@
 INSERT INTO billing.subscriptions (
     id, merchant_id, customer_id, product_id, price_id,
     access_duration_hours_snapshot, provider_access_default_snapshot, status, sub_status,
+    cancel_at_period_end, current_period_ends_at,
     started_at, ended_at, rail, rail_subscription_id, cancel_type, canceled_at,
     psp_id, collection_policy, card_subscription, tier_group, created_at, updated_at
 ) SELECT
     r.id, sqlc.arg(merchant_id)::uuid, r.customer_id, r.product_id, r.price_id,
     r.access_duration_hours_snapshot, r.provider_access_default_snapshot, r.status, r.sub_status,
+    COALESCE(r.cancel_at_period_end, false), r.current_period_ends_at,
     r.started_at, r.ended_at, r.rail, r.rail_subscription_id, r.cancel_type, r.canceled_at,
     r.psp_id, r.collection_policy, r.card_subscription,
     (SELECT p.tier_group FROM billing.products p WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.id = r.product_id FOR SHARE),
     sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz
 FROM jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS r(ord int, id uuid, customer_id uuid, product_id uuid, price_id uuid,
-    access_duration_hours_snapshot int, provider_access_default_snapshot boolean, status text, sub_status text, started_at timestamptz, ended_at timestamptz,
+    access_duration_hours_snapshot int, provider_access_default_snapshot boolean, status text, sub_status text,
+    cancel_at_period_end boolean, current_period_ends_at timestamptz, started_at timestamptz, ended_at timestamptz,
     rail text, rail_subscription_id text, cancel_type text, canceled_at timestamptz,
     psp_id uuid, collection_policy text, card_subscription boolean)
 ORDER BY r.ord
@@ -118,33 +121,58 @@ RETURNING source_id::uuid AS subscription_id;
 
 -- name: EndUnreadSubscriptions :many
 -- An end a book records on subscriptions no read of their provider has
--- settled: they end as their source ended them.
+-- settled: past-ended rows become ended, while future-dated non-chargeback
+-- cancels stay active with cancel_at_period_end = true until paid time ends.
 UPDATE billing.subscriptions s
-SET status = 'ended',
-    sub_status = CASE e.cancel_type
-        WHEN 'user' THEN 'user_cancel'
-        WHEN 'merchant' THEN 'merchant_cancel'
-        WHEN 'expired' THEN 'dunning_exhausted'
-        WHEN 'chargeback' THEN 'chargeback'
-        WHEN 'upgrade' THEN 'upgrade'
-        WHEN 'provider' THEN 'provider_ended'
-        ELSE 'legacy_unknown'
+SET status = CASE
+        WHEN e.ended_at IS NOT NULL AND e.ended_at > sqlc.arg(now)::timestamptz AND e.cancel_type IS DISTINCT FROM 'chargeback'
+        THEN 'active'
+        ELSE 'ended'
     END,
-    ended_at = e.ended_at, canceled_at = e.canceled_at, cancel_type = e.cancel_type,
+    sub_status = CASE
+        WHEN e.ended_at IS NOT NULL AND e.ended_at > sqlc.arg(now)::timestamptz AND e.cancel_type IS DISTINCT FROM 'chargeback'
+        THEN NULL
+        ELSE CASE e.cancel_type
+            WHEN 'user' THEN 'user_cancel'
+            WHEN 'merchant' THEN 'merchant_cancel'
+            WHEN 'expired' THEN 'dunning_exhausted'
+            WHEN 'chargeback' THEN 'chargeback'
+            WHEN 'upgrade' THEN 'upgrade'
+            WHEN 'provider' THEN 'provider_ended'
+            ELSE 'legacy_unknown'
+        END
+    END,
+    cancel_at_period_end = (e.ended_at IS NOT NULL AND e.ended_at > sqlc.arg(now)::timestamptz AND e.cancel_type IS DISTINCT FROM 'chargeback'),
+    current_period_ends_at = CASE
+        WHEN e.ended_at IS NOT NULL AND e.ended_at > sqlc.arg(now)::timestamptz AND e.cancel_type IS DISTINCT FROM 'chargeback'
+        THEN e.ended_at
+        ELSE s.current_period_ends_at
+    END,
+    ended_at = CASE
+        WHEN e.ended_at IS NOT NULL AND e.ended_at > sqlc.arg(now)::timestamptz AND e.cancel_type IS DISTINCT FROM 'chargeback'
+        THEN NULL
+        ELSE e.ended_at
+    END,
+    canceled_at = CASE
+        WHEN e.ended_at IS NOT NULL AND e.ended_at > sqlc.arg(now)::timestamptz AND e.cancel_type IS DISTINCT FROM 'chargeback'
+        THEN COALESCE(e.canceled_at, sqlc.arg(now)::timestamptz)
+        ELSE e.canceled_at
+    END,
+    cancel_type = e.cancel_type,
     row_version = s.row_version + 1, updated_at = sqlc.arg(now)::timestamptz,
     tier_group = (SELECT p.tier_group FROM billing.products p WHERE p.merchant_id = s.merchant_id AND p.id = s.product_id FOR SHARE)
 FROM jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS e(id uuid, ended_at timestamptz, canceled_at timestamptz, cancel_type text)
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = e.id
-  AND s.status <> 'ended' AND s.provider_read_at IS NULL AND s.current_period_ends_at IS NULL AND s.deleted_at IS NULL
+  AND s.status <> 'ended' AND NOT s.cancel_at_period_end AND s.provider_read_at IS NULL AND s.current_period_ends_at IS NULL AND s.deleted_at IS NULL
 RETURNING s.*;
 
 -- name: FillImportedCancels :many
--- What a book owns of ended subscriptions: why they ended and when the cancel
--- was decided, as the book records them; and, on a row no read of its
--- provider has settled or dated paid through (an access change), when it
--- ended. A decision never lands after the end. A book older than the row's
--- latest declaration (older) moves no end and, as a pending end would, fills
--- only a reason the row lacks (provider, unknown) and a missing decision
+-- What a book owns of ended or scheduled-cancel subscriptions: why they ended
+-- and when the cancel was decided, as the book records them; and, on a row no
+-- read of its provider has settled or dated paid through (an access change),
+-- when it ends. A decision never lands after the end. A book older than the
+-- row's latest declaration (older) moves no end and, as a pending end would,
+-- fills only a reason the row lacks (provider, unknown) and a missing decision
 -- date; a chargeback keeps all its own.
 WITH book AS (
     SELECT r.id, r.ended_at, r.canceled_at, r.cancel_type, COALESCE(r.older, false) AS older
@@ -154,39 +182,81 @@ WITH book AS (
         CASE WHEN NOT e.older AND s.provider_read_at IS NULL AND e.ended_at IS NOT NULL AND e.ended_at >= COALESCE(e.canceled_at, s.canceled_at, e.ended_at)
                 AND NOT EXISTS (SELECT 1 FROM billing.subscription_changes c
                     WHERE c.merchant_id = s.merchant_id AND c.subscription_id = s.id AND c.kind = 'access')
-            THEN e.ended_at ELSE s.ended_at END AS ended_at
+            THEN e.ended_at
+            ELSE CASE WHEN s.cancel_at_period_end THEN s.current_period_ends_at ELSE s.ended_at END
+        END AS end_at
     FROM billing.subscriptions s JOIN book e ON e.id = s.id
-    WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.status = 'ended' AND s.deleted_at IS NULL
-), n AS (
+    WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND (s.status = 'ended' OR s.cancel_at_period_end)
+      AND s.deleted_at IS NULL
+), resolved AS (
     SELECT s.id,
+        s.cancel_at_period_end AS was_scheduled,
+        s.provider_read_at,
+        s.current_period_ends_at AS prev_period_end,
+        s.current_period_starts_at AS prev_period_start,
+        s.created_at,
         -- A chargeback's end is never another kind's.
         CASE WHEN COALESCE(x.cancel_type, '') = '' OR s.cancel_type = 'chargeback' THEN s.cancel_type
             WHEN NOT x.older THEN x.cancel_type
             WHEN x.cancel_type <> 'unknown' AND (s.cancel_type IS NULL OR s.cancel_type IN ('provider', 'unknown')) THEN x.cancel_type
             ELSE s.cancel_type END AS cancel_type,
-        x.ended_at,
-        CASE WHEN x.canceled_at IS NULL OR x.canceled_at > COALESCE(x.ended_at, x.canceled_at) THEN s.canceled_at
+        x.end_at,
+        CASE WHEN x.canceled_at IS NULL OR x.canceled_at > COALESCE(x.end_at, x.canceled_at) THEN s.canceled_at
             WHEN NOT x.older OR s.canceled_at IS NULL AND s.cancel_type IS DISTINCT FROM 'chargeback' THEN x.canceled_at
             ELSE s.canceled_at END AS canceled_at
     FROM billing.subscriptions s JOIN ended x ON x.id = s.id
     WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
+), n AS (
+    SELECT r.id,
+        r.cancel_type,
+        r.end_at,
+        r.canceled_at,
+        r.prev_period_start,
+        r.created_at,
+        (r.cancel_type IS DISTINCT FROM 'chargeback'
+         AND r.end_at IS NOT NULL
+         AND (
+             (r.was_scheduled AND (r.end_at > sqlc.arg(now)::timestamptz OR r.end_at IS NOT DISTINCT FROM r.prev_period_end))
+             OR (NOT r.was_scheduled AND r.provider_read_at IS NULL AND r.end_at > sqlc.arg(now)::timestamptz)
+         )) AS stay_scheduled
+    FROM resolved r
 )
 UPDATE billing.subscriptions s
-SET cancel_type = n.cancel_type,
-    sub_status = CASE n.cancel_type
-        WHEN 'user' THEN 'user_cancel'
-        WHEN 'merchant' THEN 'merchant_cancel'
-        WHEN 'expired' THEN 'dunning_exhausted'
-        WHEN 'chargeback' THEN 'chargeback'
-        WHEN 'upgrade' THEN 'upgrade'
-        WHEN 'provider' THEN 'provider_ended'
-        ELSE 'legacy_unknown'
+SET status = CASE WHEN n.stay_scheduled THEN 'active' ELSE 'ended' END,
+    cancel_at_period_end = n.stay_scheduled,
+    cancel_type = CASE WHEN n.stay_scheduled THEN COALESCE(n.cancel_type, 'unknown') ELSE n.cancel_type END,
+    sub_status = CASE
+        WHEN n.stay_scheduled THEN NULL
+        ELSE CASE n.cancel_type
+            WHEN 'user' THEN 'user_cancel'
+            WHEN 'merchant' THEN 'merchant_cancel'
+            WHEN 'expired' THEN 'dunning_exhausted'
+            WHEN 'chargeback' THEN 'chargeback'
+            WHEN 'upgrade' THEN 'upgrade'
+            WHEN 'provider' THEN 'provider_ended'
+            ELSE 'legacy_unknown'
+        END
     END,
-    ended_at = n.ended_at, canceled_at = n.canceled_at,
+    current_period_ends_at = CASE WHEN n.stay_scheduled THEN n.end_at ELSE s.current_period_ends_at END,
+    current_period_starts_at = CASE
+        WHEN n.stay_scheduled AND n.prev_period_start IS NOT NULL AND n.prev_period_start >= n.end_at THEN NULL
+        ELSE s.current_period_starts_at
+    END,
+    ended_at = CASE WHEN n.stay_scheduled THEN NULL ELSE n.end_at END,
+    canceled_at = CASE WHEN n.stay_scheduled THEN COALESCE(n.canceled_at, LEAST(n.created_at, n.end_at)) ELSE n.canceled_at END,
     row_version = s.row_version + 1, updated_at = now()
 FROM n
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = n.id
-  AND ROW(s.cancel_type, s.ended_at, s.canceled_at) IS DISTINCT FROM ROW(n.cancel_type, n.ended_at, n.canceled_at)
+  AND ROW(s.status, s.cancel_at_period_end, s.cancel_type, s.ended_at, s.current_period_ends_at, s.canceled_at)
+      IS DISTINCT FROM ROW(
+          CASE WHEN n.stay_scheduled THEN 'active' ELSE 'ended' END,
+          n.stay_scheduled,
+          CASE WHEN n.stay_scheduled THEN COALESCE(n.cancel_type, 'unknown') ELSE n.cancel_type END,
+          CASE WHEN n.stay_scheduled THEN NULL ELSE n.end_at END,
+          CASE WHEN n.stay_scheduled THEN n.end_at ELSE s.current_period_ends_at END,
+          CASE WHEN n.stay_scheduled THEN COALESCE(n.canceled_at, LEAST(n.created_at, n.end_at)) ELSE n.canceled_at END
+      )
 RETURNING s.id;
 
 -- name: ApplyPendingImportEnd :many
@@ -238,7 +308,7 @@ RETURNING s.*;
 -- name: LockImportSubscriptions :many
 -- The subscriptions a book changes, locked in id order: a read of their
 -- provider lands before or after the book, never between.
-SELECT id, status, sub_status, provider_read_at, current_period_ends_at, started_at, ended_at, price_id, product_id FROM billing.subscriptions
+SELECT id, status, sub_status, cancel_at_period_end, provider_read_at, current_period_ends_at, started_at, ended_at, price_id, product_id FROM billing.subscriptions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[]) AND deleted_at IS NULL
 ORDER BY id
 FOR NO KEY UPDATE;

@@ -691,7 +691,7 @@ WHERE m.status = 'active'
             AND s.collection_policy <> 'engine'
             AND s.status IN ('active', 'past_due')
             AND ps.status IN ('canceled', 'absent', 'paused')
-            AND NOT (s.cancel_at_period_end AND ps.status = 'canceled')
+            AND NOT (s.cancel_at_period_end AND ps.status IN ('canceled', 'absent'))
       )
       OR EXISTS (
           SELECT 1
@@ -1046,7 +1046,7 @@ WHERE s.merchant_id = $2::uuid
   AND s.collection_policy <> 'engine'
   AND s.status IN ('active', 'past_due')
   AND ps.status IN ('canceled', 'absent', 'paused')
-  AND NOT (s.cancel_at_period_end AND ps.status = 'canceled')
+  AND NOT (s.cancel_at_period_end AND ps.status IN ('canceled', 'absent'))
   AND NOT (ps.status = 'canceled' AND ps.raw_status IS NOT DISTINCT FROM 'cancel_at_period_end')
   AND ($3::uuid IS NULL OR s.psp_id = $3::uuid)
   AND ($4::uuid IS NULL OR s.customer_id = $4::uuid)

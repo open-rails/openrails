@@ -62,7 +62,6 @@ import {
 
 import { DataCompletenessBanner } from "./data-completeness-banner"
 import {
-  partialBoundLabel,
   partialBoundNote,
   partialExcludedPSPs,
   pspNarrowable,
@@ -760,17 +759,31 @@ function MonthlyReport({
   const partialChurn = partialExcludedPSPs(churn.data, psp)
   const partialExcluded =
     partialRenewals.length > 0 ? partialRenewals : partialChurn
+  const partialWho = partialExcluded.join(", ")
+  const partialVerb = partialExcluded.length === 1 ? "finishes" : "finish"
+  const partialBadgeLabel =
+    partialRenewals.length > 0 && partialChurn.length > 0
+      ? `Renewals & churn exclude ${partialWho}`
+      : partialRenewals.length > 0
+        ? `Renewals exclude ${partialWho}`
+        : `Churn excludes ${partialWho}`
+  const partialBadgeTitle =
+    partialRenewals.length > 0 && partialChurn.length > 0
+      ? `Renewals paid is a lower bound and churn rate is partial while ${partialWho} ${partialVerb} syncing; canceled counts include all PSPs.`
+      : partialRenewals.length > 0
+        ? partialBoundNote(partialRenewals, "lower_bound")
+        : partialBoundNote(partialChurn, "partial", "ratio")
   return (
     <ReportCard
       title="Monthly renewals"
       badge={
         partialExcluded.length > 0 ? (
           <span
-            data-partial-bound="lower_bound"
-            title={partialBoundNote(partialExcluded, "lower_bound")}
+            data-partial-bound="partial"
+            title={partialBadgeTitle}
             className="rounded border px-1.5 py-0.5 text-[0.6875rem] font-normal text-muted-foreground"
           >
-            {partialBoundLabel(partialExcluded, "lower_bound")}
+            {partialBadgeLabel}
           </span>
         ) : null
       }
@@ -843,18 +856,13 @@ function MonthlyReport({
                   </TableCell>
                   <TableCell
                     className="text-right tabular-nums"
-                    title={
-                      partialChurn.length > 0 && r.canceled !== null
-                        ? partialBoundNote(partialChurn, "lower_bound")
-                        : undefined
-                    }
+                    data-cell="canceled"
                   >
-                    {partialChurn.length > 0 && r.canceled !== null
-                      ? `≥ ${count(r.canceled)}`
-                      : count(r.canceled)}
+                    {count(r.canceled)}
                   </TableCell>
                   <TableCell
                     className="text-right tabular-nums"
+                    data-cell="churn"
                     title={
                       partialChurn.length > 0 && r.churn !== null
                         ? partialBoundNote(partialChurn, "partial", "ratio")
@@ -927,7 +935,7 @@ function RevenueReportCard({
   return (
     <ReportCard
       title="Monthly revenue report"
-      description="An accounting month's recognised revenue by account, deferred revenue, unspent credit and usage owed as it opens and closes, and credits sold, per currency and product, for your accountant. A past month reads the same every time."
+      description="Net recognized revenue and opening and closing deferred revenue per currency and product for an accounting month (credit columns appear when active). Download CSV for the full breakdown by revenue account, credits, and usage owed. Past months read the same every time."
       canDownload={!!report.data}
       onDownload={() => {
         if (!report.data) return

@@ -160,7 +160,7 @@ func TestDecideCancelAtPeriodEndNeverRenewsOrParks(t *testing.T) {
 		t.Fatalf("expected backfill to retain charge-after-cancel txn, got %+v", d.Backfill)
 	}
 
-	// With a provider-confirmed canceled subscription, it transitions to TransitionCancel.
+	// With a provider-confirmed canceled subscription after PeriodEnd, it transitions to TransitionCancel.
 	endedSnap := &RemoteSnapshot{
 		Provider:     ProviderStripe,
 		FetchedAt:    now,
@@ -173,6 +173,57 @@ func TestDecideCancelAtPeriodEndNeverRenewsOrParks(t *testing.T) {
 	d = Decide(sub, EvidenceBundle{Snapshot: endedSnap, EvidenceFloor: start}, now, DefaultDunningWindow)
 	if d.Kind != TransitionCancel || !d.RemoteGone {
 		t.Fatalf("canceled-snapshot cancel_at_period_end = %+v, want TransitionCancel (RemoteGone)", d)
+	}
+
+	// Before PeriodEnd, a provider reporting the schedule canceled or absent is
+	// expected for scheduled period-end cancels (e.g. NMI deleted schedules or
+	// imported future-dated cancels): stay TransitionNone until PeriodEnd.
+	midPeriod := start.Add(10 * 24 * time.Hour)
+	nmiSub := SubscriptionState{
+		Status:             "active",
+		CancelAtPeriodEnd:  true,
+		Rail:               "nmi",
+		RailSubscriptionID: "sched_nmi_1",
+		PeriodStart:        &start,
+		PeriodEnd:          &end,
+		CycleMonths:        1,
+	}
+	nmiCanceledSnap := &RemoteSnapshot{
+		Provider:     ProviderNMI,
+		FetchedAt:    midPeriod,
+		Capabilities: Capabilities{Subscriptions: true, Transactions: true},
+		Coverage:     SnapshotCoverage{SubscriptionsExhaustive: true},
+		Subscriptions: []RemoteSubscription{{
+			RailSubscriptionID: "sched_nmi_1",
+			Status:             SubscriptionStatusCanceled,
+			CancelKind:         "user",
+		}},
+	}
+	if d := Decide(nmiSub, EvidenceBundle{Snapshot: nmiCanceledSnap, EvidenceFloor: start}, midPeriod, DefaultDunningWindow); d.Kind != TransitionNone || d.Reason != "cancel_at_period_end_scheduled" {
+		t.Fatalf("mid-period canceled-snapshot cancel_at_period_end = %+v, want TransitionNone(cancel_at_period_end_scheduled)", d)
+	}
+	nmiAbsentSnap := &RemoteSnapshot{
+		Provider:     ProviderNMI,
+		FetchedAt:    midPeriod,
+		Capabilities: Capabilities{Subscriptions: true, Transactions: true},
+		Coverage:     SnapshotCoverage{SubscriptionsExhaustive: true},
+	}
+	if d := Decide(nmiSub, EvidenceBundle{Snapshot: nmiAbsentSnap, EvidenceFloor: start}, midPeriod, DefaultDunningWindow); d.Kind != TransitionNone || d.Reason != "cancel_at_period_end_scheduled" {
+		t.Fatalf("mid-period absent-snapshot cancel_at_period_end = %+v, want TransitionNone(cancel_at_period_end_scheduled)", d)
+	}
+	// A chargeback still revokes ahead of PeriodEnd.
+	nmiChargebackSnap := &RemoteSnapshot{
+		Provider:     ProviderNMI,
+		FetchedAt:    midPeriod,
+		Capabilities: Capabilities{Subscriptions: true, Transactions: true},
+		Subscriptions: []RemoteSubscription{{
+			RailSubscriptionID: "sched_nmi_1",
+			Status:             SubscriptionStatusCanceled,
+			CancelKind:         "chargeback",
+		}},
+	}
+	if d := Decide(nmiSub, EvidenceBundle{Snapshot: nmiChargebackSnap, EvidenceFloor: start}, midPeriod, DefaultDunningWindow); d.Kind != TransitionCancel || !d.RemoteGone {
+		t.Fatalf("mid-period chargeback-snapshot cancel_at_period_end = %+v, want TransitionCancel (RemoteGone)", d)
 	}
 }
 

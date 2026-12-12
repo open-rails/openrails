@@ -52,7 +52,7 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   AND s.collection_policy <> 'engine'
   AND s.status IN ('active', 'past_due')
   AND ps.status IN ('canceled', 'absent', 'paused')
-  AND NOT (s.cancel_at_period_end AND ps.status = 'canceled')
+  AND NOT (s.cancel_at_period_end AND ps.status IN ('canceled', 'absent'))
   AND NOT (ps.status = 'canceled' AND ps.raw_status IS NOT DISTINCT FROM 'cancel_at_period_end')
   AND (sqlc.narg(psp_id)::uuid IS NULL OR s.psp_id = sqlc.narg(psp_id)::uuid)
   AND (sqlc.narg(customer_id)::uuid IS NULL OR s.customer_id = sqlc.narg(customer_id)::uuid)
@@ -703,7 +703,7 @@ WHERE m.status = 'active'
             AND s.collection_policy <> 'engine'
             AND s.status IN ('active', 'past_due')
             AND ps.status IN ('canceled', 'absent', 'paused')
-            AND NOT (s.cancel_at_period_end AND ps.status = 'canceled')
+            AND NOT (s.cancel_at_period_end AND ps.status IN ('canceled', 'absent'))
       )
       OR EXISTS (
           SELECT 1
