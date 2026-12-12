@@ -2873,7 +2873,7 @@ WHERE actions.merchant_id = $1::uuid AND blocked_by IS NULL AND ( (status = 'pen
       SELECT 1 FROM billing.incident_items ii
       JOIN billing.incidents i ON i.id = ii.incident_id
       WHERE ii.merchant_id = actions.merchant_id AND ii.type = 'operation.unsettled'
-        AND ii.key = actions.id::text AND ii.cleared_at IS NULL AND i.subject <> 'stuck'
+        AND ii.key IN (actions.id::text, 'provider_intent:' || actions.id::text) AND ii.cleared_at IS NULL AND i.subject <> 'stuck'
   )
 ORDER BY created_at, id
 LIMIT $4::int

@@ -636,6 +636,25 @@ func TestDueWork(t *testing.T) {
 		runRegistered(t, fleet, "openrails.merchant_health", 1)
 		require.True(t, stuck()[scheduled])
 	})
+	t.Run("OR-J29-S304/an-abandoned-operation-is-not-also-stuck", func(t *testing.T) {
+		a, _ := newPaymentWorld(t)
+		fleet := quietFleet(t, a.world)
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
+		require.NoError(t, err)
+		psp := psps.Items[0].ID.UUID()
+		intents := pgx.Identifier{a.schema, "actions"}.Sanitize()
+		now := a.clock.Now()
+		var rawID uuid.UUID
+		require.NoError(t, a.pool.QueryRow(t.Context(), "INSERT INTO "+intents+" (merchant_id, rail, intent_type, idempotency_key, status, attempts, next_attempt_at, last_failure_reason, origin, psp_id, created_at, expires_at) VALUES ($1, 'stripe', 'critical_operation', 'abandoned-and-overdue', 'pending', 0, $2, NULL, 'system', $3, $4, $5) RETURNING id",
+			a.alpha.MerchantID().UUID(), now.Add(-25*time.Hour), psp, now.Add(-48*time.Hour), now.Add(-time.Hour)).Scan(&rawID))
+		id := rawID.String()
+		runRegistered(t, fleet, "openrails.merchant_health", 1)
+		runRegistered(t, fleet, "openrails.merchant_health", 1)
+		abandoned := typeItems(t, a.alpha, incidents.OperationUnsettled, incidents.OperationAbandoned)
+		require.True(t, abandoned["provider_intent:"+id], "an expired overdue operation is abandoned")
+		stuck := typeItems(t, a.alpha, incidents.OperationUnsettled, incidents.OperationStuck)
+		require.False(t, stuck[id], "an abandoned operation is not also stuck")
+	})
 	t.Run("OR-J04-S70/the-hourly-health-pass-raises-held-renewals", func(t *testing.T) {
 		a, _, sub := purchasedMembership(t)
 		a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(3 * time.Hour))
