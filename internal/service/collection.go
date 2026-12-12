@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -17,8 +18,13 @@ import (
 	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/payments"
+	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
+
+// errNoCollection: the session or invoice exists, but no payment was
+// made with the key.
+var errNoCollection = apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "No payment was made with this idempotency key.").WithParam("idempotency_key")
 
 // GetInvoiceCollection reads the collection one payment request made on the
 // invoice, by its Idempotency-Key. A nil actor is the already-authorized
@@ -56,7 +62,7 @@ func (s *Service) GetInvoiceCollection(ctx context.Context, actor *InvoiceActor,
 	}
 	op, err := rt.DB.Gen(ctx).GetCollection(ctx, gen.GetCollectionParams{MerchantID: mid.UUID(), ID: checkout.CollectionID(mid.UUID(), invoice.ID, "pay:"+key)})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, invoices.ErrNotFound
+		return nil, errNoCollection
 	}
 	if err != nil {
 		return nil, err
@@ -93,7 +99,7 @@ func (s *Service) GetCheckoutSessionCollection(ctx context.Context, actor *Invoi
 	}
 	op, err := s.rt.DB.Gen(ctx).GetCollection(ctx, gen.GetCollectionParams{MerchantID: session.MerchantID, ID: checkout.CollectionID(session.MerchantID, session.ID, "pay:"+key)})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, checkout.ErrNotFound
+		return nil, errNoCollection
 	}
 	if err != nil {
 		return nil, err
