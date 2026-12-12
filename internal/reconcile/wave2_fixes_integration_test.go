@@ -183,8 +183,8 @@ func TestWave2HotWindowBackoffWrongAccountZombieGuardAndCCBillPeriod(t *testing.
 		}
 
 		_ = seedSub("010001", time.Date(2022, 9, 15, 0, 0, 0, 0, time.UTC)) // 2022 zombie
-		_ = seedSub("010002", now.Add(-time.Hour))                            // past due
-		liveFutureSub := seedSub("010003", now.Add(15*24*time.Hour))          // genuine future paid schedule
+		_ = seedSub("010002", now.Add(-time.Hour))                          // past due
+		liveFutureSub := seedSub("010003", now.Add(15*24*time.Hour))        // genuine future paid schedule
 
 		rows, err := database.Gen(ctx).ListDriftActiveSubMissingAccess(ctx, gen.ListDriftActiveSubMissingAccessParams{
 			MerchantID: mid.UUID(),
