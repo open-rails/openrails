@@ -71,7 +71,7 @@ func TestImportStatusTransitionGuards(t *testing.T) {
 		require.NoError(t, err)
 		require.Zero(t, n)
 
-		_, err = q.RequestPSPImportApply(ctx, gen.RequestPSPImportApplyParams{MerchantID: mid.UUID(), ID: impID, RequestedBy: "op"})
+		_, err = q.RequestPSPImportApply(ctx, gen.RequestPSPImportApplyParams{MerchantID: mid.UUID(), ID: impID})
 		require.ErrorIs(t, err, pgx.ErrNoRows)
 
 		msg := "wrong phase"
@@ -102,10 +102,10 @@ func TestImportStatusTransitionGuards(t *testing.T) {
 		require.True(t, gotPulled.HistoryThrough.Equal(now), "SetPSPImportHistoryThrough must not overwrite once status != pulling")
 
 		// pulled -> applying succeeds once; concurrent second apply request is refused.
-		applying, err := q.RequestPSPImportApply(ctx, gen.RequestPSPImportApplyParams{MerchantID: mid.UUID(), ID: impID, RequestedBy: "op"})
+		applying, err := q.RequestPSPImportApply(ctx, gen.RequestPSPImportApplyParams{MerchantID: mid.UUID(), ID: impID})
 		require.NoError(t, err)
 		require.Equal(t, string(billing.PSPImportApplying), applying.Status)
-		_, err = q.RequestPSPImportApply(ctx, gen.RequestPSPImportApplyParams{MerchantID: mid.UUID(), ID: impID, RequestedBy: "op2"})
+		_, err = q.RequestPSPImportApply(ctx, gen.RequestPSPImportApplyParams{MerchantID: mid.UUID(), ID: impID})
 		require.ErrorIs(t, err, pgx.ErrNoRows)
 
 		// A rescued slow Pull finishing or failing while status is 'applying'
@@ -141,7 +141,7 @@ func TestImportStatusTransitionGuards(t *testing.T) {
 		// Re-applying an 'applied' import transitions to 'applying', then
 		// StepApply failure transitions 'applying' -> 'failed', after which
 		// RequestPSPImportApply is refused.
-		reapply, err := database.Gen(ctx).RequestPSPImportApply(ctx, gen.RequestPSPImportApplyParams{MerchantID: mid.UUID(), ID: impID, RequestedBy: "op"})
+		reapply, err := database.Gen(ctx).RequestPSPImportApply(ctx, gen.RequestPSPImportApplyParams{MerchantID: mid.UUID(), ID: impID})
 		require.NoError(t, err)
 		require.Equal(t, string(billing.PSPImportApplying), reapply.Status)
 
@@ -152,7 +152,7 @@ func TestImportStatusTransitionGuards(t *testing.T) {
 		require.NotNil(t, row.Error)
 		require.Equal(t, "apply failed", *row.Error)
 
-		_, err = database.Gen(ctx).RequestPSPImportApply(ctx, gen.RequestPSPImportApplyParams{MerchantID: mid.UUID(), ID: impID, RequestedBy: "op"})
+		_, err = database.Gen(ctx).RequestPSPImportApply(ctx, gen.RequestPSPImportApplyParams{MerchantID: mid.UUID(), ID: impID})
 		require.ErrorIs(t, err, pgx.ErrNoRows)
 		return nil
 	})

@@ -359,13 +359,12 @@ func TestDiscounts(t *testing.T) {
 		expired := readCheckout(t, raw)
 		require.Equal(t, billing.CheckoutSessionExpired, expired.Status)
 
-		var releaseStatus, releaseReason string
+		var releaseStatus string
 		require.NoError(t, a.pool.QueryRow(t.Context(),
-			"SELECT status, COALESCE(release_reason, '') FROM "+pgx.Identifier{a.schema, "discount_redemptions"}.Sanitize()+
+			"SELECT status FROM "+pgx.Identifier{a.schema, "discount_redemptions"}.Sanitize()+
 				" WHERE merchant_id = $1 AND checkout_session_id = $2",
-			a.alpha.MerchantID().UUID(), winnerID.UUID()).Scan(&releaseStatus, &releaseReason))
+			a.alpha.MerchantID().UUID(), winnerID.UUID()).Scan(&releaseStatus))
 		require.Equal(t, "released", releaseStatus)
-		require.Equal(t, "session_expired", releaseReason)
 
 		// Now Alice can claim and pay using ONCEONLY.
 		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{
@@ -411,8 +410,8 @@ func TestDiscounts(t *testing.T) {
 
 		// DB trigger forbids updating or deleting a terminal redeemed row.
 		_, err = a.pool.Exec(t.Context(),
-			"UPDATE "+pgx.Identifier{a.schema, "discount_redemptions"}.Sanitize()+" SET status = 'released', released_at = $3, release_reason = 'session_expired' WHERE merchant_id = $1 AND id = $2",
-			a.alpha.MerchantID().UUID(), redeemedID, a.clock.Now())
+			"UPDATE "+pgx.Identifier{a.schema, "discount_redemptions"}.Sanitize()+" SET status = 'released' WHERE merchant_id = $1 AND id = $2",
+			a.alpha.MerchantID().UUID(), redeemedID)
 		require.Error(t, err, "terminal redeemed row must not transition to released")
 
 		_, err = a.pool.Exec(t.Context(),

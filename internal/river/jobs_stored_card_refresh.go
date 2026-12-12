@@ -325,13 +325,9 @@ func (h *AccountUpdaterHandler) apply(ctx context.Context, in gen.BillingAction,
 	err := h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := h.DB.NewWithPgxTx(tx)
 		if !update.Empty() {
-			source := payments.SourceProviderRead
-			if desc, ok := custodians.DescriptorOf(m.Custodian); ok && desc.CardChangeSource != "" {
-				source = payments.CardSource(desc.CardChangeSource)
-			}
 			var err error
 			life, _, err = h.Lifecycle.ApplyCardLifecycle(ctx, d, payments.CardEvent{MerchantID: m.MerchantID, PaymentMethodID: m.ID,
-				Source: source, Card: update.Card, Advice: update.Advice, At: now})
+				Source: payments.SourceProviderRead, Card: update.Card, Advice: update.Advice, At: now})
 			if err != nil {
 				return err
 			}

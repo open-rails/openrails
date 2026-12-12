@@ -205,7 +205,7 @@ func TestEntitlementReadPlans(t *testing.T) {
 		// included, then each held product's row by its key, the keys with
 		// it; never the catalog's keys.
 		plan, blocks := executed.explain(t, w.pool, "ListDerivedEntitlementsPage")
-		scans := requirePlanShape(t, plan, "product_access", "product_access_customer_idx")
+		scans := requirePlanShape(t, plan, "product_access", "product_access_customer_windows_idx")
 		probes := map[string]bool{}
 		for _, scan := range scans[1:] {
 			probes[scanIndex(scan)] = true

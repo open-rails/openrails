@@ -65,11 +65,6 @@ var omittedColumns = map[string][]string{
 	"customers": {
 		"signed_in_at",
 	},
-	// How many transactions a daily read answered is the source's own read;
-	// the destination's first daily read counts its own.
-	"psp_refresh_watermarks": {
-		"rows_read",
-	},
 	// Credential evidence belongs to the source deployment's configuration;
 	// the destination validates and fingerprints its own.
 	"psps": {

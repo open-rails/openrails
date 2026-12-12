@@ -136,7 +136,7 @@ func TestAuditAMandateHydrationAndMissedRebillReprobe(t *testing.T) {
 				if _, err := tx.Exec(ctx, `INSERT INTO `+schema+`.customers (merchant_id, id) VALUES ($1, $2)`, mid.UUID(), c.id); err != nil {
 					return err
 				}
-				if _, err := tx.Exec(ctx, `INSERT INTO `+schema+`.psp_customers (merchant_id, customer_id, psp_id, remote_customer_ref, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $5)`, mid.UUID(), c.id, pspID, c.vault, start); err != nil {
+				if _, err := tx.Exec(ctx, `INSERT INTO `+schema+`.psp_customers (merchant_id, customer_id, psp_id, remote_customer_ref, updated_at) VALUES ($1, $2, $3, $4, $5)`, mid.UUID(), c.id, pspID, c.vault, start); err != nil {
 					return err
 				}
 			}

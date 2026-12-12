@@ -113,9 +113,6 @@ type Descriptor struct {
 	// BrowserCSP declares the Content-Security-Policy origins this custodian's
 	// browser tokenization fields load from.
 	BrowserCSP CSPSources
-	// CardChangeSource is the payment_methods.card_change_source value stamped
-	// when this custodian's updater reports a card change.
-	CardChangeSource string
 }
 
 // Basis Theory / HyperSwitch setting and secret names. They live INSIDE the
@@ -154,7 +151,6 @@ var descriptors = []Descriptor{
 		SupportsRecurringVerification:       true,
 		ProxyRails:                          []models.Rail{models.RailNMI},
 		DeleteOperation:                     DeleteMethod,
-		CardChangeSource:                    "nmi_acu",
 	},
 	{
 		Kind:                models.CustodianStripe,
@@ -162,7 +158,6 @@ var descriptors = []Descriptor{
 		Bound:               true,
 		RequiresCustomerRef: true,
 		ProxyRails:          []models.Rail{models.RailStripe},
-		CardChangeSource:    "stripe_updater",
 	},
 	{
 		Kind:                          models.CustodianBasisTheory,
@@ -204,7 +199,6 @@ var descriptors = []Descriptor{
 			FrameSrc:   []string{"https://*.basistheory.com"},
 			ConnectSrc: []string{"https://*.basistheory.com"},
 		},
-		CardChangeSource: "basis_theory_updater",
 	},
 	{
 		Kind:                                models.CustodianHyperSwitch,
@@ -221,8 +215,7 @@ var descriptors = []Descriptor{
 			{Name: SettingPublicAPIKey, Kind: ValueString, Required: true, Public: true, PublicField: "public_api_key"},
 			{Name: SettingProfileID, Kind: ValueString, Required: true},
 		},
-		BrowserFlow:      FlowTokenize,
-		CardChangeSource: "hyperswitch_updater",
+		BrowserFlow: FlowTokenize,
 	},
 	{
 		Kind:                          models.CustodianPlatform,
@@ -244,7 +237,6 @@ var descriptors = []Descriptor{
 			FrameSrc:   []string{"https://*.basistheory.com"},
 			ConnectSrc: []string{"https://*.basistheory.com"},
 		},
-		CardChangeSource: "basis_theory_updater",
 	},
 }
 

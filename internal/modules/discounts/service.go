@@ -49,16 +49,6 @@ var (
 	ErrCodeAlreadyExists        = apperr.New(http.StatusConflict, billing.CodeDiscountCodeAlreadyExists, "A discount code with that code already exists.").WithParam("code")
 )
 
-// ReleaseReason explains why a reserved redemption was released back to the cap.
-type ReleaseReason string
-
-const (
-	ReleaseSessionExpired   ReleaseReason = "session_expired"
-	ReleaseSessionUpdated   ReleaseReason = "session_updated"
-	ReleaseInvoiceVoided    ReleaseReason = "invoice_voided"
-	ReleasePaymentAbandoned ReleaseReason = "payment_abandoned"
-)
-
 // Service manages reusable discounts, customer-facing promo codes, and
 // redemption/subscription-discount lifecycles.
 type Service struct {
@@ -978,7 +968,7 @@ func validateDiscountForPurchase(ctx context.Context, q *gen.Queries, merchantID
 // Reserve inserts a 'reserved' discount redemption for a newly frozen checkout
 // session inside the caller's transaction, and atomically binds any
 // customer-attached discount to the session.
-func Reserve(ctx context.Context, q *gen.Queries, merchantID, checkoutSessionID, customerID uuid.UUID, currency string, applied *Applied, now time.Time) error {
+func Reserve(ctx context.Context, q *gen.Queries, merchantID, checkoutSessionID, customerID uuid.UUID, applied *Applied, now time.Time) error {
 	if applied == nil {
 		return nil
 	}
@@ -994,9 +984,6 @@ func Reserve(ctx context.Context, q *gen.Queries, merchantID, checkoutSessionID,
 		DiscountCodeID:    codeID,
 		CustomerID:        customerID,
 		CheckoutSessionID: checkoutSessionID,
-		Currency:          currency,
-		DiscountAmount:    applied.Allocation.DiscountAmount,
-		Now:               now,
 	})
 	if err != nil {
 		return err
@@ -1022,12 +1009,10 @@ func Reserve(ctx context.Context, q *gen.Queries, merchantID, checkoutSessionID,
 // ReleaseForCheckout releases any reserved redemption and customer-attached
 // discount held by a checkout session. Redeemed records are terminal and
 // unaffected.
-func ReleaseForCheckout(ctx context.Context, q *gen.Queries, merchantID, checkoutSessionID uuid.UUID, reason ReleaseReason, now time.Time) error {
+func ReleaseForCheckout(ctx context.Context, q *gen.Queries, merchantID, checkoutSessionID uuid.UUID, now time.Time) error {
 	if _, err := q.ReleaseCheckoutDiscountRedemption(ctx, gen.ReleaseCheckoutDiscountRedemptionParams{
 		MerchantID:        merchantID,
 		CheckoutSessionID: checkoutSessionID,
-		ReleaseReason:     string(reason),
-		Now:               now,
 	}); err != nil {
 		return err
 	}
@@ -1040,12 +1025,10 @@ func ReleaseForCheckout(ctx context.Context, q *gen.Queries, merchantID, checkou
 }
 
 // ReleaseForInvoice releases any reserved redemption held by a voided invoice.
-func ReleaseForInvoice(ctx context.Context, q *gen.Queries, merchantID, invoiceID uuid.UUID, reason ReleaseReason, now time.Time) error {
+func ReleaseForInvoice(ctx context.Context, q *gen.Queries, merchantID, invoiceID uuid.UUID) error {
 	_, err := q.ReleaseInvoiceDiscountRedemption(ctx, gen.ReleaseInvoiceDiscountRedemptionParams{
-		MerchantID:    merchantID,
-		InvoiceID:     invoiceID,
-		ReleaseReason: string(reason),
-		Now:           now,
+		MerchantID: merchantID,
+		InvoiceID:  invoiceID,
 	})
 	return err
 }
@@ -1064,7 +1047,6 @@ func RedeemForCheckout(ctx context.Context, q *gen.Queries, row gen.BillingCheck
 		CheckoutSessionID: row.ID,
 		InvoiceID:         invoiceID,
 		SubscriptionID:    subscriptionID,
-		Now:               now,
 	})
 	if err != nil {
 		return err
@@ -1082,9 +1064,6 @@ func RedeemForCheckout(ctx context.Context, q *gen.Queries, row gen.BillingCheck
 			CheckoutSessionID: row.ID,
 			InvoiceID:         invoiceID,
 			SubscriptionID:    subscriptionID,
-			Currency:          models.DerefStr(row.Currency),
-			DiscountAmount:    models.DerefInt64(row.DiscountAmount),
-			Now:               now,
 		}); err != nil {
 			return err
 		}

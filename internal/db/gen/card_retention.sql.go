@@ -351,7 +351,7 @@ func (q *Queries) ListMerchantDueRetiredCredentials(ctx context.Context, arg Lis
 }
 
 const listMerchantUnerasedPlatformPaymentMethods = `-- name: ListMerchantUnerasedPlatformPaymentMethods :many
-SELECT id, merchant_id, customer_id, rail, psp_id, custodian, card_vault_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, billing_details, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, card_change_source, version, sync_status, sync_checked_at, network_transaction_id, erasure_operation_id, erased_at, erased_by, erasure_reason, retention_due_at, vault_environment
+SELECT id, merchant_id, customer_id, rail, psp_id, custodian, card_vault_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, billing_details, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, version, sync_status, network_transaction_id, erasure_operation_id, erased_at, erased_by, erasure_reason, retention_due_at, vault_environment
 FROM billing.payment_methods
 WHERE merchant_id = $1::uuid
   AND custodian = 'platform'
@@ -404,10 +404,8 @@ func (q *Queries) ListMerchantUnerasedPlatformPaymentMethods(ctx context.Context
 			&i.SetupRef,
 			&i.Capture,
 			&i.CardChangedAt,
-			&i.CardChangeSource,
 			&i.Version,
 			&i.SyncStatus,
-			&i.SyncCheckedAt,
 			&i.NetworkTransactionID,
 			&i.ErasureOperationID,
 			&i.ErasedAt,

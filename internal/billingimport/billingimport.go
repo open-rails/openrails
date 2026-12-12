@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/failpoint"
+	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
@@ -118,6 +119,7 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 		return res, err
 	}
 	ctx = merchant.WithID(ctx, merchantID)
+	ctx = hostevents.WithSuppressed(ctx)
 	book := opts.Book
 	err := database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		res = Result{Imported: []string{}, Updated: []string{}, Skipped: []string{}, Blocked: []string{}, Reasons: map[string]string{}}
@@ -602,7 +604,7 @@ func (l *landing) paymentMethods(ctx context.Context) error {
 						RailCustomerRef: &pm.RailCustomerRef, RailMethodRef: methodRef,
 						CardBrand: card.CardBrand, CardLast4: card.CardLast4, CardExpMonth: card.CardExpMonth, CardExpYear: card.CardExpYear, Fingerprint: card.Fingerprint,
 						NetworkTokenID: card.NetworkTokenID, NetworkTokenStatus: card.NetworkTokenStatus, NetworkTokenPar: card.NetworkTokenPar,
-						Status: card.Status, CardChangedAt: card.CardChangedAt, CardChangeSource: card.CardChangeSource,
+						Status: card.Status, CardChangedAt: card.CardChangedAt,
 					}); err != nil {
 						return fmt.Errorf("move payment method %s: %w", pm.SourceID, err)
 					}

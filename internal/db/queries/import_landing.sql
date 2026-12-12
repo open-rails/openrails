@@ -50,17 +50,6 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   AND s.deleted_at IS NULL
 RETURNING s.*;
 
--- name: FillImportedStarts :many
--- A book's start date for unread subscriptions whose start was not yet recorded.
-UPDATE billing.subscriptions s
-SET started_at = r.started_at, row_version = s.row_version + 1, updated_at = sqlc.arg(now)::timestamptz
-FROM jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS r(id uuid, started_at timestamptz)
-WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = r.id
-  AND s.provider_read_at IS NULL AND s.started_at IS NULL AND s.deleted_at IS NULL
-  AND r.started_at <= sqlc.arg(now)::timestamptz
-  AND (s.ended_at IS NULL OR r.started_at <= s.ended_at)
-RETURNING s.*;
-
 -- name: LandImportedAccessHistory :many
 -- Closed historical access windows declared by a book for its subscriptions.
 -- Stored as source_type = 'book_history' so they remain distinct from live

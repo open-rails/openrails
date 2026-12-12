@@ -13,14 +13,14 @@ SELECT id FROM billing.eventlog_events
 WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND position=sqlc.arg(position)::bigint;
 
 -- name: ListEventLog :many
-SELECT position,id,source,event_type,version,occurred_at,recorded_at,subject_type,COALESCE(subject_id,'')::text AS subject_id,data
+SELECT position,id,source,event_type,occurred_at,recorded_at,subject_type,COALESCE(subject_id,'')::text AS subject_id,data
 FROM billing.eventlog_events
 WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND position>sqlc.arg(after_position)::bigint
   AND source='host' AND erased_at IS NULL
 ORDER BY position LIMIT sqlc.arg(row_limit)::int;
 
 -- name: ListEventLogByTypes :many
-SELECT position,id,source,event_type,version,occurred_at,recorded_at,subject_type,COALESCE(subject_id,'')::text AS subject_id,data
+SELECT position,id,source,event_type,occurred_at,recorded_at,subject_type,COALESCE(subject_id,'')::text AS subject_id,data
 FROM billing.eventlog_events
 WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND position>sqlc.arg(after_position)::bigint
   AND source='host' AND event_type=ANY(sqlc.arg(event_types)::text[]) AND erased_at IS NULL
@@ -28,9 +28,18 @@ ORDER BY position LIMIT sqlc.arg(row_limit)::int;
 
 -- CROSS-MERCHANT: bounded retention discovery returns only merchant IDs.
 -- name: ListExpiredEventLogMerchants :many
-SELECT merchant_id FROM billing.eventlog_events
-WHERE recorded_at<sqlc.arg(cutoff)::timestamptz
-GROUP BY merchant_id ORDER BY min(recorded_at),merchant_id LIMIT sqlc.arg(row_limit)::int;
+SELECT s.merchant_id
+FROM billing.eventlog_streams s
+JOIN LATERAL (
+    SELECT e.recorded_at
+    FROM billing.eventlog_events e
+    WHERE e.merchant_id = s.merchant_id
+      AND e.recorded_at < sqlc.arg(cutoff)::timestamptz
+    ORDER BY e.recorded_at, e."position"
+    LIMIT 1
+) expired ON true
+ORDER BY expired.recorded_at, s.merchant_id
+LIMIT sqlc.arg(row_limit)::int;
 
 -- name: LockEventLogStream :exec
 SELECT 1 FROM billing.eventlog_streams WHERE merchant_id=sqlc.arg(merchant_id)::uuid FOR UPDATE;
@@ -65,17 +74,16 @@ ON CONFLICT DO NOTHING;
 -- restored stream resumes past it by the clock. Any id already retained,
 -- erased or not, is skipped without leaving a position gap.
 WITH incoming AS (
-    SELECT ord, id, source, event_type, version, occurred_at, subject_type, subject_id, data
+    SELECT ord, id, source, event_type, occurred_at, subject_type, subject_id, data
     FROM unnest(
         sqlc.arg(ids)::text[],
         sqlc.arg(sources)::text[],
         sqlc.arg(event_types)::text[],
-        sqlc.arg(versions)::int[],
         sqlc.arg(occurred_ats)::timestamptz[],
         sqlc.arg(subject_types)::text[],
         sqlc.arg(subject_ids)::text[],
         sqlc.arg(datas)::jsonb[]
-    ) WITH ORDINALITY AS t(id, source, event_type, version, occurred_at, subject_type, subject_id, data, ord)
+    ) WITH ORDINALITY AS t(id, source, event_type, occurred_at, subject_type, subject_id, data, ord)
 ),
 fresh AS (
     SELECT
@@ -83,7 +91,6 @@ fresh AS (
         i.id,
         i.source,
         i.event_type,
-        i.version,
         i.occurred_at,
         i.subject_type,
         i.subject_id,
@@ -113,7 +120,7 @@ bump AS (
               st.recorded_at - ((sm.added - 1) * interval '1 microsecond') AS base_recorded_at
 )
 INSERT INTO billing.eventlog_events (
-    merchant_id, position, id, source, event_type, version,
+    merchant_id, position, id, source, event_type,
     occurred_at, recorded_at, subject_type, subject_id, data
 )
 SELECT
@@ -122,7 +129,6 @@ SELECT
     f.id,
     f.source,
     f.event_type,
-    f.version,
     f.occurred_at,
     b.base_recorded_at + ((f.seq - 1) * interval '1 microsecond'),
     f.subject_type,

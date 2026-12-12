@@ -563,8 +563,8 @@ func TestStepVaultHydrationStreamingFillMissingOnlyLinkingAndGuards(t *testing.T
 
 		// Customer 2: psp_customers ref only (no payment_methods row yet).
 		if _, err := tx.Exec(ctx,
-			`INSERT INTO `+schema+`.psp_customers (merchant_id, customer_id, psp_id, remote_customer_ref, created_at, updated_at)
-			 VALUES ($1, $2, $3, $4, $5, $5)`,
+			`INSERT INTO `+schema+`.psp_customers (merchant_id, customer_id, psp_id, remote_customer_ref, updated_at)
+			 VALUES ($1, $2, $3, $4, $5)`,
 			mid.UUID(), cust2, pspID, v2, now); err != nil {
 			return err
 		}

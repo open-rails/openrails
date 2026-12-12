@@ -261,7 +261,6 @@ UPDATE billing.payment_methods SET
     status = sqlc.arg(status)::text,
     contact_cardholder_at = sqlc.narg(contact_cardholder_at)::timestamptz,
     card_changed_at = sqlc.narg(card_changed_at)::timestamptz,
-    card_change_source = sqlc.narg(card_change_source)::text,
     retention_due_at = sqlc.narg(retention_due_at)::timestamptz,
     version = version + 1,
     updated_at = sqlc.arg(updated_at)::timestamptz
@@ -353,7 +352,6 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
 -- Records that a provider read confirmed this payment method at its PSP.
 UPDATE billing.payment_methods
 SET sync_status = 'verified',
-    sync_checked_at = sqlc.arg(checked_at)::timestamptz,
     updated_at = sqlc.arg(checked_at)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND id = sqlc.arg(id)::uuid;
@@ -363,7 +361,6 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
 -- missing, ambiguous, or failed to confirm.
 UPDATE billing.payment_methods
 SET sync_status = 'unconfirmed',
-    sync_checked_at = sqlc.arg(checked_at)::timestamptz,
     updated_at = sqlc.arg(checked_at)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND id = sqlc.arg(id)::uuid;

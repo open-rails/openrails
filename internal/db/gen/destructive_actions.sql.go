@@ -51,7 +51,7 @@ func (q *Queries) CountErasureUnits(ctx context.Context, arg CountErasureUnitsPa
 
 const createDestructiveAction = `-- name: CreateDestructiveAction :one
 INSERT INTO billing.destructive_actions(merchant_id,id,kind,target,action_key,request_digest,origin,actor_issuer,actor_id,actor_key,credential,units,admitted_at,state,import_record_ids)
-VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'reserved',$14::uuid[]) RETURNING merchant_id, id, admission_sequence, kind, target, action_key, request_digest, origin, actor_issuer, actor_id, actor_key, credential, units, admitted_at, state, started_at, finished_at, completion_sequence, result, import_record_ids
+VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'reserved',$14::uuid[]) RETURNING merchant_id, id, admission_sequence, kind, target, action_key, request_digest, origin, actor_issuer, actor_id, actor_key, credential, units, admitted_at, state, started_at, finished_at, result, import_record_ids
 `
 
 type CreateDestructiveActionParams struct {
@@ -107,7 +107,6 @@ func (q *Queries) CreateDestructiveAction(ctx context.Context, arg CreateDestruc
 		&i.State,
 		&i.StartedAt,
 		&i.FinishedAt,
-		&i.CompletionSequence,
 		&i.Result,
 		&i.ImportRecordIds,
 	)
@@ -240,7 +239,7 @@ func (q *Queries) ErasureQueuedBefore(ctx context.Context, arg ErasureQueuedBefo
 }
 
 const findPendingDestructiveAction = `-- name: FindPendingDestructiveAction :one
-SELECT merchant_id, id, admission_sequence, kind, target, action_key, request_digest, origin, actor_issuer, actor_id, actor_key, credential, units, admitted_at, state, started_at, finished_at, completion_sequence, result, import_record_ids FROM billing.destructive_actions
+SELECT merchant_id, id, admission_sequence, kind, target, action_key, request_digest, origin, actor_issuer, actor_id, actor_key, credential, units, admitted_at, state, started_at, finished_at, result, import_record_ids FROM billing.destructive_actions
 WHERE merchant_id=$1::uuid AND target=$2::text
  AND actor_issuer=$3::text AND actor_id=$4::text
  AND request_digest=$5::text AND state IN ('reserved','started','uncertain')
@@ -282,7 +281,6 @@ func (q *Queries) FindPendingDestructiveAction(ctx context.Context, arg FindPend
 		&i.State,
 		&i.StartedAt,
 		&i.FinishedAt,
-		&i.CompletionSequence,
 		&i.Result,
 		&i.ImportRecordIds,
 	)
@@ -294,7 +292,6 @@ UPDATE billing.destructive_actions
 SET state=$1::text,
  started_at=coalesce(started_at,$2::timestamptz),
  finished_at=$3::timestamptz,
- completion_sequence=CASE WHEN $1::text='succeeded' THEN coalesce(completion_sequence,nextval('billing.destructive_actions_admission_sequence_seq'::regclass)) ELSE completion_sequence END,
  result=$4::text
 WHERE merchant_id=$5::uuid AND id=$6::uuid AND state IN ('reserved','started','uncertain')
 `
@@ -324,7 +321,7 @@ func (q *Queries) FinishDestructiveAction(ctx context.Context, arg FinishDestruc
 }
 
 const getDestructiveAction = `-- name: GetDestructiveAction :one
-SELECT merchant_id, id, admission_sequence, kind, target, action_key, request_digest, origin, actor_issuer, actor_id, actor_key, credential, units, admitted_at, state, started_at, finished_at, completion_sequence, result, import_record_ids FROM billing.destructive_actions
+SELECT merchant_id, id, admission_sequence, kind, target, action_key, request_digest, origin, actor_issuer, actor_id, actor_key, credential, units, admitted_at, state, started_at, finished_at, result, import_record_ids FROM billing.destructive_actions
 WHERE merchant_id=$1::uuid AND id=$2::uuid
 `
 
@@ -354,7 +351,6 @@ func (q *Queries) GetDestructiveAction(ctx context.Context, arg GetDestructiveAc
 		&i.State,
 		&i.StartedAt,
 		&i.FinishedAt,
-		&i.CompletionSequence,
 		&i.Result,
 		&i.ImportRecordIds,
 	)
@@ -362,7 +358,7 @@ func (q *Queries) GetDestructiveAction(ctx context.Context, arg GetDestructiveAc
 }
 
 const getDestructiveActionByKey = `-- name: GetDestructiveActionByKey :one
-SELECT merchant_id, id, admission_sequence, kind, target, action_key, request_digest, origin, actor_issuer, actor_id, actor_key, credential, units, admitted_at, state, started_at, finished_at, completion_sequence, result, import_record_ids FROM billing.destructive_actions
+SELECT merchant_id, id, admission_sequence, kind, target, action_key, request_digest, origin, actor_issuer, actor_id, actor_key, credential, units, admitted_at, state, started_at, finished_at, result, import_record_ids FROM billing.destructive_actions
 WHERE merchant_id=$1::uuid AND action_key=$2::text
 ORDER BY (state<>'no_effect') DESC,admission_sequence DESC LIMIT 1
 `
@@ -393,7 +389,6 @@ func (q *Queries) GetDestructiveActionByKey(ctx context.Context, arg GetDestruct
 		&i.State,
 		&i.StartedAt,
 		&i.FinishedAt,
-		&i.CompletionSequence,
 		&i.Result,
 		&i.ImportRecordIds,
 	)
@@ -401,7 +396,7 @@ func (q *Queries) GetDestructiveActionByKey(ctx context.Context, arg GetDestruct
 }
 
 const listErasureQueue = `-- name: ListErasureQueue :many
-SELECT merchant_id, id, admission_sequence, kind, target, action_key, request_digest, origin, actor_issuer, actor_id, actor_key, credential, units, admitted_at, state, started_at, finished_at, completion_sequence, result, import_record_ids FROM billing.destructive_actions
+SELECT merchant_id, id, admission_sequence, kind, target, action_key, request_digest, origin, actor_issuer, actor_id, actor_key, credential, units, admitted_at, state, started_at, finished_at, result, import_record_ids FROM billing.destructive_actions
 WHERE merchant_id=$1::uuid AND kind='erase_contact'
  AND (state='reserved' OR (state='started' AND started_at<$2::timestamptz))
 ORDER BY admission_sequence LIMIT $3::int
@@ -442,7 +437,6 @@ func (q *Queries) ListErasureQueue(ctx context.Context, arg ListErasureQueuePara
 			&i.State,
 			&i.StartedAt,
 			&i.FinishedAt,
-			&i.CompletionSequence,
 			&i.Result,
 			&i.ImportRecordIds,
 		); err != nil {
@@ -457,7 +451,7 @@ func (q *Queries) ListErasureQueue(ctx context.Context, arg ListErasureQueuePara
 }
 
 const lockDestructiveAction = `-- name: LockDestructiveAction :one
-SELECT merchant_id, id, admission_sequence, kind, target, action_key, request_digest, origin, actor_issuer, actor_id, actor_key, credential, units, admitted_at, state, started_at, finished_at, completion_sequence, result, import_record_ids FROM billing.destructive_actions
+SELECT merchant_id, id, admission_sequence, kind, target, action_key, request_digest, origin, actor_issuer, actor_id, actor_key, credential, units, admitted_at, state, started_at, finished_at, result, import_record_ids FROM billing.destructive_actions
 WHERE merchant_id=$1::uuid AND id=$2::uuid FOR UPDATE
 `
 
@@ -487,7 +481,6 @@ func (q *Queries) LockDestructiveAction(ctx context.Context, arg LockDestructive
 		&i.State,
 		&i.StartedAt,
 		&i.FinishedAt,
-		&i.CompletionSequence,
 		&i.Result,
 		&i.ImportRecordIds,
 	)
@@ -516,7 +509,7 @@ func (q *Queries) LockErasureAdmissions(ctx context.Context, merchantID uuid.UUI
 
 const startDestructiveAction = `-- name: StartDestructiveAction :one
 UPDATE billing.destructive_actions SET state='started',started_at=$1::timestamptz
-WHERE merchant_id=$2::uuid AND id=$3::uuid AND state='reserved' RETURNING merchant_id, id, admission_sequence, kind, target, action_key, request_digest, origin, actor_issuer, actor_id, actor_key, credential, units, admitted_at, state, started_at, finished_at, completion_sequence, result, import_record_ids
+WHERE merchant_id=$2::uuid AND id=$3::uuid AND state='reserved' RETURNING merchant_id, id, admission_sequence, kind, target, action_key, request_digest, origin, actor_issuer, actor_id, actor_key, credential, units, admitted_at, state, started_at, finished_at, result, import_record_ids
 `
 
 type StartDestructiveActionParams struct {
@@ -546,7 +539,6 @@ func (q *Queries) StartDestructiveAction(ctx context.Context, arg StartDestructi
 		&i.State,
 		&i.StartedAt,
 		&i.FinishedAt,
-		&i.CompletionSequence,
 		&i.Result,
 		&i.ImportRecordIds,
 	)

@@ -155,8 +155,7 @@ type BillingBookIdentity struct {
 	// When tagging began; an untagged object created earlier predates it.
 	TaggingStartedAt time.Time
 	// The identity of the ClickHouse event store (Deps.ClickHouse) this database's usage lives in, recorded when one first attaches, so New refuses an empty or different ClickHouse under a database that has used one.
-	EventStoreID         *uuid.UUID
-	EventStoreAttachedAt *time.Time
+	EventStoreID *uuid.UUID
 }
 
 // Card vaults, one row per vault account; every saved card names one. A PSP's own vault (NMI's customer vault, a Stripe account's customers) is created with its PSP and bound to it: only that PSP charges its cards. A neutral vault (Basis Theory, Hyperswitch, the merchant's partition of the platform vault) is declared by key and its cards can be charged by any of the merchant's PSPs it reaches. A vault account belongs to one merchant only; settings and credentials stay in the merchant's configuration.
@@ -650,18 +649,17 @@ type BillingDestructiveAction struct {
 	ActionKey         string
 	RequestDigest     string
 	// Who asked: staff, the in-process host, or named automation. Every origin spends the destructive-action quotas.
-	Origin             string
-	ActorIssuer        string
-	ActorID            string
-	ActorKey           string
-	Credential         *string
-	Units              int64
-	AdmittedAt         time.Time
-	State              string
-	StartedAt          *time.Time
-	FinishedAt         *time.Time
-	CompletionSequence *int64
-	Result             *string
+	Origin      string
+	ActorIssuer string
+	ActorID     string
+	ActorKey    string
+	Credential  *string
+	Units       int64
+	AdmittedAt  time.Time
+	State       string
+	StartedAt   *time.Time
+	FinishedAt  *time.Time
+	Result      *string
 	// An erasure's: the unmatched import records naming the customer's email when it was admitted, which it scrubs when it runs.
 	ImportRecordIds []uuid.UUID
 }
@@ -722,12 +720,6 @@ type BillingDiscountRedemption struct {
 	InvoiceID         *uuid.UUID
 	SubscriptionID    *uuid.UUID
 	Status            string
-	Currency          string
-	DiscountAmount    int64
-	ReservedAt        time.Time
-	RedeemedAt        *time.Time
-	ReleasedAt        *time.Time
-	ReleaseReason     *string
 }
 
 // What a processor reports about a charge, one row per provider case: an inquiry, a chargeback, a dispute resolved before it was filed, or an issuer's fraud warning; with its status, the payments that moved its money and the response OpenRails took. Retention: permanent, never pruned.
@@ -779,8 +771,6 @@ type BillingDispute struct {
 	UpdatedAt   time.Time
 	// Orthogonal provider verification standing: verified (confirmed against the PSP or received live), unverified (imported or flagged dirty awaiting a PSP read), or unconfirmed (a PSP read failed or returned missing/ambiguous dispute state).
 	SyncStatus string
-	// When the dispute's sync_status was last checked against its provider; NULL until a verification read runs.
-	SyncCheckedAt *time.Time
 }
 
 // Each merchant's event log: the facts hosts and readers consume (host facts, customer notifications), in order. Retention: events expire after the configured event retention, independently of reader progress.
@@ -790,7 +780,6 @@ type BillingEventlogEvent struct {
 	ID          string
 	Source      string
 	EventType   string
-	Version     int32
 	OccurredAt  time.Time
 	RecordedAt  time.Time
 	SubjectType string
@@ -824,29 +813,27 @@ type BillingIdempotencyKey struct {
 	Error          *string
 	LeaseExpiresAt time.Time
 	ExpiresAt      time.Time
-	CreatedAt      time.Time
 	UpdatedAt      time.Time
 }
 
 // Runs that bring a merchant's existing customers, cards and subscriptions into OpenRails: its one book import and each PSP roster pull, with counts and status.
 type BillingImport struct {
-	MerchantID       uuid.UUID
-	ID               uuid.UUID
-	Kind             string
-	PspID            *uuid.UUID
-	Rail             *string
-	Status           string
-	AsOf             *time.Time
-	Imported         int32
-	Updated          int32
-	Skipped          int32
-	Blocked          int32
-	Rules            []byte
-	HistorySince     *time.Time
-	HistoryThrough   *time.Time
-	AppliedAt        *time.Time
-	ApplyRequestedBy *string
-	Error            *string
+	MerchantID     uuid.UUID
+	ID             uuid.UUID
+	Kind           string
+	PspID          *uuid.UUID
+	Rail           *string
+	Status         string
+	AsOf           *time.Time
+	Imported       int32
+	Updated        int32
+	Skipped        int32
+	Blocked        int32
+	Rules          []byte
+	HistorySince   *time.Time
+	HistoryThrough *time.Time
+	AppliedAt      *time.Time
+	Error          *string
 	// Set when pulling again would fail the same way; pull_roster_implausible: the roster listed under a tenth of the PSP's live subscriptions.
 	ErrorCode *string
 	CreatedAt time.Time
@@ -920,7 +907,6 @@ type BillingIncident struct {
 	AcknowledgedBy *string
 	// Hides the episode until then, unless it grows graver; a new episode clears it, as it clears an acknowledgement.
 	SnoozedUntil *time.Time
-	SnoozedBy    *string
 	// The PSP read that last raised a pull.* incident: a complete read resolves those it did not raise.
 	LastSeenRun *uuid.UUID
 	// The import an import.review incident names; NULL once it is deleted.
@@ -1326,7 +1312,6 @@ type BillingMrrLog struct {
 	Kind string
 	// The business instant of the change: its writer's, a subscription's start, or a bill's period start in history a read of its provider wrote. Never ahead of the write.
 	OccurredAt time.Time
-	RecordedAt time.Time
 	// One per writing transaction: a customer's rows of one transaction at one instant are one movement; imported history joins its other changes at its instant.
 	ChangeID  uuid.UUID
 	Currency  *string
@@ -1403,7 +1388,6 @@ type BillingMrrRecomputeQueue struct {
 	ID         int64
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
-	QueuedAt   time.Time
 }
 
 // UTC monthly opening-base retention and churn deltas (NRR/GRR/subscriber churn) keyed by (merchant_id, currency, product_id, month_utc); all-zero UUID product_id denotes all products.
@@ -1653,14 +1637,10 @@ type BillingPaymentMethod struct {
 	Capture []byte
 	// When the card last changed after its save: a new number, expiry, brand, holder handle or network token. NULL until then.
 	CardChangedAt *time.Time
-	// Who reported that change; provider_read is OpenRails reading the holder.
-	CardChangeSource *string
 	// Counts the card's changes and advices (closed, contact cardholder): what a decision computed on the card compares.
 	Version int64
 	// Orthogonal provider verification standing: verified (confirmed against the PSP or created live), unverified (imported stub or flagged dirty awaiting a PSP read), or unconfirmed (a PSP read failed or returned missing/ambiguous vault state).
 	SyncStatus string
-	// When the card's sync_status was last checked against its provider; NULL until a verification read runs.
-	SyncCheckedAt *time.Time
 	// The scheme transaction id (Visa TID, Mastercard Trace ID) from this card's first approved customer-initiated charge across any gateway; written once and sent on later merchant-initiated charges.
 	NetworkTransactionID *string
 	// In-flight method_delete action fencing this card while its vault erasure is unresolved; cleared when erasure completes or the action ends without succeeding.
@@ -1829,7 +1809,7 @@ type BillingProductAccess struct {
 	Note *string
 }
 
-// Read-only mirror of external recurring schedules observed at PSPs (NMI, Stripe, CCBill); strictly empty for engine-owned subscriptions. Updated only by PSP rosters, probes, webhooks, history reads, and confirmed provider-cancel actions.
+// Read-only mirror of external recurring schedules observed at PSPs (NMI, Stripe, CCBill). Retention: canceled or absent tombstones older than 90 days whose local subscription is ended (or absent) are pruned; active, past_due, paused, and recent tombstones are kept.
 type BillingProviderSchedule struct {
 	MerchantID         uuid.UUID
 	PspID              uuid.UUID
@@ -1856,8 +1836,6 @@ type BillingProviderSchedule struct {
 	LastBilledAt   *time.Time
 	StartedAt      *time.Time
 	CanceledAt     *time.Time
-	// Sanitized provider schedule record (PANs, secrets, and personal contact fields stripped) for forensics.
-	RawPayload []byte
 	// Engine-clock instant of the latest provider observation recorded on this row.
 	ObservedAt time.Time
 	// How the latest observation arrived: roster, probe, webhook, history, or action.
@@ -1899,13 +1877,11 @@ type BillingPsp struct {
 
 // A customer's own customer record at a PSP (e.g. a Stripe cus_ id), one row per customer and PSP; two PSPs on the same rail keep separate records.
 type BillingPspCustomer struct {
-	ID         uuid.UUID
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
 	PspID      uuid.UUID
 	// The PSP's customer id (Stripe cus_), unique only within that PSP.
 	RemoteCustomerRef string
-	CreatedAt         time.Time
 	UpdatedAt         time.Time
 }
 
@@ -1924,19 +1900,6 @@ type BillingPspRead struct {
 	LastError  *string
 	// The holding incident the read waits on (a PSP's credentials): it is not read, and nothing polls it, until the incident closes.
 	BlockedBy *uuid.UUID
-	CreatedAt time.Time
-	UpdatedAt time.Time
-}
-
-// How far OpenRails has read each PSP's records, one cursor per kind of read (events, history, daily transactions...); a failed or partial read never moves one.
-type BillingPspRefreshWatermark struct {
-	MerchantID uuid.UUID
-	PspID      uuid.UUID
-	// What watermark_at marks: provider-window progress (events, applied_events, completed_events), history read depth (history, history_rows), the daily transaction read, or the last walk of the live roster.
-	EventDomain string
-	WatermarkAt time.Time
-	// Transactions the latest daily read answered (transactions only).
-	RowsRead  *int32
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }
@@ -1965,6 +1928,22 @@ type BillingPspSyncState struct {
 	VaultHydrationState *string
 	// Post-history residual sweep progress for this PSP: NULL before queued, queued while sweeping, completed once cleanly exhausted.
 	ResidualSweepState *string
+	// Provider-window event discovery watermark (formerly psp_refresh_watermarks.event_domain = events).
+	EventsWatermarkAt *time.Time
+	// Provider-window applied event watermark (formerly event_domain = applied_events).
+	AppliedEventsWatermarkAt *time.Time
+	// Provider-window completed event watermark (formerly event_domain = completed_events).
+	CompletedEventsWatermarkAt *time.Time
+	// Historical transaction walk watermark (formerly event_domain = history).
+	HistoryWatermarkAt *time.Time
+	// Historical row-level transaction watermark (formerly event_domain = history_rows).
+	HistoryRowsWatermarkAt *time.Time
+	// Daily provider transaction read watermark (formerly event_domain = transactions).
+	TransactionsWatermarkAt *time.Time
+	// Transactions answered by the latest daily read (non-NULL only when transactions_watermark_at is set).
+	TransactionsRowsRead *int32
+	// Last completed live roster walk watermark (formerly event_domain = roster).
+	RosterWatermarkAt *time.Time
 }
 
 // What a customer owes in one registry currency (never a merchant's unit) and the terms it is billed on: its billing mode and credit line, its arrears billing schedule and its amount-due alert. Any writer opens it with the defaults.

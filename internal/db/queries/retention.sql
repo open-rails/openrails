@@ -119,6 +119,21 @@ WHERE (sqlc.narg(after)::uuid IS NULL OR m.id > sqlc.narg(after)::uuid)
           AND (ir.facts IS NOT NULL OR ir.data IS NOT NULL)
           AND ir.updated_at < sqlc.arg(import_record_payload_cutoff)::timestamptz
     )
+    OR EXISTS (
+        SELECT 1 FROM billing.provider_schedules ps
+        WHERE ps.merchant_id = m.id
+          AND ps.status IN ('canceled', 'absent')
+          AND ps.observed_at < sqlc.arg(provider_schedule_tombstone_cutoff)::timestamptz
+          AND NOT EXISTS (
+              SELECT 1 FROM billing.subscriptions s
+              WHERE s.merchant_id = ps.merchant_id
+                AND s.psp_id = ps.psp_id
+                AND s.rail_subscription_key = ps.rail_subscription_key
+                AND s.deleted_at IS NULL
+                AND (s.status IN ('active', 'past_due')
+                     OR COALESCE(s.ended_at, s.updated_at) >= sqlc.arg(provider_schedule_tombstone_cutoff)::timestamptz)
+          )
+    )
   )
 ORDER BY m.id
 LIMIT sqlc.arg(merchant_limit)::int;
@@ -321,6 +336,30 @@ WHERE (ir.merchant_id, ir.id) IN (
       AND (e.facts IS NOT NULL OR e.data IS NOT NULL)
       AND e.updated_at < sqlc.arg(cutoff)::timestamptz
     ORDER BY e.updated_at
+    LIMIT sqlc.arg(row_limit)::int
+    FOR UPDATE SKIP LOCKED
+);
+
+-- Canceled or absent provider_schedules tombstones past retention whose local
+-- subscription is ended (past retention) or absent.
+-- name: DeleteOldProviderScheduleTombstonesBefore :execrows
+DELETE FROM billing.provider_schedules ps
+WHERE (ps.merchant_id, ps.psp_id, ps.rail_subscription_key) IN (
+    SELECT e.merchant_id, e.psp_id, e.rail_subscription_key
+    FROM billing.provider_schedules e
+    WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND e.status IN ('canceled', 'absent')
+      AND e.observed_at < sqlc.arg(cutoff)::timestamptz
+      AND NOT EXISTS (
+          SELECT 1 FROM billing.subscriptions s
+          WHERE s.merchant_id = e.merchant_id
+            AND s.psp_id = e.psp_id
+            AND s.rail_subscription_key = e.rail_subscription_key
+            AND s.deleted_at IS NULL
+            AND (s.status IN ('active', 'past_due')
+                 OR COALESCE(s.ended_at, s.updated_at) >= sqlc.arg(cutoff)::timestamptz)
+      )
+    ORDER BY e.observed_at
     LIMIT sqlc.arg(row_limit)::int
     FOR UPDATE SKIP LOCKED
 );

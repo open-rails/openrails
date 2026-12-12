@@ -84,7 +84,6 @@ type storedEventRow struct {
 	ID          string
 	Source      string
 	EventType   string
-	Version     int32
 	RecordedAt  time.Time
 	SubjectType string
 	SubjectID   string
@@ -94,7 +93,7 @@ type storedEventRow struct {
 func (f *eventlogTestPG) listAllEvents(t *testing.T, mid uuid.UUID) []storedEventRow {
 	t.Helper()
 	rows, err := f.db.DataPool().Query(t.Context(), `
-		SELECT position, id, source, event_type, version, recorded_at, subject_type, COALESCE(subject_id, ''), data
+		SELECT position, id, source, event_type, recorded_at, subject_type, COALESCE(subject_id, ''), data
 		FROM billing.eventlog_events
 		WHERE merchant_id = $1
 		ORDER BY position ASC
@@ -104,7 +103,7 @@ func (f *eventlogTestPG) listAllEvents(t *testing.T, mid uuid.UUID) []storedEven
 	var out []storedEventRow
 	for rows.Next() {
 		var r storedEventRow
-		require.NoError(t, rows.Scan(&r.Position, &r.ID, &r.Source, &r.EventType, &r.Version, &r.RecordedAt, &r.SubjectType, &r.SubjectID, &r.Data))
+		require.NoError(t, rows.Scan(&r.Position, &r.ID, &r.Source, &r.EventType, &r.RecordedAt, &r.SubjectType, &r.SubjectID, &r.Data))
 		out = append(out, r)
 	}
 	require.NoError(t, rows.Err())
@@ -166,7 +165,6 @@ func TestWrite_BatchesPerMerchantAndDeduplicates(t *testing.T) {
 		require.Equal(t, wantIDs[i], row.ID)
 		require.Equal(t, wantSources[i], row.Source)
 		require.Equal(t, wantTypes[i], row.EventType)
-		require.Equal(t, int32(1), row.Version)
 		require.Equal(t, wantSubjTypes[i], row.SubjectType)
 		require.Equal(t, wantSubjIDs[i], row.SubjectID)
 		var decoded map[string]any

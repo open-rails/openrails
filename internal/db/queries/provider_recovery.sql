@@ -1,13 +1,16 @@
 -- name: GetPSPAppliedRefreshWatermark :one
-SELECT watermark_at FROM billing.psp_refresh_watermarks
+SELECT applied_events_watermark_at::timestamptz AS watermark_at
+FROM billing.psp_sync_state
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND psp_id = sqlc.arg(psp_id)::uuid AND event_domain = 'applied_events';
+  AND psp_id = sqlc.arg(psp_id)::uuid
+  AND applied_events_watermark_at IS NOT NULL;
 
 -- name: UpsertPSPAppliedRefreshWatermark :exec
-INSERT INTO billing.psp_refresh_watermarks (merchant_id, psp_id, event_domain, watermark_at)
-VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(psp_id)::uuid, 'applied_events', sqlc.arg(watermark_at)::timestamptz)
-ON CONFLICT (merchant_id, psp_id, event_domain) DO UPDATE
-SET watermark_at = GREATEST(billing.psp_refresh_watermarks.watermark_at, EXCLUDED.watermark_at), updated_at = now();
+INSERT INTO billing.psp_sync_state (merchant_id, psp_id, applied_events_watermark_at)
+VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(psp_id)::uuid, sqlc.arg(watermark_at)::timestamptz)
+ON CONFLICT (merchant_id, psp_id, card_vault_id) DO UPDATE
+SET applied_events_watermark_at = GREATEST(billing.psp_sync_state.applied_events_watermark_at, EXCLUDED.applied_events_watermark_at),
+    updated_at = now();
 
 -- name: PSPRecoveryHistoryFloor :one
 -- Only live obligations and unresolved accepted operations require recovery.

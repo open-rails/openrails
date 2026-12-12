@@ -28,7 +28,6 @@ func TestBuildProviderScheduleParamsNMIFutureStartDate(t *testing.T) {
 		require.Nil(t, params.StartedAt, "future delayed-start start_date must not populate provider_schedules.started_at")
 		require.NotNil(t, params.NextBillingAt)
 		require.True(t, params.NextBillingAt.Equal(futureStart))
-		require.Contains(t, string(params.RawPayload), `"start_date":"2027-01-05"`)
 	})
 
 	t.Run("past NMI start_date from raw is preserved as started_at", func(t *testing.T) {

@@ -74,6 +74,36 @@ func seedMirrorPSP(t *testing.T, ctx context.Context, pool *pgxpool.Pool, schema
 	return id
 }
 
+type mirrorScheduleRow struct {
+	RailSubscriptionKey string
+	RailSubscriptionID  string
+	Status              string
+	CanceledAt          *time.Time
+	EndReason           *string
+}
+
+func listMirrorSchedulesByPSP(t *testing.T, ctx context.Context, pool *pgxpool.Pool, schema string, mid, pspID uuid.UUID, status *string) []mirrorScheduleRow {
+	t.Helper()
+	rows, err := pool.Query(ctx,
+		`SELECT rail_subscription_key, rail_subscription_id, status, canceled_at, end_reason
+		 FROM `+pgx.Identifier{schema, "provider_schedules"}.Sanitize()+`
+		 WHERE merchant_id = $1 AND psp_id = $2
+		   AND ($3::text IS NULL OR status = $3::text)
+		 ORDER BY rail_subscription_key`,
+		mid, pspID, status,
+	)
+	require.NoError(t, err)
+	defer rows.Close()
+	var out []mirrorScheduleRow
+	for rows.Next() {
+		var r mirrorScheduleRow
+		require.NoError(t, rows.Scan(&r.RailSubscriptionKey, &r.RailSubscriptionID, &r.Status, &r.CanceledAt, &r.EndReason))
+		out = append(out, r)
+	}
+	require.NoError(t, rows.Err())
+	return out
+}
+
 func TestProviderScheduleMirrorUpsertAndSanitization(t *testing.T) {
 	ctx, database, pool, schema, mid := setupMirrorTestDB(t)
 	nmiPSP := seedMirrorPSP(t, ctx, pool, schema, mid, "nmi-1", "nmi", "test", "gw-1")
@@ -131,9 +161,6 @@ func TestProviderScheduleMirrorUpsertAndSanitization(t *testing.T) {
 	require.True(t, gotNMI.StartedAt.Equal(started))
 	require.NotNil(t, gotNMI.LastRosterSeenAt)
 	require.True(t, gotNMI.LastRosterSeenAt.Equal(t0))
-	require.NotContains(t, string(gotNMI.RawPayload), "alice@example.com")
-	require.NotContains(t, string(gotNMI.RawPayload), "4111111111111111")
-	require.NotContains(t, string(gotNMI.RawPayload), "sk_test_abc1234567890")
 
 	// Update NMI to paused at t1; stale update at t0-1m must be ignored.
 	t1 := t0.Add(time.Hour)
@@ -269,10 +296,7 @@ func TestProviderScheduleMirrorUpsertAndSanitization(t *testing.T) {
 		EndReason:          "user",
 	}, t1, ObservationSourceWebhook, nil))
 
-	rows, err := q.ListProviderSchedulesByPSP(ctx, gen.ListProviderSchedulesByPSPParams{
-		MerchantID: mid.UUID(), PspID: ccbillPSP,
-	})
-	require.NoError(t, err)
+	rows := listMirrorSchedulesByPSP(t, ctx, pool, schema, mid.UUID(), ccbillPSP, nil)
 	require.Len(t, rows, 1)
 	require.Equal(t, "123456", rows[0].RailSubscriptionKey)
 	require.Equal(t, "123456", rows[0].RailSubscriptionID)
@@ -379,7 +403,6 @@ func TestProviderScheduleMirrorExhaustiveRosterAbsenceAndReappearance(t *testing
 func TestProviderScheduleMirrorImplausibleRosterDoesNotMarkAbsent(t *testing.T) {
 	ctx, database, pool, schema, mid := setupMirrorTestDB(t)
 	nmiPSP := seedMirrorPSP(t, ctx, pool, schema, mid, "nmi-trunc", "nmi", "test", "gw-trunc")
-	q := database.Gen(ctx)
 
 	t0 := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
 	nextBill := t0.Add(30 * 24 * time.Hour)
@@ -415,10 +438,7 @@ func TestProviderScheduleMirrorImplausibleRosterDoesNotMarkAbsent(t *testing.T) 
 
 	// Every previously mirrored schedule remains active; none marked absent.
 	activeStatus := "active"
-	activeRows, err := q.ListProviderSchedulesByPSP(ctx, gen.ListProviderSchedulesByPSPParams{
-		MerchantID: mid.UUID(), PspID: nmiPSP, Status: &activeStatus,
-	})
-	require.NoError(t, err)
+	activeRows := listMirrorSchedulesByPSP(t, ctx, pool, schema, mid.UUID(), nmiPSP, &activeStatus)
 	require.Len(t, activeRows, 15)
 }
 
@@ -426,7 +446,6 @@ func TestProviderScheduleMirrorEngineAndSolanaExcluded(t *testing.T) {
 	ctx, database, pool, schema, mid := setupMirrorTestDB(t)
 	nmiPSP := seedMirrorPSP(t, ctx, pool, schema, mid, "nmi-eng", "nmi", "test", "gw-eng")
 	solanaPSP := seedMirrorPSP(t, ctx, pool, schema, mid, "sol-1", "solana", "devnet", "So11111111111111111111111111111111111111112")
-	q := database.Gen(ctx)
 
 	now := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
 
@@ -443,14 +462,11 @@ func TestProviderScheduleMirrorEngineAndSolanaExcluded(t *testing.T) {
 		Terms: &RemoteSubscription{RailSubscriptionID: "should_never_mirror", Status: SubscriptionStatusActive},
 	}, now, ObservationSourceProbe))
 
-	rows, err := q.ListProviderSchedulesByPSP(ctx, gen.ListProviderSchedulesByPSPParams{
-		MerchantID: mid.UUID(), PspID: nmiPSP,
-	})
-	require.NoError(t, err)
+	rows := listMirrorSchedulesByPSP(t, ctx, pool, schema, mid.UUID(), nmiPSP, nil)
 	require.Empty(t, rows)
 
 	// 2. Solana snapshot/schedule must never write to billing.provider_schedules.
-	_, _, err = MirrorProviderSnapshot(ctx, database, mid.UUID(), solanaPSP, &RemoteSnapshot{
+	_, _, err := MirrorProviderSnapshot(ctx, database, mid.UUID(), solanaPSP, &RemoteSnapshot{
 		Provider:  ProviderSolana,
 		FetchedAt: now,
 		Subscriptions: []RemoteSubscription{
@@ -459,10 +475,7 @@ func TestProviderScheduleMirrorEngineAndSolanaExcluded(t *testing.T) {
 	}, now, ObservationSourceRoster, 0, RosterBreaker{})
 	require.NoError(t, err)
 
-	solRows, err := q.ListProviderSchedulesByPSP(ctx, gen.ListProviderSchedulesByPSPParams{
-		MerchantID: mid.UUID(), PspID: solanaPSP,
-	})
-	require.NoError(t, err)
+	solRows := listMirrorSchedulesByPSP(t, ctx, pool, schema, mid.UUID(), solanaPSP, nil)
 	require.Empty(t, solRows)
 
 	// 3. Database CHECK constraint itself rejects rail = 'solana'.

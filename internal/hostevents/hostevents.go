@@ -98,8 +98,32 @@ func ID(dedupeKey string) string {
 	return billing.HostEventID(uuidutil.DeterministicID(uuidutil.DeterministicNamespace, "host_event", dedupeKey)).String()
 }
 
+type suppressKey struct{}
+
+// WithSuppressed returns a context under which Record is a no-op.
+// Historical backfills (book imports and Phase 2b provider history walks) use
+// it to avoid flooding billing.eventlog_events with historical host facts.
+func WithSuppressed(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, suppressKey{}, true)
+}
+
+// IsSuppressed reports whether host event recording is suppressed on ctx.
+func IsSuppressed(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(suppressKey{}).(bool)
+	return v
+}
+
 // Record appends f to its merchant's event log in q's transaction.
 func Record(ctx context.Context, q *gen.Queries, f Fact) error {
+	if IsSuppressed(ctx) {
+		return nil
+	}
 	if err := check(f); err != nil {
 		return err
 	}

@@ -50,18 +50,37 @@ func TestSQLQueryPlanIndexesAndPlans(t *testing.T) {
 	require.NoError(t, Validate(ctx, pool, Options{Schema: upgraded, Logger: logger}))
 
 	// 2. Verify every query-plan index exists, is valid, and is ready,
-	//    and that retired psp_reads_due_idx is absent.
-	var retiredCount int
-	require.NoError(t, pool.QueryRow(ctx, `
-		SELECT count(*)
-		FROM pg_index x
-		JOIN pg_class c ON c.oid = x.indexrelid
-		JOIN pg_namespace n ON n.oid = c.relnamespace
-		WHERE n.nspname = $1 AND c.relname = 'psp_reads_due_idx'`, upgraded).Scan(&retiredCount))
-	require.Zero(t, retiredCount, "psp_reads_due_idx must be replaced by psp_reads_psp_id_idx")
+	//    and that retired indexes (psp_reads_due_idx + migration 0015 drops) are absent.
+	retiredIndexes := []string{
+		"psp_reads_due_idx",
+		"mrr_log_imported_level_subscription_idx",
+		"mrr_log_customer_id_idx",
+		"product_access_customer_idx",
+		"mrr_rollup_hourly_scope_bucket_idx",
+		"mrr_checkpoint_daily_scope_day_idx",
+		"eventlog_expired_merchants",
+		"eventlog_merchant_type_position",
+		"invoice_lines_subscription_item_id_idx",
+		"invoices_customer_purchases_idx",
+		"payments_customer_id_currency_id_key",
+		"destructive_actions_completion_sequence_idx",
+		"credit_grants_usage_reversal_idx",
+		"psp_customers_customer_id_psp_id_key",
+	}
+	for _, retired := range retiredIndexes {
+		var retiredCount int
+		require.NoError(t, pool.QueryRow(ctx, `
+			SELECT count(*)
+			FROM pg_index x
+			JOIN pg_class c ON c.oid = x.indexrelid
+			JOIN pg_namespace n ON n.oid = c.relnamespace
+			WHERE n.nspname = $1 AND c.relname = $2`, upgraded, retired).Scan(&retiredCount))
+		require.Zero(t, retiredCount, "retired index %s must be absent", retired)
+	}
 
 	expectedIndexes := []string{
 		"customers_created_at_id_idx",
+		"customers_id_idx",
 		"payment_attempts_merchant_renewal_due_at_idx",
 		"subscription_changes_renewal_missed_due_idx",
 		"payments_psp_occurred_at_idx",
@@ -69,7 +88,12 @@ func TestSQLQueryPlanIndexesAndPlans(t *testing.T) {
 		"payments_reverses_payment_id_idx",
 		"payments_dispute_reversal_receivable_change_at_idx",
 		"invoices_usage_voided_at_idx",
-		"mrr_log_imported_level_subscription_idx",
+		"invoices_id_idx",
+		"mrr_log_subscription_id_idx",
+		"mrr_log_customer_projector_idx",
+		"product_access_customer_windows_idx",
+		"eventlog_merchant_subject",
+		"eventlog_merchant_retention",
 		"import_records_psp_read_idx",
 		"import_records_import_customer_idx",
 		"import_records_customer_id_idx",
@@ -82,6 +106,7 @@ func TestSQLQueryPlanIndexesAndPlans(t *testing.T) {
 		"psp_reads_unblocked_due_idx",
 		"psp_reads_preparatory_due_idx",
 		"customer_contacts_user_name_idx",
+		"provider_schedules_tombstone_retention_idx",
 	}
 	for _, idx := range expectedIndexes {
 		var valid, ready bool
@@ -131,8 +156,10 @@ func TestSQLQueryPlanIndexesAndPlans(t *testing.T) {
 	must(`INSERT INTO billing.imports (id, merchant_id, kind, status, as_of, imported, updated, skipped, blocked) VALUES ($1, $2, 'book', 'landed', $3, 0, 0, 0, 0)`, imp1, m1, now)
 	must(`INSERT INTO billing.imports (id, merchant_id, kind, psp_id, rail, status, as_of, rules, imported, updated, skipped, blocked) VALUES ($1, $2, 'roster', $3, 'stripe', 'applied', $4, '[]'::jsonb, 0, 0, 0, 0)`, imp2, m1, psp2, now)
 
-	must(`INSERT INTO billing.customers (id, merchant_id, created_at)
-		SELECT uuidv7(), $1, $2::timestamptz - (g * interval '1 minute')
+	must(`INSERT INTO billing.customers (id, merchant_id, signed_in_at, created_at)
+		SELECT uuidv7(), $1,
+			CASE WHEN g <= 10 THEN $2::timestamptz ELSE NULL END,
+			$2::timestamptz - (g * interval '1 minute')
 		FROM generate_series(1, 5000) g`, m1, now)
 	must(`INSERT INTO billing.customer_contacts (merchant_id, customer_id, email, user_name, display_name)
 		SELECT merchant_id, id, 'u' || row_number() OVER () || '@example.com', 'user_' || row_number() OVER (), 'User ' || row_number() OVER ()
@@ -144,6 +171,9 @@ func TestSQLQueryPlanIndexesAndPlans(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, batchCusts, 20)
 	sampleCust := batchCusts[0]
+
+	var signedInCust uuid.UUID
+	require.NoError(t, pool.QueryRow(ctx, "SELECT id FROM "+upgraded+".customers WHERE merchant_id = $1 AND issuer IS NULL AND signed_in_at IS NOT NULL LIMIT 1", m1).Scan(&signedInCust))
 
 	must(`INSERT INTO billing.subscriptions (id, merchant_id, customer_id, product_id, price_id, psp_id, rail, status, collection_policy, card_subscription, started_at, current_period_starts_at, current_period_ends_at)
 		SELECT uuidv7(), $1, c.id, $2, $3, CASE WHEN rn % 10 = 0 THEN $4::uuid ELSE $5::uuid END, 'stripe', 'active', 'engine', true,
@@ -227,7 +257,7 @@ func TestSQLQueryPlanIndexesAndPlans(t *testing.T) {
 		SELECT uuidv7(), merchant_id, id, customer_id, product_id, price_id, 1, true, 0
 		FROM billing.subscriptions WHERE merchant_id = $1`, m1)
 	must(`INSERT INTO billing.mrr_log (id, merchant_id, subscription_id, subscription_item_id, customer_id, change_id, kind, currency, product_id, price_id, mrr_before, mrr, cause, imported, returned, occurred_at)
-		SELECT uuidv7(), $1, si.subscription_id, si.id, si.customer_id, uuidv7(), 'level', 'USD', si.product_id, si.price_id, 0, 1000, 'subscribed', (rn <= 20), false, $2::timestamptz - (rn * interval '1 hour')
+		SELECT uuidv7(), $1, si.subscription_id, si.id, si.customer_id, uuidv7(), 'level', 'USD', si.product_id, si.price_id, 0, 1000, 'subscribed', (rn <= 1500), false, $2::timestamptz - (rn * interval '1 hour')
 		FROM (SELECT si.*, row_number() OVER () AS rn FROM billing.subscription_items si WHERE si.merchant_id = $1) si`, m1, now)
 
 	// Seed 6,000 import_records across two imports (imp1, imp2) and two PSPs:
@@ -235,7 +265,7 @@ func TestSQLQueryPlanIndexesAndPlans(t *testing.T) {
 	// - 21..35: manual_customer_id populated (15 rows)
 	// - 36..50: manual_price_id populated (15 rows)
 	// - 51..100: linked (waiting to land)
-	// - 201..400: psp2 (~3.3% selectivity so ProviderReadProgress picks import_records_psp_read_idx even when relallvisible = 0)
+	// - 201..400: psp2 (~3.3% selectivity so LiveProviderReadProgress picks import_records_psp_read_idx even when relallvisible = 0)
 	// - remaining: psp1 read / awaiting_read split evenly across imp1 and imp2
 	must(`INSERT INTO billing.import_records (id, merchant_id, import_id, kind, source_id, psp_id, customer_id, manual_customer_id, manual_price_id, object_id, state, data, updated_at)
 		SELECT uuidv7(), $1,
@@ -264,9 +294,21 @@ func TestSQLQueryPlanIndexesAndPlans(t *testing.T) {
 			CASE WHEN g <= 20 THEN $3::timestamptz - interval '120 days' ELSE $3::timestamptz - interval '5 days' END,
 			CASE WHEN g <= 20 THEN $3::timestamptz - interval '120 days' ELSE $3::timestamptz - interval '5 days' END
 		FROM generate_series(1, 3000) g`, m1, sampleCust, now)
-	must(`INSERT INTO billing.discount_redemptions (id, merchant_id, discount_id, customer_id, checkout_session_id, status, currency, discount_amount, reserved_at, released_at, release_reason)
-		SELECT uuidv7(), $1, $2, $3, cs.id, 'released', 'USD', 100, cs.expired_at - interval '1 hour', cs.expired_at, 'session_expired'
+	must(`INSERT INTO billing.discount_redemptions (id, merchant_id, discount_id, customer_id, checkout_session_id, status)
+		SELECT uuidv7(), $1, $2, $3, cs.id, 'released'
 		FROM billing.checkout_sessions cs WHERE cs.merchant_id = $1`, m1, disc1, sampleCust)
+
+	must(`INSERT INTO billing.eventlog_streams (merchant_id, position, recorded_at) VALUES ($1, 5000, $3), ($2, 0, NULL)`, m1, m2, now)
+	must(`INSERT INTO billing.eventlog_events (merchant_id, "position", id, source, event_type, occurred_at, recorded_at, subject_type, subject_id, data)
+		SELECT $1, g, 'evt_' || g,
+			CASE WHEN g <= 20 THEN 'notification' ELSE 'host' END,
+			CASE WHEN g <= 20 THEN 'subscription_ended' WHEN g = 21 THEN 'customer.erased' ELSE 'payment.settled' END,
+			CASE WHEN g <= 20 THEN $3::timestamptz - interval '100 days' ELSE $3::timestamptz - (g * interval '1 minute') END,
+			CASE WHEN g <= 20 THEN $3::timestamptz - interval '100 days' ELSE $3::timestamptz - (g * interval '1 minute') END,
+			CASE WHEN g <= 21 THEN 'customer' ELSE 'payment' END,
+			CASE WHEN g IN (1, 21) THEN $2::uuid::text ELSE 'sub_' || g END,
+			CASE WHEN g = 1 THEN jsonb_build_object('product_id', $4::uuid::text) ELSE '{}'::jsonb END
+		FROM generate_series(1, 5000) g`, m1, sampleCust, now, prod1)
 
 	inc1 := uuid.New()
 	must(`INSERT INTO billing.incidents (id, merchant_id, type, subject, severity, state, needs_person, psp_id, rail) VALUES ($1, $2, 'hold.psp', 'auth', 'high', 'open', true, $3, 'stripe')`, inc1, m1, psp1)
@@ -277,7 +319,7 @@ func TestSQLQueryPlanIndexesAndPlans(t *testing.T) {
 			CASE WHEN rn <= 20 THEN NULL ELSE $5::uuid END
 		FROM (SELECT id, row_number() OVER () AS rn FROM billing.subscriptions WHERE merchant_id = $1) s`, m1, psp1, psp2, now, inc1)
 
-	must(`VACUUM ANALYZE billing.customers, billing.customer_contacts, billing.subscriptions, billing.payment_attempts, billing.subscription_changes, billing.invoices, billing.payments, billing.mrr_log, billing.import_records, billing.actions, billing.discount_redemptions, billing.checkout_sessions, billing.psp_reads`)
+	must(`VACUUM ANALYZE billing.customers, billing.customer_contacts, billing.subscriptions, billing.payment_attempts, billing.subscription_changes, billing.invoices, billing.payments, billing.mrr_log, billing.import_records, billing.actions, billing.discount_redemptions, billing.checkout_sessions, billing.psp_reads, billing.eventlog_streams, billing.eventlog_events`)
 
 	explainPlan := func(query string, args ...any) string {
 		t.Helper()
@@ -352,20 +394,20 @@ func TestSQLQueryPlanIndexesAndPlans(t *testing.T) {
 		},
 		{
 			name:        "mrr_log bookThroughSQL",
-			wantIndexes: []string{"mrr_log_imported_level_subscription_idx"},
-			sql:         `SELECT 1 FROM billing.mrr_log ml JOIN billing.subscriptions s ON s.merchant_id = ml.merchant_id AND s.id = ml.subscription_id WHERE ml.merchant_id = $1 AND ml.kind = 'level' AND ml.imported IS TRUE AND s.psp_id = $2 AND s.deleted_at IS NULL`,
+			wantIndexes: []string{"mrr_log_subscription_id_idx"},
+			sql:         `SELECT 1 FROM billing.mrr_log ml JOIN billing.subscriptions s ON s.merchant_id = ml.merchant_id AND s.id = ml.subscription_id WHERE ml.merchant_id = $1 AND ml.kind = 'level' AND ml.imported IS TRUE AND s.psp_id = $2 AND s.deleted_at IS NULL LIMIT 1`,
 			args:        []any{m1, psp2},
 		},
 		{
-			name:        "import_records ProviderReadProgress",
+			name:        "import_records LiveProviderReadProgress",
 			wantIndexes: []string{"import_records_psp_read_idx"},
-			sql:         `SELECT r.psp_id, count(DISTINCT r.object_id) FILTER (WHERE r.state IN ('awaiting_schedule', 'awaiting_read')), count(DISTINCT r.object_id) FILTER (WHERE r.state IN ('read', 'unresolved')), count(DISTINCT r.object_id) FILTER (WHERE r.state IN ('read', 'unresolved') AND r.updated_at >= now() - interval '1 hour') FROM billing.import_records r WHERE r.merchant_id = $1 AND r.psp_id = ANY($2::uuid[]) AND r.kind = 'subscription' AND r.state IN ('awaiting_schedule', 'awaiting_read', 'read', 'unresolved') GROUP BY r.psp_id`,
+			sql:         `SELECT r.psp_id, count(DISTINCT r.object_id) FILTER (WHERE r.state IN ('awaiting_schedule', 'awaiting_read')), count(DISTINCT r.object_id) FILTER (WHERE r.state = 'read'), count(DISTINCT r.object_id) FILTER (WHERE r.state = 'read' AND r.updated_at >= now() - interval '1 hour') FROM billing.import_records r WHERE r.merchant_id = $1 AND r.psp_id = ANY($2::uuid[]) AND r.kind = 'subscription' AND r.state IN ('awaiting_schedule', 'awaiting_read', 'read', 'unresolved') GROUP BY r.psp_id`,
 			args:        []any{m1, []uuid.UUID{psp2}},
 		},
 		{
 			name:        "import_records ListPSPImportCustomerRecords",
 			wantIndexes: []string{"import_records_import_customer_idx"},
-			sql:         `SELECT * FROM billing.import_records WHERE merchant_id = $1 AND import_id = $2 AND customer_id = ANY($3::uuid[]) AND state NOT IN ('unmatched', 'conflict', 'blocked') ORDER BY customer_id, kind, id`,
+			sql:         `SELECT * FROM billing.import_records WHERE merchant_id = $1 AND import_id = $2 AND customer_id = ANY($3::uuid[]) AND (facts IS NOT NULL OR data IS NOT NULL) AND state NOT IN ('unmatched', 'conflict', 'blocked') ORDER BY customer_id, kind, id`,
 			args:        []any{m1, imp2, batchCusts},
 		},
 		{
@@ -458,6 +500,36 @@ func TestSQLQueryPlanIndexesAndPlans(t *testing.T) {
 			sql:         `SELECT o.customer_id FROM billing.customer_contacts o WHERE o.merchant_id = $1 AND lower(o.user_name) = lower($2) AND o.customer_id <> $3`,
 			args:        []any{m1, "user_42", uuid.Nil},
 		},
+		{
+			name:        "eventlog_events notification subject lookup",
+			wantIndexes: []string{"eventlog_merchant_subject"},
+			sql:         `SELECT EXISTS(SELECT 1 FROM billing.eventlog_events WHERE merchant_id = $1 AND subject_id = $2 AND event_type = 'subscription_ended' AND source = 'notification' AND data->>'product_id' = $3 AND occurred_at >= $4)`,
+			args:        []any{m1, sampleCust.String(), prod1.String(), now.Add(-120 * 24 * time.Hour)},
+		},
+		{
+			name:        "eventlog_events customer.erased subject lookup",
+			wantIndexes: []string{"eventlog_merchant_subject"},
+			sql:         `SELECT EXISTS(SELECT 1 FROM billing.eventlog_events WHERE merchant_id = $1 AND subject_id = $2 AND event_type = 'customer.erased' AND source = 'host' AND subject_type = 'customer')`,
+			args:        []any{m1, sampleCust.String()},
+		},
+		{
+			name:        "eventlog_events ListExpiredEventLogMerchants",
+			wantIndexes: []string{"eventlog_merchant_retention"},
+			sql:         `SELECT s.merchant_id FROM billing.eventlog_streams s JOIN LATERAL (SELECT e.recorded_at FROM billing.eventlog_events e WHERE e.merchant_id = s.merchant_id AND e.recorded_at < $1 ORDER BY e.recorded_at, e."position" LIMIT 1) expired ON true ORDER BY expired.recorded_at, s.merchant_id LIMIT 100`,
+			args:        []any{now.Add(-90 * 24 * time.Hour)},
+		},
+		{
+			name:        "invoices GetInvoiceMerchant",
+			wantIndexes: []string{"invoices_id_idx"},
+			sql:         `SELECT o.merchant_id FROM billing.invoices o JOIN billing.merchants m ON m.id = o.merchant_id WHERE o.id = $1 AND (o.status = 'open' OR o.collection_id IS NOT NULL OR o.embedded IS TRUE OR o.pay_url_secret_hash IS NOT NULL) AND m.deleted_at IS NULL AND m.status = 'active' LIMIT 2`,
+			args:        []any{sampleInv},
+		},
+		{
+			name:        "customers ListMerchantsForCustomerSubject",
+			wantIndexes: []string{"customers_id_idx"},
+			sql:         `SELECT m.id, m.slug, m.environment, m.paired_merchant_id FROM billing.merchants m WHERE m.deleted_at IS NULL AND m.status = 'active' AND m.id IN (SELECT c.merchant_id FROM billing.customers c WHERE c.id = $1 AND c.issuer IS NULL AND c.signed_in_at IS NOT NULL) ORDER BY m.slug, m.environment`,
+			args:        []any{signedInCust},
+		},
 	}
 
 	for _, tc := range cases {
@@ -467,8 +539,8 @@ func TestSQLQueryPlanIndexesAndPlans(t *testing.T) {
 				require.Contains(t, plan, want, "expected index %s in plan:\n%s", want, plan)
 			}
 			if len(tc.wantIndexes) == 1 && tc.wantIndexes[0] == "import_records_psp_read_idx" {
-				require.NotContains(t, plan, "Seq Scan", "expected index-backed plan for ProviderReadProgress:\n%s", plan)
-				require.NotContains(t, plan, "Sort", "expected sort-free plan for ProviderReadProgress:\n%s", plan)
+				require.NotContains(t, plan, "Seq Scan", "expected index-backed plan for LiveProviderReadProgress:\n%s", plan)
+				require.NotContains(t, plan, "Sort", "expected sort-free plan for LiveProviderReadProgress:\n%s", plan)
 			}
 		})
 	}

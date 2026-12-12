@@ -642,7 +642,7 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 			return err
 		}
 		if applied != nil {
-			if err := discounts.Reserve(ctx, q, merchantID, row.ID, in.CustomerID, quote.Currency, applied, now); err != nil {
+			if err := discounts.Reserve(ctx, q, merchantID, row.ID, in.CustomerID, applied, now); err != nil {
 				return err
 			}
 		}
@@ -1027,7 +1027,7 @@ func expire(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession,
 	if n != 1 {
 		return nil, ErrNotExpirable
 	}
-	if err := discounts.ReleaseForCheckout(ctx, q, row.MerchantID, row.ID, discounts.ReleaseSessionExpired, now); err != nil {
+	if err := discounts.ReleaseForCheckout(ctx, q, row.MerchantID, row.ID, now); err != nil {
 		return nil, err
 	}
 	if err := sessionEvent(ctx, q, row, billing.HostEventCheckoutSessionExpired, nil, nil, now); err != nil {

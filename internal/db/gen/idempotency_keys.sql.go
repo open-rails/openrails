@@ -19,7 +19,7 @@ VALUES ($1::uuid, $2::text, $3::text, 'processing', $4::uuid,
         now() + make_interval(secs => $5::float8),
         now() + make_interval(secs => $6::float8))
 ON CONFLICT (merchant_id, operation, idempotency_key) DO NOTHING
-RETURNING merchant_id, operation, idempotency_key, status, token, claims, result, error, lease_expires_at, expires_at, created_at, updated_at
+RETURNING merchant_id, operation, idempotency_key, status, token, claims, result, error, lease_expires_at, expires_at, updated_at
 `
 
 type ClaimIdempotencyKeyParams struct {
@@ -55,7 +55,6 @@ func (q *Queries) ClaimIdempotencyKey(ctx context.Context, arg ClaimIdempotencyK
 		&i.Error,
 		&i.LeaseExpiresAt,
 		&i.ExpiresAt,
-		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
 	return i, err
@@ -160,7 +159,7 @@ func (q *Queries) FailIdempotencyKey(ctx context.Context, arg FailIdempotencyKey
 }
 
 const getIdempotencyKey = `-- name: GetIdempotencyKey :one
-SELECT merchant_id, operation, idempotency_key, status, token, claims, result, error, lease_expires_at, expires_at, created_at, updated_at, (status = 'processing' AND lease_expires_at > now())::boolean AS leased
+SELECT merchant_id, operation, idempotency_key, status, token, claims, result, error, lease_expires_at, expires_at, updated_at, (status = 'processing' AND lease_expires_at > now())::boolean AS leased
 FROM billing.idempotency_keys
 WHERE merchant_id = $1::uuid
   AND operation = $2::text
@@ -184,7 +183,6 @@ type GetIdempotencyKeyRow struct {
 	Error          *string
 	LeaseExpiresAt time.Time
 	ExpiresAt      time.Time
-	CreatedAt      time.Time
 	UpdatedAt      time.Time
 	Leased         bool
 }
@@ -203,7 +201,6 @@ func (q *Queries) GetIdempotencyKey(ctx context.Context, arg GetIdempotencyKeyPa
 		&i.Error,
 		&i.LeaseExpiresAt,
 		&i.ExpiresAt,
-		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.Leased,
 	)
@@ -253,7 +250,7 @@ WHERE merchant_id = $4::uuid
   AND (expires_at <= now()
        OR status = 'failed'
        OR (status = 'processing' AND lease_expires_at <= now()))
-RETURNING merchant_id, operation, idempotency_key, status, token, claims, result, error, lease_expires_at, expires_at, created_at, updated_at
+RETURNING merchant_id, operation, idempotency_key, status, token, claims, result, error, lease_expires_at, expires_at, updated_at
 `
 
 type ReclaimIdempotencyKeyParams struct {
@@ -289,7 +286,6 @@ func (q *Queries) ReclaimIdempotencyKey(ctx context.Context, arg ReclaimIdempote
 		&i.Error,
 		&i.LeaseExpiresAt,
 		&i.ExpiresAt,
-		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
 	return i, err

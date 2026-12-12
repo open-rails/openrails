@@ -483,7 +483,7 @@ func (im *Importer) RequestApply(ctx context.Context, id billing.PSPImportID, re
 		if err := superseded(ctx, q, row); err != nil {
 			return err
 		}
-		if out, err = q.RequestPSPImportApply(ctx, gen.RequestPSPImportApplyParams{MerchantID: row.MerchantID, ID: row.ID, RequestedBy: requestedBy}); err != nil {
+		if out, err = q.RequestPSPImportApply(ctx, gen.RequestPSPImportApplyParams{MerchantID: row.MerchantID, ID: row.ID}); err != nil {
 			return inFlight(err)
 		}
 		_, err = d.InsertRiverJob(ctx, JobArgs{MerchantID: row.MerchantID, ImportID: row.ID, Step: StepApply}, nil)

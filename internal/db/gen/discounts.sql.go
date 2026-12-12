@@ -813,15 +813,12 @@ func (q *Queries) GetDiscountCodeByNormalized(ctx context.Context, arg GetDiscou
 const insertRedeemedCheckoutDiscountRedemption = `-- name: InsertRedeemedCheckoutDiscountRedemption :exec
 INSERT INTO billing.discount_redemptions (
     merchant_id, id, discount_id, discount_code_id, customer_id,
-    checkout_session_id, invoice_id, subscription_id, status,
-    currency, discount_amount, reserved_at, redeemed_at
+    checkout_session_id, invoice_id, subscription_id, status
 ) VALUES (
     $1::uuid, $2::uuid, $3::uuid,
     $4::uuid, $5::uuid,
     $6::uuid, $7::uuid,
-    $8::uuid, 'redeemed',
-    $9::text, $10::bigint,
-    $11::timestamptz, $11::timestamptz
+    $8::uuid, 'redeemed'
 )
 ON CONFLICT DO NOTHING
 `
@@ -835,9 +832,6 @@ type InsertRedeemedCheckoutDiscountRedemptionParams struct {
 	CheckoutSessionID uuid.UUID
 	InvoiceID         uuid.UUID
 	SubscriptionID    *uuid.UUID
-	Currency          string
-	DiscountAmount    int64
-	Now               time.Time
 }
 
 func (q *Queries) InsertRedeemedCheckoutDiscountRedemption(ctx context.Context, arg InsertRedeemedCheckoutDiscountRedemptionParams) error {
@@ -850,9 +844,6 @@ func (q *Queries) InsertRedeemedCheckoutDiscountRedemption(ctx context.Context, 
 		arg.CheckoutSessionID,
 		arg.InvoiceID,
 		arg.SubscriptionID,
-		arg.Currency,
-		arg.DiscountAmount,
-		arg.Now,
 	)
 	return err
 }
@@ -1400,17 +1391,15 @@ const redeemCheckoutDiscountRedemption = `-- name: RedeemCheckoutDiscountRedempt
 UPDATE billing.discount_redemptions
 SET status = 'redeemed',
     invoice_id = $1::uuid,
-    subscription_id = $2::uuid,
-    redeemed_at = $3::timestamptz
-WHERE merchant_id = $4::uuid
-  AND checkout_session_id = $5::uuid
+    subscription_id = $2::uuid
+WHERE merchant_id = $3::uuid
+  AND checkout_session_id = $4::uuid
   AND status = 'reserved'
 `
 
 type RedeemCheckoutDiscountRedemptionParams struct {
 	InvoiceID         uuid.UUID
 	SubscriptionID    *uuid.UUID
-	Now               time.Time
 	MerchantID        uuid.UUID
 	CheckoutSessionID uuid.UUID
 }
@@ -1419,7 +1408,6 @@ func (q *Queries) RedeemCheckoutDiscountRedemption(ctx context.Context, arg Rede
 	result, err := q.db.Exec(ctx, redeemCheckoutDiscountRedemption,
 		arg.InvoiceID,
 		arg.SubscriptionID,
-		arg.Now,
 		arg.MerchantID,
 		arg.CheckoutSessionID,
 	)
@@ -1504,28 +1492,19 @@ func (q *Queries) ReleaseCheckoutCustomerDiscount(ctx context.Context, arg Relea
 
 const releaseCheckoutDiscountRedemption = `-- name: ReleaseCheckoutDiscountRedemption :execrows
 UPDATE billing.discount_redemptions
-SET status = 'released',
-    released_at = $1::timestamptz,
-    release_reason = $2::text
-WHERE merchant_id = $3::uuid
-  AND checkout_session_id = $4::uuid
+SET status = 'released'
+WHERE merchant_id = $1::uuid
+  AND checkout_session_id = $2::uuid
   AND status = 'reserved'
 `
 
 type ReleaseCheckoutDiscountRedemptionParams struct {
-	Now               time.Time
-	ReleaseReason     string
 	MerchantID        uuid.UUID
 	CheckoutSessionID uuid.UUID
 }
 
 func (q *Queries) ReleaseCheckoutDiscountRedemption(ctx context.Context, arg ReleaseCheckoutDiscountRedemptionParams) (int64, error) {
-	result, err := q.db.Exec(ctx, releaseCheckoutDiscountRedemption,
-		arg.Now,
-		arg.ReleaseReason,
-		arg.MerchantID,
-		arg.CheckoutSessionID,
-	)
+	result, err := q.db.Exec(ctx, releaseCheckoutDiscountRedemption, arg.MerchantID, arg.CheckoutSessionID)
 	if err != nil {
 		return 0, err
 	}
@@ -1534,28 +1513,19 @@ func (q *Queries) ReleaseCheckoutDiscountRedemption(ctx context.Context, arg Rel
 
 const releaseInvoiceDiscountRedemption = `-- name: ReleaseInvoiceDiscountRedemption :execrows
 UPDATE billing.discount_redemptions
-SET status = 'released',
-    released_at = $1::timestamptz,
-    release_reason = $2::text
-WHERE merchant_id = $3::uuid
-  AND invoice_id = $4::uuid
+SET status = 'released'
+WHERE merchant_id = $1::uuid
+  AND invoice_id = $2::uuid
   AND status = 'reserved'
 `
 
 type ReleaseInvoiceDiscountRedemptionParams struct {
-	Now           time.Time
-	ReleaseReason string
-	MerchantID    uuid.UUID
-	InvoiceID     uuid.UUID
+	MerchantID uuid.UUID
+	InvoiceID  uuid.UUID
 }
 
 func (q *Queries) ReleaseInvoiceDiscountRedemption(ctx context.Context, arg ReleaseInvoiceDiscountRedemptionParams) (int64, error) {
-	result, err := q.db.Exec(ctx, releaseInvoiceDiscountRedemption,
-		arg.Now,
-		arg.ReleaseReason,
-		arg.MerchantID,
-		arg.InvoiceID,
-	)
+	result, err := q.db.Exec(ctx, releaseInvoiceDiscountRedemption, arg.MerchantID, arg.InvoiceID)
 	if err != nil {
 		return 0, err
 	}
@@ -1599,14 +1569,13 @@ func (q *Queries) ReserveCustomerDiscountForCheckout(ctx context.Context, arg Re
 const reserveDiscountRedemption = `-- name: ReserveDiscountRedemption :one
 INSERT INTO billing.discount_redemptions (
     merchant_id, id, discount_id, discount_code_id, customer_id,
-    checkout_session_id, status, currency, discount_amount, reserved_at
+    checkout_session_id, status
 ) VALUES (
     $1::uuid, $2::uuid, $3::uuid,
     $4::uuid, $5::uuid,
-    $6::uuid, 'reserved', $7::text,
-    $8::bigint, $9::timestamptz
+    $6::uuid, 'reserved'
 )
-RETURNING merchant_id, id, discount_id, discount_code_id, customer_id, checkout_session_id, invoice_id, subscription_id, status, currency, discount_amount, reserved_at, redeemed_at, released_at, release_reason
+RETURNING merchant_id, id, discount_id, discount_code_id, customer_id, checkout_session_id, invoice_id, subscription_id, status
 `
 
 type ReserveDiscountRedemptionParams struct {
@@ -1616,9 +1585,6 @@ type ReserveDiscountRedemptionParams struct {
 	DiscountCodeID    *uuid.UUID
 	CustomerID        uuid.UUID
 	CheckoutSessionID uuid.UUID
-	Currency          string
-	DiscountAmount    int64
-	Now               time.Time
 }
 
 func (q *Queries) ReserveDiscountRedemption(ctx context.Context, arg ReserveDiscountRedemptionParams) (BillingDiscountRedemption, error) {
@@ -1629,9 +1595,6 @@ func (q *Queries) ReserveDiscountRedemption(ctx context.Context, arg ReserveDisc
 		arg.DiscountCodeID,
 		arg.CustomerID,
 		arg.CheckoutSessionID,
-		arg.Currency,
-		arg.DiscountAmount,
-		arg.Now,
 	)
 	var i BillingDiscountRedemption
 	err := row.Scan(
@@ -1644,12 +1607,6 @@ func (q *Queries) ReserveDiscountRedemption(ctx context.Context, arg ReserveDisc
 		&i.InvoiceID,
 		&i.SubscriptionID,
 		&i.Status,
-		&i.Currency,
-		&i.DiscountAmount,
-		&i.ReservedAt,
-		&i.RedeemedAt,
-		&i.ReleasedAt,
-		&i.ReleaseReason,
 	)
 	return i, err
 }

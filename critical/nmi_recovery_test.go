@@ -382,7 +382,7 @@ func nmiRenewalReadback(t *testing.T, a *authorityWorld, p *nmiJournal, sub *bil
 	require.True(t, access.Entitlements["nmi:member"])
 	events, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"payment.settled"}, Limit: 100})
 	require.NoError(t, err)
-	require.Len(t, events.Data, 2, "imported initial receipt and exactly one renewed receipt")
+	require.Len(t, events.Data, 1, "exactly one renewed receipt (imported historical receipt suppresses host events)")
 	p.money(t, 2, 2000)
 }
 

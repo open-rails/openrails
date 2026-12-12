@@ -170,21 +170,6 @@ func (q *Queries) DeletePSPReadsForPSP(ctx context.Context, arg DeletePSPReadsFo
 	return err
 }
 
-const deletePSPRefreshWatermarks = `-- name: DeletePSPRefreshWatermarks :exec
-DELETE FROM billing.psp_refresh_watermarks
-WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
-`
-
-type DeletePSPRefreshWatermarksParams struct {
-	MerchantID uuid.UUID
-	PspID      uuid.UUID
-}
-
-func (q *Queries) DeletePSPRefreshWatermarks(ctx context.Context, arg DeletePSPRefreshWatermarksParams) error {
-	_, err := q.db.Exec(ctx, deletePSPRefreshWatermarks, arg.MerchantID, arg.PspID)
-	return err
-}
-
 const deletePSPSyncState = `-- name: DeletePSPSyncState :exec
 DELETE FROM billing.psp_sync_state
 WHERE merchant_id = $1::uuid

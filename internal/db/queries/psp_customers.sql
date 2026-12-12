@@ -15,10 +15,10 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(custo
 -- maps one there or another customer holds the ref: 0 rows then, and
 -- GetPSPCustomerByRef and GetPSPCustomerRef say which.
 INSERT INTO billing.psp_customers (
-    merchant_id, customer_id, psp_id, remote_customer_ref, created_at, updated_at
+    merchant_id, customer_id, psp_id, remote_customer_ref, updated_at
 ) VALUES (
     sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(psp_id)::uuid,
-    sqlc.arg(remote_customer_ref)::text, sqlc.arg(at)::timestamptz, sqlc.arg(at)::timestamptz
+    sqlc.arg(remote_customer_ref)::text, sqlc.arg(at)::timestamptz
 )
 ON CONFLICT DO NOTHING;
 
@@ -37,7 +37,7 @@ JOIN billing.psps p ON p.merchant_id = c.merchant_id AND p.id = c.psp_id
 WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid
   AND c.customer_id = sqlc.arg(customer_id)::uuid
   AND p.rail = sqlc.arg(rail)::text
-ORDER BY c.updated_at DESC, c.id DESC
+ORDER BY c.updated_at DESC, c.psp_id DESC
 LIMIT 1;
 
 -- name: GetPSPCustomerByRef :one

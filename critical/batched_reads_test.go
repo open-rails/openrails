@@ -394,7 +394,7 @@ func TestBatchedProviderReads(t *testing.T) {
 		wakeJobs(t, fleet, "openrails.psp_reads")
 		eventually(t, func() bool {
 			return c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0 &&
-				c.count(t, "psp_refresh_watermarks", "event_domain = 'roster'") == 1
+				c.count(t, "psp_sync_state", "roster_watermark_at IS NOT NULL") == 1
 		}, 3*time.Minute, 100*time.Millisecond, "streaming Phase 1, Phase 2 mismatch probes, and WalkRoster all complete")
 
 		require.True(t, page2Observed.Load(), "GET /v5/subscriptions must page 3 pages for 105 live schedules")
@@ -967,7 +967,7 @@ func TestDailyTransactionsRead(t *testing.T) {
 		setWritePosture(t, c.a.world, "readonly", c.a.alpha.MerchantID())
 		fleet := quietFleet(t, c.a.world)
 		eventually(t, func() bool {
-			return c.count(t, "psp_refresh_watermarks", "event_domain = 'transactions'") == 1
+			return c.count(t, "psp_sync_state", "transactions_watermark_at IS NOT NULL") == 1
 		}, 2*time.Minute, 100*time.Millisecond, "the bootstrap marks where the daily read begins")
 
 		// NMI renews the member after the read began.

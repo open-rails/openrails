@@ -14,10 +14,10 @@ import (
 
 const claimPSPCustomer = `-- name: ClaimPSPCustomer :execrows
 INSERT INTO billing.psp_customers (
-    merchant_id, customer_id, psp_id, remote_customer_ref, created_at, updated_at
+    merchant_id, customer_id, psp_id, remote_customer_ref, updated_at
 ) VALUES (
     $1::uuid, $2::uuid, $3::uuid,
-    $4::text, $5::timestamptz, $5::timestamptz
+    $4::text, $5::timestamptz
 )
 ON CONFLICT DO NOTHING
 `
@@ -93,7 +93,7 @@ JOIN billing.psps p ON p.merchant_id = c.merchant_id AND p.id = c.psp_id
 WHERE c.merchant_id = $1::uuid
   AND c.customer_id = $2::uuid
   AND p.rail = $3::text
-ORDER BY c.updated_at DESC, c.id DESC
+ORDER BY c.updated_at DESC, c.psp_id DESC
 LIMIT 1
 `
 

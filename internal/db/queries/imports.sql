@@ -127,7 +127,7 @@ UPDATE billing.imports SET status = 'applied', error = NULL, error_code = NULL, 
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND kind = 'roster' AND status = 'applying';
 
 -- name: RequestPSPImportApply :one
-UPDATE billing.imports SET status = 'applying', error = NULL, apply_requested_by = sqlc.arg(requested_by)::text, updated_at = now()
+UPDATE billing.imports SET status = 'applying', error = NULL, updated_at = now()
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND kind = 'roster'
   AND status IN ('pulled', 'applied')
 RETURNING *;
@@ -251,6 +251,7 @@ WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.import_id = sqlc.arg(imp
 -- The customers with records waiting to land, in order.
 SELECT DISTINCT customer_id::uuid AS customer_id FROM billing.import_records
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND import_id = sqlc.arg(import_id)::uuid AND state = 'linked'
+  AND (facts IS NOT NULL OR data IS NOT NULL)
   AND kind IN ('customer', 'subscription') AND customer_id > sqlc.arg(after_customer_id)::uuid
 ORDER BY 1
 LIMIT sqlc.arg(row_limit)::int;
@@ -260,7 +261,8 @@ LIMIT sqlc.arg(row_limit)::int;
 -- customer whole.
 SELECT * FROM billing.import_records
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND import_id = sqlc.arg(import_id)::uuid
-  AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[]) AND state NOT IN ('unmatched', 'conflict', 'blocked')
+  AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[]) AND (facts IS NOT NULL OR data IS NOT NULL)
+  AND state NOT IN ('unmatched', 'conflict', 'blocked')
 ORDER BY customer_id, kind, id;
 
 -- name: SetPSPImportRecordsLanded :exec
@@ -273,6 +275,7 @@ WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.import_id = sqlc.arg(imp
 -- The provider plans the linked subscriptions name.
 SELECT DISTINCT data->>'plan' AS plan FROM billing.import_records
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND import_id = sqlc.arg(import_id)::uuid AND kind = 'subscription' AND state = 'linked'
+  AND (data->>'plan') IS NOT NULL
   AND COALESCE(data->>'plan', '') <> ''
 ORDER BY 1;
 

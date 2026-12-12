@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"go.opentelemetry.io/otel/metric"
 
@@ -572,7 +573,11 @@ func (r *Runtime) InitRiverWith(ctx context.Context, adjust func(*river.Config))
 	}
 	// Behind a transaction pooler River works through the pool and listens
 	// on a direct session.
-	cfg := &river.Config{Logger: logx.River(r.Log), Test: river.TestConfig{Time: r.riverTime}}
+	cfg := &river.Config{
+		Logger:                      logx.River(r.Log),
+		CompletedJobRetentionPeriod: 4 * time.Hour,
+		Test:                        river.TestConfig{Time: r.riverTime},
+	}
 	if adjust != nil {
 		adjust(cfg)
 	}

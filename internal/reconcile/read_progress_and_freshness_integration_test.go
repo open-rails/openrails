@@ -100,13 +100,42 @@ func TestProviderReadProgressSinglePassParity(t *testing.T) {
 		import2 = import1
 
 		objA1, objA2, objA3, objA4, objA5 := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+		objAAlreadyRead := uuid.New()
 		objAEndedUnlinked := uuid.New()
 		objAEndedQueued := uuid.New()
 		objB1, objB2 := uuid.New(), uuid.New()
 		objExcluded := uuid.New()
 
-		// Ended unlinked subscription without any queued psp_reads row must be
-		// excluded from waiting; one with a queued resolve_schedule read stays waiting.
+		// Active subscriptions backing import_records counted by LiveProviderReadProgress.
+		for _, spec := range []struct {
+			id     uuid.UUID
+			psp    uuid.UUID
+			ref    string
+			readAt bool
+		}{
+			{objA1, pspA, "live_a1", false},
+			{objA2, pspA, "live_a2", false},
+			{objA3, pspA, "live_a3", true},
+			{objA4, pspA, "live_a4", false},
+			{objA5, pspA, "live_a5", false},
+			{objAAlreadyRead, pspA, "live_a_already_read", true},
+			{objB1, pspB, "live_b1", false},
+			{objB2, pspB, "live_b2", true},
+		} {
+			var readAt *time.Time
+			if spec.readAt {
+				tNow := time.Now().UTC()
+				readAt = &tNow
+			}
+			_, err = tx.Exec(ctx,
+				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, customer_id, psp_id, provider_read_at)
+				 VALUES ($1, $2, $3, 'active', 'nmi', 'nmi_schedule', true, $4, $5, $6, $7)`,
+				mid.UUID(), spec.id, prodID, spec.ref, custID, spec.psp, readAt)
+			require.NoError(t, err)
+		}
+
+		// Ended subscriptions (both without and with non-requested psp_reads) must be
+		// excluded from LiveProviderReadProgress waiting and queued counts.
 		for _, spec := range []struct {
 			id     uuid.UUID
 			queued bool
@@ -141,10 +170,12 @@ func TestProviderReadProgressSinglePassParity(t *testing.T) {
 		}
 		reasonText := "unmapped plan"
 		records := []rec{
-			// pspA waiting: objA1 (duplicated across awaiting_schedule and awaiting_read -> 1 distinct), objA2 (awaiting_read), objAEndedQueued (ended unlinked WITH queued resolve_schedule) => 3 waiting; objAEndedUnlinked (ended unlinked without queued read) is excluded!
+			// pspA waiting: objA1 (duplicated across awaiting_schedule and awaiting_read -> 1 distinct), objA2 (awaiting_read) => 2 waiting;
+			// objAAlreadyRead (provider_read_at set, no queued psp_reads) and ended rows are excluded.
 			{import1, pspA, "subscription", "a1-sched", &objA1, &custID, "awaiting_schedule", nil, "30 minutes"},
 			{import2, pspA, "subscription", "a1-read", &objA1, &custID, "awaiting_read", nil, "20 minutes"},
 			{import1, pspA, "subscription", "a2-wait", &objA2, &custID, "awaiting_read", nil, "10 minutes"},
+			{import1, pspA, "subscription", "a-already-read", &objAAlreadyRead, &custID, "awaiting_read", nil, "10 minutes"},
 			{import1, pspA, "subscription", "a-ended-unlinked-sched", &objAEndedUnlinked, &custID, "awaiting_schedule", nil, "10 minutes"},
 			{import1, pspA, "subscription", "a-ended-queued-sched", &objAEndedQueued, &custID, "awaiting_schedule", nil, "10 minutes"},
 			// pspA done: objA3 (read recent + read old -> 1 done, 1 done_recently); objA4 & objA5 (unresolved -> NOT counted as read!) => 1 done, 1 recent
@@ -195,7 +226,7 @@ func TestProviderReadProgressSinglePassParity(t *testing.T) {
 		}
 
 		pspIDs := []uuid.UUID{pspA, pspB, pspEmpty}
-		got, err := q.ProviderReadProgress(ctx, gen.ProviderReadProgressParams{MerchantID: mid.UUID(), PspIds: pspIDs})
+		got, err := q.LiveProviderReadProgress(ctx, gen.LiveProviderReadProgressParams{MerchantID: mid.UUID(), PspIds: pspIDs})
 		require.NoError(t, err)
 		require.Len(t, got, 3)
 
@@ -203,36 +234,46 @@ func TestProviderReadProgressSinglePassParity(t *testing.T) {
 		refRows, err := tx.Query(ctx, `
 			SELECT p.id AS psp_id,
 			    (SELECT count(DISTINCT r.object_id) FROM `+schema+`.import_records r
-			        LEFT JOIN `+schema+`.subscriptions s ON s.merchant_id = r.merchant_id AND s.id = r.object_id
+			        JOIN `+schema+`.subscriptions s ON s.merchant_id = r.merchant_id AND s.id = r.object_id
 			        WHERE r.merchant_id = p.merchant_id AND r.psp_id = p.id
 			        AND r.kind = 'subscription' AND r.state IN ('awaiting_schedule', 'awaiting_read')
-			        AND NOT (s.id IS NOT NULL AND (s.deleted_at IS NOT NULL OR (s.status = 'ended' AND s.rail_subscription_id IS NULL AND (r.state = 'awaiting_read' OR NOT EXISTS (SELECT 1 FROM `+schema+`.psp_reads pr WHERE pr.merchant_id = r.merchant_id AND pr.subscription_id = r.object_id))))))::bigint AS waiting,
-			    (SELECT count(DISTINCT r.object_id) FROM `+schema+`.import_records r WHERE r.merchant_id = p.merchant_id AND r.psp_id = p.id
-			        AND r.kind = 'subscription' AND r.state = 'read')::bigint AS done,
-			    (SELECT count(DISTINCT r.object_id) FROM `+schema+`.import_records r WHERE r.merchant_id = p.merchant_id AND r.psp_id = p.id
-			        AND r.kind = 'subscription' AND r.state = 'read' AND r.updated_at >= now() - interval '1 hour')::bigint AS done_recently,
-			    (SELECT count(*) FROM `+schema+`.psp_reads q WHERE q.merchant_id = p.merchant_id AND q.psp_id = p.id)::bigint AS queued
+			        AND s.deleted_at IS NULL AND s.status IN ('active', 'past_due')
+			        AND NOT (r.state = 'awaiting_read' AND s.provider_read_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM `+schema+`.psp_reads pr WHERE pr.merchant_id = r.merchant_id AND pr.subscription_id = r.object_id)))::bigint AS waiting,
+			    (SELECT count(DISTINCT r.object_id) FROM `+schema+`.import_records r
+			        JOIN `+schema+`.subscriptions s ON s.merchant_id = r.merchant_id AND s.id = r.object_id
+			        WHERE r.merchant_id = p.merchant_id AND r.psp_id = p.id
+			        AND r.kind = 'subscription' AND r.state = 'read'
+			        AND s.deleted_at IS NULL AND s.status IN ('active', 'past_due'))::bigint AS done,
+			    (SELECT count(DISTINCT r.object_id) FROM `+schema+`.import_records r
+			        JOIN `+schema+`.subscriptions s ON s.merchant_id = r.merchant_id AND s.id = r.object_id
+			        WHERE r.merchant_id = p.merchant_id AND r.psp_id = p.id
+			        AND r.kind = 'subscription' AND r.state = 'read' AND r.updated_at >= now() - interval '1 hour'
+			        AND s.deleted_at IS NULL AND s.status IN ('active', 'past_due'))::bigint AS done_recently,
+			    (SELECT count(*) FROM `+schema+`.psp_reads q
+			        JOIN `+schema+`.subscriptions s ON s.merchant_id = q.merchant_id AND s.id = q.subscription_id
+			        WHERE q.merchant_id = p.merchant_id AND q.psp_id = p.id
+			        AND s.deleted_at IS NULL AND (s.status IN ('active', 'past_due') OR 'requested' = ANY(q.reasons)))::bigint AS queued
 			FROM `+schema+`.psps p
 			WHERE p.merchant_id = $1 AND p.id = ANY($2::uuid[])
 			ORDER BY p.id`, mid.UUID(), pspIDs)
 		require.NoError(t, err)
 		defer refRows.Close()
-		var wantRef []gen.ProviderReadProgressRow
+		var wantRef []gen.LiveProviderReadProgressRow
 		for refRows.Next() {
-			var row gen.ProviderReadProgressRow
+			var row gen.LiveProviderReadProgressRow
 			require.NoError(t, refRows.Scan(&row.PspID, &row.Waiting, &row.Done, &row.DoneRecently, &row.Queued))
 			wantRef = append(wantRef, row)
 		}
 		require.NoError(t, refRows.Err())
 		require.Equal(t, wantRef, got, "single-pass CTE must match reference baseline identically")
 
-		byPSP := map[uuid.UUID]gen.ProviderReadProgressRow{}
+		byPSP := map[uuid.UUID]gen.LiveProviderReadProgressRow{}
 		for _, row := range got {
 			byPSP[row.PspID] = row
 		}
-		require.Equal(t, gen.ProviderReadProgressRow{PspID: pspA, Waiting: 3, Done: 1, DoneRecently: 1, Queued: 4}, byPSP[pspA])
-		require.Equal(t, gen.ProviderReadProgressRow{PspID: pspB, Waiting: 1, Done: 2, DoneRecently: 1, Queued: 1}, byPSP[pspB])
-		require.Equal(t, gen.ProviderReadProgressRow{PspID: pspEmpty, Waiting: 0, Done: 0, DoneRecently: 0, Queued: 0}, byPSP[pspEmpty])
+		require.Equal(t, gen.LiveProviderReadProgressRow{PspID: pspA, Waiting: 2, Done: 1, DoneRecently: 1, Queued: 3}, byPSP[pspA])
+		require.Equal(t, gen.LiveProviderReadProgressRow{PspID: pspB, Waiting: 1, Done: 2, DoneRecently: 1, Queued: 1}, byPSP[pspB])
+		require.Equal(t, gen.LiveProviderReadProgressRow{PspID: pspEmpty, Waiting: 0, Done: 0, DoneRecently: 0, Queued: 0}, byPSP[pspEmpty])
 		return nil
 	})
 	require.NoError(t, err)

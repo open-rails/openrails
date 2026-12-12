@@ -629,7 +629,7 @@ func TestSixPointCertaintyGuardsAndMRRConsistency(t *testing.T) {
 
 	t.Run("happy_path_soft_deletes_bogus_stub_and_clears_imported_mrr_consistently", func(t *testing.T) {
 		// M1: Seed with import_records.state='awaiting_read' to verify soft-delete
-		// transitions it to 'read' so ProviderReadProgress.waiting drains cleanly!
+		// transitions it to 'read' so LiveProviderReadProgress.waiting drains cleanly!
 		subID, custID := createSub(subSpec{
 			status: "ended", startedAt: &started, endedAt: &endedPast, legacyImport: true, importState: "awaiting_read", withMRR: true,
 		})
@@ -661,12 +661,12 @@ func TestSixPointCertaintyGuardsAndMRRConsistency(t *testing.T) {
 			mid.UUID(), subID).Scan(&impState))
 		require.Equal(t, "read", impState, "soft-deleted bogus stub import_record must transition to read")
 		require.NoError(t, database.RunInMerchantConn(mctx, func(ctx context.Context) error {
-			prog, err := database.Gen(ctx).ProviderReadProgress(ctx, gen.ProviderReadProgressParams{
+			prog, err := database.Gen(ctx).LiveProviderReadProgress(ctx, gen.LiveProviderReadProgressParams{
 				MerchantID: mid.UUID(), PspIds: []uuid.UUID{pspID},
 			})
 			require.NoError(t, err)
 			require.Len(t, prog, 1)
-			require.Zero(t, prog[0].Waiting, "ProviderReadProgress.waiting must drain to 0 after soft-delete")
+			require.Zero(t, prog[0].Waiting, "LiveProviderReadProgress.waiting must drain to 0 after soft-delete")
 			return nil
 		}))
 

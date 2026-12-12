@@ -128,7 +128,7 @@ func (s snapshot) Events(ctx context.Context, after int64, types []string, limit
 	}
 	out := make([]shared.Record, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, shared.Record{Position: r.Position, Event: shared.Event{ID: r.ID, Source: r.Source, Scope: s.mid.String(), Type: r.EventType, Version: int(r.Version), OccurredAt: r.OccurredAt, RecordedAt: r.RecordedAt, Subject: shared.Subject{Type: r.SubjectType, ID: r.SubjectID}, Data: r.Data}})
+		out = append(out, shared.Record{Position: r.Position, Event: shared.Event{ID: r.ID, Source: r.Source, Scope: s.mid.String(), Type: r.EventType, Version: 1, OccurredAt: r.OccurredAt, RecordedAt: r.RecordedAt, Subject: shared.Subject{Type: r.SubjectType, ID: r.SubjectID}, Data: r.Data}})
 	}
 	return out, nil
 }

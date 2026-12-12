@@ -30,17 +30,16 @@ func (q *Queries) AdvanceEventLogFloor(ctx context.Context, arg AdvanceEventLogF
 
 const appendEventLogEvents = `-- name: AppendEventLogEvents :exec
 WITH incoming AS (
-    SELECT ord, id, source, event_type, version, occurred_at, subject_type, subject_id, data
+    SELECT ord, id, source, event_type, occurred_at, subject_type, subject_id, data
     FROM unnest(
         $2::text[],
         $3::text[],
         $4::text[],
-        $5::int[],
-        $6::timestamptz[],
+        $5::timestamptz[],
+        $6::text[],
         $7::text[],
-        $8::text[],
-        $9::jsonb[]
-    ) WITH ORDINALITY AS t(id, source, event_type, version, occurred_at, subject_type, subject_id, data, ord)
+        $8::jsonb[]
+    ) WITH ORDINALITY AS t(id, source, event_type, occurred_at, subject_type, subject_id, data, ord)
 ),
 fresh AS (
     SELECT
@@ -48,7 +47,6 @@ fresh AS (
         i.id,
         i.source,
         i.event_type,
-        i.version,
         i.occurred_at,
         i.subject_type,
         i.subject_id,
@@ -78,7 +76,7 @@ bump AS (
               st.recorded_at - ((sm.added - 1) * interval '1 microsecond') AS base_recorded_at
 )
 INSERT INTO billing.eventlog_events (
-    merchant_id, position, id, source, event_type, version,
+    merchant_id, position, id, source, event_type,
     occurred_at, recorded_at, subject_type, subject_id, data
 )
 SELECT
@@ -87,7 +85,6 @@ SELECT
     f.id,
     f.source,
     f.event_type,
-    f.version,
     f.occurred_at,
     b.base_recorded_at + ((f.seq - 1) * interval '1 microsecond'),
     f.subject_type,
@@ -103,7 +100,6 @@ type AppendEventLogEventsParams struct {
 	Ids          []string
 	Sources      []string
 	EventTypes   []string
-	Versions     []int32
 	OccurredAts  []time.Time
 	SubjectTypes []string
 	SubjectIds   []string
@@ -122,7 +118,6 @@ func (q *Queries) AppendEventLogEvents(ctx context.Context, arg AppendEventLogEv
 		arg.Ids,
 		arg.Sources,
 		arg.EventTypes,
-		arg.Versions,
 		arg.OccurredAts,
 		arg.SubjectTypes,
 		arg.SubjectIds,
@@ -297,7 +292,7 @@ func (q *Queries) ListCustomerNotificationFacts(ctx context.Context, arg ListCus
 }
 
 const listEventLog = `-- name: ListEventLog :many
-SELECT position,id,source,event_type,version,occurred_at,recorded_at,subject_type,COALESCE(subject_id,'')::text AS subject_id,data
+SELECT position,id,source,event_type,occurred_at,recorded_at,subject_type,COALESCE(subject_id,'')::text AS subject_id,data
 FROM billing.eventlog_events
 WHERE merchant_id=$1::uuid AND position>$2::bigint
   AND source='host' AND erased_at IS NULL
@@ -315,7 +310,6 @@ type ListEventLogRow struct {
 	ID          string
 	Source      string
 	EventType   string
-	Version     int32
 	OccurredAt  time.Time
 	RecordedAt  time.Time
 	SubjectType string
@@ -337,7 +331,6 @@ func (q *Queries) ListEventLog(ctx context.Context, arg ListEventLogParams) ([]L
 			&i.ID,
 			&i.Source,
 			&i.EventType,
-			&i.Version,
 			&i.OccurredAt,
 			&i.RecordedAt,
 			&i.SubjectType,
@@ -355,7 +348,7 @@ func (q *Queries) ListEventLog(ctx context.Context, arg ListEventLogParams) ([]L
 }
 
 const listEventLogByTypes = `-- name: ListEventLogByTypes :many
-SELECT position,id,source,event_type,version,occurred_at,recorded_at,subject_type,COALESCE(subject_id,'')::text AS subject_id,data
+SELECT position,id,source,event_type,occurred_at,recorded_at,subject_type,COALESCE(subject_id,'')::text AS subject_id,data
 FROM billing.eventlog_events
 WHERE merchant_id=$1::uuid AND position>$2::bigint
   AND source='host' AND event_type=ANY($3::text[]) AND erased_at IS NULL
@@ -374,7 +367,6 @@ type ListEventLogByTypesRow struct {
 	ID          string
 	Source      string
 	EventType   string
-	Version     int32
 	OccurredAt  time.Time
 	RecordedAt  time.Time
 	SubjectType string
@@ -401,7 +393,6 @@ func (q *Queries) ListEventLogByTypes(ctx context.Context, arg ListEventLogByTyp
 			&i.ID,
 			&i.Source,
 			&i.EventType,
-			&i.Version,
 			&i.OccurredAt,
 			&i.RecordedAt,
 			&i.SubjectType,
@@ -419,9 +410,18 @@ func (q *Queries) ListEventLogByTypes(ctx context.Context, arg ListEventLogByTyp
 }
 
 const listExpiredEventLogMerchants = `-- name: ListExpiredEventLogMerchants :many
-SELECT merchant_id FROM billing.eventlog_events
-WHERE recorded_at<$1::timestamptz
-GROUP BY merchant_id ORDER BY min(recorded_at),merchant_id LIMIT $2::int
+SELECT s.merchant_id
+FROM billing.eventlog_streams s
+JOIN LATERAL (
+    SELECT e.recorded_at
+    FROM billing.eventlog_events e
+    WHERE e.merchant_id = s.merchant_id
+      AND e.recorded_at < $1::timestamptz
+    ORDER BY e.recorded_at, e."position"
+    LIMIT 1
+) expired ON true
+ORDER BY expired.recorded_at, s.merchant_id
+LIMIT $2::int
 `
 
 type ListExpiredEventLogMerchantsParams struct {

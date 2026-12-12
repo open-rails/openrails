@@ -124,7 +124,7 @@ func (q *Queries) GetPaymentsAnyState(ctx context.Context, arg GetPaymentsAnySta
 }
 
 const lockDispute = `-- name: LockDispute :one
-SELECT merchant_id, id, psp_id, rail, provider_ref, customer_id, payment_id, kind, network, reason, reason_code, provider_reason, amount, currency, status, disputed_at, chargeback_at, closed_at, reversal_payment_id, recovery_payment_id, absorbed_refund_ref, observed_via, actionable, response, ended_at, responded_at, created_at, updated_at, sync_status, sync_checked_at FROM billing.disputes
+SELECT merchant_id, id, psp_id, rail, provider_ref, customer_id, payment_id, kind, network, reason, reason_code, provider_reason, amount, currency, status, disputed_at, chargeback_at, closed_at, reversal_payment_id, recovery_payment_id, absorbed_refund_ref, observed_via, actionable, response, ended_at, responded_at, created_at, updated_at, sync_status FROM billing.disputes
 WHERE merchant_id = $1::uuid AND id = $2::uuid
 FOR UPDATE
 `
@@ -167,7 +167,6 @@ func (q *Queries) LockDispute(ctx context.Context, arg LockDisputeParams) (Billi
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.SyncStatus,
-		&i.SyncCheckedAt,
 	)
 	return i, err
 }

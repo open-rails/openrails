@@ -25,7 +25,6 @@ INSERT INTO billing.provider_schedules (
     started_at,
     canceled_at,
     end_reason,
-    raw_payload,
     observed_at,
     observation_source,
     last_roster_seen_at
@@ -50,7 +49,6 @@ INSERT INTO billing.provider_schedules (
     sqlc.narg(started_at)::timestamptz,
     sqlc.narg(canceled_at)::timestamptz,
     sqlc.narg(end_reason)::text,
-    sqlc.narg(raw_payload)::jsonb,
     sqlc.arg(observed_at)::timestamptz,
     sqlc.arg(observation_source)::text,
     sqlc.narg(last_roster_seen_at)::timestamptz
@@ -95,7 +93,6 @@ DO UPDATE SET
         WHEN EXCLUDED.status IN ('active', 'past_due', 'paused') THEN NULL
         ELSE COALESCE(EXCLUDED.end_reason, billing.provider_schedules.end_reason)
     END,
-    raw_payload = COALESCE(EXCLUDED.raw_payload, billing.provider_schedules.raw_payload),
     observed_at = EXCLUDED.observed_at,
     observation_source = EXCLUDED.observation_source,
     last_roster_seen_at = COALESCE(EXCLUDED.last_roster_seen_at, billing.provider_schedules.last_roster_seen_at),
@@ -192,14 +189,6 @@ FROM billing.provider_schedules
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND psp_id = sqlc.arg(psp_id)::uuid
   AND rail_subscription_key = billing.rail_subscription_key(sqlc.arg(rail)::text, sqlc.arg(rail_subscription_id)::text);
-
--- name: ListProviderSchedulesByPSP :many
-SELECT *
-FROM billing.provider_schedules
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND psp_id = sqlc.arg(psp_id)::uuid
-  AND (sqlc.narg(status)::text IS NULL OR status = sqlc.narg(status)::text)
-ORDER BY rail_subscription_key;
 
 -- name: CountLiveProviderSchedulesByPSP :one
 SELECT count(*)::bigint

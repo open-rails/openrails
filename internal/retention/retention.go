@@ -95,6 +95,10 @@ const (
 	// non-subscription import records 180 days past updated_at before scrubbing
 	// them while retaining provenance columns.
 	ImportRecordPayloads = 180 * Day
+	// ProviderScheduleTombstones keeps canceled or absent provider_schedules
+	// tombstones 90 days past observed_at when no active, past_due, or recently
+	// ended local subscription references them.
+	ProviderScheduleTombstones = 90 * Day
 )
 
 // Stored card credential retention periods and daily sweep budget. These are

@@ -73,7 +73,6 @@ func TestBaselineSchemaRewrite(t *testing.T) {
 		"COMMENT ON INDEX tenant_billing.payments_reverses_payment_id_idx",
 		"COMMENT ON INDEX tenant_billing.payments_dispute_reversal_receivable_change_at_idx",
 		"COMMENT ON INDEX tenant_billing.invoices_usage_voided_at_idx",
-		"COMMENT ON INDEX tenant_billing.mrr_log_imported_level_subscription_idx",
 		"COMMENT ON INDEX tenant_billing.import_records_psp_read_idx",
 		"COMMENT ON INDEX tenant_billing.import_records_import_customer_idx",
 		"COMMENT ON INDEX tenant_billing.import_records_customer_id_idx",
@@ -289,8 +288,13 @@ func TestBaselineSchemaConstraints(t *testing.T) {
 		require.Equal(t, "23514", pgErr.Code)
 	}
 
-	// Migration 0006 constraints: psp_refresh_watermarks.rows_read domain check,
-	// psp_sync_state hydration/sweep columns & custodian check, and guard_subscription_item.
+	// Migration 0006 / 0015 constraints: psp_refresh_watermarks is consolidated into
+	// psp_sync_state with psp_sync_state_transactions_rows_read_check and
+	// psp_sync_state_card_vault_check covering watermark columns, plus guard_subscription_item.
+	var watermarksTable *string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT to_regclass('billing.psp_refresh_watermarks')::text`).Scan(&watermarksTable))
+	require.Nil(t, watermarksTable, "billing.psp_refresh_watermarks must be dropped by migration 0015")
+
 	pspID := uuid.New()
 	_, err = pool.Exec(ctx,
 		`INSERT INTO billing.psps (merchant_id, id, key, rail, environment, account_id)
@@ -299,25 +303,36 @@ func TestBaselineSchemaConstraints(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	// Non-transactions event_domain rejects non-NULL rows_read (23514).
+	// transactions_rows_read without transactions_watermark_at is rejected (23514).
 	_, err = pool.Exec(ctx,
-		`INSERT INTO billing.psp_refresh_watermarks (merchant_id, psp_id, event_domain, watermark_at, rows_read)
-		 VALUES ($1, $2, 'history', now(), 1)`,
+		`INSERT INTO billing.psp_sync_state (merchant_id, psp_id, history_watermark_at, transactions_rows_read)
+		 VALUES ($1, $2, now(), 1)`,
 		merchantID, pspID,
 	)
 	require.Error(t, err)
 	require.True(t, errors.As(err, &pgErr))
 	require.Equal(t, "23514", pgErr.Code)
 
-	// Transactions event_domain accepts rows_read.
+	// Negative transactions_rows_read is rejected even when transactions_watermark_at is set (23514).
 	_, err = pool.Exec(ctx,
-		`INSERT INTO billing.psp_refresh_watermarks (merchant_id, psp_id, event_domain, watermark_at, rows_read)
-		 VALUES ($1, $2, 'transactions', now(), 42)`,
+		`INSERT INTO billing.psp_sync_state (merchant_id, psp_id, transactions_watermark_at, transactions_rows_read)
+		 VALUES ($1, $2, now(), -1)`,
+		merchantID, pspID,
+	)
+	require.Error(t, err)
+	require.True(t, errors.As(err, &pgErr))
+	require.Equal(t, "23514", pgErr.Code)
+
+	// transactions_watermark_at with non-negative transactions_rows_read is accepted.
+	_, err = pool.Exec(ctx,
+		`INSERT INTO billing.psp_sync_state (merchant_id, psp_id, transactions_watermark_at, transactions_rows_read)
+		 VALUES ($1, $2, now(), 42)`,
 		merchantID, pspID,
 	)
 	require.NoError(t, err)
 
-	// Custodian rows in psp_sync_state reject vault_hydration_state/residual_sweep_state (23514).
+	// Custodian rows in psp_sync_state reject vault_hydration_state/residual_sweep_state
+	// and all PSP watermark columns (23514).
 	vaultID := uuid.New()
 	_, err = pool.Exec(ctx,
 		`INSERT INTO billing.card_vaults (merchant_id, id, key, kind, environment, account_id)
@@ -325,14 +340,26 @@ func TestBaselineSchemaConstraints(t *testing.T) {
 		merchantID, vaultID,
 	)
 	require.NoError(t, err)
-	_, err = pool.Exec(ctx,
-		`INSERT INTO billing.psp_sync_state (merchant_id, card_vault_id, vault_hydration_state)
-		 VALUES ($1, $2, 'queued')`,
-		merchantID, vaultID,
-	)
-	require.Error(t, err)
-	require.True(t, errors.As(err, &pgErr))
-	require.Equal(t, "23514", pgErr.Code)
+	for _, colVal := range []string{
+		"vault_hydration_state = 'queued'",
+		"events_watermark_at = now()",
+		"applied_events_watermark_at = now()",
+		"completed_events_watermark_at = now()",
+		"history_watermark_at = now()",
+		"history_rows_watermark_at = now()",
+		"transactions_watermark_at = now()",
+		"roster_watermark_at = now()",
+	} {
+		col, val, _ := strings.Cut(colVal, " = ")
+		_, err = pool.Exec(ctx,
+			`INSERT INTO billing.psp_sync_state (merchant_id, card_vault_id, `+col+`)
+			 VALUES ($1, $2, `+val+`)`,
+			merchantID, vaultID,
+		)
+		require.Error(t, err, "custodian row must reject %s", col)
+		require.True(t, errors.As(err, &pgErr))
+		require.Equal(t, "23514", pgErr.Code)
+	}
 
 	// guard_subscription_item propagates subscription_live_engine via sync trigger and still enforces
 	// the parent invariant on direct UPDATE of subscription_items.

@@ -13,9 +13,11 @@ import (
 )
 
 const getPSPAppliedRefreshWatermark = `-- name: GetPSPAppliedRefreshWatermark :one
-SELECT watermark_at FROM billing.psp_refresh_watermarks
+SELECT applied_events_watermark_at::timestamptz AS watermark_at
+FROM billing.psp_sync_state
 WHERE merchant_id = $1::uuid
-  AND psp_id = $2::uuid AND event_domain = 'applied_events'
+  AND psp_id = $2::uuid
+  AND applied_events_watermark_at IS NOT NULL
 `
 
 type GetPSPAppliedRefreshWatermarkParams struct {
@@ -91,10 +93,11 @@ func (q *Queries) PSPRecoveryHistoryFloor(ctx context.Context, arg PSPRecoveryHi
 }
 
 const upsertPSPAppliedRefreshWatermark = `-- name: UpsertPSPAppliedRefreshWatermark :exec
-INSERT INTO billing.psp_refresh_watermarks (merchant_id, psp_id, event_domain, watermark_at)
-VALUES ($1::uuid, $2::uuid, 'applied_events', $3::timestamptz)
-ON CONFLICT (merchant_id, psp_id, event_domain) DO UPDATE
-SET watermark_at = GREATEST(billing.psp_refresh_watermarks.watermark_at, EXCLUDED.watermark_at), updated_at = now()
+INSERT INTO billing.psp_sync_state (merchant_id, psp_id, applied_events_watermark_at)
+VALUES ($1::uuid, $2::uuid, $3::timestamptz)
+ON CONFLICT (merchant_id, psp_id, card_vault_id) DO UPDATE
+SET applied_events_watermark_at = GREATEST(billing.psp_sync_state.applied_events_watermark_at, EXCLUDED.applied_events_watermark_at),
+    updated_at = now()
 `
 
 type UpsertPSPAppliedRefreshWatermarkParams struct {

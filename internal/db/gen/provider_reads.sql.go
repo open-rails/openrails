@@ -33,8 +33,12 @@ func (q *Queries) GetPSPResidualSweepState(ctx context.Context, arg GetPSPResidu
 }
 
 const getPSPTransactionsMark = `-- name: GetPSPTransactionsMark :one
-SELECT watermark_at, rows_read FROM billing.psp_refresh_watermarks
-WHERE merchant_id = $1::uuid AND psp_id = $2::uuid AND event_domain = 'transactions'
+SELECT transactions_watermark_at::timestamptz AS watermark_at,
+       transactions_rows_read AS rows_read
+FROM billing.psp_sync_state
+WHERE merchant_id = $1::uuid
+  AND psp_id = $2::uuid
+  AND transactions_watermark_at IS NOT NULL
 `
 
 type GetPSPTransactionsMarkParams struct {
@@ -270,106 +274,6 @@ func (q *Queries) LockPSPVaultHydrationState(ctx context.Context, arg LockPSPVau
 	return vault_hydration_state, err
 }
 
-const providerReadProgress = `-- name: ProviderReadProgress :many
-WITH import_progress AS (
-    SELECT r.psp_id,
-        count(DISTINCT r.object_id) FILTER (
-            WHERE r.state IN ('awaiting_schedule', 'awaiting_read')
-              AND NOT (
-                  s.id IS NOT NULL
-                  AND (
-                      s.deleted_at IS NOT NULL
-                      OR (
-                          s.status = 'ended'
-                          AND s.rail_subscription_id IS NULL
-                          AND (
-                              r.state = 'awaiting_read'
-                              OR NOT EXISTS (
-                                  SELECT 1 FROM billing.psp_reads pr
-                                  WHERE pr.merchant_id = r.merchant_id
-                                    AND pr.subscription_id = r.object_id
-                              )
-                          )
-                      )
-                  )
-              )
-        )::bigint AS waiting,
-        count(DISTINCT r.object_id) FILTER (WHERE r.state = 'read')::bigint AS done,
-        count(DISTINCT r.object_id) FILTER (WHERE r.state = 'read' AND r.updated_at >= now() - interval '1 hour')::bigint AS done_recently
-    FROM billing.import_records r
-    LEFT JOIN billing.subscriptions s
-      ON s.merchant_id = r.merchant_id
-     AND s.id = r.object_id
-    WHERE r.merchant_id = $1::uuid
-      AND r.psp_id = ANY($2::uuid[])
-      AND r.kind = 'subscription'
-      AND r.state IN ('awaiting_schedule', 'awaiting_read', 'read', 'unresolved')
-    GROUP BY r.psp_id
-),
-queued_reads AS (
-    SELECT q.psp_id,
-        count(*)::bigint AS queued
-    FROM billing.psp_reads q
-    WHERE q.merchant_id = $1::uuid
-      AND q.psp_id = ANY($2::uuid[])
-    GROUP BY q.psp_id
-)
-SELECT p.id AS psp_id,
-    COALESCE(ip.waiting, 0)::bigint AS waiting,
-    COALESCE(ip.done, 0)::bigint AS done,
-    COALESCE(ip.done_recently, 0)::bigint AS done_recently,
-    COALESCE(qr.queued, 0)::bigint AS queued
-FROM billing.psps p
-LEFT JOIN import_progress ip ON ip.psp_id = p.id
-LEFT JOIN queued_reads qr ON qr.psp_id = p.id
-WHERE p.merchant_id = $1::uuid AND p.id = ANY($2::uuid[])
-ORDER BY p.id
-`
-
-type ProviderReadProgressParams struct {
-	MerchantID uuid.UUID
-	PspIds     []uuid.UUID
-}
-
-type ProviderReadProgressRow struct {
-	PspID        uuid.UUID
-	Waiting      int64
-	Done         int64
-	DoneRecently int64
-	Queued       int64
-}
-
-// Each named PSP's catch-up: its imported subscriptions still waiting for a
-// read of its provider and those actually read (excluding unresolved rows from
-// done, and excluding soft-deleted or already-ended unlinked subscriptions that
-// have no queued schedule-resolution read from waiting), plus all subscriptions
-// whose reads are queued (aligned with ListPSPConnections).
-func (q *Queries) ProviderReadProgress(ctx context.Context, arg ProviderReadProgressParams) ([]ProviderReadProgressRow, error) {
-	rows, err := q.db.Query(ctx, providerReadProgress, arg.MerchantID, arg.PspIds)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ProviderReadProgressRow
-	for rows.Next() {
-		var i ProviderReadProgressRow
-		if err := rows.Scan(
-			&i.PspID,
-			&i.Waiting,
-			&i.Done,
-			&i.DoneRecently,
-			&i.Queued,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const setPSPResidualSweepState = `-- name: SetPSPResidualSweepState :execrows
 INSERT INTO billing.psp_sync_state (merchant_id, psp_id, residual_sweep_state)
 VALUES ($1::uuid, $2::uuid, $3::text)
@@ -423,15 +327,16 @@ func (q *Queries) SetPSPVaultHydrationState(ctx context.Context, arg SetPSPVault
 }
 
 const upsertPSPTransactionsMark = `-- name: UpsertPSPTransactionsMark :exec
-INSERT INTO billing.psp_refresh_watermarks (merchant_id, psp_id, event_domain, watermark_at, rows_read)
-VALUES ($1::uuid, $2::uuid, 'transactions', $3::timestamptz, $4::int)
-ON CONFLICT (merchant_id, psp_id, event_domain)
+INSERT INTO billing.psp_sync_state (merchant_id, psp_id, transactions_watermark_at, transactions_rows_read)
+VALUES ($1::uuid, $2::uuid, $3::timestamptz, $4::int)
+ON CONFLICT (merchant_id, psp_id, card_vault_id)
 DO UPDATE SET
-    watermark_at = GREATEST(billing.psp_refresh_watermarks.watermark_at, EXCLUDED.watermark_at),
-    rows_read = CASE
-        WHEN EXCLUDED.watermark_at > billing.psp_refresh_watermarks.watermark_at THEN EXCLUDED.rows_read
-        WHEN EXCLUDED.watermark_at = billing.psp_refresh_watermarks.watermark_at THEN COALESCE(EXCLUDED.rows_read, billing.psp_refresh_watermarks.rows_read)
-        ELSE billing.psp_refresh_watermarks.rows_read
+    transactions_watermark_at = GREATEST(billing.psp_sync_state.transactions_watermark_at, EXCLUDED.transactions_watermark_at),
+    transactions_rows_read = CASE
+        WHEN billing.psp_sync_state.transactions_watermark_at IS NULL
+          OR EXCLUDED.transactions_watermark_at > billing.psp_sync_state.transactions_watermark_at THEN EXCLUDED.transactions_rows_read
+        WHEN EXCLUDED.transactions_watermark_at = billing.psp_sync_state.transactions_watermark_at THEN COALESCE(EXCLUDED.transactions_rows_read, billing.psp_sync_state.transactions_rows_read)
+        ELSE billing.psp_sync_state.transactions_rows_read
     END,
     updated_at = now()
 `

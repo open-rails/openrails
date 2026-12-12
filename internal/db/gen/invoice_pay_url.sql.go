@@ -89,6 +89,7 @@ SELECT o.merchant_id
 FROM billing.invoices o
 JOIN billing.merchants m ON m.id = o.merchant_id
 WHERE o.id = $1::uuid
+  AND (o.status = 'open' OR o.collection_id IS NOT NULL OR o.embedded IS TRUE OR o.pay_url_secret_hash IS NOT NULL)
   AND m.deleted_at IS NULL AND m.status = 'active'
 LIMIT 2
 `

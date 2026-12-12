@@ -747,9 +747,9 @@ func TestCustomerMessages(t *testing.T) {
 			fleet, held := heldFleet(t, a.world)
 			refreshMerchant(t, fleet, merchant)
 			var read int
-			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "psp_refresh_watermarks"}.Sanitize()+" w JOIN "+
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "psp_sync_state"}.Sanitize()+" w JOIN "+
 				pgx.Identifier{a.schema, "psps"}.Sanitize()+" p ON p.merchant_id = w.merchant_id AND p.id = w.psp_id"+
-				" WHERE w.merchant_id = $1 AND w.event_domain = 'applied_events' AND p.rail = 'stripe'", merchant).Scan(&read))
+				" WHERE w.merchant_id = $1 AND w.applied_events_watermark_at IS NOT NULL AND p.rail = 'stripe'", merchant).Scan(&read))
 			require.Equal(t, 1, read, "the refresh has read the Stripe account up to the sale")
 			_, err := p.core.Refund(charge, 1000)
 			require.NoError(t, err)

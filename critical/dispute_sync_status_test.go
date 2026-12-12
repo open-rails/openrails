@@ -35,7 +35,7 @@ func TestDisputeSyncStatus(t *testing.T) {
 		iw.stripe.Dispute("dp_pulled", sub, "won", "chargeback", "fraudulent")
 		_, err = iw.pool.Exec(t.Context(),
 			"UPDATE "+pgx.Identifier{iw.schema, "disputes"}.Sanitize()+
-				" SET sync_status = 'unverified', sync_checked_at = NULL WHERE merchant_id = $1 AND id = $2",
+				" SET sync_status = 'unverified' WHERE merchant_id = $1 AND id = $2",
 			iw.alpha.MerchantID().UUID(), dispute.ID.UUID())
 		require.NoError(t, err)
 
@@ -61,13 +61,6 @@ func TestDisputeSyncStatus(t *testing.T) {
 		require.Equal(t, billing.SyncStatusVerified, after.SyncStatus, "dirty dispute transitions unverified -> verified after PSP re-pull")
 		require.Equal(t, billing.DisputeWon, after.Status, "re-pull restores ground-truth won status from Stripe")
 		require.NotNil(t, after.ClosedAt, "won dispute records closed_at")
-
-		var checkedAt *time.Time
-		require.NoError(t, iw.pool.QueryRow(t.Context(),
-			"SELECT sync_checked_at FROM "+pgx.Identifier{iw.schema, "disputes"}.Sanitize()+
-				" WHERE merchant_id = $1 AND id = $2",
-			iw.alpha.MerchantID().UUID(), dispute.ID.UUID()).Scan(&checkedAt))
-		require.NotNil(t, checkedAt)
 
 		missingAfter, err := invoke[*billing.Dispute](t.Context(), iw.alpha, "GetDispute", missingID)
 		require.NoError(t, err)

@@ -5,7 +5,7 @@
 -- Records the store's identity on first attach and answers the one recorded;
 -- none while another attach this statement waited on is not yet visible.
 WITH recorded AS (
-    UPDATE billing.book_identity SET event_store_id = sqlc.arg(store_id)::uuid, event_store_attached_at = now()
+    UPDATE billing.book_identity SET event_store_id = sqlc.arg(store_id)::uuid
     WHERE singleton AND event_store_id IS NULL
     RETURNING event_store_id
 )
@@ -28,7 +28,7 @@ SELECT event_store_id::uuid AS store_id FROM billing.book_identity WHERE singlet
 
 -- name: ReattachEventStore :exec
 -- An operator attaches another store: its identity replaces the recorded one.
-UPDATE billing.book_identity SET event_store_id = sqlc.arg(store_id)::uuid, event_store_attached_at = sqlc.arg(now)::timestamptz WHERE singleton;
+UPDATE billing.book_identity SET event_store_id = sqlc.arg(store_id)::uuid WHERE singleton;
 
 -- name: CountMerchantUsageCatalog :one
 -- One merchant's dormant metered prices.

@@ -170,12 +170,11 @@ SELECT (
 -- name: ReserveDiscountRedemption :one
 INSERT INTO billing.discount_redemptions (
     merchant_id, id, discount_id, discount_code_id, customer_id,
-    checkout_session_id, status, currency, discount_amount, reserved_at
+    checkout_session_id, status
 ) VALUES (
     sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(discount_id)::uuid,
     sqlc.narg(discount_code_id)::uuid, sqlc.arg(customer_id)::uuid,
-    sqlc.arg(checkout_session_id)::uuid, 'reserved', sqlc.arg(currency)::text,
-    sqlc.arg(discount_amount)::bigint, sqlc.arg(now)::timestamptz
+    sqlc.arg(checkout_session_id)::uuid, 'reserved'
 )
 RETURNING *;
 
@@ -183,8 +182,7 @@ RETURNING *;
 UPDATE billing.discount_redemptions
 SET status = 'redeemed',
     invoice_id = sqlc.arg(invoice_id)::uuid,
-    subscription_id = sqlc.narg(subscription_id)::uuid,
-    redeemed_at = sqlc.arg(now)::timestamptz
+    subscription_id = sqlc.narg(subscription_id)::uuid
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND checkout_session_id = sqlc.arg(checkout_session_id)::uuid
   AND status = 'reserved';
@@ -192,32 +190,25 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
 -- name: InsertRedeemedCheckoutDiscountRedemption :exec
 INSERT INTO billing.discount_redemptions (
     merchant_id, id, discount_id, discount_code_id, customer_id,
-    checkout_session_id, invoice_id, subscription_id, status,
-    currency, discount_amount, reserved_at, redeemed_at
+    checkout_session_id, invoice_id, subscription_id, status
 ) VALUES (
     sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(discount_id)::uuid,
     sqlc.narg(discount_code_id)::uuid, sqlc.arg(customer_id)::uuid,
     sqlc.arg(checkout_session_id)::uuid, sqlc.arg(invoice_id)::uuid,
-    sqlc.narg(subscription_id)::uuid, 'redeemed',
-    sqlc.arg(currency)::text, sqlc.arg(discount_amount)::bigint,
-    sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz
+    sqlc.narg(subscription_id)::uuid, 'redeemed'
 )
 ON CONFLICT DO NOTHING;
 
 -- name: ReleaseCheckoutDiscountRedemption :execrows
 UPDATE billing.discount_redemptions
-SET status = 'released',
-    released_at = sqlc.arg(now)::timestamptz,
-    release_reason = sqlc.arg(release_reason)::text
+SET status = 'released'
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND checkout_session_id = sqlc.arg(checkout_session_id)::uuid
   AND status = 'reserved';
 
 -- name: ReleaseInvoiceDiscountRedemption :execrows
 UPDATE billing.discount_redemptions
-SET status = 'released',
-    released_at = sqlc.arg(now)::timestamptz,
-    release_reason = sqlc.arg(release_reason)::text
+SET status = 'released'
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND invoice_id = sqlc.arg(invoice_id)::uuid
   AND status = 'reserved';

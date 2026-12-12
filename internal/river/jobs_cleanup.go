@@ -116,24 +116,25 @@ func (CleanupExpiredDataWorker) Kind() string { return KindCleanupExpiredData }
 type CleanupResult struct {
 	EventLog int64
 
-	CheckoutDrafts           int64
-	IdempotencyKeys          int64
-	CustomerSessions         int64
-	WebhookEvents            int64
-	AbandonedCollections     int64
-	AbandonedCheckouts       int64
-	AllowanceLog             int64
-	UsageStreams             int64
-	UsageTotals              int64
-	UsageRatingFailures      int64
-	UsageBackfillJobs        int64
-	ExpiredCustomerDiscounts int64
-	CustomerDiscounts        int64
-	ImportRecordPayloads     int64
-	SignalCounts             int64
-	Incidents                int64
-	ProviderIntents          int64
-	KeptFacts                int64
+	CheckoutDrafts             int64
+	IdempotencyKeys            int64
+	CustomerSessions           int64
+	WebhookEvents              int64
+	AbandonedCollections       int64
+	AbandonedCheckouts         int64
+	AllowanceLog               int64
+	UsageStreams               int64
+	UsageTotals                int64
+	UsageRatingFailures        int64
+	UsageBackfillJobs          int64
+	ExpiredCustomerDiscounts   int64
+	CustomerDiscounts          int64
+	ImportRecordPayloads       int64
+	ProviderScheduleTombstones int64
+	SignalCounts               int64
+	Incidents                  int64
+	ProviderIntents            int64
+	KeptFacts                  int64
 	// MerchantsBudgetCapped counts merchants whose backlog exceeded one pass's
 	// row budget. Nonzero over many passes = the retention window is losing to
 	// the write rate.
@@ -185,24 +186,25 @@ func (w CleanupExpiredDataWorker) sweep(ctx context.Context, after *uuid.UUID) (
 
 	dueWork := func(after *uuid.UUID, limit int32) ([]uuid.UUID, error) {
 		return directory.ListRetentionWorkMerchants(ctx, gen.ListRetentionWorkMerchantsParams{
-			EventLogCutoff:            now.Add(-retention.EventLog),
-			WebhookCutoff:             now.Add(-config.WebhookEventRetention),
-			AbandonedCollectionCutoff: now.Add(-retention.AbandonedCollections),
-			AbandonedCheckoutCutoff:   now.Add(-retention.AbandonedCheckouts),
-			SignalCutoff:              now.Add(-retention.SignalCounts),
-			IncidentCutoff:            now.Add(-retention.ResolvedIncidents),
-			KeptCutoff:                now.Add(-retention.KeptFacts),
-			ProviderWriteCutoff:       now.Add(-retention.ProviderWrites),
-			AllowanceLogCutoff:        now.Add(-retention.AllowanceLog),
-			ReplayCutoff:              now.Add(-retention.UsageStreams),
-			UsageTotalsCutoff:         now.Add(-retention.UsageTotals),
-			UsageRatingFailureCutoff:  now.Add(-retention.UsageRatingFailures),
-			UsageBackfillJobCutoff:    now.Add(-retention.UsageBackfillJobs),
-			Now:                       now,
-			CustomerDiscountCutoff:    now.Add(-retention.CustomerDiscounts),
-			ImportRecordPayloadCutoff: now.Add(-retention.ImportRecordPayloads),
-			After:                     after,
-			MerchantLimit:             limit,
+			EventLogCutoff:                  now.Add(-retention.EventLog),
+			WebhookCutoff:                   now.Add(-config.WebhookEventRetention),
+			AbandonedCollectionCutoff:       now.Add(-retention.AbandonedCollections),
+			AbandonedCheckoutCutoff:         now.Add(-retention.AbandonedCheckouts),
+			SignalCutoff:                    now.Add(-retention.SignalCounts),
+			IncidentCutoff:                  now.Add(-retention.ResolvedIncidents),
+			KeptCutoff:                      now.Add(-retention.KeptFacts),
+			ProviderWriteCutoff:             now.Add(-retention.ProviderWrites),
+			AllowanceLogCutoff:              now.Add(-retention.AllowanceLog),
+			ReplayCutoff:                    now.Add(-retention.UsageStreams),
+			UsageTotalsCutoff:               now.Add(-retention.UsageTotals),
+			UsageRatingFailureCutoff:        now.Add(-retention.UsageRatingFailures),
+			UsageBackfillJobCutoff:          now.Add(-retention.UsageBackfillJobs),
+			Now:                             now,
+			CustomerDiscountCutoff:          now.Add(-retention.CustomerDiscounts),
+			ImportRecordPayloadCutoff:       now.Add(-retention.ImportRecordPayloads),
+			ProviderScheduleTombstoneCutoff: now.Add(-retention.ProviderScheduleTombstones),
+			After:                           after,
+			MerchantLimit:                   limit,
 		})
 	}
 
@@ -232,7 +234,7 @@ func (w CleanupExpiredDataWorker) sweep(ctx context.Context, after *uuid.UUID) (
 	if result == (CleanupResult{}) && cleanupErr == nil && next == nil {
 		level = slog.LevelDebug
 	}
-	logx.EmitMetricAt(ctx, w.Log, level, logx.MetricRetentionSweep, []any{"worker", KindCleanupExpiredData, "merchants_with_work", len(merchantIDs), "merchants_budget_capped", result.MerchantsBudgetCapped, "continued", after != nil, "more_work_queued", next != nil, "duration_ms", clock.Now().Sub(started).Milliseconds(), "checkout_drafts", result.CheckoutDrafts, "idempotency_keys", result.IdempotencyKeys, "customer_sessions", result.CustomerSessions, "event_log", result.EventLog, "webhook_events", result.WebhookEvents, "abandoned_collections", result.AbandonedCollections, "abandoned_checkouts", result.AbandonedCheckouts, "allowance_log", result.AllowanceLog, "usage_streams", result.UsageStreams, "usage_totals", result.UsageTotals, "usage_rating_failures", result.UsageRatingFailures, "usage_backfill_jobs", result.UsageBackfillJobs, "expired_customer_discounts", result.ExpiredCustomerDiscounts, "customer_discounts", result.CustomerDiscounts, "import_record_payloads", result.ImportRecordPayloads, "signal_counts", result.SignalCounts, "incidents", result.Incidents, "provider_intents", result.ProviderIntents, "kept_facts", result.KeptFacts})
+	logx.EmitMetricAt(ctx, w.Log, level, logx.MetricRetentionSweep, []any{"worker", KindCleanupExpiredData, "merchants_with_work", len(merchantIDs), "merchants_budget_capped", result.MerchantsBudgetCapped, "continued", after != nil, "more_work_queued", next != nil, "duration_ms", clock.Now().Sub(started).Milliseconds(), "checkout_drafts", result.CheckoutDrafts, "idempotency_keys", result.IdempotencyKeys, "customer_sessions", result.CustomerSessions, "event_log", result.EventLog, "webhook_events", result.WebhookEvents, "abandoned_collections", result.AbandonedCollections, "abandoned_checkouts", result.AbandonedCheckouts, "allowance_log", result.AllowanceLog, "usage_streams", result.UsageStreams, "usage_totals", result.UsageTotals, "usage_rating_failures", result.UsageRatingFailures, "usage_backfill_jobs", result.UsageBackfillJobs, "expired_customer_discounts", result.ExpiredCustomerDiscounts, "customer_discounts", result.CustomerDiscounts, "import_record_payloads", result.ImportRecordPayloads, "provider_schedule_tombstones", result.ProviderScheduleTombstones, "signal_counts", result.SignalCounts, "incidents", result.Incidents, "provider_intents", result.ProviderIntents, "kept_facts", result.KeptFacts})
 
 	if cleanupErr != nil {
 		return next, fmt.Errorf("cleanup expired data: %w", cleanupErr)
@@ -413,6 +415,14 @@ func (w CleanupExpiredDataWorker) sweepMerchant(
 	sweep("scrub settled import record payloads", &result.ImportRecordPayloads, func(ctx context.Context, q *gen.Queries, limit int32) (int64, error) {
 		return q.ScrubSettledImportRecordPayloadsBefore(ctx, gen.ScrubSettledImportRecordPayloadsBeforeParams{
 			MerchantID: mid, Cutoff: now.Add(-retention.ImportRecordPayloads), Now: now, RowLimit: limit,
+		})
+	})
+
+	// Canceled or absent provider_schedules tombstones past retention whose
+	// local subscription is ended or absent.
+	sweep("delete old provider schedule tombstones", &result.ProviderScheduleTombstones, func(ctx context.Context, q *gen.Queries, limit int32) (int64, error) {
+		return q.DeleteOldProviderScheduleTombstonesBefore(ctx, gen.DeleteOldProviderScheduleTombstonesBeforeParams{
+			MerchantID: mid, Cutoff: now.Add(-retention.ProviderScheduleTombstones), RowLimit: limit,
 		})
 	})
 

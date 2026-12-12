@@ -157,10 +157,6 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND (psp_id = sqlc.arg(psp_id)::uuid
        OR card_vault_id IN (SELECT cv.id FROM billing.card_vaults cv WHERE cv.merchant_id = sqlc.arg(merchant_id)::uuid AND cv.psp_id = sqlc.arg(psp_id)::uuid));
 
--- name: DeletePSPRefreshWatermarks :exec
-DELETE FROM billing.psp_refresh_watermarks
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid;
-
 -- name: DeletePSPReadsForPSP :exec
 DELETE FROM billing.psp_reads
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid;

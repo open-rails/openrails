@@ -166,6 +166,45 @@ func (q *Queries) DeleteFinishedOutboxIntentsBefore(ctx context.Context, arg Del
 	return result.RowsAffected(), nil
 }
 
+const deleteOldProviderScheduleTombstonesBefore = `-- name: DeleteOldProviderScheduleTombstonesBefore :execrows
+DELETE FROM billing.provider_schedules ps
+WHERE (ps.merchant_id, ps.psp_id, ps.rail_subscription_key) IN (
+    SELECT e.merchant_id, e.psp_id, e.rail_subscription_key
+    FROM billing.provider_schedules e
+    WHERE e.merchant_id = $1::uuid
+      AND e.status IN ('canceled', 'absent')
+      AND e.observed_at < $2::timestamptz
+      AND NOT EXISTS (
+          SELECT 1 FROM billing.subscriptions s
+          WHERE s.merchant_id = e.merchant_id
+            AND s.psp_id = e.psp_id
+            AND s.rail_subscription_key = e.rail_subscription_key
+            AND s.deleted_at IS NULL
+            AND (s.status IN ('active', 'past_due')
+                 OR COALESCE(s.ended_at, s.updated_at) >= $2::timestamptz)
+      )
+    ORDER BY e.observed_at
+    LIMIT $3::int
+    FOR UPDATE SKIP LOCKED
+)
+`
+
+type DeleteOldProviderScheduleTombstonesBeforeParams struct {
+	MerchantID uuid.UUID
+	Cutoff     time.Time
+	RowLimit   int32
+}
+
+// Canceled or absent provider_schedules tombstones past retention whose local
+// subscription is ended (past retention) or absent.
+func (q *Queries) DeleteOldProviderScheduleTombstonesBefore(ctx context.Context, arg DeleteOldProviderScheduleTombstonesBeforeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteOldProviderScheduleTombstonesBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteResolvedDeploymentIncidentsBefore = `-- name: DeleteResolvedDeploymentIncidentsBefore :execrows
 DELETE FROM billing.incidents
 WHERE merchant_id IS NULL
@@ -540,30 +579,46 @@ WHERE ($1::uuid IS NULL OR m.id > $1::uuid)
           AND (ir.facts IS NOT NULL OR ir.data IS NOT NULL)
           AND ir.updated_at < $17::timestamptz
     )
+    OR EXISTS (
+        SELECT 1 FROM billing.provider_schedules ps
+        WHERE ps.merchant_id = m.id
+          AND ps.status IN ('canceled', 'absent')
+          AND ps.observed_at < $18::timestamptz
+          AND NOT EXISTS (
+              SELECT 1 FROM billing.subscriptions s
+              WHERE s.merchant_id = ps.merchant_id
+                AND s.psp_id = ps.psp_id
+                AND s.rail_subscription_key = ps.rail_subscription_key
+                AND s.deleted_at IS NULL
+                AND (s.status IN ('active', 'past_due')
+                     OR COALESCE(s.ended_at, s.updated_at) >= $18::timestamptz)
+          )
+    )
   )
 ORDER BY m.id
-LIMIT $18::int
+LIMIT $19::int
 `
 
 type ListRetentionWorkMerchantsParams struct {
-	After                     *uuid.UUID
-	EventLogCutoff            time.Time
-	WebhookCutoff             time.Time
-	AbandonedCollectionCutoff time.Time
-	AbandonedCheckoutCutoff   time.Time
-	SignalCutoff              time.Time
-	IncidentCutoff            time.Time
-	ProviderWriteCutoff       time.Time
-	KeptCutoff                time.Time
-	AllowanceLogCutoff        time.Time
-	ReplayCutoff              time.Time
-	UsageTotalsCutoff         time.Time
-	UsageRatingFailureCutoff  time.Time
-	UsageBackfillJobCutoff    time.Time
-	Now                       time.Time
-	CustomerDiscountCutoff    time.Time
-	ImportRecordPayloadCutoff time.Time
-	MerchantLimit             int32
+	After                           *uuid.UUID
+	EventLogCutoff                  time.Time
+	WebhookCutoff                   time.Time
+	AbandonedCollectionCutoff       time.Time
+	AbandonedCheckoutCutoff         time.Time
+	SignalCutoff                    time.Time
+	IncidentCutoff                  time.Time
+	ProviderWriteCutoff             time.Time
+	KeptCutoff                      time.Time
+	AllowanceLogCutoff              time.Time
+	ReplayCutoff                    time.Time
+	UsageTotalsCutoff               time.Time
+	UsageRatingFailureCutoff        time.Time
+	UsageBackfillJobCutoff          time.Time
+	Now                             time.Time
+	CustomerDiscountCutoff          time.Time
+	ImportRecordPayloadCutoff       time.Time
+	ProviderScheduleTombstoneCutoff time.Time
+	MerchantLimit                   int32
 }
 
 // Retention sweep: due-work discovery.
@@ -590,6 +645,7 @@ func (q *Queries) ListRetentionWorkMerchants(ctx context.Context, arg ListRetent
 		arg.Now,
 		arg.CustomerDiscountCutoff,
 		arg.ImportRecordPayloadCutoff,
+		arg.ProviderScheduleTombstoneCutoff,
 		arg.MerchantLimit,
 	)
 	if err != nil {

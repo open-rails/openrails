@@ -65,7 +65,7 @@ func TestStripeRefreshUnreadableInvoice(t *testing.T) {
 		}
 		setAppliedWatermark := func(at time.Time) {
 			scoped(func(ctx context.Context, q *gen.Queries) error {
-				_, err := rt.DB.DataPool().Exec(ctx, "DELETE FROM "+iw.table("psp_refresh_watermarks")+" WHERE merchant_id = $1 AND psp_id = $2 AND event_domain = 'applied_events'", mid.UUID(), pspID)
+				_, err := rt.DB.DataPool().Exec(ctx, "UPDATE "+iw.table("psp_sync_state")+" SET applied_events_watermark_at = NULL WHERE merchant_id = $1 AND psp_id = $2", mid.UUID(), pspID)
 				if err != nil {
 					return err
 				}

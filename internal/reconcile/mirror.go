@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -12,11 +11,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/open-rails/openrails/internal/cardguard"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
@@ -44,20 +41,7 @@ const (
 	ObservationSourceAction  ProviderObservationSource = "action"
 )
 
-var (
-	mirrorCurrencyRe = regexp.MustCompile(`^[A-Z0-9]{3,12}$`)
-	// sensitivePayloadKeys are stripped recursively from provider raw_payload
-	// before persisting to billing.provider_schedules.
-	sensitivePayloadKeys = []string{
-		"email", "customer_email", "first_name", "last_name", "full_name",
-		"customer_name", "billing_name", "address", "billing_address",
-		"shipping_address", "phone", "ip", "ip_address", "card_number",
-		"ccnumber", "pan", "cvv", "cvv2", "cvc", "account_number",
-		"security_key", "api_key", "secret_key", "client_secret", "password",
-		"passwd", "private_key", "authorization", "access_token",
-		"refresh_token", "token",
-	}
-)
+var mirrorCurrencyRe = regexp.MustCompile(`^[A-Z0-9]{3,12}$`)
 
 // IsMirrorableRail reports whether rail may hold external recurring schedules
 // mirrored in billing.provider_schedules (excludes engine-only rails such as
@@ -410,7 +394,6 @@ func buildProviderScheduleParams(
 		NextBillingAt:      utcTimePtr(enriched.NextBillingAt),
 		LastBilledAt:       utcTimePtr(enriched.LastBilledAt),
 		StartedAt:          utcTimePtr(enriched.StartedAt),
-		RawPayload:         sanitizeScheduleRawPayload(rs.Raw),
 		ObservedAt:         observedAt.UTC(),
 		ObservationSource:  string(source),
 		LastRosterSeenAt:   utcTimePtr(rosterSeenAt),
@@ -622,52 +605,6 @@ func mirrorScheduleStatus(rail models.Rail, rs enrichedRemoteSubscription) (Prov
 		return "", false
 	default:
 		return "", false
-	}
-}
-
-func sanitizeScheduleRawPayload(raw json.RawMessage) []byte {
-	if len(raw) == 0 {
-		return nil
-	}
-	var obj map[string]any
-	if json.Unmarshal(raw, &obj) != nil || obj == nil {
-		return nil
-	}
-	scrubMap(obj)
-	out, err := json.Marshal(obj)
-	if err != nil {
-		return nil
-	}
-	return out
-}
-
-func scrubMap(m map[string]any) {
-	for k, v := range m {
-		if slices.Contains(sensitivePayloadKeys, strings.ToLower(strings.TrimSpace(k))) {
-			delete(m, k)
-			continue
-		}
-		m[k] = scrubValue(v)
-	}
-}
-
-func scrubValue(v any) any {
-	switch val := v.(type) {
-	case map[string]any:
-		scrubMap(val)
-		return val
-	case []any:
-		for i := range val {
-			val[i] = scrubValue(val[i])
-		}
-		return val
-	case string:
-		if cardguard.ContainsPAN(val) || logx.ContainsSecretKey(val) {
-			return "[redacted]"
-		}
-		return val
-	default:
-		return v
 	}
 }
 

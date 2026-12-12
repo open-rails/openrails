@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
-	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	"github.com/google/uuid"
@@ -139,6 +138,6 @@ func AttachEventStore(ctx context.Context, database *db.DB, store *eventstore.St
 		if err != nil || recorded == store.ID() {
 			return err
 		}
-		return q.ReattachEventStore(ctx, gen.ReattachEventStoreParams{StoreID: store.ID(), Now: time.Now().UTC()})
+		return q.ReattachEventStore(ctx, store.ID())
 	})
 }

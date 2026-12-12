@@ -49,7 +49,6 @@ type Record struct {
 	Leased         bool
 	LeaseExpiresAt time.Time
 	ExpiresAt      time.Time
-	CreatedAt      time.Time
 	UpdatedAt      time.Time
 }
 
@@ -158,7 +157,7 @@ func read(ctx context.Context, q *gen.Queries, mid uuid.UUID, operation, key str
 	r := record(gen.BillingIdempotencyKey{
 		MerchantID: row.MerchantID, Operation: row.Operation, IdempotencyKey: row.IdempotencyKey, Status: row.Status,
 		Token: row.Token, Claims: row.Claims, Result: row.Result, Error: row.Error,
-		LeaseExpiresAt: row.LeaseExpiresAt, ExpiresAt: row.ExpiresAt, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
+		LeaseExpiresAt: row.LeaseExpiresAt, ExpiresAt: row.ExpiresAt, UpdatedAt: row.UpdatedAt,
 	})
 	r.Leased = row.Leased
 	return r, nil
@@ -178,7 +177,7 @@ func (s *Store) claim(mid uuid.UUID, row gen.BillingIdempotencyKey, start time.T
 func record(row gen.BillingIdempotencyKey) *Record {
 	r := &Record{
 		Status: Status(row.Status), Result: json.RawMessage(row.Result), Claims: row.Claims,
-		LeaseExpiresAt: row.LeaseExpiresAt, ExpiresAt: row.ExpiresAt, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
+		LeaseExpiresAt: row.LeaseExpiresAt, ExpiresAt: row.ExpiresAt, UpdatedAt: row.UpdatedAt,
 	}
 	if row.Error != nil {
 		r.Error = *row.Error

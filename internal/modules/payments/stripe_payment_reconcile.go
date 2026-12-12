@@ -82,9 +82,7 @@ func ObserveStripeCard(ctx context.Context, database *db.DB, clock clockwork.Clo
 	if _, err := MarkPaymentMethodVerified(ctx, q, mid.UUID(), methodID, now); err != nil {
 		return life, err
 	}
-	checkedAt := now.UTC()
 	life.Method.SyncStatus = string(models.SyncStatusVerified)
-	life.Method.SyncCheckedAt = &checkedAt
 	return life, nil
 }
 

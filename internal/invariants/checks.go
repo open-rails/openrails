@@ -256,14 +256,13 @@ FROM violations`,
 WITH violations AS (
 	SELECT p.id::text AS sample_id
 	FROM billing.psps p
-	JOIN billing.psp_refresh_watermarks w
+	JOIN billing.psp_sync_state w
 	  ON w.merchant_id = p.merchant_id
 	 AND w.psp_id = p.id
-	 AND w.event_domain = 'history_rows'
 	WHERE p.merchant_id = $1::uuid
 	  AND p.live
 	  AND p.superseded_at IS NULL
-	  AND w.watermark_at < $2::timestamptz - interval '24 hours'
+	  AND w.history_rows_watermark_at < $2::timestamptz - interval '24 hours'
 	  AND NOT EXISTS (
 		  SELECT 1
 		  FROM billing.payments pay

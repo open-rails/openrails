@@ -42,18 +42,13 @@ func TestDeletePSPUnusedAndHistoryGuard(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, withSub.Deletable)
 
-	// Seed operational scaffolding (psp_sync_state, psp_refresh_watermarks, incidents) on unused PSP:
+	// Seed operational scaffolding (psp_sync_state with watermarks, incidents) on unused PSP:
 	// these must NOT block deletion and must be cleaned up inside DeletePSP.
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 	err = database.RunInMerchantConn(merchant.WithID(ctx, alpha), func(ctx context.Context) error {
 		schema := database.DataPool().Schema()
 		if _, err := database.Pool().Exec(ctx,
-			`INSERT INTO `+schema+`.psp_sync_state (merchant_id, psp_id, stale_since) VALUES ($1, $2, $3)`,
-			alpha.UUID(), unused.ID.UUID(), now); err != nil {
-			return err
-		}
-		if _, err := database.Pool().Exec(ctx,
-			`INSERT INTO `+schema+`.psp_refresh_watermarks (merchant_id, psp_id, event_domain, watermark_at) VALUES ($1, $2, 'events', $3)`,
+			`INSERT INTO `+schema+`.psp_sync_state (merchant_id, psp_id, stale_since, events_watermark_at) VALUES ($1, $2, $3, $3)`,
 			alpha.UUID(), unused.ID.UUID(), now); err != nil {
 			return err
 		}

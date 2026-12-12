@@ -25,7 +25,6 @@ import (
 type cardRecord struct {
 	Version           int64
 	ChangedAt         *time.Time
-	Source            *string
 	UpdatedAt         time.Time
 	Last4             *string
 	ExpMonth, ExpYear *int16
@@ -35,9 +34,9 @@ type cardRecord struct {
 func readCardRecord(t *testing.T, a *authorityWorld, id billing.PaymentMethodID) cardRecord {
 	t.Helper()
 	var r cardRecord
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT version, card_changed_at, card_change_source, updated_at, card_last4, card_exp_month, card_exp_year, contact_cardholder_at FROM "+
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT version, card_changed_at, updated_at, card_last4, card_exp_month, card_exp_year, contact_cardholder_at FROM "+
 		pgx.Identifier{a.schema, "payment_methods"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), id.UUID()).
-		Scan(&r.Version, &r.ChangedAt, &r.Source, &r.UpdatedAt, &r.Last4, &r.ExpMonth, &r.ExpYear, &r.ContactCardholder))
+		Scan(&r.Version, &r.ChangedAt, &r.UpdatedAt, &r.Last4, &r.ExpMonth, &r.ExpYear, &r.ContactCardholder))
 	return r
 }
 
@@ -115,7 +114,6 @@ func TestCardChanges(t *testing.T) {
 		require.Equal(t, before.Version+1, after.Version, "the change is one version")
 		require.NotNil(t, after.ChangedAt)
 		sameInstant(t, after.UpdatedAt, *after.ChangedAt, "the row records when the card changed")
-		require.Equal(t, "nmi_acu", *after.Source, "and who reported it")
 		require.Len(t, subscriptionChanges(t, a, sub.ID), changes, "the subscription still renews on the same card: its history records nothing")
 
 		// The same notice again, then NMI reporting the same card under a new

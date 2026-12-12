@@ -33,11 +33,11 @@ func (q *Queries) EnsureWebhookSource(ctx context.Context, arg EnsureWebhookSour
 }
 
 const getPSPRefreshWatermark = `-- name: GetPSPRefreshWatermark :one
-SELECT watermark_at
-FROM billing.psp_refresh_watermarks
+SELECT events_watermark_at::timestamptz AS watermark_at
+FROM billing.psp_sync_state
 WHERE merchant_id = $1::uuid
   AND psp_id = $2::uuid
-  AND event_domain = 'events'
+  AND events_watermark_at IS NOT NULL
 `
 
 type GetPSPRefreshWatermarkParams struct {
@@ -130,10 +130,10 @@ func (q *Queries) StampWebhookPull(ctx context.Context, arg StampWebhookPullPara
 }
 
 const upsertPSPRefreshWatermark = `-- name: UpsertPSPRefreshWatermark :exec
-INSERT INTO billing.psp_refresh_watermarks (merchant_id, psp_id, event_domain, watermark_at)
-VALUES ($1::uuid, $2::uuid, 'events', $3::timestamptz)
-ON CONFLICT (merchant_id, psp_id, event_domain)
-DO UPDATE SET watermark_at = EXCLUDED.watermark_at, updated_at = now()
+INSERT INTO billing.psp_sync_state (merchant_id, psp_id, events_watermark_at)
+VALUES ($1::uuid, $2::uuid, $3::timestamptz)
+ON CONFLICT (merchant_id, psp_id, card_vault_id)
+DO UPDATE SET events_watermark_at = EXCLUDED.events_watermark_at, updated_at = now()
 `
 
 type UpsertPSPRefreshWatermarkParams struct {

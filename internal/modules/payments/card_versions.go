@@ -251,7 +251,7 @@ func (u AccountUpdate) Empty() bool { return u.Advice == "" && u.Card == (Card{}
 //   - a vault that no longer holds the card removes it and ends its
 //     mandates, cancelling nothing.
 //
-// A card change also stamps card_changed_at and its source. A method whose
+// A card change also stamps card_changed_at. A method whose
 // status is final takes no further events.
 func ApplyCardLifecycle(ctx context.Context, q *gen.Queries, ev CardEvent) (CardLifecycle, error) {
 	if ev.MerchantID == uuid.Nil || ev.PaymentMethodID == uuid.Nil || ev.Source == "" || ev.At.IsZero() {
@@ -311,8 +311,7 @@ func ApplyCardLifecycle(ctx context.Context, q *gen.Queries, ev CardEvent) (Card
 		}
 		fallthrough
 	case CardUpdated:
-		source := string(ev.Source)
-		next.CardChangedAt, next.CardChangeSource = &at, &source
+		next.CardChangedAt = &at
 		if out.Reissued || out.Change == CardBrandChanged {
 			next.ContactCardholderAt = nil
 		}
@@ -331,7 +330,7 @@ func ApplyCardLifecycle(ctx context.Context, q *gen.Queries, ev CardEvent) (Card
 		CardBrand: next.CardBrand, CardLast4: next.CardLast4, CardExpMonth: next.CardExpMonth, CardExpYear: next.CardExpYear,
 		Fingerprint: next.Fingerprint, NetworkTokenID: next.NetworkTokenID, NetworkTokenStatus: next.NetworkTokenStatus, NetworkTokenPar: next.NetworkTokenPar,
 		Status: next.Status, ContactCardholderAt: next.ContactCardholderAt,
-		CardChangedAt: next.CardChangedAt, CardChangeSource: next.CardChangeSource, RetentionDueAt: next.RetentionDueAt, UpdatedAt: at,
+		CardChangedAt: next.CardChangedAt, RetentionDueAt: next.RetentionDueAt, UpdatedAt: at,
 	})
 	if err != nil {
 		return out, err

@@ -148,7 +148,6 @@ func write(ctx context.Context, q *gen.Queries, events []Event) error {
 		ids := make([]string, len(batch))
 		sources := make([]string, len(batch))
 		eventTypes := make([]string, len(batch))
-		versions := make([]int32, len(batch))
 		occurredAts := make([]time.Time, len(batch))
 		subjectTypes := make([]string, len(batch))
 		subjectIDs := make([]string, len(batch))
@@ -157,7 +156,6 @@ func write(ctx context.Context, q *gen.Queries, events []Event) error {
 			ids[i] = e.ID
 			sources[i] = e.Source
 			eventTypes[i] = e.Type
-			versions[i] = 1
 			occurredAts[i] = e.OccurredAt
 			subjectTypes[i] = e.SubjectType
 			subjectIDs[i] = e.SubjectID
@@ -168,7 +166,6 @@ func write(ctx context.Context, q *gen.Queries, events []Event) error {
 			Ids:          ids,
 			Sources:      sources,
 			EventTypes:   eventTypes,
-			Versions:     versions,
 			OccurredAts:  occurredAts,
 			SubjectTypes: subjectTypes,
 			SubjectIds:   subjectIDs,

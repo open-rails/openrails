@@ -165,7 +165,7 @@ func TestLeanImportSkipsCanceledAndPreservesResolveScheduleAndRequested(t *testi
 	require.Equal(t, 4, importQueued, "live + 3 incomplete/future-ended canceled rows enter psp_reads; complete past-ended canceled row is skipped")
 	require.Equal(t, 1, resolveQueued, "charge-named canceled row still enters psp_reads with 'resolve_schedule'")
 
-	// B1: Verify import_records states and ProviderReadProgress waiting count exclude complete canceled rows.
+	// B1: Verify import_records states and LiveProviderReadProgress waiting count exclude complete canceled rows.
 	recordState := func(providerRef string) string {
 		t.Helper()
 		var st string
@@ -183,12 +183,13 @@ func TestLeanImportSkipsCanceledAndPreservesResolveScheduleAndRequested(t *testi
 
 	mctx := merchant.WithID(t.Context(), mid)
 	err = database.RunInMerchantConn(mctx, func(ctx context.Context) error {
-		prog, err := database.Gen(ctx).ProviderReadProgress(ctx, gen.ProviderReadProgressParams{
+		prog, err := database.Gen(ctx).LiveProviderReadProgress(ctx, gen.LiveProviderReadProgressParams{
 			MerchantID: mid.UUID(), PspIds: []uuid.UUID{pspID},
 		})
 		require.NoError(t, err)
 		require.Len(t, prog, 1)
-		require.Equal(t, int64(5), prog[0].Waiting, "ProviderReadProgress waiting must count only the 5 rows actually awaiting a read (4 awaiting_read + 1 awaiting_schedule), excluding landed canceled rows")
+		require.Equal(t, int64(2), prog[0].Waiting, "LiveProviderReadProgress waiting must count only the 2 live rows awaiting a read (sub-live + sub-canc-future), excluding ended rows")
+		require.Equal(t, int64(2), prog[0].Queued, "LiveProviderReadProgress queued must count only the 2 live queued rows")
 		return nil
 	})
 	require.NoError(t, err)
@@ -415,8 +416,8 @@ func TestListSubscriptionVaultRefsFallback(t *testing.T) {
 
 		// Customer with psp_customers ref only (no payment_method_id on subscription).
 		_, err = tx.Exec(ctx,
-			`INSERT INTO `+schema+`.psp_customers (merchant_id, customer_id, psp_id, remote_customer_ref, created_at, updated_at)
-			 VALUES ($1, $2, $3, 'vault_psp_cust', $4, $4)`, mid.UUID(), custPSPCustomer, pspID, now)
+			`INSERT INTO `+schema+`.psp_customers (merchant_id, customer_id, psp_id, remote_customer_ref, updated_at)
+			 VALUES ($1, $2, $3, 'vault_psp_cust', $4)`, mid.UUID(), custPSPCustomer, pspID, now)
 		require.NoError(t, err)
 
 		// Customer with one imported payment_method on this PSP (payment_method_id NULL, default_payment_method_id NULL).

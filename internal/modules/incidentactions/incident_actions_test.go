@@ -493,6 +493,14 @@ func (t *pspSyncStubTx) QueryRow(_ context.Context, sql string, _ ...any) pgx.Ro
 			*dest[14].(*time.Time) = r.UpdatedAt
 			*dest[15].(**string) = r.VaultHydrationState
 			*dest[16].(**string) = r.ResidualSweepState
+			*dest[17].(**time.Time) = r.EventsWatermarkAt
+			*dest[18].(**time.Time) = r.AppliedEventsWatermarkAt
+			*dest[19].(**time.Time) = r.CompletedEventsWatermarkAt
+			*dest[20].(**time.Time) = r.HistoryWatermarkAt
+			*dest[21].(**time.Time) = r.HistoryRowsWatermarkAt
+			*dest[22].(**time.Time) = r.TransactionsWatermarkAt
+			*dest[23].(**int32) = r.TransactionsRowsRead
+			*dest[24].(**time.Time) = r.RosterWatermarkAt
 			return nil
 		}}
 	}

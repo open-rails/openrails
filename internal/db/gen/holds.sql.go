@@ -174,7 +174,7 @@ func (q *Queries) ListOpenControlHolds(ctx context.Context, subjects []string) (
 }
 
 const listOpenHoldingIncidents = `-- name: ListOpenHoldingIncidents :many
-SELECT id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, expires_at, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, import_id, created_at, updated_at FROM billing.incidents
+SELECT id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, expires_at, acknowledged_at, acknowledged_by, snoozed_until, last_seen_run, import_id, created_at, updated_at FROM billing.incidents
 WHERE state = 'open' AND type = ANY($1::text[]) AND id > $2::uuid
 ORDER BY id
 LIMIT $3::int
@@ -220,7 +220,6 @@ func (q *Queries) ListOpenHoldingIncidents(ctx context.Context, arg ListOpenHold
 			&i.AcknowledgedAt,
 			&i.AcknowledgedBy,
 			&i.SnoozedUntil,
-			&i.SnoozedBy,
 			&i.LastSeenRun,
 			&i.ImportID,
 			&i.CreatedAt,
@@ -238,7 +237,7 @@ func (q *Queries) ListOpenHoldingIncidents(ctx context.Context, arg ListOpenHold
 
 const listOpenHolds = `-- name: ListOpenHolds :many
 
-SELECT id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, expires_at, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, import_id, created_at, updated_at FROM billing.incidents
+SELECT id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, expires_at, acknowledged_at, acknowledged_by, snoozed_until, last_seen_run, import_id, created_at, updated_at FROM billing.incidents
 WHERE state = 'open' AND (
     (merchant_id = $1::uuid AND type = ANY($2::text[]))
     OR (merchant_id IS NULL AND type = ANY($3::text[])))
@@ -288,7 +287,6 @@ func (q *Queries) ListOpenHolds(ctx context.Context, arg ListOpenHoldsParams) ([
 			&i.AcknowledgedAt,
 			&i.AcknowledgedBy,
 			&i.SnoozedUntil,
-			&i.SnoozedBy,
 			&i.LastSeenRun,
 			&i.ImportID,
 			&i.CreatedAt,

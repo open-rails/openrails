@@ -577,7 +577,7 @@ func (s *Service) commitSessionUpdate(
 					return err
 				}
 			}
-			if err := discounts.Reserve(ctx, q, merchantID, row.ID, custID, models.DerefStr(row.Currency), autoApplied, now); err != nil {
+			if err := discounts.Reserve(ctx, q, merchantID, row.ID, custID, autoApplied, now); err != nil {
 				return err
 			}
 		}

@@ -65,7 +65,6 @@ UPDATE billing.incidents SET
     acknowledged_at = CASE WHEN sqlc.arg(reopen)::boolean THEN NULL ELSE acknowledged_at END,
     acknowledged_by = CASE WHEN sqlc.arg(reopen)::boolean THEN NULL ELSE acknowledged_by END,
     snoozed_until = CASE WHEN sqlc.arg(reopen)::boolean OR sqlc.arg(graver)::boolean THEN NULL ELSE snoozed_until END,
-    snoozed_by = CASE WHEN sqlc.arg(reopen)::boolean OR sqlc.arg(graver)::boolean THEN NULL ELSE snoozed_by END,
     severity = sqlc.arg(severity)::text,
     needs_person = sqlc.arg(needs_person)::boolean,
     action = CASE WHEN sqlc.arg(keep)::boolean THEN action ELSE sqlc.narg(action)::text END,
@@ -232,7 +231,6 @@ RETURNING *;
 -- A person snoozes open incidents until a time (none wakes them).
 UPDATE billing.incidents
 SET snoozed_until = sqlc.narg(until)::timestamptz,
-    snoozed_by = CASE WHEN sqlc.narg(until)::timestamptz IS NULL THEN NULL ELSE sqlc.arg(actor)::text END,
     updated_at = now()
 WHERE id = ANY(sqlc.arg(ids)::uuid[]) AND merchant_id IS NOT DISTINCT FROM sqlc.narg(merchant_id)::uuid AND state = 'open'
 RETURNING *;

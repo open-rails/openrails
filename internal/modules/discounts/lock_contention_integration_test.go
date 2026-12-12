@@ -299,7 +299,7 @@ func TestUncappedDiscountUsesShareLockAndCappedUsesUpdateLock(t *testing.T) {
 			Now:              now,
 		})
 		require.NoError(t, err)
-		require.NoError(t, discounts.Reserve(ctx, res.q, mid.UUID(), cs.ID, c1.UUID(), "USD", res.applied, now))
+		require.NoError(t, discounts.Reserve(ctx, res.q, mid.UUID(), cs.ID, c1.UUID(), res.applied, now))
 		require.NoError(t, res.tx.Commit(ctx))
 
 		tx3, q3 := beginTx(t)

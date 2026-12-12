@@ -236,12 +236,15 @@ ORDER BY r.ref;
 
 -- name: GetPSPRosterMark :one
 -- When the PSP's live roster was last walked.
-SELECT watermark_at FROM billing.psp_refresh_watermarks
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid AND event_domain = 'roster';
+SELECT roster_watermark_at::timestamptz AS watermark_at
+FROM billing.psp_sync_state
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND psp_id = sqlc.arg(psp_id)::uuid
+  AND roster_watermark_at IS NOT NULL;
 
 -- name: UpsertPSPRosterMark :exec
 -- The PSP's live roster was walked whole at watermark_at.
-INSERT INTO billing.psp_refresh_watermarks (merchant_id, psp_id, event_domain, watermark_at)
-VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(psp_id)::uuid, 'roster', sqlc.arg(watermark_at)::timestamptz)
-ON CONFLICT (merchant_id, psp_id, event_domain)
-DO UPDATE SET watermark_at = EXCLUDED.watermark_at, updated_at = now();
+INSERT INTO billing.psp_sync_state (merchant_id, psp_id, roster_watermark_at)
+VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(psp_id)::uuid, sqlc.arg(watermark_at)::timestamptz)
+ON CONFLICT (merchant_id, psp_id, card_vault_id)
+DO UPDATE SET roster_watermark_at = EXCLUDED.roster_watermark_at, updated_at = now();

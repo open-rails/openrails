@@ -111,7 +111,7 @@ const createPSPImport = `-- name: CreatePSPImport :one
 INSERT INTO billing.imports (merchant_id, kind, psp_id, rail, status, history_since, rules, imported, updated, skipped, blocked)
 VALUES ($1::uuid, 'roster', $2::uuid, $3::text, 'pulling', $4::timestamptz,
     $5::jsonb, 0, 0, 0, 0)
-RETURNING merchant_id, id, kind, psp_id, rail, status, as_of, imported, updated, skipped, blocked, rules, history_since, history_through, applied_at, apply_requested_by, error, error_code, created_at, updated_at
+RETURNING merchant_id, id, kind, psp_id, rail, status, as_of, imported, updated, skipped, blocked, rules, history_since, history_through, applied_at, error, error_code, created_at, updated_at
 `
 
 type CreatePSPImportParams struct {
@@ -147,7 +147,6 @@ func (q *Queries) CreatePSPImport(ctx context.Context, arg CreatePSPImportParams
 		&i.HistorySince,
 		&i.HistoryThrough,
 		&i.AppliedAt,
-		&i.ApplyRequestedBy,
 		&i.Error,
 		&i.ErrorCode,
 		&i.CreatedAt,
@@ -178,7 +177,7 @@ const ensureBookImport = `-- name: EnsureBookImport :one
 INSERT INTO billing.imports AS i (merchant_id, kind, status, as_of, imported, updated, skipped, blocked)
 VALUES ($1::uuid, 'book', 'landed', $2::timestamptz, 0, 0, 0, 0)
 ON CONFLICT (merchant_id) WHERE kind = 'book' DO UPDATE SET as_of = GREATEST(i.as_of, EXCLUDED.as_of), updated_at = now()
-RETURNING merchant_id, id, kind, psp_id, rail, status, as_of, imported, updated, skipped, blocked, rules, history_since, history_through, applied_at, apply_requested_by, error, error_code, created_at, updated_at
+RETURNING merchant_id, id, kind, psp_id, rail, status, as_of, imported, updated, skipped, blocked, rules, history_since, history_through, applied_at, error, error_code, created_at, updated_at
 `
 
 type EnsureBookImportParams struct {
@@ -206,7 +205,6 @@ func (q *Queries) EnsureBookImport(ctx context.Context, arg EnsureBookImportPara
 		&i.HistorySince,
 		&i.HistoryThrough,
 		&i.AppliedAt,
-		&i.ApplyRequestedBy,
 		&i.Error,
 		&i.ErrorCode,
 		&i.CreatedAt,
@@ -219,7 +217,7 @@ const failPSPImport = `-- name: FailPSPImport :one
 UPDATE billing.imports SET status = 'failed', error = $1::text, error_code = $2::text, updated_at = now()
 WHERE merchant_id = $3::uuid AND id = $4::uuid AND kind = 'roster'
   AND status IN ('pulling', 'applying') AND status = $5::text
-RETURNING merchant_id, id, kind, psp_id, rail, status, as_of, imported, updated, skipped, blocked, rules, history_since, history_through, applied_at, apply_requested_by, error, error_code, created_at, updated_at
+RETURNING merchant_id, id, kind, psp_id, rail, status, as_of, imported, updated, skipped, blocked, rules, history_since, history_through, applied_at, error, error_code, created_at, updated_at
 `
 
 type FailPSPImportParams struct {
@@ -258,7 +256,6 @@ func (q *Queries) FailPSPImport(ctx context.Context, arg FailPSPImportParams) (B
 		&i.HistorySince,
 		&i.HistoryThrough,
 		&i.AppliedAt,
-		&i.ApplyRequestedBy,
 		&i.Error,
 		&i.ErrorCode,
 		&i.CreatedAt,
@@ -381,7 +378,7 @@ func (q *Queries) GetLatestPSPImportRules(ctx context.Context, arg GetLatestPSPI
 }
 
 const getPSPImport = `-- name: GetPSPImport :one
-SELECT merchant_id, id, kind, psp_id, rail, status, as_of, imported, updated, skipped, blocked, rules, history_since, history_through, applied_at, apply_requested_by, error, error_code, created_at, updated_at FROM billing.imports WHERE merchant_id = $1::uuid AND id = $2::uuid
+SELECT merchant_id, id, kind, psp_id, rail, status, as_of, imported, updated, skipped, blocked, rules, history_since, history_through, applied_at, error, error_code, created_at, updated_at FROM billing.imports WHERE merchant_id = $1::uuid AND id = $2::uuid
 `
 
 type GetPSPImportParams struct {
@@ -408,7 +405,6 @@ func (q *Queries) GetPSPImport(ctx context.Context, arg GetPSPImportParams) (Bil
 		&i.HistorySince,
 		&i.HistoryThrough,
 		&i.AppliedAt,
-		&i.ApplyRequestedBy,
 		&i.Error,
 		&i.ErrorCode,
 		&i.CreatedAt,
@@ -510,7 +506,8 @@ func (q *Queries) ListImportRecordsBySource(ctx context.Context, arg ListImportR
 const listPSPImportCustomerRecords = `-- name: ListPSPImportCustomerRecords :many
 SELECT merchant_id, id, import_id, kind, source_id, psp_id, provider_ref, customer_id, object_id, state, reason, customer_ref, subscription_ref, occurred_at, facts, data, linked_via, manual_customer_id, manual_price_id, pending_end, applied_as_of, created_at, updated_at FROM billing.import_records
 WHERE merchant_id = $1::uuid AND import_id = $2::uuid
-  AND customer_id = ANY($3::uuid[]) AND state NOT IN ('unmatched', 'conflict', 'blocked')
+  AND customer_id = ANY($3::uuid[]) AND (facts IS NOT NULL OR data IS NOT NULL)
+  AND state NOT IN ('unmatched', 'conflict', 'blocked')
 ORDER BY customer_id, kind, id
 `
 
@@ -569,6 +566,7 @@ func (q *Queries) ListPSPImportCustomerRecords(ctx context.Context, arg ListPSPI
 const listPSPImportLinkedCustomers = `-- name: ListPSPImportLinkedCustomers :many
 SELECT DISTINCT customer_id::uuid AS customer_id FROM billing.import_records
 WHERE merchant_id = $1::uuid AND import_id = $2::uuid AND state = 'linked'
+  AND (facts IS NOT NULL OR data IS NOT NULL)
   AND kind IN ('customer', 'subscription') AND customer_id > $3::uuid
 ORDER BY 1
 LIMIT $4::int
@@ -610,6 +608,7 @@ func (q *Queries) ListPSPImportLinkedCustomers(ctx context.Context, arg ListPSPI
 const listPSPImportLinkedPlans = `-- name: ListPSPImportLinkedPlans :many
 SELECT DISTINCT data->>'plan' AS plan FROM billing.import_records
 WHERE merchant_id = $1::uuid AND import_id = $2::uuid AND kind = 'subscription' AND state = 'linked'
+  AND (data->>'plan') IS NOT NULL
   AND COALESCE(data->>'plan', '') <> ''
 ORDER BY 1
 `
@@ -908,7 +907,7 @@ func (q *Queries) ListPSPImportUnlandedSubscriptions(ctx context.Context, arg Li
 }
 
 const listPSPImportsByIDs = `-- name: ListPSPImportsByIDs :many
-SELECT merchant_id, id, kind, psp_id, rail, status, as_of, imported, updated, skipped, blocked, rules, history_since, history_through, applied_at, apply_requested_by, error, error_code, created_at, updated_at FROM billing.imports WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
+SELECT merchant_id, id, kind, psp_id, rail, status, as_of, imported, updated, skipped, blocked, rules, history_since, history_through, applied_at, error, error_code, created_at, updated_at FROM billing.imports WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
 ORDER BY created_at DESC, id DESC
 `
 
@@ -942,7 +941,6 @@ func (q *Queries) ListPSPImportsByIDs(ctx context.Context, arg ListPSPImportsByI
 			&i.HistorySince,
 			&i.HistoryThrough,
 			&i.AppliedAt,
-			&i.ApplyRequestedBy,
 			&i.Error,
 			&i.ErrorCode,
 			&i.CreatedAt,
@@ -959,7 +957,7 @@ func (q *Queries) ListPSPImportsByIDs(ctx context.Context, arg ListPSPImportsByI
 }
 
 const listPSPImportsPage = `-- name: ListPSPImportsPage :many
-SELECT merchant_id, id, kind, psp_id, rail, status, as_of, imported, updated, skipped, blocked, rules, history_since, history_through, applied_at, apply_requested_by, error, error_code, created_at, updated_at FROM billing.imports
+SELECT merchant_id, id, kind, psp_id, rail, status, as_of, imported, updated, skipped, blocked, rules, history_since, history_through, applied_at, error, error_code, created_at, updated_at FROM billing.imports
 WHERE merchant_id = $1::uuid
   AND ($2::uuid IS NULL OR psp_id = $2::uuid)
   AND (
@@ -1017,7 +1015,6 @@ func (q *Queries) ListPSPImportsPage(ctx context.Context, arg ListPSPImportsPage
 			&i.HistorySince,
 			&i.HistoryThrough,
 			&i.AppliedAt,
-			&i.ApplyRequestedBy,
 			&i.Error,
 			&i.ErrorCode,
 			&i.CreatedAt,
@@ -1184,7 +1181,7 @@ func (q *Queries) LockMerchantImports(ctx context.Context, merchantID uuid.UUID)
 }
 
 const lockPSPImport = `-- name: LockPSPImport :one
-SELECT merchant_id, id, kind, psp_id, rail, status, as_of, imported, updated, skipped, blocked, rules, history_since, history_through, applied_at, apply_requested_by, error, error_code, created_at, updated_at FROM billing.imports WHERE merchant_id = $1::uuid AND id = $2::uuid AND kind = 'roster' FOR UPDATE
+SELECT merchant_id, id, kind, psp_id, rail, status, as_of, imported, updated, skipped, blocked, rules, history_since, history_through, applied_at, error, error_code, created_at, updated_at FROM billing.imports WHERE merchant_id = $1::uuid AND id = $2::uuid AND kind = 'roster' FOR UPDATE
 `
 
 type LockPSPImportParams struct {
@@ -1211,7 +1208,6 @@ func (q *Queries) LockPSPImport(ctx context.Context, arg LockPSPImportParams) (B
 		&i.HistorySince,
 		&i.HistoryThrough,
 		&i.AppliedAt,
-		&i.ApplyRequestedBy,
 		&i.Error,
 		&i.ErrorCode,
 		&i.CreatedAt,
@@ -1316,20 +1312,19 @@ func (q *Queries) MergePSPImportRecords(ctx context.Context, arg MergePSPImportR
 }
 
 const requestPSPImportApply = `-- name: RequestPSPImportApply :one
-UPDATE billing.imports SET status = 'applying', error = NULL, apply_requested_by = $1::text, updated_at = now()
-WHERE merchant_id = $2::uuid AND id = $3::uuid AND kind = 'roster'
+UPDATE billing.imports SET status = 'applying', error = NULL, updated_at = now()
+WHERE merchant_id = $1::uuid AND id = $2::uuid AND kind = 'roster'
   AND status IN ('pulled', 'applied')
-RETURNING merchant_id, id, kind, psp_id, rail, status, as_of, imported, updated, skipped, blocked, rules, history_since, history_through, applied_at, apply_requested_by, error, error_code, created_at, updated_at
+RETURNING merchant_id, id, kind, psp_id, rail, status, as_of, imported, updated, skipped, blocked, rules, history_since, history_through, applied_at, error, error_code, created_at, updated_at
 `
 
 type RequestPSPImportApplyParams struct {
-	RequestedBy string
-	MerchantID  uuid.UUID
-	ID          uuid.UUID
+	MerchantID uuid.UUID
+	ID         uuid.UUID
 }
 
 func (q *Queries) RequestPSPImportApply(ctx context.Context, arg RequestPSPImportApplyParams) (BillingImport, error) {
-	row := q.db.QueryRow(ctx, requestPSPImportApply, arg.RequestedBy, arg.MerchantID, arg.ID)
+	row := q.db.QueryRow(ctx, requestPSPImportApply, arg.MerchantID, arg.ID)
 	var i BillingImport
 	err := row.Scan(
 		&i.MerchantID,
@@ -1347,7 +1342,6 @@ func (q *Queries) RequestPSPImportApply(ctx context.Context, arg RequestPSPImpor
 		&i.HistorySince,
 		&i.HistoryThrough,
 		&i.AppliedAt,
-		&i.ApplyRequestedBy,
 		&i.Error,
 		&i.ErrorCode,
 		&i.CreatedAt,
@@ -1360,7 +1354,7 @@ const requestPSPImportRelink = `-- name: RequestPSPImportRelink :one
 UPDATE billing.imports SET status = 'pulling', error = NULL, error_code = NULL, updated_at = now()
 WHERE merchant_id = $1::uuid AND id = $2::uuid AND kind = 'roster'
   AND status IN ('pulled', 'applied')
-RETURNING merchant_id, id, kind, psp_id, rail, status, as_of, imported, updated, skipped, blocked, rules, history_since, history_through, applied_at, apply_requested_by, error, error_code, created_at, updated_at
+RETURNING merchant_id, id, kind, psp_id, rail, status, as_of, imported, updated, skipped, blocked, rules, history_since, history_through, applied_at, error, error_code, created_at, updated_at
 `
 
 type RequestPSPImportRelinkParams struct {
@@ -1387,7 +1381,6 @@ func (q *Queries) RequestPSPImportRelink(ctx context.Context, arg RequestPSPImpo
 		&i.HistorySince,
 		&i.HistoryThrough,
 		&i.AppliedAt,
-		&i.ApplyRequestedBy,
 		&i.Error,
 		&i.ErrorCode,
 		&i.CreatedAt,
@@ -1659,7 +1652,7 @@ func (q *Queries) SetPSPImportRoster(ctx context.Context, arg SetPSPImportRoster
 const updatePSPImportRules = `-- name: UpdatePSPImportRules :one
 UPDATE billing.imports SET rules = $1::jsonb, updated_at = now()
 WHERE merchant_id = $2::uuid AND id = $3::uuid AND kind = 'roster'
-RETURNING merchant_id, id, kind, psp_id, rail, status, as_of, imported, updated, skipped, blocked, rules, history_since, history_through, applied_at, apply_requested_by, error, error_code, created_at, updated_at
+RETURNING merchant_id, id, kind, psp_id, rail, status, as_of, imported, updated, skipped, blocked, rules, history_since, history_through, applied_at, error, error_code, created_at, updated_at
 `
 
 type UpdatePSPImportRulesParams struct {
@@ -1687,7 +1680,6 @@ func (q *Queries) UpdatePSPImportRules(ctx context.Context, arg UpdatePSPImportR
 		&i.HistorySince,
 		&i.HistoryThrough,
 		&i.AppliedAt,
-		&i.ApplyRequestedBy,
 		&i.Error,
 		&i.ErrorCode,
 		&i.CreatedAt,

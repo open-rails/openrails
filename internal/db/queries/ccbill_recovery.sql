@@ -73,13 +73,25 @@ SELECT EXISTS (
 -- name: GetPSPHistoryMark :one
 -- One of the PSP's history marks: history (read back to) or history_rows
 -- (the earliest window answered with a row).
-SELECT watermark_at FROM billing.psp_refresh_watermarks
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid AND event_domain = sqlc.arg(event_domain)::text
-  AND event_domain IN ('history', 'history_rows');
+SELECT (CASE sqlc.arg(event_domain)::text
+            WHEN 'history' THEN history_watermark_at
+            WHEN 'history_rows' THEN history_rows_watermark_at
+        END)::timestamptz AS watermark_at
+FROM billing.psp_sync_state
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND psp_id = sqlc.arg(psp_id)::uuid
+  AND ((sqlc.arg(event_domain)::text = 'history' AND history_watermark_at IS NOT NULL)
+       OR (sqlc.arg(event_domain)::text = 'history_rows' AND history_rows_watermark_at IS NOT NULL));
 
 -- name: UpsertPSPHistoryMark :exec
-INSERT INTO billing.psp_refresh_watermarks (merchant_id, psp_id, event_domain, watermark_at)
-SELECT sqlc.arg(merchant_id)::uuid, sqlc.arg(psp_id)::uuid, sqlc.arg(event_domain)::text, sqlc.arg(watermark_at)::timestamptz
+INSERT INTO billing.psp_sync_state (merchant_id, psp_id, history_watermark_at, history_rows_watermark_at)
+SELECT sqlc.arg(merchant_id)::uuid,
+       sqlc.arg(psp_id)::uuid,
+       CASE WHEN sqlc.arg(event_domain)::text = 'history' THEN sqlc.arg(watermark_at)::timestamptz END,
+       CASE WHEN sqlc.arg(event_domain)::text = 'history_rows' THEN sqlc.arg(watermark_at)::timestamptz END
 WHERE sqlc.arg(event_domain)::text IN ('history', 'history_rows')
-ON CONFLICT (merchant_id, psp_id, event_domain)
-DO UPDATE SET watermark_at = EXCLUDED.watermark_at, updated_at = now();
+ON CONFLICT (merchant_id, psp_id, card_vault_id)
+DO UPDATE SET
+    history_watermark_at = COALESCE(EXCLUDED.history_watermark_at, billing.psp_sync_state.history_watermark_at),
+    history_rows_watermark_at = COALESCE(EXCLUDED.history_rows_watermark_at, billing.psp_sync_state.history_rows_watermark_at),
+    updated_at = now();

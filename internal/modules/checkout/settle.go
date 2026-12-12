@@ -186,7 +186,7 @@ func (s *Service) complete(ctx context.Context, d *db.DB, row gen.BillingCheckou
 				if _, err := q.ExpireOwnedCheckoutSession(ctx, gen.ExpireOwnedCheckoutSessionParams{MerchantID: row.MerchantID, ID: row.ID, Now: now}); err != nil {
 					return "", err
 				}
-				if err := discounts.ReleaseForCheckout(ctx, q, row.MerchantID, row.ID, discounts.ReleasePaymentAbandoned, now); err != nil {
+				if err := discounts.ReleaseForCheckout(ctx, q, row.MerchantID, row.ID, now); err != nil {
 					return "", err
 				}
 				var chargePSPID *uuid.UUID

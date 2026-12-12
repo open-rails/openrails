@@ -1042,7 +1042,7 @@ const rosterWalkSlack = time.Hour
 
 // walkRoster walks the PSP's roster, when its reader reads one and the PSP
 // is not archived (it takes no new subscriptions; its own drain through
-// their reads), and marks the walk (psp_refresh_watermarks, roster). A gap
+// their reads), and marks the walk (psp_sync_state.roster_watermark_at). A gap
 // the walk cannot land is converged as a webhook naming it would be:
 // converge keeps it as an orphan of its cause (an unmapped plan, a provider
 // customer linked to no customer), and the cause's fix places it. Absence from the roster ends nothing; a roster not read is not

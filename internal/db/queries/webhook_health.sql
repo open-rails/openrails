@@ -41,14 +41,14 @@ ON CONFLICT (merchant_id, psp_id, card_vault_id) DO UPDATE SET
 -- name: GetPSPRefreshWatermark :one
 -- Exact account event coverage. A sibling account's refresh or a recent
 -- health stamp while catching up historical windows cannot retire this job.
-SELECT watermark_at
-FROM billing.psp_refresh_watermarks
+SELECT events_watermark_at::timestamptz AS watermark_at
+FROM billing.psp_sync_state
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND psp_id = sqlc.arg(psp_id)::uuid
-  AND event_domain = 'events';
+  AND events_watermark_at IS NOT NULL;
 
 -- name: UpsertPSPRefreshWatermark :exec
-INSERT INTO billing.psp_refresh_watermarks (merchant_id, psp_id, event_domain, watermark_at)
-VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(psp_id)::uuid, 'events', sqlc.arg(watermark_at)::timestamptz)
-ON CONFLICT (merchant_id, psp_id, event_domain)
-DO UPDATE SET watermark_at = EXCLUDED.watermark_at, updated_at = now();
+INSERT INTO billing.psp_sync_state (merchant_id, psp_id, events_watermark_at)
+VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(psp_id)::uuid, sqlc.arg(watermark_at)::timestamptz)
+ON CONFLICT (merchant_id, psp_id, card_vault_id)
+DO UPDATE SET events_watermark_at = EXCLUDED.events_watermark_at, updated_at = now();

@@ -639,8 +639,7 @@ func (s *Service) DeleteDraft(ctx context.Context, id uuid.UUID) error {
 		if row.Origin != string(billing.InvoiceOriginMerchant) || row.Status != string(billing.InvoiceDraft) {
 			return ErrActionNotAllowed
 		}
-		now := s.now()
-		if err := discounts.ReleaseForInvoice(ctx, q, mid.UUID(), id, discounts.ReleaseInvoiceVoided, now); err != nil {
+		if err := discounts.ReleaseForInvoice(ctx, q, mid.UUID(), id); err != nil {
 			return err
 		}
 		n, err := q.DeleteDraftInvoice(ctx, gen.DeleteDraftInvoiceParams{MerchantID: mid.UUID(), ID: id})
@@ -1263,7 +1262,7 @@ func (s *Service) VoidMerchantInvoice(ctx context.Context, id uuid.UUID) (*Invoi
 				return err
 			}
 		}
-		if err := discounts.ReleaseForInvoice(ctx, q, invoice.MerchantID, invoice.ID, discounts.ReleaseInvoiceVoided, now); err != nil {
+		if err := discounts.ReleaseForInvoice(ctx, q, invoice.MerchantID, invoice.ID); err != nil {
 			return err
 		}
 		if invoice.AwaitsCustomer() {

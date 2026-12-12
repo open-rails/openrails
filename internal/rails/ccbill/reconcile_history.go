@@ -50,21 +50,20 @@ func (s dbHistoryStore) refreshWatermark(ctx context.Context) (time.Time, bool, 
 }
 
 func (s dbHistoryStore) needsActiveMembers(ctx context.Context) (bool, error) {
-	var rosterWatermark, rosterUpdated time.Time
-	hasRoster := false
+	var rosterWatermark *time.Time
+	var rosterUpdated time.Time
+	var staleSince *time.Time
 	err := s.database.Qx(ctx).QueryRow(ctx,
-		`SELECT watermark_at, updated_at
-		 FROM billing.psp_refresh_watermarks
-		 WHERE merchant_id = $1::uuid AND psp_id = $2::uuid AND event_domain = 'roster'`,
+		`SELECT roster_watermark_at, updated_at, stale_since
+		 FROM billing.psp_sync_state
+		 WHERE merchant_id = $1::uuid AND psp_id = $2::uuid`,
 		s.merchantID, s.psp,
-	).Scan(&rosterWatermark, &rosterUpdated)
-	if err == nil {
-		hasRoster = true
-	} else if !errors.Is(err, pgx.ErrNoRows) {
+	).Scan(&rosterWatermark, &rosterUpdated, &staleSince)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return false, err
 	}
 
-	if !hasRoster {
+	if rosterWatermark == nil {
 		var needed bool
 		err := s.database.Qx(ctx).QueryRow(ctx,
 			`SELECT EXISTS (
@@ -92,18 +91,7 @@ func (s dbHistoryStore) needsActiveMembers(ctx context.Context) (bool, error) {
 		return needed, err
 	}
 
-	var staleSince *time.Time
-	err = s.database.Qx(ctx).QueryRow(ctx,
-		`SELECT stale_since
-		 FROM billing.psp_sync_state
-		 WHERE merchant_id = $1::uuid AND psp_id = $2::uuid`,
-		s.merchantID, s.psp,
-	).Scan(&staleSince)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return false, err
-	}
-
-	if staleSince != nil && staleSince.After(rosterWatermark) {
+	if staleSince != nil && staleSince.After(*rosterWatermark) {
 		var needed bool
 		err := s.database.Qx(ctx).QueryRow(ctx,
 			`SELECT EXISTS (

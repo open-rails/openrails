@@ -147,8 +147,11 @@ func (q *Queries) ExpeditePSPReads(ctx context.Context, arg ExpeditePSPReadsPara
 }
 
 const getPSPRosterMark = `-- name: GetPSPRosterMark :one
-SELECT watermark_at FROM billing.psp_refresh_watermarks
-WHERE merchant_id = $1::uuid AND psp_id = $2::uuid AND event_domain = 'roster'
+SELECT roster_watermark_at::timestamptz AS watermark_at
+FROM billing.psp_sync_state
+WHERE merchant_id = $1::uuid
+  AND psp_id = $2::uuid
+  AND roster_watermark_at IS NOT NULL
 `
 
 type GetPSPRosterMarkParams struct {
@@ -662,10 +665,10 @@ func (q *Queries) SettlePSPReads(ctx context.Context, arg SettlePSPReadsParams) 
 }
 
 const upsertPSPRosterMark = `-- name: UpsertPSPRosterMark :exec
-INSERT INTO billing.psp_refresh_watermarks (merchant_id, psp_id, event_domain, watermark_at)
-VALUES ($1::uuid, $2::uuid, 'roster', $3::timestamptz)
-ON CONFLICT (merchant_id, psp_id, event_domain)
-DO UPDATE SET watermark_at = EXCLUDED.watermark_at, updated_at = now()
+INSERT INTO billing.psp_sync_state (merchant_id, psp_id, roster_watermark_at)
+VALUES ($1::uuid, $2::uuid, $3::timestamptz)
+ON CONFLICT (merchant_id, psp_id, card_vault_id)
+DO UPDATE SET roster_watermark_at = EXCLUDED.roster_watermark_at, updated_at = now()
 `
 
 type UpsertPSPRosterMarkParams struct {

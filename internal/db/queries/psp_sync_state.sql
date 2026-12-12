@@ -5,7 +5,7 @@
 SELECT p.id AS psp_id, p.key, p.rail, p.live, p.superseded_at,
        f.read_at, f.failing_since, f.failed_at, f.failure, f.stale_since, f.notified_at, f.caught_up_at, f.catch_up,
        f.last_webhook_at, f.last_pull_at,
-       h.watermark_at AS history_known_from,
+       f.history_watermark_at AS history_known_from,
        (live_s.hit IS NOT NULL)::boolean AS live_subscriptions,
        EXISTS (SELECT 1 FROM billing.incidents r
                 WHERE r.merchant_id = p.merchant_id AND r.type = 'psp.webhooks' AND r.psp_id = p.id
@@ -13,7 +13,6 @@ SELECT p.id AS psp_id, p.key, p.rail, p.live, p.superseded_at,
        (any_s.hit IS NOT NULL OR any_y.hit IS NOT NULL)::boolean AS has_data
 FROM billing.psps p
 LEFT JOIN billing.psp_sync_state f ON f.merchant_id = p.merchant_id AND f.psp_id = p.id
-LEFT JOIN billing.psp_refresh_watermarks h ON h.merchant_id = p.merchant_id AND h.psp_id = p.id AND h.event_domain = 'history'
 LEFT JOIN LATERAL (
     SELECT 1 AS hit
     FROM billing.subscriptions s

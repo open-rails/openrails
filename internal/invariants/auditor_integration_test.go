@@ -432,12 +432,12 @@ func TestAuditorAllEightInvariants(t *testing.T) {
 		subID := uuid.New()
 
 		// Watermark moved past 24h ago on live PSP, priced active subscription, 0 payments -> violation.
-		f.exec(`INSERT INTO `+f.schema+`.psp_refresh_watermarks (merchant_id, psp_id, event_domain, watermark_at)
-			VALUES ($1, $2, 'history_rows', $3)`,
+		f.exec(`INSERT INTO `+f.schema+`.psp_sync_state (merchant_id, psp_id, history_rows_watermark_at)
+			VALUES ($1, $2, $3)`,
 			f.mid, f.pspLive, f.now.Add(-48*time.Hour))
 		// Same setup on test PSP must NOT violate.
-		f.exec(`INSERT INTO `+f.schema+`.psp_refresh_watermarks (merchant_id, psp_id, event_domain, watermark_at)
-			VALUES ($1, $2, 'history_rows', $3)`,
+		f.exec(`INSERT INTO `+f.schema+`.psp_sync_state (merchant_id, psp_id, history_rows_watermark_at)
+			VALUES ($1, $2, $3)`,
 			f.mid, f.pspTest, f.now.Add(-48*time.Hour))
 		f.exec(`INSERT INTO `+f.schema+`.subscriptions (id, merchant_id, customer_id, product_id, price_id, psp_id, rail, status, collection_policy, card_subscription, started_at, current_period_starts_at, current_period_ends_at)
 			VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'active', 'nmi_schedule', true, $7, $7, $8)`,
@@ -661,14 +661,20 @@ func TestMigration0013RepairPrePass6AccessAndDeclineReasons(t *testing.T) {
 		VALUES ($1, $2, $3, $4, 'subscription', $5, $6, $7, $7)`,
 		paPostStart, mid, custID, prodID, subPostStart.String(), endedAt.Add(time.Hour), now.Add(10*24*time.Hour))
 
-	// Confirm CheckEndedSubLiveAccess reports 2 violations BEFORE migration 0013.
-	beforeResults, err := NewAuditor(database).AuditMerchant(ctx, mid, now)
-	require.NoError(t, err)
-	for _, r := range beforeResults {
-		if r.Name == CheckEndedSubLiveAccess {
-			require.Equal(t, int64(2), r.ViolationCount)
-		}
-	}
+	// Confirm CheckEndedSubLiveAccess reports 2 violations BEFORE migration 0013
+	// (run directly rather than the full post-0015 auditor against a pre-0013 schema).
+	var preViolations int64
+	require.NoError(t, database.Pool().QueryRow(ctx, `
+		SELECT count(*)
+		FROM `+schema+`.product_access pa
+		JOIN `+schema+`.subscriptions s ON s.merchant_id = pa.merchant_id AND s.id::text = pa.source_id
+		WHERE pa.merchant_id = $1
+		  AND pa.source_type = 'subscription'
+		  AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
+		  AND s.status = 'ended' AND s.deleted_at IS NULL
+		  AND (pa.ends_at IS NULL OR pa.ends_at > $2)
+	`, mid, now).Scan(&preViolations))
+	require.Equal(t, int64(2), preViolations)
 
 	// 2. Corrupted 1-day CCBill active subscription with a paid renewal invoice extending past it.
 	subCCBill := uuid.New()

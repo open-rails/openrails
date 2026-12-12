@@ -114,8 +114,6 @@ func TestPaymentMethodSyncStatusHydrationAndVerification(t *testing.T) {
 		gotImported, err := q.GetPaymentMethodByID(ctx, gen.GetPaymentMethodByIDParams{MerchantID: mid.UUID(), ID: pmImported})
 		require.NoError(t, err)
 		require.Equal(t, string(models.SyncStatusVerified), gotImported.SyncStatus)
-		require.NotNil(t, gotImported.SyncCheckedAt)
-		require.True(t, gotImported.SyncCheckedAt.Equal(checkAt))
 		require.Equal(t, "visa", models.DerefStr(gotImported.CardBrand))
 		require.Equal(t, "4242", models.DerefStr(gotImported.CardLast4))
 		require.NotNil(t, gotImported.CardExpMonth)
@@ -127,8 +125,6 @@ func TestPaymentMethodSyncStatusHydrationAndVerification(t *testing.T) {
 		gotDirty, err := q.GetPaymentMethodByID(ctx, gen.GetPaymentMethodByIDParams{MerchantID: mid.UUID(), ID: pmDirty})
 		require.NoError(t, err)
 		require.Equal(t, string(models.SyncStatusVerified), gotDirty.SyncStatus)
-		require.NotNil(t, gotDirty.SyncCheckedAt)
-		require.True(t, gotDirty.SyncCheckedAt.Equal(checkAt))
 		require.Equal(t, "mastercard", models.DerefStr(gotDirty.CardBrand))
 		require.Equal(t, "8888", models.DerefStr(gotDirty.CardLast4))
 		require.NotNil(t, gotDirty.CardExpMonth)
@@ -140,8 +136,6 @@ func TestPaymentMethodSyncStatusHydrationAndVerification(t *testing.T) {
 		gotMissing, err := q.GetPaymentMethodByID(ctx, gen.GetPaymentMethodByIDParams{MerchantID: mid.UUID(), ID: pmMissing})
 		require.NoError(t, err)
 		require.Equal(t, string(models.SyncStatusUnconfirmed), gotMissing.SyncStatus)
-		require.NotNil(t, gotMissing.SyncCheckedAt)
-		require.True(t, gotMissing.SyncCheckedAt.Equal(checkAt))
 
 		// Only the unconfirmed method remains in the dirty-record index.
 		dirtyAfter, err := payments.ListUnverifiedPaymentMethods(ctx, q, mid.UUID(), pspID, 10)

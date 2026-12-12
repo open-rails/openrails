@@ -57,7 +57,6 @@ func newMockSpreedlyAdapter() *mockSpreedlyAdapter {
 			FrameSrc:   []string{"https://core.spreedly.com"},
 			ConnectSrc: []string{"https://core.spreedly.com"},
 		},
-		CardChangeSource: "spreedly_updater",
 	}
 	return &mockSpreedlyAdapter{
 		StaticAdapter:   custodians.NewStaticAdapter(desc),

@@ -60,7 +60,7 @@ func TestPaymentMethodSyncStatus(t *testing.T) {
 		fleet := quietFleet(t, c.a.world)
 		wakeJobs(t, fleet, "openrails.psp_reads")
 		eventually(t, func() bool {
-			return c.count(t, "payment_methods", "id = $2 AND sync_status = 'verified' AND sync_checked_at IS NOT NULL", pmID.UUID()) == 1
+			return c.count(t, "payment_methods", "id = $2 AND sync_status = 'verified'", pmID.UUID()) == 1
 		}, 3*time.Minute, 100*time.Millisecond, "provider read verifies the imported payment method")
 
 		verified, err := invoke[*billing.ListPage[billing.PaymentMethod]](t.Context(), c.a.alpha, "ListPaymentMethods", customer, billing.PaymentMethodListParams{})

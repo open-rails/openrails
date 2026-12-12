@@ -342,7 +342,7 @@ func SnoozeIncident(root RootCan) func(r *httprequest.Request) {
 		}
 		ctx := r.Request.Context()
 		q := r.State.DB.Gen(ctx)
-		if _, err := q.SnoozeIncidents(ctx, gen.SnoozeIncidentsParams{Until: req.Until, Actor: resolveActorIdentity(r), Ids: []uuid.UUID{row.ID}, MerchantID: scopeOf(mid)}); err != nil {
+		if _, err := q.SnoozeIncidents(ctx, gen.SnoozeIncidentsParams{Until: req.Until, Ids: []uuid.UUID{row.ID}, MerchantID: scopeOf(mid)}); err != nil {
 			r.InternalError("snooze incident failed", err)
 			return
 		}

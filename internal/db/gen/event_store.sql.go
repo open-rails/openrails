@@ -7,7 +7,6 @@ package gen
 
 import (
 	"context"
-	"time"
 
 	"github.com/google/uuid"
 )
@@ -15,7 +14,7 @@ import (
 const attachEventStore = `-- name: AttachEventStore :one
 
 WITH recorded AS (
-    UPDATE billing.book_identity SET event_store_id = $1::uuid, event_store_attached_at = now()
+    UPDATE billing.book_identity SET event_store_id = $1::uuid
     WHERE singleton AND event_store_id IS NULL
     RETURNING event_store_id
 )
@@ -109,16 +108,11 @@ func (q *Queries) LockEventStore(ctx context.Context) (uuid.UUID, error) {
 }
 
 const reattachEventStore = `-- name: ReattachEventStore :exec
-UPDATE billing.book_identity SET event_store_id = $1::uuid, event_store_attached_at = $2::timestamptz WHERE singleton
+UPDATE billing.book_identity SET event_store_id = $1::uuid WHERE singleton
 `
 
-type ReattachEventStoreParams struct {
-	StoreID uuid.UUID
-	Now     time.Time
-}
-
 // An operator attaches another store: its identity replaces the recorded one.
-func (q *Queries) ReattachEventStore(ctx context.Context, arg ReattachEventStoreParams) error {
-	_, err := q.db.Exec(ctx, reattachEventStore, arg.StoreID, arg.Now)
+func (q *Queries) ReattachEventStore(ctx context.Context, storeID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, reattachEventStore, storeID)
 	return err
 }

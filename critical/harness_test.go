@@ -496,7 +496,7 @@ func assertWorldInvariants(t *testing.T, w *world) {
 	paymentsTable := pgx.Identifier{w.schema, "payments"}.Sanitize()
 	invoicesTable := pgx.Identifier{w.schema, "invoices"}.Sanitize()
 	attemptsTable := pgx.Identifier{w.schema, "payment_attempts"}.Sanitize()
-	watermarksTable := pgx.Identifier{w.schema, "psp_refresh_watermarks"}.Sanitize()
+	syncStateTable := pgx.Identifier{w.schema, "psp_sync_state"}.Sanitize()
 	runsTable := pgx.Identifier{w.schema, "maintenance_runs"}.Sanitize()
 	attemptCutoff := maxNow.Add(-retention.PaymentAttempts)
 	attRows, err := w.pool.Query(ctx, `
@@ -529,10 +529,10 @@ func assertWorldInvariants(t *testing.T, w *world) {
 				  AND sa.subscription_id = p.subscription_id
 			)
 			OR EXISTS (
-				SELECT 1 FROM `+watermarksTable+` wm
-				WHERE wm.merchant_id = p.merchant_id
-				  AND wm.psp_id = p.psp_id
-				  AND wm.event_domain = 'history_cursor'
+				SELECT 1 FROM `+syncStateTable+` ss
+				WHERE ss.merchant_id = p.merchant_id
+				  AND ss.psp_id = p.psp_id
+				  AND ss.history_watermark_at IS NOT NULL
 			)
 		  )
 		  AND NOT EXISTS (

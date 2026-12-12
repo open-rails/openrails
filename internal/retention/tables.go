@@ -109,10 +109,9 @@ var Tables = map[string]Table{
 	"subscription_items":           {Class: State},
 	"stored_card_checks":           {Class: State},
 	"product_access":               {Class: State},
-	"psp_refresh_watermarks":       {Class: State},
 	"psp_sync_state":               {Class: State},
 	"psp_reads":                    {Class: State},
-	"provider_schedules":           {Class: State},
+	"provider_schedules":           {Rows, "canceled or absent tombstones older than 90 days whose local subscription is ended (or absent) are pruned; active, past_due, paused, and recent tombstones are kept."},
 	// Derived MRR projections, rollups, watermarks, and recompute queue
 	// materialized from permanent mrr_log; rebuilt in place on recompute or
 	// backfill and removed on merchant purge. Kept as State (no Retention:

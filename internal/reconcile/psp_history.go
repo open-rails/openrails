@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/logx"
@@ -69,7 +70,7 @@ func (v *Verifier) ReadHistory(ctx context.Context, mid billing.MerchantID, psp 
 		beforeRoster, rosterErr := v.DB.Gen(ctx).GetPSPRosterMark(ctx, gen.GetPSPRosterMarkParams{MerchantID: mid.UUID(), PspID: psp})
 		hadBeforeRoster := rosterErr == nil
 		var err error
-		wait, err = hp.StepHistory(ctx, HistoryStepRequest{
+		wait, err = hp.StepHistory(hostevents.WithSuppressed(ctx), HistoryStepRequest{
 			Armed:      armed,
 			DB:         v.DB,
 			Lifecycle:  v.lifecycle(),
@@ -825,7 +826,7 @@ func ccbillSchedulePeriodStart(sub *models.Subscription, cycle billingCycle, app
 	return now.UTC()
 }
 
-// History marks (psp_refresh_watermarks event domains) and bounds shared by
+// History marks (psp_sync_state watermark domains) and bounds shared by
 // rail history readers.
 const (
 	HistoryCursor = "history"

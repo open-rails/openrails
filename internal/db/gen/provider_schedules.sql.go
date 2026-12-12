@@ -56,7 +56,7 @@ func (q *Queries) CountLiveProviderSchedulesByPSP(ctx context.Context, arg Count
 }
 
 const getProviderSchedule = `-- name: GetProviderSchedule :one
-SELECT merchant_id, psp_id, rail, rail_subscription_id, rail_subscription_key, status, raw_status, remote_customer_ref, remote_plan_id, remote_item_count, amount, raw_amount, currency, interval_days, interval_months, period_starts_at, next_billing_at, last_billed_at, started_at, canceled_at, raw_payload, observed_at, observation_source, last_roster_seen_at, created_at, updated_at, end_reason
+SELECT merchant_id, psp_id, rail, rail_subscription_id, rail_subscription_key, status, raw_status, remote_customer_ref, remote_plan_id, remote_item_count, amount, raw_amount, currency, interval_days, interval_months, period_starts_at, next_billing_at, last_billed_at, started_at, canceled_at, observed_at, observation_source, last_roster_seen_at, created_at, updated_at, end_reason
 FROM billing.provider_schedules
 WHERE merchant_id = $1::uuid
   AND psp_id = $2::uuid
@@ -99,7 +99,6 @@ func (q *Queries) GetProviderSchedule(ctx context.Context, arg GetProviderSchedu
 		&i.LastBilledAt,
 		&i.StartedAt,
 		&i.CanceledAt,
-		&i.RawPayload,
 		&i.ObservedAt,
 		&i.ObservationSource,
 		&i.LastRosterSeenAt,
@@ -108,69 +107,6 @@ func (q *Queries) GetProviderSchedule(ctx context.Context, arg GetProviderSchedu
 		&i.EndReason,
 	)
 	return i, err
-}
-
-const listProviderSchedulesByPSP = `-- name: ListProviderSchedulesByPSP :many
-SELECT merchant_id, psp_id, rail, rail_subscription_id, rail_subscription_key, status, raw_status, remote_customer_ref, remote_plan_id, remote_item_count, amount, raw_amount, currency, interval_days, interval_months, period_starts_at, next_billing_at, last_billed_at, started_at, canceled_at, raw_payload, observed_at, observation_source, last_roster_seen_at, created_at, updated_at, end_reason
-FROM billing.provider_schedules
-WHERE merchant_id = $1::uuid
-  AND psp_id = $2::uuid
-  AND ($3::text IS NULL OR status = $3::text)
-ORDER BY rail_subscription_key
-`
-
-type ListProviderSchedulesByPSPParams struct {
-	MerchantID uuid.UUID
-	PspID      uuid.UUID
-	Status     *string
-}
-
-func (q *Queries) ListProviderSchedulesByPSP(ctx context.Context, arg ListProviderSchedulesByPSPParams) ([]BillingProviderSchedule, error) {
-	rows, err := q.db.Query(ctx, listProviderSchedulesByPSP, arg.MerchantID, arg.PspID, arg.Status)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingProviderSchedule
-	for rows.Next() {
-		var i BillingProviderSchedule
-		if err := rows.Scan(
-			&i.MerchantID,
-			&i.PspID,
-			&i.Rail,
-			&i.RailSubscriptionID,
-			&i.RailSubscriptionKey,
-			&i.Status,
-			&i.RawStatus,
-			&i.RemoteCustomerRef,
-			&i.RemotePlanID,
-			&i.RemoteItemCount,
-			&i.Amount,
-			&i.RawAmount,
-			&i.Currency,
-			&i.IntervalDays,
-			&i.IntervalMonths,
-			&i.PeriodStartsAt,
-			&i.NextBillingAt,
-			&i.LastBilledAt,
-			&i.StartedAt,
-			&i.CanceledAt,
-			&i.RawPayload,
-			&i.ObservedAt,
-			&i.ObservationSource,
-			&i.LastRosterSeenAt,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.EndReason,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const listSubscriptionProviderSyncState = `-- name: ListSubscriptionProviderSyncState :many
@@ -433,7 +369,6 @@ INSERT INTO billing.provider_schedules (
     started_at,
     canceled_at,
     end_reason,
-    raw_payload,
     observed_at,
     observation_source,
     last_roster_seen_at
@@ -458,10 +393,9 @@ INSERT INTO billing.provider_schedules (
     $18::timestamptz,
     $19::timestamptz,
     $20::text,
-    $21::jsonb,
-    $22::timestamptz,
-    $23::text,
-    $24::timestamptz
+    $21::timestamptz,
+    $22::text,
+    $23::timestamptz
 )
 ON CONFLICT (merchant_id, psp_id, rail_subscription_key)
 DO UPDATE SET
@@ -503,7 +437,6 @@ DO UPDATE SET
         WHEN EXCLUDED.status IN ('active', 'past_due', 'paused') THEN NULL
         ELSE COALESCE(EXCLUDED.end_reason, billing.provider_schedules.end_reason)
     END,
-    raw_payload = COALESCE(EXCLUDED.raw_payload, billing.provider_schedules.raw_payload),
     observed_at = EXCLUDED.observed_at,
     observation_source = EXCLUDED.observation_source,
     last_roster_seen_at = COALESCE(EXCLUDED.last_roster_seen_at, billing.provider_schedules.last_roster_seen_at),
@@ -532,7 +465,6 @@ type UpsertProviderScheduleParams struct {
 	StartedAt          *time.Time
 	CanceledAt         *time.Time
 	EndReason          *string
-	RawPayload         []byte
 	ObservedAt         time.Time
 	ObservationSource  string
 	LastRosterSeenAt   *time.Time
@@ -564,7 +496,6 @@ func (q *Queries) UpsertProviderSchedule(ctx context.Context, arg UpsertProvider
 		arg.StartedAt,
 		arg.CanceledAt,
 		arg.EndReason,
-		arg.RawPayload,
 		arg.ObservedAt,
 		arg.ObservationSource,
 		arg.LastRosterSeenAt,

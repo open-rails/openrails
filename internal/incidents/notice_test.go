@@ -105,12 +105,11 @@ func (r *settleRows) Scan(dest ...any) error {
 	*dest[19].(**time.Time) = f.AcknowledgedAt
 	*dest[20].(**string) = f.AcknowledgedBy
 	*dest[21].(**time.Time) = f.SnoozedUntil
-	*dest[22].(**string) = f.SnoozedBy
-	*dest[23].(**uuid.UUID) = f.LastSeenRun
-	*dest[24].(**uuid.UUID) = f.ImportID
-	*dest[25].(*time.Time) = f.CreatedAt
-	*dest[26].(*time.Time) = f.UpdatedAt
-	*dest[27].(*string) = r.row.PreviousState
+	*dest[22].(**uuid.UUID) = f.LastSeenRun
+	*dest[23].(**uuid.UUID) = f.ImportID
+	*dest[24].(*time.Time) = f.CreatedAt
+	*dest[25].(*time.Time) = f.UpdatedAt
+	*dest[26].(*string) = r.row.PreviousState
 	return nil
 }
 

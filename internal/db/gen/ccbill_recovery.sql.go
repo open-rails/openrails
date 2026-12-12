@@ -58,21 +58,27 @@ func (q *Queries) CCBillHistoryWaitsForStart(ctx context.Context, arg CCBillHist
 }
 
 const getPSPHistoryMark = `-- name: GetPSPHistoryMark :one
-SELECT watermark_at FROM billing.psp_refresh_watermarks
-WHERE merchant_id = $1::uuid AND psp_id = $2::uuid AND event_domain = $3::text
-  AND event_domain IN ('history', 'history_rows')
+SELECT (CASE $1::text
+            WHEN 'history' THEN history_watermark_at
+            WHEN 'history_rows' THEN history_rows_watermark_at
+        END)::timestamptz AS watermark_at
+FROM billing.psp_sync_state
+WHERE merchant_id = $2::uuid
+  AND psp_id = $3::uuid
+  AND (($1::text = 'history' AND history_watermark_at IS NOT NULL)
+       OR ($1::text = 'history_rows' AND history_rows_watermark_at IS NOT NULL))
 `
 
 type GetPSPHistoryMarkParams struct {
+	EventDomain string
 	MerchantID  uuid.UUID
 	PspID       uuid.UUID
-	EventDomain string
 }
 
 // One of the PSP's history marks: history (read back to) or history_rows
 // (the earliest window answered with a row).
 func (q *Queries) GetPSPHistoryMark(ctx context.Context, arg GetPSPHistoryMarkParams) (time.Time, error) {
-	row := q.db.QueryRow(ctx, getPSPHistoryMark, arg.MerchantID, arg.PspID, arg.EventDomain)
+	row := q.db.QueryRow(ctx, getPSPHistoryMark, arg.EventDomain, arg.MerchantID, arg.PspID)
 	var watermark_at time.Time
 	err := row.Scan(&watermark_at)
 	return watermark_at, err
@@ -381,11 +387,17 @@ func (q *Queries) RecoverCCBillEndReason(ctx context.Context, arg RecoverCCBillE
 }
 
 const upsertPSPHistoryMark = `-- name: UpsertPSPHistoryMark :exec
-INSERT INTO billing.psp_refresh_watermarks (merchant_id, psp_id, event_domain, watermark_at)
-SELECT $1::uuid, $2::uuid, $3::text, $4::timestamptz
+INSERT INTO billing.psp_sync_state (merchant_id, psp_id, history_watermark_at, history_rows_watermark_at)
+SELECT $1::uuid,
+       $2::uuid,
+       CASE WHEN $3::text = 'history' THEN $4::timestamptz END,
+       CASE WHEN $3::text = 'history_rows' THEN $4::timestamptz END
 WHERE $3::text IN ('history', 'history_rows')
-ON CONFLICT (merchant_id, psp_id, event_domain)
-DO UPDATE SET watermark_at = EXCLUDED.watermark_at, updated_at = now()
+ON CONFLICT (merchant_id, psp_id, card_vault_id)
+DO UPDATE SET
+    history_watermark_at = COALESCE(EXCLUDED.history_watermark_at, billing.psp_sync_state.history_watermark_at),
+    history_rows_watermark_at = COALESCE(EXCLUDED.history_rows_watermark_at, billing.psp_sync_state.history_rows_watermark_at),
+    updated_at = now()
 `
 
 type UpsertPSPHistoryMarkParams struct {

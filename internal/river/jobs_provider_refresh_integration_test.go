@@ -66,7 +66,7 @@ func TestAdvanceObservationWatermarkRespectsPaginationTruncation(t *testing.T) {
 		t.Helper()
 		var wm time.Time
 		err := database.DataPool().QueryRow(ctx,
-			`SELECT watermark_at FROM billing.psp_refresh_watermarks WHERE merchant_id = $1 AND psp_id = $2 AND event_domain = 'events'`,
+			`SELECT events_watermark_at FROM billing.psp_sync_state WHERE merchant_id = $1 AND psp_id = $2 AND events_watermark_at IS NOT NULL`,
 			mid, pspID).Scan(&wm)
 		if err == pgx.ErrNoRows {
 			return time.Time{}, false
@@ -91,7 +91,7 @@ func TestAdvanceObservationWatermarkRespectsPaginationTruncation(t *testing.T) {
 		require.Equal(t, 1, out.ProviderErrors)
 		require.Equal(t, 0, out.WatermarkErrors)
 		_, ok := readWatermark(solPSPID)
-		require.False(t, ok, "truncated Solana window must NOT advance psp_refresh_watermarks")
+		require.False(t, ok, "truncated Solana window must NOT advance psp_sync_state.events_watermark_at")
 	})
 
 	t.Run("complete Solana window advances watermark", func(t *testing.T) {
