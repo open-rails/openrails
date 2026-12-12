@@ -461,6 +461,24 @@ export const de: BillingUiMessageBundle = {
     loadErrorTitle: "Die sichere Zahlungsseite konnte nicht geladen werden.",
     loadErrorDescription: "Bitte versuche es in einem Moment erneut.",
   },
+  payPage: {
+    pageNotFound: "Nicht gefunden.",
+    loading: "Wird geladen…",
+    returning: "Du wirst zu {merchant} zurückgeleitet…",
+    returningToMerchant: "Du wirst zum Händler zurückgeleitet…",
+    processing: "Deine Zahlung wird verarbeitet.",
+    complete: "Zahlung abgeschlossen.",
+    linkNotFound: "Dieser Zahlungslink ist ungültig.",
+    linkExpired:
+      "Dieser Zahlungslink ist abgelaufen. Kehre zum Shop zurück, um neu zu beginnen.",
+    invoiceVoid: "Der Händler hat diese Rechnung storniert.",
+    unavailable:
+      "Bezahlen ist gerade nicht möglich. Versuche es gleich noch einmal.",
+    back: "Zurück",
+    verification: "Sicherheitsprüfung",
+    verificationPrompt:
+      "Bestätige, dass du kein Roboter bist, um fortzufahren.",
+  },
   checkout: {
     dialogDescription: "Schließe deine Zahlung ab",
     pay: "Bezahlen",

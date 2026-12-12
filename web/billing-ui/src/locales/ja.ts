@@ -451,6 +451,24 @@ export const ja: BillingUiMessageBundle = {
     loadErrorTitle: "安全な支払いページを読み込めませんでした。",
     loadErrorDescription: "しばらくしてからもう一度お試しください。",
   },
+  payPage: {
+    pageNotFound: "ページが見つかりません。",
+    loading: "読み込み中…",
+    returning: "{merchant}に戻ります…",
+    returningToMerchant: "ストアに戻ります…",
+    processing: "お支払いを処理しています。",
+    complete: "お支払いが完了しました。",
+    linkNotFound: "この支払いリンクは無効です。",
+    linkExpired:
+      "この支払いリンクは有効期限が切れています。ストアに戻ってもう一度やり直してください。",
+    invoiceVoid: "この請求書は販売者によって無効にされました。",
+    unavailable:
+      "現在お支払いいただけません。しばらくしてからもう一度お試しください。",
+    back: "戻る",
+    verification: "認証",
+    verificationPrompt:
+      "続行するには、ロボットではないことを確認してください。",
+  },
   checkout: {
     dialogDescription: "お支払いを完了してください",
     pay: "支払う",

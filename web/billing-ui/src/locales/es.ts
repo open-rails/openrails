@@ -454,6 +454,23 @@ export const es: BillingUiMessageBundle = {
     loadErrorTitle: "No se pudo cargar la página de pago segura.",
     loadErrorDescription: "Inténtalo de nuevo en un momento.",
   },
+  payPage: {
+    pageNotFound: "Página no encontrada.",
+    loading: "Cargando…",
+    returning: "Volviendo a {merchant}…",
+    returningToMerchant: "Volviendo a la tienda…",
+    processing: "Tu pago se está procesando.",
+    complete: "Pago completado.",
+    linkNotFound: "Este enlace de pago no es válido.",
+    linkExpired:
+      "Este enlace de pago ha caducado. Vuelve a la tienda para empezar de nuevo.",
+    invoiceVoid: "El comercio anuló esta factura.",
+    unavailable:
+      "El pago no está disponible en este momento. Inténtalo de nuevo en unos instantes.",
+    back: "Volver",
+    verification: "Verificación",
+    verificationPrompt: "Confirma que no eres un robot para continuar.",
+  },
   checkout: {
     dialogDescription: "Completa tu pago",
     pay: "Pagar",

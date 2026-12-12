@@ -230,6 +230,22 @@ export const en = {
     loadErrorTitle: "The secure payment page didn't load.",
     loadErrorDescription: "Please try again in a moment.",
   },
+  payPage: {
+    pageNotFound: "Not found.",
+    loading: "Loading…",
+    returning: "Returning you to {merchant}…",
+    returningToMerchant: "Returning you to the merchant…",
+    processing: "Your payment is processing.",
+    complete: "Payment complete.",
+    linkNotFound: "This payment link is not valid.",
+    linkExpired:
+      "This payment link has expired. Return to the store to start again.",
+    invoiceVoid: "The merchant voided this invoice.",
+    unavailable: "Payment is unavailable right now. Try again in a moment.",
+    back: "Back",
+    verification: "Verification",
+    verificationPrompt: "Confirm you are not a robot to continue.",
+  },
   checkout: {
     dialogDescription: "Complete your payment",
     pay: "Pay",

@@ -1,6 +1,7 @@
 // A pay the server answers 403 captcha_required (card testing) is resent once
 // with the token the customer earns in the deployment's captcha widget.
 import { useEffect, useRef, useSyncExternalStore } from "react"
+import { useMessages } from "@openrails/billing-ui"
 import type { CaptchaConfig } from "@openrails/billing-ui/client"
 
 import type { PaymentPageFetch } from "./api"
@@ -74,6 +75,7 @@ function load(src: string): Promise<void> {
 
 /** The challenge, while a pay waits for one. */
 export function CaptchaPrompt({ onFailure }: { onFailure?: () => void } = {}) {
+  const m = useMessages()
   const current = useSyncExternalStore(
     (l) => (listeners.add(l), () => listeners.delete(l)),
     () => pending
@@ -111,8 +113,8 @@ export function CaptchaPrompt({ onFailure }: { onFailure?: () => void } = {}) {
   }, [current])
   if (!current) return null
   return (
-    <section className="captcha" aria-label="Verification">
-      <p className="muted">Confirm you are not a robot to continue.</p>
+    <section className="captcha" aria-label={m.t("payPage.verification")}>
+      <p className="muted">{m.t("payPage.verificationPrompt")}</p>
       <div ref={host} />
     </section>
   )
