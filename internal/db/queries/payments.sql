@@ -63,6 +63,10 @@ CROSS JOIN LATERAL (
     FROM billing.payments p
     WHERE p.merchant_id = renewal.merchant_id AND p.subscription_id = renewal.subscription_id
       AND p.refunded_payment_id IS NULL AND p.amount > 0 AND p.deleted_at IS NULL
+      AND NOT EXISTS (
+          SELECT 1 FROM billing.invoices pi
+          WHERE pi.merchant_id = p.merchant_id AND pi.id = p.invoice_id
+            AND pi.subscription_bill_kind = 'adjustment')
       AND (p.occurred_at, p.created_at, p.id) < (renewal.occurred_at, renewal.created_at, renewal.id)
     ORDER BY p.occurred_at DESC, p.created_at DESC, p.id DESC
     LIMIT 1
