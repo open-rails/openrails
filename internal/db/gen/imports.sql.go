@@ -962,6 +962,15 @@ const listPSPImportsPage = `-- name: ListPSPImportsPage :many
 SELECT merchant_id, id, kind, psp_id, rail, status, as_of, imported, updated, skipped, blocked, rules, history_since, history_through, applied_at, apply_requested_by, error, error_code, created_at, updated_at FROM billing.imports
 WHERE merchant_id = $1::uuid
   AND ($2::uuid IS NULL OR psp_id = $2::uuid)
+  AND (
+    kind = 'roster'
+    OR EXISTS (
+      SELECT 1 FROM billing.import_records r
+      WHERE r.merchant_id = billing.imports.merchant_id
+        AND r.import_id = billing.imports.id
+        AND r.source_id NOT LIKE '%-adoption:%'
+    )
+  )
   AND ($3::timestamptz IS NULL OR (created_at, id) < ($3::timestamptz, $4::uuid))
 ORDER BY created_at DESC, id DESC
 LIMIT $5::int
@@ -975,7 +984,8 @@ type ListPSPImportsPageParams struct {
 	RowLimit   int32
 }
 
-// The merchant's roster and book imports, newest first.
+// The merchant's roster and book imports, newest first. Implicit internal
+// adoptions (which create an empty or adoption-only book row) are excluded.
 func (q *Queries) ListPSPImportsPage(ctx context.Context, arg ListPSPImportsPageParams) ([]BillingImport, error) {
 	rows, err := q.db.Query(ctx, listPSPImportsPage,
 		arg.MerchantID,

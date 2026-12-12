@@ -413,6 +413,23 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 				require.Empty(t, incidentsOf(t, a.alpha, incidents.ChargeUnexpected, intents.ChargeAfterCancel, ""))
 				p.money(t, 2, 2000)
 				if tc.name == "customer-expired-long-access" {
+					// Drain any initial NMI card_sale booked-answer read-back that
+					// the short billing_pass fleet run above had not finished yet;
+					// the archive intentionally refuses unverified in-flight sales.
+					rows, err := a.pool.Query(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "actions"}.Sanitize()+
+						" WHERE merchant_id = $1 AND intent_type = 'card_sale' AND status = 'unknown_needs_verify' AND result_evidence->>'answer_booked' = 'true'", a.alpha.MerchantID().UUID())
+					require.NoError(t, err)
+					bookedIDs, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+					require.NoError(t, err)
+					for _, id := range bookedIDs {
+						var verified gen.BillingAction
+						require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
+							var verr error
+							verified, verr = rt.IntentRunner().VerifyByID(ctx, id)
+							return verr
+						}))
+						require.Equal(t, intents.StatusSucceeded, verified.Status)
+					}
 					archiveBytes(t, a.alpha)
 				}
 			})
