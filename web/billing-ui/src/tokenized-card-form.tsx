@@ -207,7 +207,9 @@ export function TokenizedCardForm({
             ids={ids}
             preview={collect.preview}
             brand={collect.brand}
-            error={collect.loadError}
+            error={
+              collect.loadFailed ? m.t("cardForm.fieldsLoadError") : undefined
+            }
             fieldErrors={collect.fieldErrors}
           />
         </CardBillingFields>
@@ -240,7 +242,7 @@ export function TokenizedCardForm({
             !billingComplete ||
             !collect.ready ||
             !collect.valid ||
-            Boolean(collect.loadError)
+            collect.loadFailed
           }
         />
         {statementDescriptor ? (

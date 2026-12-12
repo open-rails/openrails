@@ -1,4 +1,6 @@
 import * as React from "react"
+import { HugeiconsIcon } from "@hugeicons/react"
+import { Cancel01Icon } from "@hugeicons/core-free-icons"
 import { cn } from "cn"
 
 import type { BillingAppearance } from "#orck/appearance"
@@ -6,6 +8,7 @@ import type { Invoice } from "#orck/client/types"
 import { Button } from "#orck/components/ui/button"
 import {
   Dialog,
+  DialogClose,
   DialogContent,
   DialogDescription,
   DialogTitle,
@@ -298,7 +301,7 @@ export function InvoicesPanel({
           )}
           data-orck-theme={scope["data-orck-theme"]}
           style={scope.style}
-          showCloseButton
+          showCloseButton={false}
         >
           <DialogTitle className="sr-only">{t("invoices.payTitle")}</DialogTitle>
           <DialogDescription className="sr-only">
@@ -331,6 +334,19 @@ export function InvoicesPanel({
               </React.Suspense>
             ) : null}
           </div>
+          <DialogClose
+            data-slot="dialog-close"
+            render={
+              <Button
+                variant="ghost"
+                className="absolute top-4 right-4"
+                size="icon-sm"
+              />
+            }
+          >
+            <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} />
+            <span className="sr-only">{t("common.close")}</span>
+          </DialogClose>
         </DialogContent>
       </Dialog>
     </Section>

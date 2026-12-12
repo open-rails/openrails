@@ -34,6 +34,7 @@ import {
   SelectValue,
 } from "#orba/components/ui/select"
 import { useAdminServices } from "#orba/context"
+import { ApiError } from "#orba/lib/api/client"
 import { useAdminUpdates } from "#orba/lib/capabilities"
 import { useUrlCursor } from "#orba/lib/cursor-pages"
 import { DIALOG_FORM } from "#orba/lib/dialog-width"
@@ -310,11 +311,14 @@ export function GrantProductAccessDialog({
 }: {
   customerId: string
 }) {
-  const { toast, toastApiError, adminMutations, adminQueries } =
+  const { toast, toastApiError, adminMutations, adminQueries, queryKeys } =
     useAdminServices()
   const { id: adminId } = useAdminUI()
 
   const [open, setOpen] = React.useState(false)
+  // One grant keeps one key until billing answers it: a retry after a lost
+  // answer replays the first grant instead of granting again.
+  const pendingKey = React.useRef<string | null>(null)
   const queryClient = useQueryClient()
   const grant = useMutation(
     adminMutations.grantCustomerProductAccess(queryClient, customerId)
@@ -333,15 +337,36 @@ export function GrantProductAccessDialog({
     onSubmit: async ({ value }) => {
       const term = grantTerm(value.duration, value.until)
       if (!term) return
+      const key = pendingKey.current ?? crypto.randomUUID()
+      pendingKey.current = key
       try {
         await grant.mutateAsync({
-          productId: value.productId,
-          ...term,
-          note: value.note.trim() || undefined,
+          grant: {
+            productId: value.productId,
+            ...term,
+            note: value.note.trim() || undefined,
+          },
+          idempotencyKey: key,
         })
+        pendingKey.current = null
         toast.success("Product access granted")
         handleOpenChange(false)
       } catch (err) {
+        if (err instanceof ApiError && err.code === "idempotency_key_reused") {
+          pendingKey.current = null
+          void queryClient.invalidateQueries({
+            queryKey: queryKeys.customer(customerId),
+          })
+          toast.warning("This product was already granted", {
+            description:
+              "An earlier try went through with other terms. The customer's access is reloaded with it.",
+          })
+          return
+        }
+        // Only a definite refusal proves nothing was granted; a lost answer
+        // (status 0) or a server error keeps the key for the retry.
+        if (err instanceof ApiError && err.status >= 400 && err.status < 500)
+          pendingKey.current = null
         toastApiError(err, "Grant product access")
       }
     },
@@ -350,6 +375,7 @@ export function GrantProductAccessDialog({
   const handleOpenChange = (next: boolean) => {
     setOpen(next)
     if (!next) {
+      pendingKey.current = null
       form.reset()
       grant.reset()
     }

@@ -2182,6 +2182,57 @@ test("console-refund-retried-after-a-lost-answer-refunds-once", async ({
   expect(keys[10]).not.toBe(keys[9])
 })
 
+test("console-grant-retried-after-a-lost-answer-grants-once", async ({
+  page,
+}) => {
+  const fx = await fixture<{ customer: string }>(page)
+  // The first grant reaches the server; its answer never reaches the page.
+  const keys: string[] = []
+  let lose = true
+  await page.route(/\/v1\/entitlement-grants$/, async (route) => {
+    if (route.request().method() !== "POST") return route.continue()
+    keys.push(route.request().headers()["idempotency-key"])
+    const answer = await route.fetch()
+    if (lose) {
+      lose = false
+      return route.abort("connectionreset")
+    }
+    return route.fulfill({ response: answer })
+  })
+  await open(page, `/customers/${fx.customer}`)
+  const dialog = page.getByRole("dialog")
+  const toast = (text: string) =>
+    page.locator("[data-sonner-toast]", { hasText: text })
+  const grant = async () => {
+    await page.getByRole("button", { name: "Grant access" }).click()
+    await expect(dialog).toBeVisible()
+    await dialog.getByRole("combobox", { name: "Product" }).click()
+    await page.getByRole("option", { name: /^Membership/ }).click()
+    await dialog
+      .getByRole("button", { name: "Grant access", exact: true })
+      .click()
+  }
+
+  await grant()
+  await expect.poll(() => keys.length).toBe(1)
+  await expect(toast("Couldn't reach the server").first()).toBeVisible()
+  await expect(dialog).toBeVisible()
+  // Trying again replays the first grant.
+  await dialog
+    .getByRole("button", { name: "Grant access", exact: true })
+    .click()
+  await expect(toast("Product access granted")).toBeVisible()
+  await expect(dialog).toBeHidden()
+  expect(keys).toHaveLength(2)
+  expect(keys[1]).toBe(keys[0])
+
+  // A new grant from a fresh dialog is a grant of its own.
+  await grant()
+  await expect(dialog).toBeHidden()
+  expect(keys).toHaveLength(3)
+  expect(keys[2]).not.toBe(keys[0])
+})
+
 test("console-refund-still-processing-keeps-its-key", async ({ page }) => {
   const fx = await fixture<{ payment: string }>(page)
   // The first try reaches billing and waits there, behind the payment's

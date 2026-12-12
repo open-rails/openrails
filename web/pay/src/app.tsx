@@ -5,7 +5,10 @@ import {
   PAYMENT_COMPLETE_MESSAGE,
   PAYMENT_RESIZE_MESSAGE,
   InvoicePayment,
+  SUPPORTED_LANGUAGES,
   createBillingClient,
+  normalizeLanguage,
+  useMessages,
 } from "@openrails/billing-ui"
 import {
   isBillingError,
@@ -37,6 +40,12 @@ const settled = (payable: Payable) =>
 
 const isCheckout = (payable: Payable): payable is CheckoutSession => "invoice_id" in payable
 
+// The page speaks the browser's first language billing-ui has; with none of
+// them, English. The full tag stays for dates and amounts (de-AT, not de).
+export const language = navigator.languages.find((tag) =>
+  (SUPPORTED_LANGUAGES as readonly string[]).includes(normalizeLanguage(tag) ?? "")
+)
+
 // An embedded payment page runs in the merchant's frame; opened on its own it
 // behaves as a hosted one.
 const framed = window.parent !== window
@@ -48,6 +57,7 @@ const tellFrame = (origins: string[], message: Record<string, unknown>) => {
 }
 
 export function App({ payableId, secret }: { payableId: string; secret: string | null }) {
+  const m = useMessages()
   const config = useRef<PublicConfig | null>(null)
   // billing-ui's client: every call carries the secret, and a pay the server
   // challenges is resent with the customer's captcha token.
@@ -155,7 +165,7 @@ export function App({ payableId, secret }: { payableId: string; secret: string |
     return () => observer.disconnect()
   }, [embedded, origins.join(" ")])
 
-  if (state.kind === "loading") return <Shell><p className="muted">Loading…</p></Shell>
+  if (state.kind === "loading") return <Shell><p className="muted">{m.t("payPage.loading")}</p></Shell>
   if (state.kind === "ended") return <Shell><Notice reason={state.reason} /></Shell>
 
   const { customer, payable } = state
@@ -179,13 +189,15 @@ export function App({ payableId, secret }: { payableId: string; secret: string |
       ) : settled(payable) || finished ? (
         <p className="muted" role="status">
           {leaving
-            ? `Returning you to ${merchant.display_name || "the merchant"}…`
+            ? merchant.display_name
+              ? m.t("payPage.returning", { merchant: merchant.display_name })
+              : m.t("payPage.returningToMerchant")
             : (finished ?? payable).payment.status === "processing"
-              ? "Your payment is processing."
-              : "Payment complete."}
+              ? m.t("payPage.processing")
+              : m.t("payPage.complete")}
         </p>
       ) : (
-        <BillingProvider client={client!} config={state.config} customerConfig={customer}>
+        <BillingProvider client={client!} config={state.config} customerConfig={customer} language={language}>
           {isCheckout(payable) ? (
             <CheckoutPayment sessionId={payable.id} session={payable} {...form} />
           ) : (
@@ -198,16 +210,18 @@ export function App({ payableId, secret }: { payableId: string; secret: string |
   )
 }
 
+const notices = {
+  not_found: "payPage.linkNotFound",
+  expired: "payPage.linkExpired",
+  void: "payPage.invoiceVoid",
+  unavailable: "payPage.unavailable",
+} as const
+
 function Notice({ reason }: { reason: Ended }) {
-  const text = {
-    not_found: "This payment link is not valid.",
-    expired: "This payment link has expired. Return to the store to start again.",
-    void: "The merchant voided this invoice.",
-    unavailable: "Payment is unavailable right now. Try again in a moment.",
-  }[reason]
+  const m = useMessages()
   return (
     <p className="notice" role="status">
-      {text}
+      {m.t(notices[reason])}
     </p>
   )
 }
@@ -223,12 +237,13 @@ function Shell({
   back?: string
   children: ReactNode
 }) {
+  const m = useMessages()
   return (
     <main className="payment">
       <header>
         {back && (
           <a className="back" href={back} rel="noreferrer">
-            ← Back
+            ← {m.t("payPage.back")}
           </a>
         )}
         {logo && <img className="logo" src={logo} alt="" referrerPolicy="no-referrer" />}

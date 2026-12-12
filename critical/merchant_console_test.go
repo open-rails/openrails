@@ -777,6 +777,24 @@ func TestMerchantConsoleActions(t *testing.T) {
 		require.Empty(t, writes(counts), "looking writes nothing")
 	})
 
+	t.Run("OR-J38-S169/console-grant-retried-after-a-lost-answer-grants-once", func(t *testing.T) {
+		a, _, sub := purchasedMembershipWith(t, 24)
+		staff := consoleStaff(t, a, "console-grants", billing.MerchantCustomerRead, billing.MerchantCustomerManage, billing.MerchantCatalogRead)
+		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff}, "customer": sub.CustomerID.String()},
+			nil, "console-grant-retried-after-a-lost-answer-grants-once")
+		require.Equal(t, 3, counts["POST /v1/entitlement-grants"])
+		// The lost answer's retry granted nothing again: one window per dialog.
+		page, err := invoke[*billing.ListPage[billing.EntitlementGrant]](t.Context(), a.alpha, "ListEntitlementGrants", billing.EntitlementGrantListParams{CustomerIDs: []billing.CustomerID{sub.CustomerID}})
+		require.NoError(t, err)
+		granted := 0
+		for _, w := range page.Items {
+			if w.SourceType == billing.EntitlementGrantSourceGrant {
+				granted++
+			}
+		}
+		require.Equal(t, 2, granted)
+	})
+
 	t.Run("OR-J38-S125/console-refund-retried-after-a-lost-answer-refunds-once", func(t *testing.T) {
 		a, provider, sub := purchasedMembershipWith(t, 24)
 		armDestructive(t, a, true)

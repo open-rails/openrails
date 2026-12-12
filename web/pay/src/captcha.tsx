@@ -1,6 +1,7 @@
 // A pay the server answers 403 captcha_required (card testing) is resent once
 // with the token the customer earns in the deployment's captcha widget.
 import { useEffect, useRef, useSyncExternalStore } from "react"
+import { useMessages } from "@openrails/billing-ui"
 import type { CaptchaConfig } from "@openrails/billing-ui/client"
 
 import type { PaymentPageFetch } from "./api"
@@ -53,7 +54,7 @@ export function captchaFetch(inner: PaymentPageFetch, captcha: () => CaptchaConf
 }
 
 const loaded = new Map<string, Promise<void>>()
-function load(src: string): Promise<void> {
+function load(src: string, failure: string): Promise<void> {
   let script = loaded.get(src)
   if (!script) {
     script = new Promise((resolve, reject) => {
@@ -63,7 +64,7 @@ function load(src: string): Promise<void> {
       el.onload = () => resolve()
       el.onerror = () => {
         loaded.delete(src)
-        reject(new Error("The challenge could not load."))
+        reject(new Error(failure))
       }
       document.head.appendChild(el)
     })
@@ -74,6 +75,7 @@ function load(src: string): Promise<void> {
 
 /** The challenge, while a pay waits for one. */
 export function CaptchaPrompt({ onFailure }: { onFailure?: () => void } = {}) {
+  const m = useMessages()
   const current = useSyncExternalStore(
     (l) => (listeners.add(l), () => listeners.delete(l)),
     () => pending
@@ -87,32 +89,34 @@ export function CaptchaPrompt({ onFailure }: { onFailure?: () => void } = {}) {
     if (!current || !host.current) return
     const { captcha, resolve, reject } = current
     const el = host.current
+    const couldNotLoad = m.t("payPage.challengeLoadError")
+    const failed = m.t("payPage.challengeError")
     const fail = (cause: unknown) => {
       failureRef.current?.()
-      reject(cause instanceof Error ? cause : new Error("The challenge failed."))
+      reject(cause instanceof Error ? cause : new Error(failed))
     }
-    load(captcha.script_url)
+    load(captcha.script_url, couldNotLoad)
       .then(() => {
         if (captcha.provider === "recaptcha-v3") {
           const g = window.grecaptcha
-          if (!g) throw new Error("The challenge could not load.")
+          if (!g) throw new Error(couldNotLoad)
           g.ready(() => g.execute(captcha.site_key, { action: captcha.action }).then(resolve, fail))
           return
         }
         const widget = captcha.provider === "hcaptcha" ? window.hcaptcha : window.turnstile
-        if (!widget) throw new Error("The challenge could not load.")
+        if (!widget) throw new Error(couldNotLoad)
         widget.render(el, {
           sitekey: captcha.site_key,
           callback: (token: string) => resolve(token),
-          "error-callback": () => fail(new Error("The challenge failed.")),
+          "error-callback": () => fail(new Error(failed)),
         })
       })
       .catch(fail)
   }, [current])
   if (!current) return null
   return (
-    <section className="captcha" aria-label="Verification">
-      <p className="muted">Confirm you are not a robot to continue.</p>
+    <section className="captcha" aria-label={m.t("payPage.verification")}>
+      <p className="muted">{m.t("payPage.verificationPrompt")}</p>
       <div ref={host} />
     </section>
   )

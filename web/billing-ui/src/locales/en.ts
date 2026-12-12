@@ -230,6 +230,24 @@ export const en = {
     loadErrorTitle: "The secure payment page didn't load.",
     loadErrorDescription: "Please try again in a moment.",
   },
+  payPage: {
+    pageNotFound: "Not found.",
+    loading: "Loading…",
+    returning: "Returning you to {merchant}…",
+    returningToMerchant: "Returning you to the merchant…",
+    processing: "Your payment is processing.",
+    complete: "Payment complete.",
+    linkNotFound: "This payment link is not valid.",
+    linkExpired:
+      "This payment link has expired. Return to the store to start again.",
+    invoiceVoid: "The merchant voided this invoice.",
+    unavailable: "Payment is unavailable right now. Try again in a moment.",
+    back: "Back",
+    verification: "Verification",
+    verificationPrompt: "Confirm you are not a robot to continue.",
+    challengeLoadError: "The challenge could not load.",
+    challengeError: "The challenge failed.",
+  },
   checkout: {
     dialogDescription: "Complete your payment",
     pay: "Pay",
@@ -320,6 +338,7 @@ export const en = {
     platformPaymentUnconfirmed:
       "The payment result is not confirmed. Retry to check the same payment.",
     checkCardDetails: "Check your card details and try again.",
+    fieldsLoadError: "Card fields failed to load",
     validation: {
       fullNameRequired: "Full name is required",
       fullNameTooLong: "Full name is too long",

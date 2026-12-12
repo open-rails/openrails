@@ -1,6 +1,10 @@
 import * as React from "react"
 import { HugeiconsIcon } from "@hugeicons/react"
-import { Add01Icon, Delete02Icon } from "@hugeicons/core-free-icons"
+import {
+  Add01Icon,
+  Cancel01Icon,
+  Delete02Icon,
+} from "@hugeicons/core-free-icons"
 import { z } from "zod"
 
 import type { BillingAppearance } from "#orck/appearance"
@@ -20,6 +24,7 @@ import {
 import { Button } from "#orck/components/ui/button"
 import {
   Dialog,
+  DialogClose,
   DialogContent,
   DialogDescription,
   DialogHeader,
@@ -377,6 +382,7 @@ export function PaymentMethodsPanel({
             className={`${scope.className} ${RESET} max-h-[calc(100dvh-2rem)] overflow-y-auto bg-popover text-popover-foreground`}
             data-orck-theme={scope["data-orck-theme"]}
             style={scope.style}
+            showCloseButton={false}
           >
             <DialogHeader>
               <DialogTitle>{t("paymentMethods.addTitle")}</DialogTitle>
@@ -423,6 +429,19 @@ export function PaymentMethodsPanel({
                 }}
               />
             </React.Suspense>
+            <DialogClose
+              data-slot="dialog-close"
+              render={
+                <Button
+                  variant="ghost"
+                  className="absolute top-4 right-4"
+                  size="icon-sm"
+                />
+              }
+            >
+              <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} />
+              <span className="sr-only">{t("common.close")}</span>
+            </DialogClose>
           </DialogContent>
         </Dialog>
       ) : null}
