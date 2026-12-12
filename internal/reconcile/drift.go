@@ -551,11 +551,35 @@ func providerEndedAt(ctx context.Context, q *gen.Queries, sub *models.Subscripti
 	if !now.IsZero() && now.UTC().Before(ref) {
 		ref = now.UTC()
 	}
+	return resolveSubscriptionHistoricalEndedAt(ctx, q, sub, nil, ref)
+}
+
+// resolveSubscriptionHistoricalEndedAt resolves the historical end instant for
+// a discovery-ended subscription (provider_ended or unpaid_cutoff) so ending a
+// stale subscription months after its last paid period never stamps an
+// artificial MRR cliff at discovery time ref.
+func resolveSubscriptionHistoricalEndedAt(ctx context.Context, q *gen.Queries, sub *models.Subscription, txns []RemoteTransaction, ref time.Time) (time.Time, error) {
+	ref = ref.UTC()
+	clampStart := func(at time.Time) time.Time {
+		if sub != nil && sub.StartedAt != nil {
+			start := sub.StartedAt.UTC()
+			if at.Before(start) {
+				if start.Before(ref) {
+					return start
+				}
+				return ref
+			}
+		}
+		return at
+	}
 	if sub.CurrentPeriodEndsAt != nil {
-		return resolveHistoricalEndedAt(ref, sub.CurrentPeriodEndsAt, nil, 0, 0, nil), nil
+		return clampStart(resolveHistoricalEndedAt(ref, sub.CurrentPeriodEndsAt, nil, 0, 0, nil)), nil
 	}
 	var lastChargeAt *time.Time
-	var intervalMonths, intervalHours int
+	if at := latestCharge(txns); at != nil && !at.IsZero() {
+		u := at.UTC()
+		lastChargeAt = &u
+	}
 	pay, err := q.GetLatestChargeBySubscriptionID(ctx, gen.GetLatestChargeBySubscriptionIDParams{
 		MerchantID:     sub.MerchantID,
 		SubscriptionID: &sub.ID,
@@ -565,14 +589,44 @@ func providerEndedAt(ctx context.Context, q *gen.Queries, sub *models.Subscripti
 	}
 	if err == nil {
 		at := pay.OccurredAt.UTC()
-		lastChargeAt = &at
-		intervalMonths, intervalHours, err = subscriptionBillingInterval(ctx, q, sub)
-		if err != nil {
-			return time.Time{}, err
+		if lastChargeAt == nil || at.After(*lastChargeAt) {
+			lastChargeAt = &at
 		}
 	}
+	var paidBillEnd *time.Time
+	bill, berr := q.GetLatestPaidBill(ctx, gen.GetLatestPaidBillParams{
+		MerchantID:     sub.MerchantID,
+		SubscriptionID: sub.ID,
+	})
+	if berr != nil && !errors.Is(berr, pgx.ErrNoRows) {
+		return time.Time{}, berr
+	}
+	if berr == nil {
+		at := bill.PeriodEndsAt.UTC()
+		paidBillEnd = &at
+	}
+	if lastChargeAt != nil {
+		intervalMonths, intervalHours, ierr := subscriptionBillingInterval(ctx, q, sub)
+		if ierr != nil {
+			return time.Time{}, ierr
+		}
+		paidEnd := addBillingInterval(*lastChargeAt, intervalMonths, intervalHours)
+		if paidBillEnd != nil && paidBillEnd.After(paidEnd) {
+			paidEnd = *paidBillEnd
+		}
+		if paidEnd.Before(ref) {
+			return clampStart(paidEnd), nil
+		}
+		return ref, nil
+	}
+	if paidBillEnd != nil {
+		if paidBillEnd.Before(ref) {
+			return clampStart(*paidBillEnd), nil
+		}
+		return ref, nil
+	}
 	var termsDueAt *time.Time
-	if lastChargeAt == nil && sub.ProviderTerms != nil {
+	if sub.ProviderTerms != nil {
 		row, rerr := q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{
 			MerchantID: sub.MerchantID,
 			ID:         sub.ID,
@@ -585,7 +639,30 @@ func providerEndedAt(ctx context.Context, q *gen.Queries, sub *models.Subscripti
 			termsDueAt = &at
 		}
 	}
-	return resolveHistoricalEndedAt(ref, nil, lastChargeAt, intervalMonths, intervalHours, termsDueAt), nil
+	return clampStart(resolveHistoricalEndedAt(ref, nil, nil, 0, 0, termsDueAt)), nil
+}
+
+// resolveDecisionHistoricalEndedAt backdates d.EvidenceAt on discovery-ended
+// cancels (provider_ended / unpaid_cutoff) after Decide has passed the
+// staleness gate, so ApplyDecision stamps the last paid period end rather than
+// discovery time.
+func resolveDecisionHistoricalEndedAt(ctx context.Context, database *db.DB, sub *models.Subscription, d *Decision, now time.Time) error {
+	if d == nil || d.Kind != TransitionCancel {
+		return nil
+	}
+	if !((d.RemoteGone && !d.KeepsPaidTime) || d.Certainty == collection.CertaintyResumeCutoff) {
+		return nil
+	}
+	ref := d.EvidenceAt
+	if ref.IsZero() {
+		ref = now
+	}
+	endedAt, err := resolveSubscriptionHistoricalEndedAt(ctx, database.Gen(ctx), sub, d.Backfill, ref)
+	if err != nil {
+		return err
+	}
+	d.EvidenceAt = endedAt
+	return nil
 }
 
 func subscriptionBillingInterval(ctx context.Context, q *gen.Queries, sub *models.Subscription) (months, hours int, err error) {

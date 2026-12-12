@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/csv"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -38,6 +39,15 @@ const (
 	DataLinkTxnRefund       DataLinkTxnType = "REFUND"
 	DataLinkTxnChargeback   DataLinkTxnType = "CHARGEBACK"
 )
+
+// ErrDataLinkInvalidTxnTypes is returned when CCBill DataLink refuses the
+// requested transactionTypes parameter (for example, an account where
+// CANCELLATION is not accepted in transaction-type batch exports).
+var ErrDataLinkInvalidTxnTypes = errors.New("ccbill datalink: invalid or no transaction types")
+
+// dataLinkCancellationUnsupportedTTL is how long an account known to reject
+// CANCELLATION omits it from batch exports before probing again.
+const dataLinkCancellationUnsupportedTTL = 7 * 24 * time.Hour
 
 // AllDataLinkTxnTypes is every supported batch-export type, for callers that
 // want the full event feed over a window.
@@ -172,10 +182,61 @@ func (r DataLinkExportRow) Amount() string {
 	}
 }
 
+func (c *DataLinkClient) cancellationUnsupportedKey() string {
+	key := "ccbill:datalink:no_cancellation:" + c.ClientAccNum
+	base := strings.TrimRight(c.BaseURL, "/")
+	if base != "" && base != defaultDataLinkBaseURL {
+		host := base
+		if u, err := url.Parse(base); err == nil && u.Host != "" {
+			host = strings.ToLower(u.Host) + u.Path
+		} else {
+			host = strings.ToLower(host)
+		}
+		key += ":" + host
+	}
+	return key
+}
+
+func (c *DataLinkClient) cancellationUnsupported(ctx context.Context) bool {
+	_, held := c.slots().Opens(ctx, c.cancellationUnsupportedKey(), c.now())
+	return held
+}
+
+func (c *DataLinkClient) markCancellationUnsupported(ctx context.Context) {
+	now := c.now()
+	c.slots().Claim(context.WithoutCancel(ctx), c.cancellationUnsupportedKey(), now, now.Add(dataLinkCancellationUnsupportedTTL))
+}
+
+func withoutDataLinkTxnType(types []DataLinkTxnType, omit DataLinkTxnType) []DataLinkTxnType {
+	out := make([]DataLinkTxnType, 0, len(types))
+	for _, t := range types {
+		if strings.EqualFold(strings.TrimSpace(string(t)), string(omit)) {
+			continue
+		}
+		out = append(out, t)
+	}
+	return out
+}
+
+func joinDataLinkTxnTypes(types []DataLinkTxnType) string {
+	names := make([]string, 0, len(types))
+	for _, t := range types {
+		names = append(names, string(t))
+	}
+	return strings.Join(names, ",")
+}
+
 // FetchTransactionExport pulls the requested transaction-type batches over
 // [start, end), one request per day at most (dataLinkWindows), in CCBill's
 // MST clock; a live account's range is one day at most. Rows of unrequested
 // types are returned too, so nothing in the export is dropped.
+//
+// Some CCBill accounts reject CANCELLATION in transactionTypes with
+// "Error: Invalid or no transaction type(s)" even though EXPIRE already carries
+// both expire and cancel dates. When CANCELLATION is requested alongside other
+// types and DataLink refuses transactionTypes, FetchTransactionExport records
+// the account's incompatibility and immediately retries the window without
+// CANCELLATION (reusing the already-claimed pacing slot).
 func (c *DataLinkClient) FetchTransactionExport(ctx context.Context, start, end time.Time, types []DataLinkTxnType) ([]DataLinkExportRow, error) {
 	if len(types) == 0 {
 		return nil, fmt.Errorf("at least one transaction type is required")
@@ -187,38 +248,56 @@ func (c *DataLinkClient) FetchTransactionExport(ctx context.Context, start, end 
 		return nil, fmt.Errorf("end time precedes start time")
 	}
 
-	names := make([]string, 0, len(types))
-	for _, t := range types {
-		names = append(names, string(t))
-	}
-
 	windows := dataLinkWindows(start, end)
 	if c.Paced() && len(windows) > 1 {
 		return nil, fmt.Errorf("ccbill datalink: a live account answers one day an hour; read [%s, %s) a day at a time", start.UTC().Format(time.RFC3339), end.UTC().Format(time.RFC3339))
 	}
+
+	activeTypes := types
+	withoutCancellation := withoutDataLinkTxnType(types, DataLinkTxnCancellation)
+	canDropCancellation := len(withoutCancellation) > 0 && len(withoutCancellation) < len(types)
+	if canDropCancellation && c.cancellationUnsupported(ctx) {
+		activeTypes = withoutCancellation
+		canDropCancellation = false
+	}
+
 	var rows []DataLinkExportRow
+	parse := func(br *bufio.Reader) error {
+		parsed, err := parseDataLinkExportCSVReader(br)
+		if err != nil {
+			return err
+		}
+		if len(c.Subaccounts) > 0 {
+			for _, row := range parsed {
+				if !c.allowsSubaccount(row.Subaccount()) {
+					continue
+				}
+				rows = append(rows, row)
+			}
+			return nil
+		}
+		rows = append(rows, parsed...)
+		return nil
+	}
+
 	for _, window := range windows {
 		formData := url.Values{}
-		formData.Set("transactionTypes", strings.Join(names, ","))
+		formData.Set("transactionTypes", joinDataLinkTxnTypes(activeTypes))
 		formData.Set("startTime", window[0].In(dataLinkLocation).Format(dataLinkTimeFormat))
 		formData.Set("endTime", window[1].In(dataLinkLocation).Format(dataLinkTimeFormat))
-		if err := c.streamDataLink(ctx, formData, func(br *bufio.Reader) error {
-			parsed, err := parseDataLinkExportCSVReader(br)
-			if err != nil {
-				return err
-			}
-			if len(c.Subaccounts) > 0 {
-				for _, row := range parsed {
-					if !c.allowsSubaccount(row.Subaccount()) {
-						continue
-					}
-					rows = append(rows, row)
-				}
-				return nil
-			}
-			rows = append(rows, parsed...)
-			return nil
-		}); err != nil {
+		err := c.streamDataLinkAttempt(ctx, formData, true, parse)
+		if errors.Is(err, ErrDataLinkInvalidTxnTypes) && canDropCancellation {
+			c.markCancellationUnsupported(ctx)
+			c.log().WarnContext(ctx, "CCBill DataLink rejected CANCELLATION transaction type; retrying export without CANCELLATION because EXPIRE already carries cancel and expire dates",
+				"client_accnum", c.ClientAccNum,
+				"error", err.Error(),
+			)
+			activeTypes = withoutCancellation
+			canDropCancellation = false
+			formData.Set("transactionTypes", joinDataLinkTxnTypes(activeTypes))
+			err = c.streamDataLinkAttempt(ctx, formData, false, parse)
+		}
+		if err != nil {
 			return nil, err
 		}
 	}

@@ -161,7 +161,7 @@ func (r *Rail) PlaceTransactions(ctx context.Context, req reconcile.PlaceTransac
 		}
 		txns = append(txns, t)
 	}
-	return recordNMIHistory(ctx, req.DB, req.Lifecycle, client, req.MerchantID, req.PSPID, txns, true, req.Now)
+	return recordNMIHistory(ctx, req.DB, req.Lifecycle, client, req.MerchantID, req.PSPID, txns, true, nil, req.Now)
 }
 
 // ReadCharge reads the current standing of one NMI transaction back at NMI.

@@ -200,6 +200,10 @@ func (b *boundedReader) limitErr() error {
 // another request. CCBill refusing one for coming within the hour is a
 // PacedError too.
 func (c *DataLinkClient) streamDataLink(ctx context.Context, extra url.Values, parse func(*bufio.Reader) error) error {
+	return c.streamDataLinkAttempt(ctx, extra, true, parse)
+}
+
+func (c *DataLinkClient) streamDataLinkAttempt(ctx context.Context, extra url.Values, claimSlot bool, parse func(*bufio.Reader) error) error {
 	if until, wait, locked := c.authLockout(ctx); locked {
 		return &AuthLockoutError{Until: until, Wait: wait}
 	}
@@ -225,8 +229,12 @@ func (c *DataLinkClient) streamDataLink(ctx context.Context, extra url.Values, p
 	maxRetries := 5
 	slot := c.now().Add(DataLinkInterval)
 	if c.Paced() {
-		if slot, err = c.claimSlot(ctx); err != nil {
-			return err
+		if claimSlot {
+			if slot, err = c.claimSlot(ctx); err != nil {
+				return err
+			}
+		} else if held, ok := c.slots().Opens(ctx, c.slotKey(), c.now()); ok {
+			slot = held
 		}
 		maxRetries = 1
 	}
@@ -427,6 +435,11 @@ func (c *DataLinkClient) classifyDataLinkError(ctx context.Context, snippet []by
 	if containsAny(lower, "maintenance", "temporarily unavailable", "try again later") {
 		c.log().WarnContext(ctx, "CCBill DataLink temporarily unavailable", "error_summary", msg, "response_length", len(snippet))
 		return fmt.Errorf("ccbill datalink temporarily unavailable: %s: %w", msg, retry.ErrUnavailable), true
+	}
+
+	if strings.Contains(lower, "invalid or no transaction type") {
+		c.log().WarnContext(ctx, "CCBill DataLink rejected transactionTypes", "error_summary", msg, "response_length", len(snippet))
+		return fmt.Errorf("%w: %s", ErrDataLinkInvalidTxnTypes, msg), true
 	}
 
 	if strings.HasPrefix(trimmedLower, "error") || strings.HasPrefix(trimmedLower, "invalid") {

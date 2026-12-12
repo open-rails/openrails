@@ -9,10 +9,12 @@ import {
   ComposedChart,
   LabelList,
   Line,
+  Rectangle,
   ReferenceArea,
   ReferenceLine,
   XAxis,
   YAxis,
+  type BarShapeProps,
 } from "recharts"
 
 import {
@@ -24,6 +26,13 @@ import {
 import type { MetricsResult } from "#orba/lib/api/metrics"
 import { addDecimals } from "#orba/lib/format"
 
+import {
+  firstStaleBucketIndex,
+  splitSeriesTail,
+  tailKey,
+  trailingIncomplete,
+  trailingIncompleteIndex,
+} from "../incomplete"
 import { band, inForce, severest } from "../levels"
 import {
   exactKey,
@@ -59,28 +68,7 @@ type NetSeries = PivotSeries & { parts: PivotSeries[] }
 // both light and dark modes.
 export const AREA_FILL_OPACITY = 0.55
 
-// firstStaleBucketIndex returns the index of the first bucket whose interval
-// [bucketStart, bucketEnd) extends past incompleteFrom (using numeric epoch ms
-// so fractional-second timestamps compare accurately), or -1 when none does.
-export function firstStaleBucketIndex(
-  data: Pivoted["data"],
-  incompleteFrom?: string | null,
-  rangeEnd?: string
-): number {
-  if (!incompleteFrom || data.length === 0) return -1
-  const incompleteMs = Date.parse(incompleteFrom)
-  if (!Number.isFinite(incompleteMs)) return -1
-  const endFallback = rangeEnd ? Date.parse(rangeEnd) : NaN
-  for (let i = 0; i < data.length; i++) {
-    const startMs = Date.parse(String(data[i].bucketISO ?? ""))
-    if (!Number.isFinite(startMs)) continue
-    if (startMs >= incompleteMs) return i
-    const nextISO = data[i + 1]?.bucketISO
-    const endMs = nextISO ? Date.parse(String(nextISO)) : endFallback
-    if (Number.isFinite(endMs) && endMs > incompleteMs) return i
-  }
-  return -1
-}
+export { firstStaleBucketIndex, trailingIncompleteIndex }
 
 function buildThresholds(
   data: Pivoted["data"],
@@ -208,6 +196,7 @@ function buildSignedNets(
               ...parts[0],
               key: `net:${stack}`,
               label: "Net",
+              color: "var(--foreground)",
               dimensions: [],
               parts,
             },
@@ -245,6 +234,7 @@ export function TimeSeriesViz({
   label,
   products,
   registry,
+  isForecast = false,
 }: {
   viz: "line" | "area" | "bar"
   result: MetricsResult
@@ -252,6 +242,7 @@ export function TimeSeriesViz({
   label?: string
   products?: ShownProduct[]
   registry: Registry
+  isForecast?: boolean
 }) {
   const drawn = useDrawn(result)
   const pspKey = usePSPKeys(drawn.columns.some((c) => c.name === "psp"))
@@ -291,7 +282,9 @@ export function TimeSeriesViz({
         registry={registry}
         rangeEnd={drawn.range.to}
         incompleteFrom={drawn.known_through}
+        grain={drawn.grain}
         timeZone={drawn.timezone}
+        isForecast={isForecast}
       />
     )
   return (
@@ -313,13 +306,36 @@ export function TimeSeriesViz({
               registry={registry}
               rangeEnd={drawn.range.to}
               incompleteFrom={drawn.known_through}
+              grain={drawn.grain}
               timeZone={drawn.timezone}
+              isForecast={isForecast}
             />
           </div>
         </section>
       ))}
     </div>
   )
+}
+
+function barShape(color: string, incompleteIndex: number) {
+  return (props: BarShapeProps) => {
+    const isIncomplete = props.index >= incompleteIndex
+    return (
+      <Rectangle
+        x={props.x}
+        y={props.y}
+        width={props.width}
+        height={props.height}
+        radius={props.radius}
+        fill={props.fill}
+        fillOpacity={isIncomplete ? 0.35 : 1}
+        stroke={isIncomplete ? color : undefined}
+        strokeOpacity={isIncomplete ? 0.75 : undefined}
+        strokeDasharray={isIncomplete ? "3 2" : undefined}
+        strokeWidth={isIncomplete ? 1 : undefined}
+      />
+    )
+  }
 }
 
 const TimeSeriesChart = React.memo(function TimeSeriesChart({
@@ -329,13 +345,17 @@ const TimeSeriesChart = React.memo(function TimeSeriesChart({
   registry,
   rangeEnd,
   incompleteFrom,
+  grain,
   timeZone,
+  isForecast = false,
 }: Pivoted & {
   viz: "line" | "area" | "bar"
   registry: Registry
   rangeEnd?: string
   incompleteFrom?: string | null
+  grain?: string
   timeZone?: string
+  isForecast?: boolean
 }) {
   const units = useUnits()
   const hatchId = `incomplete-hatch-${React.useId().replace(/[^a-zA-Z0-9_-]/g, "")}`
@@ -356,6 +376,79 @@ const TimeSeriesChart = React.memo(function TimeSeriesChart({
   for (const n of nets)
     config[n.key] = { label: n.label, color: "var(--foreground)" }
 
+  const measures = React.useMemo(
+    () => [...new Set(series.map((s) => s.measure))],
+    [series]
+  )
+  const incomplete = React.useMemo(
+    () =>
+      trailingIncomplete(data, {
+        incompleteFrom,
+        rangeEnd,
+        grain,
+        timeZone,
+        measures,
+        registry,
+        isForecast,
+      }),
+    [
+      data,
+      incompleteFrom,
+      rangeEnd,
+      grain,
+      timeZone,
+      measures,
+      registry,
+      isForecast,
+    ]
+  )
+  const incompleteIndex = incomplete.index
+  const staleBucketFromMs =
+    incomplete.staleIndex >= 0
+      ? Date.parse(String(data[incomplete.staleIndex].bucketISO ?? ""))
+      : null
+  const inProgressBucketFromMs =
+    incomplete.inProgressIndex >= 0
+      ? Date.parse(String(data[incomplete.inProgressIndex].bucketISO ?? ""))
+      : null
+
+  const lineData = React.useMemo(
+    () =>
+      viz === "line" && incompleteIndex >= 0
+        ? splitSeriesTail(
+            thresholds.plotted,
+            series.map((s) => ({
+              key: s.key,
+              connectNulls: s.unit === "ratio",
+            })),
+            incompleteIndex
+          )
+        : thresholds.plotted,
+    [viz, thresholds.plotted, series, incompleteIndex]
+  )
+  const areaData = React.useMemo(
+    () =>
+      viz === "area" && incompleteIndex >= 0
+        ? splitSeriesTail(
+            data,
+            series.map((s) => ({ key: s.key })),
+            incompleteIndex
+          )
+        : data,
+    [viz, data, series, incompleteIndex]
+  )
+  const barChartData = React.useMemo(
+    () =>
+      viz === "bar" && incompleteIndex >= 0 && nets.length > 0
+        ? splitSeriesTail(
+            barData,
+            nets.map((n) => ({ key: n.key })),
+            incompleteIndex
+          )
+        : barData,
+    [viz, barData, nets, incompleteIndex]
+  )
+
   const chartProps = {
     data,
     margin: {
@@ -365,18 +458,15 @@ const TimeSeriesChart = React.memo(function TimeSeriesChart({
       bottom: 0,
     },
   }
-  const firstStale = firstStaleBucketIndex(data, incompleteFrom, rangeEnd)
-  const staleBucketFromMs =
-    firstStale >= 0
-      ? Date.parse(String(data[firstStale].bucketISO ?? ""))
-      : null
   const singleFinalBucket =
-    firstStale >= 0 && firstStale === data.length - 1 && viz !== "bar"
+    incompleteIndex >= 0 &&
+    incompleteIndex === data.length - 1 &&
+    viz !== "bar"
   const hatch =
-    firstStale >= 0 && data.length > 0 ? (
+    incompleteIndex >= 0 && data.length > 0 ? (
       singleFinalBucket ? (
         <ReferenceLine
-          x={data[firstStale].bucket as string}
+          x={data[incompleteIndex].bucket as string}
           stroke="var(--muted-foreground)"
           strokeOpacity={0.65}
           strokeDasharray="3 3"
@@ -409,7 +499,7 @@ const TimeSeriesChart = React.memo(function TimeSeriesChart({
             </pattern>
           </defs>
           <ReferenceArea
-            x1={data[firstStale].bucket as string}
+            x1={data[incompleteIndex].bucket as string}
             x2={data[data.length - 1].bucket as string}
             fill={`url(#${hatchId})`}
             fillOpacity={1}
@@ -457,6 +547,8 @@ const TimeSeriesChart = React.memo(function TimeSeriesChart({
           swatchFillOpacity={areaSwatchOpacity}
           incompleteFrom={incompleteFrom}
           staleBucketFromMs={staleBucketFromMs}
+          inProgressBucketFromMs={inProgressBucketFromMs}
+          grain={grain}
           timeZone={timeZone}
         />
       }
@@ -479,9 +571,14 @@ const TimeSeriesChart = React.memo(function TimeSeriesChart({
       config={config}
       className="h-full min-h-24 w-full"
       data-unknown-from={incompleteFrom ?? undefined}
+      data-incomplete-from={
+        incompleteIndex >= 0
+          ? String(data[incompleteIndex].bucketISO ?? "")
+          : undefined
+      }
     >
       {viz === "line" ? (
-        <ComposedChart {...chartProps} data={thresholds.plotted}>
+        <ComposedChart {...chartProps} data={lineData}>
           {axes}
           {tooltip}
           {legend}
@@ -498,9 +595,34 @@ const TimeSeriesChart = React.memo(function TimeSeriesChart({
               dot={s.unit === "ratio" ? { r: 2.5 } : false}
             />
           ))}
+          {incompleteIndex >= 0
+            ? series.map((s, i) => (
+                <Line
+                  key={tailKey(s.key)}
+                  dataKey={tailKey(s.key)}
+                  type="monotone"
+                  stroke={
+                    series.length > 1
+                      ? seriesColor(s, i)
+                      : "var(--muted-foreground)"
+                  }
+                  strokeOpacity={series.length > 1 ? 0.55 : 0.7}
+                  strokeWidth={2}
+                  strokeDasharray="4 3"
+                  connectNulls={s.unit === "ratio"}
+                  isAnimationActive={false}
+                  legendType="none"
+                  dot={
+                    s.unit === "ratio" || data.length === 1
+                      ? { r: 2.5 }
+                      : false
+                  }
+                />
+              ))
+            : null}
         </ComposedChart>
       ) : viz === "area" ? (
-        <AreaChart {...chartProps} stackOffset="sign">
+        <AreaChart {...chartProps} data={areaData} stackOffset="sign">
           {axes}
           {tooltip}
           {legend}
@@ -517,9 +639,27 @@ const TimeSeriesChart = React.memo(function TimeSeriesChart({
               isAnimationActive={false}
             />
           ))}
+          {incompleteIndex >= 0
+            ? series.map((s, i) => (
+                <Area
+                  key={tailKey(s.key)}
+                  dataKey={tailKey(s.key)}
+                  type="monotone"
+                  stackId={`${stackOf(s)}:tail`}
+                  stroke={seriesColor(s, i)}
+                  strokeOpacity={0.65}
+                  strokeWidth={1.5}
+                  strokeDasharray="4 3"
+                  fill={seriesColor(s, i)}
+                  fillOpacity={AREA_FILL_OPACITY * 0.4}
+                  isAnimationActive={false}
+                  legendType="none"
+                />
+              ))
+            : null}
         </AreaChart>
       ) : (
-        <ComposedChart {...chartProps} data={barData} stackOffset="sign">
+        <ComposedChart {...chartProps} data={barChartData} stackOffset="sign">
           {axes}
           {tooltip}
           {legend}
@@ -530,6 +670,11 @@ const TimeSeriesChart = React.memo(function TimeSeriesChart({
               stackId={stackOf(s)}
               fill={seriesColor(s, i)}
               radius={2}
+              shape={
+                incompleteIndex >= 0
+                  ? barShape(seriesColor(s, i), incompleteIndex)
+                  : undefined
+              }
               isAnimationActive={false}
             />
           ))}
@@ -544,6 +689,26 @@ const TimeSeriesChart = React.memo(function TimeSeriesChart({
               isAnimationActive={false}
             />
           ))}
+          {incompleteIndex >= 0
+            ? nets.map((n) => (
+                <Line
+                  key={tailKey(n.key)}
+                  dataKey={tailKey(n.key)}
+                  type="monotone"
+                  stroke="var(--muted-foreground)"
+                  strokeOpacity={0.7}
+                  strokeWidth={1.5}
+                  strokeDasharray="4 3"
+                  dot={{
+                    r: 2,
+                    stroke: "var(--muted-foreground)",
+                    fill: "var(--background)",
+                  }}
+                  isAnimationActive={false}
+                  legendType="none"
+                />
+              ))
+            : null}
         </ComposedChart>
       )}
     </ChartContainer>

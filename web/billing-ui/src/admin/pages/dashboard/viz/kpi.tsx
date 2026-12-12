@@ -12,6 +12,13 @@ import type { MetricsResult, MetricsThreshold } from "#orba/lib/api/metrics"
 import { useAdminServices } from "#orba/context"
 import { cn } from "#orba/lib/utils"
 
+import {
+  isSnapshotOnly,
+  prepareSparklineData,
+  sparklineDomain,
+  tailKey,
+  trailingIncomplete,
+} from "../incomplete"
 import { inForce, nearest, reached, severest } from "../levels"
 import {
   isDisputeStandingUnmonitored,
@@ -187,7 +194,11 @@ function sparkLines(
   lines: ProductLine[] | null,
   measure: string | undefined,
   currency: string | undefined
-): { series: { key: string; color: string }[]; matchesPrimary: boolean } {
+): {
+  series: { key: string; color: string }[]
+  matchesPrimary: boolean
+  measure?: string
+} {
   if (!line || !measure || line.series.length === 0)
     return { series: [], matchesPrimary: false }
   const matchesPrimary = line.series.some((s) => s.measure === measure)
@@ -206,6 +217,7 @@ function sparkLines(
           chartColor(0),
       })),
       matchesPrimary,
+      measure: target,
     }
   const own =
     line.series.find(
@@ -216,6 +228,7 @@ function sparkLines(
   return {
     series: own ? [{ key: own.key, color: chartColor(0) }] : [],
     matchesPrimary,
+    measure: target,
   }
 }
 
@@ -223,43 +236,39 @@ const Sparkline = React.memo(function Sparkline({
   data,
   series,
   thresholds = [],
+  incompleteIndex = -1,
+  holdLastComplete = false,
 }: {
   data: Record<string, number | string | null>[]
   series: { key: string; color: string }[]
   thresholds?: MetricsThreshold[]
+  incompleteIndex?: number
+  holdLastComplete?: boolean
 }) {
   const config = buildChartConfig(series)
+  const prepared = React.useMemo(
+    () =>
+      prepareSparklineData(data, series, incompleteIndex, holdLastComplete),
+    [data, series, incompleteIndex, holdLastComplete]
+  )
   const domain = React.useMemo<[number, number] | [number, "auto"]>(() => {
-    if (thresholds.length > 0) return [0, "auto"]
-    let min = Infinity
-    let max = -Infinity
-    for (const row of data) {
-      for (const s of series) {
-        const v = row[s.key]
-        if (typeof v === "number" && Number.isFinite(v)) {
-          if (v < min) min = v
-          if (v > max) max = v
-        }
-      }
-    }
-    if (!Number.isFinite(min) || !Number.isFinite(max)) return [0, "auto"]
-    if (min === max) {
-      if (min === 0) return [0, 1]
-      const pad = Math.abs(min) * 0.1
-      return [min - pad, max + pad]
-    }
-    const pad = (max - min) * 0.1
-    const low = min >= 0 ? Math.max(0, min - pad) : min - pad
-    return [low, max + pad]
-  }, [data, series, thresholds.length])
+    const keys = prepared.hasTail
+      ? series.flatMap((s) => [s.key, tailKey(s.key)])
+      : series.map((s) => s.key)
+    return sparklineDomain(prepared.data, keys, thresholds.length > 0)
+  }, [prepared, series, thresholds.length])
   return (
     <ChartContainer
       config={config}
       className="pointer-events-none aspect-auto h-10 w-full"
       aria-hidden
       data-sparkline
+      data-sparkline-incomplete={prepared.hasTail ? "true" : undefined}
     >
-      <LineChart data={data} margin={{ left: 0, right: 0, top: 2, bottom: 2 }}>
+      <LineChart
+        data={prepared.data}
+        margin={{ left: 0, right: 0, top: 2, bottom: 2 }}
+      >
         <YAxis hide domain={domain} />
         {thresholds.map((t) => (
           <ReferenceLine
@@ -284,6 +293,23 @@ const Sparkline = React.memo(function Sparkline({
             isAnimationActive={false}
           />
         ))}
+        {prepared.hasTail
+          ? series.map((s) => (
+              <Line
+                key={tailKey(s.key)}
+                dataKey={tailKey(s.key)}
+                type={holdLastComplete ? "linear" : "monotone"}
+                stroke="var(--muted-foreground)"
+                strokeOpacity={0.55}
+                strokeWidth={1.5}
+                strokeDasharray="3 3"
+                dot={false}
+                activeDot={false}
+                connectNulls
+                isAnimationActive={false}
+              />
+            ))
+          : null}
       </LineChart>
     </ChartContainer>
   )
@@ -379,18 +405,40 @@ export function KpiViz({
     () => (measure ? inForce(registry.thresholds(measure), last) : []),
     [registry, measure, last]
   )
-  const sparkDrawn = useDrawn(spark)
+  const sparkDrawn = useDrawn(spark, psp)
   const line = React.useMemo(
     () => (sparkDrawn ? pivotTimeSeries(sparkDrawn, fallback) : undefined),
     [sparkDrawn, fallback]
   )
-  const { series: sparkSeries, matchesPrimary: sparkMatchesPrimary } =
-    React.useMemo(
-      () => sparkLines(line, lines, primary?.name, currency),
-      [line, lines, primary?.name, currency]
-    )
+  const {
+    series: sparkSeries,
+    matchesPrimary: sparkMatchesPrimary,
+    measure: sparkMeasure,
+  } = React.useMemo(
+    () => sparkLines(line, lines, primary?.name, currency),
+    [line, lines, primary?.name, currency]
+  )
   const drawn =
     line && sparkSeries.length > 0 && line.data.length > 1 ? line : null
+  const sparkMeasures = React.useMemo(
+    () => (sparkMeasure ? [sparkMeasure] : []),
+    [sparkMeasure]
+  )
+  const sparkIncompleteIndex = React.useMemo(
+    () =>
+      drawn && sparkDrawn
+        ? trailingIncomplete(drawn.data, {
+            incompleteFrom: sparkDrawn.known_through,
+            rangeEnd: sparkDrawn.range.to,
+            grain: sparkDrawn.grain,
+            timeZone: sparkDrawn.timezone,
+            measures: sparkMeasures,
+            registry,
+          }).index
+        : -1,
+    [drawn, sparkDrawn, sparkMeasures, registry]
+  )
+  const sparkHoldLast = !isSnapshotOnly(sparkMeasures, registry)
   if (!primary) return <Empty label="No measure" />
   if (split && lines)
     return (
@@ -403,7 +451,14 @@ export function KpiViz({
           words={words}
           registry={registry}
         />
-        {drawn ? <Sparkline data={drawn.data} series={sparkSeries} /> : null}
+        {drawn ? (
+          <Sparkline
+            data={drawn.data}
+            series={sparkSeries}
+            incompleteIndex={sparkIncompleteIndex}
+            holdLastComplete={sparkHoldLast}
+          />
+        ) : null}
       </div>
     )
   const value = figureValue(
@@ -512,6 +567,8 @@ export function KpiViz({
           data={drawn.data}
           series={sparkSeries}
           thresholds={sparkMatchesPrimary ? levels : []}
+          incompleteIndex={sparkIncompleteIndex}
+          holdLastComplete={sparkHoldLast}
         />
       ) : null}
     </div>

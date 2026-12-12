@@ -483,7 +483,11 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 						last = sub.StartedAt
 					}
 					if last != nil && last.AddDate(0, ResumeCutoff, 0).Before(now) {
-						base.Kind, base.Certainty, base.EvidenceAt, base.Reason = TransitionCancel, collection.CertaintyResumeCutoff, sub.ProviderReadAt.UTC(), reasonResumeCutoff
+						endedAt, rerr := resolveSubscriptionHistoricalEndedAt(ctx, q, sub, nil, sub.ProviderReadAt.UTC())
+						if rerr != nil {
+							return settledCount, hadDeferred, rerr
+						}
+						base.Kind, base.Certainty, base.EvidenceAt, base.Reason = TransitionCancel, collection.CertaintyResumeCutoff, endedAt, reasonResumeCutoff
 					} else {
 						base.Kind, base.ResumeDue, base.Reason = TransitionResume, &due, "hot_window_overdue_unpaid"
 					}
@@ -516,7 +520,11 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 					last = sub.StartedAt
 				}
 				if last != nil && last.AddDate(0, ResumeCutoff, 0).Before(now) {
-					base.Kind, base.Certainty, base.EvidenceAt, base.Reason = TransitionCancel, collection.CertaintyResumeCutoff, sub.ProviderReadAt.UTC(), reasonResumeCutoff
+					endedAt, rerr := resolveSubscriptionHistoricalEndedAt(ctx, q, sub, nil, sub.ProviderReadAt.UTC())
+					if rerr != nil {
+						return settledCount, hadDeferred, rerr
+					}
+					base.Kind, base.Certainty, base.EvidenceAt, base.Reason = TransitionCancel, collection.CertaintyResumeCutoff, endedAt, reasonResumeCutoff
 				} else {
 					base.Kind, base.ResumeDue, base.Reason = TransitionResume, &due, "hot_window_unpaid"
 				}

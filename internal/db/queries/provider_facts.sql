@@ -52,15 +52,34 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = sqlc.arg(id)::uuid 
 RETURNING s.*;
 
 -- name: SettleBookEnd :many
--- A read dated a canceled subscription's paid-through before the end its book
--- gave: it ends there, never before its cancel decision.
+-- A read dated a canceled subscription's paid-through before its recorded end:
+-- explicit cancels keep ended_at >= canceled_at; discovery-ended rows
+-- (provider_ended, unpaid_cutoff) whose canceled_at was stamped at ended_at
+-- backdate both ended_at and canceled_at to paid-through (clamped >= started_at).
 UPDATE billing.subscriptions s
-SET ended_at = GREATEST(sqlc.arg(ended_at)::timestamptz, COALESCE(s.canceled_at, sqlc.arg(ended_at)::timestamptz)),
+SET ended_at = CASE
+        WHEN s.sub_status IN ('provider_ended', 'unpaid_cutoff')
+         AND (s.canceled_at IS NULL OR s.canceled_at = s.ended_at)
+        THEN GREATEST(sqlc.arg(ended_at)::timestamptz, COALESCE(s.started_at, sqlc.arg(ended_at)::timestamptz))
+        ELSE GREATEST(sqlc.arg(ended_at)::timestamptz, COALESCE(s.canceled_at, sqlc.arg(ended_at)::timestamptz))
+    END,
+    canceled_at = CASE
+        WHEN s.sub_status IN ('provider_ended', 'unpaid_cutoff')
+         AND s.canceled_at IS NOT NULL
+         AND s.canceled_at = s.ended_at
+        THEN LEAST(s.canceled_at, GREATEST(sqlc.arg(ended_at)::timestamptz, COALESCE(s.started_at, sqlc.arg(ended_at)::timestamptz)))
+        ELSE s.canceled_at
+    END,
     row_version = s.row_version + 1,
     updated_at = GREATEST(s.updated_at, sqlc.arg(now)::timestamptz)
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = sqlc.arg(id)::uuid
   AND s.status = 'ended' AND s.deleted_at IS NULL
-  AND s.ended_at > GREATEST(sqlc.arg(ended_at)::timestamptz, COALESCE(s.canceled_at, sqlc.arg(ended_at)::timestamptz))
+  AND s.ended_at > CASE
+        WHEN s.sub_status IN ('provider_ended', 'unpaid_cutoff')
+         AND (s.canceled_at IS NULL OR s.canceled_at = s.ended_at)
+        THEN GREATEST(sqlc.arg(ended_at)::timestamptz, COALESCE(s.started_at, sqlc.arg(ended_at)::timestamptz))
+        ELSE GREATEST(sqlc.arg(ended_at)::timestamptz, COALESCE(s.canceled_at, sqlc.arg(ended_at)::timestamptz))
+    END
 RETURNING s.*;
 
 -- name: GetLatestPaidBill :one

@@ -185,12 +185,29 @@ func (q *Queries) RecoverSubscriptionStart(ctx context.Context, arg RecoverSubsc
 
 const settleBookEnd = `-- name: SettleBookEnd :many
 UPDATE billing.subscriptions s
-SET ended_at = GREATEST($1::timestamptz, COALESCE(s.canceled_at, $1::timestamptz)),
+SET ended_at = CASE
+        WHEN s.sub_status IN ('provider_ended', 'unpaid_cutoff')
+         AND (s.canceled_at IS NULL OR s.canceled_at = s.ended_at)
+        THEN GREATEST($1::timestamptz, COALESCE(s.started_at, $1::timestamptz))
+        ELSE GREATEST($1::timestamptz, COALESCE(s.canceled_at, $1::timestamptz))
+    END,
+    canceled_at = CASE
+        WHEN s.sub_status IN ('provider_ended', 'unpaid_cutoff')
+         AND s.canceled_at IS NOT NULL
+         AND s.canceled_at = s.ended_at
+        THEN LEAST(s.canceled_at, GREATEST($1::timestamptz, COALESCE(s.started_at, $1::timestamptz)))
+        ELSE s.canceled_at
+    END,
     row_version = s.row_version + 1,
     updated_at = GREATEST(s.updated_at, $2::timestamptz)
 WHERE s.merchant_id = $3::uuid AND s.id = $4::uuid
   AND s.status = 'ended' AND s.deleted_at IS NULL
-  AND s.ended_at > GREATEST($1::timestamptz, COALESCE(s.canceled_at, $1::timestamptz))
+  AND s.ended_at > CASE
+        WHEN s.sub_status IN ('provider_ended', 'unpaid_cutoff')
+         AND (s.canceled_at IS NULL OR s.canceled_at = s.ended_at)
+        THEN GREATEST($1::timestamptz, COALESCE(s.started_at, $1::timestamptz))
+        ELSE GREATEST($1::timestamptz, COALESCE(s.canceled_at, $1::timestamptz))
+    END
 RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.cancel_type, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at, s.tier_change_receipt, s.calendar_anchor_at, s.cancel_at_period_end, s.sub_status
 `
 
@@ -201,8 +218,10 @@ type SettleBookEndParams struct {
 	ID         uuid.UUID
 }
 
-// A read dated a canceled subscription's paid-through before the end its book
-// gave: it ends there, never before its cancel decision.
+// A read dated a canceled subscription's paid-through before its recorded end:
+// explicit cancels keep ended_at >= canceled_at; discovery-ended rows
+// (provider_ended, unpaid_cutoff) whose canceled_at was stamped at ended_at
+// backdate both ended_at and canceled_at to paid-through (clamped >= started_at).
 func (q *Queries) SettleBookEnd(ctx context.Context, arg SettleBookEndParams) ([]BillingSubscription, error) {
 	rows, err := q.db.Query(ctx, settleBookEnd,
 		arg.EndedAt,

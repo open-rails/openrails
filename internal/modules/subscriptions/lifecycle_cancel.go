@@ -461,6 +461,16 @@ func SettleEndedBookPeriod(ctx context.Context, d *db.DB, sub *models.Subscripti
 	case !errors.Is(err, pgx.ErrNoRows):
 		return nil, err
 	}
+	pay, err := d.Gen(ctx).GetLatestChargeBySubscriptionID(ctx, gen.GetLatestChargeBySubscriptionIDParams{
+		MerchantID:     sub.MerchantID,
+		SubscriptionID: &sub.ID,
+	})
+	switch {
+	case err == nil:
+		later(chargePaysThrough(sub, pay.OccurredAt.UTC()))
+	case !errors.Is(err, pgx.ErrNoRows):
+		return nil, err
+	}
 	if charged != nil {
 		later(chargePaysThrough(sub, *charged))
 	}
@@ -498,8 +508,8 @@ func SettleEndedBookPeriod(ctx context.Context, d *db.DB, sub *models.Subscripti
 }
 
 // chargePaysThrough is the latest a charge at start pays access through: a
-// cycle of its price on, or its own access duration when its price states
-// one; nil when neither is known.
+// cycle of its price (or accepted provider terms) on, or its own access
+// duration when its price states one; nil when neither is known.
 func chargePaysThrough(sub *models.Subscription, start time.Time) *time.Time {
 	var end *time.Time
 	if p := sub.Price; p != nil {
@@ -510,6 +520,16 @@ func chargePaysThrough(sub *models.Subscription, start time.Time) *time.Time {
 			end = &at
 		case hours != nil && *hours > 0:
 			at := start.Add(time.Duration(*hours) * time.Hour)
+			end = &at
+		}
+	}
+	if end == nil && sub.ProviderTerms != nil {
+		switch {
+		case sub.ProviderTerms.Months > 0:
+			at := calendarutil.AddMonths(start, sub.ProviderTerms.Months)
+			end = &at
+		case sub.ProviderTerms.Hours > 0:
+			at := start.Add(time.Duration(sub.ProviderTerms.Hours) * time.Hour)
 			end = &at
 		}
 	}

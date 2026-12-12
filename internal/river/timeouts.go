@@ -102,11 +102,27 @@ func Kinds() []string {
 	return out
 }
 
-// WorkerDefaults is River's, with the kind's budget as the job's timeout:
-// the client's JobTimeout is the host's, for its own workers.
+// maxRetryBackoff caps the delay between failed attempts of any OpenRails job
+// that does not override NextRetry (River's default attempt⁴ reaches 4+ days
+// by attempts 24–25).
+const maxRetryBackoff = 24 * time.Hour
+
+// WorkerDefaults is River's, with the kind's budget as the job's timeout and
+// retries capped at maxRetryBackoff: the client's JobTimeout and retry policy
+// are the host's, for its own workers.
 type WorkerDefaults[T river.JobArgs] struct{ river.WorkerDefaults[T] }
 
 func (WorkerDefaults[T]) Timeout(*river.Job[T]) time.Duration {
 	var args T
 	return Timeout(args.Kind())
+}
+
+// NextRetry waits attempt⁴ seconds, capped at maxRetryBackoff.
+func (WorkerDefaults[T]) NextRetry(job *river.Job[T]) time.Time {
+	attempt := 1
+	if job != nil && job.JobRow != nil {
+		attempt = min(max(job.Attempt, 1), 18) // 17⁴ s = 23.2h; 18⁴ s > 24h
+	}
+	delay := min(time.Duration(attempt*attempt*attempt*attempt)*time.Second, maxRetryBackoff)
+	return time.Now().Add(delay) //openrails:clock River schedules on its own wall clock
 }

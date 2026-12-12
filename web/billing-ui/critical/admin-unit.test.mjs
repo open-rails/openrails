@@ -58,12 +58,15 @@ let PSPSettingsPage
 let buildUnarchivePSPRequest
 let buildDeletePSPRequest
 let KpiChange
+let KpiViz
 let kpiBetter
 let CohortViz
 let knownThroughMonthIndex
 let tileInfo
 let AREA_FILL_OPACITY
+let TimeSeriesViz
 let firstStaleBucketIndex
+let trailingIncompleteMod
 let pivotTimeSeries
 let staleAsOf
 let isProjectedMemberFigure
@@ -142,7 +145,7 @@ before(async () => {
     buildCreatePSPPayload,
     webhookOnboardingSuffix,
   } = await ssr.ssrLoadModule("/src/admin/pages/settings/psp-model.ts"))
-  ;({ Change: KpiChange, better: kpiBetter } = await ssr.ssrLoadModule(
+  ;({ Change: KpiChange, KpiViz, better: kpiBetter } = await ssr.ssrLoadModule(
     "/src/admin/pages/dashboard/viz/kpi.tsx"
   ))
   ;({ CohortViz, knownThroughMonthIndex } = await ssr.ssrLoadModule(
@@ -151,9 +154,11 @@ before(async () => {
   ;({ tileInfo } = await ssr.ssrLoadModule(
     "/src/admin/pages/dashboard/info.ts"
   ))
-  ;({ AREA_FILL_OPACITY, firstStaleBucketIndex } = await ssr.ssrLoadModule(
-    "/src/admin/pages/dashboard/viz/time-series.tsx"
-  ))
+  ;({ AREA_FILL_OPACITY, TimeSeriesViz, firstStaleBucketIndex } =
+    await ssr.ssrLoadModule("/src/admin/pages/dashboard/viz/time-series.tsx"))
+  trailingIncompleteMod = await ssr.ssrLoadModule(
+    "/src/admin/pages/dashboard/incomplete.ts"
+  )
   ;({ pivotTimeSeries } = await ssr.ssrLoadModule(
     "/src/admin/pages/dashboard/lib.ts"
   ))
@@ -4199,5 +4204,521 @@ describe("Dashboard Reports, Range URL sync, and Net expansion copy", () => {
       }
     )
     assert.match(info.what, /added or canceled subscriptions/)
+  })
+
+  it("detects trailing incomplete/in-progress periods and splits sparkline and time-series tails cleanly", () => {
+    const {
+      trailingIncomplete,
+      trailingIncompleteIndex,
+      prepareSparklineData,
+      sparklineDomain,
+      splitSeriesTail,
+      tailKey,
+      inProgressLabel,
+    } = trailingIncompleteMod
+
+    const reg = {
+      loaded: true,
+      measures: [],
+      measure: (name) =>
+        ({
+          mrr: { name: "mrr", class: "snapshot", unit: "money" },
+          members: { name: "members", class: "snapshot", unit: "count" },
+          cash: { name: "cash", class: "additive", unit: "money" },
+          subscriber_movements: {
+            name: "subscriber_movements",
+            class: "additive",
+            unit: "count",
+          },
+          nrr: { name: "nrr", class: "ratio", unit: "ratio" },
+          entry_arpa: { name: "entry_arpa", class: "ratio", unit: "money" },
+          net_expansion_mrr: {
+            name: "net_expansion_mrr",
+            class: "additive",
+            unit: "money",
+          },
+          renewals_due: {
+            name: "renewals_due",
+            class: "additive",
+            unit: "money",
+          },
+          scheduled_mrr: {
+            name: "scheduled_mrr",
+            class: "additive",
+            unit: "money",
+          },
+        })[name],
+      dims: () => [],
+      direction: () => "neutral",
+      thresholds: () => [],
+      values: () => null,
+      perProduct: () => false,
+      takesCurrency: () => true,
+    }
+
+    const now = new Date("2026-12-12T00:25:00Z")
+    const dailyData = [
+      { bucket: "Dec 10", bucketISO: "2026-12-10T00:00:00Z", "series-0": 2400 },
+      { bucket: "Dec 11", bucketISO: "2026-12-11T00:00:00Z", "series-0": 2600 },
+      { bucket: "Dec 12", bucketISO: "2026-12-12T00:00:00Z", "series-0": 0 },
+    ]
+
+    // 1. Flow measure (cash) flags today's in-progress UTC day.
+    assert.deepEqual(
+      trailingIncomplete(dailyData, {
+        rangeEnd: "2026-12-13T00:00:00Z",
+        grain: "day",
+        timeZone: "UTC",
+        measures: ["cash"],
+        registry: reg,
+        now,
+      }),
+      { index: 2, reason: "in_progress", staleIndex: -1, inProgressIndex: 2 }
+    )
+
+    // 2. Ratio measure (nrr) flags current in-progress week.
+    const weeklyData = [
+      { bucket: "Nov 30", bucketISO: "2026-11-30T00:00:00Z", "series-0": 1.02 },
+      { bucket: "Dec 7", bucketISO: "2026-12-07T00:00:00Z", "series-0": 0.1 },
+    ]
+    assert.equal(
+      trailingIncompleteIndex(weeklyData, {
+        rangeEnd: "2026-12-13T00:00:00Z",
+        grain: "week",
+        timeZone: "UTC",
+        measures: ["nrr"],
+        registry: reg,
+        now,
+      }),
+      1
+    )
+
+    // 3. Monthly flow (net_expansion_mrr) flags current in-progress UTC month.
+    const monthlyData = [
+      { bucket: "Oct 2026", bucketISO: "2026-10-01T00:00:00Z", "series-0": 500 },
+      { bucket: "Nov 2026", bucketISO: "2026-11-01T00:00:00Z", "series-0": 620 },
+      { bucket: "Dec 2026", bucketISO: "2026-12-01T00:00:00Z", "series-0": 40 },
+    ]
+    assert.equal(
+      trailingIncompleteIndex(monthlyData, {
+        rangeEnd: "2026-12-13T00:00:00Z",
+        grain: "month",
+        timeZone: "UTC",
+        measures: ["net_expansion_mrr"],
+        registry: reg,
+        now,
+      }),
+      2
+    )
+
+    // 4. Historical completed ranges never flag in-progress buckets.
+    const novData = [
+      { bucket: "Nov 29", bucketISO: "2026-11-29T00:00:00Z", "series-0": 2100 },
+      { bucket: "Nov 30", bucketISO: "2026-11-30T00:00:00Z", "series-0": 2300 },
+    ]
+    assert.equal(
+      trailingIncompleteIndex(novData, {
+        rangeEnd: "2026-12-01T00:00:00Z",
+        grain: "day",
+        timeZone: "UTC",
+        measures: ["cash"],
+        registry: reg,
+        now,
+      }),
+      -1
+    )
+    // Historical weekly range ending Nov 30 stays solid even on Dec 3 (same calendar week as Nov 30).
+    assert.equal(
+      trailingIncompleteIndex(
+        [
+          { bucket: "Nov 23", bucketISO: "2026-11-23T00:00:00Z", "series-0": 90 },
+          { bucket: "Nov 30", bucketISO: "2026-11-30T00:00:00Z", "series-0": 15 },
+        ],
+        {
+          rangeEnd: "2026-12-01T00:00:00Z",
+          grain: "week",
+          timeZone: "UTC",
+          measures: ["cash"],
+          registry: reg,
+          now: new Date("2026-12-03T12:00:00Z"),
+        }
+      ),
+      -1
+    )
+
+    // 5. Forecast charts (explicit isForecast OR forecast measures) are NEVER flagged.
+    const forecastData = [
+      { bucket: "Dec 12", bucketISO: "2026-12-12T00:00:00Z", "series-0": 1200 },
+      { bucket: "Dec 13", bucketISO: "2026-12-13T00:00:00Z", "series-0": 1500 },
+      { bucket: "Dec 14", bucketISO: "2026-12-14T00:00:00Z", "series-0": 900 },
+    ]
+    assert.equal(
+      trailingIncompleteIndex(forecastData, {
+        rangeEnd: "2027-01-11T00:00:00Z",
+        grain: "day",
+        timeZone: "UTC",
+        measures: ["renewals_due"],
+        registry: reg,
+        now,
+      }),
+      -1
+    )
+    assert.equal(
+      trailingIncompleteIndex(forecastData, {
+        rangeEnd: "2027-01-11T00:00:00Z",
+        grain: "day",
+        timeZone: "UTC",
+        measures: ["scheduled_mrr"],
+        registry: reg,
+        isForecast: true,
+        now,
+      }),
+      -1
+    )
+
+    // 6. Snapshot measures (mrr, members) stay solid for today when synced,
+    //    and only flag trailing buckets when incompleteFrom marks them stale.
+    assert.equal(
+      trailingIncompleteIndex(dailyData, {
+        rangeEnd: "2026-12-13T00:00:00Z",
+        grain: "day",
+        timeZone: "UTC",
+        measures: ["mrr"],
+        registry: reg,
+        now,
+      }),
+      -1
+    )
+    assert.deepEqual(
+      trailingIncomplete(dailyData, {
+        incompleteFrom: "2026-12-11T06:00:00Z",
+        rangeEnd: "2026-12-13T00:00:00Z",
+        grain: "day",
+        timeZone: "UTC",
+        measures: ["mrr"],
+        registry: reg,
+        now,
+      }),
+      { index: 1, reason: "stale", staleIndex: 1, inProgressIndex: -1 }
+    )
+
+    // 7. Accounting timezone respects local calendar day boundary.
+    assert.equal(
+      trailingIncompleteIndex(
+        [
+          { bucket: "Dec 10", bucketISO: "2026-12-10T05:00:00Z", "series-0": 100 },
+          { bucket: "Dec 11", bucketISO: "2026-12-11T05:00:00Z", "series-0": 80 },
+        ],
+        {
+          rangeEnd: "2026-12-12T05:00:00Z",
+          grain: "day",
+          timeZone: "America/New_York",
+          measures: ["cash"],
+          registry: reg,
+          now: new Date("2026-12-12T03:00:00Z"), // 22:00 EST on Dec 11
+        }
+      ),
+      1
+    )
+
+    // 8. prepareSparklineData holds last complete value horizontally for flows
+    //    and keeps Y-axis domain unpoisoned by $0 incomplete day.
+    const sparkInput = [
+      { bucket: "Dec 9", bucketISO: "2026-12-09T00:00:00Z", "series-0": 2000 },
+      { bucket: "Dec 10", bucketISO: "2026-12-10T00:00:00Z", "series-0": 3000 },
+      { bucket: "Dec 11", bucketISO: "2026-12-11T00:00:00Z", "series-0": 2600 },
+      { bucket: "Dec 12", bucketISO: "2026-12-12T00:00:00Z", "series-0": 0 },
+    ]
+    const preparedFlow = prepareSparklineData(
+      sparkInput,
+      [{ key: "series-0" }],
+      3,
+      true
+    )
+    assert.equal(preparedFlow.hasTail, true)
+    assert.equal(preparedFlow.data[2]["series-0"], 2600)
+    assert.equal(preparedFlow.data[2][tailKey("series-0")], 2600)
+    assert.equal(preparedFlow.data[3]["series-0"], null)
+    assert.equal(
+      preparedFlow.data[3][tailKey("series-0")],
+      2600,
+      "flow sparkline tail must hold last complete value flat rather than plunging to 0"
+    )
+    const domain = sparklineDomain(
+      preparedFlow.data,
+      ["series-0", tailKey("series-0")],
+      false
+    )
+    assert.deepEqual(domain, [1900, 3100])
+
+    // Stale snapshot sparkline with projected values preserves projected tail;
+    // nulled stale snapshot holds anchor horizontally.
+    const projectedSnap = prepareSparklineData(
+      [
+        { bucket: "Dec 10", "series-0": 1500 },
+        { bucket: "Dec 11", "series-0": 1490 },
+        { bucket: "Dec 12", "series-0": 1475 },
+      ],
+      [{ key: "series-0" }],
+      1,
+      false
+    )
+    assert.equal(projectedSnap.data[0][tailKey("series-0")], 1500)
+    assert.equal(projectedSnap.data[1]["series-0"], null)
+    assert.equal(projectedSnap.data[1][tailKey("series-0")], 1490)
+    assert.equal(projectedSnap.data[2][tailKey("series-0")], 1475)
+
+    // 9. splitSeriesTail preserves exact wire cells and bridges across interior nulls for ratios.
+    const split = splitSeriesTail(
+      [
+        { bucket: "W1", "series-0": 0.95, "series-0:exact": 0.95 },
+        { bucket: "W2", "series-0": null, "series-0:exact": null },
+        { bucket: "W3", "series-0": 0.2, "series-0:exact": 0.2 },
+      ],
+      [{ key: "series-0", connectNulls: true }],
+      2
+    )
+    assert.equal(split[0][tailKey("series-0")], 0.95)
+    assert.equal(split[1][tailKey("series-0")], null)
+    assert.equal(split[2]["series-0"], null)
+    assert.equal(split[2][tailKey("series-0")], 0.2)
+    assert.equal(split[2]["series-0:exact"], 0.2)
+
+    // 10. MetricTooltip deduplicates bridge point and labels in-progress tail accurately.
+    const tipConfig = { "series-0": { label: "Cash", color: "var(--chart-1)" } }
+    const tipSeries = [
+      {
+        key: "series-0",
+        label: "Cash",
+        measure: "cash",
+        dimensions: [],
+        unit: "money",
+        currency: "USD",
+      },
+    ]
+    const bridgeTipHtml = renderToStaticMarkup(
+      React.createElement(
+        ChartContainer,
+        { config: tipConfig },
+        React.createElement(MetricTooltip, {
+          active: true,
+          label: "Dec 11",
+          series: tipSeries,
+          inProgressBucketFromMs: Date.parse("2026-12-12T00:00:00Z"),
+          grain: "day",
+          payload: [
+            {
+              name: "series-0",
+              dataKey: "series-0",
+              value: 2600,
+              color: "var(--chart-1)",
+              payload: {
+                bucketISO: "2026-12-11T00:00:00Z",
+                "series-0:exact": "2600.00",
+              },
+            },
+            {
+              name: tailKey("series-0"),
+              dataKey: tailKey("series-0"),
+              value: 2600,
+              color: "var(--muted-foreground)",
+              payload: {
+                bucketISO: "2026-12-11T00:00:00Z",
+                "series-0:exact": "2600.00",
+              },
+            },
+          ],
+        })
+      )
+    )
+    assert.equal(
+      (bridgeTipHtml.match(/\$2,600\.00/g) ?? []).length,
+      1,
+      "bridge point tooltip must not duplicate the series row"
+    )
+    assert.equal(bridgeTipHtml.includes("in progress"), false)
+
+    const tailTipHtml = renderToStaticMarkup(
+      React.createElement(
+        ChartContainer,
+        { config: tipConfig },
+        React.createElement(MetricTooltip, {
+          active: true,
+          label: "Dec 12",
+          series: tipSeries,
+          inProgressBucketFromMs: Date.parse("2026-12-12T00:00:00Z"),
+          grain: "day",
+          payload: [
+            {
+              name: tailKey("series-0"),
+              dataKey: tailKey("series-0"),
+              value: 0,
+              color: "var(--muted-foreground)",
+              payload: {
+                bucketISO: "2026-12-12T00:00:00Z",
+                "series-0:exact": "0.00",
+              },
+            },
+          ],
+        })
+      )
+    )
+    assert.ok(tailTipHtml.includes("Cash"))
+    assert.ok(tailTipHtml.includes("$0.00"))
+    assert.ok(tailTipHtml.includes(inProgressLabel("day")))
+    assert.ok(tailTipHtml.includes('data-tooltip-in-progress="true"'))
+
+    // 11. Live SSR checks for KpiViz sparklines and TimeSeriesViz charts using current UTC dates.
+    const todayStart = new Date()
+    todayStart.setUTCHours(0, 0, 0, 0)
+    const yesterdayStart = new Date(todayStart.getTime() - 86_400_000)
+    const tomorrowStart = new Date(todayStart.getTime() + 86_400_000)
+    const monthStart = new Date(
+      Date.UTC(todayStart.getUTCFullYear(), todayStart.getUTCMonth(), 1)
+    )
+    const prevMonthStart = new Date(
+      Date.UTC(todayStart.getUTCFullYear(), todayStart.getUTCMonth() - 1, 1)
+    )
+
+    const cashKpiHtml = renderWithServices(
+      React.createElement(KpiViz, {
+        result: {
+          timezone: "UTC",
+          range: {
+            from: yesterdayStart.toISOString(),
+            to: tomorrowStart.toISOString(),
+          },
+          columns: [
+            { name: "currency", kind: "dimension" },
+            { name: "cash", kind: "measure", unit: "money" },
+          ],
+          rows: [["USD", "2600.00"]],
+        },
+        spark: {
+          grain: "day",
+          timezone: "UTC",
+          range: {
+            from: yesterdayStart.toISOString(),
+            to: tomorrowStart.toISOString(),
+          },
+          columns: [
+            { name: "time", kind: "time" },
+            { name: "currency", kind: "dimension" },
+            { name: "cash", kind: "measure", unit: "money" },
+          ],
+          rows: [
+            [yesterdayStart.toISOString(), "USD", "2600.00"],
+            [todayStart.toISOString(), "USD", "0.00"],
+          ],
+        },
+        currency: "USD",
+        registry: reg,
+      })
+    )
+    assert.ok(
+      cashKpiHtml.includes('data-sparkline-incomplete="true"'),
+      "cash sparkline including today must mark trailing incomplete segment"
+    )
+
+    const mrrKpiHtml = renderWithServices(
+      React.createElement(KpiViz, {
+        result: {
+          timezone: "UTC",
+          range: {
+            from: yesterdayStart.toISOString(),
+            to: tomorrowStart.toISOString(),
+          },
+          columns: [
+            { name: "currency", kind: "dimension" },
+            { name: "mrr", kind: "measure", unit: "money" },
+          ],
+          rows: [["USD", "50000.00"]],
+        },
+        spark: {
+          grain: "day",
+          timezone: "UTC",
+          range: {
+            from: yesterdayStart.toISOString(),
+            to: tomorrowStart.toISOString(),
+          },
+          columns: [
+            { name: "time", kind: "time" },
+            { name: "currency", kind: "dimension" },
+            { name: "mrr", kind: "measure", unit: "money" },
+          ],
+          rows: [
+            [yesterdayStart.toISOString(), "USD", "49500.00"],
+            [todayStart.toISOString(), "USD", "50000.00"],
+          ],
+        },
+        currency: "USD",
+        registry: reg,
+      })
+    )
+    assert.equal(
+      mrrKpiHtml.includes("data-sparkline-incomplete"),
+      false,
+      "synced snapshot MRR sparkline must stay solid"
+    )
+
+    const forecastChartHtml = renderWithServices(
+      React.createElement(TimeSeriesViz, {
+        viz: "bar",
+        isForecast: true,
+        result: {
+          grain: "day",
+          timezone: "UTC",
+          range: {
+            from: todayStart.toISOString(),
+            to: new Date(todayStart.getTime() + 2 * 86_400_000).toISOString(),
+          },
+          columns: [
+            { name: "time", kind: "time" },
+            { name: "currency", kind: "dimension" },
+            { name: "renewals_due", kind: "measure", unit: "money" },
+          ],
+          rows: [
+            [todayStart.toISOString(), "USD", "1200.00"],
+            [tomorrowStart.toISOString(), "USD", "1500.00"],
+          ],
+        },
+        currency: "USD",
+        registry: reg,
+      })
+    )
+    assert.equal(
+      forecastChartHtml.includes("data-incomplete-from"),
+      false,
+      "forecast time-series chart must never be shaded as incomplete"
+    )
+
+    const monthlyFlowHtml = renderWithServices(
+      React.createElement(TimeSeriesViz, {
+        viz: "bar",
+        result: {
+          grain: "month",
+          timezone: "UTC",
+          range: {
+            from: prevMonthStart.toISOString(),
+            to: tomorrowStart.toISOString(),
+          },
+          columns: [
+            { name: "time", kind: "time" },
+            { name: "currency", kind: "dimension" },
+            { name: "net_expansion_mrr", kind: "measure", unit: "money" },
+          ],
+          rows: [
+            [prevMonthStart.toISOString(), "USD", "620.00"],
+            [monthStart.toISOString(), "USD", "40.00"],
+          ],
+        },
+        currency: "USD",
+        registry: reg,
+      })
+    )
+    assert.ok(
+      monthlyFlowHtml.includes(`data-incomplete-from="${monthStart.toISOString()}"`),
+      "monthly flow chart containing current month must mark trailing incomplete month"
+    )
   })
 })

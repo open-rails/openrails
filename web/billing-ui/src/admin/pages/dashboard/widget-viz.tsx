@@ -109,6 +109,7 @@ function WidgetVizBody({
           label={label}
           products={products}
           registry={registry}
+          isForecast={Boolean(query?.range?.next)}
         />
       )
     case "donut":

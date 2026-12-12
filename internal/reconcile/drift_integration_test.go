@@ -255,3 +255,86 @@ func TestConvergeProviderEndedUsesHistoricalLastPaidPeriodEnd(t *testing.T) {
 	require.NotNil(t, got.CanceledAt)
 	require.True(t, got.CanceledAt.UTC().Equal(wantEndedAt), "expected canceled_at <= ended_at (%s), got %s", wantEndedAt, got.CanceledAt.UTC())
 }
+
+func TestConvergeSubscriptionAbsentFromRosterUsesHistoricalPaidEnd(t *testing.T) {
+	ctx, database, pool, schema, mid := setupMirrorTestDB(t)
+	nmiPSP := seedMirrorPSP(t, ctx, pool, schema, mid, "nmi-absent-hist", "nmi", "test", "gw-absent-hist")
+
+	now := time.Date(2026, 12, 11, 1, 45, 25, 0, time.UTC)
+	tbl := func(name string) string { return pgx.Identifier{schema, name}.Sanitize() }
+
+	prodID := uuid.New()
+	priceID := uuid.New()
+	_, err := pool.Exec(ctx,
+		`INSERT INTO `+tbl("products")+` (merchant_id, id, key, display_name, tier_rank, archived, entitlements) VALUES ($1, $2, 'pro', 'Pro', 1, false, ARRAY['pro:member'])`,
+		mid.UUID(), prodID)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx,
+		`INSERT INTO `+tbl("prices")+` (merchant_id, id, product_id, key, public_id, kind, archived, revision, edits, amount, currency, billing_interval_hours) VALUES ($1, $2, $3, 'pro-30d', 'price_pro_30d', 'fixed', false, 1, 0, 23000000, 'USD', 720)`,
+		mid.UUID(), priceID, prodID)
+	require.NoError(t, err)
+
+	_, err = pool.Exec(ctx,
+		`INSERT INTO `+tbl("psp_sync_state")+` (merchant_id, psp_id, read_at) VALUES ($1, $2, $3)`,
+		mid.UUID(), nmiPSP, now)
+	require.NoError(t, err)
+
+	custID := uuid.New()
+	_, err = pool.Exec(ctx, `INSERT INTO `+tbl("customers")+` (merchant_id, id) VALUES ($1, $2)`, mid.UUID(), custID)
+	require.NoError(t, err)
+
+	subID := uuid.New()
+	startedAt := time.Date(2025, 11, 2, 23, 59, 20, 0, time.UTC)
+	lastPayAt := time.Date(2026, 7, 30, 9, 59, 22, 0, time.UTC)
+	wantEndedAt := lastPayAt.Add(720 * time.Hour)
+
+	_, err = pool.Exec(ctx,
+		`INSERT INTO `+tbl("subscriptions")+` (merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription, rail_subscription_id, status, started_at)
+		 VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', false, 'nmi-absent-1', 'active', $7)`,
+		mid.UUID(), subID, custID, prodID, priceID, nmiPSP, startedAt)
+	require.NoError(t, err)
+
+	repo := subscriptions.NewSubscriptionRepo(database)
+	sub, err := repo.GetByID(ctx, subID)
+	require.NoError(t, err)
+
+	snap := &RemoteSnapshot{
+		Provider:     ProviderNMI,
+		FetchedAt:    now,
+		Coverage:     SnapshotCoverage{SubscriptionsExhaustive: true},
+		Capabilities: Capabilities{Subscriptions: true, Transactions: true},
+		Transactions: []RemoteTransaction{
+			{
+				TransactionID:  "nmi-hist-sale-1",
+				SubscriptionID: "nmi-absent-1",
+				Type:           TransactionTypeSale,
+				Success:        true,
+				Amount:         "23.00",
+				Currency:       "USD",
+				OccurredAt:     lastPayAt,
+			},
+		},
+	}
+
+	lc := subscriptions.NewSubscriptionLifecycleService(database, nil, nil, nil, nil, clockwork.NewFakeClockAt(now))
+	res, err := ConvergeSubscriptionFromSnapshot(ctx, database.Log, database, lc, sub, snap, now, 7*24*time.Hour)
+	require.NoError(t, err)
+	require.True(t, res.Applied)
+
+	got, err := database.Gen(ctx).GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{MerchantID: mid.UUID(), ID: subID})
+	require.NoError(t, err)
+	require.Equal(t, string(models.StatusEnded), got.Status)
+	require.NotNil(t, got.SubStatus)
+	require.Equal(t, string(models.SubStatusProviderEnded), *got.SubStatus)
+	require.NotNil(t, got.EndedAt)
+	require.True(t, got.EndedAt.UTC().Equal(wantEndedAt), "expected historical ended_at %s, got %s", wantEndedAt, got.EndedAt.UTC())
+	require.NotNil(t, got.CanceledAt)
+	require.True(t, got.CanceledAt.UTC().Equal(wantEndedAt), "expected historical canceled_at %s, got %s", wantEndedAt, got.CanceledAt.UTC())
+
+	var logEndsAt time.Time
+	err = pool.QueryRow(ctx,
+		`SELECT ends_at FROM `+tbl("mrr_log")+` WHERE merchant_id = $1 AND subscription_id = $2 AND kind = 'cancel' ORDER BY occurred_at DESC, id DESC LIMIT 1`,
+		mid.UUID(), subID).Scan(&logEndsAt)
+	require.NoError(t, err)
+	require.True(t, logEndsAt.UTC().Equal(wantEndedAt), "expected mrr_log cancel ends_at %s, got %s", wantEndedAt, logEndsAt.UTC())
+}

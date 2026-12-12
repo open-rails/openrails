@@ -521,6 +521,13 @@ func TestDataLinkStreamingErrorDetectionAndSafetyCeiling(t *testing.T) {
 			wantNil    bool
 		}{
 			{
+				name:       "invalid or no transaction types",
+				body:       "Error: Invalid or no transaction type(s).1781",
+				wantIs:     ErrDataLinkInvalidTxnTypes,
+				wantNotIs:  ErrDataLinkAuth,
+				wantDetail: "Error: Invalid or no transaction type(s).1781",
+			},
+			{
 				name:       "error prefix preserves reason",
 				body:       "Error: invalid clientAccnum",
 				wantErr:    "ccbill api returned an error payload",

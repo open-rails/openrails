@@ -151,6 +151,12 @@ func streamNMITransactions(ctx context.Context, d *db.DB, lc *subscriptions.Subs
 		StartDate: from.Format(nmiint.QueryTimeFormat),
 		EndDate:   to.Add(-time.Second).Format(nmiint.QueryTimeFormat),
 	}
+	var endedToSettle map[uuid.UUID]struct{}
+	if skipRecorded {
+		// StepHistory sweeps strictly newest-to-oldest, so once every page of
+		// this window is recorded we can safely backdate discovery-ended rows.
+		endedToSettle = map[uuid.UUID]struct{}{}
+	}
 	err = client.PageTransactions(nmiint.Bulk(ctx), filter, time.Time{}, func(page []nmiint.QueryTransaction) error {
 		stats.pages++
 		stats.txns += len(page)
@@ -160,12 +166,18 @@ func streamNMITransactions(ctx context.Context, d *db.DB, lc *subscriptions.Subs
 		if len(page) == 0 {
 			return nil
 		}
-		if rerr := recordNMIHistory(ctx, d, lc, client, merchantID, psp, page, skipRecorded, now); rerr != nil {
+		if rerr := recordNMIHistory(ctx, d, lc, client, merchantID, psp, page, skipRecorded, endedToSettle, now); rerr != nil {
 			recordErr = rerr
 			return rerr
 		}
 		return nil
 	})
+	if err == nil && len(endedToSettle) > 0 {
+		if serr := settleDiscoveryEndedSubscriptions(ctx, d, endedToSettle, now); serr != nil {
+			recordErr = serr
+			err = serr
+		}
+	}
 	return stats, recordErr, err
 }
 
@@ -299,7 +311,7 @@ type nmiCharge struct {
 // not hold, on a known customer's vault, is a finding naming its charges;
 // one on a vault no customer holds is recorded nowhere. A renewal charge it
 // records renews its live subscription (renewFromRecordedCharges).
-func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLifecycleService, client *nmiint.NMIClient, merchantID, psp uuid.UUID, raw []nmiint.QueryTransaction, skipRecorded bool, now time.Time) error {
+func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLifecycleService, client *nmiint.NMIClient, merchantID, psp uuid.UUID, raw []nmiint.QueryTransaction, skipRecorded bool, endedCollector map[uuid.UUID]struct{}, now time.Time) error {
 	q := d.Gen(ctx)
 	byID := map[string]*nmiCharge{}
 	var order []string
@@ -410,6 +422,7 @@ func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscript
 		}
 	}
 	var settled []uuid.UUID
+	var localEnded map[uuid.UUID]struct{}
 	for sub, txns := range bySub {
 		current, err := repo.GetByID(ctx, sub)
 		if err != nil {
@@ -432,7 +445,22 @@ func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscript
 		if err := reconcile.RenewFromRecordedCharges(ctx, d, lc, sub, txns, now); err != nil {
 			return fmt.Errorf("renew %s from its charges: %w", billing.SubscriptionID(sub), err)
 		}
+		if isDiscoveryEndedSubscription(current) {
+			if endedCollector != nil {
+				endedCollector[sub] = struct{}{}
+			} else if skipRecorded {
+				if localEnded == nil {
+					localEnded = map[uuid.UUID]struct{}{}
+				}
+				localEnded[sub] = struct{}{}
+			}
+		}
 		settled = append(settled, sub)
+	}
+	if len(localEnded) > 0 {
+		if err := settleDiscoveryEndedSubscriptions(ctx, d, localEnded, now); err != nil {
+			return err
+		}
 	}
 	if len(settled) == 0 {
 		return nil
@@ -441,6 +469,41 @@ func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscript
 	return d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		return mrrhistory.Restate(ctx, d.NewWithPgxTx(tx).Gen(ctx), merchantID, settled, now)
 	})
+}
+
+func isDiscoveryEndedSubscription(sub *models.Subscription) bool {
+	if sub == nil || sub.Status != models.StatusEnded || sub.EndedAt == nil || sub.SubStatus == nil {
+		return false
+	}
+	return *sub.SubStatus == models.SubStatusProviderEnded || *sub.SubStatus == models.SubStatusUnpaidCutoff
+}
+
+// settleDiscoveryEndedSubscriptions backdates ended_at (and discovery-stamped
+// canceled_at) on provider_ended/unpaid_cutoff subscriptions once historical
+// charges are recorded, amending their mrr_log cancel row and restating MRR.
+func settleDiscoveryEndedSubscriptions(ctx context.Context, d *db.DB, subIDs map[uuid.UUID]struct{}, now time.Time) error {
+	ids := slices.Collect(maps.Keys(subIDs))
+	slices.SortFunc(ids, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
+	for _, id := range ids {
+		if err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			txdb := d.NewWithPgxTx(tx)
+			locked, err := subscriptions.NewSubscriptionRepo(txdb).GetByIDForUpdate(ctx, id)
+			if errors.Is(err, subscriptions.ErrSubscriptionNotFound) || errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if !isDiscoveryEndedSubscription(locked) {
+				return nil
+			}
+			_, err = subscriptions.SettleEndedBookPeriod(ctx, txdb, locked, nil, nil, now)
+			return err
+		}); err != nil {
+			return fmt.Errorf("settle discovery-ended subscription %s: %w", billing.SubscriptionID(id), err)
+		}
+	}
+	return nil
 }
 
 // deferOperationCharges drops from byID each charge whose order id names an

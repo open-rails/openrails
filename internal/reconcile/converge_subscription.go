@@ -233,6 +233,9 @@ func convergeSubscriptionFromSnapshotLookback(ctx context.Context, logger *slog.
 			d.Backfill[i].HistoryOnly = true
 		}
 	}
+	if err := resolveDecisionHistoricalEndedAt(ctx, database, sub, &d, now); err != nil {
+		return out, fmt.Errorf("converge subscription %s: resolve historical end: %w", sub.ID, err)
+	}
 	out.Decision = d
 
 	mirror := func() error {
@@ -270,6 +273,9 @@ func convergeSubscriptionFromSnapshotLookback(ctx context.Context, logger *slog.
 				for i := range d.Backfill {
 					d.Backfill[i].HistoryOnly = true
 				}
+			}
+			if err := resolveDecisionHistoricalEndedAt(ctx, database, sub, &d, now); err != nil {
+				return out, fmt.Errorf("converge subscription %s: resolve historical end: %w", sub.ID, err)
 			}
 			out.Decision = d
 			if applied, err = ApplyDecision(ctx, database, lc, sub, d, now); err != nil {

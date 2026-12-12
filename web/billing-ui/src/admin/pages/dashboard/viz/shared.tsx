@@ -16,6 +16,11 @@ import { formatSummaryAmount } from "#orba/lib/format"
 import { cn } from "#orba/lib/utils"
 
 import {
+  inProgressLabel,
+  isTailKey,
+  stripTailKey,
+} from "../incomplete"
+import {
   chartColor,
   dimValueLabel,
   exactKey,
@@ -278,13 +283,18 @@ export function MetricTooltip({
   swatchFillOpacity,
   incompleteFrom,
   staleBucketFromMs,
+  inProgressBucketFromMs,
+  grain,
   timeZone,
+  payload,
   ...props
 }: ComponentProps<typeof ChartTooltipContent> & {
   series: PivotSeries[]
   swatchFillOpacity?: number
   incompleteFrom?: string | null
   staleBucketFromMs?: number | null
+  inProgressBucketFromMs?: number | null
+  grain?: string
   timeZone?: string
 }) {
   const units = useUnits()
@@ -293,6 +303,11 @@ export function MetricTooltip({
     typeof staleBucketFromMs === "number" && Number.isFinite(staleBucketFromMs)
       ? staleBucketFromMs
       : incompleteMs
+  const inProgressFromMs =
+    typeof inProgressBucketFromMs === "number" &&
+    Number.isFinite(inProgressBucketFromMs)
+      ? inProgressBucketFromMs
+      : NaN
   const staleDate = React.useMemo(() => {
     if (!incompleteFrom) return null
     const d = new Date(incompleteFrom)
@@ -303,23 +318,74 @@ export function MetricTooltip({
       ...(timeZone ? { timeZone } : {}),
     })
   }, [incompleteFrom, timeZone])
+  const normalizedPayload = React.useMemo(() => {
+    if (!payload?.length) return payload
+    const baseKeys = new Set<string>()
+    for (const item of payload) {
+      if (item.type === "none") continue
+      const key = String(item.dataKey ?? item.name ?? "")
+      if (key && !isTailKey(key)) baseKeys.add(key)
+    }
+    return payload.flatMap((item) => {
+      if (item.type === "none") return [item]
+      const key = String(item.dataKey ?? item.name ?? "")
+      if (!isTailKey(key)) return [item]
+      const baseKey = stripTailKey(key)
+      if (baseKeys.has(baseKey)) return []
+      const foundIndex = series.findIndex((s) => s.key === baseKey)
+      const found = foundIndex >= 0 ? series[foundIndex] : undefined
+      return [
+        {
+          ...item,
+          name: baseKey,
+          dataKey: baseKey,
+          color: found ? seriesColor(found, foundIndex) : item.color,
+        },
+      ]
+    })
+  }, [payload, series])
+  const hasStaleNote = Number.isFinite(thresholdMs) && Boolean(staleDate)
+  const hasInProgressNote = Number.isFinite(inProgressFromMs)
   return (
     <ChartTooltipContent
       {...props}
+      payload={normalizedPayload}
       labelFormatter={
-        Number.isFinite(thresholdMs) && staleDate
-          ? (value, payload) => {
-              const row = payload?.[0]?.payload as
-                { bucketISO?: unknown } | undefined
+        hasStaleNote || hasInProgressNote
+          ? (value, tipPayload) => {
+              const row = tipPayload?.[0]?.payload as
+                | { bucketISO?: unknown }
+                | undefined
               const iso =
                 typeof row?.bucketISO === "string" ? row.bucketISO : ""
               const rowMs = iso ? Date.parse(iso) : NaN
-              if (Number.isFinite(rowMs) && rowMs >= thresholdMs) {
+              if (
+                hasStaleNote &&
+                Number.isFinite(rowMs) &&
+                rowMs >= thresholdMs
+              ) {
                 return (
                   <div className="flex flex-col gap-0.5">
                     <span>{value}</span>
                     <span className="text-[0.6875rem] font-normal text-muted-foreground">
                       {`Stale as of ${staleDate}`}
+                    </span>
+                  </div>
+                )
+              }
+              if (
+                hasInProgressNote &&
+                Number.isFinite(rowMs) &&
+                rowMs >= inProgressFromMs
+              ) {
+                return (
+                  <div className="flex flex-col gap-0.5">
+                    <span>{value}</span>
+                    <span
+                      className="text-[0.6875rem] font-normal text-muted-foreground"
+                      data-tooltip-in-progress="true"
+                    >
+                      {inProgressLabel(grain)}
                     </span>
                   </div>
                 )
