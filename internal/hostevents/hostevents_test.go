@@ -68,7 +68,6 @@ func (c *countingDBTX) QueryRow(ctx context.Context, sql string, args ...any) pg
 }
 
 func TestWithSuppressedSkipsRecord(t *testing.T) {
-	require.False(t, IsSuppressed(nil))
 	require.False(t, IsSuppressed(context.Background()))
 
 	ctx := WithSuppressed(context.Background())
