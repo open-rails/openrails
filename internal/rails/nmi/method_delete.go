@@ -149,7 +149,7 @@ func (h *MethodDeleteAdapter) Execute(ctx context.Context, intent gen.BillingAct
 	}
 
 	if !shared && !wholeVaultQualified(customer, pm.RailMethodRef) {
-		return intents.ParkedBeforeEffect("native vault contains unqualified billing entries; whole-vault deletion refused")
+		return intents.ParkedBeforeEffect(intents.NMIDeleteVaultUnqualified)
 	}
 	ctx, err = intents.StartProtectedEffect(ctx, h.DB, intent, h.Clock)
 	if err != nil {

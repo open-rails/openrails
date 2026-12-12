@@ -247,6 +247,10 @@ func TestMethodDeleteHandlerResolveSupportAndHelpers(t *testing.T) {
 	if RemovalNeedsSupport(gen.BillingAction{IntentType: TypeMethodDelete, Rail: models.CustodianHyperSwitch, Status: StatusFailedRetryable, LastFailureReason: &reason}) {
 		t.Fatal("non-NMI method_delete must never report RemovalNeedsSupport")
 	}
+	unqualified := NMIDeleteVaultUnqualified
+	if !RemovalNeedsSupport(gen.BillingAction{IntentType: TypeMethodDelete, Rail: string(models.RailNMI), Status: StatusPending, LastFailureReason: &unqualified}) {
+		t.Fatal("expected NMI method_delete parked on an unqualified vault to need support")
+	}
 
 	// Verify DeletedMethod, DecodeMethodDeleteRequest, authority and card-matching
 	// dispatch through registered MethodDeleteAdapter codecs.

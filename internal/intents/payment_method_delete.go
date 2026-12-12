@@ -22,6 +22,7 @@ const (
 	NMIDeleteOriginalVaultMissing = "NMI did not find the card before removal; the original vault could not be confirmed"
 	NMIDeleteCredentialUnproven   = "NMI did not find the card, but the removal credential could not be confirmed"
 	NMIDeleteCredentialRejected   = "NMI rejected the credential for the accepted card removal"
+	NMIDeleteVaultUnqualified     = "native vault contains unqualified billing entries; whole-vault deletion refused"
 )
 
 // NMIPaymentMethodDeletePayload freezes the owned target and deletion scope.
@@ -262,7 +263,7 @@ func RemovalNeedsSupport(row gen.BillingAction) bool {
 		return false
 	}
 	switch *row.LastFailureReason {
-	case NMIDeleteOriginalVaultMissing, NMIDeleteCredentialUnproven, NMIDeleteCredentialRejected:
+	case NMIDeleteOriginalVaultMissing, NMIDeleteCredentialUnproven, NMIDeleteCredentialRejected, NMIDeleteVaultUnqualified:
 		return true
 	}
 	return false
