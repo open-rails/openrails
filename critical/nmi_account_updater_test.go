@@ -3,6 +3,7 @@
 package critical_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -169,6 +170,22 @@ func TestNMIAccountUpdater(t *testing.T) {
 				require.Len(t, p.core.CallsTo(http.MethodPost, "transact.php", nil), sales, "no charge is sent")
 			})
 		}
+	})
+	t.Run("OR-J12-S241/a-schedule-named-advice-for-a-card-the-schedule-no-longer-charges-changes-nothing", func(t *testing.T) {
+		a, p, sub := nmiMembership(t)
+		quietFleet(t, a.world)
+		last4 := *storedCard(t, a, sub).Card.Last4
+		summary := p.core.RunAccountUpdater("critical-gateway", uuid.NewString(), nmimock.ACUClosedAccount, nmimock.ACUCard{Schedule: *sub.RailSubscriptionID})
+		// The notice names a card the schedule charged before (another last four).
+		stale := bytes.Replace(summary, []byte("******"+last4), []byte("******0000"), 1)
+		require.NotEqual(t, summary, stale, "the summary carries the masked card number")
+		deliverACU(t, a, stale)
+		holds(t, func() bool {
+			return storedCard(t, a, sub).Status == billing.PaymentMethodActive && noticeCount(t, a, "payment_method_update_required") == 0
+		}, 3*time.Second, 50*time.Millisecond, "the schedule's current card stays active and the customer is not asked")
+		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.SubscriptionActive, current.Status)
 	})
 	t.Run("OR-J12-S230/reconsent-route-resolves-brand-changed-mandate-and-renews-on-fresh-lineage", func(t *testing.T) {
 		a, p := newNMIWorld(t)
