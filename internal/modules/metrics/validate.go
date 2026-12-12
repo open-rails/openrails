@@ -48,6 +48,10 @@ type Plan struct {
 	HasTime  bool
 	Grain    string
 	From, To time.Time
+	// Window is the relative time window as asked, normalized
+	// (direction and seconds, e.g. last:86400), set only for an
+	// hour-based (Nh or PT...) last or next range; the cache keys by it.
+	Window string
 	// Zone is the merchant's accounting timezone: its midnights start days,
 	// weeks, months, quarters and years.
 	Zone    *time.Location
@@ -164,6 +168,7 @@ func ValidateIn(q *Query, now time.Time, zone *time.Location) (*Plan, *Validatio
 	}
 
 	var from, to time.Time
+	var relative string
 	rangeResolved := false
 	if q.Range == nil || (q.Range.Last == "" && q.Range.Next == "" && (q.Range.From == "" || q.Range.To == "")) {
 		add(FieldError{Code: "missing_range", Param: "range",
@@ -178,13 +183,19 @@ func ValidateIn(q *Query, now time.Time, zone *time.Location) (*Plan, *Validatio
 				Message: `range.last, range.next and range.from/range.to are mutually exclusive: use one relative window or explicit dates`})
 		} else {
 			var ok bool
+			direction := "last"
 			if q.Range.Next != "" {
+				direction = "next"
 				from, to, ok = resolveNext(window, now, zone)
 			} else {
 				from, to, ok = resolveLast(window, now, zone)
 			}
 			rangeResolved = ok
-			if !ok {
+			if ok {
+				if unit, _, seconds, _ := parseRelativeWindow(window); unit == "s" {
+					relative = direction + ":" + strconv.FormatInt(seconds, 10)
+				}
+			} else {
 				add(FieldError{Code: "invalid_range", Param: param,
 					Message: fmt.Sprintf(`could not parse %q: use "<N>h", "<N>d", "<N>w", "<N>m", "<N>y" or an ISO 8601 duration such as "PT24H", "P7D", "P1W", "P1M", "P1Y" (e.g. "7d"/"P7D" = the past 7 days incl. today; as next, today and the 6 days after)`, window)})
 			}
@@ -379,7 +390,7 @@ func ValidateIn(q *Query, now time.Time, zone *time.Location) (*Plan, *Validatio
 
 	plan := &Plan{
 		Measures: measures, Dims: dims, HasTime: hasTime, Grain: grain,
-		From: from, To: to, Zone: zone, Buckets: buckets, Filters: filters,
+		From: from, To: to, Window: relative, Zone: zone, Buckets: buckets, Filters: filters,
 		Order: q.Order, Limit: limit, Compare: q.Compare,
 		ImplicitCurrency: implicitCurrency, AsOf: now.UTC(),
 	}
