@@ -566,7 +566,7 @@ func diffDuplicates(provider Provider, idx *localIndex, ridx *remoteIndex) []Fin
 func ccbillLapseInDoubt(provider Provider, s *LocalSubscription, now time.Time) bool {
 	if !TraitsFor(provider).ChecksLapseInDoubt ||
 		(s.Status != string(models.StatusEnded) && !s.CancelAtPeriodEnd) ||
-		s.CancelType != string(models.CancelTypeExpired) && s.CancelType != string(models.CancelTypeUser) && s.CancelType != string(models.CancelTypeUnknown) {
+		s.EndReason != string(models.EndReasonDunningExhausted) && s.EndReason != string(models.EndReasonUnpaidCutoff) && s.EndReason != string(models.EndReasonUser) && s.EndReason != string(models.EndReasonUnknown) {
 		return false
 	}
 	end := s.EndedAt

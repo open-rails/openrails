@@ -109,7 +109,7 @@ export const DIM_NAMES: Record<string, string> = {
   product_group: "Product or tier group",
   price_id: "Price",
   billing_cycle: "Billing cycle",
-  cancel_type: "Who canceled",
+  end_reason: "End reason",
   reversed: "Cancel taken back",
   movement: "Change",
   plan: "Plan",

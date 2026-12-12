@@ -50,7 +50,7 @@ func LockSeatMembership(ctx context.Context, d *db.DB, terms InitialMembershipTe
 		return nil, ErrUpgradeReplacedChanged
 	}
 	if !admission {
-		userCanceled := (sub.Status == models.StatusEnded || sub.CancelAtPeriodEnd) && sub.CancelType != nil && *sub.CancelType == models.CancelTypeUser
+		userCanceled := (sub.Status == models.StatusEnded || sub.CancelAtPeriodEnd) && sub.EndReason != nil && *sub.EndReason == models.EndReasonUser
 		if (!sub.CancelAtPeriodEnd && sub.Status != models.StatusActive && sub.Status != models.StatusPastDue) && !userCanceled {
 			return nil, ErrUpgradeReplacedChanged
 		}

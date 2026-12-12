@@ -170,8 +170,8 @@ func qualifiesChargeAfterCancel(sub gen.BillingSubscription, chargedAt, now time
 	if !canceledStatus && !sub.CancelAtPeriodEnd {
 		return nil, false
 	}
-	ct := models.CancelType(models.DerefStr(sub.CancelType))
-	if !ct.Terminal() && ct != models.CancelTypeUpgrade {
+	er := models.EndReason(models.DerefStr(sub.EndReason))
+	if !er.Terminal() && er != models.EndReasonUpgrade {
 		return nil, false
 	}
 	canceled := incidents.EffectiveCancelAt(canceledStatus, sub.StartedAt, sub.CanceledAt, sub.EndedAt)
@@ -208,7 +208,7 @@ func chargeAfterCancelNeedsEnrich(ev map[string]any, action *string, sub gen.Bil
 }
 
 func buildChargeAfterCancelEnrichment(ev map[string]any, sub gen.BillingSubscription, pay gen.BillingPayment, canceled *time.Time) ([]byte, string, error) {
-	cancelType := models.DerefStr(sub.CancelType)
+	endReason := models.DerefStr(sub.EndReason)
 	offers := recommend.RefundChargeOffer(billing.PaymentID(pay.ID), 0, billing.RefundChargedAfterCancel)
 	if existing, ok := recommend.FromEvidence(ev); ok {
 		if params, has := existing.Params(recommend.ActionRefundCharge); has {
@@ -232,7 +232,7 @@ func buildChargeAfterCancelEnrichment(ev map[string]any, sub gen.BillingSubscrip
 		"amount":          strconv.FormatInt(pay.Amount, 10),
 		"currency":        pay.Currency,
 		"charged_at":      pay.OccurredAt.UTC().Format(time.RFC3339),
-		"cancel_type":     cancelType,
+		"end_reason":      endReason,
 		"blast_radius":    blast.EvidenceMap(),
 	}
 	offers.Apply(out)
@@ -263,7 +263,7 @@ func buildChargeAfterCancelEnrichment(ev map[string]any, sub gen.BillingSubscrip
 	if err != nil {
 		return nil, "", err
 	}
-	action := incidents.ChargeAfterCancelAction(pay.Amount, pay.Currency, pay.OccurredAt, canceled, cancelType, scheduleActive)
+	action := incidents.ChargeAfterCancelAction(pay.Amount, pay.Currency, pay.OccurredAt, canceled, endReason, scheduleActive)
 	return b, action, nil
 }
 

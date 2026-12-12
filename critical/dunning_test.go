@@ -50,14 +50,14 @@ func subscriptionState(t *testing.T, a *authorityWorld, id billing.SubscriptionI
 	return result
 }
 
-func subscriptionSubState(t *testing.T, a *authorityWorld, id billing.SubscriptionID, status, subStatus string) *billing.Subscription {
+func subscriptionSubState(t *testing.T, a *authorityWorld, id billing.SubscriptionID, status, dunningState string) *billing.Subscription {
 	t.Helper()
 	var result *billing.Subscription
 	eventually(t, func() bool {
 		var err error
 		result, err = a.alpha.Subscriptions().Get(t.Context(), id)
-		return err == nil && string(result.Status) == status && result.SubStatus != nil && string(*result.SubStatus) == subStatus
-	}, 20*time.Second, 20*time.Millisecond, "subscription must reach %s/%s", status, subStatus)
+		return err == nil && string(result.Status) == status && result.DunningState != nil && string(*result.DunningState) == dunningState
+	}, 20*time.Second, 20*time.Millisecond, "subscription must reach %s/%s", status, dunningState)
 	return result
 }
 
@@ -405,7 +405,7 @@ func TestDunning(t *testing.T) {
 		a.clock.advanceTo(expires.Add(2 * time.Hour))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		ended := subscriptionState(t, a, sub.ID, "ended")
-		require.Equal(t, billing.CancelTypeExpired, *ended.CancelType)
+		require.Equal(t, billing.EndReasonDunningExhausted, *ended.EndReason)
 		require.Empty(t, incidentsOf(t, a.alpha, incidents.HoldControls, incidents.ControlDisarmed, ""))
 	})
 	t.Run("OR-J16-S32/due-pass-queues-an-nmi-retry-without-waiting-on-the-gateway", func(t *testing.T) {

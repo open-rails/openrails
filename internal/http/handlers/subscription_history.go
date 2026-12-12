@@ -106,20 +106,20 @@ func subscriptionHistoryEntry(subscription billing.SubscriptionID, row gen.ListS
 	case row.Source == 1 && row.Kind == "status":
 		out.Kind = "subscription_transition"
 		out.Transition = &billing.SubscriptionHistoryTransition{
-			ToStatus: billing.SubscriptionStatus(row.ToStatus), Decision: row.Reason, CancelType: billing.CancelType(row.CancelType),
+			ToStatus: billing.SubscriptionStatus(row.ToStatus), Decision: row.Reason, EndReason: billing.EndReason(row.EndReason),
 			FromPeriodEnd: row.FromPeriodEnd, ToPeriodEnd: row.ToPeriodEnd,
 		}
 		if row.FromStatus != "" {
 			status := billing.SubscriptionStatus(row.FromStatus)
 			out.Transition.FromStatus = &status
 		}
-		if row.FromSubStatus != "" {
-			ss := billing.SubscriptionSubStatus(row.FromSubStatus)
-			out.Transition.FromSubStatus = &ss
+		if row.FromDunningState != "" {
+			ds := billing.DunningState(row.FromDunningState)
+			out.Transition.FromDunningState = &ds
 		}
-		if row.ToSubStatus != "" {
-			ss := billing.SubscriptionSubStatus(row.ToSubStatus)
-			out.Transition.ToSubStatus = &ss
+		if row.ToDunningState != "" {
+			ds := billing.DunningState(row.ToDunningState)
+			out.Transition.ToDunningState = &ds
 		}
 	case row.Source == 2:
 		out.Kind = "payment_attempt"

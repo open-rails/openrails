@@ -15,7 +15,7 @@ import (
 // pendingImportEnd is what a book recorded of a subscription's end while its
 // provider held it live (import_records.pending_end).
 type pendingImportEnd struct {
-	CancelType string     `json:"cancel_type"`
+	EndReason  string     `json:"end_reason"`
 	CanceledAt *time.Time `json:"canceled_at"`
 }
 
@@ -29,17 +29,17 @@ func applyBookPendingEnd(ctx context.Context, q *gen.Queries, merchantID uuid.UU
 	if err != nil {
 		return false, fmt.Errorf("pending import end of %s: %w", s.ID, err)
 	}
-	if len(ends) == 0 || (s.CancelType != nil && *s.CancelType == models.CancelTypeChargeback) {
+	if len(ends) == 0 || (s.EndReason != nil && *s.EndReason == models.EndReasonChargeback) {
 		return len(ends) > 0, nil
 	}
-	unstated := s.CancelType == nil || !s.CancelType.Reasoned()
+	unstated := s.EndReason == nil || !s.EndReason.Reasoned()
 	for _, raw := range ends {
 		var e pendingImportEnd
 		if err := json.Unmarshal(raw, &e); err != nil {
 			return false, fmt.Errorf("pending import end of %s: %w", s.ID, err)
 		}
-		if kind := models.CancelType(e.CancelType); unstated && kind != "" && kind != models.CancelTypeUnknown {
-			s.CancelType = &kind
+		if reason := models.EndReason(e.EndReason); unstated && reason != "" && reason != models.EndReasonUnknown {
+			s.EndReason = &reason
 		}
 		if at := e.CanceledAt; at != nil && (unstated || s.CanceledAt == nil) && (s.EndedAt == nil || !at.After(*s.EndedAt)) {
 			decided := at.UTC()

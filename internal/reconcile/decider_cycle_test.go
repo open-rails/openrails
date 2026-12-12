@@ -196,7 +196,7 @@ func TestDecideCancelAtPeriodEndNeverRenewsOrParks(t *testing.T) {
 		Subscriptions: []RemoteSubscription{{
 			RailSubscriptionID: "sched_nmi_1",
 			Status:             SubscriptionStatusCanceled,
-			CancelKind:         "user",
+			EndReason:          "user",
 		}},
 	}
 	if d := Decide(nmiSub, EvidenceBundle{Snapshot: nmiCanceledSnap, EvidenceFloor: start}, midPeriod, DefaultDunningWindow); d.Kind != TransitionNone || d.Reason != "cancel_at_period_end_scheduled" {
@@ -219,7 +219,7 @@ func TestDecideCancelAtPeriodEndNeverRenewsOrParks(t *testing.T) {
 		Subscriptions: []RemoteSubscription{{
 			RailSubscriptionID: "sched_nmi_1",
 			Status:             SubscriptionStatusCanceled,
-			CancelKind:         "chargeback",
+			EndReason:          "chargeback",
 		}},
 	}
 	if d := Decide(nmiSub, EvidenceBundle{Snapshot: nmiChargebackSnap, EvidenceFloor: start}, midPeriod, DefaultDunningWindow); d.Kind != TransitionCancel || !d.RemoteGone {
@@ -235,7 +235,7 @@ func TestDecideFirstPartyIgnoresAwaitingMethodAndUnverified(t *testing.T) {
 	awaiting := SubscriptionState{
 		CollectionPolicy:   models.CollectionPolicyNMISchedule,
 		Status:             string(models.StatusPastDue),
-		SubStatus:          string(models.SubStatusAwaitingMethod),
+		DunningState:       string(models.DunningStateAwaitingMethod),
 		Rail:               "nmi",
 		RailSubscriptionID: "sched_awaiting",
 		PeriodEnd:          &end,

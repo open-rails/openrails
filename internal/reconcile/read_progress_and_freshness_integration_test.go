@@ -115,7 +115,7 @@ func TestProviderReadProgressSinglePassParity(t *testing.T) {
 			{objAEndedQueued, true},
 		} {
 			_, err = tx.Exec(ctx,
-				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, product_id, status, cancel_type, ended_at, rail, collection_policy, card_subscription, customer_id, psp_id)
+				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, product_id, status, end_reason, ended_at, rail, collection_policy, card_subscription, customer_id, psp_id)
 				 VALUES ($1, $2, $3, 'ended', 'unknown', now() - interval '30 days', 'nmi', 'nmi_schedule', false, $4, $5)`,
 				mid.UUID(), spec.id, prodID, custID, pspA)
 			require.NoError(t, err)
@@ -314,8 +314,8 @@ func TestPSPReadsFullModeUpdatesSyncStateWithoutAdvancingCaughtUpAt(t *testing.T
 			{subPartialUnread, pspPartialUnread, "sub_partial_unread"},
 		} {
 			_, err = tx.Exec(ctx,
-				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, product_id, status, sub_status, cancel_type, rail, collection_policy, card_subscription, rail_subscription_id, customer_id, psp_id)
-				 VALUES ($1, $2, $3, 'ended', 'merchant_cancel', 'merchant', 'stripe', 'provider', true, $4, $5, $6)`,
+				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, product_id, status, end_reason, rail, collection_policy, card_subscription, rail_subscription_id, customer_id, psp_id)
+				 VALUES ($1, $2, $3, 'ended', 'merchant', 'stripe', 'provider', true, $4, $5, $6)`,
 				mid.UUID(), subSpec.id, prodID, subSpec.ref, custID, subSpec.psp)
 			require.NoError(t, err)
 			_, err = tx.Exec(ctx,
@@ -614,31 +614,29 @@ func TestListDuePSPReadsDrainsLiveThenNewestEndedCanceled(t *testing.T) {
 		type rowSpec struct {
 			id         uuid.UUID
 			status     string
-			subStatus  *string
-			cancelType *string
+			endReason  *string
 			endedAt    *time.Time
 			canceledAt *time.Time
 			reasons    []string
 			dueAt      time.Time
 		}
 		merchantCancel := "merchant"
-		merchantSubStatus := "merchant_cancel"
 		specs := []rowSpec{
 			// Insert in scrambled order to ensure SQL ORDER BY drives output.
-			{subCanceledUndatedLow, "ended", &merchantSubStatus, &merchantCancel, nil, nil, []string{"import"}, now.Add(-10 * time.Minute)},
-			{subCanceled2021, "ended", &merchantSubStatus, &merchantCancel, &t2021Mar, nil, []string{"import"}, now.Add(-20 * time.Minute)},
-			{subLiveNewerDue, "active", nil, nil, nil, nil, []string{"import"}, now.Add(-5 * time.Minute)},
-			{subCanceled2026CanceledOnly, "ended", &merchantSubStatus, &merchantCancel, nil, &t2026Jun, []string{"import"}, now.Add(-1 * time.Minute)},
-			{subCanceledUndatedHigh, "ended", &merchantSubStatus, &merchantCancel, nil, nil, []string{"import"}, now.Add(-10 * time.Minute)},
-			{subLiveOlderDue, "active", nil, nil, nil, nil, []string{"import"}, now.Add(-15 * time.Minute)},
-			{subCanceled2026Ended, "ended", &merchantSubStatus, &merchantCancel, &t2026Dec, &t2021Mar, []string{"import"}, now.Add(-1 * time.Minute)},
-			{subLiveUnverifiedFresh, "active", nil, nil, nil, nil, []string{"unverified"}, now.Add(-1 * time.Minute)},
+			{subCanceledUndatedLow, "ended", &merchantCancel, nil, nil, []string{"import"}, now.Add(-10 * time.Minute)},
+			{subCanceled2021, "ended", &merchantCancel, &t2021Mar, nil, []string{"import"}, now.Add(-20 * time.Minute)},
+			{subLiveNewerDue, "active", nil, nil, nil, []string{"import"}, now.Add(-5 * time.Minute)},
+			{subCanceled2026CanceledOnly, "ended", &merchantCancel, nil, &t2026Jun, []string{"import"}, now.Add(-1 * time.Minute)},
+			{subCanceledUndatedHigh, "ended", &merchantCancel, nil, nil, []string{"import"}, now.Add(-10 * time.Minute)},
+			{subLiveOlderDue, "active", nil, nil, nil, []string{"import"}, now.Add(-15 * time.Minute)},
+			{subCanceled2026Ended, "ended", &merchantCancel, &t2026Dec, &t2021Mar, []string{"import"}, now.Add(-1 * time.Minute)},
+			{subLiveUnverifiedFresh, "active", nil, nil, nil, []string{"unverified"}, now.Add(-1 * time.Minute)},
 		}
 		for i, s := range specs {
 			_, err = tx.Exec(ctx,
-				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, product_id, status, sub_status, cancel_type, ended_at, canceled_at, rail, collection_policy, card_subscription, rail_subscription_id, customer_id, psp_id)
-				 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'nmi', 'nmi_schedule', true, $9, $10, $11)`,
-				mid.UUID(), s.id, prodID, s.status, s.subStatus, s.cancelType, s.endedAt, s.canceledAt, fmt.Sprintf("sched-%d", i), custID, pspID)
+				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, product_id, status, end_reason, ended_at, canceled_at, rail, collection_policy, card_subscription, rail_subscription_id, customer_id, psp_id)
+				 VALUES ($1, $2, $3, $4, $5, $6, $7, 'nmi', 'nmi_schedule', true, $8, $9, $10)`,
+				mid.UUID(), s.id, prodID, s.status, s.endReason, s.endedAt, s.canceledAt, fmt.Sprintf("sched-%d", i), custID, pspID)
 			require.NoError(t, err)
 			_, err = tx.Exec(ctx,
 				`INSERT INTO `+schema+`.psp_reads (merchant_id, subscription_id, psp_id, reasons, due_at)
@@ -706,8 +704,8 @@ func TestPSPFreshnessMarksUnreadAwaitingReadImportsCatchingUp(t *testing.T) {
 			mid.UUID(), subID, prodID, custID, pspID)
 		require.NoError(t, err)
 		_, err = tx.Exec(ctx,
-			`INSERT INTO `+schema+`.subscriptions (merchant_id, id, product_id, status, sub_status, cancel_type, started_at, ended_at, rail, collection_policy, card_subscription, rail_subscription_id, customer_id, psp_id)
-			 VALUES ($1, $2, $3, 'ended', 'user_cancel', 'user', $6, $7, 'ccbill', 'provider', false, 'cc-sub-ended', $4, $5)`,
+			`INSERT INTO `+schema+`.subscriptions (merchant_id, id, product_id, status, end_reason, started_at, ended_at, rail, collection_policy, card_subscription, rail_subscription_id, customer_id, psp_id)
+			 VALUES ($1, $2, $3, 'ended', 'user', $6, $7, 'ccbill', 'provider', false, 'cc-sub-ended', $4, $5)`,
 			mid.UUID(), subEndedID, prodID, custID, pspID, endedAt.Add(-30*24*time.Hour), endedAt)
 		require.NoError(t, err)
 		_, err = tx.Exec(ctx,

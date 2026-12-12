@@ -43,7 +43,7 @@ func TestCancellationCustody(t *testing.T) {
 			now := a.clock.Now().UTC().Truncate(time.Second)
 			due := now.Add(-time.Hour)
 			member, sale := legacyCCBillMember(customerOf(a.alice), price, ccbillStored, "0812233445566778801", due)
-			member.End = &billing.DeclaredEnd{At: due, CanceledAt: &due, CancelType: billing.CancelTypeUser}
+			member.End = &billing.DeclaredEnd{At: due, CanceledAt: &due, EndReason: billing.EndReasonUser}
 			importLegacyCCBill(t, a, now)(member, sale)
 			// An ended member's first terms are its renewal's: a cycle from the charge.
 			for range 2 {
@@ -381,7 +381,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 				}
 				sameInstant(t, end, *current.EndedAt)
 				same(t, canceled.CanceledAt, current.CanceledAt)
-				require.Equal(t, canceled.CancelType, current.CancelType)
+				require.Equal(t, canceled.EndReason, current.EndReason)
 				require.Nil(t, current.Dunning)
 				access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"nmi:engine"}})
 				require.NoError(t, err)
@@ -745,7 +745,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 		require.Equal(t, lateAt.Format(time.RFC3339), ev["charged_at"])
 		require.Equal(t, ended.Format(time.RFC3339), ev["ended_at"])
 		require.NotContains(t, ev, "canceled_at", "dirty pre-start canceled_at must not be surfaced")
-		require.Equal(t, "user", ev["cancel_type"])
+		require.Equal(t, "user", ev["end_reason"])
 		require.NotNil(t, found[0].Action)
 		require.Contains(t, *found[0].Action, "23.00 USD")
 		require.Contains(t, *found[0].Action, "Refund this charge")
@@ -792,7 +792,7 @@ func canceledCCBillMember(t *testing.T) (*authorityWorld, *httptest.Server, bill
 	price := ccbillMemberPrice(t, a.alpha)
 	due := rebill.Add(-time.Hour)
 	member, sale := legacyCCBillMember(customerOf(a.alice), price, ccbillStored, "0812233445566778801", due)
-	member.End = &billing.DeclaredEnd{At: due, CanceledAt: &due, CancelType: billing.CancelTypeUser}
+	member.End = &billing.DeclaredEnd{At: due, CanceledAt: &due, EndReason: billing.EndReasonUser}
 	importLegacyCCBill(t, a, a.clock.Now())(member, sale)
 	return a, feed, member, due
 }

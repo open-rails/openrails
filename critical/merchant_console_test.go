@@ -1060,7 +1060,7 @@ func TestMerchantConsoleLists(t *testing.T) {
 			Customers:      []billing.DeclaredCustomer{{Customer: unpriced.customer}, {Customer: quit.customer}},
 			PaymentMethods: []billing.DeclaredPaymentMethod{{SourceID: "card-unpriced", Customer: unpriced.customer, Rail: "nmi", RailCustomerRef: unpriced.vault, RailMethodRef: vault.BillingID}},
 			Subscriptions: []billing.DeclaredSubscription{{SourceID: "unpriced", Customer: unpriced.customer, Product: price.ProductID, Rail: "nmi", RailSubscriptionID: unpriced.schedule},
-				c.subscription(quit, "quit", &billing.DeclaredEnd{At: start, CancelType: billing.CancelTypeUser})},
+				c.subscription(quit, "quit", &billing.DeclaredEnd{At: start, EndReason: billing.EndReasonUser})},
 		})
 		require.Empty(t, res.Blocked, "%v", res.Reasons)
 		tag := uuid.NewString()[:8]
@@ -1097,9 +1097,9 @@ func TestMerchantConsoleLists(t *testing.T) {
 		require.Nil(t, held["terms"], "no terms until its provider is read")
 		ended := one("customer_id=" + quit.customer.String())
 		require.Equal(t, "ended", ended["status"])
-		require.Equal(t, "user_cancel", ended["sub_status"])
+		require.Nil(t, ended["dunning_state"])
 		require.Equal(t, false, ended["cancel_at_period_end"])
-		require.Equal(t, "user", ended["cancel_type"])
+		require.Equal(t, "user", ended["end_reason"])
 		require.Equal(t, ended["id"], one("status=ended")["id"])
 		require.Equal(t, held["id"], one("status=active&product_id=" + price.ProductID.String())["id"])
 		require.Empty(t, listed("status=active&cancel_at_period_end=true"))

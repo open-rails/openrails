@@ -923,7 +923,7 @@ func (s *CCBillWebhookService) handleUpgradeSuccess(ctx context.Context) error {
 			Status:             reconcile.SubscriptionStatusCanceled,
 			RawStatus:          string(EventTypeUpgradeSuccess),
 			CanceledAt:         &now,
-			CancelKind:         string(models.CancelTypeUser),
+			EndReason:          string(models.EndReasonUser),
 		}, now)
 		s.mirrorSchedule(ctx, txdb, subscription, reconcile.RemoteSubscription{
 			RailSubscriptionID: ccBillSubID,
@@ -1165,7 +1165,7 @@ func (s *CCBillWebhookService) handleUserReactivation(ctx context.Context) error
 		if errors.Is(err, lifecycle.ErrIllegal) {
 			return raiseCCBillIncident(ctx, d, sub, ccbillReactivationUnapplied,
 				"CCBill reactivated a membership with no paid period left. Access returns with CCBill's next RenewalSuccess; confirm the charge in CCBill.",
-				map[string]any{"transaction_id": data.TransactionID, "next_renewal_date": data.NextRenewalDate, "cancel_type": subscriptions.NormalizeCancelType(sub.CancelType)})
+				map[string]any{"transaction_id": data.TransactionID, "next_renewal_date": data.NextRenewalDate, "end_reason": subscriptions.NormalizeEndReason(sub.EndReason)})
 		}
 		if err != nil {
 			return err
@@ -1377,7 +1377,7 @@ func (s *CCBillWebhookService) handleVoid(ctx context.Context) error {
 				if voided.Status != models.StatusEnded {
 					voided.SetCancelReason("CCBill void processed")
 				}
-				_, err := s.ccbillMirrorTransition(ctx, txdb, voided, lifecycle.Cancel{Kind: lifecycle.CancelMerchant, Immediate: true, At: s.now()},
+				_, err := s.ccbillMirrorTransition(ctx, txdb, voided, lifecycle.Cancel{Reason: lifecycle.EndMerchant, Immediate: true, At: s.now()},
 					ccbillNotice{revoke: models.AccessRevokeAdmin, ended: subscriptions.SubscriptionEndReasonRail})
 				if err != nil {
 					return fmt.Errorf("cancel voided subscription %s: %w", voided.ID, err)
@@ -1388,7 +1388,7 @@ func (s *CCBillWebhookService) handleVoid(ctx context.Context) error {
 					Status:             reconcile.SubscriptionStatusCanceled,
 					RawStatus:          string(EventTypeVoid),
 					CanceledAt:         &now,
-					CancelKind:         string(models.CancelTypeMerchant),
+					EndReason:          string(models.EndReasonMerchant),
 				}, now)
 			}
 		} else if canonicalVoidRef != "" {
@@ -1531,7 +1531,7 @@ func (s *CCBillWebhookService) handleChargeback(ctx context.Context) error {
 		if sub.Status != models.StatusEnded {
 			sub.SetCancelReason(fmt.Sprintf("CHARGEBACK: %s", chargebackReason))
 		}
-		_, err = s.ccbillMirrorTransition(ctx, txdb, sub, lifecycle.Cancel{Kind: lifecycle.CancelChargeback, Immediate: true, At: s.now()},
+		_, err = s.ccbillMirrorTransition(ctx, txdb, sub, lifecycle.Cancel{Reason: lifecycle.EndChargeback, Immediate: true, At: s.now()},
 			ccbillNotice{revoke: models.AccessRevokeChargeback, ended: subscriptions.SubscriptionEndReasonChargeback})
 		if err != nil {
 			return fmt.Errorf("cancel charged-back subscription %s: %w", sub.ID, err)
@@ -1542,7 +1542,7 @@ func (s *CCBillWebhookService) handleChargeback(ctx context.Context) error {
 			Status:             reconcile.SubscriptionStatusCanceled,
 			RawStatus:          string(EventTypeChargeback),
 			CanceledAt:         &now,
-			CancelKind:         string(models.CancelTypeChargeback),
+			EndReason:          string(models.EndReasonChargeback),
 		}, now)
 		if ledgerErr != nil {
 			var originalPaymentID *uuid.UUID
@@ -1901,7 +1901,7 @@ func ccbillRenewalTerms(data *CCBillRenewalSuccessEvent, transactionID, currency
 // reactivation incident): CCBill's next rebill restores it, as the member
 // asked. The incident resolves with that rebill.
 func memberReactivated(ctx context.Context, d *db.DB, sub *models.Subscription) (bool, error) {
-	if (sub.Status != models.StatusEnded && !sub.CancelAtPeriodEnd) || sub.CancelType == nil || *sub.CancelType != models.CancelTypeUser {
+	if (sub.Status != models.StatusEnded && !sub.CancelAtPeriodEnd) || sub.EndReason == nil || *sub.EndReason != models.EndReasonUser {
 		return false, nil
 	}
 	// An open item of it is the open incident; clearing it resolves that.
@@ -2076,12 +2076,12 @@ func (s *CCBillWebhookService) handleCancel(ctx context.Context) error {
 			}
 			return fmt.Errorf("failed to get subscription: %w", err)
 		}
-		cancel := lifecycle.Cancel{Kind: lifecycle.CancelUnknown, At: now}
+		cancel := lifecycle.Cancel{Reason: lifecycle.EndUnknown, At: now}
 		switch {
 		case failed:
-			cancel = lifecycle.Cancel{Kind: lifecycle.CancelExpired, Immediate: true, At: now}
+			cancel = lifecycle.Cancel{Reason: lifecycle.EndDunningExhausted, Immediate: true, At: now}
 		case sub.CurrentPeriodEndsAt != nil && ccbillDay(canceled).Before(ccbillDay(*sub.CurrentPeriodEndsAt)):
-			cancel = lifecycle.Cancel{Kind: lifecycle.CancelUser, At: now}
+			cancel = lifecycle.Cancel{Reason: lifecycle.EndUser, At: now}
 		}
 		needsPostCancelRefundCheck := false
 		if dated {
@@ -2106,7 +2106,7 @@ func (s *CCBillWebhookService) handleCancel(ctx context.Context) error {
 					// that landed first: apply the member cancel and raise refund
 					// review for the post-cancel charge so Renewal->Cancel
 					// converges with Cancel->Renewal.
-					cancel = lifecycle.Cancel{Kind: lifecycle.CancelUser, At: now}
+					cancel = lifecycle.Cancel{Reason: lifecycle.EndUser, At: now}
 					needsPostCancelRefundCheck = true
 				} else {
 					s.Log.WarnContext(ctx, "Ignoring a CCBill cancellation dated before a charge CCBill dates after it", "subscription_id", sub.ID, "canceled_at", canceled, "status", sub.Status)
@@ -2125,7 +2125,7 @@ func (s *CCBillWebhookService) handleCancel(ctx context.Context) error {
 					return nil
 				}
 				s.Log.WarnContext(ctx, "Holding a CCBill cancellation dated before a reactivation; CCBill's status read decides", "subscription_id", sub.ID, "canceled_at", canceled, "status", sub.Status)
-				ctx = subscriptionlog.WithHeldNotice(ctx, subscriptionlog.HeldNotice{CancelType: string(cancel.Kind), Reason: data.Reason})
+				ctx = subscriptionlog.WithHeldNotice(ctx, subscriptionlog.HeldNotice{EndReason: string(cancel.Reason), Reason: data.Reason})
 				_, err = s.ccbillMirrorTransition(ctx, d, sub, lifecycle.NoticeDisputed{}, ccbillNotice{})
 				return err
 			}
@@ -2158,7 +2158,7 @@ func (s *CCBillWebhookService) handleCancel(ctx context.Context) error {
 			Status:             reconcile.SubscriptionStatusCanceled,
 			RawStatus:          string(EventTypeCancellation),
 			CanceledAt:         &canceled,
-			CancelKind:         string(cancel.Kind),
+			EndReason:          string(cancel.Reason),
 		}, now)
 		if needsPostCancelRefundCheck {
 			return reconcile.RaiseRefundsAfterCancel(ctx, d, sub, now, nil)
@@ -2225,7 +2225,7 @@ func (s *CCBillWebhookService) handleExpiration(ctx context.Context) error {
 			return nil
 		}
 		applied = true
-		return lifecycle.Cancel{Kind: lifecycle.CancelUnknown, At: now}
+		return lifecycle.Cancel{Reason: lifecycle.EndUnknown, At: now}
 	}, ccbillNotice{revoke: models.AccessRevokeAdmin, ended: subscriptions.SubscriptionEndReasonAccessEnded, providerStopped: true}); err != nil {
 		return err
 	}
@@ -2237,7 +2237,7 @@ func (s *CCBillWebhookService) handleExpiration(ctx context.Context) error {
 		Status:             reconcile.SubscriptionStatusCanceled,
 		RawStatus:          string(EventTypeExpiration),
 		CanceledAt:         &now,
-		CancelKind:         string(models.CancelTypeExpired),
+		EndReason:          string(models.EndReasonDunningExhausted),
 	}, now)
 	return nil
 }

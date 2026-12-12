@@ -19,7 +19,7 @@ import (
 // transaction, queues the durable remote cancel when Stripe owns its billing.
 // why names the cancel's reason from the locked row. after runs in the
 // transaction once the local cancel is applied.
-func revokeStripeMembership(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, subID uuid.UUID, cancelType models.CancelType,
+func revokeStripeMembership(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, subID uuid.UUID, endReason models.EndReason,
 	why func(*models.Subscription) string, after func(context.Context, *db.DB, *models.Subscription) error) error {
 
 	err := database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -43,7 +43,7 @@ func revokeStripeMembership(ctx context.Context, database *db.DB, lc *subscripti
 		reason := why(sub)
 		rail := models.RailStripe
 		_, err = lc.CancelMembershipTx(ctx, d, &subscriptions.CancelMembershipParams{
-			SubscriptionID: &subID, Rail: &rail, CancelType: cancelType, Reason: &reason, RevokeAccess: true,
+			SubscriptionID: &subID, Rail: &rail, EndReason: endReason, Reason: &reason, RevokeAccess: true,
 		})
 		if err != nil {
 			return err

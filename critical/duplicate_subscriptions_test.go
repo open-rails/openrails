@@ -254,7 +254,7 @@ func TestDuplicateSubscriptions(t *testing.T) {
 
 		dup := w.stored(t, claimed{schedule: w.second})
 		require.Equal(t, string(billing.SubscriptionEnded), dup.Status)
-		require.Equal(t, "merchant", dup.CancelType)
+		require.Equal(t, "merchant", dup.EndReason)
 		require.Contains(t, cancelReason(t, w.a.world, w.a.alpha.MerchantID().UUID(), w.dupSub.UUID()), "duplicate of "+w.keptSub.String())
 		require.Equal(t, string(billing.SubscriptionActive), w.stored(t, w.kept).Status)
 		require.True(t, w.entitled(t), "access continues through the kept subscription")
@@ -325,7 +325,7 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		for _, sched := range []string{w.second, third} {
 			row := w.stored(t, claimed{schedule: sched})
 			require.Equal(t, string(billing.SubscriptionEnded), row.Status)
-			require.Equal(t, "merchant", row.CancelType)
+			require.Equal(t, "merchant", row.EndReason)
 		}
 		require.Contains(t, cancelReason(t, w.a.world, w.a.alpha.MerchantID().UUID(), w.dupSub.UUID()), "duplicate of "+w.keptSub.String())
 		require.Contains(t, cancelReason(t, w.a.world, w.a.alpha.MerchantID().UUID(), thirdSub.UUID()), "duplicate of "+w.keptSub.String())
@@ -661,7 +661,7 @@ func TestEmailDuplicates(t *testing.T) {
 			return !w.p.core.ScheduleLive(w.second) && slicesEqual(refundedCents(w.p.core, w.secondSales), []int64{0, 1000})
 		}, time.Minute, 200*time.Millisecond, "NMI refunds only the duplicate's newest charge and deletes its schedule")
 		require.Equal(t, make([]int64, len(w.keptSales)), refundedCents(w.p.core, w.keptSales))
-		require.Equal(t, "merchant", w.stored(t, claimed{schedule: w.second}).CancelType)
+		require.Equal(t, "merchant", w.stored(t, claimed{schedule: w.second}).EndReason)
 		require.Equal(t, string(billing.SubscriptionActive), w.stored(t, w.kept).Status, "the kept one stays on the other customer record")
 		require.True(t, w.entitled(t))
 	})

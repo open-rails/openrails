@@ -35,8 +35,8 @@ func TestPSPImportHistory(t *testing.T) {
 			require.NotNil(t, sub.CanceledAt)
 			require.True(t, canceled.Equal(*sub.CanceledAt), "canceled %s, want %s", *sub.CanceledAt, canceled)
 		}
-		require.NotNil(t, sub.CancelType)
-		require.Equal(t, kind, string(*sub.CancelType))
+		require.NotNil(t, sub.EndReason)
+		require.Equal(t, kind, string(*sub.EndReason))
 	}
 	only := func(t *testing.T, iw *importWorld, who billing.CustomerID) billing.Subscription {
 		t.Helper()
@@ -98,13 +98,13 @@ func TestPSPImportHistory(t *testing.T) {
 		}
 
 		a := only(t, iw, customerOf(iw.alice))
-		ended(t, a, t0.Add(95*day), t0.Add(95*day), "expired")
+		ended(t, a, t0.Add(95*day), t0.Add(95*day), "dunning_exhausted")
 		require.Equal(t, prices["price_plus"].ID, *a.PriceID, "it ended on the price it last billed")
 		b := only(t, iw, customerOf(iw.bob))
 		ended(t, b, t0.Add(15*day), t0.Add(15*day), "user")
 		// Stripe states why Carol's ended, not when.
 		c := only(t, iw, customerOf(carol))
-		ended(t, c, time.Time{}, time.Time{}, "expired")
+		ended(t, c, time.Time{}, time.Time{}, "dunning_exhausted")
 
 		for _, who := range []billing.CustomerID{customerOf(iw.alice), customerOf(iw.bob), customerOf(carol)} {
 			payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), iw.alpha, "ListPayments", billing.PaymentListParams{CustomerID: who})
@@ -253,10 +253,9 @@ func TestPSPImportHistory(t *testing.T) {
 		// provider_ended at paid_through and queues provider_cancel cleanup.
 		expiredSub := only(t, iw, customerOf(iw.alice))
 		require.Equal(t, billing.SubscriptionEnded, expiredSub.Status)
-		require.NotNil(t, expiredSub.SubStatus)
-		require.Equal(t, billing.SubStatusProviderEnded, *expiredSub.SubStatus)
-		require.NotNil(t, expiredSub.CancelType)
-		require.Equal(t, billing.CancelTypeProvider, *expiredSub.CancelType)
+		require.Nil(t, expiredSub.DunningState)
+		require.NotNil(t, expiredSub.EndReason)
+		require.Equal(t, billing.EndReasonProviderEnded, *expiredSub.EndReason)
 		require.NotNil(t, expiredSub.EndedAt)
 		require.True(t, paidThroughExpired.Equal(*expiredSub.EndedAt), "ended_at must equal settled paid_through %s, got %s", paidThroughExpired, *expiredSub.EndedAt)
 		require.NotNil(t, expiredSub.StartedAt, "NMI's record states its start")
@@ -268,8 +267,8 @@ func TestPSPImportHistory(t *testing.T) {
 		liveSub := only(t, iw, customerOf(iw.bob))
 		require.Equal(t, billing.SubscriptionActive, liveSub.Status)
 		require.True(t, liveSub.CancelAtPeriodEnd)
-		require.NotNil(t, liveSub.CancelType)
-		require.Equal(t, billing.CancelTypeProvider, *liveSub.CancelType)
+		require.NotNil(t, liveSub.EndReason)
+		require.Equal(t, billing.EndReasonProviderEnded, *liveSub.EndReason)
 		require.Nil(t, liveSub.EndedAt)
 		require.NotNil(t, liveSub.CurrentPeriodStartsAt)
 		require.True(t, recentStart.Equal(*liveSub.CurrentPeriodStartsAt))

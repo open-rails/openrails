@@ -35,7 +35,7 @@ type LocalSubscription struct {
 	CycleMonths                   int    // PriceID's calendar billing cycle in months, when set
 	ProductID                     uuid.UUID
 	Status                        string
-	SubStatus                     string
+	DunningState                  string
 	ProviderReadAt                *time.Time
 	CancelAtPeriodEnd             bool
 	Rail                          string
@@ -49,7 +49,7 @@ type LocalSubscription struct {
 	StartedAt                     *time.Time // nil: no source recorded it
 	EndedAt                       *time.Time
 	CanceledAt                    *time.Time
-	CancelType                    string
+	EndReason                     string
 	DeletionScheduledAt           *time.Time
 	TierGroup                     string
 	// NextRetryAt is its case invoice's next attempt.
@@ -219,7 +219,7 @@ func (l *PGLocalStateLoader) LoadCustomers(ctx context.Context, provider Provide
 			PriceCurrency:               models.DerefStr(row.PriceCurrency),
 			ProductID:                   row.ProductID,
 			Status:                      string(row.Status),
-			SubStatus:                   models.DerefStr(row.SubStatus),
+			DunningState:                models.DerefStr(row.DunningState),
 			ProviderReadAt:              row.ProviderReadAt,
 			CancelAtPeriodEnd:           row.CancelAtPeriodEnd,
 			Rail:                        row.Rail,
@@ -244,8 +244,8 @@ func (l *PGLocalStateLoader) LoadCustomers(ctx context.Context, provider Provide
 		} else if row.PriceBillingIntervalHours != nil && *row.PriceBillingIntervalHours > 0 {
 			s.CycleHours = int(*row.PriceBillingIntervalHours)
 		}
-		if row.CancelType != nil {
-			s.CancelType = *row.CancelType
+		if row.EndReason != nil {
+			s.EndReason = *row.EndReason
 		}
 		if row.TierGroup != nil {
 			s.TierGroup = *row.TierGroup

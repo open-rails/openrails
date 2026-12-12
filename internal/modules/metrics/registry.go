@@ -269,7 +269,7 @@ var Dimensions = []Dimension{
 	{Name: "product_group", Description: "what a customer holds as one product: a tier group, whose tiers are one product (tier_group:<name>), else the product (prod_<uuid>)"},
 	{Name: "price_id", Description: "immutable price id (product:price:v1)", Parse: typedDimValue(func(s string) (fmt.Stringer, error) { return billing.ParsePriceID(s) })},
 	{Name: "billing_cycle", Description: "price cadence: hourly|daily|weekly|monthly|quarterly|semiannual|annual|one_time", Values: []string{"hourly", "daily", "weekly", "monthly", "quarterly", "semiannual", "annual", "one_time"}},
-	{Name: "cancel_type", Description: "cancellation type recorded on the subscription (e.g. user, merchant, chargeback, failed_payment, expired)"},
+	{Name: "end_reason", Description: "why the subscription ended or is set to end (e.g. user, merchant, dunning_exhausted, unpaid_cutoff, provider_ended, chargeback, refund, upgrade, abandoned, unknown)"},
 	{Name: "reversed", Description: "whether a cancellation was later reversed (a resume): true | false", Values: []string{"true", "false"}},
 	{Name: "movement", Description: "what moved MRR: new (from none: never having paid for a subscription, or a first currency while another has MRR) | expansion | contraction | churn (to none) | reactivation (from none after MRR, or with none after paying for an earlier subscription, its end known or not) | correction (a prune); on scheduled_mrr churn | contraction | expansion", Values: []string{"new", "expansion", "contraction", "churn", "reactivation", "correction"}},
 	{Name: "plan", Description: "the plan a new customer began on: its price's product and price keys (product:price), a price's revisions one plan, a provider's price on the terms of another of its product that one's plan (the same plan through another PSP)"},
@@ -652,13 +652,13 @@ var families = map[Family]familySpec{
 			"price_id": `LEFT JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id`,
 		},
 		DimExprs: map[string]string{
-			"currency":    `COALESCE(pr.currency, '')`,
-			"rail":        `s.rail`,
-			"psp":         `COALESCE('psp_' || s.psp_id::text, '')`,
-			"product_id":  `'prod_' || s.product_id::text`,
-			"price_id":    `COALESCE(pr.public_id, '')`,
-			"cancel_type": `COALESCE(sc.cancel_type, 'unknown')`,
-			"reversed":    `CASE WHEN sc.reversed_at IS NULL THEN 'false' ELSE 'true' END`,
+			"currency":   `COALESCE(pr.currency, '')`,
+			"rail":       `s.rail`,
+			"psp":        `COALESCE('psp_' || s.psp_id::text, '')`,
+			"product_id": `'prod_' || s.product_id::text`,
+			"price_id":   `COALESCE(pr.public_id, '')`,
+			"end_reason": `COALESCE(sc.end_reason, 'unknown')`,
+			"reversed":   `CASE WHEN sc.reversed_at IS NULL THEN 'false' ELSE 'true' END`,
 		},
 	},
 	// At-risk MRR at a past t is its moves before t (reason any counts a
@@ -1051,7 +1051,7 @@ var rebillCycles = fmt.Sprintf(`(SELECT d.merchant_id, d.subscription_id,
 	UNION ALL
 	SELECT s.merchant_id, s.id, s.psp_id, s.rail,
 		'engine'::text, s.current_period_ends_at, pr.currency, s.current_period_ends_at + %[1]s,
-		CASE WHEN s.status = 'past_due' AND s.sub_status = 'awaiting_method' THEN 'method_unusable'
+		CASE WHEN s.status = 'past_due' AND s.dunning_state = 'awaiting_method' THEN 'method_unusable'
 			WHEN EXISTS (SELECT 1 FROM billing.incident_items fs JOIN billing.incidents n ON n.id = fs.incident_id
 				WHERE fs.merchant_id = s.merchant_id AND fs.type = 'renewal.stalled' AND fs.key = s.id::text
 				AND fs.cleared_at IS NULL AND n.subject = 'refused') THEN 'refused'
@@ -1064,7 +1064,7 @@ var rebillCycles = fmt.Sprintf(`(SELECT d.merchant_id, d.subscription_id,
 		JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
 		WHERE s.merchant_id = @merchant
 		AND s.current_period_ends_at >= @from AND s.current_period_ends_at < @to
-		AND s.collection_policy = 'engine' AND NOT s.cancel_at_period_end AND (s.status = 'active' OR (s.status = 'past_due' AND s.sub_status = 'awaiting_method')) AND s.deleted_at IS NULL
+		AND s.collection_policy = 'engine' AND NOT s.cancel_at_period_end AND (s.status = 'active' OR (s.status = 'past_due' AND s.dunning_state = 'awaiting_method')) AND s.deleted_at IS NULL
 		AND s.current_period_ends_at + %[1]s <= @to
 		AND NOT EXISTS (SELECT 1 FROM billing.payment_attempts a
 			WHERE a.merchant_id = s.merchant_id AND a.subscription_id = s.id AND a.renewal_due_at = s.current_period_ends_at)
@@ -1511,7 +1511,7 @@ var declared = []Measure{
 		Description: "Cancellation decisions on paying subscriptions (immediate or at period end), dated when decided; split by who canceled and whether the cancellation was later reversed.",
 		Formula:     "COUNT(paying subscriptions moved into canceled)",
 		Expr:        `COUNT(*)`,
-		Dims:        []string{"currency", "rail", "psp", "product_id", "price_id", "cancel_type", "reversed"}},
+		Dims:        []string{"currency", "rail", "psp", "product_id", "price_id", "end_reason", "reversed"}},
 	{Name: "churned_subscribers", Class: ClassAdditive, Family: FamMRRBase, Unit: "count", Internal: true,
 		Expr: `COALESCE(SUM(mv.churned) FILTER (WHERE mv.churned > 0 @churn_type), 0)::bigint`, Dims: []string{"currency", "churn_type", "psp", "product_id", "product_group"}},
 	{Name: "base_pruned", Class: ClassAdditive, Family: FamMRRBase, Unit: "count", Internal: true,

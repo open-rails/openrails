@@ -222,7 +222,7 @@ WITH due AS (
     SELECT s.id, s.customer_id, s.psp_id, s.rail, 'engine'::text, s.current_period_ends_at,
            (pr.amount * COALESCE(s.quantity, 1))::bigint, pr.currency,
            s.current_period_ends_at + make_interval(secs => CASE WHEN s.rail = 'solana' THEN $15::float8 ELSE $16::float8 END),
-           CASE WHEN s.status = 'past_due' AND s.sub_status = 'awaiting_method' THEN 'method_unusable'
+           CASE WHEN s.status = 'past_due' AND s.dunning_state = 'awaiting_method' THEN 'method_unusable'
                 WHEN EXISTS (SELECT 1 FROM billing.incident_items fs JOIN billing.incidents n ON n.id = fs.incident_id
                               WHERE fs.merchant_id = s.merchant_id AND fs.type = 'renewal.stalled' AND fs.key = s.id::text
                                 AND fs.cleared_at IS NULL AND n.subject = 'refused') THEN 'refused'
@@ -248,7 +248,7 @@ WITH due AS (
        AND ($11::timestamptz IS NULL OR s.current_period_ends_at < $11::timestamptz)
        AND ($12::timestamptz IS NULL
             OR (s.current_period_ends_at, s.id) < ($12::timestamptz, $13::uuid))
-       AND s.collection_policy = 'engine' AND NOT s.cancel_at_period_end AND (s.status = 'active' OR (s.status = 'past_due' AND s.sub_status = 'awaiting_method')) AND s.deleted_at IS NULL
+       AND s.collection_policy = 'engine' AND NOT s.cancel_at_period_end AND (s.status = 'active' OR (s.status = 'past_due' AND s.dunning_state = 'awaiting_method')) AND s.deleted_at IS NULL
        AND s.current_period_ends_at <= $14::timestamptz - make_interval(secs => LEAST($15::float8, $16::float8))
        AND s.current_period_ends_at + make_interval(secs => CASE WHEN s.rail = 'solana' THEN $15::float8 ELSE $16::float8 END) <= $14::timestamptz
        AND NOT EXISTS (SELECT 1 FROM billing.payment_attempts a

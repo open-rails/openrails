@@ -54,16 +54,16 @@ func TestSettleHotWindowPausedNMISchedules(t *testing.T) {
 		MerchantID: mid.UUID(), PspID: nmiPSP, EventDomain: HistoryCursor, WatermarkAt: now.Add(-35 * day),
 	}))
 
-	seedPaused := func(railSubID string, priceID uuid.UUID, status string, subStatus *string, startedAt time.Time, periodEnd *time.Time, days, months int) (uuid.UUID, uuid.UUID) {
+	seedPaused := func(railSubID string, priceID uuid.UUID, status string, dunningState *string, startedAt time.Time, periodEnd *time.Time, days, months int) (uuid.UUID, uuid.UUID) {
 		t.Helper()
 		custID := uuid.New()
 		subID := uuid.New()
 		_, err := pool.Exec(ctx, `INSERT INTO `+tbl("customers")+` (merchant_id, id) VALUES ($1, $2)`, mid.UUID(), custID)
 		require.NoError(t, err)
 		_, err = pool.Exec(ctx,
-			`INSERT INTO `+tbl("subscriptions")+` (merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription, provider_access_default_snapshot, rail_subscription_id, status, sub_status, started_at, current_period_ends_at, provider_read_at)
+			`INSERT INTO `+tbl("subscriptions")+` (merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription, provider_access_default_snapshot, rail_subscription_id, status, dunning_state, started_at, current_period_ends_at, provider_read_at)
 			 VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', false, true, $7, $8, $9, $10, $11, $12)`,
-			mid.UUID(), subID, custID, prodID, priceID, nmiPSP, railSubID, status, subStatus, startedAt, periodEnd, readAt)
+			mid.UUID(), subID, custID, prodID, priceID, nmiPSP, railSubID, status, dunningState, startedAt, periodEnd, readAt)
 		require.NoError(t, err)
 		require.NoError(t, MirrorProviderSchedule(ctx, q, mid.UUID(), nmiPSP, ProviderNMI, RemoteSubscription{
 			RailSubscriptionID: railSubID,
@@ -113,7 +113,7 @@ func TestSettleHotWindowPausedNMISchedules(t *testing.T) {
 	_, annualSub := seedPaused("nmi-hot-annual", priceAnnual, "active", nil, now.Add(-100*day), nil, 0, 12)
 
 	// 5. Intentional OpenRails past_due/awaiting_method pause -> left untouched.
-	awaiting := string(models.SubStatusAwaitingMethod)
+	awaiting := string(models.DunningStateAwaitingMethod)
 	dunningEnd := now.Add(-10 * day)
 	_, dunningSub := seedPaused("nmi-hot-dunning", priceMonthly, "past_due", &awaiting, now.Add(-60*day), &dunningEnd, 30, 0)
 
@@ -131,9 +131,10 @@ func TestSettleHotWindowPausedNMISchedules(t *testing.T) {
 	gotLive, err := q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{MerchantID: mid.UUID(), ID: liveSub})
 	require.NoError(t, err)
 	require.Equal(t, string(models.StatusActive), gotLive.Status)
+	require.Nil(t, gotLive.DunningState)
 	require.True(t, gotLive.CancelAtPeriodEnd)
-	require.NotNil(t, gotLive.CancelType)
-	require.Equal(t, string(models.CancelTypeProvider), *gotLive.CancelType)
+	require.NotNil(t, gotLive.EndReason)
+	require.Equal(t, string(models.EndReasonProviderEnded), *gotLive.EndReason)
 	require.NotNil(t, gotLive.CurrentPeriodStartsAt)
 	require.True(t, recentPay.Equal(gotLive.CurrentPeriodStartsAt.UTC()))
 	require.NotNil(t, gotLive.CurrentPeriodEndsAt)
@@ -148,10 +149,9 @@ func TestSettleHotWindowPausedNMISchedules(t *testing.T) {
 	gotExp, err := q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{MerchantID: mid.UUID(), ID: expiredSub})
 	require.NoError(t, err)
 	require.Equal(t, string(models.StatusEnded), gotExp.Status)
-	require.NotNil(t, gotExp.SubStatus)
-	require.Equal(t, string(models.SubStatusProviderEnded), *gotExp.SubStatus)
-	require.NotNil(t, gotExp.CancelType)
-	require.Equal(t, string(models.CancelTypeProvider), *gotExp.CancelType)
+	require.Nil(t, gotExp.DunningState)
+	require.NotNil(t, gotExp.EndReason)
+	require.Equal(t, string(models.EndReasonProviderEnded), *gotExp.EndReason)
 	require.NotNil(t, gotExp.EndedAt)
 	require.True(t, oldPay.Add(30*day).Equal(gotExp.EndedAt.UTC()))
 
@@ -159,8 +159,9 @@ func TestSettleHotWindowPausedNMISchedules(t *testing.T) {
 	gotNever, err := q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{MerchantID: mid.UUID(), ID: neverSub})
 	require.NoError(t, err)
 	require.Equal(t, string(models.StatusEnded), gotNever.Status)
-	require.NotNil(t, gotNever.SubStatus)
-	require.Equal(t, string(models.SubStatusProviderEnded), *gotNever.SubStatus)
+	require.Nil(t, gotNever.DunningState)
+	require.NotNil(t, gotNever.EndReason)
+	require.Equal(t, string(models.EndReasonProviderEnded), *gotNever.EndReason)
 	require.NotNil(t, gotNever.EndedAt)
 	require.True(t, neverStart.Equal(gotNever.EndedAt.UTC()))
 
@@ -180,6 +181,6 @@ func TestSettleHotWindowPausedNMISchedules(t *testing.T) {
 	gotDunning, err := q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{MerchantID: mid.UUID(), ID: dunningSub})
 	require.NoError(t, err)
 	require.Equal(t, string(models.StatusPastDue), gotDunning.Status)
-	require.NotNil(t, gotDunning.SubStatus)
-	require.Equal(t, string(models.SubStatusAwaitingMethod), *gotDunning.SubStatus)
+	require.NotNil(t, gotDunning.DunningState)
+	require.Equal(t, string(models.DunningStateAwaitingMethod), *gotDunning.DunningState)
 }

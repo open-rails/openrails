@@ -114,7 +114,7 @@ func Resumable(sub *models.Subscription, now time.Time) bool {
 	// A renewal OpenRails collects (engine, Solana pulls) resumes only from an
 	// ordinary user cancellation. Terminal failures, merchant revocation and
 	// chargebacks require a new decision.
-	if (sub.CollectionPolicy == models.CollectionPolicyEngine || sub.Rail == models.RailSolana) && (sub.CancelType == nil || *sub.CancelType != models.CancelTypeUser) {
+	if (sub.CollectionPolicy == models.CollectionPolicyEngine || sub.Rail == models.RailSolana) && (sub.EndReason == nil || *sub.EndReason != models.EndReasonUser) {
 		return false
 	}
 	if CardSubscription(sub) && sub.PaymentMethodID == nil && !FollowsDefault(sub) {

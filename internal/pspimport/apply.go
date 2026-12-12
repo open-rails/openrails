@@ -384,7 +384,7 @@ func (l *lander) subscription(customer billing.CustomerID, r gen.BillingImportRe
 	sub := billing.DeclaredSubscription{SourceID: r.SourceID, Customer: customer, Price: price.id, Rail: billing.Rail(l.scope.Rail),
 		RailSubscriptionID: refOf(r), PSP: billing.PSPRef{ID: &pspID}}
 	if data.Ended {
-		end := &billing.DeclaredEnd{CancelType: providerCancelType(data.EndKind)}
+		end := &billing.DeclaredEnd{EndReason: providerEndReason(data.EndKind)}
 		if data.EndedAt != nil {
 			end.At = *data.EndedAt
 		}
@@ -397,16 +397,16 @@ func (l *lander) subscription(customer billing.CustomerID, r gen.BillingImportRe
 	return sub, "", nil
 }
 
-// providerCancelType is the cancel type a provider's end kind states, "" for
+// providerEndReason is the end reason a provider's end kind states, "" for
 // none.
-func providerCancelType(kind string) billing.CancelType {
+func providerEndReason(kind string) billing.EndReason {
 	switch kind {
 	case "user_canceled":
-		return billing.CancelTypeUser
+		return billing.EndReasonUser
 	case "chargeback":
-		return billing.CancelTypeChargeback
+		return billing.EndReasonChargeback
 	case "payment_failed":
-		return billing.CancelTypeExpired
+		return billing.EndReasonDunningExhausted
 	}
 	return ""
 }

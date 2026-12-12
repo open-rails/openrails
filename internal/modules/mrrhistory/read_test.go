@@ -60,8 +60,8 @@ func TestDerivedUsesSinglePassCancelEpisodes(t *testing.T) {
 	sql := Derived("$2::timestamptz")
 	require.Contains(t, sql, "mrr_ep AS (")
 	require.Contains(t, sql, "mrr_ep_items AS (")
-	require.Contains(t, sql, "any_value(c.cancel_type)")
-	require.NotContains(t, sql, "array_agg(c.cancel_type")
+	require.Contains(t, sql, "any_value(c.end_reason)")
+	require.NotContains(t, sql, "array_agg(c.end_reason")
 }
 
 func TestNowSQLScopesToLevelSubscriptions(t *testing.T) {

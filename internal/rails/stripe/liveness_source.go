@@ -420,16 +420,16 @@ func StripeRemoteStatus(status string, retryExhausted bool) reconcile.Subscripti
 	}
 }
 
-// StripeCancelKind is why Stripe says a subscription ended, in OpenRails'
-// cancel vocabulary; "" when it does not say.
-func StripeCancelKind(reason string) string {
+// StripeEndReason is why Stripe says a subscription ended, in OpenRails'
+// end_reason vocabulary; "" when it does not say.
+func StripeEndReason(reason string) string {
 	switch reason {
 	case "cancellation_requested":
-		return string(models.CancelTypeUser)
+		return string(models.EndReasonUser)
 	case "payment_failed":
-		return string(models.CancelTypeExpired)
+		return string(models.EndReasonDunningExhausted)
 	case "payment_disputed":
-		return string(models.CancelTypeChargeback)
+		return string(models.EndReasonChargeback)
 	}
 	return ""
 }
@@ -508,7 +508,7 @@ func StripeSnapshotFromLiveness(railSubID string, rec StripeLivenessRecord, now 
 			at := rec.CanceledAt
 			sub.CanceledAt = &at
 		}
-		sub.CancelKind = StripeCancelKind(rec.CancellationReason)
+		sub.EndReason = StripeEndReason(rec.CancellationReason)
 	}
 	snap.Subscriptions = []reconcile.RemoteSubscription{sub}
 	// Invoice settlement is an obligation fact, not a fabricated Charge.

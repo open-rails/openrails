@@ -419,7 +419,7 @@ func TestStagedActions(t *testing.T) {
 		nowAt := a.clock.Now()
 		_, err = a.pool.Exec(t.Context(),
 			"UPDATE "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+
-				" SET status = 'ended', sub_status = 'dunning_exhausted', canceled_at = $1, ended_at = $1, cancel_type = 'expired', deletion_scheduled_at = $1 WHERE merchant_id = $2 AND id = $3",
+				" SET status = 'ended', dunning_state = NULL, canceled_at = $1, ended_at = $1, end_reason = 'dunning_exhausted', deletion_scheduled_at = $1 WHERE merchant_id = $2 AND id = $3",
 			nowAt, a.alpha.MerchantID().UUID(), subCancelID)
 		require.NoError(t, err)
 		cancelRow, err := intents.NewStore(internalengine.Graph(a.engine).Runtime.DB).Enqueue(mctx, intents.EnqueueParams{
@@ -544,7 +544,7 @@ func TestStagedActions(t *testing.T) {
 		nowAt := a.clock.Now()
 		_, err := a.pool.Exec(t.Context(),
 			"UPDATE "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+
-				" SET status = 'ended', sub_status = 'dunning_exhausted', canceled_at = $1, ended_at = $1, cancel_type = 'expired', deletion_scheduled_at = $1 WHERE merchant_id = $2 AND id = $3",
+				" SET status = 'ended', dunning_state = NULL, canceled_at = $1, ended_at = $1, end_reason = 'dunning_exhausted', deletion_scheduled_at = $1 WHERE merchant_id = $2 AND id = $3",
 			nowAt, a.alpha.MerchantID().UUID(), subCancelID)
 		require.NoError(t, err)
 		stagedCancel, err := intents.NewStore(internalengine.Graph(a.engine).Runtime.DB).Enqueue(mctx, intents.EnqueueParams{
@@ -585,13 +585,13 @@ func TestStagedActions(t *testing.T) {
 		// 1. Alice's subscription is canceled -> staged renewal charge is no longer relevant!
 		_, err = a.pool.Exec(t.Context(),
 			"UPDATE "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+
-				" SET status = 'ended', sub_status = 'user_cancel', canceled_at = $1, ended_at = $1, cancel_type = 'user' WHERE merchant_id = $2 AND id = $3",
+				" SET status = 'ended', dunning_state = NULL, canceled_at = $1, ended_at = $1, end_reason = 'user' WHERE merchant_id = $2 AND id = $3",
 			a.clock.Now(), a.alpha.MerchantID().UUID(), subRenew.ID.UUID())
 		require.NoError(t, err)
 		// 2. subCancel is resumed -> staged NMI provider_cancel is no longer relevant!
 		_, err = a.pool.Exec(t.Context(),
 			"UPDATE "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+
-				" SET status = 'active', sub_status = NULL, canceled_at = NULL, ended_at = NULL, cancel_type = NULL, deletion_scheduled_at = NULL WHERE merchant_id = $1 AND id = $2",
+				" SET status = 'active', dunning_state = NULL, canceled_at = NULL, ended_at = NULL, end_reason = NULL, deletion_scheduled_at = NULL WHERE merchant_id = $1 AND id = $2",
 			a.alpha.MerchantID().UUID(), subCancelID)
 		require.NoError(t, err)
 
@@ -831,7 +831,7 @@ func TestStagedActions(t *testing.T) {
 		// Local subscription ending + access revocation execute immediately under
 		// writes=readonly and destructive_armed=false.
 		ended := subscriptionState(t, n.a, n.sub.ID, "ended")
-		require.Equal(t, billing.CancelTypeExpired, *ended.CancelType)
+		require.Equal(t, billing.EndReasonUnpaidCutoff, *ended.EndReason)
 		require.Equal(t, "unpaid_past_resume_cutoff", cancelReason(t, n.a.world, n.a.alpha.MerchantID().UUID(), n.sub.ID.UUID()))
 		require.False(t, entitled(t, n.a.alpha, n.sub.CustomerID, "nmi:member"), "local access must be revoked immediately")
 

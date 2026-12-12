@@ -121,21 +121,21 @@ func TestDeclaredSubscriptionDatesValidation(t *testing.T) {
 				Customer:           billing.CustomerID(uuid.New()),
 				Rail:               billing.RailNMI,
 				RailSubscriptionID: "sched_future",
-				End:                &billing.DeclaredEnd{At: futureEnd, CanceledAt: &canceledAt, CancelType: billing.CancelTypeUser},
+				End:                &billing.DeclaredEnd{At: futureEnd, CanceledAt: &canceledAt, EndReason: billing.EndReasonUser},
 			},
 			psp:     uuid.New(),
 			product: uuid.New(),
 		}, earlierAsOf, now)
 		require.Equal(t, "active", future.Status)
-		require.Nil(t, future.SubStatus)
+		require.Nil(t, future.DunningState)
 		require.True(t, future.CancelAtPeriodEnd)
 		require.NotNil(t, future.CurrentPeriodEndsAt)
 		require.True(t, future.CurrentPeriodEndsAt.Equal(futureEnd))
 		require.Nil(t, future.EndedAt)
 		require.NotNil(t, future.CanceledAt)
 		require.True(t, future.CanceledAt.Equal(canceledAt))
-		require.NotNil(t, future.CancelType)
-		require.Equal(t, "user", *future.CancelType)
+		require.NotNil(t, future.EndReason)
+		require.Equal(t, "user", *future.EndReason)
 
 		// Future-dated cancel without canceled_at coalesces to min(asOf, now).
 		noCanceledAt := newLandRow(1, subFact{
@@ -150,15 +150,15 @@ func TestDeclaredSubscriptionDatesValidation(t *testing.T) {
 			product: uuid.New(),
 		}, earlierAsOf, now)
 		require.Equal(t, "active", noCanceledAt.Status)
-		require.Nil(t, noCanceledAt.SubStatus)
+		require.Nil(t, noCanceledAt.DunningState)
 		require.True(t, noCanceledAt.CancelAtPeriodEnd)
 		require.NotNil(t, noCanceledAt.CurrentPeriodEndsAt)
 		require.True(t, noCanceledAt.CurrentPeriodEndsAt.Equal(futureEnd))
 		require.Nil(t, noCanceledAt.EndedAt)
 		require.NotNil(t, noCanceledAt.CanceledAt)
 		require.True(t, noCanceledAt.CanceledAt.Equal(earlierAsOf))
-		require.NotNil(t, noCanceledAt.CancelType)
-		require.Equal(t, "unknown", *noCanceledAt.CancelType)
+		require.NotNil(t, noCanceledAt.EndReason)
+		require.Equal(t, "unknown", *noCanceledAt.EndReason)
 
 		// Past-ended cancel stays ended.
 		past := newLandRow(2, subFact{
@@ -167,14 +167,15 @@ func TestDeclaredSubscriptionDatesValidation(t *testing.T) {
 				Customer:           billing.CustomerID(uuid.New()),
 				Rail:               billing.RailNMI,
 				RailSubscriptionID: "sched_past",
-				End:                &billing.DeclaredEnd{At: mid, CancelType: billing.CancelTypeUser},
+				End:                &billing.DeclaredEnd{At: mid, EndReason: billing.EndReasonUser},
 			},
 			psp:     uuid.New(),
 			product: uuid.New(),
 		}, earlierAsOf, now)
 		require.Equal(t, "ended", past.Status)
-		require.NotNil(t, past.SubStatus)
-		require.Equal(t, "user_cancel", *past.SubStatus)
+		require.Nil(t, past.DunningState)
+		require.NotNil(t, past.EndReason)
+		require.Equal(t, "user", *past.EndReason)
 		require.False(t, past.CancelAtPeriodEnd)
 		require.Nil(t, past.CurrentPeriodEndsAt)
 		require.NotNil(t, past.EndedAt)
@@ -187,14 +188,15 @@ func TestDeclaredSubscriptionDatesValidation(t *testing.T) {
 				Customer:           billing.CustomerID(uuid.New()),
 				Rail:               billing.RailNMI,
 				RailSubscriptionID: "sched_cb",
-				End:                &billing.DeclaredEnd{At: futureEnd, CancelType: billing.CancelTypeChargeback},
+				End:                &billing.DeclaredEnd{At: futureEnd, EndReason: billing.EndReasonChargeback},
 			},
 			psp:     uuid.New(),
 			product: uuid.New(),
 		}, earlierAsOf, now)
 		require.Equal(t, "ended", cb.Status)
-		require.NotNil(t, cb.SubStatus)
-		require.Equal(t, "chargeback", *cb.SubStatus)
+		require.Nil(t, cb.DunningState)
+		require.NotNil(t, cb.EndReason)
+		require.Equal(t, "chargeback", *cb.EndReason)
 		require.False(t, cb.CancelAtPeriodEnd)
 		require.NotNil(t, cb.EndedAt)
 	})

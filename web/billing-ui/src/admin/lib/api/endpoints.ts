@@ -107,7 +107,8 @@ export type ExpiringCardWindowFilter =
 
 export interface SubscriptionFilters {
   status?: string
-  sub_status?: string
+  dunning_state?: string
+  end_reason?: string
   // cancel_at_period_end "true" or "false" filters period-end cancellations.
   cancel_at_period_end?: string
   // dunning "true" keeps subscriptions in dunning (past_due).

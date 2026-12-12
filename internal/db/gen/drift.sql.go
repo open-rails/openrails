@@ -248,8 +248,8 @@ WITH recent_charges AS (
       AND s.collection_policy <> 'engine'
       AND (
           NOT $7::boolean
-          OR s.cancel_type IS NULL
-          OR s.cancel_type IN ('unknown', 'expired', 'failed_payment')
+          OR s.end_reason IS NULL
+          OR s.end_reason IN ('unknown', 'dunning_exhausted', 'unpaid_cutoff')
       )
       AND COALESCE(s.ended_at, s.canceled_at) IS NOT NULL
       AND p.occurred_at > COALESCE(s.ended_at, s.canceled_at)
@@ -282,10 +282,10 @@ WITH recent_charges AS (
       AND ($6::uuid IS NULL OR s.customer_id = $6::uuid)
       AND (
           NOT $7::boolean
-          OR s.cancel_type IS NULL
-          OR s.cancel_type IN ('unknown', 'expired', 'failed_payment')
+          OR s.end_reason IS NULL
+          OR s.end_reason IN ('unknown', 'dunning_exhausted', 'unpaid_cutoff')
           OR (
-              s.cancel_type = 'user'
+              s.end_reason = 'user'
               AND NOT EXISTS (
                   SELECT 1
                   FROM billing.actions a
@@ -313,7 +313,7 @@ SELECT s.id,
        s.psp_id,
        s.rail,
        s.rail_subscription_id,
-       s.cancel_type,
+       s.end_reason,
        COALESCE(s.started_at, s.created_at)::timestamptz AS started_at,
        s.ended_at,
        s.canceled_at,
@@ -432,7 +432,7 @@ type ListDriftEndedLocalProviderLiveRow struct {
 	PspID                     uuid.UUID
 	Rail                      string
 	RailSubscriptionID        *string
-	CancelType                *string
+	EndReason                 *string
 	StartedAt                 time.Time
 	EndedAt                   *time.Time
 	CanceledAt                *time.Time
@@ -471,7 +471,7 @@ type ListDriftEndedLocalProviderLiveRow struct {
 // positive unrefunded rail payments after COALESCE(ended_at, canceled_at)
 // within active_since (60d) without a subsequent confirmed provider_cancel.
 // When non_terminal_only is true, restricts to non-terminal cancellations
-// ('unknown', 'expired', 'failed_payment', or NULL) for still-billing
+// ('unknown', 'dunning_exhausted', 'unpaid_cutoff', or NULL) for still-billing
 // duplicate/solo triage.
 func (q *Queries) ListDriftEndedLocalProviderLive(ctx context.Context, arg ListDriftEndedLocalProviderLiveParams) ([]ListDriftEndedLocalProviderLiveRow, error) {
 	rows, err := q.db.Query(ctx, listDriftEndedLocalProviderLive,
@@ -500,7 +500,7 @@ func (q *Queries) ListDriftEndedLocalProviderLive(ctx context.Context, arg ListD
 			&i.PspID,
 			&i.Rail,
 			&i.RailSubscriptionID,
-			&i.CancelType,
+			&i.EndReason,
 			&i.StartedAt,
 			&i.EndedAt,
 			&i.CanceledAt,
@@ -574,10 +574,10 @@ WHERE m.status = 'active'
             AND s.status = 'ended'
             AND s.collection_policy <> 'engine'
             AND (
-                s.cancel_type IS NULL
-                OR s.cancel_type IN ('unknown', 'expired', 'failed_payment')
+                s.end_reason IS NULL
+                OR s.end_reason IN ('unknown', 'dunning_exhausted', 'unpaid_cutoff')
                 OR (
-                    s.cancel_type = 'user'
+                    s.end_reason = 'user'
                     AND NOT EXISTS (
                         SELECT 1
                         FROM billing.actions a
@@ -607,7 +607,7 @@ WHERE m.status = 'active'
             AND p.occurred_at >= $2::timestamptz
             AND s.deleted_at IS NULL
             AND s.status = 'ended'
-            AND (s.cancel_type IS NULL OR s.cancel_type IN ('unknown', 'expired', 'failed_payment'))
+            AND (s.end_reason IS NULL OR s.end_reason IN ('unknown', 'dunning_exhausted', 'unpaid_cutoff'))
             AND COALESCE(s.ended_at, s.canceled_at) IS NOT NULL
             AND p.occurred_at > COALESCE(s.ended_at, s.canceled_at)
       )
@@ -947,7 +947,7 @@ SELECT s.id,
        s.collection_policy,
        s.rail_subscription_id,
        s.status AS local_status,
-       s.sub_status,
+       s.dunning_state,
        s.cancel_at_period_end,
        s.current_period_starts_at,
        s.current_period_ends_at,
@@ -955,7 +955,7 @@ SELECT s.id,
        ps.status AS provider_status,
        ps.raw_status AS provider_raw_status,
        ps.canceled_at AS provider_canceled_at,
-       ps.cancel_kind AS provider_cancel_kind,
+       ps.end_reason AS provider_end_reason,
        ps.next_billing_at AS provider_next_billing_at,
        ps.observed_at AS provider_observed_at,
        ps.observation_source,
@@ -1010,7 +1010,7 @@ type ListDriftProviderEndedRow struct {
 	CollectionPolicy      string
 	RailSubscriptionID    *string
 	LocalStatus           string
-	SubStatus             *string
+	DunningState          *string
 	CancelAtPeriodEnd     bool
 	CurrentPeriodStartsAt *time.Time
 	CurrentPeriodEndsAt   *time.Time
@@ -1018,7 +1018,7 @@ type ListDriftProviderEndedRow struct {
 	ProviderStatus        string
 	ProviderRawStatus     *string
 	ProviderCanceledAt    *time.Time
-	ProviderCancelKind    *string
+	ProviderEndReason     *string
 	ProviderNextBillingAt *time.Time
 	ProviderObservedAt    time.Time
 	ObservationSource     string
@@ -1057,7 +1057,7 @@ func (q *Queries) ListDriftProviderEnded(ctx context.Context, arg ListDriftProvi
 			&i.CollectionPolicy,
 			&i.RailSubscriptionID,
 			&i.LocalStatus,
-			&i.SubStatus,
+			&i.DunningState,
 			&i.CancelAtPeriodEnd,
 			&i.CurrentPeriodStartsAt,
 			&i.CurrentPeriodEndsAt,
@@ -1065,7 +1065,7 @@ func (q *Queries) ListDriftProviderEnded(ctx context.Context, arg ListDriftProvi
 			&i.ProviderStatus,
 			&i.ProviderRawStatus,
 			&i.ProviderCanceledAt,
-			&i.ProviderCancelKind,
+			&i.ProviderEndReason,
 			&i.ProviderNextBillingAt,
 			&i.ProviderObservedAt,
 			&i.ObservationSource,

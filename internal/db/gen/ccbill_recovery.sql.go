@@ -194,11 +194,11 @@ func (q *Queries) ListCCBillProductPrices(ctx context.Context, arg ListCCBillPro
 }
 
 const listCCBillUnknownsByKey = `-- name: ListCCBillUnknownsByKey :many
-SELECT id, customer_id, product_id, price_id, psp_id, rail_subscription_id, rail_subscription_key, status, cancel_type, started_at, ended_at
+SELECT id, customer_id, product_id, price_id, psp_id, rail_subscription_id, rail_subscription_key, status, end_reason, started_at, ended_at
 FROM billing.subscriptions
 WHERE merchant_id = $1::uuid AND psp_id = $2::uuid AND rail_subscription_key = ANY($3::text[])
   AND rail = 'ccbill' AND deleted_at IS NULL
-  AND (price_id IS NULL OR started_at IS NULL OR provider_read_at IS NULL OR rail_subscription_key = ANY($4::text[]) OR status = 'ended' AND cancel_type = 'unknown')
+  AND (price_id IS NULL OR started_at IS NULL OR provider_read_at IS NULL OR rail_subscription_key = ANY($4::text[]) OR status = 'ended' AND end_reason = 'unknown')
 `
 
 type ListCCBillUnknownsByKeyParams struct {
@@ -217,7 +217,7 @@ type ListCCBillUnknownsByKeyRow struct {
 	RailSubscriptionID  *string
 	RailSubscriptionKey *string
 	Status              string
-	CancelType          *string
+	EndReason           *string
 	StartedAt           *time.Time
 	EndedAt             *time.Time
 }
@@ -248,7 +248,7 @@ func (q *Queries) ListCCBillUnknownsByKey(ctx context.Context, arg ListCCBillUnk
 			&i.RailSubscriptionID,
 			&i.RailSubscriptionKey,
 			&i.Status,
-			&i.CancelType,
+			&i.EndReason,
 			&i.StartedAt,
 			&i.EndedAt,
 		); err != nil {
@@ -288,24 +288,15 @@ func (q *Queries) MarkCCBillSignupRead(ctx context.Context, arg MarkCCBillSignup
 
 const recoverCCBillEndReason = `-- name: RecoverCCBillEndReason :many
 UPDATE billing.subscriptions
-SET cancel_type = $1::text,
-    sub_status = CASE $1::text
-        WHEN 'user' THEN 'user_cancel'
-        WHEN 'merchant' THEN 'merchant_cancel'
-        WHEN 'expired' THEN 'dunning_exhausted'
-        WHEN 'chargeback' THEN 'chargeback'
-        WHEN 'upgrade' THEN 'upgrade'
-        WHEN 'provider' THEN 'provider_ended'
-        ELSE 'legacy_unknown'
-    END,
+SET end_reason = $1::text,
     canceled_at = COALESCE(canceled_at, CASE WHEN $2::timestamptz IS NOT NULL THEN LEAST($2::timestamptz, ended_at) END),
     row_version = row_version + 1, updated_at = $3::timestamptz
-WHERE merchant_id = $4::uuid AND id = $5::uuid AND status = 'ended' AND cancel_type = 'unknown'
-RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end, sub_status
+WHERE merchant_id = $4::uuid AND id = $5::uuid AND status = 'ended' AND end_reason = 'unknown'
+RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end, dunning_state, end_reason
 `
 
 type RecoverCCBillEndReasonParams struct {
-	CancelType string
+	EndReason  string
 	CanceledAt *time.Time
 	Now        time.Time
 	MerchantID uuid.UUID
@@ -316,7 +307,7 @@ type RecoverCCBillEndReasonParams struct {
 // the cancel's decision when it dates it.
 func (q *Queries) RecoverCCBillEndReason(ctx context.Context, arg RecoverCCBillEndReasonParams) ([]BillingSubscription, error) {
 	rows, err := q.db.Query(ctx, recoverCCBillEndReason,
-		arg.CancelType,
+		arg.EndReason,
 		arg.CanceledAt,
 		arg.Now,
 		arg.MerchantID,
@@ -344,7 +335,6 @@ func (q *Queries) RecoverCCBillEndReason(ctx context.Context, arg RecoverCCBillE
 			&i.StartedAt,
 			&i.EndedAt,
 			&i.CanceledAt,
-			&i.CancelType,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.TierGroup,
@@ -377,7 +367,8 @@ func (q *Queries) RecoverCCBillEndReason(ctx context.Context, arg RecoverCCBillE
 			&i.TierChangeReceipt,
 			&i.CalendarAnchorAt,
 			&i.CancelAtPeriodEnd,
-			&i.SubStatus,
+			&i.DunningState,
+			&i.EndReason,
 		); err != nil {
 			return nil, err
 		}

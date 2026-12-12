@@ -176,11 +176,7 @@ keyed by the provider bill they record (`invoices.source_kind`,
   exports late into a window already read can raise it today. Initial sales
   (the fetcher reads no `NEW` export) and upgrades are not checked, the
   latter until DataLink's listing of them is confirmed.
-- When the ACTIVEMEMBERS roster lists a member OpenRails has as ended by CCBill
-  (`cancel_type` `expired`, `user` or `unknown`), `drift.still_billing_canceled` is critical if the
-  lapse cut paid access short (ended before `current_period_ends_at`, as a
-  `failedRB` cancel does) or the roster still lists the member 48 hours after
-  access ended; an ordinary lapse keeps its severity. Nothing is restored.
+- When the ACTIVEMEMBERS roster lists a member OpenRails has as ended by CCBill (`end_reason` `dunning_exhausted`, `unpaid_cutoff`, `user` or `unknown`), `drift.still_billing_canceled` is critical if the lapse cut paid access short (ended before `current_period_ends_at`, as a `failedRB` cancel does) or the roster still lists the member 48 hours after access ended; an ordinary lapse keeps its severity. Nothing is restored.
 
 ### Staying in sync
 

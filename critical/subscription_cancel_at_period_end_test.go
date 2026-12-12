@@ -189,15 +189,15 @@ func TestSubscriptionCancelAtPeriodEnd(t *testing.T) {
 
 		// 1. Live period-end cancel: status='active', cancel_at_period_end=true, ended_at=NULL.
 		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+subsTbl+
-			" (merchant_id, id, customer_id, product_id, psp_id, status, cancel_at_period_end, rail, collection_policy, card_subscription, cancel_type, started_at, current_period_starts_at, current_period_ends_at, canceled_at, ended_at, provider_read_at, created_at, updated_at)"+
+			" (merchant_id, id, customer_id, product_id, psp_id, status, cancel_at_period_end, rail, collection_policy, card_subscription, end_reason, started_at, current_period_starts_at, current_period_ends_at, canceled_at, ended_at, provider_read_at, created_at, updated_at)"+
 			" VALUES ($1, $2, $3, $4, $5, 'active', true, 'nmi', 'engine', true, 'user', $6, $6, $7, $8, NULL, $8, $6, $8)",
 			merchantID, liveUserID, customer1, productID, nmiPSPID, now.Add(-48*time.Hour), now.Add(48*time.Hour), now.Add(-time.Hour))
 		require.NoError(t, err)
 
-		// 2. Already-ended cancel: status='ended', sub_status='user_cancel', cancel_at_period_end=false, ended_at set.
+		// 2. Already-ended cancel: status='ended', end_reason='user', cancel_at_period_end=false, ended_at set.
 		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+subsTbl+
-			" (merchant_id, id, customer_id, product_id, psp_id, status, sub_status, cancel_at_period_end, rail, collection_policy, card_subscription, cancel_type, started_at, current_period_starts_at, current_period_ends_at, canceled_at, ended_at, provider_read_at, created_at, updated_at)"+
-			" VALUES ($1, $2, $3, $4, $5, 'ended', 'user_cancel', false, 'nmi', 'engine', true, 'user', $6, $6, $7, $8, $7, $9, $6, $9)",
+			" (merchant_id, id, customer_id, product_id, psp_id, status, cancel_at_period_end, rail, collection_policy, card_subscription, end_reason, started_at, current_period_starts_at, current_period_ends_at, canceled_at, ended_at, provider_read_at, created_at, updated_at)"+
+			" VALUES ($1, $2, $3, $4, $5, 'ended', false, 'nmi', 'engine', true, 'user', $6, $6, $7, $8, $7, $9, $6, $9)",
 			merchantID, alreadyEndedID, customer2, productID, nmiPSPID, now.Add(-96*time.Hour), now.Add(-24*time.Hour), now.Add(-48*time.Hour), now.Add(-time.Hour))
 		require.NoError(t, err)
 
@@ -223,8 +223,8 @@ func TestSubscriptionCancelAtPeriodEnd(t *testing.T) {
 				[]any{merchantID, liveUserID},
 			},
 			{
-				"cancel-at-period-end-without-cancel-type",
-				"UPDATE " + subsTbl + " SET cancel_type = NULL WHERE merchant_id = $1 AND id = $2",
+				"cancel-at-period-end-without-end-reason",
+				"UPDATE " + subsTbl + " SET end_reason = NULL WHERE merchant_id = $1 AND id = $2",
 				[]any{merchantID, liveUserID},
 			},
 			{

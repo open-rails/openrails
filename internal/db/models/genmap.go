@@ -202,13 +202,13 @@ func SubscriptionFromGen(s gen.BillingSubscription) (*Subscription, error) {
 		UpdatedAt:             s.UpdatedAt,
 		RowVersion:            s.RowVersion,
 	}
-	if s.SubStatus != nil {
-		ss := SubscriptionSubStatus(*s.SubStatus)
-		m.SubStatus = &ss
+	if s.DunningState != nil {
+		ds := DunningState(*s.DunningState)
+		m.DunningState = &ds
 	}
-	if s.CancelType != nil {
-		ct := CancelType(*s.CancelType)
-		m.CancelType = &ct
+	if s.EndReason != nil {
+		er := EndReason(*s.EndReason)
+		m.EndReason = &er
 	}
 	if err := FromJSONB(s.TierChangeReceipt, &m.TierChangeReceipt, "subscriptions.tier_change_receipt"); err != nil {
 		return nil, err

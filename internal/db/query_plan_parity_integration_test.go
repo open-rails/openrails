@@ -140,17 +140,17 @@ func TestListDueDunningSubscriptionsParity(t *testing.T) {
 	insertSub := func(status, policy, rail string, pspID uuid.UUID, periodEnd time.Time, railSubID *string) uuid.UUID {
 		custID := f.createCustomer(t, "")
 		subID := uuid.New()
-		var cancelType *string
-		if status == "canceled" {
-			ct := "user"
-			cancelType = &ct
+		var endReason *string
+		if status == "ended" {
+			er := "user"
+			endReason = &er
 		}
 		_, err := f.pool.Exec(t.Context(),
 			fmt.Sprintf(`INSERT INTO %s
 				(id, merchant_id, customer_id, product_id, price_id, status, rail, psp_id, collection_policy, card_subscription,
-				 current_period_starts_at, current_period_ends_at, cancel_type, rail_subscription_id)
+				 current_period_starts_at, current_period_ends_at, end_reason, rail_subscription_id)
 				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, true, $10, $11, $12, $13)`, f.tbl("subscriptions")),
-			subID, f.mid, custID, prodID, priceID, status, rail, pspID, policy, periodEnd.Add(-30*24*time.Hour), periodEnd, cancelType, railSubID)
+			subID, f.mid, custID, prodID, priceID, status, rail, pspID, policy, periodEnd.Add(-30*24*time.Hour), periodEnd, endReason, railSubID)
 		require.NoError(t, err)
 		return subID
 	}

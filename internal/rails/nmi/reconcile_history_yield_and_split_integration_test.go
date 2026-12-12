@@ -257,8 +257,8 @@ func TestNMIHistoryWallClockYieldTimeoutBisectionAndReadNewTransactionsEndedSett
 			}); err != nil {
 				return err
 			}
-			_, err := tx.Exec(ctx, `INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription, rail_subscription_id, status, sub_status, cancel_type, started_at, canceled_at, ended_at, provider_read_at, provider_access_default_snapshot)
-				VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', true, $7, 'ended', 'provider_ended', 'provider', $8, $9, $9, $9, true)`,
+			_, err := tx.Exec(ctx, `INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription, rail_subscription_id, status, end_reason, started_at, canceled_at, ended_at, provider_read_at, provider_access_default_snapshot)
+				VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', true, $7, 'ended', 'provider_ended', $8, $9, $9, $9, true)`,
 				mid.UUID(), subID, cid, prodID, priceID, pspID, sched, started, discoveryEnded)
 			return err
 		}))

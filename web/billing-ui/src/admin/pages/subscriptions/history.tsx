@@ -24,7 +24,7 @@ import type {
   SubscriptionHistoryTransition,
 } from "#orck/wire"
 
-import { primaryStatusLabel, subStatusLabel } from "./status"
+import { dunningStateLabel, endReasonLabel, primaryStatusLabel } from "./status"
 
 const firstOutcome: Record<string, string> = {
   approved: "Paid",
@@ -150,11 +150,18 @@ export function SubscriptionRenewals({
 
 function transitionState(
   status: SubscriptionHistoryTransition["to_status"],
-  subStatus: SubscriptionHistoryTransition["to_sub_status"]
+  dunningState: SubscriptionHistoryTransition["to_dunning_state"],
+  endReason?: SubscriptionHistoryTransition["end_reason"]
 ): string {
   const primary = primaryStatusLabel(status)
-  const detail = subStatus ? subStatusLabel(subStatus) : null
-  return detail ? `${primary} · ${detail}` : primary
+  if (status === "past_due") {
+    const detail = dunningStateLabel(dunningState)
+    return detail ? `${primary} · ${detail}` : primary
+  }
+  if (status === "ended" && endReason) {
+    return `${primary} · ${endReasonLabel(endReason)}`
+  }
+  return primary
 }
 
 // historyLine says in words what one recorded fact was.
@@ -164,13 +171,13 @@ function historyLine(e: SubscriptionHistoryEntry): {
 } {
   if (e.transition) {
     const t = e.transition
-    const to = transitionState(t.to_status, t.to_sub_status)
+    const to = transitionState(t.to_status, t.to_dunning_state, t.end_reason)
     return {
       what: t.from_status
-        ? `${transitionState(t.from_status, t.from_sub_status)} → ${to}`
+        ? `${transitionState(t.from_status, t.from_dunning_state)} → ${to}`
         : `Recorded as ${to}`,
       detail: [
-        !t.to_sub_status && t.cancel_type && statusLabel(t.cancel_type),
+        t.to_status !== "ended" && t.end_reason && endReasonLabel(t.end_reason),
         t.to_period_end && `paid through ${formatDay(t.to_period_end)}`,
       ]
         .filter(Boolean)

@@ -47,9 +47,9 @@ type Attribution struct {
 	Held *HeldNotice
 }
 
-// HeldNotice is what a held provider cancel notice stated: the cancel kind
-// it would have decided and its reason.
-type HeldNotice struct{ CancelType, Reason string }
+// HeldNotice is what a held provider cancel notice stated: the end reason
+// it would have decided and its detail.
+type HeldNotice struct{ EndReason, Reason string }
 
 // By is the context's attribution with decision.
 func By(ctx context.Context, decision string) Attribution {
@@ -171,7 +171,7 @@ func Changed(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscriptio
 	if old == nil {
 		return nil
 	}
-	if !sameTime(old.EndedAt, s.EndedAt) || !sameText(old.CancelType, s.CancelType) {
+	if !sameTime(old.EndedAt, s.EndedAt) || !sameText(old.EndReason, s.EndReason) {
 		if err := servicelog.EndSubscription(ctx, q, *s); err != nil {
 			return err
 		}
@@ -184,22 +184,22 @@ func Changed(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscriptio
 	return repointRenewals(ctx, q, *old, *s)
 }
 
-// statusTransition records a status, sub_status, period-end cancel, or paid-period change,
-// an insert, or a held provider cancel notice.
+// statusTransition records a status, dunning_state, period-end cancel, end_reason,
+// or paid-period change, an insert, or a held provider cancel notice.
 func statusTransition(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, by Attribution) error {
 	p := change(s, "status", by)
-	p.ToStatus, p.ToSubStatus, p.CancelType, p.ToCurrentPeriodEndsAt = &s.Status, s.SubStatus, s.CancelType, s.CurrentPeriodEndsAt
+	p.ToStatus, p.ToDunningState, p.EndReason, p.ToCurrentPeriodEndsAt = &s.Status, s.DunningState, s.EndReason, s.CurrentPeriodEndsAt
 	switch {
 	case old == nil:
 		p.Decision = text("created")
-	case old.Status != s.Status || !sameText(old.SubStatus, s.SubStatus) || old.CancelAtPeriodEnd != s.CancelAtPeriodEnd || !sameTime(old.CurrentPeriodEndsAt, s.CurrentPeriodEndsAt):
-		p.FromStatus, p.FromSubStatus, p.FromCurrentPeriodEndsAt = &old.Status, old.SubStatus, old.CurrentPeriodEndsAt
-		if by.Held != nil && by.Held.CancelType != "" {
-			p.CancelType, p.Reason = text(by.Held.CancelType), text(by.Held.Reason)
+	case old.Status != s.Status || !sameText(old.DunningState, s.DunningState) || old.CancelAtPeriodEnd != s.CancelAtPeriodEnd || !sameText(old.EndReason, s.EndReason) || !sameTime(old.CurrentPeriodEndsAt, s.CurrentPeriodEndsAt):
+		p.FromStatus, p.FromDunningState, p.FromCurrentPeriodEndsAt = &old.Status, old.DunningState, old.CurrentPeriodEndsAt
+		if by.Held != nil && by.Held.EndReason != "" {
+			p.EndReason, p.Reason = text(by.Held.EndReason), text(by.Held.Reason)
 		}
-	case by.Held != nil && by.Held.CancelType != "":
-		p.FromStatus, p.FromSubStatus, p.FromCurrentPeriodEndsAt = &old.Status, old.SubStatus, old.CurrentPeriodEndsAt
-		p.CancelType, p.Reason = text(by.Held.CancelType), text(by.Held.Reason)
+	case by.Held != nil && by.Held.EndReason != "":
+		p.FromStatus, p.FromDunningState, p.FromCurrentPeriodEndsAt = &old.Status, old.DunningState, old.CurrentPeriodEndsAt
+		p.EndReason, p.Reason = text(by.Held.EndReason), text(by.Held.Reason)
 	default:
 		return nil
 	}
@@ -244,10 +244,10 @@ func change(s *gen.BillingSubscription, kind string, by Attribution) gen.InsertS
 // is the weakest evidence. Its provider's own end takes it in the same write
 // (subscriptions.SubscriptionRepo.UpdateAt).
 func dropPendingImportEnd(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription, by Attribution) error {
-	if old == nil || by.ProviderEnd || (s.Status != "ended" && !s.CancelAtPeriodEnd) || s.CancelType == nil || !models.CancelType(*s.CancelType).Reasoned() {
+	if old == nil || by.ProviderEnd || (s.Status != "ended" && !s.CancelAtPeriodEnd) || s.EndReason == nil || !models.EndReason(*s.EndReason).Reasoned() {
 		return nil
 	}
-	if old.Status == s.Status && old.CancelAtPeriodEnd == s.CancelAtPeriodEnd && sameText(old.CancelType, s.CancelType) {
+	if old.Status == s.Status && old.CancelAtPeriodEnd == s.CancelAtPeriodEnd && sameText(old.EndReason, s.EndReason) {
 		return nil
 	}
 	if err := q.DropPendingImportEnd(ctx, gen.DropPendingImportEndParams{MerchantID: s.MerchantID, SubscriptionID: s.ID}); err != nil {

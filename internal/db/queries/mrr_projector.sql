@@ -54,7 +54,7 @@ SELECT pg_advisory_xact_lock(
 SELECT r.merchant_id, r.id, r.subscription_id, r.subscription_item_id, r.customer_id, r.kind,
        r.occurred_at, r.change_id, r.currency, r.product_id, r.price_id,
        r.mrr_before, r.mrr, r.cause, r.imported, r.returned,
-       r.action, r.cancel_type, r.decided_at, r.ends_at, r.risk_reason
+       r.action, r.end_reason, r.decided_at, r.ends_at, r.risk_reason
 FROM billing.mrr_log r
 WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid
   AND r.customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
@@ -151,13 +151,13 @@ FROM jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS r(
 
 -- name: InsertMRRCancelEpisodes :exec
 INSERT INTO billing.mrr_cancel_episodes (
-    merchant_id, id, subscription_id, customer_id, cancel_type,
+    merchant_id, id, subscription_id, customer_id, end_reason,
     decided_at, ends_at, stated_at, reversed_at, has_items
 )
-SELECT sqlc.arg(merchant_id)::uuid, r.id, r.subscription_id, r.customer_id, r.cancel_type,
+SELECT sqlc.arg(merchant_id)::uuid, r.id, r.subscription_id, r.customer_id, r.end_reason,
        r.decided_at, r.ends_at, r.stated_at, r.reversed_at, r.has_items
 FROM jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS r(
-    id uuid, subscription_id uuid, customer_id uuid, cancel_type text,
+    id uuid, subscription_id uuid, customer_id uuid, end_reason text,
     decided_at timestamptz, ends_at timestamptz, stated_at timestamptz,
     reversed_at timestamptz, has_items boolean
 );

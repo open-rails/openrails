@@ -9,7 +9,7 @@ import type { Incident } from "#orck/wire"
 import {
   formatAfterCancelGap,
   formatBlastRefundAmount,
-  formatCancelType,
+  formatEndReason,
   formatHydratedCustomer,
   formatStoredAmountWithCode,
   isDuplicateRecord,
@@ -54,7 +54,7 @@ export function IncidentSummaryCard({
     facts.chargedAt,
     effectiveCancelAt
   )
-  const cancelTypeLabel = formatCancelType(facts.cancelType)
+  const endReasonLabel = formatEndReason(facts.endReason)
   const formattedAmount =
     facts.amount && facts.currency
       ? formatStoredAmountWithCode(facts.amount, facts.currency)
@@ -150,7 +150,7 @@ export function IncidentSummaryCard({
             ) : (
               " after cancellation"
             )}
-            {cancelTypeLabel ? ` (canceled by ${cancelTypeLabel})` : ""}
+            {endReasonLabel ? ` (canceled by ${endReasonLabel})` : ""}
             {"."}
           </p>
           {facts.scheduleActive !== undefined && (

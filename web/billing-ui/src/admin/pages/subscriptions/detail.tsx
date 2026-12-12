@@ -374,14 +374,14 @@ export function SubscriptionDetailPage() {
           </Fact>
         )}
         {/* Who canceled is known even when no source dated the decision. */}
-        {(sub.canceled_at || sub.cancel_type || sub.cancel_at_period_end) && (
+        {(sub.canceled_at || sub.end_reason || sub.cancel_at_period_end) && (
           <Fact label="Canceled">
-            {sub.canceled_at || sub.cancel_type ? (
+            {sub.canceled_at || sub.end_reason ? (
               <span className="flex flex-col">
                 {sub.canceled_at && <span>{formatDay(sub.canceled_at)}</span>}
-                {sub.cancel_type && (
+                {sub.end_reason && (
                   <span className="text-xs text-muted-foreground">
-                    {canceledBy[sub.cancel_type] ?? "Unknown reason"}
+                    {endedBy[sub.end_reason] ?? "Unknown reason"}
                   </span>
                 )}
               </span>
@@ -450,14 +450,16 @@ export function SubscriptionDetailPage() {
   )
 }
 
-// canceledBy says who ended a subscription, by its cancel_type.
-const canceledBy: Record<string, string> = {
+// endedBy says why a subscription ended, by its end_reason.
+const endedBy: Record<string, string> = {
   user: "By the member",
   merchant: "By you",
-  expired: "Payment failed",
+  dunning_exhausted: "Payment failed",
+  unpaid_cutoff: "Unpaid cutoff",
   chargeback: "After a chargeback",
+  refund: "Refunded",
   upgrade: "Changed plan",
-  provider: "At its provider, no reason given",
+  provider_ended: "At its provider, no reason given",
   abandoned: "First payment never completed",
   unknown: "Unknown reason",
 }

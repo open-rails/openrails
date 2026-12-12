@@ -1199,7 +1199,7 @@ export type DeclaredCustomer = {
 export type DeclaredEnd = {
   at?: string
   canceled_at?: string
-  cancel_type?: "abandoned" | "chargeback" | "expired" | "merchant" | "provider" | "unknown" | "upgrade" | "user"
+  end_reason?: "abandoned" | "chargeback" | "dunning_exhausted" | "merchant" | "provider_ended" | "refund" | "unknown" | "unpaid_cutoff" | "upgrade" | "user"
 }
 
 export type DeclaredPSPCustomer = {
@@ -3772,7 +3772,7 @@ export type Subscription = {
   rail: "ccbill" | "nmi" | "solana" | "stripe"
   rail_subscription_id: string | null
   status: "active" | "ended" | "past_due"
-  sub_status: "awaiting_method" | "chargeback" | "dunning_exhausted" | "issuer_deferred" | "legacy_unknown" | "merchant_cancel" | "provider_ended" | "refund" | "resumed_backlog" | "retrying" | "unpaid_cutoff" | "upgrade" | "user_cancel" | null
+  dunning_state: "awaiting_method" | "issuer_deferred" | "resumed_backlog" | "retrying" | null
   cancel_at_period_end: boolean
   terms: SubscriptionTerms | null
   scheduled_change: ScheduledChange | null
@@ -3783,7 +3783,7 @@ export type Subscription = {
   current_period_starts_at: string | null
   current_period_ends_at: string | null
   canceled_at: string | null
-  cancel_type: "abandoned" | "chargeback" | "expired" | "merchant" | "provider" | "unknown" | "upgrade" | "user" | null
+  end_reason: "abandoned" | "chargeback" | "dunning_exhausted" | "merchant" | "provider_ended" | "refund" | "unknown" | "unpaid_cutoff" | "upgrade" | "user" | null
   resumable: boolean
   cancel_mode: "destructive" | "external_portal" | "reversible"
   price?: Price
@@ -3932,10 +3932,10 @@ export type SubscriptionHistoryOperation = {
 export type SubscriptionHistoryTransition = {
   from_status: "active" | "ended" | "past_due" | null
   to_status: "active" | "ended" | "past_due"
-  from_sub_status?: "awaiting_method" | "chargeback" | "dunning_exhausted" | "issuer_deferred" | "legacy_unknown" | "merchant_cancel" | "provider_ended" | "refund" | "resumed_backlog" | "retrying" | "unpaid_cutoff" | "upgrade" | "user_cancel"
-  to_sub_status?: "awaiting_method" | "chargeback" | "dunning_exhausted" | "issuer_deferred" | "legacy_unknown" | "merchant_cancel" | "provider_ended" | "refund" | "resumed_backlog" | "retrying" | "unpaid_cutoff" | "upgrade" | "user_cancel"
+  from_dunning_state?: "awaiting_method" | "issuer_deferred" | "resumed_backlog" | "retrying"
+  to_dunning_state?: "awaiting_method" | "issuer_deferred" | "resumed_backlog" | "retrying"
   decision?: string
-  cancel_type?: "abandoned" | "chargeback" | "expired" | "merchant" | "provider" | "unknown" | "upgrade" | "user"
+  end_reason?: "abandoned" | "chargeback" | "dunning_exhausted" | "merchant" | "provider_ended" | "refund" | "unknown" | "unpaid_cutoff" | "upgrade" | "user"
   from_period_end: string | null
   to_period_end: string | null
 }

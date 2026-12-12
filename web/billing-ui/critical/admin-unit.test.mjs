@@ -2048,7 +2048,7 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
         customer_id: "019d0000-0000-7000-8000-000000000111",
         subscription_id: "sub_019d0000-0000-7000-8000-000000000222",
         payment_id: "pay_019d0000-0000-7000-8000-000000000333",
-        cancel_type: "user",
+        end_reason: "user",
         canceled_at: "2026-10-01T13:12:00Z",
         schedule_active: true,
         actions: {
@@ -2271,7 +2271,7 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     )
   })
 
-  it("defines 3-status subscription model tabs and sub_status labels", async () => {
+  it("defines 3-status subscription model tabs and dunning_state / end_reason labels", async () => {
     const statusMod = await ssr.ssrLoadModule(
       "/src/admin/pages/subscriptions/status.tsx"
     )
@@ -2288,9 +2288,9 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     assert.equal(
       statusMod.statusLabel({
         status: "past_due",
-        sub_status: "awaiting_method",
+        dunning_state: "awaiting_method",
         cancel_at_period_end: false,
-        cancel_type: null,
+        end_reason: null,
         current_period_ends_at: null,
         ended_at: null,
       }),
@@ -2299,9 +2299,9 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     assert.equal(
       statusMod.statusLabel({
         status: "ended",
-        sub_status: "user_cancel",
+        dunning_state: null,
         cancel_at_period_end: false,
-        cancel_type: "user",
+        end_reason: "user",
         current_period_ends_at: null,
         ended_at: "2026-10-01T00:00:00Z",
       }),
@@ -2310,9 +2310,9 @@ describe("@openrails/billing-ui/admin unit checks (browser-free)", () => {
     assert.equal(
       statusMod.statusLabel({
         status: "ended",
-        sub_status: "dunning_exhausted",
+        dunning_state: null,
         cancel_at_period_end: false,
-        cancel_type: "expired",
+        end_reason: "dunning_exhausted",
         current_period_ends_at: null,
         ended_at: "2026-10-01T00:00:00Z",
       }),

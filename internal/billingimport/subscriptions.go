@@ -116,7 +116,7 @@ func (l *landing) subscriptions(ctx context.Context) error {
 				delete(held, key) // pruned meanwhile
 				continue
 			}
-			sub.Status, sub.SubStatus, sub.CancelAtPeriodEnd, sub.ProviderReadAt, sub.CurrentPeriodEndsAt, sub.StartedAt, sub.EndedAt, sub.PriceID, sub.ProductID = c.Status, c.SubStatus, c.CancelAtPeriodEnd, c.ProviderReadAt, c.CurrentPeriodEndsAt, c.StartedAt, c.EndedAt, c.PriceID, c.ProductID
+			sub.Status, sub.DunningState, sub.CancelAtPeriodEnd, sub.ProviderReadAt, sub.CurrentPeriodEndsAt, sub.StartedAt, sub.EndedAt, sub.PriceID, sub.ProductID = c.Status, c.DunningState, c.CancelAtPeriodEnd, c.ProviderReadAt, c.CurrentPeriodEndsAt, c.StartedAt, c.EndedAt, c.PriceID, c.ProductID
 			held[key] = sub
 		}
 	}
@@ -258,7 +258,7 @@ func (l *landing) subscriptions(ctx context.Context) error {
 			keptHeld = append(keptHeld, heldSub{f: f, sub: sub})
 		case !isCanceledRow(sub) && sub.ProviderReadAt == nil && sub.CurrentPeriodEndsAt == nil:
 			e := newEndRow(sub.ID, f.d.End)
-			if e.EndedAt != nil && e.EndedAt.After(l.now) && e.CancelType != string(models.CancelTypeChargeback) && e.CanceledAt == nil {
+			if e.EndedAt != nil && e.EndedAt.After(l.now) && e.EndReason != string(models.EndReasonChargeback) && e.CanceledAt == nil {
 				at := scheduledCancelAt(l.book.AsOf, l.now)
 				e.CanceledAt = &at
 			}
@@ -399,7 +399,7 @@ func sameDeclaredEnd(a, b *billing.DeclaredEnd) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
-	if !a.At.Equal(b.At) || a.CancelType != b.CancelType {
+	if !a.At.Equal(b.At) || a.EndReason != b.EndReason {
 		return false
 	}
 	return sameTimePtr(a.CanceledAt, b.CanceledAt)
@@ -525,10 +525,10 @@ func invalidEnd(e *billing.DeclaredEnd, asOf time.Time) string {
 	if e == nil {
 		return ""
 	}
-	switch e.CancelType {
-	case "", billing.CancelTypeUser, billing.CancelTypeMerchant, billing.CancelTypeExpired, billing.CancelTypeChargeback:
+	switch e.EndReason {
+	case "", billing.EndReasonUser, billing.EndReasonMerchant, billing.EndReasonDunningExhausted, billing.EndReasonUnpaidCutoff, billing.EndReasonChargeback, billing.EndReasonRefund:
 	default:
-		return fmt.Sprintf("end.cancel_type %q is none of user, merchant, expired or chargeback", e.CancelType)
+		return fmt.Sprintf("end.end_reason %q is none of user, merchant, dunning_exhausted, unpaid_cutoff, chargeback or refund", e.EndReason)
 	}
 	switch {
 	case e.CanceledAt == nil:
@@ -668,14 +668,14 @@ type landRow struct {
 	AccessDurationHoursSnapshot   *int32     `json:"access_duration_hours_snapshot"`
 	ProviderAccessDefaultSnapshot bool       `json:"provider_access_default_snapshot"`
 	Status                        string     `json:"status"`
-	SubStatus                     *string    `json:"sub_status"`
+	DunningState                  *string    `json:"dunning_state"`
 	CancelAtPeriodEnd             bool       `json:"cancel_at_period_end"`
 	CurrentPeriodEndsAt           *time.Time `json:"current_period_ends_at"`
 	StartedAt                     *time.Time `json:"started_at"`
 	EndedAt                       *time.Time `json:"ended_at"`
 	Rail                          string     `json:"rail"`
 	RailSubscriptionID            *string    `json:"rail_subscription_id"`
-	CancelType                    *string    `json:"cancel_type"`
+	EndReason                     *string    `json:"end_reason"`
 	CanceledAt                    *time.Time `json:"canceled_at"`
 	PspID                         uuid.UUID  `json:"psp_id"`
 	CollectionPolicy              string     `json:"collection_policy"`
@@ -716,8 +716,8 @@ func isExplicitPastTerminalEnd(e *billing.DeclaredEnd, now time.Time) bool {
 	if e == nil || e.At.IsZero() || e.At.After(now) {
 		return false
 	}
-	switch e.CancelType {
-	case billing.CancelTypeUser, billing.CancelTypeMerchant, billing.CancelTypeChargeback:
+	switch e.EndReason {
+	case billing.EndReasonUser, billing.EndReasonMerchant, billing.EndReasonChargeback, billing.EndReasonRefund:
 		return true
 	default:
 		return false
@@ -739,7 +739,7 @@ func updateParamsFromSub(s gen.BillingSubscription, now time.Time) gen.UpdateSub
 		AccessDurationHoursSnapshot:   s.AccessDurationHoursSnapshot,
 		ProviderAccessDefaultSnapshot: s.ProviderAccessDefaultSnapshot,
 		Status:                        s.Status,
-		SubStatus:                     s.SubStatus,
+		DunningState:                  s.DunningState,
 		CancelAtPeriodEnd:             s.CancelAtPeriodEnd,
 		StartedAt:                     s.StartedAt,
 		EndedAt:                       s.EndedAt,
@@ -749,7 +749,7 @@ func updateParamsFromSub(s gen.BillingSubscription, now time.Time) gen.UpdateSub
 		PspID:                         s.PspID,
 		RailSubscriptionID:            models.DerefStr(s.RailSubscriptionID),
 		PaymentMethodID:               s.PaymentMethodID,
-		CancelType:                    s.CancelType,
+		EndReason:                     s.EndReason,
 		CanceledAt:                    s.CanceledAt,
 		DeletionScheduledAt:           s.DeletionScheduledAt,
 		Quantity:                      s.Quantity,
@@ -800,22 +800,21 @@ func newLandRow(ord int, f subFact, asOf, now time.Time) landRow {
 	}
 	if e := f.d.End; e != nil {
 		end := newEndRow(r.ID, e)
-		if end.EndedAt != nil && end.EndedAt.After(now) && end.CancelType != string(models.CancelTypeChargeback) {
+		if end.EndedAt != nil && end.EndedAt.After(now) && end.EndReason != string(models.EndReasonChargeback) {
 			canceledAt := end.CanceledAt
 			if canceledAt == nil {
 				at := scheduledCancelAt(asOf, now)
 				canceledAt = &at
 			}
 			r.Status = string(models.StatusActive)
-			r.SubStatus = nil
+			r.DunningState = nil
 			r.CancelAtPeriodEnd = true
 			r.CurrentPeriodEndsAt = end.EndedAt
 			r.EndedAt = nil
 			r.CanceledAt = canceledAt
-			r.CancelType = &end.CancelType
+			r.EndReason = &end.EndReason
 		} else {
-			ss := string(models.EndedSubStatusForCancelType(models.CancelType(end.CancelType)))
-			r.Status, r.SubStatus, r.EndedAt, r.CanceledAt, r.CancelType = string(models.StatusEnded), &ss, end.EndedAt, end.CanceledAt, &end.CancelType
+			r.Status, r.DunningState, r.EndedAt, r.CanceledAt, r.EndReason = string(models.StatusEnded), nil, end.EndedAt, end.CanceledAt, &end.EndReason
 		}
 	}
 	return r
@@ -826,7 +825,7 @@ type endRow struct {
 	ID         uuid.UUID  `json:"id"`
 	EndedAt    *time.Time `json:"ended_at"`
 	CanceledAt *time.Time `json:"canceled_at"`
-	CancelType string     `json:"cancel_type"`
+	EndReason  string     `json:"end_reason"`
 	// Older: a newer declaration landed first; the book moves no end and
 	// fills only what that left unrecorded.
 	Older bool `json:"older,omitempty"`
@@ -834,9 +833,9 @@ type endRow struct {
 
 // newEndRow: a reason the source did not record is unknown, never defaulted.
 func newEndRow(id uuid.UUID, e *billing.DeclaredEnd) endRow {
-	r := endRow{ID: id, CancelType: string(models.CancelTypeUnknown)}
-	if e.CancelType != "" {
-		r.CancelType = string(e.CancelType)
+	r := endRow{ID: id, EndReason: string(models.EndReasonUnknown)}
+	if e.EndReason != "" {
+		r.EndReason = string(e.EndReason)
 	}
 	if !e.At.IsZero() {
 		at := e.At.UTC()
@@ -1014,15 +1013,15 @@ func (l *landing) reopenUnread(ctx context.Context, rows []reopenRow, held map[u
 		}
 		var pendingJSON string
 		if len(r.rec.PendingEnd) == 0 {
-			cancelType := models.DerefStr(full.CancelType)
-			if cancelType == "" {
-				cancelType = string(models.CancelTypeUnknown)
+			endReason := models.DerefStr(full.EndReason)
+			if endReason == "" {
+				endReason = string(models.EndReasonUnknown)
 			}
 			prior := endRow{
 				ID:         full.ID,
 				EndedAt:    utcTimePtr(effectiveEnd(full)),
 				CanceledAt: utcTimePtr(full.CanceledAt),
-				CancelType: cancelType,
+				EndReason:  endReason,
 			}
 			b, err := json.Marshal(prior)
 			if err != nil {
@@ -1032,12 +1031,12 @@ func (l *landing) reopenUnread(ctx context.Context, rows []reopenRow, held map[u
 		}
 		params := updateParamsFromSub(full, l.now)
 		params.Status = string(models.StatusActive)
-		params.SubStatus = nil
+		params.DunningState = nil
 		params.CancelAtPeriodEnd = false
 		params.CurrentPeriodEndsAt = nil
 		params.EndedAt = nil
 		params.CanceledAt = nil
-		params.CancelType = nil
+		params.EndReason = nil
 		params.DeletionScheduledAt = nil
 		updatedRows, err := subscriptionlog.Write(mrrhistory.ForRestate(ctx), l.q, l.merchant, []uuid.UUID{full.ID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
 			return q.UpdateSubscriptionAt(ctx, params)
@@ -1083,15 +1082,14 @@ func (l *landing) endLiveByNewerBook(ctx context.Context, rows []terminalEndRow,
 			}
 			continue
 		}
-		ss := string(models.EndedSubStatusForCancelType(models.CancelType(r.end.CancelType)))
-		ct := r.end.CancelType
+		er := r.end.EndReason
 		params := updateParamsFromSub(full, l.now)
 		params.Status = string(models.StatusEnded)
-		params.SubStatus = &ss
+		params.DunningState = nil
 		params.CancelAtPeriodEnd = false
 		params.EndedAt = r.end.EndedAt
 		params.CanceledAt = r.end.CanceledAt
-		params.CancelType = &ct
+		params.EndReason = &er
 		updatedRows, err := subscriptionlog.Write(mrrhistory.ForRestate(ctx), l.q, l.merchant, []uuid.UUID{full.ID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
 			return q.UpdateSubscriptionAt(ctx, params)
 		})

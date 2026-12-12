@@ -262,7 +262,7 @@ var NewSalesForecastMeasures = []string{"expected_new_sales", "expected_new_sale
 // not when access ends; a cancel a resume took back, or one no source dated,
 // on none.
 var VoluntaryCancels = ops.DashboardChart{Measures: []string{"cancellations"},
-	Filters: map[string][]string{"cancel_type": {"user", "merchant"}, "reversed": {"false"}}, Label: "Cancellations each day"}
+	Filters: map[string][]string{"end_reason": {"user", "merchant"}, "reversed": {"false"}}, Label: "Cancellations each day"}
 
 // FailedPaymentEnds is what the involuntary churn tile draws each day: the
 // customers whose MRR went to none for a failed payment, on that day.

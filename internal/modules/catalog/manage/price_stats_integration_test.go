@@ -79,18 +79,18 @@ func TestPriceSubscribersRollupIncludesArchivedAndNormalizesMRR(t *testing.T) {
 		_, err := pool.Exec(ctx, `INSERT INTO billing.customers (merchant_id, id) VALUES ($1, $2)`, merchantID, custID)
 		require.NoError(t, err)
 		var deletedAt, endedAt *time.Time
-		var cancelType *string
+		var endReason *string
 		if deleted {
 			deletedAt = &now
 		}
 		if status == "ended" {
 			endedAt = &now
-			ct := "user"
-			cancelType = &ct
+			er := "user"
+			endReason = &er
 		}
 		periodEnd := now.Add(24 * time.Hour)
-		_, err = pool.Exec(ctx, `INSERT INTO billing.subscriptions (merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription, status, quantity, current_period_ends_at, ended_at, cancel_type, deleted_at, provider_access_default_snapshot) VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'engine', true, $7, $8, $9, $10, $11, $12, false)`,
-			merchantID, uuid.New(), custID, productID, priceID, pspID, status, qty, periodEnd, endedAt, cancelType, deletedAt)
+		_, err = pool.Exec(ctx, `INSERT INTO billing.subscriptions (merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription, status, quantity, current_period_ends_at, ended_at, end_reason, deleted_at, provider_access_default_snapshot) VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'engine', true, $7, $8, $9, $10, $11, $12, false)`,
+			merchantID, uuid.New(), custID, productID, priceID, pspID, status, qty, periodEnd, endedAt, endReason, deletedAt)
 		require.NoError(t, err)
 	}
 

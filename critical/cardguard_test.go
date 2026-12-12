@@ -315,7 +315,7 @@ func TestCardGuard(t *testing.T) {
 		references := []string{"510000000000000008", "520000000000000007"}
 		for i, ref := range references {
 			book.Subscriptions = append(book.Subscriptions, billing.DeclaredSubscription{SourceID: fmt.Sprintf("ccbill-%d", i), Customer: customer, Price: price.ID, Rail: "ccbill", RailSubscriptionID: ref,
-				End: &billing.DeclaredEnd{At: ended, CancelType: billing.CancelTypeExpired}})
+				End: &billing.DeclaredEnd{At: ended, EndReason: billing.EndReasonDunningExhausted}})
 		}
 		result, err := iw.alphaRemote.Merchant().Import(t.Context(), book)
 		require.NoError(t, err)
@@ -358,7 +358,7 @@ func TestCardGuard(t *testing.T) {
 			found = append(found, *sub.RailSubscriptionID)
 		}
 		require.ElementsMatch(t, references, found)
-		for _, field := range []string{"typed-reference", "cancel-type", "contact", "method-source"} {
+		for _, field := range []string{"typed-reference", "end-reason", "contact", "method-source"} {
 			t.Run(field, func(t *testing.T) {
 				refused := book
 				refused.Subscriptions = []billing.DeclaredSubscription{book.Subscriptions[0]}
@@ -368,8 +368,8 @@ func TestCardGuard(t *testing.T) {
 				switch field {
 				case "typed-reference":
 					refused.Subscriptions[0].RailSubscriptionID = "5100000000000008"
-				case "cancel-type":
-					refused.Subscriptions[0].End.CancelType = "5200-0000-0000-0007"
+				case "end-reason":
+					refused.Subscriptions[0].End.EndReason = "5200-0000-0000-0007"
 				case "contact":
 					refused.Customers = []billing.DeclaredCustomer{{Customer: customer, Contact: &billing.DeclaredContact{Name: "card 5200 0000 0000 0007"}}}
 				case "method-source":

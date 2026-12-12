@@ -198,8 +198,8 @@ func TestCCBillOutOfOrderLifecycleEventsParkAndReplay(t *testing.T) {
 		sub, err := subRepo.GetByID(ctx, subID)
 		require.NoError(t, err)
 		require.Equal(t, models.StatusEnded, sub.Status)
-		require.NotNil(t, sub.CancelType)
-		require.Equal(t, models.CancelTypeExpired, *sub.CancelType)
+		require.NotNil(t, sub.EndReason)
+		require.Equal(t, models.EndReasonDunningExhausted, *sub.EndReason)
 		return nil
 	}))
 }

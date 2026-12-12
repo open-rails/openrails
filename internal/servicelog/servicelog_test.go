@@ -35,18 +35,18 @@ type subRow struct{ sub gen.BillingSubscription }
 func (r subRow) Scan(dest ...any) error {
 	s := r.sub
 	// Populate the fields GetSubscriptionByID scans (matching column order in subscriptions.sql.go).
-	// We only need SubStatus, CancelType, EndedAt; scan pointers by index via reflection-free assignment
+	// We only need DunningState, EndReason, EndedAt; scan pointers by index via reflection-free assignment
 	// by verifying the exact count against gen.BillingSubscription.
 	vals := []any{
 		s.ID, s.PriceID, s.ProductID, s.Status, s.Rail, s.CollectionPolicy, s.CardSubscription,
 		s.RailSubscriptionID, s.PaymentMethodID, s.CurrentPeriodStartsAt, s.CurrentPeriodEndsAt,
-		s.StartedAt, s.EndedAt, s.CanceledAt, s.CancelType, s.CreatedAt, s.UpdatedAt, s.TierGroup,
+		s.StartedAt, s.EndedAt, s.CanceledAt, s.CreatedAt, s.UpdatedAt, s.TierGroup,
 		s.DeletionScheduledAt, s.MerchantID, s.CustomerID, s.PspID, s.DeletedAt, s.RowVersion,
 		s.AccessDurationHoursSnapshot, s.Quantity, s.ProviderAccessDefaultSnapshot, s.RailSubscriptionKey,
 		s.CheckoutSessionID, s.ProviderReadAt, s.TermsSource, s.TermsPriceID, s.TermsAmount,
 		s.TermsCurrency, s.TermsCadenceHours, s.TermsCadenceMonths, s.TermsAnchorAt, s.TermsDueAt,
 		s.RailState, s.PendingFromPriceID, s.PendingPriceID, s.PendingQuantity, s.PendingEffectiveAt,
-		s.PendingAt, s.TierChangeReceipt, s.CalendarAnchorAt, s.CancelAtPeriodEnd, s.SubStatus,
+		s.PendingAt, s.TierChangeReceipt, s.CalendarAnchorAt, s.CancelAtPeriodEnd, s.DunningState, s.EndReason,
 	}
 	if len(dest) != len(vals) {
 		return fmt.Errorf("GetSubscriptionByID column count changed: got %d, want %d", len(dest), len(vals))
@@ -93,10 +93,8 @@ func TestPlanPreservesFullDeferralForStillBillingLegacyUnknown(t *testing.T) {
 	periodStart := time.Date(2026, 11, 6, 0, 0, 0, 0, time.UTC)
 	periodEnd := periodStart.Add(30 * 24 * time.Hour)
 	hours := int32(720)
-	legacySubStatus := "legacy_unknown"
-	unknownCancel := "unknown"
-	userSubStatus := "user_cancel"
-	userCancel := "user"
+	unknownReason := "unknown"
+	userReason := "user"
 
 	inv := gen.BillingInvoice{
 		MerchantID:     merchantID,
@@ -111,13 +109,12 @@ func TestPlanPreservesFullDeferralForStillBillingLegacyUnknown(t *testing.T) {
 		BillingIntervalHours: &hours,
 	}
 
-	t.Run("legacy_unknown_ended_before_service_start_keeps_nil_ended", func(t *testing.T) {
+	t.Run("unknown_end_reason_ended_before_service_start_keeps_nil_ended", func(t *testing.T) {
 		q := gen.New(&stubSubDB{sub: gen.BillingSubscription{
 			ID:         subID,
 			MerchantID: merchantID,
 			Status:     "ended",
-			SubStatus:  &legacySubStatus,
-			CancelType: &unknownCancel,
+			EndReason:  &unknownReason,
 			EndedAt:    &legacyEnded,
 		}})
 		svc, ended, _, ready, err := plan(t.Context(), q, inv, line, nil, periodStart)
@@ -125,17 +122,16 @@ func TestPlanPreservesFullDeferralForStillBillingLegacyUnknown(t *testing.T) {
 		require.True(t, ready)
 		require.True(t, svc.Starts.Equal(periodStart))
 		require.True(t, svc.Ends.Equal(periodEnd))
-		require.Nil(t, ended, "still-billing legacy_unknown renewal must not clamp service_ended_at")
+		require.Nil(t, ended, "still-billing unknown end_reason renewal must not clamp service_ended_at")
 	})
 
-	t.Run("legacy_unknown_ended_mid_period_still_truncates", func(t *testing.T) {
+	t.Run("unknown_end_reason_ended_mid_period_still_truncates", func(t *testing.T) {
 		midEnd := periodStart.Add(10 * 24 * time.Hour)
 		q := gen.New(&stubSubDB{sub: gen.BillingSubscription{
 			ID:         subID,
 			MerchantID: merchantID,
 			Status:     "ended",
-			SubStatus:  &legacySubStatus,
-			CancelType: &unknownCancel,
+			EndReason:  &unknownReason,
 			EndedAt:    &midEnd,
 		}})
 		_, ended, _, ready, err := plan(t.Context(), q, inv, line, nil, periodStart)
@@ -145,13 +141,12 @@ func TestPlanPreservesFullDeferralForStillBillingLegacyUnknown(t *testing.T) {
 		require.True(t, ended.Equal(midEnd))
 	})
 
-	t.Run("terminal_user_cancel_before_service_start_still_truncates", func(t *testing.T) {
+	t.Run("terminal_user_end_reason_before_service_start_still_truncates", func(t *testing.T) {
 		q := gen.New(&stubSubDB{sub: gen.BillingSubscription{
 			ID:         subID,
 			MerchantID: merchantID,
 			Status:     "ended",
-			SubStatus:  &userSubStatus,
-			CancelType: &userCancel,
+			EndReason:  &userReason,
 			EndedAt:    &legacyEnded,
 		}})
 		_, ended, _, ready, err := plan(t.Context(), q, inv, line, nil, periodStart)

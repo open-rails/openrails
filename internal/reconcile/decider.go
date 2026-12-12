@@ -76,7 +76,7 @@ var DefaultDunningWindow = collection.DefaultPolicy.LongestWindow()
 type SubscriptionState struct {
 	CollectionPolicy   models.CollectionPolicy
 	Status             string // subscriptions.status
-	SubStatus          string // subscriptions.sub_status
+	DunningState       string // subscriptions.dunning_state
 	Unread             bool   // non-engine subscription with provider_read_at IS NULL
 	CancelAtPeriodEnd  bool   // subscriptions.cancel_at_period_end
 	Rail               string
@@ -224,11 +224,11 @@ type Decision struct {
 	// PaidThrough when the provider states it.
 	KeepsPaidTime bool
 	PaidThrough   *time.Time
-	// ProviderKind and ProviderCanceledAt (RemoteGone) are the cancel the
+	// ProviderReason and ProviderCanceledAt (RemoteGone) are the end reason the
 	// provider states and its decision's date, for every rail: a CCBill
 	// cancellation is its member's, a Stripe dispute's end a chargeback. ""
 	// and nil when it states none.
-	ProviderKind       lifecycle.CancelKind
+	ProviderReason     lifecycle.EndReason
 	ProviderCanceledAt *time.Time
 	// Backfill are the provider's charge-level events for this subscription
 	// at or after the lapsed period end: successes become missing payments,
@@ -365,7 +365,7 @@ func decide(sub SubscriptionState, ev EvidenceBundle, now time.Time, dunningWind
 			cycle := billingCycle{sub.CycleHours, sub.CycleMonths}
 			d := decideFromSnapshot(sub, cycle, periodEnd, caseStart(sub, periodEnd), ev.Snapshot, now, dunningWindow)
 			if d.Kind == TransitionCancel {
-				if sub.PeriodEnd != nil && sub.PeriodEnd.After(now) && d.ProviderKind != lifecycle.CancelChargeback {
+				if sub.PeriodEnd != nil && sub.PeriodEnd.After(now) && d.ProviderReason != lifecycle.EndChargeback {
 					return Decision{Kind: TransitionNone, Backfill: d.Backfill, RemoteCustomerID: d.RemoteCustomerID, Reason: "cancel_at_period_end_scheduled"}
 				}
 				return gateCancelCertainty(d, ev)
@@ -674,11 +674,11 @@ func decideFromSnapshot(sub SubscriptionState, cycle billingCycle, periodEnd, wi
 				}
 			}
 			return with(Decision{Kind: TransitionCancel, RemoteGone: true, KeepsPaidTime: true, PaidThrough: paid, EvidenceAt: snap.FetchedAt, Reason: "provider_stopped_rebilling",
-				ProviderKind: lifecycle.CancelKind(remoteSub.CancelKind), ProviderCanceledAt: remoteSub.CanceledAt})
+				ProviderReason: lifecycle.EndReason(remoteSub.EndReason), ProviderCanceledAt: remoteSub.CanceledAt})
 		}
-		// The end is of the kind its provider states, when it states one.
+		// The end is of the reason its provider states, when it states one.
 		return with(Decision{Kind: TransitionCancel, RemoteGone: true, EvidenceAt: snap.FetchedAt, Reason: "roster_dead",
-			ProviderKind: lifecycle.CancelKind(remoteSub.CancelKind), ProviderCanceledAt: remoteSub.CanceledAt})
+			ProviderReason: lifecycle.EndReason(remoteSub.EndReason), ProviderCanceledAt: remoteSub.CanceledAt})
 	}
 	// 6) The sub is absent AND the pull exhaustively covered subscriptions → it
 	//    was deleted at the provider (coverage-absence proof).
@@ -713,7 +713,7 @@ func decideFromFirstParty(sub SubscriptionState, now time.Time) Decision {
 		return Decision{Kind: TransitionNone, Reason: "within_grace_slack"}
 
 	case string(models.StatusPastDue):
-		if sub.SubStatus == string(models.SubStatusAwaitingMethod) {
+		if sub.DunningState == string(models.DunningStateAwaitingMethod) {
 			return Decision{Kind: TransitionNone}
 		}
 		graceElapsed := sub.GraceEndsAt != nil && sub.GraceEndsAt.Before(now)
@@ -855,7 +855,7 @@ const reasonProviderSchedulePausedExpired = "provider_schedule_paused_expired"
 // holdPausedSchedule reports whether OpenRails or NMI's account updater
 // intentionally holds this schedule paused while waiting for a new card.
 func holdPausedSchedule(sub SubscriptionState) bool {
-	if sub.Status == string(models.StatusPastDue) && sub.SubStatus == string(models.SubStatusAwaitingMethod) {
+	if sub.Status == string(models.StatusPastDue) && sub.DunningState == string(models.DunningStateAwaitingMethod) {
 		return true
 	}
 	if sub.Status == string(models.StatusActive) && sub.CardAdvice != "" {
@@ -944,7 +944,7 @@ func decideExternallyPausedNMI(sub SubscriptionState, remote *RemoteSubscription
 		base.KeepsPaidTime = true
 		base.NewPeriodStart = paidStart
 		base.PaidThrough = paidThrough
-		base.ProviderKind = lifecycle.CancelProvider
+		base.ProviderReason = lifecycle.EndProviderEnded
 		base.Certainty = collection.CertaintyProviderPaused
 		base.EvidenceAt = snap.FetchedAt
 		base.Reason = reasonProviderSchedulePausedPeriodEnd
@@ -960,7 +960,7 @@ func decideExternallyPausedNMI(sub SubscriptionState, remote *RemoteSubscription
 	base.RemoteGone = false
 	base.KeepsPaidTime = false
 	base.PaidThrough = paidThrough
-	base.ProviderKind = lifecycle.CancelProvider
+	base.ProviderReason = lifecycle.EndProviderEnded
 	base.Certainty = collection.CertaintyProviderPaused
 	base.EvidenceAt = snap.FetchedAt
 	base.Reason = reasonProviderSchedulePausedExpired

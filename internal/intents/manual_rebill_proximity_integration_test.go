@@ -128,7 +128,7 @@ func TestEnqueueScheduledManualRebillThreeDayProximityAndSupersede(t *testing.T)
 		_, err = database.DataPool().Exec(ctx, `
 			INSERT INTO billing.subscriptions (
 				id, merchant_id, customer_id, product_id, price_id, payment_method_id, psp_id,
-				status, sub_status, rail, collection_policy, card_subscription, rail_subscription_id,
+				status, dunning_state, rail, collection_policy, card_subscription, rail_subscription_id,
 				access_duration_hours_snapshot, started_at, current_period_starts_at, current_period_ends_at, provider_read_at
 			) VALUES ($1, $2, $3, $4, $5, $6, $7, 'past_due', 'resumed_backlog', 'nmi', 'nmi_schedule', true, $8, 720, $9, $9, $10, $11)
 		`, subID, mid, custID, prodID, priceID, pmID, pspID, "nmi-"+key, prior, periodA, now)

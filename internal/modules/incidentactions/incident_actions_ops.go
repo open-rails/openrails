@@ -325,7 +325,7 @@ type duplicatePlan struct {
 	dupID, keptID billing.SubscriptionID
 	dup           *models.Subscription
 	// reviveKept is set when the winning kept subscription is locally marked
-	// canceled with a non-terminal cancel_type but proven still billing live at
+	// canceled with a non-terminal end_reason but proven still billing live at
 	// its provider; executeCancelDuplicate restores it to active alongside
 	// canceling dup.
 	reviveKept       *models.Subscription

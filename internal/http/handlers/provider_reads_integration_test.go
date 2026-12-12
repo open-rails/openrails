@@ -118,12 +118,12 @@ func TestLiveProviderReadProgressExcludesHistoricalEndedRows(t *testing.T) {
 		for i, s := range specs {
 			subID := uuid.New()
 			var endedAt, deletedAt, periodEndsAt *time.Time
-			var cancelType *string
+			var endReason *string
 			if s.status == "ended" {
 				t0 := now.Add(-30 * 24 * time.Hour)
 				endedAt = &t0
-				ct := "user"
-				cancelType = &ct
+				er := "user"
+				endReason = &er
 			}
 			if s.status == "past_due" {
 				t0 := now.Add(-24 * time.Hour)
@@ -134,9 +134,9 @@ func TestLiveProviderReadProgressExcludesHistoricalEndedRows(t *testing.T) {
 				deletedAt = &t0
 			}
 			_, err = tx.Exec(ctx,
-				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, product_id, status, cancel_type, current_period_ends_at, ended_at, deleted_at, rail, collection_policy, card_subscription, rail_subscription_id, customer_id, psp_id)
+				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, product_id, status, end_reason, current_period_ends_at, ended_at, deleted_at, rail, collection_policy, card_subscription, rail_subscription_id, customer_id, psp_id)
 				 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, false, $11, $12, $13)`,
-				mid.UUID(), subID, prodID, s.status, cancelType, periodEndsAt, endedAt, deletedAt, s.rail, s.policy, s.ref, custID, s.psp)
+				mid.UUID(), subID, prodID, s.status, endReason, periodEndsAt, endedAt, deletedAt, s.rail, s.policy, s.ref, custID, s.psp)
 			require.NoError(t, err)
 
 			_, err = tx.Exec(ctx,

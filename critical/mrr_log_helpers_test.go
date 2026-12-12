@@ -47,7 +47,7 @@ func mrrCount(t *testing.T, w *world, merchant uuid.UUID, relation, where string
 func mrrLog(t *testing.T, w *world, merchant, subscription uuid.UUID) []string {
 	t.Helper()
 	rows, err := w.pool.Query(t.Context(), `SELECT l.kind || ' ' || COALESCE(l.action, l.cause, COALESCE(l.risk_reason, 'healthy'))
-		|| COALESCE(' ' || l.mrr_before || '->' || l.mrr, '') || COALESCE(' ' || l.cancel_type, '') || COALESCE(' ' || l.reason, '')
+		|| COALESCE(' ' || l.mrr_before || '->' || l.mrr, '') || COALESCE(' ' || l.end_reason, '') || COALESCE(' ' || l.reason, '')
 		FROM `+booksTable(w, "mrr_log")+` l WHERE l.merchant_id = $1 AND l.subscription_id = $2 ORDER BY l.occurred_at, l.id`, merchant, subscription)
 	require.NoError(t, err)
 	out, err := pgx.CollectRows(rows, pgx.RowTo[string])
@@ -59,14 +59,14 @@ func mrrLog(t *testing.T, w *world, merchant, subscription uuid.UUID) []string {
 // states it: decided, reversed or amended, with its type, reason, actor and
 // origin.
 type cancelDecision struct {
-	Action, CancelType, Reason, Actor, Origin string
-	DecidedAt, EndsAt                         *time.Time
+	Action, EndReason, Reason, Actor, Origin string
+	DecidedAt, EndsAt                        *time.Time
 }
 
 // cancelDecisions are the subscription's cancel rows, oldest first.
 func cancelDecisions(t *testing.T, w *world, merchant, subscription uuid.UUID) []cancelDecision {
 	t.Helper()
-	rows, err := w.pool.Query(t.Context(), `SELECT l.action, COALESCE(l.cancel_type, ''), COALESCE(l.reason, ''), COALESCE(l.actor, ''), COALESCE(l.origin, ''),
+	rows, err := w.pool.Query(t.Context(), `SELECT l.action, COALESCE(l.end_reason, ''), COALESCE(l.reason, ''), COALESCE(l.actor, ''), COALESCE(l.origin, ''),
 		l.decided_at, l.ends_at FROM `+booksTable(w, "mrr_log")+` l
 		WHERE l.merchant_id = $1 AND l.subscription_id = $2 AND l.kind = 'cancel' ORDER BY l.occurred_at, l.id`, merchant, subscription)
 	require.NoError(t, err)
@@ -74,7 +74,7 @@ func cancelDecisions(t *testing.T, w *world, merchant, subscription uuid.UUID) [
 	var out []cancelDecision
 	for rows.Next() {
 		var d cancelDecision
-		require.NoError(t, rows.Scan(&d.Action, &d.CancelType, &d.Reason, &d.Actor, &d.Origin, &d.DecidedAt, &d.EndsAt))
+		require.NoError(t, rows.Scan(&d.Action, &d.EndReason, &d.Reason, &d.Actor, &d.Origin, &d.DecidedAt, &d.EndsAt))
 		out = append(out, d)
 	}
 	require.NoError(t, rows.Err())

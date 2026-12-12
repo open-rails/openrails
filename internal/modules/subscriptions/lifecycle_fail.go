@@ -223,7 +223,7 @@ func (s *SubscriptionLifecycleService) DeferResumedAttempt(ctx context.Context, 
 // rebill is within collection.NMIDunningCutoffBeforeNextBill (72 hours).
 // It supersedes any unsubmitted system manual_rebill for the missed period,
 // voids its open renewal invoice, and returns the subscription to active
-// (sub_status = NULL, current_period_ends_at = nextBillingAt) without ending
+// (dunning_state = NULL, current_period_ends_at = nextBillingAt) without ending
 // the subscription, revoking access, or queuing a provider cancel, so NMI's
 // scheduled rebill runs fresh on the next period. Reports whether the
 // subscription transitioned.
@@ -279,7 +279,7 @@ func (s *SubscriptionLifecycleService) PassOverNMIDunningNearNextBill(ctx contex
 		}
 		next := nextBillingAt.UTC()
 		sub.Status = models.StatusActive
-		sub.SubStatus = nil
+		sub.DunningState = nil
 		sub.CurrentPeriodEndsAt = &next
 		sub.MarkLifecycleDecision(lifecycle.Name(lifecycle.RenewalReanchored{}))
 		if err := subscriptionlog.VoidPassedOverRenewals(ctx, dbb.Gen(ctx), gen.VoidPassedOverRenewalsParams{
@@ -531,8 +531,8 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 		}
 		deferred := decision.IssuerDeferred && !params.Terminal
 		if deferred && subscription.Status == models.StatusPastDue {
-			ss := models.SubStatusIssuerDeferred
-			subscription.SubStatus = &ss
+			ds := models.DunningStateIssuerDeferred
+			subscription.DunningState = &ds
 		}
 		if subscription.Status == models.StatusEnded {
 			reason := normalize.FromPtr(params.FailureReason)

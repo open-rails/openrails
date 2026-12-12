@@ -266,7 +266,7 @@ func TestProviderScheduleMirrorUpsertAndSanitization(t *testing.T) {
 		Status:             SubscriptionStatusCanceled,
 		RawStatus:          "Cancellation",
 		CanceledAt:         &canceledAt,
-		CancelKind:         "user",
+		EndReason:          "user",
 	}, t1, ObservationSourceWebhook, nil))
 
 	rows, err := q.ListProviderSchedulesByPSP(ctx, gen.ListProviderSchedulesByPSPParams{
@@ -279,8 +279,8 @@ func TestProviderScheduleMirrorUpsertAndSanitization(t *testing.T) {
 	require.Equal(t, "canceled", rows[0].Status)
 	require.NotNil(t, rows[0].CanceledAt)
 	require.True(t, rows[0].CanceledAt.Equal(canceledAt))
-	require.NotNil(t, rows[0].CancelKind)
-	require.Equal(t, "user", *rows[0].CancelKind)
+	require.NotNil(t, rows[0].EndReason)
+	require.Equal(t, "user", *rows[0].EndReason)
 }
 
 func TestProviderScheduleMirrorExhaustiveRosterAbsenceAndReappearance(t *testing.T) {

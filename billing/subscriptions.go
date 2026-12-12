@@ -20,35 +20,67 @@ func SubscriptionStatuses() []SubscriptionStatus {
 	return []SubscriptionStatus{SubscriptionActive, SubscriptionPastDue, SubscriptionEnded}
 }
 
-// SubscriptionSubStatus is the granular detail within a subscription's
-// top-level Status. Null on active subscriptions.
-type SubscriptionSubStatus string
+// DunningState is the recovery phase of a past_due subscription. Null unless
+// Status is past_due.
+type DunningState string
 
 const (
-	// past_due sub-statuses.
-	SubStatusRetrying       SubscriptionSubStatus = "retrying"
-	SubStatusAwaitingMethod SubscriptionSubStatus = "awaiting_method"
-	SubStatusResumedBacklog SubscriptionSubStatus = "resumed_backlog"
-	SubStatusIssuerDeferred SubscriptionSubStatus = "issuer_deferred"
-
-	// ended sub-statuses.
-	SubStatusUserCancel       SubscriptionSubStatus = "user_cancel"
-	SubStatusMerchantCancel   SubscriptionSubStatus = "merchant_cancel"
-	SubStatusDunningExhausted SubscriptionSubStatus = "dunning_exhausted"
-	SubStatusUnpaidCutoff     SubscriptionSubStatus = "unpaid_cutoff"
-	SubStatusProviderEnded    SubscriptionSubStatus = "provider_ended"
-	SubStatusChargeback       SubscriptionSubStatus = "chargeback"
-	SubStatusRefund           SubscriptionSubStatus = "refund"
-	SubStatusUpgrade          SubscriptionSubStatus = "upgrade"
-	SubStatusLegacyUnknown    SubscriptionSubStatus = "legacy_unknown"
+	DunningStateRetrying       DunningState = "retrying"
+	DunningStateAwaitingMethod DunningState = "awaiting_method"
+	DunningStateResumedBacklog DunningState = "resumed_backlog"
+	DunningStateIssuerDeferred DunningState = "issuer_deferred"
 )
 
-// SubscriptionSubStatuses is every SubscriptionSubStatus.
-func SubscriptionSubStatuses() []SubscriptionSubStatus {
-	return []SubscriptionSubStatus{
-		SubStatusRetrying, SubStatusAwaitingMethod, SubStatusResumedBacklog, SubStatusIssuerDeferred,
-		SubStatusUserCancel, SubStatusMerchantCancel, SubStatusDunningExhausted, SubStatusUnpaidCutoff,
-		SubStatusProviderEnded, SubStatusChargeback, SubStatusRefund, SubStatusUpgrade, SubStatusLegacyUnknown,
+// DunningStates is every DunningState.
+func DunningStates() []DunningState {
+	return []DunningState{
+		DunningStateRetrying,
+		DunningStateAwaitingMethod,
+		DunningStateResumedBacklog,
+		DunningStateIssuerDeferred,
+	}
+}
+
+// EndReason is why an ended or cancel_at_period_end subscription ends. Null
+// otherwise.
+type EndReason string
+
+const (
+	// EndReasonUser: the customer canceled.
+	EndReasonUser EndReason = "user"
+	// EndReasonMerchant: the merchant canceled it.
+	EndReasonMerchant EndReason = "merchant"
+	// EndReasonDunningExhausted: a payment failed and dunning exhausted without recovery.
+	EndReasonDunningExhausted EndReason = "dunning_exhausted"
+	// EndReasonUnpaidCutoff: ended at the unpaid cutoff without recovery.
+	EndReasonUnpaidCutoff EndReason = "unpaid_cutoff"
+	// EndReasonProviderEnded: its provider confirmed it ended without a more specific reason.
+	EndReasonProviderEnded EndReason = "provider_ended"
+	// EndReasonChargeback: a chargeback ended it.
+	EndReasonChargeback EndReason = "chargeback"
+	// EndReasonRefund: a refund ended it.
+	EndReasonRefund EndReason = "refund"
+	// EndReasonUpgrade: a tier upgrade superseded it.
+	EndReasonUpgrade EndReason = "upgrade"
+	// EndReasonAbandoned: its first payment never completed.
+	EndReasonAbandoned EndReason = "abandoned"
+	// EndReasonUnknown: its source recorded the end, not why.
+	EndReasonUnknown EndReason = "unknown"
+)
+
+// EndReasons is every EndReason.
+func EndReasons() []EndReason {
+	return []EndReason{
+		EndReasonUser,
+		EndReasonMerchant,
+		EndReasonDunningExhausted,
+		EndReasonUnpaidCutoff,
+		EndReasonProviderEnded,
+		EndReasonChargeback,
+		EndReasonRefund,
+		EndReasonUpgrade,
+		EndReasonAbandoned,
+		EndReasonUnknown,
 	}
 }
 
@@ -79,10 +111,11 @@ type SubscriptionListParams struct {
 	PageRequest
 	// IDs instead reads 1 to MaxBatchItems named subscriptions in one page,
 	// whatever their state; unknown ones are absent.
-	IDs        []SubscriptionID      `form:"ids,comma"`
-	CustomerID CustomerID            `form:"customer_id"`
-	Status     SubscriptionStatus    `form:"status"`
-	SubStatus  SubscriptionSubStatus `form:"sub_status"`
+	IDs          []SubscriptionID   `form:"ids,comma"`
+	CustomerID   CustomerID         `form:"customer_id"`
+	Status       SubscriptionStatus `form:"status"`
+	DunningState DunningState       `form:"dunning_state"`
+	EndReason    EndReason          `form:"end_reason"`
 	// CancelAtPeriodEnd keeps subscriptions scheduled to cancel at the end of
 	// their current period (true) or not (false).
 	CancelAtPeriodEnd *bool     `form:"cancel_at_period_end"`
@@ -183,7 +216,7 @@ type Subscription struct {
 	Rail               Rail                          `json:"rail"`
 	RailSubscriptionID *string                       `json:"rail_subscription_id"`
 	Status             SubscriptionStatus            `json:"status"`
-	SubStatus          *SubscriptionSubStatus        `json:"sub_status"`
+	DunningState       *DunningState                 `json:"dunning_state"`
 	// CancelAtPeriodEnd is true when the subscription is scheduled to cancel at
 	// CurrentPeriodEndsAt while remaining active until then.
 	CancelAtPeriodEnd bool `json:"cancel_at_period_end"`
@@ -202,7 +235,7 @@ type Subscription struct {
 	CurrentPeriodStartsAt *time.Time      `json:"current_period_starts_at"`
 	CurrentPeriodEndsAt   *time.Time      `json:"current_period_ends_at"`
 	CanceledAt            *time.Time      `json:"canceled_at"`
-	CancelType            *CancelType     `json:"cancel_type"`
+	EndReason             *EndReason      `json:"end_reason"`
 	Resumable             bool            `json:"resumable"`
 	CancelMode            CancelMode      `json:"cancel_mode"`
 	Price                 *Price          `json:"price,omitempty"`
@@ -553,10 +586,10 @@ type CancelSubscriptionParams struct {
 	RevokeAccess bool   `json:"revoke_access,omitempty"`
 	// AccountDeletion marks the host's irrevocable account-deletion cancel.
 	AccountDeletion bool `json:"account_deletion,omitempty"`
-	// StopDunning ends a subscription in dunning (past_due or
-	// awaiting_method) now, as a payment that failed (expired): access ends,
-	// and its provider schedule's stop waits while destructive provider
-	// actions are disarmed. Anything else is refused subscription_not_active.
+	// StopDunning ends a subscription in dunning (past_due) now, as a payment
+	// that failed (dunning_exhausted): access ends, and its provider schedule's
+	// stop waits while destructive provider actions are disarmed. Anything else
+	// is refused subscription_not_active.
 	StopDunning bool `json:"stop_dunning,omitempty"`
 }
 

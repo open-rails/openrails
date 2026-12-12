@@ -66,13 +66,13 @@ func SubscriptionView(sub *models.Subscription, price *models.Price, dunning *bi
 	if out.Terms, err = TermsOf(sub, terms); err != nil {
 		return out, err
 	}
-	if sub.SubStatus != nil {
-		v := billing.SubscriptionSubStatus(*sub.SubStatus)
-		out.SubStatus = &v
+	if sub.DunningState != nil {
+		v := billing.DunningState(*sub.DunningState)
+		out.DunningState = &v
 	}
-	if sub.CancelType != nil {
-		v := billing.CancelType(*sub.CancelType)
-		out.CancelType = &v
+	if sub.EndReason != nil {
+		v := billing.EndReason(*sub.EndReason)
+		out.EndReason = &v
 	}
 	if len(sub.Items) > 0 {
 		out.Items = slices.Clone(sub.Items)

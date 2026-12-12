@@ -39,7 +39,7 @@ func (s *SubscriptionLifecycleService) CancelMembership(ctx context.Context, par
 	if params.SubscriptionID != nil {
 		subID = params.SubscriptionID.String()
 	}
-	s.Log.DebugContext(ctx, "Starting membership cancellation flow", "subscription_id", subID, "rail", procName, "rail_subscription_id", procSub, "cancel_type", params.CancelType, "revoke_access_immediately", params.RevokeAccess)
+	s.Log.DebugContext(ctx, "Starting membership cancellation flow", "subscription_id", subID, "rail", procName, "rail_subscription_id", procSub, "end_reason", params.EndReason, "revoke_access_immediately", params.RevokeAccess)
 
 	var result *CancelMembershipTxResult
 	err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -105,20 +105,20 @@ func (s *SubscriptionLifecycleService) CancelMembershipTx(ctx context.Context, t
 		Notifications:  make([]*models.NotificationEvent, 0, 1),
 	}
 	// A late event must preserve the existing cancellation and its terminal reason.
-	if subscription.Status == models.StatusEnded && NormalizeCancelType(subscription.CancelType) == string(models.CancelTypeChargeback) {
+	if subscription.Status == models.StatusEnded && NormalizeEndReason(subscription.EndReason) == string(models.EndReasonChargeback) {
 		return result, nil
 	}
 
 	// Merchant cancellation admits a live engine obligation, unverified
 	// included, under the same row lock as the mutation (CheckCancel's rule).
 	// A later terminal state stays terminal.
-	if subscription.CollectionPolicy == models.CollectionPolicyEngine && params.CancelType == models.CancelTypeMerchant && (!subscription.Status.Live() || subscription.CancelAtPeriodEnd) && !(params.RevokeAccess && (subscription.Status == models.StatusEnded || subscription.CancelAtPeriodEnd)) {
+	if subscription.CollectionPolicy == models.CollectionPolicyEngine && params.EndReason == models.EndReasonMerchant && (!subscription.Status.Live() || subscription.CancelAtPeriodEnd) && !(params.RevokeAccess && (subscription.Status == models.StatusEnded || subscription.CancelAtPeriodEnd)) {
 		return nil, ErrSubscriptionNotActive
 	}
 
 	// A replayed engine user cancel cannot soften a later merchant or system
 	// cancellation. The locked current row is the lifecycle authority.
-	if subscription.CollectionPolicy == models.CollectionPolicyEngine && (subscription.Status == models.StatusEnded || subscription.CancelAtPeriodEnd) && params.CancelType == models.CancelTypeUser {
+	if subscription.CollectionPolicy == models.CollectionPolicyEngine && (subscription.Status == models.StatusEnded || subscription.CancelAtPeriodEnd) && params.EndReason == models.EndReasonUser {
 		return result, nil
 	}
 
@@ -149,11 +149,11 @@ func (s *SubscriptionLifecycleService) CancelMembershipTx(ctx context.Context, t
 		endAt = *subscription.CurrentPeriodEndsAt
 	}
 
-	immediate := params.RevokeAccess || params.CancelType == models.CancelTypeChargeback
+	immediate := params.RevokeAccess || params.EndReason == models.EndReasonChargeback
 	revokeReason := models.AccessRevokeAdmin
 	revokeSources := []models.AccessSourceType{models.AccessSourceGrace}
 	if immediate {
-		if params.CancelType == models.CancelTypeChargeback {
+		if params.EndReason == models.EndReasonChargeback {
 			revokeReason = models.AccessRevokeChargeback
 		}
 		revokeSources = []models.AccessSourceType{models.AccessSourceSubscription, models.AccessSourceGrace}
@@ -162,7 +162,7 @@ func (s *SubscriptionLifecycleService) CancelMembershipTx(ctx context.Context, t
 	previous := subscription.Lifecycle()
 	if err := s.ApplyLocalCancellation(ctx, txDB, subscription, LocalCancellation{
 		EndedAt:       endAt,
-		CancelType:    params.CancelType,
+		EndReason:     params.EndReason,
 		Reason:        params.Reason,
 		RevokeReason:  revokeReason,
 		RevokeAsOf:    now,
@@ -195,14 +195,16 @@ func (s *SubscriptionLifecycleService) CancelMembershipTx(ctx context.Context, t
 
 	reason := params.EndedReason
 	if reason == "" {
-		switch params.CancelType {
-		case models.CancelTypeUser:
+		switch params.EndReason {
+		case models.EndReasonUser:
 			reason = SubscriptionEndReasonUserCancel
-		case models.CancelTypeExpired:
+		case models.EndReasonDunningExhausted, models.EndReasonUnpaidCutoff:
 			reason = SubscriptionEndReasonExpired
-		case models.CancelTypeChargeback:
+		case models.EndReasonChargeback:
 			reason = SubscriptionEndReasonChargeback
-		case models.CancelTypeMerchant:
+		case models.EndReasonRefund:
+			reason = SubscriptionEndReasonRefund
+		case models.EndReasonMerchant:
 			reason = SubscriptionEndReasonRail
 		default:
 			reason = SubscriptionEndReasonUnknown
@@ -247,7 +249,7 @@ type CancelMembershipTxResult struct {
 // subscription: the local-state transition every cancel path shares.
 type LocalCancellation struct {
 	EndedAt       time.Time                 // subscriptions.ended_at
-	CancelType    models.CancelType         // subscriptions.cancel_type
+	EndReason     models.EndReason          // subscriptions.end_reason
 	Reason        *string                   // a staff or system reason, on the cancel decision
 	RevokeReason  models.AccessRevokeReason // entitlement revoke_reason (used only when RevokeSources non-empty)
 	RevokeAsOf    time.Time                 // instant entitlements are revoked as-of (converge-not-replay)
@@ -267,9 +269,15 @@ func (s *SubscriptionLifecycleService) ApplyLocalCancellation(ctx context.Contex
 		return fmt.Errorf("apply local cancellation: db handle and subscription are required")
 	}
 	now := s.now()
+	endReason := c.EndReason
+	if normalize.FromPtr(c.Reason) == CancelResumeCutoff {
+		endReason = models.EndReasonUnpaidCutoff
+	} else if c.RevokeReason == models.AccessRevokeRefund {
+		endReason = models.EndReasonRefund
+	}
 	if !c.Requested {
 		check := *sub
-		check.CancelType = &c.CancelType
+		check.EndReason = &endReason
 		if err := s.CheckEnding(ctx, dbb, &check, now); err != nil {
 			return err
 		}
@@ -285,28 +293,23 @@ func (s *SubscriptionLifecycleService) ApplyLocalCancellation(ctx context.Contex
 	if wasCanceled && sub.EndedAt != nil && sub.EndedAt.Before(endedAt) {
 		endedAt = *sub.EndedAt
 	}
-	applied, err := Transition(sub, lifecycle.Cancel{Kind: cancelKindOf(c.CancelType), Immediate: !endedAt.After(now), At: now}, now)
+	applied, err := Transition(sub, lifecycle.Cancel{Reason: endReasonOf(endReason), Immediate: !endedAt.After(now), At: now}, now)
 	if err != nil {
 		return fmt.Errorf("apply local cancellation %s: %w", sub.ID, err)
 	}
 	if wasCanceled && len(applied) == 0 {
 		return nil // the first decided cancellation stands
 	}
-	cancelType := c.CancelType
 	if sub.CancelAtPeriodEnd {
 		sub.EndedAt = nil
 	} else {
 		sub.EndedAt = &endedAt
 	}
-	sub.CancelType = &cancelType
+	if sub.EndReason == nil || *sub.EndReason != models.EndReasonChargeback {
+		sub.EndReason = &endReason
+	}
 	if sub.Status == models.StatusEnded {
-		ss := models.EndedSubStatusForCancelType(cancelType)
-		if normalize.FromPtr(c.Reason) == CancelResumeCutoff {
-			ss = models.SubStatusUnpaidCutoff
-		} else if c.RevokeReason == models.AccessRevokeRefund {
-			ss = models.SubStatusRefund
-		}
-		sub.SubStatus = &ss
+		sub.DunningState = nil
 	}
 	sub.SetCancelReason(normalize.FromPtr(c.Reason))
 	if !wasCanceled {
@@ -391,16 +394,18 @@ func (s *SubscriptionLifecycleService) FinalizePeriodEndCancel(ctx context.Conte
 			return fmt.Errorf("finalize period-end cancel: recompute access %s: %w", sub.ID, err)
 		}
 		reason := SubscriptionEndReasonUnknown
-		if sub.CancelType != nil {
-			switch *sub.CancelType {
-			case models.CancelTypeUser:
+		if sub.EndReason != nil {
+			switch *sub.EndReason {
+			case models.EndReasonUser:
 				reason = SubscriptionEndReasonUserCancel
-			case models.CancelTypeMerchant:
+			case models.EndReasonMerchant:
 				reason = SubscriptionEndReasonAdmin
-			case models.CancelTypeExpired:
+			case models.EndReasonDunningExhausted, models.EndReasonUnpaidCutoff:
 				reason = SubscriptionEndReasonExpired
-			case models.CancelTypeChargeback:
+			case models.EndReasonChargeback:
 				reason = SubscriptionEndReasonChargeback
+			case models.EndReasonRefund:
+				reason = SubscriptionEndReasonRefund
 			}
 		}
 		// Skip queueing NoticeEnded if another grant for the same product still

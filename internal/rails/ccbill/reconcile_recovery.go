@@ -326,7 +326,7 @@ func applyRows(ctx context.Context, d *db.DB, id uuid.UUID, rows []ccbillint.Dat
 				}
 				continue
 			}
-			if err := reconcile.RecoverCCBillEndReason(ctx, d, sub.ID, models.CancelTypeChargeback, &at, "CCBill's DataLink lists a chargeback on "+at.Format(time.DateOnly), now); err != nil {
+			if err := reconcile.RecoverCCBillEndReason(ctx, d, sub.ID, models.EndReasonChargeback, &at, "CCBill's DataLink lists a chargeback on "+at.Format(time.DateOnly), now); err != nil {
 				return err
 			}
 		case ccbillint.DataLinkTxnCancellation, ccbillint.DataLinkTxnExpire:
@@ -335,7 +335,7 @@ func applyRows(ctx context.Context, d *db.DB, id uuid.UUID, rows []ccbillint.Dat
 				continue
 			}
 			note := "CCBill's DataLink lists the member's cancel on " + canceled.Format(time.DateOnly)
-			if err := reconcile.RecoverCCBillEndReason(ctx, d, sub.ID, models.CancelTypeUser, &canceled, note, now); err != nil {
+			if err := reconcile.RecoverCCBillEndReason(ctx, d, sub.ID, models.EndReasonUser, &canceled, note, now); err != nil {
 				return err
 			}
 		}
@@ -433,7 +433,7 @@ func stashPendingDataLinkChargeback(ctx context.Context, d *db.DB, sub *models.S
 
 // reconcilePendingDataLinkChargebacks re-evaluates DataLink chargebacks that
 // arrived before cadence (PriceID/CurrentPeriodStartsAt) or their original
-// charge payment was observed, upgrading cancel_type to chargeback and
+// charge payment was observed, upgrading end_reason to chargeback and
 // recording the reversal payment once the missing facts arrive.
 func reconcilePendingDataLinkChargebacks(ctx context.Context, database *db.DB, subID uuid.UUID, now time.Time) (bool, error) {
 	sub, err := subscriptions.NewSubscriptionRepo(database).GetByID(ctx, subID)
@@ -466,7 +466,7 @@ func reconcilePendingDataLinkChargebacks(ctx context.Context, database *db.DB, s
 				return err
 			}
 			if within {
-				if err := reconcile.RecoverCCBillEndReason(ctx, txdb, locked.ID, models.CancelTypeChargeback, &item.At, "CCBill's DataLink lists a chargeback on "+item.At.Format(time.DateOnly), now); err != nil {
+				if err := reconcile.RecoverCCBillEndReason(ctx, txdb, locked.ID, models.EndReasonChargeback, &item.At, "CCBill's DataLink lists a chargeback on "+item.At.Format(time.DateOnly), now); err != nil {
 					return err
 				}
 				changed = true

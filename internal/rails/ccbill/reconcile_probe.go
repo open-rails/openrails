@@ -93,9 +93,9 @@ func (p *SubscriptionProber) ProbeSubscription(ctx context.Context, subj reconci
 		sub.NextBillingAt = &e
 	}
 	if sub.Status == reconcile.SubscriptionStatusCanceled || sub.Status == reconcile.SubscriptionStatusExpired {
-		sub.CancelKind = string(models.CancelTypeUnknown)
+		sub.EndReason = string(models.EndReasonUnknown)
 		if on, member := statusMemberCancel(res); member {
-			sub.CancelKind, sub.CanceledAt = string(models.CancelTypeUser), on
+			sub.EndReason, sub.CanceledAt = string(models.EndReasonUser), on
 		}
 	}
 	snap.Subscriptions = []reconcile.RemoteSubscription{sub}

@@ -18,6 +18,7 @@
   "rail": "nmi",
   "rail_subscription_id": "rail-sub-1",
   "status": "past_due",
+  "dunning_state": null,
   "scheduled_change": {
     "price_id": "pro:monthly:v2",
     "quantity": null,
@@ -65,7 +66,7 @@
   "current_period_starts_at": "2026-09-16T00:00:00.123456789Z",
   "current_period_ends_at": "2026-09-16T00:00:00.123456789Z",
   "canceled_at": null,
-  "cancel_type": null,
+  "end_reason": null,
   "resumable": false,
   "cancel_mode": "reversible",
   "price": {

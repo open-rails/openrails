@@ -25,47 +25,47 @@ import (
 )
 
 type importedSubSnap struct {
-	status               string
-	subStatus            string
-	cancelAtPeriodEnd    bool
-	endedAtMicro         int64
-	hasEndedAt           bool
-	canceledAtMicro      int64
-	hasCanceledAt        bool
-	cancelType           string
-	periodEndsAtMicro    int64
-	hasPeriodEndsAt      bool
-	startedAtMicro       int64
-	hasStartedAt         bool
-	hasPriceID           bool
-	recordState          string
-	appliedAsOfMicro     int64
-	hasAppliedAsOf       bool
-	pendingEndCancelType string
-	pendingEndAtMicro    int64
-	hasPendingEndAt      bool
-	queuedReads          int
-	activeAccessAtNow    bool
-	conflictIncidents    int
+	status              string
+	dunningState        string
+	cancelAtPeriodEnd   bool
+	endedAtMicro        int64
+	hasEndedAt          bool
+	canceledAtMicro     int64
+	hasCanceledAt       bool
+	endReason           string
+	periodEndsAtMicro   int64
+	hasPeriodEndsAt     bool
+	startedAtMicro      int64
+	hasStartedAt        bool
+	hasPriceID          bool
+	recordState         string
+	appliedAsOfMicro    int64
+	hasAppliedAsOf      bool
+	pendingEndEndReason string
+	pendingEndAtMicro   int64
+	hasPendingEndAt     bool
+	queuedReads         int
+	activeAccessAtNow   bool
+	conflictIncidents   int
 }
 
 func readImportedSubSnap(t *testing.T, ctx context.Context, database *db.DB, schema string, mid uuid.UUID, railSubID string, now time.Time) importedSubSnap {
 	t.Helper()
 	var s importedSubSnap
 	var subID uuid.UUID
-	var subStatus, cancelType *string
+	var dunningState, endReason *string
 	var endedAt, canceledAt, periodEndsAt, startedAt *time.Time
 	var priceID *uuid.UUID
 	require.NoError(t, database.DataPool().QueryRow(ctx, `
-		SELECT id, status, sub_status, cancel_at_period_end, ended_at, canceled_at, cancel_type, current_period_ends_at, started_at, price_id
+		SELECT id, status, dunning_state, cancel_at_period_end, ended_at, canceled_at, end_reason, current_period_ends_at, started_at, price_id
 		FROM `+schema+`.subscriptions
 		WHERE merchant_id = $1 AND rail_subscription_id = $2 AND deleted_at IS NULL`,
-		mid, railSubID).Scan(&subID, &s.status, &subStatus, &s.cancelAtPeriodEnd, &endedAt, &canceledAt, &cancelType, &periodEndsAt, &startedAt, &priceID))
-	if subStatus != nil {
-		s.subStatus = *subStatus
+		mid, railSubID).Scan(&subID, &s.status, &dunningState, &s.cancelAtPeriodEnd, &endedAt, &canceledAt, &endReason, &periodEndsAt, &startedAt, &priceID))
+	if dunningState != nil {
+		s.dunningState = *dunningState
 	}
-	if cancelType != nil {
-		s.cancelType = *cancelType
+	if endReason != nil {
+		s.endReason = *endReason
 	}
 	if endedAt != nil {
 		s.hasEndedAt = true
@@ -98,11 +98,11 @@ func readImportedSubSnap(t *testing.T, ctx context.Context, database *db.DB, sch
 	}
 	if len(pendingEndRaw) > 0 {
 		var pe struct {
-			EndedAt    *time.Time `json:"ended_at"`
-			CancelType string     `json:"cancel_type"`
+			EndedAt   *time.Time `json:"ended_at"`
+			EndReason string     `json:"end_reason"`
 		}
 		require.NoError(t, json.Unmarshal(pendingEndRaw, &pe))
-		s.pendingEndCancelType = pe.CancelType
+		s.pendingEndEndReason = pe.EndReason
 		if pe.EndedAt != nil {
 			s.hasPendingEndAt = true
 			s.pendingEndAtMicro = pe.EndedAt.UTC().UnixMicro()
@@ -162,7 +162,7 @@ func TestOrderPermutationTwoBooksDifferentAsOf(t *testing.T) {
 					Rail:               billing.RailNMI,
 					RailSubscriptionID: "sched_perm_1",
 					StartedAt:          &jan1,
-					End:                &billing.DeclaredEnd{At: feb1, CancelType: billing.CancelTypeUser},
+					End:                &billing.DeclaredEnd{At: feb1, EndReason: billing.EndReasonUser},
 				}},
 			}
 			bookLive := billingimport.DeclaredBilling{
@@ -203,7 +203,7 @@ func TestOrderPermutationTwoBooksDifferentAsOf(t *testing.T) {
 
 		require.Equal(t, "active", snapLiveFirst.status)
 		require.Equal(t, "awaiting_read", snapLiveFirst.recordState)
-		require.Equal(t, "user", snapLiveFirst.pendingEndCancelType)
+		require.Equal(t, "user", snapLiveFirst.pendingEndEndReason)
 		require.Equal(t, apr1.UnixMicro(), snapLiveFirst.appliedAsOfMicro)
 		require.Equal(t, 1, snapLiveFirst.queuedReads)
 		require.True(t, snapLiveFirst.activeAccessAtNow)
@@ -233,7 +233,7 @@ func TestOrderPermutationTwoBooksDifferentAsOf(t *testing.T) {
 					Rail:               billing.RailNMI,
 					RailSubscriptionID: "sched_perm_fut",
 					StartedAt:          &jan1,
-					End:                &billing.DeclaredEnd{At: may1, CancelType: billing.CancelTypeUser},
+					End:                &billing.DeclaredEnd{At: may1, EndReason: billing.EndReasonUser},
 				}},
 			}
 			bookLive := billingimport.DeclaredBilling{
@@ -274,7 +274,7 @@ func TestOrderPermutationTwoBooksDifferentAsOf(t *testing.T) {
 		require.Equal(t, "active", snapLiveFirst.status)
 		require.False(t, snapLiveFirst.cancelAtPeriodEnd)
 		require.False(t, snapLiveFirst.hasPeriodEndsAt)
-		require.Equal(t, "user", snapLiveFirst.pendingEndCancelType)
+		require.Equal(t, "user", snapLiveFirst.pendingEndEndReason)
 		require.Equal(t, snapLiveFirst, snapEndedFirst)
 	})
 }
@@ -295,9 +295,9 @@ func TestOrderPermutationBookEndVsProviderPull(t *testing.T) {
 	t.Run("newer book terminal cancel vs earlier provider pull active converge symmetrically", func(t *testing.T) {
 		type subState struct {
 			status            string
-			subStatus         string
+			dunningState      string
 			cancelAtPeriodEnd bool
-			cancelType        string
+			endReason         string
 			endedAtMicro      int64
 			canceledAtMicro   int64
 			activeAccessAtNow bool
@@ -330,7 +330,7 @@ func TestOrderPermutationBookEndVsProviderPull(t *testing.T) {
 							Rail:               billing.RailNMI,
 							RailSubscriptionID: "sched_term_1",
 							StartedAt:          &jan1,
-							End:                &billing.DeclaredEnd{At: feb1, CanceledAt: &feb1, CancelType: billing.CancelTypeUser},
+							End:                &billing.DeclaredEnd{At: feb1, CanceledAt: &feb1, EndReason: billing.EndReasonUser},
 						}},
 					},
 				})
@@ -380,18 +380,17 @@ func TestOrderPermutationBookEndVsProviderPull(t *testing.T) {
 
 			var st subState
 			var subID uuid.UUID
-			var subStatus, cancelType *string
+			var dunningState, endReason *string
 			var endedAt, canceledAt *time.Time
 			require.NoError(t, database.DataPool().QueryRow(t.Context(), `
-				SELECT id, status, sub_status, cancel_at_period_end, cancel_type, ended_at, canceled_at
+				SELECT id, status, dunning_state, cancel_at_period_end, end_reason, ended_at, canceled_at
 				FROM `+schema+`.subscriptions WHERE merchant_id = $1 AND rail_subscription_id = 'sched_term_1'`,
-				mid.UUID()).Scan(&subID, &st.status, &subStatus, &st.cancelAtPeriodEnd, &cancelType, &endedAt, &canceledAt))
-			require.NotNil(t, subStatus)
-			require.NotNil(t, cancelType)
+				mid.UUID()).Scan(&subID, &st.status, &dunningState, &st.cancelAtPeriodEnd, &endReason, &endedAt, &canceledAt))
+			require.Nil(t, dunningState)
+			require.NotNil(t, endReason)
 			require.NotNil(t, endedAt)
 			require.NotNil(t, canceledAt)
-			st.subStatus = *subStatus
-			st.cancelType = *cancelType
+			st.endReason = *endReason
 			st.endedAtMicro = endedAt.UTC().UnixMicro()
 			st.canceledAtMicro = canceledAt.UTC().UnixMicro()
 
@@ -409,8 +408,8 @@ func TestOrderPermutationBookEndVsProviderPull(t *testing.T) {
 		stPullFirst := run(false)
 
 		require.Equal(t, "ended", stBookFirst.status)
-		require.Equal(t, "user_cancel", stBookFirst.subStatus)
-		require.Equal(t, "user", stBookFirst.cancelType)
+		require.Empty(t, stBookFirst.dunningState)
+		require.Equal(t, "user", stBookFirst.endReason)
 		require.Equal(t, feb1.UnixMicro(), stBookFirst.endedAtMicro)
 		require.False(t, stBookFirst.activeAccessAtNow)
 		require.Equal(t, stBookFirst, stPullFirst, "Book(End)->ProviderPull and ProviderPull->Book(End) must converge identically")
@@ -465,7 +464,7 @@ func TestOrderPermutationBookEndVsProviderPull(t *testing.T) {
 							Rail:               billing.RailNMI,
 							RailSubscriptionID: "sched_live_1",
 							StartedAt:          &jan1,
-							End:                &billing.DeclaredEnd{At: feb1, CancelType: billing.CancelTypeUser},
+							End:                &billing.DeclaredEnd{At: feb1, EndReason: billing.EndReasonUser},
 						}},
 					},
 				})
@@ -476,7 +475,7 @@ func TestOrderPermutationBookEndVsProviderPull(t *testing.T) {
 				snap := readImportedSubSnap(t, t.Context(), database, schema, mid.UUID(), "sched_live_1", now)
 				require.Equal(t, "active", snap.status, "older/concurrent book must never end a provider-read live subscription")
 				require.Equal(t, "conflict", snap.recordState)
-				require.Equal(t, "user", snap.pendingEndCancelType)
+				require.Equal(t, "user", snap.pendingEndEndReason)
 				require.Equal(t, 1, snap.conflictIncidents)
 			})
 		}

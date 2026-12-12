@@ -268,10 +268,10 @@ func normalizeTermination(row ccbillint.DataLinkExportRow) reconcile.RemoteSubsc
 		Status:             reconcile.SubscriptionStatusCanceled,
 		RawStatus:          string(row.TransactionType),
 		Raw:                rowRaw(row),
-		CancelKind:         string(models.CancelTypeUnknown),
+		EndReason:          string(models.EndReasonUnknown),
 	}
 	if _, member := rowMemberCancel(row); member {
-		sub.CancelKind = string(models.CancelTypeUser)
+		sub.EndReason = string(models.EndReasonUser)
 	}
 	if canceled, err := ccbillint.ParseTime(row.CancelDate()); err == nil {
 		sub.CanceledAt = &canceled

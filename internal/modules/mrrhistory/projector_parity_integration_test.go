@@ -121,12 +121,12 @@ func (e *projEnv) addSub(t *testing.T, custID, pspID, prodID, priceID uuid.UUID,
 	t.Helper()
 	subID := uuid.New()
 	itemID := uuid.New()
-	var cancelType *string
+	var endReason *string
 	var endedAt *time.Time
 	if status == "canceled" || status == "ended" {
 		status = "ended"
-		ct := "user"
-		cancelType = &ct
+		er := "user"
+		endReason = &er
 		ea := startedAt.Add(time.Hour)
 		endedAt = &ea
 	}
@@ -136,9 +136,9 @@ func (e *projEnv) addSub(t *testing.T, custID, pspID, prodID, priceID uuid.UUID,
 	}
 	err := e.db.MerchantTx(e.mctx, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `INSERT INTO billing.subscriptions (
-			merchant_id, id, customer_id, psp_id, product_id, price_id, status, cancel_type, rail, collection_policy, card_subscription, started_at, ended_at, created_at, updated_at
+			merchant_id, id, customer_id, psp_id, product_id, price_id, status, end_reason, rail, collection_policy, card_subscription, started_at, ended_at, created_at, updated_at
 		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'engine', true, $10, $11, $10, $10)`,
-			e.mid.UUID(), subID, custID, pspID, prodID, priceID, status, cancelType, rail, startedAt, endedAt)
+			e.mid.UUID(), subID, custID, pspID, prodID, priceID, status, endReason, rail, startedAt, endedAt)
 		if err != nil {
 			return err
 		}
@@ -235,20 +235,20 @@ func (e *projEnv) assertFullLayer2Parity(t *testing.T, asOf time.Time) {
 
 	// 3. mrr_ep vs billing.mrr_cancel_episodes
 	oracleEP := e.queryCanonical(t, With(`
-		SELECT id, subscription_id, customer_id, cancel_type, decided_at, ends_at, stated_at, reversed_at
+		SELECT id, subscription_id, customer_id, end_reason, decided_at, ends_at, stated_at, reversed_at
 		FROM mrr_ep`, "$1::uuid", "$2::timestamptz"), mid, asOf)
 	layer2EP := e.queryCanonical(t, `
-		SELECT id, subscription_id, customer_id, cancel_type, decided_at, ends_at, stated_at, reversed_at
+		SELECT id, subscription_id, customer_id, end_reason, decided_at, ends_at, stated_at, reversed_at
 		FROM billing.mrr_cancel_episodes
 		WHERE merchant_id = $1::uuid`, mid)
 	require.Equal(t, oracleEP, layer2EP, "mrr_cancel_episodes must match mrr_ep bit-for-bit")
 
 	// 4. mrr_ep_items vs billing.mrr_cancel_episodes WHERE has_items
 	oracleEPI := e.queryCanonical(t, With(`
-		SELECT id, subscription_id, customer_id, cancel_type, decided_at, ends_at, stated_at, reversed_at
+		SELECT id, subscription_id, customer_id, end_reason, decided_at, ends_at, stated_at, reversed_at
 		FROM mrr_ep_items`, "$1::uuid", "$2::timestamptz"), mid, asOf)
 	layer2EPI := e.queryCanonical(t, `
-		SELECT id, subscription_id, customer_id, cancel_type, decided_at, ends_at, stated_at, reversed_at
+		SELECT id, subscription_id, customer_id, end_reason, decided_at, ends_at, stated_at, reversed_at
 		FROM billing.mrr_cancel_episodes
 		WHERE merchant_id = $1::uuid AND has_items`, mid)
 	require.Equal(t, oracleEPI, layer2EPI, "mrr_cancel_episodes(has_items) must match mrr_ep_items bit-for-bit")
@@ -312,15 +312,15 @@ func TestProjectorOracleParityComplexScenarios(t *testing.T) {
 
 	insertLog := func(tx pgx.Tx, subID uuid.UUID, itemID *uuid.UUID, custID uuid.UUID, kind string, at time.Time, changeID uuid.UUID,
 		currency *string, prodID, priceID *uuid.UUID, before, after *int64, cause *string, imported, returned *bool,
-		action, cancelType *string, decidedAt, endsAt *time.Time, riskReason *string) {
+		action, endReason *string, decidedAt, endsAt *time.Time, riskReason *string) {
 		_, err := tx.Exec(ctx, `INSERT INTO billing.mrr_log (
 			merchant_id, subscription_id, subscription_item_id, customer_id, kind, occurred_at, change_id,
 			currency, product_id, price_id, mrr_before, mrr, cause, imported, returned,
-			action, cancel_type, decided_at, ends_at, risk_reason
+			action, end_reason, decided_at, ends_at, risk_reason
 		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)`,
 			mid, subID, itemID, custID, kind, at, changeID,
 			currency, prodID, priceID, before, after, cause, imported, returned,
-			action, cancelType, decidedAt, endsAt, riskReason)
+			action, endReason, decidedAt, endsAt, riskReason)
 		require.NoError(t, err)
 	}
 
@@ -353,7 +353,7 @@ func TestProjectorOracleParityComplexScenarios(t *testing.T) {
 		insertLog(tx, sub2b, nil, c2, "cancel", t2024Mar, upgCh, nil, nil, nil, nil, nil, nil, nil, nil, str("decided"), str("upgrade"), ts(t2024Mar), ts(t2024Mar), nil)
 		insertLog(tx, sub2c, &item2c, c2, "level", t2024Mar, upgCh, &usd, &env.prodA, &env.priceB, i64(0), i64(3500), str(CauseSubscribed), &bFalse, &bFalse, nil, nil, nil, nil, nil)
 		// CAPE ending Apr 1, resumed AFTER ends_at on May 10
-		insertLog(tx, sub2c, nil, c2, "cancel", t2024Mar.Add(10*24*time.Hour), uuid.New(), nil, nil, nil, nil, nil, nil, nil, nil, str("decided"), str("expired"), ts(t2024Mar.Add(10*24*time.Hour)), ts(t2024Apr), nil)
+		insertLog(tx, sub2c, nil, c2, "cancel", t2024Mar.Add(10*24*time.Hour), uuid.New(), nil, nil, nil, nil, nil, nil, nil, nil, str("decided"), str("dunning_exhausted"), ts(t2024Mar.Add(10*24*time.Hour)), ts(t2024Apr), nil)
 		insertLog(tx, sub2c, nil, c2, "cancel", t2024May, uuid.New(), nil, nil, nil, nil, nil, nil, nil, nil, str("reversed"), nil, nil, nil, nil)
 
 		// C3: USD starts Jan 10, EUR starts Feb 15 with returned=true while USD is active -> EUR must still be 'new'!
@@ -399,7 +399,7 @@ func TestProjectorOracleParityComplexScenarios(t *testing.T) {
 	t2021Mar := time.Date(2021, 3, 1, 0, 0, 0, 0, time.UTC)
 	t2021Sep := time.Date(2021, 9, 1, 0, 0, 0, 0, time.UTC)
 	err = env.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `UPDATE billing.subscriptions SET ended_at = $3, canceled_at = $3, cancel_type = 'user', updated_at = $3 WHERE merchant_id = $1 AND id = $2`,
+		_, err := tx.Exec(ctx, `UPDATE billing.subscriptions SET ended_at = $3, canceled_at = $3, end_reason = 'user', updated_at = $3 WHERE merchant_id = $1 AND id = $2`,
 			mid, sub4old, t2021Sep)
 		require.NoError(t, err)
 		// Insert cancel decision for sub4old + run Restate (which writes imported level + enqueues c4!)

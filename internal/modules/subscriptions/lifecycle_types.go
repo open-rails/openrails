@@ -134,7 +134,7 @@ type TerminalTransitionBlockedError struct {
 	Rail           models.Rail
 	FromStatus     models.SubscriptionStatus
 	ToStatus       models.SubscriptionStatus
-	CancelType     string
+	EndReason      string
 	Trigger        string
 	Reason         string
 }
@@ -143,14 +143,14 @@ func (e *TerminalTransitionBlockedError) Error() string {
 	if e == nil {
 		return ErrTerminalTransitionBlocked.Error()
 	}
-	return fmt.Sprintf("%v: trigger=%s subscription_id=%s rail=%s from=%s to=%s cancel_type=%s reason=%s",
+	return fmt.Sprintf("%v: trigger=%s subscription_id=%s rail=%s from=%s to=%s end_reason=%s reason=%s",
 		ErrTerminalTransitionBlocked,
 		e.Trigger,
 		e.SubscriptionID,
 		e.Rail,
 		e.FromStatus,
 		e.ToStatus,
-		e.CancelType,
+		e.EndReason,
 		e.Reason,
 	)
 }
@@ -163,11 +163,11 @@ type CancelMembershipParams struct {
 	SubscriptionID     *uuid.UUID
 	Rail               *models.Rail
 	RailSubscriptionID *string
-	CancelType         models.CancelType
+	EndReason          models.EndReason
 	// Reason is a staff member's or the system's, kept on the cancel decision.
 	Reason       *string
 	RevokeAccess bool
-	// EndedReason is the subscription_ended fact's reason; empty is CancelType's.
+	// EndedReason is the subscription_ended fact's reason; empty is derived from EndReason.
 	EndedReason SubscriptionEndReason
 	// RefuseOwnedRenewal refuses a customer or merchant cancel while a Solana
 	// renewal pull is submitted.
@@ -286,11 +286,11 @@ type TerminalHold struct {
 // SwitchRemedy lets an outcome the destructive switch holds apply.
 const SwitchRemedy = "Arm the merchant's destructive actions (`openrails merchant destructive arm --merchant <name> --by <you> --reason <why>`) to let it end, or end it by hand."
 
-func NormalizeCancelType(cancelType *models.CancelType) string {
-	if cancelType == nil {
+func NormalizeEndReason(endReason *models.EndReason) string {
+	if endReason == nil {
 		return ""
 	}
-	return string(*cancelType)
+	return string(*endReason)
 }
 
 func TerminalCancelReason(subscription *models.Subscription) (string, bool) {
@@ -300,8 +300,8 @@ func TerminalCancelReason(subscription *models.Subscription) (string, bool) {
 	if subscription.Status != models.StatusEnded && !subscription.CancelAtPeriodEnd {
 		return "", false
 	}
-	if subscription.CancelType != nil && subscription.CancelType.TerminalUnder(subscription.CollectionPolicy) {
-		return fmt.Sprintf("cancel_type=%s", *subscription.CancelType), true
+	if subscription.EndReason != nil && subscription.EndReason.TerminalUnder(subscription.CollectionPolicy) {
+		return fmt.Sprintf("end_reason=%s", *subscription.EndReason), true
 	}
 	return "", false
 }

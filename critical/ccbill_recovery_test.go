@@ -74,7 +74,7 @@ func recoveryCount(t *testing.T, w *world, table, where string, args ...any) int
 type ccbillRecovered struct {
 	id         uuid.UUID
 	price      *string
-	cancelType string
+	endReason  string
 	canceledAt *time.Time
 	startedAt  *time.Time
 }
@@ -82,10 +82,10 @@ type ccbillRecovered struct {
 func ccbillSubscription(t *testing.T, w *world, ref string) ccbillRecovered {
 	t.Helper()
 	var r ccbillRecovered
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT s.id, p.public_id, COALESCE(s.cancel_type, ''), s.canceled_at, s.started_at FROM "+pgx.Identifier{w.schema, "subscriptions"}.Sanitize()+
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT s.id, p.public_id, COALESCE(s.end_reason, ''), s.canceled_at, s.started_at FROM "+pgx.Identifier{w.schema, "subscriptions"}.Sanitize()+
 		" s LEFT JOIN "+pgx.Identifier{w.schema, "prices"}.Sanitize()+" p ON p.merchant_id = s.merchant_id AND p.id = s.price_id"+
 		" WHERE s.merchant_id = $1 AND s.rail = 'ccbill' AND s.rail_subscription_key = ltrim($2, '0')", w.alpha.MerchantID().UUID(), ref).
-		Scan(&r.id, &r.price, &r.cancelType, &r.canceledAt, &r.startedAt))
+		Scan(&r.id, &r.price, &r.endReason, &r.canceledAt, &r.startedAt))
 	return r
 }
 
@@ -288,12 +288,12 @@ func TestCCBillRecovery(t *testing.T) {
 		require.Equal(t, prices["option-19"].String(), *priced("0223344556600000402"), "the signup's 30 days name the monthly option")
 		require.Nil(t, priced("0223344556600000403"), "a rebill's 19.00 two options bill names neither")
 		charged := ccbillSubscription(t, w, "0223344556600000404")
-		require.Equal(t, "chargeback", charged.cancelType)
+		require.Equal(t, "chargeback", charged.endReason)
 		require.NotNil(t, charged.canceledAt)
 		require.True(t, charged.canceledAt.Equal(now.Add(-2*ccbillDay-2*time.Hour)), "dated by the chargeback: %s", charged.canceledAt)
-		require.Equal(t, "unknown", ccbillSubscription(t, w, "0223344556600000407").cancelType, "a chargeback dated before its last paid period is not why it ended")
+		require.Equal(t, "unknown", ccbillSubscription(t, w, "0223344556600000407").endReason, "a chargeback dated before its last paid period is not why it ended")
 		canceled := ccbillSubscription(t, w, "0223344556600000405")
-		require.Equal(t, "user", canceled.cancelType, "a cancel before the paid time ran out is the member's")
+		require.Equal(t, "user", canceled.endReason, "a cancel before the paid time ran out is the member's")
 		require.True(t, canceled.canceledAt.Equal(now.Add(-20*ccbillDay).Truncate(ccbillDay)), "on its cancel date: %s", canceled.canceledAt)
 		require.Empty(t, dataLink.Mutations(), "nothing is written to CCBill")
 		require.Empty(t, dataLink.Unexpected())
@@ -443,8 +443,8 @@ func TestCCBillRecovery(t *testing.T) {
 				require.Equal(t, billing.SubscriptionEnded, sub.Status)
 				require.False(t, sub.CancelAtPeriodEnd)
 			}
-			require.NotNil(t, sub.CancelType)
-			return string(*sub.CancelType)
+			require.NotNil(t, sub.EndReason)
+			return string(*sub.EndReason)
 		}
 		// CCBill names no member's reason: only its dates say whose a cancel was.
 		notice("Cancellation", "0223344556600000701", map[string]any{"reason": "user", "source": "webAdmin", "timestamp": now.Format(time.DateTime)})
@@ -454,7 +454,7 @@ func TestCCBillRecovery(t *testing.T) {
 		require.Equal(t, "user", kind(inside, true), "CCBill dates it before the paid time ran out: no rebill was due")
 		require.True(t, entitledTo(t, a.alpha, inside, "ccbill:member"), "the member keeps the paid period")
 		require.Equal(t, "unknown", kind(after, false), "dated after the paid time ran out, it may be CCBill's failed-rebill cancel")
-		require.Equal(t, "expired", kind(failed, false), "CCBill states a failed rebill")
+		require.Equal(t, "dunning_exhausted", kind(failed, false), "CCBill states a failed rebill")
 		require.False(t, entitledTo(t, a.alpha, failed, "ccbill:member"))
 		require.Equal(t, "unknown", kind(expired, false), "an expiry names no cause")
 
@@ -500,8 +500,8 @@ func TestCCBillRecovery(t *testing.T) {
 			t.Helper()
 			sub := onlySubscription(t, w.alpha, customer)
 			require.Equal(t, billing.SubscriptionEnded, sub.Status, "the pull lands the end")
-			require.NotNil(t, sub.CancelType)
-			return string(*sub.CancelType)
+			require.NotNil(t, sub.EndReason)
+			return string(*sub.EndReason)
 		}
 		require.Equal(t, "unknown", kind(late), "a cancel CCBill dates after the paid time ran out names no member")
 		require.Equal(t, "unknown", kind(gone), "an expiry with no cancel names no failed payment")

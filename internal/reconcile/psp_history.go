@@ -507,7 +507,7 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 					Rail:               string(sub.Rail),
 					RailSubscriptionID: sub.RailSubscriptionID,
 				}); perr == nil && ps.Status == string(ProviderSchedulePaused) {
-					if sub.CancelAtPeriodEnd || (sub.Status == models.StatusPastDue && sub.SubStatus != nil && *sub.SubStatus == models.SubStatusAwaitingMethod) {
+					if sub.CancelAtPeriodEnd || (sub.Status == models.StatusPastDue && sub.DunningState != nil && *sub.DunningState == models.DunningStateAwaitingMethod) {
 						continue
 					}
 					if state, serr := subscriptionStateFor(ctx, v.DB, sub); serr == nil && holdPausedSchedule(state) {
@@ -538,7 +538,7 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 					}
 					base := Decision{
 						RemoteGone:       false,
-						ProviderKind:     lifecycle.CancelProvider,
+						ProviderReason:   lifecycle.EndProviderEnded,
 						Certainty:        collection.CertaintyProviderPaused,
 						ReadAt:           sub.ProviderReadAt.UTC(),
 						DecidedStatus:    string(sub.Status),

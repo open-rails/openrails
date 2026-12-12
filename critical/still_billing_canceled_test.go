@@ -198,13 +198,13 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 		// Old $19/mo schedule is revived to active with access intact; new $23/mo is canceled/merchant.
 		oldRow := c.stored(t, claimed{schedule: oldSched})
 		require.Equal(t, string(billing.SubscriptionActive), oldRow.Status)
-		require.Empty(t, oldRow.CancelType)
+		require.Empty(t, oldRow.EndReason)
 		require.Nil(t, oldRow.Ended)
 		require.True(t, customerEntitled(t, c, customer), "customer keeps active membership access through revived $19 schedule")
 
 		newRow := c.stored(t, claimed{schedule: newSched})
 		require.Equal(t, string(billing.SubscriptionEnded), newRow.Status)
-		require.Equal(t, "merchant", newRow.CancelType)
+		require.Equal(t, "merchant", newRow.EndReason)
 
 		// Incident auto-resolved and stays resolved on re-converge.
 		eventually(t, func() bool {
@@ -414,7 +414,7 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 		require.NoError(t, err)
 		rowA = c.stored(t, claimed{schedule: schedA})
 		require.Equal(t, string(billing.SubscriptionActive), rowA.Status, "adopt_or_revive revives solo schedule to active")
-		require.Empty(t, rowA.CancelType)
+		require.Empty(t, rowA.EndReason)
 		require.Nil(t, rowA.Ended)
 		require.True(t, customerEntitled(t, c, custA), "revived solo customer receives active product access")
 		require.Empty(t, incidentsOf(t, c.a.alpha, incidents.DriftStillBillingCanceled, stillBillingSubjectPrefix+subA.UUID().String(), ""))
@@ -587,7 +587,7 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 		drainReads(t, verifier, mid, pspUUID)
 		soloRow := c.stored(t, claimed{schedule: soloSched})
 		require.Equal(t, string(billing.SubscriptionEnded), soloRow.Status, "readonly provider read must never revive solo canceled/unknown schedule")
-		require.Equal(t, "unknown", soloRow.CancelType)
+		require.Equal(t, "unknown", soloRow.EndReason)
 		require.False(t, customerEntitled(t, c, soloCust), "readonly provider read must not grant access locally")
 
 		// CustomerConverge returns early under readonly, so zero still-billing
@@ -644,17 +644,17 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 				{
 					SourceID: "pre-dirty", Customer: billing.CustomerID(dirtyCust), Price: price23,
 					Rail: "nmi", RailSubscriptionID: "nmi-dirty-1", StartedAt: &dirtyStart,
-					End: &billing.DeclaredEnd{At: dirtyEnded, CancelType: billing.CancelTypeUser},
+					End: &billing.DeclaredEnd{At: dirtyEnded, EndReason: billing.EndReasonUser},
 				},
 				{
 					SourceID: "pre-ancient", Customer: billing.CustomerID(ancientCust), Price: price23,
 					Rail: "nmi", RailSubscriptionID: "nmi-ancient-1", StartedAt: &ancientStart,
-					End: &billing.DeclaredEnd{At: ancientCancel, CanceledAt: &ancientCancel, CancelType: billing.CancelTypeUser},
+					End: &billing.DeclaredEnd{At: ancientCancel, CanceledAt: &ancientCancel, EndReason: billing.EndReasonUser},
 				},
 				{
 					SourceID: "pre-genuine", Customer: billing.CustomerID(genuineCust), Price: price23,
 					Rail: "nmi", RailSubscriptionID: "nmi-genuine-1", StartedAt: &genuineStart,
-					End: &billing.DeclaredEnd{At: genuineCancel, CanceledAt: &genuineCancel, CancelType: billing.CancelTypeUser},
+					End: &billing.DeclaredEnd{At: genuineCancel, CanceledAt: &genuineCancel, EndReason: billing.EndReasonUser},
 				},
 			},
 		})
@@ -794,7 +794,7 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 		require.Equal(t, "USD", ev["currency"])
 		require.Equal(t, genuineChargeAt.Format(time.RFC3339), ev["charged_at"])
 		require.Equal(t, genuineCancel.Format(time.RFC3339), ev["canceled_at"])
-		require.Equal(t, "user", ev["cancel_type"])
+		require.Equal(t, "user", ev["end_reason"])
 		require.Equal(t, "txn-genuine-5d", ev["transaction_id"])
 		offers, ok := recommend.FromEvidence(ev)
 		require.True(t, ok)
@@ -971,7 +971,7 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 
 		revivedRow := c.stored(t, claimed{schedule: schedRevive})
 		require.Equal(t, string(billing.SubscriptionActive), revivedRow.Status)
-		require.Empty(t, revivedRow.CancelType)
+		require.Empty(t, revivedRow.EndReason)
 		require.Nil(t, revivedRow.Ended)
 		require.True(t, customerEntitled(t, c, custRevive), "RecomputeCustomerAccess restores active entitlement immediately")
 		require.True(t, c.p.core.ScheduleLive(schedRevive))

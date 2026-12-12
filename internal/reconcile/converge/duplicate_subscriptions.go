@@ -208,7 +208,7 @@ type duplicateLegInput struct {
 	CustomerID         uuid.UUID
 	ProductKey         string
 	Status             string
-	CancelType         string
+	EndReason          string
 	StartedAt          time.Time
 	EndedAt            *time.Time
 	LastChargeAt       time.Time
@@ -232,8 +232,8 @@ func buildDuplicateLeg(in duplicateLegInput) map[string]any {
 		"amount":               nil,
 		"currency":             nil,
 	}
-	if in.CancelType != "" {
-		leg["cancel_type"] = in.CancelType
+	if in.EndReason != "" {
+		leg["end_reason"] = in.EndReason
 	}
 	if in.EndedAt != nil {
 		leg["ended_at"] = in.EndedAt.UTC().Format(time.RFC3339)

@@ -85,9 +85,9 @@ const FindingProviderRecordAbsent = incidents.DriftProviderEnded
 // recordProviderRecordAbsent tells the merchant its provider does not know
 // the subscription under this PSP's credentials.
 func recordProviderRecordAbsent(ctx context.Context, q *gen.Queries, sub *models.Subscription) error {
-	subStatus := ""
-	if sub.SubStatus != nil {
-		subStatus = string(*sub.SubStatus)
+	dunningState := ""
+	if sub.DunningState != nil {
+		dunningState = string(*sub.DunningState)
 	}
 	ev := map[string]any{
 		"drift_class":          string(DriftClassProviderEnded),
@@ -99,7 +99,7 @@ func recordProviderRecordAbsent(ctx context.Context, q *gen.Queries, sub *models
 		"local_subscription": LocalSubscriptionSnapshot{
 			SubscriptionID: billing.SubscriptionID(sub.ID),
 			Status:         string(sub.Status),
-			SubStatus:      subStatus,
+			DunningState:   dunningState,
 		}.EvidenceMap(),
 	}
 	recommend.Single(recommend.ActionAdoptOrRevive, recommend.AdoptOrReviveParams(

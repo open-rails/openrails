@@ -72,7 +72,7 @@ func (db *placementStubDB) Query(_ context.Context, sql string, args ...any) (pg
 		for _, cid := range custIDs {
 			for _, s := range db.customerSubs[cid] {
 				rows = append(rows, []any{
-					s.ID, s.CustomerID, s.RailSubscriptionID, s.Status, s.CancelType,
+					s.ID, s.CustomerID, s.RailSubscriptionID, s.Status, s.EndReason,
 					s.StartedAt, s.EndedAt, s.TermsAmount, s.TermsCurrency,
 					s.TermsCadenceHours, s.TermsCadenceMonths, s.PriceAmount,
 					s.PriceCurrency, s.PriceCadenceHours, s.PriceCadenceMonths,

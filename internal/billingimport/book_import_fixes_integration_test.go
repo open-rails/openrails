@@ -74,7 +74,7 @@ func TestBookImportBackfillsStartedAtAfterProviderReadAndPreservesMultiBatchCoun
 			Customers:  []billing.DeclaredCustomer{{Customer: cust1}, {Customer: cust2}},
 			Subscriptions: []billing.DeclaredSubscription{
 				{SourceID: "cc-live", Customer: cust1, Product: billing.ProductID(prodID), Rail: billing.RailCCBill, RailSubscriptionID: "01001"},
-				{SourceID: "cc-ended", Customer: cust2, Product: billing.ProductID(prodID), Rail: billing.RailCCBill, RailSubscriptionID: "01002", End: &billing.DeclaredEnd{At: endedAt, CancelType: billing.CancelTypeUser}},
+				{SourceID: "cc-ended", Customer: cust2, Product: billing.ProductID(prodID), Rail: billing.RailCCBill, RailSubscriptionID: "01002", End: &billing.DeclaredEnd{At: endedAt, EndReason: billing.EndReasonUser}},
 			},
 		},
 	})
@@ -103,7 +103,7 @@ func TestBookImportBackfillsStartedAtAfterProviderReadAndPreservesMultiBatchCoun
 			Customers:  []billing.DeclaredCustomer{{Customer: cust3}},
 			Subscriptions: []billing.DeclaredSubscription{
 				{SourceID: "cc-live", Customer: cust1, Product: billing.ProductID(prodID), Rail: billing.RailCCBill, RailSubscriptionID: "01001", StartedAt: &start1},
-				{SourceID: "cc-ended", Customer: cust2, Product: billing.ProductID(prodID), Rail: billing.RailCCBill, RailSubscriptionID: "01002", StartedAt: &start2, End: &billing.DeclaredEnd{At: endedAt, CancelType: billing.CancelTypeUser}},
+				{SourceID: "cc-ended", Customer: cust2, Product: billing.ProductID(prodID), Rail: billing.RailCCBill, RailSubscriptionID: "01002", StartedAt: &start2, End: &billing.DeclaredEnd{At: endedAt, EndReason: billing.EndReasonUser}},
 				{SourceID: "cc-batch2", Customer: cust3, Product: billing.ProductID(prodID), Rail: billing.RailCCBill, RailSubscriptionID: "01003", StartedAt: &start1},
 			},
 		},

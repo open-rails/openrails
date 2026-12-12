@@ -211,7 +211,7 @@ export function SubscriptionsPanel({
           const status =
             s.status !== "ended" && s.cancel_at_period_end
               ? "cancel_scheduled"
-              : s.status === "past_due" && s.sub_status === "awaiting_method"
+              : s.status === "past_due" && s.dunning_state === "awaiting_method"
                 ? "awaiting_method"
                 : s.status
           const footer = renderSubscriptionFooter?.(s)

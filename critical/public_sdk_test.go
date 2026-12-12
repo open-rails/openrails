@@ -252,7 +252,7 @@ func TestPublicSDK(t *testing.T) {
 		require.True(t, current.CancelAtPeriodEnd, "the dialog's cancel schedules period-end cancellation")
 		decisions := cancelDecisions(t, a.world, a.alpha.MerchantID().UUID(), sub.ID.UUID())
 		require.Len(t, decisions, 1)
-		require.Equal(t, "user", decisions[0].CancelType)
+		require.Equal(t, "user", decisions[0].EndReason)
 		require.Empty(t, decisions[0].Reason, "it carries no words")
 	})
 	t.Run("OR-J04-S75/the-generated-client-gets-the-servers-own-refusals", func(t *testing.T) {

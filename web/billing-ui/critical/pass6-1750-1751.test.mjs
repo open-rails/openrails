@@ -590,9 +590,9 @@ describe("Pass-6 #1750 & #1751 billing-ui fixes", () => {
     )
     assert.deepEqual(cq.measures, ["cancellations"])
     assert.deepEqual(cq.filters.reversed, ["false"])
-    assert.equal(cq.filters.cancel_type.includes("upgrade"), false)
-    assert.equal(cq.filters.cancel_type.includes("abandoned"), false)
-    assert.equal(cq.filters.cancel_type.includes("user"), true)
+    assert.equal(cq.filters.end_reason.includes("upgrade"), false)
+    assert.equal(cq.filters.end_reason.includes("abandoned"), false)
+    assert.equal(cq.filters.end_reason.includes("user"), true)
 
     const notice = reportsModelMod.monthlyCutoffNotice(
       { known_through: "2026-12-12T12:00:00Z", columns: [], rows: [] },

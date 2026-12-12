@@ -72,11 +72,11 @@ func RecordHoldsEnds(sub *models.Subscription) bool {
 // inferredEnd reports an end OpenRails decided on its record: not a person's
 // cancel or a chargeback.
 func inferredEnd(sub *models.Subscription) bool {
-	if sub.CancelType == nil {
+	if sub.EndReason == nil {
 		return true
 	}
-	switch *sub.CancelType {
-	case models.CancelTypeUser, models.CancelTypeMerchant, models.CancelTypeChargeback, models.CancelTypeUpgrade:
+	switch *sub.EndReason {
+	case models.EndReasonUser, models.EndReasonMerchant, models.EndReasonChargeback, models.EndReasonRefund, models.EndReasonUpgrade:
 		return false
 	}
 	return true

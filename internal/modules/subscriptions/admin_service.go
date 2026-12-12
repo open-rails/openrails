@@ -322,9 +322,9 @@ func (s *AdminSubscriptionService) cancel(ctx context.Context, subscription *mod
 	if err := s.cancelRefusal(ctx, subscription, revokeAccess, stopDunning); err != nil {
 		return err
 	}
-	cancelType, endedReason, kind := models.CancelTypeMerchant, SubscriptionEndReasonAdmin, lifecycle.CancelMerchant
+	endReason, endedReason, reasonKind := models.EndReasonMerchant, SubscriptionEndReasonAdmin, lifecycle.EndMerchant
 	if stopDunning {
-		cancelType, endedReason, kind = models.CancelTypeExpired, SubscriptionEndReasonExpired, lifecycle.CancelExpired
+		endReason, endedReason, reasonKind = models.EndReasonDunningExhausted, SubscriptionEndReasonExpired, lifecycle.EndDunningExhausted
 	}
 	if subscription.CollectionPolicy == models.CollectionPolicyEngine || subscription.Rail == models.RailSolana || (subscription.Status == models.StatusEnded || subscription.CancelAtPeriodEnd) && revokeAccess {
 		command, err := CancellationCommand(ctx, subscription, reason, revokeAccess, accountDeletion, stopDunning)
@@ -363,7 +363,7 @@ func (s *AdminSubscriptionService) cancel(ctx context.Context, subscription *mod
 				return false, fmt.Errorf("record cancel approval: %w", err)
 			}
 			lifecycle := NewSubscriptionLifecycleService(txDB, nil, nil, nil, nil, s.Clock())
-			_, err = lifecycle.CancelMembershipTx(ctx, txDB, &CancelMembershipParams{SubscriptionID: &subscription.ID, CancelType: cancelType, Reason: &reason, RevokeAccess: revokeAccess, EndedReason: endedReason, RefuseOwnedRenewal: true, Requested: true})
+			_, err = lifecycle.CancelMembershipTx(ctx, txDB, &CancelMembershipParams{SubscriptionID: &subscription.ID, EndReason: endReason, Reason: &reason, RevokeAccess: revokeAccess, EndedReason: endedReason, RefuseOwnedRenewal: true, Requested: true})
 			if err != nil {
 				return false, err
 			}
@@ -417,7 +417,7 @@ func (s *AdminSubscriptionService) cancel(ctx context.Context, subscription *mod
 			if subscription.PspID != observedPSP || subscription.Rail != observedRail || subscription.RailSubscriptionID != observedReference {
 				return apperr.Conflictf("subscription provider binding changed before cancellation")
 			}
-			if _, err := Transition(subscription, lifecycle.Cancel{Kind: kind, Immediate: revokeAccess, At: now}, now); err != nil {
+			if _, err := Transition(subscription, lifecycle.Cancel{Reason: reasonKind, Immediate: revokeAccess, At: now}, now); err != nil {
 				return fmt.Errorf("cancel subscription %s: %w", subscription.ID, err)
 			}
 			subscription.SetCancelReason(reason)

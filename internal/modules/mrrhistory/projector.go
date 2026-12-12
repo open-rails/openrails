@@ -28,7 +28,7 @@ type MRRLogRow struct {
 	Imported           *bool
 	Returned           *bool
 	Action             *string
-	CancelType         *string
+	EndReason          *string
 	DecidedAt          *time.Time
 	EndsAt             *time.Time
 	RiskReason         *string
@@ -85,7 +85,7 @@ type CancelEpisode struct {
 	ID             uuid.UUID  `json:"id"`
 	SubscriptionID uuid.UUID  `json:"subscription_id"`
 	CustomerID     uuid.UUID  `json:"customer_id"`
-	CancelType     string     `json:"cancel_type"`
+	EndReason      string     `json:"end_reason"`
 	DecidedAt      time.Time  `json:"decided_at"`
 	EndsAt         time.Time  `json:"ends_at"`
 	StatedAt       time.Time  `json:"stated_at"`
@@ -146,8 +146,8 @@ func abs64(v int64) int64 {
 	return v
 }
 
-func cancelEndAt(cancelType string, decidedAt time.Time, endsAt *time.Time) time.Time {
-	if cancelType == "upgrade" || endsAt == nil {
+func cancelEndAt(endReason string, decidedAt time.Time, endsAt *time.Time) time.Time {
+	if endReason == "upgrade" || endsAt == nil {
 		return decidedAt.UTC()
 	}
 	return endsAt.UTC()
@@ -296,18 +296,18 @@ func ProjectCustomer(logs []MRRLogRow, meta CustomerMeta) ProjectedCustomer {
 			}
 		}
 		for _, acc := range epList {
-			if !acc.hasDecidedRow || acc.stRow == nil || acc.stRow.CancelType == nil || acc.stRow.DecidedAt == nil {
+			if !acc.hasDecidedRow || acc.stRow == nil || acc.stRow.EndReason == nil || acc.stRow.DecidedAt == nil {
 				continue
 			}
-			ct := *acc.stRow.CancelType
+			er := *acc.stRow.EndReason
 			decAt := *acc.stRow.DecidedAt
 			ep := CancelEpisode{
 				ID:             acc.id,
 				SubscriptionID: subID,
 				CustomerID:     acc.custID,
-				CancelType:     ct,
+				EndReason:      er,
 				DecidedAt:      decAt,
-				EndsAt:         cancelEndAt(ct, decAt, acc.stRow.EndsAt),
+				EndsAt:         cancelEndAt(er, decAt, acc.stRow.EndsAt),
 				StatedAt:       acc.stRow.OccurredAt,
 				HasItems:       hasItems,
 				statedChange:   acc.stRow.ChangeID,
@@ -371,7 +371,7 @@ func ProjectCustomer(logs []MRRLogRow, meta CustomerMeta) ProjectedCustomer {
 				if !ep.EndsAt.After(ep.StatedAt) {
 					ck = optUUID{valid: true, id: ep.statedChange}
 				}
-				ct := ep.CancelType
+				er := ep.EndReason
 				evs = append(evs, rawEvent{
 					subID:      ik.subID,
 					itemID:     ik.itemID,
@@ -380,7 +380,7 @@ func ProjectCustomer(logs []MRRLogRow, meta CustomerMeta) ProjectedCustomer {
 					ord:        1,
 					id:         ep.ID,
 					ty:         "end",
-					cause:      CancelCause(&ct),
+					cause:      CancelCause(&er),
 					changeKey:  ck,
 					c:          1,
 				})

@@ -46,7 +46,7 @@ func TestDecidePausedScheduleReconciliation(t *testing.T) {
 			CycleHours:         720,
 			CollectionPolicy:   models.CollectionPolicyNMISchedule,
 			Status:             string(models.StatusPastDue),
-			SubStatus:          string(models.SubStatusAwaitingMethod),
+			DunningState:       string(models.DunningStateAwaitingMethod),
 			Rail:               string(models.RailNMI),
 			RailSubscriptionID: "sub_paused",
 			PeriodStart:        &start,
@@ -114,7 +114,7 @@ func TestDecidePausedScheduleReconciliation(t *testing.T) {
 		require.Equal(t, collection.CertaintyProviderPaused, d.Certainty)
 		require.False(t, d.RemoteGone, "dead paused schedule still exists on NMI so provider_cancel is queued")
 		require.True(t, d.KeepsPaidTime)
-		require.Equal(t, lifecycle.CancelProvider, d.ProviderKind)
+		require.Equal(t, lifecycle.EndProviderEnded, d.ProviderReason)
 		require.NotNil(t, d.NewPeriodStart)
 		require.True(t, d.NewPeriodStart.Equal(recentSale))
 		require.NotNil(t, d.PaidThrough)
@@ -192,7 +192,7 @@ func TestDecidePausedScheduleReconciliation(t *testing.T) {
 		require.Equal(t, collection.CertaintyProviderPaused, d.Certainty)
 		require.False(t, d.RemoteGone)
 		require.False(t, d.KeepsPaidTime)
-		require.Equal(t, lifecycle.CancelProvider, d.ProviderKind)
+		require.Equal(t, lifecycle.EndProviderEnded, d.ProviderReason)
 		require.NotNil(t, d.PaidThrough)
 		require.True(t, d.PaidThrough.Equal(priorSale.Add(30*day)))
 		require.True(t, d.EvidenceAt.Equal(now), "roster read this pass proves paused status now")

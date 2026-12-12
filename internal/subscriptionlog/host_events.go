@@ -96,7 +96,7 @@ func recordHostEvents(ctx context.Context, q *gen.Queries, old, s *gen.BillingSu
 
 	// Structural attribute update (plan/product/price/seats/payment method) or
 	// status/period transition not already covered by a specialized event above.
-	otherChanged := old.Status != s.Status || !sameText(old.SubStatus, s.SubStatus) || old.CancelAtPeriodEnd != s.CancelAtPeriodEnd || !sameTime(old.CurrentPeriodEndsAt, s.CurrentPeriodEndsAt)
+	otherChanged := old.Status != s.Status || !sameText(old.DunningState, s.DunningState) || old.CancelAtPeriodEnd != s.CancelAtPeriodEnd || !sameText(old.EndReason, s.EndReason) || !sameTime(old.CurrentPeriodEndsAt, s.CurrentPeriodEndsAt)
 	if termsChanged(old, s) || (!emittedSpecific && otherChanged) {
 		if err := emit(billing.HostEventSubscriptionUpdated, "subscription.updated:"+s.ID.String()+":"+ver); err != nil {
 			return err
@@ -137,7 +137,7 @@ func RecordEnded(ctx context.Context, q *gen.Queries, s *gen.BillingSubscription
 
 // endedKey names one ending of s, so a subscription reactivated and ended
 // again is told again: its cancel decision's instant, else (an import that
-// recorded none) its end's, qualified by cancel type and period end so a
+// recorded none) its end's, qualified by end reason and period end so a
 // second ending at the same instant is still distinct.
 func endedKey(s *gen.BillingSubscription) string {
 	key := "subscription.ended:" + s.ID.String()
@@ -147,8 +147,8 @@ func endedKey(s *gen.BillingSubscription) string {
 	case s.EndedAt != nil:
 		key += ":" + s.EndedAt.UTC().Format(time.RFC3339Nano)
 	}
-	if s.CancelType != nil && *s.CancelType != "" {
-		key += ":" + *s.CancelType
+	if s.EndReason != nil && *s.EndReason != "" {
+		key += ":" + *s.EndReason
 	}
 	if s.CurrentPeriodEndsAt != nil {
 		key += ":" + s.CurrentPeriodEndsAt.UTC().Format(time.RFC3339Nano)
@@ -169,15 +169,15 @@ func record(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription
 		CanceledAt:            s.CanceledAt,
 		EndedAt:               endedAt,
 	}
-	if s.SubStatus != nil {
-		ss := billing.SubscriptionSubStatus(*s.SubStatus)
-		ev.SubStatus = &ss
+	if s.DunningState != nil {
+		ds := billing.DunningState(*s.DunningState)
+		ev.DunningState = &ds
 	}
 	if old != nil && old.Status != s.Status {
 		ev.PreviousStatus = billing.SubscriptionStatus(old.Status)
 	}
-	if s.CancelType != nil {
-		ev.CancelType = billing.CancelType(*s.CancelType)
+	if s.EndReason != nil {
+		ev.EndReason = billing.EndReason(*s.EndReason)
 	}
 	raw, err := json.Marshal(ev)
 	if err != nil {

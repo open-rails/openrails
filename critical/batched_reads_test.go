@@ -127,7 +127,7 @@ func TestBatchedProviderReads(t *testing.T) {
 		for _, m := range []claimed{ann, bea} {
 			book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: m.customer})
 			book.Subscriptions = append(book.Subscriptions, billing.DeclaredSubscription{SourceID: "legacy-" + m.schedule, Customer: m.customer, Price: c.price, Rail: "nmi",
-				RailSubscriptionID: m.schedule, End: &billing.DeclaredEnd{At: end, CancelType: billing.CancelTypeUser, CanceledAt: &canceled}})
+				RailSubscriptionID: m.schedule, End: &billing.DeclaredEnd{At: end, EndReason: billing.EndReasonUser, CanceledAt: &canceled}})
 		}
 		// Cal and Dan are live on the same price, NMI billing them $12.00 a
 		// week too: one cause.
@@ -315,7 +315,7 @@ func TestBatchedProviderReads(t *testing.T) {
 				Rail:               "nmi",
 				RailSubscriptionID: m.schedule,
 				StartedAt:          &start,
-				End:                &billing.DeclaredEnd{At: endAt, CancelType: billing.CancelTypeUser, CanceledAt: &canceledAt},
+				End:                &billing.DeclaredEnd{At: endAt, EndReason: billing.EndReasonUser, CanceledAt: &canceledAt},
 			})
 		}
 
@@ -429,7 +429,7 @@ func TestBatchedProviderReads(t *testing.T) {
 		}
 		tombStored := c.stored(t, tombstone)
 		require.Equal(t, "ended", tombStored.Status)
-		require.Equal(t, "provider", tombStored.CancelType)
+		require.Equal(t, "provider_ended", tombStored.EndReason)
 		require.Equal(t, 1, c.count(t, "incidents", "type = $2 AND subject = $3 AND state = 'open'", incidents.ImportReview, reconcile.ImportUnreadableSubject+"absent"), "absent unverified row raises an unreadable finding")
 	})
 }
@@ -671,7 +671,7 @@ func TestUndeclaredScheduleLands(t *testing.T) {
 		eventually(t, func() bool {
 			return c.count(t, "subscriptions", "rail_subscription_id = $2", later) == 1
 		}, 2*time.Minute, 100*time.Millisecond, "the undeclared schedule lands")
-		require.Equal(t, 1, c.count(t, "subscriptions", "rail_subscription_id = $2 AND customer_id = $3 AND status = 'ended' AND price_id IS NOT NULL AND cancel_type = 'unknown' AND started_at = $4",
+		require.Equal(t, 1, c.count(t, "subscriptions", "rail_subscription_id = $2 AND customer_id = $3 AND status = 'ended' AND price_id IS NOT NULL AND end_reason = 'unknown' AND started_at = $4",
 			later, m.customer.UUID(), again.UTC().Truncate(24*time.Hour)), "ended at NMI, its start NMI's, why unknown")
 		eventually(t, func() bool {
 			return c.count(t, "payments", "subscription_id = (SELECT id FROM "+pgx.Identifier{c.a.schema, "subscriptions"}.Sanitize()+" WHERE merchant_id = $1 AND rail_subscription_id = $2) AND amount = 10000000", later) == 2
@@ -939,7 +939,7 @@ func TestFirstRead(t *testing.T) {
 		armDestructive(t, c.a, true)
 		c.readAll(t, m)
 		eventually(t, func() bool { return c.stored(t, m).Status == "ended" }, time.Minute, 100*time.Millisecond, "NMI deleted her schedule")
-		require.Equal(t, "provider", c.stored(t, m).CancelType, "ended on NMI's word")
+		require.Equal(t, "provider_ended", c.stored(t, m).EndReason, "ended on NMI's word")
 		require.False(t, entitled(t, c.a.alpha, m.customer, "nmi:member"), "her access ends with it")
 		id := onlySubscription(t, c.a.alpha, m.customer).ID.UUID()
 		invoices := pgx.Identifier{c.a.schema, "invoices"}.Sanitize()
@@ -1171,10 +1171,9 @@ func TestUnacceptedImportedNMISchedules(t *testing.T) {
 		// their settled paid_through, record their pre-pause sales as history,
 		// queue provider_cancel cleanup (held under readonly), and clear psp_reads.
 		require.Equal(t, billing.SubscriptionEnded, pausedPaidSub.Status)
-		require.NotNil(t, pausedPaidSub.SubStatus)
-		require.Equal(t, billing.SubStatusProviderEnded, *pausedPaidSub.SubStatus)
-		require.NotNil(t, pausedPaidSub.CancelType)
-		require.Equal(t, billing.CancelTypeProvider, *pausedPaidSub.CancelType)
+		require.Nil(t, pausedPaidSub.DunningState)
+		require.NotNil(t, pausedPaidSub.EndReason)
+		require.Equal(t, billing.EndReasonProviderEnded, *pausedPaidSub.EndReason)
 		require.NotNil(t, pausedPaidSub.EndedAt)
 		require.True(t, midSale.Add(7*claimDay).Equal(*pausedPaidSub.EndedAt), "got %s want %s", *pausedPaidSub.EndedAt, midSale.Add(7*claimDay))
 		require.Equal(t, "verified", subscriptionReadState(t, c.a.world, pausedPaidSub.ID))
@@ -1182,8 +1181,9 @@ func TestUnacceptedImportedNMISchedules(t *testing.T) {
 		require.Equal(t, 1, c.count(t, "actions", "subscription_id = $2 AND intent_type = 'provider_cancel'", pausedPaidSub.ID.UUID()))
 
 		require.Equal(t, billing.SubscriptionEnded, pausedDeclinedSub.Status)
-		require.NotNil(t, pausedDeclinedSub.SubStatus)
-		require.Equal(t, billing.SubStatusProviderEnded, *pausedDeclinedSub.SubStatus)
+		require.Nil(t, pausedDeclinedSub.DunningState)
+		require.NotNil(t, pausedDeclinedSub.EndReason)
+		require.Equal(t, billing.EndReasonProviderEnded, *pausedDeclinedSub.EndReason)
 		require.NotNil(t, pausedDeclinedSub.EndedAt)
 		require.True(t, start.Add(7*claimDay).Equal(*pausedDeclinedSub.EndedAt), "got %s want %s", *pausedDeclinedSub.EndedAt, start.Add(7*claimDay))
 		require.Equal(t, "verified", subscriptionReadState(t, c.a.world, pausedDeclinedSub.ID))
@@ -1195,8 +1195,8 @@ func TestUnacceptedImportedNMISchedules(t *testing.T) {
 		// futureNext) and queues provider_cancel cleanup.
 		require.Equal(t, billing.SubscriptionActive, pausedRecentSub.Status)
 		require.True(t, pausedRecentSub.CancelAtPeriodEnd)
-		require.NotNil(t, pausedRecentSub.CancelType)
-		require.Equal(t, billing.CancelTypeProvider, *pausedRecentSub.CancelType)
+		require.NotNil(t, pausedRecentSub.EndReason)
+		require.Equal(t, billing.EndReasonProviderEnded, *pausedRecentSub.EndReason)
 		require.NotNil(t, pausedRecentSub.CurrentPeriodStartsAt)
 		require.True(t, recentSale.Equal(*pausedRecentSub.CurrentPeriodStartsAt))
 		require.NotNil(t, pausedRecentSub.CurrentPeriodEndsAt)

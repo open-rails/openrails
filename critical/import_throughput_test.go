@@ -296,7 +296,7 @@ func (l *throughputBook) subscriptions(ms []throughputMember) (billing.DeclaredB
 			s.End = &billing.DeclaredEnd{At: m.paid}
 			if m.start.Unix()%2 == 0 {
 				canceled := m.paid.Add(-3 * claimDay)
-				s.End.CancelType, s.End.CanceledAt = billing.CancelTypeUser, &canceled
+				s.End.EndReason, s.End.CanceledAt = billing.EndReasonUser, &canceled
 			}
 		}
 		book.Subscriptions = append(book.Subscriptions, s)
@@ -372,9 +372,9 @@ func TestImportThroughput(t *testing.T) {
 		require.Equal(t, rows, c.count(t, "psp_reads", "'import' = ANY(reasons)"), "each waits for NMI's read")
 		require.Equal(t, live, c.count(t, "subscriptions", "status = 'active' AND provider_read_at IS NULL AND started_at IS NULL AND current_period_ends_at IS NULL"),
 			"a live schedule awaits its read, no start or period invented")
-		require.Positive(t, c.count(t, "subscriptions", "price_id IS NULL AND status = 'ended' AND cancel_type = 'unknown' AND ended_at IS NULL"),
+		require.Positive(t, c.count(t, "subscriptions", "price_id IS NULL AND status = 'ended' AND end_reason = 'unknown' AND ended_at IS NULL"),
 			"an earlier schedule keeps what its source did not record unknown")
-		require.Positive(t, c.count(t, "subscriptions", "status = 'ended' AND cancel_type = 'user' AND canceled_at IS NOT NULL"))
+		require.Positive(t, c.count(t, "subscriptions", "status = 'ended' AND end_reason = 'user' AND canceled_at IS NOT NULL"))
 		c.noMoney(t)
 	})
 

@@ -223,14 +223,14 @@ func TestEndedPreparatoryReadsDoNotBlockPSPHistoryOrCatchUp(t *testing.T) {
 		started := now.Add(-120 * 24 * time.Hour)
 		endedAt := now.Add(-90 * 24 * time.Hour)
 		pastDuePeriodEnd := now.Add(-24 * time.Hour)
-		insertSub := func(subID uuid.UUID, status string, price *uuid.UUID, railRef *string, subStatus, cancelType *string, ended, periodEnd *time.Time, reasons []string, dueAt time.Time) {
+		insertSub := func(subID uuid.UUID, status string, price *uuid.UUID, railRef *string, dunningState, endReason *string, ended, periodEnd *time.Time, reasons []string, dueAt time.Time) {
 			custID := uuid.New()
 			_, err := tx.Exec(ctx, `INSERT INTO `+schema+`.customers (merchant_id, id) VALUES ($1, $2)`, mid.UUID(), custID)
 			require.NoError(t, err)
 			_, err = tx.Exec(ctx,
-				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, status, sub_status, cancel_type, started_at, ended_at, current_period_ends_at, rail, collection_policy, card_subscription, rail_subscription_id, psp_id)
+				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, status, dunning_state, end_reason, started_at, ended_at, current_period_ends_at, rail, collection_policy, card_subscription, rail_subscription_id, psp_id)
 				 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'nmi', 'nmi_schedule', true, $12, $13)`,
-				mid.UUID(), subID, custID, prodID, price, status, subStatus, cancelType, started, ended, periodEnd, railRef, pspID)
+				mid.UUID(), subID, custID, prodID, price, status, dunningState, endReason, started, ended, periodEnd, railRef, pspID)
 			require.NoError(t, err)
 			_, err = tx.Exec(ctx,
 				`INSERT INTO `+schema+`.psp_reads (merchant_id, subscription_id, psp_id, reasons, due_at)
@@ -243,16 +243,15 @@ func TestEndedPreparatoryReadsDoNotBlockPSPHistoryOrCatchUp(t *testing.T) {
 		refLive2 := "nmi_live_past_due"
 		refEnded1 := "nmi_ended_noprice"
 		refEnded2 := "nmi_ended_hist"
-		pastDueSubStatus := "retrying"
-		endedSubStatus := "merchant_cancel"
-		endedCancelType := "merchant"
+		pastDueDunningState := "retrying"
+		endedEndReason := "merchant"
 
 		insertSub(subLiveActive, "active", &priceID, &refLive1, nil, nil, nil, nil, []string{PSPReadImport}, liveDueAt)
-		insertSub(subLivePastDue, "past_due", &priceID, &refLive2, &pastDueSubStatus, nil, nil, &pastDuePeriodEnd, []string{PSPReadImport}, liveDueAt.Add(time.Minute))
+		insertSub(subLivePastDue, "past_due", &priceID, &refLive2, &pastDueDunningState, nil, nil, &pastDuePeriodEnd, []string{PSPReadImport}, liveDueAt.Add(time.Minute))
 		// Ended historical rows with EARLIER due_at than live rows (worst case for ORDER BY due_at).
-		insertSub(subEndedImportNoPrice, "ended", nil, &refEnded1, &endedSubStatus, &endedCancelType, &endedAt, nil, []string{PSPReadImport}, endedDueAt)
-		insertSub(subEndedImportWithRef, "ended", &priceID, &refEnded2, &endedSubStatus, &endedCancelType, &endedAt, nil, []string{PSPReadImport}, endedDueAt.Add(time.Minute))
-		insertSub(subEndedResolveSchedule, "ended", nil, nil, &endedSubStatus, &endedCancelType, &endedAt, nil, []string{PSPReadResolveSchedule}, endedDueAt.Add(2*time.Minute))
+		insertSub(subEndedImportNoPrice, "ended", nil, &refEnded1, nil, &endedEndReason, &endedAt, nil, []string{PSPReadImport}, endedDueAt)
+		insertSub(subEndedImportWithRef, "ended", &priceID, &refEnded2, nil, &endedEndReason, &endedAt, nil, []string{PSPReadImport}, endedDueAt.Add(time.Minute))
+		insertSub(subEndedResolveSchedule, "ended", nil, nil, nil, &endedEndReason, &endedAt, nil, []string{PSPReadResolveSchedule}, endedDueAt.Add(2*time.Minute))
 
 		return q.OpenImportedPSPEpisodes(ctx, gen.OpenImportedPSPEpisodesParams{
 			MerchantID: mid.UUID(), PspIds: []uuid.UUID{pspID}, AsOf: bookAsOf,
@@ -376,7 +375,7 @@ func TestEndedPreparatoryReadsDoNotBlockPSPHistoryOrCatchUp(t *testing.T) {
 	require.NoError(t, err)
 	_, err = database.DataPool().Exec(ctx,
 		`UPDATE `+schema+`.subscriptions
-		 SET status = 'active', sub_status = NULL, current_period_starts_at = $2, current_period_ends_at = $3
+		 SET status = 'active', dunning_state = NULL, current_period_starts_at = $2, current_period_ends_at = $3
 		 WHERE merchant_id = $1 AND id = ANY($4::uuid[])`,
 		mid.UUID(), now.Add(-10*24*time.Hour), now.Add(20*24*time.Hour), []uuid.UUID{subLiveActive, subLivePastDue})
 	require.NoError(t, err)
@@ -554,7 +553,7 @@ func TestStrandedUnreadFutureCancelLiveSubAutoEnqueuedAndCompletesHotWindowCatch
 		// Exact migration-normalized shape: active + cancel_at_period_end=true, future current_period_ends_at,
 		// provider_read_at IS NULL, import_records.state='awaiting_read', and ZERO rows in billing.psp_reads.
 		_, err = tx.Exec(ctx,
-			`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, status, cancel_at_period_end, cancel_type, canceled_at, started_at, current_period_starts_at, current_period_ends_at, rail, collection_policy, card_subscription, rail_subscription_id, psp_id, provider_read_at)
+			`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, status, cancel_at_period_end, end_reason, canceled_at, started_at, current_period_starts_at, current_period_ends_at, rail, collection_policy, card_subscription, rail_subscription_id, psp_id, provider_read_at)
 			 VALUES ($1, $2, $3, $4, 'active', true, 'user', $5, $6, $7, $8, 'ccbill', 'provider', false, '0551234', $9, NULL)`,
 			mid.UUID(), subID, custID, prodID, now.Add(-24*time.Hour), now.Add(-45*24*time.Hour), now.Add(-16*24*time.Hour), futureEnd, pspID)
 		require.NoError(t, err)

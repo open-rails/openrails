@@ -27,7 +27,11 @@ const (
 // yenPrice is a ¥1,000 price, weekly when recurring.
 func yenPrice(t *testing.T, a *authorityWorld, key string, recurring bool) billing.PriceID {
 	t.Helper()
-	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: "Yen " + key, Ownership: catalog.OwnershipConsumable, Entitlements: []string{key + ":owned"}})
+	ownership := catalog.OwnershipConsumable
+	if recurring {
+		ownership = catalog.OwnershipUnique
+	}
+	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: "Yen " + key, Ownership: ownership, Entitlements: []string{key + ":owned"}})
 	require.NoError(t, err)
 	terms := &billing.FixedPriceTerms{UnitAmount: decIn(yen1000, "JPY")}
 	if recurring {

@@ -178,7 +178,7 @@ func TestSubscriptions(t *testing.T) {
 		// Its billing facts stay: a member's cancel, decided by her, no reason when omitted.
 		decisions := cancelDecisions(t, a.world, a.alpha.MerchantID().UUID(), sub.ID.UUID())
 		require.Len(t, decisions, 1)
-		require.Equal(t, "user", decisions[0].CancelType)
+		require.Equal(t, "user", decisions[0].EndReason)
 		require.Empty(t, decisions[0].Reason)
 		require.NotEmpty(t, decisions[0].Actor)
 		var columns int

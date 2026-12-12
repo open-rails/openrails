@@ -58,10 +58,10 @@ type SubscriptionFact struct {
 	ProductID                     uuid.UUID
 	Quantity                      *int
 	Status                        models.SubscriptionStatus
-	SubStatus                     *models.SubscriptionSubStatus
+	DunningState                  *models.DunningState
 	CollectionPolicy              models.CollectionPolicy
 	CancelAtPeriodEnd             bool
-	CancelType                    *models.CancelType
+	EndReason                     *models.EndReason
 	StartedAt                     *time.Time
 	CurrentPeriodStartsAt         *time.Time
 	CurrentPeriodEndsAt           *time.Time
@@ -835,25 +835,25 @@ func loadCustomerAccessFacts(ctx context.Context, q *gen.Queries, merchantID, cu
 
 	subs := make([]SubscriptionFact, 0, len(subRows))
 	for _, r := range subRows {
-		var subStatus *models.SubscriptionSubStatus
-		if r.SubStatus != nil {
-			ss := models.SubscriptionSubStatus(*r.SubStatus)
-			subStatus = &ss
+		var dunningState *models.DunningState
+		if r.DunningState != nil {
+			ds := models.DunningState(*r.DunningState)
+			dunningState = &ds
 		}
-		var cancelType *models.CancelType
-		if r.CancelType != nil {
-			ct := models.CancelType(*r.CancelType)
-			cancelType = &ct
+		var endReason *models.EndReason
+		if r.EndReason != nil {
+			er := models.EndReason(*r.EndReason)
+			endReason = &er
 		}
 		subs = append(subs, SubscriptionFact{
 			ID:                            r.ID,
 			ProductID:                     r.ProductID,
 			Quantity:                      models.DerefIntPtr(r.Quantity),
 			Status:                        models.SubscriptionStatus(r.Status),
-			SubStatus:                     subStatus,
+			DunningState:                  dunningState,
 			CollectionPolicy:              models.CollectionPolicy(r.CollectionPolicy),
 			CancelAtPeriodEnd:             r.CancelAtPeriodEnd,
-			CancelType:                    cancelType,
+			EndReason:                     endReason,
 			StartedAt:                     r.StartedAt,
 			CurrentPeriodStartsAt:         r.CurrentPeriodStartsAt,
 			CurrentPeriodEndsAt:           r.CurrentPeriodEndsAt,
@@ -1340,11 +1340,11 @@ func itemPeriodSpan(sub *SubscriptionFact, it SubscriptionItemFact) time.Duratio
 }
 
 func isChargebackEnded(sub *SubscriptionFact) bool {
-	return sub.Status == models.StatusEnded && sub.CancelType != nil && *sub.CancelType == models.CancelTypeChargeback
+	return sub.Status == models.StatusEnded && sub.EndReason != nil && *sub.EndReason == models.EndReasonChargeback
 }
 
 func isUpgradeEnded(sub *SubscriptionFact) bool {
-	return sub.Status == models.StatusEnded && sub.CancelType != nil && *sub.CancelType == models.CancelTypeUpgrade
+	return sub.Status == models.StatusEnded && sub.EndReason != nil && *sub.EndReason == models.EndReasonUpgrade
 }
 
 // preservesAccessPastEnd reports whether an ended subscription's paid access
@@ -1816,7 +1816,7 @@ func obsoleteGraceRevokeReason(sub *SubscriptionFact, e ExistingAccessRow, perio
 			return models.AccessRevokeRefund
 		}
 	}
-	if sub.Status == models.StatusPastDue || (sub.Status == models.StatusEnded && sub.CancelType != nil && *sub.CancelType == models.CancelTypeExpired) {
+	if sub.Status == models.StatusPastDue || (sub.Status == models.StatusEnded && sub.EndReason != nil && sub.EndReason.IsPaymentLapse()) {
 		return models.AccessRevokeDunning
 	}
 	if sub.Status == models.StatusEnded || sub.CancelAtPeriodEnd {

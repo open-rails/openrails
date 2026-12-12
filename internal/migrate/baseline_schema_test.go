@@ -371,7 +371,7 @@ func TestBaselineSchemaConstraints(t *testing.T) {
 	require.True(t, liveFlag)
 
 	// Ending the subscription flips subscription_live_engine to false through the sync trigger.
-	_, err = pool.Exec(ctx, `UPDATE billing.subscriptions SET status = 'ended', sub_status = 'user_cancel', cancel_type = 'user', canceled_at = now(), ended_at = now() WHERE merchant_id = $1 AND id = $2`, merchantID, subID)
+	_, err = pool.Exec(ctx, `UPDATE billing.subscriptions SET status = 'ended', end_reason = 'user', canceled_at = now(), ended_at = now() WHERE merchant_id = $1 AND id = $2`, merchantID, subID)
 	require.NoError(t, err)
 	require.NoError(t, pool.QueryRow(ctx, `SELECT subscription_live_engine FROM billing.subscription_items WHERE merchant_id = $1 AND id = $2`, merchantID, itemID).Scan(&liveFlag))
 	require.False(t, liveFlag)
@@ -458,14 +458,59 @@ func TestBaselineSchemaConstraints(t *testing.T) {
 	).Scan(&cat))
 	require.Equal(t, "charge", cat)
 
-	// Migration 0010 constraints: reject retired status values and mismatched sub_status.
+	// Migration 0010 / 0014 constraints: reject retired status values and
+	// enforce orthogonal dunning_state / end_reason invariants; sub_status,
+	// cancel_type, and provider_schedules.cancel_kind are dropped.
 	for _, badStatus := range []string{"pending", "awaiting_method", "unverified", "canceled"} {
 		_, err = pool.Exec(ctx, `UPDATE billing.subscriptions SET status = $3 WHERE merchant_id = $1 AND id = $2`, merchantID, subID, badStatus)
 		require.Error(t, err)
 		require.True(t, errors.As(err, &pgErr))
 		require.Equal(t, "23514", pgErr.Code)
 	}
-	_, err = pool.Exec(ctx, `UPDATE billing.subscriptions SET status = 'active', sub_status = 'retrying', cancel_type = NULL, canceled_at = NULL, ended_at = NULL WHERE merchant_id = $1 AND id = $2`, merchantID, subID)
+	for _, col := range []string{"sub_status", "cancel_type"} {
+		var cnt int
+		require.NoError(t, pool.QueryRow(ctx,
+			`SELECT count(*) FROM information_schema.columns
+			 WHERE table_schema = 'billing' AND table_name = 'subscriptions' AND column_name = $1`, col,
+		).Scan(&cnt))
+		require.Equal(t, 0, cnt, "%s must be dropped from billing.subscriptions", col)
+	}
+	var cancelKindCnt int
+	require.NoError(t, pool.QueryRow(ctx,
+		`SELECT count(*) FROM information_schema.columns
+		 WHERE table_schema = 'billing' AND table_name = 'provider_schedules' AND column_name = 'cancel_kind'`,
+	).Scan(&cancelKindCnt))
+	require.Equal(t, 0, cancelKindCnt, "cancel_kind must be dropped from billing.provider_schedules")
+
+	// Reject dunning_state on active or ended subscriptions.
+	_, err = pool.Exec(ctx, `UPDATE billing.subscriptions SET status = 'active', dunning_state = 'retrying', end_reason = NULL, canceled_at = NULL, ended_at = NULL WHERE merchant_id = $1 AND id = $2`, merchantID, subID)
+	require.Error(t, err)
+	require.True(t, errors.As(err, &pgErr))
+	require.Equal(t, "23514", pgErr.Code)
+
+	_, err = pool.Exec(ctx, `UPDATE billing.subscriptions SET status = 'ended', dunning_state = 'retrying', end_reason = 'dunning_exhausted', canceled_at = now(), ended_at = now() WHERE merchant_id = $1 AND id = $2`, merchantID, subID)
+	require.Error(t, err)
+	require.True(t, errors.As(err, &pgErr))
+	require.Equal(t, "23514", pgErr.Code)
+
+	// Reject end_reason on non-CAPE active or past_due subscriptions.
+	_, err = pool.Exec(ctx, `UPDATE billing.subscriptions SET status = 'active', cancel_at_period_end = false, dunning_state = NULL, end_reason = 'user', canceled_at = NULL, ended_at = NULL WHERE merchant_id = $1 AND id = $2`, merchantID, subID)
+	require.Error(t, err)
+	require.True(t, errors.As(err, &pgErr))
+	require.Equal(t, "23514", pgErr.Code)
+
+	_, err = pool.Exec(ctx, `UPDATE billing.subscriptions SET status = 'past_due', cancel_at_period_end = false, dunning_state = 'retrying', end_reason = 'dunning_exhausted', canceled_at = NULL, ended_at = NULL WHERE merchant_id = $1 AND id = $2`, merchantID, subID)
+	require.Error(t, err)
+	require.True(t, errors.As(err, &pgErr))
+	require.Equal(t, "23514", pgErr.Code)
+
+	// Reject NULL end_reason on ended or cancel_at_period_end subscriptions.
+	_, err = pool.Exec(ctx, `UPDATE billing.subscriptions SET status = 'ended', cancel_at_period_end = false, dunning_state = NULL, end_reason = NULL, canceled_at = now(), ended_at = now() WHERE merchant_id = $1 AND id = $2`, merchantID, subID)
+	require.Error(t, err)
+	require.True(t, errors.As(err, &pgErr))
+	require.Equal(t, "23514", pgErr.Code)
+
+	_, err = pool.Exec(ctx, `UPDATE billing.subscriptions SET status = 'active', cancel_at_period_end = true, dunning_state = NULL, end_reason = NULL, canceled_at = now(), ended_at = NULL WHERE merchant_id = $1 AND id = $2`, merchantID, subID)
 	require.Error(t, err)
 	require.True(t, errors.As(err, &pgErr))
 	require.Equal(t, "23514", pgErr.Code)

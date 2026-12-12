@@ -15,7 +15,7 @@ import { Link } from "#orba/router"
 
 import {
   formatCadence,
-  formatCancelType,
+  formatEndReason,
   formatHydratedCustomer,
   formatProviderRawStatus,
   formatRefundableTotals,
@@ -238,7 +238,7 @@ export function DriftItemCard({
     ls?.amount && ls?.currency
       ? formatStoredAmount(ls.amount, ls.currency)
       : null
-  const cancelTypeLabel = formatCancelType(ls?.cancelType)
+  const endReasonLabel = formatEndReason(ls?.endReason)
   const dupProviderSchedule = facts.duplicate?.providerSchedule ?? ps
   const keptProviderSchedule = facts.kept?.providerSchedule
 
@@ -533,16 +533,16 @@ export function DriftItemCard({
                     </dd>
                   </>
                 )}
-                {ls.subStatus && (
+                {ls.dunningState && (
                   <>
-                    <dt className="text-muted-foreground">Sub-status</dt>
-                    <dd className="font-mono">{ls.subStatus}</dd>
+                    <dt className="text-muted-foreground">Dunning state</dt>
+                    <dd className="font-mono">{ls.dunningState}</dd>
                   </>
                 )}
-                {cancelTypeLabel && (
+                {endReasonLabel && (
                   <>
-                    <dt className="text-muted-foreground">Cancel type</dt>
-                    <dd>{cancelTypeLabel}</dd>
+                    <dt className="text-muted-foreground">End reason</dt>
+                    <dd>{endReasonLabel}</dd>
                   </>
                 )}
                 {ls.endedAt && (

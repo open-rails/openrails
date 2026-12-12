@@ -99,15 +99,15 @@ func (s *Service) endWrongAccountSubscription(ctx context.Context, _ gen.Billing
 			if !cur.Status.Live() {
 				return factsMovedf("subscription %s has already ended locally", billing.SubscriptionID(subID))
 			}
-			effects, err := subscriptions.Transition(cur, lifecycle.Cancel{Kind: lifecycle.CancelProvider, Immediate: true, At: endedAt}, now)
+			effects, err := subscriptions.Transition(cur, lifecycle.Cancel{Reason: lifecycle.EndProviderEnded, Immediate: true, At: endedAt}, now)
 			if err != nil {
 				return fmt.Errorf("end subscription %s: %w", billing.SubscriptionID(subID), err)
 			}
 			if _, err := lc.ApplyEffects(ctx, txdb, cur, effects, now, subscriptions.EffectOptions{}); err != nil {
 				return err
 			}
-			providerEnded := models.SubStatusProviderEnded
-			cur.SubStatus = &providerEnded
+			providerEnded := models.EndReasonProviderEnded
+			cur.EndReason = &providerEnded
 			if err := repo.UpdateAt(ctx, cur, now); err != nil {
 				return err
 			}
@@ -131,7 +131,7 @@ func (s *Service) endWrongAccountSubscription(ctx context.Context, _ gen.Billing
 			"subscription_id":   billing.SubscriptionID(subID).String(),
 			"action":            "ended_locally",
 			"status":            string(models.StatusEnded),
-			"sub_status":        string(models.SubStatusProviderEnded),
+			"end_reason":        string(models.EndReasonProviderEnded),
 			"access_recomputed": true,
 		}}, nil
 	}, nil

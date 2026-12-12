@@ -95,8 +95,8 @@ RETURNING pa.id;
 -- All non-deleted subscriptions of one customer with pricing cadence, book
 -- import as_of timestamp, and unanswered subscription_collection action flag
 -- for deterministic access recomputation.
-SELECT s.id, s.product_id, s.quantity, s.status, s.sub_status,
-       s.collection_policy, s.cancel_at_period_end, s.cancel_type,
+SELECT s.id, s.product_id, s.quantity, s.status, s.dunning_state,
+       s.collection_policy, s.cancel_at_period_end, s.end_reason,
        s.started_at, s.current_period_starts_at, s.current_period_ends_at,
        s.canceled_at, s.ended_at, s.provider_read_at,
        s.access_duration_hours_snapshot, s.provider_access_default_snapshot,

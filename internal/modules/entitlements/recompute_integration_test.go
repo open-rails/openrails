@@ -111,10 +111,10 @@ func TestMigration0012_RepairsAndCheckConstraints(t *testing.T) {
 	ccCanceledLater := now.Add(-5 * 24 * time.Hour)
 	_, err = rawPool.Exec(ctx, `INSERT INTO `+tbl("subscriptions")+` (
 		merchant_id, id, customer_id, product_id, psp_id, rail, collection_policy, card_subscription,
-		status, sub_status, cancel_type, current_period_ends_at, canceled_at, ended_at, provider_read_at
+		status, end_reason, current_period_ends_at, canceled_at, ended_at, provider_read_at
 	) VALUES
-		($1, $2, $3, $4, $5, 'ccbill', 'provider', false, 'ended', 'legacy_unknown', 'unknown', $6, NULL, NULL, NULL),
-		($1, $7, $3, $4, $5, 'ccbill', 'provider', false, 'ended', 'user_cancel', 'user', $6, $8, NULL, NULL)`,
+		($1, $2, $3, $4, $5, 'ccbill', 'provider', false, 'ended', 'unknown', $6, NULL, NULL, NULL),
+		($1, $7, $3, $4, $5, 'ccbill', 'provider', false, 'ended', 'user', $6, $8, NULL, NULL)`,
 		mid, subCCBillWithPeriod, custID, prodID, pspCCBill, ccPeriodEnd, subCCBillWithCanceledLater, ccCanceledLater)
 	require.NoError(t, err)
 
@@ -127,8 +127,8 @@ func TestMigration0012_RepairsAndCheckConstraints(t *testing.T) {
 	postCancelStart := now.Add(-10 * 24 * time.Hour)
 	_, err = rawPool.Exec(ctx, `INSERT INTO `+tbl("subscriptions")+` (
 		merchant_id, id, customer_id, product_id, psp_id, rail, collection_policy, card_subscription,
-		status, sub_status, cancel_type, started_at, ended_at, provider_read_at
-	) VALUES ($1, $2, $3, $4, $5, 'nmi', 'nmi_schedule', true, 'ended', 'user_cancel', 'user', $6, $7, $8)`,
+		status, end_reason, started_at, ended_at, provider_read_at
+	) VALUES ($1, $2, $3, $4, $5, 'nmi', 'nmi_schedule', true, 'ended', 'user', $6, $7, $8)`,
 		mid, subNMIEnded, custID, prodID, pspNMI, straddleStart, nmiEndedAt, now)
 	require.NoError(t, err)
 
@@ -256,8 +256,8 @@ func TestMigration0012_RepairsAndCheckConstraints(t *testing.T) {
 	// Verify CHECK constraint rejects engine-owned ended subscription with NULL ended_at.
 	_, err = rawPool.Exec(ctx, `INSERT INTO `+tbl("subscriptions")+` (
 		merchant_id, id, customer_id, product_id, psp_id, rail, collection_policy, card_subscription,
-		status, sub_status, cancel_type, ended_at, provider_read_at
-	) VALUES ($1, $2, $3, $4, $5, 'nmi', 'engine', true, 'ended', 'user_cancel', 'user', NULL, NULL)`,
+		status, end_reason, ended_at, provider_read_at
+	) VALUES ($1, $2, $3, $4, $5, 'nmi', 'engine', true, 'ended', 'user', NULL, NULL)`,
 		mid, uuid.New(), custID, prodID, pspNMI)
 	pgErr = nil
 	require.ErrorAs(t, err, &pgErr)
@@ -267,8 +267,8 @@ func TestMigration0012_RepairsAndCheckConstraints(t *testing.T) {
 	// Verify unread imported provider subscription (DeclaredEnd{}) can still land undated until read.
 	_, err = rawPool.Exec(ctx, `INSERT INTO `+tbl("subscriptions")+` (
 		merchant_id, id, customer_id, product_id, psp_id, rail, collection_policy, card_subscription,
-		status, sub_status, cancel_type, ended_at, provider_read_at
-	) VALUES ($1, $2, $3, $4, $5, 'nmi', 'nmi_schedule', true, 'ended', 'legacy_unknown', 'unknown', NULL, NULL)`,
+		status, end_reason, ended_at, provider_read_at
+	) VALUES ($1, $2, $3, $4, $5, 'nmi', 'nmi_schedule', true, 'ended', 'unknown', NULL, NULL)`,
 		mid, uuid.New(), custID, prodID, pspNMI)
 	require.NoError(t, err)
 }
@@ -455,7 +455,7 @@ func TestRecomputeCustomerAccess_DBInvariantsAndOrderIndependence(t *testing.T) 
 
 		// Now terminal cancel lands after payment.
 		require.NoError(t, database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, `UPDATE billing.subscriptions SET status='ended', sub_status='user_cancel', cancel_type='user', canceled_at=$3, ended_at=$3 WHERE merchant_id=$1 AND id=$2`,
+			_, err := tx.Exec(ctx, `UPDATE billing.subscriptions SET status='ended', dunning_state=NULL, end_reason='user', canceled_at=$3, ended_at=$3 WHERE merchant_id=$1 AND id=$2`,
 				mid.UUID(), subA, endedAt)
 			return err
 		}))
@@ -469,8 +469,8 @@ func TestRecomputeCustomerAccess_DBInvariantsAndOrderIndependence(t *testing.T) 
 			}
 			if _, err := tx.Exec(ctx, `INSERT INTO billing.subscriptions (
 				merchant_id, id, customer_id, product_id, psp_id, rail, collection_policy, card_subscription,
-				status, sub_status, cancel_type, started_at, canceled_at, ended_at, provider_read_at
-			) VALUES ($1, $2, $3, $4, $5, 'nmi', 'nmi_schedule', true, 'ended', 'user_cancel', 'user', $6, $7, $7, $8)`,
+				status, end_reason, started_at, canceled_at, ended_at, provider_read_at
+			) VALUES ($1, $2, $3, $4, $5, 'nmi', 'nmi_schedule', true, 'ended', 'user', $6, $7, $7, $8)`,
 				mid.UUID(), subB, custB, prodID, pspNMI, pStart, endedAt, now); err != nil {
 				return err
 			}

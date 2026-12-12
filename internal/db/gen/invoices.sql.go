@@ -719,9 +719,9 @@ SELECT
               AND l.occurred_at <= $4::timestamptz AND l.mrr > 0)::boolean AS had_mrr,
     EXISTS (SELECT 1 FROM (
               SELECT COALESCE(sum(y.mrr) FILTER (WHERE y.kind = 'level'), 0) AS level,
-                     max(CASE WHEN y.cancel_type = 'upgrade' THEN y.decided_at ELSE COALESCE(y.ends_at, y.decided_at) END)
+                     max(CASE WHEN y.end_reason = 'upgrade' THEN y.decided_at ELSE COALESCE(y.ends_at, y.decided_at) END)
                        FILTER (WHERE y.kind = 'cancel' AND y.action <> 'reversed') AS ends_at
-              FROM (SELECT DISTINCT ON (l.subscription_id, l.kind, l.subscription_item_id) l.subscription_id, l.kind, l.mrr, l.action, l.cancel_type, l.decided_at, l.ends_at
+              FROM (SELECT DISTINCT ON (l.subscription_id, l.kind, l.subscription_item_id) l.subscription_id, l.kind, l.mrr, l.action, l.end_reason, l.decided_at, l.ends_at
                     FROM billing.mrr_log l
                     WHERE l.merchant_id = $1::uuid AND l.kind IN ('level', 'cancel') AND l.occurred_at <= $4::timestamptz
                       AND l.subscription_id IN (SELECT s.id FROM billing.subscriptions s
@@ -1263,7 +1263,7 @@ FROM billing.subscriptions p
 WHERE s.merchant_id = $1::uuid AND s.id = $2::uuid AND s.checkout_session_id IS NULL
   AND p.merchant_id = s.merchant_id AND p.customer_id = s.customer_id AND p.id = $3::uuid
   AND p.checkout_session_id IS NOT NULL
-RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.cancel_type, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at, s.tier_change_receipt, s.calendar_anchor_at, s.cancel_at_period_end, s.sub_status
+RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at, s.tier_change_receipt, s.calendar_anchor_at, s.cancel_at_period_end, s.dunning_state, s.end_reason
 `
 
 type InheritSubscriptionCheckoutParams struct {
@@ -1298,7 +1298,6 @@ func (q *Queries) InheritSubscriptionCheckout(ctx context.Context, arg InheritSu
 			&i.StartedAt,
 			&i.EndedAt,
 			&i.CanceledAt,
-			&i.CancelType,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.TierGroup,
@@ -1331,7 +1330,8 @@ func (q *Queries) InheritSubscriptionCheckout(ctx context.Context, arg InheritSu
 			&i.TierChangeReceipt,
 			&i.CalendarAnchorAt,
 			&i.CancelAtPeriodEnd,
-			&i.SubStatus,
+			&i.DunningState,
+			&i.EndReason,
 		); err != nil {
 			return nil, err
 		}
@@ -1747,10 +1747,10 @@ JOIN billing.checkout_session_lines l ON l.merchant_id = ca.merchant_id AND l.ch
 WHERE ca.merchant_id = $1::uuid AND ca.customer_id = $2::uuid
   AND (
       ca.status = 'processing'
-      OR (ca.status = 'requires_action' AND ca.expires_at > $5::timestamptz AND cs.expires_at > $5::timestamptz)
+      OR (ca.status = 'requires_action' AND ca.bound_at > $6::timestamptz AND ca.expires_at > $5::timestamptz AND cs.expires_at > $5::timestamptz)
   )
-  AND ca.checkout_session_id <> $6::uuid
-  AND l.claim_key = ANY($7::text[])
+  AND ca.checkout_session_id <> $7::uuid
+  AND l.claim_key = ANY($8::text[])
 UNION ALL
 SELECT 'invoice'::text, ca.invoice_id, l.product_id, NULL::text, l.claim_key, ca.status
 FROM billing.payment_collections ca
@@ -1759,10 +1759,10 @@ JOIN billing.invoice_lines l ON l.merchant_id = ca.merchant_id AND l.invoice_id 
 WHERE ca.merchant_id = $1::uuid AND ca.customer_id = $2::uuid
   AND (
       ca.status = 'processing'
-      OR (ca.status = 'requires_action' AND ca.expires_at > $5::timestamptz)
+      OR (ca.status = 'requires_action' AND ca.bound_at > $6::timestamptz AND ca.expires_at > $5::timestamptz)
   )
-  AND ca.invoice_id <> $6::uuid
-  AND l.claim_key = ANY($7::text[])
+  AND ca.invoice_id <> $7::uuid
+  AND l.claim_key = ANY($8::text[])
 `
 
 type ListOwnershipHoldersParams struct {
@@ -1771,6 +1771,7 @@ type ListOwnershipHoldersParams struct {
 	ProductIds []uuid.UUID
 	TierGroups []string
 	Now        time.Time
+	Since      time.Time
 	ExceptID   uuid.UUID
 	ClaimKeys  []string
 }
@@ -1788,9 +1789,9 @@ type ListOwnershipHoldersRow struct {
 // subscription (primary product or live subscription_items; a canceled one
 // while paid through or while its provider may still bill), purchased access
 // until it ends, a grant that never ends, and a payment in progress (any live
-// processing collection or an unexpired requires_action collection) of another
-// open checkout session or bill buying one of the claim keys. Under the
-// customer lock it is current.
+// processing collection unconditionally, or a requires_action collection
+// started after since and still unexpired) of another open checkout session or
+// bill buying one of the claim keys. Under the customer lock it is current.
 func (q *Queries) ListOwnershipHolders(ctx context.Context, arg ListOwnershipHoldersParams) ([]ListOwnershipHoldersRow, error) {
 	rows, err := q.db.Query(ctx, listOwnershipHolders,
 		arg.MerchantID,
@@ -1798,6 +1799,7 @@ func (q *Queries) ListOwnershipHolders(ctx context.Context, arg ListOwnershipHol
 		arg.ProductIds,
 		arg.TierGroups,
 		arg.Now,
+		arg.Since,
 		arg.ExceptID,
 		arg.ClaimKeys,
 	)
@@ -2224,7 +2226,7 @@ FROM billing.invoices o
 WHERE s.merchant_id = $1::uuid AND s.id = $2::uuid AND s.checkout_session_id IS NULL
   AND o.merchant_id = s.merchant_id AND o.customer_id = s.customer_id AND o.id = $3::uuid
   AND o.origin = 'checkout'
-RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.cancel_type, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at, s.tier_change_receipt, s.calendar_anchor_at, s.cancel_at_period_end, s.sub_status
+RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at, s.tier_change_receipt, s.calendar_anchor_at, s.cancel_at_period_end, s.dunning_state, s.end_reason
 `
 
 type SetSubscriptionCheckoutParams struct {
@@ -2259,7 +2261,6 @@ func (q *Queries) SetSubscriptionCheckout(ctx context.Context, arg SetSubscripti
 			&i.StartedAt,
 			&i.EndedAt,
 			&i.CanceledAt,
-			&i.CancelType,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.TierGroup,
@@ -2292,7 +2293,8 @@ func (q *Queries) SetSubscriptionCheckout(ctx context.Context, arg SetSubscripti
 			&i.TierChangeReceipt,
 			&i.CalendarAnchorAt,
 			&i.CancelAtPeriodEnd,
-			&i.SubStatus,
+			&i.DunningState,
+			&i.EndReason,
 		); err != nil {
 			return nil, err
 		}

@@ -251,14 +251,12 @@ func TestCardVaultStatsAndConnectionActiveSubscriptions(t *testing.T) {
 				policy = "provider"
 			}
 			var canceledAt, endedAt, deletedAt, periodEnd *time.Time
-			var cancelType, subStatus *string
+			var endReason, dunningState *string
 			if status == "ended" {
 				canceledAt = &now
 				endedAt = &now
-				ct := "user"
-				cancelType = &ct
-				ss := "user_cancel"
-				subStatus = &ss
+				er := "user"
+				endReason = &er
 			}
 			if status == "past_due" {
 				pe := now.Add(24 * time.Hour)
@@ -269,11 +267,11 @@ func TestCardVaultStatsAndConnectionActiveSubscriptions(t *testing.T) {
 			}
 			_, err := database.DataPool().Exec(ctx, `
 				INSERT INTO billing.subscriptions
-				    (id, merchant_id, customer_id, product_id, psp_id, rail, status, sub_status, collection_policy, card_subscription,
-				     current_period_ends_at, canceled_at, cancel_type, ended_at, deleted_at)
+				    (id, merchant_id, customer_id, product_id, psp_id, rail, status, dunning_state, collection_policy, card_subscription,
+				     current_period_ends_at, canceled_at, end_reason, ended_at, deleted_at)
 				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
-				subID, alpha.UUID(), customerID, prodID, psp.ID, psp.Rail, status, subStatus, policy, psp.Rail == "nmi",
-				periodEnd, canceledAt, cancelType, endedAt, deletedAt)
+				subID, alpha.UUID(), customerID, prodID, psp.ID, psp.Rail, status, dunningState, policy, psp.Rail == "nmi",
+				periodEnd, canceledAt, endReason, endedAt, deletedAt)
 			require.NoError(t, err)
 		}
 		insertSub(custA, nmiPrimary, "active", false)

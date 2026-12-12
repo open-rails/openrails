@@ -300,29 +300,28 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 		// opens the renewal invoice waiting for it, with the window's end.
 		if terms.AwaitingMethod {
 			subscription.Status = models.StatusPastDue
-			ss := models.SubStatusAwaitingMethod
-			subscription.SubStatus = &ss
+			ds := models.DunningStateAwaitingMethod
+			subscription.DunningState = &ds
 		}
 	}
 	if params.Prepared != nil && params.Prepared.CancelAfterInitial {
-		if _, err := Transition(subscription, lifecycle.Cancel{Kind: lifecycle.CancelUser, At: params.Prepared.AcceptedAt}, params.Prepared.AcceptedAt); err != nil {
+		if _, err := Transition(subscription, lifecycle.Cancel{Reason: lifecycle.EndUser, At: params.Prepared.AcceptedAt}, params.Prepared.AcceptedAt); err != nil {
 			return nil, nil, err
 		}
 	}
 	if params.InitialPaymentReversal != "" {
 		at := s.now()
-		kind := models.CancelTypeMerchant
-		if params.InitialPaymentReversal == "dispute" {
-			kind = models.CancelTypeChargeback
-		}
-		ss := models.EndedSubStatusForCancelType(kind)
-		if params.InitialPaymentReversal == "refund" {
-			ss = models.SubStatusRefund
+		reason := models.EndReasonMerchant
+		switch params.InitialPaymentReversal {
+		case "dispute":
+			reason = models.EndReasonChargeback
+		case "refund":
+			reason = models.EndReasonRefund
 		}
 		subscription.Status = models.StatusEnded
-		subscription.SubStatus = &ss
+		subscription.DunningState = nil
 		subscription.CancelAtPeriodEnd = false
-		subscription.CancelType = &kind
+		subscription.EndReason = &reason
 		subscription.CanceledAt = &at
 		subscription.EndedAt = &at
 		subscription.CurrentPeriodEndsAt = &at

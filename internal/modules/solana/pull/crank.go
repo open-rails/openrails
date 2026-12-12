@@ -254,7 +254,7 @@ func (h *Handler) judgeRevert(ctx context.Context, row *models.SolanaSubscriptio
 		if err := h.Lifecycle.CancelMembership(ctx, &subscriptions.CancelMembershipParams{
 			Rail:           &proc,
 			SubscriptionID: &subID,
-			CancelType:     models.CancelTypeUser,
+			EndReason:      models.EndReasonUser,
 			Reason:         &reason,
 			RevokeAccess:   true,
 		}); err != nil {

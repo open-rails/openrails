@@ -185,23 +185,23 @@ func diffUnreadableBills(provider Provider, snap *RemoteSnapshot, idx *localInde
 	return findings
 }
 
-// finalCancelForRefund reports a cancellation reason that stands even if the
-// provider bills again (unlike expired/lapsed ends, which a renewal refutes).
-func finalCancelForRefund(cancelType string) bool {
-	switch models.CancelType(cancelType) {
-	case models.CancelTypeUser, models.CancelTypeMerchant, models.CancelTypeChargeback, models.CancelTypeUpgrade:
+// finalCancelForRefund reports an end reason that stands even if the
+// provider bills again (unlike payment-lapse ends, which a renewal refutes).
+func finalCancelForRefund(endReason string) bool {
+	switch models.EndReason(endReason) {
+	case models.EndReasonUser, models.EndReasonMerchant, models.EndReasonChargeback, models.EndReasonRefund, models.EndReasonUpgrade:
 		return true
 	}
 	return false
 }
 
 // chargedAfterCancel: the provider charged a subscription after OpenRails
-// canceled it for good, within the actionable refundability window. An expired
-// cancel is excluded: a later provider charge proves that membership alive
+// canceled it for good, within the actionable refundability window. A payment
+// lapse is excluded: a later provider charge proves that membership alive
 // again. A dirty legacy canceled_at predating started_at is ignored in favor
 // of ended_at.
-func chargedAfterCancel(status string, cancelAtPeriodEnd bool, cancelType string, startedAt, canceledAt, endedAt *time.Time, at, now time.Time) bool {
-	if (status != string(models.StatusEnded) && !cancelAtPeriodEnd) || !finalCancelForRefund(cancelType) {
+func chargedAfterCancel(status string, cancelAtPeriodEnd bool, endReason string, startedAt, canceledAt, endedAt *time.Time, at, now time.Time) bool {
+	if (status != string(models.StatusEnded) && !cancelAtPeriodEnd) || !finalCancelForRefund(endReason) {
 		return false
 	}
 	canceled := incidents.EffectiveCancelAt(status == string(models.StatusEnded), startedAt, canceledAt, endedAt)
@@ -274,7 +274,7 @@ func makePS4(provider Provider, t *RemoteTransaction, corr *correlator, now time
 			action.NextBillingAt = remote.NextBillingAt
 		}
 		t.recordCurrencyProvenance(action.Metadata, inherited, "inherited_from_subscription_price")
-		if chargedAfterCancel(sub.Status, sub.CancelAtPeriodEnd, sub.CancelType, sub.StartedAt, sub.CanceledAt, sub.EndedAt, t.OccurredAt, now) {
+		if chargedAfterCancel(sub.Status, sub.CancelAtPeriodEnd, sub.EndReason, sub.StartedAt, sub.CanceledAt, sub.EndedAt, t.OccurredAt, now) {
 			action.Metadata["refund_review"] = "charged after cancellation"
 			f.Severity = SeverityCritical
 			// A charge this pass does not record waits for a person, and

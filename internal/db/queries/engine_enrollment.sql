@@ -49,7 +49,7 @@ WHERE s.merchant_id=sqlc.arg(merchant_id)::uuid AND s.customer_id=sqlc.arg(custo
      )
  )
  AND (s.status='ended' OR s.cancel_at_period_end) AND s.current_period_ends_at > sqlc.arg(now)::timestamptz AND s.deleted_at IS NULL
- AND s.cancel_type NOT IN ('chargeback','upgrade')
+ AND COALESCE(s.end_reason, '') NOT IN ('chargeback','upgrade')
 ORDER BY s.current_period_ends_at DESC, s.id LIMIT 1;
 
 -- name: GetUnresolvedSubscriptionInitialMembership :one

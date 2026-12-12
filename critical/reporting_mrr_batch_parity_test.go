@@ -86,14 +86,14 @@ func TestMetricsBatchMRRParity(t *testing.T) {
 	pspUUID := sub1.PSPID.UUID()
 	_, err = a.pool.Exec(t.Context(), `
 		INSERT INTO `+booksTable(a.world, "subscriptions")+`
-			(merchant_id, id, customer_id, product_id, status, sub_status, rail, psp_id, started_at, canceled_at, ended_at, cancel_type, collection_policy, card_subscription)
-		VALUES ($1, $2, $3, $4, 'ended', 'user_cancel', 'stripe', $5, $6, $7, $7, 'user', 'engine', true)`,
+			(merchant_id, id, customer_id, product_id, status, rail, psp_id, started_at, canceled_at, ended_at, end_reason, collection_policy, card_subscription)
+		VALUES ($1, $2, $3, $4, 'ended', 'stripe', $5, $6, $7, $7, 'user', 'engine', true)`,
 		mid, unpricedSubID, customerOf(a.alice), sub1.ProductID.UUID(), pspUUID,
 		unpricedDecided.Add(-48*time.Hour), unpricedDecided)
 	require.NoError(t, err)
 	_, err = a.pool.Exec(t.Context(), `
 		INSERT INTO `+booksTable(a.world, "mrr_log")+`
-			(merchant_id, subscription_id, customer_id, kind, occurred_at, change_id, action, cancel_type, decided_at, ends_at, actor, origin)
+			(merchant_id, subscription_id, customer_id, kind, occurred_at, change_id, action, end_reason, decided_at, ends_at, actor, origin)
 		VALUES ($1, $2, $3, 'cancel', $4, $5, 'decided', 'user', $4, $4, 'test', 'api')`,
 		mid, unpricedSubID, customerOf(a.alice), unpricedDecided, uuid.New())
 	require.NoError(t, err)
@@ -128,7 +128,7 @@ func TestMetricsBatchMRRParity(t *testing.T) {
 		{ID: "scheduled", Query: billing.QueryMetricsParams{Measures: []string{"scheduled_mrr"}, By: []string{"movement"}, Filters: usdFilter, Range: next}},
 		{ID: "renewals_due", Query: billing.QueryMetricsParams{Measures: []string{"renewals_due"}, Filters: usdFilter, Range: next}},
 		{ID: "forecast", Query: billing.QueryMetricsParams{Measures: []string{"expected_renewal_revenue"}, Filters: usdFilter, Range: next}},
-		{ID: "cancellations", Query: billing.QueryMetricsParams{Measures: []string{"cancellations"}, By: []string{"cancel_type", "reversed"}, Range: rng, Compare: "previous_period"}},
+		{ID: "cancellations", Query: billing.QueryMetricsParams{Measures: []string{"cancellations"}, By: []string{"end_reason", "reversed"}, Range: rng, Compare: "previous_period"}},
 		{ID: "at_risk_cmp", Query: billing.QueryMetricsParams{Measures: []string{"mrr_at_risk"}, Filters: usdFilter, Range: rng, Compare: "previous_period"}},
 		{ID: "at_risk_net", Query: billing.QueryMetricsParams{Measures: []string{"net_new_mrr_at_risk"}, Filters: usdFilter, Range: rng}},
 	}

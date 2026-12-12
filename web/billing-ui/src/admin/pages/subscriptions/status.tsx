@@ -5,7 +5,10 @@ import type { Subscription } from "#orck/wire"
 import { dunningSummary } from "./dunning"
 
 export type SubscriptionStatusValue = Subscription["status"]
-export type SubscriptionSubStatusValue = NonNullable<Subscription["sub_status"]>
+export type SubscriptionDunningStateValue = NonNullable<
+  Subscription["dunning_state"]
+>
+export type SubscriptionEndReasonValue = NonNullable<Subscription["end_reason"]>
 
 export interface StatusTab {
   value: string
@@ -31,10 +34,10 @@ export function primaryStatusLabel(status: SubscriptionStatusValue): string {
   }
 }
 
-export function subStatusLabel(
-  subStatus: Subscription["sub_status"] | undefined
+export function dunningStateLabel(
+  dunningState: Subscription["dunning_state"] | undefined
 ): string | null {
-  switch (subStatus) {
+  switch (dunningState) {
     case "awaiting_method":
       return "Awaiting payment method"
     case "retrying":
@@ -43,9 +46,18 @@ export function subStatusLabel(
       return "Resumed backlog"
     case "issuer_deferred":
       return "Issuer deferred"
-    case "user_cancel":
+    default:
+      return null
+  }
+}
+
+export function endReasonLabel(
+  reason: Subscription["end_reason"] | undefined
+): string {
+  switch (reason) {
+    case "user":
       return "User canceled"
-    case "merchant_cancel":
+    case "merchant":
       return "Merchant canceled"
     case "dunning_exhausted":
       return "Dunning exhausted"
@@ -59,38 +71,17 @@ export function subStatusLabel(
       return "Refund"
     case "upgrade":
       return "Upgrade"
-    case "legacy_unknown":
-      return "Unknown reason"
-    default:
-      return null
-  }
-}
-
-// endReason says why a subscription ended, by its cancel type, when sub_status
-// is absent.
-export function endReason(cancelType: string | null): string {
-  switch (cancelType) {
-    case "user":
-      return "User canceled"
-    case "merchant":
-      return "Merchant canceled"
-    case "chargeback":
-      return "Chargeback"
-    case "expired":
-      return "Dunning exhausted"
     case "abandoned":
       return "Never paid"
-    case "upgrade":
-      return "Upgrade"
-    case "provider":
-      return "Provider ended"
+    case "unknown":
+    default:
+      return "Unknown reason"
   }
-  return "Unknown reason"
 }
 
 // endSeen says where an end without a reason was seen: at its provider.
-export function endSeen(sub: Pick<Subscription, "cancel_type" | "rail">) {
-  return sub.cancel_type === "provider"
+export function endSeen(sub: Pick<Subscription, "end_reason" | "rail">) {
+  return sub.end_reason === "provider_ended"
     ? `Ended at ${railLabel(sub.rail)}, no reason given`
     : null
 }
@@ -121,9 +112,9 @@ export function statusLabel(
   sub: Pick<
     Subscription,
     | "status"
-    | "sub_status"
+    | "dunning_state"
     | "cancel_at_period_end"
-    | "cancel_type"
+    | "end_reason"
     | "current_period_ends_at"
     | "ended_at"
   > & { canceled_at?: string | null },
@@ -135,15 +126,14 @@ export function statusLabel(
       : "Ending"
   }
   if (sub.status === "past_due") {
-    const detail = subStatusLabel(sub.sub_status)
+    const detail = dunningStateLabel(sub.dunning_state)
     return detail ? `Past due · ${detail}` : "Past due"
   }
   if (sub.status === "ended") {
     if (isFutureEnded(sub, now)) {
       return `Ends on ${formatDay(sub.ended_at)}`
     }
-    const detail = subStatusLabel(sub.sub_status) ?? endReason(sub.cancel_type)
-    return `Ended · ${detail}`
+    return `Ended · ${endReasonLabel(sub.end_reason)}`
   }
   return primaryStatusLabel(sub.status)
 }
@@ -165,9 +155,9 @@ export function SubscriptionStatus({
   sub: Pick<
     Subscription,
     | "status"
-    | "sub_status"
+    | "dunning_state"
     | "cancel_at_period_end"
-    | "cancel_type"
+    | "end_reason"
     | "current_period_ends_at"
     | "ended_at"
     | "dunning"
@@ -177,14 +167,15 @@ export function SubscriptionStatus({
   const toneKey =
     (sub.status === "active" && sub.cancel_at_period_end) || isFutureEnded(sub)
       ? "ending"
-      : sub.status === "past_due" && sub.sub_status === "awaiting_method"
+      : sub.status === "past_due" && sub.dunning_state === "awaiting_method"
         ? "awaiting_method"
         : sub.status
   return (
     <span
       className="flex flex-col items-start gap-0.5"
       data-status={sub.status}
-      data-sub-status={sub.sub_status ?? undefined}
+      data-dunning-state={sub.dunning_state ?? undefined}
+      data-end-reason={sub.end_reason ?? undefined}
       data-cancel-at-period-end={sub.cancel_at_period_end ? "true" : undefined}
     >
       <span className="flex flex-wrap items-center gap-1.5">

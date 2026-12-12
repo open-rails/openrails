@@ -230,8 +230,8 @@ func TestNMIScheduleEnds(t *testing.T) {
 		held, err := n.a.alpha.Subscriptions().Get(t.Context(), n.sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionPastDue, held.Status, "nothing ends on a record that stops short of the decision")
-		require.NotNil(t, held.SubStatus)
-		require.Equal(t, billing.SubStatusAwaitingMethod, *held.SubStatus, "nothing ends on a record that stops short of the decision")
+		require.NotNil(t, held.DunningState)
+		require.Equal(t, billing.DunningStateAwaitingMethod, *held.DunningState, "nothing ends on a record that stops short of the decision")
 		require.True(t, entitled(t, n.a.alpha, n.sub.CustomerID, "nmi:member"), "access stays")
 		require.Zero(t, n.intents(t, "provider_cancel", ""), "nothing is queued for NMI")
 

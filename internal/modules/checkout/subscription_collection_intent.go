@@ -734,13 +734,13 @@ func (h *SubscriptionCollectionHandler) renewMembership(ctx context.Context, d *
 		// merchant's refund policy; renewal stays scheduled.
 		if retained.ReversalKind() == "dispute" {
 			if sub.Status != models.StatusEnded {
-				_, err := h.lifecycle(d).CancelMembershipTx(ctx, d, &subscriptions.CancelMembershipParams{SubscriptionID: &sub.ID, CancelType: models.CancelTypeChargeback, RevokeAccess: true})
+				_, err := h.lifecycle(d).CancelMembershipTx(ctx, d, &subscriptions.CancelMembershipParams{SubscriptionID: &sub.ID, EndReason: models.EndReasonChargeback, RevokeAccess: true})
 				return err
 			}
 			return nil
 		}
 		isCanceled := sub.Status == models.StatusEnded || sub.CancelAtPeriodEnd
-		if current && isCanceled && sub.CanceledAt != nil && (sub.CancelAtPeriodEnd || (sub.EndedAt != nil && !sub.EndedAt.Before(p.PreviousPeriodEnd))) && sub.CancelType != nil && (*sub.CancelType == models.CancelTypeUser || *sub.CancelType == models.CancelTypeMerchant) {
+		if current && isCanceled && sub.CanceledAt != nil && (sub.CancelAtPeriodEnd || (sub.EndedAt != nil && !sub.EndedAt.Before(p.PreviousPeriodEnd))) && sub.EndReason != nil && (*sub.EndReason == models.EndReasonUser || *sub.EndReason == models.EndReasonMerchant) {
 			params.KeepCanceled = intents.EvidenceString(in, "cancel_revoked_access_at") == ""
 			// A replacement holding the slot (live, paid through now, owned access,
 			// awaiting its first payment or another purchase being paid) means the

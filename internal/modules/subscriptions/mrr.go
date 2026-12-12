@@ -31,7 +31,7 @@ var mrrNamed = mrrhistory.NowSQL("billing.mrr_log", "r.merchant_id = $1 AND r.su
 // and c reuse it instead of scanning billing.mrr_log repeatedly.
 var mrrViewsSQL = `WITH mrr_rows AS MATERIALIZED (
 	SELECT r.merchant_id, r.subscription_id, r.subscription_item_id, r.customer_id, r.kind, r.occurred_at, r.id,
-	       r.currency, r.product_id, r.price_id, r.mrr, r.action, r.cancel_type, r.decided_at, r.ends_at, r.risk_reason
+	       r.currency, r.product_id, r.price_id, r.mrr, r.action, r.end_reason, r.decided_at, r.ends_at, r.risk_reason
 	FROM billing.mrr_log r
 	WHERE r.merchant_id = $1 AND r.subscription_id = ANY($2::uuid[]) AND r.occurred_at <= $3::timestamptz
 ),

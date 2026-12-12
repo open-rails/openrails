@@ -29,11 +29,11 @@ export function isUpcomingRenewal(
 // isAwaitingPaymentMethod matches both explicit awaiting_method rows and
 // resumed-backlog cases whose latest decline requires a new payment method.
 export function isAwaitingPaymentMethod(
-  sub: Pick<AdminSubscription, "status" | "sub_status" | "dunning">
+  sub: Pick<AdminSubscription, "status" | "dunning_state" | "dunning">
 ): boolean {
   return (
     sub.status === "past_due" &&
-    (sub.sub_status === "awaiting_method" ||
+    (sub.dunning_state === "awaiting_method" ||
       Boolean(sub.dunning?.waiting_for_new_card))
   )
 }

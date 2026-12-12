@@ -132,7 +132,7 @@ func (h *StripeCancelAdapter) Execute(ctx context.Context, intent gen.BillingAct
 
 	method, form, op := http.MethodDelete, url.Values(nil), "end"
 	if sub != nil {
-		chargeback := sub.CancelType != nil && *sub.CancelType == models.CancelTypeChargeback
+		chargeback := sub.EndReason != nil && *sub.EndReason == models.EndReasonChargeback
 		switch {
 		case (sub.CancelAtPeriodEnd || chargeback) && (rec.Status == "active" || rec.Status == "trialing"):
 			method, form, op = http.MethodPost, url.Values{"cancel_at_period_end": {"true"}}, "cancel_at_period_end"

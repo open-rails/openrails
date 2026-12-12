@@ -412,7 +412,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		require.Equal(t, false, stripe.Subscription(remote)["cancel_at_period_end"], "Stripe has not heard of the cancel")
 		kept := subscriptionState(t, a, sub.ID, "active")
 		require.True(t, kept.CancelAtPeriodEnd)
-		require.Equal(t, billing.CancelTypeUser, *kept.CancelType, "the member's cancel stands")
+		require.Equal(t, billing.EndReasonUser, *kept.EndReason, "the member's cancel stands")
 	})
 	t.Run("OR-J17-S12/a-resume-whose-transaction-began-first-still-follows-the-cancel-it-resumes", func(t *testing.T) {
 		a, accounts, sub := stripeMembership(t)
@@ -553,8 +553,8 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionActive, canceled.Status)
 		require.True(t, canceled.CancelAtPeriodEnd)
-		require.NotNil(t, canceled.CancelType)
-		require.EqualValues(t, "merchant", *canceled.CancelType)
+		require.NotNil(t, canceled.EndReason)
+		require.EqualValues(t, "merchant", *canceled.EndReason)
 	})
 	t.Run("OR-J17-S22/a-customers-cancel-of-a-past-due-stripe-subscription-ends-it-at-stripe-and-is-not-resumable", func(t *testing.T) {
 		tw, sub, remote, end, _ := pastDueStripeMember(t)

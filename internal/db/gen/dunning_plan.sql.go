@@ -15,7 +15,7 @@ import (
 const listRecoverableDunning = `-- name: ListRecoverableDunning :many
 SELECT s.id,
        s.collection_policy,
-       s.sub_status,
+       s.dunning_state,
        s.current_period_starts_at,
        s.current_period_ends_at,
        s.updated_at,
@@ -132,7 +132,7 @@ ORDER BY s.id
 type ListRecoverableDunningRow struct {
 	ID                      uuid.UUID
 	CollectionPolicy        string
-	SubStatus               *string
+	DunningState            *string
 	CurrentPeriodStartsAt   *time.Time
 	CurrentPeriodEndsAt     *time.Time
 	UpdatedAt               time.Time
@@ -168,7 +168,7 @@ func (q *Queries) ListRecoverableDunning(ctx context.Context, merchantID uuid.UU
 		if err := rows.Scan(
 			&i.ID,
 			&i.CollectionPolicy,
-			&i.SubStatus,
+			&i.DunningState,
 			&i.CurrentPeriodStartsAt,
 			&i.CurrentPeriodEndsAt,
 			&i.UpdatedAt,
@@ -224,7 +224,7 @@ LEFT JOIN LATERAL (
 ) last_decline ON true
 WHERE sub.merchant_id = $1::uuid AND sub.deleted_at IS NULL
   AND sub.status = 'past_due' AND i.dunning_declines + i.dunning_transient_declines = 0
-  AND COALESCE(sub.sub_status, '') <> 'awaiting_method'
+  AND COALESCE(sub.dunning_state, '') <> 'awaiting_method'
   AND COALESCE(i.dunning_wait, '') <> 'payment_method'
   AND COALESCE(last_decline.action, '') NOT IN ('fix_payment_method', 'non_recoverable')
 ORDER BY NOT COALESCE((SELECT pm.account_updater_checked_at >= sub.current_period_ends_at FROM billing.payment_methods pm

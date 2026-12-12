@@ -742,7 +742,7 @@ func TestConvergeStaleRetryAndLateTerminalCancel(t *testing.T) {
 			Subscriptions: []RemoteSubscription{{
 				RailSubscriptionID: "nmi_late_cancel",
 				Status:             SubscriptionStatusCanceled,
-				CancelKind:         string(lifecycle.CancelUser),
+				EndReason:          string(lifecycle.EndUser),
 				CanceledAt:         &canceledAt,
 			}},
 		}
@@ -1417,11 +1417,11 @@ func TestHotWindowHistoryCursorGuards(t *testing.T) {
 	}))
 
 	var status65d string
-	var cancelType65d *string
+	var endReason65d *string
 	require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
-		`SELECT status, cancel_type FROM `+env.schema+`.subscriptions WHERE id = $1`, sub65d).Scan(&status65d, &cancelType65d))
+		`SELECT status, end_reason FROM `+env.schema+`.subscriptions WHERE id = $1`, sub65d).Scan(&status65d, &endReason65d))
 	require.Equal(t, "past_due", status65d, "65-day-old unpaid hot-window subscriber must enter dunning, never permanently cancel")
-	require.Nil(t, cancelType65d)
+	require.Nil(t, endReason65d)
 
 	var statusQtr string
 	var endQtr *time.Time
@@ -1465,10 +1465,10 @@ func TestHotWindowHistoryCursorGuards(t *testing.T) {
 	require.True(t, endQtr.Equal(now.Add(15*24*time.Hour)))
 
 	var statusOld string
-	var subStatusOld *string
+	var endReasonOld *string
 	require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
-		`SELECT status, sub_status FROM `+env.schema+`.subscriptions WHERE id = $1`, subOldUnpaid).Scan(&statusOld, &subStatusOld))
+		`SELECT status, end_reason FROM `+env.schema+`.subscriptions WHERE id = $1`, subOldUnpaid).Scan(&statusOld, &endReasonOld))
 	require.Equal(t, "ended", statusOld, "unpaid subscriber with HistoryCursor past 6-month ResumeCutoff cancels cleanly")
-	require.NotNil(t, subStatusOld)
-	require.Equal(t, string(models.SubStatusUnpaidCutoff), *subStatusOld)
+	require.NotNil(t, endReasonOld)
+	require.Equal(t, string(models.EndReasonUnpaidCutoff), *endReasonOld)
 }

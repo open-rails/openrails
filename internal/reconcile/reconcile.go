@@ -48,7 +48,7 @@ const (
 // Deliberately partial: only a live remote subscription may be materialized. A
 // remote `expired` (paid-through date passed) is a clock reading with no local
 // status; when a pull proves the remote dead, the decider converges the
-// existing row to canceled (cancel_type=expired) and never mints one.
+// existing row to ended (end_reason=dunning_exhausted) and never mints one.
 func LocalMaterializeStatus(remote SubscriptionStatus) (models.SubscriptionStatus, bool) {
 	switch remote {
 	case SubscriptionStatusActive:
@@ -148,12 +148,12 @@ type RemoteSubscription struct {
 	// (Stripe's start_date); nil when it states none. NMI's start_date is
 	// its schedule's, which a signup before it precedes: it is CreatedAt.
 	StartedAt *time.Time `json:"started_at,omitempty"`
-	// CanceledAt and CancelKind are the cancel the provider states for a
-	// subscription it ended: when, and why in OpenRails' cancel vocabulary
-	// (user, expired, chargeback). Nil and empty when it states none or the
-	// subscription has not ended.
+	// CanceledAt and EndReason are the cancel the provider states for a
+	// subscription it ended: when, and why in OpenRails' end_reason vocabulary
+	// (user, dunning_exhausted, chargeback, ...). Nil and empty when it states
+	// none or the subscription has not ended.
 	CanceledAt *time.Time `json:"canceled_at,omitempty"`
-	CancelKind string     `json:"cancel_kind,omitempty"`
+	EndReason  string     `json:"end_reason,omitempty"`
 	// Raw preserves the provider's record for forensics (original XML element,
 	// CSV row, JSON object, or decoded account state).
 	Raw json.RawMessage `json:"raw,omitempty"`

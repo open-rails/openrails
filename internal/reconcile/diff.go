@@ -136,7 +136,7 @@ func decideApply(s *LocalSubscription, snap *RemoteSnapshot, now time.Time, opts
 		CycleHours:         s.CycleHours,
 		CycleMonths:        s.CycleMonths,
 		Status:             s.Status,
-		SubStatus:          s.SubStatus,
+		DunningState:       s.DunningState,
 		Unread:             s.IsUnread(),
 		CancelAtPeriodEnd:  s.CancelAtPeriodEnd,
 		Rail:               s.Rail,
@@ -171,8 +171,8 @@ func localSubEvidence(s *LocalSubscription) map[string]any {
 	if s.CurrentPeriodEndsAt != nil {
 		ev["current_period_ends_at"] = s.CurrentPeriodEndsAt.Format(time.RFC3339)
 	}
-	if s.CancelType != "" {
-		ev["cancel_type"] = s.CancelType
+	if s.EndReason != "" {
+		ev["end_reason"] = s.EndReason
 	}
 	if s.DeletionScheduledAt != nil {
 		ev["deletion_scheduled_at"] = s.DeletionScheduledAt.Format(time.RFC3339)

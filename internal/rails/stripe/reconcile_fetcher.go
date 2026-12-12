@@ -845,7 +845,7 @@ func normalizeStripeSubscription(obj json.RawMessage) (reconcile.RemoteSubscript
 			at := time.Unix(s.CanceledAt, 0).UTC()
 			sub.CanceledAt = &at
 		}
-		sub.CancelKind = StripeCancelKind(s.CancellationDetails.Reason)
+		sub.EndReason = StripeEndReason(s.CancellationDetails.Reason)
 	}
 	periodStart, periodEnd := s.CurrentPeriodStart, s.CurrentPeriodEnd
 	sub.Items = len(s.Items.Data)

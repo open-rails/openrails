@@ -177,11 +177,11 @@ func TestApplyRenewalDecline_ResumedBacklogVsReissuedCard(t *testing.T) {
 	// 1. Resumed backlog case with non-nil NextAttemptAt set by ResumeCollection
 	// whose pre-resume decline is fix_payment_method must show WaitingForNewCard
 	// and clear NextRetryAt.
-	resumedStatus := models.SubStatusResumedBacklog
+	resumedState := models.DunningStateResumedBacklog
 	resumedSub := &models.Subscription{
 		ID:               uuid.New(),
 		Status:           models.StatusPastDue,
-		SubStatus:        &resumedStatus,
+		DunningState:     &resumedState,
 		Rail:             models.RailNMI,
 		CollectionPolicy: models.CollectionPolicyNMISchedule,
 	}
@@ -205,14 +205,14 @@ func TestApplyRenewalDecline_ResumedBacklogVsReissuedCard(t *testing.T) {
 	require.NotNil(t, resumedView.LastFailureReason)
 	require.Equal(t, billing.DeclineReason("expired_card"), *resumedView.LastFailureReason)
 
-	// 2. Live case whose card was reissued/replaced (sub_status=retrying,
+	// 2. Live case whose card was reissued/replaced (dunning_state=retrying,
 	// NextAttemptAt != nil, not resumed_backlog) keeps its scheduled retry and
 	// does NOT flip back to WaitingForNewCard.
-	retryingStatus := models.SubStatusRetrying
+	retryingState := models.DunningStateRetrying
 	reissuedSub := &models.Subscription{
 		ID:               uuid.New(),
 		Status:           models.StatusPastDue,
-		SubStatus:        &retryingStatus,
+		DunningState:     &retryingState,
 		Rail:             models.RailNMI,
 		CollectionPolicy: models.CollectionPolicyNMISchedule,
 	}
@@ -319,7 +319,7 @@ func TestDunningViews_PreResumeDeclinesRenewalsAndStartedSort(t *testing.T) {
 		}
 		// 1. Resumed past_due sub whose historical pre-resume decline was expired_card (fix_payment_method).
 		if _, err := tx.Exec(ctx, `INSERT INTO billing.subscriptions (
-			merchant_id, id, customer_id, psp_id, product_id, price_id, status, sub_status, rail, collection_policy, card_subscription,
+			merchant_id, id, customer_id, psp_id, product_id, price_id, status, dunning_state, rail, collection_policy, card_subscription,
 			current_period_starts_at, current_period_ends_at, started_at, created_at, updated_at
 		) VALUES ($1, $2, $3, $4, $5, $6, 'past_due', 'resumed_backlog', 'nmi', 'nmi_schedule', true, $7, $8, $9, $10, $10)`,
 			mid.UUID(), subFix, custFix, pspID, prodID, priceID, periodStart, dueAt, now.Add(-60*24*time.Hour), now.Add(-5*time.Hour)); err != nil {
@@ -347,7 +347,7 @@ func TestDunningViews_PreResumeDeclinesRenewalsAndStartedSort(t *testing.T) {
 
 		// 2. Resumed past_due sub whose historical pre-resume decline was insufficient_funds (retry).
 		if _, err := tx.Exec(ctx, `INSERT INTO billing.subscriptions (
-			merchant_id, id, customer_id, psp_id, product_id, price_id, status, sub_status, rail, collection_policy, card_subscription,
+			merchant_id, id, customer_id, psp_id, product_id, price_id, status, dunning_state, rail, collection_policy, card_subscription,
 			current_period_starts_at, current_period_ends_at, started_at, created_at, updated_at
 		) VALUES ($1, $2, $3, $4, $5, $6, 'past_due', 'resumed_backlog', 'nmi', 'nmi_schedule', true, $7, $8, $9, $10, $10)`,
 			mid.UUID(), subRetry, custRetry, pspID, prodID, priceID, periodStart, dueAt, now.Add(-30*24*time.Hour), now.Add(-4*time.Hour)); err != nil {
@@ -374,9 +374,9 @@ func TestDunningViews_PreResumeDeclinesRenewalsAndStartedSort(t *testing.T) {
 
 		// 3. Imported ended sub with started_at IS NULL and newer created_at (today) + old >15d missed renewal.
 		if _, err := tx.Exec(ctx, `INSERT INTO billing.subscriptions (
-			merchant_id, id, customer_id, psp_id, product_id, price_id, status, sub_status, cancel_type, rail, collection_policy, card_subscription,
+			merchant_id, id, customer_id, psp_id, product_id, price_id, status, end_reason, rail, collection_policy, card_subscription,
 			started_at, ended_at, created_at, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, 'ended', 'dunning_exhausted', 'expired', 'nmi', 'nmi_schedule', true, NULL, $7, $8, $8)`,
+		) VALUES ($1, $2, $3, $4, $5, $6, 'ended', 'dunning_exhausted', 'nmi', 'nmi_schedule', true, NULL, $7, $8, $8)`,
 			mid.UUID(), subEnded, custEnded, pspID, prodID, priceID, dueAt.Add(16*24*time.Hour), now); err != nil {
 			return err
 		}

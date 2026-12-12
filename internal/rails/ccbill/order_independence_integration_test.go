@@ -162,7 +162,7 @@ func TestCCBillOrderPermutationCancelVsRenewal(t *testing.T) {
 
 		type outcome struct {
 			terminalCancel   bool
-			cancelType       string
+			endReason        string
 			canceledAt       string
 			paymentRecorded  bool
 			chargeAfterCount int
@@ -228,8 +228,8 @@ func TestCCBillOrderPermutationCancelVsRenewal(t *testing.T) {
 					return err
 				}
 				_, out.terminalCancel = subscriptions.TerminalCancelReason(sub)
-				if sub.CancelType != nil {
-					out.cancelType = string(*sub.CancelType)
+				if sub.EndReason != nil {
+					out.endReason = string(*sub.EndReason)
 				}
 				if sub.CanceledAt != nil {
 					out.canceledAt = sub.CanceledAt.UTC().Format(time.RFC3339)
@@ -251,7 +251,7 @@ func TestCCBillOrderPermutationCancelVsRenewal(t *testing.T) {
 		renewalFirst := runOrder(true)
 
 		require.True(t, cancelFirst.terminalCancel)
-		require.Equal(t, string(models.CancelTypeUser), cancelFirst.cancelType)
+		require.Equal(t, string(models.EndReasonUser), cancelFirst.endReason)
 		require.Equal(t, cancelAt.Format(time.RFC3339), cancelFirst.canceledAt)
 		require.True(t, cancelFirst.paymentRecorded)
 		require.Equal(t, 1, cancelFirst.chargeAfterCount)
@@ -270,8 +270,8 @@ func TestCCBillOrderPermutationCancelVsRenewal(t *testing.T) {
 		const railSub = "0987654321"
 		require.NoError(t, env.database.MerchantTx(env.mctx, func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx,
-				`INSERT INTO `+env.schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription, rail_subscription_id, status, sub_status, cancel_type, started_at, current_period_starts_at, current_period_ends_at, canceled_at, ended_at, provider_read_at, provider_access_default_snapshot)
-				 VALUES ($1, $2, $3, $4, $5, $6, 'ccbill', 'provider', false, $7, 'ended', 'legacy_unknown', 'unknown', $8, $8, $9, $10, $10, $11, true)`,
+				`INSERT INTO `+env.schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription, rail_subscription_id, status, end_reason, started_at, current_period_starts_at, current_period_ends_at, canceled_at, ended_at, provider_read_at, provider_access_default_snapshot)
+				 VALUES ($1, $2, $3, $4, $5, $6, 'ccbill', 'provider', false, $7, 'ended', 'unknown', $8, $8, $9, $10, $10, $11, true)`,
 				env.mid.UUID(), subID, env.custID, env.prodID, env.priceID, env.pspID, railSub, started, apr1, apr15, now); err != nil {
 				return err
 			}
@@ -297,14 +297,14 @@ func TestCCBillOrderPermutationCancelVsRenewal(t *testing.T) {
 		}))
 
 		var status string
-		var cancelType *string
+		var endReason *string
 		var canceledAt, endedAt *time.Time
 		require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
-			`SELECT status, cancel_type, canceled_at, ended_at FROM `+env.schema+`.subscriptions WHERE id = $1`,
-			subID).Scan(&status, &cancelType, &canceledAt, &endedAt))
+			`SELECT status, end_reason, canceled_at, ended_at FROM `+env.schema+`.subscriptions WHERE id = $1`,
+			subID).Scan(&status, &endReason, &canceledAt, &endedAt))
 		require.Equal(t, "ended", status, "earlier Apr 1 renewal must not revive subscription canceled on Apr 15")
-		require.NotNil(t, cancelType)
-		require.Equal(t, "unknown", *cancelType)
+		require.NotNil(t, endReason)
+		require.Equal(t, "unknown", *endReason)
 		require.NotNil(t, canceledAt)
 		require.True(t, canceledAt.Equal(apr15))
 		require.NotNil(t, endedAt)
@@ -336,8 +336,8 @@ func TestCCBillOrderPermutationChargebackVsCancellationAndNew(t *testing.T) {
 	}
 	type outcome struct {
 		status            string
-		subStatus         string
-		cancelType        string
+		dunningState      string
+		endReason         string
 		canceledAt        string
 		startedAt         string
 		priceMatched      bool
@@ -353,8 +353,8 @@ func TestCCBillOrderPermutationChargebackVsCancellationAndNew(t *testing.T) {
 		// Imported ended CCBill subscription with unknown price, unknown start, and unknown cancel reason.
 		require.NoError(t, env.database.RunInMerchantConn(env.mctx, func(ctx context.Context) error {
 			_, err := env.database.DataPool().Exec(ctx,
-				`INSERT INTO `+env.schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription, rail_subscription_id, status, sub_status, cancel_type, ended_at, provider_access_default_snapshot)
-				 VALUES ($1, $2, $3, $4, NULL, $5, 'ccbill', 'provider', false, $6, 'ended', 'legacy_unknown', 'unknown', $7, true)`,
+				`INSERT INTO `+env.schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription, rail_subscription_id, status, end_reason, ended_at, provider_access_default_snapshot)
+				 VALUES ($1, $2, $3, $4, NULL, $5, 'ccbill', 'provider', false, $6, 'ended', 'unknown', $7, true)`,
 				env.mid.UUID(), subID, env.custID, env.prodID, env.pspID, railSub, endedAt)
 			return err
 		}))
@@ -394,19 +394,19 @@ func TestCCBillOrderPermutationChargebackVsCancellationAndNew(t *testing.T) {
 		}
 
 		var out outcome
-		var subStatus, cancelType *string
+		var dunningState, endReason *string
 		var canceledAt, startedAt *time.Time
 		var priceID *uuid.UUID
 		var railState []byte
 		require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
-			`SELECT status, sub_status, cancel_type, canceled_at, started_at, price_id, rail_state
+			`SELECT status, dunning_state, end_reason, canceled_at, started_at, price_id, rail_state
 			 FROM `+env.schema+`.subscriptions WHERE id = $1`, subID).Scan(
-			&out.status, &subStatus, &cancelType, &canceledAt, &startedAt, &priceID, &railState))
-		if subStatus != nil {
-			out.subStatus = *subStatus
+			&out.status, &dunningState, &endReason, &canceledAt, &startedAt, &priceID, &railState))
+		if dunningState != nil {
+			out.dunningState = *dunningState
 		}
-		if cancelType != nil {
-			out.cancelType = *cancelType
+		if endReason != nil {
+			out.endReason = *endReason
 		}
 		if canceledAt != nil {
 			out.canceledAt = canceledAt.UTC().Format(time.RFC3339)
@@ -443,8 +443,8 @@ func TestCCBillOrderPermutationChargebackVsCancellationAndNew(t *testing.T) {
 	orderB := runOrder(true)  // Chargeback -> Cancellation -> NEW
 
 	require.Equal(t, "ended", orderA.status)
-	require.Equal(t, "chargeback", orderA.subStatus)
-	require.Equal(t, "chargeback", orderA.cancelType)
+	require.Empty(t, orderA.dunningState)
+	require.Equal(t, "chargeback", orderA.endReason)
 	require.Equal(t, chargebackAt.Format(time.RFC3339), orderA.canceledAt)
 	require.Equal(t, signupAt.Format(time.RFC3339), orderA.startedAt)
 	require.True(t, orderA.priceMatched)

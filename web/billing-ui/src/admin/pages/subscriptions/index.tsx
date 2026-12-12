@@ -38,9 +38,8 @@ import {
   ProviderSyncBadge,
   STATUS_TABS,
   SubscriptionStatus,
-  endReason,
+  endReasonLabel,
   statusLabel,
-  subStatusLabel,
 } from "./status"
 import {
   isAwaitingPaymentMethod,
@@ -94,7 +93,8 @@ export function SubscriptionsPage() {
   const [params, setParams] = useSearchParams()
   const view = params.get("view") ?? ""
   const statusParam = params.get("status") ?? ""
-  const subStatusParam = params.get("sub_status") ?? ""
+  const dunningStateParam = params.get("dunning_state") ?? ""
+  const endReasonParam = params.get("end_reason") ?? ""
   const cancelAtPeriodEndParam = params.get("cancel_at_period_end") ?? ""
   const activeTab = statusParam
   const rail = params.get("rail") ?? ""
@@ -120,7 +120,8 @@ export function SubscriptionsPage() {
     ...(viewed ?? {
       sort: "started_at",
       ...(statusParam ? { status: statusParam } : {}),
-      ...(subStatusParam ? { sub_status: subStatusParam } : {}),
+      ...(dunningStateParam ? { dunning_state: dunningStateParam } : {}),
+      ...(endReasonParam ? { end_reason: endReasonParam } : {}),
       ...(cancelAtPeriodEndParam
         ? { cancel_at_period_end: cancelAtPeriodEndParam }
         : {}),
@@ -287,7 +288,7 @@ export function SubscriptionsPage() {
           "email",
           "product",
           "status",
-          "sub_status",
+          "dunning_state",
           "end_reason",
           "amount",
           "currency",
@@ -308,10 +309,8 @@ export function SubscriptionsPage() {
           r.customer_contact?.email,
           r.product?.display_name,
           statusLabel(r),
-          r.sub_status ?? "",
-          r.status === "ended"
-            ? (subStatusLabel(r.sub_status) ?? endReason(r.cancel_type))
-            : "",
+          r.dunning_state ?? "",
+          r.end_reason ? endReasonLabel(r.end_reason) : "",
           r.terms?.amount,
           r.terms?.currency,
           r.terms
@@ -375,7 +374,8 @@ export function SubscriptionsPage() {
           const tab = STATUS_TABS.find((t) => t.value === v)
           setFilters({
             status: tab?.status ?? "",
-            sub_status: "",
+            dunning_state: "",
+            end_reason: "",
             cancel_at_period_end: "",
             view: "",
           })
@@ -463,7 +463,8 @@ export function SubscriptionsPage() {
             setFilters({
               view: !v || v === "none" ? "" : v,
               status: "",
-              sub_status: "",
+              dunning_state: "",
+              end_reason: "",
               cancel_at_period_end: "",
             })
           }

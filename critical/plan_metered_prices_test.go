@@ -461,7 +461,7 @@ func planImportedHistoryIgnored(t *testing.T) {
 			Rail:               billing.RailNMI,
 			RailSubscriptionID: "sched-hist-only",
 			StartedAt:          &histStart,
-			End:                &billing.DeclaredEnd{At: histEnd, CancelType: billing.CancelTypeUser},
+			End:                &billing.DeclaredEnd{At: histEnd, EndReason: billing.EndReasonUser},
 			History:            []billing.DeclaredAccessWindow{{StartsAt: histStart, EndsAt: histEnd}},
 		}},
 	})

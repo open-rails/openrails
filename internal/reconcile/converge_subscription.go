@@ -40,16 +40,16 @@ func SubscriptionStateOf(sub *models.Subscription) SubscriptionState {
 			hours = *p.BillingIntervalHours
 		}
 	}
-	var subStatus string
-	if sub.SubStatus != nil {
-		subStatus = string(*sub.SubStatus)
+	var dunningState string
+	if sub.DunningState != nil {
+		dunningState = string(*sub.DunningState)
 	}
 	return SubscriptionState{
 		CycleHours:       hours,
 		CycleMonths:      months,
 		CollectionPolicy: sub.CollectionPolicy,
 		Status:           string(sub.Status),
-		SubStatus:        subStatus,
+		DunningState:     dunningState,
 		Unread: sub.CollectionPolicy != models.CollectionPolicyEngine &&
 			sub.Status != models.StatusEnded &&
 			!sub.CancelAtPeriodEnd &&
@@ -432,13 +432,13 @@ func applyDecisionSideEffects(ctx context.Context, database *db.DB, sub *models.
 // makes sure a member's schedule is stopped. Nothing is refunded
 // automatically: a person decides each (refund_charge). Idempotent per charge.
 func refundChargesAfterCancel(ctx context.Context, database *db.DB, sub *models.Subscription, txns []RemoteTransaction, now time.Time, scheduleActive *bool) error {
-	cancelType := ""
-	if sub.CancelType != nil {
-		cancelType = string(*sub.CancelType)
+	endReason := ""
+	if sub.EndReason != nil {
+		endReason = string(*sub.EndReason)
 	}
 	charged := false
 	for _, t := range txns {
-		if !t.Success || !chargeAttempt(t.Type) || t.TransactionID == "" || !chargedAfterCancel(string(sub.Status), sub.CancelAtPeriodEnd, cancelType, sub.StartedAt, sub.CanceledAt, sub.EndedAt, t.OccurredAt, now) {
+		if !t.Success || !chargeAttempt(t.Type) || t.TransactionID == "" || !chargedAfterCancel(string(sub.Status), sub.CancelAtPeriodEnd, endReason, sub.StartedAt, sub.CanceledAt, sub.EndedAt, t.OccurredAt, now) {
 			continue
 		}
 		if err := raiseRefundAfterCancel(ctx, database, sub, t.TransactionID, now, scheduleActive); err != nil {

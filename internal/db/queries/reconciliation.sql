@@ -103,10 +103,10 @@ WHERE p.merchant_id=sqlc.arg(merchant_id)::uuid AND p.id=sqlc.arg(psp_id)::uuid;
 
 -- name: ReconcileListSubscriptionsByRails :many
 SELECT subscriptions.id, subscriptions.customer_id, subscriptions.price_id, subscriptions.product_id,
-       subscriptions.row_version, subscriptions.status, subscriptions.sub_status, subscriptions.cancel_at_period_end, subscriptions.rail, subscriptions.collection_policy, subscriptions.rail_subscription_id,
+       subscriptions.row_version, subscriptions.status, subscriptions.dunning_state, subscriptions.cancel_at_period_end, subscriptions.rail, subscriptions.collection_policy, subscriptions.rail_subscription_id,
        charged.id AS payment_method_id,
        subscriptions.current_period_starts_at, subscriptions.current_period_ends_at,
-       subscriptions.started_at, subscriptions.ended_at, subscriptions.canceled_at, subscriptions.cancel_type,
+       subscriptions.started_at, subscriptions.ended_at, subscriptions.canceled_at, subscriptions.end_reason,
        subscriptions.deletion_scheduled_at, subscriptions.tier_group, subscriptions.provider_read_at,
        (SELECT i.next_collection_attempt_at FROM billing.invoices i
          WHERE i.merchant_id = subscriptions.merchant_id AND i.subscription_id = subscriptions.id AND i.origin = 'subscription'
@@ -229,13 +229,13 @@ WHERE prices.merchant_id = sqlc.arg(merchant_id)::uuid AND EXISTS (SELECT 1 FROM
 -- follows the product as on signup. Zero rows = already materialized.
 -- name: ReconcileMaterializeSubscription :many
 INSERT INTO billing.subscriptions (
-    merchant_id, price_id, product_id, status, sub_status, rail, rail_subscription_id,
+    merchant_id, price_id, product_id, status, dunning_state, rail, rail_subscription_id,
     current_period_starts_at, current_period_ends_at, started_at,
     access_duration_hours_snapshot, provider_access_default_snapshot, customer_id, psp_id, collection_policy, card_subscription,
     tier_group, provider_read_at, created_at, updated_at
 )
 SELECT sqlc.arg(merchant_id)::uuid, pr.id, pr.product_id, sqlc.arg(status)::text,
-       sqlc.narg(sub_status)::text,
+       sqlc.narg(dunning_state)::text,
        sqlc.arg(rail), NULLIF(sqlc.arg(rail_subscription_id)::text, ''),
        sqlc.narg(period_starts_at)::timestamptz,
        sqlc.narg(period_ends_at)::timestamptz,
@@ -379,7 +379,7 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   AND s.deleted_at IS NULL
   AND (
       -- Dead chargeback subscription still carrying live subscription/grace access.
-      (s.status = 'ended' AND s.cancel_type = 'chargeback' AND EXISTS (
+      (s.status = 'ended' AND s.end_reason = 'chargeback' AND EXISTS (
           SELECT 1 FROM billing.product_access pa
           WHERE pa.merchant_id = s.merchant_id
             AND pa.source_type IN ('subscription', 'grace')

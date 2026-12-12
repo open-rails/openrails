@@ -28,8 +28,8 @@ func SnapshotOf(sub *models.Subscription) lifecycle.Snapshot {
 		Owner:             OwnerOf(sub),
 		CancelAtPeriodEnd: sub.CancelAtPeriodEnd,
 	}
-	if sub.SubStatus != nil {
-		s.SubStatus = lifecycle.SubStatus(*sub.SubStatus)
+	if sub.DunningState != nil {
+		s.DunningState = lifecycle.DunningState(*sub.DunningState)
 	}
 	if sub.CurrentPeriodEndsAt != nil {
 		s.PaidThrough = sub.CurrentPeriodEndsAt.UTC()
@@ -39,8 +39,8 @@ func SnapshotOf(sub *models.Subscription) lifecycle.Snapshot {
 	} else if sub.Status == models.StatusEnded {
 		s.EndedAt = s.PaidThrough // an older period-end cancel recorded no end
 	}
-	if sub.CancelType != nil {
-		s.CancelKind = cancelKindOf(*sub.CancelType)
+	if sub.EndReason != nil {
+		s.EndReason = endReasonOf(*sub.EndReason)
 	}
 	return s
 }
@@ -69,11 +69,11 @@ func Transition(sub *models.Subscription, ev lifecycle.Event, now time.Time) ([]
 
 func writeSnapshot(sub *models.Subscription, before, next lifecycle.Snapshot, effects []lifecycle.Effect, now time.Time) {
 	sub.Status = models.SubscriptionStatus(next.Status)
-	if next.SubStatus != "" {
-		ss := models.SubscriptionSubStatus(next.SubStatus)
-		sub.SubStatus = &ss
+	if next.DunningState != "" {
+		ds := models.DunningState(next.DunningState)
+		sub.DunningState = &ds
 	} else {
-		sub.SubStatus = nil
+		sub.DunningState = nil
 	}
 	sub.CancelAtPeriodEnd = next.CancelAtPeriodEnd
 	if !next.PaidThrough.Equal(before.PaidThrough) {
@@ -87,16 +87,16 @@ func writeSnapshot(sub *models.Subscription, before, next lifecycle.Snapshot, ef
 	}
 	switch {
 	case next.CancelAtPeriodEnd && !before.CancelAtPeriodEnd:
-		kind := modelCancelType(next.CancelKind)
+		reason := modelEndReason(next.EndReason)
 		canceled := now
-		sub.CancelType, sub.CanceledAt, sub.EndedAt = &kind, &canceled, nil
+		sub.EndReason, sub.CanceledAt, sub.EndedAt = &reason, &canceled, nil
 	case next.CancelAtPeriodEnd:
-		kind := modelCancelType(next.CancelKind)
-		sub.CancelType, sub.EndedAt = &kind, nil
+		reason := modelEndReason(next.EndReason)
+		sub.EndReason, sub.EndedAt = &reason, nil
 	case next.Status == lifecycle.Ended && before.Status != lifecycle.Ended:
-		kind := modelCancelType(next.CancelKind)
+		reason := modelEndReason(next.EndReason)
 		ended := next.EndedAt
-		sub.CancelType, sub.EndedAt = &kind, &ended
+		sub.EndReason, sub.EndedAt = &reason, &ended
 		if sub.CanceledAt == nil {
 			canceled := now
 			if ended.Before(canceled) {
@@ -107,41 +107,24 @@ func writeSnapshot(sub *models.Subscription, before, next lifecycle.Snapshot, ef
 			sub.CanceledAt = &ended
 		}
 	case next.Status == lifecycle.Ended:
-		kind, ended := modelCancelType(next.CancelKind), next.EndedAt
-		sub.CancelType, sub.EndedAt = &kind, &ended
+		reason, ended := modelEndReason(next.EndReason), next.EndedAt
+		sub.EndReason, sub.EndedAt = &reason, &ended
 		if sub.CanceledAt != nil && sub.CanceledAt.After(ended) {
 			sub.CanceledAt = &ended
 		}
 	case before.Status == lifecycle.Ended || before.CancelAtPeriodEnd:
 		// A pending provider stop is superseded: the schedule bills a live row.
-		sub.CancelType, sub.EndedAt, sub.CanceledAt, sub.DeletionScheduledAt = nil, nil, nil, nil
+		sub.EndReason, sub.EndedAt, sub.CanceledAt, sub.DeletionScheduledAt = nil, nil, nil, nil
 	}
 }
 
-func cancelKindOf(t models.CancelType) lifecycle.CancelKind {
-	switch t {
-	case models.CancelTypeUser:
-		return lifecycle.CancelUser
-	case models.CancelTypeMerchant:
-		return lifecycle.CancelMerchant
-	case models.CancelTypeChargeback:
-		return lifecycle.CancelChargeback
-	case models.CancelTypeExpired:
-		return lifecycle.CancelExpired
-	case models.CancelTypeProvider:
-		return lifecycle.CancelProvider
-	case models.CancelTypeAbandoned:
-		return lifecycle.CancelAbandoned
-	case models.CancelTypeUnknown:
-		return lifecycle.CancelUnknown
-	default:
-		return lifecycle.CancelKind(t)
-	}
+func endReasonOf(r models.EndReason) lifecycle.EndReason {
+	return lifecycle.EndReason(r)
 }
 
-// modelCancelType stores a cancel kind as itself: a provider-confirmed or
-// abandoned end read back as a lapse (expired) would be revived by a later
-// payment or a resume the machine refuses.
-func modelCancelType(k lifecycle.CancelKind) models.CancelType {
-	return models.CancelType(k)
+// modelEndReason stores an end reason as itself: a provider-confirmed or
+// abandoned end read back as a lapse would be revived by a later payment or
+// a resume the machine refuses.
+func modelEndReason(r lifecycle.EndReason) models.EndReason {
+	return models.EndReason(r)
 }

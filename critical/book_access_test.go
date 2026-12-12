@@ -99,7 +99,7 @@ func TestBookAccess(t *testing.T) {
 		paid := start.Add(14 * claimDay)
 		bookEnd, canceled := c.now.Add(300*claimDay).Truncate(time.Second), c.now.Add(-2*claimDay)
 		res := c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{
-			c.subscription(ann, "sub-ann", &billing.DeclaredEnd{At: bookEnd, CanceledAt: &canceled, CancelType: billing.CancelTypeUser})}})
+			c.subscription(ann, "sub-ann", &billing.DeclaredEnd{At: bookEnd, CanceledAt: &canceled, EndReason: billing.EndReasonUser})}})
 		require.Equal(t, []string{"sub-ann"}, res.Imported, "%v", res.Reasons)
 		sub := onlySubscription(t, c.a.alpha, ann.customer).ID.UUID()
 		c.accessUntil(t, ann, bookEnd)
@@ -152,7 +152,7 @@ func TestBookAccess(t *testing.T) {
 		c.p.core.DeleteSchedule(bea.schedule)
 		bookEnd := c.now.Add(200 * claimDay).Truncate(time.Second)
 		res := c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{
-			c.subscription(bea, "sub-bea", &billing.DeclaredEnd{At: bookEnd, CancelType: billing.CancelTypeUser})}})
+			c.subscription(bea, "sub-bea", &billing.DeclaredEnd{At: bookEnd, EndReason: billing.EndReasonUser})}})
 		require.Equal(t, []string{"sub-bea"}, res.Imported, "%v", res.Reasons)
 		sub := onlySubscription(t, c.a.alpha, bea.customer).ID.UUID()
 
@@ -175,7 +175,7 @@ func TestBookAccess(t *testing.T) {
 		bookEnd, compEnd := c.now.Add(300*claimDay).Truncate(time.Second), c.now.Add(100*claimDay).Truncate(time.Second)
 		// Cal was also comped the product, manually, past his paid time.
 		res := c.post(t, billing.DeclaredBilling{Customers: []billing.DeclaredCustomer{{Customer: cal.customer}},
-			Subscriptions: []billing.DeclaredSubscription{c.subscription(cal, "sub-cal", &billing.DeclaredEnd{At: bookEnd, CancelType: billing.CancelTypeUser})},
+			Subscriptions: []billing.DeclaredSubscription{c.subscription(cal, "sub-cal", &billing.DeclaredEnd{At: bookEnd, EndReason: billing.EndReasonUser})},
 			AdminGrants:   []billing.DeclaredAdminGrant{{Customer: cal.customer, Product: onlySubscriptionProduct(t, c), SourceID: "comp-cal", StartsAt: c.now.Add(-claimDay), EndsAt: &compEnd}}})
 		require.ElementsMatch(t, []string{"comp-cal", "sub-cal"}, res.Imported, "%v", res.Reasons)
 		sub := onlySubscription(t, c.a.alpha, cal.customer).ID.UUID()
@@ -247,7 +247,7 @@ func TestBookAccess(t *testing.T) {
 		ref, customer := "0223344556600000601", billing.CustomerID(uuid.New())
 		bookEnd, expires := now.Add(300*ccbillDay), now.Add(5*ccbillDay)
 		row := billing.DeclaredSubscription{SourceID: ref, Customer: customer, Price: prices["option-19"], Rail: "ccbill", RailSubscriptionID: ref,
-			End: &billing.DeclaredEnd{At: bookEnd, CancelType: billing.CancelTypeUser}}
+			End: &billing.DeclaredEnd{At: bookEnd, EndReason: billing.EndReasonUser}}
 		importCCBillBook(t, w.alpha, now, row)
 		dataLink.AddSignup(ccbillmock.Signup{SubscriptionID: ref, Username: "member601", Email: "member601@critical.invalid", At: now.Add(-55 * ccbillDay),
 			Initial: "19.00", InitialDays: 30, Recurring: "19.00", RecurringDays: 30})

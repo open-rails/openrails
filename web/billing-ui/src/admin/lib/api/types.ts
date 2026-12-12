@@ -5,7 +5,8 @@
 import type { Subscription } from "#orck/wire"
 
 export type SubscriptionStatus = Subscription["status"]
-export type SubscriptionSubStatus = Subscription["sub_status"]
+export type SubscriptionDunningState = Subscription["dunning_state"]
+export type SubscriptionEndReason = Subscription["end_reason"]
 export type Rail = "nmi" | "ccbill" | "solana" | "stripe" | string
 
 // --- Shared Client DTOs (subscription and profile endpoints) ---

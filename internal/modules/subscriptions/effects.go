@@ -22,7 +22,7 @@ import (
 
 // EffectOptions is the caller's context for a transition's effects.
 type EffectOptions struct {
-	// RevokeReason labels ended access; empty derives it from the cancel type.
+	// RevokeReason labels ended access; empty derives it from the end reason.
 	RevokeReason models.AccessRevokeReason
 	// EndedReason is the subscription_ended notice's reason.
 	EndedReason SubscriptionEndReason
@@ -158,7 +158,7 @@ func revokeReason(sub *models.Subscription, opts EffectOptions) models.AccessRev
 	switch {
 	case opts.RevokeReason != "":
 		return opts.RevokeReason
-	case sub.CancelType != nil && *sub.CancelType == models.CancelTypeChargeback:
+	case sub.EndReason != nil && *sub.EndReason == models.EndReasonChargeback:
 		return models.AccessRevokeChargeback
 	default:
 		return models.AccessRevokeDunning

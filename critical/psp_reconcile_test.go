@@ -269,7 +269,7 @@ func TestPSPReconcile(t *testing.T) {
 		_, err = iw.alpha.Merchant().Import(t.Context(), billing.DeclaredBilling{AsOf: iw.clock.Now(), DefaultPSP: billing.PSPRef{Key: "stripe"},
 			Customers: []billing.DeclaredCustomer{{Customer: customers["dave"]}},
 			Subscriptions: []billing.DeclaredSubscription{{SourceID: "legacy-dave", Customer: customers["dave"], Price: price.ID, Rail: "stripe", RailSubscriptionID: subs["dave"],
-				End: &billing.DeclaredEnd{At: paid, CanceledAt: &disputed, CancelType: billing.CancelTypeChargeback}}}})
+				End: &billing.DeclaredEnd{At: paid, CanceledAt: &disputed, EndReason: billing.EndReasonChargeback}}}})
 		require.NoError(t, err)
 		since := start.Add(-24 * time.Hour)
 		iw.apply(t, iw.pull(t, billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "stripe"}, HistorySince: &since}).ID)
@@ -298,14 +298,14 @@ func TestPSPReconcile(t *testing.T) {
 		}
 		cancel := func(who string) facts {
 			var f facts
-			require.NoError(t, iw.pool.QueryRow(t.Context(), fmt.Sprintf(`SELECT cancel_type, canceled_at FROM %s WHERE merchant_id = $1 AND rail_subscription_id = $2`, iw.table("subscriptions")),
+			require.NoError(t, iw.pool.QueryRow(t.Context(), fmt.Sprintf(`SELECT end_reason, canceled_at FROM %s WHERE merchant_id = $1 AND rail_subscription_id = $2`, iw.table("subscriptions")),
 				iw.alpha.MerchantID().UUID(), subs[who]).Scan(&f.Kind, &f.At))
 			f.At = f.At.UTC()
 			return f
 		}
 		same(t, facts{"user", canceledAt}, cancel("alice"), "her own cancel, decided when Stripe says")
 		same(t, facts{"chargeback", disputedAt}, cancel("bob"), "a dispute's end is a chargeback, never the provider's")
-		require.Equal(t, "provider", cancel("carol").Kind, "Stripe has not ended Carol: her end is OpenRails' dunning's")
+		require.Equal(t, "provider_ended", cancel("carol").Kind, "Stripe has not ended Carol: her end is OpenRails' dunning's")
 		require.Equal(t, "chargeback", cancel("dave").Kind, "the book's chargeback stands")
 		require.False(t, iw.entitled(t, customers["bob"], "member:basic"), "a chargeback ends access at once")
 		writes := len(iw.stripe.Mutations(""))

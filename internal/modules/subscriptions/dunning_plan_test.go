@@ -36,7 +36,7 @@ func TestBuildDunningSummary_ThreeWaySplitAndAging(t *testing.T) {
 	farNextBill := now.Add(10 * 24 * time.Hour)
 	nearNextBill := now.Add(48 * time.Hour) // inside NMI's 72h cutoff
 
-	makeRow := func(policy, subStatus, action string, waitingMethod, resumedUnattempted bool, overdueAt time.Time, periodEnd *time.Time, cur *string, mrr int64) gen.ListRecoverableDunningRow {
+	makeRow := func(policy, dunningState, action string, waitingMethod, resumedUnattempted bool, overdueAt time.Time, periodEnd *time.Time, cur *string, mrr int64) gen.ListRecoverableDunningRow {
 		row := gen.ListRecoverableDunningRow{
 			ID:                 uuid.New(),
 			CollectionPolicy:   policy,
@@ -49,8 +49,8 @@ func TestBuildDunningSummary_ThreeWaySplitAndAging(t *testing.T) {
 			Currency:           cur,
 			MonthlyMrr:         i64Ptr(mrr),
 		}
-		if subStatus != "" {
-			row.SubStatus = strPtr(subStatus)
+		if dunningState != "" {
+			row.DunningState = strPtr(dunningState)
 		}
 		if action != "" {
 			row.LastDeclineAction = strPtr(action)
@@ -283,7 +283,7 @@ func TestResumedBacklogPlan_AgingAndWaitingOnNewCardConsistency(t *testing.T) {
 	require.NoError(t, err)
 
 	invNum := int64(0)
-	seedResumed := func(dueAt time.Time, subStatus, dunningWait, declineAction string) uuid.UUID {
+	seedResumed := func(dueAt time.Time, dunningState, dunningWait, declineAction string) uuid.UUID {
 		t.Helper()
 		invNum++
 		custID := uuid.New()
@@ -303,10 +303,10 @@ func TestResumedBacklogPlan_AgingAndWaitingOnNewCardConsistency(t *testing.T) {
 				return err
 			}
 			if _, err := tx.Exec(ctx, `INSERT INTO billing.subscriptions (
-				merchant_id, id, customer_id, psp_id, product_id, price_id, status, sub_status, rail, collection_policy, card_subscription,
+				merchant_id, id, customer_id, psp_id, product_id, price_id, status, dunning_state, rail, collection_policy, card_subscription,
 				current_period_starts_at, current_period_ends_at, started_at, created_at, updated_at
 			) VALUES ($1, $2, $3, $4, $5, $6, 'past_due', $7, 'nmi', 'nmi_schedule', true, $8, $9, $8, $10, $10)`,
-				mid.UUID(), subID, custID, pspID, prodID, priceID, subStatus, periodStart, dueAt, now); err != nil {
+				mid.UUID(), subID, custID, pspID, prodID, priceID, dunningState, periodStart, dueAt, now); err != nil {
 				return err
 			}
 			// Invoice created_at is `now` (simulating a recent import) while due_at / period_starts_at is the actual overdue date.
@@ -361,9 +361,9 @@ func TestResumedBacklogPlan_AgingAndWaitingOnNewCardConsistency(t *testing.T) {
 				return err
 			}
 			if _, err := tx.Exec(ctx, `INSERT INTO billing.subscriptions (
-				merchant_id, id, customer_id, psp_id, product_id, price_id, status, cancel_type, rail, collection_policy, card_subscription,
+				merchant_id, id, customer_id, psp_id, product_id, price_id, status, end_reason, rail, collection_policy, card_subscription,
 				started_at, ended_at, created_at, updated_at
-			) VALUES ($1, $2, $3, $4, $5, $6, 'ended', 'expired', 'nmi', 'nmi_schedule', true, $7, $8, $9, $9)`,
+			) VALUES ($1, $2, $3, $4, $5, $6, 'ended', 'dunning_exhausted', 'nmi', 'nmi_schedule', true, $7, $8, $9, $9)`,
 				mid.UUID(), subID, custID, pspID, prodID, priceID, startedAt, endedAt, now); err != nil {
 				return err
 			}

@@ -61,13 +61,13 @@ func WithinRefundWindow(chargedAt, now time.Time) bool {
 // ChargeAfterCancelAction builds a plain-English operator action summary for a
 // pull.charge.after_cancel incident, including amount, charge date, cancel
 // date, schedule status (when known), and recommended action.
-func ChargeAfterCancelAction(amount int64, currency string, chargedAt time.Time, canceledAt *time.Time, cancelType string, scheduleActive *bool) string {
+func ChargeAfterCancelAction(amount int64, currency string, chargedAt time.Time, canceledAt *time.Time, endReason string, scheduleActive *bool) string {
 	formatted := moneyutil.FormatAmount(amount, currency)
 	chargedDate := chargedAt.UTC().Format("Jan 2, 2006")
 	var b strings.Builder
 	fmt.Fprintf(&b, "Provider charged %s on %s after cancellation", formatted, chargedDate)
-	if cancelType != "" {
-		fmt.Fprintf(&b, " (%s)", cancelType)
+	if endReason != "" {
+		fmt.Fprintf(&b, " (%s)", endReason)
 	}
 	if canceledAt != nil {
 		fmt.Fprintf(&b, " on %s", canceledAt.UTC().Format("Jan 2, 2006"))

@@ -119,7 +119,7 @@ func newChargedHistory(t *testing.T, days int, at func(start time.Time) []time.T
 	w := &chargedTwice{claimWorld: c, m: claimed{customer: billing.CustomerID(uuid.New()), schedule: schedule, vault: vault, start: start}}
 	res := c.post(t, billing.DeclaredBilling{
 		PaymentMethods: []billing.DeclaredPaymentMethod{{SourceID: "customers_vaults:1", Customer: w.m.customer, Rail: "nmi", RailCustomerRef: vault}},
-		Subscriptions:  []billing.DeclaredSubscription{{SourceID: "subscriptions:1:" + schedule, Customer: w.m.customer, Price: price19, Rail: "nmi", RailSubscriptionID: schedule, End: &billing.DeclaredEnd{CancelType: billing.CancelTypeUser}}},
+		Subscriptions:  []billing.DeclaredSubscription{{SourceID: "subscriptions:1:" + schedule, Customer: w.m.customer, Price: price19, Rail: "nmi", RailSubscriptionID: schedule, End: &billing.DeclaredEnd{EndReason: billing.EndReasonUser}}},
 	})
 	require.Empty(t, res.Blocked, "%v", res.Reasons)
 	w.fleet = quietFleet(t, c.a.world)

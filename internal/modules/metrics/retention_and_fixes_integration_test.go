@@ -73,15 +73,15 @@ func TestCommittedNRRHeadlineRolling30dAndLayer2Parity(t *testing.T) {
 		}
 
 		insertSub := func(subID, itemID, custID, priceID uuid.UUID, status string, startedAt time.Time, endedAt *time.Time) {
-			var ct *string
+			var er *string
 			if status == "ended" {
 				s := "user"
-				ct = &s
+				er = &s
 			}
 			_, err := tx.Exec(ctx, `INSERT INTO billing.subscriptions (
-				merchant_id, id, customer_id, psp_id, product_id, price_id, status, cancel_type, rail, collection_policy, card_subscription, started_at, ended_at, created_at, updated_at
+				merchant_id, id, customer_id, psp_id, product_id, price_id, status, end_reason, rail, collection_policy, card_subscription, started_at, ended_at, created_at, updated_at
 			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'stripe', 'engine', true, $9, $10, $9, $9)`,
-				mid, subID, custID, env.pspID, env.prodA, priceID, status, ct, startedAt, endedAt)
+				mid, subID, custID, env.pspID, env.prodA, priceID, status, er, startedAt, endedAt)
 			require.NoError(t, err)
 			_, err = tx.Exec(ctx, `INSERT INTO billing.subscription_items (
 				merchant_id, id, subscription_id, customer_id, product_id, price_id, is_primary, quantity, created_at, updated_at
@@ -108,7 +108,7 @@ func TestCommittedNRRHeadlineRolling30dAndLayer2Parity(t *testing.T) {
 		insertCancel := func(subID, custID uuid.UUID, decidedAt, endsAt time.Time) {
 			_, err := tx.Exec(ctx, `INSERT INTO billing.mrr_log (
 				merchant_id, subscription_id, customer_id, kind, occurred_at, change_id,
-				action, cancel_type, decided_at, ends_at
+				action, end_reason, decided_at, ends_at
 			) VALUES ($1,$2,$3,'cancel',$4,$5,'decided','user',$4,$6)`,
 				mid, subID, custID, decidedAt, uuid.New(), endsAt)
 			require.NoError(t, err)
@@ -236,15 +236,15 @@ func TestCustomerCentricRetentionGRRLTVAndLayer3Parity(t *testing.T) {
 		require.NoError(t, err)
 
 		addSub := func(subID, itemID, custID uuid.UUID, status string, startedAt time.Time, endedAt *time.Time) {
-			var ct *string
+			var er *string
 			if status == "ended" {
 				s := "user"
-				ct = &s
+				er = &s
 			}
 			_, err := tx.Exec(ctx, `INSERT INTO billing.subscriptions (
-				merchant_id, id, customer_id, psp_id, product_id, price_id, status, cancel_type, rail, collection_policy, card_subscription, started_at, ended_at, created_at, updated_at
+				merchant_id, id, customer_id, psp_id, product_id, price_id, status, end_reason, rail, collection_policy, card_subscription, started_at, ended_at, created_at, updated_at
 			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'stripe','engine',true,$9,$10,$9,$9)`,
-				mid, subID, custID, env.pspID, env.prodA, env.priceA, status, ct, startedAt, endedAt)
+				mid, subID, custID, env.pspID, env.prodA, env.priceA, status, er, startedAt, endedAt)
 			require.NoError(t, err)
 			_, err = tx.Exec(ctx, `INSERT INTO billing.subscription_items (
 				merchant_id, id, subscription_id, customer_id, product_id, price_id, is_primary, quantity, created_at, updated_at
@@ -270,7 +270,7 @@ func TestCustomerCentricRetentionGRRLTVAndLayer3Parity(t *testing.T) {
 		insertCancel := func(subID, custID uuid.UUID, at time.Time) {
 			_, err := tx.Exec(ctx, `INSERT INTO billing.mrr_log (
 				merchant_id, subscription_id, customer_id, kind, occurred_at, change_id,
-				action, cancel_type, decided_at, ends_at
+				action, end_reason, decided_at, ends_at
 			) VALUES ($1,$2,$3,'cancel',$4,$5,'decided','user',$4,$4)`,
 				mid, subID, custID, at, uuid.New())
 			require.NoError(t, err)
@@ -394,7 +394,7 @@ func TestForecastExcludesPastDueRebillBoundsAndCancellationsItems(t *testing.T) 
 		// Unpaid / zero-MRR subscription with a cancel log row but NO level rows.
 		endedUnpaid := now.Add(-2 * 24 * time.Hour)
 		_, err = tx.Exec(ctx, `INSERT INTO billing.subscriptions (
-			merchant_id, id, customer_id, psp_id, product_id, price_id, status, cancel_type, rail, collection_policy, card_subscription,
+			merchant_id, id, customer_id, psp_id, product_id, price_id, status, end_reason, rail, collection_policy, card_subscription,
 			started_at, ended_at, canceled_at, created_at, updated_at
 		) VALUES ($1,$2,$3,$4,$5,$6,'ended','user','stripe','engine',true,$7,$8,$8,$7,$7)`,
 			mid, subUnpaid, custB, env.pspID, env.prodA, env.priceA, now.Add(-10*24*time.Hour), endedUnpaid)
@@ -413,7 +413,7 @@ func TestForecastExcludesPastDueRebillBoundsAndCancellationsItems(t *testing.T) 
 
 		cancelDecided := now.Add(-2 * 24 * time.Hour)
 		_, err = tx.Exec(ctx, `INSERT INTO billing.mrr_log (
-			merchant_id, subscription_id, customer_id, kind, occurred_at, change_id, action, cancel_type, decided_at, ends_at
+			merchant_id, subscription_id, customer_id, kind, occurred_at, change_id, action, end_reason, decided_at, ends_at
 		) VALUES
 			($1,$2,$3,'cancel',$6,$7,'decided','user',$6,$8),
 			($1,$4,$5,'cancel',$6,$9,'decided','user',$6,$6)`,
@@ -537,7 +537,7 @@ func TestMembersReturningStateAccountUpdaterAndNoImportCliff(t *testing.T) {
 		jun10 := time.Date(2026, 6, 10, 0, 0, 0, 0, time.UTC)
 		jul10 := time.Date(2026, 7, 10, 0, 0, 0, 0, time.UTC)
 		_, err = tx.Exec(ctx, `INSERT INTO billing.subscriptions (
-			merchant_id, id, customer_id, psp_id, product_id, price_id, status, cancel_type, rail, collection_policy, card_subscription,
+			merchant_id, id, customer_id, psp_id, product_id, price_id, status, end_reason, rail, collection_policy, card_subscription,
 			started_at, ended_at, current_period_starts_at, current_period_ends_at, provider_read_at, created_at, updated_at
 		) VALUES
 			($1, $2, $3, $4, $5, $6, 'ended', 'user', 'stripe', 'engine', true, $7, $8, $7, $8, $9, $7, $8),
@@ -715,7 +715,7 @@ func TestMembersNewVsReturningMidnightAnchoredProductAccess(t *testing.T) {
 
 		// 2. Genuine returning customer: prior ended subscription in Oct..Nov, new active NMI sub on Dec 5.
 		_, err = tx.Exec(ctx, `INSERT INTO billing.subscriptions (
-			merchant_id, id, customer_id, psp_id, product_id, price_id, status, cancel_type, rail, collection_policy, card_subscription,
+			merchant_id, id, customer_id, psp_id, product_id, price_id, status, end_reason, rail, collection_policy, card_subscription,
 			started_at, ended_at, current_period_starts_at, current_period_ends_at, provider_read_at, created_at, updated_at
 		) VALUES
 			($1,$2,$3,$4,$5,$6,'ended','user','nmi','nmi_schedule',true,$7,$8,$7,$8,$9,$7,$8),

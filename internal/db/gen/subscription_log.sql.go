@@ -115,7 +115,7 @@ func (q *Queries) InsertRenewalMissed(ctx context.Context, arg InsertRenewalMiss
 const insertSubscriptionChange = `-- name: InsertSubscriptionChange :exec
 INSERT INTO billing.subscription_changes
     (merchant_id, subscription_id, kind, occurred_at, decision, from_status, to_status,
-     from_sub_status, to_sub_status, cancel_type,
+     from_dunning_state, to_dunning_state, end_reason,
      from_current_period_ends_at, to_current_period_ends_at, from_payment_method_id, to_payment_method_id,
      from_grace_ends_at, to_grace_ends_at, origin, actor, executor, operation_id,
      from_price_id, to_price_id, price_migration_id, reason)
@@ -138,9 +138,9 @@ type InsertSubscriptionChangeParams struct {
 	Decision                *string
 	FromStatus              *string
 	ToStatus                *string
-	FromSubStatus           *string
-	ToSubStatus             *string
-	CancelType              *string
+	FromDunningState        *string
+	ToDunningState          *string
+	EndReason               *string
 	FromCurrentPeriodEndsAt *time.Time
 	ToCurrentPeriodEndsAt   *time.Time
 	FromPaymentMethodID     *uuid.UUID
@@ -166,9 +166,9 @@ func (q *Queries) InsertSubscriptionChange(ctx context.Context, arg InsertSubscr
 		arg.Decision,
 		arg.FromStatus,
 		arg.ToStatus,
-		arg.FromSubStatus,
-		arg.ToSubStatus,
-		arg.CancelType,
+		arg.FromDunningState,
+		arg.ToDunningState,
+		arg.EndReason,
 		arg.FromCurrentPeriodEndsAt,
 		arg.ToCurrentPeriodEndsAt,
 		arg.FromPaymentMethodID,
@@ -188,7 +188,7 @@ func (q *Queries) InsertSubscriptionChange(ctx context.Context, arg InsertSubscr
 }
 
 const latestStatusChange = `-- name: LatestStatusChange :one
-SELECT decision, cancel_type, reason FROM billing.subscription_changes
+SELECT decision, end_reason, reason FROM billing.subscription_changes
 WHERE merchant_id = $1::uuid AND subscription_id = $2::uuid AND kind = 'status'
 ORDER BY occurred_at DESC, id DESC
 LIMIT 1
@@ -200,17 +200,17 @@ type LatestStatusChangeParams struct {
 }
 
 type LatestStatusChangeRow struct {
-	Decision   *string
-	CancelType *string
-	Reason     *string
+	Decision  *string
+	EndReason *string
+	Reason    *string
 }
 
-// The subscription's latest status change: its decision, and the cancel kind
-// and reason a held provider notice stated on it.
+// The subscription's latest status change: its decision, and the end reason
+// and detail a held provider notice stated on it.
 func (q *Queries) LatestStatusChange(ctx context.Context, arg LatestStatusChangeParams) (LatestStatusChangeRow, error) {
 	row := q.db.QueryRow(ctx, latestStatusChange, arg.MerchantID, arg.SubscriptionID)
 	var i LatestStatusChangeRow
-	err := row.Scan(&i.Decision, &i.CancelType, &i.Reason)
+	err := row.Scan(&i.Decision, &i.EndReason, &i.Reason)
 	return i, err
 }
 
@@ -249,7 +249,7 @@ func (q *Queries) ListPendingImportEnds(ctx context.Context, arg ListPendingImpo
 
 const lockSubscriptionsForChange = `-- name: LockSubscriptionsForChange :many
 
-SELECT id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end, sub_status FROM billing.subscriptions
+SELECT id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end, dunning_state, end_reason FROM billing.subscriptions
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
 ORDER BY id
 FOR NO KEY UPDATE
@@ -288,7 +288,6 @@ func (q *Queries) LockSubscriptionsForChange(ctx context.Context, arg LockSubscr
 			&i.StartedAt,
 			&i.EndedAt,
 			&i.CanceledAt,
-			&i.CancelType,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.TierGroup,
@@ -321,7 +320,8 @@ func (q *Queries) LockSubscriptionsForChange(ctx context.Context, arg LockSubscr
 			&i.TierChangeReceipt,
 			&i.CalendarAnchorAt,
 			&i.CancelAtPeriodEnd,
-			&i.SubStatus,
+			&i.DunningState,
+			&i.EndReason,
 		); err != nil {
 			return nil, err
 		}

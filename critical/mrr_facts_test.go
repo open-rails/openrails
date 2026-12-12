@@ -240,19 +240,19 @@ func restatedHistoryIsTheLiveOne(t *testing.T) {
 	specs := []spec{{price: membership, start: started, periodEnd: ends, canceled: true}, {price: addOn, start: addedOn, periodEnd: addedOn.AddDate(0, 1, 0)}}
 	insert := func(tx pgx.Tx, customer uuid.UUID, ref string, sp spec, known bool, at time.Time) uuid.UUID {
 		product, price := priceRow(sp.price)
-		status, subStatus, cancelType, canceledAt, endedAt := "active", (*string)(nil), (*string)(nil), (*time.Time)(nil), (*time.Time)(nil)
+		status, endReason, canceledAt, endedAt := "active", (*string)(nil), (*time.Time)(nil), (*time.Time)(nil)
 		if sp.canceled && !known {
-			status, subStatus, cancelType, canceledAt, endedAt = "ended", ptr("user_cancel"), ptr("user"), &decided, &sp.periodEnd
+			status, endReason, canceledAt, endedAt = "ended", ptr("user"), &decided, &sp.periodEnd
 		}
 		startedAt := &sp.start
 		if !known {
 			startedAt = nil
 		}
 		var id uuid.UUID
-		require.NoError(t, tx.QueryRow(t.Context(), "INSERT INTO billing.subscriptions (merchant_id, customer_id, product_id, price_id, status, sub_status, rail, collection_policy, card_subscription, rail_subscription_id, psp_id,"+
-			" started_at, current_period_starts_at, current_period_ends_at, canceled_at, ended_at, cancel_type, created_at, updated_at)"+
-			" VALUES ($1, $2, $3, $4, $5, $6, 'stripe', 'provider', false, $7, $8, $9, $10, $11, $12, $13, $14, $15, $15) RETURNING id",
-			mid, customer, product, price, status, subStatus, ref, psp, startedAt, sp.start, sp.periodEnd, canceledAt, endedAt, cancelType, at).Scan(&id))
+		require.NoError(t, tx.QueryRow(t.Context(), "INSERT INTO billing.subscriptions (merchant_id, customer_id, product_id, price_id, status, rail, collection_policy, card_subscription, rail_subscription_id, psp_id,"+
+			" started_at, current_period_starts_at, current_period_ends_at, canceled_at, ended_at, end_reason, created_at, updated_at)"+
+			" VALUES ($1, $2, $3, $4, $5, 'stripe', 'provider', false, $6, $7, $8, $9, $10, $11, $12, $13, $14, $14) RETURNING id",
+			mid, customer, product, price, status, ref, psp, startedAt, sp.start, sp.periodEnd, canceledAt, endedAt, endReason, at).Scan(&id))
 		return id
 	}
 	// tracked runs one write of the subscriptions in a transaction, as their
@@ -303,7 +303,7 @@ func restatedHistoryIsTheLiveOne(t *testing.T) {
 		return []uuid.UUID{insert(tx, live, "s57-live-addon", specs[1], true, addedOn)}
 	}, nil)
 	tracked(func(tx pgx.Tx) []uuid.UUID {
-		_, err := tx.Exec(t.Context(), "UPDATE billing.subscriptions SET status = 'ended', sub_status = 'user_cancel', cancel_type = 'user', canceled_at = $3, ended_at = $4,"+
+		_, err := tx.Exec(t.Context(), "UPDATE billing.subscriptions SET status = 'ended', dunning_state = NULL, end_reason = 'user', canceled_at = $3, ended_at = $4,"+
 			" row_version = row_version + 1, updated_at = $3 WHERE merchant_id = $1 AND id = $2", mid, member, decided, ends)
 		require.NoError(t, err)
 		return []uuid.UUID{member}
@@ -353,13 +353,13 @@ func cancelResumeCancelKeepsBoth(t *testing.T) {
 	require.Len(t, decisions, 3, "%+v", decisions)
 	first, resumed, second := decisions[0], decisions[1], decisions[2]
 	require.Equal(t, "decided", first.Action)
-	require.Equal(t, "user", first.CancelType)
+	require.Equal(t, "user", first.EndReason)
 	require.Empty(t, first.Reason, "a customer's own words are not a staff reason")
 	require.Equal(t, "user", first.Origin)
 	require.NotEmpty(t, first.Actor)
 	require.Equal(t, "reversed", resumed.Action)
 	require.Equal(t, "decided", second.Action)
-	require.Equal(t, "merchant", second.CancelType)
+	require.Equal(t, "merchant", second.EndReason)
 	require.Equal(t, reason, second.Reason)
 	require.NotEqual(t, first.Actor, second.Actor)
 	counts := split(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"cancellations"}, By: []string{"reversed"},
@@ -617,7 +617,7 @@ func lateStampedWritesLandInOrder(t *testing.T) {
 	write(base.Add(1*time.Hour), "quantity = 3")
 	write(base.Add(4*time.Hour), "quantity = 1")
 	decided, ends, amended := base.Add(6*time.Hour), base.Add(20*24*time.Hour), base.Add(15*24*time.Hour)
-	write(decided, "status = 'ended', sub_status = 'user_cancel', cancel_type = 'user', canceled_at = $4, ended_at = $5", decided, ends)
+	write(decided, "status = 'ended', dunning_state = NULL, end_reason = 'user', canceled_at = $4, ended_at = $5", decided, ends)
 	write(base.Add(5*time.Hour), "ended_at = $4", amended)
 	w.clock.Advance(7 * time.Hour)
 

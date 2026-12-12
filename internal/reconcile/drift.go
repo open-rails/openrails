@@ -129,8 +129,8 @@ func (p ProviderScheduleSnapshot) EvidenceMap() map[string]any {
 type LocalSubscriptionSnapshot struct {
 	SubscriptionID billing.SubscriptionID
 	Status         string
-	SubStatus      string
-	CancelType     string
+	DunningState   string
+	EndReason      string
 	EndedAt        *time.Time
 	Amount         *int64
 	Currency       string
@@ -146,11 +146,11 @@ func (l LocalSubscriptionSnapshot) EvidenceMap() map[string]any {
 		"subscription_id": l.SubscriptionID.String(),
 		"status":          l.Status,
 	}
-	if l.SubStatus != "" {
-		ev["sub_status"] = l.SubStatus
+	if l.DunningState != "" {
+		ev["dunning_state"] = l.DunningState
 	}
-	if l.CancelType != "" {
-		ev["cancel_type"] = l.CancelType
+	if l.EndReason != "" {
+		ev["end_reason"] = l.EndReason
 	}
 	if l.EndedAt != nil {
 		ev["ended_at"] = l.EndedAt.UTC().Format(time.RFC3339)
@@ -362,14 +362,14 @@ type ProviderEndedDrift struct {
 	CollectionPolicy    string
 	RailSubscriptionID  string
 	LocalStatus         string
-	SubStatus           string
+	DunningState        string
 	CancelAtPeriodEnd   bool
 	CurrentPeriodEndsAt *time.Time
 	HasActiveAccess     bool
 	ProviderStatus      ProviderScheduleStatus
 	ProviderRawStatus   string
 	ProviderCanceledAt  *time.Time
-	ProviderCancelKind  string
+	ProviderEndReason   string
 	ProviderNextBillAt  *time.Time
 	ProviderObservedAt  time.Time
 	ObservationSource   string
@@ -429,14 +429,14 @@ func DiffProviderEnded(
 			CollectionPolicy:    r.CollectionPolicy,
 			RailSubscriptionID:  models.DerefStr(r.RailSubscriptionID),
 			LocalStatus:         r.LocalStatus,
-			SubStatus:           models.DerefStr(r.SubStatus),
+			DunningState:        models.DerefStr(r.DunningState),
 			CancelAtPeriodEnd:   r.CancelAtPeriodEnd,
 			CurrentPeriodEndsAt: r.CurrentPeriodEndsAt,
 			HasActiveAccess:     r.HasActiveAccess,
 			ProviderStatus:      status,
 			ProviderRawStatus:   models.DerefStr(r.ProviderRawStatus),
 			ProviderCanceledAt:  r.ProviderCanceledAt,
-			ProviderCancelKind:  models.DerefStr(r.ProviderCancelKind),
+			ProviderEndReason:   models.DerefStr(r.ProviderEndReason),
 			ProviderNextBillAt:  r.ProviderNextBillingAt,
 			ProviderObservedAt:  r.ProviderObservedAt.UTC(),
 			ObservationSource:   r.ObservationSource,
@@ -500,7 +500,7 @@ func ConvergeProviderEnded(
 			DecidedStatus:      string(sub.Status),
 			DecidedPeriodEnd:   sub.CurrentPeriodEndsAt,
 			Reason:             "provider_schedule_canceled",
-			ProviderKind:       lifecycle.CancelKind(d.ProviderCancelKind),
+			ProviderReason:     lifecycle.EndReason(d.ProviderEndReason),
 			ProviderCanceledAt: d.ProviderCanceledAt,
 		}
 		if stoppedRebillingOnly(Provider(d.Rail), &RemoteSubscription{Status: SubscriptionStatusCanceled, RawStatus: d.ProviderRawStatus}) {
@@ -1016,22 +1016,18 @@ func DiffActiveSubMissingAccess(
 	return out, nil
 }
 
-// IsNonTerminalCanceled reports whether sub is locally canceled with a
-// non-terminal cancel_type ('unknown', 'expired', 'failed_payment', or NULL)
-// that can be refuted by confirmed subsequent provider charges or a live
-// provider schedule mirror.
+// IsNonTerminalCanceled reports whether sub is locally ended with a
+// non-terminal end_reason (payment lapse, 'unknown', or NULL) that can be
+// refuted by confirmed subsequent provider charges or a live provider schedule
+// mirror.
 func IsNonTerminalCanceled(sub *models.Subscription) bool {
 	if sub == nil || sub.Status != models.StatusEnded {
 		return false
 	}
-	if sub.CancelType == nil {
+	if sub.EndReason == nil {
 		return true
 	}
-	switch *sub.CancelType {
-	case models.CancelTypeUnknown, models.CancelTypeExpired, models.CancelType("failed_payment"):
-		return true
-	}
-	return false
+	return sub.EndReason.IsPaymentLapse() || *sub.EndReason == models.EndReasonUnknown
 }
 
 // CanceledEndBoundary returns the instant after which a confirmed provider

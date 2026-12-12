@@ -103,7 +103,7 @@ func churnByPSP(t *testing.T) {
 		}
 		m := nmiStint(c, customer, plan, amount, 30, from, to, to)
 		book.Subscriptions = append(book.Subscriptions, billing.DeclaredSubscription{SourceID: fmt.Sprintf("stint-%d", n), Customer: customer, Price: price, Rail: "nmi",
-			RailSubscriptionID: m.schedule, PSP: billing.PSPRef{Key: psp}, End: &billing.DeclaredEnd{At: to, CancelType: billing.CancelTypeUser}})
+			RailSubscriptionID: m.schedule, PSP: billing.PSPRef{Key: psp}, End: &billing.DeclaredEnd{At: to, EndReason: billing.EndReasonUser}})
 	}
 	stint(xavier, "nmi", gold, before, moved)
 	stint(yara, "nmi", gold, before, moved)

@@ -634,7 +634,7 @@ func (s *StripeConvergeService) applyFetchedMirrorFacts(ctx context.Context, rai
 				return err
 			}
 		case remoteAlive && !rec.CancelAtPeriodEnd && (sub.Status == models.StatusEnded || sub.CancelAtPeriodEnd) && !canceling &&
-			sub.CancelType != nil && *sub.CancelType == models.CancelTypeUser:
+			sub.EndReason != nil && *sub.EndReason == models.EndReasonUser:
 			if err := s.mirrorPortalResume(ctx, txdb, sub, now); err != nil {
 				return err
 			}
@@ -705,7 +705,7 @@ func (s *StripeConvergeService) mirrorPortalCancel(ctx context.Context, txdb *db
 	}
 	return s.SubscriptionLifecycleService.ApplyLocalCancellation(ctx, txdb, sub, subscriptions.LocalCancellation{
 		EndedAt:       end,
-		CancelType:    models.CancelTypeUser,
+		EndReason:     models.EndReasonUser,
 		RevokeReason:  models.AccessRevokeAdmin,
 		RevokeAsOf:    now,
 		RevokeSources: []models.AccessSourceType{models.AccessSourceGrace},

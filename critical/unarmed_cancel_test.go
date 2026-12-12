@@ -30,7 +30,7 @@ func TestUnarmedCancels(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &canceled))
 		require.Equal(t, billing.SubscriptionActive, canceled.Status)
 		require.True(t, canceled.CancelAtPeriodEnd)
-		require.Equal(t, billing.CancelTypeUser, *canceled.CancelType)
+		require.Equal(t, billing.EndReasonUser, *canceled.EndReason)
 		return canceled
 	}
 	accessAt := func(t *testing.T, a *authorityWorld, customer billing.CustomerID, entitlement string, at time.Time) bool {

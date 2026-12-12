@@ -66,7 +66,7 @@ func rejectDeclaredPANs(book DeclaredBilling) error {
 			return err
 		}
 		if sub.End != nil {
-			if err := scan(where+".end", string(sub.End.CancelType)); err != nil {
+			if err := scan(where+".end", string(sub.End.EndReason)); err != nil {
 				return err
 			}
 		}

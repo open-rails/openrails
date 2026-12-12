@@ -64,7 +64,7 @@ WITH target AS (
     SELECT s.merchant_id, s.id,
         CASE
             WHEN s.status = 'ended'
-             AND s.sub_status IN ('provider_ended', 'unpaid_cutoff')
+             AND s.end_reason IN ('provider_ended', 'unpaid_cutoff')
              AND (s.canceled_at IS NULL OR s.canceled_at = s.ended_at)
             THEN GREATEST(sqlc.arg(ended_at)::timestamptz, COALESCE(s.started_at, sqlc.arg(ended_at)::timestamptz))
             ELSE GREATEST(sqlc.arg(ended_at)::timestamptz, COALESCE(s.canceled_at, sqlc.arg(ended_at)::timestamptz))
@@ -82,19 +82,10 @@ SET status = CASE
         THEN 'ended'
         ELSE s.status
     END,
-    sub_status = CASE
+    dunning_state = CASE
         WHEN s.status = 'active' AND s.cancel_at_period_end AND t.new_end <= sqlc.arg(now)::timestamptz
-        THEN CASE s.cancel_type
-            WHEN 'user' THEN 'user_cancel'
-            WHEN 'merchant' THEN 'merchant_cancel'
-            WHEN 'expired' THEN 'dunning_exhausted'
-            WHEN 'chargeback' THEN 'chargeback'
-            WHEN 'upgrade' THEN 'upgrade'
-            WHEN 'provider' THEN 'provider_ended'
-            WHEN 'abandoned' THEN 'unpaid_cutoff'
-            ELSE 'legacy_unknown'
-        END
-        ELSE s.sub_status
+        THEN NULL
+        ELSE s.dunning_state
     END,
     cancel_at_period_end = CASE
         WHEN s.status = 'active' AND s.cancel_at_period_end AND t.new_end <= sqlc.arg(now)::timestamptz
@@ -119,7 +110,7 @@ SET status = CASE
     END,
     canceled_at = CASE
         WHEN s.status = 'ended'
-         AND s.sub_status IN ('provider_ended', 'unpaid_cutoff')
+         AND s.end_reason IN ('provider_ended', 'unpaid_cutoff')
          AND s.canceled_at IS NOT NULL
          AND s.canceled_at = s.ended_at
         THEN LEAST(s.canceled_at, t.new_end)

@@ -152,8 +152,8 @@ func TestStepHistoryBackdatesDiscoveryEndedSubscriptionsAndAmendsMRR(t *testing.
 			return err
 		}
 		_, err := tx.Exec(ctx,
-			`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription, rail_subscription_id, status, sub_status, cancel_type, started_at, canceled_at, ended_at, provider_read_at)
-			 VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', false, 'sched-user-c', 'ended', 'user_cancel', 'user', $7, $8, $9, $10)`,
+			`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription, rail_subscription_id, status, end_reason, started_at, canceled_at, ended_at, provider_read_at)
+			 VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', false, 'sched-user-c', 'ended', 'user', $7, $8, $9, $10)`,
 			mid.UUID(), subCID, custC, prodID, priceID, pspID, subCStart, subCCanceledAt, subCBookEnd, now)
 		return err
 	}))
@@ -177,8 +177,8 @@ func TestStepHistoryBackdatesDiscoveryEndedSubscriptionsAndAmendsMRR(t *testing.
 			return err
 		}
 		_, err := tx.Exec(ctx,
-			`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription, rail_subscription_id, status, sub_status, cancel_type, started_at, canceled_at, ended_at, provider_read_at, updated_at)
-			 VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', false, 'sched-cutoff-d', 'ended', 'unpaid_cutoff', 'expired', $7, $8, $8, $8, $8)`,
+			`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription, rail_subscription_id, status, end_reason, started_at, canceled_at, ended_at, provider_read_at, updated_at)
+			 VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', false, 'sched-cutoff-d', 'ended', 'unpaid_cutoff', $7, $8, $8, $8, $8)`,
 			mid.UUID(), subDID, custD, prodID, priceID, pspID, subDStart, now)
 		return err
 	}))

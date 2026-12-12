@@ -30,8 +30,11 @@ func (s *Service) ListSubscriptions(ctx context.Context, p billing.SubscriptionL
 	if p.Status != "" && !slices.Contains(billing.SubscriptionStatuses(), p.Status) {
 		return out, apperr.Invalidf("status is one of active, past_due or ended").WithParam("status")
 	}
-	if p.SubStatus != "" && !slices.Contains(billing.SubscriptionSubStatuses(), p.SubStatus) {
-		return out, apperr.Invalidf("sub_status is invalid").WithParam("sub_status")
+	if p.DunningState != "" && !slices.Contains(billing.DunningStates(), p.DunningState) {
+		return out, apperr.Invalidf("dunning_state is invalid").WithParam("dunning_state")
+	}
+	if p.EndReason != "" && !slices.Contains(billing.EndReasons(), p.EndReason) {
+		return out, apperr.Invalidf("end_reason is invalid").WithParam("end_reason")
 	}
 	if p.RiskReason != "" && !slices.Contains(billing.MRRRiskReasons(), p.RiskReason) {
 		return out, apperr.Invalidf("risk_reason is one of past_due, needs_payment_method, unverified, card_expiring or delinquent").WithParam("risk_reason")
@@ -46,7 +49,7 @@ func (s *Service) ListSubscriptions(ctx context.Context, p billing.SubscriptionL
 	}
 	defer release()
 	filters := subscriptions.GetSubscriptionsFilters{
-		CustomerID: p.CustomerID, Status: string(p.Status), SubStatus: string(p.SubStatus), CancelAtPeriodEnd: p.CancelAtPeriodEnd, PriceID: p.PriceID, Rail: string(p.Rail),
+		CustomerID: p.CustomerID, Status: string(p.Status), DunningState: string(p.DunningState), EndReason: string(p.EndReason), CancelAtPeriodEnd: p.CancelAtPeriodEnd, PriceID: p.PriceID, Rail: string(p.Rail),
 		CreatedAfter: timeutil.Instant(p.CreatedAfter), CreatedBefore: timeutil.Instant(p.CreatedBefore), CanceledAfter: timeutil.Instant(p.CanceledAfter),
 		CanceledBefore: timeutil.Instant(p.CanceledBefore), ExpiresBefore: timeutil.Instant(p.ExpiresBefore),
 		ScheduledChangeBefore: timeutil.Instant(p.ScheduledChangeBefore), AtRisk: p.AtRisk, RiskReason: p.RiskReason,

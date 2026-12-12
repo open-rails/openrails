@@ -288,14 +288,14 @@ func TestWrongAccountIncidentActionsEndAndSoftDelete(t *testing.T) {
 
 	require.NoError(t, database.RunInMerchantConn(mctx, func(ctx context.Context) error {
 		var status string
-		var subStatus *string
+		var endReason *string
 		var readAt *time.Time
 		require.NoError(t, database.Pool().QueryRow(ctx,
-			`SELECT status, sub_status, provider_read_at FROM `+schema+`.subscriptions WHERE merchant_id = $1 AND id = $2`,
-			mid.UUID(), subEnd).Scan(&status, &subStatus, &readAt))
+			`SELECT status, end_reason, provider_read_at FROM `+schema+`.subscriptions WHERE merchant_id = $1 AND id = $2`,
+			mid.UUID(), subEnd).Scan(&status, &endReason, &readAt))
 		require.Equal(t, string(models.StatusEnded), status)
-		require.NotNil(t, subStatus)
-		require.Equal(t, string(models.SubStatusProviderEnded), *subStatus)
+		require.NotNil(t, endReason)
+		require.Equal(t, string(models.EndReasonProviderEnded), *endReason)
 		require.NotNil(t, readAt)
 
 		var activeAccess int

@@ -1273,12 +1273,12 @@ type BillingMrrCancelEpisode struct {
 	ID             uuid.UUID
 	SubscriptionID uuid.UUID
 	CustomerID     uuid.UUID
-	CancelType     string
 	DecidedAt      time.Time
 	EndsAt         time.Time
 	StatedAt       time.Time
 	ReversedAt     *time.Time
 	HasItems       bool
+	EndReason      string
 }
 
 // Cumulative MRR and subscriber snapshots at 00:00 UTC of day_utc (sum of mrr_rollup_hourly strictly before day_utc 00:00 UTC).
@@ -1339,9 +1339,8 @@ type BillingMrrLog struct {
 	// History a read of its provider wrote: its next restate replaces it.
 	Imported *bool
 	// Entering from none, the customer had paid for an earlier subscription: a first MRR then is a reactivation. Kept because the payments that show it are pruned.
-	Returned   *bool
-	Action     *string
-	CancelType *string
+	Returned *bool
+	Action   *string
 	// When the cancel was decided: as its source dates it, else the earliest evidence (its end, or when it was recorded).
 	DecidedAt *time.Time
 	// When the canceled subscription's MRR ends; NULL when no source dated it, which ends it at decided_at. An upgrade ends it at decided_at. Nothing is written then.
@@ -1354,6 +1353,7 @@ type BillingMrrLog struct {
 	RiskReason *string
 	// The subscription item whose MRR level changed (NOT NULL when kind = level; NULL for subscription-scoped cancel and risk facts).
 	SubscriptionItemID *uuid.UUID
+	EndReason          *string
 }
 
 // Persisted customer-level MRR movements projected deterministically from billing.mrr_log.
@@ -1856,7 +1856,6 @@ type BillingProviderSchedule struct {
 	LastBilledAt   *time.Time
 	StartedAt      *time.Time
 	CanceledAt     *time.Time
-	CancelKind     *string
 	// Sanitized provider schedule record (PANs, secrets, and personal contact fields stripped) for forensics.
 	RawPayload []byte
 	// Engine-clock instant of the latest provider observation recorded on this row.
@@ -1867,6 +1866,7 @@ type BillingProviderSchedule struct {
 	LastRosterSeenAt *time.Time
 	CreatedAt        time.Time
 	UpdatedAt        time.Time
+	EndReason        *string
 }
 
 // A merchant's accounts at payment providers (PSPs), one per account on a rail (NMI, Stripe, CCBill, Solana); payments and subscriptions name theirs, and an NMI or Stripe PSP's own card vault is a custodian bound to it. Settings and credentials stay in the merchant's configuration.
@@ -2154,8 +2154,6 @@ type BillingSubscription struct {
 	EndedAt *time.Time
 	// When the cancel was decided; NULL on a canceled subscription whose source did not record when (an import). ended_at is when its access ends or ended.
 	CanceledAt *time.Time
-	// Why a canceled subscription ended: user or merchant (a decided cancel), chargeback, expired (a failed payment: dunning spent, a non-recoverable decline, or a lapse), provider (its provider ended it, saying no more), abandoned (its first payment never completed), upgrade, or unknown (its source recorded the end, not why; a provider read refines it).
-	CancelType *string
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
 	// Its product's tier group, written with it by every write that moves its product, status or deletion (and by a product's regrouping). Backs subscriptions_customer_id_tier_group_key: one live engine-owned subscription per (customer, tier group). Regrouping is refused while the product has a live plan change.
@@ -2205,8 +2203,10 @@ type BillingSubscription struct {
 	CalendarAnchorAt *time.Time
 	// When true, a period-end cancellation is scheduled: the subscription stays active through current_period_ends_at, will not renew, and transitions to canceled with ended_at = current_period_ends_at once the period ends.
 	CancelAtPeriodEnd bool
-	// Granular detail within status: NULL on active; retrying, awaiting_method, resumed_backlog or issuer_deferred on past_due; user_cancel, merchant_cancel, dunning_exhausted, unpaid_cutoff, provider_ended, chargeback, refund, upgrade or legacy_unknown on ended.
-	SubStatus *string
+	// Recovery phase while status = past_due: retrying, awaiting_method, resumed_backlog or issuer_deferred; NULL otherwise.
+	DunningState *string
+	// Why an ended or cancel_at_period_end subscription ends: user, merchant, dunning_exhausted, unpaid_cutoff, provider_ended, chargeback, refund, upgrade, abandoned or unknown; NULL otherwise.
+	EndReason *string
 }
 
 // Append-only subscription change log, written by internal/subscriptionlog in the writer's transaction: status and paid-period transitions (kind status; from_status NULL = row creation), a change of the card it renews on (kind card_selection: its own card; default_card: the customer's default it follows), price changes (kind price; price_migration_id the migration that moved it), and a provider read's shortening of access a book supplied (kind access: from_grace_ends_at the book's end, NULL when open-ended; to_grace_ends_at the read's), an NMI renewal decided missed (kind renewal_missed: from_current_period_ends_at its due, decision why; once per due), a price migration's move that cannot be made (kind price_migration_blocked: price_migration_id the migration, from_price_id the price it stays on, decision why; once per migration), new provider terms (kind terms, written with them by observed.AcceptTerms: the from_ columns are the terms they replaced, in force until to_due_at, the first due of the new ones), and a pending change set or cleared (kind pending_change, written with it: decision scheduled, canceled or applied; a set one's from_price_id, to_price_id, to_quantity and to_due_at are the subscription's pending_ columns, reason a staff member's). Before/after values are snapshots, not charging instructions. Retention: permanent, never pruned.
@@ -2215,13 +2215,11 @@ type BillingSubscriptionChange struct {
 	ID             uuid.UUID
 	SubscriptionID uuid.UUID
 	// When the change was made: a subscription write's by its writer's clock (the subscription's updated_at), an import's at the instant it records; a default-card change when recorded.
-	OccurredAt time.Time
-	Kind       string
-	Decision   *string
-	FromStatus *string
-	ToStatus   *string
-	// The subscription's cancel_type at transition time (meaningful for to_status=canceled); on a move to unverified by a held provider cancel notice (decision notice_disputed), the kind that notice stated, with its reason in reason, kept for the end the provider's read confirms.
-	CancelType              *string
+	OccurredAt              time.Time
+	Kind                    string
+	Decision                *string
+	FromStatus              *string
+	ToStatus                *string
 	FromCurrentPeriodEndsAt *time.Time
 	ToCurrentPeriodEndsAt   *time.Time
 	FromPaymentMethodID     *uuid.UUID
@@ -2247,8 +2245,10 @@ type BillingSubscriptionChange struct {
 	Reason                  *string
 	// The subscription item affected by an item or pending change; NULL on subscription-wide changes.
 	SubscriptionItemID *uuid.UUID
-	FromSubStatus      *string
-	ToSubStatus        *string
+	FromDunningState   *string
+	ToDunningState     *string
+	// The subscription's end_reason at transition time; on a held provider cancel notice (decision notice_disputed), the reason that notice stated, with its detail in reason, kept for the end the provider's read confirms.
+	EndReason *string
 }
 
 // Frozen recurring discount terms (repeating or forever) attached to engine-owned subscriptions, counting applied billing cycles.

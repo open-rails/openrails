@@ -64,9 +64,9 @@ func raiseRefundAfterCancel(ctx context.Context, database *db.DB, sub *models.Su
 	} else if err != nil && !db.IsNotFound(err) {
 		return err
 	}
-	cancelType := ""
-	if sub.CancelType != nil {
-		cancelType = string(*sub.CancelType)
+	endReason := ""
+	if sub.EndReason != nil {
+		endReason = string(*sub.EndReason)
 	}
 	canceled := incidents.EffectiveCancelAt(sub.Status == models.StatusEnded, sub.StartedAt, sub.CanceledAt, sub.EndedAt)
 	remote := map[string]any{
@@ -91,7 +91,7 @@ func raiseRefundAfterCancel(ctx context.Context, database *db.DB, sub *models.Su
 		"customer_id":     billing.CustomerID(sub.CustomerID).String(),
 		"subscription_id": billing.SubscriptionID(sub.ID).String(),
 		"payment_id":      billing.PaymentID(payment.ID).String(),
-		"cancel_type":     cancelType,
+		"end_reason":      endReason,
 		"blast_radius":    blast.EvidenceMap(),
 	}
 	recommend.RefundChargeOffer(billing.PaymentID(payment.ID), 0, billing.RefundChargedAfterCancel).Apply(local)
@@ -113,7 +113,7 @@ func raiseRefundAfterCancel(ctx context.Context, database *db.DB, sub *models.Su
 	}
 	f := Finding{Provider: Provider(sub.Rail), PSPID: sub.PspID, Type: FindingChargeAfterCancel, SubjectKey: "payment:" + payment.ID.String(),
 		Severity: SeverityCritical, Status: FindingStatusRequiresReview, RequiresAdmin: true, RemoteEvidence: remote, LocalEvidence: local,
-		RecommendedAction: incidents.ChargeAfterCancelAction(payment.Amount, payment.Currency, payment.OccurredAt, canceled, cancelType, scheduleActive)}
+		RecommendedAction: incidents.ChargeAfterCancelAction(payment.Amount, payment.Currency, payment.OccurredAt, canceled, endReason, scheduleActive)}
 	return raiseFinding(ctx, q, sub.MerchantID, f)
 }
 
@@ -123,7 +123,7 @@ func raiseRefundAfterCancel(ctx context.Context, database *db.DB, sub *models.Su
 // bills (Stripe). Idempotent per charge.
 func RaiseRefundsAfterCancel(ctx context.Context, database *db.DB, sub *models.Subscription, now time.Time, scheduleActive *bool) error {
 	canceled := incidents.EffectiveCancelAt(sub.Status == models.StatusEnded, sub.StartedAt, sub.CanceledAt, sub.EndedAt)
-	if (sub.Status != models.StatusEnded && !sub.CancelAtPeriodEnd) || canceled == nil || sub.CancelType == nil || !finalCancelForRefund(string(*sub.CancelType)) {
+	if (sub.Status != models.StatusEnded && !sub.CancelAtPeriodEnd) || canceled == nil || sub.EndReason == nil || !finalCancelForRefund(string(*sub.EndReason)) {
 		return nil
 	}
 	rows, err := database.Gen(ctx).ListRecordedSubscriptionCharges(ctx, gen.ListRecordedSubscriptionChargesParams{MerchantID: sub.MerchantID,
@@ -152,7 +152,7 @@ func RaiseRefundsAfterCancel(ctx context.Context, database *db.DB, sub *models.S
 // it). When the customer's product slot is another live subscription's, the
 // stop is a person's instead (cancel_provider_schedule).
 func StopMemberCanceled(ctx context.Context, database *db.DB, sub *models.Subscription, now time.Time) error {
-	if sub.CancelType == nil || *sub.CancelType != models.CancelTypeUser || (sub.Status != models.StatusEnded && !sub.CancelAtPeriodEnd) {
+	if sub.EndReason == nil || *sub.EndReason != models.EndReasonUser || (sub.Status != models.StatusEnded && !sub.CancelAtPeriodEnd) {
 		return nil
 	}
 	if _, ok := intents.ProviderCancelType(sub); !ok {
@@ -173,9 +173,13 @@ func StopMemberCanceled(ctx context.Context, database *db.DB, sub *models.Subscr
 func raiseScheduleStop(ctx context.Context, q *gen.Queries, sub *models.Subscription) error {
 	subID := billing.SubscriptionID(sub.ID)
 	pspID := billing.PSPID(sub.PspID)
-	subStatus := ""
-	if sub.SubStatus != nil {
-		subStatus = string(*sub.SubStatus)
+	dunningState := ""
+	if sub.DunningState != nil {
+		dunningState = string(*sub.DunningState)
+	}
+	endReason := ""
+	if sub.EndReason != nil {
+		endReason = string(*sub.EndReason)
 	}
 	localEv := map[string]any{
 		"drift_class":     string(DriftClassStillBillingCanceledSolo),
@@ -183,7 +187,8 @@ func raiseScheduleStop(ctx context.Context, q *gen.Queries, sub *models.Subscrip
 		"local_subscription": LocalSubscriptionSnapshot{
 			SubscriptionID: subID,
 			Status:         string(sub.Status),
-			SubStatus:      subStatus,
+			DunningState:   dunningState,
+			EndReason:      endReason,
 			EndedAt:        sub.EndedAt,
 		}.EvidenceMap(),
 	}

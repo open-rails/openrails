@@ -112,13 +112,14 @@ export function renewalsQuery(
   }
 }
 
-const REAL_CANCEL_TYPES = [
+const REAL_END_REASONS = [
   "user",
   "merchant",
-  "expired",
+  "dunning_exhausted",
+  "unpaid_cutoff",
   "chargeback",
-  "provider",
-  "failed_payment",
+  "refund",
+  "provider_ended",
   "unknown",
 ]
 
@@ -137,7 +138,7 @@ export function cancellationsQuery(
     range: monthlyRange(range, dates, undefined, timeZone),
     filters: {
       reversed: ["false"],
-      cancel_type: REAL_CANCEL_TYPES,
+      end_reason: REAL_END_REASONS,
       ...(psp ? { psp: [psp] } : {}),
     },
   }

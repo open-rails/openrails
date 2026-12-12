@@ -170,7 +170,7 @@ func stopCharged(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLi
 		if queued {
 			continue
 		}
-		if err := endSubscription(ctx, d, lc, id, models.CancelTypeChargeback, true, cause, stops); err != nil {
+		if err := endSubscription(ctx, d, lc, id, models.EndReasonChargeback, true, cause, stops); err != nil {
 			return err
 		}
 	}
@@ -180,14 +180,14 @@ func stopCharged(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLi
 // endSubscription cancels a subscription and queues its provider's cancel
 // through stops: at once with its access when revoke, else at period end. A
 // subscription no longer active is left as it is.
-func endSubscription(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLifecycleService, id uuid.UUID, cancelType models.CancelType, revoke bool, cause string, stops *intents.ProviderCancelScheduler) error {
+func endSubscription(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLifecycleService, id uuid.UUID, endReason models.EndReason, revoke bool, cause string, stops *intents.ProviderCancelScheduler) error {
 	sub, err := subscriptions.NewSubscriptionRepo(d).GetByID(ctx, id)
 	if err != nil {
 		return fmt.Errorf("load subscription %s: %w", id, err)
 	}
 	rail := sub.Rail
 	_, err = lc.CancelMembershipTx(ctx, d, &subscriptions.CancelMembershipParams{
-		SubscriptionID: &id, Rail: &rail, CancelType: cancelType, Reason: &cause, RevokeAccess: revoke,
+		SubscriptionID: &id, Rail: &rail, EndReason: endReason, Reason: &cause, RevokeAccess: revoke,
 	})
 	if errors.Is(err, subscriptions.ErrSubscriptionNotActive) {
 		return nil

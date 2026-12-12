@@ -139,7 +139,7 @@ func TestFreshnessBookThroughAndWindowScopedCatchUp(t *testing.T) {
 		// Ancient 2020 ended subscription on nmi-main: unread, missing price_id & started_at, ended in 2020, still in psp_reads.
 		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.subscriptions (
 			merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription,
-			status, started_at, ended_at, canceled_at, cancel_type, provider_read_at)
+			status, started_at, ended_at, canceled_at, end_reason, provider_read_at)
 			VALUES ($1, $2, $3, $4, NULL, $5, 'nmi', 'nmi_schedule', true, 'ended', NULL, $6, $6, 'user', NULL)`,
 			mid.UUID(), subOldCancel, custOldCancel, prodID, pspNMI, time.Date(2020, 5, 1, 0, 0, 0, 0, time.UTC))
 		require.NoError(t, err)
@@ -222,7 +222,7 @@ func TestFreshnessBookThroughAndWindowScopedCatchUp(t *testing.T) {
 		require.NoError(t, database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
 			_, err := tx.Exec(ctx, `INSERT INTO `+schema+`.subscriptions (
 				merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription,
-				status, started_at, ended_at, canceled_at, cancel_type, provider_read_at)
+				status, started_at, ended_at, canceled_at, end_reason, provider_read_at)
 				VALUES ($1, $2, $3, $4, NULL, $5, 'nmi', 'nmi_schedule', true, 'ended', NULL, $6, $6, 'user', NULL)`,
 				mid.UUID(), subRecentCancel, custRecentCancel, prodID, pspNMI, now.AddDate(0, -3, 0))
 			require.NoError(t, err)
@@ -257,7 +257,7 @@ func TestFreshnessBookThroughAndWindowScopedCatchUp(t *testing.T) {
 		require.NoError(t, database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
 			_, err := tx.Exec(ctx, `INSERT INTO `+schema+`.subscriptions (
 				merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription,
-				status, started_at, ended_at, canceled_at, cancel_type, provider_read_at)
+				status, started_at, ended_at, canceled_at, end_reason, provider_read_at)
 				VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', true, 'ended', $7, NULL, $8, 'user', NULL)`,
 				mid.UUID(), subNullEndOldCancelAt, custNullEndOldCancelAt, prodID, priceID, pspNMI,
 				time.Date(2019, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC))
@@ -408,8 +408,8 @@ func TestFreshnessBookThroughAndWindowScopedCatchUp(t *testing.T) {
 			// Seamless access history + provisional grace anchored at twoDaysAgo (active) and one canceling at oneDayAgo.
 			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.subscriptions (
 				merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription,
-				status, sub_status, started_at, ended_at, canceled_at, cancel_type, provider_read_at)
-				VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', true, 'ended', 'user_cancel', $7, $8, $9, 'user', NULL)`,
+				status, started_at, ended_at, canceled_at, end_reason, provider_read_at)
+				VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', true, 'ended', $7, $8, $9, 'user', NULL)`,
 				mid.UUID(), subCancelGap, custCancelGap, prodID, priceID, pspNMI,
 				twoDaysAgo.AddDate(0, -1, 0), oneDayAgo, twoDaysAgo.Add(-24*time.Hour))
 			require.NoError(t, err)

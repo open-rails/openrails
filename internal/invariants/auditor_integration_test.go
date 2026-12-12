@@ -181,8 +181,8 @@ func TestAuditorAllEightInvariants(t *testing.T) {
 		paID := uuid.New()
 		endedAt := f.now.Add(-2 * time.Hour)
 
-		f.exec(`INSERT INTO `+f.schema+`.subscriptions (id, merchant_id, customer_id, product_id, price_id, psp_id, rail, status, sub_status, collection_policy, card_subscription, started_at, canceled_at, cancel_type, ended_at)
-			VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'ended', 'user_cancel', 'engine', true, $7, $8, 'user', $8)`,
+		f.exec(`INSERT INTO `+f.schema+`.subscriptions (id, merchant_id, customer_id, product_id, price_id, psp_id, rail, status, collection_policy, card_subscription, started_at, canceled_at, end_reason, ended_at)
+			VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'ended', 'engine', true, $7, $8, 'user', $8)`,
 			subID, f.mid, f.custID, f.prodID, f.priceID, f.pspTest, f.now.Add(-30*24*time.Hour), endedAt)
 		f.exec(`INSERT INTO `+f.schema+`.product_access (id, merchant_id, customer_id, product_id, source_type, source_id, starts_at, ends_at)
 			VALUES ($1, $2, $3, $4, 'subscription', $5, $6, $7)`,
@@ -352,13 +352,13 @@ func TestAuditorAllEightInvariants(t *testing.T) {
 		f.exec(`ALTER TABLE ` + f.schema + `.subscriptions DROP CONSTRAINT subscriptions_canceled_ended_check`)
 
 		// Engine-owned ended subscription missing ended_at -> violation.
-		f.exec(`INSERT INTO `+f.schema+`.subscriptions (id, merchant_id, customer_id, product_id, price_id, psp_id, rail, status, sub_status, collection_policy, card_subscription, started_at, cancel_type, ended_at)
-			VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'ended', 'user_cancel', 'engine', true, $7, 'user', NULL)`,
+		f.exec(`INSERT INTO `+f.schema+`.subscriptions (id, merchant_id, customer_id, product_id, price_id, psp_id, rail, status, collection_policy, card_subscription, started_at, end_reason, ended_at)
+			VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'ended', 'engine', true, $7, 'user', NULL)`,
 			subEngine, f.mid, f.custID, f.prodID, f.priceID, f.pspTest, f.now.Add(-10*24*time.Hour))
 
 		// Unread provider-owned ended subscription missing ended_at -> allowed (must NOT flag).
-		f.exec(`INSERT INTO `+f.schema+`.subscriptions (id, merchant_id, customer_id, product_id, price_id, psp_id, rail, status, sub_status, collection_policy, card_subscription, rail_subscription_id, cancel_type, ended_at, provider_read_at)
-			VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'ended', 'legacy_unknown', 'nmi_schedule', true, 'nmi-sub-unread', 'provider', NULL, NULL)`,
+		f.exec(`INSERT INTO `+f.schema+`.subscriptions (id, merchant_id, customer_id, product_id, price_id, psp_id, rail, status, collection_policy, card_subscription, rail_subscription_id, end_reason, ended_at, provider_read_at)
+			VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'ended', 'nmi_schedule', true, 'nmi-sub-unread', 'provider_ended', NULL, NULL)`,
 			subUnreadProvider, f.mid, f.custID, f.prodID, f.priceID, f.pspTest)
 
 		r := f.resultsByName(f.now)[CheckEndedMissingEndedAt]
@@ -375,8 +375,8 @@ func TestAuditorAllEightInvariants(t *testing.T) {
 		f := newTestFixture(t)
 		subID := uuid.New()
 
-		f.exec(`INSERT INTO `+f.schema+`.subscriptions (id, merchant_id, customer_id, product_id, price_id, psp_id, rail, status, sub_status, collection_policy, card_subscription, started_at, canceled_at, cancel_type, ended_at)
-			VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'ended', 'user_cancel', 'engine', true, $7, $8, 'user', $9)`,
+		f.exec(`INSERT INTO `+f.schema+`.subscriptions (id, merchant_id, customer_id, product_id, price_id, psp_id, rail, status, collection_policy, card_subscription, started_at, canceled_at, end_reason, ended_at)
+			VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'ended', 'engine', true, $7, $8, 'user', $9)`,
 			subID, f.mid, f.custID, f.prodID, f.priceID, f.pspTest, f.now.Add(-10*24*time.Hour), f.now.Add(-1*time.Hour), f.now.Add(5*24*time.Hour))
 
 		r := f.resultsByName(f.now)[CheckFutureEndedSplitBrain]
@@ -500,15 +500,15 @@ func TestEvaluateAndTripLifecycleAndHold(t *testing.T) {
 	subEnded := uuid.New()
 	paEnded := uuid.New()
 	subFuture := uuid.New()
-	f.exec(`INSERT INTO `+f.schema+`.subscriptions (id, merchant_id, customer_id, product_id, price_id, psp_id, rail, status, sub_status, collection_policy, card_subscription, started_at, canceled_at, cancel_type, ended_at)
-		VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'ended', 'user_cancel', 'engine', true, $7, $8, 'user', $8)`,
+	f.exec(`INSERT INTO `+f.schema+`.subscriptions (id, merchant_id, customer_id, product_id, price_id, psp_id, rail, status, collection_policy, card_subscription, started_at, canceled_at, end_reason, ended_at)
+		VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'ended', 'engine', true, $7, $8, 'user', $8)`,
 		subEnded, f.mid, f.custID, f.prodID, f.priceID, f.pspTest, f.now.Add(-20*24*time.Hour), f.now.Add(-2*time.Hour))
 	f.exec(`INSERT INTO `+f.schema+`.product_access (id, merchant_id, customer_id, product_id, source_type, source_id, starts_at, ends_at)
 		VALUES ($1, $2, $3, $4, 'subscription', $5, $6, $7)`,
 		paEnded, f.mid, f.custID, f.prodID, subEnded.String(), f.now.Add(-20*24*time.Hour), f.now.Add(10*24*time.Hour))
 
-	f.exec(`INSERT INTO `+f.schema+`.subscriptions (id, merchant_id, customer_id, product_id, price_id, psp_id, rail, status, sub_status, collection_policy, card_subscription, started_at, canceled_at, cancel_type, ended_at)
-		VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'ended', 'user_cancel', 'engine', true, $7, $8, 'user', $9)`,
+	f.exec(`INSERT INTO `+f.schema+`.subscriptions (id, merchant_id, customer_id, product_id, price_id, psp_id, rail, status, collection_policy, card_subscription, started_at, canceled_at, end_reason, ended_at)
+		VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'ended', 'engine', true, $7, $8, 'user', $9)`,
 		subFuture, f.mid, f.custID, f.prodID, f.priceID, f.pspTest, f.now.Add(-10*24*time.Hour), f.now.Add(-1*time.Hour), f.now.Add(3*24*time.Hour))
 
 	results, err = EvaluateAndTrip(ctx, f.db, f.mid, f.now)
@@ -599,7 +599,7 @@ func TestMigration0013RepairPrePass6AccessAndDeclineReasons(t *testing.T) {
 	entries, err := fs.ReadDir(postgresmigrations.FS, ".")
 	require.NoError(t, err)
 	for _, e := range entries {
-		if e.IsDir() || strings.HasPrefix(e.Name(), "0013_") {
+		if e.IsDir() || e.Name() >= "0013_" {
 			continue
 		}
 		b, rerr := fs.ReadFile(postgresmigrations.FS, e.Name())

@@ -82,14 +82,14 @@ func TestSpanLinesBookImportedSubscriptions(t *testing.T) {
 	})
 
 	t.Run("historical cancel decision is dated at its decision for point-in-time reads", func(t *testing.T) {
-		cancelType := "user"
+		endReason := "user"
 		updatedAt := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
 		decidedAt := time.Date(2025, 5, 15, 0, 0, 0, 0, time.UTC)
 		sub := &gen.BillingSubscription{
 			ID:         uuid.New(),
 			CustomerID: uuid.New(),
 			Status:     "ended",
-			CancelType: &cancelType,
+			EndReason:  &endReason,
 			CanceledAt: &decidedAt,
 			EndedAt:    &ended,
 			UpdatedAt:  updatedAt,

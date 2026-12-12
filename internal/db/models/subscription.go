@@ -24,63 +24,36 @@ func (s SubscriptionStatus) Live() bool {
 	return s == StatusActive || s == StatusPastDue
 }
 
-// SubscriptionSubStatus holds granular detail within Status (nil on active).
-type SubscriptionSubStatus string
+// DunningState holds the recovery phase while Status is past_due (nil otherwise).
+type DunningState string
 
 const (
-	SubStatusRetrying         SubscriptionSubStatus = "retrying"
-	SubStatusAwaitingMethod   SubscriptionSubStatus = "awaiting_method"
-	SubStatusResumedBacklog   SubscriptionSubStatus = "resumed_backlog"
-	SubStatusIssuerDeferred   SubscriptionSubStatus = "issuer_deferred"
-	SubStatusUserCancel       SubscriptionSubStatus = "user_cancel"
-	SubStatusMerchantCancel   SubscriptionSubStatus = "merchant_cancel"
-	SubStatusDunningExhausted SubscriptionSubStatus = "dunning_exhausted"
-	SubStatusUnpaidCutoff     SubscriptionSubStatus = "unpaid_cutoff"
-	SubStatusProviderEnded    SubscriptionSubStatus = "provider_ended"
-	SubStatusChargeback       SubscriptionSubStatus = "chargeback"
-	SubStatusRefund           SubscriptionSubStatus = "refund"
-	SubStatusUpgrade          SubscriptionSubStatus = "upgrade"
-	SubStatusLegacyUnknown    SubscriptionSubStatus = "legacy_unknown"
+	DunningStateRetrying       DunningState = "retrying"
+	DunningStateAwaitingMethod DunningState = "awaiting_method"
+	DunningStateResumedBacklog DunningState = "resumed_backlog"
+	DunningStateIssuerDeferred DunningState = "issuer_deferred"
 )
 
-// EndedSubStatusForCancelType maps a CancelType onto its canonical ended sub_status.
-func EndedSubStatusForCancelType(ct CancelType) SubscriptionSubStatus {
-	switch ct {
-	case CancelTypeUser:
-		return SubStatusUserCancel
-	case CancelTypeMerchant:
-		return SubStatusMerchantCancel
-	case CancelTypeExpired:
-		return SubStatusDunningExhausted
-	case CancelTypeChargeback:
-		return SubStatusChargeback
-	case CancelTypeUpgrade:
-		return SubStatusUpgrade
-	case CancelTypeProvider:
-		return SubStatusProviderEnded
-	default:
-		return SubStatusLegacyUnknown
-	}
-}
-
-// CancelType represents who/what caused the cancellation
-type CancelType string
+// EndReason represents why an ended or cancel_at_period_end subscription ends.
+type EndReason string
 
 const (
-	CancelTypeUser       CancelType = "user"       // User manually canceled
-	CancelTypeMerchant   CancelType = "merchant"   // We manually canceled for them
-	CancelTypeExpired    CancelType = "expired"    // User failed to rebill
-	CancelTypeChargeback CancelType = "chargeback" // Canceled due to chargeback
-	CancelTypeUpgrade    CancelType = "upgrade"    // Superseded by a tier upgrade
-	CancelTypeProvider   CancelType = "provider"   // The provider confirmed it ended
-	CancelTypeAbandoned  CancelType = "abandoned"  // Its first payment never completed
-	CancelTypeUnknown    CancelType = "unknown"    // Its source recorded the end, not why
+	EndReasonUser             EndReason = "user"              // User manually canceled
+	EndReasonMerchant         EndReason = "merchant"          // Merchant manually canceled
+	EndReasonDunningExhausted EndReason = "dunning_exhausted" // Renewal declined and dunning exhausted
+	EndReasonUnpaidCutoff     EndReason = "unpaid_cutoff"     // Ended at the unpaid cutoff without recovery
+	EndReasonProviderEnded    EndReason = "provider_ended"    // Provider confirmed it ended
+	EndReasonChargeback       EndReason = "chargeback"        // Canceled due to chargeback
+	EndReasonRefund           EndReason = "refund"            // Canceled due to refund
+	EndReasonUpgrade          EndReason = "upgrade"           // Superseded by a tier upgrade
+	EndReasonAbandoned        EndReason = "abandoned"         // First payment never completed
+	EndReasonUnknown          EndReason = "unknown"           // Source recorded the end, not why
 )
 
-// CancelFinal reports a canceled or period-end-canceling subscription no resume
-// undoes: a merchant's cancel (account deletion included), a chargeback's, one
-// its provider confirmed, a start that never paid, or a provider-run Stripe
-// subscription already ended at Stripe.
+// CancelFinal reports an ended or period-end-canceling subscription no resume
+// undoes: a merchant's cancel (account deletion included), a chargeback's or
+// refund's, one its provider confirmed, a start that never paid, or a
+// provider-run Stripe subscription already ended at Stripe.
 func (s *Subscription) CancelFinal() bool {
 	if s == nil || (s.Status != StatusEnded && !s.CancelAtPeriodEnd) {
 		return false
@@ -88,22 +61,22 @@ func (s *Subscription) CancelFinal() bool {
 	if s.Status == StatusEnded && s.Rail == RailStripe && s.CollectionPolicy != CollectionPolicyEngine {
 		return true
 	}
-	if s.CancelType == nil {
+	if s.EndReason == nil {
 		return false
 	}
-	switch *s.CancelType {
-	case CancelTypeMerchant, CancelTypeChargeback, CancelTypeProvider, CancelTypeAbandoned:
+	switch *s.EndReason {
+	case EndReasonMerchant, EndReasonChargeback, EndReasonRefund, EndReasonProviderEnded, EndReasonAbandoned:
 		return true
 	}
 	return false
 }
 
-// Terminal reports whether a cancel of this kind is final: no renewal
-// revives it. A lapse (expired), an end of unknown reason and an upgrade are
-// not.
-func (c CancelType) Terminal() bool {
-	switch c {
-	case CancelTypeChargeback, CancelTypeUser, CancelTypeMerchant, CancelTypeProvider, CancelTypeAbandoned:
+// Terminal reports whether an end reason is final: no renewal revives it.
+// Payment lapses (dunning_exhausted, unpaid_cutoff), an end of unknown reason,
+// and an upgrade are not.
+func (r EndReason) Terminal() bool {
+	switch r {
+	case EndReasonChargeback, EndReasonRefund, EndReasonUser, EndReasonMerchant, EndReasonProviderEnded, EndReasonAbandoned:
 		return true
 	}
 	return false
@@ -112,23 +85,29 @@ func (c CancelType) Terminal() bool {
 // TerminalUnder is Terminal under every collection policy: a member's own
 // cancel is final wherever the schedule is charged, so the provider's later
 // charge is refunded, never a restore.
-func (c CancelType) TerminalUnder(CollectionPolicy) bool {
-	return c.Terminal()
+func (r EndReason) TerminalUnder(CollectionPolicy) bool {
+	return r.Terminal()
 }
 
 // ProviderConfirmedNote begins the cancel reason an end its provider
 // confirmed records.
 const ProviderConfirmedNote = "provider-confirmed: "
 
-// Reasoned reports a cancel that says why: every kind but an end its
-// provider confirmed without a reason (provider) or whose source did not
+// Reasoned reports an end reason that says why: every kind except an end its
+// provider confirmed without a reason (provider_ended) or whose source did not
 // record one (unknown).
-func (c CancelType) Reasoned() bool {
-	switch c {
-	case "", CancelTypeProvider, CancelTypeUnknown:
+func (r EndReason) Reasoned() bool {
+	switch r {
+	case "", EndReasonProviderEnded, EndReasonUnknown:
 		return false
 	}
 	return true
+}
+
+// IsPaymentLapse reports whether the end reason reflects an unpaid renewal
+// lapse (dunning exhaustion or unpaid cutoff).
+func (r EndReason) IsPaymentLapse() bool {
+	return r == EndReasonDunningExhausted || r == EndReasonUnpaidCutoff
 }
 
 type Subscription struct {
@@ -161,9 +140,9 @@ type Subscription struct {
 	AccessDurationHoursSnapshot   *int `json:"access_duration_hours_snapshot"`
 	ProviderAccessDefaultSnapshot bool `json:"provider_access_default_snapshot"`
 
-	Status            SubscriptionStatus     `json:"status"`
-	SubStatus         *SubscriptionSubStatus `json:"sub_status"`
-	CancelAtPeriodEnd bool                   `json:"cancel_at_period_end"`
+	Status            SubscriptionStatus `json:"status"`
+	DunningState      *DunningState      `json:"dunning_state"`
+	CancelAtPeriodEnd bool               `json:"cancel_at_period_end"`
 	// StartedAt is when it began: as its provider states it, else the
 	// earliest evidence OpenRails holds. nil only until a read of its
 	// provider settles it (an import awaiting its first read).
@@ -189,8 +168,8 @@ type Subscription struct {
 	PaymentMethodID *uuid.UUID `json:"payment_method_id"`
 
 	// Cancellation information
-	CancelType *CancelType `json:"cancel_type"` // Who/what caused cancellation
-	CanceledAt *time.Time  `json:"canceled_at"`
+	EndReason  *EndReason `json:"end_reason"` // Who/what caused the subscription to end
+	CanceledAt *time.Time `json:"canceled_at"`
 
 	// DeletionScheduledAt is set when an NMI-backed cancellation defers the
 	// rail-side delete until shortly before the paid period ends. While set,
@@ -264,13 +243,13 @@ func (s *Subscription) ActivateWithPrice(price *Price) error {
 
 	s.CancelAtPeriodEnd = false
 	s.EndedAt = nil
-	s.CancelType = nil
+	s.EndReason = nil
 	s.CanceledAt = nil
 	s.PriceID = price.ID
 	s.ProductID = price.ProductID // Update product when price changes (upgrade/downgrade)
 	s.AccessDurationHoursSnapshot, s.ProviderAccessDefaultSnapshot = price.AccessDurationHours, price.ProviderAccessDefault
 	s.Status = StatusActive
-	s.SubStatus = nil
+	s.DunningState = nil
 	s.decision = "paid_upgrade"
 
 	return nil
@@ -278,7 +257,7 @@ func (s *Subscription) ActivateWithPrice(price *Price) error {
 
 // IsAwaitingMethod reports whether the subscription is past_due awaiting a new payment method.
 func (s *Subscription) IsAwaitingMethod() bool {
-	return s != nil && s.Status == StatusPastDue && s.SubStatus != nil && *s.SubStatus == SubStatusAwaitingMethod
+	return s != nil && s.Status == StatusPastDue && s.DunningState != nil && *s.DunningState == DunningStateAwaitingMethod
 }
 
 // Validate checks activation preconditions. amountCents is integer minor
@@ -302,18 +281,18 @@ func (s *Subscription) Validate(amountCents int64, now time.Time) error {
 // it was, so it never makes a staff cancel decided on it stale.
 type Lifecycle struct {
 	status                 SubscriptionStatus
-	subStatus              SubscriptionSubStatus
+	dunningState           DunningState
 	cancelAtPeriodEnd      bool
 	periodStart, periodEnd time.Time
-	cancelType             CancelType
+	endReason              EndReason
 	canceledAt, endedAt    time.Time
 }
 
 // Lifecycle is s's lifecycle state.
 func (s *Subscription) Lifecycle() Lifecycle {
 	f := Lifecycle{status: s.Status, cancelAtPeriodEnd: s.CancelAtPeriodEnd}
-	if s.SubStatus != nil {
-		f.subStatus = *s.SubStatus
+	if s.DunningState != nil {
+		f.dunningState = *s.DunningState
 	}
 	if s.CurrentPeriodStartsAt != nil {
 		f.periodStart = s.CurrentPeriodStartsAt.UTC()
@@ -321,8 +300,8 @@ func (s *Subscription) Lifecycle() Lifecycle {
 	if s.CurrentPeriodEndsAt != nil {
 		f.periodEnd = s.CurrentPeriodEndsAt.UTC()
 	}
-	if s.CancelType != nil {
-		f.cancelType = *s.CancelType
+	if s.EndReason != nil {
+		f.endReason = *s.EndReason
 	}
 	if s.CanceledAt != nil {
 		f.canceledAt = s.CanceledAt.UTC()
@@ -350,8 +329,8 @@ func (s *Subscription) StoppedBilling() bool {
 // LoadedStatus is the status as persisted when the lifecycle was remembered.
 func (s *Subscription) LoadedStatus() SubscriptionStatus { return s.loaded.status }
 
-// LoadedSubStatus is the sub_status as persisted when the lifecycle was remembered.
-func (s *Subscription) LoadedSubStatus() SubscriptionSubStatus { return s.loaded.subStatus }
+// LoadedDunningState is the dunning_state as persisted when the lifecycle was remembered.
+func (s *Subscription) LoadedDunningState() DunningState { return s.loaded.dunningState }
 
 // LoadedCancelAtPeriodEnd is whether cancel_at_period_end was set when the
 // lifecycle was remembered.

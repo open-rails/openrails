@@ -19,9 +19,9 @@ import (
 // merchant's rows once (mrr_rows, an index-only scan by subscription and
 // time) and names what it needs of the relations derived from them:
 //
-//	mrr_ep   each cancel decision: decided, its type and end as last stated,
+//	mrr_ep   each cancel decision: decided, its end reason and end as last stated,
 //	         and its reversal (merchant_id, subscription_id, customer_id, id,
-//	         cancel_type, decided_at, ends_at, reversed_at)
+//	         end_reason, decided_at, ends_at, reversed_at)
 //	mrr_ln   each change of a subscription's MRR: its level while live times
 //	         whether it is, an end ending it and a resume after its end
 //	         re-entering (merchant_id, id, movement_id, subscription_id,
@@ -63,7 +63,7 @@ func With(sql, merchant, asOf string) string {
 }
 
 const mrrRowsCols = `r.merchant_id, r.subscription_id, r.subscription_item_id, r.customer_id, r.kind, r.occurred_at, r.id, r.change_id, r.currency, r.product_id, r.price_id,
-         r.mrr_before, r.mrr, r.cause, r.imported, r.returned, r.action, r.cancel_type, r.decided_at, r.ends_at, r.risk_reason`
+         r.mrr_before, r.mrr, r.cause, r.imported, r.returned, r.action, r.end_reason, r.decided_at, r.ends_at, r.risk_reason`
 
 // notTest leaves out the rows of a subscription on a test PSP of a merchant
 // that has a live one: its MRR counts nowhere (livemoney).
@@ -81,7 +81,7 @@ func Rows(merchant, asOf string) string {
 // endOfRow is the end a decided or amended cancel row of alias states: an
 // upgrade's or an undated one's is its decision.
 func endOfRow(alias string) string {
-	return "CASE WHEN " + alias + ".cancel_type = 'upgrade' THEN " + alias + ".decided_at ELSE COALESCE(" + alias + ".ends_at, " + alias + ".decided_at) END"
+	return "CASE WHEN " + alias + ".end_reason = 'upgrade' THEN " + alias + ".decided_at ELSE COALESCE(" + alias + ".ends_at, " + alias + ".decided_at) END"
 }
 
 // cancelEpisodesSQL builds the cancel-episodes query over mrr_rows (with
@@ -90,7 +90,7 @@ func endOfRow(alias string) string {
 func cancelEpisodesSQL(extraWhere string) string {
 	return `SELECT c.merchant_id, c.subscription_id, c.customer_id,
          any_value(c.id) FILTER (WHERE c.action = 'decided') AS id,
-         any_value(c.cancel_type) FILTER (WHERE c.rn = c.st_rn) AS cancel_type,
+         any_value(c.end_reason) FILTER (WHERE c.rn = c.st_rn) AS end_reason,
          any_value(c.decided_at) FILTER (WHERE c.rn = c.st_rn) AS decided_at,
          any_value(` + endOfRow("c") + `) FILTER (WHERE c.rn = c.st_rn) AS ends_at,
          any_value(c.occurred_at) FILTER (WHERE c.rn = c.st_rn) AS stated_at,
@@ -105,7 +105,7 @@ func cancelEpisodesSQL(extraWhere string) string {
       SELECT e.*,
              min(e.rn) FILTER (WHERE e.action = 'reversed') OVER w AS rv_rn
       FROM (
-        SELECT r.merchant_id, r.subscription_id, r.customer_id, r.id, r.occurred_at, r.change_id, r.action, r.cancel_type, r.decided_at, r.ends_at,
+        SELECT r.merchant_id, r.subscription_id, r.customer_id, r.id, r.occurred_at, r.change_id, r.action, r.end_reason, r.decided_at, r.ends_at,
                count(*) FILTER (WHERE r.action = 'decided') OVER w0 AS ep,
                row_number() OVER w0 AS rn
         FROM mrr_rows r WHERE r.kind = 'cancel'` + extraWhere + `
@@ -132,8 +132,8 @@ const (
   FROM mrr_rows r WHERE r.kind = 'level'
   UNION ALL
   SELECT e.merchant_id, e.subscription_id, it.subscription_item_id, e.customer_id, e.ends_at, 1, e.id, 'end', NULL, NULL, NULL, NULL, NULL,
-         CASE e.cancel_type WHEN 'user' THEN 'canceled' WHEN 'merchant' THEN 'merchant_canceled' WHEN 'chargeback' THEN 'chargeback'
-              WHEN 'upgrade' THEN 'upgrade' WHEN 'expired' THEN 'expired' WHEN 'abandoned' THEN 'expired' ELSE 'unknown' END,
+         CASE e.end_reason WHEN 'user' THEN 'canceled' WHEN 'merchant' THEN 'merchant_canceled' WHEN 'refund' THEN 'merchant_canceled' WHEN 'chargeback' THEN 'chargeback'
+              WHEN 'upgrade' THEN 'upgrade' WHEN 'dunning_exhausted' THEN 'expired' WHEN 'unpaid_cutoff' THEN 'expired' WHEN 'abandoned' THEN 'expired' ELSE 'unknown' END,
          CASE WHEN e.ends_at <= e.stated_at THEN e.stated_change END, false, false, 1, NULL, NULL
   FROM mrr_ep_items e
   JOIN mrr_items it ON it.merchant_id = e.merchant_id AND it.subscription_id = e.subscription_id
@@ -581,7 +581,7 @@ func (t *TempTables) ensureOne(ctx context.Context, name string) error {
 // have a level fact in from (aliased r) where where holds: (merchant_id,
 // subscription_id, customer_id, currency, product_id, price_id, level: sum of
 // live item levels, mrr: what it adds at at, ends_at: its MRR's end still
-// ahead, cancel_type, risk_reason and risk_at, its latest reason and when it
+// ahead, end_reason, risk_reason and risk_at, its latest reason and when it
 // was recorded).
 func NowSQL(from, where, at string) string {
 	return `(WITH now_subs AS MATERIALIZED (
@@ -591,18 +591,18 @@ func NowSQL(from, where, at string) string {
   )
   SELECT n.merchant_id, n.subscription_id, n.customer_id, n.currency, n.product_id, n.price_id, COALESCE(n.level, 0)::bigint AS level,
        CASE WHEN n.ends_at <= ` + at + ` THEN 0::bigint ELSE COALESCE(n.level, 0)::bigint END AS mrr,
-       CASE WHEN n.ends_at > ` + at + ` THEN n.ends_at END AS ends_at, n.cancel_type, n.risk_reason, n.risk_at
+       CASE WHEN n.ends_at > ` + at + ` THEN n.ends_at END AS ends_at, n.end_reason, n.risk_reason, n.risk_at
   FROM (SELECT y.merchant_id, y.subscription_id, y.customer_id,
                (array_agg(y.currency ORDER BY (y.mrr > 0) DESC, y.subscription_item_id) FILTER (WHERE y.kind = 'level'))[1] AS currency,
                (array_agg(y.product_id ORDER BY (y.mrr > 0) DESC, y.subscription_item_id) FILTER (WHERE y.kind = 'level'))[1] AS product_id,
                (array_agg(y.price_id ORDER BY (y.mrr > 0) DESC, y.subscription_item_id) FILTER (WHERE y.kind = 'level'))[1] AS price_id,
                sum(y.mrr) FILTER (WHERE y.kind = 'level') AS level,
                max(` + endOfRow("y") + `) FILTER (WHERE y.kind = 'cancel' AND y.action <> 'reversed') AS ends_at,
-               max(y.cancel_type) FILTER (WHERE y.kind = 'cancel' AND y.action <> 'reversed') AS cancel_type,
+               max(y.end_reason) FILTER (WHERE y.kind = 'cancel' AND y.action <> 'reversed') AS end_reason,
                max(y.risk_reason) FILTER (WHERE y.kind = 'risk') AS risk_reason,
                max(y.occurred_at) FILTER (WHERE y.kind = 'risk') AS risk_at
         FROM (SELECT DISTINCT ON (r.subscription_id, r.kind, r.subscription_item_id) r.merchant_id, r.subscription_id, r.subscription_item_id, r.customer_id, r.kind, r.occurred_at, r.currency,
-                     r.product_id, r.price_id, r.mrr, r.action, r.cancel_type, r.decided_at, r.ends_at, r.risk_reason
+                     r.product_id, r.price_id, r.mrr, r.action, r.end_reason, r.decided_at, r.ends_at, r.risk_reason
               FROM ` + from + ` r
               JOIN now_subs ON now_subs.subscription_id = r.subscription_id
               WHERE ` + where + ` AND r.occurred_at <= ` + at + `
@@ -613,7 +613,7 @@ func NowSQL(from, where, at string) string {
 // NowItemsSQL is each subscription item's facts at at, joined with its
 // subscription's latest cancel and risk facts: (merchant_id, subscription_id,
 // subscription_item_id, customer_id, currency, product_id, price_id, level,
-// mrr, ends_at, cancel_type, risk_reason, risk_at).
+// mrr, ends_at, end_reason, risk_reason, risk_at).
 func NowItemsSQL(from, where, at string) string {
 	return `(WITH now_subs AS MATERIALIZED (
     SELECT DISTINCT r.subscription_id
@@ -624,14 +624,14 @@ func NowItemsSQL(from, where, at string) string {
        COALESCE(y.mrr, 0)::bigint AS level,
        CASE WHEN y.s_ends_at <= ` + at + ` THEN 0::bigint ELSE COALESCE(y.mrr, 0)::bigint END AS mrr,
        CASE WHEN y.s_ends_at > ` + at + ` THEN y.s_ends_at END AS ends_at,
-       y.s_cancel_type AS cancel_type, y.s_risk_reason AS risk_reason, y.s_risk_at AS risk_at
+       y.s_end_reason AS end_reason, y.s_risk_reason AS risk_reason, y.s_risk_at AS risk_at
   FROM (SELECT y.*,
                max(` + endOfRow("y") + `) FILTER (WHERE y.kind = 'cancel' AND y.action <> 'reversed') OVER (PARTITION BY y.subscription_id) AS s_ends_at,
-               max(y.cancel_type) FILTER (WHERE y.kind = 'cancel' AND y.action <> 'reversed') OVER (PARTITION BY y.subscription_id) AS s_cancel_type,
+               max(y.end_reason) FILTER (WHERE y.kind = 'cancel' AND y.action <> 'reversed') OVER (PARTITION BY y.subscription_id) AS s_end_reason,
                max(y.risk_reason) FILTER (WHERE y.kind = 'risk') OVER (PARTITION BY y.subscription_id) AS s_risk_reason,
                max(y.occurred_at) FILTER (WHERE y.kind = 'risk') OVER (PARTITION BY y.subscription_id) AS s_risk_at
         FROM (SELECT DISTINCT ON (r.subscription_id, r.kind, r.subscription_item_id) r.merchant_id, r.subscription_id, r.subscription_item_id, r.customer_id, r.kind, r.occurred_at, r.currency,
-                     r.product_id, r.price_id, r.mrr, r.action, r.cancel_type, r.decided_at, r.ends_at, r.risk_reason
+                     r.product_id, r.price_id, r.mrr, r.action, r.end_reason, r.decided_at, r.ends_at, r.risk_reason
               FROM ` + from + ` r
               JOIN now_subs ON now_subs.subscription_id = r.subscription_id
               WHERE ` + where + ` AND r.occurred_at <= ` + at + `

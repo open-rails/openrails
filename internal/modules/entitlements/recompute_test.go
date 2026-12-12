@@ -14,7 +14,7 @@ import (
 func ptrTime(t time.Time) *time.Time                                   { u := t.UTC(); return &u }
 func ptrInt(v int) *int                                                { return &v }
 func ptrInt32(v int32) *int32                                          { return &v }
-func ptrCancel(c models.CancelType) *models.CancelType                 { return &c }
+func ptrEndReason(r models.EndReason) *models.EndReason                { return &r }
 func ptrReason(r models.AccessRevokeReason) *models.AccessRevokeReason { return &r }
 
 func findWindows(ws []ProjectedWindow, source models.AccessSourceType) []ProjectedWindow {
@@ -341,7 +341,7 @@ func TestComputeCustomerAccess_DecoupledDurationAndCanceled(t *testing.T) {
 			ID:                            subID,
 			ProductID:                     prodID,
 			Status:                        models.StatusEnded,
-			CancelType:                    ptrCancel(models.CancelTypeChargeback),
+			EndReason:                     ptrEndReason(models.EndReasonChargeback),
 			CanceledAt:                    ptrTime(cbAt),
 			EndedAt:                       ptrTime(cbAt),
 			CollectionPolicy:              models.CollectionPolicyNMISchedule,
@@ -598,7 +598,7 @@ func TestComputeCustomerAccess_BookHistoryAndImports(t *testing.T) {
 			ID:                            subID,
 			ProductID:                     prodID,
 			Status:                        models.StatusEnded,
-			CancelType:                    ptrCancel(models.CancelTypeUser),
+			EndReason:                     ptrEndReason(models.EndReasonUser),
 			EndedAt:                       ptrTime(paidEnd),
 			CollectionPolicy:              models.CollectionPolicyProvider,
 			ProviderAccessDefaultSnapshot: true,
@@ -658,7 +658,7 @@ func TestComputeCustomerAccess_BookHistoryAndImports(t *testing.T) {
 			ID:               subID,
 			ProductID:        prodID,
 			Status:           models.StatusEnded,
-			CancelType:       ptrCancel(models.CancelTypeUnknown),
+			EndReason:        ptrEndReason(models.EndReasonUnknown),
 			EndedAt:          ptrTime(endedAt),
 			CollectionPolicy: models.CollectionPolicyNMISchedule,
 		}
@@ -1020,7 +1020,7 @@ func TestComputeCustomerAccess_EndedAtArrivalOrderConvergence(t *testing.T) {
 			ID:               subID,
 			ProductID:        prodID,
 			Status:           models.StatusEnded,
-			CancelType:       ptrCancel(models.CancelTypeUser),
+			EndReason:        ptrEndReason(models.EndReasonUser),
 			EndedAt:          ptrTime(endedAt),
 			CollectionPolicy: models.CollectionPolicyNMISchedule,
 		}
@@ -1074,7 +1074,7 @@ func TestComputeCustomerAccess_EndedAtArrivalOrderConvergence(t *testing.T) {
 			ID:               subID,
 			ProductID:        prodID,
 			Status:           models.StatusEnded,
-			CancelType:       ptrCancel(models.CancelTypeMerchant),
+			EndReason:        ptrEndReason(models.EndReasonMerchant),
 			EndedAt:          ptrTime(endedAt),
 			CollectionPolicy: models.CollectionPolicyNMISchedule,
 		}

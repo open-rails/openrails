@@ -37,7 +37,7 @@ import (
 //   - drift.unlinked_schedule: adopts a live unlinked provider schedule into
 //     billing.subscriptions when customer and price mappings are resolved, and
 //     recomputes access.
-//   - drift.provider_ended: ends the local subscription (sub_status =
+//   - drift.provider_ended: ends the local subscription (end_reason =
 //     'provider_ended') after verifying the PSP schedule is no longer billing,
 //     recomputes access, and restates MRR.
 //   - drift.terms_mismatch: accepts the live PSP schedule's recurring terms as
@@ -400,15 +400,15 @@ func (s *Service) adoptProviderEnded(ctx context.Context, _ gen.BillingIncident,
 			if !cur.Status.Live() {
 				return factsMovedf("subscription %s has already ended locally", billing.SubscriptionID(subID))
 			}
-			effects, err := subscriptions.Transition(cur, lifecycle.Cancel{Kind: lifecycle.CancelProvider, At: endedAt}, now)
+			effects, err := subscriptions.Transition(cur, lifecycle.Cancel{Reason: lifecycle.EndProviderEnded, At: endedAt}, now)
 			if err != nil {
 				return fmt.Errorf("end subscription %s: %w", billing.SubscriptionID(subID), err)
 			}
 			if _, err := lc.ApplyEffects(ctx, txdb, cur, effects, now, subscriptions.EffectOptions{}); err != nil {
 				return err
 			}
-			providerEnded := models.SubStatusProviderEnded
-			cur.SubStatus = &providerEnded
+			providerEnded := models.EndReasonProviderEnded
+			cur.EndReason = &providerEnded
 			cur.ProviderReadAt = &now
 			if err := repo.UpdateAt(ctx, cur, now); err != nil {
 				return err

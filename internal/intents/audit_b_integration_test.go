@@ -302,7 +302,7 @@ func TestAuditB3AndB7MultiItemAndOwnershipHolders(t *testing.T) {
 
 	// B3.5: GetPaidRunwaySubscription sees add-on item when subscription is ended with future period_end.
 	_, err = database.DataPool().Exec(ctx, `
-		UPDATE billing.subscriptions SET status = 'ended', cancel_type = 'user', canceled_at = $3, ended_at = $3
+		UPDATE billing.subscriptions SET status = 'ended', end_reason = 'user', canceled_at = $3, ended_at = $3
 		WHERE merchant_id = $1 AND id = $2
 	`, mid, subID, now)
 	require.NoError(t, err)

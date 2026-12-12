@@ -317,30 +317,27 @@ func TestSixPointCertaintyGuardsAndMRRConsistency(t *testing.T) {
 				mid.UUID(), custID); err != nil {
 				return err
 			}
-			var cancelType *string
-			var subStatus *string
+			var endReason *string
 			if spec.status == "ended" {
-				ct := "unknown"
-				cancelType = &ct
-				ss := "legacy_unknown"
-				subStatus = &ss
+				er := "unknown"
+				endReason = &er
 			}
 			if _, err := subscriptionlog.Write(mrrhistory.ForRestate(ctx), txq, mid.UUID(), nil, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
 				var row gen.BillingSubscription
 				err := tx.QueryRow(ctx, `
 					INSERT INTO billing.subscriptions (
 						id, merchant_id, customer_id, product_id, price_id, psp_id, rail,
-						collection_policy, card_subscription, rail_subscription_id, status, sub_status,
-						started_at, ended_at, current_period_ends_at, cancel_type, provider_read_at, created_at, updated_at
-					) VALUES ($1,$2,$3,$4,$5,$6,'nmi','nmi_schedule',true,$7,$8,$9,$10,$11,$12,$13,$14,$15,$15)
+						collection_policy, card_subscription, rail_subscription_id, status,
+						started_at, ended_at, current_period_ends_at, end_reason, provider_read_at, created_at, updated_at
+					) VALUES ($1,$2,$3,$4,$5,$6,'nmi','nmi_schedule',true,$7,$8,$9,$10,$11,$12,$13,$14,$14)
 					RETURNING *`,
 					subID, mid.UUID(), custID, productID, priceID, pspID, railID,
-					spec.status, subStatus, spec.startedAt, spec.endedAt, spec.currentPeriodEndsAt, cancelType, spec.providerReadAt, now.Add(-48*time.Hour),
+					spec.status, spec.startedAt, spec.endedAt, spec.currentPeriodEndsAt, endReason, spec.providerReadAt, now.Add(-48*time.Hour),
 				).Scan(
 					&row.ID, &row.PriceID, &row.ProductID, &row.Status, &row.Rail, &row.CollectionPolicy,
 					&row.CardSubscription, &row.RailSubscriptionID, &row.PaymentMethodID,
 					&row.CurrentPeriodStartsAt, &row.CurrentPeriodEndsAt, &row.StartedAt, &row.EndedAt,
-					&row.CanceledAt, &row.CancelType, &row.CreatedAt, &row.UpdatedAt,
+					&row.CanceledAt, &row.CreatedAt, &row.UpdatedAt,
 					&row.TierGroup, &row.DeletionScheduledAt, &row.MerchantID, &row.CustomerID, &row.PspID,
 					&row.DeletedAt, &row.RowVersion, &row.AccessDurationHoursSnapshot, &row.Quantity,
 					&row.ProviderAccessDefaultSnapshot, &row.RailSubscriptionKey, &row.CheckoutSessionID,
@@ -349,7 +346,7 @@ func TestSixPointCertaintyGuardsAndMRRConsistency(t *testing.T) {
 					&row.TermsCadenceMonths, &row.TermsAnchorAt, &row.TermsDueAt, &row.RailState,
 					&row.PendingFromPriceID, &row.PendingPriceID, &row.PendingQuantity,
 					&row.PendingEffectiveAt, &row.PendingAt, &row.TierChangeReceipt, &row.CalendarAnchorAt,
-					&row.CancelAtPeriodEnd, &row.SubStatus,
+					&row.CancelAtPeriodEnd, &row.DunningState, &row.EndReason,
 				)
 				if err != nil {
 					return nil, err
@@ -713,7 +710,7 @@ func TestSixPointCertaintyGuardsAndMRRConsistency(t *testing.T) {
 					Imported:           r.Imported,
 					Returned:           r.Returned,
 					Action:             r.Action,
-					CancelType:         r.CancelType,
+					EndReason:          r.EndReason,
 					DecidedAt:          r.DecidedAt,
 					EndsAt:             r.EndsAt,
 					RiskReason:         r.RiskReason,

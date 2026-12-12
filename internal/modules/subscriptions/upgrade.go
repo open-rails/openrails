@@ -196,8 +196,9 @@ func (s *SubscriptionLifecycleService) UpgradeEngineInPlaceTx(ctx context.Contex
 		}
 		if !sub.CancelAtPeriodEnd {
 			sub.Status = models.StatusActive
+			sub.DunningState = nil
 			sub.CancelAtPeriodEnd = false
-			sub.CancelType = nil
+			sub.EndReason = nil
 			sub.CanceledAt = nil
 			sub.EndedAt = nil
 			sub.DeletionScheduledAt = nil

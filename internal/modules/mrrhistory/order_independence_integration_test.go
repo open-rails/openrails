@@ -31,7 +31,7 @@ type movementSnap struct {
 }
 
 type cancelSnap struct {
-	cancelType   string
+	endReason    string
 	decidedMicro int64
 	endsMicro    int64
 	hasItems     bool
@@ -71,7 +71,7 @@ func snapshotCancels(eps []CancelEpisode) []cancelSnap {
 	out := make([]cancelSnap, len(eps))
 	for i, e := range eps {
 		out[i] = cancelSnap{
-			cancelType:   e.CancelType,
+			endReason:    e.EndReason,
 			decidedMicro: e.DecidedAt.UTC().UnixMicro(),
 			endsMicro:    e.EndsAt.UTC().UnixMicro(),
 			hasItems:     e.HasItems,
@@ -115,7 +115,7 @@ func (e *projEnv) projectCustomerFromDB(t *testing.T, custID uuid.UUID) (Project
 				Imported:           r.Imported,
 				Returned:           r.Returned,
 				Action:             r.Action,
-				CancelType:         r.CancelType,
+				EndReason:          r.EndReason,
 				DecidedAt:          r.DecidedAt,
 				EndsAt:             r.EndsAt,
 				RiskReason:         r.RiskReason,
@@ -322,7 +322,7 @@ func TestOrderPermutationLiveRecordVsRestate(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				if _, err := tx.Exec(ctx, `UPDATE billing.subscriptions SET status = 'ended', sub_status = 'user_cancel', cancel_type = 'user', canceled_at = $3, ended_at = $3, updated_at = $3 WHERE merchant_id = $1 AND id = $2`,
+				if _, err := tx.Exec(ctx, `UPDATE billing.subscriptions SET status = 'ended', dunning_state = NULL, end_reason = 'user', canceled_at = $3, ended_at = $3, updated_at = $3 WHERE merchant_id = $1 AND id = $2`,
 					env.mid.UUID(), subID, apr1); err != nil {
 					return err
 				}
@@ -539,7 +539,7 @@ func TestOrderPermutationEndedFirstVsPricedFirst(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				if _, err := tx.Exec(ctx, `UPDATE billing.subscriptions SET status = 'ended', sub_status = 'user_cancel', cancel_type = 'user', canceled_at = $3, ended_at = $3, updated_at = $3 WHERE merchant_id = $1 AND id = $2`,
+				if _, err := tx.Exec(ctx, `UPDATE billing.subscriptions SET status = 'ended', dunning_state = NULL, end_reason = 'user', canceled_at = $3, ended_at = $3, updated_at = $3 WHERE merchant_id = $1 AND id = $2`,
 					env.mid.UUID(), subID, feb1); err != nil {
 					return err
 				}
@@ -557,8 +557,8 @@ func TestOrderPermutationEndedFirstVsPricedFirst(t *testing.T) {
 			}
 			require.NoError(t, env.db.MerchantTx(env.mctx, func(ctx context.Context, tx pgx.Tx) error {
 				if _, err := tx.Exec(ctx, `INSERT INTO billing.subscriptions (
-					merchant_id, id, customer_id, psp_id, product_id, price_id, status, sub_status, cancel_type, rail, collection_policy, card_subscription, started_at, canceled_at, ended_at, created_at, updated_at
-				) VALUES ($1, $2, $3, $4, $5, NULL, 'ended', 'user_cancel', 'user', 'stripe', 'provider', false, $6, $7, $7, $7, $7)`,
+					merchant_id, id, customer_id, psp_id, product_id, price_id, status, end_reason, rail, collection_policy, card_subscription, started_at, canceled_at, ended_at, created_at, updated_at
+				) VALUES ($1, $2, $3, $4, $5, NULL, 'ended', 'user', 'stripe', 'provider', false, $6, $7, $7, $7, $7)`,
 					env.mid.UUID(), subID, custID, env.pspA, env.prodA, initStart, feb1); err != nil {
 					return err
 				}
@@ -636,8 +636,8 @@ func TestOrderPermutationProviderReadAtVsPSPHistory(t *testing.T) {
 				return err
 			}
 			if _, err := tx.Exec(ctx, `INSERT INTO billing.subscriptions (
-				merchant_id, id, customer_id, psp_id, product_id, price_id, status, sub_status, cancel_type, rail, collection_policy, card_subscription, rail_subscription_id, started_at, canceled_at, ended_at, created_at, updated_at
-			) VALUES ($1, $2, $3, $4, $5, $6, 'ended', 'user_cancel', 'user', 'ccbill', 'provider', false, 'cc-sub-1', $7, $8, $8, $9, $9)`,
+				merchant_id, id, customer_id, psp_id, product_id, price_id, status, end_reason, rail, collection_policy, card_subscription, rail_subscription_id, started_at, canceled_at, ended_at, created_at, updated_at
+			) VALUES ($1, $2, $3, $4, $5, $6, 'ended', 'user', 'ccbill', 'provider', false, 'cc-sub-1', $7, $8, $8, $9, $9)`,
 				env.mid.UUID(), subID, custID, ccPSP, env.prodA, env.priceA, jan1, feb1, mar1); err != nil {
 				return err
 			}
@@ -795,8 +795,8 @@ func TestOrderPermutationProviderReadAtVsPSPHistory(t *testing.T) {
 		subID := uuid.New()
 		require.NoError(t, env.db.MerchantTx(env.mctx, func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, `INSERT INTO billing.subscriptions (
-				merchant_id, id, customer_id, psp_id, product_id, price_id, status, sub_status, cancel_type, rail, collection_policy, card_subscription, rail_subscription_id, started_at, canceled_at, ended_at, provider_read_at, created_at, updated_at
-			) VALUES ($1, $2, $3, $4, $5, $6, 'ended', 'user_cancel', 'user', 'nmi', 'nmi_schedule', true, 'nmi-unpaid-1', $7, $8, $8, $9, $9, $9)`,
+				merchant_id, id, customer_id, psp_id, product_id, price_id, status, end_reason, rail, collection_policy, card_subscription, rail_subscription_id, started_at, canceled_at, ended_at, provider_read_at, created_at, updated_at
+			) VALUES ($1, $2, $3, $4, $5, $6, 'ended', 'user', 'nmi', 'nmi_schedule', true, 'nmi-unpaid-1', $7, $8, $8, $9, $9, $9)`,
 				env.mid.UUID(), subID, custID, env.pspB, env.prodA, env.priceA, jan1, feb1, mar1); err != nil {
 				return err
 			}

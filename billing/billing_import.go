@@ -173,7 +173,7 @@ type DeclaredSubscription struct {
 
 // DeclaredEnd is how a subscription ended, as its source recorded it. Each
 // field is optional: what the source did not record stays unknown, never
-// defaulted. A later book's CancelType and CanceledAt replace an earlier
+// defaulted. A later book's EndReason and CanceledAt replace an earlier
 // one's; At applies only while no read of the provider has settled the
 // subscription. An end of a subscription a read holds live ends nothing:
 // it is kept for when a read ends it (ImportReasonLiveAtProvider). A book
@@ -184,33 +184,10 @@ type DeclaredEnd struct {
 	At time.Time `json:"at,omitzero"`
 	// CanceledAt is when the cancel was decided, never after AsOf or At.
 	CanceledAt *time.Time `json:"canceled_at,omitempty"`
-	// CancelType is why it ended. A customer's own words are not billing
+	// EndReason is why it ended. A customer's own words are not billing
 	// facts: the host records them in User Intelligence, never here.
-	CancelType CancelType `json:"cancel_type,omitempty"`
+	EndReason EndReason `json:"end_reason,omitempty"`
 }
-
-// CancelType is why a subscription ended. A book states one of the first
-// four.
-type CancelType string
-
-const (
-	// CancelTypeUser: the customer canceled.
-	CancelTypeUser CancelType = "user"
-	// CancelTypeMerchant: the merchant canceled it.
-	CancelTypeMerchant CancelType = "merchant"
-	// CancelTypeExpired: a payment failed and was not recovered.
-	CancelTypeExpired CancelType = "expired"
-	// CancelTypeChargeback: a chargeback ended it.
-	CancelTypeChargeback CancelType = "chargeback"
-	// CancelTypeUpgrade: a tier upgrade superseded it.
-	CancelTypeUpgrade CancelType = "upgrade"
-	// CancelTypeProvider: its provider ended it.
-	CancelTypeProvider CancelType = "provider"
-	// CancelTypeAbandoned: its first payment never completed.
-	CancelTypeAbandoned CancelType = "abandoned"
-	// CancelTypeUnknown: its source recorded the end, not why.
-	CancelTypeUnknown CancelType = "unknown"
-)
 
 // DeclaredAdminGrant is a comped product window with no payment behind it,
 // keyed by SourceID within the merchant. A zero StartsAt starts at the book's

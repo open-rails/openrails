@@ -133,9 +133,9 @@ SELECT
               AND l.occurred_at <= sqlc.arg(at)::timestamptz AND l.mrr > 0)::boolean AS had_mrr,
     EXISTS (SELECT 1 FROM (
               SELECT COALESCE(sum(y.mrr) FILTER (WHERE y.kind = 'level'), 0) AS level,
-                     max(CASE WHEN y.cancel_type = 'upgrade' THEN y.decided_at ELSE COALESCE(y.ends_at, y.decided_at) END)
+                     max(CASE WHEN y.end_reason = 'upgrade' THEN y.decided_at ELSE COALESCE(y.ends_at, y.decided_at) END)
                        FILTER (WHERE y.kind = 'cancel' AND y.action <> 'reversed') AS ends_at
-              FROM (SELECT DISTINCT ON (l.subscription_id, l.kind, l.subscription_item_id) l.subscription_id, l.kind, l.mrr, l.action, l.cancel_type, l.decided_at, l.ends_at
+              FROM (SELECT DISTINCT ON (l.subscription_id, l.kind, l.subscription_item_id) l.subscription_id, l.kind, l.mrr, l.action, l.end_reason, l.decided_at, l.ends_at
                     FROM billing.mrr_log l
                     WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid AND l.kind IN ('level', 'cancel') AND l.occurred_at <= sqlc.arg(at)::timestamptz
                       AND l.subscription_id IN (SELECT s.id FROM billing.subscriptions s
@@ -463,9 +463,9 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
 -- subscription (primary product or live subscription_items; a canceled one
 -- while paid through or while its provider may still bill), purchased access
 -- until it ends, a grant that never ends, and a payment in progress (any live
--- processing collection or an unexpired requires_action collection) of another
--- open checkout session or bill buying one of the claim keys. Under the
--- customer lock it is current.
+-- processing collection unconditionally, or a requires_action collection
+-- started after since and still unexpired) of another open checkout session or
+-- bill buying one of the claim keys. Under the customer lock it is current.
 SELECT 'subscription'::text AS holder_type, s.id AS holder_id, s.product_id, COALESCE(s.tier_group, sp.tier_group) AS tier_group,
        NULL::text AS claim_key, s.status
 FROM billing.subscriptions s
@@ -502,7 +502,7 @@ JOIN billing.checkout_session_lines l ON l.merchant_id = ca.merchant_id AND l.ch
 WHERE ca.merchant_id = sqlc.arg(merchant_id)::uuid AND ca.customer_id = sqlc.arg(customer_id)::uuid
   AND (
       ca.status = 'processing'
-      OR (ca.status = 'requires_action' AND ca.expires_at > sqlc.arg(now)::timestamptz AND cs.expires_at > sqlc.arg(now)::timestamptz)
+      OR (ca.status = 'requires_action' AND ca.bound_at > sqlc.arg(since)::timestamptz AND ca.expires_at > sqlc.arg(now)::timestamptz AND cs.expires_at > sqlc.arg(now)::timestamptz)
   )
   AND ca.checkout_session_id <> sqlc.arg(except_id)::uuid
   AND l.claim_key = ANY(sqlc.arg(claim_keys)::text[])
@@ -514,7 +514,7 @@ JOIN billing.invoice_lines l ON l.merchant_id = ca.merchant_id AND l.invoice_id 
 WHERE ca.merchant_id = sqlc.arg(merchant_id)::uuid AND ca.customer_id = sqlc.arg(customer_id)::uuid
   AND (
       ca.status = 'processing'
-      OR (ca.status = 'requires_action' AND ca.expires_at > sqlc.arg(now)::timestamptz)
+      OR (ca.status = 'requires_action' AND ca.bound_at > sqlc.arg(since)::timestamptz AND ca.expires_at > sqlc.arg(now)::timestamptz)
   )
   AND ca.invoice_id <> sqlc.arg(except_id)::uuid
   AND l.claim_key = ANY(sqlc.arg(claim_keys)::text[]);

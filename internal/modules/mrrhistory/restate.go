@@ -328,7 +328,7 @@ type entry struct {
 // endOf is when a canceled subscription's MRR ends: an upgrade at its
 // decision, else at its end.
 func endOf(s *gen.BillingSubscription) time.Time {
-	if s.CancelType != nil && *s.CancelType == "upgrade" && s.CanceledAt != nil && s.CanceledAt.Before(*s.EndedAt) {
+	if s.EndReason != nil && *s.EndReason == "upgrade" && s.CanceledAt != nil && s.CanceledAt.Before(*s.EndedAt) {
 		return truncate(*s.CanceledAt)
 	}
 	return truncate(*s.EndedAt)

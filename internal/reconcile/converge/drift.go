@@ -36,7 +36,7 @@ type driftScheduleCandidate struct {
 	Rail                  string
 	RailSubscriptionID    string
 	Status                string
-	CancelType            string
+	EndReason             string
 	IsCanceled            bool
 	StartedAt             time.Time
 	EndedAt               *time.Time
@@ -145,7 +145,7 @@ func driftCandidateFromEndedRow(r gen.ListDriftEndedLocalProviderLiveRow) driftS
 		Rail:                  r.Rail,
 		RailSubscriptionID:    railSubID,
 		Status:                string(models.StatusEnded),
-		CancelType:            models.DerefStr(r.CancelType),
+		EndReason:             models.DerefStr(r.EndReason),
 		IsCanceled:            true,
 		StartedAt:             r.StartedAt.UTC(),
 		EndedAt:               ended,
@@ -480,7 +480,7 @@ func (p *conPass) handleSoloStillBillingDrift(
 	localSnap := reconcile.LocalSubscriptionSnapshot{
 		SubscriptionID: subID,
 		Status:         solo.Status,
-		CancelType:     solo.CancelType,
+		EndReason:      solo.EndReason,
 		EndedAt:        solo.EndedAt,
 		Amount:         localAmount,
 		Currency:       solo.Currency,
@@ -506,7 +506,7 @@ func (p *conPass) handleSoloStillBillingDrift(
 			"product_key":          solo.ProductKey,
 			"rail":                 solo.Rail,
 			"rail_subscription_id": solo.RailSubscriptionID,
-			"cancel_type":          solo.CancelType,
+			"end_reason":           solo.EndReason,
 			"latest_payment_id":    payID.String(),
 			"amount":               strconv.FormatInt(solo.LatestAmount, 10),
 			"currency":             solo.LatestCurrency,
@@ -519,7 +519,7 @@ func (p *conPass) handleSoloStillBillingDrift(
 		recommend.GrantAccessOffer(
 			billing.CustomerID(solo.CustomerID),
 			prodID,
-			fmt.Sprintf("confirmed %s charge on canceled/%s schedule %s", moneyutil.FormatAmount(solo.LatestAmount, solo.LatestCurrency), solo.CancelType, solo.RailSubscriptionID),
+			fmt.Sprintf("confirmed %s charge on canceled/%s schedule %s", moneyutil.FormatAmount(solo.LatestAmount, solo.LatestCurrency), solo.EndReason, solo.RailSubscriptionID),
 		).Apply(ev)
 		if psEv := solo.Provider.EvidenceMap(); psEv != nil {
 			ev["provider_schedule"] = psEv
@@ -528,7 +528,7 @@ func (p *conPass) handleSoloStillBillingDrift(
 			ev["ended_at"] = solo.EndedAt.UTC().Format(time.RFC3339)
 		}
 		action := fmt.Sprintf("Canceled (%s) %s schedule %s (%s) charged %s on %s with no active access for %q; approve grant_access to restore access now.",
-			nonEmptyOr(solo.CancelType, "unknown"), solo.Rail, nonEmptyOr(solo.RailSubscriptionID, subID.String()), subID,
+			nonEmptyOr(solo.EndReason, "unknown"), solo.Rail, nonEmptyOr(solo.RailSubscriptionID, subID.String()), subID,
 			moneyutil.FormatAmount(solo.LatestAmount, solo.LatestCurrency), solo.LatestChargedAt.UTC().Format(time.DateOnly), solo.ProductKey)
 		return &ConvergeFinding{
 			Kind:              KindStillBillingAccessMissing,
@@ -561,7 +561,7 @@ func (p *conPass) handleSoloStillBillingDrift(
 		recommend.ActionAdoptOrRevive:          recommend.AdoptOrReviveParams(subID, pspID, solo.RailSubscriptionID),
 		recommend.ActionCancelProviderSchedule: recommend.CancelProviderScheduleParams(pspID, solo.RailSubscriptionID, subID),
 	}
-	recommendedAction := soloStillBillingRecommendedAction(solo.CancelType, solo.HasRecentCharge, len(targetedPayments))
+	recommendedAction := soloStillBillingRecommendedAction(solo.EndReason, solo.HasRecentCharge, len(targetedPayments))
 	if len(targetedPayments) > 0 {
 		offersMap[recommend.ActionCancelAndRefund] = recommend.CancelAndRefundScheduleParams(pspID, solo.RailSubscriptionID, subID, targetedPayments)
 	}
@@ -574,7 +574,7 @@ func (p *conPass) handleSoloStillBillingDrift(
 		"product_key":          solo.ProductKey,
 		"rail":                 solo.Rail,
 		"rail_subscription_id": solo.RailSubscriptionID,
-		"cancel_type":          solo.CancelType,
+		"end_reason":           solo.EndReason,
 		"recent_charge_count":  solo.RecentChargeCount,
 		"verification_queued":  verificationQueued,
 		"has_active_access":    solo.HasActiveAccess,
@@ -598,15 +598,15 @@ func (p *conPass) handleSoloStillBillingDrift(
 	switch {
 	case solo.HasRecentCharge && len(targetedPayments) > 0:
 		action = fmt.Sprintf("Canceled (%s) %s schedule %s (%s) is still billing for %q (charged %s on %s): approve adopt_or_revive to revive locally and restore access, cancel_and_refund to stop the schedule and refund its most recent post-cancel charge within the last month, cancel_provider_schedule to stop without refunding, or dismiss.",
-			nonEmptyOr(solo.CancelType, "unknown"), solo.Rail, nonEmptyOr(solo.RailSubscriptionID, subID.String()), subID,
+			nonEmptyOr(solo.EndReason, "unknown"), solo.Rail, nonEmptyOr(solo.RailSubscriptionID, subID.String()), subID,
 			solo.ProductKey, moneyutil.FormatAmount(solo.LatestAmount, solo.LatestCurrency), solo.LatestChargedAt.UTC().Format(time.DateOnly))
 	case solo.HasRecentCharge:
 		action = fmt.Sprintf("Canceled (%s) %s schedule %s (%s) is still billing for %q (charged %s on %s): approve adopt_or_revive to revive locally and restore access, cancel_provider_schedule to stop without refunding, or dismiss.",
-			nonEmptyOr(solo.CancelType, "unknown"), solo.Rail, nonEmptyOr(solo.RailSubscriptionID, subID.String()), subID,
+			nonEmptyOr(solo.EndReason, "unknown"), solo.Rail, nonEmptyOr(solo.RailSubscriptionID, subID.String()), subID,
 			solo.ProductKey, moneyutil.FormatAmount(solo.LatestAmount, solo.LatestCurrency), solo.LatestChargedAt.UTC().Format(time.DateOnly))
 	default:
 		action = fmt.Sprintf("Canceled (%s) %s schedule %s (%s) is still live at the provider for %q: approve adopt_or_revive to revive locally and restore access, cancel_provider_schedule to stop it at the provider, or dismiss.",
-			nonEmptyOr(solo.CancelType, "unknown"), solo.Rail, nonEmptyOr(solo.RailSubscriptionID, subID.String()), subID, solo.ProductKey)
+			nonEmptyOr(solo.EndReason, "unknown"), solo.Rail, nonEmptyOr(solo.RailSubscriptionID, subID.String()), subID, solo.ProductKey)
 	}
 	return &ConvergeFinding{
 		Kind:              KindStillBillingCanceled,
@@ -644,9 +644,9 @@ func soloPaidPeriodStillLive(solo driftScheduleCandidate, now time.Time) bool {
 //     cancel_and_refund;
 //   - otherwise (dead/declining schedule with no settled charge in 180d, or
 //     explicit cancel with $0 post-cancel charges) -> cancel_provider_schedule.
-func soloStillBillingRecommendedAction(cancelType string, hasRecentCharge bool, targetedPayments int) string {
-	ct := strings.TrimSpace(cancelType)
-	if (ct == "" || ct == string(models.CancelTypeUnknown)) && hasRecentCharge {
+func soloStillBillingRecommendedAction(endReason string, hasRecentCharge bool, targetedPayments int) string {
+	er := strings.TrimSpace(endReason)
+	if (er == "" || er == string(models.EndReasonUnknown)) && hasRecentCharge {
 		return recommend.ActionAdoptOrRevive
 	}
 	if targetedPayments > 0 {
@@ -732,7 +732,7 @@ func driftDuplicateFinding(
 		"local_subscription": reconcile.LocalSubscriptionSnapshot{
 			SubscriptionID: dupID,
 			Status:         dup.Status,
-			CancelType:     dup.CancelType,
+			EndReason:      dup.EndReason,
 			EndedAt:        dup.EndedAt,
 			Amount:         dupLocalAmount,
 			Currency:       dup.Currency,
@@ -804,7 +804,7 @@ func driftDuplicateAction(
 	}
 	keptAction := fmt.Sprintf("keeping %s%s (started %s)", keptID, keptPrice, kept.StartedAt.UTC().Format(time.DateOnly))
 	if kept.IsCanceled {
-		keptAction = fmt.Sprintf("reviving and keeping older/lower-priced %s%s (canceled/%s, started %s)", keptID, keptPrice, nonEmptyOr(kept.CancelType, "unknown"), kept.StartedAt.UTC().Format(time.DateOnly))
+		keptAction = fmt.Sprintf("reviving and keeping older/lower-priced %s%s (canceled/%s, started %s)", keptID, keptPrice, nonEmptyOr(kept.EndReason, "unknown"), kept.StartedAt.UTC().Format(time.DateOnly))
 	}
 	if refundableCount > 0 {
 		refundClause := fmt.Sprintf("cancel duplicate schedule %s at the provider and refund its most recent charge (%s)", nonEmptyOr(dup.RailSubscriptionID, dupID.String()), moneyutil.FormatAmount(latestAmount, latestCurrency))
@@ -834,7 +834,7 @@ func driftLeg(c driftScheduleCandidate) map[string]any {
 		CustomerID:         c.CustomerID,
 		ProductKey:         c.ProductKey,
 		Status:             c.Status,
-		CancelType:         c.CancelType,
+		EndReason:          c.EndReason,
 		StartedAt:          c.StartedAt,
 		EndedAt:            c.EndedAt,
 		LastChargeAt:       c.LatestChargedAt,
@@ -952,7 +952,7 @@ func providerEndedFinding(d reconcile.ProviderEndedDrift) ConvergeFinding {
 	localSnap := reconcile.LocalSubscriptionSnapshot{
 		SubscriptionID: subID,
 		Status:         d.LocalStatus,
-		SubStatus:      d.SubStatus,
+		DunningState:   d.DunningState,
 	}
 	ev := map[string]any{
 		"drift_class":          string(reconcile.DriftClassProviderEnded),
@@ -973,8 +973,8 @@ func providerEndedFinding(d reconcile.ProviderEndedDrift) ConvergeFinding {
 	if d.ProviderCanceledAt != nil {
 		ev["provider_canceled_at"] = d.ProviderCanceledAt.UTC().Format(time.RFC3339)
 	}
-	if d.ProviderCancelKind != "" {
-		ev["provider_cancel_kind"] = d.ProviderCancelKind
+	if d.ProviderEndReason != "" {
+		ev["provider_end_reason"] = d.ProviderEndReason
 	}
 	recommend.Single(
 		recommend.ActionAdoptOrRevive,

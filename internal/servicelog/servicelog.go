@@ -120,11 +120,11 @@ func plan(ctx context.Context, q *gen.Queries, invoice gen.BillingInvoice, line 
 		if subscription != nil {
 			sub, err := q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{MerchantID: invoice.MerchantID, ID: *subscription})
 			switch {
-			case err == nil && sub.EndedAt != nil && (sub.CancelType == nil || *sub.CancelType != "upgrade"):
-				// A still-billing ended|legacy_unknown subscription whose
+			case err == nil && sub.EndedAt != nil && (sub.EndReason == nil || *sub.EndReason != "upgrade"):
+				// A still-billing ended subscription with unknown end_reason whose
 				// historical ended_at predates this renewal's service start is
 				// still serving the billed cycle; keep full period deferral.
-				if !(sub.SubStatus != nil && *sub.SubStatus == "legacy_unknown" && sub.EndedAt.Before(svc.Starts)) {
+				if !(sub.EndReason != nil && *sub.EndReason == "unknown" && sub.EndedAt.Before(svc.Starts)) {
 					ended = sub.EndedAt
 				}
 			case err != nil && !errors.Is(err, pgx.ErrNoRows):
@@ -183,7 +183,7 @@ func CreditLine(ctx context.Context, q *gen.Queries, line gen.BillingInvoiceLine
 // still serving then. A subscription replaced by an upgrade keeps its lines
 // running.
 func EndSubscription(ctx context.Context, q *gen.Queries, s gen.BillingSubscription) error {
-	if s.EndedAt == nil || s.CancelType != nil && *s.CancelType == "upgrade" {
+	if s.EndedAt == nil || s.EndReason != nil && *s.EndReason == "upgrade" {
 		return nil
 	}
 	if err := q.EndSubscriptionLines(ctx, gen.EndSubscriptionLinesParams{MerchantID: s.MerchantID, SubscriptionID: s.ID, EndedAt: *s.EndedAt}); err != nil {

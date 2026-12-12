@@ -320,7 +320,7 @@ func recurringMeasures(t *testing.T) {
 	at(on(2))
 	startFleet(t, a.world)
 	disputed.notice(t, "evt_mrr_chargeback", "charge.dispute.created", disputed.dispute("dp_mrr", "needs_response", "chargeback", "fraudulent"))
-	require.Equal(t, billing.CancelTypeChargeback, *subscriptionState(t, a, membership.ID, "ended").CancelType)
+	require.Equal(t, billing.EndReasonChargeback, *subscriptionState(t, a, membership.ID, "ended").EndReason)
 	ended := month(3).Add(19*24*time.Hour + 12*time.Hour)
 	at(ended)
 	merchantEnds(second.ID)
@@ -530,10 +530,10 @@ func recurringMeasures(t *testing.T) {
 	// Each cancel decision counts in the month it was made, by its type and
 	// whether a resume took it back.
 	cancels := map[string]int64{}
-	for _, row := range metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"cancellations"}, By: []string{"time", "cancel_type", "reversed"},
+	for _, row := range metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"cancellations"}, By: []string{"time", "end_reason", "reversed"},
 		Grain: "month", Range: months}) {
 		if n := whole(t, row["cancellations"]); n != 0 {
-			cancels[fmt.Sprint(row["time"], " ", row["cancel_type"], " ", row["reversed"])] = n
+			cancels[fmt.Sprint(row["time"], " ", row["end_reason"], " ", row["reversed"])] = n
 		}
 	}
 	require.Equal(t, map[string]int64{bucket(1) + " merchant false": 1, bucket(2) + " chargeback false": 1, bucket(3) + " merchant false": 2,

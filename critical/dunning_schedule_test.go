@@ -105,7 +105,7 @@ func TestDunningSchedule(t *testing.T) {
 			}
 		}
 		ended := subscriptionState(t, a, sub.ID, "ended")
-		require.Equal(t, billing.CancelTypeExpired, *ended.CancelType)
+		require.Equal(t, billing.EndReasonDunningExhausted, *ended.EndReason)
 		require.Empty(t, incidentsOf(t, a.alpha, incidents.HoldControls, incidents.ControlDisarmed, ""))
 		access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
 		require.NoError(t, err)
@@ -330,7 +330,7 @@ func TestDunningSchedule(t *testing.T) {
 		a.clock.Advance(2 * time.Minute)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		ended := subscriptionState(t, a, sub.ID, "ended")
-		require.Equal(t, billing.CancelTypeExpired, *ended.CancelType)
+		require.Equal(t, billing.EndReasonDunningExhausted, *ended.EndReason)
 		require.Equal(t, charges, p.effects(t), "retry 4 never reached the provider")
 	})
 	t.Run("OR-J16-S53/a-raised-policy-gives-an-open-case-more-retries-at-its-new-spacing", func(t *testing.T) {

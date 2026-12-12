@@ -96,7 +96,7 @@ func voluntaryCancelsByDay(t *testing.T) {
 		}
 		c.p.core.DeleteSchedule(member.schedule)
 		book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: member.customer})
-		book.Subscriptions = append(book.Subscriptions, c.subscription(member, "legacy-"+member.schedule, &billing.DeclaredEnd{At: m.end, CanceledAt: m.at, CancelType: billing.CancelTypeUser}))
+		book.Subscriptions = append(book.Subscriptions, c.subscription(member, "legacy-"+member.schedule, &billing.DeclaredEnd{At: m.end, CanceledAt: m.at, EndReason: billing.EndReasonUser}))
 	}
 	res := c.post(t, book)
 	require.Len(t, res.Imported, 2, "%v", res.Reasons)
@@ -127,8 +127,8 @@ func failedPaymentEndsByDay(t *testing.T) {
 	book := billing.DeclaredBilling{}
 	ends := []struct {
 		end    time.Time
-		reason billing.CancelType
-	}{{c.now.Add(-12 * day), billing.CancelTypeExpired}, {c.now.Add(-20 * day), billing.CancelTypeUser}, {c.now.Add(-6 * day), ""}}
+		reason billing.EndReason
+	}{{c.now.Add(-12 * day), billing.EndReasonDunningExhausted}, {c.now.Add(-20 * day), billing.EndReasonUser}, {c.now.Add(-6 * day), ""}}
 	for _, m := range ends {
 		member := c.schedule(t, c.now.Add(-40*day), m.end)
 		for at := member.start; at.Before(m.end); at = at.Add(7 * day) {
@@ -136,7 +136,7 @@ func failedPaymentEndsByDay(t *testing.T) {
 		}
 		c.p.core.DeleteSchedule(member.schedule)
 		book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: member.customer})
-		book.Subscriptions = append(book.Subscriptions, c.subscription(member, "legacy-"+member.schedule, &billing.DeclaredEnd{At: m.end, CancelType: m.reason}))
+		book.Subscriptions = append(book.Subscriptions, c.subscription(member, "legacy-"+member.schedule, &billing.DeclaredEnd{At: m.end, EndReason: m.reason}))
 	}
 	res := c.post(t, book)
 	require.Len(t, res.Imported, 3, "%v", res.Reasons)

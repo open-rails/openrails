@@ -198,7 +198,7 @@ func DrainQueue(ctx context.Context, pool TxPool, merchantID uuid.UUID, batchSiz
 			Imported:           r.Imported,
 			Returned:           r.Returned,
 			Action:             r.Action,
-			CancelType:         r.CancelType,
+			EndReason:          r.EndReason,
 			DecidedAt:          r.DecidedAt,
 			EndsAt:             r.EndsAt,
 			RiskReason:         r.RiskReason,
@@ -1064,9 +1064,9 @@ func WithLayer2(sql, merchantArg string) string {
 		case "mrr_ln":
 			parts = append(parts, "mrr_ln AS NOT MATERIALIZED (SELECT merchant_id, id, subscription_id, subscription_item_id, customer_id, currency, product_id, price_id, occurred_at, mrr_before, mrr_after, delta, subscriber_delta, cause, imported, returned, movement_id FROM billing.mrr_movement_lines WHERE merchant_id = "+merchantArg+")")
 		case "mrr_ep":
-			parts = append(parts, "mrr_ep AS NOT MATERIALIZED (SELECT merchant_id, subscription_id, customer_id, id, cancel_type, decided_at, ends_at, stated_at, reversed_at FROM billing.mrr_cancel_episodes WHERE merchant_id = "+merchantArg+")")
+			parts = append(parts, "mrr_ep AS NOT MATERIALIZED (SELECT merchant_id, subscription_id, customer_id, id, end_reason, decided_at, ends_at, stated_at, reversed_at FROM billing.mrr_cancel_episodes WHERE merchant_id = "+merchantArg+")")
 		case "mrr_ep_items":
-			parts = append(parts, "mrr_ep_items AS NOT MATERIALIZED (SELECT merchant_id, subscription_id, customer_id, id, cancel_type, decided_at, ends_at, stated_at, reversed_at FROM billing.mrr_cancel_episodes WHERE merchant_id = "+merchantArg+" AND has_items)")
+			parts = append(parts, "mrr_ep_items AS NOT MATERIALIZED (SELECT merchant_id, subscription_id, customer_id, id, end_reason, decided_at, ends_at, stated_at, reversed_at FROM billing.mrr_cancel_episodes WHERE merchant_id = "+merchantArg+" AND has_items)")
 		}
 	}
 	if len(parts) == 0 {

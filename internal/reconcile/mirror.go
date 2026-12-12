@@ -242,7 +242,7 @@ func MarkProviderScheduleCanceled(
 	railSubscriptionID string,
 	rawStatus string,
 	canceledAt *time.Time,
-	cancelKind *models.CancelType,
+	endReason *models.EndReason,
 	observedAt time.Time,
 	source ProviderObservationSource,
 ) error {
@@ -263,8 +263,8 @@ func MarkProviderScheduleCanceled(
 		ObservedAt:         observedAt.UTC(),
 		ObservationSource:  string(source),
 	}
-	if cancelKind != nil {
-		params.CancelKind = validCancelKind(string(*cancelKind))
+	if endReason != nil {
+		params.EndReason = validEndReason(string(*endReason))
 	}
 	return q.MarkProviderScheduleCanceled(ctx, params)
 }
@@ -448,7 +448,7 @@ func buildProviderScheduleParams(
 	// Cancel metadata applies only to canceled rows.
 	if status == ProviderScheduleCanceled {
 		params.CanceledAt = utcTimePtr(enriched.CanceledAt)
-		params.CancelKind = validCancelKind(enriched.CancelKind)
+		params.EndReason = validEndReason(enriched.EndReason)
 	}
 
 	return params, true
@@ -716,10 +716,19 @@ func normalizeMirrorCurrency(s string) string {
 	return c
 }
 
-func validCancelKind(s string) *string {
-	switch strings.ToLower(strings.TrimSpace(s)) {
-	case "user", "merchant", "expired", "chargeback", "provider", "unknown":
-		k := strings.ToLower(strings.TrimSpace(s))
+func validEndReason(s string) *string {
+	k := strings.ToLower(strings.TrimSpace(s))
+	switch models.EndReason(k) {
+	case models.EndReasonUser,
+		models.EndReasonMerchant,
+		models.EndReasonDunningExhausted,
+		models.EndReasonUnpaidCutoff,
+		models.EndReasonProviderEnded,
+		models.EndReasonChargeback,
+		models.EndReasonRefund,
+		models.EndReasonUpgrade,
+		models.EndReasonAbandoned,
+		models.EndReasonUnknown:
 		return &k
 	default:
 		return nil

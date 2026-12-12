@@ -17,7 +17,7 @@ SELECT s.id,
        s.customer_id,
        s.rail_subscription_id,
        s.status,
-       s.cancel_type,
+       s.end_reason,
        s.started_at,
        s.ended_at,
        s.terms_amount,
@@ -70,7 +70,7 @@ type ListCustomerPSPSubscriptionsRow struct {
 	CustomerID         uuid.UUID
 	RailSubscriptionID *string
 	Status             string
-	CancelType         *string
+	EndReason          *string
 	StartedAt          *time.Time
 	EndedAt            *time.Time
 	TermsAmount        *int64
@@ -102,7 +102,7 @@ func (q *Queries) ListCustomerPSPSubscriptions(ctx context.Context, arg ListCust
 			&i.CustomerID,
 			&i.RailSubscriptionID,
 			&i.Status,
-			&i.CancelType,
+			&i.EndReason,
 			&i.StartedAt,
 			&i.EndedAt,
 			&i.TermsAmount,

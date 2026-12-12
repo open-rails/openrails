@@ -136,14 +136,14 @@ func Record(ctx context.Context, d *db.DB, bill Bill, now time.Time) (Result, er
 		if err != nil {
 			return result, err
 		}
-		terminal := models.CancelType(models.DerefStr(sub.CancelType)).Terminal()
+		terminal := models.EndReason(models.DerefStr(sub.EndReason)).Terminal()
 		canceled := incidents.EffectiveCancelAt(sub.Status == "ended", sub.StartedAt, sub.CanceledAt, sub.EndedAt)
 		// An engine charge after cancellation is its collection's; this
 		// names the provider's. Only charges within the 180-day refund window
 		// raise an actionable refund review.
 		if (sub.Status == "ended" || sub.CancelAtPeriodEnd) && canceled != nil && result.Payment.OccurredAt.After(*canceled) && !bill.Restores && bill.Owner != OwnerEngine && terminal &&
 			incidents.WithinRefundWindow(result.Payment.OccurredAt, now) {
-			cancelType := models.DerefStr(sub.CancelType)
+			endReason := models.DerefStr(sub.EndReason)
 			ev := map[string]any{
 				"customer_id":     billing.CustomerID(result.Payment.CustomerID).String(),
 				"subscription_id": billing.SubscriptionID(*bill.SubscriptionID).String(),
@@ -152,7 +152,7 @@ func Record(ctx context.Context, d *db.DB, bill Bill, now time.Time) (Result, er
 				"amount":          strconv.FormatInt(result.Payment.Amount, 10),
 				"currency":        result.Payment.Currency,
 				"charged_at":      result.Payment.OccurredAt.UTC().Format(time.RFC3339),
-				"cancel_type":     cancelType,
+				"end_reason":      endReason,
 			}
 			recommend.RefundChargeOffer(billing.PaymentID(result.Payment.ID), 0, billing.RefundChargedAfterCancel).Apply(ev)
 			if validCanceled := incidents.ValidCanceledAt(sub.StartedAt, sub.CanceledAt); validCanceled != nil {
@@ -174,7 +174,7 @@ func Record(ctx context.Context, d *db.DB, bill Bill, now time.Time) (Result, er
 				ev["schedule_active"] = true
 			}
 			evidence, _ := json.Marshal(ev)
-			action := incidents.ChargeAfterCancelAction(result.Payment.Amount, result.Payment.Currency, result.Payment.OccurredAt, canceled, cancelType, scheduleActive)
+			action := incidents.ChargeAfterCancelAction(result.Payment.Amount, result.Payment.Currency, result.Payment.OccurredAt, canceled, endReason, scheduleActive)
 			if _, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: mid.UUID(), PSP: &bill.PSPID, Type: incidents.PullChargeAfterCancel,
 				Subject: "payment:" + result.Payment.ID.String(), Action: action, Evidence: evidence}); err != nil {
 				return result, err

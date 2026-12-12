@@ -70,20 +70,20 @@ func TestMRRLayer3AndLayer2MetricsParity(t *testing.T) {
 	addSub := func(custID, pspID, prodID, priceID uuid.UUID, status string, rail string, startedAt time.Time) (uuid.UUID, uuid.UUID) {
 		subID := uuid.New()
 		itemID := uuid.New()
-		var ct *string
+		var er *string
 		var endedAt *time.Time
 		if status == "canceled" || status == "ended" {
 			status = "ended"
 			s := "user"
-			ct = &s
+			er = &s
 			ea := startedAt.Add(time.Hour)
 			endedAt = &ea
 		}
 		err := env.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			_, err := tx.Exec(ctx, `INSERT INTO billing.subscriptions (
-				merchant_id, id, customer_id, psp_id, product_id, price_id, status, cancel_type, rail, collection_policy, card_subscription, started_at, ended_at, created_at, updated_at
+				merchant_id, id, customer_id, psp_id, product_id, price_id, status, end_reason, rail, collection_policy, card_subscription, started_at, ended_at, created_at, updated_at
 			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'engine', true, $10, $11, $10, $10)`,
-				mid, subID, custID, pspID, prodID, priceID, status, ct, rail, startedAt, endedAt)
+				mid, subID, custID, pspID, prodID, priceID, status, er, rail, startedAt, endedAt)
 			require.NoError(t, err)
 			_, err = tx.Exec(ctx, `INSERT INTO billing.subscription_items (
 				merchant_id, id, subscription_id, customer_id, product_id, price_id, is_primary, quantity, created_at, updated_at
@@ -116,15 +116,15 @@ func TestMRRLayer3AndLayer2MetricsParity(t *testing.T) {
 
 	insertLog := func(tx pgx.Tx, subID uuid.UUID, itemID *uuid.UUID, custID uuid.UUID, kind string, at time.Time, changeID uuid.UUID,
 		currency *string, prodID, priceID *uuid.UUID, before, after *int64, cause *string, imported, returned *bool,
-		action, cancelType *string, decidedAt, endsAt *time.Time, riskReason *string) {
+		action, endReason *string, decidedAt, endsAt *time.Time, riskReason *string) {
 		_, err := tx.Exec(ctx, `INSERT INTO billing.mrr_log (
 			merchant_id, subscription_id, subscription_item_id, customer_id, kind, occurred_at, change_id,
 			currency, product_id, price_id, mrr_before, mrr, cause, imported, returned,
-			action, cancel_type, decided_at, ends_at, risk_reason
+			action, end_reason, decided_at, ends_at, risk_reason
 		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)`,
 			mid, subID, itemID, custID, kind, at, changeID,
 			currency, prodID, priceID, before, after, cause, imported, returned,
-			action, cancelType, decidedAt, endsAt, riskReason)
+			action, endReason, decidedAt, endsAt, riskReason)
 		require.NoError(t, err)
 	}
 	usd, eur := "USD", "EUR"
@@ -142,7 +142,7 @@ func TestMRRLayer3AndLayer2MetricsParity(t *testing.T) {
 
 		// custB: starts USD $35 on pspB Jan 2026, involuntary churn Mar 8 DST, reactivates May 15 14:10 (BEFORE mid-hour AsOf!)
 		insertLog(tx, subB1, &itemB1, env.custB, "level", t2026Jan, uuid.New(), &usd, &env.prodA, &env.priceB, i64(0), i64(3500), str("subscribed"), &bFalse, &bFalse, nil, nil, nil, nil, nil)
-		insertLog(tx, subB1, nil, env.custB, "cancel", t2026MarDST, uuid.New(), nil, nil, nil, nil, nil, nil, nil, nil, str("decided"), str("expired"), ts(t2026MarDST), ts(t2026MarDST), nil)
+		insertLog(tx, subB1, nil, env.custB, "cancel", t2026MarDST, uuid.New(), nil, nil, nil, nil, nil, nil, nil, nil, str("decided"), str("dunning_exhausted"), ts(t2026MarDST), ts(t2026MarDST), nil)
 		insertLog(tx, subB1, nil, env.custB, "cancel", t2026May, uuid.New(), nil, nil, nil, nil, nil, nil, nil, nil, str("reversed"), nil, nil, nil, nil)
 
 		// custC: starts USD $12 on prodB Feb 2026, CAPE decided May 10 ending May 15 14:45 (SAME UTC HOUR as AsOf, AFTER AsOf!)
@@ -237,7 +237,7 @@ func TestMRRLayer3AndLayer2MetricsParity(t *testing.T) {
 		{"cohort_utc_by_product_completed", &Query{Measures: []string{"cohort_retention"}, By: []string{"currency", "product_id", "cohort", "months_since_start", "basis"}, Range: &QueryRange{From: "2025-11-01", To: "2026-05-01"}}, time.UTC, asOf},
 
 		// Other Layer-2 served families: cancellations, net_expansion_mrr, ltv, compare!
-		{"cancellations_layer2", &Query{Measures: []string{"cancellations"}, By: []string{"time", "cancel_type", "reversed"}, Grain: "month", Range: &QueryRange{From: "2026-01-01", To: "2026-06-01"}}, time.UTC, asOf},
+		{"cancellations_layer2", &Query{Measures: []string{"cancellations"}, By: []string{"time", "end_reason", "reversed"}, Grain: "month", Range: &QueryRange{From: "2026-01-01", To: "2026-06-01"}}, time.UTC, asOf},
 		{"net_expansion_layer2", &Query{Measures: []string{"net_expansion_mrr"}, By: []string{"time", "currency", "movement"}, Grain: "month", Range: &QueryRange{From: "2026-01-01", To: "2026-06-01"}}, time.UTC, asOf},
 		{"ltv_layer2", &Query{Measures: []string{"ltv"}, By: []string{"time", "currency"}, Grain: "month", Range: &QueryRange{From: "2026-02-01", To: "2026-06-01"}}, time.UTC, asOf},
 		{"mrr_compare_previous_period", &Query{Measures: []string{"mrr", "net_new_mrr"}, By: []string{"currency"}, Compare: "previous_period", Range: &QueryRange{From: "2026-03-01", To: "2026-05-01"}}, time.UTC, asOf},
@@ -281,7 +281,7 @@ func TestMRRLayer3AndLayer2MetricsParity(t *testing.T) {
 		{ID: "q_flows", Query: Query{Measures: []string{"mrr_movements", "subscriber_movements"}, By: []string{"time", "currency", "movement"}, Grain: "month", Range: &QueryRange{From: "2025-11-01", To: "2026-06-01"}}},
 		{ID: "q_nrr", Query: Query{Measures: []string{"nrr", "grr", "subscriber_churn_rate"}, By: []string{"time", "currency"}, Grain: "month", Range: &QueryRange{From: "2025-12-01", To: "2026-05-01"}}},
 		{ID: "q_cohort", Query: Query{Measures: []string{"cohort_retention"}, By: []string{"currency", "cohort", "months_since_start", "basis"}, Range: &QueryRange{From: "2025-11-01", To: "2026-06-01"}}},
-		{ID: "q_cancels", Query: Query{Measures: []string{"cancellations"}, By: []string{"time", "cancel_type"}, Grain: "month", Range: &QueryRange{From: "2026-01-01", To: "2026-06-01"}}},
+		{ID: "q_cancels", Query: Query{Measures: []string{"cancellations"}, By: []string{"time", "end_reason"}, Grain: "month", Range: &QueryRange{From: "2026-01-01", To: "2026-06-01"}}},
 	}
 	batchRes := map[string]*Result{}
 	err = svc.Batch(ctx, asOf, nil, batchQueries, func(*Plan) error { return nil }, func(Page) {}, func(a BatchAnswer) {
@@ -303,7 +303,7 @@ func TestMRRLayer3AndLayer2MetricsParity(t *testing.T) {
 	// svc.Execute call drains custD INLINE via CatchUpIfSmall and immediately matches the CTE oracle!
 	t2021Sep := time.Date(2021, 9, 1, 0, 0, 0, 0, time.UTC)
 	err = env.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `UPDATE billing.subscriptions SET ended_at = $3, canceled_at = $3, cancel_type = 'user', updated_at = $3 WHERE merchant_id = $1 AND id = $2`,
+		_, err := tx.Exec(ctx, `UPDATE billing.subscriptions SET ended_at = $3, canceled_at = $3, end_reason = 'user', updated_at = $3 WHERE merchant_id = $1 AND id = $2`,
 			mid, subDold, t2021Sep)
 		require.NoError(t, err)
 		insertLog(tx, subDold, nil, custD, "cancel", t2021Sep, uuid.New(), nil, nil, nil, nil, nil, nil, nil, nil, str("decided"), str("user"), ts(t2021Sep), ts(t2021Sep), nil)
@@ -386,7 +386,7 @@ func TestMRRLayer3PerformanceAndBuffers(t *testing.T) {
 				if cancelAt.Before(asOf) {
 					_, err = tx.Exec(ctx, `INSERT INTO billing.mrr_log (
 						merchant_id, subscription_id, customer_id, kind, occurred_at, change_id,
-						action, cancel_type, decided_at, ends_at
+						action, end_reason, decided_at, ends_at
 					) VALUES ($1,$2,$3,'cancel',$4,$5,'decided','user',$4,$4)`,
 						mid, subID, cid, cancelAt, uuid.New())
 					if err != nil {

@@ -264,7 +264,7 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 				}
 				return err
 			}
-			_, err := lifecycle.CancelMembershipTx(ctx, db.NewWithPgxTx(s.Log, tx), &CancelMembershipParams{SubscriptionID: &subscription.ID, CancelType: models.CancelTypeUser, Reason: &reason, RefuseOwnedRenewal: true, Requested: true})
+			_, err := lifecycle.CancelMembershipTx(ctx, db.NewWithPgxTx(s.Log, tx), &CancelMembershipParams{SubscriptionID: &subscription.ID, EndReason: models.EndReasonUser, Reason: &reason, RefuseOwnedRenewal: true, Requested: true})
 			return err
 		})
 		if held != nil {
@@ -346,7 +346,7 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 		if !providerCancellable(locked.Status) || locked.CancelAtPeriodEnd {
 			return ErrSubscriptionNotActive
 		}
-		if _, err := Transition(locked, lifecycle.Cancel{Kind: lifecycle.CancelUser, At: now}, now); err != nil {
+		if _, err := Transition(locked, lifecycle.Cancel{Reason: lifecycle.EndUser, At: now}, now); err != nil {
 			return fmt.Errorf("cancel subscription %s: %w", locked.ID, err)
 		}
 		locked.SetCancelReason(reason)

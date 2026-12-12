@@ -36,44 +36,15 @@ func (s Status) Live() bool {
 	return s == Active || s == PastDue
 }
 
-// SubStatus is the granular detail within Status (empty on Active).
-type SubStatus string
+// DunningState holds the recovery phase while Status is PastDue (empty otherwise).
+type DunningState string
 
 const (
-	SubRetrying         SubStatus = "retrying"
-	SubAwaitingMethod   SubStatus = "awaiting_method"
-	SubResumedBacklog   SubStatus = "resumed_backlog"
-	SubIssuerDeferred   SubStatus = "issuer_deferred"
-	SubUserCancel       SubStatus = "user_cancel"
-	SubMerchantCancel   SubStatus = "merchant_cancel"
-	SubDunningExhausted SubStatus = "dunning_exhausted"
-	SubUnpaidCutoff     SubStatus = "unpaid_cutoff"
-	SubProviderEnded    SubStatus = "provider_ended"
-	SubChargeback       SubStatus = "chargeback"
-	SubRefund           SubStatus = "refund"
-	SubUpgrade          SubStatus = "upgrade"
-	SubLegacyUnknown    SubStatus = "legacy_unknown"
+	DunningRetrying       DunningState = "retrying"
+	DunningAwaitingMethod DunningState = "awaiting_method"
+	DunningResumedBacklog DunningState = "resumed_backlog"
+	DunningIssuerDeferred DunningState = "issuer_deferred"
 )
-
-// EndedSubStatus maps a CancelKind onto its canonical ended SubStatus.
-func EndedSubStatus(k CancelKind) SubStatus {
-	switch k {
-	case CancelUser:
-		return SubUserCancel
-	case CancelMerchant:
-		return SubMerchantCancel
-	case CancelExpired:
-		return SubDunningExhausted
-	case CancelChargeback:
-		return SubChargeback
-	case CancelProvider:
-		return SubProviderEnded
-	case CancelKind("upgrade"):
-		return SubUpgrade
-	default:
-		return SubLegacyUnknown
-	}
-}
 
 // Owner is who charges renewals and who retries declines.
 type Owner string
@@ -89,9 +60,9 @@ const (
 
 // Snapshot is the part of a subscription the machine decides on.
 type Snapshot struct {
-	Status    Status
-	SubStatus SubStatus
-	Owner     Owner
+	Status       Status
+	DunningState DunningState
+	Owner        Owner
 	// CancelAtPeriodEnd: a period-end cancellation is scheduled while the
 	// subscription remains Active through PaidThrough; EndedAt is zero until
 	// the period ends and PeriodEnded transitions it to Ended.
@@ -101,9 +72,9 @@ type Snapshot struct {
 	// EndedAt is when an Ended subscription ended (zero while live or
 	// awaiting period-end finalization).
 	EndedAt time.Time
-	// CancelKind records why an ended or period-end-canceling subscription
+	// EndReason records why an ended or period-end-canceling subscription
 	// ends.
-	CancelKind CancelKind
+	EndReason EndReason
 }
 
 // Bucket is the decline doctrine's answer (decline.Action).
@@ -119,19 +90,22 @@ const (
 	NonRecoverable
 )
 
-// CancelKind is the recorded reason a subscription was canceled.
-type CancelKind string
+// EndReason is why an ended or period-end-canceling subscription ends.
+type EndReason string
 
 const (
-	CancelUser       CancelKind = "user"
-	CancelMerchant   CancelKind = "merchant"
-	CancelChargeback CancelKind = "chargeback"
-	CancelExpired    CancelKind = "expired"
-	CancelProvider   CancelKind = "provider"
-	CancelAbandoned  CancelKind = "abandoned"
-	// CancelUnknown: the source recorded the end, not why. Like a lapse, a
+	EndUser             EndReason = "user"
+	EndMerchant         EndReason = "merchant"
+	EndDunningExhausted EndReason = "dunning_exhausted"
+	EndUnpaidCutoff     EndReason = "unpaid_cutoff"
+	EndProviderEnded    EndReason = "provider_ended"
+	EndChargeback       EndReason = "chargeback"
+	EndRefund           EndReason = "refund"
+	EndUpgrade          EndReason = "upgrade"
+	EndAbandoned        EndReason = "abandoned"
+	// EndUnknown: the source recorded the end, not why. Like a lapse, a
 	// later charge of its provider restores it.
-	CancelUnknown CancelKind = "unknown"
+	EndUnknown EndReason = "unknown"
 )
 
 // Event is one fact or command applied to a subscription.
@@ -217,16 +191,16 @@ type NoticeDisputed struct{}
 // PaidThrough is the end of the time paid for when the provider states it (a
 // CCBill cancellation's expiry); zero when it states none. Lapse is an end
 // that only stopped rebilling: its reactivation or next rebill restores it.
-// Kind, when set, is the reason a host's book recorded for the end.
+// Reason, when set, is the reason a host's book recorded for the end.
 type ProviderCanceled struct {
 	At, PaidThrough time.Time
 	Lapse           bool
-	Kind            CancelKind
+	Reason          EndReason
 }
 
 // Cancel is a user, merchant or chargeback cancellation.
 type Cancel struct {
-	Kind CancelKind
+	Reason EndReason
 	// Immediate ends access at At; otherwise access runs to PaidThrough.
 	Immediate bool
 	At        time.Time
@@ -344,28 +318,28 @@ func Apply(s Snapshot, e Event) (Snapshot, []Effect, error) {
 			return s, nil, nil // already paid through this period
 		}
 		if s.Status == Ended || s.CancelAtPeriodEnd {
-			if ev.KeepCanceled && s.Owner == Engine && (s.CancelKind == CancelUser || s.CancelKind == CancelMerchant) && (s.CancelAtPeriodEnd || !s.EndedAt.Before(s.PaidThrough)) {
+			if ev.KeepCanceled && s.Owner == Engine && (s.EndReason == EndUser || s.EndReason == EndMerchant) && (s.CancelAtPeriodEnd || !s.EndedAt.Before(s.PaidThrough)) {
 				s.PaidThrough = ev.PeriodEnd
 				if s.Status == Ended && ev.PeriodEnd.After(s.EndedAt) {
 					s.EndedAt = ev.PeriodEnd
 				}
 				return s, []Effect{GrantPeriod{ev.PeriodStart, ev.PeriodEnd}, CloseDunning{}, Notify{NoticeRenewed}}, nil
 			}
-			if s.CancelKind != CancelExpired && s.CancelKind != CancelUnknown && (s.Owner != Provider || s.CancelKind != CancelUser) {
+			if s.EndReason != EndDunningExhausted && s.EndReason != EndUnpaidCutoff && s.EndReason != EndUnknown && (s.Owner != Provider || s.EndReason != EndUser) {
 				return s, nil, ErrTerminal
 			}
 			// A lapsed end, one no one recorded a reason for, or a member's
 			// cancel at a provider that owns the schedule (a CCBill
 			// reactivation), that the provider billed anyway: the payment
 			// restores the subscription.
-			s.Status, s.SubStatus, s.CancelAtPeriodEnd, s.CancelKind, s.EndedAt, s.PaidThrough = Active, "", false, "", time.Time{}, ev.PeriodEnd
+			s.Status, s.DunningState, s.CancelAtPeriodEnd, s.EndReason, s.EndedAt, s.PaidThrough = Active, "", false, "", time.Time{}, ev.PeriodEnd
 			return s, []Effect{GrantPeriod{ev.PeriodStart, ev.PeriodEnd}, ReopenAccess{}, Notify{NoticeRenewed}}, nil
 		}
 		if !s.Status.Live() {
 			return s, nil, illegal(s, e)
 		}
 		wasDunning := s.Status == PastDue
-		s.Status, s.SubStatus, s.PaidThrough = Active, "", ev.PeriodEnd
+		s.Status, s.DunningState, s.PaidThrough = Active, "", ev.PeriodEnd
 		effects := []Effect{GrantPeriod{ev.PeriodStart, ev.PeriodEnd}}
 		if wasDunning {
 			effects = append(effects, CloseDunning{})
@@ -389,35 +363,35 @@ func Apply(s Snapshot, e Event) (Snapshot, []Effect, error) {
 			if s.Status != PastDue {
 				effects = []Effect{OpenDunning{ev.PeriodStart}}
 			}
-			s.Status, s.SubStatus = PastDue, SubRetrying
+			s.Status, s.DunningState = PastDue, DunningRetrying
 			return s, effects, nil
 		}
 		switch ev.Bucket {
 		case FixMethod:
 			// Charging stops until the member adds a card; the dunning window
 			// stays open, so the wait ends at exhaustion like any decline.
-			if s.Status == PastDue && s.SubStatus == SubAwaitingMethod {
+			if s.Status == PastDue && s.DunningState == DunningAwaitingMethod {
 				return s, nil, nil
 			}
 			effects := []Effect{Notify{NoticeUpdateMethod}}
 			if s.Status != PastDue {
 				effects = append([]Effect{OpenDunning{ev.PeriodStart}}, effects...)
 			}
-			s.Status, s.SubStatus = PastDue, SubAwaitingMethod
+			s.Status, s.DunningState = PastDue, DunningAwaitingMethod
 			return s, effects, nil
 		case NonRecoverable:
 			end := s.PaidThrough
 			if ev.At.After(end) {
 				end = ev.At
 			}
-			s.Status, s.SubStatus, s.CancelAtPeriodEnd, s.CancelKind, s.EndedAt = Ended, SubDunningExhausted, false, CancelExpired, end
+			s.Status, s.DunningState, s.CancelAtPeriodEnd, s.EndReason, s.EndedAt = Ended, "", false, EndDunningExhausted, end
 			return s, []Effect{CloseDunning{}, EndAccess{At: end}, QueueProviderCancel{}, Notify{NoticeEnded}}, nil
 		default:
 			effects := []Effect{Notify{NoticePaymentFailed}}
 			if s.Status != PastDue {
 				effects = append([]Effect{OpenDunning{ev.PeriodStart}}, effects...)
 			}
-			s.Status, s.SubStatus = PastDue, SubRetrying
+			s.Status, s.DunningState = PastDue, DunningRetrying
 			return s, effects, nil
 		}
 
@@ -426,7 +400,7 @@ func Apply(s Snapshot, e Event) (Snapshot, []Effect, error) {
 		if s.Owner != NMISchedule || s.CancelAtPeriodEnd || s.Status != Active || !ev.PeriodStart.Equal(s.PaidThrough) {
 			return s, nil, nil
 		}
-		s.Status, s.SubStatus = PastDue, SubRetrying
+		s.Status, s.DunningState = PastDue, DunningRetrying
 		return s, []Effect{OpenDunning{ev.PeriodStart}}, nil
 
 	case CollectionResumed:
@@ -435,7 +409,7 @@ func Apply(s Snapshot, e Event) (Snapshot, []Effect, error) {
 		if s.Owner == Provider || s.CancelAtPeriodEnd || s.Status != Active || !ev.PeriodStart.Equal(s.PaidThrough) || ev.Due.Before(s.PaidThrough) {
 			return s, nil, nil
 		}
-		s.Status, s.SubStatus, s.PaidThrough = PastDue, SubResumedBacklog, ev.Due
+		s.Status, s.DunningState, s.PaidThrough = PastDue, DunningResumedBacklog, ev.Due
 		return s, []Effect{OpenDunning{ev.Due}}, nil
 
 	case RenewalReanchored:
@@ -443,7 +417,7 @@ func Apply(s Snapshot, e Event) (Snapshot, []Effect, error) {
 			return s, nil, illegal(s, e)
 		}
 		wasDunning := s.Status == PastDue
-		s.Status, s.SubStatus, s.PaidThrough = Active, "", ev.At
+		s.Status, s.DunningState, s.PaidThrough = Active, "", ev.At
 		if wasDunning {
 			return s, []Effect{CloseDunning{}}, nil
 		}
@@ -453,27 +427,27 @@ func Apply(s Snapshot, e Event) (Snapshot, []Effect, error) {
 		if (s.Status != Ended && !s.Status.Live()) || !ev.PeriodEnd.After(ev.PeriodStart) {
 			return s, nil, illegal(s, e)
 		}
-		s.Status, s.SubStatus, s.CancelAtPeriodEnd, s.CancelKind, s.EndedAt = Active, "", false, "", time.Time{}
+		s.Status, s.DunningState, s.CancelAtPeriodEnd, s.EndReason, s.EndedAt = Active, "", false, "", time.Time{}
 		if ev.PeriodEnd.After(s.PaidThrough) {
 			s.PaidThrough = ev.PeriodEnd
 		}
 		return s, []Effect{GrantPeriod{ev.PeriodStart, ev.PeriodEnd}, ReopenAccess{}}, nil
 
 	case MethodReplaced, RecurringAgreementRestored:
-		if s.Status != PastDue || s.SubStatus != SubAwaitingMethod {
+		if s.Status != PastDue || s.DunningState != DunningAwaitingMethod {
 			return s, nil, nil
 		}
-		s.Status, s.SubStatus = PastDue, SubRetrying
+		s.Status, s.DunningState = PastDue, DunningRetrying
 		return s, []Effect{OpenDunning{s.PaidThrough}}, nil
 
 	case DunningExhausted:
 		if s.CancelAtPeriodEnd {
-			return s, nil, nil // a scheduled period-end cancel keeps its decided cancel kind until period end
+			return s, nil, nil // a scheduled period-end cancel keeps its decided end reason until period end
 		}
 		if !s.Status.Live() {
 			return s, nil, illegal(s, e)
 		}
-		s.Status, s.SubStatus, s.CancelAtPeriodEnd, s.CancelKind, s.EndedAt = Ended, SubDunningExhausted, false, CancelExpired, ev.At
+		s.Status, s.DunningState, s.CancelAtPeriodEnd, s.EndReason, s.EndedAt = Ended, "", false, EndDunningExhausted, ev.At
 		return s, []Effect{CloseDunning{}, EndAccess{At: ev.At}, QueueProviderCancel{}, Notify{NoticeEnded}}, nil
 
 	case TerminalHeld:
@@ -482,7 +456,7 @@ func Apply(s Snapshot, e Event) (Snapshot, []Effect, error) {
 		}
 		if s.Owner == Engine {
 			if s.Status != PastDue {
-				s.Status, s.SubStatus = PastDue, SubRetrying
+				s.Status, s.DunningState = PastDue, DunningRetrying
 			}
 			return s, []Effect{CloseDunning{}}, nil
 		}
@@ -492,7 +466,7 @@ func Apply(s Snapshot, e Event) (Snapshot, []Effect, error) {
 		if !s.Status.Live() || !s.PaidThrough.After(ev.At) {
 			return s, nil, nil
 		}
-		s.Status, s.SubStatus = Active, ""
+		s.Status, s.DunningState = Active, ""
 		return s, nil, nil
 
 	case PeriodStated:
@@ -502,11 +476,11 @@ func Apply(s Snapshot, e Event) (Snapshot, []Effect, error) {
 		if s.Status != Active || !s.PaidThrough.IsZero() {
 			return s, nil, nil
 		}
-		s.Status, s.SubStatus, s.PaidThrough = Active, "", ev.PeriodEnd
+		s.Status, s.DunningState, s.PaidThrough = Active, "", ev.PeriodEnd
 		return s, []Effect{GrantPeriod{ev.PeriodStart, ev.PeriodEnd}}, nil
 
 	case DunningStale:
-		if !s.Status.Live() || s.SubStatus == SubAwaitingMethod || s.CancelAtPeriodEnd {
+		if !s.Status.Live() || s.DunningState == DunningAwaitingMethod || s.CancelAtPeriodEnd {
 			return s, nil, nil
 		}
 		if s.Owner == Engine {
@@ -544,33 +518,33 @@ func Apply(s Snapshot, e Event) (Snapshot, []Effect, error) {
 		if s.PaidThrough.After(end) {
 			end = s.PaidThrough // what was paid for is kept
 		}
-		kind := CancelProvider
+		reason := EndProviderEnded
 		if ev.Lapse {
-			kind = CancelExpired
+			reason = EndDunningExhausted
 		}
-		if ev.Kind != "" {
-			kind = ev.Kind
-		} else if s.CancelAtPeriodEnd && s.CancelKind != "" && s.CancelKind != CancelProvider && s.CancelKind != CancelUnknown {
-			// Preserve the previously decided cancel kind (e.g. user/merchant)
+		if ev.Reason != "" {
+			reason = ev.Reason
+		} else if s.CancelAtPeriodEnd && s.EndReason != "" && s.EndReason != EndProviderEnded && s.EndReason != EndUnknown {
+			// Preserve the previously decided end reason (e.g. user/merchant)
 			// when the provider confirms the scheduled period-end cancellation.
-			kind = s.CancelKind
+			reason = s.EndReason
 		}
-		s.Status, s.SubStatus, s.CancelAtPeriodEnd, s.CancelKind, s.EndedAt = Ended, EndedSubStatus(kind), false, kind, end
+		s.Status, s.DunningState, s.CancelAtPeriodEnd, s.EndReason, s.EndedAt = Ended, "", false, reason, end
 		return s, append(effects, CloseDunning{}, EndAccess{At: end}, Notify{NoticeEnded}), nil
 
 	case Cancel:
-		if ev.Kind == "" {
-			return s, nil, invalid(e, "cancel kind required")
+		if ev.Reason == "" {
+			return s, nil, invalid(e, "end reason required")
 		}
+		isLapse := ev.Reason == EndDunningExhausted || ev.Reason == EndUnpaidCutoff
 		if s.Status == Ended {
 			// A later immediate cancel (a chargeback, a merchant revoke) ends
 			// paid access now; otherwise the first decided cancel stands. Its
-			// kind replaces the recorded one unless it is a lapse, which would
+			// reason replaces the recorded one unless it is a lapse, which would
 			// make a decided end revivable, or the end is a chargeback's.
-			if ev.Immediate || ev.Kind == CancelChargeback {
-				if ev.Kind != CancelExpired && s.CancelKind != CancelChargeback {
-					s.CancelKind = ev.Kind
-					s.SubStatus = EndedSubStatus(ev.Kind)
+			if ev.Immediate || ev.Reason == EndChargeback {
+				if !isLapse && s.EndReason != EndChargeback {
+					s.EndReason = ev.Reason
 				}
 				if s.EndedAt.After(ev.At) {
 					s.EndedAt = ev.At
@@ -586,34 +560,34 @@ func Apply(s Snapshot, e Event) (Snapshot, []Effect, error) {
 			// Already scheduled to cancel at period end. An immediate revoke
 			// or chargeback ends it now; otherwise the first decided cancel
 			// stands.
-			if ev.Immediate || ev.Kind == CancelChargeback {
-				if ev.Kind != CancelExpired && s.CancelKind != CancelChargeback {
-					s.CancelKind = ev.Kind
+			if ev.Immediate || ev.Reason == EndChargeback {
+				if !isLapse && s.EndReason != EndChargeback {
+					s.EndReason = ev.Reason
 				}
-				s.Status, s.SubStatus, s.CancelAtPeriodEnd, s.EndedAt = Ended, EndedSubStatus(s.CancelKind), false, ev.At
+				s.Status, s.DunningState, s.CancelAtPeriodEnd, s.EndedAt = Ended, "", false, ev.At
 				return s, []Effect{CloseDunning{}, EndAccess{At: ev.At, Revoke: true}, QueueProviderCancel{}, Notify{NoticeEnded}}, nil
 			}
 			return s, nil, nil
 		}
-		if s.Status == Active && !ev.Immediate && ev.Kind != CancelChargeback && s.PaidThrough.After(ev.At) {
+		if s.Status == Active && !ev.Immediate && ev.Reason != EndChargeback && s.PaidThrough.After(ev.At) {
 			// Period-end cancellation of an active subscription: stays active
 			// with cancel_at_period_end = true until PaidThrough. EndedAt
 			// remains unset and NoticeEnded is deferred until PeriodEnded.
-			s.Status, s.SubStatus, s.CancelAtPeriodEnd, s.CancelKind, s.EndedAt = Active, "", true, ev.Kind, time.Time{}
+			s.Status, s.DunningState, s.CancelAtPeriodEnd, s.EndReason, s.EndedAt = Active, "", true, ev.Reason, time.Time{}
 			return s, []Effect{CloseDunning{}, EndAccess{At: s.PaidThrough, Revoke: false}, QueueProviderCancel{}, Notify{NoticeCanceled}}, nil
 		}
 		end := ev.At
-		if !ev.Immediate && ev.Kind != CancelChargeback && s.PaidThrough.After(end) {
+		if !ev.Immediate && ev.Reason != EndChargeback && s.PaidThrough.After(end) {
 			end = s.PaidThrough
 		}
-		s.Status, s.SubStatus, s.CancelAtPeriodEnd, s.CancelKind, s.EndedAt = Ended, EndedSubStatus(ev.Kind), false, ev.Kind, end
-		return s, []Effect{CloseDunning{}, EndAccess{At: end, Revoke: ev.Immediate || ev.Kind == CancelChargeback}, QueueProviderCancel{}, Notify{NoticeEnded}}, nil
+		s.Status, s.DunningState, s.CancelAtPeriodEnd, s.EndReason, s.EndedAt = Ended, "", false, ev.Reason, end
+		return s, []Effect{CloseDunning{}, EndAccess{At: end, Revoke: ev.Immediate || ev.Reason == EndChargeback}, QueueProviderCancel{}, Notify{NoticeEnded}}, nil
 
 	case Resume:
-		resumable := s.CancelKind == CancelUser || s.CancelKind == CancelMerchant || s.CancelKind == CancelExpired || s.CancelKind == CancelUnknown
+		resumable := s.EndReason == EndUser || s.EndReason == EndMerchant || s.EndReason == EndDunningExhausted || s.EndReason == EndUnpaidCutoff || s.EndReason == EndUnknown
 		if ((s.Status == Active && s.CancelAtPeriodEnd) || (s.Status == Ended && !s.EndedAt.Before(s.PaidThrough))) &&
 			resumable && s.PaidThrough.After(ev.At) {
-			s.Status, s.SubStatus, s.CancelAtPeriodEnd, s.CancelKind, s.EndedAt = Active, "", false, "", time.Time{}
+			s.Status, s.DunningState, s.CancelAtPeriodEnd, s.EndReason, s.EndedAt = Active, "", false, "", time.Time{}
 			return s, []Effect{ReopenAccess{}}, nil
 		}
 		return s, nil, illegal(s, e)
@@ -629,7 +603,7 @@ func Apply(s Snapshot, e Event) (Snapshot, []Effect, error) {
 			return s, nil, nil
 		}
 		end := s.PaidThrough
-		s.Status, s.SubStatus, s.CancelAtPeriodEnd, s.EndedAt = Ended, EndedSubStatus(s.CancelKind), false, end
+		s.Status, s.DunningState, s.CancelAtPeriodEnd, s.EndedAt = Ended, "", false, end
 		return s, []Effect{CloseDunning{}, EndAccess{At: end, Revoke: false}, Notify{NoticeEnded}}, nil
 	}
 	return s, nil, fmt.Errorf("%w: unknown event %T", ErrInvalid, e)

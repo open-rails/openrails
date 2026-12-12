@@ -318,7 +318,7 @@ func TestPhase2aHotWindowSettlementAndOutageSafety(t *testing.T) {
 	// Once those remaining catch-up rows are resolved (e.g. ended), the next
 	// hot-window step sees zero ListCatchUpSubscriptions and completes catch-up!
 	_, err = database.DataPool().Exec(ctx,
-		`UPDATE `+schema+`.subscriptions SET status = 'ended', sub_status = 'user_cancel', cancel_type = 'user', ended_at = $2, provider_read_at = COALESCE(provider_read_at, $2)
+		`UPDATE `+schema+`.subscriptions SET status = 'ended', dunning_state = NULL, end_reason = 'user', ended_at = $2, provider_read_at = COALESCE(provider_read_at, $2)
 		 WHERE merchant_id = $1 AND id = ANY($3::uuid[])`,
 		mid.UUID(), now, []uuid.UUID{subDeclined, subOverdueDeclined, subAnnual, subUncharged, subUnheld})
 	require.NoError(t, err)
@@ -787,7 +787,7 @@ func TestBackfillPaymentCardsRefundsAndEndedSubAttempts(t *testing.T) {
 			require.NoError(t, err)
 		}
 		_, err = tx.Exec(ctx,
-			`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, status, cancel_type, canceled_at, started_at, ended_at, provider_read_at, rail, collection_policy, card_subscription, rail_subscription_id, psp_id)
+			`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, status, end_reason, canceled_at, started_at, ended_at, provider_read_at, rail, collection_policy, card_subscription, rail_subscription_id, psp_id)
 			 VALUES ($1, $2, $3, $4, $5, 'ended', 'user', $7, $6, $7, $8, 'nmi', 'nmi_schedule', true, 's_ended_hist', $9)`,
 			mid.UUID(), subEnded, custEnded, prodID, priceID, started, ren1.Add(5*24*time.Hour), now, pspID)
 		return err

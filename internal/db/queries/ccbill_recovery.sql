@@ -13,30 +13,21 @@ ORDER BY price.created_at, price.id;
 -- An end whose reason was unknown takes the one CCBill's record states, and
 -- the cancel's decision when it dates it.
 UPDATE billing.subscriptions
-SET cancel_type = sqlc.arg(cancel_type)::text,
-    sub_status = CASE sqlc.arg(cancel_type)::text
-        WHEN 'user' THEN 'user_cancel'
-        WHEN 'merchant' THEN 'merchant_cancel'
-        WHEN 'expired' THEN 'dunning_exhausted'
-        WHEN 'chargeback' THEN 'chargeback'
-        WHEN 'upgrade' THEN 'upgrade'
-        WHEN 'provider' THEN 'provider_ended'
-        ELSE 'legacy_unknown'
-    END,
+SET end_reason = sqlc.arg(end_reason)::text,
     canceled_at = COALESCE(canceled_at, CASE WHEN sqlc.narg(canceled_at)::timestamptz IS NOT NULL THEN LEAST(sqlc.narg(canceled_at)::timestamptz, ended_at) END),
     row_version = row_version + 1, updated_at = sqlc.arg(now)::timestamptz
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND status = 'ended' AND cancel_type = 'unknown'
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND status = 'ended' AND end_reason = 'unknown'
 RETURNING *;
 
 -- name: ListCCBillUnknownsByKey :many
 -- The PSP's CCBill subscriptions among keys (billing.rail_subscription_key)
 -- with a fact their source did not record, or, among signed, a start a
 -- signup may date earlier than the evidence did.
-SELECT id, customer_id, product_id, price_id, psp_id, rail_subscription_id, rail_subscription_key, status, cancel_type, started_at, ended_at
+SELECT id, customer_id, product_id, price_id, psp_id, rail_subscription_id, rail_subscription_key, status, end_reason, started_at, ended_at
 FROM billing.subscriptions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid AND rail_subscription_key = ANY(sqlc.arg(keys)::text[])
   AND rail = 'ccbill' AND deleted_at IS NULL
-  AND (price_id IS NULL OR started_at IS NULL OR provider_read_at IS NULL OR rail_subscription_key = ANY(sqlc.arg(signed)::text[]) OR status = 'ended' AND cancel_type = 'unknown');
+  AND (price_id IS NULL OR started_at IS NULL OR provider_read_at IS NULL OR rail_subscription_key = ANY(sqlc.arg(signed)::text[]) OR status = 'ended' AND end_reason = 'unknown');
 
 -- name: ListCCBillEndedBookSubs :many
 -- The PSP's canceled CCBill subscriptions among keys (billing.rail_subscription_key)

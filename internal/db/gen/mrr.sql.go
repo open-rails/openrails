@@ -18,7 +18,7 @@ WITH c AS (
                     set_config('openrails.mrr_change_id', uuidv7()::text, true))::uuid AS id
 )
 INSERT INTO billing.mrr_log (merchant_id, subscription_id, subscription_item_id, customer_id, kind, occurred_at, change_id, currency, product_id, price_id,
-    mrr_before, mrr, cause, imported, returned, action, cancel_type, decided_at, ends_at, reason, actor, origin, risk_reason)
+    mrr_before, mrr, cause, imported, returned, action, end_reason, decided_at, ends_at, reason, actor, origin, risk_reason)
 SELECT $1::uuid, r.subscription_id, r.subscription_item_id, r.customer_id, r.kind, r.occurred_at, c.id, r.currency, r.product_id, r.price_id,
     r.mrr_before, r.mrr, r.cause, r.imported,
     CASE WHEN r.kind = 'level' THEN r.mrr_before = 0 AND r.mrr > 0 AND (COALESCE(r.returned, false) OR EXISTS (
@@ -33,10 +33,10 @@ SELECT $1::uuid, r.subscription_id, r.subscription_item_id, r.customer_id, r.kin
                           AND y.reversal_kind IS NULL AND y.amount > 0 AND y.deleted_at IS NULL)
                OR EXISTS (SELECT 1 FROM billing.payment_attempts a WHERE a.merchant_id = s.merchant_id AND a.subscription_id = s.id AND a.outcome = 'approved'))))
     END,
-    r.action, r.cancel_type, r.decided_at, r.ends_at, r.reason, r.actor, r.origin, r.risk_reason
+    r.action, r.end_reason, r.decided_at, r.ends_at, r.reason, r.actor, r.origin, r.risk_reason
 FROM c CROSS JOIN jsonb_to_recordset($2::jsonb) AS r(ord int, subscription_id uuid, subscription_item_id uuid, customer_id uuid, kind text, occurred_at timestamptz,
     currency text, product_id uuid, price_id uuid, mrr_before bigint, mrr bigint, cause text, imported boolean, returned boolean, action text,
-    cancel_type text, decided_at timestamptz, ends_at timestamptz, reason text, actor text, origin text, risk_reason text)
+    end_reason text, decided_at timestamptz, ends_at timestamptz, reason text, actor text, origin text, risk_reason text)
 ORDER BY r.ord
 `
 
@@ -162,7 +162,7 @@ func (q *Queries) FirstLiveMRRLevels(ctx context.Context, arg FirstLiveMRRLevels
 
 const latestMRRLog = `-- name: LatestMRRLog :many
 
-SELECT DISTINCT ON (l.kind, l.subscription_item_id) l.kind, l.subscription_item_id, l.occurred_at, l.currency, l.product_id, l.price_id, l.mrr, l.action, l.cancel_type, l.decided_at, l.ends_at, l.reason,
+SELECT DISTINCT ON (l.kind, l.subscription_item_id) l.kind, l.subscription_item_id, l.occurred_at, l.currency, l.product_id, l.price_id, l.mrr, l.action, l.end_reason, l.decided_at, l.ends_at, l.reason,
        l.risk_reason
 FROM billing.mrr_log l
 WHERE l.merchant_id = $1::uuid AND l.subscription_id = $2::uuid
@@ -183,7 +183,7 @@ type LatestMRRLogRow struct {
 	PriceID            *uuid.UUID
 	Mrr                *int64
 	Action             *string
-	CancelType         *string
+	EndReason          *string
 	DecidedAt          *time.Time
 	EndsAt             *time.Time
 	Reason             *string
@@ -213,7 +213,7 @@ func (q *Queries) LatestMRRLog(ctx context.Context, arg LatestMRRLogParams) ([]L
 			&i.PriceID,
 			&i.Mrr,
 			&i.Action,
-			&i.CancelType,
+			&i.EndReason,
 			&i.DecidedAt,
 			&i.EndsAt,
 			&i.Reason,

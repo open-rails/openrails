@@ -65,7 +65,7 @@ func (s *SubscriptionLifecycleService) assertActiveTransitionAllowed(ctx context
 		Rail:           subscription.Rail,
 		FromStatus:     subscription.Status,
 		ToStatus:       models.StatusActive,
-		CancelType:     NormalizeCancelType(subscription.CancelType),
+		EndReason:      NormalizeEndReason(subscription.EndReason),
 		Trigger:        trigger,
 		Reason:         reason,
 	}

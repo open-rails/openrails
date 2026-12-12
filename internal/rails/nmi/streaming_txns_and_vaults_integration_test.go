@@ -629,40 +629,35 @@ func TestStepVaultHydrationStreamingFillMissingOnlyLinkingAndGuards(t *testing.T
 			return err
 		}
 
-		insertSub := func(id, cid uuid.UUID, status, ref string, cardSub bool) error {
-			var cancelType *string
-			if status == "canceled" {
-				ct := "merchant"
-				cancelType = &ct
-			}
+		insertSub := func(id, cid uuid.UUID, status string, dunningState, endReason *string, ref string, cardSub bool) error {
 			_, err := tx.Exec(ctx,
-				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, status, cancel_type, rail, collection_policy, card_subscription, rail_subscription_id, psp_id)
-				 VALUES ($1, $2, $3, $4, $5, $6, $7, 'nmi', 'nmi_schedule', $8, $9, $10)`,
-				mid.UUID(), id, cid, prodID, priceID, status, cancelType, cardSub, ref, pspID)
+				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, status, dunning_state, end_reason, rail, collection_policy, card_subscription, rail_subscription_id, psp_id)
+				 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'nmi', 'nmi_schedule', $9, $10, $11)`,
+				mid.UUID(), id, cid, prodID, priceID, status, dunningState, endReason, cardSub, ref, pspID)
 			return err
 		}
-		if err := insertSub(sub2Active, cust2, "active", "s_c2_active", true); err != nil {
+		if err := insertSub(sub2Active, cust2, "active", nil, nil, "s_c2_active", true); err != nil {
 			return err
 		}
-		if err := insertSub(sub2Canceled, cust2, "canceled", "s_c2_canceled", true); err != nil {
+		if err := insertSub(sub2Canceled, cust2, "ended", nil, strPtr("merchant"), "s_c2_canceled", true); err != nil {
 			return err
 		}
-		if err := insertSub(sub2Pending, cust2, "pending", "s_c2_pending", true); err != nil {
+		if err := insertSub(sub2Pending, cust2, "ended", nil, strPtr("abandoned"), "s_c2_pending", true); err != nil {
 			return err
 		}
-		if err := insertSub(sub2Awaiting, cust2, "awaiting_method", "s_c2_awaiting", true); err != nil {
+		if err := insertSub(sub2Awaiting, cust2, "past_due", strPtr("awaiting_method"), nil, "s_c2_awaiting", true); err != nil {
 			return err
 		}
-		if err := insertSub(sub2NonCard, cust2, "active", "s_c2_noncard", false); err != nil {
+		if err := insertSub(sub2NonCard, cust2, "active", nil, nil, "s_c2_noncard", false); err != nil {
 			return err
 		}
-		if err := insertSub(sub3Active, cust3, "active", "s_c3_active", true); err != nil {
+		if err := insertSub(sub3Active, cust3, "active", nil, nil, "s_c3_active", true); err != nil {
 			return err
 		}
-		if err := insertSub(sub4Active, cust4, "active", "s_c4_active", true); err != nil {
+		if err := insertSub(sub4Active, cust4, "active", nil, nil, "s_c4_active", true); err != nil {
 			return err
 		}
-		return insertSub(sub5Active, cust5, "active", "s_c5_active", true)
+		return insertSub(sub5Active, cust5, "active", nil, nil, "s_c5_active", true)
 	}))
 
 	client := newMockNMIClient(t, gateway)

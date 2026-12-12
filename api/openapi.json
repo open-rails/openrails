@@ -6727,6 +6727,38 @@
             }
           },
           {
+            "name": "dunning_state",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "awaiting_method",
+                "issuer_deferred",
+                "resumed_backlog",
+                "retrying"
+              ]
+            }
+          },
+          {
+            "name": "end_reason",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "abandoned",
+                "chargeback",
+                "dunning_exhausted",
+                "merchant",
+                "provider_ended",
+                "refund",
+                "unknown",
+                "unpaid_cutoff",
+                "upgrade",
+                "user"
+              ]
+            }
+          },
+          {
             "name": "expires_before",
             "in": "query",
             "schema": {
@@ -6842,28 +6874,6 @@
                 "active",
                 "ended",
                 "past_due"
-              ]
-            }
-          },
-          {
-            "name": "sub_status",
-            "in": "query",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "awaiting_method",
-                "chargeback",
-                "dunning_exhausted",
-                "issuer_deferred",
-                "legacy_unknown",
-                "merchant_cancel",
-                "provider_ended",
-                "refund",
-                "resumed_backlog",
-                "retrying",
-                "unpaid_cutoff",
-                "upgrade",
-                "user_cancel"
               ]
             }
           },
@@ -27872,15 +27882,17 @@
             "type": "string",
             "format": "date-time"
           },
-          "cancel_type": {
+          "end_reason": {
             "type": "string",
             "enum": [
               "abandoned",
               "chargeback",
-              "expired",
+              "dunning_exhausted",
               "merchant",
-              "provider",
+              "provider_ended",
+              "refund",
               "unknown",
+              "unpaid_cutoff",
               "upgrade",
               "user"
             ]
@@ -40876,24 +40888,15 @@
               "past_due"
             ]
           },
-          "sub_status": {
+          "dunning_state": {
             "oneOf": [
               {
                 "type": "string",
                 "enum": [
                   "awaiting_method",
-                  "chargeback",
-                  "dunning_exhausted",
                   "issuer_deferred",
-                  "legacy_unknown",
-                  "merchant_cancel",
-                  "provider_ended",
-                  "refund",
                   "resumed_backlog",
-                  "retrying",
-                  "unpaid_cutoff",
-                  "upgrade",
-                  "user_cancel"
+                  "retrying"
                 ]
               },
               {
@@ -40999,17 +41002,19 @@
               }
             ]
           },
-          "cancel_type": {
+          "end_reason": {
             "oneOf": [
               {
                 "type": "string",
                 "enum": [
                   "abandoned",
                   "chargeback",
-                  "expired",
+                  "dunning_exhausted",
                   "merchant",
-                  "provider",
+                  "provider_ended",
+                  "refund",
                   "unknown",
+                  "unpaid_cutoff",
                   "upgrade",
                   "user"
                 ]
@@ -41079,7 +41084,7 @@
           "rail",
           "rail_subscription_id",
           "status",
-          "sub_status",
+          "dunning_state",
           "cancel_at_period_end",
           "terms",
           "scheduled_change",
@@ -41090,7 +41095,7 @@
           "current_period_starts_at",
           "current_period_ends_at",
           "canceled_at",
-          "cancel_type",
+          "end_reason",
           "resumable",
           "cancel_mode",
           "next_action",
@@ -41756,54 +41761,38 @@
               "past_due"
             ]
           },
-          "from_sub_status": {
+          "from_dunning_state": {
             "type": "string",
             "enum": [
               "awaiting_method",
-              "chargeback",
-              "dunning_exhausted",
               "issuer_deferred",
-              "legacy_unknown",
-              "merchant_cancel",
-              "provider_ended",
-              "refund",
               "resumed_backlog",
-              "retrying",
-              "unpaid_cutoff",
-              "upgrade",
-              "user_cancel"
+              "retrying"
             ]
           },
-          "to_sub_status": {
+          "to_dunning_state": {
             "type": "string",
             "enum": [
               "awaiting_method",
-              "chargeback",
-              "dunning_exhausted",
               "issuer_deferred",
-              "legacy_unknown",
-              "merchant_cancel",
-              "provider_ended",
-              "refund",
               "resumed_backlog",
-              "retrying",
-              "unpaid_cutoff",
-              "upgrade",
-              "user_cancel"
+              "retrying"
             ]
           },
           "decision": {
             "type": "string"
           },
-          "cancel_type": {
+          "end_reason": {
             "type": "string",
             "enum": [
               "abandoned",
               "chargeback",
-              "expired",
+              "dunning_exhausted",
               "merchant",
-              "provider",
+              "provider_ended",
+              "refund",
               "unknown",
+              "unpaid_cutoff",
               "upgrade",
               "user"
             ]

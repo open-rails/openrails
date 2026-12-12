@@ -24,7 +24,7 @@ INSERT INTO billing.provider_schedules (
     last_billed_at,
     started_at,
     canceled_at,
-    cancel_kind,
+    end_reason,
     raw_payload,
     observed_at,
     observation_source,
@@ -49,7 +49,7 @@ INSERT INTO billing.provider_schedules (
     sqlc.narg(last_billed_at)::timestamptz,
     sqlc.narg(started_at)::timestamptz,
     sqlc.narg(canceled_at)::timestamptz,
-    sqlc.narg(cancel_kind)::text,
+    sqlc.narg(end_reason)::text,
     sqlc.narg(raw_payload)::jsonb,
     sqlc.arg(observed_at)::timestamptz,
     sqlc.arg(observation_source)::text,
@@ -91,9 +91,9 @@ DO UPDATE SET
         WHEN EXCLUDED.status IN ('active', 'past_due', 'paused') THEN NULL
         ELSE COALESCE(EXCLUDED.canceled_at, billing.provider_schedules.canceled_at)
     END,
-    cancel_kind = CASE
+    end_reason = CASE
         WHEN EXCLUDED.status IN ('active', 'past_due', 'paused') THEN NULL
-        ELSE COALESCE(EXCLUDED.cancel_kind, billing.provider_schedules.cancel_kind)
+        ELSE COALESCE(EXCLUDED.end_reason, billing.provider_schedules.end_reason)
     END,
     raw_payload = COALESCE(EXCLUDED.raw_payload, billing.provider_schedules.raw_payload),
     observed_at = EXCLUDED.observed_at,
@@ -128,7 +128,7 @@ INSERT INTO billing.provider_schedules (
     status,
     raw_status,
     canceled_at,
-    cancel_kind,
+    end_reason,
     observed_at,
     observation_source
 ) VALUES (
@@ -139,7 +139,7 @@ INSERT INTO billing.provider_schedules (
     'canceled',
     sqlc.narg(raw_status)::text,
     sqlc.narg(canceled_at)::timestamptz,
-    sqlc.narg(cancel_kind)::text,
+    sqlc.narg(end_reason)::text,
     sqlc.arg(observed_at)::timestamptz,
     sqlc.arg(observation_source)::text
 )
@@ -149,7 +149,7 @@ DO UPDATE SET
     status = 'canceled',
     raw_status = COALESCE(EXCLUDED.raw_status, billing.provider_schedules.raw_status),
     canceled_at = COALESCE(billing.provider_schedules.canceled_at, EXCLUDED.canceled_at),
-    cancel_kind = COALESCE(billing.provider_schedules.cancel_kind, EXCLUDED.cancel_kind),
+    end_reason = COALESCE(billing.provider_schedules.end_reason, EXCLUDED.end_reason),
     observed_at = EXCLUDED.observed_at,
     observation_source = EXCLUDED.observation_source,
     updated_at = now()

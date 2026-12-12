@@ -19,7 +19,7 @@ const stubAuth = {
 let ssr
 let dunningPage
 let views
-let subStatus
+let statusMod
 let invoicesIndex
 let invoicesDetail
 let paymentsIndex
@@ -43,7 +43,7 @@ before(async () => {
     "/src/admin/pages/subscriptions/dunning-page.tsx"
   )
   views = await ssr.ssrLoadModule("/src/admin/pages/subscriptions/views.ts")
-  subStatus = await ssr.ssrLoadModule(
+  statusMod = await ssr.ssrLoadModule(
     "/src/admin/pages/subscriptions/status.tsx"
   )
   invoicesIndex = await ssr.ssrLoadModule("/src/admin/pages/invoices/index.tsx")
@@ -205,7 +205,7 @@ describe("Iteration-5 #1743 & #1745 item 2", () => {
     assert.equal(
       views.isAwaitingPaymentMethod({
         status: "past_due",
-        sub_status: "resumed_backlog",
+        dunning_state: "resumed_backlog",
         dunning: { waiting_for_new_card: true },
       }),
       true
@@ -213,7 +213,7 @@ describe("Iteration-5 #1743 & #1745 item 2", () => {
     assert.equal(
       views.isAwaitingPaymentMethod({
         status: "past_due",
-        sub_status: "resumed_backlog",
+        dunning_state: "resumed_backlog",
         dunning: { waiting_for_new_card: false },
       }),
       false
@@ -224,16 +224,16 @@ describe("Iteration-5 #1743 & #1745 item 2", () => {
     const now = new Date("2026-12-12T12:00:00Z")
     const futureEnded = {
       status: "ended",
-      sub_status: "user_cancel",
+      dunning_state: null,
       cancel_at_period_end: false,
-      cancel_type: "user",
+      end_reason: "user",
       current_period_ends_at: null,
       ended_at: "2026-12-28T00:00:00Z",
     }
-    assert.equal(subStatus.isFutureEnded(futureEnded, now), true)
-    assert.match(subStatus.statusLabel(futureEnded, now), /^Ends on /)
+    assert.equal(statusMod.isFutureEnded(futureEnded, now), true)
+    assert.match(statusMod.statusLabel(futureEnded, now), /^Ends on /)
     assert.equal(
-      subStatus.isFutureEnded(
+      statusMod.isFutureEnded(
         { ...futureEnded, ended_at: "2026-12-01T00:00:00Z" },
         now
       ),
@@ -243,14 +243,13 @@ describe("Iteration-5 #1743 & #1745 item 2", () => {
     // is already ended, never "Ends on ...".
     const immediateWithClockSkew = {
       ...futureEnded,
-      sub_status: "merchant_cancel",
-      cancel_type: "merchant",
+      end_reason: "merchant",
       canceled_at: "2026-12-12T13:00:00Z",
       ended_at: "2026-12-12T13:00:00Z",
     }
-    assert.equal(subStatus.isFutureEnded(immediateWithClockSkew, now), false)
+    assert.equal(statusMod.isFutureEnded(immediateWithClockSkew, now), false)
     assert.equal(
-      subStatus.statusLabel(immediateWithClockSkew, now),
+      statusMod.statusLabel(immediateWithClockSkew, now),
       "Ended · Merchant canceled"
     )
   })

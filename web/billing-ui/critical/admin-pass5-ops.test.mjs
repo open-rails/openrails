@@ -432,7 +432,7 @@ describe("Iteration-5 Ops, Incidents, Outbox, Bell, Connections, Imports, Settin
         currency: "USD",
         charged_at: "2026-12-10T00:00:00Z",
         canceled_at: "2021-01-10T00:00:00Z",
-        cancel_type: "user",
+        end_reason: "user",
         schedule_active: false,
       },
       actions: ["refund_charge"],

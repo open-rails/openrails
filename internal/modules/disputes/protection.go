@@ -247,7 +247,7 @@ func (s *Service) applyFraudWarningPolicy(ctx context.Context, warning gen.Billi
 				return err
 			}
 			for _, sub := range own {
-				if err := endSubscription(ctx, d, s.Lifecycle, sub, models.CancelTypeMerchant, true, cause, intents.NewProviderCancelScheduler(d, intents.OriginProvider, cause)); err != nil {
+				if err := endSubscription(ctx, d, s.Lifecycle, sub, models.EndReasonMerchant, true, cause, intents.NewProviderCancelScheduler(d, intents.OriginProvider, cause)); err != nil {
 					return err
 				}
 			}
@@ -352,7 +352,7 @@ func (s *Service) cancelOthers(ctx context.Context, d *db.DB, payment *gen.Billi
 		return err
 	}
 	for _, sub := range others {
-		if err := endSubscription(ctx, d, s.Lifecycle, sub, models.CancelTypeMerchant, false, cause, intents.NewProviderCancelScheduler(d, intents.OriginProvider, cause)); err != nil {
+		if err := endSubscription(ctx, d, s.Lifecycle, sub, models.EndReasonMerchant, false, cause, intents.NewProviderCancelScheduler(d, intents.OriginProvider, cause)); err != nil {
 			return err
 		}
 	}

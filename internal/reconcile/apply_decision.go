@@ -212,38 +212,38 @@ func eventFor(d Decision, cur *models.Subscription, now time.Time) lifecycle.Eve
 			// CCBill's own end is its member's only where CCBill says so,
 			// else of unknown reason, never a failed payment: its
 			// reactivation or next rebill restores it.
-			kind := d.ProviderKind
-			if kind == "" {
-				kind = lifecycle.CancelUnknown
+			reason := d.ProviderReason
+			if reason == "" {
+				reason = lifecycle.EndUnknown
 			}
-			return lifecycle.ProviderCanceled{At: at, Kind: kind}
+			return lifecycle.ProviderCanceled{At: at, Reason: reason}
 		case d.RemoteGone && !d.KeepsPaidTime && subscriptions.OwnerOf(cur) == lifecycle.Provider:
 			// A provider that owns the schedule decides its access: its
-			// confirmed end is immediate, of the kind it states (a dispute's
-			// is a chargeback), else the provider's.
-			kind := d.ProviderKind
-			if kind == "" {
-				kind = lifecycle.CancelProvider
+			// confirmed end is immediate, of the reason it states (a dispute's
+			// is a chargeback), else provider_ended.
+			reason := d.ProviderReason
+			if reason == "" {
+				reason = lifecycle.EndProviderEnded
 			}
-			return lifecycle.Cancel{Kind: kind, Immediate: true, At: at}
+			return lifecycle.Cancel{Reason: reason, Immediate: true, At: at}
 		case d.RemoteGone:
 			// The schedule ended (NMI), or only its rebilling (a CCBill
 			// cancellation): paid time is kept, through the provider's own
 			// paid-through when it states one. A stopped rebill is a lapse
 			// unless the provider says whose cancel it was.
-			ev := lifecycle.ProviderCanceled{At: at, Lapse: d.KeepsPaidTime, Kind: d.ProviderKind}
+			ev := lifecycle.ProviderCanceled{At: at, Lapse: d.KeepsPaidTime, Reason: d.ProviderReason}
 			if d.KeepsPaidTime && d.PaidThrough != nil {
 				ev.PaidThrough = d.PaidThrough.UTC()
 			}
 			return ev
 		case d.Certainty == collection.CertaintyProviderPaused:
 			if d.KeepsPaidTime && d.PaidThrough != nil && d.PaidThrough.After(now) {
-				return lifecycle.Cancel{Kind: lifecycle.CancelProvider, Immediate: false, At: now}
+				return lifecycle.Cancel{Reason: lifecycle.EndProviderEnded, Immediate: false, At: now}
 			}
 			if cur.CancelAtPeriodEnd && cur.CurrentPeriodEndsAt != nil && !cur.CurrentPeriodEndsAt.After(now) {
 				return lifecycle.PeriodEnded{At: now}
 			}
-			return lifecycle.Cancel{Kind: lifecycle.CancelProvider, Immediate: false, At: at}
+			return lifecycle.Cancel{Reason: lifecycle.EndProviderEnded, Immediate: false, At: at}
 		case d.Certainty == collection.CertaintyNonRetryableDecline:
 			return lifecycle.RenewalDeclined{PeriodStart: paidThroughOf(cur), Bucket: lifecycle.NonRecoverable, At: at}
 		default:
@@ -367,8 +367,8 @@ func transition(ctx context.Context, database *db.DB, lc *subscriptions.Subscrip
 		if err != nil {
 			return err
 		}
-		if held != nil && held.CancelType != nil && (d.ProviderKind == "" || d.ProviderKind == lifecycle.CancelUnknown) {
-			d.ProviderKind = lifecycle.CancelKind(*held.CancelType)
+		if held != nil && held.EndReason != nil && (d.ProviderReason == "" || d.ProviderReason == lifecycle.EndUnknown) {
+			d.ProviderReason = lifecycle.EndReason(*held.EndReason)
 		}
 		if d.Kind == TransitionPastDue && cur.CurrentPeriodEndsAt == nil && d.NewPeriodEnd != nil {
 			// A first read states the paid-through its decline follows.
@@ -394,7 +394,7 @@ func transition(ctx context.Context, database *db.DB, lc *subscriptions.Subscrip
 			}
 			if cur.Status == models.StatusPastDue {
 				cur.Status = models.StatusActive
-				cur.SubStatus = nil
+				cur.DunningState = nil
 			}
 		}
 		ev := eventFor(d, cur, now)
@@ -443,8 +443,8 @@ func transition(ctx context.Context, database *db.DB, lc *subscriptions.Subscrip
 			reason := models.ProviderConfirmedNote + d.Reason
 			if d.Certainty == collection.CertaintyResumeCutoff {
 				reason = subscriptions.CancelResumeCutoff
-				ss := models.SubStatusUnpaidCutoff
-				cur.SubStatus = &ss
+				er := models.EndReasonUnpaidCutoff
+				cur.EndReason = &er
 			} else if held != nil && held.Reason != nil {
 				reason = *held.Reason
 			}

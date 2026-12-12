@@ -144,13 +144,13 @@ func TestLeanImportSkipsCanceledAndPreservesResolveScheduleAndRequested(t *testi
 			Subscriptions: []billing.DeclaredSubscription{
 				{SourceID: "sub-live", Customer: custLive, Price: priceA1Pub, Rail: billing.RailNMI, RailSubscriptionID: "sched_live_1"},
 				// Complete past-ended legacy canceled row: skipped from psp_reads, state='landed' (B1).
-				{SourceID: "sub-canc-complete", Customer: custCancComplete, Price: priceA1Pub, Rail: billing.RailNMI, RailSubscriptionID: "sched_canc_complete", StartedAt: &startedAt, End: &billing.DeclaredEnd{At: endedAt, CancelType: billing.CancelTypeUser}},
+				{SourceID: "sub-canc-complete", Customer: custCancComplete, Price: priceA1Pub, Rail: billing.RailNMI, RailSubscriptionID: "sched_canc_complete", StartedAt: &startedAt, End: &billing.DeclaredEnd{At: endedAt, EndReason: billing.EndReasonUser}},
 				// Incomplete/future-ended canceled rows: MUST still queue into psp_reads with state='awaiting_read' (M1).
-				{SourceID: "sub-canc-no-start", Customer: custCancNoStart, Price: priceA1Pub, Rail: billing.RailNMI, RailSubscriptionID: "sched_canc_nostart", End: &billing.DeclaredEnd{At: endedAt, CancelType: billing.CancelTypeUser}},
-				{SourceID: "sub-canc-no-price", Customer: custCancNoPrice, Product: billing.ProductID(prodA), Rail: billing.RailNMI, RailSubscriptionID: "sched_canc_noprice", StartedAt: &startedAt, End: &billing.DeclaredEnd{At: endedAt, CancelType: billing.CancelTypeUser}},
-				{SourceID: "sub-canc-future", Customer: custCancFutureEnd, Price: priceA1Pub, Rail: billing.RailNMI, RailSubscriptionID: "sched_canc_future", StartedAt: &startedAt, End: &billing.DeclaredEnd{At: futureEnd, CancelType: billing.CancelTypeUser}},
+				{SourceID: "sub-canc-no-start", Customer: custCancNoStart, Price: priceA1Pub, Rail: billing.RailNMI, RailSubscriptionID: "sched_canc_nostart", End: &billing.DeclaredEnd{At: endedAt, EndReason: billing.EndReasonUser}},
+				{SourceID: "sub-canc-no-price", Customer: custCancNoPrice, Product: billing.ProductID(prodA), Rail: billing.RailNMI, RailSubscriptionID: "sched_canc_noprice", StartedAt: &startedAt, End: &billing.DeclaredEnd{At: endedAt, EndReason: billing.EndReasonUser}},
+				{SourceID: "sub-canc-future", Customer: custCancFutureEnd, Price: priceA1Pub, Rail: billing.RailNMI, RailSubscriptionID: "sched_canc_future", StartedAt: &startedAt, End: &billing.DeclaredEnd{At: futureEnd, EndReason: billing.EndReasonUser}},
 				// Charge-named canceled row: MUST queue with 'resolve_schedule' and state='awaiting_schedule'.
-				{SourceID: "sub-charge-canceled", Customer: custByCharge, Price: priceA1Pub, Rail: billing.RailNMI, RailTransactionID: "900012345", StartedAt: &startedAt, End: &billing.DeclaredEnd{At: endedAt, CancelType: billing.CancelTypeUser}},
+				{SourceID: "sub-charge-canceled", Customer: custByCharge, Price: priceA1Pub, Rail: billing.RailNMI, RailTransactionID: "900012345", StartedAt: &startedAt, End: &billing.DeclaredEnd{At: endedAt, EndReason: billing.EndReasonUser}},
 			},
 		},
 	})
@@ -246,7 +246,7 @@ func TestFillImportedPricesAndClampedAccessHistoryAfterProviderRead(t *testing.T
 			Customers:  []billing.DeclaredCustomer{{Customer: cust}, {Customer: custOther}},
 			Subscriptions: []billing.DeclaredSubscription{
 				{SourceID: "sub-live", Customer: cust, Product: billing.ProductID(prodA), Rail: billing.RailNMI, RailSubscriptionID: "sched_live", StartedAt: &startedAt},
-				{SourceID: "sub-canc", Customer: custOther, Product: billing.ProductID(prodA), Rail: billing.RailNMI, RailSubscriptionID: "sched_canc", StartedAt: &startedAt, End: &billing.DeclaredEnd{At: endedAt, CancelType: billing.CancelTypeUser}},
+				{SourceID: "sub-canc", Customer: custOther, Product: billing.ProductID(prodA), Rail: billing.RailNMI, RailSubscriptionID: "sched_canc", StartedAt: &startedAt, End: &billing.DeclaredEnd{At: endedAt, EndReason: billing.EndReasonUser}},
 			},
 		},
 	})
@@ -302,7 +302,7 @@ func TestFillImportedPricesAndClampedAccessHistoryAfterProviderRead(t *testing.T
 				},
 				{
 					SourceID: "sub-canc", Customer: custOther, Price: priceA1Pub, Rail: billing.RailNMI, RailSubscriptionID: "sched_canc",
-					End: &billing.DeclaredEnd{At: endedAt, CancelType: billing.CancelTypeUser},
+					End: &billing.DeclaredEnd{At: endedAt, EndReason: billing.EndReasonUser},
 				},
 			},
 		},
@@ -364,7 +364,7 @@ func TestFillImportedPricesAndClampedAccessHistoryAfterProviderRead(t *testing.T
 				},
 				{
 					SourceID: "sub-canc", Customer: custOther, Price: priceBPub, Rail: billing.RailNMI, RailSubscriptionID: "sched_canc",
-					End: &billing.DeclaredEnd{At: endedAt, CancelType: billing.CancelTypeUser},
+					End: &billing.DeclaredEnd{At: endedAt, EndReason: billing.EndReasonUser},
 				},
 			},
 		},
@@ -521,13 +521,13 @@ func TestImportProvisionalGraceAnchorsAtBookAsOf(t *testing.T) {
 				{
 					SourceID: "sub-midgap-cancel", Customer: custMidGapCancel, Price: priceA1Pub, Rail: billing.RailNMI, RailSubscriptionID: "sched_midgap_cancel",
 					StartedAt: &histStart,
-					End:       &billing.DeclaredEnd{At: midGapEnd, CancelType: billing.CancelTypeUser},
+					End:       &billing.DeclaredEnd{At: midGapEnd, EndReason: billing.EndReasonUser},
 					History:   []billing.DeclaredAccessWindow{{StartsAt: histStart, EndsAt: asOf}},
 				},
 				{
 					SourceID: "sub-future-cancel", Customer: custFutureCancel, Price: priceA1Pub, Rail: billing.RailNMI, RailSubscriptionID: "sched_future_cancel",
 					StartedAt: &histStart,
-					End:       &billing.DeclaredEnd{At: futureEnd, CancelType: billing.CancelTypeUser},
+					End:       &billing.DeclaredEnd{At: futureEnd, EndReason: billing.EndReasonUser},
 					History:   []billing.DeclaredAccessWindow{{StartsAt: histStart, EndsAt: asOf}},
 				},
 			},
@@ -563,22 +563,22 @@ func TestImportProvisionalGraceAnchorsAtBookAsOf(t *testing.T) {
 	// with current_period_ends_at = futureEnd and ended_at IS NULL, while past-ended mid-gap
 	// cancel lands ended with ended_at = midGapEnd.
 	var futStatus string
-	var futSubStatus, futCancelType *string
+	var futDunningState, futEndReason *string
 	var futCAPE bool
 	var futPeriodEnd, futEndedAt, futCanceledAt *time.Time
 	require.NoError(t, database.DataPool().QueryRow(t.Context(),
-		`SELECT status, sub_status, cancel_at_period_end, current_period_ends_at, ended_at, canceled_at, cancel_type
+		`SELECT status, dunning_state, cancel_at_period_end, current_period_ends_at, ended_at, canceled_at, end_reason
 		 FROM `+schema+`.subscriptions WHERE merchant_id = $1 AND rail_subscription_id = 'sched_future_cancel'`,
-		mid.UUID()).Scan(&futStatus, &futSubStatus, &futCAPE, &futPeriodEnd, &futEndedAt, &futCanceledAt, &futCancelType))
+		mid.UUID()).Scan(&futStatus, &futDunningState, &futCAPE, &futPeriodEnd, &futEndedAt, &futCanceledAt, &futEndReason))
 	require.Equal(t, "active", futStatus)
-	require.Nil(t, futSubStatus)
+	require.Nil(t, futDunningState)
 	require.True(t, futCAPE)
 	require.NotNil(t, futPeriodEnd)
 	require.True(t, futPeriodEnd.Equal(futureEnd))
 	require.Nil(t, futEndedAt)
 	require.NotNil(t, futCanceledAt)
-	require.NotNil(t, futCancelType)
-	require.Equal(t, "user", *futCancelType)
+	require.NotNil(t, futEndReason)
+	require.Equal(t, "user", *futEndReason)
 
 	// Verify MRR log records active level + scheduled churn at futureEnd.
 	var mrrLevelCount int
@@ -624,13 +624,13 @@ func TestImportProvisionalGraceAnchorsAtBookAsOf(t *testing.T) {
 				{
 					SourceID: "sub-future-cancel", Customer: custFutureCancel, Price: priceA1Pub, Rail: billing.RailNMI, RailSubscriptionID: "sched_future_cancel",
 					StartedAt: &histStart,
-					End:       &billing.DeclaredEnd{At: futureEnd, CancelType: billing.CancelTypeUser},
+					End:       &billing.DeclaredEnd{At: futureEnd, EndReason: billing.EndReasonUser},
 					History:   []billing.DeclaredAccessWindow{{StartsAt: histStart, EndsAt: asOf}},
 				},
 				{
 					SourceID: "sub-live", Customer: custLive, Price: priceA1Pub, Rail: billing.RailNMI, RailSubscriptionID: "sched_live_asof",
 					StartedAt: &histStart,
-					End:       &billing.DeclaredEnd{At: futureEnd, CancelType: billing.CancelTypeUser},
+					End:       &billing.DeclaredEnd{At: futureEnd, EndReason: billing.EndReasonUser},
 					History:   []billing.DeclaredAccessWindow{{StartsAt: histStart, EndsAt: asOf}},
 				},
 			},
@@ -641,15 +641,15 @@ func TestImportProvisionalGraceAnchorsAtBookAsOf(t *testing.T) {
 	require.NotContains(t, res2.Reasons, "sub-future-cancel")
 
 	var liveNowStatus string
-	var liveNowSubStatus *string
+	var liveNowDunningState *string
 	var liveNowCAPE bool
 	var liveNowPeriodEnd, liveNowEndedAt *time.Time
 	require.NoError(t, database.DataPool().QueryRow(t.Context(),
-		`SELECT status, sub_status, cancel_at_period_end, current_period_ends_at, ended_at
+		`SELECT status, dunning_state, cancel_at_period_end, current_period_ends_at, ended_at
 		 FROM `+schema+`.subscriptions WHERE merchant_id = $1 AND rail_subscription_id = 'sched_live_asof'`,
-		mid.UUID()).Scan(&liveNowStatus, &liveNowSubStatus, &liveNowCAPE, &liveNowPeriodEnd, &liveNowEndedAt))
+		mid.UUID()).Scan(&liveNowStatus, &liveNowDunningState, &liveNowCAPE, &liveNowPeriodEnd, &liveNowEndedAt))
 	require.Equal(t, "active", liveNowStatus)
-	require.Nil(t, liveNowSubStatus)
+	require.Nil(t, liveNowDunningState)
 	require.True(t, liveNowCAPE)
 	require.NotNil(t, liveNowPeriodEnd)
 	require.True(t, liveNowPeriodEnd.Equal(futureEnd))

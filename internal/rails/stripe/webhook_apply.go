@@ -1237,7 +1237,7 @@ func (s *StripeWebhookService) endDisputedCharge(ctx context.Context, original *
 			return err
 		}
 		for _, subscriptionID := range subscriptionIDs {
-			if err := revokeStripeMembership(ctx, s.DB, s.SubscriptionLifecycleService, subscriptionID, models.CancelTypeChargeback, why, nil); err != nil {
+			if err := revokeStripeMembership(ctx, s.DB, s.SubscriptionLifecycleService, subscriptionID, models.EndReasonChargeback, why, nil); err != nil {
 				return fmt.Errorf("cancel subscription after stripe dispute: %w", err)
 			}
 		}
@@ -1357,7 +1357,7 @@ func (s *StripeWebhookService) reactivateStripeSubscriptionAfterWonDispute(ctx c
 	// Only the cancellation this dispute caused is undone; a user, merchant or
 	// other chargeback cancellation stays terminal.
 	var reason *string
-	if s.DB != nil && sub.CancelType != nil && *sub.CancelType == models.CancelTypeChargeback {
+	if s.DB != nil && sub.EndReason != nil && *sub.EndReason == models.EndReasonChargeback {
 		if reason, err = mrrhistory.CancelReason(ctx, s.DB.Gen(ctx), sub.MerchantID, sub.ID); err != nil {
 			return fmt.Errorf("read the cancel decision of %s: %w", sub.ID, err)
 		}

@@ -46,14 +46,14 @@ type SubscriptionHistoryEntry struct {
 // SubscriptionHistoryTransition is the state actually committed. Created
 // means first recorded here; an imported subscription may have begun earlier.
 type SubscriptionHistoryTransition struct {
-	FromStatus    *SubscriptionStatus    `json:"from_status"`
-	ToStatus      SubscriptionStatus     `json:"to_status"`
-	FromSubStatus *SubscriptionSubStatus `json:"from_sub_status,omitempty"`
-	ToSubStatus   *SubscriptionSubStatus `json:"to_sub_status,omitempty"`
-	Decision      string                 `json:"decision,omitempty"`
-	CancelType    CancelType             `json:"cancel_type,omitempty"`
-	FromPeriodEnd *time.Time             `json:"from_period_end"`
-	ToPeriodEnd   *time.Time             `json:"to_period_end"`
+	FromStatus       *SubscriptionStatus `json:"from_status"`
+	ToStatus         SubscriptionStatus  `json:"to_status"`
+	FromDunningState *DunningState       `json:"from_dunning_state,omitempty"`
+	ToDunningState   *DunningState       `json:"to_dunning_state,omitempty"`
+	Decision         string              `json:"decision,omitempty"`
+	EndReason        EndReason           `json:"end_reason,omitempty"`
+	FromPeriodEnd    *time.Time          `json:"from_period_end"`
+	ToPeriodEnd      *time.Time          `json:"to_period_end"`
 }
 
 // SubscriptionHistoryAttempt is a provider answer, not an execution promise.

@@ -74,7 +74,7 @@ func TestPlaceOrphansLinksCustomerFromProviderSchedules(t *testing.T) {
 
 	// Vault 1: uniquely matches custMatched via provider_schedules.remote_customer_ref -> subscriptions.
 	_, err = rawPool.Exec(ctx,
-		`INSERT INTO `+tbl("subscriptions")+` (merchant_id, id, customer_id, product_id, psp_id, rail, collection_policy, card_subscription, rail_subscription_id, status, cancel_type, ended_at)
+		`INSERT INTO `+tbl("subscriptions")+` (merchant_id, id, customer_id, product_id, psp_id, rail, collection_policy, card_subscription, rail_subscription_id, status, end_reason, ended_at)
 		 VALUES ($1, $2, $3, $4, $5, 'nmi', 'nmi_schedule', false, 'sched-match-1', 'ended', 'unknown', $6)`,
 		mid.UUID(), uuid.New(), custMatched, prodID, pspID, now)
 	require.NoError(t, err)
@@ -88,7 +88,7 @@ func TestPlaceOrphansLinksCustomerFromProviderSchedules(t *testing.T) {
 	for i, cid := range []uuid.UUID{custSharedA, custSharedB} {
 		schedID := fmt.Sprintf("sched-shared-%d", i)
 		_, err = rawPool.Exec(ctx,
-			`INSERT INTO `+tbl("subscriptions")+` (merchant_id, id, customer_id, product_id, psp_id, rail, collection_policy, card_subscription, rail_subscription_id, status, cancel_type, ended_at)
+			`INSERT INTO `+tbl("subscriptions")+` (merchant_id, id, customer_id, product_id, psp_id, rail, collection_policy, card_subscription, rail_subscription_id, status, end_reason, ended_at)
 			 VALUES ($1, $2, $3, $4, $5, 'nmi', 'nmi_schedule', false, $6, 'ended', 'unknown', $7)`,
 			mid.UUID(), uuid.New(), cid, prodID, pspID, schedID, now)
 		require.NoError(t, err)
@@ -158,7 +158,7 @@ func TestPlaceOrphansLinksCustomerFromProviderSchedules(t *testing.T) {
 	// "vault-match-1" in billing.psp_customers (UNIQUE (merchant_id, customer_id, psp_id)).
 	// A second schedule on "vault-secondary-4" uniquely maps to custMatched.
 	_, err = rawPool.Exec(ctx,
-		`INSERT INTO `+tbl("subscriptions")+` (merchant_id, id, customer_id, product_id, psp_id, rail, collection_policy, card_subscription, rail_subscription_id, status, cancel_type, ended_at)
+		`INSERT INTO `+tbl("subscriptions")+` (merchant_id, id, customer_id, product_id, psp_id, rail, collection_policy, card_subscription, rail_subscription_id, status, end_reason, ended_at)
 		 VALUES ($1, $2, $3, $4, $5, 'nmi', 'nmi_schedule', false, 'sched-secondary-4', 'ended', 'unknown', $6)`,
 		mid.UUID(), uuid.New(), custMatched, prodID, pspID, now)
 	require.NoError(t, err)

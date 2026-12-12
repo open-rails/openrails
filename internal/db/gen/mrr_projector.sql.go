@@ -395,13 +395,13 @@ func (q *Queries) GetMRRCheckpointWatermark(ctx context.Context, merchantID uuid
 
 const insertMRRCancelEpisodes = `-- name: InsertMRRCancelEpisodes :exec
 INSERT INTO billing.mrr_cancel_episodes (
-    merchant_id, id, subscription_id, customer_id, cancel_type,
+    merchant_id, id, subscription_id, customer_id, end_reason,
     decided_at, ends_at, stated_at, reversed_at, has_items
 )
-SELECT $1::uuid, r.id, r.subscription_id, r.customer_id, r.cancel_type,
+SELECT $1::uuid, r.id, r.subscription_id, r.customer_id, r.end_reason,
        r.decided_at, r.ends_at, r.stated_at, r.reversed_at, r.has_items
 FROM jsonb_to_recordset($2::jsonb) AS r(
-    id uuid, subscription_id uuid, customer_id uuid, cancel_type text,
+    id uuid, subscription_id uuid, customer_id uuid, end_reason text,
     decided_at timestamptz, ends_at timestamptz, stated_at timestamptz,
     reversed_at timestamptz, has_items boolean
 )
@@ -477,7 +477,7 @@ const listCustomerMRRLogs = `-- name: ListCustomerMRRLogs :many
 SELECT r.merchant_id, r.id, r.subscription_id, r.subscription_item_id, r.customer_id, r.kind,
        r.occurred_at, r.change_id, r.currency, r.product_id, r.price_id,
        r.mrr_before, r.mrr, r.cause, r.imported, r.returned,
-       r.action, r.cancel_type, r.decided_at, r.ends_at, r.risk_reason
+       r.action, r.end_reason, r.decided_at, r.ends_at, r.risk_reason
 FROM billing.mrr_log r
 WHERE r.merchant_id = $1::uuid
   AND r.customer_id = ANY($2::uuid[])
@@ -512,7 +512,7 @@ type ListCustomerMRRLogsRow struct {
 	Imported           *bool
 	Returned           *bool
 	Action             *string
-	CancelType         *string
+	EndReason          *string
 	DecidedAt          *time.Time
 	EndsAt             *time.Time
 	RiskReason         *string
@@ -547,7 +547,7 @@ func (q *Queries) ListCustomerMRRLogs(ctx context.Context, arg ListCustomerMRRLo
 			&i.Imported,
 			&i.Returned,
 			&i.Action,
-			&i.CancelType,
+			&i.EndReason,
 			&i.DecidedAt,
 			&i.EndsAt,
 			&i.RiskReason,

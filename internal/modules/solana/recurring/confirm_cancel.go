@@ -141,7 +141,7 @@ func (s *ConfirmCancelService) Confirm(ctx context.Context, subscriptionID uuid.
 	// Access runs to CurrentPeriodEndsAt, the chain's expires_at_ts too.
 	params := &submod.CancelMembershipParams{
 		SubscriptionID:     &subscriptionID,
-		CancelType:         models.CancelTypeUser,
+		EndReason:          models.EndReasonUser,
 		Requested:          true,
 		RefuseOwnedRenewal: true,
 	}

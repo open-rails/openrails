@@ -17,7 +17,7 @@ export interface DuplicateLegFacts {
   rail?: string
   railSubscriptionId?: string
   status?: string
-  cancelType?: string
+  endReason?: string
   endedAt?: string
   startedAt?: string
   lastChargeAt?: string
@@ -46,8 +46,8 @@ export interface ProviderScheduleFacts {
 export interface LocalSubscriptionFacts {
   subscriptionId?: string
   status?: string
-  subStatus?: string
-  cancelType?: string
+  dunningState?: string
+  endReason?: string
   endedAt?: string
   amount?: string
   currency?: string
@@ -91,7 +91,7 @@ export interface IncidentFacts {
   chargedAt?: string
   canceledAt?: string
   endedAt?: string
-  cancelType?: string
+  endReason?: string
   railSubscriptionId?: string
   transactionId?: string
   scheduleActive?: boolean
@@ -242,7 +242,7 @@ function extractDuplicateLeg(raw: unknown): DuplicateLegFacts | undefined {
     rail,
     railSubscriptionId: nonEmptyString(rec.rail_subscription_id),
     status: nonEmptyString(rec.status),
-    cancelType: nonEmptyString(rec.cancel_type),
+    endReason: nonEmptyString(rec.end_reason),
     endedAt: nonEmptyString(rec.ended_at),
     startedAt: nonEmptyString(rec.started_at),
     lastChargeAt,
@@ -304,8 +304,8 @@ function extractLocalSubscription(
     return {
       subscriptionId,
       status,
-      subStatus: nonEmptyString(rec.sub_status),
-      cancelType: nonEmptyString(rec.cancel_type),
+      dunningState: nonEmptyString(rec.dunning_state),
+      endReason: nonEmptyString(rec.end_reason),
       endedAt: nonEmptyString(rec.ended_at),
       amount: numericString(rec.amount),
       currency: nonEmptyString(rec.currency),
@@ -348,7 +348,7 @@ function extractLocalSubscription(
     return {
       subscriptionId: duplicate.subscriptionId,
       status: duplicate.status,
-      cancelType: duplicate.cancelType,
+      endReason: duplicate.endReason,
       endedAt: duplicate.endedAt,
       amount: duplicate.amount,
       currency: duplicate.currency,
@@ -559,8 +559,8 @@ export function extractFactsFromBody(
     chargedAt: pickString(sources, "charged_at", "paid_at", "purchased_at"),
     canceledAt: pickString(sources, "canceled_at"),
     endedAt: localSubscription?.endedAt ?? pickString(sources, "ended_at"),
-    cancelType:
-      localSubscription?.cancelType ?? pickString(sources, "cancel_type"),
+    endReason:
+      localSubscription?.endReason ?? pickString(sources, "end_reason"),
     railSubscriptionId:
       providerSchedule?.railSubscriptionId ??
       pickString(sources, "rail_subscription_id"),
@@ -659,7 +659,7 @@ export function extractIncidentFacts(
     chargedAt: fromEvidence.chargedAt ?? fromItem.chargedAt,
     canceledAt: fromEvidence.canceledAt ?? fromItem.canceledAt,
     endedAt: fromEvidence.endedAt ?? fromItem.endedAt,
-    cancelType: fromEvidence.cancelType ?? fromItem.cancelType,
+    endReason: fromEvidence.endReason ?? fromItem.endReason,
     railSubscriptionId:
       fromEvidence.railSubscriptionId ?? fromItem.railSubscriptionId,
     transactionId: fromEvidence.transactionId ?? fromItem.transactionId,
@@ -802,19 +802,22 @@ export function formatAfterCancelGap(
   return days === 1 ? "1 day" : `${days.toLocaleString()} days`
 }
 
-const CANCEL_TYPE_LABELS: Record<string, string> = {
+const END_REASON_LABELS: Record<string, string> = {
   user: "customer",
   merchant: "merchant",
+  dunning_exhausted: "dunning exhausted",
+  unpaid_cutoff: "unpaid cutoff",
+  provider_ended: "provider",
   chargeback: "chargeback",
+  refund: "refund",
   upgrade: "upgrade",
-  provider: "provider",
   abandoned: "abandoned",
-  expired: "expiration",
+  unknown: "unknown reason",
 }
 
-export function formatCancelType(cancelType?: string): string | null {
-  if (!cancelType) return null
-  return CANCEL_TYPE_LABELS[cancelType] ?? cancelType
+export function formatEndReason(endReason?: string): string | null {
+  if (!endReason) return null
+  return END_REASON_LABELS[endReason] ?? endReason
 }
 
 export function formatRefundableTotals(
@@ -1079,8 +1082,8 @@ const PAREN_ACTION_CODE_RE =
 const INLINE_ACTION_CODE_RE =
   /\b(grant_access|revoke_access|refund_charge|cancel_and_refund|cancel_provider_schedule|adopt_or_revive|release_held|discard_held|cancel_operation|end_subscription|soft_delete_subscription)\b/g
 
-const CANCEL_TYPE_PAREN_RE =
-  /\bafter cancellation \((user|merchant|chargeback|upgrade|provider|abandoned|expired)\)/gi
+const END_REASON_PAREN_RE =
+  /\bafter cancellation \((user|merchant|dunning_exhausted|unpaid_cutoff|provider_ended|chargeback|refund|upgrade|abandoned|unknown)\)/gi
 
 // formatUnlinkedReversalText rewrites legacy pull.reversal.unlinked action copy
 // so refund amounts are displayed positively ($23.00 USD, not -23.00 USD) and
@@ -1117,8 +1120,8 @@ export function humanizeIncidentText(text: string): string {
   out = out.replace(AUDIENCE_PREFIX_RE, "")
   out = out.replace(PAREN_ACTION_CODE_RE, "")
   out = out.replace(INLINE_ACTION_CODE_RE, (code) => actionLabel(code))
-  out = out.replace(CANCEL_TYPE_PAREN_RE, (_, rawType: string) => {
-    const label = formatCancelType(rawType.toLowerCase()) ?? rawType
+  out = out.replace(END_REASON_PAREN_RE, (_, rawReason: string) => {
+    const label = formatEndReason(rawReason.toLowerCase()) ?? rawReason
     return `after cancellation (canceled by ${label})`
   })
   out = out.replace(/\s{2,}/g, " ").trim()

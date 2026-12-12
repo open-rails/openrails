@@ -583,10 +583,10 @@ func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscript
 }
 
 func isDiscoveryEndedSubscription(sub *models.Subscription) bool {
-	if sub == nil || sub.Status != models.StatusEnded || sub.EndedAt == nil || sub.SubStatus == nil {
+	if sub == nil || sub.Status != models.StatusEnded || sub.EndedAt == nil || sub.EndReason == nil {
 		return false
 	}
-	return *sub.SubStatus == models.SubStatusProviderEnded || *sub.SubStatus == models.SubStatusUnpaidCutoff
+	return *sub.EndReason == models.EndReasonProviderEnded || *sub.EndReason == models.EndReasonUnpaidCutoff
 }
 
 // settleDiscoveryEndedSubscriptions backdates ended_at (and discovery-stamped
@@ -1018,11 +1018,10 @@ func landNMIRecord(ctx context.Context, d *db.DB, merchantID, psp, customer uuid
 		if last != nil && last.After(*start) {
 			end = last
 		}
-		unknownEnd := models.CancelTypeUnknown
-		legacyUnknown := models.SubStatusLegacyUnknown
+		unknownEnd := models.EndReasonUnknown
 		sub := &models.Subscription{ID: uuidutil.NewV7(), CustomerID: customer, ProductID: price.ProductID, PriceID: price.ID, PspID: psp, Rail: models.RailNMI,
-			RailSubscriptionID: schedule, Status: models.StatusEnded, SubStatus: &legacyUnknown, CollectionPolicy: models.CollectionPolicyNMISchedule,
-			StartedAt: start, EndedAt: end, CancelType: &unknownEnd, CreatedAt: now, UpdatedAt: now}
+			RailSubscriptionID: schedule, Status: models.StatusEnded, CollectionPolicy: models.CollectionPolicyNMISchedule,
+			StartedAt: start, EndedAt: end, EndReason: &unknownEnd, CreatedAt: now, UpdatedAt: now}
 		if err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			return subscriptions.NewSubscriptionRepo(d.NewWithPgxTx(tx)).Create(ctx, sub)
 		}); err != nil {
@@ -1073,14 +1072,11 @@ func mayStillBillAfterEnd(s gen.ListCustomerPSPSubscriptionsRow, at time.Time) b
 	if begin := s.StartedAt; begin != nil && at.Before(begin.Add(-reconcile.BoundarySlack)) {
 		return false
 	}
-	if s.CancelType == nil {
+	if s.EndReason == nil {
 		return true
 	}
-	switch models.CancelType(*s.CancelType) {
-	case models.CancelTypeUnknown, models.CancelTypeExpired, models.CancelType("failed_payment"):
-		return true
-	}
-	return false
+	er := models.EndReason(*s.EndReason)
+	return er.IsPaymentLapse() || er == models.EndReasonUnknown
 }
 
 // isPreStart reports whether s is an NMI schedule subscription whose recorded

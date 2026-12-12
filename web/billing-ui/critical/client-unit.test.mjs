@@ -372,7 +372,7 @@ describe("@openrails/billing-ui buyer client, react, and PCI unit checks", () =>
         if (p === "/v1/me")
           return jsonResponse({ id: "cus_1", credit_balances: [], default_payment_method_id: null, low_balance_lines: [] })
         if (p === "/v1/me/subscriptions/sub_1/cancel")
-          return jsonResponse({ id: "sub_1", status: "ended", sub_status: "user_cancel" })
+          return jsonResponse({ id: "sub_1", status: "ended", dunning_state: null, end_reason: "user" })
         throw new Error(`unexpected ${input}`)
       },
     })

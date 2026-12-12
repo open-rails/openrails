@@ -16,7 +16,7 @@ import (
 )
 
 // MRR causes: why a subscription's MRR changed. A level row carries one of
-// the first eight; an end, the cause of its cancel type.
+// the first eight; an end, the cause of its end reason.
 const (
 	CauseSubscribed       = "subscribed"
 	CauseResumed          = "resumed"
@@ -34,23 +34,23 @@ const (
 	CauseUnknown          = "unknown"
 )
 
-// CancelCause is the MRR cause of a cancel type: expired is a failed payment
+// CancelCause is the MRR cause of an end reason: expired is a failed payment
 // (dunning, a decline, a lapse, an abandoned first payment); unknown is an
 // end no one recorded a reason for.
-func CancelCause(cancelType *string) string {
-	if cancelType == nil {
+func CancelCause(endReason *string) string {
+	if endReason == nil {
 		return CauseUnknown
 	}
-	switch *cancelType {
+	switch *endReason {
 	case "user":
 		return CauseCanceled
-	case "merchant":
+	case "merchant", "refund":
 		return CauseMerchantCanceled
 	case "chargeback":
 		return CauseChargeback
 	case "upgrade":
 		return CauseUpgrade
-	case "expired", "abandoned":
+	case "dunning_exhausted", "unpaid_cutoff", "abandoned":
 		return CauseExpired
 	}
 	return CauseUnknown
@@ -421,9 +421,9 @@ func CancelReason(ctx context.Context, q *gen.Queries, merchant, subscription uu
 
 // factsDiffer reports a change of anything the MRR facts read.
 func factsDiffer(o, n *gen.BillingSubscription) bool {
-	return o.Status != n.Status || !sameString(o.SubStatus, n.SubStatus) || o.CancelAtPeriodEnd != n.CancelAtPeriodEnd || !sameUUID(o.PriceID, n.PriceID) || o.ProductID != n.ProductID || !sameInt32(o.Quantity, n.Quantity) ||
+	return o.Status != n.Status || !sameString(o.DunningState, n.DunningState) || o.CancelAtPeriodEnd != n.CancelAtPeriodEnd || !sameUUID(o.PriceID, n.PriceID) || o.ProductID != n.ProductID || !sameInt32(o.Quantity, n.Quantity) ||
 		!sameTime(o.StartedAt, n.StartedAt) || !sameTime(o.EndedAt, n.EndedAt) || !sameTime(o.CurrentPeriodStartsAt, n.CurrentPeriodStartsAt) ||
-		!sameTime(o.CurrentPeriodEndsAt, n.CurrentPeriodEndsAt) || !sameTime(o.DeletedAt, n.DeletedAt) || !sameString(o.CancelType, n.CancelType) ||
+		!sameTime(o.CurrentPeriodEndsAt, n.CurrentPeriodEndsAt) || !sameTime(o.DeletedAt, n.DeletedAt) || !sameString(o.EndReason, n.EndReason) ||
 		!sameTime(o.CanceledAt, n.CanceledAt)
 }
 
@@ -479,7 +479,7 @@ func levelNow(ctx context.Context, q *gen.Queries, s *gen.BillingSubscription, p
 // endAhead reports a cancel at period end whose end is after at; an upgrade
 // leaves at once.
 func endAhead(s *gen.BillingSubscription, at time.Time) bool {
-	return s.EndedAt != nil && s.EndedAt.After(at) && (s.CancelType == nil || *s.CancelType != "upgrade")
+	return s.EndedAt != nil && s.EndedAt.After(at) && (s.EndReason == nil || *s.EndReason != "upgrade")
 }
 
 // adds reports a subscription adding MRR while live: started, not pruned and
@@ -563,7 +563,7 @@ func cancelRow(s *gen.BillingSubscription, prev *gen.LatestMRRLogRow, who Who) (
 			base = *prev.DecidedAt
 		}
 		r := decision(s, "amended", base, who, prev.Reason)
-		if sameString(r.CancelType, prev.CancelType) && sameTime(r.DecidedAt, prev.DecidedAt) && sameTime(r.EndsAt, prev.EndsAt) && sameString(r.Reason, prev.Reason) {
+		if sameString(r.EndReason, prev.EndReason) && sameTime(r.DecidedAt, prev.DecidedAt) && sameTime(r.EndsAt, prev.EndsAt) && sameString(r.Reason, prev.Reason) {
 			return logRow{}, false
 		}
 		return r, true
@@ -578,9 +578,9 @@ func cancelRow(s *gen.BillingSubscription, prev *gen.LatestMRRLogRow, who Who) (
 // decision is a cancel row stating s's cancel: decided as its source dates
 // it, else by the earliest evidence (its end, or base), never after its end.
 func decision(s *gen.BillingSubscription, action string, base time.Time, who Who, reason *string) logRow {
-	cancelType := "unknown"
-	if s.CancelType != nil {
-		cancelType = *s.CancelType
+	endReason := "unknown"
+	if s.EndReason != nil {
+		endReason = *s.EndReason
 	}
 	endsAt := s.EndedAt
 	if endsAt == nil && s.CancelAtPeriodEnd {
@@ -599,7 +599,7 @@ func decision(s *gen.BillingSubscription, action string, base time.Time, who Who
 		occurredAt = at
 	}
 	r := newRow(s, "cancel", occurredAt)
-	r.Action, r.CancelType, r.DecidedAt, r.EndsAt = &action, &cancelType, &at, truncatePtr(endsAt)
+	r.Action, r.EndReason, r.DecidedAt, r.EndsAt = &action, &endReason, &at, truncatePtr(endsAt)
 	r.Reason, r.Actor, r.Origin = text(who.Reason), text(who.Actor), text(who.Origin)
 	if r.Reason == nil {
 		r.Reason = reason
@@ -612,7 +612,7 @@ func decision(s *gen.BillingSubscription, action string, base time.Time, who Who
 // are evaluated from live psp_reads state in RiskNowSQL.
 func riskReason(s *gen.BillingSubscription) *string {
 	switch {
-	case s.Status == "past_due" && s.SubStatus != nil && *s.SubStatus == "awaiting_method":
+	case s.Status == "past_due" && s.DunningState != nil && *s.DunningState == "awaiting_method":
 		return text("needs_payment_method")
 	case s.Status == "past_due":
 		return text("past_due")
@@ -658,7 +658,7 @@ type logRow struct {
 	Imported           *bool      `json:"imported"`
 	Returned           *bool      `json:"returned"`
 	Action             *string    `json:"action"`
-	CancelType         *string    `json:"cancel_type"`
+	EndReason          *string    `json:"end_reason"`
 	DecidedAt          *time.Time `json:"decided_at"`
 	EndsAt             *time.Time `json:"ends_at"`
 	Reason             *string    `json:"reason"`

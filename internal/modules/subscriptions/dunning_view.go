@@ -97,7 +97,7 @@ func DunningViews(ctx context.Context, d *db.DB, postures controls.View, subs []
 
 // applyRenewalDecline overlays the latest renewal decline row onto a
 // subscription's dunning view. A live case with a scheduled NextAttemptAt is no
-// longer waiting on a card once a reissued card resumed it (sub_status=retrying),
+// longer waiting on a card once a reissued card resumed it (dunning_state=retrying),
 // whereas an unattempted resumed backlog case still holds the initial
 // NextAttemptAt ResumeCollection wrote even when its latest pre-resume decline
 // requires a new payment method.
@@ -112,7 +112,7 @@ func applyRenewalDecline(view *billing.SubscriptionDunning, sub *models.Subscrip
 		reason := billing.DeclineReason(row.Reason)
 		view.LastFailureReason = &reason
 	}
-	resumedUnattempted := (sub != nil && sub.SubStatus != nil && *sub.SubStatus == models.SubStatusResumedBacklog) || (hasCase && c.ResumedAt != nil && !c.Attempted())
+	resumedUnattempted := (sub != nil && sub.DunningState != nil && *sub.DunningState == models.DunningStateResumedBacklog) || (hasCase && c.ResumedAt != nil && !c.Attempted())
 	if row.LastAction == string(decline.FixPaymentMethod) && (!hasCase || c.NextAttemptAt == nil || resumedUnattempted) {
 		view.WaitingForNewCard = true
 		view.NextRetryAt = nil

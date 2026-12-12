@@ -316,8 +316,8 @@ func TestNMIChargebackBeforeSaleWithTransactionIDParksAndConverges(t *testing.T)
 		sub, err := subRepo.GetByID(ctx, subID)
 		require.NoError(t, err)
 		require.Equal(t, models.StatusEnded, sub.Status)
-		require.NotNil(t, sub.CancelType)
-		require.Equal(t, models.CancelTypeChargeback, *sub.CancelType)
+		require.NotNil(t, sub.EndReason)
+		require.Equal(t, models.EndReasonChargeback, *sub.EndReason)
 		return nil
 	}))
 }

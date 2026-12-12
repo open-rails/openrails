@@ -71,11 +71,11 @@ func (w *PGLocalWriter) BackfillPayment(ctx context.Context, a BackfillPaymentAc
 			return err
 		}
 		changed = count > 0
-		cancelType := ""
-		if sub.CancelType != nil {
-			cancelType = string(*sub.CancelType)
+		endReason := ""
+		if sub.EndReason != nil {
+			endReason = string(*sub.EndReason)
 		}
-		if chargedAfterCancel(string(sub.Status), sub.CancelAtPeriodEnd, cancelType, sub.StartedAt, sub.CanceledAt, sub.EndedAt, a.PurchasedAt, w.now()) {
+		if chargedAfterCancel(string(sub.Status), sub.CancelAtPeriodEnd, endReason, sub.StartedAt, sub.CanceledAt, sub.EndedAt, a.PurchasedAt, w.now()) {
 			if err := RaiseRefundAfterCancel(ctx, d, sub, a.TransactionID, w.now()); err != nil {
 				return err
 			}
@@ -390,15 +390,15 @@ func (w *PGLocalWriter) MaterializeSubscription(ctx context.Context, a Materiali
 	err = w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		rows, err := subscriptionlog.Write(ctx, q, tid.UUID(), nil, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-			var subStatus *string
+			var dunningState *string
 			if a.Status == models.StatusPastDue {
-				s := string(models.SubStatusRetrying)
-				subStatus = &s
+				s := string(models.DunningStateRetrying)
+				dunningState = &s
 			}
 			return q.ReconcileMaterializeSubscription(ctx, gen.ReconcileMaterializeSubscriptionParams{
 				MerchantID:         tid.UUID(),
 				Status:             string(a.Status),
-				SubStatus:          subStatus,
+				DunningState:       dunningState,
 				Rail:               a.Rail,
 				RailSubscriptionID: a.RailSubscriptionID,
 				PeriodStartsAt:     a.PeriodStartsAt,

@@ -1557,7 +1557,7 @@ func (h *simHarness) attemptCutoffCustomerRetries(day int, now time.Time) {
 		   AND s.deleted_at IS NULL
 		   AND s.status = 'past_due'
 		   AND s.collection_policy = 'nmi_schedule'
-		   AND COALESCE(s.sub_status, '') <> 'awaiting_method'
+		   AND COALESCE(s.dunning_state, '') <> 'awaiting_method'
 		   AND s.terms_due_at IS NOT NULL
 		   AND s.terms_due_at <= $3
 		   AND s.terms_due_at > $2
@@ -1604,14 +1604,14 @@ func (h *simHarness) processAwaitingMethodCardUpdates(day int, now time.Time) {
 			continue
 		}
 		var status string
-		var subStatus *string
+		var dunningState *string
 		var updatedAt time.Time
 		err := h.pool.QueryRow(h.t.Context(),
-			`SELECT status, sub_status, updated_at FROM `+pgx.Identifier{h.schema, "subscriptions"}.Sanitize()+`
+			`SELECT status, dunning_state, updated_at FROM `+pgx.Identifier{h.schema, "subscriptions"}.Sanitize()+`
 			 WHERE merchant_id = $1 AND id = $2`,
-			h.mid.UUID(), m.SubID.UUID()).Scan(&status, &subStatus, &updatedAt)
+			h.mid.UUID(), m.SubID.UUID()).Scan(&status, &dunningState, &updatedAt)
 		require.NoError(h.t, err)
-		if status != "past_due" || subStatus == nil || *subStatus != "awaiting_method" {
+		if status != "past_due" || dunningState == nil || *dunningState != "awaiting_method" {
 			continue
 		}
 		// Wait until NMI schedule has actually been paused before updating the card!
@@ -1805,12 +1805,12 @@ func (h *simHarness) assertDailyInvariants(day int, inOutage bool) {
 		if r.ViolationCount > 0 {
 			for _, sid := range r.SampleIDs {
 				var status string
-				var subStatus, ref *string
+				var dunningState, ref *string
 				var pStart, pEnd, termsDue *time.Time
 				_ = h.pool.QueryRow(ctx,
-					`SELECT status, sub_status, rail_subscription_id, current_period_starts_at, current_period_ends_at, terms_due_at
+					`SELECT status, dunning_state, rail_subscription_id, current_period_starts_at, current_period_ends_at, terms_due_at
 					 FROM `+pgx.Identifier{h.schema, "subscriptions"}.Sanitize()+` WHERE merchant_id = $1 AND id = $2::uuid`,
-					h.mid.UUID(), sid).Scan(&status, &subStatus, &ref, &pStart, &pEnd, &termsDue)
+					h.mid.UUID(), sid).Scan(&status, &dunningState, &ref, &pStart, &pEnd, &termsDue)
 				var cohort cohortKind
 				if ref != nil {
 					if m, ok := h.bySchedule[*ref]; ok {
@@ -1846,8 +1846,8 @@ func (h *simHarness) assertDailyInvariants(day int, inOutage bool) {
 					}
 					ir.Close()
 				}
-				h.t.Logf("DIAG day=%d check=%s sub=%s cohort=%s ref=%v status=%s subStatus=%v pStart=%v pEnd=%v termsDue=%v lastAtt=(%s,%s,%s,%v) lastPay=%v openInv=%d openIncidents=%v",
-					day, r.Name, sid, cohort, ref, status, subStatus, pStart, pEnd, termsDue, lastAttOutcome, lastAttKind, lastAttCode, lastAttAt, lastPayAt, openInv, incRows)
+				h.t.Logf("DIAG day=%d check=%s sub=%s cohort=%s ref=%v status=%s dunningState=%v pStart=%v pEnd=%v termsDue=%v lastAtt=(%s,%s,%s,%v) lastPay=%v openInv=%d openIncidents=%v",
+					day, r.Name, sid, cohort, ref, status, dunningState, pStart, pEnd, termsDue, lastAttOutcome, lastAttKind, lastAttCode, lastAttAt, lastPayAt, openInv, incRows)
 			}
 		}
 		require.Zero(h.t, r.ViolationCount,
@@ -2202,11 +2202,11 @@ func TestLiveSimulation90DayNMIFullWrites(t *testing.T) {
 			continue
 		}
 		var status string
-		var subStatus *string
+		var dunningState *string
 		var endsAt *time.Time
 		require.NoError(t, h.pool.QueryRow(ctx,
-			`SELECT status, sub_status, current_period_ends_at FROM `+pgx.Identifier{h.schema, "subscriptions"}.Sanitize()+` WHERE merchant_id = $1 AND id = $2`,
-			h.mid.UUID(), m.SubID.UUID()).Scan(&status, &subStatus, &endsAt))
+			`SELECT status, dunning_state, current_period_ends_at FROM `+pgx.Identifier{h.schema, "subscriptions"}.Sanitize()+` WHERE merchant_id = $1 AND id = $2`,
+			h.mid.UUID(), m.SubID.UUID()).Scan(&status, &dunningState, &endsAt))
 		require.Equal(t, "active", status, "A2: annual sub %s must remain active (no CertaintyResumeCutoff cancel)", m.SubID)
 		require.NotNil(t, endsAt)
 		require.True(t, endsAt.After(h.clock.Now()), "A2: annual sub %s must have future current_period_ends_at", m.SubID)

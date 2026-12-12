@@ -42,7 +42,7 @@ func TestProjectCustomerPureUnit(t *testing.T) {
 		// Item 1b added at $10
 		{MerchantID: mid, ID: uuid.Must(uuid.NewV7()), SubscriptionID: sub1, SubscriptionItemID: &item1b, CustomerID: cid, Kind: "level", OccurredAt: t2, ChangeID: uuid.New(), Currency: &usd, ProductID: &prodB, PriceID: &priceB, MRRBefore: i64(0), MRR: i64(1000), Cause: str(CauseItemAdded), Imported: &bFalse, Returned: &bFalse},
 		// CAPE decided t3 ending t4, resumed AFTER ends_at at t5
-		{MerchantID: mid, ID: uuid.Must(uuid.NewV7()), SubscriptionID: sub1, CustomerID: cid, Kind: "cancel", OccurredAt: t3, ChangeID: uuid.New(), Action: str("decided"), CancelType: str("user"), DecidedAt: ts(t3), EndsAt: ts(t4)},
+		{MerchantID: mid, ID: uuid.Must(uuid.NewV7()), SubscriptionID: sub1, CustomerID: cid, Kind: "cancel", OccurredAt: t3, ChangeID: uuid.New(), Action: str("decided"), EndReason: str("user"), DecidedAt: ts(t3), EndsAt: ts(t4)},
 		{MerchantID: mid, ID: uuid.Must(uuid.NewV7()), SubscriptionID: sub1, CustomerID: cid, Kind: "cancel", OccurredAt: t5, ChangeID: uuid.New(), Action: str("reversed")},
 	}
 
@@ -123,16 +123,16 @@ func TestProjectCustomerLateAmendedAfterReversedIgnored(t *testing.T) {
 
 	logs := []MRRLogRow{
 		{MerchantID: mid, ID: uuid.Must(uuid.NewV7()), SubscriptionID: sub1, SubscriptionItemID: &item1, CustomerID: cid, Kind: "level", OccurredAt: t1, ChangeID: uuid.New(), Currency: &usd, ProductID: &prodA, PriceID: &priceA, MRRBefore: i64(0), MRR: i64(1000), Cause: str(CauseSubscribed), Imported: &bFalse, Returned: &bFalse},
-		{MerchantID: mid, ID: uuid.Must(uuid.NewV7()), SubscriptionID: sub1, CustomerID: cid, Kind: "cancel", OccurredAt: tDecided, ChangeID: uuid.New(), Action: str("decided"), CancelType: str("user"), DecidedAt: ts(tDecided), EndsAt: ts(tEnds)},
+		{MerchantID: mid, ID: uuid.Must(uuid.NewV7()), SubscriptionID: sub1, CustomerID: cid, Kind: "cancel", OccurredAt: tDecided, ChangeID: uuid.New(), Action: str("decided"), EndReason: str("user"), DecidedAt: ts(tDecided), EndsAt: ts(tEnds)},
 		{MerchantID: mid, ID: uuid.Must(uuid.NewV7()), SubscriptionID: sub1, CustomerID: cid, Kind: "cancel", OccurredAt: tReversed, ChangeID: uuid.New(), Action: str("reversed")},
 		// Late amended row arriving after reversal must not overwrite stRow.
-		{MerchantID: mid, ID: uuid.Must(uuid.NewV7()), SubscriptionID: sub1, CustomerID: cid, Kind: "cancel", OccurredAt: tLateAmend, ChangeID: uuid.New(), Action: str("amended"), CancelType: str("merchant"), DecidedAt: ts(tLateAmend), EndsAt: ts(tBadEnds)},
+		{MerchantID: mid, ID: uuid.Must(uuid.NewV7()), SubscriptionID: sub1, CustomerID: cid, Kind: "cancel", OccurredAt: tLateAmend, ChangeID: uuid.New(), Action: str("amended"), EndReason: str("merchant"), DecidedAt: ts(tLateAmend), EndsAt: ts(tBadEnds)},
 	}
 
 	proj := ProjectCustomer(logs, CustomerMeta{SubPSP: map[uuid.UUID]uuid.UUID{sub1: pspA}})
 	require.Len(t, proj.CancelEpisodes, 1)
 	ep := proj.CancelEpisodes[0]
-	require.Equal(t, "user", ep.CancelType)
+	require.Equal(t, "user", ep.EndReason)
 	require.True(t, ep.DecidedAt.Equal(tDecided))
 	require.True(t, ep.EndsAt.Equal(tEnds))
 	require.NotNil(t, ep.ReversedAt)

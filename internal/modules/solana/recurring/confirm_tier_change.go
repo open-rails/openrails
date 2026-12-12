@@ -319,10 +319,10 @@ func (s *ConfirmTierChangeService) Confirm(ctx context.Context, in ConfirmTierCh
 		// Release the old row's live tier-group slot before inserting the new
 		// membership. Both operations share this transaction, so any later error
 		// restores the old membership and its access automatically.
-		cancelType := models.CancelTypeMerchant
+		endReason := models.EndReasonMerchant
 		cancelResult, cancelErr := s.lifecycle.CancelMembershipTx(ctx, txDB, &submod.CancelMembershipParams{
 			SubscriptionID: &in.OldSubscriptionID,
-			CancelType:     cancelType,
+			EndReason:      endReason,
 			RevokeAccess:   true,
 		})
 		if cancelErr != nil {
