@@ -1,5 +1,4 @@
 import * as React from "react"
-import BasisTheory from "@basis-theory/web-elements"
 import { useMessages } from "../i18n/context"
 import { CardBillingFields } from "./billing-fields"
 import { CardFields } from "./card-fields"
@@ -102,43 +101,47 @@ export function PlatformCardForm({
   }, [publicKey, disabled])
   React.useEffect(() => {
     let active = true
-    const bt = BasisTheory(publicKey)
-    const number = bt.createElement("cardNumber")
-    const expiry = bt.createElement("expiry")
-    const cvv = bt.createElement("cvv")
-    Promise.all([
-      number.mount(`#${ids.number}`),
-      expiry.mount(`#${ids.expiry}`),
-      cvv.mount(`#${ids.cvv}`),
-    ]).then(
-      () => {
+    let instance: { destroy: () => Promise<void> | void } | undefined
+    void import("@basis-theory/web-elements").then(
+      ({ default: BasisTheory }) => {
         if (!active) return
-        tokenize.current = async () =>
-          (
-            await bt.tokenIntents.create({
-              type: "card",
-              data: {
-                number,
-                expiration_month: expiry,
-                expiration_year: expiry,
-                cvc: cvv,
-              },
-            })
-          ).id
-        setReady(true)
-      },
-      () => {
-        if (active) {
-          setError(mRef.current.t("cardForm.platformLoadError"))
-          failureRef.current?.("elements_mount_failed")
-        }
+        const bt = BasisTheory(publicKey)
+        instance = bt
+        const number = bt.createElement("cardNumber")
+        const expiry = bt.createElement("expiry")
+        const cvv = bt.createElement("cvv")
+        return Promise.all([
+          number.mount(`#${ids.number}`),
+          expiry.mount(`#${ids.expiry}`),
+          cvv.mount(`#${ids.cvv}`),
+        ]).then(() => {
+          if (!active) return
+          tokenize.current = async () =>
+            (
+              await bt.tokenIntents.create({
+                type: "card",
+                data: {
+                  number,
+                  expiration_month: expiry,
+                  expiration_year: expiry,
+                  cvc: cvv,
+                },
+              })
+            ).id
+          setReady(true)
+        })
       }
-    )
+    ).catch(() => {
+      if (active) {
+        setError(mRef.current.t("cardForm.platformLoadError"))
+        failureRef.current?.("elements_mount_failed")
+      }
+    })
     return () => {
       active = false
       authorization.current.generation++
       tokenize.current = undefined
-      void bt.destroy()
+      void instance?.destroy()
     }
   }, [publicKey, ids])
   const retryLabel =

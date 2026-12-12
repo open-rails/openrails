@@ -13,8 +13,15 @@ import type {
 import { Button } from "#orck/components/ui/button"
 import { useMessages } from "#orck/i18n/context"
 import { priceLabel } from "#orck/lib/price-label"
-import { CheckoutModal, EmbeddedModal } from "#orck/modal"
 import { useCurrencyScales } from "#orck/react/config"
+
+const loadModal = () => import("#orck/modal")
+const CheckoutModal = React.lazy(() =>
+  loadModal().then((m) => ({ default: m.CheckoutModal }))
+)
+const EmbeddedModal = React.lazy(() =>
+  loadModal().then((m) => ({ default: m.EmbeddedModal }))
+)
 import { useBillingContext } from "#orck/react/context"
 import { useScopeProps } from "#orck/scope-props"
 import { useUiSettings } from "#orck/scope-context"
@@ -93,6 +100,7 @@ export function BuyButton({
     if (signedIn === false) return onSignInRequired()
     setFailure(undefined)
     setStarting(true)
+    void loadModal()
     try {
       const { merchant } = await customerConfig.get()
       const embedded = framesCheckout(merchant.embed_origins)
@@ -136,38 +144,41 @@ export function BuyButton({
           {failure}
         </span>
       ) : null}
-      {paying?.kind === "inline" ? (
-        <CheckoutModal
-          open
-          onOpenChange={close}
-          sessionId={paying.sessionId}
-          session={paying.session}
-          returnUrl={returnUrl}
-          appearance={appearance}
-          onSettled={paid}
-        />
-      ) : null}
-      {paying?.kind === "embedded" ? (
-        <EmbeddedModal
-          open
-          onOpenChange={close}
-          url={paying.url}
-          appearance={appearance}
-          // Confirm checkout completion with OpenRails.
-          onComplete={() =>
-            void client
-              .getCheckoutSession(paying.sessionId)
-              .then(paid, () => undefined)
-          }
-          onLoadFailure={() =>
-            void client.reportPortalFailure({
-              payable_id: paying.sessionId,
-              surface: "embedded",
-              driver: "iframe",
-              reason: "iframe_load_timeout",
-            })
-          }
-        />
+      {paying ? (
+        <React.Suspense fallback={null}>
+          {paying.kind === "inline" ? (
+            <CheckoutModal
+              open
+              onOpenChange={close}
+              sessionId={paying.sessionId}
+              session={paying.session}
+              returnUrl={returnUrl}
+              appearance={appearance}
+              onSettled={paid}
+            />
+          ) : (
+            <EmbeddedModal
+              open
+              onOpenChange={close}
+              url={paying.url}
+              appearance={appearance}
+              // Confirm checkout completion with OpenRails.
+              onComplete={() =>
+                void client
+                  .getCheckoutSession(paying.sessionId)
+                  .then(paid, () => undefined)
+              }
+              onLoadFailure={() =>
+                void client.reportPortalFailure({
+                  payable_id: paying.sessionId,
+                  surface: "embedded",
+                  driver: "iframe",
+                  reason: "iframe_load_timeout",
+                })
+              }
+            />
+          )}
+        </React.Suspense>
       ) : null}
     </span>
   )

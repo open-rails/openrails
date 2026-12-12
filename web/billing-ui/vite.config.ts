@@ -22,6 +22,7 @@ const LOCALES = ["en", "de", "es", "ja", "ko", "zh"]
 
 const EXTERNAL = [
   "@base-ui/react",
+  "@basis-theory/web-elements",
   "@stripe/stripe-js",
   "@hugeicons/core-free-icons",
   "@hugeicons/react",
@@ -88,6 +89,7 @@ export default defineConfig({
         index: src("index.ts"),
         client: src("client/index.ts"),
         react: src("react/index.ts"),
+        notifications: src("notifications.ts"),
         wire: src("wire.ts"),
         ...Object.fromEntries(
           LOCALES.map((l) => [`locales/${l}`, src(`locales/${l}.ts`)])
@@ -100,6 +102,18 @@ export default defineConfig({
     rollupOptions: {
       external: (id) =>
         EXTERNAL.some((dep) => id === dep || id.startsWith(`${dep}/`)),
+      output: {
+        preserveModules: true,
+        preserveModulesRoot: "src",
+        entryFileNames: (chunk) => {
+          if (chunk.name === "client/index") return "client.js"
+          if (chunk.name === "react/index") return "react.js"
+          if (chunk.name.includes("node_modules")) {
+            return `_vendor/${chunk.name.replace(/^.*node_modules\//, "")}.js`
+          }
+          return "[name].js"
+        },
+      },
     },
   },
 })

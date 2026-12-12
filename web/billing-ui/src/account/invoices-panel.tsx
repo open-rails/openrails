@@ -12,8 +12,11 @@ import {
 } from "#orck/components/ui/dialog"
 import { Spinner } from "#orck/components/ui/spinner"
 import { useMessages } from "#orck/i18n/context"
-import { InvoicePayment } from "#orck/invoice-payment"
 import { isZeroDecimal } from "#orck/lib/money"
+
+const InvoicePayment = React.lazy(() =>
+  import("#orck/invoice-payment").then((m) => ({ default: m.InvoicePayment }))
+)
 import { useCurrencyScales } from "#orck/react/config"
 import { useBillingContext } from "#orck/react/context"
 import { useInvoices, type InvoicesOptions } from "#orck/react/hooks"
@@ -303,21 +306,29 @@ export function InvoicesPanel({
           </DialogDescription>
           <div className="max-h-[calc(100dvh-5rem)] min-h-0 touch-pan-y [scrollbar-width:none] overflow-y-auto overscroll-contain pt-7 pr-6 [-webkit-overflow-scrolling:touch] [&::-webkit-scrollbar]:hidden">
             {paying ? (
-              <InvoicePayment
-                invoiceId={paying.id}
-                invoice={paying}
-                returnUrl={returnUrl}
-                savedPaymentMethods={savedPaymentMethods}
-                wallets={wallets}
-                appearance={appearance}
-                onSettled={(settled) => {
-                  if (settled.status !== "paid") return
-                  notify({ type: "invoice.paid", invoiceId: settled.id })
-                  setPaying(null)
-                  announce(t("invoices.paid"))
-                  onPaid?.(settled)
-                }}
-              />
+              <React.Suspense
+                fallback={
+                  <div className="flex justify-center py-8">
+                    <Spinner />
+                  </div>
+                }
+              >
+                <InvoicePayment
+                  invoiceId={paying.id}
+                  invoice={paying}
+                  returnUrl={returnUrl}
+                  savedPaymentMethods={savedPaymentMethods}
+                  wallets={wallets}
+                  appearance={appearance}
+                  onSettled={(settled) => {
+                    if (settled.status !== "paid") return
+                    notify({ type: "invoice.paid", invoiceId: settled.id })
+                    setPaying(null)
+                    announce(t("invoices.paid"))
+                    onPaid?.(settled)
+                  }}
+                />
+              </React.Suspense>
             ) : null}
           </div>
         </DialogContent>

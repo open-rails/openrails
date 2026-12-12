@@ -39,6 +39,10 @@
       "types": "./dist/react/index.d.ts",
       "import": "./dist/react.js"
     },
+    "./notifications": {
+      "types": "./dist/notifications.d.ts",
+      "import": "./dist/notifications.js"
+    },
     "./wire": {
       "types": "./dist/wire.d.ts",
       "import": "./dist/wire.js"
