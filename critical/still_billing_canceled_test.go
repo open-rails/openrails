@@ -715,6 +715,25 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 				})
 				return err
 			}
+			seedApprovedAttempt := func(custID, subID uuid.UUID, bill observed.Result, txID string, at time.Time) error {
+				_, err := q.InsertPaymentAttempt(ctx, gen.InsertPaymentAttemptParams{
+					ID: uuid.New(), MerchantID: mid.UUID(), CustomerID: custID, PspID: pspUUID,
+					Rail: string(models.RailNMI), Kind: "rebill", Owner: "nmi_schedule", CardEntry: "saved",
+					Source: "provider_schedule", ObservedVia: "pull", Outcome: "approved",
+					TransactionID: &txID, Amount: 23_000_000, Currency: ptr("USD"), AttemptedAt: at,
+					SubscriptionID: &subID, PaymentID: &bill.Payment.ID, RenewalDueAt: &at, InvoiceID: &bill.Invoice.ID,
+				})
+				return err
+			}
+			if err := seedApprovedAttempt(dirtyCust, dirtySub, dirtyBill, "txn-dirty-pre-end", dirtyChargeAt); err != nil {
+				return err
+			}
+			if err := seedApprovedAttempt(ancientCust, ancientSub, ancientBill, "txn-ancient-200d", ancientChargeAt); err != nil {
+				return err
+			}
+			if err := seedApprovedAttempt(genuineCust, genuineSub, genuineBill, "txn-genuine-5d", genuineChargeAt); err != nil {
+				return err
+			}
 			if err := raiseSparseAfterCancel(dirtySub, dirtyBill.Payment.ID); err != nil {
 				return err
 			}
