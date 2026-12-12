@@ -1015,14 +1015,25 @@ func (s *StripeWebhookService) handleDispute(ctx context.Context, eventType stri
 	if err != nil && !db.IsNotFound(err) {
 		return fmt.Errorf("lookup stripe dispute payment: %w", err)
 	}
-	if reversal == nil {
-		if reversal, err = s.PaymentService.Refund(ctx, original.ID, disputeID, report.Amount, payments.ReversalChargeback); err != nil {
-			reversal, ledgerErr = nil, fmt.Errorf("record stripe dispute reversal: %w", err)
+	if reversal == nil || rec.ReversalPaymentID == nil {
+		var bookErr error
+		err = s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			d := s.DB.NewWithPgxTx(tx)
+			if reversal == nil {
+				reversal, bookErr = payments.NewPaymentService(d, s.PaymentService.Clock()).Refund(ctx, original.ID, disputeID, report.Amount, payments.ReversalChargeback)
+				if bookErr != nil {
+					return bookErr
+				}
+			}
+			if rec.ReversalPaymentID == nil {
+				return s.disputes().Link(ctx, d, rec, &reversal.ID, nil)
+			}
+			return nil
+		})
+		if bookErr != nil {
+			reversal, ledgerErr = nil, fmt.Errorf("record stripe dispute reversal: %w", bookErr)
 			s.Log.ErrorContext(ctx, "Failed to record Stripe dispute reversal; continuing entitlement revocation", logx.Err(ledgerErr), "dispute_id", disputeID, "original_payment_id", original.ID)
-		}
-	}
-	if reversal != nil && rec.ReversalPaymentID == nil {
-		if err := s.disputes().Link(ctx, s.DB, rec, &reversal.ID, nil); err != nil {
+		} else if err != nil {
 			return err
 		}
 	}
