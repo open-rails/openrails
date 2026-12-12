@@ -1274,6 +1274,74 @@ func TestComputeCustomerAccess_OrderIndependence(t *testing.T) {
 		require.True(t, bhs2[0].EndsAt.Equal(bhEnd))
 	})
 
+	t.Run("re-declared unread import keeps already-started live grace past book_history end", func(t *testing.T) {
+		subID := uuid.New()
+		bhID := uuid.New()
+		graceID := uuid.New()
+		firstAsOf := now.Add(-48 * time.Hour)
+		laterAsOf := now.Add(-24 * time.Hour)
+		bhStart := now.Add(-30 * 24 * time.Hour)
+
+		sub := SubscriptionFact{
+			ID:                            subID,
+			ProductID:                     prodID,
+			Status:                        models.StatusActive,
+			CollectionPolicy:              models.CollectionPolicyNMISchedule,
+			ProviderAccessDefaultSnapshot: true,
+			BookAsOf:                      ptrTime(laterAsOf),
+		}
+		bhRow := ExistingAccessRow{
+			ID:            bhID,
+			ProductID:     prodID,
+			SourceType:    models.AccessSourceBookHistory,
+			SourceID:      subID.String(),
+			StartsAt:      bhStart,
+			EndsAt:        ptrTime(firstAsOf),
+			GrantedEndsAt: ptrTime(firstAsOf),
+		}
+		liveGrace := ExistingAccessRow{
+			ID:         graceID,
+			ProductID:  prodID,
+			SourceType: models.AccessSourceGrace,
+			SourceID:   subID.String(),
+			StartsAt:   firstAsOf,
+			EndsAt:     nil,
+		}
+
+		existing := []ExistingAccessRow{bhRow, liveGrace}
+		got := ComputeCustomerAccess(RecomputeInput{
+			Subscriptions: []SubscriptionFact{sub},
+			Existing:      existing,
+			Now:           now,
+		})
+		graces := findWindows(got, models.AccessSourceGrace)
+		require.Len(t, graces, 1)
+		require.NotNil(t, graces[0].ExistingID)
+		require.Equal(t, graceID, *graces[0].ExistingID)
+		require.True(t, graces[0].StartsAt.Equal(firstAsOf))
+		require.Nil(t, graces[0].EndsAt)
+		require.Nil(t, graces[0].RevokedAt)
+
+		diff := PlanAccessDiff(existing, got, now)
+		require.Empty(t, diff.SoftDeletes)
+		require.Empty(t, diff.HardDeleteGrace)
+		require.Empty(t, diff.EndedIDs)
+		for _, u := range diff.Updates {
+			if u.ExistingID != nil && *u.ExistingID == graceID {
+				require.Nil(t, u.RevokedAt)
+			}
+		}
+
+		// First-landing rule still holds: without an existing live grace row,
+		// history ending before BookAsOf opens no grace window.
+		firstLanding := ComputeCustomerAccess(RecomputeInput{
+			Subscriptions: []SubscriptionFact{sub},
+			Existing:      []ExistingAccessRow{bhRow},
+			Now:           now,
+		})
+		require.Empty(t, findWindows(firstLanding, models.AccessSourceGrace))
+	})
+
 	t.Run("closedGrace covered by delayed renewal payment does not persist or clamp future grace", func(t *testing.T) {
 		subID := uuid.New()
 		c1Start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)

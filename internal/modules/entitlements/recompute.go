@@ -571,7 +571,7 @@ func ComputeCustomerAccess(in RecomputeInput) []ProjectedWindow {
 		subIDStr := sub.ID.String()
 		for _, it := range targetItems(sub) {
 			k := subProdKey{sourceID: subIDStr, productID: it.ProductID}
-			desiredStart, desiredEnd, want := computeItemGrace(sub, it, subWindowsByKey[k], paidBySub[subIDStr], bookHistoryBySub[subIDStr], activeClosedGraces, in.Policy, now)
+			desiredStart, desiredEnd, want := computeItemGrace(sub, it, subWindowsByKey[k], paidBySub[subIDStr], bookHistoryBySub[subIDStr], liveGraces[k], activeClosedGraces, in.Policy, now)
 			if !want {
 				continue
 			}
@@ -1105,6 +1105,7 @@ func computeItemGrace(
 	subWindows []ProjectedWindow,
 	paidPeriods []PaidPeriodFact,
 	bookHistory []ProjectedWindow,
+	liveGraces []ExistingAccessRow,
 	closedGraces []ExistingAccessRow,
 	policy DunningAccessPolicy,
 	now time.Time,
@@ -1154,10 +1155,15 @@ func computeItemGrace(
 	// Case 3: Active imported subscription with no verified paid period end yet
 	// (either unread, or read but unconfirmed because the provider stated no
 	// paid period): fail-open and keep the book-bridge grace window until a
-	// provider read establishes a paid period or ends the subscription.
+	// provider read establishes a paid period or ends the subscription. A live,
+	// already-started grace is kept in place so a later book re-declaring the
+	// subscription never ends it.
 	if sub.Status == models.StatusActive &&
 		sub.CollectionPolicy != models.CollectionPolicyEngine && sub.CurrentPeriodEndsAt == nil &&
 		sub.BookAsOf != nil {
+		if len(liveGraces) > 0 && liveGraces[0].StartsAt.Before(now) {
+			return liveGraces[0].StartsAt.UTC(), nil, true
+		}
 		accessStart := bookAccessStart(*sub.BookAsOf, now)
 		if !keepsBookAccess(bookHistory, accessStart) {
 			return time.Time{}, nil, false
