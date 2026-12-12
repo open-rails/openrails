@@ -1740,13 +1740,26 @@ func (s *CCBillWebhookService) handleRenewalSuccessInternal(ctx context.Context,
 		params := &subscriptions.RenewMembershipParams{ProviderBill: &bill,
 			Rail: models.RailCCBill, RailSubscriptionID: railSubID, CurrentPeriodStartsAt: &bill.PeriodStart, CurrentPeriodEndsAt: &periodEnd,
 			TransactionID: transactionID, Amount: amount, AmountProvided: true, Currency: currencyValue, PurchasedAt: at}
-		reactivated, err := memberReactivated(ctx, d, sub)
-		if err != nil {
-			return err
+		priorToCancel := false
+		if sub.Status == models.StatusEnded || sub.CancelAtPeriodEnd {
+			cancelAt := sub.CanceledAt
+			if cancelAt == nil {
+				cancelAt = sub.EndedAt
+			}
+			if cancelAt != nil && at.Before(*cancelAt) {
+				priorToCancel = true
+			}
 		}
-		params.AllowTerminalReactivation = reactivated
-		if _, terminal := subscriptions.TerminalCancelReason(sub); terminal && !reactivated {
-			blocked = subscriptions.ErrTerminalTransitionBlocked
+		reactivated := false
+		if !priorToCancel {
+			reactivated, err = memberReactivated(ctx, d, sub)
+			if err != nil {
+				return err
+			}
+			params.AllowTerminalReactivation = reactivated
+			if _, terminal := subscriptions.TerminalCancelReason(sub); terminal && !reactivated {
+				blocked = subscriptions.ErrTerminalTransitionBlocked
+			}
 		}
 		// A payment of the rebill no attempt records came from a read, which
 		// listed it under this subscription before its callback: the
@@ -1769,6 +1782,13 @@ func (s *CCBillWebhookService) handleRenewalSuccessInternal(ctx context.Context,
 				Listings: []string{key + ":" + rails.SubscriptionKey(rail, railSubID)}, ListedAt: prior.CreatedAt}); err != nil {
 				return err
 			}
+		}
+		if priorToCancel {
+			// An earlier renewal arriving after a later cancellation records
+			// its bill and payment without erasing the cancellation or reviving
+			// the subscription past it.
+			_, err = observed.Record(ctx, d, bill, s.now())
+			return err
 		}
 		rs := reconcile.RemoteSubscription{
 			RailSubscriptionID: strings.TrimSpace(railSubID),
@@ -2063,14 +2083,35 @@ func (s *CCBillWebhookService) handleCancel(ctx context.Context) error {
 		case sub.CurrentPeriodEndsAt != nil && ccbillDay(canceled).Before(ccbillDay(*sub.CurrentPeriodEndsAt)):
 			cancel = lifecycle.Cancel{Kind: lifecycle.CancelUser, At: now}
 		}
+		needsPostCancelRefundCheck := false
 		if dated {
-			stale, disputed, err := s.ccbillNewerThan(ctx, d, sub, canceled)
+			newerCharge, disputed, err := s.ccbillNewerThan(ctx, d, sub, canceled)
 			if err != nil {
 				return err
 			}
-			if stale {
-				s.Log.WarnContext(ctx, "Ignoring a CCBill cancellation dated before a charge CCBill dates after it", "subscription_id", sub.ID, "canceled_at", canceled, "status", sub.Status)
-				return nil
+			if newerCharge != nil {
+				var previousPeriodEnd *time.Time
+				if newerCharge.InvoiceID != nil {
+					if inv, ierr := d.Gen(ctx).GetInvoice(ctx, gen.GetInvoiceParams{MerchantID: sub.MerchantID, ID: *newerCharge.InvoiceID}); ierr == nil && inv.PeriodStartsAt != nil {
+						t := inv.PeriodStartsAt.UTC()
+						previousPeriodEnd = &t
+					}
+				}
+				if previousPeriodEnd == nil && sub.CurrentPeriodStartsAt != nil {
+					t := sub.CurrentPeriodStartsAt.UTC()
+					previousPeriodEnd = &t
+				}
+				if !failed && previousPeriodEnd != nil && ccbillDay(canceled).Before(ccbillDay(*previousPeriodEnd)) {
+					// The member canceled before the period boundary of a renewal
+					// that landed first: apply the member cancel and raise refund
+					// review for the post-cancel charge so Renewal->Cancel
+					// converges with Cancel->Renewal.
+					cancel = lifecycle.Cancel{Kind: lifecycle.CancelUser, At: now}
+					needsPostCancelRefundCheck = true
+				} else {
+					s.Log.WarnContext(ctx, "Ignoring a CCBill cancellation dated before a charge CCBill dates after it", "subscription_id", sub.ID, "canceled_at", canceled, "status", sub.Status)
+					return nil
+				}
 			}
 			if disputed && !sub.CancelAtPeriodEnd {
 				// Our record and CCBill's date are on different clocks: CCBill's
@@ -2094,16 +2135,35 @@ func (s *CCBillWebhookService) handleCancel(ctx context.Context) error {
 		}
 		ev := lifecycle.Event(cancel)
 		_, err = s.ccbillMirrorTransition(ctx, d, sub, ev, notice)
-		if err == nil {
-			s.mirrorSchedule(ctx, d, sub, reconcile.RemoteSubscription{
-				RailSubscriptionID: strings.TrimSpace(data.SubscriptionID),
-				Status:             reconcile.SubscriptionStatusCanceled,
-				RawStatus:          string(EventTypeCancellation),
-				CanceledAt:         &canceled,
-				CancelKind:         string(cancel.Kind),
-			}, now)
+		if err != nil {
+			return err
 		}
-		return err
+		if dated && (sub.Status == models.StatusEnded || sub.CancelAtPeriodEnd) {
+			effCanceled := canceled
+			if sub.EndedAt != nil && effCanceled.After(*sub.EndedAt) {
+				effCanceled = sub.EndedAt.UTC()
+			}
+			if sub.CanceledAt == nil || !sub.CanceledAt.Equal(effCanceled) {
+				sub.CanceledAt = &effCanceled
+				if _, err := d.Qx(ctx).Exec(ctx,
+					`UPDATE billing.subscriptions SET canceled_at = $1::timestamptz WHERE merchant_id = $2::uuid AND id = $3::uuid`,
+					effCanceled, sub.MerchantID, sub.ID,
+				); err != nil {
+					return err
+				}
+			}
+		}
+		s.mirrorSchedule(ctx, d, sub, reconcile.RemoteSubscription{
+			RailSubscriptionID: strings.TrimSpace(data.SubscriptionID),
+			Status:             reconcile.SubscriptionStatusCanceled,
+			RawStatus:          string(EventTypeCancellation),
+			CanceledAt:         &canceled,
+			CancelKind:         string(cancel.Kind),
+		}, now)
+		if needsPostCancelRefundCheck {
+			return reconcile.RaiseRefundsAfterCancel(ctx, d, sub, now, nil)
+		}
+		return nil
 	}); err != nil {
 		return err
 	}
@@ -2118,23 +2178,23 @@ func (s *CCBillWebhookService) handleCancel(ctx context.Context) error {
 const ccbillReactivated = "ccbill_reactivation"
 
 // ccbillNewerThan reports what OpenRails holds of sub newer than a cancel
-// CCBill dates at. stale: a charge CCBill dates after it, both on CCBill's
-// clock. disputed: a reactivation or resume recorded after it, on OpenRails'
-// clock, which CCBill's undeclared zone makes no proof.
-func (s *CCBillWebhookService) ccbillNewerThan(ctx context.Context, d *db.DB, sub *models.Subscription, at time.Time) (stale, disputed bool, err error) {
+// CCBill dates at. newerCharge: the latest charge CCBill dates after at, both
+// on CCBill's clock. disputed: a reactivation or resume recorded after at, on
+// OpenRails' clock, which CCBill's undeclared zone makes no proof.
+func (s *CCBillWebhookService) ccbillNewerThan(ctx context.Context, d *db.DB, sub *models.Subscription, at time.Time) (newerCharge *gen.BillingPayment, disputed bool, err error) {
 	q := d.Gen(ctx)
 	charge, err := q.GetLatestChargeBySubscriptionID(ctx, gen.GetLatestChargeBySubscriptionIDParams{MerchantID: sub.MerchantID, SubscriptionID: &sub.ID})
 	switch {
 	case err == nil && charge.OccurredAt.After(at):
-		return true, false, nil
+		return &charge, false, nil
 	case err != nil && !db.IsNotFound(err):
-		return false, false, fmt.Errorf("read latest CCBill charge of %s: %w", sub.ID, err)
+		return nil, false, fmt.Errorf("read latest CCBill charge of %s: %w", sub.ID, err)
 	}
 	disputed, err = q.SubscriptionDecidedAfter(ctx, gen.SubscriptionDecidedAfterParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID, Decisions: []string{ccbillReactivated, lifecycle.Name(lifecycle.Resume{})}, After: at})
 	if err != nil {
-		return false, false, fmt.Errorf("read reactivation of %s: %w", sub.ID, err)
+		return nil, false, fmt.Errorf("read reactivation of %s: %w", sub.ID, err)
 	}
-	return false, disputed, nil
+	return nil, disputed, nil
 }
 
 // ccbillFailedRebill reports a cancellation CCBill states was a failed rebill:

@@ -1,4 +1,4 @@
-// Product picker for the dashboard and its explorer: every product, or
+// Product picker for the dashboard: every product, or
 // those picked. The choice lives in the URL beside the range, so a link
 // shows the same products. Hidden while the merchant has no products.
 import type { MetricsPageProduct } from "#orba/lib/api/metrics"

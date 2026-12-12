@@ -1297,15 +1297,16 @@ test("console-range-presets-count-back-in-their-own-unit", async ({ page }) => {
   ])
 })
 
-test("console-explorer-reads-plain-names-and-picks-a-product-by-name", async ({
+test("console-widget-editor-reads-plain-names-and-picks-a-product-by-name", async ({
   page,
 }) => {
-  // The Explorer names measures and dimensions in words, a value in its
-  // words, and picks a product by its name, never its id.
+  // The dashboard's widget editor names measures and dimensions in words, a
+  // value in its words, and picks a product by its name, never its id.
   const fx = await fixture<{ product: string }>(page)
-  await open(page, "/reports")
-  await page.getByRole("tab", { name: "Explore", exact: true }).click()
-  const measure = page.getByRole("combobox", { name: "Measure" })
+  await open(page, "/")
+  await page.getByRole("button", { name: "Add widget", exact: true }).click()
+  const dialog = page.getByRole("dialog")
+  const measure = dialog.getByRole("combobox", { name: "Measure" })
   await expect(measure).toHaveText("Net cash collected")
   await measure.click()
   await expect(
@@ -1317,19 +1318,21 @@ test("console-explorer-reads-plain-names-and-picks-a-product-by-name", async ({
   await expect(
     page.getByRole("option", { name: /\(operations\)/i })
   ).toHaveCount(0)
-  await page.keyboard.press("Escape")
-  const where = page.getByRole("combobox", { name: "Only where" })
+  await page
+    .getByRole("option", { name: "Net cash collected", exact: true })
+    .click()
+  const where = dialog.getByRole("combobox", { name: "Only where" })
   await where.click()
   await page.getByRole("option", { name: "Cash movement", exact: true }).click()
   await expect(
-    page.getByRole("button", { name: "dispute won", exact: true })
+    dialog.getByRole("button", { name: "dispute won", exact: true })
   ).toBeVisible()
   await where.click()
   await page.getByRole("option", { name: "Product", exact: true }).click()
-  const product = page.getByRole("button", { name: fx.product, exact: true })
+  const product = dialog.getByRole("button", { name: fx.product, exact: true })
   await product.click()
   await expect(product).toHaveAttribute("aria-pressed", "true")
-  await expect(page.getByLabel("Values, comma separated")).toHaveCount(0)
+  await expect(dialog.getByLabel("Values, comma separated")).toHaveCount(0)
 })
 
 test("console-bell-reads-when-opened-and-on-navigation", async ({ page }) => {

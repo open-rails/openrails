@@ -376,6 +376,11 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 	repo := subscriptions.NewSubscriptionRepo(v.DB)
 	lc := v.lifecycle()
 	hotCutoff := now.Add(-HotHistoryWindow)
+	historyCursor, hasHistoryCursor, err := HistoryMark(ctx, q, mid.UUID(), psp, HistoryCursor)
+	if err != nil {
+		return 0, false, err
+	}
+	historyCoversResumeCutoff := hasHistoryCursor && !historyCursor.After(now.AddDate(0, -ResumeCutoff, 0))
 	settledCount := 0
 	hadDeferred := false
 	after := uuid.Nil
@@ -527,7 +532,7 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 					if last == nil {
 						last = sub.StartedAt
 					}
-					if last != nil && last.AddDate(0, ResumeCutoff, 0).Before(now) {
+					if last != nil && last.AddDate(0, ResumeCutoff, 0).Before(now) && (approved != nil || historyCoversResumeCutoff) {
 						endedAt, rerr := resolveSubscriptionHistoricalEndedAt(ctx, q, sub, nil, sub.ProviderReadAt.UTC())
 						if rerr != nil {
 							return settledCount, hadDeferred, rerr
@@ -564,7 +569,7 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 				if last == nil {
 					last = sub.StartedAt
 				}
-				if last != nil && last.AddDate(0, ResumeCutoff, 0).Before(now) {
+				if last != nil && last.AddDate(0, ResumeCutoff, 0).Before(now) && (approved != nil || historyCoversResumeCutoff) {
 					endedAt, rerr := resolveSubscriptionHistoricalEndedAt(ctx, q, sub, nil, sub.ProviderReadAt.UTC())
 					if rerr != nil {
 						return settledCount, hadDeferred, rerr
@@ -576,13 +581,15 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 				decisions = append(decisions, pendingDecision{sub: sub, decision: base})
 			case cycle.known():
 				cycleStart := cycle.add(next, -1)
-				if !cycleStart.Before(hotCutoff) {
-					// Short cycle with no charges in the hot window: keep unverified.
-					unconfirmed = append(unconfirmed, sub.ID)
-					continue
-				}
 				if sub.StartedAt != nil && sub.StartedAt.After(cycleStart) && sub.StartedAt.Before(next) {
 					cycleStart = sub.StartedAt.UTC()
+				}
+				if !cycleStart.Before(hotCutoff) || !hasHistoryCursor || historyCursor.After(cycleStart) {
+					// Short cycle with no charges in the hot window, or a longer
+					// cycle whose start has not yet been covered by the PSP's
+					// history cursor: keep unverified until history covers it.
+					unconfirmed = append(unconfirmed, sub.ID)
+					continue
 				}
 				base.Kind, base.NewPeriodStart, base.NewPeriodEnd, base.Reason = TransitionFirstPeriod, &cycleStart, &next, "hot_window_long_cycle_first_period"
 				decisions = append(decisions, pendingDecision{sub: sub, decision: base, paidAt: &cycleStart})

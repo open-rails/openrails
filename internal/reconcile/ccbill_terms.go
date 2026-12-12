@@ -262,19 +262,43 @@ func (w *PGLocalWriter) acceptCCBillRebillSchedule(ctx context.Context, sub *mod
 	})
 }
 
-// RecoverCCBillEndReason gives an end of unknown reason the one CCBill's
-// record states: the subscription, and so its cancel decision (amended, note
-// naming the record), at now; canceledOn dates the decision when the record
-// does.
-func RecoverCCBillEndReason(ctx context.Context, q *gen.Queries, id uuid.UUID, kind models.CancelType, canceledOn *time.Time, note string, now time.Time) error {
+// RecoverCCBillEndReason gives an ended subscription the cancel reason CCBill's
+// record states: unknown ends take any recovered reason, and a confirmed
+// chargeback also supersedes a member cancel so Cancellation and Chargeback
+// converge regardless of arrival order.
+func RecoverCCBillEndReason(ctx context.Context, d *db.DB, id uuid.UUID, kind models.CancelType, canceledOn *time.Time, note string, now time.Time) error {
 	m, err := merchant.Require(ctx)
 	if err != nil {
 		return err
 	}
 	mid := m.UUID()
+	q := d.Gen(ctx)
 	by := subscriptionlog.By(ctx, "")
 	by.CancelReason = note
 	_, err = subscriptionlog.Write(ctx, q, mid, []uuid.UUID{id}, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+		if kind == models.CancelTypeChargeback {
+			tag, err := d.Qx(ctx).Exec(ctx,
+				`UPDATE billing.subscriptions
+				 SET cancel_type = 'chargeback',
+				     sub_status = 'chargeback',
+				     canceled_at = CASE WHEN $1::timestamptz IS NOT NULL THEN LEAST($1::timestamptz, ended_at) ELSE canceled_at END,
+				     row_version = row_version + 1,
+				     updated_at = $2::timestamptz
+				 WHERE merchant_id = $3::uuid
+				   AND id = $4::uuid
+				   AND status = 'ended'
+				   AND cancel_type IN ('unknown', 'user')`,
+				canceledOn, now, mid, id,
+			)
+			if err != nil || tag.RowsAffected() == 0 {
+				return nil, err
+			}
+			row, err := q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{MerchantID: mid, ID: id})
+			if err != nil {
+				return nil, err
+			}
+			return []gen.BillingSubscription{row}, nil
+		}
 		return q.RecoverCCBillEndReason(ctx, gen.RecoverCCBillEndReasonParams{CancelType: string(kind), CanceledAt: canceledOn, MerchantID: mid, ID: id, Now: now})
 	})
 	return err
@@ -310,4 +334,11 @@ func InLastPaidPeriod(ctx context.Context, d *db.DB, sub *models.Subscription, a
 // EndedUnknown reports whether sub is canceled with an unknown cancel type.
 func EndedUnknown(sub *models.Subscription) bool {
 	return sub.Status == models.StatusEnded && sub.CancelType != nil && *sub.CancelType == models.CancelTypeUnknown
+}
+
+// EndedChargebackRecoverable reports whether sub is ended with a cancel type
+// that a confirmed chargeback in its last paid period supersedes.
+func EndedChargebackRecoverable(sub *models.Subscription) bool {
+	return sub.Status == models.StatusEnded && sub.CancelType != nil &&
+		(*sub.CancelType == models.CancelTypeUnknown || *sub.CancelType == models.CancelTypeUser)
 }

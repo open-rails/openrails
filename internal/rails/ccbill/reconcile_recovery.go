@@ -3,6 +3,7 @@ package ccbill
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -73,6 +74,7 @@ func ApplyHistory(ctx context.Context, database *db.DB, merchantID, psp uuid.UUI
 	}
 	var errs error
 	restateSet := map[uuid.UUID]struct{}{}
+	appliedSubs := map[uuid.UUID]struct{}{}
 	for _, s := range subs {
 		key := models.DerefStr(s.RailSubscriptionKey)
 		err := database.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -81,6 +83,7 @@ func ApplyHistory(ctx context.Context, database *db.DB, merchantID, psp uuid.UUI
 		if err != nil {
 			errs = errors.Join(errs, fmt.Errorf("recover %s from DataLink: %w", billing.SubscriptionID(s.ID), err))
 		} else {
+			appliedSubs[s.ID] = struct{}{}
 			restateSet[s.ID] = struct{}{}
 		}
 	}
@@ -116,15 +119,28 @@ func ApplyHistory(ctx context.Context, database *db.DB, merchantID, psp uuid.UUI
 		if len(subRows) == 0 {
 			continue
 		}
+		if _, already := appliedSubs[subID]; !already && hasChargebackRow(subRows) {
+			if cerr := database.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				return applyRows(ctx, database.NewWithPgxTx(tx), subID, subRows, now)
+			}); cerr != nil {
+				errs = errors.Join(errs, fmt.Errorf("recover chargeback for %s from DataLink: %w", billing.SubscriptionID(subID), cerr))
+			} else {
+				restateSet[subID] = struct{}{}
+			}
+		}
 		paidChanged, latestPaidAt, perr := recordHistoryPayments(ctx, database, subID, subRows, now)
 		if perr != nil {
 			errs = errors.Join(errs, fmt.Errorf("record DataLink payments for %s: %w", billing.SubscriptionID(subID), perr))
+		}
+		cbChanged, cberr := reconcilePendingDataLinkChargebacks(ctx, database, subID, now)
+		if cberr != nil {
+			errs = errors.Join(errs, fmt.Errorf("reconcile pending DataLink chargebacks for %s: %w", billing.SubscriptionID(subID), cberr))
 		}
 		bounded, berr := boundCCBillSchedulePeriod(ctx, database, lc, subID, key, latestPaidAt, now)
 		if berr != nil {
 			errs = errors.Join(errs, fmt.Errorf("bound CCBill schedule period for %s: %w", billing.SubscriptionID(subID), berr))
 		}
-		if paidChanged || bounded {
+		if paidChanged || cbChanged || bounded {
 			restateSet[subID] = struct{}{}
 		}
 	}
@@ -222,10 +238,16 @@ func laterTime(a, b *time.Time) *time.Time {
 }
 
 // applyRows applies one subscription's rows, each to what it still does not
-// know, read under its lock.
+// know, read under its lock. Price-binding rows (NEW, REBILL) run before end
+// reasons (CANCELLATION, EXPIRE, CHARGEBACK) so intra-batch order never hides
+// cadence from chargeback recovery.
 func applyRows(ctx context.Context, d *db.DB, id uuid.UUID, rows []ccbillint.DataLinkExportRow, now time.Time) error {
+	ordered := slices.Clone(rows)
+	slices.SortStableFunc(ordered, func(a, b ccbillint.DataLinkExportRow) int {
+		return cmp.Compare(dataLinkRowPhase(a.TransactionType), dataLinkRowPhase(b.TransactionType))
+	})
 	repo := subscriptions.NewSubscriptionRepo(d)
-	for _, row := range rows {
+	for _, row := range ordered {
 		sub, err := repo.GetByIDForUpdate(ctx, id)
 		if err != nil {
 			return err
@@ -278,18 +300,32 @@ func applyRows(ctx context.Context, d *db.DB, id uuid.UUID, rows []ccbillint.Dat
 				return err
 			}
 		case ccbillint.DataLinkTxnChargeback:
-			// A chargeback ended it only when dated within its last paid
-			// period: an earlier one's member renewed after it.
+			// A chargeback ended it when dated within its last paid period
+			// (superseding unknown or member cancel). When cadence is not yet
+			// known because backward history reached the chargeback before NEW
+			// or REBILL, stash it for re-evaluation once PriceID/payments land.
 			at, err := ccbillint.ParseTime(row.Timestamp())
-			if err != nil || !reconcile.EndedUnknown(sub) {
+			if err != nil || !reconcile.EndedChargebackRecoverable(sub) {
 				continue
 			}
-			if within, err := reconcile.InLastPaidPeriod(ctx, d, sub, at); err != nil {
+			within, err := reconcile.InLastPaidPeriod(ctx, d, sub, at)
+			if err != nil {
 				return err
-			} else if !within {
+			}
+			if !within {
+				if sub.PriceID == uuid.Nil && sub.CurrentPeriodStartsAt == nil {
+					if err := stashPendingDataLinkChargeback(ctx, d, sub, pendingDataLinkChargeback{
+						At:       at.UTC(),
+						Amount:   strings.TrimSpace(row.Amount()),
+						Subacc:   strings.TrimSpace(row.Subaccount()),
+						SubIDRef: strings.TrimSpace(row.SubscriptionID()),
+					}, now); err != nil {
+						return err
+					}
+				}
 				continue
 			}
-			if err := reconcile.RecoverCCBillEndReason(ctx, d.Gen(ctx), sub.ID, models.CancelTypeChargeback, &at, "CCBill's DataLink lists a chargeback on "+at.Format(time.DateOnly), now); err != nil {
+			if err := reconcile.RecoverCCBillEndReason(ctx, d, sub.ID, models.CancelTypeChargeback, &at, "CCBill's DataLink lists a chargeback on "+at.Format(time.DateOnly), now); err != nil {
 				return err
 			}
 		case ccbillint.DataLinkTxnCancellation, ccbillint.DataLinkTxnExpire:
@@ -298,12 +334,194 @@ func applyRows(ctx context.Context, d *db.DB, id uuid.UUID, rows []ccbillint.Dat
 				continue
 			}
 			note := "CCBill's DataLink lists the member's cancel on " + canceled.Format(time.DateOnly)
-			if err := reconcile.RecoverCCBillEndReason(ctx, d.Gen(ctx), sub.ID, models.CancelTypeUser, &canceled, note, now); err != nil {
+			if err := reconcile.RecoverCCBillEndReason(ctx, d, sub.ID, models.CancelTypeUser, &canceled, note, now); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+func dataLinkRowPhase(t ccbillint.DataLinkTxnType) int {
+	switch t {
+	case ccbillint.DataLinkTxnNew, ccbillint.DataLinkTxnRebill:
+		return 0
+	case ccbillint.DataLinkTxnCancellation, ccbillint.DataLinkTxnExpire:
+		return 1
+	case ccbillint.DataLinkTxnChargeback:
+		return 2
+	default:
+		return 3
+	}
+}
+
+func hasChargebackRow(rows []ccbillint.DataLinkExportRow) bool {
+	for _, r := range rows {
+		if r.TransactionType == ccbillint.DataLinkTxnChargeback {
+			return true
+		}
+	}
+	return false
+}
+
+const ccbillPendingChargebacksKey = "pending_datalink_chargebacks"
+
+type pendingDataLinkChargeback struct {
+	At       time.Time `json:"at"`
+	Amount   string    `json:"amount,omitempty"`
+	Subacc   string    `json:"subacc,omitempty"`
+	SubIDRef string    `json:"sub_id_ref,omitempty"`
+}
+
+func readPendingDataLinkChargebacks(state map[string]any) []pendingDataLinkChargeback {
+	if len(state) == 0 {
+		return nil
+	}
+	raw, ok := state[ccbillPendingChargebacksKey]
+	if !ok || raw == nil {
+		return nil
+	}
+	encoded, err := json.Marshal(raw)
+	if err != nil {
+		return nil
+	}
+	var out []pendingDataLinkChargeback
+	if err := json.Unmarshal(encoded, &out); err != nil {
+		return nil
+	}
+	return out
+}
+
+func writePendingDataLinkChargebacks(ctx context.Context, d *db.DB, sub *models.Subscription, items []pendingDataLinkChargeback, now time.Time) error {
+	state := map[string]any{}
+	for k, v := range sub.RailState {
+		state[k] = v
+	}
+	if len(items) == 0 {
+		delete(state, ccbillPendingChargebacksKey)
+	} else {
+		state[ccbillPendingChargebacksKey] = items
+	}
+	var next any
+	if len(state) > 0 {
+		encoded, err := json.Marshal(state)
+		if err != nil {
+			return err
+		}
+		next = encoded
+	}
+	_, err := d.Qx(ctx).Exec(ctx,
+		`UPDATE billing.subscriptions
+		 SET rail_state = $1::jsonb, updated_at = GREATEST(updated_at, $2::timestamptz)
+		 WHERE merchant_id = $3::uuid AND id = $4::uuid`,
+		next, now, sub.MerchantID, sub.ID,
+	)
+	return err
+}
+
+func stashPendingDataLinkChargeback(ctx context.Context, d *db.DB, sub *models.Subscription, item pendingDataLinkChargeback, now time.Time) error {
+	items := readPendingDataLinkChargebacks(sub.RailState)
+	for _, existing := range items {
+		if existing.At.Equal(item.At) && existing.Amount == item.Amount && existing.SubIDRef == item.SubIDRef {
+			return nil
+		}
+	}
+	items = append(items, item)
+	return writePendingDataLinkChargebacks(ctx, d, sub, items, now)
+}
+
+// reconcilePendingDataLinkChargebacks re-evaluates DataLink chargebacks that
+// arrived before cadence (PriceID/CurrentPeriodStartsAt) or their original
+// charge payment was observed, upgrading cancel_type to chargeback and
+// recording the reversal payment once the missing facts arrive.
+func reconcilePendingDataLinkChargebacks(ctx context.Context, database *db.DB, subID uuid.UUID, now time.Time) (bool, error) {
+	sub, err := subscriptions.NewSubscriptionRepo(database).GetByID(ctx, subID)
+	if err != nil {
+		return false, err
+	}
+	pending := readPendingDataLinkChargebacks(sub.RailState)
+	if len(pending) == 0 {
+		return false, nil
+	}
+	changed := false
+	var remaining []pendingDataLinkChargeback
+	for _, item := range pending {
+		endPending := false
+		if err := database.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			txdb := database.NewWithPgxTx(tx)
+			locked, err := subscriptions.NewSubscriptionRepo(txdb).GetByIDForUpdate(ctx, subID)
+			if err != nil {
+				return err
+			}
+			if !reconcile.EndedChargebackRecoverable(locked) {
+				return nil
+			}
+			if locked.PriceID == uuid.Nil && locked.CurrentPeriodStartsAt == nil {
+				endPending = true
+				return nil
+			}
+			within, err := reconcile.InLastPaidPeriod(ctx, txdb, locked, item.At)
+			if err != nil {
+				return err
+			}
+			if within {
+				if err := reconcile.RecoverCCBillEndReason(ctx, txdb, locked.ID, models.CancelTypeChargeback, &item.At, "CCBill's DataLink lists a chargeback on "+item.At.Format(time.DateOnly), now); err != nil {
+					return err
+				}
+				changed = true
+			}
+			return nil
+		}); err != nil {
+			return changed, err
+		}
+		reversalPending := false
+		if item.Amount != "" {
+			cur, err := subscriptions.NewSubscriptionRepo(database).GetByID(ctx, subID)
+			if err != nil {
+				return changed, err
+			}
+			_, allowed, err := ccbillAllowsUSDAccounting(ctx, database.Gen(ctx), cur)
+			if err != nil {
+				return changed, err
+			}
+			if allowed {
+				subRef := item.SubIDRef
+				if subRef == "" {
+					subRef = cur.RailSubscriptionID
+				}
+				synth := ccbillint.DataLinkExportRow{
+					TransactionType: ccbillint.DataLinkTxnChargeback,
+					Fields:          []string{"CHARGEBACK", "", item.Subacc, subRef, item.At.UTC().Format("2006-01-02 15:04:05"), item.Amount},
+				}
+				created, recordedOrExists, rerr := recordCCBillHistoryReversalStatus(ctx, database, cur, synth, item.At, now, false)
+				if rerr != nil {
+					return changed, rerr
+				}
+				if created {
+					changed = true
+				}
+				if !recordedOrExists {
+					reversalPending = true
+				}
+			}
+		}
+		if endPending || reversalPending {
+			remaining = append(remaining, item)
+		}
+	}
+	if len(remaining) != len(pending) {
+		if err := database.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			txdb := database.NewWithPgxTx(tx)
+			locked, err := subscriptions.NewSubscriptionRepo(txdb).GetByIDForUpdate(ctx, subID)
+			if err != nil {
+				return err
+			}
+			return writePendingDataLinkChargebacks(ctx, txdb, locked, remaining, now)
+		}); err != nil {
+			return changed, err
+		}
+	}
+	return changed, nil
 }
 
 const ccbillDefaultHistoryCycle = 30 * 24 * time.Hour
@@ -718,13 +936,18 @@ func recordCCBillHistoryRebill(ctx context.Context, database *db.DB, subID uuid.
 }
 
 func recordCCBillHistoryReversal(ctx context.Context, database *db.DB, sub *models.Subscription, row ccbillint.DataLinkExportRow, at, now time.Time) (bool, error) {
+	created, _, err := recordCCBillHistoryReversalStatus(ctx, database, sub, row, at, now, true)
+	return created, err
+}
+
+func recordCCBillHistoryReversalStatus(ctx context.Context, database *db.DB, sub *models.Subscription, row ccbillint.DataLinkExportRow, at, now time.Time, stashMissing bool) (created bool, resolved bool, err error) {
 	amount, minor, ok := parseDataLinkUSDAmount(row.Amount())
 	if !ok {
-		return false, nil
+		return false, true, nil
 	}
 	subKey := rails.SubscriptionKey(string(models.RailCCBill), row.SubscriptionID())
 	if subKey == "" {
-		return false, nil
+		return false, true, nil
 	}
 	reversalKind := payments.ReversalRefund
 	if row.TransactionType == ccbillint.DataLinkTxnChargeback {
@@ -736,9 +959,9 @@ func recordCCBillHistoryReversal(ctx context.Context, database *db.DB, sub *mode
 	if _, err := q.GetPaymentByPSPTransactionID(ctx, gen.GetPaymentByPSPTransactionIDParams{
 		MerchantID: sub.MerchantID, PspID: &sub.PspID, Channel: string(models.ChannelRail), Rail: &rail, TransactionID: reversalID,
 	}); err == nil {
-		return false, nil
+		return false, true, nil
 	} else if !db.IsNotFound(err) {
-		return false, err
+		return false, false, err
 	}
 	existing, err := q.ListPaymentsPage(ctx, gen.ListPaymentsPageParams{
 		MerchantID:     sub.MerchantID,
@@ -746,14 +969,14 @@ func recordCCBillHistoryReversal(ctx context.Context, database *db.DB, sub *mode
 		RowLimit:       100,
 	})
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	reversedByOrig := map[uuid.UUID]int64{}
 	for i := range existing {
 		p := &existing[i]
 		if p.ReversalKind != nil && *p.ReversalKind == reversalKind && -p.Amount == amount && p.OccurredAt.UTC().Sub(at).Abs() <= 48*time.Hour {
 			// Already recorded by a webhook or prior read.
-			return false, nil
+			return false, true, nil
 		}
 		if p.RefundedPaymentID != nil && p.Amount < 0 && !strings.EqualFold(models.DerefStr(p.Status), payments.PaymentStatusFailedValue) {
 			reversedByOrig[*p.RefundedPaymentID] += -p.Amount
@@ -786,22 +1009,40 @@ func recordCCBillHistoryReversal(ctx context.Context, database *db.DB, sub *mode
 		original = fallbackMatch
 	}
 	if original == nil {
-		// Original charge not yet observed (e.g. backward sweep reached reversal before its charge).
-		return false, nil
+		// Original charge not yet observed (e.g. backward sweep reached
+		// chargeback before its charge): stash so it replays once the charge lands.
+		if stashMissing && row.TransactionType == ccbillint.DataLinkTxnChargeback {
+			if serr := database.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				txdb := database.NewWithPgxTx(tx)
+				locked, lerr := subscriptions.NewSubscriptionRepo(txdb).GetByIDForUpdate(ctx, sub.ID)
+				if lerr != nil {
+					return lerr
+				}
+				return stashPendingDataLinkChargeback(ctx, txdb, locked, pendingDataLinkChargeback{
+					At:       at.UTC(),
+					Amount:   strings.TrimSpace(row.Amount()),
+					Subacc:   strings.TrimSpace(row.Subaccount()),
+					SubIDRef: strings.TrimSpace(row.SubscriptionID()),
+				}, now)
+			}); serr != nil {
+				return false, false, serr
+			}
+		}
+		return false, false, nil
 	}
 	metaMap, _, err := ccbillHistoryPaymentMetadata(row)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	svc := payments.NewPaymentService(database, clockwork.NewFakeClockAt(now))
 	_, err = svc.RecordObservedRefund(db.WithPSPID(ctx, sub.PspID), original.ID, reversalID, amount, reversalKind, at, metaMap)
 	if errors.Is(err, payments.ErrRefundExceedsPayment) {
-		return false, nil
+		return false, true, nil
 	}
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
-	return true, nil
+	return true, true, nil
 }
 
 // boundCCBillSchedulePeriod populates current_period_starts_at and

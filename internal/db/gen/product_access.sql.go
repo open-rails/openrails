@@ -779,6 +779,12 @@ SELECT pa.id, pa.merchant_id, pa.customer_id, pa.product_id, pa.source_type, pa.
            SELECT 1 FROM billing.invoice_lines il
            WHERE il.merchant_id = pa.merchant_id AND il.product_access_id = pa.id
        )::boolean AS referenced_by_invoice_line,
+       EXISTS (
+           SELECT 1 FROM billing.invoice_lines il
+           WHERE il.merchant_id = pa.merchant_id AND il.product_access_id = pa.id
+             AND il.access_duration_hours IS NOT NULL
+       )::boolean AS is_duration_purchase,
+       p.occurred_at AS payment_occurred_at,
        COALESCE(p.metadata->>'refund_access_revoked' = 'true', false)::boolean AS payment_refund_revoked
 FROM billing.product_access pa
 LEFT JOIN billing.payments p
@@ -816,11 +822,14 @@ type ListCustomerProductAccessForRecomputeRow struct {
 	GrantReason             *string
 	Note                    *string
 	ReferencedByInvoiceLine bool
+	IsDurationPurchase      bool
+	PaymentOccurredAt       *time.Time
 	PaymentRefundRevoked    bool
 }
 
 // All non-deleted product_access rows of one customer, annotated with
-// invoice_lines FK reference and payment refund-revocation state.
+// invoice_lines FK reference, duration-purchase flag, payment timestamp, and
+// payment refund-revocation state.
 func (q *Queries) ListCustomerProductAccessForRecompute(ctx context.Context, arg ListCustomerProductAccessForRecomputeParams) ([]ListCustomerProductAccessForRecomputeRow, error) {
 	rows, err := q.db.Query(ctx, listCustomerProductAccessForRecompute, arg.MerchantID, arg.CustomerID)
 	if err != nil {
@@ -852,6 +861,8 @@ func (q *Queries) ListCustomerProductAccessForRecompute(ctx context.Context, arg
 			&i.GrantReason,
 			&i.Note,
 			&i.ReferencedByInvoiceLine,
+			&i.IsDurationPurchase,
+			&i.PaymentOccurredAt,
 			&i.PaymentRefundRevoked,
 		); err != nil {
 			return nil, err
@@ -1255,6 +1266,112 @@ func (q *Queries) ListLiveAccessWithRefundedPayment(ctx context.Context, arg Lis
 	for rows.Next() {
 		var i ListLiveAccessWithRefundedPaymentRow
 		if err := rows.Scan(&i.ID, &i.CustomerID, &i.PaymentID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLiveFinitePurchasesForTimeline = `-- name: ListLiveFinitePurchasesForTimeline :many
+SELECT pa.id, pa.source_id, pa.payment_id, pa.starts_at, pa.ends_at, pa.granted_ends_at,
+       p.occurred_at AS payment_occurred_at
+FROM billing.product_access pa
+LEFT JOIN billing.payments p
+  ON p.merchant_id = pa.merchant_id AND p.id = pa.payment_id AND p.deleted_at IS NULL
+WHERE pa.merchant_id = $1::uuid
+  AND pa.customer_id = $2::uuid
+  AND pa.product_id = $3::uuid
+  AND pa.source_type = 'purchase'
+  AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
+  AND pa.ends_at IS NOT NULL
+ORDER BY COALESCE(p.occurred_at, pa.starts_at) ASC, pa.source_id ASC, pa.id ASC
+`
+
+type ListLiveFinitePurchasesForTimelineParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	ProductID  uuid.UUID
+}
+
+type ListLiveFinitePurchasesForTimelineRow struct {
+	ID                uuid.UUID
+	SourceID          string
+	PaymentID         *uuid.UUID
+	StartsAt          time.Time
+	EndsAt            *time.Time
+	GrantedEndsAt     *time.Time
+	PaymentOccurredAt *time.Time
+}
+
+// Live finite purchase windows of one customer and product, paired with their
+// payment timestamp for deterministic chronological stacking.
+func (q *Queries) ListLiveFinitePurchasesForTimeline(ctx context.Context, arg ListLiveFinitePurchasesForTimelineParams) ([]ListLiveFinitePurchasesForTimelineRow, error) {
+	rows, err := q.db.Query(ctx, listLiveFinitePurchasesForTimeline, arg.MerchantID, arg.CustomerID, arg.ProductID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListLiveFinitePurchasesForTimelineRow
+	for rows.Next() {
+		var i ListLiveFinitePurchasesForTimelineRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.SourceID,
+			&i.PaymentID,
+			&i.StartsAt,
+			&i.EndsAt,
+			&i.GrantedEndsAt,
+			&i.PaymentOccurredAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLivePaidNonPurchaseWindowsForTimeline = `-- name: ListLivePaidNonPurchaseWindowsForTimeline :many
+SELECT pa.starts_at, pa.ends_at
+FROM billing.product_access pa
+WHERE pa.merchant_id = $1::uuid
+  AND pa.customer_id = $2::uuid
+  AND pa.product_id = $3::uuid
+  AND pa.source_type NOT IN ('grant', 'purchase')
+  AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
+  AND pa.ends_at IS NOT NULL
+ORDER BY pa.starts_at ASC, pa.ends_at ASC
+`
+
+type ListLivePaidNonPurchaseWindowsForTimelineParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	ProductID  uuid.UUID
+}
+
+type ListLivePaidNonPurchaseWindowsForTimelineRow struct {
+	StartsAt time.Time
+	EndsAt   *time.Time
+}
+
+// Live finite paid non-purchase windows (subscriptions, grace, book history)
+// that duration purchases stack after when overlapping.
+func (q *Queries) ListLivePaidNonPurchaseWindowsForTimeline(ctx context.Context, arg ListLivePaidNonPurchaseWindowsForTimelineParams) ([]ListLivePaidNonPurchaseWindowsForTimelineRow, error) {
+	rows, err := q.db.Query(ctx, listLivePaidNonPurchaseWindowsForTimeline, arg.MerchantID, arg.CustomerID, arg.ProductID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListLivePaidNonPurchaseWindowsForTimelineRow
+	for rows.Next() {
+		var i ListLivePaidNonPurchaseWindowsForTimelineRow
+		if err := rows.Scan(&i.StartsAt, &i.EndsAt); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

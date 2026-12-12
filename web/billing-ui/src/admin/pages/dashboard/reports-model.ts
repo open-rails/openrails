@@ -1,6 +1,6 @@
 // The Reports page's tables, built from metrics queries over the dashboard's
-// range: subscribers gained and lost by day, renewals paid and churn by month, in
-// the merchant's accounting timezone, and the explorer's table of any query.
+// range: subscribers gained and lost by day, and renewals paid and churn by
+// month, in the merchant's accounting timezone.
 import type {
   MetricsCell,
   MetricsPageProduct,
@@ -322,12 +322,6 @@ export const dailyCsv = (rows: DailyRow[]) => ({
     r.canceled ?? "",
     r.net ?? "",
   ]),
-})
-
-// resultCsv is any result as a table: its columns, then its rows.
-export const resultCsv = (result: MetricsResult) => ({
-  header: result.columns.map((c) => c.name),
-  rows: result.rows,
 })
 
 export const monthlyCsv = (rows: MonthlyRow[]) => ({

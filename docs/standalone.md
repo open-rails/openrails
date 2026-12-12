@@ -1115,6 +1115,7 @@ the merchant the token is bound to.
 | `openrails admin-lockouts unlock '<issuer>\|<subject>'` | end an administrator's lockout |
 | `openrails workers [--json]` | job health from River's tables |
 | `openrails balance-audit [--merchant NAME] [--format json]` | check each wallet grant's remaining amount and each wallet against their transactions, each receivable against its usage invoices and each usage line against its postings; non-zero on any drift. Nothing schedules it |
+| `openrails audit [--merchant NAME] [--json] [--strict]` | run read-only SQL invariants (perpetual subscription access, live access on ended subscriptions, paid target open manual rebills, declined active subscriptions, missing or future ended_at, invoice completion lag, and empty provider history) across one or all active merchants; exits non-zero on any critical or high violation (or any violation with `--strict`) |
 
 ## Kubernetes and Helm
 

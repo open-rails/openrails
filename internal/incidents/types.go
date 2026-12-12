@@ -165,6 +165,10 @@ const (
 	// value_property, ambiguous currency, or closed billing period); each
 	// event is recorded in billing.usage_rating_failures. Subject: <event_type>.
 	UsageRatingFailed = "usage.rating_failed"
+	// InvariantViolation: an automated SQL invariant check detected corrupted
+	// billing state for a merchant. While open, every provider write for that
+	// merchant waits on the hold until the violation clears. Subject: invariant name.
+	InvariantViolation = "invariant.violation"
 )
 
 // What a PSP read found that it could not apply itself: the pull engine's
@@ -299,6 +303,8 @@ var registry = []Type{
 		Fix: operator + "find why the host's gate did not settle its usage for that long (an outage, a stopped process kept with its outbox); the refused items are kept in the event store with their code."},
 	{Name: UsageRatingFailed, Label: "Raw usage events failed rating", Severity: High, Audience: AudienceMerchant, Resolver: ByCondition,
 		Fix: operator + "inspect GET /v1/usage/rating-failures for the unrated raw events (unknown customer_key, missing meter value_property, ambiguous currency, or closed billing period), fix the underlying customer, catalog, or producer issue, and re-submit or re-rate."},
+	{Name: InvariantViolation, Label: "Billing invariant violation", Severity: Critical, Audience: AudienceOps, Resolver: ByCondition, Hold: HoldsWrites,
+		Fix: engineering + "inspect the violated invariant and sample IDs with `openrails audit`, repair the corrupted state, and re-run the health pass; writes resume once the invariant returns zero violations."},
 
 	{Name: PullBillUnresolved, Label: "Provider receipt on no schedule", Severity: High, Audience: AudienceMerchant, Resolver: ByCondition,
 		Fix: operator + "find the schedule the provider receipt paid at the provider; it resolves when a read places it, or dismiss it saying why."},

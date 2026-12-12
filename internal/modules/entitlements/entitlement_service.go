@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -286,6 +287,14 @@ func (s *EntitlementService) PushAccess(ctx context.Context, p PushAccessParams)
 		if err == nil && (previous.EndsAt == nil || p.Duration != nil ||
 			(p.EndsAt != nil && !p.EndsAt.After(*previous.EndsAt))) {
 			created = &previous
+			return nil
+		}
+		if p.SourceType == models.AccessSourcePurchase && p.Duration != nil {
+			window, err := pushDurationPurchaseTx(ctx, q, access, merchantID.UUID(), p, now)
+			if err != nil {
+				return err
+			}
+			created = window
 			return nil
 		}
 		var tailEnd *time.Time
@@ -584,4 +593,137 @@ func lockOwner(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UU
 		return nil
 	}
 	return err
+}
+
+// pushDurationPurchaseTx places a duration purchase deterministically by its
+// purchase timestamp (NotBefore, else payment occurred_at, else now; tie-broken
+// by source_id), re-stacking any later-occurred live finite purchases in place
+// so arrival order never changes final access windows.
+func pushDurationPurchaseTx(ctx context.Context, q *gen.Queries, access *Access, merchantID uuid.UUID, p PushAccessParams, now time.Time) (*gen.BillingProductAccess, error) {
+	anchor := now.UTC()
+	if p.NotBefore != nil {
+		anchor = p.NotBefore.UTC()
+	} else if p.PaymentID != nil {
+		pay, err := q.GetPaymentByID(ctx, gen.GetPaymentByIDParams{MerchantID: merchantID, ID: *p.PaymentID})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+		if err == nil && !pay.OccurredAt.IsZero() {
+			anchor = pay.OccurredAt.UTC()
+		}
+	}
+
+	existingPurchases, err := q.ListLiveFinitePurchasesForTimeline(ctx, gen.ListLiveFinitePurchasesForTimelineParams{
+		MerchantID: merchantID, CustomerID: p.CustomerID, ProductID: p.ProductID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	nonPurchaseRows, err := q.ListLivePaidNonPurchaseWindowsForTimeline(ctx, gen.ListLivePaidNonPurchaseWindowsForTimelineParams{
+		MerchantID: merchantID, CustomerID: p.CustomerID, ProductID: p.ProductID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	paidSpans := make([]paidSpan, 0, len(nonPurchaseRows))
+	for _, r := range nonPurchaseRows {
+		if r.EndsAt != nil && r.EndsAt.After(r.StartsAt) {
+			paidSpans = append(paidSpans, paidSpan{start: r.StartsAt.UTC(), end: r.EndsAt.UTC()})
+		}
+	}
+
+	type trackedExisting struct {
+		row     gen.ListLiveFinitePurchasesForTimelineRow
+		itemIdx int
+	}
+	stackItems := make([]purchaseStackItem, 0, len(existingPurchases)+1)
+	tracked := make([]trackedExisting, 0, len(existingPurchases))
+	for _, ex := range existingPurchases {
+		if ex.EndsAt == nil {
+			continue
+		}
+		exEnd := ex.EndsAt.UTC()
+		exGranted := exEnd
+		if ex.GrantedEndsAt != nil {
+			exGranted = ex.GrantedEndsAt.UTC()
+		}
+		if !exEnd.Equal(exGranted) || !exGranted.After(ex.StartsAt) {
+			continue
+		}
+		exAnchor := ex.StartsAt.UTC()
+		if ex.PaymentOccurredAt != nil && !ex.PaymentOccurredAt.IsZero() {
+			exAnchor = ex.PaymentOccurredAt.UTC()
+		}
+		idx := len(stackItems)
+		stackItems = append(stackItems, purchaseStackItem{
+			idx:      idx,
+			anchor:   exAnchor,
+			sourceID: ex.SourceID,
+			duration: exGranted.Sub(ex.StartsAt.UTC()),
+		})
+		tracked = append(tracked, trackedExisting{row: ex, itemIdx: idx})
+	}
+	newIdx := len(stackItems)
+	stackItems = append(stackItems, purchaseStackItem{
+		idx:      newIdx,
+		anchor:   anchor,
+		sourceID: p.SourceID,
+		duration: *p.Duration,
+	})
+
+	slots := stackDurationPurchases(stackItems, paidSpans)
+	newSlot := slots[newIdx]
+	newEnd := newSlot.end
+
+	in := GrantInput{
+		Customer: p.CustomerID, Product: p.ProductID,
+		Source: p.SourceType, SourceID: p.SourceID, Payment: p.PaymentID,
+		StartsAt: newSlot.start, EndsAt: &newEnd, Note: p.Note, Actor: p.Actor, GrantReason: p.GrantReason,
+		Quantity: p.Quantity,
+	}
+	window, granted, err := access.Grant(ctx, in)
+	if err != nil || window.DeletedAt != nil {
+		return nil, err
+	}
+	if granted {
+		movedSlots := []stackedSlot{newSlot}
+		for _, tr := range tracked {
+			slot := slots[tr.itemIdx]
+			if tr.row.StartsAt.UTC().Equal(slot.start) &&
+				sameTimePtr(tr.row.EndsAt, &slot.end) &&
+				sameTimePtr(tr.row.GrantedEndsAt, &slot.end) {
+				continue
+			}
+			end := slot.end
+			if err := q.UpdateProjectedProductAccess(ctx, gen.UpdateProjectedProductAccessParams{
+				MerchantID:    merchantID,
+				ID:            tr.row.ID,
+				PaymentID:     tr.row.PaymentID,
+				StartsAt:      slot.start,
+				EndsAt:        &end,
+				GrantedEndsAt: &end,
+				Now:           now.UTC(),
+			}); err != nil {
+				return nil, err
+			}
+			movedSlots = append(movedSlots, slot)
+		}
+		slices.SortFunc(movedSlots, func(a, b stackedSlot) int {
+			if a.start.Before(b.start) {
+				return -1
+			}
+			if a.start.After(b.start) {
+				return 1
+			}
+			return 0
+		})
+		// A paid pass never uses up free time: grants overlapped by any newly
+		// placed or restacked purchase move cleanly after it.
+		for _, slot := range movedSlots {
+			if err := access.MoveGrantsAfter(ctx, p.CustomerID, p.ProductID, slot.start, slot.end); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return &window, nil
 }

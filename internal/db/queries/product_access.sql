@@ -182,7 +182,8 @@ ORDER BY coalesce(o.period_starts_at, s.started_at) ASC NULLS LAST, o.id, l.posi
 
 -- name: ListCustomerProductAccessForRecompute :many
 -- All non-deleted product_access rows of one customer, annotated with
--- invoice_lines FK reference and payment refund-revocation state.
+-- invoice_lines FK reference, duration-purchase flag, payment timestamp, and
+-- payment refund-revocation state.
 SELECT pa.id, pa.merchant_id, pa.customer_id, pa.product_id, pa.source_type, pa.source_id,
        pa.payment_id, pa.starts_at, pa.ends_at, pa.granted_ends_at, pa.requested_ends_at,
        pa.revoked_at, pa.revoke_reason, pa.deleted_at, pa.created_at, pa.updated_at,
@@ -191,6 +192,12 @@ SELECT pa.id, pa.merchant_id, pa.customer_id, pa.product_id, pa.source_type, pa.
            SELECT 1 FROM billing.invoice_lines il
            WHERE il.merchant_id = pa.merchant_id AND il.product_access_id = pa.id
        )::boolean AS referenced_by_invoice_line,
+       EXISTS (
+           SELECT 1 FROM billing.invoice_lines il
+           WHERE il.merchant_id = pa.merchant_id AND il.product_access_id = pa.id
+             AND il.access_duration_hours IS NOT NULL
+       )::boolean AS is_duration_purchase,
+       p.occurred_at AS payment_occurred_at,
        COALESCE(p.metadata->>'refund_access_revoked' = 'true', false)::boolean AS payment_refund_revoked
 FROM billing.product_access pa
 LEFT JOIN billing.payments p
@@ -285,6 +292,35 @@ WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.customer_id = sqlc.arg
   AND (NOT sqlc.arg(paid_only)::boolean OR pa.source_type <> 'grant')
 ORDER BY pa.ends_at DESC
 LIMIT 1;
+
+-- name: ListLiveFinitePurchasesForTimeline :many
+-- Live finite purchase windows of one customer and product, paired with their
+-- payment timestamp for deterministic chronological stacking.
+SELECT pa.id, pa.source_id, pa.payment_id, pa.starts_at, pa.ends_at, pa.granted_ends_at,
+       p.occurred_at AS payment_occurred_at
+FROM billing.product_access pa
+LEFT JOIN billing.payments p
+  ON p.merchant_id = pa.merchant_id AND p.id = pa.payment_id AND p.deleted_at IS NULL
+WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND pa.customer_id = sqlc.arg(customer_id)::uuid
+  AND pa.product_id = sqlc.arg(product_id)::uuid
+  AND pa.source_type = 'purchase'
+  AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
+  AND pa.ends_at IS NOT NULL
+ORDER BY COALESCE(p.occurred_at, pa.starts_at) ASC, pa.source_id ASC, pa.id ASC;
+
+-- name: ListLivePaidNonPurchaseWindowsForTimeline :many
+-- Live finite paid non-purchase windows (subscriptions, grace, book history)
+-- that duration purchases stack after when overlapping.
+SELECT pa.starts_at, pa.ends_at
+FROM billing.product_access pa
+WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND pa.customer_id = sqlc.arg(customer_id)::uuid
+  AND pa.product_id = sqlc.arg(product_id)::uuid
+  AND pa.source_type NOT IN ('grant', 'purchase')
+  AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
+  AND pa.ends_at IS NOT NULL
+ORDER BY pa.starts_at ASC, pa.ends_at ASC;
 
 -- name: ListGrantWindowsEndingAfter :many
 -- A customer's live, finite free grants of a product still running after at,

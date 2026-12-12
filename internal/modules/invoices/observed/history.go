@@ -85,6 +85,7 @@ func HistoricalBill(ctx context.Context, d *db.DB, sub *models.Subscription, rec
 	if err != nil {
 		return History{}, err
 	}
+	sortTermsVersions(versions)
 	var hours, months int
 	if len(versions) > 0 {
 		first := versions[0]

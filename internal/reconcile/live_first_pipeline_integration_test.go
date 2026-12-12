@@ -290,9 +290,8 @@ func TestPhase2aHotWindowSettlementAndOutageSafety(t *testing.T) {
 	require.Equal(t, "past_due", declStatus, "declined hot-window sub enters dunning, never falsely active")
 	require.Equal(t, "past_due", overdueDeclStatus, "H1: overdue schedule with hot-window decline enters dunning instead of dumping to unconfirmed")
 
-	require.Equal(t, "active", annStatus, "annual sub with cycle > 60d activates from ProviderTerms")
-	require.NotNil(t, annEnd)
-	require.True(t, annEnd.Equal(now.Add(180*24*time.Hour)))
+	require.Equal(t, "active", annStatus, "annual sub whose cycle start has not been covered by history stays active without premature period confirmation")
+	require.Nil(t, annEnd, "annual sub with cycleStart before history cursor must not be assumed paid before history covers cycleStart")
 
 	require.Equal(t, "active", unchStatus, "short-cycle sub with zero hot-window charges must stay parked for verification")
 	require.Equal(t, int32(1), unchAttempts)
@@ -321,11 +320,11 @@ func TestPhase2aHotWindowSettlementAndOutageSafety(t *testing.T) {
 	_, err = database.DataPool().Exec(ctx,
 		`UPDATE `+schema+`.subscriptions SET status = 'ended', sub_status = 'user_cancel', cancel_type = 'user', ended_at = $2, provider_read_at = COALESCE(provider_read_at, $2)
 		 WHERE merchant_id = $1 AND id = ANY($3::uuid[])`,
-		mid.UUID(), now, []uuid.UUID{subDeclined, subOverdueDeclined, subUncharged, subUnheld})
+		mid.UUID(), now, []uuid.UUID{subDeclined, subOverdueDeclined, subAnnual, subUncharged, subUnheld})
 	require.NoError(t, err)
 	_, err = database.DataPool().Exec(ctx,
 		`DELETE FROM `+schema+`.psp_reads WHERE merchant_id = $1 AND subscription_id = ANY($2::uuid[])`,
-		mid.UUID(), []uuid.UUID{subDeclined, subOverdueDeclined, subUncharged, subUnheld})
+		mid.UUID(), []uuid.UUID{subDeclined, subOverdueDeclined, subAnnual, subUncharged, subUnheld})
 	require.NoError(t, err)
 	runStep(stepCursor, now, time.Second)
 

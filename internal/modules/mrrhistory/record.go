@@ -184,7 +184,9 @@ func record(ctx context.Context, q *gen.Queries, old, s *gen.BillingSubscription
 		}
 	}
 	var rows []logRow
-	if !forRestate(ctx) && !(s.Status == "ended" && s.DeletedAt == nil && !endAhead(s, at)) {
+	endedBackfill := s.Status == "ended" && s.DeletedAt == nil && !endAhead(s, at) &&
+		len(lastLevel) == 0 && s.PriceID != nil && s.StartedAt != nil && s.EndedAt != nil && endOf(s).After(*s.StartedAt)
+	if !forRestate(ctx) && (!(s.Status == "ended" && s.DeletedAt == nil && !endAhead(s, at)) || endedBackfill) {
 		levelOut, err := recordItemLevels(ctx, q, old, s, at, lastLevel)
 		if err != nil {
 			return err
@@ -233,6 +235,10 @@ func recordItemLevels(ctx context.Context, q *gen.Queries, old, s *gen.BillingSu
 	liveByID := make(map[uuid.UUID]struct{}, len(items))
 	adding := adds(s)
 	atTrunc := truncate(at)
+	termsAtTime := atTrunc
+	if s.Status == "ended" && !endAhead(s, at) && s.StartedAt != nil {
+		termsAtTime = truncate(*s.StartedAt)
+	}
 	for i := range items {
 		item := &items[i]
 		liveByID[item.ID] = struct{}{}
@@ -245,7 +251,7 @@ func recordItemLevels(ctx context.Context, q *gen.Queries, old, s *gen.BillingSu
 			}
 			var t *Terms
 			if item.IsPrimary {
-				t = termsAt(versions[s.ID], p.ID, atTrunc)
+				t = termsAt(versions[s.ID], p.ID, termsAtTime)
 			}
 			cur = level{currency: TermsCurrency(p, t), product: item.ProductID, price: *item.PriceID}
 			if adding {
@@ -253,6 +259,9 @@ func recordItemLevels(ctx context.Context, q *gen.Queries, old, s *gen.BillingSu
 			}
 		}
 		cause := itemCause(old, s, item, prev, cur)
+		if item.IsPrimary && lastLevel[item.ID] == nil && prev.mrr == 0 && cur.mrr > 0 && s.DeletedAt == nil {
+			cause = CauseSubscribed
+		}
 		rows = append(rows, levelRows(s, item.ID, prev, cur, changedAt(s, cause, at), cause, false)...)
 	}
 	// Any item with a prior MRR level that is no longer live (soft-removed)
@@ -367,17 +376,29 @@ func itemCause(o, n *gen.BillingSubscription, item *gen.BillingSubscriptionItem,
 	}
 }
 
-// notBefore dates rows no earlier than the latest of a subscription's facts.
+// notBefore dates rows no earlier than the latest of a subscription's facts,
+// except an item's first subscribed level entry when no prior level row exists
+// for that item (so a risk or cancel row recorded before the price/start arrived
+// never clamps the initial subscription start forward).
 func notBefore(rows []logRow, latest []gen.LatestMRRLogRow) []logRow {
 	var floor time.Time
+	hasLevel := map[uuid.UUID]bool{}
 	for _, l := range latest {
 		if l.OccurredAt.After(floor) {
 			floor = l.OccurredAt
 		}
+		if l.Kind == "level" && l.SubscriptionItemID != nil {
+			hasLevel[*l.SubscriptionItemID] = true
+		}
 	}
 	for i := range rows {
-		if rows[i].OccurredAt.Before(floor) {
-			rows[i].OccurredAt = floor
+		r := &rows[i]
+		if r.Kind == "level" && r.SubscriptionItemID != nil && !hasLevel[*r.SubscriptionItemID] &&
+			r.Cause != nil && *r.Cause == CauseSubscribed && r.MRRBefore != nil && *r.MRRBefore == 0 {
+			continue
+		}
+		if r.OccurredAt.Before(floor) {
+			r.OccurredAt = floor
 		}
 	}
 	return rows

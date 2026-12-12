@@ -4994,4 +4994,36 @@ describe("Dashboard Reports, Range URL sync, and Net expansion copy", () => {
     assert.ok(healthHtml.includes("↑ +15"))
     assert.ok(healthHtml.includes("↓ −8"))
   })
+
+  it("renders Reports with only Revenue and Subscribers & renewals tabs and falls back from ?tab=explore", async () => {
+    const { ReportsPage } = await ssr.ssrLoadModule(
+      "/src/admin/pages/dashboard/reports.tsx"
+    )
+    const html = renderWithServices(React.createElement(ReportsPage), {
+      pathname: "/admin/billing/reports",
+      search: "?tab=explore",
+      access: { metrics: true, merchant_config: "update" },
+      seed: (qc, services) => {
+        qc.setQueryData(
+          services.adminQueries.metricsPage({
+            range: { last: "30d" },
+            currency: "",
+          }).queryKey,
+          {
+            range: { from: "2026-11-12T00:00:00Z", to: "2026-12-12T00:00:00Z" },
+            timezone: "UTC",
+            currencies: ["USD"],
+            currency: "USD",
+            freshness: [],
+            products: [],
+          }
+        )
+      },
+    })
+    assert.ok(html.includes(">Revenue<"))
+    assert.ok(html.includes(">Subscribers &amp; renewals<"))
+    assert.equal(html.includes(">Explore<"), false)
+    assert.equal(html.includes("data-save-to-dashboard"), false)
+    assert.ok(html.includes("Monthly revenue report"))
+  })
 })

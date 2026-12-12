@@ -130,6 +130,8 @@ func (l *landing) subscriptions(ctx context.Context) error {
 	byID := map[uuid.UUID]gen.BillingSubscription{}
 	var retry []uuid.UUID
 	var ends, fills []endRow
+	var reopens []reopenRow
+	var terminalEnds []terminalEndRow
 	endFacts := map[uuid.UUID]subFact{}
 	var prices []priceRow
 	var starts []startRow
@@ -199,6 +201,7 @@ func (l *landing) subscriptions(ctx context.Context) error {
 			}
 		}
 		older := recorded && rec.AppliedAsOf != nil && rec.AppliedAsOf.After(l.book.AsOf)
+		newer := recorded && rec.AppliedAsOf != nil && l.book.AsOf.After(*rec.AppliedAsOf)
 		if recorded && rec.State == stateUnresolved && rec.Reason != nil {
 			if l.unresolved == nil {
 				l.unresolved = map[string]string{}
@@ -235,6 +238,15 @@ func (l *landing) subscriptions(ctx context.Context) error {
 			fresh = append(fresh, row)
 			freshFacts[row.ID] = f
 		case f.d.End == nil:
+			if newer && isCanceledRow(sub) && sub.ProviderReadAt == nil && (sub.CurrentPeriodEndsAt == nil || sub.CancelAtPeriodEnd) {
+				reopens = append(reopens, reopenRow{f: f, sub: sub, rec: rec})
+				queuePrice(sub, f.price)
+				if canBackfillImportedStart(sub, f.d.StartedAt) {
+					starts = append(starts, startRow{ID: sub.ID, StartedAt: f.d.StartedAt.UTC()})
+				}
+				queueHistory(sub.ID, sub.CustomerID, sub.ProductID, f.d.History)
+				continue
+			}
 			if !isCanceledRow(sub) && sub.ProviderReadAt == nil && sub.CurrentPeriodEndsAt == nil {
 				l.markAccessCustomer(sub.CustomerID)
 			}
@@ -266,7 +278,14 @@ func (l *landing) subscriptions(ctx context.Context) error {
 			}
 			queueHistory(sub.ID, sub.CustomerID, sub.ProductID, f.d.History)
 		default:
-			if err := l.liveAtProvider(ctx, f, sub); err != nil {
+			if sub.ProviderReadAt != nil && l.book.AsOf.After(*sub.ProviderReadAt) && isExplicitPastTerminalEnd(f.d.End, l.now) {
+				terminalEnds = append(terminalEnds, terminalEndRow{f: f, sub: sub, end: newEndRow(sub.ID, f.d.End)})
+				queuePrice(sub, f.price)
+				if canBackfillImportedStart(sub, f.d.StartedAt) {
+					starts = append(starts, startRow{ID: sub.ID, StartedAt: f.d.StartedAt.UTC()})
+				}
+				queueHistory(sub.ID, sub.CustomerID, sub.ProductID, f.d.History)
+			} else if err := l.liveAtProvider(ctx, f, sub); err != nil {
 				return err
 			}
 		}
@@ -277,6 +296,12 @@ func (l *landing) subscriptions(ctx context.Context) error {
 	}
 	history = append(history, freshHistory...)
 	if err := l.endUnread(ctx, ends, endFacts, byID); err != nil {
+		return err
+	}
+	if err := l.reopenUnread(ctx, reopens, byID); err != nil {
+		return err
+	}
+	if err := l.endLiveByNewerBook(ctx, terminalEnds, byID); err != nil {
 		return err
 	}
 	if err := reconcile.QueuePSPReads(ctx, l.db, l.merchant, reconcile.PSPReadResolveSchedule, retry, l.now); err != nil {
@@ -685,6 +710,57 @@ func isCanceledRow(sub gen.BillingSubscription) bool {
 	return sub.Status == string(models.StatusEnded) || sub.CancelAtPeriodEnd
 }
 
+// isExplicitPastTerminalEnd reports whether e declares an explicit user,
+// merchant, or chargeback cancel whose end timestamp is already at or before now.
+func isExplicitPastTerminalEnd(e *billing.DeclaredEnd, now time.Time) bool {
+	if e == nil || e.At.IsZero() || e.At.After(now) {
+		return false
+	}
+	switch e.CancelType {
+	case billing.CancelTypeUser, billing.CancelTypeMerchant, billing.CancelTypeChargeback:
+		return true
+	default:
+		return false
+	}
+}
+
+func utcTimePtr(t *time.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	u := t.UTC()
+	return &u
+}
+
+func updateParamsFromSub(s gen.BillingSubscription, now time.Time) gen.UpdateSubscriptionAtParams {
+	return gen.UpdateSubscriptionAtParams{
+		PriceID:                       s.PriceID,
+		ProductID:                     s.ProductID,
+		AccessDurationHoursSnapshot:   s.AccessDurationHoursSnapshot,
+		ProviderAccessDefaultSnapshot: s.ProviderAccessDefaultSnapshot,
+		Status:                        s.Status,
+		SubStatus:                     s.SubStatus,
+		CancelAtPeriodEnd:             s.CancelAtPeriodEnd,
+		StartedAt:                     s.StartedAt,
+		EndedAt:                       s.EndedAt,
+		CurrentPeriodStartsAt:         s.CurrentPeriodStartsAt,
+		CurrentPeriodEndsAt:           s.CurrentPeriodEndsAt,
+		Rail:                          s.Rail,
+		PspID:                         s.PspID,
+		RailSubscriptionID:            models.DerefStr(s.RailSubscriptionID),
+		PaymentMethodID:               s.PaymentMethodID,
+		CancelType:                    s.CancelType,
+		CanceledAt:                    s.CanceledAt,
+		DeletionScheduledAt:           s.DeletionScheduledAt,
+		Quantity:                      s.Quantity,
+		CalendarAnchorAt:              s.CalendarAnchorAt,
+		UpdatedAt:                     now,
+		MerchantID:                    s.MerchantID,
+		ID:                            s.ID,
+		ExpectedVersion:               s.RowVersion,
+	}
+}
+
 func effectiveEnd(sub gen.BillingSubscription) *time.Time {
 	if sub.EndedAt != nil {
 		return sub.EndedAt
@@ -904,6 +980,140 @@ func (l *landing) endUnread(ctx context.Context, rows []endRow, facts map[uuid.U
 			o.reason = reason(billing.ImportReasonProviderRead, "a read of its provider settled it first; the book's end was not applied")
 			l.skipped(o)
 		}
+	}
+	return nil
+}
+
+type reopenRow struct {
+	f   subFact
+	sub gen.BillingSubscription
+	rec gen.BillingImportRecord
+}
+
+type terminalEndRow struct {
+	f   subFact
+	sub gen.BillingSubscription
+	end endRow
+}
+
+// reopenUnread restores unread subscriptions that an older book had ended when
+// a strictly newer book declares them live, preserving the older book's end in
+// pending_end so arrival order of the two books converges identically.
+func (l *landing) reopenUnread(ctx context.Context, rows []reopenRow, held map[uuid.UUID]gen.BillingSubscription) error {
+	for _, r := range rows {
+		full, err := l.q.GetSubscriptionByIDForUpdate(ctx, gen.GetSubscriptionByIDForUpdateParams{
+			MerchantID: l.merchant,
+			ID:         r.sub.ID,
+		})
+		if err != nil {
+			return fmt.Errorf("lock subscription %s for reopen: %w", r.sub.ID, err)
+		}
+		if !isCanceledRow(full) || full.ProviderReadAt != nil || (full.CurrentPeriodEndsAt != nil && !full.CancelAtPeriodEnd) {
+			l.skipped(l.heldOutcome(r.f, full, ""))
+			continue
+		}
+		var pendingJSON string
+		if len(r.rec.PendingEnd) == 0 {
+			cancelType := models.DerefStr(full.CancelType)
+			if cancelType == "" {
+				cancelType = string(models.CancelTypeUnknown)
+			}
+			prior := endRow{
+				ID:         full.ID,
+				EndedAt:    utcTimePtr(effectiveEnd(full)),
+				CanceledAt: utcTimePtr(full.CanceledAt),
+				CancelType: cancelType,
+			}
+			b, err := json.Marshal(prior)
+			if err != nil {
+				return err
+			}
+			pendingJSON = string(b)
+		}
+		params := updateParamsFromSub(full, l.now)
+		params.Status = string(models.StatusActive)
+		params.SubStatus = nil
+		params.CancelAtPeriodEnd = false
+		params.CurrentPeriodEndsAt = nil
+		params.EndedAt = nil
+		params.CanceledAt = nil
+		params.CancelType = nil
+		params.DeletionScheduledAt = nil
+		updatedRows, err := subscriptionlog.Write(mrrhistory.ForRestate(ctx), l.q, l.merchant, []uuid.UUID{full.ID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+			return q.UpdateSubscriptionAt(ctx, params)
+		})
+		if err != nil {
+			return fmt.Errorf("reopen subscription %s: %w", full.ID, err)
+		}
+		if len(updatedRows) == 0 {
+			l.skipped(l.heldOutcome(r.f, full, ""))
+			continue
+		}
+		updated := updatedRows[0]
+		held[updated.ID] = updated
+		l.markAccessCustomer(updated.CustomerID)
+		if updated.RailSubscriptionID != nil {
+			l.reads = append(l.reads, updated.ID)
+		}
+		if updated.PriceID != nil && updated.StartedAt != nil {
+			l.mrrIDs = append(l.mrrIDs, updated.ID)
+		}
+		o := l.heldOutcome(r.f, updated, "")
+		o.pendingEnd = pendingJSON
+		l.updated(o)
+	}
+	return nil
+}
+
+// endLiveByNewerBook applies an explicit past terminal end declared by a book
+// strictly newer than the last provider observation, converging symmetrically
+// with Book(End) -> ProviderPull(active) while queuing a provider re-read.
+func (l *landing) endLiveByNewerBook(ctx context.Context, rows []terminalEndRow, held map[uuid.UUID]gen.BillingSubscription) error {
+	for _, r := range rows {
+		full, err := l.q.GetSubscriptionByIDForUpdate(ctx, gen.GetSubscriptionByIDForUpdateParams{
+			MerchantID: l.merchant,
+			ID:         r.sub.ID,
+		})
+		if err != nil {
+			return fmt.Errorf("lock subscription %s for terminal end: %w", r.sub.ID, err)
+		}
+		if isCanceledRow(full) || full.ProviderReadAt == nil || !l.book.AsOf.After(*full.ProviderReadAt) {
+			if err := l.liveAtProvider(ctx, r.f, full); err != nil {
+				return err
+			}
+			continue
+		}
+		ss := string(models.EndedSubStatusForCancelType(models.CancelType(r.end.CancelType)))
+		ct := r.end.CancelType
+		params := updateParamsFromSub(full, l.now)
+		params.Status = string(models.StatusEnded)
+		params.SubStatus = &ss
+		params.CancelAtPeriodEnd = false
+		params.EndedAt = r.end.EndedAt
+		params.CanceledAt = r.end.CanceledAt
+		params.CancelType = &ct
+		updatedRows, err := subscriptionlog.Write(mrrhistory.ForRestate(ctx), l.q, l.merchant, []uuid.UUID{full.ID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+			return q.UpdateSubscriptionAt(ctx, params)
+		})
+		if err != nil {
+			return fmt.Errorf("apply newer book terminal end to subscription %s: %w", full.ID, err)
+		}
+		if len(updatedRows) == 0 {
+			if err := l.liveAtProvider(ctx, r.f, full); err != nil {
+				return err
+			}
+			continue
+		}
+		updated := updatedRows[0]
+		held[updated.ID] = updated
+		l.markAccessCustomer(updated.CustomerID)
+		if updated.PriceID != nil && updated.StartedAt != nil {
+			l.mrrNowIDs = append(l.mrrNowIDs, updated.ID)
+		}
+		if updated.RailSubscriptionID != nil {
+			l.reads = append(l.reads, updated.ID)
+		}
+		l.updated(l.heldOutcome(r.f, updated, ""))
 	}
 	return nil
 }

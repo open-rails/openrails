@@ -3,6 +3,7 @@ package mrrhistory
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -45,13 +46,16 @@ func Restate(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subscripti
 }
 
 // span is one subscription's history to write: from its start to its
-// cutoff, where it adds cut (or nothing), or to its end.
+// cutoff, where it adds cut (or nothing), or to its end. When a live write
+// landed with mrr_before = 0 after earlier history, reconcileCutoff holds the
+// live level at cutoff so the pre-cutoff span reconciles cleanly into it.
 type span struct {
-	sub      *gen.BillingSubscription
-	quantity *int32
-	cutoff   time.Time
-	cut      level
-	ends     *time.Time
+	sub             *gen.BillingSubscription
+	quantity        *int32
+	cutoff          time.Time
+	cut             level
+	reconcileCutoff *level
+	ends            *time.Time
 }
 
 // bill is a paid bill of a subscription, valued by what it paid.
@@ -73,13 +77,14 @@ type segment struct {
 
 // historyLine is a level change a history writes.
 type historyLine struct {
-	at       time.Time
-	currency string
-	product  uuid.UUID
-	price    uuid.UUID
-	before   int64
-	after    int64
-	cause    string
+	at          time.Time
+	currency    string
+	product     uuid.UUID
+	price       uuid.UUID
+	before      int64
+	after       int64
+	cause       string
+	exactCutoff bool
 }
 
 func writeHistory(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subs []gen.BillingSubscription, asOf time.Time) error {
@@ -144,6 +149,8 @@ func writeHistory(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subs 
 	}
 	var rows []logRow
 	var deletedCustomers []uuid.UUID
+	historyMarks := map[uuid.UUID]*time.Time{}
+	historyMarkLoaded := map[uuid.UUID]bool{}
 	for i := range subs {
 		s := &subs[i]
 		primaryItem, ok := primaryItemBySub[s.ID]
@@ -214,17 +221,45 @@ func writeHistory(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subs 
 				sp.ends = &end
 			}
 		}
+		if hasLive && l.MrrBefore == 0 && sp.ends == nil && s.StartedAt != nil && hasPreCutoffEvidence(*s.StartedAt, bills[s.ID], sp.cutoff) {
+			cl, err := firstLiveCutoffLevel(ctx, q, merchant, s, primaryID, l, now, prices)
+			if err != nil {
+				return err
+			}
+			sp.reconcileCutoff = &cl
+		}
 		// One that ended with no bill paid added nothing once its provider's
-		// read has settled it or once it has been soft-deleted: its customer's
-		// next subscription is new, not a reactivation. Before a read
-		// (ProviderReadAt == nil) and while not soft-deleted, a book-imported
-		// canceled subscription with a recorded start still reconstructs its
-		// imported MRR history through its end.
-		if s.StartedAt != nil && !(sp.ends != nil && len(bills[s.ID]) == 0 && (s.ProviderReadAt != nil || s.DeletedAt != nil)) {
+		// read and transaction history coverage have confirmed no payment
+		// occurred or once it has been soft-deleted: its customer's next
+		// subscription is new, not a reactivation. Before history covers its
+		// start on history-deferred rails (or before a read), a canceled
+		// subscription with a recorded start still reconstructs its imported
+		// MRR history through its end.
+		var histMark *time.Time
+		if sp.ends != nil && len(bills[s.ID]) == 0 && s.ProviderReadAt != nil && s.DeletedAt == nil && (s.Rail == "ccbill" || s.Rail == "nmi") {
+			if !historyMarkLoaded[s.PspID] {
+				historyMarkLoaded[s.PspID] = true
+				at, err := q.GetPSPHistoryMark(ctx, gen.GetPSPHistoryMarkParams{
+					MerchantID:  merchant,
+					PspID:       s.PspID,
+					EventDomain: "history",
+				})
+				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					return fmt.Errorf("read history watermark: %w", err)
+				}
+				if err == nil {
+					utc := at.UTC()
+					historyMarks[s.PspID] = &utc
+				}
+			}
+			histMark = historyMarks[s.PspID]
+		}
+		if s.StartedAt != nil && !(sp.ends != nil && len(bills[s.ID]) == 0 && neverPaidConfirmed(s, histMark)) {
 			for _, h := range spanLines(sp, bills[s.ID], versions[s.ID], prices) {
 				// History precedes the first live change: its step there is
-				// dated a microsecond before it.
-				if hasLive && !h.at.Before(sp.cutoff) {
+				// dated a microsecond before it, except a cutoff-reconciliation
+				// row which pairs at the exact live instant so net delta matches.
+				if hasLive && !h.exactCutoff && !h.at.Before(sp.cutoff) {
 					h.at = sp.cutoff.Add(-time.Microsecond)
 				}
 				written := levelRows(s, primaryID, level{currency: h.currency, product: h.product, price: h.price, mrr: h.before},
@@ -299,6 +334,93 @@ func endOf(s *gen.BillingSubscription) time.Time {
 	return truncate(*s.EndedAt)
 }
 
+// hasPreCutoffEvidence reports whether the subscription started or had a paid
+// bill strictly before the first live level cutoff.
+func hasPreCutoffEvidence(startedAt time.Time, paid []bill, cutoff time.Time) bool {
+	cut := truncate(cutoff)
+	if truncate(startedAt).Before(cut) {
+		return true
+	}
+	for _, b := range paid {
+		if truncate(b.at).Before(cut) {
+			return true
+		}
+	}
+	return false
+}
+
+// firstLiveCutoffLevel returns the live (imported=false) MRR level established
+// for primaryID at the first live cutoff timestamp.
+func firstLiveCutoffLevel(ctx context.Context, q *gen.Queries, merchant uuid.UUID, s *gen.BillingSubscription, primaryID uuid.UUID, first gen.FirstLiveMRRLevelsRow, fallback level, prices map[uuid.UUID]*gen.BillingPrice) (level, error) {
+	cut := truncate(first.OccurredAt)
+	logs, err := q.ListCustomerMRRLogs(ctx, gen.ListCustomerMRRLogsParams{
+		MerchantID:  merchant,
+		CustomerIds: []uuid.UUID{s.CustomerID},
+	})
+	if err != nil {
+		return level{}, fmt.Errorf("read live cutoff level: %w", err)
+	}
+	var matched *level
+	for i := range logs {
+		r := &logs[i]
+		if r.SubscriptionID != s.ID || r.Kind != "level" || r.SubscriptionItemID == nil || *r.SubscriptionItemID != primaryID {
+			continue
+		}
+		if r.Imported == nil || *r.Imported || !truncate(r.OccurredAt).Equal(cut) {
+			continue
+		}
+		if r.Currency != nil && r.ProductID != nil && r.PriceID != nil && r.Mrr != nil {
+			l := level{currency: *r.Currency, product: *r.ProductID, price: *r.PriceID, mrr: *r.Mrr}
+			matched = &l
+		}
+	}
+	if matched != nil {
+		return *matched, nil
+	}
+	latest, err := q.LatestMRRLog(ctx, gen.LatestMRRLogParams{MerchantID: merchant, SubscriptionID: s.ID})
+	if err != nil {
+		return level{}, fmt.Errorf("read latest level for cutoff: %w", err)
+	}
+	for i := range latest {
+		r := &latest[i]
+		if r.Kind == "level" && r.SubscriptionItemID != nil && *r.SubscriptionItemID == primaryID && truncate(r.OccurredAt).Equal(cut) {
+			return prevLevel(r), nil
+		}
+	}
+	if fallback.mrr > 0 {
+		return level{currency: first.Currency, product: first.ProductID, price: first.PriceID, mrr: fallback.mrr}, nil
+	}
+	if p := prices[first.PriceID]; p != nil {
+		return level{currency: first.Currency, product: first.ProductID, price: first.PriceID, mrr: PriceMRR(p, s.Quantity)}, nil
+	}
+	return level{currency: first.Currency, product: first.ProductID, price: first.PriceID}, nil
+}
+
+// neverPaidConfirmed reports whether zero paid bills on an ended subscription
+// is backed by completed transaction coverage (or soft-deletion). On CCBill,
+// per-subscription status reads never fetch bills, so history coverage must
+// reach StartedAt before treating zero bills as never paid. On NMI, an active
+// history scan that has not yet reached StartedAt also defers the judgment.
+func neverPaidConfirmed(s *gen.BillingSubscription, historyMark *time.Time) bool {
+	if s.DeletedAt != nil {
+		return true
+	}
+	if s.ProviderReadAt == nil {
+		return false
+	}
+	switch s.Rail {
+	case "ccbill":
+		return historyMark != nil && s.StartedAt != nil && !historyMark.After(*s.StartedAt)
+	case "nmi":
+		if historyMark != nil && s.StartedAt != nil && historyMark.After(*s.StartedAt) {
+			return false
+		}
+		return true
+	default:
+		return true
+	}
+}
+
 // spanLines are the level changes of one subscription's history: from its
 // start on its first bill's terms (its own without one), at each bill that
 // changed them and at each later version of its provider terms on its
@@ -309,8 +431,10 @@ func spanLines(sp *span, paid []bill, versions []version, prices map[uuid.UUID]*
 	starts := *s.StartedAt
 	ends := sp.ends
 	adding := sp.cut.mrr > 0 && ends == nil
-	// Added MRR at its cutoff, or ended by then after it began.
-	if !(adding || ends != nil && ends.After(starts)) {
+	reconciling := sp.reconcileCutoff != nil
+	// Added MRR at its cutoff, reconciling pre-cutoff history into a zero-before
+	// live row, or ended by then after it began.
+	if !(adding || reconciling || ends != nil && ends.After(starts)) {
 		return nil
 	}
 	since := starts
@@ -327,9 +451,21 @@ func spanLines(sp *span, paid []bill, versions []version, prices map[uuid.UUID]*
 	// states, never its price's amount today.
 	var kept []bill
 	for _, b := range paid {
+		if reconciling {
+			if b.at.Before(sp.cutoff) {
+				kept = append(kept, b)
+			}
+			continue
+		}
 		if !b.at.After(sp.cutoff) && (ends == nil || b.at.Before(*ends)) {
 			kept = append(kept, b)
 		}
+	}
+	if reconciling && len(kept) > 0 && kept[0].at.Before(since) {
+		since = kept[0].at
+	}
+	if reconciling && !since.Before(sp.cutoff) {
+		return nil
 	}
 	first := segment{at: since, ord: 0, price: *s.PriceID, quantity: subQuantity}
 	if len(kept) > 0 {
@@ -350,7 +486,11 @@ func spanLines(sp *span, paid []bill, versions []version, prices map[uuid.UUID]*
 	// A later version of its terms on its price governs from its first due.
 	for n := 1; n < len(versions); n++ {
 		v := versions[n]
-		if v.price == *s.PriceID && v.from.After(since) && !v.from.After(sp.cutoff) && (ends == nil || v.from.Before(*ends)) {
+		beforeCutoff := !v.from.After(sp.cutoff)
+		if reconciling {
+			beforeCutoff = v.from.Before(sp.cutoff)
+		}
+		if v.price == *s.PriceID && v.from.After(since) && beforeCutoff && (ends == nil || v.from.Before(*ends)) {
 			segs = append(segs, segment{at: v.from, ord: 1, price: v.price, quantity: subQuantity})
 		}
 	}
@@ -419,6 +559,33 @@ func spanLines(sp *span, paid []bill, versions []version, prices map[uuid.UUID]*
 		}
 		add(st.at, prev.currency, prev.product, prev.price, prev.mrr, 0, CausePriceChange)
 		add(st.at, st.currency, st.product, st.price, 0, st.mrr, CausePriceChange)
+	}
+	if reconciling && len(steps) > 0 {
+		preEnd := steps[len(steps)-1]
+		if preEnd.mrr > 0 {
+			liveCut := *sp.reconcileCutoff
+			if preEnd.currency == liveCut.currency && preEnd.product == liveCut.product {
+				cause := CauseRenewed
+				if liveCut.mrr != preEnd.mrr {
+					cause = CausePriceChange
+					if liveCut.price == preEnd.price {
+						cause = CauseSeatChange
+					}
+				}
+				out = append(out, historyLine{
+					at:          truncate(sp.cutoff),
+					currency:    liveCut.currency,
+					product:     liveCut.product,
+					price:       liveCut.price,
+					before:      liveCut.mrr + preEnd.mrr,
+					after:       liveCut.mrr,
+					cause:       cause,
+					exactCutoff: true,
+				})
+			} else {
+				add(sp.cutoff.Add(-time.Microsecond), preEnd.currency, preEnd.product, preEnd.price, preEnd.mrr, 0, CausePriceChange)
+			}
+		}
 	}
 	return out
 }

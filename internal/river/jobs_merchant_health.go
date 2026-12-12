@@ -14,6 +14,8 @@ import (
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/invariants"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/reconcile/converge"
@@ -62,9 +64,10 @@ func (w MerchantHealthWorker) Work(ctx context.Context, _ *river.Job[MerchantHea
 	postures := controls.View{DB: w.DB}
 	failed := apperr.NewTally("merchants")
 	after := uuid.Nil
+	healthTypes := append(converge.HealthTypes(), incidents.InvariantViolation)
 	for {
 		page, err := w.DB.GenDirectory().ListHealthMerchants(ctx, gen.ListHealthMerchantsParams{
-			AfterMerchantID: after, ActiveSince: now.Add(-healthActiveWindow), Types: converge.HealthTypes(),
+			AfterMerchantID: after, ActiveSince: now.Add(-healthActiveWindow), Types: healthTypes,
 			HeldBefore: now.Add(-heldAllowanceMin), StuckBefore: now.Add(-stuckAgeMin), LapsedSince: now.Add(-healthActiveWindow), Now: now,
 			MerchantLimit: healthMerchantPage,
 		})
@@ -77,8 +80,9 @@ func (w MerchantHealthWorker) Work(ctx context.Context, _ *river.Job[MerchantHea
 				if postures.Posture(ctx, mid).ReadOnly() {
 					return nil
 				}
-				_, err := engine.Health(ctx, id)
-				return err
+				_, healthErr := engine.Health(ctx, id)
+				_, invErr := invariants.EvaluateAndTrip(ctx, w.DB, mid, now)
+				return errors.Join(healthErr, invErr)
 			}); err != nil {
 				failed.Add(mid.String(), fmt.Errorf("merchant health: %w", err))
 			}

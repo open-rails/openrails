@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -104,6 +105,8 @@ type ExistingAccessRow struct {
 	RevokeReason            *models.AccessRevokeReason
 	Quantity                *int
 	ReferencedByInvoiceLine bool
+	IsDurationPurchase      bool
+	OccurredAt              *time.Time
 	PaymentRefundRevoked    bool
 }
 
@@ -204,84 +207,22 @@ func ComputeCustomerAccess(in RecomputeInput) []ProjectedWindow {
 		out = append(out, projectedFromExisting(g))
 	}
 
-	// 2. Preserve one-off purchases, enforcing refund_access_revoked if set.
-	for _, p := range purchases {
-		w := projectedFromExisting(p)
-		if p.PaymentRefundRevoked && w.RevokedAt == nil {
-			if w.StartsAt.After(now) {
-				continue // retract future unstarted purchase window
-			}
-			if w.EndsAt == nil || w.EndsAt.After(now) {
-				at := now
-				reason := models.AccessRevokeRefund
-				w.RevokedAt = &at
-				w.RevokeReason = &reason
-			}
-		}
-		out = append(out, w)
-	}
-
-	// 3. Project subscription windows (preserving prior paid periods, adding any
-	// missing paid invoice or verified provider periods, enforcing refund,
-	// chargeback, and terminal ended_at bounding, and backfilling payment_id).
+	// 2. Derive subscription windows purely from canonical facts (settled
+	// PaidPeriods + live/canceling Subscriptions schedule periods), matching
+	// existing rows in place to preserve UUIDs and backfill payment_id while
+	// dropping stale unbacked intermediate rows.
 	subWindowsByKey := make(map[subProdKey][]ProjectedWindow)
-	subWindowOutIdx := make(map[subProdKey][]int)
-	allExistingSubByKey := make(map[subProdKey][]ExistingAccessRow)
-
+	paidSubWindowsByKey := make(map[subProdKey][]ProjectedWindow)
+	existingSubsByKey := make(map[subProdKey][]ExistingAccessRow)
 	for _, e := range existingSubs {
 		k := subProdKey{sourceID: e.SourceID, productID: e.ProductID}
-		allExistingSubByKey[k] = append(allExistingSubByKey[k], e)
-
-		w := projectedFromExisting(e)
-		sub := subsByID[e.SourceID]
-
-		// Enforce refund_access_revoked on matching paid periods.
-		if w.RevokedAt == nil && matchesRevokedPaidPeriod(e, paidBySub[e.SourceID]) {
-			if w.StartsAt.After(now) {
-				continue // retract future window
-			}
-			if w.EndsAt == nil || w.EndsAt.After(now) {
-				at := now
-				reason := models.AccessRevokeRefund
-				w.RevokedAt = &at
-				w.RevokeReason = &reason
-			}
-		}
-
-		// Enforce chargeback cancellation and terminal ended_at bounding so
-		// end -> payment and payment -> end converge to identical access.
-		if sub != nil && isChargebackEnded(sub) && w.RevokedAt == nil {
-			cbAt := chargebackBound(sub, now)
-			if !w.StartsAt.Before(cbAt) {
-				continue // retract window starting at or after chargeback
-			}
-			if w.EndsAt == nil || w.EndsAt.After(cbAt) {
-				at := cbAt
-				w.EndsAt = &at
-			}
-		} else if sub != nil && sub.Status == models.StatusEnded && sub.EndedAt != nil && w.RevokedAt == nil {
-			endedAt := sub.EndedAt.UTC()
-			if !w.StartsAt.Before(endedAt) {
-				continue // retract window starting at or after terminal ended_at
-			}
-			if !isUpgradeEnded(sub) && (w.EndsAt == nil || w.EndsAt.After(endedAt)) {
-				at := endedAt
-				w.EndsAt = &at
-			}
-		}
-
-		out = append(out, w)
-		subWindowsByKey[k] = append(subWindowsByKey[k], w)
-		subWindowOutIdx[k] = append(subWindowOutIdx[k], len(out)-1)
+		existingSubsByKey[k] = append(existingSubsByKey[k], e)
 	}
+	matchedExistingSub := make(map[uuid.UUID]bool)
 
-	// Materialize missing paid subscription invoice windows and backfill
-	// payment_id onto matching schedule-read windows that landed without one.
+	// 2a. Materialize settled paid subscription invoice periods.
 	for i := range in.Subscriptions {
 		sub := &in.Subscriptions[i]
-		if isChargebackEnded(sub) {
-			continue
-		}
 		subIDStr := sub.ID.String()
 		for _, pp := range paidBySub[subIDStr] {
 			start := now
@@ -294,17 +235,92 @@ func ComputeCustomerAccess(in RecomputeInput) []ProjectedWindow {
 				ppEnd = &e
 			}
 			k := subProdKey{sourceID: subIDStr, productID: pp.ProductID}
-			if pp.PaymentID != nil {
-				backfillSubWindowPayment(out, subWindowOutIdx[k], subWindowsByKey[k], start, ppEnd, pp.Quantity, pp.PaymentID)
-			}
-			if pp.RefundAccessRevoked {
+			matched, hasMatch := matchExistingSubForPaidPeriod(existingSubsByKey[k], matchedExistingSub, start, ppEnd, pp.Quantity, pp.PaymentID)
+			if hasMatch {
+				matchedExistingSub[matched.ID] = true
+				paymentID := matched.PaymentID
+				if paymentID == nil {
+					paymentID = cloneUUIDPtr(pp.PaymentID)
+				}
+				winStart := matched.StartsAt
+
+				// Preserve already-revoked rows (e.g. superseded, admin, refund)
+				// untouched except backfilling a missing payment_id.
+				if matched.RevokedAt != nil {
+					w := projectedFromExisting(matched)
+					w.PaymentID = paymentID
+					out = append(out, w)
+					subWindowsByKey[k] = append(subWindowsByKey[k], w)
+					continue
+				}
+				if pp.RefundAccessRevoked || matched.PaymentRefundRevoked {
+					if winStart.After(now) {
+						continue // retract future unstarted window
+					}
+					w := projectedFromExisting(matched)
+					w.PaymentID = paymentID
+					if w.EndsAt == nil || w.EndsAt.After(now) {
+						at := now
+						reason := models.AccessRevokeRefund
+						w.RevokedAt = &at
+						w.RevokeReason = &reason
+					}
+					out = append(out, w)
+					subWindowsByKey[k] = append(subWindowsByKey[k], w)
+					continue
+				}
+				end := ppEnd
+				if end == nil {
+					end = matched.EndsAt
+				}
+				if end == nil {
+					continue // fail closed: never project perpetual subscription access
+				}
+				grantedEnd := *end
+				eEnd := *end
+				if isChargebackEnded(sub) {
+					cbAt := chargebackBound(sub, now)
+					if !winStart.Before(cbAt) {
+						continue // retract window starting at or after chargeback
+					}
+					if eEnd.After(cbAt) {
+						eEnd = cbAt
+					}
+				} else if sub.Status == models.StatusEnded && sub.EndedAt != nil {
+					endedAt := sub.EndedAt.UTC()
+					if !winStart.Before(endedAt) {
+						continue // retract window starting at or after terminal ended_at
+					}
+					if !isUpgradeEnded(sub) && eEnd.After(endedAt) {
+						eEnd = endedAt
+					}
+				}
+				if !eEnd.After(winStart) {
+					continue
+				}
+				id := matched.ID
+				qty := cloneIntPtr(pp.Quantity)
+				if qty == nil {
+					qty = cloneIntPtr(matched.Quantity)
+				}
+				w := ProjectedWindow{
+					ExistingID:    &id,
+					ProductID:     pp.ProductID,
+					SourceType:    models.AccessSourceSubscription,
+					SourceID:      subIDStr,
+					PaymentID:     paymentID,
+					StartsAt:      winStart,
+					EndsAt:        &eEnd,
+					GrantedEndsAt: &grantedEnd,
+					Quantity:      qty,
+				}
+				out = append(out, w)
+				subWindowsByKey[k] = append(subWindowsByKey[k], w)
+				paidSubWindowsByKey[k] = append(paidSubWindowsByKey[k], w)
 				continue
 			}
-			// A charge whose service period starts at or after an ended
-			// subscription's ended_at is a post-cancel / still-billing-canceled
-			// charge; never grant access until the subscription is revived or
-			// staff explicitly grants access.
-			if sub.Status == models.StatusEnded && sub.EndedAt != nil && !start.Before(sub.EndedAt.UTC()) {
+
+			if pp.RefundAccessRevoked {
 				continue
 			}
 			if ppEnd == nil {
@@ -312,15 +328,33 @@ func ComputeCustomerAccess(in RecomputeInput) []ProjectedWindow {
 				// silently default to perpetual (ends_at = NULL) access.
 				continue
 			}
-			e := *ppEnd
-			if sub.Status == models.StatusEnded && sub.EndedAt != nil && !isUpgradeEnded(sub) && e.After(sub.EndedAt.UTC()) {
-				e = sub.EndedAt.UTC()
+			grantedEnd := *ppEnd
+			eEnd := *ppEnd
+			if isChargebackEnded(sub) {
+				cbAt := chargebackBound(sub, now)
+				if !start.Before(cbAt) {
+					continue
+				}
+				if eEnd.After(cbAt) {
+					eEnd = cbAt
+				}
+			} else if sub.Status == models.StatusEnded && sub.EndedAt != nil {
+				// A charge whose service period starts at or after an ended
+				// subscription's ended_at is a post-cancel / still-billing-canceled
+				// charge; never grant access until the subscription is revived or
+				// staff explicitly grants access.
+				endedAt := sub.EndedAt.UTC()
+				if !start.Before(endedAt) {
+					continue
+				}
+				if !isUpgradeEnded(sub) && eEnd.After(endedAt) {
+					eEnd = endedAt
+				}
 			}
-			if !e.After(start) {
+			if !eEnd.After(start) {
 				continue
 			}
-			end := &e
-			if hasMatchingSubWindow(subWindowsByKey[k], allExistingSubByKey[k], start, ppEnd, pp.Quantity) {
+			if backfillOrMatchProjectedSubWindow(out, subWindowsByKey[k], start, ppEnd, pp.Quantity, pp.PaymentID) {
 				continue
 			}
 			w := ProjectedWindow{
@@ -329,67 +363,152 @@ func ComputeCustomerAccess(in RecomputeInput) []ProjectedWindow {
 				SourceID:      subIDStr,
 				PaymentID:     cloneUUIDPtr(pp.PaymentID),
 				StartsAt:      start,
-				EndsAt:        end,
-				GrantedEndsAt: cloneTimePtr(end),
+				EndsAt:        &eEnd,
+				GrantedEndsAt: &grantedEnd,
 				Quantity:      cloneIntPtr(pp.Quantity),
 			}
 			out = append(out, w)
 			subWindowsByKey[k] = append(subWindowsByKey[k], w)
-			subWindowOutIdx[k] = append(subWindowOutIdx[k], len(out)-1)
-		}
-
-		// For provider-billed active subscriptions with a confirmed paid period
-		// (from a provider read or webhook) whose current period has no paid
-		// invoice window yet, ensure the current period's subscription window
-		// is projected. Imported scheduled-cancel rows without a verified
-		// period start carry only their book-declared end date and bridge
-		// access via bookBridgeGrace instead so [book.AsOf, now) has no gap.
-		if sub.CollectionPolicy != models.CollectionPolicyEngine && sub.Status == models.StatusActive &&
-			sub.CurrentPeriodEndsAt != nil &&
-			!(sub.CancelAtPeriodEnd && sub.BookAsOf != nil && sub.CurrentPeriodStartsAt == nil) {
-			for _, it := range targetItems(sub) {
-				startPtr, endPtr, ok := itemSubscriptionWindow(sub, it)
-				if !ok || endPtr == nil {
-					continue
-				}
-				start := now
-				if startPtr != nil {
-					start = startPtr.UTC()
-				}
-				if !endPtr.After(now) {
-					continue
-				}
-				if !endPtr.After(start) {
-					continue
-				}
-				k := subProdKey{sourceID: subIDStr, productID: it.ProductID}
-				if hasCoveringSubWindow(subWindowsByKey[k], allExistingSubByKey[k], start, endPtr, it.Quantity) {
-					continue
-				}
-				if periodRefundRevoked(paidBySub[subIDStr], it.ProductID, start, endPtr) {
-					continue
-				}
-				w := ProjectedWindow{
-					ProductID:     it.ProductID,
-					SourceType:    models.AccessSourceSubscription,
-					SourceID:      subIDStr,
-					StartsAt:      start,
-					EndsAt:        cloneTimePtr(endPtr),
-					GrantedEndsAt: cloneTimePtr(endPtr),
-					Quantity:      cloneIntPtr(it.Quantity),
-				}
-				out = append(out, w)
-				subWindowsByKey[k] = append(subWindowsByKey[k], w)
-				subWindowOutIdx[k] = append(subWindowOutIdx[k], len(out)-1)
-			}
+			paidSubWindowsByKey[k] = append(paidSubWindowsByKey[k], w)
 		}
 	}
 
-	// 4. Preserve book_history windows, strictly clamping before the earliest
-	// verified subscription window for the same (subscription, product).
+	// 2b. Preserve remaining existing subscription rows ONLY when backed by a
+	// payment/invoice line, already revoked as historical audit state, or
+	// matching the subscription's current live/canceling valid period. Stale
+	// unbacked rows from earlier intermediate reads are omitted.
+	for _, e := range existingSubs {
+		if matchedExistingSub[e.ID] {
+			continue
+		}
+		k := subProdKey{sourceID: e.SourceID, productID: e.ProductID}
+		sub := subsByID[e.SourceID]
+
+		if e.RevokedAt != nil {
+			matchedExistingSub[e.ID] = true
+			w := projectedFromExisting(e)
+			out = append(out, w)
+			subWindowsByKey[k] = append(subWindowsByKey[k], w)
+			continue
+		}
+
+		isBacked := e.PaymentID != nil || e.ReferencedByInvoiceLine
+		if !isBacked && !matchesCurrentSubPeriod(sub, e) {
+			continue
+		}
+		matchedExistingSub[e.ID] = true
+		w := projectedFromExisting(e)
+
+		if matchesRevokedPaidPeriod(e, paidBySub[e.SourceID]) {
+			if w.StartsAt.After(now) {
+				continue
+			}
+			if w.EndsAt == nil || w.EndsAt.After(now) {
+				at := now
+				reason := models.AccessRevokeRefund
+				w.RevokedAt = &at
+				w.RevokeReason = &reason
+			}
+		}
+
+		if sub != nil && isChargebackEnded(sub) && w.RevokedAt == nil {
+			cbAt := chargebackBound(sub, now)
+			if !w.StartsAt.Before(cbAt) {
+				continue
+			}
+			if w.EndsAt == nil || w.EndsAt.After(cbAt) {
+				at := cbAt
+				w.EndsAt = &at
+			}
+		} else if sub != nil && sub.Status == models.StatusEnded && sub.EndedAt != nil && w.RevokedAt == nil {
+			endedAt := sub.EndedAt.UTC()
+			if !w.StartsAt.Before(endedAt) {
+				continue
+			}
+			if !isUpgradeEnded(sub) && (w.EndsAt == nil || w.EndsAt.After(endedAt)) {
+				at := endedAt
+				w.EndsAt = &at
+			}
+		}
+
+		out = append(out, w)
+		subWindowsByKey[k] = append(subWindowsByKey[k], w)
+		if isBacked && w.RevokedAt == nil {
+			paidSubWindowsByKey[k] = append(paidSubWindowsByKey[k], w)
+		}
+	}
+
+	// 2c. For provider-billed active subscriptions with a confirmed paid period
+	// (from a provider read or webhook) whose current period has no paid
+	// invoice window yet, project the current period's subscription window.
+	// Reuse any unmatched unbacked row at the same natural key starts_at so a
+	// corrected schedule read updates in place without colliding with
+	// product_access_once_key.
+	for i := range in.Subscriptions {
+		sub := &in.Subscriptions[i]
+		if isChargebackEnded(sub) {
+			continue
+		}
+		if sub.CollectionPolicy == models.CollectionPolicyEngine || sub.Status != models.StatusActive ||
+			sub.CurrentPeriodEndsAt == nil ||
+			(sub.CancelAtPeriodEnd && sub.BookAsOf != nil && sub.CurrentPeriodStartsAt == nil) {
+			continue
+		}
+		subIDStr := sub.ID.String()
+		for _, it := range targetItems(sub) {
+			startPtr, endPtr, ok := itemSubscriptionWindow(sub, it)
+			if !ok || endPtr == nil {
+				continue
+			}
+			start := now
+			if startPtr != nil {
+				start = startPtr.UTC()
+			}
+			if !endPtr.After(now) || !endPtr.After(start) {
+				continue
+			}
+			k := subProdKey{sourceID: subIDStr, productID: it.ProductID}
+			if hasCoveringProjectedSubWindow(subWindowsByKey[k], start, endPtr, it.Quantity) {
+				continue
+			}
+			if periodRefundRevoked(paidBySub[subIDStr], it.ProductID, start, endPtr) {
+				continue
+			}
+			w := ProjectedWindow{
+				ProductID:     it.ProductID,
+				SourceType:    models.AccessSourceSubscription,
+				SourceID:      subIDStr,
+				StartsAt:      start,
+				EndsAt:        cloneTimePtr(endPtr),
+				GrantedEndsAt: cloneTimePtr(endPtr),
+				Quantity:      cloneIntPtr(it.Quantity),
+			}
+			for _, e := range existingSubsByKey[k] {
+				if !matchedExistingSub[e.ID] && e.StartsAt.Equal(start) {
+					id := e.ID
+					w.ExistingID = &id
+					matchedExistingSub[e.ID] = true
+					break
+				}
+			}
+			out = append(out, w)
+			subWindowsByKey[k] = append(subWindowsByKey[k], w)
+		}
+	}
+
+	// 3. Project book_history non-destructively: never soft-delete book_history
+	// when a transient subscription window overlaps it. Restore the base end
+	// from granted_ends_at before clamping; when wholly subsumed by a live or
+	// started subscription window starting at or before bh.StartsAt, mark
+	// revoked_at = starts_at (revoke_reason = 'superseded') so live access and
+	// membership queries see zero span while preserving the underlying row if
+	// the subscription window is later retracted.
 	minSubStart := make(map[subProdKey]time.Time)
 	for k, ws := range subWindowsByKey {
 		for _, w := range ws {
+			if w.RevokedAt != nil && !w.RevokedAt.After(w.StartsAt) {
+				continue
+			}
 			if cur, ok := minSubStart[k]; !ok || w.StartsAt.Before(cur) {
 				minSubStart[k] = w.StartsAt
 			}
@@ -398,26 +517,51 @@ func ComputeCustomerAccess(in RecomputeInput) []ProjectedWindow {
 	bookHistoryBySub := make(map[string][]ProjectedWindow)
 	for _, bh := range bookHistory {
 		w := projectedFromExisting(bh)
+		// Keep explicit non-superseded revocations untouched.
+		if bh.RevokedAt != nil && (bh.RevokeReason == nil || *bh.RevokeReason != models.AccessRevokeSuperseded) {
+			out = append(out, w)
+			continue
+		}
+		if bh.GrantedEndsAt != nil {
+			w.EndsAt = cloneTimePtr(bh.GrantedEndsAt)
+		}
+		w.RevokedAt = nil
+		w.RevokeReason = nil
+
 		k := subProdKey{sourceID: bh.SourceID, productID: bh.ProductID}
 		if minStart, ok := minSubStart[k]; ok {
 			if !w.StartsAt.Before(minStart) {
-				continue // wholly subsumed by verified subscription window
-			}
-			if w.EndsAt == nil || w.EndsAt.After(minStart) {
+				at := w.StartsAt
+				reason := models.AccessRevokeSuperseded
+				w.RevokedAt = &at
+				w.RevokeReason = &reason
+			} else if w.EndsAt == nil || w.EndsAt.After(minStart) {
 				at := minStart
 				w.EndsAt = &at
 			}
 		}
 		out = append(out, w)
-		bookHistoryBySub[bh.SourceID] = append(bookHistoryBySub[bh.SourceID], w)
+		if w.RevokedAt == nil {
+			bookHistoryBySub[bh.SourceID] = append(bookHistoryBySub[bh.SourceID], w)
+		}
 	}
 
-	// 5. Preserve already-closed historical grace rows untouched.
+	// 4. Preserve already-closed historical grace rows unless their effective
+	// span is fully covered by non-revoked paid subscription windows (e.g. a
+	// delayed renewal succeeded for that cycle). Covered closed graces are
+	// omitted so PlanAccessDiff hard-deletes them and they never clamp future
+	// genuine dunning cycles.
+	var activeClosedGraces []ExistingAccessRow
 	for _, cg := range closedGraces {
+		k := subProdKey{sourceID: cg.SourceID, productID: cg.ProductID}
+		if closedGraceCoveredByPaid(cg, paidSubWindowsByKey[k]) {
+			continue
+		}
+		activeClosedGraces = append(activeClosedGraces, cg)
 		out = append(out, projectedFromExisting(cg))
 	}
 
-	// 6. Compute desired live grace windows per (subscription, item) and match
+	// 5. Compute desired live grace windows per (subscription, item) and match
 	// against existing live grace rows in place.
 	matchedLiveGrace := make(map[uuid.UUID]bool)
 	for i := range in.Subscriptions {
@@ -425,7 +569,7 @@ func ComputeCustomerAccess(in RecomputeInput) []ProjectedWindow {
 		subIDStr := sub.ID.String()
 		for _, it := range targetItems(sub) {
 			k := subProdKey{sourceID: subIDStr, productID: it.ProductID}
-			desiredStart, desiredEnd, want := computeItemGrace(sub, it, subWindowsByKey[k], paidBySub[subIDStr], bookHistoryBySub[subIDStr], closedGraces, in.Policy, now)
+			desiredStart, desiredEnd, want := computeItemGrace(sub, it, subWindowsByKey[k], paidBySub[subIDStr], bookHistoryBySub[subIDStr], activeClosedGraces, in.Policy, now)
 			if !want {
 				continue
 			}
@@ -511,6 +655,11 @@ func ComputeCustomerAccess(in RecomputeInput) []ProjectedWindow {
 			out = append(out, w)
 		}
 	}
+
+	// 6. Project one-off purchases, enforcing refund_access_revoked and
+	// deterministically stacking live finite duration purchases by purchase
+	// OccurredAt (tie-broken by SourceID) rather than discovery order.
+	out = appendProjectedPurchases(out, purchases, now)
 
 	return out
 }
@@ -745,6 +894,8 @@ func loadCustomerAccessFacts(ctx context.Context, q *gen.Queries, merchantID, cu
 			RevokeReason:            reason,
 			Quantity:                models.DerefIntPtr(r.Quantity),
 			ReferencedByInvoiceLine: r.ReferencedByInvoiceLine,
+			IsDurationPurchase:      r.IsDurationPurchase,
+			OccurredAt:              utcTimePtr(r.PaymentOccurredAt),
 			PaymentRefundRevoked:    r.PaymentRefundRevoked,
 		})
 	}
@@ -1244,77 +1395,340 @@ func graceSuppressedByRevocation(subWindows []ProjectedWindow, periods []PaidPer
 	return refundRevoked || (hadEnding && !hadLiveEnding)
 }
 
-func backfillSubWindowPayment(out []ProjectedWindow, outIndices []int, projected []ProjectedWindow, start time.Time, end *time.Time, qty *int, paymentID *uuid.UUID) {
-	if paymentID == nil || len(projected) == 0 {
-		return
-	}
-	// Prefer exact start match (natural key), then fall back to matching
-	// granted end and quantity for schedule-read windows that lacked a start.
-	for j, w := range projected {
-		if w.PaymentID == nil && w.StartsAt.Equal(start) {
-			pid := cloneUUIDPtr(paymentID)
-			projected[j].PaymentID = pid
-			out[outIndices[j]].PaymentID = pid
-			return
+func matchExistingSubForPaidPeriod(existing []ExistingAccessRow, matched map[uuid.UUID]bool, start time.Time, end *time.Time, qty *int, paymentID *uuid.UUID) (ExistingAccessRow, bool) {
+	for _, e := range existing {
+		if !matched[e.ID] && e.StartsAt.Equal(start) {
+			return e, true
 		}
 	}
-	for j, w := range projected {
-		if w.PaymentID != nil {
+	if paymentID != nil {
+		for _, e := range existing {
+			if !matched[e.ID] && e.PaymentID != nil && *e.PaymentID == *paymentID {
+				return e, true
+			}
+		}
+	}
+	for _, e := range existing {
+		if matched[e.ID] || e.PaymentID != nil {
 			continue
+		}
+		if e.RevokedAt != nil && e.RevokeReason != nil && *e.RevokeReason == models.AccessRevokeSuperseded {
+			continue
+		}
+		if sameTimePtr(e.GrantedEndsAt, end) && sameQty(e.Quantity, qty) && !e.StartsAt.Before(start) {
+			return e, true
+		}
+	}
+	return ExistingAccessRow{}, false
+}
+
+func matchesCurrentSubPeriod(sub *SubscriptionFact, e ExistingAccessRow) bool {
+	if sub == nil || (sub.Status != models.StatusActive && sub.Status != models.StatusPastDue) {
+		return false
+	}
+	for _, it := range targetItems(sub) {
+		if it.ProductID != e.ProductID {
+			continue
+		}
+		startPtr, endPtr, ok := itemSubscriptionWindow(sub, it)
+		if !ok || endPtr == nil {
+			continue
+		}
+		if !sameTimePtr(e.GrantedEndsAt, endPtr) || !sameQty(e.Quantity, it.Quantity) {
+			continue
+		}
+		if !e.StartsAt.Before(*endPtr) {
+			continue
+		}
+		if startPtr != nil && e.StartsAt.Before(startPtr.UTC()) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func backfillOrMatchProjectedSubWindow(out []ProjectedWindow, projected []ProjectedWindow, start time.Time, end *time.Time, qty *int, paymentID *uuid.UUID) bool {
+	for i := range projected {
+		w := projected[i]
+		match := w.StartsAt.Equal(start) ||
+			(sameTimePtr(w.GrantedEndsAt, end) && sameQty(w.Quantity, qty) && !w.StartsAt.Before(start))
+		if !match {
+			continue
+		}
+		if w.PaymentID == nil && paymentID != nil {
+			for j := range out {
+				if out[j].SourceType == models.AccessSourceSubscription &&
+					out[j].SourceID == w.SourceID &&
+					out[j].ProductID == w.ProductID &&
+					out[j].StartsAt.Equal(w.StartsAt) &&
+					out[j].PaymentID == nil {
+					out[j].PaymentID = cloneUUIDPtr(paymentID)
+					break
+				}
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func hasCoveringProjectedSubWindow(projected []ProjectedWindow, start time.Time, end *time.Time, qty *int) bool {
+	for _, w := range projected {
+		if w.StartsAt.Equal(start) {
+			return true
 		}
 		if w.RevokedAt != nil && w.RevokeReason != nil && *w.RevokeReason == models.AccessRevokeSuperseded {
 			continue
 		}
 		if sameTimePtr(w.GrantedEndsAt, end) && sameQty(w.Quantity, qty) && !w.StartsAt.Before(start) {
-			pid := cloneUUIDPtr(paymentID)
-			projected[j].PaymentID = pid
-			out[outIndices[j]].PaymentID = pid
-			return
+			return true
+		}
+		reachesEnd := w.EndsAt == nil || (end != nil && !w.EndsAt.Before(*end))
+		if !reachesEnd && w.RevokedAt != nil {
+			reachesEnd = w.GrantedEndsAt == nil || (end != nil && !w.GrantedEndsAt.Before(*end))
+		}
+		if reachesEnd && (end == nil || w.StartsAt.Before(*end)) && (w.EndsAt == nil || w.EndsAt.After(start)) {
+			return true
 		}
 	}
+	return false
 }
 
-func hasMatchingSubWindow(projected []ProjectedWindow, existing []ExistingAccessRow, start time.Time, end *time.Time, qty *int) bool {
-	for _, e := range existing {
-		if e.StartsAt.Equal(start) {
-			return true // natural key already recorded (live or revoked)
+func closedGraceEffectiveEnd(cg ExistingAccessRow) (time.Time, bool) {
+	var end *time.Time
+	if cg.EndsAt != nil {
+		t := cg.EndsAt.UTC()
+		end = &t
+	}
+	if cg.RevokedAt != nil {
+		t := cg.RevokedAt.UTC()
+		if end == nil || t.Before(*end) {
+			end = &t
 		}
-		if sameTimePtr(e.GrantedEndsAt, end) && sameQty(e.Quantity, qty) && !e.StartsAt.Before(start) {
-			if e.RevokedAt == nil || e.RevokeReason == nil || *e.RevokeReason != models.AccessRevokeSuperseded {
+	}
+	if end == nil {
+		return time.Time{}, false
+	}
+	return *end, true
+}
+
+func closedGraceCoveredByPaid(cg ExistingAccessRow, paidWindows []ProjectedWindow) bool {
+	effEnd, ok := closedGraceEffectiveEnd(cg)
+	if !ok {
+		return false
+	}
+	return intervalsCoverSpan(paidWindows, cg.StartsAt.UTC(), effEnd)
+}
+
+func intervalsCoverSpan(windows []ProjectedWindow, start, end time.Time) bool {
+	if !end.After(start) {
+		return coveredByLiveSub(windows, start)
+	}
+	var spans []paidSpan
+	for _, w := range windows {
+		if w.RevokedAt != nil || w.EndsAt == nil {
+			continue
+		}
+		if w.EndsAt.After(start) && w.StartsAt.Before(end) {
+			spans = append(spans, paidSpan{start: w.StartsAt, end: *w.EndsAt})
+		}
+	}
+	if len(spans) == 0 {
+		return false
+	}
+	slices.SortFunc(spans, func(a, b paidSpan) int {
+		if a.start.Before(b.start) {
+			return -1
+		}
+		if a.start.After(b.start) {
+			return 1
+		}
+		return 0
+	})
+	cursor := start
+	for _, sp := range spans {
+		if sp.start.After(cursor) {
+			return false
+		}
+		if sp.end.After(cursor) {
+			cursor = sp.end
+			if !cursor.Before(end) {
 				return true
 			}
 		}
 	}
-	for _, w := range projected {
-		if w.StartsAt.Equal(start) {
-			return true
-		}
-		if sameTimePtr(w.GrantedEndsAt, end) && sameQty(w.Quantity, qty) && !w.StartsAt.Before(start) {
-			return true
-		}
-	}
-	return false
+	return !cursor.Before(end)
 }
 
-func hasCoveringSubWindow(projected []ProjectedWindow, existing []ExistingAccessRow, start time.Time, end *time.Time, qty *int) bool {
-	if hasMatchingSubWindow(projected, existing, start, end, qty) {
-		return true
+type paidSpan struct {
+	start time.Time
+	end   time.Time
+}
+
+type purchaseStackItem struct {
+	idx      int
+	anchor   time.Time
+	sourceID string
+	duration time.Duration
+}
+
+type stackedSlot struct {
+	start time.Time
+	end   time.Time
+}
+
+// stackDurationPurchases deterministically orders finite duration purchases by
+// (anchor ASC, sourceID ASC) and stacks each sequentially after earlier
+// purchases and any overlapping live finite paid non-purchase window.
+func stackDurationPurchases(items []purchaseStackItem, paidSpans []paidSpan) []stackedSlot {
+	if len(items) == 0 {
+		return nil
 	}
-	for _, e := range existing {
-		// Any non-superseded window reaching end covers [start, end); an earlier
-		// period overlapping start by renewal alignment slack does not.
-		if e.RevokedAt != nil && e.RevokeReason != nil && *e.RevokeReason == models.AccessRevokeSuperseded {
+	ordered := make([]purchaseStackItem, len(items))
+	copy(ordered, items)
+	slices.SortFunc(ordered, func(a, b purchaseStackItem) int {
+		if a.anchor.Before(b.anchor) {
+			return -1
+		}
+		if a.anchor.After(b.anchor) {
+			return 1
+		}
+		if a.sourceID < b.sourceID {
+			return -1
+		}
+		if a.sourceID > b.sourceID {
+			return 1
+		}
+		return a.idx - b.idx
+	})
+	slots := make([]stackedSlot, len(items))
+	var cursor time.Time
+	for _, it := range ordered {
+		start := it.anchor.UTC()
+		if !cursor.IsZero() && cursor.After(start) {
+			start = cursor
+		}
+		for {
+			advanced := false
+			for _, sp := range paidSpans {
+				if !sp.start.After(start) && sp.end.After(start) {
+					start = sp.end
+					advanced = true
+				}
+			}
+			if !advanced {
+				break
+			}
+		}
+		end := start.Add(it.duration)
+		slots[it.idx] = stackedSlot{start: start, end: end}
+		cursor = end
+	}
+	return slots
+}
+
+func appendProjectedPurchases(out []ProjectedWindow, purchases []ExistingAccessRow, now time.Time) []ProjectedWindow {
+	if len(purchases) == 0 {
+		return out
+	}
+	type candidate struct {
+		row ExistingAccessRow
+		win ProjectedWindow
+	}
+	byProduct := make(map[uuid.UUID][]candidate)
+	var productOrder []uuid.UUID
+	for _, p := range purchases {
+		w := projectedFromExisting(p)
+		if p.PaymentRefundRevoked && w.RevokedAt == nil {
+			if w.StartsAt.After(now) {
+				continue // retract future unstarted purchase window
+			}
+			if w.EndsAt == nil || w.EndsAt.After(now) {
+				at := now
+				reason := models.AccessRevokeRefund
+				w.RevokedAt = &at
+				w.RevokeReason = &reason
+			}
+		}
+		if _, seen := byProduct[p.ProductID]; !seen {
+			productOrder = append(productOrder, p.ProductID)
+		}
+		byProduct[p.ProductID] = append(byProduct[p.ProductID], candidate{row: p, win: w})
+	}
+
+	paidSpansByProduct := make(map[uuid.UUID][]paidSpan)
+	for _, w := range out {
+		if w.SourceType == models.AccessSourceGrant || w.SourceType == models.AccessSourcePurchase {
 			continue
 		}
-		reachesEnd := e.EndsAt == nil || (end != nil && !e.EndsAt.Before(*end))
-		if !reachesEnd && e.RevokedAt != nil {
-			reachesEnd = e.GrantedEndsAt == nil || (end != nil && !e.GrantedEndsAt.Before(*end))
+		if w.RevokedAt != nil || w.EndsAt == nil {
+			continue
 		}
-		if reachesEnd && (end == nil || e.StartsAt.Before(*end)) && (e.EndsAt == nil || e.EndsAt.After(start)) {
-			return true
+		paidSpansByProduct[w.ProductID] = append(paidSpansByProduct[w.ProductID], paidSpan{
+			start: w.StartsAt.UTC(),
+			end:   w.EndsAt.UTC(),
+		})
+	}
+
+	for _, prodID := range productOrder {
+		cands := byProduct[prodID]
+		var stackIdxs []int
+		hasDurationFlag := false
+		withOccurred := 0
+		for i, c := range cands {
+			if c.win.RevokedAt != nil || c.win.EndsAt == nil {
+				continue
+			}
+			grantedEnd := *c.win.EndsAt
+			if c.win.GrantedEndsAt != nil {
+				grantedEnd = *c.win.GrantedEndsAt
+			}
+			if !c.win.EndsAt.Equal(grantedEnd) || !grantedEnd.After(c.win.StartsAt) {
+				continue
+			}
+			if c.row.IsDurationPurchase {
+				hasDurationFlag = true
+				stackIdxs = append(stackIdxs, i)
+			} else if c.row.OccurredAt != nil {
+				withOccurred++
+				stackIdxs = append(stackIdxs, i)
+			}
+		}
+		if len(stackIdxs) > 0 && (hasDurationFlag || withOccurred >= 2) {
+			items := make([]purchaseStackItem, 0, len(stackIdxs))
+			for j, ci := range stackIdxs {
+				c := cands[ci]
+				grantedEnd := *c.win.EndsAt
+				if c.win.GrantedEndsAt != nil {
+					grantedEnd = *c.win.GrantedEndsAt
+				}
+				anchor := c.win.StartsAt.UTC()
+				if c.row.OccurredAt != nil && !c.row.OccurredAt.IsZero() {
+					anchor = c.row.OccurredAt.UTC()
+				}
+				items = append(items, purchaseStackItem{
+					idx:      j,
+					anchor:   anchor,
+					sourceID: c.win.SourceID,
+					duration: grantedEnd.Sub(c.win.StartsAt),
+				})
+			}
+			slots := stackDurationPurchases(items, paidSpansByProduct[prodID])
+			for j, ci := range stackIdxs {
+				slot := slots[j]
+				end := slot.end
+				granted := slot.end
+				cands[ci].win.StartsAt = slot.start
+				cands[ci].win.EndsAt = &end
+				cands[ci].win.GrantedEndsAt = &granted
+			}
+		}
+		for _, c := range cands {
+			out = append(out, c.win)
 		}
 	}
-	return false
+	return out
 }
 
 func coveredByLiveSub(subWindows []ProjectedWindow, at time.Time) bool {

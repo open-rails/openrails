@@ -1,0 +1,112 @@
+package invariants
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/incidents"
+)
+
+// activeItemKey is the open incident item key held while an invariant has
+// violations. Distinct from the incident subject (the invariant name) so
+// holds.Truth.Recheck treats the hold as active work and never closes it early.
+const activeItemKey = "active"
+
+// EvaluateAndTrip runs the invariant auditor for one merchant at now:
+//   - For any violated check with TripHold == true, it raises a critical
+//     invariant.violation incident (subject = invariant name, evidence = count
+//     and sample IDs). Because invariant.violation carries Hold: HoldsWrites,
+//     holds.Check automatically blocks all provider writes for the merchant.
+//   - For any TripHold check that now returns 0 violations while an
+//     invariant.violation incident is open for it, it auto-resolves that
+//     incident, releasing any parked provider writes.
+func EvaluateAndTrip(ctx context.Context, database *db.DB, merchantID uuid.UUID, now time.Time) ([]Result, error) {
+	auditor := NewAuditor(database)
+	results, err := auditor.AuditMerchant(ctx, merchantID, now)
+	if err != nil {
+		return nil, err
+	}
+	if err := syncTripwireIncidents(ctx, database, merchantID, now.UTC(), results); err != nil {
+		return results, err
+	}
+	return results, nil
+}
+
+func syncTripwireIncidents(ctx context.Context, database *db.DB, merchantID uuid.UUID, now time.Time, results []Result) error {
+	mctx := merchantScopeCtx(ctx, merchantID)
+	return database.RunInMerchantConn(mctx, func(ctx context.Context) error {
+		openHolds, err := database.Gen(ctx).ListOpenHolds(ctx, gen.ListOpenHoldsParams{
+			MerchantID:    merchantID,
+			MerchantTypes: []string{incidents.InvariantViolation},
+		})
+		if err != nil {
+			return fmt.Errorf("invariants: list open invariant holds: %w", err)
+		}
+		openSubjects := make(map[string]bool, len(openHolds))
+		for _, h := range openHolds {
+			openSubjects[h.Subject] = true
+		}
+
+		needsWrite := false
+		for _, res := range results {
+			if !res.TripHold {
+				continue
+			}
+			if res.ViolationCount > 0 || openSubjects[res.Name] {
+				needsWrite = true
+				break
+			}
+		}
+		if !needsWrite {
+			return nil
+		}
+
+		return database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			q := database.NewWithPgxTx(tx).Gen(ctx)
+			for _, res := range results {
+				if !res.TripHold {
+					continue
+				}
+				if res.ViolationCount > 0 {
+					evidence, err := json.Marshal(map[string]any{
+						"invariant":       res.Name,
+						"severity":        string(res.Severity),
+						"description":     res.Description,
+						"violation_count": res.ViolationCount,
+						"sample_ids":      res.SampleIDs,
+						"checked_at":      now,
+					})
+					if err != nil {
+						return fmt.Errorf("invariants: marshal evidence for %s: %w", res.Name, err)
+					}
+					action := fmt.Sprintf(
+						"Provider writes are held while invariant %q has %d violation(s); inspect with `openrails audit`, repair the corrupted state, and re-run the health pass.",
+						res.Name, res.ViolationCount,
+					)
+					if _, err := incidents.Raise(ctx, q, incidents.Incident{
+						Merchant: merchantID,
+						Type:     incidents.InvariantViolation,
+						Subject:  res.Name,
+						Severity: incidents.Critical,
+						Action:   action,
+						Evidence: evidence,
+					}, incidents.Item{Key: activeItemKey, Body: evidence}); err != nil {
+						return fmt.Errorf("invariants: raise hold for %s: %w", res.Name, err)
+					}
+				} else if openSubjects[res.Name] {
+					if _, err := incidents.ResolveBy(ctx, q, merchantID, incidents.InvariantViolation, nil, res.Name, "", "invariant returned zero violations"); err != nil {
+						return fmt.Errorf("invariants: resolve hold for %s: %w", res.Name, err)
+					}
+				}
+			}
+			return nil
+		})
+	})
+}

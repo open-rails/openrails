@@ -820,3 +820,508 @@ func TestReadRecurringAgreementMonotonicConvergence(t *testing.T) {
 	require.Equal(t, "init_sale_oct", runOrder(false), "oldest->newest must keep earliest approved sale")
 	require.Equal(t, "init_sale_oct", runOrder(true), "newest->oldest must converge monotonically to earliest approved sale")
 }
+
+// TestOrderPermutationTermsAndCycleAttribution verifies that:
+//  1. AcceptReadSchedule / AcceptTerms with T1 (Apr 1, $10) -> T2 (May 1, $20)
+//     and T2 -> T1 converge to identical sorted ListSubscriptionTerms timelines,
+//     content-addressed terms_source keys, and billing.invoices rows.
+//  2. ScheduleBill attributes R1 (Jan 1) -> R2 (Feb 1) and R2 (Feb 1) -> R1 (Jan 1)
+//     (even after CurrentPeriodEndsAt has advanced) to identical cycle invoices.
+//  3. unpricedRenewal derives identical period bounds regardless of arrival order
+//     and mutable CurrentPeriodEndsAt.
+func TestOrderPermutationTermsAndCycleAttribution(t *testing.T) {
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+
+	t.Run("terms_timeline_and_source_key_order_independent", func(t *testing.T) {
+		apr1 := time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)
+		may1 := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+		jun1 := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+		started := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+
+		type termsRow struct {
+			source        string
+			amount        int64
+			currency      string
+			cadenceHours  int32
+			cadenceMonths int32
+			fromDue       string
+			toDue         string
+		}
+		type invRow struct {
+			sourceKind string
+			sourceKey  string
+			total      int64
+			start      string
+			end        string
+			due        string
+		}
+		type outcome struct {
+			subTermsSource string
+			subTermsAmount int64
+			subTermsDue    string
+			versions       []termsRow
+			invoices       []invRow
+		}
+
+		runOrder := func(newestFirst bool) outcome {
+			env := setupOrderTestEnv(t, "perm_terms", now)
+			_, _, subID := env.seedSub(t, "nmi_terms_1", "active", started, started, apr1)
+			writer := &PGLocalWriter{DB: env.database, Now: func() time.Time { return now }}
+
+			accept := func(from time.Time, amountCents int64) {
+				require.NoError(t, env.database.RunInMerchantConn(env.mctx, func(ctx context.Context) error {
+					sub, err := subscriptions.NewSubscriptionRepo(env.database).GetByID(ctx, subID)
+					if err != nil {
+						return err
+					}
+					due := from
+					return writer.AcceptReadSchedule(ctx, sub, &RemoteSubscription{
+						RailSubscriptionID: "nmi_terms_1",
+						Status:             SubscriptionStatusActive,
+						AmountCents:        amountCents,
+						Currency:           "USD",
+						IntervalMonths:     1,
+						NextBillingAt:      &due,
+					})
+				}))
+			}
+
+			billReceipt := func(txnID string, amount int64, at, next time.Time) {
+				require.NoError(t, env.database.MerchantTx(env.mctx, func(ctx context.Context, tx pgx.Tx) error {
+					txdb := env.database.NewWithPgxTx(tx)
+					sub, err := subscriptions.NewSubscriptionRepo(txdb).GetByIDForUpdate(ctx, subID)
+					if err != nil {
+						return err
+					}
+					bill, err := observed.ScheduleBill(ctx, txdb, sub, observed.ScheduleReceipt{
+						TransactionID: txnID,
+						Amount:        amount,
+						Currency:      "USD",
+						OccurredAt:    at,
+						NextBillingAt: next,
+						Approved:      true,
+					})
+					if err != nil {
+						return err
+					}
+					bill.Settled, bill.SettlementSource = true, "cash"
+					bill.Payment = &gen.BillingPayment{
+						CustomerID: sub.CustomerID, SubscriptionID: &sub.ID, PspID: &sub.PspID,
+						Rail: new(string(models.RailNMI)), TransactionID: txnID, Amount: amount,
+						Currency: "USD", OccurredAt: at, CreatedAt: now,
+					}
+					_, err = observed.Record(ctx, txdb, bill, now)
+					return err
+				}))
+			}
+
+			if newestFirst {
+				accept(may1, 2000)
+				accept(apr1, 1000)
+				// Advance CurrentPeriodEndsAt to jun1 before billing earlier apr1 receipt.
+				_, err := env.database.DataPool().Exec(t.Context(),
+					`UPDATE `+env.schema+`.subscriptions SET current_period_starts_at = $2, current_period_ends_at = $3 WHERE id = $1`,
+					subID, may1, jun1)
+				require.NoError(t, err)
+				billReceipt("txn_may1", 20_000_000, may1.Add(2*time.Hour), jun1)
+				billReceipt("txn_apr1", 10_000_000, apr1.Add(2*time.Hour), may1)
+			} else {
+				accept(apr1, 1000)
+				accept(may1, 2000)
+				billReceipt("txn_apr1", 10_000_000, apr1.Add(2*time.Hour), may1)
+				billReceipt("txn_may1", 20_000_000, may1.Add(2*time.Hour), jun1)
+			}
+
+			var out outcome
+			var subDue time.Time
+			require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
+				`SELECT terms_source, terms_amount, terms_due_at FROM `+env.schema+`.subscriptions WHERE id = $1`,
+				subID).Scan(&out.subTermsSource, &out.subTermsAmount, &subDue))
+			out.subTermsDue = subDue.UTC().Format(time.RFC3339)
+
+			require.NoError(t, env.database.RunInMerchantConn(env.mctx, func(ctx context.Context) error {
+				vers, err := env.database.Gen(ctx).ListSubscriptionTerms(ctx, gen.ListSubscriptionTermsParams{
+					MerchantID: env.mid.UUID(), SubscriptionIds: []uuid.UUID{subID},
+				})
+				if err != nil {
+					return err
+				}
+				for _, v := range vers {
+					toStr := ""
+					if v.ToDueAt != nil {
+						toStr = v.ToDueAt.UTC().Format(time.RFC3339)
+					}
+					out.versions = append(out.versions, termsRow{
+						source:        v.Source,
+						amount:        v.Amount,
+						currency:      v.Currency,
+						cadenceHours:  v.CadenceHours,
+						cadenceMonths: v.CadenceMonths,
+						fromDue:       v.FromDueAt.UTC().Format(time.RFC3339),
+						toDue:         toStr,
+					})
+				}
+				return nil
+			}))
+
+			rows, err := env.database.DataPool().Query(t.Context(),
+				`SELECT source_kind, source_key, total, period_starts_at, period_ends_at, due_at
+				 FROM `+env.schema+`.invoices
+				 WHERE merchant_id = $1 AND subscription_id = $2
+				 ORDER BY period_starts_at ASC`,
+				env.mid.UUID(), subID)
+			require.NoError(t, err)
+			defer rows.Close()
+			for rows.Next() {
+				var r invRow
+				var st, en, d time.Time
+				require.NoError(t, rows.Scan(&r.sourceKind, &r.sourceKey, &r.total, &st, &en, &d))
+				// Strip the per-run random subscription UUID prefix from source_key to compare version hash + due.
+				if len(r.sourceKey) > 37 {
+					r.sourceKey = r.sourceKey[37:]
+				}
+				r.start = st.UTC().Format(time.RFC3339)
+				r.end = en.UTC().Format(time.RFC3339)
+				r.due = d.UTC().Format(time.RFC3339)
+				out.invoices = append(out.invoices, r)
+			}
+			require.NoError(t, rows.Err())
+			return out
+		}
+
+		orderA := runOrder(false)
+		orderB := runOrder(true)
+		require.Len(t, orderA.versions, 2, "must retain both T1 and T2 terms versions")
+		require.Len(t, orderA.invoices, 2, "must create both Apr 1 and May 1 cycle invoices")
+		require.Equal(t, orderA, orderB, "T1->T2 and T2->T1 must converge to identical terms, source keys, and invoices")
+	})
+
+	t.Run("single_version_newest_to_oldest_receipts_and_advanced_period", func(t *testing.T) {
+		jan1 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		feb1 := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
+		mar1 := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+		apr1 := time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)
+
+		type invSnap struct {
+			txn   string
+			start string
+			end   string
+		}
+
+		runOrder := func(newestFirst bool) []invSnap {
+			env := setupOrderTestEnv(t, "perm_cycle", now)
+			_, _, subID := env.seedSub(t, "nmi_cyc_1", "active", jan1.AddDate(0, -1, 0), jan1.AddDate(0, -1, 0), jan1)
+			require.NoError(t, env.database.MerchantTx(env.mctx, func(ctx context.Context, tx pgx.Tx) error {
+				return observed.AcceptTerms(ctx, env.database.NewWithPgxTx(tx), "nmi_subscription:nmi_cyc_1:2026-01-01", observed.Terms{
+					SubscriptionID: subID, PriceID: env.priceID, Amount: 10_000_000, Currency: "USD",
+					FromDue: jan1, Months: 1,
+				}, now)
+			}))
+
+			bill := func(txn string, at time.Time) {
+				require.NoError(t, env.database.MerchantTx(env.mctx, func(ctx context.Context, tx pgx.Tx) error {
+					txdb := env.database.NewWithPgxTx(tx)
+					sub, err := subscriptions.NewSubscriptionRepo(txdb).GetByIDForUpdate(ctx, subID)
+					if err != nil {
+						return err
+					}
+					b, err := observed.ScheduleBill(ctx, txdb, sub, observed.ScheduleReceipt{
+						TransactionID: txn, Amount: 10_000_000, Currency: "USD",
+						OccurredAt: at, Approved: true,
+					})
+					if err != nil {
+						return err
+					}
+					b.Settled, b.SettlementSource = true, "cash"
+					b.Payment = &gen.BillingPayment{
+						CustomerID: sub.CustomerID, SubscriptionID: &sub.ID, PspID: &sub.PspID,
+						Rail: new(string(models.RailNMI)), TransactionID: txn, Amount: 10_000_000,
+						Currency: "USD", OccurredAt: at, CreatedAt: now,
+					}
+					_, err = observed.Record(ctx, txdb, b, now)
+					return err
+				}))
+			}
+
+			if newestFirst {
+				// CurrentPeriodEndsAt already moved past both receipts to Apr 1.
+				_, err := env.database.DataPool().Exec(t.Context(),
+					`UPDATE `+env.schema+`.subscriptions SET current_period_starts_at = $2, current_period_ends_at = $3 WHERE id = $1`,
+					subID, mar1, apr1)
+				require.NoError(t, err)
+				bill("txn_r2", feb1.Add(time.Hour))
+				bill("txn_r1", jan1.Add(time.Hour))
+			} else {
+				bill("txn_r1", jan1.Add(time.Hour))
+				bill("txn_r2", feb1.Add(time.Hour))
+			}
+
+			rows, err := env.database.DataPool().Query(t.Context(),
+				`SELECT p.transaction_id, i.period_starts_at, i.period_ends_at
+				 FROM `+env.schema+`.invoices i
+				 JOIN `+env.schema+`.payments p ON p.merchant_id = i.merchant_id AND p.invoice_id = i.id
+				 WHERE i.merchant_id = $1 AND i.subscription_id = $2
+				 ORDER BY i.period_starts_at ASC`,
+				env.mid.UUID(), subID)
+			require.NoError(t, err)
+			defer rows.Close()
+			var out []invSnap
+			for rows.Next() {
+				var s invSnap
+				var st, en time.Time
+				require.NoError(t, rows.Scan(&s.txn, &st, &en))
+				s.start, s.end = st.UTC().Format(time.RFC3339), en.UTC().Format(time.RFC3339)
+				out = append(out, s)
+			}
+			require.NoError(t, rows.Err())
+			return out
+		}
+
+		orderA := runOrder(false)
+		orderB := runOrder(true)
+		require.Equal(t, []invSnap{
+			{txn: "txn_r1", start: jan1.Format(time.RFC3339), end: feb1.Format(time.RFC3339)},
+			{txn: "txn_r2", start: feb1.Format(time.RFC3339), end: mar1.Format(time.RFC3339)},
+		}, orderA)
+		require.Equal(t, orderA, orderB, "R1->R2 and R2->R1 must land on identical cycle boundaries")
+	})
+
+	t.Run("unpriced_renewal_order_independent", func(t *testing.T) {
+		r1At := time.Date(2026, 4, 1, 10, 0, 0, 0, time.UTC)
+		r1Next := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+		r2At := time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC)
+		r2Next := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+
+		type unpricedSnap struct {
+			key   string
+			start string
+			end   string
+		}
+
+		runOrder := func(newestFirst bool) []unpricedSnap {
+			env := setupOrderTestEnv(t, "perm_unpriced", now)
+			_, _, subID := env.seedSub(t, "nmi_unp_1", "active", r1At.AddDate(0, -1, 0), r1At.AddDate(0, -1, 0), r1At.Truncate(24*time.Hour))
+			_, err := env.database.DataPool().Exec(t.Context(),
+				`UPDATE `+env.schema+`.subscriptions SET price_id = NULL WHERE id = $1`, subID)
+			require.NoError(t, err)
+
+			bill := func(txn string, at, next time.Time) {
+				require.NoError(t, env.database.MerchantTx(env.mctx, func(ctx context.Context, tx pgx.Tx) error {
+					txdb := env.database.NewWithPgxTx(tx)
+					sub, err := subscriptions.NewSubscriptionRepo(txdb).GetByIDForUpdate(ctx, subID)
+					if err != nil {
+						return err
+					}
+					b, err := observed.ScheduleBill(ctx, txdb, sub, observed.ScheduleReceipt{
+						TransactionID: txn, Amount: 10_000_000, Currency: "USD",
+						OccurredAt: at, NextBillingAt: next, Approved: true,
+					})
+					if err != nil {
+						return err
+					}
+					b.Settled, b.SettlementSource = true, "cash"
+					b.Payment = &gen.BillingPayment{
+						CustomerID: sub.CustomerID, SubscriptionID: &sub.ID, PspID: &sub.PspID,
+						Rail: new(string(models.RailNMI)), TransactionID: txn, Amount: 10_000_000,
+						Currency: "USD", OccurredAt: at, CreatedAt: now,
+					}
+					if _, err := observed.Record(ctx, txdb, b, now); err != nil {
+						return err
+					}
+					_, err = tx.Exec(ctx, `UPDATE `+env.schema+`.subscriptions SET current_period_ends_at = GREATEST(COALESCE(current_period_ends_at, $2), $2) WHERE id = $1`, subID, next)
+					return err
+				}))
+			}
+
+			if newestFirst {
+				bill("unp_2", r2At, r2Next)
+				bill("unp_1", r1At, r1Next)
+			} else {
+				bill("unp_1", r1At, r1Next)
+				bill("unp_2", r2At, r2Next)
+			}
+
+			rows, err := env.database.DataPool().Query(t.Context(),
+				`SELECT source_key, period_starts_at, period_ends_at
+				 FROM `+env.schema+`.invoices
+				 WHERE merchant_id = $1 AND subscription_id = $2
+				 ORDER BY source_key ASC`,
+				env.mid.UUID(), subID)
+			require.NoError(t, err)
+			defer rows.Close()
+			var out []unpricedSnap
+			for rows.Next() {
+				var s unpricedSnap
+				var st, en time.Time
+				require.NoError(t, rows.Scan(&s.key, &st, &en))
+				s.start, s.end = st.UTC().Format(time.RFC3339), en.UTC().Format(time.RFC3339)
+				out = append(out, s)
+			}
+			require.NoError(t, rows.Err())
+			return out
+		}
+
+		orderA := runOrder(false)
+		orderB := runOrder(true)
+		require.Equal(t, orderA, orderB, "unpricedRenewal must produce identical period bounds in either arrival order")
+	})
+}
+
+// TestHotWindowHistoryCursorGuards verifies that settleHotWindowSubscriptions:
+//  1. Never emits irreversible TransitionCancel (CertaintyResumeCutoff) when
+//     approved == nil unless HistoryCursor has actually scanned past
+//     now - ResumeCutoff (6 months), keeping a live subscriber whose last
+//     payment was 65 days ago in past_due (TransitionResume) instead.
+//  2. Never assumes a quarterly/annual subscription is paid (TransitionFirstPeriod)
+//     while approved == nil && declined == nil unless HistoryCursor covers cycleStart.
+func TestHotWindowHistoryCursorGuards(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	env := setupOrderTestEnv(t, "hotwin_guards", now)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	v := &Verifier{
+		DB:    env.database,
+		Clock: clockwork.NewFakeClockAt(now),
+		Log:   logger,
+	}
+	v.init()
+
+	// Seed a quarterly price (3 months) alongside the monthly price.
+	quarterlyPriceID := uuid.New()
+	_, err := env.database.DataPool().Exec(t.Context(),
+		`INSERT INTO `+env.schema+`.prices (merchant_id, id, key, revision, edits, public_id, product_id, kind, archived, provider_owned, provider_psp_id, provider_snapshot, amount, currency, billing_interval_months, provider_access_default, created_at, updated_at)
+		 VALUES ($1, $2, 'quarterly', 1, 0, 'pro_quarterly_v1', $3, 'fixed', false, true, $5::uuid, jsonb_build_object('psp_id', ($5::uuid)::text), 30000000, 'USD', 3, true, $4, $4)`,
+		env.mid.UUID(), quarterlyPriceID, env.prodID, now, env.pspID)
+	require.NoError(t, err)
+
+	seedDeferred := func(railSubID string, priceID uuid.UUID, started time.Time) uuid.UUID {
+		custID := uuid.New()
+		subID := uuid.New()
+		require.NoError(t, env.database.MerchantTx(env.mctx, func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `INSERT INTO `+env.schema+`.customers (merchant_id, id) VALUES ($1, $2)`, env.mid.UUID(), custID); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx,
+				`INSERT INTO `+env.schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription, rail_subscription_id, status, started_at, provider_read_at, provider_access_default_snapshot)
+				 VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', true, $7, 'active', $8, $9, true)`,
+				env.mid.UUID(), subID, custID, env.prodID, priceID, env.pspID, railSubID, started, now)
+			return err
+		}))
+		return subID
+	}
+
+	// Sub A: started 1 year ago, last approved payment was 65 days ago (unseen by
+	// 35d/60d hot window), recent decline 2 days ago. Must NOT permanently cancel!
+	sub65d := seedDeferred("nmi_65d_live", env.priceID, now.AddDate(-1, 0, 0))
+	// Sub B: quarterly cycleStart = now - 75d, nextDue = now + 15d, no charges yet.
+	subQuarterly := seedDeferred("nmi_qtr_live", quarterlyPriceID, now.AddDate(-1, 0, 0))
+	// Sub C: started 1 year ago, truly zero payments for >6 months, decline 2 days ago;
+	// settled only after HistoryCursor passes now - 6 months.
+	subOldUnpaid := seedDeferred("nmi_old_unpaid", env.priceID, now.AddDate(-1, 0, 0))
+
+	require.NoError(t, env.database.MerchantTx(env.mctx, func(ctx context.Context, tx pgx.Tx) error {
+		txdb := env.database.NewWithPgxTx(tx)
+		if err := observed.AcceptTerms(ctx, txdb, "nmi_subscription:nmi_65d_live", observed.Terms{
+			SubscriptionID: sub65d, PriceID: env.priceID, Amount: 10_000_000, Currency: "USD",
+			FromDue: now.Add(-2 * 24 * time.Hour), Hours: 720,
+		}, now); err != nil {
+			return err
+		}
+		if err := observed.AcceptTerms(ctx, txdb, "nmi_subscription:nmi_qtr_live", observed.Terms{
+			SubscriptionID: subQuarterly, PriceID: quarterlyPriceID, Amount: 30_000_000, Currency: "USD",
+			FromDue: now.Add(15 * 24 * time.Hour), Months: 3,
+		}, now); err != nil {
+			return err
+		}
+		return observed.AcceptTerms(ctx, txdb, "nmi_subscription:nmi_old_unpaid", observed.Terms{
+			SubscriptionID: subOldUnpaid, PriceID: env.priceID, Amount: 10_000_000, Currency: "USD",
+			FromDue: now.Add(-2 * 24 * time.Hour), Hours: 720,
+		}, now)
+	}))
+
+	// Record hot-window decline for sub65d (approved payment 65d ago not yet scanned).
+	require.NoError(t, env.database.RunInMerchantConn(env.mctx, func(ctx context.Context) error {
+		sub, err := subscriptions.NewSubscriptionRepo(env.database).GetByID(ctx, sub65d)
+		if err != nil {
+			return err
+		}
+		return RecordScheduleAttempts(payments.ObservedVia(ctx, "pull"), env.database.Gen(ctx), sub, []RemoteTransaction{{
+			TransactionID: "decl_65d_1", SubscriptionID: "nmi_65d_live",
+			Type: TransactionTypeSale, Success: false, AmountCents: 1000, Currency: "USD",
+			OccurredAt: now.Add(-2 * 24 * time.Hour), DeclineCode: "200", DeclineReason: "Declined",
+		}})
+	}))
+
+	// Park subOldUnpaid temporarily so Step 1 only settles sub65d and subQuarterly at cursor = now - 60d.
+	_, err = env.database.DataPool().Exec(t.Context(),
+		`INSERT INTO `+env.schema+`.psp_reads (merchant_id, subscription_id, psp_id, reasons, due_at, attempts, last_read_at)
+		 VALUES ($1, $2, $3, ARRAY['unverified'], $4, 1, $5)`,
+		env.mid.UUID(), subOldUnpaid, env.pspID, now.Add(time.Hour), now)
+	require.NoError(t, err)
+
+	// Step 1: HistoryCursor only at now - 60d (covers neither 6-month ResumeCutoff nor 75d quarterly cycleStart).
+	require.NoError(t, env.database.RunInMerchantConn(env.mctx, func(ctx context.Context) error {
+		if err := env.database.Gen(ctx).UpsertPSPHistoryMark(ctx, gen.UpsertPSPHistoryMarkParams{
+			MerchantID: env.mid.UUID(), PspID: env.pspID, EventDomain: HistoryCursor, WatermarkAt: now.Add(-60 * 24 * time.Hour),
+		}); err != nil {
+			return err
+		}
+		_, _, err := v.settleHotWindowSubscriptions(ctx, env.mid, env.pspID, now)
+		return err
+	}))
+
+	var status65d string
+	var cancelType65d *string
+	require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
+		`SELECT status, cancel_type FROM `+env.schema+`.subscriptions WHERE id = $1`, sub65d).Scan(&status65d, &cancelType65d))
+	require.Equal(t, "past_due", status65d, "65-day-old unpaid hot-window subscriber must enter dunning, never permanently cancel")
+	require.Nil(t, cancelType65d)
+
+	var statusQtr string
+	var endQtr *time.Time
+	require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
+		`SELECT status, current_period_ends_at FROM `+env.schema+`.subscriptions WHERE id = $1`, subQuarterly).Scan(&statusQtr, &endQtr))
+	require.Equal(t, "active", statusQtr)
+	require.Nil(t, endQtr, "quarterly sub whose cycleStart precedes HistoryCursor must not be assumed paid")
+
+	// Step 2: Advance HistoryCursor past both quarterly cycleStart (~75d) and ResumeCutoff (6 months -> 7 months),
+	// unpark subQuarterly and subOldUnpaid, and record decline for subOldUnpaid.
+	require.NoError(t, env.database.RunInMerchantConn(env.mctx, func(ctx context.Context) error {
+		sub, err := subscriptions.NewSubscriptionRepo(env.database).GetByID(ctx, subOldUnpaid)
+		if err != nil {
+			return err
+		}
+		return RecordScheduleAttempts(payments.ObservedVia(ctx, "pull"), env.database.Gen(ctx), sub, []RemoteTransaction{{
+			TransactionID: "decl_old_1", SubscriptionID: "nmi_old_unpaid",
+			Type: TransactionTypeSale, Success: false, AmountCents: 1000, Currency: "USD",
+			OccurredAt: now.Add(-2 * 24 * time.Hour), DeclineCode: "200", DeclineReason: "Declined",
+		}})
+	}))
+	_, err = env.database.DataPool().Exec(t.Context(),
+		`DELETE FROM `+env.schema+`.psp_reads WHERE merchant_id = $1 AND subscription_id = ANY($2::uuid[])`,
+		env.mid.UUID(), []uuid.UUID{subQuarterly, subOldUnpaid})
+	require.NoError(t, err)
+
+	require.NoError(t, env.database.RunInMerchantConn(env.mctx, func(ctx context.Context) error {
+		if err := env.database.Gen(ctx).UpsertPSPHistoryMark(ctx, gen.UpsertPSPHistoryMarkParams{
+			MerchantID: env.mid.UUID(), PspID: env.pspID, EventDomain: HistoryCursor, WatermarkAt: now.AddDate(0, -7, 0),
+		}); err != nil {
+			return err
+		}
+		_, _, err := v.settleHotWindowSubscriptions(ctx, env.mid, env.pspID, now)
+		return err
+	}))
+
+	require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
+		`SELECT status, current_period_ends_at FROM `+env.schema+`.subscriptions WHERE id = $1`, subQuarterly).Scan(&statusQtr, &endQtr))
+	require.Equal(t, "active", statusQtr)
+	require.NotNil(t, endQtr, "quarterly sub settles once HistoryCursor covers its cycleStart")
+	require.True(t, endQtr.Equal(now.Add(15*24*time.Hour)))
+
+	var statusOld string
+	var subStatusOld *string
+	require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
+		`SELECT status, sub_status FROM `+env.schema+`.subscriptions WHERE id = $1`, subOldUnpaid).Scan(&statusOld, &subStatusOld))
+	require.Equal(t, "ended", statusOld, "unpaid subscriber with HistoryCursor past 6-month ResumeCutoff cancels cleanly")
+	require.NotNil(t, subStatusOld)
+	require.Equal(t, string(models.SubStatusUnpaidCutoff), *subStatusOld)
+}

@@ -1,19 +1,11 @@
-import { useAdminUI } from "#orba/ui-context"
 import { useAdminServices } from "#orba/context"
-// Dashboard › Reports: three URL-synced tabs (?tab=revenue | subscribers |
-// explore) for the accountant revenue close, monthly renewals & daily
-// subscribers, and the ad-hoc business measure explorer.
+// Dashboard › Reports: two URL-synced tabs (?tab=revenue | subscribers) for
+// the accountant revenue close and monthly renewals & daily subscribers.
 import { HugeiconsIcon } from "@hugeicons/react"
-import { Download01Icon, PlusSignIcon } from "@hugeicons/core-free-icons"
+import { Download01Icon } from "@hugeicons/core-free-icons"
 import * as React from "react"
 import { Navigate, useSearchParams } from "#orba/router"
-import {
-  keepPreviousData,
-  useMutation,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query"
-import { toast } from "sonner"
+import { keepPreviousData, useQuery } from "@tanstack/react-query"
 
 import { Button } from "#orba/components/ui/button"
 import {
@@ -41,7 +33,7 @@ import {
   TabsTrigger,
 } from "#orba/components/ui/tabs"
 import { ApiError } from "#orba/lib/api/client"
-import { useAccess, useDashboardLayout } from "#orba/lib/capabilities"
+import { useAccess } from "#orba/lib/capabilities"
 import { downloadCsv } from "#orba/lib/csv"
 import { currencyScale, formatSummaryAmount } from "#orba/lib/format"
 
@@ -52,46 +44,21 @@ import {
   SelectTrigger,
   SelectValue,
 } from "#orba/components/ui/select"
-import {
-  CHART_VIZ,
-  type MetricsPageProduct,
-  type MetricsResult,
-  type Widget,
-  type WidgetViz,
-} from "#orba/lib/api/metrics"
+import type { MetricsPageProduct, MetricsResult } from "#orba/lib/api/metrics"
 
 import { DataCompletenessBanner } from "./data-completeness-banner"
-import {
-  partialBoundNote,
-  partialExcludedPSPs,
-  pspNarrowable,
-} from "./lib"
-import { ProductPicker } from "./product-picker"
-import { awaitsProducts, productsInView } from "./products"
+import { partialBoundNote, partialExcludedPSPs } from "./lib"
 import { PSPPicker, type PSPChoice } from "./psp-picker"
-import {
-  draftOf,
-  isCohortMeasure,
-  QueryBuilder,
-  queryOf,
-  type Draft,
-} from "./query-builder"
 import {
   metricsRange,
   rangeDays,
   resolvedDates,
-  widgetQuery,
   type CalendarRange,
   type DashboardRange,
 } from "./range"
 import { RangePicker } from "./range-picker"
-import { measureLabel, useRegistry } from "./registry"
 import { useUnits } from "./units"
-import {
-  useDashboardProducts,
-  useDashboardPSP,
-  useDashboardRange,
-} from "./use-range"
+import { useDashboardPSP, useDashboardRange } from "./use-range"
 import {
   MAX_DAYS,
   cancellationsQuery,
@@ -106,20 +73,12 @@ import {
   monthlyRows,
   recentMonths,
   renewalsQuery,
-  resultCsv,
   revenueCsv,
   revenueDecimal,
   revenueProductName,
   revenueRows,
   revenueTotals,
 } from "./reports-model"
-import {
-  VIZ_LABELS,
-  widgetCompatibilityError,
-  WidgetEditor,
-  type WidgetDraft,
-} from "./widget-editor"
-import { WidgetVizView } from "./widget-viz"
 
 const utcDay = (date: string) =>
   new Date(`${date}T00:00:00Z`).toLocaleDateString(undefined, {
@@ -151,10 +110,10 @@ const suffix = (result: MetricsResult) => {
   return dates ? `-${dates.from}-to-${dates.to}` : ""
 }
 
-type ReportsTab = "revenue" | "subscribers" | "explore"
+type ReportsTab = "revenue" | "subscribers"
 
 function reportsTab(value: string | null): ReportsTab {
-  if (value === "subscribers" || value === "explore") return value
+  if (value === "subscribers") return value
   return "revenue"
 }
 
@@ -220,9 +179,6 @@ function Reports({ range }: { range: DashboardRange }) {
             <TabsTrigger value="subscribers" className={LINE_TAB}>
               Subscribers & renewals
             </TabsTrigger>
-            <TabsTrigger value="explore" className={LINE_TAB}>
-              Explore
-            </TabsTrigger>
           </TabsList>
         </div>
         <TabsContent value="revenue">
@@ -251,15 +207,6 @@ function Reports({ range }: { range: DashboardRange }) {
             </>
           ) : null}
         </TabsContent>
-        <TabsContent value="explore">
-          {tab === "explore" ? (
-            <Explorer
-              range={range}
-              offeredProducts={page.data?.products}
-              psp={activePsp}
-            />
-          ) : null}
-        </TabsContent>
       </Tabs>
     </div>
   )
@@ -275,7 +222,6 @@ function ReportCard({
   title,
   badge,
   description,
-  extraAction,
   onDownload,
   canDownload,
   children,
@@ -283,7 +229,6 @@ function ReportCard({
   title: string
   badge?: React.ReactNode
   description: string
-  extraAction?: React.ReactNode
   onDownload: () => void
   canDownload: boolean
   children: React.ReactNode
@@ -297,18 +242,15 @@ function ReportCard({
         </CardTitle>
         <CardDescription>{description}</CardDescription>
         <CardAction>
-          <div className="flex flex-wrap items-center gap-2">
-            {extraAction}
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={onDownload}
-              disabled={!canDownload}
-            >
-              <HugeiconsIcon icon={Download01Icon} className="size-4" />
-              Download CSV
-            </Button>
-          </div>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={onDownload}
+            disabled={!canDownload}
+          >
+            <HugeiconsIcon icon={Download01Icon} className="size-4" />
+            Download CSV
+          </Button>
         </CardAction>
       </CardHeader>
       <CardContent className="overflow-x-auto">{children}</CardContent>
@@ -354,269 +296,6 @@ function ReportState({
       </p>
     )
   return null
-}
-
-const EXPLORE_VIZ = CHART_VIZ.filter((v) => v !== "kpi" && v !== "stat")
-
-// Explorer charts business measures from the registry over the page's range
-// and products, split by their dimensions, with their table as CSV.
-function Explorer({
-  range,
-  offeredProducts,
-  psp,
-}: {
-  range: DashboardRange
-  offeredProducts?: MetricsPageProduct[]
-  psp?: string
-}) {
-  const { id: adminId } = useAdminUI()
-  const { adminQueries, adminMutations, toastApiError } = useAdminServices()
-  const queryClient = useQueryClient()
-  const editable = useDashboardLayout()
-  const registry = useRegistry()
-  const [picked] = useDashboardProducts()
-  const view = React.useMemo(
-    () => ({ range, products: picked, offered: offeredProducts, psp }),
-    [range, picked, offeredProducts, psp]
-  )
-  const products = React.useMemo(() => productsInView(undefined, view), [view])
-  const [draft, setDraft] = React.useState<Draft>(() =>
-    draftOf({
-      measures: ["cash"],
-      by: ["time"],
-      grain: "auto",
-      range: { last: "30d" },
-    })
-  )
-  const [viz, setViz] = React.useState<WidgetViz>("bar")
-  const [savingWidget, setSavingWidget] = React.useState<Widget | null>(null)
-  const dashboard = useQuery({
-    ...adminQueries.dashboard(),
-    enabled: editable && savingWidget !== null,
-  })
-  const { mutate: saveDashboard } = useMutation(
-    adminMutations.saveDashboard(queryClient)
-  )
-
-  const handleDraftChange = (next: Draft) => {
-    const nextIsCohort = next.measures.some(
-      (m) => m === "cohort_retention" || m === "cohort_ltv"
-    )
-    if (nextIsCohort && viz !== "cohort" && viz !== "table") {
-      setViz("cohort")
-    } else if (!nextIsCohort && viz === "cohort") {
-      setViz("bar")
-      setDraft({ ...next, time: true })
-      return
-    }
-    setDraft(next)
-  }
-
-  const baseQuery = queryOf(draft, { measures: [], range: { last: "30d" } })
-  const narrowable = pspNarrowable(baseQuery, registry.dims)
-  const pspIgnored = Boolean(psp) && registry.loaded && !narrowable
-  const scopedQuery = widgetQuery(
-    {
-      id: "explore",
-      title: "",
-      viz,
-      query: baseQuery,
-      grid: { x: 0, y: 0, w: 1, h: 1 },
-      fixed_range: false,
-    },
-    view,
-    registry
-  )
-  const query =
-    psp && narrowable && pspNarrowable(scopedQuery, registry.dims)
-      ? { ...scopedQuery, filters: { ...scopedQuery.filters, psp: [psp] } }
-      : scopedQuery
-
-  const drawn: WidgetViz =
-    draft.time || viz === "table"
-      ? viz
-      : viz === "donut" ||
-          viz === "funnel" ||
-          viz === "cohort" ||
-          viz === "matrix"
-        ? viz
-        : "table"
-  const compatError = widgetCompatibilityError(
-    draft.measures.some(isCohortMeasure) && viz !== "table" ? viz : drawn,
-    draft
-  )
-  const result = useQuery({
-    ...adminQueries.widgetMetrics(query),
-    enabled:
-      registry.loaded &&
-      !awaitsProducts(query.measures, view, registry) &&
-      compatError === null,
-  })
-
-  const openSaveDialog = () => {
-    const first = draft.measures[0] ?? "cash"
-    const w = drawn === "cohort" ? 12 : 6
-    const h = drawn === "cohort" ? 6 : 4
-    setSavingWidget({
-      id: `widget-${Date.now().toString(36)}`,
-      title: measureLabel(first),
-      viz: drawn,
-      query: baseQuery,
-      grid: { x: 0, y: 0, w, h },
-      fixed_range: false,
-    })
-  }
-
-  const handleSaveToDashboard = (saved: WidgetDraft) => {
-    const existing = dashboard.data?.widgets ?? []
-    const bottom = existing.reduce((y, w) => Math.max(y, w.grid.y + w.grid.h), 0)
-    const width = saved.viz === "cohort" ? 12 : 6
-    const height = saved.viz === "cohort" ? 6 : 4
-    const nextWidget: Widget = {
-      id: savingWidget?.id ?? `widget-${Date.now().toString(36)}`,
-      ...saved,
-      grid: { x: 0, y: bottom, w: width, h: height },
-    }
-    saveDashboard([...existing, nextWidget], {
-      onSuccess: () => toast.success(`Added "${saved.title}" to Dashboard`),
-      onError: (err) => toastApiError(err, "Save to dashboard"),
-    })
-  }
-
-  return (
-    <ReportCard
-      title="Explore"
-      badge={
-        pspIgnored ? (
-          <span
-            data-psp-unfiltered="true"
-            title="This measure covers all PSPs and cannot be filtered by provider."
-            className="rounded border px-1.5 py-0.5 text-[0.6875rem] font-normal text-muted-foreground"
-          >
-            All PSPs
-          </span>
-        ) : null
-      }
-      description="Chart any measure, split by its dimensions, over the range picked."
-      extraAction={
-        editable ? (
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={openSaveDialog}
-            disabled={compatError !== null}
-            data-save-to-dashboard
-          >
-            <HugeiconsIcon icon={PlusSignIcon} className="size-4" />
-            Save to dashboard
-          </Button>
-        ) : null
-      }
-      canDownload={!!result.data?.rows.length}
-      onDownload={() => {
-        if (!result.data) return
-        const csv = resultCsv(result.data)
-        downloadCsv(
-          `${draft.measures.join("-")}${suffix(result.data)}.csv`,
-          csv.header,
-          csv.rows
-        )
-      }}
-    >
-      <div className="flex flex-col gap-4">
-        <div className="grid gap-4 lg:grid-cols-[1fr_12rem]">
-          <QueryBuilder
-            draft={draft}
-            onChange={handleDraftChange}
-            registry={registry}
-            range={metricsRange(range)}
-            products={offeredProducts}
-          />
-          <div className="flex flex-col gap-1.5">
-            <ProductPicker products={offeredProducts} />
-            <label htmlFor={adminId("explore-viz")} className="text-sm">
-              Chart type
-            </label>
-            <Select
-              items={EXPLORE_VIZ.map((v) => ({
-                value: v,
-                label: VIZ_LABELS[v],
-              }))}
-              value={viz}
-              onValueChange={(v) => {
-                if (!v) return
-                const nextViz = v as WidgetViz
-                setViz(nextViz)
-                if (
-                  nextViz === "cohort" ||
-                  nextViz === "matrix" ||
-                  nextViz === "funnel" ||
-                  nextViz === "donut"
-                ) {
-                  setDraft((d) => ({ ...d, time: false }))
-                } else if (
-                  (nextViz === "line" ||
-                    nextViz === "area" ||
-                    nextViz === "bar") &&
-                  !draft.measures.some(isCohortMeasure)
-                ) {
-                  setDraft((d) => ({ ...d, time: true }))
-                }
-              }}
-            >
-              <SelectTrigger id={adminId("explore-viz")} className="w-full">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent className="w-auto min-w-(--anchor-width)">
-                {EXPLORE_VIZ.map((v) => (
-                  <SelectItem key={v} value={v}>
-                    {VIZ_LABELS[v]}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-        </div>
-        <div className={drawn === "cohort" ? "min-h-72" : "h-72"}>
-          {compatError ? (
-            <p
-              role="alert"
-              className="flex h-full items-center justify-center text-center text-sm text-destructive"
-            >
-              {compatError}
-            </p>
-          ) : result.data ? (
-            <WidgetVizView
-              viz={drawn}
-              result={result.data}
-              query={query}
-              products={products}
-              registry={registry}
-            />
-          ) : (
-            <ReportState
-              loading={result.isPending}
-              error={result.error}
-              retry={() => void result.refetch()}
-              empty={false}
-            />
-          )}
-        </div>
-      </div>
-      {savingWidget ? (
-        <WidgetEditor
-          onOpenChange={(open) => {
-            if (!open) setSavingWidget(null)
-          }}
-          initial={savingWidget}
-          added
-          view={view}
-          registry={registry}
-          onSave={handleSaveToDashboard}
-        />
-      ) : null}
-    </ReportCard>
-  )
 }
 
 function DailyReport({

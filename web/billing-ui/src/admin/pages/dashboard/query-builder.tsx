@@ -1,7 +1,7 @@
 import { useAdminUI } from "#orba/ui-context"
 // Build a metrics query from the registry: curated business measures, over
 // time at a grain, split by the dimensions its measures share, filtered by
-// one of them. Both the widget editor and the Reports page's explorer use it.
+// one of them. The dashboard's widget editor uses it.
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
 import { useAdminServices } from "#orba/context"

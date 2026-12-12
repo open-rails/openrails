@@ -112,10 +112,22 @@ const (
 	unresolvedReceiptLimit = 10_000
 )
 
-// providerScheduleSource is the source reference of a schedule accepted from
-// the provider's recurring record.
-func providerScheduleSource(rail models.Rail, railSubscriptionID string) string {
-	return string(rail) + "_subscription:" + railSubscriptionID
+// providerScheduleSource is the deterministic, content-addressed source
+// reference of recurring terms accepted from a provider's schedule record so
+// invoice source_key values never depend on acceptance arrival order.
+func providerScheduleSource(rail models.Rail, railSubscriptionID string, fromDue time.Time, terms recurringTerms) string {
+	cadence := fmt.Sprintf("%dh", terms.hours)
+	if terms.months > 0 {
+		cadence = fmt.Sprintf("%dm", terms.months)
+	}
+	return fmt.Sprintf("%s_subscription:%s:%s:%d:%s:%s",
+		rail,
+		railSubscriptionID,
+		fromDue.UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano),
+		terms.amount,
+		moneyutil.NormalizeCurrency(terms.currency),
+		cadence,
+	)
 }
 
 type acceptedSchedule struct {
@@ -261,20 +273,11 @@ func (w *PGLocalWriter) acceptProviderSchedule(ctx context.Context, sub *models.
 		if err != nil {
 			return err
 		}
-		// The first terms take the record's own name; later ones their
-		// acceptance order.
-		accepted = providerScheduleSource(locked.Rail, locked.RailSubscriptionID)
-		if latest := locked.ProviderTerms; latest != nil {
-			if terms.of(latest, locked.PriceID) {
-				accepted = latest.Source
-				return nil
-			}
-			versions, err := d.Gen(ctx).ListSubscriptionTerms(ctx, gen.ListSubscriptionTermsParams{MerchantID: locked.MerchantID, SubscriptionIds: []uuid.UUID{locked.ID}})
-			if err != nil {
-				return err
-			}
-			accepted = fmt.Sprintf("%s#%d", accepted, len(versions)+1)
+		if latest := locked.ProviderTerms; latest != nil && terms.of(latest, locked.PriceID) {
+			accepted = latest.Source
+			return nil
 		}
+		accepted = providerScheduleSource(locked.Rail, locked.RailSubscriptionID, *entry.NextBillingAt, terms)
 		return observed.AcceptTerms(ctx, d, accepted, observed.Terms{SubscriptionID: locked.ID, PriceID: price.ID, Amount: terms.amount, Currency: terms.currency,
 			FromDue: *entry.NextBillingAt, Hours: terms.hours, Months: terms.months}, now)
 	})

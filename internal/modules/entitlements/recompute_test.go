@@ -336,6 +336,7 @@ func TestComputeCustomerAccess_DecoupledDurationAndCanceled(t *testing.T) {
 
 	t.Run("chargeback ended bounds live subscription window at canceled_at", func(t *testing.T) {
 		cbAt := now.Add(-time.Hour)
+		payID := uuid.New()
 		sub := SubscriptionFact{
 			ID:                            subID,
 			ProductID:                     prodID,
@@ -353,14 +354,22 @@ func TestComputeCustomerAccess_DecoupledDurationAndCanceled(t *testing.T) {
 			ProductID:     prodID,
 			SourceType:    models.AccessSourceSubscription,
 			SourceID:      subID.String(),
+			PaymentID:     &payID,
 			StartsAt:      periodStart,
 			EndsAt:        ptrTime(periodEnd),
 			GrantedEndsAt: ptrTime(periodEnd),
 		}
 		got := ComputeCustomerAccess(RecomputeInput{
 			Subscriptions: []SubscriptionFact{sub},
-			Existing:      []ExistingAccessRow{liveSub},
-			Now:           now,
+			PaidPeriods: []PaidPeriodFact{{
+				SubscriptionID: subID,
+				ProductID:      prodID,
+				PaymentID:      &payID,
+				StartsAt:       ptrTime(periodStart),
+				EndsAt:         ptrTime(periodEnd),
+			}},
+			Existing: []ExistingAccessRow{liveSub},
+			Now:      now,
 		})
 		subs := findWindows(got, models.AccessSourceSubscription)
 		require.Len(t, subs, 1)
@@ -685,11 +694,13 @@ func TestComputeCustomerAccess_BookHistoryAndImports(t *testing.T) {
 			CurrentPeriodEndsAt:           ptrTime(curEnd),
 			ProviderAccessDefaultSnapshot: true,
 		}
+		priorPayID := uuid.New()
 		priorRow := ExistingAccessRow{
 			ID:            uuid.New(),
 			ProductID:     prodID,
 			SourceType:    models.AccessSourceSubscription,
 			SourceID:      subID.String(),
+			PaymentID:     &priorPayID,
 			StartsAt:      priorStart,
 			EndsAt:        ptrTime(priorEnd),
 			GrantedEndsAt: ptrTime(priorEnd),
@@ -705,8 +716,15 @@ func TestComputeCustomerAccess_BookHistoryAndImports(t *testing.T) {
 
 		got := ComputeCustomerAccess(RecomputeInput{
 			Subscriptions: []SubscriptionFact{sub},
-			Existing:      []ExistingAccessRow{priorRow, futureGrace},
-			Now:           now,
+			PaidPeriods: []PaidPeriodFact{{
+				SubscriptionID: subID,
+				ProductID:      prodID,
+				PaymentID:      &priorPayID,
+				StartsAt:       ptrTime(priorStart),
+				EndsAt:         ptrTime(priorEnd),
+			}},
+			Existing: []ExistingAccessRow{priorRow, futureGrace},
+			Now:      now,
 		})
 		subs := findWindows(got, models.AccessSourceSubscription)
 		require.Len(t, subs, 2, "must materialize current period window alongside expired prior period")
@@ -1107,5 +1125,263 @@ func TestComputeCustomerAccess_EndedAtArrivalOrderConvergence(t *testing.T) {
 		diff := PlanAccessDiff([]ExistingAccessRow{preExisting}, orderB, now)
 		require.Len(t, diff.Updates, 1)
 		require.Equal(t, []uuid.UUID{existingID}, diff.EndedIDs)
+	})
+}
+
+func TestComputeCustomerAccess_OrderIndependence(t *testing.T) {
+	now := time.Date(2026, 3, 20, 12, 0, 0, 0, time.UTC)
+	prodID := uuid.New()
+
+	t.Run("stale intermediate read then corrected read drops or updates stale unbacked window", func(t *testing.T) {
+		subID := uuid.New()
+		staleStart := time.Date(2026, 2, 20, 0, 0, 0, 0, time.UTC)
+		staleEnd := time.Date(2026, 4, 15, 0, 0, 0, 0, time.UTC)
+		realStart := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+		realEnd := time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)
+
+		correctedSub := SubscriptionFact{
+			ID:                            subID,
+			ProductID:                     prodID,
+			Status:                        models.StatusActive,
+			CollectionPolicy:              models.CollectionPolicyNMISchedule,
+			CurrentPeriodStartsAt:         ptrTime(realStart),
+			CurrentPeriodEndsAt:           ptrTime(realEnd),
+			ProviderAccessDefaultSnapshot: true,
+			ProviderReadAt:                ptrTime(now),
+		}
+
+		// Case 1: different start & end -> stale unbacked row soft-deleted, real period inserted.
+		staleRowID := uuid.New()
+		staleRow := ExistingAccessRow{
+			ID:            staleRowID,
+			ProductID:     prodID,
+			SourceType:    models.AccessSourceSubscription,
+			SourceID:      subID.String(),
+			StartsAt:      staleStart,
+			EndsAt:        ptrTime(staleEnd),
+			GrantedEndsAt: ptrTime(staleEnd),
+		}
+		got := ComputeCustomerAccess(RecomputeInput{
+			Subscriptions: []SubscriptionFact{correctedSub},
+			Existing:      []ExistingAccessRow{staleRow},
+			Now:           now,
+		})
+		subs := findWindows(got, models.AccessSourceSubscription)
+		require.Len(t, subs, 1)
+		require.Nil(t, subs[0].ExistingID)
+		require.True(t, subs[0].StartsAt.Equal(realStart))
+		require.NotNil(t, subs[0].EndsAt)
+		require.True(t, subs[0].EndsAt.Equal(realEnd))
+
+		diff := PlanAccessDiff([]ExistingAccessRow{staleRow}, got, now)
+		require.Equal(t, []uuid.UUID{staleRowID}, diff.SoftDeletes)
+		require.Len(t, diff.Inserts, 2) // corrected subscription window + grace
+
+		// Case 2: same start, wrong end -> existing row updated in place (no product_access_once_key clash).
+		sameStartID := uuid.New()
+		sameStartStale := ExistingAccessRow{
+			ID:            sameStartID,
+			ProductID:     prodID,
+			SourceType:    models.AccessSourceSubscription,
+			SourceID:      subID.String(),
+			StartsAt:      realStart,
+			EndsAt:        ptrTime(staleEnd),
+			GrantedEndsAt: ptrTime(staleEnd),
+		}
+		got2 := ComputeCustomerAccess(RecomputeInput{
+			Subscriptions: []SubscriptionFact{correctedSub},
+			Existing:      []ExistingAccessRow{sameStartStale},
+			Now:           now,
+		})
+		subs2 := findWindows(got2, models.AccessSourceSubscription)
+		require.Len(t, subs2, 1)
+		require.NotNil(t, subs2[0].ExistingID)
+		require.Equal(t, sameStartID, *subs2[0].ExistingID)
+		require.True(t, subs2[0].StartsAt.Equal(realStart))
+		require.NotNil(t, subs2[0].EndsAt)
+		require.True(t, subs2[0].EndsAt.Equal(realEnd))
+		require.NotNil(t, subs2[0].GrantedEndsAt)
+		require.True(t, subs2[0].GrantedEndsAt.Equal(realEnd))
+
+		diff2 := PlanAccessDiff([]ExistingAccessRow{sameStartStale}, got2, now)
+		require.Empty(t, diff2.SoftDeletes)
+		require.Len(t, diff2.Updates, 1)
+		require.Equal(t, sameStartID, *diff2.Updates[0].ExistingID)
+	})
+
+	t.Run("book_history survives transient overlapping subscription window and restores on retraction", func(t *testing.T) {
+		subID := uuid.New()
+		bhID := uuid.New()
+		bhStart := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		bhEnd := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+		transientStart := time.Date(2025, 12, 15, 0, 0, 0, 0, time.UTC) // earlier than bhStart (full overlap)
+		transientEnd := time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)
+
+		bhRow := ExistingAccessRow{
+			ID:            bhID,
+			ProductID:     prodID,
+			SourceType:    models.AccessSourceBookHistory,
+			SourceID:      subID.String(),
+			StartsAt:      bhStart,
+			EndsAt:        ptrTime(bhEnd),
+			GrantedEndsAt: ptrTime(bhEnd),
+		}
+		transientSub := SubscriptionFact{
+			ID:                            subID,
+			ProductID:                     prodID,
+			Status:                        models.StatusActive,
+			CollectionPolicy:              models.CollectionPolicyNMISchedule,
+			CurrentPeriodStartsAt:         ptrTime(transientStart),
+			CurrentPeriodEndsAt:           ptrTime(transientEnd),
+			ProviderAccessDefaultSnapshot: true,
+			BookAsOf:                      ptrTime(bhEnd),
+		}
+
+		// Step 1: Transient subscription window fully subsumes book_history.
+		got1 := ComputeCustomerAccess(RecomputeInput{
+			Subscriptions: []SubscriptionFact{transientSub},
+			Existing:      []ExistingAccessRow{bhRow},
+			Now:           now,
+		})
+		diff1 := PlanAccessDiff([]ExistingAccessRow{bhRow}, got1, now)
+		require.Empty(t, diff1.SoftDeletes, "book_history must never be soft-deleted")
+		bhs1 := findWindows(got1, models.AccessSourceBookHistory)
+		require.Len(t, bhs1, 1)
+		require.NotNil(t, bhs1[0].RevokedAt)
+		require.True(t, bhs1[0].RevokedAt.Equal(bhStart), "superseded book_history has zero effective span")
+		require.NotNil(t, bhs1[0].RevokeReason)
+		require.Equal(t, models.AccessRevokeSuperseded, *bhs1[0].RevokeReason)
+
+		// Step 2: Transient subscription window is retracted (unconfirmed read).
+		bhSuperseded := bhRow
+		bhSuperseded.RevokedAt = bhs1[0].RevokedAt
+		bhSuperseded.RevokeReason = bhs1[0].RevokeReason
+		retractedSub := transientSub
+		retractedSub.CurrentPeriodStartsAt = nil
+		retractedSub.CurrentPeriodEndsAt = nil
+
+		got2 := ComputeCustomerAccess(RecomputeInput{
+			Subscriptions: []SubscriptionFact{retractedSub},
+			Existing:      []ExistingAccessRow{bhSuperseded},
+			Now:           now,
+		})
+		bhs2 := findWindows(got2, models.AccessSourceBookHistory)
+		require.Len(t, bhs2, 1)
+		require.Nil(t, bhs2[0].RevokedAt, "book_history restores cleanly when transient window retracts")
+		require.Nil(t, bhs2[0].RevokeReason)
+		require.True(t, bhs2[0].StartsAt.Equal(bhStart))
+		require.NotNil(t, bhs2[0].EndsAt)
+		require.True(t, bhs2[0].EndsAt.Equal(bhEnd))
+	})
+
+	t.Run("closedGrace covered by delayed renewal payment does not persist or clamp future grace", func(t *testing.T) {
+		subID := uuid.New()
+		c1Start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		c1End := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
+		c2End := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+		declineAt := time.Date(2026, 2, 3, 0, 0, 0, 0, time.UTC)
+		pay1 := uuid.New()
+		pay2 := uuid.New()
+		closedGraceID := uuid.New()
+
+		// Covered closed grace from a transient decline on Feb 3 before Feb 1..Mar 1 payment arrived.
+		closedGrace := ExistingAccessRow{
+			ID:           closedGraceID,
+			ProductID:    prodID,
+			SourceType:   models.AccessSourceGrace,
+			SourceID:     subID.String(),
+			StartsAt:     c1End,
+			EndsAt:       nil,
+			RevokedAt:    ptrTime(declineAt),
+			RevokeReason: ptrReason(models.AccessRevokeDunning),
+		}
+		sub := SubscriptionFact{
+			ID:                            subID,
+			ProductID:                     prodID,
+			Status:                        models.StatusActive,
+			CollectionPolicy:              models.CollectionPolicyNMISchedule,
+			CurrentPeriodStartsAt:         ptrTime(c1End),
+			CurrentPeriodEndsAt:           ptrTime(c2End),
+			ProviderAccessDefaultSnapshot: true,
+		}
+		paidPeriods := []PaidPeriodFact{
+			{SubscriptionID: subID, ProductID: prodID, PaymentID: &pay1, StartsAt: ptrTime(c1Start), EndsAt: ptrTime(c1End)},
+			{SubscriptionID: subID, ProductID: prodID, PaymentID: &pay2, StartsAt: ptrTime(c1End), EndsAt: ptrTime(c2End)},
+		}
+
+		// Path A: had the transient closedGrace before delayed renewal settled.
+		gotA := ComputeCustomerAccess(RecomputeInput{
+			Subscriptions: []SubscriptionFact{sub},
+			PaidPeriods:   paidPeriods,
+			Existing:      []ExistingAccessRow{closedGrace},
+			Now:           time.Date(2026, 2, 5, 0, 0, 0, 0, time.UTC),
+		})
+		diffA := PlanAccessDiff([]ExistingAccessRow{closedGrace}, gotA, time.Date(2026, 2, 5, 0, 0, 0, 0, time.UTC))
+		require.Equal(t, []uuid.UUID{closedGraceID}, diffA.HardDeleteGrace)
+
+		// Path B: renewal arrived first so closedGrace never existed.
+		gotB := ComputeCustomerAccess(RecomputeInput{
+			Subscriptions: []SubscriptionFact{sub},
+			PaidPeriods:   paidPeriods,
+			Now:           time.Date(2026, 2, 5, 0, 0, 0, 0, time.UTC),
+		})
+
+		gracesA := findWindows(gotA, models.AccessSourceGrace)
+		gracesB := findWindows(gotB, models.AccessSourceGrace)
+		require.Len(t, gracesA, 1)
+		require.Len(t, gracesB, 1)
+		require.True(t, gracesA[0].StartsAt.Equal(c2End))
+		require.True(t, gracesB[0].StartsAt.Equal(c2End))
+		require.Nil(t, gracesA[0].EndsAt)
+		require.Nil(t, gracesB[0].EndsAt)
+	})
+
+	t.Run("duration purchases stack deterministically by OccurredAt regardless of arrival order", func(t *testing.T) {
+		t1 := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+		t2 := time.Date(2026, 1, 10, 10, 0, 0, 0, time.UTC)
+		p1ID, p2ID := uuid.New(), uuid.New()
+		pay1, pay2 := uuid.New(), uuid.New()
+
+		// Simulate out-of-order initial discovery at Jan 15: P2 landed first [Jan 15, Jan 25), P1 landed second [Jan 25, Feb 24).
+		discover := time.Date(2026, 1, 15, 12, 0, 0, 0, time.UTC)
+		p2Wrong := ExistingAccessRow{
+			ID:                 p2ID,
+			ProductID:          prodID,
+			SourceType:         models.AccessSourcePurchase,
+			SourceID:           "line-2",
+			PaymentID:          &pay2,
+			StartsAt:           discover,
+			EndsAt:             ptrTime(discover.Add(10 * 24 * time.Hour)),
+			GrantedEndsAt:      ptrTime(discover.Add(10 * 24 * time.Hour)),
+			IsDurationPurchase: true,
+			OccurredAt:         ptrTime(t2),
+		}
+		p1Wrong := ExistingAccessRow{
+			ID:                 p1ID,
+			ProductID:          prodID,
+			SourceType:         models.AccessSourcePurchase,
+			SourceID:           "line-1",
+			PaymentID:          &pay1,
+			StartsAt:           discover.Add(10 * 24 * time.Hour),
+			EndsAt:             ptrTime(discover.Add(40 * 24 * time.Hour)),
+			GrantedEndsAt:      ptrTime(discover.Add(40 * 24 * time.Hour)),
+			IsDurationPurchase: true,
+			OccurredAt:         ptrTime(t1),
+		}
+
+		got := ComputeCustomerAccess(RecomputeInput{
+			Existing: []ExistingAccessRow{p2Wrong, p1Wrong},
+			Now:      now,
+		})
+		purchases := findWindows(got, models.AccessSourcePurchase)
+		require.Len(t, purchases, 2)
+		bySrc := make(map[string]ProjectedWindow, 2)
+		for _, w := range purchases {
+			bySrc[w.SourceID] = w
+		}
+		require.True(t, bySrc["line-1"].StartsAt.Equal(t1))
+		require.True(t, bySrc["line-1"].EndsAt.Equal(t1.Add(30*24*time.Hour)))
+		require.True(t, bySrc["line-2"].StartsAt.Equal(t1.Add(30*24*time.Hour)))
+		require.True(t, bySrc["line-2"].EndsAt.Equal(t1.Add(40*24*time.Hour)))
 	})
 }

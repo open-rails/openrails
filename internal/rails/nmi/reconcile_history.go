@@ -368,16 +368,35 @@ func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscript
 		return err
 	}
 	order = slices.DeleteFunc(order, func(id string) bool { return byID[id] == nil })
-	// The history skips what is recorded; the daily read places it again, as
-	// a void or refund changes a recorded transaction (recording is
-	// idempotent).
-	for start := 0; skipRecorded && start < len(order); start += 1000 {
-		ids := order[start:min(start+1000, len(order))]
-		recorded, err := q.ListRecordedPSPTransactions(ctx, gen.ListRecordedPSPTransactionsParams{MerchantID: merchantID, PspID: psp, TransactionIds: ids})
-		if err != nil {
-			return err
+	// The history skips charges already recorded unless the transaction carries
+	// an inline reversal (refund, void, or chargeback) not yet recorded;
+	// recording is idempotent.
+	if skipRecorded && len(order) > 0 {
+		queryIDs := make([]string, 0, len(order))
+		for _, id := range order {
+			queryIDs = append(queryIDs, id)
+			if c := byID[id]; c != nil && hasInlineReversal(c.txns) {
+				queryIDs = append(queryIDs, payments.ReversalRefund+":"+id, payments.ReversalChargeback+":"+id)
+			}
 		}
-		for _, id := range recorded {
+		recordedSet := make(map[string]bool, len(queryIDs))
+		for start := 0; start < len(queryIDs); start += 1000 {
+			ids := queryIDs[start:min(start+1000, len(queryIDs))]
+			recorded, err := q.ListRecordedPSPTransactions(ctx, gen.ListRecordedPSPTransactionsParams{MerchantID: merchantID, PspID: psp, TransactionIds: ids})
+			if err != nil {
+				return err
+			}
+			for _, id := range recorded {
+				recordedSet[id] = true
+			}
+		}
+		for _, id := range order {
+			if !recordedSet[id] {
+				continue
+			}
+			if c := byID[id]; c != nil && hasUnrecordedInlineReversal(id, c.txns, recordedSet) {
+				continue
+			}
 			delete(byID, id)
 		}
 	}
@@ -804,6 +823,45 @@ func landNMISchedule(ctx context.Context, d *db.DB, client *nmiint.NMIClient, me
 	return sub, why, "", err
 }
 
+// hasInlineReversal reports whether txns carries a succeeded reversal action
+// (refund, void, or chargeback).
+func hasInlineReversal(txns []reconcile.RemoteTransaction) bool {
+	for _, t := range txns {
+		if !t.Success {
+			continue
+		}
+		switch t.Type {
+		case reconcile.TransactionTypeRefund, reconcile.TransactionTypeVoid, reconcile.TransactionTypeChargeback:
+			return true
+		}
+	}
+	return false
+}
+
+// hasUnrecordedInlineReversal reports whether an already-recorded NMI
+// transaction id still carries an inline refund, chargeback, or void that is
+// not yet recorded in billing.payments.
+func hasUnrecordedInlineReversal(id string, txns []reconcile.RemoteTransaction, recorded map[string]bool) bool {
+	for _, t := range txns {
+		if !t.Success {
+			continue
+		}
+		switch t.Type {
+		case reconcile.TransactionTypeVoid:
+			return true
+		case reconcile.TransactionTypeRefund:
+			if strings.TrimSpace(t.OriginalTransactionID) == id && !recorded[payments.ReversalRefund+":"+id] {
+				return true
+			}
+		case reconcile.TransactionTypeChargeback:
+			if strings.TrimSpace(t.OriginalTransactionID) == id && !recorded[payments.ReversalChargeback+":"+id] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // hasMoneyMovement reports whether any normalized action of a transaction
 // moved or reversed money (a succeeded sale, settlement, refund, void, or
 // chargeback). Pure declines and authorizations moved no money.
@@ -1171,7 +1229,11 @@ func earliestRecordedApprovedSaleAt(txns []reconcile.RemoteTransaction, unresolv
 
 // pullSubscriptionStartBack monotonically pulls sub.StartedAt earlier to the
 // earliest approved sale recorded in txns so subsequent older history chunks
-// see the updated start and unwind prior cycles cleanly.
+// see the updated start and unwind prior cycles cleanly. Whenever StartedAt
+// moves earlier, any previously unplaced standalone customer payment within one
+// cycle before the new start is re-checked and uniquely attached as the
+// subscription's Day-0 sale so oldest-to-newest and newest-to-oldest sweeps
+// converge to identical attribution.
 func pullSubscriptionStartBack(ctx context.Context, d *db.DB, sub *models.Subscription, txns []reconcile.RemoteTransaction, unresolved *reconcile.UnresolvedReceiptError, now time.Time) error {
 	earliest, ok := earliestRecordedApprovedSaleAt(txns, unresolved, now, reconcile.HistoryLookback)
 	if !ok {
@@ -1189,16 +1251,152 @@ func pullSubscriptionStartBack(ctx context.Context, d *db.DB, sub *models.Subscr
 		if locked.StartedAt != nil && !earliest.Before(*locked.StartedAt) {
 			return nil
 		}
-		_, err = subscriptionlog.Write(mrrhistory.ForRestate(ctx), txdb.Gen(ctx), locked.MerchantID, []uuid.UUID{locked.ID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+		if _, err := subscriptionlog.Write(mrrhistory.ForRestate(ctx), txdb.Gen(ctx), locked.MerchantID, []uuid.UUID{locked.ID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
 			return q.RecoverSubscriptionStart(ctx, gen.RecoverSubscriptionStartParams{
 				MerchantID: locked.MerchantID,
 				ID:         locked.ID,
 				StartedAt:  earliest,
 				Now:        now,
 			})
-		})
-		return err
+		}); err != nil {
+			return err
+		}
+		return attachStandaloneDay0Sale(ctx, txdb, locked, earliest, now)
 	})
+}
+
+type standaloneCustomerPayment struct {
+	id            uuid.UUID
+	transactionID string
+	amount        int64
+	currency      string
+	occurredAt    time.Time
+}
+
+// attachStandaloneDay0Sale re-evaluates existing standalone customer payments
+// (subscription_id IS NULL) on locked's PSP once locked.StartedAt moves back to
+// newStart. If exactly one standalone payment uniquely matches locked as its
+// Day-0 initial sale and competes with no other subscription of the customer,
+// it attaches that payment (and its attempt), clears its HistoryUnplaced
+// finding, and pulls StartedAt back to the Day-0 sale's timestamp.
+func attachStandaloneDay0Sale(ctx context.Context, txdb *db.DB, locked *models.Subscription, newStart, now time.Time) error {
+	if locked == nil || locked.RailSubscriptionID == "" {
+		return nil
+	}
+	txq := txdb.Gen(ctx)
+	subs, err := txq.ListCustomerPSPSubscriptions(ctx, gen.ListCustomerPSPSubscriptionsParams{
+		MerchantID:  locked.MerchantID,
+		PspID:       locked.PspID,
+		CustomerIds: []uuid.UUID{locked.CustomerID},
+	})
+	if err != nil {
+		return err
+	}
+	var target gen.ListCustomerPSPSubscriptionsRow
+	found := false
+	for _, s := range subs {
+		if s.ID == locked.ID {
+			target = s
+			found = true
+			break
+		}
+	}
+	if !found || target.HasDay0Sale {
+		return nil
+	}
+	t := newStart.UTC()
+	target.StartedAt = &t
+
+	rows, err := txdb.Qx(ctx).Query(ctx,
+		`SELECT id, transaction_id, amount, currency, occurred_at
+		 FROM billing.payments
+		 WHERE merchant_id = $1
+		   AND psp_id = $2
+		   AND customer_id = $3
+		   AND subscription_id IS NULL
+		   AND reversal_kind IS NULL
+		   AND amount > 0
+		   AND deleted_at IS NULL
+		 ORDER BY occurred_at ASC, id ASC`,
+		locked.MerchantID, locked.PspID, locked.CustomerID,
+	)
+	if err != nil {
+		return err
+	}
+	var standalone []standaloneCustomerPayment
+	for rows.Next() {
+		var p standaloneCustomerPayment
+		if err := rows.Scan(&p.id, &p.transactionID, &p.amount, &p.currency, &p.occurredAt); err != nil {
+			rows.Close()
+			return err
+		}
+		standalone = append(standalone, p)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+
+	var matched []standaloneCustomerPayment
+	for _, p := range standalone {
+		at := p.occurredAt.UTC()
+		if !matchesDay0Sale(target, p.amount, p.currency, at) {
+			continue
+		}
+		competes := false
+		for _, other := range subs {
+			if other.ID == locked.ID {
+				continue
+			}
+			if spans(other, at) || matchesDay0Sale(other, p.amount, p.currency, at) {
+				competes = true
+				break
+			}
+		}
+		if competes {
+			continue
+		}
+		matched = append(matched, p)
+	}
+	if len(matched) != 1 {
+		return nil
+	}
+	day0 := matched[0]
+	if _, err := txdb.Qx(ctx).Exec(ctx,
+		`UPDATE billing.payments
+		 SET subscription_id = $1,
+		     metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object($4::text, $5::text)
+		 WHERE merchant_id = $2 AND id = $3 AND subscription_id IS NULL`,
+		locked.ID, locked.MerchantID, day0.id, nmiAttributionMetaKey, nmiAttributionDay0Sale,
+	); err != nil {
+		return err
+	}
+	if _, err := txdb.Qx(ctx).Exec(ctx,
+		`UPDATE billing.payment_attempts
+		 SET subscription_id = $1
+		 WHERE merchant_id = $2 AND payment_id = $3 AND subscription_id IS NULL`,
+		locked.ID, locked.MerchantID, day0.id,
+	); err != nil {
+		return err
+	}
+	if _, err := incidents.ClearSubject(ctx, txq, locked.MerchantID, incidents.ProviderUnapplied, reconcile.HistoryUnplaced, "transaction:"+day0.transactionID); err != nil {
+		return err
+	}
+	day0At := day0.occurredAt.UTC().Truncate(time.Microsecond)
+	if day0At.Before(newStart) {
+		if _, err := subscriptionlog.Write(mrrhistory.ForRestate(ctx), txq, locked.MerchantID, []uuid.UUID{locked.ID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+			return q.RecoverSubscriptionStart(ctx, gen.RecoverSubscriptionStartParams{
+				MerchantID: locked.MerchantID,
+				ID:         locked.ID,
+				StartedAt:  day0At,
+				Now:        now,
+			})
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // tieByFilteredReport places each ambiguous charge on the candidate whose
