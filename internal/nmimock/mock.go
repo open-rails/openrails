@@ -35,6 +35,24 @@ type Options struct {
 	// as NMI might (its guide names no date), so a change moves a
 	// transaction to the end.
 	OrderByChange bool
+	// AdvanceNextBillingOnDecline controls whether a declined scheduled renewal
+	// advances Schedule.NextBilling by one billing cycle. Nil defaults to true
+	// (real NMI behavior and existing mock default).
+	AdvanceNextBillingOnDecline *bool
+	// RollNextBillingWhenPaused advances NextBilling on due Paused schedules
+	// without charging the card. Zero (false) preserves legacy behavior.
+	RollNextBillingWhenPaused bool
+	// EnforceCardExpiry declines charges on expired cards (Exp < now) with 223
+	// unless Vault.AccountUpdater is true, across RunDue and Direct Post sales.
+	// RunDueSchedules and BillSchedule always enforce card expiry.
+	EnforceCardExpiry bool
+	// VisibilityLag hides newly created scheduled renewal transactions from
+	// query.php until sale.At.Add(VisibilityLag) <= now, while /v5/subscriptions
+	// immediately shows the updated NextBilling. Zero is off.
+	VisibilityLag time.Duration
+	// OutageUntil returns HTTP 503 for transact.php, query.php and v5 requests
+	// while the mock clock is strictly before OutageUntil. Zero is off.
+	OutageUntil time.Time
 }
 
 // Mock is a stateful NMI gateway. It is an http.Handler (for a listener) and
@@ -82,6 +100,11 @@ type Mock struct {
 	queryDown                 bool
 	liveMode                  bool
 	unsupportedDuplicateCheck bool
+	advanceOnDecline          bool
+	rollWhenPaused            bool
+	enforceCardExpiry         bool
+	visibilityLag             time.Duration
+	outageUntil               time.Time
 	failures                  []*failure
 	intercepts                []*intercept
 	inFlight                  int
@@ -101,8 +124,20 @@ func NewUnstarted(opts Options) *Mock {
 	if opts.Clock == nil {
 		opts.Clock = time.Now
 	}
-	return &Mock{opts: opts, tokens: map[string]Card{}, issued: map[string]Card{}, numbers: map[string]*Card{}, vaults: map[string]*Vault{}, plans: map[string]*Plan{},
-		schedules: map[string]*Schedule{}, reads: map[string]int{}, scheduleReads: map[string]int{}, probes: map[string]bool{}, partials: map[string]string{}, issuers: map[string]string{}, texts: map[string]string{}}
+	advanceOnDecline := true
+	if opts.AdvanceNextBillingOnDecline != nil {
+		advanceOnDecline = *opts.AdvanceNextBillingOnDecline
+	}
+	var outageUntil time.Time
+	if !opts.OutageUntil.IsZero() {
+		outageUntil = opts.OutageUntil.UTC()
+	}
+	return &Mock{
+		opts: opts, tokens: map[string]Card{}, issued: map[string]Card{}, numbers: map[string]*Card{}, vaults: map[string]*Vault{}, plans: map[string]*Plan{},
+		schedules: map[string]*Schedule{}, reads: map[string]int{}, scheduleReads: map[string]int{}, probes: map[string]bool{}, partials: map[string]string{}, issuers: map[string]string{}, texts: map[string]string{},
+		advanceOnDecline: advanceOnDecline, rollWhenPaused: opts.RollNextBillingWhenPaused, enforceCardExpiry: opts.EnforceCardExpiry,
+		visibilityLag: opts.VisibilityLag, outageUntil: outageUntil,
+	}
 }
 
 // URL is the loopback gateway root: Deps.ProviderEndpoints.NMIGatewayURL.
@@ -190,6 +225,10 @@ func (m *Mock) RoundTrip(r *http.Request) (*http.Response, error) {
 		m.dropValidations--
 		dropped = true
 	}
+	inOutage := !m.outageUntil.IsZero() && m.now().Before(m.outageUntil) && (kind == routeDirectPost || kind == routeQuery || kind == routeV5)
+	if !lost && !dropped && inOutage {
+		m.arrivals[arrival].Fault = true
+	}
 	intercepts := append([]*intercept(nil), m.intercepts...)
 	failures := append([]*failure(nil), m.failures...)
 	m.mu.Unlock()
@@ -199,6 +238,13 @@ func (m *Mock) RoundTrip(r *http.Request) (*http.Response, error) {
 	if dropped {
 		serve()
 		return nil, fmt.Errorf("%w before the gateway's answer arrived", errLost)
+	}
+	if inOutage {
+		rec := httptest.NewRecorder()
+		rec.WriteHeader(http.StatusServiceUnavailable)
+		res := rec.Result()
+		res.Request = r
+		return res, nil
 	}
 	for _, f := range failures {
 		if f.match(r, kind) && f.take() {

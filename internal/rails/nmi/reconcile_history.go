@@ -551,6 +551,11 @@ func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscript
 		if err := reconcile.RenewFromRecordedCharges(ctx, d, lc, sub, txns, now); err != nil {
 			return fmt.Errorf("renew %s from its charges: %w", billing.SubscriptionID(sub), err)
 		}
+		if err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			return reconcile.ReadRecurringAgreement(ctx, d.NewWithPgxTx(tx), sub, txns, now)
+		}); err != nil {
+			d.Log.WarnContext(ctx, "psp history: the schedule's recurring agreement was not recorded", "subscription_id", sub, logx.Err(err))
+		}
 		if isDiscoveryEndedSubscription(current) {
 			if endedCollector != nil {
 				endedCollector[sub] = struct{}{}

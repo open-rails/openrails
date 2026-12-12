@@ -248,23 +248,82 @@ func (m *Mock) RenewSchedule(id string, approve bool) Sale {
 	return m.renew(m.mustSchedule(id), approve)
 }
 
+func (m *Mock) shouldAdvanceOnDecline(s *Schedule) bool {
+	if s.AdvanceNextBillingOnDecline != nil {
+		return *s.AdvanceNextBillingOnDecline
+	}
+	return m.advanceOnDecline
+}
+
+func (m *Mock) shouldRollWhenPaused(s *Schedule) bool {
+	return m.rollWhenPaused || s.RollNextBillingWhenPaused
+}
+
+func (m *Mock) declineFor(v *Vault, c Card, at time.Time, checkExpiry bool) (code, text, issuer string) {
+	if c.Decline != "" && c.Decline != "vault" {
+		return c.Decline, m.texts[c.Last4], m.issuers[c.Last4]
+	}
+	if checkExpiry && (v == nil || !v.AccountUpdater) && cardExpired(c.Exp, at) {
+		text = m.texts[c.Last4]
+		if text == "" {
+			text = "Expired Card"
+		}
+		return "223", text, m.issuers[c.Last4]
+	}
+	return "", "", ""
+}
+
+func (m *Mock) recordScheduledApproval(s *Schedule) Sale {
+	out := m.addSale(Sale{Book: s.Book, Vault: s.Vault, Amount: s.Amount, OrderID: s.Order, ScheduleID: s.ID, At: s.NextBilling, Scheduled: true})
+	s.NextBilling = s.advance(s.NextBilling)
+	return out
+}
+
+func (m *Mock) recordScheduledDecline(s *Schedule, v *Vault, code, text, issuer string) Sale {
+	sale := Sale{
+		Book: s.Book, TransactionID: m.txnID(), Vault: s.Vault, Amount: s.Amount, OrderID: s.Order, ScheduleID: s.ID,
+		Currency: "USD", Declined: code, DeclineText: text, IssuerCode: issuer, At: s.NextBilling, Scheduled: true,
+	}
+	if v != nil {
+		sale.BillingID, sale.Card = v.BillingID, v.Card
+	}
+	m.sales = append(m.sales, &sale)
+	if m.shouldAdvanceOnDecline(s) {
+		s.NextBilling = s.advance(s.NextBilling)
+	}
+	return sale.clone()
+}
+
 func (m *Mock) renew(s *Schedule, approve bool) Sale {
-	sale := Sale{Book: s.Book, Vault: s.Vault, Amount: s.Amount, OrderID: s.Order, ScheduleID: s.ID, At: s.NextBilling}
 	if !approve {
 		v := m.mustVault(s.Vault)
 		code := v.Card.Decline // the issuer's answer for this card, else a soft decline
-		if code == "" {
+		if code == "" || code == "vault" {
 			code = "202"
 		}
-		sale.TransactionID, sale.BillingID, sale.Card, sale.Currency, sale.Declined = m.txnID(), v.BillingID, v.Card, "USD", code
-		sale.IssuerCode, sale.DeclineText = m.issuers[v.Card.Last4], m.texts[v.Card.Last4]
-		m.sales = append(m.sales, &sale)
-		s.NextBilling = s.advance(s.NextBilling)
-		return sale.clone()
+		return m.recordScheduledDecline(s, v, code, m.texts[v.Card.Last4], m.issuers[v.Card.Last4])
 	}
-	out := m.addSale(sale)
-	s.NextBilling = s.advance(s.NextBilling)
-	return out
+	return m.recordScheduledApproval(s)
+}
+
+func (m *Mock) billScheduleLocked(s *Schedule, now time.Time, checkExpiry bool) (Sale, bool) {
+	if s.Deleted || s.NextBilling.IsZero() || s.NextBilling.After(now) {
+		return Sale{}, false
+	}
+	if s.Paused {
+		if m.shouldRollWhenPaused(s) {
+			s.NextBilling = s.advance(s.NextBilling)
+		}
+		return Sale{}, false
+	}
+	v := m.vaults[s.Vault]
+	if v == nil {
+		return m.recordScheduledDecline(s, nil, "200", "Invalid Customer Vault Id", ""), true
+	}
+	if code, text, issuer := m.declineFor(v, v.Card, s.NextBilling, checkExpiry); code != "" {
+		return m.recordScheduledDecline(s, v, code, text, issuer), true
+	}
+	return m.recordScheduledApproval(s), true
 }
 
 // SkipSchedule is NMI's recurring engine passing a schedule's billing date
@@ -276,19 +335,61 @@ func (m *Mock) SkipSchedule(id string) {
 	s.NextBilling = s.advance(s.NextBilling)
 }
 
+// BillSchedule executes a single due billing cycle for schedule id as of now
+// (or the mock clock when now is zero). Deleted and future schedules return
+// (Sale{}, false). Paused schedules never charge the card, and roll
+// NextBilling by one cycle when RollNextBillingWhenPaused is enabled. Active
+// due schedules evaluate card state including card expiry vs Vault.AccountUpdater.
+func (m *Mock) BillSchedule(id string, now time.Time) (Sale, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if now.IsZero() {
+		now = m.now()
+	} else {
+		now = now.UTC()
+	}
+	return m.billScheduleLocked(m.mustSchedule(id), now, true)
+}
+
 // RunDue plays NMI's recurring engine up to now: every live, unpaused
 // schedule bills each date due, approved or declined by its vault's card.
+// When RollNextBillingWhenPaused or EnforceCardExpiry are enabled on the mock,
+// those rules apply here as well.
 func (m *Mock) RunDue() []Sale {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	now := m.now()
+	return m.runDueLocked(m.now(), m.enforceCardExpiry)
+}
+
+// RunDueSchedules steps NMI's recurring engine forward through virtual time up
+// to now (or the mock clock when now is zero). It skips Deleted schedules,
+// rolls due Paused schedules without charging when RollNextBillingWhenPaused
+// is enabled, and bills active due schedules while evaluating Card.Decline and
+// card expiry against Vault.AccountUpdater.
+func (m *Mock) RunDueSchedules(now time.Time) []Sale {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.runDueLocked(now, true)
+}
+
+func (m *Mock) runDueLocked(now time.Time, checkExpiry bool) []Sale {
+	if now.IsZero() {
+		now = m.now()
+	} else {
+		now = now.UTC()
+	}
 	var out []Sale
+	stalled := map[string]bool{}
 	for {
 		var due []*Schedule
 		for _, s := range m.schedules {
-			if !s.Deleted && !s.Paused && !s.NextBilling.IsZero() && !s.NextBilling.After(now) {
-				due = append(due, s)
+			if s.Deleted || stalled[s.ID] || s.NextBilling.IsZero() || s.NextBilling.After(now) {
+				continue
 			}
+			if s.Paused && !m.shouldRollWhenPaused(s) {
+				continue
+			}
+			due = append(due, s)
 		}
 		if len(due) == 0 {
 			return out
@@ -300,8 +401,13 @@ func (m *Mock) RunDue() []Sale {
 			return due[i].ID < due[j].ID
 		})
 		for _, s := range due {
-			v := m.vaults[s.Vault]
-			out = append(out, m.renew(s, v != nil && v.Card.Decline == ""))
+			before := s.NextBilling
+			if sale, billed := m.billScheduleLocked(s, now, checkExpiry); billed {
+				out = append(out, sale)
+			}
+			if !s.NextBilling.After(before) {
+				stalled[s.ID] = true
+			}
 		}
 	}
 }

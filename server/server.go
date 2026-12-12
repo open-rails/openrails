@@ -120,6 +120,10 @@ type Config struct {
 	// config files, secret files, or environment variables (populated by
 	// hostconfig.Load). Set in code.
 	DeploymentConfigPins map[string]string `yaml:"-"`
+	// DevMode marks a loopback local development server; skips the readiness
+	// drain delay on shutdown so reloads do not wait for a load balancer. Set
+	// in code.
+	DevMode bool `yaml:"-"`
 }
 
 // DefaultConfig is every setting's default: the engine's (embedded.
@@ -455,7 +459,7 @@ func (s *Server) run(ctx context.Context, workers bool) (err error) {
 	if err == nil {
 		select {
 		case <-ctx.Done():
-			err = drain(s.log, s.surface.Drain, drainDelay, served, hs)
+			err = drain(s.log, s.surface.Drain, effectiveDrainDelay(s.cfg.DevMode), served, hs)
 		case err = <-served:
 		}
 	}
@@ -465,6 +469,15 @@ func (s *Server) run(ctx context.Context, workers bool) (err error) {
 		err = nil
 	}
 	return err
+}
+
+// effectiveDrainDelay returns zero in DevMode so local reloads shut down
+// immediately, and drainDelay otherwise so load balancers observe unreadiness.
+func effectiveDrainDelay(devMode bool) time.Duration {
+	if devMode {
+		return 0
+	}
+	return drainDelay
 }
 
 // drain marks the process unready and keeps serving for delay, with

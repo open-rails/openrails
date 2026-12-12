@@ -26,4 +26,11 @@ const (
 	// subscription's last paid period began more than six months before:
 	// it ends unpaid rather than being charged.
 	CertaintyResumeCutoff = "resume_cutoff"
+	// CertaintyProviderPaused: NMI holds the recurring schedule paused when
+	// OpenRails is not intentionally holding it paused for dunning or an
+	// account-updater card advice. NMI never auto-resumes a paused schedule,
+	// so it reconciles into active+cancel_at_period_end (paid_through > now)
+	// or ended (paid_through <= now / never paid) and queues provider_cancel
+	// to delete the dead paused schedule from NMI.
+	CertaintyProviderPaused = "provider_paused"
 )

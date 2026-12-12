@@ -94,8 +94,11 @@ func cardTransaction(id, condition, order, vault, currency string, c Card, a xml
 	a.ProcessorResponseCode, a.ProcessorResponseText = "00", "Approved"
 	if a.Success != "1" {
 		a.ProcessorResponseCode, a.ProcessorResponseText = "05", "Do not honor"
-		if a.ResponseCode == "202" {
+		switch a.ResponseCode {
+		case "202":
 			a.ProcessorResponseCode, a.ProcessorResponseText = "51", "Insufficient funds"
+		case "223":
+			a.ProcessorResponseCode, a.ProcessorResponseText = "54", "Expired card"
 		}
 	}
 	if c.NetworkToken {
@@ -156,6 +159,9 @@ func (m *Mock) search(form url.Values) string {
 	}
 	for _, s := range m.sales {
 		if s.Hidden || now.Sub(s.At) < m.opts.IndexLag {
+			continue
+		}
+		if s.Scheduled && m.visibilityLag > 0 && now.Before(s.At.Add(m.visibilityLag)) {
 			continue
 		}
 		success, code, text, condition := "1", "100", "SUCCESS", "pendingsettlement"

@@ -591,11 +591,14 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 		require.False(t, customerEntitled(t, c, soloCust), "readonly provider read must not grant access locally")
 
 		// CustomerConverge returns early under readonly, so zero still-billing
-		// incidents exist yet before hold_recheck runs. Also settle staged
-		// provider_operation jobs before seeding legacy incidents.
+		// incidents exist yet before hold_recheck runs. The externally paused
+		// schedule reconciles to ended and stages its provider_cancel cleanup
+		// action (held pending under writes = readonly, never touching NMI).
 		fleet := quietFleet(t, c.a.world)
 		settle(t, fleet, "openrails.customer_converge")
-		settle(t, fleet, "openrails.provider_operation")
+		require.Equal(t, string(billing.SubscriptionEnded), c.stored(t, claimed{schedule: pausedSched}).Status)
+		require.Equal(t, 1, c.count(t, "actions", "subscription_id = $2 AND intent_type = 'provider_cancel' AND status = 'pending'", pausedSub.UUID()))
+		require.True(t, c.p.core.ScheduleLive(pausedSched), "writes = readonly must never delete the paused schedule on NMI")
 		require.Empty(t, incidentsOf(t, c.a.alpha, incidents.DriftDuplicateBilling, stillBillingSubjectPrefix, ""))
 		require.Empty(t, incidentsOf(t, c.a.alpha, incidents.DriftStillBillingCanceled, stillBillingSubjectPrefix, ""))
 

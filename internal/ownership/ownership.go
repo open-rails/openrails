@@ -58,7 +58,7 @@ func Holders(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UU
 	}
 	return q.ListOwnershipHolders(ctx, gen.ListOwnershipHoldersParams{
 		MerchantID: merchantID, CustomerID: customerID, ProductIds: products, TierGroups: groups, ClaimKeys: keys,
-		Now: at, Since: at.Add(-InProgress), ExceptID: except,
+		Now: at, ExceptID: except,
 	})
 }
 

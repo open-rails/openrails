@@ -661,9 +661,21 @@ func (q *Queries) GetInitialMembershipForUpdate(ctx context.Context, arg GetInit
 }
 
 const getLifecycleSubscriptionByCustomerAndProduct = `-- name: GetLifecycleSubscriptionByCustomerAndProduct :one
-SELECT id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end, sub_status FROM billing.subscriptions sub
+SELECT sub.id, sub.price_id, sub.product_id, sub.status, sub.rail, sub.collection_policy, sub.card_subscription, sub.rail_subscription_id, sub.payment_method_id, sub.current_period_starts_at, sub.current_period_ends_at, sub.started_at, sub.ended_at, sub.canceled_at, sub.cancel_type, sub.created_at, sub.updated_at, sub.tier_group, sub.deletion_scheduled_at, sub.merchant_id, sub.customer_id, sub.psp_id, sub.deleted_at, sub.row_version, sub.access_duration_hours_snapshot, sub.quantity, sub.provider_access_default_snapshot, sub.rail_subscription_key, sub.checkout_session_id, sub.provider_read_at, sub.terms_source, sub.terms_price_id, sub.terms_amount, sub.terms_currency, sub.terms_cadence_hours, sub.terms_cadence_months, sub.terms_anchor_at, sub.terms_due_at, sub.rail_state, sub.pending_from_price_id, sub.pending_price_id, sub.pending_quantity, sub.pending_effective_at, sub.pending_at, sub.tier_change_receipt, sub.calendar_anchor_at, sub.cancel_at_period_end, sub.sub_status FROM billing.subscriptions sub
+JOIN billing.products target ON target.merchant_id = sub.merchant_id AND target.id = $2::uuid
+LEFT JOIN billing.products existing ON existing.merchant_id = sub.merchant_id AND existing.id = sub.product_id
 WHERE sub.merchant_id = $3::uuid AND sub.customer_id = $1
-  AND sub.product_id = $2
+  AND (
+      sub.product_id = $2::uuid
+      OR (target.tier_group IS NOT NULL AND COALESCE(sub.tier_group, existing.tier_group) = target.tier_group)
+      OR EXISTS (
+          SELECT 1 FROM billing.subscription_items si
+          LEFT JOIN billing.products ip ON ip.merchant_id = si.merchant_id AND ip.id = si.product_id
+          WHERE si.merchant_id = sub.merchant_id AND si.subscription_id = sub.id
+            AND si.removed_at IS NULL
+            AND (si.product_id = $2::uuid OR (target.tier_group IS NOT NULL AND COALESCE(si.tier_group, ip.tier_group) = target.tier_group))
+      )
+  )
   AND sub.status IN ('active', 'past_due')
   AND sub.deleted_at IS NULL
 ORDER BY sub.current_period_ends_at DESC NULLS FIRST
@@ -1088,6 +1100,68 @@ func (q *Queries) GetSubscriptionByPSPSubIDForUpdate(ctx context.Context, arg Ge
 		&i.SubStatus,
 	)
 	return i, err
+}
+
+const hasActiveSiblingSubscription = `-- name: HasActiveSiblingSubscription :one
+WITH target_cov AS (
+    SELECT s.product_id, COALESCE(s.tier_group, p.tier_group) AS tier_group
+    FROM billing.subscriptions s
+    LEFT JOIN billing.products p ON p.merchant_id = s.merchant_id AND p.id = s.product_id
+    WHERE s.merchant_id = $1::uuid
+      AND s.id = $3::uuid
+      AND s.deleted_at IS NULL
+    UNION
+    SELECT si.product_id, COALESCE(si.tier_group, p.tier_group) AS tier_group
+    FROM billing.subscription_items si
+    LEFT JOIN billing.products p ON p.merchant_id = si.merchant_id AND p.id = si.product_id
+    WHERE si.merchant_id = $1::uuid
+      AND si.subscription_id = $3::uuid
+      AND si.removed_at IS NULL
+)
+SELECT EXISTS (
+    SELECT 1
+    FROM billing.subscriptions o
+    LEFT JOIN billing.products op ON op.merchant_id = o.merchant_id AND op.id = o.product_id
+    JOIN target_cov tc ON (
+        o.product_id = tc.product_id
+        OR (tc.tier_group IS NOT NULL AND COALESCE(o.tier_group, op.tier_group) = tc.tier_group)
+    )
+    WHERE o.merchant_id = $1::uuid
+      AND o.customer_id = $2::uuid
+      AND o.id <> $3::uuid
+      AND o.status = 'active'
+      AND o.deleted_at IS NULL
+    UNION ALL
+    SELECT 1
+    FROM billing.subscriptions o
+    JOIN billing.subscription_items osi ON osi.merchant_id = o.merchant_id AND osi.subscription_id = o.id AND osi.removed_at IS NULL
+    LEFT JOIN billing.products oip ON oip.merchant_id = osi.merchant_id AND oip.id = osi.product_id
+    JOIN target_cov tc ON (
+        osi.product_id = tc.product_id
+        OR (tc.tier_group IS NOT NULL AND COALESCE(osi.tier_group, oip.tier_group) = tc.tier_group)
+    )
+    WHERE o.merchant_id = $1::uuid
+      AND o.customer_id = $2::uuid
+      AND o.id <> $3::uuid
+      AND o.status = 'active'
+      AND o.deleted_at IS NULL
+)::boolean
+`
+
+type HasActiveSiblingSubscriptionParams struct {
+	MerchantID     uuid.UUID
+	CustomerID     uuid.UUID
+	SubscriptionID uuid.UUID
+}
+
+// Reports whether the customer already holds another live active sibling
+// subscription covering any product or tier group of subscription_id
+// (checking both primary subscription columns and live subscription_items).
+func (q *Queries) HasActiveSiblingSubscription(ctx context.Context, arg HasActiveSiblingSubscriptionParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasActiveSiblingSubscription, arg.MerchantID, arg.CustomerID, arg.SubscriptionID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const inspectResidualSweepGuards = `-- name: InspectResidualSweepGuards :one

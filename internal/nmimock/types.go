@@ -41,6 +41,10 @@ type Vault struct {
 	Extra []Billing
 	// NoBrand omits card_type from reads, as some live accounts do.
 	NoBrand bool
+	// AccountUpdater models card-network Account Updater: scheduled renewals
+	// (and Direct Post sales when EnforceCardExpiry is enabled) still approve
+	// when the stored Card.Exp is in the past, unless Card.Decline is set.
+	AccountUpdater bool
 	// Email and the names are the billing entry's; ShippingID names the
 	// shipping entry (NMI generates one when empty).
 	Email, FirstName, LastName, ShippingID string
@@ -83,6 +87,12 @@ type Schedule struct {
 	Custom bool
 	// UnstatedPayments is a schedule whose plan states no plan_payments.
 	UnstatedPayments bool
+	// AdvanceNextBillingOnDecline overrides Mock's setting for this schedule
+	// when non-nil: true advances NextBilling on a declined renewal.
+	AdvanceNextBillingOnDecline *bool
+	// RollNextBillingWhenPaused rolls NextBilling forward by one cycle on due
+	// dates even while Paused, without charging the card.
+	RollNextBillingWhenPaused bool
 }
 
 // Sale is a sale NMI processed, approved or declined.
@@ -124,6 +134,8 @@ type Sale struct {
 	SettledAt, VoidedAt time.Time
 	// Hidden keeps the sale out of the Query API until Reveal.
 	Hidden bool
+	// Scheduled marks a sale produced by NMI's recurring schedule engine.
+	Scheduled bool
 }
 
 // Approved reports whether the sale moved money.
@@ -263,3 +275,19 @@ func centsOf(amount string) int64 {
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }
+
+// cardExpired reports whether an MMYY expiry is strictly in the past at at.
+// Cards stay valid through the last instant of their expiry month in UTC.
+// Empty or non-MMYY values (such as legacy "--") are treated as unexpired.
+func cardExpired(exp string, at time.Time) bool {
+	if len(exp) != 4 {
+		return false
+	}
+	mm, err1 := strconv.Atoi(exp[:2])
+	yy, err2 := strconv.Atoi(exp[2:])
+	if err1 != nil || err2 != nil || mm < 1 || mm > 12 {
+		return false
+	}
+	expiryEnd := time.Date(2000+yy, time.Month(mm)+1, 1, 0, 0, 0, 0, time.UTC)
+	return !at.UTC().Before(expiryEnd)
+}

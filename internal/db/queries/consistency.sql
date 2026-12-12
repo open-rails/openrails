@@ -194,7 +194,38 @@ WITH scope AS (
 ), live AS MATERIALIZED (
     SELECT s.id, s.customer_id, s.product_id, s.tier_group, s.psp_id, s.rail, s.rail_subscription_id, s.status, s.price_id,
            CASE WHEN s.terms_price_id = s.price_id THEN s.terms_amount END AS provider_amount, CASE WHEN s.terms_price_id = s.price_id THEN s.terms_currency END AS provider_currency, COALESCE(s.started_at, s.created_at) AS started_at, COALESCE(lower(cc.email), '') AS email,
-           COALESCE(p.entitlements, '{}')::text[] AS entitlements
+           ARRAY(
+               SELECT DISTINCT x.product_id
+               FROM (
+                   SELECT s.product_id
+                   UNION ALL
+                   SELECT si.product_id FROM billing.subscription_items si
+                   WHERE si.merchant_id = s.merchant_id AND si.subscription_id = s.id AND si.removed_at IS NULL
+               ) x
+           )::uuid[] AS covered_product_ids,
+           ARRAY(
+               SELECT DISTINCT x.tg
+               FROM (
+                   SELECT COALESCE(s.tier_group, p.tier_group) AS tg
+                   UNION ALL
+                   SELECT COALESCE(si.tier_group, ip.tier_group) AS tg
+                   FROM billing.subscription_items si
+                   LEFT JOIN billing.products ip ON ip.merchant_id = si.merchant_id AND ip.id = si.product_id
+                   WHERE si.merchant_id = s.merchant_id AND si.subscription_id = s.id AND si.removed_at IS NULL
+               ) x
+               WHERE x.tg IS NOT NULL AND x.tg <> ''
+           )::text[] AS covered_tier_groups,
+           ARRAY(
+               SELECT DISTINCT e
+               FROM (
+                   SELECT unnest(COALESCE(p.entitlements, '{}')) AS e
+                   UNION ALL
+                   SELECT unnest(COALESCE(ip.entitlements, '{}')) AS e
+                   FROM billing.subscription_items si
+                   JOIN billing.products ip ON ip.merchant_id = si.merchant_id AND ip.id = si.product_id
+                   WHERE si.merchant_id = s.merchant_id AND si.subscription_id = s.id AND si.removed_at IS NULL
+               ) x
+           )::text[] AS entitlements
     FROM billing.subscriptions s
     LEFT JOIN billing.products p ON p.merchant_id = s.merchant_id AND p.id = s.product_id
     LEFT JOIN billing.customer_contacts cc ON cc.merchant_id = s.merchant_id AND cc.customer_id = s.customer_id
@@ -210,14 +241,14 @@ WITH scope AS (
       AND NOT EXISTS (SELECT 1 FROM billing.psp_reads r WHERE r.merchant_id = s.merchant_id AND r.subscription_id = s.id
                       AND r.reasons && '{import,resolve_schedule,roster,unverified}')
 ), multi_cust AS MATERIALIZED (
-    SELECT x.id, x.customer_id, x.product_id, x.tier_group, x.entitlements
-    FROM (SELECT l.id, l.customer_id, l.product_id, l.tier_group, l.entitlements,
+    SELECT x.id, x.customer_id, x.covered_product_ids, x.covered_tier_groups, x.entitlements
+    FROM (SELECT l.id, l.customer_id, l.covered_product_ids, l.covered_tier_groups, l.entitlements,
                  count(*) OVER (PARTITION BY l.customer_id) AS cnt
           FROM live l) x
     WHERE x.cnt > 1
 ), multi_email AS MATERIALIZED (
-    SELECT x.id, x.email, x.product_id, x.tier_group, x.entitlements
-    FROM (SELECT l.id, l.email, l.product_id, l.tier_group, l.entitlements,
+    SELECT x.id, x.email, x.covered_product_ids, x.covered_tier_groups, x.entitlements
+    FROM (SELECT l.id, l.email, l.covered_product_ids, l.covered_tier_groups, l.entitlements,
                  count(*) OVER (PARTITION BY l.email) AS cnt
           FROM live l
           WHERE l.email <> '') x
@@ -226,23 +257,23 @@ WITH scope AS (
     SELECT l.id
     FROM multi_cust l
     JOIN multi_cust o ON o.customer_id = l.customer_id AND o.id <> l.id
-    WHERE o.product_id = l.product_id OR o.tier_group = l.tier_group OR o.entitlements && l.entitlements
+    WHERE o.covered_product_ids && l.covered_product_ids OR o.covered_tier_groups && l.covered_tier_groups OR o.entitlements && l.entitlements
     UNION
     SELECT l.id
     FROM multi_email l
     JOIN multi_email o ON o.email = l.email AND o.id <> l.id
-    WHERE o.product_id = l.product_id OR o.tier_group = l.tier_group OR o.entitlements && l.entitlements
+    WHERE o.covered_product_ids && l.covered_product_ids OR o.covered_tier_groups && l.covered_tier_groups OR o.entitlements && l.entitlements
 ), matched AS (
     SELECT l.id, l.customer_id, l.product_id, l.tier_group, l.psp_id, l.rail, l.rail_subscription_id, l.status, l.price_id,
-           l.provider_amount, l.provider_currency, l.started_at, l.email, l.entitlements, p.key AS product_key
+           l.provider_amount, l.provider_currency, l.started_at, l.email, l.entitlements, l.covered_product_ids, l.covered_tier_groups, p.key AS product_key
     FROM live l
     JOIN dup_ids d ON d.id = l.id
     JOIN billing.products p ON p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.id = l.product_id
-    ORDER BY l.started_at, l.id
+    ORDER BY CASE WHEN l.status = 'active' THEN 0 ELSE 1 END, l.started_at, l.id
     LIMIT sqlc.arg(row_limit)::int
 )
 SELECT m.id, m.customer_id, m.product_id, m.tier_group, m.psp_id, m.rail, m.rail_subscription_id, m.status, m.price_id,
-       m.provider_amount, m.provider_currency, m.started_at::timestamptz AS started_at, m.email, m.entitlements, m.product_key,
+       m.provider_amount, m.provider_currency, m.started_at::timestamptz AS started_at, m.email, m.entitlements, m.covered_product_ids, m.covered_tier_groups, m.product_key,
        COALESCE(lc.last_charge_at, '0001-01-01 00:00:00+00'::timestamptz)::timestamptz AS last_charge_at,
        ps.status AS provider_status,
        ps.raw_status AS provider_raw_status,
@@ -264,7 +295,7 @@ LEFT JOIN LATERAL (
     WHERE pay.merchant_id = sqlc.arg(merchant_id)::uuid AND pay.subscription_id = m.id AND pay.amount > 0
       AND pay.reversal_kind IS NULL AND pay.deleted_at IS NULL
 ) lc ON true
-ORDER BY m.started_at, m.id;
+ORDER BY CASE WHEN m.status = 'active' THEN 0 ELSE 1 END, m.started_at, m.id;
 
 -- name: DuplicateSubscriptionCharges :many
 -- A duplicate subscription's charges from since, when the subscription it

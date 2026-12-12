@@ -284,8 +284,12 @@ func (a Application) Validate() error {
 			if _, ours := p.Prices[priceKey]; ours {
 				return fmt.Errorf("product %q: price key %q is both a price and a provider price", key, priceKey)
 			}
-			if err := p.ProviderPrices[priceKey].Validate(); err != nil {
+			pp := p.ProviderPrices[priceKey]
+			if err := pp.Validate(); err != nil {
 				return fmt.Errorf("provider price %q: %w", priceKey, err)
+			}
+			if !pp.OneOff && (pp.PlanID != "" || pp.RecurringBillingOptionID != "" || pp.BillingIntervalHours != nil) && p.Ownership.Value != "" && p.Ownership.Value != OwnershipUnique {
+				return fmt.Errorf("product %q: provider price %q: recurring price requires unique ownership (got %q)", key, priceKey, p.Ownership.Value)
 			}
 		}
 		for _, priceKey := range slices.Sorted(maps.Keys(p.Prices)) {
@@ -360,6 +364,10 @@ func (a Application) Validate() error {
 				if duration.Set && !duration.Null && (duration.Value <= 0 || duration.Value > syntax.MaxDurationHours) {
 					return fmt.Errorf("price %q: duration must be between 1 and %d hours or null", priceKey, syntax.MaxDurationHours)
 				}
+			}
+			isRecurring := (price.BillingIntervalMonths.Set && !price.BillingIntervalMonths.Null) || (price.BillingIntervalHours.Set && !price.BillingIntervalHours.Null)
+			if isRecurring && p.Ownership.Value != "" && p.Ownership.Value != OwnershipUnique {
+				return fmt.Errorf("product %q: price %q: recurring price requires unique ownership (got %q)", key, priceKey, p.Ownership.Value)
 			}
 		}
 	}

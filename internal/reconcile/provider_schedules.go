@@ -171,7 +171,7 @@ func (w *PGLocalWriter) AcceptProviderSchedules(ctx context.Context, psp uuid.UU
 			if err != nil {
 				return res, fmt.Errorf("load %s: %w", billing.SubscriptionID(row.SubscriptionID), err)
 			}
-			if !sub.Status.Live() || sub.RailSubscriptionID == "" {
+			if !sub.Status.Live() || sub.CancelAtPeriodEnd || sub.RailSubscriptionID == "" {
 				continue
 			}
 			if sub.Rail == models.RailCCBill {

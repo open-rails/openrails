@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/rails"
+	"github.com/open-rails/openrails/internal/shared/calendarutil"
 )
 
 // RetrySubscriptionNow charges a provider-scheduled subscription's missed
@@ -179,10 +180,29 @@ func (s *Service) SubscriptionRecovery(ctx context.Context, customer billing.Cus
 	if err != nil {
 		return nil, err
 	}
-	cycle := price.RecurringCycleHours()
-	if cycle == nil || *cycle <= 0 || *cycle%24 != 0 || sub.CurrentPeriodEndsAt == nil {
+	var periodEnd time.Time
+	switch {
+	case sub.CurrentPeriodEndsAt == nil:
 		out.BlockedReason = "customer_payment_unsupported"
 		return out, nil
+	case price.BillingIntervalMonths != nil && *price.BillingIntervalMonths > 0:
+		anchor := sub.CurrentPeriodEndsAt.UTC()
+		if sub.CalendarAnchorAt != nil && !sub.CalendarAnchorAt.IsZero() {
+			anchor = sub.CalendarAnchorAt.UTC()
+		}
+		var cerr error
+		periodEnd, cerr = calendarutil.NextBoundary(anchor, sub.CurrentPeriodEndsAt.UTC(), *price.BillingIntervalMonths)
+		if cerr != nil {
+			out.BlockedReason = "customer_payment_unsupported"
+			return out, nil
+		}
+	default:
+		cycle := price.RecurringCycleHours()
+		if cycle == nil || *cycle <= 0 || *cycle%24 != 0 {
+			out.BlockedReason = "customer_payment_unsupported"
+			return out, nil
+		}
+		periodEnd = sub.CurrentPeriodEndsAt.UTC().Add(time.Duration(*cycle) * time.Hour)
 	}
 	policy, err := subscriptions.DunningPolicy(ctx, s.rt.DB)
 	if err != nil {
@@ -194,7 +214,7 @@ func (s *Service) SubscriptionRecovery(ctx context.Context, customer billing.Cus
 	}
 	if !ok {
 		due := sub.CurrentPeriodEndsAt.UTC()
-		c = collection.Case{Due: due, PeriodStart: due, PeriodEnd: due.Add(time.Duration(*cycle) * time.Hour), Renewal: true}
+		c = collection.Case{Due: due, PeriodStart: due, PeriodEnd: periodEnd, Renewal: true}
 	}
 	caseEnd, err := c.End(policy)
 	if err != nil {

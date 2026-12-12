@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -108,4 +109,66 @@ func repointRenewals(ctx context.Context, q *gen.Queries, old, s gen.BillingSubs
 		return fmt.Errorf("renewals: move subscription %s's renewals to PSP %s: %w", s.ID, s.PspID, err)
 	}
 	return nil
+}
+
+// SupersedeUnsubmittedManualRebill supersedes any unsubmitted parked system
+// manual_rebill action for subscriptionID (optionally restricted to invoiceID
+// and excluding excludeActionID) when the target invoice settles or the
+// subscription leaves dunning/advances past the missed period. In-flight or
+// already-submitted actions are left untouched for their own completion path.
+func SupersedeUnsubmittedManualRebill(ctx context.Context, q *gen.Queries, merchantID, subscriptionID uuid.UUID, invoiceID *uuid.UUID, excludeActionID uuid.UUID, reason string, now time.Time) error {
+	for {
+		active, err := q.GetUnresolvedManualRebill(ctx, gen.GetUnresolvedManualRebillParams{
+			MerchantID:     merchantID,
+			SubscriptionID: subscriptionID,
+		})
+		if db.IsNotFound(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if excludeActionID != uuid.Nil && active.ID == excludeActionID {
+			return nil
+		}
+		if invoiceID != nil && *invoiceID != uuid.Nil && !actionTargetsInvoice(active, *invoiceID) {
+			return nil
+		}
+		n, err := q.SupersedeUnsubmittedSystemAction(ctx, gen.SupersedeUnsubmittedSystemActionParams{
+			MerchantID: merchantID,
+			ID:         active.ID,
+			Reason:     reason,
+		})
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return nil
+		}
+		if _, err := q.CloseActionCollection(ctx, gen.CloseActionCollectionParams{
+			MerchantID: merchantID,
+			ActionID:   active.ID,
+			Status:     "superseded",
+			Reason:     &reason,
+			Now:        &now,
+		}); err != nil {
+			return err
+		}
+	}
+}
+
+func actionTargetsInvoice(a gen.BillingAction, invoiceID uuid.UUID) bool {
+	if a.InvoiceID != nil && *a.InvoiceID == invoiceID {
+		return true
+	}
+	if len(a.Payload) == 0 {
+		return false
+	}
+	var p struct {
+		InvoiceID *uuid.UUID `json:"invoice_id"`
+	}
+	if err := json.Unmarshal(a.Payload, &p); err != nil {
+		return false
+	}
+	return p.InvoiceID != nil && *p.InvoiceID == invoiceID
 }

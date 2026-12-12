@@ -327,6 +327,17 @@ func (s *ProductService) UpdateDefinition(ctx context.Context, id uuid.UUID, par
 	}
 	var row gen.BillingProduct
 	err = db.Atomic(ctx, s.db.Gen(ctx), func(q *gen.Queries) error {
+		if params.SetOwnership && params.Ownership != "" && params.Ownership != catalogwire.OwnershipUnique {
+			prices, perr := q.ListPricesByProduct(ctx, gen.ListPricesByProductParams{MerchantID: queryMerchant.UUID(), ProductID: id})
+			if perr != nil {
+				return perr
+			}
+			for _, pr := range prices {
+				if !pr.Archived && (pr.BillingIntervalHours != nil || pr.BillingIntervalMonths != nil) {
+					return apperr.Invalidf("product with recurring prices requires unique ownership (got %q)", params.Ownership)
+				}
+			}
+		}
 		var before gen.BillingProduct
 		if params.SetTierGroup || params.SetEntitlements {
 			if before, err = q.GetProductByID(ctx, gen.GetProductByIDParams{MerchantID: queryMerchant.UUID(), ID: id}); err != nil {

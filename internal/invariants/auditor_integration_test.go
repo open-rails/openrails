@@ -311,6 +311,35 @@ func TestAuditorAllEightInvariants(t *testing.T) {
 		r = f.resultsByName(f.now)[CheckDeclinedActiveSubscription]
 		require.Equal(t, int64(1), r.ViolationCount)
 		require.Equal(t, []string{pausedSub.String()}, r.SampleIDs)
+
+		// An NMI schedule intentionally passed over inside 72h of next_billing_at
+		// (current_period_ends_at advanced to next_billing_at, missed period's renewal
+		// invoice voided) must NOT trigger a false-positive violation for the voided
+		// prior-cycle decline, while a new decline for the current cycle MUST trip it.
+		passCust := f.newCustomer("cust-passed-over-nmi")
+		passSub := uuid.New()
+		missedDue := f.now.Add(-28 * 24 * time.Hour)
+		nextBill := f.now.Add(2 * 24 * time.Hour)
+		voidInv := uuid.New()
+		f.exec(`INSERT INTO `+f.schema+`.subscriptions (id, merchant_id, customer_id, product_id, price_id, psp_id, rail, rail_subscription_id, status, collection_policy, card_subscription, started_at, current_period_starts_at, current_period_ends_at)
+			VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi-passover-1', 'active', 'nmi_schedule', true, $7, $7, $8)`,
+			passSub, f.mid, passCust, f.prodID, f.priceID, f.pspTest, missedDue, nextBill)
+		f.exec(`INSERT INTO `+f.schema+`.invoices (id, merchant_id, customer_id, subscription_id, psp_id, origin, status, payment_status, collection_method, collection_owner, subscription_bill_kind, currency, subtotal, total, number, period_starts_at, period_ends_at, due_at, finalized_at, voided_at, dunning_declines, dunning_transient_declines)
+			VALUES ($1, $2, $3, $4, $5, 'subscription', 'void', 'requires_payment_method', 'charge_automatically', 'nmi_schedule', 'renewal', 'USD', 10000000, 10000000, $6, $7, $8, $7, $7, $9, 1, 0)`,
+			voidInv, f.mid, passCust, passSub, f.pspTest, f.nextInvNumber(), missedDue, nextBill, f.now.Add(-30*time.Minute))
+		f.exec(`INSERT INTO `+f.schema+`.payment_attempts (id, merchant_id, customer_id, psp_id, rail, kind, owner, card_entry, source, observed_via, outcome, decline_cause, reason, action, amount, currency, attempted_at, subscription_id, invoice_id, renewal_due_at, step)
+			VALUES ($1, $2, $3, $4, 'nmi', 'rebill', 'nmi_schedule', 'saved', 'provider_schedule', 'pull', 'declined', 'issuer', 'insufficient_funds', 'retry', 10000000, 'USD', $5, $6, $7, $8, '')`,
+			uuid.New(), f.mid, passCust, f.pspTest, missedDue.Add(time.Hour), passSub, voidInv, missedDue)
+		r = f.resultsByName(f.now)[CheckDeclinedActiveSubscription]
+		require.Equal(t, int64(1), r.ViolationCount, "passed-over NMI schedule with voided prior-cycle invoice must not be flagged")
+		require.Equal(t, []string{pausedSub.String()}, r.SampleIDs)
+
+		// A fresh decline for the current cycle (not matching the voided prior invoice) MUST flag it.
+		f.exec(`INSERT INTO `+f.schema+`.payment_attempts (id, merchant_id, customer_id, psp_id, rail, kind, owner, card_entry, source, observed_via, outcome, decline_cause, reason, action, amount, currency, attempted_at, subscription_id, renewal_due_at, step)
+			VALUES ($1, $2, $3, $4, 'nmi', 'rebill', 'nmi_schedule', 'saved', 'provider_schedule', 'pull', 'declined', 'issuer', 'insufficient_funds', 'retry', 10000000, 'USD', $5, $6, $7, '')`,
+			uuid.New(), f.mid, passCust, f.pspTest, f.now.Add(-10*time.Minute), passSub, nextBill)
+		r = f.resultsByName(f.now)[CheckDeclinedActiveSubscription]
+		require.Equal(t, int64(2), r.ViolationCount, "fresh decline on current cycle must still flag")
 	})
 
 	t.Run("5_ended_missing_ended_at", func(t *testing.T) {

@@ -144,6 +144,9 @@ type Vault struct {
 	Extra []Billing
 	// NoBrand omits card_type from reads, as some live accounts do.
 	NoBrand bool
+	// AccountUpdater models card-network Account Updater keeping an expired
+	// card approving on scheduled renewals.
+	AccountUpdater bool
 	// Email and the names are the billing entry's; ShippingID names the
 	// shipping entry (NMI generates one when empty).
 	Email, FirstName, LastName, ShippingID string
@@ -193,12 +196,32 @@ func mockVault(v Vault) nmimock.Vault {
 		extra = append(extra, nmimock.Billing{ID: b.ID, Card: nmimock.Card(b.Card)})
 	}
 	return nmimock.Vault{ID: v.ID, BillingID: v.BillingID, Book: v.Book, Card: nmimock.Card(v.Card), Extra: extra, NoBrand: v.NoBrand,
-		Email: v.Email, FirstName: v.FirstName, LastName: v.LastName, ShippingID: v.ShippingID, Created: v.Created}
+		AccountUpdater: v.AccountUpdater,
+		Email:          v.Email, FirstName: v.FirstName, LastName: v.LastName, ShippingID: v.ShippingID, Created: v.Created}
 }
 
 // AddSchedule stores a recurring subscription the account bills and returns
 // its id.
-func (g *Mock) AddSchedule(s Schedule) string { return g.m.AddSchedule(nmimock.Schedule(s)) }
+func (g *Mock) AddSchedule(s Schedule) string {
+	return g.m.AddSchedule(nmimock.Schedule{
+		ID:               s.ID,
+		Vault:            s.Vault,
+		Plan:             s.Plan,
+		Amount:           s.Amount,
+		Book:             s.Book,
+		Created:          s.Created,
+		Order:            s.Order,
+		Email:            s.Email,
+		Days:             s.Days,
+		Months:           s.Months,
+		CalendarAnchor:   s.CalendarAnchor,
+		NextBilling:      s.NextBilling,
+		Deleted:          s.Deleted,
+		Paused:           s.Paused,
+		Custom:           s.Custom,
+		UnstatedPayments: s.UnstatedPayments,
+	})
+}
 
 // AddScheduleSale records the approved charge NMI's recurring engine made
 // for a schedule at a time.

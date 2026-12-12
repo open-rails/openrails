@@ -187,11 +187,13 @@ func TestBuildDunningPlanCases_BudgetAndCutoff(t *testing.T) {
 	unread := []gen.BillingSubscription{
 		{ID: uuid.New(), CustomerID: uuid.New(), Status: "active", CollectionPolicy: "nmi_schedule", CurrentPeriodStartsAt: &recent},
 		{ID: uuid.New(), CustomerID: uuid.New(), Status: "active", CollectionPolicy: "nmi_schedule", CurrentPeriodStartsAt: &stale},
+		// Annual subscription paid 12m+10d ago whose unpaid due date (CurrentPeriodEndsAt) is only 10d ago must NOT be marked EndsUnpaid.
+		{ID: uuid.New(), CustomerID: uuid.New(), Status: "active", CollectionPolicy: "nmi_schedule", CurrentPeriodStartsAt: timePtr(now.AddDate(-1, 0, -10)), CurrentPeriodEndsAt: timePtr(now.AddDate(0, 0, -10))},
 	}
 
 	cases, truncated := buildDunningPlanCases(resumed, unread, 2, now)
 	require.False(t, truncated)
-	require.Len(t, cases, 5, "cutoff resumed case must be excluded from collection schedule")
+	require.Len(t, cases, 6, "cutoff resumed case must be excluded from collection schedule")
 	for _, c := range cases {
 		require.NotEqual(t, billing.SubscriptionID(cutoffID), c.SubscriptionID)
 	}
@@ -205,6 +207,9 @@ func TestBuildDunningPlanCases_BudgetAndCutoff(t *testing.T) {
 	require.Nil(t, cases[4].Day)
 	require.True(t, cases[4].AwaitingRead)
 	require.True(t, cases[4].EndsUnpaid)
+	require.NotNil(t, cases[5].Day)
+	require.True(t, cases[5].AwaitingRead)
+	require.False(t, cases[5].EndsUnpaid, "annual plan 10d past PeriodEnd must not be predicted EndsUnpaid")
 }
 
 type stubDunningMerchantConfig struct{}

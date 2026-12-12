@@ -7,12 +7,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/open-rails/openrails/internal/jobargs"
-
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/intents"
 )
 
 func TestCCBillSaleBesideHeldMembership(t *testing.T) {
@@ -26,6 +25,7 @@ func TestCCBillSaleBesideHeldMembership(t *testing.T) {
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: lines, ExpectedTotal: ptr(decUSD(10_000_000)),
 			Payment: &billing.PaymentParams{PSPID: &page, ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": "ccbill-page"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
+		session := readCheckout(t, raw)
 		reservation := ccbillReservation(t, raw)
 
 		// Meanwhile her legacy CCBill membership of the product is imported,
@@ -37,56 +37,38 @@ func TestCCBillSaleBesideHeldMembership(t *testing.T) {
 		kept := onlySubscription(t, a.alpha, alice)
 		require.Equal(t, billing.SubscriptionActive, kept.Status)
 
-		// CCBill's sale of her page lands beside it: CCBill bills it either way.
+		// Owner decision (2026-12-12, #1758 B2): CCBill's NewSaleSuccess for an
+		// already-held membership must not create a second live subscription;
+		// settlement expires the checkout, holds the payment, and queues
+		// DataLink refund+cancel immediately.
 		a.clock.Advance(time.Minute)
+		armDestructive(t, a, true)
 		dataLink.SetStatus(oneSale("0778899001122334481", a.clock.Now()))
 		status, body := ccbillNotice(t, a, "NewSaleSuccess", ccbillLateSale(a, reservation, "0778899001122334481", "0812233445566778851"))
 		require.Equal(t, http.StatusOK, status, body)
 		subs, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), a.alpha, "ListSubscriptions", billing.SubscriptionListParams{CustomerID: alice})
 		require.NoError(t, err)
-		require.Len(t, subs.Items, 2, "the sale lands beside the held membership")
-		var dup billing.Subscription
-		for _, s := range subs.Items {
-			if s.ID != kept.ID {
-				dup = s
-			}
-		}
-		require.Equal(t, billing.RailCCBill, dup.Rail)
-		require.Equal(t, billing.SubscriptionActive, dup.Status)
+		require.Len(t, subs.Items, 1, "no duplicate live subscription is created")
+		require.Equal(t, kept.ID, subs.Items[0].ID)
 
-		fleet := quietFleet(t, a.world)
-		_, err = fleet.Insert(t.Context(), jobargs.CustomerConvergeArgs{MerchantID: a.alpha.MerchantID().UUID(), CustomerID: alice.UUID()}, nil)
+		closed, err := a.alpha.Checkouts().Get(t.Context(), session.ID)
 		require.NoError(t, err)
-		settle(t, fleet, "openrails.customer_converge")
-		found := incidentsOf(t, a.alpha, incidents.DriftDuplicateBilling, "subscription", "")
-		require.Len(t, found, 1, "an ordinary duplicate item")
-		items, err := invoke[*billing.ListPage[billing.IncidentItem]](t.Context(), a.alpha, "ListIncidentItems", found[0].ID, billing.IncidentItemListParams{})
-		require.NoError(t, err)
-		require.Len(t, items.Items, 1)
-		require.Equal(t, duplicatePair(dup.ID, kept.ID), items.Items[0].Key)
-		require.Equal(t, dup.ID.String(), items.Items[0].Body["local"].(map[string]any)["duplicate"].(map[string]any)["subscription_id"], "the sale's subscription is the later one")
+		require.Equal(t, billing.CheckoutSessionExpired, closed.Status)
+		require.Nil(t, closed.InvoiceID)
 
-		armDestructive(t, a, true)
-		res, err := invoke[*billing.IncidentActionResult](t.Context(), ownerRemote(t, a), "ActOnIncident", found[0].ID, incidents.ActionCancelAndRefund, billing.IncidentActionParams{Items: []string{items.Items[0].Key}, Reason: "bought twice"})
-		require.NoError(t, err)
-		require.Equal(t, "canceled", res.Done[0].Execution["cancel"])
-		require.Equal(t, "queued", res.Done[0].Execution["provider_cancel"], "canceled through CCBill's cancel")
-		refunds := res.Done[0].Execution["refunds"].([]any)
-		require.Len(t, refunds, 1, "its sale")
-		require.Equal(t, "queued", refunds[0].(map[string]any)["refund"], "CCBill refunded it; its notice books it")
-		require.Equal(t, "10000000", refunds[0].(map[string]any)["amount"], "an action's execution is native units")
+		held := ccbillCharge(t, a, "0812233445566778851")
+		require.Nil(t, held.SubscriptionID, "the held sale creates no subscription")
+		lateIncident(t, a, incidents.ChargeLateCheckout, held.ID)
+
+		operation := operationOf(t, a.world, intents.TypeRefund, held.ID)
+		runToEnd(t, a.world, operation, intents.StatusUnknownNeedsVerify)
 		sent := dataLink.Refunds()
-		require.Len(t, sent, 1, "DataLink refunds the subscription's one charge, which cancels it")
+		require.Len(t, sent, 1, "DataLink refunds the untouched CCBill sale, which atomically cancels it")
 		require.Equal(t, "0778899001122334481", sent[0].SubscriptionID)
 		require.Equal(t, "10.00", sent[0].Amount)
-		require.Equal(t, 1, recoveryCount(t, a.world, "actions", "intent_type = 'provider_cancel' AND rail = 'ccbill'"))
 		require.Equal(t, 1, recoveryCount(t, a.world, "actions", "intent_type = 'refund' AND rail = 'ccbill' AND status = 'unknown_needs_verify'"), "CCBill shows it; its notice books it")
 		require.Equal(t, 1, recoveryCount(t, a.world, "payments", "transaction_id = '812233445566778851' AND refunded_payment_id IS NULL"))
 		require.Equal(t, 1, recoveryCount(t, a.world, "payments", "refunded_payment_id IS NOT NULL AND status = 'pending'"), "its refund awaits CCBill's notice")
-
-		canceled, err := a.alpha.Subscriptions().Get(t.Context(), dup.ID)
-		require.NoError(t, err)
-		require.Equal(t, billing.SubscriptionEnded, canceled.Status)
 		require.True(t, entitledTo(t, a.alpha, alice, "member:paid"), "access continues through the kept one")
 	})
 }

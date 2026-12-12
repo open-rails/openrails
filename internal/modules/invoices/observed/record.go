@@ -27,6 +27,7 @@ import (
 	"github.com/open-rails/openrails/internal/servicelog"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // Record writes verified bill and payment facts in the caller's transaction.
@@ -213,6 +214,11 @@ func Record(ctx context.Context, d *db.DB, bill Bill, now time.Time) (Result, er
 		before := result.Invoice
 		result.Invoice.Status, result.Invoice.PaymentStatus = "paid", "succeeded"
 		result.Invoice.PaymentID = paymentID
+		if result.Invoice.SubscriptionID != nil {
+			if err := subscriptionlog.SupersedeUnsubmittedManualRebill(ctx, q, mid.UUID(), *result.Invoice.SubscriptionID, &result.Invoice.ID, uuid.Nil, "target invoice paid", now); err != nil {
+				return result, err
+			}
+		}
 		if err := invoiceevent.Enqueue(ctx, q, &result.Invoice, "invoice.paid", now, hostevents.Invoice{Number: result.Invoice.Number, SettlementSource: bill.SettlementSource}); err != nil {
 			return result, err
 		}

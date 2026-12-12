@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/ownership"
 	"github.com/open-rails/openrails/internal/servicelog"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // A renewal of an engine-owned subscription is an invoice (origin
@@ -390,6 +391,11 @@ func RenewalPaid(ctx context.Context, d *db.DB, merchantID, invoiceID, attemptID
 	}
 	if n, err := q.SetInvoicePaid(ctx, gen.SetInvoicePaidParams{MerchantID: merchantID, ID: invoiceID, PaymentID: payment, Now: now}); err != nil || n != 1 {
 		return errors.Join(err, fmt.Errorf("renewal invoice %s did not complete", invoiceID))
+	}
+	if invoice.SubscriptionID != nil {
+		if err := subscriptionlog.SupersedeUnsubmittedManualRebill(ctx, q, merchantID, *invoice.SubscriptionID, &invoice.ID, attemptID, "renewal invoice paid", now); err != nil {
+			return err
+		}
 	}
 	if invoice.DiscountID != nil && invoice.SubscriptionID != nil {
 		if err := discounts.AdvanceSubscriptionDiscountCycle(ctx, q, merchantID, *invoice.SubscriptionID, *invoice.DiscountID, now); err != nil {

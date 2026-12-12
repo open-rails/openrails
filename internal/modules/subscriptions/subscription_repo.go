@@ -156,7 +156,10 @@ func (r *SubscriptionRepo) Create(ctx context.Context, s *models.Subscription) e
 	}
 	if err := r.create(ctx, s); err != nil {
 		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.ConstraintName == "subscriptions_customer_id_product_id_key" {
+		if errors.As(err, &pgErr) && (pgErr.ConstraintName == "subscriptions_customer_id_product_id_key" ||
+			pgErr.ConstraintName == "subscriptions_customer_id_tier_group_key" ||
+			pgErr.ConstraintName == "subscription_items_customer_live_product_key" ||
+			pgErr.ConstraintName == "subscription_items_customer_live_tier_group_key") {
 			return ErrActiveSubscriptionExists
 		}
 		return err

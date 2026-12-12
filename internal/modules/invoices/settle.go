@@ -238,7 +238,7 @@ func (s *Service) settle(ctx context.Context, d *db.DB, invoice *Invoice, charge
 		return OutcomeRefunded, intents.RefundLatePayment(ctx, d, payment, s.Clock)
 	}
 	var owned []intents.OwnedLine
-	if payment != nil && !charge.ProviderBills() && (invoice.Origin == string(billing.InvoiceOriginMerchant) || invoice.Origin == string(billing.InvoiceOriginCheckout)) {
+	if payment != nil && (invoice.Origin == string(billing.InvoiceOriginMerchant) || invoice.Origin == string(billing.InvoiceOriginCheckout)) {
 		taken, err := Owned(ctx, q, invoice.MerchantID, invoice.CustomerID, invoice.Lines, now)
 		if err != nil {
 			return "", err
@@ -264,6 +264,15 @@ func (s *Service) settle(ctx context.Context, d *db.DB, invoice *Invoice, charge
 			err = fmt.Errorf("invoice %s did not complete", invoice.ID)
 		}
 		return "", err
+	}
+	if invoice.SubscriptionID != nil {
+		var excludeOp uuid.UUID
+		if charge != nil {
+			excludeOp = charge.OperationID
+		}
+		if err := subscriptionlog.SupersedeUnsubmittedManualRebill(ctx, q, invoice.MerchantID, *invoice.SubscriptionID, &invoice.ID, excludeOp, "target invoice paid", now); err != nil {
+			return "", err
+		}
 	}
 	before := invoice.BillingInvoice
 	invoice.Status, invoice.PaymentStatus = string(billing.InvoicePaid), string(billing.PaymentIntentSucceeded)

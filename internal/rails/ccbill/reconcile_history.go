@@ -26,6 +26,9 @@ const historyRunDays = 31
 // can be tested directly without requiring a live Postgres instance.
 type historyStore interface {
 	refreshWatermark(ctx context.Context) (time.Time, bool, error)
+	needsActiveMembers(ctx context.Context) (bool, error)
+	applyActiveMembers(ctx context.Context, records []ccbillint.CCBillRecord, now time.Time) error
+	setRosterMark(ctx context.Context, at time.Time) error
 	historyMark(ctx context.Context, domain string) (time.Time, bool, error)
 	setHistoryMark(ctx context.Context, domain string, at time.Time) error
 	historyFloor(ctx context.Context) (*time.Time, error)
@@ -44,6 +47,120 @@ func (s dbHistoryStore) refreshWatermark(ctx context.Context) (time.Time, bool, 
 		return time.Time{}, false, nil
 	}
 	return at.UTC(), err == nil, err
+}
+
+func (s dbHistoryStore) needsActiveMembers(ctx context.Context) (bool, error) {
+	var rosterWatermark, rosterUpdated time.Time
+	hasRoster := false
+	err := s.database.Qx(ctx).QueryRow(ctx,
+		`SELECT watermark_at, updated_at
+		 FROM billing.psp_refresh_watermarks
+		 WHERE merchant_id = $1::uuid AND psp_id = $2::uuid AND event_domain = 'roster'`,
+		s.merchantID, s.psp,
+	).Scan(&rosterWatermark, &rosterUpdated)
+	if err == nil {
+		hasRoster = true
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return false, err
+	}
+
+	if !hasRoster {
+		var needed bool
+		err := s.database.Qx(ctx).QueryRow(ctx,
+			`SELECT EXISTS (
+				SELECT 1
+				FROM billing.subscriptions s
+				WHERE s.merchant_id = $1::uuid
+				  AND s.psp_id = $2::uuid
+				  AND s.rail = 'ccbill'
+				  AND s.deleted_at IS NULL
+				  AND s.collection_policy <> 'engine'
+				  AND s.rail_subscription_id IS NOT NULL
+				  AND s.status IN ('active', 'past_due')
+				  AND (
+				      s.provider_read_at IS NULL
+				      OR s.current_period_ends_at IS NULL
+				      OR s.started_at IS NULL
+				      OR EXISTS (
+				          SELECT 1 FROM billing.psp_reads r
+				          WHERE r.merchant_id = s.merchant_id AND r.subscription_id = s.id
+				      )
+				  )
+			)`,
+			s.merchantID, s.psp,
+		).Scan(&needed)
+		return needed, err
+	}
+
+	var staleSince *time.Time
+	err = s.database.Qx(ctx).QueryRow(ctx,
+		`SELECT stale_since
+		 FROM billing.psp_sync_state
+		 WHERE merchant_id = $1::uuid AND psp_id = $2::uuid`,
+		s.merchantID, s.psp,
+	).Scan(&staleSince)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return false, err
+	}
+
+	if staleSince != nil && staleSince.After(rosterWatermark) {
+		var needed bool
+		err := s.database.Qx(ctx).QueryRow(ctx,
+			`SELECT EXISTS (
+				SELECT 1
+				FROM billing.subscriptions s
+				WHERE s.merchant_id = $1::uuid
+				  AND s.psp_id = $2::uuid
+				  AND s.rail = 'ccbill'
+				  AND s.deleted_at IS NULL
+				  AND s.collection_policy <> 'engine'
+				  AND s.rail_subscription_id IS NOT NULL
+				  AND s.status IN ('active', 'past_due')
+				  AND (
+				      s.provider_read_at IS NULL
+				      OR s.provider_read_at < $3::timestamptz
+				      OR s.current_period_ends_at IS NULL
+				      OR s.started_at IS NULL
+				  )
+			)`,
+			s.merchantID, s.psp, staleSince.UTC(),
+		).Scan(&needed)
+		if err != nil || needed {
+			return needed, err
+		}
+	}
+
+	var newlyImported bool
+	err = s.database.Qx(ctx).QueryRow(ctx,
+		`SELECT EXISTS (
+			SELECT 1
+			FROM billing.subscriptions s
+			WHERE s.merchant_id = $1::uuid
+			  AND s.psp_id = $2::uuid
+			  AND s.rail = 'ccbill'
+			  AND s.deleted_at IS NULL
+			  AND s.collection_policy <> 'engine'
+			  AND s.rail_subscription_id IS NOT NULL
+			  AND s.status IN ('active', 'past_due')
+			  AND s.created_at > $3::timestamptz
+			  AND s.created_at > $4::timestamptz
+			  AND (
+			      s.provider_read_at IS NULL
+			      OR s.current_period_ends_at IS NULL
+			      OR s.started_at IS NULL
+			  )
+		)`,
+		s.merchantID, s.psp, rosterWatermark.UTC(), rosterUpdated.UTC(),
+	).Scan(&newlyImported)
+	return newlyImported, err
+}
+
+func (s dbHistoryStore) applyActiveMembers(ctx context.Context, records []ccbillint.CCBillRecord, now time.Time) error {
+	return ApplyActiveMembers(ctx, s.database, s.merchantID, s.psp, records, now)
+}
+
+func (s dbHistoryStore) setRosterMark(ctx context.Context, at time.Time) error {
+	return s.database.Gen(ctx).UpsertPSPRosterMark(ctx, gen.UpsertPSPRosterMarkParams{MerchantID: s.merchantID, PspID: s.psp, WatermarkAt: at})
 }
 
 func (s dbHistoryStore) historyMark(ctx context.Context, domain string) (time.Time, bool, error) {
@@ -67,8 +184,11 @@ func (s dbHistoryStore) applyHistory(ctx context.Context, rows []ccbillint.DataL
 }
 
 // StepHistory reads the PSP's next days of DataLink history back from its
-// cursor and applies them. It answers when to read again: zero once the
-// history is read back to what waits, or nothing waits.
+// cursor and applies them. When live CCBill subscriptions await initial
+// hydration, DataLink slot #1 pulls ACTIVEMEMBERS first in a single CSV export
+// before walking 24h historical transaction windows on subsequent slots.
+// It answers when to read again: zero once the history is read back to what
+// waits, or nothing waits.
 func StepHistory(ctx context.Context, database *db.DB, merchantID, psp uuid.UUID, dl *ccbillint.DataLinkClient, now time.Time) (time.Duration, error) {
 	return stepHistory(ctx, dbHistoryStore{database: database, merchantID: merchantID, psp: psp}, dl, now)
 }
@@ -82,6 +202,32 @@ func stepHistory(ctx context.Context, store historyStore, dl *ccbillint.DataLink
 			return 0, err
 		case ok && now.Sub(at) > historyDay:
 			return ccbillint.DataLinkInterval, nil // current state first
+		}
+	}
+	needActiveMembers, err := store.needsActiveMembers(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if needActiveMembers {
+		records, err := dl.FetchActiveMembers(ctx)
+		if wait, paced := ccbillint.PacedFor(err); paced {
+			return wait, nil
+		}
+		if err != nil {
+			return 0, fmt.Errorf("ccbill active members: %w", err)
+		}
+		if err := store.applyActiveMembers(ctx, records, now); err != nil {
+			return 0, err
+		}
+		if err := store.setRosterMark(ctx, now); err != nil {
+			return 0, err
+		}
+		if dl.Paced() {
+			floor, err := store.historyFloor(ctx)
+			if err != nil || floor == nil {
+				return 0, err
+			}
+			return ccbillint.DataLinkInterval, nil
 		}
 	}
 	for read := 0; ; read++ {

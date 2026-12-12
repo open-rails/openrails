@@ -656,15 +656,23 @@ WHERE p.merchant_id=sqlc.arg(merchant_id)::uuid
 
 -- name: HasUnattributedPaymentAfterRebillBoundary :one
 -- Existing provider-observed payments have no immutable accepted interval.
--- Retain their conservative timestamp refusal separately; it is not exact
--- coverage evidence. A matched operation is validated by the query above.
+-- Retain their conservative timestamp refusal separately, widened by 24h to
+-- catch same-day NMI batch timestamps earlier than period_start while
+-- excluding payments already settled on an earlier period.
 SELECT EXISTS (
  SELECT 1 FROM billing.payments p
+ JOIN billing.subscriptions s ON s.merchant_id=p.merchant_id AND s.id=p.subscription_id
  WHERE p.merchant_id=sqlc.arg(merchant_id)::uuid
    AND p.subscription_id=sqlc.arg(subscription_id)::uuid
    AND p.psp_id=sqlc.arg(psp_id)::uuid
    AND p.reversal_kind IS NULL AND p.deleted_at IS NULL
-   AND p.occurred_at>=sqlc.arg(period_start)::timestamptz
+   AND p.occurred_at>=sqlc.arg(period_start)::timestamptz - interval '24 hours'
+   AND (s.current_period_starts_at IS NULL OR p.occurred_at > s.current_period_starts_at)
+   AND NOT EXISTS (
+     SELECT 1 FROM billing.invoices inv
+     WHERE inv.merchant_id=p.merchant_id AND inv.id=p.invoice_id
+       AND inv.period_starts_at < sqlc.arg(period_start)::timestamptz
+   )
    AND NOT EXISTS (
      SELECT 1 FROM billing.actions i
      WHERE i.merchant_id=p.merchant_id AND i.psp_id=p.psp_id

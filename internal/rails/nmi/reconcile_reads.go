@@ -1102,9 +1102,13 @@ func nmiTerms(rec nmiint.V5Subscription, live bool, now time.Time) *reconcile.Re
 		t.StartedAt = &at
 	}
 	if live {
-		next, _ := rec.NextBilling()
-		entry := nmiRosterEntry(t.RailSubscriptionID, next, now)
-		t.Status, t.NextBillingAt = entry.Status, entry.NextBillingAt
+		if t.Paused {
+			t.Status, t.RawStatus = reconcile.SubscriptionStatusUnknown, "paused"
+		} else {
+			next, _ := rec.NextBilling()
+			entry := nmiRosterEntry(t.RailSubscriptionID, next, now)
+			t.Status, t.NextBillingAt = entry.Status, entry.NextBillingAt
+		}
 	}
 	return &t
 }
@@ -1232,6 +1236,7 @@ func searchSchedules(ctx context.Context, client *nmiint.NMIClient, refs []nmiSc
 			continue
 		}
 		unplaced := false
+		var latestUnplaced time.Time
 		for _, t := range txns {
 			switch id := t.RecurringScheduleID(); {
 			case named[id]:
@@ -1240,10 +1245,15 @@ func searchSchedules(ctx context.Context, client *nmiint.NMIClient, refs []nmiSc
 				out[b.vaults[t.Vault()]] = append(out[b.vaults[t.Vault()]], t)
 			default:
 				unplaced = true
+				for _, rt := range normalizeNMITransaction(t) {
+					if !rt.OccurredAt.IsZero() && rt.OccurredAt.After(latestUnplaced) {
+						latestUnplaced = rt.OccurredAt.UTC()
+					}
+				}
 			}
 		}
 		for _, id := range b.ids {
-			if unplaced && len(out[id]) == 0 {
+			if unplaced && !hasApprovedScheduleCharge(out[id], since(id), latestUnplaced) {
 				alone = append(alone, id)
 			} else {
 				completed[id] = true
@@ -1319,6 +1329,28 @@ func searchSchedules(ctx context.Context, client *nmiint.NMIClient, refs []nmiSc
 		}
 	}
 	return out, failed
+}
+
+// hasApprovedScheduleCharge reports whether txns already holds an approved
+// charge at or after both from and latestUnplaced, so an unplaced renewal on
+// an updated vault is never dropped behind an earlier decline or older sale.
+func hasApprovedScheduleCharge(txns []nmiint.QueryTransaction, from, latestUnplaced time.Time) bool {
+	if len(txns) == 0 || latestUnplaced.IsZero() {
+		return false
+	}
+	cutoff := from.UTC()
+	if latestUnplaced.After(cutoff) {
+		cutoff = latestUnplaced.UTC()
+	}
+	for _, t := range txns {
+		for _, rt := range normalizeNMITransaction(t) {
+			if (rt.Type == reconcile.TransactionTypeSale || rt.Type == reconcile.TransactionTypeSettlement) &&
+				rt.Success && !rt.OccurredAt.IsZero() && !rt.OccurredAt.UTC().Before(cutoff) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // vaultCard is one card of a vault: what linking a subscription needs and

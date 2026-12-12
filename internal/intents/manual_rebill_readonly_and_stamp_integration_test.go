@@ -21,13 +21,32 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/migrate"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
 
-func TestManualRebillExactInvoiceStampAndReadOnlyPause(t *testing.T) {
+type countingManualRebillStub struct {
+	execCalls int
+}
+
+func (*countingManualRebillStub) Type() string                { return subscriptions.TypeManualRebill }
+func (*countingManualRebillStub) Backoff(int32) time.Duration { return time.Minute }
+func (*countingManualRebillStub) Verify(context.Context, gen.BillingAction) Outcome {
+	return Ambiguous("unused")
+}
+func (*countingManualRebillStub) CheckRelevance(context.Context, gen.BillingAction) (Relevance, error) {
+	return StillRelevant(), nil
+}
+func (s *countingManualRebillStub) Execute(context.Context, gen.BillingAction) Outcome {
+	s.execCalls++
+	return Succeeded(nil)
+}
+
+func TestManualRebillExactInvoiceStampAndReadOnlyStaging(t *testing.T) {
 	dsn := strings.TrimSpace(os.Getenv("OPENRAILS_CRITICAL_DSN"))
 	if dsn == "" {
 		t.Skip("OPENRAILS_CRITICAL_DSN is not set")
@@ -137,18 +156,8 @@ func TestManualRebillExactInvoiceStampAndReadOnlyPause(t *testing.T) {
 	mctx := merchant.WithID(ctx, billing.MerchantID(mid))
 	clk := clockwork.NewFakeClockAt(now)
 
-	// 1. Under readonly posture, scheduled manual_rebill enqueueing is paused (zero actions accumulated).
-	_, err = EnqueueScheduledManualRebill(mctx, database, clk, subID)
-	require.ErrorIs(t, err, ErrRebillReadOnly)
-	var roCount int
-	require.NoError(t, database.DataPool().QueryRow(ctx,
-		`SELECT count(*) FROM `+schema+`.actions WHERE merchant_id = $1 AND intent_type = 'manual_rebill'`, mid).Scan(&roCount))
-	require.Zero(t, roCount, "readonly posture must not accumulate manual_rebill actions")
-
-	// 2. Switching to full/limited allows enqueueing and stamps the exact invoice_id onto OrderReference.
-	_, err = database.DataPool().Exec(ctx, `UPDATE `+schema+`.merchants SET writes = 'full' WHERE id = $1`, mid)
-	require.NoError(t, err)
-
+	// 1. Pure outbox (#1761): under readonly posture, scheduled manual_rebill
+	// IS staged into billing.actions with exact invoice_id stamped onto OrderReference.
 	act, err := EnqueueScheduledManualRebill(mctx, database, clk, subID)
 	require.NoError(t, err)
 	require.NotNil(t, act.InvoiceID)
@@ -159,4 +168,40 @@ func TestManualRebillExactInvoiceStampAndReadOnlyPause(t *testing.T) {
 	require.NotNil(t, p.InvoiceID)
 	require.Equal(t, invID, *p.InvoiceID)
 	require.Equal(t, invID.String(), p.OrderReference, "manual_rebill must stamp exact invoice_id as OrderReference (NMI orderid)")
+
+	// 2. Outbox executor strictly parks the staged manual_rebill on hold.controls
+	// under readonly (and limited), making ZERO provider calls.
+	stub := &countingManualRebillStub{}
+	reg := NewRegistry()
+	reg.Register(stub)
+	runner := &Runner{
+		Store:    NewStore(database),
+		Registry: reg,
+		Controls: controls.View{DB: database},
+		Clock:    clk,
+		Log:      logger,
+	}
+	var parked gen.BillingAction
+	require.NoError(t, database.RunInMerchantConn(mctx, func(ctx context.Context) error {
+		var rerr error
+		parked, rerr = runner.ExecuteDueByID(ctx, act.ID)
+		return rerr
+	}))
+	require.Zero(t, stub.execCalls, "readonly posture must park manual_rebill at outbox executor with zero provider calls")
+	require.Equal(t, StatusPending, parked.Status)
+	require.NotNil(t, parked.BlockedBy, "parked manual_rebill must be blocked on hold.controls")
+
+	// Under limited posture, system-origin manual_rebill still parks with zero provider calls.
+	_, err = database.DataPool().Exec(ctx, `UPDATE `+schema+`.merchants SET writes = 'limited' WHERE id = $1`, mid)
+	require.NoError(t, err)
+	_, err = database.DataPool().Exec(ctx, `UPDATE `+schema+`.actions SET blocked_by = NULL, next_attempt_at = $2 WHERE id = $1`, act.ID, now)
+	require.NoError(t, err)
+	require.NoError(t, database.RunInMerchantConn(mctx, func(ctx context.Context) error {
+		var rerr error
+		parked, rerr = runner.ExecuteDueByID(ctx, act.ID)
+		return rerr
+	}))
+	require.Zero(t, stub.execCalls, "limited posture must park system-origin manual_rebill at outbox executor with zero provider calls")
+	require.Equal(t, StatusPending, parked.Status)
+	require.NotNil(t, parked.BlockedBy, "system manual_rebill under limited must remain blocked on hold.controls")
 }

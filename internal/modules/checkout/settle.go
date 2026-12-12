@@ -160,9 +160,7 @@ func recordAttemptReceipt(ctx context.Context, q *gen.Queries, row gen.BillingCh
 
 // complete issues the checkout's invoice and settles it. Money that arrives
 // when the customer owns every line by then is held for refund instead, and
-// the checkout closes expired; owning some lines refunds just theirs. An open
-// checkout's sale whose provider bills the subscription it opened lands
-// beside what the customer holds (invoices.Charge.ProviderBills).
+// the checkout closes expired; owning some lines refunds just theirs.
 func (s *Service) complete(ctx context.Context, d *db.DB, row gen.BillingCheckoutSession, charge *invoices.Charge, now time.Time) (invoices.Outcome, error) {
 	q := d.Gen(ctx)
 	if row.CustomerID == nil {
@@ -173,7 +171,7 @@ func (s *Service) complete(ctx context.Context, d *db.DB, row gen.BillingCheckou
 		checkoutLines []gen.BillingCheckoutSessionLine
 		linesLoaded   bool
 	)
-	if charge != nil && (!charge.ProviderBills() || row.Status != string(billing.CheckoutSessionOpen)) {
+	if charge != nil {
 		lines, err := q.ListCheckoutSessionLines(ctx, gen.ListCheckoutSessionLinesParams{MerchantID: row.MerchantID, CheckoutSessionID: row.ID})
 		if err != nil {
 			return "", err

@@ -1711,12 +1711,24 @@ func (q *Queries) ListInvoicesPage(ctx context.Context, arg ListInvoicesPagePara
 }
 
 const listOwnershipHolders = `-- name: ListOwnershipHolders :many
-SELECT 'subscription'::text AS holder_type, s.id AS holder_id, s.product_id, s.tier_group,
+SELECT 'subscription'::text AS holder_type, s.id AS holder_id, s.product_id, COALESCE(s.tier_group, sp.tier_group) AS tier_group,
        NULL::text AS claim_key, s.status
 FROM billing.subscriptions s
+LEFT JOIN billing.products sp ON sp.merchant_id = s.merchant_id AND sp.id = s.product_id
 WHERE s.merchant_id = $1::uuid AND s.customer_id = $2::uuid
   AND s.deleted_at IS NULL
-  AND (s.product_id = ANY($3::uuid[]) OR s.tier_group = ANY($4::text[]))
+  AND (s.product_id = ANY($3::uuid[]) OR COALESCE(s.tier_group, sp.tier_group) = ANY($4::text[]))
+  AND (s.status <> 'ended' OR s.current_period_ends_at > $5::timestamptz OR s.deletion_scheduled_at IS NOT NULL)
+UNION ALL
+SELECT 'subscription'::text AS holder_type, s.id AS holder_id, si.product_id, COALESCE(si.tier_group, ip.tier_group) AS tier_group,
+       NULL::text AS claim_key, s.status
+FROM billing.subscription_items si
+JOIN billing.subscriptions s ON s.merchant_id = si.merchant_id AND s.id = si.subscription_id
+LEFT JOIN billing.products ip ON ip.merchant_id = si.merchant_id AND ip.id = si.product_id
+WHERE si.merchant_id = $1::uuid AND si.customer_id = $2::uuid
+  AND NOT si.is_primary AND si.removed_at IS NULL
+  AND s.deleted_at IS NULL
+  AND (si.product_id = ANY($3::uuid[]) OR COALESCE(si.tier_group, ip.tier_group) = ANY($4::text[]))
   AND (s.status <> 'ended' OR s.current_period_ends_at > $5::timestamptz OR s.deletion_scheduled_at IS NOT NULL)
 UNION ALL
 SELECT 'product_access'::text, a.id, a.product_id, p.tier_group, NULL::text, 'active'::text
@@ -1733,18 +1745,24 @@ FROM billing.payment_collections ca
 JOIN billing.checkout_sessions cs ON cs.merchant_id = ca.merchant_id AND cs.id = ca.checkout_session_id AND cs.status = 'open'
 JOIN billing.checkout_session_lines l ON l.merchant_id = ca.merchant_id AND l.checkout_session_id = ca.checkout_session_id
 WHERE ca.merchant_id = $1::uuid AND ca.customer_id = $2::uuid
-  AND ca.status IN ('requires_action', 'processing')
-  AND ca.bound_at > $6::timestamptz AND ca.checkout_session_id <> $7::uuid
-  AND l.claim_key = ANY($8::text[])
+  AND (
+      ca.status = 'processing'
+      OR (ca.status = 'requires_action' AND ca.expires_at > $5::timestamptz AND cs.expires_at > $5::timestamptz)
+  )
+  AND ca.checkout_session_id <> $6::uuid
+  AND l.claim_key = ANY($7::text[])
 UNION ALL
 SELECT 'invoice'::text, ca.invoice_id, l.product_id, NULL::text, l.claim_key, ca.status
 FROM billing.payment_collections ca
 JOIN billing.invoices i ON i.merchant_id = ca.merchant_id AND i.id = ca.invoice_id AND i.origin = 'merchant' AND i.status = 'open'
 JOIN billing.invoice_lines l ON l.merchant_id = ca.merchant_id AND l.invoice_id = ca.invoice_id
 WHERE ca.merchant_id = $1::uuid AND ca.customer_id = $2::uuid
-  AND ca.status IN ('requires_action', 'processing')
-  AND ca.bound_at > $6::timestamptz AND ca.invoice_id <> $7::uuid
-  AND l.claim_key = ANY($8::text[])
+  AND (
+      ca.status = 'processing'
+      OR (ca.status = 'requires_action' AND ca.expires_at > $5::timestamptz)
+  )
+  AND ca.invoice_id <> $6::uuid
+  AND l.claim_key = ANY($7::text[])
 `
 
 type ListOwnershipHoldersParams struct {
@@ -1753,7 +1771,6 @@ type ListOwnershipHoldersParams struct {
 	ProductIds []uuid.UUID
 	TierGroups []string
 	Now        time.Time
-	Since      time.Time
 	ExceptID   uuid.UUID
 	ClaimKeys  []string
 }
@@ -1768,11 +1785,12 @@ type ListOwnershipHoldersRow struct {
 }
 
 // What holds the given products or tier groups for a customer: a live
-// subscription (a canceled one while paid through or while its provider may
-// still bill), purchased access until it ends, a grant that never ends, and a
-// payment in progress (a live collection bound after since) of another open
-// checkout session or bill buying one of the claim keys. Under the customer
-// lock it is current.
+// subscription (primary product or live subscription_items; a canceled one
+// while paid through or while its provider may still bill), purchased access
+// until it ends, a grant that never ends, and a payment in progress (any live
+// processing collection or an unexpired requires_action collection) of another
+// open checkout session or bill buying one of the claim keys. Under the
+// customer lock it is current.
 func (q *Queries) ListOwnershipHolders(ctx context.Context, arg ListOwnershipHoldersParams) ([]ListOwnershipHoldersRow, error) {
 	rows, err := q.db.Query(ctx, listOwnershipHolders,
 		arg.MerchantID,
@@ -1780,7 +1798,6 @@ func (q *Queries) ListOwnershipHolders(ctx context.Context, arg ListOwnershipHol
 		arg.ProductIds,
 		arg.TierGroups,
 		arg.Now,
-		arg.Since,
 		arg.ExceptID,
 		arg.ClaimKeys,
 	)

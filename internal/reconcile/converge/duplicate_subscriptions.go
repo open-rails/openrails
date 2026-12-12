@@ -27,15 +27,37 @@ func DuplicateSubject(a, b uuid.UUID) string {
 	return "duplicate:" + a.String() + ":" + b.String()
 }
 
-// duplicateSubscriptionFindings raises a record for each subscription that
-// began after another live one giving its account the same thing: the
-// earliest such one begun before it is kept, and the record names it, how
-// they match (one customer, or customers sharing an email) and what the later
-// one charged once the kept one had begun.
+func sortDuplicateCandidates(rows []gen.ConDuplicateSubscriptionsRow) []gen.ConDuplicateSubscriptionsRow {
+	ordered := slices.Clone(rows)
+	slices.SortStableFunc(ordered, func(a, b gen.ConDuplicateSubscriptionsRow) int {
+		aActive := a.Status == string(models.StatusActive)
+		bActive := b.Status == string(models.StatusActive)
+		if aActive != bActive {
+			if aActive {
+				return -1
+			}
+			return 1
+		}
+		if !a.StartedAt.Equal(b.StartedAt) {
+			if a.StartedAt.Before(b.StartedAt) {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.ID.String(), b.ID.String())
+	})
+	return ordered
+}
+
+// duplicateSubscriptionFindings raises a record for each duplicate live
+// subscription giving its account the same thing: healthy active subscriptions
+// are preferred as the kept winner ahead of past_due ones, breaking ties by
+// earliest started_at and id.
 func duplicateSubscriptionFindings(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, rows []gen.ConDuplicateSubscriptionsRow, now time.Time) ([]ConvergeFinding, error) {
+	ordered := sortDuplicateCandidates(rows)
 	var out []ConvergeFinding
-	for i, dup := range rows {
-		for _, kept := range rows[:i] {
+	for i, dup := range ordered {
+		for _, kept := range ordered[:i] {
 			match := duplicateMatch(dup, kept)
 			if match == "" {
 				continue
@@ -63,11 +85,21 @@ func sameProductGroup(prodA, prodB uuid.UUID, tierA, tierB *string, entA, entB [
 	return slices.ContainsFunc(entA, func(e string) bool { return slices.Contains(entB, e) })
 }
 
+func sameCoveredProductGroup(a, b gen.ConDuplicateSubscriptionsRow) bool {
+	if sameProductGroup(a.ProductID, b.ProductID, a.TierGroup, b.TierGroup, a.Entitlements, b.Entitlements) {
+		return true
+	}
+	if slices.ContainsFunc(a.CoveredProductIds, func(p uuid.UUID) bool { return slices.Contains(b.CoveredProductIds, p) }) {
+		return true
+	}
+	return slices.ContainsFunc(a.CoveredTierGroups, func(tg string) bool { return tg != "" && slices.Contains(b.CoveredTierGroups, tg) })
+}
+
 // duplicateMatch is how a and b bill one account for the same thing:
 // "customer" (one customer) or "email" (customers sharing an email); "" when
 // they do not.
 func duplicateMatch(a, b gen.ConDuplicateSubscriptionsRow) string {
-	if !sameProductGroup(a.ProductID, b.ProductID, a.TierGroup, b.TierGroup, a.Entitlements, b.Entitlements) {
+	if !sameCoveredProductGroup(a, b) {
 		return ""
 	}
 	switch {

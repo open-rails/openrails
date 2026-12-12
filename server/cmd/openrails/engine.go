@@ -29,6 +29,7 @@ func openServer(ctx context.Context) (_ *server.Server, _ *app.App, _ *controlpl
 			return nil, nil, nil, nil, err
 		}
 		slog.Default().Warn("dev_mode enabled: mandatory staff 2FA is disabled for loopback local development")
+		cfg.DevMode = true
 		prev := cfg.AuthKit
 		cfg.AuthKit = func(a *authkit.Config) {
 			if prev != nil {

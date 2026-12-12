@@ -69,12 +69,18 @@ func (p *SubscriptionProber) ProbeSubscription(ctx context.Context, subj reconci
 		if liveness.Subscription != nil {
 			sub.CustomerID = strings.TrimSpace(liveness.Subscription.CustomerVaultID)
 			sub.Amount = liveness.Subscription.DeclaredAmount()
+			sub.Paused = liveness.Subscription.Paused()
 			sub.Raw = reconcile.RawJSON(map[string]any{"source": "nmi_recurring_v5", "subscription": *liveness.Subscription})
 		}
 		if liveness.Plan != nil {
 			sub.PlanID = strings.TrimSpace(liveness.Plan.ID)
 		}
-		if !liveness.NextChargeDate.IsZero() {
+		if sub.Paused {
+			// A paused NMI schedule bills nothing and its rolling next_billing_date
+			// is not a paid period end.
+			sub.Status = reconcile.SubscriptionStatusUnknown
+			sub.RawStatus = "paused"
+		} else if !liveness.NextChargeDate.IsZero() {
 			next := liveness.NextChargeDate
 			sub.NextBillingAt = &next
 			// Same convention as the bulk NMI fetcher: a next charge before

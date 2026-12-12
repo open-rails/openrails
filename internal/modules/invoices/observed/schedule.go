@@ -317,14 +317,15 @@ func ScheduleBill(ctx context.Context, d *db.DB, sub *models.Subscription, recei
 			}
 		}
 		var candidateDue time.Time
+		allowEarlySkew := matches == 0
 		if attempt.Approved {
-			candidateDue, err = approvedReceiptCycle(candidate, attempt)
+			candidateDue, err = approvedReceiptCycle(candidate, attempt, allowEarlySkew)
 		} else {
 			unpaid, uerr := firstUnsettledCycle(ctx, q, sub, candidate)
 			if uerr != nil {
 				return Bill{}, uerr
 			}
-			candidateDue, err = declinedReceiptCycle(candidate, unpaid, attempt)
+			candidateDue, err = declinedReceiptCycle(candidate, unpaid, attempt, allowEarlySkew)
 		}
 		if err != nil && !errors.Is(err, errNoCycle) && !errors.Is(err, ErrCyclePaid) {
 			return Bill{}, err
@@ -548,14 +549,21 @@ func cycleSourceKey(subscriptionID uuid.UUID, termsSource string, due time.Time)
 
 // cycleForReceiptTime resolves the cadence cycle index and due instant on terms
 // whose [due, nextDue) window contains at's UTC day, with index >= offset.
-func cycleForReceiptTime(terms gen.ListSubscriptionTermsRow, at time.Time) (int, time.Time, error) {
+// When allowEarlySkew is true and the cadence spans more than 2 days, a receipt
+// dated 1 UTC day before FromDueAt (e.g. NMI merchant local-time vs UTC skew)
+// resolves to the version's first due boundary.
+func cycleForReceiptTime(terms gen.ListSubscriptionTermsRow, at time.Time, allowEarlySkew bool) (int, time.Time, error) {
 	first, offset, err := termsTimebase(terms)
 	if err != nil {
 		return 0, time.Time{}, err
 	}
 	hours, months := int(terms.CadenceHours), int(terms.CadenceMonths)
 	day := at.UTC().Truncate(24 * time.Hour)
-	if day.Before(terms.FromDueAt.UTC().Truncate(24 * time.Hour)) {
+	fromDay := terms.FromDueAt.UTC().Truncate(24 * time.Hour)
+	if day.Before(fromDay) {
+		if allowEarlySkew && (months > 0 || hours > 48) && fromDay.Sub(day) == 24*time.Hour {
+			return offset, scheduleBoundary(first, hours, months, offset), nil
+		}
 		return 0, time.Time{}, errNoCycle
 	}
 	index := max(boundaryAfter(first, hours, months, day)-1, offset)
@@ -570,26 +578,28 @@ func cycleForReceiptTime(terms gen.ListSubscriptionTermsRow, at time.Time) (int,
 // approvedReceiptCycle resolves an approved schedule charge directly to the
 // cycle whose cadence window contains receipt.OccurredAt so attribution is
 // independent of arrival order and mutable subscription period state. When
-// receipt.NextBillingAt names a boundary on the cadence, the receipt must fall
-// strictly before it and after the version's first due.
-func approvedReceiptCycle(terms gen.ListSubscriptionTermsRow, receipt ScheduleReceipt) (time.Time, error) {
+// receipt.NextBillingAt names a boundary on the cadence (allowing ±1-day
+// merchant-timezone skew on cycles > 48h), the receipt must fall strictly
+// before it and after the version's first due.
+func approvedReceiptCycle(terms gen.ListSubscriptionTermsRow, receipt ScheduleReceipt, allowEarlySkew bool) (time.Time, error) {
 	first, offset, err := termsTimebase(terms)
 	if err != nil {
 		return time.Time{}, err
 	}
 	hours, months := int(terms.CadenceHours), int(terms.CadenceMonths)
 	day := receipt.OccurredAt.UTC().Truncate(24 * time.Hour)
-	if next, berr := scheduleBoundaryIndex(first, hours, months, receipt.NextBillingAt); berr == nil {
-		if next < offset+1 || !day.Before(receipt.NextBillingAt.UTC().Truncate(24*time.Hour)) {
+	if next, berr := scheduleBoundaryIndexWithSkew(first, hours, months, receipt.NextBillingAt); berr == nil {
+		nextDue := scheduleBoundary(first, hours, months, next)
+		if next < offset+1 || !day.Before(nextDue.Truncate(24*time.Hour)) {
 			return time.Time{}, errNoCycle
 		}
-		index, due, cerr := cycleForReceiptTime(terms, receipt.OccurredAt)
+		index, due, cerr := cycleForReceiptTime(terms, receipt.OccurredAt, allowEarlySkew)
 		if cerr != nil || index >= next {
 			return time.Time{}, errNoCycle
 		}
 		return due, nil
 	}
-	_, due, cerr := cycleForReceiptTime(terms, receipt.OccurredAt)
+	_, due, cerr := cycleForReceiptTime(terms, receipt.OccurredAt, allowEarlySkew)
 	return due, cerr
 }
 
@@ -597,14 +607,14 @@ func approvedReceiptCycle(terms gen.ListSubscriptionTermsRow, receipt ScheduleRe
 // day the provider names, when it is an unpaid day of the accepted cadence,
 // else the unpaid cycle whose window holds the attempt. A decline of a cycle
 // of the version already paid is ErrCyclePaid, with that cycle's due.
-func declinedReceiptCycle(terms gen.ListSubscriptionTermsRow, unpaid int, receipt ScheduleReceipt) (time.Time, error) {
+func declinedReceiptCycle(terms gen.ListSubscriptionTermsRow, unpaid int, receipt ScheduleReceipt, allowEarlySkew bool) (time.Time, error) {
 	first, offset, err := termsTimebase(terms)
 	if err != nil {
 		return time.Time{}, err
 	}
 	hours, months := int(terms.CadenceHours), int(terms.CadenceMonths)
 	if !receipt.DueAt.IsZero() {
-		index, err := scheduleBoundaryIndex(first, hours, months, receipt.DueAt)
+		index, err := scheduleBoundaryIndexWithSkew(first, hours, months, receipt.DueAt)
 		switch {
 		case err != nil || index < offset:
 			return time.Time{}, errNoCycle
@@ -616,11 +626,16 @@ func declinedReceiptCycle(terms gen.ListSubscriptionTermsRow, unpaid int, receip
 	// NMI declines each cycle on its own day while nothing pays the earlier
 	// ones: the attempt is the unpaid cycle its day falls in.
 	day := receipt.OccurredAt.UTC().Truncate(24 * time.Hour)
+	firstDay := scheduleBoundary(first, hours, months, offset).Truncate(24 * time.Hour)
+	if day.Before(firstDay) {
+		if allowEarlySkew && (months > 0 || hours > 48) && firstDay.Sub(day) == 24*time.Hour {
+			day = firstDay
+		} else {
+			return time.Time{}, errNoCycle
+		}
+	}
 	index := offset + unpaid
-	switch {
-	case day.Before(scheduleBoundary(first, hours, months, offset).Truncate(24 * time.Hour)):
-		return time.Time{}, errNoCycle
-	case day.Before(scheduleBoundary(first, hours, months, index).Truncate(24 * time.Hour)):
+	if day.Before(scheduleBoundary(first, hours, months, index).Truncate(24 * time.Hour)) {
 		paid := offset
 		for paid+1 < index && !day.Before(scheduleBoundary(first, hours, months, paid+1).Truncate(24*time.Hour)) {
 			paid++
@@ -741,6 +756,21 @@ func scheduleBoundaryIndex(first time.Time, hours, months int, boundary time.Tim
 		return 0, errors.New("provider schedule boundary differs from accepted billing day")
 	}
 	return index, nil
+}
+
+// scheduleBoundaryIndexWithSkew matches boundary to a cadence boundary,
+// allowing ±1-day merchant-timezone vs UTC skew on cadences longer than 48h.
+func scheduleBoundaryIndexWithSkew(first time.Time, hours, months int, boundary time.Time) (int, error) {
+	idx, err := scheduleBoundaryIndex(first, hours, months, boundary)
+	if err == nil || (months == 0 && hours <= 48) {
+		return idx, err
+	}
+	for _, skew := range []time.Duration{-24 * time.Hour, 24 * time.Hour} {
+		if idx, serr := scheduleBoundaryIndex(first, hours, months, boundary.Add(skew)); serr == nil {
+			return idx, nil
+		}
+	}
+	return 0, err
 }
 
 // SourceUnpricedRenewal is the bill identity of a provider renewal of a
@@ -937,6 +967,11 @@ func leadCycleForReceipt(ctx context.Context, q *gen.Queries, sub *models.Subscr
 	day := receipt.OccurredAt.UTC().Truncate(24 * time.Hour)
 	if !day.Before(firstDay) {
 		return time.Time{}, false, nil
+	}
+	if receipt.Approved && !receipt.NextBillingAt.IsZero() {
+		if nextIdx, berr := scheduleBoundaryIndexWithSkew(anchor, hours, months, receipt.NextBillingAt); berr == nil && nextIdx > offset {
+			return time.Time{}, false, nil
+		}
 	}
 	if sub.StartedAt != nil && !day.After(sub.StartedAt.UTC().Truncate(24*time.Hour)) {
 		return time.Time{}, false, nil

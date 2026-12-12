@@ -115,12 +115,12 @@ func (w *DunningWorker) Pass(ctx context.Context) error {
 }
 
 func (w *DunningWorker) due(ctx context.Context) error {
-	// Charges fire only under a merchant's full write posture. Under limited
-	// the scan still materializes its decisions: stale subscriptions park as
-	// unknown and in-window charges enqueue as parked system-origin intents,
-	// visible in `openrails intents`. Nothing on this path cancels without a
-	// charge. Readonly (an exported or restored merchant, a copied book) only
-	// observes.
+	// Charges fire only under a merchant's full write posture. Under readonly
+	// and limited, the scan still applies local state decisions and stages
+	// external actions (manual_rebill, subscription_collection,
+	// nmi_schedule_pause, provider_cancel) into billing.actions, where the
+	// outbox executor holds them parked on hold.controls with zero provider
+	// writes. Nothing on this path cancels without a charge.
 	if w.Rails == nil && w.EngineCollections == nil {
 		w.Log.WarnContext(ctx, "NMI rail readiness checker not configured; skipping dunning run")
 		return nil
@@ -232,9 +232,9 @@ func (r *dueRun) merchant(ctx context.Context, mid uuid.UUID) error {
 		readOnly := posture.ReadOnly()
 		materialize := posture.Limited()
 		if readOnly {
-			w.noteOnce(mctx, dunningKey{merchantID.UUID(), "posture"}, "readonly: "+posture.Reason, slog.LevelWarn, "Readonly: dunning holds provider charges on hold.controls (zero provider writes); local endings apply immediately", "count", len(dueSubscriptions), "reason", posture.Reason)
+			w.noteOnce(mctx, dunningKey{merchantID.UUID(), "posture"}, "readonly: "+posture.Reason, slog.LevelWarn, "Readonly: dunning materializes decisions — external actions enqueue parked on hold.controls (zero provider writes); local state changes apply immediately", "count", len(dueSubscriptions), "reason", posture.Reason)
 		} else if materialize {
-			w.noteOnce(mctx, dunningKey{merchantID.UUID(), "posture"}, "limited: "+posture.Reason, slog.LevelWarn, "Limited: dunning materializes decisions — provider charges enqueue parked; local endings apply immediately", "reason", posture.Reason)
+			w.noteOnce(mctx, dunningKey{merchantID.UUID(), "posture"}, "limited: "+posture.Reason, slog.LevelWarn, "Limited: dunning materializes decisions — external actions enqueue parked on hold.controls (zero provider writes); local state changes apply immediately", "reason", posture.Reason)
 		} else {
 			dunningNoted.Clear(dunningKey{merchantID.UUID(), "posture"})
 		}
@@ -664,9 +664,6 @@ func (w *DunningWorker) processSubscription(
 	case DueEnd:
 		return w.applySubscriptionEnd(ctx, lifecycle, sub, step.End)
 	case DueAskPastGrace:
-		if readOnly {
-			return dunningOutcomeRefused, nil
-		}
 		if _, err := lifecycle.AskProviderPastGrace(ctx, w.DB, sub, w.now()); err != nil {
 			return dunningOutcomeFailed, err
 		}
@@ -674,9 +671,6 @@ func (w *DunningWorker) processSubscription(
 	case DueEngineCollection:
 		return w.admitEngineCollection(ctx, sub, lifecycle, readOnly, materialize)
 	case DuePassOverNearNextBill:
-		if readOnly {
-			return dunningOutcomeRefused, nil
-		}
 		passedOver, err := lifecycle.PassOverNMIDunningNearNextBill(ctx, w.DB, sub)
 		if err != nil {
 			return dunningOutcomeFailed, err
@@ -705,9 +699,6 @@ func (w *DunningWorker) processSubscription(
 		}
 		return dunningOutcomeRefused, nil
 	case DueStale:
-		if readOnly {
-			return dunningOutcomeRefused, nil
-		}
 		return w.parkStaleSubscription(ctx, logEntry, sub, lifecycle, step.PeriodEnd, step.Window), nil
 	case DueUnusableMethod:
 		if readOnly {
@@ -720,7 +711,7 @@ func (w *DunningWorker) processSubscription(
 		logEntry.ErrorContext(ctx, "Dunning: local payment-method data unusable for rebill (OUR row, not a provider decline); subscription PARKED as unknown — no attempt counted, no cancellation, no provider delete. Operator: reconcile the vault refs", "payment_method_present", sub.PaymentMethod != nil, "rail", sub.Rail)
 		return dunningOutcomeFailed, nil
 	}
-	return w.enqueueManualRebill(ctx, logEntry, sub, lifecycle, readOnly, materialize)
+	return w.enqueueManualRebill(ctx, logEntry, sub, lifecycle, materialize)
 }
 
 // applySubscriptionEnd executes a due local subscription ending directly in an
@@ -842,32 +833,42 @@ func (w *DunningWorker) awaitCard(ctx context.Context, sub *models.Subscription,
 	return dunningOutcomeFailed, nil
 }
 
-// enqueueManualRebill queues an NMI schedule's recovery charge for its own
-// job to run (parked under a limited write posture; paused completely under
-// readonly so multi-day backlogs never accumulate in billing.actions).
-func (w *DunningWorker) enqueueManualRebill(ctx context.Context, logEntry *slog.Logger, sub *models.Subscription, lifecycle *subscriptions.SubscriptionLifecycleService, readOnly, materialize bool) (dunningOutcome, error) {
-	if readOnly {
-		return dunningOutcomeRefused, nil
-	}
+// enqueueManualRebill queues an NMI schedule's recovery charge into
+// billing.actions for its own job to run (parked on hold.controls under
+// readonly or limited write postures, with zero provider writes).
+func (w *DunningWorker) enqueueManualRebill(ctx context.Context, logEntry *slog.Logger, sub *models.Subscription, lifecycle *subscriptions.SubscriptionLifecycleService, materialize bool) (dunningOutcome, error) {
 	intent, err := intents.EnqueueScheduledManualRebill(ctx, w.DB, w.Clock, sub.ID)
-	if errors.Is(err, intents.ErrRebillReadOnly) {
-		return dunningOutcomeRefused, nil
+	if errors.Is(err, payments.ErrMandateMissing) && sub.CollectionPolicy == models.CollectionPolicyNMISchedule {
+		// Imported Phase-1-deferred NMI subscriptions may have settled payments
+		// before their recurring mandate row was materialized. Hydrate from
+		// billing.payments on demand and retry admission once before parking.
+		if hydrateErr := w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			return reconcile.ReadRecurringAgreement(ctx, w.DB.NewWithPgxTx(tx), sub.ID, nil, w.now())
+		}); hydrateErr != nil {
+			if !errors.Is(hydrateErr, reconcile.ErrAgreementConflict) {
+				logEntry.WarnContext(ctx, "Dunning: on-demand recurring mandate hydration failed", logx.Err(hydrateErr))
+			}
+		} else {
+			intent, err = intents.EnqueueScheduledManualRebill(ctx, w.DB, w.Clock, sub.ID)
+		}
 	}
 	if errors.Is(err, intents.ErrRebillNearNextBill) {
-		if readOnly {
-			return dunningOutcomeRefused, nil
-		}
 		if _, perr := lifecycle.PassOverNMIDunningNearNextBill(ctx, w.DB, sub); perr != nil {
 			return dunningOutcomeFailed, perr
 		}
 		return dunningOutcomeSettled, nil
 	}
+	if errors.Is(err, payments.ErrMandateMissing) && sub.CollectionPolicy == models.CollectionPolicyNMISchedule {
+		// Never pause a working provider-owned NMI schedule or start
+		// awaiting_method termination solely because a local mandate row has
+		// not been hydrated yet (e.g. history backfill still catching up).
+		w.noteOnce(ctx, dunningKey{sub.ID, "mandate_missing"}, "missing", slog.LevelWarn, "Dunning: local recurring mandate not yet hydrated for NMI schedule; skipping rebill without pausing schedule", logx.Err(err), "subscription_id", sub.ID)
+		return dunningOutcomeRefused, nil
+	}
 	if errors.Is(err, payments.ErrAgreementRequired) {
-		if readOnly || materialize {
-			w.noteOnce(ctx, dunningKey{sub.ID, "agreement_paused"}, "limited", slog.LevelWarn, "Dunning: recurring mandate missing while writes are not full; skipping FixPaymentMethod transition", logx.Err(err), "subscription_id", sub.ID)
-			return dunningOutcomeRefused, nil
-		}
-		// Only the member can fix this: wait for a card they agree to.
+		// Only the member can fix an explicitly revoked/reconsent mandate: wait
+		// for a card they agree to and stage nmi_schedule_pause into the outbox
+		// (where the executor parks it on hold.controls under readonly/limited).
 		reason, code := "payment_method_unusable", payments.AgreementRequiredCode
 		if err := lifecycle.FailMembership(ctx, &subscriptions.FailMembershipParams{Rail: sub.Rail, SubscriptionID: &sub.ID, FailureID: subscriptions.RenewalFailureID(sub, reason),
 			FailureReason: &reason, FailureCode: &code, Decline: decline.FixPaymentMethod}); err != nil {

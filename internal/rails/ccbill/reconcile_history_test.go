@@ -13,18 +13,38 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/abusestate"
+	"github.com/open-rails/openrails/internal/ccbillmock"
 	ccbillint "github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/reconcile"
 )
 
 type stubHistoryStore struct {
-	marks        map[string]time.Time
-	unknownStart bool
-	earliest     *time.Time
+	marks             map[string]time.Time
+	unknownStart      bool
+	earliest          *time.Time
+	wantActiveMembers bool
+	rosterMark        *time.Time
+	appliedMembers    []ccbillint.CCBillRecord
 }
 
 func (s *stubHistoryStore) refreshWatermark(context.Context) (time.Time, bool, error) {
 	return time.Time{}, false, nil
+}
+
+func (s *stubHistoryStore) needsActiveMembers(context.Context) (bool, error) {
+	return s.wantActiveMembers && s.rosterMark == nil, nil
+}
+
+func (s *stubHistoryStore) applyActiveMembers(_ context.Context, records []ccbillint.CCBillRecord, _ time.Time) error {
+	s.appliedMembers = append(s.appliedMembers, records...)
+	return nil
+}
+
+func (s *stubHistoryStore) setRosterMark(_ context.Context, at time.Time) error {
+	t := at.UTC()
+	s.rosterMark = &t
+	return nil
 }
 
 func (s *stubHistoryStore) historyMark(_ context.Context, domain string) (time.Time, bool, error) {
@@ -163,4 +183,118 @@ func TestStepHistoryStopsAtEarliestStartAfterHistoryFloor(t *testing.T) {
 	require.True(t, store.marks[reconcile.HistoryCursor].Equal(wantFloor))
 	require.Len(t, requestedStarts, 3)
 	require.True(t, requestedStarts[len(requestedStarts)-1].Equal(wantFloor))
+}
+
+func TestStepHistorySpendsSlot1OnActiveMembersThenWalksHistory(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+
+	mock := ccbillmock.New()
+	t.Cleanup(mock.Close)
+	mock.SetClock(clock)
+
+	rebillDate := now.Add(20 * 24 * time.Hour)
+	mock.AddMember(ccbillmock.Member{
+		SubscriptionID: "0123456789000000001",
+		Subaccount:     "0001",
+		Username:       "alice",
+		Email:          "alice@example.test",
+		Signup:         now.Add(-40 * 24 * time.Hour),
+		Rebill:         &rebillDate,
+	})
+	mock.AddRebill(ccbillmock.Rebill{
+		SubscriptionID: "0123456789000000001",
+		TransactionID:  "090001",
+		At:             now.Add(-6 * time.Hour),
+		Amount:         "23.00",
+	})
+
+	dl := ccbillint.NewDataLinkClient(slog.New(slog.DiscardHandler), &billing.CCBillPSP{
+		ClientAccnum:     "945280",
+		Subaccounts:      []string{"0001"},
+		DatalinkUsername: "u",
+		DatalinkPassword: "p",
+		Environment:      billing.EnvironmentLive,
+	})
+	dl.BaseURL = mock.URL()
+	dl.Pacing = ccbillint.Pacing{
+		Slots: abusestate.New(slog.New(slog.DiscardHandler), nil),
+		Now:   clock,
+	}
+
+	earliest := now.Add(-2 * 24 * time.Hour)
+	store := &stubHistoryStore{
+		wantActiveMembers: true,
+		earliest:          &earliest,
+		marks:             map[string]time.Time{},
+	}
+
+	// Slot #1: spends the hourly slot on ACTIVEMEMBERS and returns DataLinkInterval.
+	wait, err := stepHistory(t.Context(), store, dl, now)
+	require.NoError(t, err)
+	require.Equal(t, ccbillint.DataLinkInterval, wait)
+	require.NotNil(t, store.rosterMark)
+	require.True(t, store.rosterMark.Equal(now))
+	require.Len(t, store.appliedMembers, 1)
+	require.Equal(t, "0123456789000000001", store.appliedMembers[0].SubscriptionID)
+
+	reqs := mock.Requests()
+	require.Len(t, reqs, 1)
+	require.Equal(t, "ACTIVEMEMBERS", reqs[0].Types)
+
+	// Calling again before the hourly slot reopens respects PacedError cleanly.
+	wait, err = stepHistory(t.Context(), store, dl, now.Add(10*time.Minute))
+	require.NoError(t, err)
+	require.Positive(t, wait)
+	require.Len(t, mock.Requests(), 1, "paced call must not hit CCBill within the hour")
+
+	// Slot #2 (after 1h): skips ACTIVEMEMBERS and runs the first 24h backward transaction walk.
+	now = now.Add(ccbillint.DataLinkInterval)
+	wait, err = stepHistory(t.Context(), store, dl, now)
+	require.NoError(t, err)
+	require.Equal(t, ccbillint.DataLinkInterval, wait)
+
+	reqs = mock.Requests()
+	require.Len(t, reqs, 2)
+	require.Equal(t, "ACTIVEMEMBERS", reqs[0].Types)
+	require.Equal(t, "NEW,REBILL,CANCELLATION,EXPIRE,REFUND,CHARGEBACK", reqs[1].Types)
+	require.Empty(t, mock.Unexpected())
+}
+
+func TestStepHistoryActiveMembersRespectsPacedErrorWithoutSettingRosterMark(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+
+	mock := ccbillmock.New()
+	t.Cleanup(mock.Close)
+	mock.SetClock(clock)
+
+	slots := abusestate.New(slog.New(slog.DiscardHandler), nil)
+	dl := ccbillint.NewDataLinkClient(slog.New(slog.DiscardHandler), &billing.CCBillPSP{
+		ClientAccnum:     "945280",
+		Subaccounts:      []string{"0001"},
+		DatalinkUsername: "u",
+		DatalinkPassword: "p",
+		Environment:      billing.EnvironmentLive,
+	})
+	dl.BaseURL = mock.URL()
+	dl.Pacing = ccbillint.Pacing{Slots: slots, Now: clock}
+
+	// Pre-consume the hourly slot so ACTIVEMEMBERS hits a PacedError.
+	_, err := dl.FetchActiveMembers(t.Context())
+	require.NoError(t, err)
+	require.Len(t, mock.Requests(), 1)
+
+	store := &stubHistoryStore{
+		wantActiveMembers: true,
+		unknownStart:      true,
+		marks:             map[string]time.Time{},
+	}
+
+	wait, err := stepHistory(t.Context(), store, dl, now.Add(5*time.Minute))
+	require.NoError(t, err)
+	require.Positive(t, wait)
+	require.Nil(t, store.rosterMark, "paced ACTIVEMEMBERS must not stamp the roster mark")
+	require.Empty(t, store.appliedMembers)
+	require.Len(t, mock.Requests(), 1)
 }

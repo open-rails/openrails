@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -26,6 +27,11 @@ import (
 // recorded renewal charges.
 func RenewFromRecordedCharges(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLifecycleService, id uuid.UUID, txns []RemoteTransaction, now time.Time) error {
 	return renewFromRecordedCharges(ctx, d, lc, id, txns, now)
+}
+
+func withinOneDay(a, b time.Time) bool {
+	diff := a.UTC().Truncate(24 * time.Hour).Sub(b.UTC().Truncate(24 * time.Hour))
+	return diff >= -24*time.Hour && diff <= 24*time.Hour
 }
 
 func renewFromRecordedCharges(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLifecycleService, id uuid.UUID, txns []RemoteTransaction, now time.Time) error {
@@ -70,6 +76,19 @@ func renewFromRecordedCharges(ctx context.Context, d *db.DB, lc *subscriptions.S
 	if sub.Status != models.StatusActive || sub.CancelAtPeriodEnd {
 		return nil
 	}
+	// Check billing.payments (not only the in-memory txns chunk) so a decline
+	// arriving in a separate batch never rolls back or duns a cycle already
+	// paid by a recorded approved charge.
+	if latestPayment, perr := d.Gen(ctx).GetLatestChargeBySubscriptionID(ctx, gen.GetLatestChargeBySubscriptionIDParams{
+		SubscriptionID: &sub.ID,
+		MerchantID:     sub.MerchantID,
+	}); perr == nil {
+		if !latestPayment.OccurredAt.IsZero() && latestPayment.OccurredAt.UTC().After(latestApproved) {
+			latestApproved = latestPayment.OccurredAt.UTC()
+		}
+	} else if !db.IsNotFound(perr) {
+		return perr
+	}
 	var latestDecline *RemoteTransaction
 	for i := range txns {
 		t := &txns[i]
@@ -82,8 +101,11 @@ func renewFromRecordedCharges(ctx context.Context, d *db.DB, lc *subscriptions.S
 		dueDay := t.ObservedBill.PeriodStart.UTC().Truncate(24 * time.Hour)
 		endDay := t.ObservedBill.PeriodEnd.UTC().Truncate(24 * time.Hour)
 		subEndDay := sub.CurrentPeriodEndsAt.UTC().Truncate(24 * time.Hour)
-		matchesCurrentDue := !t.OccurredAt.Before(cutoff) || dueDay.Equal(subEndDay)
-		matchesPrematureFutureEnd := sub.CollectionPolicy == models.CollectionPolicyNMISchedule && endDay.Equal(subEndDay) && !t.ObservedBill.PeriodStart.After(now)
+		allowSkew := t.ObservedBill.PeriodEnd.Sub(t.ObservedBill.PeriodStart) > 48*time.Hour
+		dueMatches := dueDay.Equal(subEndDay) || (allowSkew && withinOneDay(dueDay, subEndDay))
+		endMatches := endDay.Equal(subEndDay) || (allowSkew && withinOneDay(endDay, subEndDay))
+		matchesCurrentDue := !t.OccurredAt.Before(cutoff) || dueMatches
+		matchesPrematureFutureEnd := sub.CollectionPolicy == models.CollectionPolicyNMISchedule && endMatches && !t.ObservedBill.PeriodStart.After(now)
 		if !matchesCurrentDue && !matchesPrematureFutureEnd {
 			continue
 		}
@@ -95,10 +117,27 @@ func renewFromRecordedCharges(ctx context.Context, d *db.DB, lc *subscriptions.S
 		return nil
 	}
 	due := latestDecline.ObservedBill.PeriodStart.UTC()
+	charges, err := d.Gen(ctx).ListRecordedSubscriptionCharges(ctx, gen.ListRecordedSubscriptionChargesParams{
+		MerchantID:      sub.MerchantID,
+		SubscriptionIds: []uuid.UUID{sub.ID},
+		Since:           due.Add(-24 * time.Hour),
+	})
+	if err != nil {
+		return err
+	}
+	for _, ch := range charges {
+		if ch.Status == "succeeded" {
+			return nil
+		}
+	}
 	var unpaidDue *time.Time
-	if sub.CollectionPolicy == models.CollectionPolicyNMISchedule &&
-		sub.CurrentPeriodEndsAt.UTC().Truncate(24*time.Hour).Equal(latestDecline.ObservedBill.PeriodEnd.UTC().Truncate(24*time.Hour)) &&
-		!sub.CurrentPeriodEndsAt.UTC().Truncate(24*time.Hour).Equal(due.Truncate(24*time.Hour)) {
+	endDay := latestDecline.ObservedBill.PeriodEnd.UTC().Truncate(24 * time.Hour)
+	subEndDay := sub.CurrentPeriodEndsAt.UTC().Truncate(24 * time.Hour)
+	dueDay := due.Truncate(24 * time.Hour)
+	allowSkew := latestDecline.ObservedBill.PeriodEnd.Sub(latestDecline.ObservedBill.PeriodStart) > 48*time.Hour
+	endMatches := endDay.Equal(subEndDay) || (allowSkew && withinOneDay(endDay, subEndDay))
+	dueMatches := dueDay.Equal(subEndDay) || (allowSkew && withinOneDay(dueDay, subEndDay))
+	if sub.CollectionPolicy == models.CollectionPolicyNMISchedule && endMatches && !dueMatches {
 		unpaidDue = &due
 	}
 	window, err := dunningWindowOf(ctx, d, sub)

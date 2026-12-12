@@ -854,4 +854,61 @@ func TestStagedActions(t *testing.T) {
 		require.Contains(t, cancelItems[0].Blockers, billing.BlockerReadonly)
 		require.Contains(t, cancelItems[0].Blockers, billing.BlockerDestructiveDisarmed)
 	})
+
+	t.Run("ReadOnly_stages_manual_rebill_and_drains_cleanly_on_full", func(t *testing.T) {
+		n := newResumedEnds(t)
+		// NMI declines the renewal so OpenRails sees a real missed/declined cycle.
+		n.card("202")
+		n.a.clock.advanceTo(n.due.Add(25 * time.Hour))
+		require.NotEmpty(t, n.p.core.RunDue())
+		require.NoError(t, n.p.persist(t.Context()))
+
+		// Flip merchant to ReadOnly + DestructiveDisarmed BEFORE running billing_pass.
+		ro := ops.ProviderWritesReadOnly
+		disarmed := false
+		setMerchantControls(t, n.a, &ro, &disarmed, "pure outbox manual_rebill readonly test")
+		baselineSales := len(n.p.core.Sales())
+
+		fleet := startFleet(t, n.a.world)
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		declined := subscriptionState(t, n.a, n.sub.ID, "past_due")
+		require.NotNil(t, declined.Dunning)
+		require.NotNil(t, declined.Dunning.NextRetryAt)
+		if declined.Dunning.NextRetryAt.After(n.a.clock.Now()) {
+			n.a.clock.advanceTo(declined.Dunning.NextRetryAt.Add(time.Minute))
+		}
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		settleOperations(t, fleet)
+
+		// Pure outbox (#1761): manual_rebill IS staged under ReadOnly, visible in
+		// Pending Actions with writes_readonly blocker, with ZERO external NMI charges.
+		require.Equal(t, baselineSales, len(n.p.core.Sales()), "ReadOnly must emit zero NMI charges")
+		require.Empty(t, n.p.charges(), "ReadOnly must emit zero manual rebill charges")
+		pending := getPendingActionsHTTP(t, n.a, n.a.aliceToken)
+		var rebillItem *billing.PendingActionItem
+		for i := range pending.Items {
+			if pending.Items[i].Kind == "manual_rebill" && pending.Items[i].SubscriptionID != nil && *pending.Items[i].SubscriptionID == n.sub.ID {
+				rebillItem = &pending.Items[i]
+				break
+			}
+		}
+		require.NotNil(t, rebillItem, "manual_rebill must be staged and visible in Pending Actions under ReadOnly")
+		require.Contains(t, rebillItem.Blockers, billing.BlockerReadonly)
+
+		// Raising to Limited still holds system-origin manual_rebill parked with zero charges.
+		lim := ops.ProviderWritesLimited
+		setMerchantControls(t, n.a, &lim, nil, "pure outbox limited hold check")
+		settleOperations(t, fleet)
+		require.Equal(t, baselineSales, len(n.p.core.Sales()), "Limited must still hold system manual_rebill parked")
+
+		// Fixing the card and raising to Full drains the staged manual_rebill cleanly.
+		n.card("")
+		full := ops.ProviderWritesFull
+		setMerchantControls(t, n.a, &full, nil, "pure outbox drain on full")
+		settleOperations(t, fleet)
+
+		subscriptionState(t, n.a, n.sub.ID, "active")
+		require.Equal(t, baselineSales+1, len(n.p.core.Sales()), "staged manual_rebill must execute once writes flip to full")
+		require.Empty(t, getPendingActionsHTTP(t, n.a, n.a.aliceToken).Items, "Pending Actions must be empty after full drain")
+	})
 }

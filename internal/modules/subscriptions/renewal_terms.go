@@ -331,15 +331,19 @@ func preparePreTaxRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscr
 	}
 	terms.ProductID, terms.Currency = price.ProductID, price.Currency
 	terms.AccessDurationHours, terms.ProviderAccessDefault = price.AccessDurationHours, price.ProviderAccessDefault
-	if months := price.BillingIntervalMonths; engine && months != nil {
+	if months := price.BillingIntervalMonths; months != nil && *months > 0 {
 		// Its cadence keeps its anchor; another starts its calendar here.
 		anchor := terms.PeriodStart
-		if !moved || current.BillingIntervalMonths != nil && *current.BillingIntervalMonths == *months {
-			if anchor, err = calendarAnchor(sub, *months); err != nil {
-				return terms, nil, nil, err
+		if engine {
+			if !moved || current.BillingIntervalMonths != nil && *current.BillingIntervalMonths == *months {
+				if anchor, err = calendarAnchor(sub, *months); err != nil {
+					return terms, nil, nil, err
+				}
 			}
+		} else if sub.CalendarAnchorAt != nil && !sub.CalendarAnchorAt.IsZero() {
+			anchor = sub.CalendarAnchorAt.UTC()
 		}
-		if err := calendarRenewal(&terms, anchor, *months, price.AccessDurationHours == nil); err != nil {
+		if err := calendarRenewal(&terms, anchor, *months, price.AccessDurationHours == nil && !price.ProviderAccessDefault); err != nil {
 			return terms, nil, nil, err
 		}
 	} else {
@@ -789,7 +793,9 @@ func applyRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscription, 
 		return false, err
 	}
 	sub.PriceID, sub.ProductID, sub.Quantity = terms.PriceID, terms.ProductID, CloneQuantity(terms.Quantity)
-	sub.CalendarAnchorAt = terms.CalendarAnchor
+	if sub.CollectionPolicy == models.CollectionPolicyEngine {
+		sub.CalendarAnchorAt = terms.CalendarAnchor
+	}
 	sub.AccessDurationHoursSnapshot = terms.AccessDurationHours
 	sub.ProviderAccessDefaultSnapshot = terms.ProviderAccessDefault
 	if !alreadyAdvanced {

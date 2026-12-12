@@ -42,12 +42,12 @@ func ResumedRecoveryReason(at time.Time) string {
 }
 
 var (
-	ErrRebillNotRetryable = errors.New("subscription is not retryable")
-	ErrRebillNearNextBill = errors.New("scheduled rebill is within 72 hours of NMI's next scheduled rebill")
-	ErrRebillReadOnly     = errors.New("scheduled rebill is paused while merchant writes are readonly")
-	ErrRebillInProgress   = errors.New("subscription has an unresolved payment operation")
-	ErrRebillKeyConflict  = errors.New("retry key belongs to a different accepted request")
-	ErrRebillUnsupported  = errors.New("customer-present retry is unsupported for this subscription")
+	ErrRebillNotRetryable     = errors.New("subscription is not retryable")
+	ErrRebillNearNextBill     = errors.New("scheduled rebill is within 72 hours of NMI's next scheduled rebill")
+	ErrRebillInProgress       = errors.New("subscription has an unresolved payment operation")
+	ErrRebillKeyConflict      = errors.New("retry key belongs to a different accepted request")
+	ErrRebillUnsupported      = errors.New("customer-present retry is unsupported for this subscription")
+	ErrDuplicateSiblingActive = fmt.Errorf("%w: customer already holds another live active sibling subscription for this product or tier group", ErrRebillNotRetryable)
 )
 
 // EnqueueCustomerManualRebill shares the scheduled admission lock and
@@ -67,6 +67,7 @@ func enqueueManualRebill(ctx context.Context, database *db.DB, clock clockwork.C
 	var accepted gen.BillingAction
 	replayed := false
 	nearNextBill := false
+	duplicateSibling := false
 	customer := customerKey != ""
 	now := timeutil.FirstClock(clock).Now()
 	mid, err := merchant.Require(ctx)
@@ -119,6 +120,41 @@ func enqueueManualRebill(ctx context.Context, database *db.DB, clock clockwork.C
 					return ErrRebillInProgress
 				}
 			} else {
+				// If the customer already holds another live active sibling
+				// subscription covering the same product or tier group,
+				// supersede an unsubmitted system rebill instead of reusing it.
+				hasSibling, sibErr := d.Gen(ctx).HasActiveSiblingSubscription(ctx, gen.HasActiveSiblingSubscriptionParams{
+					MerchantID:     mid.UUID(),
+					CustomerID:     sub.CustomerID,
+					SubscriptionID: sub.ID,
+				})
+				if sibErr != nil {
+					return sibErr
+				}
+				if hasSibling {
+					reason := "manual rebill skipped: customer already holds another live active sibling subscription"
+					n, serr := d.Gen(ctx).SupersedeUnsubmittedSystemAction(ctx, gen.SupersedeUnsubmittedSystemActionParams{
+						MerchantID: mid.UUID(),
+						ID:         active.ID,
+						Reason:     reason,
+					})
+					if serr != nil {
+						return serr
+					}
+					if n == 1 {
+						if _, cerr := d.Gen(ctx).CloseActionCollection(ctx, gen.CloseActionCollectionParams{
+							MerchantID: mid.UUID(),
+							ActionID:   active.ID,
+							Status:     StatusSuperseded,
+							Reason:     &reason,
+							Now:        &now,
+						}); cerr != nil {
+							return cerr
+						}
+						duplicateSibling = true
+						return nil
+					}
+				}
 				// If a previously parked unsubmitted system rebill aged into the
 				// 72h cutoff before NMI's next scheduled rebill, supersede it
 				// instead of reusing it.
@@ -161,12 +197,6 @@ func enqueueManualRebill(ctx context.Context, database *db.DB, clock clockwork.C
 			}
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return err
-		}
-		// Never accumulate new scheduled manual_rebill actions while the
-		// merchant is in readonly posture: turning writes back on must not
-		// burst-charge a stale multi-day backlog.
-		if !customer && (controls.View{DB: d}).Posture(ctx, mid.UUID()).ReadOnly() {
-			return ErrRebillReadOnly
 		}
 		c, _, err := subscriptions.LockCase(ctx, d, sub)
 		if err != nil {
@@ -241,6 +271,9 @@ func enqueueManualRebill(ctx context.Context, database *db.DB, clock clockwork.C
 		}
 		return nil
 	})
+	if err == nil && duplicateSibling {
+		return gen.BillingAction{}, false, ErrDuplicateSiblingActive
+	}
 	if err == nil && nearNextBill {
 		return gen.BillingAction{}, false, ErrRebillNearNextBill
 	}
@@ -278,6 +311,17 @@ func quoteRebill(ctx context.Context, d *db.DB, sub *models.Subscription, now ti
 	if !retryable || sub.CurrentPeriodEndsAt == nil || (!customer && c.NextAttemptAt != nil && c.NextAttemptAt.After(now)) {
 		return quote, ErrRebillNotRetryable
 	}
+	hasSibling, err := d.Gen(ctx).HasActiveSiblingSubscription(ctx, gen.HasActiveSiblingSubscriptionParams{
+		MerchantID:     mid.UUID(),
+		CustomerID:     sub.CustomerID,
+		SubscriptionID: sub.ID,
+	})
+	if err != nil {
+		return quote, err
+	}
+	if hasSibling {
+		return quote, ErrDuplicateSiblingActive
+	}
 	ordinal := 0
 	previous, err := d.Gen(ctx).GetLatestManualRebillForPeriod(ctx, gen.GetLatestManualRebillForPeriodParams{MerchantID: mid.UUID(), SubscriptionID: sub.ID, PeriodStart: sub.CurrentPeriodEndsAt.UTC()})
 	if err == nil {
@@ -303,7 +347,7 @@ func quoteRebill(ctx context.Context, d *db.DB, sub *models.Subscription, now ti
 		return quote, err
 	}
 	var nextBillingAt time.Time
-	if !customer {
+	{
 		periodEnd := terms.PeriodEnd
 		if hasCase && !c.PeriodEnd.IsZero() && c.PeriodEnd.Before(periodEnd) {
 			periodEnd = c.PeriodEnd
@@ -380,7 +424,7 @@ func quoteRebill(ctx context.Context, d *db.DB, sub *models.Subscription, now ti
 	if err != nil {
 		return quote, err
 	}
-	if !customer && !nextBillingAt.IsZero() {
+	if !nextBillingAt.IsZero() {
 		// Cap the action's relevance window at 72h before NMI's next scheduled
 		// rebill so even a parked action expires instead of firing inside the
 		// proximity cutoff once writes flip to full.

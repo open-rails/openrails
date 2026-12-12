@@ -304,3 +304,59 @@ func (m *Mock) HideValidations(hidden bool) {
 	defer m.mu.Unlock()
 	m.hideValidations = hidden
 }
+
+// SetAdvanceNextBillingOnDecline configures whether declined scheduled renewals
+// advance Schedule.NextBilling by one billing cycle.
+func (m *Mock) SetAdvanceNextBillingOnDecline(enabled bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.advanceOnDecline = enabled
+}
+
+// SetRollNextBillingWhenPaused configures whether due Paused schedules advance
+// NextBilling without charging the card.
+func (m *Mock) SetRollNextBillingWhenPaused(enabled bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.rollWhenPaused = enabled
+}
+
+// SetEnforceCardExpiry configures whether RunDue and Direct Post sales decline
+// expired cards (Exp < now) with 223 unless Vault.AccountUpdater is true.
+func (m *Mock) SetEnforceCardExpiry(enabled bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.enforceCardExpiry = enabled
+}
+
+// SetVisibilityLag sets how long newly created scheduled renewal transactions
+// stay hidden from query.php while /v5/subscriptions reflects updated dates.
+func (m *Mock) SetVisibilityLag(d time.Duration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.visibilityLag = d
+}
+
+// SetOutage returns HTTP 503 on transact.php, query.php and v5 endpoints until
+// the mock clock reaches until. A zero time clears the outage.
+func (m *Mock) SetOutage(until time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if until.IsZero() {
+		m.outageUntil = time.Time{}
+		return
+	}
+	m.outageUntil = until.UTC()
+}
+
+// ClearOutage ends any active simulated outage window immediately.
+func (m *Mock) ClearOutage() {
+	m.SetOutage(time.Time{})
+}
+
+// InOutage reports whether the gateway is currently in a simulated 503 outage.
+func (m *Mock) InOutage() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return !m.outageUntil.IsZero() && m.now().Before(m.outageUntil)
+}

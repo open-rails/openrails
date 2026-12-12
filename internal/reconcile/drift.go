@@ -624,23 +624,51 @@ func resolveSubscriptionHistoricalEndedAt(ctx context.Context, q *gen.Queries, s
 }
 
 // resolveDecisionHistoricalEndedAt backdates d.EvidenceAt on discovery-ended
-// cancels (provider_ended / unpaid_cutoff) after Decide has passed the
-// staleness gate, so ApplyDecision stamps the last paid period end rather than
-// discovery time.
+// cancels (provider_ended / unpaid_cutoff / externally paused NMI) after Decide
+// has passed the staleness gate, so ApplyDecision stamps the last paid period
+// end rather than discovery time.
 func resolveDecisionHistoricalEndedAt(ctx context.Context, database *db.DB, sub *models.Subscription, d *Decision, now time.Time) error {
 	if d == nil || d.Kind != TransitionCancel {
 		return nil
 	}
-	if !((d.RemoteGone && !d.KeepsPaidTime) || d.Certainty == collection.CertaintyResumeCutoff) {
+	pausedExpired := d.Certainty == collection.CertaintyProviderPaused && !d.KeepsPaidTime
+	if !((d.RemoteGone && !d.KeepsPaidTime) || d.Certainty == collection.CertaintyResumeCutoff || pausedExpired) {
 		return nil
 	}
 	ref := d.EvidenceAt
 	if ref.IsZero() {
 		ref = now
 	}
+	ref = ref.UTC()
 	endedAt, err := resolveSubscriptionHistoricalEndedAt(ctx, database.Gen(ctx), sub, d.Backfill, ref)
 	if err != nil {
 		return err
+	}
+	if pausedExpired {
+		clamp := func(at time.Time) time.Time {
+			if sub != nil && sub.StartedAt != nil {
+				start := sub.StartedAt.UTC()
+				if at.Before(start) {
+					if start.Before(ref) {
+						return start
+					}
+					return ref
+				}
+			}
+			return at
+		}
+		if d.PaidThrough != nil && !d.PaidThrough.After(ref) {
+			pt := d.PaidThrough.UTC()
+			if endedAt.Equal(ref) || (sub.CurrentPeriodEndsAt != nil && endedAt.Equal(sub.CurrentPeriodEndsAt.UTC()) && pt.After(endedAt)) {
+				endedAt = clamp(pt)
+			}
+		} else if d.PaidThrough == nil && endedAt.Equal(ref) {
+			if sub != nil && sub.StartedAt != nil && sub.StartedAt.Before(ref) {
+				endedAt = sub.StartedAt.UTC()
+			} else if d.StatedStart != nil && d.StatedStart.Before(ref) {
+				endedAt = d.StatedStart.UTC()
+			}
+		}
 	}
 	d.EvidenceAt = endedAt
 	return nil

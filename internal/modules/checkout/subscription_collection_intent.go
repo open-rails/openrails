@@ -86,6 +86,17 @@ func (h *SubscriptionCollectionHandler) CheckRelevance(ctx context.Context, in g
 			return intents.SupersededBy("renewal invoice is already " + inv.Status), nil
 		}
 	}
+	hasSibling, err := h.DB.Gen(ctx).HasActiveSiblingSubscription(ctx, gen.HasActiveSiblingSubscriptionParams{
+		MerchantID:     in.MerchantID,
+		CustomerID:     sub.CustomerID,
+		SubscriptionID: sub.ID,
+	})
+	if err != nil {
+		return intents.Relevance{}, err
+	}
+	if hasSibling {
+		return intents.SupersededBy("customer already holds another live active sibling subscription for this product or tier group"), nil
+	}
 	return intents.StillRelevant(), nil
 }
 func (h *SubscriptionCollectionHandler) now() time.Time { return h.Clock.Now() }
@@ -118,7 +129,11 @@ func (h *SubscriptionCollectionHandler) Execute(ctx context.Context, in gen.Bill
 	method, _, _, err := h.validateAndFence(ctx, in, p, nil)
 	if err != nil {
 		if errors.Is(err, errEngineObligationChanged) || errors.Is(err, payments.ErrInstrumentChanged) {
-			return h.completeNotExecuted(ctx, in, p, "instrument_changed", err.Error())
+			code := "instrument_changed"
+			if errors.Is(err, intents.ErrDuplicateSiblingActive) {
+				code = "not_executed"
+			}
+			return h.completeNotExecuted(ctx, in, p, code, err.Error())
 		}
 		return intents.Parked(err.Error())
 	}
@@ -140,7 +155,11 @@ func (h *SubscriptionCollectionHandler) Execute(ctx context.Context, in gen.Bill
 	_, proof, first, err := h.validateAndFence(ctx, in, p, h.firstSubmission(in))
 	if err != nil {
 		if errors.Is(err, errEngineObligationChanged) || errors.Is(err, payments.ErrInstrumentChanged) {
-			return h.completeNotExecuted(ctx, in, p, "instrument_changed", err.Error())
+			code := "instrument_changed"
+			if errors.Is(err, intents.ErrDuplicateSiblingActive) {
+				code = "not_executed"
+			}
+			return h.completeNotExecuted(ctx, in, p, code, err.Error())
 		}
 		return intents.Parked("fence engine submission: " + err.Error())
 	}
@@ -327,6 +346,17 @@ func (h *SubscriptionCollectionHandler) validateAndFence(ctx context.Context, in
 		}
 		if sub.CollectionPolicy != models.CollectionPolicyEngine || string(sub.Rail) != in.Rail || sub.RailSubscriptionID != "" || sub.CustomerID != p.Renewal.CustomerID || sub.PspID != p.Renewal.PSPID || charged == nil || *charged != p.PaymentMethodID || sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.Equal(p.PreviousPeriodEnd) || sub.PriceID != p.Renewal.FromPriceID || sub.ProductID != p.Renewal.FromProductID || (sub.Status != models.StatusActive && sub.Status != models.StatusPastDue) || sub.CancelAtPeriodEnd || sub.CanceledAt != nil || sub.DeletionScheduledAt != nil || failures != p.FailureCount {
 			return errEngineObligationChanged
+		}
+		hasSibling, err := q.HasActiveSiblingSubscription(ctx, gen.HasActiveSiblingSubscriptionParams{
+			MerchantID:     in.MerchantID,
+			CustomerID:     sub.CustomerID,
+			SubscriptionID: sub.ID,
+		})
+		if err != nil {
+			return err
+		}
+		if hasSibling {
+			return fmt.Errorf("%w: %w", errEngineObligationChanged, intents.ErrDuplicateSiblingActive)
 		}
 		admissionEnd, err := subscriptions.EngineRenewalAdmissionEnd(sub.Status, p.Renewal.PeriodStart, p.Renewal.PeriodEnd)
 		if err != nil {

@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	ccbillint "github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/payments"
@@ -1299,4 +1300,255 @@ func boundCCBillSchedulePeriod(ctx context.Context, database *db.DB, lc *subscri
 		DecidedPeriodEnd: sub.CurrentPeriodEndsAt,
 		Reason:           "ccbill_provider_schedule_period",
 	}, now)
+}
+
+// ApplyActiveMembers hydrates local CCBill subscriptions from a single
+// DataLink ACTIVEMEMBERS roster pull: mirrors billing.provider_schedules, fills
+// missing/earlier started_at, bounds current_period_starts_at/ends_at without
+// shortening fresher paid periods, stamps provider_read_at, clears matching
+// psp_reads / marks import_records as read, and recomputes product_access and
+// MRR history. Subscriptions absent from ACTIVEMEMBERS are never ended here.
+func ApplyActiveMembers(ctx context.Context, database *db.DB, merchantID, psp uuid.UUID, records []ccbillint.CCBillRecord, now time.Time) error {
+	now = now.UTC()
+	ctx = merchant.WithID(ctx, billing.MerchantID(merchantID))
+
+	byKey := make(map[string]ccbillint.CCBillRecord, len(records))
+	var keys []string
+	for _, rec := range records {
+		if !ccbillint.IsDataLinkActiveStatus(rec.Status) {
+			continue
+		}
+		rawRef := strings.TrimSpace(rec.SubscriptionID)
+		key := rails.SubscriptionKey(string(models.RailCCBill), rawRef)
+		if key == "" {
+			continue
+		}
+		if prev, seen := byKey[key]; !seen {
+			keys = append(keys, key)
+			byKey[key] = rec
+		} else if preferActiveMemberRecord(rec, prev) {
+			byKey[key] = rec
+		}
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+
+	const lookupBatchSize = 1000
+	var matched []gen.ListSubscriptionsByPSPSubIDsRow
+	for start := 0; start < len(keys); start += lookupBatchSize {
+		end := min(start+lookupBatchSize, len(keys))
+		chunk := keys[start:end]
+		lookup := gen.ListSubscriptionsByPSPSubIDsParams{
+			MerchantID: merchantID,
+			PspIds:     make([]uuid.UUID, 0, len(chunk)),
+			Rails:      make([]string, 0, len(chunk)),
+			Refs:       make([]string, 0, len(chunk)),
+		}
+		for _, key := range chunk {
+			lookup.PspIds = append(lookup.PspIds, psp)
+			lookup.Rails = append(lookup.Rails, string(models.RailCCBill))
+			lookup.Refs = append(lookup.Refs, strings.TrimSpace(byKey[key].SubscriptionID))
+		}
+		rows, err := database.Gen(ctx).ListSubscriptionsByPSPSubIDs(ctx, lookup)
+		if err != nil {
+			return fmt.Errorf("lookup local CCBill subscriptions for ACTIVEMEMBERS: %w", err)
+		}
+		matched = append(matched, rows...)
+	}
+	if len(matched) == 0 {
+		return nil
+	}
+
+	lc := subscriptions.NewSubscriptionLifecycleService(database, nil, nil, nil, nil, clockwork.NewFakeClockAt(now))
+	repo := subscriptions.NewSubscriptionRepo(database)
+	seenSub := make(map[uuid.UUID]struct{}, len(matched))
+	restateSet := map[uuid.UUID]struct{}{}
+	recomputeCustomers := map[uuid.UUID]struct{}{}
+	var settledReadIDs []uuid.UUID
+	var errs error
+
+	for _, m := range matched {
+		subID := m.BillingSubscription.ID
+		if _, dup := seenSub[subID]; dup {
+			continue
+		}
+		seenSub[subID] = struct{}{}
+
+		key := models.DerefStr(m.BillingSubscription.RailSubscriptionKey)
+		if key == "" {
+			key = rails.SubscriptionKey(string(models.RailCCBill), m.AskedRef)
+		}
+		rec, ok := byKey[key]
+		if !ok {
+			continue
+		}
+		sub, err := repo.GetByID(ctx, subID)
+		if err != nil {
+			errs = errors.Join(errs, fmt.Errorf("load %s for ACTIVEMEMBERS: %w", billing.SubscriptionID(subID), err))
+			continue
+		}
+		if sub.CollectionPolicy == models.CollectionPolicyEngine {
+			continue
+		}
+
+		rs := activeMemberRemoteSubscription(rec, now)
+		if err := database.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			txq := database.NewWithPgxTx(tx).Gen(ctx)
+			if err := reconcile.MirrorProviderSchedule(ctx, txq, merchantID, psp, reconcile.ProviderCCBill, rs, now, reconcile.ObservationSourceRoster, &now); err != nil {
+				return err
+			}
+			if subacc := strings.TrimSpace(rec.Subaccount); subacc != "" && strings.Trim(subacc, "0123456789") == "" && sub.CCBillSubacc() != subacc {
+				_, _ = txq.SetSubscriptionCCBillSubacc(ctx, gen.SetSubscriptionCCBillSubaccParams{
+					MerchantID: merchantID,
+					ID:         sub.ID,
+					Subacc:     subacc,
+					Now:        now,
+				})
+			}
+			return nil
+		}); err != nil {
+			errs = errors.Join(errs, fmt.Errorf("mirror CCBill ACTIVEMEMBERS schedule for %s: %w", billing.SubscriptionID(subID), err))
+			continue
+		}
+
+		startChanged := false
+		if !rec.StartedAt.IsZero() && reconcile.ShouldRecoverStart(sub, &rec.StartedAt, now) {
+			startedAt := rec.StartedAt.UTC()
+			if err := database.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := reconcile.FillSubscriptionUnknowns(ctx, database.NewWithPgxTx(tx), sub.ID, nil, &startedAt, now, nil)
+				return err
+			}); err != nil {
+				errs = errors.Join(errs, fmt.Errorf("recover CCBill ACTIVEMEMBERS start for %s: %w", billing.SubscriptionID(subID), err))
+				continue
+			}
+			startChanged = true
+		}
+
+		if sub.Status == models.StatusEnded {
+			if startChanged {
+				restateSet[sub.ID] = struct{}{}
+			}
+			continue
+		}
+
+		bounded, berr := boundCCBillSchedulePeriod(ctx, database, lc, sub.ID, key, nil, now)
+		if berr != nil {
+			errs = errors.Join(errs, fmt.Errorf("bound CCBill ACTIVEMEMBERS period for %s: %w", billing.SubscriptionID(subID), berr))
+			continue
+		}
+
+		cur, err := repo.GetByID(ctx, sub.ID)
+		if err != nil {
+			errs = errors.Join(errs, fmt.Errorf("reload %s after ACTIVEMEMBERS: %w", billing.SubscriptionID(subID), err))
+			continue
+		}
+
+		paidThrough := activeMemberPaidThrough(rec)
+		settled := cur.CurrentPeriodEndsAt != nil || (paidThrough != nil && paidThrough.After(now))
+		if settled {
+			if cur.ProviderReadAt == nil || cur.ProviderReadAt.Before(now) {
+				if err := database.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+					return subscriptions.StampProviderRead(ctx, database.NewWithPgxTx(tx).Gen(ctx), cur.MerchantID, cur.ID, now)
+				}); err != nil {
+					errs = errors.Join(errs, fmt.Errorf("stamp CCBill ACTIVEMEMBERS read for %s: %w", billing.SubscriptionID(subID), err))
+					continue
+				}
+			}
+			settledReadIDs = append(settledReadIDs, cur.ID)
+			recomputeCustomers[cur.CustomerID] = struct{}{}
+			restateSet[cur.ID] = struct{}{}
+		} else if startChanged || bounded {
+			recomputeCustomers[cur.CustomerID] = struct{}{}
+			restateSet[cur.ID] = struct{}{}
+		}
+	}
+
+	if len(settledReadIDs) > 0 || len(restateSet) > 0 {
+		var restateIDs []uuid.UUID
+		if len(restateSet) > 0 {
+			restateIDs = make([]uuid.UUID, 0, len(restateSet))
+			for id := range restateSet {
+				restateIDs = append(restateIDs, id)
+			}
+			slices.SortFunc(restateIDs, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
+		}
+		if err := database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			txq := database.NewWithPgxTx(tx).Gen(ctx)
+			if len(settledReadIDs) > 0 {
+				if err := txq.SettlePSPReads(ctx, gen.SettlePSPReadsParams{MerchantID: merchantID, Ids: settledReadIDs, FullRead: true}); err != nil {
+					return fmt.Errorf("clear CCBill ACTIVEMEMBERS psp_reads: %w", err)
+				}
+				if err := mrrhistory.RecordUnverifiedRisk(ctx, txq, merchantID, settledReadIDs, false, now); err != nil {
+					return fmt.Errorf("clear CCBill ACTIVEMEMBERS unverified risk: %w", err)
+				}
+			}
+			if len(restateIDs) > 0 {
+				if err := mrrhistory.Restate(ctx, txq, merchantID, restateIDs, now); err != nil {
+					return fmt.Errorf("restate CCBill ACTIVEMEMBERS MRR history: %w", err)
+				}
+			}
+			return nil
+		}); err != nil {
+			errs = errors.Join(errs, err)
+		}
+	}
+
+	if len(recomputeCustomers) > 0 {
+		custIDs := make([]uuid.UUID, 0, len(recomputeCustomers))
+		for cid := range recomputeCustomers {
+			custIDs = append(custIDs, cid)
+		}
+		slices.SortFunc(custIDs, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
+		for _, cid := range custIDs {
+			if err := database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				return entitlements.NewEntitlementService(database.NewWithPgxTx(tx)).RecomputeCustomerAccessAt(ctx, cid, now)
+			}); err != nil {
+				errs = errors.Join(errs, fmt.Errorf("recompute access after CCBill ACTIVEMEMBERS for customer %s: %w", billing.CustomerID(cid), err))
+			}
+		}
+	}
+
+	return errs
+}
+
+func activeMemberPaidThrough(rec ccbillint.CCBillRecord) *time.Time {
+	var raw *time.Time
+	switch {
+	case rec.NextBillingAt != nil && !rec.NextBillingAt.IsZero():
+		raw = rec.NextBillingAt
+	case rec.ExpiresAt != nil && !rec.ExpiresAt.IsZero():
+		raw = rec.ExpiresAt
+	default:
+		return nil
+	}
+	t := raw.UTC()
+	if t.Hour() == 0 && t.Minute() == 0 && t.Second() == 0 && t.Nanosecond() == 0 {
+		t = ccbillint.DayEnd(t)
+	}
+	return &t
+}
+
+func activeMemberRemoteSubscription(rec ccbillint.CCBillRecord, now time.Time) reconcile.RemoteSubscription {
+	rs := RemoteSubscription(rec)
+	rs.NextBillingAt = activeMemberPaidThrough(rec)
+	if !rec.StartedAt.IsZero() && !rec.StartedAt.After(now) {
+		started := rec.StartedAt.UTC()
+		rs.StartedAt = &started
+	} else {
+		rs.StartedAt = nil
+	}
+	return rs
+}
+
+func preferActiveMemberRecord(cand, prev ccbillint.CCBillRecord) bool {
+	candEnd := activeMemberPaidThrough(cand)
+	prevEnd := activeMemberPaidThrough(prev)
+	if candEnd != nil && (prevEnd == nil || candEnd.After(*prevEnd)) {
+		return true
+	}
+	if prevEnd != nil && (candEnd == nil || prevEnd.After(*candEnd)) {
+		return false
+	}
+	return !cand.StartedAt.IsZero() && (prev.StartedAt.IsZero() || cand.StartedAt.Before(prev.StartedAt))
 }

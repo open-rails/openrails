@@ -123,13 +123,73 @@ ORDER BY created_at DESC, id DESC;
 
 -- name: GetLifecycleSubscriptionByCustomerAndProduct :one
 -- NULLS FIRST prioritizes indefinite subscriptions.
-SELECT * FROM billing.subscriptions sub
+SELECT sub.* FROM billing.subscriptions sub
+JOIN billing.products target ON target.merchant_id = sub.merchant_id AND target.id = sqlc.arg(product_id)::uuid
+LEFT JOIN billing.products existing ON existing.merchant_id = sub.merchant_id AND existing.id = sub.product_id
 WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND sub.customer_id = $1
-  AND sub.product_id = $2
+  AND (
+      sub.product_id = sqlc.arg(product_id)::uuid
+      OR (target.tier_group IS NOT NULL AND COALESCE(sub.tier_group, existing.tier_group) = target.tier_group)
+      OR EXISTS (
+          SELECT 1 FROM billing.subscription_items si
+          LEFT JOIN billing.products ip ON ip.merchant_id = si.merchant_id AND ip.id = si.product_id
+          WHERE si.merchant_id = sub.merchant_id AND si.subscription_id = sub.id
+            AND si.removed_at IS NULL
+            AND (si.product_id = sqlc.arg(product_id)::uuid OR (target.tier_group IS NOT NULL AND COALESCE(si.tier_group, ip.tier_group) = target.tier_group))
+      )
+  )
   AND sub.status IN ('active', 'past_due')
   AND sub.deleted_at IS NULL
 ORDER BY sub.current_period_ends_at DESC NULLS FIRST
 LIMIT 1;
+
+-- name: HasActiveSiblingSubscription :one
+-- Reports whether the customer already holds another live active sibling
+-- subscription covering any product or tier group of subscription_id
+-- (checking both primary subscription columns and live subscription_items).
+WITH target_cov AS (
+    SELECT s.product_id, COALESCE(s.tier_group, p.tier_group) AS tier_group
+    FROM billing.subscriptions s
+    LEFT JOIN billing.products p ON p.merchant_id = s.merchant_id AND p.id = s.product_id
+    WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND s.id = sqlc.arg(subscription_id)::uuid
+      AND s.deleted_at IS NULL
+    UNION
+    SELECT si.product_id, COALESCE(si.tier_group, p.tier_group) AS tier_group
+    FROM billing.subscription_items si
+    LEFT JOIN billing.products p ON p.merchant_id = si.merchant_id AND p.id = si.product_id
+    WHERE si.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND si.subscription_id = sqlc.arg(subscription_id)::uuid
+      AND si.removed_at IS NULL
+)
+SELECT EXISTS (
+    SELECT 1
+    FROM billing.subscriptions o
+    LEFT JOIN billing.products op ON op.merchant_id = o.merchant_id AND op.id = o.product_id
+    JOIN target_cov tc ON (
+        o.product_id = tc.product_id
+        OR (tc.tier_group IS NOT NULL AND COALESCE(o.tier_group, op.tier_group) = tc.tier_group)
+    )
+    WHERE o.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND o.customer_id = sqlc.arg(customer_id)::uuid
+      AND o.id <> sqlc.arg(subscription_id)::uuid
+      AND o.status = 'active'
+      AND o.deleted_at IS NULL
+    UNION ALL
+    SELECT 1
+    FROM billing.subscriptions o
+    JOIN billing.subscription_items osi ON osi.merchant_id = o.merchant_id AND osi.subscription_id = o.id AND osi.removed_at IS NULL
+    LEFT JOIN billing.products oip ON oip.merchant_id = osi.merchant_id AND oip.id = osi.product_id
+    JOIN target_cov tc ON (
+        osi.product_id = tc.product_id
+        OR (tc.tier_group IS NOT NULL AND COALESCE(osi.tier_group, oip.tier_group) = tc.tier_group)
+    )
+    WHERE o.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND o.customer_id = sqlc.arg(customer_id)::uuid
+      AND o.id <> sqlc.arg(subscription_id)::uuid
+      AND o.status = 'active'
+      AND o.deleted_at IS NULL
+)::boolean;
 
 -- name: GetActiveSubscriptionByCustomerAt :one
 SELECT * FROM billing.subscriptions sub

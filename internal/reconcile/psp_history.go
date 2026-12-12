@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/jobargs"
+	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/collection"
@@ -65,6 +66,8 @@ func (v *Verifier) ReadHistory(ctx context.Context, mid billing.MerchantID, psp 
 			return nil
 		}
 		beforeCursor, hadBeforeCursor, _ := HistoryMark(ctx, v.DB.Gen(ctx), mid.UUID(), psp, HistoryCursor)
+		beforeRoster, rosterErr := v.DB.Gen(ctx).GetPSPRosterMark(ctx, gen.GetPSPRosterMarkParams{MerchantID: mid.UUID(), PspID: psp})
+		hadBeforeRoster := rosterErr == nil
 		var err error
 		wait, err = hp.StepHistory(ctx, HistoryStepRequest{
 			Armed:      armed,
@@ -81,7 +84,9 @@ func (v *Verifier) ReadHistory(ctx context.Context, mid billing.MerchantID, psp 
 			return err
 		}
 		afterCursor, hasAfterCursor, markErr := HistoryMark(ctx, v.DB.Gen(ctx), mid.UUID(), psp, HistoryCursor)
-		if markErr == nil && historyStepProgressed(beforeCursor, hadBeforeCursor, afterCursor, hasAfterCursor, wait) {
+		afterRoster, afterRosterErr := v.DB.Gen(ctx).GetPSPRosterMark(ctx, gen.GetPSPRosterMarkParams{MerchantID: mid.UUID(), PspID: psp})
+		rosterProgressed := afterRosterErr == nil && (!hadBeforeRoster || !afterRoster.Equal(beforeRoster))
+		if (markErr == nil && historyStepProgressed(beforeCursor, hadBeforeCursor, afterCursor, hasAfterCursor, wait)) || rosterProgressed {
 			recordPSPReadProgress(ctx, v.DB, mid.UUID(), psp, now)
 		}
 		if err := v.finishHistoryStep(ctx, mid, psp, provider, now, wait); err != nil {
@@ -416,6 +421,7 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 		return 0, false, err
 	}
 	historyCoversResumeCutoff := hasHistoryCursor && !historyCursor.After(now.AddDate(0, -ResumeCutoff, 0))
+	evidenceFloor := EvidenceFloorFor(ctx, v.DB, mid.UUID())
 	settledCount := 0
 	hadDeferred := false
 	after := uuid.Nil
@@ -494,6 +500,92 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 				continue
 			}
 			hadDeferred = true
+			if sub.Rail == models.RailNMI {
+				if ps, perr := q.GetProviderSchedule(ctx, gen.GetProviderScheduleParams{
+					MerchantID:         sub.MerchantID,
+					PspID:              sub.PspID,
+					Rail:               string(sub.Rail),
+					RailSubscriptionID: sub.RailSubscriptionID,
+				}); perr == nil && ps.Status == string(ProviderSchedulePaused) {
+					if sub.CancelAtPeriodEnd || (sub.Status == models.StatusPastDue && sub.SubStatus != nil && *sub.SubStatus == models.SubStatusAwaitingMethod) {
+						continue
+					}
+					if state, serr := subscriptionStateFor(ctx, v.DB, sub); serr == nil && holdPausedSchedule(state) {
+						continue
+					}
+					if !evidenceFloor.IsZero() && ps.ObservedAt.Before(evidenceFloor) {
+						unconfirmed = append(unconfirmed, sub.ID)
+						continue
+					}
+					cycle := billingCycle{}
+					if ps.IntervalDays != nil && *ps.IntervalDays > 0 {
+						cycle.hours = int(*ps.IntervalDays) * 24
+					}
+					if ps.IntervalMonths != nil && *ps.IntervalMonths > 0 {
+						cycle.months = int(*ps.IntervalMonths)
+					}
+					if !cycle.known() && sub.ProviderTerms != nil {
+						cycle = billingCycle{sub.ProviderTerms.Hours, sub.ProviderTerms.Months}
+					}
+					if !cycle.known() && sub.PriceID != uuid.Nil {
+						if h, m, cerr := cycleOf(ctx, v.DB, sub); cerr == nil {
+							cycle = billingCycle{h, m}
+						}
+					}
+					var approved *time.Time
+					if b := charges[sub.ID]; b != nil {
+						approved = b.approved
+					}
+					base := Decision{
+						RemoteGone:       false,
+						ProviderKind:     lifecycle.CancelProvider,
+						Certainty:        collection.CertaintyProviderPaused,
+						ReadAt:           sub.ProviderReadAt.UTC(),
+						DecidedStatus:    string(sub.Status),
+						DecidedPeriodEnd: sub.CurrentPeriodEndsAt,
+					}
+					switch {
+					case approved != nil && cycle.known():
+						paidStart := approved.UTC()
+						paidThrough := cycle.add(paidStart, 1)
+						if paidThrough.After(now) {
+							base.Kind = TransitionCancel
+							base.KeepsPaidTime = true
+							base.NewPeriodStart = &paidStart
+							base.PaidThrough = &paidThrough
+							base.EvidenceAt = now
+							base.Reason = reasonProviderSchedulePausedPeriodEnd
+						} else {
+							base.Kind = TransitionCancel
+							base.KeepsPaidTime = false
+							base.PaidThrough = &paidThrough
+							base.EvidenceAt = paidThrough
+							base.Reason = reasonProviderSchedulePausedExpired
+						}
+						decisions = append(decisions, pendingDecision{sub: sub, decision: base})
+					case approved != nil:
+						unconfirmed = append(unconfirmed, sub.ID)
+					default:
+						covered := hasHistoryCursor && ((cycle.known() && !historyCursor.After(cycle.add(now, -1))) ||
+							(sub.StartedAt != nil && !historyCursor.After(*sub.StartedAt)) ||
+							!historyCursor.After(HistoryFloor))
+						if !covered {
+							unconfirmed = append(unconfirmed, sub.ID)
+							continue
+						}
+						endedAt := sub.ProviderReadAt.UTC()
+						if sub.StartedAt != nil && sub.StartedAt.Before(endedAt) {
+							endedAt = sub.StartedAt.UTC()
+						}
+						base.Kind = TransitionCancel
+						base.KeepsPaidTime = false
+						base.EvidenceAt = endedAt
+						base.Reason = reasonProviderSchedulePausedExpired
+						decisions = append(decisions, pendingDecision{sub: sub, decision: base})
+					}
+					continue
+				}
+			}
 			next, hasNext := nextDue[sub.ID]
 			if sub.ProviderTerms == nil || !hasNext {
 				if sub.Rail == models.RailCCBill && sub.Status == models.StatusActive && !sub.CancelAtPeriodEnd {
@@ -567,7 +659,12 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 					if last == nil {
 						last = sub.StartedAt
 					}
-					if last != nil && last.AddDate(0, ResumeCutoff, 0).Before(now) && (approved != nil || historyCoversResumeCutoff) {
+					cutoffAnchor := last
+					if cutoffAnchor != nil && cycle.known() {
+						shifted := cycle.add(*cutoffAnchor, 1)
+						cutoffAnchor = &shifted
+					}
+					if cutoffAnchor != nil && cutoffAnchor.AddDate(0, ResumeCutoff, 0).Before(now) && (approved != nil || historyCoversResumeCutoff) {
 						endedAt, rerr := resolveSubscriptionHistoricalEndedAt(ctx, q, sub, nil, sub.ProviderReadAt.UTC())
 						if rerr != nil {
 							return settledCount, hadDeferred, rerr
@@ -604,7 +701,12 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 				if last == nil {
 					last = sub.StartedAt
 				}
-				if last != nil && last.AddDate(0, ResumeCutoff, 0).Before(now) && (approved != nil || historyCoversResumeCutoff) {
+				cutoffAnchor := last
+				if cutoffAnchor != nil {
+					shifted := cycle.add(*cutoffAnchor, 1)
+					cutoffAnchor = &shifted
+				}
+				if cutoffAnchor != nil && cutoffAnchor.AddDate(0, ResumeCutoff, 0).Before(now) && (approved != nil || historyCoversResumeCutoff) {
 					endedAt, rerr := resolveSubscriptionHistoricalEndedAt(ctx, q, sub, nil, sub.ProviderReadAt.UTC())
 					if rerr != nil {
 						return settledCount, hadDeferred, rerr
@@ -636,8 +738,9 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 		var settledIDs []uuid.UUID
 		var bookIDs []uuid.UUID
 		bookCharged := map[uuid.UUID]*time.Time{}
+		applyCtx := subscriptions.WithProviderRead(ctx, psp, now)
 		for _, p := range decisions {
-			applied, err := ApplyDecision(ctx, v.DB, lc, p.sub, p.decision, now)
+			applied, err := ApplyDecision(applyCtx, v.DB, lc, p.sub, p.decision, now)
 			if err != nil {
 				v.Log.WarnContext(ctx, "psp history: could not settle hot-window subscription", "subscription_id", p.sub.ID, logx.Err(err))
 				continue

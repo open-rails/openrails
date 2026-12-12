@@ -25,7 +25,7 @@ func (m *Mock) directPost(form url.Values) string {
 	switch {
 	case form.Get("type") == "validate":
 		return m.validate(form)
-	case form.Get("type") == "sale":
+	case form.Get("type") == "sale" || form.Get("recurring") == "rebill_subscription":
 		return m.sale(form)
 	case form.Get("type") == "refund":
 		return m.directRefund(form)
@@ -103,9 +103,13 @@ func (m *Mock) sale(form url.Values) string {
 		// approvals; the request does not repeat those saved terms.
 		amount, currency, scheduleID = s.Amount, "USD", s.ID
 	}
-	if code := charged.Decline; code != "" && code != "vault" {
-		d := &Sale{Book: book(form), TransactionID: m.txnID(), OrderID: order, OrderDescription: form.Get("order_description"), Vault: v.ID, BillingID: v.BillingID, Amount: amount, ScheduleID: scheduleID,
-			Currency: currency, Card: *charged, Declined: code, IssuerCode: m.issuers[charged.Last4], DeclineText: m.texts[charged.Last4], At: m.now()}
+	billingID := form.Get("billing_id")
+	if billingID == "" {
+		billingID = v.BillingID
+	}
+	if code, text, issuer := m.declineFor(v, *charged, m.now(), m.enforceCardExpiry); code != "" {
+		d := &Sale{Book: book(form), TransactionID: m.txnID(), OrderID: order, OrderDescription: form.Get("order_description"), Vault: v.ID, BillingID: billingID, Amount: amount, ScheduleID: scheduleID,
+			Currency: currency, Card: *charged, Declined: code, IssuerCode: issuer, DeclineText: text, At: m.now()}
 		m.sales = append(m.sales, d)
 		vaultID := v.ID
 		if form.Get("ccnumber") != "" && form.Get("customer_vault") == "add_customer" && charged.VaultsDeclined {
@@ -120,7 +124,7 @@ func (m *Mock) sale(form url.Values) string {
 		m.duplicate--
 		return rejected("Duplicate transaction REFID:3187654321")
 	}
-	if !m.unsupportedDuplicateCheck && (m.duplicateOf(*charged, form.Get("amount")) || m.withinDupSeconds(*charged, form)) {
+	if !m.unsupportedDuplicateCheck && (m.duplicateOf(*charged, amount) || m.withinDupSeconds(*charged, form, amount)) {
 		return rejected("Duplicate transaction REFID:3187654322")
 	}
 	if form.Get("ccnumber") != "" && form.Get("customer_vault") == "add_customer" {
@@ -131,19 +135,17 @@ func (m *Mock) sale(form url.Values) string {
 		created := &Vault{Book: book(form), ID: m.next("vault"), BillingID: m.next("bill"), Card: *charged, Created: m.now()}
 		m.vaults[created.ID] = created
 		v = created
+		billingID = v.BillingID
 	}
-	s := &Sale{Book: book(form), TransactionID: m.txnID(), OrderID: order, OrderDescription: form.Get("order_description"), Vault: v.ID, BillingID: form.Get("billing_id"), Amount: amount, ScheduleID: scheduleID,
+	s := &Sale{Book: book(form), TransactionID: m.txnID(), OrderID: order, OrderDescription: form.Get("order_description"), Vault: v.ID, BillingID: billingID, Amount: amount, ScheduleID: scheduleID,
 		Currency: currency, InitiatedBy: form.Get("initiated_by"), Indicator: form.Get("stored_credential_indicator"),
 		Initial: form.Get("initial_transaction_id"), Card: *charged, At: m.now()}
-	if s.BillingID == "" {
-		s.BillingID = v.BillingID
-	}
 	if m.hide > 0 {
 		m.hide--
 		s.Hidden = true
 	}
 	m.sales = append(m.sales, s)
-	m.remember(*charged, form.Get("amount"))
+	m.remember(*charged, amount)
 	fields := []string{"response", "1", "responsetext", "SUCCESS", "authcode", "123456", "transactionid", s.TransactionID, "avsresponse", charged.AVS, "cvvresponse", charged.CVV,
 		"orderid", order, "type", "sale", "response_code", "100", "customer_vault_id", v.ID}
 	fields = append(fields, m.partial(s, *charged, form)...)
@@ -168,11 +170,11 @@ func (m *Mock) tokenSale(form url.Values) string {
 	order, amount, currency := form.Get("orderid"), form.Get("amount"), strings.ToUpper(form.Get("currency"))
 	s := &Sale{Book: book(form), TransactionID: m.txnID(), OrderID: order, OrderDescription: form.Get("order_description"), Amount: amount, Currency: currency,
 		InitiatedBy: form.Get("initiated_by"), Indicator: form.Get("stored_credential_indicator"), Initial: form.Get("initial_transaction_id"), Card: c, At: m.now()}
-	if c.Decline != "" && c.Decline != "vault" {
-		s.Declined, s.IssuerCode, s.DeclineText = c.Decline, m.issuers[c.Last4], m.texts[c.Last4]
+	if code, text, issuer := m.declineFor(nil, c, m.now(), m.enforceCardExpiry); code != "" {
+		s.Declined, s.IssuerCode, s.DeclineText = code, issuer, text
 		m.sales = append(m.sales, s)
 		fields := []string{"response", "2", "responsetext", s.declineText(), "authcode", "", "transactionid", s.TransactionID, "avsresponse", c.AVS, "cvvresponse", c.CVV,
-			"orderid", order, "type", "sale", "response_code", c.Decline}
+			"orderid", order, "type", "sale", "response_code", code}
 		if form.Get("customer_vault") == "add_customer" && c.VaultsDeclined {
 			v := &Vault{Book: book(form), ID: m.next("vault"), BillingID: m.next("bill"), Card: c, Created: m.now()}
 			m.vaults[v.ID] = v
@@ -405,14 +407,14 @@ func (m *Mock) remember(c Card, amount string) {
 
 // withinDupSeconds is the per-request dup_seconds check against approved
 // sales of the vault's same card and amount, indexed or not.
-func (m *Mock) withinDupSeconds(c Card, form url.Values) bool {
+func (m *Mock) withinDupSeconds(c Card, form url.Values, amount string) bool {
 	window, _ := strconv.Atoi(form.Get("dup_seconds"))
 	if window <= 0 {
 		return false
 	}
 	for _, s := range m.sales {
 		if s.Approved() && s.Vault == form.Get("customer_vault_id") && s.Card.Brand == c.Brand && s.Card.Last4 == c.Last4 &&
-			s.Amount == form.Get("amount") && m.now().Sub(s.At) <= time.Duration(window)*time.Second {
+			s.Amount == amount && m.now().Sub(s.At) <= time.Duration(window)*time.Second {
 			return true
 		}
 	}

@@ -243,7 +243,7 @@ func convergeSubscriptionFromSnapshotLookback(ctx context.Context, logger *slog.
 		out.Backfilled += backfilled
 		return err
 	}
-	endFirst := d.Kind == TransitionCancel && d.RemoteGone && sub.CollectionPolicy == models.CollectionPolicyNMISchedule
+	endFirst := d.Kind == TransitionCancel && (d.RemoteGone || (d.Certainty == collection.CertaintyProviderPaused && !d.KeepsPaidTime)) && sub.CollectionPolicy == models.CollectionPolicyNMISchedule
 	if !endFirst {
 		// A renewal rests on the bills its charges settle.
 		if err := mirror(); err != nil {
@@ -292,7 +292,7 @@ func convergeSubscriptionFromSnapshotLookback(ctx context.Context, logger *slog.
 			if err := resolveDecisionHistoricalEndedAt(ctx, database, sub, &d, now); err != nil {
 				return out, fmt.Errorf("converge subscription %s: resolve historical end: %w", sub.ID, err)
 			}
-			endFirst = d.Kind == TransitionCancel && d.RemoteGone && sub.CollectionPolicy == models.CollectionPolicyNMISchedule
+			endFirst = d.Kind == TransitionCancel && (d.RemoteGone || (d.Certainty == collection.CertaintyProviderPaused && !d.KeepsPaidTime)) && sub.CollectionPolicy == models.CollectionPolicyNMISchedule
 			if !endFirst {
 				// Re-run mirror() on the reloaded row so d.Backfill carries
 				// ObservedBill and TransitionRenew is never silently dropped.
@@ -367,6 +367,9 @@ func snapshotScheduleActive(sub *models.Subscription, snap *RemoteSnapshot) *boo
 		rs := snap.Subscriptions[i]
 		if !rails.SameSubscription(string(sub.Rail), rs.RailSubscriptionID, sub.RailSubscriptionID) {
 			continue
+		}
+		if rs.Paused {
+			return nil
 		}
 		switch rs.Status {
 		case SubscriptionStatusActive, SubscriptionStatusPastDue:

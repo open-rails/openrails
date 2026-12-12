@@ -107,7 +107,7 @@ func buildDunningPlanCases(resumed []gen.ListResumedAutoRetryBacklogRow, unread 
 	}
 	truncated := len(eligibleResumed) > dunningPlanLimit || len(unread) > dunningPlanLimit
 	place := 0
-	add := func(id, customerID uuid.UUID, status string, lastPaidAt *time.Time, awaitingRead bool) {
+	add := func(id, customerID uuid.UUID, status string, lastPaidAt, unpaidDueAt *time.Time, awaitingRead bool) {
 		c := billing.DunningPlanCase{
 			SubscriptionID: billing.SubscriptionID(id),
 			CustomerID:     billing.CustomerID(customerID),
@@ -115,7 +115,11 @@ func buildDunningPlanCases(resumed []gen.ListResumedAutoRetryBacklogRow, unread 
 			LastPaidAt:     lastPaidAt,
 			AwaitingRead:   awaitingRead,
 		}
-		if awaitingRead && lastPaidAt != nil && lastPaidAt.AddDate(0, collection.ResumeCutoffMonths, 0).Before(nowUTC) {
+		cutoffAnchor := unpaidDueAt
+		if cutoffAnchor == nil {
+			cutoffAnchor = lastPaidAt
+		}
+		if awaitingRead && cutoffAnchor != nil && cutoffAnchor.AddDate(0, collection.ResumeCutoffMonths, 0).Before(nowUTC) {
 			c.EndsUnpaid = true
 		} else if budget > 0 {
 			day := place / budget
@@ -126,12 +130,12 @@ func buildDunningPlanCases(resumed []gen.ListResumedAutoRetryBacklogRow, unread 
 	}
 	for i, row := range eligibleResumed {
 		if i < dunningPlanLimit {
-			add(row.ID, row.CustomerID, row.Status, row.CurrentPeriodStartsAt, false)
+			add(row.ID, row.CustomerID, row.Status, row.CurrentPeriodStartsAt, nil, false)
 		}
 	}
 	for i, row := range unread {
 		if i < dunningPlanLimit && row.CollectionPolicy == string(models.CollectionPolicyNMISchedule) {
-			add(row.ID, row.CustomerID, row.Status, row.CurrentPeriodStartsAt, true)
+			add(row.ID, row.CustomerID, row.Status, row.CurrentPeriodStartsAt, row.CurrentPeriodEndsAt, true)
 		}
 	}
 	return cases, truncated

@@ -251,6 +251,10 @@ func RemoteSubscription(rec ccbillint.CCBillRecord) reconcile.RemoteSubscription
 			"record": rec,
 		}),
 	}
+	if !rec.StartedAt.IsZero() {
+		started := rec.StartedAt.UTC()
+		sub.StartedAt = &started
+	}
 	if !ccbillint.IsDataLinkActiveStatus(rec.Status) {
 		sub.Status = reconcile.SubscriptionStatusUnknown
 	}

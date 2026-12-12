@@ -1833,4 +1833,62 @@ func TestSearchSchedulesUsesRecurringScheduleIDAndParallelAloneFallback(t *testi
 			require.ErrorIs(t, failed[ref.ID], context.Canceled)
 		}
 	})
+
+	t.Run("unplaced_updated_vault_approval_requeries_alone_even_when_earlier_decline_placed", func(t *testing.T) {
+		gateway := nmimock.NewUnstarted(nmimock.Options{Clock: func() time.Time { return now }})
+		v1 := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "1111"})
+		v2 := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "2222"})
+		s1 := gateway.AddSchedule(nmimock.Schedule{Vault: v1, Plan: "monthly", Amount: "10.00", Days: 30, Created: start, NextBilling: now.Add(15 * 24 * time.Hour)})
+		s2 := gateway.AddSchedule(nmimock.Schedule{Vault: v2, Plan: "monthly", Amount: "10.00", Days: 30, Created: start, NextBilling: now.Add(15 * 24 * time.Hour)})
+		refs := []nmiScheduleRef{{ID: s1, Vault: v1}, {ID: s2, Vault: v2}}
+
+		gateway.Intercept(func(r *http.Request) bool {
+			return strings.HasSuffix(r.URL.Path, "/query.php")
+		}, func(r *http.Request, _ func() *http.Response) (*http.Response, error) {
+			_ = r.ParseForm()
+			subParam := r.FormValue("subscription_id")
+			var xmlBody string
+			switch {
+			case strings.Contains(subParam, ","):
+				// Batch response: s1 has an earlier decline on old vault v1,
+				// PLUS a newer approved renewal on updated vault v_new with no
+				// subscription_id tag (unplaced!).
+				xmlBody = `<?xml version="1.0" encoding="UTF-8"?><nm_response>` +
+					`<transaction><transaction_id>txn_decl_old</transaction_id><customerid>` + v1 + `</customerid><condition>failed</condition><currency>USD</currency>` +
+					`<action><amount>10.00</amount><action_type>sale</action_type><date>20261110100000</date><success>0</success><response_code>200</response_code><source>recurring</source></action></transaction>` +
+					`<transaction><transaction_id>txn_approved_new_vault</transaction_id><customerid>vault_updated_new</customerid><condition>complete</condition><currency>USD</currency>` +
+					`<action><amount>10.00</amount><action_type>sale</action_type><date>20261112120000</date><success>1</success><source>recurring</source></action></transaction>` +
+					`</nm_response>`
+			case subParam == s1:
+				// Single-schedule fallback returns both the earlier decline and the new-vault approval.
+				xmlBody = `<?xml version="1.0" encoding="UTF-8"?><nm_response>` +
+					`<transaction><transaction_id>txn_decl_old</transaction_id><customerid>` + v1 + `</customerid><condition>failed</condition><currency>USD</currency>` +
+					`<action><amount>10.00</amount><action_type>sale</action_type><date>20261110100000</date><success>0</success><response_code>200</response_code><source>recurring</source></action></transaction>` +
+					`<transaction><transaction_id>txn_approved_new_vault</transaction_id><customerid>vault_updated_new</customerid><condition>complete</condition><currency>USD</currency>` +
+					`<action><amount>10.00</amount><action_type>sale</action_type><date>20261112120000</date><success>1</success><source>recurring</source></action></transaction>` +
+					`</nm_response>`
+			default:
+				xmlBody = `<?xml version="1.0" encoding="UTF-8"?><nm_response></nm_response>`
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"text/xml"}},
+				Body:       io.NopCloser(strings.NewReader(xmlBody)),
+				Request:    r,
+			}, nil
+		})
+
+		client := newMockNMIClient(t, gateway)
+		var counts nmiReadCounts
+		txns, failed := searchSchedules(nmiint.Bulk(t.Context()), client, refs, func(string) time.Time { return start.Add(-time.Hour) }, &counts)
+
+		require.Empty(t, failed)
+		require.Equal(t, 1, counts.searches)
+		require.Equal(t, 2, counts.alone, "both schedules lacking a current approved charge must be re-queried alone")
+		var gotIDs []string
+		for _, txn := range txns[s1] {
+			gotIDs = append(gotIDs, txn.TransactionID)
+		}
+		require.Contains(t, gotIDs, "txn_approved_new_vault", "updated-vault approved renewal must never be dropped behind an earlier decline")
+	})
 }

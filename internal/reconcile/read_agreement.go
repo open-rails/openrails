@@ -44,11 +44,18 @@ func readRecurringAgreement(ctx context.Context, d *db.DB, id uuid.UUID, txns []
 	if sub.CollectionPolicy != models.CollectionPolicyNMISchedule || sub.Status == models.StatusEnded || sub.CancelAtPeriodEnd {
 		return nil
 	}
+	q := d.Gen(ctx)
 	anchor, anchorAt := firstApprovedSale(sub.RailSubscriptionID, txns)
+	recordedID, recordedAt, err := firstRecordedApprovedSale(ctx, q, sub)
+	if err != nil {
+		return err
+	}
+	if recordedID != "" && (anchor == "" || recordedAt.Before(anchorAt) || (recordedAt.Equal(anchorAt) && recordedID < anchor)) {
+		anchor, anchorAt = recordedID, recordedAt
+	}
 	if anchor == "" {
 		return nil
 	}
-	q := d.Gen(ctx)
 	live, err := q.GetLiveRecurringMandateForShare(ctx, gen.GetLiveRecurringMandateForShareParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID})
 	switch {
 	case err == nil && live.InitialTransactionID == nil:
@@ -144,4 +151,57 @@ func firstApprovedSale(schedule string, txns []RemoteTransaction) (string, time.
 		return "", time.Time{}
 	}
 	return strings.TrimSpace(first.TransactionID), first.OccurredAt.UTC()
+}
+
+// firstRecordedApprovedSale returns the earliest settled rail charge recorded
+// in billing.payments for sub on sub's PSP, "" when none exists.
+func firstRecordedApprovedSale(ctx context.Context, q *gen.Queries, sub *models.Subscription) (string, time.Time, error) {
+	rail := string(sub.Rail)
+	chargeKind := "charge"
+	const pageSize int32 = 200
+	var (
+		afterAt *time.Time
+		afterID *uuid.UUID
+		firstID string
+		firstAt time.Time
+	)
+	for {
+		rows, err := q.ListPaymentsPage(ctx, gen.ListPaymentsPageParams{
+			MerchantID:     sub.MerchantID,
+			SubscriptionID: &sub.ID,
+			Rail:           &rail,
+			Kind:           &chargeKind,
+			AfterAt:        afterAt,
+			AfterID:        afterID,
+			RowLimit:       pageSize,
+		})
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		for i := range rows {
+			p := &rows[i]
+			if p.Channel != string(models.ChannelRail) || p.PspID == nil || *p.PspID != sub.PspID || !payments.IsCharge(p) || p.Amount <= 0 || p.OccurredAt.IsZero() {
+				continue
+			}
+			txnID := strings.TrimSpace(p.TransactionID)
+			if txnID == "" {
+				continue
+			}
+			at := p.OccurredAt.UTC()
+			if firstID == "" || at.Before(firstAt) || (at.Equal(firstAt) && txnID < firstID) {
+				firstID, firstAt = txnID, at
+			}
+		}
+		if len(rows) < int(pageSize) {
+			break
+		}
+		last := rows[len(rows)-1]
+		ts := last.OccurredAt
+		if ts.IsZero() {
+			ts = last.CreatedAt
+		}
+		id := last.ID
+		afterAt, afterID = &ts, &id
+	}
+	return firstID, firstAt, nil
 }

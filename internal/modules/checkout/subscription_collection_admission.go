@@ -37,6 +37,11 @@ var ErrEngineCollectionNotDue = fmt.Errorf("%w: engine subscription is not due",
 // period were settled inline without a provider charge.
 var ErrEngineCollectionSettledZero = fmt.Errorf("%w: engine subscription renewed at zero total", intents.ErrRebillNotRetryable)
 
+// ErrEngineCollectionDuplicateSibling reports that charging this engine
+// subscription was suppressed because the customer already holds another live
+// active sibling subscription covering the same product or tier group.
+var ErrEngineCollectionDuplicateSibling = fmt.Errorf("%w: %w", ErrEngineCollectionNotDue, intents.ErrDuplicateSiblingActive)
+
 // AdmitDueSubscriptionCollection freezes one due engine obligation. Existing
 // accepted work is recovered before a hold can refuse a new admission.
 func (s *Collector) AdmitDueSubscriptionCollection(ctx context.Context, subscriptionID uuid.UUID, admittedAt time.Time) (gen.BillingAction, error) {
@@ -64,6 +69,7 @@ func (s *Collector) AdmitCustomerSubscriptionCollection(ctx context.Context, sub
 func (s *Collector) admitSubscriptionCollection(ctx context.Context, subscriptionID uuid.UUID, admittedAt time.Time, customer uuid.UUID, customerKey string, requestedMethod *uuid.UUID) (gen.BillingAction, bool, error) {
 	replayed := false
 	settledZero := false
+	duplicateSibling := false
 
 	var accepted gen.BillingAction
 	mid, err := merchant.Require(ctx)
@@ -89,6 +95,7 @@ func (s *Collector) admitSubscriptionCollection(ctx context.Context, subscriptio
 		}
 		replayed = false
 		settledZero = false
+		duplicateSibling = false
 		err = s.deps.db.MerchantTx(attemptCtx, func(ctx context.Context, tx pgx.Tx) error {
 			d := s.deps.db.NewWithPgxTx(tx)
 			q := d.Gen(ctx)
@@ -146,6 +153,38 @@ func (s *Collector) admitSubscriptionCollection(ctx context.Context, subscriptio
 					}
 					// Superseded cleanly; proceed to admit customer retry below.
 				} else {
+					hasSibling, sibErr := q.HasActiveSiblingSubscription(ctx, gen.HasActiveSiblingSubscriptionParams{
+						MerchantID:     mid.UUID(),
+						CustomerID:     sub.CustomerID,
+						SubscriptionID: sub.ID,
+					})
+					if sibErr != nil {
+						return sibErr
+					}
+					if hasSibling {
+						reason := "engine collection skipped: customer already holds another live active sibling subscription"
+						n, serr := q.SupersedeUnsubmittedSystemAction(ctx, gen.SupersedeUnsubmittedSystemActionParams{
+							MerchantID: mid.UUID(),
+							ID:         current.ID,
+							Reason:     reason,
+						})
+						if serr != nil {
+							return serr
+						}
+						if n == 1 {
+							if _, cerr := q.CloseActionCollection(ctx, gen.CloseActionCollectionParams{
+								MerchantID: mid.UUID(),
+								ActionID:   current.ID,
+								Status:     intents.StatusSuperseded,
+								Reason:     &reason,
+								Now:        &admittedAt,
+							}); cerr != nil {
+								return cerr
+							}
+							duplicateSibling = true
+							return nil
+						}
+					}
 					if requestedMethod != nil {
 						p, _ := subscriptions.DecodeSubscriptionCollectionPayload(current)
 						if *requestedMethod != p.PaymentMethodID {
@@ -249,6 +288,9 @@ func (s *Collector) admitSubscriptionCollection(ctx context.Context, subscriptio
 			continue
 		}
 		break
+	}
+	if err == nil && duplicateSibling {
+		return gen.BillingAction{}, false, ErrEngineCollectionDuplicateSibling
 	}
 	if err == nil && settledZero {
 		return accepted, false, ErrEngineCollectionSettledZero
@@ -392,6 +434,17 @@ func (s *Collector) quoteCollection(ctx context.Context, d *db.DB, sub *models.S
 		return quote, subscriptions.ErrRenewalHeldByUpgrade
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return quote, err
+	}
+	hasSibling, err := q.HasActiveSiblingSubscription(ctx, gen.HasActiveSiblingSubscriptionParams{
+		MerchantID:     mid.UUID(),
+		CustomerID:     sub.CustomerID,
+		SubscriptionID: sub.ID,
+	})
+	if err != nil {
+		return quote, err
+	}
+	if hasSibling {
+		return quote, ErrEngineCollectionDuplicateSibling
 	}
 	c, _, err := subscriptions.CaseFor(ctx, d, sub)
 	if err != nil {

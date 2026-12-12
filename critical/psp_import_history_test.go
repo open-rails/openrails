@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/authkit/authtest"
 	"github.com/stretchr/testify/require"
 
@@ -199,19 +200,32 @@ func TestPSPImportHistory(t *testing.T) {
 		require.Positive(t, exports)
 	})
 
-	t.Run("OR-J38-S16/a-paused-nmi-schedule-lands-live-paid-through-its-next-billing-date", func(t *testing.T) {
+	t.Run("OR-J38-S16/a-paused-nmi-schedule-reconciles-by-settled-paid-through", func(t *testing.T) {
 		iw := bootImportWorld(t, "nmi")
 		iw.api = iw.alpha
 		day := 24 * time.Hour
-		start := iw.clock.Now().Add(-150 * day).Truncate(day)
-		through := start.Add(60 * day)
+		now := iw.clock.Now().Truncate(day)
+		start := now.Add(-150 * day)
+		paidThroughExpired := start.Add(60 * day)
+		rollingFuture := now.Add(45 * day)
+
+		recentStart := now.Add(-10 * day)
+		paidThroughLive := recentStart.Add(30 * day)
+		rollingFarFuture := now.Add(90 * day)
+
 		iw.nmi.AddPlan(nmimock.Plan{ID: "gold", Name: "Gold", Amount: "20.00", Days: 30})
-		vault := iw.nmi.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
-		iw.nmi.EditVault(vault, func(v *nmimock.Vault) { v.Email = iw.alice.Email })
-		schedule := iw.nmi.AddSchedule(nmimock.Schedule{Vault: vault, Plan: "gold", Amount: "20.00", Days: 30, Created: start, NextBilling: through,
-			Order: "invoice-gold-" + vault, Paused: true})
-		iw.nmi.AddScheduleSale(schedule, start)
-		iw.nmi.AddScheduleSale(schedule, start.Add(30*day))
+		aliceVault := iw.nmi.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+		iw.nmi.EditVault(aliceVault, func(v *nmimock.Vault) { v.Email = iw.alice.Email })
+		expiredSched := iw.nmi.AddSchedule(nmimock.Schedule{Vault: aliceVault, Plan: "gold", Amount: "20.00", Days: 30, Created: start, NextBilling: rollingFuture,
+			Order: "invoice-gold-" + aliceVault, Paused: true})
+		iw.nmi.AddScheduleSale(expiredSched, start)
+		iw.nmi.AddScheduleSale(expiredSched, start.Add(30*day))
+
+		bobVault := iw.nmi.AddVault(nmimock.Card{Brand: "visa", Last4: "1881"})
+		iw.nmi.EditVault(bobVault, func(v *nmimock.Vault) { v.Email = iw.bob.Email })
+		liveSched := iw.nmi.AddSchedule(nmimock.Schedule{Vault: bobVault, Plan: "gold", Amount: "20.00", Days: 30, Created: recentStart, NextBilling: rollingFarFuture,
+			Order: "invoice-gold-" + bobVault, Paused: true})
+		iw.nmi.AddScheduleSale(liveSched, recentStart)
 		iw.start(t)
 
 		imp := iw.pull(t, billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "nmi"}})
@@ -220,18 +234,56 @@ func TestPSPImportHistory(t *testing.T) {
 		_, err = invoke[*billing.Price](t.Context(), iw.api, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductKey: "gold", Key: "nmi-gold", PSP: "nmi", PlanID: "gold"})
 		require.NoError(t, err)
 		require.NoError(t, iw.link(t, imp.ID, billing.LinkPSPImportParams{}))
-		requireLanded(t, iw.apply(t, imp.ID)[schedule])
-		iw.settled(t, imp.ID, schedule)
+		applied := iw.apply(t, imp.ID)
+		requireLanded(t, applied[expiredSched])
+		requireLanded(t, applied[liveSched])
+		iw.settled(t, imp.ID, expiredSched, liveSched)
+		// settlePSPRead marks import_records read before applyVerified finishes;
+		// wait until the psp_reads batch clears both subscriptions.
+		eventually(t, func() bool {
+			var openReads int
+			err := iw.pool.QueryRow(t.Context(),
+				"SELECT count(*) FROM "+pgx.Identifier{iw.schema, "psp_reads"}.Sanitize()+" WHERE merchant_id = $1",
+				iw.alpha.MerchantID().UUID()).Scan(&openReads)
+			return err == nil && openReads == 0
+		}, 30*time.Second, 50*time.Millisecond, "psp_reads settles both paused schedules")
 
-		// NMI may resume a paused schedule: it is no end, and NMI states none.
-		sub := only(t, iw, customerOf(iw.alice))
-		require.NotEqual(t, billing.SubscriptionEnded, sub.Status, "a pause is not a cancel")
-		require.Nil(t, sub.EndedAt)
-		require.Nil(t, sub.CancelType)
-		require.NotNil(t, sub.StartedAt, "NMI's record states its start")
-		require.True(t, start.Equal(*sub.StartedAt))
-		for _, m := range mrrMoves(t, iw.world, iw.alpha, customerOf(iw.alice)) {
-			require.NotEqual(t, "churn", m.Kind, "no churn for a schedule NMI holds")
+		// Owner decision (2026-12-12): externally paused NMI schedules never
+		// trust rolling next_billing_at; paid_through <= now ends as
+		// provider_ended at paid_through and queues provider_cancel cleanup.
+		expiredSub := only(t, iw, customerOf(iw.alice))
+		require.Equal(t, billing.SubscriptionEnded, expiredSub.Status)
+		require.NotNil(t, expiredSub.SubStatus)
+		require.Equal(t, billing.SubStatusProviderEnded, *expiredSub.SubStatus)
+		require.NotNil(t, expiredSub.CancelType)
+		require.Equal(t, billing.CancelTypeProvider, *expiredSub.CancelType)
+		require.NotNil(t, expiredSub.EndedAt)
+		require.True(t, paidThroughExpired.Equal(*expiredSub.EndedAt), "ended_at must equal settled paid_through %s, got %s", paidThroughExpired, *expiredSub.EndedAt)
+		require.NotNil(t, expiredSub.StartedAt, "NMI's record states its start")
+		require.True(t, start.Equal(*expiredSub.StartedAt))
+		require.False(t, iw.entitled(t, customerOf(iw.alice), "member:gold"))
+
+		// paid_through > now stays active with cancel_at_period_end through
+		// settled paid_through (never rolling next_billing_at) and keeps access.
+		liveSub := only(t, iw, customerOf(iw.bob))
+		require.Equal(t, billing.SubscriptionActive, liveSub.Status)
+		require.True(t, liveSub.CancelAtPeriodEnd)
+		require.NotNil(t, liveSub.CancelType)
+		require.Equal(t, billing.CancelTypeProvider, *liveSub.CancelType)
+		require.Nil(t, liveSub.EndedAt)
+		require.NotNil(t, liveSub.CurrentPeriodStartsAt)
+		require.True(t, recentStart.Equal(*liveSub.CurrentPeriodStartsAt))
+		require.NotNil(t, liveSub.CurrentPeriodEndsAt)
+		require.True(t, paidThroughLive.Equal(*liveSub.CurrentPeriodEndsAt), "current_period_ends_at must equal settled paid_through %s, not rolling %s (got %s)", paidThroughLive, rollingFarFuture, *liveSub.CurrentPeriodEndsAt)
+		require.True(t, iw.entitled(t, customerOf(iw.bob), "member:gold"))
+
+		// Both dead paused NMI schedules queue provider_cancel cleanup actions.
+		for _, subID := range []billing.SubscriptionID{expiredSub.ID, liveSub.ID} {
+			var queued int
+			require.NoError(t, iw.pool.QueryRow(t.Context(),
+				"SELECT count(*) FROM "+pgx.Identifier{iw.schema, "actions"}.Sanitize()+" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'provider_cancel'",
+				iw.alpha.MerchantID().UUID(), subID.UUID()).Scan(&queued))
+			require.Equal(t, 1, queued, "paused schedule %s must queue provider_cancel cleanup", subID)
 		}
 	})
 }

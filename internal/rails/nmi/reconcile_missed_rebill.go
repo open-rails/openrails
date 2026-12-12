@@ -11,13 +11,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/incidents"
 	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
@@ -108,7 +108,6 @@ func settleNMICycles(ctx context.Context, database *db.DB, lc *subscriptions.Sub
 		}
 		return failed, nil
 	}
-	readonly := (controls.View{DB: database}).Posture(ctx, due[0].MerchantID).ReadOnly()
 	for _, sub := range due {
 		if ctx.Err() != nil {
 			failed[sub.ID] = fmt.Errorf("nmi cycle transactions: %w", ctx.Err())
@@ -126,7 +125,37 @@ func settleNMICycles(ctx context.Context, database *db.DB, lc *subscriptions.Sub
 			}
 		}
 		reason := nmiMissReason(sub, snaps[sub.ID], held)
-		if reason == missProviderSkipped && !readonly {
+		if reason == missProviderSkipped {
+			// Guard against asymmetric NMI visibility lag (v5/subscriptions
+			// advancing next_billing_at before query.php surfaces the cycle's
+			// transaction): run a targeted single-schedule confirmation read
+			// (plus order/vault reads when writable) and settle any freshly
+			// visible renewal before declaring provider_skipped.
+			seenTxn := map[string]bool{}
+			for _, t := range txns[sub.RailSubscriptionID] {
+				if id := strings.TrimSpace(t.TransactionID); id != "" {
+					seenTxn[id] = true
+				}
+			}
+			var extra []nmiint.QueryTransaction
+			reprobed, err := client.ScheduleTransactions(ctx, []string{sub.RailSubscriptionID}, windowStart)
+			if err != nil {
+				failed[sub.ID] = fmt.Errorf("nmi cycle confirmation read: %w", err)
+				if shouldAbortRead(ctx, err) {
+					return failed, nil
+				}
+				continue
+			}
+			for _, txn := range reprobed {
+				id := strings.TrimSpace(txn.TransactionID)
+				if id != "" && seenTxn[id] {
+					continue
+				}
+				if id != "" {
+					seenTxn[id] = true
+				}
+				extra = append(extra, txn)
+			}
 			scope := nmiint.CycleScope{OrderIDs: []string{sub.ID.String()}, VaultID: vaults[sub.ID]}
 			more, err := client.ReadCycleTransactions(ctx, scope, windowStart)
 			if err != nil {
@@ -137,17 +166,29 @@ func settleNMICycles(ctx context.Context, database *db.DB, lc *subscriptions.Sub
 				continue
 			}
 			for _, txn := range more {
+				id := strings.TrimSpace(txn.TransactionID)
+				if id != "" && seenTxn[id] {
+					continue
+				}
+				if id != "" {
+					seenTxn[id] = true
+				}
+				extra = append(extra, txn)
+			}
+			for _, txn := range extra {
 				if c, ok := nmiint.CycleTransactionOf(txn, windowStart); ok {
 					held = append(held, c)
 				}
 			}
-			settled, err := settleOffScheduleNMICharge(ctx, database, lc, client, sub, snaps[sub.ID], more, now)
-			if err != nil {
-				failed[sub.ID] = fmt.Errorf("off-schedule charge: %w", err)
-				continue
-			}
-			if settled {
-				continue
+			if len(extra) > 0 {
+				settled, err := settleOffScheduleNMICharge(ctx, database, lc, client, sub, snaps[sub.ID], extra, now)
+				if err != nil {
+					failed[sub.ID] = fmt.Errorf("reprobed cycle charge: %w", err)
+					continue
+				}
+				if settled {
+					continue
+				}
 			}
 			reason = nmiMissReason(sub, snaps[sub.ID], held)
 		}
@@ -163,38 +204,61 @@ func settleNMICycles(ctx context.Context, database *db.DB, lc *subscriptions.Sub
 func settleOffScheduleNMICharge(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, client *nmiint.NMIClient, sub *models.Subscription, snap *reconcile.RemoteSnapshot, raw []nmiint.QueryTransaction, now time.Time) (bool, error) {
 	charges := map[string]*nmiCharge{}
 	var order []string
+	var direct []reconcile.RemoteTransaction
 	for _, txn := range raw {
 		id := strings.TrimSpace(txn.TransactionID)
 		cycle, ok := nmiint.CycleTransactionOf(txn, cycleWindowStart(sub, now))
-		if !ok || !cycle.Approved || cycle.Reversed || id == "" || strings.TrimSpace(txn.SubscriptionID) != "" || qualifyNMITransaction(txn) != nil {
+		if !ok || cycle.Reversed || id == "" || qualifyNMITransaction(txn) != nil {
+			continue
+		}
+		schedID := strings.TrimSpace(txn.SubscriptionID)
+		if schedID != "" {
+			if !rails.SameSubscription(string(sub.Rail), schedID, sub.RailSubscriptionID) {
+				continue
+			}
+			for _, rt := range normalizeNMITransaction(txn) {
+				rt.SubscriptionID = sub.RailSubscriptionID
+				for _, schedule := range snap.Subscriptions {
+					if schedule.RailSubscriptionID == sub.RailSubscriptionID {
+						rt.NextBillingAt = schedule.NextBillingAt
+						break
+					}
+				}
+				direct = append(direct, rt)
+			}
+			continue
+		}
+		if !cycle.Approved {
 			continue
 		}
 		txns := normalizeNMITransaction(txn)
 		charges[id] = &nmiCharge{raw: txn, txns: txns}
 		order = append(order, id)
 	}
-	if len(order) == 0 {
+	if len(order) == 0 && len(direct) == 0 {
 		return false, nil
 	}
 	q := database.Gen(ctx)
-	if _, _, err := placeNMICharges(ctx, q, client, sub.MerchantID, sub.PspID, charges, order); err != nil {
-		return false, err
-	}
-	var attached []reconcile.RemoteTransaction
-	for _, id := range order {
-		c := charges[id]
-		if c.sub != sub.ID {
-			continue
+	attached := direct
+	if len(order) > 0 {
+		if _, _, err := placeNMICharges(ctx, q, client, sub.MerchantID, sub.PspID, charges, order); err != nil {
+			return false, err
 		}
-		for _, txn := range c.txns {
-			txn.SubscriptionID = sub.RailSubscriptionID
-			for _, schedule := range snap.Subscriptions {
-				if schedule.RailSubscriptionID == sub.RailSubscriptionID {
-					txn.NextBillingAt = schedule.NextBillingAt
-					break
-				}
+		for _, id := range order {
+			c := charges[id]
+			if c.sub != sub.ID {
+				continue
 			}
-			attached = append(attached, txn)
+			for _, txn := range c.txns {
+				txn.SubscriptionID = sub.RailSubscriptionID
+				for _, schedule := range snap.Subscriptions {
+					if schedule.RailSubscriptionID == sub.RailSubscriptionID {
+						txn.NextBillingAt = schedule.NextBillingAt
+						break
+					}
+				}
+				attached = append(attached, txn)
+			}
 		}
 	}
 	if len(attached) == 0 {
@@ -233,6 +297,9 @@ func nmiMissReason(sub *models.Subscription, snap *reconcile.RemoteSnapshot, hel
 	if schedule == nil {
 		return missScheduleGone
 	}
+	if schedule.Paused {
+		return missProviderStalled
+	}
 	due := sub.CurrentPeriodEndsAt.UTC()
 	if next := schedule.NextBillingAt; next != nil && next.After(due.Add(reconcile.AlignmentSlack(sub.CurrentPeriodStartsAt, sub.CurrentPeriodEndsAt))) {
 		return missProviderSkipped
@@ -266,12 +333,13 @@ func cycleWindowStart(sub *models.Subscription, now time.Time) time.Time {
 // missCycle records the renewal as missed, once (a later read never decides
 // it again), and raises its finding with what NMI holds for it. A period
 // NMI's schedule skipped is handed to OpenRails' collection in the same
-// transaction, unless the merchant is readonly; one skipped while OpenRails
-// was not collecting (older than its dunning window) resumes collection on
-// the schedule's current renewal (reconcile.ResumeDecision).
+// transaction (the outbox executor holds any external charge parked while
+// writes are readonly/limited); one skipped while OpenRails was not collecting
+// (older than its dunning window) resumes collection on the schedule's current
+// renewal (reconcile.ResumeDecision).
 func missCycle(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, sub *models.Subscription, snap *reconcile.RemoteSnapshot, reason string, held []nmiint.CycleTransaction, now time.Time) error {
 	due := sub.CurrentPeriodEndsAt.UTC()
-	collect := reason == missProviderSkipped && !(controls.View{DB: database}).Posture(ctx, sub.MerchantID).ReadOnly()
+	collect := reason == missProviderSkipped
 	var resume *reconcile.Decision
 	if collect {
 		window, err := reconcile.DunningWindowOf(ctx, database, sub)
@@ -295,6 +363,16 @@ func missCycle(ctx context.Context, database *db.DB, lc *subscriptions.Subscript
 	return database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := database.NewWithPgxTx(tx)
 		q := txdb.Gen(ctx)
+		locked, err := subscriptions.NewSubscriptionRepo(txdb).GetByIDForUpdate(ctx, sub.ID)
+		if err != nil {
+			return err
+		}
+		if locked.CurrentPeriodEndsAt != nil && locked.CurrentPeriodEndsAt.UTC().After(due) {
+			return nil
+		}
+		if settled, err := q.RenewalSettled(ctx, gen.RenewalSettledParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID, DueAt: due}); err != nil || settled {
+			return err
+		}
 		decided, err := subscriptionlog.RenewalMissed(ctx, q, sub.MerchantID, sub.ID, due, reason, now, subscriptionlog.By(ctx, ""))
 		if err != nil || !decided {
 			return err

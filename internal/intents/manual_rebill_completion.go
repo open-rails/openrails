@@ -63,9 +63,21 @@ func ValidateRebillPreparation(p subscriptions.ManualRebillPayload, facts Rebill
 		return fmt.Errorf("subscription %s has no exact positive amount in %s", facts.SubscriptionID, p.Renewal.Currency)
 	}
 	period := p.Renewal.PeriodEnd.Sub(p.Renewal.PeriodStart)
-	dayFrequency, err := strconv.Atoi(strings.TrimSpace(facts.Plan.DayFrequency))
-	if err != nil || period <= 0 || period%(24*time.Hour) != 0 || dayFrequency != int(period/(24*time.Hour)) || (facts.Plan.MonthFrequency != "" && facts.Plan.MonthFrequency != "0") {
-		return errors.New("provider recurring cadence does not match the accepted fixed-day period")
+	if period <= 0 {
+		return errors.New("provider recurring cadence does not match the accepted period")
+	}
+	dayFreqStr := strings.TrimSpace(facts.Plan.DayFrequency)
+	monthFreqStr := strings.TrimSpace(facts.Plan.MonthFrequency)
+	if p.Renewal.RecurringIntervalMonths != nil && *p.Renewal.RecurringIntervalMonths > 0 {
+		monthFrequency, err := strconv.Atoi(monthFreqStr)
+		if err != nil || monthFrequency != *p.Renewal.RecurringIntervalMonths || (dayFreqStr != "" && dayFreqStr != "0") {
+			return errors.New("provider recurring cadence does not match the accepted calendar-month period")
+		}
+	} else {
+		dayFrequency, err := strconv.Atoi(dayFreqStr)
+		if err != nil || period%(24*time.Hour) != 0 || dayFrequency != int(period/(24*time.Hour)) || (monthFreqStr != "" && monthFreqStr != "0") {
+			return errors.New("provider recurring cadence does not match the accepted fixed-day period")
+		}
 	}
 	if facts.NextBillingDate != p.Renewal.PeriodEnd.UTC().Format("2006-01-02") {
 		return errors.New("provider next billing date does not match the accepted renewal period")

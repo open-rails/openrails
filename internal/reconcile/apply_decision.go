@@ -77,7 +77,7 @@ func applyDecision(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 	if !d.ReadAt.IsZero() {
 		ctx = subscriptions.WithProviderRead(ctx, sub.PspID, d.ReadAt)
 	}
-	if sub.PriceID == uuid.Nil && (d.Kind == TransitionPastDue || d.Kind == TransitionResume || d.Kind == TransitionCancel && !d.RemoteGone) {
+	if sub.PriceID == uuid.Nil && (d.Kind == TransitionPastDue || d.Kind == TransitionResume || d.Kind == TransitionCancel && !d.RemoteGone && d.Certainty != collection.CertaintyProviderPaused) {
 		// Without its price OpenRails duns nothing: only the provider's own
 		// renewal or end moves the row.
 		return false, nil
@@ -236,6 +236,14 @@ func eventFor(d Decision, cur *models.Subscription, now time.Time) lifecycle.Eve
 				ev.PaidThrough = d.PaidThrough.UTC()
 			}
 			return ev
+		case d.Certainty == collection.CertaintyProviderPaused:
+			if d.KeepsPaidTime && d.PaidThrough != nil && d.PaidThrough.After(now) {
+				return lifecycle.Cancel{Kind: lifecycle.CancelProvider, Immediate: false, At: now}
+			}
+			if cur.CancelAtPeriodEnd && cur.CurrentPeriodEndsAt != nil && !cur.CurrentPeriodEndsAt.After(now) {
+				return lifecycle.PeriodEnded{At: now}
+			}
+			return lifecycle.Cancel{Kind: lifecycle.CancelProvider, Immediate: false, At: at}
 		case d.Certainty == collection.CertaintyNonRetryableDecline:
 			return lifecycle.RenewalDeclined{PeriodStart: paidThroughOf(cur), Bucket: lifecycle.NonRecoverable, At: at}
 		default:
@@ -367,6 +375,28 @@ func transition(ctx context.Context, database *db.DB, lc *subscriptions.Subscrip
 			paid := d.NewPeriodEnd.UTC()
 			cur.CurrentPeriodEndsAt = &paid
 		}
+		var grantEffects []lifecycle.Effect
+		if d.Kind == TransitionCancel && d.Certainty == collection.CertaintyProviderPaused && d.KeepsPaidTime && d.PaidThrough != nil && d.PaidThrough.After(now) {
+			end := d.PaidThrough.UTC()
+			if cur.CurrentPeriodEndsAt == nil || end.After(*cur.CurrentPeriodEndsAt) {
+				start := now.UTC()
+				if d.NewPeriodStart != nil && d.NewPeriodStart.Before(end) {
+					start = d.NewPeriodStart.UTC()
+				} else if cur.CurrentPeriodEndsAt != nil && cur.CurrentPeriodEndsAt.Before(end) {
+					start = cur.CurrentPeriodEndsAt.UTC()
+				}
+				cur.CurrentPeriodStartsAt = &start
+				cur.CurrentPeriodEndsAt = &end
+				grantEffects = []lifecycle.Effect{lifecycle.GrantPeriod{Start: start, End: end}}
+			} else if cur.CurrentPeriodStartsAt == nil && d.NewPeriodStart != nil && d.NewPeriodStart.Before(end) {
+				start := d.NewPeriodStart.UTC()
+				cur.CurrentPeriodStartsAt = &start
+			}
+			if cur.Status == models.StatusPastDue {
+				cur.Status = models.StatusActive
+				cur.SubStatus = nil
+			}
+		}
 		ev := eventFor(d, cur, now)
 		effects, err := subscriptions.Transition(cur, ev, now)
 		if err != nil {
@@ -375,6 +405,9 @@ func transition(ctx context.Context, database *db.DB, lc *subscriptions.Subscrip
 				return nil
 			}
 			return err
+		}
+		if len(grantEffects) > 0 {
+			effects = append(grantEffects, effects...)
 		}
 		if len(effects) == 0 && subscriptions.SnapshotOf(cur) == before {
 			return nil
@@ -385,7 +418,7 @@ func transition(ctx context.Context, database *db.DB, lc *subscriptions.Subscrip
 				return err
 			}
 		}
-		notices, opts := customerNotices(effects, d.RemoteGone), subscriptions.EffectOptions{}
+		notices, opts := customerNotices(effects, d.RemoteGone, d.Certainty == collection.CertaintyProviderPaused), subscriptions.EffectOptions{}
 		if d.Kind == TransitionRenew && d.RenewalBill != nil && d.RenewalBill.Total > 0 {
 			opts.Notice.Amount, opts.Notice.Currency = &d.RenewalBill.Total, catalog.Currency(d.RenewalBill.Currency)
 		}
@@ -402,6 +435,9 @@ func transition(ctx context.Context, database *db.DB, lc *subscriptions.Subscrip
 		}
 		if _, err = lc.ApplyEffects(ctx, txdb, cur, notices, now, opts); err != nil {
 			return err
+		}
+		if cur.CancelAtPeriodEnd && !before.CancelAtPeriodEnd && d.Certainty == collection.CertaintyProviderPaused {
+			cur.SetCancelReason(models.ProviderConfirmedNote + d.Reason)
 		}
 		if cur.Status == models.StatusEnded && before.Status != lifecycle.Ended {
 			reason := models.ProviderConfirmedNote + d.Reason
@@ -452,11 +488,13 @@ func paidThroughOf(sub *models.Subscription) time.Time {
 
 // customerNotices keeps a mirrored transition's effects, except: the end of
 // access notice, which the converge NOTIFY pass sends once for every ending;
-// and a provider cancel for a schedule the provider already ended.
-func customerNotices(effects []lifecycle.Effect, gone bool) []lifecycle.Effect {
+// a provider cancel for a schedule the provider already ended; and a mirrored
+// external pause's cancel notice (access continues through paid_through and
+// ends cleanly at period end).
+func customerNotices(effects []lifecycle.Effect, gone, mirroredPause bool) []lifecycle.Effect {
 	out := effects[:0:0]
 	for _, e := range effects {
-		if n, ok := e.(lifecycle.Notify); ok && n.Kind == lifecycle.NoticeEnded {
+		if n, ok := e.(lifecycle.Notify); ok && (n.Kind == lifecycle.NoticeEnded || (mirroredPause && n.Kind == lifecycle.NoticeCanceled)) {
 			continue
 		}
 		if _, ok := e.(lifecycle.QueueProviderCancel); ok && gone {

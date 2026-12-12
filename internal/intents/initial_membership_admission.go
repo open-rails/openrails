@@ -146,6 +146,24 @@ func (s *Store) enqueueInitialMembership(ctx context.Context, p EnqueueParams) (
 				}
 			}
 		} else {
+			if !change {
+				product, err := d.Gen(ctx).GetProductByID(ctx, gen.GetProductByIDParams{MerchantID: p.MerchantID, ID: terms.Terms.ProductID})
+				if err != nil {
+					return err
+				}
+				conflict, err := d.Gen(ctx).HasCustomerLiveSubscriptionItemConflict(ctx, gen.HasCustomerLiveSubscriptionItemConflictParams{
+					MerchantID: p.MerchantID,
+					CustomerID: customer,
+					ProductID:  terms.Terms.ProductID,
+					TierGroup:  product.TierGroup,
+				})
+				if err != nil {
+					return err
+				}
+				if conflict {
+					return apperr.New(http.StatusConflict, billing.CodeAlreadyOwned, "customer already holds this product or another product in its tier group")
+				}
+			}
 			slot := MembershipSlot{MerchantID: p.MerchantID, CustomerID: customer, ProductID: terms.Terms.ProductID, At: terms.Terms.AcceptedAt}
 			if change {
 				slot.Changes = &changed

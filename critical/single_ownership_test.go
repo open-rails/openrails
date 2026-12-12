@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/incidents"
@@ -227,7 +228,14 @@ func TestSingleOwnership(t *testing.T) {
 		filmProduct, film := soleProduct(t, a, "stale-film", amount("3 USD"), nil, nil)
 		stalled := newCheckout(t, a, "phone", book, film)
 		page := startHosted(t, a, stalled, "phone-pay")
+		// An unexpired hosted page holds the product past 15m (#1758 B7).
 		a.clock.Advance(16 * time.Minute)
+		owner, _ := heldBy(t)(a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{
+			Lines: linesOf(book, film), ExpectedTotal: ptr(decUSD(8_000_000)), Payment: &billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})},
+		}, map[string]string{"Idempotency-Key": "laptop-early"}))
+		require.Equal(t, stalled.ID.String(), owner)
+		// Once the hosted page's TTL expires, another device may purchase; late money is refunded.
+		a.clock.Advance(24 * time.Hour)
 		buyNow(t, a, p, "laptop", 8_000_000, book, film)
 		require.Empty(t, stripeRefunds(t, p))
 
@@ -322,13 +330,17 @@ func TestSingleOwnership(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Equal(t, billing.PaymentIntentProcessing, readCheckout(t, raw).Payment.Status)
 
-		// Past the window the stalled sale no longer refuses another device.
+		// A live processing sale keeps holding its products past 15m (#1758 B7).
 		nmi.clock.Advance(16 * time.Minute)
-		status, raw = nmi.request(t, http.MethodPost, "/v1/me/checkout-sessions", nmi.aliceToken, billing.CreateMyCheckoutSessionParams{
+		owner, _ := heldBy(t)(nmi.request(t, http.MethodPost, "/v1/me/checkout-sessions", nmi.aliceToken, billing.CreateMyCheckoutSessionParams{
 			Lines: linesOf(book), ExpectedTotal: ptr(decUSD(5_000_000)), Payment: ptr(card()), Reusable: ptr(false),
-		}, map[string]string{"Idempotency-Key": "laptop"})
-		require.Equal(t, http.StatusCreated, status, string(raw))
-		require.Equal(t, billing.CheckoutSessionComplete, readCheckout(t, raw).Status)
+		}, map[string]string{"Idempotency-Key": "laptop"}))
+		require.Equal(t, cart.ID.String(), owner)
+		// Meanwhile the customer receives indefinite access to the book via admin grant.
+		_, err := nmi.alpha.Entitlements().Grant(t.Context(), []billing.CreateEntitlementGrantParams{
+			{CustomerID: customerOf(nmi.alice), ProductID: bookProduct, Reason: billing.GrantReasonComp},
+		}, openrails.WithIdempotencyKey("owned-while-stalled"))
+		require.NoError(t, err)
 
 		// An empty order search proves nothing: the stalled sale stays unresolved.
 		unresolved := func(t *testing.T) int {
@@ -384,6 +396,11 @@ func TestSingleOwnership(t *testing.T) {
 		cart := newCheckout(t, a, "phone", pro, addon)
 		page := startHosted(t, a, cart, "phone-pay")
 		a.clock.Advance(16 * time.Minute)
+		owner, _ := heldBy(t)(a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{
+			Lines: linesOf(basic), ExpectedTotal: ptr(decUSD(5_000_000)), Payment: &billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})},
+		}, map[string]string{"Idempotency-Key": "laptop-early"}))
+		require.Equal(t, cart.ID.String(), owner)
+		a.clock.Advance(24 * time.Hour)
 		buyNow(t, a, p, "laptop", 5_000_000, basic)
 		event, err := p.core.CompleteCheckoutSession(t.Context(), page)
 		require.NoError(t, err)
@@ -413,6 +430,10 @@ func TestSingleOwnership(t *testing.T) {
 		cart := newCheckout(t, a, "phone", free, paid)
 		page := startHosted(t, a, cart, "phone-pay")
 		a.clock.Advance(16 * time.Minute)
+		owner, _ := heldBy(t)(a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: linesOf(free), ExpectedTotal: ptr(decUSD(0))},
+			map[string]string{"Idempotency-Key": "laptop-early"}))
+		require.Equal(t, cart.ID.String(), owner)
+		a.clock.Advance(24 * time.Hour)
 		// Meanwhile the customer takes the free product alone, paid as created.
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: linesOf(free), ExpectedTotal: ptr(decUSD(0))},
 			map[string]string{"Idempotency-Key": "laptop"})
@@ -447,6 +468,11 @@ func TestSingleOwnership(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &waiting))
 		page := strings.TrimPrefix(*waiting.Payment.NextAction.URL, stripemock.CheckoutURL)
 		a.clock.Advance(16 * time.Minute)
+		owner, _ := heldBy(t)(a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{
+			Lines: linesOf(price), ExpectedTotal: ptr(decUSD(5_000_000)), Payment: &billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})},
+		}, map[string]string{"Idempotency-Key": "checkout-early"}))
+		require.Equal(t, bill.ID.String(), owner)
+		a.clock.Advance(24 * time.Hour)
 		buyNow(t, a, p, "checkout", 5_000_000, price)
 		_, err := p.core.CompleteCheckoutSession(t.Context(), page)
 		require.NoError(t, err)

@@ -821,6 +821,153 @@ func TestReadRecurringAgreementMonotonicConvergence(t *testing.T) {
 	require.Equal(t, "init_sale_oct", runOrder(true), "newest->oldest must converge monotonically to earliest approved sale")
 }
 
+// TestReadRecurringAgreementFallsBackToBillingPayments verifies A1: when txns
+// is nil (Phase-1 deferred vault hydration or on-demand dunning recovery),
+// ReadRecurringAgreement synthesizes the billing.mandates row idempotently
+// from the earliest settled approved charge in billing.payments.
+func TestReadRecurringAgreementFallsBackToBillingPayments(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	started := time.Date(2026, 10, 12, 0, 0, 0, 0, time.UTC)
+	sale1At := time.Date(2026, 10, 12, 1, 0, 0, 0, time.UTC)
+	sale2At := time.Date(2026, 11, 11, 1, 0, 0, 0, time.UTC)
+	due := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
+
+	env := setupOrderTestEnv(t, "mandate_db_fb", now)
+	_, _, subID := env.seedSub(t, "nmi_mand_db_1", "active", started, sale2At, due)
+	require.NoError(t, env.database.MerchantTx(env.mctx, func(ctx context.Context, tx pgx.Tx) error {
+		return observed.AcceptTerms(ctx, env.database.NewWithPgxTx(tx), "nmi_subscription:nmi_mand_db_1", observed.Terms{
+			SubscriptionID: subID, PriceID: env.priceID, Amount: 10_000_000, Currency: "USD",
+			FromDue: due, Hours: 720,
+		}, now)
+	}))
+	require.NoError(t, env.database.RunInMerchantConn(env.mctx, func(ctx context.Context) error {
+		sub, err := subscriptions.NewSubscriptionRepo(env.database).GetByID(ctx, subID)
+		if err != nil {
+			return err
+		}
+		_, err = BackfillSubscriptionPayments(ctx, env.database, sub, []RemoteTransaction{
+			{TransactionID: "sale_nov_2", SubscriptionID: "nmi_mand_db_1", Type: TransactionTypeSale, Success: true, AmountCents: 1000, Currency: "USD", OccurredAt: sale2At},
+			{TransactionID: "sale_oct_1", SubscriptionID: "nmi_mand_db_1", Type: TransactionTypeSale, Success: true, AmountCents: 1000, Currency: "USD", OccurredAt: sale1At},
+		}, now, HistoryLookback)
+		if err != nil {
+			return err
+		}
+		// Call ReadRecurringAgreement with nil txns twice to prove DB fallback + idempotency.
+		for range 2 {
+			if err := env.database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				return ReadRecurringAgreement(ctx, env.database.NewWithPgxTx(tx), subID, nil, now)
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+
+	var initTxn string
+	var count int
+	require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
+		`SELECT count(*), COALESCE(max(initial_transaction_id), '') FROM `+env.schema+`.mandates
+		 WHERE merchant_id = $1 AND subscription_id = $2 AND status = 'active'`,
+		env.mid.UUID(), subID).Scan(&count, &initTxn))
+	require.Equal(t, 1, count, "must create exactly one active recurring mandate")
+	require.Equal(t, "sale_oct_1", initTxn, "must cite earliest approved charge from billing.payments")
+}
+
+// TestRenewFromRecordedChargesChecksBillingPaymentsAndDaySkew verifies A5:
+//  1. A decline arriving in a separate batch never transitions an active
+//     subscription to past_due or rolls back current_period_ends_at when
+//     billing.payments already holds a settled approved charge for that cycle.
+//  2. A ±1-day UTC vs merchant-local skew between sub.CurrentPeriodEndsAt and
+//     ObservedBill.PeriodEnd still matches premature-future-end rollback when
+//     the cycle is genuinely unpaid.
+func TestRenewFromRecordedChargesChecksBillingPaymentsAndDaySkew(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	started := time.Date(2026, 10, 10, 0, 0, 0, 0, time.UTC)
+	due := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	nextEnd := time.Date(2027, 1, 9, 0, 0, 0, 0, time.UTC)
+
+	t.Run("recorded_approved_payment_in_db_blocks_stale_decline_batch", func(t *testing.T) {
+		env := setupOrderTestEnv(t, "renew_db_paid", now)
+		_, _, subID := env.seedSub(t, "nmi_a5_paid", "active", started, due, nextEnd)
+		require.NoError(t, env.database.MerchantTx(env.mctx, func(ctx context.Context, tx pgx.Tx) error {
+			return observed.AcceptTerms(ctx, env.database.NewWithPgxTx(tx), "nmi_subscription:nmi_a5_paid", observed.Terms{
+				SubscriptionID: subID, PriceID: env.priceID, Amount: 10_000_000, Currency: "USD",
+				FromDue: due, Hours: 720,
+			}, now)
+		}))
+		lc := newTestLifecycle(env.database, now)
+		require.NoError(t, env.database.RunInMerchantConn(env.mctx, func(ctx context.Context) error {
+			sub, err := subscriptions.NewSubscriptionRepo(env.database).GetByID(ctx, subID)
+			if err != nil {
+				return err
+			}
+			// Batch 1: approved renewal settles in billing.payments.
+			approved := []RemoteTransaction{{
+				TransactionID: "tx_a5_ok", SubscriptionID: "nmi_a5_paid",
+				Type: TransactionTypeSale, Success: true, AmountCents: 1000, Currency: "USD",
+				OccurredAt: due.Add(2 * time.Hour),
+			}}
+			if _, err := BackfillSubscriptionPayments(ctx, env.database, sub, approved, now, HistoryLookback); err != nil {
+				return err
+			}
+			// Batch 2: only an earlier decline arrives (empty approved list in memory),
+			// carrying an ObservedBill for the same cycle.
+			declined := []RemoteTransaction{{
+				TransactionID: "tx_a5_dec", SubscriptionID: "nmi_a5_paid",
+				Type: TransactionTypeDecline, Success: false, AmountCents: 1000, Currency: "USD",
+				OccurredAt: due.Add(time.Hour), DeclineCode: "200", DeclineReason: "Declined",
+				ObservedBill: &observed.Bill{
+					SourceKind:  observed.SourceCycle,
+					PeriodStart: due,
+					PeriodEnd:   nextEnd,
+				},
+			}}
+			return RenewFromRecordedCharges(ctx, env.database, lc, subID, declined, now)
+		}))
+
+		var status string
+		var endAt time.Time
+		require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
+			`SELECT status, current_period_ends_at FROM `+env.schema+`.subscriptions WHERE id = $1`,
+			subID).Scan(&status, &endAt))
+		require.Equal(t, "active", status, "already-paid cycle in billing.payments must stay active")
+		require.True(t, endAt.Equal(nextEnd), "current_period_ends_at must not roll back")
+	})
+
+	t.Run("one_day_utc_skew_on_unpaid_premature_end_triggers_past_due", func(t *testing.T) {
+		env := setupOrderTestEnv(t, "renew_skew", now)
+		// Sub has CurrentPeriodStartsAt = prior period start, CurrentPeriodEndsAt skewed +1 day from ObservedBill.PeriodEnd (nextEnd).
+		skewedEnd := nextEnd.Add(24 * time.Hour)
+		_, _, subID := env.seedSub(t, "nmi_a5_skew", "active", started, due.Add(-30*24*time.Hour), skewedEnd)
+		require.NoError(t, env.database.MerchantTx(env.mctx, func(ctx context.Context, tx pgx.Tx) error {
+			return observed.AcceptTerms(ctx, env.database.NewWithPgxTx(tx), "nmi_subscription:nmi_a5_skew", observed.Terms{
+				SubscriptionID: subID, PriceID: env.priceID, Amount: 10_000_000, Currency: "USD",
+				FromDue: due, Hours: 720,
+			}, now)
+		}))
+		lc := newTestLifecycle(env.database, now)
+		require.NoError(t, env.database.RunInMerchantConn(env.mctx, func(ctx context.Context) error {
+			declined := []RemoteTransaction{{
+				TransactionID: "tx_a5_skew_dec", SubscriptionID: "nmi_a5_skew",
+				Type: TransactionTypeDecline, Success: false, AmountCents: 1000, Currency: "USD",
+				OccurredAt: due.Add(time.Hour), DeclineCode: "200", DeclineReason: "Declined",
+				ObservedBill: &observed.Bill{
+					SourceKind:  observed.SourceCycle,
+					PeriodStart: due,
+					PeriodEnd:   nextEnd,
+				},
+			}}
+			return RenewFromRecordedCharges(ctx, env.database, lc, subID, declined, now)
+		}))
+
+		var status string
+		require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
+			`SELECT status FROM `+env.schema+`.subscriptions WHERE id = $1`,
+			subID).Scan(&status))
+		require.Equal(t, "past_due", status, "±1-day UTC skew on unpaid premature future end must enter dunning")
+	})
+}
+
 // TestOrderPermutationTermsAndCycleAttribution verifies that:
 //  1. AcceptReadSchedule / AcceptTerms with T1 (Apr 1, $10) -> T2 (May 1, $20)
 //     and T2 -> T1 converge to identical sorted ListSubscriptionTerms timelines,

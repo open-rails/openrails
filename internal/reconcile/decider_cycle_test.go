@@ -390,3 +390,130 @@ func TestFirstPeriodDecisionDelayedStartAndResumeLastPaid(t *testing.T) {
 		}
 	})
 }
+
+func TestResumeCutoffMeasuredFromUnpaidDueDate(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+
+	t.Run("firstPeriodDecision_annual_first_soft_decline_resumes_not_cancels", func(t *testing.T) {
+		lastPaid := time.Date(2025, 12, 1, 0, 0, 0, 0, time.UTC)
+		declinedAt := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+		nextBill := time.Date(2027, 12, 1, 0, 0, 0, 0, time.UTC)
+		sub := SubscriptionState{
+			CycleMonths:        12,
+			CollectionPolicy:   models.CollectionPolicyNMISchedule,
+			Status:             string(models.StatusActive),
+			Rail:               string(models.RailNMI),
+			RailSubscriptionID: "sched_annual_1",
+		}
+		snap := &RemoteSnapshot{
+			Provider:     ProviderNMI,
+			FetchedAt:    now,
+			Capabilities: Capabilities{Subscriptions: true, Transactions: true},
+			Subscriptions: []RemoteSubscription{{
+				RailSubscriptionID: "sched_annual_1",
+				Status:             SubscriptionStatusActive,
+				NextBillingAt:      &nextBill,
+				StartedAt:          &lastPaid,
+				IntervalMonths:     12,
+			}},
+			Transactions: []RemoteTransaction{
+				{TransactionID: "tx_ann_ok", SubscriptionID: "sched_annual_1", Type: TransactionTypeSale, Success: true, OccurredAt: lastPaid},
+				{TransactionID: "tx_ann_fail", SubscriptionID: "sched_annual_1", Type: TransactionTypeDecline, Success: false, OccurredAt: declinedAt, DeclineCode: "200"},
+			},
+		}
+		d := Decide(sub, EvidenceBundle{Snapshot: snap}, now, DefaultDunningWindow)
+		if d.Kind != TransitionResume || d.Reason != "first_read_unpaid" {
+			t.Fatalf("annual sub 11d overdue must resume, got %s (%s)", d.Kind, d.Reason)
+		}
+	})
+
+	t.Run("firstPeriodDecision_annual_without_approved_in_window_resumes_not_cancels", func(t *testing.T) {
+		started := time.Date(2025, 12, 1, 0, 0, 0, 0, time.UTC)
+		declinedAt := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+		nextBill := time.Date(2027, 12, 1, 0, 0, 0, 0, time.UTC)
+		sub := SubscriptionState{
+			CycleMonths:        12,
+			CollectionPolicy:   models.CollectionPolicyNMISchedule,
+			Status:             string(models.StatusActive),
+			Rail:               string(models.RailNMI),
+			RailSubscriptionID: "sched_annual_no_app",
+		}
+		snap := &RemoteSnapshot{
+			Provider:     ProviderNMI,
+			FetchedAt:    now,
+			Capabilities: Capabilities{Subscriptions: true, Transactions: true},
+			Subscriptions: []RemoteSubscription{{
+				RailSubscriptionID: "sched_annual_no_app",
+				Status:             SubscriptionStatusActive,
+				NextBillingAt:      &nextBill,
+				StartedAt:          &started,
+				IntervalMonths:     12,
+			}},
+			Transactions: []RemoteTransaction{
+				{TransactionID: "tx_ann_fail", SubscriptionID: "sched_annual_no_app", Type: TransactionTypeDecline, Success: false, OccurredAt: declinedAt, DeclineCode: "200"},
+			},
+		}
+		d := Decide(sub, EvidenceBundle{Snapshot: snap}, now, DefaultDunningWindow)
+		if d.Kind != TransitionResume || d.Reason != "first_read_unpaid" {
+			t.Fatalf("annual sub 11d overdue without approved sale in window must resume, got %s (%s)", d.Kind, d.Reason)
+		}
+	})
+
+	t.Run("ResumeDecision_annual_first_soft_decline_resumes_not_cancels", func(t *testing.T) {
+		periodStart := time.Date(2025, 12, 1, 0, 0, 0, 0, time.UTC)
+		periodEnd := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+		nextBill := time.Date(2027, 12, 1, 0, 0, 0, 0, time.UTC)
+		sub := SubscriptionState{
+			CycleMonths:        12,
+			CollectionPolicy:   models.CollectionPolicyNMISchedule,
+			Status:             string(models.StatusActive),
+			Rail:               string(models.RailNMI),
+			RailSubscriptionID: "sched_annual_resume",
+			PeriodStart:        &periodStart,
+			PeriodEnd:          &periodEnd,
+		}
+		snap := &RemoteSnapshot{
+			Provider:  ProviderNMI,
+			FetchedAt: now,
+			Subscriptions: []RemoteSubscription{{
+				RailSubscriptionID: "sched_annual_resume",
+				Status:             SubscriptionStatusActive,
+				NextBillingAt:      &nextBill,
+				IntervalMonths:     12,
+			}},
+		}
+		d, ok := ResumeDecision(sub, snap, now)
+		if !ok || d.Kind != TransitionResume {
+			t.Fatalf("annual sub 11d past PeriodEnd must TransitionResume, got ok=%v %+v", ok, d)
+		}
+	})
+
+	t.Run("ResumeDecision_annual_7_months_overdue_cancels_at_cutoff", func(t *testing.T) {
+		periodStart := time.Date(2025, 5, 1, 0, 0, 0, 0, time.UTC)
+		periodEnd := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+		nextBill := time.Date(2027, 5, 1, 0, 0, 0, 0, time.UTC)
+		sub := SubscriptionState{
+			CycleMonths:        12,
+			CollectionPolicy:   models.CollectionPolicyNMISchedule,
+			Status:             string(models.StatusActive),
+			Rail:               string(models.RailNMI),
+			RailSubscriptionID: "sched_annual_old",
+			PeriodStart:        &periodStart,
+			PeriodEnd:          &periodEnd,
+		}
+		snap := &RemoteSnapshot{
+			Provider:  ProviderNMI,
+			FetchedAt: now,
+			Subscriptions: []RemoteSubscription{{
+				RailSubscriptionID: "sched_annual_old",
+				Status:             SubscriptionStatusActive,
+				NextBillingAt:      &nextBill,
+				IntervalMonths:     12,
+			}},
+		}
+		d, ok := ResumeDecision(sub, snap, now)
+		if !ok || d.Kind != TransitionCancel || d.Reason != reasonResumeCutoff {
+			t.Fatalf("annual sub >6m past unpaid PeriodEnd must cancel at ResumeCutoff, got ok=%v %+v", ok, d)
+		}
+	})
+}

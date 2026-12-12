@@ -49,9 +49,76 @@ func (h *ManualRebillHandler) now() time.Time                       { return h.C
 func (h *ManualRebillHandler) PrunePolicy() (bool, bool)            { return true, true }
 func (h *ManualRebillHandler) CommitsTerminalOutcome() bool         { return true }
 
-// Only this handler can release an accepted charge, under its domain lock and
-// retained-custody check. A stale lease or changed catalog is not nonexecution.
-func (h *ManualRebillHandler) CheckRelevance(context.Context, gen.BillingAction) (intents.Relevance, error) {
+// CheckRelevance verifies whether an unsubmitted manual_rebill is still
+// applicable before execution or gating: a submitted action must reconcile
+// rather than supersede, while an unsubmitted one supersedes cleanly if its
+// invoice already settled/voided, its subscription left past_due or moved
+// period, its relevance window or 72h next-rebill cutoff passed, or an active
+// sibling subscription exists.
+func (h *ManualRebillHandler) CheckRelevance(ctx context.Context, in gen.BillingAction) (intents.Relevance, error) {
+	if in.SentAttempt != nil || intents.EvidenceString(in, rebillSubmittedAt) != "" || h.DB == nil {
+		return intents.StillRelevant(), nil
+	}
+	p, err := subscriptions.DecodeManualRebillPayload(in)
+	if err != nil {
+		return intents.StillRelevant(), nil
+	}
+	now := h.now()
+	if in.ExpiresAt != nil && !now.Before(*in.ExpiresAt) {
+		return intents.SupersededBy("manual rebill relevance window expired"), nil
+	}
+	if collection.WithinNMIDunningCutoff(now, p.Renewal.PeriodEnd) {
+		return intents.SupersededBy("within 72h of NMI next scheduled rebill"), nil
+	}
+	sub, err := subscriptions.NewSubscriptionRepo(h.DB).GetByID(ctx, p.Renewal.SubscriptionID)
+	if err != nil {
+		if db.IsNotFound(err) {
+			return intents.SupersededBy("subscription no longer exists"), nil
+		}
+		return intents.Relevance{}, err
+	}
+	if sub.Status != models.StatusPastDue || sub.CancelAtPeriodEnd {
+		return intents.SupersededBy(fmt.Sprintf("subscription is no longer past_due (status=%s, cancel_at_period_end=%t)", sub.Status, sub.CancelAtPeriodEnd)), nil
+	}
+	if sub.IsAwaitingMethod() && p.Initiator != charge.InitiatorCustomer {
+		return intents.SupersededBy("subscription is awaiting a new payment method"), nil
+	}
+	if sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.Equal(p.Renewal.PeriodStart) {
+		return intents.SupersededBy("subscription period already moved before rebill submission"), nil
+	}
+	var targetInvoiceID uuid.UUID
+	if p.InvoiceID != nil && *p.InvoiceID != uuid.Nil {
+		targetInvoiceID = *p.InvoiceID
+	} else if in.InvoiceID != nil && *in.InvoiceID != uuid.Nil {
+		targetInvoiceID = *in.InvoiceID
+	}
+	if targetInvoiceID != uuid.Nil {
+		inv, err := h.DB.Gen(ctx).GetInvoice(ctx, gen.GetInvoiceParams{MerchantID: in.MerchantID, ID: targetInvoiceID})
+		if err != nil && !db.IsNotFound(err) {
+			return intents.Relevance{}, err
+		}
+		if err == nil && inv.Status != string(billing.InvoiceOpen) {
+			return intents.SupersededBy("renewal invoice is already " + inv.Status), nil
+		}
+	}
+	nextBillingAt, err := subscriptions.NMINextBillingAt(ctx, h.DB, sub, p.Renewal.PeriodStart, p.Renewal.PeriodEnd)
+	if err != nil {
+		return intents.Relevance{}, err
+	}
+	if !nextBillingAt.IsZero() && collection.WithinNMIDunningCutoff(now, nextBillingAt) {
+		return intents.SupersededBy("within 72h of NMI next scheduled rebill"), nil
+	}
+	hasSibling, err := h.DB.Gen(ctx).HasActiveSiblingSubscription(ctx, gen.HasActiveSiblingSubscriptionParams{
+		MerchantID:     in.MerchantID,
+		CustomerID:     p.Renewal.CustomerID,
+		SubscriptionID: p.Renewal.SubscriptionID,
+	})
+	if err != nil {
+		return intents.Relevance{}, err
+	}
+	if hasSibling {
+		return intents.SupersededBy("customer already holds another live active sibling subscription for this product or tier group"), nil
+	}
 	return intents.StillRelevant(), nil
 }
 
@@ -194,7 +261,7 @@ func (h *ManualRebillHandler) validateAndFence(ctx context.Context, in gen.Billi
 		if in.ExpiresAt != nil && !h.now().Before(*in.ExpiresAt) {
 			return fmt.Errorf("%w: its relevance window passed", errRebillSuperseded)
 		}
-		if p.Initiator == charge.InitiatorMerchant && collection.WithinNMIDunningCutoff(h.now(), p.Renewal.PeriodEnd) {
+		if collection.WithinNMIDunningCutoff(h.now(), p.Renewal.PeriodEnd) {
 			return fmt.Errorf("%w: within NMI next-rebill cutoff", errRebillSuperseded)
 		}
 		failures := c.Declines
@@ -204,6 +271,17 @@ func (h *ManualRebillHandler) validateAndFence(ctx context.Context, in gen.Billi
 		}
 		if sub.CollectionPolicy != models.CollectionPolicyNMISchedule || sub.Status != models.StatusPastDue || (sub.IsAwaitingMethod() && p.Initiator != charge.InitiatorCustomer) || sub.CustomerID != p.Renewal.CustomerID || sub.PspID != p.Instrument.PSPID || string(sub.Rail) != p.Rail || sub.RailSubscriptionID != p.RailSubscriptionID || charged == nil || *charged != p.PaymentMethodID || sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.Equal(p.Renewal.PeriodStart) || failures != p.FailureCount {
 			return errRebillSuperseded
+		}
+		hasSibling, err := d.Gen(ctx).HasActiveSiblingSubscription(ctx, gen.HasActiveSiblingSubscriptionParams{
+			MerchantID:     in.MerchantID,
+			CustomerID:     sub.CustomerID,
+			SubscriptionID: sub.ID,
+		})
+		if err != nil {
+			return err
+		}
+		if hasSibling {
+			return fmt.Errorf("%w: %w", errRebillSuperseded, intents.ErrDuplicateSiblingActive)
 		}
 		paid, err := intents.RebillPaymentAlreadyObserved(ctx, d, in.MerchantID, p)
 		if err != nil {
@@ -311,15 +389,23 @@ func (h *ManualRebillHandler) readBeforeWrite(ctx context.Context, in gen.Billin
 	if err != nil {
 		return intents.Parked("read-before-write provider check failed: " + err.Error()), true
 	}
+	var sub *models.Subscription
+	if len(rawTxns) > 0 {
+		sub, err = subscriptions.NewSubscriptionRepo(h.DB).GetByID(ctx, p.Renewal.SubscriptionID)
+		if err != nil {
+			return intents.Parked("read-before-write load subscription: " + err.Error()), true
+		}
+	}
 	var remoteTxns []reconcile.RemoteTransaction
 	sawOwnApprovedOrder := false
 	hasApprovedOther := false
 	for _, raw := range rawTxns {
-		if qualifyNMITransaction(raw) != nil {
+		if rawSub := strings.TrimSpace(raw.RecurringScheduleID()); rawSub != "" && rawSub != p.RailSubscriptionID {
 			continue
 		}
-		if v := raw.Vault(); v != "" && p.Instrument.RailCustomerRef != "" && v != p.Instrument.RailCustomerRef {
-			continue
+		if qerr := qualifyNMITransaction(raw); qerr != nil {
+			// Fail closed on ambiguous/unqualified provider activity for this subscription.
+			return intents.Parked("read-before-write observed unqualified NMI transaction for subscription: " + qerr.Error()), true
 		}
 		ord := strings.TrimSpace(raw.OrderID)
 		txns := normalizeNMITransaction(raw)
@@ -336,7 +422,11 @@ func (h *ManualRebillHandler) readBeforeWrite(ctx context.Context, in gen.Billin
 				txns[i].SubscriptionID = p.RailSubscriptionID
 			}
 			if txns[i].Success && (txns[i].Type == reconcile.TransactionTypeSale || txns[i].Type == reconcile.TransactionTypeSettlement) {
-				hasApprovedOther = true
+				inWindow := txns[i].OccurredAt.IsZero() || !txns[i].OccurredAt.Before(since)
+				afterPriorPeriodStart := sub == nil || sub.CurrentPeriodStartsAt == nil || txns[i].OccurredAt.IsZero() || txns[i].OccurredAt.After(sub.CurrentPeriodStartsAt.UTC())
+				if inWindow && afterPriorPeriodStart {
+					hasApprovedOther = true
+				}
 			}
 		}
 		remoteTxns = append(remoteTxns, txns...)
@@ -348,10 +438,6 @@ func (h *ManualRebillHandler) readBeforeWrite(ctx context.Context, in gen.Billin
 		return intents.Ambiguous("read-before-write observed an approved charge for this invoice order; requires verification"), true
 	}
 	if len(remoteTxns) > 0 {
-		sub, err := subscriptions.NewSubscriptionRepo(h.DB).GetByID(ctx, p.Renewal.SubscriptionID)
-		if err != nil {
-			return intents.Parked("read-before-write load subscription: " + err.Error()), true
-		}
 		var unresolved *reconcile.UnresolvedReceiptError
 		_, backfillErr := reconcile.BackfillSubscriptionPayments(ctx, h.DB, sub, remoteTxns, h.now(), reconcile.HistoryLookback)
 		if backfillErr != nil {
@@ -389,6 +475,20 @@ func (h *ManualRebillHandler) readBeforeWrite(ctx context.Context, in gen.Billin
 				return h.finalizeNotExecuted(ctx, in, p, "target invoice already has full captured payment after provider read-before-write"), true
 			}
 		}
+	}
+	if hasApprovedOther {
+		// Fail closed: an approved NMI charge for this subscription was observed
+		// in the rebill window. If it already advanced the subscription (when
+		// there was no target invoice), close as not executed; otherwise park
+		// and refuse to charge the card a second time.
+		reloaded, rerr := subscriptions.NewSubscriptionRepo(h.DB).GetByID(ctx, p.Renewal.SubscriptionID)
+		if rerr != nil {
+			return intents.Parked("read-before-write recheck subscription after approved NMI charge: " + rerr.Error()), true
+		}
+		if reloaded.Status != models.StatusPastDue || reloaded.CurrentPeriodEndsAt == nil || !reloaded.CurrentPeriodEndsAt.Equal(p.Renewal.PeriodStart) {
+			return h.finalizeNotExecuted(ctx, in, p, "subscription already renewed after provider read-before-write"), true
+		}
+		return intents.Parked("read-before-write observed an approved NMI charge for this subscription that did not settle the target invoice; refusing to double-charge"), true
 	}
 	return intents.Outcome{}, false
 }

@@ -755,6 +755,9 @@ func (s *Service) Quote(ctx context.Context, q *gen.Queries, merchantID, custome
 		seenProducts[product.ID] = i
 		line.Price, line.Product = price, product
 		line.Ownership = catalogrules.DeriveOwnership(product.Ownership, product.CreditGrant != nil, sold[product.ID])
+		if price.IsRecurring() {
+			line.Ownership = catalog.OwnershipUnique
+		}
 		if chosen, refused := chosenAmount(price, l.Amount); refused != nil {
 			line.Refusal = refused
 		} else {
@@ -800,7 +803,7 @@ func (s *Service) Quote(ctx context.Context, q *gen.Queries, merchantID, custome
 			credits++
 			line.Credit = credit
 		}
-		if line.Ownership == catalog.OwnershipUnique {
+		if line.Ownership == catalog.OwnershipUnique || price.IsRecurring() {
 			line.ClaimKey = ownership.Key(product.ID, product.TierGroup)
 			if j, dup := claims[line.ClaimKey]; dup {
 				return nil, apperr.Invalidf("lines[%d] buys what lines[%d] buys", i, j).WithParam(fmt.Sprintf("lines[%d].price_id", i))

@@ -131,7 +131,7 @@ WITH violations AS (
 	 AND ps.psp_id = s.psp_id
 	 AND ps.rail_subscription_key = s.rail_subscription_key
 	JOIN LATERAL (
-		SELECT pa.outcome, pa.attempted_at
+		SELECT pa.outcome, pa.attempted_at, pa.invoice_id, pa.renewal_due_at
 		FROM billing.payment_attempts pa
 		WHERE pa.merchant_id = s.merchant_id
 		  AND pa.subscription_id = s.id
@@ -163,7 +163,19 @@ WITH violations AS (
 			AND inv.subscription_id = s.id
 			AND inv.origin = 'subscription'
 			AND inv.subscription_bill_kind = 'renewal'
-			AND inv.status = 'open'
+			AND (
+				inv.status = 'open'
+				OR (
+					inv.status = 'void'
+					AND s.collection_policy = 'nmi_schedule'
+					AND s.current_period_ends_at IS NOT NULL
+					AND inv.period_starts_at < s.current_period_ends_at
+					AND (
+						inv.id = la.invoice_id
+						OR (la.renewal_due_at IS NOT NULL AND inv.period_starts_at = la.renewal_due_at)
+					)
+				)
+			)
 	  )
 )
 SELECT count(*)::bigint,

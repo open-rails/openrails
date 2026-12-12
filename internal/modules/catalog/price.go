@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/pagination"
+	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/normalize"
 )
@@ -90,6 +91,15 @@ func (s *PriceService) createRow(ctx context.Context, price *models.Price) error
 	q := s.db.Gen(ctx)
 	var row gen.BillingPrice
 	err = db.Atomic(ctx, q, func(q *gen.Queries) error {
+		if price.IsRecurring() {
+			prod, perr := q.GetProductByID(ctx, gen.GetProductByIDParams{MerchantID: price.MerchantID, ID: price.ProductID})
+			if perr != nil {
+				return perr
+			}
+			if prod.Ownership != nil && *prod.Ownership != "" && *prod.Ownership != string(catalog.OwnershipUnique) {
+				return apperr.Invalidf("recurring price requires unique product ownership (got %q)", *prod.Ownership)
+			}
+		}
 		revision, publicID, ok, err := PriceIdentity(ctx, q, price.MerchantID, price.ProductID, price.Key)
 		if err != nil {
 			return err

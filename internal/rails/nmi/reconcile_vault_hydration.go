@@ -396,7 +396,8 @@ func isInstrumentUniqueViolation(err error) bool {
 func linkUnambiguousVaultSubscriptions(ctx context.Context, d *db.DB, merchantID, psp, customerID uuid.UUID, vault string, primary vaultCard, existingID uuid.UUID, subIDs []uuid.UUID, now time.Time) (int, error) {
 	linked := 0
 	err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		q := d.NewWithPgxTx(tx).Gen(ctx)
+		txdb := d.NewWithPgxTx(tx)
+		q := txdb.Gen(ctx)
 		pmID := existingID
 		if pmID != uuid.Nil {
 			full, err := q.GetPaymentMethodForUpdate(ctx, gen.GetPaymentMethodForUpdateParams{
@@ -493,6 +494,17 @@ func linkUnambiguousVaultSubscriptions(ctx context.Context, d *db.DB, merchantID
 				return err
 			}
 			linked += len(updated)
+			if len(updated) > 0 {
+				if mErr := reconcile.ReadRecurringAgreement(ctx, txdb, subID, nil, now); mErr != nil {
+					if errors.Is(mErr, reconcile.ErrAgreementConflict) {
+						if d.Log != nil {
+							d.Log.WarnContext(ctx, "psp vault hydration: the schedule's recurring agreement was not recorded", "subscription_id", subID, "err", mErr)
+						}
+					} else {
+						return mErr
+					}
+				}
+			}
 		}
 		return nil
 	})

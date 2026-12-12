@@ -186,19 +186,20 @@ func RemoteSubscription(s nmiint.V5Subscription, now time.Time) (reconcile.Remot
 		sub.IntervalMonths, _ = strconv.Atoi(strings.TrimSpace(s.Plan.MonthFrequency))
 	}
 	sub.Amount = s.DeclaredAmount()
-	if next, err := parseNMIV5Date(s.NextBillingDate); err == nil {
+	if sub.Paused {
+		// A paused schedule bills nothing and is not dead: neither live
+		// nor terminal, so status comparison skips it and the drift check
+		// reports it. Never trust NMI's rolling next_billing_at on a paused
+		// schedule as a live billing date.
+		sub.Status, sub.RawStatus = reconcile.SubscriptionStatusUnknown, "paused"
+		sub.NextBillingAt = nil
+	} else if next, err := parseNMIV5Date(s.NextBillingDate); err == nil {
 		sub.NextBillingAt = &next
 		if next.Before(now.Truncate(24 * time.Hour)) {
 			sub.Status = reconcile.SubscriptionStatusPastDue
 		} else {
 			sub.Status = reconcile.SubscriptionStatusActive
 		}
-	}
-	if sub.Paused {
-		// A paused schedule bills nothing and is not dead: neither live
-		// nor terminal, so status comparison skips it and the drift check
-		// reports it.
-		sub.Status, sub.RawStatus = reconcile.SubscriptionStatusUnknown, "paused"
 	}
 	return sub, nil
 }

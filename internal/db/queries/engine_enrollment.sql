@@ -6,7 +6,17 @@ SELECT s.* FROM billing.subscriptions s
 JOIN billing.products accepted ON accepted.merchant_id=s.merchant_id AND accepted.id=sqlc.arg(product_id)::uuid
 JOIN billing.products existing ON existing.merchant_id=s.merchant_id AND existing.id=s.product_id
 WHERE s.merchant_id=sqlc.arg(merchant_id)::uuid AND s.customer_id=sqlc.arg(customer_id)::uuid
- AND (s.product_id=accepted.id OR (accepted.tier_group IS NOT NULL AND existing.tier_group=accepted.tier_group))
+ AND (
+     s.product_id=accepted.id
+     OR (accepted.tier_group IS NOT NULL AND existing.tier_group=accepted.tier_group)
+     OR EXISTS (
+         SELECT 1 FROM billing.subscription_items si
+         JOIN billing.products ip ON ip.merchant_id=si.merchant_id AND ip.id=si.product_id
+         WHERE si.merchant_id=s.merchant_id AND si.subscription_id=s.id
+           AND si.removed_at IS NULL
+           AND (si.product_id=accepted.id OR (accepted.tier_group IS NOT NULL AND COALESCE(si.tier_group, ip.tier_group)=accepted.tier_group))
+     )
+ )
  AND (s.status IN ('active','past_due') OR s.deletion_scheduled_at IS NOT NULL) AND s.deleted_at IS NULL
 ORDER BY s.id LIMIT 1;
 
@@ -27,7 +37,17 @@ SELECT s.* FROM billing.subscriptions s
 JOIN billing.products accepted ON accepted.merchant_id=s.merchant_id AND accepted.id=sqlc.arg(product_id)::uuid
 JOIN billing.products existing ON existing.merchant_id=s.merchant_id AND existing.id=s.product_id
 WHERE s.merchant_id=sqlc.arg(merchant_id)::uuid AND s.customer_id=sqlc.arg(customer_id)::uuid
- AND (s.product_id=accepted.id OR (accepted.tier_group IS NOT NULL AND existing.tier_group=accepted.tier_group))
+ AND (
+     s.product_id=accepted.id
+     OR (accepted.tier_group IS NOT NULL AND existing.tier_group=accepted.tier_group)
+     OR EXISTS (
+         SELECT 1 FROM billing.subscription_items si
+         JOIN billing.products ip ON ip.merchant_id=si.merchant_id AND ip.id=si.product_id
+         WHERE si.merchant_id=s.merchant_id AND si.subscription_id=s.id
+           AND si.removed_at IS NULL
+           AND (si.product_id=accepted.id OR (accepted.tier_group IS NOT NULL AND COALESCE(si.tier_group, ip.tier_group)=accepted.tier_group))
+     )
+ )
  AND (s.status='ended' OR s.cancel_at_period_end) AND s.current_period_ends_at > sqlc.arg(now)::timestamptz AND s.deleted_at IS NULL
  AND s.cancel_type NOT IN ('chargeback','upgrade')
 ORDER BY s.current_period_ends_at DESC, s.id LIMIT 1;

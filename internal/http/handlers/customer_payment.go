@@ -119,6 +119,10 @@ func customerPaymentError(r *httprequest.Request, err error) {
 		r.APIError(api.NewAPIError(http.StatusConflict, billing.ErrorTypeInvalidRequest, billing.CodePaymentInProgress, "a payment is already unresolved; read this resource before retrying"))
 	case errors.Is(err, checkout.ErrCustomerPaymentUnsupported), errors.Is(err, intents.ErrRebillUnsupported):
 		r.APIError(api.NewAPIError(http.StatusBadRequest, billing.ErrorTypeInvalidRequest, billing.CodeCustomerPaymentUnsupported, "customer-present payment is unsupported for this rail or method"))
+	case errors.Is(err, intents.ErrRebillNearNextBill):
+		r.APIError(api.NewAPIError(http.StatusConflict, billing.ErrorTypeInvalidRequest, billing.CodePaymentNotRetryable, "NMI's next scheduled billing is already imminent within 72 hours; retry is blocked to prevent double-charging"))
+	case errors.Is(err, intents.ErrDuplicateSiblingActive):
+		r.APIError(api.NewAPIError(http.StatusConflict, billing.ErrorTypeInvalidRequest, billing.CodePaymentNotRetryable, "customer already has another live active subscription for this product or tier group"))
 	case errors.Is(err, intents.ErrRetryNeedsNewMethod):
 		r.APIError(api.NewAPIError(http.StatusConflict, billing.ErrorTypeInvalidRequest, billing.CodePaymentNotRetryable, "this card is not charged again for this renewal; set another payment method on the subscription"))
 	case errors.Is(err, intents.ErrRebillNotRetryable):

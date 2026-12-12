@@ -22,14 +22,17 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/invariants"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/migrate"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
+	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/rails"
@@ -879,7 +882,8 @@ func TestDunningWorkerLimitedWritesSkipsFixPaymentMethodOnMissingMandate(t *test
 		mid, subID).Scan(&actionCount))
 	require.Zero(t, actionCount, "limited writes must not stage nmi_schedule_pause or provider_cancel")
 
-	// Flipping to writes='full' restores normal FixPaymentMethod handling.
+	// Flipping to writes='full' with STILL zero billing.payments (ErrMandateMissing)
+	// must NOT pause a live NMI schedule or transition to awaiting_method (A1).
 	_, err = database.DataPool().Exec(ctx,
 		`UPDATE billing.merchants SET writes = 'full' WHERE id = $1`, mid)
 	require.NoError(t, err)
@@ -891,7 +895,74 @@ func TestDunningWorkerLimitedWritesSkipsFixPaymentMethodOnMissingMandate(t *test
 		mid, subID).Scan(&status, &subStatus))
 	require.Equal(t, "past_due", status)
 	require.NotNil(t, subStatus)
-	require.Equal(t, "awaiting_method", *subStatus, "full writes must transition missing-mandate sub to awaiting_method")
+	require.Equal(t, "resumed_backlog", *subStatus, "missing local mandate row must never pause or transition live NMI schedule to awaiting_method")
+
+	require.NoError(t, database.DataPool().QueryRow(ctx,
+		`SELECT count(*) FROM billing.actions WHERE merchant_id = $1 AND subscription_id = $2`,
+		mid, subID).Scan(&actionCount))
+	require.Zero(t, actionCount, "missing local mandate row must not stage nmi_schedule_pause")
+
+	// Recording a historical settled payment lets DunningWorker hydrate billing.mandates
+	// on demand and enqueue manual_rebill cleanly without pausing the schedule.
+	initInvID := uuid.New()
+	_, err = database.DataPool().Exec(ctx, `
+		INSERT INTO billing.invoices (
+			id, merchant_id, customer_id, subscription_id, origin, subscription_bill_kind,
+			collection_owner, status, payment_status, currency, subtotal, discount_amount,
+			shipping_amount, shipping_provider, tax_amount, tax_inclusive_amount, tax_provider,
+			tax_exempt, total, number, finalized_at, completed_at, collection_method,
+			period_starts_at, period_ends_at, due_at
+		) VALUES (
+			$1, $2, $3, $4, 'subscription', 'initial',
+			'nmi_schedule', 'paid', 'succeeded', 'USD', 10000000, 0,
+			0, 'none', 0, 0, 'none',
+			'none', 10000000, 2, $5, $5, 'charge_automatically',
+			$5, $6, $5
+		)
+	`, initInvID, mid, custID, subID, priorStart, periodAStart)
+	require.NoError(t, err)
+	_, err = database.DataPool().Exec(ctx, `
+		INSERT INTO billing.payments (
+			id, merchant_id, customer_id, subscription_id, invoice_id, payment_method_id, psp_id,
+			channel, rail, transaction_id, amount, currency, occurred_at, created_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, 'rail', 'nmi', 'nmi_init_hist_1', 10000000, 'USD', $8, $8)
+	`, uuid.New(), mid, custID, subID, initInvID, pmID, pspID, priorStart)
+	require.NoError(t, err)
+
+	require.NoError(t, w.DueMerchant(ctx, mid))
+
+	var hydratedTxn string
+	require.NoError(t, database.DataPool().QueryRow(ctx,
+		`SELECT COALESCE(initial_transaction_id, '') FROM billing.mandates WHERE merchant_id = $1 AND subscription_id = $2 AND status = 'active'`,
+		mid, subID).Scan(&hydratedTxn))
+	require.Equal(t, "nmi_init_hist_1", hydratedTxn, "on-demand hydration must create recurring mandate from billing.payments")
+
+	var rebillActions int
+	require.NoError(t, database.DataPool().QueryRow(ctx,
+		`SELECT count(*) FROM billing.actions WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'manual_rebill'`,
+		mid, subID).Scan(&rebillActions))
+	require.Equal(t, 1, rebillActions, "after on-demand mandate hydration, manual_rebill must be admitted")
+
+	// Explicit requires_reconsent mandate (ErrMandateNotActive) transitions to
+	// awaiting_method and stages nmi_schedule_pause even under writes=readonly
+	// (pure outbox: outbox executor holds the pause parked on hold.controls).
+	_, err = database.DataPool().Exec(ctx, `UPDATE billing.merchants SET writes = 'readonly' WHERE id = $1`, mid)
+	require.NoError(t, err)
+	_, err = database.DataPool().Exec(ctx, `DELETE FROM billing.actions WHERE merchant_id = $1 AND subscription_id = $2`, mid, subID)
+	require.NoError(t, err)
+	_, err = database.DataPool().Exec(ctx,
+		`UPDATE billing.mandates SET status = 'requires_reconsent' WHERE merchant_id = $1 AND subscription_id = $2`,
+		mid, subID)
+	require.NoError(t, err)
+
+	require.NoError(t, w.DueMerchant(ctx, mid))
+
+	require.NoError(t, database.DataPool().QueryRow(ctx,
+		`SELECT status, sub_status FROM billing.subscriptions WHERE merchant_id = $1 AND id = $2`,
+		mid, subID).Scan(&status, &subStatus))
+	require.Equal(t, "past_due", status)
+	require.NotNil(t, subStatus)
+	require.Equal(t, "awaiting_method", *subStatus, "requires_reconsent mandate under readonly must transition to awaiting_method")
 
 	require.NoError(t, database.DataPool().QueryRow(ctx,
 		`SELECT dunning_wait, dunning_ends_at FROM billing.invoices WHERE merchant_id = $1 AND id = $2`,
@@ -904,5 +975,211 @@ func TestDunningWorkerLimitedWritesSkipsFixPaymentMethodOnMissingMandate(t *test
 	require.NoError(t, database.DataPool().QueryRow(ctx,
 		`SELECT count(*) FROM billing.actions WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = $3`,
 		mid, subID, intents.TypeNMISchedulePause).Scan(&pauseActions))
-	require.Equal(t, 1, pauseActions, "full writes must stage nmi_schedule_pause when transitioning to awaiting_method")
+	require.Equal(t, 1, pauseActions, "readonly pure outbox must stage nmi_schedule_pause when transitioning requires_reconsent sub to awaiting_method")
+}
+
+func TestDunningWorkerPureOutboxReadOnlyStagingAndPaidSupersede(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("OPENRAILS_CRITICAL_DSN"))
+	if dsn == "" {
+		t.Skip("OPENRAILS_CRITICAL_DSN is not set")
+	}
+	ctx := t.Context()
+	rawPool, err := pgxpool.New(ctx, dsn)
+	require.NoError(t, err)
+	t.Cleanup(rawPool.Close)
+
+	schema := "river_pure_outbox_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	require.NoError(t, migrate.Apply(ctx, rawPool, migrate.Options{Schema: schema, RiverSchema: schema + "_river", Logger: logger}))
+	t.Cleanup(func() {
+		_, _ = rawPool.Exec(context.Background(), fmt.Sprintf("DROP SCHEMA IF EXISTS %s CASCADE", pgx.Identifier{schema}.Sanitize()))
+		_, _ = rawPool.Exec(context.Background(), fmt.Sprintf("DROP SCHEMA IF EXISTS %s CASCADE", pgx.Identifier{schema + "_river"}.Sanitize()))
+	})
+
+	database, err := db.NewWithPGXPool(logger, rawPool, schema)
+	require.NoError(t, err)
+	database.SetMerchantConfig(stubDunningMerchantConfig{})
+	rc, err := river.NewClient(riverpgxv5.New(rawPool), &river.Config{Schema: schema + "_river"})
+	require.NoError(t, err)
+	database.SetRiverJobInserter(rc)
+
+	now := time.Date(2026, time.December, 10, 12, 0, 0, 0, time.UTC)
+	nextBill := now.Add(10 * 24 * time.Hour)
+	periodA := nextBill.Add(-30 * 24 * time.Hour)
+	priorStart := periodA.Add(-30 * 24 * time.Hour)
+
+	mid := uuid.New()
+	pspID := uuid.New()
+	vaultID := uuid.New()
+	prodID := uuid.New()
+	priceID := uuid.New()
+	custID := uuid.New()
+	pmID := uuid.New()
+	subID := uuid.New()
+	invID := uuid.New()
+
+	_, err = database.DataPool().Exec(ctx,
+		`INSERT INTO billing.merchants (id, slug, status, writes, destructive_armed) VALUES ($1, $2, 'active', 'readonly', false)`,
+		mid, "pure-ro-"+mid.String()[:8])
+	require.NoError(t, err)
+	_, err = database.DataPool().Exec(ctx,
+		`INSERT INTO billing.psps (id, merchant_id, key, rail, environment, account_id) VALUES ($1, $2, 'nmi-main', 'nmi', 'test', '579145')`,
+		pspID, mid)
+	require.NoError(t, err)
+	_, err = database.DataPool().Exec(ctx,
+		`INSERT INTO billing.card_vaults (id, merchant_id, psp_id, kind) VALUES ($1, $2, $3, 'nmi')`,
+		vaultID, mid, pspID)
+	require.NoError(t, err)
+	_, err = database.DataPool().Exec(ctx,
+		`INSERT INTO billing.products (id, merchant_id, key, display_name, tier_rank, archived) VALUES ($1, $2, 'pro', 'Pro', 1, false)`,
+		prodID, mid)
+	require.NoError(t, err)
+	_, err = database.DataPool().Exec(ctx, `
+		INSERT INTO billing.prices (
+			id, merchant_id, product_id, key, public_id, kind, amount, currency,
+			billing_interval_hours, access_duration_hours, archived, revision, edits
+		) VALUES ($1, $2, $3, 'monthly', 'pro:monthly', 'fixed', 10000000, 'USD', 720, 720, false, 1, 0)
+	`, priceID, mid, prodID)
+	require.NoError(t, err)
+	_, err = database.DataPool().Exec(ctx,
+		`INSERT INTO billing.customers (id, merchant_id, key) VALUES ($1, $2, 'cus-ro-stage')`,
+		custID, mid)
+	require.NoError(t, err)
+	_, err = database.DataPool().Exec(ctx, `
+		INSERT INTO billing.payment_methods (
+			id, merchant_id, customer_id, rail, psp_id, custodian, card_vault_id,
+			rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year,
+			charge_via, status
+		) VALUES ($1, $2, $3, 'nmi', $4, 'nmi', $5, 'vault-ro-stage', '1', 'visa', '4242', 12, 2030, 'pan_proxy', 'active')
+	`, pmID, mid, custID, pspID, vaultID)
+	require.NoError(t, err)
+	_, err = database.DataPool().Exec(ctx, `
+		INSERT INTO billing.subscriptions (
+			id, merchant_id, customer_id, product_id, price_id, payment_method_id, psp_id,
+			status, sub_status, rail, collection_policy, card_subscription, rail_subscription_id,
+			access_duration_hours_snapshot, started_at, current_period_starts_at, current_period_ends_at, provider_read_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, 'past_due', 'retrying', 'nmi', 'nmi_schedule', true, 'nmi-sub-ro-stage', 720, $8, $8, $9, $10)
+	`, subID, mid, custID, prodID, priceID, pmID, pspID, priorStart, periodA, now)
+	require.NoError(t, err)
+	_, err = database.DataPool().Exec(ctx, `
+		INSERT INTO billing.mandates (
+			id, merchant_id, customer_id, payment_method_id, psp_id, rail, kind, subscription_id,
+			status, card_brand, initial_transaction_id, accepted_at
+		) VALUES ($1, $2, $3, $4, $5, 'nmi', 'recurring', $6, 'active', 'visa', 'init-ro-stage', $7)
+	`, uuid.New(), mid, custID, pmID, pspID, subID, priorStart)
+	require.NoError(t, err)
+	_, err = database.DataPool().Exec(ctx, `
+		INSERT INTO billing.invoices (
+			id, merchant_id, customer_id, subscription_id, psp_id, origin, subscription_bill_kind,
+			collection_owner, status, payment_status, currency, subtotal, discount_amount,
+			shipping_amount, shipping_provider, tax_amount, tax_inclusive_amount, tax_provider,
+			tax_exempt, total, number, finalized_at, collection_method,
+			period_starts_at, period_ends_at, due_at, next_collection_attempt_at,
+			dunning_declines, dunning_transient_declines
+		) VALUES (
+			$1, $2, $3, $4, $8, 'subscription', 'renewal',
+			'nmi_schedule', 'open', 'requires_payment_method', 'USD', 10000000, 0,
+			0, 'none', 0, 0, 'none',
+			'none', 10000000, 1, $5, 'charge_automatically',
+			$5, $6, $5, $7,
+			1, 0
+		)
+	`, invID, mid, custID, subID, periodA, nextBill, now.Add(-time.Minute), pspID)
+	require.NoError(t, err)
+	_, err = database.DataPool().Exec(ctx, `
+		INSERT INTO billing.invoice_lines (
+			id, merchant_id, invoice_id, customer_id, position, price_id, product_id, ownership, claim_key, description,
+			unit_amount, amount, discount_amount, tax_amount, tax_inclusive_amount,
+			billing_interval_hours, access_duration_hours
+		) VALUES ($1, $2, $3, $6, 0, $4, $5, 'unique', 'pro', 'Pro', 10000000, 10000000, 0, 0, 0, 720, 720)
+	`, uuid.New(), mid, invID, priceID, prodID, custID)
+	require.NoError(t, err)
+
+	reg := newArmedNMIRegistry()
+	clk := clockwork.NewFakeClockAt(now)
+	w := &DunningWorker{
+		DB:          database,
+		Clock:       clk,
+		Rails:       reg,
+		DeferDelete: intents.NewProviderCancelScheduler(database, intents.OriginSystem, "dunning ended"),
+		Log:         logger,
+	}
+
+	// 1. Under writes='readonly', DunningWorker stages manual_rebill into billing.actions.
+	require.NoError(t, w.DueMerchant(ctx, mid))
+	var actID uuid.UUID
+	var actStatus string
+	require.NoError(t, database.DataPool().QueryRow(ctx, `
+		SELECT id, status FROM billing.actions
+		WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'manual_rebill'
+	`, mid, subID).Scan(&actID, &actStatus))
+	require.Equal(t, intents.StatusPending, actStatus)
+
+	// 2. While parked on open invoice + past_due sub, paid_target_open_manual_rebill is 0.
+	mctx := merchant.WithID(ctx, billing.MerchantID(mid))
+	auditor := invariants.NewAuditor(database)
+	results, err := auditor.AuditMerchant(mctx, mid, now)
+	require.NoError(t, err)
+	for _, r := range results {
+		if r.Name == invariants.CheckPaidTargetOpenManualRebill {
+			require.Zero(t, r.ViolationCount, "parked manual_rebill on open invoice must not trip invariant")
+		}
+	}
+
+	// 3. When an observed payment settles the invoice while parked in readonly,
+	// the parked manual_rebill is immediately superseded and paid_target_open_manual_rebill stays 0.
+	railNMI := string(models.RailNMI)
+	require.NoError(t, database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
+		txdb := database.NewWithPgxTx(tx)
+		_, rerr := observed.Record(ctx, txdb, observed.Bill{
+			PSPID:             pspID,
+			CustomerID:        custID,
+			SubscriptionID:    &subID,
+			ExistingInvoiceID: &invID,
+			ProviderReference: "nmi-paid-while-parked",
+			Owner:             observed.OwnerNMISchedule,
+			Kind:              "renewal",
+			PeriodStart:       periodA,
+			PeriodEnd:         nextBill,
+			Total:             10000000,
+			Currency:          "USD",
+			Lines: []observed.Line{{
+				PriceID:     &priceID,
+				ProductID:   &prodID,
+				Description: "Pro",
+				UnitAmount:  10000000,
+				Amount:      10000000,
+			}},
+			Settled:          true,
+			SettlementSource: "cash",
+			Payment: &gen.BillingPayment{
+				ID:             uuid.New(),
+				MerchantID:     mid,
+				CustomerID:     custID,
+				SubscriptionID: &subID,
+				PspID:          &pspID,
+				Channel:        string(models.ChannelRail),
+				Rail:           &railNMI,
+				TransactionID:  "txn-paid-while-parked",
+				Amount:         10000000,
+				Currency:       "USD",
+				OccurredAt:     now,
+				CreatedAt:      now,
+			},
+		}, now)
+		return rerr
+	}))
+
+	require.NoError(t, database.DataPool().QueryRow(ctx,
+		`SELECT status FROM billing.actions WHERE merchant_id = $1 AND id = $2`,
+		mid, actID).Scan(&actStatus))
+	require.Equal(t, intents.StatusSuperseded, actStatus, "settling target invoice while parked must supersede unsubmitted manual_rebill")
+
+	results, err = auditor.AuditMerchant(mctx, mid, now)
+	require.NoError(t, err)
+	for _, r := range results {
+		if r.Name == invariants.CheckPaidTargetOpenManualRebill {
+			require.Zero(t, r.ViolationCount, "superseded manual_rebill after invoice payment must keep paid_target_open_manual_rebill=0")
+		}
+	}
 }

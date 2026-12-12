@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // A subscription's dunning case lives on the renewal invoice of its current
@@ -89,7 +90,10 @@ func closeLeftCase(ctx context.Context, d *db.DB, sub *models.Subscription) erro
 	if !moved && !left {
 		return nil
 	}
-	return d.Gen(ctx).CloseSubscriptionCase(ctx, gen.CloseSubscriptionCaseParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID, DueAt: due, Now: sub.UpdatedAt})
+	if err := d.Gen(ctx).CloseSubscriptionCase(ctx, gen.CloseSubscriptionCaseParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID, DueAt: due, Now: sub.UpdatedAt}); err != nil {
+		return err
+	}
+	return subscriptionlog.SupersedeUnsubmittedManualRebill(ctx, d.Gen(ctx), sub.MerchantID, sub.ID, nil, uuid.Nil, "subscription moved past missed renewal or left dunning", sub.UpdatedAt)
 }
 
 // ErrNoCaseInvoice is a dunning case with no renewal invoice to run on: an
