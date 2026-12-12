@@ -10,8 +10,8 @@ require (
 	github.com/jonboulle/clockwork v0.5.0
 	github.com/open-rails/authkit v1.67.0
 	github.com/open-rails/helpers v1.28.0
-	github.com/open-rails/openrails v0.296.0
-	github.com/open-rails/openrails/server v0.296.0
+	github.com/open-rails/openrails v0.296.1
+	github.com/open-rails/openrails/server v0.296.1
 	github.com/redis/go-redis/v9 v9.23.0
 	github.com/stretchr/testify v1.12.1
 )
