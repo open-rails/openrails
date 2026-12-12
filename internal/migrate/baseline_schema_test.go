@@ -100,26 +100,6 @@ func TestBaselineSchemaRewrite(t *testing.T) {
 	require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripped)
 }
 
-func TestMigration0002SchemaRewrite(t *testing.T) {
-	raw, err := fs.ReadFile(postgresmigrations.FS, "0002_ccbill_account_consolidation.up.sql")
-	require.NoError(t, err)
-
-	relocated, err := sqlschema.Rewrite(string(raw), "tenant_billing")
-	require.NoError(t, err)
-
-	for _, want := range []string{
-		"FROM tenant_billing.psps",
-		"UPDATE tenant_billing.subscriptions s",
-		"ALTER TABLE tenant_billing.prices DISABLE TRIGGER immutable_price_terms;",
-		"ALTER TABLE tenant_billing.psps",
-	} {
-		require.Contains(t, relocated, want)
-	}
-
-	stripped := stripSQLCommentsAndStrings(relocated)
-	require.NotRegexp(t, regexp.MustCompile(`\bbilling\.`), stripped)
-}
-
 func stripSQLCommentsAndStrings(sql string) string {
 	var out strings.Builder
 	out.Grow(len(sql))
@@ -541,6 +521,41 @@ func TestBaselineSchemaConstraints(t *testing.T) {
 	require.Error(t, err)
 	require.True(t, errors.As(err, &pgErr))
 	require.Equal(t, "23514", pgErr.Code)
+
+	// Subscription product_access rows must have a finite ends_at (product_access_subscription_finite_check).
+	_, err = pool.Exec(ctx,
+		`INSERT INTO billing.product_access
+			(id, merchant_id, customer_id, product_id, source_type, source_id, starts_at, ends_at)
+		 VALUES ($1, $2, $3, $4, 'subscription', $5, now(), NULL)`,
+		uuid.New(), merchantID, customerID, prodID, subID.String(),
+	)
+	pgErr = nil
+	require.ErrorAs(t, err, &pgErr)
+	require.Equal(t, "23514", pgErr.Code)
+	require.Equal(t, "product_access_subscription_finite_check", pgErr.ConstraintName)
+
+	// Engine-owned ended subscriptions require ended_at IS NOT NULL (subscriptions_ended_requires_ended_at_check).
+	_, err = pool.Exec(ctx,
+		`INSERT INTO billing.subscriptions
+			(merchant_id, id, customer_id, product_id, psp_id, rail, collection_policy, card_subscription,
+			 status, end_reason, ended_at, provider_read_at)
+		 VALUES ($1, $2, $3, $4, $5, 'stripe', 'engine', true, 'ended', 'user', NULL, NULL)`,
+		merchantID, uuid.New(), customerID, prodID, pspID,
+	)
+	pgErr = nil
+	require.ErrorAs(t, err, &pgErr)
+	require.Equal(t, "23514", pgErr.Code)
+	require.Equal(t, "subscriptions_ended_requires_ended_at_check", pgErr.ConstraintName)
+
+	// Unread imported provider subscriptions may still land with ended_at IS NULL until their first provider read.
+	_, err = pool.Exec(ctx,
+		`INSERT INTO billing.subscriptions
+			(merchant_id, id, customer_id, product_id, psp_id, rail, collection_policy, card_subscription,
+			 status, end_reason, ended_at, provider_read_at)
+		 VALUES ($1, $2, $3, $4, $5, 'stripe', 'provider', false, 'ended', 'unknown', NULL, NULL)`,
+		merchantID, uuid.New(), customerID, prodID, pspID,
+	)
+	require.NoError(t, err)
 
 	// Migration 0012 constraints: merchant environment defaults to 'live',
 	// rejects unknown environments and self-pairing, and allows one live + one

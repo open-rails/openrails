@@ -4,20 +4,6 @@ sql:
     queries: "internal/db/queries"
     schema:
       - "internal/migrate/postgres/0001_schema.up.sql"
-      - "internal/migrate/postgres/0002_ccbill_account_consolidation.up.sql"
-      - "internal/migrate/postgres/0003_backfill_cards_and_nmi_starts.up.sql"
-      - "internal/migrate/postgres/0004_psp_live_posture_proof.up.sql"
-      - "internal/migrate/postgres/0005_backfill_payment_attempts_and_historical_invoices.up.sql"
-      - "internal/migrate/postgres/0006_backfill_attempt_bins_and_repair_grace.up.sql"
-      - "internal/migrate/postgres/0007_remove_local_actions.up.sql"
-      - "internal/migrate/postgres/0008_update_retention_policy.up.sql"
-      - "internal/migrate/postgres/0009_payment_attempts_payment_method_attempted_at_idx.up.sql"
-      - "internal/migrate/postgres/0010_normalize_future_ended_subscriptions.up.sql"
-      - "internal/migrate/postgres/0011_psp_lookup_indexes.up.sql"
-      - "internal/migrate/postgres/0012_enforce_access_and_ended_invariants.up.sql"
-      - "internal/migrate/postgres/0013_repair_pre_pass6_access_and_decline_reasons.up.sql"
-      - "internal/migrate/postgres/0014_subscription_dunning_state_end_reason.up.sql"
-      - "internal/migrate/postgres/0015_schema_index_slimdown.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:
