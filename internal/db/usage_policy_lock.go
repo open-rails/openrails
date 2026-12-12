@@ -2,12 +2,15 @@ package db
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
 // LockUsagePolicy serializes merchant defaults with customer overrides. The
@@ -30,8 +33,14 @@ func (d *DB) lockMerchant(ctx context.Context, merchant billing.MerchantID, name
 	}
 	acquire, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	busy := func(err error) bool {
+		return errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil
+	}
 	conn, err := d.ConnectSession(acquire)
 	if err != nil {
+		if busy(err) {
+			return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "another edit of this merchant's "+name+" is still running; retry")
+		}
 		return nil, fmt.Errorf("connect %s lock: %w", name, err)
 	}
 	close := func() {
@@ -42,6 +51,9 @@ func (d *DB) lockMerchant(ctx context.Context, merchant billing.MerchantID, name
 	key := "openrails:" + strings.ReplaceAll(name, " ", "-") + ":" + d.rw.schema() + ":" + merchant.String()
 	if err := gen.New(conn).LockUsagePolicy(acquire, key); err != nil { //openrails:session conn is a session dialed for the lock
 		close()
+		if busy(err) {
+			return nil, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "another edit of this merchant's "+name+" is still running; retry")
+		}
 		return nil, fmt.Errorf("lock %s: %w", name, err)
 	}
 	return close, nil

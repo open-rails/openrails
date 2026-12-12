@@ -67,6 +67,7 @@ func TestDisputes(t *testing.T) {
 	t.Run("OR-J46-S31/the-program-ratios-are-read-from-the-records", disputeRatiosFromRecords)
 	t.Run("OR-J46-S32/an-nmi-chargeback-near-several-identical-charges-matches-none-by-nearness", disputeNMINotByNearness)
 	t.Run("OR-J46-S304/an-nmi-chargeback-of-what-a-partial-refund-left-books-and-more-is-refused", disputeNMIRemainder)
+	t.Run("OR-J46-S305/an-nmi-chargeback-attach-makes-room-by-releasing-a-held-refund", disputeNMIHeldRefund)
 }
 
 // finality is what a chargeback-canceled subscription's reads and resumes
@@ -1894,6 +1895,63 @@ func disputeNMIRemainder(t *testing.T) {
 		keys = append(keys, f.ItemKey)
 	}
 	require.Contains(t, keys, "nmi:chargeback_reversal:cb-full:"+payment.PSPID.UUID().String())
+}
+
+// Attaching a partial NMI chargeback counts only kept reversals and releases
+// held refunds to make room; the released refund is never sent to NMI.
+func disputeNMIHeldRefund(t *testing.T) {
+	a, p, sub := nmiEngineMembership(t, behindWall(time.Second, "the host CLI stamps the attach's revocation with its own wall clock"))
+	paid, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID})
+	require.NoError(t, err)
+	require.Len(t, paid.Items, 1)
+	payment := paid.Items[0]
+	armDestructive(t, a, true)
+	setWritePosture(t, a.world, "readonly", a.alpha.MerchantID())
+	refund, err := a.alpha.Payments().Refund(t.Context(), payment.ID, billing.RefundPaymentParams{Amount: decUSD(3_000_000), Reason: "Customer asked"}, openrails.WithIdempotencyKey("held"))
+	require.NoError(t, err)
+	require.Equal(t, billing.PaymentPending, refund.Status)
+	startFleet(t, a.world)
+	chargeback := func(id, amount string, date time.Time) billing.Dispute {
+		t.Helper()
+		status, body := nmiSignedDelivery(t, a, map[string]any{"event_id": id, "event_type": "chargeback.batch.complete", "event_body": map[string]any{
+			"merchant": map[string]string{"id": "critical-gateway"}, "count": 1,
+			"chargebacks": []map[string]string{{"id": id, "date": date.UTC().Format(time.DateOnly), "cc_number": "************4242", "amount": amount, "reason_code": "10.4", "reason": "Fraud"}}}}, id)
+		require.Equal(t, http.StatusOK, status, body)
+		waitDisputeJobs(t, a)
+		cases, err := invoke[*billing.ListPage[billing.Dispute]](t.Context(), a.alpha, "ListDisputes", billing.DisputeListParams{})
+		require.NoError(t, err)
+		index := slices.IndexFunc(cases.Items, func(c billing.Dispute) bool { return c.ProviderRef == id })
+		require.NotEqual(t, -1, index)
+		return cases.Items[index]
+	}
+
+	cb := chargeback("cb-held", "8.00", payment.CreatedAt)
+	require.Nil(t, cb.PaymentID)
+	hostCLI(t, a.world, "disputes", "attach", "--merchant", "id:"+a.alpha.MerchantID().String(), "--dispute", cb.ID.String(),
+		"--actor", "operator", "--reason", "Identified the charge in NMI", "--payment", payment.ID.String())
+	a.clock.Advance(time.Since(a.clock.Now()))
+
+	attached, err := invoke[*billing.Dispute](t.Context(), a.alpha, "GetDispute", cb.ID)
+	require.NoError(t, err)
+	require.NotNil(t, attached.PaymentID)
+	require.Equal(t, payment.ID, *attached.PaymentID)
+	require.Equal(t, decUSD(8_000_000), *attached.Amount)
+	require.NotNil(t, attached.ReversalPaymentID)
+	released, err := a.alpha.Payments().Get(t.Context(), refund.ID)
+	require.NoError(t, err)
+	require.Equal(t, billing.PaymentFailed, released.Status)
+	read, err := a.alpha.Payments().Get(t.Context(), payment.ID)
+	require.NoError(t, err)
+	require.Equal(t, decUSD(8_000_000), read.AmountRefunded)
+	require.False(t, entitledTo(t, a.alpha, sub.CustomerID, "nmi:engine"))
+
+	changePosture(t, a, ops.ProviderWritesFull)
+	eventually(t, func() bool { return slices.Contains(cardStatuses(t, a, sub.CustomerID), "disputed") }, 20*time.Second, 50*time.Millisecond, "restoring writes runs the held card block")
+	var refunded int64
+	for _, entry := range p.core.Ledger("") {
+		refunded += entry.RefundedCents
+	}
+	require.Zero(t, refunded)
 }
 
 func disputeNMIClosest(t *testing.T) {

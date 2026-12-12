@@ -338,3 +338,54 @@ func TestConvergeSubscriptionAbsentFromRosterUsesHistoricalPaidEnd(t *testing.T)
 	require.NoError(t, err)
 	require.True(t, logEndsAt.UTC().Equal(wantEndedAt), "expected mrr_log cancel ends_at %s, got %s", wantEndedAt, logEndsAt.UTC())
 }
+
+func TestDriftObserveMerchantsSkipsResumedPeriodEndCancel(t *testing.T) {
+	ctx, database, pool, schema, mid := setupMirrorTestDB(t)
+	stripePSP := seedMirrorPSP(t, ctx, pool, schema, mid, "stripe-resumed", "stripe", "test", "acct_resumed")
+
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	tbl := func(name string) string { return pgx.Identifier{schema, name}.Sanitize() }
+	q := database.Gen(ctx)
+
+	prodID := uuid.New()
+	priceID := uuid.New()
+	_, err := pool.Exec(ctx,
+		`INSERT INTO `+tbl("products")+` (merchant_id, id, key, display_name, tier_rank, archived, entitlements) VALUES ($1, $2, 'pro', 'Pro', 1, false, ARRAY['pro:member'])`,
+		mid.UUID(), prodID)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx,
+		`INSERT INTO `+tbl("prices")+` (merchant_id, id, product_id, key, public_id, kind, archived, revision, edits, amount, currency, billing_interval_months) VALUES ($1, $2, $3, 'pro-monthly', 'price_pro_monthly', 'fixed', false, 1, 0, 19000000, 'USD', 1)`,
+		mid.UUID(), priceID, prodID)
+	require.NoError(t, err)
+
+	custID := uuid.New()
+	_, err = pool.Exec(ctx, `INSERT INTO `+tbl("customers")+` (merchant_id, id) VALUES ($1, $2)`, mid.UUID(), custID)
+	require.NoError(t, err)
+
+	subID := uuid.New()
+	periodStart := now.Add(-15 * 24 * time.Hour)
+	periodEnd := now.Add(15 * 24 * time.Hour)
+	_, err = pool.Exec(ctx,
+		`INSERT INTO `+tbl("subscriptions")+` (merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription, rail_subscription_id, status, started_at, current_period_starts_at, current_period_ends_at, provider_read_at)
+		 VALUES ($1, $2, $3, $4, $5, $6, 'stripe', 'provider', false, 'sub_resumed_1', 'active', $7, $7, $8, $9)`,
+		mid.UUID(), subID, custID, prodID, priceID, stripePSP, periodStart, periodEnd, now)
+	require.NoError(t, err)
+
+	require.NoError(t, MarkProviderScheduleCanceled(ctx, q, mid.UUID(), stripePSP, models.RailStripe, "sub_resumed_1", "cancel_at_period_end", nil, nil, now, ObservationSourceAction))
+
+	params := gen.ListDriftObserveMerchantsParams{
+		AfterMerchantID: uuid.Nil,
+		ActiveSince:     now.Add(-StillBillingActiveWindow),
+		Now:             now,
+		MerchantLimit:   100000,
+	}
+	page, err := database.GenDirectory().ListDriftObserveMerchants(ctx, params)
+	require.NoError(t, err)
+	require.NotContains(t, page, mid.UUID(), "a resumed member's period-end cancel record is not drift")
+
+	require.NoError(t, MarkProviderScheduleCanceled(ctx, q, mid.UUID(), stripePSP, models.RailStripe, "sub_resumed_1", "deleted", nil, nil, now, ObservationSourceAction))
+
+	page, err = database.GenDirectory().ListDriftObserveMerchants(ctx, params)
+	require.NoError(t, err)
+	require.Contains(t, page, mid.UUID())
+}

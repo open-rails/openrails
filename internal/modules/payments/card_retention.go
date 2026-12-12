@@ -168,7 +168,7 @@ type CardRetentionDecision struct {
 // EvaluateCardRetention classifies a due payment_methods row from its batched
 // facts at now. It is pure and side-effect free; both the hourly
 // CardRetentionWorker and the read-only `openrails card-retention preview` CLI
-// execute this exact function.
+// execute this exact function and then apply HoldForUnlinkedNMISchedule.
 func EvaluateCardRetention(f gen.LoadCardRetentionFactsRow, now time.Time) CardRetentionDecision {
 	now = now.UTC()
 	out := CardRetentionDecision{PaymentMethodID: f.ID}
@@ -290,6 +290,29 @@ func cardRetentionBlocker(f gen.LoadCardRetentionFactsRow) string {
 	default:
 		return ""
 	}
+}
+
+// HoldForUnlinkedNMISchedule keeps an NMI card due for erasure while a
+// live schedule with no card linked may bill its vault (the removal
+// guard): blocked, rechecked like any other blocker.
+func HoldForUnlinkedNMISchedule(ctx context.Context, q *gen.Queries, f gen.LoadCardRetentionFactsRow, dec CardRetentionDecision, now time.Time) (CardRetentionDecision, error) {
+	if dec.Action != CardRetentionErase || f.Custodian != models.CustodianNMI {
+		return dec, nil
+	}
+	n, err := q.CountUnlinkedNMISchedulesBillingPaymentMethod(ctx, gen.CountUnlinkedNMISchedulesBillingPaymentMethodParams{
+		MerchantID:      f.MerchantID,
+		PaymentMethodID: f.ID,
+	})
+	if err != nil {
+		return dec, err
+	}
+	if n > 0 {
+		recheck := now.UTC().Add(retention.CardRetentionBlockedRecheck)
+		dec.Action = CardRetentionBlocked
+		dec.Blocker = "unlinked_nmi_schedule"
+		dec.NextDueAt = &recheck
+	}
+	return dec, nil
 }
 
 // RetiredCredentialDecision is the disposition for a due billing.retired_credentials row.
@@ -443,6 +466,10 @@ func PreviewCardRetention(ctx context.Context, d *db.DB, merchantID billing.Merc
 			}
 			for _, f := range facts {
 				dec := EvaluateCardRetention(f, now)
+				dec, err = HoldForUnlinkedNMISchedule(ctx, q, f, dec, now)
+				if err != nil {
+					return fmt.Errorf("check nmi schedule guard: %w", err)
+				}
 				var bucket *CardRetentionClassCounts
 				switch dec.Class {
 				case ErasureReasonClosed:

@@ -796,7 +796,7 @@ WHERE s.merchant_id = $1::uuid
             SELECT 1 FROM billing.incident_items ii
             JOIN billing.incidents i ON i.id = ii.incident_id
             WHERE ii.merchant_id = s.merchant_id AND ii.type = 'operation.unsettled'
-              AND ii.key = s.key AND ii.cleared_at IS NULL AND i.subject <> 'stuck'
+              AND ii.key IN (s.key, 'provider_intent:' || s.key) AND ii.cleared_at IS NULL AND i.subject <> 'stuck'
         )
   )
 `
