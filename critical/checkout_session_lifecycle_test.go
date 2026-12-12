@@ -117,6 +117,14 @@ func TestCheckoutSessionLifecycle(t *testing.T) {
 			require.Nil(t, result.InvoiceID)
 			return result
 		}
+		status, raw = a.request(t, http.MethodGet, base+"/payment-intent?idempotency_key=never-paid", a.aliceToken, nil)
+		require.Equal(t, http.StatusNotFound, status, string(raw))
+		var unknown struct {
+			Error billing.ErrorDetails `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal(raw, &unknown), string(raw))
+		require.Equal(t, billing.CodeResourceNotFound, unknown.Error.Code)
+		require.Equal(t, "No payment was made with this idempotency key.", unknown.Error.Message)
 		decline := provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4002", Decline: "insufficient_funds"})
 		status, raw = pay("checkout-declined", decline)
 		require.Equal(t, http.StatusPaymentRequired, status, string(raw))

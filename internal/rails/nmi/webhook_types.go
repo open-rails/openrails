@@ -67,6 +67,8 @@ type NMIACUEntry struct {
 	CustomerVaultID rails.Stringish `json:"customer_vault_id"`
 	BillingID       rails.Stringish `json:"billing_id"`
 	SubscriptionID  rails.Stringish `json:"subscription_id"`
+	// CCNumber is the masked card number NMI checked.
+	CCNumber rails.Stringish `json:"cc_number"`
 }
 
 // Entries are every card the summary names.

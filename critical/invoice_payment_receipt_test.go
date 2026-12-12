@@ -33,6 +33,12 @@ func TestInvoicePaymentReceipts(t *testing.T) {
 		key := map[string]string{"Idempotency-Key": "accepted-payment"}
 		status, raw := a.request(t, http.MethodGet, collectionPath("accepted-payment"), a.aliceToken, nil)
 		require.Equal(t, http.StatusNotFound, status, string(raw))
+		var unknown struct {
+			Error billing.ErrorDetails `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal(raw, &unknown), string(raw))
+		require.Equal(t, billing.CodeResourceNotFound, unknown.Error.Code)
+		require.Equal(t, "No payment was made with this idempotency key.", unknown.Error.Message)
 		declinedKey := map[string]string{"Idempotency-Key": "declined-payment"}
 		declinedToken := provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4002", Decline: "insufficient_funds"})
 		declined := billing.PayParams{Payment: billing.PaymentParams{Token: declinedToken}, ExpectedTotal: decUSD(30_000_000), Reusable: ptr(true)}

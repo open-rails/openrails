@@ -540,9 +540,9 @@ func (l *landing) paymentMethods(ctx context.Context) error {
 	}
 	seen := map[string]bool{}
 	var landed []landedVault
-	for _, pm := range l.book.PaymentMethods {
+	for i, pm := range l.book.PaymentMethods {
 		if why := validSource(pm.SourceID); why != "" {
-			return fmt.Errorf("%w: payment_methods: %s", ErrInvalidDeclaredInput, why)
+			return fmt.Errorf("%w: payment_methods[%d]: %s", ErrInvalidDeclaredInput, i, why)
 		}
 		psp, err := l.psps.resolve(pm.PSP, string(pm.Rail), fmt.Sprintf("payment method %s", pm.SourceID))
 		if err != nil {

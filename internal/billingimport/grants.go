@@ -44,9 +44,9 @@ func (l *landing) grants(ctx context.Context) error {
 	}
 	access := entitlements.NewAccess(l.q, l.merchant, func() time.Time { return l.now })
 	seen := map[string]bool{}
-	for _, g := range l.book.AdminGrants {
+	for i, g := range l.book.AdminGrants {
 		if why := validSource(g.SourceID); why != "" {
-			return fmt.Errorf("%w: admin_grants: %s", ErrInvalidDeclaredInput, why)
+			return fmt.Errorf("%w: admin_grants[%d]: %s", ErrInvalidDeclaredInput, i, why)
 		}
 		if seen[g.SourceID] {
 			l.blocked(recordGrant, g.SourceID, billing.ImportReasonInvalid, "source_id is repeated in the book")

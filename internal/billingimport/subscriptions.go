@@ -453,9 +453,9 @@ func (l *landing) checkSubscriptions(ctx context.Context) ([]subFact, error) {
 		seen[s.SourceID]++
 	}
 	var out []subFact
-	for _, s := range l.book.Subscriptions {
+	for i, s := range l.book.Subscriptions {
 		if reason := validSource(s.SourceID); reason != "" {
-			return nil, fmt.Errorf("%w: subscriptions: %s", ErrInvalidDeclaredInput, reason)
+			return nil, fmt.Errorf("%w: subscriptions[%d]: %s", ErrInvalidDeclaredInput, i, reason)
 		}
 		if seen[s.SourceID] != 1 {
 			if seen[s.SourceID] > 1 {

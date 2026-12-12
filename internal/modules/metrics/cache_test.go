@@ -200,3 +200,27 @@ func TestCacheTTLDirectVsBatchAndBooksExpiration(t *testing.T) {
 	require.Nil(t, invalid)
 	require.Equal(t, cacheKey("billing", mid, p1.cutAt(cutAt)), cacheKey("billing", mid, p2.cutAt(cutAt)))
 }
+
+func TestCacheKeyHourWindowsShareAKeyWithinTheirLength(t *testing.T) {
+	now := time.Date(2026, 12, 12, 4, 0, 0, 0, time.UTC)
+	mid := uuid.New()
+	key := func(rng billing.MetricsRange, at time.Time) string {
+		t.Helper()
+		p, invalid := ValidateIn(&billing.QueryMetricsParams{Measures: []string{"cash"}, Range: &rng}, at, time.UTC)
+		require.Nil(t, invalid, "%+v", invalid)
+		return cacheKey("billing", mid, p)
+	}
+	last24 := key(billing.MetricsRange{Last: "24h"}, now)
+	require.Equal(t, last24, key(billing.MetricsRange{Last: "24h"}, now.Add(time.Second)), "the same hour window asked a second later shares the key")
+	require.Equal(t, last24, key(billing.MetricsRange{Last: "PT24H"}, now.Add(time.Second)), "24h and PT24H are one window")
+	require.NotEqual(t, last24, key(billing.MetricsRange{Last: "25h"}, now), "another length is another key")
+	require.NotEqual(t, last24, key(billing.MetricsRange{Next: "24h"}, now), "next is never last")
+	require.Equal(t, key(billing.MetricsRange{Next: "24h"}, now), key(billing.MetricsRange{Next: "24h"}, now.Add(time.Minute)))
+	day := key(billing.MetricsRange{Last: "30d"}, now)
+	require.Equal(t, day, key(billing.MetricsRange{Last: "30d"}, now.Add(time.Second)), "a day window keeps its key within the day")
+	require.NotEqual(t, day, key(billing.MetricsRange{Last: "30d"}, now.Add(24*time.Hour)), "a day window still keys by its days")
+
+	p, invalid := ValidateIn(&billing.QueryMetricsParams{Measures: []string{"cash"}, Range: &billing.MetricsRange{Last: "24h"}}, now, time.UTC)
+	require.Nil(t, invalid)
+	require.NotEqual(t, cacheKey("billing", mid, p), cacheKey("billing", mid, p.cutAt(now.Add(-time.Hour))), "a cut plan keys by its own span")
+}
