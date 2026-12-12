@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails/billing"
@@ -22,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
@@ -94,6 +96,9 @@ func (h *ManualRebillHandler) Execute(ctx context.Context, in gen.BillingAction)
 		return intents.Parked("nmi client is read-only")
 	}
 	if outcome, done := h.obligationPaid(ctx, in, p); done {
+		return outcome
+	}
+	if outcome, done := h.readBeforeWrite(ctx, in, p, client); done {
 		return outcome
 	}
 	if _, err := h.validateAndFence(ctx, in, p, false); err != nil {
@@ -280,13 +285,10 @@ func (h *ManualRebillHandler) readReceipt(ctx context.Context, in gen.BillingAct
 	return receipt, true, err
 }
 
-// obligationPaid reads the period's shared order before a later attempt is
-// fenced: an earlier attempt's charge, found late, pays the period and
-// nothing is sent.
+// obligationPaid reads the target invoice/obligation order from NMI before any
+// attempt is fenced: a prior stamped charge found on the PSP settles the period
+// and nothing is sent.
 func (h *ManualRebillHandler) obligationPaid(ctx context.Context, in gen.BillingAction, p subscriptions.ManualRebillPayload) (intents.Outcome, bool) {
-	if p.Attempt == 0 {
-		return intents.Outcome{}, false
-	}
 	receipt, found, err := h.readReceipt(ctx, in, p, "")
 	if err != nil {
 		return intents.Ambiguous("the period's order cannot be read before a new attempt: " + err.Error()), true
@@ -295,6 +297,100 @@ func (h *ManualRebillHandler) obligationPaid(ctx context.Context, in gen.Billing
 		return intents.Outcome{}, false
 	}
 	return h.finalizeSuccess(ctx, in, p, receipt), true
+}
+
+// readBeforeWrite is the PSP-boundary fail-safe executed right before fencing
+// and firing an off-schedule manual_rebill: it pulls the subscription's recent
+// transactions from NMI, runs them through local settlement, and re-checks the
+// target invoice status. If the invoice is no longer open/unpaid (settled by a
+// prior stamped charge or NMI's own recurring schedule), it aborts cleanly
+// without charging.
+func (h *ManualRebillHandler) readBeforeWrite(ctx context.Context, in gen.BillingAction, p subscriptions.ManualRebillPayload, client *nmiint.NMIClient) (intents.Outcome, bool) {
+	since := p.Renewal.PeriodStart.UTC().Add(-24 * time.Hour)
+	rawTxns, err := client.ScheduleTransactions(ctx, []string{p.RailSubscriptionID}, since)
+	if err != nil {
+		return intents.Parked("read-before-write provider check failed: " + err.Error()), true
+	}
+	var remoteTxns []reconcile.RemoteTransaction
+	sawOwnApprovedOrder := false
+	hasApprovedOther := false
+	for _, raw := range rawTxns {
+		if qualifyNMITransaction(raw) != nil {
+			continue
+		}
+		if v := raw.Vault(); v != "" && p.Instrument.RailCustomerRef != "" && v != p.Instrument.RailCustomerRef {
+			continue
+		}
+		ord := strings.TrimSpace(raw.OrderID)
+		txns := normalizeNMITransaction(raw)
+		if ord != "" && ord == p.OrderReference {
+			for _, rt := range txns {
+				if rt.Success && (rt.Type == reconcile.TransactionTypeSale || rt.Type == reconcile.TransactionTypeSettlement) {
+					sawOwnApprovedOrder = true
+				}
+			}
+			continue
+		}
+		for i := range txns {
+			if txns[i].SubscriptionID == "" {
+				txns[i].SubscriptionID = p.RailSubscriptionID
+			}
+			if txns[i].Success && (txns[i].Type == reconcile.TransactionTypeSale || txns[i].Type == reconcile.TransactionTypeSettlement) {
+				hasApprovedOther = true
+			}
+		}
+		remoteTxns = append(remoteTxns, txns...)
+	}
+	if sawOwnApprovedOrder {
+		if outcome, done := h.obligationPaid(ctx, in, p); done {
+			return outcome, true
+		}
+		return intents.Ambiguous("read-before-write observed an approved charge for this invoice order; requires verification"), true
+	}
+	if len(remoteTxns) > 0 {
+		sub, err := subscriptions.NewSubscriptionRepo(h.DB).GetByID(ctx, p.Renewal.SubscriptionID)
+		if err != nil {
+			return intents.Parked("read-before-write load subscription: " + err.Error()), true
+		}
+		var unresolved *reconcile.UnresolvedReceiptError
+		_, backfillErr := reconcile.BackfillSubscriptionPayments(ctx, h.DB, sub, remoteTxns, h.now(), reconcile.HistoryLookback)
+		if backfillErr != nil {
+			if !errors.As(backfillErr, &unresolved) || hasApprovedOther {
+				return intents.Parked("read-before-write settlement incomplete: " + backfillErr.Error()), true
+			}
+		}
+		if err := reconcile.RecordScheduleAttempts(payments.ObservedVia(ctx, "pull"), h.DB.Gen(ctx), sub, remoteTxns); err != nil {
+			return intents.Parked("read-before-write record attempts: " + err.Error()), true
+		}
+		if err := reconcile.RenewFromRecordedCharges(ctx, h.DB, h.lifecycle(h.DB), sub.ID, remoteTxns, h.now()); err != nil {
+			return intents.Parked("read-before-write renew subscription: " + err.Error()), true
+		}
+	}
+	var targetInvoiceID uuid.UUID
+	if p.InvoiceID != nil && *p.InvoiceID != uuid.Nil {
+		targetInvoiceID = *p.InvoiceID
+	} else if in.InvoiceID != nil && *in.InvoiceID != uuid.Nil {
+		targetInvoiceID = *in.InvoiceID
+	}
+	if targetInvoiceID != uuid.Nil {
+		inv, err := h.DB.Gen(ctx).GetInvoice(ctx, gen.GetInvoiceParams{MerchantID: in.MerchantID, ID: targetInvoiceID})
+		if err != nil && !db.IsNotFound(err) {
+			return intents.Parked("read-before-write recheck target invoice: " + err.Error()), true
+		}
+		if err == nil {
+			if inv.Status != "open" {
+				return h.finalizeNotExecuted(ctx, in, p, "target invoice is already "+inv.Status+" after provider read-before-write"), true
+			}
+			captured, cerr := h.DB.Gen(ctx).ObservedInvoiceCaptured(ctx, gen.ObservedInvoiceCapturedParams{MerchantID: in.MerchantID, InvoiceID: inv.ID})
+			if cerr != nil {
+				return intents.Parked("read-before-write recheck invoice payments: " + cerr.Error()), true
+			}
+			if captured >= inv.Total {
+				return h.finalizeNotExecuted(ctx, in, p, "target invoice already has full captured payment after provider read-before-write"), true
+			}
+		}
+	}
+	return intents.Outcome{}, false
 }
 
 // hitFailpoint runs the named failpoint for an operation.

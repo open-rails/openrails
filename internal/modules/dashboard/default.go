@@ -89,7 +89,7 @@ func DefaultWidgets(p Profile, basis billing.AccountingBasis, products ...billin
 			kpi("kpi-new-customers", "New customers", "subscriber_movements", map[string][]string{"movement": {"new"}}),
 			charted(kpi("kpi-voluntary-churn", "Voluntary churn", "subscriber_churn_rate", map[string][]string{"churn_type": {"voluntary"}}), VoluntaryCancels),
 			charted(kpi("kpi-involuntary-churn", "Involuntary churn", "subscriber_churn_rate", map[string][]string{"churn_type": {"involuntary"}}), FailedPaymentEnds),
-			kpi("kpi-nrr", "Net revenue retention", "nrr", nil),
+			kpi("kpi-nrr", "Net revenue retention", "committed_nrr", nil),
 			charted(kpi("kpi-at-risk", "At-risk MRR", "mrr_at_risk", map[string][]string{"risk_reason": AtRiskReasons}), AtRiskByReason),
 		)
 		l.section("overview", "Overview", top)

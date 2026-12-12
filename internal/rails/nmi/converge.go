@@ -123,7 +123,7 @@ func (s *NMIConvergeService) Converge(ctx context.Context, reference string) (uu
 
 // convergeHeld converges a subscription OpenRails holds to fetched truth.
 func (s *NMIConvergeService) convergeHeld(ctx context.Context, rail string, sub *models.Subscription, now time.Time) (uuid.UUID, error) {
-	prober := &reconcile.NMISubscriptionProber{Client: s.NMIClient}
+	prober := &SubscriptionProber{Client: s.NMIClient}
 	snap, err := prober.ProbeSubscription(ctx, reconcile.ProbeSubject{
 		LocalID:            sub.ID,
 		RailSubscriptionID: sub.RailSubscriptionID,

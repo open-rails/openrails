@@ -101,6 +101,23 @@ export function parseAmount(decimal: string, decimals: number): Amount | null {
   return scaled === null ? null : formatScaled(scaled, decimals)
 }
 
+// amountFromInput validates a major-unit user input at decimals scale and
+// returns its canonical major-unit decimal string ("10.50" -> "10.5",
+// ".25" -> "0.25", "-0" -> "0"), or null if invalid or out of int64 range.
+export function amountFromInput(
+  major: string,
+  decimals: number
+): Amount | null {
+  if (!isUnitDecimals(decimals)) return null
+  const match = /^([+-]?)(\d*)(?:\.(\d*))?$/.exec(major.trim())
+  if (!match || (!match[2] && !match[3]) || (match[3]?.length ?? 0) > decimals)
+    return null
+  const sign = match[1] === "-" ? "-" : ""
+  const whole = match[2] || "0"
+  const frac = match[3] ? `.${match[3]}` : ""
+  return parseAmount(`${sign}${whole}${frac}`, decimals)
+}
+
 function align(
   a: ParsedDecimal,
   b: ParsedDecimal
@@ -224,7 +241,7 @@ export const intlFormatsDecimalStringsExactly: boolean = (() => {
 // Below 10^15 scaled units a Number-coerced decimal still rounds back to the
 // exact digits at every registry scale; from 10^15 the coerced value can differ
 // in the last digit, so a legacy engine refuses instead of misformatting.
-const LEGACY_EXACT_UNITS = 10n ** 15n
+export const LEGACY_EXACT_UNITS = 10n ** 15n
 
 // formatAmount renders an exact major-unit decimal amount in its currency for
 // the buyer. It never passes money through a JS number; an amount it cannot

@@ -12,9 +12,12 @@ import (
 )
 
 const checkBillingRestoreBalances = `-- name: CheckBillingRestoreBalances :exec
+
 SELECT billing.check_billing_restore_balances($1::uuid)
 `
 
+// Merchant billing archive export/restore (the per-table SQL is profile-driven
+// and stays in internal/merchantarchive).
 func (q *Queries) CheckBillingRestoreBalances(ctx context.Context, merchantID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, checkBillingRestoreBalances, merchantID)
 	return err
@@ -90,23 +93,6 @@ func (q *Queries) InsertBillingRestoreReceipt(ctx context.Context, merchantID uu
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err
-}
-
-const liveMerchantExists = `-- name: LiveMerchantExists :one
-
-SELECT EXISTS (
-    SELECT 1 FROM billing.merchants
-    WHERE id = $1::uuid AND status = 'active' AND deleted_at IS NULL
-)
-`
-
-// Merchant billing archive export/restore (the per-table SQL is profile-driven
-// and stays in internal/merchantarchive).
-func (q *Queries) LiveMerchantExists(ctx context.Context, id uuid.UUID) (bool, error) {
-	row := q.db.QueryRow(ctx, liveMerchantExists, id)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
 }
 
 const lockBillingRestoreTarget = `-- name: LockBillingRestoreTarget :one

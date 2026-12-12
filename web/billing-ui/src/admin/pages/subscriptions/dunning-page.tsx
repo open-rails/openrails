@@ -42,39 +42,19 @@ import { useCursorPages } from "#orba/lib/cursor-pages"
 import { formatDate, formatNativeAmount } from "#orba/lib/format"
 import {
   dunningAgeBucketLabel,
+  dunningAttempt,
   dunningPauseDescription,
   dunningPauseLabel,
   formatMRRTotals,
 } from "./dunning"
+
+export { dunningAttempt }
 
 type DunningPlanCaseRow = DunningPlanCase & {
   customer_contact?: CustomerContact | null
 }
 
 const PLAN_PAGE_SIZES = [25, 50, 100]
-
-// dunningAttempt is a case's progress: Attempt k of n (counting total billing
-// attempts including the initial declined bill) while OpenRails retries, else
-// what it waits for.
-export function dunningAttempt(d: SubscriptionDunning): string {
-  if (d.waiting_for_new_card) {
-    if (d.final_retry_at) {
-      return d.attempts > 0
-        ? `${d.attempts} declined · waiting on new card by ${formatDate(d.final_retry_at)}`
-        : `Waiting on new card · by ${formatDate(d.final_retry_at)}`
-    }
-    return d.attempts > 0
-      ? `${d.attempts} declined · waiting on new card`
-      : "Waiting on new card"
-  }
-  if (d.retries_left === null)
-    return `${d.attempts} declined · provider retries`
-  if (d.attempts === 0 && d.retries_left === 0) {
-    return "Skipped near next billing"
-  }
-  const completed = d.resumed ? d.attempts + 1 : Math.max(d.attempts, 1)
-  return `Attempt ${completed} of ${completed + d.retries_left}`
-}
 
 // dunningAmountDue is the renewal a case collects, "—" when its price is
 // unknown.

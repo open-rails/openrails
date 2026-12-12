@@ -46,12 +46,11 @@ func compileExpansion(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt
 	}
 	sql := `WITH mv AS MATERIALIZED (
   SELECT m.id, m.currency, m.kind, m.delta` + product + `, m.occurred_at >= ` + from + ` AS inr, ` + bucket + ` AS b,
-         bool_or(m.logo_delta = 1) OVER (PARTITION BY ` + partition + ` ORDER BY m.occurred_at, m.id
-           ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS fresh
+         first_value(m.mrr_before) OVER (PARTITION BY ` + partition + ` ORDER BY m.occurred_at, m.id) > 0 AS in_base
   FROM ` + source + `
   WHERE ` + where + `
 ), x AS (
-  SELECT mv.* FROM mv WHERE mv.inr AND NOT mv.fresh AND mv.kind IN ('expansion', 'contraction')
+  SELECT mv.* FROM mv WHERE mv.inr AND mv.in_base AND mv.kind IN ('expansion', 'contraction')
 )`
 	sel, group, filters := []string{}, []string{}, []string{}
 	if plan.HasTime {

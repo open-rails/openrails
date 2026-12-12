@@ -41,9 +41,10 @@ var balanceFigures = map[string][2]billing.RevenueFigure{
 	"usage_receivable":        {billing.RevenueFigureUsageOwedOpening, billing.RevenueFigureUsageOwedClosing},
 }
 
-const reportCreditsSoldSQL = `SELECT cl.paid_currency, COALESCE('prod_' || cl.product_id::text, ''), sum(cl.paid_amount)::bigint
+var reportCreditsSoldSQL = `SELECT cl.paid_currency, COALESCE('prod_' || cl.product_id::text, ''), sum(cl.paid_amount)::bigint
 FROM billing.credit_grants cl
 WHERE cl.merchant_id = $1 AND cl.created_at >= $2 AND cl.created_at < $3 AND cl.paid_amount > 0
+  AND NOT ` + moneyutil.ExcludedTestGrant("cl.merchant_id", "cl.payment_id") + `
 GROUP BY 1, 2`
 
 // RevenueReport is the merchant's figures for an accounting month (YYYY-MM)

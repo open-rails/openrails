@@ -278,6 +278,7 @@ func applyDunnedDecline(ctx context.Context, database *db.DB, lc *subscriptions.
 		FailureCode:       normalize.OptionalString(code),
 		FailureReason:     &reason,
 		DeclinedAt:        d.Decline.OccurredAt,
+		UnpaidDue:         d.UnpaidDue,
 		Decline:           action,
 		AttemptRecorded:   true,
 		TerminalCertainty: certainty,

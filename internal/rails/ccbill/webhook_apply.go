@@ -1058,12 +1058,13 @@ func (s *CCBillWebhookService) handleBillingDateChange(ctx context.Context) erro
 	if next == nil {
 		return fmt.Errorf("missing nextRenewalDate")
 	}
-	return s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	unknown := false
+	if err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		sub, err := subscriptions.NewSubscriptionRepo(db.NewWithPgxTx(s.Log, tx)).GetByPSPSubscriptionID(ctx, string(models.RailCCBill), data.SubscriptionID)
 		if err != nil {
 			if db.IsNotFound(err) {
-				s.Log.WarnContext(ctx, "CCBill notice names a subscription OpenRails does not hold; answered without effect", "eventType", s.Data.EventType, "rail_subscription_id", data.SubscriptionID)
-				return webhooks.MarkWebhookProcessedInTx(ctx, tx)
+				unknown = true
+				return nil
 			}
 			return fmt.Errorf("failed to get subscription: %w", err)
 		}
@@ -1075,7 +1076,13 @@ func (s *CCBillWebhookService) handleBillingDateChange(ctx context.Context) erro
 			NextBillingAt:      next,
 		}, s.now())
 		return webhooks.MarkWebhookProcessedInTx(ctx, tx)
-	})
+	}); err != nil {
+		return err
+	}
+	if unknown {
+		return s.keepForSubscription(ctx, data.SubscriptionID)
+	}
+	return nil
 }
 
 func (s *CCBillWebhookService) handleCustomerDataUpdate(ctx context.Context) error {
@@ -1127,12 +1134,13 @@ func (s *CCBillWebhookService) handleUserReactivation(ctx context.Context) error
 	if strings.TrimSpace(data.TransactionID) == "" {
 		return fmt.Errorf("missing required field: transactionId")
 	}
+	unknown := false
 	err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := db.NewWithPgxTx(s.Log, tx)
 		sub, err := subscriptions.NewSubscriptionRepo(d).GetByPSPSubscriptionIDForUpdate(ctx, string(models.RailCCBill), railSubID)
 		if err != nil {
 			if db.IsNotFound(err) {
-				s.Log.WarnContext(ctx, "CCBill notice names a subscription OpenRails does not hold; answered without effect", "eventType", s.Data.EventType, "rail_subscription_id", railSubID)
+				unknown = true
 				return nil
 			}
 			return fmt.Errorf("load subscription for reactivation: %w", err)
@@ -1169,6 +1177,9 @@ func (s *CCBillWebhookService) handleUserReactivation(ctx context.Context) error
 	})
 	if err != nil {
 		return err
+	}
+	if unknown {
+		return s.keepForSubscription(ctx, railSubID)
 	}
 	return nil
 }
@@ -1414,7 +1425,7 @@ func (s *CCBillWebhookService) keepForSubscription(ctx context.Context, subscrip
 		return err
 	}
 	cause := blocks.SubscriptionUnknown(psp, rails.SubscriptionKey(string(models.RailCCBill), subscriptionID))
-	body := webhooks.PickedFields(s.Data.EventBody, "transactionId", "subscriptionId", "clientAccnum", "clientSubacc", "timestamp", "amount", "currency", "currencyCode", "reason", "cardType")
+	body := webhooks.PickedFields(s.Data.EventBody, "transactionId", "subscriptionId", "clientAccnum", "clientSubacc", "timestamp", "amount", "currency", "currencyCode", "reason", "cardType", "source", "nextRenewalDate", "nextRetryDate", "renewalDate", "failureCode", "failureReason")
 	return webhooks.KeepEvent(ctx, s.DB, cause, string(models.RailCCBill), string(s.Data.EventType), s.stableDedupeEventKey(), body, s.now())
 }
 
@@ -1897,12 +1908,13 @@ func (s *CCBillWebhookService) handleRenewalFailure(ctx context.Context) error {
 		return fmt.Errorf("failed to parse renewalDate '%s': %w", data.RenewalDate, err)
 	}
 
+	unknown := false
 	err = s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := db.NewWithPgxTx(s.Log, tx)
 		sub, err := subscriptions.NewSubscriptionRepo(d).GetByPSPSubscriptionIDForUpdate(ctx, string(models.RailCCBill), railSubID)
 		if err != nil {
 			if db.IsNotFound(err) {
-				s.Log.WarnContext(ctx, "CCBill notice names a subscription OpenRails does not hold; answered without effect", "eventType", s.Data.EventType, "rail_subscription_id", railSubID)
+				unknown = true
 				return nil
 			}
 			return fmt.Errorf("subscription not found: %w", err)
@@ -1963,6 +1975,9 @@ func (s *CCBillWebhookService) handleRenewalFailure(ctx context.Context) error {
 	})
 	if err != nil {
 		return err
+	}
+	if unknown {
+		return s.keepForSubscription(ctx, railSubID)
 	}
 	return nil
 }
@@ -2030,12 +2045,13 @@ func (s *CCBillWebhookService) handleCancel(ctx context.Context) error {
 	if failed {
 		notice.ended = subscriptions.SubscriptionEndReasonExpired
 	}
-	return s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	unknown := false
+	if err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := db.NewWithPgxTx(s.Log, tx)
 		sub, err := subscriptions.NewSubscriptionRepo(d).GetByPSPSubscriptionIDForUpdate(ctx, string(models.RailCCBill), data.SubscriptionID)
 		if err != nil {
 			if db.IsNotFound(err) {
-				s.Log.WarnContext(ctx, "CCBill notice names a subscription OpenRails does not hold; answered without effect", "eventType", s.Data.EventType, "rail_subscription_id", data.SubscriptionID)
+				unknown = true
 				return nil
 			}
 			return fmt.Errorf("failed to get subscription: %w", err)
@@ -2088,7 +2104,13 @@ func (s *CCBillWebhookService) handleCancel(ctx context.Context) error {
 			}, now)
 		}
 		return err
-	})
+	}); err != nil {
+		return err
+	}
+	if unknown {
+		return s.keepForSubscription(ctx, data.SubscriptionID)
+	}
+	return nil
 }
 
 // ccbillReactivated is the change-log decision of a CCBill UserReactivation
@@ -2136,14 +2158,19 @@ func (s *CCBillWebhookService) handleExpiration(ctx context.Context) error {
 		return err
 	}
 	now := s.now()
+	applied := false
 	if err := s.ccbillMirrorEvent(ctx, data.SubscriptionID, func(sub *models.Subscription) lifecycle.Event {
 		if sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.After(now) {
 			s.Log.WarnContext(ctx, "Ignoring CCBill expiration inside a paid period", "subscription_id", sub.ID, "current_period_ends_at", sub.CurrentPeriodEndsAt)
 			return nil
 		}
+		applied = true
 		return lifecycle.Cancel{Kind: lifecycle.CancelUnknown, At: now}
 	}, ccbillNotice{revoke: models.AccessRevokeAdmin, ended: subscriptions.SubscriptionEndReasonAccessEnded, providerStopped: true}); err != nil {
 		return err
+	}
+	if !applied {
+		return nil
 	}
 	s.mirrorSchedule(ctx, s.DB, nil, reconcile.RemoteSubscription{
 		RailSubscriptionID: strings.TrimSpace(data.SubscriptionID),

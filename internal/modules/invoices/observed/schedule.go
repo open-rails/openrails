@@ -214,6 +214,15 @@ func ScheduleBill(ctx context.Context, d *db.DB, sub *models.Subscription, recei
 		}
 		return recorded(ctx, q, placed)
 	}
+	// Settle or link against an already-open provider_cycle invoice covering
+	// this receipt's window even if terms_due_at has already moved to the next cycle.
+	if sub.Status.Live() && !receipt.HistoryOnly {
+		if openInv, ok, err := openCycleInvoiceForReceipt(ctx, q, sub, receipt); err != nil {
+			return Bill{}, err
+		} else if ok {
+			return recorded(ctx, q, openInv)
+		}
+	}
 	versions, err := q.ListSubscriptionTerms(ctx, gen.ListSubscriptionTermsParams{MerchantID: sub.MerchantID, SubscriptionIds: []uuid.UUID{sub.ID}})
 	if err != nil {
 		return Bill{}, err
@@ -225,6 +234,7 @@ func ScheduleBill(ctx context.Context, d *db.DB, sub *models.Subscription, recei
 	}
 	var terms gen.ListSubscriptionTermsRow
 	var due time.Time
+	var lead bool
 	var paidDues []time.Time
 	matches, paid := 0, false
 	for i, candidate := range versions {
@@ -237,6 +247,26 @@ func ScheduleBill(ctx context.Context, d *db.DB, sub *models.Subscription, recei
 		}
 		if attempt.Amount != candidate.Amount || !strings.EqualFold(attempt.Currency, candidate.Currency) {
 			continue
+		}
+		if i == 0 {
+			if leadDue, ok, lerr := leadCycleForReceipt(ctx, q, sub, candidate, receipt); lerr != nil {
+				return Bill{}, lerr
+			} else if ok {
+				leadPaid := false
+				if paidStart, perr := q.LatestPaidRenewalStart(ctx, gen.LatestPaidRenewalStartParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID}); perr == nil {
+					leadPaid = !paidStart.UTC().Truncate(24 * time.Hour).Before(leadDue.UTC().Truncate(24 * time.Hour))
+				} else if !db.IsNotFound(perr) {
+					return Bill{}, perr
+				}
+				if !attempt.Approved && leadPaid {
+					paid = true
+					paidDues = append(paidDues, leadDue)
+					continue
+				}
+				matches++
+				terms, due, lead = candidate, leadDue, true
+				continue
+			}
 		}
 		unpaid, err := firstUnsettledCycle(ctx, q, sub, candidate)
 		if err != nil {
@@ -260,7 +290,7 @@ func ScheduleBill(ctx context.Context, d *db.DB, sub *models.Subscription, recei
 			continue
 		}
 		matches++
-		terms, due = candidate, candidateDue
+		terms, due, lead = candidate, candidateDue, false
 	}
 	if len(versions) == 0 && sub.PriceID == uuid.Nil {
 		// No price and so no accepted terms: the provider's own receipt
@@ -277,7 +307,7 @@ func ScheduleBill(ctx context.Context, d *db.DB, sub *models.Subscription, recei
 	if matches != 1 {
 		return Bill{}, errors.New(ReasonScheduleVersionUnproven)
 	}
-	return cycleBill(ctx, q, sub, terms, due, false)
+	return cycleBill(ctx, q, sub, terms, due, lead)
 }
 
 // checkCadence holds a provider's own next billing date to the terms in force
@@ -735,3 +765,153 @@ func CycleInvoice(ctx context.Context, d *db.DB, sub *models.Subscription, due, 
 
 // ErrNoTerms is a cycle no accepted terms date: OpenRails bills nothing for it.
 var ErrNoTerms = errors.New("no accepted terms date the cycle")
+
+// PaidCycleBill resolves the existing paid renewal invoice for sub's cycle due
+// at due so a late-arriving decline for an already-paid cycle still attaches to
+// that invoice (payment_attempts.invoice_id) regardless of arrival order.
+func PaidCycleBill(ctx context.Context, d *db.DB, sub *models.Subscription, due time.Time) (uuid.UUID, Bill, bool, error) {
+	if sub == nil || due.IsZero() {
+		return uuid.Nil, Bill{}, false, nil
+	}
+	q := d.Gen(ctx)
+	paidStatus := "paid"
+	subOrigin := "subscription"
+	rows, err := q.ListInvoicesPage(ctx, gen.ListInvoicesPageParams{
+		MerchantID:     sub.MerchantID,
+		SubscriptionID: &sub.ID,
+		Status:         &paidStatus,
+		Origin:         &subOrigin,
+		RowLimit:       20,
+	})
+	if err != nil {
+		return uuid.Nil, Bill{}, false, err
+	}
+	dueDay := due.UTC().Truncate(24 * time.Hour)
+	var matched *gen.BillingInvoice
+	for i := range rows {
+		inv := rows[i]
+		if models.DerefStr(inv.SubscriptionBillKind) != "renewal" || inv.PeriodStartsAt == nil {
+			continue
+		}
+		if !inv.PeriodStartsAt.UTC().Truncate(24 * time.Hour).Equal(dueDay) {
+			continue
+		}
+		if matched == nil || (models.DerefStr(inv.SourceKind) == SourceCycle && models.DerefStr(matched.SourceKind) != SourceCycle) {
+			c := inv
+			matched = &c
+		}
+	}
+	if matched == nil {
+		return uuid.Nil, Bill{}, false, nil
+	}
+	bill, err := recorded(ctx, q, *matched)
+	if err != nil {
+		return uuid.Nil, Bill{}, false, err
+	}
+	return matched.ID, bill, true, nil
+}
+
+// openCycleInvoiceForReceipt finds an existing open provider_cycle invoice on
+// sub whose cycle window holds receipt (or whose due day matches receipt.DueAt).
+func openCycleInvoiceForReceipt(ctx context.Context, q *gen.Queries, sub *models.Subscription, receipt ScheduleReceipt) (gen.BillingInvoice, bool, error) {
+	if sub == nil || receipt.OccurredAt.IsZero() {
+		return gen.BillingInvoice{}, false, nil
+	}
+	openStatus := "open"
+	subOrigin := "subscription"
+	rows, err := q.ListInvoicesPage(ctx, gen.ListInvoicesPageParams{
+		MerchantID:     sub.MerchantID,
+		SubscriptionID: &sub.ID,
+		Status:         &openStatus,
+		Origin:         &subOrigin,
+		RowLimit:       20,
+	})
+	if err != nil {
+		return gen.BillingInvoice{}, false, err
+	}
+	day := receipt.OccurredAt.UTC().Truncate(24 * time.Hour)
+	var dueDay time.Time
+	if !receipt.DueAt.IsZero() {
+		dueDay = receipt.DueAt.UTC().Truncate(24 * time.Hour)
+	}
+	currency := moneyutil.NormalizeCurrency(receipt.Currency)
+	var matched *gen.BillingInvoice
+	for i := range rows {
+		inv := rows[i]
+		if models.DerefStr(inv.SourceKind) != SourceCycle || inv.PeriodStartsAt == nil || inv.PeriodEndsAt == nil {
+			continue
+		}
+		if receipt.Approved {
+			if receipt.Amount != inv.Total || !strings.EqualFold(currency, inv.Currency) {
+				continue
+			}
+		} else if receipt.Amount != 0 && (receipt.Amount != inv.Total || !strings.EqualFold(currency, inv.Currency)) {
+			continue
+		}
+		startDay := inv.PeriodStartsAt.UTC().Truncate(24 * time.Hour)
+		endDay := inv.PeriodEndsAt.UTC().Truncate(24 * time.Hour)
+		slack := time.Duration(0)
+		if endDay.Sub(startDay) >= 48*time.Hour {
+			slack = 24 * time.Hour
+		}
+		inWindow := !day.Before(startDay.Add(-slack)) && day.Before(endDay)
+		dueMatch := !dueDay.IsZero() && dueDay.Equal(startDay)
+		if !inWindow && !dueMatch {
+			continue
+		}
+		if matched == nil || inv.PeriodStartsAt.Before(*matched.PeriodStartsAt) {
+			c := inv
+			matched = &c
+		}
+	}
+	if matched == nil {
+		return gen.BillingInvoice{}, false, nil
+	}
+	return *matched, true, nil
+}
+
+// leadCycleForReceipt reports whether receipt belongs to the live lead cycle
+// immediately preceding first.FromDueAt (index offset-1), which occurs when a
+// schedule read advances terms_due_at ahead of the current cycle's transaction
+// pull (including NMI advancing next_billing_at even on declines).
+func leadCycleForReceipt(ctx context.Context, q *gen.Queries, sub *models.Subscription, first gen.ListSubscriptionTermsRow, receipt ScheduleReceipt) (time.Time, bool, error) {
+	if sub == nil || !sub.Status.Live() || receipt.HistoryOnly || receipt.OccurredAt.IsZero() {
+		return time.Time{}, false, nil
+	}
+	anchor, offset, err := termsTimebase(first)
+	if err != nil {
+		return time.Time{}, false, nil
+	}
+	hours, months := int(first.CadenceHours), int(first.CadenceMonths)
+	leadDue := scheduleBoundary(anchor, hours, months, offset-1)
+	leadDay := leadDue.UTC().Truncate(24 * time.Hour)
+	firstDay := first.FromDueAt.UTC().Truncate(24 * time.Hour)
+	day := receipt.OccurredAt.UTC().Truncate(24 * time.Hour)
+	if !day.Before(firstDay) {
+		return time.Time{}, false, nil
+	}
+	if sub.StartedAt != nil && !day.After(sub.StartedAt.UTC().Truncate(24*time.Hour)) {
+		return time.Time{}, false, nil
+	}
+	currency := moneyutil.NormalizeCurrency(receipt.Currency)
+	if receipt.Approved {
+		if receipt.Amount != first.Amount || !strings.EqualFold(currency, first.Currency) {
+			return time.Time{}, false, nil
+		}
+	} else if receipt.Amount != 0 && (receipt.Amount != first.Amount || !strings.EqualFold(currency, first.Currency)) {
+		return time.Time{}, false, nil
+	}
+	slack := time.Duration(0)
+	if first.FromDueAt.Sub(leadDue) >= 48*time.Hour && sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.UTC().Truncate(24*time.Hour).Equal(leadDay) {
+		slack = 24 * time.Hour
+	}
+	inWindow := !day.Before(leadDay.Add(-slack)) && day.Before(firstDay)
+	dueMatch := !receipt.DueAt.IsZero() && receipt.DueAt.UTC().Truncate(24*time.Hour).Equal(leadDay)
+	if !inWindow && !dueMatch {
+		return time.Time{}, false, nil
+	}
+	if sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.UTC().Truncate(24*time.Hour).After(firstDay) {
+		return time.Time{}, false, nil
+	}
+	return leadDue, true, nil
+}

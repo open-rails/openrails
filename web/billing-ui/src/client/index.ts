@@ -119,6 +119,7 @@ export type {
 export {
   absDecimal,
   addDecimals,
+  amountFromInput,
   compareDecimals,
   decimalToMinorUnits,
   decimalToScaled,
@@ -130,6 +131,7 @@ export {
   isPositiveDecimal,
   isUnitDecimals,
   isZeroDecimal,
+  LEGACY_EXACT_UNITS,
   negateDecimal,
   parseAmount,
   subDecimals,

@@ -239,10 +239,8 @@ func (l *landing) subscriptions(ctx context.Context) error {
 				l.markAccessCustomer(sub.CustomerID)
 			}
 			queuePrice(sub, f.price)
-			if sub.ProviderReadAt == nil {
-				if sub.StartedAt == nil && f.d.StartedAt != nil {
-					starts = append(starts, startRow{ID: sub.ID, StartedAt: f.d.StartedAt.UTC()})
-				}
+			if canBackfillImportedStart(sub, f.d.StartedAt) {
+				starts = append(starts, startRow{ID: sub.ID, StartedAt: f.d.StartedAt.UTC()})
 			}
 			queueHistory(sub.ID, sub.CustomerID, sub.ProductID, f.d.History)
 			keptHeld = append(keptHeld, heldSub{f: f, sub: sub})
@@ -263,10 +261,8 @@ func (l *landing) subscriptions(ctx context.Context) error {
 			fills = append(fills, newEndRow(sub.ID, f.d.End))
 			endFacts[sub.ID] = f
 			queuePrice(sub, f.price)
-			if sub.ProviderReadAt == nil {
-				if sub.StartedAt == nil && f.d.StartedAt != nil {
-					starts = append(starts, startRow{ID: sub.ID, StartedAt: f.d.StartedAt.UTC()})
-				}
+			if canBackfillImportedStart(sub, f.d.StartedAt) {
+				starts = append(starts, startRow{ID: sub.ID, StartedAt: f.d.StartedAt.UTC()})
 			}
 			queueHistory(sub.ID, sub.CustomerID, sub.ProductID, f.d.History)
 		default:
@@ -1006,7 +1002,18 @@ func (l *landing) fillPrices(ctx context.Context, rows []priceRow, held map[uuid
 	return ids, nil
 }
 
-// fillStarts fills started_at on unread subscriptions whose start was not yet recorded.
+func canBackfillImportedStart(sub gen.BillingSubscription, declared *time.Time) bool {
+	if declared == nil {
+		return false
+	}
+	if sub.StartedAt == nil {
+		return true
+	}
+	return sub.Rail == string(models.RailCCBill) && sub.StartedAt.Equal(sub.CreatedAt) && declared.UTC().Before(sub.StartedAt.UTC())
+}
+
+// fillStarts fills started_at on imported subscriptions whose start was not yet recorded,
+// even when a provider read already ran without stating a start date (e.g. CCBill).
 func (l *landing) fillStarts(ctx context.Context, rows []startRow, held map[uuid.UUID]gen.BillingSubscription) (map[uuid.UUID]bool, error) {
 	if len(rows) == 0 {
 		return nil, nil
@@ -1020,7 +1027,7 @@ func (l *landing) fillStarts(ctx context.Context, rows []startRow, held map[uuid
 		targets = append(targets, r.ID)
 	}
 	updated, err := subscriptionlog.Write(mrrhistory.ForRestate(ctx), l.q, l.merchant, targets, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-		return q.FillImportedStarts(ctx, gen.FillImportedStartsParams{MerchantID: l.merchant, Rows: body, Now: l.now})
+		return q.FillMissingImportedStarts(ctx, gen.FillMissingImportedStartsParams{MerchantID: l.merchant, Rows: body, Now: l.now})
 	})
 	if err != nil {
 		return nil, fmt.Errorf("fill in the book's starts: %w", err)
@@ -1030,7 +1037,11 @@ func (l *landing) fillStarts(ctx context.Context, rows []startRow, held map[uuid
 		ids[s.ID] = true
 		held[s.ID] = s
 		if s.PriceID != nil && s.StartedAt != nil {
-			l.mrrIDs = append(l.mrrIDs, s.ID)
+			if s.ProviderReadAt != nil {
+				l.mrrNowIDs = append(l.mrrNowIDs, s.ID)
+			} else {
+				l.mrrIDs = append(l.mrrIDs, s.ID)
+			}
 		}
 	}
 	return ids, nil

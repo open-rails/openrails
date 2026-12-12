@@ -61,6 +61,41 @@ const OUTCOMES: Partial<Record<Tab, string>> = {
   failed: "declined,refused,error",
 }
 
+const ATTEMPT_ONLY_KEYS = ATTEMPT_FILTERS.filter(
+  (k) => k !== "customer_id" && k !== "transaction_id"
+)
+
+// paymentsTabSource picks whether a Payments tab queries /v1/payments or
+// /v1/payment-attempts. Settled tabs ("", "succeeded", "refunded", "disputed")
+// read /v1/payments so imported settled charges without payment_attempts rows
+// remain visible, searchable by transaction_id, and exportable; "failed" and
+// Payment Health attempt deep-links read /v1/payment-attempts.
+export function paymentsTabSource(
+  tab: string,
+  linked: AttemptFilters
+): "attempts" | "payments" {
+  if (tab === "failed") return "attempts"
+  if (tab === "refunded" || tab === "disputed") return "payments"
+  if (ATTEMPT_ONLY_KEYS.some((k) => Boolean(linked[k]))) return "attempts"
+  return "payments"
+}
+
+// paymentStatus describes a Payment row's badge label and tone across charges,
+// refunds, chargebacks, and dispute reversals.
+export function paymentStatus(p: Pick<Payment, "kind" | "status">): {
+  label: string
+  tone: "settled" | "failed" | "refunded"
+} {
+  if (p.kind === "chargeback") return { label: "Disputed", tone: "failed" }
+  if (p.kind === "refund") return { label: "Refunded", tone: "refunded" }
+  if (p.kind === "dispute_reversal")
+    return { label: "Dispute won", tone: "settled" }
+  if (p.status === "refunded") return { label: "Refunded", tone: "refunded" }
+  if (p.status === "partially_refunded")
+    return { label: "Partially refunded", tone: "refunded" }
+  return { label: "Succeeded", tone: "settled" }
+}
+
 // chargeStatus is an attempt's state in words: a failure and why, else its
 // payment's (refunded or disputed), else succeeded.
 function chargeStatus(
@@ -130,38 +165,59 @@ export function PaymentsPage() {
   const exportAttempts = useMutation(adminMutations.exportAttempts())
   const exportPayments = useMutation(adminMutations.exportPayments())
 
-  // The charges a tab shows: attempts, a health figure's filters kept.
+  // Settled tabs ("", "succeeded", "refunded", "disputed") read /v1/payments
+  // so historical settled charges without payment_attempts rows are included;
+  // "failed" and Payment Health attempt deep-links read /v1/payment-attempts.
   const linked = filtersFrom(params, ATTEMPT_FILTERS)
-  const charges = tab !== "refunded" && tab !== "disputed"
+  const source = paymentsTabSource(tab, linked)
   const attemptFilters: AttemptFilters = {
     ...linked,
     kind: linked.kind ?? CHARGES,
     ...(OUTCOMES[tab] ? { outcome: OUTCOMES[tab] } : {}),
   }
-  // The money that came back: refunds (full and partial), and chargebacks.
   const paymentFilters: PaymentFilters = {
     customer_id: linked.customer_id,
     transaction_id: linked.transaction_id,
-    ...(tab === "refunded"
-      ? { kind: "refund" as const, status: "succeeded" as const }
-      : { kind: "chargeback" as const }),
+    ...(tab === "succeeded"
+      ? { kind: "charge" as const }
+      : tab === "refunded"
+        ? { kind: "refund" as const, status: "succeeded" as const }
+        : tab === "disputed"
+          ? { kind: "chargeback" as const }
+          : {}),
   }
-  const attempts = useQuery({
-    ...adminQueries.attempts(
-      attemptFilters,
-      paging.size,
-      paging.cursor || undefined
-    ),
-    enabled: charges,
-  })
   const returned = useQuery({
     ...adminQueries.payments(
       paymentFilters,
       paging.size,
       paging.cursor || undefined
     ),
-    enabled: !charges,
+    enabled: source === "payments",
   })
+  // When searching by transaction_id on "All" and /v1/payments has no match,
+  // fall back to /v1/payment-attempts so declined attempts remain findable too.
+  const txFallbackAttempts =
+    source === "payments" &&
+    tab === "" &&
+    Boolean(linked.transaction_id) &&
+    returned.isSuccess &&
+    (returned.data?.data.length ?? 0) === 0
+  const attempts = useQuery({
+    ...adminQueries.attempts(
+      txFallbackAttempts
+        ? {
+            customer_id: linked.customer_id,
+            transaction_id: linked.transaction_id,
+          }
+        : attemptFilters,
+      paging.size,
+      paging.cursor || undefined
+    ),
+    enabled: source === "attempts" || txFallbackAttempts,
+  })
+  const showingAttempts =
+    source === "attempts" ||
+    (txFallbackAttempts && (attempts.data?.data.length ?? 0) > 0)
   const disputeList = useQuery({
     ...adminQueries.disputes(
       { customer_id: linked.customer_id },
@@ -185,7 +241,7 @@ export function PaymentsPage() {
   ]
   const { data: paid } = useQuery({
     ...adminQueries.paymentsByIds(paymentIds),
-    enabled: charges && paymentIds.length > 0,
+    enabled: showingAttempts && paymentIds.length > 0,
   })
   const payments = new Map((paid?.data ?? []).map((p) => [p.id, p]))
   // A checkout's charge names its session: the invoice it paid is its
@@ -314,18 +370,14 @@ export function PaymentsPage() {
       header: "Amount",
       cell: ({ row }) => (
         <span className="font-medium tabular-nums">
-          {formatNativeAmount(
-            row.original.kind === "charge"
-              ? row.original.amount_refunded
-              : row.original.amount,
-            row.original.currency
-          )}
+          {formatNativeAmount(row.original.amount, row.original.currency)}
         </span>
       ),
     },
     {
       header: "Status",
       cell: ({ row }) => {
+        const s = paymentStatus(row.original)
         const dispute =
           row.original.kind === "chargeback"
             ? (disputeByPayment.get(row.original.id) ??
@@ -334,13 +386,12 @@ export function PaymentsPage() {
                 : undefined))
             : undefined
         return (
-          <span className="inline-flex flex-wrap items-center gap-1.5">
-            <Badge variant="secondary" className={toneClass.refunded}>
-              {row.original.kind === "chargeback"
-                ? "Disputed"
-                : row.original.status === "partially_refunded"
-                  ? "Partially refunded"
-                  : "Refunded"}
+          <span
+            className="inline-flex flex-wrap items-center gap-1.5"
+            data-status={s.label}
+          >
+            <Badge variant="secondary" className={toneClass[s.tone]}>
+              {s.label}
             </Badge>
             {dispute?.sync_status && dispute.sync_status !== "verified" && (
               <StatusBadge status={dispute.sync_status} />
@@ -367,6 +418,14 @@ export function PaymentsPage() {
           : statusLabel(row.original.channel),
     },
     {
+      header: "Card",
+      cell: ({ row }) => (
+        <span className="text-muted-foreground">
+          {formatCard(row.original.card)}
+        </span>
+      ),
+    },
+    {
       header: "Date",
       cell: ({ row }) => (
         <span className="text-muted-foreground tabular-nums">
@@ -379,8 +438,15 @@ export function PaymentsPage() {
   const exportCsv = async () => {
     const day = new Date().toISOString().slice(0, 10)
     try {
-      if (charges) {
-        const out = await exportAttempts.mutateAsync(attemptFilters)
+      if (showingAttempts) {
+        const out = await exportAttempts.mutateAsync(
+          txFallbackAttempts
+            ? {
+                customer_id: linked.customer_id,
+                transaction_id: linked.transaction_id,
+              }
+            : attemptFilters
+        )
         downloadCsv(
           `payments-${tab || "all"}-${day}.csv`,
           [
@@ -420,7 +486,7 @@ export function PaymentsPage() {
       }
       const out = await exportPayments.mutateAsync(paymentFilters)
       downloadCsv(
-        `payments-${tab}-${day}.csv`,
+        `payments-${tab || "all"}-${day}.csv`,
         [
           "id",
           "kind",
@@ -455,7 +521,7 @@ export function PaymentsPage() {
     }
   }
 
-  const list = charges ? attempts : returned
+  const list = showingAttempts ? attempts : returned
   const kindItems = [
     { value: "all", label: "All kinds" },
     ...KINDS.map((k) => ({ value: k.value, label: k.label })),
@@ -529,7 +595,7 @@ export function PaymentsPage() {
       </Tabs>
 
       <div className="flex flex-wrap items-center gap-3 text-sm">
-        {charges && (
+        {source === "attempts" && (
           <Select
             items={kindItems}
             value={linked.kind ?? "all"}
@@ -582,7 +648,7 @@ export function PaymentsPage() {
         ))}
       </div>
 
-      {charges ? (
+      {showingAttempts ? (
         <DataTable
           columns={attemptColumns}
           data={rows}
@@ -594,7 +660,9 @@ export function PaymentsPage() {
                 : `/payments/attempts/${a.id}`
             )
           }
-          emptyMessage="No payments match."
+          emptyMessage={
+            tab === "failed" ? "No failed payments." : "No payments match."
+          }
           error={attempts.error}
           onRetry={() => void attempts.refetch()}
         />
@@ -602,14 +670,18 @@ export function PaymentsPage() {
         <DataTable
           columns={paymentColumns}
           data={returned.data?.data ?? []}
-          loading={returned.isPending}
+          loading={returned.isPending || (txFallbackAttempts && attempts.isPending)}
           onRowClick={(p) =>
             navigate(
               `/payments/${p.kind === "charge" ? p.id : (p.refunded_payment_id ?? p.id)}`
             )
           }
           emptyMessage={
-            tab === "refunded" ? "No refunded payments." : "No disputes."
+            tab === "refunded"
+              ? "No refunded payments."
+              : tab === "disputed"
+                ? "No disputes."
+                : "No payments match."
           }
           error={returned.error}
           onRetry={() => void returned.refetch()}

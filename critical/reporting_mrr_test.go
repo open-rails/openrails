@@ -389,11 +389,12 @@ func recurringMeasures(t *testing.T) {
 	require.Equal(t, map[string]int64{"subscribers_gained": 4, "subscribers_lost": 3, "subscriber_net_change": 1}, sums)
 
 	// Each month's MRR, customers, ARPA and LTV as it ended (M3, in
-	// progress, as of the read), and its churn and retention of the base it
-	// began with. A month's churn counts only its opening base: Bob's second
-	// loss in M3 is not churn of the base he began it in. LTV divides ARPA by
-	// the monthly churn of the three months ending at the bucket's end: none
-	// before M3's, whose base (as M1 began) all churned.
+	// progress, as of the read), and its customer-centric churn and retention
+	// of the base it began with. In M1 Bob expanded $10->$30 and contracted to
+	// $20 (>= starting $10), so GRR retains 100% of his starting base. In M3
+	// Bob churned and reactivated to $10, so he is retained at 50% NRR/GRR
+	// with zero opening-base churn; LTV divides ARPA by the monthly churn of
+	// the trailing three months (M1's base of Alice and Bob lost only Alice).
 	type monthly struct {
 		mrr, subscribers int64
 		arpa, ltv        any
@@ -424,13 +425,15 @@ func recurringMeasures(t *testing.T) {
 	require.Equal(t, map[string]monthly{
 		bucket(0): {mrr: alice + 10_000_000, subscribers: 2, arpa: half(alice + 10_000_000)},
 		bucket(1): {mrr: alice + 20_000_000, subscribers: 2, arpa: half(alice + 20_000_000), churn: 0.0,
-			nrr: ratio(alice+20_000_000, alice+10_000_000), grr: ratio(alice, alice+10_000_000)},
+			nrr: ratio(alice+20_000_000, alice+10_000_000), grr: 1.0},
 		bucket(2): {mrr: 20_000_000, subscribers: 1, arpa: int64(20_000_000), churn: 0.5,
 			nrr: ratio(20_000_000, alice+20_000_000), grr: ratio(20_000_000, alice+20_000_000)},
-		bucket(3): {mrr: 10_000_000, subscribers: 1, arpa: int64(10_000_000), ltv: int64(10_000_000), churn: 1.0, nrr: 0.0, grr: 0.0},
+		bucket(3): {mrr: 10_000_000, subscribers: 1, arpa: int64(10_000_000),
+			ltv: int64(math.Round(10_000_000 / (1 - math.Pow(0.5, 1.0/3.0)))), churn: 0.0, nrr: 0.5, grr: 0.5},
 	}, read, "M0 begins with no MRR: no rate")
 
-	// Churn split by its cause.
+	// Churn split by its cause: in M3 Bob reactivated within the month, so
+	// zero opening-base customers ended M3 on voluntary churn.
 	byType := map[string]float64{}
 	for _, row := range metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"subscriber_churn_rate"}, By: []string{"time", "churn_type"},
 		Grain: "month", Range: months, Filters: usd}) {
@@ -439,7 +442,7 @@ func recurringMeasures(t *testing.T) {
 		}
 	}
 	require.Equal(t, map[string]float64{bucket(2) + " chargeback": 0.5, bucket(2) + " voluntary": 0, bucket(2) + " involuntary": 0, bucket(2) + " unknown": 0,
-		bucket(3) + " chargeback": 0, bucket(3) + " voluntary": 1, bucket(3) + " involuntary": 0, bucket(3) + " unknown": 0}, byType)
+		bucket(3) + " chargeback": 0, bucket(3) + " voluntary": 0, bucket(3) + " involuntary": 0, bucket(3) + " unknown": 0}, byType)
 
 	// Churn is the period's own, read monthly at any grain: the day Alice
 	// charged back lost half its base, a monthly rate of 1 - 0.5^(days in

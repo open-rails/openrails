@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
@@ -229,24 +228,6 @@ func (b BlastRadius) TargetedPaymentIDs() []billing.PaymentID {
 		if c.Targeted {
 			out = append(out, c.PaymentID)
 		}
-	}
-	return out
-}
-
-// LegacyChargeList renders the per-charge evidence array expected by existing
-// incident detail consumers and Phase 3a scenarios.
-func (b BlastRadius) LegacyChargeList() []map[string]any {
-	out := make([]map[string]any, 0, len(b.Charges))
-	for _, c := range b.Charges {
-		out = append(out, map[string]any{
-			"payment_id":     c.PaymentID.String(),
-			"amount":         strconv.FormatInt(c.Amount, 10),
-			"returned":       strconv.FormatInt(c.Returned, 10),
-			"currency":       c.Currency,
-			"purchased_at":   c.OccurredAt.UTC().Format(time.RFC3339),
-			"transaction_id": c.TransactionID,
-			"refundable":     c.Targeted,
-		})
 	}
 	return out
 }

@@ -61,6 +61,7 @@ func (q *Queries) GetPaymentForChange(ctx context.Context, arg GetPaymentForChan
 }
 
 const getPaymentsAnyState = `-- name: GetPaymentsAnyState :many
+
 SELECT id, channel, rail, transaction_id, amount, currency, status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, reversal_kind, token_type, deleted_at, invoice_id, checkout_session_id, refund_reason, payment_method_id, receivable_change, receivable_change_at, recovery_held, tax_reversed_amount, external_tax_reversal_id FROM billing.payments
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
 `
@@ -70,76 +71,10 @@ type GetPaymentsAnyStateParams struct {
 	Ids        []uuid.UUID
 }
 
+// Payments and disputes as paymentlog and a restore read them.
 // Payments by id, deleted ones included.
 func (q *Queries) GetPaymentsAnyState(ctx context.Context, arg GetPaymentsAnyStateParams) ([]BillingPayment, error) {
 	rows, err := q.db.Query(ctx, getPaymentsAnyState, arg.MerchantID, arg.Ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingPayment
-	for rows.Next() {
-		var i BillingPayment
-		if err := rows.Scan(
-			&i.ID,
-			&i.Channel,
-			&i.Rail,
-			&i.TransactionID,
-			&i.Amount,
-			&i.Currency,
-			&i.Status,
-			&i.SubscriptionID,
-			&i.RefundedPaymentID,
-			&i.Metadata,
-			&i.OccurredAt,
-			&i.CreatedAt,
-			&i.CardBrand,
-			&i.CardLast4,
-			&i.MerchantID,
-			&i.CustomerID,
-			&i.PspID,
-			&i.ReversalKind,
-			&i.TokenType,
-			&i.DeletedAt,
-			&i.InvoiceID,
-			&i.CheckoutSessionID,
-			&i.RefundReason,
-			&i.PaymentMethodID,
-			&i.ReceivableChange,
-			&i.ReceivableChangeAt,
-			&i.RecoveryHeld,
-			&i.TaxReversedAmount,
-			&i.ExternalTaxReversalID,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listPaymentsAfter = `-- name: ListPaymentsAfter :many
-
-SELECT id, channel, rail, transaction_id, amount, currency, status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, reversal_kind, token_type, deleted_at, invoice_id, checkout_session_id, refund_reason, payment_method_id, receivable_change, receivable_change_at, recovery_held, tax_reversed_amount, external_tax_reversal_id FROM billing.payments
-WHERE merchant_id = $1::uuid AND id > $2::uuid
-ORDER BY id
-LIMIT $3::int
-`
-
-type ListPaymentsAfterParams struct {
-	MerchantID uuid.UUID
-	AfterID    uuid.UUID
-	RowLimit   int32
-}
-
-// Payments and disputes as paymentlog and a restore read them.
-// A merchant's payments in id order, a page after a cursor: a restore
-// rebuilds what they keep.
-func (q *Queries) ListPaymentsAfter(ctx context.Context, arg ListPaymentsAfterParams) ([]BillingPayment, error) {
-	rows, err := q.db.Query(ctx, listPaymentsAfter, arg.MerchantID, arg.AfterID, arg.RowLimit)
 	if err != nil {
 		return nil, err
 	}

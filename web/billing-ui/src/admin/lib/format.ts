@@ -1,9 +1,10 @@
-import type { CardDetails, CustomerContact } from "#orck/wire"
+import type { CardDetails, CustomerContact, SubscriptionTerms } from "#orck/wire"
 import { cardBrandLabel } from "#orck/client"
 import { OPENRAILS_CURRENCY_SCALES as currencyUnits } from "#orck/wire"
 import {
   absDecimal,
   addDecimals,
+  amountFromInput,
   compareDecimals,
   decimalToScaled,
   formatScaled,
@@ -13,6 +14,7 @@ import {
   isPositiveDecimal,
   isUnitDecimals,
   isZeroDecimal,
+  LEGACY_EXACT_UNITS,
   negateDecimal,
   parseAmount,
   subDecimals,
@@ -21,6 +23,7 @@ import {
 export {
   absDecimal,
   addDecimals,
+  amountFromInput,
   compareDecimals,
   intlFormatsDecimalStringsExactly,
   isAmount,
@@ -34,15 +37,7 @@ export {
 
 // Money on the wire is an exact major-unit base-10 decimal string ("9.99",
 // "10", "0.0001"). Chart axes may also pass a finite major-unit JS number.
-export type MoneyAmount = number | string
-
-const INT64_MIN = -(1n << 63n)
-const INT64_MAX = (1n << 63n) - 1n
-
-// Below 10^15 scaled units a Number-coerced decimal still rounds back to the
-// exact digits at every registry scale; from 10^15 the coerced value can differ
-// in the last digit, so a legacy engine refuses instead of misformatting.
-const LEGACY_EXACT_UNITS = 10n ** 15n
+type MoneyAmount = number | string
 
 // currencyScale is the engine registry's decimal precision (generated from
 // billing.Currencies).
@@ -80,7 +75,7 @@ function formatNumberOrDecimal(
 // formatUnits formats a major-unit decimal amount at an explicit scale without
 // passing wire strings through a JS number; an engine without exact
 // decimal-string Intl refuses amounts it cannot hold.
-export function formatUnits(
+function formatUnits(
   amount: MoneyAmount,
   currency: string,
   decimals: number,
@@ -232,25 +227,6 @@ export function formatBalanceAmount(
     : formatNativeAmount(amount, balance.currency)
 }
 
-// amountFromInput validates a major-unit user input at decimals scale and
-// returns its canonical major-unit decimal string ("10.50" -> "10.5",
-// ".25" -> "0.25", "-0" -> "0"), or null if invalid or out of int64 range.
-export function amountFromInput(
-  major: string,
-  decimals: number
-): string | null {
-  if (!isUnitDecimals(decimals)) return null
-  const match = /^([+-]?)(\d*)(?:\.(\d*))?$/.exec(major.trim())
-  if (!match || (!match[2] && !match[3]) || (match[3]?.length ?? 0) > decimals)
-    return null
-  const value =
-    BigInt(match[2] || "0") * 10n ** BigInt(decimals) +
-    BigInt((match[3] || "").padEnd(decimals, "0") || "0")
-  const signed = match[1] === "-" ? -value : value
-  if (signed < INT64_MIN || signed > INT64_MAX) return null
-  return formatScaled(signed, decimals)
-}
-
 // nativeAmountFromInput validates a major-unit input at the currency's
 // registered scale, returning the canonical major-unit decimal wire string.
 export function nativeAmountFromInput(
@@ -278,7 +254,7 @@ export function nativeAmountToInput(
 
 // A quantity is an exact decimal in its meter's unit, with at most 6 decimal
 // places (matching catalog.UnitScale).
-export const QUANTITY_SCALE = 6
+const QUANTITY_SCALE = 6
 
 // quantityFromInput reads a non-negative decimal in the meter's unit,
 // returning its canonical wire decimal string, or null.
@@ -329,15 +305,6 @@ export function formatDay(iso?: string | null): string {
   return d.toLocaleDateString(undefined, { dateStyle: "medium" })
 }
 
-// TermsLike is what a subscription bills each cycle (Subscription.terms).
-export interface TermsLike {
-  amount: string
-  currency: string
-  interval_months: number | null
-  interval_hours: number | null
-  monthly_amount: string
-}
-
 // formatMoneyCode is an amount to its currency's minor unit with its code:
 // "$19.00 USD". Exact amounts are formatNativeAmount's.
 export function formatMoneyCode(amount: MoneyAmount, currency: string) {
@@ -356,12 +323,19 @@ export function cycleLabel(months: number | null, hours: number | null) {
 }
 
 // formatMonthly is what terms bill over a month: "$19.00 USD / month".
-export function formatMonthly(terms: TermsLike): string {
+export function formatMonthly(
+  terms: Pick<SubscriptionTerms, "currency" | "monthly_amount">
+): string {
   return `${formatMoneyCode(terms.monthly_amount, terms.currency)} / month`
 }
 
 // formatCycle is what terms bill each cycle: "$49.00 USD every 3 months".
-export function formatCycle(terms: TermsLike): string {
+export function formatCycle(
+  terms: Pick<
+    SubscriptionTerms,
+    "amount" | "currency" | "interval_months" | "interval_hours"
+  >
+): string {
   return `${formatMoneyCode(terms.amount, terms.currency)} every ${cycleLabel(terms.interval_months, terms.interval_hours)}`
 }
 

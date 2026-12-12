@@ -122,9 +122,13 @@ func (e *projEnv) addSub(t *testing.T, custID, pspID, prodID, priceID uuid.UUID,
 	subID := uuid.New()
 	itemID := uuid.New()
 	var cancelType *string
-	if status == "canceled" {
+	var endedAt *time.Time
+	if status == "canceled" || status == "ended" {
+		status = "ended"
 		ct := "user"
 		cancelType = &ct
+		ea := startedAt.Add(time.Hour)
+		endedAt = &ea
 	}
 	rail := "stripe"
 	if pspID == e.pspB {
@@ -132,9 +136,9 @@ func (e *projEnv) addSub(t *testing.T, custID, pspID, prodID, priceID uuid.UUID,
 	}
 	err := e.db.MerchantTx(e.mctx, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `INSERT INTO billing.subscriptions (
-			merchant_id, id, customer_id, psp_id, product_id, price_id, status, cancel_type, rail, collection_policy, card_subscription, started_at, created_at, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'engine', true, $10, $10, $10)`,
-			e.mid.UUID(), subID, custID, pspID, prodID, priceID, status, cancelType, rail, startedAt)
+			merchant_id, id, customer_id, psp_id, product_id, price_id, status, cancel_type, rail, collection_policy, card_subscription, started_at, ended_at, created_at, updated_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'engine', true, $10, $11, $10, $10)`,
+			e.mid.UUID(), subID, custID, pspID, prodID, priceID, status, cancelType, rail, startedAt, endedAt)
 		if err != nil {
 			return err
 		}

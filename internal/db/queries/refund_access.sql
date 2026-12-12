@@ -17,37 +17,6 @@ WHERE s.deleted_at IS NULL AND s.merchant_id=sqlc.arg(merchant_id)::uuid AND EXI
 )
 ORDER BY s.id FOR NO KEY UPDATE;
 
--- name: ListPaymentAccess :many
--- Checkout lines bind the initial membership; subscription bills bind later
--- periods; a period window whose start no source recorded binds the bill
--- ending where its grant ends. Both retain accepted terms, without consulting today's price.
-WITH periods AS (
-SELECT p.id AS payment_id, p.merchant_id, p.customer_id,
-       s.id AS subscription_id, l.product_id, l.quantity, o.subscription_bill_kind,
-       coalesce(o.period_starts_at, s.started_at) AS starts_at,
-       CASE WHEN l.billing_interval_months IS NOT NULL AND l.access_duration_hours IS NULL THEN
-         coalesce(o.period_ends_at, ((s.started_at AT TIME ZONE 'UTC') + make_interval(months => l.billing_interval_months)) AT TIME ZONE 'UTC')
-       WHEN l.provider_access_default THEN
-         coalesce(o.period_ends_at, pt.from_due_at, CASE WHEN s.terms_source='order:' || o.id::text THEN s.terms_due_at END, s.started_at + l.billing_interval_hours * interval '1 hour')
-       ELSE coalesce(o.period_starts_at, s.started_at) + l.access_duration_hours * interval '1 hour' END AS ends_at
-FROM billing.payments p
-JOIN billing.invoices o ON o.merchant_id=p.merchant_id AND o.id=p.invoice_id AND o.customer_id=p.customer_id
-JOIN billing.invoice_lines l ON l.merchant_id=o.merchant_id AND l.invoice_id=o.id
-JOIN billing.subscriptions s ON s.merchant_id=p.merchant_id AND s.customer_id=p.customer_id
-  AND s.deleted_at IS NULL AND s.id=coalesce(o.subscription_id,l.subscription_id)
-LEFT JOIN billing.subscription_changes pt ON pt.merchant_id=p.merchant_id
-  AND pt.subscription_id=s.id AND pt.kind='terms' AND pt.from_source='order:' || o.id::text
-WHERE p.deleted_at IS NULL AND p.merchant_id=sqlc.arg(merchant_id)::uuid AND p.id=sqlc.arg(payment_id)::uuid
-)
-SELECT g.* FROM billing.product_access g
-JOIN billing.payments p ON p.merchant_id=g.merchant_id AND p.customer_id=g.customer_id
-WHERE p.deleted_at IS NULL AND p.merchant_id=sqlc.arg(merchant_id)::uuid AND p.id=sqlc.arg(payment_id)::uuid
-  AND (g.payment_id=p.id OR EXISTS (
-    SELECT 1 FROM periods w WHERE g.source_id=w.subscription_id::text AND g.product_id=w.product_id
-      AND ((g.source_type='subscription' AND g.starts_at=w.starts_at AND g.granted_ends_at IS NOT DISTINCT FROM w.ends_at)
-        OR (g.source_type='grace' AND g.starts_at=w.ends_at))))
-ORDER BY g.id;
-
 -- name: RefundRevokedAccessWindow :one
 -- Repair and ordinary grants honor the same retained access decision.
 -- Resolve the customer's refunded windows before matching the requested product.

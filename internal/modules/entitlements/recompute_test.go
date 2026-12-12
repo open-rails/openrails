@@ -7,11 +7,13 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 )
 
 func ptrTime(t time.Time) *time.Time                                   { u := t.UTC(); return &u }
 func ptrInt(v int) *int                                                { return &v }
+func ptrInt32(v int32) *int32                                          { return &v }
 func ptrCancel(c models.CancelType) *models.CancelType                 { return &c }
 func ptrReason(r models.AccessRevokeReason) *models.AccessRevokeReason { return &r }
 
@@ -751,5 +753,359 @@ func TestComputeCustomerAccess_BookHistoryAndImports(t *testing.T) {
 		require.Len(t, graces, 1)
 		require.True(t, !graces[0].StartsAt.After(now), "grace must cover today (%s), got starts_at=%s", now, graces[0].StartsAt)
 		require.Nil(t, graces[0].EndsAt)
+	})
+}
+
+func TestResolvePaidPeriod_FallbacksAndFailClosed(t *testing.T) {
+	subID := uuid.New()
+	prodID := uuid.New()
+	payID := uuid.New()
+	start := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2026, 3, 31, 0, 0, 0, 0, time.UTC)
+
+	t.Run("billing_interval_hours fallback resolves 720h NMI imported row", func(t *testing.T) {
+		fact := resolvePaidPeriod(gen.ListCustomerPaidSubscriptionPeriodsRow{
+			SubscriptionID:       subID,
+			ProductID:            prodID,
+			PaymentID:            &payID,
+			PeriodStartsAt:       ptrTime(start),
+			BillingIntervalHours: ptrInt32(720),
+		})
+		require.NotNil(t, fact.StartsAt)
+		require.True(t, fact.StartsAt.Equal(start))
+		require.NotNil(t, fact.EndsAt)
+		require.True(t, fact.EndsAt.Equal(start.Add(720*time.Hour)))
+	})
+
+	t.Run("period_ends_at fallback resolves when explicit flags are unset", func(t *testing.T) {
+		fact := resolvePaidPeriod(gen.ListCustomerPaidSubscriptionPeriodsRow{
+			SubscriptionID: subID,
+			ProductID:      prodID,
+			PaymentID:      &payID,
+			PeriodStartsAt: ptrTime(start),
+			PeriodEndsAt:   ptrTime(end),
+		})
+		require.NotNil(t, fact.EndsAt)
+		require.True(t, fact.EndsAt.Equal(end))
+	})
+
+	t.Run("service_starts_at and service_ends_at resolve when invoice period is nil", func(t *testing.T) {
+		fact := resolvePaidPeriod(gen.ListCustomerPaidSubscriptionPeriodsRow{
+			SubscriptionID:  subID,
+			ProductID:       prodID,
+			PaymentID:       &payID,
+			ServiceStartsAt: ptrTime(start),
+			ServiceEndsAt:   ptrTime(end),
+		})
+		require.NotNil(t, fact.StartsAt)
+		require.True(t, fact.StartsAt.Equal(start))
+		require.NotNil(t, fact.EndsAt)
+		require.True(t, fact.EndsAt.Equal(end))
+	})
+
+	t.Run("zero-length service_ends_at falls through to billing_interval_hours", func(t *testing.T) {
+		fact := resolvePaidPeriod(gen.ListCustomerPaidSubscriptionPeriodsRow{
+			SubscriptionID:       subID,
+			ProductID:            prodID,
+			PaymentID:            &payID,
+			PeriodStartsAt:       ptrTime(start),
+			ServiceStartsAt:      ptrTime(start),
+			ServiceEndsAt:        ptrTime(start),
+			BillingIntervalHours: ptrInt32(720),
+		})
+		require.NotNil(t, fact.EndsAt)
+		require.True(t, fact.EndsAt.Equal(start.Add(720*time.Hour)))
+	})
+
+	t.Run("unresolvable period fails closed and never projects perpetual subscription access", func(t *testing.T) {
+		fact := resolvePaidPeriod(gen.ListCustomerPaidSubscriptionPeriodsRow{
+			SubscriptionID: subID,
+			ProductID:      prodID,
+			PaymentID:      &payID,
+			PeriodStartsAt: ptrTime(start),
+		})
+		require.Nil(t, fact.EndsAt)
+
+		got := ComputeCustomerAccess(RecomputeInput{
+			Subscriptions: []SubscriptionFact{{
+				ID:               subID,
+				ProductID:        prodID,
+				Status:           models.StatusActive,
+				CollectionPolicy: models.CollectionPolicyNMISchedule,
+			}},
+			PaidPeriods: []PaidPeriodFact{fact},
+			Now:         start.Add(24 * time.Hour),
+		})
+		require.Empty(t, findWindows(got, models.AccessSourceSubscription))
+	})
+
+	t.Run("SubscriptionWindow fails closed when hours and periodEnd are both nil", func(t *testing.T) {
+		s, e, ok := SubscriptionWindow(ptrTime(start), ptrTime(start), nil, nil, false)
+		require.False(t, ok)
+		require.Nil(t, s)
+		require.Nil(t, e)
+
+		s, e, ok = SubscriptionWindow(ptrTime(start), ptrTime(start), ptrTime(end), nil, false)
+		require.True(t, ok)
+		require.NotNil(t, s)
+		require.True(t, s.Equal(start))
+		require.NotNil(t, e)
+		require.True(t, e.Equal(end))
+	})
+}
+
+func TestComputeCustomerAccess_PaymentIDBackfill(t *testing.T) {
+	now := time.Date(2026, 3, 5, 12, 0, 0, 0, time.UTC)
+	periodStart := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	periodEnd := time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)
+	subID := uuid.New()
+	prodID := uuid.New()
+	payID := uuid.New()
+	existingID := uuid.New()
+
+	sub := SubscriptionFact{
+		ID:                            subID,
+		ProductID:                     prodID,
+		Status:                        models.StatusActive,
+		CollectionPolicy:              models.CollectionPolicyNMISchedule,
+		CurrentPeriodStartsAt:         ptrTime(periodStart),
+		CurrentPeriodEndsAt:           ptrTime(periodEnd),
+		ProviderAccessDefaultSnapshot: true,
+	}
+
+	t.Run("schedule-read row with nil payment_id is backfilled when paid invoice arrives", func(t *testing.T) {
+		scheduleRow := ExistingAccessRow{
+			ID:            existingID,
+			ProductID:     prodID,
+			SourceType:    models.AccessSourceSubscription,
+			SourceID:      subID.String(),
+			PaymentID:     nil,
+			StartsAt:      periodStart,
+			EndsAt:        ptrTime(periodEnd),
+			GrantedEndsAt: ptrTime(periodEnd),
+		}
+		paid := PaidPeriodFact{
+			SubscriptionID: subID,
+			ProductID:      prodID,
+			PaymentID:      &payID,
+			StartsAt:       ptrTime(periodStart),
+			EndsAt:         ptrTime(periodEnd),
+		}
+		got := ComputeCustomerAccess(RecomputeInput{
+			Subscriptions: []SubscriptionFact{sub},
+			PaidPeriods:   []PaidPeriodFact{paid},
+			Existing:      []ExistingAccessRow{scheduleRow},
+			Now:           now,
+		})
+		subs := findWindows(got, models.AccessSourceSubscription)
+		require.Len(t, subs, 1)
+		require.NotNil(t, subs[0].ExistingID)
+		require.Equal(t, existingID, *subs[0].ExistingID)
+		require.NotNil(t, subs[0].PaymentID)
+		require.Equal(t, payID, *subs[0].PaymentID)
+
+		diff := PlanAccessDiff([]ExistingAccessRow{scheduleRow}, got, now)
+		require.Empty(t, diff.SoftDeletes)
+		require.Empty(t, diff.EndedIDs)
+		require.Len(t, diff.Updates, 1)
+		require.Equal(t, existingID, *diff.Updates[0].ExistingID)
+		require.NotNil(t, diff.Updates[0].PaymentID)
+		require.Equal(t, payID, *diff.Updates[0].PaymentID)
+
+		// Once persisted with PaymentID, recompute is a zero-diff no-op.
+		scheduleRow.PaymentID = &payID
+		got2 := ComputeCustomerAccess(RecomputeInput{
+			Subscriptions: []SubscriptionFact{sub},
+			PaidPeriods:   []PaidPeriodFact{paid},
+			Existing:      []ExistingAccessRow{scheduleRow},
+			Now:           now,
+		})
+		diff2 := PlanAccessDiff([]ExistingAccessRow{scheduleRow}, got2, now)
+		require.Empty(t, diff2.Updates)
+	})
+
+	t.Run("schedule-read row without known start still backfills payment_id by granted end", func(t *testing.T) {
+		laterStart := periodStart.Add(24 * time.Hour)
+		scheduleRow := ExistingAccessRow{
+			ID:            existingID,
+			ProductID:     prodID,
+			SourceType:    models.AccessSourceSubscription,
+			SourceID:      subID.String(),
+			PaymentID:     nil,
+			StartsAt:      laterStart,
+			EndsAt:        ptrTime(periodEnd),
+			GrantedEndsAt: ptrTime(periodEnd),
+		}
+		paid := PaidPeriodFact{
+			SubscriptionID: subID,
+			ProductID:      prodID,
+			PaymentID:      &payID,
+			StartsAt:       ptrTime(periodStart),
+			EndsAt:         ptrTime(periodEnd),
+		}
+		got := ComputeCustomerAccess(RecomputeInput{
+			Subscriptions: []SubscriptionFact{sub},
+			PaidPeriods:   []PaidPeriodFact{paid},
+			Existing:      []ExistingAccessRow{scheduleRow},
+			Now:           now,
+		})
+		subs := findWindows(got, models.AccessSourceSubscription)
+		require.Len(t, subs, 1)
+		require.NotNil(t, subs[0].PaymentID)
+		require.Equal(t, payID, *subs[0].PaymentID)
+	})
+
+	t.Run("existing non-nil payment_id is preserved untouched", func(t *testing.T) {
+		otherPayID := uuid.New()
+		existingRow := ExistingAccessRow{
+			ID:            existingID,
+			ProductID:     prodID,
+			SourceType:    models.AccessSourceSubscription,
+			SourceID:      subID.String(),
+			PaymentID:     &otherPayID,
+			StartsAt:      periodStart,
+			EndsAt:        ptrTime(periodEnd),
+			GrantedEndsAt: ptrTime(periodEnd),
+		}
+		paid := PaidPeriodFact{
+			SubscriptionID: subID,
+			ProductID:      prodID,
+			PaymentID:      &payID,
+			StartsAt:       ptrTime(periodStart),
+			EndsAt:         ptrTime(periodEnd),
+		}
+		got := ComputeCustomerAccess(RecomputeInput{
+			Subscriptions: []SubscriptionFact{sub},
+			PaidPeriods:   []PaidPeriodFact{paid},
+			Existing:      []ExistingAccessRow{existingRow},
+			Now:           now,
+		})
+		subs := findWindows(got, models.AccessSourceSubscription)
+		require.Len(t, subs, 1)
+		require.NotNil(t, subs[0].PaymentID)
+		require.Equal(t, otherPayID, *subs[0].PaymentID)
+	})
+}
+
+func TestComputeCustomerAccess_EndedAtArrivalOrderConvergence(t *testing.T) {
+	now := time.Date(2026, 3, 20, 12, 0, 0, 0, time.UTC)
+	subID := uuid.New()
+	prodID := uuid.New()
+	payID := uuid.New()
+
+	t.Run("post-cancel window converges to zero live access regardless of arrival order", func(t *testing.T) {
+		endedAt := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+		winStart := time.Date(2026, 3, 10, 0, 0, 0, 0, time.UTC)
+		winEnd := time.Date(2026, 4, 10, 0, 0, 0, 0, time.UTC)
+
+		endedSub := SubscriptionFact{
+			ID:               subID,
+			ProductID:        prodID,
+			Status:           models.StatusEnded,
+			CancelType:       ptrCancel(models.CancelTypeUser),
+			EndedAt:          ptrTime(endedAt),
+			CollectionPolicy: models.CollectionPolicyNMISchedule,
+		}
+		paid := PaidPeriodFact{
+			SubscriptionID: subID,
+			ProductID:      prodID,
+			PaymentID:      &payID,
+			StartsAt:       ptrTime(winStart),
+			EndsAt:         ptrTime(winEnd),
+		}
+
+		// Order A: end -> payment.
+		orderA := ComputeCustomerAccess(RecomputeInput{
+			Subscriptions: []SubscriptionFact{endedSub},
+			PaidPeriods:   []PaidPeriodFact{paid},
+			Now:           now,
+		})
+		require.Empty(t, findWindows(orderA, models.AccessSourceSubscription))
+
+		// Order B: payment -> end (existing window was materialized before ended_at landed).
+		existingID := uuid.New()
+		preExisting := ExistingAccessRow{
+			ID:            existingID,
+			ProductID:     prodID,
+			SourceType:    models.AccessSourceSubscription,
+			SourceID:      subID.String(),
+			PaymentID:     &payID,
+			StartsAt:      winStart,
+			EndsAt:        ptrTime(winEnd),
+			GrantedEndsAt: ptrTime(winEnd),
+		}
+		orderB := ComputeCustomerAccess(RecomputeInput{
+			Subscriptions: []SubscriptionFact{endedSub},
+			PaidPeriods:   []PaidPeriodFact{paid},
+			Existing:      []ExistingAccessRow{preExisting},
+			Now:           now,
+		})
+		require.Empty(t, findWindows(orderB, models.AccessSourceSubscription))
+
+		diff := PlanAccessDiff([]ExistingAccessRow{preExisting}, orderB, now)
+		require.Equal(t, []uuid.UUID{existingID}, diff.SoftDeletes)
+		require.Equal(t, []uuid.UUID{existingID}, diff.EndedIDs)
+	})
+
+	t.Run("straddling window bounds to terminal ended_at regardless of arrival order", func(t *testing.T) {
+		winStart := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+		endedAt := time.Date(2026, 3, 15, 0, 0, 0, 0, time.UTC)
+		winEnd := time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)
+
+		endedSub := SubscriptionFact{
+			ID:               subID,
+			ProductID:        prodID,
+			Status:           models.StatusEnded,
+			CancelType:       ptrCancel(models.CancelTypeMerchant),
+			EndedAt:          ptrTime(endedAt),
+			CollectionPolicy: models.CollectionPolicyNMISchedule,
+		}
+		paid := PaidPeriodFact{
+			SubscriptionID: subID,
+			ProductID:      prodID,
+			PaymentID:      &payID,
+			StartsAt:       ptrTime(winStart),
+			EndsAt:         ptrTime(winEnd),
+		}
+
+		// Order A: end -> payment.
+		orderA := findWindows(ComputeCustomerAccess(RecomputeInput{
+			Subscriptions: []SubscriptionFact{endedSub},
+			PaidPeriods:   []PaidPeriodFact{paid},
+			Now:           now,
+		}), models.AccessSourceSubscription)
+		require.Len(t, orderA, 1)
+		require.True(t, orderA[0].StartsAt.Equal(winStart))
+		require.NotNil(t, orderA[0].EndsAt)
+		require.True(t, orderA[0].EndsAt.Equal(endedAt))
+
+		// Order B: payment -> end.
+		existingID := uuid.New()
+		preExisting := ExistingAccessRow{
+			ID:            existingID,
+			ProductID:     prodID,
+			SourceType:    models.AccessSourceSubscription,
+			SourceID:      subID.String(),
+			PaymentID:     &payID,
+			StartsAt:      winStart,
+			EndsAt:        ptrTime(winEnd),
+			GrantedEndsAt: ptrTime(winEnd),
+		}
+		orderB := findWindows(ComputeCustomerAccess(RecomputeInput{
+			Subscriptions: []SubscriptionFact{endedSub},
+			PaidPeriods:   []PaidPeriodFact{paid},
+			Existing:      []ExistingAccessRow{preExisting},
+			Now:           now,
+		}), models.AccessSourceSubscription)
+		require.Len(t, orderB, 1)
+		require.True(t, orderB[0].StartsAt.Equal(winStart))
+		require.NotNil(t, orderB[0].EndsAt)
+		require.True(t, orderB[0].EndsAt.Equal(endedAt))
+		require.NotNil(t, orderB[0].GrantedEndsAt)
+		require.True(t, orderB[0].GrantedEndsAt.Equal(winEnd))
+
+		diff := PlanAccessDiff([]ExistingAccessRow{preExisting}, orderB, now)
+		require.Len(t, diff.Updates, 1)
+		require.Equal(t, []uuid.UUID{existingID}, diff.EndedIDs)
 	})
 }

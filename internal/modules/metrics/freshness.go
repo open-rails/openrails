@@ -880,7 +880,16 @@ func (s *Service) lastKnownWith(ctx context.Context, plan *Plan, k *known, res *
 		cuts[at] = res
 		return res, nil
 	}
-	origMonths := monthsIn(plan.From, plan.To, plan.zone())
+	var cutCompareRange *RangeOut
+	recordCompareRange := func(r *RangeOut) {
+		if r == nil {
+			return
+		}
+		if cutCompareRange == nil || r.To.Before(cutCompareRange.To) || (r.To.Equal(cutCompareRange.To) && r.From.After(cutCompareRange.From)) {
+			cp := *r
+			cutCompareRange = &cp
+		}
+	}
 	pick := func(rows func(*Result) [][]any, isPrimary bool) ([][]any, error) {
 		key := func(row []any) string { return fmt.Sprint(row[:len(plan.Dims)]) }
 		var out [][]any
@@ -908,20 +917,14 @@ func (s *Service) lastKnownWith(ctx context.Context, plan *Plan, k *known, res *
 					if err != nil {
 						return err
 					}
-					cutMonths := 0.0
-					if isPrimary && at.After(plan.From) {
-						cutMonths = monthsIn(plan.From, *at, plan.zone())
+					if !isPrimary {
+						recordCompareRange(cut.CompareRange)
 					}
 					for _, r := range rows(cut) {
 						if key(r) != k2 {
 							continue
 						}
 						r = append([]any(nil), r...)
-						if cutMonths > 0 {
-							for _, c := range g.cols {
-								r[c] = rescaleCutCell(plan.Measures[c-len(plan.Dims)], r[c], cutMonths, origMonths)
-							}
-						}
 						if !at.After(plan.From) {
 							for _, c := range g.flows {
 								r[c] = nil
@@ -953,9 +956,8 @@ func (s *Service) lastKnownWith(ctx context.Context, plan *Plan, k *known, res *
 					if err != nil {
 						return err
 					}
-					cutMonths := 0.0
-					if isPrimary && at.After(plan.From) {
-						cutMonths = monthsIn(plan.From, *at, plan.zone())
+					if !isPrimary {
+						recordCompareRange(cut.CompareRange)
 					}
 					found := false
 					for _, r := range rows(cut) {
@@ -963,11 +965,7 @@ func (s *Service) lastKnownWith(ctx context.Context, plan *Plan, k *known, res *
 							continue
 						}
 						for _, c := range g.cols {
-							cell := r[c]
-							if cutMonths > 0 {
-								cell = rescaleCutCell(plan.Measures[c-len(plan.Dims)], cell, cutMonths, origMonths)
-							}
-							merged[c] = cell
+							merged[c] = r[c]
 						}
 						if !at.After(plan.From) {
 							for _, c := range g.flows {
@@ -1015,6 +1013,9 @@ func (s *Service) lastKnownWith(ctx context.Context, plan *Plan, k *known, res *
 				if err != nil {
 					return nil, err
 				}
+				if !isPrimary {
+					recordCompareRange(cut.CompareRange)
+				}
 				for _, r := range rows(cut) {
 					if err := take(r); err != nil {
 						return nil, err
@@ -1043,6 +1044,9 @@ func (s *Service) lastKnownWith(ctx context.Context, plan *Plan, k *known, res *
 					if err != nil {
 						return nil, err
 					}
+					if !isPrimary {
+						recordCompareRange(cut.CompareRange)
+					}
 					for _, r := range rows(cut) {
 						if at, held := k.throughFor(plan.covers(r, 0), g.mode); held && at != nil && at.Equal(*gkt) {
 							if err := take(r); err != nil {
@@ -1066,6 +1070,9 @@ func (s *Service) lastKnownWith(ctx context.Context, plan *Plan, k *known, res *
 	res.Rows = rows
 	if res.CompareRows != nil || len(compare) > 0 {
 		res.CompareRows = compare
+	}
+	if cutCompareRange != nil && res.CompareRange != nil {
+		res.CompareRange = cutCompareRange
 	}
 	return res, nil
 }
@@ -1239,7 +1246,7 @@ func fromLiveMoney(m *Measure) bool {
 		}
 		switch leaf.Family {
 		case FamMRR, FamMRRFlows, FamMRRBase, FamMRRTrailing, FamExpansion, FamPlanMoves, FamEntries,
-			FamCommitted, FamCancellations, FamCohort, FamRisk, FamRiskMoves,
+			FamCommitted, FamCommittedNRR, FamCancellations, FamCohort, FamRisk, FamRiskMoves,
 			FamPayments, FamDisputes, FamRevenue, FamBalances, FamCreditsSold:
 		default:
 			return false
@@ -1283,7 +1290,7 @@ func fromBookMRR(m *Measure) bool {
 			continue
 		}
 		switch leaf.Family {
-		case FamMRR, FamMRRFlows, FamMRRBase, FamMRRTrailing, FamExpansion, FamPlanMoves, FamEntries, FamCommitted, FamCancellations, FamCohort:
+		case FamMRR, FamMRRFlows, FamMRRBase, FamMRRTrailing, FamExpansion, FamPlanMoves, FamEntries, FamCommitted, FamCommittedNRR, FamCancellations, FamCohort:
 		default:
 			return false
 		}

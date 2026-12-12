@@ -408,6 +408,33 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 		if subscription.CurrentPeriodEndsAt != nil {
 			periodStart = subscription.CurrentPeriodEndsAt.UTC()
 		}
+		unpaidDue := false
+		if params.UnpaidDue != nil && !params.UnpaidDue.IsZero() &&
+			subscription.CollectionPolicy == models.CollectionPolicyNMISchedule &&
+			subscription.Status == models.StatusActive &&
+			subscription.CurrentPeriodEndsAt != nil &&
+			params.UnpaidDue.UTC().Before(*subscription.CurrentPeriodEndsAt) {
+			candidateDue := params.UnpaidDue.UTC()
+			charges, cerr := db.Gen(ctx).ListRecordedSubscriptionCharges(ctx, gen.ListRecordedSubscriptionChargesParams{
+				MerchantID:      subscription.MerchantID,
+				SubscriptionIds: []uuid.UUID{subscription.ID},
+				Since:           candidateDue.Add(-24 * time.Hour),
+			})
+			if cerr != nil {
+				return cerr
+			}
+			paid := false
+			for _, ch := range charges {
+				if ch.Status == "succeeded" {
+					paid = true
+					break
+				}
+			}
+			if !paid {
+				periodStart = candidateDue
+				unpaidDue = true
+			}
+		}
 		if subscription.CollectionPolicy == models.CollectionPolicyEngine && params.Decline != decline.FixPaymentMethod && params.Decline != decline.NonRecoverable {
 			accepted := params.Prepared
 			if accepted == nil {
@@ -428,7 +455,12 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 		if err != nil {
 			return err
 		}
-		c, err := openCase(ctx, db, subscription, now)
+		var c collection.Case
+		if unpaidDue {
+			c, err = openCaseAt(ctx, db, subscription, periodStart, now)
+		} else {
+			c, err = openCase(ctx, db, subscription, now)
+		}
 		if err != nil {
 			return err
 		}
@@ -456,7 +488,7 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 			// Bucket 2: the customer's fixable card. Charging stops, access and
 			// the stored card are untouched, and a replaced card resumes
 			// dunning. Not terminal, so no certainty leg is needed.
-			event = lifecycle.RenewalDeclined{PeriodStart: periodStart, Bucket: lifecycle.FixMethod, At: now}
+			event = lifecycle.RenewalDeclined{PeriodStart: periodStart, Bucket: lifecycle.FixMethod, At: now, UnpaidDue: unpaidDue}
 			needsPaymentMethodUpdate = true
 		case collection.NonRecoverable, collection.Exhausted:
 			// Bucket 3, or a spent schedule: cancel at the rail, unless the kill
@@ -472,7 +504,7 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 			case held.Reason != "":
 				event = lifecycle.TerminalHeld{}
 			case decision.Outcome == collection.NonRecoverable:
-				event = lifecycle.RenewalDeclined{PeriodStart: periodStart, Bucket: lifecycle.NonRecoverable, At: now}
+				event = lifecycle.RenewalDeclined{PeriodStart: periodStart, Bucket: lifecycle.NonRecoverable, At: now, UnpaidDue: unpaidDue}
 			default:
 				event = lifecycle.DunningExhausted{At: now}
 			}
@@ -480,7 +512,7 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 		default:
 			// Bucket 1: a retry scheduled, deferred by advice, or left to
 			// NMI's own next charge.
-			event = lifecycle.RenewalDeclined{PeriodStart: periodStart, Bucket: lifecycle.Retry, At: now}
+			event = lifecycle.RenewalDeclined{PeriodStart: periodStart, Bucket: lifecycle.Retry, At: now, UnpaidDue: unpaidDue}
 		}
 		if held.Reason != "" {
 			s.Log.WarnContext(ctx, "Terminal cancellation REFUSED; the subscription waits with access intact and no provider delete queued", "subscription_id", subscription.ID, "failure_reason", normalize.FromPtr(params.FailureReason), "terminal_certainty", params.TerminalCertainty, "refusal", held.Reason)

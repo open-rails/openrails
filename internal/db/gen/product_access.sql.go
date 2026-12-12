@@ -668,6 +668,8 @@ SELECT
     coalesce(o.subscription_bill_kind, '')::text AS bill_kind,
     o.period_starts_at,
     o.period_ends_at,
+    l.service_starts_at,
+    l.service_ends_at,
     s.started_at AS subscription_started_at,
     s.calendar_anchor_at,
     l.billing_interval_hours,
@@ -713,6 +715,8 @@ type ListCustomerPaidSubscriptionPeriodsRow struct {
 	BillKind              string
 	PeriodStartsAt        *time.Time
 	PeriodEndsAt          *time.Time
+	ServiceStartsAt       *time.Time
+	ServiceEndsAt         *time.Time
 	SubscriptionStartedAt *time.Time
 	CalendarAnchorAt      *time.Time
 	BillingIntervalHours  *int32
@@ -743,6 +747,8 @@ func (q *Queries) ListCustomerPaidSubscriptionPeriods(ctx context.Context, arg L
 			&i.BillKind,
 			&i.PeriodStartsAt,
 			&i.PeriodEndsAt,
+			&i.ServiceStartsAt,
+			&i.ServiceEndsAt,
 			&i.SubscriptionStartedAt,
 			&i.CalendarAnchorAt,
 			&i.BillingIntervalHours,
@@ -2235,19 +2241,21 @@ func (q *Queries) SoftDeleteProjectedProductAccess(ctx context.Context, arg Soft
 
 const updateProjectedProductAccess = `-- name: UpdateProjectedProductAccess :exec
 UPDATE billing.product_access SET
-    starts_at = $1::timestamptz,
-    ends_at = $2::timestamptz,
-    granted_ends_at = $3::timestamptz,
-    revoked_at = $4::timestamptz,
-    revoke_reason = $5::text,
-    quantity = $6::int,
-    updated_at = $7::timestamptz
-WHERE merchant_id = $8::uuid
-  AND id = $9::uuid
+    payment_id = COALESCE(payment_id, $1::uuid),
+    starts_at = $2::timestamptz,
+    ends_at = $3::timestamptz,
+    granted_ends_at = $4::timestamptz,
+    revoked_at = $5::timestamptz,
+    revoke_reason = $6::text,
+    quantity = $7::int,
+    updated_at = $8::timestamptz
+WHERE merchant_id = $9::uuid
+  AND id = $10::uuid
   AND deleted_at IS NULL
 `
 
 type UpdateProjectedProductAccessParams struct {
+	PaymentID     *uuid.UUID
 	StartsAt      time.Time
 	EndsAt        *time.Time
 	GrantedEndsAt *time.Time
@@ -2262,6 +2270,7 @@ type UpdateProjectedProductAccessParams struct {
 // In-place projection update preserving row UUID and FK integrity.
 func (q *Queries) UpdateProjectedProductAccess(ctx context.Context, arg UpdateProjectedProductAccessParams) error {
 	_, err := q.db.Exec(ctx, updateProjectedProductAccess,
+		arg.PaymentID,
 		arg.StartsAt,
 		arg.EndsAt,
 		arg.GrantedEndsAt,

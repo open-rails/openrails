@@ -21,26 +21,6 @@ WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid
 ORDER BY i.id
 LIMIT sqlc.arg(row_limit)::int;
 
--- name: ApproveActions :many
--- A person approves the named waiting system operations, saying why: each
--- runs as that person's request from now. One held, or blocked on the merchant's limited
--- writes (which hold only the system's), is due again at once.
--- One that is running, approved before, or not the system's is left.
-UPDATE billing.actions
-SET approved_at = sqlc.arg(now)::timestamptz,
-    approved_by = sqlc.arg(approved_by)::text,
-    approval_reason = sqlc.arg(approval_reason)::text,
-    next_attempt_at = CASE WHEN last_failure_reason IS NOT NULL AND status IN ('pending', 'unknown_needs_verify')
-                           THEN LEAST(next_attempt_at, sqlc.arg(now)::timestamptz) ELSE next_attempt_at END,
-    blocked_by = CASE WHEN blocked_by IN (SELECT h.id FROM billing.incidents h WHERE h.merchant_id = sqlc.arg(merchant_id)::uuid
-                          AND h.type = 'hold.controls' AND h.subject = 'limited') THEN NULL ELSE blocked_by END,
-    updated_at = now()
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND id = ANY(sqlc.arg(ids)::uuid[])
-  AND origin = 'system' AND approved_at IS NULL
-  AND status IN ('pending', 'failed_retryable', 'unknown_needs_verify')
-RETURNING *;
-
 -- name: ApprovePendingAction :one
 -- Approves one waiting system action, optionally binding a single-action
 -- destructive_actions admission that clears a 'disarmed' control hold.

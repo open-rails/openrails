@@ -1211,10 +1211,11 @@ func rescalePerMonth(r, fromMonths, toMonths float64) float64 {
 	return -math.Expm1(math.Log1p(-r) * (fromMonths / toMonths))
 }
 
-// rescaleCutCell restores a PerMonth measure cell read from a freshness-cut
-// window (cutMonths) back to the requested period's length (origMonths) so
-// provider staleness never compounds an in-progress month into an annualized
-// rate.
+// rescaleCutCell restores an in-progress time-series bucket's PerMonth cell
+// read from a freshness-cut bucket window (cutMonths) back to the bucket's
+// full length (origMonths) in heldBuckets so an early mid-month bucket does
+// not spike; KPI headline figures in lastKnown keep their true monthly rate
+// symmetrically across primary and compare windows.
 func rescaleCutCell(m *Measure, cell any, cutMonths, origMonths float64) any {
 	if !m.PerMonth || m.Prior || m.Trailing || cutMonths <= 0 || origMonths <= 0 || cutMonths == origMonths {
 		return cell

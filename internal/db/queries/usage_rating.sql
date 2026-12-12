@@ -61,12 +61,6 @@ FROM billing.usage_rating_watermarks
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
 ORDER BY event_type;
 
--- name: GetUsageRatingWatermark :one
-SELECT merchant_id, event_type, rated_through_at, rechecked_through_at, updated_at
-FROM billing.usage_rating_watermarks
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND event_type = sqlc.arg(event_type)::text;
-
 -- name: UpsertUsageRatingWatermark :one
 -- Advances rated_through_at and rechecked_through_at monotonically per
 -- (merchant_id, event_type) while preserving rechecked_through_at <= rated_through_at.

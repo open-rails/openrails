@@ -44,6 +44,7 @@ func ResumedRecoveryReason(at time.Time) string {
 var (
 	ErrRebillNotRetryable = errors.New("subscription is not retryable")
 	ErrRebillNearNextBill = errors.New("scheduled rebill is within 72 hours of NMI's next scheduled rebill")
+	ErrRebillReadOnly     = errors.New("scheduled rebill is paused while merchant writes are readonly")
 	ErrRebillInProgress   = errors.New("subscription has an unresolved payment operation")
 	ErrRebillKeyConflict  = errors.New("retry key belongs to a different accepted request")
 	ErrRebillUnsupported  = errors.New("customer-present retry is unsupported for this subscription")
@@ -161,6 +162,12 @@ func enqueueManualRebill(ctx context.Context, database *db.DB, clock clockwork.C
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
+		// Never accumulate new scheduled manual_rebill actions while the
+		// merchant is in readonly posture: turning writes back on must not
+		// burst-charge a stale multi-day backlog.
+		if !customer && (controls.View{DB: d}).Posture(ctx, mid.UUID()).ReadOnly() {
+			return ErrRebillReadOnly
+		}
 		c, _, err := subscriptions.LockCase(ctx, d, sub)
 		if err != nil {
 			return err
@@ -204,10 +211,12 @@ func enqueueManualRebill(ctx context.Context, database *db.DB, clock clockwork.C
 		amount := terms.Amount
 		methodID := quote.method.ID
 		custID := sub.CustomerID
-		var invID *uuid.UUID
-		if inv, ok, invErr := subscriptions.CaseInvoiceFor(ctx, d, sub); invErr == nil && ok {
-			id := inv.ID
-			invID = &id
+		invID := p.InvoiceID
+		if invID == nil {
+			if inv, ok, invErr := subscriptions.CaseInvoiceFor(ctx, d, sub); invErr == nil && ok {
+				id := inv.ID
+				invID = &id
+			}
 		}
 		accepted, err = store.Enqueue(ctx, EnqueueParams{
 			MerchantID: mid.UUID(), Provider: p.Rail, IntentType: subscriptions.TypeManualRebill,
@@ -309,11 +318,17 @@ func quoteRebill(ctx context.Context, d *db.DB, sub *models.Subscription, now ti
 	}
 	// The retry pays the cycle's own invoice, the case's: its total is the
 	// terms in force for that cycle, what NMI's schedule charges, never the
-	// catalog's price now.
+	// catalog's price now. Stamp the exact invoice_id onto OrderReference so
+	// NMI orderid matches the target invoice idempotently.
+	var caseInvoiceID *uuid.UUID
+	orderRef := subscriptions.ObligationOrderReference(sub.ID, terms.PeriodStart)
 	if inv, ok, err := subscriptions.CaseInvoiceFor(ctx, d, sub); err != nil {
 		return quote, err
 	} else if ok {
 		terms.Amount, terms.Currency = inv.Total, inv.Currency
+		id := inv.ID
+		caseInvoiceID = &id
+		orderRef = id.String()
 	}
 	if customer && terms.PeriodEnd.Sub(terms.PeriodStart)%(24*time.Hour) != 0 {
 		return quote, ErrRebillUnsupported
@@ -353,7 +368,7 @@ func quoteRebill(ctx context.Context, d *db.DB, sub *models.Subscription, now ti
 	if instrument.Mandate, err = payments.MandateForSubscription(ctx, d.Gen(ctx), mid.UUID(), sub.CustomerID, sub.ID, method.ID, sub.PspID); err != nil {
 		return quote, fmt.Errorf("rebill: %w", err)
 	}
-	p := subscriptions.ManualRebillPayload{Initiator: initiator, RequestedPaymentMethodID: requestedMethod, Renewal: terms, PaymentMethodID: method.ID, Instrument: instrument, Rail: string(sub.Rail), RailSubscriptionID: sub.RailSubscriptionID, OrderReference: subscriptions.ObligationOrderReference(sub.ID, terms.PeriodStart), Attempt: ordinal, FailureCount: failures, AmountMinor: minor}
+	p := subscriptions.ManualRebillPayload{Initiator: initiator, RequestedPaymentMethodID: requestedMethod, Renewal: terms, PaymentMethodID: method.ID, Instrument: instrument, Rail: string(sub.Rail), RailSubscriptionID: sub.RailSubscriptionID, InvoiceID: caseInvoiceID, OrderReference: orderRef, Attempt: ordinal, FailureCount: failures, AmountMinor: minor}
 	policy, err := subscriptions.DunningPolicy(ctx, d)
 	if err != nil {
 		return quote, err

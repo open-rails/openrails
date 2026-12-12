@@ -1208,37 +1208,85 @@ func TestFreshnessCutPreservesFullMonthMTDChurnRate(t *testing.T) {
 	const churned, opening int64 = 148, 1905
 	wantRaw := float64(churned) / float64(opening)
 
-	t.Run("full calendar month figure cut mid-month keeps raw MTD churn instead of compounding", func(t *testing.T) {
+	t.Run("freshness-cut KPI figure keeps symmetric monthly-normalized rate and updates CompareRange", func(t *testing.T) {
 		plan, verr := ValidateAt(&Query{
 			Measures: []string{"subscriber_churn_rate"},
 			Filters:  map[string][]string{"currency": {"USD"}},
-			Range:    &QueryRange{From: "2026-12-01", To: "2026-12-31"},
-		}, now)
+			Range:    &QueryRange{Last: "30d"},
+			Compare:  "previous_period",
+		}, time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC))
 		require.Nil(t, verr)
 
-		res := &Result{
-			Columns: columns(plan),
-			Rows:    [][]any{{wantRaw}},
+		cutAt := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
+		kCut := &known{
+			list: []billing.PSPKnownThrough{{
+				PSPID: pspID, Key: "mobius", Rail: billing.RailNMI,
+				PSPFreshness: billing.PSPFreshness{
+					Current: false, KnownThrough: &cutAt, Source: billing.KnownThroughRead, Cause: billing.PSPCatchingUp, HasData: true,
+				},
+			}},
+			held: []billing.PSPKnownThrough{{
+				PSPID: pspID, Key: "mobius", Rail: billing.RailNMI,
+				PSPFreshness: billing.PSPFreshness{
+					Current: false, KnownThrough: &cutAt, Source: billing.KnownThroughRead, Cause: billing.PSPCatchingUp, HasData: true,
+				},
+			}},
 		}
-		out, err := svc.lastKnownWith(t.Context(), plan, k, res, func(_ context.Context, cutPlan *Plan) (*Result, error) {
-			require.True(t, cutPlan.To.Equal(knownThrough))
-			g := map[string]*group{
+		origPrevFrom := plan.From.Add(-plan.To.Sub(plan.From))
+		res := &Result{
+			Columns:      columns(plan),
+			Rows:         [][]any{{0.05}},
+			CompareRange: &RangeOut{From: origPrevFrom.UTC(), To: plan.From.UTC()},
+			CompareRows:  [][]any{{0.05}},
+		}
+		// Primary has slightly higher churn (51/1000) than compare (50/1000) over the matched 28d cut window.
+		// Deflating primary by 28/30 previously flipped true +0.11 pp worse churn into fake negative green!
+		var wantPrimary, wantCompare float64
+		var wantCutCmpRange RangeOut
+		out, err := svc.lastKnownWith(t.Context(), plan, kCut, res, func(_ context.Context, cutPlan *Plan) (*Result, error) {
+			require.True(t, cutPlan.To.Equal(cutAt))
+			pRows, err := assemble(cutPlan, map[string]*group{
 				groupKey(time.Time{}, nil): {
 					vals: map[string]leaf{
-						"churned_subscribers":         {n: churned},
-						"subscribers_at_period_start": {n: opening},
+						"churned_subscribers":         {n: 51},
+						"subscribers_at_period_start": {n: 1000},
 					},
 				},
-			}
-			rows, err := assemble(cutPlan, g, currency.Registry{})
+			}, currency.Registry{})
 			require.NoError(t, err)
-			// Confirm assemble itself compounded the cut window (~22.7%) before rescaling.
-			require.Greater(t, rows[0][0].(float64), 0.20)
-			return &Result{Columns: columns(cutPlan), Rows: rows}, nil
+			prevPlan := *cutPlan
+			prevPlan.From = cutPlan.From.Add(-cutPlan.To.Sub(cutPlan.From))
+			prevPlan.To = cutPlan.From
+			cRows, err := assemble(&prevPlan, map[string]*group{
+				groupKey(time.Time{}, nil): {
+					vals: map[string]leaf{
+						"churned_subscribers":         {n: 50},
+						"subscribers_at_period_start": {n: 1000},
+					},
+				},
+			}, currency.Registry{})
+			require.NoError(t, err)
+			wantPrimary = pRows[0][0].(float64)
+			wantCompare = cRows[0][0].(float64)
+			wantCutCmpRange = RangeOut{From: prevPlan.From.UTC(), To: prevPlan.To.UTC()}
+			return &Result{
+				Columns:      columns(cutPlan),
+				Rows:         pRows,
+				CompareRange: &wantCutCmpRange,
+				CompareRows:  cRows,
+			}, nil
 		})
 		require.NoError(t, err)
 		require.Len(t, out.Rows, 1)
-		require.InDelta(t, wantRaw, out.Rows[0][0].(float64), 1e-12, "MTD churn must not annualize when cut by known_through")
+		require.Len(t, out.CompareRows, 1)
+		gotPrimary := out.Rows[0][0].(float64)
+		gotCompare := out.CompareRows[0][0].(float64)
+		require.InDelta(t, wantPrimary, gotPrimary, 1e-12, "primary must keep true monthly-normalized rate")
+		require.InDelta(t, wantCompare, gotCompare, 1e-12, "compare must keep true monthly-normalized rate")
+		require.Greater(t, gotPrimary, gotCompare, "delta sign must stay positive when primary churn is worse")
+		require.NotNil(t, out.CompareRange)
+		require.True(t, out.CompareRange.From.Equal(wantCutCmpRange.From), "CompareRange.From must match cut compare window")
+		require.True(t, out.CompareRange.To.Equal(wantCutCmpRange.To), "CompareRange.To must match cut compare window")
 	})
 
 	t.Run("monthly series bucket cut mid-month keeps raw MTD churn", func(t *testing.T) {
@@ -1283,7 +1331,7 @@ func TestFreshnessCutPreservesFullMonthMTDChurnRate(t *testing.T) {
 		require.InDelta(t, wantRaw, rows[1][1].(float64), 1e-12, "in-progress month bucket must stay at raw MTD churn")
 	})
 
-	t.Run("warm resultCache json.Number cut cells still rescale to raw MTD churn", func(t *testing.T) {
+	t.Run("warm resultCache json.Number cut cells preserve monthly rate without deflating", func(t *testing.T) {
 		var cachedSvc Service
 		cachedSvc.Cache(nil, func() time.Time { return now }, nil, nil)
 		plan, verr := ValidateAt(&Query{
@@ -1297,6 +1345,7 @@ func TestFreshnessCutPreservesFullMonthMTDChurnRate(t *testing.T) {
 			Columns: columns(plan),
 			Rows:    [][]any{{wantRaw}},
 		}
+		var wantMonthly float64
 		out, err := cachedSvc.lastKnownWith(t.Context(), plan, k, res, func(ctx context.Context, cutPlan *Plan) (*Result, error) {
 			g := map[string]*group{
 				groupKey(time.Time{}, nil): {
@@ -1308,17 +1357,19 @@ func TestFreshnessCutPreservesFullMonthMTDChurnRate(t *testing.T) {
 			}
 			rows, err := assemble(cutPlan, g, currency.Registry{})
 			require.NoError(t, err)
+			wantMonthly = rows[0][0].(float64)
 			cachedSvc.cache.put(ctx, "cut-key", &Result{Columns: columns(cutPlan), Rows: rows})
 			cached, ok := cachedSvc.cache.get(ctx, "cut-key")
 			require.True(t, ok)
-			// Verify cache.get decoded the ratio cell as json.Number.
 			_, isNum := cached.Rows[0][0].(json.Number)
 			require.True(t, isNum, "expected json.Number from resultCache.get, got %T", cached.Rows[0][0])
 			return cached, nil
 		})
 		require.NoError(t, err)
 		require.Len(t, out.Rows, 1)
-		require.InDelta(t, wantRaw, out.Rows[0][0].(float64), 1e-12, "warm-cache json.Number must still rescale to raw MTD churn")
+		got, err := out.Rows[0][0].(json.Number).Float64()
+		require.NoError(t, err)
+		require.InDelta(t, wantMonthly, got, 1e-12, "warm-cache cut figure must keep true monthly-normalized rate")
 	})
 
 	t.Run("buyers and card_testers filtered to current PSP are not held back by undated PSP", func(t *testing.T) {

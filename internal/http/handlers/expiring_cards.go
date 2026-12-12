@@ -1,8 +1,6 @@
 package handlers
 
 import (
-	"sort"
-
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/billing"
@@ -11,6 +9,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -165,89 +164,48 @@ func expiringCardRow(row gen.ListExpiringCardsRow, contact *billing.CustomerCont
 	return out, money.Err
 }
 
-type expiringBucketAcc struct {
-	count int
-	mrr   map[string]int64
-}
-
-func (a *expiringBucketAcc) add(count int, currency *string, monthlyMRR int64) {
-	a.count += count
-	if currency != nil && *currency != "" && monthlyMRR > 0 {
-		if a.mrr == nil {
-			a.mrr = map[string]int64{}
-		}
-		a.mrr[*currency] += monthlyMRR
-	}
-}
-
-func (a *expiringBucketAcc) build() (billing.DunningBucket, error) {
-	out := billing.DunningBucket{
-		Count: a.count,
-		MRR:   []billing.CurrencyAmount{},
-	}
-	if len(a.mrr) == 0 {
-		return out, nil
-	}
-	codes := make([]string, 0, len(a.mrr))
-	for code := range a.mrr {
-		codes = append(codes, code)
-	}
-	sort.Strings(codes)
-	for _, code := range codes {
-		dec, err := moneyutil.FormatMoney(a.mrr[code], code)
-		if err != nil {
-			return billing.DunningBucket{}, err
-		}
-		out.MRR = append(out.MRR, billing.CurrencyAmount{
-			Amount:   dec,
-			Currency: catalog.Currency(code),
-		})
-	}
-	return out, nil
-}
-
 func buildExpiringCardsSummary(rows []gen.SummarizeExpiringCardsRow) (billing.ExpiringCardsSummary, error) {
-	var expired, thisMonth, next60, expiringSoon, total, pastDue expiringBucketAcc
+	var expired, thisMonth, next60, expiringSoon, total, pastDue subscriptions.MRRBucketAcc
 	for _, row := range rows {
-		count := derefInt32(row.SubscriptionCount)
+		var count int
+		if row.SubscriptionCount != nil {
+			count = int(*row.SubscriptionCount)
+		}
 		mrr := models.DerefInt64(row.MonthlyMrr)
-		total.add(count, row.Currency, mrr)
+		total.Add(count, row.Currency, mrr)
 		if row.Status == string(billing.SubscriptionPastDue) {
-			pastDue.add(count, row.Currency, mrr)
+			pastDue.Add(count, row.Currency, mrr)
 		}
-		w := ""
-		if row.ExpiryWindow != nil {
-			w = *row.ExpiryWindow
-		}
+		w := models.DerefStr(row.ExpiryWindow)
 		switch billing.ExpiringCardWindow(w) {
 		case billing.ExpiringCardWindowExpired:
-			expired.add(count, row.Currency, mrr)
+			expired.Add(count, row.Currency, mrr)
 		case billing.ExpiringCardWindowThisMonth:
-			thisMonth.add(count, row.Currency, mrr)
-			expiringSoon.add(count, row.Currency, mrr)
+			thisMonth.Add(count, row.Currency, mrr)
+			expiringSoon.Add(count, row.Currency, mrr)
 		case billing.ExpiringCardWindowNext60Days:
-			next60.add(count, row.Currency, mrr)
-			expiringSoon.add(count, row.Currency, mrr)
+			next60.Add(count, row.Currency, mrr)
+			expiringSoon.Add(count, row.Currency, mrr)
 		}
 	}
 	var err error
 	var out billing.ExpiringCardsSummary
-	if out.Expired, err = expired.build(); err != nil {
+	if out.Expired, err = expired.Build(); err != nil {
 		return billing.ExpiringCardsSummary{}, err
 	}
-	if out.ThisMonth, err = thisMonth.build(); err != nil {
+	if out.ThisMonth, err = thisMonth.Build(); err != nil {
 		return billing.ExpiringCardsSummary{}, err
 	}
-	if out.Next60Days, err = next60.build(); err != nil {
+	if out.Next60Days, err = next60.Build(); err != nil {
 		return billing.ExpiringCardsSummary{}, err
 	}
-	if out.ExpiringSoon, err = expiringSoon.build(); err != nil {
+	if out.ExpiringSoon, err = expiringSoon.Build(); err != nil {
 		return billing.ExpiringCardsSummary{}, err
 	}
-	if out.Total, err = total.build(); err != nil {
+	if out.Total, err = total.Build(); err != nil {
 		return billing.ExpiringCardsSummary{}, err
 	}
-	if out.PastDue, err = pastDue.build(); err != nil {
+	if out.PastDue, err = pastDue.Build(); err != nil {
 		return billing.ExpiringCardsSummary{}, err
 	}
 	return out, nil
@@ -258,11 +216,4 @@ func derefInt16(v *int16) int16 {
 		return 0
 	}
 	return *v
-}
-
-func derefInt32(v *int32) int {
-	if v == nil {
-		return 0
-	}
-	return int(*v)
 }

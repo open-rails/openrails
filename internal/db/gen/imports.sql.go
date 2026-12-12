@@ -177,7 +177,7 @@ func (q *Queries) DeletePSPImport(ctx context.Context, arg DeletePSPImportParams
 const ensureBookImport = `-- name: EnsureBookImport :one
 INSERT INTO billing.imports AS i (merchant_id, kind, status, as_of, imported, updated, skipped, blocked)
 VALUES ($1::uuid, 'book', 'landed', $2::timestamptz, 0, 0, 0, 0)
-ON CONFLICT (merchant_id) WHERE kind = 'book' DO UPDATE SET as_of = EXCLUDED.as_of, imported = 0, updated = 0, skipped = 0, blocked = 0, updated_at = now()
+ON CONFLICT (merchant_id) WHERE kind = 'book' DO UPDATE SET as_of = GREATEST(i.as_of, EXCLUDED.as_of), updated_at = now()
 RETURNING merchant_id, id, kind, psp_id, rail, status, as_of, imported, updated, skipped, blocked, rules, history_since, history_through, applied_at, apply_requested_by, error, error_code, created_at, updated_at
 `
 
@@ -186,7 +186,7 @@ type EnsureBookImportParams struct {
 	AsOf       time.Time
 }
 
-// The merchant's book, its counts those of the batch landing now.
+// The merchant's book; preserves accumulated counts across multi-batch imports.
 func (q *Queries) EnsureBookImport(ctx context.Context, arg EnsureBookImportParams) (BillingImport, error) {
 	row := q.db.QueryRow(ctx, ensureBookImport, arg.MerchantID, arg.AsOf)
 	var i BillingImport
@@ -265,6 +265,99 @@ func (q *Queries) FailPSPImport(ctx context.Context, arg FailPSPImportParams) (B
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const fillMissingImportedStarts = `-- name: FillMissingImportedStarts :many
+UPDATE billing.subscriptions s
+SET started_at = r.started_at, row_version = s.row_version + 1, updated_at = $1::timestamptz
+FROM jsonb_to_recordset($3::jsonb) AS r(id uuid, started_at timestamptz)
+WHERE s.merchant_id = $2::uuid AND s.id = r.id
+  AND s.deleted_at IS NULL
+  AND (
+      s.started_at IS NULL
+      OR (s.rail = 'ccbill' AND s.started_at = s.created_at AND r.started_at < s.started_at)
+  )
+  AND r.started_at <= $1::timestamptz
+  AND (s.ended_at IS NULL OR r.started_at <= s.ended_at)
+RETURNING s.id, s.price_id, s.product_id, s.status, s.rail, s.collection_policy, s.card_subscription, s.rail_subscription_id, s.payment_method_id, s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.ended_at, s.canceled_at, s.cancel_type, s.created_at, s.updated_at, s.tier_group, s.deletion_scheduled_at, s.merchant_id, s.customer_id, s.psp_id, s.deleted_at, s.row_version, s.access_duration_hours_snapshot, s.quantity, s.provider_access_default_snapshot, s.rail_subscription_key, s.checkout_session_id, s.provider_read_at, s.terms_source, s.terms_price_id, s.terms_amount, s.terms_currency, s.terms_cadence_hours, s.terms_cadence_months, s.terms_anchor_at, s.terms_due_at, s.rail_state, s.pending_from_price_id, s.pending_price_id, s.pending_quantity, s.pending_effective_at, s.pending_at, s.tier_change_receipt, s.calendar_anchor_at, s.cancel_at_period_end, s.sub_status
+`
+
+type FillMissingImportedStartsParams struct {
+	Now        time.Time
+	MerchantID uuid.UUID
+	Rows       []byte
+}
+
+// A book's start date for imported subscriptions whose start is still unknown,
+// even when a provider read already ran without stating a start date (e.g. CCBill,
+// where StampProviderRead falls back to created_at to satisfy subscriptions_started_check).
+func (q *Queries) FillMissingImportedStarts(ctx context.Context, arg FillMissingImportedStartsParams) ([]BillingSubscription, error) {
+	rows, err := q.db.Query(ctx, fillMissingImportedStarts, arg.Now, arg.MerchantID, arg.Rows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingSubscription
+	for rows.Next() {
+		var i BillingSubscription
+		if err := rows.Scan(
+			&i.ID,
+			&i.PriceID,
+			&i.ProductID,
+			&i.Status,
+			&i.Rail,
+			&i.CollectionPolicy,
+			&i.CardSubscription,
+			&i.RailSubscriptionID,
+			&i.PaymentMethodID,
+			&i.CurrentPeriodStartsAt,
+			&i.CurrentPeriodEndsAt,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.CanceledAt,
+			&i.CancelType,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.TierGroup,
+			&i.DeletionScheduledAt,
+			&i.MerchantID,
+			&i.CustomerID,
+			&i.PspID,
+			&i.DeletedAt,
+			&i.RowVersion,
+			&i.AccessDurationHoursSnapshot,
+			&i.Quantity,
+			&i.ProviderAccessDefaultSnapshot,
+			&i.RailSubscriptionKey,
+			&i.CheckoutSessionID,
+			&i.ProviderReadAt,
+			&i.TermsSource,
+			&i.TermsPriceID,
+			&i.TermsAmount,
+			&i.TermsCurrency,
+			&i.TermsCadenceHours,
+			&i.TermsCadenceMonths,
+			&i.TermsAnchorAt,
+			&i.TermsDueAt,
+			&i.RailState,
+			&i.PendingFromPriceID,
+			&i.PendingPriceID,
+			&i.PendingQuantity,
+			&i.PendingEffectiveAt,
+			&i.PendingAt,
+			&i.TierChangeReceipt,
+			&i.CalendarAnchorAt,
+			&i.CancelAtPeriodEnd,
+			&i.SubStatus,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const getLatestPSPImportRules = `-- name: GetLatestPSPImportRules :one

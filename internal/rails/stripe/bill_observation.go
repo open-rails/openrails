@@ -193,12 +193,24 @@ func StripeBillObservation(ctx context.Context, d *db.DB, sub *models.Subscripti
 		paid := &gen.BillingPayment{ID: uuidutil.NewV7(), CustomerID: sub.CustomerID, SubscriptionID: &sub.ID,
 			PspID: &sub.PspID, Rail: new(string(models.RailStripe)), TransactionID: receipt.ChargeID, Amount: amount,
 			Currency: invoice.Currency, OccurredAt: at, CreatedAt: at, Metadata: meta}
+		if card := models.ParseCard(receipt.CardBrand, receipt.CardLast4, ""); card.Last4 != "" {
+			paid.CardLast4 = &card.Last4
+			if card.Brand != "" {
+				paid.CardBrand = &card.Brand
+			}
+		}
 		// The card the Charge was taken from, when the customer saved it here.
 		if ref := receipt.PaymentMethodRef; ref != "" {
 			method, err := d.Gen(ctx).GetPaymentMethodByRailMethodRefForPSP(ctx, gen.GetPaymentMethodByRailMethodRefForPSPParams{
 				MerchantID: sub.MerchantID, Rail: string(models.RailStripe), PspID: sub.PspID, RailMethodRef: ref})
 			if err == nil && method.CustomerID == sub.CustomerID {
 				paid.PaymentMethodID = &method.ID
+				if paid.CardLast4 == nil && method.CardLast4 != nil {
+					paid.CardLast4 = method.CardLast4
+				}
+				if paid.CardBrand == nil && method.CardBrand != nil {
+					paid.CardBrand = method.CardBrand
+				}
 			} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return bill, nil, err
 			}
@@ -268,6 +280,14 @@ func RecordStripeBill(ctx context.Context, d *db.DB, sub *models.Subscription, i
 		bill.Payment = receipt
 		if result, err = observed.Record(ctx, d, bill, now); err != nil {
 			return result, err
+		}
+		if !result.PaymentCreated && receipt.CardLast4 != nil && result.Payment != nil && result.Payment.CardLast4 == nil {
+			card := models.ParseCard(models.DerefStr(receipt.CardBrand), *receipt.CardLast4, "")
+			if card.Last4 != "" {
+				if err := payments.SnapshotPaymentCard(db.WithPSPID(ctx, sub.PspID), d, []string{receipt.TransactionID}, &card); err != nil {
+					return result, err
+				}
+			}
 		}
 		if bill.Kind == "renewal" && !result.Payment.OccurredAt.Before(now.Add(-retention.PaymentAttempts)) {
 			if err := recordRenewalAttempt(ctx, d.Gen(ctx), sub, bill, result); err != nil {

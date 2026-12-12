@@ -92,6 +92,7 @@ const (
 	FamEntries          Family = "entries"            // new customers' movements; by plan or product the lines they entered with
 	FamScheduled        Family = "scheduled_mrr"      // scheduled movements still ahead and scheduled changes priced now, by when they take effect
 	FamCommitted        Family = "committed"          // the MRR at t of cancel decisions and downgrades pending at t
+	FamCommittedNRR     Family = "committed_nrr"      // customer-level cohort-to-end Committed MRR retention over [start, end)
 	FamUnconfirmed      Family = "unconfirmed"        // the MRR at t of subscriptions unverified at t (their status history)
 	FamMembers          Family = "members"            // customers holding access at t, each in one state
 	FamMemberMoves      Family = "member_moves"       // flow over customers' joins and leaves of holding access
@@ -335,7 +336,7 @@ var Dimensions = []Dimension{
 	{Name: "incident_group", Description: "orphaned (payment without access) | freeloader (access without payment) | duplicate_coverage (the same coverage paid twice) | other", Values: []string{"orphaned", "freeloader", "duplicate_coverage", "other"}},
 	{Name: "severity", Description: "incident severity", Values: []string{"critical", "high", "medium", "low"}},
 	{Name: "needs_person", Description: "true (a person is told) | false (OpenRails is repairing it)", Values: []string{"true", "false"}},
-	{Name: "member_state", Description: "a member's one state at t, the first that holds: at_risk (dunning, delinquent, or a card expiring before the renewal) | leaving (a decided cancel) | unknown (a subscription its provider has not confirmed) | new (a subscription's first period, first or returning) | stable (a later period) | no_subscription (grants, comps and one-off purchases)", Values: MemberStates},
+	{Name: "member_state", Description: "a member's one state at t, the first that holds: at_risk (dunning, delinquent, or a card expiring before the renewal) | leaving (a decided cancel) | unknown (a subscription its provider has not confirmed) | new (a customer's first subscription period) | returning (a returning customer's first period on a new subscription) | stable (a later period) | no_subscription (grants, comps and one-off purchases)", Values: MemberStates},
 	{Name: "risk_reason", Description: "why MRR is at risk: past_due | needs_payment_method | unverified (a read of its provider could not confirm it; awaiting the provider is no risk) | card_expiring (its card expires before the renewal; never before one its source only claims, an unverified provider-run subscription's) | delinquent (its customer, in its currency); card_expiring and delinquent are read now only", Values: riskReasonValues()},
 }
 
@@ -572,6 +573,12 @@ var families = map[Family]familySpec{
 		Kind:     "committed",
 		DimExprs: map[string]string{"currency": `x.currency`},
 	},
+	// Customer-level cohort-to-end Committed MRR retention over [start, end),
+	// including within-window reactivations (compileCommittedNRR).
+	FamCommittedNRR: {
+		Kind:     "committed_nrr",
+		DimExprs: map[string]string{"currency": `cur.currency`},
+	},
 	FamUnconfirmed: {
 		Kind:     "unconfirmed",
 		DimExprs: map[string]string{"currency": `x.currency`},
@@ -633,11 +640,11 @@ var families = map[Family]familySpec{
 		From:     `mrr_mv m`,
 		DimExprs: map[string]string{"currency": `m.currency`},
 	},
-	// A cancel decision is a subscription's move into canceled, dated by its
-	// source, else the earliest evidence; a resume reverses it.
+	// A cancel decision of a paying subscription: its move into canceled,
+	// dated by its source, else the earliest evidence; a resume reverses it.
 	FamCancellations: {
 		Kind: "flow",
-		From: `mrr_ep sc
+		From: `mrr_ep_items sc
 		JOIN billing.subscriptions s ON s.merchant_id = sc.merchant_id AND s.id = sc.subscription_id`,
 		TimeExpr: `sc.decided_at`,
 		DimJoins: map[string]string{
@@ -1001,6 +1008,7 @@ var rebillCyclesWith = `rebill_attempts AS (
 				FROM billing.payment_attempts a
 				WHERE a.merchant_id = @merchant AND a.renewal_due_at IS NOT NULL
 					AND a.renewal_due_at >= @from AND a.renewal_due_at < @to
+					AND a.attempted_at <= @to
 			) r
 		) x
 		GROUP BY x.merchant_id, x.subscription_id, x.renewal_due_at
@@ -1010,6 +1018,7 @@ var rebillCyclesWith = `rebill_attempts AS (
 		FROM billing.subscription_changes c
 		WHERE c.merchant_id = @merchant AND c.kind = 'renewal_missed'
 			AND c.from_current_period_ends_at >= @from AND c.from_current_period_ends_at < @to
+			AND c.occurred_at <= @to
 	)`
 
 // rebillCycles are the renewals: each subscription's attempted or missed
@@ -1216,7 +1225,7 @@ var renewalsFrom = `billing.subscriptions s
 		JOIN billing.prices ppr ON ppr.merchant_id = s.merchant_id AND ppr.id = s.price_id
 		JOIN billing.subscription_items si ON si.merchant_id = s.merchant_id AND si.subscription_id = s.id AND si.removed_at IS NULL AND si.price_id IS NOT NULL
 		JOIN billing.prices pr ON pr.merchant_id = si.merchant_id AND pr.id = si.price_id
-		LEFT JOIN billing.provider_schedules ps ON ps.merchant_id = s.merchant_id AND ps.psp_id = s.psp_id AND ps.rail_subscription_key = s.rail_subscription_key AND ps.status IN ('active', 'past_due')
+		LEFT JOIN billing.provider_schedules ps ON ps.merchant_id = s.merchant_id AND ps.psp_id = s.psp_id AND ps.rail_subscription_key = s.rail_subscription_key AND ps.status = 'active'
 		CROSS JOIN LATERAL (SELECT COALESCE(
 			CASE WHEN s.current_period_ends_at > @as_of THEN s.current_period_ends_at END,
 			CASE WHEN s.terms_due_at > @as_of THEN s.terms_due_at END,
@@ -1237,9 +1246,9 @@ var renewalsFrom = `billing.subscriptions s
 // monthSeconds is a month's seconds, 30.4375 days: a forecast's month.
 const monthSeconds = "2629800.0"
 
-// renewalsWhere admits a subscription adding MRR with a renewal due or
-// scheduled end after the query's instant and whose MRR has not ended by it.
-var renewalsWhere = `s.deleted_at IS NULL AND sm.mrr > 0 AND nd.due_at > @as_of AND (sm.ends_at IS NULL OR sm.ends_at > @as_of)
+// renewalsWhere admits a non-past-due subscription adding MRR with a renewal
+// due or scheduled end after the query's instant and whose MRR has not ended by it.
+var renewalsWhere = `s.deleted_at IS NULL AND s.status <> 'past_due' AND sm.mrr > 0 AND nd.due_at > @as_of AND (sm.ends_at IS NULL OR sm.ends_at > @as_of)
 		AND NOT ` + moneyutil.ExcludedTestPSP("s.merchant_id", "s.psp_id")
 
 // renewalNet is what a renewal item will charge as scheduled: none at or after
@@ -1426,6 +1435,12 @@ var declared = []Measure{
 		Description: "Committed MRR: current MRR minus cancellations and downgrades already scheduled to take effect later (facts only, excluding projected churn).",
 		Formula:     "mrr - (MRR at t of subscriptions with an open cancel decision + MRR the pending downgrades take away)",
 		Dims:        []string{"currency"}},
+	{Name: "committed_nrr_base", Class: ClassAdditive, Family: FamCommittedNRR, Money: true, Unit: UnitMoney, Internal: true, Dims: []string{"currency"}},
+	{Name: "committed_nrr_retained", Class: ClassAdditive, Family: FamCommittedNRR, Money: true, Unit: UnitMoney, Internal: true, Dims: []string{"currency"}},
+	{Name: "committed_nrr", Class: ClassRatio, Money: true, Unit: "ratio", Direction: UpIsGood, Num: "committed_nrr_retained", Den: "committed_nrr_base",
+		Description: "Committed net revenue retention: share of opening Committed MRR retained by the same customer cohort at window end, reflecting scheduled cancels and downgrades immediately and counting within-window reactivations (daily/weekly time series use a rolling 30-day window).",
+		Formula:     "SUM(COALESCE(cmrr_end, 0)) / SUM(cmrr_start) over all customers with cmrr_start > 0 at window start (rolling 30 days on day/hour/week grains, period window on month/quarter/year grains and headlines)",
+		Dims:        []string{"currency"}},
 	{Name: "unconfirmed_mrr", Class: ClassSnapshot, Family: FamUnconfirmed, Money: true, Unit: UnitMoney, Group: GroupOps, Direction: DownIsGood,
 		Description: "MRR from subscriptions whose status has not yet been confirmed by their payment provider.",
 		Formula:     "SUM(MRR at t of subscriptions unverified at t)",
@@ -1493,19 +1508,19 @@ var declared = []Measure{
 		Formula:     "(30 × slope) / mean daily initial-sale cash in the three months before the range",
 		Dims:        []string{"currency", "product_id", "product_group"}},
 	{Name: "cancellations", Class: ClassAdditive, Family: FamCancellations, Unit: "count", Direction: DownIsGood,
-		Description: "Cancellation decisions (immediate or at period end), dated when decided; split by who canceled and whether the cancellation was later reversed.",
-		Formula:     "COUNT(subscriptions moved into canceled)",
+		Description: "Cancellation decisions on paying subscriptions (immediate or at period end), dated when decided; split by who canceled and whether the cancellation was later reversed.",
+		Formula:     "COUNT(paying subscriptions moved into canceled)",
 		Expr:        `COUNT(*)`,
 		Dims:        []string{"currency", "rail", "psp", "product_id", "price_id", "cancel_type", "reversed"}},
 	{Name: "churned_subscribers", Class: ClassAdditive, Family: FamMRRBase, Unit: "count", Internal: true,
-		Expr: `COALESCE(-SUM(mv.logo_delta) FILTER (WHERE mv.kind = 'churn' @churn_type), 0)::bigint`, Dims: []string{"currency", "churn_type", "psp", "product_id", "product_group"}},
+		Expr: `COALESCE(SUM(mv.churned) FILTER (WHERE mv.churned > 0 @churn_type), 0)::bigint`, Dims: []string{"currency", "churn_type", "psp", "product_id", "product_group"}},
 	{Name: "base_pruned", Class: ClassAdditive, Family: FamMRRBase, Unit: "count", Internal: true,
-		Expr: `COALESCE(-SUM(mv.logo_delta) FILTER (WHERE mv.kind = 'correction'), 0)::bigint`, Dims: []string{"currency", "churn_type", "psp", "product_id", "product_group"}},
+		Expr: `COALESCE(SUM(mv.pruned), 0)::bigint`, Dims: []string{"currency", "churn_type", "psp", "product_id", "product_group"}},
 	{Name: "churn_base", Class: ClassDifference, Unit: "count", Internal: true,
 		Num: "subscribers_at_period_start", Den: "base_pruned", Dims: []string{"currency", "churn_type", "psp", "product_id", "product_group"}},
 	{Name: "subscriber_churn_rate", Class: ClassRatio, Unit: "ratio", Direction: DownIsGood, Num: "churned_subscribers", Den: "churn_base", PerMonth: true,
-		Description: "Share of starting paying subscribers who stopped paying during the period, normalised to a monthly rate. Split by churn reason to separate voluntary cancellations from failed-payment churn.",
-		Formula:     "1 - (1 - churned customers of the opening base / (customers with MRR at period start - those pruned in it))^(1 / months in the period); by psp, customers with MRR on the PSP",
+		Description: "Share of starting paying subscribers who ended the period with zero MRR (excluding those who reactivated within the period), normalised to a monthly rate. Split by churn reason to separate voluntary cancellations from failed-payment churn.",
+		Formula:     "1 - (1 - opening-base customers ending at zero MRR on churn / (customers with MRR at period start - those pruned in it))^(1 / months in the period); by psp, customers with MRR on the PSP",
 		Dims:        []string{"currency", "churn_type", "psp", "product_id", "product_group"}, PerProduct: true},
 	{Name: "trailing_base", Class: ClassSnapshot, Family: FamMRRTrailing, Unit: "count", Internal: true,
 		Expr: trailingBase, Dims: []string{"currency"}},
@@ -1518,7 +1533,7 @@ var declared = []Measure{
 	{Name: "base_mrr_lost", Class: ClassAdditive, Family: FamMRRBase, Money: true, Unit: UnitMoney, Internal: true,
 		Expr: `COALESCE(SUM(mv.lost_capped), 0)::bigint`, Dims: []string{"currency", "product_id", "product_group"}},
 	{Name: "base_mrr_corrected", Class: ClassAdditive, Family: FamMRRBase, Money: true, Unit: UnitMoney, Internal: true,
-		Expr: `COALESCE(-SUM(mv.delta) FILTER (WHERE mv.kind = 'correction'), 0)::bigint`, Dims: []string{"currency", "product_id", "product_group"}},
+		Expr: `COALESCE(SUM(mv.corrected), 0)::bigint`, Dims: []string{"currency", "product_id", "product_group"}},
 	{Name: "retention_base", Class: ClassDifference, Money: true, Unit: UnitMoney, Internal: true,
 		Num: "mrr_at_period_start", Den: "base_mrr_corrected", Dims: []string{"currency", "product_id", "product_group"}},
 	{Name: "nrr_retained", Class: ClassDifference, Money: true, Unit: UnitMoney, Internal: true,
@@ -1526,12 +1541,12 @@ var declared = []Measure{
 	{Name: "grr_retained", Class: ClassDifference, Money: true, Unit: UnitMoney, Internal: true,
 		Num: "retention_base", Den: "base_mrr_lost", Dims: []string{"currency", "product_id", "product_group"}},
 	{Name: "nrr", Class: ClassRatio, Money: true, Unit: "ratio", Direction: UpIsGood, Num: "nrr_retained", Den: "retention_base",
-		Description: "Net revenue retention: share of starting MRR retained from existing customers after expansion, contraction, and churn (can exceed 100% when upgrades outweigh churn).",
-		Formula:     "(base MRR + expansion - contraction - churn of the opening base, each customer's net loss at most its MRR at start) / base MRR, base MRR = MRR at start less the base's corrections",
+		Description: "Net revenue retention: share of starting MRR retained from existing customers at period end after expansion, contraction, churn, and within-period reactivations (can exceed 100% when upgrades outweigh churn).",
+		Formula:     "SUM(end MRR of opening-base customers) / base MRR, base MRR = MRR at start less the base's corrections",
 		Dims:        []string{"currency", "product_id", "product_group"}},
 	{Name: "grr", Class: ClassRatio, Money: true, Unit: "ratio", Direction: UpIsGood, Num: "grr_retained", Den: "retention_base",
-		Description: "Gross revenue retention: share of starting MRR retained from existing customers before expansion (capped at 100%).",
-		Formula:     "(base MRR - contraction - churn of the opening base, each customer's loss at most its MRR at start) / base MRR",
+		Description: "Gross revenue retention: share of starting MRR retained from existing customers at period end before expansion (capped at 100% per customer).",
+		Formula:     "SUM(LEAST(end MRR, base MRR) of opening-base customers) / base MRR",
 		Dims:        []string{"currency", "product_id", "product_group"}},
 	{Name: "net_expansion_mrr", Class: ClassAdditive, Family: FamExpansion, Money: true, Unit: UnitMoney, Direction: UpIsGood,
 		Description: "Net MRR added or given up by existing paying customers without leaving (plan upgrades, downgrades, seat changes, and price changes). Excludes new customers, reactivations, and churn.",
@@ -1749,7 +1764,7 @@ var declared = []Measure{
 		Formula:     "COUNT(runs of holding access starting in the bucket) - COUNT(runs ending in it); by member_state, entries into the state less leaves of it",
 		Dims:        []string{"member_state", "product_id", "product_group"}, PerProduct: true},
 	{Name: "members", Class: ClassSnapshot, Family: FamMembers, Unit: "count", Direction: UpIsGood, Change: "net_new_members",
-		Description: "Unique customers holding active access at the end of the period (from a subscription, grace period, grant, comp, or purchase), optionally split by member state (at risk, leaving, unknown, new, stable, or no subscription).",
+		Description: "Unique customers holding active access at the end of the period (from a subscription, grace period, grant, comp, or purchase), optionally split by member state (at risk, leaving, unknown, new, returning, stable, or no subscription).",
 		Formula:     "COUNT(customers with a live access window at t), each in its first state; by product_id, each product's holders",
 		Dims:        []string{"member_state", "product_id", "product_group"}, PerProduct: true},
 }

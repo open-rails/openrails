@@ -127,6 +127,9 @@ func TestDefaultWidgetsTrimmedLayout(t *testing.T) {
 	if !slices.Equal(sectionIDs["section-overview"], wantOverview) {
 		t.Errorf("overview historical tiles: got %v, want %v", sectionIDs["section-overview"], wantOverview)
 	}
+	if nrr := byID["kpi-nrr"]; nrr.Title != "Net revenue retention" || !slices.Equal(nrr.Query.Measures, []string{"committed_nrr"}) {
+		t.Errorf("kpi-nrr: got title=%q measures=%v, want Net revenue retention / [committed_nrr]", nrr.Title, nrr.Query.Measures)
+	}
 	wantForecast := []string{
 		"kpi-expected-renewals", "kpi-expected-new-sales",
 		"renewals-due", "scheduled-mrr",

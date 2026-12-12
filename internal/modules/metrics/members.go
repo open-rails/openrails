@@ -7,19 +7,22 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 )
 
 // MemberStates are the member_state values, in the order a breakdown shows
 // them.
-var MemberStates = []string{"new", "stable", "leaving", "at_risk", "unknown", "no_subscription"}
+var MemberStates = []string{"new", "returning", "stable", "leaving", "at_risk", "unknown", "no_subscription"}
 
 // memberRanks is the state of each rank memberSegments assigns, in precedence
 // order: a member is in the first that holds. at_risk: dunning, a card
-// expiring before the renewal, or delinquent. leaving: a decided cancel.
-// unknown: an unverified subscription. new: a subscription's first period,
-// first ever or returning. stable: a later period. no_subscription: grants,
-// comps and one-off purchases.
-var memberRanks = []string{"at_risk", "leaving", "unknown", "new", "new", "stable", "no_subscription"}
+// expiring before the renewal (without post-expiry billing continuity), or
+// delinquent. leaving: a decided cancel. unknown: an unverified subscription.
+// new: a customer's first subscription period. returning: a returning
+// customer's first period on a new subscription. stable: a later period.
+// no_subscription: grants, comps and one-off purchases.
+var memberRanks = []string{"at_risk", "leaving", "unknown", "new", "returning", "stable", "no_subscription"}
 
 // memberStateRanks are the ranks of the states in f, every rank when f is nil.
 func memberStateRanks(f []string) []int {
@@ -218,7 +221,9 @@ func memberSegments(edges, asOf, lo, hi string, sc productScope, delinquent, sin
 		unitGroup = ", 2"
 	}
 	return memberWindows(edges, asOf, lo, hi, sc) + `, s AS MATERIALIZED (
-  SELECT x.id, x.started_at, x.canceled_at, x.ended_at, x.collection_policy,
+  SELECT x.id, x.status, x.price_id, x.psp_id, x.rail_subscription_key, x.started_at, x.canceled_at, x.ended_at, x.collection_policy,
+         x.current_period_starts_at, x.current_period_ends_at,
+         x.terms_price_id, x.terms_amount, x.terms_currency, x.terms_cadence_months, x.terms_cadence_hours,
          CASE WHEN x.collection_policy <> 'engine' AND x.status <> 'ended' AND x.deleted_at IS NULL THEN
            CASE WHEN x.provider_read_at IS NULL THEN x.created_at
                 WHEN pr.unverified_at IS NOT NULL THEN pr.unverified_at END
@@ -237,10 +242,78 @@ func memberSegments(edges, asOf, lo, hi string, sc productScope, delinquent, sin
   ) pr ON pr.subscription_id = x.id
   WHERE x.merchant_id = @m AND x.id IN (SELECT w.subscription_id FROM w WHERE w.subscription_id IS NOT NULL)
 ), ` + subscriptionHistory + `, cards AS MATERIALIZED (
-  SELECT pm.id AS method, pm.created_at AS a, 'infinity'::timestamptz AS b,
+  SELECT pm.id AS method,
          (make_date(pm.card_exp_year, pm.card_exp_month, 1) + interval '1 month') AT TIME ZONE 'UTC' AS expires_at
   FROM billing.payment_methods pm
   WHERE pm.merchant_id = @m AND pm.id IN (SELECT s.method FROM s WHERE s.method IS NOT NULL)
+), card_ok AS MATERIALIZED (
+  SELECT sc.id AS subscription_id
+  FROM (
+    SELECT s.id, s.method, s.status, s.current_period_starts_at, s.current_period_ends_at,
+           ps.next_billing_at, ps.last_billed_at, cv.expires_at,
+           CASE
+             WHEN s.terms_price_id IS NOT NULL AND s.terms_price_id = s.price_id AND s.terms_amount IS NOT NULL AND s.terms_currency IS NOT NULL
+              AND COALESCE(NULLIF(s.terms_cadence_months, 0), CASE s.terms_cadence_hours WHEN 720 THEN 1 WHEN 2160 THEN 3 WHEN 4320 THEN 6 WHEN 8760 THEN 12 END) > 0
+             THEN make_interval(months => COALESCE(NULLIF(s.terms_cadence_months, 0), CASE s.terms_cadence_hours WHEN 720 THEN 1 WHEN 2160 THEN 3 WHEN 4320 THEN 6 WHEN 8760 THEN 12 END))
+             WHEN s.terms_price_id IS NOT NULL AND s.terms_price_id = s.price_id AND s.terms_amount IS NOT NULL AND s.terms_currency IS NOT NULL
+              AND s.terms_cadence_hours > 0
+             THEN make_interval(hours => s.terms_cadence_hours)
+             WHEN pcy.months > 0 THEN make_interval(months => pcy.months)
+             WHEN pcy.hours > 0 THEN make_interval(hours => pcy.hours)
+             WHEN ps.interval_months > 0 THEN make_interval(months => ps.interval_months)
+             WHEN ps.interval_days > 0 THEN make_interval(days => ps.interval_days)
+             ELSE interval '1 month'
+           END AS cadence
+    FROM s
+    JOIN cards cv ON cv.method = s.method
+    LEFT JOIN billing.prices price ON price.merchant_id = @m AND price.id = s.price_id
+    LEFT JOIN LATERAL ` + mrrhistory.PriceCycleSQL("price") + ` pcy ON price.id IS NOT NULL
+    LEFT JOIN billing.provider_schedules ps ON ps.merchant_id = @m AND ps.psp_id = s.psp_id AND ps.rail_subscription_key = s.rail_subscription_key
+    WHERE cv.expires_at <= (SELECT max(w.renews) FROM w WHERE w.subscription_id = s.id AND w.source_type = 'subscription')
+  ) sc
+  WHERE (sc.status = 'active' AND (
+          (sc.current_period_starts_at IS NOT NULL AND sc.current_period_starts_at >= sc.expires_at)
+          OR (COALESCE(sc.current_period_ends_at, sc.next_billing_at) IS NOT NULL
+              AND COALESCE(sc.current_period_ends_at, sc.next_billing_at) >= sc.expires_at + sc.cadence)
+        ))
+     OR (sc.last_billed_at IS NOT NULL AND sc.last_billed_at >= sc.expires_at)
+     OR EXISTS (
+          SELECT 1 FROM billing.payments pay
+          WHERE pay.merchant_id = @m
+            AND pay.subscription_id = sc.id
+            AND pay.deleted_at IS NULL
+            AND pay.amount > 0
+            AND pay.reversal_kind IS NULL
+            AND pay.occurred_at >= sc.expires_at
+        )
+     OR EXISTS (
+          SELECT 1 FROM billing.payments pay
+          WHERE pay.merchant_id = @m
+            AND pay.payment_method_id = sc.method
+            AND pay.deleted_at IS NULL
+            AND pay.amount > 0
+            AND pay.reversal_kind IS NULL
+            AND pay.occurred_at >= sc.expires_at
+        )
+     OR (
+          SELECT pa.attempted_at FROM billing.payment_attempts pa
+          WHERE pa.merchant_id = @m
+            AND pa.subscription_id IS NOT NULL
+            AND pa.subscription_id = sc.id
+            AND pa.outcome = 'approved'
+            AND pa.kind <> 'verify'
+            AND pa.attempted_at >= sc.expires_at
+          ORDER BY pa.attempted_at LIMIT 1
+        ) IS NOT NULL
+     OR (
+          SELECT pa.attempted_at FROM billing.payment_attempts pa
+          WHERE pa.merchant_id = @m
+            AND pa.payment_method_id = sc.method
+            AND pa.outcome = 'approved'
+            AND pa.kind <> 'verify'
+            AND pa.attempted_at >= sc.expires_at
+          ORDER BY pa.attempted_at LIMIT 1
+        ) IS NOT NULL
 ), m AS MATERIALIZED (
   SELECT DISTINCT w.customer_id` + sc.unit("w") + ` FROM w
 ), c AS MATERIALIZED (
@@ -272,7 +345,6 @@ func memberSegments(edges, asOf, lo, hi string, sc productScope, delinquent, sin
     UNION ALL SELECT w.customer_id` + sc.unit("w") + `, w.b FROM w
     UNION ALL SELECT w.customer_id` + sc.unit("w") + `, h.a FROM w JOIN hist h ON h.subscription_id = w.subscription_id AND h.a > w.a AND h.a < w.b
     UNION ALL SELECT w.customer_id` + sc.unit("w") + `, s.unverified_from FROM w JOIN s ON s.id = w.subscription_id WHERE s.unverified_from IS NOT NULL AND s.unverified_from > w.a AND s.unverified_from < w.b
-    UNION ALL SELECT w.customer_id` + sc.unit("w") + `, cv.a FROM w JOIN s ON s.id = w.subscription_id JOIN cards cv ON cv.method = s.method AND cv.a > w.a AND cv.a < w.b
     UNION ALL SELECT c.customer_id` + sc.unit("c") + `, c.delinquent_at FROM c WHERE c.delinquent_at IS NOT NULL
   ) p
   WHERE p.at <= ` + hi + `::timestamptz
@@ -281,10 +353,10 @@ func memberSegments(edges, asOf, lo, hi string, sc productScope, delinquent, sin
 ), st AS (
   SELECT seg.customer_id` + sc.unit("seg") + `, seg.p, seg.q,
          least(min(CASE
-      WHEN h.status = 'past_due' THEN 1
-      WHEN w.source_type = 'subscription' AND h.status <> 'ended' AND cv.expires_at <= w.renews
+      WHEN COALESCE(h.status, s.status) = 'past_due' THEN 1
+      WHEN w.source_type = 'subscription' AND COALESCE(h.status, CASE WHEN s.status = 'ended' AND COALESCE(s.canceled_at, s.ended_at) <= seg.p THEN 'ended' ELSE s.status END) <> 'ended' AND cv.expires_at <= w.renews AND co.subscription_id IS NULL
         AND NOT (s.unverified_from IS NOT NULL AND s.unverified_from <= seg.p AND s.collection_policy IN ('nmi_schedule', 'provider')) THEN 1
-      WHEN h.status = 'ended' THEN 2
+      WHEN COALESCE(h.status, CASE WHEN s.status = 'ended' AND COALESCE(s.canceled_at, s.ended_at) <= seg.p THEN 'ended' ELSE 'active' END) = 'ended' THEN 2
       WHEN s.unverified_from IS NOT NULL AND s.unverified_from <= seg.p THEN 3
       WHEN w.source_type = 'subscription' AND w.a <= s.started_at THEN
         CASE WHEN c.first_at < s.started_at THEN 5 ELSE 4 END
@@ -295,7 +367,8 @@ func memberSegments(edges, asOf, lo, hi string, sc productScope, delinquent, sin
   JOIN c ON c.customer_id = seg.customer_id` + sc.same("c", "seg") + `
   LEFT JOIN s ON s.id = w.subscription_id
   LEFT JOIN hist h ON h.subscription_id = w.subscription_id AND h.a <= seg.p AND h.b > seg.p
-  LEFT JOIN cards cv ON cv.method = s.method AND cv.a <= seg.p AND cv.b > seg.p
+  LEFT JOIN cards cv ON cv.method = s.method
+  LEFT JOIN card_ok co ON co.subscription_id = s.id
   GROUP BY seg.customer_id` + sc.unit("seg") + `, seg.p, seg.q, c.delinquent_at
 )`
 }

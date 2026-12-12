@@ -132,8 +132,8 @@ func TestPhase2aHotWindowSettlementAndOutageSafety(t *testing.T) {
 		started := now.Add(-180 * 24 * time.Hour)
 		insertSub := func(id, custID, priceID uuid.UUID, ref string, readAt *time.Time) {
 			_, err := tx.Exec(ctx,
-				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, status, started_at, provider_read_at, rail, collection_policy, card_subscription, rail_subscription_id, psp_id)
-				 VALUES ($1, $2, $3, $4, $5, 'active', $6, $7, 'nmi', 'nmi_schedule', true, $8, $9)`,
+				`INSERT INTO `+schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, status, started_at, provider_read_at, rail, collection_policy, card_subscription, rail_subscription_id, psp_id, provider_access_default_snapshot)
+				 VALUES ($1, $2, $3, $4, $5, 'active', $6, $7, 'nmi', 'nmi_schedule', true, $8, $9, true)`,
 				mid.UUID(), id, custID, prodID, priceID, started, readAt, ref, pspID)
 			require.NoError(t, err)
 		}

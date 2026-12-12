@@ -24,6 +24,7 @@ import { Switch } from "#orba/components/ui/switch"
 import type { Invoice } from "#orck/wire"
 import type { InvoiceFilters } from "#orba/lib/api/invoice-endpoints"
 import { useUrlCursor } from "#orba/lib/cursor-pages"
+import { scanFilteredPage } from "#orba/lib/filtered-pages"
 import {
   customerLabel,
   formatDate,
@@ -188,32 +189,17 @@ export function InvoicesPage() {
         cursor: paging.cursor,
       },
     ],
-    queryFn: async ({ signal }) => {
-      const matched: Invoice[] = []
-      let cursor: string | undefined = paging.cursor || undefined
-      let nextCursor: string | null = null
-      const batchLimit = Math.max(paging.size, 100)
-      for (let scan = 0; scan < 10; scan++) {
-        const page = await listInvoices(
-          apiFilters,
-          { limit: cursor ? paging.size : batchLimit, cursor },
-          signal
-        )
-        for (const item of page.data) {
-          if (matchesOriginFilter(item, originFilter)) matched.push(item)
+    queryFn: async ({ signal }) =>
+      scanFilteredPage(
+        (limit, cursor) => listInvoices(apiFilters, { limit, cursor }, signal),
+        (item) => matchesOriginFilter(item, originFilter),
+        {
+          pageSize: paging.size,
+          cursor: paging.cursor || undefined,
+          batchLimit: 200,
+          maxScans: 25,
         }
-        nextCursor = page.next_cursor ?? null
-        if (
-          matched.length >= paging.size ||
-          !nextCursor ||
-          page.data.length === 0
-        ) {
-          break
-        }
-        cursor = nextCursor
-      }
-      return { data: matched, next_cursor: nextCursor }
-    },
+      ),
     enabled: clientOriginScan,
     placeholderData: keepPreviousData,
     meta: { errorAction: "Load invoices" },

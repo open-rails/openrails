@@ -32,6 +32,7 @@ type ManualRebillPayload struct {
 	Instrument               payments.FrozenInstrument `json:"instrument"`
 	Rail                     string                    `json:"rail"`
 	RailSubscriptionID       string                    `json:"rail_subscription_id"`
+	InvoiceID                *uuid.UUID                `json:"invoice_id,omitempty"`
 	OrderReference           string                    `json:"order_reference"`
 	Attempt                  int                       `json:"attempt"`
 	FailureCount             int                       `json:"failure_count"`
@@ -80,7 +81,14 @@ func DecodeManualRebillPayload(in gen.BillingAction) (ManualRebillPayload, error
 	default:
 		return p, errors.New("rebill initiation is not established")
 	}
-	if p.OrderReference != ObligationOrderReference(p.Renewal.SubscriptionID, p.Renewal.PeriodStart) {
+	if p.InvoiceID != nil {
+		if *p.InvoiceID == uuid.Nil || (in.InvoiceID != nil && *in.InvoiceID != *p.InvoiceID) {
+			return p, errors.New("rebill invoice identity contradicts accepted terms")
+		}
+		if p.OrderReference != p.InvoiceID.String() {
+			return p, errors.New("rebill order reference does not stamp the exact invoice id")
+		}
+	} else if p.OrderReference != ObligationOrderReference(p.Renewal.SubscriptionID, p.Renewal.PeriodStart) {
 		return p, errors.New("rebill invoice does not name the accepted period")
 	}
 	if err := moneyutil.RequireFiatCurrency(p.Renewal.Currency); err != nil {

@@ -2074,7 +2074,13 @@ func (q *Queries) SetInvoiceLineProduced(ctx context.Context, arg SetInvoiceLine
 const setInvoicePaid = `-- name: SetInvoicePaid :execrows
 UPDATE billing.invoices
 SET status = 'paid', payment_status = 'succeeded', payment_id = $1::uuid,
-    completed_at = $2::timestamptz, last_payment_error = NULL,
+    completed_at = COALESCE(
+        (SELECT LEAST(p.occurred_at, $2::timestamptz)
+         FROM billing.payments p
+         WHERE p.merchant_id = billing.invoices.merchant_id AND p.id = $1::uuid),
+        $2::timestamptz
+    ),
+    last_payment_error = NULL,
     next_collection_attempt_at = NULL, dunning_wait = NULL, dunning_ends_at = NULL, updated_at = $2::timestamptz
 WHERE merchant_id = $3::uuid AND id = $4::uuid AND status NOT IN ('draft', 'paid', 'void')
 `

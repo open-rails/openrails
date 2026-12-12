@@ -291,7 +291,7 @@ func ProjectCustomer(logs []MRRLogRow, meta CustomerMeta) ProjectedCustomer {
 				if cur.rvRow == nil {
 					cur.rvRow = r
 				}
-			} else {
+			} else if cur.rvRow == nil {
 				cur.stRow = r
 			}
 		}

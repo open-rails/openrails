@@ -72,6 +72,10 @@ func TestShouldSplitHistoryWindow(t *testing.T) {
 	require.True(t, shouldSplitHistoryWindow(ctx, fmt.Errorf("parse: %w", &xml.SyntaxError{Msg: "unexpected EOF", Line: 42})))
 	require.True(t, shouldSplitHistoryWindow(ctx, fmt.Errorf("read: %w", nmiint.ErrResponseTooLarge)))
 	require.True(t, shouldSplitHistoryWindow(ctx, fmt.Errorf("query: %w", context.DeadlineExceeded)))
+	fetchTimeout := &nmiProviderFetchError{err: fmt.Errorf("nmi filtered report: %w", context.DeadlineExceeded)}
+	require.True(t, isProviderFetchError(fetchTimeout))
+	require.True(t, shouldSplitHistoryWindow(ctx, fetchTimeout))
+	require.False(t, isProviderFetchError(errors.New("local db error")))
 
 	// Never bisect on credentials refused, pacing backoff, transient 5xx, or caller cancel.
 	require.False(t, shouldSplitHistoryWindow(ctx, fmt.Errorf("auth: %w", nmiint.ErrCredentialsRejected)))

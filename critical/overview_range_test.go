@@ -276,7 +276,7 @@ func rangeTiles(t *testing.T) {
 	now, _ = reactivation(week)
 	require.Zero(t, whole(t, now["subscriber_movements"]))
 	now, _ = over("kpi-voluntary-churn", month)
-	require.Positive(t, fraction(t, now["subscriber_churn_rate"]), "Carol's cancel ended her MRR in the 30 days")
+	require.Zero(t, fraction(t, now["subscriber_churn_rate"]), "Carol reactivated within the 30 days, so customer-centric voluntary churn is zero")
 	now, _ = over("kpi-voluntary-churn", week)
 	require.Zero(t, fraction(t, now["subscriber_churn_rate"]), "nobody left in 7 days")
 	now, before = over("kpi-mrr", month)

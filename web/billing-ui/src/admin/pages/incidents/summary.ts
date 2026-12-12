@@ -409,35 +409,13 @@ function extractBlastRadius(
 }
 
 function extractLatestChargePaymentId(
-  sources: Record<string, unknown>[],
   blastRadius?: BlastRadiusFacts
 ): string | undefined {
-  if (blastRadius && blastRadius.refundableCharges.length > 0) {
-    const targeted = blastRadius.refundableCharges.find((c) => c.refundable)
-    return (targeted ?? blastRadius.refundableCharges[0]).paymentId
+  if (!blastRadius || blastRadius.refundableCharges.length === 0) {
+    return undefined
   }
-  for (const src of sources) {
-    if (!Array.isArray(src.charges) || src.charges.length === 0) continue
-    let bestId: string | undefined
-    let bestMs = -Infinity
-    for (const entry of src.charges) {
-      const charge = asRecord(entry)
-      if (!charge) continue
-      const payId = nonEmptyString(charge.payment_id)
-      if (!payId) continue
-      const ts =
-        nonEmptyString(charge.purchased_at) ??
-        nonEmptyString(charge.occurred_at) ??
-        nonEmptyString(charge.charged_at)
-      const ms = ts ? Date.parse(ts) : NaN
-      if (!bestId || (!Number.isNaN(ms) && ms >= bestMs)) {
-        bestId = payId
-        bestMs = Number.isNaN(ms) ? bestMs : ms
-      }
-    }
-    if (bestId) return bestId
-  }
-  return undefined
+  const targeted = blastRadius.refundableCharges.find((c) => c.refundable)
+  return (targeted ?? blastRadius.refundableCharges[0]).paymentId
 }
 
 function extractRefundableTotals(
@@ -570,7 +548,7 @@ export function extractFactsFromBody(
       kept?.subscriptionId ?? pickString(sources, "kept_subscription_id"),
     paymentId:
       pickString(sources, "payment_id", "latest_payment_id") ??
-      extractLatestChargePaymentId(sources, blastRadius),
+      extractLatestChargePaymentId(blastRadius),
     invoiceId: pickString(sources, "invoice_id"),
     amount: rawAmount,
     currency:

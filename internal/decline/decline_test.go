@@ -72,6 +72,73 @@ func TestIssuerCodeComesBeforeTheZIPMismatch(t *testing.T) {
 	}
 }
 
+// A CVV mismatch refines a generic or unmapped decline, but must not overwrite
+// a specific gateway or issuer decline code such as 440, 222, or 202.
+func TestCVVMismatchRefinesOnlyUnspecificReasons(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		ev     Evidence
+		reason billing.DeclineReason
+		cause  billing.DeclineCause
+		action Action
+	}{
+		{
+			name:   "NMI 440 invalid amount with CVV N",
+			ev:     Evidence{Rail: "nmi", Code: "440", CVV: "N"},
+			reason: billing.DeclineInvalidRequest,
+			cause:  billing.DeclineCauseMerchant,
+			action: Retry,
+		},
+		{
+			name:   "NMI 222 account closed with CVV N",
+			ev:     Evidence{Rail: "nmi", Code: "222", CVV: "N"},
+			reason: billing.DeclineInvalidAccount,
+			cause:  billing.DeclineCauseCustomer,
+			action: FixPaymentMethod,
+		},
+		{
+			name:   "NMI 202 insufficient funds with CVV N",
+			ev:     Evidence{Rail: "nmi", Code: "202", CVV: "N"},
+			reason: billing.DeclineInsufficientFunds,
+			cause:  billing.DeclineCauseCustomer,
+			action: Retry,
+		},
+		{
+			name:   "NMI 200 refined by specific issuer 51 with CVV N",
+			ev:     Evidence{Rail: "nmi", Code: "200", IssuerCode: "51", CVV: "N"},
+			reason: billing.DeclineInsufficientFunds,
+			cause:  billing.DeclineCauseCustomer,
+			action: Retry,
+		},
+		{
+			name:   "NMI 200 generic decline refined by CVV N",
+			ev:     Evidence{Rail: "nmi", Code: "200", CVV: "N"},
+			reason: billing.DeclineIncorrectCVC,
+			cause:  billing.DeclineCauseCustomer,
+			action: FixPaymentMethod,
+		},
+		{
+			name:   "NMI 201 do not honor refined by CVV N",
+			ev:     Evidence{Rail: "nmi", Code: "201", CVV: "N"},
+			reason: billing.DeclineIncorrectCVC,
+			cause:  billing.DeclineCauseCustomer,
+			action: FixPaymentMethod,
+		},
+		{
+			name:   "NMI unmapped code refined by CVV N",
+			ev:     Evidence{Rail: "nmi", Code: "299", CVV: "N"},
+			reason: billing.DeclineIncorrectCVC,
+			cause:  billing.DeclineCauseCustomer,
+			action: FixPaymentMethod,
+		},
+	} {
+		r := ClassifyEvidence(tc.ev)
+		if r.Reason != tc.reason || r.Cause != tc.cause || r.Action != tc.action {
+			t.Errorf("%s: got %s/%s/%s, want %s/%s/%s", tc.name, r.Reason, r.Cause, r.Action, tc.reason, tc.cause, tc.action)
+		}
+	}
+}
+
 func TestCauseDecidesOutcome(t *testing.T) {
 	for _, tc := range []struct {
 		rail, code string

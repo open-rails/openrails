@@ -377,7 +377,13 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
 -- ends and the counts stay as evidence.
 UPDATE billing.invoices
 SET status = 'paid', payment_status = 'succeeded', payment_id = sqlc.narg(payment_id)::uuid,
-    completed_at = sqlc.arg(now)::timestamptz, last_payment_error = NULL,
+    completed_at = COALESCE(
+        (SELECT LEAST(p.occurred_at, sqlc.arg(now)::timestamptz)
+         FROM billing.payments p
+         WHERE p.merchant_id = billing.invoices.merchant_id AND p.id = sqlc.narg(payment_id)::uuid),
+        sqlc.arg(now)::timestamptz
+    ),
+    last_payment_error = NULL,
     next_collection_attempt_at = NULL, dunning_wait = NULL, dunning_ends_at = NULL, updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND status NOT IN ('draft', 'paid', 'void');
 

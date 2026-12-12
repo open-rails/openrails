@@ -39,6 +39,7 @@ export const MEASURE_NAMES: Record<string, string> = {
   cancellations: "Cancellations",
   subscriber_churn_rate: "Customer churn rate",
   nrr: "Net revenue retention (NRR)",
+  committed_nrr: "Committed net revenue retention (NRR)",
   grr: "Gross revenue retention (GRR)",
   cohort_retention: "Retention by cohort",
   cohort_ltv: "Cohort LTV (cumulative cash per customer)",

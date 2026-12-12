@@ -82,31 +82,6 @@ func (q *Queries) ExpireUsageRatingFailures(ctx context.Context, arg ExpireUsage
 	return items, nil
 }
 
-const getUsageRatingWatermark = `-- name: GetUsageRatingWatermark :one
-SELECT merchant_id, event_type, rated_through_at, rechecked_through_at, updated_at
-FROM billing.usage_rating_watermarks
-WHERE merchant_id = $1::uuid
-  AND event_type = $2::text
-`
-
-type GetUsageRatingWatermarkParams struct {
-	MerchantID uuid.UUID
-	EventType  string
-}
-
-func (q *Queries) GetUsageRatingWatermark(ctx context.Context, arg GetUsageRatingWatermarkParams) (BillingUsageRatingWatermark, error) {
-	row := q.db.QueryRow(ctx, getUsageRatingWatermark, arg.MerchantID, arg.EventType)
-	var i BillingUsageRatingWatermark
-	err := row.Scan(
-		&i.MerchantID,
-		&i.EventType,
-		&i.RatedThroughAt,
-		&i.RecheckedThroughAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
 const listAllowanceEventTypeCurrencies = `-- name: ListAllowanceEventTypeCurrencies :many
 SELECT DISTINCT COALESCE(NULLIF(cm.event_type, ''), cm.key)::text AS event_type, a.currency
 FROM billing.catalog_meters cm

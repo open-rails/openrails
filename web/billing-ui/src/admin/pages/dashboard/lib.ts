@@ -160,8 +160,14 @@ export const DIM_VALUES: Record<string, DimValue[]> = {
     {
       value: "new",
       label: "New",
-      tip: "First month of a subscription, their first or after earlier access.",
+      tip: "First month of their first subscription.",
       color: "var(--chart-1)",
+    },
+    {
+      value: "returning",
+      label: "Returning",
+      tip: "Returned to a subscription after an earlier period ended.",
+      color: "var(--chart-2)",
     },
     {
       value: "stable",
@@ -730,7 +736,7 @@ export function undatedPSPs(result: MetricsResult, pspId?: string): string[] {
     .map((f) => f.key)
 }
 
-export type PartialBoundKind = "lower_bound" | "partial"
+export type PartialBoundKind = "lower_bound" | "partial" | "partial_syncing"
 
 // NON_PSP_MEASURES read from provider-independent tables across all PSPs
 // (product_access, subscriptions, usage/incidents, checkouts) and therefore do
@@ -756,6 +762,43 @@ const NON_PSP_MEASURES = new Set([
   "unconfirmed_mrr",
   "checkouts",
   "checkout_conversion_rate",
+])
+
+// BOOK_BACKED_MEASURES include priced subscriptions from all PSPs (including
+// undated PSPs whose remaining unpriced subscriptions are still syncing). They
+// show "Partial · <psp> syncing" rather than claiming "Excludes <psp>".
+const BOOK_BACKED_MEASURES = new Set([
+  "mrr",
+  "cmrr",
+  "subscribers",
+  "net_new_mrr",
+  "mrr_movements",
+  "subscriber_movements",
+  "subscribers_gained",
+  "subscribers_lost",
+  "subscriber_net_change",
+  "mrr_at_risk",
+  "subscribers_at_risk",
+  "net_new_mrr_at_risk",
+  "arpa",
+  "entry_arpa",
+  "ltv",
+  "entries",
+  "net_expansion_mrr",
+  "plan_moves",
+  "plan_move_rate",
+  "subscriber_churn_rate",
+  "nrr",
+  "committed_nrr",
+  "grr",
+  "cohort_retention",
+  "cohort_members",
+  "renewals_due",
+  "expected_renewal_revenue",
+  "expected_renewals",
+  "expected_cancel_rate",
+  "expected_involuntary_rate",
+  "expected_rebill_rate",
 ])
 
 // Signed net-change or average measures can move higher or lower when an
@@ -794,15 +837,18 @@ export function partialExcludedPSPs(
 }
 
 // partialBoundKind classifies how a partial-PSP figure should be qualified:
-// "lower_bound" for monotonic counts & totals (prefixed with "≥"), "partial"
-// for rates, ratios, averages, and signed net movements, or null for measures
-// unaffected by PSP history.
+// "partial_syncing" for book-backed MRR/Churn/NRR/Forecast measures that
+// already include priced subscriptions from syncing PSPs, "lower_bound" for
+// monotonic payment/attempt/revenue totals (prefixed with "≥"), "partial" for
+// payment/attempt/revenue rates and averages, or null for measures unaffected
+// by PSP history.
 export function partialBoundKind(
   measure: string,
   unit?: string,
   filters?: Record<string, string[]> | null
 ): PartialBoundKind | null {
   if (!measure || NON_PSP_MEASURES.has(measure)) return null
+  if (BOOK_BACKED_MEASURES.has(measure)) return "partial_syncing"
   if (unit === "ratio" || NON_MONOTONIC_MEASURES.has(measure)) return "partial"
   if (measure === "subscriber_movements") {
     const mv = filters?.movement ?? []
@@ -818,6 +864,7 @@ export function partialBoundLabel(
   kind: PartialBoundKind
 ): string {
   const who = excluded.join(", ")
+  if (kind === "partial_syncing") return `Partial · ${who} syncing`
   return kind === "lower_bound" ? `Excludes ${who}` : `Partial · excludes ${who}`
 }
 
@@ -828,6 +875,9 @@ export function partialBoundNote(
 ): string {
   const who = excluded.join(", ")
   const verb = excluded.length === 1 ? "finishes" : "finish"
+  if (kind === "partial_syncing") {
+    return `Includes priced subscriptions from ${who}; figure is partial while remaining ${who} subscriptions finish syncing.`
+  }
   if (kind === "lower_bound") {
     return `Lower bound from synced PSPs; true total is higher once ${who} ${verb} syncing.`
   }

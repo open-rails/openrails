@@ -173,6 +173,10 @@ func dunningOf(policy collection.Policy, sub *models.Subscription, c collection.
 		// is left, and the case ends then.
 		none, deadline := 0, c.EndsAt.UTC()
 		out.RetriesLeft, out.FinalRetryAt = &none, &deadline
+	case c.Wait == collection.WaitProvider:
+		// NMI's own schedule charges next: no OpenRails retries remain.
+		none := 0
+		out.RetriesLeft, out.FinalRetryAt = &none, nil
 	case out.WaitingForNewCard && c.EndsAt != nil:
 		// No card, no charge: the case ends at the deadline.
 		deadline := c.EndsAt.UTC()

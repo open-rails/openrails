@@ -227,16 +227,6 @@ func driftCandidateFromLiveRow(r gen.ListDriftPeerLiveSubscriptionsRow) driftSch
 	}
 }
 
-func driftSameProductGroup(a, b driftScheduleCandidate) bool {
-	if a.ProductID == b.ProductID {
-		return true
-	}
-	if a.TierGroup != nil && b.TierGroup != nil && *a.TierGroup != "" && *a.TierGroup == *b.TierGroup {
-		return true
-	}
-	return slices.ContainsFunc(a.Entitlements, func(e string) bool { return slices.Contains(b.Entitlements, e) })
-}
-
 // driftWinnerLess orders candidates best-to-keep first:
 //  1. Actively settling charges (HasRecentCharge == true) win over dead or
 //     declining schedules (HasRecentCharge == false) so operators keep the
@@ -245,9 +235,12 @@ func driftSameProductGroup(a, b driftScheduleCandidate) bool {
 //  2. Lowest recurring unit rate when currency is comparable and amounts > 0
 //     (exact cross-multiplication over cadence hours when both cadences are
 //     known, else raw recurring amount).
-//  3. Oldest started_at (fallback created_at) breaks ties so grandfathered /
+//  3. When neither leg has a recent charge, prefer an already-live local
+//     subscription (active/past_due) over an ended subscription before falling
+//     back to started_at.
+//  4. Oldest started_at (fallback created_at) breaks ties so grandfathered /
 //     older schedules win even on equal prices.
-//  4. Lowest UUID for deterministic ordering.
+//  5. Lowest UUID for deterministic ordering.
 func driftWinnerLess(a, b driftScheduleCandidate) bool {
 	if a.HasRecentCharge != b.HasRecentCharge {
 		return a.HasRecentCharge
@@ -270,10 +263,24 @@ func driftWinnerLess(a, b driftScheduleCandidate) bool {
 			return cmp < 0
 		}
 	}
+	if !a.HasRecentCharge && !b.HasRecentCharge {
+		aLive := driftIsLiveCandidate(a)
+		bLive := driftIsLiveCandidate(b)
+		if aLive != bLive {
+			return aLive
+		}
+	}
 	if !a.StartedAt.Equal(b.StartedAt) {
 		return a.StartedAt.Before(b.StartedAt)
 	}
 	return a.ID.String() < b.ID.String()
+}
+
+func driftIsLiveCandidate(c driftScheduleCandidate) bool {
+	if c.IsCanceled {
+		return false
+	}
+	return c.Status == "" || c.Status == string(models.StatusActive) || c.Status == string(models.StatusPastDue)
 }
 
 // driftComponents partitions one customer's candidates into connected
@@ -293,7 +300,7 @@ func driftComponents(items []driftScheduleCandidate) [][]driftScheduleCandidate 
 			queue = queue[1:]
 			comp = append(comp, items[cur])
 			for j := range items {
-				if !visited[j] && driftSameProductGroup(items[cur], items[j]) {
+				if !visited[j] && sameProductGroup(items[cur].ProductID, items[j].ProductID, items[cur].TierGroup, items[j].TierGroup, items[cur].Entitlements, items[j].Entitlements) {
 					visited[j] = true
 					queue = append(queue, j)
 				}
@@ -731,7 +738,6 @@ func driftDuplicateFinding(
 			Currency:       dup.Currency,
 		}.EvidenceMap(),
 		"blast_radius":      blast.EvidenceMap(),
-		"charges":           blast.LegacyChargeList(),
 		"charge_count":      blast.ChargeCount,
 		"totals":            amounts(blast.Totals),
 		"refund_scope":      "latest",
@@ -810,38 +816,32 @@ func driftDuplicateAction(
 }
 
 func driftLeg(c driftScheduleCandidate) map[string]any {
-	leg := map[string]any{
-		"subscription_id":      billing.SubscriptionID(c.ID).String(),
-		"psp_id":               billing.PSPID(c.PspID).String(),
-		"rail":                 c.Rail,
-		"customer_id":          c.CustomerID.String(),
-		"product_key":          c.ProductKey,
-		"status":               c.Status,
-		"started_at":           c.StartedAt.UTC().Format(time.RFC3339),
-		"last_charge_at":       nil,
-		"rail_subscription_id": c.RailSubscriptionID,
-		"amount":               nil,
-		"currency":             nil,
-	}
-	if c.CancelType != "" {
-		leg["cancel_type"] = c.CancelType
-	}
-	if c.EndedAt != nil {
-		leg["ended_at"] = c.EndedAt.UTC().Format(time.RFC3339)
-	}
-	if c.LatestChargedAt.Year() > 1 {
-		leg["last_charge_at"] = c.LatestChargedAt.UTC().Format(time.RFC3339)
-	}
+	var amt *int64
 	if c.Amount > 0 {
-		leg["amount"] = strconv.FormatInt(c.Amount, 10)
+		v := c.Amount
+		amt = &v
 	}
+	var cur *string
 	if c.Currency != "" {
-		leg["currency"] = c.Currency
+		v := c.Currency
+		cur = &v
 	}
-	if psEv := c.Provider.EvidenceMap(); psEv != nil {
-		leg["provider_schedule"] = psEv
-	}
-	return leg
+	return buildDuplicateLeg(duplicateLegInput{
+		ID:                 c.ID,
+		PspID:              c.PspID,
+		Rail:               c.Rail,
+		RailSubscriptionID: c.RailSubscriptionID,
+		CustomerID:         c.CustomerID,
+		ProductKey:         c.ProductKey,
+		Status:             c.Status,
+		CancelType:         c.CancelType,
+		StartedAt:          c.StartedAt,
+		EndedAt:            c.EndedAt,
+		LastChargeAt:       c.LatestChargedAt,
+		Amount:             amt,
+		Currency:           cur,
+		Provider:           c.Provider,
+	})
 }
 
 func nonEmptyOr(s, fallback string) string {

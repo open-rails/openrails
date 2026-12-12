@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
+	"github.com/open-rails/openrails/internal/shared/calendarutil"
 )
 
 // The MRR families read what the MRR log derives (mrrhistory.Derived):
@@ -170,26 +171,27 @@ func compileMRR(plan *Plan, merchantID uuid.UUID, leaves []*Measure) ([]stmt, er
 	return out, nil
 }
 
-// compileMRRBase is each period's opening base: the movements of the
-// customers whose run of MRR began before the period, a movement being the
-// base's unless its customer gained MRR from none earlier in the period. A
-// period is a bucket, or the range without time; the read starts at the
-// first bucket's start so a gain there is seen. By PSP the base is each
-// PSP's customers, from the lines: a movement is the base's unless its
-// customer gained MRR from none on that PSP earlier in the period, and a loss
-// is churn only when the customer's MRR on that PSP drops to zero and its
-// movement did not replace it on another PSP.
+// compileMRRBase is each period's opening base: the customers whose MRR was
+// positive at period start, evaluated customer-centrically at period end so
+// within-period churn+reactivation counts as retained at ending MRR and GRR
+// compares LEAST(MRR_end, effective_start) without double-penalizing
+// expand+contract swings. A period is a bucket, or the range without time; the
+// read starts at the first bucket's start so the opening balance is exact. By
+// PSP the base is each PSP's customers from the lines, and a loss is churn only
+// when the customer's MRR on that PSP drops to zero and was not replaced on
+// another PSP.
 func compileMRRBase(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, error) {
 	b := &binder{}
 	m := b.arg(merchantID)
-	a, unit, gain := "m", "m.customer_id", "m.logo_delta = 1"
+	a, unit := "m", "m.customer_id"
 	cols, source := "m.currency, m.kind, m.delta, m.logo_delta, m.voluntary, m.cause, ", "mrr_mv m"
+	var mvExtraCols []string
 	if byPSP(plan) {
 		sc := productScope{}
 		if byProducts(plan) {
 			sc = bindProducts(plan, b)
 		}
-		a, unit, gain = "l", "(l.customer_id, l.psp_id)", "l.subscriber_delta = 1"
+		a, unit = "l", "(l.customer_id, l.psp_id)"
 		cols = `l.currency, CASE WHEN l.cause = 'prune' THEN 'correction'
            WHEN l.subscriber_delta = -1
             AND NOT (l.movement_id IS NOT NULL AND bool_or(l.subscriber_delta = 1) OVER (PARTITION BY l.movement_id)) THEN 'churn'
@@ -197,10 +199,12 @@ func compileMRRBase(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, 
            WHEN l.mrr_before > 0 AND l.delta < 0 THEN 'contraction' END AS kind,
          l.delta, l.subscriber_delta AS logo_delta, l.cause IN ('canceled', 'merchant_canceled') AS voluntary, l.cause,
          'psp_' || l.psp_id::text AS psp, `
+		mvExtraCols = append(mvExtraCols, "mv1.psp")
 		source = "(" + pspUnitLines(sc, m, b.arg(plan.To), b.arg(plan.AsOf)) + ") l"
 		if sc.by != "" {
 			unit = "(l.customer_id, l.psp_id, l.product)"
 			cols += "l.product, "
+			mvExtraCols = append(mvExtraCols, "mv1.product")
 		}
 	} else if byProducts(plan) {
 		sc := bindProducts(plan, b)
@@ -208,14 +212,18 @@ func compileMRRBase(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, 
 		if sc.by != "" {
 			unit = "(m.customer_id, m.product)"
 			cols += "m.product, "
+			mvExtraCols = append(mvExtraCols, "mv1.product")
 		}
 	}
 	spec := families[FamMRRBase]
 	spec.TimeExpr = a + ".occurred_at"
-	period, partition, start := "", unit+", "+a+".currency", plan.From
+	period, start := "", plan.From
+	mvPart := "mv0.unit, mv0.currency"
 	if plan.HasTime {
 		period = bucketExpr(spec, b.arg(plan.Grain), b.arg(plan.zone().String()))
-		partition, start = partition+", "+period, plan.Buckets[0]
+		start = plan.Buckets[0]
+		mvPart += ", mv0.b"
+		mvExtraCols = append(mvExtraCols, "mv1.b")
 	}
 	where := []string{a + ".merchant_id = " + m, a + ".occurred_at >= " + b.arg(start), a + ".occurred_at < " + b.arg(plan.To), a + ".occurred_at <= " + b.arg(plan.AsOf)}
 	if f := plan.Filters["currency"]; f != nil {
@@ -241,7 +249,7 @@ func compileMRRBase(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, 
 	}
 	typed := ""
 	if join != "" {
-		typed = "AND " + churnTypeExpr + " = ct.churn_type"
+		typed = "AND mv.churn_type = ct.churn_type"
 	}
 	for _, l := range leaves {
 		sel = append(sel, strings.ReplaceAll(l.Expr, "@churn_type", typed)+" AS m_"+l.Name)
@@ -250,30 +258,40 @@ func compileMRRBase(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, 
 	if plan.HasTime {
 		bucket = period + " AS b, "
 	}
-	// A unit's loss in a period is capped at its MRR at the period's start:
-	// MRR it gained in the period was never the base's (lost_capped,
-	// dropped_capped).
-	upTo := "OVER (PARTITION BY y.unit, y.currency ORDER BY y.at, y.id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)"
-	if plan.HasTime {
-		upTo = "OVER (PARTITION BY y.unit, y.currency, y.b ORDER BY y.at, y.id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)"
+	extraSel := ""
+	if len(mvExtraCols) > 0 {
+		extraSel = ", " + strings.Join(mvExtraCols, ", ")
 	}
 	sql := `WITH mv0 AS (
-  SELECT ` + cols + bucket + a + `.occurred_at >= ` + from + ` AS inr, ` + unit + ` AS unit, ` + a + `.occurred_at AS at, ` + a + `.id AS id, ` + a + `.mrr_before AS before,
-         bool_or(` + gain + `) OVER (PARTITION BY ` + partition + `
-           ORDER BY ` + a + `.occurred_at, ` + a + `.id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS fresh
+  SELECT ` + cols + bucket + a + `.occurred_at >= ` + from + ` AS inr, ` + unit + ` AS unit, ` + a + `.occurred_at AS at, ` + a + `.id AS id, ` + a + `.mrr_before AS before
   FROM ` + source + `
   WHERE ` + strings.Join(where, " AND ") + `
+), mv1 AS (
+  SELECT mv0.*,
+         first_value(mv0.before) OVER (PARTITION BY ` + mvPart + ` ORDER BY mv0.at, mv0.id) AS held,
+         row_number() OVER (PARTITION BY ` + mvPart + ` ORDER BY mv0.at DESC, mv0.id DESC) AS rev_rn,
+         sum(CASE WHEN mv0.kind = 'correction' AND mv0.inr THEN -mv0.delta ELSE 0 END) OVER (PARTITION BY ` + mvPart + `) AS corr_mrr,
+         bool_or(mv0.inr) OVER (PARTITION BY ` + mvPart + `) AS has_inr
+  FROM mv0
 ), mv AS (
-  SELECT x.*, least(x.lost_to, x.held) - least(x.lost_to - x.lost, x.held) AS lost_capped,
-         least(x.dropped_to, x.held) - least(x.dropped_to - x.dropped, x.held) AS dropped_capped
-  FROM (SELECT y.*, sum(y.lost) ` + upTo + ` AS lost_to, sum(y.dropped) ` + upTo + ` AS dropped_to, first_value(y.before) ` + upTo + ` AS held
-        FROM (SELECT mv0.*, CASE WHEN mv0.kind IN ('contraction', 'churn') THEN -mv0.delta ELSE 0 END AS lost,
-                     CASE WHEN mv0.kind IN ('expansion', 'contraction', 'churn') THEN -mv0.delta ELSE 0 END AS dropped
-              FROM mv0) y) x
+  SELECT mv1.currency` + extraSel + `,
+         CASE WHEN mv1.before + mv1.delta = 0 AND mv1.kind = 'correction' THEN 1::bigint ELSE 0::bigint END AS pruned,
+         CASE WHEN mv1.before + mv1.delta = 0 AND mv1.kind = 'correction' THEN mv1.held
+              ELSE least(greatest(mv1.corr_mrr, 0), mv1.held) END AS corrected,
+         CASE WHEN mv1.before + mv1.delta = 0 AND mv1.kind = 'correction' THEN 0::bigint
+              ELSE (mv1.held - least(greatest(mv1.corr_mrr, 0), mv1.held)) - (mv1.before + mv1.delta) END AS dropped_capped,
+         CASE WHEN mv1.before + mv1.delta = 0 AND mv1.kind = 'correction' THEN 0::bigint
+              ELSE greatest((mv1.held - least(greatest(mv1.corr_mrr, 0), mv1.held)) - (mv1.before + mv1.delta), 0) END AS lost_capped,
+         CASE WHEN mv1.before + mv1.delta = 0 AND mv1.kind = 'churn' AND mv1.inr THEN 1::bigint ELSE 0::bigint END AS churned,
+         CASE WHEN mv1.voluntary THEN 'voluntary' WHEN mv1.cause = 'chargeback' THEN 'chargeback' WHEN mv1.cause = 'expired' THEN 'involuntary' ELSE 'unknown' END AS churn_type
+  FROM mv1
+  WHERE mv1.rev_rn = 1 AND mv1.held > 0 AND mv1.has_inr
 )
 SELECT ` + strings.Join(sel, ",\n       ") + `
-FROM mv` + join + `
-WHERE ` + strings.Join(append([]string{"mv.inr", "NOT mv.fresh"}, ctWhere...), " AND ")
+FROM mv` + join
+	if len(ctWhere) > 0 {
+		sql += "\nWHERE " + strings.Join(ctWhere, " AND ")
+	}
 	if len(group) > 0 {
 		sql += "\nGROUP BY " + strings.Join(group, ", ")
 	}
@@ -341,12 +359,13 @@ func compileTrailing(plan *Plan, merchantID uuid.UUID, leaves []*Measure, prior 
 	// once, bounded by their instants.
 	decided, joined := "NULL::timestamptz", ""
 	if prior {
-		decided, joined = "dd.decided_at", "\n  LEFT JOIN dd ON dd.movement_id = mv.id"
+		decided, joined = "dd.decided_at", "\n  LEFT JOIN dd ON dd.movement_id = ev0.id"
 	}
-	sql := `WITH ` + lm + `mv AS (
-  SELECT m.id, m.currency` + sc.unit("m") + `, m.kind, m.logo_delta, m.voluntary, m.cause, m.occurred_at,
-         max(m.occurred_at) FILTER (WHERE m.logo_delta = 1) OVER (PARTITION BY m.customer_id` + sc.unit("m") + `, m.currency ORDER BY m.occurred_at, m.id
-           ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS began
+	sql := `WITH ` + lm + `w AS MATERIALIZED (
+  SELECT w.bucket, w.starts_at, w.ends_at
+  FROM unnest(` + b.arg(labels) + `::timestamptz[], ` + b.arg(starts) + `::timestamptz[], ` + b.arg(ends) + `::timestamptz[]) AS w(bucket, starts_at, ends_at)
+), mv AS (
+  SELECT m.id, m.customer_id, m.currency` + sc.unit("m") + `, m.kind, m.logo_delta, m.voluntary, m.cause, m.occurred_at
   FROM ` + src + ` m
   WHERE m.merchant_id = ` + m + ` AND m.logo_delta <> 0 AND m.occurred_at >= ` + from + ` AND m.occurred_at < ` + upto + currency + `
 ),`
@@ -366,10 +385,17 @@ func compileTrailing(plan *Plan, merchantID uuid.UUID, leaves []*Measure, prior 
   GROUP BY 1
 ),`
 	}
-	sql += ` ev AS (
-  SELECT mv.currency` + sc.unit("mv") + `, mv.kind, mv.logo_delta, mv.voluntary, mv.cause, mv.occurred_at, mv.began,
-         CASE WHEN mv.kind = 'churn' THEN ` + decided + ` END AS decided_at
-  FROM mv` + joined + ` WHERE mv.kind IN ('churn', 'correction')
+	sql += ` ev0 AS (
+  SELECT w.bucket, mv.id, mv.customer_id, mv.currency` + sc.unit("mv") + `, mv.kind, mv.logo_delta, mv.voluntary, mv.cause,
+         first_value(mv.logo_delta) OVER (PARTITION BY w.bucket, mv.customer_id` + sc.unit("mv") + `, mv.currency ORDER BY mv.occurred_at, mv.id) AS first_logo_delta,
+         row_number() OVER (PARTITION BY w.bucket, mv.customer_id` + sc.unit("mv") + `, mv.currency ORDER BY mv.occurred_at DESC, mv.id DESC) AS rev_rn
+  FROM w
+  JOIN mv ON mv.occurred_at >= w.starts_at AND mv.occurred_at < w.ends_at
+), ev AS (
+  SELECT ev0.bucket, ev0.currency` + sc.unit("ev0") + `, ev0.kind, ev0.logo_delta, ev0.voluntary, ev0.cause,
+         CASE WHEN ev0.kind = 'churn' THEN ` + decided + ` END AS decided_at
+  FROM ev0` + joined + `
+  WHERE ev0.rev_rn = 1 AND ev0.first_logo_delta = -1 AND ev0.logo_delta = -1 AND ev0.kind IN ('churn', 'correction')
 ), g AS (
   SELECT m.currency` + sc.unit("m") + `, width_bucket(m.occurred_at, ` + u + `::timestamptz[]) AS k, sum(m.logo_delta) AS d
   FROM ` + src + ` m
@@ -383,10 +409,9 @@ func compileTrailing(plan *Plan, merchantID uuid.UUID, leaves []*Measure, prior 
   GROUP BY ` + sGroup + `
 )
 SELECT ` + strings.Join(sel, ",\n       ") + `
-FROM unnest(` + b.arg(labels) + `::timestamptz[], ` + b.arg(starts) + `::timestamptz[], ` + b.arg(ends) + `::timestamptz[]) AS w(bucket, starts_at, ends_at)
+FROM w
 JOIN s ON s.u = w.starts_at
-LEFT JOIN ev ON ev.currency = s.currency` + sc.same("ev", "s") + ` AND ev.occurred_at >= w.starts_at AND ev.occurred_at < w.ends_at
-  AND (ev.began IS NULL OR ev.began < w.starts_at)
+LEFT JOIN ev ON ev.bucket = w.bucket AND ev.currency = s.currency` + sc.same("ev", "s") + `
 GROUP BY ` + strings.Join(group, ", ")
 	return stmt{family: FamMRRTrailing, sql: sql, args: b.args, leaves: leaves, hasTime: true, snapshot: true}, nil
 }
@@ -539,6 +564,224 @@ SELECT ` + sel + `,
         + COALESCE((SELECT sum(x.amount) FROM d x WHERE x.k = e.k` + own + `), 0))::bigint AS m_committed_loss
 FROM ` + from
 	return stmt{family: FamCommitted, sql: sql, args: b.args, leaves: leaves, hasTime: true, snapshot: true}, nil
+}
+
+// rolling30dStart returns the instant 30 calendar days before end in zone when
+// end is a local midnight, or 30*24h before end otherwise, so a rolling 30d
+// daily series ending on plan.To aligns exactly with a Last:"30d" headline.
+func rolling30dStart(end time.Time, zone *time.Location) time.Time {
+	if end.Equal(calendarutil.DateStart(end, zone)) {
+		y, m, d := end.In(zone).Date()
+		return calendarutil.DayStart(y, m, d-30, zone).UTC()
+	}
+	return end.Add(-30 * 24 * time.Hour).UTC()
+}
+
+// compileCommittedNRR computes customer-level cohort-to-end Committed MRR
+// retention (SUM(COALESCE(cmrr_end, 0)) / SUM(cmrr_start) over all customers
+// with cmrr_start > 0 at window start, including within-window reactivations).
+// Headline queries (no time grouping) evaluate [plan.From, plan.To); daily,
+// hourly, and weekly time series evaluate a rolling 30-day window ending at
+// each bucket's end (matching the 30-day headline on plan.To); monthly,
+// quarterly, and yearly series evaluate each period [bucket_start, bucket_end).
+// Uses a single width_bucket pass over persisted Layer-2 tables, collapsing
+// customers untouched across all window edges into one per-currency scalar.
+func compileCommittedNRR(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt, error) {
+	if len(leaves) == 0 {
+		return stmt{}, fmt.Errorf("metrics: committed_nrr has no leaves (registry bug)")
+	}
+	for _, l := range leaves {
+		if l.Name != "committed_nrr_base" && l.Name != "committed_nrr_retained" {
+			return stmt{}, fmt.Errorf("metrics: committed_nrr has no leaf %s (registry bug)", l.Name)
+		}
+	}
+	var labels, starts, ends []time.Time
+	if !plan.HasTime {
+		labels = []time.Time{plan.To}
+		starts = []time.Time{plan.From}
+		ends = []time.Time{plan.To}
+	} else {
+		labels = plan.Buckets
+		ends = bucketEnds(plan)
+		starts = make([]time.Time, len(labels))
+		rolling := plan.Grain == "day" || plan.Grain == "hour" || plan.Grain == "week"
+		zone := plan.zone()
+		for i := range labels {
+			if rolling {
+				starts[i] = rolling30dStart(ends[i], zone)
+			} else {
+				starts[i] = labels[i]
+			}
+		}
+	}
+	if len(labels) == 0 {
+		return stmt{}, fmt.Errorf("metrics: committed_nrr has no window")
+	}
+
+	edges := make([]time.Time, 0, len(starts)+len(ends))
+	edges = append(edges, starts...)
+	edges = append(edges, ends...)
+	sort.Slice(edges, func(i, j int) bool { return edges[i].Before(edges[j]) })
+	edges = slices.CompactFunc(edges, func(x, y time.Time) bool { return x.Equal(y) })
+	edgeIdx := make(map[int64]int32, len(edges))
+	for i, t := range edges {
+		edgeIdx[t.UnixMicro()] = int32(i + 1)
+	}
+	ks := make([]int32, len(labels))
+	ke := make([]int32, len(labels))
+	for i := range labels {
+		ks[i] = edgeIdx[starts[i].UnixMicro()]
+		ke[i] = edgeIdx[ends[i].UnixMicro()]
+	}
+
+	b := &binder{}
+	m, e := b.arg(merchantID), b.arg(edges)
+	first, last, asOf := b.arg(edges[0]), b.arg(edges[len(edges)-1]), b.arg(plan.AsOf)
+	mvCur, linesCur, changesCur := "", "", ""
+	if f := plan.Filters["currency"]; f != nil {
+		in := b.arg(f)
+		mvCur = " AND m.currency = ANY(" + in + ")"
+		linesCur = " AND l.currency = ANY(" + in + ")"
+		changesCur = " AND p.currency = ANY(" + in + ")"
+	}
+	byCur := slices.Contains(plan.Dims, "currency")
+	var outSel []string
+	outSel = append(outSel, "w.bucket AS bucket")
+	if byCur {
+		outSel = append(outSel, "cur.currency AS dim_currency")
+	}
+	for _, l := range leaves {
+		var expr string
+		if l.Name == "committed_nrr_base" {
+			if byCur {
+				expr = "(COALESCE(sc.cmrr, 0) + COALESCE(dyn.base, 0))::bigint"
+			} else {
+				expr = "COALESCE(sum(COALESCE(sc.cmrr, 0) + COALESCE(dyn.base, 0)), 0)::bigint"
+			}
+		} else {
+			if byCur {
+				expr = "(COALESCE(sc.cmrr, 0) + COALESCE(dyn.retained, 0))::bigint"
+			} else {
+				expr = "COALESCE(sum(COALESCE(sc.cmrr, 0) + COALESCE(dyn.retained, 0)), 0)::bigint"
+			}
+		}
+		outSel = append(outSel, expr+" AS m_"+l.Name)
+	}
+
+	sql := `WITH c AS MATERIALIZED (
+  SELECT sc.subscription_id, sc.decided_at - interval '1 microsecond' AS decided_at, sc.reversed_at - interval '1 microsecond' AS reversed_at
+  FROM mrr_ep_items sc
+  WHERE sc.merchant_id = ` + m + ` AND sc.decided_at <= ` + last + ` AND sc.decided_at <= ` + asOf + `
+), ch AS MATERIALIZED (
+  SELECT x.id, x.subscription_id, x.subscription_item_id, x.created_at, x.closed_at, p.currency,
+         CASE WHEN x.to_price_id IS NULL AND x.to_quantity IS NULL THEN 0::bigint
+              ELSE least(` + mrrhistory.UnitMRRSQL("p", "cy") + ` * greatest(COALESCE(x.to_quantity, si.quantity), 1), 1000000000000000)::bigint END AS target
+  FROM (SELECT c.id, c.subscription_id, COALESCE(c.subscription_item_id, pi.id) AS subscription_item_id,
+               c.occurred_at AS created_at, c.to_price_id, c.to_quantity, c.to_due_at,
+               lead(c.occurred_at) OVER (PARTITION BY c.subscription_id, COALESCE(c.subscription_item_id, pi.id) ORDER BY c.id) AS closed_at
+        FROM billing.subscription_changes c
+        JOIN billing.subscription_items pi ON pi.merchant_id = c.merchant_id AND pi.subscription_id = c.subscription_id AND pi.is_primary AND pi.removed_at IS NULL
+        WHERE c.merchant_id = ` + m + ` AND c.kind = 'pending_change') x
+  JOIN billing.subscription_items si ON si.merchant_id = ` + m + ` AND si.id = x.subscription_item_id
+  JOIN billing.prices p ON p.merchant_id = ` + m + ` AND p.id = COALESCE(x.to_price_id, si.price_id)
+  CROSS JOIN LATERAL ` + mrrhistory.PriceCycleSQL("p") + ` cy
+  WHERE x.to_due_at IS NOT NULL
+    AND x.created_at < ` + last + ` AND x.created_at <= ` + asOf + ` AND (x.closed_at IS NULL OR x.closed_at >= ` + first + `)` + changesCur + `
+  UNION ALL
+  SELECT mv.subscription_id, mv.subscription_id, pi.id, mv.created_at, NULL::timestamptz, p.currency,
+         least(mv.unit_mrr::numeric * mv.quantity, 1000000000000000)::bigint
+  FROM ` + mrrhistory.MigrationMovesSQL(m) + ` mv
+  JOIN billing.subscription_items pi ON pi.merchant_id = ` + m + ` AND pi.subscription_id = mv.subscription_id AND pi.is_primary AND pi.removed_at IS NULL
+  JOIN billing.prices p ON p.merchant_id = ` + m + ` AND p.id = mv.price_id
+  WHERE mv.created_at < ` + last + ` AND mv.created_at <= ` + asOf + changesCur + `
+), l AS MATERIALIZED (
+  SELECT l.subscription_id, l.subscription_item_id, l.customer_id, l.currency, l.occurred_at, l.delta
+  FROM mrr_ln l
+  WHERE l.merchant_id = ` + m + ` AND l.occurred_at < ` + last + ` AND l.occurred_at <= ` + asOf + linesCur + `
+    AND l.subscription_id IN (SELECT subscription_id FROM c UNION SELECT subscription_id FROM ch)
+), ev_b AS MATERIALIZED (
+  SELECT raw.customer_id, raw.currency, raw.k, sum(raw.delta)::bigint AS delta
+  FROM (
+    SELECT m.customer_id, m.currency, width_bucket(m.occurred_at, ` + e + `::timestamptz[]) AS k, m.delta
+    FROM mrr_mv m
+    WHERE m.merchant_id = ` + m + ` AND m.occurred_at < ` + last + ` AND m.occurred_at <= ` + asOf + mvCur + `
+    UNION ALL
+    SELECT l.customer_id, l.currency, width_bucket(v.at, ` + e + `::timestamptz[]) AS k, -v.amount AS delta
+    FROM c JOIN l ON l.subscription_id = c.subscription_id
+    CROSS JOIN LATERAL (VALUES (greatest(c.decided_at, l.occurred_at), l.delta), (c.reversed_at, -l.delta)) v(at, amount)
+    WHERE v.at IS NOT NULL AND v.at < ` + last + ` AND v.at <= ` + asOf + `
+      AND (c.reversed_at IS NULL OR c.reversed_at > greatest(c.decided_at, l.occurred_at))
+  ) raw
+  GROUP BY 1, 2, 3
+  HAVING sum(raw.delta) <> 0
+), dl AS (
+  SELECT l.subscription_id, l.subscription_item_id, l.customer_id, l.currency,
+         width_bucket(l.occurred_at, ` + e + `::timestamptz[]) AS k, sum(l.delta)::bigint AS delta
+  FROM l
+  WHERE EXISTS (SELECT 1 FROM ch WHERE ch.subscription_id = l.subscription_id AND ch.subscription_item_id = l.subscription_item_id AND ch.currency = l.currency)
+  GROUP BY 1, 2, 3, 4, 5
+), d_b AS MATERIALIZED (
+  SELECT v.customer_id, v.currency, v.k, sum(greatest(v.level - v.target, 0))::bigint AS loss
+  FROM (
+    SELECT e.k, dl.customer_id, ch.id, ch.currency, ch.target, sum(dl.delta) AS level
+    FROM unnest(` + e + `::timestamptz[]) WITH ORDINALITY AS e(edge, k)
+    JOIN ch ON ch.created_at < e.edge AND (ch.closed_at IS NULL OR ch.closed_at >= e.edge)
+    JOIN dl ON dl.subscription_id = ch.subscription_id AND dl.subscription_item_id = ch.subscription_item_id AND dl.currency = ch.currency AND dl.k < e.k
+    WHERE NOT EXISTS (SELECT 1 FROM c WHERE c.subscription_id = ch.subscription_id AND c.decided_at < e.edge
+      AND (c.reversed_at IS NULL OR c.reversed_at >= e.edge))
+    GROUP BY e.k, dl.customer_id, ch.id, ch.currency, ch.target
+  ) v
+  GROUP BY 1, 2, 3
+  HAVING sum(greatest(v.level - v.target, 0)) > 0
+), touched AS MATERIALIZED (
+  SELECT customer_id, currency FROM ev_b WHERE k >= 1
+  UNION
+  SELECT customer_id, currency FROM d_b
+), static_cur AS MATERIALIZED (
+  SELECT ev.currency, sum(ev.delta)::bigint AS cmrr
+  FROM ev_b ev
+  WHERE ev.k = 0 AND ev.delta > 0
+    AND NOT EXISTS (SELECT 1 FROM touched t WHERE t.customer_id = ev.customer_id AND t.currency = ev.currency)
+  GROUP BY ev.currency
+), t_runs AS MATERIALIZED (
+  SELECT r.customer_id, r.currency,
+         r.k + 1 AS k_from,
+         COALESCE(lead(r.k + 1) OVER (PARTITION BY r.customer_id, r.currency ORDER BY r.k), ` + fmt.Sprint(len(edges)+1) + `) AS k_to,
+         sum(r.delta) OVER (PARTITION BY r.customer_id, r.currency ORDER BY r.k ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)::bigint AS base_cmrr
+  FROM ev_b r
+  JOIN touched t ON t.customer_id = r.customer_id AND t.currency = r.currency
+), w AS MATERIALIZED (
+  SELECT bucket, ks, ke
+  FROM unnest(` + b.arg(labels) + `::timestamptz[], ` + b.arg(ks) + `::int4[], ` + b.arg(ke) + `::int4[]) AS w(bucket, ks, ke)
+), dyn AS (
+  SELECT w.bucket, rs.currency,
+         sum(greatest(rs.base_cmrr - COALESCE(ds.loss, 0), 0))::bigint AS base,
+         sum(greatest(COALESCE(re.base_cmrr, 0) - COALESCE(de.loss, 0), 0))::bigint AS retained
+  FROM w
+  JOIN t_runs rs ON rs.k_from <= w.ks AND w.ks < rs.k_to AND rs.base_cmrr > 0
+  LEFT JOIN d_b ds ON ds.customer_id = rs.customer_id AND ds.currency = rs.currency AND ds.k = w.ks
+  LEFT JOIN t_runs re ON re.customer_id = rs.customer_id AND re.currency = rs.currency AND re.k_from <= w.ke AND w.ke < re.k_to
+  LEFT JOIN d_b de ON de.customer_id = rs.customer_id AND de.currency = rs.currency AND de.k = w.ke
+  WHERE rs.base_cmrr - COALESCE(ds.loss, 0) > 0
+  GROUP BY 1, 2
+), cur AS (
+  SELECT currency FROM static_cur UNION SELECT currency FROM dyn
+)
+SELECT ` + strings.Join(outSel, ",\n       ") + `
+FROM w`
+	if byCur {
+		sql += `
+CROSS JOIN cur
+LEFT JOIN static_cur sc ON sc.currency = cur.currency
+LEFT JOIN dyn ON dyn.bucket = w.bucket AND dyn.currency = cur.currency`
+	} else {
+		sql += `
+LEFT JOIN cur ON true
+LEFT JOIN static_cur sc ON sc.currency = cur.currency
+LEFT JOIN dyn ON dyn.bucket = w.bucket AND dyn.currency = cur.currency
+GROUP BY w.bucket`
+	}
+	return stmt{family: FamCommittedNRR, sql: sql, args: b.args, leaves: leaves, hasTime: true, snapshot: true}, nil
 }
 
 // compileCohort reads the movements by the cohort month (their cohort_at)

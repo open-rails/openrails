@@ -705,35 +705,6 @@ func (q *Queries) RearmDueAlerts(ctx context.Context, arg RearmDueAlertsParams) 
 	return err
 }
 
-const setReceivableBillingMode = `-- name: SetReceivableBillingMode :exec
-INSERT INTO billing.receivables AS a (
-    merchant_id, customer_id, currency, billing_mode, created_at, updated_at
-) VALUES ($1::uuid, $2::uuid, $3::text, $4::text,
-    $5::timestamptz, $5::timestamptz)
-ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE SET
-    billing_mode = EXCLUDED.billing_mode,
-    updated_at = EXCLUDED.updated_at
-`
-
-type SetReceivableBillingModeParams struct {
-	MerchantID  uuid.UUID
-	CustomerID  uuid.UUID
-	Currency    string
-	BillingMode string
-	Now         time.Time
-}
-
-func (q *Queries) SetReceivableBillingMode(ctx context.Context, arg SetReceivableBillingModeParams) error {
-	_, err := q.db.Exec(ctx, setReceivableBillingMode,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.Currency,
-		arg.BillingMode,
-		arg.Now,
-	)
-	return err
-}
-
 const setReceivableCreditLimit = `-- name: SetReceivableCreditLimit :exec
 UPDATE billing.receivables
 SET credit_limit = $3::bigint, updated_at = $4
@@ -748,8 +719,7 @@ type SetReceivableCreditLimitParams struct {
 	Currency    string
 }
 
-// Admin-only credit-line setter, not part of SetReceivableBillingMode. The
-// receivable must already exist.
+// Admin-only credit-line setter. The receivable must already exist.
 func (q *Queries) SetReceivableCreditLimit(ctx context.Context, arg SetReceivableCreditLimitParams) error {
 	_, err := q.db.Exec(ctx, setReceivableCreditLimit,
 		arg.MerchantID,

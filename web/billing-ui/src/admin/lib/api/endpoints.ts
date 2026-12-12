@@ -1,5 +1,4 @@
-import type { AdminClient } from "./client"
-import { type CursorEnvelope, type PageRequest } from "./client"
+import type { AdminClient, PageRequest } from "./client"
 
 import type {
   DunningPlan,
@@ -374,7 +373,7 @@ export function createEndpoints(client: AdminClient) {
     cursor?: string,
     signal?: AbortSignal
   ) =>
-    api<CursorEnvelope<AdminSubscription>>("/subscriptions", {
+    api<ListPage<AdminSubscription>>("/subscriptions", {
       query: { ...filters, limit, ...(cursor ? { cursor } : {}) },
       signal,
     })
@@ -656,7 +655,7 @@ export function createEndpoints(client: AdminClient) {
     limit = 20,
     signal?: AbortSignal
   ) =>
-    api<CursorEnvelope<PriceMigration>>("/price-migrations", {
+    api<ListPage<PriceMigration>>("/price-migrations", {
       query: { product_key: productKey, price_key: priceKey, limit },
       signal,
     })

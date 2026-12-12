@@ -3,10 +3,10 @@
 SELECT pg_advisory_xact_lock(hashtextextended('openrails.import:' || sqlc.arg(merchant_id)::uuid::text, 0));
 
 -- name: EnsureBookImport :one
--- The merchant's book, its counts those of the batch landing now.
+-- The merchant's book; preserves accumulated counts across multi-batch imports.
 INSERT INTO billing.imports AS i (merchant_id, kind, status, as_of, imported, updated, skipped, blocked)
 VALUES (sqlc.arg(merchant_id)::uuid, 'book', 'landed', sqlc.arg(as_of)::timestamptz, 0, 0, 0, 0)
-ON CONFLICT (merchant_id) WHERE kind = 'book' DO UPDATE SET as_of = EXCLUDED.as_of, imported = 0, updated = 0, skipped = 0, blocked = 0, updated_at = now()
+ON CONFLICT (merchant_id) WHERE kind = 'book' DO UPDATE SET as_of = GREATEST(i.as_of, EXCLUDED.as_of), updated_at = now()
 RETURNING *;
 
 -- name: AddImportCounts :exec
@@ -334,3 +334,20 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND status IN ('active', 'past_due')
   AND rail_subscription_id IS NOT NULL
   AND deleted_at IS NULL;
+
+-- name: FillMissingImportedStarts :many
+-- A book's start date for imported subscriptions whose start is still unknown,
+-- even when a provider read already ran without stating a start date (e.g. CCBill,
+-- where StampProviderRead falls back to created_at to satisfy subscriptions_started_check).
+UPDATE billing.subscriptions s
+SET started_at = r.started_at, row_version = s.row_version + 1, updated_at = sqlc.arg(now)::timestamptz
+FROM jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS r(id uuid, started_at timestamptz)
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = r.id
+  AND s.deleted_at IS NULL
+  AND (
+      s.started_at IS NULL
+      OR (s.rail = 'ccbill' AND s.started_at = s.created_at AND r.started_at < s.started_at)
+  )
+  AND r.started_at <= sqlc.arg(now)::timestamptz
+  AND (s.ended_at IS NULL OR r.started_at <= s.ended_at)
+RETURNING s.*;

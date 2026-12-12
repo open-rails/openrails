@@ -527,6 +527,44 @@ func (s *NMIWebhookService) reconcileNMIChargebackEntry(ctx context.Context, rai
 		return nil, meta, nil
 	}
 
+	if txnID := cb.TransactionID.Trimmed(); txnID != "" {
+		meta["transaction_id"] = txnID
+		if s.PaymentService != nil {
+			payment, err := s.PaymentService.GetByPSPTransactionID(ctx, models.Rail(rail), txnID)
+			if err != nil {
+				if db.IsNotFound(err) {
+					return nil, meta, nil
+				}
+				return nil, meta, fmt.Errorf("lookup NMI chargeback payment %s: %w", txnID, err)
+			}
+			if !payments.IsCharge(payment) {
+				meta["reconciliation_status"] = "insufficient_identifiers"
+				return nil, meta, nil
+			}
+			amount, ok := nmiChargebackAmount(cb.Amount, payment.Currency)
+			if !ok {
+				meta["reconciliation_status"] = "insufficient_identifiers"
+				return nil, meta, nil
+			}
+			match, err := s.nmiChargebackMatchFromPayment(ctx, payment, amount)
+			if err != nil {
+				return nil, meta, err
+			}
+			meta["reconciliation_status"] = "matched"
+			meta["matched_payment_id"] = match.PaymentID.String()
+			meta["matched_transaction_id"] = match.PaymentTransactionID
+			meta["matched_subscription_id"] = match.SubscriptionID.String()
+			meta["matched_rail_subscription_id"] = match.RailSubscriptionID
+			meta["matched_user_id"] = match.UserID
+			meta["matched_payment_purchased_at"] = match.PurchasedAt.Format(time.RFC3339)
+			meta["matched_amount"] = moneyutil.FormatAmount(match.Amount, match.Currency)
+			if strings.TrimSpace(match.CardLast4) != "" {
+				meta["matched_card_last4"] = strings.TrimSpace(match.CardLast4)
+			}
+			return match, meta, nil
+		}
+	}
+
 	last4 := normalizeNMIChargebackLast4(cb.CCNumber)
 	if last4 != "" {
 		meta["cc_last4_normalized"] = last4
@@ -712,15 +750,36 @@ func (s *NMIWebhookService) handleChargebackComplete(ctx context.Context) error 
 		}
 
 		if match == nil {
+			psp, err := db.RequirePSPID(ctx)
+			if err != nil {
+				return err
+			}
+			if txnID := cb.TransactionID.Trimmed(); txnID != "" && cbMetadata["reconciliation_status"] == "unmatched" {
+				// The chargeback may race the sale: keep this entry (without
+				// customer name) until the charge lands so it attaches, books
+				// the reversal, and ends access automatically.
+				kept := NMIChargebackBatchEventBody{
+					Count: 1,
+					Chargebacks: []NMIChargebackEntry{{
+						ID:            cb.ID,
+						TransactionID: cb.TransactionID,
+						Date:          cb.Date,
+						CCNumber:      cb.CCNumber,
+						Amount:        cb.Amount,
+						ReasonCode:    cb.ReasonCode,
+						Reason:        cb.Reason,
+					}},
+				}
+				if err := webhooks.KeepEvent(ctx, s.DB, blocks.ChargeUnknown(psp, txnID), rail, string(EventTypeNMIChargebackComplete), cb.ID.Trimmed(), kept, s.now()); err != nil {
+					return err
+				}
+				continue
+			}
 			unmatchedCount++
 			cbMetadata["requires_manual_review"] = true
 			disputeID := ""
 			if recorded != nil {
 				disputeID = billing.DisputeID(recorded.BillingDispute.ID).String()
-			}
-			psp, err := db.RequirePSPID(ctx)
-			if err != nil {
-				return err
 			}
 			cbMetadata["psp_id"] = billing.PSPID(psp).String()
 			// An unmatched chargeback is durable operator work, never a log line.
@@ -744,6 +803,11 @@ func (s *NMIWebhookService) handleChargebackComplete(ctx context.Context) error 
 			reconciledCount++
 			if err := s.applyNMIChargeback(ctx, rail, cb, match, recorded, cbMetadata, processedSubs, &effects); err != nil {
 				return err
+			}
+			if psp, err := db.RequirePSPID(ctx); err == nil {
+				if err := incidents.ClearOn(ctx, s.DB, incidents.LedgerUnbooked, "", unmatchedChargebackKey(cb.ID.Trimmed(), psp)); err != nil {
+					return fmt.Errorf("clear unmatched NMI chargeback finding: %w", err)
+				}
 			}
 		}
 
@@ -1075,6 +1139,10 @@ func (s *NMIWebhookService) handleRefundSuccess(ctx context.Context) error {
 		default:
 			refunded, err = s.recordNMIRefund(ctx, body, txnID)
 			if err != nil {
+				var notFound *nmiRefundOriginalNotFoundError
+				if errors.As(err, &notFound) {
+					return s.keepNMIRefundForCharge(ctx, body, txnID, notFound.originalID)
+				}
 				return fmt.Errorf("record NMI refund: %w", err)
 			}
 		}
@@ -1119,13 +1187,34 @@ func (s *NMIWebhookService) handleNMIOneOffRefund(ctx context.Context, body *NMI
 		var err error
 		original, err = s.recordNMIRefund(ctx, body, txnID)
 		if err != nil {
-			if errors.Is(err, errNMIRefundOriginalNotFound) && webhooks.QuietUnknownObject(ctx, s.Log, s.DB, nmiBookID(body.MerchantDefinedFields), txnID) {
-				return nil
+			var notFound *nmiRefundOriginalNotFoundError
+			if errors.As(err, &notFound) {
+				return s.keepNMIRefundForCharge(ctx, body, txnID, notFound.originalID)
 			}
 			return fmt.Errorf("record NMI refund: %w", err)
 		}
 	}
 	return s.PaymentService.ApplyRefundAccessPolicy(ctx, original.ID)
+}
+
+func (s *NMIWebhookService) keepNMIRefundForCharge(ctx context.Context, body *NMITransactionEventBody, txnID, originalID string) error {
+	if webhooks.QuietUnknownObject(ctx, s.Log, s.DB, nmiBookID(body.MerchantDefinedFields), txnID) {
+		return nil
+	}
+	psp, err := db.RequirePSPID(ctx)
+	if err != nil {
+		return err
+	}
+	eventType := string(s.Data.EventType)
+	if eventType == "" {
+		eventType = string(EventTypeNMIRefundSuccess)
+	}
+	key := strings.TrimSpace(s.Data.EventID)
+	if key == "" {
+		key = txnID
+	}
+	// Kept as its ids and amounts, never its billing details.
+	return webhooks.KeepEvent(ctx, s.DB, blocks.ChargeUnknown(psp, originalID), s.Rail, eventType, key, body, s.now())
 }
 
 // refundAmount reads a refund in the refunded payment's currency. An unreadable

@@ -12,6 +12,7 @@ migration 0008_update_retention_policy.up.sql sha256:13f803b82efb3f0b85176ff8555
 migration 0009_payment_attempts_payment_method_attempted_at_idx.up.sql sha256:1ee773edee5d1abe1d73571f11bdc123bf645391b8e9cebe289b42678a3b11f0
 migration 0010_normalize_future_ended_subscriptions.up.sql sha256:7f02f0948fa6b1dc91aa11661281117450d86a4978924544b2de6fd885e919c5
 migration 0011_psp_lookup_indexes.up.sql sha256:da3d6fde3e39133ecdcc96e3cfb4ff4d8f5d530d55c9906c89cff76ad73876f1
+migration 0012_enforce_access_and_ended_invariants.up.sql sha256:2189e54453bf561578aa305b546fc58467a498560cf6472323bb96f0f94f916c
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -2594,6 +2595,7 @@ table billing.product_access
   constraint product_access_revoke_fields_together_check CHECK (((revoked_at IS NULL) = (revoke_reason IS NULL)))
   constraint product_access_source_id_check CHECK (((octet_length(source_id) >= 1) AND (octet_length(source_id) <= 255)))
   constraint product_access_source_type_check CHECK ((source_type = ANY (ARRAY['purchase'::text, 'subscription'::text, 'grace'::text, 'grant'::text, 'book_history'::text])))
+  constraint product_access_subscription_finite_check CHECK (((source_type <> 'subscription'::text) OR (ends_at IS NOT NULL)))
   constraint product_access_valid_time_window_check CHECK (((ends_at IS NULL) OR (starts_at < ends_at)))
   index CREATE INDEX product_access_closed_at_idx ON billing.product_access USING btree (merchant_id, LEAST(COALESCE(ends_at, 'infinity'::timestamp with time zone), COALESCE(revoked_at, 'infinity'::timestamp with time zone))) WHERE (((ends_at IS NOT NULL) OR (revoked_at IS NOT NULL)) AND (deleted_at IS NULL))
   index CREATE INDEX product_access_customer_created_idx ON billing.product_access USING btree (merchant_id, customer_id, id)
@@ -3258,6 +3260,7 @@ table billing.subscriptions
   constraint subscriptions_customer_id_id_key UNIQUE (merchant_id, customer_id, id)
   constraint subscriptions_customer_id_payment_method_id_fkey FOREIGN KEY (merchant_id, customer_id, payment_method_id) REFERENCES billing.payment_methods(merchant_id, customer_id, id) ON DELETE SET NULL (payment_method_id)
   constraint subscriptions_ended_not_before_canceled_check CHECK (((ended_at IS NULL) OR (canceled_at IS NULL) OR (ended_at >= canceled_at)))
+  constraint subscriptions_ended_requires_ended_at_check CHECK (((status <> 'ended'::text) OR (ended_at IS NOT NULL) OR ((provider_read_at IS NULL) AND (collection_policy <> 'engine'::text))))
   constraint subscriptions_engine_binding_check CHECK (((collection_policy <> 'engine'::text) OR (((rail = ANY (ARRAY['nmi'::text, 'stripe'::text])) AND (rail_subscription_id IS NULL)) OR (rail = 'solana'::text))))
   constraint subscriptions_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
   constraint subscriptions_nmi_schedule_rail_check CHECK (((collection_policy = 'nmi_schedule'::text) = ((rail = 'nmi'::text) AND (collection_policy <> 'engine'::text))))

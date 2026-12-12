@@ -1420,7 +1420,7 @@ FROM (
        AND i.origin = 'subscription' AND i.subscription_bill_kind = 'renewal' AND i.collection_owner = s.collection_policy
        AND i.period_starts_at = s.current_period_ends_at
        AND s.deleted_at IS NULL AND NOT s.cancel_at_period_end AND s.status IN ('active', 'past_due') AND s.rail = ANY($2::text[])
-       AND (s.collection_policy = 'nmi_schedule' OR $3::boolean)
+       AND (s.collection_policy = 'nmi_schedule' OR ($3::boolean AND s.collection_policy = 'engine'))
        AND NOT EXISTS (
              SELECT 1 FROM billing.actions p
               WHERE p.merchant_id = s.merchant_id AND p.subscription_id = s.id
@@ -1459,7 +1459,7 @@ FROM (
        AND i.origin = 'subscription' AND i.subscription_bill_kind = 'renewal' AND i.collection_owner = s.collection_policy
        AND i.period_starts_at = s.current_period_ends_at
        AND s.deleted_at IS NULL AND NOT s.cancel_at_period_end AND s.status = 'past_due' AND s.rail = ANY($2::text[])
-       AND (s.collection_policy = 'nmi_schedule' OR $3::boolean)
+       AND (s.collection_policy = 'nmi_schedule' OR ($3::boolean AND s.collection_policy = 'engine'))
        AND (i.dunning_wait <> 'provider'
             OR NOT EXISTS (SELECT 1 FROM billing.psp_sync_state f WHERE f.merchant_id = s.merchant_id AND f.psp_id = s.psp_id AND f.stale_since IS NOT NULL))
 ) d
@@ -1477,14 +1477,6 @@ type ListDueDunningMerchantsParams struct {
 	MerchantLimit   int32
 }
 
-// CROSS-MERCHANT: merchants with due dunning work. Four legs, each served by
-// its own partial index so a pass reads only due rows: provider-billed NMI
-// retries with no retry already queued, expired awaiting_method grace,
-// past_due rows whose grace ended with no retry scheduled (provider-billed,
-// any rail: the provider never said renewed or canceled; or a case network
-// advice deferred to its next renewal, or a held engine case whose merchant
-// is now armed), and engine collections due. A row the pass left unchanged is due again at the next pass. Ids only, in id
-// order after a cursor, so a pass reaches every merchant; due rows run per merchant.
 // CROSS-MERCHANT: the merchants with due dunning work (ListDueDunningSubscriptions),
 // each branch on its own partial index: a dunning case's retry or a held
 // renewal's re-send due on its renewal invoice, an engine renewal due that

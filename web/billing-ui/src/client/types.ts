@@ -32,11 +32,7 @@ export const listPageSchema = <T extends z.ZodType>(item: T) =>
       .transform((v) => v ?? null),
   })
 
-export interface ListPage<T> {
-  data: T[]
-  has_more: boolean
-  next_cursor: string | null
-}
+export type ListPage<T> = wire.ListPage<T>
 
 export const subscriptionStatusSchema = z.string()
 /** `active | past_due | ended`; kept open for new values. */

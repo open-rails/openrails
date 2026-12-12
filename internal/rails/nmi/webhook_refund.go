@@ -18,6 +18,18 @@ import (
 
 var errNMIRefundOriginalNotFound = errors.New("original NMI payment not found")
 
+type nmiRefundOriginalNotFoundError struct {
+	originalID string
+}
+
+func (e *nmiRefundOriginalNotFoundError) Error() string {
+	return fmt.Sprintf("%s: %q", errNMIRefundOriginalNotFound, e.originalID)
+}
+
+func (e *nmiRefundOriginalNotFoundError) Unwrap() error {
+	return errNMIRefundOriginalNotFound
+}
+
 // recordNMIRefund returns the original payment so the caller can apply its
 // existing access policy. A real NMI refund notice may name only the refund ID.
 func (s *NMIWebhookService) recordNMIRefund(ctx context.Context, body *NMITransactionEventBody, transactionID string) (*gen.BillingPayment, error) {
@@ -40,7 +52,7 @@ func (s *NMIWebhookService) recordNMIRefund(ctx context.Context, body *NMITransa
 	original, err := s.PaymentService.GetByPSPTransactionID(ctx, models.Rail(s.Rail), originalID)
 	if err != nil {
 		if db.IsNotFound(err) {
-			return nil, fmt.Errorf("%w: %q", errNMIRefundOriginalNotFound, originalID)
+			return nil, &nmiRefundOriginalNotFoundError{originalID: originalID}
 		}
 		return nil, fmt.Errorf("resolve original NMI payment %q: %w", originalID, err)
 	}

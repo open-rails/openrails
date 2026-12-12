@@ -2,8 +2,6 @@ package reconcile
 
 import (
 	"context"
-	"errors"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -49,38 +47,4 @@ func ProbeObservedAt(subj ProbeSubject) time.Time {
 // window, non-exhaustive roster). Implementations MUST be read-only.
 type SubscriptionProber interface {
 	ProbeSubscription(ctx context.Context, subj ProbeSubject) (*RemoteSnapshot, error)
-}
-
-var (
-	nmiProberFactoryMu sync.RWMutex
-	nmiProberFactory   func(client any) SubscriptionProber
-)
-
-// RegisterNMIProberFactory registers the NMI rail adapter's SubscriptionProber
-// constructor so legacy callers constructing NMISubscriptionProber keep
-// working without package reconcile importing the NMI client package.
-func RegisterNMIProberFactory(fn func(client any) SubscriptionProber) {
-	nmiProberFactoryMu.Lock()
-	defer nmiProberFactoryMu.Unlock()
-	nmiProberFactory = fn
-}
-
-// NMISubscriptionProber delegates per-subscription NMI probing to the
-// registered NMI rail adapter.
-type NMISubscriptionProber struct {
-	Client any
-}
-
-func (p *NMISubscriptionProber) ProbeSubscription(ctx context.Context, subj ProbeSubject) (*RemoteSnapshot, error) {
-	nmiProberFactoryMu.RLock()
-	fn := nmiProberFactory
-	nmiProberFactoryMu.RUnlock()
-	if fn == nil {
-		return nil, errors.New("nmi subscription prober not registered")
-	}
-	prober := fn(p.Client)
-	if prober == nil {
-		return nil, errors.New("nmi client not configured")
-	}
-	return prober.ProbeSubscription(ctx, subj)
 }

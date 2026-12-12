@@ -222,9 +222,10 @@ func ComputeCustomerAccess(in RecomputeInput) []ProjectedWindow {
 	}
 
 	// 3. Project subscription windows (preserving prior paid periods, adding any
-	// missing paid invoice or verified provider periods, enforcing refund and
-	// chargeback revocations).
+	// missing paid invoice or verified provider periods, enforcing refund,
+	// chargeback, and terminal ended_at bounding, and backfilling payment_id).
 	subWindowsByKey := make(map[subProdKey][]ProjectedWindow)
+	subWindowOutIdx := make(map[subProdKey][]int)
 	allExistingSubByKey := make(map[subProdKey][]ExistingAccessRow)
 
 	for _, e := range existingSubs {
@@ -247,7 +248,8 @@ func ComputeCustomerAccess(in RecomputeInput) []ProjectedWindow {
 			}
 		}
 
-		// Enforce chargeback cancellation bounding.
+		// Enforce chargeback cancellation and terminal ended_at bounding so
+		// end -> payment and payment -> end converge to identical access.
 		if sub != nil && isChargebackEnded(sub) && w.RevokedAt == nil {
 			cbAt := chargebackBound(sub, now)
 			if !w.StartsAt.Before(cbAt) {
@@ -257,13 +259,24 @@ func ComputeCustomerAccess(in RecomputeInput) []ProjectedWindow {
 				at := cbAt
 				w.EndsAt = &at
 			}
+		} else if sub != nil && sub.Status == models.StatusEnded && sub.EndedAt != nil && w.RevokedAt == nil {
+			endedAt := sub.EndedAt.UTC()
+			if !w.StartsAt.Before(endedAt) {
+				continue // retract window starting at or after terminal ended_at
+			}
+			if !isUpgradeEnded(sub) && (w.EndsAt == nil || w.EndsAt.After(endedAt)) {
+				at := endedAt
+				w.EndsAt = &at
+			}
 		}
 
 		out = append(out, w)
 		subWindowsByKey[k] = append(subWindowsByKey[k], w)
+		subWindowOutIdx[k] = append(subWindowOutIdx[k], len(out)-1)
 	}
 
-	// Materialize missing paid subscription invoice windows.
+	// Materialize missing paid subscription invoice windows and backfill
+	// payment_id onto matching schedule-read windows that landed without one.
 	for i := range in.Subscriptions {
 		sub := &in.Subscriptions[i]
 		if isChargebackEnded(sub) {
@@ -271,12 +284,21 @@ func ComputeCustomerAccess(in RecomputeInput) []ProjectedWindow {
 		}
 		subIDStr := sub.ID.String()
 		for _, pp := range paidBySub[subIDStr] {
-			if pp.RefundAccessRevoked {
-				continue
-			}
 			start := now
 			if pp.StartsAt != nil && !pp.StartsAt.IsZero() {
 				start = pp.StartsAt.UTC()
+			}
+			var ppEnd *time.Time
+			if pp.EndsAt != nil {
+				e := pp.EndsAt.UTC()
+				ppEnd = &e
+			}
+			k := subProdKey{sourceID: subIDStr, productID: pp.ProductID}
+			if pp.PaymentID != nil {
+				backfillSubWindowPayment(out, subWindowOutIdx[k], subWindowsByKey[k], start, ppEnd, pp.Quantity, pp.PaymentID)
+			}
+			if pp.RefundAccessRevoked {
+				continue
 			}
 			// A charge whose service period starts at or after an ended
 			// subscription's ended_at is a post-cancel / still-billing-canceled
@@ -285,23 +307,27 @@ func ComputeCustomerAccess(in RecomputeInput) []ProjectedWindow {
 			if sub.Status == models.StatusEnded && sub.EndedAt != nil && !start.Before(sub.EndedAt.UTC()) {
 				continue
 			}
-			var end *time.Time
-			if pp.EndsAt != nil {
-				e := pp.EndsAt.UTC()
-				if !e.After(start) {
-					continue
-				}
-				end = &e
+			if ppEnd == nil {
+				// Fail closed: a recurring subscription window must never
+				// silently default to perpetual (ends_at = NULL) access.
+				continue
 			}
-			k := subProdKey{sourceID: subIDStr, productID: pp.ProductID}
-			if hasMatchingSubWindow(subWindowsByKey[k], allExistingSubByKey[k], start, end, pp.Quantity) {
+			e := *ppEnd
+			if sub.Status == models.StatusEnded && sub.EndedAt != nil && !isUpgradeEnded(sub) && e.After(sub.EndedAt.UTC()) {
+				e = sub.EndedAt.UTC()
+			}
+			if !e.After(start) {
+				continue
+			}
+			end := &e
+			if hasMatchingSubWindow(subWindowsByKey[k], allExistingSubByKey[k], start, ppEnd, pp.Quantity) {
 				continue
 			}
 			w := ProjectedWindow{
 				ProductID:     pp.ProductID,
 				SourceType:    models.AccessSourceSubscription,
 				SourceID:      subIDStr,
-				PaymentID:     pp.PaymentID,
+				PaymentID:     cloneUUIDPtr(pp.PaymentID),
 				StartsAt:      start,
 				EndsAt:        end,
 				GrantedEndsAt: cloneTimePtr(end),
@@ -309,6 +335,7 @@ func ComputeCustomerAccess(in RecomputeInput) []ProjectedWindow {
 			}
 			out = append(out, w)
 			subWindowsByKey[k] = append(subWindowsByKey[k], w)
+			subWindowOutIdx[k] = append(subWindowOutIdx[k], len(out)-1)
 		}
 
 		// For provider-billed active subscriptions with a confirmed paid period
@@ -322,17 +349,17 @@ func ComputeCustomerAccess(in RecomputeInput) []ProjectedWindow {
 			!(sub.CancelAtPeriodEnd && sub.BookAsOf != nil && sub.CurrentPeriodStartsAt == nil) {
 			for _, it := range targetItems(sub) {
 				startPtr, endPtr, ok := itemSubscriptionWindow(sub, it)
-				if !ok {
+				if !ok || endPtr == nil {
 					continue
 				}
 				start := now
 				if startPtr != nil {
 					start = startPtr.UTC()
 				}
-				if endPtr != nil && !endPtr.After(now) {
+				if !endPtr.After(now) {
 					continue
 				}
-				if endPtr != nil && !endPtr.After(start) {
+				if !endPtr.After(start) {
 					continue
 				}
 				k := subProdKey{sourceID: subIDStr, productID: it.ProductID}
@@ -353,6 +380,7 @@ func ComputeCustomerAccess(in RecomputeInput) []ProjectedWindow {
 				}
 				out = append(out, w)
 				subWindowsByKey[k] = append(subWindowsByKey[k], w)
+				subWindowOutIdx[k] = append(subWindowOutIdx[k], len(out)-1)
 			}
 		}
 	}
@@ -749,6 +777,9 @@ func applyCustomerAccessDiff(ctx context.Context, q *gen.Queries, merchantID, cu
 		ended = append(ended, ids...)
 	}
 	for _, u := range diff.Updates {
+		if u.SourceType == models.AccessSourceSubscription && u.EndsAt == nil {
+			return fmt.Errorf("recompute access: subscription window %s missing finite ends_at", *u.ExistingID)
+		}
 		var reason *string
 		if u.RevokeReason != nil {
 			r := string(*u.RevokeReason)
@@ -761,6 +792,7 @@ func applyCustomerAccessDiff(ctx context.Context, q *gen.Queries, merchantID, cu
 		if err := q.UpdateProjectedProductAccess(ctx, gen.UpdateProjectedProductAccessParams{
 			MerchantID:    merchantID,
 			ID:            *u.ExistingID,
+			PaymentID:     u.PaymentID,
 			StartsAt:      u.StartsAt.UTC(),
 			EndsAt:        utcTimePtr(u.EndsAt),
 			GrantedEndsAt: utcTimePtr(u.GrantedEndsAt),
@@ -773,6 +805,9 @@ func applyCustomerAccessDiff(ctx context.Context, q *gen.Queries, merchantID, cu
 		}
 	}
 	for _, ins := range diff.Inserts {
+		if ins.SourceType == models.AccessSourceSubscription && ins.EndsAt == nil {
+			return fmt.Errorf("recompute access: subscription window %s missing finite ends_at", ins.SourceID)
+		}
 		qty, err := seats(ins.Quantity)
 		if err != nil {
 			return err
@@ -803,49 +838,77 @@ func applyCustomerAccessDiff(ctx context.Context, q *gen.Queries, merchantID, cu
 
 func resolvePaidPeriod(r gen.ListCustomerPaidSubscriptionPeriodsRow) PaidPeriodFact {
 	var start *time.Time
-	if r.PeriodStartsAt != nil {
+	switch {
+	case r.PeriodStartsAt != nil:
 		t := r.PeriodStartsAt.UTC()
 		start = &t
-	} else if r.SubscriptionStartedAt != nil {
+	case r.ServiceStartsAt != nil:
+		t := r.ServiceStartsAt.UTC()
+		start = &t
+	case r.SubscriptionStartedAt != nil:
 		t := r.SubscriptionStartedAt.UTC()
 		start = &t
+	}
+	afterStart := func(ts *time.Time) *time.Time {
+		if ts == nil {
+			return nil
+		}
+		t := ts.UTC()
+		if start != nil && !t.After(*start) {
+			return nil
+		}
+		return &t
 	}
 	var end *time.Time
 	switch {
 	case r.BillingIntervalMonths != nil && *r.BillingIntervalMonths > 0 && r.AccessDurationHours == nil:
-		if r.PeriodEndsAt != nil {
-			t := r.PeriodEndsAt.UTC()
-			end = &t
-		} else if r.SubscriptionStartedAt != nil {
-			t := calendarutil.AddMonths(r.SubscriptionStartedAt.UTC(), int(*r.BillingIntervalMonths))
+		if t := afterStart(r.PeriodEndsAt); t != nil {
+			end = t
+		} else if t := afterStart(r.ServiceEndsAt); t != nil {
+			end = t
+		} else if start != nil {
+			t := calendarutil.AddMonths(*start, int(*r.BillingIntervalMonths))
 			end = &t
 		}
 	case r.ProviderAccessDefault:
 		switch {
-		case r.PeriodEndsAt != nil:
-			t := r.PeriodEndsAt.UTC()
-			end = &t
-		case r.TermsFromDueAt != nil:
-			t := r.TermsFromDueAt.UTC()
-			end = &t
-		case r.TermsDueAt != nil:
-			t := r.TermsDueAt.UTC()
-			end = &t
-		case r.SubscriptionStartedAt != nil && r.BillingIntervalHours != nil && *r.BillingIntervalHours > 0:
-			t := r.SubscriptionStartedAt.UTC().Add(time.Duration(*r.BillingIntervalHours) * time.Hour)
+		case afterStart(r.PeriodEndsAt) != nil:
+			end = afterStart(r.PeriodEndsAt)
+		case afterStart(r.ServiceEndsAt) != nil:
+			end = afterStart(r.ServiceEndsAt)
+		case afterStart(r.TermsFromDueAt) != nil:
+			end = afterStart(r.TermsFromDueAt)
+		case afterStart(r.TermsDueAt) != nil:
+			end = afterStart(r.TermsDueAt)
+		case start != nil && r.BillingIntervalHours != nil && *r.BillingIntervalHours > 0:
+			t := start.Add(time.Duration(*r.BillingIntervalHours) * time.Hour)
 			end = &t
 		}
 	case r.AccessDurationHours != nil && *r.AccessDurationHours > 0:
 		if start != nil {
 			t := start.Add(time.Duration(*r.AccessDurationHours) * time.Hour)
 			end = &t
-		} else if r.PeriodEndsAt != nil {
-			t := r.PeriodEndsAt.UTC()
-			end = &t
+		} else if t := afterStart(r.PeriodEndsAt); t != nil {
+			end = t
+		} else if t := afterStart(r.ServiceEndsAt); t != nil {
+			end = t
 		}
-	case r.CalendarAnchorAt != nil && r.PeriodEndsAt != nil:
-		t := r.PeriodEndsAt.UTC()
-		end = &t
+	case r.CalendarAnchorAt != nil && afterStart(r.PeriodEndsAt) != nil:
+		end = afterStart(r.PeriodEndsAt)
+	default:
+		switch {
+		case afterStart(r.PeriodEndsAt) != nil:
+			end = afterStart(r.PeriodEndsAt)
+		case afterStart(r.ServiceEndsAt) != nil:
+			end = afterStart(r.ServiceEndsAt)
+		case start != nil && r.BillingIntervalHours != nil && *r.BillingIntervalHours > 0:
+			t := start.Add(time.Duration(*r.BillingIntervalHours) * time.Hour)
+			end = &t
+		case afterStart(r.TermsFromDueAt) != nil:
+			end = afterStart(r.TermsFromDueAt)
+		case afterStart(r.TermsDueAt) != nil:
+			end = afterStart(r.TermsDueAt)
+		}
 	}
 	return PaidPeriodFact{
 		SubscriptionID:      r.SubscriptionID,
@@ -1072,59 +1135,39 @@ func itemSubscriptionWindow(sub *SubscriptionFact, it SubscriptionItemFact) (*ti
 	return SubscriptionWindow(sub.StartedAt, sub.CurrentPeriodStartsAt, sub.CurrentPeriodEndsAt, hours, it.ProviderAccessDefaultSnapshot)
 }
 
+func itemAccessSpec(sub *SubscriptionFact, it SubscriptionItemFact) AccessPeriodSpec {
+	return AccessPeriodSpec{
+		ProviderAccessDefault: it.ProviderAccessDefaultSnapshot,
+		AccessDurationHours:   it.AccessDurationHoursSnapshot,
+		CalendarAnchored:      sub.CalendarAnchorAt != nil,
+		IsPrimary:             it.IsPrimary,
+		CollectionPolicy:      sub.CollectionPolicy,
+		BillingIntervalMonths: sub.BillingIntervalMonths,
+		BillingIntervalHours:  sub.BillingIntervalHours,
+	}
+}
+
 func itemAccessEnd(sub *SubscriptionFact, it SubscriptionItemFact) *time.Time {
-	if it.ProviderAccessDefaultSnapshot || sub.CurrentPeriodStartsAt == nil {
-		return utcTimePtr(sub.CurrentPeriodEndsAt)
-	}
-	if it.AccessDurationHoursSnapshot == nil {
-		if sub.CalendarAnchorAt != nil {
-			return utcTimePtr(sub.CurrentPeriodEndsAt)
-		}
-		return nil
-	}
-	end := sub.CurrentPeriodStartsAt.UTC().Add(time.Duration(*it.AccessDurationHoursSnapshot) * time.Hour)
-	return &end
+	return AccessEnd(itemAccessSpec(sub, it), sub.CurrentPeriodStartsAt, sub.CurrentPeriodEndsAt)
 }
 
 func itemMatchesBillingPeriod(sub *SubscriptionFact, it SubscriptionItemFact) bool {
 	if sub.CurrentPeriodEndsAt == nil {
 		return false
 	}
-	periodEnd := sub.CurrentPeriodEndsAt.UTC()
-	if it.ProviderAccessDefaultSnapshot {
-		return true
-	}
-	if it.AccessDurationHoursSnapshot == nil {
-		if !it.IsPrimary && sub.CalendarAnchorAt != nil {
-			return true
-		}
-		return false
-	}
-	if it.IsPrimary && sub.CollectionPolicy != models.CollectionPolicyEngine && sub.BillingIntervalHours != nil {
-		return *it.AccessDurationHoursSnapshot == *sub.BillingIntervalHours
-	}
-	return sub.CurrentPeriodStartsAt != nil && periodEnd.Sub(sub.CurrentPeriodStartsAt.UTC()) == time.Duration(*it.AccessDurationHoursSnapshot)*time.Hour
+	return MatchesBillingPeriod(itemAccessSpec(sub, it), sub.CurrentPeriodStartsAt, sub.CurrentPeriodEndsAt, sub.CurrentPeriodEndsAt.UTC())
 }
 
 func itemPeriodSpan(sub *SubscriptionFact, it SubscriptionItemFact) time.Duration {
-	if !it.ProviderAccessDefaultSnapshot && it.AccessDurationHoursSnapshot != nil {
-		return time.Duration(*it.AccessDurationHoursSnapshot) * time.Hour
-	}
-	if sub.CurrentPeriodStartsAt != nil && sub.CurrentPeriodEndsAt != nil {
-		return sub.CurrentPeriodEndsAt.UTC().Sub(sub.CurrentPeriodStartsAt.UTC())
-	}
-	if sub.CurrentPeriodEndsAt != nil && sub.BillingIntervalMonths != nil && *sub.BillingIntervalMonths > 0 {
-		end := sub.CurrentPeriodEndsAt.UTC()
-		return end.Sub(calendarutil.AddMonths(end, -*sub.BillingIntervalMonths))
-	}
-	if sub.BillingIntervalHours != nil && *sub.BillingIntervalHours > 0 {
-		return time.Duration(*sub.BillingIntervalHours) * time.Hour
-	}
-	return 0
+	return PeriodSpan(itemAccessSpec(sub, it), sub.CurrentPeriodStartsAt, sub.CurrentPeriodEndsAt)
 }
 
 func isChargebackEnded(sub *SubscriptionFact) bool {
 	return sub.Status == models.StatusEnded && sub.CancelType != nil && *sub.CancelType == models.CancelTypeChargeback
+}
+
+func isUpgradeEnded(sub *SubscriptionFact) bool {
+	return sub.Status == models.StatusEnded && sub.CancelType != nil && *sub.CancelType == models.CancelTypeUpgrade
 }
 
 func chargebackBound(sub *SubscriptionFact, now time.Time) time.Time {
@@ -1199,6 +1242,36 @@ func graceSuppressedByRevocation(subWindows []ProjectedWindow, periods []PaidPer
 		hadLiveEnding = true
 	}
 	return refundRevoked || (hadEnding && !hadLiveEnding)
+}
+
+func backfillSubWindowPayment(out []ProjectedWindow, outIndices []int, projected []ProjectedWindow, start time.Time, end *time.Time, qty *int, paymentID *uuid.UUID) {
+	if paymentID == nil || len(projected) == 0 {
+		return
+	}
+	// Prefer exact start match (natural key), then fall back to matching
+	// granted end and quantity for schedule-read windows that lacked a start.
+	for j, w := range projected {
+		if w.PaymentID == nil && w.StartsAt.Equal(start) {
+			pid := cloneUUIDPtr(paymentID)
+			projected[j].PaymentID = pid
+			out[outIndices[j]].PaymentID = pid
+			return
+		}
+	}
+	for j, w := range projected {
+		if w.PaymentID != nil {
+			continue
+		}
+		if w.RevokedAt != nil && w.RevokeReason != nil && *w.RevokeReason == models.AccessRevokeSuperseded {
+			continue
+		}
+		if sameTimePtr(w.GrantedEndsAt, end) && sameQty(w.Quantity, qty) && !w.StartsAt.Before(start) {
+			pid := cloneUUIDPtr(paymentID)
+			projected[j].PaymentID = pid
+			out[outIndices[j]].PaymentID = pid
+			return
+		}
+	}
 }
 
 func hasMatchingSubWindow(projected []ProjectedWindow, existing []ExistingAccessRow, start time.Time, end *time.Time, qty *int) bool {
@@ -1310,7 +1383,8 @@ func projectedFromExisting(e ExistingAccessRow) ProjectedWindow {
 }
 
 func sameProjectedRow(e ExistingAccessRow, d ProjectedWindow) bool {
-	return e.StartsAt.Equal(d.StartsAt) &&
+	return sameUUIDPtr(e.PaymentID, d.PaymentID) &&
+		e.StartsAt.Equal(d.StartsAt) &&
 		sameTimePtr(e.EndsAt, d.EndsAt) &&
 		sameTimePtr(e.GrantedEndsAt, d.GrantedEndsAt) &&
 		sameTimePtr(e.RevokedAt, d.RevokedAt) &&
@@ -1347,6 +1421,21 @@ func sameQty(a, b *int) bool {
 		return a == nil && b == nil
 	}
 	return *a == *b
+}
+
+func sameUUIDPtr(a, b *uuid.UUID) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
+}
+
+func cloneUUIDPtr(id *uuid.UUID) *uuid.UUID {
+	if id == nil {
+		return nil
+	}
+	c := *id
+	return &c
 }
 
 func utcTimePtr(t *time.Time) *time.Time {

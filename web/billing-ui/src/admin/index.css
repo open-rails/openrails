@@ -1,5 +1,9 @@
 @import "tailwindcss" source(none);
 @source "./";
+@source "../components/ui/badge.tsx";
+@source "../components/ui/label.tsx";
+@source "../components/ui/separator.tsx";
+@source "../components/ui/skeleton.tsx";
 @import "tw-animate-css";
 
 @custom-variant dark (&:where([data-orba-theme="dark"], [data-orba-theme="dark"] *, .dark [data-orba-theme="inherit"], .dark [data-orba-theme="inherit"] *));

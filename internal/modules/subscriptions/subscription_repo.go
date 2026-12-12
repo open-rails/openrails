@@ -685,40 +685,29 @@ func (r *SubscriptionRepo) listPage(ctx context.Context, f SubscriptionFilters, 
 			return nil, err
 		}
 	}
+	base := gen.ListSubscriptionsPageParams{
+		MerchantID: mid.UUID(), CustomerID: customer, Status: status, SubStatus: subStatus, PriceID: price, Rail: rail,
+		CreatedAfter: f.CreatedAfter, CreatedBefore: f.CreatedBefore, CanceledAfter: f.CanceledAfter,
+		CanceledBefore: f.CanceledBefore, ExpiresBefore: f.ExpiresBefore, Dunning: f.Dunning,
+		ProductID: f.ProductID, StartedAfter: f.StartedAfter, StartedBefore: f.StartedBefore, CancelAtPeriodEnd: f.CancelAtPeriodEnd,
+		AfterAt: afterAt, AfterID: afterID, Ids: only, RowLimit: fetch,
+	}
 	var rows []gen.BillingSubscription
 	switch f.Sort {
 	case billing.SubscriptionSortCurrentPeriodEndsAt:
-		rows, err = q.ListSubscriptionsPageByPeriodEnd(ctx, gen.ListSubscriptionsPageByPeriodEndParams{
-			MerchantID: mid.UUID(), CustomerID: customer, Status: status, SubStatus: subStatus, PriceID: price, Rail: rail,
-			CreatedAfter: f.CreatedAfter, CreatedBefore: f.CreatedBefore, CanceledAfter: f.CanceledAfter,
-			CanceledBefore: f.CanceledBefore, ExpiresBefore: f.ExpiresBefore, Dunning: f.Dunning,
-			ProductID: f.ProductID, StartedAfter: f.StartedAfter, StartedBefore: f.StartedBefore, CancelAtPeriodEnd: f.CancelAtPeriodEnd,
-			AfterAt: afterAt, AfterID: afterID, Ids: only, RowLimit: fetch,
-		})
+		rows, err = q.ListSubscriptionsPageByPeriodEnd(ctx, gen.ListSubscriptionsPageByPeriodEndParams(base))
 	case billing.SubscriptionSortStartedAt:
 		rows, err = q.ListSubscriptionsPageByStart(ctx, gen.ListSubscriptionsPageByStartParams{
-			MerchantID: mid.UUID(), CustomerID: customer, Status: status, SubStatus: subStatus, PriceID: price, Rail: rail,
-			CreatedAfter: f.CreatedAfter, CreatedBefore: f.CreatedBefore, CanceledAfter: f.CanceledAfter,
-			CanceledBefore: f.CanceledBefore, ExpiresBefore: f.ExpiresBefore, Dunning: f.Dunning,
-			ProductID: f.ProductID, StartedAfter: f.StartedAfter, StartedBefore: f.StartedBefore, CancelAtPeriodEnd: f.CancelAtPeriodEnd,
-			AfterStartedAt: afterAt, AfterCreatedAt: afterCreatedAt, AfterID: afterID, Ids: only, RowLimit: fetch,
+			MerchantID: base.MerchantID, CustomerID: base.CustomerID, Status: base.Status, SubStatus: base.SubStatus, PriceID: base.PriceID, Rail: base.Rail,
+			CreatedAfter: base.CreatedAfter, CreatedBefore: base.CreatedBefore, CanceledAfter: base.CanceledAfter,
+			CanceledBefore: base.CanceledBefore, ExpiresBefore: base.ExpiresBefore, Dunning: base.Dunning,
+			ProductID: base.ProductID, StartedAfter: base.StartedAfter, StartedBefore: base.StartedBefore, CancelAtPeriodEnd: base.CancelAtPeriodEnd,
+			AfterStartedAt: afterAt, AfterCreatedAt: afterCreatedAt, AfterID: base.AfterID, Ids: base.Ids, RowLimit: base.RowLimit,
 		})
 	case billing.SubscriptionSortCanceledAt:
-		rows, err = q.ListSubscriptionsPageByCanceledAt(ctx, gen.ListSubscriptionsPageByCanceledAtParams{
-			MerchantID: mid.UUID(), CustomerID: customer, Status: status, SubStatus: subStatus, PriceID: price, Rail: rail,
-			CreatedAfter: f.CreatedAfter, CreatedBefore: f.CreatedBefore, CanceledAfter: f.CanceledAfter,
-			CanceledBefore: f.CanceledBefore, ExpiresBefore: f.ExpiresBefore, Dunning: f.Dunning,
-			ProductID: f.ProductID, StartedAfter: f.StartedAfter, StartedBefore: f.StartedBefore, CancelAtPeriodEnd: f.CancelAtPeriodEnd,
-			AfterAt: afterAt, AfterID: afterID, Ids: only, RowLimit: fetch,
-		})
+		rows, err = q.ListSubscriptionsPageByCanceledAt(ctx, gen.ListSubscriptionsPageByCanceledAtParams(base))
 	default:
-		rows, err = q.ListSubscriptionsPage(ctx, gen.ListSubscriptionsPageParams{
-			MerchantID: mid.UUID(), CustomerID: customer, Status: status, SubStatus: subStatus, PriceID: price, Rail: rail,
-			CreatedAfter: f.CreatedAfter, CreatedBefore: f.CreatedBefore, CanceledAfter: f.CanceledAfter,
-			CanceledBefore: f.CanceledBefore, ExpiresBefore: f.ExpiresBefore, Dunning: f.Dunning,
-			ProductID: f.ProductID, StartedAfter: f.StartedAfter, StartedBefore: f.StartedBefore, CancelAtPeriodEnd: f.CancelAtPeriodEnd,
-			AfterAt: afterAt, AfterID: afterID, Ids: only, RowLimit: fetch,
-		})
+		rows, err = q.ListSubscriptionsPage(ctx, base)
 	}
 	if err != nil {
 		return nil, err

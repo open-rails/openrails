@@ -254,6 +254,10 @@ type Decision struct {
 	// Decline is the provider's declined renewal behind a TransitionPastDue,
 	// when one was seen: the attempt OpenRails dunning counts and classifies.
 	Decline *RemoteTransaction
+	// UnpaidDue, when set alongside Decline, names the unpaid cycle due on an
+	// active NMI schedule whose current_period_ends_at was prematurely stamped
+	// to a future next_billing_at before the decline arrived.
+	UnpaidDue *time.Time
 	// Reason is a short cause slug for finding evidence / logs.
 	Reason string
 	// DecidedStatus and DecidedPeriodEnd are the row the decision was made

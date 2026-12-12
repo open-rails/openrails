@@ -37,12 +37,6 @@ export interface RawProductAccessGrant {
   revoke_reason?: string | null
 }
 
-export interface Page<T> {
-  data: T[]
-  has_more: boolean
-  next_cursor: string | null
-}
-
 // --- Subscription admin response (list/detail) ---
 
 // AdminSubscription is a subscription as the merchant routes serve it.
@@ -55,10 +49,6 @@ export type {
 } from "#orck/wire"
 
 // --- Catalog ---
-
-export type UsageAggregation =
-  "sum" | "count" | "max" | "min" | "unique_count" | "latest"
-export type UsagePriceModel = "per_unit" | "tiered" | "package"
 
 // PSPRoutingSkip mirrors the routing skip vocabulary
 // (internal/db/models/collection.go). null = the PSP is eligible.

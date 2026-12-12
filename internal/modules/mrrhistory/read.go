@@ -100,16 +100,20 @@ func cancelEpisodesSQL(extraWhere string) string {
          any_value(c.change_id) FILTER (WHERE c.rn = c.rv_rn) AS reversed_change
   FROM (
     SELECT e.*,
-           max(e.rn) FILTER (WHERE e.action <> 'reversed') OVER w AS st_rn,
-           min(e.rn) FILTER (WHERE e.action = 'reversed') OVER w AS rv_rn
+           max(e.rn) FILTER (WHERE e.action <> 'reversed' AND (e.rv_rn IS NULL OR e.rn < e.rv_rn)) OVER w AS st_rn
     FROM (
-      SELECT r.merchant_id, r.subscription_id, r.customer_id, r.id, r.occurred_at, r.change_id, r.action, r.cancel_type, r.decided_at, r.ends_at,
-             count(*) FILTER (WHERE r.action = 'decided') OVER w0 AS ep,
-             row_number() OVER w0 AS rn
-      FROM mrr_rows r WHERE r.kind = 'cancel'` + extraWhere + `
-      WINDOW w0 AS (PARTITION BY r.subscription_id ORDER BY r.occurred_at, r.id ROWS UNBOUNDED PRECEDING)
+      SELECT e.*,
+             min(e.rn) FILTER (WHERE e.action = 'reversed') OVER w AS rv_rn
+      FROM (
+        SELECT r.merchant_id, r.subscription_id, r.customer_id, r.id, r.occurred_at, r.change_id, r.action, r.cancel_type, r.decided_at, r.ends_at,
+               count(*) FILTER (WHERE r.action = 'decided') OVER w0 AS ep,
+               row_number() OVER w0 AS rn
+        FROM mrr_rows r WHERE r.kind = 'cancel'` + extraWhere + `
+        WINDOW w0 AS (PARTITION BY r.subscription_id ORDER BY r.occurred_at, r.id ROWS UNBOUNDED PRECEDING)
+      ) e
+      WHERE e.ep > 0
+      WINDOW w AS (PARTITION BY e.subscription_id, e.merchant_id, e.customer_id, e.ep)
     ) e
-    WHERE e.ep > 0
     WINDOW w AS (PARTITION BY e.subscription_id, e.merchant_id, e.customer_id, e.ep)
   ) c
   GROUP BY c.subscription_id, c.merchant_id, c.customer_id, c.ep`

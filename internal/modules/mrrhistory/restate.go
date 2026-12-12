@@ -170,12 +170,25 @@ func writeHistory(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subs 
 		if len(deleted) > 0 {
 			deletedCustomers = append(deletedCustomers, s.CustomerID)
 		}
-		// An entry its history said was a return stays one: the payments
-		// that showed it may since have been pruned.
-		returned := map[entry]bool{}
+		// An entry its history said was a return stays one even when
+		// StartedAt pulls back: the payments that showed it may since have
+		// been pruned. Key by (item, currency, product) earliest entry.
+		type earliestReturned struct {
+			at       time.Time
+			returned bool
+		}
+		earliest := map[entry]earliestReturned{}
 		for _, d := range deleted {
-			if d.Returned {
-				returned[entry{d.SubscriptionItemID, truncate(d.OccurredAt), d.Currency, d.ProductID}] = true
+			k := entry{d.SubscriptionItemID, d.Currency, d.ProductID}
+			at := truncate(d.OccurredAt)
+			if cur, ok := earliest[k]; !ok || at.Before(cur.at) || (at.Equal(cur.at) && d.Returned) {
+				earliest[k] = earliestReturned{at: at, returned: d.Returned}
+			}
+		}
+		returned := map[entry]bool{}
+		for k, v := range earliest {
+			if v.returned {
+				returned[k] = true
 			}
 		}
 		if s.PriceID == nil || prices[*s.PriceID] == nil {
@@ -216,7 +229,9 @@ func writeHistory(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subs 
 				}
 				written := levelRows(s, primaryID, level{currency: h.currency, product: h.product, price: h.price, mrr: h.before},
 					level{currency: h.currency, product: h.product, price: h.price, mrr: h.after}, h.at, h.cause, true)
-				if h.before == 0 && returned[entry{primaryID, h.at, h.currency, h.product}] {
+				ek := entry{primaryID, h.currency, h.product}
+				if h.before == 0 && returned[ek] {
+					delete(returned, ek)
 					for j := range written {
 						yes := true
 						written[j].Returned = &yes
@@ -268,10 +283,9 @@ func writeHistory(ctx context.Context, q *gen.Queries, merchant uuid.UUID, subs 
 	return nil
 }
 
-// entry is a history's level entering a product in a currency at an instant.
+// entry is a history's earliest level entering a product in a currency.
 type entry struct {
 	item     uuid.UUID
-	at       time.Time
 	currency string
 	product  uuid.UUID
 }

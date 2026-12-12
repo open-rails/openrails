@@ -43,11 +43,22 @@ func TestDriftWinnerSelection(t *testing.T) {
 		require.False(t, driftWinnerLess(newExpensive, oldCheap))
 	})
 
-	t.Run("equal price breaks tie by oldest started_at", func(t *testing.T) {
-		older := driftScheduleCandidate{ID: uuid.New(), IsCanceled: true, Amount: 23_000_000, Currency: "USD", CadenceHours: monthly, StartedAt: oct}
-		newer := driftScheduleCandidate{ID: uuid.New(), IsCanceled: false, Amount: 23_000_000, Currency: "USD", CadenceHours: monthly, StartedAt: jan}
+	t.Run("equal price among paying schedules breaks tie by oldest started_at", func(t *testing.T) {
+		older := driftScheduleCandidate{ID: uuid.New(), IsCanceled: true, HasRecentCharge: true, Amount: 23_000_000, Currency: "USD", CadenceHours: monthly, StartedAt: oct}
+		newer := driftScheduleCandidate{ID: uuid.New(), IsCanceled: false, HasRecentCharge: true, Amount: 23_000_000, Currency: "USD", CadenceHours: monthly, StartedAt: jan}
 		require.True(t, driftWinnerLess(older, newer))
 		require.False(t, driftWinnerLess(newer, older))
+	})
+
+	t.Run("neither paying with equal price prefers already-live local subscription over ended", func(t *testing.T) {
+		olderEnded := driftScheduleCandidate{ID: uuid.New(), Status: string(models.StatusEnded), IsCanceled: true, HasRecentCharge: false, Amount: 23_000_000, Currency: "USD", CadenceHours: monthly, StartedAt: oct}
+		newerLive := driftScheduleCandidate{ID: uuid.New(), Status: string(models.StatusActive), IsCanceled: false, HasRecentCharge: false, Amount: 23_000_000, Currency: "USD", CadenceHours: monthly, StartedAt: jan}
+		require.True(t, driftWinnerLess(newerLive, olderEnded))
+		require.False(t, driftWinnerLess(olderEnded, newerLive))
+
+		pastDueLive := driftScheduleCandidate{ID: uuid.New(), Status: string(models.StatusPastDue), IsCanceled: false, HasRecentCharge: false, Amount: 23_000_000, Currency: "USD", CadenceHours: monthly, StartedAt: jan}
+		require.True(t, driftWinnerLess(pastDueLive, olderEnded))
+		require.False(t, driftWinnerLess(olderEnded, pastDueLive))
 	})
 
 	t.Run("normalized cadence rate compares yearly against monthly accurately", func(t *testing.T) {

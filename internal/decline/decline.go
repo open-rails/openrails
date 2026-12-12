@@ -117,10 +117,10 @@ func ReasonFor(rail, code string) string {
 
 // ClassifyEvidence classifies a refusal with the issuer's code, its AVS/CVV
 // results and the networks' advice: the issuer's code names the cause of a
-// generic decline (issued), a security code mismatch is the reason whatever
-// the code said, and a postal code that did not match explains a generic
-// decline. A postal code that matched is no address failure: AVS answers a
-// street it was never sent as unmatched. Advice then stops a retry (advised).
+// generic decline (issued), and a security code or postal code mismatch
+// explains a generic decline. A postal code that matched is no address failure:
+// AVS answers a street it was never sent as unmatched. Advice then stops a
+// retry (advised).
 func ClassifyEvidence(e Evidence) Result {
 	r := lookup(e.Rail, e.Code, e.Text)
 	if r.Coverage != Mapped && strings.TrimSpace(e.FallbackCode) != "" {
@@ -132,7 +132,7 @@ func ClassifyEvidence(e Evidence) Result {
 	if !r.Reason.FraudSignal() {
 		generic := r.Reason == billing.DeclineGeneric || r.Reason == billing.DeclineDoNotHonor || r.Reason == billing.DeclineIncorrectNumber || r.Coverage != Mapped
 		switch {
-		case cvvMismatch(r.Rail, e.CVV):
+		case generic && cvvMismatch(r.Rail, e.CVV):
 			r = r.with(billing.DeclineIncorrectCVC)
 		case generic && zipMismatch(r.Rail, e.AVS):
 			r = r.with(billing.DeclineIncorrectZip)

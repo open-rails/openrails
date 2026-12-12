@@ -249,7 +249,10 @@ func (v *Verifier) maybeQueueResidualSweep(ctx context.Context, mid billing.Merc
 // HotHistoryWindow is the initial recent transaction window (Phase 2a) after
 // which an initial import's stale episode completes so dashboard views go live
 // while Phase 2b continues backfilling deeper history in the background.
-const HotHistoryWindow = 60 * 24 * time.Hour
+// 35 days covers one full monthly billing cycle plus a 5-day buffer so paced
+// rails (CCBill, 1 day/hr) clear stale_since promptly while deeper history
+// backfills asynchronously.
+const HotHistoryWindow = 35 * 24 * time.Hour
 
 // deferredHotWindowVerifyWait is how long a Phase-1 deferred row's
 // verification-only psp_reads entry waits while Phase 2a hot-window history
@@ -453,6 +456,48 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 			hadDeferred = true
 			next, hasNext := nextDue[sub.ID]
 			if sub.ProviderTerms == nil || !hasNext {
+				if sub.Rail == models.RailCCBill && sub.Status == models.StatusActive && !sub.CancelAtPeriodEnd {
+					if ps, perr := q.GetProviderSchedule(ctx, gen.GetProviderScheduleParams{
+						MerchantID:         sub.MerchantID,
+						PspID:              sub.PspID,
+						Rail:               string(sub.Rail),
+						RailSubscriptionID: sub.RailSubscriptionID,
+					}); perr == nil && ps.Status == "active" && ps.NextBillingAt != nil && ps.NextBillingAt.After(now) {
+						cycle := billingCycle{}
+						if sub.PriceID != uuid.Nil {
+							if h, m, cerr := cycleOf(ctx, v.DB, sub); cerr == nil {
+								cycle = billingCycle{h, m}
+							}
+						}
+						if !cycle.known() {
+							var h, m int
+							if ps.IntervalDays != nil && *ps.IntervalDays > 0 {
+								h = int(*ps.IntervalDays) * 24
+							}
+							if ps.IntervalMonths != nil && *ps.IntervalMonths > 0 {
+								m = int(*ps.IntervalMonths)
+							}
+							cycle = billingCycle{h, m}
+						}
+						var approved *time.Time
+						if b := charges[sub.ID]; b != nil {
+							approved = b.approved
+						}
+						to := ps.NextBillingAt.UTC()
+						from := ccbillSchedulePeriodStart(sub, cycle, approved, ps.LastBilledAt, to, now)
+						base := Decision{
+							Kind:             TransitionFirstPeriod,
+							NewPeriodStart:   &from,
+							NewPeriodEnd:     &to,
+							ReadAt:           sub.ProviderReadAt.UTC(),
+							DecidedStatus:    string(sub.Status),
+							DecidedPeriodEnd: sub.CurrentPeriodEndsAt,
+							Reason:           "hot_window_ccbill_provider_schedule",
+						}
+						decisions = append(decisions, pendingDecision{sub: sub, decision: base, paidAt: approved})
+						continue
+					}
+				}
 				unconfirmed = append(unconfirmed, sub.ID)
 				continue
 			}
@@ -595,7 +640,6 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 					MerchantID: mid.UUID(),
 					Ids:        unconfirmed,
 					ReadAt:     now,
-					DueAt:      now.Add(time.Hour),
 					FullRead:   false,
 				}); err != nil {
 					return err
@@ -609,6 +653,31 @@ func (v *Verifier) settleHotWindowSubscriptions(ctx context.Context, mid billing
 			return settledCount, hadDeferred, nil
 		}
 	}
+}
+
+// ccbillSchedulePeriodStart picks a truthful period start (< next and <= now)
+// for an active CCBill subscription whose provider schedule states a future
+// next_billing_at (> now).
+func ccbillSchedulePeriodStart(sub *models.Subscription, cycle billingCycle, approved, lastBilled *time.Time, next, now time.Time) time.Time {
+	if approved != nil && approved.Before(next) && !approved.After(now) {
+		return approved.UTC()
+	}
+	if cycle.known() {
+		from := cycle.add(next, -1)
+		if sub != nil && sub.StartedAt != nil && sub.StartedAt.After(from) && sub.StartedAt.Before(next) {
+			from = sub.StartedAt.UTC()
+		}
+		if from.Before(next) && !from.After(now) {
+			return from.UTC()
+		}
+	}
+	if lastBilled != nil && lastBilled.Before(next) && !lastBilled.After(now) {
+		return lastBilled.UTC()
+	}
+	if sub != nil && sub.StartedAt != nil && sub.StartedAt.Before(next) && !sub.StartedAt.After(now) && next.Sub(*sub.StartedAt) <= 366*24*time.Hour {
+		return sub.StartedAt.UTC()
+	}
+	return now.UTC()
 }
 
 // History marks (psp_refresh_watermarks event domains) and bounds shared by

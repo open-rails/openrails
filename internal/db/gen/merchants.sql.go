@@ -69,35 +69,6 @@ func (q *Queries) GetLiveMerchant(ctx context.Context, id uuid.UUID) (BillingMer
 	return i, err
 }
 
-const getLiveMerchantBySlug = `-- name: GetLiveMerchantBySlug :one
-SELECT id, slug, status, permission_group_id, environment, paired_merchant_id
-FROM billing.merchants
-WHERE slug = $1::text AND environment = 'live' AND deleted_at IS NULL
-`
-
-type GetLiveMerchantBySlugRow struct {
-	ID                uuid.UUID
-	Slug              string
-	Status            string
-	PermissionGroupID *string
-	Environment       string
-	PairedMerchantID  *uuid.UUID
-}
-
-func (q *Queries) GetLiveMerchantBySlug(ctx context.Context, slug string) (GetLiveMerchantBySlugRow, error) {
-	row := q.db.QueryRow(ctx, getLiveMerchantBySlug, slug)
-	var i GetLiveMerchantBySlugRow
-	err := row.Scan(
-		&i.ID,
-		&i.Slug,
-		&i.Status,
-		&i.PermissionGroupID,
-		&i.Environment,
-		&i.PairedMerchantID,
-	)
-	return i, err
-}
-
 const getLiveMerchantBySlugAndEnvironment = `-- name: GetLiveMerchantBySlugAndEnvironment :one
 SELECT id, slug, status, permission_group_id, environment, paired_merchant_id
 FROM billing.merchants

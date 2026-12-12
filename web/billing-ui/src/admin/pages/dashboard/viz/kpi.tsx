@@ -13,7 +13,7 @@ import { useAdminServices } from "#orba/context"
 import { cn } from "#orba/lib/utils"
 
 import {
-  isSnapshotOnly,
+  isAccumulatingFlowOnly,
   prepareSparklineData,
   sparklineDomain,
   tailKey,
@@ -445,7 +445,7 @@ export function KpiViz({
         : -1,
     [drawn, sparkDrawn, sparkMeasures, registry]
   )
-  const sparkHoldLast = !isSnapshotOnly(sparkMeasures, registry)
+  const sparkHoldLast = isAccumulatingFlowOnly(sparkMeasures, registry)
   if (!primary) return <Empty label="No measure" />
   if (split && lines)
     return (

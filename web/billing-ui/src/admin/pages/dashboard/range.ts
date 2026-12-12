@@ -637,9 +637,14 @@ export function rangeWords(
   return { previous: `in the previous ${span}`, ago: `${span} ago`, last }
 }
 
+// DAILY_RATE_MEASURES are rolling daily rate series that plot at daily grain on
+// ranges up to half a year (matching daily cash sparklines) rather than weekly.
+const DAILY_RATE_MEASURES = new Set(["committed_nrr"])
+
 // sparkQuery is a kpi's query by time: a level at each day, a flow each
 // day's, a rate each week's (each day's over a week or less, each month's
-// past half a year); a tile of a day or less draws its last 30 days by day.
+// past half a year); rolling daily rate measures stay daily up to half a year;
+// a tile of a day or less draws its last 30 days by day.
 export function sparkQuery(
   query: QueryMetricsParams,
   rate = false
@@ -647,15 +652,22 @@ export function sparkQuery(
   const last = query.range?.last ?? ""
   const short = /^\d+h$/.test(last) || last === "1d"
   const days = short ? 30 : queryDays(query)
-  const grain = rate
-    ? days <= 7
+  const dailyRate =
+    query.measures.length > 0 &&
+    query.measures.every((m) => DAILY_RATE_MEASURES.has(m))
+  const grain = dailyRate
+    ? days <= 183
       ? "day"
-      : days <= 183
+      : "month"
+    : rate
+      ? days <= 7
+        ? "day"
+        : days <= 183
+          ? "week"
+          : "month"
+      : days > MAX_BUCKETS - 2
         ? "week"
-        : "month"
-    : days > MAX_BUCKETS - 2
-      ? "week"
-      : "day"
+        : "day"
   return {
     ...query,
     by: ["time", ...(query.by ?? [])],

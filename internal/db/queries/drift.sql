@@ -523,40 +523,6 @@ WHERE pay.merchant_id = sqlc.arg(merchant_id)::uuid
 ORDER BY pay.occurred_at DESC, pay.id DESC
 LIMIT 1;
 
--- name: HasOtherLivePeerSubscription :one
--- Reports whether customer_id holds another live subscription on the same
--- product, tier group, or overlapping entitlement (excluding exclude_id).
-SELECT EXISTS (
-    SELECT 1
-    FROM billing.subscriptions s
-    JOIN billing.products p
-      ON p.merchant_id = s.merchant_id
-     AND p.id = s.product_id
-    WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
-      AND s.customer_id = sqlc.arg(customer_id)::uuid
-      AND s.id <> sqlc.arg(exclude_id)::uuid
-      AND s.deleted_at IS NULL
-      AND s.status IN ('active', 'past_due')
-      AND (
-          s.product_id = sqlc.arg(product_id)::uuid
-          OR (sqlc.narg(tier_group)::text IS NOT NULL AND s.tier_group = sqlc.narg(tier_group)::text)
-          OR (COALESCE(p.entitlements, '{}') && sqlc.arg(entitlements)::text[])
-      )
-)::boolean AS has_peer;
-
--- name: HasProviderCancelSucceededSince :one
--- Reports whether a provider_cancel action succeeded for subscription_id at or
--- after since.
-SELECT EXISTS (
-    SELECT 1
-    FROM billing.actions a
-    WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid
-      AND a.subscription_id = sqlc.arg(subscription_id)::uuid
-      AND a.intent_type = 'provider_cancel'
-      AND a.status = 'succeeded'
-      AND COALESCE(a.executed_at, a.updated_at) >= sqlc.arg(since)::timestamptz
-)::boolean AS stopped;
-
 -- name: ListDriftActiveSubMissingAccess :many
 -- Active local non-engine subscriptions backed by an active mirrored provider
 -- schedule whose customer currently holds zero live product_access for the
@@ -596,6 +562,10 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   AND NOT s.cancel_at_period_end
   AND (s.started_at IS NULL OR s.started_at <= sqlc.arg(now)::timestamptz)
   AND ps.status = 'active'
+  AND (
+      ps.next_billing_at > sqlc.arg(now)::timestamptz
+      OR s.current_period_ends_at > sqlc.arg(now)::timestamptz
+  )
   AND (sqlc.narg(customer_id)::uuid IS NULL OR s.customer_id = sqlc.narg(customer_id)::uuid)
   AND NOT EXISTS (
       SELECT 1
@@ -763,6 +733,10 @@ WHERE m.status = 'active'
             AND NOT s.cancel_at_period_end
             AND (s.started_at IS NULL OR s.started_at <= sqlc.arg(now)::timestamptz)
             AND ps.status = 'active'
+            AND (
+                ps.next_billing_at > sqlc.arg(now)::timestamptz
+                OR s.current_period_ends_at > sqlc.arg(now)::timestamptz
+            )
             AND NOT EXISTS (
                 SELECT 1
                 FROM billing.product_access pa

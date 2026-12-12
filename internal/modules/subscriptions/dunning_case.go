@@ -100,20 +100,40 @@ var ErrNoCaseInvoice = errors.New("the renewal has no open invoice to dun")
 // renewal's invoice its caller opened, or an NMI schedule's cycle bill,
 // recorded unpaid when NMI's receipt has not.
 func openCase(ctx context.Context, d *db.DB, sub *models.Subscription, now time.Time) (collection.Case, error) {
-	c, ok, err := LockCase(ctx, d, sub)
-	if err != nil || ok {
-		return c, err
-	}
-	if sub.CollectionPolicy != models.CollectionPolicyNMISchedule || sub.CurrentPeriodEndsAt == nil {
+	if sub == nil || sub.CurrentPeriodEndsAt == nil {
 		return collection.Case{}, fmt.Errorf("%w: subscription %s", ErrNoCaseInvoice, sub.ID)
 	}
-	if _, err := observed.CycleInvoice(ctx, d, sub, sub.CurrentPeriodEndsAt.UTC(), now); err != nil {
+	return openCaseAt(ctx, d, sub, sub.CurrentPeriodEndsAt.UTC(), now)
+}
+
+func openCaseAt(ctx context.Context, d *db.DB, sub *models.Subscription, due, now time.Time) (collection.Case, error) {
+	due = due.UTC()
+	inv, err := d.Gen(ctx).LockSubscriptionCase(ctx, gen.LockSubscriptionCaseParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID, DueAt: due})
+	if err == nil {
+		if c, ok := collection.CaseOf(inv); ok {
+			return c, nil
+		}
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return collection.Case{}, fmt.Errorf("lock the dunning case of %s: %w", sub.ID, err)
+	}
+	if sub.CollectionPolicy != models.CollectionPolicyNMISchedule {
+		return collection.Case{}, fmt.Errorf("%w: subscription %s", ErrNoCaseInvoice, sub.ID)
+	}
+	if _, err := observed.CycleInvoice(ctx, d, sub, due, now); err != nil {
 		return collection.Case{}, fmt.Errorf("open the cycle invoice of %s: %w", sub.ID, err)
 	}
-	if c, ok, err = LockCase(ctx, d, sub); err == nil && !ok {
-		err = fmt.Errorf("%w: subscription %s", ErrNoCaseInvoice, sub.ID)
+	inv, err = d.Gen(ctx).LockSubscriptionCase(ctx, gen.LockSubscriptionCaseParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID, DueAt: due})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return collection.Case{}, fmt.Errorf("%w: subscription %s", ErrNoCaseInvoice, sub.ID)
 	}
-	return c, err
+	if err != nil {
+		return collection.Case{}, fmt.Errorf("lock the dunning case of %s: %w", sub.ID, err)
+	}
+	c, ok := collection.CaseOf(inv)
+	if !ok {
+		return collection.Case{}, fmt.Errorf("%w: subscription %s", ErrNoCaseInvoice, sub.ID)
+	}
+	return c, nil
 }
 
 // regrantDunningAccess applies the current access_during_dunning to a

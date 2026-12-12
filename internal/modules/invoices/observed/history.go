@@ -91,6 +91,22 @@ func HistoricalBill(ctx context.Context, d *db.DB, sub *models.Subscription, rec
 		if !at.Truncate(24 * time.Hour).Before(first.FromDueAt.UTC().Truncate(24 * time.Hour)) {
 			return History{}, nil
 		}
+		// Before treating a receipt earlier than first.FromDueAt as pre-schedule
+		// history, check whether an open cycle invoice already holds its window
+		// or whether it is a live lead-cycle renewal/decline (e.g. NMI's schedule
+		// read advanced terms_due_at ahead of the current cycle's transaction pull).
+		if sub.Status.Live() && !receipt.HistoryOnly {
+			if _, ok, err := openCycleInvoiceForReceipt(ctx, q, sub, receipt); err != nil {
+				return History{}, err
+			} else if ok {
+				return History{}, nil
+			}
+			if _, ok, err := leadCycleForReceipt(ctx, q, sub, first, receipt); err != nil {
+				return History{}, err
+			} else if ok {
+				return History{}, nil
+			}
+		}
 		hours, months = int(first.CadenceHours), int(first.CadenceMonths)
 	} else {
 		noLiveSchedule := sub.Status == models.StatusEnded || receipt.HistoryOnly

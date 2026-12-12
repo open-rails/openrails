@@ -34,11 +34,6 @@ FOR UPDATE;
 UPDATE billing.merchants SET slug = sqlc.arg(slug)::text, updated_at = now()
 WHERE id = sqlc.arg(id)::uuid;
 
--- name: GetLiveMerchantBySlug :one
-SELECT id, slug, status, permission_group_id, environment, paired_merchant_id
-FROM billing.merchants
-WHERE slug = sqlc.arg(slug)::text AND environment = 'live' AND deleted_at IS NULL;
-
 -- name: GetLiveMerchantBySlugAndEnvironment :one
 SELECT id, slug, status, permission_group_id, environment, paired_merchant_id
 FROM billing.merchants

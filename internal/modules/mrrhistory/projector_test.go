@@ -104,3 +104,70 @@ func TestCanServeLayer2ExcludesDroppedRiskCases(t *testing.T) {
 	require.True(t, CanServeLayer2("SELECT * FROM mrr_ep UNION ALL SELECT * FROM mrr_ep_items"))
 	require.False(t, CanServeLayer2("SELECT * FROM mrr_rc"))
 }
+
+func TestProjectCustomerLateAmendedAfterReversedIgnored(t *testing.T) {
+	mid, cid, pspA, prodA, priceA := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	sub1, item1 := uuid.New(), uuid.New()
+	usd := "USD"
+	bFalse := false
+	i64 := func(v int64) *int64 { return &v }
+	str := func(s string) *string { return &s }
+	ts := func(v time.Time) *time.Time { return &v }
+
+	t1 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	tDecided := time.Date(2026, 1, 10, 0, 0, 0, 0, time.UTC)
+	tEnds := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
+	tReversed := time.Date(2026, 1, 15, 0, 0, 0, 0, time.UTC)
+	tLateAmend := time.Date(2026, 1, 20, 0, 0, 0, 0, time.UTC)
+	tBadEnds := time.Date(2026, 1, 12, 0, 0, 0, 0, time.UTC)
+
+	logs := []MRRLogRow{
+		{MerchantID: mid, ID: uuid.Must(uuid.NewV7()), SubscriptionID: sub1, SubscriptionItemID: &item1, CustomerID: cid, Kind: "level", OccurredAt: t1, ChangeID: uuid.New(), Currency: &usd, ProductID: &prodA, PriceID: &priceA, MRRBefore: i64(0), MRR: i64(1000), Cause: str(CauseSubscribed), Imported: &bFalse, Returned: &bFalse},
+		{MerchantID: mid, ID: uuid.Must(uuid.NewV7()), SubscriptionID: sub1, CustomerID: cid, Kind: "cancel", OccurredAt: tDecided, ChangeID: uuid.New(), Action: str("decided"), CancelType: str("user"), DecidedAt: ts(tDecided), EndsAt: ts(tEnds)},
+		{MerchantID: mid, ID: uuid.Must(uuid.NewV7()), SubscriptionID: sub1, CustomerID: cid, Kind: "cancel", OccurredAt: tReversed, ChangeID: uuid.New(), Action: str("reversed")},
+		// Late amended row arriving after reversal must not overwrite stRow.
+		{MerchantID: mid, ID: uuid.Must(uuid.NewV7()), SubscriptionID: sub1, CustomerID: cid, Kind: "cancel", OccurredAt: tLateAmend, ChangeID: uuid.New(), Action: str("amended"), CancelType: str("merchant"), DecidedAt: ts(tLateAmend), EndsAt: ts(tBadEnds)},
+	}
+
+	proj := ProjectCustomer(logs, CustomerMeta{SubPSP: map[uuid.UUID]uuid.UUID{sub1: pspA}})
+	require.Len(t, proj.CancelEpisodes, 1)
+	ep := proj.CancelEpisodes[0]
+	require.Equal(t, "user", ep.CancelType)
+	require.True(t, ep.DecidedAt.Equal(tDecided))
+	require.True(t, ep.EndsAt.Equal(tEnds))
+	require.NotNil(t, ep.ReversedAt)
+	require.True(t, ep.ReversedAt.Equal(tReversed))
+}
+
+func TestBuildCustomerRollupsCustomerCentricRetention(t *testing.T) {
+	volTrue := true
+	cid := uuid.New()
+	m1 := time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC)
+	m2 := time.Date(2026, 2, 5, 0, 0, 0, 0, time.UTC)
+	m2b := time.Date(2026, 2, 10, 0, 0, 0, 0, time.UTC)
+	m3a := time.Date(2026, 3, 5, 0, 0, 0, 0, time.UTC)
+	m3b := time.Date(2026, 3, 15, 0, 0, 0, 0, time.UTC)
+
+	// Month 1: new $10.
+	// Month 2: expand to $20, contract to $15 -> ends above opening $10 => GRR lost=0, NRR drop=-5.
+	// Month 3: churn $15->0, reactivate 0->$10 -> retained at $10 => churned=0, GRR lost=5, NRR drop=5.
+	movs := []Movement{
+		{ID: uuid.Must(uuid.NewV7()), CustomerID: cid, Currency: "USD", OccurredAt: m1, CohortAt: m1, Delta: 1000, MRRBefore: 0, MRRAfter: 1000, LogoDelta: 1, CustomerLogoDelta: 1, Kind: "new"},
+		{ID: uuid.Must(uuid.NewV7()), CustomerID: cid, Currency: "USD", OccurredAt: m2, CohortAt: m1, Delta: 1000, MRRBefore: 1000, MRRAfter: 2000, Kind: "expansion"},
+		{ID: uuid.Must(uuid.NewV7()), CustomerID: cid, Currency: "USD", OccurredAt: m2b, CohortAt: m1, Delta: -500, MRRBefore: 2000, MRRAfter: 1500, Kind: "contraction"},
+		{ID: uuid.Must(uuid.NewV7()), CustomerID: cid, Currency: "USD", OccurredAt: m3a, CohortAt: m1, Delta: -1500, MRRBefore: 1500, MRRAfter: 0, LogoDelta: -1, CustomerLogoDelta: -1, Kind: "churn", Voluntary: &volTrue, Cause: CauseCanceled},
+		{ID: uuid.Must(uuid.NewV7()), CustomerID: cid, Currency: "USD", OccurredAt: m3b, CohortAt: m1, Delta: 1000, MRRBefore: 0, MRRAfter: 1000, LogoDelta: 1, CustomerLogoDelta: 1, Kind: "reactivation"},
+	}
+
+	rollups := BuildCustomerRollups(movs, nil)
+
+	feb := rollups.Retention[RetentionKey{Currency: "USD", ProductID: uuid.Nil, MonthUTC: "2026-02-01"}]
+	require.Equal(t, int64(-500), feb.BaseMRRDrop, "Feb NRR drop = 1000 - 1500 = -500")
+	require.Equal(t, int64(0), feb.BaseMRRLost, "Feb GRR lost = max(1000 - 1500, 0) = 0 (no expand+contract double penalty)")
+	require.Equal(t, int64(0), feb.ChurnedVoluntary)
+
+	mar := rollups.Retention[RetentionKey{Currency: "USD", ProductID: uuid.Nil, MonthUTC: "2026-03-01"}]
+	require.Equal(t, int64(500), mar.BaseMRRDrop, "Mar NRR drop = 1500 - 1000 = 500")
+	require.Equal(t, int64(500), mar.BaseMRRLost, "Mar GRR lost = max(1500 - 1000, 0) = 500")
+	require.Equal(t, int64(0), mar.ChurnedVoluntary, "Mar reactivated customer must not count as churned")
+}

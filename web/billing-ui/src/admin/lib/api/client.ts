@@ -92,11 +92,6 @@ function buildURL(base: string, path: string, query?: RequestOptions["query"]) {
   return url
 }
 
-export interface ApiResponse<T> {
-  status: number
-  body: T
-}
-
 // One cursor page request: cursor is the previous page's next_cursor.
 export interface PageRequest {
   limit?: number
@@ -119,13 +114,6 @@ export async function collectCursorPages<T>(
       throw new Error("List paging stopped before all records were loaded")
     cursor = page.next_cursor
   }
-}
-
-// The cursor list envelope: next_cursor is null on the last page.
-export interface CursorEnvelope<T> {
-  data: T[]
-  has_more: boolean
-  next_cursor: string | null
 }
 
 export interface AdminClientOptions {
@@ -203,7 +191,7 @@ export function createAdminClient(options: AdminClientOptions) {
   async function send<T>(
     path: string,
     opts: RequestOptions
-  ): Promise<ApiResponse<T>> {
+  ): Promise<{ status: number; body: T }> {
     const res = await respond(path, opts)
     return {
       status: res.status,
@@ -235,7 +223,7 @@ export function createAdminClient(options: AdminClientOptions) {
   async function apiResponse<T>(
     path: string,
     opts: RequestOptions = {}
-  ): Promise<ApiResponse<T>> {
+  ): Promise<{ status: number; body: T }> {
     return send<T>(path, opts)
   }
   const api = async <T>(path: string, opts: RequestOptions = {}) =>

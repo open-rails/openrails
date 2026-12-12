@@ -520,35 +520,43 @@ func (q *Queries) NextPreparatoryPSPReadDue(ctx context.Context, arg NextPrepara
 
 const parkInconclusivePSPReads = `-- name: ParkInconclusivePSPReads :exec
 INSERT INTO billing.psp_reads (merchant_id, subscription_id, psp_id, reasons, due_at, attempts, last_read_at, last_error)
-SELECT s.merchant_id, s.id, s.psp_id, '{unverified}', $1::timestamptz, 1, $2::timestamptz, NULL
+SELECT s.merchant_id, s.id, s.psp_id, '{unverified}', $1::timestamptz + interval '1 hour', 1, $1::timestamptz, NULL
 FROM billing.subscriptions s
-WHERE s.merchant_id = $3::uuid
-  AND s.id = ANY($4::uuid[])
+WHERE s.merchant_id = $2::uuid
+  AND s.id = ANY($3::uuid[])
   AND s.deleted_at IS NULL
   AND s.collection_policy <> 'engine'
   AND s.rail_subscription_id IS NOT NULL
 ON CONFLICT (merchant_id, subscription_id) DO UPDATE
 SET reasons = CASE
-        WHEN $5::boolean THEN '{unverified}'::text[]
+        WHEN $4::boolean THEN '{unverified}'::text[]
         WHEN 'unverified' = ANY(billing.psp_reads.reasons) THEN billing.psp_reads.reasons
         ELSE array_append(billing.psp_reads.reasons, 'unverified')
     END,
     due_at = CASE
-        WHEN $5::boolean OR billing.psp_reads.reasons = '{unverified}' THEN $1::timestamptz
+        WHEN $4::boolean OR billing.psp_reads.reasons = '{unverified}' THEN
+            $1::timestamptz + CASE
+                WHEN billing.psp_reads.attempts + 1 >= 10 THEN interval '7 days'
+                WHEN billing.psp_reads.attempts + 1 >= 6 THEN interval '24 hours'
+                WHEN billing.psp_reads.attempts + 1 = 5 THEN interval '16 hours'
+                WHEN billing.psp_reads.attempts + 1 = 4 THEN interval '8 hours'
+                WHEN billing.psp_reads.attempts + 1 = 3 THEN interval '4 hours'
+                WHEN billing.psp_reads.attempts + 1 = 2 THEN interval '2 hours'
+                ELSE interval '1 hour'
+            END
         ELSE billing.psp_reads.due_at
     END,
     attempts = CASE
-        WHEN $5::boolean OR billing.psp_reads.reasons = '{unverified}' THEN billing.psp_reads.attempts + 1
+        WHEN $4::boolean OR billing.psp_reads.reasons = '{unverified}' THEN billing.psp_reads.attempts + 1
         ELSE billing.psp_reads.attempts
     END,
-    last_read_at = $2::timestamptz,
+    last_read_at = $1::timestamptz,
     last_error = NULL,
     blocked_by = NULL,
     updated_at = now()
 `
 
 type ParkInconclusivePSPReadsParams struct {
-	DueAt      time.Time
 	ReadAt     time.Time
 	MerchantID uuid.UUID
 	Ids        []uuid.UUID
@@ -557,13 +565,15 @@ type ParkInconclusivePSPReadsParams struct {
 
 // A provider read answered but could not settle the subscription: replace
 // preparatory reasons with 'unverified', clear any prior error, record
-// last_read_at, bump attempts, and schedule the next check at due_at.
+// last_read_at, bump attempts, and schedule the next check with exponential
+// backoff (1h -> 2h -> 4h -> 8h -> 16h -> 24h, and weekly once attempts >= 10)
+// so stalled, paused, or legacy zombie rows stop hammering provider APIs while
+// preserving unconfirmed/drift visibility.
 // A decision read (full_read = false) preserves any non-'unverified' reasons
 // queued while it ran (such as a person's 'requested' read) and leaves their
 // due_at untouched so they run their full read next.
 func (q *Queries) ParkInconclusivePSPReads(ctx context.Context, arg ParkInconclusivePSPReadsParams) error {
 	_, err := q.db.Exec(ctx, parkInconclusivePSPReads,
-		arg.DueAt,
 		arg.ReadAt,
 		arg.MerchantID,
 		arg.Ids,

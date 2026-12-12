@@ -240,7 +240,7 @@ func convergeSubscriptionFromSnapshotLookback(ctx context.Context, logger *slog.
 
 	mirror := func() error {
 		backfilled, _, err := applyDecisionSideEffects(ctx, database, sub, d, now, lookback, snapshotScheduleActive(sub, snap))
-		out.Backfilled = backfilled
+		out.Backfilled += backfilled
 		return err
 	}
 	endFirst := d.Kind == TransitionCancel && d.RemoteGone && sub.CollectionPolicy == models.CollectionPolicyNMISchedule
@@ -249,6 +249,14 @@ func convergeSubscriptionFromSnapshotLookback(ctx context.Context, logger *slog.
 		if err := mirror(); err != nil {
 			return out, err
 		}
+	}
+
+	beforeStatus := sub.Status
+	beforeCancelAtPeriodEnd := sub.CancelAtPeriodEnd
+	var beforeCanceledAt *time.Time
+	if sub.CanceledAt != nil {
+		at := *sub.CanceledAt
+		beforeCanceledAt = &at
 	}
 
 	applied, err := ApplyDecision(ctx, database, lc, sub, d, now)
@@ -264,6 +272,13 @@ func convergeSubscriptionFromSnapshotLookback(ctx context.Context, logger *slog.
 		}
 		if d.stale(cur) {
 			*sub = *cur
+			beforeStatus = sub.Status
+			beforeCancelAtPeriodEnd = sub.CancelAtPeriodEnd
+			beforeCanceledAt = nil
+			if sub.CanceledAt != nil {
+				at := *sub.CanceledAt
+				beforeCanceledAt = &at
+			}
 			if state, err = subscriptionStateFor(ctx, database, sub); err != nil {
 				return out, fmt.Errorf("converge subscription %s: %w", sub.ID, err)
 			}
@@ -276,6 +291,14 @@ func convergeSubscriptionFromSnapshotLookback(ctx context.Context, logger *slog.
 			}
 			if err := resolveDecisionHistoricalEndedAt(ctx, database, sub, &d, now); err != nil {
 				return out, fmt.Errorf("converge subscription %s: resolve historical end: %w", sub.ID, err)
+			}
+			endFirst = d.Kind == TransitionCancel && d.RemoteGone && sub.CollectionPolicy == models.CollectionPolicyNMISchedule
+			if !endFirst {
+				// Re-run mirror() on the reloaded row so d.Backfill carries
+				// ObservedBill and TransitionRenew is never silently dropped.
+				if err := mirror(); err != nil {
+					return out, err
+				}
 			}
 			out.Decision = d
 			if applied, err = ApplyDecision(ctx, database, lc, sub, d, now); err != nil {
@@ -301,6 +324,14 @@ func convergeSubscriptionFromSnapshotLookback(ctx context.Context, logger *slog.
 	if endFirst {
 		if err := mirror(); err != nil {
 			return out, err
+		}
+	}
+	canceledTransition := (sub.Status == models.StatusEnded && beforeStatus != models.StatusEnded) ||
+		(sub.CancelAtPeriodEnd && !beforeCancelAtPeriodEnd) ||
+		(sub.CanceledAt != nil && (beforeCanceledAt == nil || sub.CanceledAt.Before(*beforeCanceledAt)))
+	if canceledTransition && (sub.Status == models.StatusEnded || sub.CancelAtPeriodEnd) {
+		if err := RaiseRefundsAfterCancel(ctx, database, sub, now, snapshotScheduleActive(sub, snap)); err != nil {
+			return out, fmt.Errorf("converge subscription %s: charges after cancel: %w", sub.ID, err)
 		}
 	}
 	return out, nil
@@ -411,6 +442,11 @@ func refundChargesAfterCancel(ctx context.Context, database *db.DB, sub *models.
 			return err
 		}
 		charged = true
+	}
+	if sub.Status == models.StatusEnded || sub.CancelAtPeriodEnd {
+		if err := RaiseRefundsAfterCancel(ctx, database, sub, now, scheduleActive); err != nil {
+			return err
+		}
 	}
 	if !charged {
 		return nil

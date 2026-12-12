@@ -65,6 +65,7 @@ const MEASURE_GROUPS: readonly {
       "cancellations",
       "subscriber_churn_rate",
       "nrr",
+      "committed_nrr",
       "grr",
       "cohort_retention",
       "cohort_ltv",

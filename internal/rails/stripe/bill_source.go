@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/retry"
 )
@@ -45,9 +46,10 @@ type StripeBillPayment struct {
 	ID, ChargeID, PaymentIntentID, Kind, Status, Currency string
 	// PaymentMethodRef is the Charge's payment method (pm_…): the card it was
 	// taken from.
-	PaymentMethodRef string
-	Amount           int64
-	PaidAt           time.Time
+	PaymentMethodRef     string
+	CardBrand, CardLast4 string
+	Amount               int64
+	PaidAt               time.Time
 }
 
 type stripeBillList struct {
@@ -99,6 +101,8 @@ type stripeVerifiedCharge struct {
 	AmountCaptured  int64
 	PaymentIntentID string
 	PaymentMethod   string
+	CardBrand       string
+	CardLast4       string
 }
 
 // stripeChargeIndex indexes already-fetched Stripe charges by Charge ID and
@@ -116,16 +120,19 @@ func newStripeChargeIndex(rawCharges []json.RawMessage) *stripeChargeIndex {
 	}
 	for _, raw := range rawCharges {
 		var c struct {
-			ID             string          `json:"id"`
-			Customer       json.RawMessage `json:"customer"`
-			Status         string          `json:"status"`
-			Currency       string          `json:"currency"`
-			Captured       bool            `json:"captured"`
-			Paid           bool            `json:"paid"`
-			Amount         int64           `json:"amount"`
-			AmountCaptured int64           `json:"amount_captured"`
-			Intent         json.RawMessage `json:"payment_intent"`
-			PaymentMethod  string          `json:"payment_method"`
+			ID                   string          `json:"id"`
+			Customer             json.RawMessage `json:"customer"`
+			Status               string          `json:"status"`
+			Currency             string          `json:"currency"`
+			Captured             bool            `json:"captured"`
+			Paid                 bool            `json:"paid"`
+			Amount               int64           `json:"amount"`
+			AmountCaptured       int64           `json:"amount_captured"`
+			Intent               json.RawMessage `json:"payment_intent"`
+			PaymentMethod        string          `json:"payment_method"`
+			PaymentMethodDetails struct {
+				Card payments.StripeCardDetails `json:"card"`
+			} `json:"payment_method_details"`
 		}
 		if json.Unmarshal(raw, &c) != nil || strings.TrimSpace(c.ID) == "" {
 			continue
@@ -141,6 +148,9 @@ func newStripeChargeIndex(rawCharges []json.RawMessage) *stripeChargeIndex {
 			AmountCaptured:  c.AmountCaptured,
 			PaymentIntentID: stripeObjectID(c.Intent),
 			PaymentMethod:   strings.TrimSpace(c.PaymentMethod),
+		}
+		if card := payments.NormalizeStripeCard(c.PaymentMethodDetails.Card); card != nil {
+			vc.CardBrand, vc.CardLast4 = card.Brand, card.Last4
 		}
 		idx.byChargeID[vc.ID] = vc
 		if vc.PaymentIntentID != "" {
@@ -479,6 +489,7 @@ func (p *HTTPStripeLivenessProber) hydrateBillPayment(ctx context.Context, invoi
 		} else if c, ok := charges.lookupPaymentIntentCharge(r.PaymentIntentID, r.Currency, r.Amount); ok {
 			r.ChargeID = c.ID
 			r.PaymentMethodRef = c.PaymentMethod
+			r.CardBrand, r.CardLast4 = c.CardBrand, c.CardLast4
 			return r, nil
 		} else {
 			body, err := p.billGet(ctx, "/v1/payment_intents/"+url.PathEscape(r.PaymentIntentID), url.Values{"expand[]": {"latest_charge"}})
@@ -505,26 +516,27 @@ func (p *HTTPStripeLivenessProber) hydrateBillPayment(ctx context.Context, invoi
 		return r, fmt.Errorf("Stripe invoice payment %s has no verified Charge", r.ID)
 	}
 	if len(expandedCharge) > 0 {
-		methodRef, err := verifyBillCharge(expandedCharge, r)
+		verified, err := verifyBillCharge(expandedCharge, r)
 		if err != nil {
 			return r, err
 		}
-		r.PaymentMethodRef = methodRef
+		r.PaymentMethodRef, r.CardBrand, r.CardLast4 = verified.PaymentMethodRef, verified.CardBrand, verified.CardLast4
 		return r, nil
 	}
 	if c, ok := charges.lookupCharge(r.ChargeID, r.PaymentIntentID, r.Currency, r.Amount); ok {
 		r.PaymentMethodRef = c.PaymentMethod
+		r.CardBrand, r.CardLast4 = c.CardBrand, c.CardLast4
 		return r, nil
 	}
 	body, err := p.billGet(ctx, "/v1/charges/"+url.PathEscape(r.ChargeID), nil)
 	if err != nil {
 		return r, err
 	}
-	methodRef, err := verifyBillCharge(body, r)
+	verified, err := verifyBillCharge(body, r)
 	if err != nil {
 		return r, err
 	}
-	r.PaymentMethodRef = methodRef
+	r.PaymentMethodRef, r.CardBrand, r.CardLast4 = verified.PaymentMethodRef, verified.CardBrand, verified.CardLast4
 	return r, nil
 }
 
@@ -543,7 +555,12 @@ func verifyBillPaymentIntent(body []byte, r StripeBillPayment) (string, json.Raw
 	return stripeObjectID(intent.LatestCharge), intent.LatestCharge, nil
 }
 
-func verifyBillCharge(body []byte, r StripeBillPayment) (string, error) {
+type verifiedBillCharge struct {
+	PaymentMethodRef     string
+	CardBrand, CardLast4 string
+}
+
+func verifyBillCharge(body []byte, r StripeBillPayment) (verifiedBillCharge, error) {
 	var charge struct {
 		ID, Status, Currency string
 		Captured, Paid       bool
@@ -551,17 +568,24 @@ func verifyBillCharge(body []byte, r StripeBillPayment) (string, error) {
 		AmountCaptured       int64           `json:"amount_captured"`
 		Intent               json.RawMessage `json:"payment_intent"`
 		PaymentMethod        string          `json:"payment_method"`
+		PaymentMethodDetails struct {
+			Card payments.StripeCardDetails `json:"card"`
+		} `json:"payment_method_details"`
 	}
 	if err := json.Unmarshal(body, &charge); err != nil {
-		return "", fmt.Errorf("decode Stripe invoice Charge: %w", err)
+		return verifiedBillCharge{}, fmt.Errorf("decode Stripe invoice Charge: %w", err)
 	}
 	if charge.ID != r.ChargeID || charge.Status != "succeeded" || !charge.Paid || !charge.Captured || !strings.EqualFold(charge.Currency, r.Currency) || charge.AmountCaptured != r.Amount {
-		return "", fmt.Errorf("Stripe invoice payment %s does not match a captured Charge", r.ID)
+		return verifiedBillCharge{}, fmt.Errorf("Stripe invoice payment %s does not match a captured Charge", r.ID)
 	}
 	if r.PaymentIntentID != "" && stripeObjectID(charge.Intent) != r.PaymentIntentID {
-		return "", fmt.Errorf("Stripe invoice payment %s Charge belongs to another PaymentIntent", r.ID)
+		return verifiedBillCharge{}, fmt.Errorf("Stripe invoice payment %s Charge belongs to another PaymentIntent", r.ID)
 	}
-	return strings.TrimSpace(charge.PaymentMethod), nil
+	out := verifiedBillCharge{PaymentMethodRef: strings.TrimSpace(charge.PaymentMethod)}
+	if card := payments.NormalizeStripeCard(charge.PaymentMethodDetails.Card); card != nil {
+		out.CardBrand, out.CardLast4 = card.Brand, card.Last4
+	}
+	return out, nil
 }
 
 func (p *HTTPStripeLivenessProber) visitBillList(ctx context.Context, path string, query url.Values, visit func(json.RawMessage) error) error {

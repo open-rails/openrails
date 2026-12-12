@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/servicelog"
+	"github.com/open-rails/openrails/internal/shared/calendarutil"
 )
 
 // Access writes one merchant's access grants on a query handle. Each grant
@@ -72,6 +73,9 @@ func seats(quantity *int) (*int32, error) {
 func (a *Access) Grant(ctx context.Context, in GrantInput) (row gen.BillingProductAccess, created bool, err error) {
 	if in.Product == uuid.Nil {
 		return row, false, errors.New("access: a grant needs its product")
+	}
+	if in.Source == models.AccessSourceSubscription && in.EndsAt == nil {
+		return row, false, errors.New("access: a subscription grant must have a finite end")
 	}
 	starts := in.StartsAt
 	if starts.IsZero() {
@@ -356,10 +360,12 @@ func SubscriptionWindow(startedAt, periodStart, periodEnd *time.Time, hours *int
 		return start, end, true
 	}
 	if hours == nil {
-		if start == nil && end == nil {
+		// Fail closed: a recurring subscription window must never default to
+		// indefinite (ends_at = nil) access.
+		if end == nil || start != nil && !end.After(*start) {
 			return nil, nil, false
 		}
-		return start, nil, true
+		return start, end, true
 	}
 	if *hours <= 0 {
 		return nil, nil, false
@@ -369,4 +375,78 @@ func SubscriptionWindow(startedAt, periodStart, periodEnd *time.Time, hours *int
 	}
 	at := start.Add(time.Duration(*hours) * time.Hour)
 	return start, &at, true
+}
+
+// AccessPeriodSpec carries the accepted access-window rules for a subscription
+// or subscription item, shared between live grant writers and recomputation.
+type AccessPeriodSpec struct {
+	ProviderAccessDefault bool
+	AccessDurationHours   *int
+	CalendarAnchored      bool
+	IsPrimary             bool
+	CollectionPolicy      models.CollectionPolicy
+	BillingIntervalMonths *int
+	BillingIntervalHours  *int
+}
+
+// AccessEnd computes the accepted access window end for spec over
+// [start, periodEnd). Provider-default and calendar-anchored (without explicit
+// hourly duration) specs end at periodEnd; an explicit hourly duration runs
+// from start (or periodEnd when start is unknown); otherwise access is
+// indefinite (nil).
+func AccessEnd(spec AccessPeriodSpec, start, periodEnd *time.Time) *time.Time {
+	if spec.ProviderAccessDefault {
+		return utcTimePtr(periodEnd)
+	}
+	if spec.AccessDurationHours == nil {
+		if spec.CalendarAnchored {
+			return utcTimePtr(periodEnd)
+		}
+		return nil
+	}
+	if start == nil {
+		return utcTimePtr(periodEnd)
+	}
+	end := start.UTC().Add(time.Duration(*spec.AccessDurationHours) * time.Hour)
+	return &end
+}
+
+// MatchesBillingPeriod reports whether spec's access window matches the
+// subscription's billing period ending at end. Renewal grace applies only to
+// continuous membership access matching its billing period.
+func MatchesBillingPeriod(spec AccessPeriodSpec, start, currentPeriodEnd *time.Time, end time.Time) bool {
+	if spec.ProviderAccessDefault {
+		return currentPeriodEnd != nil && currentPeriodEnd.Equal(end)
+	}
+	if spec.AccessDurationHours == nil {
+		if !spec.IsPrimary && spec.CalendarAnchored {
+			return currentPeriodEnd != nil && currentPeriodEnd.Equal(end)
+		}
+		return false
+	}
+	if spec.IsPrimary && spec.CollectionPolicy != models.CollectionPolicyEngine && spec.BillingIntervalHours != nil {
+		return *spec.AccessDurationHours == *spec.BillingIntervalHours
+	}
+	return start != nil && end.UTC().Sub(start.UTC()) == time.Duration(*spec.AccessDurationHours)*time.Hour
+}
+
+// PeriodSpan returns a subscription or item's period length: an explicit hourly
+// access duration when set, else the recorded [start, end) span, else the
+// billing cycle (calendar months counted back from end, or billing hours); zero
+// when none is known.
+func PeriodSpan(spec AccessPeriodSpec, start, end *time.Time) time.Duration {
+	if !spec.ProviderAccessDefault && spec.AccessDurationHours != nil {
+		return time.Duration(*spec.AccessDurationHours) * time.Hour
+	}
+	if start != nil && end != nil {
+		return end.UTC().Sub(start.UTC())
+	}
+	if end != nil && spec.BillingIntervalMonths != nil && *spec.BillingIntervalMonths > 0 {
+		e := end.UTC()
+		return e.Sub(calendarutil.AddMonths(e, -*spec.BillingIntervalMonths))
+	}
+	if spec.BillingIntervalHours != nil && *spec.BillingIntervalHours > 0 {
+		return time.Duration(*spec.BillingIntervalHours) * time.Hour
+	}
+	return 0
 }

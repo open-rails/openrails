@@ -75,78 +75,6 @@ func (q *Queries) GetLatestDriftStillBillingCharge(ctx context.Context, arg GetL
 	return i, err
 }
 
-const hasOtherLivePeerSubscription = `-- name: HasOtherLivePeerSubscription :one
-SELECT EXISTS (
-    SELECT 1
-    FROM billing.subscriptions s
-    JOIN billing.products p
-      ON p.merchant_id = s.merchant_id
-     AND p.id = s.product_id
-    WHERE s.merchant_id = $1::uuid
-      AND s.customer_id = $2::uuid
-      AND s.id <> $3::uuid
-      AND s.deleted_at IS NULL
-      AND s.status IN ('active', 'past_due')
-      AND (
-          s.product_id = $4::uuid
-          OR ($5::text IS NOT NULL AND s.tier_group = $5::text)
-          OR (COALESCE(p.entitlements, '{}') && $6::text[])
-      )
-)::boolean AS has_peer
-`
-
-type HasOtherLivePeerSubscriptionParams struct {
-	MerchantID   uuid.UUID
-	CustomerID   uuid.UUID
-	ExcludeID    uuid.UUID
-	ProductID    uuid.UUID
-	TierGroup    *string
-	Entitlements []string
-}
-
-// Reports whether customer_id holds another live subscription on the same
-// product, tier group, or overlapping entitlement (excluding exclude_id).
-func (q *Queries) HasOtherLivePeerSubscription(ctx context.Context, arg HasOtherLivePeerSubscriptionParams) (bool, error) {
-	row := q.db.QueryRow(ctx, hasOtherLivePeerSubscription,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.ExcludeID,
-		arg.ProductID,
-		arg.TierGroup,
-		arg.Entitlements,
-	)
-	var has_peer bool
-	err := row.Scan(&has_peer)
-	return has_peer, err
-}
-
-const hasProviderCancelSucceededSince = `-- name: HasProviderCancelSucceededSince :one
-SELECT EXISTS (
-    SELECT 1
-    FROM billing.actions a
-    WHERE a.merchant_id = $1::uuid
-      AND a.subscription_id = $2::uuid
-      AND a.intent_type = 'provider_cancel'
-      AND a.status = 'succeeded'
-      AND COALESCE(a.executed_at, a.updated_at) >= $3::timestamptz
-)::boolean AS stopped
-`
-
-type HasProviderCancelSucceededSinceParams struct {
-	MerchantID     uuid.UUID
-	SubscriptionID uuid.UUID
-	Since          time.Time
-}
-
-// Reports whether a provider_cancel action succeeded for subscription_id at or
-// after since.
-func (q *Queries) HasProviderCancelSucceededSince(ctx context.Context, arg HasProviderCancelSucceededSinceParams) (bool, error) {
-	row := q.db.QueryRow(ctx, hasProviderCancelSucceededSince, arg.MerchantID, arg.SubscriptionID, arg.Since)
-	var stopped bool
-	err := row.Scan(&stopped)
-	return stopped, err
-}
-
 const listDriftActiveSubMissingAccess = `-- name: ListDriftActiveSubMissingAccess :many
 SELECT s.id,
        s.customer_id,
@@ -182,6 +110,10 @@ WHERE s.merchant_id = $1::uuid
   AND NOT s.cancel_at_period_end
   AND (s.started_at IS NULL OR s.started_at <= $2::timestamptz)
   AND ps.status = 'active'
+  AND (
+      ps.next_billing_at > $2::timestamptz
+      OR s.current_period_ends_at > $2::timestamptz
+  )
   AND ($3::uuid IS NULL OR s.customer_id = $3::uuid)
   AND NOT EXISTS (
       SELECT 1
@@ -751,6 +683,10 @@ WHERE m.status = 'active'
             AND NOT s.cancel_at_period_end
             AND (s.started_at IS NULL OR s.started_at <= $3::timestamptz)
             AND ps.status = 'active'
+            AND (
+                ps.next_billing_at > $3::timestamptz
+                OR s.current_period_ends_at > $3::timestamptz
+            )
             AND NOT EXISTS (
                 SELECT 1
                 FROM billing.product_access pa

@@ -265,52 +265,50 @@ func addMovementToRollups(r *CustomerRollups, productID uuid.UUID, movs []Moveme
 		byMonth[mk] = append(byMonth[mk], m)
 	}
 
-	// Opening-base monthly retention/churn deltas (exact telescoping match to compileMRRBase).
+	// Opening-base monthly retention/churn deltas (exact customer-centric cohort-to-end
+	// match to compileMRRBase): customers with MRR > 0 at month start who churn and
+	// reactivate within the month are retained at their ending MRR; GRR compares
+	// LEAST(MRR_end, effectiveStart) against effectiveStart without double-penalizing
+	// expand+contract swings.
 	for mk, grp := range byMonth {
 		slices.SortFunc(grp, func(a, b Movement) int {
 			return cmp.Or(compareTime(a.OccurredAt, b.OccurredAt), compareUUID(a.ID, b.ID))
 		})
-		var prefresh []Movement
-		for _, m := range grp {
-			if m.LogoDelta == 1 {
-				break
-			}
-			prefresh = append(prefresh, m)
-		}
-		if len(prefresh) == 0 {
+		held := grp[0].MRRBefore
+		if held <= 0 {
 			continue
 		}
-		held := prefresh[0].MRRBefore
-		var totalLost, totalDropped int64
-		var rv RetentionVals
-		for _, m := range prefresh {
-			switch m.Kind {
-			case "expansion":
-				totalDropped += -m.Delta
-			case "contraction":
-				totalLost += -m.Delta
-				totalDropped += -m.Delta
-			case "churn":
-				totalLost += -m.Delta
-				totalDropped += -m.Delta
-				lost := -int64(m.LogoDelta)
-				switch churnTypeOf(m.Voluntary, m.Cause) {
-				case "voluntary":
-					rv.ChurnedVoluntary += lost
-				case "involuntary":
-					rv.ChurnedInvoluntary += lost
-				case "chargeback":
-					rv.ChurnedChargeback += lost
-				default:
-					rv.ChurnedUnknown += lost
-				}
-			case "correction":
-				rv.BaseMRRCorrected += -m.Delta
-				rv.BasePruned += -int64(m.LogoDelta)
+		last := grp[len(grp)-1]
+		mrrEnd := last.MRRAfter
+		var corrMRR int64
+		for _, m := range grp {
+			if m.Kind == "correction" {
+				corrMRR += -m.Delta
 			}
 		}
-		rv.BaseMRRLost = min(totalLost, held)
-		rv.BaseMRRDrop = min(totalDropped, held)
+		var rv RetentionVals
+		if mrrEnd == 0 && last.Kind == "correction" {
+			rv.BasePruned = 1
+			rv.BaseMRRCorrected = held
+		} else {
+			corr := min(max(corrMRR, 0), held)
+			effectiveStart := held - corr
+			rv.BaseMRRCorrected = corr
+			rv.BaseMRRDrop = effectiveStart - mrrEnd
+			rv.BaseMRRLost = max(effectiveStart-mrrEnd, 0)
+			if mrrEnd == 0 && last.Kind == "churn" {
+				switch churnTypeOf(last.Voluntary, last.Cause) {
+				case "voluntary":
+					rv.ChurnedVoluntary = 1
+				case "involuntary":
+					rv.ChurnedInvoluntary = 1
+				case "chargeback":
+					rv.ChurnedChargeback = 1
+				default:
+					rv.ChurnedUnknown = 1
+				}
+			}
+		}
 		if !rv.isZero() {
 			rk := RetentionKey{Currency: mk.currency, ProductID: productID, MonthUTC: mk.monthUTC}
 			cur := r.Retention[rk]

@@ -875,8 +875,15 @@ func (s *StripeWebhookService) recordStripeRefund(ctx context.Context, refund st
 	if original == nil {
 		var err error
 		original, err = s.lookupStripeOriginalPayment(ctx, refund.Charge, refund.PaymentIntent)
-		if errors.Is(err, errStripeOriginalUnknown) && webhooks.QuietUnknownObject(ctx, s.Log, s.DB, refund.Metadata[booktag.StripeKey], refundID) {
-			return nil
+		if errors.Is(err, errStripeOriginalUnknown) {
+			if webhooks.QuietUnknownObject(ctx, s.Log, s.DB, refund.Metadata[booktag.StripeKey], refundID) {
+				return nil
+			}
+			psp, pspErr := db.RequirePSPID(ctx)
+			if pspErr != nil {
+				return fmt.Errorf("record stripe refund: %w", pspErr)
+			}
+			return s.keepForCharge(ctx, psp, refund.Charge, refund.PaymentIntent, "refund.updated", refundID, refund)
 		}
 		if err != nil {
 			return err
@@ -913,6 +920,29 @@ func (s *StripeWebhookService) recordStripeRefund(ctx context.Context, refund st
 			}
 			return nil
 		}); err != nil {
+			if errors.Is(err, payments.ErrRefundExceedsPayment) {
+				originalID := original.ID
+				action := fmt.Sprintf("Stripe refund %s is on charge %s (transaction %s), whose reversals leave less than the charged amount to reverse, so OpenRails books no second reversal. Confirm the dispute or refund on the charge in Stripe; no second reversal is booked.", refundID, billing.PaymentID(original.ID).String(), original.TransactionID)
+				if alertErr := incidents.RecordLedgerRepair(ctx, s.DB, s.now(), incidents.LedgerRepair{
+					Action:            action,
+					Provider:          "stripe",
+					Operation:         "refund_reversal",
+					IdempotencyKey:    "stripe:refund_reversal:" + refundID,
+					TransactionID:     refundID,
+					CustomerID:        original.CustomerID.String(),
+					OriginalPaymentID: &originalID,
+					SubscriptionID:    original.SubscriptionID,
+					Err:               err,
+					Metadata: map[string]any{
+						"refund_id": refundID,
+						"status":    strings.TrimSpace(refund.Status),
+						"reason":    strings.TrimSpace(refund.Reason),
+					},
+				}); alertErr != nil {
+					return fmt.Errorf("record stripe refund ledger repair alert: %w", alertErr)
+				}
+				return nil
+			}
 			return err
 		}
 	}

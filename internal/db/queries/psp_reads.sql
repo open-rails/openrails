@@ -148,12 +148,15 @@ LIMIT 500;
 -- name: ParkInconclusivePSPReads :exec
 -- A provider read answered but could not settle the subscription: replace
 -- preparatory reasons with 'unverified', clear any prior error, record
--- last_read_at, bump attempts, and schedule the next check at due_at.
+-- last_read_at, bump attempts, and schedule the next check with exponential
+-- backoff (1h -> 2h -> 4h -> 8h -> 16h -> 24h, and weekly once attempts >= 10)
+-- so stalled, paused, or legacy zombie rows stop hammering provider APIs while
+-- preserving unconfirmed/drift visibility.
 -- A decision read (full_read = false) preserves any non-'unverified' reasons
 -- queued while it ran (such as a person's 'requested' read) and leaves their
 -- due_at untouched so they run their full read next.
 INSERT INTO billing.psp_reads (merchant_id, subscription_id, psp_id, reasons, due_at, attempts, last_read_at, last_error)
-SELECT s.merchant_id, s.id, s.psp_id, '{unverified}', sqlc.arg(due_at)::timestamptz, 1, sqlc.arg(read_at)::timestamptz, NULL
+SELECT s.merchant_id, s.id, s.psp_id, '{unverified}', sqlc.arg(read_at)::timestamptz + interval '1 hour', 1, sqlc.arg(read_at)::timestamptz, NULL
 FROM billing.subscriptions s
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   AND s.id = ANY(sqlc.arg(ids)::uuid[])
@@ -167,7 +170,16 @@ SET reasons = CASE
         ELSE array_append(billing.psp_reads.reasons, 'unverified')
     END,
     due_at = CASE
-        WHEN sqlc.arg(full_read)::boolean OR billing.psp_reads.reasons = '{unverified}' THEN sqlc.arg(due_at)::timestamptz
+        WHEN sqlc.arg(full_read)::boolean OR billing.psp_reads.reasons = '{unverified}' THEN
+            sqlc.arg(read_at)::timestamptz + CASE
+                WHEN billing.psp_reads.attempts + 1 >= 10 THEN interval '7 days'
+                WHEN billing.psp_reads.attempts + 1 >= 6 THEN interval '24 hours'
+                WHEN billing.psp_reads.attempts + 1 = 5 THEN interval '16 hours'
+                WHEN billing.psp_reads.attempts + 1 = 4 THEN interval '8 hours'
+                WHEN billing.psp_reads.attempts + 1 = 3 THEN interval '4 hours'
+                WHEN billing.psp_reads.attempts + 1 = 2 THEN interval '2 hours'
+                ELSE interval '1 hour'
+            END
         ELSE billing.psp_reads.due_at
     END,
     attempts = CASE

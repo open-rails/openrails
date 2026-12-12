@@ -160,4 +160,37 @@ func TestPriceSubscribersRollupIncludesArchivedAndNormalizesMRR(t *testing.T) {
 	require.Equal(t, int64(1), detail.Subscribers.PastDue)
 	require.NotNil(t, detail.Subscribers.MRR)
 	require.Equal(t, catalogwire.Decimal("57"), *detail.Subscribers.MRR)
+
+	// Distinct customer counting & live-PSP test exclusion:
+	// 1) A single customer holding 2 active subscriptions on the same price counts
+	//    as 1 distinct active subscriber while summing both subscriptions' MRR.
+	// 2) Once a live PSP exists on the merchant, subscriptions on the test PSP are
+	//    excluded from both subscriber counts and MRR.
+	livePSPID := uuid.New()
+	_, err = pool.Exec(ctx, `INSERT INTO billing.psps (merchant_id, id, key, rail, environment, account_id) VALUES ($1, $2, 'mobius-live', 'nmi', 'live', 'acct-live')`, merchantID, livePSPID)
+	require.NoError(t, err)
+	dupCustID := uuid.New()
+	_, err = pool.Exec(ctx, `INSERT INTO billing.customers (merchant_id, id) VALUES ($1, $2)`, merchantID, dupCustID)
+	require.NoError(t, err)
+	periodEnd := now.Add(24 * time.Hour)
+	for range 2 {
+		_, err = pool.Exec(ctx, `INSERT INTO billing.subscriptions (merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription, status, current_period_ends_at, provider_access_default_snapshot) VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', true, 'active', $7, false)`,
+			merchantID, uuid.New(), dupCustID, productID, currentMonthlyID, livePSPID, periodEnd)
+		require.NoError(t, err)
+	}
+
+	pageLive, err := svc.ListPrices(mctx, billing.PriceListParams{})
+	require.NoError(t, err)
+	byIDLive := make(map[billing.PriceID]billing.Price, len(pageLive.Items))
+	for _, p := range pageLive.Items {
+		byIDLive[p.ID] = p
+	}
+	// Legacy price only had test-PSP subs -> excluded once live PSP exists.
+	require.Equal(t, int64(0), byIDLive[billing.PriceID("pro:monthly:v1")].Subscribers.Active)
+	require.Equal(t, int64(0), byIDLive[billing.PriceID("pro:monthly:v1")].Subscribers.PastDue)
+	require.Equal(t, catalogwire.Decimal("0"), *byIDLive[billing.PriceID("pro:monthly:v1")].Subscribers.MRR)
+	// Current price has 1 distinct live customer with 2 active $23 subs -> Active=1, MRR=$46 (test-PSP sub excluded).
+	require.Equal(t, int64(1), byIDLive[billing.PriceID("pro:monthly:v2")].Subscribers.Active)
+	require.Equal(t, int64(0), byIDLive[billing.PriceID("pro:monthly:v2")].Subscribers.PastDue)
+	require.Equal(t, catalogwire.Decimal("46"), *byIDLive[billing.PriceID("pro:monthly:v2")].Subscribers.MRR)
 }

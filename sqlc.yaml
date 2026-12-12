@@ -14,6 +14,7 @@ sql:
       - "internal/migrate/postgres/0009_payment_attempts_payment_method_attempted_at_idx.up.sql"
       - "internal/migrate/postgres/0010_normalize_future_ended_subscriptions.up.sql"
       - "internal/migrate/postgres/0011_psp_lookup_indexes.up.sql"
+      - "internal/migrate/postgres/0012_enforce_access_and_ended_invariants.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:

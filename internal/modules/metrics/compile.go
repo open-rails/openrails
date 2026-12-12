@@ -218,6 +218,8 @@ func compileRawWithProjection(plan *Plan, merchantID uuid.UUID, burns []burn, de
 			st, err = compileTrailing(plan, merchantID, leaves, k.prior)
 		case "committed":
 			st, err = compileCommitted(plan, merchantID, leaves)
+		case "committed_nrr":
+			st, err = compileCommittedNRR(plan, merchantID, leaves)
 		case "unconfirmed":
 			st, err = compileUnconfirmed(plan, merchantID, leaves)
 		case "first_payments":
@@ -250,7 +252,7 @@ func compileRawWithProjection(plan *Plan, merchantID uuid.UUID, burns []burn, de
 // logFamilies read what the MRR log derives (mrrhistory.Derived).
 var logFamilies = map[Family]bool{
 	FamMRR: true, FamMRRFlows: true, FamMRRBase: true, FamExpansion: true, FamPlanMoves: true, FamEntries: true,
-	FamMRRTrailing: true, FamScheduled: true, FamCommitted: true, FamUnconfirmed: true, FamCohort: true, FamCancellations: true,
+	FamMRRTrailing: true, FamScheduled: true, FamCommitted: true, FamCommittedNRR: true, FamUnconfirmed: true, FamCohort: true, FamCancellations: true,
 	FamRisk: true, FamRiskMoves: true, FamRenewalsDue: true, FamForecast: true,
 }
 
@@ -260,7 +262,7 @@ var logFamilies = map[Family]bool{
 // need live mrr_rk/mrr_now state and skip projection checks completely.
 var projectedFamilies = map[Family]bool{
 	FamMRR: true, FamMRRFlows: true, FamMRRBase: true, FamExpansion: true, FamPlanMoves: true, FamEntries: true,
-	FamMRRTrailing: true, FamCommitted: true, FamUnconfirmed: true, FamCohort: true, FamCancellations: true,
+	FamMRRTrailing: true, FamCommitted: true, FamCommittedNRR: true, FamUnconfirmed: true, FamCohort: true, FamCancellations: true,
 }
 
 // canUseProjection reports whether plan references at least one MRR family
@@ -455,6 +457,7 @@ var merchantCols = map[Family]string{
 	FamEntries:          "m.merchant_id",
 	FamScheduled:        "m.merchant_id",
 	FamCommitted:        "l.merchant_id",
+	FamCommittedNRR:     "m.merchant_id",
 	FamUnconfirmed:      "t.merchant_id",
 	FamMembers:          "pa.merchant_id",
 	FamMemberMoves:      "mm.merchant_id",

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"slices"
 	"strings"
 	"time"
@@ -39,7 +40,7 @@ const (
 	// changes, streamed a thousand transactions per page.
 	nmiHistoryWindow = 7 * 24 * time.Hour
 	// nmiHistoryHotMaxWindow caps window width inside reconcile.HotHistoryWindow
-	// so Phase 2a stays responsive and crosses the 60-day boundary cleanly.
+	// so Phase 2a stays responsive and crosses the hot-window boundary cleanly.
 	nmiHistoryHotMaxWindow = 7 * 24 * time.Hour
 	// nmiHistoryColdMaxWindow caps adaptive window growth during Phase 2b
 	// historical backfill on sparse or empty ranges.
@@ -58,6 +59,10 @@ const (
 	nmiHistorySparseTxns = nmiint.QueryPageLimit / 4
 	// nmiHistoryRunWindows bounds the completed windows one run reads.
 	nmiHistoryRunWindows = 12
+	// nmiHistoryRunBudget bounds wall-clock time spent in one StepHistory run
+	// so slow sweeps yield cleanly to a fresh River job well before
+	// KindPSPHistory's 1h timeout expires.
+	nmiHistoryRunBudget = 20 * time.Minute
 	// nmiHistoryMaxSplitsPerRun bounds total bisection splits in a single run
 	// so persistently failing windows cannot spin indefinitely.
 	nmiHistoryMaxSplitsPerRun = 32
@@ -84,6 +89,33 @@ type historySegment struct {
 	wasSplit bool
 }
 
+// nmiHistoryWallClock reads wall time for StepHistory's yield budget. Overridden in tests.
+var nmiHistoryWallClock = func() time.Time { return time.Now() } //openrails:clock wall-clock yield budget before River job timeout
+
+// nmiProviderFetchError marks an outbound NMI HTTP error raised while placing
+// a streamed page inside recordNMIHistory (filtered report or schedule read)
+// so StepHistory classifies it as a provider read failure eligible for window
+// bisection rather than an opaque local persistence error.
+type nmiProviderFetchError struct {
+	err error
+}
+
+func (e *nmiProviderFetchError) Error() string { return e.err.Error() }
+func (e *nmiProviderFetchError) Unwrap() error { return e.err }
+
+func isProviderFetchError(err error) bool {
+	var fe *nmiProviderFetchError
+	return errors.As(err, &fe)
+}
+
+func isProviderTimeoutError(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
+
 // shouldSplitHistoryWindow reports whether a provider read failure over a date
 // window should bisect the window in half rather than aborting immediately.
 // Caller cancellations, rejected credentials, and pacing backoffs never split.
@@ -99,7 +131,7 @@ func shouldSplitHistoryWindow(ctx context.Context, err error) bool {
 	}
 	return isXMLSyntaxError(err) ||
 		errors.Is(err, nmiint.ErrResponseTooLarge) ||
-		errors.Is(err, context.DeadlineExceeded)
+		isProviderTimeoutError(err)
 }
 
 func maxHistoryWindowFor(inCold bool) time.Duration {
@@ -151,12 +183,7 @@ func streamNMITransactions(ctx context.Context, d *db.DB, lc *subscriptions.Subs
 		StartDate: from.Format(nmiint.QueryTimeFormat),
 		EndDate:   to.Add(-time.Second).Format(nmiint.QueryTimeFormat),
 	}
-	var endedToSettle map[uuid.UUID]struct{}
-	if skipRecorded {
-		// StepHistory sweeps strictly newest-to-oldest, so once every page of
-		// this window is recorded we can safely backdate discovery-ended rows.
-		endedToSettle = map[uuid.UUID]struct{}{}
-	}
+	endedToSettle := map[uuid.UUID]struct{}{}
 	err = client.PageTransactions(nmiint.Bulk(ctx), filter, time.Time{}, func(page []nmiint.QueryTransaction) error {
 		stats.pages++
 		stats.txns += len(page)
@@ -167,7 +194,9 @@ func streamNMITransactions(ctx context.Context, d *db.DB, lc *subscriptions.Subs
 			return nil
 		}
 		if rerr := recordNMIHistory(ctx, d, lc, client, merchantID, psp, page, skipRecorded, endedToSettle, now); rerr != nil {
-			recordErr = rerr
+			if !isProviderFetchError(rerr) {
+				recordErr = rerr
+			}
 			return rerr
 		}
 		return nil
@@ -216,10 +245,14 @@ func StepHistory(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLi
 	hotCutoff := now.Add(-reconcile.HotHistoryWindow)
 	window := nmiHistoryWindow
 	var pending []historySegment
+	runStarted := nmiHistoryWallClock()
 	completed, splits := 0, 0
 	for completed < nmiHistoryRunWindows {
 		if err := ctx.Err(); err != nil {
 			return 0, err
+		}
+		if completed > 0 && nmiHistoryWallClock().Sub(runStarted) >= nmiHistoryRunBudget {
+			return time.Second, nil
 		}
 		var seg historySegment
 		if len(pending) > 0 {
@@ -237,7 +270,7 @@ func StepHistory(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLi
 			}
 			from := maxTime(cursor.Add(-window), floor)
 			if cursor.After(hotCutoff) && from.Before(hotCutoff) {
-				// Land cleanly on the 60-day hot-window boundary so Phase 2a
+				// Land cleanly on the hot-window boundary so Phase 2a
 				// settles live subscriptions without pulling extra cold days.
 				from = hotCutoff
 			}
@@ -278,10 +311,12 @@ func StepHistory(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLi
 		crossedHotWindow := seg.to.After(hotCutoff) && !seg.from.After(hotCutoff)
 		window = adaptHistoryWindow(window, seg.to.Sub(seg.from), stats, !seg.from.After(hotCutoff), seg.wasSplit)
 		cursor = seg.from
-		if crossedHotWindow {
-			// Yield right after crossing the 60-day hot window so Phase 2a
-			// settles live periods and completes initial catch-up immediately
-			// while Phase 2b resumes deeper backfill on the next run.
+		if crossedHotWindow || nmiHistoryWallClock().Sub(runStarted) >= nmiHistoryRunBudget {
+			// Yield right after crossing the hot window (so Phase 2a settles
+			// live periods and completes initial catch-up immediately while
+			// Phase 2b resumes deeper backfill on the next run) or once the
+			// wall-clock yield budget is reached so a fresh River job continues
+			// cleanly without hitting the 1h job timeout.
 			return time.Second, nil
 		}
 	}
@@ -448,7 +483,7 @@ func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscript
 		if isDiscoveryEndedSubscription(current) {
 			if endedCollector != nil {
 				endedCollector[sub] = struct{}{}
-			} else if skipRecorded {
+			} else {
 				if localEnded == nil {
 					localEnded = map[uuid.UUID]struct{}{}
 				}
@@ -757,7 +792,7 @@ func placeNMICharges(ctx context.Context, q *gen.Queries, client *nmiint.NMIClie
 func landNMISchedule(ctx context.Context, d *db.DB, client *nmiint.NMIClient, merchantID, psp, customer uuid.UUID, schedule string, charges []reconcile.RemoteTransaction, now time.Time) (uuid.UUID, string, string, error) {
 	rec, live, err := client.GetSubscription(nmiint.Bulk(ctx), schedule)
 	if err != nil {
-		return uuid.Nil, "", "", fmt.Errorf("nmi schedule %s: %w", schedule, err)
+		return uuid.Nil, "", "", &nmiProviderFetchError{err: fmt.Errorf("nmi schedule %s: %w", schedule, err)}
 	}
 	if strings.TrimSpace(rec.ID) == "" {
 		return uuid.Nil, "NMI holds no schedule " + schedule + " under this key", "", nil
@@ -1206,7 +1241,7 @@ func tieCharges(ctx context.Context, client *nmiint.NMIClient, candidates map[st
 			n := min(len(charges), nmiint.MaxQueryIDs)
 			report, err := client.TransactionReport(nmiint.Bulk(ctx), nmiint.QueryFilter{TransactionID: strings.Join(charges[:n], ","), SubscriptionID: schedule})
 			if err != nil {
-				return ties, fmt.Errorf("nmi filtered report of %s: %w", schedule, err)
+				return ties, &nmiProviderFetchError{err: fmt.Errorf("nmi filtered report of %s: %w", schedule, err)}
 			}
 			for _, t := range report.Transactions {
 				id := strings.TrimSpace(t.TransactionID)

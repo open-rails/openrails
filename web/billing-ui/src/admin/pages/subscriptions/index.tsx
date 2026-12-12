@@ -25,6 +25,7 @@ import type { AdminSubscription } from "#orba/lib/api/types"
 import { useCatalogArea, useMerchantConfig } from "#orba/lib/capabilities"
 import { downloadCsv } from "#orba/lib/csv"
 import { useUrlCursor } from "#orba/lib/cursor-pages"
+import { scanFilteredPage } from "#orba/lib/filtered-pages"
 import {
   customerLabel,
   cycleLabel,
@@ -148,28 +149,17 @@ export function SubscriptionsPage() {
       "filtered-view",
       { view, filters, limit: pages.size, cursor: pages.cursor },
     ],
-    queryFn: async ({ signal }) => {
-      const matched: AdminSubscription[] = []
-      let cursor: string | undefined = pages.cursor || undefined
-      let nextCursor: string | null = null
-      const batchLimit = Math.max(pages.size, 100)
-      for (let scan = 0; scan < 12; scan++) {
-        const page = await listSubscriptions(
-          filters,
-          cursor ? pages.size : batchLimit,
-          cursor,
-          signal
-        )
-        for (const item of page.data) {
-          if (viewPredicate?.(item)) matched.push(item)
+    queryFn: async ({ signal }) =>
+      scanFilteredPage(
+        (limit, cursor) => listSubscriptions(filters, limit, cursor, signal),
+        (item) => Boolean(viewPredicate?.(item)),
+        {
+          pageSize: pages.size,
+          cursor: pages.cursor || undefined,
+          batchLimit: Math.min(200, Math.max(pages.size * 2, 100)),
+          maxScans: 20,
         }
-        nextCursor = page.next_cursor ?? null
-        if (matched.length >= pages.size || !nextCursor || page.data.length === 0)
-          break
-        cursor = nextCursor
-      }
-      return { data: matched, next_cursor: nextCursor }
-    },
+      ),
     enabled: Boolean(viewPredicate),
     placeholderData: keepPreviousData,
     meta: { errorAction: "Load subscriptions" },

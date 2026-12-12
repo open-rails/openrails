@@ -60,6 +60,22 @@ export function isSnapshotOnly(
   return measures.every((m) => registry.measure(m)?.class === "snapshot")
 }
 
+// isAccumulatingFlowOnly reports whether every plotted measure is an
+// accumulating additive or distinct flow count/sum (such as cash or new
+// customers) that starts at 0 at midnight UTC. Rates, ratios, medians, and
+// snapshots return false so real in-progress drops are never hidden flat.
+export function isAccumulatingFlowOnly(
+  measures: string[] | undefined,
+  registry?: Pick<Registry, "measure">
+): boolean {
+  if (!measures || measures.length === 0 || !registry) return false
+  return measures.every((m) => {
+    const meta = registry.measure(m)
+    if (!meta || meta.unit === "ratio") return false
+    return meta.class === "additive" || meta.class === "distinct"
+  })
+}
+
 // isForecastSeries reports whether a chart plots forward-looking forecast
 // measures or explicitly runs over a forward ("next") horizon.
 export function isForecastSeries(
@@ -296,9 +312,11 @@ export function splitSeriesTail<T extends Record<string, unknown>>(
 }
 
 // prepareSparklineData splits sparkline rows into solid complete points and a
-// muted dashed tail. When holdLastComplete is true (non-snapshot flows/rates),
-// the dashed tail holds the last complete point horizontally so an in-progress
-// $0 day never draws a cliff drop or squashes the sparkline domain.
+// muted dashed tail. When holdLastComplete is true (accumulating additive flow
+// sums only), the dashed tail holds the last complete point horizontally so an
+// in-progress $0 day never draws a cliff drop or squashes the sparkline domain.
+// For rates, ratios, and snapshots, actual in-progress values render as-is and
+// explicit backend nulls stay null (never fabricated from the previous bucket).
 export function prepareSparklineData(
   data: Record<string, number | string | null>[],
   series: { key: string }[],
@@ -331,11 +349,11 @@ export function prepareSparklineData(
         out[tk] = anchor && i === anchor.index ? anchor.value : null
       } else {
         out[s.key] = null
-        if (anchor && holdLastComplete) {
+        const raw = row[s.key]
+        if (anchor && holdLastComplete && isFiniteNumber(raw)) {
           out[tk] = anchor.value
         } else {
-          const raw = row[s.key]
-          out[tk] = isFiniteNumber(raw) ? raw : (anchor?.value ?? null)
+          out[tk] = isFiniteNumber(raw) ? raw : null
         }
       }
     }

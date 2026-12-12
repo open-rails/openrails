@@ -22,6 +22,23 @@ func RebillPaymentAlreadyObserved(ctx context.Context, d *db.DB, merchantID uuid
 }
 
 func rebillPaymentAlreadyObserved(ctx context.Context, d *db.DB, merchantID uuid.UUID, target subscriptions.ManualRebillPayload) (bool, error) {
+	if target.InvoiceID != nil && *target.InvoiceID != uuid.Nil {
+		inv, err := d.Gen(ctx).GetInvoice(ctx, gen.GetInvoiceParams{MerchantID: merchantID, ID: *target.InvoiceID})
+		if err == nil {
+			if inv.Status != "open" {
+				return true, nil
+			}
+			captured, cerr := d.Gen(ctx).ObservedInvoiceCaptured(ctx, gen.ObservedInvoiceCapturedParams{MerchantID: merchantID, InvoiceID: inv.ID})
+			if cerr != nil {
+				return false, cerr
+			}
+			if captured >= inv.Total {
+				return true, nil
+			}
+		} else if !db.IsNotFound(err) {
+			return false, err
+		}
+	}
 	rows, err := d.Gen(ctx).ListCompletedManualRebillPaymentCoverage(ctx, gen.ListCompletedManualRebillPaymentCoverageParams{MerchantID: merchantID, SubscriptionID: target.Renewal.SubscriptionID, PspID: target.Instrument.PSPID})
 	if err != nil {
 		return false, err

@@ -367,27 +367,6 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
                  AND pi.expires_at IS NOT NULL AND pi.expires_at < sqlc.arg(now)::timestamptz))
   );
 
--- A chargeback revokes access. Ordinary cancellation only stops billing and
--- leaves all previously purchased access windows intact, including indefinite
--- and longer-than-billing-period terms.
--- name: ListDeadSubsWithLiveAccess :many
-SELECT s.id, s.customer_id, s.status,
-       NULL::timestamptz AS current_period_ends_at, s.canceled_at AS ended_at
-FROM billing.subscriptions s
-WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
-  AND (sqlc.narg(customer_id)::uuid IS NULL OR s.customer_id = sqlc.narg(customer_id)::uuid)
-  AND s.deleted_at IS NULL AND s.status = 'ended' AND s.cancel_type = 'chargeback'
-  AND EXISTS (
-      SELECT 1 FROM billing.product_access e
-      WHERE e.merchant_id = s.merchant_id
-        AND e.source_type = 'subscription' AND e.source_id = s.id::text
-        AND e.revoked_at IS NULL AND e.deleted_at IS NULL
-        AND (e.ends_at IS NULL OR (e.ends_at > sqlc.arg(now)::timestamptz AND e.ends_at > s.canceled_at)
-             OR e.starts_at >= s.canceled_at)
-  )
-ORDER BY s.canceled_at, s.id
-LIMIT sqlc.arg(row_limit)::int;
-
 -- Customers whose derived product_access rows diverge from current
 -- subscription facts (e.g. dead chargeback subs with live access, canceled or
 -- suspend-policy past_due subs carrying stale open grace, or active subs

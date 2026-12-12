@@ -192,6 +192,9 @@ func (s *EntitlementService) PushAccess(ctx context.Context, p PushAccessParams)
 	if p.Quantity != nil && (*p.Quantity < 1 || p.SourceType != models.AccessSourceSubscription && p.SourceType != models.AccessSourceGrace) {
 		return nil, fmt.Errorf("only a per-seat subscription's access has seats")
 	}
+	if p.SourceType == models.AccessSourceSubscription && p.Indefinite {
+		return nil, fmt.Errorf("subscription access cannot be indefinite")
+	}
 	now := s.now()
 	merchantID, err := merchant.Require(ctx)
 	if err != nil {
@@ -235,7 +238,7 @@ func (s *EntitlementService) PushAccess(ctx context.Context, p PushAccessParams)
 		// A subscription's accepted payment interval is immutable, even when a
 		// longer or indefinite grant already covers it. Exact interval replay
 		// keeps every paid period without stacking or truncating overlap.
-		if p.SourceType == models.AccessSourceSubscription && (p.EndsAt != nil || p.Indefinite) {
+		if p.SourceType == models.AccessSourceSubscription && p.EndsAt != nil {
 			start := now
 			if p.NotBefore != nil {
 				start = p.NotBefore.UTC()

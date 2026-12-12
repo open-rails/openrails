@@ -136,11 +136,11 @@ func TestFreshnessBookThroughAndWindowScopedCatchUp(t *testing.T) {
 			mid.UUID(), uuid.New(), custLive, pspNMI, invID, now.Add(-48*time.Hour))
 		require.NoError(t, err)
 
-		// Ancient 2020 canceled subscription on nmi-main: unread, missing price_id & started_at, ended in 2020, still in psp_reads.
+		// Ancient 2020 ended subscription on nmi-main: unread, missing price_id & started_at, ended in 2020, still in psp_reads.
 		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.subscriptions (
 			merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription,
 			status, started_at, ended_at, canceled_at, cancel_type, provider_read_at)
-			VALUES ($1, $2, $3, $4, NULL, $5, 'nmi', 'nmi_schedule', true, 'canceled', NULL, $6, $6, 'user', NULL)`,
+			VALUES ($1, $2, $3, $4, NULL, $5, 'nmi', 'nmi_schedule', true, 'ended', NULL, $6, $6, 'user', NULL)`,
 			mid.UUID(), subOldCancel, custOldCancel, prodID, pspNMI, time.Date(2020, 5, 1, 0, 0, 0, 0, time.UTC))
 		require.NoError(t, err)
 		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.psp_reads (merchant_id, subscription_id, psp_id, reasons, due_at)
@@ -182,13 +182,29 @@ func TestFreshnessBookThroughAndWindowScopedCatchUp(t *testing.T) {
 		require.Len(t, mrrRes.Rows, 1)
 		require.Equal(t, MoneyCell{Amount: 4000, Scale: 6}, mrrRes.Rows[0][1])
 
+		// With stripe-fresh synced and nmi-main undated, partial-PSP bounds keep
+		// combined cash/payments populated (reporting nmi-main undated in Freshness),
+		// while querying undated nmi-main alone stays held/null.
 		cashRes, err := svc.Execute(mctx, planCash30d)
 		require.NoError(t, err)
 		require.Nil(t, cashRes.KnownThrough)
-		require.NotEmpty(t, cashRes.Rows)
-		for _, row := range cashRes.Rows {
-			require.Nil(t, row[1], "cash must stay held/null until CatchUp and psp_history finish")
-			require.Nil(t, row[2], "payments must stay held/null until CatchUp and psp_history finish")
+		require.Len(t, cashRes.Rows, 1)
+		require.Equal(t, MoneyCell{Amount: 2000, Scale: 6}, cashRes.Rows[0][1])
+		require.Equal(t, int64(1), cashRes.Rows[0][2])
+
+		planNMICash30d, verr := ValidateAt(&Query{
+			Measures: []string{"cash", "payments"},
+			Filters:  map[string][]string{"psp": {billing.PSPID(pspNMI).String()}},
+			Range:    &QueryRange{Last: "30d"},
+		}, now)
+		require.Nil(t, verr)
+		nmiCashRes, err := svc.Execute(mctx, planNMICash30d)
+		require.NoError(t, err)
+		require.Nil(t, nmiCashRes.KnownThrough)
+		require.NotEmpty(t, nmiCashRes.Rows)
+		for _, row := range nmiCashRes.Rows {
+			require.Nil(t, row[1], "undated PSP cash queried alone must stay held/null")
+			require.Nil(t, row[2], "undated PSP payments queried alone must stay held/null")
 		}
 
 		kAll, err := svc.knownAt(mctx, planAllTime)
@@ -207,7 +223,7 @@ func TestFreshnessBookThroughAndWindowScopedCatchUp(t *testing.T) {
 			_, err := tx.Exec(ctx, `INSERT INTO `+schema+`.subscriptions (
 				merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription,
 				status, started_at, ended_at, canceled_at, cancel_type, provider_read_at)
-				VALUES ($1, $2, $3, $4, NULL, $5, 'nmi', 'nmi_schedule', true, 'canceled', NULL, $6, $6, 'user', NULL)`,
+				VALUES ($1, $2, $3, $4, NULL, $5, 'nmi', 'nmi_schedule', true, 'ended', NULL, $6, $6, 'user', NULL)`,
 				mid.UUID(), subRecentCancel, custRecentCancel, prodID, pspNMI, now.AddDate(0, -3, 0))
 			require.NoError(t, err)
 			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.psp_reads (merchant_id, subscription_id, psp_id, reasons, due_at)
@@ -242,7 +258,7 @@ func TestFreshnessBookThroughAndWindowScopedCatchUp(t *testing.T) {
 			_, err := tx.Exec(ctx, `INSERT INTO `+schema+`.subscriptions (
 				merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription,
 				status, started_at, ended_at, canceled_at, cancel_type, provider_read_at)
-				VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', true, 'canceled', $7, NULL, $8, 'user', NULL)`,
+				VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', true, 'ended', $7, NULL, $8, 'user', NULL)`,
 				mid.UUID(), subNullEndOldCancelAt, custNullEndOldCancelAt, prodID, priceID, pspNMI,
 				time.Date(2019, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC))
 			return err
@@ -376,7 +392,7 @@ func TestFreshnessBookThroughAndWindowScopedCatchUp(t *testing.T) {
 			require.NoError(t, err)
 			// Add unpriced CCBill PSP with unpriced unverified subscription and 0 MRR rows.
 			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.psps (merchant_id, id, key, rail, environment, account_id)
-				VALUES ($1, $2, 'ccbill-legacy', 'ccbill', 'test', 'acct_ccbill')`, mid.UUID(), pspCCBill)
+				VALUES ($1, $2, 'ccbill-legacy', 'ccbill', 'test', '900001')`, mid.UUID(), pspCCBill)
 			require.NoError(t, err)
 			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.psp_sync_state (merchant_id, psp_id, stale_since, failing_since, failed_at, failure)
 				VALUES ($1, $2, $3, $3, $3, 'not_configured')`, mid.UUID(), pspCCBill, twoDaysAgo)
@@ -431,11 +447,23 @@ func TestFreshnessBookThroughAndWindowScopedCatchUp(t *testing.T) {
 			require.Nil(t, row[len(row)-1], "unpriced PSP queried alone must remain nil")
 		}
 
-		// Cash stays null (no fabricated cash).
+		// Combined cash stays populated under partial-PSP bounds (stripe-fresh is synced);
+		// querying undated nmi-main alone stays null.
 		cashRes, err := svc.Execute(mctx, planCash30d)
 		require.NoError(t, err)
 		require.Nil(t, cashRes.KnownThrough)
-		for _, row := range cashRes.Rows {
+		require.Len(t, cashRes.Rows, 1)
+		require.Equal(t, MoneyCell{Amount: 2000, Scale: 6}, cashRes.Rows[0][1])
+		planNMICash, verr := ValidateAt(&Query{
+			Measures: []string{"cash", "payments"},
+			Filters:  map[string][]string{"psp": {billing.PSPID(pspNMI).String()}},
+			Range:    &QueryRange{Last: "30d"},
+		}, now)
+		require.Nil(t, verr)
+		nmiCashRes, err := svc.Execute(mctx, planNMICash)
+		require.NoError(t, err)
+		require.Nil(t, nmiCashRes.KnownThrough)
+		for _, row := range nmiCashRes.Rows {
 			require.Nil(t, row[1])
 		}
 
@@ -576,11 +604,11 @@ func TestFreshnessNonLivePSPDoesNotGateLiveMoney(t *testing.T) {
 	require.NoError(t, database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `INSERT INTO `+schema+`.psps (merchant_id, id, key, rail, environment, account_id)
 			VALUES ($1, $2, 'mobius', 'nmi', 'live', 'acct_live'),
-			       ($1, $3, 'ccbill', 'ccbill', 'test', 'acct_test')`, mid.UUID(), pspLive, pspTest)
+			       ($1, $3, 'ccbill', 'ccbill', 'test', '900002')`, mid.UUID(), pspLive, pspTest)
 		require.NoError(t, err)
-		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.psp_sync_state (merchant_id, psp_id, stale_since, read_at, caught_up_at, failing_since, failed_at, failure)
-			VALUES ($1, $2, NULL, $4, $4, NULL, NULL, NULL),
-			       ($1, $3, $5, NULL, NULL, $5, $5, 'not_configured')`, mid.UUID(), pspLive, pspTest, now, bookAsOf)
+		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.psp_sync_state (merchant_id, psp_id, stale_since, read_at, caught_up_at, catch_up, failing_since, failed_at, failure)
+			VALUES ($1, $2, NULL, $4, $4, '{}'::jsonb, NULL, NULL, NULL),
+			       ($1, $3, $5, NULL, NULL, NULL, $5, $5, 'not_configured')`, mid.UUID(), pspLive, pspTest, now, bookAsOf)
 		require.NoError(t, err)
 		_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.customers (merchant_id, id) VALUES ($1, $2), ($1, $3)`, mid.UUID(), custLive, custTest)
 		require.NoError(t, err)
@@ -770,7 +798,7 @@ func TestFreshnessUnpricedLivePSPDoesNotBlankAtRiskOrCohort(t *testing.T) {
 			// Both PSPs are live (so CCBill is NOT testExcluded).
 			_, err := tx.Exec(ctx, `INSERT INTO `+schema+`.psps (merchant_id, id, key, rail, environment, account_id)
 				VALUES ($1, $2, 'mobius', 'nmi', 'live', 'acct_mobius'),
-				       ($1, $3, 'ccbill', 'ccbill', 'live', 'acct_ccbill')`, mid.UUID(), pspNMI, pspCCBill)
+				       ($1, $3, 'ccbill', 'ccbill', 'live', '900003')`, mid.UUID(), pspNMI, pspCCBill)
 			require.NoError(t, err)
 			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.psp_sync_state (merchant_id, psp_id, stale_since, read_at, caught_up_at, catch_up, failing_since, failed_at, failure)
 				VALUES ($1, $2, NULL, $4, $4, '{}'::jsonb, NULL, NULL, NULL),
@@ -876,7 +904,8 @@ func TestFreshnessUnpricedLivePSPDoesNotBlankAtRiskOrCohort(t *testing.T) {
 		require.Len(t, riskMoveRes.Rows, 1)
 		require.Equal(t, MoneyCell{Amount: 3000, Scale: 6}, riskMoveRes.Rows[0][1])
 
-		// Retention by cohort returns mobius's completed historical cohorts with KnownThrough = bookAsOf.
+		// Retention by cohort skips unpriced CCBill when another priced PSP has MRR,
+		// so mobius's completed historical cohorts render without dragging KnownThrough back to bookAsOf.
 		cohortPlan, verr := ValidateAt(&Query{
 			Measures: []string{"cohort_retention"},
 			By:       []string{"cohort", "months_since_start", "basis"},
@@ -885,8 +914,7 @@ func TestFreshnessUnpricedLivePSPDoesNotBlankAtRiskOrCohort(t *testing.T) {
 		require.Nil(t, verr)
 		cohortRes, err := svc.Execute(mctx, cohortPlan)
 		require.NoError(t, err)
-		require.NotNil(t, cohortRes.KnownThrough)
-		require.True(t, cohortRes.KnownThrough.Equal(bookAsOf))
+		require.Nil(t, cohortRes.KnownThrough)
 		require.NotEmpty(t, cohortRes.Rows)
 		sawSepSubscribers := false
 		sawSepMRR := false
@@ -920,7 +948,7 @@ func TestFreshnessUnpricedLivePSPDoesNotBlankAtRiskOrCohort(t *testing.T) {
 		mctx := merchant.WithID(ctx, mid)
 		require.NoError(t, database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
 			_, err := tx.Exec(ctx, `INSERT INTO `+schema+`.psps (merchant_id, id, key, rail, environment, account_id)
-				VALUES ($1, $2, 'ccbill', 'ccbill', 'live', 'acct_ccbill_only')`, mid.UUID(), pspCCBill)
+				VALUES ($1, $2, 'ccbill', 'ccbill', 'live', '900004')`, mid.UUID(), pspCCBill)
 			require.NoError(t, err)
 			_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.psp_sync_state (merchant_id, psp_id, stale_since, read_at, failing_since, failed_at, failure)
 				VALUES ($1, $2, $3, NULL, $3, $3, 'not_configured')`, mid.UUID(), pspCCBill, bookAsOf)

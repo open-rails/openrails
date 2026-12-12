@@ -4033,7 +4033,7 @@ describe("PSP status labels, Takes new payments gate, and CCBill subaccounts", (
       "3 need a person · 48 low-sev orphans"
     )
 
-    // Dunning pause summaries surface pause state instead of stale next_retry_at.
+    // Dunning pause summaries surface total-attempts convention and pause state.
     assert.equal(
       dunningMod.dunningSummary({
         paused: true,
@@ -4049,7 +4049,7 @@ describe("PSP status labels, Takes new payments gate, and CCBill subaccounts", (
         currency: "USD",
         resumed: true,
       }),
-      "1 declined · 3 left · Paused (read-only mode)"
+      "Attempt 2 of 5 · Paused (read-only mode)"
     )
     assert.match(
       dunningMod.dunningPauseDescription("provider_writes_disabled"),
@@ -4864,7 +4864,7 @@ describe("Dashboard Reports, Range URL sync, and Net expansion copy", () => {
         )
       },
     })
-    assert.ok(reportsHtml.includes("Renewals &amp; churn exclude ccbill"))
+    assert.ok(reportsHtml.includes("Renewals exclude ccbill · churn partial"))
     assert.match(reportsHtml, /data-cell="renewals"[^>]*>≥ 1,420</)
     assert.match(reportsHtml, /data-cell="canceled"[^>]*>310</)
     assert.equal(reportsHtml.includes("≥ 310"), false)

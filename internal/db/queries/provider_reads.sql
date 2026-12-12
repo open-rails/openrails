@@ -70,6 +70,15 @@ WITH import_progress AS (
     SELECT r.psp_id,
         count(DISTINCT r.object_id) FILTER (
             WHERE r.state IN ('awaiting_schedule', 'awaiting_read')
+              AND NOT (
+                  r.state = 'awaiting_read'
+                  AND s.provider_read_at IS NOT NULL
+                  AND NOT EXISTS (
+                      SELECT 1 FROM billing.psp_reads pr
+                      WHERE pr.merchant_id = r.merchant_id
+                        AND pr.subscription_id = r.object_id
+                  )
+              )
         )::bigint AS waiting,
         count(DISTINCT r.object_id) FILTER (
             WHERE r.state = 'read'

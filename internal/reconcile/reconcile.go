@@ -183,7 +183,11 @@ type RemoteTransaction struct {
 	// HistoricalRenewalDecline marks a pre-schedule decline after the
 	// subscription's start day within attempt retention so Phase 2b records
 	// historical declines symmetrically with approved historical renewals.
-	HistoricalRenewalDecline       bool         `json:"-"`
+	HistoricalRenewalDecline bool `json:"-"`
+	// CycleAlreadyPaid marks a declined receipt whose cycle invoice was already
+	// paid; its PlacedInvoice links payment_attempts.invoice_id without
+	// triggering a past_due transition.
+	CycleAlreadyPaid               bool         `json:"-"`
 	ProviderBill                   ProviderBill `json:"-"`
 	NextBillingAt                  *time.Time   `json:"next_billing_at,omitempty"`
 	BillPeriodStart, BillPeriodEnd *time.Time   `json:"-"`

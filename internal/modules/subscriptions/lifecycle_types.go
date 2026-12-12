@@ -220,6 +220,11 @@ type FailMembershipParams struct {
 	// DeclinedAt is when the decline happened; zero means now. The retry
 	// schedule runs from it, so a decline seen late keeps the same retry days.
 	DeclinedAt time.Time
+	// UnpaidDue, when set on an active NMI schedule whose current_period_ends_at
+	// was prematurely stamped ahead of this unpaid cycle (e.g. NMI advancing
+	// next_billing_at on a decline), re-anchors the cycle due through the
+	// lifecycle transition after verifying zero succeeded charges cover it.
+	UnpaidDue *time.Time
 	// RetryAfter is the network's earliest retry after the decline
 	// (Mastercard's MAC 24 to 30); zero for none. It delays the next retry,
 	// and the case's end moves with it (collection.Policy.CaseEnd), so every

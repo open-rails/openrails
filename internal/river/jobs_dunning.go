@@ -843,9 +843,16 @@ func (w *DunningWorker) awaitCard(ctx context.Context, sub *models.Subscription,
 }
 
 // enqueueManualRebill queues an NMI schedule's recovery charge for its own
-// job to run (parked under a readonly or limited write posture).
+// job to run (parked under a limited write posture; paused completely under
+// readonly so multi-day backlogs never accumulate in billing.actions).
 func (w *DunningWorker) enqueueManualRebill(ctx context.Context, logEntry *slog.Logger, sub *models.Subscription, lifecycle *subscriptions.SubscriptionLifecycleService, readOnly, materialize bool) (dunningOutcome, error) {
+	if readOnly {
+		return dunningOutcomeRefused, nil
+	}
 	intent, err := intents.EnqueueScheduledManualRebill(ctx, w.DB, w.Clock, sub.ID)
+	if errors.Is(err, intents.ErrRebillReadOnly) {
+		return dunningOutcomeRefused, nil
+	}
 	if errors.Is(err, intents.ErrRebillNearNextBill) {
 		if readOnly {
 			return dunningOutcomeRefused, nil

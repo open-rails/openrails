@@ -253,7 +253,7 @@ func membersByState(t *testing.T) {
 	a.clock.Advance(time.Hour)
 
 	now := &billing.MetricsRange{Last: "1d"}
-	want := map[string]int64{"at_risk": 1, "leaving": 1, "stable": 1, "new": 2, "no_subscription": 1}
+	want := map[string]int64{"at_risk": 1, "leaving": 1, "stable": 1, "new": 1, "returning": 1, "no_subscription": 1}
 	byState := func(rows []map[string]any) map[string]int64 {
 		out := map[string]int64{}
 		for state, n := range split(t, rows, "member_state", "members") {
@@ -264,7 +264,7 @@ func membersByState(t *testing.T) {
 		return out
 	}
 	require.Equal(t, want, byState(metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"members"}, By: []string{"member_state"}, Range: now})),
-		"Dave in dunning, Bob leaving, Alice stable, Carol back and Frank new, Erin comped")
+		"Dave in dunning, Bob leaving, Alice stable, Carol returning and Frank new, Erin comped")
 	require.EqualValues(t, 6, whole(t, only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"members"}, Range: now}))["members"]), "the states add up")
 
 	// Each day as it ended: as the day they subscribed ended, Carol was

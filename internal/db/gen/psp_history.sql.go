@@ -28,14 +28,12 @@ SELECT s.id,
        pr.currency AS price_currency,
        CASE
            WHEN pr.provider_snapshot ? 'provider_billing_interval_hours' THEN
-               CASE WHEN pr.provider_snapshot ->> 'provider_billing_interval_hours' ~ '^[1-9][0-9]*$'
-                    THEN (pr.provider_snapshot ->> 'provider_billing_interval_hours')::integer END
+               NULLIF(substring(pr.provider_snapshot ->> 'provider_billing_interval_hours' FROM '^[0-9]{1,9}$')::integer, 0)
            ELSE pr.billing_interval_hours
        END AS price_cadence_hours,
        CASE
            WHEN pr.provider_snapshot ? 'provider_billing_interval_months' THEN
-               CASE WHEN pr.provider_snapshot ->> 'provider_billing_interval_months' ~ '^[1-9][0-9]*$'
-                    THEN (pr.provider_snapshot ->> 'provider_billing_interval_months')::integer END
+               NULLIF(substring(pr.provider_snapshot ->> 'provider_billing_interval_months' FROM '^[0-9]{1,4}$')::integer, 0)
            ELSE pr.billing_interval_months
        END AS price_cadence_months,
        COALESCE(pm.earliest_payment_at, '0001-01-01 00:00:00+00'::timestamptz)::timestamptz AS earliest_payment_at,

@@ -1,11 +1,12 @@
 -- Per-price subscriber counts and monthly-normalized MRR rollups.
 
 -- name: SummarizePriceSubscribers :many
--- Active and past-due subscription counts and monthly-normalized recurring
--- revenue for the requested prices, archived prices included.
+-- Active and past-due distinct customer counts and monthly-normalized recurring
+-- revenue for the requested prices, archived prices included, excluding test
+-- PSPs once the merchant has a live PSP.
 SELECT s.price_id::uuid AS price_id,
-       count(*) FILTER (WHERE s.status = 'active')::bigint AS active_subscribers,
-       count(*) FILTER (WHERE s.status = 'past_due')::bigint AS past_due_subscribers,
+       count(DISTINCT s.customer_id) FILTER (WHERE s.status = 'active')::bigint AS active_subscribers,
+       count(DISTINCT s.customer_id) FILTER (WHERE s.status = 'past_due')::bigint AS past_due_subscribers,
        COALESCE(sum(mrr.monthly_mrr), 0)::bigint AS mrr
 FROM billing.subscriptions s
 JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
@@ -43,4 +44,9 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
   AND s.price_id = ANY(sqlc.arg(price_ids)::uuid[])
   AND s.deleted_at IS NULL
   AND s.status IN ('active', 'past_due')
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.psps lm_t
+      WHERE lm_t.merchant_id = s.merchant_id AND lm_t.id = s.psp_id AND NOT lm_t.live
+        AND EXISTS (SELECT 1 FROM billing.psps lm_l WHERE lm_l.merchant_id = lm_t.merchant_id AND lm_l.live)
+  )
 GROUP BY s.price_id;

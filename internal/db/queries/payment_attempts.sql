@@ -95,17 +95,6 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(s
   AND renewal_due_at = sqlc.arg(due_at)::timestamptz
 ORDER BY attempted_at, id;
 
--- Attempts past their retention, batched: row_limit bounds one statement and
--- the cleanup worker loops.
--- name: DeletePaymentAttemptsBefore :execrows
-DELETE FROM billing.payment_attempts
-WHERE id IN (
-    SELECT a.id FROM billing.payment_attempts a
-    WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid
-      AND a.attempted_at < sqlc.arg(cutoff)::timestamptz
-    LIMIT sqlc.arg(row_limit)::int
-);
-
 -- name: GetCycleCardStanding :one
 -- The declines of the renewal due at due_at on one card: how many, how many
 -- the customer made, and the latest one's reason, action and issuer code.

@@ -112,6 +112,37 @@ export function renewalsQuery(
   }
 }
 
+const REAL_CANCEL_TYPES = [
+  "user",
+  "merchant",
+  "expired",
+  "chargeback",
+  "provider",
+  "failed_payment",
+  "unknown",
+]
+
+// cancellationsQuery counts non-reversed customer/provider cancellations,
+// excluding tier-upgrade replacement cancels and abandoned first checkouts.
+export function cancellationsQuery(
+  range: DashboardRange,
+  dates?: CalendarRange,
+  timeZone?: string,
+  psp?: string
+): QueryMetricsParams {
+  return {
+    measures: ["cancellations"],
+    by: ["time"],
+    grain: "month",
+    range: monthlyRange(range, dates, undefined, timeZone),
+    filters: {
+      reversed: ["false"],
+      cancel_type: REAL_CANCEL_TYPES,
+      ...(psp ? { psp: [psp] } : {}),
+    },
+  }
+}
+
 export function churnQuery(
   range: DashboardRange,
   dates?: CalendarRange,
@@ -119,7 +150,7 @@ export function churnQuery(
   psp?: string
 ): QueryMetricsParams {
   return {
-    measures: ["cancellations", "subscriber_churn_rate"],
+    measures: ["subscriber_churn_rate"],
     by: ["time"],
     grain: "month",
     range: monthlyRange(range, dates, undefined, timeZone),
@@ -213,20 +244,74 @@ export function dailyTotals(rows: DailyRow[]): DailyTotals {
 // monthlyRows joins renewals with cancellations and churn, oldest month first.
 export function monthlyRows(
   renewals: MetricsResult,
-  churn: MetricsResult
+  churn: MetricsResult,
+  cancellations?: MetricsResult
 ): MonthlyRow[] {
   const paid = cellsByBucket(renewals)
   const lost = cellsByBucket(churn)
-  const buckets = [...new Set([...paid.keys(), ...lost.keys()])].sort()
-  const zone = renewals.timezone ?? churn.timezone
+  const canceled = cancellations ? cellsByBucket(cancellations) : lost
+  const buckets = [
+    ...new Set([...paid.keys(), ...lost.keys(), ...canceled.keys()]),
+  ].sort()
+  const zone = renewals.timezone ?? churn.timezone ?? cancellations?.timezone
   return buckets.map((bucket) => {
     return {
       month: calendarDate(bucket, zone).slice(0, 7),
       renewals: numberCell(paid.get(bucket)?.rebills),
-      canceled: numberCell(lost.get(bucket)?.cancellations),
+      canceled: numberCell(canceled.get(bucket)?.cancellations),
       churn: numberCell(lost.get(bucket)?.subscriber_churn_rate),
     }
   })
+}
+
+export interface MonthlyCutoffNotice {
+  renewalsThrough: string
+  churnThrough: string
+  label: string
+}
+
+function resultKnownDay(
+  result: MetricsResult | undefined,
+  timeZone: string
+): string | null {
+  if (!result) return null
+  if (result.known_through) {
+    return calendarDate(result.known_through, timeZone)
+  }
+  const syncedDates = (result.freshness ?? [])
+    .filter((f) => f.has_data && Boolean(f.known_through))
+    .map((f) => calendarDate(f.known_through!, timeZone))
+    .sort()
+  return syncedDates.at(-1) ?? null
+}
+
+function formatShortDay(isoDate: string): string {
+  return new Date(`${isoDate}T00:00:00Z`).toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    timeZone: "UTC",
+  })
+}
+
+// monthlyCutoffNotice reports when Renewals paid and Canceled/Churn have
+// different known_through dates (e.g. Renewals through Dec 12 vs Churn through
+// Dec 10) so the in-progress MTD row flags the mixed cutoff explicitly.
+export function monthlyCutoffNotice(
+  renewals: MetricsResult | undefined,
+  churn: MetricsResult | undefined,
+  cancellations?: MetricsResult | undefined,
+  timeZone = "UTC"
+): MonthlyCutoffNotice | null {
+  const renewalsDay = resultKnownDay(renewals, timeZone)
+  const churnDay =
+    resultKnownDay(churn, timeZone) ??
+    resultKnownDay(cancellations, timeZone)
+  if (!renewalsDay || !churnDay || renewalsDay === churnDay) return null
+  return {
+    renewalsThrough: renewalsDay,
+    churnThrough: churnDay,
+    label: `Renewals through ${formatShortDay(renewalsDay)} · canceled & churn through ${formatShortDay(churnDay)}`,
+  }
 }
 
 export const dailyCsv = (rows: DailyRow[]) => ({

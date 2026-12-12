@@ -53,7 +53,7 @@ CROSS JOIN LATERAL (
 ) m_sel
 CROSS JOIN LATERAL (
     SELECT CASE WHEN m_sel.use_terms THEN s.terms_currency ELSE pr.currency END AS currency,
-           CASE WHEN m_sel.use_terms THEN s.terms_amount::numeric ELSE COALESCE(pr.amount, 0)::numeric * m_sel.seats END AS cycle_amount,
+           CASE WHEN m_sel.use_terms THEN round(s.terms_amount::numeric / m_sel.seats) ELSE COALESCE(pr.amount, 0)::numeric END AS per_seat,
            CASE WHEN m_sel.use_terms THEN COALESCE(s.terms_cadence_months, 0)
                 WHEN pr.provider_snapshot ? 'provider_billing_interval_months' THEN substring(pr.provider_snapshot->>'provider_billing_interval_months' FROM '^[0-9]{1,4}$')::integer
                 ELSE COALESCE(pr.billing_interval_months, 0) END AS raw_months,
@@ -68,22 +68,15 @@ CROSS JOIN LATERAL (
 ) cy
 CROSS JOIN LATERAL (
     SELECT CASE
-               WHEN cy.months > 0 THEN make_interval(months => cy.months)
-               WHEN cy.hours > 0 THEN make_interval(hours => cy.hours)
-               WHEN ps.interval_months > 0 THEN make_interval(months => ps.interval_months)
-               WHEN ps.interval_days > 0 THEN make_interval(days => ps.interval_days)
-               ELSE interval '1 month'
-           END AS cadence
-) cad
+               WHEN pr.kind IS DISTINCT FROM 'fixed' THEN 0::numeric
+               WHEN cy.months > 0 THEN round(terms.per_seat / cy.months)
+               WHEN cy.hours = 168 THEN round(terms.per_seat * 52 / 12)
+               WHEN cy.hours > 0 THEN round(terms.per_seat * 730.485 / cy.hours)
+               ELSE 0::numeric
+           END AS unit_mrr
+) unit
 CROSS JOIN LATERAL (
-    SELECT least(round(
-        CASE
-            WHEN cy.months > 0 THEN terms.cycle_amount / cy.months
-            WHEN cy.hours = 168 THEN terms.cycle_amount * 52 / 12
-            WHEN cy.hours > 0 THEN terms.cycle_amount * 730.485 / cy.hours
-            ELSE 0
-        END
-    ), 1000000000000000)::bigint AS monthly_mrr
+    SELECT least(least(unit.unit_mrr, 1000000000000000) * m_sel.seats, 1000000000000000)::bigint AS monthly_mrr
 ) mrr
 WHERE s.merchant_id = $2::uuid
   AND s.deleted_at IS NULL
@@ -94,14 +87,6 @@ WHERE s.merchant_id = $2::uuid
   AND pm.card_exp_month IS NOT NULL
   AND pm.card_exp_year IS NOT NULL
   AND exp.card_expires_at <= $1::timestamptz + interval '60 days'
-  AND NOT (
-      s.status = 'active'
-      AND (
-          (s.current_period_starts_at IS NOT NULL AND s.current_period_starts_at >= exp.card_expires_at)
-          OR (COALESCE(s.current_period_ends_at, ps.next_billing_at) IS NOT NULL
-              AND COALESCE(s.current_period_ends_at, ps.next_billing_at) >= exp.card_expires_at + cad.cadence)
-      )
-  )
   AND NOT EXISTS (
       SELECT 1
       FROM billing.payments pay
@@ -140,7 +125,19 @@ WHERE s.merchant_id = $2::uuid
         AND pa.kind <> 'verify'
         AND pa.attempted_at >= exp.card_expires_at
   )
-  AND (ps.last_billed_at IS NULL OR ps.last_billed_at < exp.card_expires_at)
+  AND (
+      ps.last_billed_at IS NULL
+      OR ps.last_billed_at < exp.card_expires_at
+      OR EXISTS (
+          SELECT 1
+          FROM billing.payment_attempts pa
+          WHERE pa.merchant_id = s.merchant_id
+            AND pa.subscription_id = s.id
+            AND pa.outcome <> 'approved'
+            AND pa.reason = 'expired_card'
+            AND pa.attempted_at >= ps.last_billed_at
+      )
+  )
   AND (
       $3::text IS NULL
       OR ($3::text = 'expiring_soon' AND w.expiry_window IN ('this_month', 'next_60_days'))
@@ -185,8 +182,8 @@ type ListExpiringCardsRow struct {
 }
 
 // Active and past_due non-canceling priced subscriptions whose effective saved
-// card is already expired (with no settled positive payment on or after its
-// recorded expiry) or expires within 60 days, ordered earliest expiry first.
+// card is already expired (with no confirmed post-expiry payment, approval, or
+// real provider billing) or expires within 60 days, ordered earliest expiry first.
 func (q *Queries) ListExpiringCards(ctx context.Context, arg ListExpiringCardsParams) ([]ListExpiringCardsRow, error) {
 	rows, err := q.db.Query(ctx, listExpiringCards,
 		arg.Now,
@@ -261,7 +258,7 @@ CROSS JOIN LATERAL (
 ) m_sel
 CROSS JOIN LATERAL (
     SELECT CASE WHEN m_sel.use_terms THEN s.terms_currency ELSE pr.currency END AS currency,
-           CASE WHEN m_sel.use_terms THEN s.terms_amount::numeric ELSE COALESCE(pr.amount, 0)::numeric * m_sel.seats END AS cycle_amount,
+           CASE WHEN m_sel.use_terms THEN round(s.terms_amount::numeric / m_sel.seats) ELSE COALESCE(pr.amount, 0)::numeric END AS per_seat,
            CASE WHEN m_sel.use_terms THEN COALESCE(s.terms_cadence_months, 0)
                 WHEN pr.provider_snapshot ? 'provider_billing_interval_months' THEN substring(pr.provider_snapshot->>'provider_billing_interval_months' FROM '^[0-9]{1,4}$')::integer
                 ELSE COALESCE(pr.billing_interval_months, 0) END AS raw_months,
@@ -276,22 +273,15 @@ CROSS JOIN LATERAL (
 ) cy
 CROSS JOIN LATERAL (
     SELECT CASE
-               WHEN cy.months > 0 THEN make_interval(months => cy.months)
-               WHEN cy.hours > 0 THEN make_interval(hours => cy.hours)
-               WHEN ps.interval_months > 0 THEN make_interval(months => ps.interval_months)
-               WHEN ps.interval_days > 0 THEN make_interval(days => ps.interval_days)
-               ELSE interval '1 month'
-           END AS cadence
-) cad
+               WHEN pr.kind IS DISTINCT FROM 'fixed' THEN 0::numeric
+               WHEN cy.months > 0 THEN round(terms.per_seat / cy.months)
+               WHEN cy.hours = 168 THEN round(terms.per_seat * 52 / 12)
+               WHEN cy.hours > 0 THEN round(terms.per_seat * 730.485 / cy.hours)
+               ELSE 0::numeric
+           END AS unit_mrr
+) unit
 CROSS JOIN LATERAL (
-    SELECT least(round(
-        CASE
-            WHEN cy.months > 0 THEN terms.cycle_amount / cy.months
-            WHEN cy.hours = 168 THEN terms.cycle_amount * 52 / 12
-            WHEN cy.hours > 0 THEN terms.cycle_amount * 730.485 / cy.hours
-            ELSE 0
-        END
-    ), 1000000000000000)::bigint AS monthly_mrr
+    SELECT least(least(unit.unit_mrr, 1000000000000000) * m_sel.seats, 1000000000000000)::bigint AS monthly_mrr
 ) mrr
 WHERE s.merchant_id = $2::uuid
   AND s.deleted_at IS NULL
@@ -302,14 +292,6 @@ WHERE s.merchant_id = $2::uuid
   AND pm.card_exp_month IS NOT NULL
   AND pm.card_exp_year IS NOT NULL
   AND exp.card_expires_at <= $1::timestamptz + interval '60 days'
-  AND NOT (
-      s.status = 'active'
-      AND (
-          (s.current_period_starts_at IS NOT NULL AND s.current_period_starts_at >= exp.card_expires_at)
-          OR (COALESCE(s.current_period_ends_at, ps.next_billing_at) IS NOT NULL
-              AND COALESCE(s.current_period_ends_at, ps.next_billing_at) >= exp.card_expires_at + cad.cadence)
-      )
-  )
   AND NOT EXISTS (
       SELECT 1
       FROM billing.payments pay
@@ -348,7 +330,19 @@ WHERE s.merchant_id = $2::uuid
         AND pa.kind <> 'verify'
         AND pa.attempted_at >= exp.card_expires_at
   )
-  AND (ps.last_billed_at IS NULL OR ps.last_billed_at < exp.card_expires_at)
+  AND (
+      ps.last_billed_at IS NULL
+      OR ps.last_billed_at < exp.card_expires_at
+      OR EXISTS (
+          SELECT 1
+          FROM billing.payment_attempts pa
+          WHERE pa.merchant_id = s.merchant_id
+            AND pa.subscription_id = s.id
+            AND pa.outcome <> 'approved'
+            AND pa.reason = 'expired_card'
+            AND pa.attempted_at >= ps.last_billed_at
+      )
+  )
 GROUP BY w.expiry_window, s.status, terms.currency
 ORDER BY w.expiry_window, s.status, terms.currency NULLS LAST
 `
@@ -367,8 +361,8 @@ type SummarizeExpiringCardsRow struct {
 }
 
 // Active and past_due non-canceling priced subscriptions whose effective saved
-// card is already expired (with no settled positive payment on or after its
-// recorded expiry) or expires within 60 days, grouped by expiry window,
+// card is already expired (with no confirmed post-expiry payment, approval, or
+// real provider billing) or expires within 60 days, grouped by expiry window,
 // subscription status, and currency.
 func (q *Queries) SummarizeExpiringCards(ctx context.Context, arg SummarizeExpiringCardsParams) ([]SummarizeExpiringCardsRow, error) {
 	rows, err := q.db.Query(ctx, summarizeExpiringCards, arg.Now, arg.MerchantID)

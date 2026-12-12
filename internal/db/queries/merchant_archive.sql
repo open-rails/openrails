@@ -1,12 +1,6 @@
 -- Merchant billing archive export/restore (the per-table SQL is profile-driven
 -- and stays in internal/merchantarchive).
 
--- name: LiveMerchantExists :one
-SELECT EXISTS (
-    SELECT 1 FROM billing.merchants
-    WHERE id = sqlc.arg(id)::uuid AND status = 'active' AND deleted_at IS NULL
-);
-
 -- name: CheckBillingRestoreBalances :exec
 SELECT billing.check_billing_restore_balances(sqlc.arg(merchant_id)::uuid);
 

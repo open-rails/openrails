@@ -185,7 +185,7 @@ func (r *Rail) Apply(ctx context.Context, dispatcher any, msg rails.WebhookDispa
 	return service.HandleStripeWebhook(ctx, msg.Payload)
 }
 
-// ReplayOrphan replays a kept Stripe dispute or early-fraud-warning event.
+// ReplayOrphan replays a kept Stripe refund, dispute or early-fraud-warning event.
 func (r *Rail) ReplayOrphan(ctx context.Context, dispatcher any, eventType, _ string, body json.RawMessage) error {
 	d, ok := dispatcher.(*webhooks.WebhookDispatcher)
 	if !ok || d == nil {
@@ -193,6 +193,8 @@ func (r *Rail) ReplayOrphan(ctx context.Context, dispatcher any, eventType, _ st
 	}
 	service := newWebhookService(d, nil, d.Log)
 	switch {
+	case strings.HasPrefix(eventType, "refund."):
+		return service.handleRefund(ctx, body)
 	case strings.HasPrefix(eventType, "charge.dispute."):
 		return service.handleDispute(ctx, eventType, body)
 	case strings.HasPrefix(eventType, "radar.early_fraud_warning."):

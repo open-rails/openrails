@@ -94,13 +94,14 @@ type NMIChargebackBatch struct {
 }
 
 type NMIChargebackEntry struct {
-	ID           rails.Stringish `json:"id"`
-	Date         string          `json:"date"`
-	CustomerName string          `json:"customer_name"`
-	CCNumber     string          `json:"cc_number"` // Last 4 digits masked
-	Amount       string          `json:"amount"`
-	ReasonCode   string          `json:"reason_code"`
-	Reason       string          `json:"reason"`
+	ID            rails.Stringish `json:"id"`
+	TransactionID rails.Stringish `json:"transaction_id,omitempty"`
+	Date          string          `json:"date"`
+	CustomerName  string          `json:"customer_name,omitempty"`
+	CCNumber      string          `json:"cc_number"` // Last 4 digits masked
+	Amount        string          `json:"amount"`
+	ReasonCode    string          `json:"reason_code"`
+	Reason        string          `json:"reason"`
 }
 
 type NMISubscriptionRef struct {

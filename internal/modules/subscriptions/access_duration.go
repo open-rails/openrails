@@ -5,10 +5,11 @@ import (
 	"math"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
-	"github.com/open-rails/openrails/internal/shared/calendarutil"
 )
 
 func validateAccessDuration(hours *int) error {
@@ -33,37 +34,76 @@ func accessEnd(start time.Time, hours *int) *time.Time {
 	return &end
 }
 
-// subscriptionAccessEnd preserves the accepted distinction: provider DEFAULT
-// ends at its verified service boundary; an explicit duration remains hourly.
-// A period whose start no source recorded runs to its end: a duration needs
-// a start.
-func subscriptionAccessEnd(sub *models.Subscription, start *time.Time) *time.Time {
-	if sub.ProviderAccessDefaultSnapshot || start == nil {
-		return sub.CurrentPeriodEndsAt
+func subscriptionAccessSpec(sub *models.Subscription) entitlements.AccessPeriodSpec {
+	spec := entitlements.AccessPeriodSpec{
+		ProviderAccessDefault: sub.ProviderAccessDefaultSnapshot,
+		AccessDurationHours:   sub.AccessDurationHoursSnapshot,
+		CalendarAnchored:      sub.CalendarAnchorAt != nil,
+		IsPrimary:             true,
+		CollectionPolicy:      sub.CollectionPolicy,
 	}
-	return accessEnd(*start, sub.AccessDurationHoursSnapshot)
+	if sub.Price != nil {
+		spec.BillingIntervalMonths = sub.Price.BillingIntervalMonths
+		spec.BillingIntervalHours = sub.Price.BillingIntervalHours
+	}
+	return spec
+}
+
+func itemAccessSpec(sub *models.Subscription, item gen.BillingSubscriptionItem) entitlements.AccessPeriodSpec {
+	if item.IsPrimary {
+		spec := subscriptionAccessSpec(sub)
+		spec.ProviderAccessDefault = item.ProviderAccessDefaultSnapshot
+		spec.AccessDurationHours = models.DerefIntPtr(item.AccessDurationHoursSnapshot)
+		return spec
+	}
+	return entitlements.AccessPeriodSpec{
+		ProviderAccessDefault: item.ProviderAccessDefaultSnapshot,
+		AccessDurationHours:   models.DerefIntPtr(item.AccessDurationHoursSnapshot),
+		CalendarAnchored:      sub.CalendarAnchorAt != nil,
+		IsPrimary:             false,
+		CollectionPolicy:      sub.CollectionPolicy,
+	}
+}
+
+func buildAccessParams(sub *models.Subscription, productID uuid.UUID, quantity *int, spec entitlements.AccessPeriodSpec, start, periodEnd *time.Time) entitlements.PushAccessParams {
+	end := entitlements.AccessEnd(spec, start, periodEnd)
+	p := entitlements.PushAccessParams{
+		UserID:     sub.CustomerID.String(),
+		ProductID:  productID,
+		EndsAt:     end,
+		Indefinite: end == nil && !spec.ProviderAccessDefault && spec.AccessDurationHours == nil && !spec.CalendarAnchored,
+		SourceType: models.AccessSourceSubscription,
+		SourceID:   sub.ID.String(),
+		Quantity:   quantity,
+	}
+	if start != nil {
+		s := *start
+		p.NotBefore = &s
+	} else {
+		p.StartUnknown = true
+	}
+	return p
+}
+
+// subscriptionAccessEnd preserves the accepted distinction: provider DEFAULT
+// and calendar-anchored plans end at their verified service boundary; an
+// explicit duration remains hourly. A period whose start no source recorded
+// runs to its end: a duration needs a start.
+func subscriptionAccessEnd(sub *models.Subscription, start *time.Time) *time.Time {
+	return entitlements.AccessEnd(subscriptionAccessSpec(sub), start, sub.CurrentPeriodEndsAt)
 }
 
 // periodSpan is a period's length: its own when its start is recorded, else
 // its price's cycle; zero when neither is known.
 func periodSpan(sub *models.Subscription, start *time.Time, end time.Time) time.Duration {
-	if start != nil {
-		return end.Sub(*start)
-	}
-	if p := sub.Price; p != nil {
-		if p.BillingIntervalMonths != nil && *p.BillingIntervalMonths > 0 {
-			return end.Sub(calendarutil.AddMonths(end, -*p.BillingIntervalMonths))
-		}
-		if p.BillingIntervalHours != nil && *p.BillingIntervalHours > 0 {
-			return time.Duration(*p.BillingIntervalHours) * time.Hour
-		}
-	}
-	return 0
+	spec := subscriptionAccessSpec(sub)
+	spec.AccessDurationHours = nil
+	return entitlements.PeriodSpan(spec, start, &end)
 }
 
 // subscriptionAccess grants the current accepted access window. A provider
-// default uses its verified service boundary; explicit access remains hourly
-// or indefinite independently of the billing cadence.
+// default or calendar-anchored plan uses its verified service boundary;
+// explicit access remains hourly independently of the billing cadence.
 func subscriptionAccess(sub *models.Subscription, start time.Time) entitlements.PushAccessParams {
 	return subscriptionAccessForPeriod(sub, start, sub.CurrentPeriodEndsAt)
 }
@@ -72,32 +112,14 @@ func subscriptionAccess(sub *models.Subscription, start time.Time) entitlements.
 // boundary. A late historical bill must not acquire the end of a newer period
 // already projected onto the mutable subscription row.
 func subscriptionAccessForPeriod(sub *models.Subscription, start time.Time, periodEnd *time.Time) entitlements.PushAccessParams {
-	end := accessEnd(start, sub.AccessDurationHoursSnapshot)
-	if sub.ProviderAccessDefaultSnapshot {
-		end = periodEnd
-	}
-	return entitlements.PushAccessParams{
-		UserID: sub.CustomerID.String(), ProductID: sub.ProductID, NotBefore: &start,
-		EndsAt: end, Indefinite: end == nil && !sub.ProviderAccessDefaultSnapshot,
-		SourceType: models.AccessSourceSubscription, SourceID: sub.ID.String(), Quantity: sub.Quantity,
-	}
+	return buildAccessParams(sub, sub.ProductID, sub.Quantity, subscriptionAccessSpec(sub), &start, periodEnd)
 }
 
 // subscriptionAccessFrom is subscriptionAccessForPeriod for a period whose
 // start may be unknown (nil): it is held from when it is granted, an explicit
 // duration, which needs a start, running to the period's end.
 func subscriptionAccessFrom(sub *models.Subscription, start, periodEnd *time.Time) entitlements.PushAccessParams {
-	if start != nil {
-		return subscriptionAccessForPeriod(sub, *start, periodEnd)
-	}
-	p := entitlements.PushAccessParams{UserID: sub.CustomerID.String(), ProductID: sub.ProductID, StartUnknown: true,
-		SourceType: models.AccessSourceSubscription, SourceID: sub.ID.String(), Quantity: sub.Quantity}
-	if sub.ProviderAccessDefaultSnapshot || sub.AccessDurationHoursSnapshot != nil {
-		p.EndsAt = periodEnd
-	} else {
-		p.Indefinite = true
-	}
-	return p
+	return buildAccessParams(sub, sub.ProductID, sub.Quantity, subscriptionAccessSpec(sub), start, periodEnd)
 }
 
 // paidPeriodAccess is the access a change inside a paid period opens at start
@@ -115,65 +137,19 @@ func paidPeriodAccess(sub *models.Subscription, start, periodEnd time.Time) enti
 // access window is not extended through an unpaid gap, and a longer or indefinite
 // purchase does not need a billing-boundary grace grant.
 func accessMatchesBillingPeriod(sub *models.Subscription, start *time.Time, end time.Time) bool {
-	if sub.ProviderAccessDefaultSnapshot {
-		return sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.Equal(end)
-	}
-	if sub.AccessDurationHoursSnapshot == nil {
-		return false
-	}
-	if sub.CollectionPolicy != models.CollectionPolicyEngine && sub.Price != nil && sub.Price.BillingIntervalHours != nil {
-		return *sub.AccessDurationHoursSnapshot == *sub.Price.BillingIntervalHours
-	}
-	return start != nil && end.Sub(*start) == time.Duration(*sub.AccessDurationHoursSnapshot)*time.Hour
+	return entitlements.MatchesBillingPeriod(subscriptionAccessSpec(sub), start, sub.CurrentPeriodEndsAt, end)
 }
 
 func itemAccessEnd(sub *models.Subscription, item gen.BillingSubscriptionItem, start *time.Time) *time.Time {
-	if item.ProviderAccessDefaultSnapshot || start == nil {
-		return sub.CurrentPeriodEndsAt
-	}
-	if item.AccessDurationHoursSnapshot == nil && sub.CalendarAnchorAt != nil {
-		return sub.CurrentPeriodEndsAt
-	}
-	return accessEnd(*start, models.DerefIntPtr(item.AccessDurationHoursSnapshot))
+	return entitlements.AccessEnd(itemAccessSpec(sub, item), start, sub.CurrentPeriodEndsAt)
 }
 
 func itemAccessForPeriod(sub *models.Subscription, item gen.BillingSubscriptionItem, start time.Time, periodEnd *time.Time) entitlements.PushAccessParams {
-	hours := models.DerefIntPtr(item.AccessDurationHoursSnapshot)
-	end := accessEnd(start, hours)
-	calendarBound := hours == nil && !item.ProviderAccessDefaultSnapshot && sub.CalendarAnchorAt != nil && periodEnd != nil
-	if item.ProviderAccessDefaultSnapshot || calendarBound {
-		end = periodEnd
-	}
-	return entitlements.PushAccessParams{
-		UserID:     sub.CustomerID.String(),
-		ProductID:  item.ProductID,
-		NotBefore:  &start,
-		EndsAt:     end,
-		Indefinite: end == nil && !item.ProviderAccessDefaultSnapshot && !calendarBound,
-		SourceType: models.AccessSourceSubscription,
-		SourceID:   sub.ID.String(),
-		Quantity:   models.DerefIntPtr(item.Quantity),
-	}
+	return buildAccessParams(sub, item.ProductID, models.DerefIntPtr(item.Quantity), itemAccessSpec(sub, item), &start, periodEnd)
 }
 
 func itemAccessFrom(sub *models.Subscription, item gen.BillingSubscriptionItem, start, periodEnd *time.Time) entitlements.PushAccessParams {
-	if start != nil {
-		return itemAccessForPeriod(sub, item, *start, periodEnd)
-	}
-	p := entitlements.PushAccessParams{
-		UserID:       sub.CustomerID.String(),
-		ProductID:    item.ProductID,
-		StartUnknown: true,
-		SourceType:   models.AccessSourceSubscription,
-		SourceID:     sub.ID.String(),
-		Quantity:     models.DerefIntPtr(item.Quantity),
-	}
-	if item.ProviderAccessDefaultSnapshot || item.AccessDurationHoursSnapshot != nil || sub.CalendarAnchorAt != nil {
-		p.EndsAt = periodEnd
-	} else {
-		p.Indefinite = true
-	}
-	return p
+	return buildAccessParams(sub, item.ProductID, models.DerefIntPtr(item.Quantity), itemAccessSpec(sub, item), start, periodEnd)
 }
 
 func paidPeriodItemAccess(sub *models.Subscription, item gen.BillingSubscriptionItem, start, periodEnd time.Time) entitlements.PushAccessParams {
@@ -188,14 +164,5 @@ func itemAccessMatchesBillingPeriod(sub *models.Subscription, item gen.BillingSu
 	if item.IsPrimary {
 		return accessMatchesBillingPeriod(sub, start, end)
 	}
-	if item.ProviderAccessDefaultSnapshot {
-		return sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.Equal(end)
-	}
-	if item.AccessDurationHoursSnapshot == nil {
-		if sub.CalendarAnchorAt != nil {
-			return sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.Equal(end)
-		}
-		return false
-	}
-	return start != nil && end.Sub(*start) == time.Duration(*item.AccessDurationHoursSnapshot)*time.Hour
+	return entitlements.MatchesBillingPeriod(itemAccessSpec(sub, item), start, sub.CurrentPeriodEndsAt, end)
 }

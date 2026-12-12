@@ -522,21 +522,25 @@ describe("Dashboard Pass-4 fixes", () => {
     ]
 
     assert.equal(libMod.partialBoundKind("cash", "money"), "lower_bound")
-    assert.equal(libMod.partialBoundKind("mrr", "money"), "lower_bound")
+    assert.equal(libMod.partialBoundKind("mrr", "money"), "partial_syncing")
     assert.equal(
       libMod.partialBoundKind("subscriber_movements", "count", {
         movement: ["new"],
       }),
-      "lower_bound"
+      "partial_syncing"
     )
     assert.equal(
       libMod.partialBoundKind("authorization_rate", "ratio"),
       "partial"
     )
-    assert.equal(libMod.partialBoundKind("nrr", "ratio"), "partial")
+    assert.equal(libMod.partialBoundKind("nrr", "ratio"), "partial_syncing")
+    assert.equal(
+      libMod.partialBoundKind("committed_nrr", "ratio"),
+      "partial_syncing"
+    )
     assert.equal(
       libMod.partialBoundKind("expected_renewal_revenue", "money"),
-      "lower_bound"
+      "partial_syncing"
     )
     assert.equal(
       libMod.partialBoundKind("expected_new_sales", "money"),
@@ -925,7 +929,7 @@ describe("Dashboard Pass-4 fixes", () => {
     )
     assert.equal(membersInfo.window.startsWith("At "), false)
 
-    // 2. ForecastViz qualifies combined totals with >= and Excludes ccbill.
+    // 2. ForecastViz qualifies book-backed renewal forecast with Partial · ccbill syncing.
     const forecastResult = {
       timezone: "UTC",
       range: { from: "2026-12-12T00:00:00Z", to: "2027-01-11T00:00:00Z" },
@@ -950,9 +954,10 @@ describe("Dashboard Pass-4 fixes", () => {
         registry: forecastReg,
       })
     )
-    assert.ok(forecastHtml.includes("≥ $48,983.50"))
-    assert.ok(forecastHtml.includes("Excludes ccbill"))
-    assert.ok(forecastHtml.includes('data-partial-bound="lower_bound"'))
+    assert.ok(forecastHtml.includes("$48,983.50"))
+    assert.equal(forecastHtml.includes("Excludes ccbill"), false)
+    assert.ok(forecastHtml.includes("Partial · ccbill syncing"))
+    assert.ok(forecastHtml.includes('data-partial-bound="partial_syncing"'))
 
     const forecastFilteredHtml = renderWithProviders(
       React.createElement(kpiMod.ForecastViz, {
@@ -962,7 +967,7 @@ describe("Dashboard Pass-4 fixes", () => {
         registry: forecastReg,
       })
     )
-    assert.equal(forecastFilteredHtml.includes("≥"), false)
+    assert.equal(forecastFilteredHtml.includes("Partial · ccbill syncing"), false)
     assert.equal(forecastFilteredHtml.includes("Excludes ccbill"), false)
 
     // 3. VAMP with null / empty reading (e.g. solana) never prints "Below warning 0.5%".

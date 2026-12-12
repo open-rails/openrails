@@ -1363,6 +1363,69 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 			reads[id].Err = err
 			failed.Add(billing.SubscriptionID(id).String(), fmt.Errorf("decide: %w", err))
 		}
+		// An active CCBill subscription whose price is not yet known has no
+		// billing cycle for ccbillFirstPeriod, leaving current_period_ends_at
+		// NULL even though viewSubscriptionStatus confirmed a future
+		// next_billing_at. Bound its first paid period cleanly from that future
+		// schedule boundary without inventing a price or inflating MRR.
+		for _, sub := range live {
+			if sub.Rail != models.RailCCBill || !settled[sub.ID] || sub.CancelAtPeriodEnd {
+				continue
+			}
+			snap := snaps[sub.ID]
+			if snap == nil {
+				continue
+			}
+			var remote *RemoteSubscription
+			for i := range snap.Subscriptions {
+				r := &snap.Subscriptions[i]
+				if !rails.SameSubscription(string(sub.Rail), r.RailSubscriptionID, sub.RailSubscriptionID) {
+					continue
+				}
+				if r.Status != SubscriptionStatusActive {
+					remote = nil
+					break
+				}
+				remote = r
+			}
+			if remote == nil || remote.Paused || remote.NextBillingAt == nil || !remote.NextBillingAt.After(now) {
+				continue
+			}
+			cur, rerr := repo.GetByID(ctx, sub.ID)
+			if rerr != nil || cur.Status != models.StatusActive || cur.CancelAtPeriodEnd || cur.CurrentPeriodEndsAt != nil {
+				continue
+			}
+			cycle := billingCycle{}
+			if cur.PriceID != uuid.Nil {
+				if h, m, cerr := cycleOf(ctx, v.DB, cur); cerr == nil {
+					cycle = billingCycle{h, m}
+				}
+			}
+			if !cycle.known() && (remote.IntervalDays > 0 || remote.IntervalMonths > 0) {
+				cycle = billingCycle{remote.IntervalDays * 24, remote.IntervalMonths}
+			}
+			to := remote.NextBillingAt.UTC()
+			from := ccbillSchedulePeriodStart(cur, cycle, latestCharge(snap.Transactions), remote.LastBilledAt, to, now)
+			applied, aerr := ApplyDecision(ctx, v.DB, lc, cur, Decision{
+				Kind:             TransitionFirstPeriod,
+				NewPeriodStart:   &from,
+				NewPeriodEnd:     &to,
+				ReadAt:           snap.FetchedAt,
+				DecidedStatus:    string(cur.Status),
+				DecidedPeriodEnd: cur.CurrentPeriodEndsAt,
+				Reason:           "ccbill_first_period_from_schedule",
+			}, now)
+			if aerr != nil {
+				v.Log.WarnContext(ctx, "psp reads: could not bound active CCBill period from provider schedule", "subscription_id", sub.ID, logx.Err(aerr))
+				continue
+			}
+			if applied {
+				if conclusive == nil {
+					conclusive = map[uuid.UUID]bool{}
+				}
+				conclusive[sub.ID] = true
+			}
+		}
 	}
 	settlementErr := map[uuid.UUID]error{}
 	// The MRR history the facts each settled row's read recorded give: a row
@@ -1478,6 +1541,13 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 					if err := recordWrongAccountSubscription(ctx, q, w.sub, w.cause); err != nil {
 						return err
 					}
+					if _, err := q.MarkImportUnresolved(ctx, gen.MarkImportUnresolvedParams{
+						MerchantID: w.sub.MerchantID,
+						ObjectID:   w.sub.ID,
+						Reason:     "wrong_account",
+					}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+						return err
+					}
 					if err := subscriptions.StampUnheldProviderRead(ctx, q, w.sub.MerchantID, w.sub.ID, now); err != nil {
 						return err
 					}
@@ -1534,13 +1604,13 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 				}
 			}
 			// A live row the provider read could not settle keeps a
-			// verification read in billing.psp_reads: read again in an hour.
+			// verification read in billing.psp_reads with exponential backoff
+			// (1h -> 2h -> 4h -> 8h -> 16h -> 24h, weekly once attempts >= 10).
 			if len(inconclusive) > 0 {
 				if err := q.ParkInconclusivePSPReads(ctx, gen.ParkInconclusivePSPReadsParams{
 					MerchantID: mid.UUID(),
 					Ids:        inconclusive,
 					ReadAt:     now,
-					DueAt:      now.Add(time.Hour),
 					FullRead:   full,
 				}); err != nil {
 					return err

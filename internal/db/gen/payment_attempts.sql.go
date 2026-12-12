@@ -12,32 +12,6 @@ import (
 	"github.com/google/uuid"
 )
 
-const deletePaymentAttemptsBefore = `-- name: DeletePaymentAttemptsBefore :execrows
-DELETE FROM billing.payment_attempts
-WHERE id IN (
-    SELECT a.id FROM billing.payment_attempts a
-    WHERE a.merchant_id = $1::uuid
-      AND a.attempted_at < $2::timestamptz
-    LIMIT $3::int
-)
-`
-
-type DeletePaymentAttemptsBeforeParams struct {
-	MerchantID uuid.UUID
-	Cutoff     time.Time
-	RowLimit   int32
-}
-
-// Attempts past their retention, batched: row_limit bounds one statement and
-// the cleanup worker loops.
-func (q *Queries) DeletePaymentAttemptsBefore(ctx context.Context, arg DeletePaymentAttemptsBeforeParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deletePaymentAttemptsBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const getCycleCardStanding = `-- name: GetCycleCardStanding :one
 SELECT count(*)::int AS declines,
        count(*) FILTER (WHERE pa.kind = 'customer_retry')::int AS customer_declines,

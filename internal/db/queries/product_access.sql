@@ -146,6 +146,8 @@ SELECT
     coalesce(o.subscription_bill_kind, '')::text AS bill_kind,
     o.period_starts_at,
     o.period_ends_at,
+    l.service_starts_at,
+    l.service_ends_at,
     s.started_at AS subscription_started_at,
     s.calendar_anchor_at,
     l.billing_interval_hours,
@@ -201,6 +203,7 @@ ORDER BY pa.id;
 -- name: UpdateProjectedProductAccess :exec
 -- In-place projection update preserving row UUID and FK integrity.
 UPDATE billing.product_access SET
+    payment_id = COALESCE(payment_id, sqlc.narg(payment_id)::uuid),
     starts_at = sqlc.arg(starts_at)::timestamptz,
     ends_at = sqlc.narg(ends_at)::timestamptz,
     granted_ends_at = sqlc.narg(granted_ends_at)::timestamptz,

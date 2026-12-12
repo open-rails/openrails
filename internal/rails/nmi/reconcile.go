@@ -21,13 +21,6 @@ func init() {
 	reconcile.RegisterCredentialsRefusedMatcher(func(err error) bool {
 		return errors.Is(err, nmiint.ErrCredentialsRejected) || errors.Is(err, nmiint.ErrEnvironmentMismatch)
 	})
-	reconcile.RegisterNMIProberFactory(func(client any) reconcile.SubscriptionProber {
-		c, _ := client.(*nmiint.NMIClient)
-		if c == nil {
-			return nil
-		}
-		return &SubscriptionProber{Client: c}
-	})
 }
 
 // ArmPull builds the read-only NMI fetcher and subscription prober for scope.

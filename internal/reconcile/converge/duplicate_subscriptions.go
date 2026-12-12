@@ -51,15 +51,26 @@ func duplicateSubscriptionFindings(ctx context.Context, q *gen.Queries, merchant
 	return out, nil
 }
 
+// sameProductGroup reports whether two subscriptions cover the same product,
+// non-empty tier group, or overlapping entitlements.
+func sameProductGroup(prodA, prodB uuid.UUID, tierA, tierB *string, entA, entB []string) bool {
+	if prodA == prodB {
+		return true
+	}
+	if tierA != nil && tierB != nil && *tierA != "" && *tierA == *tierB {
+		return true
+	}
+	return slices.ContainsFunc(entA, func(e string) bool { return slices.Contains(entB, e) })
+}
+
 // duplicateMatch is how a and b bill one account for the same thing:
 // "customer" (one customer) or "email" (customers sharing an email); "" when
 // they do not.
 func duplicateMatch(a, b gen.ConDuplicateSubscriptionsRow) string {
-	same := a.ProductID == b.ProductID || (a.TierGroup != nil && b.TierGroup != nil && *a.TierGroup == *b.TierGroup) ||
-		slices.ContainsFunc(a.Entitlements, func(e string) bool { return slices.Contains(b.Entitlements, e) })
-	switch {
-	case !same:
+	if !sameProductGroup(a.ProductID, b.ProductID, a.TierGroup, b.TierGroup, a.Entitlements, b.Entitlements) {
 		return ""
+	}
+	switch {
 	case a.CustomerID == b.CustomerID:
 		return "customer"
 	case a.Email != nil && *a.Email != "" && b.Email != nil && *a.Email == *b.Email:
@@ -114,7 +125,7 @@ func duplicateSubscriptionFinding(ctx context.Context, q *gen.Queries, merchantI
 			Currency:       models.DerefStr(dup.ProviderCurrency),
 		}.EvidenceMap(),
 		"blast_radius": blast.EvidenceMap(),
-		"charges":      blast.LegacyChargeList(), "charge_count": blast.ChargeCount, "totals": amounts(blast.Totals),
+		"charge_count": blast.ChargeCount, "totals": amounts(blast.Totals),
 		"refund_scope": "latest", "refundable_count": blast.RefundableCount, "refundable_totals": amounts(blast.RefundableTotals),
 	}
 	recommend.DuplicateSubscriptionOffers(
@@ -157,24 +168,75 @@ func duplicateProviderSnapshot(s gen.ConDuplicateSubscriptionsRow) reconcile.Pro
 	}
 }
 
-// duplicateLeg is one subscription of a duplicate pair as its record shows it.
-func duplicateLeg(s gen.ConDuplicateSubscriptionsRow) map[string]any {
+type duplicateLegInput struct {
+	ID                 uuid.UUID
+	PspID              uuid.UUID
+	Rail               string
+	RailSubscriptionID any
+	CustomerID         uuid.UUID
+	ProductKey         string
+	Status             string
+	CancelType         string
+	StartedAt          time.Time
+	EndedAt            *time.Time
+	LastChargeAt       time.Time
+	Amount             *int64
+	Currency           *string
+	Provider           reconcile.ProviderScheduleSnapshot
+}
+
+// buildDuplicateLeg renders one subscription leg for duplicate/drift findings.
+func buildDuplicateLeg(in duplicateLegInput) map[string]any {
 	leg := map[string]any{
-		"subscription_id": billing.SubscriptionID(s.ID).String(), "psp_id": billing.PSPID(s.PspID).String(), "rail": s.Rail,
-		"customer_id": s.CustomerID.String(), "product_key": s.ProductKey,
-		"status": s.Status, "started_at": s.StartedAt.UTC().Format(time.RFC3339), "last_charge_at": nil,
-		"rail_subscription_id": s.RailSubscriptionID, "amount": nil, "currency": s.ProviderCurrency,
+		"subscription_id":      billing.SubscriptionID(in.ID).String(),
+		"psp_id":               billing.PSPID(in.PspID).String(),
+		"rail":                 in.Rail,
+		"customer_id":          in.CustomerID.String(),
+		"product_key":          in.ProductKey,
+		"status":               in.Status,
+		"started_at":           in.StartedAt.UTC().Format(time.RFC3339),
+		"last_charge_at":       nil,
+		"rail_subscription_id": in.RailSubscriptionID,
+		"amount":               nil,
+		"currency":             nil,
 	}
-	if s.LastChargeAt.Year() > 1 {
-		leg["last_charge_at"] = s.LastChargeAt.UTC().Format(time.RFC3339)
+	if in.CancelType != "" {
+		leg["cancel_type"] = in.CancelType
 	}
-	if s.ProviderAmount != nil {
-		leg["amount"] = strconv.FormatInt(*s.ProviderAmount, 10)
+	if in.EndedAt != nil {
+		leg["ended_at"] = in.EndedAt.UTC().Format(time.RFC3339)
 	}
-	if psEv := duplicateProviderSnapshot(s).EvidenceMap(); psEv != nil {
+	if in.LastChargeAt.Year() > 1 {
+		leg["last_charge_at"] = in.LastChargeAt.UTC().Format(time.RFC3339)
+	}
+	if in.Amount != nil {
+		leg["amount"] = strconv.FormatInt(*in.Amount, 10)
+	}
+	if in.Currency != nil && *in.Currency != "" {
+		leg["currency"] = *in.Currency
+	}
+	if psEv := in.Provider.EvidenceMap(); psEv != nil {
 		leg["provider_schedule"] = psEv
 	}
 	return leg
+}
+
+// duplicateLeg is one subscription of a duplicate pair as its record shows it.
+func duplicateLeg(s gen.ConDuplicateSubscriptionsRow) map[string]any {
+	return buildDuplicateLeg(duplicateLegInput{
+		ID:                 s.ID,
+		PspID:              s.PspID,
+		Rail:               s.Rail,
+		RailSubscriptionID: s.RailSubscriptionID,
+		CustomerID:         s.CustomerID,
+		ProductKey:         s.ProductKey,
+		Status:             s.Status,
+		StartedAt:          s.StartedAt,
+		LastChargeAt:       s.LastChargeAt,
+		Amount:             s.ProviderAmount,
+		Currency:           s.ProviderCurrency,
+		Provider:           duplicateProviderSnapshot(s),
+	})
 }
 
 // amounts spells per-currency totals as decimal strings of micros.

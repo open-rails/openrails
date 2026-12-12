@@ -68,18 +68,8 @@ ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE SET
     billing_mode = EXCLUDED.billing_mode, updated_at = EXCLUDED.updated_at
 WHERE a.billing_mode IS NULL;
 
--- name: SetReceivableBillingMode :exec
-INSERT INTO billing.receivables AS a (
-    merchant_id, customer_id, currency, billing_mode, created_at, updated_at
-) VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(currency)::text, sqlc.arg(billing_mode)::text,
-    sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz)
-ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE SET
-    billing_mode = EXCLUDED.billing_mode,
-    updated_at = EXCLUDED.updated_at;
-
 -- name: SetReceivableCreditLimit :exec
--- Admin-only credit-line setter, not part of SetReceivableBillingMode. The
--- receivable must already exist.
+-- Admin-only credit-line setter. The receivable must already exist.
 UPDATE billing.receivables
 SET credit_limit = sqlc.arg(credit_limit)::bigint, updated_at = sqlc.arg(now)
 WHERE merchant_id = $1 AND customer_id = $2 AND currency = sqlc.arg(currency);

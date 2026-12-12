@@ -308,7 +308,27 @@ func (b Bill) Apply() Applied {
 		}
 		return strings.Compare(x.r.ID, y.r.ID)
 	})
-	completed := b.Completed.UTC().Truncate(time.Microsecond)
+	// Effective completion is when the last payment that funds the bill
+	// arrived, or b.Completed if earlier, matching out.Paid in apply().
+	// Historical pulled invoices may carry a later pull-time b.Completed.
+	completed := b.Completed
+	if len(b.Payments) > 0 {
+		receipts := make([]int64, len(b.Payments))
+		for r := range b.Payments {
+			receipts[r] = max(ps[r].unapplied, 0)
+		}
+		a := allocate(amounts, done, receipts, b.NonCash)
+		var last time.Time
+		for r, p := range b.Payments {
+			if sum(a.cash[r]) > 0 && p.At.After(last) {
+				last = p.At
+			}
+		}
+		if !last.IsZero() && last.Before(completed) {
+			completed = last
+		}
+	}
+	completed = completed.UTC().Truncate(time.Microsecond)
 	for _, e := range events {
 		at := e.r.At.UTC().Truncate(time.Microsecond)
 		if !applied && !at.Before(completed) {

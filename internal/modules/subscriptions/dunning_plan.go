@@ -38,10 +38,7 @@ func ResumedBacklogPlan(ctx context.Context, d *db.DB, merchantID uuid.UUID, now
 	}
 	q := d.Gen(ctx)
 	nowUTC := now.UTC()
-	recoverableRows, err := q.SummarizeRecoverableDunning(ctx, gen.SummarizeRecoverableDunningParams{
-		MerchantID: merchantID,
-		Now:        nowUTC,
-	})
+	recoverableRows, err := q.ListRecoverableDunning(ctx, merchantID)
 	if err != nil {
 		return billing.DunningPlan{}, err
 	}
@@ -53,11 +50,13 @@ func ResumedBacklogPlan(ctx context.Context, d *db.DB, merchantID uuid.UUID, now
 	if err != nil {
 		return billing.DunningPlan{}, err
 	}
-	summary, err := buildDunningSummary(recoverableRows, nonRecoverableRows)
+	summary, err := buildDunningSummary(recoverableRows, nonRecoverableRows, nowUTC)
 	if err != nil {
 		return billing.DunningPlan{}, err
 	}
-	resumed, err := q.ListResumedAutoRetryBacklog(ctx, gen.ListResumedAutoRetryBacklogParams{MerchantID: merchantID, RowLimit: dunningPlanLimit + 1})
+	// Over-fetch resumed candidates slightly so cases filtered out by Go's
+	// NMI 72h cutoff rule do not short-change a full dunningPlanLimit page.
+	resumed, err := q.ListResumedAutoRetryBacklog(ctx, gen.ListResumedAutoRetryBacklogParams{MerchantID: merchantID, RowLimit: dunningPlanLimit*2 + 1})
 	if err != nil {
 		return billing.DunningPlan{}, err
 	}
@@ -74,14 +73,49 @@ func ResumedBacklogPlan(ctx context.Context, d *db.DB, merchantID uuid.UUID, now
 	}, nil
 }
 
-func buildDunningPlanCases(resumed, unread []gen.BillingSubscription, budget int, nowUTC time.Time) ([]billing.DunningPlanCase, bool) {
+// isWithinNMIDunningCutoff applies the shared collection.WithinNMIDunningCutoff
+// rule consistently for both the dunning summary and collection schedule using
+// the earliest time an attempt can run (nextAttemptAt when scheduled in the
+// future, otherwise now).
+func isWithinNMIDunningCutoff(collectionPolicy string, nextAttemptAt, periodEnd *time.Time, nowUTC time.Time) bool {
+	if collectionPolicy != string(models.CollectionPolicyNMISchedule) || periodEnd == nil || periodEnd.IsZero() {
+		return false
+	}
+	at := nowUTC
+	if nextAttemptAt != nil && nextAttemptAt.UTC().After(at) {
+		at = nextAttemptAt.UTC()
+	}
+	return collection.WithinNMIDunningCutoff(at, periodEnd.UTC())
+}
+
+func isNonRetryingWait(dunningWait *string) bool {
+	if dunningWait == nil {
+		return false
+	}
+	w := collection.Wait(*dunningWait)
+	return w == collection.WaitAdvice || w == collection.WaitProvider
+}
+
+func buildDunningPlanCases(resumed []gen.ListResumedAutoRetryBacklogRow, unread []gen.BillingSubscription, budget int, nowUTC time.Time) ([]billing.DunningPlanCase, bool) {
 	cases := []billing.DunningPlanCase{}
-	truncated := len(resumed) > dunningPlanLimit || len(unread) > dunningPlanLimit
+	eligibleResumed := make([]gen.ListResumedAutoRetryBacklogRow, 0, len(resumed))
+	for _, row := range resumed {
+		if isNonRetryingWait(row.DunningWait) || isWithinNMIDunningCutoff(row.CollectionPolicy, row.NextCollectionAttemptAt, row.PeriodEndsAt, nowUTC) {
+			continue
+		}
+		eligibleResumed = append(eligibleResumed, row)
+	}
+	truncated := len(eligibleResumed) > dunningPlanLimit || len(unread) > dunningPlanLimit
 	place := 0
-	add := func(row gen.BillingSubscription, awaitingRead bool) {
-		c := billing.DunningPlanCase{SubscriptionID: billing.SubscriptionID(row.ID), CustomerID: billing.CustomerID(row.CustomerID),
-			Status: billing.SubscriptionStatus(row.Status), LastPaidAt: row.CurrentPeriodStartsAt, AwaitingRead: awaitingRead}
-		if awaitingRead && row.CurrentPeriodStartsAt != nil && row.CurrentPeriodStartsAt.AddDate(0, collection.ResumeCutoffMonths, 0).Before(nowUTC) {
+	add := func(id, customerID uuid.UUID, status string, lastPaidAt *time.Time, awaitingRead bool) {
+		c := billing.DunningPlanCase{
+			SubscriptionID: billing.SubscriptionID(id),
+			CustomerID:     billing.CustomerID(customerID),
+			Status:         billing.SubscriptionStatus(status),
+			LastPaidAt:     lastPaidAt,
+			AwaitingRead:   awaitingRead,
+		}
+		if awaitingRead && lastPaidAt != nil && lastPaidAt.AddDate(0, collection.ResumeCutoffMonths, 0).Before(nowUTC) {
 			c.EndsUnpaid = true
 		} else if budget > 0 {
 			day := place / budget
@@ -90,25 +124,89 @@ func buildDunningPlanCases(resumed, unread []gen.BillingSubscription, budget int
 		}
 		cases = append(cases, c)
 	}
-	for i, row := range resumed {
+	for i, row := range eligibleResumed {
 		if i < dunningPlanLimit {
-			add(row, false)
+			add(row.ID, row.CustomerID, row.Status, row.CurrentPeriodStartsAt, false)
 		}
 	}
 	for i, row := range unread {
 		if i < dunningPlanLimit && row.CollectionPolicy == string(models.CollectionPolicyNMISchedule) {
-			add(row, true)
+			add(row.ID, row.CustomerID, row.Status, row.CurrentPeriodStartsAt, true)
 		}
 	}
 	return cases, truncated
 }
 
-type dunningBucketAcc struct {
+func addCadence(t time.Time, months, hours int) (time.Time, bool) {
+	if months > 0 {
+		return t.UTC().AddDate(0, months, 0), true
+	}
+	if hours > 0 {
+		return t.UTC().Add(time.Duration(hours) * time.Hour), true
+	}
+	return time.Time{}, false
+}
+
+// dunningOverdueSince returns when a past_due subscription first became
+// delinquent. When NMI rolls next_billing_at / current_period_ends_at forward
+// across multiple unpaid cycles, the open renewal invoice reflects only the
+// latest cycle, so we anchor to the earliest missed renewal attempt or last
+// settled payment + cadence when earlier.
+func dunningOverdueSince(row gen.ListRecoverableDunningRow) time.Time {
+	var base time.Time
+	switch {
+	case row.OverdueSince != nil:
+		base = row.OverdueSince.UTC()
+	case row.CurrentPeriodEndsAt != nil:
+		base = row.CurrentPeriodEndsAt.UTC()
+	case row.OpenedAt != nil:
+		base = row.OpenedAt.UTC()
+	default:
+		base = row.UpdatedAt.UTC()
+	}
+	if row.EarliestMissedAt != nil && row.EarliestMissedAt.UTC().Before(base) {
+		base = row.EarliestMissedAt.UTC()
+	}
+	months, hours := derefInt32(row.CadenceMonths), derefInt32(row.CadenceHours)
+	if row.LastPaidAt != nil {
+		if due, ok := addCadence(*row.LastPaidAt, months, hours); ok && due.Before(base) {
+			base = due
+		}
+	} else if row.CurrentPeriodStartsAt != nil {
+		// Without a payment row, current_period_starts_at marks the last paid
+		// cycle start; require >3d earlier than base so month-end clamping
+		// (e.g. Feb 28 + 1m vs Mar 31) never shifts a single cycle.
+		if due, ok := addCadence(*row.CurrentPeriodStartsAt, months, hours); ok && base.Sub(due) > 3*24*time.Hour {
+			base = due
+		}
+	}
+	return base
+}
+
+func dunningAgeBucket(overdue time.Duration) billing.DunningAgeBucket {
+	if overdue < 0 {
+		overdue = 0
+	}
+	switch {
+	case overdue < 4*24*time.Hour:
+		return billing.DunningAge0To3Days
+	case overdue < 8*24*time.Hour:
+		return billing.DunningAge4To7Days
+	case overdue < 15*24*time.Hour:
+		return billing.DunningAge8To14Days
+	default:
+		return billing.DunningAge15Plus
+	}
+}
+
+// MRRBucketAcc accumulates subscription counts and per-currency monthly MRR
+// totals into a billing.DunningBucket.
+type MRRBucketAcc struct {
 	count int
 	mrr   map[string]int64
 }
 
-func (a *dunningBucketAcc) add(count int, currency *string, monthlyMRR int64) {
+func (a *MRRBucketAcc) Add(count int, currency *string, monthlyMRR int64) {
 	a.count += count
 	if currency != nil && *currency != "" && monthlyMRR > 0 {
 		if a.mrr == nil {
@@ -118,7 +216,7 @@ func (a *dunningBucketAcc) add(count int, currency *string, monthlyMRR int64) {
 	}
 }
 
-func (a *dunningBucketAcc) build() (billing.DunningBucket, error) {
+func (a *MRRBucketAcc) Build() (billing.DunningBucket, error) {
 	out := billing.DunningBucket{
 		Count: a.count,
 		MRR:   []billing.CurrencyAmount{},
@@ -145,69 +243,67 @@ func (a *dunningBucketAcc) build() (billing.DunningBucket, error) {
 }
 
 func buildDunningSummary(
-	recoverableRows []gen.SummarizeRecoverableDunningRow,
+	recoverableRows []gen.ListRecoverableDunningRow,
 	nonRecoverableRows []gen.SummarizeNonRecoverableChurn30dRow,
+	nowUTC time.Time,
 ) (billing.DunningSummary, error) {
-	var recoverable, autoRetrying, resumedBacklog, waitingOnNewCard, nonRecoverable dunningBucketAcc
-	agingAcc := map[billing.DunningAgeBucket]*dunningBucketAcc{}
+	var recoverable, autoRetrying, resumedBacklog, waitingOnNewCard, nonRecoverable MRRBucketAcc
+	agingAcc := map[billing.DunningAgeBucket]*MRRBucketAcc{}
 	for _, b := range billing.DunningAgeBuckets() {
-		agingAcc[b] = &dunningBucketAcc{}
+		agingAcc[b] = &MRRBucketAcc{}
 	}
 
 	for _, row := range recoverableRows {
-		count := derefInt32(row.SubscriptionCount)
 		mrr := models.DerefInt64(row.MonthlyMrr)
-		recoverable.add(count, row.Currency, mrr)
+		recoverable.Add(1, row.Currency, mrr)
 
-		cat := ""
-		if row.Category != nil {
-			cat = *row.Category
-		}
-		if cat == string(decline.FixPaymentMethod) {
-			waitingOnNewCard.add(count, row.Currency, mrr)
-		} else {
-			autoRetrying.add(count, row.Currency, mrr)
-			if row.IsResumedBacklog != nil && *row.IsResumedBacklog {
-				resumedBacklog.add(count, row.Currency, mrr)
+		subStatus := models.DerefStr(row.SubStatus)
+		waitingMethod := row.WaitingMethod != nil && *row.WaitingMethod
+		lastDeclineAction := models.DerefStr(row.LastDeclineAction)
+		waitingCard := subStatus == string(models.SubStatusAwaitingMethod) ||
+			waitingMethod ||
+			lastDeclineAction == string(decline.FixPaymentMethod)
+
+		if waitingCard {
+			waitingOnNewCard.Add(1, row.Currency, mrr)
+		} else if !isNonRetryingWait(row.DunningWait) && !isWithinNMIDunningCutoff(row.CollectionPolicy, row.NextCollectionAttemptAt, row.PeriodEndsAt, nowUTC) {
+			autoRetrying.Add(1, row.Currency, mrr)
+			resumedUnattempted := row.ResumedUnattempted != nil && *row.ResumedUnattempted
+			if subStatus == string(models.SubStatusResumedBacklog) || resumedUnattempted {
+				resumedBacklog.Add(1, row.Currency, mrr)
 			}
 		}
 
-		bucket := billing.DunningAge0To3Days
-		if row.AgeBucket != nil {
-			b := billing.DunningAgeBucket(*row.AgeBucket)
-			if _, ok := agingAcc[b]; ok {
-				bucket = b
-			}
-		}
-		agingAcc[bucket].add(count, row.Currency, mrr)
+		overdue := nowUTC.Sub(dunningOverdueSince(row))
+		agingAcc[dunningAgeBucket(overdue)].Add(1, row.Currency, mrr)
 	}
 
 	for _, row := range nonRecoverableRows {
 		count := derefInt32(row.SubscriptionCount)
 		mrr := models.DerefInt64(row.MonthlyMrr)
-		nonRecoverable.add(count, row.Currency, mrr)
+		nonRecoverable.Add(count, row.Currency, mrr)
 	}
 
 	var err error
 	var summary billing.DunningSummary
-	if summary.Recoverable, err = recoverable.build(); err != nil {
+	if summary.Recoverable, err = recoverable.Build(); err != nil {
 		return billing.DunningSummary{}, err
 	}
-	if summary.AutoRetrying, err = autoRetrying.build(); err != nil {
+	if summary.AutoRetrying, err = autoRetrying.Build(); err != nil {
 		return billing.DunningSummary{}, err
 	}
-	if summary.ResumedBacklog, err = resumedBacklog.build(); err != nil {
+	if summary.ResumedBacklog, err = resumedBacklog.Build(); err != nil {
 		return billing.DunningSummary{}, err
 	}
-	if summary.WaitingOnNewCard, err = waitingOnNewCard.build(); err != nil {
+	if summary.WaitingOnNewCard, err = waitingOnNewCard.Build(); err != nil {
 		return billing.DunningSummary{}, err
 	}
-	if summary.NonRecoverable30d, err = nonRecoverable.build(); err != nil {
+	if summary.NonRecoverable30d, err = nonRecoverable.Build(); err != nil {
 		return billing.DunningSummary{}, err
 	}
 	summary.Aging = make([]billing.DunningAgingBucket, 0, len(billing.DunningAgeBuckets()))
 	for _, b := range billing.DunningAgeBuckets() {
-		built, err := agingAcc[b].build()
+		built, err := agingAcc[b].Build()
 		if err != nil {
 			return billing.DunningSummary{}, err
 		}

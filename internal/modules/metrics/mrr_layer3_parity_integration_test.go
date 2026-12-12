@@ -71,15 +71,19 @@ func TestMRRLayer3AndLayer2MetricsParity(t *testing.T) {
 		subID := uuid.New()
 		itemID := uuid.New()
 		var ct *string
-		if status == "canceled" {
+		var endedAt *time.Time
+		if status == "canceled" || status == "ended" {
+			status = "ended"
 			s := "user"
 			ct = &s
+			ea := startedAt.Add(time.Hour)
+			endedAt = &ea
 		}
 		err := env.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			_, err := tx.Exec(ctx, `INSERT INTO billing.subscriptions (
-				merchant_id, id, customer_id, psp_id, product_id, price_id, status, cancel_type, rail, collection_policy, card_subscription, started_at, created_at, updated_at
-			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'engine', true, $10, $10, $10)`,
-				mid, subID, custID, pspID, prodID, priceID, status, ct, rail, startedAt)
+				merchant_id, id, customer_id, psp_id, product_id, price_id, status, cancel_type, rail, collection_policy, card_subscription, started_at, ended_at, created_at, updated_at
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'engine', true, $10, $11, $10, $10)`,
+				mid, subID, custID, pspID, prodID, priceID, status, ct, rail, startedAt, endedAt)
 			require.NoError(t, err)
 			_, err = tx.Exec(ctx, `INSERT INTO billing.subscription_items (
 				merchant_id, id, subscription_id, customer_id, product_id, price_id, is_primary, quantity, created_at, updated_at

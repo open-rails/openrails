@@ -51,10 +51,11 @@ export interface IncompletePSP {
   key: string
   subscriptions: number
   sharePct: number | null
+  hasAwaitingMRR: boolean
 }
 
 // findIncompletePSPs identifies active connected PSPs that hold active
-// subscriptions (active_subscriptions > 0) yet contribute $0 MRR / 0 payments
+// subscriptions (active_subscriptions > 0) yet have 0 recorded payments
 // while provider catch-up or sync is incomplete.
 export function findIncompletePSPs(
   connections: Connection[] | undefined,
@@ -77,7 +78,6 @@ export function findIncompletePSPs(
       (sum, a) => sum + (Number(a.mrr) || 0),
       0
     )
-    if (awaitingMRR > 0) continue
     const syncIncomplete =
       !p.freshness.current || p.freshness.known_through === null
     const multiPspZeroGap =
@@ -91,6 +91,7 @@ export function findIncompletePSPs(
         totalSubs > c.active_subscriptions
           ? Math.round((c.active_subscriptions / totalSubs) * 100)
           : null,
+      hasAwaitingMRR: awaitingMRR > 0,
     })
   }
   return out
@@ -145,6 +146,7 @@ export function DataCompletenessBanner({
     )
     .join(", ")
 
+  const anyHasAwaitingMRR = incomplete.some((p) => p.hasAwaitingMRR)
   return (
     <div
       role="status"
@@ -159,14 +161,30 @@ export function DataCompletenessBanner({
         />
         <p className="leading-relaxed">
           <span className="font-medium text-foreground">Data completeness:</span>{" "}
-          {pspSummary} currently{" "}
-          {incomplete.length === 1 ? "contributes" : "contribute"} $0 in
-          recorded MRR and payments
-          {totalSharePct !== null
-            ? ` (~${totalSharePct}% of active subscribers)`
-            : ""}
-          . Revenue and MRR totals exclude these subscriptions until provider
-          catch-up completes.
+          {anyHasAwaitingMRR ? (
+            <>
+              {pspSummary} currently{" "}
+              {incomplete.length === 1 ? "has" : "have"} 0 recorded payments
+              {totalSharePct !== null
+                ? ` (~${totalSharePct}% of active subscribers)`
+                : ""}{" "}
+              and incomplete pricing or payment history. Payment and revenue
+              totals exclude{" "}
+              {incomplete.length === 1 ? "this PSP" : "these PSPs"} and MRR
+              totals are partial until provider catch-up completes.
+            </>
+          ) : (
+            <>
+              {pspSummary} currently{" "}
+              {incomplete.length === 1 ? "contributes" : "contribute"} $0 in
+              recorded MRR and payments
+              {totalSharePct !== null
+                ? ` (~${totalSharePct}% of active subscribers)`
+                : ""}
+              . Revenue and MRR totals exclude these subscriptions until
+              provider catch-up completes.
+            </>
+          )}
         </p>
       </div>
       <Link

@@ -145,11 +145,14 @@ type RenewalPaid struct {
 }
 
 // RenewalDeclined is a decline fact, observed at At, for the period starting
-// at PeriodStart.
+// at PeriodStart. UnpaidDue is set only when an active NMI schedule had its
+// PaidThrough prematurely stamped to a future next_billing_at before the
+// decline for PeriodStart arrived and no charge paid PeriodStart.
 type RenewalDeclined struct {
 	PeriodStart time.Time
 	Bucket      Bucket
 	At          time.Time
+	UnpaidDue   bool
 }
 
 // RenewalSkipped is proof from NMI's records that its schedule passed the
@@ -374,7 +377,10 @@ func Apply(s Snapshot, e Event) (Snapshot, []Effect, error) {
 			return s, nil, nil // a late decline never touches an ended or canceling row
 		}
 		if !ev.PeriodStart.Equal(s.PaidThrough) {
-			return s, nil, nil // a decline for a period already paid or not yet due
+			if !ev.UnpaidDue || s.Owner != NMISchedule || s.Status != Active || ev.PeriodStart.IsZero() || !ev.PeriodStart.Before(s.PaidThrough) {
+				return s, nil, nil // a decline for a period already paid or not yet due
+			}
+			s.PaidThrough = ev.PeriodStart
 		}
 		if s.Owner == Provider {
 			// The provider retries; the mirror only opens the dunning window

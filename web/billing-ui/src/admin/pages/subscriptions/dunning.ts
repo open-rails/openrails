@@ -49,29 +49,40 @@ export function dunningPauseDescription(pauseReason?: string): string {
   }
 }
 
-// dunningSummary is one line for a dunning case: the declines so far and
-// what comes next.
-export function dunningSummary(d: SubscriptionDunning): string {
-  const declined = `${d.attempts} declined`
+// dunningAttempt is a case's progress: Attempt k of n (counting total billing
+// attempts including the initial declined bill) while OpenRails retries, else
+// what it waits for. Shared across Dunning, Subscriptions -> Past due, and
+// Subscription detail so every surface agrees.
+export function dunningAttempt(d: SubscriptionDunning): string {
   if (d.waiting_for_new_card) {
-    const wait = d.final_retry_at
-      ? `waiting on new card by ${formatDate(d.final_retry_at)}`
-      : "waiting on new card"
-    const base =
-      d.attempts > 0
-        ? `${declined} · ${wait}`
-        : wait.charAt(0).toUpperCase() + wait.slice(1)
+    if (d.final_retry_at) {
+      return d.attempts > 0
+        ? `${d.attempts} declined · waiting on new card by ${formatDate(d.final_retry_at)}`
+        : `Waiting on new card · by ${formatDate(d.final_retry_at)}`
+    }
+    return d.attempts > 0
+      ? `${d.attempts} declined · waiting on new card`
+      : "Waiting on new card"
+  }
+  if (d.retries_left === null)
+    return `${d.attempts} declined · provider retries`
+  if (d.attempts === 0 && d.retries_left === 0) {
+    return "Skipped near next billing"
+  }
+  const completed = d.resumed ? d.attempts + 1 : Math.max(d.attempts, 1)
+  return `Attempt ${completed} of ${completed + d.retries_left}`
+}
+
+// dunningSummary is one line for a dunning case on Subscription detail and
+// Subscriptions -> Past due: the total-attempts progress and what comes next.
+export function dunningSummary(d: SubscriptionDunning): string {
+  const base = dunningAttempt(d)
+  if (d.waiting_for_new_card || (d.retries_left === 0 && d.attempts === 0)) {
     return d.paused ? `${base} · ${dunningPauseLabel(d.pause_reason)}` : base
   }
-  if (d.retries_left === 0 && d.attempts === 0) {
-    const base = "Skipped near next billing"
-    return d.paused ? `${base} · ${dunningPauseLabel(d.pause_reason)}` : base
-  }
-  const left =
-    d.retries_left === null ? "provider retries" : `${d.retries_left} left`
   if (d.paused) {
-    return `${declined} · ${left} · ${dunningPauseLabel(d.pause_reason)}`
+    return `${base} · ${dunningPauseLabel(d.pause_reason)}`
   }
   const next = d.next_retry_at ? ` · next ${formatDate(d.next_retry_at)}` : ""
-  return `${declined} · ${left}${next}`
+  return `${base}${next}`
 }

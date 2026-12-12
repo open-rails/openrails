@@ -94,6 +94,7 @@ import {
 } from "./use-range"
 import {
   MAX_DAYS,
+  cancellationsQuery,
   churnQuery,
   dailyCsv,
   dailyQuery,
@@ -101,6 +102,7 @@ import {
   dailyTotals,
   isCurrentMonth,
   monthlyCsv,
+  monthlyCutoffNotice,
   monthlyRows,
   recentMonths,
   renewalsQuery,
@@ -230,6 +232,7 @@ function Reports({ range }: { range: DashboardRange }) {
                 page.data?.timezone ?? (page.isError ? "UTC" : undefined)
               }
               offeredProducts={page.data?.products}
+              freshness={page.data?.freshness}
             />
           ) : null}
         </TabsContent>
@@ -746,15 +749,36 @@ function MonthlyReport({
     ...adminQueries.widgetMetrics(renewalsQuery(range, dates, timeZone, psp)),
     enabled: ready,
   })
+  const cancellations = useQuery({
+    ...adminQueries.widgetMetrics(
+      cancellationsQuery(range, dates, timeZone, psp)
+    ),
+    enabled: ready,
+  })
   const churn = useQuery({
     ...adminQueries.widgetMetrics(churnQuery(range, dates, timeZone, psp)),
     enabled: ready,
   })
+  const hasCancellations =
+    Boolean(cancellations.data) ||
+    Boolean(churn.data?.columns.some((c) => c.name === "cancellations"))
   const rows =
-    renewals.data && churn.data ? monthlyRows(renewals.data, churn.data) : []
-  const error = renewals.error ?? churn.error
+    renewals.data && churn.data && hasCancellations
+      ? monthlyRows(renewals.data, churn.data, cancellations.data)
+      : []
+  const error = renewals.error ?? cancellations.error ?? churn.error
   const activeZone =
-    renewals.data?.timezone ?? churn.data?.timezone ?? timeZone ?? "UTC"
+    renewals.data?.timezone ??
+    churn.data?.timezone ??
+    cancellations.data?.timezone ??
+    timeZone ??
+    "UTC"
+  const cutoffNotice = monthlyCutoffNotice(
+    renewals.data,
+    churn.data,
+    cancellations.data,
+    activeZone
+  )
   const partialRenewals = partialExcludedPSPs(renewals.data, psp)
   const partialChurn = partialExcludedPSPs(churn.data, psp)
   const partialExcluded =
@@ -763,16 +787,16 @@ function MonthlyReport({
   const partialVerb = partialExcluded.length === 1 ? "finishes" : "finish"
   const partialBadgeLabel =
     partialRenewals.length > 0 && partialChurn.length > 0
-      ? `Renewals & churn exclude ${partialWho}`
+      ? `Renewals exclude ${partialWho} · churn partial`
       : partialRenewals.length > 0
         ? `Renewals exclude ${partialWho}`
-        : `Churn excludes ${partialWho}`
+        : `Partial · ${partialWho} syncing`
   const partialBadgeTitle =
     partialRenewals.length > 0 && partialChurn.length > 0
-      ? `Renewals paid is a lower bound and churn rate is partial while ${partialWho} ${partialVerb} syncing; canceled counts include all PSPs.`
+      ? `Renewals paid excludes ${partialWho} and churn rate is partial while ${partialWho} ${partialVerb} syncing; canceled counts include all PSPs.`
       : partialRenewals.length > 0
         ? partialBoundNote(partialRenewals, "lower_bound")
-        : partialBoundNote(partialChurn, "partial", "ratio")
+        : partialBoundNote(partialChurn, "partial_syncing", "ratio")
   return (
     <ReportCard
       title="Monthly renewals"
@@ -787,7 +811,7 @@ function MonthlyReport({
           </span>
         ) : null
       }
-      description="Renewals paid (at the first try or after retries) by the month they came due, cancellations and subscriber churn across full calendar months in the accounting timezone; churn is the customers who lost all recurring revenue in the month over those who had some when it began. An in-progress month shows month-to-date figures."
+      description="Renewals paid (at the first try or after retries) by the month they came due, non-reversed cancellations (excluding plan upgrades), and subscriber churn across full calendar months in the accounting timezone; churn is the customers who lost all recurring revenue in the month over those who had some when it began. An in-progress month shows month-to-date figures."
       canDownload={rows.length > 0}
       onDownload={() => {
         if (!renewals.data) return
@@ -801,10 +825,16 @@ function MonthlyReport({
     >
       {rows.length === 0 || error ? (
         <ReportState
-          loading={!ready || renewals.isPending || churn.isPending}
+          loading={
+            !ready ||
+            renewals.isPending ||
+            cancellations.isPending ||
+            churn.isPending
+          }
           error={error}
           retry={() => {
             void renewals.refetch()
+            void cancellations.refetch()
             void churn.refetch()
           }}
           empty={rows.length === 0}
@@ -829,17 +859,31 @@ function MonthlyReport({
                   data-mtd={mtd ? "true" : undefined}
                 >
                   <TableCell>
-                    <span className="inline-flex items-center gap-1.5">
-                      <span>{utcMonth(r.month)}</span>
-                      {mtd ? (
+                    <div className="flex flex-col gap-0.5">
+                      <span className="inline-flex items-center gap-1.5">
+                        <span>{utcMonth(r.month)}</span>
+                        {mtd ? (
+                          <span
+                            className="rounded border px-1.5 py-0.5 text-[0.6875rem] font-normal text-muted-foreground"
+                            title={
+                              cutoffNotice
+                                ? `Month in progress (${cutoffNotice.label}); figures show month-to-date activity without annualizing churn.`
+                                : "Month in progress; figures show month-to-date activity without annualizing churn."
+                            }
+                          >
+                            MTD
+                          </span>
+                        ) : null}
+                      </span>
+                      {mtd && cutoffNotice ? (
                         <span
-                          className="rounded border px-1.5 py-0.5 text-[0.6875rem] font-normal text-muted-foreground"
-                          title="Month in progress; figures show month-to-date activity without annualizing churn."
+                          data-mixed-cutoff="true"
+                          className="text-[0.6875rem] text-muted-foreground"
                         >
-                          MTD
+                          {cutoffNotice.label}
                         </span>
                       ) : null}
-                    </span>
+                    </div>
                   </TableCell>
                   <TableCell
                     className="text-right tabular-nums"
@@ -865,7 +909,7 @@ function MonthlyReport({
                     data-cell="churn"
                     title={
                       partialChurn.length > 0 && r.churn !== null
-                        ? partialBoundNote(partialChurn, "partial", "ratio")
+                        ? partialBoundNote(partialChurn, "partial_syncing", "ratio")
                         : undefined
                     }
                   >
@@ -890,9 +934,11 @@ function MonthlyReport({
 function RevenueReportCard({
   timeZone,
   offeredProducts,
+  freshness,
 }: {
   timeZone?: string
   offeredProducts?: MetricsPageProduct[]
+  freshness?: MetricsResult["freshness"]
 }) {
   const { adminQueries } = useAdminServices()
   const access = useAccess()
@@ -932,9 +978,25 @@ function RevenueReportCard({
   const showCreditsSold = rows.some(
     (r) => Number(r.figures.credits_sold ?? 0) !== 0
   )
+  const excludedPSPs = partialExcludedPSPs(
+    freshness ? ({ freshness } as MetricsResult) : undefined
+  )
+  const excludedWho = excludedPSPs.join(", ")
+  const excludedVerb = excludedPSPs.length === 1 ? "finishes" : "finish"
   return (
     <ReportCard
       title="Monthly revenue report"
+      badge={
+        excludedPSPs.length > 0 ? (
+          <span
+            data-partial-bound="lower_bound"
+            title={partialBoundNote(excludedPSPs, "lower_bound")}
+            className="rounded border px-1.5 py-0.5 text-[0.6875rem] font-normal text-muted-foreground"
+          >
+            Excludes {excludedWho}
+          </span>
+        ) : null
+      }
       description="Net recognized revenue and opening and closing deferred revenue per currency and product for an accounting month (credit columns appear when active). Download CSV for the full breakdown by revenue account, credits, and usage owed. Past months read the same every time."
       canDownload={!!report.data}
       onDownload={() => {
@@ -943,6 +1005,17 @@ function RevenueReportCard({
         downloadCsv(`revenue-${report.data.month}.csv`, csv.header, csv.rows)
       }}
     >
+      {excludedPSPs.length > 0 ? (
+        <p
+          role="status"
+          data-testid="revenue-completeness-warning"
+          className="mb-3 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+        >
+          Recognized and deferred revenue exclude{" "}
+          <span className="font-medium text-foreground">{excludedWho}</span>{" "}
+          while its payment history {excludedVerb} syncing.
+        </p>
+      ) : null}
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <div className="w-40">
           <Select

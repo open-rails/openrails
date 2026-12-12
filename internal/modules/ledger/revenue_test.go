@@ -229,3 +229,68 @@ func TestTheClockAndTheEndOrderRecognition(t *testing.T) {
 	late := RevenueLine{Account: SubscriptionRevenue, Service: pass, Paid: pass.Ends.Add(time.Hour), Moves: []Move{{At: pass.Ends.Add(time.Hour), Amount: 9_000_000}}}
 	require.Equal(t, []revPosting{{"2026-07-01T01:00:00Z", SubscriptionRevenue, 9_000_000}}, postings(late.Postings(time.UTC, far, far)))
 }
+
+func TestHistoricalPulledInvoiceRefundsPostContraRevenue(t *testing.T) {
+	far := at(t, "2030-01-01T00:00:00Z")
+	pulledAt := at(t, "2026-12-11T12:00:00Z")
+
+	// Same-month refund on a historical one-time invoice whose completed_at was
+	// stamped at pull time (months after both payment and refund).
+	paidAt := at(t, "2026-01-10T10:00:00Z")
+	refundedAt := at(t, "2026-01-20T15:00:00Z")
+	sameMonth := Bill{
+		Completed: pulledAt,
+		Lines:     []BillLine{{Amount: 10_000_000}},
+		Payments: []Payment{{
+			ID: "p-same", At: paidAt, Amount: 10_000_000,
+			Reversals: []Reversal{{ID: "r-same", Kind: ReversalRefund, At: refundedAt, Recorded: pulledAt, Amount: 10_000_000}},
+		}},
+	}
+	a := sameMonth.Apply()
+	require.WithinDuration(t, paidAt, a.Paid, 0)
+	oneTime := RevenueLine{Account: OneTimeRevenue, Service: ServicePeriod{Starts: a.Paid, Ends: a.Paid}, Paid: a.Paid, Moves: a.Lines[0]}
+	require.Equal(t, []revPosting{
+		{"2026-01-10T10:00:00Z", OneTimeRevenue, 10_000_000},
+		{"2026-01-20T15:00:00Z", Refunds, -10_000_000},
+	}, postings(oneTime.Postings(time.UTC, far, far)))
+
+	// Cross-month refund on a historical subscription invoice whose completed_at
+	// was stamped at pull time: January retains its earned subscription revenue
+	// and February posts the Refunds contra-revenue.
+	janStart := at(t, "2026-01-01T00:00:00Z")
+	febStart := at(t, "2026-02-01T00:00:00Z")
+	febRefund := at(t, "2026-02-05T12:00:00Z")
+	crossMonth := Bill{
+		Completed: pulledAt,
+		Lines:     []BillLine{{Amount: 29_990_000}},
+		Payments: []Payment{{
+			ID: "p-cross", At: janStart, Amount: 29_990_000,
+			Reversals: []Reversal{{ID: "r-cross", Kind: ReversalRefund, At: febRefund, Recorded: pulledAt, Amount: 29_990_000}},
+		}},
+	}
+	a = crossMonth.Apply()
+	require.WithinDuration(t, janStart, a.Paid, 0)
+	subLine := RevenueLine{Account: SubscriptionRevenue, Service: ServicePeriod{Starts: janStart, Ends: febStart, Months: 1}, Paid: a.Paid, Moves: a.Lines[0]}
+	require.Equal(t, []revPosting{
+		{"2026-01-31T23:59:59.999999Z", SubscriptionRevenue, 29_990_000},
+		{"2026-02-05T12:00:00Z", Refunds, -29_990_000},
+	}, postings(subLine.Postings(time.UTC, far, far)))
+
+	// A reversal of a non-funding duplicate payment before completion still
+	// drains unapplied cash rather than posting contra-revenue.
+	jun1 := at(t, "2026-06-01T00:00:00Z")
+	jun2 := at(t, "2026-06-02T00:00:00Z")
+	jun5 := at(t, "2026-06-05T00:00:00Z")
+	preComplete := Bill{
+		Completed: jun5,
+		Lines:     []BillLine{{Amount: 10_000_000}},
+		Payments: []Payment{
+			{ID: "own", At: jun5, Amount: 10_000_000},
+			{ID: "dup", At: jun1, Amount: 10_000_000, Reversals: []Reversal{{ID: "r-dup", Kind: ReversalRefund, At: jun2, Recorded: jun2, Amount: 10_000_000}}},
+		},
+	}
+	a = preComplete.Apply()
+	require.WithinDuration(t, jun5, a.Paid, 0)
+	require.Equal(t, []Move{{At: jun5, Amount: 10_000_000}}, a.Lines[0]) //openrails:testequal values computed from UTC dates, no zone or monotonic reading
+	require.Empty(t, a.Postings)
+}
