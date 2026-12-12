@@ -130,4 +130,22 @@ func TestBookImportBackfillsStartedAtAfterProviderReadAndPreservesMultiBatchCoun
 		`SELECT imported, updated FROM `+schema+`.imports WHERE merchant_id = $1 AND kind = 'book'`, mid.UUID()).Scan(&importedCount, &updatedCount))
 	require.Equal(t, 3, importedCount, "multi-batch book import must accumulate imported count (2 + 1 = 3), not reset to 0")
 	require.Equal(t, 2, updatedCount, "multi-batch book import must accumulate updated count")
+
+	// A padded source id refuses the whole book and names its row.
+	_, err = billingimport.Import(ctx, logger, billingimport.Options{
+		DB:         database,
+		Rails:      reg,
+		MerchantID: mid,
+		Clock:      clock,
+		Book: billingimport.DeclaredBilling{
+			AsOf:       now.Add(2 * time.Minute),
+			DefaultPSP: billing.PSPRef{Key: "ccbill-main"},
+			Subscriptions: []billing.DeclaredSubscription{
+				{SourceID: "cc-live", Customer: cust1, Product: billing.ProductID(prodID), Rail: billing.RailCCBill, RailSubscriptionID: "01001", StartedAt: &start1},
+				{SourceID: "cc-padded ", Customer: cust3, Product: billing.ProductID(prodID), Rail: billing.RailCCBill, RailSubscriptionID: "01004", StartedAt: &start1},
+			},
+		},
+	})
+	require.ErrorIs(t, err, billingimport.ErrInvalidDeclaredInput)
+	require.Contains(t, err.Error(), "subscriptions[1]: source_id")
 }

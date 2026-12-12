@@ -63,9 +63,9 @@ func (l *landing) purchases(ctx context.Context) error {
 	}
 	access := entitlements.NewAccess(l.q, l.merchant, func() time.Time { return l.now })
 	seen := map[string]bool{}
-	for _, p := range l.book.Purchases {
+	for idx, p := range l.book.Purchases {
 		if reason := validSource(p.SourceID); reason != "" {
-			return fmt.Errorf("%w: purchases: %s", ErrInvalidDeclaredInput, reason)
+			return fmt.Errorf("%w: purchases[%d]: %s", ErrInvalidDeclaredInput, idx, reason)
 		}
 		psp, err := l.psps.resolve(p.PSP, string(p.Rail), "purchase "+p.SourceID)
 		if err != nil {
