@@ -484,8 +484,13 @@ export function createMutations(
       const customerKey = keys.customer(customerId)
       return mutationOptions({
         mutationKey: [...customerKey, "product-access", "grant"],
-        mutationFn: (grant: ProductGrant) =>
-          grantProductAccess(customerId, grant),
+        mutationFn: ({
+          grant,
+          idempotencyKey,
+        }: {
+          grant: ProductGrant
+          idempotencyKey: string
+        }) => grantProductAccess(customerId, grant, idempotencyKey),
         onSuccess: invalidateTreeOnSuccess(queryClient, customerKey),
       })
     },

@@ -344,11 +344,15 @@ export function createEndpoints(client: AdminClient) {
     })
 
   // grantProductAccess grants one product free; the customer holds its keys
-  // while the grant is live.
-  const grantProductAccess = (customerId: string, grant: ProductGrant) =>
+  // while the grant is live. A retry with the same key replays the same grant.
+  const grantProductAccess = (
+    customerId: string,
+    grant: ProductGrant,
+    idempotencyKey: string
+  ) =>
     api<RawProductAccessGrant>(`/entitlement-grants`, {
       method: "POST",
-      headers: { "Idempotency-Key": crypto.randomUUID() },
+      headers: { "Idempotency-Key": idempotencyKey },
       body: {
         customer_id: customerId,
         product_id: grant.productId,
