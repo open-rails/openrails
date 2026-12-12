@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -922,6 +923,15 @@ func testNMISaleBoundaries(t *testing.T) {
 		// Once NMI reads it back, submitted twice at once, the sale is booked
 		// once.
 		p.core.Reveal()
+		var down atomic.Bool
+		p.core.FailRequests(func(r *http.Request) bool { return down.Load() && strings.HasSuffix(r.URL.Path, "/query.php") }, http.StatusServiceUnavailable, 1_000_000)
+		down.Store(true)
+		status, raw = confirm(staff, charged)
+		down.Store(false)
+		require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
+		require.Contains(t, string(raw), `"code":"service_unavailable"`)
+		require.Equal(t, intents.StatusUnknownNeedsVerify, nmiCheckoutOperationFor(t, a, waiting.ID.UUID(), false).Status)
+
 		statuses := make([]int, 2)
 		var wg sync.WaitGroup
 		for i := range statuses {
@@ -977,6 +987,9 @@ func testNMISaleBoundaries(t *testing.T) {
 			params.Items = []string{items[0].Key}
 			return actOn(t, a, staff, found.ID, incidents.ActionReleaseSale, params)
 		}
+		var down, refuse atomic.Bool
+		p.core.FailRequests(func(r *http.Request) bool { return down.Load() && strings.HasSuffix(r.URL.Path, "/query.php") }, http.StatusServiceUnavailable, 1_000_000)
+		p.core.FailRequests(func(r *http.Request) bool { return refuse.Load() && strings.HasSuffix(r.URL.Path, "/query.php") }, http.StatusBadRequest, 1_000_000)
 
 		// Another subject's incident offers neither action.
 		refund := uuid.NewString()
@@ -992,6 +1005,21 @@ func testNMISaleBoundaries(t *testing.T) {
 		require.Equal(t, http.StatusBadRequest, status, string(raw))
 		status, raw = release(billing.IncidentActionParams{Reason: "NMI shows nothing", TransactionID: "1"})
 		require.Equal(t, http.StatusBadRequest, status, string(raw))
+
+		// An NMI outage answers 503; a non-transient read error stays 400.
+		down.Store(true)
+		status, raw = release(billing.IncidentActionParams{Reason: "NMI shows nothing under the order"})
+		down.Store(false)
+		require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
+		require.Contains(t, string(raw), `"code":"service_unavailable"`)
+		require.Equal(t, intents.StatusUnknownNeedsVerify, nmiCheckoutOperationFor(t, a, waiting.ID.UUID(), false).Status)
+
+		refuse.Store(true)
+		status, raw = release(billing.IncidentActionParams{Reason: "NMI shows nothing under the order"})
+		refuse.Store(false)
+		require.Equal(t, http.StatusBadRequest, status, string(raw))
+		require.Contains(t, string(raw), `"code":"invalid_param"`)
+		require.Equal(t, intents.StatusUnknownNeedsVerify, nmiCheckoutOperationFor(t, a, waiting.ID.UUID(), false).Status)
 
 		status, raw = release(billing.IncidentActionParams{Reason: "NMI shows nothing under the order"})
 		require.Equal(t, http.StatusOK, status, string(raw))
