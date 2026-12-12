@@ -19,7 +19,7 @@ require (
 	github.com/open-rails/authkit v1.67.0
 	github.com/open-rails/helpers v1.28.0
 	// The root module at the same release; tools/release pins it.
-	github.com/open-rails/openrails v0.295.0
+	github.com/open-rails/openrails v0.296.0
 	github.com/redis/go-redis/v9 v9.23.0
 	github.com/spf13/cobra v1.10.2
 	go.opentelemetry.io/otel v1.47.0
