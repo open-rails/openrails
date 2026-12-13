@@ -345,7 +345,7 @@ function ConnectionRow({
                 {read.readable && (
                   <div data-testid="daily-read">
                     <span className="font-medium text-foreground">
-                      Daily read:
+                      Hourly read:
                     </span>{" "}
                     {dailyReadText(read)}
                   </div>

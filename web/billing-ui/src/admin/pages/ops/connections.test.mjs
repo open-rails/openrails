@@ -9,6 +9,7 @@ const root = path.resolve(import.meta.dirname, "../../../..")
 
 let ssr
 let connModel
+let healthTable
 let activitySections
 let routerMod
 
@@ -23,6 +24,9 @@ before(async () => {
   connModel = await ssr.ssrLoadModule(
     "/src/admin/pages/ops/connections-model.ts"
   )
+  healthTable = await ssr.ssrLoadModule(
+    "/src/admin/pages/ops/connections-health-table.tsx"
+  )
   activitySections = await ssr.ssrLoadModule(
     "/src/admin/pages/ops/connections-activity-sections.tsx"
   )
@@ -34,7 +38,7 @@ after(async () => {
 })
 
 describe("Connections page copy and layout regressions", () => {
-  it("avoids contradictory Catch-up vs Daily read copy while history catch-up is still crawling", () => {
+  it("avoids contradictory Catch-up vs Hourly read copy while history catch-up is still crawling", () => {
     const ccbillRead = {
       psp: {
         id: "psp_ccbill",
@@ -105,6 +109,65 @@ describe("Connections page copy and layout regressions", () => {
       connModel.dailyReadText(caughtUpAwaitingDaily),
       "Waiting for first scheduled read."
     )
+
+    const conn = {
+      psp: {
+        id: "psp_nmi_1",
+        key: "nmi-live",
+        rail: "nmi",
+        environment: "live",
+        account_id: "gw-1",
+        status: "active",
+        archived: false,
+        credentials: [],
+        webhook: null,
+        freshness: caughtUpAwaitingDaily.psp.freshness,
+      },
+      reads: {
+        queued: 0,
+        last_error: null,
+        last_error_at: null,
+      },
+      webhooks: {
+        status: "healthy",
+        last_received_at: null,
+        recent_failures: 0,
+      },
+    }
+    const tableHtml = renderToStaticMarkup(
+      React.createElement(
+        routerMod.AdminRouter,
+        {
+          basePath: "/admin/billing",
+          navigation: {
+            pathname: "/admin/billing/ops/connections",
+            search: "",
+            navigate: () => {},
+          },
+        },
+        React.createElement(healthTable.ConnectionsHealthTable, {
+          error: null,
+          loading: false,
+          allConnections: [conn],
+          visibleConnections: [conn],
+          readsById: new Map([["psp_nmi_1", caughtUpAwaitingDaily]]),
+          readsLoading: false,
+          canUpdate: false,
+          canReadMetrics: false,
+          metricsError: null,
+          chargesError: null,
+          volumeError: null,
+          chargesLoading: false,
+          volumeLoading: false,
+          chargesByPSP: new Map(),
+          volumeByPSP: new Map(),
+          now: Date.now(),
+          onRead: () => {},
+        })
+      )
+    )
+    assert.ok(tableHtml.includes("Hourly read:"), "Connections table must label periodic transaction polling as Hourly read:")
+    assert.ok(!tableHtml.includes("Daily read:"), "Connections table must no longer display Daily read:")
   })
 
   it("wraps Import runs record counts cleanly so trailing counts like 67 unresolved never clip", () => {

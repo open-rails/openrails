@@ -206,12 +206,10 @@ func TestNMIPreStartHistory(t *testing.T) {
 		require.NotNil(t, stored.Started)
 		require.True(t, day0.Equal(*stored.Started), "started_at = %s, want %s", *stored.Started, day0)
 
-		// Only the unrelated -165d standalone sale lands in history_unplaced.
+		// The unrelated -165d standalone sale is recorded as an unattached customer
+		// payment and does not flood provider.unapplied / history_unplaced.
+		require.Equal(t, 1, c.count(t, "payments", "transaction_id = $2 AND subscription_id IS NULL", unrelatedSale.TransactionID))
 		unplaced := incidentsOf(t, c.a.alpha, incidents.ProviderUnapplied, reconcile.HistoryUnplaced, "")
-		require.Len(t, unplaced, 1)
-		items, err := invoke[*billing.ListPage[billing.IncidentItem]](t.Context(), c.a.alpha, "ListIncidentItems", unplaced[0].ID, billing.IncidentItemListParams{})
-		require.NoError(t, err)
-		require.Len(t, items.Items, 1)
-		require.Equal(t, "transaction:"+unrelatedSale.TransactionID, items.Items[0].Key)
+		require.Empty(t, unplaced)
 	})
 }

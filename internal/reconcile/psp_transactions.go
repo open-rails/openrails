@@ -19,7 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/rails"
 )
 
-// Once a day each armed PSP on a rail with a TransactionsProvider has its new
+// Every hour each armed PSP on a rail with a TransactionsProvider has its new
 // transactions read forward from its transactions mark and placed and recorded
 // as the history read places them: money facts are recorded, a renewal charge
 // renews its live subscription, and anything that would end access is decided
@@ -28,11 +28,11 @@ import (
 // The read then walks the PSP's live roster, once a day (walkRosterDaily).
 
 // KindPSPTransactions reads one PSP's new transactions; with no PSP it is the
-// daily pass that queues every armed TransactionsProvider PSP's read.
+// periodic pass that queues every armed TransactionsProvider PSP's read.
 const KindPSPTransactions = jobargs.KindPSPTransactions
 
-// PSPTransactionsInterval is the daily read's cadence.
-const PSPTransactionsInterval = 24 * time.Hour
+// PSPTransactionsInterval is the hourly transactions read's cadence.
+const PSPTransactionsInterval = 1 * time.Hour
 
 // TransactionsOverlap re-reads the end of the last window: providers may index
 // a transaction some time after it happens, and recording is idempotent.
@@ -60,7 +60,7 @@ func QueuePSPTransactions(ctx context.Context, d *db.DB, merchantID uuid.UUID, p
 
 // ReadNewTransactions reads the PSP's transactions changed since its mark
 // and records them; the mark moves to the read's start only once all is
-// recorded. A PSP that cannot be read waits for the next day's pass.
+// recorded. A PSP that cannot be read waits for the next hourly pass.
 func (v *Verifier) ReadNewTransactions(ctx context.Context, mid billing.MerchantID, psp uuid.UUID) error {
 	v.init()
 	return v.DB.RunInMerchantConn(merchant.WithID(ctx, mid), func(ctx context.Context) error {

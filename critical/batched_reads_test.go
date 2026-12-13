@@ -481,8 +481,8 @@ func TestPSPHistoryRead(t *testing.T) {
 			c.a.alpha.MerchantID().UUID(), paid).Scan(&serviced))
 		require.True(t, serviced)
 
-		// One incident of the problem; each charge is an item of it.
-		require.Equal(t, 1, c.count(t, "incident_items", "type = $2 AND key = $3 AND cleared_at IS NULL", incidents.ProviderUnapplied, "transaction:"+before.TransactionID))
+		// Already-recorded standalone customer sales do not flood provider.unapplied.
+		require.Zero(t, c.count(t, "incident_items", "type = $2 AND key = $3 AND cleared_at IS NULL", incidents.ProviderUnapplied, "transaction:"+before.TransactionID))
 		// A charge on a vault no customer holds waits for the vault's link: an
 		// item of the vault's incident, recorded nowhere until then.
 		eventually(t, func() bool {

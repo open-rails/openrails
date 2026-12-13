@@ -202,7 +202,7 @@ func ConvergeSubscriptionFromSnapshot(ctx context.Context, logger *slog.Logger, 
 // convergeSubscriptionFromSnapshotLookback is the core with a backfill
 // lookback. floor is the evidence staleness floor: the merchant's first-pull
 // instant (see EvidenceBundle.EvidenceFloor).
-func convergeSubscriptionFromSnapshotLookback(ctx context.Context, logger *slog.Logger, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, sub *models.Subscription, snap *RemoteSnapshot, now time.Time, dunningWindow time.Duration, lookback time.Duration, floor time.Time) (SubscriptionConvergence, error) {
+func convergeSubscriptionFromSnapshotLookback(ctx context.Context, _ *slog.Logger, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, sub *models.Subscription, snap *RemoteSnapshot, now time.Time, dunningWindow time.Duration, lookback time.Duration, floor time.Time) (SubscriptionConvergence, error) {
 	out := SubscriptionConvergence{}
 	if database == nil || lc == nil || sub == nil || snap == nil {
 		return out, fmt.Errorf("converge subscription: db, lifecycle, subscription and snapshot are required")
@@ -220,7 +220,9 @@ func convergeSubscriptionFromSnapshotLookback(ctx context.Context, logger *slog.
 	}
 	d := Decide(state, EvidenceBundle{Snapshot: snap, EvidenceFloor: floor}, now, dunningWindow)
 	if d.EvidenceFloored {
-		recordEvidenceStaleFinding(ctx, logger, database.Gen(ctx), billing.MerchantID(sub.MerchantID), snap.Provider, sub.ID.String(), d.Reason)
+		if err := recordEvidenceStaleFinding(ctx, database.Gen(ctx), billing.MerchantID(sub.MerchantID), snap.Provider, sub.ID.String(), d.Reason); err != nil {
+			return out, fmt.Errorf("converge subscription %s: %w", sub.ID, err)
+		}
 	}
 	// Money truth is mirrored UNCONDITIONALLY: every fetched charge event for
 	// this subscription is imported idempotently (by transaction id), even when

@@ -3,16 +3,19 @@ package reconcile
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -179,4 +182,101 @@ func recordCustomerPaymentAttempt(ctx context.Context, q *gen.Queries, merchantI
 		PaymentID:        paymentID,
 		PaymentMethodID:  paymentMethodID,
 	})
+}
+
+// RecordCustomerReversal links an unplaced customer-level refund or chargeback
+// observed on a customer's PSP vault to its settled original charge and
+// records the reversal idempotently via PaymentService.RecordObservedRefund.
+func RecordCustomerReversal(ctx context.Context, database *db.DB, merchantID, psp, customer uuid.UUID, rail models.Rail, t RemoteTransaction, now time.Time) (created, linked bool, reason string, err error) {
+	reversalKind, ok := reversalKindFor(t.Type)
+	if !ok || !t.Success || t.TransactionID == "" || t.OccurredAt.IsZero() {
+		return false, false, "incomplete_reversal", nil
+	}
+	scopeSub := &models.Subscription{
+		MerchantID: merchantID,
+		PspID:      psp,
+		CustomerID: customer,
+		Rail:       rail,
+	}
+	svc := payments.NewPaymentService(database, clockwork.NewFakeClockAt(now))
+	pspCtx := db.WithPSPID(ctx, psp)
+	origTxnID := strings.TrimSpace(t.OriginalTransactionID)
+	currency := ledger.NormalizeCurrency(t.Currency)
+
+	if origTxnID != t.TransactionID {
+		existing, err := svc.GetByPSPTransactionID(pspCtx, rail, t.TransactionID)
+		if err == nil && !payments.IsCharge(existing) {
+			if existing.ReversalKind != nil && *existing.ReversalKind == reversalKind && payments.PaymentStatusSucceeded(payments.StatusOf(existing)) {
+				return false, true, "", nil
+			}
+			return false, false, "reversal_conflict", nil
+		} else if err != nil && !db.IsNotFound(err) {
+			return false, false, "", err
+		}
+	}
+
+	var original *gen.BillingPayment
+	if origTxnID != "" {
+		cand, err := svc.GetByPSPTransactionID(pspCtx, rail, origTxnID)
+		if err != nil && !db.IsNotFound(err) {
+			return false, false, "", err
+		}
+		if err == nil && eligibleReversalOriginal(cand, scopeSub, currency, t.OccurredAt, false) {
+			original = cand
+		}
+	} else {
+		if cand, err := svc.GetByPSPTransactionID(pspCtx, rail, t.TransactionID); err == nil {
+			if eligibleReversalOriginal(cand, scopeSub, currency, t.OccurredAt, false) {
+				original = cand
+			}
+		} else if !db.IsNotFound(err) {
+			return false, false, "", err
+		}
+		if original == nil {
+			chargeKind := "charge"
+			custRows, err := database.Gen(ctx).ListPaymentsPage(ctx, gen.ListPaymentsPageParams{
+				MerchantID: merchantID,
+				CustomerID: &customer,
+				Rail:       payments.RailPtr(rail),
+				Kind:       &chargeKind,
+				RowLimit:   100,
+			})
+			if err != nil {
+				return false, false, "", err
+			}
+			original, err = pickUniqueReversalCandidate(ctx, svc, custRows, scopeSub, t, currency, false)
+			if err != nil {
+				return false, false, "", err
+			}
+		}
+	}
+	if original == nil {
+		return false, false, "original_sale_not_found", nil
+	}
+	amount, err := reversalAmountIn(t, original.Currency)
+	if err != nil || amount > original.Amount {
+		return false, false, "invalid_reversal_amount", nil
+	}
+	key := reversalKey(t.TransactionID, original.TransactionID, reversalKind)
+	if existing, existErr := svc.GetByPSPTransactionID(pspCtx, rail, key); existErr == nil {
+		if existing.RefundedPaymentID != nil && *existing.RefundedPaymentID == original.ID &&
+			existing.Amount == -amount && existing.ReversalKind != nil && *existing.ReversalKind == reversalKind &&
+			payments.PaymentStatusSucceeded(payments.StatusOf(existing)) {
+			return false, true, "", nil
+		}
+		return false, false, "reversal_conflict", nil
+	} else if !db.IsNotFound(existErr) {
+		return false, false, "", existErr
+	}
+	meta := map[string]any{"reconcile_refund_backfill": true, "provider": string(rail)}
+	if _, err := svc.RecordObservedRefund(ctx, original.ID, key, amount, reversalKind, t.OccurredAt.UTC(), meta); err != nil {
+		if errors.Is(err, payments.ErrRefundReservationPending) {
+			return false, false, "refund_reservation_pending", nil
+		}
+		if errors.Is(err, payments.ErrRefundExceedsPayment) {
+			return false, false, "refund_exceeds_payment", nil
+		}
+		return false, false, "", err
+	}
+	return true, true, "", nil
 }

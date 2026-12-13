@@ -1,10 +1,14 @@
 package reconcile
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -134,4 +138,74 @@ func TestReversalHelpers(t *testing.T) {
 	revRow := *charge
 	revRow.ReversalKind = &revKind
 	require.False(t, eligibleReversalOriginal(&revRow, sub, "USD", saleAt, false))
+}
+
+func TestPSPTransactionsIntervalIsHourly(t *testing.T) {
+	require.Equal(t, time.Hour, PSPTransactionsInterval)
+}
+
+func TestRetryOnDeadlock(t *testing.T) {
+	origSleep := deadlockSleep
+	t.Cleanup(func() { deadlockSleep = origSleep })
+
+	t.Run("retries_transient_40P01_and_succeeds", func(t *testing.T) {
+		var sleeps []time.Duration
+		deadlockSleep = func(_ context.Context, d time.Duration) error {
+			sleeps = append(sleeps, d)
+			return nil
+		}
+		attempts := 0
+		err := RetryOnDeadlock(t.Context(), nil, func() error {
+			attempts++
+			if attempts < 3 {
+				return fmt.Errorf("wrapped: %w", &pgconn.PgError{Code: "40P01", Message: "deadlock detected"})
+			}
+			return nil
+		})
+		require.NoError(t, err)
+		require.Equal(t, 3, attempts)
+		require.Len(t, sleeps, 2)
+	})
+
+	t.Run("returns_40P01_after_max_attempts", func(t *testing.T) {
+		deadlockSleep = func(_ context.Context, _ time.Duration) error { return nil }
+		attempts := 0
+		err := RetryOnDeadlock(t.Context(), nil, func() error {
+			attempts++
+			return &pgconn.PgError{Code: "40P01", Message: "deadlock detected"}
+		})
+		require.Error(t, err)
+		require.True(t, isDeadlockErr(err))
+		require.Equal(t, deadlockMaxAttempts, attempts)
+	})
+
+	t.Run("does_not_retry_non_deadlock_error", func(t *testing.T) {
+		deadlockSleep = func(_ context.Context, _ time.Duration) error {
+			t.Fatal("must not sleep on non-deadlock error")
+			return nil
+		}
+		attempts := 0
+		sentinel := errors.New("conflict")
+		err := RetryOnDeadlock(t.Context(), nil, func() error {
+			attempts++
+			return sentinel
+		})
+		require.ErrorIs(t, err, sentinel)
+		require.Equal(t, 1, attempts)
+	})
+
+	t.Run("aborts_on_context_cancel_during_backoff", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		deadlockSleep = func(c context.Context, _ time.Duration) error {
+			cancel()
+			return c.Err()
+		}
+		attempts := 0
+		err := RetryOnDeadlock(ctx, nil, func() error {
+			attempts++
+			return &pgconn.PgError{Code: "40P01", Message: "deadlock detected"}
+		})
+		require.ErrorIs(t, err, context.Canceled)
+		require.Equal(t, 1, attempts)
+	})
 }

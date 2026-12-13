@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -394,9 +395,36 @@ func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscript
 	q := d.Gen(ctx)
 	byID := map[string]*nmiCharge{}
 	var order []string
-	for _, t := range raw {
+	for i, t := range raw {
 		id := strings.TrimSpace(t.TransactionID)
-		if id == "" || qualifyNMITransaction(t) != nil {
+		if qerr := qualifyNMITransaction(t); qerr != nil {
+			itemKey := "transaction:" + id
+			if id == "" {
+				itemKey = fmt.Sprintf("unreadable:%d:%s", i, strings.TrimSpace(t.OrderID))
+			}
+			ev := map[string]any{
+				"transaction_id": id,
+				"error":          qerr.Error(),
+			}
+			if cur := strings.TrimSpace(t.Currency); cur != "" {
+				ev["currency"] = cur
+			}
+			if cond := strings.TrimSpace(t.Condition); cond != "" {
+				ev["condition"] = cond
+			}
+			if v := t.Vault(); v != "" {
+				ev["vault"] = v
+			}
+			if s := t.RecurringScheduleID(); s != "" {
+				ev["rail_subscription_id"] = s
+			}
+			if ord := strings.TrimSpace(t.OrderID); ord != "" {
+				ev["order_id"] = ord
+			}
+			if err := noteHistory(ctx, q, merchantID, psp, incidents.High, "history_unreadable", itemKey, ev,
+				"NMI returned a transaction that failed qualification ("+qerr.Error()+"): inspect it at NMI so no money fact is missed."); err != nil {
+				return fmt.Errorf("record unreadable NMI transaction %q: %w", id, err)
+			}
 			continue
 		}
 		txns := normalizeNMITransaction(t)
@@ -454,7 +482,22 @@ func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscript
 	if err != nil {
 		return err
 	}
-	bySub := map[uuid.UUID][]reconcile.RemoteTransaction{}
+	type subHistoryCharges struct {
+		txns     []reconcile.RemoteTransaction
+		moneyRaw []nmiint.QueryTransaction
+	}
+	bySub := map[uuid.UUID]*subHistoryCharges{}
+	addSubCharge := func(subID uuid.UUID, txns []reconcile.RemoteTransaction, rawTxn nmiint.QueryTransaction) {
+		entry := bySub[subID]
+		if entry == nil {
+			entry = &subHistoryCharges{}
+			bySub[subID] = entry
+		}
+		entry.txns = append(entry.txns, txns...)
+		if hasMoneyMovement(txns) {
+			entry.moneyRaw = append(entry.moneyRaw, rawTxn)
+		}
+	}
 	repo := subscriptions.NewSubscriptionRepo(d)
 	for _, id := range order {
 		c := byID[id]
@@ -463,7 +506,7 @@ func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscript
 		}
 		switch {
 		case c.sub != uuid.Nil:
-			bySub[c.sub] = append(bySub[c.sub], c.txns...)
+			addSubCharge(c.sub, c.txns, c.raw)
 		case c.customer != uuid.Nil:
 			if err := recordUnplacedCharge(ctx, d, merchantID, psp, c, now); err != nil {
 				return err
@@ -485,7 +528,14 @@ func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscript
 				// or subscription to record on.
 				continue
 			}
-			if err := noteHistory(ctx, q, merchantID, psp, reconcile.HistoryUnplaced, "transaction:"+id, map[string]any{"transaction_id": id},
+			ev := map[string]any{"transaction_id": id}
+			chargeCount, totalAmount, currency := summarizeNMICharges(c.txns)
+			ev["charge_count"] = chargeCount
+			if currency != "" {
+				ev["currency"] = currency
+				ev["amount"] = strconv.FormatInt(totalAmount, 10)
+			}
+			if err := noteHistory(ctx, q, merchantID, psp, incidents.High, reconcile.HistoryUnplaced, "transaction:"+id, ev,
 				"NMI holds this charge on no vault: it is recorded nowhere."); err != nil {
 				return err
 			}
@@ -508,7 +558,9 @@ func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscript
 			return err
 		}
 		if sub != uuid.Nil {
-			bySub[sub] = append(bySub[sub], charges...)
+			for _, id := range ids {
+				addSubCharge(sub, byID[id].txns, byID[id].raw)
+			}
 			continue
 		}
 		if plan != "" {
@@ -519,15 +571,28 @@ func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscript
 			}
 			continue
 		}
-		if err := noteHistory(ctx, q, merchantID, psp, reconcile.HistoryUnknownSchedule, "nmi_schedule:"+schedule,
-			map[string]any{"rail_subscription_id": schedule, "customer_id": billing.CustomerID(unknownCustomer[schedule]).String(), "transaction_ids": ids, "provider": why},
+		ev := map[string]any{
+			"rail_subscription_id": schedule,
+			"customer_id":          billing.CustomerID(unknownCustomer[schedule]).String(),
+			"transaction_ids":      ids,
+			"provider":             why,
+		}
+		chargeCount, totalAmount, currency := summarizeNMICharges(charges)
+		ev["charge_count"] = chargeCount
+		if currency != "" {
+			ev["currency"] = currency
+			ev["amount"] = strconv.FormatInt(totalAmount, 10)
+		}
+		if err := noteHistory(ctx, q, merchantID, psp, incidents.High, reconcile.HistoryUnknownSchedule, "nmi_schedule:"+schedule,
+			ev,
 			"NMI charged schedule "+schedule+" on this customer's vault, and OpenRails holds no subscription of it ("+why+"): its charges are not recorded."); err != nil {
 			return err
 		}
 	}
 	var settled []uuid.UUID
 	var localEnded map[uuid.UUID]struct{}
-	for sub, txns := range bySub {
+	for sub, entry := range bySub {
+		txns := entry.txns
 		if historyBudgetExpired(ctx) {
 			return errHistoryBudgetExceeded
 		}
@@ -536,7 +601,10 @@ func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscript
 			return err
 		}
 		if current.PriceID == uuid.Nil {
-			continue // its charges wait for its price, as its finding says
+			if err := parkUnpricedSubscriptionCharges(ctx, d, merchantID, psp, current, txns, entry.moneyRaw); err != nil {
+				return fmt.Errorf("park unpriced subscription %s charges: %w", billing.SubscriptionID(sub), err)
+			}
+			continue
 		}
 		var unresolved *reconcile.UnresolvedReceiptError
 		_, backfillErr := reconcile.BackfillSubscriptionPayments(ctx, d, current, txns, now, reconcile.HistoryLookback)
@@ -941,6 +1009,19 @@ func hasMoneyMovement(txns []reconcile.RemoteTransaction) bool {
 // cause, whose release places it again (PlaceTransactions). A cause fixed
 // meanwhile leaves it to the next read.
 func keepCharge(ctx context.Context, d *db.DB, merchantID uuid.UUID, cause blocks.Cause, raw nmiint.QueryTransaction) error {
+	kept, err := keepChargeStrict(ctx, d, merchantID, cause, raw)
+	if err != nil {
+		return err
+	}
+	if !kept {
+		d.Log.InfoContext(ctx, "psp history: a charge's cause was fixed as it was read; the next read places it", "transaction_id", raw.TransactionID, "cause", cause)
+	}
+	return nil
+}
+
+// keepChargeStrict keeps raw as an orphan of cause and reports kept=false when
+// blocks.Keep answers blocks.ErrCauseFixed.
+func keepChargeStrict(ctx context.Context, d *db.DB, merchantID uuid.UUID, cause blocks.Cause, raw nmiint.QueryTransaction) (bool, error) {
 	// Kept as its ids, amounts and actions: no cardholder's email.
 	raw.Email = ""
 	o := blocks.Orphan{
@@ -961,10 +1042,118 @@ func keepCharge(ctx context.Context, d *db.DB, merchantID uuid.UUID, cause block
 		return blocks.Keep(ctx, d.NewWithPgxTx(tx).Gen(ctx), merchantID, o)
 	})
 	if errors.Is(err, blocks.ErrCauseFixed) {
-		d.Log.InfoContext(ctx, "psp history: a charge's cause was fixed as it was read; the next read places it", "transaction_id", raw.TransactionID, "cause", cause)
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// summarizeNMICharges counts money-moving transactions and sums their native
+// amounts in the first observed currency.
+func summarizeNMICharges(txns []reconcile.RemoteTransaction) (count int, totalNative int64, currency string) {
+	for i := range txns {
+		t := &txns[i]
+		if !t.Success {
+			continue
+		}
+		switch t.Type {
+		case reconcile.TransactionTypeSale, reconcile.TransactionTypeSettlement,
+			reconcile.TransactionTypeRefund, reconcile.TransactionTypeVoid, reconcile.TransactionTypeChargeback:
+		default:
+			continue
+		}
+		count++
+		cur := moneyutil.NormalizeCurrency(t.Currency)
+		if cur == "" {
+			continue
+		}
+		minor, err := t.MinorIn(cur)
+		if err != nil {
+			continue
+		}
+		native, err := moneyutil.RailMinorToNative(cur, minor)
+		if err != nil {
+			continue
+		}
+		if native < 0 {
+			native = -native
+		}
+		if currency == "" {
+			currency = cur
+		}
+		if cur == currency {
+			totalNative += native
+		}
+	}
+	return count, totalNative, currency
+}
+
+// parkUnpricedSubscriptionCharges preserves money-moving charges belonging to a
+// subscription whose PriceID is still uuid.Nil so they never vanish past the
+// history watermark: if the subscription's provider schedule names an unmapped
+// plan, each charge parks under blocks.PriceUnmapped (auto-replayed once the
+// plan is mapped); otherwise a High provider.unapplied incident surfaces them.
+func parkUnpricedSubscriptionCharges(ctx context.Context, d *db.DB, merchantID, psp uuid.UUID, sub *models.Subscription, txns []reconcile.RemoteTransaction, moneyRaw []nmiint.QueryTransaction) error {
+	if !hasMoneyMovement(txns) {
 		return nil
 	}
-	return err
+	q := d.Gen(ctx)
+	var plan string
+	if sub.RailSubscriptionID != "" {
+		ps, err := q.GetProviderSchedule(ctx, gen.GetProviderScheduleParams{
+			MerchantID:         merchantID,
+			PspID:              psp,
+			Rail:               string(sub.Rail),
+			RailSubscriptionID: sub.RailSubscriptionID,
+		})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if err == nil && ps.RemotePlanID != nil {
+			plan = strings.TrimSpace(*ps.RemotePlanID)
+		}
+	}
+	if plan != "" && len(moneyRaw) > 0 {
+		cause := blocks.PriceUnmapped(psp, plan)
+		allKept := true
+		for _, raw := range moneyRaw {
+			kept, err := keepChargeStrict(ctx, d, merchantID, cause, raw)
+			if err != nil {
+				return err
+			}
+			if !kept {
+				allKept = false
+				break
+			}
+		}
+		if allKept {
+			return nil
+		}
+	}
+	txnIDs := make([]string, 0, len(moneyRaw))
+	for _, raw := range moneyRaw {
+		if id := strings.TrimSpace(raw.TransactionID); id != "" {
+			txnIDs = append(txnIDs, id)
+		}
+	}
+	chargeCount, totalAmount, currency := summarizeNMICharges(txns)
+	ev := map[string]any{
+		"subscription_id": billing.SubscriptionID(sub.ID).String(),
+		"customer_id":     billing.CustomerID(sub.CustomerID).String(),
+		"transaction_ids": txnIDs,
+		"charge_count":    chargeCount,
+	}
+	if sub.RailSubscriptionID != "" {
+		ev["rail_subscription_id"] = sub.RailSubscriptionID
+	}
+	if plan != "" {
+		ev["plan_id"] = plan
+	}
+	if currency != "" {
+		ev["currency"] = currency
+		ev["amount"] = strconv.FormatInt(totalAmount, 10)
+	}
+	return noteHistory(ctx, q, merchantID, psp, incidents.High, "history_price_unknown", "subscription:"+sub.ID.String(), ev,
+		"NMI recorded charges for subscription "+billing.SubscriptionID(sub.ID).String()+" whose local price is still unset: assign or map its price and replay its transactions so no money fact is dropped.")
 }
 
 // landNMIRecord lands NMI's record of a schedule on customer: its start, the
@@ -1591,46 +1780,185 @@ func tieCharges(ctx context.Context, client *nmiint.NMIClient, candidates map[st
 	return ties, nil
 }
 
-// recordUnplacedCharge records an approved sale no subscription holds as its
-// customer's payment, with a finding, in one transaction; a decline or
-// reversal of it is only the finding.
+// recordUnplacedCharge records an approved standalone sale no subscription
+// holds as its customer's payment, records recent declines as customer
+// attempts without raising a history_unplaced incident, and links or escalates
+// customer-vault reversals (refund, chargeback, void).
 func recordUnplacedCharge(ctx context.Context, d *db.DB, merchantID, psp uuid.UUID, c *nmiCharge, now time.Time) error {
 	id := strings.TrimSpace(c.raw.TransactionID)
-	return d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		txdb := d.NewWithPgxTx(tx)
-		for i := range c.txns {
-			t := &c.txns[i]
-			switch {
-			case t.Success && t.Type == reconcile.TransactionTypeSale:
-				if err := reconcile.RecordCustomerPayment(ctx, txdb, merchantID, psp, c.customer, id, t, nil, now); err != nil {
-					return fmt.Errorf("record %s as a customer payment: %w", id, err)
-				}
-			case !t.Success && t.Type == reconcile.TransactionTypeDecline && !t.OccurredAt.Before(now.Add(-retention.PaymentAttempts)):
-				if err := reconcile.RecordCustomerDeclineAttempt(payments.ObservedVia(ctx, "pull"), txdb.Gen(ctx), merchantID, psp, c.customer, id, t); err != nil {
-					return fmt.Errorf("record %s as a customer decline attempt: %w", id, err)
+	return reconcile.RetryOnDeadlock(ctx, d, func() error {
+		return d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			txdb := d.NewWithPgxTx(tx)
+			// Pass 1: record standalone sales and recent declines so any inline
+			// reversal in the same transaction finds its settled sale.
+			for i := range c.txns {
+				t := &c.txns[i]
+				switch {
+				case t.Success && t.Type == reconcile.TransactionTypeSale:
+					if err := reconcile.RecordCustomerPayment(ctx, txdb, merchantID, psp, c.customer, id, t, nil, now); err != nil {
+						return fmt.Errorf("record %s as a customer payment: %w", id, err)
+					}
+				case !t.Success && t.Type == reconcile.TransactionTypeDecline && !t.OccurredAt.Before(now.Add(-retention.PaymentAttempts)):
+					if err := reconcile.RecordCustomerDeclineAttempt(payments.ObservedVia(ctx, "pull"), txdb.Gen(ctx), merchantID, psp, c.customer, id, t); err != nil {
+						return fmt.Errorf("record %s as a customer decline attempt: %w", id, err)
+					}
 				}
 			}
-		}
-		if c.raw.Vault() == "" && !hasMoneyMovement(c.txns) {
+			if !hasMoneyMovement(c.txns) {
+				return nil
+			}
+			// Pass 2: link or escalate customer-vault reversals (refund,
+			// chargeback, void). Standalone sales that succeeded above are
+			// already recorded and never raise history_unplaced.
+			for i := range c.txns {
+				t := &c.txns[i]
+				if !t.Success {
+					continue
+				}
+				switch t.Type {
+				case reconcile.TransactionTypeRefund, reconcile.TransactionTypeChargeback:
+					_, linked, reason, err := reconcile.RecordCustomerReversal(ctx, txdb, merchantID, psp, c.customer, models.RailNMI, *t, now)
+					if err != nil {
+						return fmt.Errorf("record unplaced customer %s %s: %w", t.Type, id, err)
+					}
+					if linked {
+						if _, err := incidents.Clear(ctx, txdb.Gen(ctx), merchantID, incidents.PullReversalUnlinked, string(models.RailNMI)+":"+t.TransactionID); err != nil {
+							return err
+						}
+						if _, err := blocks.ClearOrphan(ctx, txdb.Gen(ctx), merchantID, psp, blocks.OrphanSubject(blocks.OrphanTransaction, id), uuid.Nil); err != nil {
+							return err
+						}
+						continue
+					}
+					if reason == "original_sale_not_found" {
+						origRef := strings.TrimSpace(t.OriginalTransactionID)
+						if origRef == "" {
+							origRef = id
+						}
+						rawCopy := c.raw
+						rawCopy.Email = ""
+						keepErr := blocks.Keep(ctx, txdb.Gen(ctx), merchantID, blocks.Orphan{
+							Cause:    blocks.ChargeUnknown(psp, origRef),
+							Kind:     blocks.OrphanTransaction,
+							Ref:      id,
+							Rail:     string(models.RailNMI),
+							Passive:  true,
+							Severity: string(incidents.Low),
+							Facts:    map[string]any{"transaction": rawCopy, "vault": rawCopy.Vault()},
+						})
+						if errors.Is(keepErr, blocks.ErrCauseFixed) {
+							_, retryLinked, retryReason, rerr := reconcile.RecordCustomerReversal(ctx, txdb, merchantID, psp, c.customer, models.RailNMI, *t, now)
+							if rerr != nil {
+								return fmt.Errorf("retry unplaced customer %s %s: %w", t.Type, id, rerr)
+							}
+							if retryLinked {
+								if _, err := incidents.Clear(ctx, txdb.Gen(ctx), merchantID, incidents.PullReversalUnlinked, string(models.RailNMI)+":"+t.TransactionID); err != nil {
+									return err
+								}
+								continue
+							}
+							reason = retryReason
+						} else if keepErr != nil {
+							return fmt.Errorf("park unplaced customer reversal %s: %w", id, keepErr)
+						}
+					}
+					if err := raiseUnplacedCustomerReversal(ctx, txdb.Gen(ctx), merchantID, psp, c.customer, c.raw.Vault(), *t, reason, nil); err != nil {
+						return fmt.Errorf("escalate unplaced customer %s %s: %w", t.Type, id, err)
+					}
+				case reconcile.TransactionTypeVoid:
+					var localPayID *uuid.UUID
+					rail := string(models.RailNMI)
+					if existing, err := txdb.Gen(ctx).GetPaymentByPSPTransactionID(ctx, gen.GetPaymentByPSPTransactionIDParams{
+						MerchantID: merchantID, PspID: &psp, Channel: string(models.ChannelRail), Rail: &rail, TransactionID: id,
+					}); err == nil {
+						pid := existing.ID
+						localPayID = &pid
+					} else if !errors.Is(err, pgx.ErrNoRows) {
+						return err
+					}
+					if err := raiseUnplacedCustomerReversal(ctx, txdb.Gen(ctx), merchantID, psp, c.customer, c.raw.Vault(), *t, "voided_unplaced_charge", localPayID); err != nil {
+						return fmt.Errorf("escalate unplaced customer void %s: %w", id, err)
+					}
+				}
+			}
 			return nil
-		}
-		evidence := map[string]any{"transaction_id": id, "customer_id": billing.CustomerID(c.customer).String()}
-		if v := c.raw.Vault(); v != "" {
-			evidence["vault"] = v
-		}
-		return noteHistory(ctx, txdb.Gen(ctx), merchantID, psp, reconcile.HistoryUnplaced, "transaction:"+id,
-			evidence,
-			"NMI holds this charge on the customer's vault and no subscription of theirs it can be placed on: an approved one is recorded as the customer's payment.")
+		})
 	})
 }
 
-func noteHistory(ctx context.Context, q *gen.Queries, merchantID, psp uuid.UUID, kind, subject string, evidence map[string]any, action string) error {
+func raiseUnplacedCustomerReversal(ctx context.Context, q *gen.Queries, merchantID, psp, customer uuid.UUID, vault string, t reconcile.RemoteTransaction, reason string, localPaymentID *uuid.UUID) error {
+	ev := map[string]any{
+		"rail":           string(models.RailNMI),
+		"psp_id":         billing.PSPID(psp).String(),
+		"customer_id":    billing.CustomerID(customer).String(),
+		"transaction_id": t.TransactionID,
+		"reversal_type":  string(t.Type),
+		"reason":         reason,
+	}
+	if vault != "" {
+		ev["vault"] = vault
+	}
+	if orig := strings.TrimSpace(t.OriginalTransactionID); orig != "" {
+		ev["original_transaction_id"] = orig
+	}
+	if !t.OccurredAt.IsZero() {
+		ev["occurred_at"] = t.OccurredAt.UTC().Format(time.RFC3339Nano)
+	}
+	if cur := moneyutil.NormalizeCurrency(t.Currency); cur != "" {
+		ev["currency"] = cur
+		if minor, err := t.MinorIn(cur); err == nil {
+			if native, err := moneyutil.RailMinorToNative(cur, minor); err == nil {
+				if native < 0 {
+					native = -native
+				}
+				ev["amount"] = strconv.FormatInt(native, 10)
+			}
+		}
+	}
+	if localPaymentID != nil {
+		ev["payment_id"] = billing.PaymentID(*localPaymentID).String()
+	}
+	raw, err := json.Marshal(ev)
+	if err != nil {
+		return err
+	}
+	var pspPtr *uuid.UUID
+	if psp != uuid.Nil {
+		p := psp
+		pspPtr = &p
+	}
+	action := fmt.Sprintf("NMI reported an unplaced customer %s (transaction %s) for customer %s (%s): inspect the original charge and reconcile it.", t.Type, t.TransactionID, billing.CustomerID(customer).String(), reason)
+	_, err = incidents.Raise(ctx, q, incidents.Incident{
+		Merchant: merchantID,
+		PSP:      pspPtr,
+		Type:     incidents.PullReversalUnlinked,
+		Subject:  string(models.RailNMI) + ":" + t.TransactionID,
+		Severity: incidents.High,
+		Action:   action,
+		Evidence: raw,
+	})
+	return err
+}
+
+func noteHistory(ctx context.Context, q *gen.Queries, merchantID, psp uuid.UUID, severity incidents.Severity, kind, subject string, evidence map[string]any, action string) error {
 	evidence["psp_id"] = billing.PSPID(psp).String()
 	raw, err := json.Marshal(evidence)
 	if err != nil {
 		return err
 	}
-	_, err = incidents.Raise(ctx, q, incidents.Incident{Merchant: merchantID, Type: incidents.ProviderUnapplied, Subject: kind, Action: action, Evidence: raw},
-		incidents.Item{Key: subject, Body: raw})
+	var pspPtr *uuid.UUID
+	if psp != uuid.Nil {
+		p := psp
+		pspPtr = &p
+	}
+	_, err = incidents.Raise(ctx, q, incidents.Incident{
+		Merchant: merchantID,
+		PSP:      pspPtr,
+		Type:     incidents.ProviderUnapplied,
+		Subject:  kind,
+		Severity: severity,
+		Action:   action,
+		Evidence: raw,
+	}, incidents.Item{Key: subject, Body: raw})
 	return err
 }
