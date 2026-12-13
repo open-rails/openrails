@@ -752,12 +752,20 @@ WHERE id = sqlc.arg(id)::uuid
   AND dunning_state IS DISTINCT FROM 'awaiting_method'
   AND payment_method_id IS NULL
   AND deleted_at IS NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.mandates m
+      WHERE m.merchant_id = billing.subscriptions.merchant_id
+        AND m.subscription_id = billing.subscriptions.id
+        AND m.status = 'active'
+  )
 RETURNING *;
 
 -- name: ListUnlinkedLivePSPSubscriptions :many
 -- Live NMI card subscriptions on the PSP for the named customers that have no
--- payment_method_id linked yet. Excludes pending, awaiting_method, canceled,
--- and non-card subscriptions.
+-- payment_method_id linked yet and do not already hold an active mandate
+-- (which includes subscriptions intentionally following the customer's default
+-- payment method). Excludes pending, awaiting_method, canceled, and non-card
+-- subscriptions.
 SELECT id, customer_id
 FROM billing.subscriptions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
@@ -769,6 +777,12 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND dunning_state IS DISTINCT FROM 'awaiting_method'
   AND payment_method_id IS NULL
   AND deleted_at IS NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.mandates m
+      WHERE m.merchant_id = billing.subscriptions.merchant_id
+        AND m.subscription_id = billing.subscriptions.id
+        AND m.status = 'active'
+  )
 ORDER BY id;
 
 -- A cancel about to end the subscription at its provider is made final first,

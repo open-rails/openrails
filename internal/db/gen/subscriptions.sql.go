@@ -1355,6 +1355,12 @@ WHERE id = $2::uuid
   AND dunning_state IS DISTINCT FROM 'awaiting_method'
   AND payment_method_id IS NULL
   AND deleted_at IS NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.mandates m
+      WHERE m.merchant_id = billing.subscriptions.merchant_id
+        AND m.subscription_id = billing.subscriptions.id
+        AND m.status = 'active'
+  )
 RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end, dunning_state, end_reason
 `
 
@@ -3168,6 +3174,12 @@ WHERE merchant_id = $1::uuid
   AND dunning_state IS DISTINCT FROM 'awaiting_method'
   AND payment_method_id IS NULL
   AND deleted_at IS NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.mandates m
+      WHERE m.merchant_id = billing.subscriptions.merchant_id
+        AND m.subscription_id = billing.subscriptions.id
+        AND m.status = 'active'
+  )
 ORDER BY id
 `
 
@@ -3183,8 +3195,10 @@ type ListUnlinkedLivePSPSubscriptionsRow struct {
 }
 
 // Live NMI card subscriptions on the PSP for the named customers that have no
-// payment_method_id linked yet. Excludes pending, awaiting_method, canceled,
-// and non-card subscriptions.
+// payment_method_id linked yet and do not already hold an active mandate
+// (which includes subscriptions intentionally following the customer's default
+// payment method). Excludes pending, awaiting_method, canceled, and non-card
+// subscriptions.
 func (q *Queries) ListUnlinkedLivePSPSubscriptions(ctx context.Context, arg ListUnlinkedLivePSPSubscriptionsParams) ([]ListUnlinkedLivePSPSubscriptionsRow, error) {
 	rows, err := q.db.Query(ctx, listUnlinkedLivePSPSubscriptions, arg.MerchantID, arg.PspID, arg.CustomerIds)
 	if err != nil {
