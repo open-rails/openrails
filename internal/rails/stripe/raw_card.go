@@ -141,8 +141,8 @@ func (r *Rail) VerifyRawCard(ctx context.Context, target rails.PSPTarget, transp
 		return "", errors.New("stripe raw-card verification requires a detokenizing transport")
 	}
 	if recurring {
-		if strings.TrimSpace(src.MethodRef) == "" || strings.TrimSpace(src.TokenIntentID) != "" {
-			return "", errors.New("recurring verification requires a saved card")
+		if (strings.TrimSpace(src.MethodRef) != "") == (strings.TrimSpace(src.TokenIntentID) != "") {
+			return "", errors.New("recurring verification requires either a saved card or a newly collected token intent")
 		}
 	} else {
 		if strings.TrimSpace(src.TokenIntentID) == "" || strings.TrimSpace(src.MethodRef) != "" {

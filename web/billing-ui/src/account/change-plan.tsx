@@ -24,7 +24,7 @@ import { RadioGroup, RadioGroupItem } from "#orck/components/ui/radio-group"
 import { Spinner } from "#orck/components/ui/spinner"
 import { useMessages } from "#orck/i18n/context"
 import type { Translator } from "#orck/i18n/messages"
-import { isZeroDecimal } from "#orck/lib/money"
+import { compareDecimals, isZeroDecimal } from "#orck/lib/money"
 import { useCurrencyScales, useCustomerConfig } from "#orck/react/config"
 import { useBillingContext } from "#orck/react/context"
 import {
@@ -263,13 +263,38 @@ function ChangePlanForm({
       >
         {list.map((option) => {
           const id = `${idPrefix}-${option.price.id}`
+          const listAmount = option.price.fixed.unit_amount
+          const nextChargeAmount = option.preview.next_charge_amount
           const price = formatMoney(
-            option.price.fixed.unit_amount,
+            listAmount,
             option.price.currency,
             scales,
             locale
           )
+          const hasDiscountedNext =
+            nextChargeAmount != null &&
+            option.preview.currency.toUpperCase() ===
+              option.price.currency.toUpperCase() &&
+            compareDecimals(nextChargeAmount, listAmount) < 0
+          const adjustedNextPrice = hasDiscountedNext
+            ? formatMoney(
+                nextChargeAmount,
+                option.preview.currency,
+                scales,
+                locale
+              )
+            : null
           const interval = intervalLabel(option.price, m)
+          const creditApplied =
+            option.preview.credited_amount &&
+            !isZeroDecimal(option.preview.credited_amount)
+              ? formatMoney(
+                  option.preview.credited_amount,
+                  option.preview.currency,
+                  scales,
+                  locale
+                )
+              : null
           return (
             <Label
               key={option.price.id}
@@ -291,7 +316,21 @@ function ChangePlanForm({
                   {price ? (
                     <span className="font-normal text-muted-foreground tabular-nums">
                       {" · "}
-                      {price}
+                      {adjustedNextPrice ? (
+                        <>
+                          <s data-testid="change-plan-original-amount">
+                            {price}
+                          </s>{" "}
+                          <span
+                            data-testid="change-plan-adjusted-amount"
+                            className="font-medium text-foreground"
+                          >
+                            {adjustedNextPrice}
+                          </span>
+                        </>
+                      ) : (
+                        price
+                      )}
                       {interval ? ` ${interval}` : null}
                     </span>
                   ) : null}
@@ -299,6 +338,14 @@ function ChangePlanForm({
                 <span className="text-xs font-normal text-muted-foreground tabular-nums">
                   {optionTerms(option, m, scales, locale)}
                 </span>
+                {creditApplied ? (
+                  <span
+                    data-testid="change-plan-credit"
+                    className="text-xs font-medium text-muted-foreground tabular-nums"
+                  >
+                    {t("changePlan.creditApplied", { credit: creditApplied })}
+                  </span>
+                ) : null}
               </span>
             </Label>
           )

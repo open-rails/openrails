@@ -383,6 +383,16 @@ export const ko: BillingUiMessageBundle = {
     seatsRange: "{min}–{max}석",
     featured: "추천",
     creditsIncluded: "크레딧 {amount} 포함",
+    firstMonth: "첫 달",
+    firstYear: "첫 해",
+    firstPeriod: "첫 주기",
+    forCycles: "{count}주기 동안",
+    thenPrice: "이후 {amount} {cadence}",
+    creditApplied: "크레딧 적용: −{amount}",
+    freeFirstMonth: "첫 달 무료로 시작 · 이후 {next}",
+    freeFirstCycle: "무료로 시작 · 이후 {next}",
+    priceFirstPeriod: "{amount}({period}) · 이후 {next}",
+    priceWas: "{amount}(정가 {original})",
   },
   account: {
     tabsLabel: "결제 섹션",
@@ -448,6 +458,7 @@ export const ko: BillingUiMessageBundle = {
     label: "할인",
     freeShipping: "무료 배송",
     percentOff: "{percent} 할인",
+    amountOff: "{amount} 할인",
     free: "무료",
   },
   embeddedPayment: {
@@ -493,6 +504,14 @@ export const ko: BillingUiMessageBundle = {
     tax: "세금",
     creditApplied: "크레딧 잔액 적용",
     dueToday: "오늘 결제 금액",
+    thenRecurring: "이후 {amount} {cadence}",
+    freeForCyclesThen:
+      "{count}회 결제 주기 무료, 이후 {amount} {cadence}",
+    zeroCardVerifyNote:
+      "향후 자동 갱신을 위해 카드를 인증합니다(결제 금액 0).",
+    startFreeFirstMonth: "첫 달 무료로 시작 · 이후 {next}",
+    startFreeRecurring: "무료로 시작 · 이후 {next}",
+    verifyCardZero: "카드 저장 및 구독 시작",
     due: "미결제 금액",
     complete: "결제 완료",
     collectedByProvider:

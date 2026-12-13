@@ -540,9 +540,9 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 		unit := invoices.InMerchantUnit(quote.Currency)
 		awaitingShipping := quote.RequiresShipping() && (quote.ShippingAddress == nil || (quote.HasShippableLines() && quote.ShippingOption == nil))
 		// Keep card capture required on initial recurring checkouts even when
-		// prepaid fiat credit covers 100% of the first period; non-recurring
-		// checkouts fully covered by prepaid credit settle inline.
-		paidNow := in.CustomerID != uuid.Nil && !awaitingShipping && (quote.Total == 0 || unit || (quote.AmountDue() == 0 && !quote.HasRecurring()))
+		// a finite 100%-off discount or prepaid fiat credit covers 100% of the
+		// first period; non-recurring $0 or credit-covered checkouts settle inline.
+		paidNow := in.CustomerID != uuid.Nil && !awaitingShipping && !quote.HasRecurring() && (quote.Total == 0 || unit || quote.AmountDue() == 0)
 		if in.CheckPayment != nil {
 			if paidNow {
 				return apperr.Invalidf("this checkout completes without a provider payment").WithParam("payment")

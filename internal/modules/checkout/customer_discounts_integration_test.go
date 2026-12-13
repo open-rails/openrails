@@ -585,6 +585,65 @@ func TestPreLoginBindAutoAppliesAndSettlesZeroDollar(t *testing.T) {
 	require.Equal(t, billing.CustomerDiscountStatusRedeemed, page.Items[0].Status)
 	require.NotNil(t, page.Items[0].InvoiceID)
 	require.Equal(t, billing.InvoiceID(*bound2.InvoiceID), *page.Items[0].InvoiceID)
+
+	// Case C: pre-login RECURRING checkout bound to customer with 100%-off once discount
+	// updates total to 0 but stays OPEN (must NOT bypass card capture!).
+	recProdID, _ := env.seedProductAndPrice(t, "pro_rec", "Pro Recurring", nil, 23_000_000)
+	recPrice, err := billing.ParsePriceID("pro_rec:monthly:v1")
+	require.NoError(t, err)
+	err = env.db.MerchantTx(env.mctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := env.db.NewWithPgxTx(tx).Gen(ctx)
+		cur := "USD"
+		amt := int64(23_000_000)
+		months := int32(1)
+		_, cerr := q.CreatePrice(ctx, gen.CreatePriceParams{
+			MerchantID:            env.mid.UUID(),
+			ID:                    uuid.New(),
+			ProductID:             recProdID,
+			Key:                   "monthly",
+			PublicID:              recPrice.String(),
+			Kind:                  "fixed",
+			Revision:              1,
+			Currency:              &cur,
+			Amount:                &amt,
+			BillingIntervalMonths: &months,
+			SellVia:               []string{string(catalog.SellViaCard)},
+			CreatedAt:             env.clock.Now(),
+			UpdatedAt:             env.clock.Now(),
+		})
+		return cerr
+	})
+	require.NoError(t, err)
+
+	custRec := uuid.New()
+	attRec, _, err := discSvc.AttachCustomerDiscount(env.mctx, billing.CustomerID(custRec), billing.CreateCustomerDiscountParams{
+		DiscountID: d100.ID,
+	})
+	require.NoError(t, err)
+
+	preRecSess, _, err := env.svc.Create(env.mctx, checkout.CreateInput{
+		Origin: billing.CheckoutSessionOriginMerchant,
+		Lines:  []billing.LineParams{{PriceID: recPrice}},
+	})
+	require.NoError(t, err)
+
+	boundRec, err := env.svc.UpdateSession(env.mctx, checkout.UpdateSessionInput{
+		ID:             billing.CheckoutSessionID(preRecSess.ID),
+		BindCustomerID: custRec,
+		AllowUnbound:   true,
+	})
+	require.NoError(t, err)
+	require.Equal(t, string(billing.CheckoutSessionOpen), boundRec.Status, "recurring $0 checkout must stay open for card capture")
+	require.Nil(t, boundRec.InvoiceID)
+	require.Equal(t, int64(0), *boundRec.Total)
+	require.NotNil(t, boundRec.DiscountID)
+	require.Equal(t, d100.ID.UUID(), *boundRec.DiscountID)
+
+	recPage, err := discSvc.ListCustomerDiscounts(env.mctx, billing.CustomerID(custRec), billing.CustomerDiscountListParams{})
+	require.NoError(t, err)
+	require.Len(t, recPage.Items, 1)
+	require.Equal(t, attRec.ID, recPage.Items[0].ID)
+	require.Equal(t, billing.CustomerDiscountStatusActive, recPage.Items[0].Status)
 }
 
 func TestLatePaymentOnExpiredCheckoutRedeemsCustomerDiscount(t *testing.T) {

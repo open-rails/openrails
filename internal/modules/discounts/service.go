@@ -911,11 +911,11 @@ func validateDiscountForPurchase(ctx context.Context, q *gen.Queries, merchantID
 	}
 	for i, l := range lines {
 		if alloc.Total == 0 || (alloc.LineDiscounts[i] > 0 && l.Amount-alloc.LineDiscounts[i] == 0) {
-			if l.Recurring {
-				return nil, apperr.New(http.StatusBadRequest, billing.CodeDiscountNotApplicable, "A 100% discount cannot be applied to a recurring subscription checkout.").WithParam("discount_code")
-			}
 			if l.Credit {
 				return nil, apperr.New(http.StatusBadRequest, billing.CodeDiscountNotApplicable, "A 100% discount cannot be applied to a credit purchase.").WithParam("discount_code")
+			}
+			if l.Recurring && discountRow.Duration == string(billing.DiscountDurationForever) {
+				return nil, apperr.New(http.StatusBadRequest, billing.CodeDiscountNotApplicable, "A forever 100% discount cannot be applied to a recurring subscription checkout.").WithParam("discount_code")
 			}
 		}
 	}

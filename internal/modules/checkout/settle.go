@@ -142,6 +142,9 @@ func (s *Service) holdPayment(ctx context.Context, d *db.DB, row gen.BillingChec
 	}); err != nil {
 		return "", err
 	}
+	if p.Amount <= 0 {
+		return invoices.OutcomeRefunded, nil
+	}
 	return invoices.OutcomeRefunded, intents.RefundLatePayment(ctx, d, p, s.deps.clock)
 }
 

@@ -92,6 +92,25 @@ func (r *Rail) CreateVaultedCard(ctx context.Context, target rails.PSPTarget, b 
 	}, nil
 }
 
+func (r *Rail) CreateVaultedCardFromCard(ctx context.Context, target rails.PSPTarget, vaultID, billingID string, b rails.CardVaultBilling, card *cardguard.Card) (rails.VaultedCardResult, error) {
+	scope, err := r.resolveScope(ctx, target)
+	if err != nil {
+		return rails.VaultedCardResult{}, err
+	}
+	client, err := r.armer().NMIClient(ctx, target.MerchantID, scope)
+	if err != nil {
+		return rails.VaultedCardResult{}, err
+	}
+	resp, err := client.CreateCustomerVaultFromCard(ctx, vaultID, billingID, nmiVaultDataFromBilling(b, config.LiveEnvironment(scope.Rail, scope.Environment)), card)
+	if err != nil {
+		return rails.VaultedCardResult{}, err
+	}
+	return rails.VaultedCardResult{
+		CustomerRef: resp.CustomerVaultID,
+		MethodRef:   billingID,
+	}, nil
+}
+
 func (r *Rail) DeleteEphemeralVault(ctx context.Context, target rails.PSPTarget, customerRef string) error {
 	client, err := r.nmiClientForTarget(ctx, target)
 	if err != nil {
@@ -128,6 +147,21 @@ func (r *Rail) VerifyStoredCredential(ctx context.Context, target rails.PSPTarge
 		return "", fmt.Errorf("%w: %v", rails.ErrAccountNotArmed, err)
 	}
 	return client.VerifyStoredCredential(ctx, customerRef, methodRef, orderRef, recurring)
+}
+
+func (r *Rail) ReadVerificationEvidence(ctx context.Context, target rails.PSPTarget, orderRef, customerRef string) (rails.VerificationEvidence, error) {
+	client, err := r.nmiClientForTarget(ctx, target)
+	if err != nil {
+		return rails.VerificationEvidence{}, fmt.Errorf("%w: %v", rails.ErrAccountNotArmed, err)
+	}
+	ev, err := client.ReadVerificationEvidence(ctx, orderRef, customerRef)
+	if err != nil {
+		return rails.VerificationEvidence{}, err
+	}
+	return rails.VerificationEvidence{
+		TransactionID: ev.TransactionID,
+		ResponseCode:  ev.ResponseCode,
+	}, nil
 }
 
 func (r *Rail) EditVaultedCard(ctx context.Context, target rails.PSPTarget, customerRef, methodRef string, expMonth, expYear int, details *billing.BillingDetails, _ string) error {

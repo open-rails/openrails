@@ -6,7 +6,10 @@ import { EmptyState, ErrorState } from "#orck/account/section"
 import type { BillingAppearance } from "#orck/appearance"
 import type { BillingClientOptions } from "#orck/client/client"
 import type {
+  CreditBalance,
   CurrencyScales,
+  CustomerDiscount,
+  Discount,
   PublicPricingPrice,
   PublicPricingProduct,
 } from "#orck/client/types"
@@ -23,8 +26,18 @@ import { Skeleton } from "#orck/components/ui/skeleton"
 import { useMessages } from "#orck/i18n/context"
 import type { Translator } from "#orck/i18n/messages"
 import { accessLabel, everyLabel } from "#orck/lib/period"
-import { useOptionalCurrencyScales } from "#orck/react/config"
-import { usePublicPricing } from "#orck/react/hooks"
+import {
+  computePriceAdjustment,
+  formatPercentBps,
+} from "#orck/lib/price-adjustments"
+import {
+  useOptionalCurrencyMinorScales,
+  useOptionalCurrencyScales,
+} from "#orck/react/config"
+import {
+  useOptionalBuyerPricingContext,
+  usePublicPricing,
+} from "#orck/react/hooks"
 import { useUiSettings } from "#orck/scope-context"
 import { useScopeProps } from "#orck/scope-props"
 
@@ -46,6 +59,12 @@ export interface PricingTableProps {
     | ((price: PublicPricingPrice, product: PublicPricingProduct) => string)
   /** Optional product key to highlight as recommended. */
   highlightedProductKey?: string
+  /** Set false when the visitor is known to be signed out (skips `/me/*` reads). */
+  signedIn?: boolean
+  /** Optional pre-loaded attached customer discounts (overrides `/me/discounts`). */
+  customerDiscounts?: readonly CustomerDiscount[]
+  /** Optional pre-loaded prepaid credit balances (overrides `/me/account`). */
+  creditBalances?: readonly CreditBalance[]
   appearance?: BillingAppearance
   className?: string
 }
@@ -124,6 +143,48 @@ function formatPriceCadence(
   return accessLabel(price.access_duration_hours, m) ?? m.t("interval.once")
 }
 
+function formatDiscountOfferBadge(
+  discount: Discount,
+  currency: string,
+  scales: CurrencyScales,
+  m: Translator,
+  locale?: string
+): string | null {
+  if (discount.kind === "percent" && discount.percent_bps) {
+    return m.t("discount.percentOff", {
+      percent: formatPercentBps(discount.percent_bps),
+    })
+  }
+  if (discount.kind === "fixed" && discount.amount) {
+    const formatted =
+      formatMoney(discount.amount, discount.currency ?? currency, scales, locale) ??
+      `${discount.amount} ${discount.currency ?? currency}`
+    return m.t("discount.amountOff", { amount: formatted })
+  }
+  if (discount.kind === "free_shipping") {
+    return m.t("discount.freeShipping")
+  }
+  return null
+}
+
+function formatFirstPeriodQualifier(
+  price: PublicPricingPrice,
+  discount: Discount | null,
+  m: Translator
+): string {
+  if (
+    discount?.duration === "repeating" &&
+    discount.duration_cycles != null &&
+    discount.duration_cycles > 1
+  ) {
+    return m.t("pricing.forCycles", { count: discount.duration_cycles })
+  }
+  const cadence = priceCadence(price)
+  if (cadence === "monthly") return m.t("pricing.firstMonth")
+  if (cadence === "annual") return m.t("pricing.firstYear")
+  return m.t("pricing.firstPeriod")
+}
+
 function PricingSkeleton() {
   return (
     <div
@@ -154,6 +215,9 @@ export function PricingTable({
   onSelectPrice,
   selectLabel,
   highlightedProductKey,
+  signedIn,
+  customerDiscounts,
+  creditBalances,
   appearance,
   className,
 }: PricingTableProps) {
@@ -162,6 +226,12 @@ export function PricingTable({
   const { locale } = useUiSettings()
   const scope = useScopeProps(appearance)
   const scales = useOptionalCurrencyScales()
+  const minorScales = useOptionalCurrencyMinorScales()
+  const buyerPricing = useOptionalBuyerPricingContext({
+    signedIn,
+    discountsOverride: customerDiscounts,
+    creditBalancesOverride: creditBalances,
+  })
   const { pricing, loading, error, refetch } = usePublicPricing(merchantSlug, {
     baseUrl,
     fetch: customFetch,
@@ -315,6 +385,87 @@ export function PricingTable({
                         locale
                       )
                       const cadenceText = formatPriceCadence(price, m)
+                      const adjustment = price.customer_amount
+                        ? null
+                        : computePriceAdjustment(
+                            {
+                              productId: product.id,
+                              priceId: price.id,
+                              amount: price.amount,
+                              currency: price.currency,
+                              recurring: price.billing_type === "recurring",
+                              isCredit: Boolean(product.credit_grant?.amount),
+                            },
+                            {
+                              discounts: buyerPricing.discounts,
+                              creditBalances: buyerPricing.creditBalances,
+                              scales,
+                              minorScales,
+                            }
+                          )
+                      const isAdjusted = adjustment?.isAdjusted ?? false
+                      const adjustedAmountText =
+                        adjustment && isAdjusted
+                          ? (formatMoney(
+                              adjustment.finalAmount,
+                              price.currency,
+                              scales,
+                              locale
+                            ) ?? `${adjustment.finalAmount} ${price.currency}`)
+                          : null
+                      const discountBadgeText =
+                        adjustment?.discount && isAdjusted
+                          ? formatDiscountOfferBadge(
+                              adjustment.discount.discount,
+                              price.currency,
+                              scales,
+                              m,
+                              locale
+                            )
+                          : null
+                      const isRecurring = price.billing_type === "recurring"
+                      const isFiniteDiscount =
+                        adjustment?.discount != null &&
+                        adjustment.discount.discount.duration !== "forever"
+                      const hasCreditApplied = adjustment?.credit != null
+                      const adjustedCadenceText =
+                        isAdjusted &&
+                        isRecurring &&
+                        (isFiniteDiscount || hasCreditApplied)
+                          ? formatFirstPeriodQualifier(
+                              price,
+                              isFiniteDiscount && !hasCreditApplied
+                                ? adjustment!.discount!.discount
+                                : null,
+                              m
+                            )
+                          : cadenceText
+                      const renewalAfterAmount =
+                        adjustment?.discount &&
+                        adjustment.discount.discount.duration === "forever"
+                          ? (formatMoney(
+                              adjustment.afterDiscountAmount,
+                              price.currency,
+                              scales,
+                              locale
+                            ) ?? amountText)
+                          : amountText
+                      const showThenLine =
+                        isAdjusted &&
+                        isRecurring &&
+                        (isFiniteDiscount || hasCreditApplied)
+                      const creditIndicatorText = adjustment?.credit
+                        ? t("pricing.creditApplied", {
+                            amount:
+                              formatMoney(
+                                adjustment.credit.creditApplied,
+                                price.currency,
+                                scales,
+                                locale
+                              ) ??
+                              `${adjustment.credit.creditApplied} ${price.currency}`,
+                          })
+                        : null
                       const seats =
                         price.quantity && price.quantity.max > 1
                           ? t("pricing.seatsRange", {
@@ -334,14 +485,65 @@ export function PricingTable({
                           data-price-id={price.id}
                           className="grid gap-2 border-t border-border/60 pt-3 first:border-t-0 first:pt-0"
                         >
+                          {discountBadgeText ? (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Badge
+                                variant="secondary"
+                                data-testid="pricing-discount-badge"
+                              >
+                                {discountBadgeText}
+                              </Badge>
+                            </div>
+                          ) : null}
                           <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 tabular-nums">
-                            <span className="text-xl font-semibold">
-                              {amountText}
-                            </span>
-                            <span className="text-xs text-muted-foreground">
-                              {cadenceText}
-                            </span>
+                            {isAdjusted && adjustedAmountText ? (
+                              <>
+                                <s
+                                  data-testid="pricing-original-amount"
+                                  className="text-sm text-muted-foreground"
+                                >
+                                  {amountText}
+                                </s>
+                                <span
+                                  data-testid="pricing-adjusted-amount"
+                                  className="text-xl font-semibold"
+                                >
+                                  {adjustedAmountText}
+                                </span>
+                                <span className="text-xs text-muted-foreground">
+                                  {adjustedCadenceText}
+                                </span>
+                              </>
+                            ) : (
+                              <>
+                                <span className="text-xl font-semibold">
+                                  {amountText}
+                                </span>
+                                <span className="text-xs text-muted-foreground">
+                                  {cadenceText}
+                                </span>
+                              </>
+                            )}
                           </div>
+                          {showThenLine ? (
+                            <p
+                              data-testid="pricing-then-amount"
+                              className="text-xs text-muted-foreground tabular-nums"
+                            >
+                              {t("pricing.thenPrice", {
+                                amount: renewalAfterAmount,
+                                cadence: cadenceText,
+                              })}
+                            </p>
+                          ) : null}
+                          {creditIndicatorText ? (
+                            <p
+                              data-testid="pricing-credit-indicator"
+                              className="text-xs font-medium text-muted-foreground tabular-nums"
+                            >
+                              {creditIndicatorText}
+                            </p>
+                          ) : null}
                           {seats ? (
                             <p className="text-xs text-muted-foreground tabular-nums">
                               {seats}

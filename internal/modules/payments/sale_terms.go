@@ -120,6 +120,12 @@ func (p NMISalePayload) SavesCard() bool {
 	return p.NewCard && !p.PurchaseScoped
 }
 
+// ZeroVerify reports a $0 customer-present card verification that stores a
+// recurring payment method for a first-cycle-free checkout.
+func (p NMISalePayload) ZeroVerify() bool {
+	return p.Amount == 0 && p.Recurring
+}
+
 func DecodeNMISalePayload(in gen.BillingAction) (NMISalePayload, error) {
 	var p NMISalePayload
 	if err := json.Unmarshal(in.Payload, &p); err != nil {
@@ -146,7 +152,7 @@ func boundTo(in gen.BillingAction, p NMISalePayload, customer uuid.UUID) bool {
 func validateInvoiceSale(in gen.BillingAction, p NMISalePayload, customer uuid.UUID, parseErr error) error {
 	if parseErr != nil || customer == uuid.Nil || in.ID == uuid.Nil || in.MerchantID == uuid.Nil || in.IntentType != TypeCardSale || !saleRails[in.Rail] || in.PspID == nil || *in.PspID != p.Instrument.PSPID || invalidInvoiceCustodianAddress(in, p.Instrument) || in.PriceID != nil ||
 		(p.InvoiceID == uuid.Nil) == (p.CheckoutSessionID == uuid.Nil) || !boundTo(in, p, customer) ||
-		p.PaymentID == uuid.Nil || p.PaymentMethodID == uuid.Nil || p.Amount <= 0 || p.Currency != strings.ToUpper(strings.TrimSpace(p.Currency)) || p.AcceptedAt.IsZero() || !p.AcceptedAt.Equal(p.AcceptedAt.Truncate(time.Microsecond)) {
+		p.PaymentID == uuid.Nil || p.PaymentMethodID == uuid.Nil || p.Amount < 0 || (p.Amount == 0 && (!p.Recurring || p.CheckoutSessionID == uuid.Nil)) || p.Currency != strings.ToUpper(strings.TrimSpace(p.Currency)) || p.AcceptedAt.IsZero() || !p.AcceptedAt.Equal(p.AcceptedAt.Truncate(time.Microsecond)) {
 		return errors.New("card sale contradicts its payable")
 	}
 	digest, err := hex.DecodeString(p.RequestFingerprint)

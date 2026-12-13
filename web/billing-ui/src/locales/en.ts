@@ -223,6 +223,7 @@ export const en = {
     label: "Discount",
     freeShipping: "Free shipping",
     percentOff: "{percent} off",
+    amountOff: "{amount} off",
     free: "Free",
   },
   embeddedPayment: {
@@ -269,6 +270,13 @@ export const en = {
     tax: "Tax",
     creditApplied: "Credit balance applied",
     dueToday: "Due today",
+    thenRecurring: "Then {amount} {cadence}",
+    freeForCyclesThen: "Free for {count} billing cycles, then {amount} {cadence}",
+    zeroCardVerifyNote:
+      "Your card will be verified ($0.00 charge) for future renewals.",
+    startFreeFirstMonth: "Start free first month · {next} after",
+    startFreeRecurring: "Start free · {next} after",
+    verifyCardZero: "Save card & start subscription",
     due: "Due",
     complete: "Payment complete",
     collectedByProvider:
@@ -497,6 +505,16 @@ export const en = {
     seatsRange: "{min}–{max} seats",
     featured: "Recommended",
     creditsIncluded: "Includes {amount} in credits",
+    firstMonth: "first month",
+    firstYear: "first year",
+    firstPeriod: "first cycle",
+    forCycles: "for {count} cycles",
+    thenPrice: "then {amount} {cadence}",
+    creditApplied: "Credit applied: −{amount}",
+    freeFirstMonth: "Start free first month · {next} after",
+    freeFirstCycle: "Start free · {next} after",
+    priceFirstPeriod: "{amount} {period} · {next} after",
+    priceWas: "{amount} (was {original})",
   },
   account: {
     tabsLabel: "Billing sections",

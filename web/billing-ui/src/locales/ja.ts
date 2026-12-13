@@ -388,6 +388,16 @@ export const ja: BillingUiMessageBundle = {
     seatsRange: "{min}～{max}席",
     featured: "おすすめ",
     creditsIncluded: "{amount}分のクレジット付き",
+    firstMonth: "初月",
+    firstYear: "初年度",
+    firstPeriod: "初回サイクル",
+    forCycles: "{count}サイクル間",
+    thenPrice: "以降 {amount} {cadence}",
+    creditApplied: "クレジット適用: −{amount}",
+    freeFirstMonth: "初月無料で開始 · 以降 {next}",
+    freeFirstCycle: "無料で開始 · 以降 {next}",
+    priceFirstPeriod: "{amount}（{period}）· 以降 {next}",
+    priceWas: "{amount}（通常 {original}）",
   },
   account: {
     tabsLabel: "請求のセクション",
@@ -460,6 +470,7 @@ export const ja: BillingUiMessageBundle = {
     label: "割引",
     freeShipping: "送料無料",
     percentOff: "{percent}オフ",
+    amountOff: "{amount}オフ",
     free: "無料",
   },
   embeddedPayment: {
@@ -508,6 +519,14 @@ export const ja: BillingUiMessageBundle = {
     tax: "税",
     creditApplied: "クレジット残高を適用",
     dueToday: "本日のお支払い",
+    thenRecurring: "以降 {amount} {cadence}",
+    freeForCyclesThen:
+      "{count}回の請求サイクルは無料、以降 {amount} {cadence}",
+    zeroCardVerifyNote:
+      "今後の更新のためカードを確認します（請求額 0）。",
+    startFreeFirstMonth: "初月無料で開始 · 以降 {next}",
+    startFreeRecurring: "無料で開始 · 以降 {next}",
+    verifyCardZero: "カードを保存してサブスクリプションを開始",
     due: "未払い額",
     complete: "お支払いが完了しました",
     collectedByProvider:

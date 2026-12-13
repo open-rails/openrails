@@ -395,6 +395,16 @@ export const de: BillingUiMessageBundle = {
     seatsRange: "{min}–{max} Plätze",
     featured: "Empfohlen",
     creditsIncluded: "Inklusive {amount} Guthaben",
+    firstMonth: "erster Monat",
+    firstYear: "erstes Jahr",
+    firstPeriod: "erster Zeitraum",
+    forCycles: "für {count} Zeiträume",
+    thenPrice: "danach {amount} {cadence}",
+    creditApplied: "Guthaben angewendet: −{amount}",
+    freeFirstMonth: "Ersten Monat kostenlos starten · danach {next}",
+    freeFirstCycle: "Kostenlos starten · danach {next}",
+    priceFirstPeriod: "{amount} {period} · danach {next}",
+    priceWas: "{amount} (statt {original})",
   },
   account: {
     tabsLabel: "Abrechnungsbereiche",
@@ -470,6 +480,7 @@ export const de: BillingUiMessageBundle = {
     label: "Rabatt",
     freeShipping: "Kostenloser Versand",
     percentOff: "{percent} Rabatt",
+    amountOff: "{amount} Rabatt",
     free: "Kostenlos",
   },
   embeddedPayment: {
@@ -518,6 +529,14 @@ export const de: BillingUiMessageBundle = {
     tax: "Steuer",
     creditApplied: "Guthaben angewendet",
     dueToday: "Heute fällig",
+    thenRecurring: "Danach {amount} {cadence}",
+    freeForCyclesThen:
+      "Kostenlos für {count} Abrechnungszeiträume, danach {amount} {cadence}",
+    zeroCardVerifyNote:
+      "Deine Karte wird für künftige Verlängerungen verifiziert (0,00 Belastung).",
+    startFreeFirstMonth: "Ersten Monat kostenlos starten · danach {next}",
+    startFreeRecurring: "Kostenlos starten · danach {next}",
+    verifyCardZero: "Karte speichern & Abo starten",
     due: "Offen",
     complete: "Zahlung abgeschlossen",
     collectedByProvider:

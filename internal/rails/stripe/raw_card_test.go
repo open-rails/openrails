@@ -276,6 +276,18 @@ func TestStripeRawCardChargeVerifyAndProbe(t *testing.T) {
 		if !strings.HasPrefix(siID, "seti_") {
 			t.Fatalf("expected seti_ id, got %q", siID)
 		}
+		// Recurring verification also accepts a newly collected token intent (for $0 first-cycle recurring).
+		recSI, err := rail.VerifyRawCard(ctx, target, tr, custodians.ProxyChargeSource{TokenIntentID: "ti_verify_rec"}, "verify-rec-1", true)
+		if err != nil {
+			t.Fatalf("VerifyRawCard(recurring, TokenIntentID): %v", err)
+		}
+		if !strings.HasPrefix(recSI, "seti_") {
+			t.Fatalf("expected seti_ id for recurring token intent, got %q", recSI)
+		}
+		// Passing both MethodRef and TokenIntentID must be rejected.
+		if _, err := rail.VerifyRawCard(ctx, target, tr, custodians.ProxyChargeSource{MethodRef: "tok_1", TokenIntentID: "ti_1"}, "verify-both", true); err == nil {
+			t.Fatal("expected VerifyRawCard with both MethodRef and TokenIntentID to fail")
+		}
 	})
 
 	t.Run("disabled raw card access fails probe and refuses charge before dispatch", func(t *testing.T) {

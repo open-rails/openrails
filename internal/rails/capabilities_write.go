@@ -120,6 +120,13 @@ type CardEditAdapter interface {
 	EditVaultedCard(ctx context.Context, target PSPTarget, customerRef, methodRef string, expMonth, expYear int, details *billing.BillingDetails, idempotencyKey string) error
 }
 
+// VerificationEvidence is qualified provider evidence for one zero-value
+// stored-credential verification read back from the gateway.
+type VerificationEvidence struct {
+	TransactionID string
+	ResponseCode  int
+}
+
 // CardVaultAdapter owns vault-per-card rail lifecycle operations (e.g. NMI):
 // vault creation, ephemeral cleanup, masked-card readback by vault customer
 // reference, and zero-dollar stored-credential verification.
@@ -127,6 +134,9 @@ type CardVaultAdapter interface {
 	CardEditAdapter
 	// CreateVaultedCard creates a vaulted card from a browser payment token.
 	CreateVaultedCard(ctx context.Context, target PSPTarget, billing CardVaultBilling) (VaultedCardResult, error)
+	// CreateVaultedCardFromCard vaults a server-entered card under caller-chosen
+	// customer vault and billing identifiers (SAQ D).
+	CreateVaultedCardFromCard(ctx context.Context, target PSPTarget, vaultID, billingID string, billing CardVaultBilling, card *cardguard.Card) (VaultedCardResult, error)
 	// DeleteEphemeralVault performs best-effort cleanup of a newly created
 	// vault entry before any local row references it.
 	DeleteEphemeralVault(ctx context.Context, target PSPTarget, customerRef string) error
@@ -136,6 +146,9 @@ type CardVaultAdapter interface {
 	// VerifyStoredCredential runs a zero-dollar customer-present verification
 	// establishing a stored-credential agreement (recurring or card-on-file).
 	VerifyStoredCredential(ctx context.Context, target PSPTarget, customerRef, methodRef, orderRef string, recurring bool) (string, error)
+	// ReadVerificationEvidence reads back a zero-value stored-credential
+	// verification by its unique order reference and optional customer vault ID.
+	ReadVerificationEvidence(ctx context.Context, target PSPTarget, orderRef, customerRef string) (VerificationEvidence, error)
 }
 
 // CardSetupAdapter owns PaymentMethod/SetupIntent card-setup operations
@@ -395,6 +408,39 @@ type EngineReceipt struct {
 	Initial              bool            `json:"initial"`
 	RenewalTermsSHA256   string          `json:"renewal_terms_sha256,omitempty"`
 	NetworkTransactionID string          `json:"network_transaction_id,omitempty"`
+}
+
+// EngineSetupReceipt is qualified provider evidence for one $0 Stripe card
+// verification (SetupIntent) that stores a recurring payment method. Field
+// JSON tags are persisted in billing.actions.result_evidence.
+type EngineSetupReceipt struct {
+	SetupIntentID string    `json:"setup_intent_id"`
+	CustomerRef   string    `json:"customer_ref,omitempty"`
+	MethodRef     string    `json:"method_ref,omitempty"`
+	MerchantID    uuid.UUID `json:"merchant_id"`
+	PSPID         uuid.UUID `json:"psp_id"`
+	CustomerID    uuid.UUID `json:"customer_id"`
+	OperationID   uuid.UUID `json:"operation_id"`
+	Proxied       bool      `json:"proxied,omitempty"`
+}
+
+// Matches validates r against the immutable accepted card-setup parameters.
+func (r EngineSetupReceipt) Matches(p CardSetupParams, proxied bool) error {
+	if !stripeEngineID(r.SetupIntentID, "seti_") ||
+		r.MerchantID != p.MerchantID ||
+		r.PSPID != p.PSPID ||
+		r.CustomerID != p.CustomerID ||
+		r.OperationID != p.SessionID ||
+		r.Proxied != proxied {
+		return errors.New("Stripe setup receipt differs from accepted operation")
+	}
+	if !proxied {
+		if !stripeEngineID(r.CustomerRef, "cus_") || r.CustomerRef != p.CustomerRef ||
+			!stripeEngineID(r.MethodRef, "pm_") || r.MethodRef != p.MethodRef {
+			return errors.New("Stripe setup receipt differs from accepted customer and method")
+		}
+	}
+	return nil
 }
 
 // EnginePaymentResult is the normalized outcome of creating or reading an

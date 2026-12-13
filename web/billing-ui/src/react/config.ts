@@ -220,6 +220,35 @@ export function useOptionalCurrencyScales(): CurrencyScales {
 }
 
 /**
+ * Minor-unit decimals per currency from `GET /config` when available inside a
+ * `BillingProvider`, else undefined (callers fall back to built-in fiat minor
+ * decimals).
+ */
+export function useOptionalCurrencyMinorScales(): CurrencyScales | undefined {
+  const ctx = useOptionalBillingContext()
+  const configStore = ctx?.config
+  const configSnap = useSyncExternalStore(
+    configStore?.subscribe ?? noStore.subscribe,
+    configStore?.snapshot ?? noStore.snapshot,
+    configStore?.snapshot ?? noStore.snapshot
+  )
+  useEffect(() => {
+    configStore?.ensure()
+  }, [configStore])
+  return useMemo(() => {
+    const currencies = configSnap?.config?.currencies
+    if (!currencies || currencies.length === 0) return undefined
+    const out: Record<string, number> = {}
+    for (const c of currencies) {
+      if (typeof c.minor_decimals === "number") {
+        out[c.code.toUpperCase()] = c.minor_decimals
+      }
+    }
+    return Object.keys(out).length > 0 ? out : undefined
+  }, [configSnap?.config])
+}
+
+/**
  * The billing fields a card form asks for: `given`, else the merchant's
  * (`GET /me/config`'s `payment.billing_fields`) inside a `BillingProvider`,
  * else the defaults.

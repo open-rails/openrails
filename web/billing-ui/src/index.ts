@@ -41,12 +41,15 @@ export type {
 export {
   useAccount,
   useCreditTransactions,
+  useCustomerDiscounts,
   useInvoices,
   useMandates,
   usePublicPricing,
   type AccountState,
   type CreditTransactionsOptions,
   type CreditTransactionsState,
+  type CustomerDiscountsOptions,
+  type CustomerDiscountsState,
   type InvoicesOptions,
   type InvoicesState,
   type MandateAction,
@@ -183,6 +186,16 @@ export {
 } from "./appearance"
 export type { SavedPaymentMethod } from "./types"
 
+export {
+  computeCreditAdjustment,
+  computePriceAdjustment,
+  formatPercentBps,
+  selectDiscountForPrice,
+  type CreditAdjustment,
+  type PriceAdjustment,
+  type PriceTarget,
+  type SelectedDiscount,
+} from "./lib/price-adjustments"
 export {
   DEFAULT_PENDING_OFFER_COOKIE_NAME,
   DEFAULT_PENDING_OFFER_PARAM,

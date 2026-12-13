@@ -41,7 +41,13 @@ import {
 import { StripeWallets } from "./components/stripe-wallets"
 import { useMessages } from "./i18n/context"
 import { billingDetailsOf } from "./lib/billing"
-import { decimalToMinorUnits, formatAmount, isZeroDecimal } from "./lib/money"
+import {
+  addDecimals,
+  decimalToMinorUnits,
+  formatAmount,
+  isZeroDecimal,
+} from "./lib/money"
+import { everyLabel } from "./lib/period"
 import { usePortalFailureReporter } from "./lib/portal-failures"
 import { loadStripeFor } from "./lib/stripe"
 import { visibleDelay } from "./lib/visible"
@@ -654,8 +660,54 @@ function CollectionPayment<T extends Payable>({
     (item) => item.psp_id === payable.payment.next_action?.psp_id
   )
 
+  const isZeroRecurring = recurring && isZeroDecimal(amountDue)
+  const recurringLines = payable.lines.filter(
+    (line) => !!(line.billing_interval_hours || line.billing_interval_months)
+  )
+  const firstRecurring = recurringLines[0]
+  const recurringRegularAmount =
+    recurringLines.length > 0
+      ? addDecimals(...recurringLines.map((line) => line.amount))
+      : null
+  const recurringCadence = firstRecurring
+    ? firstRecurring.billing_interval_months === 12
+      ? m.t("pricing.perYear")
+      : firstRecurring.billing_interval_months === 1
+        ? m.t("pricing.perMonth")
+        : firstRecurring.billing_interval_months
+          ? m.plural(
+              "interval.every.month",
+              firstRecurring.billing_interval_months
+            )
+          : firstRecurring.billing_interval_hours === 8760
+            ? m.t("pricing.perYear")
+            : firstRecurring.billing_interval_hours === 720
+              ? m.t("pricing.perMonth")
+              : firstRecurring.billing_interval_hours
+                ? (everyLabel(firstRecurring.billing_interval_hours, m) ?? "")
+                : ""
+    : ""
+  const recurringMonthly =
+    firstRecurring?.billing_interval_months === 1 ||
+    firstRecurring?.billing_interval_hours === 720
+
   // A usage payable is paid for what it still owes; a written-off one too.
-  const payLabel = m.t(recurring ? "checkout.subscribe" : "checkout.pay")
+  const payLabel = (() => {
+    if (!isZeroRecurring) {
+      return m.t(recurring ? "checkout.subscribe" : "checkout.pay")
+    }
+    if (recurringRegularAmount && recurringCadence) {
+      const next = `${money(recurringRegularAmount)} ${recurringCadence}`
+      const singleFreeCycle =
+        !payable.discount ||
+        payable.discount.duration === "once" ||
+        (payable.discount.duration_cycles ?? 1) <= 1
+      return recurringMonthly && singleFreeCycle
+        ? m.t("checkout.startFreeFirstMonth", { next })
+        : m.t("checkout.startFreeRecurring", { next })
+    }
+    return m.t("checkout.verifyCardZero")
+  })()
   const profile = merchant?.merchant
   const link = (href: string, label: string) => (
     <a href={href} target="_blank" rel="noreferrer" className="underline">
@@ -766,7 +818,11 @@ function CollectionPayment<T extends Payable>({
           </div>
         ) : null}
         <div className="flex items-start justify-between gap-4 border-t border-border pt-3 text-[13.5px] font-semibold">
-          <span>{m.t("cart.total")}</span>
+          <span>
+            {isZeroRecurring && !hasCreditSummary
+              ? m.t("checkout.dueToday")
+              : m.t("cart.total")}
+          </span>
           <span className="whitespace-nowrap tabular-nums">
             {money(payable.total)}
           </span>
@@ -786,6 +842,31 @@ function CollectionPayment<T extends Payable>({
               </span>
             </div>
           </>
+        ) : null}
+        {isZeroRecurring ? (
+          <div className="grid gap-1 pt-2 text-xs text-muted-foreground">
+            {recurringRegularAmount && recurringCadence ? (
+              <p
+                data-testid="checkout-zero-recurring-terms"
+                className="tabular-nums"
+              >
+                {payable.discount?.duration === "repeating" &&
+                (payable.discount.duration_cycles ?? 0) > 1
+                  ? m.t("checkout.freeForCyclesThen", {
+                      count: payable.discount.duration_cycles!,
+                      amount: money(recurringRegularAmount),
+                      cadence: recurringCadence,
+                    })
+                  : m.t("checkout.thenRecurring", {
+                      amount: money(recurringRegularAmount),
+                      cadence: recurringCadence,
+                    })}
+              </p>
+            ) : null}
+            <p data-testid="checkout-zero-verify-note">
+              {m.t("checkout.zeroCardVerifyNote")}
+            </p>
+          </div>
         ) : null}
         {usage && !isZeroDecimal(usage.amount_paid) && (
           <div className="flex items-start justify-between gap-4 pt-1 text-[13.5px]">
@@ -882,7 +963,10 @@ function CollectionPayment<T extends Payable>({
         </form>
       ) : (
         <div className="grid gap-4">
-          {!pendingSaved && walletPsp && walletAmount ? (
+          {!pendingSaved &&
+          walletPsp &&
+          walletAmount !== null &&
+          walletAmount > 0 ? (
             <StripeWallets
               publishableKey={walletPsp.config!.publishable_key!}
               amount={walletAmount}
@@ -898,7 +982,11 @@ function CollectionPayment<T extends Payable>({
               }
             />
           ) : null}
-          {!pendingSaved && walletShown && walletPsp && walletAmount ? (
+          {!pendingSaved &&
+          walletShown &&
+          walletPsp &&
+          walletAmount !== null &&
+          walletAmount > 0 ? (
             <p className="text-center text-[13px] text-muted-foreground">
               {m.t("checkout.payAnotherWay")}
             </p>

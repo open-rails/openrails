@@ -189,6 +189,9 @@ func (s *Service) holdBeside(ctx context.Context, d *db.DB, invoice *Invoice, ch
 	if err := s.collected(ctx, q, invoice, charge, s.now()); err != nil {
 		return false, err
 	}
+	if payment.Amount <= 0 {
+		return true, nil
+	}
 	return true, intents.RefundLatePayment(ctx, d, payment, s.Clock)
 }
 
@@ -234,6 +237,9 @@ func (s *Service) settle(ctx context.Context, d *db.DB, invoice *Invoice, charge
 		}
 		if err := s.collected(ctx, q, invoice, charge, now); err != nil {
 			return "", err
+		}
+		if payment.Amount <= 0 {
+			return OutcomeRefunded, nil
 		}
 		return OutcomeRefunded, intents.RefundLatePayment(ctx, d, payment, s.Clock)
 	}
@@ -322,8 +328,16 @@ func (s *Service) settle(ctx context.Context, d *db.DB, invoice *Invoice, charge
 	if err := s.event(ctx, q, &invoice.BillingInvoice, "invoice.paid", now, data); err != nil {
 		return "", err
 	}
-	if len(owned) > 0 {
-		return OutcomePaid, intents.RefundOwnedLines(ctx, d, payment, owned, s.Clock)
+	if len(owned) > 0 && payment.Amount > 0 {
+		var positive []intents.OwnedLine
+		for _, o := range owned {
+			if o.Amount > 0 {
+				positive = append(positive, o)
+			}
+		}
+		if len(positive) > 0 {
+			return OutcomePaid, intents.RefundOwnedLines(ctx, d, payment, positive, s.Clock)
+		}
 	}
 	return OutcomePaid, nil
 }
@@ -349,6 +363,9 @@ func (s *Service) closeOwned(ctx context.Context, d *db.DB, invoice *Invoice, pa
 	}
 	if err := notificationinbox.ResolveInvoice(ctx, d, before); err != nil {
 		return "", err
+	}
+	if payment.Amount <= 0 {
+		return OutcomeRefunded, nil
 	}
 	return OutcomeRefunded, intents.RefundLatePayment(ctx, d, payment, s.Clock)
 }

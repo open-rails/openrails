@@ -11,14 +11,17 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
-// stripeAuthentication is the issuer challenge a Stripe engine payment waits
-// on: its PaymentIntent and the client secret Stripe.js completes it with.
+// stripeAuthentication is the issuer challenge a Stripe engine payment or
+// zero-amount card setup waits on: its PaymentIntent or SetupIntent and the
+// ephemeral client secret Stripe.js completes it with.
 type stripeAuthentication struct {
 	PaymentIntentID string
+	SetupIntentID   string
 	ClientSecret    string
 }
 
@@ -72,6 +75,25 @@ func (s *Collector) stripeAuthentication(ctx context.Context, id uuid.UUID, prin
 		ID:         *in.PspID,
 		Rail:       models.RailStripe,
 	}
+	if p, perr := payments.DecodeNMISalePayload(in); perr == nil && p.ZeroVerify() {
+		setupAdapter, ok := rails.As[rails.CardSetupAdapter](railReg, models.RailStripe)
+		if !ok {
+			return stripeAuthentication{}, errors.New("Stripe setup resolver unavailable")
+		}
+		setupParams, _, err := intents.StripeSetupParams(in)
+		if err != nil {
+			return stripeAuthentication{}, err
+		}
+		reference := intents.EvidenceString(in, stripeSetupIntentKey)
+		if reference == "" {
+			return stripeAuthentication{}, apperr.Conflictf("payment identity is still being recovered")
+		}
+		setup, found, err := setupAdapter.ReadCardSetup(ctx, target, setupParams, reference)
+		if err != nil || !found || setup.Status != "requires_action" || setup.ClientSecret == "" {
+			return stripeAuthentication{}, apperr.Conflictf("payment does not require customer authentication")
+		}
+		return stripeAuthentication{SetupIntentID: setup.ID, ClientSecret: setup.ClientSecret}, nil
+	}
 	params, err := intents.StripeEngineParams(in)
 	if err != nil {
 		return stripeAuthentication{}, err
@@ -102,8 +124,13 @@ func (s *Collector) authenticateAction(ctx context.Context, in gen.BillingAction
 		return nil, err
 	}
 	psp := billing.PSPID(uuidOrNil(in.PspID))
-	return &billing.NextAction{Type: "authenticate", PSPID: &psp, Transactions: []string{},
-		Payload: map[string]string{"client_secret": auth.ClientSecret, "payment_intent_id": auth.PaymentIntentID}}, nil
+	payload := map[string]string{"client_secret": auth.ClientSecret}
+	if auth.SetupIntentID != "" {
+		payload["setup_intent_id"] = auth.SetupIntentID
+	} else {
+		payload["payment_intent_id"] = auth.PaymentIntentID
+	}
+	return &billing.NextAction{Type: "authenticate", PSPID: &psp, Transactions: []string{}, Payload: payload}, nil
 }
 
 // confirmStripeAuthentication ignores browser outcome assertions and drives

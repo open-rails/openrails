@@ -10,10 +10,18 @@ import {
   type SendSolanaTransaction,
   type SubscriptionChangeInput,
 } from "../client/client"
-import { localError, toBillingError, type BillingError } from "../client/errors"
+import {
+  isBillingError,
+  localError,
+  toBillingError,
+  type BillingError,
+} from "../client/errors"
 import type {
   Account,
+  CreditBalance,
   CreditTransaction,
+  CustomerDiscount,
+  CustomerDiscountStatus,
   Invoice,
   InvoiceStatus,
   ListPage,
@@ -995,5 +1003,125 @@ export function usePublicPricing(
     loading: request !== null && state.request !== request,
     error: request !== null && state.request === request ? state.error : null,
     refetch,
+  }
+}
+
+export interface CustomerDiscountsOptions {
+  /** Filter by customer-discount status (default `"active"`). */
+  status?: CustomerDiscountStatus
+  limit?: number
+  /** Set false to skip fetching (e.g. when the visitor is signed out). */
+  enabled?: boolean
+}
+
+export interface CustomerDiscountsState {
+  discounts: CustomerDiscount[] | null
+  nextCursor: string | null
+  loading: boolean
+  error: BillingError | null
+  refetch: () => void
+}
+
+/**
+ * Lists the signed-in customer's attached discounts (`GET /me/discounts`),
+ * automatically invalidating when `versions.discounts` bumps.
+ */
+export function useCustomerDiscounts(
+  options: CustomerDiscountsOptions = {}
+): CustomerDiscountsState {
+  const { client, versions } = useBillingContext()
+  const status = options.status ?? "active"
+  const limit = options.limit ?? 100
+  const enabled = options.enabled ?? true
+  const remote = useRemote<ListPage<CustomerDiscount>>(
+    `${enabled ? "1" : "0"}|${status}|${limit}|${versions.discounts}`,
+    (signal) =>
+      enabled
+        ? client.listDiscounts({ status, limit, signal })
+        : Promise.resolve({ data: [], next_cursor: null, has_more: false })
+  )
+  return {
+    discounts: enabled ? (remote.data?.data ?? null) : null,
+    nextCursor: enabled ? (remote.data?.next_cursor ?? null) : null,
+    loading: enabled && remote.loading,
+    error: enabled ? remote.error : null,
+    refetch: remote.refetch,
+  }
+}
+
+export interface OptionalBuyerPricingContext {
+  discounts: readonly CustomerDiscount[] | null
+  creditBalances: readonly CreditBalance[] | null
+}
+
+/**
+ * Passively reads the signed-in customer's active attached discounts and
+ * prepaid credit balances when rendered inside `<BillingProvider>` and
+ * `signedIn !== false`. Silently returns empty arrays on 401 so public pricing
+ * surfaces never error for signed-out visitors.
+ */
+export function useOptionalBuyerPricingContext(options?: {
+  signedIn?: boolean
+  discountsOverride?: readonly CustomerDiscount[]
+  creditBalancesOverride?: readonly CreditBalance[]
+}): OptionalBuyerPricingContext {
+  const ctx = useOptionalBillingContext()
+  const signedIn = options?.signedIn
+  const discountsOverride = options?.discountsOverride
+  const creditBalancesOverride = options?.creditBalancesOverride
+
+  const fetchDiscounts =
+    ctx !== null && signedIn !== false && discountsOverride === undefined
+  const fetchBalances =
+    ctx !== null && signedIn !== false && creditBalancesOverride === undefined
+
+  const discountVersion = ctx?.versions.discounts ?? 0
+  const walletVersion = ctx?.versions.wallet ?? 0
+
+  const [discounts, setDiscounts] = useState<CustomerDiscount[] | null>(null)
+  const [creditBalances, setCreditBalances] = useState<CreditBalance[] | null>(
+    null
+  )
+
+  useEffect(() => {
+    if (!ctx || !fetchDiscounts) return
+    const ctl = new AbortController()
+    ctx.client
+      .listDiscounts({ status: "active", limit: 100, signal: ctl.signal })
+      .then(
+        (page) => {
+          if (!ctl.signal.aborted) setDiscounts(page.data)
+        },
+        (err: unknown) => {
+          if (ctl.signal.aborted) return
+          if (isBillingError(err) && err.status === 401) {
+            setDiscounts([])
+          }
+        }
+      )
+    return () => ctl.abort()
+  }, [ctx, fetchDiscounts, discountVersion])
+
+  useEffect(() => {
+    if (!ctx || !fetchBalances) return
+    const ctl = new AbortController()
+    ctx.client.getAccount(ctl.signal).then(
+      (account) => {
+        if (!ctl.signal.aborted) setCreditBalances(account.credit_balances)
+      },
+      (err: unknown) => {
+        if (ctl.signal.aborted) return
+        if (isBillingError(err) && err.status === 401) {
+          setCreditBalances([])
+        }
+      }
+    )
+    return () => ctl.abort()
+  }, [ctx, fetchBalances, walletVersion])
+
+  return {
+    discounts: discountsOverride ?? (fetchDiscounts ? discounts : null),
+    creditBalances:
+      creditBalancesOverride ?? (fetchBalances ? creditBalances : null),
   }
 }

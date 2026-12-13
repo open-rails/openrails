@@ -564,3 +564,80 @@ func submitProxiedStripeEnginePayment(
 	}
 	return out, nil
 }
+
+func submitProxiedStripeZeroVerify(
+	ctx context.Context,
+	reg *custodians.Registry,
+	railReg *rails.Registry,
+	cfg *billing.Config,
+	d *db.DB,
+	transports custodians.Transports,
+	target rails.PSPTarget,
+	setupParams rails.CardSetupParams,
+	instrument payments.FrozenInstrument,
+	tokenIntentID string,
+	accepted custodians.FrozenBinding,
+) (string, error) {
+	r := custodiansRegistryOrDefault(reg)
+	adapter, ok := r.Lookup(instrument.Custodian)
+	if !ok || adapter.Bound() {
+		return "", errors.Join(charge.ErrNotDispatched, fmt.Errorf("custodian %s cannot proxy a Stripe card setup", instrument.Custodian))
+	}
+	desc := adapter.Descriptor()
+	if desc.RequiresBinding && custodians.BindingEmpty(accepted) {
+		return "", errors.Join(charge.ErrNotDispatched, fmt.Errorf("custodian %s custody binding is missing", instrument.Custodian))
+	}
+	mid := billing.MerchantID(setupParams.MerchantID)
+	if p := (controls.View{DB: d}).Posture(ctx, mid.UUID()); p.ReadOnly() {
+		return "", errors.Join(charge.ErrNotDispatched, fmt.Errorf("Stripe proxied writes unavailable: %s", p.Reason))
+	}
+	svc := merchants.Of(d)
+	if svc == nil {
+		return "", errors.Join(charge.ErrNotDispatched, errors.New("merchant configuration is unavailable"))
+	}
+	var creds custodians.Credentials
+	var err error
+	if desc.RequiresBinding {
+		scope, held, serr := svc.CustodianScopeByID(ctx, mid, instrument.CustodianID)
+		if serr != nil {
+			return "", errors.Join(charge.ErrNotDispatched, serr)
+		}
+		if !held {
+			return "", errors.Join(charge.ErrNotDispatched, payments.ErrInstrumentChanged)
+		}
+		creds, err = credentialsFromScope(ctx, d, transports, cfg, mid, scope)
+	} else {
+		custody, cerr := svc.CustodianConfig(ctx, mid, instrument.CustodianID)
+		if cerr != nil {
+			return "", errors.Join(charge.ErrNotDispatched, cerr)
+		}
+		if custody.Custodian != instrument.Custodian {
+			return "", errors.Join(charge.ErrNotDispatched, payments.ErrInstrumentChanged)
+		}
+		creds, err = credentialsFromResolvedCustodian(ctx, d, transports, mid, custody)
+	}
+	if err != nil {
+		return "", errors.Join(charge.ErrNotDispatched, err)
+	}
+	transportProvider, ok := custodians.As[custodians.DetokenizingTransportProvider](r, instrument.Custodian)
+	if !ok {
+		return "", errors.Join(charge.ErrNotDispatched, fmt.Errorf("custodian %s does not support raw-card Stripe verification", instrument.Custodian))
+	}
+	rawCharger, hasRaw := rails.As[rails.RawCardCharger](railReg, target.Rail)
+	if !hasRaw {
+		return "", errors.Join(charge.ErrNotDispatched, fmt.Errorf("rail %s does not support raw-card verification", target.Rail))
+	}
+	src := custodians.ProxyChargeSource{TokenIntentID: tokenIntentID}
+	if tokenIntentID == "" {
+		src.MethodRef = instrument.RailMethodRef
+	}
+	transport, err := transportProvider.NewDetokenizingTransport(ctx, custodians.DetokenizingTransportOptions{
+		Credentials:  creds,
+		Source:       src,
+		VerifyStored: tokenIntentID == "",
+	})
+	if err != nil {
+		return "", errors.Join(charge.ErrNotDispatched, err)
+	}
+	return rawCharger.VerifyRawCard(ctx, target, transport, src, "engine-setup:"+setupParams.SessionID.String(), true)
+}

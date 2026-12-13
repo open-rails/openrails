@@ -56,6 +56,10 @@ export type BillingChange =
       type: "invoice.paid"
       invoiceId: string
     }
+  | {
+      type: "discount.claimed"
+      discountId: string
+    }
 
 export const BILLING_RESOURCES = [
   "subscriptions",
@@ -67,6 +71,7 @@ export const BILLING_RESOURCES = [
   "allowances",
   "wallet",
   "mandates",
+  "discounts",
 ] as const
 
 export type BillingResource = (typeof BILLING_RESOURCES)[number]
@@ -84,6 +89,7 @@ export function initialBillingVersions(): BillingVersions {
     allowances: 0,
     wallet: 0,
     mandates: 0,
+    discounts: 0,
   }
 }
 
@@ -114,6 +120,8 @@ export function resourcesForChange(
         "entitlements",
         "allowances",
         "mandates",
+        "discounts",
+        "wallet",
       ]
     case "payment_method.added":
     case "payment_method.removed":
@@ -132,7 +140,10 @@ export function resourcesForChange(
         "subscriptions",
         "entitlements",
         "allowances",
+        "discounts",
       ]
+    case "discount.claimed":
+      return ["discounts"]
   }
 }
 

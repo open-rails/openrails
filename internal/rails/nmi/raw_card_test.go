@@ -7,6 +7,7 @@ import (
 
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
@@ -101,4 +102,34 @@ func TestBuildRawCardForm(t *testing.T) {
 			t.Fatal("expected overlong orderRef to fail")
 		}
 	})
+}
+
+type stubNMITransport struct{}
+
+func (stubNMITransport) Placeholders(context.Context, custodians.ProxyChargeSource, bool) (custodians.CardPlaceholders, error) {
+	return custodians.CardPlaceholders{}, nil
+}
+func (stubNMITransport) ForwardForm(context.Context, custodians.DetokenizedRequest) (custodians.DetokenizedResponse, error) {
+	return custodians.DetokenizedResponse{}, nil
+}
+func (stubNMITransport) IsPreForwardError(error) bool { return false }
+func (stubNMITransport) FallbackPAN(error) bool       { return false }
+
+func TestVerifyRawCardSourceGuards(t *testing.T) {
+	r := &Rail{}
+	ctx := context.Background()
+	target := rails.PSPTarget{Rail: "nmi"}
+
+	// Passing both MethodRef and TokenIntentID for recurring must be rejected before gateway lookup.
+	if _, err := r.VerifyRawCard(ctx, target, stubNMITransport{}, custodians.ProxyChargeSource{MethodRef: "tok_1", TokenIntentID: "ti_1"}, "ord-both", true); err == nil || !strings.Contains(err.Error(), "either a saved platform card or a newly collected token intent") {
+		t.Fatalf("expected source exclusivity error, got %v", err)
+	}
+	// Passing neither must be rejected.
+	if _, err := r.VerifyRawCard(ctx, target, stubNMITransport{}, custodians.ProxyChargeSource{}, "ord-none", true); err == nil || !strings.Contains(err.Error(), "either a saved platform card or a newly collected token intent") {
+		t.Fatalf("expected missing source error, got %v", err)
+	}
+	// Passing TokenIntentID alone for recurring passes source validation (reaches gateway arming check).
+	if _, err := r.VerifyRawCard(ctx, target, stubNMITransport{}, custodians.ProxyChargeSource{TokenIntentID: "ti_rec"}, "ord-ti", true); err == nil || strings.Contains(err.Error(), "either a saved platform card or a newly collected token intent") {
+		t.Fatalf("expected TokenIntentID with recurring=true to pass source validation, got %v", err)
+	}
 }

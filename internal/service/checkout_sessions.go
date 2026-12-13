@@ -73,12 +73,13 @@ func (s *Service) previewCheckout(ctx context.Context, customer billing.Customer
 		return nil, err
 	}
 	var options []billing.PaymentOption
-	if (quote.AmountDue() > 0 || quote.HasRecurring()) && quote.Total > 0 && !invoices.InMerchantUnit(quote.Currency) {
+	if (quote.AmountDue() > 0 || quote.HasRecurring()) && !invoices.InMerchantUnit(quote.Currency) {
 		options, err = s.invoiceOptions(ctx, customer.UUID(), actor, quote.Prices(), quote.Products(), nil, checkout.OptionFilter{
-			Discounted: quote.DiscountAmount > 0,
-			Shipping:   quote.ShippingAmount > 0,
-			Taxed:      quote.TaxAmount > 0,
-			Credited:   quote.CreditedAmount > 0,
+			Discounted:    quote.DiscountAmount > 0,
+			Shipping:      quote.ShippingAmount > 0,
+			Taxed:         quote.TaxAmount > 0,
+			Credited:      quote.CreditedAmount > 0,
+			ZeroRecurring: quote.AmountDue() == 0 && quote.HasRecurring(),
 		})
 		if err != nil {
 			return nil, err
@@ -242,15 +243,20 @@ func (s *Service) checkoutPaymentUsable(ctx context.Context, quote *invoices.Quo
 	if pay.solana == nil && pay.hosted == nil && inexact != nil {
 		return invoices.ErrOptionMissing
 	}
+	zeroRecurring := quote.AmountDue() == 0 && quote.HasRecurring()
+	if zeroRecurring && (pay.solana != nil || pay.hosted != nil) {
+		return invoices.ErrOptionMissing
+	}
 	options, err := s.rt.Collector.CustomerInvoiceOptions(ctx, customer.UUID(), quote.Prices(), quote.Products())
 	if err != nil {
 		return err
 	}
 	options = checkout.FilterInvoiceOptions(options, checkout.OptionFilter{
-		Discounted: quote.DiscountAmount > 0,
-		Shipping:   quote.ShippingAmount > 0,
-		Taxed:      quote.TaxAmount > 0,
-		Credited:   quote.CreditedAmount > 0,
+		Discounted:    quote.DiscountAmount > 0,
+		Shipping:      quote.ShippingAmount > 0,
+		Taxed:         quote.TaxAmount > 0,
+		Credited:      quote.CreditedAmount > 0,
+		ZeroRecurring: zeroRecurring,
 	}, quote.Prices())
 	switch {
 	case pay.card != nil:
@@ -763,11 +769,15 @@ func (s *Service) checkoutView(ctx context.Context, session *checkout.Session, a
 		if session.CustomerID != nil {
 			custUUID = *session.CustomerID
 		}
+		hasRecurring := slices.ContainsFunc(session.Lines, func(l gen.BillingCheckoutSessionLine) bool {
+			return l.BillingIntervalHours != nil || l.BillingIntervalMonths != nil
+		})
 		options, err := s.invoiceOptions(ctx, custUUID, actor, lines.prices, lines.products, failed, checkout.OptionFilter{
-			Discounted: models.DerefInt64(session.DiscountAmount) > 0,
-			Shipping:   session.ShippingAmount > 0,
-			Taxed:      models.DerefInt64(session.TaxAmount) > 0,
-			Credited:   session.CreditedAmount > 0,
+			Discounted:    models.DerefInt64(session.DiscountAmount) > 0,
+			Shipping:      session.ShippingAmount > 0,
+			Taxed:         models.DerefInt64(session.TaxAmount) > 0,
+			Credited:      session.CreditedAmount > 0,
+			ZeroRecurring: session.AmountDue() == 0 && hasRecurring,
 		})
 		if err != nil {
 			return nil, err

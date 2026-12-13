@@ -3,17 +3,28 @@
 import * as React from "react"
 import { cn } from "cn"
 
+import { formatMoney } from "#orck/account/format"
 import type { BillingAppearance } from "#orck/appearance"
 import { isBillingError, localError, toBillingError } from "#orck/client/errors"
 import type {
-  CheckoutSession,
-  FixedPrice,
   Attribution,
+  CheckoutSession,
+  CreditBalance,
+  CustomerDiscount,
+  FixedPrice,
 } from "#orck/client/types"
 import { Button } from "#orck/components/ui/button"
 import { useMessages } from "#orck/i18n/context"
+import {
+  computePriceAdjustment,
+  formatPercentBps,
+} from "#orck/lib/price-adjustments"
 import { priceLabel } from "#orck/lib/price-label"
-import { useCurrencyScales } from "#orck/react/config"
+import {
+  useCurrencyScales,
+  useOptionalCurrencyMinorScales,
+} from "#orck/react/config"
+import { useOptionalBuyerPricingContext } from "#orck/react/hooks"
 
 const loadModal = () => import("#orck/modal")
 const CheckoutModal = React.lazy(() =>
@@ -55,6 +66,12 @@ export interface BuyButtonProps {
   onSignInRequired: () => void
   /** false when the host knows the visitor is signed out. */
   signedIn?: boolean
+  /** Optional pre-loaded attached customer discounts (overrides `/me/discounts`). */
+  customerDiscounts?: readonly CustomerDiscount[]
+  /** Optional pre-loaded prepaid credit balances (overrides `/me/account`). */
+  creditBalances?: readonly CreditBalance[]
+  /** True when the price sells a credit pack / credit-grant product. */
+  isCredit?: boolean
   appearance?: BillingAppearance
   className?: string
 }
@@ -79,12 +96,21 @@ export function BuyButton({
   onPaid,
   onSignInRequired,
   signedIn,
+  customerDiscounts,
+  creditBalances,
+  isCredit,
   appearance,
   className,
 }: BuyButtonProps) {
   const m = useMessages()
   const { locale } = useUiSettings()
   const scales = useCurrencyScales()
+  const minorScales = useOptionalCurrencyMinorScales()
+  const buyerPricing = useOptionalBuyerPricingContext({
+    signedIn,
+    discountsOverride: customerDiscounts,
+    creditBalancesOverride: creditBalances,
+  })
   const scope = useScopeProps(appearance)
   const { client, customerConfig } = useBillingContext()
   const [paying, setPaying] = React.useState<Paying>()
@@ -95,6 +121,122 @@ export function BuyButton({
     setPaying(undefined)
     onPaid(session)
   }
+
+  const isRecurring = Boolean(
+    price.fixed.billing_interval_hours || price.fixed.billing_interval_months
+  )
+  const isMonthly =
+    price.fixed.billing_interval_months === 1 ||
+    price.fixed.billing_interval_hours === 720
+  const isAnnual =
+    price.fixed.billing_interval_months === 12 ||
+    price.fixed.billing_interval_hours === 8760
+  const effectiveAmount = amount ?? price.fixed.unit_amount
+  const adjustment = React.useMemo(
+    () =>
+      computePriceAdjustment(
+        {
+          productId: price.product_id,
+          priceId: price.id,
+          amount: effectiveAmount,
+          currency: price.currency,
+          recurring: isRecurring,
+          providerOwned: Boolean(price.provider),
+          isCredit,
+        },
+        {
+          discounts: buyerPricing.discounts,
+          creditBalances: buyerPricing.creditBalances,
+          scales,
+          minorScales,
+        }
+      ),
+    [
+      price.product_id,
+      price.id,
+      effectiveAmount,
+      price.currency,
+      isRecurring,
+      price.provider,
+      isCredit,
+      buyerPricing.discounts,
+      buyerPricing.creditBalances,
+      scales,
+      minorScales,
+    ]
+  )
+
+  const defaultLabel = React.useMemo(() => {
+    const regular = priceLabel(price, scales, m, locale)
+    if (!adjustment.isAdjusted) return regular
+    const adjustedText =
+      formatMoney(adjustment.finalAmount, price.currency, scales, locale) ??
+      `${adjustment.finalAmount} ${price.currency}`
+    const originalText =
+      formatMoney(adjustment.originalAmount, price.currency, scales, locale) ??
+      `${adjustment.originalAmount} ${price.currency}`
+    if (adjustment.isFreeFirstCycle) {
+      return isMonthly
+        ? m.t("pricing.freeFirstMonth", { next: regular })
+        : m.t("pricing.freeFirstCycle", { next: regular })
+    }
+    const isFinite =
+      adjustment.discount != null &&
+      adjustment.discount.discount.duration !== "forever"
+    if (isRecurring && (isFinite || adjustment.credit != null)) {
+      const period =
+        isFinite &&
+        !adjustment.credit &&
+        adjustment.discount!.discount.duration === "repeating" &&
+        (adjustment.discount!.discount.duration_cycles ?? 0) > 1
+          ? m.t("pricing.forCycles", {
+              count: adjustment.discount!.discount.duration_cycles!,
+            })
+          : isMonthly
+            ? m.t("pricing.firstMonth")
+            : isAnnual
+              ? m.t("pricing.firstYear")
+              : m.t("pricing.firstPeriod")
+      return m.t("pricing.priceFirstPeriod", {
+        amount: adjustedText,
+        period,
+        next: regular,
+      })
+    }
+    return m.t("pricing.priceWas", {
+      amount: adjustedText,
+      original: originalText,
+    })
+  }, [adjustment, isAnnual, isMonthly, isRecurring, locale, m, price, scales])
+
+  const offerBadgeText = React.useMemo(() => {
+    const d = adjustment.discount?.discount
+    if (!d || !adjustment.isAdjusted) return null
+    if (d.kind === "percent" && d.percent_bps) {
+      return m.t("discount.percentOff", {
+        percent: formatPercentBps(d.percent_bps),
+      })
+    }
+    if (d.kind === "fixed" && d.amount) {
+      const formatted =
+        formatMoney(d.amount, d.currency ?? price.currency, scales, locale) ??
+        `${d.amount} ${d.currency ?? price.currency}`
+      return m.t("discount.amountOff", { amount: formatted })
+    }
+    return null
+  }, [adjustment, locale, m, price.currency, scales])
+
+  const creditText = React.useMemo(() => {
+    if (!adjustment.credit) return null
+    const applied =
+      formatMoney(
+        adjustment.credit.creditApplied,
+        price.currency,
+        scales,
+        locale
+      ) ?? `${adjustment.credit.creditApplied} ${price.currency}`
+    return m.t("pricing.creditApplied", { amount: applied })
+  }, [adjustment.credit, locale, m, price.currency, scales])
 
   const buy = async () => {
     if (signedIn === false) return onSignInRequired()
@@ -137,8 +279,24 @@ export function BuyButton({
       style={{ ...scope.style, containerType: "normal" }}
     >
       <Button disabled={starting} onClick={() => void buy()}>
-        {label ?? priceLabel(price, scales, m, locale)}
+        {label ?? defaultLabel}
       </Button>
+      {offerBadgeText ? (
+        <span
+          data-testid="buy-button-offer"
+          className="text-xs text-muted-foreground"
+        >
+          {offerBadgeText}
+        </span>
+      ) : null}
+      {creditText ? (
+        <span
+          data-testid="buy-button-credit"
+          className="text-xs text-muted-foreground tabular-nums"
+        >
+          {creditText}
+        </span>
+      ) : null}
       {failure ? (
         <span role="alert" className="text-sm text-destructive">
           {failure}

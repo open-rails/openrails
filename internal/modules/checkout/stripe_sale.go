@@ -24,7 +24,28 @@ import (
 // PaymentIntent. It shares the NMI sale's admission, submission fence,
 // qualified receipt and completion; only provider execution and readback differ.
 
-const stripeSaleIntentKey = "stripe_payment_intent_id"
+const (
+	stripeSaleIntentKey  = "stripe_payment_intent_id"
+	stripeSetupIntentKey = "stripe_setup_intent_id"
+)
+
+func (h *CardSaleIntentHandler) stripeSetup(in gen.BillingAction) (rails.CardSetupAdapter, rails.PSPTarget, error) {
+	if h.Collector == nil || h.Collector.deps == nil || h.Collector.deps.railsRegistry == nil {
+		return nil, rails.PSPTarget{}, errors.New("Stripe setup account resolver unavailable")
+	}
+	if in.PspID == nil || *in.PspID == uuid.Nil {
+		return nil, rails.PSPTarget{}, errors.New("Stripe setup account unavailable")
+	}
+	setup, ok := rails.As[rails.CardSetupAdapter](h.Collector.deps.railsRegistry, models.RailStripe)
+	if !ok {
+		return nil, rails.PSPTarget{}, errors.New("Stripe setup account resolver unavailable")
+	}
+	return setup, rails.PSPTarget{
+		MerchantID: billing.MerchantID(in.MerchantID),
+		ID:         *in.PspID,
+		Rail:       models.RailStripe,
+	}, nil
+}
 
 func (h *CardSaleIntentHandler) stripeEngine(in gen.BillingAction) (rails.CardEngineAdapter, rails.PSPTarget, error) {
 	if h.Collector == nil || h.Collector.deps == nil || h.Collector.deps.railsRegistry == nil {
@@ -114,6 +135,9 @@ func (h *CardSaleIntentHandler) submitStripeSale(ctx context.Context, in gen.Bil
 // an armed lost submission under the same engine:<op> key inside retention, or
 // cancel a declined/abandoned PaymentIntent (gated) before settling.
 func (h *CardSaleIntentHandler) recoverStripeSale(ctx context.Context, in gen.BillingAction) intents.Outcome {
+	if p, err := payments.DecodeNMISalePayload(in); err == nil && p.ZeroVerify() {
+		return h.recoverStripeZeroVerify(ctx, in)
+	}
 	current, err := intents.NewStore(h.database()).Get(ctx, in.ID)
 	if err != nil {
 		return intents.Ambiguous(err.Error())
@@ -211,6 +235,9 @@ func (h *CardSaleIntentHandler) resendLostStripeSale(ctx context.Context, in gen
 
 // verifyStripeSale never writes to the provider.
 func (h *CardSaleIntentHandler) verifyStripeSale(ctx context.Context, in gen.BillingAction) intents.Outcome {
+	if p, err := payments.DecodeNMISalePayload(in); err == nil && p.ZeroVerify() {
+		return h.verifyStripeZeroVerify(ctx, in)
+	}
 	engine, target, err := h.stripeEngine(in)
 	if err != nil {
 		return intents.Ambiguous(err.Error())
@@ -317,6 +344,20 @@ func (h *CardSaleIntentHandler) unresolvedStripeSale(ctx context.Context, in gen
 }
 
 func (h *CardSaleIntentHandler) resolveStripeSale(ctx context.Context, in gen.BillingAction, reference string) (intents.Outcome, error) {
+	if p, err := payments.DecodeNMISalePayload(in); err == nil && p.ZeroVerify() {
+		if _, _, err := h.stripeSetup(in); err != nil {
+			return intents.Outcome{}, err
+		}
+		receipt, found, err := intents.ReadStripeSetupReceipt(ctx, in, h.Collector.deps.railsRegistry, reference)
+		if err != nil || !found {
+			return intents.Outcome{}, intents.RejectResolution("exact setup receipt is unavailable or contradicts accepted terms")
+		}
+		receipt, err = intents.NewStore(h.database()).RetainCollectedReceipt(ctx, in, receipt)
+		if err != nil {
+			return intents.Outcome{}, err
+		}
+		return h.complete(ctx, in, &receipt, intents.Succeeded(nil)), nil
+	}
 	if _, _, err := h.stripeEngine(in); err != nil {
 		return intents.Outcome{}, err
 	}
@@ -336,6 +377,32 @@ func (h *CardSaleIntentHandler) resolveStripeSaleNotExecuted(ctx context.Context
 		return intents.Outcome{}, intents.RejectResolution("cannot read retained sale receipt: %v", err)
 	} else if paid {
 		return intents.Outcome{}, intents.RejectResolution("paid sale cannot be released")
+	}
+	if p, perr := payments.DecodeNMISalePayload(in); perr == nil && p.ZeroVerify() {
+		if intents.EvidenceString(in, stripeSetupIntentKey) != "" {
+			return intents.Outcome{}, intents.RejectResolution("setup already has a Stripe SetupIntent; wait for readback or resolve with its receipt")
+		}
+		if safe, err := intents.NewStore(h.database()).StripeReplaySafe(ctx, in); err != nil {
+			return intents.Outcome{}, intents.RejectResolution("cannot check Stripe idempotency retention window: %v", err)
+		} else if safe {
+			return intents.Outcome{}, intents.RejectResolution("Stripe idempotency retention window has not elapsed; automatic resend resolves it")
+		}
+		setupAdapter, target, err := h.stripeSetup(in)
+		if err != nil {
+			return intents.Outcome{}, err
+		}
+		setupParams, _, err := intents.StripeSetupParams(in)
+		if err != nil {
+			return intents.Outcome{}, err
+		}
+		setup, found, err := setupAdapter.ReadCardSetup(ctx, target, setupParams, "")
+		if err != nil {
+			return intents.Outcome{}, intents.RejectResolution("Stripe setup lookup is unavailable: %v", err)
+		}
+		if found {
+			return intents.Outcome{}, intents.RejectResolution("Stripe holds SetupIntent %s for this checkout; resolve with its receipt or wait for verification", setup.ID)
+		}
+		return h.releaseUnconfirmed(ctx, in, "operator attested release after Stripe idempotency window elapsed and Stripe shows no SetupIntent"), nil
 	}
 	if intents.EvidenceString(in, stripeSaleIntentKey) != "" {
 		return intents.Outcome{}, intents.RejectResolution("sale already has a Stripe payment; wait for readback or resolve with its receipt")

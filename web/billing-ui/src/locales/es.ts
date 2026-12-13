@@ -392,6 +392,16 @@ export const es: BillingUiMessageBundle = {
     seatsRange: "{min}–{max} licencias",
     featured: "Recomendado",
     creditsIncluded: "Incluye {amount} en créditos",
+    firstMonth: "primer mes",
+    firstYear: "primer año",
+    firstPeriod: "primer ciclo",
+    forCycles: "durante {count} ciclos",
+    thenPrice: "luego {amount} {cadence}",
+    creditApplied: "Crédito aplicado: −{amount}",
+    freeFirstMonth: "Empieza gratis el primer mes · luego {next}",
+    freeFirstCycle: "Empieza gratis · luego {next}",
+    priceFirstPeriod: "{amount} {period} · luego {next}",
+    priceWas: "{amount} (antes {original})",
   },
   account: {
     tabsLabel: "Secciones de facturación",
@@ -463,6 +473,7 @@ export const es: BillingUiMessageBundle = {
     label: "Descuento",
     freeShipping: "Envío gratis",
     percentOff: "{percent} de descuento",
+    amountOff: "{amount} de descuento",
     free: "Gratis",
   },
   embeddedPayment: {
@@ -510,6 +521,14 @@ export const es: BillingUiMessageBundle = {
     tax: "Impuestos",
     creditApplied: "Saldo de crédito aplicado",
     dueToday: "A pagar hoy",
+    thenRecurring: "Luego {amount} {cadence}",
+    freeForCyclesThen:
+      "Gratis durante {count} ciclos de facturación, luego {amount} {cadence}",
+    zeroCardVerifyNote:
+      "Se verificará tu tarjeta (cargo de $0.00) para futuras renovaciones.",
+    startFreeFirstMonth: "Empieza gratis el primer mes · luego {next}",
+    startFreeRecurring: "Empieza gratis · luego {next}",
+    verifyCardZero: "Guardar tarjeta e iniciar suscripción",
     due: "Pendiente",
     complete: "Pago completado",
     collectedByProvider:

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -645,8 +646,11 @@ func (s *Service) commitSessionUpdate(
 			}
 		}
 
+		hasRecurring := slices.ContainsFunc(lines, func(l gen.BillingCheckoutSessionLine) bool {
+			return l.BillingIntervalHours != nil || l.BillingIntervalMonths != nil
+		})
 		awaitingShipping := updated.CollectShipping && (dest == nil || (hasShippable && shipCalc.Selected == nil))
-		paidNow := updated.CustomerID != nil && !awaitingShipping && (newTotal == 0 || invoices.InMerchantUnit(models.DerefStr(updated.Currency)))
+		paidNow := updated.CustomerID != nil && !awaitingShipping && !hasRecurring && (newTotal == 0 || invoices.InMerchantUnit(models.DerefStr(updated.Currency)))
 		if paidNow {
 			if !boundCustomerNow {
 				if err := s.deps.invoices.CheckoutStillBuyable(ctx, q, updated, lines, now); err != nil {

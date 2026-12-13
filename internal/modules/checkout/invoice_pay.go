@@ -215,18 +215,33 @@ func saleAccessHours(p *models.Price) *int {
 // OptionFilter describes adjustments on an invoice or checkout quote that may
 // restrict which fixed-price payment rails can collect it.
 type OptionFilter struct {
-	Discounted bool
-	Shipping   bool
-	Taxed      bool
-	Credited   bool
+	Discounted    bool
+	Shipping      bool
+	Taxed         bool
+	Credited      bool
+	ZeroRecurring bool
 }
 
 // FilterInvoiceOptions removes provider options that cannot collect the
-// adjusted total: CCBill FlexForms cannot collect discounted, shipped, taxed,
-// or credited totals; recurring Solana subscriptions support exclusive tax via
-// lazy on-chain Plan PDAs keyed by the taxed recurring total, while still
-// excluding one-off shipping, credits, and discounts.
+// adjusted total: $0 first-cycle recurring checkouts keep only direct card
+// rails (NMI/Stripe with Hosted disabled); CCBill FlexForms cannot collect
+// discounted, shipped, taxed, or credited totals; recurring Solana
+// subscriptions support exclusive tax via lazy on-chain Plan PDAs keyed by the
+// taxed recurring total, while still excluding one-off shipping, credits, and
+// discounts.
 func FilterInvoiceOptions(options []InvoiceOption, filter OptionFilter, prices []*models.Price) []InvoiceOption {
+	if filter.ZeroRecurring {
+		filtered := make([]InvoiceOption, 0, len(options))
+		for _, o := range options {
+			rail := models.Rail(o.Rail)
+			if rail != models.RailNMI && rail != models.RailStripe {
+				continue
+			}
+			o.Hosted = false
+			filtered = append(filtered, o)
+		}
+		return filtered
+	}
 	ccbillDrop := filter.Discounted || filter.Shipping || filter.Taxed || filter.Credited
 	solanaDrop := filter.Discounted || filter.Shipping || filter.Credited
 	if !ccbillDrop && !solanaDrop {
@@ -1060,7 +1075,7 @@ func (s *Collector) afterCardCharge(ctx context.Context, target payable, attempt
 		return InvoiceCharge{Failed: true, Declined: evidence["declined"] == true}, nil
 	}
 	status := billing.PaymentIntentProcessing
-	if intents.EvidenceString(intent, "stripe_payment_intent_id") != "" && authenticationRequired(intent) {
+	if (intents.EvidenceString(intent, stripeSaleIntentKey) != "" || intents.EvidenceString(intent, stripeSetupIntentKey) != "") && authenticationRequired(intent) {
 		status = billing.PaymentIntentRequiresAction
 	}
 	if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.BeforePending, Kind: intent.IntentType, Operation: intent.ID}); err != nil {
@@ -1321,12 +1336,15 @@ func (h *CardSaleIntentHandler) completeCardSale(ctx context.Context, d *db.DB, 
 	}
 	if success {
 		var metadata map[string]any
-		if stripe {
-			metadata = map[string]any{"stripe_payment_intent_id": receipt.StripeEnginePaymentIntentID()}
-		}
 		storing := receipt.TransactionID()
 		if stripe {
-			storing = receipt.StripeEnginePaymentIntentID()
+			if p.ZeroVerify() {
+				storing = receipt.StripeSetupIntentID()
+				metadata = map[string]any{"stripe_setup_intent_id": storing}
+			} else {
+				storing = receipt.StripeEnginePaymentIntentID()
+				metadata = map[string]any{"stripe_payment_intent_id": storing}
+			}
 		}
 		// A saved card's storing one-click charge establishes its card-on-file
 		// agreement (a Stripe-vaulted card has its own from its setup); a new
@@ -1346,6 +1364,9 @@ func (h *CardSaleIntentHandler) completeCardSale(ctx context.Context, d *db.DB, 
 				}
 				method = &saved.ID
 			}
+		}
+		if p.ZeroVerify() && method == nil {
+			return errors.New("zero-amount recurring verification requires a saved payment method")
 		}
 		paid := invoices.Charge{PaymentID: p.PaymentID, OperationID: in.ID, PSPID: *in.PspID, Rail: in.Rail,
 			TransactionID: receipt.TransactionID(), Amount: p.Amount, Currency: p.Currency, PurchasedAt: p.AcceptedAt,

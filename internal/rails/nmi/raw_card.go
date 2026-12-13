@@ -127,8 +127,8 @@ func (r *Rail) VerifyRawCard(ctx context.Context, target rails.PSPTarget, transp
 	}
 	var agreement charge.Agreement
 	if recurring {
-		if strings.TrimSpace(src.MethodRef) == "" || strings.TrimSpace(src.TokenIntentID) != "" {
-			return "", errors.New("recurring verification requires a saved platform card")
+		if (strings.TrimSpace(src.MethodRef) != "") == (strings.TrimSpace(src.TokenIntentID) != "") {
+			return "", errors.New("recurring verification requires either a saved platform card or a newly collected token intent")
 		}
 		agreement = charge.AgreementRecurring
 	} else {

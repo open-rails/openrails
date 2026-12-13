@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/stripemock"
 )
 
@@ -876,5 +877,268 @@ func TestDiscounts(t *testing.T) {
 			Payment:       billing.PaymentParams{PSPID: &ccbillPSP, ReturnURL: alphaSite + "/paid"},
 		}, map[string]string{"Idempotency-Key": "ccbill-discounted-refused"})
 		require.GreaterOrEqual(t, status, http.StatusBadRequest, "paying a discounted checkout via CCBill FlexForm must be refused: "+string(raw))
+	})
+
+	t.Run("OR-J14-S206/zero-first-cycle-recurring-card-capture-nmi-stripe-and-guards", func(t *testing.T) {
+		// Part A: NMI $0 first-cycle recurring checkout via attached 100%-off once CustomerDiscount,
+		// declined card refusal, vault+validate card capture, immediate access, and cycle-2 full-price renewal.
+		nmiWorld, journal := newNMIWorld(t)
+		nmiProd, err := invoke[*billing.Product](t.Context(), nmiWorld.alpha, "CreateProduct", billing.CreateProductParams{
+			Key: "zero-rec-nmi", DisplayName: "Pro NMI", Entitlements: []string{"pro:nmi"},
+		})
+		require.NoError(t, err)
+		nmiPrice, err := invoke[*billing.Price](t.Context(), nmiWorld.alpha, "CreatePrice", billing.CreatePriceParams{
+			ProductID: nmiProd.ID, Key: "daily-23", Currency: "USD", Kind: "fixed",
+			FixedPriceTerms: &billing.FixedPriceTerms{
+				UnitAmount: decUSD(23_000_000), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24),
+			},
+		})
+		require.NoError(t, err)
+
+		// Forever 100%-off on recurring must still be rejected.
+		forever100, err := nmiWorld.alphaRemote.Discounts().Create(t.Context(), billing.CreateDiscountParams{
+			Name: "Forever 100% Off", Kind: billing.DiscountKindPercent, PercentBps: ptr(10000), Duration: billing.DiscountDurationForever,
+		})
+		require.NoError(t, err)
+		_, err = nmiWorld.alphaRemote.Discounts().CreateCode(t.Context(), billing.CreateDiscountCodeParams{DiscountID: forever100.ID, Code: "FOREVERFREE"})
+		require.NoError(t, err)
+		status, raw := nmiWorld.request(t, http.MethodPost, "/v1/me/checkout-sessions/preview", nmiWorld.aliceToken, billing.PreviewMyCheckoutSessionParams{
+			Lines: []billing.LineParams{{PriceID: nmiPrice.ID}}, DiscountCode: "FOREVERFREE",
+		})
+		require.Equal(t, http.StatusBadRequest, status, string(raw))
+		require.Contains(t, string(raw), string(billing.CodeDiscountNotApplicable))
+
+		// Attach 100%-off once discount directly to Alice.
+		once100, err := nmiWorld.alphaRemote.Discounts().Create(t.Context(), billing.CreateDiscountParams{
+			Name: "First Cycle Free", Kind: billing.DiscountKindPercent, PercentBps: ptr(10000), Duration: billing.DiscountDurationOnce,
+		})
+		require.NoError(t, err)
+		aliceID := customerOf(nmiWorld.alice)
+		att, err := invoke[*billing.CustomerDiscount](t.Context(), nmiWorld.alpha, "CreateCustomerDiscount", aliceID, billing.CreateCustomerDiscountParams{
+			DiscountID: once100.ID,
+		})
+		require.NoError(t, err)
+
+		// Preview shows $0 total and ONLY card payment options (no redirect/solana/ccbill).
+		status, raw = nmiWorld.request(t, http.MethodPost, "/v1/me/checkout-sessions/preview", nmiWorld.aliceToken, billing.PreviewMyCheckoutSessionParams{
+			Lines: []billing.LineParams{{PriceID: nmiPrice.ID}},
+		})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var preview billing.Preview
+		require.NoError(t, json.Unmarshal(raw, &preview))
+		require.Equal(t, decUSD(23_000_000), preview.Subtotal)
+		require.Equal(t, decUSD(23_000_000), preview.DiscountAmount)
+		require.Equal(t, decUSD(0), preview.Total)
+		require.NotEmpty(t, preview.PaymentOptions)
+		for _, opt := range preview.PaymentOptions {
+			require.Contains(t, []billing.Rail{billing.RailNMI, billing.RailStripe}, opt.Rail)
+			require.NotContains(t, opt.Accepts, "redirect")
+		}
+
+		// Create checkout session: must stay OPEN for card capture (not complete inline).
+		status, raw = nmiWorld.request(t, http.MethodPost, "/v1/me/checkout-sessions", nmiWorld.aliceToken, billing.CreateMyCheckoutSessionParams{
+			Lines: []billing.LineParams{{PriceID: nmiPrice.ID}},
+		})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		nmiSess := readCheckout(t, raw)
+		require.Equal(t, billing.CheckoutSessionOpen, nmiSess.Status)
+		require.Equal(t, billing.PaymentIntentRequiresPaymentMethod, nmiSess.Payment.Status)
+		require.Equal(t, decUSD(0), nmiSess.Total)
+		require.NotEmpty(t, nmiSess.PaymentOptions)
+
+		// Declined new NMI card on $0 verify leaves checkout open, creates no subscription, keeps discount active.
+		declinedCard := nmimock.Card{Brand: "visa", Last4: "2222", CVV: "M", AVS: "Y", Decline: "200"}
+		status, raw = nmiWorld.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+nmiSess.ID.String()+"/pay", nmiWorld.aliceToken, billing.PayParams{
+			ExpectedTotal: decUSD(0),
+			Payment:       billing.PaymentParams{Token: journal.core.Tokenize(declinedCard), BillingDetails: billedTo("US", "10001")},
+		}, map[string]string{"Idempotency-Key": "nmi-zero-decline"})
+		require.Equal(t, http.StatusPaymentRequired, status, string(raw))
+		declinedSess, err := nmiWorld.alpha.Checkouts().Get(t.Context(), nmiSess.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.CheckoutSessionOpen, declinedSess.Status)
+		require.NotNil(t, declinedSess.Payment.LastPaymentError)
+		subsBefore, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), nmiWorld.alpha, "ListSubscriptions", billing.SubscriptionListParams{CustomerID: aliceID})
+		require.NoError(t, err)
+		require.Empty(t, subsBefore.Items)
+
+		// Valid new NMI card on $0 verify vaults card, validates ($0, no sale), activates subscription & mandate, grants access.
+		goodCard := nmimock.Card{Brand: "visa", Last4: "4242", CVV: "M", AVS: "Y"}
+		status, raw = nmiWorld.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+nmiSess.ID.String()+"/pay", nmiWorld.aliceToken, billing.PayParams{
+			ExpectedTotal: decUSD(0),
+			Payment:       billing.PaymentParams{Token: journal.core.Tokenize(goodCard), BillingDetails: billedTo("US", "10001")},
+		}, map[string]string{"Idempotency-Key": "nmi-zero-approve"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		paidNMI := readCheckout(t, raw)
+		require.Equal(t, billing.CheckoutSessionComplete, paidNMI.Status)
+		require.NotNil(t, paidNMI.InvoiceID)
+		require.Empty(t, journal.core.Sales(), "$0 recurring checkout must not submit a positive NMI sale")
+		validations := journal.core.Validations("")
+		require.NotEmpty(t, validations, "$0 recurring checkout must submit an NMI validate verification")
+		lastVal := validations[len(validations)-1]
+		require.Equal(t, "recurring", lastVal.Form.Get("billing_method"))
+		require.Equal(t, "customer", lastVal.Form.Get("initiated_by"))
+
+		nmiInv, err := nmiWorld.alphaRemote.Invoices().Get(t.Context(), *paidNMI.InvoiceID)
+		require.NoError(t, err)
+		require.Equal(t, billing.InvoicePaid, nmiInv.Status)
+		require.Equal(t, decUSD(0), nmiInv.Total)
+		require.NotNil(t, nmiInv.Lines[0].SubscriptionID)
+		nmiSubID := *nmiInv.Lines[0].SubscriptionID
+		nmiSub, err := nmiWorld.alpha.Subscriptions().Get(t.Context(), nmiSubID)
+		require.NoError(t, err)
+		require.Equal(t, billing.SubscriptionActive, nmiSub.Status)
+		require.NotNil(t, nmiSub.CurrentPeriodEndsAt)
+
+		// CustomerDiscount is marked redeemed and active recurring mandate cites the validate txn ID.
+		attList, err := invoke[*billing.ListPage[billing.CustomerDiscount]](t.Context(), nmiWorld.alpha, "ListCustomerDiscounts", aliceID, billing.CustomerDiscountListParams{})
+		require.NoError(t, err)
+		require.Len(t, attList.Items, 1)
+		require.Equal(t, att.ID, attList.Items[0].ID)
+		require.Equal(t, billing.CustomerDiscountStatusRedeemed, attList.Items[0].Status)
+
+		var mandateInitialTxn string
+		require.NoError(t, nmiWorld.pool.QueryRow(t.Context(),
+			"SELECT initial_transaction_id FROM "+pgx.Identifier{nmiWorld.schema, "mandates"}.Sanitize()+
+				" WHERE merchant_id = $1 AND subscription_id = $2 AND status = 'active' AND kind = 'recurring'",
+			nmiWorld.alpha.MerchantID().UUID(), nmiSubID.UUID()).Scan(&mandateInitialTxn))
+		require.Equal(t, lastVal.TransactionID, mandateInitialTxn)
+
+		// Advance clock to cycle 2: engine renewal charges full $23.00 citing the $0 validate mandate!
+		nmiFleet := startFleet(t, nmiWorld.world)
+		due2 := *nmiSub.CurrentPeriodEndsAt
+		renewedAt(t, nmiWorld, nmiFleet, nmiSubID, due2, due2)
+		runRegistered(t, nmiFleet, "openrails.billing_pass", 1)
+		sales := journal.core.Sales()
+		require.Len(t, sales, 1, "cycle 2 renewal must bill full price on the vaulted card")
+		require.Equal(t, "23.00", sales[0].Amount)
+		require.Equal(t, lastVal.TransactionID, sales[0].Initial)
+		require.Equal(t, "merchant", sales[0].InitiatedBy)
+		require.Equal(t, "used", sales[0].Indicator)
+
+		// Part B: Stripe $0 first-cycle recurring checkout (decline + 3DS requires_action + confirm + cycle-2 renewal)
+		// and repeating 2-cycle 100%-off (cycle 1 $0 verify -> cycle 2 $0 renewal -> cycle 3 full price).
+		stripeWorld, provider := newPaymentWorld(t)
+		stProd, err := invoke[*billing.Product](t.Context(), stripeWorld.alpha, "CreateProduct", billing.CreateProductParams{
+			Key: "zero-rec-stripe", DisplayName: "Pro Stripe", Entitlements: []string{"pro:stripe"},
+		})
+		require.NoError(t, err)
+		stPrice, err := invoke[*billing.Price](t.Context(), stripeWorld.alpha, "CreatePrice", billing.CreatePriceParams{
+			ProductID: stProd.ID, Key: "daily-15", Currency: "USD", Kind: "fixed",
+			FixedPriceTerms: &billing.FixedPriceTerms{
+				UnitAmount: decUSD(15_000_000), BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24),
+			},
+		})
+		require.NoError(t, err)
+
+		stOnce100, err := stripeWorld.alphaRemote.Discounts().Create(t.Context(), billing.CreateDiscountParams{
+			Name: "Stripe First Free", Kind: billing.DiscountKindPercent, PercentBps: ptr(10000), Duration: billing.DiscountDurationOnce,
+		})
+		require.NoError(t, err)
+		_, err = stripeWorld.alphaRemote.Discounts().CreateCode(t.Context(), billing.CreateDiscountCodeParams{DiscountID: stOnce100.ID, Code: "STFREE1"})
+		require.NoError(t, err)
+
+		// Open $0 Stripe recurring session.
+		status, raw = stripeWorld.request(t, http.MethodPost, "/v1/me/checkout-sessions", stripeWorld.aliceToken, billing.CreateMyCheckoutSessionParams{
+			Lines: []billing.LineParams{{PriceID: stPrice.ID}}, DiscountCode: "STFREE1",
+		})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		stSess := readCheckout(t, raw)
+		require.Equal(t, billing.CheckoutSessionOpen, stSess.Status)
+		require.Equal(t, decUSD(0), stSess.Total)
+		for _, opt := range stSess.PaymentOptions {
+			require.Equal(t, billing.RailStripe, opt.Rail)
+			require.NotContains(t, opt.Accepts, "redirect")
+		}
+
+		// Declined card on $0 Stripe setup.
+		declinedPM := provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "0002", Decline: "insufficient_funds"})
+		status, raw = stripeWorld.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+stSess.ID.String()+"/pay", stripeWorld.aliceToken, billing.PayParams{
+			ExpectedTotal: decUSD(0),
+			Payment:       billing.PaymentParams{Token: declinedPM},
+		}, map[string]string{"Idempotency-Key": "stripe-zero-decline"})
+		require.Equal(t, http.StatusPaymentRequired, status, string(raw))
+		stDeclined, err := stripeWorld.alpha.Checkouts().Get(t.Context(), stSess.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.CheckoutSessionOpen, stDeclined.Status)
+		require.NotNil(t, stDeclined.Payment.LastPaymentError)
+
+		// 3DS card on $0 Stripe setup -> requires_action with setup_intent_id + client_secret -> confirm completes!
+		authPM := provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "3155", Decline: "auth"})
+		status, raw = stripeWorld.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+stSess.ID.String()+"/pay", stripeWorld.aliceToken, billing.PayParams{
+			ExpectedTotal: decUSD(0),
+			Payment:       billing.PaymentParams{Token: authPM},
+		}, map[string]string{"Idempotency-Key": "stripe-zero-3ds"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		st3DS := readCheckout(t, raw)
+		require.Equal(t, billing.CheckoutSessionOpen, st3DS.Status)
+		require.Equal(t, billing.PaymentIntentRequiresAction, st3DS.Payment.Status)
+		require.NotNil(t, st3DS.Payment.NextAction)
+		require.Equal(t, "authenticate", st3DS.Payment.NextAction.Type)
+		setupID := st3DS.Payment.NextAction.Payload["setup_intent_id"]
+		require.Contains(t, setupID, "seti_")
+		require.Contains(t, st3DS.Payment.NextAction.Payload["client_secret"], setupID+"_secret_")
+
+		require.True(t, provider.core.AuthenticateSetup(setupID))
+		status, raw = stripeWorld.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+stSess.ID.String()+"/confirm", stripeWorld.aliceToken, billing.ConfirmParams{})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		stDone := readCheckout(t, raw)
+		require.Equal(t, billing.CheckoutSessionComplete, stDone.Status)
+		require.NotNil(t, stDone.InvoiceID)
+		require.Empty(t, provider.core.Ledger(""), "$0 Stripe setup must not create any positive charge")
+
+		stInv, err := stripeWorld.alphaRemote.Invoices().Get(t.Context(), *stDone.InvoiceID)
+		require.NoError(t, err)
+		require.Equal(t, billing.InvoicePaid, stInv.Status)
+		require.Equal(t, decUSD(0), stInv.Total)
+		require.NotNil(t, stInv.Lines[0].SubscriptionID)
+		stSubID := *stInv.Lines[0].SubscriptionID
+		stSub, err := stripeWorld.alpha.Subscriptions().Get(t.Context(), stSubID)
+		require.NoError(t, err)
+		require.Equal(t, billing.SubscriptionActive, stSub.Status)
+
+		var stripeMandateTxn string
+		require.NoError(t, stripeWorld.pool.QueryRow(t.Context(),
+			"SELECT initial_transaction_id FROM "+pgx.Identifier{stripeWorld.schema, "mandates"}.Sanitize()+
+				" WHERE merchant_id = $1 AND subscription_id = $2 AND status = 'active' AND kind = 'recurring'",
+			stripeWorld.alpha.MerchantID().UUID(), stSubID.UUID()).Scan(&stripeMandateTxn))
+		require.Equal(t, setupID, stripeMandateTxn)
+
+		// Repeating 100%-off for 2 cycles on Bob: cycle 1 $0 verify -> cycle 2 $0 renewal (exhausts) -> cycle 3 full $15 charge.
+		stRep100, err := stripeWorld.alphaRemote.Discounts().Create(t.Context(), billing.CreateDiscountParams{
+			Name: "2 Cycles Free", Kind: billing.DiscountKindPercent, PercentBps: ptr(10000),
+			Duration: billing.DiscountDurationRepeating, DurationCycles: ptr(2),
+		})
+		require.NoError(t, err)
+		_, err = stripeWorld.alphaRemote.Discounts().CreateCode(t.Context(), billing.CreateDiscountCodeParams{DiscountID: stRep100.ID, Code: "FREE2CYC"})
+		require.NoError(t, err)
+		bobPM := provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
+		status, raw = stripeWorld.request(t, http.MethodPost, "/v1/me/checkout-sessions", stripeWorld.bobToken, billing.CreateMyCheckoutSessionParams{
+			Lines:         []billing.LineParams{{PriceID: stPrice.ID}},
+			DiscountCode:  "FREE2CYC",
+			ExpectedTotal: ptr(decUSD(0)),
+			Payment:       &billing.PaymentParams{Token: bobPM},
+		}, map[string]string{"Idempotency-Key": "stripe-rep2-cycle1"})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		bobSess := readCheckout(t, raw)
+		require.Equal(t, billing.CheckoutSessionComplete, bobSess.Status)
+		bobInv, err := stripeWorld.alphaRemote.Invoices().Get(t.Context(), *bobSess.InvoiceID)
+		require.NoError(t, err)
+		bobSubID := *bobInv.Lines[0].SubscriptionID
+		bobSub, err := stripeWorld.alpha.Subscriptions().Get(t.Context(), bobSubID)
+		require.NoError(t, err)
+
+		stripeFleet := startFleet(t, stripeWorld.world)
+		bobDue2 := *bobSub.CurrentPeriodEndsAt
+		renewedAt(t, stripeWorld, stripeFleet, bobSubID, bobDue2, bobDue2)
+		runRegistered(t, stripeFleet, "openrails.billing_pass", 1)
+		require.Empty(t, provider.core.Ledger(""), "cycle 2 under repeating 2-cycle 100%-off must settle at $0 without charging Stripe")
+
+		bobSub, err = stripeWorld.alpha.Subscriptions().Get(t.Context(), bobSubID)
+		require.NoError(t, err)
+		bobDue3 := *bobSub.CurrentPeriodEndsAt
+		require.True(t, bobDue3.After(bobDue2.Add(23*time.Hour)))
+		renewedAt(t, stripeWorld, stripeFleet, bobSubID, bobDue3, bobDue3)
+		runRegistered(t, stripeFleet, "openrails.billing_pass", 1)
+		require.EqualValues(t, 1500, lastCharge(t, provider, 1), "cycle 3 after repeating 100%-off exhausts must bill full $15.00")
 	})
 }

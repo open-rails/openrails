@@ -168,12 +168,13 @@ func (s *Service) draftView(ctx context.Context, draft *checkout.Session, actor 
 		return nil, err
 	}
 	var options []billing.PaymentOption
-	if actor != nil && (quote.AmountDue() > 0 || quote.HasRecurring()) && quote.Total > 0 && !invoices.InMerchantUnit(quote.Currency) {
+	if actor != nil && (quote.AmountDue() > 0 || quote.HasRecurring()) && !invoices.InMerchantUnit(quote.Currency) {
 		if options, err = s.invoiceOptions(ctx, custUUID, actor, quote.Prices(), quote.Products(), nil, checkout.OptionFilter{
-			Discounted: quote.DiscountAmount > 0,
-			Shipping:   quote.ShippingAmount > 0,
-			Taxed:      quote.TaxAmount > 0,
-			Credited:   quote.CreditedAmount > 0,
+			Discounted:    quote.DiscountAmount > 0,
+			Shipping:      quote.ShippingAmount > 0,
+			Taxed:         quote.TaxAmount > 0,
+			Credited:      quote.CreditedAmount > 0,
+			ZeroRecurring: quote.AmountDue() == 0 && quote.HasRecurring(),
 		}); err != nil {
 			return nil, err
 		}

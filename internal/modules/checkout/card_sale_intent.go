@@ -211,6 +211,9 @@ func (h *CardSaleIntentHandler) Execute(ctx context.Context, in gen.BillingActio
 	if outcome, fenced := h.fenceSale(ctx, in, p); !fenced {
 		return outcome
 	}
+	if p.ZeroVerify() {
+		return h.executeNMIZeroVerify(ctx, in, p, checkoutRail, target, sessionProxy, tokenProxy, directCard)
+	}
 	minor, err := moneyutil.NativeToRailMinorExact(p.Currency, p.Amount)
 	if err != nil {
 		return intents.Ambiguous(err.Error())
@@ -495,6 +498,9 @@ func (h *CardSaleIntentHandler) executeStripeSale(ctx context.Context, in gen.Bi
 	if outcome, fenced := h.fenceSale(ctx, in, p); !fenced {
 		return outcome
 	}
+	if p.ZeroVerify() {
+		return h.submitStripeZeroVerify(ctx, in, p)
+	}
 	return h.submitStripeSale(ctx, in)
 }
 
@@ -542,11 +548,17 @@ func (h *CardSaleIntentHandler) Verify(ctx context.Context, in gen.BillingAction
 	if _, _, err := h.cardCheckout(current); err != nil {
 		return intents.Ambiguous("accepted NMI account cannot be read")
 	}
+	if p.ZeroVerify() {
+		return h.collectNMIZeroVerify(ctx, current, p)
+	}
 	return h.collect(ctx, current, intents.EvidenceString(current, "transaction_id"))
 }
 
 // verifySaleAnswer checks a retained approval without replacing its receipt.
 func (h *CardSaleIntentHandler) verifySaleAnswer(ctx context.Context, in gen.BillingAction, receipt intents.CollectedReceipt) intents.Outcome {
+	if p, err := payments.DecodeNMISalePayload(in); err == nil && p.ZeroVerify() {
+		return h.verifyNMIZeroAnswer(ctx, in, p, receipt)
+	}
 	read, found, err := intents.ReadNMICollectionReceipt(ctx, in, h.Collector.deps.railsRegistry, receipt.TransactionID())
 	outcome := intents.Succeeded(nil)
 	switch {
@@ -792,6 +804,9 @@ func (h *CardSaleIntentHandler) complete(ctx context.Context, in gen.BillingActi
 		if saved, err = h.newCardMethod(ctx, in, p, receipt); err != nil {
 			storageErr = err
 		}
+		if p.ZeroVerify() && p.NewCard && storageErr != nil {
+			return intents.Ambiguous("zero-amount verification card storage pending: " + storageErr.Error())
+		}
 	}
 	answerPending := false
 	err = h.database().MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -1026,6 +1041,9 @@ func saleResultEvidence(evidence map[string]any) map[string]any {
 func recordSaleAttempt(ctx context.Context, d *db.DB, in gen.BillingAction, p payments.NMISalePayload, customer uuid.UUID, method *uuid.UUID, a payments.Attempt, at time.Time) error {
 	a.MerchantID, a.CustomerID, a.PSPID, a.Rail = in.MerchantID, customer, *in.PspID, in.Rail
 	a.Kind, a.At, a.Target, a.Step = payments.AttemptKindInitial, at, p.InvoiceID.String(), "charge"
+	if p.ZeroVerify() {
+		a.Kind, a.Step = payments.AttemptKindVerify, "verify"
+	}
 	if p.CheckoutSessionID != uuid.Nil {
 		a.Target, a.CheckoutSessionID = p.CheckoutSessionID.String(), &p.CheckoutSessionID
 	} else {
