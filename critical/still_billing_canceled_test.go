@@ -1116,7 +1116,7 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 			mid.UUID(), p23Obj.Key).Scan(&priceID))
 		chargeAt := c.now.Add(-5 * claimDay)
 		newSubUUID := newSub.UUID()
-		recordBill(t, c.a.world, observed.Bill{
+		flipBill := recordBill(t, c.a.world, observed.Bill{
 			PSPID: psp.UUID(), CustomerID: cust.UUID(), SubscriptionID: &newSubUUID, Owner: observed.OwnerNMISchedule, Kind: "renewal",
 			SourceKind: observed.SourceHistory, SourceKey: "txn-flip-new-5d", ProviderReference: newSched, Currency: "USD", Total: 23_000_000,
 			PeriodStart: chargeAt, PeriodEnd: chargeAt.Add(30 * claimDay), DueAt: chargeAt,
@@ -1125,6 +1125,18 @@ func TestStillBillingCanceledSchedules(t *testing.T) {
 				Amount: 23_000_000, Currency: "USD", OccurredAt: chargeAt},
 			Settled: true, SettlementSource: "cash",
 		}, c.now)
+		rt := internalengine.Graph(c.a.engine).Runtime
+		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), mid), func(ctx context.Context) error {
+			txID := "txn-flip-new-5d"
+			_, err := rt.DB.Gen(ctx).InsertPaymentAttempt(ctx, gen.InsertPaymentAttemptParams{
+				ID: uuid.New(), MerchantID: mid.UUID(), CustomerID: cust.UUID(), PspID: psp.UUID(),
+				Rail: string(models.RailNMI), Kind: "rebill", Owner: "nmi_schedule", CardEntry: "saved",
+				Source: "provider_schedule", ObservedVia: "pull", Outcome: "approved",
+				TransactionID: &txID, Amount: 23_000_000, Currency: ptr("USD"), AttemptedAt: chargeAt,
+				SubscriptionID: &newSubUUID, PaymentID: &flipBill.Payment.ID, RenewalDueAt: &chargeAt, InvoiceID: &flipBill.Invoice.ID,
+			})
+			return err
+		}))
 		_, err = fleet.Insert(t.Context(), jobargs.CustomerConvergeArgs{MerchantID: mid.UUID(), CustomerID: cust.UUID()}, nil)
 		require.NoError(t, err)
 		settle(t, fleet, "openrails.customer_converge")

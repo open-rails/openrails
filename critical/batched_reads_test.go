@@ -976,6 +976,7 @@ func TestDailyTransactionsRead(t *testing.T) {
 		require.NoError(t, c.p.persist(t.Context()))
 		searches := len(c.p.core.Searches())
 		runRegistered(t, fleet, "openrails.psp_transactions", 1)
+		settle(t, fleet, "openrails.psp_transactions")
 		eventually(t, func() bool {
 			return c.count(t, "payments", "transaction_id = $2 AND subscription_id = $3 AND amount = 10000000 AND reversal_kind IS NULL", renewal.TransactionID, id) == 1
 		}, time.Minute, 100*time.Millisecond, "the renewal is the member's payment, $10.00 exactly")

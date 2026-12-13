@@ -47,51 +47,6 @@ func TestHostEventIDUsesEvtPrefix(t *testing.T) {
 	require.Equal(t, id, parsed.String())
 }
 
-type countingDBTX struct {
-	fakeDBTX
-	calls int
-}
-
-func (c *countingDBTX) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	c.calls++
-	return c.fakeDBTX.Exec(ctx, sql, args...)
-}
-
-func (c *countingDBTX) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	c.calls++
-	return c.fakeDBTX.Query(ctx, sql, args...)
-}
-
-func (c *countingDBTX) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	c.calls++
-	return c.fakeDBTX.QueryRow(ctx, sql, args...)
-}
-
-func TestWithSuppressedSkipsRecord(t *testing.T) {
-	require.False(t, IsSuppressed(context.Background()))
-
-	ctx := WithSuppressed(context.Background())
-	require.True(t, IsSuppressed(ctx))
-
-	// Early return happens before validation or DB access.
-	require.NoError(t, Record(ctx, nil, Fact{}))
-
-	dbtx := &countingDBTX{fakeDBTX: fakeDBTX{issuer: "https://accounts.example"}}
-	q := gen.New(dbtx)
-	mid := uuid.New()
-	cid := uuid.New()
-	require.NoError(t, Record(ctx, q, Fact{
-		MerchantID:  mid,
-		EventType:   string(billing.HostEventCustomerCreated),
-		SubjectType: "customer",
-		SubjectID:   cid,
-		OccurredAt:  time.Now().UTC(),
-		Data:        []byte(`{}`),
-		DedupeKey:   "customer.created:" + cid.String(),
-	}))
-	require.Zero(t, dbtx.calls)
-}
-
 func TestCheckAllStandardHostEventShapes(t *testing.T) {
 	mid := uuid.New()
 	sub := uuid.New()

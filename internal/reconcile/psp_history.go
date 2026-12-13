@@ -14,7 +14,6 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/logx"
@@ -70,7 +69,7 @@ func (v *Verifier) ReadHistory(ctx context.Context, mid billing.MerchantID, psp 
 		beforeRoster, rosterErr := v.DB.Gen(ctx).GetPSPRosterMark(ctx, gen.GetPSPRosterMarkParams{MerchantID: mid.UUID(), PspID: psp})
 		hadBeforeRoster := rosterErr == nil
 		var err error
-		wait, err = hp.StepHistory(hostevents.WithSuppressed(ctx), HistoryStepRequest{
+		wait, err = hp.StepHistory(ctx, HistoryStepRequest{
 			Armed:      armed,
 			DB:         v.DB,
 			Lifecycle:  v.lifecycle(),

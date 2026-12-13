@@ -13,7 +13,6 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -55,7 +54,7 @@ func (w *CCBillHistoryWorker) Work(ctx context.Context, job *river.Job[reconcile
 			return nil
 		}
 		var err error
-		wait, err = hp.StepHistory(hostevents.WithSuppressed(ctx), reconcile.HistoryStepRequest{
+		wait, err = hp.StepHistory(ctx, reconcile.HistoryStepRequest{
 			Armed:      armed,
 			DB:         w.DB,
 			MerchantID: mid,
