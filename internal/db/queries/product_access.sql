@@ -366,7 +366,7 @@ SELECT (
         JOIN billing.subscriptions s
           ON s.merchant_id = si.merchant_id AND s.id = si.subscription_id
          AND s.deleted_at IS NULL
-         AND (s.status IN ('active', 'past_due') OR (s.status = 'ended' AND s.provider_read_at IS NULL AND s.ended_at > sqlc.arg(at_time)::timestamptz))
+         AND (s.status IN ('active', 'past_due') OR (s.status = 'ended' AND s.ended_at > sqlc.arg(at_time)::timestamptz))
         LEFT JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
         LEFT JOIN LATERAL (
             SELECT COALESCE(min(ir.first_active_as_of), max(ir.applied_as_of))::timestamptz AS as_of
@@ -605,7 +605,7 @@ WHERE si.merchant_id = sqlc.arg(merchant_id)::uuid
   AND (sqlc.narg(customer_ids)::uuid[] IS NULL OR si.customer_id = ANY (sqlc.narg(customer_ids)::uuid[]))
   AND (sqlc.narg(product_ids)::uuid[] IS NULL OR si.product_id = ANY (sqlc.narg(product_ids)::uuid[]))
   AND (sqlc.narg(subscription_ids)::uuid[] IS NULL OR si.subscription_id = ANY (sqlc.narg(subscription_ids)::uuid[]))
-  AND (s.status IN ('active', 'past_due') OR (s.status = 'ended' AND s.provider_read_at IS NULL AND book.as_of IS NOT NULL))
+  AND (s.status IN ('active', 'past_due') OR (s.status = 'ended' AND book.as_of IS NOT NULL AND (s.ended_at > sqlc.arg(at_time)::timestamptz OR s.provider_read_at IS NULL)))
 ORDER BY s.id, si."position", si.id;
 
 -- name: ListDerivedSubscriptionPaidWindows :many
@@ -703,7 +703,7 @@ SELECT candidate.product_id::uuid AS product_id, (
         JOIN billing.subscriptions s
           ON s.merchant_id = si.merchant_id AND s.id = si.subscription_id
          AND s.deleted_at IS NULL
-         AND (s.status IN ('active', 'past_due') OR (s.status = 'ended' AND s.provider_read_at IS NULL AND s.ended_at > sqlc.arg(at)::timestamptz))
+         AND (s.status IN ('active', 'past_due') OR (s.status = 'ended' AND s.ended_at > sqlc.arg(at)::timestamptz))
         LEFT JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
         LEFT JOIN LATERAL (
             SELECT COALESCE(min(ir.first_active_as_of), max(ir.applied_as_of))::timestamptz AS as_of

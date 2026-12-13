@@ -31,7 +31,7 @@ CROSS JOIN LATERAL (
             JOIN billing.subscriptions s
               ON s.merchant_id = si.merchant_id AND s.id = si.subscription_id
              AND s.deleted_at IS NULL
-             AND (s.status IN ('active', 'past_due') OR (s.status = 'ended' AND s.provider_read_at IS NULL AND s.ended_at > sqlc.arg(at_time)::timestamptz))
+             AND (s.status IN ('active', 'past_due') OR (s.status = 'ended' AND s.ended_at > sqlc.arg(at_time)::timestamptz))
             LEFT JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
             LEFT JOIN LATERAL (
                 SELECT COALESCE(min(ir.first_active_as_of), max(ir.applied_as_of))::timestamptz AS as_of
@@ -209,7 +209,7 @@ CROSS JOIN LATERAL (
             JOIN billing.subscriptions s
               ON s.merchant_id = si.merchant_id AND s.id = si.subscription_id
              AND s.deleted_at IS NULL
-             AND (s.status IN ('active', 'past_due') OR (s.status = 'ended' AND s.provider_read_at IS NULL AND s.ended_at > sqlc.arg(at_time)::timestamptz))
+             AND (s.status IN ('active', 'past_due') OR (s.status = 'ended' AND s.ended_at > sqlc.arg(at_time)::timestamptz))
             LEFT JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
             LEFT JOIN LATERAL (
                 SELECT COALESCE(min(ir.first_active_as_of), max(ir.applied_as_of))::timestamptz AS as_of
@@ -376,7 +376,7 @@ WITH owned AS MATERIALIZED (
         JOIN billing.subscriptions s
           ON s.merchant_id = si.merchant_id AND s.id = si.subscription_id
          AND s.deleted_at IS NULL
-         AND (s.status IN ('active', 'past_due') OR (s.status = 'ended' AND s.provider_read_at IS NULL AND s.ended_at > sqlc.arg(at_time)::timestamptz))
+         AND (s.status IN ('active', 'past_due') OR (s.status = 'ended' AND s.ended_at > sqlc.arg(at_time)::timestamptz))
         LEFT JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
         LEFT JOIN LATERAL (
             SELECT COALESCE(min(ir.first_active_as_of), max(ir.applied_as_of))::timestamptz AS as_of
@@ -561,7 +561,7 @@ CROSS JOIN LATERAL (
          JOIN billing.subscriptions s
            ON s.merchant_id = si.merchant_id AND s.id = si.subscription_id
           AND s.deleted_at IS NULL
-          AND (s.status IN ('active', 'past_due') OR (s.status = 'ended' AND s.provider_read_at IS NULL AND s.ended_at > sqlc.arg(at_time)::timestamptz))
+          AND (s.status IN ('active', 'past_due') OR (s.status = 'ended' AND s.ended_at > sqlc.arg(at_time)::timestamptz))
          LEFT JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
          LEFT JOIN LATERAL (
              SELECT COALESCE(min(ir.first_active_as_of), max(ir.applied_as_of))::timestamptz AS as_of

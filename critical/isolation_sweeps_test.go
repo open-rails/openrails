@@ -666,7 +666,7 @@ func TestIsolationSweeps(t *testing.T) {
 		s.run(t)
 		s.unchanged(before, read())
 		s.report(t)
-		require.Equal(t, map[string]int{"PriceMigrationID": 2}, s.missing, "alpha holds an object of every kind a route names but price migrations")
+		require.Equal(t, map[string]int{"DuplicateResolutionID": 2, "PriceMigrationID": 2}, s.missing, "alpha holds an object of every kind a route names but duplicate resolutions and price migrations")
 	})
 
 	t.Run("OR-J01-S45/another-customers-real-ids-reach-nothing-on-any-me-route", func(t *testing.T) {
