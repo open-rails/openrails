@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/invariants"
 	"github.com/open-rails/openrails/internal/modules/collection"
+	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -62,13 +63,6 @@ func TestSettleHotWindowDeclinedActiveNMISubscriptions(t *testing.T) {
 				 SET current_period_starts_at = NULL, provider_read_at = $3
 				 WHERE merchant_id = $1 AND id = $2`,
 				env.mid.UUID(), subID, now.Add(-time.Hour)); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(ctx,
-				`INSERT INTO `+env.schema+`.product_access
-				 (merchant_id, customer_id, product_id, source_type, source_id, starts_at, ends_at, created_at, updated_at)
-				 VALUES ($1, $2, $3, 'subscription', $4, $5, $6, $7, $7)`,
-				env.mid.UUID(), custID, env.prodID, subID.String(), dueAt, rolledEnd, now); err != nil {
 				return err
 			}
 			if err := observed.AcceptTerms(ctx, txdb, "nmi_subscription:"+railSubID, observed.Terms{
@@ -139,6 +133,23 @@ func TestSettleHotWindowDeclinedActiveNMISubscriptions(t *testing.T) {
 		return custID, subID, invID
 	}
 
+	countSubAccessAfter := func(t *testing.T, env *orderTestEnv, custID, subID uuid.UUID, after time.Time) int {
+		t.Helper()
+		entSvc := entitlements.NewEntitlementService(env.database, clockwork.NewFakeClockAt(now))
+		rows, _, err := entSvc.ListProductAccessPage(env.mctx, entitlements.ProductAccessFilter{
+			Customers: []uuid.UUID{custID},
+		}, nil, 50)
+		require.NoError(t, err)
+		n := 0
+		for _, r := range rows {
+			if r.SourceType == "subscription" && r.SourceID == subID.String() &&
+				r.RevokedAt == nil && (r.EndsAt == nil || r.EndsAt.After(after)) {
+				n++
+			}
+		}
+		return n
+	}
+
 	auditViolations := func(t *testing.T, env *orderTestEnv) map[string]invariants.Result {
 		t.Helper()
 		res, err := invariants.NewAuditor(env.database).AuditMerchant(t.Context(), env.mid.UUID(), now)
@@ -155,20 +166,20 @@ func TestSettleHotWindowDeclinedActiveNMISubscriptions(t *testing.T) {
 		// Recent decline (2d ago, within 12d window) and backlogged hot-window decline (20d ago, past 12d window).
 		dueRecent := now.Add(-2 * 24 * time.Hour).Truncate(24 * time.Hour)
 		rolledRecent := dueRecent.Add(30 * 24 * time.Hour)
-		_, subRecent, invRecent := seedImportedStuckActive(t, env, "nmi_soft_recent",
+		custRecent, subRecent, invRecent := seedImportedStuckActive(t, env, "nmi_soft_recent",
 			now.AddDate(0, -3, 0), dueRecent, rolledRecent, dueRecent.Add(9*time.Hour),
 			"200", "Insufficient funds", true)
 
 		dueBacklog := now.Add(-20 * 24 * time.Hour).Truncate(24 * time.Hour)
 		rolledBacklog := dueBacklog.Add(30 * 24 * time.Hour)
-		_, subBacklog, invBacklog := seedImportedStuckActive(t, env, "nmi_soft_backlog",
+		custBacklog, subBacklog, invBacklog := seedImportedStuckActive(t, env, "nmi_soft_backlog",
 			now.AddDate(0, -3, 0), dueBacklog, rolledBacklog, dueBacklog.Add(9*time.Hour),
 			"200", "Insufficient funds", true)
 
 		// Delayed-start subscription: declined on started_at with NO open invoice yet.
 		dueDelayed := now.Add(-1 * 24 * time.Hour).Truncate(24 * time.Hour)
 		rolledDelayed := dueDelayed.Add(30 * 24 * time.Hour)
-		_, subDelayed, _ := seedImportedStuckActive(t, env, "nmi_soft_delayed",
+		custDelayed, subDelayed, _ := seedImportedStuckActive(t, env, "nmi_soft_delayed",
 			dueDelayed, dueDelayed, rolledDelayed, dueDelayed.Add(9*time.Hour),
 			"200", "Insufficient funds", false)
 
@@ -190,14 +201,15 @@ func TestSettleHotWindowDeclinedActiveNMISubscriptions(t *testing.T) {
 
 		for _, tc := range []struct {
 			name        string
+			custID      uuid.UUID
 			subID       uuid.UUID
 			invID       uuid.UUID
 			wantDue     time.Time
 			wantResumed bool
 		}{
-			{"recent", subRecent, invRecent, dueRecent, false},
-			{"backlog_20d", subBacklog, invBacklog, dueBacklog, true},
-			{"delayed_no_open_inv", subDelayed, uuid.Nil, dueDelayed, false},
+			{"recent", custRecent, subRecent, invRecent, dueRecent, false},
+			{"backlog_20d", custBacklog, subBacklog, invBacklog, dueBacklog, true},
+			{"delayed_no_open_inv", custDelayed, subDelayed, uuid.Nil, dueDelayed, false},
 		} {
 			var status string
 			var dunningState *string
@@ -242,13 +254,7 @@ func TestSettleHotWindowDeclinedActiveNMISubscriptions(t *testing.T) {
 			}
 
 			// Verify unearned access beyond due is revoked.
-			var unearned int
-			require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
-				`SELECT count(*) FROM `+env.schema+`.product_access
-				 WHERE merchant_id = $1 AND source_type = 'subscription' AND source_id = $2
-				   AND revoked_at IS NULL AND deleted_at IS NULL AND ends_at > $3`,
-				env.mid.UUID(), tc.subID.String(), tc.wantDue).Scan(&unearned))
-			require.Zero(t, unearned, "%s: unearned access through rolled future end must be revoked", tc.name)
+			require.Zero(t, countSubAccessAfter(t, env, tc.custID, tc.subID, tc.wantDue), "%s: unearned access through rolled future end must be revoked", tc.name)
 		}
 
 		// All 8 invariants must now be clean.
@@ -268,7 +274,7 @@ func TestSettleHotWindowDeclinedActiveNMISubscriptions(t *testing.T) {
 		env := setupOrderTestEnv(t, "stuck_hard", now)
 		dueAt := now.Add(-18 * 24 * time.Hour).Truncate(24 * time.Hour)
 		rolledEnd := dueAt.Add(30 * 24 * time.Hour)
-		_, subID, invID := seedImportedStuckActive(t, env, "nmi_hard_expired",
+		custID, subID, invID := seedImportedStuckActive(t, env, "nmi_hard_expired",
 			now.AddDate(0, -2, 0), dueAt, rolledEnd, dueAt.Add(8*time.Hour),
 			"223", "Expired card", true)
 
@@ -328,13 +334,7 @@ func TestSettleHotWindowDeclinedActiveNMISubscriptions(t *testing.T) {
 		require.Equal(t, 1, pauseActions)
 
 		// Unearned access revoked and all invariants clean.
-		var unearned int
-		require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
-			`SELECT count(*) FROM `+env.schema+`.product_access
-			 WHERE merchant_id = $1 AND source_type = 'subscription' AND source_id = $2
-			   AND revoked_at IS NULL AND deleted_at IS NULL AND ends_at > $3`,
-			env.mid.UUID(), subID.String(), dueAt).Scan(&unearned))
-		require.Zero(t, unearned)
+		require.Zero(t, countSubAccessAfter(t, env, custID, subID, dueAt))
 		for name, r := range auditViolations(t, env) {
 			require.Zero(t, r.ViolationCount, "invariant %s should have 0 violations", name)
 		}
@@ -345,7 +345,7 @@ func TestSettleHotWindowDeclinedActiveNMISubscriptions(t *testing.T) {
 		dueAt := now.Add(-15 * 24 * time.Hour).Truncate(24 * time.Hour)
 		rolledEnd := dueAt.Add(30 * 24 * time.Hour)
 		// Started 12 months ago, zero approved payments.
-		_, subID, _ := seedImportedStuckActive(t, env, "nmi_cutoff_12m",
+		custID, subID, _ := seedImportedStuckActive(t, env, "nmi_cutoff_12m",
 			now.AddDate(-1, 0, 0), dueAt, rolledEnd, dueAt.Add(9*time.Hour),
 			"200", "Insufficient funds", true)
 
@@ -389,13 +389,7 @@ func TestSettleHotWindowDeclinedActiveNMISubscriptions(t *testing.T) {
 			env.mid.UUID(), subID).Scan(&cancelActions))
 		require.Equal(t, 1, cancelActions)
 
-		var liveAccess int
-		require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
-			`SELECT count(*) FROM `+env.schema+`.product_access
-			 WHERE merchant_id = $1 AND source_type = 'subscription' AND source_id = $2
-			   AND revoked_at IS NULL AND deleted_at IS NULL AND (ends_at IS NULL OR ends_at > $3)`,
-			env.mid.UUID(), subID.String(), now).Scan(&liveAccess))
-		require.Zero(t, liveAccess)
+		require.Zero(t, countSubAccessAfter(t, env, custID, subID, now))
 
 		for name, r := range auditViolations(t, env) {
 			require.Zero(t, r.ViolationCount, "invariant %s should have 0 violations", name)
@@ -406,13 +400,13 @@ func TestSettleHotWindowDeclinedActiveNMISubscriptions(t *testing.T) {
 		env := setupOrderTestEnv(t, "stuck_nonrec", now)
 		dueFraud := now.Add(-10 * 24 * time.Hour).Truncate(24 * time.Hour)
 		rolledFraud := dueFraud.Add(30 * 24 * time.Hour)
-		_, subFraud, _ := seedImportedStuckActive(t, env, "nmi_nonrec_fraud",
+		custFraud, subFraud, _ := seedImportedStuckActive(t, env, "nmi_nonrec_fraud",
 			now.AddDate(0, -2, 0), dueFraud, rolledFraud, dueFraud.Add(7*time.Hour),
 			"253", "Pick up card - SF", true)
 
 		dueStop := now.Add(-3 * 24 * time.Hour).Truncate(24 * time.Hour)
 		rolledStop := dueStop.Add(30 * 24 * time.Hour)
-		_, subStop, _ := seedImportedStuckActive(t, env, "nmi_nonrec_stop",
+		custStop, subStop, _ := seedImportedStuckActive(t, env, "nmi_nonrec_stop",
 			now.AddDate(0, -2, 0), dueStop, rolledStop, dueStop.Add(7*time.Hour),
 			"200", "Customer requested stop of all recurring payments", true)
 
@@ -435,7 +429,8 @@ func TestSettleHotWindowDeclinedActiveNMISubscriptions(t *testing.T) {
 		require.Equal(t, 2, settled)
 		require.True(t, hadDeferred)
 
-		for _, id := range []uuid.UUID{subFraud, subStop} {
+		for _, pair := range []struct{ custID, subID uuid.UUID }{{custFraud, subFraud}, {custStop, subStop}} {
+			id := pair.subID
 			var status string
 			var endReason *string
 			var endedAt, delAt *time.Time
@@ -456,13 +451,7 @@ func TestSettleHotWindowDeclinedActiveNMISubscriptions(t *testing.T) {
 				env.mid.UUID(), id).Scan(&cancelActions))
 			require.Equal(t, 1, cancelActions)
 
-			var liveAccess int
-			require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
-				`SELECT count(*) FROM `+env.schema+`.product_access
-				 WHERE merchant_id = $1 AND source_type = 'subscription' AND source_id = $2
-				   AND revoked_at IS NULL AND deleted_at IS NULL AND (ends_at IS NULL OR ends_at > $3)`,
-				env.mid.UUID(), id.String(), now).Scan(&liveAccess))
-			require.Zero(t, liveAccess)
+			require.Zero(t, countSubAccessAfter(t, env, pair.custID, id, now))
 		}
 
 		for name, r := range auditViolations(t, env) {

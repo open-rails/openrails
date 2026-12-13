@@ -445,17 +445,6 @@ func (s *AdminSubscriptionService) cancel(ctx context.Context, subscription *mod
 			if err := NewSubscriptionRepo(txdb).UpdateAt(ctx, subscription, now); err != nil {
 				return fmt.Errorf("failed to update subscription: %w", err)
 			}
-			// Immediate cancel: access ends in the same transaction as the cancel;
-			// otherwise standing access is bounded to the paid period.
-			entSvc := entitlements.NewEntitlementService(txdb, s.Clock())
-			if revokeAccess {
-				if err := entSvc.RevokeSourcesForSubscription(ctx, subscription.CustomerID.String(), subscription.ID, models.AccessRevokeAdmin, models.AccessSourceSubscription); err != nil {
-					return fmt.Errorf("revoke access: %w", err)
-				}
-			}
-			if err := entSvc.RecomputeCustomerAccess(ctx, subscription.CustomerID); err != nil {
-				return fmt.Errorf("recompute customer access: %w", err)
-			}
 			noticeType := models.NotificationSubscriptionEnded
 			noticeData := models.NotificationData{Reason: string(endedReason), SubscriptionID: billing.SubscriptionID(subscription.ID), ProductID: billing.ProductID(subscription.ProductID)}
 			if subscription.CancelAtPeriodEnd {

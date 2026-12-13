@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -960,8 +961,36 @@ func (s *Service) revokeAccess(ctx context.Context, _ gen.BillingIncident, item 
 		return nil, factsMovedf("subscription %s has ended", billing.SubscriptionID(subID))
 	}
 	return func(workCtx context.Context) (actionDone, error) {
-		if err := s.rt.EntitlementService.RevokeSourcesForSubscriptionAsOf(workCtx, customer.String(), subID, s.now(), models.AccessRevokeChargeback,
-			models.AccessSourceSubscription, models.AccessSourceGrace); err != nil {
+		now := s.now().UTC()
+		mid, err := merchant.Require(workCtx)
+		if err != nil {
+			return actionDone{}, err
+		}
+		lc := subscriptions.NewSubscriptionLifecycleService(s.rt.DB, nil, nil, nil, nil, s.rt.Clock)
+		if err := s.rt.DB.MerchantTx(workCtx, func(ctx context.Context, tx pgx.Tx) error {
+			txdb := s.rt.DB.NewWithPgxTx(tx)
+			tq := txdb.Gen(ctx)
+			if _, err := tq.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: customer}); err != nil {
+				return err
+			}
+			cur, err := subscriptions.NewSubscriptionRepo(txdb).GetByIDForUpdate(ctx, subID)
+			if err != nil {
+				return err
+			}
+			if err := lc.ApplyLocalCancellation(ctx, txdb, cur, subscriptions.LocalCancellation{
+				EndedAt:      now,
+				EndReason:    models.EndReasonChargeback,
+				RevokeReason: models.AccessRevokeChargeback,
+				RevokeAsOf:   now,
+				Requested:    true,
+			}); err != nil {
+				return err
+			}
+			return incidents.Applied(ctx, tq, mid.UUID())
+		}); err != nil {
+			return actionDone{}, err
+		}
+		if err := failpoint.Hit(workCtx, failpoint.Site{Point: failpoint.Committed, Kind: "revoke_subscription_access", Subscription: subID}); err != nil {
 			return actionDone{}, err
 		}
 		return actionDone{execution: map[string]any{"subscription_id": billing.SubscriptionID(subID).String(), "access": "revoked"}}, nil

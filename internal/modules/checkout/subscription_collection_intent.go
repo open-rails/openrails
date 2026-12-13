@@ -714,7 +714,7 @@ func (h *SubscriptionCollectionHandler) completePaid(ctx context.Context, in gen
 			return err
 		}
 		if retained.ReversalKind() != "refund" {
-			return entitlements.NewEntitlementService(d, h.Clock).RecomputeCustomerAccess(ctx, sub.CustomerID)
+			return nil
 		}
 		return h.refundedRenewalAccess(ctx, d, in, retained, params)
 	})

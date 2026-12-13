@@ -330,22 +330,6 @@ func (s *SubscriptionLifecycleService) ApplyLocalCancellation(ctx context.Contex
 		return fmt.Errorf("apply local cancellation: update subscription %s: %w", sub.ID, err)
 	}
 
-	entSvc := s.newLifecycleEntitlementService(dbb)
-	var nonGrace []models.AccessSourceType
-	for _, src := range c.RevokeSources {
-		if src != models.AccessSourceGrace {
-			nonGrace = append(nonGrace, src)
-		}
-	}
-	if len(nonGrace) > 0 {
-		if err := entSvc.RevokeSourcesForSubscriptionAsOf(ctx, sub.CustomerID.String(), sub.ID, c.RevokeAsOf, c.RevokeReason, nonGrace...); err != nil {
-			return fmt.Errorf("apply local cancellation: revoke subscription %s entitlements: %w", sub.ID, err)
-		}
-	}
-	if err := entSvc.RecomputeCustomerAccess(ctx, sub.CustomerID); err != nil {
-		return fmt.Errorf("apply local cancellation: recompute customer access %s: %w", sub.ID, err)
-	}
-
 	return nil
 }
 
@@ -389,10 +373,6 @@ func (s *SubscriptionLifecycleService) FinalizePeriodEndCancel(ctx context.Conte
 		if err := NewSubscriptionRepo(txdb, s.Clock()).UpdateAt(ctx, sub, now); err != nil {
 			return fmt.Errorf("finalize period-end cancel: update subscription %s: %w", sub.ID, err)
 		}
-		entSvc := s.newLifecycleEntitlementService(txdb)
-		if err := entSvc.RecomputeCustomerAccess(ctx, sub.CustomerID); err != nil {
-			return fmt.Errorf("finalize period-end cancel: recompute access %s: %w", sub.ID, err)
-		}
 		reason := SubscriptionEndReasonUnknown
 		if sub.EndReason != nil {
 			switch *sub.EndReason {
@@ -412,8 +392,17 @@ func (s *SubscriptionLifecycleService) FinalizePeriodEndCancel(ctx context.Conte
 		// retains customer access (otherwise qualifyMembershipAccessNotification
 		// would downgrade it into a duplicate subscription_canceled email), or
 		// if a subscription_ended notice was already emitted at/after ended_at.
+		policy, err := entitlements.LoadDunningAccessPolicy(ctx, txdb)
+		if err != nil {
+			return fmt.Errorf("finalize period-end cancel: load dunning policy %s: %w", sub.ID, err)
+		}
 		access, err := txdb.Gen(ctx).SubscriptionNotificationAccess(ctx, gen.SubscriptionNotificationAccessParams{
-			MerchantID: sub.MerchantID, CustomerID: sub.CustomerID, SubscriptionID: sub.ID.String(), AtTime: now,
+			MerchantID:           sub.MerchantID,
+			CustomerID:           sub.CustomerID,
+			SubscriptionID:       sub.ID,
+			AtTime:               now,
+			SuspendDuringDunning: policy.SuspendDuringDunning,
+			SuspendWhenHeld:      policy.SuspendWhenHeld,
 		})
 		if err != nil {
 			return fmt.Errorf("finalize period-end cancel: check access %s: %w", sub.ID, err)
@@ -525,9 +514,6 @@ func SettleEndedBookPeriod(ctx context.Context, d *db.DB, sub *models.Subscripti
 				return through, err
 			}
 		}
-	}
-	if err := entitlements.NewEntitlementService(d).RecomputeCustomerAccessAt(ctx, sub.CustomerID, now); err != nil {
-		return through, err
 	}
 	return through, nil
 }

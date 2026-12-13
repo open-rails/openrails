@@ -9,8 +9,10 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jonboulle/clockwork"
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -26,19 +28,13 @@ func TestDelayedStartNMIDeclineOnStartedAtTransitionsPastDueAndRevokesAccess(t *
 		custID, _, subID := env.seedSub(t, "nmi_delayed_dec_1", "active", startDate, time.Time{}, nextBill)
 
 		// Phase 1 accepted NMI's advanced next_billing_date (2027-01-11) while
-		// sub.StartedAt is still NMI's delayed start_date (2026-12-12) and granted
+		// sub.StartedAt is still NMI's delayed start_date (2026-12-12), deriving
 		// an unearned 30-day subscription access window through 2027-01-11.
 		require.NoError(t, env.database.MerchantTx(env.mctx, func(ctx context.Context, tx pgx.Tx) error {
 			txdb := env.database.NewWithPgxTx(tx)
 			if _, err := tx.Exec(ctx,
 				`UPDATE `+env.schema+`.subscriptions SET current_period_starts_at = NULL WHERE merchant_id = $1 AND id = $2`,
 				env.mid.UUID(), subID); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(ctx,
-				`INSERT INTO `+env.schema+`.product_access (merchant_id, customer_id, product_id, source_type, source_id, starts_at, ends_at, created_at, updated_at)
-				 VALUES ($1, $2, $3, 'subscription', $4, $5, $6, $7, $7)`,
-				env.mid.UUID(), custID, env.prodID, subID.String(), startDate, nextBill, now); err != nil {
 				return err
 			}
 			return observed.AcceptTerms(ctx, txdb, "nmi_subscription:nmi_delayed_dec_1", observed.Terms{
@@ -138,13 +134,18 @@ func TestDelayedStartNMIDeclineOnStartedAtTransitionsPastDueAndRevokesAccess(t *
 		require.True(t, periodEnd.Equal(startDate))
 
 		// 4. Unearned 30-day subscription access window through 2027-01-11 is revoked.
-		var unearnedAccess int
-		require.NoError(t, env.database.DataPool().QueryRow(t.Context(),
-			`SELECT count(*)
-			 FROM `+env.schema+`.product_access
-			 WHERE merchant_id = $1 AND source_type = 'subscription' AND source_id = $2
-			   AND revoked_at IS NULL AND deleted_at IS NULL AND ends_at > $3`,
-			env.mid.UUID(), subID.String(), startDate).Scan(&unearnedAccess))
+		entSvc := entitlements.NewEntitlementService(env.database, clockwork.NewFakeClockAt(now))
+		rows, _, err := entSvc.ListProductAccessPage(env.mctx, entitlements.ProductAccessFilter{
+			Customers: []uuid.UUID{custID},
+		}, nil, 50)
+		require.NoError(t, err)
+		unearnedAccess := 0
+		for _, r := range rows {
+			if r.SourceType == "subscription" && r.SourceID == subID.String() &&
+				r.RevokedAt == nil && (r.EndsAt == nil || r.EndsAt.After(startDate)) {
+				unearnedAccess++
+			}
+		}
 		require.Zero(t, unearnedAccess, "unearned 30-day subscription access through 2027-01-11 must be revoked")
 	})
 

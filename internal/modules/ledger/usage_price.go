@@ -86,7 +86,11 @@ func (s *Service) PricesInForce(ctx context.Context, q *gen.Queries, customers [
 			return nil, err
 		}
 	}
-	if out.pricing, err = loadUsagePricing(ctx, q, mid.UUID(), types, customers, now, now); err != nil {
+	policy, err := loadDunningAccessPolicy(ctx, s.db)
+	if err != nil {
+		return nil, err
+	}
+	if out.pricing, err = loadUsagePricing(ctx, q, mid.UUID(), types, customers, now, now, policy); err != nil {
 		return nil, err
 	}
 	return out, nil

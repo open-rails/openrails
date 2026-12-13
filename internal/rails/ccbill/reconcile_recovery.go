@@ -20,7 +20,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	ccbillint "github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/payments"
@@ -1382,7 +1381,6 @@ func ApplyActiveMembers(ctx context.Context, database *db.DB, merchantID, psp uu
 	repo := subscriptions.NewSubscriptionRepo(database)
 	seenSub := make(map[uuid.UUID]struct{}, len(matched))
 	restateSet := map[uuid.UUID]struct{}{}
-	recomputeCustomers := map[uuid.UUID]struct{}{}
 	var settledReadIDs []uuid.UUID
 	var errs error
 
@@ -1505,10 +1503,8 @@ func ApplyActiveMembers(ctx context.Context, database *db.DB, merchantID, psp uu
 				}
 			}
 			settledReadIDs = append(settledReadIDs, cur.ID)
-			recomputeCustomers[cur.CustomerID] = struct{}{}
 			restateSet[cur.ID] = struct{}{}
 		} else if startChanged || priceBound || bounded || (cur.PriceID != uuid.Nil && cur.StartedAt != nil) {
-			recomputeCustomers[cur.CustomerID] = struct{}{}
 			restateSet[cur.ID] = struct{}{}
 		}
 	}
@@ -1540,21 +1536,6 @@ func ApplyActiveMembers(ctx context.Context, database *db.DB, merchantID, psp uu
 			return nil
 		}); err != nil {
 			errs = errors.Join(errs, err)
-		}
-	}
-
-	if len(recomputeCustomers) > 0 {
-		custIDs := make([]uuid.UUID, 0, len(recomputeCustomers))
-		for cid := range recomputeCustomers {
-			custIDs = append(custIDs, cid)
-		}
-		slices.SortFunc(custIDs, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
-		for _, cid := range custIDs {
-			if err := database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-				return entitlements.NewEntitlementService(database.NewWithPgxTx(tx)).RecomputeCustomerAccessAt(ctx, cid, now)
-			}); err != nil {
-				errs = errors.Join(errs, fmt.Errorf("recompute access after CCBill ACTIVEMEMBERS for customer %s: %w", billing.CustomerID(cid), err))
-			}
 		}
 	}
 

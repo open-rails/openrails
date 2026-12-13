@@ -56,6 +56,33 @@ func (q *Queries) EndInvoiceSubscriptionLines(ctx context.Context, arg EndInvoic
 	return err
 }
 
+const endPaymentInvoiceLines = `-- name: EndPaymentInvoiceLines :exec
+UPDATE billing.invoice_lines l
+SET service_ended_at = GREATEST($1::timestamptz, l.service_starts_at)
+FROM billing.invoices i
+WHERE i.merchant_id = $2::uuid
+  AND l.merchant_id = i.merchant_id AND l.invoice_id = i.id
+  AND (i.payment_id = $3::uuid
+       OR EXISTS (SELECT 1 FROM billing.payments p
+                  WHERE p.merchant_id = i.merchant_id AND p.id = $3::uuid
+                    AND p.invoice_id = i.id AND p.deleted_at IS NULL))
+  AND l.service_starts_at IS NOT NULL AND l.service_ends_at > $1::timestamptz
+  AND (l.service_ended_at IS NULL OR l.service_ended_at > GREATEST($1::timestamptz, l.service_starts_at))
+`
+
+type EndPaymentInvoiceLinesParams struct {
+	EndedAt    time.Time
+	MerchantID uuid.UUID
+	PaymentID  uuid.UUID
+}
+
+// A refunded payment whose access is revoked ends the service of its invoice
+// lines still serving then: only ever earlier.
+func (q *Queries) EndPaymentInvoiceLines(ctx context.Context, arg EndPaymentInvoiceLinesParams) error {
+	_, err := q.db.Exec(ctx, endPaymentInvoiceLines, arg.EndedAt, arg.MerchantID, arg.PaymentID)
+	return err
+}
+
 const endSubscriptionLines = `-- name: EndSubscriptionLines :exec
 UPDATE billing.invoice_lines
 SET service_ended_at = GREATEST($1::timestamptz, service_starts_at)
@@ -74,6 +101,37 @@ type EndSubscriptionLinesParams struct {
 // serving then: only ever earlier.
 func (q *Queries) EndSubscriptionLines(ctx context.Context, arg EndSubscriptionLinesParams) error {
 	_, err := q.db.Exec(ctx, endSubscriptionLines, arg.EndedAt, arg.MerchantID, arg.SubscriptionID)
+	return err
+}
+
+const endSubscriptionProductLines = `-- name: EndSubscriptionProductLines :exec
+UPDATE billing.invoice_lines l
+SET service_ended_at = GREATEST($1::timestamptz, l.service_starts_at)
+FROM billing.invoices i
+WHERE i.merchant_id = $2::uuid
+  AND l.merchant_id = i.merchant_id AND l.invoice_id = i.id
+  AND COALESCE(l.subscription_id, i.subscription_id) = $3::uuid
+  AND l.product_id = $4::uuid
+  AND l.service_starts_at IS NOT NULL AND l.service_ends_at > $1::timestamptz
+  AND (l.service_ended_at IS NULL OR l.service_ended_at > GREATEST($1::timestamptz, l.service_starts_at))
+`
+
+type EndSubscriptionProductLinesParams struct {
+	EndedAt        time.Time
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+	ProductID      uuid.UUID
+}
+
+// An immediate item removal with access revoked ends the service of that
+// product's lines on the subscription: only ever earlier.
+func (q *Queries) EndSubscriptionProductLines(ctx context.Context, arg EndSubscriptionProductLinesParams) error {
+	_, err := q.db.Exec(ctx, endSubscriptionProductLines,
+		arg.EndedAt,
+		arg.MerchantID,
+		arg.SubscriptionID,
+		arg.ProductID,
+	)
 	return err
 }
 

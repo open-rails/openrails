@@ -4,6 +4,7 @@
 package entitlements
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -19,8 +20,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
-	"github.com/open-rails/openrails/internal/failpoint"
-	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/servicelog"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
@@ -77,8 +76,8 @@ func (s *EntitlementService) GetAccessByID(ctx context.Context, id uuid.UUID) (*
 	return &row, nil
 }
 
-// ListLiveAccessBySubscriptions returns the live windows the subscriptions
-// give at at, longest first per subscription.
+// ListLiveAccessBySubscriptions returns the derived live subscription and
+// grace windows the subscriptions give at at, longest first per subscription.
 func (s *EntitlementService) ListLiveAccessBySubscriptions(ctx context.Context, subscriptions []uuid.UUID, at time.Time) ([]gen.BillingProductAccess, error) {
 	if len(subscriptions) == 0 {
 		return nil, nil
@@ -87,11 +86,58 @@ func (s *EntitlementService) ListLiveAccessBySubscriptions(ctx context.Context, 
 	if err != nil {
 		return nil, err
 	}
-	ids := make([]string, len(subscriptions))
-	for i, id := range subscriptions {
-		ids[i] = id.String()
+	rows, err := s.listDerivedAccessRows(ctx, mid.UUID(), nil, nil, subscriptions, at.UTC(), true, int32(max(len(subscriptions)*8, 256))) // #nosec G115 -- bounded
+	if err != nil {
+		return nil, err
 	}
-	return s.db.Gen(ctx).ListLiveAccessBySubscriptions(ctx, gen.ListLiveAccessBySubscriptionsParams{MerchantID: mid.UUID(), SourceIds: ids, AtTime: at})
+	slices.SortFunc(rows, func(a, b gen.ListProductAccessPageRow) int {
+		if a.SourceID != b.SourceID {
+			if a.SourceID < b.SourceID {
+				return -1
+			}
+			return 1
+		}
+		switch {
+		case a.EndsAt == nil && b.EndsAt != nil:
+			return -1
+		case a.EndsAt != nil && b.EndsAt == nil:
+			return 1
+		case a.EndsAt != nil && b.EndsAt != nil:
+			if a.EndsAt.After(*b.EndsAt) {
+				return -1
+			}
+			if b.EndsAt.After(*a.EndsAt) {
+				return 1
+			}
+		}
+		return bytes.Compare(a.ID[:], b.ID[:])
+	})
+	out := make([]gen.BillingProductAccess, len(rows))
+	for i, r := range rows {
+		out[i] = gen.BillingProductAccess{
+			ID:              r.ID,
+			MerchantID:      r.MerchantID,
+			CustomerID:      r.CustomerID,
+			ProductID:       r.ProductID,
+			SourceType:      r.SourceType,
+			SourceID:        r.SourceID,
+			PaymentID:       r.PaymentID,
+			StartsAt:        r.StartsAt,
+			EndsAt:          r.EndsAt,
+			GrantedEndsAt:   r.GrantedEndsAt,
+			RequestedEndsAt: r.RequestedEndsAt,
+			RevokedAt:       r.RevokedAt,
+			RevokeReason:    r.RevokeReason,
+			DeletedAt:       r.DeletedAt,
+			CreatedAt:       r.CreatedAt,
+			UpdatedAt:       r.UpdatedAt,
+			Quantity:        r.Quantity,
+			Actor:           r.Actor,
+			GrantReason:     r.GrantReason,
+			Note:            r.Note,
+		}
+	}
+	return out, nil
 }
 
 // AccessExistsBySource reports whether a source already gave the product. A
@@ -104,15 +150,6 @@ func (s *EntitlementService) AccessExistsBySource(ctx context.Context, sourceTyp
 	return s.db.Gen(ctx).ProductAccessExistsBySource(ctx, gen.ProductAccessExistsBySourceParams{
 		MerchantID: mid.UUID(), SourceType: string(sourceType), SourceID: sourceID, ProductID: product,
 	})
-}
-
-// ListLiveProductsBySource lists the products a source gives now or later.
-func (s *EntitlementService) ListLiveProductsBySource(ctx context.Context, sourceType models.AccessSourceType, sourceID string) ([]uuid.UUID, error) {
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return s.db.Gen(ctx).ListLiveProductsBySource(ctx, gen.ListLiveProductsBySourceParams{MerchantID: mid.UUID(), SourceType: string(sourceType), SourceID: sourceID})
 }
 
 // PushAccessParams describes one access window of one product from one source.
@@ -190,11 +227,11 @@ func (s *EntitlementService) PushAccess(ctx context.Context, p PushAccessParams)
 	if p.EndsAt != nil && p.EndsAt.IsZero() {
 		return nil, fmt.Errorf("endAt must be non-zero")
 	}
-	if p.Quantity != nil && (*p.Quantity < 1 || p.SourceType != models.AccessSourceSubscription && p.SourceType != models.AccessSourceGrace) {
-		return nil, fmt.Errorf("only a per-seat subscription's access has seats")
+	if p.SourceType == models.AccessSourceSubscription || p.SourceType == models.AccessSourceGrace {
+		return nil, fmt.Errorf("%s access is derived on read and cannot be materialized in product_access", p.SourceType)
 	}
-	if p.SourceType == models.AccessSourceSubscription && p.Indefinite {
-		return nil, fmt.Errorf("subscription access cannot be indefinite")
+	if p.Quantity != nil {
+		return nil, fmt.Errorf("only a per-seat subscription's access has seats")
 	}
 	now := s.now()
 	merchantID, err := merchant.Require(ctx)
@@ -220,14 +257,9 @@ func (s *EntitlementService) PushAccess(ctx context.Context, p PushAccessParams)
 		}
 		q := gen.New(tx)
 		access := s.access(q, merchantID.UUID())
-		if p.PaymentID != nil || p.SourceType == models.AccessSourceSubscription || p.SourceType == models.AccessSourceGrace {
-			start := now
-			if p.NotBefore != nil {
-				start = p.NotBefore.UTC()
-			}
+		if p.PaymentID != nil {
 			revoked, err := q.RefundRevokedAccessWindow(ctx, gen.RefundRevokedAccessWindowParams{
-				MerchantID: merchantID.UUID(), CustomerID: p.CustomerID, SourceID: p.SourceID, PaymentID: p.PaymentID, EndsAt: p.EndsAt,
-				ProductID: p.ProductID, SourceType: string(p.SourceType), StartsAt: &start,
+				MerchantID: merchantID.UUID(), CustomerID: p.CustomerID, PaymentID: p.PaymentID,
 			})
 			if err != nil {
 				return err
@@ -236,41 +268,6 @@ func (s *EntitlementService) PushAccess(ctx context.Context, p PushAccessParams)
 				return nil
 			}
 		}
-		// A subscription's accepted payment interval is immutable, even when a
-		// longer or indefinite grant already covers it. Exact interval replay
-		// keeps every paid period without stacking or truncating overlap.
-		if p.SourceType == models.AccessSourceSubscription && p.EndsAt != nil {
-			start := now
-			if p.NotBefore != nil {
-				start = p.NotBefore.UTC()
-			}
-			if p.EndsAt != nil && !p.EndsAt.After(start) {
-				return errors.New("endAt must be after access start")
-			}
-			subscription, err := uuid.Parse(p.SourceID)
-			if err != nil {
-				return fmt.Errorf("subscription source: %w", err)
-			}
-			from := &start
-			if p.StartUnknown {
-				from = nil
-			}
-			if _, err := access.GrantSubscriptionWindow(ctx, p.CustomerID, subscription, p.ProductID, models.AccessSourceSubscription, from, p.EndsAt, p.Quantity); err != nil {
-				return err
-			}
-			row, err := q.GetLatestProductAccessBySource(ctx, gen.GetLatestProductAccessBySourceParams{
-				MerchantID: merchantID.UUID(), CustomerID: p.CustomerID, ProductID: p.ProductID,
-				SourceType: string(p.SourceType), SourceID: p.SourceID,
-			})
-			if errors.Is(err, pgx.ErrNoRows) {
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-			created = &row
-			return nil
-		}
 		previous, err := q.GetLatestProductAccessBySource(ctx, gen.GetLatestProductAccessBySourceParams{
 			MerchantID: merchantID.UUID(), CustomerID: p.CustomerID, ProductID: p.ProductID,
 			SourceType: string(p.SourceType), SourceID: p.SourceID,
@@ -278,10 +275,7 @@ func (s *EntitlementService) PushAccess(ctx context.Context, p PushAccessParams)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		// A revoked grace allowance (a canceled engine renewal that was then
-		// resumed) is granted again, never replayed as its revoked self; a
-		// window of other seats is a new grant.
-		if err == nil && (previous.RevokedAt != nil && p.SourceType == models.AccessSourceGrace || !sameSeats(previous.Quantity, p.Quantity)) {
+		if err == nil && !sameSeats(previous.Quantity, p.Quantity) {
 			err = pgx.ErrNoRows
 		}
 		if err == nil && (previous.EndsAt == nil || p.Duration != nil ||
@@ -353,43 +347,6 @@ func (s *EntitlementService) PushAccess(ctx context.Context, p PushAccessParams)
 	return created, nil
 }
 
-// BoundSubscriptionAccess closes a subscription's access at endAt: live
-// windows end there (written ahead, so a dead system cannot extend a canceled
-// subscription) and windows starting at or after it are removed. Idempotent.
-func (s *EntitlementService) BoundSubscriptionAccess(ctx context.Context, subscriptionID uuid.UUID, endAt time.Time) error {
-	if s == nil || s.db == nil {
-		return fmt.Errorf("entitlement service not initialized")
-	}
-	now := s.now()
-	return s.withTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		q := gen.New(tx)
-		mid, err := merchant.Require(ctx)
-		if err != nil {
-			return err
-		}
-		if sub, err := q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{MerchantID: mid.UUID(), ID: subscriptionID}); err == nil {
-			if err := lockOwner(ctx, q, mid.UUID(), sub.CustomerID); err != nil {
-				return err
-			}
-		} else if !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-		removed, err := q.SoftDeleteFutureProductAccessBySubscription(ctx, gen.SoftDeleteFutureProductAccessBySubscriptionParams{
-			MerchantID: mid.UUID(), SourceID: subscriptionID.String(), EndsAt: endAt.UTC(), Now: now,
-		})
-		if err != nil {
-			return err
-		}
-		ended, err := q.EndActiveProductAccessBySubscription(ctx, gen.EndActiveProductAccessBySubscriptionParams{
-			MerchantID: mid.UUID(), SourceID: subscriptionID.String(), EndsAt: endAt.UTC(), Now: now,
-		})
-		if err != nil {
-			return err
-		}
-		return servicelog.EndAccess(ctx, q, mid.UUID(), append(removed, ended...))
-	})
-}
-
 // EndActiveByPayment ends a payment's access: started windows are revoked at
 // now and windows not yet started are removed.
 func (s *EntitlementService) EndActiveByPayment(ctx context.Context, paymentID uuid.UUID, reason models.AccessRevokeReason) error {
@@ -424,62 +381,6 @@ func (s *EntitlementService) EndActiveByPayment(ctx context.Context, paymentID u
 		}
 		return servicelog.EndAccess(ctx, q, mid.UUID(), append(removed, revoked...))
 	})
-}
-
-func (s *EntitlementService) RevokeSourcesForSubscription(ctx context.Context, userID string, subscriptionID uuid.UUID, reason models.AccessRevokeReason, sourceTypes ...models.AccessSourceType) error {
-	return s.RevokeSourcesForSubscriptionAsOf(ctx, userID, subscriptionID, s.now(), reason, sourceTypes...)
-}
-
-// RevokeSourcesForSubscriptionAsOf revokes a subscription's windows of the
-// given sources as of asOf: started ones are revoked, future ones removed.
-func (s *EntitlementService) RevokeSourcesForSubscriptionAsOf(ctx context.Context, userID string, subscriptionID uuid.UUID, asOf time.Time, reason models.AccessRevokeReason, sourceTypes ...models.AccessSourceType) error {
-	if s == nil || s.db == nil {
-		return fmt.Errorf("entitlement service not initialized")
-	}
-	if len(sourceTypes) == 0 {
-		return nil
-	}
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return err
-	}
-	customer, err := db.ResolveCustomerID(userID)
-	if err != nil {
-		return err
-	}
-	at := asOf.UTC()
-	sid := subscriptionID.String()
-	nested := s.db.Tx() != nil
-	if err := s.withTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		q := gen.New(tx)
-		if err := lockOwner(ctx, q, mid.UUID(), customer); err != nil {
-			return err
-		}
-		for _, sourceType := range sourceTypes {
-			products, err := q.ListLiveProductsBySource(ctx, gen.ListLiveProductsBySourceParams{MerchantID: mid.UUID(), SourceType: string(sourceType), SourceID: sid})
-			if err != nil {
-				return fmt.Errorf("list %s access: %w", sourceType, err)
-			}
-			st := sourceType
-			for _, product := range products {
-				if err := revokeAccessTx(ctx, tx, mid, RevokeAccessParams{
-					UserID: userID, ProductID: product, SourceType: &st, SourceID: &sid, Reason: reason,
-				}, at); err != nil {
-					return fmt.Errorf("revoke %s access to %s: %w", sourceType, product, err)
-				}
-			}
-		}
-		if err := incidents.Applied(ctx, q, mid.UUID()); err != nil {
-			return fmt.Errorf("record revoke approval: %w", err)
-		}
-		return nil
-	}); err != nil {
-		return err
-	}
-	if !nested {
-		return failpoint.Hit(ctx, failpoint.Site{Point: failpoint.Committed, Kind: "revoke_subscription_access", Subscription: subscriptionID})
-	}
-	return nil
 }
 
 type RevokeAccessParams struct {
@@ -620,14 +521,14 @@ func pushDurationPurchaseTx(ctx context.Context, q *gen.Queries, access *Access,
 		return nil, err
 	}
 	nonPurchaseRows, err := q.ListLivePaidNonPurchaseWindowsForTimeline(ctx, gen.ListLivePaidNonPurchaseWindowsForTimelineParams{
-		MerchantID: merchantID, CustomerID: p.CustomerID, ProductID: p.ProductID,
+		MerchantID: merchantID, CustomerID: p.CustomerID, ProductID: p.ProductID, Now: now.UTC(),
 	})
 	if err != nil {
 		return nil, err
 	}
 	paidSpans := make([]paidSpan, 0, len(nonPurchaseRows))
 	for _, r := range nonPurchaseRows {
-		if r.EndsAt != nil && r.EndsAt.After(r.StartsAt) {
+		if r.EndsAt.After(r.StartsAt) {
 			paidSpans = append(paidSpans, paidSpan{start: r.StartsAt.UTC(), end: r.EndsAt.UTC()})
 		}
 	}

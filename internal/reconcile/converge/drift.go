@@ -19,6 +19,8 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/reconcile/recommend"
@@ -338,14 +340,20 @@ func (p *conPass) driftStillBillingFindings(ctx context.Context, scope Scope, no
 	activeSince := now.Add(-reconcile.StillBillingActiveWindow)
 	refundSince := now.Add(-reconcile.StillBillingRefundWindow)
 
+	policy, err := entitlements.LoadDunningAccessPolicy(merchant.WithID(ctx, scope.Merchant), p.e.DB)
+	if err != nil {
+		return nil, fmt.Errorf("con: load dunning policy: %w", err)
+	}
 	endedRows, err := q.ListDriftEndedLocalProviderLive(ctx, gen.ListDriftEndedLocalProviderLiveParams{
-		MerchantID:      mid,
-		CustomerID:      scope.Customer,
-		ActiveSince:     activeSince,
-		RefundSince:     refundSince,
-		Now:             now,
-		NonTerminalOnly: true,
-		RowLimit:        convergeScanCap,
+		MerchantID:           mid,
+		CustomerID:           scope.Customer,
+		ActiveSince:          activeSince,
+		RefundSince:          refundSince,
+		Now:                  now,
+		NonTerminalOnly:      true,
+		SuspendDuringDunning: policy.SuspendDuringDunning,
+		SuspendWhenHeld:      policy.SuspendWhenHeld,
+		RowLimit:             convergeScanCap,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("con: scan provider-vs-local still-billing drift: %w", err)
@@ -887,12 +895,6 @@ func (p *conPass) driftFindings(ctx context.Context, scope Scope, now time.Time)
 	}
 	out = append(out, termsMismatch...)
 
-	activeMissing, err := p.driftActiveSubMissingAccessFindings(ctx, scope, now)
-	if err != nil {
-		return nil, err
-	}
-	out = append(out, activeMissing...)
-
 	return out, nil
 }
 
@@ -900,8 +902,12 @@ func (p *conPass) driftProviderEndedFindings(ctx context.Context, scope Scope, n
 	mid := scope.Merchant.UUID()
 	var rows []reconcile.ProviderEndedDrift
 	if readOnly {
+		policy, perr := entitlements.LoadDunningAccessPolicy(merchant.WithID(ctx, scope.Merchant), p.e.DB)
+		if perr != nil {
+			return nil, fmt.Errorf("con: load dunning policy: %w", perr)
+		}
 		var err error
-		rows, err = reconcile.DiffProviderEnded(ctx, p.e.DB.Gen(ctx), mid, nil, scope.Customer, now, convergeScanCap)
+		rows, err = reconcile.DiffProviderEnded(ctx, p.e.DB.Gen(ctx), mid, nil, scope.Customer, now, policy, convergeScanCap)
 		if err != nil {
 			return nil, fmt.Errorf("con: scan provider-ended drift: %w", err)
 		}
@@ -1132,63 +1138,6 @@ func termsMismatchFinding(d reconcile.TermsMismatchDrift) ConvergeFinding {
 		Shape:             ShapeMismatch,
 		Class:             ClassAdmin,
 		Severity:          SeverityHigh,
-		SubjectKey:        "subscription:" + d.SubscriptionID.String(),
-		Provider:          "self",
-		PSPID:             &psp,
-		Evidence:          ev,
-		RecommendedAction: action,
-	}
-}
-
-func (p *conPass) driftActiveSubMissingAccessFindings(ctx context.Context, scope Scope, now time.Time) ([]ConvergeFinding, error) {
-	rows, err := reconcile.DiffActiveSubMissingAccess(ctx, p.e.DB.Gen(ctx), scope.Merchant.UUID(), scope.Customer, now, convergeScanCap)
-	if err != nil {
-		return nil, fmt.Errorf("con: scan active subscriptions missing access: %w", err)
-	}
-	markTruncated(ctx, len(rows), KindActiveSubAccessMissing, KindAccessMissing)
-	out := make([]ConvergeFinding, 0, len(rows))
-	for _, d := range rows {
-		out = append(out, activeSubMissingAccessFinding(d))
-	}
-	return out, nil
-}
-
-func activeSubMissingAccessFinding(d reconcile.ActiveSubMissingAccessDrift) ConvergeFinding {
-	subID := billing.SubscriptionID(d.SubscriptionID)
-	prodID := billing.ProductID(d.ProductID)
-	pspID := billing.PSPID(d.PSPID)
-	psp := d.PSPID
-	localSnap := reconcile.LocalSubscriptionSnapshot{
-		SubscriptionID: subID,
-		Status:         d.LocalStatus,
-	}
-	ev := map[string]any{
-		"customer_id":          d.CustomerID.String(),
-		"subscription_id":      subID.String(),
-		"product_id":           prodID.String(),
-		"product_key":          d.ProductKey,
-		"psp_id":               pspID.String(),
-		"rail":                 d.Rail,
-		"rail_subscription_id": d.RailSubscriptionID,
-		"cause":                "active_subscription_without_access",
-		"local_subscription":   localSnap.EvidenceMap(),
-	}
-	if psEv := d.Provider.EvidenceMap(); psEv != nil {
-		ev["provider_schedule"] = psEv
-	}
-	recommend.GrantAccessOffer(
-		billing.CustomerID(d.CustomerID),
-		prodID,
-		fmt.Sprintf("active %s schedule %s missing product access", d.Rail, nonEmptyOr(d.RailSubscriptionID, subID.String())),
-	).Apply(ev)
-	action := fmt.Sprintf("Active %s subscription %s (%s) for %q has an active provider schedule but zero live product access: approve grant_access to restore access now.",
-		d.Rail, subID, nonEmptyOr(d.RailSubscriptionID, subID.String()), d.ProductKey)
-	return ConvergeFinding{
-		Kind:              KindActiveSubAccessMissing,
-		Detail:            ":" + d.SubscriptionID.String(),
-		Shape:             ShapeMissing,
-		Class:             ClassAdmin,
-		Severity:          SeverityCritical,
 		SubjectKey:        "subscription:" + d.SubscriptionID.String(),
 		Provider:          "self",
 		PSPID:             &psp,

@@ -42,6 +42,34 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND product_access_id = sqlc.arg
   AND service_starts_at IS NOT NULL AND service_ends_at > sqlc.arg(ended_at)::timestamptz
   AND (service_ended_at IS NULL OR service_ended_at > GREATEST(sqlc.arg(ended_at)::timestamptz, service_starts_at));
 
+-- name: EndSubscriptionProductLines :exec
+-- An immediate item removal with access revoked ends the service of that
+-- product's lines on the subscription: only ever earlier.
+UPDATE billing.invoice_lines l
+SET service_ended_at = GREATEST(sqlc.arg(ended_at)::timestamptz, l.service_starts_at)
+FROM billing.invoices i
+WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND l.merchant_id = i.merchant_id AND l.invoice_id = i.id
+  AND COALESCE(l.subscription_id, i.subscription_id) = sqlc.arg(subscription_id)::uuid
+  AND l.product_id = sqlc.arg(product_id)::uuid
+  AND l.service_starts_at IS NOT NULL AND l.service_ends_at > sqlc.arg(ended_at)::timestamptz
+  AND (l.service_ended_at IS NULL OR l.service_ended_at > GREATEST(sqlc.arg(ended_at)::timestamptz, l.service_starts_at));
+
+-- name: EndPaymentInvoiceLines :exec
+-- A refunded payment whose access is revoked ends the service of its invoice
+-- lines still serving then: only ever earlier.
+UPDATE billing.invoice_lines l
+SET service_ended_at = GREATEST(sqlc.arg(ended_at)::timestamptz, l.service_starts_at)
+FROM billing.invoices i
+WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND l.merchant_id = i.merchant_id AND l.invoice_id = i.id
+  AND (i.payment_id = sqlc.arg(payment_id)::uuid
+       OR EXISTS (SELECT 1 FROM billing.payments p
+                  WHERE p.merchant_id = i.merchant_id AND p.id = sqlc.arg(payment_id)::uuid
+                    AND p.invoice_id = i.id AND p.deleted_at IS NULL))
+  AND l.service_starts_at IS NOT NULL AND l.service_ends_at > sqlc.arg(ended_at)::timestamptz
+  AND (l.service_ended_at IS NULL OR l.service_ended_at > GREATEST(sqlc.arg(ended_at)::timestamptz, l.service_starts_at));
+
 -- name: ListInvoiceReceipts :many
 -- The payments that brought an invoice money: positive charges that moved it at
 -- a rail or were received outside OpenRails, the invoice's own payment first,

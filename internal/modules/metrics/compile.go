@@ -9,6 +9,7 @@ import (
 	"github.com/ccoveille/go-safecast/v2"
 	"github.com/google/uuid"
 
+	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/shared/calendarutil"
 )
@@ -61,8 +62,8 @@ func Statements(plan *Plan, merchantID uuid.UUID) ([]Statement, error) {
 
 // compile builds one parameterized statement per source family involved,
 // wrapping MRR-log statements with their self-contained CTE chain.
-func compile(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSet) ([]stmt, error) {
-	stmts, err := compileRaw(plan, merchantID, burns, del)
+func compile(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSet, policies ...entitlements.DunningAccessPolicy) ([]stmt, error) {
+	stmts, err := compileRaw(plan, merchantID, burns, del, policies...)
 	if err != nil {
 		return nil, err
 	}
@@ -82,11 +83,15 @@ func compile(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSet) 
 // Usage families are the event store's (usage.go) and compile to none;
 // burns are the usage the depletion measure reads, del the customers
 // delinquent at the plan's instant that at-risk MRR and members read.
-func compileRaw(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSet) ([]stmt, error) {
-	return compileRawWithProjection(plan, merchantID, burns, del, false)
+func compileRaw(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSet, policies ...entitlements.DunningAccessPolicy) ([]stmt, error) {
+	return compileRawWithProjection(plan, merchantID, burns, del, false, policies...)
 }
 
-func compileRawWithProjection(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSet, projected bool) ([]stmt, error) {
+func compileRawWithProjection(plan *Plan, merchantID uuid.UUID, burns []burn, del delinquentSet, projected bool, policies ...entitlements.DunningAccessPolicy) ([]stmt, error) {
+	var dunningPolicy entitlements.DunningAccessPolicy
+	if len(policies) > 0 {
+		dunningPolicy = policies[0]
+	}
 	// Group leaf components by family, preserving first-seen order. Snapshot
 	// leaves with different edge semantics (period-start components like churn's
 	// denominator) get their own statement.
@@ -229,9 +234,9 @@ func compileRawWithProjection(plan *Plan, merchantID uuid.UUID, burns []burn, de
 		case "card_testing":
 			st, err = compileCardTesting(plan, merchantID, leaves)
 		case "members":
-			st, err = compileMembers(plan, merchantID, leaves, del)
+			st, err = compileMembers(plan, merchantID, leaves, del, dunningPolicy)
 		case "member_moves":
-			st, err = compileMemberMoves(plan, merchantID, leaves, del)
+			st, err = compileMemberMoves(plan, merchantID, leaves, del, dunningPolicy)
 		case "depletion":
 			st, err = compileDepletion(plan, merchantID, leaves, burns)
 		default:

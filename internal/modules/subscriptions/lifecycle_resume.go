@@ -16,7 +16,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/lifecycle"
-	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
 )
@@ -126,10 +125,6 @@ func (s *SubscriptionLifecycleService) ResumeMembership(ctx context.Context, par
 				return fmt.Errorf("resume membership: %w", err)
 			}
 		}
-		entSvc := s.newLifecycleEntitlementService(txdb)
-		if err := entSvc.RecomputeCustomerAccess(ctx, subscription.CustomerID); err != nil {
-			return fmt.Errorf("resume membership: %w", err)
-		}
 		if params.Within != nil {
 			if err := params.Within(ctx, tx, subscription, canceledAt); err != nil {
 				return fmt.Errorf("resume membership: %w", err)
@@ -168,7 +163,6 @@ func (s *SubscriptionLifecycleService) ReactivateMembership(ctx context.Context,
 	err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := db.NewWithPgxTx(s.Log, tx)
 		subRepo := NewSubscriptionRepo(txdb, s.Clock())
-		entitlementService := entitlements.NewEntitlementService(txdb, s.Clock())
 
 		subscription, err := subRepo.GetByPSPSubscriptionIDForUpdate(ctx, string(params.Rail), railSubID)
 		if err != nil {
@@ -205,15 +199,6 @@ func (s *SubscriptionLifecycleService) ReactivateMembership(ctx context.Context,
 		subscription.CurrentPeriodEndsAt = &periodEndsAt
 		if err := subRepo.Update(ctx, subscription); err != nil {
 			return fmt.Errorf("failed to update reactivated subscription: %w", err)
-		}
-
-		// Reactivation charges nothing: access is restored to the paid end,
-		// then the renewal grace the cancel took.
-		if _, err := entitlementService.PushAccess(ctx, paidPeriodAccess(subscription, now, periodEndsAt)); err != nil {
-			return fmt.Errorf("failed to restore access on reactivation: %w", err)
-		}
-		if err := s.EnsureRenewalGrace(ctx, txdb, subscription); err != nil {
-			return fmt.Errorf("restore renewal grace on reactivation: %w", err)
 		}
 
 		reactivated = subscription

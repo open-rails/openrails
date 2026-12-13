@@ -17,7 +17,6 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/collection"
-	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/shared/calendarutil"
@@ -103,18 +102,18 @@ func (s *SubscriptionLifecycleService) CreateMembershipTx(ctx context.Context, t
 					return nil, nil, err
 				}
 			}
-			rows, err := txDB.Gen(ctx).ListInitialMembershipAccess(ctx, gen.ListInitialMembershipAccessParams{MerchantID: mid.UUID(), SubscriptionID: terms.SubscriptionID, Before: terms.PeriodEnd, RowLimit: InitialMembershipGrantLimit})
-			if err != nil {
-				return nil, nil, err
-			}
 			if params.InitialPaymentReversal != "" {
-				if sub.Status != models.StatusEnded || len(rows) != 0 {
-					return nil, nil, errors.New("reversed initial payment has active membership or grants")
+				hasPaid, err := txDB.Gen(ctx).HasInitialMembershipPaidInvoice(ctx, gen.HasInitialMembershipPaidInvoiceParams{
+					MerchantID:     mid.UUID(),
+					SubscriptionID: terms.SubscriptionID,
+				})
+				if err != nil {
+					return nil, nil, err
+				}
+				if sub.Status != models.StatusEnded || hasPaid {
+					return nil, nil, errors.New("reversed initial payment has active membership or paid invoice")
 				}
 				return sub, nil, nil
-			}
-			if err := ValidateInitialMembershipHistory(mid.UUID(), *terms, rows); err != nil {
-				return nil, nil, err
 			}
 			return sub, nil, nil
 		}
@@ -136,7 +135,6 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 	}
 
 	priceService := catalog.NewPriceService(dbb)
-	entitlementService := entitlements.NewEntitlementService(dbb, s.Clock())
 	subRepo := NewSubscriptionRepo(dbb, s.Clock())
 
 	var price *models.Price
@@ -356,34 +354,6 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 	}
 
 	notifications := make([]*models.NotificationEvent, 0, 1)
-
-	if entitlementService != nil && params.InitialPaymentReversal == "" {
-		// A membership created with an ALREADY-elapsed period (stale import /
-		// backfill shapes) grants no access window — the period is over.
-		elapsed := false
-		if end := subscriptionAccessEnd(subscription, &periodStartsAt); params.Prepared == nil && end != nil && !end.After(s.now()) {
-			s.Log.WarnContext(ctx, "Membership period already elapsed; creating lifecycle records without granting access", "subscription_id", subscription.ID, "period_end", periodEndsAt)
-			elapsed = true
-		}
-		if !elapsed {
-			granted, err := entitlementService.AccessExistsBySource(ctx, models.AccessSourceSubscription, subscription.ID.String(), subscription.ProductID)
-			if err != nil {
-				return nil, nil, fmt.Errorf("failed access check: %w", err)
-			}
-			if !granted {
-				window, err := entitlementService.PushAccess(ctx, subscriptionAccessForPeriod(subscription, periodStartsAt.UTC(), &periodEndsAt))
-				if err != nil {
-					return nil, nil, fmt.Errorf("failed to grant subscription access: %w", err)
-				}
-				if window != nil {
-					s.Log.DebugContext(ctx, "Granted subscription access", "subscription_id", subscription.ID, "user_id", subscription.CustomerID.String(), "product_id", subscription.ProductID, "window_start", window.StartsAt, "window_end", window.EndsAt)
-				}
-			}
-			if err := entitlementService.RecomputeCustomerAccess(ctx, subscription.CustomerID); err != nil {
-				return nil, nil, err
-			}
-		}
-	}
 
 	if params.InitialPaymentReversal == "" && !params.StartUnknown && (params.StartedAt == nil || !params.StartedAt.Before(periodStartsAt)) {
 		// The first period and, when it was charged, what was paid: the

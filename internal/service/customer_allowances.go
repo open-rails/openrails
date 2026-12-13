@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/allowances"
+	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/idempotency"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
@@ -37,8 +38,13 @@ func (s *Service) allowanceReader(ctx context.Context, database *db.DB, q *gen.Q
 	if err != nil {
 		return allowances.Customer{}, err
 	}
+	dunningPolicy, err := entitlements.LoadDunningAccessPolicy(ctx, s.rt.DB)
+	if err != nil {
+		return allowances.Customer{}, err
+	}
 	reader := allowances.Customer{Q: q, MerchantID: merchantID, CustomerID: customerID, MerchantLimits: settings.LimitDefinitions(),
-		Now: now, Spend: l.RatedSpend(customerID, s.rt.FXProvider.Convert), Admission: s.rt.Admission,
+		DunningPolicy: allowances.AccessPolicy{SuspendDuringDunning: dunningPolicy.SuspendDuringDunning, SuspendWhenHeld: dunningPolicy.SuspendWhenHeld},
+		Now:           now, Spend: l.RatedSpend(customerID, s.rt.FXProvider.Convert), Admission: s.rt.Admission,
 		Units: reg,
 		Period: func(ctx context.Context, unit string, at time.Time) (time.Time, time.Time, error) {
 			return l.PricingPeriod(ctx, q, merchantID, customerID, unit, at)

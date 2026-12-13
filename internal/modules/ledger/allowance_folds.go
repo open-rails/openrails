@@ -107,7 +107,11 @@ func (s *Service) foldCustomers(ctx context.Context, merchantID uuid.UUID, custo
 				return err
 			}
 		}
-		entitled, err := allowances.LoadEntitled(ctx, q, merchantID, at, customers)
+		policy, err := loadDunningAccessPolicy(ctx, s.db)
+		if err != nil {
+			return err
+		}
+		entitled, err := allowances.LoadEntitled(ctx, q, merchantID, at, customers, policy)
 		if err != nil {
 			return err
 		}

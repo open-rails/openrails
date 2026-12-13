@@ -377,9 +377,9 @@ func TestVerificationBinding(t *testing.T) {
 	})
 }
 
-// chargebackLiveAccess is drift for convergence to retract: another
-// customer's membership on sub's terms, canceled by a chargeback, whose window
-// was left live.
+// chargebackLiveAccess seeds another customer's membership on sub's terms,
+// ended by a chargeback with a future current_period_ends_at: with derived
+// access, it holds no live entitlement even while disarmed.
 func chargebackLiveAccess(t *testing.T, a *authorityWorld, sub *billing.Subscription) (billing.CustomerID, string) {
 	t.Helper()
 	const key = "nmi:member"
@@ -387,27 +387,27 @@ func chargebackLiveAccess(t *testing.T, a *authorityWorld, sub *billing.Subscrip
 	now := a.clock.Now().UTC().Truncate(time.Microsecond)
 	database, err := producerDB(a.pool, a.schema)
 	require.NoError(t, err)
-	// Drift no writer makes: rows written as found.
 	require.NoError(t, database.MerchantTx(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "INSERT INTO billing.customers (merchant_id, id) VALUES ($1, $2)", a.alpha.MerchantID().UUID(), customer.UUID()); err != nil {
 			return err
 		}
-		var id, product uuid.UUID
+		var id uuid.UUID
 		if err := tx.QueryRow(ctx, "INSERT INTO billing.subscriptions (merchant_id, customer_id, product_id, price_id, status, rail, collection_policy, card_subscription, rail_subscription_id, psp_id,"+
 			" started_at, current_period_starts_at, current_period_ends_at, canceled_at, ended_at, end_reason, created_at, updated_at)"+
 			" SELECT merchant_id, $3, product_id, price_id, 'ended', rail, collection_policy, card_subscription, 'chargeback-drift', psp_id, $4, $4, $5, $4, $4, 'chargeback', $4, $4"+
-			" FROM billing.subscriptions WHERE merchant_id = $1 AND id = $2 RETURNING id, product_id",
-			a.alpha.MerchantID().UUID(), sub.ID.UUID(), customer.UUID(), now.Add(-time.Hour), now.Add(30*24*time.Hour)).Scan(&id, &product); err != nil {
+			" FROM billing.subscriptions WHERE merchant_id = $1 AND id = $2 RETURNING id",
+			a.alpha.MerchantID().UUID(), sub.ID.UUID(), customer.UUID(), now.Add(-time.Hour), now.Add(30*24*time.Hour)).Scan(&id); err != nil {
 			return err
 		}
-		end := now.Add(30 * 24 * time.Hour)
-		_, err := tx.Exec(ctx, "INSERT INTO billing.product_access (merchant_id, customer_id, product_id, source_type, source_id, starts_at, ends_at, granted_ends_at)"+
-			" VALUES ($1, $2, $3, 'subscription', $4, $5, $6, $6)", a.alpha.MerchantID().UUID(), customer.UUID(), product, id.String(), now.Add(-time.Hour), end)
+		_, err := tx.Exec(ctx, "INSERT INTO billing.subscription_items (merchant_id, id, subscription_id, customer_id, position, is_primary, product_id, price_id, provider_access_default_snapshot)"+
+			" SELECT merchant_id, gen_random_uuid(), id, customer_id, 0, true, product_id, price_id, provider_access_default_snapshot"+
+			" FROM billing.subscriptions WHERE merchant_id = $1 AND id = $2",
+			a.alpha.MerchantID().UUID(), id)
 		return err
 	}))
 	access, err := a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{key}})
 	require.NoError(t, err)
-	require.True(t, access.Entitlements[key])
+	require.False(t, access.Entitlements[key], "chargeback-ended subscription derives no live access")
 	return customer, key
 }
 

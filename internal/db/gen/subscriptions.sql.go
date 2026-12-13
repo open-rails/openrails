@@ -1278,7 +1278,7 @@ SELECT
         EXISTS (
             SELECT 1 FROM billing.product_access pa
             WHERE pa.merchant_id = $1::uuid
-              AND pa.source_type IN ('subscription', 'grace', 'grant', 'purchase')
+              AND pa.source_type IN ('grant', 'purchase')
               AND pa.source_id = $2::uuid::text
               AND pa.deleted_at IS NULL
               AND pa.revoked_at IS NULL

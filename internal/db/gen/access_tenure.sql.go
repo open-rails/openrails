@@ -25,6 +25,150 @@ WITH windows AS (
       AND pa.deleted_at IS NULL
       AND p.entitlements && $1::text[]
       AND k.key = ANY($1::text[])
+    UNION ALL
+    SELECT k.key AS entitlement,
+           d.w_start AS starts_at,
+           least(d.w_end, $2::timestamptz) AS ends_at
+    FROM billing.subscription_items si
+    JOIN billing.products p ON p.merchant_id = si.merchant_id AND p.id = si.product_id
+    JOIN billing.subscriptions s
+      ON s.merchant_id = si.merchant_id AND s.id = si.subscription_id
+     AND s.deleted_at IS NULL
+     AND (s.status IN ('active', 'past_due') OR (s.status = 'ended' AND s.provider_read_at IS NULL))
+    LEFT JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
+    LEFT JOIN LATERAL (
+        SELECT ir.applied_as_of AS as_of
+        FROM billing.import_records ir
+        WHERE s.collection_policy <> 'engine'
+          AND (s.current_period_ends_at IS NULL OR s.current_period_starts_at IS NULL OR s.status = 'ended')
+          AND ir.merchant_id = s.merchant_id AND ir.kind = 'subscription' AND ir.object_id = s.id
+        ORDER BY ir.applied_as_of DESC NULLS LAST, ir.id DESC
+        LIMIT 1
+    ) book ON true
+    CROSS JOIN LATERAL (
+        SELECT
+            billing.derive_sub_item_window_start(
+                s.status, s.collection_policy, s.cancel_at_period_end, s.canceled_at,
+                si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
+                s.current_period_starts_at, s.current_period_ends_at, s.started_at, s.created_at,
+                pr.billing_interval_months, pr.billing_interval_hours, book.as_of, $2::timestamptz
+            ) AS w_start,
+            billing.derive_sub_item_window_end(
+                s.status, s.collection_policy, s.cancel_at_period_end, s.canceled_at,
+                s.end_reason, s.ended_at, s.provider_read_at,
+                si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
+                s.calendar_anchor_at, si.is_primary,
+                s.current_period_starts_at, s.current_period_ends_at,
+                pr.billing_interval_months, pr.billing_interval_hours, book.as_of,
+                CASE WHEN s.collection_policy <> 'engine' AND s.current_period_ends_at IS NULL AND book.as_of IS NOT NULL THEN
+                    (NOT EXISTS (SELECT 1 FROM billing.product_access bh
+                                 WHERE bh.merchant_id = s.merchant_id AND bh.source_type = 'book_history'
+                                   AND bh.source_id = s.id::text AND bh.deleted_at IS NULL)
+                     OR EXISTS (SELECT 1 FROM billing.product_access bh
+                                WHERE bh.merchant_id = s.merchant_id AND bh.source_type = 'book_history'
+                                  AND bh.source_id = s.id::text AND bh.deleted_at IS NULL AND bh.revoked_at IS NULL
+                                  AND (bh.ends_at IS NULL OR bh.ends_at >= LEAST(book.as_of, $2::timestamptz))))
+                ELSE true END,
+                (s.collection_policy = 'engine' AND s.status = 'active' AND $5::boolean AND EXISTS (
+                    SELECT 1 FROM billing.actions a
+                    WHERE a.merchant_id = s.merchant_id AND a.subscription_id = s.id
+                      AND a.intent_type = 'subscription_collection'
+                      AND a.status IN ('in_flight', 'unknown_needs_verify')
+                      AND a.result_evidence->>'unresolved_renewal_grace_at' IS NOT NULL
+                )),
+                COALESCE((
+                    SELECT EXISTS (
+                        SELECT 1 FROM billing.payments rp
+                        WHERE rp.merchant_id = o.merchant_id AND rp.customer_id = o.customer_id
+                          AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
+                          AND rp.deleted_at IS NULL AND rp.metadata->>'refund_access_revoked' = 'true'
+                    )
+                    FROM billing.invoices o
+                    JOIN billing.invoice_lines l ON l.merchant_id = o.merchant_id AND l.invoice_id = o.id
+                    WHERE o.merchant_id = s.merchant_id AND o.customer_id = s.customer_id
+                      AND o.status = 'paid' AND l.source IS NULL AND l.product_id = si.product_id AND l.amount >= 0
+                      AND COALESCE(o.subscription_id, l.subscription_id) = s.id
+                    ORDER BY COALESCE(l.service_ends_at, o.period_ends_at, o.completed_at, o.created_at) DESC, o.created_at DESC, o.id DESC
+                    LIMIT 1
+                ), false),
+                $6::boolean,
+                $5::boolean,
+                $2::timestamptz
+            ) AS w_end
+    ) d
+    CROSS JOIN LATERAL unnest(p.entitlements) AS k(key)
+    WHERE si.merchant_id = $3::uuid
+      AND si.customer_id = $4::uuid
+      AND si.removed_at IS NULL
+      AND p.entitlements && $1::text[]
+      AND k.key = ANY($1::text[])
+      AND d.w_start IS NOT NULL AND d.w_end IS NOT NULL
+    UNION ALL
+    SELECT k.key AS entitlement,
+           ls.line_start AS starts_at,
+           least(
+               le.raw_end,
+               COALESCE(l.service_ended_at, 'infinity'::timestamptz),
+               COALESCE(le.superseded_at, 'infinity'::timestamptz),
+               CASE
+                   WHEN s.status = 'ended' AND s.end_reason = 'chargeback'
+                       THEN COALESCE(s.canceled_at, s.ended_at, 'infinity'::timestamptz)
+                   WHEN s.status = 'ended' AND s.ended_at IS NOT NULL
+                        AND s.end_reason IS DISTINCT FROM 'upgrade'
+                        AND NOT (s.current_period_ends_at IS NOT NULL AND s.ended_at >= s.current_period_ends_at AND l.access_duration_hours IS NOT NULL AND l.access_duration_hours > 0)
+                       THEN s.ended_at
+                   ELSE 'infinity'::timestamptz
+               END,
+               $2::timestamptz
+           ) AS ends_at
+    FROM billing.invoice_lines l
+    JOIN billing.products p ON p.merchant_id = l.merchant_id AND p.id = l.product_id
+    JOIN billing.invoices o ON o.merchant_id = l.merchant_id AND o.id = l.invoice_id AND o.status = 'paid'
+    JOIN billing.subscriptions s
+      ON s.merchant_id = l.merchant_id AND s.id = COALESCE(o.subscription_id, l.subscription_id) AND s.deleted_at IS NULL
+    LEFT JOIN billing.subscription_changes pt
+      ON pt.merchant_id = o.merchant_id AND pt.subscription_id = s.id AND pt.kind = 'terms' AND pt.from_source = 'order:' || o.id::text
+    CROSS JOIN LATERAL (
+        SELECT COALESCE(o.period_starts_at, l.service_starts_at, s.started_at) AS line_start
+    ) ls
+    CROSS JOIN LATERAL (
+        SELECT billing.derive_invoice_line_end(
+            COALESCE(o.subscription_bill_kind, ''), ls.line_start, o.period_ends_at, l.service_ends_at,
+            l.billing_interval_months, l.billing_interval_hours, l.access_duration_hours,
+            l.provider_access_default, s.calendar_anchor_at, pt.from_due_at,
+            CASE WHEN s.terms_source = 'order:' || o.id::text THEN s.terms_due_at END
+        ) AS raw_end,
+        (SELECT min(sc.occurred_at)
+         FROM billing.subscription_changes sc
+         JOIN billing.prices tp ON tp.merchant_id = sc.merchant_id AND tp.id = sc.to_price_id
+         WHERE sc.merchant_id = s.merchant_id AND sc.subscription_id = s.id
+           AND sc.kind IN ('price', 'item_updated')
+           AND sc.occurred_at >= ls.line_start
+           AND tp.product_id <> l.product_id
+           AND (
+               (sc.kind = 'price' AND (l.subscription_item_id IS NULL OR EXISTS (
+                   SELECT 1 FROM billing.subscription_items si_p
+                   WHERE si_p.merchant_id = l.merchant_id AND si_p.id = l.subscription_item_id AND si_p.is_primary
+               )))
+               OR (sc.kind = 'item_updated' AND sc.subscription_item_id = l.subscription_item_id)
+           )) AS superseded_at
+    ) le
+    CROSS JOIN LATERAL unnest(p.entitlements) AS k(key)
+    WHERE l.merchant_id = $3::uuid
+      AND l.customer_id = $4::uuid
+      AND l.product_id IS NOT NULL AND l.source IS NULL AND l.amount >= 0
+      AND COALESCE(o.subscription_id, l.subscription_id) IS NOT NULL
+      AND p.entitlements && $1::text[]
+      AND k.key = ANY($1::text[])
+      AND NOT EXISTS (
+          SELECT 1 FROM billing.payments rp
+          WHERE rp.merchant_id = o.merchant_id AND rp.customer_id = o.customer_id
+            AND (rp.id = o.payment_id OR rp.invoice_id = o.id)
+            AND rp.deleted_at IS NULL AND rp.metadata->>'refund_access_revoked' = 'true'
+      )
+      AND ls.line_start IS NOT NULL AND le.raw_end IS NOT NULL
+      AND NOT (s.status = 'ended' AND s.ended_at IS NOT NULL AND s.end_reason IS DISTINCT FROM 'upgrade'
+               AND ls.line_start >= s.ended_at)
 ), merged AS (
     SELECT entitlement, range_agg(tstzrange(starts_at, ends_at, '[)')) AS held
     FROM windows WHERE starts_at < ends_at
@@ -43,10 +187,12 @@ LIMIT cardinality($1::text[])
 `
 
 type GetAccessTenureParams struct {
-	Entitlements []string
-	AtTime       time.Time
-	MerchantID   uuid.UUID
-	CustomerID   uuid.UUID
+	Entitlements         []string
+	AtTime               time.Time
+	MerchantID           uuid.UUID
+	CustomerID           uuid.UUID
+	SuspendWhenHeld      bool
+	SuspendDuringDunning bool
 }
 
 type GetAccessTenureRow struct {
@@ -55,16 +201,19 @@ type GetAccessTenureRow struct {
 }
 
 // One row per requested key: the union of the customer's windows of the
-// products granting it now, up to at_time; range_agg unions overlaps before
-// time is counted. A key a product gained later counts from each window's
-// start; a removed key counts nowhere. Future access, removed windows and
-// other customers or merchants cannot contribute.
+// products granting it now (independent grants/purchases/book_history plus
+// derived live/grace and historical paid subscription periods), up to at_time;
+// range_agg unions overlaps before time is counted. A key a product gained
+// later counts from each window's start; a removed key counts nowhere. Future
+// access, removed windows and other customers or merchants cannot contribute.
 func (q *Queries) GetAccessTenure(ctx context.Context, arg GetAccessTenureParams) ([]GetAccessTenureRow, error) {
 	rows, err := q.db.Query(ctx, getAccessTenure,
 		arg.Entitlements,
 		arg.AtTime,
 		arg.MerchantID,
 		arg.CustomerID,
+		arg.SuspendWhenHeld,
+		arg.SuspendDuringDunning,
 	)
 	if err != nil {
 		return nil, err

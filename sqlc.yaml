@@ -6,6 +6,7 @@ sql:
       - "internal/migrate/postgres/0001_schema.up.sql"
       - "internal/migrate/postgres/0002_single_owner_dunning_state.up.sql"
       - "internal/migrate/postgres/0003_fold_card_charge_collections.up.sql"
+      - "internal/migrate/postgres/0004_drop_derived_product_access.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:

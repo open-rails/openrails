@@ -1019,11 +1019,27 @@ func TestImportBook(t *testing.T) {
 			customer := m.customer.UUID()
 			_, err = converge.NewConvergeEngine(database, c.a.clock).Converge(merchant.WithID(t.Context(), c.a.alpha.MerchantID()), converge.Scope{Merchant: c.a.alpha.MerchantID(), Customer: &customer})
 			require.NoError(t, err)
-			require.Zero(t, c.count(t, "product_access", "customer_id = $2 AND source_type = 'subscription'", customer), "no subscription window is derived")
+			grants, err := invoke[*billing.ListPage[billing.EntitlementGrant]](t.Context(), c.a.alpha, "ListEntitlementGrants", billing.EntitlementGrantListParams{CustomerIDs: []billing.CustomerID{m.customer}})
+			require.NoError(t, err)
+			subCount := 0
+			for _, g := range grants.Items {
+				if g.SourceType == billing.EntitlementGrantSourceSubscription {
+					subCount++
+				}
+			}
+			require.Zero(t, subCount, "no subscription window is derived")
 		}
 		require.False(t, entitled(t, c.a.alpha, ivy.customer, "nmi:forever"), "an ended import gains no access from its read")
 		require.True(t, entitled(t, c.a.alpha, jay.customer, "nmi:forever"), "unverified keeps access")
-		require.NotZero(t, c.count(t, "product_access", "customer_id = $2 AND source_type = 'grace'", jay.customer.UUID()), "his landing's window")
+		jayGrants, err := invoke[*billing.ListPage[billing.EntitlementGrant]](t.Context(), c.a.alpha, "ListEntitlementGrants", billing.EntitlementGrantListParams{CustomerIDs: []billing.CustomerID{jay.customer}})
+		require.NoError(t, err)
+		jayGrace := 0
+		for _, g := range jayGrants.Items {
+			if g.SourceType == billing.EntitlementGrantSourceGrace && g.RevokedAt == nil {
+				jayGrace++
+			}
+		}
+		require.NotZero(t, jayGrace, "his landing's window")
 	})
 
 	t.Run("OR-J61-S15/a-books-end-of-a-held-row-is-a-conflict", func(t *testing.T) {
@@ -1599,15 +1615,29 @@ func (c *claimWorld) accessUntil(t *testing.T, m claimed, end time.Time) {
 	}
 }
 
-// graceWindows is a subscription's renewal-grace windows: how many it has
-// had, and when each one still open starts.
+// graceWindows is a subscription's derived renewal/book-grace windows: how many
+// exist via ListEntitlementGrants, and when each one still open starts.
 func graceWindows(t *testing.T, a *authorityWorld, subscription uuid.UUID) (int, []time.Time) {
 	t.Helper()
+	var custID uuid.UUID
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT customer_id FROM "+
+		pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
+		a.alpha.MerchantID().UUID(), subscription).Scan(&custID))
+	page, err := invoke[*billing.ListPage[billing.EntitlementGrant]](t.Context(), a.alpha, "ListEntitlementGrants", billing.EntitlementGrantListParams{
+		CustomerIDs: []billing.CustomerID{billing.CustomerID(custID)},
+	})
+	require.NoError(t, err)
 	var n int
 	var open []time.Time
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*), COALESCE(array_agg(starts_at ORDER BY starts_at) FILTER (WHERE revoked_at IS NULL AND deleted_at IS NULL AND ends_at IS NULL), '{}') FROM "+
-		pgx.Identifier{a.schema, "product_access"}.Sanitize()+" WHERE merchant_id = $1 AND source_type = 'grace' AND source_id = $2",
-		a.alpha.MerchantID().UUID(), subscription.String()).Scan(&n, &open))
+	wantSourceID := billing.SubscriptionID(subscription).String()
+	for _, g := range page.Items {
+		if g.SourceType == billing.EntitlementGrantSourceGrace && g.SourceID == wantSourceID {
+			n++
+			if g.RevokedAt == nil && g.EndsAt == nil {
+				open = append(open, g.StartsAt)
+			}
+		}
+	}
 	return n, open
 }
 

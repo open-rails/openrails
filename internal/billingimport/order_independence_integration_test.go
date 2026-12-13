@@ -52,12 +52,12 @@ type importedSubSnap struct {
 func readImportedSubSnap(t *testing.T, ctx context.Context, database *db.DB, schema string, mid uuid.UUID, railSubID string, now time.Time) importedSubSnap {
 	t.Helper()
 	var s importedSubSnap
-	var subID uuid.UUID
+	var subID, custID, prodID uuid.UUID
 	var dunningState, endReason *string
 	var endedAt, canceledAt, periodEndsAt, startedAt *time.Time
 	var priceID *uuid.UUID
 	require.NoError(t, database.DataPool().QueryRow(ctx, `
-		SELECT s.id, s.status,
+		SELECT s.id, s.customer_id, s.product_id, s.status,
 			`+schema+`.derive_dunning_state(
 				s.status, s.collection_policy, dc.id IS NOT NULL,
 				dc.dunning_wait, dc.dunning_resumed_at, dc.dunning_declines, dc.dunning_transient_declines
@@ -75,7 +75,7 @@ func readImportedSubSnap(t *testing.T, ctx context.Context, database *db.DB, sch
 			 ORDER BY i.created_at, i.id LIMIT 1
 		) dc ON true
 		WHERE s.merchant_id = $1 AND s.rail_subscription_id = $2 AND s.deleted_at IS NULL`,
-		mid, railSubID).Scan(&subID, &s.status, &dunningState, &s.cancelAtPeriodEnd, &endedAt, &canceledAt, &endReason, &periodEndsAt, &startedAt, &priceID))
+		mid, railSubID).Scan(&subID, &custID, &prodID, &s.status, &dunningState, &s.cancelAtPeriodEnd, &endedAt, &canceledAt, &endReason, &periodEndsAt, &startedAt, &priceID))
 	if dunningState != nil {
 		s.dunningState = *dunningState
 	}
@@ -128,13 +128,20 @@ func readImportedSubSnap(t *testing.T, ctx context.Context, database *db.DB, sch
 		SELECT count(*) FROM `+schema+`.psp_reads WHERE merchant_id = $1 AND subscription_id = $2`,
 		mid, subID).Scan(&s.queuedReads))
 
-	var accessCount int
-	require.NoError(t, database.DataPool().QueryRow(ctx, `
-		SELECT count(*) FROM `+schema+`.product_access
-		WHERE merchant_id = $1 AND source_id = $2 AND deleted_at IS NULL AND revoked_at IS NULL
-		  AND starts_at <= $3 AND (ends_at IS NULL OR ends_at > $3)`,
-		mid, subID.String(), now).Scan(&accessCount))
-	s.activeAccessAtNow = accessCount > 0
+	mctx := merchant.WithID(ctx, billing.MerchantID(mid))
+	ent := entitlements.NewEntitlementService(database, clockwork.NewFakeClockAt(now))
+	rows, _, err := ent.ListProductAccessPage(mctx, entitlements.ProductAccessFilter{
+		Customers: []uuid.UUID{custID},
+		Products:  []uuid.UUID{prodID},
+		LiveOnly:  true,
+	}, nil, 50)
+	require.NoError(t, err)
+	for _, r := range rows {
+		if r.SourceID == subID.String() {
+			s.activeAccessAtNow = true
+			break
+		}
+	}
 
 	require.NoError(t, database.DataPool().QueryRow(ctx, `
 		SELECT count(*) FROM `+schema+`.incidents
@@ -371,8 +378,12 @@ func TestOrderPermutationBookEndVsProviderPull(t *testing.T) {
 							mid.UUID(), subID, cust.UUID(), prodA, priceA1, pspID, jan1, feb1, apr1, feb20); err != nil {
 							return err
 						}
-						ent := entitlements.NewEntitlementService(database.NewWithPgxTx(tx), clock)
-						return ent.RecomputeCustomerAccessAt(ctx, cust.UUID(), now)
+						_, err = tx.Exec(ctx, `INSERT INTO `+schema+`.subscription_items (
+							merchant_id, id, subscription_id, customer_id, position, is_primary, product_id, price_id,
+							access_duration_hours_snapshot, created_at, updated_at
+						) VALUES ($1, $2, $3, $4, 0, true, $5, $6, 720, $7, $8)`,
+							mid.UUID(), uuid.New(), subID, cust.UUID(), prodA, priceA1, jan1, feb20)
+						return err
 					}
 					if err != nil {
 						return err
@@ -408,13 +419,19 @@ func TestOrderPermutationBookEndVsProviderPull(t *testing.T) {
 			st.endedAtMicro = endedAt.UTC().UnixMicro()
 			st.canceledAtMicro = canceledAt.UTC().UnixMicro()
 
-			var accessCount int
-			require.NoError(t, database.DataPool().QueryRow(t.Context(), `
-				SELECT count(*) FROM `+schema+`.product_access
-				WHERE merchant_id = $1 AND source_id = $2 AND deleted_at IS NULL AND revoked_at IS NULL
-				  AND starts_at <= $3 AND (ends_at IS NULL OR ends_at > $3)`,
-				mid.UUID(), subID.String(), now).Scan(&accessCount))
-			st.activeAccessAtNow = accessCount > 0
+			ent := entitlements.NewEntitlementService(database, clock)
+			rows, _, err := ent.ListProductAccessPage(mctx, entitlements.ProductAccessFilter{
+				Customers: []uuid.UUID{cust.UUID()},
+				Products:  []uuid.UUID{prodA},
+				LiveOnly:  true,
+			}, nil, 50)
+			require.NoError(t, err)
+			for _, r := range rows {
+				if r.SourceID == subID.String() {
+					st.activeAccessAtNow = true
+					break
+				}
+			}
 			return st
 		}
 

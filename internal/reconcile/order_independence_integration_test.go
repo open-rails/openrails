@@ -111,10 +111,16 @@ func (e *orderTestEnv) seedSub(t *testing.T, railSubID, status string, started, 
 		}); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx,
+		if _, err := tx.Exec(ctx,
 			`INSERT INTO `+e.schema+`.subscriptions (merchant_id, id, customer_id, product_id, price_id, payment_method_id, psp_id, rail, collection_policy, card_subscription, rail_subscription_id, status, access_duration_hours_snapshot, started_at, current_period_starts_at, current_period_ends_at, provider_read_at)
 			 VALUES ($1, $2, $3, $4, $5, $6, $7, 'nmi', 'nmi_schedule', true, $8, $9, 720, $10, $11, $12, $13)`,
-			e.mid.UUID(), subID, custID, e.prodID, e.priceID, pmID, e.pspID, railSubID, status, started, periodStart, periodEnd, e.now)
+			e.mid.UUID(), subID, custID, e.prodID, e.priceID, pmID, e.pspID, railSubID, status, started, periodStart, periodEnd, e.now); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx,
+			`INSERT INTO `+e.schema+`.subscription_items (merchant_id, id, subscription_id, customer_id, position, is_primary, product_id, price_id, access_duration_hours_snapshot, provider_access_default_snapshot)
+			 VALUES ($1, $2, $3, $4, 0, true, $5, $6, 720, false)`,
+			e.mid.UUID(), uuid.New(), subID, custID, e.prodID, e.priceID)
 		return err
 	}))
 	return custID, pmID, subID

@@ -22,6 +22,7 @@ import (
 	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/shared/calendarutil"
@@ -678,7 +679,11 @@ func (s *Service) runCutInSession(ctx context.Context, sess *mrrSession, plan *P
 		}
 		del = sess.del
 	}
-	stmts, err := compileRawWithProjection(plan, mid.UUID(), nil, del, sess.projected)
+	dunningPolicy, err := entitlements.LoadDunningAccessPolicy(ctx, s.db)
+	if err != nil {
+		return nil, false, err
+	}
+	stmts, err := compileRawWithProjection(plan, mid.UUID(), nil, del, sess.projected, dunningPolicy)
 	if err != nil {
 		return nil, false, err
 	}
@@ -740,7 +745,11 @@ func (s *Service) runCut(ctx context.Context, plan *Plan) ([][]any, bool, error)
 	if err != nil {
 		return nil, false, err
 	}
-	stmts, err := compile(plan, mid.UUID(), burns, del)
+	dunningPolicy, err := entitlements.LoadDunningAccessPolicy(ctx, s.db)
+	if err != nil {
+		return nil, false, err
+	}
+	stmts, err := compile(plan, mid.UUID(), burns, del, dunningPolicy)
 	if err != nil {
 		return nil, false, err
 	}
@@ -830,7 +839,11 @@ func (s *Service) Explain(ctx context.Context, plan *Plan) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	stmts, err := compile(plan, mid.UUID(), nil, del)
+	dunningPolicy, err := entitlements.LoadDunningAccessPolicy(ctx, s.db)
+	if err != nil {
+		return nil, err
+	}
+	stmts, err := compile(plan, mid.UUID(), nil, del, dunningPolicy)
 	if err != nil {
 		return nil, err
 	}

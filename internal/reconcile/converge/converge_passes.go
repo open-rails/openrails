@@ -101,73 +101,6 @@ func (p *derivePass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 		})
 	}
 
-	// Heal any derived product_access drift deterministically through
-	// RecomputeCustomerAccess (customer-scoped via a lock-free dry-run check
-	// first so clean customers take zero spend locks, or merchant-wide over
-	// customers flagged by the bounded drift query).
-	now := p.e.Now()
-	mctx := merchant.WithID(ctx, scope.Merchant)
-	entSvc := entitlements.NewEntitlementService(p.e.DB)
-	planCustomer := func(cid uuid.UUID) error {
-		diff, err := entSvc.PlanCustomerAccessAt(mctx, cid, now)
-		if err != nil {
-			return fmt.Errorf("derive: plan customer access %s: %w", cid, err)
-		}
-		if diff.Empty() {
-			return nil
-		}
-		kind := KindAccessProjection
-		subjectKey := "customer:" + cid.String()
-		for _, ins := range diff.Inserts {
-			if ins.SourceType == models.AccessSourceSubscription {
-				if _, err := uuid.Parse(ins.SourceID); err == nil {
-					kind = KindSubscriptionGrant
-					subjectKey = "subscription:" + ins.SourceID
-					break
-				}
-			}
-		}
-		customerID := cid
-		out = append(out, ConvergeFinding{
-			Kind:       kind,
-			Shape:      ShapeMismatch,
-			Class:      ClassAuto,
-			Severity:   SeverityHigh,
-			SubjectKey: subjectKey,
-			Provider:   "self",
-			Repair: func(ctx context.Context) error {
-				return entSvc.RecomputeCustomerAccessAt(merchant.WithID(ctx, scope.Merchant), customerID, now)
-			},
-		})
-		return nil
-	}
-	if customer != nil {
-		if err := planCustomer(*customer); err != nil {
-			return nil, err
-		}
-	} else {
-		suspendDuringDunning := false
-		if p.e.DB.MerchantConfig() != nil {
-			if pol, perr := subscriptions.DunningPolicy(mctx, p.e.DB); perr == nil {
-				suspendDuringDunning = pol.SuspendAccess
-			}
-		}
-		drifted, err := p.e.DB.Gen(ctx).ListCustomersWithAccessDrift(ctx, gen.ListCustomersWithAccessDriftParams{
-			MerchantID:           scope.Merchant.UUID(),
-			Now:                  now,
-			SuspendDuringDunning: suspendDuringDunning,
-			RowLimit:             convergeScanCap,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("derive: scan customers with access drift: %w", err)
-		}
-		for _, cid := range drifted {
-			if err := planCustomer(cid); err != nil {
-				return nil, err
-			}
-		}
-	}
-
 	return out, nil
 }
 
@@ -367,9 +300,17 @@ func (*notifyPass) Plane() string { return "NOTIFY" }
 func (p *notifyPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, error) {
 	q := p.e.DB.Gen(ctx)
 	now := p.e.Now()
+	policy, err := entitlements.LoadDunningAccessPolicy(merchant.WithID(ctx, scope.Merchant), p.e.DB)
+	if err != nil {
+		return nil, fmt.Errorf("notify: load dunning policy: %w", err)
+	}
 	closed, err := q.ListRecentlyClosedLastAccessWindows(ctx, gen.ListRecentlyClosedLastAccessWindowsParams{
-		MerchantID: scope.Merchant.UUID(), CustomerID: scope.Customer,
-		ClosedAfter: now.Add(-p.lookback), Now: now,
+		MerchantID:           scope.Merchant.UUID(),
+		CustomerID:           scope.Customer,
+		ClosedAfter:          now.Add(-p.lookback),
+		Now:                  now,
+		SuspendDuringDunning: policy.SuspendDuringDunning,
+		SuspendWhenHeld:      policy.SuspendWhenHeld,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("notify: scan recently closed access windows: %w", err)
@@ -457,18 +398,11 @@ func (p *conPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, erro
 	if scopeErr != nil {
 		return nil, scopeErr
 	}
-	orphanSubs, err := q.ConOrphanAccessSubscriptionSource(ctx, gen.ConOrphanAccessSubscriptionSourceParams{
-		MerchantID: scopeMerchantID.UUID(),
-		Now:        now, CustomerID: cust, RowLimit: convergeScanCap,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("con: scan orphan subscription sources: %w", err)
-	}
 	orphanPays, err := q.ConOrphanAccessPaymentSource(ctx, gen.ConOrphanAccessPaymentSourceParams{MerchantID: scopeMerchantID.UUID(), CustomerID: cust, RowLimit: convergeScanCap})
 	if err != nil {
 		return nil, fmt.Errorf("con: scan orphan payment sources: %w", err)
 	}
-	markTruncated(ctx, max(len(orphanSubs), len(orphanPays)), KindSourceGone)
+	markTruncated(ctx, len(orphanPays), KindSourceGone)
 	// Free grants have no source row to dangle: their idempotency key is
 	// their provenance.
 
@@ -487,10 +421,6 @@ func (p *conPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, erro
 			// surface-only: a dangling source has no safe auto-repair (it may be a
 			// valid historical record or a real corruption) — an admin decides.
 		})
-	}
-	for i := range orphanSubs {
-		r := orphanSubs[i]
-		emit(r.AccessID, r.UserID, r.ProductID, r.SourceType, r.SourceID, r.PaymentID)
 	}
 	for i := range orphanPays {
 		r := orphanPays[i]
@@ -723,7 +653,6 @@ func (*conPass) Standing() []Kind {
 		KindStillBillingDuplicate,
 		KindStillBillingCanceled,
 		KindStillBillingAccessMissing,
-		KindActiveSubAccessMissing,
 		KindDriftProviderEnded,
 		KindDriftUnlinkedSchedule,
 		KindDriftTermsMismatch,

@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/notificationinbox"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
@@ -175,8 +176,17 @@ func qualifyMembershipAccessNotification(ctx context.Context, database *db.DB, n
 		return err
 	}
 	q := database.Gen(ctx)
+	policy, err := entitlements.LoadDunningAccessPolicy(ctx, database)
+	if err != nil {
+		return err
+	}
 	access, err := q.SubscriptionNotificationAccess(ctx, gen.SubscriptionNotificationAccessParams{
-		MerchantID: mid.UUID(), CustomerID: n.CustomerID, SubscriptionID: n.Data.SubscriptionID.UUID().String(), AtTime: n.CreatedAt,
+		MerchantID:           mid.UUID(),
+		CustomerID:           n.CustomerID,
+		SubscriptionID:       n.Data.SubscriptionID.UUID(),
+		AtTime:               n.CreatedAt,
+		SuspendDuringDunning: policy.SuspendDuringDunning,
+		SuspendWhenHeld:      policy.SuspendWhenHeld,
 	})
 	if err != nil {
 		return err
@@ -194,10 +204,12 @@ func qualifyMembershipAccessNotification(ctx context.Context, database *db.DB, n
 	if access.ClosedAt.IsZero() {
 		if n.Data.AccessEnded && !n.Data.ProductID.IsZero() {
 			live, err := q.HasLiveProductAccess(ctx, gen.HasLiveProductAccessParams{
-				MerchantID: mid.UUID(),
-				CustomerID: n.CustomerID,
-				ProductID:  n.Data.ProductID.UUID(),
-				AtTime:     n.CreatedAt,
+				MerchantID:           mid.UUID(),
+				CustomerID:           n.CustomerID,
+				ProductID:            n.Data.ProductID.UUID(),
+				AtTime:               n.CreatedAt,
+				SuspendDuringDunning: policy.SuspendDuringDunning,
+				SuspendWhenHeld:      policy.SuspendWhenHeld,
 			})
 			if err != nil {
 				return err

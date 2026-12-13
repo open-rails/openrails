@@ -82,9 +82,22 @@ SELECT
   EXISTS (SELECT 1 FROM billing.subscriptions WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND deleted_at IS NULL
           AND status IN ('active', 'past_due')
           AND NOT cancel_at_period_end)::boolean AS subscriptions,
-  EXISTS (SELECT 1 FROM billing.product_access WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-          AND source_type IN ('subscription', 'grace') AND revoked_at IS NULL AND deleted_at IS NULL
-          AND (ends_at IS NULL OR ends_at > sqlc.arg(now)::timestamptz))::boolean AS paid_access,
+  (EXISTS (SELECT 1 FROM billing.subscriptions s
+           WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.deleted_at IS NULL
+             AND s.status IN ('active', 'past_due')
+             AND (s.current_period_ends_at IS NULL OR s.current_period_ends_at > sqlc.arg(now)::timestamptz
+                  OR NOT s.cancel_at_period_end))
+   OR EXISTS (SELECT 1 FROM billing.invoice_lines l
+              JOIN billing.invoices o ON o.merchant_id = l.merchant_id AND o.id = l.invoice_id AND o.status = 'paid'
+              JOIN billing.subscriptions s ON s.merchant_id = l.merchant_id AND s.id = COALESCE(o.subscription_id, l.subscription_id) AND s.deleted_at IS NULL
+              WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid
+                AND l.product_id IS NOT NULL AND l.source IS NULL AND l.amount >= 0
+                AND COALESCE(o.subscription_id, l.subscription_id) IS NOT NULL
+                AND COALESCE(l.service_ends_at, o.period_ends_at) > sqlc.arg(now)::timestamptz
+                AND (l.service_ended_at IS NULL OR l.service_ended_at > sqlc.arg(now)::timestamptz)
+                AND (s.status <> 'ended' OR s.end_reason = 'upgrade'
+                     OR (s.ended_at IS NOT NULL AND s.current_period_ends_at IS NOT NULL
+                         AND s.ended_at >= s.current_period_ends_at AND l.access_duration_hours IS NOT NULL))))::boolean AS paid_access,
   EXISTS (SELECT 1 FROM billing.invoices WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND status = 'open')::boolean AS invoices,
   EXISTS (SELECT 1 FROM billing.checkout_sessions WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND status = 'open'
           AND (expires_at > sqlc.arg(now)::timestamptz OR payment_status = 'processing'))::boolean AS checkouts,

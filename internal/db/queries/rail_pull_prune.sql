@@ -56,21 +56,46 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND (sqlc.narg(until)::timestamptz IS NULL OR occurred_at <= sqlc.narg(until)::timestamptz);
 
 -- name: SubscriptionHasGrant :one
--- A subscription that granted access (including renewal or import grace) is
--- retracted through convergence, never row-deleted, which would orphan its
--- access: prune only surfaces it.
-SELECT EXISTS(
-  SELECT 1 FROM billing.product_access
-  WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-    AND source_type IN ('subscription', 'grace')
-    AND source_id = sqlc.arg(subscription_id)::uuid::text
-) AS has_grant;
+-- A subscription that granted access (paid invoice, payment, book history, or
+-- verified/book-bridged period) is retracted through convergence, never
+-- row-deleted: prune only surfaces it.
+SELECT (
+  EXISTS(
+    SELECT 1 FROM billing.invoices o
+    WHERE o.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND o.subscription_id = sqlc.arg(subscription_id)::uuid
+      AND o.status = 'paid'
+  )
+  OR EXISTS(
+    SELECT 1 FROM billing.payments p
+    WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND p.subscription_id = sqlc.arg(subscription_id)::uuid
+      AND p.deleted_at IS NULL
+      AND p.reversal_kind IS NULL
+      AND p.amount > 0
+  )
+  OR EXISTS(
+    SELECT 1 FROM billing.product_access pa
+    WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND pa.source_type = 'book_history'
+      AND pa.source_id = sqlc.arg(subscription_id)::uuid::text
+      AND pa.deleted_at IS NULL
+  )
+  OR EXISTS(
+    SELECT 1 FROM billing.subscriptions s
+    WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND s.id = sqlc.arg(subscription_id)::uuid
+      AND s.deleted_at IS NULL
+      AND (s.current_period_ends_at IS NOT NULL OR s.status IN ('active', 'past_due'))
+  )
+)::boolean AS has_grant;
 
 -- name: PaymentHasProtectedDependents :one
--- A payment that feeds non-subscription access or a wallet grant, reverses a grant's payment, or backs a refund or an operation is
--- retracted through convergence, never pruned. Subscription/grace access is owned by its subscription (SubscriptionHasGrant).
+-- A payment that feeds purchase/grant access or a wallet grant, reverses a
+-- grant's payment, or backs a refund or an operation is retracted through
+-- convergence, never pruned.
 SELECT
-  EXISTS(SELECT 1 FROM billing.product_access WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND payment_id = sqlc.arg(payment_id)::uuid AND source_type NOT IN ('subscription', 'grace'))
+  EXISTS(SELECT 1 FROM billing.product_access WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND payment_id = sqlc.arg(payment_id)::uuid)
   OR EXISTS(SELECT 1 FROM billing.credit_grants WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND payment_id = sqlc.arg(payment_id)::uuid)
   OR EXISTS(SELECT 1 FROM billing.payments r JOIN billing.credit_grants c ON c.merchant_id = r.merchant_id AND c.payment_id = r.refunded_payment_id
       WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.id = sqlc.arg(payment_id)::uuid)
@@ -84,7 +109,7 @@ UPDATE billing.product_access
 SET deleted_at = sqlc.arg(now)::timestamptz,
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
-  AND source_type IN ('subscription', 'grace')
+  AND source_type = 'book_history'
   AND source_id = sqlc.arg(subscription_id)::uuid::text
   AND deleted_at IS NULL
 RETURNING id;

@@ -1,22 +1,6 @@
 -- CON plane (conPass) queries, all merchant-scoped. A non-NULL customer_id
 -- restricts the scan to that customer (inline Converge); NULL scans the merchant.
 
--- A live window with a dangling subscription source is derive.access.unjustified's;
--- this reports only non-live dangling references (revoked/expired rows).
--- name: ConOrphanAccessSubscriptionSource :many
-SELECT pa.id AS access_id, pa.customer_id::text AS user_id, pa.product_id, pa.source_type, pa.source_id, pa.payment_id
-FROM billing.product_access pa
-LEFT JOIN billing.subscriptions sub ON sub.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.source_id = sub.id::text AND sub.deleted_at IS NULL
-WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.source_type = 'subscription'
-  AND pa.deleted_at IS NULL
-  AND sub.id IS NULL
-  AND NOT (pa.revoked_at IS NULL
-           AND pa.starts_at <= sqlc.arg(now)::timestamptz
-           AND (pa.ends_at IS NULL OR pa.ends_at > sqlc.arg(now)::timestamptz))
-  AND (sqlc.narg(customer_id)::uuid IS NULL OR pa.customer_id = sqlc.narg(customer_id)::uuid)
-ORDER BY pa.id
-LIMIT sqlc.arg(row_limit)::int;
-
 -- name: ConOrphanAccessPaymentSource :many
 SELECT pa.id AS access_id, pa.customer_id::text AS user_id, pa.product_id, pa.source_type, pa.source_id, pa.payment_id
 FROM billing.product_access pa

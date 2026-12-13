@@ -249,7 +249,11 @@ func (s *Service) PrepareUsageTx(ctx context.Context, q *gen.Queries, settled *U
 	// an item.
 	granted := map[uuid.UUID]map[string]bool{}
 	if len(defs) > 0 && len(customers) > 0 {
-		if b.grants, err = allowances.LoadEntitled(ctx, q, merchantID, now, customers); err != nil {
+		policy, err := loadDunningAccessPolicy(ctx, s.db)
+		if err != nil {
+			return nil, err
+		}
+		if b.grants, err = allowances.LoadEntitled(ctx, q, merchantID, now, customers, policy); err != nil {
 			return nil, err
 		}
 		if len(limits) > 0 {
@@ -327,7 +331,11 @@ type stampedItem struct {
 func (s *Service) stampItems(ctx context.Context, q *gen.Queries, b *UsageIntake, defs []allowances.Definition, meters map[string]allowances.Meter,
 	granted map[uuid.UUID]map[string]bool, anchors map[account]periodAnchor) ([]stampedItem, error) {
 	stamped := make([]stampedItem, len(b.items))
-	pricing, err := b.usagePricing(ctx, q)
+	policy, err := loadDunningAccessPolicy(ctx, s.db)
+	if err != nil {
+		return nil, err
+	}
+	pricing, err := b.usagePricing(ctx, q, policy)
 	if err != nil {
 		return nil, err
 	}
@@ -394,7 +402,7 @@ func (s *Service) stampItems(ctx context.Context, q *gen.Queries, b *UsageIntake
 
 // usagePricing reads what prices the batch's priced items: the live metered
 // prices of their event types and their customers' plans over their times.
-func (b *UsageIntake) usagePricing(ctx context.Context, q *gen.Queries) (*usagePricing, error) {
+func (b *UsageIntake) usagePricing(ctx context.Context, q *gen.Queries, policy allowances.AccessPolicy) (*usagePricing, error) {
 	var eventTypes []string
 	var customers []uuid.UUID
 	var since, until time.Time
@@ -417,7 +425,7 @@ func (b *UsageIntake) usagePricing(ctx context.Context, q *gen.Queries) (*usageP
 			until = it.OccurredAt
 		}
 	}
-	return loadUsagePricing(ctx, q, b.merchant, eventTypes, customers, since, until)
+	return loadUsagePricing(ctx, q, b.merchant, eventTypes, customers, since, until, policy)
 }
 
 // locateItems adds what each item counts to the rate allowances the customer

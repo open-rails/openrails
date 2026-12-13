@@ -9,13 +9,11 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/collection"
-	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/notice"
 	"github.com/open-rails/openrails/internal/notificationinbox"
@@ -189,16 +187,6 @@ func openCaseAt(ctx context.Context, d *db.DB, sub *models.Subscription, due, no
 	return c, nil
 }
 
-// regrantDunningAccess applies the current access_during_dunning to a
-// dunned member via deterministic access recomputation.
-func regrantDunningAccess(ctx context.Context, d *db.DB, subscriptionID uuid.UUID, now time.Time) error {
-	sub, err := NewSubscriptionRepo(d).GetByIDForUpdate(ctx, subscriptionID)
-	if err != nil || sub.Status != models.StatusPastDue {
-		return err
-	}
-	return entitlements.NewEntitlementService(d, clockwork.NewFakeClockAt(now)).RecomputeCustomerAccess(ctx, sub.CustomerID)
-}
-
 // CaseInvoiceFor is the open renewal invoice of sub's current due, its
 // dunning case's, read without a lock; false when it has none.
 func CaseInvoiceFor(ctx context.Context, d *db.DB, sub *models.Subscription) (gen.BillingInvoice, bool, error) {
@@ -279,13 +267,12 @@ func DueInstant(sub *models.Subscription, c collection.Case, ok bool) time.Time 
 // spaced from that decline by the new interval, never before standing advice;
 // one the new policy no longer allows keeps its time, and the due pass ends
 // the case then (EndPolicySpent); a renewal's wait for a card ends the new
-// window after its start. When access_during_dunning changed, every dunned
-// member's access follows it. Bounded by the merchant's open cases.
+// window after its start. Access during dunning is derived on read from the
+// current policy, so no per-customer rewrite is needed.
 func ReplanDunningPolicy(ctx context.Context, d *db.DB, merchantID uuid.UUID, before *collection.Policy, after collection.Policy, now time.Time) error {
 	policy := after
 	schedule := before == nil || !reflect.DeepEqual(before.Tiers, after.Tiers)
-	access := before == nil || before.SuspendAccess != after.SuspendAccess
-	if !schedule && !access {
+	if !schedule {
 		return nil
 	}
 	rows, err := d.Gen(ctx).ListDunningReplans(ctx, merchantID)
@@ -295,14 +282,6 @@ func ReplanDunningPolicy(ctx context.Context, d *db.DB, merchantID uuid.UUID, be
 	for _, inv := range rows {
 		c, ok := collection.CaseOf(inv)
 		if !ok {
-			continue
-		}
-		if access && c.Renewal && inv.SubscriptionID != nil {
-			if err := regrantDunningAccess(ctx, d, *inv.SubscriptionID, now); err != nil {
-				return err
-			}
-		}
-		if !schedule {
 			continue
 		}
 		switch {
@@ -332,20 +311,8 @@ func ReplanDunningPolicy(ctx context.Context, d *db.DB, merchantID uuid.UUID, be
 	return nil
 }
 
-// ReapplyHeldRenewalAccess re-derives the access of every active engine
-// member after access_while_renewal_held changed: its renewal grace reads it.
-// Each member is recomputed in its own transaction, so no lock outlives one
-// member. Bounded by the merchant's active engine members.
+// ReapplyHeldRenewalAccess is a no-op because held-renewal access is derived
+// on read directly from the merchant's current policy.
 func ReapplyHeldRenewalAccess(ctx context.Context, d *db.DB, merchantID uuid.UUID, now time.Time) error {
-	customers, err := d.Gen(ctx).ListHeldRenewalCustomers(ctx, merchantID)
-	if err != nil {
-		return fmt.Errorf("list held renewal customers: %w", err)
-	}
-	ent := entitlements.NewEntitlementService(d)
-	for _, customerID := range customers {
-		if err := ent.RecomputeCustomerAccessAt(ctx, customerID, now); err != nil {
-			return fmt.Errorf("recompute access for customer %s: %w", customerID, err)
-		}
-	}
 	return nil
 }

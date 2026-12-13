@@ -1009,23 +1009,44 @@ func TestSubmittedRenewalGrace(t *testing.T) {
 	})
 	t.Run("OR-J04-S93/a-successful-renewal-keeps-its-access-write-count", func(t *testing.T) {
 		a, _, sub := nmiEngineMembership(t, suspendHeld)
-		windows := func() int {
+		persistedRows := func() int {
 			var n int
 			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "product_access"}.Sanitize()+" WHERE customer_id=$1", sub.CustomerID.UUID()).Scan(&n))
 			return n
 		}
-		before := windows()
+		listGrants := func() []billing.EntitlementGrant {
+			page, err := invoke[*billing.ListPage[billing.EntitlementGrant]](t.Context(), a.alpha, "ListEntitlementGrants", billing.EntitlementGrantListParams{CustomerIDs: []billing.CustomerID{sub.CustomerID}})
+			require.NoError(t, err)
+			return page.Items
+		}
+		beforePersisted := persistedRows()
+		beforeSubWindows := 0
+		for _, g := range listGrants() {
+			if g.SourceType == billing.EntitlementGrantSourceSubscription {
+				beforeSubWindows++
+			}
+		}
 		row := executeEngineRenewal(t, a, sub)
 		require.Equal(t, intents.StatusSucceeded, row.Status)
-		require.Equal(t, 1, windows()-before, "only its new paid period; renewal grace updates in place with no extra submitted-renewal window")
+		require.Equal(t, beforePersisted, persistedRows(), "subscription renewal writes no derived product_access rows")
 		current := subscriptionState(t, a, sub.ID, "active")
-		var graceCount int
+		afterGrants := listGrants()
+		afterSubWindows, graceCount := 0, 0
 		var graceStart time.Time
 		var graceEnd *time.Time
-		require.NoError(t, a.pool.QueryRow(t.Context(),
-			"SELECT count(*), min(starts_at), min(ends_at) FROM "+pgx.Identifier{a.schema, "product_access"}.Sanitize()+
-				" WHERE customer_id=$1 AND source_type='grace' AND deleted_at IS NULL AND revoked_at IS NULL",
-			sub.CustomerID.UUID()).Scan(&graceCount, &graceStart, &graceEnd))
+		for _, g := range afterGrants {
+			switch g.SourceType {
+			case billing.EntitlementGrantSourceSubscription:
+				afterSubWindows++
+			case billing.EntitlementGrantSourceGrace:
+				if g.RevokedAt == nil {
+					graceCount++
+					graceStart = g.StartsAt
+					graceEnd = g.EndsAt
+				}
+			}
+		}
+		require.Equal(t, 1, afterSubWindows-beforeSubWindows, "only its new paid period; renewal grace updates in place with no extra submitted-renewal window")
 		require.Equal(t, 1, graceCount, "one bounded grace window updated in place")
 		sameInstant(t, *current.CurrentPeriodEndsAt, graceStart)
 		require.NotNil(t, graceEnd, "bounded suspend-when-held grace")

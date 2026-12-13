@@ -715,20 +715,18 @@ func TestUndeclaredScheduleLands(t *testing.T) {
 
 		// Its window starts from NMI's latest paid renewal in the current
 		// cycle rather than fabricating sync time.
-		var started, granted time.Time
-		require.NoError(t, c.a.pool.QueryRow(t.Context(), "SELECT s.started_at, pa.starts_at FROM "+pgx.Identifier{c.a.schema, "subscriptions"}.Sanitize()+" s JOIN "+
-			pgx.Identifier{c.a.schema, "product_access"}.Sanitize()+" pa ON pa.merchant_id = s.merchant_id AND pa.source_type = 'subscription' AND pa.source_id = s.id::text WHERE s.merchant_id = $1 AND s.rail_subscription_id = $2",
-			c.a.alpha.MerchantID().UUID(), later).Scan(&started, &granted), "its grant states a start")
+		var started time.Time
+		require.NoError(t, c.a.pool.QueryRow(t.Context(), "SELECT started_at FROM "+pgx.Identifier{c.a.schema, "subscriptions"}.Sanitize()+" WHERE merchant_id = $1 AND rail_subscription_id = $2",
+			c.a.alpha.MerchantID().UUID(), later).Scan(&started), "its subscription states a start")
 		require.True(t, started.Equal(again.UTC().Truncate(24*time.Hour)), "its start is NMI's: %s", started)
 		expectedPeriodStart := again.Add(7 * claimDay).UTC()
-		require.True(t, granted.Equal(expectedPeriodStart), "current paid period start comes from NMI's charge (%s), not sync time: %s", expectedPeriodStart, granted)
 		windows, err := invoke[*billing.ListPage[billing.EntitlementGrant]](t.Context(), c.a.alpha, "ListEntitlementGrants", billing.EntitlementGrantListParams{CustomerIDs: []billing.CustomerID{m.customer}})
 		require.NoError(t, err)
 		paid := 0
 		for _, w := range windows.Items {
 			if w.SourceType == billing.EntitlementGrantSourceSubscription {
 				paid++
-				require.True(t, w.StartsAt.Equal(granted), "the wire states it: %s", w.StartsAt)
+				require.True(t, w.StartsAt.Equal(expectedPeriodStart), "current paid period start comes from NMI's charge (%s), not sync time: %s", expectedPeriodStart, w.StartsAt)
 			}
 		}
 		require.Equal(t, 1, paid)
@@ -887,8 +885,17 @@ func TestFirstRead(t *testing.T) {
 			annID, started, current, next), "%+v", c.stored(t, ann))
 		// Her access is held from the period's start; the product grants its
 		// key only from when it was created, now.
-		require.Equal(t, 1, c.count(t, "product_access", "customer_id = $2 AND source_type = 'subscription' AND source_id = $3 AND starts_at = $4 AND (ends_at IS NULL OR ends_at >= $5) AND revoked_at IS NULL AND deleted_at IS NULL",
-			ann.customer.UUID(), annID.String(), current, next), "her access window is the period NMI's schedule is in")
+		annGrants, err := invoke[*billing.ListPage[billing.EntitlementGrant]](t.Context(), c.a.alpha, "ListEntitlementGrants", billing.EntitlementGrantListParams{CustomerIDs: []billing.CustomerID{ann.customer}})
+		require.NoError(t, err)
+		annMatches := 0
+		wantAnnSource := billing.SubscriptionID(annID).String()
+		for _, g := range annGrants.Items {
+			if g.SourceType == billing.EntitlementGrantSourceSubscription && g.SourceID == wantAnnSource &&
+				g.StartsAt.Equal(current) && (g.EndsAt == nil || !g.EndsAt.Before(next)) && g.RevokedAt == nil {
+				annMatches++
+			}
+		}
+		require.Equal(t, 1, annMatches, "her access window is the period NMI's schedule is in")
 		for _, at := range []time.Time{c.now, next.Add(-time.Hour)} {
 			got, err := c.a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: ann.customer, Entitlements: []string{"nmi:member"}, At: at})
 			require.NoError(t, err)

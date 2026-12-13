@@ -107,6 +107,11 @@ func TestSQLQueryPlanIndexesAndPlans(t *testing.T) {
 		"psp_reads_preparatory_due_idx",
 		"customer_contacts_user_name_idx",
 		"provider_schedules_tombstone_retention_idx",
+		"subscription_items_customer_product_live_idx",
+		"subscription_items_product_customer_live_idx",
+		"invoice_lines_customer_product_sub_idx",
+		"invoice_lines_product_customer_sub_idx",
+		"invoices_paid_sub_period_ends_idx",
 	}
 	for _, idx := range expectedIndexes {
 		var valid, ready bool

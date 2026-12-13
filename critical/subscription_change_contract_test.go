@@ -26,7 +26,6 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantarchive"
-	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/stripemock"
@@ -469,9 +468,6 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		payment, err := a.alpha.Payments().Get(t.Context(), billing.PaymentID(paymentID))
 		require.NoError(t, err)
 		require.Equal(t, decUSD(refundAmount), payment.AmountRefunded)
-		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
-		ent := entitlements.NewEntitlementService(internalengine.Graph(a.engine).Runtime.DB, a.clock)
-		require.NoError(t, ent.RecomputeCustomerAccess(ctx, sub.CustomerID.UUID()))
 		access, err = a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:higher"}})
 		require.NoError(t, err)
 		require.False(t, access.Entitlements["membership:higher"])
@@ -549,9 +545,6 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		payment, err := a.alpha.Payments().Get(t.Context(), billing.PaymentID(paymentID))
 		require.NoError(t, err)
 		require.Equal(t, decUSD(refundAmount), payment.AmountRefunded)
-		ctx := merchant.WithID(t.Context(), mid)
-		ent := entitlements.NewEntitlementService(internalengine.Graph(a.engine).Runtime.DB, a.clock)
-		require.NoError(t, ent.RecomputeCustomerAccess(ctx, sub.CustomerID.UUID()))
 		access, err = a.alpha.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:higher"}})
 		require.NoError(t, err)
 		require.False(t, access.Entitlements["membership:higher"])
@@ -1039,10 +1032,10 @@ func TestEngineInPlaceUpgrades(t *testing.T) {
 		upgradePayload, err := subscriptions.DecodeInitialMembershipPayload(intentRow)
 		require.NoError(t, err)
 
-		// Before the second renewal, verify CountUnpaidEngineRenewalAccess recognizes the accepted_upgrade grant after a prior renewal.
-		unpaid, err := rt.DB.Gen(ctx).CountUnpaidEngineRenewalAccess(ctx, a.alpha.MerchantID().UUID())
+		// Before the second renewal, verify CountUnpaidEngineRenewalInvoices recognizes the accepted_upgrade after a prior renewal.
+		unpaid, err := rt.DB.Gen(ctx).CountUnpaidEngineRenewalInvoices(ctx, a.alpha.MerchantID().UUID())
 		require.NoError(t, err)
-		require.Zero(t, unpaid, "accepted_upgrade grant after renewal must not be flagged as unpaid renewal access")
+		require.Zero(t, unpaid, "accepted_upgrade after renewal must not be flagged as unpaid renewal invoice")
 
 		// Advance and renew the upgraded subscription so sub.CurrentPeriodEndsAt moves forward.
 		upgraded, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)

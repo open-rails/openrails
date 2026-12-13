@@ -31,7 +31,7 @@ SELECT s.id,
        ps.next_billing_at AS provider_next_billing_at,
        ps.observed_at AS provider_observed_at,
        ps.observation_source,
-       EXISTS (
+       (EXISTS (
            SELECT 1
            FROM billing.product_access pa
            WHERE pa.merchant_id = s.merchant_id
@@ -41,7 +41,51 @@ SELECT s.id,
              AND pa.revoked_at IS NULL
              AND pa.starts_at <= sqlc.arg(now)::timestamptz
              AND (pa.ends_at IS NULL OR pa.ends_at > sqlc.arg(now)::timestamptz)
-       )::boolean AS has_active_access
+       ) OR EXISTS (
+           SELECT 1
+           FROM billing.subscription_items si
+           JOIN billing.subscriptions ls
+             ON ls.merchant_id = si.merchant_id AND ls.id = si.subscription_id
+            AND ls.deleted_at IS NULL
+            AND ls.status IN ('active', 'past_due')
+           LEFT JOIN billing.prices lpr ON lpr.merchant_id = ls.merchant_id AND lpr.id = ls.price_id
+           LEFT JOIN LATERAL (
+               SELECT ir.applied_as_of AS as_of
+               FROM billing.import_records ir
+               WHERE ls.collection_policy <> 'engine'
+                 AND (ls.current_period_ends_at IS NULL OR ls.current_period_starts_at IS NULL)
+                 AND ir.merchant_id = ls.merchant_id AND ir.kind = 'subscription' AND ir.object_id = ls.id
+               ORDER BY ir.applied_as_of DESC NULLS LAST, ir.id DESC
+               LIMIT 1
+           ) book ON true
+           CROSS JOIN LATERAL (
+               SELECT
+                   billing.derive_sub_item_window_start(
+                       ls.status, ls.collection_policy, ls.cancel_at_period_end, ls.canceled_at,
+                       si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
+                       ls.current_period_starts_at, ls.current_period_ends_at, ls.started_at, ls.created_at,
+                       lpr.billing_interval_months, lpr.billing_interval_hours, book.as_of, sqlc.arg(now)::timestamptz
+                   ) AS w_start,
+                   billing.derive_sub_item_window_end(
+                       ls.status, ls.collection_policy, ls.cancel_at_period_end, ls.canceled_at,
+                       ls.end_reason, ls.ended_at, ls.provider_read_at,
+                       si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
+                       ls.calendar_anchor_at, si.is_primary,
+                       ls.current_period_starts_at, ls.current_period_ends_at,
+                       lpr.billing_interval_months, lpr.billing_interval_hours, book.as_of,
+                       true, false, false,
+                       sqlc.arg(suspend_during_dunning)::boolean,
+                       sqlc.arg(suspend_when_held)::boolean,
+                       sqlc.arg(now)::timestamptz
+                   ) AS w_end
+           ) d
+           WHERE si.merchant_id = s.merchant_id
+             AND si.customer_id = s.customer_id
+             AND si.product_id = s.product_id
+             AND si.removed_at IS NULL
+             AND d.w_start IS NOT NULL AND d.w_end IS NOT NULL
+             AND d.w_start <= sqlc.arg(now)::timestamptz AND d.w_end > sqlc.arg(now)::timestamptz AND d.w_start < d.w_end
+       ))::boolean AS has_active_access
 FROM billing.subscriptions s
 JOIN billing.provider_schedules ps
   ON ps.merchant_id = s.merchant_id
@@ -210,7 +254,7 @@ SELECT s.id,
        COALESCE(sm.latest_currency, '')::text AS latest_currency,
        sm.latest_charged_at,
        COALESCE(sm.recent_charge_count, 0)::int AS recent_charge_count,
-       EXISTS (
+       (EXISTS (
            SELECT 1
            FROM billing.product_access pa
            WHERE pa.merchant_id = s.merchant_id
@@ -220,7 +264,51 @@ SELECT s.id,
              AND pa.revoked_at IS NULL
              AND pa.starts_at <= sqlc.arg(now)::timestamptz
              AND (pa.ends_at IS NULL OR pa.ends_at > sqlc.arg(now)::timestamptz)
-       )::boolean AS has_active_access,
+       ) OR EXISTS (
+           SELECT 1
+           FROM billing.subscription_items si
+           JOIN billing.subscriptions ls
+             ON ls.merchant_id = si.merchant_id AND ls.id = si.subscription_id
+            AND ls.deleted_at IS NULL
+            AND ls.status IN ('active', 'past_due')
+           LEFT JOIN billing.prices lpr ON lpr.merchant_id = ls.merchant_id AND lpr.id = ls.price_id
+           LEFT JOIN LATERAL (
+               SELECT ir.applied_as_of AS as_of
+               FROM billing.import_records ir
+               WHERE ls.collection_policy <> 'engine'
+                 AND (ls.current_period_ends_at IS NULL OR ls.current_period_starts_at IS NULL)
+                 AND ir.merchant_id = ls.merchant_id AND ir.kind = 'subscription' AND ir.object_id = ls.id
+               ORDER BY ir.applied_as_of DESC NULLS LAST, ir.id DESC
+               LIMIT 1
+           ) book ON true
+           CROSS JOIN LATERAL (
+               SELECT
+                   billing.derive_sub_item_window_start(
+                       ls.status, ls.collection_policy, ls.cancel_at_period_end, ls.canceled_at,
+                       si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
+                       ls.current_period_starts_at, ls.current_period_ends_at, ls.started_at, ls.created_at,
+                       lpr.billing_interval_months, lpr.billing_interval_hours, book.as_of, sqlc.arg(now)::timestamptz
+                   ) AS w_start,
+                   billing.derive_sub_item_window_end(
+                       ls.status, ls.collection_policy, ls.cancel_at_period_end, ls.canceled_at,
+                       ls.end_reason, ls.ended_at, ls.provider_read_at,
+                       si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
+                       ls.calendar_anchor_at, si.is_primary,
+                       ls.current_period_starts_at, ls.current_period_ends_at,
+                       lpr.billing_interval_months, lpr.billing_interval_hours, book.as_of,
+                       true, false, false,
+                       sqlc.arg(suspend_during_dunning)::boolean,
+                       sqlc.arg(suspend_when_held)::boolean,
+                       sqlc.arg(now)::timestamptz
+                   ) AS w_end
+           ) d
+           WHERE si.merchant_id = s.merchant_id
+             AND si.customer_id = s.customer_id
+             AND si.product_id = s.product_id
+             AND si.removed_at IS NULL
+             AND d.w_start IS NOT NULL AND d.w_end IS NOT NULL
+             AND d.w_start <= sqlc.arg(now)::timestamptz AND d.w_end > sqlc.arg(now)::timestamptz AND d.w_start < d.w_end
+       ))::boolean AS has_active_access,
        EXISTS (
            SELECT 1
            FROM billing.psp_reads r
@@ -540,77 +628,11 @@ WHERE pay.merchant_id = sqlc.arg(merchant_id)::uuid
 ORDER BY pay.occurred_at DESC, pay.id DESC
 LIMIT 1;
 
--- name: ListDriftActiveSubMissingAccess :many
--- Active local non-engine subscriptions backed by an active mirrored provider
--- schedule whose customer currently holds zero live product_access for the
--- subscription's product (and whose current subscription access was not
--- explicitly revoked by refund, chargeback, fraud, or admin).
-SELECT s.id,
-       s.customer_id,
-       s.product_id,
-       prod.key AS product_key,
-       s.psp_id,
-       s.rail,
-       s.rail_subscription_id,
-       s.status AS local_status,
-       s.current_period_ends_at,
-       ps.status AS provider_status,
-       ps.raw_status AS provider_raw_status,
-       ps.amount AS provider_amount,
-       ps.raw_amount AS provider_raw_amount,
-       ps.currency AS provider_currency,
-       ps.interval_days AS provider_interval_days,
-       ps.interval_months AS provider_interval_months,
-       ps.next_billing_at AS provider_next_billing_at,
-       ps.observed_at AS provider_observed_at,
-       ps.observation_source AS provider_observation_source
-FROM billing.subscriptions s
-JOIN billing.provider_schedules ps
-  ON ps.merchant_id = s.merchant_id
- AND ps.psp_id = s.psp_id
- AND ps.rail_subscription_key = s.rail_subscription_key
-JOIN billing.products prod
-  ON prod.merchant_id = s.merchant_id
- AND prod.id = s.product_id
-WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
-  AND s.deleted_at IS NULL
-  AND s.collection_policy <> 'engine'
-  AND s.status = 'active'
-  AND NOT s.cancel_at_period_end
-  AND (s.started_at IS NULL OR s.started_at <= sqlc.arg(now)::timestamptz)
-  AND ps.status = 'active'
-  AND (
-      ps.next_billing_at > sqlc.arg(now)::timestamptz
-      OR s.current_period_ends_at > sqlc.arg(now)::timestamptz
-  )
-  AND (sqlc.narg(customer_id)::uuid IS NULL OR s.customer_id = sqlc.narg(customer_id)::uuid)
-  AND NOT EXISTS (
-      SELECT 1
-      FROM billing.product_access pa
-      WHERE pa.merchant_id = s.merchant_id
-        AND pa.customer_id = s.customer_id
-        AND pa.product_id = s.product_id
-        AND pa.deleted_at IS NULL
-        AND (
-            (pa.revoked_at IS NULL
-             AND pa.starts_at <= sqlc.arg(now)::timestamptz
-             AND (pa.ends_at IS NULL OR pa.ends_at > sqlc.arg(now)::timestamptz))
-            OR (pa.source_type = 'subscription'
-                AND pa.source_id = s.id::text
-                AND pa.revoked_at IS NOT NULL
-                AND pa.revoke_reason IN ('refund', 'chargeback', 'fraud', 'admin')
-                AND (pa.ends_at IS NULL OR pa.ends_at > sqlc.arg(now)::timestamptz))
-        )
-  )
-ORDER BY s.customer_id, s.id
-LIMIT sqlc.arg(row_limit)::int;
-
 -- name: ListDriftObserveMerchants :many
--- CROSS-MERCHANT: active merchants that hold an open drift or active-sub
--- missing-access incident, or have provider-vs-local drift candidates
--- (still-billing canceled, provider-ended/paused/absent, unlinked schedule,
--- terms mismatch, or active sub backed by active schedule with zero live
--- access). Keyset-paged by merchant id.
+-- CROSS-MERCHANT: active merchants that hold an open drift incident, or have
+-- provider-vs-local drift candidates (still-billing canceled,
+-- provider-ended/paused/absent, unlinked schedule, or terms mismatch).
+-- Keyset-paged by merchant id.
 SELECT m.id
 FROM billing.merchants m
 WHERE m.status = 'active'
@@ -625,7 +647,6 @@ WHERE m.status = 'active'
             AND (
                 (f.type IN ('drift.duplicate_billing', 'drift.still_billing_canceled', 'access.missing')
                  AND left(f.subject, 23) = 'still_billing_canceled:')
-                OR (f.type = 'access.missing' AND left(f.subject, 20) = 'active_subscription:')
                 OR f.type IN ('drift.provider_ended', 'drift.unlinked_schedule', 'drift.terms_mismatch')
             )
       )
@@ -735,43 +756,6 @@ WHERE m.status = 'active'
                     AND ps.interval_days * 24 <> COALESCE(CASE WHEN s.terms_price_id = s.price_id THEN s.terms_cadence_hours END, pr.billing_interval_hours))
                 OR (ps.amount IS NULL AND ps.raw_amount IS NOT NULL
                     AND ps.observed_at >= sqlc.arg(active_since)::timestamptz)
-            )
-      )
-      OR EXISTS (
-          SELECT 1
-          FROM billing.subscriptions s
-          JOIN billing.provider_schedules ps
-            ON ps.merchant_id = s.merchant_id
-           AND ps.psp_id = s.psp_id
-           AND ps.rail_subscription_key = s.rail_subscription_key
-          WHERE s.merchant_id = m.id
-            AND s.deleted_at IS NULL
-            AND s.collection_policy <> 'engine'
-            AND s.status = 'active'
-            AND NOT s.cancel_at_period_end
-            AND (s.started_at IS NULL OR s.started_at <= sqlc.arg(now)::timestamptz)
-            AND ps.status = 'active'
-            AND (
-                ps.next_billing_at > sqlc.arg(now)::timestamptz
-                OR s.current_period_ends_at > sqlc.arg(now)::timestamptz
-            )
-            AND NOT EXISTS (
-                SELECT 1
-                FROM billing.product_access pa
-                WHERE pa.merchant_id = s.merchant_id
-                  AND pa.customer_id = s.customer_id
-                  AND pa.product_id = s.product_id
-                  AND pa.deleted_at IS NULL
-                  AND (
-                      (pa.revoked_at IS NULL
-                       AND pa.starts_at <= sqlc.arg(now)::timestamptz
-                       AND (pa.ends_at IS NULL OR pa.ends_at > sqlc.arg(now)::timestamptz))
-                      OR (pa.source_type = 'subscription'
-                          AND pa.source_id = s.id::text
-                          AND pa.revoked_at IS NOT NULL
-                          AND pa.revoke_reason IN ('refund', 'chargeback', 'fraud', 'admin')
-                          AND (pa.ends_at IS NULL OR pa.ends_at > sqlc.arg(now)::timestamptz))
-                  )
             )
       )
   )

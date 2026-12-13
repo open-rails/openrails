@@ -147,25 +147,18 @@ func TestAuditorAllEightInvariants(t *testing.T) {
 	t.Run("1_subscription_perpetual_access", func(t *testing.T) {
 		f := newTestFixture(t)
 		subID := uuid.New()
-		paID := uuid.New()
 
 		f.exec(`INSERT INTO `+f.schema+`.subscriptions (id, merchant_id, customer_id, product_id, price_id, psp_id, rail, status, collection_policy, card_subscription, started_at, current_period_starts_at, current_period_ends_at)
-			VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'active', 'engine', true, $7, $7, $8)`,
-			subID, f.mid, f.custID, f.prodID, f.priceID, f.pspTest, f.now.Add(-24*time.Hour), f.now.Add(29*24*time.Hour))
-
-		// Drop the table CHECK in this disposable schema so we can seed a legacy perpetual row.
-		f.exec(`ALTER TABLE ` + f.schema + `.product_access DROP CONSTRAINT product_access_subscription_finite_check`)
-		f.exec(`INSERT INTO `+f.schema+`.product_access (id, merchant_id, customer_id, product_id, source_type, source_id, starts_at, ends_at)
-			VALUES ($1, $2, $3, $4, 'subscription', $5, $6, NULL)`,
-			paID, f.mid, f.custID, f.prodID, subID.String(), f.now.Add(-24*time.Hour))
+			VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'active', 'engine', true, $7, $7, NULL)`,
+			subID, f.mid, f.custID, f.prodID, f.priceID, f.pspTest, f.now.Add(-24*time.Hour))
 
 		r := f.resultsByName(f.now)[CheckSubscriptionPerpetualAccess]
 		require.Equal(t, int64(1), r.ViolationCount)
-		require.Equal(t, []string{paID.String()}, r.SampleIDs)
+		require.Equal(t, []string{subID.String()}, r.SampleIDs)
 
-		// Setting finite ends_at clears the violation.
-		f.exec(`UPDATE `+f.schema+`.product_access SET ends_at = $1 WHERE merchant_id = $2 AND id = $3`,
-			f.now.Add(29*24*time.Hour), f.mid, paID)
+		// Setting finite current_period_ends_at clears the violation.
+		f.exec(`UPDATE `+f.schema+`.subscriptions SET current_period_ends_at = $1 WHERE merchant_id = $2 AND id = $3`,
+			f.now.Add(29*24*time.Hour), f.mid, subID)
 		r = f.resultsByName(f.now)[CheckSubscriptionPerpetualAccess]
 		require.Equal(t, int64(0), r.ViolationCount)
 	})
@@ -173,23 +166,29 @@ func TestAuditorAllEightInvariants(t *testing.T) {
 	t.Run("2_ended_sub_live_access", func(t *testing.T) {
 		f := newTestFixture(t)
 		subID := uuid.New()
-		paID := uuid.New()
+		invID := uuid.New()
+		lineID := uuid.New()
 		endedAt := f.now.Add(-2 * time.Hour)
+		periodStart := f.now.Add(-30 * 24 * time.Hour)
+		periodEnd := f.now.Add(10 * 24 * time.Hour)
 
 		f.exec(`INSERT INTO `+f.schema+`.subscriptions (id, merchant_id, customer_id, product_id, price_id, psp_id, rail, status, collection_policy, card_subscription, started_at, canceled_at, end_reason, ended_at)
 			VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'ended', 'engine', true, $7, $8, 'user', $8)`,
-			subID, f.mid, f.custID, f.prodID, f.priceID, f.pspTest, f.now.Add(-30*24*time.Hour), endedAt)
-		f.exec(`INSERT INTO `+f.schema+`.product_access (id, merchant_id, customer_id, product_id, source_type, source_id, starts_at, ends_at)
-			VALUES ($1, $2, $3, $4, 'subscription', $5, $6, $7)`,
-			paID, f.mid, f.custID, f.prodID, subID.String(), f.now.Add(-30*24*time.Hour), f.now.Add(10*24*time.Hour))
+			subID, f.mid, f.custID, f.prodID, f.priceID, f.pspTest, periodStart, endedAt)
+		f.exec(`INSERT INTO `+f.schema+`.invoices (id, merchant_id, customer_id, subscription_id, psp_id, origin, status, payment_status, collection_method, collection_owner, subscription_bill_kind, currency, subtotal, credited_amount, total, number, period_starts_at, period_ends_at, due_at, finalized_at, completed_at)
+			VALUES ($1, $2, $3, $4, $5, 'subscription', 'paid', 'succeeded', 'charge_automatically', 'engine', 'initial', 'USD', 10000000, 10000000, 10000000, $6, $7, $8, $7, $7, $7)`,
+			invID, f.mid, f.custID, subID, f.pspTest, f.nextInvNumber(), periodStart, periodEnd)
+		f.exec(`INSERT INTO `+f.schema+`.invoice_lines (id, merchant_id, invoice_id, customer_id, position, product_id, price_id, subscription_id, ownership, claim_key, description, quantity, unit_amount, amount, billing_interval_hours, service_starts_at, service_ends_at)
+			VALUES ($1, $2, $3, $4, 1, $5, $6, $7, 'unique', $10, 'Pro', 1, 10000000, 10000000, 720, $8, $9)`,
+			lineID, f.mid, invID, f.custID, f.prodID, f.priceID, subID, periodStart, periodEnd, f.prodID.String())
 
 		r := f.resultsByName(f.now)[CheckEndedSubLiveAccess]
 		require.Equal(t, int64(1), r.ViolationCount)
 		require.Equal(t, []string{subID.String()}, r.SampleIDs)
 
-		// Revoking the access window clears the violation.
-		f.exec(`UPDATE `+f.schema+`.product_access SET revoked_at = $1, revoke_reason = 'cancel' WHERE merchant_id = $2 AND id = $3`,
-			endedAt, f.mid, paID)
+		// Bounding service_ended_at to endedAt clears the violation.
+		f.exec(`UPDATE `+f.schema+`.invoice_lines SET service_ended_at = $1 WHERE merchant_id = $2 AND id = $3`,
+			endedAt, f.mid, lineID)
 		r = f.resultsByName(f.now)[CheckEndedSubLiveAccess]
 		require.Equal(t, int64(0), r.ViolationCount)
 	})
@@ -552,14 +551,21 @@ func TestEvaluateAndTripLifecycleAndHold(t *testing.T) {
 
 	// 2. Seed one TripHold violation (ended_sub_live_access) and one non-TripHold violation (future_ended_split_brain).
 	subEnded := uuid.New()
-	paEnded := uuid.New()
+	invEnded := uuid.New()
+	lineEnded := uuid.New()
 	subFuture := uuid.New()
+	periodStart := f.now.Add(-20 * 24 * time.Hour)
+	periodEnd := f.now.Add(10 * 24 * time.Hour)
+	endedAt := f.now.Add(-2 * time.Hour)
 	f.exec(`INSERT INTO `+f.schema+`.subscriptions (id, merchant_id, customer_id, product_id, price_id, psp_id, rail, status, collection_policy, card_subscription, started_at, canceled_at, end_reason, ended_at)
 		VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'ended', 'engine', true, $7, $8, 'user', $8)`,
-		subEnded, f.mid, f.custID, f.prodID, f.priceID, f.pspTest, f.now.Add(-20*24*time.Hour), f.now.Add(-2*time.Hour))
-	f.exec(`INSERT INTO `+f.schema+`.product_access (id, merchant_id, customer_id, product_id, source_type, source_id, starts_at, ends_at)
-		VALUES ($1, $2, $3, $4, 'subscription', $5, $6, $7)`,
-		paEnded, f.mid, f.custID, f.prodID, subEnded.String(), f.now.Add(-20*24*time.Hour), f.now.Add(10*24*time.Hour))
+		subEnded, f.mid, f.custID, f.prodID, f.priceID, f.pspTest, periodStart, endedAt)
+	f.exec(`INSERT INTO `+f.schema+`.invoices (id, merchant_id, customer_id, subscription_id, psp_id, origin, status, payment_status, collection_method, collection_owner, subscription_bill_kind, currency, subtotal, credited_amount, total, number, period_starts_at, period_ends_at, due_at, finalized_at, completed_at)
+		VALUES ($1, $2, $3, $4, $5, 'subscription', 'paid', 'succeeded', 'charge_automatically', 'engine', 'initial', 'USD', 10000000, 10000000, 10000000, $6, $7, $8, $7, $7, $7)`,
+		invEnded, f.mid, f.custID, subEnded, f.pspTest, f.nextInvNumber(), periodStart, periodEnd)
+	f.exec(`INSERT INTO `+f.schema+`.invoice_lines (id, merchant_id, invoice_id, customer_id, position, product_id, price_id, subscription_id, ownership, claim_key, description, quantity, unit_amount, amount, billing_interval_hours, service_starts_at, service_ends_at)
+		VALUES ($1, $2, $3, $4, 1, $5, $6, $7, 'unique', $10, 'Pro', 1, 10000000, 10000000, 720, $8, $9)`,
+		lineEnded, f.mid, invEnded, f.custID, f.prodID, f.priceID, subEnded, periodStart, periodEnd, f.prodID.String())
 
 	f.exec(`INSERT INTO `+f.schema+`.subscriptions (id, merchant_id, customer_id, product_id, price_id, psp_id, rail, status, collection_policy, card_subscription, started_at, canceled_at, end_reason, ended_at)
 		VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'ended', 'engine', true, $7, $8, 'user', $9)`,
@@ -607,8 +613,8 @@ func TestEvaluateAndTripLifecycleAndHold(t *testing.T) {
 	require.True(t, checkHold().Held(), "holds.Recheck must leave active invariant hold open")
 
 	// 3. Repair the TripHold violation and re-run EvaluateAndTrip: incident auto-resolves & hold lifts!
-	f.exec(`UPDATE `+f.schema+`.product_access SET revoked_at = $1, revoke_reason = 'repair' WHERE merchant_id = $2 AND id = $3`,
-		f.now, f.mid, paEnded)
+	f.exec(`UPDATE `+f.schema+`.invoice_lines SET service_ended_at = $1 WHERE merchant_id = $2 AND id = $3`,
+		endedAt, f.mid, lineEnded)
 
 	_, err = EvaluateAndTrip(ctx, f.db, f.mid, f.now.Add(time.Minute))
 	require.NoError(t, err)

@@ -560,17 +560,19 @@ func TestBaselineSchemaConstraints(t *testing.T) {
 	require.True(t, errors.As(err, &pgErr))
 	require.Equal(t, "23514", pgErr.Code)
 
-	// Subscription product_access rows must have a finite ends_at (product_access_subscription_finite_check).
-	_, err = pool.Exec(ctx,
-		`INSERT INTO billing.product_access
-			(id, merchant_id, customer_id, product_id, source_type, source_id, starts_at, ends_at)
-		 VALUES ($1, $2, $3, $4, 'subscription', $5, now(), NULL)`,
-		uuid.New(), merchantID, customerID, prodID, subID.String(),
-	)
-	pgErr = nil
-	require.ErrorAs(t, err, &pgErr)
-	require.Equal(t, "23514", pgErr.Code)
-	require.Equal(t, "product_access_subscription_finite_check", pgErr.ConstraintName)
+	// Derived subscription and grace rows are forbidden in product_access (product_access_source_type_check).
+	for _, forbidden := range []string{"subscription", "grace"} {
+		_, err = pool.Exec(ctx,
+			`INSERT INTO billing.product_access
+				(id, merchant_id, customer_id, product_id, source_type, source_id, starts_at, ends_at)
+			 VALUES ($1, $2, $3, $4, $5, $6, now(), now() + interval '1 day')`,
+			uuid.New(), merchantID, customerID, prodID, forbidden, subID.String(),
+		)
+		pgErr = nil
+		require.ErrorAs(t, err, &pgErr)
+		require.Equal(t, "23514", pgErr.Code)
+		require.Equal(t, "product_access_source_type_check", pgErr.ConstraintName)
+	}
 
 	// Engine-owned ended subscriptions require ended_at IS NOT NULL (subscriptions_ended_requires_ended_at_check).
 	_, err = pool.Exec(ctx,

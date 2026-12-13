@@ -255,38 +255,6 @@ func TestMirrorDriftFindingBuilders(t *testing.T) {
 		require.True(t, hasCancel)
 	})
 
-	t.Run("activeSubMissingAccessFinding raises access.missing offering grant_access", func(t *testing.T) {
-		f := activeSubMissingAccessFinding(reconcile.ActiveSubMissingAccessDrift{
-			SubscriptionID:     subID,
-			CustomerID:         custID,
-			ProductID:          prodID,
-			ProductKey:         "pro",
-			PSPID:              pspID,
-			Rail:               "ccbill",
-			RailSubscriptionID: "cc-sub-1",
-			LocalStatus:        "active",
-			Provider: reconcile.ProviderScheduleSnapshot{
-				PSPID:              pspID,
-				Rail:               "ccbill",
-				RailSubscriptionID: "cc-sub-1",
-				Status:             "active",
-				ObservedAt:         &now,
-			},
-		})
-		require.Equal(t, KindActiveSubAccessMissing, f.Kind)
-		require.Equal(t, incidents.AccessMissing, f.Kind.Type)
-		require.Equal(t, "active_subscription:"+subID.String(), f.incidentSubject())
-		require.Equal(t, "subscription:"+subID.String(), f.SubjectKey)
-		require.Equal(t, SeverityCritical, f.Severity)
-		offers, ok := recommend.FromEvidence(f.Evidence)
-		require.True(t, ok)
-		require.Equal(t, recommend.ActionGrantAccess, offers.RecommendedAction)
-		params, ok := offers.Params(recommend.ActionGrantAccess)
-		require.True(t, ok)
-		require.Equal(t, billing.CustomerID(custID).String(), params["customer_id"])
-		require.Equal(t, billing.ProductID(prodID).String(), params["product_id"])
-	})
-
 	t.Run("filterProviderEndedFindings skips paused schedules and keeps absent or canceled", func(t *testing.T) {
 		subPaused, subAbsent, subCanceled := uuid.New(), uuid.New(), uuid.New()
 		findings := filterProviderEndedFindings([]reconcile.ProviderEndedDrift{

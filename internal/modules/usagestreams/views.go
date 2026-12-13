@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/allowances"
 	"github.com/open-rails/openrails/internal/modules/delinquency"
+	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -534,7 +535,14 @@ func (v *viewing) loadCustomers(keys []viewKey, limits bool) error {
 	if !slices.ContainsFunc(v.defs, func(d allowances.Definition) bool { return !d.Credit() }) {
 		return nil
 	}
-	if v.entitled, err = allowances.LoadEntitled(v.ctx, v.q, v.run.merchant, v.run.now, customers); err != nil {
+	policy, err := entitlements.LoadDunningAccessPolicy(v.ctx, v.db)
+	if err != nil {
+		return err
+	}
+	if v.entitled, err = allowances.LoadEntitled(v.ctx, v.q, v.run.merchant, v.run.now, customers, allowances.AccessPolicy{
+		SuspendDuringDunning: policy.SuspendDuringDunning,
+		SuspendWhenHeld:      policy.SuspendWhenHeld,
+	}); err != nil {
 		return err
 	}
 	if limits {

@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/lifecycle"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
@@ -398,17 +399,20 @@ func DiffProviderEnded(
 	merchantID uuid.UUID,
 	pspID, customerID *uuid.UUID,
 	now time.Time,
+	policy entitlements.DunningAccessPolicy,
 	limit int32,
 ) ([]ProviderEndedDrift, error) {
 	if limit <= 0 {
 		limit = defaultDriftScanLimit
 	}
 	rows, err := q.ListDriftProviderEnded(ctx, gen.ListDriftProviderEndedParams{
-		Now:        now.UTC(),
-		MerchantID: merchantID,
-		PspID:      pspID,
-		CustomerID: customerID,
-		RowLimit:   limit,
+		Now:                  now.UTC(),
+		MerchantID:           merchantID,
+		PspID:                pspID,
+		CustomerID:           customerID,
+		SuspendDuringDunning: policy.SuspendDuringDunning,
+		SuspendWhenHeld:      policy.SuspendWhenHeld,
+		RowLimit:             limit,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("diff provider ended: %w", err)
@@ -463,7 +467,11 @@ func ConvergeProviderEnded(
 		return 0, nil, errors.New("converge provider ended: db and lifecycle are required")
 	}
 	now = now.UTC()
-	rows, err := DiffProviderEnded(ctx, database.Gen(ctx), merchantID, pspID, customerID, now, limit)
+	policy, err := entitlements.LoadDunningAccessPolicy(merchant.WithID(ctx, billing.MerchantID(merchantID)), database)
+	if err != nil {
+		return 0, nil, err
+	}
+	rows, err := DiffProviderEnded(ctx, database.Gen(ctx), merchantID, pspID, customerID, now, policy, limit)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -952,78 +960,6 @@ func evaluateTermsMismatchRow(r gen.ListDriftTermsMismatchRow) (TermsMismatchDri
 	}, true
 }
 
-// ActiveSubMissingAccessDrift describes an active non-engine local
-// subscription backed by an active mirrored provider schedule whose customer
-// currently holds zero live product_access for the subscription's product.
-type ActiveSubMissingAccessDrift struct {
-	SubscriptionID      uuid.UUID
-	CustomerID          uuid.UUID
-	ProductID           uuid.UUID
-	ProductKey          string
-	PSPID               uuid.UUID
-	Rail                string
-	RailSubscriptionID  string
-	LocalStatus         string
-	CurrentPeriodEndsAt *time.Time
-	Provider            ProviderScheduleSnapshot
-}
-
-// DiffActiveSubMissingAccess lists active non-engine subscriptions backed by
-// an active provider schedule whose customer has zero live product_access.
-func DiffActiveSubMissingAccess(
-	ctx context.Context,
-	q *gen.Queries,
-	merchantID uuid.UUID,
-	customerID *uuid.UUID,
-	now time.Time,
-	limit int32,
-) ([]ActiveSubMissingAccessDrift, error) {
-	if limit <= 0 {
-		limit = defaultDriftScanLimit
-	}
-	rows, err := q.ListDriftActiveSubMissingAccess(ctx, gen.ListDriftActiveSubMissingAccessParams{
-		MerchantID: merchantID,
-		Now:        now.UTC(),
-		CustomerID: customerID,
-		RowLimit:   limit,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("diff active sub missing access: %w", err)
-	}
-	out := make([]ActiveSubMissingAccessDrift, 0, len(rows))
-	for _, r := range rows {
-		obs := r.ProviderObservedAt.UTC()
-		railSubID := models.DerefStr(r.RailSubscriptionID)
-		out = append(out, ActiveSubMissingAccessDrift{
-			SubscriptionID:      r.ID,
-			CustomerID:          r.CustomerID,
-			ProductID:           r.ProductID,
-			ProductKey:          r.ProductKey,
-			PSPID:               r.PspID,
-			Rail:                r.Rail,
-			RailSubscriptionID:  railSubID,
-			LocalStatus:         r.LocalStatus,
-			CurrentPeriodEndsAt: r.CurrentPeriodEndsAt,
-			Provider: ProviderScheduleSnapshot{
-				PSPID:              r.PspID,
-				Rail:               r.Rail,
-				RailSubscriptionID: railSubID,
-				Status:             r.ProviderStatus,
-				RawStatus:          models.DerefStr(r.ProviderRawStatus),
-				Amount:             r.ProviderAmount,
-				RawAmount:          models.DerefStr(r.ProviderRawAmount),
-				Currency:           models.DerefStr(r.ProviderCurrency),
-				IntervalDays:       r.ProviderIntervalDays,
-				IntervalMonths:     r.ProviderIntervalMonths,
-				NextBillingAt:      r.ProviderNextBillingAt,
-				ObservedAt:         &obs,
-				ObservationSource:  r.ProviderObservationSource,
-			},
-		})
-	}
-	return out, nil
-}
-
 // IsNonTerminalCanceled reports whether sub is locally ended with a
 // non-terminal end_reason (payment lapse, 'unknown', or NULL) that can be
 // refuted by confirmed subsequent provider charges or a live provider schedule
@@ -1247,9 +1183,6 @@ func ReviveDriftSubscription(
 			if err := MirrorProviderSchedule(ctx, q, cur.MerchantID, cur.PspID, Provider(cur.Rail), *remote, now, ObservationSourceProbe, nil); err != nil {
 				return fmt.Errorf("mirror revived schedule %s: %w", cur.ID, err)
 			}
-		}
-		if err := entitlements.NewEntitlementService(txdb).RecomputeCustomerAccessAt(ctx, cur.CustomerID, now); err != nil {
-			return fmt.Errorf("recompute access for revived subscription %s: %w", cur.ID, err)
 		}
 		if err := mrrhistory.Restate(ctx, q, cur.MerchantID, []uuid.UUID{cur.ID}, now); err != nil {
 			return fmt.Errorf("restate mrr for revived subscription %s: %w", cur.ID, err)

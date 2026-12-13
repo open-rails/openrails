@@ -25,6 +25,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/migrate"
+	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/rails"
 	nmi "github.com/open-rails/openrails/internal/rails/nmi"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -261,16 +262,15 @@ func TestFillImportedPricesAndClampedAccessHistoryAfterProviderRead(t *testing.T
 		`SELECT id FROM `+schema+`.subscriptions WHERE merchant_id = $1 AND rail_subscription_id = 'sched_canc'`, mid.UUID()).Scan(&cancSubID))
 
 	// Simulate Phase 1 provider read stamping provider_read_at AND a provider-verified
-	// source_type='subscription' access window [now-30d, now] on liveSubID.
+	// current period [now-30d, now] on liveSubID.
 	providerWindowStart := now.Add(-30 * 24 * time.Hour)
 	_, err = database.DataPool().Exec(t.Context(),
 		`UPDATE `+schema+`.subscriptions SET provider_read_at = $2 WHERE merchant_id = $1 AND id = ANY($3::uuid[])`,
 		mid.UUID(), now, []uuid.UUID{liveSubID, cancSubID})
 	require.NoError(t, err)
 	_, err = database.DataPool().Exec(t.Context(),
-		`INSERT INTO `+schema+`.product_access (merchant_id, customer_id, product_id, source_type, source_id, starts_at, ends_at, granted_ends_at, created_at, updated_at)
-		 VALUES ($1, $2, $3, 'subscription', $4, $5, $6, $6, $6, $6)`,
-		mid.UUID(), cust.UUID(), prodA, liveSubID.String(), providerWindowStart, now)
+		`UPDATE `+schema+`.subscriptions SET current_period_starts_at = $3, current_period_ends_at = $4 WHERE merchant_id = $1 AND id = $2`,
+		mid.UUID(), liveSubID, providerWindowStart, now)
 	require.NoError(t, err)
 
 	// Pass 2: re-import with Price set AND declared historical access windows:
@@ -537,13 +537,21 @@ func TestImportProvisionalGraceAnchorsAtBookAsOf(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, res.Blocked, "%+v", res.Reasons)
 
+	ent := entitlements.NewEntitlementService(database, clockwork.NewFakeClockAt(now))
+	mctx := merchant.WithID(t.Context(), mid)
 	readGrace := func(cust billing.CustomerID) (starts time.Time, ends *time.Time) {
 		t.Helper()
-		require.NoError(t, database.DataPool().QueryRow(t.Context(),
-			`SELECT starts_at, ends_at FROM `+schema+`.product_access
-			 WHERE merchant_id = $1 AND customer_id = $2 AND source_type = 'grace' AND deleted_at IS NULL`,
-			mid.UUID(), cust.UUID()).Scan(&starts, &ends))
-		return starts, ends
+		rows, _, err := ent.ListProductAccessPage(mctx, entitlements.ProductAccessFilter{
+			Customers: []uuid.UUID{cust.UUID()},
+		}, nil, 50)
+		require.NoError(t, err)
+		for _, r := range rows {
+			if r.SourceType == "grace" {
+				return r.StartsAt, r.EndsAt
+			}
+		}
+		t.Fatalf("expected derived grace window for customer %s, got %+v", cust, rows)
+		return time.Time{}, nil
 	}
 
 	liveStart, liveEnd := readGrace(custLive)
@@ -713,13 +721,20 @@ func TestImportExpiredHistorySkipsProvisionalGrace(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, res.Blocked, "%+v", res.Reasons)
 
+	ent := entitlements.NewEntitlementService(database, clockwork.NewFakeClockAt(now))
+	mctx := merchant.WithID(t.Context(), mid)
 	countSource := func(cust billing.CustomerID, sourceType string) int {
 		t.Helper()
-		var n int
-		require.NoError(t, database.DataPool().QueryRow(t.Context(),
-			`SELECT count(*) FROM `+schema+`.product_access
-			 WHERE merchant_id = $1 AND customer_id = $2 AND source_type = $3 AND deleted_at IS NULL`,
-			mid.UUID(), cust.UUID(), sourceType).Scan(&n))
+		rows, _, err := ent.ListProductAccessPage(mctx, entitlements.ProductAccessFilter{
+			Customers: []uuid.UUID{cust.UUID()},
+		}, nil, 50)
+		require.NoError(t, err)
+		n := 0
+		for _, r := range rows {
+			if r.SourceType == sourceType {
+				n++
+			}
+		}
 		return n
 	}
 

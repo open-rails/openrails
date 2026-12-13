@@ -1782,14 +1782,14 @@ type BillingProduct struct {
 	ShippingSpec []byte
 }
 
-// Each access grant and its window: a customer holds the product for [starts_at, ends_at) unless revoked or removed. Ending access updates the row; who revoked is in destructive_actions.
+// Independent access grants and their windows (grant, purchase, book_history): a customer holds the product for [starts_at, ends_at) unless revoked or removed. Subscription and renewal grace access windows are derived on read from canonical subscription and invoice records.
 type BillingProductAccess struct {
 	ID         uuid.UUID
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
 	ProductID  uuid.UUID
 	SourceType string
-	// The payment of a purchase, the subscription of a period or grace, or a free grant's idempotency key.
+	// The payment of a purchase, the subscription of imported book_history, or a free grant's idempotency key.
 	SourceID  string
 	PaymentID *uuid.UUID
 	// The grant's start, when it is recorded where no source states one.

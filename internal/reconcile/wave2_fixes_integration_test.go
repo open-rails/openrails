@@ -157,45 +157,6 @@ func TestWave2HotWindowBackoffWrongAccountZombieGuardAndCCBillPeriod(t *testing.
 		require.Equal(t, int64(1), prog[0].Waiting)
 	})
 
-	t.Run("list_drift_active_sub_missing_access_skips_2022_and_overdue_zombies", func(t *testing.T) {
-		ctx, database, pool, schema, mid := setupMirrorTestDB(t)
-		pspID := seedMirrorPSP(t, ctx, pool, schema, mid, "cc-zombie", "ccbill", "live", "945282")
-		tbl := func(name string) string { return pgx.Identifier{schema, name}.Sanitize() }
-
-		now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
-		prodID := uuid.New()
-		_, err := pool.Exec(ctx, `INSERT INTO `+tbl("products")+` (merchant_id, id, key, display_name, tier_rank, archived, entitlements) VALUES ($1, $2, 'pro', 'Pro', 1, false, ARRAY['pro:member'])`, mid.UUID(), prodID)
-		require.NoError(t, err)
-
-		seedSub := func(ref string, nextBill time.Time) uuid.UUID {
-			cid, sid := uuid.New(), uuid.New()
-			_, err := pool.Exec(ctx, `INSERT INTO `+tbl("customers")+` (merchant_id, id) VALUES ($1, $2)`, mid.UUID(), cid)
-			require.NoError(t, err)
-			_, err = pool.Exec(ctx, `INSERT INTO `+tbl("subscriptions")+` (merchant_id, id, customer_id, product_id, psp_id, rail, collection_policy, card_subscription, rail_subscription_id, status)
-				VALUES ($1, $2, $3, $4, $5, 'ccbill', 'provider', false, $6, 'active')`,
-				mid.UUID(), sid, cid, prodID, pspID, ref)
-			require.NoError(t, err)
-			_, err = pool.Exec(ctx, `INSERT INTO `+tbl("provider_schedules")+` (merchant_id, psp_id, rail, rail_subscription_id, status, raw_status, next_billing_at, observed_at, observation_source)
-				VALUES ($1, $2, 'ccbill', $3, 'active', '2', $4, $5, 'probe')`,
-				mid.UUID(), pspID, ref, nextBill, now)
-			require.NoError(t, err)
-			return sid
-		}
-
-		_ = seedSub("010001", time.Date(2022, 9, 15, 0, 0, 0, 0, time.UTC)) // 2022 zombie
-		_ = seedSub("010002", now.Add(-time.Hour))                          // past due
-		liveFutureSub := seedSub("010003", now.Add(15*24*time.Hour))        // genuine future paid schedule
-
-		rows, err := database.Gen(ctx).ListDriftActiveSubMissingAccess(ctx, gen.ListDriftActiveSubMissingAccessParams{
-			MerchantID: mid.UUID(),
-			Now:        now,
-			RowLimit:   50,
-		})
-		require.NoError(t, err)
-		require.Len(t, rows, 1, "only future-billed active schedule must trigger access.missing")
-		require.Equal(t, liveFutureSub, rows[0].ID)
-	})
-
 	t.Run("ccbill_unpriced_probe_and_hot_window_settle_bound_current_period_ends_at", func(t *testing.T) {
 		ctx, database, pool, schema, mid := setupMirrorTestDB(t)
 		pspID := seedMirrorPSP(t, ctx, pool, schema, mid, "cc-period", "ccbill", "live", "945283")

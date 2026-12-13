@@ -75,146 +75,6 @@ func (q *Queries) GetLatestDriftStillBillingCharge(ctx context.Context, arg GetL
 	return i, err
 }
 
-const listDriftActiveSubMissingAccess = `-- name: ListDriftActiveSubMissingAccess :many
-SELECT s.id,
-       s.customer_id,
-       s.product_id,
-       prod.key AS product_key,
-       s.psp_id,
-       s.rail,
-       s.rail_subscription_id,
-       s.status AS local_status,
-       s.current_period_ends_at,
-       ps.status AS provider_status,
-       ps.raw_status AS provider_raw_status,
-       ps.amount AS provider_amount,
-       ps.raw_amount AS provider_raw_amount,
-       ps.currency AS provider_currency,
-       ps.interval_days AS provider_interval_days,
-       ps.interval_months AS provider_interval_months,
-       ps.next_billing_at AS provider_next_billing_at,
-       ps.observed_at AS provider_observed_at,
-       ps.observation_source AS provider_observation_source
-FROM billing.subscriptions s
-JOIN billing.provider_schedules ps
-  ON ps.merchant_id = s.merchant_id
- AND ps.psp_id = s.psp_id
- AND ps.rail_subscription_key = s.rail_subscription_key
-JOIN billing.products prod
-  ON prod.merchant_id = s.merchant_id
- AND prod.id = s.product_id
-WHERE s.merchant_id = $1::uuid
-  AND s.deleted_at IS NULL
-  AND s.collection_policy <> 'engine'
-  AND s.status = 'active'
-  AND NOT s.cancel_at_period_end
-  AND (s.started_at IS NULL OR s.started_at <= $2::timestamptz)
-  AND ps.status = 'active'
-  AND (
-      ps.next_billing_at > $2::timestamptz
-      OR s.current_period_ends_at > $2::timestamptz
-  )
-  AND ($3::uuid IS NULL OR s.customer_id = $3::uuid)
-  AND NOT EXISTS (
-      SELECT 1
-      FROM billing.product_access pa
-      WHERE pa.merchant_id = s.merchant_id
-        AND pa.customer_id = s.customer_id
-        AND pa.product_id = s.product_id
-        AND pa.deleted_at IS NULL
-        AND (
-            (pa.revoked_at IS NULL
-             AND pa.starts_at <= $2::timestamptz
-             AND (pa.ends_at IS NULL OR pa.ends_at > $2::timestamptz))
-            OR (pa.source_type = 'subscription'
-                AND pa.source_id = s.id::text
-                AND pa.revoked_at IS NOT NULL
-                AND pa.revoke_reason IN ('refund', 'chargeback', 'fraud', 'admin')
-                AND (pa.ends_at IS NULL OR pa.ends_at > $2::timestamptz))
-        )
-  )
-ORDER BY s.customer_id, s.id
-LIMIT $4::int
-`
-
-type ListDriftActiveSubMissingAccessParams struct {
-	MerchantID uuid.UUID
-	Now        time.Time
-	CustomerID *uuid.UUID
-	RowLimit   int32
-}
-
-type ListDriftActiveSubMissingAccessRow struct {
-	ID                        uuid.UUID
-	CustomerID                uuid.UUID
-	ProductID                 uuid.UUID
-	ProductKey                string
-	PspID                     uuid.UUID
-	Rail                      string
-	RailSubscriptionID        *string
-	LocalStatus               string
-	CurrentPeriodEndsAt       *time.Time
-	ProviderStatus            string
-	ProviderRawStatus         *string
-	ProviderAmount            *int64
-	ProviderRawAmount         *string
-	ProviderCurrency          *string
-	ProviderIntervalDays      *int32
-	ProviderIntervalMonths    *int32
-	ProviderNextBillingAt     *time.Time
-	ProviderObservedAt        time.Time
-	ProviderObservationSource string
-}
-
-// Active local non-engine subscriptions backed by an active mirrored provider
-// schedule whose customer currently holds zero live product_access for the
-// subscription's product (and whose current subscription access was not
-// explicitly revoked by refund, chargeback, fraud, or admin).
-func (q *Queries) ListDriftActiveSubMissingAccess(ctx context.Context, arg ListDriftActiveSubMissingAccessParams) ([]ListDriftActiveSubMissingAccessRow, error) {
-	rows, err := q.db.Query(ctx, listDriftActiveSubMissingAccess,
-		arg.MerchantID,
-		arg.Now,
-		arg.CustomerID,
-		arg.RowLimit,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListDriftActiveSubMissingAccessRow
-	for rows.Next() {
-		var i ListDriftActiveSubMissingAccessRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.CustomerID,
-			&i.ProductID,
-			&i.ProductKey,
-			&i.PspID,
-			&i.Rail,
-			&i.RailSubscriptionID,
-			&i.LocalStatus,
-			&i.CurrentPeriodEndsAt,
-			&i.ProviderStatus,
-			&i.ProviderRawStatus,
-			&i.ProviderAmount,
-			&i.ProviderRawAmount,
-			&i.ProviderCurrency,
-			&i.ProviderIntervalDays,
-			&i.ProviderIntervalMonths,
-			&i.ProviderNextBillingAt,
-			&i.ProviderObservedAt,
-			&i.ProviderObservationSource,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listDriftEndedLocalProviderLive = `-- name: ListDriftEndedLocalProviderLive :many
 WITH recent_charges AS (
     SELECT p.subscription_id,
@@ -234,20 +94,20 @@ WITH recent_charges AS (
     JOIN billing.subscriptions s
       ON s.merchant_id = p.merchant_id
      AND s.id = p.subscription_id
-    WHERE p.merchant_id = $2::uuid
+    WHERE p.merchant_id = $4::uuid
       AND p.deleted_at IS NULL
       AND p.subscription_id IS NOT NULL
       AND p.channel = 'rail'
       AND p.amount > 0
       AND p.reversal_kind IS NULL
       AND p.refunded_payment_id IS NULL
-      AND p.occurred_at >= $5::timestamptz
-      AND ($6::uuid IS NULL OR p.customer_id = $6::uuid)
+      AND p.occurred_at >= $7::timestamptz
+      AND ($8::uuid IS NULL OR p.customer_id = $8::uuid)
       AND s.deleted_at IS NULL
       AND s.status = 'ended'
       AND s.collection_policy <> 'engine'
       AND (
-          NOT $7::boolean
+          NOT $9::boolean
           OR s.end_reason IS NULL
           OR s.end_reason IN ('unknown', 'dunning_exhausted', 'unpaid_cutoff')
       )
@@ -274,14 +134,14 @@ WITH recent_charges AS (
       ON ps.merchant_id = s.merchant_id
      AND ps.psp_id = s.psp_id
      AND ps.rail_subscription_key = s.rail_subscription_key
-    WHERE s.merchant_id = $2::uuid
+    WHERE s.merchant_id = $4::uuid
       AND s.deleted_at IS NULL
       AND s.status = 'ended'
       AND s.collection_policy <> 'engine'
       AND ps.status IN ('active', 'past_due')
-      AND ($6::uuid IS NULL OR s.customer_id = $6::uuid)
+      AND ($8::uuid IS NULL OR s.customer_id = $8::uuid)
       AND (
-          NOT $7::boolean
+          NOT $9::boolean
           OR s.end_reason IS NULL
           OR s.end_reason IN ('unknown', 'dunning_exhausted', 'unpaid_cutoff')
           OR (
@@ -302,7 +162,7 @@ WITH recent_charges AS (
     UNION
     SELECT subscription_id
     FROM charge_summary
-    WHERE latest_charged_at >= $3::timestamptz
+    WHERE latest_charged_at >= $5::timestamptz
 )
 SELECT s.id,
        s.customer_id,
@@ -342,7 +202,7 @@ SELECT s.id,
        COALESCE(sm.latest_currency, '')::text AS latest_currency,
        sm.latest_charged_at,
        COALESCE(sm.recent_charge_count, 0)::int AS recent_charge_count,
-       EXISTS (
+       (EXISTS (
            SELECT 1
            FROM billing.product_access pa
            WHERE pa.merchant_id = s.merchant_id
@@ -352,7 +212,51 @@ SELECT s.id,
              AND pa.revoked_at IS NULL
              AND pa.starts_at <= $1::timestamptz
              AND (pa.ends_at IS NULL OR pa.ends_at > $1::timestamptz)
-       )::boolean AS has_active_access,
+       ) OR EXISTS (
+           SELECT 1
+           FROM billing.subscription_items si
+           JOIN billing.subscriptions ls
+             ON ls.merchant_id = si.merchant_id AND ls.id = si.subscription_id
+            AND ls.deleted_at IS NULL
+            AND ls.status IN ('active', 'past_due')
+           LEFT JOIN billing.prices lpr ON lpr.merchant_id = ls.merchant_id AND lpr.id = ls.price_id
+           LEFT JOIN LATERAL (
+               SELECT ir.applied_as_of AS as_of
+               FROM billing.import_records ir
+               WHERE ls.collection_policy <> 'engine'
+                 AND (ls.current_period_ends_at IS NULL OR ls.current_period_starts_at IS NULL)
+                 AND ir.merchant_id = ls.merchant_id AND ir.kind = 'subscription' AND ir.object_id = ls.id
+               ORDER BY ir.applied_as_of DESC NULLS LAST, ir.id DESC
+               LIMIT 1
+           ) book ON true
+           CROSS JOIN LATERAL (
+               SELECT
+                   billing.derive_sub_item_window_start(
+                       ls.status, ls.collection_policy, ls.cancel_at_period_end, ls.canceled_at,
+                       si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
+                       ls.current_period_starts_at, ls.current_period_ends_at, ls.started_at, ls.created_at,
+                       lpr.billing_interval_months, lpr.billing_interval_hours, book.as_of, $1::timestamptz
+                   ) AS w_start,
+                   billing.derive_sub_item_window_end(
+                       ls.status, ls.collection_policy, ls.cancel_at_period_end, ls.canceled_at,
+                       ls.end_reason, ls.ended_at, ls.provider_read_at,
+                       si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
+                       ls.calendar_anchor_at, si.is_primary,
+                       ls.current_period_starts_at, ls.current_period_ends_at,
+                       lpr.billing_interval_months, lpr.billing_interval_hours, book.as_of,
+                       true, false, false,
+                       $2::boolean,
+                       $3::boolean,
+                       $1::timestamptz
+                   ) AS w_end
+           ) d
+           WHERE si.merchant_id = s.merchant_id
+             AND si.customer_id = s.customer_id
+             AND si.product_id = s.product_id
+             AND si.removed_at IS NULL
+             AND d.w_start IS NOT NULL AND d.w_end IS NOT NULL
+             AND d.w_start <= $1::timestamptz AND d.w_end > $1::timestamptz AND d.w_start < d.w_end
+       ))::boolean AS has_active_access,
        EXISTS (
            SELECT 1
            FROM billing.psp_reads r
@@ -369,7 +273,7 @@ SELECT s.id,
        )::boolean AS has_open_provider_cancel
 FROM candidates c
 JOIN billing.subscriptions s
-  ON s.merchant_id = $2::uuid
+  ON s.merchant_id = $4::uuid
  AND s.id = c.subscription_id
 JOIN billing.products prod
   ON prod.merchant_id = s.merchant_id
@@ -387,7 +291,7 @@ WHERE (
     ps.status IN ('active', 'past_due')
     OR (
         sm.latest_charged_at IS NOT NULL
-        AND sm.latest_charged_at >= $3::timestamptz
+        AND sm.latest_charged_at >= $5::timestamptz
         AND NOT COALESCE(
             ps.status = 'canceled'
             AND ps.observation_source = 'action'
@@ -409,17 +313,19 @@ WHERE (
         )
   )
 ORDER BY s.customer_id, s.id
-LIMIT $4::int
+LIMIT $6::int
 `
 
 type ListDriftEndedLocalProviderLiveParams struct {
-	Now             time.Time
-	MerchantID      uuid.UUID
-	ActiveSince     time.Time
-	RowLimit        int32
-	RefundSince     time.Time
-	CustomerID      *uuid.UUID
-	NonTerminalOnly bool
+	Now                  time.Time
+	SuspendDuringDunning bool
+	SuspendWhenHeld      bool
+	MerchantID           uuid.UUID
+	ActiveSince          time.Time
+	RowLimit             int32
+	RefundSince          time.Time
+	CustomerID           *uuid.UUID
+	NonTerminalOnly      bool
 }
 
 type ListDriftEndedLocalProviderLiveRow struct {
@@ -476,6 +382,8 @@ type ListDriftEndedLocalProviderLiveRow struct {
 func (q *Queries) ListDriftEndedLocalProviderLive(ctx context.Context, arg ListDriftEndedLocalProviderLiveParams) ([]ListDriftEndedLocalProviderLiveRow, error) {
 	rows, err := q.db.Query(ctx, listDriftEndedLocalProviderLive,
 		arg.Now,
+		arg.SuspendDuringDunning,
+		arg.SuspendWhenHeld,
 		arg.MerchantID,
 		arg.ActiveSince,
 		arg.RowLimit,
@@ -558,7 +466,6 @@ WHERE m.status = 'active'
             AND (
                 (f.type IN ('drift.duplicate_billing', 'drift.still_billing_canceled', 'access.missing')
                  AND left(f.subject, 23) = 'still_billing_canceled:')
-                OR (f.type = 'access.missing' AND left(f.subject, 20) = 'active_subscription:')
                 OR f.type IN ('drift.provider_ended', 'drift.unlinked_schedule', 'drift.terms_mismatch')
             )
       )
@@ -670,67 +577,23 @@ WHERE m.status = 'active'
                     AND ps.observed_at >= $2::timestamptz)
             )
       )
-      OR EXISTS (
-          SELECT 1
-          FROM billing.subscriptions s
-          JOIN billing.provider_schedules ps
-            ON ps.merchant_id = s.merchant_id
-           AND ps.psp_id = s.psp_id
-           AND ps.rail_subscription_key = s.rail_subscription_key
-          WHERE s.merchant_id = m.id
-            AND s.deleted_at IS NULL
-            AND s.collection_policy <> 'engine'
-            AND s.status = 'active'
-            AND NOT s.cancel_at_period_end
-            AND (s.started_at IS NULL OR s.started_at <= $3::timestamptz)
-            AND ps.status = 'active'
-            AND (
-                ps.next_billing_at > $3::timestamptz
-                OR s.current_period_ends_at > $3::timestamptz
-            )
-            AND NOT EXISTS (
-                SELECT 1
-                FROM billing.product_access pa
-                WHERE pa.merchant_id = s.merchant_id
-                  AND pa.customer_id = s.customer_id
-                  AND pa.product_id = s.product_id
-                  AND pa.deleted_at IS NULL
-                  AND (
-                      (pa.revoked_at IS NULL
-                       AND pa.starts_at <= $3::timestamptz
-                       AND (pa.ends_at IS NULL OR pa.ends_at > $3::timestamptz))
-                      OR (pa.source_type = 'subscription'
-                          AND pa.source_id = s.id::text
-                          AND pa.revoked_at IS NOT NULL
-                          AND pa.revoke_reason IN ('refund', 'chargeback', 'fraud', 'admin')
-                          AND (pa.ends_at IS NULL OR pa.ends_at > $3::timestamptz))
-                  )
-            )
-      )
   )
 ORDER BY m.id
-LIMIT $4::int
+LIMIT $3::int
 `
 
 type ListDriftObserveMerchantsParams struct {
 	AfterMerchantID uuid.UUID
 	ActiveSince     time.Time
-	Now             time.Time
 	MerchantLimit   int32
 }
 
-// CROSS-MERCHANT: active merchants that hold an open drift or active-sub
-// missing-access incident, or have provider-vs-local drift candidates
-// (still-billing canceled, provider-ended/paused/absent, unlinked schedule,
-// terms mismatch, or active sub backed by active schedule with zero live
-// access). Keyset-paged by merchant id.
+// CROSS-MERCHANT: active merchants that hold an open drift incident, or have
+// provider-vs-local drift candidates (still-billing canceled,
+// provider-ended/paused/absent, unlinked schedule, or terms mismatch).
+// Keyset-paged by merchant id.
 func (q *Queries) ListDriftObserveMerchants(ctx context.Context, arg ListDriftObserveMerchantsParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, listDriftObserveMerchants,
-		arg.AfterMerchantID,
-		arg.ActiveSince,
-		arg.Now,
-		arg.MerchantLimit,
-	)
+	rows, err := q.db.Query(ctx, listDriftObserveMerchants, arg.AfterMerchantID, arg.ActiveSince, arg.MerchantLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -962,7 +825,7 @@ SELECT s.id,
        ps.next_billing_at AS provider_next_billing_at,
        ps.observed_at AS provider_observed_at,
        ps.observation_source,
-       EXISTS (
+       (EXISTS (
            SELECT 1
            FROM billing.product_access pa
            WHERE pa.merchant_id = s.merchant_id
@@ -972,7 +835,51 @@ SELECT s.id,
              AND pa.revoked_at IS NULL
              AND pa.starts_at <= $1::timestamptz
              AND (pa.ends_at IS NULL OR pa.ends_at > $1::timestamptz)
-       )::boolean AS has_active_access
+       ) OR EXISTS (
+           SELECT 1
+           FROM billing.subscription_items si
+           JOIN billing.subscriptions ls
+             ON ls.merchant_id = si.merchant_id AND ls.id = si.subscription_id
+            AND ls.deleted_at IS NULL
+            AND ls.status IN ('active', 'past_due')
+           LEFT JOIN billing.prices lpr ON lpr.merchant_id = ls.merchant_id AND lpr.id = ls.price_id
+           LEFT JOIN LATERAL (
+               SELECT ir.applied_as_of AS as_of
+               FROM billing.import_records ir
+               WHERE ls.collection_policy <> 'engine'
+                 AND (ls.current_period_ends_at IS NULL OR ls.current_period_starts_at IS NULL)
+                 AND ir.merchant_id = ls.merchant_id AND ir.kind = 'subscription' AND ir.object_id = ls.id
+               ORDER BY ir.applied_as_of DESC NULLS LAST, ir.id DESC
+               LIMIT 1
+           ) book ON true
+           CROSS JOIN LATERAL (
+               SELECT
+                   billing.derive_sub_item_window_start(
+                       ls.status, ls.collection_policy, ls.cancel_at_period_end, ls.canceled_at,
+                       si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
+                       ls.current_period_starts_at, ls.current_period_ends_at, ls.started_at, ls.created_at,
+                       lpr.billing_interval_months, lpr.billing_interval_hours, book.as_of, $1::timestamptz
+                   ) AS w_start,
+                   billing.derive_sub_item_window_end(
+                       ls.status, ls.collection_policy, ls.cancel_at_period_end, ls.canceled_at,
+                       ls.end_reason, ls.ended_at, ls.provider_read_at,
+                       si.provider_access_default_snapshot, si.access_duration_hours_snapshot,
+                       ls.calendar_anchor_at, si.is_primary,
+                       ls.current_period_starts_at, ls.current_period_ends_at,
+                       lpr.billing_interval_months, lpr.billing_interval_hours, book.as_of,
+                       true, false, false,
+                       $2::boolean,
+                       $3::boolean,
+                       $1::timestamptz
+                   ) AS w_end
+           ) d
+           WHERE si.merchant_id = s.merchant_id
+             AND si.customer_id = s.customer_id
+             AND si.product_id = s.product_id
+             AND si.removed_at IS NULL
+             AND d.w_start IS NOT NULL AND d.w_end IS NOT NULL
+             AND d.w_start <= $1::timestamptz AND d.w_end > $1::timestamptz AND d.w_start < d.w_end
+       ))::boolean AS has_active_access
 FROM billing.subscriptions s
 JOIN billing.provider_schedules ps
   ON ps.merchant_id = s.merchant_id
@@ -995,25 +902,27 @@ LEFT JOIN LATERAL (
      ORDER BY i.created_at, i.id
      LIMIT 1
 ) dc ON true
-WHERE s.merchant_id = $2::uuid
+WHERE s.merchant_id = $4::uuid
   AND s.deleted_at IS NULL
   AND s.collection_policy <> 'engine'
   AND s.status IN ('active', 'past_due')
   AND ps.status IN ('canceled', 'absent', 'paused')
   AND NOT (s.cancel_at_period_end AND ps.status IN ('canceled', 'absent'))
   AND NOT (ps.status = 'canceled' AND ps.raw_status IS NOT DISTINCT FROM 'cancel_at_period_end')
-  AND ($3::uuid IS NULL OR s.psp_id = $3::uuid)
-  AND ($4::uuid IS NULL OR s.customer_id = $4::uuid)
+  AND ($5::uuid IS NULL OR s.psp_id = $5::uuid)
+  AND ($6::uuid IS NULL OR s.customer_id = $6::uuid)
 ORDER BY s.customer_id, s.id
-LIMIT $5::int
+LIMIT $7::int
 `
 
 type ListDriftProviderEndedParams struct {
-	Now        time.Time
-	MerchantID uuid.UUID
-	PspID      *uuid.UUID
-	CustomerID *uuid.UUID
-	RowLimit   int32
+	Now                  time.Time
+	SuspendDuringDunning bool
+	SuspendWhenHeld      bool
+	MerchantID           uuid.UUID
+	PspID                *uuid.UUID
+	CustomerID           *uuid.UUID
+	RowLimit             int32
 }
 
 type ListDriftProviderEndedRow struct {
@@ -1051,6 +960,8 @@ type ListDriftProviderEndedRow struct {
 func (q *Queries) ListDriftProviderEnded(ctx context.Context, arg ListDriftProviderEndedParams) ([]ListDriftProviderEndedRow, error) {
 	rows, err := q.db.Query(ctx, listDriftProviderEnded,
 		arg.Now,
+		arg.SuspendDuringDunning,
+		arg.SuspendWhenHeld,
 		arg.MerchantID,
 		arg.PspID,
 		arg.CustomerID,

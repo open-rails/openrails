@@ -365,10 +365,6 @@ func (s *CustomerSubscriptionService) CancelCustomerSubscription(ctx context.Con
 			return fmt.Errorf("failed to update subscription status: %w", err)
 		}
 		subscription = locked
-		txEntSvc := entitlements.NewEntitlementService(txdb, s.clock)
-		if err := txEntSvc.RecomputeCustomerAccess(ctx, subscription.CustomerID); err != nil {
-			return fmt.Errorf("failed to recompute subscription access windows: %w", err)
-		}
 		noticeType := models.NotificationSubscriptionEnded
 		noticeData := models.NotificationData{Reason: string(SubscriptionEndReasonUserCancel), SubscriptionID: billing.SubscriptionID(subscription.ID), ProductID: billing.ProductID(subscription.ProductID)}
 		if subscription.CancelAtPeriodEnd {

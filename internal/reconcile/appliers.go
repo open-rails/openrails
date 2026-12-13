@@ -333,22 +333,10 @@ func (w *PGLocalWriter) AdoptPaymentMethod(ctx context.Context, a AdoptPaymentMe
 	return changed, err
 }
 
-func (w *PGLocalWriter) GrantAccess(ctx context.Context, a GrantAccessAction) (bool, error) {
-	tid, err := merchant.Require(ctx)
-	if err != nil {
-		return false, err
-	}
-	granted := false
-	now := w.now()
-	err = w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		access := entitlements.NewAccess(gen.New(tx), tid.UUID(), func() time.Time { return now })
-		granted, err = access.GrantSubscriptionWindow(ctx, a.CustomerID, a.SubscriptionID, a.ProductID, models.AccessSourceSubscription, a.StartsAt, a.EndsAt, nil)
-		if err != nil {
-			return err
-		}
-		return entitlements.NewEntitlementService(w.DB.NewWithPgxTx(tx)).RecomputeCustomerAccessAt(ctx, a.CustomerID, now)
-	})
-	return granted, err
+// GrantAccess is a no-op because subscription access windows are derived on
+// read from billing.subscriptions, billing.subscription_items, and paid invoices.
+func (w *PGLocalWriter) GrantAccess(_ context.Context, _ GrantAccessAction) (bool, error) {
+	return false, nil
 }
 
 // RespellSubscriptions rewrites the PSP's subscriptions that refs name by
@@ -453,15 +441,9 @@ func (w *PGLocalWriter) MaterializeSubscription(ctx context.Context, a Materiali
 		if startStated {
 			stated = &startedAt
 		}
-		start, accessEnd, ok := entitlements.SubscriptionWindow(stated, a.PeriodStartsAt, rows[0].CurrentPeriodEndsAt, rows[0].AccessDurationHoursSnapshot, rows[0].ProviderAccessDefaultSnapshot)
-		if !ok || accessEnd != nil && !accessEnd.After(now) {
-			return entitlements.NewEntitlementService(w.DB.NewWithPgxTx(tx)).RecomputeCustomerAccessAt(ctx, a.CustomerID, now)
-		}
-		res.AccessGranted, err = entitlements.NewAccess(q, tid.UUID(), func() time.Time { return now }).GrantSubscriptionWindow(ctx, a.CustomerID, res.SubscriptionID, rows[0].ProductID, models.AccessSourceSubscription, start, accessEnd, nil)
-		if err != nil {
-			return err
-		}
-		return entitlements.NewEntitlementService(w.DB.NewWithPgxTx(tx)).RecomputeCustomerAccessAt(ctx, a.CustomerID, now)
+		_, accessEnd, ok := entitlements.SubscriptionWindow(stated, a.PeriodStartsAt, rows[0].CurrentPeriodEndsAt, rows[0].AccessDurationHoursSnapshot, rows[0].ProviderAccessDefaultSnapshot)
+		res.AccessGranted = ok && (accessEnd == nil || accessEnd.After(now))
+		return nil
 	})
 	if err != nil {
 		return MaterializeResult{}, err

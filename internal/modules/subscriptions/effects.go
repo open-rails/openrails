@@ -43,42 +43,15 @@ func (s *SubscriptionLifecycleService) ApplyEffects(ctx context.Context, d *db.D
 			}
 		}
 	}
-	ents := s.newLifecycleEntitlementService(d)
 	var out []*models.NotificationEvent
 	var granted *lifecycle.GrantPeriod
 	for _, effect := range effects {
 		switch e := effect.(type) {
 		case lifecycle.GrantPeriod:
 			granted = &e
-			// Purchased grants keep their own independent expiry. A period no
-			// evidence dates is held from now. Renewal grace is derived after
-			// the subscription row is persisted via RecomputeCustomerAccess.
-			start := periodStart(e)
-			liveItems, err := d.Gen(ctx).ListLiveSubscriptionItems(ctx, gen.ListLiveSubscriptionItemsParams{
-				MerchantID:     sub.MerchantID,
-				SubscriptionID: sub.ID,
-			})
-			if err != nil {
-				return nil, fmt.Errorf("load live subscription items %s: %w", sub.ID, err)
-			}
-			if len(liveItems) > 0 {
-				for _, item := range liveItems {
-					if _, err := ents.PushAccess(ctx, itemAccessFrom(sub, item, start, &e.End)); err != nil {
-						return nil, fmt.Errorf("grant period %s item %s: %w", sub.ID, item.ID, err)
-					}
-				}
-			} else if _, err := ents.PushAccess(ctx, subscriptionAccessFrom(sub, start, &e.End)); err != nil {
-				return nil, fmt.Errorf("grant period %s: %w", sub.ID, err)
-			}
-
 		case lifecycle.EndAccess:
-			// Canceling recurrence cannot shorten access already purchased;
-			// grace removal is handled by RecomputeCustomerAccess after persist.
-			if e.Revoke {
-				if err := ents.RevokeSourcesForSubscriptionAsOf(ctx, sub.CustomerID.String(), sub.ID, now, revokeReason(sub, opts), models.AccessSourceSubscription); err != nil {
-					return nil, fmt.Errorf("end access %s: %w", sub.ID, err)
-				}
-			}
+			// Subscription access and grace are derived on read from the
+			// subscription row and paid invoice lines (ended by subscriptionlog).
 		case lifecycle.QueueProviderCancel:
 			if err := s.queueProviderCancel(ctx, d, sub, now); err != nil {
 				return nil, err
@@ -99,8 +72,7 @@ func (s *SubscriptionLifecycleService) ApplyEffects(ctx context.Context, d *db.D
 				}
 			}
 		case lifecycle.OpenDunning, lifecycle.ReopenAccess:
-			// Grace windows are derived deterministically by RecomputeCustomerAccess
-			// once the updated subscription row is persisted.
+			// Dunning and grace access are derived on read from subscription state.
 
 		case lifecycle.Notify:
 			n, err := s.queueNotice(ctx, d, sub, e.Kind, granted, opts, now)

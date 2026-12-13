@@ -8,14 +8,19 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/servicelog"
 )
 
-// RevokeRefundedPaymentAccess revokes the refunded payment's paid window and
-// its renewal grace via deterministic recomputation. Cancellation is a separate
-// decision.
+// RevokeRefundedPaymentAccess records the payment's refund-revocation decision
+// (which derived subscription & grace reads honor directly), ends any purchase
+// product_access rows and paid invoice service lines funded by the payment, and
+// notifies when revoking closed a customer's last live access to a product.
+// Cancellation is a separate decision.
 func (s *EntitlementService) RevokeRefundedPaymentAccess(ctx context.Context, paymentID uuid.UUID) error {
+	now := s.now().UTC()
 	return s.db.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		mid, err := merchant.Require(ctx)
@@ -58,10 +63,61 @@ func (s *EntitlementService) RevokeRefundedPaymentAccess(ctx context.Context, pa
 		if err := q.MarkPaymentAccessRevoked(ctx, gen.MarkPaymentAccessRevokedParams{MerchantID: mid.UUID(), PaymentID: paymentID}); err != nil {
 			return err
 		}
-		policy, err := loadDunningAccessPolicy(ctx, s.db)
+		removed, err := q.RetractFutureProductAccessByPayment(ctx, gen.RetractFutureProductAccessByPaymentParams{
+			MerchantID: mid.UUID(), PaymentID: paymentID, Now: now, EndsAt: now,
+		})
 		if err != nil {
 			return err
 		}
-		return RecomputeCustomerAccessWithPolicy(ctx, tx, mid.UUID(), payment.CustomerID, policy, s.now())
+		revoked, err := q.RevokeActiveProductAccessByPayment(ctx, gen.RevokeActiveProductAccessByPaymentParams{
+			MerchantID: mid.UUID(), PaymentID: paymentID, EndsAt: now, Now: now, RevokeReason: string(models.AccessRevokeRefund),
+		})
+		if err != nil {
+			return err
+		}
+		if err := servicelog.EndAccess(ctx, q, mid.UUID(), append(removed, revoked...)); err != nil {
+			return err
+		}
+		if err := servicelog.EndPaymentLines(ctx, q, mid.UUID(), paymentID, now); err != nil {
+			return err
+		}
+		if s.onAccessEnded == nil {
+			return nil
+		}
+		policy, err := LoadDunningAccessPolicy(ctx, s.db)
+		if err != nil {
+			return err
+		}
+		affected, err := q.ListPaymentAffectedProducts(ctx, gen.ListPaymentAffectedProductsParams{
+			MerchantID: mid.UUID(), PaymentID: paymentID,
+		})
+		if err != nil {
+			return err
+		}
+		txDB := s.db.NewWithPgxTx(tx)
+		for _, item := range affected {
+			live, err := q.HasLiveProductAccess(ctx, gen.HasLiveProductAccessParams{
+				MerchantID:           mid.UUID(),
+				CustomerID:           payment.CustomerID,
+				ProductID:            item.ProductID,
+				AtTime:               now,
+				SuspendDuringDunning: policy.SuspendDuringDunning,
+				SuspendWhenHeld:      policy.SuspendWhenHeld,
+			})
+			if err != nil || live {
+				if err != nil {
+					return err
+				}
+				continue
+			}
+			var subID billing.SubscriptionID
+			if item.SubscriptionID != nil {
+				subID = billing.SubscriptionID(*item.SubscriptionID)
+			}
+			if err := s.onAccessEnded(ctx, txDB, payment.CustomerID, billing.ProductID(item.ProductID), subID, now, now, models.AccessRevokeRefund); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }

@@ -21,7 +21,6 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -264,9 +263,6 @@ func (s *Service) adoptUnlinkedSchedule(ctx context.Context, row gen.BillingInci
 			if err := reconcile.MirrorProviderSchedule(ctx, tq, mid.UUID(), pspID, provider, *remote, now, reconcile.ObservationSourceProbe, nil); err != nil {
 				return err
 			}
-			if err := entitlements.NewEntitlementService(txdb).RecomputeCustomerAccessAt(ctx, customerID, now); err != nil {
-				return err
-			}
 			if err := mrrhistory.Restate(ctx, tq, mid.UUID(), []uuid.UUID{res.SubscriptionID}, now); err != nil {
 				return err
 			}
@@ -417,9 +413,6 @@ func (s *Service) adoptProviderEnded(ctx context.Context, _ gen.BillingIncident,
 			cur.EndReason = &providerEnded
 			cur.ProviderReadAt = &now
 			if err := repo.UpdateAt(ctx, cur, now); err != nil {
-				return err
-			}
-			if err := entitlements.NewEntitlementService(txdb).RecomputeCustomerAccessAt(ctx, cur.CustomerID, now); err != nil {
 				return err
 			}
 			if err := mrrhistory.Restate(ctx, tq, cur.MerchantID, []uuid.UUID{cur.ID}, now); err != nil {

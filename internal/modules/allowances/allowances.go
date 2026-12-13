@@ -150,6 +150,8 @@ type Customer struct {
 	// Entitled is what the customer's levels read, when already read
 	// (LoadEntitled).
 	Entitled *Entitled
+	// DunningPolicy controls subscription and grace derivation on read.
+	DunningPolicy AccessPolicy
 	// MerchantLimits are the merchant's limits (LimitDefinition), which
 	// List reads beside the catalog's allowances.
 	MerchantLimits []Definition
@@ -182,8 +184,15 @@ type Entitled struct {
 	Since        *time.Time
 }
 
+// AccessPolicy controls whether subscription access suspends during dunning
+// or held engine renewals when deriving entitlements on read.
+type AccessPolicy struct {
+	SuspendDuringDunning bool
+	SuspendWhenHeld      bool
+}
+
 // LoadEntitled reads, in one statement, what customers' levels read at at.
-func LoadEntitled(ctx context.Context, q *gen.Queries, merchant uuid.UUID, at time.Time, customers []uuid.UUID) (map[uuid.UUID]Entitled, error) {
+func LoadEntitled(ctx context.Context, q *gen.Queries, merchant uuid.UUID, at time.Time, customers []uuid.UUID, policies ...AccessPolicy) (map[uuid.UUID]Entitled, error) {
 	out := make(map[uuid.UUID]Entitled, len(customers))
 	for _, c := range customers {
 		out[c] = Entitled{Entitlements: map[string]bool{}}
@@ -191,7 +200,17 @@ func LoadEntitled(ctx context.Context, q *gen.Queries, merchant uuid.UUID, at ti
 	if len(customers) == 0 {
 		return out, nil
 	}
-	rows, err := q.ListCustomersLevelEntitlements(ctx, gen.ListCustomersLevelEntitlementsParams{MerchantID: merchant, CustomerIds: customers, At: at})
+	var policy AccessPolicy
+	if len(policies) > 0 {
+		policy = policies[0]
+	}
+	rows, err := q.ListCustomersLevelEntitlements(ctx, gen.ListCustomersLevelEntitlementsParams{
+		MerchantID:           merchant,
+		CustomerIds:          customers,
+		At:                   at,
+		SuspendDuringDunning: policy.SuspendDuringDunning,
+		SuspendWhenHeld:      policy.SuspendWhenHeld,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -230,7 +249,7 @@ func (c Customer) grants(ctx context.Context, defs []Definition) (grants, error)
 	}
 	e := c.Entitled
 	if e == nil {
-		all, err := LoadEntitled(ctx, c.Q, c.MerchantID, c.Now, []uuid.UUID{c.CustomerID})
+		all, err := LoadEntitled(ctx, c.Q, c.MerchantID, c.Now, []uuid.UUID{c.CustomerID}, c.DunningPolicy)
 		if err != nil {
 			return out, err
 		}

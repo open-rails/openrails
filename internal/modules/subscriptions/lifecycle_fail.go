@@ -179,9 +179,6 @@ func (s *SubscriptionLifecycleService) CollectSkippedRenewal(ctx context.Context
 		if err := NewSubscriptionRepo(dbb).UpdateAt(ctx, sub, now); err != nil {
 			return err
 		}
-		if err := s.newLifecycleEntitlementService(dbb).RecomputeCustomerAccess(ctx, sub.CustomerID); err != nil {
-			return err
-		}
 		// The skipped cycle's bill carries the case, its first charge due now.
 		c, err := openCase(ctx, dbb, sub, now)
 		if err != nil {
@@ -249,9 +246,6 @@ func (s *SubscriptionLifecycleService) ResumeCollection(ctx context.Context, dbb
 		if err := NewSubscriptionRepo(dbb).UpdateAt(ctx, sub, now); err != nil {
 			return err
 		}
-		if err := s.newLifecycleEntitlementService(dbb).RecomputeCustomerAccess(ctx, sub.CustomerID); err != nil {
-			return err
-		}
 		resumed = true
 		return nil
 	})
@@ -280,10 +274,7 @@ func (s *SubscriptionLifecycleService) ReanchorRenewal(ctx context.Context, d *d
 	if err := subscriptionlog.VoidPassedOverRenewals(ctx, d.Gen(ctx), gen.VoidPassedOverRenewalsParams{Now: now, MerchantID: sub.MerchantID, SubscriptionID: sub.ID, Due: now}); err != nil {
 		return err
 	}
-	if err := NewSubscriptionRepo(d).UpdateAt(ctx, sub, now); err != nil {
-		return err
-	}
-	return s.newLifecycleEntitlementService(d).RecomputeCustomerAccess(ctx, sub.CustomerID)
+	return NewSubscriptionRepo(d).UpdateAt(ctx, sub, now)
 }
 
 // DeferResumedAttempt moves a resumed case's due attempt to until, the next
@@ -374,10 +365,7 @@ func (s *SubscriptionLifecycleService) PassOverNMIDunningNearNextBill(ctx contex
 				return err
 			}
 			toDunning := collection.DeriveDunningState(sub.Status, sub.CollectionPolicy, c, true)
-			if err := RecordCasePhaseChange(ctx, dbb, sub, fromDunning, toDunning, now, subscriptionlog.By(ctx, "pass_over_wait_provider")); err != nil {
-				return err
-			}
-			return s.newLifecycleEntitlementService(dbb).RecomputeCustomerAccess(ctx, sub.CustomerID)
+			return RecordCasePhaseChange(ctx, dbb, sub, fromDunning, toDunning, now, subscriptionlog.By(ctx, "pass_over_wait_provider"))
 		}
 		sub.Status = models.StatusActive
 		sub.DunningState = nil
@@ -392,9 +380,6 @@ func (s *SubscriptionLifecycleService) PassOverNMIDunningNearNextBill(ctx contex
 			return err
 		}
 		if err := NewSubscriptionRepo(dbb).UpdateAt(ctx, sub, now); err != nil {
-			return err
-		}
-		if err := s.newLifecycleEntitlementService(dbb).RecomputeCustomerAccess(ctx, sub.CustomerID); err != nil {
 			return err
 		}
 		passedOver = true
@@ -506,7 +491,6 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 		db := db.NewWithPgxTx(s.Log, tx)
 		priceService := catalog.NewPriceService(db)
 		subRepo := NewSubscriptionRepo(db, s.Clock())
-		entSvc := s.newLifecycleEntitlementService(db)
 
 		observed, err := subRepo.GetByID(ctx, *params.SubscriptionID)
 		if err != nil {
@@ -781,14 +765,6 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 				return err
 			}
 		}
-		// Recompute the customer's derived access windows for the new
-		// subscription status and merchant dunning policy.
-		if entSvc != nil {
-			if err := entSvc.RecomputeCustomerAccess(ctx, subscription.CustomerID); err != nil {
-				return err
-			}
-		}
-
 		// Enqueue the deferred delete in this transaction, atomically with
 		// its DeletionScheduledAt marker.
 		if scheduleDeferredDelete {

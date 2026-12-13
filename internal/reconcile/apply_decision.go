@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/collection"
+	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/normalize"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -542,11 +543,17 @@ func transition(ctx context.Context, database *db.DB, lc *subscriptions.Subscrip
 		}
 		hadLiveAccess := false
 		if before.Status != lifecycle.Ended && cur.Status == models.StatusEnded && cur.ProductID != uuid.Nil {
+			policy, perr := entitlements.LoadDunningAccessPolicy(ctx, txdb)
+			if perr != nil {
+				return fmt.Errorf("apply decision: load dunning policy %s: %w", cur.ID, perr)
+			}
 			hadLiveAccess, err = txdb.Gen(ctx).HasLiveProductAccess(ctx, gen.HasLiveProductAccessParams{
-				MerchantID: cur.MerchantID,
-				CustomerID: cur.CustomerID,
-				ProductID:  cur.ProductID,
-				AtTime:     now,
+				MerchantID:           cur.MerchantID,
+				CustomerID:           cur.CustomerID,
+				ProductID:            cur.ProductID,
+				AtTime:               now,
+				SuspendDuringDunning: policy.SuspendDuringDunning,
+				SuspendWhenHeld:      policy.SuspendWhenHeld,
 			})
 			if err != nil {
 				return fmt.Errorf("apply decision: check prior access %s: %w", cur.ID, err)
@@ -635,11 +642,17 @@ var errDecisionMoved = errors.New("apply decision: the subscription moved")
 // so ApplyEffects and converge's NOTIFY pass never double-emit.
 func recordDecisionAccessEnded(ctx context.Context, txdb *db.DB, cur *models.Subscription, d Decision, now time.Time) error {
 	q := txdb.Gen(ctx)
+	policy, err := entitlements.LoadDunningAccessPolicy(ctx, txdb)
+	if err != nil {
+		return err
+	}
 	stillLive, err := q.HasLiveProductAccess(ctx, gen.HasLiveProductAccessParams{
-		MerchantID: cur.MerchantID,
-		CustomerID: cur.CustomerID,
-		ProductID:  cur.ProductID,
-		AtTime:     now,
+		MerchantID:           cur.MerchantID,
+		CustomerID:           cur.CustomerID,
+		ProductID:            cur.ProductID,
+		AtTime:               now,
+		SuspendDuringDunning: policy.SuspendDuringDunning,
+		SuspendWhenHeld:      policy.SuspendWhenHeld,
 	})
 	if err != nil || stillLive {
 		return err

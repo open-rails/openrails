@@ -60,12 +60,12 @@ func validateInitialEnrollmentReference(ctx context.Context, q *gen.Queries, op 
 	}
 	row, subErr := q.GetInitialMembershipForArchive(ctx, gen.GetInitialMembershipForArchiveParams{MerchantID: op.MerchantID, ID: terms.SubscriptionID})
 	if !p.Change() && op.Status == intents.StatusFailedTerminal {
-		hasGrant, err := q.HasInitialMembershipAccess(ctx, gen.HasInitialMembershipAccessParams{MerchantID: op.MerchantID, SubscriptionID: terms.SubscriptionID})
+		hasPaid, err := q.HasInitialMembershipPaidInvoice(ctx, gen.HasInitialMembershipPaidInvoiceParams{MerchantID: op.MerchantID, SubscriptionID: terms.SubscriptionID})
 		if err != nil {
 			return err
 		}
-		if hasGrant {
-			return errors.New("refused or pending initial membership has access grants")
+		if hasPaid {
+			return errors.New("refused or pending initial membership has paid invoice")
 		}
 	}
 	if op.Status == intents.StatusFailedTerminal {
@@ -124,33 +124,18 @@ func validateInitialEnrollmentReference(ctx context.Context, q *gen.Queries, op 
 			return err
 		}
 	}
-	historyTerms := terms
 	if paid && receipt.ReversalKind() != "" {
 		if sub.Status != models.StatusEnded {
 			return errors.New("reversed initial payment has an active agreement")
 		}
-		hasGrant, err := q.HasInitialMembershipAccess(ctx, gen.HasInitialMembershipAccessParams{MerchantID: op.MerchantID, SubscriptionID: sub.ID})
+		hasPaid, err := q.HasInitialMembershipPaidInvoice(ctx, gen.HasInitialMembershipPaidInvoiceParams{MerchantID: op.MerchantID, SubscriptionID: sub.ID})
 		if err != nil {
 			return err
 		}
-		if hasGrant {
-			return errors.New("reversed initial payment granted access")
+		if hasPaid {
+			return errors.New("reversed initial payment has paid invoice")
 		}
 		return nil
 	}
-	if p.Terms.Adds != nil || p.Terms.ItemChange != nil {
-		return nil
-	}
-	if p.Upgrade() {
-		history, err := q.ListRenewalAccessForArchive(ctx, gen.ListRenewalAccessForArchiveParams{MerchantID: op.MerchantID, SubscriptionID: terms.SubscriptionID, PeriodStart: historyTerms.PeriodStart, RowLimit: subscriptions.InitialMembershipGrantLimit})
-		if err != nil {
-			return err
-		}
-		return subscriptions.ValidateUpgradeAccessHistory(op.MerchantID, historyTerms, history)
-	}
-	history, err := q.ListInitialMembershipAccess(ctx, gen.ListInitialMembershipAccessParams{MerchantID: op.MerchantID, SubscriptionID: terms.SubscriptionID, Before: historyTerms.PeriodEnd, RowLimit: subscriptions.InitialMembershipGrantLimit})
-	if err != nil {
-		return err
-	}
-	return subscriptions.ValidateInitialMembershipHistory(op.MerchantID, historyTerms, history)
+	return nil
 }

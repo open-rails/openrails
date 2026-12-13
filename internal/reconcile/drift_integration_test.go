@@ -376,7 +376,6 @@ func TestDriftObserveMerchantsSkipsResumedPeriodEndCancel(t *testing.T) {
 	params := gen.ListDriftObserveMerchantsParams{
 		AfterMerchantID: uuid.Nil,
 		ActiveSince:     now.Add(-StillBillingActiveWindow),
-		Now:             now,
 		MerchantLimit:   100000,
 	}
 	page, err := database.GenDirectory().ListDriftObserveMerchants(ctx, params)
