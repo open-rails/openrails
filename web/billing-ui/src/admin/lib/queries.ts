@@ -20,6 +20,7 @@ import type {
   DiscountFilters,
 } from "#orba/lib/api/discount-endpoints"
 import type { CreditNoteFilters } from "#orba/lib/api/credit-note-endpoints"
+import type { DuplicateResolutionFilters } from "#orba/lib/api/duplicate-resolution-endpoints"
 import {
   type MetricsPage,
   type QueryMetricsParams,
@@ -74,6 +75,7 @@ const buildQueryKeys = (root: () => MerchantRoot) => ({
   usageMeters: () => [...root(), "catalog", "meters"] as const,
   usageMeter: (key: string) => [...root(), "catalog", "meters", key] as const,
   creditNotes: () => [...root(), "credit-notes"] as const,
+  duplicateResolutions: () => [...root(), "duplicate-resolutions"] as const,
   invoices: () => [...root(), "invoices"] as const,
   settings: () => [...root(), "settings"] as const,
   taxProviders: () => [...root(), "settings", "tax-providers"] as const,
@@ -143,6 +145,8 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
     getDiscount,
     listDiscountCodes,
     listCustomerDiscounts,
+    listDuplicateResolutions,
+    getDuplicateResolution,
     listCreditNotes,
     getCreditNote,
     listTaxProviders,
@@ -881,6 +885,19 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         queryKey: [...queryKeys.taxProviders(), "list"],
         queryFn: ({ signal }) => listTaxProviders(signal),
         meta: { errorAction: "Load tax providers" },
+      }),
+    duplicateResolutions: (filters: DuplicateResolutionFilters = {}) =>
+      queryOptions({
+        queryKey: [...queryKeys.duplicateResolutions(), filters],
+        queryFn: ({ signal }) => listDuplicateResolutions(filters, signal),
+        meta: { errorAction: "Load duplicate resolutions" },
+      }),
+    duplicateResolution: (id: string) =>
+      queryOptions({
+        queryKey: [...queryKeys.duplicateResolutions(), id],
+        queryFn: ({ signal }) => getDuplicateResolution(id, signal),
+        enabled: Boolean(id),
+        meta: { errorAction: "Load duplicate resolution" },
       }),
   }
   return { queryKeys, merchantQueryKeys, adminQueries }

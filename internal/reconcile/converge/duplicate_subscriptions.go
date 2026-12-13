@@ -13,8 +13,10 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/reconcile/recommend"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // DuplicateSubject is the record of a duplicate pair: both subscriptions,
@@ -140,6 +142,36 @@ func duplicateSubscriptionFinding(ctx context.Context, q *gen.Queries, merchantI
 	}
 	refundCutoff := now.UTC().Add(-reconcile.IncidentRefundWindow)
 	blast := reconcile.BuildBlastRadius(inputs, ccbillOne, true, refundCutoff)
+	keptCurrency := duplicateRowCurrency(kept)
+	dupCurrency := duplicateRowCurrency(dup)
+	if dupCurrency == "" && len(charges) > 0 {
+		dupCurrency = charges[0].Currency
+	}
+	var overlapNetTotal, refundable180dTotal int64
+	var refundable180dCount int
+	for _, c := range charges {
+		if keptCurrency != "" && !strings.EqualFold(c.Currency, keptCurrency) {
+			continue
+		}
+		net := max(c.Amount-c.Returned, 0)
+		if net <= 0 {
+			continue
+		}
+		overlapNetTotal += net
+		rail := models.DerefStr(c.Rail)
+		railRefundable := rail != string(models.RailCCBill) || ccbillOne
+		if railRefundable && incidents.WithinRefundWindow(c.OccurredAt, now) {
+			refundable180dTotal += net
+			refundable180dCount++
+		}
+	}
+	nonRefundableOlderTotal := max(overlapNetTotal-refundable180dTotal, 0)
+	blastEv := blast.EvidenceMap()
+	blastEv["overlap_net_total"] = strconv.FormatInt(overlapNetTotal, 10)
+	blastEv["refundable_180d_total"] = strconv.FormatInt(refundable180dTotal, 10)
+	blastEv["refundable_180d_count"] = refundable180dCount
+	blastEv["non_refundable_older_total"] = strconv.FormatInt(nonRefundableOlderTotal, 10)
+
 	var latestRefundableID billing.PaymentID
 	if blast.LatestTargeted != nil {
 		latestRefundableID = blast.LatestTargeted.PaymentID
@@ -156,14 +188,24 @@ func duplicateSubscriptionFinding(ctx context.Context, q *gen.Queries, merchantI
 			Amount:         dup.ProviderAmount,
 			Currency:       models.DerefStr(dup.ProviderCurrency),
 		}.EvidenceMap(),
-		"blast_radius": blast.EvidenceMap(),
+		"blast_radius": blastEv,
 		"charge_count": blast.ChargeCount, "totals": amounts(blast.Totals),
 		"refund_scope": "latest", "refundable_count": blast.RefundableCount, "refundable_totals": amounts(blast.RefundableTotals),
 	}
-	recommend.DuplicateSubscriptionOffers(
+	offers := recommend.DuplicateSubscriptionOffers(
 		dupID, keptID, billing.PSPID(dup.PspID), strings.TrimSpace(models.DerefStr(dup.RailSubscriptionID)),
 		latestRefundableID, recommendedAction,
-	).Apply(ev)
+	)
+	keptConvertible := (kept.CollectionPolicy == string(models.CollectionPolicyEngine) && (kept.Rail == string(models.RailNMI) || kept.Rail == string(models.RailStripe))) ||
+		(kept.CollectionPolicy == string(models.CollectionPolicyNMISchedule) && kept.Rail == string(models.RailNMI) && strings.TrimSpace(models.DerefStr(kept.RailSubscriptionID)) != "")
+	sameFiatCurrency := keptCurrency != "" && strings.EqualFold(keptCurrency, dupCurrency) && moneyutil.RequireFiatCurrency(keptCurrency) == nil
+	if keptConvertible && sameFiatCurrency && overlapNetTotal > 0 {
+		offers = offers.WithCreditAndTakeover(
+			dupID, keptID, billing.PSPID(dup.PspID), strings.TrimSpace(models.DerefStr(dup.RailSubscriptionID)),
+			keptCurrency, overlapNetTotal,
+		)
+	}
+	offers.Apply(ev)
 	if psEv := duplicateProviderSnapshot(dup).EvidenceMap(); psEv != nil {
 		ev["provider_schedule"] = psEv
 	}
@@ -181,6 +223,15 @@ func duplicateSubscriptionFinding(ctx context.Context, q *gen.Queries, merchantI
 		SubjectKey: DuplicateSubject(dup.ID, kept.ID), Provider: "self", PSPID: &psp, Evidence: ev,
 		RecommendedAction: action,
 	}, nil
+}
+
+func duplicateRowCurrency(s gen.ConDuplicateSubscriptionsRow) string {
+	for _, c := range []*string{s.ProviderCurrency, s.PriceCurrency, s.ProviderScheduleCurrency} {
+		if c != nil && strings.TrimSpace(*c) != "" {
+			return moneyutil.NormalizeCurrency(*c)
+		}
+	}
+	return ""
 }
 
 func duplicateProviderSnapshot(s gen.ConDuplicateSubscriptionsRow) reconcile.ProviderScheduleSnapshot {

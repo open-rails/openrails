@@ -8,6 +8,7 @@ sql:
       - "internal/migrate/postgres/0003_fold_card_charge_collections.up.sql"
       - "internal/migrate/postgres/0004_drop_derived_product_access.up.sql"
       - "internal/migrate/postgres/0005_collapse_mrr_projection.up.sql"
+      - "internal/migrate/postgres/0006_duplicate_resolutions.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:

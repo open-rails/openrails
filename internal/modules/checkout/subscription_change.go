@@ -252,7 +252,7 @@ func (s *Collector) previewSubscriptionChange(ctx context.Context, req *Subscrip
 		return nil, err
 	}
 	sub := c.sub
-	resp := &TierChangePreviewResponse{PriceID: c.price.PublicID, Quantity: subscriptions.CloneQuantity(c.quantity), Rail: billing.Rail(sub.Rail), Currency: catalogwire.Currency(c.price.Currency), AmountDueNow: "0", NextChargeAmount: "0"}
+	resp := &TierChangePreviewResponse{PriceID: c.price.PublicID, Quantity: subscriptions.CloneQuantity(c.quantity), Rail: billing.Rail(sub.Rail), Currency: catalogwire.Currency(c.price.Currency), CreditedAmount: "0", AmountDue: "0", AmountDueNow: "0", NextChargeAmount: "0"}
 	if sub.CollectionPolicy == models.CollectionPolicyEngine && sub.Rail != models.RailSolana {
 		switch {
 		case c.clears():
@@ -262,7 +262,7 @@ func (s *Collector) previewSubscriptionChange(ctx context.Context, req *Subscrip
 		case c.tier:
 			return s.previewEngineUpgrade(ctx, resp, c)
 		default:
-			return s.previewEngineSeats(resp, c)
+			return s.previewEngineSeats(ctx, resp, c)
 		}
 	}
 	if c.clears() {
@@ -315,6 +315,7 @@ func (s *Collector) previewSubscriptionChange(ctx context.Context, req *Subscrip
 	if resp.AmountDueNow, err = moneyutil.FormatMoney(quote.ChargeNow, c.price.Currency); err != nil {
 		return nil, err
 	}
+	resp.AmountDue = resp.AmountDueNow
 	resp.Message = fmt.Sprintf("You'll be charged %s now and %s on %s.", formatMinorAmount(quote.ChargeNow, c.price.Currency), formatMinorAmount(c.price.Amount, c.price.Currency), next.UTC().Format("January 2, 2006"))
 	return resp, nil
 }

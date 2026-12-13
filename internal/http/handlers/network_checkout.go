@@ -610,7 +610,7 @@ func PayNetworkCheckout(r *httprequest.Request) {
 		if verr != nil {
 			return verr
 		}
-		if perr != nil || curSession.Total == nil || *curSession.Total != expectedMinor {
+		if perr != nil || curSession.Total == nil || curSession.AmountDue() != expectedMinor {
 			return &checkout.TotalChangedError{
 				Session: view,
 				Message: "Checkout total changed; review the updated summary before paying.",

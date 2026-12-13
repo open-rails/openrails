@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/api"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/catalog"
@@ -50,6 +51,9 @@ type Deps struct {
 	RefusalOf                    func(error) *api.APIError
 	// Intents builds the runner whose operator resolution settles a sale.
 	Intents func() *intents.Runner
+	// CheckEngineTakeoverReady verifies an nmi_schedule subscription's vaulted
+	// card and recurring mandate are ready for engine MIT billing before takeover.
+	CheckEngineTakeoverReady func(ctx context.Context, sub *models.Subscription) error
 }
 
 // Service executes operator-approved actions against open incidents.

@@ -5,6 +5,7 @@ import { ApiError, collectCursorPages } from "#orba/lib/api/client"
 
 import type {
   ApprovePendingActionsParams,
+  ConvertDuplicateResolutionToRefundParams,
   CreateCreditNoteParams,
   CreateCustomerDiscountParams,
   CreateDiscountCodeParams,
@@ -139,6 +140,7 @@ export function createMutations(
     createCustomerDiscount,
     revokeCustomerDiscount,
     createCreditNote,
+    convertDuplicateResolutionToRefund,
     setTaxProvider,
   } = api
 
@@ -260,6 +262,7 @@ export function createMutations(
               keys.subscriptions(),
               keys.payments(),
               keys.customers(),
+              keys.duplicateResolutions(),
               [...keys.ops(), "pending-actions"],
             ].map((queryKey) => queryClient.invalidateQueries({ queryKey })),
           ]),
@@ -278,6 +281,7 @@ export function createMutations(
               keys.subscriptions(),
               keys.payments(),
               keys.customers(),
+              keys.duplicateResolutions(),
               [...keys.ops(), "pending-actions"],
             ].map((queryKey) => queryClient.invalidateQueries({ queryKey })),
           ]),
@@ -940,6 +944,27 @@ export function createMutations(
           reload(err)
           readOnly(err)
         },
+      })
+    },
+    convertDuplicateResolutionToRefund: (queryClient: QueryClient) => {
+      const keys = merchantQueryKeys()
+      return mutationOptions({
+        mutationKey: [...keys.duplicateResolutions(), "convert-to-refund"],
+        mutationFn: ({
+          id,
+          ...body
+        }: { id: string } & ConvertDuplicateResolutionToRefundParams) =>
+          convertDuplicateResolutionToRefund(id, body),
+        onSuccess: () =>
+          Promise.all([
+            incidentsChanged(queryClient, keys)(),
+            ...[
+              keys.duplicateResolutions(),
+              keys.customers(),
+              keys.payments(),
+              [...keys.ops(), "pending-actions"],
+            ].map((queryKey) => queryClient.invalidateQueries({ queryKey })),
+          ]),
       })
     },
   }

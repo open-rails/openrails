@@ -119,13 +119,26 @@ func (s *SubscriptionLifecycleService) AddSeatsTx(ctx context.Context, txDB *db.
 	if description == "" {
 		description = "Subscription seat increase"
 	}
+	grossTotal := terms.Amount + terms.CreditedAmount
+	settlementSource := "cash"
+	if terms.CreditedAmount > 0 {
+		if terms.Amount == 0 {
+			settlementSource = "credit"
+		} else {
+			settlementSource = "mixed"
+		}
+	}
+	sourceKey := terms.PaymentID.String()
+	if terms.PaymentID == uuid.Nil {
+		sourceKey = fmt.Sprintf("seats:%s:%d:%d", sub.ID, *terms.Quantity, terms.AcceptedAt.UnixMicro())
+	}
 	if _, err := observed.Record(ctx, txDB, observed.Bill{
 		PSPID: terms.PSPID, CustomerID: sub.CustomerID, SubscriptionID: &sub.ID,
-		Owner: observed.OwnerEngine, Kind: "adjustment", SourceKind: "accepted_seat_change", SourceKey: terms.PaymentID.String(),
-		Currency: terms.Currency, Total: terms.Amount, PeriodStart: terms.PeriodStart, PeriodEnd: terms.PeriodEnd,
-		Payment: payment, Settled: true, SettlementSource: "cash",
+		Owner: observed.OwnerEngine, Kind: "adjustment", SourceKind: "accepted_seat_change", SourceKey: sourceKey,
+		Currency: terms.Currency, Total: grossTotal, CreditedAmount: terms.CreditedAmount, PeriodStart: terms.PeriodStart, PeriodEnd: terms.PeriodEnd,
+		Payment: payment, Settled: true, SettlementSource: settlementSource,
 		Lines: []observed.Line{{PriceID: &terms.PriceID, ProductID: &terms.ProductID, Description: description,
-			Quantity: &added, UnitAmount: terms.Amount / int64(added), Amount: terms.Amount,
+			Quantity: &added, UnitAmount: grossTotal / int64(added), Amount: grossTotal,
 			BillingIntervalHours: terms.RecurringIntervalHours, AccessDurationHours: terms.AccessDurationHours}},
 	}, s.now()); err != nil {
 		return fmt.Errorf("record seat increase invoice: %w", err)

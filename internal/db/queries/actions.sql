@@ -1216,3 +1216,23 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND psp_id = sqlc.arg(psp_id)::uuid
   AND status = 'in_flight'
   AND (lease_expires_at IS NULL OR lease_expires_at > now());
+
+-- name: HasActiveNMIScheduleTakeover :one
+-- Reports whether an active nmi_schedule_takeover action exists for the
+-- subscription so NMI delete webhooks and reconciliation reads suppress
+-- provider_ended while the schedule is intentionally deleted for engine takeover.
+SELECT EXISTS (
+    SELECT 1 FROM billing.actions
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+      AND subscription_id = sqlc.arg(subscription_id)::uuid
+      AND intent_type = 'nmi_schedule_takeover'
+      AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
+)::boolean;
+
+-- name: GetActiveNMIScheduleTakeover :one
+SELECT * FROM billing.actions
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND subscription_id = sqlc.arg(subscription_id)::uuid
+  AND intent_type = 'nmi_schedule_takeover'
+  AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
+LIMIT 1;

@@ -251,14 +251,23 @@ func (s *SubscriptionLifecycleService) UpgradeEngineInPlaceTx(ctx context.Contex
 	if description == "" {
 		description = "Subscription upgrade"
 	}
+	grossTotal := terms.Amount + terms.CreditedAmount
+	settlementSource := "cash"
+	if terms.CreditedAmount > 0 {
+		if terms.Amount == 0 {
+			settlementSource = "credit"
+		} else {
+			settlementSource = "mixed"
+		}
+	}
 	if _, err := observed.Record(ctx, txDB, observed.Bill{
 		PSPID: terms.PSPID, CustomerID: sub.CustomerID, SubscriptionID: &sub.ID,
 		Owner: observed.OwnerEngine, Kind: "adjustment", SourceKind: "accepted_upgrade", SourceKey: sourceKey,
-		Currency: terms.Currency, Total: terms.Amount, PeriodStart: terms.PeriodStart, PeriodEnd: terms.PeriodEnd, DueAt: terms.PeriodStart,
-		Payment: payment, Settled: true, SettlementSource: "cash",
+		Currency: terms.Currency, Total: grossTotal, CreditedAmount: terms.CreditedAmount, PeriodStart: terms.PeriodStart, PeriodEnd: terms.PeriodEnd, DueAt: terms.PeriodStart,
+		Payment: payment, Settled: true, SettlementSource: settlementSource,
 		Lines: []observed.Line{{
 			PriceID: &terms.PriceID, ProductID: &terms.ProductID, Description: description,
-			Quantity: terms.Quantity, UnitAmount: terms.Amount / int64(SeatCount(terms.Quantity)), Amount: terms.Amount,
+			Quantity: terms.Quantity, UnitAmount: grossTotal / int64(SeatCount(terms.Quantity)), Amount: grossTotal,
 			BillingIntervalHours: interval, BillingIntervalMonths: terms.RecurringIntervalMonths,
 			AccessDurationHours: terms.AccessDurationHours, ProviderAccessDefault: terms.ProviderAccessDefault,
 		}},

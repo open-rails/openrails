@@ -119,6 +119,15 @@ func RecoverCCBillEndReason(ctx context.Context, q *gen.Queries, by Attribution,
 	})
 }
 
+// TakeoverToEngine transitions an active NMI provider-scheduled subscription
+// to engine-owned billing (clearing rail_subscription_id) after its NMI
+// recurring schedule has been verified deleted at the provider.
+func TakeoverToEngine(ctx context.Context, q *gen.Queries, by Attribution, p gen.TakeoverSubscriptionToEngineParams) ([]gen.BillingSubscription, error) {
+	return writeLocked(ctx, q, p.MerchantID, []uuid.UUID{p.ID}, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+		return q.TakeoverSubscriptionToEngine(ctx, p)
+	})
+}
+
 // RecoverCCBillChargebackEndReason upgrades an ended subscription with unknown
 // or user end_reason to chargeback when CCBill confirms a chargeback.
 func RecoverCCBillChargebackEndReason(ctx context.Context, q *gen.Queries, by Attribution, p gen.RecoverCCBillChargebackEndReasonParams) ([]gen.BillingSubscription, error) {

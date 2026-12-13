@@ -81,6 +81,7 @@ type InitialMembershipTerms struct {
 	// RecurringAmount is the unit price times Quantity.
 	Quantity        *int      `json:"quantity,omitempty"`
 	Amount          int64     `json:"amount,string"`
+	CreditedAmount  int64     `json:"credited_amount,omitempty"`
 	RecurringAmount int64     `json:"recurring_amount,string"`
 	Currency        string    `json:"currency"`
 	AcceptedAt      time.Time `json:"accepted_at"`

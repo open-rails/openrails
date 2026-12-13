@@ -192,6 +192,18 @@ func compose(f fact) message.Message {
 			m.field("amount", "Refunded", amount(d.Amount))
 		}
 		m.field("occurred_at", "Date", occurred)
+	case models.NotificationDuplicateBillingResolved:
+		m.title = "Your duplicate billing" + with(" with ", merchant) + " has been resolved"
+		m.say("We found and stopped a duplicate subscription"+with(" for ", product)+" on your account. Your primary subscription remains active.",
+			"We added "+or(amount(d.Amount), "credit")+" to your account balance, which will automatically apply to your upcoming renewals and invoices.",
+			"If you prefer a cash refund to your original payment method for eligible charges instead, contact support with your resolution ID.")
+		m.field("credit_amount", "Account credit added", amount(d.Amount))
+		if !d.ResolutionID.IsZero() {
+			m.field("resolution_id", "Resolution ID", d.ResolutionID.String())
+		}
+		m.field("product_name", "Plan", product)
+		m.field("occurred_at", "Date", occurred)
+		m.act("View your billing account", billingURL)
 	case models.NotificationSubscriptionStarted:
 		m.title = "Your subscription" + with(" to ", merchant) + " has started"
 		m.say("Thank you for subscribing" + with(" to ", product) + ". Your subscription is active.")

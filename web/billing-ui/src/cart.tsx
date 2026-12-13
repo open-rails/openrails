@@ -15,7 +15,7 @@ import { AppliedDiscountRow } from "./components/applied-discount-row"
 import { PayButton } from "./components/pay-button"
 import { LoadingSkeleton } from "./components/states"
 import { useMessages } from "./i18n/context"
-import { formatAmount } from "./lib/money"
+import { formatAmount, isZeroDecimal } from "./lib/money"
 import { CheckoutPayment } from "./invoice-payment"
 import { useCurrencyScales } from "./react/config"
 import { useBillingContext } from "./react/context"
@@ -125,7 +125,7 @@ export function Cart({
       const result = await client.createCheckoutSession({
         draftId: draft.id,
         expectedRevision: draft.revision,
-        expectedTotal: draft.total,
+        expectedTotal: draft.amount_due ?? draft.total,
         ...(attribution ? { attribution } : {}),
         idempotencyKey: key,
       })
@@ -189,6 +189,22 @@ export function Cart({
               {money(draft?.total ?? "0")}
             </span>
           </div>
+          {draft?.credited_amount && !isZeroDecimal(draft.credited_amount) ? (
+            <>
+              <div className="flex items-start justify-between gap-4 pt-1 text-[13.5px] text-muted-foreground">
+                <span>{m.t("checkout.creditApplied")}</span>
+                <span className="whitespace-nowrap tabular-nums">
+                  {`−${money(draft.credited_amount)}`}
+                </span>
+              </div>
+              <div className="flex items-start justify-between gap-4 pt-1 text-[13.5px] font-semibold">
+                <span>{m.t("checkout.dueToday")}</span>
+                <span className="whitespace-nowrap tabular-nums">
+                  {money(draft.amount_due ?? draft.total)}
+                </span>
+              </div>
+            </>
+          ) : null}
         </div>
       )}
       {lines.length > 0 ? (

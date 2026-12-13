@@ -51,7 +51,8 @@ func (s *Service) Settle(ctx context.Context, d *db.DB, id uuid.UUID, charge *in
 	if err != nil {
 		return "", err
 	}
-	if charge == nil || charge.PaymentID == uuid.Nil || row.Total == nil || charge.Amount != *row.Total || !strings.EqualFold(charge.Currency, models.DerefStr(row.Currency)) {
+	due := max(models.DerefInt64(row.Total)-row.CreditedAmount, 0)
+	if charge == nil || charge.PaymentID == uuid.Nil || row.Total == nil || charge.Amount != due || !strings.EqualFold(charge.Currency, models.DerefStr(row.Currency)) {
 		return "", fmt.Errorf("checkout %s charge contradicts frozen terms", id)
 	}
 	now := s.now()
@@ -83,7 +84,7 @@ func (s *Service) Settle(ctx context.Context, d *db.DB, id uuid.UUID, charge *in
 // held for refund.
 func (s *Service) settleExpired(ctx context.Context, d *db.DB, row gen.BillingCheckoutSession, charge *invoices.Charge, now time.Time) (invoices.Outcome, error) {
 	q := d.Gen(ctx)
-	if row.PaymentID != nil {
+	if row.PaymentID != nil || row.CreditedAmount > 0 {
 		return s.holdPayment(ctx, d, row, charge, now)
 	}
 	lines, err := q.ListCheckoutSessionLines(ctx, gen.ListCheckoutSessionLinesParams{MerchantID: row.MerchantID, CheckoutSessionID: row.ID})
@@ -192,6 +193,11 @@ func (s *Service) complete(ctx context.Context, d *db.DB, row gen.BillingCheckou
 				if _, err := q.ExpireOwnedCheckoutSession(ctx, gen.ExpireOwnedCheckoutSessionParams{MerchantID: row.MerchantID, ID: row.ID, Now: now}); err != nil {
 					return "", err
 				}
+				if row.CreditedAmount > 0 {
+					if err := restoreFiatCredit(ctx, d, s.deps.clock, custID, models.DerefStr(row.Currency), row.CreditedAmount, "checkout_expire", "checkout_expire:"+row.ID.String(), nil); err != nil {
+						return "", err
+					}
+				}
 				if err := discounts.ReleaseForCheckout(ctx, q, row.MerchantID, row.ID, now); err != nil {
 					return "", err
 				}
@@ -274,14 +280,15 @@ func (s *Service) complete(ctx context.Context, d *db.DB, row gen.BillingCheckou
 		}
 	}
 	createdInvoice := gen.BillingInvoice{
-		MerchantID:    row.MerchantID,
-		ID:            id,
-		CustomerID:    custID,
-		Status:        string(billing.InvoiceOpen),
-		PaymentStatus: string(billing.PaymentIntentRequiresPaymentMethod),
-		Total:         models.DerefInt64(row.Total),
-		Currency:      models.DerefStr(row.Currency),
-		Number:        &number,
+		MerchantID:     row.MerchantID,
+		ID:             id,
+		CustomerID:     custID,
+		Status:         string(billing.InvoiceOpen),
+		PaymentStatus:  string(billing.PaymentIntentRequiresPaymentMethod),
+		Total:          models.DerefInt64(row.Total),
+		CreditedAmount: row.CreditedAmount,
+		Currency:       models.DerefStr(row.Currency),
+		Number:         &number,
 	}
 	if err := invoiceevent.Enqueue(ctx, q, &createdInvoice, string(billing.HostEventInvoiceCreated), now, hostevents.Invoice{}); err != nil {
 		return "", err

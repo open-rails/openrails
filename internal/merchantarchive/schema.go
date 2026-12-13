@@ -109,6 +109,11 @@ var omittedColumns = map[string][]string{
 	"payment_collections": {
 		"lease_expires_at",
 	},
+	// Incidents are excluded deployment observations; duplicate resolutions
+	// keep their credit grant and subscription links across archive restores.
+	"duplicate_resolutions": {
+		"incident_id",
+	},
 }
 
 // derivedColumn is a column the archive does not carry: a restore sets it

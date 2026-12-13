@@ -429,6 +429,7 @@ func (r *Runtime) buildIntentRegistry(clock clockwork.Clock) *intents.Registry {
 		cancels,
 		nmirail.NewNMIPaymentSourceUpdateHandler(r.DB, nmiClients, clock), // payment-method swap
 		nmirail.NewNMISchedulePauseHandler(r.DB, nmiClients, clock),
+		nmirail.NewNMIScheduleTakeoverHandler(r.DB, nmiClients, clock),
 		refunds,
 		striperail.NewStripeResumeHandler(r.DB, r.RailConfigs, r.StripeClients, clock),
 		striperail.NewStripePaymentMethodDomainHandler(r.RailConfigs, r.StripeClients),

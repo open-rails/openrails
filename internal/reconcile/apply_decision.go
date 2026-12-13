@@ -159,6 +159,19 @@ func applyDecision(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 		return applyResume(ctx, database, lc, sub, d, now)
 
 	case TransitionCancel:
+		if sub.Rail == models.RailNMI && sub.CollectionPolicy == models.CollectionPolicyNMISchedule {
+			takeoverActive, terr := database.Gen(ctx).HasActiveNMIScheduleTakeover(ctx, gen.HasActiveNMIScheduleTakeoverParams{
+				MerchantID: sub.MerchantID, SubscriptionID: sub.ID,
+			})
+			if terr != nil {
+				return false, terr
+			}
+			if takeoverActive {
+				// Intentional schedule deletion for engine takeover: never
+				// end the subscription as provider_ended while takeover runs.
+				return false, nil
+			}
+		}
 		held, err := cancelHeld(ctx, database, sub, d, now)
 		if err != nil {
 			return false, err

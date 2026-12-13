@@ -535,6 +535,18 @@ func (s *Service) commitSessionUpdate(
 			return err
 		}
 
+		var newCredited = row.CreditedAmount
+		if newCredited > newTotal {
+			excess := newCredited - newTotal
+			newCredited = newTotal
+			if row.CustomerID != nil {
+				adjID := uuid.NewSHA1(uuid.NameSpaceOID, []byte(fmt.Sprintf("checkout_adjust:%s:%d", row.ID, row.Revision)))
+				if err := restoreFiatCredit(ctx, txDB, s.deps.clock, *row.CustomerID, models.DerefStr(row.Currency), excess, "checkout_adjust", "checkout_adjust:"+adjID.String(), nil); err != nil {
+					return err
+				}
+			}
+		}
+
 		updated, err := q.UpdateOpenCheckoutSessionShipping(ctx, gen.UpdateOpenCheckoutSessionShippingParams{
 			MerchantID:             merchantID,
 			ID:                     row.ID,
@@ -560,6 +572,7 @@ func (s *Service) commitSessionUpdate(
 			TaxExempt:              taxExempt,
 			CustomerTaxID:          custTaxIDRaw,
 			Total:                  newTotal,
+			CreditedAmount:         newCredited,
 			Now:                    now,
 		})
 		if err != nil {

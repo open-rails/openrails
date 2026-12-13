@@ -18,10 +18,12 @@ import (
 	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/modules/discounts"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/tax"
 	"github.com/open-rails/openrails/internal/notificationinbox"
 	"github.com/open-rails/openrails/internal/ownership"
 	"github.com/open-rails/openrails/internal/servicelog"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
@@ -329,7 +331,7 @@ func StartRenewalCollection(ctx context.Context, q *gen.Queries, invoice gen.Bil
 		return fmt.Errorf("renewal invoice %s is %s", invoice.ID, invoice.Status)
 	}
 	if n, err := q.BindActionCollection(ctx, gen.BindActionCollectionParams{MerchantID: invoice.MerchantID, ID: operation, CustomerID: invoice.CustomerID, InvoiceID: &invoice.ID,
-		Amount: invoice.Total, Currency: invoice.Currency, Now: now}); err != nil || n != 1 {
+		Amount: max(invoice.Total-invoice.CreditedAmount, 0), Currency: invoice.Currency, Now: now}); err != nil || n != 1 {
 		return errors.Join(err, fmt.Errorf("renewal invoice %s took no collection", invoice.ID))
 	}
 	if n, err := q.StartInvoiceActionCollection(ctx, gen.StartInvoiceActionCollectionParams{MerchantID: invoice.MerchantID, ID: invoice.ID, OperationID: operation, PaymentMethodID: method, PspID: psp, Now: now}); err != nil || n != 1 {
@@ -376,7 +378,7 @@ func RenewalPaid(ctx context.Context, d *db.DB, merchantID, invoiceID, attemptID
 	if ended && !keepCanceled {
 		return voidRenewal(ctx, d, &invoice, payment, now)
 	}
-	if payment == nil && invoice.Total > 0 {
+	if payment == nil && invoice.Total > invoice.CreditedAmount {
 		return fmt.Errorf("renewal invoice %s was paid without a payment", invoiceID)
 	}
 	if invoice.Number == nil {
@@ -455,12 +457,24 @@ func renewalEnded(ctx context.Context, q *gen.Queries, invoice gen.BillingInvoic
 	return sub.Status == "ended" || sub.DeletedAt != nil, nil
 }
 
-// voidRenewal voids a live renewal invoice, with invoice.voided.
+// voidRenewal voids a live renewal invoice, with invoice.voided, and restores
+// any drawn partial prepaid fiat credit when no payment settled it.
 func voidRenewal(ctx context.Context, d *db.DB, invoice *gen.BillingInvoice, payment *uuid.UUID, now time.Time) error {
 	q := d.Gen(ctx)
 	n, err := q.VoidRenewalInvoice(ctx, gen.VoidRenewalInvoiceParams{MerchantID: invoice.MerchantID, ID: invoice.ID, PaymentID: payment, Now: now})
 	if err != nil || n == 0 {
 		return err
+	}
+	if payment == nil && invoice.CreditedAmount > 0 && moneyutil.RequireFiatCurrency(invoice.Currency) == nil {
+		key := "void_renewal:" + invoice.ID.String()
+		book := ledger.NewBook(q, invoice.MerchantID, func() time.Time { return now })
+		if _, err := book.GiveBack(ctx, invoice.CustomerID, invoice.Currency, invoice.CreditedAmount, ledger.Coord{
+			Operation: ledger.OpCreditAdjustment,
+			Source:    "void_renewal",
+			SourceID:  key,
+		}, key, nil, &invoice.ID); err != nil {
+			return fmt.Errorf("restore renewal invoice %s credited balance: %w", invoice.ID, err)
+		}
 	}
 	before := *invoice
 	invoice.Status, invoice.PaymentStatus = string(billing.InvoiceVoid), string(billing.PaymentIntentRequiresPaymentMethod)

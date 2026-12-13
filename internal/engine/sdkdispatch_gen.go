@@ -114,6 +114,31 @@ var sdkDispatchTable = map[string]sdkDispatchFunc{
 		}
 		return s.GetCreditNote(ctx, id)
 	},
+	"GET /v1/duplicate-resolutions": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		p, err := sdktransport.DecodeParams[billing.DuplicateResolutionListParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		return s.ListDuplicateResolutions(ctx, p)
+	},
+	"GET /v1/duplicate-resolutions/{id}": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		id, err := billing.ParseDuplicateResolutionID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		return s.GetDuplicateResolution(ctx, id)
+	},
+	"POST /v1/duplicate-resolutions/{id}/convert-to-refund": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		id, err := billing.ParseDuplicateResolutionID(req.Args[0])
+		if err != nil {
+			return nil, sdktransport.InvalidErr(err.Error())
+		}
+		p, err := sdktransport.DecodeParams[billing.ConvertDuplicateResolutionToRefundParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		return s.ConvertDuplicateResolutionToRefund(ctx, id, p)
+	},
 	"POST /v1/checkout-sessions": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
 		p, err := sdktransport.DecodeParams[billing.CreateCheckoutSessionParams](req.In)
 		if err != nil {

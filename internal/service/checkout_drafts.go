@@ -168,11 +168,12 @@ func (s *Service) draftView(ctx context.Context, draft *checkout.Session, actor 
 		return nil, err
 	}
 	var options []billing.PaymentOption
-	if actor != nil && quote.Total > 0 && !invoices.InMerchantUnit(quote.Currency) {
+	if actor != nil && (quote.AmountDue() > 0 || quote.HasRecurring()) && quote.Total > 0 && !invoices.InMerchantUnit(quote.Currency) {
 		if options, err = s.invoiceOptions(ctx, custUUID, actor, quote.Prices(), quote.Products(), nil, checkout.OptionFilter{
 			Discounted: quote.DiscountAmount > 0,
 			Shipping:   quote.ShippingAmount > 0,
 			Taxed:      quote.TaxAmount > 0,
+			Credited:   quote.CreditedAmount > 0,
 		}); err != nil {
 			return nil, err
 		}
@@ -191,7 +192,7 @@ func (s *Service) draftView(ctx context.Context, draft *checkout.Session, actor 
 	view.ShippingQuoteID = preview.ShippingQuoteID
 	view.ShippingQuoteExpiresAt = preview.ShippingQuoteExpiresAt
 	view.TaxAmount, view.TaxInclusiveAmount, view.TaxLines = preview.TaxAmount, preview.TaxInclusiveAmount, preview.TaxLines
-	view.Total, view.Discount, view.PaymentOptions = preview.Total, preview.Discount, preview.PaymentOptions
+	view.Total, view.CreditedAmount, view.AmountDue, view.Discount, view.PaymentOptions = preview.Total, preview.CreditedAmount, preview.AmountDue, preview.Discount, preview.PaymentOptions
 	for i, line := range preview.Lines {
 		if line.PriceID.IsZero() {
 			line.PriceID = draft.DraftLines[i].PriceID

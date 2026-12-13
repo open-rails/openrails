@@ -781,7 +781,7 @@ func (s *Service) SettleCheckoutInvoice(ctx context.Context, d *db.DB, id uuid.U
 	if err != nil {
 		return "", err
 	}
-	if invoice.Total > 0 {
+	if invoice.Total > 0 && invoice.AmountDue() > 0 {
 		return s.payFromBalance(ctx, d, invoice)
 	}
 	return s.settle(ctx, d, invoice, nil)

@@ -1157,3 +1157,21 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND (ended_at IS NULL OR ended_at <= sqlc.arg(now)::timestamptz)
   AND (current_period_ends_at IS NULL OR current_period_ends_at <= sqlc.arg(now)::timestamptz)
 RETURNING *;
+
+-- name: TakeoverSubscriptionToEngine :many
+-- Transitions a live NMI provider-scheduled subscription to engine-owned billing
+-- after its NMI recurring schedule has been verified deleted at the provider.
+UPDATE billing.subscriptions
+SET collection_policy = 'engine',
+    rail_subscription_id = NULL,
+    card_subscription = true,
+    updated_at = GREATEST(updated_at, sqlc.arg(now)::timestamptz),
+    row_version = row_version + 1
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND id = sqlc.arg(id)::uuid
+  AND rail = 'nmi'
+  AND collection_policy = 'nmi_schedule'
+  AND status = 'active'
+  AND NOT cancel_at_period_end
+  AND deleted_at IS NULL
+RETURNING *;

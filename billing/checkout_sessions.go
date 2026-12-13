@@ -84,18 +84,23 @@ type CheckoutSession struct {
 	TaxBehavior            *TaxBehavior           `json:"tax_behavior,omitempty"`
 	TaxValuation           *TaxValuation          `json:"tax_valuation,omitempty"`
 	Total                  catalog.Decimal        `json:"total"`
-	Discount               *DiscountSnapshot      `json:"discount"`
-	TaxAddress             *TaxAddress            `json:"tax_address"`
-	TaxLines               []TaxLine              `json:"tax_lines"`
-	Lines                  []CheckoutSessionLine  `json:"lines"`
-	Payment                PaymentState           `json:"payment"`
-	PaymentOptions         []PaymentOption        `json:"payment_options"`
-	InvoiceID              *InvoiceID             `json:"invoice_id"`
-	PayURL                 *string                `json:"pay_url"`
-	SuccessURL             *string                `json:"success_url"`
-	CancelURL              *string                `json:"cancel_url"`
-	SavedPaymentMethods    bool                   `json:"saved_payment_methods"`
-	Embedded               bool                   `json:"embedded"`
+	// CreditedAmount is the prepaid fiat credit balance applied to this
+	// checkout session, reducing AmountDue without mutating Total.
+	CreditedAmount catalog.Decimal `json:"credited_amount"`
+	// AmountDue is what remains payable on this checkout session (max(Total - CreditedAmount, 0)).
+	AmountDue           catalog.Decimal       `json:"amount_due"`
+	Discount            *DiscountSnapshot     `json:"discount"`
+	TaxAddress          *TaxAddress           `json:"tax_address"`
+	TaxLines            []TaxLine             `json:"tax_lines"`
+	Lines               []CheckoutSessionLine `json:"lines"`
+	Payment             PaymentState          `json:"payment"`
+	PaymentOptions      []PaymentOption       `json:"payment_options"`
+	InvoiceID           *InvoiceID            `json:"invoice_id"`
+	PayURL              *string               `json:"pay_url"`
+	SuccessURL          *string               `json:"success_url"`
+	CancelURL           *string               `json:"cancel_url"`
+	SavedPaymentMethods bool                  `json:"saved_payment_methods"`
+	Embedded            bool                  `json:"embedded"`
 	// Facts is what OpenRails recorded of the checkout, on staff and
 	// application reads; null on the customer's own.
 	Facts *CheckoutFacts `json:"facts"`

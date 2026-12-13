@@ -92,7 +92,7 @@ func testCredit(g string) string {
 // sell, plus the bill's total, own payment and provider-bill flag so
 // loadRevenueLines evaluates revenueScope once and derives non-cash
 // settlements in memory from the loaded payments.
-const revenueLinesSQL = revenueScope + `SELECT b.id, b.currency, b.completed_at, b.total, b.payment_id,
+const revenueLinesSQL = revenueScope + `SELECT b.id, b.currency, b.completed_at, b.total, b.credited_amount, b.payment_id,
        (b.source_kind IS NOT NULL OR (b.psp_id IS NOT NULL AND b.collection_owner <> 'engine')),
        l.id, (l.amount - l.discount_amount - l.tax_inclusive_amount), COALESCE('prod_' || l.product_id::text, ''),
        l.service_starts_at, l.service_ends_at, l.service_ended_at, COALESCE(l.billing_interval_months, 0),
@@ -929,12 +929,13 @@ func loadRevenueLines(ctx context.Context, tx pgx.Tx, r *revenueRead) ([]revenue
 		skip              bool
 	}
 	type billRow struct {
-		currency     string
-		completed    time.Time
-		total        int64
-		paymentID    *uuid.UUID
-		providerBill bool
-		lines        []lineRow
+		currency       string
+		completed      time.Time
+		total          int64
+		creditedAmount int64
+		paymentID      *uuid.UUID
+		providerBill   bool
+		lines          []lineRow
 	}
 	bills := map[uuid.UUID]*billRow{}
 	var order []uuid.UUID
@@ -947,12 +948,12 @@ func loadRevenueLines(ctx context.Context, tx pgx.Tx, r *revenueRead) ([]revenue
 		var id uuid.UUID
 		var b billRow
 		var l lineRow
-		if err := rows.Scan(&id, &b.currency, &b.completed, &b.total, &b.paymentID, &b.providerBill, &l.id, &l.amount, &l.product, &l.starts, &l.ends, &l.ended, &l.months, &l.recurring, &l.credit, &l.skip); err != nil {
+		if err := rows.Scan(&id, &b.currency, &b.completed, &b.total, &b.creditedAmount, &b.paymentID, &b.providerBill, &l.id, &l.amount, &l.product, &l.starts, &l.ends, &l.ended, &l.months, &l.recurring, &l.credit, &l.skip); err != nil {
 			rows.Close()
 			return nil, err
 		}
 		if bills[id] == nil {
-			bills[id] = &billRow{currency: b.currency, completed: b.completed, total: b.total, paymentID: b.paymentID, providerBill: b.providerBill}
+			bills[id] = &billRow{currency: b.currency, completed: b.completed, total: b.total, creditedAmount: b.creditedAmount, paymentID: b.paymentID, providerBill: b.providerBill}
 			order = append(order, id)
 			if unit.IsUnitCode(b.currency) {
 				unitBillIDs = append(unitBillIDs, id)
@@ -1077,6 +1078,8 @@ func loadRevenueLines(ctx context.Context, tx pgx.Tx, r *revenueRead) ([]revenue
 		b := bills[id]
 		if b.providerBill && b.total > captured[id] {
 			nonCash[id] = b.total - captured[id]
+		} else if b.creditedAmount > 0 && b.total > captured[id] {
+			nonCash[id] = min(b.creditedAmount, b.total-captured[id])
 		}
 	}
 

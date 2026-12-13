@@ -38,10 +38,17 @@ type SubscriptionCollectionPayload struct {
 	CustodianBinding         custodians.FrozenBinding  `json:"custodian_binding,omitempty"`
 	Attempt                  int                       `json:"attempt"`
 	FailureCount             int                       `json:"failure_count"`
+	CreditedAmount           int64                     `json:"credited_amount,omitempty"`
 	AmountMinor              moneyutil.Cents           `json:"amount_minor,string"`
 	OrderReference           string                    `json:"order_reference"`
 	// InvoiceID is the renewal invoice this collection is an attempt on.
 	InvoiceID uuid.UUID `json:"order_id,omitzero"`
+}
+
+// ChargeAmount returns the net cash charge sent to the rail after any prepaid
+// fiat credit offset drawn onto the renewal invoice.
+func (p SubscriptionCollectionPayload) ChargeAmount() int64 {
+	return max(p.Renewal.Amount-p.CreditedAmount, 0)
 }
 
 // SubscriptionCollectionDescription correlates a gateway transaction with one
@@ -188,7 +195,10 @@ func DecodeSubscriptionCollectionPayload(in gen.BillingAction) (SubscriptionColl
 	if err := moneyutil.RequireFiatCurrency(p.Renewal.Currency); err != nil {
 		return p, err
 	}
-	minor, err := moneyutil.NativeToRailMinorExact(p.Renewal.Currency, p.Renewal.Amount)
+	if p.CreditedAmount < 0 || p.CreditedAmount >= p.Renewal.Amount {
+		return p, errors.New("engine renewal credited amount contradicts accepted terms")
+	}
+	minor, err := moneyutil.NativeToRailMinorExact(p.Renewal.Currency, p.ChargeAmount())
 	if err != nil || minor != p.AmountMinor {
 		return p, errors.New("engine renewal amount contradicts accepted terms")
 	}

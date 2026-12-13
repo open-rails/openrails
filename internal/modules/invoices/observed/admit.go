@@ -173,7 +173,7 @@ func admit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, b Bill, no
 		TaxAmount: b.TaxAmount, TaxInclusiveAmount: b.TaxInclusiveAmount, TaxProvider: taxProvider,
 		TaxProviderKey: b.TaxProviderKey, TaxBehavior: tax.BehaviorStringPtr(b.TaxBehavior), TaxValuation: taxValRaw,
 		TaxCalculationID: b.TaxCalculationID, TaxAddress: taxAddrRaw, TaxExempt: taxExempt, CustomerTaxID: custTaxIDRaw,
-		Total: b.Total, Number: number, PspID: b.PSPID, CollectionOwner: b.Owner, SubscriptionBillKind: &b.Kind,
+		Total: b.Total, CreditedAmount: b.CreditedAmount, Number: number, PspID: b.PSPID, CollectionOwner: b.Owner, SubscriptionBillKind: &b.Kind,
 		SubscriptionID: b.SubscriptionID, PeriodStartsAt: &b.PeriodStart, PeriodEndsAt: &b.PeriodEnd,
 		SourceKind: b.SourceKind, SourceKey: b.SourceKey, Now: now,
 	}

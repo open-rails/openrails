@@ -43,22 +43,22 @@ func (q *Queries) BindObservedInvoiceOwner(ctx context.Context, arg BindObserved
 const createObservedInvoice = `-- name: CreateObservedInvoice :one
 INSERT INTO billing.invoices (merchant_id, id, customer_id, origin, status, payment_status, currency, subtotal, discount_amount,
     tax_amount, tax_inclusive_amount, tax_provider, tax_provider_key, tax_behavior, tax_valuation, tax_calculation_id, tax_address, tax_exempt, customer_tax_id,
-    total, number, finalized_at,
+    total, credited_amount, number, finalized_at,
     psp_id, collection_owner, subscription_bill_kind, subscription_id, period_starts_at, period_ends_at, due_at, created_at, updated_at,
     source_kind, source_key, checkout_session_id, dunning_declines, dunning_transient_declines, collection_method)
 VALUES ($1::uuid, $2::uuid, $3::uuid, $4::text,
     'open', 'requires_payment_method', $5::text, $6::bigint, $7::bigint,
     $8::bigint, $9::bigint, $10::text, $11::text, $12::text, $13::jsonb, $14::text,
     $15::jsonb, $16::text, $17::jsonb,
-    $18::bigint, $19::bigint, $20::timestamptz, $21::uuid,
-    $22::text, $23::text, $24::uuid,
-    $25::timestamptz, $26::timestamptz, $27::timestamptz,
-    $20::timestamptz, $20::timestamptz, $28::text, $29::text,
+    $18::bigint, $19::bigint, $20::bigint, $21::timestamptz, $22::uuid,
+    $23::text, $24::text, $25::uuid,
+    $26::timestamptz, $27::timestamptz, $28::timestamptz,
+    $21::timestamptz, $21::timestamptz, $29::text, $30::text,
     (SELECT s.checkout_session_id FROM billing.subscriptions s
-     WHERE $4::text = 'subscription' AND s.merchant_id = $1::uuid AND s.id = $24::uuid),
+     WHERE $4::text = 'subscription' AND s.merchant_id = $1::uuid AND s.id = $25::uuid),
     -- A renewal OpenRails duns carries a dunning case.
-    CASE WHEN $4::text = 'subscription' AND $23::text = 'renewal' AND $22::text IN ('engine', 'nmi_schedule') THEN 0 END,
-    CASE WHEN $4::text = 'subscription' AND $23::text = 'renewal' AND $22::text IN ('engine', 'nmi_schedule') THEN 0 END,
+    CASE WHEN $4::text = 'subscription' AND $24::text = 'renewal' AND $23::text IN ('engine', 'nmi_schedule') THEN 0 END,
+    CASE WHEN $4::text = 'subscription' AND $24::text = 'renewal' AND $23::text IN ('engine', 'nmi_schedule') THEN 0 END,
     -- A provider's or a schedule's bill is charged automatically.
     'charge_automatically')
 RETURNING merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, collection_id, payment_id, reopens_payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, source_kind, source_key, subtotal, discount_amount, discount_id, discount_code_id, discount_snapshot, finalized_at, metadata, credited_amount, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, external_tax_transaction_id, external_tax_void_reversal_id, tax_address, tax_exempt, customer_tax_id, shipping_address, billing_address, shipping_option, shipping_amount, shipping_provider, tax_provider_key, tax_behavior, tax_valuation, collection_action_id
@@ -83,6 +83,7 @@ type CreateObservedInvoiceParams struct {
 	TaxExempt            string
 	CustomerTaxID        []byte
 	Total                int64
+	CreditedAmount       int64
 	Number               int64
 	Now                  time.Time
 	PspID                uuid.UUID
@@ -118,6 +119,7 @@ func (q *Queries) CreateObservedInvoice(ctx context.Context, arg CreateObservedI
 		arg.TaxExempt,
 		arg.CustomerTaxID,
 		arg.Total,
+		arg.CreditedAmount,
 		arg.Number,
 		arg.Now,
 		arg.PspID,

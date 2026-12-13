@@ -12,6 +12,122 @@ import (
 	"github.com/google/uuid"
 )
 
+const applyCreditBalanceToRenewalInvoice = `-- name: ApplyCreditBalanceToRenewalInvoice :one
+UPDATE billing.invoices
+SET credited_amount = credited_amount + $1::bigint,
+    next_collection_attempt_at = CASE WHEN COALESCE(amount_paid, 0) + credited_amount + $1::bigint = total THEN NULL ELSE next_collection_attempt_at END,
+    dunning_wait = CASE WHEN COALESCE(amount_paid, 0) + credited_amount + $1::bigint = total THEN NULL ELSE dunning_wait END,
+    last_payment_error = CASE WHEN COALESCE(amount_paid, 0) + credited_amount + $1::bigint = total THEN NULL ELSE last_payment_error END,
+    updated_at = $2::timestamptz
+WHERE merchant_id = $3::uuid
+  AND id = $4::uuid
+  AND origin = 'subscription'
+  AND collection_owner = 'engine'
+  AND status = 'open'
+  AND payment_status = 'requires_payment_method'
+  AND COALESCE(amount_paid, 0) + credited_amount + $1::bigint <= total
+RETURNING merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, collection_id, payment_id, reopens_payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, source_kind, source_key, subtotal, discount_amount, discount_id, discount_code_id, discount_snapshot, finalized_at, metadata, credited_amount, tax_amount, tax_inclusive_amount, tax_provider, tax_calculation_id, external_tax_transaction_id, external_tax_void_reversal_id, tax_address, tax_exempt, customer_tax_id, shipping_address, billing_address, shipping_option, shipping_amount, shipping_provider, tax_provider_key, tax_behavior, tax_valuation, collection_action_id
+`
+
+type ApplyCreditBalanceToRenewalInvoiceParams struct {
+	Amount     int64
+	Now        time.Time
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// Applies drawn prepaid fiat credit balance to an open engine-collected
+// subscription renewal invoice without mutating its immutable total.
+func (q *Queries) ApplyCreditBalanceToRenewalInvoice(ctx context.Context, arg ApplyCreditBalanceToRenewalInvoiceParams) (BillingInvoice, error) {
+	row := q.db.QueryRow(ctx, applyCreditBalanceToRenewalInvoice,
+		arg.Amount,
+		arg.Now,
+		arg.MerchantID,
+		arg.ID,
+	)
+	var i BillingInvoice
+	err := row.Scan(
+		&i.MerchantID,
+		&i.ID,
+		&i.CustomerID,
+		&i.Origin,
+		&i.Status,
+		&i.Currency,
+		&i.Total,
+		&i.Number,
+		&i.IdempotencyKey,
+		&i.RequestDigest,
+		&i.PaymentMethodID,
+		&i.PspID,
+		&i.CollectionID,
+		&i.PaymentID,
+		&i.ReopensPaymentID,
+		&i.LastPaymentError,
+		&i.CompletedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.PaymentStatus,
+		&i.PayUrlSecretHash,
+		&i.PayUrlExpiresAt,
+		&i.SuccessUrl,
+		&i.CancelUrl,
+		&i.SavedPaymentMethods,
+		&i.SubscriptionID,
+		&i.PeriodStartsAt,
+		&i.PeriodEndsAt,
+		&i.DueAt,
+		&i.VoidedAt,
+		&i.AmountPaid,
+		&i.UncollectibleAt,
+		&i.CollectionMethod,
+		&i.PoNumber,
+		&i.Memo,
+		&i.Tax,
+		&i.BillingContacts,
+		&i.NextCollectionAttemptAt,
+		&i.DunningDeclines,
+		&i.DunningTransientDeclines,
+		&i.DunningDeclinedAt,
+		&i.DunningAdvisedAt,
+		&i.DunningWait,
+		&i.DunningEndsAt,
+		&i.DunningResumedAt,
+		&i.CollectionOwner,
+		&i.SubscriptionBillKind,
+		&i.Embedded,
+		&i.CheckoutSessionID,
+		&i.SourceKind,
+		&i.SourceKey,
+		&i.Subtotal,
+		&i.DiscountAmount,
+		&i.DiscountID,
+		&i.DiscountCodeID,
+		&i.DiscountSnapshot,
+		&i.FinalizedAt,
+		&i.Metadata,
+		&i.CreditedAmount,
+		&i.TaxAmount,
+		&i.TaxInclusiveAmount,
+		&i.TaxProvider,
+		&i.TaxCalculationID,
+		&i.ExternalTaxTransactionID,
+		&i.ExternalTaxVoidReversalID,
+		&i.TaxAddress,
+		&i.TaxExempt,
+		&i.CustomerTaxID,
+		&i.ShippingAddress,
+		&i.BillingAddress,
+		&i.ShippingOption,
+		&i.ShippingAmount,
+		&i.ShippingProvider,
+		&i.TaxProviderKey,
+		&i.TaxBehavior,
+		&i.TaxValuation,
+		&i.CollectionActionID,
+	)
+	return i, err
+}
+
 const applyCreditNoteToInvoice = `-- name: ApplyCreditNoteToInvoice :one
 UPDATE billing.invoices
 SET credited_amount = credited_amount + $1::bigint,
@@ -1263,6 +1379,31 @@ func (q *Queries) GetRenewalInvoice(ctx context.Context, arg GetRenewalInvoicePa
 	return i, err
 }
 
+const hasOpenNMIScheduleRenewalInvoice = `-- name: HasOpenNMIScheduleRenewalInvoice :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.invoices
+    WHERE merchant_id = $1::uuid
+      AND origin = 'subscription'
+      AND collection_owner = 'nmi_schedule'
+      AND subscription_bill_kind = 'renewal'
+      AND subscription_id = $2::uuid
+      AND status = 'open'
+)::boolean
+`
+
+type HasOpenNMIScheduleRenewalInvoiceParams struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+}
+
+// Reports whether an open nmi_schedule renewal invoice exists for the subscription.
+func (q *Queries) HasOpenNMIScheduleRenewalInvoice(ctx context.Context, arg HasOpenNMIScheduleRenewalInvoiceParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasOpenNMIScheduleRenewalInvoice, arg.MerchantID, arg.SubscriptionID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const inheritSubscriptionCheckout = `-- name: InheritSubscriptionCheckout :many
 UPDATE billing.subscriptions s
 SET checkout_session_id = p.checkout_session_id
@@ -2510,7 +2651,7 @@ SET status = 'void', payment_status = 'requires_payment_method', voided_at = now
     next_collection_attempt_at = NULL, dunning_wait = NULL, dunning_ends_at = NULL
 WHERE o.merchant_id = $1::uuid AND o.subscription_id = $2::uuid
   AND o.origin = 'subscription' AND o.collection_owner = 'engine' AND o.status = 'open' AND o.payment_status <> 'processing'
-RETURNING o.id, o.customer_id, o.total, o.currency, o.number, o.voided_at
+RETURNING o.id, o.customer_id, o.total, o.credited_amount, o.currency, o.number, o.voided_at
 `
 
 type VoidEndedRenewalInvoicesParams struct {
@@ -2519,12 +2660,13 @@ type VoidEndedRenewalInvoicesParams struct {
 }
 
 type VoidEndedRenewalInvoicesRow struct {
-	ID         uuid.UUID
-	CustomerID uuid.UUID
-	Total      int64
-	Currency   string
-	Number     *int64
-	VoidedAt   *time.Time
+	ID             uuid.UUID
+	CustomerID     uuid.UUID
+	Total          int64
+	CreditedAmount int64
+	Currency       string
+	Number         *int64
+	VoidedAt       *time.Time
 }
 
 // A canceled or deleted subscription's open engine renewal invoices are void
@@ -2542,6 +2684,7 @@ func (q *Queries) VoidEndedRenewalInvoices(ctx context.Context, arg VoidEndedRen
 			&i.ID,
 			&i.CustomerID,
 			&i.Total,
+			&i.CreditedAmount,
 			&i.Currency,
 			&i.Number,
 			&i.VoidedAt,
@@ -2625,7 +2768,7 @@ SET status = 'void', voided_at = $1::timestamptz, updated_at = $1::timestamptz, 
 WHERE merchant_id = $2::uuid AND subscription_id = $3::uuid
   AND origin = 'subscription' AND subscription_bill_kind = 'renewal' AND status = 'open' AND payment_status <> 'processing'
   AND period_starts_at < $4::timestamptz
-RETURNING id, customer_id, total, currency, number, voided_at
+RETURNING id, customer_id, total, credited_amount, currency, number, voided_at
 `
 
 type VoidPassedOverRenewalsParams struct {
@@ -2636,12 +2779,13 @@ type VoidPassedOverRenewalsParams struct {
 }
 
 type VoidPassedOverRenewalsRow struct {
-	ID         uuid.UUID
-	CustomerID uuid.UUID
-	Total      int64
-	Currency   string
-	Number     *int64
-	VoidedAt   *time.Time
+	ID             uuid.UUID
+	CustomerID     uuid.UUID
+	Total          int64
+	CreditedAmount int64
+	Currency       string
+	Number         *int64
+	VoidedAt       *time.Time
 }
 
 // A subscription's open renewal bills of cycles before due, which collection
@@ -2664,6 +2808,7 @@ func (q *Queries) VoidPassedOverRenewals(ctx context.Context, arg VoidPassedOver
 			&i.ID,
 			&i.CustomerID,
 			&i.Total,
+			&i.CreditedAmount,
 			&i.Currency,
 			&i.Number,
 			&i.VoidedAt,

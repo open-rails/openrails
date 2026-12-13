@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -48,10 +49,11 @@ import (
 // recovery); on refusal nothing changes.
 
 var (
-	errTierChangeRenewalDue = &TierChangeError{Code: billing.CodeSubscriptionChangeRenewalDue, Message: "the current period has ended or its renewal is unresolved; change after the renewal settles"}
-	errTierChangeScheduled  = &TierChangeError{Code: billing.CodeSubscriptionChangeAlreadyScheduled, Message: "another plan change is already scheduled for the end of this period"}
-	errTierChangeMoved      = &TierChangeError{Code: billing.CodeSubscriptionChangeRefused, Message: "the subscription changed since the change was requested; preview again"}
-	errStaffImmediateCharge = &TierChangeError{Code: billing.CodeCustomerActionRequired, Message: "staff changes take effect at renewal; the customer makes an immediate change"}
+	errTierChangeRenewalDue    = &TierChangeError{Code: billing.CodeSubscriptionChangeRenewalDue, Message: "the current period has ended or its renewal is unresolved; change after the renewal settles"}
+	errTierChangeScheduled     = &TierChangeError{Code: billing.CodeSubscriptionChangeAlreadyScheduled, Message: "another plan change is already scheduled for the end of this period"}
+	errTierChangeMoved         = &TierChangeError{Code: billing.CodeSubscriptionChangeRefused, Message: "the subscription changed since the change was requested; preview again"}
+	errStaffImmediateCharge    = &TierChangeError{Code: billing.CodeCustomerActionRequired, Message: "staff changes take effect at renewal; the customer makes an immediate change"}
+	errUpgradeNeedsPartialCard = errors.New("prepaid credit no longer covers full upgrade")
 )
 
 // engineUpgradeQuote prices an engine upgrade to target at quantity seats at
@@ -154,7 +156,18 @@ func (s *Collector) processEngineUpgrade(ctx context.Context, req *SubscriptionC
 	if err != nil {
 		return nil, err
 	}
-	if terms.Amount > 0 {
+	fullyCredited := false
+	if terms.Amount > 0 && !req.Staff {
+		creditAvail, cerr := previewFiatCredit(ctx, s.deps.db.Gen(ctx), c.sub.MerchantID, c.sub.CustomerID, terms.Currency, terms.Amount, s.now())
+		if cerr != nil {
+			return nil, cerr
+		}
+		if creditAvail >= terms.Amount {
+			fullyCredited = true
+		} else {
+			return s.enqueueEngineChange(ctx, req, user, c.sub, terms)
+		}
+	} else if terms.Amount > 0 {
 		return s.enqueueEngineChange(ctx, req, user, c.sub, terms)
 	}
 	if req.Staff {
@@ -181,9 +194,29 @@ func (s *Collector) processEngineUpgrade(ctx context.Context, req *SubscriptionC
 		if err := slot.Refuse(ctx, d.Gen(ctx)); err != nil {
 			return err
 		}
-		_, err := s.deps.lifecycle.UpgradeEngineInPlaceTx(ctx, d, terms, c.sub.Rail, "", "", key, staffChange(req), nil)
+		appliedTerms := terms
+		if fullyCredited && appliedTerms.Amount > 0 {
+			drawn, derr := drawFiatCredit(ctx, d, s.deps.clock, c.sub.CustomerID, appliedTerms.Currency, appliedTerms.Amount, "upgrade", ledger.Coord{
+				Operation: ledger.OpInvoice,
+				Source:    "upgrade_credit",
+				SourceID:  "upgrade:" + key,
+			}, nil)
+			if derr != nil {
+				return derr
+			}
+			if drawn < appliedTerms.Amount {
+				return errUpgradeNeedsPartialCard
+			}
+			appliedTerms.CreditedAmount = drawn
+			appliedTerms.Amount = 0
+			appliedTerms.PaymentID = uuid.Nil
+		}
+		_, err := s.deps.lifecycle.UpgradeEngineInPlaceTx(ctx, d, appliedTerms, c.sub.Rail, "", "", key, staffChange(req), nil)
 		return err
 	})
+	if errors.Is(err, errUpgradeNeedsPartialCard) {
+		return s.enqueueEngineChange(ctx, req, user, c.sub, terms)
+	}
 	if err != nil {
 		return nil, s.engineUpgradeRefusal(ctx, err, c.sub)
 	}
@@ -211,9 +244,21 @@ func (s *Collector) addEngineSeats(ctx context.Context, req *SubscriptionChangeR
 	if err != nil {
 		return nil, err
 	}
-	if terms.Amount > 0 {
+	fullyCredited := false
+	if terms.Amount > 0 && !req.Staff {
+		creditAvail, cerr := previewFiatCredit(ctx, s.deps.db.Gen(ctx), c.sub.MerchantID, c.sub.CustomerID, terms.Currency, terms.Amount, s.now())
+		if cerr != nil {
+			return nil, cerr
+		}
+		if creditAvail >= terms.Amount {
+			fullyCredited = true
+		} else {
+			return s.enqueueEngineChange(ctx, req, user, c.sub, terms)
+		}
+	} else if terms.Amount > 0 {
 		return s.enqueueEngineChange(ctx, req, user, c.sub, terms)
 	}
+	key := tierChangeIdempotencyKey(tierChangeCustomer(user), req.IdempotencyKey)
 	database := s.deps.db
 	err = database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := database.NewWithPgxTx(tx)
@@ -223,8 +268,28 @@ func (s *Collector) addEngineSeats(ctx context.Context, req *SubscriptionChangeR
 		if _, err := subscriptions.LockSeatMembership(ctx, d, terms, c.sub.Rail, true); err != nil {
 			return err
 		}
-		return s.deps.lifecycle.AddSeatsTx(ctx, d, terms, c.sub.Rail, "", "", staffChange(req))
+		appliedTerms := terms
+		if fullyCredited && appliedTerms.Amount > 0 {
+			drawn, derr := drawFiatCredit(ctx, d, s.deps.clock, c.sub.CustomerID, appliedTerms.Currency, appliedTerms.Amount, "upgrade", ledger.Coord{
+				Operation: ledger.OpInvoice,
+				Source:    "upgrade_credit",
+				SourceID:  "seats:" + key,
+			}, nil)
+			if derr != nil {
+				return derr
+			}
+			if drawn < appliedTerms.Amount {
+				return errUpgradeNeedsPartialCard
+			}
+			appliedTerms.CreditedAmount = drawn
+			appliedTerms.Amount = 0
+			appliedTerms.PaymentID = uuid.Nil
+		}
+		return s.deps.lifecycle.AddSeatsTx(ctx, d, appliedTerms, c.sub.Rail, "", "", staffChange(req))
 	})
+	if errors.Is(err, errUpgradeNeedsPartialCard) {
+		return s.enqueueEngineChange(ctx, req, user, c.sub, terms)
+	}
 	if err != nil {
 		return nil, s.engineUpgradeRefusal(ctx, err, c.sub)
 	}
@@ -317,6 +382,33 @@ func (s *Collector) enqueueEngineChange(ctx context.Context, req *SubscriptionCh
 		email := ""
 		if user.Email != nil {
 			email = strings.TrimSpace(*user.Email)
+		}
+		// Apply any partial same-currency fiat prepaid credit balance before
+		// enqueueing the remaining card charge (leaving at least 1 minor unit
+		// for the card when balance grew concurrently, since 100% credit-covered
+		// upgrades settle inline above).
+		if terms.Amount > 0 && terms.ItemChange == nil {
+			creditNeed := terms.Amount
+			avail, cerr := previewFiatCredit(ctx, d.Gen(ctx), mid.UUID(), terms.CustomerID, terms.Currency, creditNeed, s.now())
+			if cerr != nil {
+				return cerr
+			}
+			if avail > 0 && avail < terms.Amount {
+				if _, minErr := moneyutil.NativeToRailMinorExact(terms.Currency, terms.Amount-avail); minErr == nil {
+					drawn, derr := drawFiatCredit(ctx, d, s.deps.clock, terms.CustomerID, terms.Currency, avail, "upgrade", ledger.Coord{
+						Operation: ledger.OpInvoice,
+						Source:    "upgrade_credit",
+						SourceID:  "upgrade:" + key,
+					}, nil)
+					if derr != nil {
+						return derr
+					}
+					if drawn > 0 {
+						terms.CreditedAmount = drawn
+						terms.Amount -= drawn
+					}
+				}
+			}
 		}
 		payload := subscriptions.InitialMembershipPayload{Terms: terms, Instrument: instrument, RequestFingerprint: fmt.Sprintf("%x", fingerprint), PurchaseIdempotencyKey: key, CustodianBinding: binding, PSP: psp.Key, Email: email, RequestedPrice: requested}
 		expires := engineChangeExpiry(terms)
@@ -535,7 +627,7 @@ func (s *Collector) previewEngineSchedule(ctx context.Context, resp *TierChangeP
 	}
 	end := *c.sub.CurrentPeriodEndsAt
 	money := moneyutil.Wire{}
-	resp.PriceID, resp.Quantity, resp.Effective, resp.NextChargeAmount, resp.NextChargeDate = next.PublicID, quantity, "period_end", money.Amount(amount, next.Currency), &end
+	resp.PriceID, resp.Quantity, resp.Effective, resp.CreditedAmount, resp.AmountDue, resp.NextChargeAmount, resp.NextChargeDate = next.PublicID, quantity, "period_end", money.Amount(0, next.Currency), money.Amount(0, next.Currency), money.Amount(amount, next.Currency), &end
 	resp.Message = fmt.Sprintf("No charge now. From %s: %s%s at %s.", end.UTC().Format("January 2, 2006"), product.DisplayName, seatsText(quantity), formatMinorAmount(amount, next.Currency))
 	return resp, money.Err
 }
@@ -547,7 +639,7 @@ func previewEngineCancel(resp *TierChangePreviewResponse, c *changeTarget) (*Tie
 		return nil, err
 	}
 	money := moneyutil.Wire{}
-	resp.Effective, resp.NextChargeAmount, resp.NextChargeDate = "now", money.Amount(amount, c.currentPrice.Currency), c.sub.CurrentPeriodEndsAt
+	resp.Effective, resp.CreditedAmount, resp.AmountDue, resp.NextChargeAmount, resp.NextChargeDate = "now", money.Amount(0, c.currentPrice.Currency), money.Amount(0, c.currentPrice.Currency), money.Amount(amount, c.currentPrice.Currency), c.sub.CurrentPeriodEndsAt
 	resp.Message = "No charge. The scheduled change is canceled."
 	return resp, money.Err
 }
@@ -562,27 +654,39 @@ func (s *Collector) previewEngineUpgrade(ctx context.Context, resp *TierChangePr
 	if err != nil {
 		return nil, err
 	}
+	creditApply, err := previewFiatCredit(ctx, s.deps.db.Gen(ctx), c.sub.MerchantID, c.sub.CustomerID, terms.Currency, terms.Amount, s.now())
+	if err != nil {
+		return nil, err
+	}
+	amountDue := max(terms.Amount-creditApply, 0)
 	end := terms.PeriodEnd
 	money := moneyutil.Wire{}
-	resp.Effective, resp.AmountDueNow, resp.NextChargeAmount, resp.NextChargeDate = "now", money.Amount(terms.Amount, terms.Currency), money.Amount(terms.RecurringAmount, terms.Currency), &end
-	if terms.Amount == 0 {
+	dueWire := money.Amount(amountDue, terms.Currency)
+	resp.Effective, resp.CreditedAmount, resp.AmountDue, resp.AmountDueNow, resp.NextChargeAmount, resp.NextChargeDate = "now", money.Amount(creditApply, terms.Currency), dueWire, dueWire, money.Amount(terms.RecurringAmount, terms.Currency), &end
+	if amountDue == 0 {
 		resp.Message = fmt.Sprintf("No charge now. You'll be charged %s on %s.", formatMinorAmount(terms.RecurringAmount, terms.Currency), end.UTC().Format("January 2, 2006"))
 	} else {
-		resp.Message = fmt.Sprintf("You'll be charged %s now and %s on %s.", formatMinorAmount(terms.Amount, terms.Currency), formatMinorAmount(terms.RecurringAmount, terms.Currency), end.UTC().Format("January 2, 2006"))
+		resp.Message = fmt.Sprintf("You'll be charged %s now and %s on %s.", formatMinorAmount(amountDue, terms.Currency), formatMinorAmount(terms.RecurringAmount, terms.Currency), end.UTC().Format("January 2, 2006"))
 	}
 	return resp, money.Err
 }
 
 // previewEngineSeats quotes exactly what addEngineSeats charges.
-func (s *Collector) previewEngineSeats(resp *TierChangePreviewResponse, c *changeTarget) (*TierChangePreviewResponse, error) {
+func (s *Collector) previewEngineSeats(ctx context.Context, resp *TierChangePreviewResponse, c *changeTarget) (*TierChangePreviewResponse, error) {
 	terms, err := seatIncreaseQuote(c.sub, c.charged, c.currentPrice, c.product, c.quantity, s.now())
 	if err != nil {
 		return nil, err
 	}
+	creditApply, err := previewFiatCredit(ctx, s.deps.db.Gen(ctx), c.sub.MerchantID, c.sub.CustomerID, terms.Currency, terms.Amount, s.now())
+	if err != nil {
+		return nil, err
+	}
+	amountDue := max(terms.Amount-creditApply, 0)
 	end := terms.PeriodEnd
 	money := moneyutil.Wire{}
-	resp.Effective, resp.AmountDueNow, resp.NextChargeAmount, resp.NextChargeDate = "now", money.Amount(terms.Amount, terms.Currency), money.Amount(terms.RecurringAmount, terms.Currency), &end
-	resp.Message = fmt.Sprintf("You'll be charged %s now for %d more seats and %s on %s.", formatMinorAmount(terms.Amount, terms.Currency), *c.quantity-*c.sub.Quantity, formatMinorAmount(terms.RecurringAmount, terms.Currency), end.UTC().Format("January 2, 2006"))
+	dueWire := money.Amount(amountDue, terms.Currency)
+	resp.Effective, resp.CreditedAmount, resp.AmountDue, resp.AmountDueNow, resp.NextChargeAmount, resp.NextChargeDate = "now", money.Amount(creditApply, terms.Currency), dueWire, dueWire, money.Amount(terms.RecurringAmount, terms.Currency), &end
+	resp.Message = fmt.Sprintf("You'll be charged %s now for %d more seats and %s on %s.", formatMinorAmount(amountDue, terms.Currency), *c.quantity-*c.sub.Quantity, formatMinorAmount(terms.RecurringAmount, terms.Currency), end.UTC().Format("January 2, 2006"))
 	return resp, money.Err
 }
 

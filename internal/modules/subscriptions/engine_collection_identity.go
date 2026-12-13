@@ -52,7 +52,7 @@ func NewStripeRenewal(p SubscriptionCollectionPayload) (StripeRenewal, error) {
 		StartsAt            string          `json:"starts_at"`
 		EndsAt              string          `json:"ends_at"`
 		AccessDurationHours json.RawMessage `json:"access_duration_hours,omitempty"`
-	}{p.Renewal.PriceID, p.Renewal.ProductID, p.Renewal.Amount, p.Renewal.Currency,
+	}{p.Renewal.PriceID, p.Renewal.ProductID, p.ChargeAmount(), p.Renewal.Currency,
 		p.Renewal.PeriodStart.UTC().Format(time.RFC3339Nano), p.Renewal.PeriodEnd.UTC().Format(time.RFC3339Nano), independentAccess}
 	raw, err := json.Marshal(terms)
 	if err != nil {

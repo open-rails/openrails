@@ -4118,6 +4118,99 @@ func (q *Queries) SoftDeleteBogusImportedSubscription(ctx context.Context, arg S
 	return items, nil
 }
 
+const takeoverSubscriptionToEngine = `-- name: TakeoverSubscriptionToEngine :many
+UPDATE billing.subscriptions
+SET collection_policy = 'engine',
+    rail_subscription_id = NULL,
+    card_subscription = true,
+    updated_at = GREATEST(updated_at, $1::timestamptz),
+    row_version = row_version + 1
+WHERE merchant_id = $2::uuid
+  AND id = $3::uuid
+  AND rail = 'nmi'
+  AND collection_policy = 'nmi_schedule'
+  AND status = 'active'
+  AND NOT cancel_at_period_end
+  AND deleted_at IS NULL
+RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end, end_reason
+`
+
+type TakeoverSubscriptionToEngineParams struct {
+	Now        time.Time
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// Transitions a live NMI provider-scheduled subscription to engine-owned billing
+// after its NMI recurring schedule has been verified deleted at the provider.
+func (q *Queries) TakeoverSubscriptionToEngine(ctx context.Context, arg TakeoverSubscriptionToEngineParams) ([]BillingSubscription, error) {
+	rows, err := q.db.Query(ctx, takeoverSubscriptionToEngine, arg.Now, arg.MerchantID, arg.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingSubscription
+	for rows.Next() {
+		var i BillingSubscription
+		if err := rows.Scan(
+			&i.ID,
+			&i.PriceID,
+			&i.ProductID,
+			&i.Status,
+			&i.Rail,
+			&i.CollectionPolicy,
+			&i.CardSubscription,
+			&i.RailSubscriptionID,
+			&i.PaymentMethodID,
+			&i.CurrentPeriodStartsAt,
+			&i.CurrentPeriodEndsAt,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.CanceledAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.TierGroup,
+			&i.DeletionScheduledAt,
+			&i.MerchantID,
+			&i.CustomerID,
+			&i.PspID,
+			&i.DeletedAt,
+			&i.RowVersion,
+			&i.AccessDurationHoursSnapshot,
+			&i.Quantity,
+			&i.ProviderAccessDefaultSnapshot,
+			&i.RailSubscriptionKey,
+			&i.CheckoutSessionID,
+			&i.ProviderReadAt,
+			&i.TermsSource,
+			&i.TermsPriceID,
+			&i.TermsAmount,
+			&i.TermsCurrency,
+			&i.TermsCadenceHours,
+			&i.TermsCadenceMonths,
+			&i.TermsAnchorAt,
+			&i.TermsDueAt,
+			&i.RailState,
+			&i.PendingFromPriceID,
+			&i.PendingPriceID,
+			&i.PendingQuantity,
+			&i.PendingEffectiveAt,
+			&i.PendingAt,
+			&i.TierChangeReceipt,
+			&i.CalendarAnchorAt,
+			&i.CancelAtPeriodEnd,
+			&i.EndReason,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const updateSubscriptionAt = `-- name: UpdateSubscriptionAt :many
 UPDATE billing.subscriptions SET
     price_id = $1::uuid,

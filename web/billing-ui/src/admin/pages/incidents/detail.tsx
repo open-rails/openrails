@@ -1,6 +1,7 @@
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
 
+import { DuplicateResolutionsCard } from "#orba/components/duplicate-resolutions-card"
 import { MissingRecord } from "#orba/components/missing-record"
 import { Badge } from "#orba/components/ui/badge"
 import { TooltipProvider } from "#orba/components/ui/tooltip"
@@ -207,6 +208,9 @@ function IncidentDetail({ incident }: { incident: Incident }) {
             facts={facts}
             compact={singleDriftItem}
           />
+        )}
+        {incident.type === "drift.duplicate_billing" && !incident.deployment && (
+          <DuplicateResolutionsCard incidentId={incident.id} hideWhenEmpty />
         )}
         {!compactDrift && (
           <section className="grid max-w-prose gap-1 text-sm">

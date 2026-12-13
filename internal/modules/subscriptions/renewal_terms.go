@@ -969,7 +969,7 @@ func lockedRenewalSubscription(ctx context.Context, d *db.DB, params *RenewMembe
 		return nil, errors.New("accepted renewal provider binding changed")
 	}
 	if sub.CollectionPolicy == models.CollectionPolicyEngine {
-		zeroRenewal := params.Prepared != nil && params.Prepared.Amount == 0 && params.AmountProvided && params.Amount == 0 && params.TransactionID == ""
+		zeroRenewal := params.Prepared != nil && params.Prepared.Amount <= params.CreditedAmount && params.AmountProvided && params.Amount == 0 && params.TransactionID == ""
 		if _, known := custodians.Of(params.PaymentCustodian); params.PreviousPeriodEnd == nil || (!known && !zeroRenewal) || sub.RailSubscriptionID != "" {
 			return nil, errors.New("engine renewal lacks accepted boundary or custody")
 		}

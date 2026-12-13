@@ -129,6 +129,7 @@ export const en = {
     none: "There are no other plans to switch to right now.",
     chargeNow: "{amount} now, then {next} from {date}",
     chargeNowEstimate: "About {amount} now, then {next} from {date}",
+    creditApplied: "Credit balance applied (−{credit})",
     atPeriodEnd: "No charge now. Switches on {date}, then {next}",
     confirm: "Change plan",
     signing: "Waiting for wallet...",
@@ -266,6 +267,8 @@ export const en = {
     termsOfService: "Terms of Service",
     privacyPolicy: "Privacy Policy",
     tax: "Tax",
+    creditApplied: "Credit balance applied",
+    dueToday: "Due today",
     due: "Due",
     complete: "Payment complete",
     collectedByProvider:

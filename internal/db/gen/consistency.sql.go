@@ -212,7 +212,7 @@ WITH scope AS (
     JOIN billing.customer_contacts o ON o.merchant_id = me.merchant_id AND lower(o.email) = lower(me.email)
     WHERE me.merchant_id = $1::uuid AND me.customer_id = $2::uuid AND me.email IS NOT NULL
 ), live AS MATERIALIZED (
-    SELECT s.id, s.customer_id, s.product_id, s.tier_group, s.psp_id, s.rail, s.rail_subscription_id, s.status, s.price_id,
+    SELECT s.id, s.customer_id, s.product_id, s.tier_group, s.psp_id, s.rail, s.collection_policy, s.rail_subscription_id, s.status, s.price_id,
            CASE WHEN s.terms_price_id = s.price_id THEN s.terms_amount END AS provider_amount, CASE WHEN s.terms_price_id = s.price_id THEN s.terms_currency END AS provider_currency, COALESCE(s.started_at, s.created_at) AS started_at, COALESCE(lower(cc.email), '') AS email,
            ARRAY(
                SELECT DISTINCT x.product_id
@@ -284,7 +284,7 @@ WITH scope AS (
     JOIN multi_email o ON o.email = l.email AND o.id <> l.id
     WHERE o.covered_product_ids && l.covered_product_ids OR o.covered_tier_groups && l.covered_tier_groups OR o.entitlements && l.entitlements
 ), matched AS (
-    SELECT l.id, l.customer_id, l.product_id, l.tier_group, l.psp_id, l.rail, l.rail_subscription_id, l.status, l.price_id,
+    SELECT l.id, l.customer_id, l.product_id, l.tier_group, l.psp_id, l.rail, l.collection_policy, l.rail_subscription_id, l.status, l.price_id,
            l.provider_amount, l.provider_currency, l.started_at, l.email, l.entitlements, l.covered_product_ids, l.covered_tier_groups, p.key AS product_key
     FROM live l
     JOIN dup_ids d ON d.id = l.id
@@ -292,8 +292,8 @@ WITH scope AS (
     ORDER BY CASE WHEN l.status = 'active' THEN 0 ELSE 1 END, l.started_at, l.id
     LIMIT $3::int
 )
-SELECT m.id, m.customer_id, m.product_id, m.tier_group, m.psp_id, m.rail, m.rail_subscription_id, m.status, m.price_id,
-       m.provider_amount, m.provider_currency, m.started_at::timestamptz AS started_at, m.email, m.entitlements, m.covered_product_ids, m.covered_tier_groups, m.product_key,
+SELECT m.id, m.customer_id, m.product_id, m.tier_group, m.psp_id, m.rail, m.collection_policy, m.rail_subscription_id, m.status, m.price_id,
+       m.provider_amount, m.provider_currency, pr.currency AS price_currency, m.started_at::timestamptz AS started_at, m.email, m.entitlements, m.covered_product_ids, m.covered_tier_groups, m.product_key,
        COALESCE(lc.last_charge_at, '0001-01-01 00:00:00+00'::timestamptz)::timestamptz AS last_charge_at,
        ps.status AS provider_status,
        ps.raw_status AS provider_raw_status,
@@ -305,6 +305,9 @@ SELECT m.id, m.customer_id, m.product_id, m.tier_group, m.psp_id, m.rail, m.rail
        ps.next_billing_at AS provider_next_billing_at,
        ps.observed_at AS provider_observed_at
 FROM matched m
+LEFT JOIN billing.prices pr
+  ON pr.merchant_id = $1::uuid
+ AND pr.id = m.price_id
 LEFT JOIN billing.provider_schedules ps
   ON ps.merchant_id = $1::uuid
  AND ps.psp_id = m.psp_id
@@ -331,11 +334,13 @@ type ConDuplicateSubscriptionsRow struct {
 	TierGroup                 *string
 	PspID                     uuid.UUID
 	Rail                      string
+	CollectionPolicy          string
 	RailSubscriptionID        *string
 	Status                    string
 	PriceID                   *uuid.UUID
 	ProviderAmount            *int64
 	ProviderCurrency          *string
+	PriceCurrency             *string
 	StartedAt                 time.Time
 	Email                     *string
 	Entitlements              []string
@@ -380,11 +385,13 @@ func (q *Queries) ConDuplicateSubscriptions(ctx context.Context, arg ConDuplicat
 			&i.TierGroup,
 			&i.PspID,
 			&i.Rail,
+			&i.CollectionPolicy,
 			&i.RailSubscriptionID,
 			&i.Status,
 			&i.PriceID,
 			&i.ProviderAmount,
 			&i.ProviderCurrency,
+			&i.PriceCurrency,
 			&i.StartedAt,
 			&i.Email,
 			&i.Entitlements,

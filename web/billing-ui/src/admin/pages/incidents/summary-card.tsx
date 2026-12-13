@@ -168,24 +168,61 @@ export function IncidentSummaryCard({
           )}
         </div>
       ) : isDuplicateRecord(facts) ? (
-        <p className="leading-relaxed">
-          {customerNode}
-          {" is billed on two overlapping subscriptions"}
-          {facts.productKey ? (
-            <>
-              {" for "}
-              <strong>{facts.productKey}</strong>
-            </>
+        <div className="grid gap-1">
+          <p className="leading-relaxed">
+            {customerNode}
+            {" is billed on two overlapping subscriptions"}
+            {facts.productKey ? (
+              <>
+                {" for "}
+                <strong>{facts.productKey}</strong>
+              </>
+            ) : null}
+            {refundableSummary ? (
+              <>
+                {" — "}
+                <strong>{refundableSummary}</strong>
+                {" refundable"}
+              </>
+            ) : null}
+            {"."}
+          </p>
+          {facts.blastRadius?.currency &&
+          facts.blastRadius.overlapNetTotal &&
+          facts.blastRadius.overlapNetTotal !== "0" ? (
+            <p className="text-xs text-muted-foreground tabular-nums">
+              Net overlap:{" "}
+              <strong className="text-foreground">
+                {formatStoredAmountWithCode(
+                  facts.blastRadius.overlapNetTotal,
+                  facts.blastRadius.currency
+                )}
+              </strong>
+              {" · 180-day card-refundable: "}
+              <strong className="text-foreground">
+                {formatStoredAmountWithCode(
+                  facts.blastRadius.refundable180dTotal ?? "0",
+                  facts.blastRadius.currency
+                )}
+              </strong>
+              {facts.blastRadius.refundable180dCount
+                ? ` (${facts.blastRadius.refundable180dCount} ${facts.blastRadius.refundable180dCount === 1 ? "charge" : "charges"})`
+                : ""}
+              {facts.blastRadius.nonRefundableOlderTotal &&
+              facts.blastRadius.nonRefundableOlderTotal !== "0" ? (
+                <>
+                  {" · Older (>180d, credit-only): "}
+                  <strong className="text-foreground">
+                    {formatStoredAmountWithCode(
+                      facts.blastRadius.nonRefundableOlderTotal,
+                      facts.blastRadius.currency
+                    )}
+                  </strong>
+                </>
+              ) : null}
+            </p>
           ) : null}
-          {refundableSummary ? (
-            <>
-              {" — "}
-              <strong>{refundableSummary}</strong>
-              {" refundable"}
-            </>
-          ) : null}
-          {"."}
-        </p>
+        </div>
       ) : incident.type === "drift.still_billing_canceled" ? (
         <p className="leading-relaxed">
           {customerNode}

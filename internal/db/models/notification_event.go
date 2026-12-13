@@ -82,6 +82,10 @@ const (
 	// (data.amount, currency, period_ends_at, billing_interval_months or
 	// billing_interval_hours, reason "annual" or "upcoming"). One per period.
 	NotificationSubscriptionRenewalUpcoming NotificationEventType = "subscription_renewal_upcoming"
+
+	// Duplicate billing resolved with prepaid credit on the kept subscription's
+	// customer (data.amount, currency, resolution_id, subscription_id, product_name).
+	NotificationDuplicateBillingResolved NotificationEventType = "duplicate_billing_resolved"
 )
 
 // NotificationEvent is a customer billing fact written in the domain transaction.

@@ -166,6 +166,7 @@ export const es: BillingUiMessageBundle = {
     none: "Ahora mismo no hay otros planes a los que cambiar.",
     chargeNow: "{amount} ahora, luego {next} desde el {date}",
     chargeNowEstimate: "Unos {amount} ahora, luego {next} desde el {date}",
+    creditApplied: "Saldo de crédito aplicado (−{credit})",
     atPeriodEnd: "Sin cargo ahora. Cambia el {date}, luego {next}",
     confirm: "Cambiar plan",
     signing: "Esperando a la billetera...",
@@ -507,6 +508,8 @@ export const es: BillingUiMessageBundle = {
     termsOfService: "Términos del servicio",
     privacyPolicy: "Política de privacidad",
     tax: "Impuestos",
+    creditApplied: "Saldo de crédito aplicado",
+    dueToday: "A pagar hoy",
     due: "Pendiente",
     complete: "Pago completado",
     collectedByProvider:

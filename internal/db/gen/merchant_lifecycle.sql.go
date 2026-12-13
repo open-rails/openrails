@@ -195,6 +195,17 @@ func (q *Queries) CountMerchantRowsDisputes(ctx context.Context, merchantID uuid
 	return count, err
 }
 
+const countMerchantRowsDuplicateResolutions = `-- name: CountMerchantRowsDuplicateResolutions :one
+SELECT count(*) FROM billing.duplicate_resolutions WHERE merchant_id = $1
+`
+
+func (q *Queries) CountMerchantRowsDuplicateResolutions(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMerchantRowsDuplicateResolutions, merchantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countMerchantRowsImportRecordContacts = `-- name: CountMerchantRowsImportRecordContacts :one
 SELECT count(*) FROM billing.import_records r
 WHERE r.merchant_id = $1 AND (r.facts, r.data) IS DISTINCT FROM (
@@ -599,6 +610,15 @@ DELETE FROM billing.disputes WHERE merchant_id = $1
 
 func (q *Queries) PurgeMerchantRowsDisputes(ctx context.Context, merchantID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, purgeMerchantRowsDisputes, merchantID)
+	return err
+}
+
+const purgeMerchantRowsDuplicateResolutions = `-- name: PurgeMerchantRowsDuplicateResolutions :exec
+DELETE FROM billing.duplicate_resolutions WHERE merchant_id = $1
+`
+
+func (q *Queries) PurgeMerchantRowsDuplicateResolutions(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, purgeMerchantRowsDuplicateResolutions, merchantID)
 	return err
 }
 

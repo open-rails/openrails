@@ -162,6 +162,7 @@ export const ko: BillingUiMessageBundle = {
     none: "지금 전환할 수 있는 다른 플랜이 없습니다.",
     chargeNow: "지금 {amount}, {date}부터 {next}",
     chargeNowEstimate: "지금 약 {amount}, {date}부터 {next}",
+    creditApplied: "크레딧 잔액 적용 (−{credit})",
     atPeriodEnd: "지금은 결제되지 않습니다. {date}에 전환되며 이후 {next}",
     confirm: "플랜 변경",
     signing: "지갑을 기다리는 중...",
@@ -490,6 +491,8 @@ export const ko: BillingUiMessageBundle = {
     termsOfService: "이용약관",
     privacyPolicy: "개인정보처리방침",
     tax: "세금",
+    creditApplied: "크레딧 잔액 적용",
+    dueToday: "오늘 결제 금액",
     due: "미결제 금액",
     complete: "결제 완료",
     collectedByProvider:

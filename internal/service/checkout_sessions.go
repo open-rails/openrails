@@ -73,11 +73,12 @@ func (s *Service) previewCheckout(ctx context.Context, customer billing.Customer
 		return nil, err
 	}
 	var options []billing.PaymentOption
-	if quote.Total > 0 && !invoices.InMerchantUnit(quote.Currency) {
+	if (quote.AmountDue() > 0 || quote.HasRecurring()) && quote.Total > 0 && !invoices.InMerchantUnit(quote.Currency) {
 		options, err = s.invoiceOptions(ctx, customer.UUID(), actor, quote.Prices(), quote.Products(), nil, checkout.OptionFilter{
 			Discounted: quote.DiscountAmount > 0,
 			Shipping:   quote.ShippingAmount > 0,
 			Taxed:      quote.TaxAmount > 0,
+			Credited:   quote.CreditedAmount > 0,
 		})
 		if err != nil {
 			return nil, err
@@ -237,7 +238,7 @@ func (s *Service) CreateMyCheckoutSession(ctx context.Context, actor InvoiceActo
 // checkoutPaymentUsable verifies that the supplied payment can collect the
 // quote before its session is written or another session's claim is replaced.
 func (s *Service) checkoutPaymentUsable(ctx context.Context, quote *invoices.Quote, pay invoicePayment, customer billing.CustomerID) error {
-	_, inexact := moneyutil.NativeToRailMinorExact(quote.Currency, quote.Total)
+	_, inexact := moneyutil.NativeToRailMinorExact(quote.Currency, quote.AmountDue())
 	if pay.solana == nil && pay.hosted == nil && inexact != nil {
 		return invoices.ErrOptionMissing
 	}
@@ -249,6 +250,7 @@ func (s *Service) checkoutPaymentUsable(ctx context.Context, quote *invoices.Quo
 		Discounted: quote.DiscountAmount > 0,
 		Shipping:   quote.ShippingAmount > 0,
 		Taxed:      quote.TaxAmount > 0,
+		Credited:   quote.CreditedAmount > 0,
 	}, quote.Prices())
 	switch {
 	case pay.card != nil:
@@ -645,7 +647,7 @@ func (s *Service) PayCheckoutSession(ctx context.Context, actor InvoiceActor, id
 		}
 	}
 	expectedTotal, err := moneyutil.ParseWire(session.Reg, models.DerefStr(session.Currency), p.ExpectedTotal)
-	if err != nil || *session.Total != expectedTotal {
+	if err != nil || session.AmountDue() != expectedTotal {
 		currentView, verr := s.checkoutView(ctx, session, &actor)
 		if verr == nil {
 			return nil, false, &checkout.TotalChangedError{Session: currentView}
@@ -765,6 +767,7 @@ func (s *Service) checkoutView(ctx context.Context, session *checkout.Session, a
 			Discounted: models.DerefInt64(session.DiscountAmount) > 0,
 			Shipping:   session.ShippingAmount > 0,
 			Taxed:      models.DerefInt64(session.TaxAmount) > 0,
+			Credited:   session.CreditedAmount > 0,
 		})
 		if err != nil {
 			return nil, err

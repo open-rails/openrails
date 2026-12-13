@@ -30,6 +30,10 @@ const (
 	// provider and refunds at most its single most recent refundable charge
 	// within the last month.
 	ActionCancelAndRefund = "cancel_and_refund"
+	// ActionCreditAndTakeover cancels a duplicate subscription, takes over an
+	// eligible kept NMI schedule to engine billing, issues prepaid fiat credit
+	// for the full overlap overpayment, and notifies the customer.
+	ActionCreditAndTakeover = "credit_and_takeover"
 	// ActionRefundCharge refunds one payment.
 	ActionRefundCharge = "refund_charge"
 	// ActionRevokeAccess revokes one product-access window as of a time, or
@@ -320,6 +324,31 @@ func DuplicateSubscriptionOffers(duplicate, kept billing.SubscriptionID, pspID b
 		ActionCancelAndRefund:        cancelRefund,
 		ActionCancelProviderSchedule: cancelOnly,
 	})
+}
+
+// WithCreditAndTakeover adds the credit_and_takeover offer to duplicate
+// subscription offers when the kept subscription is engine-owned or a
+// convertible NMI schedule, both legs share the same currency, and there is a
+// positive overlap overpayment to credit.
+func (o Offers) WithCreditAndTakeover(duplicate, kept billing.SubscriptionID, pspID billing.PSPID, railSubID, currency string, creditAmount int64) Offers {
+	params := CancelDuplicateParams(duplicate, kept)
+	if !pspID.IsZero() {
+		params["psp_id"] = pspID.String()
+	}
+	if railSubID != "" {
+		params["rail_subscription_id"] = railSubID
+	}
+	if currency != "" {
+		params["currency"] = currency
+	}
+	if creditAmount > 0 {
+		params["credit_amount"] = strconv.FormatInt(creditAmount, 10)
+	}
+	if o.Actions == nil {
+		o.Actions = map[string]ActionOffer{}
+	}
+	o.Actions[ActionCreditAndTakeover] = params
+	return o
 }
 
 // RevokeAccessOffer builds a single-action Offers revoking one product-access

@@ -2,6 +2,7 @@ import { HugeiconsIcon } from "@hugeicons/react"
 import { ArrowLeft01Icon } from "@hugeicons/core-free-icons"
 import { useQuery } from "@tanstack/react-query"
 
+import { DuplicateResolutionsCard } from "#orba/components/duplicate-resolutions-card"
 import { MissingRecord } from "#orba/components/missing-record"
 import { TotalSpent } from "#orba/components/total-spent"
 import { Button } from "#orba/components/ui/button"
@@ -164,6 +165,7 @@ export function CustomerDetailPage() {
       </div>
 
       <SpendingLimits customer={customer} />
+      <DuplicateResolutionsCard customerId={customer.id} hideWhenEmpty />
 
       {customer.credit_balances.some((b) =>
         isPositiveDecimal(b.receivable?.amount_due ?? "0")

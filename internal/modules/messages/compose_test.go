@@ -225,6 +225,9 @@ func sample(kind string) fact {
 		d.SubscriptionID, d.Amount, d.Quantity, d.EffectiveAt, d.ToProductName = sub, amount(5_000_000), &seats, &at, "Team plan"
 	case models.NotificationAgreementRevoked:
 		d.EffectiveAt, d.AmountDue, d.InvoiceID = &at, amount(3_000_000), invoice
+	case models.NotificationDuplicateBillingResolved:
+		d.SubscriptionID, d.Amount, d.ProductName = sub, amount(19_980_000), "Pro plan"
+		d.ResolutionID = billing.DuplicateResolutionID(uuid.MustParse("019a0000-0000-7000-8000-000000000005"))
 	}
 	return fact{EventType: kind, Data: d, OccurredAt: at, CustomerID: uuid.New(),
 		ProductName: "Pro plan", Profile: alphaProfile, CardLast4: "4242"}

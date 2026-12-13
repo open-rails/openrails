@@ -112,6 +112,7 @@ var itemActions = map[incidents.Action]itemAction{
 	incidents.ActionRefundCharge:           {(*Service).refundCharge, true, false},
 	incidents.ActionCancelAndRefund:        {(*Service).cancelAndRefund, true, false},
 	incidents.ActionCancelProviderSchedule: {(*Service).cancelProviderSchedule, true, false},
+	incidents.ActionCreditAndTakeover:      {(*Service).creditAndTakeover, true, false},
 	incidents.ActionRevokeAccess:           {(*Service).revokeAccess, true, true},
 	incidents.ActionGrantAccess:            {(*Service).grantAccess, true, true},
 	incidents.ActionCancelOperation:        {(*Service).cancelOperation, false, true},

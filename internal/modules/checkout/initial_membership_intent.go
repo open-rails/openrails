@@ -487,6 +487,11 @@ func (h *InitialMembershipIntentHandler) complete(ctx context.Context, in gen.Bi
 			if receipt.ReversalKind() != "" {
 				// The provider already reversed the charge: no seats were bought.
 				evidence["message"] = "Payment reversed by the provider; seats unchanged"
+				if p.Terms.CreditedAmount > 0 {
+					if err := restoreFiatCredit(ctx, d, h.Collector.Clock(), p.Terms.CustomerID, p.Terms.Currency, p.Terms.CreditedAmount, "upgrade_void", "upgrade_void:"+in.ID.String(), nil); err != nil {
+						return err
+					}
+				}
 			} else if err := h.Collector.deps.lifecycle.AddSeatsTx(ctx, d, p.Terms, models.Rail(in.Rail), transaction, p.Instrument.Custodian, p.Staff); err != nil {
 				return err
 			}
@@ -508,6 +513,11 @@ func (h *InitialMembershipIntentHandler) complete(ctx context.Context, in gen.Bi
 			if receipt.ReversalKind() != "" {
 				// The provider already reversed the charge: the subscription stays unchanged.
 				evidence["message"] = "Payment reversed by the provider; plan unchanged"
+				if p.Terms.CreditedAmount > 0 {
+					if err := restoreFiatCredit(ctx, d, h.Collector.Clock(), p.Terms.CustomerID, p.Terms.Currency, p.Terms.CreditedAmount, "upgrade_void", "upgrade_void:"+in.ID.String(), nil); err != nil {
+						return err
+					}
+				}
 			} else {
 				upgraded, err := h.Collector.deps.lifecycle.UpgradeEngineInPlaceTx(ctx, d, p.Terms, models.Rail(in.Rail), transaction, p.Instrument.Custodian, "", p.Staff, metadata)
 				if err != nil {
@@ -515,6 +525,11 @@ func (h *InitialMembershipIntentHandler) complete(ctx context.Context, in gen.Bi
 				}
 				attemptPaymentID = &p.Terms.PaymentID
 				if upgraded.Status == models.StatusEnded {
+					if p.Terms.CreditedAmount > 0 {
+						if err := restoreFiatCredit(ctx, d, h.Collector.Clock(), p.Terms.CustomerID, p.Terms.Currency, p.Terms.CreditedAmount, "upgrade_void", "upgrade_void:"+in.ID.String(), nil); err != nil {
+							return err
+						}
+					}
 					evidence["message"] = "Subscription ended before the upgrade settled; nothing was charged"
 					if paid {
 						clock := h.Collector.Clock()
@@ -588,6 +603,11 @@ func (h *InitialMembershipIntentHandler) complete(ctx context.Context, in gen.Bi
 				evidence["message"] = "Payment recorded; enrollment canceled after provider reversal"
 			}
 		} else {
+			if p.Terms.CreditedAmount > 0 {
+				if err := restoreFiatCredit(ctx, d, h.Collector.Clock(), p.Terms.CustomerID, p.Terms.Currency, p.Terms.CreditedAmount, "upgrade_void", "upgrade_void:"+in.ID.String(), nil); err != nil {
+					return err
+				}
+			}
 			if answer, transaction, declined := refusal.Declined(); declined && p.Terms.Amount > 0 {
 				if err := recordInitialAttempt(ctx, d, in, p, payments.Attempt{Answer: answer, TransactionID: transaction}, h.Collector.now()); err != nil {
 					return err

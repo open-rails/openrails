@@ -6,6 +6,7 @@ migration 0002_single_owner_dunning_state.up.sql sha256:c0a4f2ab3d2242eae9dc120a
 migration 0003_fold_card_charge_collections.up.sql sha256:7e36b53c7758fc9068d7b3096c2d74dda0d92a6ea9418d1bdff6e04f0ffe7acc
 migration 0004_drop_derived_product_access.up.sql sha256:7a2fbc2087788d4c07f7b45134a7101342af79432b3dfcc6adc59051a3dcc959
 migration 0005_collapse_mrr_projection.up.sql sha256:ef7d7fcb7f0eef14c12c39f7bcb05775c9357ef2543026b1a2f842a38a6a5601
+migration 0006_duplicate_resolutions.up.sql sha256:5128f60e154111d47c5db4a40e87aa07f43866da88b4b9a9ca0b9a45bb9bbf45
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -50,7 +51,7 @@ table billing.actions
   column admitted_at timestamp with time zone
   column blocked_by uuid
   column claim_token integer NOT NULL DEFAULT 0
-  column irreversible boolean NOT NULL GENERATED ALWAYS AS ((intent_type = ANY (ARRAY['method_delete'::text, 'nmi_vault_discard'::text, 'provider_cancel'::text, 'refund'::text]))) STORED
+  column irreversible boolean NOT NULL GENERATED ALWAYS AS ((intent_type = ANY (ARRAY['method_delete'::text, 'nmi_schedule_takeover'::text, 'nmi_vault_discard'::text, 'provider_cancel'::text, 'refund'::text]))) STORED
   column category text NOT NULL GENERATED ALWAYS AS ( CASE WHEN (intent_type = ANY (ARRAY['subscription_collection'::text, 'manual_rebill'::text, 'invoice_collection'::text, 'solana_pull'::text, 'card_sale'::text, 'initial_membership'::text])) THEN 'charge'::text ELSE 'provider_write'::text END) STORED
   column checkout_session_id uuid
   column collection_bound_at timestamp with time zone
@@ -105,6 +106,7 @@ table billing.actions
   index CREATE INDEX actions_native_vault_delete_idx ON billing.actions USING btree (merchant_id, psp_id, ((payload ->> 'rail_customer_ref'::text))) WHERE ((intent_type = 'method_delete'::text) AND (psp_id IS NOT NULL))
   index CREATE INDEX actions_next_attempt_at_idx ON billing.actions USING btree (next_attempt_at) WHERE (status = ANY (ARRAY['pending'::text, 'in_flight'::text, 'failed_retryable'::text, 'unknown_needs_verify'::text]))
   index CREATE UNIQUE INDEX actions_obligation_unreleased_key ON billing.actions USING btree (merchant_id, subscription_id, ((payload ->> 'order_reference'::text))) WHERE ((intent_type = ANY (ARRAY['subscription_collection'::text, 'manual_rebill'::text])) AND (status <> ALL (ARRAY['failed_terminal'::text, 'superseded'::text, 'discarded'::text, 'expired'::text])))
+  index CREATE UNIQUE INDEX actions_open_nmi_schedule_takeover_key ON billing.actions USING btree (merchant_id, subscription_id) WHERE ((intent_type = 'nmi_schedule_takeover'::text) AND (subscription_id IS NOT NULL) AND (status = ANY (ARRAY['pending'::text, 'in_flight'::text, 'unknown_needs_verify'::text, 'failed_retryable'::text])))
   index CREATE UNIQUE INDEX actions_open_payment_source_update_key ON billing.actions USING btree (merchant_id, subscription_id) WHERE ((intent_type = 'nmi_payment_source_update'::text) AND (status = ANY (ARRAY['pending'::text, 'in_flight'::text, 'unknown_needs_verify'::text, 'failed_retryable'::text])))
   index CREATE UNIQUE INDEX actions_open_subscription_collection_key ON billing.actions USING btree (merchant_id, subscription_id) WHERE ((intent_type = 'subscription_collection'::text) AND (status = ANY (ARRAY['pending'::text, 'in_flight'::text, 'unknown_needs_verify'::text, 'failed_retryable'::text])))
   index CREATE INDEX actions_origin_created_at_intent_type_idx ON billing.actions USING btree (merchant_id, origin, created_at, intent_type)
@@ -454,6 +456,7 @@ table billing.checkout_sessions
   column tax_behavior text
   column tax_valuation jsonb
   column collection_action_id uuid
+  column credited_amount bigint NOT NULL DEFAULT 0
   constraint checkout_sessions_attribution_affiliate_check CHECK ((attribution_affiliate <> ''::text))
   constraint checkout_sessions_attribution_campaign_check CHECK ((attribution_campaign <> ''::text))
   constraint checkout_sessions_attribution_content_check CHECK ((attribution_content <> ''::text))
@@ -468,6 +471,7 @@ table billing.checkout_sessions
   constraint checkout_sessions_collection_check CHECK ((num_nonnulls(collection_id, collection_action_id) <= 1))
   constraint checkout_sessions_collection_id_fkey FOREIGN KEY (merchant_id, collection_id) REFERENCES billing.payment_collections(merchant_id, id) ON DELETE SET NULL (collection_id) DEFERRABLE INITIALLY DEFERRED
   constraint checkout_sessions_complete_check CHECK ((((status = 'complete'::text) = (invoice_id IS NOT NULL)) AND ((status = 'complete'::text) = (completed_at IS NOT NULL))))
+  constraint checkout_sessions_credited_amount_check CHECK (((credited_amount >= 0) AND (((total IS NULL) AND (credited_amount = 0)) OR ((total IS NOT NULL) AND (credited_amount <= total)))))
   constraint checkout_sessions_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
   constraint checkout_sessions_customer_id_check CHECK (((customer_id IS NOT NULL) OR ((origin = 'merchant'::text) AND (status = ANY (ARRAY['open'::text, 'expired'::text])) AND (payment_status = 'requires_payment_method'::text) AND (collection_id IS NULL) AND (collection_action_id IS NULL) AND (payment_id IS NULL) AND (payment_method_id IS NULL) AND (invoice_id IS NULL))))
   constraint checkout_sessions_customer_tax_id_check CHECK (((customer_tax_id IS NULL) OR (jsonb_typeof(customer_tax_id) = 'object'::text)))
@@ -1153,6 +1157,44 @@ table billing.disputes
   index CREATE UNIQUE INDEX disputes_psp_id_provider_ref_key ON billing.disputes USING btree (merchant_id, psp_id, provider_ref)
   index CREATE INDEX disputes_unverified_idx ON billing.disputes USING btree (merchant_id, psp_id, id) WHERE (sync_status <> 'verified'::text)
   index CREATE INDEX disputes_waiting_idx ON billing.disputes USING btree (merchant_id, id) WHERE ((responded_at IS NULL) AND ((kind = 'chargeback'::text) OR (response = ANY (ARRAY['pending'::text, 'refunded'::text, 'nothing_to_refund'::text]))))
+
+table billing.duplicate_resolutions
+  column merchant_id uuid NOT NULL
+  column id uuid NOT NULL DEFAULT uuidv7()
+  column incident_id uuid
+  column customer_id uuid NOT NULL
+  column kept_subscription_id uuid NOT NULL
+  column duplicate_subscription_id uuid NOT NULL
+  column credit_grant_id uuid NOT NULL
+  column currency text NOT NULL
+  column credit_amount bigint NOT NULL
+  column refunded_amount bigint NOT NULL DEFAULT 0
+  column status text NOT NULL
+  column created_at timestamp with time zone NOT NULL DEFAULT now()
+  column refunded_at timestamp with time zone
+  column updated_at timestamp with time zone NOT NULL DEFAULT now()
+  constraint duplicate_resolutions_check CHECK (((refunded_amount >= 0) AND (refunded_amount <= credit_amount)))
+  constraint duplicate_resolutions_credit_amount_check CHECK ((credit_amount > 0))
+  constraint duplicate_resolutions_credit_grant_fkey FOREIGN KEY (merchant_id, credit_grant_id) REFERENCES billing.credit_grants(merchant_id, id)
+  constraint duplicate_resolutions_currency_check CHECK ((currency ~ '^[A-Z0-9]{3,12}$'::text))
+  constraint duplicate_resolutions_customer_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers(merchant_id, id)
+  constraint duplicate_resolutions_dup_sub_fkey FOREIGN KEY (merchant_id, duplicate_subscription_id) REFERENCES billing.subscriptions(merchant_id, id)
+  constraint duplicate_resolutions_dup_sub_key UNIQUE (merchant_id, duplicate_subscription_id)
+  constraint duplicate_resolutions_incident_dup_key UNIQUE (merchant_id, incident_id, duplicate_subscription_id)
+  constraint duplicate_resolutions_incident_fkey FOREIGN KEY (merchant_id, incident_id) REFERENCES billing.incidents(merchant_id, id) ON DELETE SET NULL (incident_id)
+  constraint duplicate_resolutions_kept_sub_fkey FOREIGN KEY (merchant_id, kept_subscription_id) REFERENCES billing.subscriptions(merchant_id, id)
+  constraint duplicate_resolutions_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
+  constraint duplicate_resolutions_pkey PRIMARY KEY (merchant_id, id)
+  constraint duplicate_resolutions_refund_state_check CHECK ((((status = 'credited'::text) AND (refunded_amount = 0) AND (refunded_at IS NULL)) OR ((status = ANY (ARRAY['partially_refunded'::text, 'refunded'::text])) AND (refunded_amount > 0) AND (refunded_at IS NOT NULL))))
+  constraint duplicate_resolutions_status_check CHECK ((status = ANY (ARRAY['credited'::text, 'partially_refunded'::text, 'refunded'::text])))
+  index CREATE INDEX duplicate_resolutions_credit_grant_idx ON billing.duplicate_resolutions USING btree (merchant_id, credit_grant_id)
+  index CREATE INDEX duplicate_resolutions_customer_idx ON billing.duplicate_resolutions USING btree (merchant_id, customer_id, created_at DESC, id DESC)
+  index CREATE UNIQUE INDEX duplicate_resolutions_dup_sub_key ON billing.duplicate_resolutions USING btree (merchant_id, duplicate_subscription_id)
+  index CREATE UNIQUE INDEX duplicate_resolutions_incident_dup_key ON billing.duplicate_resolutions USING btree (merchant_id, incident_id, duplicate_subscription_id)
+  index CREATE INDEX duplicate_resolutions_incident_idx ON billing.duplicate_resolutions USING btree (merchant_id, incident_id) WHERE (incident_id IS NOT NULL)
+  index CREATE INDEX duplicate_resolutions_kept_sub_idx ON billing.duplicate_resolutions USING btree (merchant_id, kept_subscription_id)
+  index CREATE INDEX duplicate_resolutions_merchant_created_idx ON billing.duplicate_resolutions USING btree (merchant_id, created_at DESC, id DESC)
+  index CREATE UNIQUE INDEX duplicate_resolutions_pkey ON billing.duplicate_resolutions USING btree (merchant_id, id)
 
 table billing.eventlog_events
   column merchant_id uuid NOT NULL
@@ -4103,6 +4145,13 @@ function billing.preserve_subscription_collection_policy()
   AS $function$
   BEGIN
    IF NEW.collection_policy IS DISTINCT FROM OLD.collection_policy THEN
+    IF OLD.collection_policy = 'nmi_schedule'
+       AND NEW.collection_policy = 'engine'
+       AND OLD.rail = 'nmi'
+       AND NEW.rail = 'nmi'
+       AND NEW.rail_subscription_id IS NULL THEN
+     RETURN NEW;
+    END IF;
     RAISE EXCEPTION 'subscription collection policy is immutable' USING ERRCODE='23514';
    END IF;
    RETURN NEW;

@@ -7,6 +7,7 @@ import { createInvoiceProfileEndpoints } from "./invoice-profile-endpoints"
 import { createImportEndpoints } from "./import-endpoints"
 import { createDiscountEndpoints } from "./discount-endpoints"
 import { createCreditNoteEndpoints } from "./credit-note-endpoints"
+import { createDuplicateResolutionEndpoints } from "./duplicate-resolution-endpoints"
 import { createTaxProviderEndpoints } from "./tax-provider-endpoints"
 
 export function createAdminAPI(client: AdminClient) {
@@ -20,6 +21,7 @@ export function createAdminAPI(client: AdminClient) {
     ...createImportEndpoints(client),
     ...createDiscountEndpoints(client),
     ...createCreditNoteEndpoints(client),
+    ...createDuplicateResolutionEndpoints(client),
     ...createTaxProviderEndpoints(client),
   }
 }

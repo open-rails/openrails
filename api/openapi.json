@@ -1797,6 +1797,263 @@
         ]
       }
     },
+    "/v1/duplicate-resolutions": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "ListDuplicateResolutions",
+        "description": "ListDuplicateResolutions lists duplicate-billing credit resolutions newest first, with live remaining credit and 180-day refundable amounts.",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "customer_id",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "incident_id",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "credited",
+                "partially_refunded",
+                "refunded"
+              ]
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/DuplicateResolution"
+                      }
+                    },
+                    "has_more": {
+                      "type": "boolean"
+                    },
+                    "next_cursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "has_more",
+                    "next_cursor"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:read",
+          "root": "root:customer:read"
+        },
+        "x-openrails-errors": [
+          "invalid_cursor",
+          "invalid_param",
+          "invalid_query",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
+    "/v1/duplicate-resolutions/{id}": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "GetDuplicateResolution",
+        "description": "GetDuplicateResolution reads one duplicate-billing credit resolution with live remaining credit and 180-day refundable preview.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DuplicateResolution"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:read",
+          "root": "root:customer:read"
+        },
+        "x-openrails-errors": [
+          "invalid_cursor",
+          "invalid_param",
+          "invalid_query",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant"
+        ]
+      }
+    },
+    "/v1/duplicate-resolutions/{id}/convert-to-refund": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "ConvertDuplicateResolutionToRefund",
+        "description": "ConvertDuplicateResolutionToRefund atomically debits remaining unspent credit from the resolution's credit grant and queues cash refunds newest-first for eligible duplicate charges within 180 days.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConvertDuplicateResolutionToRefundParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DuplicateResolutionRefundResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:manage",
+          "root": "root:customer:manage"
+        },
+        "x-openrails-errors": [
+          "invalid_param",
+          "payment_not_refundable",
+          "refund_failed",
+          "refund_rail_unavailable",
+          "refund_unsupported",
+          "resource_conflict",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
     "/v1/me/checkout-sessions": {
       "post": {
         "tags": [
@@ -24676,6 +24933,14 @@
             "type": "string",
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
+          "credited_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "amount_due": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
           "discount": {
             "oneOf": [
               {
@@ -24816,6 +25081,8 @@
           "tax_amount",
           "tax_inclusive_amount",
           "total",
+          "credited_amount",
+          "amount_due",
           "discount",
           "tax_address",
           "tax_lines",
@@ -25019,6 +25286,14 @@
           "errors",
           "errors_since"
         ]
+      },
+      "ConvertDuplicateResolutionToRefundParams": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "type": "string"
+          }
+        }
       },
       "CreateCheckoutSessionParams": {
         "type": "object",
@@ -29497,6 +29772,139 @@
             }
           }
         }
+      },
+      "DuplicateResolution": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "incident_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "customer_id": {
+            "type": "string"
+          },
+          "kept_subscription_id": {
+            "type": "string"
+          },
+          "duplicate_subscription_id": {
+            "type": "string"
+          },
+          "credit_grant_id": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "credit_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "remaining_credit": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "refunded_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "refundable_180d_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "refundable_180d_count": {
+            "type": "integer"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "credited",
+              "partially_refunded",
+              "refunded"
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "refunded_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "incident_id",
+          "customer_id",
+          "kept_subscription_id",
+          "duplicate_subscription_id",
+          "credit_grant_id",
+          "currency",
+          "credit_amount",
+          "remaining_credit",
+          "refunded_amount",
+          "refundable_180d_amount",
+          "refundable_180d_count",
+          "status",
+          "created_at",
+          "refunded_at",
+          "updated_at"
+        ]
+      },
+      "DuplicateResolutionRefundResult": {
+        "type": "object",
+        "properties": {
+          "resolution": {
+            "$ref": "#/components/schemas/DuplicateResolution"
+          },
+          "debited_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "remaining_credit": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "refund_count": {
+            "type": "integer"
+          },
+          "refund_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "already_spent": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "resolution",
+          "debited_amount",
+          "remaining_credit",
+          "refund_count",
+          "refund_ids",
+          "already_spent"
+        ]
       },
       "EffectiveCaptcha": {
         "type": "object",
@@ -37064,6 +37472,14 @@
             "type": "string",
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
           },
+          "credited_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "amount_due": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
           "discount": {
             "oneOf": [
               {
@@ -37100,6 +37516,8 @@
           "tax_amount",
           "tax_inclusive_amount",
           "total",
+          "credited_amount",
+          "amount_due",
           "discount",
           "tax_lines",
           "lines",
@@ -41275,6 +41693,14 @@
           "currency": {
             "type": "string"
           },
+          "credited_amount": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
+          "amount_due": {
+            "type": "string",
+            "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
+          },
           "amount_due_now": {
             "type": "string",
             "pattern": "^-?(0|[1-9]\\d*)(\\.\\d+)?$"
@@ -41300,6 +41726,8 @@
           "quantity",
           "rail",
           "currency",
+          "credited_amount",
+          "amount_due",
           "amount_due_now",
           "next_charge_amount",
           "is_estimate"

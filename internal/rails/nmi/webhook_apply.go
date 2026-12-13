@@ -367,6 +367,24 @@ func (s *NMIWebhookService) markDirtyFromRecurringEvent(ctx context.Context) err
 			"event_type": s.Data.EventType,
 		}, nil))
 	}
+	if s.Data.EventType == EventTypeNMIDeleteSubscription && s.DB != nil {
+		if mid, merr := merchant.Require(ctx); merr == nil {
+			if pspID := db.PSPIDFromContext(ctx); pspID != uuid.Nil {
+				q := s.DB.Gen(ctx)
+				if sub, serr := q.GetSubscriptionByPSPSubID(ctx, gen.GetSubscriptionByPSPSubIDParams{
+					MerchantID: mid.UUID(), PspID: pspID, Rail: string(models.RailNMI), RailSubscriptionID: nmiSubID,
+				}); serr == nil {
+					if active, aerr := q.HasActiveNMIScheduleTakeover(ctx, gen.HasActiveNMIScheduleTakeoverParams{
+						MerchantID: mid.UUID(), SubscriptionID: sub.ID,
+					}); aerr == nil && active {
+						s.Log.InfoContext(ctx, "NMI recurring.subscription.delete suppressed while nmi_schedule_takeover is active",
+							"subscription_id", sub.ID, "rail_subscription_id", nmiSubID)
+						return nil
+					}
+				}
+			}
+		}
+	}
 	return webhooks.MarkSubscriptionDirty(ctx, s.Log, s.ConvergeEnqueuer, s.Rail, nmiSubID, s.Data.EventType, 0)
 }
 

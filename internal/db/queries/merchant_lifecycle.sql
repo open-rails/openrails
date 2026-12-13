@@ -99,6 +99,12 @@ SET payment_method_id = NULL, last_payment_error = NULL,
     attribution_affiliate = NULL
 WHERE merchant_id = $1;
 
+-- name: CountMerchantRowsDuplicateResolutions :one
+SELECT count(*) FROM billing.duplicate_resolutions WHERE merchant_id = $1;
+
+-- name: PurgeMerchantRowsDuplicateResolutions :exec
+DELETE FROM billing.duplicate_resolutions WHERE merchant_id = $1;
+
 -- name: CountMerchantRowsSubscriptionDiscounts :one
 SELECT count(*) FROM billing.subscription_discounts WHERE merchant_id = $1;
 

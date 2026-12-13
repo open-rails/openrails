@@ -77,8 +77,8 @@ func checkoutPayable(session *Session) payable {
 		recurring = recurring || line.BillingIntervalHours != nil || line.BillingIntervalMonths != nil
 	}
 	return payable{
-		id: session.ID, customer: sessionCustomerUUID(session.BillingCheckoutSession), currency: models.DerefStr(session.Currency), total: models.DerefInt64(session.Total),
-		discountAmount: models.DerefInt64(session.DiscountAmount), shippingAmount: session.ShippingAmount, taxAmount: models.DerefInt64(session.TaxAmount),
+		id: session.ID, customer: sessionCustomerUUID(session.BillingCheckoutSession), currency: models.DerefStr(session.Currency), total: session.AmountDue(),
+		discountAmount: models.DerefInt64(session.DiscountAmount), shippingAmount: session.ShippingAmount, taxAmount: models.DerefInt64(session.TaxAmount), creditedAmount: session.CreditedAmount,
 		publicID: billing.CheckoutSessionID(session.ID).String(), items: strings.Join(items, ", "), session: session, recurring: recurring,
 	}
 }

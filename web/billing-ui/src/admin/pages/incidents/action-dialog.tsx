@@ -124,6 +124,7 @@ export function AskedDialog({
   const destructiveProvider =
     asked.kind === "action" &&
     (asked.action === "cancel_and_refund" ||
+      asked.action === "credit_and_takeover" ||
       asked.action === "refund_charge" ||
       asked.action === "cancel_provider_schedule")
   const { data: controls } = useQuery({

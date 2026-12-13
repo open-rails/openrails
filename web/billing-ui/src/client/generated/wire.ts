@@ -459,6 +459,8 @@ export type CheckoutSession = {
   tax_behavior?: "exclusive" | "inclusive"
   tax_valuation?: TaxValuation
   total: string
+  credited_amount: string
+  amount_due: string
   discount: DiscountSnapshot | null
   tax_address: TaxAddress | null
   tax_lines: TaxLine[]
@@ -521,6 +523,10 @@ export type ConnectionWebhooks = {
   last_received_at: string | null
   errors: number
   errors_since: string
+}
+
+export type ConvertDuplicateResolutionToRefundParams = {
+  reason?: string
 }
 
 export type CreateCheckoutSessionParams = {
@@ -1538,6 +1544,34 @@ export type DunningSummary = {
 export type DunningTier = {
   max_cycle_hours?: number
   retry_after_hours?: number[]
+}
+
+export type DuplicateResolution = {
+  id: string
+  incident_id: string | null
+  customer_id: string
+  kept_subscription_id: string
+  duplicate_subscription_id: string
+  credit_grant_id: string
+  currency: string
+  credit_amount: string
+  remaining_credit: string
+  refunded_amount: string
+  refundable_180d_amount: string
+  refundable_180d_count: number
+  status: "credited" | "partially_refunded" | "refunded"
+  created_at: string
+  refunded_at: string | null
+  updated_at: string
+}
+
+export type DuplicateResolutionRefundResult = {
+  resolution: DuplicateResolution
+  debited_amount: string
+  remaining_credit: string
+  refund_count: number
+  refund_ids: string[]
+  already_spent: boolean
 }
 
 export type EffectiveCaptcha = {
@@ -2923,6 +2957,8 @@ export type Preview = {
   tax_amount: string
   tax_inclusive_amount: string
   total: string
+  credited_amount: string
+  amount_due: string
   discount: DiscountSnapshot | null
   tax_lines: TaxLine[]
   lines: PreviewLine[]
@@ -3836,6 +3872,8 @@ export type SubscriptionChangePreview = {
   quantity: number | null
   rail: "ccbill" | "nmi" | "solana" | "stripe"
   currency: string
+  credited_amount: string
+  amount_due: string
   amount_due_now: string
   next_charge_amount: string
   next_charge_date?: string

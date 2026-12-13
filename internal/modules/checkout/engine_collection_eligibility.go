@@ -31,6 +31,27 @@ var ErrSubscriptionPaymentMethodMissing = errors.New("subscription has no card o
 // refusal (configuration, a read failure) is a stop the operator fixes.
 var ErrEngineMethodUnusable = errors.New("the subscription's payment method cannot be charged; the member must add one")
 
+// CheckEngineTakeoverReady dry-runs engineCollectionMethod for an NMI schedule
+// subscription under lock to verify its vaulted card and recurring mandate are
+// MIT-ready before taking over from nmi_schedule to engine.
+func (s *Collector) CheckEngineTakeoverReady(ctx context.Context, sub *models.Subscription) error {
+	if s == nil || s.deps == nil || s.deps.db == nil || sub == nil {
+		return errors.New("engine takeover eligibility check unavailable")
+	}
+	return s.deps.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		d := s.deps.db.NewWithPgxTx(tx)
+		if _, err := d.Gen(ctx).LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: sub.MerchantID, ID: sub.CustomerID}); err != nil {
+			return err
+		}
+		locked, err := subscriptions.NewSubscriptionRepo(d).GetByIDForUpdate(ctx, sub.ID)
+		if err != nil {
+			return err
+		}
+		_, _, _, err = s.engineCollectionMethod(ctx, d, locked)
+		return err
+	})
+}
+
 // engineCollectionMethod checks the local instrument and account facts shared
 // by admission and recovery readback. Call with the customer/subscription locked;
 // the handle lock precedes the method lock, as it does in method retirement.

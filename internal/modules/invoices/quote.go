@@ -54,9 +54,26 @@ type Quote struct {
 	CustomerTaxID          *billing.TaxID
 	TaxLines               []tax.CalculatedTaxLine
 	Total                  int64
+	CreditedAmount         int64
 	Discount               *models.DiscountSnapshot
 	Lines                  []QuotedLine
 	Reg                    currency.Registry
+}
+
+// AmountDue returns what remains owed on the quote after same-currency prepaid
+// credit balance is applied (never negative).
+func (q *Quote) AmountDue() int64 {
+	return max(q.Total-q.CreditedAmount, 0)
+}
+
+// HasRecurring reports whether any line of the quote is a recurring price.
+func (q *Quote) HasRecurring() bool {
+	for _, l := range q.Lines {
+		if l.Price != nil && l.Price.IsRecurring() {
+			return true
+		}
+	}
+	return false
 }
 
 // QuotedLine is one priced line, or why it cannot be bought.
@@ -593,6 +610,8 @@ func (q *Quote) Preview(options []billing.PaymentOption) (billing.Preview, error
 		TaxAmount:          amount(q.TaxAmount, q.Currency),
 		TaxInclusiveAmount: amount(q.TaxInclusiveAmount, q.Currency),
 		Total:              amount(q.Total, q.Currency),
+		CreditedAmount:     amount(q.CreditedAmount, q.Currency),
+		AmountDue:          amount(q.AmountDue(), q.Currency),
 		Discount:           q.Discount.Wire(&money),
 		TaxLines:           tax.WireTaxLines(&money, q.Currency, q.TaxLines),
 		Lines:              make([]billing.PreviewLine, 0, len(q.Lines)),

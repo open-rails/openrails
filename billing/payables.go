@@ -54,10 +54,15 @@ type Preview struct {
 	TaxAmount              catalog.Decimal        `json:"tax_amount"`
 	TaxInclusiveAmount     catalog.Decimal        `json:"tax_inclusive_amount"`
 	Total                  catalog.Decimal        `json:"total"`
-	Discount               *DiscountSnapshot      `json:"discount"`
-	TaxLines               []TaxLine              `json:"tax_lines"`
-	Lines                  []PreviewLine          `json:"lines"`
-	PaymentOptions         []PaymentOption        `json:"payment_options"`
+	// CreditedAmount is the customer's same-currency fiat prepaid credit
+	// balance that will offset Total at checkout.
+	CreditedAmount catalog.Decimal `json:"credited_amount"`
+	// AmountDue is what remains owed after CreditedAmount (max(Total - CreditedAmount, 0)).
+	AmountDue      catalog.Decimal   `json:"amount_due"`
+	Discount       *DiscountSnapshot `json:"discount"`
+	TaxLines       []TaxLine         `json:"tax_lines"`
+	Lines          []PreviewLine     `json:"lines"`
+	PaymentOptions []PaymentOption   `json:"payment_options"`
 }
 
 // PreviewLine is one priced line, or why it cannot be bought.

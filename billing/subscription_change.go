@@ -60,6 +60,8 @@ type SubscriptionChangePreview struct {
 	Quantity         *int             `json:"quantity"`
 	Rail             Rail             `json:"rail"`
 	Currency         catalog.Currency `json:"currency"`
+	CreditedAmount   catalog.Decimal  `json:"credited_amount"`
+	AmountDue        catalog.Decimal  `json:"amount_due"`
 	AmountDueNow     catalog.Decimal  `json:"amount_due_now"`
 	NextChargeAmount catalog.Decimal  `json:"next_charge_amount"`
 	NextChargeDate   *time.Time       `json:"next_charge_date,omitempty"`

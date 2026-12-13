@@ -583,6 +583,8 @@ export const invoiceSchema = z.object({
   shipping_provider: z.enum(["none", "manual", "external"]).optional(),
   tax_amount: amount.optional(),
   total: amount,
+  credited_amount: amount.nullish(),
+  amount_due: amount.nullish(),
   lines: z.array(invoiceLineSchema),
   payment: z.object({
     status: z.string(),
@@ -696,6 +698,8 @@ export const checkoutSessionSchema = invoiceSchema.pick({
   shipping_provider: true,
   tax_amount: true,
   total: true,
+  credited_amount: true,
+  amount_due: true,
   payment: true,
   payment_options: true,
   pay_url: true,
@@ -775,6 +779,8 @@ export const checkoutPreviewSchema = z.object({
   shipping_amount: amount.optional(),
   tax_amount: amount.optional(),
   total: amount,
+  credited_amount: amount.nullish(),
+  amount_due: amount.nullish(),
   lines: z.array(previewLineSchema),
   payment_options: invoiceSchema.shape.payment_options,
 })
@@ -1055,6 +1061,10 @@ export const subscriptionChangePreviewSchema = z.object({
   quantity: z.number().nullish(),
   rail: z.string().nullish(),
   currency: z.string(),
+  /** Same-currency prepaid credit applied to the immediate charge. */
+  credited_amount: amount.nullish(),
+  /** Immediate amount due after prepaid credit is applied. */
+  amount_due: amount.nullish(),
   /** Charged immediately; `"0"` for a change at period end. */
   amount_due_now: amount,
   /** The new price, charged at the next renewal. */

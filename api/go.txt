@@ -632,6 +632,9 @@ pkg openrails/billing, const DunningStateAwaitingMethod DunningState = "awaiting
 pkg openrails/billing, const DunningStateIssuerDeferred DunningState = "issuer_deferred"
 pkg openrails/billing, const DunningStateResumedBacklog DunningState = "resumed_backlog"
 pkg openrails/billing, const DunningStateRetrying DunningState = "retrying"
+pkg openrails/billing, const DuplicateResolutionCredited DuplicateResolutionStatus = "credited"
+pkg openrails/billing, const DuplicateResolutionPartiallyRefunded DuplicateResolutionStatus = "partially_refunded"
+pkg openrails/billing, const DuplicateResolutionRefunded DuplicateResolutionStatus = "refunded"
 pkg openrails/billing, const EndReasonAbandoned EndReason = "abandoned"
 pkg openrails/billing, const EndReasonChargeback EndReason = "chargeback"
 pkg openrails/billing, const EndReasonDunningExhausted EndReason = "dunning_exhausted"
@@ -1189,6 +1192,7 @@ pkg openrails/billing, func ParseCustomerSessionID(string) (CustomerSessionID, e
 pkg openrails/billing, func ParseDiscountCodeID(string) (DiscountCodeID, error)
 pkg openrails/billing, func ParseDiscountID(string) (DiscountID, error)
 pkg openrails/billing, func ParseDisputeID(string) (DisputeID, error)
+pkg openrails/billing, func ParseDuplicateResolutionID(string) (DuplicateResolutionID, error)
 pkg openrails/billing, func ParseEntitlementGrantID(string) (EntitlementGrantID, error)
 pkg openrails/billing, func ParseGateSessionID(string) (GateSessionID, error)
 pkg openrails/billing, func ParseHostEventID(string) (HostEventID, error)
@@ -1259,6 +1263,7 @@ pkg openrails/billing, method (*CustomerSessionID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*DiscountCodeID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*DiscountID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*DisputeID) UnmarshalText([]byte) error
+pkg openrails/billing, method (*DuplicateResolutionID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*EntitlementGrantID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*GateSessionID) UnmarshalText([]byte) error
 pkg openrails/billing, method (*HostEventID) UnmarshalText([]byte) error
@@ -1364,6 +1369,10 @@ pkg openrails/billing, method (DisputeID) IsZero() bool
 pkg openrails/billing, method (DisputeID) MarshalText() ([]byte, error)
 pkg openrails/billing, method (DisputeID) String() string
 pkg openrails/billing, method (DisputeID) UUID() uuid.UUID
+pkg openrails/billing, method (DuplicateResolutionID) IsZero() bool
+pkg openrails/billing, method (DuplicateResolutionID) MarshalText() ([]byte, error)
+pkg openrails/billing, method (DuplicateResolutionID) String() string
+pkg openrails/billing, method (DuplicateResolutionID) UUID() uuid.UUID
 pkg openrails/billing, method (EntitlementGrantID) IsZero() bool
 pkg openrails/billing, method (EntitlementGrantID) MarshalText() ([]byte, error)
 pkg openrails/billing, method (EntitlementGrantID) String() string
@@ -1828,11 +1837,13 @@ pkg openrails/billing, type CheckoutPayURLParams struct, Embedded bool `json:"em
 pkg openrails/billing, type CheckoutPayURLParams struct, SavedPaymentMethods bool `json:"saved_payment_methods,omitempty"`
 pkg openrails/billing, type CheckoutPayURLParams struct, SuccessURL string `json:"success_url"`
 pkg openrails/billing, type CheckoutSession struct
+pkg openrails/billing, type CheckoutSession struct, AmountDue catalog.Decimal `json:"amount_due"`
 pkg openrails/billing, type CheckoutSession struct, BillingAddress *ShippingAddress `json:"billing_address,omitempty"`
 pkg openrails/billing, type CheckoutSession struct, CancelURL *string `json:"cancel_url"`
 pkg openrails/billing, type CheckoutSession struct, CollectShipping bool `json:"collect_shipping,omitempty"`
 pkg openrails/billing, type CheckoutSession struct, CompletedAt *time.Time `json:"completed_at"`
 pkg openrails/billing, type CheckoutSession struct, CreatedAt time.Time `json:"created_at"`
+pkg openrails/billing, type CheckoutSession struct, CreditedAmount catalog.Decimal `json:"credited_amount"`
 pkg openrails/billing, type CheckoutSession struct, Currency catalog.Currency `json:"currency"`
 pkg openrails/billing, type CheckoutSession struct, CustomerContact *CustomerContact `json:"customer_contact"`
 pkg openrails/billing, type CheckoutSession struct, CustomerID CustomerID `json:"customer_id,omitzero"`
@@ -1941,6 +1952,8 @@ pkg openrails/billing, type ConnectionWebhooks struct
 pkg openrails/billing, type ConnectionWebhooks struct, Errors int64 `json:"errors"`
 pkg openrails/billing, type ConnectionWebhooks struct, ErrorsSince time.Time `json:"errors_since"`
 pkg openrails/billing, type ConnectionWebhooks struct, LastReceivedAt *time.Time `json:"last_received_at"`
+pkg openrails/billing, type ConvertDuplicateResolutionToRefundParams struct
+pkg openrails/billing, type ConvertDuplicateResolutionToRefundParams struct, Reason string `json:"reason,omitempty"`
 pkg openrails/billing, type CountrySource string
 pkg openrails/billing, type CreateCheckoutSessionParams struct
 pkg openrails/billing, type CreateCheckoutSessionParams struct, Attribution *Attribution `json:"attribution,omitempty"`
@@ -2840,6 +2853,37 @@ pkg openrails/billing, type DunningSummary struct, WaitingOnNewCard DunningBucke
 pkg openrails/billing, type DunningTier struct
 pkg openrails/billing, type DunningTier struct, MaxCycleHours int `json:"max_cycle_hours,omitempty"`
 pkg openrails/billing, type DunningTier struct, RetryAfterHours []int `json:"retry_after_hours,omitempty"`
+pkg openrails/billing, type DuplicateResolution struct
+pkg openrails/billing, type DuplicateResolution struct, CreatedAt time.Time `json:"created_at"`
+pkg openrails/billing, type DuplicateResolution struct, CreditAmount catalog.Decimal `json:"credit_amount"`
+pkg openrails/billing, type DuplicateResolution struct, CreditGrantID CreditGrantID `json:"credit_grant_id"`
+pkg openrails/billing, type DuplicateResolution struct, Currency catalog.Currency `json:"currency"`
+pkg openrails/billing, type DuplicateResolution struct, CustomerID CustomerID `json:"customer_id"`
+pkg openrails/billing, type DuplicateResolution struct, DuplicateSubscriptionID SubscriptionID `json:"duplicate_subscription_id"`
+pkg openrails/billing, type DuplicateResolution struct, ID DuplicateResolutionID `json:"id"`
+pkg openrails/billing, type DuplicateResolution struct, IncidentID *IncidentID `json:"incident_id"`
+pkg openrails/billing, type DuplicateResolution struct, KeptSubscriptionID SubscriptionID `json:"kept_subscription_id"`
+pkg openrails/billing, type DuplicateResolution struct, Refundable180dAmount catalog.Decimal `json:"refundable_180d_amount"`
+pkg openrails/billing, type DuplicateResolution struct, Refundable180dCount int `json:"refundable_180d_count"`
+pkg openrails/billing, type DuplicateResolution struct, RefundedAmount catalog.Decimal `json:"refunded_amount"`
+pkg openrails/billing, type DuplicateResolution struct, RefundedAt *time.Time `json:"refunded_at"`
+pkg openrails/billing, type DuplicateResolution struct, RemainingCredit catalog.Decimal `json:"remaining_credit"`
+pkg openrails/billing, type DuplicateResolution struct, Status DuplicateResolutionStatus `json:"status"`
+pkg openrails/billing, type DuplicateResolution struct, UpdatedAt time.Time `json:"updated_at"`
+pkg openrails/billing, type DuplicateResolutionID [16]byte
+pkg openrails/billing, type DuplicateResolutionListParams struct
+pkg openrails/billing, type DuplicateResolutionListParams struct, CustomerID CustomerID `form:"customer_id"`
+pkg openrails/billing, type DuplicateResolutionListParams struct, IncidentID IncidentID `form:"incident_id"`
+pkg openrails/billing, type DuplicateResolutionListParams struct, Status DuplicateResolutionStatus `form:"status"`
+pkg openrails/billing, type DuplicateResolutionListParams struct, embedded PageRequest
+pkg openrails/billing, type DuplicateResolutionRefundResult struct
+pkg openrails/billing, type DuplicateResolutionRefundResult struct, AlreadySpent bool `json:"already_spent"`
+pkg openrails/billing, type DuplicateResolutionRefundResult struct, DebitedAmount catalog.Decimal `json:"debited_amount"`
+pkg openrails/billing, type DuplicateResolutionRefundResult struct, RefundCount int `json:"refund_count"`
+pkg openrails/billing, type DuplicateResolutionRefundResult struct, RefundIDs []PaymentID `json:"refund_ids"`
+pkg openrails/billing, type DuplicateResolutionRefundResult struct, RemainingCredit catalog.Decimal `json:"remaining_credit"`
+pkg openrails/billing, type DuplicateResolutionRefundResult struct, Resolution DuplicateResolution `json:"resolution"`
+pkg openrails/billing, type DuplicateResolutionStatus string
 pkg openrails/billing, type EffectiveCaptcha struct
 pkg openrails/billing, type EffectiveCaptcha struct, Enabled bool `json:"enabled"`
 pkg openrails/billing, type EffectiveCaptcha struct, Provider string `json:"provider"`
@@ -4299,7 +4343,9 @@ pkg openrails/billing, type PostalAddress struct, Line2 string `json:"line2,omit
 pkg openrails/billing, type PostalAddress struct, PostalCode string `json:"postal_code,omitempty"`
 pkg openrails/billing, type PostalAddress struct, State string `json:"state,omitempty"`
 pkg openrails/billing, type Preview struct
+pkg openrails/billing, type Preview struct, AmountDue catalog.Decimal `json:"amount_due"`
 pkg openrails/billing, type Preview struct, CollectShipping bool `json:"collect_shipping,omitempty"`
+pkg openrails/billing, type Preview struct, CreditedAmount catalog.Decimal `json:"credited_amount"`
 pkg openrails/billing, type Preview struct, Currency catalog.Currency `json:"currency"`
 pkg openrails/billing, type Preview struct, Discount *DiscountSnapshot `json:"discount"`
 pkg openrails/billing, type Preview struct, DiscountAmount catalog.Decimal `json:"discount_amount"`
@@ -5160,7 +5206,9 @@ pkg openrails/billing, type SubscriptionChangeOption struct, Preview Subscriptio
 pkg openrails/billing, type SubscriptionChangeOption struct, Price Price `json:"price"`
 pkg openrails/billing, type SubscriptionChangeOption struct, Product ProductSummary `json:"product"`
 pkg openrails/billing, type SubscriptionChangePreview struct
+pkg openrails/billing, type SubscriptionChangePreview struct, AmountDue catalog.Decimal `json:"amount_due"`
 pkg openrails/billing, type SubscriptionChangePreview struct, AmountDueNow catalog.Decimal `json:"amount_due_now"`
+pkg openrails/billing, type SubscriptionChangePreview struct, CreditedAmount catalog.Decimal `json:"credited_amount"`
 pkg openrails/billing, type SubscriptionChangePreview struct, Currency catalog.Currency `json:"currency"`
 pkg openrails/billing, type SubscriptionChangePreview struct, Effective string `json:"effective"`
 pkg openrails/billing, type SubscriptionChangePreview struct, IsEstimate bool `json:"is_estimate"`

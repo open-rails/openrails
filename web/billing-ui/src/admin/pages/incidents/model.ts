@@ -208,6 +208,7 @@ export function actionWritesProvider(action: string): boolean {
   return [
     "refund_charge",
     "cancel_and_refund",
+    "credit_and_takeover",
     "cancel_provider_schedule",
     "release_held",
   ].includes(action)
@@ -220,6 +221,7 @@ export function actionSide(action: string): ActionSide {
   if (
     action === "cancel_provider_schedule" ||
     action === "cancel_and_refund" ||
+    action === "credit_and_takeover" ||
     action === "refund_charge"
   ) {
     return "match_local"
@@ -266,6 +268,10 @@ export const ACTIONS: Record<string, ActionMeta> = {
   cancel_and_refund: {
     label: "Cancel, delete schedule & refund",
     does: "Deletes the duplicate provider schedule, cancels the duplicate local subscription in OpenRails, and refunds its most recent charge (within the last month) after re-reading it.",
+  },
+  credit_and_takeover: {
+    label: "Credit overlap & take over",
+    does: "Cancels the duplicate subscription, converts the kept NMI schedule to OpenRails billing if needed, issues same-currency prepaid credit for the net overlap, and notifies the customer. Remaining credit can be converted to card refunds for 180-day eligible charges at any time.",
   },
   cancel_provider_schedule: {
     label: "Delete provider schedule (no refund)",
@@ -658,7 +664,10 @@ export function incidentBulkActions(incident: Incident): string[] {
       subject.startsWith("still_billing_canceled")
     ) {
       return itemActions.filter(
-        (a) => a === "cancel_and_refund" || a === "cancel_provider_schedule"
+        (a) =>
+          a === "cancel_and_refund" ||
+          a === "credit_and_takeover" ||
+          a === "cancel_provider_schedule"
       )
     }
   }

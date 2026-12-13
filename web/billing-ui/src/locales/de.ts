@@ -167,6 +167,7 @@ export const de: BillingUiMessageBundle = {
     none: "Derzeit gibt es keine anderen Pläne zum Wechseln.",
     chargeNow: "{amount} jetzt, danach {next} ab {date}",
     chargeNowEstimate: "Etwa {amount} jetzt, danach {next} ab {date}",
+    creditApplied: "Guthaben angewendet (−{credit})",
     atPeriodEnd: "Jetzt keine Kosten. Wechsel am {date}, danach {next}",
     confirm: "Plan ändern",
     signing: "Warte auf die Wallet...",
@@ -515,6 +516,8 @@ export const de: BillingUiMessageBundle = {
     termsOfService: "Nutzungsbedingungen",
     privacyPolicy: "Datenschutzerklärung",
     tax: "Steuer",
+    creditApplied: "Guthaben angewendet",
+    dueToday: "Heute fällig",
     due: "Offen",
     complete: "Zahlung abgeschlossen",
     collectedByProvider:

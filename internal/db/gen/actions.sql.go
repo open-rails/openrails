@@ -1285,6 +1285,74 @@ func (q *Queries) GetActionByIdempotencyKey(ctx context.Context, arg GetActionBy
 	return i, err
 }
 
+const getActiveNMIScheduleTakeover = `-- name: GetActiveNMIScheduleTakeover :one
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at FROM billing.actions
+WHERE merchant_id = $1::uuid
+  AND subscription_id = $2::uuid
+  AND intent_type = 'nmi_schedule_takeover'
+  AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
+LIMIT 1
+`
+
+type GetActiveNMIScheduleTakeoverParams struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+}
+
+func (q *Queries) GetActiveNMIScheduleTakeover(ctx context.Context, arg GetActiveNMIScheduleTakeoverParams) (BillingAction, error) {
+	row := q.db.QueryRow(ctx, getActiveNMIScheduleTakeover, arg.MerchantID, arg.SubscriptionID)
+	var i BillingAction
+	err := row.Scan(
+		&i.ID,
+		&i.MerchantID,
+		&i.Rail,
+		&i.IntentType,
+		&i.SubscriptionID,
+		&i.PaymentID,
+		&i.PriceID,
+		&i.PaymentMethodID,
+		&i.CustomerID,
+		&i.InvoiceID,
+		&i.Amount,
+		&i.Currency,
+		&i.Payload,
+		&i.IdempotencyKey,
+		&i.Status,
+		&i.Attempts,
+		&i.NextAttemptAt,
+		&i.LeaseExpiresAt,
+		&i.Origin,
+		&i.OriginReason,
+		&i.Actor,
+		&i.LastFailureReason,
+		&i.ExpiresAt,
+		&i.ResultEvidence,
+		&i.CreatedAt,
+		&i.ExecutedAt,
+		&i.UpdatedAt,
+		&i.PspID,
+		&i.CardVaultID,
+		&i.Subject,
+		&i.Credential,
+		&i.DestructiveActionID,
+		&i.SentAttempt,
+		&i.ApprovedAt,
+		&i.ApprovedBy,
+		&i.ApprovalReason,
+		&i.CanceledAt,
+		&i.CanceledBy,
+		&i.CancelReason,
+		&i.AdmittedAt,
+		&i.BlockedBy,
+		&i.ClaimToken,
+		&i.Irreversible,
+		&i.Category,
+		&i.CheckoutSessionID,
+		&i.CollectionBoundAt,
+	)
+	return i, err
+}
+
 const getLatestManualRebillForPeriod = `-- name: GetLatestManualRebillForPeriod :one
 SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payment_method_id, customer_id, invoice_id, amount, currency, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, card_vault_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, claim_token, irreversible, category, checkout_session_id, collection_bound_at FROM billing.actions
 WHERE merchant_id = $1::uuid
@@ -1777,6 +1845,31 @@ func (q *Queries) GetUnresolvedSubscriptionCollection(ctx context.Context, arg G
 		&i.CollectionBoundAt,
 	)
 	return i, err
+}
+
+const hasActiveNMIScheduleTakeover = `-- name: HasActiveNMIScheduleTakeover :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.actions
+    WHERE merchant_id = $1::uuid
+      AND subscription_id = $2::uuid
+      AND intent_type = 'nmi_schedule_takeover'
+      AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
+)::boolean
+`
+
+type HasActiveNMIScheduleTakeoverParams struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+}
+
+// Reports whether an active nmi_schedule_takeover action exists for the
+// subscription so NMI delete webhooks and reconciliation reads suppress
+// provider_ended while the schedule is intentionally deleted for engine takeover.
+func (q *Queries) HasActiveNMIScheduleTakeover(ctx context.Context, arg HasActiveNMIScheduleTakeoverParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasActiveNMIScheduleTakeover, arg.MerchantID, arg.SubscriptionID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const hasEarlierStripeScheduleWrite = `-- name: HasEarlierStripeScheduleWrite :one

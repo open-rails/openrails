@@ -127,6 +127,11 @@ const (
 	// ActionCancelProviderSchedule stops the provider schedule of an item's
 	// ended subscription, or cancels a duplicate subscription without refunding.
 	ActionCancelProviderSchedule Action = "cancel_provider_schedule"
+	// ActionCreditAndTakeover cancels an item's duplicate subscription, takes
+	// over the kept NMI schedule to engine billing if needed, issues a prepaid
+	// fiat credit grant for the full overlap overpayment, and notifies the
+	// customer.
+	ActionCreditAndTakeover Action = "credit_and_takeover"
 	// ActionRevokeAccess ends the access an item names: a product access
 	// window (as of a time it names), or what its subscription grants.
 	ActionRevokeAccess Action = "revoke_access"
@@ -185,6 +190,7 @@ var actionSpecs = map[Action]ActionSpec{
 	ActionRefundCharge:           {billing.MerchantCustomerManage, billing.RootCustomerManage, OnItems},
 	ActionCancelAndRefund:        {billing.MerchantCustomerManage, billing.RootCustomerManage, OnItems},
 	ActionCancelProviderSchedule: {billing.MerchantCustomerManage, billing.RootCustomerManage, OnItems},
+	ActionCreditAndTakeover:      {billing.MerchantCustomerManage, billing.RootCustomerManage, OnItems},
 	ActionRevokeAccess:           {billing.MerchantCustomerManage, billing.RootCustomerManage, OnItems},
 	ActionGrantAccess:            {billing.MerchantCustomerManage, billing.RootCustomerManage, OnItems},
 	ActionCancelOperation:        {billing.MerchantPendingActionsManage, billing.RootPendingActionsManage, OnItems},

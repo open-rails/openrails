@@ -15,6 +15,7 @@ import (
 	"github.com/ccoveille/go-safecast/v2"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
@@ -26,6 +27,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/discounts"
 	"github.com/open-rails/openrails/internal/modules/invoices"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/shipping"
 	"github.com/open-rails/openrails/internal/modules/tax"
@@ -89,6 +91,12 @@ type Session struct {
 // IsDraft is a session its customer still edits.
 func (s *Session) IsDraft() bool { return s.Status == string(billing.CheckoutSessionDraft) }
 
+// AmountDue returns what remains payable on the session after applied prepaid
+// fiat credit (never negative).
+func (s *Session) AmountDue() int64 {
+	return max(models.DerefInt64(s.Total)-s.CreditedAmount, 0)
+}
+
 // Preview prices the same lines as Create, applying an optional promo code
 // (without reserving a redemption), shipping, and tax calculation
 // (Discounts -> Shipping -> Tax).
@@ -138,6 +146,13 @@ func (s *Service) previewWithOptions(ctx context.Context, customer uuid.UUID, li
 	}
 	if err := invoices.CalculateQuoteTaxWithOptions(ctx, s.deps.db, q, mid.UUID(), customer, quote, taxAddress, taxOpts); err != nil {
 		return nil, err
+	}
+	if customer != uuid.Nil && quote.Refused() < 0 && quote.Total > 0 {
+		credited, err := previewFiatCredit(ctx, q, mid.UUID(), customer, quote.Currency, quote.Total, now)
+		if err != nil {
+			return nil, err
+		}
+		quote.CreditedAmount = credited
 	}
 	return quote, nil
 }
@@ -379,7 +394,7 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 					if perr != nil {
 						return apperr.Invalidf("expected_total: %v", perr).WithParam("expected_total")
 					}
-					if want != models.DerefInt64(prior.Total) {
+					if want != max(models.DerefInt64(prior.Total)-prior.CreditedAmount, 0) {
 						return invoices.ErrTotalChanged
 					}
 				}
@@ -444,7 +459,14 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 				return err
 			}
 		}
-		if in.CustomerID != uuid.Nil && (lapsed != nil || discountCode != "" || hasActiveCustomerDiscounts) {
+		hasFiatCredit := false
+		if in.CustomerID != uuid.Nil {
+			hasFiatCredit, err = customerHasFiatCreditBalance(ctx, txDB, in.CustomerID, quote.Currency, s.deps.clock)
+			if err != nil {
+				return err
+			}
+		}
+		if in.CustomerID != uuid.Nil && (lapsed != nil || discountCode != "" || hasActiveCustomerDiscounts || hasFiatCredit) {
 			// Strict lock hierarchy: customer -> lapsed session -> customer_discounts -> discount -> discount_code.
 			if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: merchantID, ID: in.CustomerID}); err != nil {
 				return err
@@ -499,18 +521,28 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 		if err := invoices.CalculateQuoteTaxWithOptions(ctx, txDB, q, merchantID, in.CustomerID, quote, taxAddr, taxOpts); err != nil {
 			return err
 		}
+		if in.CustomerID != uuid.Nil && quote.Total > 0 {
+			credited, cerr := previewFiatCredit(ctx, q, merchantID, in.CustomerID, quote.Currency, quote.Total, now)
+			if cerr != nil {
+				return cerr
+			}
+			quote.CreditedAmount = credited
+		}
 		if in.ExpectedTotal != nil {
 			want, perr := moneyutil.ParseWire(quote.Reg, quote.Currency, *in.ExpectedTotal)
 			if perr != nil {
 				return apperr.Invalidf("expected_total: %v", perr).WithParam("expected_total")
 			}
-			if want != quote.Total {
+			if want != quote.AmountDue() {
 				return invoices.ErrTotalChanged
 			}
 		}
 		unit := invoices.InMerchantUnit(quote.Currency)
 		awaitingShipping := quote.RequiresShipping() && (quote.ShippingAddress == nil || (quote.HasShippableLines() && quote.ShippingOption == nil))
-		paidNow := in.CustomerID != uuid.Nil && !awaitingShipping && (quote.Total == 0 || unit)
+		// Keep card capture required on initial recurring checkouts even when
+		// prepaid fiat credit covers 100% of the first period; non-recurring
+		// checkouts fully covered by prepaid credit settle inline.
+		paidNow := in.CustomerID != uuid.Nil && !awaitingShipping && (quote.Total == 0 || unit || (quote.AmountDue() == 0 && !quote.HasRecurring()))
 		if in.CheckPayment != nil {
 			if paidNow {
 				return apperr.Invalidf("this checkout completes without a provider payment").WithParam("payment")
@@ -520,7 +552,7 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 			}
 		}
 		if paidNow {
-			if quote.Total > 0 && in.Key == "" {
+			if quote.Total > 0 && unit && in.Key == "" {
 				return apperr.New(http.StatusBadRequest, billing.CodeIdempotencyKeyRequired, "A checkout in a merchant's unit requires the Idempotency-Key header.")
 			}
 			// Paid as it is created: the payment's start, under the customer lock.
@@ -640,6 +672,28 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 		id = row.ID
 		if err := storeLines(ctx, q, row, quote); err != nil {
 			return err
+		}
+		if !unit && in.CustomerID != uuid.Nil && quote.Total > 0 {
+			drawn, derr := drawFiatCredit(ctx, txDB, s.deps.clock, in.CustomerID, quote.Currency, quote.Total, "checkout", ledger.Coord{
+				Operation: ledger.OpInvoice,
+				Source:    "checkout_credit",
+				SourceID:  "checkout:" + row.ID.String(),
+			}, nil)
+			if derr != nil {
+				return derr
+			}
+			if drawn > 0 {
+				row, err = q.SetCheckoutSessionCreditedAmount(ctx, gen.SetCheckoutSessionCreditedAmountParams{
+					MerchantID:     merchantID,
+					ID:             row.ID,
+					CreditedAmount: drawn,
+					Now:            now,
+				})
+				if err != nil {
+					return err
+				}
+			}
+			paidNow = !awaitingShipping && max(models.DerefInt64(row.Total)-row.CreditedAmount, 0) == 0 && !quote.HasRecurring()
 		}
 		if applied != nil {
 			if err := discounts.Reserve(ctx, q, merchantID, row.ID, in.CustomerID, applied, now); err != nil {
@@ -1027,6 +1081,11 @@ func expire(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession,
 	if n != 1 {
 		return nil, ErrNotExpirable
 	}
+	if row.CreditedAmount > 0 && row.CustomerID != nil {
+		if err := restoreFiatCreditQ(ctx, q, row.MerchantID, clockwork.NewFakeClockAt(now), *row.CustomerID, models.DerefStr(row.Currency), row.CreditedAmount, "checkout_expire", "checkout_expire:"+row.ID.String(), nil); err != nil {
+			return nil, err
+		}
+	}
 	if err := discounts.ReleaseForCheckout(ctx, q, row.MerchantID, row.ID, now); err != nil {
 		return nil, err
 	}
@@ -1056,13 +1115,15 @@ func (s *Session) View() (billing.CheckoutSession, error) {
 	cur := models.DerefStr(s.Currency)
 	money := moneyutil.Wire{Reg: s.Reg}
 	// A draft names no currency until it is frozen: its amounts are zero.
-	subtotal, discountAmt, taxAmt, taxInclAmt, total := catalog.Decimal("0"), catalog.Decimal("0"), catalog.Decimal("0"), catalog.Decimal("0"), catalog.Decimal("0")
+	subtotal, discountAmt, taxAmt, taxInclAmt, total, creditedAmt, amountDue := catalog.Decimal("0"), catalog.Decimal("0"), catalog.Decimal("0"), catalog.Decimal("0"), catalog.Decimal("0"), catalog.Decimal("0"), catalog.Decimal("0")
 	if cur != "" {
 		subtotal = money.Amount(models.DerefInt64(s.Subtotal), cur)
 		discountAmt = money.Amount(models.DerefInt64(s.DiscountAmount), cur)
 		taxAmt = money.Amount(models.DerefInt64(s.TaxAmount), cur)
 		taxInclAmt = money.Amount(models.DerefInt64(s.TaxInclusiveAmount), cur)
 		total = money.Amount(models.DerefInt64(s.Total), cur)
+		creditedAmt = money.Amount(s.CreditedAmount, cur)
+		amountDue = money.Amount(s.AmountDue(), cur)
 	}
 	taxLines := tax.WireCheckoutTaxLines(&money, cur, s.TaxLines)
 	var taxBehavior *billing.TaxBehavior
@@ -1076,11 +1137,13 @@ func (s *Session) View() (billing.CheckoutSession, error) {
 		Currency: catalog.Currency(cur), Subtotal: subtotal, DiscountAmount: discountAmt,
 		TaxAmount: taxAmt, TaxInclusiveAmount: taxInclAmt,
 		TaxProviderKey: s.TaxProviderKey, TaxBehavior: taxBehavior, TaxValuation: tax.ParseStoredValuation(s.TaxValuation),
-		Total:      total,
-		TaxAddress: tax.ParseStoredAddress(s.TaxAddress),
-		TaxLines:   taxLines,
-		Discount:   s.DiscountSnapshot.Wire(&money),
-		CreatedAt:  s.CreatedAt, ExpiresAt: s.ExpiresAt, CompletedAt: s.CompletedAt, ExpiredAt: s.ExpiredAt,
+		Total:          total,
+		CreditedAmount: creditedAmt,
+		AmountDue:      amountDue,
+		TaxAddress:     tax.ParseStoredAddress(s.TaxAddress),
+		TaxLines:       taxLines,
+		Discount:       s.DiscountSnapshot.Wire(&money),
+		CreatedAt:      s.CreatedAt, ExpiresAt: s.ExpiresAt, CompletedAt: s.CompletedAt, ExpiredAt: s.ExpiredAt,
 		Payment:        billing.PaymentState{Status: billing.PaymentIntentStatus(s.PaymentStatus)},
 		PaymentOptions: []billing.PaymentOption{}, Lines: make([]billing.CheckoutSessionLine, 0, len(s.Lines)),
 	}

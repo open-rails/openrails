@@ -345,6 +345,8 @@ type BillingCheckoutSession struct {
 	TaxValuation []byte
 	// The direct charge action last started for the checkout session.
 	CollectionActionID *uuid.UUID
+	// Prepaid fiat credit balance applied to this checkout session, reducing amount due without mutating its immutable total.
+	CreditedAmount int64
 }
 
 // Frozen catalog terms copied to invoice lines at settlement. Retention: deleted with their checkout session.
@@ -778,6 +780,29 @@ type BillingDispute struct {
 	UpdatedAt   time.Time
 	// Orthogonal provider verification standing: verified (confirmed against the PSP or received live), unverified (imported or flagged dirty awaiting a PSP read), or unconfirmed (a PSP read failed or returned missing/ambiguous dispute state).
 	SyncStatus string
+}
+
+// Duplicate-billing credit resolutions linking a stopped duplicate subscription, the kept subscription, and the prepaid fiat credit grant issued to the customer, tracking cash refund conversions. Retention: permanent, never pruned.
+type BillingDuplicateResolution struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+	// The drift.duplicate_billing incident item resolved; cleared if the resolved incident is pruned or omitted on merchant archive restore.
+	IncidentID *uuid.UUID
+	// Customer receiving the prepaid credit grant (kept subscription customer, including cross-account email duplicates).
+	CustomerID              uuid.UUID
+	KeptSubscriptionID      uuid.UUID
+	DuplicateSubscriptionID uuid.UUID
+	CreditGrantID           uuid.UUID
+	Currency                string
+	// Total overlap overpayment credit issued in native units of currency.
+	CreditAmount int64
+	// Cumulative native-unit amount debited from credit_grant_id and converted into cash refunds.
+	RefundedAmount int64
+	// Resolution state: credited, partially_refunded, or refunded.
+	Status     string
+	CreatedAt  time.Time
+	RefundedAt *time.Time
+	UpdatedAt  time.Time
 }
 
 // Each merchant's event log: the facts hosts and readers consume (host facts, customer notifications), in order. Retention: events expire after the configured event retention, independently of reader progress.

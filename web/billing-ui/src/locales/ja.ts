@@ -164,6 +164,7 @@ export const ja: BillingUiMessageBundle = {
     none: "現在、切り替えられる他のプランはありません。",
     chargeNow: "今 {amount}、{date} から {next}",
     chargeNowEstimate: "今 約 {amount}、{date} から {next}",
+    creditApplied: "クレジット残高を適用（−{credit}）",
     atPeriodEnd: "今は請求なし。{date} に切り替わり、その後 {next}",
     confirm: "プランを変更",
     signing: "ウォレットを待っています...",
@@ -505,6 +506,8 @@ export const ja: BillingUiMessageBundle = {
     termsOfService: "利用規約",
     privacyPolicy: "プライバシーポリシー",
     tax: "税",
+    creditApplied: "クレジット残高を適用",
+    dueToday: "本日のお支払い",
     due: "未払い額",
     complete: "お支払いが完了しました",
     collectedByProvider:

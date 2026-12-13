@@ -98,6 +98,7 @@ type RenewMembershipParams struct {
 	CurrentPeriodEndsAt   *time.Time
 	TransactionID         string
 	Amount                int64
+	CreditedAmount        int64
 	AmountProvided        bool
 	Currency              string
 	// PurchasedAt is the provider's transaction time; nil => the payment row

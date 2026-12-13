@@ -118,6 +118,24 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND COALESCE(amount_paid, 0) + credited_amount + sqlc.arg(amount)::bigint <= total
 RETURNING *;
 
+-- name: ApplyCreditBalanceToRenewalInvoice :one
+-- Applies drawn prepaid fiat credit balance to an open engine-collected
+-- subscription renewal invoice without mutating its immutable total.
+UPDATE billing.invoices
+SET credited_amount = credited_amount + sqlc.arg(amount)::bigint,
+    next_collection_attempt_at = CASE WHEN COALESCE(amount_paid, 0) + credited_amount + sqlc.arg(amount)::bigint = total THEN NULL ELSE next_collection_attempt_at END,
+    dunning_wait = CASE WHEN COALESCE(amount_paid, 0) + credited_amount + sqlc.arg(amount)::bigint = total THEN NULL ELSE dunning_wait END,
+    last_payment_error = CASE WHEN COALESCE(amount_paid, 0) + credited_amount + sqlc.arg(amount)::bigint = total THEN NULL ELSE last_payment_error END,
+    updated_at = sqlc.arg(now)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND id = sqlc.arg(id)::uuid
+  AND origin = 'subscription'
+  AND collection_owner = 'engine'
+  AND status = 'open'
+  AND payment_status = 'requires_payment_method'
+  AND COALESCE(amount_paid, 0) + credited_amount + sqlc.arg(amount)::bigint <= total
+RETURNING *;
+
 -- name: GetCheckoutCustomer :one
 -- Who a new checkout's customer is: their paid purchases (paid invoices in
 -- money, never a merchant's unit, and observed initial enrollments), whether
@@ -215,6 +233,18 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND origin = 'subscription' AND 
   AND subscription_id = sqlc.arg(subscription_id)::uuid AND status = 'open'
 ORDER BY period_starts_at DESC
 LIMIT 1;
+
+-- name: HasOpenNMIScheduleRenewalInvoice :one
+-- Reports whether an open nmi_schedule renewal invoice exists for the subscription.
+SELECT EXISTS (
+    SELECT 1 FROM billing.invoices
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+      AND origin = 'subscription'
+      AND collection_owner = 'nmi_schedule'
+      AND subscription_bill_kind = 'renewal'
+      AND subscription_id = sqlc.arg(subscription_id)::uuid
+      AND status = 'open'
+)::boolean;
 
 -- name: GetAcceptedUpgradeInvoiceBySourceKey :one
 -- The paid accepted_upgrade adjustment invoice recorded for a customer-scoped
@@ -579,7 +609,7 @@ SET status = 'void', voided_at = sqlc.arg(now)::timestamptz, updated_at = sqlc.a
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(subscription_id)::uuid
   AND origin = 'subscription' AND subscription_bill_kind = 'renewal' AND status = 'open' AND payment_status <> 'processing'
   AND period_starts_at < sqlc.arg(due)::timestamptz
-RETURNING id, customer_id, total, currency, number, voided_at;
+RETURNING id, customer_id, total, credited_amount, currency, number, voided_at;
 
 -- name: VoidEndedRenewalInvoices :many
 -- A canceled or deleted subscription's open engine renewal invoices are void
@@ -589,7 +619,7 @@ SET status = 'void', payment_status = 'requires_payment_method', voided_at = now
     next_collection_attempt_at = NULL, dunning_wait = NULL, dunning_ends_at = NULL
 WHERE o.merchant_id = sqlc.arg(merchant_id)::uuid AND o.subscription_id = sqlc.arg(subscription_id)::uuid
   AND o.origin = 'subscription' AND o.collection_owner = 'engine' AND o.status = 'open' AND o.payment_status <> 'processing'
-RETURNING o.id, o.customer_id, o.total, o.currency, o.number, o.voided_at;
+RETURNING o.id, o.customer_id, o.total, o.credited_amount, o.currency, o.number, o.voided_at;
 
 -- name: RepointRenewalInvoices :exec
 -- A subscription moved to another PSP: its open engine renewal invoices on the

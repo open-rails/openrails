@@ -238,7 +238,7 @@ func Record(ctx context.Context, d *db.DB, bill Bill, now time.Time) (Result, er
 const Overpaid = "overpaid:"
 
 func validate(b Bill) error {
-	if b.PSPID == uuid.Nil || b.CustomerID == uuid.Nil || len(b.SourceKind) > 128 || len(b.SourceKey) > 512 || len(b.ProviderReference) > 512 || b.Total < 0 {
+	if b.PSPID == uuid.Nil || b.CustomerID == uuid.Nil || len(b.SourceKind) > 128 || len(b.SourceKey) > 512 || len(b.ProviderReference) > 512 || b.Total < 0 || b.CreditedAmount < 0 || b.CreditedAmount > b.Total {
 		return errors.New("provider bill identity or amount is invalid")
 	}
 	if b.Owner != OwnerEngine && b.Owner != OwnerProvider && b.Owner != OwnerNMISchedule {

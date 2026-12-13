@@ -74,6 +74,7 @@ func ActOnIncident(root RootCan, can PermCan, staff StaffCan) func(r *httpreques
 			Refunds:                      svc,
 			RefusalOf:                    billingservice.RefusalOf,
 			Intents:                      r.State.IntentRunner,
+			CheckEngineTakeoverReady:     r.State.Collector.CheckEngineTakeoverReady,
 		})
 		res, err := actions.ActOnIncident(r.Request.Context(), row, mid, action, req)
 		if err != nil {

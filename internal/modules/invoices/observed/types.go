@@ -51,6 +51,7 @@ type Bill struct {
 	SourceKind, SourceKey         string
 	Currency                      string
 	Total                         int64
+	CreditedAmount                int64                   `json:"credited_amount,omitempty"`
 	TaxAmount                     int64                   `json:"tax_amount,omitempty"`
 	TaxInclusiveAmount            int64                   `json:"tax_inclusive_amount,omitempty"`
 	TaxProvider                   billing.TaxProvider     `json:"tax_provider,omitempty"`

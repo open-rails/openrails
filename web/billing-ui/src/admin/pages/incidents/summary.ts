@@ -74,6 +74,10 @@ export interface BlastRadiusFacts {
   monthsBilled: number
   totalBilled: string
   recommendedRefundAmount: string
+  overlapNetTotal?: string
+  refundable180dTotal?: string
+  refundable180dCount?: number
+  nonRefundableOlderTotal?: string
   refundableCharges: BlastRadiusChargeFacts[]
 }
 
@@ -402,6 +406,10 @@ function extractBlastRadius(
       monthsBilled,
       totalBilled,
       recommendedRefundAmount,
+      overlapNetTotal: numericString(raw.overlap_net_total),
+      refundable180dTotal: numericString(raw.refundable_180d_total),
+      refundable180dCount: nonNegativeInt(raw.refundable_180d_count),
+      nonRefundableOlderTotal: numericString(raw.non_refundable_older_total),
       refundableCharges,
     }
   }

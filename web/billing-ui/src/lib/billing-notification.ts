@@ -101,6 +101,7 @@ const customerEventTypes = new Set([
   "agreement_revoked",
   "balance_depleted",
   "balance_low",
+  "duplicate_billing_resolved",
   "invoice_collection_stopped",
   "invoice_due",
   "invoice_overdue",

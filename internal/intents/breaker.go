@@ -26,6 +26,7 @@ const TypeNMIVaultDiscard = "nmi_vault_discard"
 // set and indexed by actions_irreversible_idx.
 var irreversibleIntentTypes = []string{
 	TypeMethodDelete,
+	TypeNMIScheduleTakeover,
 	TypeNMIVaultDiscard,
 	TypeProviderCancel,
 	TypeRefund,
@@ -51,19 +52,20 @@ func BreakerOperations() destructive.ProviderOperations {
 // reversible cancel_at_period_end while active and are excluded by
 // isArmedIntent.
 var armedIntentTypes = map[string]struct{}{
-	TypeProviderCancel: {},
-	TypeMethodDelete:   {},
-	TypeRefund:         {},
+	TypeNMIScheduleTakeover: {},
+	TypeProviderCancel:      {},
+	TypeMethodDelete:        {},
+	TypeRefund:              {},
 }
 
 // isArmedIntent reports whether the merchant's destructive arming applies to
 // in. Reversible Stripe cancel_at_period_end updates on a live subscription do
 // not wait on destructive arming; immediate Stripe DELETEs (unlinked schedule,
 // already-ended or delinquent subscription), other provider cancels, deletes,
-// and refunds do.
+// takeovers, and refunds do.
 func isArmedIntent(in gen.BillingAction) bool {
 	switch in.IntentType {
-	case TypeMethodDelete, TypeRefund:
+	case TypeMethodDelete, TypeNMIScheduleTakeover, TypeRefund:
 		return true
 	case TypeProviderCancel:
 		if in.Rail != string(models.RailStripe) {

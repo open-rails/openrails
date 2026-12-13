@@ -461,17 +461,18 @@ function CollectionPayment<T extends Payable>({
     )
 
   const usage = "usage" in payable ? payable.usage : undefined
+  const amountDue = usage ? usage.amount_due : (payable.amount_due ?? payable.total)
   const decimals = scales[payable.currency.toUpperCase()] ?? 2
   const money = (amount: string) =>
     formatAmount(amount, payable.currency, decimals)
   const currency = config?.currencies?.find(
     (item) => item.code.toUpperCase() === payable.currency.toUpperCase()
   )
-  // Stripe takes the total in minor units; a total that is not a whole
+  // Stripe takes the amount due in minor units; a total that is not a whole
   // number of them is offered no wallet.
   const walletAmount =
     walletPsp && currency?.minor_decimals != null
-      ? decimalToMinorUnits(payable.total, currency.minor_decimals)
+      ? decimalToMinorUnits(amountDue, currency.minor_decimals)
       : null
 
   // answer applies an payable request's answer: settle, run the bank's
@@ -572,7 +573,7 @@ function CollectionPayment<T extends Payable>({
         const input = await payment()
         result = await commands.pay(client, payable.id, {
           payment: input,
-          expectedTotal: payable.total,
+          expectedTotal: amountDue,
           idempotencyKey: key,
           ...(reusable === undefined ? {} : { reusable }),
           ...(keepDefault ? { keepDefault } : {}),
@@ -708,6 +709,11 @@ function CollectionPayment<T extends Payable>({
     payable.tax_amount !== undefined &&
     payable.tax_amount !== "" &&
     !isZeroDecimal(payable.tax_amount)
+  const hasCreditSummary =
+    payable.credited_amount !== undefined &&
+    payable.credited_amount !== null &&
+    payable.credited_amount !== "" &&
+    !isZeroDecimal(payable.credited_amount)
 
   return (
     <div
@@ -765,6 +771,22 @@ function CollectionPayment<T extends Payable>({
             {money(payable.total)}
           </span>
         </div>
+        {hasCreditSummary ? (
+          <>
+            <div className="flex items-start justify-between gap-4 pt-1 text-[13.5px] text-muted-foreground">
+              <span>{m.t("checkout.creditApplied")}</span>
+              <span className="whitespace-nowrap tabular-nums">
+                {`−${money(payable.credited_amount!)}`}
+              </span>
+            </div>
+            <div className="flex items-start justify-between gap-4 pt-1 text-[13.5px] font-semibold">
+              <span>{m.t("checkout.dueToday")}</span>
+              <span className="whitespace-nowrap tabular-nums">
+                {money(payable.amount_due ?? payable.total)}
+              </span>
+            </div>
+          </>
+        ) : null}
         {usage && !isZeroDecimal(usage.amount_paid) && (
           <div className="flex items-start justify-between gap-4 pt-1 text-[13.5px]">
             <span>{m.t("checkout.due")}</span>

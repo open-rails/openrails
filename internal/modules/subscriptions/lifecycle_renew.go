@@ -240,7 +240,11 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 			if subscription.ID != terms.SubscriptionID || subscription.CustomerID != terms.CustomerID || subscription.PspID != terms.PSPID {
 				return errors.New("renewal scope does not match the accepted subscription")
 			}
-			if !params.AmountProvided || params.Amount != terms.Amount || params.Currency != terms.Currency || (params.TransactionID == "" && terms.Amount > 0) {
+			if params.CreditedAmount < 0 || params.CreditedAmount > terms.Amount {
+				return errors.New("credited amount exceeds accepted renewal terms")
+			}
+			expectedCharge := terms.Amount - params.CreditedAmount
+			if !params.AmountProvided || params.Amount != expectedCharge || params.Currency != terms.Currency || (params.TransactionID == "" && expectedCharge > 0) {
 				return errors.New("confirmed charge does not match the accepted renewal terms")
 			}
 			// A webhook or an earlier completion may already have materialized this
@@ -251,7 +255,7 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 					if existing.SubscriptionID == nil || *existing.SubscriptionID != terms.SubscriptionID || existing.CustomerID != terms.CustomerID || existing.InvoiceID == nil {
 						return errors.New("renewal transaction already belongs to different accepted terms")
 					}
-					if err := validateCompletedPayment(existing, terms.Amount, terms.Currency); err != nil {
+					if err := validateCompletedPayment(existing, expectedCharge, terms.Currency); err != nil {
 						return err
 					}
 					if err := paymentHasPrice(ctx, db, existing, terms.PriceID); err != nil {

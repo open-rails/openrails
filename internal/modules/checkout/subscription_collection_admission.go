@@ -10,16 +10,17 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/controls"
-	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -188,62 +189,14 @@ func (s *Collector) admitSubscriptionCollection(ctx context.Context, subscriptio
 			} else if !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
-			quote, err := s.quoteCollection(ctx, d, sub, admittedAt, customer, requestedMethod)
+			quote, err := s.quoteRenewalTerms(ctx, d, sub, admittedAt, customer)
 			if err != nil {
 				return err
 			}
-			method, instrument, binding, terms, minor, attemptNum := quote.method, quote.instrument, quote.binding, quote.terms, quote.minor, quote.attempt
-			if terms.Amount == 0 {
-				if customer == uuid.Nil && (controls.View{DB: d}).Posture(ctx, mid.UUID()).ReadOnly() {
-					return ErrEngineCollectionNotDue
-				}
-				prevEnd := sub.CurrentPeriodEndsAt.UTC()
-				invoice, err := invoices.OpenRenewal(ctx, q, mid.UUID(), RenewalInvoiceOf(terms), admittedAt)
-				if err != nil {
-					return err
-				}
-				lc := subscriptions.NewSubscriptionLifecycleService(d, nil, nil, nil, payments.NewPaymentService(d, s.deps.clock), s.deps.clock)
-				lc.SetConfig(s.deps.config)
-				if err := lc.RenewMembership(ctx, &subscriptions.RenewMembershipParams{
-					Prepared:          &terms,
-					PreviousPeriodEnd: &prevEnd,
-					Rail:              sub.Rail,
-					Amount:            0,
-					AmountProvided:    true,
-					Currency:          terms.Currency,
-				}); err != nil {
-					return err
-				}
-				if err := invoices.RenewalPaid(ctx, d, mid.UUID(), invoice.ID, uuid.Nil, nil, "", admittedAt, s.deps.clock, false); err != nil {
-					return err
-				}
-				settledZero = true
-				if !terms.PeriodEnd.After(admittedAt) {
-					return controls.QueueDue(ctx, q, mid.UUID())
-				}
-				return nil
-			}
-			if customer != uuid.Nil {
-				if err := intents.AdmitCustomerRetry(ctx, d, sub, method.ID); err != nil {
-					return err
-				}
-			}
-			key := subscriptions.SubscriptionCollectionKey(sub.ID, *sub.CurrentPeriodEndsAt, attemptNum)
-			failures := quote.declines
-			initiator, origin, actor := charge.InitiatorMerchant, intents.OriginSystem, ""
-			if customer != uuid.Nil {
-				key = customerKey
-				initiator = charge.InitiatorCustomer
-				origin = intents.OriginUser
-				actor = customer.String()
-			}
-			// Reuse an existing open renewal invoice if already opened (e.g. a
-			// dunning retry or customer self-service retry). Otherwise defer
-			// invoices.OpenRenewal + StartRenewalCollection until Execute fences
-			// submission so staging under ReadOnly/Limited creates zero live
-			// numbered invoices and discarding leaves zero orphaned invoices.
+			terms, attemptNum, failures := quote.terms, quote.attempt, quote.declines
 			var invoiceID uuid.UUID
 			var invoiceIDPtr *uuid.UUID
+			var creditedAmount int64
 			if existing, invErr := q.GetRenewalInvoice(ctx, gen.GetRenewalInvoiceParams{
 				MerchantID:     mid.UUID(),
 				SubscriptionID: sub.ID,
@@ -252,11 +205,136 @@ func (s *Collector) admitSubscriptionCollection(ctx context.Context, subscriptio
 				invoiceID = existing.ID
 				id := existing.ID
 				invoiceIDPtr = &id
+				creditedAmount = existing.CreditedAmount
 			} else if invErr != nil && !errors.Is(invErr, pgx.ErrNoRows) {
 				return invErr
 			}
-			payload := subscriptions.SubscriptionCollectionPayload{InvoiceCaptchaSubjects: intents.InvoiceCaptchaSubjects(ctx), Initiator: initiator, RequestedPaymentMethodID: requestedMethod, Attempt: attemptNum, FailureCount: failures, Renewal: terms, PreviousPeriodEnd: sub.CurrentPeriodEndsAt.UTC(), AcceptedAt: admittedAt, PaymentMethodID: method.ID, Instrument: instrument, CustodianBinding: binding, AmountMinor: minor, OrderReference: subscriptions.ObligationOrderReference(sub.ID, sub.CurrentPeriodEndsAt.UTC()), InvoiceID: invoiceID}
-			amount := terms.Amount
+			readOnlySystem := customer == uuid.Nil && (controls.View{DB: d}).Posture(ctx, mid.UUID()).ReadOnly()
+			if terms.Amount > creditedAmount {
+				hasBalance, berr := customerHasFiatCreditBalance(ctx, d, sub.CustomerID, terms.Currency, clockwork.NewFakeClockAt(admittedAt))
+				if berr != nil {
+					return berr
+				}
+				if hasBalance {
+					if readOnlySystem {
+						avail, aerr := previewFiatCredit(ctx, q, mid.UUID(), sub.CustomerID, terms.Currency, terms.Amount-creditedAmount, admittedAt)
+						if aerr != nil {
+							return aerr
+						}
+						if creditedAmount+avail >= terms.Amount {
+							return ErrEngineCollectionNotDue
+						}
+					} else {
+						inv, oerr := invoices.OpenRenewal(ctx, q, mid.UUID(), RenewalInvoiceOf(terms), admittedAt)
+						if oerr != nil {
+							return oerr
+						}
+						inv, oerr = q.LockInvoice(ctx, gen.LockInvoiceParams{MerchantID: mid.UUID(), ID: inv.ID})
+						if oerr != nil {
+							return oerr
+						}
+						need := max(inv.Total-inv.CreditedAmount, 0)
+						if need > 0 {
+							drawn, derr := drawFiatCredit(ctx, d, clockwork.NewFakeClockAt(admittedAt), sub.CustomerID, inv.Currency, need, "renewal", ledger.Coord{
+								Operation: ledger.OpInvoice,
+								Source:    "renewal_credit",
+								SourceID:  fmt.Sprintf("%s:%d", inv.ID, inv.CreditedAmount),
+							}, &ledger.SpendLine{Invoice: inv.ID})
+							if derr != nil {
+								return derr
+							}
+							if drawn > 0 {
+								inv, oerr = q.ApplyCreditBalanceToRenewalInvoice(ctx, gen.ApplyCreditBalanceToRenewalInvoiceParams{
+									MerchantID: mid.UUID(),
+									ID:         inv.ID,
+									Amount:     drawn,
+									Now:        admittedAt,
+								})
+								if oerr != nil {
+									return oerr
+								}
+							}
+						}
+						invoiceID = inv.ID
+						id := inv.ID
+						invoiceIDPtr = &id
+						creditedAmount = inv.CreditedAmount
+					}
+				}
+			}
+			chargeAmount := max(terms.Amount-creditedAmount, 0)
+			if chargeAmount == 0 {
+				if readOnlySystem {
+					return ErrEngineCollectionNotDue
+				}
+				prevEnd := sub.CurrentPeriodEndsAt.UTC()
+				if invoiceID == uuid.Nil {
+					invoice, oerr := invoices.OpenRenewal(ctx, q, mid.UUID(), RenewalInvoiceOf(terms), admittedAt)
+					if oerr != nil {
+						return oerr
+					}
+					invoiceID = invoice.ID
+				}
+				lc := subscriptions.NewSubscriptionLifecycleService(d, nil, nil, nil, payments.NewPaymentService(d, s.deps.clock), s.deps.clock)
+				lc.SetConfig(s.deps.config)
+				if err := lc.RenewMembership(ctx, &subscriptions.RenewMembershipParams{
+					Prepared:          &terms,
+					PreviousPeriodEnd: &prevEnd,
+					Rail:              sub.Rail,
+					Amount:            0,
+					CreditedAmount:    creditedAmount,
+					AmountProvided:    true,
+					Currency:          terms.Currency,
+				}); err != nil {
+					return err
+				}
+				if err := invoices.RenewalPaid(ctx, d, mid.UUID(), invoiceID, uuid.Nil, nil, "", admittedAt, s.deps.clock, false); err != nil {
+					return err
+				}
+				settledZero = true
+				if !terms.PeriodEnd.After(admittedAt) {
+					return controls.QueueDue(ctx, q, mid.UUID())
+				}
+				return nil
+			}
+			if requestedMethod != nil {
+				charged, merr := subscriptions.PaymentMethodOf(ctx, d.Gen(ctx), sub)
+				if merr != nil {
+					return merr
+				}
+				if charged == nil || *requestedMethod != *charged {
+					return intents.ErrRebillUnsupported
+				}
+			}
+			method, instrument, binding, err := s.engineCollectionMethod(ctx, d, sub)
+			if err != nil {
+				return err
+			}
+			minor, err := moneyutil.NativeToRailMinorExact(terms.Currency, chargeAmount)
+			if err != nil {
+				return err
+			}
+			if customer != uuid.Nil {
+				if err := intents.AdmitCustomerRetry(ctx, d, sub, method.ID); err != nil {
+					return err
+				}
+			}
+			key := subscriptions.SubscriptionCollectionKey(sub.ID, *sub.CurrentPeriodEndsAt, attemptNum)
+			initiator, origin, actor := charge.InitiatorMerchant, intents.OriginSystem, ""
+			if customer != uuid.Nil {
+				key = customerKey
+				initiator = charge.InitiatorCustomer
+				origin = intents.OriginUser
+				actor = customer.String()
+			}
+			payload := subscriptions.SubscriptionCollectionPayload{
+				InvoiceCaptchaSubjects: intents.InvoiceCaptchaSubjects(ctx), Initiator: initiator, RequestedPaymentMethodID: requestedMethod,
+				Attempt: attemptNum, FailureCount: failures, CreditedAmount: creditedAmount, Renewal: terms,
+				PreviousPeriodEnd: sub.CurrentPeriodEndsAt.UTC(), AcceptedAt: admittedAt, PaymentMethodID: method.ID,
+				Instrument: instrument, CustodianBinding: binding, AmountMinor: minor,
+				OrderReference: subscriptions.ObligationOrderReference(sub.ID, sub.CurrentPeriodEndsAt.UTC()), InvoiceID: invoiceID,
+			}
+			amount := chargeAmount
 			accepted, err = intents.NewStore(d).Enqueue(ctx, intents.EnqueueParams{
 				MerchantID: mid.UUID(), Provider: method.Rail, IntentType: subscriptions.TypeSubscriptionCollection,
 				SubscriptionID: &sub.ID, PriceID: &terms.PriceID,
@@ -389,26 +467,20 @@ func RenewalInvoiceOf(terms subscriptions.RenewalTerms) invoices.Renewal {
 		CreditGrant: terms.CreditGrant, Lines: lines}
 }
 
-// collectionQuote is one collection of a due engine obligation, frozen: the
-// card it charges, through which PSP, for what.
-type collectionQuote struct {
-	method     gen.BillingPaymentMethod
-	instrument payments.FrozenInstrument
-	binding    custodians.FrozenBinding
-	terms      subscriptions.RenewalTerms
-	minor      moneyutil.Cents
-	attempt    int
-	// declines is the case's charged declines, the fence its completion
-	// checks.
+// renewalTermsQuote holds the frozen renewal terms, attempt ordinal, and
+// charged declines count for a due engine subscription before credit drawdown
+// or payment method selection.
+type renewalTermsQuote struct {
+	terms    subscriptions.RenewalTerms
+	attempt  int
 	declines int
 }
 
-// quoteCollection freezes one collection of sub, locked in d's transaction,
-// admitted at admittedAt, and writes nothing: the upgrade that owns it, its
-// due period, its attempt ordinal, the card and the terms. Stage-first: limited
-// or readonly writes do not block staging here; the action parks on hold.controls.
-func (s *Collector) quoteCollection(ctx context.Context, d *db.DB, sub *models.Subscription, admittedAt time.Time, customer uuid.UUID, requestedMethod *uuid.UUID) (collectionQuote, error) {
-	var quote collectionQuote
+// quoteRenewalTerms freezes the due period, attempt ordinal, and terms of sub
+// under lock without writing anything or requiring a payment method yet so
+// prepaid fiat credit coverage can be evaluated before checking the card.
+func (s *Collector) quoteRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscription, admittedAt time.Time, customer uuid.UUID) (renewalTermsQuote, error) {
+	var quote renewalTermsQuote
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return quote, err
@@ -476,27 +548,6 @@ func (s *Collector) quoteCollection(ctx context.Context, d *db.DB, sub *models.S
 	if err != nil {
 		return quote, err
 	}
-	if terms.Amount == 0 {
-		quote.terms, quote.minor, quote.attempt = terms, 0, attempt
-		return quote, nil
-	}
-	if requestedMethod != nil {
-		charged, err := subscriptions.PaymentMethodOf(ctx, d.Gen(ctx), sub)
-		if err != nil {
-			return quote, err
-		}
-		if charged == nil || *requestedMethod != *charged {
-			return quote, intents.ErrRebillUnsupported
-		}
-	}
-	method, instrument, binding, err := s.engineCollectionMethod(ctx, d, sub)
-	if err != nil {
-		return quote, err
-	}
-	minor, err := moneyutil.NativeToRailMinorExact(terms.Currency, terms.Amount)
-	if err != nil {
-		return quote, err
-	}
-	quote.method, quote.instrument, quote.binding, quote.terms, quote.minor, quote.attempt = method, instrument, binding, terms, minor, attempt
+	quote.terms, quote.attempt = terms, attempt
 	return quote, nil
 }

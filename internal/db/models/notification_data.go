@@ -35,17 +35,18 @@ type NotificationData struct {
 
 	// Scheduled reprice / plan change (subscription_reprice_scheduled,
 	// subscription_plan_change_scheduled).
-	SubscriptionID   billing.SubscriptionID   `json:"subscription_id,omitzero"`
-	PriceMigrationID billing.PriceMigrationID `json:"price_migration_id,omitzero"`
-	FromPriceID      billing.PriceID          `json:"from_price_id,omitzero"`
-	FromProductID    billing.ProductID        `json:"from_product_id,omitzero"`
-	FromProductName  string                   `json:"from_product_name,omitempty"`
-	ToPriceID        billing.PriceID          `json:"to_price_id,omitzero"`
-	ToProductID      billing.ProductID        `json:"to_product_id,omitzero"`
-	ToProductName    string                   `json:"to_product_name,omitempty"`
-	OldAmount        *int64                   `json:"old_amount,omitempty,string"`
-	NewAmount        *int64                   `json:"new_amount,omitempty,string"`
-	EffectiveAt      *time.Time               `json:"effective_at,omitempty"`
+	SubscriptionID   billing.SubscriptionID        `json:"subscription_id,omitzero"`
+	ResolutionID     billing.DuplicateResolutionID `json:"resolution_id,omitzero"`
+	PriceMigrationID billing.PriceMigrationID      `json:"price_migration_id,omitzero"`
+	FromPriceID      billing.PriceID               `json:"from_price_id,omitzero"`
+	FromProductID    billing.ProductID             `json:"from_product_id,omitzero"`
+	FromProductName  string                        `json:"from_product_name,omitempty"`
+	ToPriceID        billing.PriceID               `json:"to_price_id,omitzero"`
+	ToProductID      billing.ProductID             `json:"to_product_id,omitzero"`
+	ToProductName    string                        `json:"to_product_name,omitempty"`
+	OldAmount        *int64                        `json:"old_amount,omitempty,string"`
+	NewAmount        *int64                        `json:"new_amount,omitempty,string"`
+	EffectiveAt      *time.Time                    `json:"effective_at,omitempty"`
 
 	// Renewal receipt (subscription_renewed): the renewed period, and whether it
 	// applied a scheduled downgrade. A start (subscription_started) has its first

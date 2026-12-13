@@ -24,6 +24,7 @@ import { RadioGroup, RadioGroupItem } from "#orck/components/ui/radio-group"
 import { Spinner } from "#orck/components/ui/spinner"
 import { useMessages } from "#orck/i18n/context"
 import type { Translator } from "#orck/i18n/messages"
+import { isZeroDecimal } from "#orck/lib/money"
 import { useCurrencyScales, useCustomerConfig } from "#orck/react/config"
 import { useBillingContext } from "#orck/react/context"
 import {
@@ -366,9 +367,14 @@ function optionTerms(
   if (!next || !date) return p.message ?? ""
   if (p.effective !== "now")
     return m.t("changePlan.atPeriodEnd", { next, date })
-  const amount = formatMoney(p.amount_due_now, p.currency, scales, locale)
+  const amount = formatMoney(
+    p.amount_due ?? p.amount_due_now,
+    p.currency,
+    scales,
+    locale
+  )
   if (!amount) return p.message ?? ""
-  return m.t(
+  const base = m.t(
     p.is_estimate ? "changePlan.chargeNowEstimate" : "changePlan.chargeNow",
     {
       amount,
@@ -376,4 +382,11 @@ function optionTerms(
       date,
     }
   )
+  if (p.credited_amount && !isZeroDecimal(p.credited_amount)) {
+    const credit = formatMoney(p.credited_amount, p.currency, scales, locale)
+    if (credit) {
+      return `${m.t("changePlan.creditApplied", { credit })} · ${base}`
+    }
+  }
+  return base
 }

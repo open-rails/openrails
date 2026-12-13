@@ -14,6 +14,8 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/modules/ledger"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // raiseRenewalAfterRefund raises renewal.after_refund when the write advances
@@ -85,6 +87,21 @@ func VoidPassedOverRenewals(ctx context.Context, q *gen.Queries, arg gen.VoidPas
 }
 
 func recordVoidedRenewal(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, v gen.VoidEndedRenewalInvoicesRow) error {
+	if v.CreditedAmount > 0 && moneyutil.RequireFiatCurrency(v.Currency) == nil {
+		at := time.Now().UTC()
+		if v.VoidedAt != nil {
+			at = v.VoidedAt.UTC()
+		}
+		key := "void_renewal:" + v.ID.String()
+		book := ledger.NewBook(q, merchantID, func() time.Time { return at })
+		if _, err := book.GiveBack(ctx, v.CustomerID, v.Currency, v.CreditedAmount, ledger.Coord{
+			Operation: ledger.OpCreditAdjustment,
+			Source:    "void_renewal",
+			SourceID:  key,
+		}, key, nil, &v.ID); err != nil {
+			return fmt.Errorf("renewals: restore voided renewal %s credited balance: %w", v.ID, err)
+		}
+	}
 	data, err := json.Marshal(hostevents.Invoice{InvoiceID: billing.InvoiceID(v.ID), CustomerID: billing.CustomerID(v.CustomerID),
 		Status: billing.InvoiceVoid, PaymentStatus: billing.PaymentIntentRequiresPaymentMethod, Amount: v.Total, Currency: catalog.Currency(v.Currency), Number: v.Number})
 	if err != nil {
