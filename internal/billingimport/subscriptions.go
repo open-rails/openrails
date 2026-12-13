@@ -882,9 +882,7 @@ func (l *landing) landFresh(ctx context.Context, rows []landRow, facts map[uuid.
 	if err != nil {
 		return nil, nil, err
 	}
-	inserted, err := subscriptionlog.Write(mrrhistory.ForRestate(ctx), l.q, l.merchant, nil, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-		return q.LandImportedSubscriptions(ctx, gen.LandImportedSubscriptionsParams{MerchantID: l.merchant, Rows: body, Now: l.now})
-	})
+	inserted, err := subscriptionlog.LandImported(mrrhistory.ForRestate(ctx), l.q, subscriptionlog.By(ctx, ""), gen.LandImportedSubscriptionsParams{MerchantID: l.merchant, Rows: body, Now: l.now})
 	if err != nil {
 		return nil, nil, fmt.Errorf("land the book's subscriptions: %w", err)
 	}
@@ -995,9 +993,7 @@ func (l *landing) endUnread(ctx context.Context, rows []endRow, facts map[uuid.U
 	for _, r := range rows {
 		targets = append(targets, r.ID)
 	}
-	endedRows, err := subscriptionlog.Write(mrrhistory.ForRestate(ctx), l.q, l.merchant, targets, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-		return q.EndUnreadSubscriptions(ctx, gen.EndUnreadSubscriptionsParams{MerchantID: l.merchant, Rows: body, Now: l.now})
-	})
+	endedRows, err := subscriptionlog.EndUnread(mrrhistory.ForRestate(ctx), l.q, targets, subscriptionlog.By(ctx, ""), gen.EndUnreadSubscriptionsParams{MerchantID: l.merchant, Rows: body, Now: l.now})
 	if err != nil {
 		return fmt.Errorf("land the book's ends: %w", err)
 	}
@@ -1081,9 +1077,7 @@ func (l *landing) reopenUnread(ctx context.Context, rows []reopenRow, held map[u
 		params.CanceledAt = nil
 		params.EndReason = nil
 		params.DeletionScheduledAt = nil
-		updatedRows, err := subscriptionlog.Write(mrrhistory.ForRestate(ctx), l.q, l.merchant, []uuid.UUID{full.ID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-			return q.UpdateSubscriptionAt(ctx, params)
-		})
+		updatedRows, err := subscriptionlog.UpdateAt(mrrhistory.ForRestate(ctx), l.q, subscriptionlog.By(ctx, ""), params)
 		if err != nil {
 			return fmt.Errorf("reopen subscription %s: %w", full.ID, err)
 		}
@@ -1133,9 +1127,7 @@ func (l *landing) endLiveByNewerBook(ctx context.Context, rows []terminalEndRow,
 		params.EndedAt = r.end.EndedAt
 		params.CanceledAt = r.end.CanceledAt
 		params.EndReason = &er
-		updatedRows, err := subscriptionlog.Write(mrrhistory.ForRestate(ctx), l.q, l.merchant, []uuid.UUID{full.ID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-			return q.UpdateSubscriptionAt(ctx, params)
-		})
+		updatedRows, err := subscriptionlog.UpdateAt(mrrhistory.ForRestate(ctx), l.q, subscriptionlog.By(ctx, ""), params)
 		if err != nil {
 			return fmt.Errorf("apply newer book terminal end to subscription %s: %w", full.ID, err)
 		}
@@ -1174,9 +1166,7 @@ func (l *landing) applyFillCancels(ctx context.Context, rows []endRow, facts map
 	for _, r := range rows {
 		targets = append(targets, r.ID)
 	}
-	changed, err := subscriptionlog.WriteIDs(mrrhistory.ForRestate(ctx), l.q, l.merchant, targets, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]uuid.UUID, error) {
-		return q.FillImportedCancels(ctx, gen.FillImportedCancelsParams{MerchantID: l.merchant, Rows: body, Now: l.now})
-	})
+	changed, err := subscriptionlog.FillImportedCancels(mrrhistory.ForRestate(ctx), l.q, targets, subscriptionlog.By(ctx, ""), gen.FillImportedCancelsParams{MerchantID: l.merchant, Rows: body, Now: l.now})
 	if err != nil {
 		return nil, fmt.Errorf("fill in the book's cancels: %w", err)
 	}
@@ -1232,9 +1222,7 @@ func (l *landing) fillPrices(ctx context.Context, rows []priceRow, held map[uuid
 	for _, r := range rows {
 		targets = append(targets, r.ID)
 	}
-	updated, err := subscriptionlog.Write(mrrhistory.ForRestate(ctx), l.q, l.merchant, targets, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-		return q.FillImportedPrices(ctx, gen.FillImportedPricesParams{MerchantID: l.merchant, Rows: body, Now: l.now})
-	})
+	updated, err := subscriptionlog.FillImportedPrices(mrrhistory.ForRestate(ctx), l.q, targets, subscriptionlog.By(ctx, ""), gen.FillImportedPricesParams{MerchantID: l.merchant, Rows: body, Now: l.now})
 	if err != nil {
 		return nil, fmt.Errorf("fill in the book's prices: %w", err)
 	}
@@ -1277,9 +1265,7 @@ func (l *landing) fillStarts(ctx context.Context, rows []startRow, held map[uuid
 	for _, r := range rows {
 		targets = append(targets, r.ID)
 	}
-	updated, err := subscriptionlog.Write(mrrhistory.ForRestate(ctx), l.q, l.merchant, targets, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-		return q.FillMissingImportedStarts(ctx, gen.FillMissingImportedStartsParams{MerchantID: l.merchant, Rows: body, Now: l.now})
-	})
+	updated, err := subscriptionlog.FillMissingImportedStarts(mrrhistory.ForRestate(ctx), l.q, targets, subscriptionlog.By(ctx, ""), gen.FillMissingImportedStartsParams{MerchantID: l.merchant, Rows: body, Now: l.now})
 	if err != nil {
 		return nil, fmt.Errorf("fill in the book's starts: %w", err)
 	}

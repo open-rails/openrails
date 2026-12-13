@@ -1628,13 +1628,11 @@ func pullSubscriptionStartBack(ctx context.Context, d *db.DB, sub *models.Subscr
 		if locked.StartedAt != nil && !earliest.Before(*locked.StartedAt) {
 			return nil
 		}
-		if _, err := subscriptionlog.Write(mrrhistory.ForRestate(ctx), txdb.Gen(ctx), locked.MerchantID, []uuid.UUID{locked.ID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-			return q.RecoverSubscriptionStart(ctx, gen.RecoverSubscriptionStartParams{
-				MerchantID: locked.MerchantID,
-				ID:         locked.ID,
-				StartedAt:  earliest,
-				Now:        now,
-			})
+		if _, err := subscriptionlog.RecoverStart(mrrhistory.ForRestate(ctx), txdb.Gen(ctx), subscriptionlog.By(ctx, ""), gen.RecoverSubscriptionStartParams{
+			MerchantID: locked.MerchantID,
+			ID:         locked.ID,
+			StartedAt:  earliest,
+			Now:        now,
 		}); err != nil {
 			return err
 		}
@@ -1762,13 +1760,11 @@ func attachStandaloneDay0Sale(ctx context.Context, txdb *db.DB, locked *models.S
 	}
 	day0At := day0.occurredAt.UTC().Truncate(time.Microsecond)
 	if day0At.Before(newStart) {
-		if _, err := subscriptionlog.Write(mrrhistory.ForRestate(ctx), txq, locked.MerchantID, []uuid.UUID{locked.ID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-			return q.RecoverSubscriptionStart(ctx, gen.RecoverSubscriptionStartParams{
-				MerchantID: locked.MerchantID,
-				ID:         locked.ID,
-				StartedAt:  day0At,
-				Now:        now,
-			})
+		if _, err := subscriptionlog.RecoverStart(mrrhistory.ForRestate(ctx), txq, subscriptionlog.By(ctx, ""), gen.RecoverSubscriptionStartParams{
+			MerchantID: locked.MerchantID,
+			ID:         locked.ID,
+			StartedAt:  day0At,
+			Now:        now,
 		}); err != nil {
 			return err
 		}

@@ -363,9 +363,7 @@ func (w *PGLocalWriter) RespellSubscriptions(ctx context.Context, psp uuid.UUID,
 	if err != nil || len(ids) == 0 {
 		return 0, err
 	}
-	rows, err := subscriptionlog.Write(ctx, q, mid.UUID(), ids, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-		return q.RespellPSPSubscriptions(ctx, gen.RespellPSPSubscriptionsParams{MerchantID: mid.UUID(), PspID: psp, Refs: refs, Ids: ids})
-	})
+	rows, err := subscriptionlog.RespellBatch(ctx, q, subscriptionlog.By(ctx, ""), gen.RespellPSPSubscriptionsParams{MerchantID: mid.UUID(), PspID: psp, Refs: refs, Ids: ids})
 	return int64(len(rows)), err
 }
 
@@ -408,29 +406,27 @@ func (w *PGLocalWriter) MaterializeSubscription(ctx context.Context, a Materiali
 		// Provider-discovered subscriptions land their opening MRR via Restate
 		// (imported=true) rather than a live Record level so later history reads
 		// can replace provisional start dates and terms cleanly.
-		rows, err := subscriptionlog.Write(mrrhistory.ForRestate(ctx), q, tid.UUID(), nil, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-			var dunningState *string
-			if a.Status == models.StatusPastDue {
-				s := string(models.DunningStateRetrying)
-				dunningState = &s
-			}
-			return q.ReconcileMaterializeSubscription(ctx, gen.ReconcileMaterializeSubscriptionParams{
-				MerchantID:         tid.UUID(),
-				Status:             string(a.Status),
-				DunningState:       dunningState,
-				Rail:               a.Rail,
-				RailSubscriptionID: a.RailSubscriptionID,
-				PeriodStartsAt:     a.PeriodStartsAt,
-				PeriodEndsAt:       a.PeriodEndsAt,
-				StartedAt:          startedAt,
-				CustomerID:         a.CustomerID,
-				PriceID:            a.PriceID,
-				Rails:              localRailNames(a.Provider),
-				PspID:              a.PspID,
-				CollectionPolicy:   string(models.ProviderCollectionPolicy(a.Rail)),
-				CardSubscription:   models.CardSubscription(models.Rail(a.Rail), models.ProviderCollectionPolicy(a.Rail)),
-				Now:                now,
-			})
+		var dunningState *string
+		if a.Status == models.StatusPastDue {
+			s := string(models.DunningStateRetrying)
+			dunningState = &s
+		}
+		rows, err := subscriptionlog.Materialize(mrrhistory.ForRestate(ctx), q, subscriptionlog.By(ctx, ""), gen.ReconcileMaterializeSubscriptionParams{
+			MerchantID:         tid.UUID(),
+			Status:             string(a.Status),
+			DunningState:       dunningState,
+			Rail:               a.Rail,
+			RailSubscriptionID: a.RailSubscriptionID,
+			PeriodStartsAt:     a.PeriodStartsAt,
+			PeriodEndsAt:       a.PeriodEndsAt,
+			StartedAt:          startedAt,
+			CustomerID:         a.CustomerID,
+			PriceID:            a.PriceID,
+			Rails:              localRailNames(a.Provider),
+			PspID:              a.PspID,
+			CollectionPolicy:   string(models.ProviderCollectionPolicy(a.Rail)),
+			CardSubscription:   models.CardSubscription(models.Rail(a.Rail), models.ProviderCollectionPolicy(a.Rail)),
+			Now:                now,
 		})
 		if err != nil {
 			return err

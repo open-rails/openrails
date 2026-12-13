@@ -2063,9 +2063,7 @@ func linkBilledCard(ctx context.Context, d *db.DB, sub *models.Subscription, bil
 	case existing.CustomerID != sub.CustomerID:
 		return nil
 	}
-	_, err = subscriptionlog.Write(ctx, q, sub.MerchantID, []uuid.UUID{sub.ID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-		return q.LinkImportedSubscriptionPaymentMethod(ctx, gen.LinkImportedSubscriptionPaymentMethodParams{PaymentMethodID: id, ID: sub.ID, MerchantID: sub.MerchantID})
-	})
+	_, err = subscriptionlog.LinkImportedPaymentMethod(ctx, q, subscriptionlog.By(ctx, ""), gen.LinkImportedSubscriptionPaymentMethodParams{PaymentMethodID: id, ID: sub.ID, MerchantID: sub.MerchantID})
 	return err
 }
 

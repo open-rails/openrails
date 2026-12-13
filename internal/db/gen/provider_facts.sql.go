@@ -40,6 +40,104 @@ func (q *Queries) GetLatestPaidBill(ctx context.Context, arg GetLatestPaidBillPa
 	return i, err
 }
 
+const hydrateSubscriptionPeriodStart = `-- name: HydrateSubscriptionPeriodStart :many
+UPDATE billing.subscriptions
+SET current_period_starts_at = $1::timestamptz,
+    row_version = row_version + 1,
+    updated_at = GREATEST(updated_at, $2::timestamptz)
+WHERE merchant_id = $3::uuid
+  AND id = $4::uuid
+  AND current_period_starts_at IS NULL
+  AND current_period_ends_at IS NOT NULL
+  AND $1::timestamptz < current_period_ends_at
+  AND status IN ('active', 'past_due')
+RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end, dunning_state, end_reason
+`
+
+type HydrateSubscriptionPeriodStartParams struct {
+	PeriodStartsAt time.Time
+	Now            time.Time
+	MerchantID     uuid.UUID
+	ID             uuid.UUID
+}
+
+// Fills a missing current_period_starts_at on a live subscription from
+// observed invoice, payment, or cadence evidence when strictly before
+// current_period_ends_at.
+func (q *Queries) HydrateSubscriptionPeriodStart(ctx context.Context, arg HydrateSubscriptionPeriodStartParams) ([]BillingSubscription, error) {
+	rows, err := q.db.Query(ctx, hydrateSubscriptionPeriodStart,
+		arg.PeriodStartsAt,
+		arg.Now,
+		arg.MerchantID,
+		arg.ID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingSubscription
+	for rows.Next() {
+		var i BillingSubscription
+		if err := rows.Scan(
+			&i.ID,
+			&i.PriceID,
+			&i.ProductID,
+			&i.Status,
+			&i.Rail,
+			&i.CollectionPolicy,
+			&i.CardSubscription,
+			&i.RailSubscriptionID,
+			&i.PaymentMethodID,
+			&i.CurrentPeriodStartsAt,
+			&i.CurrentPeriodEndsAt,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.CanceledAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.TierGroup,
+			&i.DeletionScheduledAt,
+			&i.MerchantID,
+			&i.CustomerID,
+			&i.PspID,
+			&i.DeletedAt,
+			&i.RowVersion,
+			&i.AccessDurationHoursSnapshot,
+			&i.Quantity,
+			&i.ProviderAccessDefaultSnapshot,
+			&i.RailSubscriptionKey,
+			&i.CheckoutSessionID,
+			&i.ProviderReadAt,
+			&i.TermsSource,
+			&i.TermsPriceID,
+			&i.TermsAmount,
+			&i.TermsCurrency,
+			&i.TermsCadenceHours,
+			&i.TermsCadenceMonths,
+			&i.TermsAnchorAt,
+			&i.TermsDueAt,
+			&i.RailState,
+			&i.PendingFromPriceID,
+			&i.PendingPriceID,
+			&i.PendingQuantity,
+			&i.PendingEffectiveAt,
+			&i.PendingAt,
+			&i.TierChangeReceipt,
+			&i.CalendarAnchorAt,
+			&i.CancelAtPeriodEnd,
+			&i.DunningState,
+			&i.EndReason,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const readSubscriptionImportRecords = `-- name: ReadSubscriptionImportRecords :many
 WITH waiting AS (
     SELECT r.id, r.state FROM billing.import_records r

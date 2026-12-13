@@ -116,9 +116,7 @@ func (s *ProviderCancelScheduler) ScheduleProviderCancel(ctx context.Context, su
 		at = *sub.DeletionScheduledAt
 	}
 	sub.DeletionScheduledAt = &at
-	if _, err := subscriptionlog.Write(ctx, s.db.Gen(ctx), sub.MerchantID, []uuid.UUID{sub.ID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-		return q.MarkProviderStopPending(ctx, gen.MarkProviderStopPendingParams{ID: sub.ID, MerchantID: sub.MerchantID, At: at})
-	}); err != nil {
+	if _, err := subscriptionlog.MarkStopPending(ctx, s.db.Gen(ctx), subscriptionlog.By(ctx, ""), gen.MarkProviderStopPendingParams{ID: sub.ID, MerchantID: sub.MerchantID, At: at}); err != nil {
 		return fmt.Errorf("hold slot for provider stop: %w", err)
 	}
 	var (
@@ -531,9 +529,7 @@ func ClearDeletionMarker(ctx context.Context, q *gen.Queries, p gen.ClearSubscri
 }
 
 func clearDeletionMarker(ctx context.Context, q *gen.Queries, p gen.ClearSubscriptionDeletionMarkerParams) error {
-	_, err := subscriptionlog.Write(ctx, q, p.MerchantID, []uuid.UUID{p.ID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-		return q.ClearSubscriptionDeletionMarker(ctx, p)
-	})
+	_, err := subscriptionlog.ClearDeletionMarker(ctx, q, subscriptionlog.By(ctx, ""), p)
 	return err
 }
 

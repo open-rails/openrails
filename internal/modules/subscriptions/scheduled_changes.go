@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/history"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/shared/apperr"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // A subscription's one pending change of its own (Subscription.Pending, its
@@ -133,7 +134,7 @@ func setPending(ctx context.Context, d *db.DB, sub *models.Subscription, change 
 	if change != nil {
 		p.PriceID, p.Quantity, p.EffectiveAt = &change.PriceID, models.IntPtrTo32(change.Quantity), &change.EffectiveAt
 	}
-	id, err := d.Gen(ctx).SetPendingChange(ctx, p)
+	id, err := subscriptionlog.SetPendingChange(ctx, d.Gen(ctx), p)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return uuid.Nil, errChangeNotScheduled
 	}

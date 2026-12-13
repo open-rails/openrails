@@ -449,7 +449,7 @@ func (s *CCBillWebhookService) persistWebhookSubacc(ctx context.Context) {
 		if err != nil || sub == nil || sub.CCBillSubacc() == subacc {
 			continue
 		}
-		if _, err := s.DB.Gen(ctx).SetSubscriptionCCBillSubacc(ctx, gen.SetSubscriptionCCBillSubaccParams{
+		if _, err := subscriptionlog.SetCCBillSubacc(ctx, s.DB.Gen(ctx), gen.SetSubscriptionCCBillSubaccParams{
 			MerchantID: sub.MerchantID,
 			ID:         sub.ID,
 			Subacc:     subacc,
@@ -2144,12 +2144,17 @@ func (s *CCBillWebhookService) handleCancel(ctx context.Context) error {
 				effCanceled = sub.EndedAt.UTC()
 			}
 			if sub.CanceledAt == nil || !sub.CanceledAt.Equal(effCanceled) {
-				sub.CanceledAt = &effCanceled
-				if _, err := d.Qx(ctx).Exec(ctx,
-					`UPDATE billing.subscriptions SET canceled_at = $1::timestamptz WHERE merchant_id = $2::uuid AND id = $3::uuid`,
-					effCanceled, sub.MerchantID, sub.ID,
-				); err != nil {
+				updated, err := subscriptionlog.BackdateCanceledAt(ctx, d.Gen(ctx), subscriptionlog.By(ctx, ""), gen.BackdateSubscriptionCanceledAtParams{
+					MerchantID: sub.MerchantID,
+					ID:         sub.ID,
+					CanceledAt: effCanceled,
+				})
+				if err != nil {
 					return err
+				}
+				sub.CanceledAt = &effCanceled
+				if len(updated) == 1 {
+					sub.RowVersion = updated[0].RowVersion
 				}
 			}
 		}

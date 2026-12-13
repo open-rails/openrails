@@ -25,6 +25,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/providerposture"
 	"github.com/open-rails/openrails/internal/railresolve"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // refundRefusedKey keeps CCBill's definite refusal of a sent refund for the
@@ -118,7 +119,7 @@ func (a *ccbillRefundAdapter) viewStatus(ctx context.Context, client *ccbillint.
 		return status, "", err
 	}
 	if resolved != "" && resolved != preferred && a.DB != nil && subID != uuid.Nil {
-		_, _ = a.DB.Gen(ctx).SetSubscriptionCCBillSubacc(ctx, gen.SetSubscriptionCCBillSubaccParams{
+		_, _ = subscriptionlog.SetCCBillSubacc(ctx, a.DB.Gen(ctx), gen.SetSubscriptionCCBillSubaccParams{
 			MerchantID: intent.MerchantID,
 			ID:         subID,
 			Subacc:     resolved,

@@ -206,12 +206,10 @@ func (s *Service) softDeleteSubscription(ctx context.Context, row gen.BillingInc
 			if err := servicelog.EndAccess(ctx, tq, cur.MerchantID, ent); err != nil {
 				return fmt.Errorf("log access end for subscription %s: %w", billing.SubscriptionID(cur.ID), err)
 			}
-			updated, err := subscriptionlog.Write(writeCtx, tq, cur.MerchantID, []uuid.UUID{cur.ID}, subscriptionlog.By(ctx, "wrong_account_soft_delete"), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-				return q.PruneSoftDeleteSubscriptionByID(ctx, gen.PruneSoftDeleteSubscriptionByIDParams{
-					MerchantID: cur.MerchantID,
-					ID:         cur.ID,
-					Now:        now,
-				})
+			updated, err := subscriptionlog.PruneSoftDelete(writeCtx, tq, subscriptionlog.By(ctx, "wrong_account_soft_delete"), gen.PruneSoftDeleteSubscriptionByIDParams{
+				MerchantID: cur.MerchantID,
+				ID:         cur.ID,
+				Now:        now,
 			})
 			if err != nil {
 				return fmt.Errorf("soft-delete subscription %s: %w", billing.SubscriptionID(cur.ID), err)

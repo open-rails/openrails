@@ -504,9 +504,7 @@ func SettleEndedBookPeriod(ctx context.Context, d *db.DB, sub *models.Subscripti
 
 	q := d.Gen(ctx)
 	by := subscriptionlog.By(ctx, DecisionProviderPaidThrough)
-	moved, err := subscriptionlog.Write(ctx, q, sub.MerchantID, []uuid.UUID{sub.ID}, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-		return q.SettleBookEnd(ctx, gen.SettleBookEndParams{EndedAt: *through, Now: now.UTC(), MerchantID: sub.MerchantID, ID: sub.ID})
-	})
+	moved, err := subscriptionlog.SettleBookEnd(ctx, q, by, gen.SettleBookEndParams{EndedAt: *through, Now: now.UTC(), MerchantID: sub.MerchantID, ID: sub.ID})
 	if err != nil {
 		return through, err
 	}

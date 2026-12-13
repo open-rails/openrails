@@ -102,9 +102,7 @@ func TierGroupMoved(ctx context.Context, q *gen.Queries, merchantID, productID u
 		return err
 	}
 	if len(ids) > 0 {
-		if _, err = subscriptionlog.Write(ctx, q, merchantID, ids, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-			return q.SetSubscriptionsTierGroup(ctx, gen.SetSubscriptionsTierGroupParams{MerchantID: merchantID, ProductID: productID, Ids: ids, TierGroup: group})
-		}); err != nil {
+		if _, err = subscriptionlog.SetTierGroup(ctx, q, subscriptionlog.By(ctx, ""), gen.SetSubscriptionsTierGroupParams{MerchantID: merchantID, ProductID: productID, Ids: ids, TierGroup: group}); err != nil {
 			return err
 		}
 	}

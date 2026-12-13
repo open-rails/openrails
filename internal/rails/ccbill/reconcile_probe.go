@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	ccbillint "github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/reconcile"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // SubscriptionProber probes one CCBill subscription via DataLink's per-record
@@ -52,7 +53,7 @@ func (p *SubscriptionProber) ProbeSubscription(ctx context.Context, subj reconci
 	}
 	observedAt := reconcile.ProbeObservedAt(subj)
 	if resolvedSubacc != "" && resolvedSubacc != strings.TrimSpace(subj.Subaccount) && p.DB != nil && p.MerchantID != uuid.Nil && subj.LocalID != uuid.Nil {
-		_, _ = p.DB.Gen(ctx).SetSubscriptionCCBillSubacc(ctx, gen.SetSubscriptionCCBillSubaccParams{
+		_, _ = subscriptionlog.SetCCBillSubacc(ctx, p.DB.Gen(ctx), gen.SetSubscriptionCCBillSubaccParams{
 			MerchantID: p.MerchantID,
 			ID:         subj.LocalID,
 			Subacc:     resolvedSubacc,

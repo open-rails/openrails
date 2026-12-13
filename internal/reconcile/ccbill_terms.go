@@ -275,31 +275,16 @@ func RecoverCCBillEndReason(ctx context.Context, d *db.DB, id uuid.UUID, reason 
 	q := d.Gen(ctx)
 	by := subscriptionlog.By(ctx, "")
 	by.CancelReason = note
-	_, err = subscriptionlog.Write(ctx, q, mid, []uuid.UUID{id}, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-		if reason == models.EndReasonChargeback {
-			tag, err := d.Qx(ctx).Exec(ctx,
-				`UPDATE billing.subscriptions
-				 SET end_reason = 'chargeback',
-				     canceled_at = CASE WHEN $1::timestamptz IS NOT NULL THEN LEAST($1::timestamptz, ended_at) ELSE canceled_at END,
-				     row_version = row_version + 1,
-				     updated_at = $2::timestamptz
-				 WHERE merchant_id = $3::uuid
-				   AND id = $4::uuid
-				   AND status = 'ended'
-				   AND end_reason IN ('unknown', 'user')`,
-				canceledOn, now, mid, id,
-			)
-			if err != nil || tag.RowsAffected() == 0 {
-				return nil, err
-			}
-			row, err := q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{MerchantID: mid, ID: id})
-			if err != nil {
-				return nil, err
-			}
-			return []gen.BillingSubscription{row}, nil
-		}
-		return q.RecoverCCBillEndReason(ctx, gen.RecoverCCBillEndReasonParams{EndReason: string(reason), CanceledAt: canceledOn, MerchantID: mid, ID: id, Now: now})
-	})
+	if reason == models.EndReasonChargeback {
+		_, err = subscriptionlog.RecoverCCBillChargebackEndReason(ctx, q, by, gen.RecoverCCBillChargebackEndReasonParams{
+			CanceledAt: canceledOn,
+			MerchantID: mid,
+			ID:         id,
+			Now:        now,
+		})
+		return err
+	}
+	_, err = subscriptionlog.RecoverCCBillEndReason(ctx, q, by, gen.RecoverCCBillEndReasonParams{EndReason: string(reason), CanceledAt: canceledOn, MerchantID: mid, ID: id, Now: now})
 	return err
 }
 

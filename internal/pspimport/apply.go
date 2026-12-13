@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // applyCustomers is how many customers one book carries.
@@ -244,7 +245,7 @@ func (l *lander) land(ctx context.Context, groups []customerGroup) error {
 				if err != nil {
 					continue
 				}
-				_, _ = q.SetSubscriptionCCBillSubacc(ctx, gen.SetSubscriptionCCBillSubaccParams{
+				_, _ = subscriptionlog.SetCCBillSubacc(ctx, q, gen.SetSubscriptionCCBillSubaccParams{
 					MerchantID: l.row.MerchantID,
 					ID:         row.ID,
 					Subacc:     subacc,

@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // Fetcher pulls CCBill via DataLink batch exports: the ACTIVEMEMBERS roster,
@@ -228,7 +229,7 @@ func persistSnapshotSubaccounts(ctx context.Context, database *db.DB, merchantID
 		if err != nil {
 			continue
 		}
-		_, _ = q.SetSubscriptionCCBillSubacc(ctx, gen.SetSubscriptionCCBillSubaccParams{
+		_, _ = subscriptionlog.SetCCBillSubacc(ctx, q, gen.SetSubscriptionCCBillSubaccParams{
 			MerchantID: merchantID,
 			ID:         row.ID,
 			Subacc:     subacc,

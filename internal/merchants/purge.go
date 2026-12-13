@@ -19,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // DestructiveRunKindMerchantPurge is the merchant purge's kind in the general
@@ -165,7 +166,7 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 	case "subscription_items":
 		return q.PurgeMerchantRowsSubscriptionItems(ctx, id)
 	case "subscriptions":
-		return q.PurgeMerchantRowsSubscriptions(ctx, id)
+		return subscriptionlog.PurgeMerchant(ctx, q, id)
 	case "customer_discounts":
 		return q.PurgeMerchantRowsCustomerDiscounts(ctx, id)
 	case "checkout_session_tax_lines":

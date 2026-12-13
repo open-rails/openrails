@@ -29,6 +29,7 @@ import (
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/calendarutil"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // HistoryTypes are the DataLink rows the history backfill reads: one request a
@@ -255,7 +256,7 @@ func applyRows(ctx context.Context, d *db.DB, id uuid.UUID, rows []ccbillint.Dat
 			return err
 		}
 		if subacc := strings.TrimSpace(row.Subaccount()); subacc != "" && sub.CCBillSubacc() != subacc {
-			_, _ = d.Gen(ctx).SetSubscriptionCCBillSubacc(ctx, gen.SetSubscriptionCCBillSubaccParams{
+			_, _ = subscriptionlog.SetCCBillSubacc(ctx, d.Gen(ctx), gen.SetSubscriptionCCBillSubaccParams{
 				MerchantID: sub.MerchantID,
 				ID:         sub.ID,
 				Subacc:     subacc,
@@ -276,7 +277,7 @@ func applyRows(ctx context.Context, d *db.DB, id uuid.UUID, rows []ccbillint.Dat
 				}
 			}
 			if sub.Status == models.StatusEnded && sub.ProviderReadAt == nil {
-				if err := d.Gen(ctx).MarkCCBillSignupRead(ctx, gen.MarkCCBillSignupReadParams{MerchantID: sub.MerchantID, ID: sub.ID, Now: now}); err != nil {
+				if err := subscriptionlog.MarkCCBillSignupRead(ctx, d.Gen(ctx), gen.MarkCCBillSignupReadParams{MerchantID: sub.MerchantID, ID: sub.ID, Now: now}); err != nil {
 					return err
 				}
 			}
@@ -404,7 +405,7 @@ func writePendingDataLinkChargebacks(ctx context.Context, d *db.DB, sub *models.
 	} else {
 		state[ccbillPendingChargebacksKey] = items
 	}
-	var next any
+	var next []byte
 	if len(state) > 0 {
 		encoded, err := json.Marshal(state)
 		if err != nil {
@@ -412,13 +413,12 @@ func writePendingDataLinkChargebacks(ctx context.Context, d *db.DB, sub *models.
 		}
 		next = encoded
 	}
-	_, err := d.Qx(ctx).Exec(ctx,
-		`UPDATE billing.subscriptions
-		 SET rail_state = $1::jsonb, updated_at = GREATEST(updated_at, $2::timestamptz)
-		 WHERE merchant_id = $3::uuid AND id = $4::uuid`,
-		next, now, sub.MerchantID, sub.ID,
-	)
-	return err
+	return subscriptionlog.SetRailState(ctx, d.Gen(ctx), gen.SetSubscriptionRailStateParams{
+		MerchantID: sub.MerchantID,
+		ID:         sub.ID,
+		RailState:  next,
+		Now:        now,
+	})
 }
 
 func stashPendingDataLinkChargeback(ctx context.Context, d *db.DB, sub *models.Subscription, item pendingDataLinkChargeback, now time.Time) error {
@@ -1417,7 +1417,7 @@ func ApplyActiveMembers(ctx context.Context, database *db.DB, merchantID, psp uu
 				return err
 			}
 			if subacc := strings.TrimSpace(rec.Subaccount); subacc != "" && strings.Trim(subacc, "0123456789") == "" && sub.CCBillSubacc() != subacc {
-				_, _ = txq.SetSubscriptionCCBillSubacc(ctx, gen.SetSubscriptionCCBillSubaccParams{
+				_, _ = subscriptionlog.SetCCBillSubacc(ctx, txq, gen.SetSubscriptionCCBillSubaccParams{
 					MerchantID: merchantID,
 					ID:         sub.ID,
 					Subacc:     subacc,

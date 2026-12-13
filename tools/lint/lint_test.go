@@ -19,6 +19,11 @@ func TestAnalyzers(t *testing.T) {
 		{logging.analyzer(), []string{root + "internal/notify", root + "internal/logx", root + "cmd/tool"}},
 		{logrus.analyzer(), []string{root + "internal/legacy"}},
 		{session, []string{root + "internal/sessions", root + "internal/db/gen"}},
+		{subwrite, []string{
+			root + "internal/subscriptionlog",
+			root + "internal/subwrite",
+			root + "critical/subwritecheck",
+		}},
 		{adapterboundary, []string{
 			root + "internal/adaptercaller",
 			root + "internal/rails/alpha",

@@ -171,10 +171,8 @@ func (h *StripeCancelAdapter) Execute(ctx context.Context, intent gen.BillingAct
 		}
 	}
 	if method == http.MethodDelete && sub != nil && sub.CancelAtPeriodEnd {
-		ended, err := subscriptionlog.Write(ctx, h.DB.Gen(ctx), sub.MerchantID, []uuid.UUID{sub.ID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-			return q.MarkSubscriptionProviderEnded(ctx, gen.MarkSubscriptionProviderEndedParams{
-				At: timeutil.FirstClock(h.Clock).Now(), ID: sub.ID, MerchantID: sub.MerchantID,
-			})
+		ended, err := subscriptionlog.MarkProviderEnded(ctx, h.DB.Gen(ctx), subscriptionlog.By(ctx, ""), gen.MarkSubscriptionProviderEndedParams{
+			At: timeutil.FirstClock(h.Clock).Now(), ID: sub.ID, MerchantID: sub.MerchantID,
 		})
 		if err != nil {
 			return intents.Retryable("make the cancel final before Stripe ends it: " + err.Error())

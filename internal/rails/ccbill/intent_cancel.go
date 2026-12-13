@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // Only explicit HTTP/authentication refusals permit bounded clean retries.
@@ -266,7 +267,7 @@ func (h *CCBillCancelAdapter) rebilling(ctx context.Context, client *ccbillint.D
 		return false, status, "", err
 	}
 	if resolvedSubacc != "" && resolvedSubacc != preferredSubacc && h.DB != nil && intent.SubscriptionID != nil {
-		_, _ = h.DB.Gen(ctx).SetSubscriptionCCBillSubacc(ctx, gen.SetSubscriptionCCBillSubaccParams{
+		_, _ = subscriptionlog.SetCCBillSubacc(ctx, h.DB.Gen(ctx), gen.SetSubscriptionCCBillSubaccParams{
 			MerchantID: intent.MerchantID,
 			ID:         *intent.SubscriptionID,
 			Subacc:     resolvedSubacc,

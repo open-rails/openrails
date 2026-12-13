@@ -272,28 +272,11 @@ func (w *PGLocalWriter) hydrateMissingPeriodStart(ctx context.Context, sub *mode
 			return err
 		}
 		q := txdb.Gen(ctx)
-		rows, err := subscriptionlog.Write(mrrhistory.ForRestate(ctx), q, locked.MerchantID, []uuid.UUID{locked.ID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-			tag, err := txdb.Qx(ctx).Exec(ctx,
-				`UPDATE billing.subscriptions
-				 SET current_period_starts_at = $1::timestamptz,
-				     row_version = row_version + 1,
-				     updated_at = GREATEST(updated_at, $2::timestamptz)
-				 WHERE merchant_id = $3::uuid
-				   AND id = $4::uuid
-				   AND current_period_starts_at IS NULL
-				   AND current_period_ends_at IS NOT NULL
-				   AND $1::timestamptz < current_period_ends_at
-				   AND status IN ('active', 'past_due')`,
-				start.UTC(), now.UTC(), locked.MerchantID, locked.ID,
-			)
-			if err != nil || tag.RowsAffected() == 0 {
-				return nil, err
-			}
-			row, err := q.GetSubscriptionByID(ctx, gen.GetSubscriptionByIDParams{MerchantID: locked.MerchantID, ID: locked.ID})
-			if err != nil {
-				return nil, err
-			}
-			return []gen.BillingSubscription{row}, nil
+		rows, err := subscriptionlog.HydratePeriodStart(mrrhistory.ForRestate(ctx), q, subscriptionlog.By(ctx, ""), gen.HydrateSubscriptionPeriodStartParams{
+			PeriodStartsAt: start.UTC(),
+			Now:            now.UTC(),
+			MerchantID:     locked.MerchantID,
+			ID:             locked.ID,
 		})
 		if err != nil {
 			return err

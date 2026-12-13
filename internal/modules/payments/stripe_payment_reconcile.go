@@ -139,14 +139,12 @@ func ConvergeStripeCustomerPaymentState(
 		if err != nil {
 			return fmt.Errorf("set stripe subscription %s payment method: %w", railSubscriptionID, err)
 		}
-		if _, err := subscriptionlog.Write(ctx, q, queryMerchant.UUID(), ids, stripeObservation("provider_card_observed"), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-			return q.SetStripeSubscriptionPaymentMethod(ctx, gen.SetStripeSubscriptionPaymentMethodParams{MerchantID: queryMerchant.UUID(),
-				PaymentMethodID:    localMethodID,
-				PspID:              pspID,
-				RailSubscriptionID: railSubscriptionID,
-				Ids:                ids,
-				Now:                timeutil.FirstClock(clock).Now(),
-			})
+		if _, err := subscriptionlog.SetStripePaymentMethod(ctx, q, stripeObservation("provider_card_observed"), gen.SetStripeSubscriptionPaymentMethodParams{MerchantID: queryMerchant.UUID(),
+			PaymentMethodID:    localMethodID,
+			PspID:              pspID,
+			RailSubscriptionID: railSubscriptionID,
+			Ids:                ids,
+			Now:                timeutil.FirstClock(clock).Now(),
 		}); err != nil {
 			return fmt.Errorf("set stripe subscription %s payment method: %w", railSubscriptionID, err)
 		}
@@ -216,13 +214,11 @@ func RemoveDetachedStripePaymentMethod(ctx context.Context, database *db.DB, pay
 	if err != nil {
 		return nil, fmt.Errorf("clear detached stripe payment method links: %w", err)
 	}
-	if _, err := subscriptionlog.Write(ctx, q, queryMerchant.UUID(), ids, stripeObservation("provider_card_detached"), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-		return q.ClearStripePaymentMethodSubscriptions(ctx, gen.ClearStripePaymentMethodSubscriptionsParams{MerchantID: queryMerchant.UUID(),
-			PspID:           pspID,
-			PaymentMethodID: method.ID,
-			Ids:             ids,
-			Now:             now,
-		})
+	if _, err := subscriptionlog.ClearStripePaymentMethod(ctx, q, stripeObservation("provider_card_detached"), gen.ClearStripePaymentMethodSubscriptionsParams{MerchantID: queryMerchant.UUID(),
+		PspID:           pspID,
+		PaymentMethodID: method.ID,
+		Ids:             ids,
+		Now:             now,
 	}); err != nil {
 		return nil, fmt.Errorf("clear detached stripe payment method links: %w", err)
 	}

@@ -425,7 +425,7 @@ func SoftDeleteBogusImportedStub(ctx context.Context, d *db.DB, params SoftDelet
 
 		// Check whether any non-imported (live) MRR level rows exist. For
 		// legacy book-imported stubs (imported=true only), use ForRestate so
-		// subscriptionlog.Write does not append a phantom CausePrune row at
+		// subscriptionlog does not append a phantom CausePrune row at
 		// now before mrrhistory.Restate wipes the imported levels and enqueues
 		// Layer 2/3 recomputation.
 		liveLevels, err := txq.FirstLiveMRRLevels(ctx, gen.FirstLiveMRRLevelsParams{
@@ -446,13 +446,11 @@ func SoftDeleteBogusImportedStub(ctx context.Context, d *db.DB, params SoftDelet
 			},
 			Decision: "bogus_import_soft_delete",
 		}
-		updated, err := subscriptionlog.Write(writeCtx, txq, params.MerchantID, []uuid.UUID{sub.ID}, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-			return q.SoftDeleteBogusImportedSubscription(ctx, gen.SoftDeleteBogusImportedSubscriptionParams{
-				MerchantID: params.MerchantID,
-				ID:         sub.ID,
-				PspID:      params.PSPID,
-				Now:        now,
-			})
+		updated, err := subscriptionlog.SoftDeleteBogusImported(writeCtx, txq, by, gen.SoftDeleteBogusImportedSubscriptionParams{
+			MerchantID: params.MerchantID,
+			ID:         sub.ID,
+			PspID:      params.PSPID,
+			Now:        now,
 		})
 		if err != nil {
 			return fmt.Errorf("soft-delete bogus imported subscription %s: %w", sub.ID, err)
@@ -574,24 +572,20 @@ func HydrateResidualSubscriptionFound(ctx context.Context, d *db.DB, params Hydr
 		if params.StartedAt != nil && !params.StartedAt.IsZero() {
 			start := params.StartedAt.UTC()
 			if now.IsZero() || !start.After(now) {
-				if _, err := subscriptionlog.Write(mrrhistory.ForRestate(ctx), txq, params.MerchantID, []uuid.UUID{params.SubscriptionID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-					return q.RecoverSubscriptionStart(ctx, gen.RecoverSubscriptionStartParams{
-						MerchantID: params.MerchantID,
-						ID:         params.SubscriptionID,
-						StartedAt:  start,
-						Now:        now,
-					})
+				if _, err := subscriptionlog.RecoverStart(mrrhistory.ForRestate(ctx), txq, subscriptionlog.By(ctx, ""), gen.RecoverSubscriptionStartParams{
+					MerchantID: params.MerchantID,
+					ID:         params.SubscriptionID,
+					StartedAt:  start,
+					Now:        now,
 				}); err != nil {
 					return fmt.Errorf("recover start of residual subscription %s: %w", params.SubscriptionID, err)
 				}
 			}
 		}
-		stamped, err := subscriptionlog.Write(mrrhistory.ForRestate(ctx), txq, params.MerchantID, []uuid.UUID{params.SubscriptionID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-			return q.StampProviderRead(ctx, gen.StampProviderReadParams{
-				MerchantID: params.MerchantID,
-				ID:         params.SubscriptionID,
-				ReadAt:     now,
-			})
+		stamped, err := subscriptionlog.StampProviderRead(mrrhistory.ForRestate(ctx), txq, subscriptionlog.By(ctx, ""), gen.StampProviderReadParams{
+			MerchantID: params.MerchantID,
+			ID:         params.SubscriptionID,
+			ReadAt:     now,
 		})
 		if err != nil {
 			return fmt.Errorf("stamp provider read on residual subscription %s: %w", params.SubscriptionID, err)

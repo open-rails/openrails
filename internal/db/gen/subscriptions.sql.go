@@ -12,6 +12,93 @@ import (
 	"github.com/google/uuid"
 )
 
+const backdateSubscriptionCanceledAt = `-- name: BackdateSubscriptionCanceledAt :many
+UPDATE billing.subscriptions
+SET canceled_at = $1::timestamptz,
+    row_version = row_version + 1
+WHERE merchant_id = $2::uuid
+  AND id = $3::uuid
+  AND (canceled_at IS NULL OR canceled_at <> $1::timestamptz)
+RETURNING id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt, calendar_anchor_at, cancel_at_period_end, dunning_state, end_reason
+`
+
+type BackdateSubscriptionCanceledAtParams struct {
+	CanceledAt time.Time
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// Records the provider-dated canceled_at on an ended or period-end-canceled
+// subscription, advancing row_version so subscriptionlog records the change.
+func (q *Queries) BackdateSubscriptionCanceledAt(ctx context.Context, arg BackdateSubscriptionCanceledAtParams) ([]BillingSubscription, error) {
+	rows, err := q.db.Query(ctx, backdateSubscriptionCanceledAt, arg.CanceledAt, arg.MerchantID, arg.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingSubscription
+	for rows.Next() {
+		var i BillingSubscription
+		if err := rows.Scan(
+			&i.ID,
+			&i.PriceID,
+			&i.ProductID,
+			&i.Status,
+			&i.Rail,
+			&i.CollectionPolicy,
+			&i.CardSubscription,
+			&i.RailSubscriptionID,
+			&i.PaymentMethodID,
+			&i.CurrentPeriodStartsAt,
+			&i.CurrentPeriodEndsAt,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.CanceledAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.TierGroup,
+			&i.DeletionScheduledAt,
+			&i.MerchantID,
+			&i.CustomerID,
+			&i.PspID,
+			&i.DeletedAt,
+			&i.RowVersion,
+			&i.AccessDurationHoursSnapshot,
+			&i.Quantity,
+			&i.ProviderAccessDefaultSnapshot,
+			&i.RailSubscriptionKey,
+			&i.CheckoutSessionID,
+			&i.ProviderReadAt,
+			&i.TermsSource,
+			&i.TermsPriceID,
+			&i.TermsAmount,
+			&i.TermsCurrency,
+			&i.TermsCadenceHours,
+			&i.TermsCadenceMonths,
+			&i.TermsAnchorAt,
+			&i.TermsDueAt,
+			&i.RailState,
+			&i.PendingFromPriceID,
+			&i.PendingPriceID,
+			&i.PendingQuantity,
+			&i.PendingEffectiveAt,
+			&i.PendingAt,
+			&i.TierChangeReceipt,
+			&i.CalendarAnchorAt,
+			&i.CancelAtPeriodEnd,
+			&i.DunningState,
+			&i.EndReason,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const clearStripePaymentMethodSubscriptions = `-- name: ClearStripePaymentMethodSubscriptions :many
 UPDATE billing.subscriptions SET payment_method_id = NULL, row_version = row_version + 1, updated_at = $1::timestamptz
 WHERE merchant_id = $2::uuid AND id = ANY($3::uuid[]) AND rail = 'stripe'
@@ -3699,6 +3786,33 @@ func (q *Queries) SetSubscriptionCCBillSubacc(ctx context.Context, arg SetSubscr
 	return result.RowsAffected(), nil
 }
 
+const setSubscriptionRailState = `-- name: SetSubscriptionRailState :exec
+UPDATE billing.subscriptions
+SET rail_state = $1::jsonb,
+    updated_at = GREATEST(updated_at, $2::timestamptz)
+WHERE merchant_id = $3::uuid
+  AND id = $4::uuid
+`
+
+type SetSubscriptionRailStateParams struct {
+	RailState  []byte
+	Now        time.Time
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// Replaces a subscription's rail_state JSONB metadata; rail_state does not
+// advance row_version.
+func (q *Queries) SetSubscriptionRailState(ctx context.Context, arg SetSubscriptionRailStateParams) error {
+	_, err := q.db.Exec(ctx, setSubscriptionRailState,
+		arg.RailState,
+		arg.Now,
+		arg.MerchantID,
+		arg.ID,
+	)
+	return err
+}
+
 const setSubscriptionTierChangeReceipt = `-- name: SetSubscriptionTierChangeReceipt :many
 UPDATE billing.subscriptions SET tier_change_receipt = $1::jsonb, updated_at = $2::timestamptz
 WHERE merchant_id = $3::uuid AND id = $4::uuid AND deleted_at IS NULL
@@ -3814,7 +3928,7 @@ type SoftDeleteBogusImportedSubscriptionParams struct {
 }
 
 // Soft-deletes a provably bogus legacy-imported canceled NMI stub under lock,
-// returning the updated row for subscriptionlog.Write.
+// returning the updated row for subscriptionlog.
 func (q *Queries) SoftDeleteBogusImportedSubscription(ctx context.Context, arg SoftDeleteBogusImportedSubscriptionParams) ([]BillingSubscription, error) {
 	rows, err := q.db.Query(ctx, softDeleteBogusImportedSubscription,
 		arg.Now,

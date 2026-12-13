@@ -186,10 +186,7 @@ func (r *SubscriptionRepo) create(ctx context.Context, s *models.Subscription) e
 			return fmt.Errorf("create subscription %s/%s: %w", s.Rail, s.RailSubscriptionID, err)
 		}
 	}
-	if _, err := subscriptionlog.Write(ctx, r.db.Gen(ctx), tid.UUID(), nil, subscriptionlog.By(ctx, "created"), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-		row, err := q.CreateSubscription(ctx, params)
-		return []gen.BillingSubscription{row}, err
-	}); err != nil {
+	if _, err := subscriptionlog.Create(ctx, r.db.Gen(ctx), subscriptionlog.By(ctx, "created"), params); err != nil {
 		return err
 	}
 	// The model is the row: its PSP and the provider's collection when none
@@ -297,9 +294,7 @@ func (r *SubscriptionRepo) updateAt(ctx context.Context, s *models.Subscription,
 		if s.LifecycleDecision() == "" {
 			return fmt.Errorf("%w: subscription %s (caller %s)", ErrLifecycleUndecided, s.ID, callerName(2))
 		}
-		rows, err := subscriptionlog.Write(ctx, r.db.Gen(ctx), scopeMerchantID.UUID(), []uuid.UUID{s.ID}, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-			return q.UpdateSubscriptionAt(ctx, p)
-		})
+		rows, err := subscriptionlog.UpdateAt(ctx, r.db.Gen(ctx), by, p)
 		if err != nil {
 			return fmt.Errorf("save %s decision on subscription %s (caller %s): %w", s.LifecycleDecision(), s.ID, callerName(2), err)
 		}
@@ -338,9 +333,7 @@ func (r *SubscriptionRepo) updateAt(ctx context.Context, s *models.Subscription,
 		// run clears it.
 		return jobargs.QueueCustomerConvergeEmailSharers(ctx, r.db, scopeMerchantID, s.CustomerID)
 	}
-	rows, err := subscriptionlog.Write(ctx, r.db.Gen(ctx), scopeMerchantID.UUID(), []uuid.UUID{s.ID}, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-		return q.UpdateSubscriptionAt(ctx, p)
-	})
+	rows, err := subscriptionlog.UpdateAt(ctx, r.db.Gen(ctx), by, p)
 	if err != nil {
 		return fmt.Errorf("update subscription %s (caller %s): %w", s.ID, callerName(2), err)
 	}
@@ -368,9 +361,7 @@ func (r *SubscriptionRepo) SaveSolanaTierChangeTx(ctx context.Context, txDB *db.
 	if err != nil {
 		return err
 	}
-	rows, err := subscriptionlog.Write(ctx, txDB.Gen(ctx), mid.UUID(), []uuid.UUID{id}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-		return q.SetSubscriptionTierChangeReceipt(ctx, gen.SetSubscriptionTierChangeReceiptParams{MerchantID: mid.UUID(), ID: id, Receipt: encoded, Now: r.now()})
-	})
+	rows, err := subscriptionlog.SetTierChangeReceipt(ctx, txDB.Gen(ctx), subscriptionlog.By(ctx, ""), gen.SetSubscriptionTierChangeReceiptParams{MerchantID: mid.UUID(), ID: id, Receipt: encoded, Now: r.now()})
 	if err == nil && len(rows) == 0 {
 		err = fmt.Errorf("%w: subscription %s", ErrSubscriptionMoved, id)
 	}
@@ -621,9 +612,7 @@ func (r *SubscriptionRepo) getByPSPSubscriptionID(ctx context.Context, rail, rai
 		return nil, err
 	}
 	if models.DerefStr(row.RailSubscriptionID) != railSubscriptionID {
-		healed, err := subscriptionlog.Write(ctx, q, row.MerchantID, []uuid.UUID{row.ID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-			return q.RespellSubscription(ctx, gen.RespellSubscriptionParams{MerchantID: row.MerchantID, ID: row.ID, RailSubscriptionID: railSubscriptionID})
-		})
+		healed, err := subscriptionlog.Respell(ctx, q, subscriptionlog.By(ctx, ""), gen.RespellSubscriptionParams{MerchantID: row.MerchantID, ID: row.ID, RailSubscriptionID: railSubscriptionID})
 		switch {
 		case err != nil:
 			return nil, fmt.Errorf("respell subscription %s to the provider's %q: %w", row.ID, railSubscriptionID, err)

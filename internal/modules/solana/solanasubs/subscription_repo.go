@@ -19,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/integrations/solana/subscriptions"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // A Solana subscription is its subscriptions row: its program account is
@@ -137,7 +138,7 @@ func Enroll(ctx context.Context, d *db.DB, subscriptionID uuid.UUID, wallet, pla
 	if err != nil {
 		return err
 	}
-	n, err := d.Gen(ctx).SetSolanaSubscriptionState(ctx, gen.SetSolanaSubscriptionStateParams{MerchantID: mid.UUID(), ID: subscriptionID, RailState: raw, Now: now})
+	n, err := subscriptionlog.SetSolanaState(ctx, d.Gen(ctx), gen.SetSolanaSubscriptionStateParams{MerchantID: mid.UUID(), ID: subscriptionID, RailState: raw, Now: now})
 	if err != nil {
 		return err
 	}

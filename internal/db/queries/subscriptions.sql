@@ -54,6 +54,26 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND deleted_at IS NULL
   AND COALESCE(rail_state ->> 'client_subacc', '') <> sqlc.arg(subacc)::text;
 
+-- name: SetSubscriptionRailState :exec
+-- Replaces a subscription's rail_state JSONB metadata; rail_state does not
+-- advance row_version.
+UPDATE billing.subscriptions
+SET rail_state = sqlc.narg(rail_state)::jsonb,
+    updated_at = GREATEST(updated_at, sqlc.arg(now)::timestamptz)
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND id = sqlc.arg(id)::uuid;
+
+-- name: BackdateSubscriptionCanceledAt :many
+-- Records the provider-dated canceled_at on an ended or period-end-canceled
+-- subscription, advancing row_version so subscriptionlog records the change.
+UPDATE billing.subscriptions
+SET canceled_at = sqlc.arg(canceled_at)::timestamptz,
+    row_version = row_version + 1
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND id = sqlc.arg(id)::uuid
+  AND (canceled_at IS NULL OR canceled_at <> sqlc.arg(canceled_at)::timestamptz)
+RETURNING *;
+
 -- name: ListSubscriptionCCBillSubaccsForPSP :many
 -- Distinct CCBill subaccounts recorded on subscriptions for a PSP, ordered
 -- deterministically so restoring a PSP whose Vault document is missing recovers
@@ -975,7 +995,7 @@ SELECT
 
 -- name: SoftDeleteBogusImportedSubscription :many
 -- Soft-deletes a provably bogus legacy-imported canceled NMI stub under lock,
--- returning the updated row for subscriptionlog.Write.
+-- returning the updated row for subscriptionlog.
 UPDATE billing.subscriptions
 SET deleted_at = sqlc.arg(now)::timestamptz,
     updated_at = GREATEST(updated_at, sqlc.arg(now)::timestamptz),

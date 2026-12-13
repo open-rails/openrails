@@ -51,6 +51,22 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = sqlc.arg(id)::uuid 
                     AND b.origin = 'subscription' AND b.status = 'paid' AND b.period_starts_at < sqlc.arg(started_at)::timestamptz)
 RETURNING s.*;
 
+-- name: HydrateSubscriptionPeriodStart :many
+-- Fills a missing current_period_starts_at on a live subscription from
+-- observed invoice, payment, or cadence evidence when strictly before
+-- current_period_ends_at.
+UPDATE billing.subscriptions
+SET current_period_starts_at = sqlc.arg(period_starts_at)::timestamptz,
+    row_version = row_version + 1,
+    updated_at = GREATEST(updated_at, sqlc.arg(now)::timestamptz)
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND id = sqlc.arg(id)::uuid
+  AND current_period_starts_at IS NULL
+  AND current_period_ends_at IS NOT NULL
+  AND sqlc.arg(period_starts_at)::timestamptz < current_period_ends_at
+  AND status IN ('active', 'past_due')
+RETURNING *;
+
 -- name: SettleBookEnd :many
 -- A read dated a canceled subscription's paid-through before its recorded end:
 -- explicit cancels keep ended_at >= canceled_at; discovery-ended rows

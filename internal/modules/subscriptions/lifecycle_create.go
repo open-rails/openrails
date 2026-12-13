@@ -7,8 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/open-rails/openrails/billing"
 	catalogwire "github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db"
@@ -340,9 +338,7 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 		if err != nil {
 			return nil, nil, err
 		}
-		if _, err := subscriptionlog.Write(ctx, dbb.Gen(ctx), mid.UUID(), []uuid.UUID{subscription.ID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-			return q.InheritSubscriptionCheckout(ctx, gen.InheritSubscriptionCheckoutParams{MerchantID: mid.UUID(), ID: subscription.ID, PredecessorID: *from})
-		}); err != nil {
+		if _, err := subscriptionlog.InheritCheckout(ctx, dbb.Gen(ctx), subscriptionlog.By(ctx, ""), gen.InheritSubscriptionCheckoutParams{MerchantID: mid.UUID(), ID: subscription.ID, PredecessorID: *from}); err != nil {
 			return nil, nil, err
 		}
 	}

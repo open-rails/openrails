@@ -1,13 +1,14 @@
-// Package subscriptionlog writes what a subscription write changed, in the
-// writer's transaction: its change log (status, price and card
-// changes), the pending import end a decided cancel supersedes, its
-// verification, the stored-card check it needs, the park it closes, its MRR
-// facts and cancel decisions (mrrhistory), its revenue schedules' end (books)
-// and its open renewals, voided when it ends and moved with its PSP
-// (renewals). Every writer of billing.subscriptions
-// goes through Write but those of its terms and pending change, which record
-// their own; a merchant archive restore writes rows as archived and calls
-// none of it.
+// Package subscriptionlog is the sole write-gateway for billing.subscriptions.
+// Every state-bearing mutation runs under writeLocked (atomic transaction,
+// row lock, query, and Changed) so the change log (status, price and card
+// changes), pending import end cleanup, verification queueing, stored-card
+// checks, MRR facts and cancel decisions (mrrhistory), revenue schedule ends
+// (servicelog), host events, and open renewal voiding/repointing stay
+// synchronized. Explicitly non-lifecycle metadata and hard-purge methods
+// (AcceptTerms, SetPendingChange, SetRailState, SetCCBillSubacc,
+// SetSolanaState, MarkCCBillSignupRead, PurgeMerchant) live here too with
+// their side-effect contracts documented; a merchant archive restore copies
+// rows as archived and calls none of it.
 package subscriptionlog
 
 import (
@@ -82,10 +83,10 @@ func WithPriceMigration(ctx context.Context, id uuid.UUID) context.Context {
 // unverified is announced on, "<merchant>:<psp>".
 const UnverifiedChannel = "openrails_unverified:"
 
-// Write locks the rows ids name, runs write (a statement returning the rows
-// it wrote, RETURNING *), and records each row's change against its image
+// writeLocked locks the rows ids name, runs write (a statement returning the
+// rows it wrote, RETURNING *), and records each row's change against its image
 // before; a row ids did not name is an insert. All in one transaction.
-func Write(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, ids []uuid.UUID, by Attribution,
+func writeLocked(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, ids []uuid.UUID, by Attribution,
 	write func(q *gen.Queries) ([]gen.BillingSubscription, error)) (rows []gen.BillingSubscription, err error) {
 	err = db.Atomic(ctx, q, func(q *gen.Queries) error {
 		before := map[uuid.UUID]gen.BillingSubscription{}
@@ -115,11 +116,11 @@ func Write(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, ids []uuid
 	return rows, err
 }
 
-// WriteIDs is Write for a statement that returns the ids of the rows it
-// wrote: their rows are read back under the lock the write holds.
-func WriteIDs(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, ids []uuid.UUID, by Attribution,
+// writeIDsLocked is writeLocked for a statement that returns the ids of the
+// rows it wrote: their rows are read back under the lock the write holds.
+func writeIDsLocked(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, ids []uuid.UUID, by Attribution,
 	write func(q *gen.Queries) ([]uuid.UUID, error)) ([]gen.BillingSubscription, error) {
-	return Write(ctx, q, merchantID, ids, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
+	return writeLocked(ctx, q, merchantID, ids, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
 		wrote, err := write(q)
 		if err != nil || len(wrote) == 0 {
 			return nil, err

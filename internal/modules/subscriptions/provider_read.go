@@ -35,9 +35,7 @@ func StampUnheldProviderRead(ctx context.Context, q *gen.Queries, merchantID, su
 }
 
 func stampProviderRead(ctx context.Context, q *gen.Queries, merchantID, subscriptionID uuid.UUID, readAt time.Time, markImportRead bool) error {
-	stamped, err := subscriptionlog.Write(ctx, q, merchantID, []uuid.UUID{subscriptionID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-		return q.StampProviderRead(ctx, gen.StampProviderReadParams{ReadAt: readAt.UTC(), MerchantID: merchantID, ID: subscriptionID})
-	})
+	stamped, err := subscriptionlog.StampProviderRead(ctx, q, subscriptionlog.By(ctx, ""), gen.StampProviderReadParams{ReadAt: readAt.UTC(), MerchantID: merchantID, ID: subscriptionID})
 	if err != nil || len(stamped) == 0 {
 		return err
 	}
@@ -73,8 +71,6 @@ func dateCustomer(ctx context.Context, q *gen.Queries, merchantID, subscriptionI
 // (applyBookPendingEnd); this spends it, and settles an end written another
 // way.
 func applyPendingImportEnd(ctx context.Context, q *gen.Queries, merchantID, subscriptionID uuid.UUID) error {
-	_, err := subscriptionlog.Write(ctx, q, merchantID, []uuid.UUID{subscriptionID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-		return q.ApplyPendingImportEnd(ctx, gen.ApplyPendingImportEndParams{MerchantID: merchantID, ID: subscriptionID})
-	})
+	_, err := subscriptionlog.ApplyPendingImportEnd(ctx, q, subscriptionlog.By(ctx, ""), gen.ApplyPendingImportEndParams{MerchantID: merchantID, ID: subscriptionID})
 	return err
 }

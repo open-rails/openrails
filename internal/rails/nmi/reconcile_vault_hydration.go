@@ -662,14 +662,12 @@ func linkUnambiguousVaultSubscriptions(ctx context.Context, d *db.DB, merchantID
 			}
 		}
 		for _, subID := range subIDs {
-			updated, err := subscriptionlog.Write(ctx, q, merchantID, []uuid.UUID{subID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-				return q.LinkHydratedSubscriptionPaymentMethod(ctx, gen.LinkHydratedSubscriptionPaymentMethodParams{
-					PaymentMethodID: pmID,
-					ID:              subID,
-					MerchantID:      merchantID,
-					PspID:           psp,
-					CustomerID:      customerID,
-				})
+			updated, err := subscriptionlog.LinkHydratedPaymentMethod(ctx, q, subscriptionlog.By(ctx, ""), gen.LinkHydratedSubscriptionPaymentMethodParams{
+				PaymentMethodID: pmID,
+				ID:              subID,
+				MerchantID:      merchantID,
+				PspID:           psp,
+				CustomerID:      customerID,
 			})
 			if err != nil {
 				return err

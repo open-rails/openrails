@@ -57,9 +57,7 @@ func ResolveImportedSchedule(ctx context.Context, d *db.DB, reg *rails.Registry,
 	if len(holders) > 0 {
 		return fmt.Errorf("%w: %s", ErrScheduleHeld, billing.SubscriptionID(holders[0].BillingSubscription.ID))
 	}
-	n, err := subscriptionlog.Write(ctx, q, merchantID, []uuid.UUID{subscriptionID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-		return q.ResolveImportedSchedule(ctx, gen.ResolveImportedScheduleParams{MerchantID: merchantID, ID: subscriptionID, RailSubscriptionID: scheduleID})
-	})
+	n, err := subscriptionlog.ResolveImportedSchedule(ctx, q, subscriptionlog.By(ctx, ""), gen.ResolveImportedScheduleParams{MerchantID: merchantID, ID: subscriptionID, RailSubscriptionID: scheduleID})
 	if err != nil {
 		return err
 	}

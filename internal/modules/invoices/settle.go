@@ -508,9 +508,7 @@ func (s *Service) fulfil(ctx context.Context, d *db.DB, invoice *Invoice, line g
 		}
 		// Its bills name the checkout that bought it.
 		if invoice.Origin == string(billing.InvoiceOriginCheckout) {
-			if _, err := subscriptionlog.Write(ctx, q, invoice.MerchantID, []uuid.UUID{sub.ID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-				return q.SetSubscriptionCheckout(ctx, gen.SetSubscriptionCheckoutParams{MerchantID: invoice.MerchantID, ID: sub.ID, InvoiceID: invoice.ID})
-			}); err != nil {
+			if _, err := subscriptionlog.SetCheckout(ctx, q, subscriptionlog.By(ctx, ""), gen.SetSubscriptionCheckoutParams{MerchantID: invoice.MerchantID, ID: sub.ID, InvoiceID: invoice.ID}); err != nil {
 				return err
 			}
 		}

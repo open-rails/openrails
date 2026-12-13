@@ -289,9 +289,7 @@ func PrunePSPExcess(ctx context.Context, database *db.DB, fetcher RailFetcher, p
 			if e := servicelog.EndAccess(ctx, tq, mid, ent); e != nil {
 				return e
 			}
-			if _, e := subscriptionlog.Write(ctx, tq, mid, []uuid.UUID{subID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-				return q.PruneSoftDeleteSubscriptionByID(ctx, gen.PruneSoftDeleteSubscriptionByIDParams{MerchantID: mid, ID: subID, Now: now})
-			}); e != nil {
+			if _, e := subscriptionlog.PruneSoftDelete(ctx, tq, subscriptionlog.By(ctx, ""), gen.PruneSoftDeleteSubscriptionByIDParams{MerchantID: mid, ID: subID, Now: now}); e != nil {
 				return e
 			}
 			res.ProductAccess += len(ent)
