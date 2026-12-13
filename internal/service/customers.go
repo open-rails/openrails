@@ -250,7 +250,8 @@ func (s *Service) ListCustomers(ctx context.Context, params billing.CustomerList
 	}
 	var rows []gen.BillingCustomer
 	if params.Members {
-		policy, err := entitlements.LoadDunningAccessPolicy(ctx, s.rt.DB)
+		var policy entitlements.DunningAccessPolicy
+		policy, err = entitlements.LoadDunningAccessPolicy(ctx, s.rt.DB)
 		if err != nil {
 			return page, err
 		}

@@ -578,6 +578,8 @@ export const ja: BillingUiMessageBundle = {
       "支払い結果が確認されていません。再試行して同じ支払いを確認してください。",
     checkCardDetails: "カード情報を確認してもう一度お試しください。",
     fieldsLoadError: "カード入力欄を読み込めませんでした",
+    expiryDate: "有効期限",
+    securityCode: "カードのセキュリティコード",
     validation: {
       fullNameRequired: "氏名を入力してください",
       fullNameTooLong: "氏名が長すぎます",
@@ -585,6 +587,9 @@ export const ja: BillingUiMessageBundle = {
       postalCodeTooLong: "郵便番号が長すぎます",
       fieldRequired: "{label}を入力してください",
       invalidZipCode: "有効な郵便番号を入力してください",
+      invalidCardNumber: "有効なカード番号を入力してください",
+      invalidExpiry: "有効な有効期限を入力してください",
+      invalidSecurityCode: "有効なセキュリティコードを入力してください",
     },
   },
 }

@@ -5,6 +5,8 @@
 // reconfiguring re-mounts fields.
 import * as React from "react"
 
+import { useMessages } from "#orck/i18n/context"
+
 export interface CollectCard {
   number?: string
   type?: string
@@ -125,11 +127,11 @@ const FIELD_NAMES: Record<string, keyof CollectFieldErrors> = {
   cvv: "cvv",
 }
 
-const FIELD_MESSAGES: Record<keyof CollectFieldErrors, string> = {
-  number: "Enter a valid card number",
-  expiry: "Enter a valid expiry date",
-  cvv: "Enter a valid security code",
-}
+const FIELD_MESSAGES = {
+  number: "cardForm.validation.invalidCardNumber",
+  expiry: "cardForm.validation.invalidExpiry",
+  cvv: "cardForm.validation.invalidSecurityCode",
+} as const
 
 export interface CollectFieldSelectors {
   number: string
@@ -160,6 +162,7 @@ export function useCollectJS(config: {
   fieldErrors: CollectFieldErrors
   tokenize: () => Promise<CollectResponse>
 } {
+  const m = useMessages()
   const preview =
     config.enabled && isPreviewTokenizationKey(config.tokenizationKey)
   const [ready, setReady] = React.useState(false)
@@ -168,9 +171,7 @@ export function useCollectJS(config: {
   const [brand, setBrand] = React.useState<string>()
   // Validity per field as Collect.js reports it on edit and blur.
   const [validity, setValidity] = React.useState<
-    Partial<
-      Record<keyof CollectFieldErrors, { valid: boolean; message?: string }>
-    >
+    Partial<Record<keyof CollectFieldErrors, boolean>>
   >({})
   const pending = React.useRef<
     | {
@@ -186,6 +187,9 @@ export function useCollectJS(config: {
     onFailureRef.current = config.onFailure
   })
   const { number, expiry, cvv } = config.selectors
+  const numberTitle = m.t("cardForm.cardNumber")
+  const expiryTitle = m.t("cardForm.expiryDate")
+  const cvvTitle = m.t("cardForm.securityCode")
 
   React.useEffect(() => {
     if (
@@ -212,6 +216,9 @@ export function useCollectJS(config: {
       number,
       expiry,
       cvv,
+      numberTitle,
+      expiryTitle,
+      cvvTitle,
     ].join("\u0000")
     const configurationChanged = configuredFor.current !== configuration
     if (!configurationChanged && !config.active) return
@@ -294,17 +301,17 @@ export function useCollectJS(config: {
           fields: {
             ccnumber: {
               selector: number,
-              title: "Card number",
+              title: numberTitle,
               placeholder: "1234 1234 1234 1234",
             },
             ccexp: {
               selector: expiry,
-              title: "Expiration date",
+              title: expiryTitle,
               placeholder: "MM / YY",
             },
             cvv: {
               selector: cvv,
-              title: "Card security code",
+              title: cvvTitle,
               placeholder: "CVC",
             },
           },
@@ -314,25 +321,11 @@ export function useCollectJS(config: {
           },
           lookUpCallback: (response: { type?: string }) =>
             settle(() => setBrand(response?.type || undefined)),
-          validationCallback: (
-            field: string,
-            status: boolean,
-            message: string
-          ) => {
+          validationCallback: (field: string, status: boolean) => {
             const name = FIELD_NAMES[field]
             if (!name) return
             settle(() =>
-              setValidity((current) => ({
-                ...current,
-                [name]: {
-                  valid: status,
-                  message: status
-                    ? undefined
-                    : message && message !== "Field is empty"
-                      ? `${FIELD_MESSAGES[name]}.`
-                      : FIELD_MESSAGES[name],
-                },
-              }))
+              setValidity((current) => ({ ...current, [name]: status }))
             )
           },
           timeoutDuration: TIMEOUT_MS,
@@ -447,6 +440,9 @@ export function useCollectJS(config: {
     number,
     expiry,
     cvv,
+    numberTitle,
+    expiryTitle,
+    cvvTitle,
   ])
 
   const tokenize = React.useCallback(
@@ -483,13 +479,12 @@ export function useCollectJS(config: {
 
   const fieldErrors: CollectFieldErrors = {}
   for (const name of ["number", "expiry", "cvv"] as const) {
-    const state = validity[name]
-    if (state && !state.valid) fieldErrors[name] = state.message
+    if (validity[name] === false) fieldErrors[name] = m.t(FIELD_MESSAGES[name])
   }
   const valid =
     preview ||
     (["number", "expiry", "cvv"] as const).every(
-      (name) => validity[name]?.valid === true
+      (name) => validity[name] === true
     )
   return {
     ready: ready || preview,

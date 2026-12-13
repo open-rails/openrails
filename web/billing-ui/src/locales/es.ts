@@ -581,6 +581,8 @@ export const es: BillingUiMessageBundle = {
       "No se confirmó el resultado del pago. Reintenta para comprobar el mismo pago.",
     checkCardDetails: "Revisa los datos de tu tarjeta e inténtalo de nuevo.",
     fieldsLoadError: "No se pudieron cargar los campos de la tarjeta",
+    expiryDate: "Fecha de caducidad",
+    securityCode: "Código de seguridad de la tarjeta",
     validation: {
       fullNameRequired: "El nombre completo es obligatorio",
       fullNameTooLong: "El nombre completo es demasiado largo",
@@ -588,6 +590,9 @@ export const es: BillingUiMessageBundle = {
       postalCodeTooLong: "El código postal es demasiado largo",
       fieldRequired: "{label} es obligatorio",
       invalidZipCode: "Introduce un código postal válido",
+      invalidCardNumber: "Introduce un número de tarjeta válido",
+      invalidExpiry: "Introduce una fecha de caducidad válida",
+      invalidSecurityCode: "Introduce un código de seguridad válido",
     },
   },
 }
