@@ -563,6 +563,8 @@ export const ko: BillingUiMessageBundle = {
       "결제 결과가 확인되지 않았습니다. 다시 시도하여 동일한 결제를 확인하세요.",
     checkCardDetails: "카드 정보를 확인하고 다시 시도하세요.",
     fieldsLoadError: "카드 입력란을 불러오지 못했습니다",
+    expiryDate: "만료일",
+    securityCode: "카드 보안 코드",
     validation: {
       fullNameRequired: "성명을 입력하세요",
       fullNameTooLong: "성명이 너무 깁니다",
@@ -570,6 +572,9 @@ export const ko: BillingUiMessageBundle = {
       postalCodeTooLong: "우편번호가 너무 깁니다",
       fieldRequired: "{label}을(를) 입력하세요",
       invalidZipCode: "올바른 우편번호를 입력하세요",
+      invalidCardNumber: "올바른 카드 번호를 입력하세요",
+      invalidExpiry: "올바른 만료일을 입력하세요",
+      invalidSecurityCode: "올바른 보안 코드를 입력하세요",
     },
   },
 }
